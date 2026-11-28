@@ -151,6 +151,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- Embedders using the WASM tracing heap can allocate pointer-free data with
+  `march_wasm_heap_alloc_atomic`. The collector skips numeric payloads that
+  might otherwise be mistaken for references.
+
 - **Forge can link native bindings from dependencies.** A consumer can list
   direct or transitive package names under `[ffi] dependencies` to use their
   native sources and linker flags, including OS-specific selections.

@@ -14,7 +14,7 @@ _Static_assert(MARCH_WASM_HEAP_MAX_BYTES >= PAGE_BYTES &&
                MARCH_WASM_HEAP_MAX_BYTES % PAGE_BYTES == 0,
                "WASM heap limit must be a representable page multiple");
 
-typedef enum { FREE, LIVE, MARKED } BlockState;
+typedef enum { FREE, LIVE, MARKED, ATOMIC_LIVE, ATOMIC_MARKED } BlockState;
 
 typedef struct Block {
     uint32_t size;
@@ -97,7 +97,7 @@ static Block *extend_heap(uint32_t size) {
     return block;
 }
 
-void *march_alloc(int64_t bytes) {
+static void *allocate_block(int64_t bytes, BlockState state) {
     if (bytes < 0 || (uint64_t)bytes > MARCH_WASM_HEAP_MAX_BYTES - sizeof(Block))
         __builtin_trap();
     uint32_t size = bytes ? ((uint32_t)bytes + ALIGNMENT - 1) & ~(ALIGNMENT - 1u)
@@ -113,11 +113,15 @@ void *march_alloc(int64_t bytes) {
         block->size = size;
     }
 
-    block->state = LIVE;
+    block->state = state;
     set_allocated(block, 1);
     memset(block + 1, 0, block->size);
     return block + 1;
 }
+
+void *march_alloc(int64_t bytes) { return allocate_block(bytes, LIVE); }
+
+void *march_wasm_heap_alloc_atomic(int64_t bytes) { return allocate_block(bytes, ATOMIC_LIVE); }
 
 void march_wasm_heap_pin_literal(void *allocation) {
     Block *block = (Block *)allocation - 1;
@@ -126,6 +130,10 @@ void march_wasm_heap_pin_literal(void *allocation) {
 }
 
 static void mark(Block *block) {
+    if (block->state == ATOMIC_LIVE) {
+        block->state = ATOMIC_MARKED;
+        return;
+    }
     if (block->state != LIVE) return;
     block->state = MARKED;
     block->next = pending;
@@ -148,13 +156,13 @@ static void sweep(void) {
     for (uintptr_t address = heap_base; address < heap_end;) {
         Block *block = (Block *)address;
         address += sizeof(Block) + block->size;
-        if (block->state == MARKED) {
+        if (block->state == MARKED || block->state == ATOMIC_MARKED) {
             if (free_run) insert_free(free_run);
             free_run = NULL;
-            block->state = LIVE;
+            block->state = block->state == MARKED ? LIVE : ATOMIC_LIVE;
             live_bytes += block->size;
         } else {
-            if (block->state == LIVE) set_allocated(block, 0);
+            if (block->state != FREE) set_allocated(block, 0);
             block->state = FREE;
             if (free_run) free_run->size += sizeof(Block) + block->size;
             else free_run = block;

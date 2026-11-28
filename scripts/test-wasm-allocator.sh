@@ -42,6 +42,9 @@ void *march_string_concat(void *a, void *b);
 __attribute__((export_name("allocate")))
 void *allocate(int64_t bytes) { return march_alloc(bytes); }
 
+__attribute__((export_name("allocate_atomic")))
+void *allocate_atomic(int64_t bytes) { return march_wasm_heap_alloc_atomic(bytes); }
+
 __attribute__((export_name("collect")))
 uint32_t collect(void *a, void *b) {
     void *roots[] = {a, b};
@@ -153,6 +156,30 @@ assert.equal(heap.normalized(joined), 1);
 assert.equal(heap.collect(0, 0), 32, 'literal survives without an embedder root');
 assert.equal(heap.cached(), literal, 'reuses the same literal cache cell');
 assert.equal(heap.normalized(heap.join(literal, literal)), 1);
+
+const mixed = load('tracing');
+const numeric = mixed.allocate_atomic(16n);
+const lookalike = mixed.allocate(24n);
+const child = mixed.allocate(32n);
+const owner = mixed.allocate(16n);
+const mixedData = new DataView(mixed.memory.buffer);
+mixedData.setUint32(numeric, lookalike, true); // a scalar that matches an address
+mixedData.setUint32(owner, numeric, true);
+mixedData.setUint32(owner + 4, child, true);
+assert.equal(mixed.collect(owner, 0), 64, 'keeps rooted atomic blocks without tracing their payloads');
+const reusedAtomic = mixed.allocate_atomic(24n);
+assert.equal(reusedAtomic, lookalike, 'reuses the block whose address was only scalar data');
+const scalarTarget = mixed.allocate(24n);
+new DataView(mixed.memory.buffer).setUint32(reusedAtomic, scalarTarget, true);
+assert.equal(mixed.collect(owner, reusedAtomic), 88, 'a reused block can become atomic');
+assert.equal(mixed.collect(owner, 0), 64);
+const reusedTraced = mixed.allocate(24n);
+assert.equal(reusedTraced, reusedAtomic);
+const objectTarget = mixed.allocate(24n);
+new DataView(mixed.memory.buffer).setUint32(reusedTraced, objectTarget, true);
+assert.equal(mixed.collect(owner, reusedTraced), 112, 'a reused block can become traced');
+assert.equal(mixed.collect(0, numeric), 16, 'retains an atomic host root through a later collection');
+assert.equal(mixed.collect(0, 0), 0, 'drops an unreferenced atomic allocation');
 
 assert.throws(() => heap.allocate(1048576n), WebAssembly.RuntimeError);
 assert.throws(() => heap.allocate(BigInt(1048576 - offset)), WebAssembly.RuntimeError);
