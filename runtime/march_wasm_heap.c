@@ -29,6 +29,8 @@ _Static_assert(sizeof(Block) == 16, "March wasm32 heap header layout");
  * This filters arbitrary payload words before interpreting a block header. */
 static unsigned char starts[MARCH_WASM_HEAP_MAX_BYTES / (ALIGNMENT * 8)];
 static Block *free_bins[BIN_COUNT];
+/* Smallest request known not to fit in each bin, or zero if unknown. */
+static uint32_t bin_min_miss[BIN_COUNT];
 static Block *literal_roots;
 static Block *pending;
 static uintptr_t heap_base, heap_end, reserved_end;
@@ -53,12 +55,15 @@ static unsigned size_bin(uint32_t size) {
 
 static void insert_free(Block *block) {
     unsigned bin = size_bin(block->size);
+    if (bin_min_miss[bin] && block->size >= bin_min_miss[bin])
+        bin_min_miss[bin] = 0;
     block->next = free_bins[bin];
     free_bins[bin] = block;
 }
 
 static Block *take_free(uint32_t size) {
     for (unsigned bin = size_bin(size); bin < BIN_COUNT; ++bin) {
+        if (bin_min_miss[bin] && size >= bin_min_miss[bin]) continue;
         Block **slot = &free_bins[bin];
         while (*slot && (*slot)->size < size) slot = &(*slot)->next;
         if (*slot) {
@@ -66,6 +71,7 @@ static Block *take_free(uint32_t size) {
             *slot = block->next;
             return block;
         }
+        bin_min_miss[bin] = size;
     }
     return NULL;
 }
@@ -136,6 +142,7 @@ static void mark_candidate(uintptr_t address) {
 
 static void sweep(void) {
     memset(free_bins, 0, sizeof free_bins);
+    memset(bin_min_miss, 0, sizeof bin_min_miss);
     live_bytes = 0;
     Block *free_run = NULL;
     for (uintptr_t address = heap_base; address < heap_end;) {
