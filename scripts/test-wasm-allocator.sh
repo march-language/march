@@ -128,6 +128,17 @@ assert.equal(heap.allocate(64n), b + 48, 'reuses the split remainder');
 assert.equal(heap.collect(b + 8, 0), 0, 'ignores interior candidates');
 assert.equal(heap.allocate(8n), a, 'reuses the dropped tail');
 
+const fragmented = load('tracing');
+const small = fragmented.allocate(128n);
+const guard = fragmented.allocate(16n);
+const larger = fragmented.allocate(336n);
+const end = fragmented.allocate(16n);
+assert.equal(fragmented.collect(guard, end), 32);
+assert.equal(fragmented.allocate(160n), larger, 'looks in larger bins when no same-bin block fits');
+assert.equal(fragmented.allocate(160n), larger + 176, 'reuses a split remainder inserted into a previously missed bin');
+assert.ok(fragmented.allocate(160n) > end, 'extends the heap when only the smaller block remains');
+assert.equal(fragmented.allocate(128n), small, 'a smaller request can use a bin that missed a larger request');
+
 const literal = heap.cached();
 const joined = heap.join(literal, literal);
 const retained = heap.collect(joined, 0);

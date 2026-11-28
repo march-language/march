@@ -28,6 +28,9 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- The WASM tracing heap skips repeated searches of free bins that cannot satisfy
+  an allocation, speeding up workloads that leave many small free blocks.
+
 - **`Cap(IO.*)` values are retired** (object capabilities, phase 7b). A function no longer
   receives its authority as an argument: it uses the current authority, which `main`'s
   `needs` clause asks for and each operation checks. A `Cap(IO.X)` type anywhere outside
