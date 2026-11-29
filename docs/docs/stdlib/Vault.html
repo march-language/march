@@ -299,6 +299,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <a class="sl" href="Vault.html#fn-close"><span class="sb-kind" style="color:var(--fn)">F</span>close</a>
 <a class="sl" href="Vault.html#fn-delete"><span class="sb-kind" style="color:var(--fn)">F</span>delete</a>
 <a class="sl" href="Vault.html#fn-drop"><span class="sb-kind" style="color:var(--fn)">F</span>drop</a>
+<a class="sl" href="Vault.html#fn-fresh_table"><span class="sb-kind" style="color:var(--fn)">F</span>fresh_table</a>
 <a class="sl" href="Vault.html#fn-get"><span class="sb-kind" style="color:var(--fn)">F</span>get</a>
 <a class="sl" href="Vault.html#fn-get_or"><span class="sb-kind" style="color:var(--fn)">F</span>get_or</a>
 <a class="sl" href="Vault.html#fn-has"><span class="sb-kind" style="color:var(--fn)">F</span>has</a>
@@ -407,6 +408,7 @@ march&gt; <span class="tok-ty">Vault</span>.drop(vd, <span class="tok-str">&quot
 march&gt; <span class="tok-kw">let</span> vd : <span class="tok-ty">Vault</span>(<span class="tok-ty">Int</span>) = <span class="tok-ty">Authority</span>.must(<span class="tok-ty">Vault</span>.new(<span class="tok-str">&quot;doc_drop&quot;</span>))
 march&gt; <span class="tok-ty">Vault</span>.has(vd, <span class="tok-str">&quot;x&quot;</span>)
 <span class="tok-kw">false</span></code></pre></div></div>
+<div class="item" id="fn-fresh_table"><div class="ih"><span class="badge bfn">fn</span><span class="name">fresh_table</span><span class="sig">fresh_table(name : String) : Result(Vault(v), <a href="Prelude.html#type-CapError">CapError</a>)</span><a class="anchor-link" href="#fn-fresh_table" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-get"><div class="ih"><span class="badge bfn">fn</span><span class="name">get</span><span class="sig">get(table, key)</span><a class="anchor-link" href="#fn-get" title="Link">#</a></div><div class="ib"><p>Look up a key.  Returns Some(value) if present and not expired, None otherwise.</p><h3>Examples</h3><pre data-try="let vg : Vault(Int) = Authority.must(Vault.new(&quot;doc_get&quot;))
 Vault.set(vg, &quot;x&quot;, 10)
 let vg : Vault(Int) = Authority.must(Vault.new(&quot;doc_get&quot;))

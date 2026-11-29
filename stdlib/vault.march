@@ -86,26 +86,37 @@ mod Vault do
     typed_open(name, "")
   end
 
-  pfn acquire(name : String, stamp : String, create : Int) : Result(Option(Vault(v)), CapError) do
+  pfn acquire(name : String, stamp : String, mode : Int) : Result(Option(Vault(v)), CapError) do
     let? _ = Authority.check("IO.Mut", name)
     let? n = table_name(name)
-    if stamp == "" && create != 0 do
+    if stamp == "" && mode == 1 do
       Err(CapError("IO.Mut", name, ByVaultType, "the Vault element type must be known"))
     else
-      match vault_acquire_typed(n, stamp, create) do
+      match vault_acquire_typed(n, stamp, mode) do
       Ok(t) -> Ok(t)
       Err(reason) -> Err(CapError("IO.Mut", name, ByVaultType, reason))
       end
     end
   end
 
-  @[stdlib_internal]
-  fn typed_open(name : String, stamp : String) : Result(Vault(v), CapError) do
-    let? t = acquire(name, stamp, 1)
+  pfn create_table(name : String, stamp : String, mode : Int) : Result(Vault(v), CapError) do
+    let? t = acquire(name, stamp, mode)
     match t do
     Some(table) -> Ok(table)
     None -> Err(CapError("IO.Mut", name, ByVaultType, "the named Vault was not created"))
     end
+  end
+
+  @[stdlib_internal]
+  fn typed_open(name : String, stamp : String) : Result(Vault(v), CapError) do
+    create_table(name, stamp, 1)
+  end
+
+  -- A handle-only table has no name lookup, so its element type can stay
+  -- generic. The supplied name is still checked against the IO.Mut scope.
+  @[stdlib_internal]
+  fn fresh_table(name : String) : Result(Vault(v), CapError) do
+    create_table(name, "", 2)
   end
 
   -- Every write below that can DISPLACE a value (an overwrite, a removal,

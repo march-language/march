@@ -1347,10 +1347,13 @@ void *march_vault_whereis(void *name_val) {
     return vault_acquire(name_val, NULL, false, &mismatch);
 }
 
-void *march_vault_acquire_typed(void *name, void *type, int64_t create) {
+void *march_vault_acquire_typed(void *name, void *type, int64_t mode) {
+    /* Mode 2 constructs a handle with no registry entry. Only the calling
+     * code can reach a generic table created this way. */
+    if (mode == 2) return make_ok(vault_new_handle());
     char *element_type = vault_key_cstr(type);
     bool mismatch = false;
-    void *handle = vault_acquire(name, element_type, create != 0, &mismatch);
+    void *handle = vault_acquire(name, element_type, mode == 1, &mismatch);
     free(element_type);
     if (mismatch) return make_err_str("the named Vault has a different element type");
     return make_ok(handle); /* Option(Vault(v)): None is NULL. */

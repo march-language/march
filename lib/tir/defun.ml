@@ -346,7 +346,8 @@ let builtin_names : StringSet.t =
          Vault.get leaked its key (conduit's per-poll "paused:" ++ queue) and
          each Vault.set a reference to its value.  Impure by family
          ([Purity.impure_prefixes]), so DCE/CSE keep every call. *)
-      "vault_new"; "vault_whereis"; "vault_set"; "vault_set_ttl"; "vault_get";
+      "vault_new"; "vault_whereis"; "vault_acquire_typed";
+      "vault_set"; "vault_set_ttl"; "vault_get";
       "vault_drop"; "vault_update"; "vault_put_new"; "vault_incr";
       "vault_push_capped"; "vault_size"; "vault_keys"; "vault_ns_set";
       "vault_ns_get"; "vault_ns_drop"; "vault_reap"; "vault_close";

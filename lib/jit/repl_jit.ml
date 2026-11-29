@@ -1671,7 +1671,7 @@ let run_expr ctx ~tc_env m =
 
 (** Distinguish fn vs let at the AST level, not TIR.
     [is_fn_decl] is true when the original REPL input was a DFn. *)
-let run_decl ctx ~tc_env ~is_fn_decl ~bind_name m =
+let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
   (* Typecheck and lower BEFORE advancing the counter — failures leave no gap. *)
   let repl_vars = List.map (fun (bare, _, _) -> bare) ctx.var_slots in
   let errors = March_errors.Errors.create () in
@@ -1696,14 +1696,15 @@ let run_decl ctx ~tc_env ~is_fn_decl ~bind_name m =
        prior cells, the function is already compiled and its closure slot is
        still valid — skip recompilation entirely (helper lambdas may have new
        defun UIDs but the compiled closure is unchanged).  A REPLAY is
-       recognized by its AST fingerprint matching the recorded one; a genuine
+       recognized by its source fingerprint matching the recorded one; a genuine
        REDEFINITION (same name, different body) has a different fingerprint
        and must recompile and rebind the closure slot, matching interpreter-
        mode's Elixir-style rebinding.  A compiled name with NO fingerprint on
        record was compiled outside run_decl (stdlib prelude, :load): calls to
        those resolve as direct extern calls, not through a slot, so a
        redefinition could never take effect — keep the historical skip. *)
-    let fingerprint = Digest.to_hex (Digest.string (Marshal.to_string m [])) in
+    let input = match source with Some text -> text | None -> Marshal.to_string m [] in
+    let fingerprint = Digest.to_hex (Digest.string input) in
     let already_compiled = Hashtbl.mem ctx.compiled_fns bind_name in
     let is_replay =
       already_compiled &&

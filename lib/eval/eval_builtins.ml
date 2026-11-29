@@ -209,14 +209,14 @@ let beneath_error ?(dir_open = false) ~(listing : bool) (rel : string) (e : int)
   | 4 when listing -> VCon ("IsDirectory", [VString rel])
   | _ -> VCon ("IoError", [VString (Printf.sprintf "%s: %s" rel msg)])
 
-let vault_create ?element_type name =
+let vault_create ?element_type ?(register_name = true) name =
   let registry_key = (name, Option.is_some element_type) in
   let id = !vault_next_id in
   incr vault_next_id;
   let tbl = vault_make_table ?element_type id name in
   Hashtbl.replace vault_registry id tbl;
   (* Register name → id so any actor can look it up by name. *)
-  Hashtbl.replace vault_name_registry registry_key id;
+  if register_name then Hashtbl.replace vault_name_registry registry_key id;
   (* If called inside an actor, register a cleanup thunk so the table and
      its name entry are removed when the owning actor crashes or exits.
      At top-level (current_pid = None) both live until program exit. *)
@@ -4556,18 +4556,19 @@ let base_env : env =
       | _ -> eval_error "vault_whereis: expected String (table name)"))
 
   ; ("vault_acquire_typed", VBuiltin ("vault_acquire_typed", function
-      | [VString name; VString element_type; VInt create] ->
+      | [VString name; VString element_type; VInt mode] ->
         let ok v = VCon ("Ok", [v]) in
         let handle id = ok (VCon ("Some", [VVaultHandle id])) in
-        (match Hashtbl.find_opt vault_name_registry (name, true) with
+        if mode = 2 then handle (vault_create ~register_name:false name)
+        else (match Hashtbl.find_opt vault_name_registry (name, true) with
          | Some id when (vault_lookup id).vt_element_type = Some element_type ->
            handle id
          | Some _ ->
            VCon ("Err", [VString "the named Vault has a different element type"])
-         | None when create <> 0 ->
+         | None when mode = 1 ->
            handle (vault_create ~element_type name)
          | None -> ok (VCon ("None", [])))
-      | _ -> eval_error "vault_acquire_typed: expected name, element type, and create flag"))
+      | _ -> eval_error "vault_acquire_typed: expected name, element type, and mode"))
 
   ; ("vault_set", VBuiltin ("vault_set", function
       | [VVaultHandle id; key; v] ->

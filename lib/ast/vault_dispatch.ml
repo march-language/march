@@ -14,9 +14,8 @@ let operation = function
 let stamp : (string -> Ast.expr list -> Ast.span -> (operation * string) option) ref =
   ref (fun _ _ _ -> None)
 
-let rewrite = function
-  | Ast.EApp (Ast.EVar name, args, sp) ->
-    (match !stamp name.txt args sp with
+let resolve name args sp =
+  match !stamp name args sp with
     | Some (op, stamp) ->
        let target, arity = match op with
          | Open -> "Vault.typed_open", 1
@@ -24,7 +23,13 @@ let rewrite = function
          | Set -> "Vault.typed_ns_set", 3
          | Get -> "Vault.typed_ns_get", 2
        in
-       if List.length args <> arity then None else
+       if List.length args = arity then Some (target, stamp) else None
+    | None -> None
+
+let rewrite = function
+  | Ast.EApp (Ast.EVar name, args, sp) ->
+    (match resolve name.txt args sp with
+    | Some (target, stamp) ->
        let stamp_span = { sp with file = "<vault-type>" } in
        Some (Ast.EApp
          (Ast.EVar { txt = target; span = stamp_span },

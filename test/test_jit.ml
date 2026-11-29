@@ -217,6 +217,18 @@ let test_repl_quiet_cap_ok () =
     Alcotest.(check bool) (Printf.sprintf "no Ok(()) echo (got: %s)" out) false
       (contains out "= Ok(())")
 
+let test_repl_named_vault () =
+  List.iter (fun backend ->
+    check_session ~backend "repl keeps a named Vault's annotated type"
+      [ "let vault : Vault(Int) = Authority.must(Vault.open(\"repl_type_probe\"))";
+        "Vault.set(vault, \"key\", 724)";
+        "Vault.get_or(Authority.must(Vault.open(\"repl_type_probe\")), \"key\", 0)";
+        "let found : Option(Vault(Int)) = Authority.must(Vault.whereis(\"repl_type_probe\"))";
+        "Option.is_some(found)";
+        ":quit" ]
+      ["= 724"; "= true"])
+    ["orc"; "clang"]
+
 (* The narrower control from the todo — two consecutive `fn` definitions.
    The todo believed this was healthy; it in fact crashed too, and it is the
    tightest form of the duplicate-symbol collision, so pin it directly. *)
@@ -1810,6 +1822,8 @@ let () =
         test_clang_fn_calls_let_lambda;
       Alcotest.test_case "orc_fn_calls_let_lambda" `Slow
         test_orc_fn_calls_let_lambda;
+      Alcotest.test_case "REPL keeps a named Vault's annotated type" `Slow
+        test_repl_named_vault;
     ];
     "repl_session", [
       Alcotest.test_case "fn redefinition (clang JIT)" `Slow
