@@ -3376,7 +3376,16 @@ let run_test_cmd args =
         | Error _ ->
           failwith ("doctest parse error in: " ^ src)
       in
-      March_desugar.Lemma_erase.erase_expr lemma_env (March_desugar.Desugar.desugar_expr expr)
+      let expr = March_desugar.Desugar.desugar_expr expr in
+      if March_ast.Calls.exists_subexpr
+           (function
+            | March_ast.Ast.EApp (March_ast.Ast.EVar name, _, _) ->
+              Option.is_some (March_ast.Vault_dispatch.operation name.txt)
+            | _ -> false) expr
+      then
+        ignore (March_typecheck.Typecheck.infer_expr
+          { test_tc_env with errors = March_errors.Errors.create () } expr);
+      March_desugar.Lemma_erase.erase_expr lemma_env expr
     in
     let (dt_total, dt_failed, dt_failures) =
       if !verbose then

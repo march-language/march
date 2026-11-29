@@ -110,8 +110,8 @@ mod PeerReaderLoopback do
   end
 
   fn main() needs IO.Console, IO.NetConnect, IO.NetListen, IO.Spawn, IO.Mut do
-    let _ = Vault.new("peer_reader_frames")
-    let _ = Vault.new("peer_reader_log")
+    let _ : Result(Vault(Int), CapError) = Vault.new("peer_reader_frames")
+    let _ : Result(Vault(List(String)), CapError) = Vault.new("peer_reader_log")
     let listen_fd = match tcp_listen(0) do
       Ok(fd) -> fd
       Err(e) -> panic("listen: " ++ e)
@@ -137,7 +137,8 @@ mod PeerReaderLoopback do
     println("node-a: wrote 3 frames in one burst")
 
     let _ = task_await(srv)
-    let _ = List.map(Vault.get_or(Authority.must(Vault.open("peer_reader_log")), "lines", Nil), fn l -> println(l))
+    let log : Vault(List(String)) = Authority.must(Vault.open("peer_reader_log"))
+    let _ = List.map(Vault.get_or(log, "lines", Nil), fn l -> println(l))
     tcp_close(conn_fd)
     run_until_idle()
     match get_actor_field(sink_pid, "got") do

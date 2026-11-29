@@ -326,9 +326,9 @@ jobs:
           cat > "$work/smoke.march" <<'MARCH'
           mod Smoke do
             needs IO.Console
-            fn main(_c : Cap(IO.Console)) do
+            fn main() : Unit needs IO.Console do
               let xs = List.map([1, 2, 3], fn x -> x * 2)
-              println("smoke " ++ int_to_string(List.length(xs)))
+              Authority.must(println("smoke " ++ int_to_string(List.length(xs))))
             end
           end
           MARCH
@@ -426,8 +426,8 @@ jobs:
           cat > "$work/hello.march" <<'MARCH'
           mod Hello do
             needs IO.Console
-            fn main(_c : Cap(IO.Console)) : Unit do
-              println("hi")
+            fn main() : Unit needs IO.Console do
+              Authority.must(println("hi"))
             end
           end
           MARCH
@@ -435,10 +435,10 @@ jobs:
           mod Tlsp do
             needs IO.Console
             needs IO.NetConnect.TLS
-            fn main(_c : Cap(IO.Console), _t : Cap(IO.NetConnect.TLS)) : Unit do
-              match Tls.client_ctx(Tls.default_client_config()) do
-                Ok(_) -> println("tls ctx ok")
-                Err(e) -> println("tls err " ++ Tls.error_to_string(e))
+            fn main() : Unit needs IO.Console, IO.NetConnect.TLS do
+              match Authority.must(Tls.client_ctx(Tls.default_client_config())) do
+                Ok(_) -> Authority.must(println("tls ctx ok"))
+                Err(e) -> Authority.must(println("tls err " ++ Tls.error_to_string(e)))
               end
             end
           end

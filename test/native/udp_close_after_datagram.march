@@ -70,7 +70,7 @@ mod UdpCloseAfterDatagram do
   end
 
   fn main() needs IO do
-    let _ = Authority.must(Vault.new("ucad"))
+    let _ : Vault(String) = Authority.must(Vault.new("ucad"))
     let from = sock()
     match rounds(0, from, 0, "") do
       (good, bad) ->

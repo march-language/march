@@ -1,2 +1,12 @@
 same table: 42
 other name is its own table
+new refused
+open refused
+whereis refused
+ns_get refused
+ns_set refused
+still intact: 42
+typed lookup: 51
+missing table
+list element mismatch refused
+name reused after close

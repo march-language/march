@@ -2303,6 +2303,9 @@ and eval_expr_inner (env : env) (e : expr) : value =
     let label = match name with Some n -> "?" ^ n.txt | None -> "?" in
     eval_error "typed hole `%s` reached the evaluator — the type checker should have caught this" label
 
+  | EApp _ when March_ast.Vault_dispatch.rewrite e <> None ->
+    eval_expr env (Option.get (March_ast.Vault_dispatch.rewrite e))
+
   | EApp (EVar ({ txt = "self"; _ } as n), [], _)
     when (match List.assoc_opt "self" env with Some (VPid _) -> true | _ -> false) ->
     (* `self()` inside an actor handler, where `self` is bound to this actor's

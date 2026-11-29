@@ -52,6 +52,7 @@ val run_expr :
     Updates the JIT state with the new binding.
     Raises [Failure] on compile or link error. *)
 val run_decl :
+  ?source:string ->
   t ->
   tc_env:March_typecheck.Typecheck.env ->
   is_fn_decl:bool ->

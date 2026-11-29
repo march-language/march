@@ -1,2 +1,6 @@
 collected: 1, 2, 3
 library: 1, 2, 3
+imported: 1, 2, 3
+imported head: 99
+prelude: 1
+transitive import: 11

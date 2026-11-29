@@ -1398,6 +1398,14 @@ This is especially useful for library code that should have no hidden state.
 
 **Reads need no capability.** A Vault table is in-memory: no part of what a `Vault.get`/`Vault.size`/`Vault.keys` lookup does escapes the process, so it exercises no ambient authority and needs no `needs IO.Mut`. What IS authority is turning a NAME into a table handle (`Vault.new`/`Vault.whereis`, the `File.open(path)` shape) and mutating state other actors observe (`Vault.set`, `Vault.set_ttl`, `Vault.drop`, `Vault.update`); those keep `needs IO.Mut`. Accepted trade-off: a read of shared mutable state is non-deterministic (it observes another actor's writes), so `needs` no longer signals "this function is not pure" for a reader. Authority stays auditable at the boundary, since some module still had to name the table and declare the capability to create or write it.
 
+A named Vault keeps its element type until it is closed. `Vault.new`,
+`Vault.open`, `Vault.whereis`, `Vault.ns_set` and `Vault.ns_get` return a
+`CapError` with `ByVaultType` if the requested type conflicts with the
+registered type. Call these functions directly where the element type can
+be inferred. In the REPL, or before storing any values, write an annotation
+such as `let table : Vault(Int) = Authority.must(Vault.open("counters"))`.
+For a callback, use a lambda that calls the function at its concrete type.
+
 ### IO.Registry: naming and finding actors
 {: #ioregistry-naming-and-finding-actors}
 

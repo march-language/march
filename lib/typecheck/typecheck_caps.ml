@@ -420,6 +420,7 @@ let name_arg_fns : (string * (string * int)) list = [
   (* The one other stdlib function that passes a caller's table name
      straight to a Vault open (`Vault.open(name)`). *)
   ("Config.new_store", ("IO.Mut", 0));
+  ("vault_acquire_typed", ("IO.Mut", 0));
   ("vault_new", ("IO.Mut", 0)); ("vault_whereis", ("IO.Mut", 0));
   ("vault_ns_set", ("IO.Mut", 0)); ("vault_ns_get", ("IO.Mut", 0));
   ("vault_ns_drop", ("IO.Mut", 0));

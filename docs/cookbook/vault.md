@@ -13,8 +13,10 @@ scrollmd: true
 
 ## Basic CRUD
 
+The first open fixes the table's value type. At the REPL, annotate the handle when you open it before adding values.
+
 ```march
-let v = Authority.must(Vault.new("my-store"))
+let v : Vault(String) = Authority.must(Vault.new("my-store"))
 
 Vault.set(v, "name", "Alice")
 Vault.get(v, "name")    -- Some("Alice")
@@ -30,7 +32,7 @@ Vault.get(v, "name")    -- None
 `Vault.update` applies a function to the current value atomically: no race between get and set. The callback receives the unwrapped value and is only called when the key exists:
 
 ```march
-let counter = Authority.must(Vault.new("counters"))
+let counter : Vault(Int) = Authority.must(Vault.new("counters"))
 Vault.set(counter, "hits", 0)
 
 Vault.update(counter, "hits", fn n -> n + 1)
@@ -45,7 +47,7 @@ Multiple actors can call `update` concurrently without conflict. If the key does
 `Vault.set_ttl` sets a key with an expiry. It takes `(store, key, value, ttl_secs)`; TTL is in **seconds**:
 
 ```march
-let v = Authority.must(Vault.new("sessions"))
+let v : Vault(String) = Authority.must(Vault.new("sessions"))
 Vault.set_ttl(v, "token", "abc123", 60)   -- expires after 60 seconds
 ```
 
@@ -56,9 +58,9 @@ Vault.set_ttl(v, "token", "abc123", 60)   -- expires after 60 seconds
 Different store names isolate keys completely:
 
 ```march
-let user_cache    = Authority.must(Vault.new("users"))
-let session_store = Authority.must(Vault.new("sessions"))
-let rate_limits   = Authority.must(Vault.new("rate-limits"))
+let user_cache    : Vault(String) = Authority.must(Vault.new("users"))
+let session_store : Vault(String) = Authority.must(Vault.new("sessions"))
+let rate_limits   : Vault(Int) = Authority.must(Vault.new("rate-limits"))
 ```
 
 ---
@@ -66,7 +68,7 @@ let rate_limits   = Authority.must(Vault.new("rate-limits"))
 ## Listing keys
 
 ```march
-let store = Authority.must(Vault.new("config"))
+let store : Vault(String) = Authority.must(Vault.new("config"))
 Vault.set(store, "host", "localhost")
 Vault.set(store, "port", "8080")
 
@@ -81,7 +83,7 @@ let keys = Vault.keys(store)    -- ["host", "port"]
 mod RateLimit do
   needs IO.Mut
   needs IO.Console
-  let store = Authority.must(Vault.new("rate-limit"))
+  let store : Vault(Int) = Authority.must(Vault.new("rate-limit"))
 
   fn check(client_ip : String, limit : Int) : Bool do
     let key = "hits:" ++ client_ip

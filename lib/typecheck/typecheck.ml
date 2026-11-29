@@ -2981,7 +2981,56 @@ let stdlib_only_fix name (name_span : Ast.span) env : Err.fix_kind option =
 
 (** [infer_expr env e] synthesises the type of [e], accumulating any
     errors into [env.errors]. *)
+let rec vault_element_key ty =
+  let children prefix types =
+    let keys = List.map vault_element_key types in
+    if List.exists Option.is_none keys then None
+    else Some (prefix ^ "[" ^ String.concat "," (List.filter_map Fun.id keys) ^ "]")
+  in
+  match repr ty with
+  | TCon ("Unit", []) | TTuple [] -> Some "unit"
+  | TCon (name, args) -> children (Printf.sprintf "con%S" name) args
+  | TTuple args -> children "tuple" args
+  | TArrow (a, b) -> children "arrow" [a; b]
+  | TRecord fields ->
+    let names = List.map (fun (name, _) -> Printf.sprintf "%S" name) fields in
+    children ("record(" ^ String.concat "," names ^ ")") (List.map snd fields)
+  | TNat n -> Some ("nat" ^ string_of_int n)
+  | TLin (_, t) | TRefine (t, _, _) -> vault_element_key t
+  | TChan _ | TNatOp _ | TVar _ | TError -> None
+
+(* The stdlib check may come from the persistent typechecking cache. Resolve
+   stamps from its solved span map as well as from freshly inferred calls. *)
+let vault_type_map = ref None
+
+let set_vault_type_map (env : env) =
+  let type_map = env.type_map in
+  let calls = env.vault_calls in
+  if not (Option.fold ~none:false ~some:(fun current -> current == type_map) !vault_type_map)
+  then begin
+    vault_type_map := Some type_map;
+    March_ast.Vault_dispatch.stamp := (fun name args sp ->
+      Option.map (fun op ->
+      let open March_ast.Vault_dispatch in
+      let at sp = Option.map repr (Hashtbl.find_opt type_map sp) in
+      let vault t = match repr t with TCon ("Vault", [v]) -> Some v | _ -> None in
+      let element = match op, args, at sp with
+        | Open, [_], Some (TCon ("Result", [t; _])) -> vault t
+        | Whereis, [_], Some (TCon ("Result", [t; _])) ->
+          (match repr t with TCon ("Option", [t]) -> vault t | _ -> None)
+        | Get, [_; _], Some (TCon ("Result", [t; _])) ->
+          (match repr t with TCon ("Option", [v]) -> Some v | _ -> None)
+        | Set, [_; _; v], _ -> at (span_of_expr v)
+        | _ -> None
+      in
+      (op, Option.value (Option.bind element vault_element_key) ~default:""))
+        (match Hashtbl.find_opt calls sp with
+         | Some (original, op) when original = name -> Some op
+         | _ -> None))
+  end
+
 let rec infer_expr env (e : Ast.expr) : ty =
+  set_vault_type_map env;
   let errors_mark = env.errors.Err.diagnostics in
   (match e with
    | Ast.EApp (Ast.EVar n, _, sp) when List.mem_assoc n.Ast.txt !stdlib_only ->
@@ -5419,6 +5468,41 @@ let rec infer_expr env (e : Ast.expr) : ty =
      && Err.error_since env.errors errors_mark then
     poison_linear_operands env e;
   Hashtbl.replace env.type_map (span_of_expr e) (repr result);
+  (match e with
+   | Ast.EApp (Ast.EVar callee, _, sp) ->
+     let member = Typecheck_nominal.short_of callee.txt in
+     let qualified = "Vault." ^ member in
+     (match March_ast.Vault_dispatch.operation qualified with
+      | Some op ->
+        let original = lookup_var qualified env in
+        let same_binding =
+          callee.txt = qualified ||
+          (match lookup_var callee.txt env, original with
+           | Some actual, Some original -> actual == original
+           | _ -> false)
+        in
+        let is_vault_source (sp : Ast.span) =
+          Filename.basename sp.file = "vault.march" &&
+          Typecheck_builtins.span_is_stdlib sp
+        in
+        let is_stdlib =
+          same_binding &&
+          (match StrMap.find_opt qualified env.qual_fn_arities with
+           | Some (_, decl) -> is_vault_source decl
+           | None ->
+             (match March_modules.Module_registry.ensure_loaded "Vault" with
+              | Some exports ->
+                List.exists (fun (entry : March_modules.Module_registry.export_entry) ->
+                  entry.ex_name = member &&
+                  Option.fold ~none:false
+                    ~some:(fun f -> is_vault_source f.Ast.fn_name.span)
+                    entry.ex_fn) exports.me_entries
+              | None -> false))
+        in
+        if is_stdlib then Hashtbl.replace env.vault_calls sp (callee.txt, op)
+        else Hashtbl.remove env.vault_calls sp
+      | None -> ())
+   | _ -> ());
   result
 
 (** [check_expr env e expected ~reason] verifies [e] has type [expected].
@@ -12926,7 +13010,10 @@ let check_stdlib_mediated_ceiling (env : env) (errors : Err.ctx)
   let is_foreign_cap c = c = "IO.Foreign" || c = "IO.Foreign.Blocking" in
   let is_stdlib q = Hashtbl.mem env.stdlib_fns q in
   let body_caps q = Option.value ~default:[] (Hashtbl.find_opt env.body_cap_closures q) in
-  let refs q = Option.value ~default:[] (Hashtbl.find_opt env.fn_refs q) in
+  let refs q =
+    Option.value ~default:[] (Hashtbl.find_opt env.fn_refs q)
+    |> List.filter_map (March_caps.Cap_rows.resolve_ref ~scopes:env.fn_scopes env.fn_refs q)
+  in
   (* Caps reachable from a STDLIB function through stdlib-only edges — its own
      body builtins plus those of the stdlib helpers it calls.  Stops at the
      first non-stdlib name (a user callee owns its own caps; an indirect
@@ -13860,6 +13947,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
   enforce_tail_calls_in_decls ~file_mod:m.Ast.mod_name.txt errors m.Ast.mod_decls;
   last_nonexhaustive_match_spans := !(final_env.nonexhaustive_match_spans);
   !capture_escape_hook ~raise_on_failure:true final_env errors m.Ast.mod_decls;
+  (* A type-only entry may never call [infer_expr] after loading a cached
+     stdlib environment. Lowering still needs the stdlib's solved Vault calls. *)
+  set_vault_type_map final_env;
   (errors, type_map, { final_env with record_names_snapshot = record_names_dump ();
                                       json_derive_sites })
 
@@ -14308,6 +14398,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
      `--shell` and in the editor's incremental check as by [check_module_core]. *)
   Typecheck_retire.check_module ~iter_expr errors m.Ast.mod_decls;
   check_capture_escapes ~raise_on_failure:false final_env errors m.Ast.mod_decls;
+  set_vault_type_map final_env;
   (errors, type_map)
 
 (** Like [check_module_with_env] but also returns the final typing env.

@@ -1029,9 +1029,13 @@ let note_alias_candidate (short : string) (target : string) : unit =
    parameter named e.g. [status] would be rewritten to [HttpServer.status]
    whenever [import HttpServer] is in scope, replacing every use of the
    local parameter with a global function reference. *)
-(** Bare function names DEFINED by the module currently being lowered.  A
-    same-module top-level fn shadows any import alias — including one another
-    module's import added to the (program-global) [_use_aliases] table.
+(** A bare function in the current scope is either defined by this module or
+    available from the unwrapped prelude in a combined program. *)
+type module_fn_origin = Defined_here | Ambient
+
+(** Bare function names in the module currently being lowered. A same-module
+    fn shadows any import alias. An ambient fn can be shadowed by an import
+    in this module, but still outranks the program-global alias fallback.
     Without this, e.g. CounterIsland.ssr's bare `render(state)` was rewritten
     to `Controller.render` (added by some other module's `import Controller`),
     silently calling the wrong function.
@@ -1051,16 +1055,23 @@ let note_alias_candidate (short : string) (target : string) : unit =
     env field reset fresh at the top of every [lower_module] call (the
     natural env-record idiom) would silently FIX (i.e. change) this.
     Preserved as a ref exactly. Filed: specs/todos.md. *)
-let _current_module_fns : (string, unit) Hashtbl.t ref = ref (Hashtbl.create 0)
+let _current_module_fns : (string, module_fn_origin) Hashtbl.t ref = ref (Hashtbl.create 0)
 
-(** Run [f] with [_current_module_fns] set to [names], restoring the previous
+let module_fn_scope ?(ambient = []) names =
+  let tbl = Hashtbl.create (List.length names + List.length ambient) in
+  List.iter (fun n -> Hashtbl.replace tbl n Ambient) ambient;
+  List.iter (fun n -> Hashtbl.replace tbl n Defined_here) names;
+  tbl
+
+(** Run [f] with [_current_module_fns] set to [scope], restoring the previous
     table afterwards (so nested module lowering composes correctly). *)
-let with_current_module_fns (names : string list) (f : unit -> 'a) : 'a =
+let with_module_fn_scope scope f =
   let saved = !_current_module_fns in
-  let tbl = Hashtbl.create (List.length names) in
-  List.iter (fun n -> Hashtbl.replace tbl n ()) names;
-  _current_module_fns := tbl;
+  _current_module_fns := scope;
   Fun.protect ~finally:(fun () -> _current_module_fns := saved) f
+
+let with_current_module_fns names f =
+  with_module_fn_scope (module_fn_scope names) f
 
 (** Bare function names defined by the modules LEXICALLY ENCLOSING the one
     currently being lowered (every level out to, but not including, the
@@ -1196,19 +1207,12 @@ let resolve_use_alias (env : env) (name : string) : string =
   else match Hashtbl.find_opt !_builtin_shadows name with
   | Some renamed -> renamed
   | None ->
-  if Hashtbl.mem !_current_module_fns name then name
-  (* A bulk `import Mod` registers every public fn of Mod as an unqualified
-     alias (see [register_aliases] / the DUse cases).  When one of those short
-     names is a compiler builtin — e.g. [to_string], which has a generic
-     value→string impl AND type-specific functions like [Bytes.to_string] — the
-     alias would hijack the builtin PROGRAM-WIDE (the alias table is global): a
-     later polymorphic call such as [to_string(v)] in an unrelated module would
-     be rewritten to that one concrete impl and then crash on a value of the
-     wrong type (e.g. a String matched as a Bytes(List(Int))).  The builtin must
-     always win — matching the typechecker (which binds the polymorphic builtin)
-     and the interpreter — so never resolve a builtin name through the alias
-     table. *)
-  else if Defun.StringSet.mem name Defun.builtin_names then name
+  let fn_origin = Hashtbl.find_opt !_current_module_fns name in
+  if fn_origin = Some Defined_here then name
+  (* Preserve intrinsic names such as [to_string] against import aliases
+     like [Bytes.to_string]. When a name also has an ambient definition
+     ([head], for example), its lexical import still takes precedence. *)
+  else if fn_origin = None && Defun.StringSet.mem name Defun.builtin_names then name
   (* The current module's OWN imports take precedence over the program-global
      table, so [import Connection] in this module resolves [close] to
      Connection.close even if another module globally registered Db.close. *)
@@ -1218,6 +1222,9 @@ let resolve_use_alias (env : env) (name : string) : string =
   (* A bare call to a fn of a lexically enclosing module: keep it bare here;
      [Lower_decls.rename_scoped_vars] qualifies it with that module's prefix. *)
   if Hashtbl.mem !_enclosing_module_fns name then name else
+  (* Ambient top-level functions are visible unless this module imported a
+     same-named function itself. Imports elsewhere do not hide them. *)
+  if fn_origin = Some Ambient then name else
   (* The GLOBAL [_use_aliases] table is populated program-wide by EVERY module's
      bulk imports (e.g. a `import Bastion` in one module registers the dotted
      short name `Logger.debug` -> `Bastion.Logger.debug`).  Consulting it for a

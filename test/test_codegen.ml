@@ -18847,6 +18847,7 @@ declare ptr  @march_iolist_hash_fnv1a(ptr %iol)
 ; Vault (key-value store) builtins
 declare ptr  @march_vault_new(ptr %name)
 declare ptr  @march_vault_whereis(ptr %name)
+declare ptr  @march_vault_acquire_typed(ptr %name, ptr %type, i64 %create)
 declare ptr  @march_vault_set(ptr %table, ptr %key, ptr %value)
 declare ptr  @march_vault_set_ttl(ptr %table, ptr %key, ptr %value, i64 %ttl)
 declare i64  @march_vault_put_new(ptr %table, ptr %key, ptr %value, i64 %ttl)

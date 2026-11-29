@@ -186,10 +186,14 @@ let load_stdlib_file_for_test name =
    partial-stdlib eval so a migrated program resolves it. *)
 let authority_decl_for_eval = lazy (load_stdlib_file_for_test "authority.march")
 
-let eval_with_stdlib decls src =
+let eval_with_stdlib ?(infer_types = false) decls src =
   let m = parse_and_desugar src in
   let decls = Lazy.force authority_decl_for_eval :: decls in
   let m = { m with March_ast.Ast.mod_decls = decls @ m.March_ast.Ast.mod_decls } in
+  if infer_types then begin
+    March_typecheck.Typecheck_builtins.note_stdlib_decls decls;
+    ignore (March_typecheck.Typecheck.check_module m)
+  end;
   March_eval.Eval.eval_module_env m
 
 let vint = function March_eval.Eval.VInt n -> n | _ -> failwith "expected VInt"
@@ -2333,7 +2337,7 @@ let eval_with_simd src =
 (* ── Vault stdlib tests ─────────────────────────────────────────────────── *)
 
 let vault_decl = lazy (load_stdlib_file_for_test "vault.march")
-let eval_with_vault src = eval_with_stdlib [Lazy.force vault_decl] src
+let eval_with_vault src = eval_with_stdlib ~infer_types:true [Lazy.force vault_decl] src
 
 let eval_with_base64 src =
   let decl = load_stdlib_file_for_test "base64.march" in

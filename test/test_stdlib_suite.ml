@@ -7563,7 +7563,7 @@ let test_vault_set_get () =
 let test_vault_get_missing () =
   let env = eval_with_vault {|mod Test do
     fn f() do
-      let t = Authority.must(Vault.new("cache"))
+      let t : Vault(Int) = Authority.must(Vault.new("cache"))
       Vault.get(t, "nobody")
     end
   end|} in
@@ -7601,7 +7601,7 @@ let test_vault_update () =
 let test_vault_update_noop_on_missing () =
   let env = eval_with_vault {|mod Test do
     fn f() do
-      let t = Authority.must(Vault.new("empty_t"))
+      let t : Vault(Int) = Authority.must(Vault.new("empty_t"))
       Vault.update(t, "absent", fn n -> n + 1)
       Vault.size(t)
     end
@@ -7739,7 +7739,7 @@ let test_vault_keys_empty_table () =
       end
     end
     fn f() do
-      let t = Authority.must(Vault.new("keys_test_empty"))
+      let t : Vault(Int) = Authority.must(Vault.new("keys_test_empty"))
       count(Vault.keys(t))
     end
   end|} in

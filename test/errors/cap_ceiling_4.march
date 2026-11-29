@@ -19,7 +19,7 @@ mod Main do
   use Vault
 
   fn main() do
-    let _ = Vault.new("t")
+    let _ : Result(Vault(Int), CapError) = Vault.new("t")
     ()
   end
 end

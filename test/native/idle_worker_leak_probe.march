@@ -119,7 +119,7 @@ mod Main do
     st2.n
   end
 
-  pfn vtbl() do
+  pfn vtbl() : Vault(Bool) do
     match Authority.must(Vault.whereis("idle_worker_leak_probe")) do
       Some(t) -> t
       None    -> Authority.must(Vault.new("idle_worker_leak_probe"))

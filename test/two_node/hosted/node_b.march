@@ -69,7 +69,7 @@ mod HostedNodeB do
 
   fn main() needs IO do
     println("node-b: up")
-    let _ = Vault.new("hosted_holds")
+    let _ : Vault(Int) = Authority.must(Vault.new("hosted_holds"))
     let pc = spawn(ConsActor)
     let start = fn s ->
       let _ = send(pc, StartC(s))

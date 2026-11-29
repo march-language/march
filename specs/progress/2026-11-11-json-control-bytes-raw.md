@@ -1,3 +1,9 @@
+# Resolution
+
+Fixed in the string escaper shared by JSON object keys and values. Regression tests cover all 32 control bytes and retain the short forms for the five standard escapes.
+
+## Original report
+
 `[P2]` Json.to_string writes control bytes below 0x20 raw, producing invalid JSON (2026-11-11)
 
 `Json.to_string` escapes only `"`, `\`, `\n`, `\r`, `\t`, `\b`, `\f`. Every other byte below 0x20 is copied through, which RFC 8259 forbids, so strict parsers reject the output. `Json.parse` is lenient and reads the raw bytes back, so the module's own round trip hides it.

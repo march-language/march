@@ -1083,6 +1083,16 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
           | _ -> false) ->
     lower_expr env self_var
 
+  | Ast.EApp (Ast.EVar name, args, sp)
+    when March_ast.Vault_dispatch.resolve name.txt args sp <> None ->
+    let target, stamp = Option.get (March_ast.Vault_dispatch.resolve name.txt args sp) in
+    (* The generated callee has no inferred signature of its own at this
+       site. Preserve the original result type so Perceus can drop it. *)
+    let arg_tys = List.map (ty_of_expr env) args @ [Tir.TString] in
+    lower_atoms_k env args (fun atoms ->
+      stdlib_call env target arg_tys (ty_of_span env sp)
+        (atoms @ [Tir.ALit (Ast.LitString stamp)]))
+
   (* The typed remote send: the typechecker recorded the message type per
      site (Typecheck_caps.check_node_send_sites); rewrite to the explicit
      form and lower THAT, so downstream sees an ordinary call of a stdlib

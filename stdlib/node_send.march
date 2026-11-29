@@ -247,7 +247,7 @@ mod NodeSend do
   -- dispatch, which mints the actor's own constructor (a library cannot
   -- name it). One table per node process; the seq space is the caller's.
 
-  pfn pending() do
+  pfn pending() : Vault(Pid) do
     match Authority.must(Vault.whereis("node_send_pending")) do
       Some(t) -> t
       None -> Authority.must(Vault.new("node_send_pending"))

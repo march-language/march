@@ -1,3 +1,30 @@
+# Resolution
+
+Named Vault acquisition now checks the requested element type and the table
+name together. The compiler supplies the solved element type to both the
+interpreter and native runtime, including string namespace reads and writes.
+A mismatch is refused before a handle or value crosses the boundary. The
+native registry checks the stamp while holding its name lock, and the runtime
+keeps its raw tables separate from user Vaults.
+
+An open must be a direct call with a concrete element type so the compiler
+can supply the stamp. When inference needs help, annotate the handle or use
+a lambda with a concrete type inside it. Untyped lookups can still report a
+missing table.
+
+The native REPL carries binding annotations into JIT fragments and uses
+distinct source spans for successive inputs. The topology runner's generic
+spare-actor table keeps its handle private and creates no name entry.
+
+The backend parity regression covers same-type reuse, conflicting opens and
+namespace operations, nested element types, a typed lookup, and reopening a
+name after close. The actor-registry fixture checks namespace isolation while
+keeping its test-only raw retirement check.
+The allocation golden covers repeated namespace operations and closing newly
+created names. A leaderless cluster run checks steady-state heap usage.
+
+## Original report
+
 `[P2]` A Vault's element type is not part of its identity: the interpreter can mint a `PeerRegistry.Fd` (2026-11-13)
 
 Found by the ocap phase 2b final re-review (I3,

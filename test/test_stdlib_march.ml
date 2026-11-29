@@ -228,6 +228,14 @@ let parse_test_file filename =
   let m = March_parser.Parse.module_of_lexbuf lexbuf in
   March_desugar.Desugar.desugar_module m
 
+let stdlib_types = lazy (
+  let decls = Lazy.force all_stdlib_decls in
+  March_typecheck.Typecheck_builtins.note_stdlib_decls decls;
+  let open March_ast.Ast in
+  let m = { mod_name = { txt = "Stdlib"; span = dummy_span }; mod_decls = decls } in
+  let (_, _, env) = March_typecheck.Typecheck.check_module_core m in
+  env)
+
 (** Run a stdlib test file using the native test runner.
     [test_filename] is the basename of the file under test/stdlib/.
     Collects all [test "..."] blocks and runs them via [run_tests]. *)
@@ -235,6 +243,7 @@ let run_stdlib_test test_filename _mod_name () =
   March_eval.Eval.reset_scheduler_state ();
   let stdlib = Lazy.force all_stdlib_decls in
   let m = parse_test_file test_filename in
+  ignore (March_typecheck.Typecheck.check_module_core ~seed_env:(Lazy.force stdlib_types) m);
   (* Prepend stdlib so user code can reference Http.*, Test.*, etc. *)
   let m' = { m with March_ast.Ast.mod_decls = stdlib @ m.March_ast.Ast.mod_decls } in
   let (total, n_failed, _) =

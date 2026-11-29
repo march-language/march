@@ -410,6 +410,9 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_vault_new(ptr %name)" };
   { march_name = "vault_whereis"; c_name = Some "march_vault_whereis"; ret_ty = Some (Tir.TCon ("Option", [Tir.TPtr Tir.TUnit]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_vault_whereis(ptr %name)" };
+  { march_name = "vault_acquire_typed"; c_name = Some "march_vault_acquire_typed";
+    ret_ty = Some (Tir.TCon ("Result", [Tir.TCon ("Option", [Tir.TPtr Tir.TUnit]); Tir.TString]));
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_vault_acquire_typed(ptr %name, ptr %type, i64 %create)" };
   { march_name = "vault_set"; c_name = Some "march_vault_set"; ret_ty = Some Tir.TUnit;
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_vault_set(ptr %table, ptr %key, ptr %value)" };
   { march_name = "vault_set_ttl"; c_name = Some "march_vault_set_ttl"; ret_ty = Some Tir.TUnit;
@@ -1769,6 +1772,7 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PComment "; Vault (key-value store) builtins";
   PDeclare "march_vault_new";
   PDeclare "march_vault_whereis";
+  PDeclare "march_vault_acquire_typed";
   PDeclare "march_vault_set";
   PDeclare "march_vault_set_ttl";
   PDeclare "march_vault_put_new";

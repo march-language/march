@@ -114,9 +114,10 @@ type vault_table =
   Eval_runtime.vault_table = {
   vt_id : int;
   vt_name : string;
+  vt_element_type : string option;
   vt_shards : vault_shard array;
 }
-val vault_make_table : int -> string -> vault_table
+val vault_make_table : ?element_type:string -> int -> string -> vault_table
 val vault_registry : (int, vault_table) Hashtbl.t
 val vault_next_id : int ref
 val vault_shard_for : string -> vault_shard array -> vault_shard

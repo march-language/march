@@ -1,5 +1,11 @@
 -- A library module whose `reverse` shares the prelude's name and does not
 -- reverse (see ../entry.march).
 mod ShadowLib do
+  import NestedShadow
+
+  pfn unwrap_or(_opt : Option(Int), fallback : Int) : Int do fallback + 99 end
+
+  fn nested_identity(x : Int) : Int do identity(x) end
   fn reverse(xs : List(Int)) : List(Int) do xs end
+  fn head(_xs : List(Int)) : Int do 99 end
 end

@@ -1,3 +1,6 @@
 register a: true
+listed before kill: true
+internal table hidden: true
 raw table has key before kill: true
+listed after kill: false
 raw table has key after kill: false
