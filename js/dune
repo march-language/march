@@ -20,6 +20,7 @@
   march_desugar
   march_typecheck
   march_eval
+  str
   js_of_ocaml)
  ; --effects=cps: CPS-compile the whole interpreter. Under the default
  ; (direct-style) backend every March call is a stack of JS frames

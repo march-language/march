@@ -39,7 +39,10 @@ mod ClusterStopLoopback do
   end
 
   -- NodeQueue's local sinks, process-wide: one per live loopback link.
-  pfn sinks() : Int do List.length(Vault.keys(Authority.must(Vault.open("node_queue_sinks")))) end
+  pfn sinks() : Int do
+    let table : Vault(Bytes -> Unit) = Authority.must(Vault.open("node_queue_sinks"))
+    List.length(Vault.keys(table))
+  end
 
   -- The loopback writer drops its sink in its own turn, after stop returns.
   pfn wait_sinks(n : Int, left : Int) : Int do

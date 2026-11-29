@@ -38,7 +38,8 @@ mod ClusterApOfferRetire do
   -- The server of phase 3 waits for the test's go before answering, so the
   -- session is still running when its offer is closed.
   pfn wait_go(left : Int) : () do
-    if Vault.get(Authority.must(Vault.open("retire_go")), "go") != None do ()
+    let gate : Vault(Int) = Authority.must(Vault.open("retire_go"))
+    if Vault.get(gate, "go") != None do ()
     else if left <= 0 do panic("never told to go") else
       sleep_ms(10)
       wait_go(left - 10)

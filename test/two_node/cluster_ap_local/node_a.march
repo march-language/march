@@ -143,7 +143,7 @@ mod ClusterApLocal do
             retired("offered sessions", before)
             SessionNode.close_offer(o)
         end
-        let _ = Vault.new("ap_local_holds")
+        let _ : Vault(Int) = Authority.must(Vault.new("ap_local_holds"))
         let srv = spawn(PingServer)
         match Hosted_Run.offer_hosted_Server(h, 4, srv,
                 fn (sid, s) -> do

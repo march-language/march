@@ -593,7 +593,7 @@ let fresh_result_builtins : string list =
   [ (* never return *)
     "panic_"; "unreachable_"; "todo_";
     (* a fresh, empty container *)
-    "vault_new"; "ring_buf_make";
+    "vault_new"; "vault_acquire_typed"; "ring_buf_make";
     (* a fresh handle: an ordinary handle holds nothing (design §4.4) *)
     "handle_new";
     (* a pid: holding one adds nothing to a set (design §2) *)

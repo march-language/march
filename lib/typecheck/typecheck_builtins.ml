@@ -345,10 +345,12 @@ let builtin_cap_table : (string * string) list = [
   ("get_work_pool",         "IO.Spawn");
   (* Vault is IN MEMORY: nothing a read does escapes the process, so a lookup
      carries no ambient authority and needs no capability. What IS authority is
-     (a) turning a NAME into a table handle — vault_new/vault_whereis, the
+     (a) turning a NAME into a table handle — vault_acquire_typed and the raw
+     vault_new/vault_whereis, the
      File.open(path) shape — and (b) mutating state other actors observe.
      Those keep IO.Mut. See lib/caps/cap_symbols.ml for the full note. *)
   (* IO.Mut — shared mutable state via Vault *)
+  ("vault_acquire_typed",   "IO.Mut");
   ("vault_new",             "IO.Mut");
   ("vault_set",             "IO.Mut");
   ("vault_set_ttl",         "IO.Mut");
