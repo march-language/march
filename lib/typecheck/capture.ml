@@ -592,7 +592,8 @@ let scope_own (own : S.t) (lit : S.scope option) : S.t =
 let fresh_result_builtins : string list =
   [ (* never return *)
     "panic_"; "unreachable_"; "todo_";
-    (* a fresh, empty container *)
+    (* empty containers and Vault slots whose contents are tracked through
+       writes. Existing named tables are accounted for in [call_named]. *)
     "vault_new"; "vault_acquire_typed"; "ring_buf_make";
     (* a fresh handle: an ordinary handle holds nothing (design §4.4) *)
     "handle_new";
@@ -1511,6 +1512,14 @@ and call_named (s : st) (c : ctx) (n : Ast.name) (key : string) (args : Ast.expr
             add_unknown s.store c.own ~cause:"an authority check of a computed kind" sp;
           finish a.a_result (List.length a.a_params))
        pick);
+  (* An open or lookup may return a table populated elsewhere. A concrete
+     element type does not determine the capture set of those values. *)
+  (match key with
+   | "Vault.open" | "Vault.whereis" | "Vault.ns_get"
+     when List.exists (fun (_, body) -> Typecheck_builtins.span_is_stdlib (span_of_expr body))
+            (bodies_of s key) ->
+     builtin_flows s c [] sp join
+   | _ -> ());
   join
 
 (* A resolved name with no body of its own. *)

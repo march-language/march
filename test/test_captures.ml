@@ -275,7 +275,13 @@ let test_vault_invariant () =
       "  fn main() do\n    let v = Authority.must(Vault.new(\"capt_t\"))\n    let g = fn s -> Authority.ignore(println(s))\n    let h = fn s -> Authority.ignore(File.read(s))\n    Vault.set(v, \"a\", g)\n    Vault.set(v, \"b\", h)\n    let back = Vault.get(v, \"a\")\n    back\n  end"
   in
   Alcotest.(check bool) "what is read back has every stored closure's set" true
-    (contains (let_ty r "back") "Option((String -> () needs IO.Console, IO.FileRead))")
+    (contains (let_ty r "back") "Option((String -> () needs IO.Console, IO.FileRead))");
+  let lookup =
+    dump
+      "  fn lookup() do\n    let existing : Vault(String -> Unit) = Authority.must(Vault.open(\"capt_existing\"))\n    let found = Vault.get(existing, \"a\")\n    found\n  end"
+  in
+  Alcotest.(check bool) "a named open may return closures with unknown captures" true
+    (contains (let_ty lookup "found") "String -> () needs ?")
 
 let test_toplevel_restrict_not_narrowed () =
   (* Found by the soundness oracle (restrict_module_level_closure_captures_nothing):
