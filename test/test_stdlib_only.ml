@@ -374,7 +374,8 @@ let task8_raw_builtins = [
     "unix_time"; "unix_time_ms"; "uuid_v7"; "random_bytes"; "stdlib_random_bytes"; "uuid_v4";
     "signal_watch"; "signal_raise_self";
     "task_spawn"; "task_spawn_link"; "task_spawn_steal"; "task_spawn_with_cancel";
-    "vault_new"; "vault_whereis"; "vault_ns_set"; "vault_ns_get"; "vault_ns_drop" ]
+    "vault_acquire_typed"; "vault_new"; "vault_whereis"; "vault_ns_set"; "vault_ns_get";
+    "vault_ns_drop" ]
 
 (* The shipped table: the four reference-forging builtins, each pointing at
    the `Actor` wrapper that takes a `Cap(Actor.Introspect)`. Every suggestion
@@ -383,8 +384,7 @@ let task8_raw_builtins = [
 let test_shipped_table () =
   let gated = List.map fst !TB.stdlib_only in
   Alcotest.(check (list string)) "the four forging builtins, the epoch holds and the drain flag are gated"
-    ([ "vault_acquire_typed";
-      "pid_of_int"; "actor_pid_indices"; "observe_query"; "observe_count_send"; "actor_inspect"; "actor_whereis"; "actor_registered";
+    ([ "pid_of_int"; "actor_pid_indices"; "observe_query"; "observe_count_send"; "actor_inspect"; "actor_whereis"; "actor_registered";
       "epoch_hold"; "epoch_release"; "epoch_draining"; "epoch_drain"; "epoch_hold_next_spawn"; "epoch_holds";
       "delivery_origin_set"; "delivery_origin_clear"; "delivery_failed_watch";
       (* ocap phase 1: the capability check point (stdlib/authority.march) *)
@@ -413,7 +413,6 @@ let test_shipped_table () =
                                                      "cap_check_raw";
                                                      "cap_layers"; "cap_set_launch"; "cap_save"; "cap_restore"; "cap_push"; "cap_enter"; "cap_grant_text";
                                                      "cap_cwd"; "cap_launch_fail";
-                                                     "vault_acquire_typed";
                                                      (* ocap phase 7: pid_of_int's wrapper is the checked
                                                         Actor.pid_from_int (asserted below); the mock
                                                         registry points at `mock` blocks *)
@@ -424,8 +423,6 @@ let test_shipped_table () =
        !TB.stdlib_only);
   Alcotest.(check bool) "pid_of_int suggestion names Actor.pid_from_int" true
     (contains ~needle:"`Actor.pid_from_int(n)`" (List.assoc "pid_of_int" !TB.stdlib_only));
-  Alcotest.(check bool) "typed Vault acquisition points to the Vault API" true
-    (contains ~needle:"`Vault`" (List.assoc "vault_acquire_typed" !TB.stdlib_only));
   List.iter (fun name ->
       Alcotest.(check bool) (name ^ " suggestion names mock") true
         (contains ~needle:"`mock SCOPE with HANDLER do ... end`" (List.assoc name !TB.stdlib_only)))
@@ -501,7 +498,8 @@ end|} in
   refused "process_env"
     "`process_env` is internal to the standard library; use `Process.env` (or `System.env`)." ctx;
   refused "vault_new" "`vault_new` is internal to the standard library; use `Vault.new`." ctx;
-  refused "vault_acquire_typed" "`vault_acquire_typed` is internal to the standard library" ctx;
+  refused "vault_acquire_typed"
+    "`vault_acquire_typed` is internal to the standard library; use `Vault.new`" ctx;
   refused "print" "`print` is internal to the standard library; use `IO.write`." ctx;
   refused "random_bytes"
     "`random_bytes` is internal to the standard library; use `Crypto.random_bytes`." ctx;
