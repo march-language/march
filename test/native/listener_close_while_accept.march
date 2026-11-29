@@ -26,7 +26,7 @@ mod ListenerCloseWhileAccept do
   end
 
   fn main() needs IO do
-    let _ = Authority.must(Vault.new("lcwa"))
+    let _ : Vault(String) = Authority.must(Vault.new("lcwa"))
     let l = match Authority.must(Socket.listen(0)) do
       Ok(l) -> l
       Err(e) -> panic("listen: " ++ Socket.error_message(e))

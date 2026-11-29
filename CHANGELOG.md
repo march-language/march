@@ -21,6 +21,16 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- Named Vaults keep their element type until closed. A conflicting open,
+  lookup, or namespace operation returns `ByVaultType`. Calls that create
+  a named table need an inferred or annotated element type, including in the
+  REPL. Pass a lambda with a concrete element type when a callback opens a Vault.
+- An entry module's unqualified calls now resolve its imports the same way in
+  compiled and interpreted code, including when the prelude defines the same name.
+- JSON serialization escapes every control byte in object keys and string values.
+- MessagePack decoding rejects signed and unsigned integers outside the `Int`
+  range instead of wrapping them.
+
 - WASM modules declare the runtime calls they reach, including native array
   access fallbacks supplied by an embedder.
 - WASM extern declarations use the same scalar and pointer types as their

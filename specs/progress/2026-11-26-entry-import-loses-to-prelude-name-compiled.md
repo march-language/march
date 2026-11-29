@@ -1,3 +1,9 @@
+# Resolution
+
+Fixed by distinguishing entry definitions from ambient declarations during TIR lowering. The native and compiled-test fixture checks prelude collisions, import ordering, and private helpers.
+
+## Original report
+
 `[P2]` Compiled: an entry module's bare call to a name it imports loses to a
 prelude function of that name
 

@@ -1083,6 +1083,9 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
           | _ -> false) ->
     lower_expr env self_var
 
+  | Ast.EApp _ when March_ast.Vault_dispatch.rewrite e <> None ->
+    lower_expr env (Option.get (March_ast.Vault_dispatch.rewrite e))
+
   (* The typed remote send: the typechecker recorded the message type per
      site (Typecheck_caps.check_node_send_sites); rewrite to the explicit
      form and lower THAT, so downstream sees an ordinary call of a stdlib

@@ -114,6 +114,7 @@ let table : (string * string) list = [
      capability, and the handle flows through explicit signatures. *)
   (* IO.Mut — shared mutable state via Vault *)
   ("march_vault_new",              "IO.Mut");
+  ("march_vault_acquire_typed",    "IO.Mut");
   ("march_vault_set",              "IO.Mut");
   ("march_vault_set_ttl",          "IO.Mut");
   ("march_vault_drop",             "IO.Mut");

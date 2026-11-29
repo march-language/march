@@ -336,6 +336,7 @@ type env = {
   (** ["fn|Iface"] -> the span of that function's [when Iface(..)] bound, so a
       [missing_impl] at a call can say where the requirement comes from *)
   type_map : (Ast.span, ty) Hashtbl.t;
+  vault_calls : (Ast.span, (string * March_ast.Vault_dispatch.operation)) Hashtbl.t;
   json_derive_sites : (string * Ast.span) list;
   (** Every `derive Json` this env's check has seen, as (declaring-module-
       qualified type name, derive site).  Carried forward like
@@ -928,7 +929,7 @@ let make_env errors type_map = {
   vars = StrMap.empty; types = StrMap.empty; ctors = StrMap.empty; records = StrMap.empty;
   ty_aliases = StrMap.empty;
   level = 0; lin = [];
-  errors; pending_constraints = ref []; decl_sites = Hashtbl.create 16; type_map; record_names_snapshot = []; json_derive_sites = [];
+  errors; pending_constraints = ref []; decl_sites = Hashtbl.create 16; type_map; vault_calls = Hashtbl.create 64; record_names_snapshot = []; json_derive_sites = [];
   refs = ref []; current_decl = ref "";
   scheme_witnesses = Hashtbl.create 64;
   inst_witnesses = Hashtbl.create 256;
@@ -1111,11 +1112,10 @@ let rec demote_to_monomorphic (t : ty) : unit =
 
     Applied at the three generalization sites where a handle can be bound
     without the user saying what it holds: block [let] and top-level [let] with
-    no annotation, and a [fn] with no return annotation.  Writing the
-    annotation ([fn open(name) : Vault(v)]) is the deliberate opt-out and is
-    what [Vault.new]/[Vault.open]/[Vault.whereis]
-    use — a name-keyed global table genuinely mints handles at any element
-    type, and that erasure is now explicit and greppable instead of ambient.
+    no annotation, and a [fn] with no return annotation. An explicit generic
+    signature can describe a family of typed handles. Named Vault operations
+    still require the concrete element type at their use site and check it
+    against the registered table.
 
     Scoped to [Vault] on purpose: no type that does not mention [Vault]
     anywhere changes generalization behaviour by one variable. *)
@@ -2457,7 +2457,8 @@ let unknown_ctor_hint ?need (name : string) (env : env) : string =
     [Typecheck_builtins.stdlib_only]; it lives here because [bind_var] below
     consults it and [Typecheck_builtins] depends on this module. *)
 let stdlib_only_hand_written : (string * string) list =
-    [ ("pid_of_int",
+    [ ("vault_acquire_typed", "use the typed name operations in `Vault`");
+      ("pid_of_int",
        "use `Actor.pid_from_int(n)` (a checked operation under `Actor.Introspect`)");
       ("actor_pid_indices", "use `Actor.list(cap)` (see `Actor.introspect`)");
       ("observe_query", "use the `Recon` module (see `Actor.introspect`)");

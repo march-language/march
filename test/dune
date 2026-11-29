@@ -2200,7 +2200,8 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 
 ; A stdlib body lowered late still resolves names as of its declaration: the
 ; entry's `import ShadowLib` (whose `reverse` does not reverse) must not
-; reach `Result.collect`'s bare `reverse`.
+; reach `Result.collect`'s bare `reverse`. The import wins over the prelude
+; in the entry module, and a transitive import leaves the prelude visible.
 (rule
  (targets native_lazy_lower_shadow native_lazy_lower_shadow.out)
  (deps (file %{exe:../bin/main.exe})
@@ -2218,6 +2219,22 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/lazy_lower_shadow.expected native_lazy_lower_shadow.out)))
+
+(rule
+ (targets native_lazy_lower_shadow_tests)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (glob_files_rec native/lazy_lower_shadow/*.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_LIB_PATH native/lazy_lower_shadow/lib
+   (run %{exe:../bin/main.exe} --compile --test -o native_lazy_lower_shadow_tests
+        native/lazy_lower_shadow/entry.march))))
+
+(rule
+ (alias runtest)
+ (deps native_lazy_lower_shadow_tests)
+ (action (run ./native_lazy_lower_shadow_tests)))
 
 ; A program with no root: the prune fails open, so every deferred body must
 ; be lowered.  The IR is compared with eager lowering's (same file name, two
@@ -7818,6 +7835,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
        (file ../runtime/march_deque.h)
        (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
        (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (source_tree ../stdlib)
        (file native/vault_new_same_name.march))
  (action
   (progn
@@ -13971,7 +13989,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 ; test/native/actor_registry_retire.march's usage note and the Task 5
 ; report for the before/after). The genuine COMPILED-side discriminator
 ; is the sibling fixture below, actor_registry_retire_vault.march, which
-; reads the raw (non-liveness-filtered) registry table directly.
+; reads the raw registry keys through its test-only runtime extern.
 (rule
  (targets native_actor_registry_retire native_actor_registry_retire.out)
  (deps (file %{exe:../bin/main.exe})
@@ -13996,15 +14014,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/actor_registry_retire.expected native_actor_registry_retire.out)))
 
-; ── Named registry (Task 5 fix round 1): retire, observed on the RAW table
-; (compiled-only — see the .march file's own header comment for why this
-; has no interpreted counterpart). Reads the runtime's forward registry
-; table ("$actor_registry") directly via Vault.whereis/Vault.keys, which
-; are NOT liveness-filtered — the one assertion that actually fails if
-; do_actor_death's registry_retire_actor(actor) call is removed (verified:
-; commenting it out flips "raw table has key after kill" from false to
-; true; see the Task 5 report for the full before/after). Needs IO.Mut
-; (Vault.whereis is a naming op), hence the 2-cap main signature.
+; The public typed Vault namespace must not expose the actor registry.
+; The fixture separately inspects the raw registry through its runtime extern
+; to prove retirement actually removes the key, even without liveness filtering.
 (rule
  (targets native_actor_registry_retire_vault native_actor_registry_retire_vault.out)
  (deps (file %{exe:../bin/main.exe})

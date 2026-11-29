@@ -16,6 +16,7 @@
 
 #include "march_runtime.h"
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -1069,6 +1070,7 @@ static inline vault_shard *vault_shard_for(vault_data *vd, uint32_t bucket) {
 /* Named vault registry */
 typedef struct vault_reg_entry {
     char                  *name;
+    char                  *element_type; /* NULL for runtime-owned tables */
     void                  *handle; /* March heap object */
     struct vault_reg_entry *next;
 } vault_reg_entry;
@@ -1295,25 +1297,36 @@ static vault_node *vault_find(vault_data *vd, const char *key, int64_t now_ms) {
 
 /* ── march_vault_new ──────────────────────────────────────────────────── */
 
-void *march_vault_new(void *name_val) {
+static void *vault_acquire(void *name_val, const char *element_type, bool create,
+                           bool *type_mismatch) {
     char *name = vault_key_cstr(name_val);
     pthread_mutex_lock(&vault_registry_mutex);
-    /* Check if already registered */
-    vault_reg_entry *e = vault_registry;
-    while (e) {
+    for (vault_reg_entry *e = vault_registry; e; e = e->next) {
         if (strcmp(e->name, name) == 0) {
+            if ((element_type == NULL) != (e->element_type == NULL)) continue;
+            if (element_type && strcmp(e->element_type, element_type) != 0) {
+                *type_mismatch = true;
+                pthread_mutex_unlock(&vault_registry_mutex);
+                free(name);
+                return NULL;
+            }
             void *h = e->handle;
             march_incrc(h);
             pthread_mutex_unlock(&vault_registry_mutex);
             free(name);
             return h;
         }
-        e = e->next;
     }
-    /* Create new vault */
+    if (!create) {
+        pthread_mutex_unlock(&vault_registry_mutex);
+        free(name);
+        return NULL;
+    }
     void *handle = vault_new_handle();
     vault_reg_entry *ne = malloc(sizeof(vault_reg_entry));
     ne->name   = name;
+    ne->element_type = element_type ? strdup(element_type) : NULL;
+    if (element_type && !ne->element_type) abort();
     ne->handle = handle;
     march_incrc(handle); /* registry holds a ref */
     ne->next   = vault_registry;
@@ -1322,25 +1335,25 @@ void *march_vault_new(void *name_val) {
     return handle;
 }
 
+void *march_vault_new(void *name_val) {
+    bool mismatch = false;
+    return vault_acquire(name_val, NULL, true, &mismatch);
+}
+
 /* ── march_vault_whereis ──────────────────────────────────────────────── */
 
 void *march_vault_whereis(void *name_val) {
-    char *name = vault_key_cstr(name_val);
-    pthread_mutex_lock(&vault_registry_mutex);
-    vault_reg_entry *e = vault_registry;
-    while (e) {
-        if (strcmp(e->name, name) == 0) {
-            void *h = e->handle;
-            march_incrc(h);
-            pthread_mutex_unlock(&vault_registry_mutex);
-            free(name);
-            return make_some(h);
-        }
-        e = e->next;
-    }
-    pthread_mutex_unlock(&vault_registry_mutex);
-    free(name);
-    return make_none();
+    bool mismatch = false;
+    return vault_acquire(name_val, NULL, false, &mismatch);
+}
+
+void *march_vault_acquire_typed(void *name, void *type, int64_t create) {
+    char *element_type = vault_key_cstr(type);
+    bool mismatch = false;
+    void *handle = vault_acquire(name, element_type, create != 0, &mismatch);
+    free(element_type);
+    if (mismatch) return make_err_str("the named Vault has a different element type");
+    return make_ok(handle); /* Option(Vault(v)): None is NULL. */
 }
 
 /* ── march_vault_set ──────────────────────────────────────────────────── */
@@ -1763,6 +1776,7 @@ static void *vault_close_in(vault_data *vd, void *handle) {
         vault_reg_entry *next = gone->next;
         march_decrc(gone->handle);
         free(gone->name);
+        free(gone->element_type);
         free(gone);
         gone = next;
     }
@@ -2007,7 +2021,7 @@ void *march_vault_ns_get(void *ns_val, void *key_val) {
     pthread_mutex_lock(&vault_registry_mutex);
     vault_reg_entry *e = vault_registry;
     while (e) {
-        if (strcmp(e->name, name) == 0) {
+        if (!e->element_type && strcmp(e->name, name) == 0) {
             void *h = e->handle;
             march_incrc(h);
             pthread_mutex_unlock(&vault_registry_mutex);
@@ -2033,7 +2047,7 @@ void *march_vault_ns_drop(void *ns_val, void *key_val) {
     vault_reg_entry *e = vault_registry;
     void *found = NULL;
     while (e) {
-        if (strcmp(e->name, name) == 0) {
+        if (e->element_type && strcmp(e->name, name) == 0) {
             found = e->handle;
             march_incrc(found);
             break;

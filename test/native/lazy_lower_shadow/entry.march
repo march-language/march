@@ -4,10 +4,13 @@
 -- prelude's `reverse` by its bare name; this program imports a library module
 -- (lib/shadow_lib.march, on MARCH_LIB_PATH) whose `reverse` does not reverse.
 -- Lowered late against the live alias table, the stdlib body would call
--- `ShadowLib.reverse` and collect the list backwards.
+-- `ShadowLib.reverse` and collect the list backwards. The entry module's
+-- bare call to `reverse` should use the import. ShadowLib's own import of
+-- `identity` should stay in its scope, with the entry using the prelude.
 mod LazyLowerShadow do
   needs IO.Console
 
+  import NestedShadow.{reverse}
   import ShadowLib
 
   fn show_list(xs : List(Int)) : String do
@@ -24,5 +27,19 @@ mod LazyLowerShadow do
       Err(e) -> println("error: " ++ e)
     end
     println("library: " ++ show_list(ShadowLib.reverse([1, 2, 3])))
+    println("imported: " ++ show_list(reverse([1, 2, 3])))
+    println("imported head: " ++ int_to_string(head([1, 2, 3])))
+    println("prelude: " ++ int_to_string(identity(1)))
+    println("transitive import: " ++ int_to_string(nested_identity(1)))
+  end
+
+  test "entry import shadows the prelude" do
+    assert (reverse([1, 2, 3]) == [1, 2, 3])
+    assert (head([1, 2, 3]) == 99)
+    assert (identity(1) == 1)
+  end
+
+  test "a private library helper leaves the prelude visible" do
+    assert (unwrap_or(Some(1), 0) == 1)
   end
 end

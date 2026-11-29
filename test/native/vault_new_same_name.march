@@ -5,6 +5,7 @@
 -- specs/todos/2026-08-12-vault-toward-ets-semantics.md, "Backend divergence".
 mod VaultNewSameName do
   needs IO
+  alias Vault as Table
 
   fn main() needs IO do
     let a = Authority.must(Vault.new("vn_probe"))
@@ -15,10 +16,40 @@ mod VaultNewSameName do
       None    -> println("FRESH table")
     end
     -- and a different name is still a different table
-    let c = Authority.must(Vault.new("vn_other"))
+    let c : Vault(Int) = Authority.must(Vault.new("vn_other"))
     match Vault.get(c, "k") do
       Some(_) -> println("other name SHARED")
       None    -> println("other name is its own table")
     end
+
+    let wrong_new : Result(Vault(String), CapError) = Vault.new("vn_probe")
+    let wrong_open : Result(Vault(String), CapError) = Vault.open("vn_probe")
+    let wrong_lookup : Result(Option(Vault(String)), CapError) = Vault.whereis("vn_probe")
+    println(if Result.is_err(wrong_new) do "new refused" else "new accepted" end)
+    println(if Result.is_err(wrong_open) do "open refused" else "open accepted" end)
+    println(if Result.is_err(wrong_lookup) do "whereis refused" else "whereis accepted" end)
+    let wrong_get : Result(Option(String), CapError) = Vault.ns_get("vn_probe", "k")
+    let wrong_set = Vault.ns_set("vn_probe", "k", "wrong type")
+    println(if Result.is_err(wrong_get) do "ns_get refused" else "ns_get accepted" end)
+    println(if Result.is_err(wrong_set) do "ns_set refused" else "ns_set accepted" end)
+    println("still intact: " ++ int_to_string(Vault.get_or(a, "k", 0)))
+
+    let _ = Authority.must(Vault.ns_set("vn_probe", "k", 51))
+    let found : Option(Vault(Int)) = Authority.must(Table.whereis("vn_probe"))
+    match found do
+      Some(t) -> println("typed lookup: " ++ int_to_string(Vault.get_or(t, "k", 0)))
+      None -> println("typed lookup missed")
+    end
+    let missing : Option(Vault(Int)) = Authority.must(Vault.whereis("vn_missing"))
+    println(if Option.is_none(missing) do "missing table" else "unexpected table" end)
+
+    let name = "vn_nested"
+    let list_table : Vault(List(Int)) = Authority.must(Table.open(name))
+    Vault.set(list_table, "items", [1, 2])
+    let wrong_list : Result(Vault(List(String)), CapError) = Table.open(name)
+    println(if Result.is_err(wrong_list) do "list element mismatch refused" else "list element mismatch accepted" end)
+    Vault.close(list_table)
+    let replacement : Vault(List(String)) = Authority.must(Table.open(name))
+    println(if Vault.size(replacement) == 0 do "name reused after close" else "closed table reused" end)
   end
 end

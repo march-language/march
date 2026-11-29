@@ -1,3 +1,9 @@
+# Resolution
+
+Fixed by checking the high byte before decoding signed and unsigned 64-bit forms. Regression tests cover both March Int endpoints, adjacent out-of-range values, and nested decoding.
+
+## Original report
+
 `[P2]` Msgpack.decode silently wraps a uint64 that does not fit March's 63-bit Int (2026-11-11)
 
 A `0xcf` uint64 at or above 2^62 does not fit a 63-bit signed Int. `from_int64` uses wrapping arithmetic, so the decoder returns `Ok` with a different (often negative) number instead of an error. 2^63 decodes to 0. The doc string mentions the wrap, but a decoder that returns a wrong number for valid input cannot be used on untrusted data.

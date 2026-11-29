@@ -692,6 +692,9 @@ void march_run_scheduler(void) {}
    These stubs satisfy the linker; calling them at runtime traps. */
 void *march_vault_new(void *name) { (void)name; __builtin_trap(); }
 void *march_vault_whereis(void *name) { (void)name; __builtin_trap(); }
+void *march_vault_acquire_typed(void *name, void *type, int64_t create) {
+    (void)name; (void)type; (void)create; __builtin_trap();
+}
 void *march_vault_set(void *t, void *k, void *v) { (void)t; (void)k; (void)v; __builtin_trap(); }
 void *march_vault_set_ttl(void *t, void *k, void *v, int64_t ttl) { (void)t;(void)k;(void)v;(void)ttl; __builtin_trap(); }
 void *march_vault_get(void *t, void *k) { (void)t; (void)k; __builtin_trap(); }

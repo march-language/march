@@ -45,7 +45,7 @@ mod SessionNodeFan do
   end
 
   pfn secret() do "fan-secret" end
-  pfn log() do
+  pfn log() : Vault(List(String)) do
     match Authority.must(Vault.whereis("fan_log")) do
       Some(t) -> t
       None -> Authority.must(Vault.new("fan_log"))

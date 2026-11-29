@@ -25,7 +25,7 @@ mod UdpCloseWhileRecv do
   end
 
   fn main() needs IO do
-    let _ = Authority.must(Vault.new("ucwr"))
+    let _ : Vault(String) = Authority.must(Vault.new("ucwr"))
     let sock = match Authority.must(Udp.open("127.0.0.1", 0)) do
       Ok(s) -> s
       Err(e) -> panic("open: " ++ Udp.error_message(e))

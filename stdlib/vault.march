@@ -19,8 +19,8 @@
 --
 -- A table handle is `Vault(v)`, phantom in the type of the values it holds:
 --
---     march> let counters = Authority.must(Vault.new("counters"))  -- Vault(v), v not yet chosen
---     march> Vault.set(counters, "hits", 1)  -- v := Int
+--     march> let counters : Vault(Int) = Authority.must(Vault.new("counters"))
+--     march> Vault.set(counters, "hits", 1)
 --     march> Vault.get(counters, "hits")  -- Option(Int)
 --     Some(1)
 --
@@ -29,16 +29,11 @@
 -- storing an `Int` and reading it back at some other type is a type error
 -- instead of a value reinterpreted at the wrong type.
 --
--- Two doors are still untyped, deliberately:
---   * `new`/`open`/`whereis` MINT a handle from a name, so they choose `v`
---     rather than check it — a name-keyed global table cannot do better.
---   * `ns_set`/`ns_get`/`ns_drop` take a namespace STRING instead of a
---     handle, so there is no handle to carry `v`.  Prefer the handle API.
---
--- Writing the type out (`fn table() : Vault(v)`) is the explicit opt back
--- into an element-erased table. (`Config` no longer needs it: its tables are
--- `Vault(Config.Value)`, a tagged sum read back through typed keys.)
---
+-- A table name fixes the element type when the table is created. An open
+-- or lookup at a different element type returns a CapError. The compiler
+-- supplies the element type from the call; annotate it when inference
+-- cannot determine it.
+
 -- Basic operations:
 --   Vault.new(name)                      — create a named table
 --   Vault.set(table, key, value)         — insert or overwrite
@@ -62,9 +57,9 @@ mod Vault do
   opening a table by that name (IO.Mut) is refused. Opening by name is the
   checked step; using the handle afterwards needs no authority.
 
-      march> let visits = Authority.must(Vault.new("visits"))
+      march> let visits : Vault(Int) = Authority.must(Vault.new("visits"))
       march> Vault.set(visits, "home", 1)
-      march> let visits = Authority.must(Vault.new("visits"))
+      march> let visits : Vault(Int) = Authority.must(Vault.new("visits"))
       march> Vault.get_or(visits, "home", 0)  -- Vault.get gives Some(1)
       1
 
@@ -73,31 +68,43 @@ mod Vault do
   wrong type.
   """
   fn new(name : String) : Result(Vault(v), CapError) do
-    let? _ = Authority.check("IO.Mut", name)
-    let? n = table_name(name)
-    Ok(vault_new(n))
+    typed_open(name, "")
   end
 
   doc """
   Open (or create) a named vault table.  Returns an existing table if one with
   this name already exists; otherwise creates a new empty table.
 
-      march> let rate_table = Authority.must(Vault.open("rate_limits"))
+      march> let rate_table : Vault(Int) = Authority.must(Vault.open("rate_limits"))
       march> Vault.set(rate_table, "alice", 3)
       march> Vault.get_or(Authority.must(Vault.open("rate_limits")), "alice", 0)  -- the same table
       3
 
-  Like `new` and `whereis`, this MINTS a handle from a string, so it is where
-  the element type is chosen rather than checked: two `Vault.open` calls on
-  the same name may pick different `v`. Bind the handle once and pass it
-  around — that is what makes the element type stick.
+  A name already registered at a different type is refused.
   """
   fn open(name : String) : Result(Vault(v), CapError) do
+    typed_open(name, "")
+  end
+
+  pfn acquire(name : String, stamp : String, create : Int) : Result(Option(Vault(v)), CapError) do
     let? _ = Authority.check("IO.Mut", name)
     let? n = table_name(name)
-    match vault_whereis(n) do
-    Some(t) -> Ok(t)
-    None    -> Ok(vault_new(n))
+    if stamp == "" && create != 0 do
+      Err(CapError("IO.Mut", name, ByVaultType, "the Vault element type must be known"))
+    else
+      match vault_acquire_typed(n, stamp, create) do
+      Ok(t) -> Ok(t)
+      Err(reason) -> Err(CapError("IO.Mut", name, ByVaultType, reason))
+      end
+    end
+  end
+
+  @[stdlib_internal]
+  fn typed_open(name : String, stamp : String) : Result(Vault(v), CapError) do
+    let? t = acquire(name, stamp, 1)
+    match t do
+    Some(table) -> Ok(table)
+    None -> Err(CapError("IO.Mut", name, ByVaultType, "the named Vault was not created"))
     end
   end
 
@@ -120,11 +127,11 @@ mod Vault do
 
   ## Examples
 
-      march> let vp = Authority.must(Vault.new("doc_put"))
+      march> let vp : Vault(Int) = Authority.must(Vault.new("doc_put"))
       march> Vault.put(vp, "k", 1)
-      march> let vp = Authority.must(Vault.new("doc_put"))
+      march> let vp : Vault(Int) = Authority.must(Vault.new("doc_put"))
       march> Vault.put(vp, "k", 2)
-      march> let vp = Authority.must(Vault.new("doc_put"))
+      march> let vp : Vault(Int) = Authority.must(Vault.new("doc_put"))
       march> Vault.get_or(vp, "k", 0)  -- Vault.get gives Some(2)
       2
   """
@@ -137,14 +144,14 @@ mod Vault do
 
   ## Examples
 
-      march> let vdel = Authority.must(Vault.new("doc_delete"))
+      march> let vdel : Vault(Int) = Authority.must(Vault.new("doc_delete"))
       march> Vault.put(vdel, "k", 1)
-      march> let vdel = Authority.must(Vault.new("doc_delete"))
+      march> let vdel : Vault(Int) = Authority.must(Vault.new("doc_delete"))
       march> Vault.delete(vdel, "k")
-      march> let vdel = Authority.must(Vault.new("doc_delete"))
+      march> let vdel : Vault(Int) = Authority.must(Vault.new("doc_delete"))
       march> Vault.get(vdel, "k")
       None
-      march> let vdel = Authority.must(Vault.new("doc_delete"))
+      march> let vdel : Vault(Int) = Authority.must(Vault.new("doc_delete"))
       march> Vault.delete(vdel, "never_set")
       ()
   """
@@ -159,13 +166,13 @@ mod Vault do
 
   ## Examples
 
-      march> let vc = Authority.must(Vault.new("doc_clear"))
+      march> let vc : Vault(Int) = Authority.must(Vault.new("doc_clear"))
       march> Vault.set(vc, "a", 1)
-      march> let vc = Authority.must(Vault.new("doc_clear"))
+      march> let vc : Vault(Int) = Authority.must(Vault.new("doc_clear"))
       march> Vault.set(vc, "b", 2)
-      march> let vc = Authority.must(Vault.new("doc_clear"))
+      march> let vc : Vault(Int) = Authority.must(Vault.new("doc_clear"))
       march> Vault.clear(vc)
-      march> let vc = Authority.must(Vault.new("doc_clear"))
+      march> let vc : Vault(Int) = Authority.must(Vault.new("doc_clear"))
       march> Vault.size(vc)
       0
   """
@@ -186,14 +193,15 @@ mod Vault do
   close still works, on an empty, unregistered table, so a task that
   outlives its owner by a little reads `None` rather than crashing.
 
-      march> let req = Authority.must(Vault.new("request_42"))
+      march> let req : Vault(String) = Authority.must(Vault.new("request_42"))
       march> Vault.set(req, "user", "ada")
-      march> let req = Authority.must(Vault.new("request_42"))
+      march> let req : Vault(String) = Authority.must(Vault.new("request_42"))
       march> Vault.close(req)
-      march> let req = Authority.must(Vault.new("request_42"))
+      march> let req : Vault(String) = Authority.must(Vault.new("request_42"))
       march> Vault.get_or(req, "user", "gone")  -- the handle still works, on an empty table
       "gone"
-      march> Vault.has(Authority.must(Vault.open("request_42")), "user")  -- open now makes a fresh table
+      march> let req : Vault(String) = Authority.must(Vault.open("request_42"))
+      march> Vault.has(req, "user")  -- open now makes a fresh table
       false
   """
   fn close(table) : Unit do
@@ -226,14 +234,14 @@ mod Vault do
 
   ## Examples
 
-      march> let vs = Authority.must(Vault.new("doc_set"))
+      march> let vs : Vault(String) = Authority.must(Vault.new("doc_set"))
       march> Vault.set(vs, 1, "int key")
-      march> let vs = Authority.must(Vault.new("doc_set"))
+      march> let vs : Vault(String) = Authority.must(Vault.new("doc_set"))
       march> Vault.set(vs, "1", "string key")
-      march> let vs = Authority.must(Vault.new("doc_set"))
+      march> let vs : Vault(String) = Authority.must(Vault.new("doc_set"))
       march> Vault.get(vs, 1)
       Some("int key")
-      march> let vs = Authority.must(Vault.new("doc_set"))
+      march> let vs : Vault(String) = Authority.must(Vault.new("doc_set"))
       march> Vault.size(vs)
       2
   """
@@ -249,9 +257,9 @@ mod Vault do
 
   ## Examples
 
-      march> let vt = Authority.must(Vault.new("doc_ttl"))
+      march> let vt : Vault(String) = Authority.must(Vault.new("doc_ttl"))
       march> Vault.set_ttl(vt, "session", "abc", 3600)
-      march> let vt = Authority.must(Vault.new("doc_ttl"))
+      march> let vt : Vault(String) = Authority.must(Vault.new("doc_ttl"))
       march> Vault.get_or(vt, "session", "expired")  -- Vault.get gives Some("abc")
       "abc"
   """
@@ -265,12 +273,12 @@ mod Vault do
 
   ## Examples
 
-      march> let vg = Authority.must(Vault.new("doc_get"))
+      march> let vg : Vault(Int) = Authority.must(Vault.new("doc_get"))
       march> Vault.set(vg, "x", 10)
-      march> let vg = Authority.must(Vault.new("doc_get"))
+      march> let vg : Vault(Int) = Authority.must(Vault.new("doc_get"))
       march> Option.is_some(Vault.get(vg, "x"))  -- Vault.get gives Some(10)
       true
-      march> let vg = Authority.must(Vault.new("doc_get"))
+      march> let vg : Vault(Int) = Authority.must(Vault.new("doc_get"))
       march> Vault.get(vg, "missing")
       None
   """
@@ -283,11 +291,11 @@ mod Vault do
 
   ## Examples
 
-      march> let vd = Authority.must(Vault.new("doc_drop"))
+      march> let vd : Vault(Int) = Authority.must(Vault.new("doc_drop"))
       march> Vault.set(vd, "x", 1)
-      march> let vd = Authority.must(Vault.new("doc_drop"))
+      march> let vd : Vault(Int) = Authority.must(Vault.new("doc_drop"))
       march> Vault.drop(vd, "x")
-      march> let vd = Authority.must(Vault.new("doc_drop"))
+      march> let vd : Vault(Int) = Authority.must(Vault.new("doc_drop"))
       march> Vault.has(vd, "x")
       false
   """
@@ -309,16 +317,16 @@ mod Vault do
 
   ## Examples
 
-      march> let vu = Authority.must(Vault.new("doc_update"))
+      march> let vu : Vault(Int) = Authority.must(Vault.new("doc_update"))
       march> Vault.set(vu, "n", 10)
-      march> let vu = Authority.must(Vault.new("doc_update"))
+      march> let vu : Vault(Int) = Authority.must(Vault.new("doc_update"))
       march> Vault.update(vu, "n", fn x -> x * 2)
-      march> let vu = Authority.must(Vault.new("doc_update"))
+      march> let vu : Vault(Int) = Authority.must(Vault.new("doc_update"))
       march> Vault.get_or(vu, "n", 0)  -- Vault.get gives Some(20)
       20
-      march> let vu = Authority.must(Vault.new("doc_update"))
+      march> let vu : Vault(Int) = Authority.must(Vault.new("doc_update"))
       march> Vault.update(vu, "absent", fn x -> x * 2)
-      march> let vu = Authority.must(Vault.new("doc_update"))
+      march> let vu : Vault(Int) = Authority.must(Vault.new("doc_update"))
       march> Vault.has(vu, "absent")
       false
   """
@@ -338,13 +346,13 @@ mod Vault do
 
   ## Examples
 
-      march> let vn = Authority.must(Vault.new("doc_put_new"))
+      march> let vn : Vault(String) = Authority.must(Vault.new("doc_put_new"))
       march> Vault.put_new(vn, "lock", "a")
       true
-      march> let vn = Authority.must(Vault.new("doc_put_new"))
+      march> let vn : Vault(String) = Authority.must(Vault.new("doc_put_new"))
       march> Vault.put_new(vn, "lock", "b")
       false
-      march> let vn = Authority.must(Vault.new("doc_put_new"))
+      march> let vn : Vault(String) = Authority.must(Vault.new("doc_put_new"))
       march> Vault.get_or(vn, "lock", "")  -- the first claim is kept
       "a"
   """
@@ -360,10 +368,10 @@ mod Vault do
 
   ## Examples
 
-      march> let vj = Authority.must(Vault.new("doc_put_new_ttl"))
+      march> let vj : Vault(String) = Authority.must(Vault.new("doc_put_new_ttl"))
       march> Vault.put_new_ttl(vj, "job", "worker1", 60)
       true
-      march> let vj = Authority.must(Vault.new("doc_put_new_ttl"))
+      march> let vj : Vault(String) = Authority.must(Vault.new("doc_put_new_ttl"))
       march> Vault.put_new_ttl(vj, "job", "worker2", 60)
       false
   """
@@ -383,13 +391,13 @@ mod Vault do
 
   ## Examples
 
-      march> let vi = Authority.must(Vault.new("doc_incr"))
+      march> let vi : Vault(Int) = Authority.must(Vault.new("doc_incr"))
       march> Vault.incr(vi, "hits", 1)
       1
-      march> let vi = Authority.must(Vault.new("doc_incr"))
+      march> let vi : Vault(Int) = Authority.must(Vault.new("doc_incr"))
       march> Vault.incr(vi, "hits", 5)
       6
-      march> let vi = Authority.must(Vault.new("doc_incr"))
+      march> let vi : Vault(Int) = Authority.must(Vault.new("doc_incr"))
       march> Vault.incr(vi, "hits", -2)
       4
   """
@@ -408,13 +416,13 @@ mod Vault do
 
   ## Examples
 
-      march> let vb = Authority.must(Vault.new("doc_push_capped"))
+      march> let vb : Vault(List(Int)) = Authority.must(Vault.new("doc_push_capped"))
       march> Vault.push_capped(vb, "log", 1, 2)
-      march> let vb = Authority.must(Vault.new("doc_push_capped"))
+      march> let vb : Vault(List(Int)) = Authority.must(Vault.new("doc_push_capped"))
       march> Vault.push_capped(vb, "log", 2, 2)
-      march> let vb = Authority.must(Vault.new("doc_push_capped"))
+      march> let vb : Vault(List(Int)) = Authority.must(Vault.new("doc_push_capped"))
       march> Vault.push_capped(vb, "log", 3, 2)
-      march> let vb = Authority.must(Vault.new("doc_push_capped"))
+      march> let vb : Vault(List(Int)) = Authority.must(Vault.new("doc_push_capped"))
       march> Vault.get(vb, "log")
       Some([2, 3])
   """
@@ -434,14 +442,14 @@ mod Vault do
 
   ## Examples
 
-      march> let vz = Authority.must(Vault.new("doc_size"))
+      march> let vz : Vault(Int) = Authority.must(Vault.new("doc_size"))
       march> Vault.size(vz)
       0
-      march> let vz = Authority.must(Vault.new("doc_size"))
+      march> let vz : Vault(Int) = Authority.must(Vault.new("doc_size"))
       march> Vault.set(vz, "a", 1)
-      march> let vz = Authority.must(Vault.new("doc_size"))
+      march> let vz : Vault(Int) = Authority.must(Vault.new("doc_size"))
       march> Vault.set(vz, "a", 2)
-      march> let vz = Authority.must(Vault.new("doc_size"))
+      march> let vz : Vault(Int) = Authority.must(Vault.new("doc_size"))
       march> Vault.size(vz)
       1
   """
@@ -454,12 +462,12 @@ mod Vault do
 
   ## Examples
 
-      march> let vo = Authority.must(Vault.new("doc_get_or"))
+      march> let vo : Vault(Int) = Authority.must(Vault.new("doc_get_or"))
       march> Vault.set(vo, "x", 5)
-      march> let vo = Authority.must(Vault.new("doc_get_or"))
+      march> let vo : Vault(Int) = Authority.must(Vault.new("doc_get_or"))
       march> Vault.get_or(vo, "x", 0)
       5
-      march> let vo = Authority.must(Vault.new("doc_get_or"))
+      march> let vo : Vault(Int) = Authority.must(Vault.new("doc_get_or"))
       march> Vault.get_or(vo, "y", 0)
       0
   """
@@ -475,23 +483,27 @@ mod Vault do
   Returns Some(table) if a table with that name exists, None otherwise.
   Any actor can call this — no handle required.
 
-  Mints a handle from a string, so like `new`/`open` it chooses the element
-  type rather than checking it.
+  A name already registered at a different type is refused.
 
   ## Examples
 
   A handle has no printable form, so test for presence:
 
-      march> let vw = Authority.must(Vault.new("doc_whereis"))
-      march> Option.is_some(Authority.must(Vault.whereis("doc_whereis")))
+      march> let vw : Vault(Int) = Authority.must(Vault.new("doc_whereis"))
+      march> let found : Option(Vault(Int)) = Authority.must(Vault.whereis("doc_whereis"))
+      march> Option.is_some(found)
       true
-      march> Option.is_some(Authority.must(Vault.whereis("doc_never_created")))
+      march> let found : Option(Vault(Int)) = Authority.must(Vault.whereis("doc_never_created"))
+      march> Option.is_some(found)
       false
   """
   fn whereis(name : String) : Result(Option(Vault(v)), CapError) do
-    let? _ = Authority.check("IO.Mut", name)
-    let? n = table_name(name)
-    Ok(vault_whereis(n))
+    typed_whereis(name, "")
+  end
+
+  @[stdlib_internal]
+  fn typed_whereis(name : String, stamp : String) : Result(Option(Vault(v)), CapError) do
+    acquire(name, stamp, 0)
   end
 
   doc """
@@ -499,12 +511,12 @@ mod Vault do
 
   ## Examples
 
-      march> let vh = Authority.must(Vault.new("doc_has"))
+      march> let vh : Vault(Int) = Authority.must(Vault.new("doc_has"))
       march> Vault.set(vh, "x", 1)
-      march> let vh = Authority.must(Vault.new("doc_has"))
+      march> let vh : Vault(Int) = Authority.must(Vault.new("doc_has"))
       march> Vault.has(vh, "x")
       true
-      march> let vh = Authority.must(Vault.new("doc_has"))
+      march> let vh : Vault(Int) = Authority.must(Vault.new("doc_has"))
       march> Vault.has(vh, "y")
       false
   """
@@ -521,16 +533,16 @@ mod Vault do
   internal encoding in compiled code (Int `2` as `"i:2"`), so use `keys` on
   String-keyed tables (see the module header).
 
-      march> let ex = Authority.must(Vault.new("ex"))
+      march> let ex : Vault(Int) = Authority.must(Vault.new("ex"))
       march> Vault.set(ex, "a", 1)
-      march> let ex = Authority.must(Vault.new("ex"))
+      march> let ex : Vault(Int) = Authority.must(Vault.new("ex"))
       march> Vault.set(ex, "b", 2)
-      march> let ex = Authority.must(Vault.new("ex"))
+      march> let ex : Vault(Int) = Authority.must(Vault.new("ex"))
       march> List.length(Vault.keys(ex))
       2
-      march> let ints = Authority.must(Vault.new("ints"))
+      march> let ints : Vault(Int) = Authority.must(Vault.new("ints"))
       march> Vault.set(ints, 2, 20)  -- an Int key: not the same entry as "2"
-      march> let ints = Authority.must(Vault.new("ints"))
+      march> let ints : Vault(Int) = Authority.must(Vault.new("ints"))
       march> Vault.get_or(ints, "2", 0)
       0
 
@@ -549,12 +561,13 @@ mod Vault do
 
   ## Examples
 
-      march> let va = Authority.must(Vault.new("doc_all"))
+      march> let va : Vault(Int) = Authority.must(Vault.new("doc_all"))
       march> Vault.set(va, "x", 1)
-      march> let va = Authority.must(Vault.new("doc_all"))
+      march> let va : Vault(Int) = Authority.must(Vault.new("doc_all"))
       march> Vault.all(va)
       [("x", 1)]
-      march> Vault.all(Authority.must(Vault.new("doc_all_empty")))
+      march> let empty : Vault(Int) = Authority.must(Vault.new("doc_all_empty"))
+      march> Vault.all(empty)
       []
   """
   fn all(table) do
@@ -571,16 +584,19 @@ mod Vault do
   Auto-creates the named vault if it does not yet exist.
   Useful when you store a namespace string rather than a vault handle.
 
-  ELEMENT-ERASED: there is no handle here to carry the element type, so
-  `ns_get` will hand back whatever type the caller asks for. Prefer
-  `open` + `get`/`set` when you can.
+  The value's type must match the table's element type.
 
       march> Vault.ns_set("my_ns", "key", 42)
       march> Vault.get_or(Authority.must(Vault.open("my_ns")), "key", 0)
       42
   """
   fn ns_set(ns : String, key, value) : Result((), CapError) do
-    let? t = open(ns)
+    typed_ns_set(ns, key, value, "")
+  end
+
+  @[stdlib_internal]
+  fn typed_ns_set(ns : String, key, value, stamp : String) : Result((), CapError) do
+    let? t = typed_open(ns, stamp)
     set(t, key, value)
     Ok(())
   end
@@ -589,8 +605,7 @@ mod Vault do
   Look up a key using a string namespace name.
   Returns None if the namespace does not exist or the key is absent.
 
-  ELEMENT-ERASED, like `ns_set` — the result type is whatever the caller
-  expects, not what was stored.
+  The requested type must match the table's element type.
 
       march> Option.unwrap_or(Authority.must(Vault.ns_get("my_ns", "key")), 0)  -- ns_get gave Ok(Some(42))
       42
@@ -598,9 +613,16 @@ mod Vault do
       Ok(None)
   """
   fn ns_get(ns : String, key) do
-    let? _ = Authority.check("IO.Mut", ns)
-    let? n = table_name(ns)
-    Ok(vault_ns_get(n, key))
+    typed_ns_get(ns, key, "")
+  end
+
+  @[stdlib_internal]
+  fn typed_ns_get(ns : String, key, stamp : String) do
+    let? table = typed_whereis(ns, stamp)
+    match table do
+    Some(t) -> Ok(get(t, key))
+    None -> Ok(None)
+    end
   end
 
   doc """
@@ -611,7 +633,8 @@ mod Vault do
 
       march> Vault.ns_set("doc_ns_drop", "k", 7)
       march> Vault.ns_drop("doc_ns_drop", "k")
-      march> Vault.ns_get("doc_ns_drop", "k")
+      march> let value : Result(Option(Int), CapError) = Vault.ns_get("doc_ns_drop", "k")
+      march> value
       Ok(None)
       march> Vault.ns_drop("doc_ns_absent", "k")
       Ok(())
@@ -619,10 +642,8 @@ mod Vault do
   fn ns_drop(ns : String, key) : Result((), CapError) do
     let? _ = Authority.check("IO.Mut", ns)
     let? n = table_name(ns)
-    match vault_whereis(n) do
-    Some(t) -> Ok(drop(t, key))
-    None    -> Ok(())
-    end
+    vault_ns_drop(n, key)
+    Ok(())
   end
 
   -- ── Mocks (ocap phase 7) ───────────────────────────────────────────────

@@ -1279,6 +1279,7 @@ void *march_process_argv(void);
 /* Vault builtins (march_extras.c). */
 void   *march_vault_new(void *name);
 void   *march_vault_whereis(void *name);
+void   *march_vault_acquire_typed(void *name, void *element_type, int64_t create);
 void   *march_vault_set(void *table, void *key, void *value);
 void   *march_vault_set_ttl(void *table, void *key, void *value, int64_t ttl_secs);
 void   *march_vault_get(void *table, void *key);

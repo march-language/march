@@ -278,6 +278,7 @@ type env = {
   pending_constraints : (constraint_ * constraint_site option) list ref;
   decl_sites : (string, Ast.span) Hashtbl.t;
   type_map : (Ast.span, ty) Hashtbl.t;
+  vault_calls : (Ast.span, (string * March_ast.Vault_dispatch.operation)) Hashtbl.t;
   json_derive_sites : (string * Ast.span) list;
   record_names_snapshot : (string * string option) list;
   refs : ref_record list ref;

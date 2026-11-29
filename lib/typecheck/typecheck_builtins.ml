@@ -787,9 +787,9 @@ let builtin_bindings : (string * scheme) list =
        [vault_key_cstr] stringifies them — see the [Vault] entry in
        [builtin_types] for why there is no key parameter.
 
-       [vault_ns_*] take a NAMESPACE STRING rather than a handle, so there is
-       no handle to carry [v] and they remain erased. That is the module's one
-       remaining untyped door and stdlib/vault.march says so at the call site.
+       The raw name operations are available to runtime-owned tables. The
+       public Vault API uses [vault_acquire_typed] with a compiler-supplied
+       element type, including reads and writes through string namespaces.
 
        Needed so a BARE call to one of these resolves at all. Before this they
        were simply UNBOUND — every call site (including inside
@@ -805,6 +805,8 @@ let builtin_bindings : (string * scheme) list =
        Return shapes mirror the actual [VBuiltin] cases in lib/eval/eval.ml. *)
     ("vault_new",          poly1 (fun v -> TArrow (t_string, t_vault v)));
     ("vault_whereis",      poly1 (fun v -> TArrow (t_string, t_option (t_vault v))));
+    ("vault_acquire_typed", poly1 (fun v ->
+        TArrow (t_string, TArrow (t_string, TArrow (t_int, t_result (t_option (t_vault v)) t_string)))));
     ("vault_set",          poly2 (fun k v -> TArrow (t_vault v, TArrow (k, TArrow (v, t_unit)))));
     ("vault_set_ttl",      poly2 (fun k v -> TArrow (t_vault v, TArrow (k, TArrow (v, TArrow (t_int, t_unit))))));
     ("vault_get",          poly2 (fun k v -> TArrow (t_vault v, TArrow (k, t_option v))));

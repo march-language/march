@@ -5,7 +5,7 @@
 -- Prelude so `CapError` and its constructors are bare names everywhere:
 --
 --   type CapLimit = ByLaunch | ByFnNeeds(String) | ByModNeeds(String)
---                 | ByRestrict(String) | ByGrant(String) | ByMock(Int)
+--                 | ByRestrict(String) | ByGrant(String) | ByMock(Int) | ByVaultType
 --   type CapError = CapError(kind, target, limit, limit_scope)
 --
 -- `kind` is the capability (`IO.FileRead`), `target` what the operation
@@ -73,6 +73,7 @@ mod Authority do
     ByRestrict(w) -> "the restrict at " ++ w
     ByGrant(p)    -> "the grant to package " ++ p
     ByMock(_)     -> "a mock"
+    ByVaultType   -> "the Vault element type check"
     end
   end
 
