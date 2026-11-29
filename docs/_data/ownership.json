@@ -37,8 +37,8 @@
     }
   },
   "generated": {
-    "commit": "126d1a251",
-    "compiler": "march 0.7.0",
+    "commit": "3377e78ae",
+    "compiler": "march 0.8.0",
     "date": "2026-11-29",
     "inputs_sha256": "c84e1b87ff7057526da1657c37e3a1d3bd0a650b2050c2915b52e909364b4daf"
   },
