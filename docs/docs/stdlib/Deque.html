@@ -163,6 +163,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Actor.Theory.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Actor.Theory.html">Actor.Theory</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="AhoCorasick.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="AhoCorasick.html">AhoCorasick</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Array.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Array.html">Array</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Authority.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Authority.html">Authority</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Base64.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Base64.html">Base64</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="BigInt.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="BigInt.html">BigInt</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Bytes.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Bytes.html">Bytes</a></div></div>
@@ -197,6 +198,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <a class="sl" href="Deque.html#fn-fold_right"><span class="sb-kind" style="color:var(--fn)">F</span>fold_right</a>
 <a class="sl" href="Deque.html#fn-from_list"><span class="sb-kind" style="color:var(--fn)">F</span>from_list</a>
 <a class="sl" href="Deque.html#fn-is_empty"><span class="sb-kind" style="color:var(--fn)">F</span>is_empty</a>
+<a class="sl" href="Deque.html#fn-is_empty_size"><span class="sb-kind" style="color:var(--fn)">F</span>is_empty_size</a>
 <a class="sl" href="Deque.html#fn-map"><span class="sb-kind" style="color:var(--fn)">F</span>map</a>
 <a class="sl" href="Deque.html#fn-peek_back"><span class="sb-kind" style="color:var(--fn)">F</span>peek_back</a>
 <a class="sl" href="Deque.html#fn-peek_front"><span class="sb-kind" style="color:var(--fn)">F</span>peek_front</a>
@@ -206,6 +208,8 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <a class="sl" href="Deque.html#fn-push_front"><span class="sb-kind" style="color:var(--fn)">F</span>push_front</a>
 <a class="sl" href="Deque.html#fn-singleton"><span class="sb-kind" style="color:var(--fn)">F</span>singleton</a>
 <a class="sl" href="Deque.html#fn-size"><span class="sb-kind" style="color:var(--fn)">F</span>size</a>
+<a class="sl" href="Deque.html#fn-size_push_back"><span class="sb-kind" style="color:var(--fn)">F</span>size_push_back</a>
+<a class="sl" href="Deque.html#fn-size_push_front"><span class="sb-kind" style="color:var(--fn)">F</span>size_push_front</a>
 <a class="sl" href="Deque.html#fn-to_list"><span class="sb-kind" style="color:var(--fn)">F</span>to_list</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Diagnose.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Diagnose.html">Diagnose</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Diagnostics.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Diagnostics.html">Diagnostics</a></div></div>
@@ -283,6 +287,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Result.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Result.html">Result</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="RingBuf.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="RingBuf.html">RingBuf</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Scheduler.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Scheduler.html">Scheduler</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Scope.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Scope.html">Scope</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Seq.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Seq.html">Seq</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Session.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Session.html">Session</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Session.Theory.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Session.Theory.html">Session.Theory</a></div></div>
@@ -363,7 +368,8 @@ march&gt; <span class="tok-ty">Deque</span>.size(<span class="tok-ty">Deque</spa
 Deque.is_empty(Deque.singleton(1))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Deque</span>.is_empty(<span class="tok-ty">Deque</span>.empty())
 <span class="tok-kw">true</span>
 march&gt; <span class="tok-ty">Deque</span>.is_empty(<span class="tok-ty">Deque</span>.singleton(<span class="tok-num">1</span>))
-<span class="tok-kw">false</span></code></pre></div></div>
+<span class="tok-kw">false</span></code></pre><div class="laws"><h4>Laws</h4><ul><li><code>is_empty(d) == (size(d) == 0)</code> <span class="law-by">(lemma <code>is_empty_size</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
+<div class="item" id="fn-is_empty_size"><div class="ih"><span class="badge bfn">fn</span><span class="name">is_empty_size</span><span class="sig">is_empty_size(d : <a href="#type-Deque">Deque</a>(a)) : {Unit | is_empty(d) == (size(d) == 0)} do () end</span><a class="anchor-link" href="#fn-is_empty_size" title="Link">#</a></div><div class="ib"><p>A deque is empty exactly when its size is 0.</p></div></div>
 <div class="item" id="fn-map"><div class="ih"><span class="badge bfn">fn</span><span class="name">map</span><span class="sig">map(d : <a href="#type-Deque">Deque</a>(a), f : a -&gt; b) : <a href="#type-Deque">Deque</a>(b)</span><a class="anchor-link" href="#fn-map" title="Link">#</a></div><div class="ib"><p>Apply <code>f</code> to every element, returning a new deque in the same order. O(n).</p><h3>Examples</h3><pre data-try="Deque.to_list(Deque.map(Deque.from_list([1, 2, 3]), fn x -&gt; x * 10))
 Deque.to_list(Deque.map(Deque.empty(), fn x -&gt; x + 1))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Deque</span>.to_list(<span class="tok-ty">Deque</span>.map(<span class="tok-ty">Deque</span>.from_list([<span class="tok-num">1</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>]), <span class="tok-kw">fn</span> x -&gt; x * <span class="tok-num">10</span>))
 [<span class="tok-num">10</span>, <span class="tok-num">20</span>, <span class="tok-num">30</span>]
@@ -399,19 +405,23 @@ march&gt; <span class="tok-kw">match</span> <span class="tok-ty">Deque</span>.po
 Deque.to_list(Deque.push_back(Deque.empty(), 1))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Deque</span>.to_list(<span class="tok-ty">Deque</span>.push_back(<span class="tok-ty">Deque</span>.from_list([<span class="tok-num">1</span>, <span class="tok-num">2</span>]), <span class="tok-num">3</span>))
 [<span class="tok-num">1</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>]
 march&gt; <span class="tok-ty">Deque</span>.to_list(<span class="tok-ty">Deque</span>.push_back(<span class="tok-ty">Deque</span>.empty(), <span class="tok-num">1</span>))
-[<span class="tok-num">1</span>]</code></pre></div></div>
+[<span class="tok-num">1</span>]</code></pre><div class="laws"><h4>Laws</h4><ul><li><code>size(push_back(d, x)) == size(d) + 1</code> <span class="law-by">(lemma <code>size_push_back</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
 <div class="item" id="fn-push_front"><div class="ih"><span class="badge bfn">fn</span><span class="name">push_front</span><span class="sig">push_front(d : <a href="#type-Deque">Deque</a>(a), x : a) : <a href="#type-Deque">Deque</a>(a)</span><a class="anchor-link" href="#fn-push_front" title="Link">#</a></div><div class="ib"><p>Add an element to the front of the deque. O(1).</p><h3>Examples</h3><pre data-try="Deque.to_list(Deque.push_front(Deque.from_list([2, 3]), 1))
 Deque.to_list(Deque.push_front(Deque.empty(), 1))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Deque</span>.to_list(<span class="tok-ty">Deque</span>.push_front(<span class="tok-ty">Deque</span>.from_list([<span class="tok-num">2</span>, <span class="tok-num">3</span>]), <span class="tok-num">1</span>))
 [<span class="tok-num">1</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>]
 march&gt; <span class="tok-ty">Deque</span>.to_list(<span class="tok-ty">Deque</span>.push_front(<span class="tok-ty">Deque</span>.empty(), <span class="tok-num">1</span>))
-[<span class="tok-num">1</span>]</code></pre></div></div>
+[<span class="tok-num">1</span>]</code></pre><div class="laws"><h4>Laws</h4><ul><li><code>size(push_front(d, x)) == size(d) + 1</code> <span class="law-by">(lemma <code>size_push_front</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
 <div class="item" id="fn-singleton"><div class="ih"><span class="badge bfn">fn</span><span class="name">singleton</span><span class="sig">singleton(x : a) : <a href="#type-Deque">Deque</a>(a)</span><a class="anchor-link" href="#fn-singleton" title="Link">#</a></div><div class="ib"><p>A deque containing exactly one element.</p><h3>Examples</h3><pre data-try="Deque.to_list(Deque.singleton(7))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Deque</span>.to_list(<span class="tok-ty">Deque</span>.singleton(<span class="tok-num">7</span>))
 [<span class="tok-num">7</span>]</code></pre></div></div>
 <div class="item" id="fn-size"><div class="ih"><span class="badge bfn">fn</span><span class="name">size</span><span class="sig">size(d : <a href="#type-Deque">Deque</a>(a)) : Int</span><a class="anchor-link" href="#fn-size" title="Link">#</a></div><div class="ib"><p>Number of elements. O(1): the size is stored, not counted.</p><h3>Examples</h3><pre data-try="Deque.size(Deque.from_list([1, 2, 3]))
 Deque.size(Deque.empty())" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Deque</span>.size(<span class="tok-ty">Deque</span>.from_list([<span class="tok-num">1</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>]))
 <span class="tok-num">3</span>
 march&gt; <span class="tok-ty">Deque</span>.size(<span class="tok-ty">Deque</span>.empty())
-<span class="tok-num">0</span></code></pre></div></div>
+<span class="tok-num">0</span></code></pre><div class="laws"><h4>Laws</h4><ul><li><code>size(push_front(d, x)) == size(d) + 1</code> <span class="law-by">(lemma <code>size_push_front</code>)</span> <span class="law-st law-ok">proved</span></li>
+<li><code>size(push_back(d, x)) == size(d) + 1</code> <span class="law-by">(lemma <code>size_push_back</code>)</span> <span class="law-st law-ok">proved</span></li>
+<li><code>is_empty(d) == (size(d) == 0)</code> <span class="law-by">(lemma <code>is_empty_size</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
+<div class="item" id="fn-size_push_back"><div class="ih"><span class="badge bfn">fn</span><span class="name">size_push_back</span><span class="sig">size_push_back(d : <a href="#type-Deque">Deque</a>(a), x : a) : {Unit | size(push_back(d, x)) == size(d) + 1} do () end</span><a class="anchor-link" href="#fn-size_push_back" title="Link">#</a></div><div class="ib"><p>Pushing at the back adds one element.</p></div></div>
+<div class="item" id="fn-size_push_front"><div class="ih"><span class="badge bfn">fn</span><span class="name">size_push_front</span><span class="sig">size_push_front(d : <a href="#type-Deque">Deque</a>(a), x : a) : {Unit | size(push_front(d, x)) == size(d) + 1} do () end</span><a class="anchor-link" href="#fn-size_push_front" title="Link">#</a></div><div class="ib"><p>Pushing at the front adds one element.</p></div></div>
 <div class="item" id="fn-to_list"><div class="ih"><span class="badge bfn">fn</span><span class="name">to_list</span><span class="sig">to_list(d : <a href="#type-Deque">Deque</a>(a)) : List(a)</span><a class="anchor-link" href="#fn-to_list" title="Link">#</a></div><div class="ib"><p>Elements from front to back as a list. O(n).</p><h3>Examples</h3><pre data-try="Deque.to_list(Deque.push_front(Deque.push_back(Deque.empty(), 2), 1))
 Deque.to_list(Deque.empty())" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Deque</span>.to_list(<span class="tok-ty">Deque</span>.push_front(<span class="tok-ty">Deque</span>.push_back(<span class="tok-ty">Deque</span>.empty(), <span class="tok-num">2</span>), <span class="tok-num">1</span>))
 [<span class="tok-num">1</span>, <span class="tok-num">2</span>]
