@@ -2,7 +2,7 @@
  * march_runtime_wasm.c — Minimal March runtime for wasm32-unknown-unknown.
  *
  * This is a stripped-down runtime for browser WASM targets.  It provides:
- *   - Bump allocator (linear memory, no free)
+ *   - Bump allocator by default, with an opt-in host-driven tracing heap
  *   - Reference counting (no-ops in single-threaded WASM)
  *   - String operations (lit, concat, eq, conversion, etc.)
  *   - Math builtins (delegates to libm or wasm intrinsics)
@@ -44,6 +44,13 @@ void *memmove(void *dst, const void *src, size_t n) {
 
 /* ── Memory management ──────────────────────────────────────────────── */
 
+#if defined(MARCH_WASM_TRACING_HEAP)
+#include "march_wasm_heap.h"
+#elif defined(MARCH_WASM_EXTERNAL_ALLOC)
+/* The embedder provides zeroed, 8-byte-aligned storage in this module's
+   linear memory and is responsible for keeping live objects allocated. */
+extern void *march_alloc(int64_t sz);
+#else
 /* Simple bump allocator over WASM linear memory.
    WASM pages are 64KB.  We grow as needed via __builtin_wasm_memory_grow. */
 
@@ -85,6 +92,7 @@ void *march_alloc(int64_t sz) {
     for (size_t i = 0; i < align_sz; i++) p[i] = 0;
     return p;
 }
+#endif
 
 /* RC ops are no-ops in single-threaded WASM */
 void  march_incrc(void *p) { (void)p; }
@@ -98,7 +106,7 @@ void  march_clo_param_own(void *p) { (void)p; }
 void  march_clo_release(void *p) { (void)p; }
 void  march_clo_register_drops(void **pairs, int64_t n) { (void)pairs; (void)n; }
 void *march_clo_float_arg(void *p) { (void)p; return 0; }
-void  march_free(void *p) { (void)p; /* no-op bump alloc */ }
+void  march_free(void *p) { (void)p; }
 /* A TCO loop's pending-drop list (see march_runtime.h): every release it could
    record is a no-op here, so nothing is recorded and the drain does nothing. */
 void *march_tco_defer_push(void *buf, void (*release)(void *), void *v) {
@@ -133,14 +141,15 @@ void *march_string_lit(const char *s, int64_t len) {
 
 /* Get-or-create the single shared march_string for one literal site — the
  * form codegen emits for `ALit (LitString _)`.  See march_runtime.h for why
- * literals must not allocate per evaluation.  No atomics and no immortal rc
- * are needed here: WASM runs single-threaded and this runtime's allocator is
- * a bump arena whose RC ops and march_free are already no-ops.  Caching
- * still matters — without it every evaluation bumped the arena forward by
- * another header, so a literal in a loop grew the heap without bound. */
+ * literals must not allocate per evaluation. No atomics or immortal RC are
+ * needed here because this runtime never releases the cached header.
+ * Custom allocators that reclaim storage must keep cached headers live. */
 void *march_string_lit_static(const char *s, int64_t len, void **cell) {
     if (*cell) return *cell;
     *cell = march_string_lit(s, len);
+#ifdef MARCH_WASM_TRACING_HEAP
+    march_wasm_heap_pin_literal(*cell);
+#endif
     return *cell;
 }
 
@@ -166,6 +175,34 @@ void *march_string_concat(void *a, void *b) {
     result->length = new_len;
     result->data = buf;
     return result;
+}
+
+/* Interpolation passes a borrowed array of strings. Copy each part once so
+ * the bump allocator does not retain intermediate concatenated prefixes. */
+void *march_string_concat_n(int64_t n, void **parts) {
+    uint64_t length = 0;
+    for (int64_t i = 0; i < n; i++) {
+        const march_string *part = parts[i];
+        if (part->length < 0 ||
+            __builtin_add_overflow(length, (uint64_t)part->length, &length))
+            __builtin_trap();
+    }
+    if (length > SIZE_MAX - 8 || length >= INT64_MAX) __builtin_trap();
+
+    char *buffer = march_alloc(length + 1);
+    char *out = buffer;
+    for (int64_t i = 0; i < n; i++) {
+        const march_string *part = parts[i];
+        memcpy(out, part->data, part->length);
+        out += part->length;
+    }
+    *out = '\0';
+    return march_string_lit(buffer, length);
+}
+
+void *march_string_concat3(void *a, void *b, void *c) {
+    void *parts[] = { a, b, c };
+    return march_string_concat_n(3, parts);
 }
 
 int64_t march_string_byte_length(void *s) {
@@ -261,25 +298,45 @@ void *march_string_to_int(void *s) {
     return box;
 }
 
+/* Boxed List has a tag at byte 8 and fields at bytes 16 and 24. */
+typedef struct wasm_string_list {
+    int64_t rc;
+    int32_t tag, pad;
+    march_string *head;
+#if UINTPTR_MAX == UINT32_MAX
+    int32_t head_pad;
+#endif
+    struct wasm_string_list *tail;
+} wasm_string_list;
+
+_Static_assert(offsetof(wasm_string_list, head) == 16 &&
+               offsetof(wasm_string_list, tail) == 24, "March List layout");
+
 void *march_string_join(void *list, void *sep) {
-    /* Simplified: walk Cons list, concat with separator */
-    march_string *sep_s = (march_string *)sep;
-    void *result = march_string_lit("", 0);
-    int first = 1;
-    void *cur = list;
-    while (1) {
-        int32_t tag = *(int32_t *)((char *)cur + 8);
-        if (tag == 0) break;  /* Nil */
-        void *head = *(void **)((char *)cur + 16);
-        void *tail = *(void **)((char *)cur + 24);
-        if (!first && sep_s->length > 0) {
-            result = march_string_concat(result, sep);
-        }
-        result = march_string_concat(result, head);
-        first = 0;
-        cur = tail;
+    const wasm_string_list *first = list;
+    if (!first->tag) return march_string_lit("", 0);
+    const march_string *separator = sep;
+
+    /* The bump allocator keeps every allocation. Size the result before
+     * copying so no intermediate string retains a copy of an earlier prefix. */
+    uint64_t length = first->head->length;
+    for (const wasm_string_list *node = first->tail; node->tag; node = node->tail) {
+        uint64_t added = (uint64_t)separator->length + (uint64_t)node->head->length;
+        if (__builtin_add_overflow(length, added, &length)) __builtin_trap();
     }
-    return result;
+    if (length > SIZE_MAX - 8 || length >= INT64_MAX) __builtin_trap();
+    char *buffer = march_alloc(length + 1);
+    char *out = buffer;
+    for (const wasm_string_list *node = first; node->tag; node = node->tail) {
+        if (node != first) {
+            memcpy(out, separator->data, separator->length);
+            out += separator->length;
+        }
+        memcpy(out, node->head->data, node->head->length);
+        out += node->head->length;
+    }
+    *out = '\0';
+    return march_string_lit(buffer, length);
 }
 
 /* Extended string builtins — minimal implementations */

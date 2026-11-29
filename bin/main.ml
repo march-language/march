@@ -462,7 +462,10 @@ let contains_substring (hay : string) (needle : string) =
   (let rec go i = i + nn <= nh && (String.sub hay i nn = needle || go (i + 1)) in
    go 0)
 
-(* A CAS-key fragment digesting the FFI shim sources + link flags, so editing a
+let is_linker_file_flag flag =
+  flag <> "" && flag.[0] <> '-' && Sys.file_exists flag && not (Sys.is_directory flag)
+
+(* A CAS-key fragment digesting the FFI shim sources and native linker inputs, so editing a
    shim (a .c file, not the .march source) invalidates the cached binary. Empty
    when no FFI shims are in play. *)
 let ffi_cas_tag () : string list =
@@ -473,7 +476,11 @@ let ffi_cas_tag () : string list =
       Buffer.add_string buf f;
       (try Buffer.add_string buf (Digest.to_hex (Digest.file f)) with _ -> ()))
       (List.rev !ffi_c_files);
-    List.iter (Buffer.add_string buf) (List.rev !ffi_link_flags);
+    List.iter (fun flag ->
+      Buffer.add_string buf flag;
+      if is_linker_file_flag flag then
+        (try Buffer.add_string buf (Digest.to_hex (Digest.file flag)) with _ -> ()))
+      (List.rev !ffi_link_flags);
     ["ffi:" ^ Digest.to_hex (Digest.string (Buffer.contents buf))]
   end
 
@@ -482,8 +489,10 @@ let ffi_cas_tag () : string list =
    (`cargo build --release` produces a staticlib), and how a user links any
    prebuilt static library. *)
 let is_static_archive_flag (flag : string) : bool =
-  Filename.check_suffix flag ".a" && Sys.file_exists flag
-  && not (Sys.is_directory flag)
+  Filename.check_suffix flag ".a" && is_linker_file_flag flag
+
+let shell_linker_flag flag =
+  if is_linker_file_flag flag then Filename.quote flag else flag
 
 (* Linker arguments that put EVERY member of [archive] into the interpreter's
    shim .so.  A plain `archive.a` on a `cc -shared` line pulls in only members
@@ -567,7 +576,7 @@ let setup_interpreter_ffi () =
          RTLD_GLOBAL) are undefined and the whole shim fails to dlopen. *)
       let link_flags = String.concat " "
         (List.map (fun f ->
-             if is_static_archive_flag f then force_load_args f else f)
+             if is_static_archive_flag f then force_load_args f else shell_linker_flag f)
             (List.rev !ffi_link_flags)) in
       let tmp = Printf.sprintf "%s.%d.tmp" so_path (Unix.getpid ()) in
       (* On macOS, shim symbols reference runtime functions (e.g. march_str_borrow)
@@ -715,7 +724,23 @@ let own_caps_of_this_module ~stdlib_files typecheck_env
   in
   walk "" m.March_ast.Ast.mod_decls;
   let belongs qname = Hashtbl.mem own_keys qname in
-  List.concat_map (fun (qname, cs) -> if belongs qname then cs else []) own
+  (* `main`'s `needs` clause is the program's grant, as its `Cap` parameters
+     were before ocap phase 7b (their types counted among `main`'s own caps):
+     what the program asked for is what the profile allows.  Only `main`'s:
+     another function's clause is a bound on it, not a use. *)
+  let main_request =
+    List.concat_map (function
+        | March_ast.Ast.DFn (fd, _) when fd.March_ast.Ast.fn_name.March_ast.Ast.txt = "main" -> (
+          match fd.March_ast.Ast.fn_needs with
+          | Some (paths, _) ->
+            List.map (fun (p, _) ->
+                String.concat "." (List.map (fun (n : March_ast.Ast.name) -> n.March_ast.Ast.txt) p))
+              paths
+          | None -> [])
+        | _ -> []) m.March_ast.Ast.mod_decls
+  in
+  main_request
+  @ List.concat_map (fun (qname, cs) -> if belongs qname then cs else []) own
   |> List.sort_uniq String.compare
   |> March_caps.Cap_lattice.normalize
   |> List.sort String.compare
@@ -4179,8 +4204,8 @@ let compile filename =
         | d :: rest when no_needs && prints ->
           { d with March_errors.Errors.notes = d.March_errors.Errors.notes @ [
                 "After this is fixed, `main` will also need permission to print: add \
-                 `needs IO.Console` to the module, and give `main` the grant, \
-                 `fn main(_console : Cap(IO.Console))`." ] } :: rest
+                 `needs IO.Console` to the module, and ask for it in `main`, \
+                 `fn main() needs IO.Console do`." ] } :: rest
         | _ -> diags in
       (* The fix is shown under the error with the tier it earned. *)
       let diags = Fix_verify.verify_parse ~filename ~src diags in
@@ -4933,8 +4958,49 @@ let compile filename =
     (* Phase 1: AST after parse+desugar — user file only (no stdlib). *)
     (if !dump_phases then
        phases := March_dump.Dump.ast_phase user_ast "parse" :: !phases);
+    (* Lazy lowering of stdlib fn bodies (Lower.lower_module ~lazy_bodies):
+       only where the pre-mono prune runs and nothing between lowering and
+       the prune reads functions the program does not reach.  Off, so eager
+       as before: wherever the prune is off; the dumps and query/verify
+       modes, which show every lowered function; a shared object, wasm and
+       test builds; --report-contracts; the TRMC report and alias audit, which
+       read every body; and three ocap features whose passes analyse whole
+       modules before the prune (dependency grants, host-scoped network
+       capabilities, test-build mocking).  The emitted program is the same
+       either way (scripts/lazy-lower-gate.sh). *)
+    let lazy_bodies =
+      let t = parse_target !target_str in
+      let net_scoped () =
+        not (List.for_all (fun (_, ds) -> ds = [])
+               (March_typecheck.Typecheck.declared_net_scopes typecheck_env
+                  ~entry_module:desugared.March_ast.Ast.mod_name.March_ast.Ast.txt)) in
+      if !opt_enabled && !hot_reload_prefix = None && not is_js_target
+         && not (March_tir.Llvm_emit.is_wasm_target t) && t <> March_tir.Llvm_emit.Js
+         && not !compile_so && not !do_test && not !report_contracts
+         && March_tir.Pass_switch.on "dce-pre-mono" && March_tir.Pass_switch.on "lazy-lower"
+         && not !dump_phases && dump_txt = None
+         && !query_collector = None && !query_req = None
+         && not (March_tir.Tir_verify.enabled ())
+         && Sys.getenv_opt "MARCH_TRMC_REPORT" = None
+         && Sys.getenv_opt "MARCH_ALIAS_AUDIT" = None
+         && not (cap_mocking ())
+         && March_caps.Dep_grants.active () = []
+         && not (net_scoped ())
+      then
+        Some { March_tir.Lower.lz_extra_roots = (fun () ->
+            March_tir.Auth_rt.minted_callees ~needs:March_tir.Lower.fn_needs_tbl
+              ~sites:March_tir.Lower.restrict_sites ~grants:March_tir.Lower.fn_grant_tbl) }
+      else None
+    in
+    let launch =
+      (* The freestanding browser has no process environment supplying
+         MARCH_GRANT. Authority.launch_init is a no-op for unscoped requests
+         when that grant is empty. *)
+      parse_target !target_str <> March_tir.Llvm_emit.Wasm32Unknown
+      || !do_test || snd (March_typecheck.Typecheck.launch_request desugared)
+    in
     let tir =
-      try March_tir.Lower.lower_module ~type_map ~test_mode:!do_test ~hot_reload:(Option.is_some !hot_reload_prefix) ~launch:true desugared
+      try March_tir.Lower.lower_module ~type_map ~test_mode:!do_test ~hot_reload:(Option.is_some !hot_reload_prefix) ~launch ?lazy_bodies desugared
       with
       | March_errors.Errors.Diagnostic_exn d ->
         (* A positioned rejection of something the compiled backend does not
@@ -6541,7 +6607,7 @@ let compile filename =
             let dbg_flag = if !debug_mode || !debug_tui_mode || !debug_info then " -g" else "" in
             let san_flag = sanitize_clang_flag () in
             (* User FFI linker flags from forge.toml [[ffi]] (--ffi-link), e.g. -lz. *)
-            let ffi_link = String.concat "" (List.rev_map (fun f -> " " ^ f) !ffi_link_flags) in
+            let ffi_link = String.concat "" (List.rev_map (fun f -> " " ^ shell_linker_flag f) !ffi_link_flags) in
             (* When compiling user FFI shims, put the runtime dir on the include
                path so their `#include "march_ffi.h"` resolves with no config. *)
             let ffi_inc = if !ffi_c_files = [] then ""
@@ -7084,7 +7150,9 @@ let compile filename =
                fine.  Measured 2026-09-28, Ubuntu 24.04 arm64. *)
             let cmd = Printf.sprintf
               "%s%s%s%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s%s %s%s%s %s%s%s -o %s%s%s%s%s"
-              cc_driver opt_flag dbg_flag san_flag rdynamic_flag so_flag arch_cflags section_cflags evloop_flag ffi_inc signing_define cap_sandbox_define hcr_identity_flags runtime_inputs pre_ll_libs blake3_flags2 ll_tmp post_ll_libs ffi_link out_bin math_flag ucontext_flag reload_ldl strip_flag in
+              cc_driver opt_flag dbg_flag san_flag rdynamic_flag so_flag arch_cflags section_cflags evloop_flag ffi_inc signing_define cap_sandbox_define hcr_identity_flags runtime_inputs pre_ll_libs blake3_flags2
+              (Filename.quote ll_tmp) post_ll_libs ffi_link (Filename.quote out_bin)
+              math_flag ucontext_flag reload_ldl strip_flag in
             (if Sys.getenv_opt "MARCH_ECHO_CC" <> None then
                Printf.eprintf "MARCH_CC_CMD: %s\n%!" cmd);
             let rc = Sys.command cmd in

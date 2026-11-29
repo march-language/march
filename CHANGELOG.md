@@ -19,7 +19,57 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- WASM modules declare the runtime calls they reach, including native array
+  access fallbacks supplied by an embedder.
+- WASM extern declarations use the same scalar and pointer types as their
+  call sites, so freestanding builds can link C functions with numeric arguments.
+
 ### Changed
+
+- The WASM tracing heap skips repeated searches of free bins that cannot satisfy
+  an allocation, speeding up workloads that leave many small free blocks.
+
+- **`Cap(IO.*)` values are retired** (object capabilities, phase 7b). A function no longer
+  receives its authority as an argument: it uses the current authority, which `main`'s
+  `needs` clause asks for and each operation checks. A `Cap(IO.X)` type anywhere outside
+  `main`'s parameters is now the error `cap_param_retired`; its fix deletes the parameter
+  and the argument at each call in the same file (`forge fix` applies it). Proof
+  capabilities (`Cap(Session.Live)`, `Cap(Actor.Introspect)`, a program's own) stay.
+- **`fn main(c : Cap(IO.X))` is deprecated** for one release: it still asks for the same
+  authority, with the warning `deprecated_main_cap`, whose fix rewrites it to
+  `fn main() needs IO.X`. It will be removed in the next release.
+- **`cap_narrow` and `root_cap` are gone.** Each is an error (`cap_narrow_retired`,
+  `root_cap_reference`) everywhere, test blocks and the REPL included. To run code under
+  less authority, use `restrict SCOPE do ... end`.
+- **`--cap-sandbox` grants what `main`'s `needs` clause asks for**, as it granted what
+  `main`'s `Cap` parameters named.
+- **A realtime function's `needs` clause is checked like its parameters were.** A function
+  taking `Tagged(_, Realtime)` cannot ask for `needs IO`, `needs Alloc` or `needs Panic`
+  (`realtime_mixed`), as it could not take `Cap(IO)`, `Cap(Alloc)` or `Cap(Panic)`.
+- **`mint_cap()` takes no argument.** A proof capability is minted with `mint_cap()`; the old
+  `mint_cap(c)` is `mint_cap_invalid`, with a fix that drops the argument.
+- **Choreography runners take no capabilities.** A role body is always
+  `(Cap(Session.Live), Entry) -> Yield`: `role R needs ...` no longer adds `Cap(P)`
+  parameters to it, `run_<Role>`, `host_<Role>` and `host_<Role>_or` no longer take a
+  `Cap(IO)`, and the cluster fronts (`cluster_`, `offer_`, `initiate_`, their hosted forms)
+  no longer take the grant. The grant is checked at compile time against everything the
+  role's code reaches, as before. A topology pool's hook takes only the node, and the
+  generated `main` requests `needs IO`.
+- **`SessionNode.run`, `run_hosted` and `run_hosted_or` no longer take a `Cap(IO)`**, and
+  `SessionNode.drain_epochs(soft_ms, hard_ms)` is a checked operation under `IO.Cluster`
+  returning `Result((), CapError)`.
+- **Capability diagnostics recommend `needs`.** `cap_grant` and `cap_grant_exceeded` suggest
+  (and fix with) a `needs` clause on `main`, or a `needs` line when the module's is `main`'s
+  request, instead of a `Cap` parameter; the old fix could produce `fn main(, ...)`.
+
+- **Compiles lower only the standard-library functions the program can reach.** The
+  native compile used to lower all ~4,200 stdlib module functions to the compiler's IR and
+  then drop the ~4,100 the program never calls; it now lowers a function's body only when
+  something reached names it (hello world: lowering takes about half as long). The
+  generated program is byte-for-byte the same (CI compares the two over the whole IR
+  corpus). `--disable-pass lazy-lower` turns it off.
 
 - **`with_cap` is gone; tests mock with `mock` blocks** (object capabilities, phase 7).
   `with_cap`, and `cap_impl` / `cap_ops_empty` on an IO capability, are removed: write
@@ -34,7 +84,7 @@ git log is authoritative for exact commits.
   `ClusterNode.start(cfg)` no longer takes the `Cap(IO)` and reports a refusal in its
   `String` error. The new kinds are `Actor.Introspect` and `Actor.Debug` (outside `IO`, so
   `needs IO` no longer covers inspecting other actors) and `IO.Cluster`; `main` requests
-  them with a parameter such as `Cap(Actor.Introspect)`. Write `Authority.must(Actor.introspect())` where you wrote
+  them in its `needs` clause (`fn main() needs Actor.Introspect`). Write `Authority.must(Actor.introspect())` where you wrote
   `Actor.introspect(io)`.
 - **Compiles are about another 0.2 s faster.** Four lookups in the front end that rescanned
   a whole list or file per item (a module's names per variable when lowering, a source file
@@ -101,6 +151,31 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- Embedders using the WASM tracing heap can allocate pointer-free data with
+  `march_wasm_heap_alloc_atomic`. The collector skips numeric payloads that
+  might otherwise be mistaken for references.
+
+- **Forge can link native bindings from dependencies.** A consumer can list
+  direct or transitive package names under `[ffi] dependencies` to use their
+  native sources and linker flags, including OS-specific selections.
+
+- **Forge supports OS-specific C FFI tables.** Set `os = "macos"` or
+  `os = "linux"` to select sources and linker flags for the build target.
+- **Freestanding wasm32 embedders can use a March tracing heap.** Compile
+  the runtime with `-DMARCH_WASM_TRACING_HEAP` and link `march_wasm_heap.c`.
+  Pass retained roots at host safepoints to reclaim and reuse linear memory.
+
+- **Freestanding wasm32 embedders can supply their own allocator.** Compile the
+  runtime with `-DMARCH_WASM_EXTERNAL_ALLOC` and link an implementation of
+  `march_alloc`. The default remains the bump allocator.
+- **Zero-copy `NativeF32Arr` access in compiled C bindings.** Native kernels
+  can borrow FP32 inputs and write directly into fresh March arrays.
+
+- **A warning when a `Listener`'s last use is `Socket.local_port`.** A compiled program
+  closes a handle right after the last line that mentions it, so a later connect to the
+  listener's port is refused, while the interpreter keeps it open. The new
+  `listener_closed_early` warning points at the call; the handles chapter of the
+  capabilities reference explains it.
 - **`mock` blocks for tests** (object capabilities, phase 7). In a test build (`march test`,
   `forge test`, `--test`), `mock SCOPE with HANDLER do ... end` sends the scope's
   interceptable IO operations to the handler record, whose literal names only the
@@ -1400,6 +1475,34 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- Programs with unscoped capability requests can call statically linked
+  host functions in freestanding WebAssembly without an environment-grant runtime.
+- **Wasm32 preserves the sign of tagged integers.** Negative integers that fit in a
+  tagged pointer keep their sign when read from erased storage or passed through a closure.
+- Compiled string interpolation now links against the freestanding WebAssembly
+  runtime when it combines three or more parts.
+
+- Compiled calls now use the module alias in their own scope when a library
+  and its caller reuse the same alias name for different modules.
+
+- **Large string joins use linear memory in freestanding WebAssembly.** String joins
+  now allocate a single result buffer, avoiding an out-of-memory trap from retaining
+  copies of every intermediate prefix when serializing arrays.
+- **An overflow panic inside a local function names that function's own file and line.** A
+  local function (`fn go(...)` inside another function) was reported at the declaration of
+  whichever local function of the same name the compiler had processed last, so an Int
+  overflow in the standard library's `length` printed a line of `stdlib/shell_render.march`.
+  The same wrong location was in the function table that crash backtraces and
+  `--debug-info` read. Each local function now reports its own declaration, and a
+  top-level standard-library function such as `reverse` or `map`, which could lose its
+  location to a module function of the same name, keeps it.
+- **Roles, topologies and `restrict` handle the actor kinds** (object capabilities, phase
+  7). `role R needs Actor.Introspect` (or `Actor.Debug`) is now accepted, and a role whose
+  code reaches `Actor.introspect()`, `Actor.pid_from_int` or `Actor.debug()` without that
+  grant is a compile-time `role_grant_exceeded` error instead of passing the check and being
+  refused only at run time. A topology app's generated `main` requests the actor kinds its
+  roles are granted, and a pool's written caps bound them. `restrict Actor.Introspect do ...
+  end` (and `Actor.Debug`) now works; it was rejected as an unknown constructor.
 - **An HTTP connection that reuses a closed connection's descriptor number works.** When
   closing a connection timed out waiting for a task still using its socket, the next
   connection given the same descriptor number had every wait on its socket fail until it
