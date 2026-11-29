@@ -830,6 +830,11 @@ let is_linux_cross_target = function
      | _ -> false)
   | None -> false
 
+let is_browser_target target =
+  match Option.map String.lowercase_ascii target with
+  | Some ("wasm32-unknown-unknown" | "wasm-browser" | "browser") -> true
+  | _ -> false
+
 let native_ffi_os = lazy (
   match Result.map String.trim (Toolchain.capture "uname -s") with
   | Ok "Darwin" -> Some Project.Macos
@@ -891,23 +896,33 @@ let c_ffi_flags ?target ?(archives="") ~root proj dependencies =
     List.concat_map (fun (owner_root, project, imported) ->
       List.map (fun b -> (owner_root, imported, b)) (active_ffi_bindings ?target project))
       ((root, proj, false) :: List.map (fun dep -> (dep.Project.root, dep, true)) dependencies) in
-  let srcs = List.concat_map (fun (root, _, (binding : Project.ffi_binding)) ->
-    List.map (fun s ->
-      let p = if Filename.is_relative s then Filename.concat root s else s in
-      " --ffi-c " ^ Filename.quote p) binding.ffi_sources) bindings in
+  let relative_to root path =
+    if Filename.is_relative path then Filename.concat root path else path in
+  let file_flags flag files =
+    List.concat_map (fun (root, _, binding) ->
+      List.map (fun path -> " " ^ flag ^ " " ^ Filename.quote (relative_to root path))
+        (files binding)) bindings in
+  let srcs = file_flags "--ffi-c" (fun b -> b.Project.ffi_sources) in
+  let inputs = file_flags "--ffi-input" (fun b -> b.Project.ffi_inputs) in
+  let browser = is_browser_target target in
   let links = List.concat_map (fun (root, imported, (binding : Project.ffi_binding)) ->
     List.map (fun flag ->
       let flag =
-        if not imported || flag = "" then flag
-        else if String.starts_with ~prefix:"-L" flag && String.length flag > 2 then
+        if flag = "" || not (imported || browser) then flag
+        else if String.length flag > 2 &&
+                (String.starts_with ~prefix:"-L" flag ||
+                 (browser && String.starts_with ~prefix:"-I" flag)) then
+          let prefix = String.sub flag 0 2 in
           let dir = String.trim (String.sub flag 2 (String.length flag - 2)) in
-          if Filename.is_relative dir then "-L" ^ Filename.quote (Filename.concat root dir)
+          if Filename.is_relative dir then
+            let path = Filename.concat root dir in
+            prefix ^ (if browser then path else Filename.quote path)
           else flag
-        else if flag.[0] <> '-' && Filename.is_relative flag then Filename.concat root flag
+        else if flag.[0] <> '-' then relative_to root flag
         else flag
       in
       " --ffi-link " ^ Filename.quote flag) binding.ffi_link) bindings in
-  String.concat "" srcs ^ archives ^ String.concat "" links
+  String.concat "" (srcs @ inputs) ^ archives ^ String.concat "" links
 
 let ffi_flags_of ?target ~root proj =
   c_ffi_flags ?target ~root proj (ffi_dependencies ?target ~verify:true proj)
@@ -934,7 +949,7 @@ let archive_ffi_flag archive = " --ffi-link " ^ Filename.quote archive
 let ffi_query_flags ?target ~release proj =
   let dependencies = ffi_dependencies ?target ~release ~verify:false proj in
   let archives =
-    if is_linux_cross_target target then ""
+    if is_linux_cross_target target || is_browser_target target then ""
     else
       ffi_rust_crates proj dependencies
       |> List.filter_map (fun (dependency, owner, crate) ->
@@ -973,6 +988,8 @@ let ffi_flags_full ?target ?scope ?release (proj : Project.project) : (string, s
     let rust_link_flags_result =
       match crates with
       | [] -> Ok ""
+      | _ :: _ when is_browser_target target ->
+        Error "this project uses [ffi.rust]; Rust bindings for the browser target are not yet supported"
       | _ :: _ when is_linux_cross_target target ->
         (* Cargo emits a host archive here. Cross Rust FFI needs its own build. *)
         Error "this project uses [ffi.rust]; cross-compilation of Rust bindings is \
@@ -994,6 +1011,7 @@ let ffi_flags_full ?target ?scope ?release (proj : Project.project) : (string, s
     a temp output the same way. *)
 let output_ext = function
   | Some ("js" | "javascript") -> ".mjs"
+  | target when is_browser_target target -> ".wasm"
   | Some t when String.length t >= 4 && String.sub t 0 4 = "wasm" -> ".wasm"
   | _ -> ""
 

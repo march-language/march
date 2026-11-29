@@ -161,6 +161,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Browser wasm32 builds support C FFI.** Forge reads C sources and Clang
+  arguments from `[ffi]`. Use `inputs` to track headers in the build cache
+  and `--wasm-tracing-heap` to link the host-driven allocator.
+
 - Embedders using the WASM tracing heap can allocate pointer-free data with
   `march_wasm_heap_alloc_atomic`. The collector skips numeric payloads that
   might otherwise be mistaken for references.

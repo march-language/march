@@ -3,7 +3,7 @@
  *
  * This is a stripped-down runtime for browser WASM targets.  It provides:
  *   - Bump allocator by default, with an opt-in host-driven tracing heap
- *   - Reference counting (no-ops in single-threaded WASM)
+ *   - Opt-in reference counts for native-array copy-on-write
  *   - String operations (lit, concat, eq, conversion, etc.)
  *   - Math builtins (delegates to libm or wasm intrinsics)
  *   - Panic (calls __wasm_unreachable)
@@ -94,14 +94,43 @@ void *march_alloc(int64_t sz) {
 }
 #endif
 
-/* RC ops are no-ops in single-threaded WASM */
+#ifdef MARCH_WASM_ARRAY_RC
+/* Native array setters use the count for copy-on-write. Follow the object
+ * header, native array tag, and immortal count in march_runtime.h.
+ * The allocator still controls reclamation. */
+static int64_t *native_array_refs(void *p) {
+    uintptr_t addr = (uintptr_t)p;
+    if (addr == 0 || (addr & 7) != 0) return NULL;
+    uint64_t memory_bytes = (uint64_t)__builtin_wasm_memory_size(0) << 16;
+    if (memory_bytes < 16 || (uint64_t)addr > memory_bytes - 16) return NULL;
+    if (*(const int32_t *)((const char *)p + 8) != -6) return NULL;
+    int64_t *refs = p;
+    return *refs > 0 && *refs < (INT64_C(1) << 40) ? refs : NULL;
+}
+
+void march_incrc(void *p) {
+    int64_t *refs = native_array_refs(p);
+    if (refs) ++*refs;
+}
+
+int64_t march_decrc_freed(void *p) {
+    int64_t *refs = native_array_refs(p);
+    return refs && --*refs == 0;
+}
+
+void march_decrc(void *p) { (void)march_decrc_freed(p); }
+void march_incrc_local(void *p) { march_incrc(p); }
+void march_decrc_local(void *p) { march_decrc(p); }
+#else
+/* The default runtime leaves ownership counts untouched. */
 void  march_incrc(void *p) { (void)p; }
 void  march_decrc(void *p) { (void)p; }
 int64_t march_decrc_freed(void *p) { (void)p; return 0; }
-int64_t march_decrc_last(void *p) { (void)p; return 0; }
-void    march_free_last(void *p) { (void)p; }
 void  march_incrc_local(void *p) { (void)p; }
 void  march_decrc_local(void *p) { (void)p; }
+#endif
+int64_t march_decrc_last(void *p) { (void)p; return 0; }
+void    march_free_last(void *p) { (void)p; }
 void  march_clo_param_own(void *p) { (void)p; }
 void  march_clo_release(void *p) { (void)p; }
 void  march_clo_register_drops(void **pairs, int64_t n) { (void)pairs; (void)n; }
@@ -567,6 +596,60 @@ int64_t march_hash_string(void *s) {
 }
 int64_t march_hash_bool(int64_t b) { return b ? 1 : 0; }
 
+/* ── Checked arithmetic ─────────────────────────────────────────────── */
+
+/* Arithmetic errors trap, like march_int_overflow. Guard the signed C
+ * division edge as well as zero. March Int values occupy 63 of the 64 bits. */
+int64_t march_checked_div_op(int64_t a, int64_t b) {
+    if (b == 0 || (a == INT64_MIN && b == -1)) __builtin_trap();
+    return a / b;
+}
+
+int64_t march_checked_mod_op(int64_t a, int64_t b) {
+    if (b == 0) __builtin_trap();
+    return b == -1 ? 0 : a % b;
+}
+
+int64_t march_checked_idiv(int64_t a, int64_t b) { return march_checked_div_op(a, b); }
+int64_t march_checked_imod(int64_t a, int64_t b) { return march_checked_mod_op(a, b); }
+
+int64_t march_checked_ediv(int64_t a, int64_t b) {
+    int64_t q = march_checked_div_op(a, b);
+    return a % b < 0 ? q + (b < 0 ? 1 : -1) : q;
+}
+
+int64_t march_checked_emod(int64_t a, int64_t b) {
+    int64_t r = march_checked_mod_op(a, b);
+    if (r >= 0) return r;
+    return b > 0 ? r + b : r - b;
+}
+
+int64_t march_checked_ifloordiv(int64_t a, int64_t b) {
+    int64_t q = march_checked_div_op(a, b);
+    int64_t r = a % b;
+    return r != 0 && ((r < 0) != (b < 0)) ? q - 1 : q;
+}
+
+int64_t march_checked_ifloormod(int64_t a, int64_t b) {
+    int64_t r = march_checked_mod_op(a, b);
+    return r != 0 && ((r < 0) != (b < 0)) ? r + b : r;
+}
+
+double march_checked_fdiv(double a, double b) {
+    if (b == 0.0) __builtin_trap();
+    return a / b;
+}
+
+int64_t march_checked_shl(int64_t a, int64_t n) {
+    if (n < 0 || n >= 63) __builtin_trap();
+    return (int64_t)((uint64_t)a << n);
+}
+
+int64_t march_checked_shr(int64_t a, int64_t n) {
+    if (n < 0 || n >= 63) __builtin_trap();
+    return a >> n;
+}
+
 /* ── Float builtins ─────────────────────────────────────────────────── */
 
 /* WASM has native f64 instructions for most of these */
@@ -591,8 +674,19 @@ double march_int_to_float(int64_t n) { return (double)n; }
 
 /* ── Math builtins ──────────────────────────────────────────────────── */
 
+#ifdef MARCH_WASM_HOST_MATH
+/* Freestanding browser hosts can supply the scalar trig operations that
+ * have no Wasm instruction. Only a reachable wrapper requires its import. */
+__attribute__((import_module("math"), import_name("sin")))
+extern double march_host_sin(double);
+__attribute__((import_module("math"), import_name("cos")))
+extern double march_host_cos(double);
+double march_math_sin(double f)  { return march_host_sin(f); }
+double march_math_cos(double f)  { return march_host_cos(f); }
+#else
 double march_math_sin(double f)  { return __builtin_sin(f); }
 double march_math_cos(double f)  { return __builtin_cos(f); }
+#endif
 double march_math_tan(double f)  { return __builtin_tan(f); }
 double march_math_asin(double f) { return __builtin_asin(f); }
 double march_math_acos(double f) { return __builtin_acos(f); }

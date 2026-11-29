@@ -43,6 +43,7 @@ let jit_mode       = ref false
 (* FFI Phase 5: extra C sources / linker flags from forge.toml [[ffi]] blocks,
    compiled + linked into the native binary alongside the runtime. *)
 let ffi_c_files    : string list ref = ref []      (* C source paths, in declaration order (reversed) *)
+let ffi_inputs     : string list ref = ref []      (* additional files that affect the compiled shim *)
 let ffi_link_flags : string list ref = ref []      (* extra linker flags, e.g. "-lz" *)
 
 let do_check       = ref false   (* --check: typecheck only, no codegen or eval *)
@@ -272,6 +273,7 @@ let target_cpu     = ref ""
 let opt_level      = ref (-1)   (* -1 = not set; 0..3 = explicit clang -ON *)
 let do_fmt         = ref false   (* --fmt: format source before compiling *)
 let target_str     = ref "native"  (* --target: native | wasm64-wasi | wasm32-wasi | wasm32-unknown-unknown *)
+let wasm_tracing_heap = ref false  (* --wasm-tracing-heap: opt in to the browser tracing heap *)
 (* Gap #3: --check-migration mode — verify migrate_state soundness via SMT *)
 let check_migration   = ref false
 let prior_schema_path = ref ""

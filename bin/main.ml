@@ -465,24 +465,26 @@ let contains_substring (hay : string) (needle : string) =
 let is_linker_file_flag flag =
   flag <> "" && flag.[0] <> '-' && Sys.file_exists flag && not (Sys.is_directory flag)
 
-(* A CAS-key fragment digesting the FFI shim sources and native linker inputs, so editing a
-   shim (a .c file, not the .march source) invalidates the cached binary. Empty
-   when no FFI shims are in play. *)
+(* Both the compiled program and the interpreter's shim depend on these
+   ordered inputs. NUL-delimit the arguments to distinguish, for example,
+   two linker flags from one whose text is their concatenation. *)
 let ffi_cas_tag () : string list =
-  if !ffi_c_files = [] && !ffi_link_flags = [] then []
-  else begin
-    let buf = Buffer.create 64 in
-    List.iter (fun f ->
-      Buffer.add_string buf f;
-      (try Buffer.add_string buf (Digest.to_hex (Digest.file f)) with _ -> ()))
-      (List.rev !ffi_c_files);
-    List.iter (fun flag ->
-      Buffer.add_string buf flag;
-      if is_linker_file_flag flag then
-        (try Buffer.add_string buf (Digest.to_hex (Digest.file flag)) with _ -> ()))
-      (List.rev !ffi_link_flags);
-    ["ffi:" ^ Digest.to_hex (Digest.string (Buffer.contents buf))]
-  end
+  let file_digest f =
+    try Digest.to_hex (Digest.file f) with Sys_error _ -> "" in
+  let source = List.rev_map (fun f -> ["c"; f; file_digest f]) !ffi_c_files in
+  let input = List.rev_map (fun f ->
+    let digest = try Digest.to_hex (Digest.file f) with Sys_error msg ->
+      Printf.eprintf "march: reading --ffi-input %s: %s\n" f msg;
+      exit 1 in
+    ["input"; f; digest]) !ffi_inputs in
+  let link = List.rev_map (fun flag ->
+    ["link"; flag; if is_linker_file_flag flag then file_digest flag else ""])
+    !ffi_link_flags in
+  match source @ input @ link with
+  | [] -> []
+  | entries ->
+    let data = String.concat "\000" (List.concat entries) in
+    ["ffi:" ^ Digest.to_hex (Digest.string data)]
 
 (* A static archive among the --ffi-link flags: a flag naming an existing
    `.a` file.  That is how forge hands over an [ffi.rust] crate
@@ -531,20 +533,9 @@ let setup_interpreter_ffi () =
     let home = (try Sys.getenv "HOME" with Not_found -> ".") in
     let cache_dir = Filename.concat home ".cache/march" in
     mkdir_p cache_dir;
-    let key_buf = Buffer.create 256 in
-    List.iter (fun f ->
-      Buffer.add_string key_buf f;
-      (try Buffer.add_string key_buf (Digest.to_hex (Digest.file f)) with _ -> ()))
-      (List.rev !ffi_c_files);
-    List.iter (Buffer.add_string key_buf) (List.rev !ffi_link_flags);
-    (* An archive's CONTENTS, not just its path: a rebuilt Rust crate keeps
-       the same path, and a key on the path alone would keep loading the
-       stale shim. *)
-    List.iter (fun a ->
-      (try Buffer.add_string key_buf (Digest.to_hex (Digest.file a)) with _ -> ()))
-      archives;
-    Buffer.add_string key_buf "force-load-v1";
-    let key = String.sub (Digest.to_hex (Digest.string (Buffer.contents key_buf))) 0 16 in
+    let key = String.sub
+      (Digest.to_hex (Digest.string (String.concat ":" ("force-load-v1" :: ffi_cas_tag ()))))
+      0 16 in
     let so_path = Filename.concat cache_dir ("march_ffi_shim_" ^ key ^ ".so") in
     if not (Sys.file_exists so_path) then begin
       (* Find the runtime dir for the -I flag (march_ffi.h lives there) *)
@@ -2512,6 +2503,7 @@ let codegen_cas_tags () =
   @ (if (try Sys.getenv "MARCH_HTTP_EVLOOP" = "1" with Not_found -> false)
      then ["evloop"] else [])
   @ (if !fast_math then ["fast-math"] else [])
+  @ (if !wasm_tracing_heap then ["wasm-tracing-heap"] else [])
   (* --pin-main changes the emitted entry point (march_spawn_main_pinned
      instead of march_spawn_main), so a non-pinned cached artifact must never
      satisfy a --pin-main build -- the failure would be a GUI program that
@@ -3104,9 +3096,10 @@ let run_test_cmd args =
       Unix.putenv "MARCH_PROP_SEED" (String.sub a 7 (String.length a - 7)); parse_args rest
     | a :: rest when a = "--skip-properties" ->
       Unix.putenv "MARCH_SKIP_PROPERTIES" "1"; parse_args rest
-    (* --ffi-c/--ffi-link/--ffi-so take their value as the next token, matching
+    (* --ffi-c/--ffi-input/--ffi-link/--ffi-so take their value as the next token, matching
        the Arg.String convention used by the generic (non-test) CLI path. *)
     | "--ffi-c" :: v :: rest -> ffi_c_files := v :: !ffi_c_files; parse_args rest
+    | "--ffi-input" :: v :: rest -> ffi_inputs := v :: !ffi_inputs; parse_args rest
     | "--ffi-link" :: v :: rest -> ffi_link_flags := v :: !ffi_link_flags; parse_args rest
     | "--ffi-so" :: v :: rest -> March_eval.Eval.ffi_shim_so := Some v; parse_args rest
     (* --grant SCOPES narrows each test file's launch authority, as
@@ -6378,8 +6371,7 @@ let compile filename =
             in
             let triple = March_tir.Llvm_emit.target_triple target in
             let opt_flag = Printf.sprintf " -O%d" (effective_opt ()) in
-            (* Locate wasi-sdk for WASI targets, or use system clang for wasm32-unknown-unknown *)
-            let clang, sysroot_flag = match target with
+            let clang, target_flags, extra_sources, ffi_links = match target with
               | March_tir.Llvm_emit.Wasm64Wasi | March_tir.Llvm_emit.Wasm32Wasi ->
                 let wasi_sdk = match Sys.getenv_opt "WASI_SDK_PATH" with
                   | Some p -> p
@@ -6391,30 +6383,45 @@ let compile filename =
                     end
                 in
                 (Filename.concat wasi_sdk "bin/clang",
-                 Printf.sprintf " --sysroot=%s/share/wasi-sysroot" wasi_sdk)
+                 " --sysroot=" ^ Filename.quote (Filename.concat wasi_sdk "share/wasi-sysroot"),
+                 [], [])
               | _ ->
-                (* wasm32-unknown-unknown: need a clang with WASM backend.
-                   Apple clang doesn't include it, so try wasi-sdk or homebrew LLVM. *)
-                let wasm_clang =
-                  let wasi_candidates = [
-                    (match Sys.getenv_opt "WASI_SDK_PATH" with Some p -> Some (Filename.concat p "bin/clang") | None -> None);
-                    (if Sys.file_exists "/opt/wasi-sdk/bin/clang" then Some "/opt/wasi-sdk/bin/clang" else None);
-                    (if Sys.file_exists "/opt/homebrew/opt/llvm/bin/clang" then Some "/opt/homebrew/opt/llvm/bin/clang" else None);
-                    (if Sys.file_exists "/usr/local/opt/llvm/bin/clang" then Some "/usr/local/opt/llvm/bin/clang" else None);
-                  ] in
-                  match List.find_map Fun.id wasi_candidates with
-                  | Some p -> p
-                  | None ->
-                    Printf.eprintf "march: No clang with WASM backend found.\n";
-                    Printf.eprintf "  Install wasi-sdk (brew install wasi-sdk) or LLVM (brew install llvm)\n";
-                    exit 1
+                (* Prefer the existing SDK and Homebrew candidates, and support
+                   an explicit Clang or a wasm32 toolchain installed on PATH. *)
+                let clang =
+                  match Sys.getenv_opt "MARCH_WASM_CLANG" with
+                  | Some p when p <> "" -> p
+                  | _ ->
+                    let candidates =
+                      Option.to_list (Option.map
+                        (fun p -> Filename.concat p "bin/clang") (Sys.getenv_opt "WASI_SDK_PATH"))
+                      @ ["/opt/wasi-sdk/bin/clang"; "/opt/homebrew/opt/llvm/bin/clang";
+                         "/usr/local/opt/llvm/bin/clang"] in
+                    Option.value ~default:"clang" (List.find_opt Sys.file_exists candidates)
                 in
-                (wasm_clang, " -nostdlib -Wl,--no-entry -Wl,--export-dynamic")
+                let tracing_flag, heap_sources =
+                  if !wasm_tracing_heap then
+                    match find_runtime_file "march_wasm_heap.c" with
+                    | Some p -> " -DMARCH_WASM_TRACING_HEAP", [p]
+                    | None ->
+                      prerr_endline "march: cannot find march_wasm_heap.c for --wasm-tracing-heap";
+                      exit 1
+                  else "", [] in
+                let ffi_inc =
+                  if !ffi_c_files = [] then ""
+                  else " -I" ^ Filename.quote (Filename.dirname wasm_runtime) in
+                let flags =
+                  " -ffreestanding -nostdlib -Wl,--no-entry"
+                  ^ " -Wl,--export-memory -Wl,--fatal-warnings" ^ tracing_flag ^ ffi_inc in
+                (clang, flags, heap_sources @ List.rev !ffi_c_files, List.rev !ffi_link_flags)
             in
             let wasm_dbg_flag = if !debug_mode || !debug_tui_mode || !debug_info then " -g" else "" in
+            let inputs = String.concat " " (List.map Filename.quote
+              (wasm_runtime :: ll_tmp :: extra_sources @ ffi_links)) in
             let cmd = Printf.sprintf
-              "%s --target=%s%s%s%s -DMARCH_WASM -Wno-unused-command-line-argument %s %s -o %s"
-              clang triple sysroot_flag opt_flag wasm_dbg_flag wasm_runtime ll_tmp out_bin in
+              "%s --target=%s%s%s%s -DMARCH_WASM -Wno-unused-command-line-argument %s -o %s"
+              (Filename.quote clang) triple target_flags opt_flag wasm_dbg_flag inputs
+              (Filename.quote out_bin) in
             let rc = Sys.command cmd in
             publish_ll ();
             if rc <> 0 then begin
@@ -8164,7 +8171,7 @@ let () =
     exit 0
   end;
   if Array.length argv >= 2 && argv.(1) = "repl" then begin
-    (* `march repl [file.march] [--grant SCOPES] [--ffi-c C] [--ffi-link FLAG] [--ffi-so SO]`.
+    (* `march repl [file.march] [--grant SCOPES] [--ffi-c C] [--ffi-input FILE] [--ffi-link FLAG] [--ffi-so SO]`.
        This branch runs before Arg.parse, so the FFI flags are peeled off here
        the same way the `test` subcommand does it; the first non-flag argument
        is the preload file.  Without this, a REPL preloading a project whose
@@ -8174,6 +8181,7 @@ let () =
     let rec parse_repl_args = function
       | [] -> ()
       | "--ffi-c" :: v :: rest -> ffi_c_files := v :: !ffi_c_files; parse_repl_args rest
+      | "--ffi-input" :: v :: rest -> ffi_inputs := v :: !ffi_inputs; parse_repl_args rest
       | "--ffi-link" :: v :: rest -> ffi_link_flags := v :: !ffi_link_flags; parse_repl_args rest
       | "--ffi-so" :: v :: rest -> March_eval.Eval.ffi_shim_so := Some v; parse_repl_args rest
       (* --grant narrows the REPL's launch authority, as MARCH_GRANT does
@@ -8352,6 +8360,8 @@ let () =
      "<base64>  ed25519 public key to embed for ACTIVATE signature verification (with --hot-reload)");
     ("--ffi-c",      Arg.String (fun f -> ffi_c_files := f :: !ffi_c_files),
                      "<file.c>  Compile+link an FFI shim C source (forge [[ffi]]); repeatable");
+    ("--ffi-input",  Arg.String (fun f -> ffi_inputs := f :: !ffi_inputs),
+                     "<file>  Extra FFI cache dependency, e.g. a C header (forge [ffi] inputs); repeatable");
     ("--ffi-link",   Arg.String (fun f -> ffi_link_flags := f :: !ffi_link_flags),
                      "<flag>  Extra linker flag for FFI (e.g. -lz); repeatable");
     ("--ffi-so",     Arg.String (fun p -> March_eval.Eval.ffi_shim_so := Some p),
@@ -8484,6 +8494,8 @@ let () =
     ("--test",       Arg.Set do_test,     " Compile test blocks into a standalone test-runner binary (use with --compile, or --target js for a test-runner .mjs)");
     ("--emit-io-ops", Arg.Set emit_io_ops, " Print the generated per-IO-capability dictionary module (stdlib/io_ops.march) and exit");
     ("--target",     Arg.Set_string target_str,  "<target>  Compilation target: native, wasm64-wasi, wasm32-wasi, wasm32-unknown-unknown");
+    ("--wasm-tracing-heap", Arg.Set wasm_tracing_heap,
+     " Use the host-driven tracing heap with --target wasm32-unknown-unknown");
     ("-o",           Arg.Set_string output_file, "<file>  Output binary name (with --compile)");
     ("--no-opt",    Arg.Clear opt_enabled,  " Skip TIR optimization passes");
     ("--fast-math",  Arg.Set fast_math,  " Emit 'fast' on all FP LLVM instructions");
@@ -8572,6 +8584,10 @@ let () =
     exit (Pass_tools.reduce ~file:!reduce_file ~oracle:!reduce_oracle)
   end;
   March_tir.Llvm_toplevel.debug_info := !debug_info;
+  if !wasm_tracing_heap && parse_target !target_str <> March_tir.Llvm_emit.Wasm32Unknown then begin
+    prerr_endline "march: --wasm-tracing-heap requires --target wasm32-unknown-unknown";
+    exit 2
+  end;
   (* --target js implies --compile (skip JIT, emit .mjs) *)
   if !target_str = "js" || !target_str = "javascript" then do_compile := true;
   (* --why-copies runs the compile pipeline through Perceus and stops before
