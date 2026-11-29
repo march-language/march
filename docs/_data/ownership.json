@@ -37,9 +37,9 @@
     }
   },
   "generated": {
-    "commit": "594c80d2e",
+    "commit": "126d1a251",
     "compiler": "march 0.7.0",
-    "date": "2026-11-26",
+    "date": "2026-11-29",
     "inputs_sha256": "c84e1b87ff7057526da1657c37e3a1d3bd0a650b2050c2915b52e909364b4daf"
   },
   "linear": {
@@ -203,9 +203,9 @@
         "build": 31,
         "inc_leaves": 31,
         "main": 1,
-        "plumbing": 3,
+        "plumbing": 4,
         "tasks": 0,
-        "total": 80
+        "total": 82
       },
       "excerpt": "fn main() : Unit needs IO.Console, IO.Mut do\n  let t = build(4, 1)\n  let kept = Authority.must(Vault.new(\"trees\"))\n  Vault.set(kept, \"before\", t)\n  let t2 = inc_leaves(t)\n  println(int_to_string(sum_leaves(t2)))\n  ()\nend\n",
       "exit": 0,
@@ -213,7 +213,7 @@
       "incs": {
         "build": 0,
         "inc_leaves": 30,
-        "main": 3
+        "main": 2
       },
       "output": "392",
       "why_copies": "No copies found: every value passed to a function that reuses it in place is its last use.\n"

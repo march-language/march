@@ -1136,7 +1136,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                           | _ -> assert false
                         in
                         let m = wrap_decl_as_module d' in
-                        March_jit.Repl_jit.run_decl ~source:(Buffer.contents buf)
+                        March_jit.Repl_jit.run_decl ~source:src
                           jit ~tc_env:!tc_env ~is_fn_decl:true ~bind_name m;
                         if tc_ok then
                           tc_env := { new_tc with errors = March_errors.Errors.create () };
