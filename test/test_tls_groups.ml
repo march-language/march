@@ -131,7 +131,7 @@ mod TlsGroupsProbe do
   -- reader parks in SSL_read on the TCP fd; closing the TlsConn must end that
   -- read with Err(Closed) well inside the socket's 5 s read deadline.
   fn close_while_reading(ctx, port) do
-    let _ = Authority.must(Vault.new("tls_c4"))
+    let _ : Vault(String) = Authority.must(Vault.new("tls_c4"))
     match Authority.must(Socket.connect("127.0.0.1", port)) do
     Err(e) -> Authority.ignore(println("C4 FAIL connect " ++ Socket.error_message(e)))
     Ok(s) ->

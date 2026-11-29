@@ -13944,6 +13944,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
   enforce_tail_calls_in_decls ~file_mod:m.Ast.mod_name.txt errors m.Ast.mod_decls;
   last_nonexhaustive_match_spans := !(final_env.nonexhaustive_match_spans);
   !capture_escape_hook ~raise_on_failure:true final_env errors m.Ast.mod_decls;
+  (* A type-only entry may never call [infer_expr] after loading a cached
+     stdlib environment. Lowering still needs the stdlib's solved Vault calls. *)
+  set_vault_type_map final_env;
   (errors, type_map, { final_env with record_names_snapshot = record_names_dump ();
                                       json_derive_sites })
 
@@ -14392,6 +14395,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
      `--shell` and in the editor's incremental check as by [check_module_core]. *)
   Typecheck_retire.check_module ~iter_expr errors m.Ast.mod_decls;
   check_capture_escapes ~raise_on_failure:false final_env errors m.Ast.mod_decls;
+  set_vault_type_map final_env;
   (errors, type_map)
 
 (** Like [check_module_with_env] but also returns the final typing env.
