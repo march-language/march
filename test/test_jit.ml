@@ -1452,7 +1452,7 @@ let test_repl_unit_prints_unit () =
    list-then-option pair is the record-list shape of the original report
    (its helper for the element type is defined twice too). *)
 let vault_eq_session =
-  [ {|let c = Authority.must(Vault.new("quirks"))|};
+  [ {|let c : Vault(Int) = Authority.must(Vault.new("quirks"))|};
     {|Vault.set(c, "h", 1)|};
     {|Vault.get(c, "h") == Some(1)|};
     {|Vault.get(c, "h") == Some(1)|};

@@ -13010,7 +13010,10 @@ let check_stdlib_mediated_ceiling (env : env) (errors : Err.ctx)
   let is_foreign_cap c = c = "IO.Foreign" || c = "IO.Foreign.Blocking" in
   let is_stdlib q = Hashtbl.mem env.stdlib_fns q in
   let body_caps q = Option.value ~default:[] (Hashtbl.find_opt env.body_cap_closures q) in
-  let refs q = Option.value ~default:[] (Hashtbl.find_opt env.fn_refs q) in
+  let refs q =
+    Option.value ~default:[] (Hashtbl.find_opt env.fn_refs q)
+    |> List.filter_map (March_caps.Cap_rows.resolve_ref ~scopes:env.fn_scopes env.fn_refs q)
+  in
   (* Caps reachable from a STDLIB function through stdlib-only edges — its own
      body builtins plus those of the stdlib helpers it calls.  Stops at the
      first non-stdlib name (a user callee owns its own caps; an indirect
