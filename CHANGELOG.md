@@ -19,6 +19,11 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-29
+
+See the [0.8.0 upgrade guide](https://march-lang.org/docs/upgrading-to-0-8-0/)
+for the capability migration, typed Vaults, and serialization changes.
+
 ### Fixed
 
 - Named Vaults keep their element type until closed. A conflicting open,
