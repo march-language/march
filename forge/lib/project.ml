@@ -45,11 +45,12 @@ type archive_task = {
 
 type ffi_os = Macos | Linux
 
-(** One [ffi] table. Sources are relative to the project root. *)
+(** One [ffi] table. Sources and extra cache inputs are relative to the project root. *)
 type ffi_binding = {
   ffi_os : ffi_os option;
   ffi_dependencies : string list;
   ffi_sources : string list;
+  ffi_inputs : string list;
   ffi_link : string list;
 }
 
@@ -381,7 +382,7 @@ let known_keys_of_section (name : string) : string list option =
   in
   match name with
   | "package" | "project" -> Some package_keys
-  | "ffi" -> Some [ "os"; "dependencies"; "sources"; "link" ]
+  | "ffi" -> Some [ "os"; "dependencies"; "sources"; "inputs"; "link" ]
   | "ffi.rust" -> Some [ "crate"; "lib" ]
   | "hot-reload" ->
     Some [ "socket"; "ssh_host"; "public_key"; "health_check_url"; "strategy";
@@ -525,7 +526,18 @@ let load_from root =
           failwith (Printf.sprintf
             "forge.toml:%d: [ffi] dependencies must be an array of package names" line)
       in
-      { ffi_os; ffi_dependencies; ffi_sources = strings "sources"; ffi_link = strings "link" })
+      let ffi_inputs =
+        match Toml.find_at table "inputs" with
+        | None -> []
+        | Some (Toml.Array items, _)
+            when List.for_all (function Toml.Str path -> path <> "" | _ -> false) items ->
+          strings "inputs"
+        | Some (_, line) ->
+          failwith (Printf.sprintf
+            "forge.toml:%d: [ffi] inputs must be an array of file paths" line)
+      in
+      { ffi_os; ffi_dependencies; ffi_sources = strings "sources"; ffi_inputs;
+        ffi_link = strings "link" })
   in
   (* [ffi.rust] / [[ffi.rust]]: Rust staticlib crates auto-built by forge
      build. Each archive is at <crate>/target/release/lib<lib>.a.
