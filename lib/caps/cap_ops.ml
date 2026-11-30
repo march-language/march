@@ -87,6 +87,8 @@ let table : (string * cls) list = [
   ("task_spawn_with_cancel", c ["Task.async_cancellable"]);
   ("get_work_pool",          Use);
   (* IO.Mut: opening a table by name is checked; using it is not *)
+  ("vault_acquire_typed",    c ["Vault.new"; "Vault.open"; "Vault.whereis";
+                               "Vault.ns_set"; "Vault.ns_get"]);
   ("vault_new",              c ["Vault.new"]);
   ("vault_whereis",          c ["Vault.whereis"]);
   ("vault_ns_set",           c ["Vault.ns_set"]);

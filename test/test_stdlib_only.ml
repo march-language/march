@@ -310,7 +310,7 @@ let contains ~needle hay =
 let forge_src = {|mod Forge do
   needs IO.Console
   needs IO.Registry
-  fn main(_c : Cap(IO.Console), _r : Cap(IO.Registry)) do
+  fn main() needs IO.Console, IO.Registry do
     let p = pid_of_int(0)
     let q = actor_whereis("x")
     let r = actor_registered()
@@ -374,7 +374,8 @@ let task8_raw_builtins = [
     "unix_time"; "unix_time_ms"; "uuid_v7"; "random_bytes"; "stdlib_random_bytes"; "uuid_v4";
     "signal_watch"; "signal_raise_self";
     "task_spawn"; "task_spawn_link"; "task_spawn_steal"; "task_spawn_with_cancel";
-    "vault_new"; "vault_whereis"; "vault_ns_set"; "vault_ns_get"; "vault_ns_drop" ]
+    "vault_acquire_typed"; "vault_new"; "vault_whereis"; "vault_ns_set"; "vault_ns_get";
+    "vault_ns_drop" ]
 
 (* The shipped table: the four reference-forging builtins, each pointing at
    the `Actor` wrapper that takes a `Cap(Actor.Introspect)`. Every suggestion
@@ -479,6 +480,7 @@ let test_raw_capability_builtins_gated () =
     let k = task_spawn(fn _ -> 1)
     let e = process_env("HOME")
     let v : Vault(Int) = vault_new("t")
+    let looked_up : Result(Option(Vault(Int)), String) = vault_acquire_typed("t", "", 0)
     print("x")
     let r = random_bytes(4)
     t
@@ -496,6 +498,8 @@ end|} in
   refused "process_env"
     "`process_env` is internal to the standard library; use `Process.env` (or `System.env`)." ctx;
   refused "vault_new" "`vault_new` is internal to the standard library; use `Vault.new`." ctx;
+  refused "vault_acquire_typed"
+    "`vault_acquire_typed` is internal to the standard library; use `Vault.new`" ctx;
   refused "print" "`print` is internal to the standard library; use `IO.write`." ctx;
   refused "random_bytes"
     "`random_bytes` is internal to the standard library; use `Crypto.random_bytes`." ctx;
@@ -1090,7 +1094,7 @@ let forged_peer_src = {|mod ForgedPeer do
     SwimDriver.dispatch(Swim.SendPing("victim"), reg, "me")
   end
   fn wrapped(fd : Int) : PeerRegistry.Fd do PeerRegistry.Fd(fd) end
-  fn main(_m : Cap(IO.Mut)) do poke(3) end
+  fn main() needs IO.Mut do poke(3) end
 end
 |}
 
@@ -1109,7 +1113,7 @@ let forged_link_src = {|mod ForgedLink do
     SessionNode.finish({ p0 with links: Cons(l, Nil) })
   end
   fn wd(fd : Int) do WorkDispatch.dispatch end
-  fn main(_m : Cap(IO.Mut), _s : Cap(IO.Spawn)) do poke(3) end
+  fn main() needs IO.Mut, IO.Spawn do poke(3) end
 end
 |}
 
@@ -1135,7 +1139,7 @@ let forged_actor_src = {|mod ForgedActor do
     ()
   end
   fn dotted() do spawn(NodeQueue.Writer) end
-  fn main(_m : Cap(IO.Mut)) do spawned(3) reconfigured(3) cluster(3) end
+  fn main() needs IO.Mut do spawned(3) reconfigured(3) cluster(3) end
 end
 |}
 

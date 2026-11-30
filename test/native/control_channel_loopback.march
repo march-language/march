@@ -64,7 +64,7 @@ mod ControlChannelLoopback do
       Ok(s) ->
         if String.is_empty(s) do got else read_data(fd, got + string_length(s)) end
       Err(e) ->
-        Vault.set(Authority.must(Vault.open("cc_times")), "err", Socket.error_message(e))
+        Vault.set(Authority.must(Vault.open("cc_errors")), "err", Socket.error_message(e))
         got
     end
   end
@@ -83,8 +83,9 @@ mod ControlChannelLoopback do
     end
   end
 
-  fn main(_cap_console : Cap(IO.Console), _cap_netconnect : Cap(IO.NetConnect), _cap_netlisten : Cap(IO.NetListen), _cap_random : Cap(IO.Random), _cap_spawn : Cap(IO.Spawn), _cap_mut : Cap(IO.Mut), _cap_clock : Cap(IO.Clock)) do
-    let _ = Vault.new("cc_times")
+  fn main() needs IO.Console, IO.NetConnect, IO.NetListen, IO.Random, IO.Spawn, IO.Mut, IO.Clock do
+    let _ : Result(Vault(Int), CapError) = Vault.new("cc_times")
+    let _ : Result(Vault(String), CapError) = Vault.new("cc_errors")
     let listen_fd = match tcp_listen(0) do
       Ok(fd) -> fd
       Err(e) -> panic("listen: " ++ e)
@@ -116,7 +117,7 @@ mod ControlChannelLoopback do
     if n == data_len() + 8 do
       println("node-a: data stream complete: true")
     else
-      println("node-a: data stream complete: false (got " ++ int_to_string(n) ++ " of " ++ int_to_string(data_len() + 8) ++ ", last error: " ++ Vault.get_or(Authority.must(Vault.open("cc_times")), "err", "none") ++ ")")
+      println("node-a: data stream complete: false (got " ++ int_to_string(n) ++ " of " ++ int_to_string(data_len() + 8) ++ ", last error: " ++ Vault.get_or(Authority.must(Vault.open("cc_errors")), "err", "none") ++ ")")
     end
     let t_ping = Vault.get_or(Authority.must(Vault.open("cc_times")), "ping", 0)
     let t_data = Vault.get_or(Authority.must(Vault.open("cc_times")), "data", 0)

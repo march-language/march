@@ -176,6 +176,10 @@ let build_cmd =
                  cross-compile a dynamic-glibc Linux binary via $(b,zig cc). \
                  Use $(b,js) to emit an ES module (.mjs) for browsers and Node.js.")
   in
+  let wasm_tracing_heap =
+    Arg.(value & flag & info ["wasm-tracing-heap"]
+           ~doc:"Use the host-driven tracing heap with $(b,--target wasm32-unknown-unknown).")
+  in
   (* D26: after a successful build of a topology app, warn about each pool
      whose derived caps widen relative to a recorded deploy. *)
   let report binary =
@@ -184,7 +188,12 @@ let build_cmd =
      | Error _ -> ());
     Printf.printf "built: %s\n%!" binary
   in
-  let run r d f pkg tgt =
+  let run r d f pkg tgt tracing_heap =
+    if tracing_heap && not (Cmd_build.is_browser_target tgt) then begin
+      prerr_endline "error: --wasm-tracing-heap requires --target wasm32-unknown-unknown";
+      exit 1
+    end;
+    let extra_flags = if tracing_heap then " --wasm-tracing-heap" else "" in
     let cwd = Sys.getcwd () in
     match Workspace.find_root cwd with
     | Some root when root = cwd ->
@@ -192,23 +201,23 @@ let build_cmd =
       if members <> [] then
         (match Workspace.run_for_members ~root ~members ~package:pkg
                  (fun () ->
-                    match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt () with
+                    match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags () with
                     | Ok binary -> report binary; Ok ()
                     | Error m   -> Error m) with
          | Ok ()   -> ()
          | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1)
       else begin
-        match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt () with
+        match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags () with
         | Ok binary -> report binary
         | Error m   -> Printf.eprintf "error: %s\n%!" m; exit 1
       end
     | _ ->
-      match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt () with
+      match Cmd_build.build ~release:r ~dump_phases:d ~frozen:f ?target:tgt ~extra_flags () with
       | Ok binary -> report binary
       | Error m   -> Printf.eprintf "error: %s\n%!" m; exit 1
   in
   Cmd.v (Cmd.info "build" ~doc:"Build the current project")
-    Term.(const run $ release $ dump_phases $ frozen $ workspace_package_flag $ target)
+    Term.(const run $ release $ dump_phases $ frozen $ workspace_package_flag $ target $ wasm_tracing_heap)
 
 (* ----------------------------------------------------------------- forge check *)
 
@@ -2436,7 +2445,8 @@ let () =
   let code =
     try Cmd.eval ~catch:false ~argv main with
     | Toml.Parse_error m -> Printf.eprintf "error: TOML parse error, %s\n%!" m; 1
-    | Cmd_build.Grant_error m | Cmd_audit.Baseline_error m -> Printf.eprintf "error: %s\n%!" m; 1
+    | Cmd_build.Grant_error m | Cmd_build.Ffi_dependency_error m | Cmd_audit.Baseline_error m ->
+      Printf.eprintf "error: %s\n%!" m; 1
     | e ->
       Printf.eprintf "forge: internal error, uncaught exception:\n%s\n%!"
         (Printexc.to_string e);

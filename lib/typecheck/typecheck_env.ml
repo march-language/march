@@ -336,6 +336,7 @@ type env = {
   (** ["fn|Iface"] -> the span of that function's [when Iface(..)] bound, so a
       [missing_impl] at a call can say where the requirement comes from *)
   type_map : (Ast.span, ty) Hashtbl.t;
+  vault_calls : (Ast.span, (string * March_ast.Vault_dispatch.operation)) Hashtbl.t;
   json_derive_sites : (string * Ast.span) list;
   (** Every `derive Json` this env's check has seen, as (declaring-module-
       qualified type name, derive site).  Carried forward like
@@ -535,28 +536,6 @@ type env = {
       Marshals a cached stdlib env, which loses physical identity, and a
       structural compare would mistake a user function of the same name and
       type for the builtin. *)
-  root_cap_allowed : bool;
-  (** True where naming [root_cap] is still permitted (R2, 2026-08-05).
-
-      [root_cap] used to be an ordinary global of type [Cap(IO)] in scope in
-      every module, which is no-authority-from-nothing violated at the source:
-      a module declaring no [needs] at all could hold the root and narrow it to
-      any descendant, legitimately, because [cap_narrow] demands exactly the
-      parent it now had.  The root is now granted to [main] instead (see
-      [Desugar.check_main_signature]; the runtime already passed it).
-
-      Two contexts keep it, both deliberate and both scoped by ENCLOSING
-      CONTEXT rather than by the checker declining to look — the distinction
-      matters, because "we never checked here" and "we decided not to check
-      here" are indistinguishable from the passing test:
-
-      - [test]/[describe]/[setup] bodies, which have no [main] to be granted
-        from.  Without this, capability behaviour would not be testable from
-        March at all.  It is ambient authority, in a context that cannot reach
-        production code: a dependency's test blocks do not run in a consumer's
-        build.
-      - the REPL, which likewise has no entry point.  Carried by
-        [check_module_with_env], whose only caller is [lib/jit/repl_jit.ml]. *)
   cur_fn_public : bool;
   (** True while checking the body of a PUBLIC (fn, not pfn) function — read by
       the proof-cap mint gate. Lambdas inherit it; nested named fns/modules reset
@@ -864,9 +843,7 @@ type env = {
       once the line has passed its own checks (a real role, a known
       capability, before any message step); read by [check_role_grants],
       which bounds each role's bodies by it the way [check_main_grant] bounds
-      the program by `main`'s parameters, and by the generator's caller
-      through [Desugar_endpoints.grants_of] (the generator runs before the
-      typechecker, so it reads the raw steps itself).  Shared (mutated in
+      the program by `main`'s request.  Shared (mutated in
       place) across every env copy, like the closure tables above. *)
   fn_grant_points : (string, string list * Ast.span) Hashtbl.t;
   (** Functions whose signature carries a concrete [Cap(P)] parameter —
@@ -884,6 +861,11 @@ type env = {
       still populated — Task 8 reads it to attribute a whole-program grant
       violation to the user's call chain — but nothing currently checks it.
       [main] is excluded regardless — [check_main_grant] owns it. *)
+  scoped_params : (string, int list) Hashtbl.t;
+  (** Functions with a `scoped` callback parameter (`body : scoped
+      File.Handle -> r`, ocap phase 8b): qualified name (the [cap_qname]
+      convention, as [fn_refs]) to the 0-based indices of those parameters.
+      The capture pass gives each use of such a function a tracked name. *)
   fn_bound_points : (string, fn_bound) Hashtbl.t;
   (** Functions declaring a per-function capability bound
       ([fn f(x) needs IO.Console do]) or inheriting one from an interface
@@ -947,7 +929,7 @@ let make_env errors type_map = {
   vars = StrMap.empty; types = StrMap.empty; ctors = StrMap.empty; records = StrMap.empty;
   ty_aliases = StrMap.empty;
   level = 0; lin = [];
-  errors; pending_constraints = ref []; decl_sites = Hashtbl.create 16; type_map; record_names_snapshot = []; json_derive_sites = [];
+  errors; pending_constraints = ref []; decl_sites = Hashtbl.create 16; type_map; vault_calls = Hashtbl.create 64; record_names_snapshot = []; json_derive_sites = [];
   refs = ref []; current_decl = ref "";
   scheme_witnesses = Hashtbl.create 64;
   inst_witnesses = Hashtbl.create 256;
@@ -979,7 +961,6 @@ let make_env errors type_map = {
   always_linear_types = ["RingBuf"];
   current_module = "";
   gated_shadowed = StringSet.empty;
-  root_cap_allowed = false;
   cur_fn_public = false;
   cap_qual_prefix = "";
   enclosing_package = "";
@@ -1019,6 +1000,7 @@ let make_env errors type_map = {
   fn_row_bodies = Hashtbl.create 64;
   role_grants = Hashtbl.create 8;
   fn_grant_points = Hashtbl.create 16;
+  scoped_params = Hashtbl.create 4;
   fn_bound_points = Hashtbl.create 16;
   restrict_owners = Hashtbl.create 4;
   grant_owners = Hashtbl.create 1;
@@ -1130,11 +1112,10 @@ let rec demote_to_monomorphic (t : ty) : unit =
 
     Applied at the three generalization sites where a handle can be bound
     without the user saying what it holds: block [let] and top-level [let] with
-    no annotation, and a [fn] with no return annotation.  Writing the
-    annotation ([fn open(name) : Vault(v)]) is the deliberate opt-out and is
-    what [Vault.new]/[Vault.open]/[Vault.whereis]
-    use — a name-keyed global table genuinely mints handles at any element
-    type, and that erasure is now explicit and greppable instead of ambient.
+    no annotation, and a [fn] with no return annotation. An explicit generic
+    signature can describe a family of typed handles. Named Vault operations
+    still require the concrete element type at their use site and check it
+    against the registered table.
 
     Scoped to [Vault] on purpose: no type that does not mention [Vault]
     anywhere changes generalization behaviour by one variable. *)

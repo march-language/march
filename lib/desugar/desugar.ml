@@ -825,7 +825,7 @@ let rec ty_mentions_var (x : string) (t : ty) : bool =
   | TyCon (_, ts) | TyTuple ts -> List.exists (ty_mentions_var x) ts
   | TyArrow (a, b) | TyNatOp (_, a, b) -> ty_mentions_var x a || ty_mentions_var x b
   | TyRecord fs -> List.exists (fun (_, t) -> ty_mentions_var x t) fs
-  | TyLinear (_, t) | TyRefine (t, _, _) -> ty_mentions_var x t
+  | TyLinear (_, t) | TyScoped t | TyRefine (t, _, _) -> ty_mentions_var x t
   | TyNat _ | TyChan _ -> false
 
 let rec collect_aliases (prefix : string) (decls : decl list) =
@@ -875,6 +875,7 @@ let rec subst_tyvars (env : (string * ty) list) (t : ty) : ty =
   | TyTuple ts -> TyTuple (List.map go ts)
   | TyRecord fs -> TyRecord (List.map (fun (n, t) -> (n, go t)) fs)
   | TyLinear (l, t) -> TyLinear (l, go t)
+  | TyScoped t -> TyScoped (go t)
   | TyNatOp (op, a, b) -> TyNatOp (op, go a, go b)
   | TyRefine (b, v, e) -> TyRefine (go b, v, e)
   | TyNat _ | TyChan _ -> t
@@ -1016,6 +1017,7 @@ let rec desugar_ty (t : ty) : ty =
   | TyTuple ts         -> TyTuple (List.map desugar_ty ts)
   | TyRecord fs        -> TyRecord (List.map (fun (n, t) -> (n, desugar_ty t)) fs)
   | TyLinear (l, t)    -> TyLinear (l, desugar_ty t)
+  | TyScoped u         -> TyScoped (desugar_ty u)
   | TyNat _            -> t
   | TyNatOp (op, a, b) -> TyNatOp (op, desugar_ty a, desugar_ty b)
   | TyChan _           -> t
@@ -1384,19 +1386,36 @@ let rec desugar_expr (e : expr) : expr =
     without touching bodies/guards/params otherwise — a pure pre-pass so the
     branches below (which only ever rewrite bodies/guards) don't need their
     own copy of this. *)
-let desugar_fn_def_tys (def : fn_def) : fn_def =
-  let desugar_fn_param = function
-    | FPNamed p        -> FPNamed { p with param_ty = Option.map desugar_ty p.param_ty }
-    | FPDefault (p, e) -> FPDefault ({ p with param_ty = Option.map desugar_ty p.param_ty }, e)
+let desugar_fn_def_tys ?(scoped_ok = true) (def : fn_def) : fn_def =
+  (* `f : scoped H -> r` (ocap phase 8b): the marker leaves the type here and
+     becomes the attribute "scoped_param:<index>" ([Ast.scoped_params_of_attrs]),
+     so no later pass sees [TyScoped] in a well-formed program.  One written
+     anywhere else stays, and the typechecker reports it. *)
+  let scoped = ref [] in
+  let param_ty i (t : ty option) : ty option =
+    let t = match t with
+      | Some (TyArrow (TyScoped d, r)) when scoped_ok ->
+        if not (List.mem i !scoped) then scoped := i :: !scoped;
+        Some (TyArrow (d, r))
+      | t -> t
+    in
+    Option.map desugar_ty t
+  in
+  let desugar_fn_param i = function
+    | FPNamed p        -> FPNamed { p with param_ty = param_ty i p.param_ty }
+    | FPDefault (p, e) -> FPDefault ({ p with param_ty = param_ty i p.param_ty }, e)
     | FPPat _ as p     -> p
   in
+  let clauses =
+    List.map (fun c -> { c with fc_params = List.mapi desugar_fn_param c.fc_params }) def.fn_clauses in
   { def with
     fn_ret_ty  = Option.map desugar_ty def.fn_ret_ty;
-    fn_clauses = List.map (fun c -> { c with fc_params = List.map desugar_fn_param c.fc_params })
-        def.fn_clauses }
+    fn_attrs   = def.fn_attrs
+                 @ List.map (fun i -> Printf.sprintf "scoped_param:%d" i) (List.sort compare !scoped);
+    fn_clauses = clauses }
 
-let desugar_fn_def (def : fn_def) (fn_span : span) : fn_def =
-  let def = desugar_fn_def_tys def in
+let desugar_fn_def ?scoped_ok (def : fn_def) (fn_span : span) : fn_def =
+  let def = desugar_fn_def_tys ?scoped_ok def in
   let clauses = def.fn_clauses in
   match clauses with
   | [] -> def   (* degenerate — validation pass will catch this *)
@@ -1597,7 +1616,10 @@ let rec desugar_decl (d : decl) : decl =
   | DImpl (idef, sp) ->
     (* Desugar each provided method's fn_def *)
     let methods' = List.map (fun (name, def) ->
-        (name, desugar_fn_def def sp)
+        (* `scoped` on an impl method's parameter is not checked (a call
+           reaches the method through the interface, whose signature cannot
+           carry it), so it stays in the type and the typechecker reports it. *)
+        (name, desugar_fn_def ~scoped_ok:false def sp)
       ) idef.impl_methods in
     DImpl ({ idef with impl_methods = methods' }, sp)
 
@@ -1863,9 +1885,9 @@ let check_main_signature (errors : Err.ctx) (decls : decl list) : unit =
              let n_caps = List.length (List.filter cap_param params) in
              Err.error ~code:Err.Code.main_signature errors ~span:clause.fc_span
                (Printf.sprintf
-                  "`main` must take zero arguments, or only arguments of type `Cap(IO)` (or narrower points of the IO lattice, e.g. `Cap(IO.Console)`, or `Cap(Actor.Introspect)` / `Cap(Actor.Debug)`) — the capabilities the runtime GRANTS the program at startup; the whole program is then held to their union.\n\
+                  "`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing; the deprecated form, where every argument is a `Cap(IO)` or a narrower kind such as `Cap(IO.Console)`, is still accepted for one release.\n\
                    Found %d parameter%s, %d of which %s a capability.\n\
-                   help: use `fn main() : () do ... end`, `fn main(cap : Cap(IO)) : () do ... end` for full IO, or e.g. `fn main(console : Cap(IO.Console), spawn : Cap(IO.Spawn)) : () do ... end` to grant exactly what the program needs."
+                   help: use `fn main() : () needs IO.Console, IO.Spawn do ... end` to request exactly what the program needs (`Cap` parameters on `main` are deprecated since ocap phase 7b)."
                   n (if n = 1 then "" else "s")
                   (n - n_caps) (if n - n_caps = 1 then "is not" else "are not")))
       | _ -> ()

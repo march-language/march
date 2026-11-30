@@ -1020,20 +1020,29 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
         end
       | _ -> ()
     ) stdlib_context;
-  (* Make the entry module's own top-level function names the "current module"
-     scope for Pass 2, mirroring what lower_mod_decls does for nested modules.
-     This lets a bare call in the entry module resolve to the module's own
-     function (e.g. a user `fn show` shadowing the Show interface method) rather
-     than being redirected to an interface impl — matching the typechecker.
-     Nested DMod lowering saves/restores this via with_current_module_fns. *)
-  let entry_fn_names =
+  (* The combined AST also holds the prelude's bare functions. Keep them in
+     scope but let the entry's own imports shadow them. A synthetic module
+     without a source file keeps all its top-level declarations together. *)
+  let entry_file = !Lower_state._entry_file in
+  let entry_decls, ambient_decls =
+    List.partition (fun d ->
+        entry_file = "" || entry_file = Ast.dummy_span.file
+        || (Lower_decls.decl_span d).Ast.file = entry_file)
+      m.mod_decls
+  in
+  let fn_names =
     List.filter_map (function
       | Ast.DFn (def, _) -> Some def.fn_name.txt
-      | _ -> None) m.mod_decls
+      | _ -> None)
   in
-  (let t = Hashtbl.create (List.length entry_fn_names) in
-   List.iter (fun n -> Hashtbl.replace t n ()) entry_fn_names;
-   _current_module_fns := t);
+  let top_level_fns =
+    Lower_state.module_fn_scope ~ambient:(fn_names ambient_decls) (fn_names entry_decls) in
+  _current_module_fns := top_level_fns;
+  let import_visibility = Hashtbl.create 16 in
+  let note_import_visibility short qualified visibility =
+    if Hashtbl.find_opt top_level_fns short = Some Lower_state.Ambient then
+      Hashtbl.replace import_visibility qualified visibility
+  in
   (* Pass 2: Lower all other declarations, each in its own file's
      builtin-shadow scope (see [Lower_state.with_decl_builtin_shadows]). *)
   List.iter (fun d ->
@@ -1243,6 +1252,14 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                   end
                 in
                 let qname = fn.fn_name in
+                let visibility =
+                  if def.fn_vis = Ast.Private then `Private
+                  else if List.mem "stdlib_internal" def.fn_attrs
+                          && March_typecheck.Typecheck_builtins.span_is_stdlib def.fn_name.span
+                  then `Stdlib_only
+                  else `Public
+                in
+                note_import_visibility def.fn_name.txt qname visibility;
                 note_migrate_msg ~prefix def fn;
                 Lower_state.note_fn_needs ~final:qname ~display:(prefix ^ def.fn_name.txt) def;
                 Lower_state.note_fn_grant ~final:qname ~key:(Some (prefix ^ def.fn_name.txt))
@@ -1261,7 +1278,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                  | None -> ())
               | Ast.DMod (sub_name, _, sub_decls, _) ->
                 lower_mod_decls ~enclosing:scopes mod_env (prefix ^ sub_name.txt ^ ".") sub_decls
-              | Ast.DLet (_, b, let_sp) ->
+              | Ast.DLet (vis, b, let_sp) ->
                 (* Module-level let bindings are compiled as zero-arg functions
                    so they can be referenced by qualified name after
                    rename_tir_vars renames the short name to prefix^name. *)
@@ -1280,6 +1297,8 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                    } in
                    (* As a DFn's: qualify bare references to the module's fns. *)
                    let fn = Lower_decls.rename_scoped_vars scopes fn in
+                   note_import_visibility n.txt fn.fn_name
+                     (if vis = Ast.Private then `Private else `Public);
                    Lower_state.note_module_let fn;
                    Lower_state.note_fn_grant ~final:fn.fn_name ~key:(Some fn.fn_name)
                      ~file:let_sp.Ast.file;
@@ -1338,20 +1357,12 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                 register_aliases ctx_prefix;
                 register_aliases import_prefix
               | Ast.DAlias (ad, _) ->
-                (* `alias Long.Path as Short` INSIDE a module body.  The
-                   top-level DAlias handler (which builds exact !fns-scanned
-                   entries) is only reached for aliases at the entry file's
-                   top level; an alias in an auto-discovered/stdlib module
-                   body arrives here instead and was previously dropped by the
-                   [_ -> ()] catch-all, so `Short.member` never resolved to
-                   `Long.Path.member` and codegen emitted an undefined
-                   `_Short.member` symbol.  Register the order-independent
-                   prefix mapping (first-wins) — [resolve_use_alias]'s prefix
-                   fallback then rewrites references without needing the target
-                   sibling to have been lowered yet. *)
+                (* The lexical prefix maps [Short.member] to [Long.Path.member]
+                   even if the target module is lowered later. *)
                 let full_path =
                   String.concat "." (List.map (fun n -> n.Ast.txt) ad.alias_path) in
                 let short = ad.alias_name.Ast.txt in
+                Lower_state.set_lexical_module_alias mod_env short full_path;
                 if not (Hashtbl.mem !_module_aliases short) then
                   Lower_state.set_module_alias short full_path
               | Ast.DActor (_, name, actor_def, span) ->
@@ -1416,7 +1427,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
       | Ast.DNeeds _ | Ast.DProofCap _ | Ast.DApp _ | Ast.DDeriving _ | Ast.DSatisfy _
       | Ast.DTest _ | Ast.DSetup _ | Ast.DSetupAll _ -> ()
       | Ast.DTransitions _ -> ()
-      | Ast.DUse (ud, _) ->
+      | Ast.DUse (ud, sp) ->
         (* Build use-import aliases: map unqualified names to qualified names.
            The qualified fn_defs are already in [fns] from DMod processing above.
 
@@ -1435,7 +1446,21 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
         let register short fn_name =
           note_alias_candidate short fn_name;
           Lower_state.set_use_alias short fn_name;
-          if not (Hashtbl.mem env.current_module_aliases short) then
+          (* The legacy aliases are built from lowered symbols, including
+             private members. An alias can shadow a prelude binding only
+             when the import can see it. Later visible imports take priority
+             here, matching the typechecker's lexical bindings. *)
+          let lexical =
+            match Hashtbl.find_opt top_level_fns short with
+            | Some Lower_state.Ambient ->
+              (match Hashtbl.find_opt import_visibility fn_name with
+               | Some `Private -> false
+               | Some `Stdlib_only ->
+                 March_typecheck.Typecheck_builtins.span_may_name_internal sp
+               | Some `Public | None -> true)
+            | _ -> not (Hashtbl.mem env.current_module_aliases short)
+          in
+          if lexical then
             Lower_state.set_module_import env.current_module_aliases short fn_name
         in
         (match ud.use_sel with
@@ -1490,6 +1515,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
            entries above still win when present; this only backstops. *)
         (let full_path =
            String.concat "." (List.map (fun n -> n.Ast.txt) ad.alias_path) in
+         Lower_state.set_lexical_module_alias env short_name full_path;
          if not (Hashtbl.mem !_module_aliases short_name) then
            Lower_state.set_module_alias short_name full_path)
       | Ast.DDescribe _ | Ast.DOpts _ -> ())
@@ -1500,11 +1526,15 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
      closures used to (see that module's doc for the closure→parameter
      extraction rationale). *)
   let test_pairs = ref [] in   (* (fn_name, display_name) in declaration order *)
-  if test_mode then
-    (* Test bodies are written in the entry file; [Lower_tests] narrows the
-       builtin-shadow scope per module it descends into. *)
+  if test_mode then begin
+    let test_scope = Lower_state.module_fn_scope
+        ~ambient:(Lower_decls.direct_def_names ambient_decls)
+        (Lower_decls.direct_def_names entry_decls) in
+    (* [Lower_tests] narrows both scopes per module it descends into. *)
     Lower_state.with_builtin_shadows !Lower_state._entry_builtin_shadows (fun () ->
-        Lower_tests.run env fns test_pairs m.mod_decls);
+        Lower_state.with_module_fn_scope test_scope (fun () ->
+            Lower_tests.run env fns test_pairs m.mod_decls))
+  end;
   (* Lazy lowering's demand loop: lower the deferred bodies the prune's walk
      reaches from its roots.  Nothing above this point lowers another body. *)
   Option.iter (fun (cfg : lazy_bodies) ->
@@ -1767,7 +1797,8 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
         _types_ref := types;
         let scope = Hashtbl.copy module_fns in
         List.iter (function
-            | Ast.DFn (def, _) -> Hashtbl.replace scope def.fn_name.txt ()
+            | Ast.DFn (def, _) ->
+              Hashtbl.replace scope def.fn_name.txt Lower_state.Defined_here
             | _ -> ()) decls;
         _current_module_fns := scope;
         (* A failed call keeps none of the fns it lowered, so it must not

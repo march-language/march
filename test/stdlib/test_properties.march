@@ -3,6 +3,8 @@
 -- Skip with: march test --skip-properties test/stdlib/test_properties.march
 
 mod TestProperties do
+  needs IO.Clock
+  needs IO.Process
 
   -- ---- Helpers ----
 

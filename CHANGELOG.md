@@ -19,6 +19,33 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Documentation
+
+- Updated the capability reference, cookbook, audit, enforcement, and threat
+  model pages for the checked IO APIs and runtime authority in 0.8.0.
+
+## [0.8.0] - 2026-11-29
+
+See the [0.8.0 upgrade guide](https://march-lang.org/docs/upgrading-to-0-8-0/)
+for the capability migration, typed Vaults, and serialization changes.
+
+### Fixed
+
+- Named Vaults keep their element type until closed. A conflicting open,
+  lookup, or namespace operation returns `ByVaultType`. Calls that create
+  a named table need an inferred or annotated element type, including in the
+  REPL. Pass a lambda with a concrete element type when a callback opens a Vault.
+- An entry module's unqualified calls now resolve its imports the same way in
+  compiled and interpreted code, including when the prelude defines the same name.
+- JSON serialization escapes every control byte in object keys and string values.
+- MessagePack decoding rejects signed and unsigned integers outside the `Int`
+  range instead of wrapping them.
+
+- WASM modules declare the runtime calls they reach, including native array
+  access fallbacks supplied by an embedder.
+- WASM extern declarations use the same scalar and pointer types as their
+  call sites, so freestanding builds can link C functions with numeric arguments.
+
 ### Changed
 
 - **Refinement checking no longer re-walks the standard library's function bodies.** Every
@@ -28,6 +55,41 @@ git log is authoritative for exact commits.
   emitted code and hashes are unchanged; the report, audit, inference and hot-reload modes
   still walk everything. Fresh solver constants are now numbered per function, which changes
   refinement VC-cache keys once (a one-time cold VC cache), not any verdict.
+- The WASM tracing heap skips repeated searches of free bins that cannot satisfy
+  an allocation, speeding up workloads that leave many small free blocks.
+
+- **`Cap(IO.*)` values are retired** (object capabilities, phase 7b). A function no longer
+  receives its authority as an argument: it uses the current authority, which `main`'s
+  `needs` clause asks for and each operation checks. A `Cap(IO.X)` type anywhere outside
+  `main`'s parameters is now the error `cap_param_retired`; its fix deletes the parameter
+  and the argument at each call in the same file (`forge fix` applies it). Proof
+  capabilities (`Cap(Session.Live)`, `Cap(Actor.Introspect)`, a program's own) stay.
+- **`fn main(c : Cap(IO.X))` is deprecated** for one release: it still asks for the same
+  authority, with the warning `deprecated_main_cap`, whose fix rewrites it to
+  `fn main() needs IO.X`. It will be removed in the next release.
+- **`cap_narrow` and `root_cap` are gone.** Each is an error (`cap_narrow_retired`,
+  `root_cap_reference`) everywhere, test blocks and the REPL included. To run code under
+  less authority, use `restrict SCOPE do ... end`.
+- **`--cap-sandbox` grants what `main`'s `needs` clause asks for**, as it granted what
+  `main`'s `Cap` parameters named.
+- **A realtime function's `needs` clause is checked like its parameters were.** A function
+  taking `Tagged(_, Realtime)` cannot ask for `needs IO`, `needs Alloc` or `needs Panic`
+  (`realtime_mixed`), as it could not take `Cap(IO)`, `Cap(Alloc)` or `Cap(Panic)`.
+- **`mint_cap()` takes no argument.** A proof capability is minted with `mint_cap()`; the old
+  `mint_cap(c)` is `mint_cap_invalid`, with a fix that drops the argument.
+- **Choreography runners take no capabilities.** A role body is always
+  `(Cap(Session.Live), Entry) -> Yield`: `role R needs ...` no longer adds `Cap(P)`
+  parameters to it, `run_<Role>`, `host_<Role>` and `host_<Role>_or` no longer take a
+  `Cap(IO)`, and the cluster fronts (`cluster_`, `offer_`, `initiate_`, their hosted forms)
+  no longer take the grant. The grant is checked at compile time against everything the
+  role's code reaches, as before. A topology pool's hook takes only the node, and the
+  generated `main` requests `needs IO`.
+- **`SessionNode.run`, `run_hosted` and `run_hosted_or` no longer take a `Cap(IO)`**, and
+  `SessionNode.drain_epochs(soft_ms, hard_ms)` is a checked operation under `IO.Cluster`
+  returning `Result((), CapError)`.
+- **Capability diagnostics recommend `needs`.** `cap_grant` and `cap_grant_exceeded` suggest
+  (and fix with) a `needs` clause on `main`, or a `needs` line when the module's is `main`'s
+  request, instead of a `Cap` parameter; the old fix could produce `fn main(, ...)`.
 
 - **Compiles lower only the standard-library functions the program can reach.** The
   native compile used to lower all ~4,200 stdlib module functions to the compiler's IR and
@@ -49,7 +111,7 @@ git log is authoritative for exact commits.
   `ClusterNode.start(cfg)` no longer takes the `Cap(IO)` and reports a refusal in its
   `String` error. The new kinds are `Actor.Introspect` and `Actor.Debug` (outside `IO`, so
   `needs IO` no longer covers inspecting other actors) and `IO.Cluster`; `main` requests
-  them with a parameter such as `Cap(Actor.Introspect)`. Write `Authority.must(Actor.introspect())` where you wrote
+  them in its `needs` clause (`fn main() needs Actor.Introspect`). Write `Authority.must(Actor.introspect())` where you wrote
   `Actor.introspect(io)`.
 - **Compiles are about another 0.2 s faster.** Four lookups in the front end that rescanned
   a whole list or file per item (a module's names per variable when lowering, a source file
@@ -116,6 +178,30 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Browser wasm32 builds support C FFI.** Forge reads C sources and Clang
+  arguments from `[ffi]`. Use `inputs` to track headers in the build cache
+  and `--wasm-tracing-heap` to link the host-driven allocator.
+
+- Embedders using the WASM tracing heap can allocate pointer-free data with
+  `march_wasm_heap_alloc_atomic`. The collector skips numeric payloads that
+  might otherwise be mistaken for references.
+
+- **Forge can link native bindings from dependencies.** A consumer can list
+  direct or transitive package names under `[ffi] dependencies` to use their
+  native sources and linker flags, including OS-specific selections.
+
+- **Forge supports OS-specific C FFI tables.** Set `os = "macos"` or
+  `os = "linux"` to select sources and linker flags for the build target.
+- **Freestanding wasm32 embedders can use a March tracing heap.** Compile
+  the runtime with `-DMARCH_WASM_TRACING_HEAP` and link `march_wasm_heap.c`.
+  Pass retained roots at host safepoints to reclaim and reuse linear memory.
+
+- **Freestanding wasm32 embedders can supply their own allocator.** Compile the
+  runtime with `-DMARCH_WASM_EXTERNAL_ALLOC` and link an implementation of
+  `march_alloc`. The default remains the bump allocator.
+- **Zero-copy `NativeF32Arr` access in compiled C bindings.** Native kernels
+  can borrow FP32 inputs and write directly into fresh March arrays.
+
 - **A warning when a `Listener`'s last use is `Socket.local_port`.** A compiled program
   closes a handle right after the last line that mentions it, so a later connect to the
   listener's port is refused, while the interpreter keeps it open. The new
@@ -132,6 +218,16 @@ git log is authoritative for exact commits.
   in the interpreter, `--jit`, compiled code and JS; `with_cap` mocked only compiled test
   builds. New
   diagnostics `mock_outside_test`, `mock_scope_invalid` and `mock_handler_field`.
+- **Scoped handles cannot leave their callback (object capabilities, phase 8b).**
+  `File.with_open`, `File.with_open_write` and `Socket.with_connection` hand their callback a
+  handle and close it when the callback returns. A callback that lets that handle out is now a
+  build error, `capture_escape`, in every mode: returning it, or a function, record or task
+  that holds it; storing it in a `Vault`; sending it to an actor; handing a function that
+  captured it to a signal watcher; passing it to code the compiler cannot follow. Before, such
+  a program built and failed later with `Err(Closed)`. Your own functions get the same check by
+  writing `scoped` before a callback's parameter type (`body : scoped File.Handle -> r`);
+  `scoped` stays an ordinary name everywhere else. See "Scoped handles" in the capabilities
+  chapter, and `march --explain capture_escape`.
 - **Capture sets (object capabilities, phase 8a).** The compiler now infers, for every
   function value and every value that holds one, what it can reach when called, and shows it:
   hover and `march-lsp query type` print `say : String -> () needs IO.Console` and
@@ -1410,6 +1506,19 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- Programs with unscoped capability requests can call statically linked
+  host functions in freestanding WebAssembly without an environment-grant runtime.
+- **Wasm32 preserves the sign of tagged integers.** Negative integers that fit in a
+  tagged pointer keep their sign when read from erased storage or passed through a closure.
+- Compiled string interpolation now links against the freestanding WebAssembly
+  runtime when it combines three or more parts.
+
+- Compiled calls now use the module alias in their own scope when a library
+  and its caller reuse the same alias name for different modules.
+
+- **Large string joins use linear memory in freestanding WebAssembly.** String joins
+  now allocate a single result buffer, avoiding an out-of-memory trap from retaining
+  copies of every intermediate prefix when serializing arrays.
 - **An overflow panic inside a local function names that function's own file and line.** A
   local function (`fn go(...)` inside another function) was reported at the declaration of
   whichever local function of the same name the compiler had processed last, so an Int

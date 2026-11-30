@@ -44,7 +44,9 @@ let cap_host_unproven = "cap_host_unproven"
 let cap_impl_invalid = "cap_impl_invalid"
 let cap_mismatch = "cap_mismatch"
 let cap_narrow_invalid = "cap_narrow_invalid"
+let cap_narrow_retired = "cap_narrow_retired"
 let cap_needs = "cap_needs"
+let cap_param_retired = "cap_param_retired"
 let cap_restrict = "cap_restrict"
 let cap_result_unhandled = "cap_result_unhandled"
 let cap_root_broad = "cap_root_broad"
@@ -61,6 +63,7 @@ let dep_grant_invalid = "dep_grant_invalid"
 let dep_grant_scope = "dep_grant_scope"
 let dep_module_conflict = "dep_module_conflict"
 let deprecated = "deprecated"
+let deprecated_main_cap = "deprecated_main_cap"
 let deterministic_violation = "deterministic_violation"
 let diverges_conflict = "diverges_conflict"
 let division_by_zero = "division_by_zero"
@@ -122,6 +125,8 @@ let mint_cap_invalid = "mint_cap_invalid"
 let mock_handler_field = "mock_handler_field"
 let mock_outside_test = "mock_outside_test"
 let mock_scope_invalid = "mock_scope_invalid"
+let scoped_misplaced = "scoped_misplaced"
+let capture_escape = "capture_escape"
 let missing_impl = "missing_impl"
 let missing_method = "missing_method"
 let missing_superclass_impl = "missing_superclass_impl"
@@ -280,7 +285,9 @@ let all = [
   cap_impl_invalid;
   cap_mismatch;
   cap_narrow_invalid;
+  cap_narrow_retired;
   cap_needs;
+  cap_param_retired;
   cap_restrict;
   cap_result_unhandled;
   cap_root_broad;
@@ -297,6 +304,7 @@ let all = [
   dep_grant_scope;
   dep_module_conflict;
   deprecated;
+  deprecated_main_cap;
   deterministic_violation;
   diverges_conflict;
   division_by_zero;
@@ -358,6 +366,8 @@ let all = [
   mock_handler_field;
   mock_outside_test;
   mock_scope_invalid;
+  scoped_misplaced;
+  capture_escape;
   missing_impl;
   missing_method;
   missing_superclass_impl;
@@ -539,12 +549,13 @@ let category_table : (string * string list) list = [
     cap_bound; cap_bound_needs; cap_bound_iface; cap_ceiling; cap_deserialize;
     cap_dict_misuse; cap_dict_type; cap_grant; cap_grant_exceeded;
     cap_host_annotation; cap_host_scope; cap_host_unproven;
-    cap_impl_invalid; cap_mismatch; cap_narrow_invalid; cap_needs;
+    cap_impl_invalid; cap_mismatch; cap_narrow_invalid; cap_narrow_retired; cap_needs;
+    cap_param_retired; deprecated_main_cap;
     cap_restrict; cap_result_unhandled; cap_root_broad; cap_scope_violation; cap_unchecked; cap_widen;
     dep_grant_exceeded; dep_grant_invalid; dep_grant_scope; extern_cap_missing;
     extern_needs_foreign; import_cap_missing; invalid_cap_scope;
     io_not_allowed; mint_cap_invalid; mock_handler_field; mock_outside_test;
-    mock_scope_invalid; proof_cap_foreign;
+    mock_scope_invalid; scoped_misplaced; capture_escape; proof_cap_foreign;
     proof_cap_mint_private; proof_cap_return; role_grant_exceeded;
     role_grant_too_wide; role_grant_unverified; root_cap_reference;
     undeclared_requirement; unknown_capability; unused_needs ];

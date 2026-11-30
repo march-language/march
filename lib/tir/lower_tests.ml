@@ -46,27 +46,12 @@ let run
       Lower_decls.rename_tir_vars mod_prefix direct_fn_names fn
     else fn
   in
-  let direct_names_of decls =
-    List.filter_map (function
-      | Ast.DFn (def, _) -> Some def.fn_name.txt
-      | Ast.DLet (_, b, _) ->
-        (match b.bind_pat with Ast.PatVar n -> Some n.txt | _ -> None)
-      | _ -> None) decls
-  in
   (* Lower a test-body expression to a zero-arg TIR function. *)
   let lower_test_body test_env ~mod_prefix ~direct_fn_names ~test_span display_name body =
     let fn_name = Tir_names.test_fn_name !test_counter in
     incr test_counter;
-    (* Register the enclosing module's own function names as current-module
-       locals while lowering the test body, so [resolve_use_alias] does NOT
-       rewrite a reference to a local function (e.g. a test-file-local
-       [fn list_len(lst)]) into an import alias of the same bare name (e.g. the
-       2-arg stdlib [Bytes.list_len]).  Without this the local def is shadowed
-       by the import BEFORE [qualify_locals] can prefix it, producing a call to
-       the wrong-arity stdlib function (arg dropped → uninitialized param). *)
     let body', locals = Lower_state.with_fn_body (fun () ->
-        Lower_state.with_current_module_fns direct_fn_names
-          (fun () -> Lower_match.lower_expr test_env body)) in
+        Lower_match.lower_expr test_env body) in
     Provenance.attach_locals fn_name locals;
     (* First thing the test does: hand the runner its panic header (the
        `test "..."` line under a caret, lib/errors/test_report.ml), which
@@ -114,8 +99,7 @@ let run
       | Ast.DSetup (body, _) ->
         (* Per-test setup: lower to __march_setup__ (overwritten by last decl) *)
         let body', locals = Lower_state.with_fn_body (fun () ->
-            Lower_state.with_current_module_fns direct_fn_names
-              (fun () -> Lower_match.lower_expr test_env body)) in
+            Lower_match.lower_expr test_env body) in
         Provenance.attach_locals Tir_names.setup_fn_name locals;
         let fn : Tir.fn_def = {
           fn_name   = Tir_names.setup_fn_name;
@@ -127,8 +111,7 @@ let run
         fns := qualify_locals mod_prefix direct_fn_names fn :: !fns
       | Ast.DSetupAll (body, _) ->
         let body', locals = Lower_state.with_fn_body (fun () ->
-            Lower_state.with_current_module_fns direct_fn_names
-              (fun () -> Lower_match.lower_expr test_env body)) in
+            Lower_match.lower_expr test_env body) in
         Provenance.attach_locals Tir_names.setup_all_fn_name locals;
         let fn : Tir.fn_def = {
           fn_name   = Tir_names.setup_all_fn_name;
@@ -173,13 +156,13 @@ let run
             Lower_state.with_decl_builtin_shadows (Lower_decls.decl_span d) f
           else f ()
         in
+        let direct_fn_names = Lower_decls.direct_def_names inner_decls in
         in_file_scope (fun () ->
-        Lower_state.hiding_builtin_shadows (direct_names_of inner_decls) (fun () ->
-        collect_tests inner_env prefix
-          ~mod_prefix:new_mod_prefix
-          ~direct_fn_names:(direct_names_of inner_decls)
-          inner_decls))
+          Lower_state.hiding_builtin_shadows direct_fn_names (fun () ->
+            Lower_state.with_current_module_fns direct_fn_names (fun () ->
+              collect_tests inner_env prefix ~mod_prefix:new_mod_prefix
+                ~direct_fn_names inner_decls)))
       | _ -> ()
     ) decls
   in
-  collect_tests env "" ~mod_prefix:"" ~direct_fn_names:(direct_names_of decls) decls
+  collect_tests env "" ~mod_prefix:"" ~direct_fn_names:[] decls

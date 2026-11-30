@@ -83,15 +83,11 @@ let report_cap_mismatch env ~span ~reason ~(p : provided) ~have ~need =
   let arg = match p.p_name with
     | Some n -> Printf.sprintf "`%s` is" n
     | None -> "this is" in
-  let arg_text = match p.p_name with Some n -> n | None -> "the capability" in
+  (* ocap phase 7b: a `Cap(IO.X)` value only reaches here in retired code,
+     whose parameter carries its own [cap_param_retired] error. *)
   let help =
-    if cap_subsumes have need then
-      Printf.sprintf "help: pass `cap_narrow(%s)`, which narrows it to `Cap(%s)`."
-        arg_text need
-    else
-      Printf.sprintf
-        "help: thread a `Cap(%s)` down from `main` (add a parameter for it) and \
-         pass that here." need
+    "help: capability values were retired; remove the parameter and this argument \
+     (see the `cap_param_retired` error on the parameter)."
   in
   let labels =
     (match call with
@@ -1535,6 +1531,26 @@ let rec surface_ty env ~(tvars : (string * ty) list ref) (s : Ast.ty) : ty =
 
   | Ast.TyLinear (lin, t) ->
     TLin (lin, surface_ty env ~tvars t)
+
+  | Ast.TyScoped t ->
+    (* Desugar took every well-placed `scoped` out of the type (the callback
+       parameter of a function's own parameter), so this one is misplaced. *)
+    let rec first_span (t : Ast.ty) : Ast.span option =
+      match t with
+      | Ast.TyCon (n, _) | Ast.TyVar n -> Some n.Ast.span
+      | Ast.TyArrow (a, b) -> (match first_span a with Some s -> Some s | None -> first_span b)
+      | Ast.TyTuple ts -> List.find_map first_span ts
+      | Ast.TyRecord fs -> List.find_map (fun (_, t) -> first_span t) fs
+      | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> first_span t
+      | Ast.TyNatOp (_, a, _) -> first_span a
+      | Ast.TyNat _ | Ast.TyChan _ -> None
+    in
+    Err.error ~code:Err.Code.scoped_misplaced env.errors
+      ~span:(Option.value ~default:Ast.dummy_span (first_span t))
+      "`scoped` marks the handle a callback receives, so it is written only before the \
+       parameter type of a function type that is itself a function's parameter, as in \
+       `fn with_open(path : String, body : scoped File.Handle -> r)`.";
+    surface_ty env ~tvars t
 
   | Ast.TyNat n  -> TNat n
   | Ast.TyNatOp (op, a, b) ->

@@ -1,28 +1,18 @@
--- Compiled-backend-only: directly observes the runtime's forward registry
--- table ("$actor_registry", a plain named Vault table) via Vault.whereis/
--- Vault.keys, which are NOT liveness-filtered the way march_actor_whereis/
--- march_actor_registered are. This is the one assertion that actually
--- discriminates whether do_actor_death's registry_retire_actor(actor) call
--- ran: Actor.registered()/Actor.whereis stay correct via the $alive-flag
--- check alone, and name reuse succeeds via Task 3's stale-overwrite branch
--- regardless of retire — so neither proves retire ran. A stale
--- "worker" -> dead_actor entry in the raw table does, because only retire
--- removes it.
---
--- Has NO interpreted counterpart: the interpreter's named registry
--- (lib/eval/eval.ml's `named_registry`) is a plain OCaml Hashtbl, not
--- backed by Vault at all, so Vault.whereis("$actor_registry") would
--- return None there regardless of retirement — it would not discriminate
--- anything, just always print the same "table not found" result. The
--- interpreter side is covered separately (see
--- .superpowers/sdd/2026-08-12-named-registry/task-5-report.md's
--- "Verifying the golden actually catches something" section: reverting
--- the `Hashtbl.remove` loop in `crash_actor` and re-running
--- actor_registry_retire.march interpreted reproduces the regression).
+-- The native actor registry is private to the runtime. A user Vault lookup
+-- cannot see it even while a name is listed through the Actor API.
+-- Inspect raw keys through the runtime ABI to verify retirement removes the
+-- entry itself in addition to making it disappear from public lookups.
 mod Main do
   needs IO.Console
   needs IO.Mut
   needs IO.Registry
+  needs IO.Foreign
+  needs Ffi
+  needs Actor.Introspect
+
+  extern "rt" : Cap(Ffi) do
+    fn raw_registry(name : String) : Option(Vault(Unit)) = "march_vault_whereis"
+  end
 
   actor Counter do
     state { n : Int }
@@ -30,18 +20,24 @@ mod Main do
     on Bump() do { n: state.n + 1 } end
   end
 
-  fn main(_c : Cap(IO.Console), _m : Cap(IO.Mut), _cap_registry : Cap(IO.Registry)) do
+  pfn raw_has_worker() : Bool do
+    match raw_registry("$actor_registry") do
+      Some(table) -> List.member(Vault.keys(table), "worker")
+      None -> false
+    end
+  end
+
+  fn main() needs IO.Console, IO.Mut, IO.Registry, IO.Foreign, Actor.Introspect do
+    let intro = Authority.must(Actor.introspect())
     let a = spawn(Counter)
     println("register a: " ++ bool_to_string(Actor.register(a, "worker")))
-    match Authority.must(Vault.whereis("$actor_registry")) do
-      Some(t) ->
-        println("raw table has key before kill: "
-          ++ bool_to_string(List.member(Vault.keys(t), "worker")))
-        kill(a)
-        run_until_idle()
-        println("raw table has key after kill: "
-          ++ bool_to_string(List.member(Vault.keys(t), "worker")))
-      None -> println("no table")
-    end
+    println("listed before kill: " ++ bool_to_string(List.member(Actor.registered(intro), "worker")))
+    let internal : Option(Vault(Int)) = Authority.must(Vault.whereis("$actor_registry"))
+    println("internal table hidden: " ++ bool_to_string(Option.is_none(internal)))
+    println("raw table has key before kill: " ++ bool_to_string(raw_has_worker()))
+    kill(a)
+    run_until_idle()
+    println("listed after kill: " ++ bool_to_string(List.member(Actor.registered(intro), "worker")))
+    println("raw table has key after kill: " ++ bool_to_string(raw_has_worker()))
   end
 end

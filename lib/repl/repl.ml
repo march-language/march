@@ -57,8 +57,14 @@ let report_no_alloc_unchecked ctx (d : March_ast.Ast.decl) =
     [report] (stderr in the plain REPL, the output pane in the TUI) and the
     result is [None].  A lexer error is re-raised as [Lexer_error] instead:
     the read loop's own handler prints it and resets the input buffer. *)
+let repl_input_number = ref 0
+
 let parse_repl_input ~report src =
-  match March_parser.Parse.repl_input src with
+  (* The type map outlives an input. A later line must not overwrite the
+     resolved types of a named Vault call inside an earlier definition. *)
+  incr repl_input_number;
+  let filename = Printf.sprintf "<repl-%d>" !repl_input_number in
+  match March_parser.Parse.repl_input ~filename src with
   | Ok input -> Some input
   | Error diags ->
     List.iter (fun (d : March_errors.Errors.diagnostic) ->
@@ -347,7 +353,7 @@ let maybe_precompile_stdlib jit_ctx ~stdlib_decls
     The expression becomes the body of fn main() -> expr.
     Does NOT include stdlib_decls — the JIT uses incremental typecheck
     and passes stdlib_context to lower_module separately. *)
-let wrap_expr_as_module
+let wrap_expr_as_module ?ret_ty
     (e : March_ast.Ast.expr) : March_ast.Ast.module_ =
   let s = March_ast.Ast.dummy_span in
   let main_clause = {
@@ -362,13 +368,18 @@ let wrap_expr_as_module
     fn_vis = March_ast.Ast.Public;
     fn_doc = None;
     fn_attrs = [];
-    fn_ret_ty = None;
+    fn_ret_ty = ret_ty;
     fn_clauses = [main_clause];
     fn_bounds = []; fn_attr_args = []; fn_needs = None;
   } in
   let main_decl = March_ast.Ast.DFn (main_def, s) in
   { March_ast.Ast.mod_name = { txt = "Repl"; span = s };
     mod_decls = [main_decl] }
+
+let wrap_let_as_module (b : March_ast.Ast.binding) =
+  (* The JIT checks the initializer again as a function body. Retain the
+     binding annotation so a Vault open sees the same element type. *)
+  wrap_expr_as_module ?ret_ty:b.bind_ty b.bind_expr
 
 (* The REPL's request: every capability kind (ocap phase 7 added the two
    outside IO, Actor.Introspect and Actor.Debug). *)
@@ -477,7 +488,10 @@ let repl_check_caps ~stdlib_decls ~(prior_mods : March_ast.Ast.decl list) ~src
                  d.severity = March_errors.Errors.Error && mine d)
                (March_errors.Errors.sorted errs) in
            let cap_code (d : March_errors.Errors.diagnostic) =
-             String.length d.code >= 4 && String.sub d.code 0 4 = "cap_" in
+             (String.length d.code >= 4 && String.sub d.code 0 4 = "cap_")
+             (* a scoped handle leaving its callback (ocap phase 8b): found by
+                the whole-program check, like the ceiling *)
+             || d.code = March_errors.Code.capture_escape in
            (* Only the capability errors are new here: anything else this
               declaration has, [check_decl] already reported. *)
            List.iter (fun d -> if cap_code d then March_errors.Errors.report ctx d)
@@ -1122,7 +1136,8 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                           | _ -> assert false
                         in
                         let m = wrap_decl_as_module d' in
-                        March_jit.Repl_jit.run_decl jit ~tc_env:!tc_env ~is_fn_decl:true ~bind_name m;
+                        March_jit.Repl_jit.run_decl ~source:src
+                          jit ~tc_env:!tc_env ~is_fn_decl:true ~bind_name m;
                         if tc_ok then
                           tc_env := { new_tc with errors = March_errors.Errors.create () };
                         if not scroll_mode then Printf.printf "val %s = <fn>\n%!" bind_name
@@ -1138,11 +1153,10 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                             (match b.bind_pat with March_ast.Ast.PatVar n -> n.txt | _ -> assert false)
                           | _ -> assert false
                         in
-                        let bind_expr = match d' with
-                          | March_ast.Ast.DLet (_, b, _) -> b.bind_expr
+                        let m = match d' with
+                          | March_ast.Ast.DLet (_, b, _) -> wrap_let_as_module b
                           | _ -> assert false
                         in
-                        let m = wrap_expr_as_module bind_expr in
                         (try March_jit.Repl_jit.run_decl jit ~tc_env:!tc_env ~is_fn_decl:false ~bind_name m
                          with Failure _ -> ());
                         (* Always update interpreter env (source of truth for value display) *)
@@ -1733,7 +1747,8 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
                | _ -> assert false
              in
              let m = wrap_decl_as_module d' in
-             (try March_jit.Repl_jit.run_decl jit ~tc_env:!tc_env ~is_fn_decl:true ~bind_name m
+             (try March_jit.Repl_jit.run_decl ~source:src
+                    jit ~tc_env:!tc_env ~is_fn_decl:true ~bind_name m
               with Failure _ -> ());
              if tc_ok then
                tc_env := { new_tc with errors = March_errors.Errors.create () };
@@ -1749,11 +1764,10 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
                  (match b.bind_pat with March_ast.Ast.PatVar n -> n.txt | _ -> assert false)
                | _ -> assert false
              in
-             let bind_expr = match d' with
-               | March_ast.Ast.DLet (_, b, _) -> b.bind_expr
+             let m = match d' with
+               | March_ast.Ast.DLet (_, b, _) -> wrap_let_as_module b
                | _ -> assert false
              in
-             let m = wrap_expr_as_module bind_expr in
              (try March_jit.Repl_jit.run_decl jit ~tc_env:!tc_env ~is_fn_decl:false ~bind_name m
               with Failure _ -> ());
              env := capture_stdout (fun () -> March_eval.Eval.eval_prompt_decl !env d');

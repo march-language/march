@@ -217,6 +217,18 @@ let test_repl_quiet_cap_ok () =
     Alcotest.(check bool) (Printf.sprintf "no Ok(()) echo (got: %s)" out) false
       (contains out "= Ok(())")
 
+let test_repl_named_vault () =
+  List.iter (fun backend ->
+    check_session ~backend "repl keeps a named Vault's annotated type"
+      [ "let vault : Vault(Int) = Authority.must(Vault.open(\"repl_type_probe\"))";
+        "Vault.set(vault, \"key\", 724)";
+        "Vault.get_or(Authority.must(Vault.open(\"repl_type_probe\")), \"key\", 0)";
+        "let found : Option(Vault(Int)) = Authority.must(Vault.whereis(\"repl_type_probe\"))";
+        "Option.is_some(found)";
+        ":quit" ]
+      ["= 724"; "= true"])
+    ["orc"; "clang"]
+
 (* The narrower control from the todo — two consecutive `fn` definitions.
    The todo believed this was healthy; it in fact crashed too, and it is the
    tightest form of the duplicate-symbol collision, so pin it directly. *)
@@ -640,7 +652,7 @@ let jit_file_fib_src = {|mod JitFileTest do
     if n < 2 do n else fib(n - 1) + fib(n - 2) end
   end
 
-  fn main(_c : Cap(IO.Console)) : Unit do
+  fn main() : Unit needs IO.Console do
     println("checksum=" ++ int_to_string(fib(20)))
     ()
   end
@@ -685,7 +697,7 @@ let jit_file_atoms_src = {|mod JitFileAtoms do
     if b do :left_side else :right_side end
   end
 
-  fn main(_c : Cap(IO.Console)) : Unit do
+  fn main() : Unit needs IO.Console do
     println("bare=" ++ to_string(:zz))
     println("fn=" ++ to_string(pick(true)) ++ "," ++ to_string(pick(false)))
     println("ok=" ++ to_string(:ok))
@@ -739,7 +751,7 @@ let jit_file_actor_src = {|mod JitFileActorTest do
 
   type TotalReq = TotalReq
 
-  fn main(_c : Cap(IO.Console), _s : Cap(IO.Spawn)) do
+  fn main() needs IO.Console, IO.Spawn do
     let pid = spawn(Counter)
     send(pid, Ping(1))
     send(pid, Ping(1))
@@ -792,7 +804,7 @@ let jit_file_warn_then_panic_src = {|mod JitFileWarnPanic do
     if n < 2 do n else fib(n - 1) + fib(n - 2) end
   end
 
-  fn main(_c : Cap(IO.Console)) : Unit do
+  fn main() : Unit needs IO.Console do
     println("checksum=" ++ int_to_string(fib(10)))
     panic_("boom")
   end
@@ -879,7 +891,7 @@ let test_jit_file_no_main () =
    program the compiler had correctly refused. *)
 let jit_file_unlowerable_src = {|mod Main do
   needs IO.Console
-  fn main(c : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     println("before")
     App.stop()
     println("after")
@@ -916,7 +928,7 @@ let test_jit_file_unlowerable_is_a_diagnostic () =
 let jit_file_shadow_entry_src = {|mod JitFileShadowEntry do
   needs IO.Console
 
-  fn main(_cap : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     println(Json.greet())
   end
 end
@@ -1113,7 +1125,7 @@ pfn build_records(n, acc) do
   end
 end
 
-fn main(_cap_console : Cap(IO.Console)) do
+fn main() needs IO.Console do
   let n = 2000
   let src = string_join(build_records(n, Nil), "")
   let total = run_chunked(src, 0, JsonStream.start_ndjson(), 0)
@@ -1323,7 +1335,7 @@ let test_check_registry_fn_is_typed () =
   let oc = open_out f in
   output_string oc {|mod Main do
   needs IO.Console
-  fn main(_c : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     println(to_string(LazyNicheProbe.first_or(true, "x")))
   end
 end
@@ -1440,7 +1452,7 @@ let test_repl_unit_prints_unit () =
    list-then-option pair is the record-list shape of the original report
    (its helper for the element type is defined twice too). *)
 let vault_eq_session =
-  [ {|let c = Authority.must(Vault.new("quirks"))|};
+  [ {|let c : Vault(Int) = Authority.must(Vault.new("quirks"))|};
     {|Vault.set(c, "h", 1)|};
     {|Vault.get(c, "h") == Some(1)|};
     {|Vault.get(c, "h") == Some(1)|};
@@ -1639,7 +1651,7 @@ let test_repl_negative_ints_interp () =
    REPL printer), and matches the interpreter and --compile. *)
 let jit_file_to_string_src = {|mod JitFileToString do
   needs IO.Console
-  fn main(_cap_console : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     let xs = NativeArray.to_list_float(NativeArray.from_list_float([3.5, 1.25, 2.0]))
     println(to_string(xs))
     println(to_string([1, 2, 3]))
@@ -1747,7 +1759,7 @@ let option_atom_src = {|mod OptionAtom do
   fn pick(b : Bool) : Option(Atom) do
     if b do Some(:a) else None end
   end
-  fn main(_cap_console : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     match pick(true) do
       Some(x) -> println("matched=" ++ to_string(x == :a))
       None -> println("matched=none")
@@ -1810,6 +1822,8 @@ let () =
         test_clang_fn_calls_let_lambda;
       Alcotest.test_case "orc_fn_calls_let_lambda" `Slow
         test_orc_fn_calls_let_lambda;
+      Alcotest.test_case "REPL keeps a named Vault's annotated type" `Slow
+        test_repl_named_vault;
     ];
     "repl_session", [
       Alcotest.test_case "fn redefinition (clang JIT)" `Slow

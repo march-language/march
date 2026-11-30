@@ -455,7 +455,10 @@ mod Json do
     else if c == 9  do Some("\\t")
     else if c == 8  do Some("\\b")
     else if c == 12 do Some("\\f")
-    else None end end end end end end end
+    else if c < 32 do
+      let hex = "0123456789abcdef"
+      Some("\\u00" ++ string_slice(hex, c / 16, 1) ++ string_slice(hex, c % 16, 1))
+    else None end end end end end end end end
   end
 
   pfn escape_go(s, i, start, acc) do

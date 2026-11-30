@@ -209,6 +209,28 @@ let beneath_error ?(dir_open = false) ~(listing : bool) (rel : string) (e : int)
   | 4 when listing -> VCon ("IsDirectory", [VString rel])
   | _ -> VCon ("IoError", [VString (Printf.sprintf "%s: %s" rel msg)])
 
+let vault_create ?element_type ?(register_name = true) name =
+  let registry_key = (name, Option.is_some element_type) in
+  let id = !vault_next_id in
+  incr vault_next_id;
+  let tbl = vault_make_table ?element_type id name in
+  Hashtbl.replace vault_registry id tbl;
+  (* Register name → id so any actor can look it up by name. *)
+  if register_name then Hashtbl.replace vault_name_registry registry_key id;
+  (* If called inside an actor, register a cleanup thunk so the table and
+     its name entry are removed when the owning actor crashes or exits.
+     At top-level (current_pid = None) both live until program exit. *)
+  (match !current_pid with
+   | Some pid ->
+     let cleanup () =
+       Hashtbl.remove vault_registry id;
+       if Hashtbl.find_opt vault_name_registry registry_key = Some id then
+         Hashtbl.remove vault_name_registry registry_key
+     in
+     register_resource_ocaml pid (Printf.sprintf "vault:%s" name) cleanup
+   | None -> ());
+  id
+
 let base_env : env =
   (* δ-rules — core-march.md §4.4. These bindings ARE the primitive operators;
      surface `a + b` etc. is ordinary application (EApp) of the VBuiltin bound
@@ -4513,7 +4535,7 @@ let base_env : env =
 
   ; ("vault_new", VBuiltin ("vault_new", function
       | [VString name] when
-          (match Hashtbl.find_opt vault_name_registry name with
+          (match Hashtbl.find_opt vault_name_registry (name, false) with
            | Some id -> Hashtbl.mem vault_registry id
            | None -> false) ->
         (* ETS-style semantics, matching the compiled runtime's
@@ -4521,34 +4543,32 @@ let base_env : env =
            table, not a fresh one. Before 2026-09-10 the interpreter minted a
            fresh table here and silently orphaned the old one's data — see
            specs/progress/2026-09-10-vault-new-same-name-backend-parity.md. *)
-        VVaultHandle (Hashtbl.find vault_name_registry name)
+        VVaultHandle (Hashtbl.find vault_name_registry (name, false))
       | [VString name] ->
-        let id = !vault_next_id in
-        incr vault_next_id;
-        let tbl = vault_make_table id name in
-        Hashtbl.replace vault_registry id tbl;
-        (* Register name → id so any actor can look it up by name. *)
-        Hashtbl.replace vault_name_registry name id;
-        (* If called inside an actor, register a cleanup thunk so the table and
-           its name entry are removed when the owning actor crashes or exits.
-           At top-level (current_pid = None) both live until program exit. *)
-        (match !current_pid with
-         | Some pid ->
-           let cleanup () =
-             Hashtbl.remove vault_registry id;
-             Hashtbl.remove vault_name_registry name
-           in
-           register_resource_ocaml pid (Printf.sprintf "vault:%s" name) cleanup
-         | None -> ());
-        VVaultHandle id
+        VVaultHandle (vault_create name)
       | _ -> eval_error "vault_new: expected String (table name)"))
 
   ; ("vault_whereis", VBuiltin ("vault_whereis", function
       | [VString name] ->
-        (match Hashtbl.find_opt vault_name_registry name with
+        (match Hashtbl.find_opt vault_name_registry (name, false) with
          | None    -> VCon ("None", [])
          | Some id -> VCon ("Some", [VVaultHandle id]))
       | _ -> eval_error "vault_whereis: expected String (table name)"))
+
+  ; ("vault_acquire_typed", VBuiltin ("vault_acquire_typed", function
+      | [VString name; VString element_type; VInt mode] ->
+        let ok v = VCon ("Ok", [v]) in
+        let handle id = ok (VCon ("Some", [VVaultHandle id])) in
+        if mode = 2 then handle (vault_create ~register_name:false name)
+        else (match Hashtbl.find_opt vault_name_registry (name, true) with
+         | Some id when (vault_lookup id).vt_element_type = Some element_type ->
+           handle id
+         | Some _ ->
+           VCon ("Err", [VString "the named Vault has a different element type"])
+         | None when mode = 1 ->
+           handle (vault_create ~element_type name)
+         | None -> ok (VCon ("None", [])))
+      | _ -> eval_error "vault_acquire_typed: expected name, element type, and mode"))
 
   ; ("vault_set", VBuiltin ("vault_set", function
       | [VVaultHandle id; key; v] ->
@@ -4755,8 +4775,8 @@ let base_env : env =
       | [VVaultHandle id] ->
         (match Hashtbl.find_opt vault_registry id with
          | Some tbl ->
-           (match Hashtbl.find_opt vault_name_registry tbl.vt_name with
-            | Some id' when id' = id -> Hashtbl.remove vault_name_registry tbl.vt_name
+           (match Hashtbl.find_opt vault_name_registry (tbl.vt_name, Option.is_some tbl.vt_element_type) with
+            | Some id' when id' = id -> Hashtbl.remove vault_name_registry (tbl.vt_name, Option.is_some tbl.vt_element_type)
             | _ -> ());
            Hashtbl.remove vault_registry id;
            Hashtbl.replace vault_closed id ()
@@ -4774,14 +4794,14 @@ let base_env : env =
        Vault.ns_set(self.ns, key, value) *)
   ; ("vault_ns_set", VBuiltin ("vault_ns_set", function
       | [VString name; key; v] ->
-        let id = match Hashtbl.find_opt vault_name_registry name with
+        let id = match Hashtbl.find_opt vault_name_registry (name, false) with
           | Some id -> id
           | None ->
             let id = !vault_next_id in
             incr vault_next_id;
             let tbl = vault_make_table id name in
             Hashtbl.replace vault_registry id tbl;
-            Hashtbl.replace vault_name_registry name id;
+            Hashtbl.replace vault_name_registry (name, false) id;
             id
         in
         let tbl = vault_lookup id in
@@ -4795,7 +4815,7 @@ let base_env : env =
 
   ; ("vault_ns_get", VBuiltin ("vault_ns_get", function
       | [VString name; key] ->
-        (match Hashtbl.find_opt vault_name_registry name with
+        (match Hashtbl.find_opt vault_name_registry (name, false) with
          | None -> VCon ("None", [])
          | Some id ->
            let tbl = vault_lookup id in
@@ -4816,7 +4836,7 @@ let base_env : env =
 
   ; ("vault_ns_drop", VBuiltin ("vault_ns_drop", function
       | [VString name; key] ->
-        (match Hashtbl.find_opt vault_name_registry name with
+        (match Hashtbl.find_opt vault_name_registry (name, true) with
          | None -> VUnit
          | Some id ->
            let tbl = vault_lookup id in

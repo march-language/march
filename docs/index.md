@@ -23,16 +23,16 @@ March checks more than types and function signatures. Side effects are part of t
 
 ### Give code only the authority it needs
 
-`main`'s capability parameter is the program's grant, and everything the program can
-reach has to fit under it: every helper, every stdlib call, every dependency. Declare
-`Cap(IO.Console)` and the build fails the moment anything in that closure opens a file
+`main`'s `needs` clause is the program's grant, and everything the program can
+reach has to fit under it: every helper, every stdlib call, every dependency. Ask for
+`needs IO.Console` and the build fails the moment anything in that closure opens a file
 or a socket, naming the chain that got there.
 
 ```march
 mod Report do
   needs IO.Console
 
-  fn main(cap : Cap(IO.Console)) : () do
+  fn main() : () needs IO.Console do
     println("report done")      -- fine
     save_to_disk()              -- a helper that calls file_write
   end
@@ -40,11 +40,11 @@ end
 ```
 
 ```
-`main` is granted `Cap(IO.Console)`, but the program reaches `IO.FileWrite`
+`main` is granted `needs IO.Console`, but the program reaches `IO.FileWrite`
 (reached from `main`: main → save_to_disk). The grant is a ceiling on the WHOLE
 program — declaring `needs IO.FileWrite` does not raise it.
-help: add a `Cap(IO.FileWrite)` parameter to `main`, or widen the grant to `Cap(IO)`,
-or remove the use.
+help: add `IO.FileWrite` to `main`'s request (its `needs` clause, or the module's
+`needs` line when `main` has no clause), or request all of `IO`, or remove the use.
 ```
 
 Every module also declares what it touches with `needs`, and the compiler checks that
@@ -67,7 +67,7 @@ mod ChunkReader do
   tag Open                                   --     tracked Open vs Closed
   tag Closed
 
-  fn open(cap : Cap(IO.FileRead), path : String) : File(Open) do ... end
+  fn open(path : String) : File(Open) needs IO.FileRead do ... end
 
   fn read_chunk(
     f      : File(Open),
@@ -208,7 +208,7 @@ The type system enforces actor isolation: you cannot accidentally share mutable 
 
 **Parsers and other code that rewrites structured data.** Algebraic data types and pattern matching for the transformation, in-place reuse for the cost, and refinements and allocation contracts for the invariants. See [Parsing]({{ site.baseurl }}/docs/parsing/) and [What One Owner Is Worth]({{ site.baseurl }}/docs/one-owner/).
 
-**Programs that run dependencies and workers under a grant.** Each component gets the capabilities you hand it and no others, and [`forge audit`]({{ site.baseurl }}/docs/capability-audit/) shows what a dependency update newly reaches. The compile-time checks are not a sandbox on their own: the OS sandbox is opt-in, and the [threat model]({{ site.baseurl }}/docs/capability-threat-model/) says what is and is not covered.
+**Programs that run dependencies and workers under a grant.** Launch and dependency grants limit checked operations, and `forge audit` shows changes in dependency capabilities. Process confinement is available through the opt-in OS sandbox. [Capability audit]({{ site.baseurl }}/docs/capability-audit/) · [Capability threat model]({{ site.baseurl }}/docs/capability-threat-model/)
 
 ---
 
@@ -387,5 +387,6 @@ end
 
 | Guide | What it covers |
 |-------|---------------|
+| [Upgrading to 0.8.0](upgrading-to-0-8-0.md) | Checked capability operations, `needs` grants, typed Vaults, and serialization changes |
 | [Upgrading to 0.7.0](upgrading-to-0-7-0.md) | The changes from 0.6.x to 0.7.0: Int overflow panics, `cap no_panic`, pure `Show`/`Eq`/`Ord`/`Hash` impls |
 | [Upgrading to 0.6.0](upgrading-to-0-6-0.md) | The changes from 0.5.x to 0.6.0 |

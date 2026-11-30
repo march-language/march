@@ -186,10 +186,14 @@ let load_stdlib_file_for_test name =
    partial-stdlib eval so a migrated program resolves it. *)
 let authority_decl_for_eval = lazy (load_stdlib_file_for_test "authority.march")
 
-let eval_with_stdlib decls src =
+let eval_with_stdlib ?(infer_types = false) decls src =
   let m = parse_and_desugar src in
   let decls = Lazy.force authority_decl_for_eval :: decls in
   let m = { m with March_ast.Ast.mod_decls = decls @ m.March_ast.Ast.mod_decls } in
+  if infer_types then begin
+    March_typecheck.Typecheck_builtins.note_stdlib_decls decls;
+    ignore (March_typecheck.Typecheck.check_module m)
+  end;
   March_eval.Eval.eval_module_env m
 
 let vint = function March_eval.Eval.VInt n -> n | _ -> failwith "expected VInt"
@@ -544,14 +548,14 @@ let rec has_heap_alloc = function
   | _ -> false
 
 
-let emit_actor_ir src =
+let emit_actor_ir ?(target = March_tir.Llvm_emit.Native) src =
   let m = parse_and_desugar src in
   let (_, type_map) = March_typecheck.Typecheck.check_module m in
   let tir = March_tir.Lower.lower_module ~type_map m in
   let tir = March_tir.Mono.monomorphize tir in
   let tir = March_tir.Defun.defunctionalize tir in
   let tir = March_tir.Perceus.perceus tir in
-  March_tir.Llvm_emit.emit_module tir
+  March_tir.Llvm_emit.emit_module ~target tir
 
 (** Emit LLVM IR for [src] with the string + iolist stdlib modules prepended.
     Used by the ~H sigil codegen regression tests, which need IOList.from_strings
@@ -2333,7 +2337,7 @@ let eval_with_simd src =
 (* ── Vault stdlib tests ─────────────────────────────────────────────────── *)
 
 let vault_decl = lazy (load_stdlib_file_for_test "vault.march")
-let eval_with_vault src = eval_with_stdlib [Lazy.force vault_decl] src
+let eval_with_vault src = eval_with_stdlib ~infer_types:true [Lazy.force vault_decl] src
 
 let eval_with_base64 src =
   let decl = load_stdlib_file_for_test "base64.march" in
@@ -2718,7 +2722,7 @@ let run_groups name (groups : (string * unit Alcotest.test_case list) list) =
    the raw value 7 is never really closed. *)
 let handle_roundtrip_src = {|mod HandleRoundtrip do
   needs IO.Console
-  fn main(_c : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     let h : Socket = handle_new(4, 7, 0) -- kind TCP_BORROWED
     let raw = handle_enter(h, 3) -- kind TCP
     handle_leave(h)
@@ -2735,7 +2739,7 @@ let handle_roundtrip_expected = "[7, true, -1, false]"
 
 let handle_containers_src = {|mod HandleContainers do
   needs IO.Console
-  fn main(_c : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     let h : Socket = handle_new(4, 7, 0) -- kind TCP_BORROWED
     let xs : List(Socket) = [h, h]
     let m : Map(String, Socket) = Map.singleton("a", h)
@@ -2763,7 +2767,7 @@ let handle_vs_user_type_src = {|mod Main do
       end
     end
   end
-  fn main(_c : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     let p = App.mk(3, 4)
     let h : Process = handle_new(4, 7, 0) -- kind TCP_BORROWED
     let hs : List(Process) = [h, h]
@@ -2789,7 +2793,7 @@ let handle_vs_user_record_src = {|mod App do
       W(s) -> s.name ++ int_to_string(f(s))
     end
   end
-  fn main(_c : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     let s : Socket = { fd: 42, name: "x" }
     let h : Listener = handle_new(4, 7, 0) -- kind TCP_BORROWED
     println(int_to_string(f(s)))
@@ -2864,7 +2868,7 @@ let process_reap_src ?(trap = false) ~drop () = Printf.sprintf {|mod ProcessReap
     pid
   end
 
-  fn main(_c : Cap(IO.Console), _p : Cap(IO.Process)) do
+  fn main() needs IO.Console, IO.Process do
     let pid = %s
     println("child after release: " ++ settle(pid, 250))
   end
@@ -2901,7 +2905,7 @@ let process_wait_race_src = {|mod WaitRace do
     if i == n do good else rounds(i + 1, n, good + one_round()) end
   end
 
-  fn main(_c : Cap(IO.Console), _p : Cap(IO.Process), _s : Cap(IO.Spawn)) do
+  fn main() needs IO.Console, IO.Process, IO.Spawn do
     println("rounds with one Ok and one Closed: " ++ int_to_string(rounds(0, 6, 0)) ++ "/6")
   end
 end

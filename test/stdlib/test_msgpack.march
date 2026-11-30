@@ -246,9 +246,30 @@ mod TestMsgpack do
       assert_rt(Msgpack.Int(4611686018427387903))
     end
     test "round-trip min safe 63-bit negative" do
-      -- -4611686018427387904 is min_int which overflows the lexer literal;
-      -- use -4611686018427387903 (= -(2^62 - 1)) as the boundary test instead.
-      assert_rt(Msgpack.Int(-4611686018427387903))
+      assert_rt(Msgpack.Int(-4611686018427387903 - 1))
+    end
+
+    test "decode largest representable uint64" do
+      assert_decode_ok([207, 63, 255, 255, 255, 255, 255, 255, 255], Msgpack.Int(4611686018427387903))
+    end
+
+    test "decode rejects uint64 values above the Int range" do
+      assert_decode_err([207, 64, 0, 0, 0, 0, 0, 0, 0])
+      assert_decode_err([207, 128, 0, 0, 0, 0, 0, 0, 0])
+      assert_decode_err([207, 255, 255, 255, 255, 255, 255, 255, 255])
+    end
+
+    test "decode representable int64 endpoints" do
+      assert_decode_ok([211, 63, 255, 255, 255, 255, 255, 255, 255], Msgpack.Int(4611686018427387903))
+      assert_decode_ok([211, 192, 0, 0, 0, 0, 0, 0, 0], Msgpack.Int(-4611686018427387903 - 1))
+    end
+
+    test "decode rejects int64 values above the Int range" do
+      assert_decode_err([211, 64, 0, 0, 0, 0, 0, 0, 0])
+    end
+
+    test "decode rejects int64 values below the Int range" do
+      assert_decode_err([211, 191, 255, 255, 255, 255, 255, 255, 255])
     end
 
   end

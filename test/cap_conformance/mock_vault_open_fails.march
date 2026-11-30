@@ -7,11 +7,13 @@ mod MockVaultOpenFails do
 
   fn main() do
     mock IO.Mut(prefix("cache.")) with { open: Some(fn n -> if n == "cache.down" do Err("cache is down") else Ok(()) end) } do
-      match Vault.open("cache.down") do
+      let down : Result(Vault(Int), CapError) = Vault.open("cache.down")
+      match down do
       Ok(_) -> println("opened")
       Err(CapError(kind, target, _, reason)) -> println(kind ++ " " ++ target ++ ": " ++ reason)
       end
-      match Vault.open("cache.up") do
+      let up : Result(Vault(Int), CapError) = Vault.open("cache.up")
+      match up do
       Ok(_) -> println("cache.up opened")
       Err(e) -> println(Authority.describe(e))
       end

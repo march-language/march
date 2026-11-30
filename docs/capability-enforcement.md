@@ -9,21 +9,16 @@ permalink: /docs/capability-enforcement/
 
 # Capability Enforcement
 
-A module's declared capability set is checked and then *erased* at compile time
-(see [Capabilities]({{ site.baseurl }}/docs/capabilities/), where capabilities
-themselves are defined). That verifies your March code. It states no fact about
-what the process may do once it is running, or what a node accepts when you
-hot-patch it in production. This page covers the two mechanisms that turn a
-*declared* capability set into an *enforced* one: an OS-level sandbox that
-confines the compiled binary at startup, and a deploy-time admission gate that
-governs hot-patched functions. Both turn what you declare into a boundary that
-the runtime, or the deploying node, actually makes binding on you.
+The compiler checks declared capability limits. Checked standard-library
+operations also consult the current authority at runtime and report a
+`CapError` when it refuses an operation.
+[Run-time authority]({{ site.baseurl }}/docs/capabilities/#run-time-authority)
 
-A related but different question: has a dependency's declared capability set
-changed since you last checked? [`forge audit`]({{ site.baseurl }}/docs/capability-audit/)
-answers that, by diffing source declarations against a recorded baseline.
-That's still reading, not enforcing. This page covers the mechanisms that
-make a declared set actually confine what runs.
+This page covers two additional controls. The OS sandbox confines a process at
+startup, including foreign code where the platform can enforce the policy. A
+deploy-time admission gate checks the manifests of hot-patched functions.
+`forge audit` reports changes to dependency declarations against a baseline.
+[Capability Audit]({{ site.baseurl }}/docs/capability-audit/)
 
 ---
 
@@ -43,7 +38,7 @@ turning the declared capability set into an actual confinement.
 
 | Option | What you do | What you get | Caveat |
 |---|---|---|---|
-| No extra step (only the type system) | Just write March; `needs`/`Cap(X)` are required to reach any IO builtin | Compile-time proof of what the *code* can reach, for anything flowing through a signature or a direct body call | Proves no property of the running binary. `extern`/FFI C code is invisible past `IO.Foreign`. A call routed through a stdlib wrapper (`File.read` rather than `file_read`) is caught by the capability upper limit: `march --compile`'s check completely, and since 2026-08-17 a sound subset also under `--check`. |
+| Default March checks | Declare `needs` and call checked APIs such as `File.read` | Compile-time capability checks plus runtime authorization of checked operations | The analysis stops at `IO.Foreign`. OS confinement requires an opt-in sandbox. |
 | [`forge cap inspect`]({{ site.baseurl }}/docs/capability-audit/#auditing-a-compiled-binary) | Run it against a compiled binary | An audit of what capabilities the binary appears to need | Read-only. Reports, doesn't confine. |
 | `--cap-sandbox` (below) | Add the flag at compile time | The binary sandboxes *itself* at startup, from its own declared/used capabilities | Self-imposed and opt-in: a binary built without it is simply unconfined. Protects against your own bugs and compromised dependencies, not a hostile publisher. |
 | `forge cap run ./binary` (below) | Run through forge instead of directly | Forge installs the sandbox from *outside* the process, before it starts | Policy still derives from the binary's own claimed capabilities. An under-reporting binary gets an under-scoped policy. |
@@ -77,11 +72,19 @@ $ march --compile --cap-sandbox -o build/myapp app.march
 
 Installation **fails closed**: if the sandbox cannot be installed, the program will not run rather than continue unconfined.
 
-**Host scopes are not OS-enforced.** `needs IO.NetConnect("example.com")` (see [host scopes]({{ site.baseurl }}/docs/capabilities/#host-scopes)) is a compile-time check plus a guard in `HttpClient`; neither Seatbelt nor seccomp filters by host name, so the sandbox grants `IO.NetConnect` whole.
+**Host scopes.** March checks host scopes through its compiler and checked
+operations. Seatbelt and seccomp enforce network capability classes at the OS
+level. [Host scopes]({{ site.baseurl }}/docs/capabilities/#host-scopes)
 
 **Path scopes.** A filesystem capability can be narrowed to a directory subtree: `needs IO.FileWrite("/var/lib/myapp")`. A literal path outside every declared scope is a compile error, and `--cap-sandbox` narrows its write grant to the declared subtrees. Two scopes are compile errors rather than being silently ignored: a path scope on a capability that is not `IO.FileRead`, `IO.FileWrite` or `IO.FileSystem` (for example `needs IO.Network("/etc")`, or `needs IO("/srv")`; scope the filesystem capability you mean instead), and a relative scope (`"etc/myapp"`, `"./out"`), which would name a different directory depending on the working directory at run time.
 
-Scopes are normalized **lexically** at compile time (`//`, `.` and `..` collapsed; no filesystem access), because the build machine's filesystem is not the deployment machine's. Symlinks are resolved at run time instead: the macOS kernel matches a subpath only after resolving symlinks, so the `--cap-sandbox` binary `realpath()`s each write scope at startup, just before it installs the profile. You can therefore write the path the way your program spells it: `needs IO.FileWrite("/tmp/myapp")` enforces against `/private/tmp/myapp` on macOS, where `/tmp` is a symlink. A scope that does not exist yet (the usual case when the program creates it) resolves through its longest existing prefix, with the rest appended. A scope that is itself a symlink resolves to its target, as it stands when the program starts. On Linux, `--cap-sandbox` enforces `IO.FileWrite` all-or-nothing through seccomp, which cannot see paths, so a write scope is checked statically there but not narrowed at run time.
+March normalizes paths **lexically** for compile-time scope checks and for
+checked operations at runtime. The macOS `--cap-sandbox` profile separately
+resolves each write scope at startup, using its longest existing prefix for a
+path the program has yet to create. On Linux, the embedded seccomp policy
+enforces the `IO.FileWrite` syscall class as a whole. Checked March operations
+still apply their path scope.
+[Runtime path matching]({{ site.baseurl }}/docs/capabilities/#run-time-authority)
 
 `forge cap run` narrows its sandbox to the same scopes. A compiled binary whose filesystem `needs` carry a scope embeds them in a small manifest, and `forge cap run` reads it back and resolves each scope on the machine that runs the program. On macOS a write scope becomes a `subpath` write grant. On Linux (bubblewrap) a write scope becomes a writable bind of that directory, and a read scope becomes a read-only bind inside the allow-list namespace, so a path outside every scope is absent. A scope only narrows a capability the policy already grants, so it applies under `--allow-only` too and can never widen it. One unscoped declaration of the same capability (including `IO.FileSystem` or `IO`) means any path, and then nothing is narrowed. A scope is the program's own declaration, not something proved from its code, and for enforcement that is enough: the sandbox blocks everything outside it, so a program that understates its scope only breaks itself. Two limits. bubblewrap cannot bind a directory that does not exist yet, so a scope must exist before the program starts under `forge cap run` on Linux. A read scope cannot be enforced when `IO.FileWrite` is granted unscoped, because that needs the whole filesystem mounted. `forge cap run` prints a line for each scope saying whether it is enforced. A binary from an older compiler, or one with no scopes, has no manifest and runs exactly as before.
 

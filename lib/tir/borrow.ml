@@ -357,6 +357,7 @@ let extern_borrow_table : (string * bool list) list = [
      hands it to the closure's apply fn, which consumes it. ── *)
   ("vault_new",            [true]);
   ("vault_whereis",        [true]);
+  ("vault_acquire_typed",  [true; true; false]);
   ("vault_set",            [true; true; true]);
   ("vault_set_ttl",        [true; true; true; false]);
   ("vault_put_new",        [true; true; true; false]);

@@ -156,7 +156,7 @@ mod Topology do
   """
   fn offer_actor_role(name : String, place : TopoPlacement, capacity : Int, mk : () -> Pid(a),
                       open : Pid(a) -> Int -> Result(SessionNode.Offer, SessionNode.RunError)) : TopoRole do
-    let spare = Authority.must(Vault.new("topology_spare_" ++ name ++ "_" ++ int_to_string(next_id())))
+    let spare = Authority.must(Vault.fresh_table("topology_spare_" ++ name ++ "_" ++ int_to_string(next_id())))
     { name: name, place: place, capacity: capacity, pinned: false,
       open: fn cap ->
         let host = match Vault.get(spare, "h") do

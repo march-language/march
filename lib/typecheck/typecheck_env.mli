@@ -192,6 +192,7 @@ type env = {
     (Typecheck_types.Ast.span,
      Typecheck_types.ty)
     Hashtbl.t;
+  vault_calls : (Typecheck_types.Ast.span, (string * March_ast.Vault_dispatch.operation)) Hashtbl.t;
   json_derive_sites : (string * Typecheck_types.Ast.span) list;
   record_names_snapshot : (string * string option) list;
   refs : ref_record list ref;
@@ -237,7 +238,6 @@ type env = {
   (** [Typecheck_builtins.stdlib_only] names rebound by a non-builtin binding
       in this scope; a reference to one resolves to that binding, so the
       stdlib-only gate lets it through. See the implementation's comment. *)
-  root_cap_allowed : bool;
   cur_fn_public : bool;
   cap_qual_prefix : string;
   enclosing_package : string;
@@ -308,6 +308,9 @@ type env = {
   fn_grant_points :
     (string, string list * Typecheck_types.Ast.span)
     Hashtbl.t;
+  scoped_params : (string, int list) Hashtbl.t;
+  (** Functions with a `scoped` callback parameter (ocap phase 8b): qualified
+      name (as [fn_refs]) to the 0-based indices of those parameters. *)
   fn_bound_points : (string, fn_bound) Hashtbl.t;
   restrict_owners : (string, restrict_owner) Hashtbl.t;
   grant_owners : (string, grant_owner) Hashtbl.t;

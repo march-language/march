@@ -95,7 +95,7 @@ mod Demo do
     fn shout(s: String): String = "demo_shout"
   end
 
-  fn main(_console : Cap(IO.Console), _foreign : Cap(IO.Foreign)) : Unit do
+  fn main() : Unit needs IO.Console, IO.Foreign do
     println(int_to_string(add(2, 3)))    -- 5
     println(shout("hi"))                  -- HI
   end
@@ -122,6 +122,7 @@ tag, so each side accesses a value by the type the signature declares.
 | `Int` / `Bool` | passed by value (`int64_t`) |
 | `Float` | passed by value (`double`) |
 | `String` / `Bytes` | `march_str_borrow(v)` → `march_slice {ptr, len}`; build with `march_str_new(p, len)` |
+| `NativeF32Arr` (compiled native) | `march_f32_arr_borrow(v)` → `march_f32_slice {ptr, len}`; allocate with `march_f32_arr_alloc(len, &data)` |
 | `Option(T)` | `march_none()` / `march_some(v)` (niche); `march_some_boxed`/`march_none_boxed` for `Float`/`Unit` payloads |
 | `Result(T, E)` | `march_ok(v)` / `march_err(e)`, or the `raises` protocol below |
 | record / variant | the generated codecs (`march_decode_T` / `march_encode_T`, see below) |
@@ -129,6 +130,13 @@ tag, so each side accesses a value by the type the signature declares.
 
 Strings and bytes are **borrowed** for the duration of the call; copy them with
 `march_str_new` if you need to keep them.
+
+Native FP32 arrays expose their contiguous elements directly through a
+read-only, call-scoped view. To return a native FP32 array from C, allocate a
+fresh array, write all its elements through `data`, then return the owned value
+and stop using the pointer. This keeps access to existing March arrays
+compatible with copy-on-write. Both operations are available in compiled
+native bindings.
 
 **Small scalar aggregates keep their heap representation across the FFI.** A
 one-constructor variant of two to four `Int`/`Float`/`Bool` fields (`Vec3(Float,
@@ -304,8 +312,8 @@ lib   = "demo_binding"         # [lib] name (default: basename of crate)
 ```
 
 A project that binds several native libraries declares one table per library
-with `[[ffi]]` (and `[[ffi.rust]]` for several crates). forge uses every
-table, in the order they appear:
+with `[[ffi]]` (and `[[ffi.rust]]` for several crates). Forge uses the
+applicable tables in declaration order:
 
 ```toml
 [[ffi]]
@@ -320,6 +328,48 @@ link    = ["-lsqlite3"]
 Editing a shim or any Rust source invalidates the content-addressed binary cache,
 so a rebuild relinks automatically. (Under the bare compiler the flags are
 `--ffi-c` / `--ffi-link`.)
+
+Set `os = "macos"` or `os = "linux"` on a C FFI table to select its sources
+and link flags for that operating system. Tables without `os` apply to all
+targets. Native builds use the host OS. Explicit Linux cross-targets use the
+Linux tables, and JavaScript and WebAssembly builds use only untagged tables.
+
+```toml
+[[ffi]]
+sources = ["native/blas.c"]
+
+[[ffi]]
+os = "macos"
+link = ["-framework Accelerate"]
+
+[[ffi]]
+os = "linux"
+link = ["-lopenblas"]
+```
+
+Linux builds require the OpenBLAS headers and libraries for the target.
+
+To link native bindings owned by another Forge package, opt in by dependency
+name. The package must be in the resolved dependency graph, including
+transitive dependencies.
+
+```toml
+[deps]
+vector_math = { path = "../vector_math" }
+
+[ffi]
+dependencies = ["vector_math"]
+```
+
+Forge reads the selected dependency's C sources and linker flags relative to
+its own manifest and applies its OS selectors. Relative linker file paths
+and `-L` directories also resolve from that package. Commands that build Rust
+bindings also build the selected package's Rust crates using its Cargo
+lockfile and place their artifacts in the consumer's build directory. List
+each package whose native bindings the build should include. The consumer's
+manifest controls the opt-in. Select providers whose native code and Cargo
+build scripts you trust to run with the build user's permissions. Configure
+March runtime capability grants separately.
 
 ---
 

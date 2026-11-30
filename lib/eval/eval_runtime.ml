@@ -64,19 +64,21 @@ type vault_shard = {
 type vault_table = {
   vt_id     : int;
   vt_name   : string;
+  vt_element_type : string option;
   vt_shards : vault_shard array;  (** vault_num_stripes independent shards *)
 }
 
 (** Allocate a fresh vault_table with [vault_num_stripes] empty shards. *)
-let vault_make_table (id : int) (name : string) : vault_table = {
+let vault_make_table ?element_type (id : int) (name : string) : vault_table = {
   vt_id     = id;
   vt_name   = name;
+  vt_element_type = element_type;
   vt_shards = Array.init vault_num_stripes (fun _ ->
     { vs_data = Hashtbl.create 16; vs_mutex = Mutex.create () });
 }
 
 let vault_registry      : (int, vault_table) Hashtbl.t = Hashtbl.create 8
-let vault_name_registry : (string, int) Hashtbl.t     = Hashtbl.create 8
+let vault_name_registry : (string * bool, int) Hashtbl.t     = Hashtbl.create 8
 let vault_next_id       : int ref = ref 0
 
 (** Detect whether a VCon chain is a March list (Nil / Cons(h, t)). *)

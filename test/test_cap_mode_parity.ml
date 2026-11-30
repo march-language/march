@@ -100,7 +100,7 @@ let ceiling_value needs =
       end
     end
   end
-  fn main(_c : Cap(IO.Console), _f : Cap(IO.FileRead)) : () do
+  fn main() : () needs IO.Console, IO.FileRead do
     Inner.go()
   end
 end
@@ -112,7 +112,7 @@ let fn_bound bound =
     {|mod Main do
   needs IO.Console
   fn f(s : String) : Unit needs %s do Authority.ignore(println(s)) end
-  fn main(c : Cap(IO.Console)) do f("hi") end
+  fn main() needs IO.Console do f("hi") end
 end
 |}
     bound
@@ -132,7 +132,7 @@ let restrict_reach scope =
   Printf.sprintf
     {|mod Main do
   needs IO.Console
-  fn main(c : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     restrict %s do
       Authority.ignore(println("hi"))
     end
@@ -182,7 +182,7 @@ let path_scope path =
       Err(_) -> "none"
     end
   end
-  fn main(c : Cap(IO.Console), f : Cap(IO.FileRead)) do println(r()) end
+  fn main() needs IO.Console, IO.FileRead do println(r()) end
 end
 |}
     path
@@ -221,7 +221,7 @@ let host_scope url =
   mod A do
   %s
   end
-  fn main(_n : Cap(IO.NetConnect), _c : Cap(IO.Console)) do
+  fn main() needs IO.NetConnect, IO.Console do
     println(A.go("q"))
   end
 end
@@ -251,7 +251,7 @@ end
 let dep_main =
   {|mod Main do
   needs IO.Console, IO.FileRead
-  fn main(c : Cap(IO.Console), f : Cap(IO.FileRead)) do
+  fn main() needs IO.Console, IO.FileRead do
     println(CapDep.slurp("/nonexistent/cap_parity"))
   end
 end
@@ -275,7 +275,7 @@ let stdlib_lambda writer_needs =
     %s
     fn run(xs) do Task.async_stream(xs, fn n -> n + 1) end
   end
-  fn main(_c : Cap(IO.Console), _s : Cap(IO.Spawn)) do
+  fn main() needs IO.Console, IO.Spawn do
     match Writer.run([1, 2]) do
     Ok(_) -> println("ran")
     Err(_) -> println("refused")
@@ -293,7 +293,7 @@ let stdlib_lambda_repl writer_needs =
 let socket_write_main =
   {|mod Main do
   needs IO.Console, IO.NetConnect
-  fn main(_c : Cap(IO.Console), _n : Cap(IO.NetConnect)) do
+  fn main() needs IO.Console, IO.NetConnect do
     match Authority.must(Socket.connect("127.0.0.1", 9)) do
     Ok(s) ->
       let _ = Socket.write(s, "x")
@@ -315,8 +315,34 @@ let unlowerable =
 end
 |}
 
+(* A scoped handle leaving its callback (ocap phase 8b): the reject returns
+   the handle, the accept twin returns what was read from it. *)
+let scoped_escape body =
+  Printf.sprintf
+    {|mod Main do
+  needs IO.Console, IO.FileRead
+  fn main() do
+    let _ = File.with_open("/nonexistent/cap_parity/a.txt", fn h -> %s)
+    println("done")
+  end
+end
+|}
+    body
+
+let scoped_escape_repl body =
+  Printf.sprintf
+    {|mod Q do
+  needs IO.FileRead
+  fn f() do File.with_open("/nonexistent/cap_parity/a.txt", fn h -> %s) end
+end
+|}
+    body
+
 let fixtures =
   [
+    fx "scoped_escape" [ "capture_escape" ] (scoped_escape "h") ~repl:(scoped_escape_repl "h");
+    fx "scoped_escape_ok" [] (scoped_escape "File.read_line(h)")
+      ~repl:(scoped_escape_repl "File.read_line(h)");
     fx "ceiling_stdlib" [ "cap_ceiling" ] (ceiling_stdlib "IO.Console")
       ~repl:(ceiling_stdlib_repl "IO.Console");
     fx "ceiling_stdlib_ok" [] (ceiling_stdlib "IO.Console, IO.FileRead")
@@ -421,8 +447,9 @@ let codes_of (out : string) : string list =
     in
     go 0
   in
-  scan (Str.regexp {|\[\(cap_[a-z_]+\)\]|});
-  scan (Str.regexp {|"code":"\(cap_[a-z_]+\)|});
+  (* `capture_escape` (ocap phase 8b) is a capability check too. *)
+  scan (Str.regexp {|\[\(cap_[a-z_]+\|capture_escape\)\]|});
+  scan (Str.regexp {|"code":"\(cap_[a-z_]+\|capture_escape\)|});
   List.sort_uniq compare !found
 
 (* The output file of the last [run_mode], quoted in a mismatch: a mode that
@@ -567,7 +594,9 @@ let not_static =
     ("cap_impl_invalid", "cap_impl declaration check inside the typechecker");
     ("cap_mismatch", "Cap(X) argument type check inside the typechecker");
     ("cap_narrow_invalid", "cap_narrow call check inside the typechecker");
+    ("cap_narrow_retired", "ocap phase 7b retirement check inside the typechecker every mode runs; test/errors/cap_param_retired_*");
     ("cap_needs", "the body-scan check inside the typechecker every mode runs; test/errors/cap_needs_*");
+    ("cap_param_retired", "ocap phase 7b retirement check inside the typechecker every mode runs; test/errors/cap_param_retired_*");
     ("cap_result_unhandled", "a type mismatch reported by the typechecker every mode runs; test/errors/cap_result_unhandled_*");
     ("cap_root_broad", "lint on a broad root capability; typechecker");
     ("cap_widen", "Cap widening check inside the typechecker");

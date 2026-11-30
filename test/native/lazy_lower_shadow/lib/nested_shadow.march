@@ -1,0 +1,4 @@
+mod NestedShadow do
+  fn identity(x : Int) : Int do x + 10 end
+  fn reverse(_xs : List(Int)) : List(Int) do [] end
+end

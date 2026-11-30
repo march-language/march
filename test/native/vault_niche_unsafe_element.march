@@ -26,8 +26,8 @@ mod Main do
   -- nested Option is niche-UNSAFE (Some(None) would encode as 0, the same word
   -- as None), which is what forces the BOXED decode.  The handle is minted by
   -- Vault.whereis rather than the Vault.new below precisely so its element type
-  -- is free to unify that way; this is depot's Depot.Test snapshot shape,
-  -- reduced.
+  -- is inferred separately from the writer; this is depot's Depot.Test
+  -- snapshot shape, reduced. Named lookups now specify the element type.
   fn snapshot_one(tbl, k) do
     match Vault.get(tbl, k) do
       Some(v) -> (k, v)
@@ -36,7 +36,8 @@ mod Main do
   end
 
   fn snapshot_table(table_name) do
-    match Authority.must(Vault.whereis(table_name)) do
+    let found : Option(Vault(Option(String))) = Authority.must(Vault.whereis(table_name))
+    match found do
       None -> Nil
       Some(tbl) ->
         let ks = Vault.keys(tbl)
@@ -44,15 +45,9 @@ mod Main do
     end
   end
 
-  -- Only the KEY is printed, exactly as the filed repro did.  A snapshot value
-  -- here has static type Option(b) while the table was written through a
-  -- DIFFERENT handle carrying a String element type, so the two backends
-  -- legitimately render it differently (the interpreter sees the String it
-  -- really is; compiled code niche-decodes the Option the static type claims).
-  -- That is the documented name-keyed-handle caveat in stdlib/vault.march, not
-  -- this bug — reaching walk at all is the assertion, since the defect made
-  -- snapshot_one panic before returning.  The type-HONEST value check is the
-  -- Vault(Option(String)) block in main.
+  -- Only the key is printed, as in the original repro. Reaching walk tests
+  -- the nested Option decode through a second handle. The first block in
+  -- main also asserts the values through the original handle.
   pfn walk(snaps) do
     match snaps do
       Nil -> ()
@@ -62,7 +57,7 @@ mod Main do
     end
   end
 
-  fn main(cap: Cap(IO)) do
+  fn main() needs IO do
     -- ── nested Option element, type-honest: Vault(Option(String)) ────────
     let o = Authority.must(Vault.new("vnu_opt"))
     Vault.set(o, "row1", Some("hello"))
@@ -90,7 +85,7 @@ mod Main do
 
     -- ── the filed repro's own shape: a whereis-minted handle ─────────────
     let n = Authority.must(Vault.new("vnu_nested"))
-    Vault.set(n, "row1", "hello")
+    Vault.set(n, "row1", Some("hello"))
     walk(snapshot_table("vnu_nested"))
     walk(snapshot_table("vnu_never_registered"))
 

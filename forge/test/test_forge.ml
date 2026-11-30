@@ -750,10 +750,6 @@ let test_project_multi_ffi_tables () =
   match Project.load_from_dir dir with
   | Error e -> Alcotest.failf "load failed: %s" e
   | Ok p ->
-    Alcotest.(check (list string)) "every table's sources, in order"
-      ["native/zip.c"; "native/db.c"; "native/db2.c"] p.Project.ffi_sources;
-    Alcotest.(check (list string)) "every table's links, in order"
-      ["-lz"; "-lsqlite3"] p.Project.ffi_link;
     Alcotest.(check (list (pair string string))) "every rust crate"
       [("native/a", "a"); ("native/b", "bee")]
       (List.map (fun (c : Project.ffi_rust_crate) -> (c.Project.frc_path, c.Project.frc_lib))
@@ -772,9 +768,138 @@ let test_project_single_ffi_table () =
   match Project.load_from_dir dir with
   | Error e -> Alcotest.failf "load failed: %s" e
   | Ok p ->
-    Alcotest.(check (list string)) "sources" ["native/s.c"] p.Project.ffi_sources;
-    Alcotest.(check (list string)) "link" ["-lm"] p.Project.ffi_link;
+    Alcotest.(check string) "sources and links"
+      " --ffi-c '/r/native/s.c' --ffi-link '-lm'" (Cmd_build.ffi_flags_of ~root:"/r" p);
     Alcotest.(check int) "no rust crate" 0 (List.length p.Project.ffi_rust)
+
+let test_project_os_ffi_tables () =
+  let dir = fresh_dir () in
+  write_file (Filename.concat dir "forge.toml")
+    {|[package]
+name = "x"
+
+[[ffi]]
+sources = ["native/common.c"]
+link = ["-lz"]
+
+[[ffi]]
+os = "macos"
+link = ["-framework Accelerate"]
+
+[[ffi]]
+os = "linux"
+sources = ["native/linux.c"]
+link = ["-lopenblas"]
+
+[[ffi]]
+link = ["-lm"]
+|};
+  match Project.load_from_dir dir with
+  | Error e -> Alcotest.failf "load failed: %s" e
+  | Ok p ->
+    let untagged = " --ffi-c '/r/native/common.c' --ffi-link '-lz' --ffi-link '-lm'" in
+    let linux =
+      " --ffi-c '/r/native/common.c' --ffi-c '/r/native/linux.c' --ffi-link '-lz' --ffi-link '-lopenblas' --ffi-link '-lm'"
+    in
+    let native =
+      match Result.map String.trim (Toolchain.capture "uname -s") with
+      | Ok "Darwin" ->
+        " --ffi-c '/r/native/common.c' --ffi-link '-lz' --ffi-link '-framework Accelerate' --ffi-link '-lm'"
+      | Ok "Linux" -> linux
+      | _ -> untagged
+    in
+    let check = Alcotest.(check string) in
+    check "native flags in declaration order" native (Cmd_build.ffi_flags_of ~root:"/r" p);
+    check "explicit native" native (Cmd_build.ffi_flags_of ~target:"native" ~root:"/r" p);
+    List.iter (fun target ->
+      check target linux (Cmd_build.ffi_flags_of ~target ~root:"/r" p))
+      ["linux/amd64"; "linux/arm64"; "linux/x86_64"; "linux/aarch64"; "linux-arm64"];
+    List.iter (fun target ->
+      check target untagged (Cmd_build.ffi_flags_of ~target ~root:"/r" p))
+      ["js"; "wasm64-wasi"];
+    match Cmd_build.ffi_flags_full ~target:"linux/arm64" p with
+    | Error e -> Alcotest.failf "FFI flags failed: %s" e
+    | Ok flags ->
+      let expected =
+        Printf.sprintf " --ffi-c %s --ffi-c %s --ffi-link '-lz' --ffi-link '-lopenblas' --ffi-link '-lm'"
+          (Filename.quote (Filename.concat dir "native/common.c"))
+          (Filename.quote (Filename.concat dir "native/linux.c"))
+      in
+      check "cross build flags" expected flags
+
+let test_project_dependency_ffi () =
+  let root = fresh_dir () in
+  let app = Filename.concat root "app" in
+  let tensor = Filename.concat root "tensor" in
+  let native = Filename.concat tensor "native-lib" in
+  let unrelated = Filename.concat root "unrelated" in
+  List.iter Project.mkdir_p [app; tensor; native; unrelated];
+  let manifest dir contents =
+    write_file (Filename.concat dir "forge.toml") contents in
+  manifest tensor {|[package]
+name = "tensor"
+[deps]
+native = { path = "native-lib" }
+|};
+  manifest native {|[package]
+name = "native"
+[[ffi]]
+sources = ["shim.c"]
+[[ffi]]
+os = "linux"
+link = ["-lopenblas"]
+[[ffi]]
+os = "macos"
+link = ["-framework Accelerate"]
+|};
+  manifest unrelated {|[package]
+name = "unrelated"
+[ffi]
+sources = ["unapproved.c"]
+[ffi.rust]
+crate = "do-not-build"
+|};
+  manifest app {|[package]
+name = "app"
+[deps]
+tensor = { path = "../tensor" }
+unrelated = { path = "../unrelated" }
+[ffi]
+dependencies = ["native", "native"]
+sources = ["main.c"]
+|};
+  match Project.load_from_dir app with
+  | Error e -> Alcotest.failf "load failed: %s" e
+  | Ok proj ->
+    match Cmd_build.ffi_flags_full ~target:"linux/arm64" proj with
+    | Error e -> Alcotest.failf "FFI flags failed: %s" e
+    | Ok flags ->
+      let expected = Printf.sprintf " --ffi-c %s --ffi-c %s --ffi-link '-lopenblas'"
+          (Filename.quote (Filename.concat app "main.c"))
+          (Filename.quote (Filename.concat (Unix.realpath native) "shim.c")) in
+      Alcotest.(check string) "only the opted-in transitive FFI, once" expected flags
+
+let test_project_invalid_ffi_os () =
+  let dir = fresh_dir () in
+  let expected = "forge.toml:5: [ffi] os must be \"macos\" or \"linux\"" in
+  let check_error name = function
+    | Ok _ -> Alcotest.failf "%s accepted an invalid [ffi] os" name
+    | Error e -> Alcotest.(check string) name expected e
+  in
+  List.iter (fun value ->
+    write_file (Filename.concat dir "forge.toml")
+      ("[package]\nname = \"x\"\n\n[ffi]\nos = " ^ value ^ "\n");
+    check_error value (Project.load_from_dir dir))
+    ["\"darwin\""; "true"];
+  write_file (Filename.concat dir "test.march") "mod Probe do end\n";
+  let cwd = Sys.getcwd () in
+  Fun.protect ~finally:(fun () -> Unix.chdir cwd) (fun () ->
+    Unix.chdir dir;
+    check_error "test discovery" (Cmd_test.run ());
+    check_error "named test" (Cmd_test.run ~files:["test.march"] ());
+    check_error "named run" (Cmd_run.resolve_entry ~file:"test.march" ());
+    check_error "named query" (Cmd_query.run ["verify"; "test.march"]);
+    check_error "interactive" (Cmd_interactive.run ()))
 
 (* [package] pin_main: baked into the binary via `march --pin-main`. *)
 let test_project_pin_main_true () =
@@ -2675,7 +2800,7 @@ let write_rust_ffi_project ?(with_c_source = false) dir =
     \    fn rusty_add(a : Int, b : Int) : Int = \"rusty_add\"\n\
     \    fn rusty_tag_roundtrip(n : Int) : Int = \"rusty_tag_roundtrip\"\n\
     \  end\n\n\
-    \  fn main(_c : Cap(IO.Console), _f : Cap(IO.Foreign)) do\n\
+    \  fn main() needs IO.Console, IO.Foreign do\n\
     \    println(\"add=\" ++ int_to_string(rusty_add(40, 2)))\n\
     \    println(\"roundtrip=\" ++ int_to_string(rusty_tag_roundtrip(-7)))\n\
     \  end\n\
@@ -2747,6 +2872,54 @@ let test_rust_only_project_runs_interpreted_and_compiled () =
 let test_rust_plus_c_project_runs_interpreted_and_compiled () =
   rust_ffi_parity ~with_c_source:true ()
 
+let test_dependency_rust_ffi_relinks () =
+  if not (rust_toolchain_available ()) then Alcotest.skip ();
+  with_dev_march_on_path (fun () ->
+    let dir = Filename.temp_dir "forge ffi dependency " "" in
+    let old_cwd = Sys.getcwd () in
+    Fun.protect ~finally:(fun () ->
+      Unix.chdir old_cwd;
+      ignore (Sys.command ("rm -rf " ^ Filename.quote dir))) (fun () ->
+      let provider = Filename.concat dir "provider" in
+      let consumer = Filename.concat dir "consumer" in
+      write_rust_ffi_project provider;
+      let crate = Filename.concat provider "native/rusty_ffi" in
+      Alcotest.(check int) "generate the provider's Cargo lockfile" 0
+        (Sys.command ("cd " ^ Filename.quote crate ^ " && cargo generate-lockfile --offline"));
+      Project.mkdir_p (Filename.concat consumer "lib");
+      write_file (Filename.concat consumer "forge.toml") {|[package]
+name = "consumer"
+type = "app"
+[deps]
+rusty = { path = "../provider", grant = ["IO.Console", "IO.Foreign"] }
+[ffi]
+dependencies = ["rusty"]
+|};
+      write_file (Filename.concat consumer "lib/consumer.march") {|mod Consumer do
+  needs IO.Console
+  needs IO.Foreign
+  import Rusty
+  fn main() needs IO.Console, IO.Foreign do
+    Rusty.main()
+  end
+end
+|};
+      Unix.chdir consumer;
+      let expect answer =
+        let result, lines, out = run_capturing_program_lines
+            (fun () -> Cmd_run.run ~compiled:true ~args:[] ()) in
+        (match result with Ok () -> () | Error message -> Alcotest.failf "%s\n%s" message out);
+        Alcotest.(check (list string)) "consumer uses the current archive"
+          ["add=" ^ answer; "roundtrip=-7"] lines in
+      expect "42";
+      let source = Filename.concat crate "src/lib.rs" in
+      let contents = Project.read_file source in
+      let changed = Str.global_replace (Str.regexp_string "a + b") "a + b + 1" contents in
+      write_file source changed;
+      expect "43";
+      Alcotest.(check bool) "no build artifacts in the provider" false
+        (Sys.file_exists (Filename.concat crate "target"))))
+
 let test_compiled_run_end_to_end () =
  with_dev_march_on_path (fun () ->
   (* Run from a directory with no forge.toml in scope, so resolve_entry takes
@@ -2760,7 +2933,7 @@ let test_compiled_run_end_to_end () =
        [ "mod ForgeRunE2e do";
          "  needs IO.Console";
          "";
-         "  fn main(_cap : Cap(IO.Console)) : () do";
+         "  fn main() : () needs IO.Console do";
          "    println(\"forge-run-e2e-ok\")";
          "    ()";
          "  end";
@@ -2940,7 +3113,7 @@ let test_interpreted_file_run_argv_excludes_compiler () =
        [ "mod ArgvCheck do";
          "  needs IO";
          "";
-         "  fn main(_cap : Cap(IO)) : () do";
+         "  fn main() : () needs IO do";
          "    println(to_string(List.length(Authority.must(System.argv()))))";
          "    ()";
          "  end";
@@ -3072,7 +3245,7 @@ let test_js_entrypoint_selects_js_main () =
     String.concat "\n"
       [ "mod " ^ name ^ " do";
         "  needs IO.Console";
-        "  fn main(_c : Cap(IO.Console)) : Unit do";
+        "  fn main() : Unit needs IO.Console do";
         "    println(\"" ^ text ^ "\")";
         "    ()";
         "  end";
@@ -3134,7 +3307,7 @@ let test_bench_links_ffi_sources () =
          "    fn answer() : Int = \"forge_bench_ffi_answer\"";
          "  end";
          "";
-         "  fn main(_c : Cap(IO.Console), _f : Cap(IO.Foreign)) : Unit do";
+         "  fn main() : Unit needs IO.Console, IO.Foreign do";
          "    println(\"answer=\" ++ int_to_string(answer()))";
          "    ()";
          "  end";
@@ -3640,6 +3813,9 @@ let () =
       Alcotest.test_case "gen-c: errors with no extern"      `Quick test_ffi_gen_c_no_extern;
       Alcotest.test_case "[[ffi]]: every table is used"      `Quick test_project_multi_ffi_tables;
       Alcotest.test_case "[ffi]: single table unchanged"     `Quick test_project_single_ffi_table;
+      Alcotest.test_case "[[ffi]]: native and cross OS selection" `Quick test_project_os_ffi_tables;
+      Alcotest.test_case "[ffi]: opted-in transitive dependencies" `Quick test_project_dependency_ffi;
+      Alcotest.test_case "[ffi]: invalid OS selector" `Quick test_project_invalid_ffi_os;
     ];
     "hcr-cap-gate", [
       Alcotest.test_case "parse_manifest: tolerates legacy ROOT line, no phantom fn" `Quick test_parse_manifest_root_line_no_phantom_fn;
@@ -3747,6 +3923,8 @@ let () =
         test_rust_only_project_runs_interpreted_and_compiled;
       Alcotest.test_case "[ffi.rust] + [ffi] C sources: interpreted output = compiled" `Slow
         test_rust_plus_c_project_runs_interpreted_and_compiled;
+      Alcotest.test_case "dependency Rust archive changes relink compiled consumers" `Slow
+        test_dependency_rust_ffi_relinks;
       Alcotest.test_case "output extension follows the target" `Quick
         test_output_ext_by_target;
       Alcotest.test_case "compiled single-file run: real compile, real run" `Slow

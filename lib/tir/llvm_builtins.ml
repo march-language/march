@@ -410,6 +410,9 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_vault_new(ptr %name)" };
   { march_name = "vault_whereis"; c_name = Some "march_vault_whereis"; ret_ty = Some (Tir.TCon ("Option", [Tir.TPtr Tir.TUnit]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_vault_whereis(ptr %name)" };
+  { march_name = "vault_acquire_typed"; c_name = Some "march_vault_acquire_typed";
+    ret_ty = Some (Tir.TCon ("Result", [Tir.TCon ("Option", [Tir.TPtr Tir.TUnit]); Tir.TString]));
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_vault_acquire_typed(ptr %name, ptr %type, i64 %create)" };
   { march_name = "vault_set"; c_name = Some "march_vault_set"; ret_ty = Some Tir.TUnit;
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_vault_set(ptr %table, ptr %key, ptr %value)" };
   { march_name = "vault_set_ttl"; c_name = Some "march_vault_set_ttl"; ret_ty = Some Tir.TUnit;
@@ -1172,13 +1175,11 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare void @march_own(ptr %pid, ptr %value)" };
   { march_name = "cap_narrow"; c_name = Some "march_cap_narrow"; ret_ty = Some (Tir.TCon ("Cap", [Tir.TVar "a"]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_cap_narrow(ptr %cap)" };
-  (* mint_cap — the gated proof-cap mint.  It has its OWN symbol rather than
-     aliasing march_cap_narrow: a mint must not inherit the dictionary of the
-     Cap(IO) it was minted from (see march_mint_cap), and the alias returned
-     its argument.  That agreed with the interpreter only while a Cap(IO) was
-     always NULL. *)
+  (* mint_cap() — the gated proof-cap mint, with no argument since ocap phase
+     7b (it took the root Cap(IO)).  Its own symbol, returning a fresh
+     capability with no dictionary. *)
   { march_name = "mint_cap"; c_name = Some "march_mint_cap"; ret_ty = Some (Tir.TCon ("Cap", [Tir.TVar "a"]));
-    in_is_builtin = true; declare_sig = Some "declare ptr  @march_mint_cap(ptr %cap)" };
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_mint_cap()" };
   (* cap_impl / cap_dict — capability runtime dictionaries.  Both are
      identity-shaped at the machine level: a capability is NULL-or-dictionary,
      and Option is niche-encoded (None = 0, Some(x) = x, lib/tir/repr.ml), so
@@ -1546,20 +1547,22 @@ let runtime_only_declares : (string * string) list = [
     renames them, so the March name IS the declared symbol — see
     [builtin.declare_sig]'s doc for why alias rows are not deduplicated
     away) — and falling back to [runtime_only_declares]. *)
+let c_declare_signatures : (string, string) Hashtbl.t =
+  let table = Hashtbl.create 512 in
+  List.iter (fun (symbol, signature) -> Hashtbl.replace table symbol signature)
+    (List.rev runtime_only_declares);
+  List.iter (fun b ->
+      let symbol = Option.value ~default:b.march_name b.c_name in
+      Option.iter (Hashtbl.replace table symbol) b.declare_sig)
+    (List.rev builtins);
+  table
+
+let c_declare_signature symbol = Hashtbl.find_opt c_declare_signatures symbol
+
 let declare_text (c_name : string) : string =
-  let from_builtins =
-    List.find_map
-      (fun b ->
-         let sym = match b.c_name with Some c -> c | None -> b.march_name in
-         if sym = c_name then b.declare_sig else None)
-      builtins
-  in
-  match from_builtins with
+  match c_declare_signature c_name with
   | Some s -> s
-  | None ->
-    (match List.assoc_opt c_name runtime_only_declares with
-     | Some s -> s
-     | None -> failwith ("Llvm_builtins.declare_text: no declare text for " ^ c_name))
+  | None -> failwith ("Llvm_builtins.declare_text: no declare text for " ^ c_name)
 
 let render_item (buf : Buffer.t) (item : preamble_item) : unit =
   match item with
@@ -1769,6 +1772,7 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PComment "; Vault (key-value store) builtins";
   PDeclare "march_vault_new";
   PDeclare "march_vault_whereis";
+  PDeclare "march_vault_acquire_typed";
   PDeclare "march_vault_set";
   PDeclare "march_vault_set_ttl";
   PDeclare "march_vault_put_new";

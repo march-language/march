@@ -561,6 +561,15 @@ describe "Json" do
       assert (Json.to_string(Str("hello")) == "\"hello\"")
     end
 
+    test "to_string escapes every control byte in strings" do
+      let controls = Bytes.to_string(Bytes.from_list(List.range(0, 32)))
+      let expected = "\"a\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007"
+        ++ "\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f"
+        ++ "\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017"
+        ++ "\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f é\""
+      assert (Json.to_string(Str("a" ++ controls ++ " é")) == expected)
+    end
+
     test "to_string array" do
       let arr = Json.Array(Cons(Number(1.0), Cons(Number(2.0), Cons(Number(3.0), Nil))))
       assert (Json.to_string(arr) == "[1,2,3]")
@@ -569,6 +578,11 @@ describe "Json" do
     test "to_string object" do
       let obj = Object(Cons(("key", Json.Str("val")), Nil))
       assert (Json.to_string(obj) == "{\"key\":\"val\"}")
+    end
+
+    test "to_string escapes control bytes in object keys" do
+      let key = "a" ++ byte_to_char(31) ++ "b"
+      assert (Json.to_string(Object([(key, Json.Null)])) == "{\"a\\u001fb\":null}")
     end
 
   end

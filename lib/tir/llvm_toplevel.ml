@@ -1604,6 +1604,7 @@ let emit_module ~emit_expr
   in
   let k_table = match k_table with Some t -> t | None -> Kind.of_module m in
   let ctx = Llvm_ctx.make_ctx ~fast_math ~pmap_threshold ~hot_reload ~hr_names
+      ~wasm32:(is_wasm32 target)
       ~type_defs:m.Tir.tm_types ~k_table () in
   (* Patch .so: hide all non-exported symbols so intra-.so PLT calls prefer the
      .so's own definitions over same-named symbols in the server binary.  This
@@ -1939,7 +1940,11 @@ let emit_module ~emit_expr
       let ret_llty =
         if ed.ed_raises then Llvm_ctx.llvm_ret_ty ctx (Llvm_calls.ok_payload_ty ed.ed_ret)
         else Llvm_ctx.llvm_ret_ty ctx ed.ed_ret in
-      let param_lltys = List.map (fun _t -> "ptr") ed.ed_params in
+      (* WebAssembly calls are signature-checked. Use the same representation
+         as the call emitter for a user extern, including native scalars. *)
+      let param_lltys =
+        if is_wasm_target target then List.map (Llvm_ctx.llvm_ty ctx) ed.ed_params
+        else List.map (fun _t -> "ptr") ed.ed_params in
       let param_lltys = if ed.ed_raises then "ptr" :: param_lltys else param_lltys in
       let params_str = String.concat ", " (List.mapi (fun i ty ->
           Printf.sprintf "%s %%%d" ty i) param_lltys) in
@@ -2029,6 +2034,8 @@ let emit_module ~emit_expr
          base = m.Tir.tm_name ^ "." ^ suffix
        ) m.Tir.tm_fns
      in
+     (* WASM's explicit export attribute preserves the browser entry points
+        without making the linker retain unrelated public stdlib functions. *)
      let emit_island_export export_name march_fn_name params ret_ty =
        let mangled = Llvm_ctx.llvm_name (Llvm_builtins.mangle_extern march_fn_name) in
        let param_decls = String.concat ", " (List.mapi (fun i ty ->
@@ -2036,8 +2043,8 @@ let emit_module ~emit_expr
        let param_refs = String.concat ", " (List.mapi (fun i ty ->
            Printf.sprintf "%s %%%d" ty i) params) in
        Buffer.add_string out
-         (Printf.sprintf "\ndefine dllexport %s @%s(%s) {\nentry:\n  %%r = call %s @%s(%s)\n  ret %s %%r\n}\n"
-            ret_ty export_name param_decls ret_ty mangled param_refs ret_ty)
+         (Printf.sprintf "\ndefine dllexport %s @%s(%s) \"wasm-export-name\"=\"%s\" {\nentry:\n  %%r = call %s @%s(%s)\n  ret %s %%r\n}\n"
+            ret_ty export_name param_decls export_name ret_ty mangled param_refs ret_ty)
      in
      (match find_fn "render" with
       | Some fn ->
@@ -2053,23 +2060,23 @@ let emit_module ~emit_expr
       | Some fn ->
         let mangled = Llvm_ctx.llvm_name (Llvm_builtins.mangle_extern fn.Tir.fn_name) in
         Buffer.add_string out
-          (Printf.sprintf "\ndefine dllexport ptr @march_island_init() {\nentry:\n  %%r = call ptr @%s()\n  ret ptr %%r\n}\n" mangled)
+          (Printf.sprintf "\ndefine dllexport ptr @march_island_init() \"wasm-export-name\"=\"march_island_init\" {\nentry:\n  %%r = call ptr @%s()\n  ret ptr %%r\n}\n" mangled)
       | None ->
         Buffer.add_string out
-          "\ndefine dllexport ptr @march_island_init() {\nentry:\n  ret ptr null\n}\n");
+          "\ndefine dllexport ptr @march_island_init() \"wasm-export-name\"=\"march_island_init\" {\nentry:\n  ret ptr null\n}\n");
      (* Re-export march_alloc and march_free for JS glue *)
      Buffer.add_string out
-       "\ndefine dllexport void @march_dealloc(ptr %p) {\nentry:\n  call void @march_free(ptr %p)\n  ret void\n}\n";
+       "\ndefine dllexport void @march_dealloc(ptr %p) \"wasm-export-name\"=\"march_dealloc\" {\nentry:\n  call void @march_free(ptr %p)\n  ret void\n}\n";
      Buffer.add_string out
-       "\ndefine dllexport ptr @march_alloc_export(i64 %sz) {\nentry:\n  %r = call ptr @march_alloc(i64 %sz)\n  ret ptr %r\n}\n";
+       "\ndefine dllexport ptr @march_alloc_export(i64 %sz) \"wasm-export-name\"=\"march_alloc_export\" {\nentry:\n  %r = call ptr @march_alloc(i64 %sz)\n  ret ptr %r\n}\n";
      Buffer.add_string out
-       "\ndefine dllexport ptr @march_string_lit_export(ptr %s, i64 %len) {\nentry:\n  %r = call ptr @march_string_lit(ptr %s, i64 %len)\n  ret ptr %r\n}\n";
+       "\ndefine dllexport ptr @march_string_lit_export(ptr %s, i64 %len) \"wasm-export-name\"=\"march_string_lit_export\" {\nentry:\n  %r = call ptr @march_string_lit(ptr %s, i64 %len)\n  ret ptr %r\n}\n";
      (* march_island_render_html: calls render + iolist_flatten, returns a flat String *)
      (match find_fn "render" with
       | Some fn ->
         let mangled = Llvm_ctx.llvm_name (Llvm_builtins.mangle_extern fn.Tir.fn_name) in
         Buffer.add_string out
-          (Printf.sprintf "\ndeclare ptr @march_iolist_flatten(ptr)\ndeclare i32 @march_string_length_i32(ptr)\ndeclare ptr @march_string_data_ptr(ptr)\n\ndefine dllexport ptr @march_island_render_html(ptr %%state) {\nentry:\n  %%iolist = call ptr @%s(ptr %%state)\n  %%str = call ptr @march_iolist_flatten(ptr %%iolist)\n  ret ptr %%str\n}\n\ndefine dllexport i32 @march_island_string_length(ptr %%str) {\nentry:\n  %%r = call i32 @march_string_length_i32(ptr %%str)\n  ret i32 %%r\n}\n\ndefine dllexport ptr @march_island_string_data(ptr %%str) {\nentry:\n  %%r = call ptr @march_string_data_ptr(ptr %%str)\n  ret ptr %%r\n}\n" mangled)
+          (Printf.sprintf "\ndeclare ptr @march_iolist_flatten(ptr)\ndeclare i32 @march_string_length_i32(ptr)\ndeclare ptr @march_string_data_ptr(ptr)\n\ndefine dllexport ptr @march_island_render_html(ptr %%state) \"wasm-export-name\"=\"march_island_render_html\" {\nentry:\n  %%iolist = call ptr @%s(ptr %%state)\n  %%str = call ptr @march_iolist_flatten(ptr %%iolist)\n  ret ptr %%str\n}\n\ndefine dllexport i32 @march_island_string_length(ptr %%str) \"wasm-export-name\"=\"march_island_string_length\" {\nentry:\n  %%r = call i32 @march_string_length_i32(ptr %%str)\n  ret i32 %%r\n}\n\ndefine dllexport ptr @march_island_string_data(ptr %%str) \"wasm-export-name\"=\"march_island_string_data\" {\nentry:\n  %%r = call ptr @march_string_data_ptr(ptr %%str)\n  ret ptr %%r\n}\n" mangled)
       | None -> ());
      (* march_island_msg_from_name: construct a Msg variant from its name string.
         Emits a chain of string comparisons for all zero-field (enum) Msg constructors.
@@ -2112,7 +2119,7 @@ let emit_module ~emit_expr
           Buffer.add_string buf2
             "\ndeclare i64 @march_poly_eq(ptr, ptr)\n";
           Buffer.add_string buf2
-            "\ndefine dllexport ptr @march_island_msg_from_name(ptr %data, i32 %len) {\nentry:\n";
+            "\ndefine dllexport ptr @march_island_msg_from_name(ptr %data, i32 %len) \"wasm-export-name\"=\"march_island_msg_from_name\" {\nentry:\n";
           (* Allocate a temporary string for the input *)
           Buffer.add_string buf2
             "  %ilen = sext i32 %len to i64\n  %tmp = call ptr @march_string_lit(ptr %data, i64 %ilen)\n";
@@ -2148,7 +2155,7 @@ let emit_module ~emit_expr
       | Some name ->
         let mangled = Llvm_ctx.llvm_name (Llvm_builtins.mangle_extern name) in
         Buffer.add_string out
-          (Printf.sprintf "\ndefine dllexport void @_start() {\nentry:\n  call void @%s()\n  ret void\n}\n" mangled)
+          (Printf.sprintf "\ndefine dllexport void @_start() \"wasm-export-name\"=\"_start\" {\nentry:\n  call void @%s()\n  ret void\n}\n" mangled)
       | None -> ())
    | _ ->
      (* Native / WASI: test-runner @main (when tm_tests populated) or standard @main.
@@ -2349,6 +2356,26 @@ let emit_module ~emit_expr
   (* Append closure wrapper functions generated for top-level fn-as-value *)
   Buffer.add_buffer out ctx.Llvm_ctx.extra_fns;
   Llvm_ctor_desc.flush ctx out;
+
+  (* An embedder can link C implementations beyond the small WASM runtime
+     preamble. LLVM still needs a declaration for each referenced symbol,
+     even when the linker will later discard the calling function. *)
+  if is_wasm_target target then begin
+    let declared = Hashtbl.copy preamble_declared in
+    List.iter (fun (ed : Tir.extern_decl) ->
+        Hashtbl.replace declared ed.ed_c_name ()) m.Tir.tm_externs;
+    List.iter (fun (fn : Tir.fn_def) ->
+        Hashtbl.replace declared
+          (Llvm_builtins.c_symbol_of_march_name fn.Tir.fn_name) ()) m.Tir.tm_fns;
+    Llvm_builtins.called_c_symbols ()
+    |> List.sort String.compare
+    |> List.iter (fun symbol ->
+        if not (Hashtbl.mem declared symbol) then
+          Option.iter (fun signature ->
+              Buffer.add_string out signature;
+              Buffer.add_char out '\n')
+            (Llvm_builtins.c_declare_signature symbol))
+  end;
 
   (* Capability markers (specs/2026-08-03-forge-cap-audit-design.md §4.3, C).
      Derived from the C symbols the emitted code actually resolved through
