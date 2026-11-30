@@ -4655,6 +4655,12 @@ let compile filename =
           Printf.eprintf "[capture-escape] %s:%d: the `%s` handle\n" e.e_at.March_ast.Ast.file
             e.e_at.March_ast.Ast.start_line e.e_open)
        r.March_typecheck.Capture.escapes;
+     (* Likewise a written signature that does not hold (ocap phase 8c). *)
+     List.iter
+       (fun (f : March_typecheck.Capture.sig_finding) ->
+          Printf.eprintf "[capture-signature] %s:%d: %s %s\n" f.f_at.March_ast.Ast.file
+            f.f_at.March_ast.Ast.start_line f.f_code f.f_message)
+       r.March_typecheck.Capture.signature_findings;
      stamp "captures"
    | _ -> ());
   (* Lemma erasure (§4.5): after the refinement checker, before anything

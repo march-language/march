@@ -754,6 +754,120 @@ let review_cases =
         let rc, out = march ("  alias File as F\n" ^ main_of "    let _ = F.with_open(\"x\", fn h -> File.read_line(h))") in
         Alcotest.(check int) ("accepted:\n" ^ out) 0 rc ) ]
 
+(* Phase 8c-1: a written signature is checked where it is written. *)
+let finds ?(warning = false) (body : string) (code : string) (has : string list) () =
+  let rc, out = march body in
+  Alcotest.(check int) ((if warning then "a warning only:\n" else "rejected:\n") ^ out) (if warning then 0 else 1) rc;
+  List.iter
+    (fun frag -> Alcotest.(check bool) (Printf.sprintf "the message has %S:\n%s" frag out) true (contains out frag))
+    (("[" ^ code ^ "]") :: has)
+
+let clean (body : string) () =
+  let rc, out = march body in
+  Alcotest.(check int) ("checks clean:\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("no capture diagnostic:\n" ^ out) false (contains out "[capture_")
+
+let reads_a_file =
+  "  pfn report(c : String) : Result(String, String) do\n\
+  \    match Authority.must(File.read(c)) do\n\
+  \      Ok(s) -> Ok(s)\n\
+  \      Err(_) -> Err(\"no\")\n\
+  \    end\n\
+  \  end\n"
+
+let signature_cases =
+  [ ( "a result that reaches more than its written set",
+      finds
+        ("  type Client = Client(String -> Result(String, String))\n" ^ reads_a_file
+         ^ "  fn new() : (Client needs IO.Console) do Client(fn c -> report(c)) end\n  fn main() do () end")
+        "capture_exceeds_signature"
+        [ "`new` says its result captures `IO.Console`, but the value it returns reaches `IO.FileRead`" ] );
+    ( "a result written wide enough",
+      clean
+        ("  type Client = Client(String -> Result(String, String))\n" ^ reads_a_file
+         ^ "  fn new() : (Client needs IO.FileRead) do Client(fn c -> report(c)) end\n  fn main() do () end") );
+    ( "a result that runs a parameter its set does not name",
+      finds
+        "  fn compose(f : b -> d needs p, g : a -> b needs q) : (a -> d needs p) do\n\
+        \    fn x -> f(g(x))\n\
+        \  end\n\
+        \  fn main() do () end"
+        "capture_exceeds_signature"
+        [ "also runs what `g` carries"; "Add `g`'s variable `q`" ] );
+    ( "a result that names every parameter it runs",
+      clean
+        "  fn compose(f : b -> d needs p, g : a -> b needs q) : (a -> d needs (p, q)) do\n\
+        \    fn x -> f(g(x))\n\
+        \  end\n\
+        \  fn main() do () end" );
+    ( "an argument wider than the parameter's written scopes",
+      finds
+        (reads_a_file
+         ^ "  fn apply(f : Int -> Int needs IO.Console, x : Int) : Int do f(x) end\n\
+           \  fn main() do\n\
+           \    let _ = apply(fn n -> match report(\"x\") do\n\
+           \      Ok(_) -> n\n\
+           \      Err(_) -> 0\n\
+           \    end, 1)\n\
+           \    ()\n\
+           \  end")
+        "capture_exceeds_param"
+        [ "`f` of `apply` takes a function that captures at most `IO.Console`, but this one captures `IO.FileRead`" ] );
+    ( "an argument inside the parameter's written scopes",
+      clean
+        "  fn apply(f : Int -> Int needs IO.Console, x : Int) : Int do f(x) end\n\
+        \  fn main() do\n\
+        \    let _ = apply(fn n -> n + 1, 1)\n\
+        \    ()\n\
+        \  end" );
+    ( "a value wider than a field's written set",
+      finds
+        (reads_a_file
+         ^ "  type Sink = Sink(String -> Int needs IO.Console)\n\
+           \  fn main() do\n\
+           \    let _ = Sink(fn s -> match report(s) do\n\
+           \      Ok(_) -> 1\n\
+           \      Err(_) -> 0\n\
+           \    end)\n\
+           \    ()\n\
+           \  end")
+        "capture_exceeds_param"
+        [ "`Sink`'s field 1 holds a value that captures at most `IO.Console`" ] );
+    ( "a public function returning its handle parameter (a warning)",
+      finds ~warning:true
+        "  type Wrap = Wrap(File.Handle)\n  fn wrap(h : File.Handle) : Wrap do Wrap(h) end\n  fn main() do () end"
+        "capture_borrow_escape"
+        [ "`wrap` returns a value that holds its handle parameter `h`"; "`(Wrap needs h)`" ] );
+    ( "a public function storing its handle parameter (a warning)",
+      finds ~warning:true
+        "  fn stash(h : File.Handle) : Int do\n\
+        \    let t : Vault(File.Handle) = Authority.must(Vault.new(\"hs\"))\n\
+        \    let _ = Vault.put(t, \"k\", h)\n\
+        \    1\n\
+        \  end\n\
+        \  fn main() do () end"
+        "capture_borrow_escape"
+        [ "`stash` keeps its handle parameter `h` (it is stored in a table)" ] );
+    ( "a result type that names the handle parameter",
+      clean "  type Wrap = Wrap(File.Handle)\n  fn wrap(h : File.Handle) : (Wrap needs h) do Wrap(h) end\n  fn main() do () end" );
+    ( "a public function that only reads its handle",
+      clean
+        "  fn first(h : File.Handle) : Result(Option(String), File.FileError) do File.read_line(h) end\n\
+        \  fn main() do () end" );
+    ( "a set in a private signature",
+      finds "  pfn twice(f : Int -> Int needs c, x : Int) : Int do f(f(x)) end\n  fn main() do\n    let _ = twice(fn n -> n, 1)\n    ()\n  end"
+        "capture_set_misplaced" [ "a private function's signature" ] );
+    ( "a set in a let annotation",
+      finds "  fn main() do\n    let g : (Int -> Int needs IO.Console) = fn x -> x\n    let _ = g(1)\n    ()\n  end"
+        "capture_set_misplaced" [ "a `let` annotation" ] );
+    ( "a public function named like a prelude function is checked",
+      finds
+        "  fn compose(f : b -> d needs p, g : a -> b needs q) : (a -> d needs p) do\n\
+        \    fn x -> f(g(x))\n\
+        \  end\n\
+        \  fn main() do () end"
+        "capture_exceeds_signature" [ "`compose`" ] ) ]
+
 let tests =
   [ ( "captures",
       [ Alcotest.test_case "a pure lambda" `Quick test_lam_pure;
@@ -805,4 +919,5 @@ let tests =
       [ Alcotest.test_case "does not run when no scoped function is named" `Quick test_pass_skipped;
         Alcotest.test_case "a crash in the pass is an internal compiler error" `Quick test_pass_crash_is_an_ice;
         Alcotest.test_case "an impl method is checked" `Quick test_escape_in_impl_method ] );
-    ("review", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) review_cases) ]
+    ("review", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) review_cases);
+    ("written signatures", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) signature_cases) ]

@@ -19,6 +19,18 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Added
+
+- Capture sets can be written in a public function's signature and in a declared type's
+  field: `f : a -> b needs c`, `: (Client needs IO.NetConnect("h"))`, `needs (c, IO.Console)`,
+  and capture variables in a function's clause (`needs c`, which sets no run-time limit). A
+  written set is checked: a result that reaches more than its written set is
+  `capture_exceeds_signature`, a value passed to (or stored in) a position whose written scopes
+  it exceeds is `capture_exceeds_param`, and a set written where nothing reads it is
+  `capture_set_misplaced`. A public function that keeps a handle parameter it does not name in
+  its result type gets the warning `capture_borrow_escape`. Nothing that compiled before is
+  rejected. See "Writing capture sets in a public signature" in the capabilities reference.
+
 ### Documentation
 
 - Updated the capability reference, cookbook, audit, enforcement, and threat

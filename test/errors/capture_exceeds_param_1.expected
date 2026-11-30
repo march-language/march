@@ -1,0 +1,12 @@
+exit: 1
+-- CAPABILITY ------ errors/capture_exceeds_param_1.march
+
+`f` of `apply` takes a function that captures at most `IO.Console`, but this one captures `IO.FileRead("count.txt")`. [capture_exceeds_param]
+
+ 9 |     let n = apply(fn x ->
+                       ^^^^^^^
+
+    `f` may use only what its signature writes for it.
+    run `march --explain capture_exceeds_param`
+
+

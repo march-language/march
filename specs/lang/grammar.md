@@ -1580,13 +1580,29 @@ ty_atom    ::= INT
              | "scoped" ty_atom                                 (* a callback's handle parameter; see below *)
              | "(" ")"
              | "(" ty ")"
+             | "(" ty needs_set ")"                            (* a value's own capture set; see below *)
              | "(" ty "," separated_nonempty_list(",", ty) ")"
              | "{" ty_app "|" expr "}"                          (* refinement, no binder *)
              | "{" lower_name ":" ty "|" expr "}"                (* refinement, with binder *)
              | "{" separated_nonempty_list(",", ty_record_field) "}"
 
-ty_record_field ::= lower_name ":" ty
+ty_record_field ::= lower_name ":" ty_needs
+
+ty_needs   ::= ty | ty needs_set                               (* a parameter's or a field's type *)
+needs_set  ::= "needs" "(" ")"
+             | "needs" needs_elem
+             | "needs" "(" separated_nonempty_list(",", needs_elem) ")"
+needs_elem ::= lower_name | scoped_cap_path
 ```
+
+A **capture set** (ocap phase 8c) is written with `needs` on a parameter's type
+(`f : a -> b needs c`), on a declared type's field or constructor argument, and inside
+parentheses (`: (Client needs IO.Console)`, the only way to put one on a result type: a
+bare `needs` after a function's result type is its clause). It binds to the nearest arrow.
+One element is bare and several are parenthesised, so a set never runs into the commas of
+the list it sits in. A function's clause takes capture variables as well
+(`needs c`, `needs (), c`): they ride in the attribute `needs_var:<name>` and set no
+run-time limit.
 
 `scoped` is a soft keyword: the token filter promotes the identifier `scoped` to the
 marker only when an upper-case name follows it on the same line, so it stays an ordinary

@@ -14119,21 +14119,130 @@ let check_capture_escapes ~(raise_on_failure : bool) (env : env) (errors : Err.c
          | _ -> false)
       ds
   in
-  if scoped_names <> [] && (not (Err.has_errors errors)) && refers decls
+  (* ocap phase 8c: a capture set written where nothing reads it (a private
+     function, a let, a lambda's parameter, a type alias) is an error, not a
+     silent no-op: only a public signature and a declared type's field say
+     what a value may capture. *)
+  let rec has_needs (t : Ast.ty) : bool =
+    match t with
+    | Ast.TyNeeds _ -> true
+    | Ast.TyCon (_, ts) | Ast.TyTuple ts -> List.exists has_needs ts
+    | Ast.TyArrow (a, b) -> has_needs a || has_needs b
+    | Ast.TyRecord fs -> List.exists (fun (_, t) -> has_needs t) fs
+    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> has_needs t
+    | Ast.TyVar _ | Ast.TyNat _ | Ast.TyNatOp _ | Ast.TyChan _ -> false
+  in
+  let rec needs_span (t : Ast.ty) : Ast.span =
+    match t with
+    | Ast.TyNeeds (t, _) | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> needs_span t
+    | Ast.TyCon (n, ts) -> (match List.find_opt has_needs ts with Some t -> needs_span t | None -> n.Ast.span)
+    | Ast.TyVar n -> n.Ast.span
+    | Ast.TyArrow (a, b) -> if has_needs a then needs_span a else needs_span b
+    | Ast.TyTuple ts -> (match List.find_opt has_needs ts with Some t -> needs_span t | None -> Ast.dummy_span)
+    | Ast.TyRecord fs -> (match List.find_opt (fun (_, t) -> has_needs t) fs with Some (_, t) -> needs_span t | None -> Ast.dummy_span)
+    | Ast.TyNat _ | Ast.TyNatOp _ | Ast.TyChan _ -> Ast.dummy_span
+  in
+  let misplaced (where : string) (t : Ast.ty) =
+    if has_needs t then
+      Err.error ~code:Err.Code.capture_set_misplaced errors ~span:(needs_span t)
+        (Printf.sprintf
+           "A capture set written in %s means nothing there: only a public function's signature and a \
+            declared type's field say what a value may capture. Elsewhere it is inferred; remove the `needs`."
+           where)
+  in
+  let in_body (e : Ast.expr) =
+    iter_expr
+      (function
+        | Ast.ELet (b, _) -> Option.iter (misplaced "a `let` annotation") b.Ast.bind_ty
+        | Ast.ELam (ps, _, _) -> List.iter (fun (p : Ast.param) -> Option.iter (misplaced "a lambda's parameter") p.Ast.param_ty) ps
+        | _ -> ())
+      e
+  in
+  let rec scan_written (ds : Ast.decl list) =
+    List.iter
+      (fun (d : Ast.decl) ->
+         match d with
+         | Ast.DMod (_, _, inner, _) | Ast.DDescribe (_, inner, _) -> scan_written inner
+         | Ast.DFn (def, sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           if def.Ast.fn_vis = Ast.Private then begin
+             List.iter
+               (fun (cl : Ast.fn_clause) ->
+                  List.iter
+                    (function
+                      | Ast.FPNamed p | Ast.FPDefault (p, _) -> Option.iter (misplaced "a private function's signature") p.Ast.param_ty
+                      | Ast.FPPat _ -> ())
+                    cl.Ast.fc_params)
+               def.Ast.fn_clauses;
+             Option.iter (misplaced "a private function's signature") def.Ast.fn_ret_ty
+           end;
+           List.iter (fun (cl : Ast.fn_clause) -> in_body cl.Ast.fc_body) def.Ast.fn_clauses
+         | Ast.DLet (_, b, sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           Option.iter (misplaced "a `let` annotation") b.Ast.bind_ty;
+           in_body b.Ast.bind_expr
+         | Ast.DType (_, _, _, Ast.TDAlias (t, _), sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           ignore sp; misplaced "a type alias" t
+         | _ -> ())
+      ds
+  in
+  scan_written decls;
+  (* The written-signature rules (ocap phase 8c) need the pass when the
+     program writes a set in a public signature or a field, or has a public
+     function that takes a handle (the borrow rule). *)
+  let handle_ty (t : Ast.ty) =
+    match t with
+    | Ast.TyCon (n, []) -> List.mem n.Ast.txt Capture_ty.handle_builtins
+    | _ -> false
+  in
+  let rec wants_signatures (ds : Ast.decl list) : bool =
+    List.exists
+      (fun (d : Ast.decl) ->
+         match d with
+         | Ast.DMod (_, _, inner, _) -> wants_signatures inner
+         | Ast.DFn (def, sp) when def.Ast.fn_vis = Ast.Public && not (Typecheck_builtins.span_is_stdlib sp) ->
+           Option.fold ~none:false ~some:has_needs def.Ast.fn_ret_ty
+           || List.exists
+                (fun (cl : Ast.fn_clause) ->
+                   List.exists
+                     (function
+                       | Ast.FPNamed p | Ast.FPDefault (p, _) ->
+                         Option.fold ~none:false ~some:(fun t -> has_needs t || handle_ty t) p.Ast.param_ty
+                       | Ast.FPPat _ -> false)
+                     cl.Ast.fc_params)
+                def.Ast.fn_clauses
+         | Ast.DType (_, _, _, (Ast.TDRecord _ | Ast.TDVariant _ as td), sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           let tys =
+             match td with
+             | Ast.TDRecord fs -> List.map (fun (f : Ast.field) -> f.Ast.fld_ty) fs
+             | Ast.TDVariant vs -> List.concat_map (fun (v : Ast.variant) -> v.Ast.var_args) vs
+             | Ast.TDAlias _ -> []
+           in
+           List.exists has_needs tys
+         | _ -> false)
+      ds
+  in
+  if (not (Err.has_errors errors))
+     && ((scoped_names <> [] && refers decls) || wants_signatures decls)
      && Sys.getenv_opt "MARCH_CAPTURE_ESCAPE" <> Some "off"
   then begin
     match
       if capture_fault_for_test then failwith "MARCH_CAPTURE_FAULT";
-      (Capture.analyse env decls).Capture.escapes
+      Capture.analyse env decls
     with
-    | escapes ->
+    | r ->
       List.iter
         (fun (e : Capture.escape) ->
            let message, notes = capture_escape_message e in
            Err.report errors
              { Err.severity = Err.Error; span = e.Capture.e_at; message; labels = []; notes;
                code = Err.Code.capture_escape; fix = None })
-        escapes
+        r.Capture.escapes;
+      List.iter
+        (fun (f : Capture.sig_finding) ->
+           Err.report errors
+             { Err.severity = (if f.Capture.f_warning then Err.Warning else Err.Error); span = f.Capture.f_at;
+               message = f.Capture.f_message; labels = []; notes = f.Capture.f_notes; code = f.Capture.f_code;
+               fix = None })
+        r.Capture.signature_findings
     | exception exn ->
       let msg = Printf.sprintf "internal compiler error in the scoped-handle check: %s" (Printexc.to_string exn) in
       (* Never a silent accept.  The editor and the REPL get a diagnostic, not

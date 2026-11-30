@@ -77,9 +77,23 @@ type scoped_use = {
   u_seeds : svar list;  (** where the name starts *)
 }
 
+(* An argument passed where a public signature wrote an explicit set
+   (`f : a -> b needs IO.Console`): its set must be covered by it (design
+   §8.1 rule 2; ocap phase 8c). *)
+type bound = {
+  b_vars : svar list;
+  b_set : S.t;
+  b_written : string;  (** the set as written *)
+  b_at : Ast.span;
+  b_callee : string;
+  b_param : string;
+  b_field : bool;  (** a declared type's field, not a function's parameter *)
+}
+
 type store = {
   mutable next : int;
   mutable sinks : sink list;
+  mutable bounds : bound list;
   mutable uses : scoped_use list;
   mutable next_name : int;
   effects : (svar, unit) Hashtbl.t;
@@ -94,7 +108,7 @@ type store = {
 }
 
 let new_store () =
-  { next = 0; sinks = []; uses = []; next_name = 0; effects = Hashtbl.create 256; consts = Hashtbl.create 1024; const_why = Hashtbl.create 256; succ = Hashtbl.create 1024;
+  { next = 0; sinks = []; bounds = []; uses = []; next_name = 0; effects = Hashtbl.create 256; consts = Hashtbl.create 1024; const_why = Hashtbl.create 256; succ = Hashtbl.create 1024;
     unknown_causes = Hashtbl.create 8; unknown_at = [] }
 
 let add_const (st : store) ?why (v : svar) (c : S.t) : unit =
@@ -238,10 +252,22 @@ type st = {
   fn_iface : (string, scheme list) Hashtbl.t;
   scoped : (string, int list) Hashtbl.t;
       (** functions with a `scoped` callback parameter: key to parameter indices *)
+  sigs : (string, signature) Hashtbl.t;
+      (** public functions' written signatures (ocap phase 8c) *)
+  field_sets : (string, (string * Ast.ty) list) Hashtbl.t;
+      (** a constructor's or record type's fields, by bare name, as written:
+          (field name or position, type) *)
   none_recorded : bool;
       (** the checker recorded no reach body for the program's own functions
           (the editor's and the REPL's entry point) *)
   unsound : [ `Drop_callee_effect | `Drop_arg_flow | `Narrow_values | `Escape ] option;
+}
+
+and signature = {
+  g_name : Ast.name;  (** as declared *)
+  g_params : (string * Ast.ty option) list;  (** the first clause's parameters *)
+  g_ret : Ast.ty option;
+  g_vars : string list;  (** the clause's capture variables *)
 }
 
 type ctx = {
@@ -361,6 +387,21 @@ let scan_decls (s : st) (decls : Ast.decl list) : unit =
           | _ -> ());
          (match decl with
           | Ast.DFn (def, _) ->
+            (if def.Ast.fn_vis = Ast.Public then
+               match def.Ast.fn_clauses with
+               | cl :: _ ->
+                 let params =
+                   List.map
+                     (function
+                       | Ast.FPNamed p | Ast.FPDefault (p, _) -> (p.Ast.param_name.Ast.txt, p.Ast.param_ty)
+                       | Ast.FPPat (Ast.PatVar n) -> (n.Ast.txt, None)
+                       | Ast.FPPat _ -> ("_", None))
+                     cl.Ast.fc_params
+                 in
+                 Hashtbl.replace s.sigs (qual prefix def.Ast.fn_name.Ast.txt)
+                   { g_name = def.Ast.fn_name; g_params = params; g_ret = def.Ast.fn_ret_ty;
+                     g_vars = Ast.needs_vars_of_attrs def.Ast.fn_attrs }
+               | [] -> ());
             (match Ast.scoped_params_of_attrs def.Ast.fn_attrs with
              | [] -> ()
              | is -> Hashtbl.replace s.scoped (qual prefix def.Ast.fn_name.Ast.txt) is);
@@ -416,6 +457,18 @@ let scan_decls (s : st) (decls : Ast.decl list) : unit =
           | _ -> ());
          match decl with
         | Ast.DMod (n, _, inner, _) -> go (qual prefix n.Ast.txt) inner
+        | Ast.DType (_, tn, _, td, sp) when not (Typecheck_builtins.span_is_stdlib sp) -> (
+          match td with
+          | Ast.TDVariant vs ->
+            List.iter
+              (fun (v : Ast.variant) ->
+                 Hashtbl.replace s.field_sets v.Ast.var_name.Ast.txt
+                   (List.mapi (fun i t -> (string_of_int i, t)) v.Ast.var_args))
+              vs
+          | Ast.TDRecord fs ->
+            Hashtbl.replace s.field_sets tn.Ast.txt
+              (List.map (fun (f : Ast.field) -> (f.Ast.fld_name.Ast.txt, f.Ast.fld_ty)) fs)
+          | Ast.TDAlias _ -> ())
         | Ast.DLet (_, b, _) -> (
           match b.Ast.bind_pat with
           | Ast.PatVar n -> Hashtbl.replace s.let_keys (qual prefix n.Ast.txt) ()
@@ -815,6 +868,59 @@ let mark_scoped (s : st) ~(key : string) ~(written : string) ~(sp : Ast.span) ~(
       idxs
   | Some _ -> ()
 
+(* ── written signatures (ocap phase 8c) ─────────────────────────────────── *)
+
+let rec strip_written (w : Ast.ty) : Ast.ty =
+  match w with
+  | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> strip_written t
+  | t -> t
+
+(* The set written on a type's own value, when one is. *)
+let written_top (w : Ast.ty) : Ast.needs_elem list option =
+  match strip_written w with Ast.TyNeeds (_, es) -> Some es | _ -> None
+
+let written_scopes (es : Ast.needs_elem list) : S.t =
+  S.of_scopes
+    (List.filter_map
+       (function
+         | Ast.NeedsScope (path, arg) ->
+           Some { S.kind = String.concat "." (List.map (fun (n : Ast.name) -> n.Ast.txt) path); arg }
+         | Ast.NeedsVar _ -> None)
+       es)
+
+let written_vars (es : Ast.needs_elem list) : string list =
+  List.filter_map (function Ast.NeedsVar n -> Some n.Ast.txt | Ast.NeedsScope _ -> None) es
+
+(* Each set a parameter's annotated type holds, with the set written on it
+   ([None]: a bare position). *)
+let rec written_positions (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem list option) list =
+  let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
+  let top_of t = match t with T.Arrow (_, _, v) | T.Con (_, _, Some v) | T.Var (_, v) -> [ v ] | _ -> [] in
+  match strip_written w with
+  | Ast.TyNeeds (inner, es) -> List.map (fun v -> (v, Some es)) (top_of t) @ written_below inner t
+  | w -> List.map (fun v -> (v, None)) (top_of t) @ written_below w t
+
+and written_below (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem list option) list =
+  let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
+  match strip_written w, t with
+  | Ast.TyNeeds (inner, _), _ -> written_below inner t
+  | Ast.TyArrow (a, b), T.Arrow (pa, pb, _) -> written_positions a pa @ written_positions b pb
+  | Ast.TyCon (_, ws), T.Con (_, ts, _) when List.length ws = List.length ts ->
+    List.concat (List.map2 written_positions ws ts)
+  | Ast.TyTuple ws, T.Tuple ts when List.length ws = List.length ts -> List.concat (List.map2 written_positions ws ts)
+  | _ -> []
+
+(* A field whose declaration writes a set of scopes alone bounds what is
+   put in it (design §8.1 rule 2). *)
+let field_bound (s : st) ~(owner : string) ~(field : string) (written : Ast.ty) (t : T.t) (at : Ast.span) : unit =
+  match written_top written with
+  | Some es when written_vars es = [] ->
+    s.store.bounds <-
+      { b_vars = T.held t; b_set = written_scopes es; b_written = Ast.show_needs es; b_at = at;
+        b_callee = owner; b_param = field; b_field = true }
+      :: s.store.bounds
+  | _ -> ()
+
 (* Builtins that keep an argument after they return (design §7.1). *)
 let retaining_builtin (name : string) : (route * bool) option =
   (* the route, and whether the message names the builtin *)
@@ -1019,6 +1125,14 @@ and walk_inner (s : st) (c : ctx) (e : Ast.expr) : T.t =
     join
   | Ast.ECon (name, args, sp) ->
     let ats = List.map (walk s c) args in
+    (match Hashtbl.find_opt s.field_sets (T.bare name.Ast.txt) with
+     | Some fs when List.length fs = List.length args ->
+       List.iteri
+         (fun i ((_, w), a) ->
+            field_bound s ~owner:name.Ast.txt ~field:(Printf.sprintf "field %d" (i + 1)) w a
+              (span_of_expr (List.nth args i)))
+         (List.combine fs ats)
+     | _ -> ());
     let r = of_span s sp in
     (match r with
      | T.Plain -> ()
@@ -1046,6 +1160,18 @@ and walk_inner (s : st) (c : ctx) (e : Ast.expr) : T.t =
     if List.for_all (fun a -> a = T.Plain) ts then T.Plain else T.Tuple ts
   | Ast.ERecord (fields, sp) -> (
     let fts = List.map (fun ((n : Ast.name), ex) -> (n.Ast.txt, walk s c ex)) fields in
+    (match Option.bind (ty_at s sp) (fun ty -> match ty with TCon (tn, _) -> Some (T.bare tn) | _ -> None) with
+     | Some tn -> (
+       match Hashtbl.find_opt s.field_sets tn with
+       | Some fs ->
+         List.iter2
+           (fun ((n : Ast.name), ex) (_, t) ->
+              match List.assoc_opt n.Ast.txt fs with
+              | Some w -> field_bound s ~owner:tn ~field:("field `" ^ n.Ast.txt ^ "`") w t (span_of_expr ex)
+              | None -> ())
+           fields fts
+       | None -> ())
+     | None -> ());
     match of_span s sp with
     | T.Plain -> T.Plain
     | T.Record rfs as r ->
@@ -1512,6 +1638,22 @@ and call_named (s : st) (c : ctx) (n : Ast.name) (key : string) (args : Ast.expr
             add_unknown s.store c.own ~cause:"an authority check of a computed kind" sp;
           finish a.a_result (List.length a.a_params))
        pick);
+  (* An argument for a parameter whose public signature writes a set of
+     scopes alone is bounded by it (rule 2).  A set with a variable in it
+     bounds nothing: the variable is whatever the argument carries. *)
+  (match Hashtbl.find_opt s.sigs key with
+   | Some g ->
+     List.iteri
+       (fun k (pname, pty) ->
+          match Option.bind pty written_top, List.nth_opt ats k, List.nth_opt args k with
+          | Some es, Some a, Some ae when written_vars es = [] ->
+            s.store.bounds <-
+              { b_vars = T.held a; b_set = written_scopes es; b_written = Ast.show_needs es;
+                b_at = span_of_expr ae; b_callee = n.Ast.txt; b_param = pname; b_field = false }
+              :: s.store.bounds
+          | _ -> ())
+       g.g_params
+   | None -> ());
   (* An open or lookup may return a table populated elsewhere. A concrete
      element type does not determine the capture set of those values. *)
   (match key with
@@ -1767,6 +1909,16 @@ type escape = {
   e_why : (string * Ast.span) list;  (** how the handle got there, nearest the handle first *)
 }
 
+(* A public signature that does not hold of its body or its callers
+   (design §8.1 rules 2 and 3, §7.2; ocap phase 8c). *)
+type sig_finding = {
+  f_code : string;  (** the diagnostic's slug *)
+  f_warning : bool;
+  f_at : Ast.span;
+  f_message : string;
+  f_notes : string list;
+}
+
 type result = {
   sites : site list;
   type_at : Ast.span -> string option;
@@ -1776,11 +1928,12 @@ type result = {
   unknown_causes : (string * int) list;  (** over everything analysed, the stdlib included *)
   unknown_at : (string * Ast.span) list;  (** each place something was not tracked, and why *)
   escapes : escape list;  (** scoped handles that leave their callback (ocap phase 8b) *)
+  signature_findings : sig_finding list;  (** written signatures that do not hold (ocap phase 8c) *)
 }
 
 let empty : result =
   { sites = []; type_at = (fun _ -> None); hover_type_at = (fun _ -> None); binders = []; fn_types = []; unknown_causes = []; unknown_at = [];
-    escapes = [] }
+    escapes = []; signature_findings = [] }
 
 let cmp_span (a : Ast.span) (b : Ast.span) =
   compare (a.Ast.file, a.Ast.start_line, a.Ast.start_col, a.Ast.end_line, a.Ast.end_col)
@@ -1891,13 +2044,20 @@ let find_escapes (st : store) (ground : (svar, S.t) Hashtbl.t) : escape list =
     List.sort (fun a b -> cmp_span a.e_at b.e_at) !out
   end
 
+(* A function of the program being checked: judged by where its body is.
+   The entry module's functions have bare keys, so one named like a prelude
+   function (`compose`) shares the stdlib's key and was skipped. *)
+let user_body (s : st) (k : string) : bool =
+  (not (Hashtbl.mem s.env.stdlib_fns k))
+  || List.exists (fun (_, b) -> not (Typecheck_builtins.span_is_stdlib (span_of_expr b))) (bodies_of s k)
+
 let analyse ?unsound ?(all = false) (env : env) (decls : Ast.decl list) : result =
   let top = { f_depth = 0; f_root = 0; f_vars = []; f_members = [] } in
   let s =
     { env; d = T.decls_of env; store = new_store (); states = Hashtbl.create 256; frames = []; top;
       hv = Hashtbl.create 64; known = Hashtbl.create 1024; let_keys = Hashtbl.create 64; clauses = Hashtbl.create 16; extra_bodies = Hashtbl.create 16; actors = Hashtbl.create 16;
       handler_keys = Hashtbl.create 32; mod_uses = Hashtbl.create 16; mod_aliases = Hashtbl.create 16; sites = []; annot = Hashtbl.create 256; binders = Hashtbl.create 256; fn_iface = Hashtbl.create 256;
-      scoped = Hashtbl.copy env.scoped_params;
+      scoped = Hashtbl.copy env.scoped_params; sigs = Hashtbl.create 64; field_sets = Hashtbl.create 64;
       none_recorded =
         not (Hashtbl.fold (fun k _ acc -> acc || not (Hashtbl.mem env.stdlib_fns k)) env.fn_row_bodies false);
       unsound }
@@ -1909,7 +2069,7 @@ let analyse ?unsound ?(all = false) (env : env) (decls : Ast.decl list) : result
   let keys =
     List.sort compare
       (Hashtbl.fold
-         (fun k _ acc -> if all || not (Hashtbl.mem env.stdlib_fns k) then k :: acc else acc)
+         (fun k _ acc -> if all || user_body s k then k :: acc else acc)
          env.fn_row_bodies []
        @ Hashtbl.fold (fun k _ acc -> k :: acc) s.extra_bodies [])
   in
@@ -2136,9 +2296,167 @@ let analyse ?unsound ?(all = false) (env : env) (decls : Ast.decl list) : result
          (fun sp (name, _) acc -> match type_at sp with Some t -> (sp, name, t) :: acc | None -> acc)
          s.binders [])
   in
+  (* ── written signatures (ocap phase 8c) ── *)
+  let quote x = "`" ^ x ^ "`" in
+  let findings = ref [] in
+  let report ?(warning = false) code at message notes =
+    findings := { f_code = code; f_warning = warning; f_at = at; f_message = message; f_notes = notes } :: !findings
+  in
+  let user_key k = all || user_body s k in
+  (* Rule 2: an argument where the signature wrote scopes alone. *)
+  List.iter
+    (fun (b : bound) ->
+       let got = S.union_all (List.map (fun v -> S.without_names (get ground v)) b.b_vars) in
+       if not (S.covers ~sup:b.b_set got) then
+         let what = quote (if S.is_unknown got then "IO" else S.to_string (S.minus got ~covered_by:b.b_set)) in
+         report "capture_exceeds_param" b.b_at
+           (if b.b_field then
+              Printf.sprintf "%s's %s holds a value that captures at most %s, but this one captures %s."
+                (quote b.b_callee) b.b_param (quote b.b_written) what
+            else
+              Printf.sprintf "%s of %s takes a function that captures at most %s, but this one captures %s."
+                (quote b.b_param) (quote b.b_callee) (quote b.b_written) what)
+           [ (if S.is_unknown got then "Part of what it captures is not tracked, so it is treated as any authority."
+              else if b.b_field then "A field's written set bounds every value put in it."
+              else Printf.sprintf "%s may use only what its signature writes for it." (quote b.b_param)) ])
+    (List.rev st.bounds);
+  (* Rule 3 and the handle-borrow rule, at each public function's definition. *)
+  let reach_from (v : svar) : (svar, unit) Hashtbl.t =
+    let seen = Hashtbl.create 32 in
+    let rec go x =
+      if not (Hashtbl.mem seen x) then begin
+        Hashtbl.replace seen x ();
+        List.iter
+          (fun e -> if e.names && not (Hashtbl.mem st.effects e.dst) then go e.dst)
+          (Option.value ~default:[] (Hashtbl.find_opt st.succ x))
+      end
+    in
+    go v;
+    seen
+  in
+  let top_vars (t : T.t) =
+    let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
+    match t with T.Arrow (_, _, v) | T.Con (_, _, Some v) | T.Var (_, v) -> [ v ] | _ -> []
+  in
+  Hashtbl.iter
+    (fun key (g : signature) ->
+       match Hashtbl.find_opt s.states key with
+       | Some (Done schemes) when user_key key ->
+         let fname = g.g_name.Ast.txt in
+         let result_es = Option.bind g.g_ret written_top in
+         List.iter
+           (fun sc ->
+              (* Rule 3: what the result holds, against its written set. *)
+              (match result_es with
+               | None -> ()
+               | Some es ->
+                 let written_c = written_scopes es and written_v = written_vars es in
+                 let positions =
+                   List.concat
+                     (List.mapi
+                        (fun i p ->
+                           match List.nth_opt g.g_params i with
+                           | Some (pname, Some w) -> List.map (fun (v, e) -> (v, (pname, e))) (written_positions w p)
+                           | Some (pname, None) -> List.map (fun v -> (v, (pname, None))) (T.svars p)
+                           | None -> [])
+                        sc.sc_params)
+                 in
+                 let inputs = List.concat_map (inputs ~neg:true) sc.sc_params in
+                 List.iter
+                   (fun rv ->
+                      let consts = S.without_names (get local rv) in
+                      if not (S.covers ~sup:written_c consts) then
+                        report "capture_exceeds_signature" g.g_name.Ast.span
+                          (Printf.sprintf "%s says its result captures %s, but the value it returns reaches %s."
+                             (quote fname) (quote (Ast.show_needs es))
+                             (quote (if S.is_unknown consts then "IO" else S.to_string (S.minus consts ~covered_by:written_c))))
+                          [ (if S.is_unknown consts then
+                               "Part of what it reaches is not tracked, so it is treated as any authority."
+                             else "Widen the set written on the result type, or narrow what the body does.") ];
+                      List.iter
+                        (fun (u, _) ->
+                           if List.mem u inputs then
+                             match List.assoc_opt u positions with
+                             | Some (pname, e) ->
+                               let ok =
+                                 List.mem pname written_v
+                                 || (match e with
+                                     | Some es' ->
+                                       List.exists (fun x -> List.mem x written_v) (written_vars es')
+                                       || (written_vars es' = [] && S.covers ~sup:written_c (written_scopes es'))
+                                     | None -> false)
+                               in
+                               if not ok then
+                                 report "capture_exceeds_signature" g.g_name.Ast.span
+                                   (Printf.sprintf
+                                      "%s says its result captures %s, but the value it returns also runs what %s carries."
+                                      (quote fname) (quote (Ast.show_needs es)) (quote pname))
+                                   [ (match e with
+                                      | Some es' when written_vars es' <> [] ->
+                                        Printf.sprintf "Add %s's variable %s to the set written on the result type."
+                                          (quote pname) (quote (List.hd (written_vars es')))
+                                      | _ ->
+                                        Printf.sprintf
+                                          "Give %s a capture variable (`needs c`) and write it on the result type too."
+                                          (quote pname)) ]
+                             | None -> ())
+                        (back rv))
+                   (top_vars sc.sc_result));
+              (* §7.2: a handle parameter is borrowed unless the result type names it.
+                 A warning in this release: an error with the rest of the rule. *)
+              List.iteri
+                (fun i p ->
+                   match p, List.nth_opt g.g_params i with
+                   | T.Con (n, [], Some hv), Some (pname, _) when T.is_handle n ->
+                     let named = match result_es with Some es -> List.mem pname (written_vars es) | None -> false in
+                     let reach = reach_from hv in
+                     let hit vs = List.exists (fun v -> Hashtbl.mem reach v) vs in
+                     let note =
+                       Printf.sprintf
+                         "A public function's handle parameter is borrowed: it may be used, not kept. \
+                          This becomes an error in a coming release."
+                     in
+                     List.iter
+                       (fun (k : sink) ->
+                          let live = match k.k_cond with Some v -> S.has_unknown_origin (get ground v) | None -> true in
+                          if live && hit k.k_vars then
+                            (* A store inside a library function is reported at
+                               the function that handed it the handle. *)
+                            let at = if Typecheck_builtins.span_is_stdlib k.k_at && not all then g.g_name.Ast.span else k.k_at in
+                            report ~warning:true "capture_borrow_escape" at
+                              (Printf.sprintf "%s keeps its handle parameter %s (%s), but its signature does not say so."
+                                 (quote fname) (quote pname)
+                                 (match k.k_route with
+                                  | Table -> "it is stored in a table"
+                                  | Message -> "it is sent to an actor"
+                                  | Actor -> "it is given to a spawned actor"
+                                  | Registry -> if k.k_what = "" then "it is kept to be used later" else "it is kept by " ^ quote k.k_what
+                                  | Untracked -> "it is passed to code the compiler cannot follow"
+                                  | Returned -> "it is returned"))
+                              [ note ])
+                       st.sinks;
+                     (* Only a written result type can say it: an unwritten one is
+                        inferred, as an unannotated parameter is (8c plan, Q1). *)
+                     if (not named) && g.g_ret <> None && hit (top_vars sc.sc_result @ T.held sc.sc_result) then
+                       report ~warning:true "capture_borrow_escape" g.g_name.Ast.span
+                         (Printf.sprintf "%s returns a value that holds its handle parameter %s, but its result type does not say so."
+                            (quote fname) (quote pname))
+                         [ note;
+                           Printf.sprintf "To let it out, name it in the result type: `(%s needs %s)`."
+                             (match sc.sc_result_ty with Some ty -> Typecheck_types.pp_ty ty | None -> "T") pname ]
+                   | _ -> ())
+                (List.map (fun p -> match p with T.Hole { h_ty = Some t; _ } -> t | t -> t) sc.sc_params))
+           schemes
+       | _ -> ())
+    s.sigs;
+  let signature_findings =
+    List.sort_uniq
+      (fun a b -> match cmp_span a.f_at b.f_at with 0 -> compare a.f_message b.f_message | c -> c)
+      !findings
+  in
   { sites; type_at; hover_type_at; binders; fn_types;
     unknown_causes = List.sort compare (Hashtbl.fold (fun k n acc -> (k, n) :: acc) st.unknown_causes []);
-    unknown_at = List.rev st.unknown_at; escapes = find_escapes st ground }
+    unknown_at = List.rev st.unknown_at; escapes = find_escapes st ground; signature_findings }
 
 (* ── `march --dump-captures` ────────────────────────────────────────────── *)
 
