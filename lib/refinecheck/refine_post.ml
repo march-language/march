@@ -66,6 +66,13 @@ let return_refine_ext (fd : A.fn_def) : (string * A.expr * string option) option
   | Some (A.TyRefine ((A.TyCon ({ A.txt = "List"; _ }, _) as base), binder, pred))
     when is_adt_base base ->
     Some (binder_name binder, pred, Some (meas_sort_name "List"))
+  (* A TUPLE return, at its datatype `$Tup<n>` ([tuple_adt]).  Not the
+     engine's record path, which would read `$Tup<n>` as a record sort:
+     [check_fn_post_verdict_core] sends it to the walk
+     ([post_walk_verdict]), which checks each tail as a value of the
+     tuple's instance sort, as a tuple-typed parameter is checked. *)
+  | Some (A.TyRefine (A.TyTuple ts, binder, pred)) when List.length ts >= 2 ->
+    Some (binder_name binder, pred, Some (tuple_adt (List.length ts)))
   | _ -> None
 
 (* Return-position expressions of a body, each with the path reaching it and
@@ -2783,6 +2790,12 @@ let lemma_verdict : (root:string -> Err.ctx -> A.fn_def -> bool) ref = ref (fun 
    init; [false] until then.  The module path is [lemma_prefix]. *)
 let post_walk_verdict : (root:string -> Err.ctx -> A.fn_def -> bool) ref = ref (fun ~root:_ _ _ -> false)
 
+(* The per-tail verdicts of the last [post_walk_verdict] run, a tail the walk
+   never reached as a [Skipped].  Empty when the walk did not check the
+   contract at all (a local or several clauses).  Read by [check_tuple_post]
+   to tell a violated tuple result from an unproved one. *)
+let post_walk_verdicts : Obligation.verdict list ref = ref []
+
 (* Does [fd]'s body have something the tail engine does not read, so the walk
    could prove what the engine could not: a statement before a tail, or a tail
    that calls a function.  One clause, and no parameter rebound in the body:
@@ -2907,6 +2920,7 @@ and check_fn_post_verdict_core ~root errctx ?(emit = true) (fd : A.fn_def) : boo
         ; predicate = pred_str ret_pred; verdict = Obligation.Proved
         ; kind = Obligation.Postcondition; inst = None };
     true
+  | Some (_, ret_pred, Some marker) when is_tuple_adt marker -> check_tuple_post ~root errctx ~emit fd ret_pred
   | Some (binder, ret_pred, marker) ->
     (* [record_sort] must carry only a DECLARED sort name.  A scalar marker
        (`$Bool`) is not one: handing it here would send the return value down
@@ -3038,6 +3052,54 @@ and check_fn_post_verdict_core ~root errctx ?(emit = true) (fd : A.fn_def) : boo
       true
     end
     else emit && engine ~emit:true
+
+(* A tuple result contract (`{(Int, Int) | Tuple.first(_) == x}`), checked by
+   the walk alone: proved iff every tail is.  Otherwise a violated tail is
+   reported with an interpreter witness when one confirms it, else as a
+   violation without one; anything else is a skip (the walk's own reason when
+   it has one). *)
+and check_tuple_post ~root errctx ~emit (fd : A.fn_def) (ret_pred : A.expr) : bool =
+  post_walk_verdicts := [];
+  let ok = !post_walk_verdict ~root errctx fd in
+  let vs = !post_walk_verdicts in
+  if emit then begin
+    let verdict =
+      if ok then Obligation.Proved
+      else if List.mem Obligation.Violated vs then Obligation.Violated
+      else
+        match List.find_opt (function Obligation.Skipped _ -> true | _ -> false) vs with
+        | Some v -> v
+        | None ->
+          Obligation.Skipped
+            (Obligation.Unreflectable_subject
+               "a tuple result is checked only for a module-level function with one clause")
+    in
+    if verdict = Obligation.Violated then begin
+      let span = match fd.A.fn_clauses with c :: _ -> c.A.fc_span | [] -> fd.A.fn_name.A.span in
+      let fname = fd.A.fn_name.A.txt in
+      let fn_params =
+        match fd.A.fn_clauses with
+        | c :: _ -> List.map (fun fp -> (param_name_of fp, param_ty_of fp)) c.A.fc_params
+        | [] -> []
+      in
+      let binder = match return_refine_ext fd with Some (b, _, _) -> b | None -> "_" in
+      let rest =
+        match Witness.confirm_enumerative ~fn_name:fname ~fn_params ~binder ~ret_pred with
+        | Some (args, ret) -> (
+          match Witness.render_call fname args, Witness.render_value ret with
+          | Some call, Some r -> Printf.sprintf "\n\nbut %s returns %s." call r
+          | _ -> "")
+        | None -> ""
+      in
+      let msg, notes = post_violation ~fn_name:(Some fname) ~pred:(pred_str ret_pred) rest in
+      Err.report errctx
+        { March_errors.Errors.severity = March_errors.Errors.Error
+        ; span; message = msg; labels = []
+        ; notes; code = March_errors.Errors.Code.return_refinement_violated; fix = None }
+    end;
+    record_tier2 ~record:true errctx fd ret_pred verdict
+  end;
+  ok
 
 let check_fn_post ~root errctx (fd : A.fn_def) : unit =
   ignore (check_fn_post_verdict ~root errctx fd)

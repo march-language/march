@@ -16,19 +16,10 @@ reflected call by its site, and is pinned by the `pred-names` suite:
 `specs/progress/2026-11-06-predicate-names.md`.)
 
 (Parametric records reached through reflected functions and the `uses:` fallback are closed
-since `specs/progress/2026-11-08-reflection-encoder-gaps-records-uses.md`.)
+since `specs/progress/2026-11-08-reflection-encoder-gaps-records-uses.md`; a tuple return
+refinement, a tuple literal argument and a reflected call in a tuple-typed record field since
+`specs/progress/2026-11-30-reflection-encoder-gaps-tuple-returns-fields.md`.)
 
-- **A tuple-typed return binder, and a reflected call over a tuple-typed record field.**
-  Tuple-typed parameters, lemma parameters, caller values and tuple literals in a predicate are
-  encoded since `specs/progress/2026-11-06-stdlib-lemma-sweep-s3-tuples.md`, and record-typed
-  variables since `specs/progress/2026-11-06-reflection-record-predicate-variables.md`. Left:
-  a tuple RETURN refinement (`fn mk(x) : {(Int, Int) | Tuple.first(_) == x}` is
-  `unreflectable-subject` on the definition side; `return_refine_ext` / `return_refine_sorted`
-  have no tuple arm, and it must go to `post_walk_verdict`, not `engine`, which would take
-  `$Tup2` for a record sort), and a reflected call over a tuple-typed record field
-  (`type Box = { v : {(Int, Int) | Tuple.first(_) > 0} }` is checked at every construction but
-  `unreflectable-predicate`; a field predicate without a call, `_ == (1, 0)`, proves and is
-  violated as it should).
 - **A parametric record's field read directly in a predicate.** `p.fst` over `p : Pr(Int)` in a
   theorem or a callee refinement (`n : {Int | _ > p.fst}`) does not reflect: the record
   environment (`Refine_scope.recenv`, `(name, sort name)`) holds only records without type
@@ -37,3 +28,7 @@ since `specs/progress/2026-11-08-reflection-encoder-gaps-records-uses.md`.)
   `recenv` (about 80 sites, all compiler-checked).
 - **`uses:` when a stage-2 query assumed nothing.** `Reflect_stage` still lists the whole run's
   frontier for a proof whose query assumed no unfolding literal at all.
+- **A tuple or record bound by `let`, then passed.** `let q = (x, 0)` then `need(x, q)` is
+  `unreflectable-predicate` (`unconstrained-subject` for `_ == q`), and a record has the same
+  gap: the laundering channel (`lets` in `Refine_check.visit`) records only applications, so the
+  call never sees the value. The direct spelling `need(x, (x, 0))` proves.
