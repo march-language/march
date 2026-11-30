@@ -19,6 +19,15 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Changed
+
+- **The standard library's refinement verdicts are cached machine-wide.** A new project (or a
+  fresh CI checkout) used to ask z3 the same few hundred standard-library proof queries on its
+  first compile; their answers now also live in `~/.march/cas/vc` and are reused by every
+  project, so only your own code's queries reach z3 (your verdicts stay in the project's own
+  cache). Diagnostics and emitted code are unchanged. Clear it with `rm -rf ~/.march/cas/vc`;
+  `MARCH_VC_GLOBAL=0` turns it off.
+
 ### Documentation
 
 - Updated the capability reference, cookbook, audit, enforcement, and threat

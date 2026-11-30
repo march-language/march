@@ -3085,6 +3085,10 @@ type gate_item = string * string * A.fn_def * fn_sig
    spans, each with the declaring-name span of the member it calls. *)
 type ih_group = { ig_items : gate_item list; ig_at : (A.span, A.span) Hashtbl.t }
 
+(* The files a definition spans: its queries' origin ([Refine.with_origin]). *)
+let fn_files (fd : A.fn_def) : string list =
+  fd.A.fn_name.A.span.A.file :: List.map (fun (c : A.fn_clause) -> c.A.fc_span.A.file) fd.A.fn_clauses
+
 let gate_unverified_posts_ih ~root ?(ih : (gate_item list -> ih_group list) option) errctx
     (defs : (string, fn_sig option) Hashtbl.t) (decls : A.decl list) : unit =
   let pending = ref [] in
@@ -3144,6 +3148,7 @@ let gate_unverified_posts_ih ~root ?(ih : (gate_item list -> ih_group list) opti
      check ([check_group]). *)
   let checking_prefix = ref "" in
   let verdict (_, prefix, fd, _) =
+    Refine.with_origin (fn_files fd) @@ fun () ->
     let ctx = { rctx0 with modpath = prefix } in
     let lookup = postcond_of ctx defs in
     checking_prefix := prefix;

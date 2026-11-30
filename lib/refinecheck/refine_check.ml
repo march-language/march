@@ -8372,6 +8372,16 @@ let walk_leaves (decls : A.decl list) (leaf : int -> int -> rctx -> A.decl -> un
   in
   scope rctx0 decls
 
+(* [check_module]'s [?skip_stdlib_bodies] as the final walk applies it: off
+   under an audit and the termination report/inference switches.  The same
+   predicate opens the machine-wide VC tier ([Refine.shared_files]). *)
+let final_hidden ~audit (skip_stdlib_bodies : (string -> bool) option) : (string -> bool) option =
+  match skip_stdlib_bodies with
+  | Some h when audit = None && (not !Refine_term.check_all) && (not !Refine_term.infer)
+                && !Refine_term.infer_demand = None ->
+    Some h
+  | _ -> None
+
 let walk_final ~root errctx defs ~(hidden : (string -> bool) option) (decls : A.decl list) : unit =
   skipped_bodies := 0;
   match hidden with
@@ -8387,8 +8397,9 @@ let walk_final ~root errctx defs ~(hidden : (string -> bool) option) (decls : A.
         if not (decl_hidden hidden d) then Hashtbl.replace last_kept l i);
     walk_leaves decls (fun i l ctx d ->
         let kept_after = match Hashtbl.find_opt last_kept l with Some k -> k > i | None -> false in
-        if i > !last_site && (not kept_after) && decl_hidden hidden d then incr skipped_bodies
-        else visit_decl ~root errctx defs ctx d)
+        let hid = decl_hidden hidden d in
+        if i > !last_site && (not kept_after) && hid then incr skipped_bodies
+        else Refine.with_stdlib_origin hid (fun () -> visit_decl ~root errctx defs ctx d))
 
 (* =================================================================
    §22 Registration and stdlib-shape validation
@@ -9188,6 +9199,7 @@ let gate_elem_returns ~root defs (decls : A.decl list) : unit =
   in
   collect rctx0 decls;
   let proves (_, ctx, (fd : A.fn_def)) =
+    Refine.with_origin (fn_files fd) @@ fun () ->
     let saved_strict = !strict_verified and saved_hinted = !unverified_hinted in
     Fun.protect
       ~finally:(fun () ->
@@ -10981,13 +10993,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   in
   (* Always walk: a function may have a refined *return* (postcondition) even
      with no refined parameters, so it won't appear in [defs]. *)
-  let hidden =
-    match skip_stdlib_bodies with
-    | Some h when audit = None && (not !Refine_term.check_all) && (not !Refine_term.infer)
-                  && !Refine_term.infer_demand = None ->
-      Some h
-    | _ -> None
-  in
+  let hidden = final_hidden ~audit skip_stdlib_bodies in
   Fun.protect ~finally:(fun () -> term_sites := Hashtbl.create 1) (fun () ->
       walk_final ~root errctx defs ~hidden m.A.mod_decls);
   Hashtbl.reset Refine_term.last_divergence;
@@ -11139,6 +11145,9 @@ let rec opaque_spans acc (ds : A.decl list) =
 let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies
     (errctx : Err.ctx) (m : A.module_) : unit =
   Hashtbl.reset Refine_reflect.seed_certs;
+  let saved_shared = !Refine.shared_files in
+  Refine.shared_files := final_hidden ~audit skip_stdlib_bodies;
+  Fun.protect ~finally:(fun () -> Refine.shared_files := saved_shared) @@ fun () ->
   let before = errctx.Err.diagnostics in
   check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies errctx m;
   let opaque = lazy (opaque_spans [] m.A.mod_decls) in

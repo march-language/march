@@ -219,6 +219,51 @@ let well_formed : (string -> Smt.vc -> bool) ref = ref (fun _ _ -> true)
    be served to a later run that has no z3 at all. *)
 let storable () = Solver.identity () <> None
 
+(* ── The machine-wide tier ($HOME/.march/cas/vc) ──────────────────────────
+   Every project's VC cache starts empty, yet the stdlib asks the same
+   queries in every program (since the per-function solver constants, their
+   text is the same in every run).  A query asked while checking stdlib code
+   also looks in, and stores to, [Vc_cache.cache_dir ~root:$HOME]: same
+   layout, same keys (z3's identity and limits included).  A query from user
+   code never touches it, so one project's verdicts and counterexamples
+   cannot reach another's output.
+
+   [shared_files] names the files whose code may use the tier (the
+   checker sets it, from the driver's stdlib predicate, for one
+   [check_module] on the plain check/compile path; [None] everywhere else),
+   and [shared_scope] says whether the query being discharged comes from
+   such code: the checker opens it around each stdlib definition it checks
+   ([with_origin]).  Off with MARCH_VC_GLOBAL=0, or when HOME is unset or is
+   the project root. *)
+let shared_files : (string -> bool) option ref = ref None
+
+let shared_scope = ref false
+
+(** Run [f] with its queries' origin: stdlib code iff [stdlib] (the caller
+    decided it with [shared_files]) and [shared_files] is set. *)
+let with_stdlib_origin (stdlib : bool) (f : unit -> 'a) : 'a =
+  let saved = !shared_scope in
+  shared_scope := stdlib && !shared_files <> None;
+  Fun.protect ~finally:(fun () -> shared_scope := saved) f
+
+(** [with_stdlib_origin] for code spanning [files]: stdlib iff [files] is
+    non-empty and every one is in [shared_files]. *)
+let with_origin (files : string list) (f : unit -> 'a) : 'a =
+  with_stdlib_origin
+    (match !shared_files with Some h -> files <> [] && List.for_all h files | None -> false)
+    f
+
+(* Served from the machine-wide tier this run (tests observe it). *)
+let global_hits = ref 0
+
+let global_root ~root : string option =
+  if not !shared_scope then None
+  else if Sys.getenv_opt "MARCH_VC_GLOBAL" = Some "0" then None
+  else
+    match Sys.getenv_opt "HOME" with
+    | Some h when h <> "" && Vc_cache.cache_dir ~root:h <> Vc_cache.cache_dir ~root -> Some h
+    | _ -> None
+
 let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
   last_core := [];
   last_assumed := [];
@@ -236,12 +281,38 @@ let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
     incr stage2_unknown_hits;
     Unverified
   end else
-  let result =
+  let global = global_root ~root in
+  (* A hit in [from]: its verdict, and a proof's core beside it. *)
+  let served from r =
+    if assume <> [] && r = Solver.Unsat then
+      match Vc_cache.lookup_core ~root:from key with Some c -> last_core := c | None -> ()
+  in
+  let store_all r =
+    Vc_cache.store ~root key r;
+    Option.iter (fun g -> Vc_cache.store ~root:g key r) global
+  in
+  let cached =
     match Vc_cache.lookup ~root key with
-    | Some r ->
-        (if assume <> [] && r = Solver.Unsat then
-           match Vc_cache.lookup_core ~root key with Some c -> last_core := c | None -> ());
-        r
+    | Some r -> served root r; Some r
+    | None -> (
+        match global with
+        | None -> None
+        | Some g -> (
+            match Vc_cache.lookup ~root:g key with
+            | None -> None
+            | Some r ->
+                incr global_hits;
+                served g r;
+                (* Into the project tier too, exactly as a fresh answer is
+                   stored there. *)
+                Vc_cache.store ~root key r;
+                if assume <> [] && r = Solver.Unsat then
+                  Option.iter (Vc_cache.store_core ~root key) (Vc_cache.lookup_core ~root:g key);
+                Some r))
+  in
+  let result =
+    match cached with
+    | Some r -> r
     | None -> (
         if assume <> [] then incr stage2_queries;
         queried := true;
@@ -282,14 +353,17 @@ let discharge_raw ~root ?(preamble = "") (vc : Smt.vc) : outcome =
             (* An `unknown` under the rlimit is an answer about fixed text, a
                fixed z3 and a fixed limit (all in the key), so it is cached
                like any other verdict. *)
-            if storable () then Vc_cache.store ~root key Solver.Unknown;
+            if storable () then store_all Solver.Unknown;
             if assume <> [] then Hashtbl.replace stage2_unknown neg_key ();
             Solver.Unknown
         | Some r ->
-            if storable () then Vc_cache.store ~root key r;
+            if storable () then store_all r;
             if assume <> [] && r = Solver.Unsat then begin
               last_core := !Solver.last_core;
-              if storable () then Vc_cache.store_core ~root key !last_core
+              if storable () then begin
+                Vc_cache.store_core ~root key !last_core;
+                Option.iter (fun g -> Vc_cache.store_core ~root:g key !last_core) global
+              end
             end;
             r
         | None -> Solver.Rejected)
