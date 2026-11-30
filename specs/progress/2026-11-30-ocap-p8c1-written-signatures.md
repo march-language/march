@@ -51,7 +51,9 @@ when a program writes a set or has a public function with a handle parameter.
   parameter list or a tuple type the bare form is ambiguous.
 - Fixed in passing: the pass skipped an entry-module function whose bare name matched a prelude
   function (`compose`), because entry-module keys are bare and the stdlib check went by key. It
-  now goes by where the body is (`user_body`).
+  now goes by where the body is (`user_body`). A body counts only when it is in a real source file outside the stdlib:
+  a stdlib type's derived `Eq` has file `<none>`, and counting it put 33 derived methods into every
+  `--dump-captures` golden (caught by the full suite).
 
 ## What the whole-branch review found, and what was done
 

@@ -2152,10 +2152,15 @@ let find_escapes (st : store) (ground : (svar, S.t) Hashtbl.t) : escape list =
 
 (* A function of the program being checked: judged by where its body is.
    The entry module's functions have bare keys, so one named like a prelude
-   function (`compose`) shares the stdlib's key and was skipped. *)
+   function (`compose`) shares the stdlib's key and was skipped. Generated
+   code (a stdlib type's derived `Eq`, file `<none>`) is not the program's. *)
 let user_body (s : st) (k : string) : bool =
+  let written_here (sp : Ast.span) =
+    let f = sp.Ast.file in
+    f <> "" && f.[0] <> '<' && not (Typecheck_builtins.span_is_stdlib sp)
+  in
   (not (Hashtbl.mem s.env.stdlib_fns k))
-  || List.exists (fun (_, b) -> not (Typecheck_builtins.span_is_stdlib (span_of_expr b))) (bodies_of s k)
+  || List.exists (fun (_, b) -> written_here (span_of_expr b)) (bodies_of s k)
 
 let analyse ?unsound ?(all = false) (env : env) (decls : Ast.decl list) : result =
   let top = { f_depth = 0; f_root = 0; f_vars = []; f_members = [] } in
