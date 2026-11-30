@@ -11430,6 +11430,34 @@ let global_tier_suite =
         Alcotest.(check int) "a fresh project asks z3 every user query again" q1 q2)
   ]
 
+(* ── Counterexample order (Refine_scope.visible_model) ───────────────────
+   z3 lists a model's bindings in an order that follows the shared solver's
+   history: the same query after different earlier queries (a warm or cold
+   VC cache, the machine-wide tier) printed `n(in) = 6` before or after
+   `n = -1`.  Every rendering goes through [visible_model], which orders
+   the bindings by constant name, so the text is the same whatever came
+   before. *)
+let cx_model = [ ("n$in", "6"); ("n", "(- 1)"); ("len$xs", "2"); ("f$ret1", "0"); ("b", "true") ]
+
+let cx_order_suite =
+  [ Alcotest.test_case "a counterexample's text does not depend on the model's order" `Quick
+      (fun () ->
+        let open March_refinecheck.Refine_scope in
+        let base = cx_block cx_model and inline = format_cx cx_model in
+        let rec perms = function
+          | [] -> [ [] ]
+          | l -> List.concat_map (fun x -> List.map (fun p -> x :: p) (perms (List.filter (( <> ) x) l))) l
+        in
+        List.iter
+          (fun m ->
+            Alcotest.(check string) "block" base (cx_block m);
+            Alcotest.(check string) "inline" inline (format_cx m))
+          (perms cx_model);
+        Alcotest.(check string) "the order chosen"
+          "\n\nA counterexample was found:\n\n    b = true\n    f() can return 0\n    len(xs) = 2\n    n = -1\n    n(in) = 6"
+          base)
+  ]
+
 let vf_span : March_ast.Ast.span =
   { March_ast.Ast.file = "filter.march"; start_line = 1; start_col = 1;
     end_line = 1; end_col = 9 }
@@ -14103,6 +14131,7 @@ let run_march_on_env ?cwd (env : (string * string) list) (args : string list) (p
 
 let run_march_on (args : string list) (path : string) : int * string * string =
   run_march_on_env [] args path
+
 
 (* Convenience for a single-run test: writes [src_text] to a fresh temp file,
    runs the compiler on it once, and hands back the file's own path too -- a
@@ -31110,6 +31139,7 @@ let () =
       ("fn-local-counters", fn_local_counter_suite);
       ("stdlib-body-skip", stdlib_skip_suite);
       ("vc-global-tier", global_tier_suite);
+      ("counterexample-order", cx_order_suite);
       ("witness-harness", witness_harness_suite);
       ("witness-core", witness_core_suite);
       ("witness-e2e", witness_e2e_suite);

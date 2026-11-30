@@ -46,6 +46,31 @@ Measured on hello world (`--check`, private HOME, fresh cwd): 565 z3 queries wit
 machine-wide tier, 13 with it warm (stdlib queries with no storable answer, asked in a warm
 project tier too); 852 cache lookups either way.
 
+## Counterexamples list their bindings in a fixed order
+
+The identity run against 2622bdaae found 2 of 1,152 fixtures
+(`specs/lang/refine/reject/s02_return_tail_inner_binder.march`,
+`specs/lang/types/reject/t363_refine_return_tail_inner_binder_shadows_param.march`) whose
+counterexample listed the same bindings in another order (`n(in) = 6` before or after
+`n = -1`). z3 lists a model in an order that follows the shared solver's history, so the
+same user query printed differently once the stdlib's queries were served from the cache
+instead of asked. The base compiler already did this: the same fixture edited and rechecked
+in a project whose VC cache holds the stdlib's verdicts printed the second order. Building
+with `_build/default/stdlib/lemmas.verified` staged (the test build) changes it too.
+
+`Refine_scope.visible_model`, which every rendering of a model goes through (`cx_block`,
+`format_cx`, `Refine_call.example_of_model`, the `termination_unproved` note), now orders
+the bindings by the model's constant name (byte order; each constant appears once): a
+variable precedes its derived entries (`n` before `n$in`, shown `n(in)`), and a measure
+sorts by its own name (`len$xs`, shown `len(xs)`, under `l`). The values are untouched, and
+the raw model (the VC cache, the witness validator) keeps z3's order. No golden moved: no
+`test/errors` case shows a model with more than one binding.
+
+Test: `test_refinecheck` `counterexample-order` renders a five-binding model in all 120
+orders through `cx_block` and `format_cx` and requires one text (red before the sort). An
+end-to-end reproduction (the real compiler, cold and warm tiers; or z3 primed with other
+queries in process) did not reorder under the test build, so the unit test is the pin.
+
 ## For users
 
 - `~/.march/cas/vc/` now also holds the stdlib's verdicts, a few hundred small files per z3

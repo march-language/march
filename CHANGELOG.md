@@ -27,6 +27,9 @@ git log is authoritative for exact commits.
   project, so only your own code's queries reach z3 (your verdicts stay in the project's own
   cache). Diagnostics and emitted code are unchanged. Clear it with `rm -rf ~/.march/cas/vc`;
   `MARCH_VC_GLOBAL=0` turns it off.
+- **Refinement counterexamples list their bindings in a fixed order** (by name). The order used
+  to follow the solver's earlier queries, so the same error could print `n(in) = 6` before or
+  after `n = -1` depending on what was cached.
 
 ### Documentation
 
