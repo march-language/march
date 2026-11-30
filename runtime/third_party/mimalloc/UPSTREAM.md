@@ -5,7 +5,15 @@ Tag: v2.2.4
 Commit: fbd8b99c2b828428947d70fdc046bb55609be93e
 
 Copied: `src/` (minus `prim/windows`, `prim/emscripten`, `prim/wasi`), `include/`,
-`LICENSE` (MIT). No local modifications.
+`LICENSE` (MIT).
+
+Local modifications:
+
+- `src/segment-map.c`: `MI_SEGMENT_MAP_MAX_ADDRESS` is 256 TiB on 64-bit, not
+  48 TiB, so a segment mapped directly from the OS above 48 TiB (Linux places
+  blocks of more than 1 GiB near 128 TiB on x86-64 and 256 TiB on arm64) is
+  still found by `mi_is_in_heap_region`. Without it `march_free_any` sent such
+  a block to libc `free`, which aborted.
 
 March compiles ONLY `src/static.c`, as one object, with `-DMI_DEBUG=0` and
 `-I runtime/third_party/mimalloc/include`. libc malloc is NOT globally overridden

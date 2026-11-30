@@ -21399,6 +21399,41 @@ let test_string_alloc_uses_march_allocator () =
   Alcotest.(check bool) "march_string_alloc routes through march_obj_malloc" true
     (Test_helpers.contains "march_string *s = march_obj_malloc" source)
 
+(* A March object of more than 1 GiB is a segment mimalloc maps straight from
+   the OS, with no address hint, so Linux puts it near the top of the address
+   space (about 128 TiB on x86-64, 256 TiB on arm64). Vendored mimalloc's
+   segment map stopped at 48 TiB, so mi_is_in_heap_region said no, and
+   march_free_any handed the block to libc free: glibc aborted with
+   "free(): invalid pointer" (Qwen3 weights in augur). runtime/third_party/
+   mimalloc/UPSTREAM.md records the fix. macOS maps the block low, so only
+   Linux can fail here; it writes 1.1 GiB, hence `Slow. *)
+let test_huge_object_free_routes_to_mimalloc () =
+  let src = {|mod HugeFree do
+  needs IO.Console
+
+  pfn touch(n: {Int | _ > 0}): Unit do
+    let a = NativeArray.make_f32(n, 1.0)
+    let s = NativeArray.get_f32(a, n - 1)
+    Authority.must(println("allocated " ++ int_to_string(n * 4 / 1048576) ++ " MiB, last=" ++ float_to_string(s)))
+  end
+
+  fn main(): Unit needs IO.Console do
+    touch(25000000)
+    touch(300000000)
+    Authority.must(println("freed both"))
+  end
+end
+|} in
+  let (project_root, main_exe, src, tmp) = write_march_source ~name:"march_huge_free" src in
+  let bin = Filename.concat tmp "hugefreebin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src () with
+  | None -> ()  (* legitimate, counted skip: no clang on PATH *)
+  | Some bin ->
+    let out = read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)) in
+    if not (contains "freed both" out) then
+      Alcotest.failf "freeing a >1 GiB March object must reach mi_free, not libc free:\n%s" out
+
 (* ocap phase 2, Task 2: the handle primitives, compiled. The fixtures are
    shared with the other backend's suite (Test_helpers.handle_*_src). *)
 let test_handle_primitive_roundtrip () =
@@ -21718,6 +21753,8 @@ let codegen_suites =
       ( "string_allocator", [
           Alcotest.test_case "strings use the March object allocator" `Quick
             test_string_alloc_uses_march_allocator;
+          Alcotest.test_case "a >1 GiB object frees through mimalloc, not libc" `Slow
+            test_huge_object_free_routes_to_mimalloc;
         ] );
       ( "tir_verify", [
           Alcotest.test_case "clean module has no findings" `Quick test_tir_verify_clean_module;
