@@ -1287,6 +1287,46 @@ let refine_suggest_active () =
   || !refine_suggest_post <> None || !refine_suggest_post_all
   || !refine_infer || !refine_infer_json || !refine_infer_apply || !refine_infer_diff
 
+(* Whether the refinement checker's final walk may leave out the stdlib's
+   bodies ([Refine_check.check_module]'s [?skip_stdlib_bodies]), and which
+   files: the stdlib's, never the entry file (exactly the files whose
+   diagnostics [user_diag_file] hides).  Leaving them out is invisible only
+   where nothing reads what the stdlib walk itself produced, so it is OFF
+   under:
+   - every flag whose output reads the obligation ledger, the per-site
+     verdicts or the lemma tables, or that re-runs the checker: the
+     reports, audits, suggestion and inference flags, --reflect-deps (it
+     prints the reflection frontier, which stdlib proofs add to),
+     --emit-lemma-manifest, --lemma-test, --law-coverage, --guarantees,
+     --validate-projections, --check-migration;
+   - a hot-reload build: a slot hash folds in the logic hash of every
+     reflected function some proof of the build unfolded
+     ([Reflect_state.used_logic_hash_of_name] over [check_frontier]), and
+     stdlib proofs unfold stdlib functions;
+   - the refinement debug switches that log every query or stage
+     (MARCH_REFINE_Z3_LOG, MARCH_REFINE_Z3_ERRORS, MARCH_REFLECT_DEBUG,
+     MARCH_WITNESS_DEBUG);
+   - a z3 that is missing, broken or not the pinned version: [report_z3]
+     then warns only if some query reached the solver, and a stdlib query
+     may be the only one that did.
+   One difference remains and is accepted: when z3 dies or hangs mid-run,
+   [report_z3]'s "N of M queries got no answer" counts only the queries
+   this run asked, and the stdlib bodies left out ask none.  See
+   specs/progress/2026-11-29-refine-skip-stdlib-bodies.md. *)
+let refine_skip_stdlib_bodies ~filename : (string -> bool) option =
+  let walk_on =
+    refine_suggest_active () || !refine_report || !refine_report_sites || !refine_report_sites_all
+    || !refine_audit || !termination_report || !reflect_report || !reflect_deps || !reflect_parity
+    || !emit_lemma_manifest || !lemma_test || !law_coverage || !guarantees || !validate_projections
+    || !refine_infer_stdlib || !refine_infer_modules <> [] || !check_migration
+    || !hot_reload_prefix <> None
+    || List.exists (fun v -> Sys.getenv_opt v <> None)
+         [ "MARCH_REFINE_Z3_LOG"; "MARCH_REFINE_Z3_ERRORS"; "MARCH_REFLECT_DEBUG"; "MARCH_WITNESS_DEBUG" ]
+    || (match March_refine.Solver.health () with March_refine.Solver.Healthy _ -> false | _ -> true)
+  in
+  if walk_on then None
+  else Some (fun f -> f <> filename && March_typecheck.Typecheck_builtins.file_is_stdlib f)
+
 let json_escape s =
   let b = Buffer.create (String.length s + 8) in
   String.iter
@@ -4531,6 +4571,7 @@ let compile filename =
     ?audit:(if !refine_audit then Some (fun r -> audit_result := r) else None)
     ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls
     ~type_map
+    ?skip_stdlib_bodies:(refine_skip_stdlib_bodies ~filename)
     errors desugared;
   if !refine_report then print_refine_report ~filename ~user_files ();
   if !refine_report_sites && not !refine_report_sites_all then

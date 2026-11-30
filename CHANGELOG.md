@@ -48,6 +48,13 @@ for the capability migration, typed Vaults, and serialization changes.
 
 ### Changed
 
+- **Refinement checking no longer re-walks the standard library's function bodies.** Every
+  compile used to check each stdlib function's refinements again only to drop the results
+  (stdlib diagnostics are never shown); the checker now leaves those bodies out wherever
+  nothing you see depends on them (hello world's front end about a third faster). Diagnostics,
+  emitted code and hashes are unchanged; the report, audit, inference and hot-reload modes
+  still walk everything. Fresh solver constants are now numbered per function, which changes
+  refinement VC-cache keys once (a one-time cold VC cache), not any verdict.
 - The WASM tracing heap skips repeated searches of free bins that cannot satisfy
   an allocation, speeding up workloads that leave many small free blocks.
 

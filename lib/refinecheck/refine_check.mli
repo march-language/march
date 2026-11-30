@@ -106,7 +106,19 @@ val rctx0 : rctx
     it keeps every existing caller's behaviour identical: a multi-head
     function's dropped parameter refinement stays invisible to the audit,
     and a default-argument function's parameter still reports a possibly
-    false [Enforced], exactly as before this parameter existed. *)
+    false [Enforced], exactly as before this parameter existed.
+
+    [?skip_stdlib_bodies], when given, names the files whose diagnostics the
+    caller never shows (the stdlib's, the entry file excluded).  The final
+    walk then leaves out the bodies wholly inside those files, where that
+    cannot change anything a later walk sees ([walk_final] in the
+    implementation says exactly where).  Ignored under [?audit],
+    [Refine_term.check_all], [Refine_term.infer] and
+    [Refine_term.infer_demand].  The caller must not pass it when anything
+    reads what the stdlib walk itself produced (the obligation ledger, the
+    reflection frontier, hot-reload logic hashes, ...); bin/main.ml's
+    [refine_skip_stdlib_bodies] is that list.  Omitted (every caller but the
+    driver's compile path), the walk is unchanged. *)
 val check_module :
   ?root:string ->
   ?measure_axioms:bool ->
@@ -114,6 +126,7 @@ val check_module :
   ?audit:((Refine_audit.site * Refine_audit.disposition) list -> unit) ->
   ?pre_desugar_decls:A.decl list ->
   ?type_map:(A.span, March_typecheck.Typecheck.ty) Hashtbl.t ->
+  ?skip_stdlib_bodies:(string -> bool) ->
   Err.ctx ->
   A.module_ ->
   unit
@@ -320,3 +333,8 @@ val lemma_fact_spans : (A.span, unit) Hashtbl.t
 (** L1: a lemma's declared result is [{Unit | P}] with [P] not mentioning the
     unit value; [Ok (binder, P)], or [Error why]. *)
 val lemma_post : A.fn_def -> (string * A.expr, string) result
+
+(** How many decls the last [check_module]'s final walk left out under
+    [?skip_stdlib_bodies] (0 without it).  For the test that pins that the
+    skip engages. *)
+val skipped_bodies : int ref
