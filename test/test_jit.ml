@@ -129,7 +129,7 @@ let run_jit_repl ~backend bin lines =
   List.iter (fun l -> output_string oc (l ^ "\n")) lines;
   close_out oc;
   let cmd =
-    Printf.sprintf "HOME=%s MARCH_JIT_BACKEND=%s %s < %s > %s 2>&1"
+    Printf.sprintf "HOME=%s MARCH_JIT_PRELUDE_SYNC=1 MARCH_JIT_BACKEND=%s %s < %s > %s 2>&1"
       (Filename.quote (Lazy.force session_home)) backend
       (Filename.quote bin) (Filename.quote tmp_in) (Filename.quote tmp_out) in
   let status = Sys.command cmd in
@@ -327,9 +327,12 @@ let named_comparator_session =
     "let s = Map.insert(Map.empty(), \"k\", 2, Map.str_cmp)";
     "Map.get(s, \"k\", Map.str_cmp)";
     ":quit" ]
+(* A compiled `let`'s value is no longer re-evaluated by the interpreter
+   (its effects would run twice), and the JIT's heap printer reads only the
+   standard data types reliably, so a Map binding shows its type. *)
 let named_comparator_expected =
-  [ "val m = HamtMap(HLeaf(269157861, 1, \"a\"))"; "= Some(\"a\")";
-    "val s = HamtMap(HLeaf(100793738, \"k\", 2))"; "= Some(2)" ]
+  [ "val m = <Map(Int, String)>"; "= Some(\"a\")";
+    "val s = <Map(String, Int)>"; "= Some(2)" ]
 
 let test_clang_named_comparator () =
   check_session ~backend:"clang" "clang curried stdlib fn as a value"
@@ -375,7 +378,10 @@ let run_repl_session ?(args = "") ~env_prefix (lines : string list) : string * i
   let oc = open_out input in
   List.iter (fun l -> output_string oc l; output_char oc '\n') lines;
   close_out oc;
-  let cmd = Printf.sprintf "HOME=%s %s %s %s < %s 2>&1"
+  (* MARCH_JIT_PRELUDE_SYNC=1: the shared session HOME's prelude cache is
+     built before the first session starts, as the cross-process prelude
+     test expects; the tiered default has its own test below. *)
+  let cmd = Printf.sprintf "HOME=%s MARCH_JIT_PRELUDE_SYNC=1 %s %s %s < %s 2>&1"
       (Filename.quote (Lazy.force session_home))
       env_prefix (Filename.quote main_exe) args (Filename.quote input) in
   let ic = Unix.open_process_in cmd in
@@ -390,6 +396,263 @@ let run_repl_session ?(args = "") ~env_prefix (lines : string list) : string * i
     | Unix.WSIGNALED n | Unix.WSTOPPED n -> 128 + n
   in
   (Buffer.contents buf, code)
+
+(* ── modules typed at the prompt or imported ───────────────────────────
+   A compiled fragment only declares functions an earlier fragment compiled,
+   and a `mod` typed at the prompt (or pulled in by `import`) was evaluated by
+   the interpreter alone, so calling one of its functions from a later
+   expression failed with Llvm_calls.Unknown_callee under both JIT backends.
+   A module fn named like an interface method (`show`) was also dispatched to
+   the interface (`Show$Int.show`) instead of the module's own fn.
+   Scroll notebooks hit both: a helper module in one cell, used in the next. *)
+
+let module_session =
+  [ "mod Util do";
+    "  needs IO.Console";
+    "  fn inc(x : Int) : Int do x + 1 end";
+    "  fn show(x : Int) : Unit do";
+    "    let _ = IO.write(\"Util.show \" ++ to_string(x) ++ \"\\n\")";
+    "    ()";
+    "  end";
+    "end";
+    "Util.inc(41)";
+    "Util.show(7)" ]
+
+let check_module_session ~label (out, code) =
+  Alcotest.(check int) (label ^ ": REPL exit code") 0 code;
+  if contains ~needle:"Unknown_callee" out then
+    Alcotest.failf "%s: a module fn was an unknown callee:\n%s" label out;
+  if not (contains ~needle:"42" out) then
+    Alcotest.failf "%s: expected Util.inc(41) = 42, got:\n%s" label out;
+  if not (contains ~needle:"Util.show 7" out) then
+    Alcotest.failf "%s: expected the module's own show, got:\n%s" label out
+
+let test_repl_typed_module_clang () =
+  if clang_available () then
+    check_module_session ~label:"clang backend" (run_repl_session ~env_prefix:"" module_session)
+
+let test_repl_typed_module_orc () =
+  if clang_available () && March_jit.Jit_orc.available () then
+    check_module_session ~label:"ORC backend"
+      (run_repl_session ~env_prefix:"MARCH_JIT_BACKEND=orc" module_session)
+
+let test_repl_typed_module_interp () =
+  check_module_session ~label:"interpreter"
+    (run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1" module_session)
+
+(* The same module, but found on MARCH_LIB_PATH by `import`. *)
+let test_repl_imported_module_clang () =
+  if clang_available () then begin
+    let dir = Filename.temp_dir "march_repl_import" "" in
+    let oc = open_out (Filename.concat dir "util_mod.march") in
+    output_string oc (String.concat "\n"
+      ([ "mod UtilMod do" ] @ List.tl (List.filteri (fun i _ -> i < 8) module_session)) ^ "\n");
+    close_out oc;
+    let session = [ "import UtilMod"; "UtilMod.inc(41)"; "UtilMod.show(7)" ] in
+    let (out, code) =
+      run_repl_session ~env_prefix:("MARCH_LIB_PATH=" ^ Filename.quote dir) session in
+    Alcotest.(check int) "imported module: REPL exit code" 0 code;
+    if contains ~needle:"Unknown_callee" out
+       || not (contains ~needle:"42" out) || not (contains ~needle:"Util.show 7" out) then
+      Alcotest.failf "imported module: expected 42 and the module's show, got:\n%s" out
+  end
+
+(* ── a let's right-hand side runs once ─────────────────────────────────
+   Under the JIT a simple `let` was compiled and run (run_decl) and then
+   evaluated again by the interpreter for display, so any effect in it ran
+   twice: `let x = println("a")` printed "a" twice, and a Scroll control built
+   in a `let` was shown twice. *)
+
+let let_once_session =
+  [ "let r = println(\"ran-the-let\")"; "let n = 41 + 1"; "n" ]
+
+let count_occurrences ~needle hay =
+  let nl = String.length needle and hl = String.length hay in
+  let rec go i acc =
+    if i + nl > hl then acc
+    else if String.sub hay i nl = needle then go (i + nl) (acc + 1)
+    else go (i + 1) acc in
+  go 0 0
+
+let check_let_once ~label (out, code) =
+  Alcotest.(check int) (label ^ ": REPL exit code") 0 code;
+  Alcotest.(check int) (label ^ ": the let's print ran once (output: " ^ out ^ ")") 1
+    (count_occurrences ~needle:"ran-the-let" out);
+  if not (contains ~needle:"42" out) then
+    Alcotest.failf "%s: expected the bound value 42, got:\n%s" label out
+
+let test_repl_let_once_clang () =
+  if clang_available () then
+    check_let_once ~label:"clang backend" (run_repl_session ~env_prefix:"" let_once_session)
+
+let test_repl_let_once_orc () =
+  if clang_available () && March_jit.Jit_orc.available () then
+    check_let_once ~label:"ORC backend"
+      (run_repl_session ~env_prefix:"MARCH_JIT_BACKEND=orc" let_once_session)
+
+let test_repl_let_once_interp () =
+  check_let_once ~label:"interpreter"
+    (run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1" let_once_session)
+
+(* ── tiered prelude on a cold start ────────────────────────────────────
+   With no cached stdlib prelude, a session compiles an unoptimized prelude
+   for itself and leaves an optimized one building in the background; the
+   next session finds that one in the cache.  Own HOME, so the cache starts
+   empty. *)
+let test_repl_tiered_prelude () =
+  if not (clang_available ()) then ()
+  else begin
+    let home = Filename.temp_dir "march_tiered_home" "" in
+    let run () =
+      let input = Filename.temp_file "march_tiered" ".txt" in
+      let oc = open_out input in
+      output_string oc "List.length([1, 2, 3])\n";
+      close_out oc;
+      let cmd = Printf.sprintf "HOME=%s %s < %s 2>&1"
+          (Filename.quote home) (Filename.quote main_exe) (Filename.quote input) in
+      let ic = Unix.open_process_in cmd in
+      let out = In_channel.input_all ic in
+      ignore (Unix.close_process_in ic);
+      (try Sys.remove input with _ -> ());
+      out in
+    let cache = Filename.concat home ".cache/march" in
+    let prelude_so () =
+      (try Sys.readdir cache with Sys_error _ -> [||]) |> Array.to_list
+      |> List.exists (fun f ->
+          String.length f > 14 && String.sub f 0 14 = "stdlib_prelude"
+          && Filename.check_suffix f ".so") in
+    let cold = run () in
+    if not (contains ~needle:"= 3" cold) then
+      Alcotest.failf "cold tiered session did not evaluate:\n%s" cold;
+    (* The optimized build is detached; give it a few minutes. *)
+    let deadline = Unix.time () +. 300. in
+    while not (prelude_so ()) && Unix.time () < deadline do Unix.sleepf 1.0 done;
+    Alcotest.(check bool) "the optimized prelude reached the cache" true (prelude_so ());
+    let warm = run () in
+    if not (contains ~needle:"= 3" warm) then
+      Alcotest.failf "warm session did not evaluate:\n%s" warm;
+    ignore (Sys.command ("rm -rf " ^ Filename.quote home))
+  end
+
+(* ── a module's own externs, and the stdlib's constructors, under the JIT ──
+   A module compiled into the JIT dylib was emitted without its `extern`
+   declarations (each C function was an unknown callee), the FFI shim
+   holding them was never loaded for compiled fragments, and the module was
+   emitted with only its own types, so its code numbered a stdlib type's
+   constructors differently from the precompiled prelude that built the
+   values (a JsonStream `EvObjStart` never matched).  March ML's Chronos
+   forecaster, imported in a notebook, hit all three. *)
+
+let ffi_f32_c = {|#include "march_ffi.h"
+march_value repl_test_f32_double(march_value xs) {
+    march_f32_slice input = march_f32_arr_borrow(xs);
+    float *output;
+    march_value ys = march_f32_arr_alloc(input.len, &output);
+    for (int64_t i = 0; i < input.len; ++i) output[i] = 2.0f * input.ptr[i];
+    return ys;
+}
+|}
+
+let test_repl_module_extern_clang () =
+  if clang_available () then begin
+    let c = Filename.temp_file "repl_ffi_f32" ".c" in
+    let oc = open_out c in
+    output_string oc ffi_f32_c;
+    close_out oc;
+    let session = [
+      "mod F32 do";
+      "  needs Ffi";
+      "  needs IO.Foreign";
+      "  extern \"repl_f32\" : Cap(Ffi) do";
+      "    blocking fn twice(xs: NativeF32Arr): NativeF32Arr = \"repl_test_f32_double\"";
+      "  end";
+      "  fn second_doubled(x: Float): Float do";
+      "    NativeArray.get_f32(twice(NativeArray.make_f32(3, x)), 1)";
+      "  end";
+      "end";
+      "F32.second_doubled(1.25)" ] in
+    let (out, code) =
+      run_repl_session ~args:("--ffi-c " ^ Filename.quote c) ~env_prefix:"" session in
+    (try Sys.remove c with _ -> ());
+    Alcotest.(check int) "module extern: REPL exit code" 0 code;
+    if contains ~needle:"Unknown_callee" out || not (contains ~needle:"2.5" out) then
+      Alcotest.failf "module extern: expected F32.second_doubled(1.25) = 2.5, got:\n%s" out
+  end
+
+(* A type sharing a short name with a stdlib type (`Chart`, as `Plot.Chart`)
+   made the stdlib type "colliding" from then on, renumbering its and later
+   stdlib types' constructors in every new fragment, while the precompiled
+   prelude kept the old numbers: after `mod UserCharts` below, a JsonStream
+   `EvObjStart` built by the prelude no longer matched.  The session's
+   collision set is now fixed when the prelude loads. *)
+let test_repl_colliding_type_keeps_stdlib_tags_clang () =
+  if clang_available () then begin
+    let session = [
+      "mod UserCharts do";
+      "  type Chart = Chart(Int, Int)";
+      "  fn area(c: Chart): Int do match c do Chart(w, h) -> w * h end end";
+      "end";
+      "mod Probe do";
+      "  fn first(s: String): String do";
+      "    match JsonStream.feed(JsonStream.start(), s) do";
+      "      Ok((Cons(JsonStream.EvObjStart, _), _)) -> \"object-start\"";
+      "      _ -> \"something-else\"";
+      "    end";
+      "  end";
+      "end";
+      "Probe.first(\"{}\")";
+      "UserCharts.area(UserCharts.Chart(6, 7))" ] in
+    let (out, code) = run_repl_session ~env_prefix:"" session in
+    Alcotest.(check int) "colliding type: REPL exit code" 0 code;
+    if not (contains ~needle:"object-start" out) || not (contains ~needle:"42" out) then
+      Alcotest.failf "colliding type: expected object-start and 42, got:\n%s" out
+  end
+
+(* MARCH_REPL_INTERP=0 means the JIT: it used to select the interpreter (any
+   value did), which cannot pass FP32 arrays to C. *)
+let test_repl_interp_zero_is_jit () =
+  if clang_available () then begin
+    let c = Filename.temp_file "repl_ffi_f32" ".c" in
+    let oc = open_out c in
+    output_string oc ffi_f32_c;
+    close_out oc;
+    let session = [
+      "mod F32 do";
+      "  needs Ffi";
+      "  needs IO.Foreign";
+      "  extern \"repl_f32\" : Cap(Ffi) do";
+      "    blocking fn twice(xs: NativeF32Arr): NativeF32Arr = \"repl_test_f32_double\"";
+      "  end";
+      "  fn second_doubled(x: Float): Float do";
+      "    NativeArray.get_f32(twice(NativeArray.make_f32(3, x)), 1)";
+      "  end";
+      "end";
+      "F32.second_doubled(1.25)" ] in
+    let (out, code) =
+      run_repl_session ~args:("--ffi-c " ^ Filename.quote c) ~env_prefix:"MARCH_REPL_INTERP=0" session in
+    (try Sys.remove c with _ -> ());
+    Alcotest.(check int) "MARCH_REPL_INTERP=0: REPL exit code" 0 code;
+    if not (contains ~needle:"2.5" out) then
+      Alcotest.failf "MARCH_REPL_INTERP=0 should run compiled (FP32 FFI), got:\n%s" out
+  end
+
+let test_repl_module_stdlib_ctor_clang () =
+  if clang_available () then begin
+    let session = [
+      "mod Probe do";
+      "  fn first(s: String): String do";
+      "    match JsonStream.feed(JsonStream.start(), s) do";
+      "      Ok((Cons(JsonStream.EvObjStart, _), _)) -> \"object-start\"";
+      "      _ -> \"something-else\"";
+      "    end";
+      "  end";
+      "end";
+      "Probe.first(\"{}\")" ] in
+    let (out, code) = run_repl_session ~env_prefix:"" session in
+    Alcotest.(check int) "stdlib ctor: REPL exit code" 0 code;
+    if not (contains ~needle:"object-start" out) then
+      Alcotest.failf "stdlib ctor: a module's match on a prelude-built EvObjStart failed:\n%s" out
+  end
 
 (* ── fn redefinition sessions ────────────────────────────────────────
    Redefining a REPL `fn` must take effect (Elixir-style rebinding, matching
@@ -1826,6 +2089,30 @@ let () =
         test_repl_named_vault;
     ];
     "repl_session", [
+      Alcotest.test_case "a module's FFI extern runs (clang JIT)" `Slow
+        test_repl_module_extern_clang;
+      Alcotest.test_case "a module matches stdlib constructors (clang JIT)" `Slow
+        test_repl_module_stdlib_ctor_clang;
+      Alcotest.test_case "a same-named type keeps stdlib constructor tags (clang JIT)" `Slow
+        test_repl_colliding_type_keeps_stdlib_tags_clang;
+      Alcotest.test_case "MARCH_REPL_INTERP=0 runs the JIT" `Slow
+        test_repl_interp_zero_is_jit;
+      Alcotest.test_case "a cold start compiles a tiered prelude" `Slow
+        test_repl_tiered_prelude;
+      Alcotest.test_case "a let's right-hand side runs once (clang JIT)" `Slow
+        test_repl_let_once_clang;
+      Alcotest.test_case "a let's right-hand side runs once (ORC JIT)" `Slow
+        test_repl_let_once_orc;
+      Alcotest.test_case "a let's right-hand side runs once (interpreter)" `Quick
+        test_repl_let_once_interp;
+      Alcotest.test_case "module typed at the prompt is callable (clang JIT)" `Slow
+        test_repl_typed_module_clang;
+      Alcotest.test_case "module typed at the prompt is callable (ORC JIT)" `Slow
+        test_repl_typed_module_orc;
+      Alcotest.test_case "module typed at the prompt is callable (interpreter)" `Quick
+        test_repl_typed_module_interp;
+      Alcotest.test_case "imported module is callable (clang JIT)" `Slow
+        test_repl_imported_module_clang;
       Alcotest.test_case "fn redefinition (clang JIT)" `Slow
         test_repl_session_fn_redefinition_clang;
       Alcotest.test_case "fn redefinition (ORC JIT)" `Slow

@@ -182,7 +182,7 @@ let guarded_call (kind : [ `Word | `Float | `Void ]) (fptr : nativeint) : int64 
       raise (Fragment_panicked msg)
     end else Jit.call_void_to_int g.g_result
 
-let create ~runtime_so ?(clang="clang") () =
+let create ~runtime_so ?(clang="clang") ?(extra_libs = []) () =
   (* Per-process artifact dir.  A single shared "march_jit" dir raced when
      several JIT sessions ran concurrently (dune executes the test runners in
      parallel): one process's cleanup rmdir'd the dir while another's clang
@@ -232,6 +232,15 @@ let create ~runtime_so ?(clang="clang") () =
   end;
   (* Load the runtime .so first so its symbols are globally available *)
   let rt_handle = Jit.dlopen runtime_so in
+  (* Then the project's FFI shim, if any: a fragment calling an `extern`
+     (a module's BLAS binding) resolves its C symbol from the global
+     namespace, under ORC and clang+dlopen alike.  The interpreter loads the
+     shim only on its own first extern call, which a JIT session never makes. *)
+  List.iter (fun lib ->
+      try ignore (Jit.dlopen lib)
+      with Failure msg ->
+        Printf.eprintf "march JIT: could not load %s (%s); extern calls will fail\n%!" lib msg)
+    extra_libs;
   (* The printer's runtime atom-name source (see [atom_lits]).  A runtime
      too old to export it just leaves the printer on its own table. *)
   (try atom_name_fn := Jit.dlsym rt_handle "march_atom_name_cstr"
@@ -1345,8 +1354,16 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
       if new_fns <> [] then begin
         ignore (next_id ctx);
         let sw = fresh_wrap_state ctx in
+        (* The session's types (which now end with this module's), as
+           [run_expr]/[run_decl] emit with:
+           constructor tags are assigned first-wins over this list, so a
+           module emitted with only its own types numbered a stdlib type's
+           constructors differently from the prelude that builds its values
+           (a JsonStream `EvObjStart` built by the prelude never matched in
+           the module's code). *)
         let ir = with_prior_fns ctx @@ fun () -> March_tir.Llvm_emit.emit_fns_fragment
-          ~types:tir.March_tir.Tir.tm_types ~fns:new_fns ~extern_fns
+          ~types:ctx.loaded_tir_types ~fns:new_fns ~extern_fns
+          ~ffi_externs:tir.March_tir.Tir.tm_externs
           ~session_wraps:sw ~repl:true () in
         (try
           ignore (compile_fragment ctx ir);
@@ -1844,6 +1861,26 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
     Hashtbl.replace ctx.global_tir_tys bind_name main_fn.fn_ret_ty
   end
 
+(** Fix the session's collision set to the one the prelude's types give,
+    which is the set the prelude .so was compiled with (see
+    [March_tir.Collision_set.frozen]): every later fragment then numbers and
+    lays out the prelude's types as the prelude did, whatever same-named types
+    the session adds. *)
+let freeze_collisions ctx =
+  March_tir.Collision_set.frozen :=
+    Some (March_tir.Collision_set.compute_from ctx.loaded_tir_types)
+
+(** Whether a cold start compiles the stdlib prelude optimized before the
+    session starts (the old behaviour, and what [MARCH_JIT_PRELUDE_SYNC=1]
+    asks for), or tiered: unoptimized for this session (about a third of the
+    compile time) while an optimized build runs detached and fills the cache
+    for later sessions.  Tiered by default: the first REPL or notebook on a
+    new toolchain spent most of its start-up in this one compile. *)
+let prelude_sync () =
+  match Sys.getenv_opt "MARCH_JIT_PRELUDE_SYNC" with
+  | Some ("" | "0") | None -> false
+  | Some _ -> true
+
 (** Pre-compile stdlib functions to a cached .so, keyed by a content hash
     of the stdlib source files.
 
@@ -1965,6 +2002,7 @@ let precompile_stdlib ctx
          wrong rendering. *)
       register_type_defs ctx cached_types;
       ctx.loaded_tir_types <- cached_types @ ctx.loaded_tir_types;
+      freeze_collisions ctx;
       ctx.handles <- handle :: ctx.handles;
       (* Read function names and mark as compiled.  (The file once ended
          with a "lambda_counter=N" sentinel for the global defun counter;
@@ -2016,8 +2054,13 @@ let precompile_stdlib ctx
           ~types:tir.March_tir.Tir.tm_types ~fns:stdlib_fns
           ~session_wraps:sw ~repl:true () in
         let n = next_id ctx in
-        let ll_path = Filename.concat ctx.tmp_dir
-          (Printf.sprintf "stdlib_prelude_%d.ll" n) in
+        (* Tiered compile (see [prelude_sync] below): the optimized build
+           runs after this process may have exited, so its input lives in
+           the cache dir, not the per-process tmp dir. *)
+        let sync = prelude_sync () in
+        let ll_path =
+          if sync then Filename.concat ctx.tmp_dir (Printf.sprintf "stdlib_prelude_%d.ll" n)
+          else Printf.sprintf "%s.%d.ll" so_path (Unix.getpid ()) in
         let oc = open_out ll_path in
         output_string oc ir;
         close_out oc;
@@ -2040,21 +2083,54 @@ let precompile_stdlib ctx
            reintroduce it here. *)
         (* -Xlinker rather than -Wl,: clang splits -Wl, arguments on commas,
            which would tear a cache path containing one into bogus flags. *)
-        let install_name =
+        let install_name_for path =
           if is_macos ()
           then Printf.sprintf " -Xlinker -install_name -Xlinker %s"
-                 (Filename.quote so_path)
+                 (Filename.quote path)
           else "" in
-        let cmd = Printf.sprintf "%s -shared -fPIC -O1%s%s%s -o %s %s 2>&1"
-          ctx.clang ctx.undef_flag ctx.rt_link install_name so_tmp ll_path in
+        (* Synchronous: the optimized build, published to the cache below.
+           Tiered: an unoptimized build in this session's tmp dir, about a
+           third of the compile time, used by this session only. *)
+        let session_so =
+          if sync then so_tmp
+          else Filename.concat ctx.tmp_dir "stdlib_prelude_session.so" in
+        let opt_level = if sync then "-O1" else "-O0" in
+        let cmd = Printf.sprintf "%s -shared -fPIC %s%s%s%s -o %s %s 2>&1"
+          ctx.clang opt_level ctx.undef_flag ctx.rt_link
+          (install_name_for (if sync then so_path else session_so))
+          (Filename.quote session_so) (Filename.quote ll_path) in
+        (* The optimized build for later sessions, detached so it outlives
+           this one: compile, publish the .so atomically, remove its input.
+           A lock file (stale after 10 minutes) keeps concurrent cold
+           sessions from each starting one. *)
+        let start_optimized_build () =
+          let lock = so_path ^ ".building" in
+          let fresh_lock =
+            try Unix.time () -. (Unix.stat lock).Unix.st_mtime < 600.
+            with Unix.Unix_error _ -> false in
+          if fresh_lock then (try Sys.remove ll_path with _ -> ())
+          else begin
+            (try close_out (open_out lock) with Sys_error _ -> ());
+            let q = Filename.quote in
+            let script = Printf.sprintf
+              "( %s -shared -fPIC -O1%s%s%s -o %s %s && mv -f %s %s ; rm -f %s %s %s ) >/dev/null 2>&1 &"
+              ctx.clang ctx.undef_flag ctx.rt_link (install_name_for so_path)
+              (q so_tmp) (q ll_path) (q so_tmp) (q so_path) (q ll_path) (q so_tmp) (q lock) in
+            (try
+               let pid = Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; script |]
+                   Unix.stdin Unix.stdout Unix.stderr in
+               ignore (Unix.waitpid [] pid)
+             with Unix.Unix_error _ -> (try Sys.remove ll_path with _ -> ()))
+          end in
         let ic = Unix.open_process_in cmd in
         let errbuf = Buffer.create 256 in
         (try while true do Buffer.add_char errbuf (input_char ic) done
          with End_of_file -> ());
         (match Unix.close_process_in ic with
          | Unix.WEXITED 0 ->
-           (* .ll no longer needed once clang succeeded. *)
-           (try Sys.remove ll_path with _ -> ());
+           (* .ll no longer needed once clang succeeded, unless the
+              optimized build still has to read it. *)
+           if sync then (try Sys.remove ll_path with _ -> ());
            (* Write companion names file: one function name per line.
               Written to a temp and renamed BEFORE the .so is renamed: the
               cache-hit check requires both files, so publishing the .so
@@ -2087,8 +2163,13 @@ let precompile_stdlib ctx
            (* Publish the .so atomically; fall back to loading the temp
               directly if the rename is refused. *)
            let load_path =
-             (try Sys.rename so_tmp so_path; so_path
-              with Sys_error _ -> so_tmp) in
+             if sync then
+               (try Sys.rename so_tmp so_path; so_path
+                with Sys_error _ -> so_tmp)
+             else begin
+               start_optimized_build ();
+               session_so
+             end in
            (* Only mark functions as compiled if the .so was actually loaded.
               If we mark them before dlopen, future fragments would declare them
               as extern and then fail at link time with "symbol not found". *)
@@ -2106,12 +2187,14 @@ let precompile_stdlib ctx
              register_type_defs ctx tir.March_tir.Tir.tm_types;
              ctx.loaded_tir_types <-
                tir.March_tir.Tir.tm_types @ ctx.loaded_tir_types;
+             freeze_collisions ctx;
              commit_wraps ctx sw
            with exn ->
              Printf.eprintf "march JIT: stdlib .so dlopen failed (%s)\n%!"
                (Printexc.to_string exn))
          | _ ->
            (try Sys.remove so_tmp with _ -> ());
+           (try Sys.remove ll_path with _ -> ());
            Printf.eprintf "march JIT: stdlib precompile failed:\n%s\n%!"
              (Buffer.contents errbuf))
       end
@@ -2121,6 +2204,7 @@ let precompile_stdlib ctx
   end
 
 let cleanup ctx =
+  March_tir.Collision_set.frozen := None;
   (* Dispose this session's LLJIT (if it ever created one — clang mode and
      JIT-less tests leave it [None]) BEFORE closing the dl handles, so JIT'd
      code is torn down while the runtime/prelude .sos it references are still

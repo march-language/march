@@ -541,9 +541,70 @@ let load_in_dependency_order (decls : 'd list) (load : 'd -> (unit -> unit) opti
   in
   pass decls
 
+(** The text the REPL shows for a binding the JIT compiled: the bound name
+    compiled as an expression, which reads the binding's slot and formats it
+    as any result is.  Reading the slot, not re-running the right-hand side,
+    keeps the binding's effects (a print, a write) to the one run. *)
+let jit_binding_text jit ~tc_env name =
+  let ty_str =
+    match March_typecheck.Typecheck.StrMap.find_opt name tc_env.March_typecheck.Typecheck.vars with
+    | None -> "?"
+    | Some scheme ->
+      March_typecheck.Typecheck.pp_ty (March_typecheck.Typecheck.repr
+        (March_typecheck.Typecheck.instantiate tc_env.March_typecheck.Typecheck.level tc_env scheme)) in
+  (* The heap printer reads a value through its type's layout, which it gets
+     right for the standard data types but not for every user or native type
+     (a model record holding NativeF32Arr weights crashed it).  Print the
+     value for types made only of these; show anything else by its type. *)
+  let printable = [ "Int"; "Float"; "Bool"; "String"; "Char"; "Unit"; "Atom";
+                    "List"; "Option"; "Result" ] in
+  let words =
+    let buf = Buffer.create 16 and out = ref [] in
+    String.iter (fun c ->
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_'
+        then Buffer.add_char buf c
+        else if Buffer.length buf > 0 then (out := Buffer.contents buf :: !out; Buffer.clear buf))
+      ty_str;
+    if Buffer.length buf > 0 then out := Buffer.contents buf :: !out;
+    !out in
+  let contains_arrow =
+    let n = String.length ty_str in
+    let rec go i = i + 1 < n && ((ty_str.[i] = '-' && ty_str.[i + 1] = '>') || go (i + 1)) in
+    go 0 in
+  (* A function shows as `<fn>`, as the REPL always showed one. *)
+  if contains_arrow then "<fn>"
+  else if words <> [] && List.for_all (fun w -> List.mem w printable) words then begin
+    let e = March_ast.Ast.EVar { txt = name; span = March_ast.Ast.dummy_span } in
+    try snd (March_jit.Repl_jit.run_expr jit ~tc_env (wrap_expr_as_module e))
+    with _ -> "<" ^ ty_str ^ ">"
+  end else "<" ^ ty_str ^ ">"
+
+(** Compile a module's functions into the JIT dylib, so a later compiled
+    fragment can call them: a fragment only declares functions an earlier
+    fragment compiled, so a module the interpreter alone loaded (typed at the
+    prompt, or pulled in by `import`) is an unknown callee to the JIT.
+    [tc_env] is the environment from BEFORE the declaration. *)
+let jit_register_mod jit_ctx ~tc_env (decl : March_ast.Ast.decl) =
+  match jit_ctx, decl with
+  | Some jit, March_ast.Ast.DMod _ ->
+    (try March_jit.Repl_jit.register_module_decl jit ~tc_env decl
+     with exn -> Printf.eprintf "jit: module registration: %s\n%!" (Printexc.to_string exn))
+  | _ -> ()
+
+(** Whether MARCH_REPL_INTERP asks for the interpreter: set to anything but
+    empty, `0`, `false` or `no`.  It used to be any value at all, so
+    `MARCH_REPL_INTERP=0` (how a Scroll notebook turns the interpreter off)
+    still selected it. *)
+let interp_requested () =
+  match Sys.getenv_opt "MARCH_REPL_INTERP" with
+  | None -> false
+  | Some v ->
+    (match String.lowercase_ascii (String.trim v) with
+     | "" | "0" | "false" | "no" -> false
+     | _ -> true)
+
 let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx=(None : March_jit.Repl_jit.t option)) ?(preload_file=None) () =
-  let use_jit = jit_ctx <> None &&
-    Sys.getenv_opt "MARCH_REPL_INTERP" = None in
+  let use_jit = jit_ctx <> None && not (interp_requested ()) in
   let jit_ctx = if use_jit then jit_ctx else None in
   let is_debug = debug_hooks <> None in
   let scroll_mode = Sys.getenv_opt "MARCH_SCROLL_MODE" = Some "1" in
@@ -1108,7 +1169,8 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                            env    := March_eval.Eval.eval_decl !env decl;
                            March_eval.Eval.install_global_tail !env;
                            tc_env := { ntc with errors = March_errors.Errors.create () }
-                         with _ -> ())
+                         with _ -> ());
+                        jit_register_mod jit_ctx ~tc_env:itc decl
                       end
                     ) extra_decls
                   | _ -> ());
@@ -1157,18 +1219,27 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                           | March_ast.Ast.DLet (_, b, _) -> wrap_let_as_module b
                           | _ -> assert false
                         in
-                        (try March_jit.Repl_jit.run_decl jit ~tc_env:!tc_env ~is_fn_decl:false ~bind_name m
-                         with Failure _ -> ());
-                        (* Always update interpreter env (source of truth for value display) *)
-                        env := March_eval.Eval.eval_prompt_decl !env d';
-                        March_eval.Eval.install_global_tail !env;
+                        (* The compiled binding is the binding: the interpreter
+                           evaluates the right-hand side only when the JIT
+                           cannot compile it, so its effects happen once. *)
+                        let jit_ok =
+                          (try March_jit.Repl_jit.run_decl jit ~tc_env:!tc_env ~is_fn_decl:false ~bind_name m; true
+                           with Failure _ -> false) in
+                        if not jit_ok then begin
+                          env := March_eval.Eval.eval_prompt_decl !env d';
+                          March_eval.Eval.install_global_tail !env
+                        end;
                         if tc_ok then
                           tc_env := { new_tc with errors = March_errors.Errors.create () };
-                        let vstr = match List.assoc_opt bind_name !env with
-                          | Some v -> March_eval.Eval.value_to_string v
-                          | None -> "?"
-                        in
-                        if not scroll_mode then Printf.printf "val %s = %s\n%!" bind_name vstr
+                        if not scroll_mode then begin
+                          let vstr =
+                            if jit_ok then jit_binding_text jit ~tc_env:!tc_env bind_name
+                            else match List.assoc_opt bind_name !env with
+                              | Some v -> March_eval.Eval.value_to_string v
+                              | None -> "?"
+                          in
+                          Printf.printf "val %s = %s\n%!" bind_name vstr
+                        end
                       | _ ->
                         env := March_eval.Eval.eval_prompt_decl !env d';
                         March_eval.Eval.install_global_tail !env;
@@ -1184,6 +1255,8 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                                      | March_ast.Ast.DTransitions _) ->
                            March_jit.Repl_jit.register_user_type_decl jit d'
                          | _ -> ());
+                        (* A module typed at the prompt. *)
+                        if tc_ok then jit_register_mod jit_ctx ~tc_env:input_tc d';
                         if not scroll_mode then
                         (match d' with
                          | March_ast.Ast.DFn (def, _) ->
@@ -1411,8 +1484,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
 
 (** Full TUI REPL loop using notty two-pane layout. *)
 let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx=(None : March_jit.Repl_jit.t option)) ?(preload_file=None) () =
-  let use_jit = jit_ctx <> None &&
-    Sys.getenv_opt "MARCH_REPL_INTERP" = None in
+  let use_jit = jit_ctx <> None && not (interp_requested ()) in
   let jit_ctx = if use_jit then jit_ctx else None in
   let is_debug = debug_hooks <> None in
   let hist     = History.create ~max_size:(history_size ()) in
@@ -1709,11 +1781,13 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
            let ictx = March_errors.Errors.create () in
            let itc  = { !tc_env with errors = ictx } in
            let ntc  = March_typecheck.Typecheck.check_decl itc decl in
-           if not (March_errors.Errors.has_errors ictx) then
+           if not (March_errors.Errors.has_errors ictx) then begin
              (try env    := March_eval.Eval.eval_decl !env decl;
                   March_eval.Eval.install_global_tail !env;
                   tc_env := { ntc with errors = March_errors.Errors.create () }
-              with _ -> ())
+              with _ -> ());
+             jit_register_mod jit_ctx ~tc_env:itc decl
+           end
          ) extra_decls
        | _ -> ());
       let input_ctx = March_errors.Errors.create () in
@@ -1768,15 +1842,22 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
                | March_ast.Ast.DLet (_, b, _) -> wrap_let_as_module b
                | _ -> assert false
              in
-             (try March_jit.Repl_jit.run_decl jit ~tc_env:!tc_env ~is_fn_decl:false ~bind_name m
-              with Failure _ -> ());
-             env := capture_stdout (fun () -> March_eval.Eval.eval_prompt_decl !env d');
-             March_eval.Eval.install_global_tail !env;
+             (* As the line REPL: the interpreter runs the binding only when
+                the JIT cannot compile it. *)
+             let jit_ok =
+               (try March_jit.Repl_jit.run_decl jit ~tc_env:!tc_env ~is_fn_decl:false ~bind_name m; true
+                with Failure _ -> false) in
+             if not jit_ok then begin
+               env := capture_stdout (fun () -> March_eval.Eval.eval_prompt_decl !env d');
+               March_eval.Eval.install_global_tail !env
+             end;
              if tc_ok then
                tc_env := { new_tc with errors = March_errors.Errors.create () };
-             let vstr = match List.assoc_opt bind_name !env with
-               | Some v -> March_eval.Eval.value_to_string v
-               | None -> "?"
+             let vstr =
+               if jit_ok then jit_binding_text jit ~tc_env:!tc_env bind_name
+               else match List.assoc_opt bind_name !env with
+                 | Some v -> March_eval.Eval.value_to_string v
+                 | None -> "?"
              in
              add_line Notty.A.empty (Printf.sprintf "val %s = %s" bind_name vstr)
            | _ ->
@@ -1792,6 +1873,8 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
                           | March_ast.Ast.DTransitions _) ->
                 March_jit.Repl_jit.register_user_type_decl jit d'
               | _ -> ());
+             (* A module typed at the prompt. *)
+             if tc_ok then jit_register_mod jit_ctx ~tc_env:input_tc d';
              let out = match d' with
                | March_ast.Ast.DFn (def, _) ->
                  Printf.sprintf "val %s = <fn>" def.fn_name.txt

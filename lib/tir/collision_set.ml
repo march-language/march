@@ -24,7 +24,7 @@ let type_def_name : Tir.type_def -> string = function
 
 (** short_name -> list of full (qualified-or-bare) declaring names, ONLY for
     short names declared 2+ times. *)
-let compute (type_defs : Tir.type_def list) : (string, string list) Hashtbl.t =
+let compute_from (type_defs : Tir.type_def list) : (string, string list) Hashtbl.t =
   let by_short : (string, string list) Hashtbl.t = Hashtbl.create 16 in
   List.iter (fun td ->
       let name = type_def_name td in
@@ -53,6 +53,25 @@ let compute (type_defs : Tir.type_def list) : (string, string list) Hashtbl.t =
     The user type itself still collides, so it is Boxed and globally tagged
     everywhere. *)
 let builtin_adt_names = [ "Option"; "Result"; "List" ]
+
+(** A REPL/JIT session's collision set, fixed when its precompiled stdlib
+    prelude is loaded.  Whether a type collides decides its constructor tags
+    and whether it may be unboxed, and the prelude was compiled with the set
+    its own types give.  Recomputed per fragment, the set changed as soon as
+    a session declared or imported a type sharing a short name with a stdlib
+    type (a notebook's `Chart` beside `Plot.Chart`): the stdlib type became
+    colliding, was renumbered, and code compiled afterwards no longer matched
+    the values the prelude built (a JsonStream `EvObjStart` never matched).
+    While set, [compute] returns it, so every fragment of the session agrees
+    with the prelude; a type new to the session that shares a short name
+    only with other new types is treated as not colliding.  [None] in any
+    ordinary compile. *)
+let frozen : (string, string list) Hashtbl.t option ref = ref None
+
+let compute (type_defs : Tir.type_def list) : (string, string list) Hashtbl.t =
+  match !frozen with
+  | Some cs -> cs
+  | None -> compute_from type_defs
 
 let is_colliding (cs : (string, string list) Hashtbl.t) (name : string) : bool =
   not (List.mem name builtin_adt_names) && Hashtbl.mem cs (short_name name)

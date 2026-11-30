@@ -28,8 +28,11 @@ exception Fragment_panicked of string
 
 (** Create a JIT context.
     [runtime_so] is the path to the pre-compiled march_runtime.so.
-    [clang] is the clang binary path (default "clang"). *)
-val create : runtime_so:string -> ?clang:string -> unit -> t
+    [clang] is the clang binary path (default "clang").
+    [extra_libs]: shared libraries to load globally after the runtime, so
+    compiled fragments resolve their symbols: the FFI shim holding a
+    project's `extern` C functions (`--ffi-c`/`--ffi-link`). *)
+val create : runtime_so:string -> ?clang:string -> ?extra_libs:string list -> unit -> t
 
 (** Number of IR fragments compiled so far in this session.  Exposed for
     tests: it lets them assert that an identical :reset-style replay of a

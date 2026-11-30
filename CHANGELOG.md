@@ -19,6 +19,63 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Changed
+
+- **`forge notebook serve` runs a notebook in its project.** It finds the nearest
+  `forge.toml` at or above the notebook (before, only one in the notebook's own
+  directory, creating one there when absent, so a notebook in a project's
+  `examples/` got an empty manifest beside it). Cells can import the project's `lib/`
+  and its dependencies, including registry dependencies (before, path and git
+  only, and not the project's own `lib/`), with its dependency grants; use the
+  toolchain the project pins; and run from the project root. The project's paths,
+  grants and native code (`[[ffi]]` sources, linked libraries, Rust crates) reach
+  the cells' REPL only, not the compile of the Scroll server.
+
+### Changed
+
+- **The REPL starts sooner on a new toolchain.** Its first start built the runtime
+  library with one sequential compile and the compiled standard library at `-O1`
+  before evaluating anything (most of a minute). The runtime's C files now compile
+  in parallel, and with no compiled standard library cached the REPL compiles an
+  unoptimized one for the session while an optimized build fills the cache in the
+  background (`MARCH_JIT_PRELUDE_SYNC=1` restores the old order). `forge toolchain
+  install` and `forge toolchain use` build both caches in the background, so the
+  first REPL or notebook afterwards starts warm (`MARCH_TOOLCHAIN_NO_WARMUP=1`
+  skips this).
+
+### Fixed
+
+- **A `let` at the REPL runs its right-hand side once.** Under the REPL JIT a simple
+  `let` binding was compiled and run, then evaluated again by the interpreter to
+  display it, so its effects happened twice: `let x = println("a")` printed `a`
+  twice. The interpreter now runs a binding only when the JIT cannot compile it.
+- **The REPL JIT runs library code that calls C.** A module compiled into a JIT
+  session (typed at the prompt or imported) now declares its `extern` C functions,
+  and the project's FFI shim is loaded for compiled fragments, so a library's BLAS
+  binding works from the REPL and from Scroll notebook cells.
+- **REPL JIT constructor tags stay consistent with the precompiled stdlib.** A
+  type sharing a short name with a stdlib type (a module's `Chart` beside
+  `Plot.Chart`), or a module emitted with only its own types, renumbered stdlib
+  constructors in later fragments, so a value the stdlib built (a JsonStream
+  event) failed to match. A session's collision set is now fixed when its stdlib
+  prelude loads.
+- **`MARCH_REPL_INTERP=0` selects the JIT.** Any value used to select the
+  interpreter.
+- **Interpreter FFI with more than one static library.** A project with two Rust
+  `[[ffi.rust]]` crates (each bundling the Rust standard library) failed to link
+  its interpreter FFI shim, so none of its externs ran; each archive now gets a
+  shared library of its own.
+- **The REPL no longer waits forever after a comment containing `do`.** Block
+  depth ignores keywords in comments and string literals.
+- **The REPL shows the type of a compiled binding it cannot safely print** (a
+  model record holding native arrays) instead of crashing.
+- **The REPL JIT can call a module typed at the prompt or imported.** Calling a
+  function of a `mod` typed at the prompt, or of a module `import` loaded from
+  `MARCH_LIB_PATH`, failed with `Unknown_callee` under the REPL JIT (both
+  backends); only the interpreter (`MARCH_REPL_INTERP=1`) ran it. Such a module's
+  function named like an interface method (`Chart.show(c)`) also ran the
+  interface's method (`Show`) instead of the module's own function.
+
 ### Documentation
 
 - Updated the capability reference, cookbook, audit, enforcement, and threat

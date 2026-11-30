@@ -112,6 +112,17 @@ val variant_ctor_tags :
   Tir.type_def list ->
   (string, int list) Hashtbl.t
 
+(** Map each user `extern` to its C symbol and signature in the ctx, so calls
+    emit as direct C calls (shared with the REPL's fragment emitter). *)
+val register_externs : Llvm_ctx.ctx -> Tir.extern_decl list -> unit
+
+(** Append a `declare` for each user `extern` (and the helpers `blocking` /
+    `raises` externs call) to a buffer already holding the preamble; returns
+    the C symbols the preamble itself declared. *)
+val emit_extern_declares :
+  ?target:target_config -> Llvm_ctx.ctx -> Buffer.t -> Tir.extern_decl list ->
+  (string, unit) Hashtbl.t
+
 val build_ctor_info :
   Llvm_ctx.ctx -> Tir.tir_module -> unit
 
