@@ -2910,7 +2910,7 @@ let handle_in_message (env : env) (msg_ty : ty) : string option =
        | _ -> (match first (in_ast seen) args with Some h -> Some h | None -> in_decl seen c.txt))
     | Ast.TyTuple ts -> first (in_ast seen) ts
     | Ast.TyRecord fs -> first (fun (_, t) -> in_ast seen t) fs
-    | Ast.TyLinear (_, t) | Ast.TyScoped t -> in_ast seen t
+    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) -> in_ast seen t
     | Ast.TyRefine (t, _, _) -> in_ast seen t
     | Ast.TyArrow _ | Ast.TyVar _ | Ast.TyNat _ | Ast.TyNatOp _ | Ast.TyChan _ -> None
   and in_decl seen n =

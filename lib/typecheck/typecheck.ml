@@ -6535,7 +6535,7 @@ let warn_unused_params env (params : Ast.fn_param list) (body : Ast.expr) _fn_sp
     | Ast.TyCon (_, ts) | Ast.TyTuple ts -> List.concat_map refine_uses ts
     | Ast.TyArrow (a, b) | Ast.TyNatOp (_, a, b) -> refine_uses a @ refine_uses b
     | Ast.TyRecord fs -> List.concat_map (fun (_, t) -> refine_uses t) fs
-    | Ast.TyLinear (_, t) | Ast.TyScoped t -> refine_uses t
+    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) -> refine_uses t
     | Ast.TyVar _ | Ast.TyNat _ | Ast.TyChan _ -> []
   in
   let param_tys = List.filter_map (function
@@ -6635,7 +6635,7 @@ let signature_tyvar_span (def : Ast.fn_def) v =
     | Ast.TyArrow (a, b) | Ast.TyNatOp (_, a, b) ->
       (match find a with Some s -> Some s | None -> find b)
     | Ast.TyRecord fs -> List.find_map (fun (_, t) -> find t) fs
-    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> find t
+    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) | Ast.TyRefine (t, _, _) -> find t
   in
   let params = match def.fn_clauses with
     | c :: _ -> List.filter_map (function
@@ -7352,7 +7352,7 @@ let register_impl_shape ?(decl_module="") env (idef : Ast.impl_def) =
     | Ast.TyRecord fs      ->
       TRecord (List.map (fun ((n : Ast.name), ft) -> (n.txt, lenient_ty ft)) fs)
     | Ast.TyLinear (l, t') -> TLin (l, lenient_ty t')
-    | Ast.TyScoped t' -> lenient_ty t'
+    | Ast.TyScoped t' | Ast.TyNeeds (t', _) -> lenient_ty t'
     | Ast.TyNat _ | Ast.TyNatOp _ | Ast.TyChan _ -> fresh_var 1
     | Ast.TyRefine (base, _, _) -> lenient_ty base
   in
@@ -13201,7 +13201,7 @@ let check_nonregular_types (errors : Err.ctx) (decls : Ast.decl list) : unit =
       1 + List.fold_left (fun m a -> max m (depth a)) 0 args
     | Ast.TyArrow (a, b) | Ast.TyNatOp (_, a, b) -> 1 + max (depth a) (depth b)
     | Ast.TyRecord fs -> 1 + List.fold_left (fun m (_, a) -> max m (depth a)) 0 fs
-    | Ast.TyLinear (_, a) | Ast.TyScoped a | Ast.TyRefine (a, _, _) -> depth a
+    | Ast.TyLinear (_, a) | Ast.TyScoped a | Ast.TyNeeds (a, _) | Ast.TyRefine (a, _, _) -> depth a
     | Ast.TyVar _ | Ast.TyNat _ | Ast.TyChan _ -> 1
   in
   let rec subst (s : (string * Ast.ty) list) (t : Ast.ty) : Ast.ty =
@@ -13213,6 +13213,8 @@ let check_nonregular_types (errors : Err.ctx) (decls : Ast.decl list) : unit =
     | Ast.TyRecord fs -> Ast.TyRecord (List.map (fun (n, a) -> (n, subst s a)) fs)
     | Ast.TyLinear (l, a) -> Ast.TyLinear (l, subst s a)
     | Ast.TyScoped a -> Ast.TyScoped (subst s a)
+
+    | Ast.TyNeeds (a, es) -> Ast.TyNeeds (subst s a, es)
     | Ast.TyRefine (a, b, p) -> Ast.TyRefine (subst s a, b, p)
     | Ast.TyNatOp (o, a, b) -> Ast.TyNatOp (o, subst s a, subst s b)
     | Ast.TyNat _ | Ast.TyChan _ -> t
@@ -13261,7 +13263,7 @@ let check_nonregular_types (errors : Err.ctx) (decls : Ast.decl list) : unit =
             | Ast.TyCon (_, args) | Ast.TyTuple args -> List.iter visit args
             | Ast.TyArrow (a, b) | Ast.TyNatOp (_, a, b) -> visit a; visit b
             | Ast.TyRecord fs -> List.iter (fun (_, a) -> visit a) fs
-            | Ast.TyLinear (_, a) | Ast.TyScoped a | Ast.TyRefine (a, _, _) -> visit a
+            | Ast.TyLinear (_, a) | Ast.TyScoped a | Ast.TyNeeds (a, _) | Ast.TyRefine (a, _, _) -> visit a
             | Ast.TyVar _ | Ast.TyNat _ | Ast.TyChan _ -> ()
         in
         visit (Ast.TyCon (name, List.map (fun p -> Ast.TyVar p) params));
@@ -14028,7 +14030,7 @@ let check_capture_escapes ~(raise_on_failure : bool) (env : env) (errors : Err.c
         | Ast.TyArrow (a, b) -> (match go a with Some s -> Some s | None -> go b)
         | Ast.TyTuple ts -> List.find_map go ts
         | Ast.TyRecord fs -> List.find_map (fun (_, t) -> go t) fs
-        | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> go t
+        | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) | Ast.TyRefine (t, _, _) -> go t
         | Ast.TyNatOp (_, a, _) -> go a
         | Ast.TyNat _ | Ast.TyChan _ -> None
       in
@@ -14036,6 +14038,7 @@ let check_capture_escapes ~(raise_on_failure : bool) (env : env) (errors : Err.c
     in
     match t with
     | Ast.TyScoped t -> Some (Option.value ~default:Ast.dummy_span (first t))
+    | Ast.TyNeeds (t, _) -> scoped_span t
     | Ast.TyCon (_, args) -> List.find_map scoped_span args
     | Ast.TyArrow (a, b) -> (match scoped_span a with Some s -> Some s | None -> scoped_span b)
     | Ast.TyTuple ts -> List.find_map scoped_span ts

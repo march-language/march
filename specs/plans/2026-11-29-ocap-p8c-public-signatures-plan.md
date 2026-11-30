@@ -34,7 +34,7 @@ attributes, as 8b did for `scoped`.
 - Stdlib: `List`, `Map`, `Seq`, `Enum`, `Option`, `Result`, `Task`, `HttpServer` handlers,
   `Check`, and every interface with a function-typed method migrate in the same change.
 
-## Open choices (the user's; recommendations first)
+## Open choices (answered 2026-11-29: the user took all three recommendations)
 
 1. **A public function's unannotated parameter** (`fn async(f) do`, `fn map(seq, f) do`: most of
    `Seq`, `Task`, and many user modules). *Recommended:* inferred, like a private function's;

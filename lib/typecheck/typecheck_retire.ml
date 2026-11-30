@@ -189,7 +189,7 @@ let rec retired_in_ty (acc : (Ast.span * string) list) (t : Ast.ty) =
     | Ast.TyCon (_, ts) | Ast.TyTuple ts -> List.fold_left retired_in_ty acc ts
     | Ast.TyArrow (a, b) | Ast.TyNatOp (_, a, b) -> retired_in_ty (retired_in_ty acc a) b
     | Ast.TyRecord fs -> List.fold_left (fun acc (_, t) -> retired_in_ty acc t) acc fs
-    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> retired_in_ty acc t
+    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) | Ast.TyRefine (t, _, _) -> retired_in_ty acc t
     | Ast.TyVar _ | Ast.TyNat _ | Ast.TyChan _ -> acc)
 
 (* ── Walking the declarations ────────────────────────────────────────────── *)

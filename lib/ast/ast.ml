@@ -27,6 +27,15 @@ type linearity =
                       before the program runs ([March_desugar.Ghost]).  Never
                       the qualifier of a type ([TyLinear]). *)
 
+(** The capture variables a function's clause lists (`needs c`, ocap phase
+    8c), recorded by the parser as attributes "needs_var:<name>". *)
+let needs_vars_of_attrs (attrs : string list) : string list =
+  let pre = "needs_var:" in
+  let n = String.length pre in
+  List.filter_map
+    (fun a -> if String.length a > n && String.sub a 0 n = pre then Some (String.sub a n (String.length a - n)) else None)
+    attrs
+
 (** The 0-based indices of a function's parameters whose callback type has a
     `scoped` parameter, from the attributes desugar writes ("scoped_param:<i>"). *)
 let scoped_params_of_attrs (attrs : string list) : int list =
@@ -197,6 +206,13 @@ and ty =
         function parameter's arrow and records the attribute
         ["scoped_param:<index>"] on the function; one left anywhere else is
         the typechecker's [scoped_misplaced] error. *)
+  | TyNeeds of ty * needs_elem list
+    (** [T needs S], a capture set written in a type (ocap phase 8c):
+        [a -> b needs c] (bound to the nearest arrow), [(Client needs
+        IO.NetConnect("h"))].  The elements are scopes, capture variables, and
+        the names of the function's parameters (design §3, §5).  An empty
+        list is [needs ()].  The HM typechecker ignores it; the capture pass
+        reads it from a public function's signature. *)
   | TyNat of int                     (** Type-level natural literal: 3 *)
   | TyNatOp of nat_op * ty * ty      (** Type-level arithmetic: n + m, n * m *)
   | TyChan of name * name            (** Session-typed channel endpoint: Chan(Role, Protocol) *)
@@ -207,6 +223,12 @@ and ty =
         the decidable fragment in the typechecker, not the parser. *)
 
 (** Type-level natural number operations. *)
+and needs_elem =
+  | NeedsVar of name
+    (** a capture variable, or a parameter's name: lower case *)
+  | NeedsScope of name list * string option
+    (** a scope, as a [needs] clause writes one: [IO.FileRead("/srv/")] *)
+
 and nat_op =
   | NatAdd  (** + *)
   | NatMul  (** * *)
@@ -618,6 +640,19 @@ let pp_literal fmt = function
 
 let show_literal x = Format.asprintf "%a" pp_literal x
 
+(* A capture set as written: one element bare, several in parentheses
+    ([needs c], [needs (c, IO.Console)]), none as [needs ()]. *)
+let show_needs_elem = function
+  | NeedsVar n -> n.txt
+  | NeedsScope (path, scope) ->
+    String.concat "." (List.map (fun (n : name) -> n.txt) path)
+    ^ (match scope with Some s -> "(" ^ s ^ ")" | None -> "")
+
+let show_needs (es : needs_elem list) : string =
+  match es with
+  | [ e ] -> show_needs_elem e
+  | es -> "(" ^ String.concat ", " (List.map show_needs_elem es) ^ ")"
+
 (** Surface type expression renderer — used in LSP hover and error messages. *)
 let rec show_ty = function
   | TyCon (n, []) -> n.txt
@@ -636,6 +671,7 @@ let rec show_ty = function
     let fs = List.map (fun (n, t) -> Printf.sprintf "%s : %s" n.txt (show_ty t)) flds in
     Printf.sprintf "{ %s }" (String.concat ", " fs)
   | TyScoped t -> "scoped " ^ show_ty t
+  | TyNeeds (t, es) -> Printf.sprintf "%s needs %s" (show_ty t) (show_needs es)
   | TyLinear (Linear, t) -> "linear " ^ show_ty t
   | TyLinear (Affine, t) -> "affine " ^ show_ty t
   | TyLinear ((Unrestricted | Ghost), t) -> show_ty t
@@ -751,7 +787,7 @@ let rec inspect_unprintable_ty (t : ty) : bool =
   | TyArrow _ | TyVar _ | TyChan _ -> true
   | TyCon (_, args) | TyTuple args -> List.exists inspect_unprintable_ty args
   | TyRecord fs -> List.exists (fun (_, t) -> inspect_unprintable_ty t) fs
-  | TyLinear (_, t) | TyScoped t | TyRefine (t, _, _) -> inspect_unprintable_ty t
+  | TyLinear (_, t) | TyScoped t | TyNeeds (t, _) | TyRefine (t, _, _) -> inspect_unprintable_ty t
   | TyNat _ | TyNatOp _ -> false
 
 (** The text such a field renders as; [None] means it prints normally. *)

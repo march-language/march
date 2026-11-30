@@ -317,6 +317,10 @@ let rec fmt_ty = function
   | TyLinear (lin, t)        ->
     (match lin with Unrestricted | Ghost -> "" | Linear -> "linear " | Affine -> "affine ") ^ fmt_ty t
   | TyScoped t               -> "scoped " ^ fmt_ty_atom t
+  (* Parenthesised except an arrow's own set, which a parameter position
+     reads bare; a return position goes through [fmt_ty_atom]. *)
+  | TyNeeds ((TyArrow _ as t), es) -> fmt_ty t ^ " needs " ^ show_needs es
+  | TyNeeds (t, es)          -> Printf.sprintf "(%s needs %s)" (fmt_ty t) (show_needs es)
   | TyNat n                  -> string_of_int n
   | TyNatOp (op, a, b)       ->
     let s = match op with NatAdd -> "+" | NatMul -> "*" in
@@ -331,7 +335,10 @@ let rec fmt_ty = function
   | TyRefine (base, Some n, pred) ->
     Printf.sprintf "{ %s : %s | %s }" n.txt (fmt_ty base) (!fmt_pred_ref pred)
 
-and fmt_ty_atom t = match t with TyArrow _ -> Printf.sprintf "(%s)" (fmt_ty t) | _ -> fmt_ty t
+and fmt_ty_atom t = match t with
+  | TyArrow _ -> Printf.sprintf "(%s)" (fmt_ty t)
+  | TyNeeds (TyArrow _ as a, es) -> Printf.sprintf "(%s needs %s)" (fmt_ty a) (show_needs es)
+  | _ -> fmt_ty t
 
 and fmt_tys tys = String.concat ", " (List.map fmt_ty tys)
 
@@ -1620,13 +1627,22 @@ and emit_fn ctx fn =
   let kw  = if List.mem "ghost" fn.fn_attrs then "ghost " ^ kw else kw in
   let ret = match fn.fn_ret_ty with
     | None   -> ""
+    (* A set on the result type needs parentheses: a bare trailing `needs` is the clause. *)
+    | Some (TyNeeds _ as t) -> Printf.sprintf " : %s" (fmt_ty_atom t)
     | Some t -> Printf.sprintf " : %s" (fmt_ty t)
   in
   (* A per-function `needs` bound rides on the return annotation: printed on
      every clause of a multi-head function, like the return type, which the
      parser's clause merge accepts because the bounds are identical.
      Dropping it would silently widen the function to its module's needs. *)
-  let ret = ret ^ fmt_fn_needs fn.fn_needs in
+  (* The clause's capture variables (ocap phase 8c) ride in attributes; they
+     print back in the clause, after its capabilities. *)
+  let ret =
+    match fmt_fn_needs fn.fn_needs, needs_vars_of_attrs fn.fn_attrs with
+    | c, [] -> ret ^ c
+    | "", vs -> ret ^ " needs " ^ String.concat ", " vs
+    | c, vs -> ret ^ c ^ ", " ^ String.concat ", " vs
+  in
   (match fn.fn_doc with
    | None -> ()
    | Some doc ->
@@ -1676,7 +1692,7 @@ and emit_fn ctx fn =
             | None -> a)
         in
         line ctx (Printf.sprintf "@[%s]" text))
-      (List.filter (fun a -> a <> "ghost") fn.fn_attrs)
+      (List.filter (fun a -> a <> "ghost" && needs_vars_of_attrs [ a ] = []) fn.fn_attrs)
   in
   match fn.fn_clauses with
   | [] -> ()

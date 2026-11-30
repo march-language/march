@@ -419,6 +419,59 @@ let test_scoped_parses () =
   Alcotest.(check int) ("checks clean:\n" ^ out) 0 rc;
   Alcotest.(check bool) "no warning about the marker" false (contains out "scoped")
 
+(* Phase 8c: capture sets written in types, and capture variables in a
+   function's clause. *)
+let signature_forms =
+  "  type Sink = Sink(String -> Result((), CapError) needs IO.Console)\n\
+  \  type Box = Box(String -> Int needs (c, IO.Console), Int)\n\
+  \  fn each(xs : List(a), f : a -> b needs c) : () needs c do\n\
+  \    let _ = List.map(xs, f)\n\
+  \    ()\n\
+  \  end\n\
+  \  fn compose(f : b -> d needs p, g : a -> b needs q) : (a -> d needs (p, q)) do\n\
+  \    fn x -> f(g(x))\n\
+  \  end\n\
+  \  fn mk() : (Sink needs IO.Console) do Sink(fn s -> println(s)) end\n\
+  \  fn pure(f : Int -> Int needs ()) : Int needs (), c do f(1) end\n"
+
+let test_signature_forms_parse () =
+  let rc, out = march (signature_forms ^ "  fn main() do () end") in
+  Alcotest.(check int) ("checks clean:\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("no attribute warning:\n" ^ out) false (contains out "needs_var")
+
+(* `needs c` alone is no run-time limit: the function may still print. *)
+let test_clause_of_variables_sets_no_limit () =
+  let rc, out =
+    march ~needs:"IO.Console" ~flags:""
+      "  fn apply(f : Int -> Int needs c, x : Int) : Int needs c do\n\
+      \    let _ = println(\"applying\")\n\
+      \    f(x)\n\
+      \  end\n\
+      \  fn main() do\n\
+      \    println(int_to_string(apply(fn n -> n + 1, 41)))\n\
+      \  end"
+  in
+  Alcotest.(check int) ("runs:\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("prints both lines:\n" ^ out) true (contains out "applying" && contains out "42")
+
+let test_signature_forms_format () =
+  let d = Lazy.force work_dir in
+  let file = Filename.concat d "fmt_sets.march" in
+  let src = "mod FmtSets do\n  needs IO\n" ^ signature_forms ^ "end\n" in
+  Out_channel.with_open_bin file (fun oc -> output_string oc src);
+  let once () =
+    ignore (Sys.command (Printf.sprintf "cd %s && HOME=%s %s --fmt --check %s > /dev/null 2>&1" (Filename.quote d)
+      (Filename.quote (Filename.concat d "home")) (Filename.quote compiler_exe) (Filename.quote file)));
+    In_channel.with_open_bin file In_channel.input_all
+  in
+  let a = once () in
+  let b = once () in
+  Alcotest.(check string) "the formatter is idempotent" a b;
+  List.iter
+    (fun frag -> Alcotest.(check bool) (Printf.sprintf "keeps %S:\n%s" frag a) true (contains a frag))
+    [ "f : a -> b needs c) : () needs c do"; ": (a -> d needs (p, q)) do"; ": (Sink needs IO.Console) do";
+      "needs (), c do"; "Box(String -> Int needs (c, IO.Console), Int)" ]
+
 let test_scoped_is_still_a_name () =
   let rc, out =
     march ~flags:""
@@ -742,6 +795,10 @@ let tests =
       [ Alcotest.test_case "the marker parses in a callback type" `Quick test_scoped_parses;
         Alcotest.test_case "scoped is still an ordinary name" `Quick test_scoped_is_still_a_name;
         Alcotest.test_case "the marker anywhere else is an error" `Quick test_scoped_misplaced ] );
+    ( "signature syntax",
+      [ Alcotest.test_case "every written form parses" `Quick test_signature_forms_parse;
+        Alcotest.test_case "a clause of variables sets no limit" `Quick test_clause_of_variables_sets_no_limit;
+        Alcotest.test_case "the formatter keeps every form" `Quick test_signature_forms_format ] );
     ("escape", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) escape_cases);
     ("no escape", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) accepted_cases);
     ( "the escape check",

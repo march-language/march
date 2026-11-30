@@ -188,10 +188,12 @@ module.exports = grammar({
     // entry may carry a scope, as in a module `needs` line (ocap phase 4):
     // `needs IO.FileRead("/srv/")`.  The scope is its own node after the
     // path, so an unscoped bound keeps its old tree.
-    fn_needs: $ => seq('needs', choice(
+    fn_needs: $ => seq('needs', commaSep1(choice(
       seq('(', ')'),
-      commaSep1(seq($.module_path, optional($.capability_scope))),
-    )),
+      seq($.module_path, optional($.capability_scope)),
+      // a capture variable (ocap phase 8c): `needs c`, `needs (), c`
+      $.identifier,
+    ))),
     capability_scope: $ => seq('(', choice(
       seq($.string, repeat(seq(',', $.string)), repeat(seq(',', $.scope_option))),
       commaSep1($.scope_option),
@@ -206,7 +208,7 @@ module.exports = grammar({
       seq(
         optional(choice('linear', 'affine', 'ghost')),
         field('name', choice($.identifier, alias('scoped', $.identifier))),
-        ':', field('type', $._type),
+        ':', field('type', $._type_with_needs),
         optional(seq('\\\\', field('default', $._expr))),
       ),
       seq(field('name', $.identifier), '\\\\', field('default', $._expr)),
@@ -375,7 +377,23 @@ module.exports = grammar({
     refinement_message: $ => seq('else', field('message', $.string)),
 
     unit_type: _ => seq('(', ')'),
-    parenthesized_type: $ => seq('(', $._type, ')'),
+    parenthesized_type: $ => seq('(', $._type, optional($.capture_set), ')'),
+
+    // A capture set written in a type (ocap phase 8c): `a -> b needs c`,
+    // `(Client needs IO.NetConnect("h"))`.  One element bare, several in
+    // parentheses.  Only a parameter's or a field's type, or inside
+    // parentheses: after a return type `needs` is the function's clause.
+    _type_with_needs: $ => choice($._type, $.captured_type),
+    captured_type: $ => prec.right(seq(field('type', $._type), $.capture_set)),
+    capture_set: $ => seq('needs', choice(
+      seq('(', ')'),
+      $._capture_elem,
+      seq('(', commaSep1($._capture_elem), ')'),
+    )),
+    _capture_elem: $ => choice(
+      seq($.module_path, optional($.capability_scope)),
+      $.identifier,
+    ),
     record_type: $ => seq('{', commaSep1($.record_type_field), '}'),
     type_nat: $ => $.integer,
 
@@ -433,12 +451,12 @@ module.exports = grammar({
 
     variant: $ => seq(
       field('name', choice($.type_identifier, $.atom_literal)),
-      optional(seq('(', commaSep1($._type), ')')),
+      optional(seq('(', commaSep1(choice($._type, $.captured_type)), ')')),
     ),
 
     record_type_field: $ => seq(
       optional(choice('linear', 'affine')),
-      field('name', $.identifier), ':', field('type', $._type),
+      field('name', $.identifier), ':', field('type', $._type_with_needs),
     ),
 
     // Full actor, interface, impl, sig, extern, protocol implementations

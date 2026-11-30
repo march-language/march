@@ -73,7 +73,7 @@ let rec surface_holds_arrow (s : Ast.ty) : bool * string list =
   | Ast.TyRecord fs ->
     let rs = List.map (fun (_, t) -> surface_holds_arrow t) fs in
     (List.exists fst rs, List.concat_map snd rs)
-  | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> surface_holds_arrow t
+  | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) | Ast.TyRefine (t, _, _) -> surface_holds_arrow t
   | Ast.TyVar _ | Ast.TyNat _ | Ast.TyNatOp _ | Ast.TyChan _ -> (false, [])
 
 let bare (n : string) : string =
