@@ -11271,6 +11271,81 @@ let fn_local_counter_suite =
           alone)
   ]
 
+(* ── Stdlib-body skip (Refine_check.walk_final) ────────────────────────────
+   The driver passes [?skip_stdlib_bodies] (the stdlib's files) so the final
+   walk leaves out stdlib bodies whose diagnostics it never shows.  These pin
+   that the skip ENGAGES (so it cannot silently stop working), that it changes
+   nothing the user sees, and the one ordering rule it must respect: a hidden
+   decl followed in its own decl list by a decl the walk keeps is walked,
+   because the once-per-list hint throttle carries from one to the next.  The
+   harness mirrors bin/main.ml's stdlib prepend (list.march as a sibling
+   module, prelude unwrapped into the entry module's own list). *)
+type skip_run = {
+  sr_user_diags : string list;  (** diagnostics outside the hidden files *)
+  sr_all_diags : string list;
+  sr_skipped : int;
+}
+
+let skip_run ?audit ~(hide : string list -> string -> bool) (src : string) : skip_run =
+  let m = March_desugar.Desugar.desugar_module (parse src) in
+  let listmod, list_path = Lazy.force stdlib_list_mod in
+  let prelude_decls, prelude_path = Lazy.force stdlib_prelude_decls in
+  let m = { m with March_ast.Ast.mod_decls = (listmod :: prelude_decls) @ m.March_ast.Ast.mod_decls } in
+  let errors, _ = March_typecheck.Typecheck.check_module m in
+  let stdlib = [ list_path; prelude_path ] in
+  let hidden = hide stdlib in
+  March_refinecheck.Refine_check.check_module ~stdlib_files:stdlib ?audit ~skip_stdlib_bodies:hidden errors m;
+  let show (d : March_errors.Errors.diagnostic) =
+    let sp = d.March_errors.Errors.span in
+    Printf.sprintf "%s:%d:%d: %s" sp.March_ast.Ast.file sp.March_ast.Ast.start_line sp.March_ast.Ast.start_col
+      d.March_errors.Errors.message
+  in
+  let diags = March_errors.Errors.sorted errors in
+  { sr_user_diags =
+      List.map show
+        (List.filter
+           (fun (d : March_errors.Errors.diagnostic) ->
+             not (List.mem d.March_errors.Errors.span.March_ast.Ast.file stdlib))
+           diags);
+    sr_all_diags = List.map show diags;
+    sr_skipped = !March_refinecheck.Refine_check.skipped_bodies }
+
+let hide_none _ _ = false
+let hide_stdlib stdlib f = List.mem f stdlib
+
+(* User code that files obligations of its own, beside stdlib calls. *)
+let skip_src =
+  "mod SkipUser do\n\
+  \  fn pos(n : {Int | _ > 0}) : Int do n end\n\
+  \  fn ok() : Int do pos(3) end\n\
+  \  fn bad(k : Int) : Int do pos(k) end\n\
+  \  fn total(xs : List(Int)) : Int do List.fold_left(xs, 0, fn (a, x) -> a + x) end\n\
+  \  fn first(xs : List(Int)) : Int do List.head(xs) end\n\
+   end\n"
+
+let stdlib_skip_suite =
+  [ Alcotest.test_case "stdlib bodies are skipped and the user's diagnostics do not move" `Quick
+      (fun () ->
+        let full = skip_run ~hide:hide_none skip_src in
+        Alcotest.(check int) "nothing hidden, nothing skipped" 0 full.sr_skipped;
+        let fast = skip_run ~hide:hide_stdlib skip_src in
+        Alcotest.(check bool) "stdlib bodies were skipped" true (fast.sr_skipped > 0);
+        Alcotest.(check (list string)) "user-visible diagnostics identical" full.sr_user_diags fast.sr_user_diags;
+        List.iter
+          (fun d -> if not (List.mem d full.sr_all_diags) then Alcotest.failf "the skip invented a diagnostic: %s" d)
+          fast.sr_all_diags)
+  ; Alcotest.test_case "a hidden decl that shares a list with the user's code is walked" `Quick
+      (fun () ->
+        (* Prelude rides in the entry module's own decl list, ahead of the
+           user's functions, so it is never skipped. *)
+        let r = skip_run ~hide:(fun stdlib f -> List.mem f stdlib && Filename.basename f = "prelude.march") skip_src in
+        Alcotest.(check int) "prelude walked" 0 r.sr_skipped)
+  ; Alcotest.test_case "the coverage audit turns the skip off" `Quick
+      (fun () ->
+        let r = skip_run ~audit:(fun _ -> ()) ~hide:hide_stdlib skip_src in
+        Alcotest.(check int) "nothing skipped under --refine-audit" 0 r.sr_skipped)
+  ]
+
 let vf_span : March_ast.Ast.span =
   { March_ast.Ast.file = "filter.march"; start_line = 1; start_col = 1;
     end_line = 1; end_col = 9 }
@@ -30949,6 +31024,7 @@ let () =
       ("no-panic-verdict-filter", verdict_filter_suite);
       ("no-panic-syntactic-fallback", syntactic_fallback_suite);
       ("fn-local-counters", fn_local_counter_suite);
+      ("stdlib-body-skip", stdlib_skip_suite);
       ("witness-harness", witness_harness_suite);
       ("witness-core", witness_core_suite);
       ("witness-e2e", witness_e2e_suite);
