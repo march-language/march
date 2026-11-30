@@ -150,36 +150,38 @@ type = "notebook"
   end;
   toml_path
 
-(** The notebook project's forge.toml, if it has one. *)
-let notebook_project nb_path =
-  let dir = Filename.dirname nb_path in
-  if not (Sys.file_exists (Filename.concat dir "forge.toml")) then None
-  else Result.to_option (Project.load_from_dir dir)
-
-(** Resolve deps from a notebook's forge.toml and return lib paths. *)
-let notebook_dep_lib_paths nb_path =
-  let dir = Filename.dirname nb_path in
-  let toml_path = Filename.concat dir "forge.toml" in
-  if not (Sys.file_exists toml_path) then []
+(** The directory of the nearest forge.toml at or above [dir], if any. *)
+let rec find_project_root dir =
+  if Sys.file_exists (Filename.concat dir "forge.toml") then Some dir
   else
-    match Project.load_from_dir dir with
-    | Error _ -> []
-    | Ok proj ->
-      let coords = Project.dep_coords ~project_root:proj.Project.root in
-      List.filter_map (fun (dep_name, dep) ->
-        match dep with
-        | Project.PathDep rel_path ->
-          let abs = if Filename.is_relative rel_path
-            then Filename.concat proj.Project.root rel_path else rel_path in
-          let lib = Filename.concat abs "lib" in
-          if Sys.file_exists lib then Some lib else Some abs
-        | Project.GitTagDep _ | Project.GitBranchDep _ | Project.GitRevDep _ ->
-          (* forge.lock's coordinates, as the build (and its grants file)
-             resolve them: without them a second cached version could be
-             loaded while the grant names the locked one. *)
-          Project.git_dep_lib_path ~coords dep_name
-        | Project.RegistryDep _ -> None
-      ) proj.Project.deps
+    let parent = Filename.dirname dir in
+    if parent = dir then None else find_project_root parent
+
+(** The project a notebook belongs to: the nearest forge.toml at or above the
+    notebook's directory, so a notebook kept in a project's examples/ or
+    notebooks/ folder runs against that project's own lib/ and dependencies. *)
+let notebook_project nb_path =
+  match find_project_root (Filename.dirname nb_path) with
+  | None -> None
+  | Some root -> Result.to_option (Project.load_from_dir root)
+
+(** What a notebook's cells need to see: the project's lib/, every dependency
+    (path, git and registry, walked transitively) and the dependency grants,
+    resolved exactly as `forge build` resolves them. *)
+type notebook_env = {
+  root : string;              (* the directory cells run in *)
+  lib_paths : string list;    (* added to the REPL's MARCH_LIB_PATH *)
+  grants_file : string option;  (* the MARCH_DEP_GRANTS file, if any dep is granted *)
+}
+
+let notebook_env_of_project proj =
+  let lib_paths = Cmd_build.lib_paths proj in
+  let grants_env =
+    Cmd_build.dep_grants_env ~scope:(Cmd_build.build_scope ~release:false proj)
+      ~lib_paths proj
+  in
+  { root = proj.Project.root; lib_paths;
+    grants_file = Cmd_build.dep_grants_file_of_env grants_env }
 
 let run_serve ~input ~port ~no_open () =
   match find_scroll_task () with
@@ -210,35 +212,61 @@ let run_serve ~input ~port ~no_open () =
       end;
       (abs, false)
   in
-  (* Ensure a notebook-local forge.toml exists and resolve its deps *)
-  if not is_temp then
-    ignore (ensure_notebook_toml input_path);
-  let nb_dep_paths = if is_temp then [] else notebook_dep_lib_paths input_path in
-  let march = find_march () in
-  let display_title = if is_temp then "Untitled Notebook" else Filename.basename input_path in
-  let all_lib_paths = lib_paths @ nb_dep_paths in
-  (* The notebook project's dependency grants (ocap phase 6), for its deps
-     on this path.  The scroll task's own lib paths carry no grants. *)
-  let grants_env =
-    if is_temp then ""
-    else match notebook_project input_path with
-      | Some proj ->
-        Cmd_build.dep_grants_env ~scope:proj.Project.deps ~lib_paths:nb_dep_paths proj
-      | None -> ""
+  (* The notebook's project: the enclosing forge.toml, or (for a notebook
+     outside any project) a notebook-local one created beside it. *)
+  let nb_env_info =
+    if is_temp then None
+    else begin
+      (match find_project_root (Filename.dirname input_path) with
+       | Some _ -> ()
+       | None -> ignore (ensure_notebook_toml input_path));
+      Option.map notebook_env_of_project (notebook_project input_path)
+    end
   in
-  let lib_path_env = match all_lib_paths with
-    | [] -> grants_env
-    | ps -> Printf.sprintf "%sMARCH_LIB_PATH=%s " grants_env (Filename.quote (String.concat ":" ps))
+  let run_dir = match nb_env_info with
+    | Some e -> e.root
+    | None -> Filename.dirname input_path
+  in
+  (* The toolchain the project pins (.march-version), else the global one:
+     the same `march` and stdlib `forge build` would use in that project. *)
+  let march =
+    match Toolchain.march_command ~cwd:run_dir () with
+    | Ok exe when not (Filename.is_relative exe) -> exe
+    | _ -> find_march ()
+  in
+  let stdlib_env = match Toolchain.stdlib_dir ~cwd:run_dir () with
+    | Some d -> Printf.sprintf "MARCH_STDLIB=%s " (Filename.quote d)
+    | None -> ""
+  in
+  let display_title = if is_temp then "Untitled Notebook" else Filename.basename input_path in
+  (* Scroll is compiled against its own lib paths only; the project's paths
+     reach the cells' REPL through FORGE_NB_LIB_PATH. *)
+  let scroll_lib_env = match lib_paths with
+    | [] -> ""
+    | ps -> Printf.sprintf "MARCH_LIB_PATH=%s " (Filename.quote (String.concat ":" ps))
+  in
+  (* The grants likewise go to the REPL only (FORGE_NB_DEP_GRANTS): they
+     name the project's dependencies, which Scroll's own compile never loads. *)
+  let nb_lib_env = match nb_env_info with
+    | Some { lib_paths = []; _ } | None -> ""
+    | Some { lib_paths = ps; _ } ->
+      Printf.sprintf "FORGE_NB_LIB_PATH=%s " (Filename.quote (String.concat ":" ps))
+  in
+  let grants_env = match nb_env_info with
+    | Some { grants_file = Some f; _ } -> Printf.sprintf "FORGE_NB_DEP_GRANTS=%s " (Filename.quote f)
+    | _ -> ""
   in
   let nb_env =
-    Printf.sprintf "FORGE_NB_INPUT=%s FORGE_NB_PORT=%d FORGE_NB_MARCH=%s FORGE_NB_TITLE=%s"
+    Printf.sprintf "FORGE_NB_INPUT=%s FORGE_NB_PORT=%d FORGE_NB_MARCH=%s FORGE_NB_TITLE=%s FORGE_NB_ROOT=%s"
       (Filename.quote input_path)
       port
       (Filename.quote march)
       (Filename.quote display_title)
+      (Filename.quote run_dir)
   in
-  let cmd = Printf.sprintf "%s%s %s %s"
-    lib_path_env nb_env (Filename.quote march) (Filename.quote task_file)
+  let cmd = Printf.sprintf "cd %s && %s%s%s%s%s %s %s"
+    (Filename.quote run_dir) scroll_lib_env stdlib_env nb_lib_env grants_env nb_env
+    (Filename.quote march) (Filename.quote task_file)
   in
   let url = Printf.sprintf "http://localhost:%d" port in
   if is_temp then begin
@@ -246,6 +274,7 @@ let run_serve ~input ~port ~no_open () =
     Printf.printf "tip:       use Save in the browser to download, or Save As to write a .scrollmd file\n%!"
   end else
     Printf.printf "notebook:  %s\n%!" input_path;
+  if not is_temp then Printf.printf "project:   %s\n%!" run_dir;
   Printf.printf "open:      %s\n%!" url;
   if not no_open then begin
     (* Small delay so the server starts before the browser hits it *)

@@ -1234,6 +1234,15 @@ forge notebook --port 8080
 forge notebook --no-open
 ```
 
+A notebook runs in the project it belongs to: the nearest `forge.toml` at or above
+the `.scrollmd` file. Its cells can `import` the project's own `lib/` modules and its
+dependencies (path, git and registry, resolved as `forge build` resolves them, with the
+project's dependency grants), use the toolchain the project pins in `.march-version`,
+and run from the project's root, so `File.read("data/x.csv")` means the same file
+wherever you start the server. A notebook outside any project gets a `forge.toml`
+beside it. Scroll's own table, chart and control modules (`ScrollTable`,
+`ScrollChart`, `ScrollInput`) are documented in its README.
+
 ---
 
 ## forge topology: the topology file

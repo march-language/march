@@ -19,6 +19,17 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Changed
+
+- **`forge notebook serve` runs a notebook in its project.** It finds the nearest
+  `forge.toml` at or above the notebook (before, only one in the notebook's own
+  directory, creating one there when absent, so a notebook in a project's
+  `examples/` got an empty manifest beside it). Cells can import the project's `lib/`
+  and its dependencies, including registry dependencies (before, path and git
+  only, and not the project's own `lib/`), with its dependency grants; use the
+  toolchain the project pins; and run from the project root. The project's paths
+  and grants reach the cells' REPL only, not the compile of the Scroll server.
+
 ### Documentation
 
 - Updated the capability reference, cookbook, audit, enforcement, and threat
