@@ -45,6 +45,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A generic local function no longer runs another type's code in programs
+  with run-time authority frames.** When any function in a compiled program had
+  a frame (a `restrict` block, or a function-level `needs` clause that reaches
+  an actor spawn or a function value, in a dependency too), a generic function's
+  self-recursive local helper could be left unspecialized: `HashMap.from_list`
+  with `Int` keys ran the `String` key code and crashed in the string hash, and
+  a smaller program failed to link (`use of undefined value '@hash'`).
 - **A `let` at the REPL runs its right-hand side once.** Under the REPL JIT a simple
   `let` binding was compiled and run, then evaluated again by the interpreter to
   display it, so its effects happened twice: `let x = println("a")` printed `a`
