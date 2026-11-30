@@ -53,6 +53,34 @@ when a program writes a set or has a public function with a handle parameter.
   function (`compose`), because entry-module keys are bare and the stdlib check went by key. It
   now goes by where the body is (`user_body`).
 
+## What the whole-branch review found, and what was done
+
+A fresh reviewer probed the branch. Fixed, each with a test in `test/test_captures.ml` (group
+`written signatures`, the `review:` cases) that fails on the reviewed build:
+
+- **Rule 3 looked only at the result's own set**, so `(Option(Int -> Int) needs ())` around a
+  capturing closure, and a set written below the top of the result (an inner arrow,
+  `List((... needs S))`), were accepted. Every set the result holds is now checked against the
+  set written nearest above it.
+- **Record fields bounded nothing** (a record literal's type is structural); a literal or update
+  now finds its declaration by field names.
+- **A function used as a value lost its parameters' bounds** (`let g = apply`).
+- **Field bounds were keyed by bare constructor name**, so another module's constructor of the
+  same name was held to the wrong bound; they are keyed by qualified type now.
+- **A lower-case word in a clause became a capture variable and dropped the limit**
+  (`needs console`). A clause variable must now be carried by a parameter's written type, and a
+  private function's or impl method's clause may not have one (`capture_set_misplaced`).
+- **Sets on impl methods, interface methods and actor parameters were silently unchecked**; they
+  are `capture_set_misplaced` (interface methods get written sets in 8c-2).
+- **The formatter refused** a set on an inner arrow of a result, in a tuple element and in a type
+  argument; it parenthesises them now. Its test now fails when the formatter refuses (it used to
+  pass because a refusing formatter leaves the file unchanged).
+- Type-variable sets are parametric and are not compared with a written set.
+
+Not fixed (minor): only the first clause's parameters are read for a multi-clause function's
+signature; carets point at the function name or the type's last atom, since `TyNeeds` carries no
+span; a rule-2 finding through a forwarding function is reported at the forwarder.
+
 ## Not in 8c-1
 
 - A bare arrow meaning "captures nothing", rule 4 (`needs c` on a function that calls `f`), the

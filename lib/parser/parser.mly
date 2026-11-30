@@ -2030,9 +2030,9 @@ variant:
 field:
   | name = lower_name; COLON; t = ty_needs
     { { fld_name = name; fld_ty = t; fld_lin = Unrestricted } }
-  | LINEAR; name = lower_name; COLON; t = ty
+  | LINEAR; name = lower_name; COLON; t = ty_needs
     { { fld_name = name; fld_ty = t; fld_lin = Linear } }
-  | AFFINE; name = lower_name; COLON; t = ty
+  | AFFINE; name = lower_name; COLON; t = ty_needs
     { { fld_name = name; fld_ty = t; fld_lin = Affine } }
 
 param:

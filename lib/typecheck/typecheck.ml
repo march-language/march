@@ -14158,12 +14158,62 @@ let check_capture_escapes ~(raise_on_failure : bool) (env : env) (errors : Err.c
         | _ -> ())
       e
   in
+  let rec written_vars_in (t : Ast.ty) : string list =
+    match t with
+    | Ast.TyNeeds (t, es) ->
+      List.filter_map (function Ast.NeedsVar n -> Some n.Ast.txt | Ast.NeedsScope _ -> None) es @ written_vars_in t
+    | Ast.TyCon (_, ts) | Ast.TyTuple ts -> List.concat_map written_vars_in ts
+    | Ast.TyArrow (a, b) -> written_vars_in a @ written_vars_in b
+    | Ast.TyRecord fs -> List.concat_map (fun (_, t) -> written_vars_in t) fs
+    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> written_vars_in t
+    | Ast.TyVar _ | Ast.TyNat _ | Ast.TyNatOp _ | Ast.TyChan _ -> []
+  in
+  let fn_param_tys (def : Ast.fn_def) : (string * Ast.ty option) list =
+    List.concat_map
+      (fun (cl : Ast.fn_clause) ->
+         List.filter_map
+           (function
+             | Ast.FPNamed p | Ast.FPDefault (p, _) -> Some (p.Ast.param_name.Ast.txt, p.Ast.param_ty)
+             | Ast.FPPat _ -> None)
+           cl.Ast.fc_params)
+      def.Ast.fn_clauses
+  in
+  (* A capture variable in a function's clause names what a parameter
+     carries: one that no parameter's type writes is most likely a
+     capability misspelt in lower case, and as a variable it would quietly
+     drop the clause's run-time limit. *)
+  let clause_vars (def : Ast.fn_def) ~(private_ : bool) =
+    match Ast.needs_vars_of_attrs def.Ast.fn_attrs with
+    | [] -> ()
+    | vs ->
+      let ps = fn_param_tys def in
+      let known =
+        List.map fst ps @ List.concat_map (fun (_, t) -> Option.fold ~none:[] ~some:written_vars_in t) ps
+      in
+      List.iter
+        (fun v ->
+           if private_ then
+             Err.error ~code:Err.Code.capture_set_misplaced errors ~span:def.Ast.fn_name.Ast.span
+               (Printf.sprintf
+                  "`%s` in the clause of `%s` is a capture variable, which only a public function's clause \
+                   lists: a private function's are inferred. Remove it."
+                  v def.Ast.fn_name.Ast.txt)
+           else if not (List.mem v known) then
+             Err.error ~code:Err.Code.capture_set_misplaced errors ~span:def.Ast.fn_name.Ast.span
+               (Printf.sprintf
+                  "`%s` in the clause of `%s` is a capture variable, but no parameter of `%s` carries it. \
+                   A capability is written with capitals (`IO.Console`); a capture variable must also be \
+                   written on a parameter's type (`f : a -> b needs %s`)."
+                  v def.Ast.fn_name.Ast.txt def.Ast.fn_name.Ast.txt v))
+        vs
+  in
   let rec scan_written (ds : Ast.decl list) =
     List.iter
       (fun (d : Ast.decl) ->
          match d with
          | Ast.DMod (_, _, inner, _) | Ast.DDescribe (_, inner, _) -> scan_written inner
          | Ast.DFn (def, sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           clause_vars def ~private_:(def.Ast.fn_vis = Ast.Private);
            if def.Ast.fn_vis = Ast.Private then begin
              List.iter
                (fun (cl : Ast.fn_clause) ->
@@ -14181,6 +14231,28 @@ let check_capture_escapes ~(raise_on_failure : bool) (env : env) (errors : Err.c
            in_body b.Ast.bind_expr
          | Ast.DType (_, _, _, Ast.TDAlias (t, _), sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
            ignore sp; misplaced "a type alias" t
+         | Ast.DImpl (impl, sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           List.iter
+             (fun (_, (def : Ast.fn_def)) ->
+                List.iter (fun (_, t) -> Option.iter (misplaced "an impl method's signature") t) (fn_param_tys def);
+                Option.iter (misplaced "an impl method's signature") def.Ast.fn_ret_ty;
+                clause_vars def ~private_:true;
+                List.iter (fun (cl : Ast.fn_clause) -> in_body cl.Ast.fc_body) def.Ast.fn_clauses)
+             impl.Ast.impl_methods
+         | Ast.DInterface (iface, sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           List.iter
+             (fun (md : Ast.method_decl) ->
+                misplaced "an interface method's type (not yet checked there)" md.Ast.md_ty;
+                Option.iter in_body md.Ast.md_default)
+             iface.Ast.iface_methods
+         | Ast.DActor (_, _, a, sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           List.iter (fun (p : Ast.param) -> Option.iter (misplaced "an actor's parameter") p.Ast.param_ty) a.Ast.actor_init_params;
+           in_body a.Ast.actor_init;
+           List.iter
+             (fun (h : Ast.actor_handler) ->
+                List.iter (fun (p : Ast.param) -> Option.iter (misplaced "a message handler's parameter") p.Ast.param_ty) h.Ast.ah_params;
+                in_body h.Ast.ah_body)
+             (a.Ast.actor_handlers @ Option.to_list a.Ast.actor_on_stop)
          | _ -> ())
       ds
   in

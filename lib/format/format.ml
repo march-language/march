@@ -295,6 +295,9 @@ let definer_chain (t : ty) : (ty list * string) option =
   in
   match t with TyArrow _ -> go [] t | _ -> None
 
+let rec right_needs (t : ty) : bool =
+  match t with TyNeeds _ -> true | TyArrow (_, b) -> right_needs b | _ -> false
+
 let rec fmt_ty = function
   | TyCon ({ txt; _ }, [])   -> txt
   | TyCon ({ txt; _ }, args) -> Printf.sprintf "%s(%s)" txt (fmt_tys args)
@@ -340,7 +343,9 @@ and fmt_ty_atom t = match t with
   | TyNeeds (TyArrow _ as a, es) -> Printf.sprintf "(%s needs %s)" (fmt_ty a) (show_needs es)
   | _ -> fmt_ty t
 
-and fmt_tys tys = String.concat ", " (List.map fmt_ty tys)
+(* A type argument or tuple element is a plain type: a capture set there
+   goes in parentheses. *)
+and fmt_tys tys = String.concat ", " (List.map (fun t -> match t with TyNeeds _ -> fmt_ty_atom t | _ -> fmt_ty t) tys)
 
 (* ------------------------------------------------------------------ *)
 (* Patterns                                                            *)
@@ -1285,7 +1290,7 @@ and emit_decl ctx = function
        let var_str { var_name; var_args; var_vis = _ } =
          match var_args with
          | []  -> var_name.txt
-         | tys -> Printf.sprintf "%s(%s)" var_name.txt (fmt_tys tys)
+         | tys -> Printf.sprintf "%s(%s)" var_name.txt (String.concat ", " (List.map fmt_ty tys))  (* a constructor argument takes a bare set *)
        in
        line ctx (Printf.sprintf "%s %s%s = %s" tkw name.txt ps
          (String.concat " | " (List.map var_str variants)))
@@ -1334,7 +1339,7 @@ and emit_decl ctx = function
        let var_str { var_name; var_args; var_vis = _ } =
          match var_args with
          | []  -> var_name.txt
-         | tys -> Printf.sprintf "%s(%s)" var_name.txt (fmt_tys tys)
+         | tys -> Printf.sprintf "%s(%s)" var_name.txt (String.concat ", " (List.map fmt_ty tys))  (* a constructor argument takes a bare set *)
        in
        let all  = String.concat " | " (List.map var_str variants) in
        let full = Printf.sprintf "%s %s%s = %s" tkw name.txt ps all in
@@ -1627,8 +1632,10 @@ and emit_fn ctx fn =
   let kw  = if List.mem "ghost" fn.fn_attrs then "ghost " ^ kw else kw in
   let ret = match fn.fn_ret_ty with
     | None   -> ""
-    (* A set on the result type needs parentheses: a bare trailing `needs` is the clause. *)
+    (* A set on the result type, or on an arrow it returns, needs
+       parentheses: a bare trailing `needs` is the clause. *)
     | Some (TyNeeds _ as t) -> Printf.sprintf " : %s" (fmt_ty_atom t)
+    | Some t when right_needs t -> Printf.sprintf " : (%s)" (fmt_ty t)
     | Some t -> Printf.sprintf " : %s" (fmt_ty t)
   in
   (* A per-function `needs` bound rides on the return annotation: printed on

@@ -432,7 +432,10 @@ let signature_forms =
   \    fn x -> f(g(x))\n\
   \  end\n\
   \  fn mk() : (Sink needs IO.Console) do Sink(fn s -> println(s)) end\n\
-  \  fn pure(f : Int -> Int needs ()) : Int needs (), c do f(1) end\n"
+  \  fn pure(f : Int -> Int needs c) : Int needs (), c do f(1) end\n\
+  \  fn curried() : (Int -> Int -> Int needs ()) do fn x -> fn y -> x + y end\n\
+  \  fn tup(p : (Int, (Int -> Int needs ()))) : Int do 1 end\n\
+  \  fn lst(xs : List((Int -> Int needs IO.Console))) : Int do 1 end\n"
 
 let test_signature_forms_parse () =
   let rc, out = march (signature_forms ^ "  fn main() do () end") in
@@ -459,9 +462,16 @@ let test_signature_forms_format () =
   let file = Filename.concat d "fmt_sets.march" in
   let src = "mod FmtSets do\n  needs IO\n" ^ signature_forms ^ "end\n" in
   Out_channel.with_open_bin file (fun oc -> output_string oc src);
+  let log = file ^ ".fmt.log" in
   let once () =
-    ignore (Sys.command (Printf.sprintf "cd %s && HOME=%s %s --fmt --check %s > /dev/null 2>&1" (Filename.quote d)
-      (Filename.quote (Filename.concat d "home")) (Filename.quote compiler_exe) (Filename.quote file)));
+    let rc =
+      Sys.command (Printf.sprintf "cd %s && HOME=%s %s --fmt --check %s > %s 2>&1" (Filename.quote d)
+        (Filename.quote (Filename.concat d "home")) (Filename.quote compiler_exe) (Filename.quote file) (Filename.quote log))
+    in
+    let out = In_channel.with_open_bin log In_channel.input_all in
+    (* A formatter that refuses leaves the file as it was: that must fail. *)
+    Alcotest.(check bool) ("the formatter accepts every form:\n" ^ out) true
+      (rc = 0 && not (contains out "does not parse" || contains out "different program"));
     In_channel.with_open_bin file In_channel.input_all
   in
   let a = once () in
@@ -470,7 +480,8 @@ let test_signature_forms_format () =
   List.iter
     (fun frag -> Alcotest.(check bool) (Printf.sprintf "keeps %S:\n%s" frag a) true (contains a frag))
     [ "f : a -> b needs c) : () needs c do"; ": (a -> d needs (p, q)) do"; ": (Sink needs IO.Console) do";
-      "needs (), c do"; "Box(String -> Int needs (c, IO.Console), Int)" ]
+      "needs (), c do"; "Box(String -> Int needs (c, IO.Console), Int)";
+      ": (Int -> Int -> Int needs ()) do"; "p : (Int, (Int -> Int needs ()))"; "List((Int -> Int needs IO.Console))" ]
 
 let test_scoped_is_still_a_name () =
   let rc, out =
@@ -860,6 +871,106 @@ let signature_cases =
     ( "a set in a let annotation",
       finds "  fn main() do\n    let g : (Int -> Int needs IO.Console) = fn x -> x\n    let _ = g(1)\n    ()\n  end"
         "capture_set_misplaced" [ "a `let` annotation" ] );
+    (* Whole-branch review of 8c-1: each of these was missed or wrong. *)
+    ( "review: a non-function result holds more than its written set",
+      finds "  fn opt(f : Int -> Int needs c) : (Option(Int -> Int) needs ()) do Some(f) end\n  fn main() do () end"
+        "capture_exceeds_signature" [ "`opt` says its result captures `()`" ] );
+    ( "review: a set written on an inner arrow of the result",
+      finds
+        (reads_a_file
+         ^ "  fn add() : (Int -> Int -> Int needs IO.Console) do\n\
+           \    fn x -> fn y -> match report(\"x\") do\n\
+           \      Ok(_) -> x + y\n\
+           \      Err(_) -> 0\n\
+           \    end\n\
+           \  end\n\
+           \  fn main() do () end")
+        "capture_exceeds_signature" [ "reaches `IO.FileRead`" ] );
+    ( "review: a set written on a list element of the result",
+      finds
+        (reads_a_file
+         ^ "  fn fs() : List((Int -> Int needs IO.Console)) do\n\
+           \    [fn x -> match report(\"x\") do\n\
+           \      Ok(_) -> x\n\
+           \      Err(_) -> 0\n\
+           \    end]\n\
+           \  end\n\
+           \  fn main() do () end")
+        "capture_exceeds_signature" [ "reaches `IO.FileRead`" ] );
+    ( "review: a record literal's field bounds what is put in it",
+      finds
+        "  type Box = { f : Int -> Int needs (), n : Int }\n\
+        \  fn main() do\n\
+        \    let b : Box = { f: fn x -> do\n\
+        \      let _ = println(\"y\")\n\
+        \      x\n\
+        \    end, n: 2 }\n\
+        \    ()\n\
+        \  end"
+        "capture_exceeds_param" [ "`Box`'s field `f` holds a value that captures at most `()`" ] );
+    ( "review: a record update's field bounds what is put in it",
+      finds
+        "  type Box = { f : Int -> Int needs (), n : Int }\n\
+        \  fn main() do\n\
+        \    let b : Box = { f: fn x -> x, n: 2 }\n\
+        \    let c = { b with f: fn x -> do\n\
+        \      let _ = println(\"y\")\n\
+        \      x\n\
+        \    end }\n\
+        \    ()\n\
+        \  end"
+        "capture_exceeds_param" [ "`Box`'s field `f`" ] );
+    ( "review: a function used as a value keeps its parameter's bound",
+      finds
+        "  fn apply(f : Int -> Int needs (), x : Int) : Int do f(x) end\n\
+        \  fn main() do\n\
+        \    let g = apply\n\
+        \    let _ = g(fn x -> do\n\
+        \      let _ = println(\"y\")\n\
+        \      x\n\
+        \    end, 1)\n\
+        \    ()\n\
+        \  end"
+        "capture_exceeds_param" [ "`f` of `apply`" ] );
+    ( "review: two modules' constructors of one name are told apart",
+      clean
+        "  mod B do\n\
+        \    type W = W(Int -> Int)\n\
+        \  end\n\
+        \  mod A do\n\
+        \    type W = W(Int -> Int needs ())\n\
+        \  end\n\
+        \  fn main() do\n\
+        \    let _ = B.W.W(fn x -> do\n\
+        \      let _ = println(\"y\")\n\
+        \      x\n\
+        \    end)\n\
+        \    ()\n\
+        \  end" );
+    ( "review: a lower-case word in a clause that no parameter carries",
+      finds "  fn d() : Int needs console do 1 end\n  fn main() do () end"
+        "capture_set_misplaced" [ "`console` in the clause of `d` is a capture variable, but no parameter" ] );
+    ( "review: a capture variable in a private function's clause",
+      finds "  pfn q(f : Int -> Int) : Int needs c do f(1) end\n  fn main() do\n    let _ = q(fn x -> x)\n    ()\n  end"
+        "capture_set_misplaced" [ "`c` in the clause of `q`" ] );
+    ( "review: a set on an impl method's parameter",
+      finds
+        "  type D = D(Int)\n\
+        \  interface Run(a) do\n\
+        \    fn run : a -> (Int -> Int) -> Int\n\
+        \  end\n\
+        \  impl Run(D) do\n\
+        \    fn run(d, f : Int -> Int needs c) do f(1) end\n\
+        \  end\n\
+        \  fn main() do () end"
+        "capture_set_misplaced" [ "an impl method's signature" ] );
+    ( "review: a set in an interface method's type",
+      finds
+        "  interface Run(a) do\n\
+        \    fn run : a -> (Int -> Int needs c) -> Int\n\
+        \  end\n\
+        \  fn main() do () end"
+        "capture_set_misplaced" [ "an interface method's type" ] );
     ( "a public function named like a prelude function is checked",
       finds
         "  fn compose(f : b -> d needs p, g : a -> b needs q) : (a -> d needs p) do\n\
