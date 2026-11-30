@@ -1552,6 +1552,87 @@ let fn_table_block (ir : string) (tir_name_of : string -> string option) : strin
 
 let fn_table_wanted = ref false
 
+(** Map each user `extern` to its C symbol and signature in [ctx], so calls
+    to it emit as direct C calls.  Shared by [emit_module] and the REPL's
+    fragment emitter ([Llvm_repl.emit_fns_fragment]). *)
+let register_externs ctx (externs : Tir.extern_decl list) =
+  List.iter (fun (ed : Tir.extern_decl) ->
+      Hashtbl.replace ctx.Llvm_ctx.extern_map ed.ed_march_name ed.ed_c_name;
+      if ed.ed_blocking then Hashtbl.replace ctx.Llvm_ctx.blocking_externs ed.ed_march_name ();
+      if ed.ed_raises then Hashtbl.replace ctx.Llvm_ctx.raises_externs ed.ed_march_name ();
+      Hashtbl.replace ctx.Llvm_ctx.top_fns ed.ed_march_name true;
+      Hashtbl.replace ctx.Llvm_ctx.top_fn_ret_ty ed.ed_march_name ed.ed_ret;
+      Hashtbl.replace ctx.Llvm_ctx.top_fn_nparams ed.ed_march_name (List.length ed.ed_params);
+      Hashtbl.replace ctx.Llvm_ctx.top_fn_param_tys ed.ed_march_name ed.ed_params
+    ) externs
+
+(** Append a `declare` for each user `extern` to [out], which already holds
+    the preamble, plus the helpers `blocking`/`raises` externs call; returns
+    the set of C symbols the preamble itself declared.  Shared by
+    [emit_module] and [Llvm_repl.emit_fns_fragment]. *)
+let emit_extern_declares ?(target=Native) ctx out (externs : Tir.extern_decl list) =
+  (* An extern may bind a C symbol the preamble ALREADY declared (e.g.
+     `fn live_allocs(): Int = "march_live_allocs"`, which test/native's FFI
+     fixtures use as a convenient real runtime symbol). Emitting our own
+     `declare` for it too is an "invalid redefinition of function" hard error
+     from the LLVM parser, so the whole module fails to compile. Skip those.
+     The set is derived from the text the preamble JUST emitted rather than
+     from Llvm_builtins' tables, so it is automatically correct for whatever
+     this target/repl configuration actually declared — a table-driven guess
+     would wrongly skip a native-only symbol when emitting WASM and drop a
+     declare that really was needed. Signature-wise the preamble's line wins,
+     which is what a C header would do; call sites are typed at the call in
+     opaque-pointer LLVM, so the extern's own signature is not load-bearing
+     here. *)
+  let preamble_declared : (string, unit) Hashtbl.t = Hashtbl.create 512 in
+  String.split_on_char '\n' (Buffer.contents out)
+  |> List.iter (fun line ->
+      let line = String.trim line in
+      if String.length line > 8 && String.sub line 0 8 = "declare " then
+        match String.index_opt line '@' with
+        | None -> ()
+        | Some at ->
+            let rest = String.sub line (at + 1) (String.length line - at - 1) in
+            let stop =
+              match String.index_opt rest '(' with
+              | Some i -> i
+              | None -> String.length rest in
+            let sym = String.trim (String.sub rest 0 stop) in
+            if sym <> "" then Hashtbl.replace preamble_declared sym ());
+  (* Emit user-defined extern function declarations *)
+  List.iter (fun (ed : Tir.extern_decl) ->
+      if not (Hashtbl.mem preamble_declared ed.ed_c_name) then begin
+      (* A `raises` binding takes a hidden march_env* first param and returns the
+         bare Ok payload (T of Result(T,E)); the call site wraps it into Ok/Err. *)
+      let ret_llty =
+        if ed.ed_raises then Llvm_ctx.llvm_ret_ty ctx (Llvm_calls.ok_payload_ty ed.ed_ret)
+        else Llvm_ctx.llvm_ret_ty ctx ed.ed_ret in
+      (* WebAssembly calls are signature-checked. Use the same representation
+         as the call emitter for a user extern, including native scalars. *)
+      let param_lltys =
+        if is_wasm_target target then List.map (Llvm_ctx.llvm_ty ctx) ed.ed_params
+        else List.map (fun _t -> "ptr") ed.ed_params in
+      let param_lltys = if ed.ed_raises then "ptr" :: param_lltys else param_lltys in
+      let params_str = String.concat ", " (List.mapi (fun i ty ->
+          Printf.sprintf "%s %%%d" ty i) param_lltys) in
+      Buffer.add_string out
+        (Printf.sprintf "declare %s @%s(%s)\n" ret_llty ed.ed_c_name params_str)
+      end
+    ) externs;
+  (* Blocking-dispatch helpers, if any extern is `blocking`. *)
+  if List.exists (fun (ed : Tir.extern_decl) -> ed.ed_blocking) externs then
+    Buffer.add_string out
+      "declare i64 @march_run_blocking_i(ptr, ptr, i32)\n\
+       declare double @march_run_blocking_d(ptr, ptr, i32)\n";
+  (* Error-protocol Ok/Err constructors, if any extern is `raises` (the call-site
+     wrapper calls them; march_raise itself is called only from the C binding). *)
+  if List.exists (fun (ed : Tir.extern_decl) -> ed.ed_raises) externs then
+    Buffer.add_string out
+      "declare ptr @march_ok(i64)\n\
+       declare ptr @march_err(i64)\n\
+       declare i64 @march_make_float(double)\n";
+  preamble_declared
+
 let emit_module ~emit_expr
     ?(fast_math=false) ?(pmap_threshold=1024) ?(target=Native)
     ?(hot_reload=None) ?(impl_hashes=(Hashtbl.create 0 : (string, string) Hashtbl.t))
@@ -1717,15 +1798,7 @@ let emit_module ~emit_expr
   ctx.Llvm_ctx.shape_meta <- not (is_wasm_target target);
   build_ctor_info ctx m;
   (* Register user-defined extern functions *)
-  List.iter (fun (ed : Tir.extern_decl) ->
-      Hashtbl.replace ctx.Llvm_ctx.extern_map ed.ed_march_name ed.ed_c_name;
-      if ed.ed_blocking then Hashtbl.replace ctx.Llvm_ctx.blocking_externs ed.ed_march_name ();
-      if ed.ed_raises then Hashtbl.replace ctx.Llvm_ctx.raises_externs ed.ed_march_name ();
-      Hashtbl.replace ctx.Llvm_ctx.top_fns ed.ed_march_name true;
-      Hashtbl.replace ctx.Llvm_ctx.top_fn_ret_ty ed.ed_march_name ed.ed_ret;
-      Hashtbl.replace ctx.Llvm_ctx.top_fn_nparams ed.ed_march_name (List.length ed.ed_params);
-      Hashtbl.replace ctx.Llvm_ctx.top_fn_param_tys ed.ed_march_name ed.ed_params
-    ) m.Tir.tm_externs;
+  register_externs ctx m.Tir.tm_externs;
   List.iter (fun fn ->
       Hashtbl.replace ctx.Llvm_ctx.top_fns fn.Tir.fn_name true;
       Hashtbl.replace ctx.Llvm_ctx.top_fn_ret_ty fn.Tir.fn_name fn.Tir.fn_ret_ty;
@@ -1904,66 +1977,7 @@ let emit_module ~emit_expr
 
   let out = Buffer.create 8192 in
   emit_preamble ~target out;
-  (* An extern may bind a C symbol the preamble ALREADY declared (e.g.
-     `fn live_allocs(): Int = "march_live_allocs"`, which test/native's FFI
-     fixtures use as a convenient real runtime symbol). Emitting our own
-     `declare` for it too is an "invalid redefinition of function" hard error
-     from the LLVM parser, so the whole module fails to compile. Skip those.
-     The set is derived from the text the preamble JUST emitted rather than
-     from Llvm_builtins' tables, so it is automatically correct for whatever
-     this target/repl configuration actually declared — a table-driven guess
-     would wrongly skip a native-only symbol when emitting WASM and drop a
-     declare that really was needed. Signature-wise the preamble's line wins,
-     which is what a C header would do; call sites are typed at the call in
-     opaque-pointer LLVM, so the extern's own signature is not load-bearing
-     here. *)
-  let preamble_declared : (string, unit) Hashtbl.t = Hashtbl.create 512 in
-  String.split_on_char '\n' (Buffer.contents out)
-  |> List.iter (fun line ->
-      let line = String.trim line in
-      if String.length line > 8 && String.sub line 0 8 = "declare " then
-        match String.index_opt line '@' with
-        | None -> ()
-        | Some at ->
-            let rest = String.sub line (at + 1) (String.length line - at - 1) in
-            let stop =
-              match String.index_opt rest '(' with
-              | Some i -> i
-              | None -> String.length rest in
-            let sym = String.trim (String.sub rest 0 stop) in
-            if sym <> "" then Hashtbl.replace preamble_declared sym ());
-  (* Emit user-defined extern function declarations *)
-  List.iter (fun (ed : Tir.extern_decl) ->
-      if not (Hashtbl.mem preamble_declared ed.ed_c_name) then begin
-      (* A `raises` binding takes a hidden march_env* first param and returns the
-         bare Ok payload (T of Result(T,E)); the call site wraps it into Ok/Err. *)
-      let ret_llty =
-        if ed.ed_raises then Llvm_ctx.llvm_ret_ty ctx (Llvm_calls.ok_payload_ty ed.ed_ret)
-        else Llvm_ctx.llvm_ret_ty ctx ed.ed_ret in
-      (* WebAssembly calls are signature-checked. Use the same representation
-         as the call emitter for a user extern, including native scalars. *)
-      let param_lltys =
-        if is_wasm_target target then List.map (Llvm_ctx.llvm_ty ctx) ed.ed_params
-        else List.map (fun _t -> "ptr") ed.ed_params in
-      let param_lltys = if ed.ed_raises then "ptr" :: param_lltys else param_lltys in
-      let params_str = String.concat ", " (List.mapi (fun i ty ->
-          Printf.sprintf "%s %%%d" ty i) param_lltys) in
-      Buffer.add_string out
-        (Printf.sprintf "declare %s @%s(%s)\n" ret_llty ed.ed_c_name params_str)
-      end
-    ) m.Tir.tm_externs;
-  (* Blocking-dispatch helpers, if any extern is `blocking`. *)
-  if List.exists (fun (ed : Tir.extern_decl) -> ed.ed_blocking) m.Tir.tm_externs then
-    Buffer.add_string out
-      "declare i64 @march_run_blocking_i(ptr, ptr, i32)\n\
-       declare double @march_run_blocking_d(ptr, ptr, i32)\n";
-  (* Error-protocol Ok/Err constructors, if any extern is `raises` (the call-site
-     wrapper calls them; march_raise itself is called only from the C binding). *)
-  if List.exists (fun (ed : Tir.extern_decl) -> ed.ed_raises) m.Tir.tm_externs then
-    Buffer.add_string out
-      "declare ptr @march_ok(i64)\n\
-       declare ptr @march_err(i64)\n\
-       declare i64 @march_make_float(double)\n";
+  let preamble_declared = emit_extern_declares ~target ctx out m.Tir.tm_externs in
   Buffer.add_buffer out ctx.Llvm_ctx.preamble;
   Buffer.add_buffer out ctx.Llvm_ctx.buf;
 

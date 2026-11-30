@@ -831,6 +831,69 @@ let linux_arch_str = function
    -Xlinker rather than -Wl,: clang splits a -Wl, argument on COMMAS, so a
    cache path containing one (a home directory named "Doe, J", say) would be
    torn into two bogus linker arguments and fail the link outright. *)
+(** How many compiles to run at once: the CPU count, at least 1. *)
+let parallel_jobs () =
+  match Sys.getenv_opt "MARCH_BUILD_JOBS" with
+  | Some s when (try int_of_string s > 0 with _ -> false) -> int_of_string s
+  | _ -> max 1 (Domain.recommended_domain_count ())
+
+(** Run the shell [cmds] with at most [jobs] at a time; the exit code of the
+    first that failed, or 0. *)
+let run_parallel ~jobs (cmds : string list) : int =
+  let running = Hashtbl.create jobs in
+  let failed = ref 0 in
+  let reap () =
+    let (pid, st) = Unix.wait () in
+    if Hashtbl.mem running pid then begin
+      Hashtbl.remove running pid;
+      let rc = match st with Unix.WEXITED n -> n | _ -> 1 in
+      if rc <> 0 && !failed = 0 then failed := rc
+    end in
+  List.iter (fun cmd ->
+      while Hashtbl.length running >= jobs do reap () done;
+      let pid = Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; cmd |]
+          Unix.stdin Unix.stdout Unix.stderr in
+      Hashtbl.replace running pid ())
+    cmds;
+  while Hashtbl.length running > 0 do reap () done;
+  !failed
+
+(** Build the runtime .so that [flags_sig] describes (a `clang -shared ...`
+    command naming every C source) into [out].  One clang invocation compiles
+    its sources one after another, which made the first REPL start on a new
+    toolchain wait the sum of every runtime file's compile; instead compile
+    each source to an object in parallel and link those, with the same flags.
+    The cache key is [flags_sig], so the artifact's identity is unchanged.
+    (Paths are split on spaces, as the single command always did.) *)
+let build_runtime_so ~flags_sig ~link_extra ~out : int =
+  let words = String.split_on_char ' ' flags_sig |> List.filter (fun w -> w <> "") in
+  let sources = List.filter (fun w -> Filename.check_suffix w ".c") words in
+  let flags = List.filter (fun w -> not (Filename.check_suffix w ".c")) words in
+  match flags with
+  | clang :: rest when List.length sources > 1 ->
+    let compile_flags = List.filter (fun w -> w <> "-shared") rest in
+    let obj_dir = out ^ ".objs" in
+    (try Unix.mkdir obj_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+    let objs = List.mapi (fun i src ->
+        Filename.concat obj_dir
+          (Printf.sprintf "%d_%s.o" i (Filename.remove_extension (Filename.basename src))))
+        sources in
+    let compiles = List.map2 (fun src obj ->
+        Printf.sprintf "%s -c %s %s -o %s 2>&1" clang (String.concat " " compile_flags) src obj)
+        sources objs in
+    let cleanup () =
+      List.iter (fun o -> try Sys.remove o with Sys_error _ -> ()) objs;
+      (try Unix.rmdir obj_dir with Unix.Unix_error _ -> ()) in
+    let rc = run_parallel ~jobs:(parallel_jobs ()) compiles in
+    let rc =
+      if rc <> 0 then rc
+      else Sys.command (Printf.sprintf "%s %s %s%s -o %s 2>&1"
+                          clang (String.concat " " rest) (String.concat " " objs) link_extra out) in
+    cleanup ();
+    rc
+  | _ -> Sys.command (Printf.sprintf "%s%s -o %s 2>&1" flags_sig link_extra out)
+
+
 let install_name_flag (final_path : string) : string =
   if Sys.file_exists "/System/Library/CoreServices"
   then Printf.sprintf " -Xlinker -install_name -Xlinker %s"
@@ -1060,9 +1123,7 @@ let ensure_runtime_so () =
          dlopen a half-written .so, and same-key racers converge on
          identical bytes regardless of who wins the rename. *)
       let tmp = Printf.sprintf "%s.%d.tmp" so_path (Unix.getpid ()) in
-      let cmd = Printf.sprintf "%s%s -o %s 2>&1"
-        flags_sig (install_name_flag so_path) tmp in
-      let rc = Sys.command cmd in
+      let rc = build_runtime_so ~flags_sig ~link_extra:(install_name_flag so_path) ~out:tmp in
       if rc <> 0 then begin
         (try Sys.remove tmp with Sys_error _ -> ());
         failwith (Printf.sprintf "march: failed to compile runtime .so (clang exit %d)" rc)

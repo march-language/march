@@ -2164,6 +2164,18 @@ let test_multiline_depth_closed () =
   Alcotest.(check int) "closed do block has depth 0"
     0 (March_repl.Multiline.do_end_depth "fn foo() do\n  x + 1\nend")
 
+(* A keyword inside a comment or a string does not open or close a block:
+   "-- rows that do not parse" left the REPL waiting for an `end`. *)
+let test_multiline_depth_ignores_comments_and_strings () =
+  Alcotest.(check int) "do in a comment"
+    0 (March_repl.Multiline.do_end_depth "mod T do\n  -- things we do here\n  fn f() do 1 end\nend");
+  Alcotest.(check int) "do and end in strings"
+    0 (March_repl.Multiline.do_end_depth "let s = \"do it\" ++ \"the end\"");
+  Alcotest.(check int) "do in a triple-quoted string"
+    0 (March_repl.Multiline.do_end_depth "let s = \"\"\"\nwe do\n\"\"\"");
+  Alcotest.(check int) "a real open block after a comment"
+    1 (March_repl.Multiline.do_end_depth "-- end\nfn f() do")
+
 let test_multiline_ends_with_with () =
   Alcotest.(check int) "match opener depth is 1"
     1 (March_repl.Multiline.do_end_depth "match x do")
@@ -21900,6 +21912,8 @@ let codegen_suites =
         Alcotest.test_case "depth zero" `Quick test_multiline_depth_zero;
         Alcotest.test_case "depth open" `Quick test_multiline_depth_open;
         Alcotest.test_case "depth closed" `Quick test_multiline_depth_closed;
+        Alcotest.test_case "depth ignores comments and strings" `Quick
+          test_multiline_depth_ignores_comments_and_strings;
         Alcotest.test_case "ends with with" `Quick test_multiline_ends_with_with;
         Alcotest.test_case "not ends with with" `Quick test_multiline_not_ends_with_with;
         Alcotest.test_case "starts with pipe" `Quick test_multiline_starts_with_pipe;

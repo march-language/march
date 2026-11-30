@@ -969,6 +969,15 @@ let rec rewrite_calls
         shadowed (Tir.EApp ({ f_var with Tir.v_name = h }, args))
     | None ->
     (match fn_find fn_table orig_name with
+     | None when Llvm_ctx.is_repl_prior_fn orig_name ->
+       (* A function an earlier REPL/JIT fragment compiled (a module typed
+          at the prompt or imported): a call to it by its own name, never an
+          interface method, even when its last segment is `show`, `eq`,
+          `compare` or `hash`.  Stripping the prefix below would turn
+          `Chart.show(c)` into `Show$Chart.show`, as it would for a module
+          fn the native pipeline had not renamed ([Lower]'s entry-module
+          shadows), and the REPL lowers without that renaming. *)
+       expr
      | None ->
        (* Not in fn_table (builtin or external).  Before giving up, check if
           this is an unresolved interface method call that can now be resolved

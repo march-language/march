@@ -386,6 +386,30 @@ let list_remote () =
     end;
     Ok ()
 
+(** Build the first-start caches of toolchain [tag] in the background: the
+    runtime .so and the optimized stdlib prelude that its REPL JIT (and so a
+    Scroll notebook) otherwise compiles on its first start, which took most
+    of a minute.  Detached, so install and use return at once; a toolchain
+    whose caches are already built finishes in about a second.  Output goes
+    to versions/<tag>/warmup.log.  MARCH_TOOLCHAIN_NO_WARMUP=1 skips it. *)
+let warm_up tag =
+  let march = Filename.concat (version_dir tag) "bin/march" in
+  if Sys.getenv_opt "MARCH_TOOLCHAIN_NO_WARMUP" = None && Sys.file_exists march then begin
+    let log = Filename.concat (version_dir tag) "warmup.log" in
+    let stdlib = Filename.concat (version_dir tag) "stdlib" in
+    let stdlib_env =
+      if Sys.file_exists stdlib then Printf.sprintf "MARCH_STDLIB=%s " (Filename.quote stdlib) else "" in
+    let script = Printf.sprintf
+        "( %sMARCH_JIT_PRELUDE_SYNC=1 %s repl < /dev/null ) > %s 2>&1 &"
+        stdlib_env (Filename.quote march) (Filename.quote log) in
+    (try
+       let pid = Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; script |]
+           Unix.stdin Unix.stdout Unix.stderr in
+       ignore (Unix.waitpid [] pid);
+       Printf.printf "Preparing the March %s REPL in the background (log: %s)\n" tag log
+     with Unix.Unix_error _ -> ())
+  end
+
 let use version =
   if not (valid_tag version) then Error (Printf.sprintf "invalid version %S" version) else
   let dir = version_dir version in
@@ -395,6 +419,7 @@ let use version =
     set_current version;
     write_wrappers ();
     Printf.printf "Now using March %s\n" version;
+    warm_up version;
     Ok ()
   end
 
@@ -495,6 +520,7 @@ let install spec =
          in
          if not on_path then
            Printf.printf "\nAdd March to your PATH:\n\n    export PATH=\"%s:$PATH\"\n" bd;
+         warm_up tag;
          Ok ())
 
 (* Ensure the toolchain resolved for [cwd] is installed: if a pinned/global

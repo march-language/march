@@ -1189,7 +1189,11 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
                    (`Util.eq`): the qualified call is the user's fn, never
                    the method [resolve_iface_method] finds by stripping the
                    module prefix.  See [Lower_state._entry_builtin_shadows]. *)
-                && not (Hashtbl.mem !Lower_state._builtin_shadows name) ->
+                && not (Hashtbl.mem !Lower_state._builtin_shadows name)
+                (* The REPL/JIT has no such renaming: a module typed at the
+                   prompt or imported was compiled by an earlier fragment
+                   under its own name, and `Chart.show(c)` calls it. *)
+                && not (Llvm_ctx.is_repl_prior_fn name) ->
               (* `to_string` is a universal formatter that is SEMANTICALLY
                  identical to `show` on any type with a Show impl (verified: the
                  interpreter's `to_string` and `show` produce byte-identical

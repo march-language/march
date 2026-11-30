@@ -7818,11 +7818,14 @@ and scratch_walk ~root defs (fd : A.fn_def) (result_of : Err.ctx -> bool) : bool
       Obligation.with_scratch (fun () ->
           let errs = Err.create () in
           let ctx = { rctx0 with modpath = !Refine_post.lemma_prefix } in
-          visit_fn ~root errs defs ctx fd;
+          with_fn_counters (fun () -> visit_fn ~root errs defs ctx fd);
           result := result_of errs));
   !result
 
-let rec visit_decls ~root errctx defs (ctx : rctx) (decls : A.decl list) : unit =
+(* The scope one decl list opens: its aliases and uses, its `cap verified`,
+   and its once-per-list hint throttle ([unverified_hinted]).  [visit_decls]
+   and [walk_final] share it. *)
+let with_decl_scope (ctx : rctx) (decls : A.decl list) (f : rctx -> unit) : unit =
   (* Gather this scope's aliases/uses first so every function in the module sees
      them (matches lexical, module-wide visibility; inner modules inherit). *)
   let ctx =
@@ -7854,7 +7857,10 @@ let rec visit_decls ~root errctx defs (ctx : rctx) (decls : A.decl list) : unit 
     ~finally:(fun () ->
       strict_verified := saved_strict;
       unverified_hinted := saved_hinted)
-    (fun () -> List.iter (visit_decl ~root errctx defs ctx) decls)
+    (fun () -> f ctx)
+
+let rec visit_decls ~root errctx defs (ctx : rctx) (decls : A.decl list) : unit =
+  with_decl_scope ctx decls (fun ctx -> List.iter (visit_decl ~root errctx defs ctx) decls)
 
 (* One declaration.  Every constructor of [A.decl] is named — there is NO
    wildcard, deliberately: for years this walk descended only into [DFn] and
@@ -7864,6 +7870,12 @@ let rec visit_decls ~root errctx defs (ctx : rctx) (decls : A.decl list) : unit 
    exhaustive, a 25th decl form is a COMPILE ERROR here rather than a silent
    hole — the same guarantee [stdlib_member_defs_ok] already gives. *)
 and visit_decl ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
+  match d with
+  | A.DMod _ | A.DDescribe _ -> visit_decl_scoped ~root errctx defs ctx d
+  (* Every other decl is a unit of its own: see [with_fn_counters]. *)
+  | _ -> with_fn_counters (fun () -> visit_decl_scoped ~root errctx defs ctx d)
+
+and visit_decl_scoped ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
   (* A bare expression that is not a function clause: no parameters, no guard,
      hence empty scope/recenv/cbenv and an empty path condition. *)
   let visit_expr e = visit ~root errctx defs ctx [] [] [] [] [] [] e in
@@ -7888,7 +7900,7 @@ and visit_decl ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
     List.iter
       (fun ((mn : A.name), (fd : A.fn_def)) ->
         let assume_params = contract_is_enforced ctx defs mn.A.txt (sig_of_fn fd) in
-        visit_fn ~root errctx defs ~assume_params ctx fd)
+        with_fn_counters (fun () -> visit_fn ~root errctx defs ~assume_params ctx fd))
       idf.A.impl_methods
   (* An interface's DEFAULT method body is real code; the signatures are not. *)
   | A.DInterface (idf, _) ->
@@ -8291,6 +8303,92 @@ and visit_decl ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
   | A.DSatisfy _             (* likewise desugared into DImpl *)
   | A.DUse _                 (* import: read into [ctx.uses] above *)
   | A.DAlias _ -> ()         (* alias: read into [ctx.aliases] above *)
+
+(* ── Leaving the stdlib's bodies out of the final walk ───────────────────
+   Every program carries the whole stdlib, and the final walk visits every
+   stdlib body only to file obligations and diagnostics at stdlib spans,
+   which the driver never shows.  [walk_final] leaves a body out when the
+   driver asks ([check_module]'s [?skip_stdlib_bodies]) and when nothing a
+   later walk sees can change.  What one walked decl leaves for the next:
+
+   - the fresh-constant numbering and the witness budget: per function
+     ([with_fn_counters]), so a skipped body moves neither;
+   - the obligation ledger and the diagnostics: a skipped body's entries are
+     at its own (hidden) spans, and no walk reads another function's;
+   - the VC cache: content-addressed, so a skipped body's lookups and stores
+     touch only its own keys;
+   - the residual-hint throttle [unverified_hinted], once per DECL LIST: a
+     hidden decl's skip can silence a later decl's hint in the same list, so
+     a hidden leaf is skipped only when no leaf the walk keeps follows it in
+     its list.  Prelude is unwrapped into the entry module's own list, so
+     its functions are always walked; so is everything before a derived impl
+     (synthetic "<none>" spans, whose diagnostics the driver shows) in a
+     stdlib module;
+   - termination verdicts ([term_verdicts]) decide certificates: nothing at
+     or before the last decl holding a metric site ([term_sites], today in
+     stdlib/set.march) is skipped.
+
+   Leaves are the decls that are not a [DMod] or [DDescribe], numbered in
+   walk order; [walk_leaves] reproduces [visit_decls]'s traversal (a module
+   opens a scope, a `describe` does not) and names each leaf's list.
+   [skipped_bodies] counts what was left out (test_refinecheck,
+   "stdlib-body-skip"). *)
+let skipped_bodies = ref 0
+
+let rec decl_hidden (hidden : string -> bool) (d : A.decl) : bool =
+  let h (sp : A.span) = hidden sp.A.file in
+  match d with
+  | A.DFn (fd, sp) -> h sp && h fd.A.fn_name.A.span
+  | A.DImpl (idf, sp) -> h sp && List.for_all (fun (_, (fd : A.fn_def)) -> h fd.A.fn_name.A.span) idf.A.impl_methods
+  (* A module or `describe` has no body of its own (the driver wraps each
+     stdlib file in a [DMod] with a dummy span): its decls decide. *)
+  | A.DMod (_, _, ds, _) | A.DDescribe (_, ds, _) -> List.for_all (decl_hidden hidden) ds
+  | A.DInterface (_, sp) | A.DLet (_, _, sp) | A.DActor (_, _, _, sp) | A.DApp (_, sp) | A.DTest (_, sp)
+  | A.DSetup (_, sp) | A.DSetupAll (_, sp) ->
+    h sp
+  (* The forms [visit_decl] does nothing for. *)
+  | A.DType _ | A.DAlwaysLinearType _ | A.DSig _ | A.DProtocol _ | A.DTransitions _ | A.DExtern _
+  | A.DNeeds _ | A.DProofCap _ | A.DOpts _ | A.DDeriving _ | A.DSatisfy _ | A.DUse _ | A.DAlias _ ->
+    true
+
+(* [leaf i list ctx d] for every leaf, in walk order: [i] numbers the leaf,
+   [list] the decl list (scope) it belongs to. *)
+let walk_leaves (decls : A.decl list) (leaf : int -> int -> rctx -> A.decl -> unit) : unit =
+  let idx = ref 0 and lists = ref 0 in
+  let rec scope ctx ds =
+    let l = !lists in
+    incr lists;
+    with_decl_scope ctx ds (fun ctx -> List.iter (one l ctx) ds)
+  and one l ctx (d : A.decl) =
+    match d with
+    | A.DMod (name, _, ds, _) ->
+      let modpath = if ctx.modpath = "" then name.A.txt else ctx.modpath ^ "." ^ name.A.txt in
+      scope { ctx with modpath } ds
+    | A.DDescribe (_, ds, _) -> List.iter (one l ctx) ds
+    | _ ->
+      let i = !idx in
+      incr idx;
+      leaf i l ctx d
+  in
+  scope rctx0 decls
+
+let walk_final ~root errctx defs ~(hidden : (string -> bool) option) (decls : A.decl list) : unit =
+  skipped_bodies := 0;
+  match hidden with
+  | None -> visit_decls ~root errctx defs rctx0 decls
+  | Some hidden ->
+    let site_files = Hashtbl.fold (fun (sp : A.span) _ acc -> sp.A.file :: acc) !term_sites [] in
+    let has_site d = not (decl_hidden (fun f -> not (List.mem f site_files)) d) in
+    let last_site = ref (-1) in
+    (* The last leaf each list keeps whatever happens: a visible one. *)
+    let last_kept : (int, int) Hashtbl.t = Hashtbl.create 64 in
+    walk_leaves decls (fun i l _ d ->
+        if has_site d then last_site := i;
+        if not (decl_hidden hidden d) then Hashtbl.replace last_kept l i);
+    walk_leaves decls (fun i l ctx d ->
+        let kept_after = match Hashtbl.find_opt last_kept l with Some k -> k > i | None -> false in
+        if i > !last_site && (not kept_after) && decl_hidden hidden d then incr skipped_bodies
+        else visit_decl ~root errctx defs ctx d)
 
 (* =================================================================
    §22 Registration and stdlib-shape validation
@@ -9938,6 +10036,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
     ?(audit : ((Refine_audit.site * Refine_audit.disposition) list -> unit) option)
     ?(pre_desugar_decls : A.decl list option)
     ?(type_map : (A.span, March_typecheck.Typecheck.ty) Hashtbl.t option)
+    ?(skip_stdlib_bodies : (string -> bool) option)
     (errctx : Err.ctx) (m : A.module_) : unit =
   (* The occurrence sugar `T(k[p], v[p])` of an arity-n abstract refinement is
      its long form before anything reads a signature (multi-arg design
@@ -10882,8 +10981,15 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   in
   (* Always walk: a function may have a refined *return* (postcondition) even
      with no refined parameters, so it won't appear in [defs]. *)
+  let hidden =
+    match skip_stdlib_bodies with
+    | Some h when audit = None && (not !Refine_term.check_all) && (not !Refine_term.infer)
+                  && !Refine_term.infer_demand = None ->
+      Some h
+    | _ -> None
+  in
   Fun.protect ~finally:(fun () -> term_sites := Hashtbl.create 1) (fun () ->
-      visit_decls ~root errctx defs rctx0 m.A.mod_decls);
+      walk_final ~root errctx defs ~hidden m.A.mod_decls);
   Hashtbl.reset Refine_term.last_divergence;
   (match term_plan with
    | None -> ()
@@ -11030,11 +11136,11 @@ let rec opaque_spans acc (ds : A.decl list) =
       | _ -> acc)
     acc ds
 
-let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map (errctx : Err.ctx)
-    (m : A.module_) : unit =
+let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies
+    (errctx : Err.ctx) (m : A.module_) : unit =
   Hashtbl.reset Refine_reflect.seed_certs;
   let before = errctx.Err.diagnostics in
-  check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map errctx m;
+  check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies errctx m;
   let opaque = lazy (opaque_spans [] m.A.mod_decls) in
   let late =
     Hashtbl.fold
@@ -11059,5 +11165,5 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
     errctx.Err.diagnostics <- before;
     Fun.protect
       ~finally:(fun () -> Hashtbl.reset Refine_reflect.seed_certs)
-      (fun () -> check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map errctx m)
+      (fun () -> check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies errctx m)
   end

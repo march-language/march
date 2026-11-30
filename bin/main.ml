@@ -565,10 +565,9 @@ let setup_interpreter_ffi () =
          without them, symbols the shim calls into a system library for
          (not march runtime symbols, which resolve at dlopen time via
          RTLD_GLOBAL) are undefined and the whole shim fails to dlopen. *)
-      let link_flags = String.concat " "
-        (List.map (fun f ->
-             if is_static_archive_flag f then force_load_args f else shell_linker_flag f)
-            (List.rev !ffi_link_flags)) in
+      let all_flags = List.rev !ffi_link_flags in
+      let other_flags = String.concat " "
+        (List.map shell_linker_flag (List.filter (fun f -> not (is_static_archive_flag f)) all_flags)) in
       let tmp = Printf.sprintf "%s.%d.tmp" so_path (Unix.getpid ()) in
       (* On macOS, shim symbols reference runtime functions (e.g. march_str_borrow)
          that are not available at .so link time — they'll be resolved at dlopen
@@ -582,10 +581,46 @@ let setup_interpreter_ffi () =
           then " -undefined dynamic_lookup"
           else ""
       in
+      (* The archives.  One is force-loaded whole into the shim
+         ([force_load_args]).  Several cannot share one link: each Rust
+         staticlib bundles its own copy of the Rust standard library, so two
+         force-loaded crates define the same symbols twice and the shim failed
+         to link (a project with a tokenizer crate and an image crate got no
+         native code in the REPL at all).  Each then goes into a shared
+         library of its own, which the shim links against: the shim's dlopen
+         loads them, and dlsym on the shim searches them too. *)
+      let side_libs = ref [] in
+      let archive_rc = ref 0 in
+      let archive_flags =
+        match List.filter is_static_archive_flag all_flags with
+        | [] -> ""
+        | [ one ] -> force_load_args one
+        | several ->
+          String.concat " " (List.mapi (fun i a ->
+              let lib = Printf.sprintf "%s.archive%d.so" so_path i in
+              let lib_tmp = Printf.sprintf "%s.%d.tmp" lib (Unix.getpid ()) in
+              let soname =
+                if Sys.file_exists "/System/Library/CoreServices" then ""
+                else Printf.sprintf " -Wl,-soname,%s" (Filename.quote lib) in
+              let stub = Filename.concat cache_dir ("march_ffi_stub_" ^ key ^ ".c") in
+              if not (Sys.file_exists stub) then begin
+                let oc = open_out stub in
+                output_string oc "/* march: interpreter FFI shim stub for --ffi-link archives */\n";
+                close_out oc
+              end;
+              let rc = Sys.command (Printf.sprintf
+                  "cc -shared -fPIC%s%s%s %s %s -o %s %s 2>&1"
+                  platform_flags (install_name_flag lib) soname (Filename.quote stub)
+                  (force_load_args a) (Filename.quote lib_tmp) other_flags) in
+              if rc <> 0 then (if !archive_rc = 0 then archive_rc := rc)
+              else (try Sys.rename lib_tmp lib with Sys_error _ -> ());
+              side_libs := lib :: !side_libs;
+              Filename.quote lib) several) in
+      let link_flags = archive_flags ^ " " ^ other_flags in
       let cmd = Printf.sprintf
         "cc -shared -O2 -fno-strict-aliasing -fwrapv -fPIC%s%s%s %s -o %s %s 2>&1"
         platform_flags (install_name_flag so_path) inc_flag src_files tmp link_flags in
-      let rc = Sys.command cmd in
+      let rc = if !archive_rc <> 0 then !archive_rc else Sys.command cmd in
       if rc <> 0 then
         Printf.eprintf "march: warning: failed to compile FFI shim sources \
                         to .so (exit %d) — interpreter will not find shim symbols\n" rc
@@ -1286,6 +1321,46 @@ let refine_suggest_active () =
   !refine_suggest_target <> None || !refine_suggest_all
   || !refine_suggest_post <> None || !refine_suggest_post_all
   || !refine_infer || !refine_infer_json || !refine_infer_apply || !refine_infer_diff
+
+(* Whether the refinement checker's final walk may leave out the stdlib's
+   bodies ([Refine_check.check_module]'s [?skip_stdlib_bodies]), and which
+   files: the stdlib's, never the entry file (exactly the files whose
+   diagnostics [user_diag_file] hides).  Leaving them out is invisible only
+   where nothing reads what the stdlib walk itself produced, so it is OFF
+   under:
+   - every flag whose output reads the obligation ledger, the per-site
+     verdicts or the lemma tables, or that re-runs the checker: the
+     reports, audits, suggestion and inference flags, --reflect-deps (it
+     prints the reflection frontier, which stdlib proofs add to),
+     --emit-lemma-manifest, --lemma-test, --law-coverage, --guarantees,
+     --validate-projections, --check-migration;
+   - a hot-reload build: a slot hash folds in the logic hash of every
+     reflected function some proof of the build unfolded
+     ([Reflect_state.used_logic_hash_of_name] over [check_frontier]), and
+     stdlib proofs unfold stdlib functions;
+   - the refinement debug switches that log every query or stage
+     (MARCH_REFINE_Z3_LOG, MARCH_REFINE_Z3_ERRORS, MARCH_REFLECT_DEBUG,
+     MARCH_WITNESS_DEBUG);
+   - a z3 that is missing, broken or not the pinned version: [report_z3]
+     then warns only if some query reached the solver, and a stdlib query
+     may be the only one that did.
+   One difference remains and is accepted: when z3 dies or hangs mid-run,
+   [report_z3]'s "N of M queries got no answer" counts only the queries
+   this run asked, and the stdlib bodies left out ask none.  See
+   specs/progress/2026-11-29-refine-skip-stdlib-bodies.md. *)
+let refine_skip_stdlib_bodies ~filename : (string -> bool) option =
+  let walk_on =
+    refine_suggest_active () || !refine_report || !refine_report_sites || !refine_report_sites_all
+    || !refine_audit || !termination_report || !reflect_report || !reflect_deps || !reflect_parity
+    || !emit_lemma_manifest || !lemma_test || !law_coverage || !guarantees || !validate_projections
+    || !refine_infer_stdlib || !refine_infer_modules <> [] || !check_migration
+    || !hot_reload_prefix <> None
+    || List.exists (fun v -> Sys.getenv_opt v <> None)
+         [ "MARCH_REFINE_Z3_LOG"; "MARCH_REFINE_Z3_ERRORS"; "MARCH_REFLECT_DEBUG"; "MARCH_WITNESS_DEBUG" ]
+    || (match March_refine.Solver.health () with March_refine.Solver.Healthy _ -> false | _ -> true)
+  in
+  if walk_on then None
+  else Some (fun f -> f <> filename && March_typecheck.Typecheck_builtins.file_is_stdlib f)
 
 let json_escape s =
   let b = Buffer.create (String.length s + 8) in
@@ -4531,6 +4606,7 @@ let compile filename =
     ?audit:(if !refine_audit then Some (fun r -> audit_result := r) else None)
     ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls
     ~type_map
+    ?skip_stdlib_bodies:(refine_skip_stdlib_bodies ~filename)
     errors desugared;
   if !refine_report then print_refine_report ~filename ~user_files ();
   if !refine_report_sites && not !refine_report_sites_all then
@@ -7379,7 +7455,8 @@ let compile filename =
        check_module_full call made at the top of this function, just re-run to
        produce the type_map that lowering needs. *)
     let runtime_so = ensure_runtime_so () in
-    let jit_ctx = March_jit.Repl_jit.create ~runtime_so () in
+    let jit_ctx = March_jit.Repl_jit.create ~runtime_so
+      ~extra_libs:(Option.to_list !March_eval.Eval.ffi_shim_so) () in
     (try
        Fun.protect
          ~finally:(fun () -> March_jit.Repl_jit.cleanup jit_ctx)
@@ -8168,7 +8245,8 @@ let () =
     let t4 = Unix.gettimeofday () in
     Printf.printf "runtime .so:     %.3fs\n%!" (t4 -. t3);
     (* 4. Precompile stdlib .so *)
-    let jit_ctx = March_jit.Repl_jit.create ~runtime_so () in
+    let jit_ctx = March_jit.Repl_jit.create ~runtime_so
+      ~extra_libs:(Option.to_list !March_eval.Eval.ffi_shim_so) () in
     March_repl.Repl.maybe_precompile_stdlib (Some jit_ctx) ~stdlib_decls ~type_map;
     March_jit.Repl_jit.cleanup jit_ctx;
     let t5 = Unix.gettimeofday () in
@@ -8235,7 +8313,8 @@ let () =
      | _ -> ());
     setup_interpreter_ffi ();
     let runtime_so = ensure_runtime_so () in
-    let jit_ctx = March_jit.Repl_jit.create ~runtime_so () in
+    let jit_ctx = March_jit.Repl_jit.create ~runtime_so
+      ~extra_libs:(Option.to_list !March_eval.Eval.ffi_shim_so) () in
     Fun.protect
       ~finally:(fun () -> March_jit.Repl_jit.cleanup jit_ctx)
       (fun () ->
@@ -8659,7 +8738,8 @@ let () =
        started with --ffi-c can resolve extern symbols too. *)
     setup_interpreter_ffi ();
     let runtime_so = ensure_runtime_so () in
-    let jit_ctx = March_jit.Repl_jit.create ~runtime_so () in
+    let jit_ctx = March_jit.Repl_jit.create ~runtime_so
+      ~extra_libs:(Option.to_list !March_eval.Eval.ffi_shim_so) () in
     Fun.protect
       ~finally:(fun () -> March_jit.Repl_jit.cleanup jit_ctx)
       (fun () ->
