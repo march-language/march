@@ -30,6 +30,15 @@ git log is authoritative for exact commits.
   toolchain the project pins; and run from the project root. The project's paths
   and grants reach the cells' REPL only, not the compile of the Scroll server.
 
+### Fixed
+
+- **The REPL JIT can call a module typed at the prompt or imported.** Calling a
+  function of a `mod` typed at the prompt, or of a module `import` loaded from
+  `MARCH_LIB_PATH`, failed with `Unknown_callee` under the REPL JIT (both
+  backends); only the interpreter (`MARCH_REPL_INTERP=1`) ran it. Such a module's
+  function named like an interface method (`Chart.show(c)`) also ran the
+  interface's method (`Show`) instead of the module's own function.
+
 ### Documentation
 
 - Updated the capability reference, cookbook, audit, enforcement, and threat

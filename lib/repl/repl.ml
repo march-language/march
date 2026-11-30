@@ -541,6 +541,18 @@ let load_in_dependency_order (decls : 'd list) (load : 'd -> (unit -> unit) opti
   in
   pass decls
 
+(** Compile a module's functions into the JIT dylib, so a later compiled
+    fragment can call them: a fragment only declares functions an earlier
+    fragment compiled, so a module the interpreter alone loaded (typed at the
+    prompt, or pulled in by `import`) is an unknown callee to the JIT.
+    [tc_env] is the environment from BEFORE the declaration. *)
+let jit_register_mod jit_ctx ~tc_env (decl : March_ast.Ast.decl) =
+  match jit_ctx, decl with
+  | Some jit, March_ast.Ast.DMod _ ->
+    (try March_jit.Repl_jit.register_module_decl jit ~tc_env decl
+     with exn -> Printf.eprintf "jit: module registration: %s\n%!" (Printexc.to_string exn))
+  | _ -> ()
+
 let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx=(None : March_jit.Repl_jit.t option)) ?(preload_file=None) () =
   let use_jit = jit_ctx <> None &&
     Sys.getenv_opt "MARCH_REPL_INTERP" = None in
@@ -1108,7 +1120,8 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                            env    := March_eval.Eval.eval_decl !env decl;
                            March_eval.Eval.install_global_tail !env;
                            tc_env := { ntc with errors = March_errors.Errors.create () }
-                         with _ -> ())
+                         with _ -> ());
+                        jit_register_mod jit_ctx ~tc_env:itc decl
                       end
                     ) extra_decls
                   | _ -> ());
@@ -1184,6 +1197,8 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                                      | March_ast.Ast.DTransitions _) ->
                            March_jit.Repl_jit.register_user_type_decl jit d'
                          | _ -> ());
+                        (* A module typed at the prompt. *)
+                        if tc_ok then jit_register_mod jit_ctx ~tc_env:input_tc d';
                         if not scroll_mode then
                         (match d' with
                          | March_ast.Ast.DFn (def, _) ->
@@ -1709,11 +1724,13 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
            let ictx = March_errors.Errors.create () in
            let itc  = { !tc_env with errors = ictx } in
            let ntc  = March_typecheck.Typecheck.check_decl itc decl in
-           if not (March_errors.Errors.has_errors ictx) then
+           if not (March_errors.Errors.has_errors ictx) then begin
              (try env    := March_eval.Eval.eval_decl !env decl;
                   March_eval.Eval.install_global_tail !env;
                   tc_env := { ntc with errors = March_errors.Errors.create () }
-              with _ -> ())
+              with _ -> ());
+             jit_register_mod jit_ctx ~tc_env:itc decl
+           end
          ) extra_decls
        | _ -> ());
       let input_ctx = March_errors.Errors.create () in
@@ -1792,6 +1809,8 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
                           | March_ast.Ast.DTransitions _) ->
                 March_jit.Repl_jit.register_user_type_decl jit d'
               | _ -> ());
+             (* A module typed at the prompt. *)
+             if tc_ok then jit_register_mod jit_ctx ~tc_env:input_tc d';
              let out = match d' with
                | March_ast.Ast.DFn (def, _) ->
                  Printf.sprintf "val %s = <fn>" def.fn_name.txt

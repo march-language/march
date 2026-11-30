@@ -391,6 +391,66 @@ let run_repl_session ?(args = "") ~env_prefix (lines : string list) : string * i
   in
   (Buffer.contents buf, code)
 
+(* ── modules typed at the prompt or imported ───────────────────────────
+   A compiled fragment only declares functions an earlier fragment compiled,
+   and a `mod` typed at the prompt (or pulled in by `import`) was evaluated by
+   the interpreter alone, so calling one of its functions from a later
+   expression failed with Llvm_calls.Unknown_callee under both JIT backends.
+   A module fn named like an interface method (`show`) was also dispatched to
+   the interface (`Show$Int.show`) instead of the module's own fn.
+   Scroll notebooks hit both: a helper module in one cell, used in the next. *)
+
+let module_session =
+  [ "mod Util do";
+    "  needs IO.Console";
+    "  fn inc(x : Int) : Int do x + 1 end";
+    "  fn show(x : Int) : Unit do";
+    "    let _ = IO.write(\"Util.show \" ++ to_string(x) ++ \"\\n\")";
+    "    ()";
+    "  end";
+    "end";
+    "Util.inc(41)";
+    "Util.show(7)" ]
+
+let check_module_session ~label (out, code) =
+  Alcotest.(check int) (label ^ ": REPL exit code") 0 code;
+  if contains ~needle:"Unknown_callee" out then
+    Alcotest.failf "%s: a module fn was an unknown callee:\n%s" label out;
+  if not (contains ~needle:"42" out) then
+    Alcotest.failf "%s: expected Util.inc(41) = 42, got:\n%s" label out;
+  if not (contains ~needle:"Util.show 7" out) then
+    Alcotest.failf "%s: expected the module's own show, got:\n%s" label out
+
+let test_repl_typed_module_clang () =
+  if clang_available () then
+    check_module_session ~label:"clang backend" (run_repl_session ~env_prefix:"" module_session)
+
+let test_repl_typed_module_orc () =
+  if clang_available () && March_jit.Jit_orc.available () then
+    check_module_session ~label:"ORC backend"
+      (run_repl_session ~env_prefix:"MARCH_JIT_BACKEND=orc" module_session)
+
+let test_repl_typed_module_interp () =
+  check_module_session ~label:"interpreter"
+    (run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1" module_session)
+
+(* The same module, but found on MARCH_LIB_PATH by `import`. *)
+let test_repl_imported_module_clang () =
+  if clang_available () then begin
+    let dir = Filename.temp_dir "march_repl_import" "" in
+    let oc = open_out (Filename.concat dir "util_mod.march") in
+    output_string oc (String.concat "\n"
+      ([ "mod UtilMod do" ] @ List.tl (List.filteri (fun i _ -> i < 8) module_session)) ^ "\n");
+    close_out oc;
+    let session = [ "import UtilMod"; "UtilMod.inc(41)"; "UtilMod.show(7)" ] in
+    let (out, code) =
+      run_repl_session ~env_prefix:("MARCH_LIB_PATH=" ^ Filename.quote dir) session in
+    Alcotest.(check int) "imported module: REPL exit code" 0 code;
+    if contains ~needle:"Unknown_callee" out
+       || not (contains ~needle:"42" out) || not (contains ~needle:"Util.show 7" out) then
+      Alcotest.failf "imported module: expected 42 and the module's show, got:\n%s" out
+  end
+
 (* ── fn redefinition sessions ────────────────────────────────────────
    Redefining a REPL `fn` must take effect (Elixir-style rebinding, matching
    interpreter mode).  The JIT's run_decl used to skip ANY already-compiled
@@ -1826,6 +1886,14 @@ let () =
         test_repl_named_vault;
     ];
     "repl_session", [
+      Alcotest.test_case "module typed at the prompt is callable (clang JIT)" `Slow
+        test_repl_typed_module_clang;
+      Alcotest.test_case "module typed at the prompt is callable (ORC JIT)" `Slow
+        test_repl_typed_module_orc;
+      Alcotest.test_case "module typed at the prompt is callable (interpreter)" `Quick
+        test_repl_typed_module_interp;
+      Alcotest.test_case "imported module is callable (clang JIT)" `Slow
+        test_repl_imported_module_clang;
       Alcotest.test_case "fn redefinition (clang JIT)" `Slow
         test_repl_session_fn_redefinition_clang;
       Alcotest.test_case "fn redefinition (ORC JIT)" `Slow
