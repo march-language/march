@@ -7818,7 +7818,7 @@ and scratch_walk ~root defs (fd : A.fn_def) (result_of : Err.ctx -> bool) : bool
       Obligation.with_scratch (fun () ->
           let errs = Err.create () in
           let ctx = { rctx0 with modpath = !Refine_post.lemma_prefix } in
-          visit_fn ~root errs defs ctx fd;
+          with_fn_counters (fun () -> visit_fn ~root errs defs ctx fd);
           result := result_of errs));
   !result
 
@@ -7864,6 +7864,12 @@ let rec visit_decls ~root errctx defs (ctx : rctx) (decls : A.decl list) : unit 
    exhaustive, a 25th decl form is a COMPILE ERROR here rather than a silent
    hole — the same guarantee [stdlib_member_defs_ok] already gives. *)
 and visit_decl ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
+  match d with
+  | A.DMod _ | A.DDescribe _ -> visit_decl_scoped ~root errctx defs ctx d
+  (* Every other decl is a unit of its own: see [with_fn_counters]. *)
+  | _ -> with_fn_counters (fun () -> visit_decl_scoped ~root errctx defs ctx d)
+
+and visit_decl_scoped ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
   (* A bare expression that is not a function clause: no parameters, no guard,
      hence empty scope/recenv/cbenv and an empty path condition. *)
   let visit_expr e = visit ~root errctx defs ctx [] [] [] [] [] [] e in
@@ -7888,7 +7894,7 @@ and visit_decl ~root errctx defs (ctx : rctx) (d : A.decl) : unit =
     List.iter
       (fun ((mn : A.name), (fd : A.fn_def)) ->
         let assume_params = contract_is_enforced ctx defs mn.A.txt (sig_of_fn fd) in
-        visit_fn ~root errctx defs ~assume_params ctx fd)
+        with_fn_counters (fun () -> visit_fn ~root errctx defs ~assume_params ctx fd))
       idf.A.impl_methods
   (* An interface's DEFAULT method body is real code; the signatures are not. *)
   | A.DInterface (idf, _) ->

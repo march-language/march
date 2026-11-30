@@ -388,6 +388,23 @@ let postcond_of ?(cb : cbenv = []) (ctx : rctx) (defs : (string, fn_sig option) 
    Monotonic per compilation; freshness is all that is required. *)
 let ret_ctr = ref 0
 
+(* [f] as one function's walk: its fresh result constants ([ret_ctr]) are
+   numbered from 1 and its witness runs draw on a fresh budget
+   ([Witness.wall_budget]), and the enclosing values come back after it.  So
+   a function's VC text, its VC-cache keys and its witness verdicts depend on
+   that function alone, not on which functions were walked before it
+   (specs/progress/2026-11-29-refine-function-local-counters.md).  Two
+   functions' constants never meet in one query: a query is built while
+   walking one function, a callee's contract is instantiated at the call
+   site with a constant minted in the CALLER's numbering, and every nested
+   walk that answers a question about another function (the post / lemma
+   scratch walks) runs in its own scope and returns only a verdict. *)
+let with_fn_counters (f : unit -> 'a) : 'a =
+  let saved_ctr = !ret_ctr and saved_budget = !Witness.wall_budget in
+  ret_ctr := 0;
+  Witness.wall_budget := Witness.initial_wall_budget;
+  Fun.protect ~finally:(fun () -> ret_ctr := saved_ctr; Witness.wall_budget := saved_budget) f
+
 (* ── Record reflection helpers ────────────────────────────────────────────
    Shared by the call-site (precondition) and return-site (postcondition)
    checks, so both sides map a record value and its field projections into SMT

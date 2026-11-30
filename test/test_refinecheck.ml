@@ -11225,6 +11225,52 @@ let syntactic_fallback_suite =
    recording obligations at a shared span by hand.  A test that could only
    observe the filter through source would silently stop testing it the day
    those spans stopped colliding. *)
+(* ── Function-local fresh constants (with_fn_counters) ────────────────────
+   A function's queries must not depend on which functions were walked
+   before it: the fresh result constants a call mints ([ret_ctr], `mk$ret<k>`)
+   are numbered per top-level function.  Observed through the VC cache, whose
+   key is a hash of the query text: every key `f` produces when walked alone
+   must also be produced when `g` (which mints the same kind of constant) is
+   walked first.  Module-wide numbering gave `f` `mk$ret2` after `g` and
+   `mk$ret1` alone, so its keys differed. *)
+let vc_keys_under (root : string) : string list =
+  let dir = Filename.concat root ".march/cas/vc" in
+  if not (Sys.file_exists dir) then []
+  else
+    Sys.readdir dir |> Array.to_list
+    |> List.concat_map (fun d ->
+           let sub = Filename.concat dir d in
+           if Sys.is_directory sub then List.map (fun f -> d ^ f) (Array.to_list (Sys.readdir sub)) else [])
+    |> List.sort compare
+
+let fn_local_keys (src : string) : string list =
+  with_temp_root "march_fnlocal" (fun root ->
+      let ctx = March_errors.Errors.create () in
+      March_refinecheck.Refine_check.check_module ~root ctx (parse src);
+      vc_keys_under root)
+
+let fn_local_head =
+  "mod P do\n\
+  \  fn mk(n : Int) : {Int | _ > n} do n + 1 end\n\
+  \  fn need(k : {Int | _ > 1}) : Int do k end\n"
+
+let fn_local_g = "  fn g(a : {Int | _ > 0}) : Int do need(mk(a) + 1) end\n"
+let fn_local_f = "  fn f(b : {Int | _ > 0}) : Int do need(mk(b) + 1) end\n"
+
+let fn_local_counter_suite =
+  [ Alcotest.test_case "a function's VC keys do not depend on the functions walked before it" `Quick
+      (fun () ->
+        if not (z3_available ()) then Alcotest.skip ();
+        let alone = fn_local_keys (fn_local_head ^ fn_local_f ^ "end\n") in
+        let after_g = fn_local_keys (fn_local_head ^ fn_local_g ^ fn_local_f ^ "end\n") in
+        Alcotest.(check bool) "f alone asks something" true (alone <> []);
+        List.iter
+          (fun k ->
+            if not (List.mem k after_g) then
+              Alcotest.failf "f's query %s changed when g was walked before it" k)
+          alone)
+  ]
+
 let vf_span : March_ast.Ast.span =
   { March_ast.Ast.file = "filter.march"; start_line = 1; start_col = 1;
     end_line = 1; end_col = 9 }
@@ -24260,7 +24306,7 @@ let hidden_field_elements_suite =
             ("need", "skipped", "unreflectable-subject") ]
           (typed_obligations
              (m "  fn mk(b : Bool) : Wrap(Int, {Int | _ > 0}) do if b do Wrap([(1, 0 - 5)]) else Wrap([]) end end\n\
-                 \  fn go(b : Bool) : Int do need(mk(b)) end\n")));
+                 \  fn go(b : Bool) : Int do need(mk(b) + 1) end\n")));
     gated "a match tail of hidden-field constructions: skips, return not trusted" (fun () ->
         Alcotest.check ts "ledger"
           [ ("return of mk", "skipped", "unreflectable-subject");
@@ -30902,6 +30948,7 @@ let () =
       ("no-panic-by-proof", no_panic_proof_suite);
       ("no-panic-verdict-filter", verdict_filter_suite);
       ("no-panic-syntactic-fallback", syntactic_fallback_suite);
+      ("fn-local-counters", fn_local_counter_suite);
       ("witness-harness", witness_harness_suite);
       ("witness-core", witness_core_suite);
       ("witness-e2e", witness_e2e_suite);
