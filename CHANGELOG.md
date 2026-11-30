@@ -21,6 +21,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Refinement checking no longer re-walks the standard library's function bodies.** Every
+  compile used to check each stdlib function's refinements again only to drop the results
+  (stdlib diagnostics are never shown); the checker now leaves those bodies out wherever
+  nothing you see depends on them (hello world's front end about a third faster). Diagnostics,
+  emitted code and hashes are unchanged; the report, audit, inference and hot-reload modes
+  still walk everything. Fresh solver constants are now numbered per function, which changes
+  refinement VC-cache keys once (a one-time cold VC cache), not any verdict.
+
 - **Compiles lower only the standard-library functions the program can reach.** The
   native compile used to lower all ~4,200 stdlib module functions to the compiler's IR and
   then drop the ~4,100 the program never calls; it now lowers a function's body only when
