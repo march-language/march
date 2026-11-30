@@ -171,6 +171,7 @@ let notebook_project nb_path =
 type notebook_env = {
   root : string;              (* the directory cells run in *)
   lib_paths : string list;    (* added to the REPL's MARCH_LIB_PATH *)
+  repl_args : string;         (* --ffi-c/--ffi-link flags for `march repl` *)
   grants_file : string option;  (* the MARCH_DEP_GRANTS file, if any dep is granted *)
 }
 
@@ -180,7 +181,17 @@ let notebook_env_of_project proj =
     Cmd_build.dep_grants_env ~scope:(Cmd_build.build_scope ~release:false proj)
       ~lib_paths proj
   in
-  { root = proj.Project.root; lib_paths;
+  (* The project's native code ([[ffi]] C sources, linked libraries,
+     [[ffi.rust]] crates), exactly as `forge i` gives its REPL: without it a
+     cell calling a dependency's `extern` (BLAS, a tokenizer) fails with
+     "symbol not found for interpreter FFI".  A Rust build that fails leaves
+     the notebook running without native code, with a warning. *)
+  let repl_args = match Cmd_build.ffi_flags_full proj with
+    | Ok flags -> flags
+    | Error msg ->
+      Printf.eprintf "warning: the notebook's cells will run without the project's native code: %s\n%!" msg;
+      "" in
+  { root = proj.Project.root; lib_paths; repl_args;
     grants_file = Cmd_build.dep_grants_file_of_env grants_env }
 
 let run_serve ~input ~port ~no_open () =
@@ -256,6 +267,12 @@ let run_serve ~input ~port ~no_open () =
     | Some { grants_file = Some f; _ } -> Printf.sprintf "FORGE_NB_DEP_GRANTS=%s " (Filename.quote f)
     | _ -> ""
   in
+  (* Already shell-quoted flags; Scroll appends them to `march repl`. *)
+  let repl_args_env = match nb_env_info with
+    | Some { repl_args; _ } when String.trim repl_args <> "" ->
+      Printf.sprintf "FORGE_NB_REPL_ARGS=%s " (Filename.quote (String.trim repl_args))
+    | _ -> ""
+  in
   let nb_env =
     Printf.sprintf "FORGE_NB_INPUT=%s FORGE_NB_PORT=%d FORGE_NB_MARCH=%s FORGE_NB_TITLE=%s FORGE_NB_ROOT=%s"
       (Filename.quote input_path)
@@ -264,8 +281,8 @@ let run_serve ~input ~port ~no_open () =
       (Filename.quote display_title)
       (Filename.quote run_dir)
   in
-  let cmd = Printf.sprintf "cd %s && %s%s%s%s%s %s %s"
-    (Filename.quote run_dir) scroll_lib_env stdlib_env nb_lib_env grants_env nb_env
+  let cmd = Printf.sprintf "cd %s && %s%s%s%s%s%s %s %s"
+    (Filename.quote run_dir) scroll_lib_env stdlib_env nb_lib_env grants_env repl_args_env nb_env
     (Filename.quote march) (Filename.quote task_file)
   in
   let url = Printf.sprintf "http://localhost:%d" port in

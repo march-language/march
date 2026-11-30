@@ -546,9 +546,38 @@ let load_in_dependency_order (decls : 'd list) (load : 'd -> (unit -> unit) opti
     as any result is.  Reading the slot, not re-running the right-hand side,
     keeps the binding's effects (a print, a write) to the one run. *)
 let jit_binding_text jit ~tc_env name =
-  let e = March_ast.Ast.EVar { txt = name; span = March_ast.Ast.dummy_span } in
-  try snd (March_jit.Repl_jit.run_expr jit ~tc_env (wrap_expr_as_module e))
-  with _ -> "<value>"
+  let ty_str =
+    match March_typecheck.Typecheck.StrMap.find_opt name tc_env.March_typecheck.Typecheck.vars with
+    | None -> "?"
+    | Some scheme ->
+      March_typecheck.Typecheck.pp_ty (March_typecheck.Typecheck.repr
+        (March_typecheck.Typecheck.instantiate tc_env.March_typecheck.Typecheck.level tc_env scheme)) in
+  (* The heap printer reads a value through its type's layout, which it gets
+     right for the standard data types but not for every user or native type
+     (a model record holding NativeF32Arr weights crashed it).  Print the
+     value for types made only of these; show anything else by its type. *)
+  let printable = [ "Int"; "Float"; "Bool"; "String"; "Char"; "Unit"; "Atom";
+                    "List"; "Option"; "Result" ] in
+  let words =
+    let buf = Buffer.create 16 and out = ref [] in
+    String.iter (fun c ->
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_'
+        then Buffer.add_char buf c
+        else if Buffer.length buf > 0 then (out := Buffer.contents buf :: !out; Buffer.clear buf))
+      ty_str;
+    if Buffer.length buf > 0 then out := Buffer.contents buf :: !out;
+    !out in
+  let contains_arrow =
+    let n = String.length ty_str in
+    let rec go i = i + 1 < n && ((ty_str.[i] = '-' && ty_str.[i + 1] = '>') || go (i + 1)) in
+    go 0 in
+  (* A function shows as `<fn>`, as the REPL always showed one. *)
+  if contains_arrow then "<fn>"
+  else if words <> [] && List.for_all (fun w -> List.mem w printable) words then begin
+    let e = March_ast.Ast.EVar { txt = name; span = March_ast.Ast.dummy_span } in
+    try snd (March_jit.Repl_jit.run_expr jit ~tc_env (wrap_expr_as_module e))
+    with _ -> "<" ^ ty_str ^ ">"
+  end else "<" ^ ty_str ^ ">"
 
 (** Compile a module's functions into the JIT dylib, so a later compiled
     fragment can call them: a fragment only declares functions an earlier
@@ -562,9 +591,20 @@ let jit_register_mod jit_ctx ~tc_env (decl : March_ast.Ast.decl) =
      with exn -> Printf.eprintf "jit: module registration: %s\n%!" (Printexc.to_string exn))
   | _ -> ()
 
+(** Whether MARCH_REPL_INTERP asks for the interpreter: set to anything but
+    empty, `0`, `false` or `no`.  It used to be any value at all, so
+    `MARCH_REPL_INTERP=0` (how a Scroll notebook turns the interpreter off)
+    still selected it. *)
+let interp_requested () =
+  match Sys.getenv_opt "MARCH_REPL_INTERP" with
+  | None -> false
+  | Some v ->
+    (match String.lowercase_ascii (String.trim v) with
+     | "" | "0" | "false" | "no" -> false
+     | _ -> true)
+
 let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx=(None : March_jit.Repl_jit.t option)) ?(preload_file=None) () =
-  let use_jit = jit_ctx <> None &&
-    Sys.getenv_opt "MARCH_REPL_INTERP" = None in
+  let use_jit = jit_ctx <> None && not (interp_requested ()) in
   let jit_ctx = if use_jit then jit_ctx else None in
   let is_debug = debug_hooks <> None in
   let scroll_mode = Sys.getenv_opt "MARCH_SCROLL_MODE" = Some "1" in
@@ -1444,8 +1484,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
 
 (** Full TUI REPL loop using notty two-pane layout. *)
 let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx=(None : March_jit.Repl_jit.t option)) ?(preload_file=None) () =
-  let use_jit = jit_ctx <> None &&
-    Sys.getenv_opt "MARCH_REPL_INTERP" = None in
+  let use_jit = jit_ctx <> None && not (interp_requested ()) in
   let jit_ctx = if use_jit then jit_ctx else None in
   let is_debug = debug_hooks <> None in
   let hist     = History.create ~max_size:(history_size ()) in

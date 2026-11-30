@@ -182,7 +182,7 @@ let guarded_call (kind : [ `Word | `Float | `Void ]) (fptr : nativeint) : int64 
       raise (Fragment_panicked msg)
     end else Jit.call_void_to_int g.g_result
 
-let create ~runtime_so ?(clang="clang") () =
+let create ~runtime_so ?(clang="clang") ?(extra_libs = []) () =
   (* Per-process artifact dir.  A single shared "march_jit" dir raced when
      several JIT sessions ran concurrently (dune executes the test runners in
      parallel): one process's cleanup rmdir'd the dir while another's clang
@@ -232,6 +232,15 @@ let create ~runtime_so ?(clang="clang") () =
   end;
   (* Load the runtime .so first so its symbols are globally available *)
   let rt_handle = Jit.dlopen runtime_so in
+  (* Then the project's FFI shim, if any: a fragment calling an `extern`
+     (a module's BLAS binding) resolves its C symbol from the global
+     namespace, under ORC and clang+dlopen alike.  The interpreter loads the
+     shim only on its own first extern call, which a JIT session never makes. *)
+  List.iter (fun lib ->
+      try ignore (Jit.dlopen lib)
+      with Failure msg ->
+        Printf.eprintf "march JIT: could not load %s (%s); extern calls will fail\n%!" lib msg)
+    extra_libs;
   (* The printer's runtime atom-name source (see [atom_lits]).  A runtime
      too old to export it just leaves the printer on its own table. *)
   (try atom_name_fn := Jit.dlsym rt_handle "march_atom_name_cstr"
@@ -1345,8 +1354,16 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
       if new_fns <> [] then begin
         ignore (next_id ctx);
         let sw = fresh_wrap_state ctx in
+        (* The session's types (which now end with this module's), as
+           [run_expr]/[run_decl] emit with:
+           constructor tags are assigned first-wins over this list, so a
+           module emitted with only its own types numbered a stdlib type's
+           constructors differently from the prelude that builds its values
+           (a JsonStream `EvObjStart` built by the prelude never matched in
+           the module's code). *)
         let ir = with_prior_fns ctx @@ fun () -> March_tir.Llvm_emit.emit_fns_fragment
-          ~types:tir.March_tir.Tir.tm_types ~fns:new_fns ~extern_fns
+          ~types:ctx.loaded_tir_types ~fns:new_fns ~extern_fns
+          ~ffi_externs:tir.March_tir.Tir.tm_externs
           ~session_wraps:sw ~repl:true () in
         (try
           ignore (compile_fragment ctx ir);
@@ -1844,6 +1861,15 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
     Hashtbl.replace ctx.global_tir_tys bind_name main_fn.fn_ret_ty
   end
 
+(** Fix the session's collision set to the one the prelude's types give,
+    which is the set the prelude .so was compiled with (see
+    [March_tir.Collision_set.frozen]): every later fragment then numbers and
+    lays out the prelude's types as the prelude did, whatever same-named types
+    the session adds. *)
+let freeze_collisions ctx =
+  March_tir.Collision_set.frozen :=
+    Some (March_tir.Collision_set.compute_from ctx.loaded_tir_types)
+
 (** Whether a cold start compiles the stdlib prelude optimized before the
     session starts (the old behaviour, and what [MARCH_JIT_PRELUDE_SYNC=1]
     asks for), or tiered: unoptimized for this session (about a third of the
@@ -1976,6 +2002,7 @@ let precompile_stdlib ctx
          wrong rendering. *)
       register_type_defs ctx cached_types;
       ctx.loaded_tir_types <- cached_types @ ctx.loaded_tir_types;
+      freeze_collisions ctx;
       ctx.handles <- handle :: ctx.handles;
       (* Read function names and mark as compiled.  (The file once ended
          with a "lambda_counter=N" sentinel for the global defun counter;
@@ -2160,6 +2187,7 @@ let precompile_stdlib ctx
              register_type_defs ctx tir.March_tir.Tir.tm_types;
              ctx.loaded_tir_types <-
                tir.March_tir.Tir.tm_types @ ctx.loaded_tir_types;
+             freeze_collisions ctx;
              commit_wraps ctx sw
            with exn ->
              Printf.eprintf "march JIT: stdlib .so dlopen failed (%s)\n%!"
@@ -2176,6 +2204,7 @@ let precompile_stdlib ctx
   end
 
 let cleanup ctx =
+  March_tir.Collision_set.frozen := None;
   (* Dispose this session's LLJIT (if it ever created one — clang mode and
      JIT-less tests leave it [None]) BEFORE closing the dl handles, so JIT'd
      code is torn down while the runtime/prelude .sos it references are still

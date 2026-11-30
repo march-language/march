@@ -65,7 +65,9 @@ let test_env_has_project_lib () =
         (List.exists (fun p -> try Unix.realpath p = lib with Unix.Unix_error _ -> false)
            env.Cmd_notebook.lib_paths);
       Alcotest.(check bool) "no grants without a granted dep" true
-        (env.Cmd_notebook.grants_file = None))
+        (env.Cmd_notebook.grants_file = None);
+      Alcotest.(check string) "no native code without [[ffi]]" ""
+        (String.trim env.Cmd_notebook.repl_args))
 
 let test_path_dep_on_cells_path () =
   with_tmp (fun root ->

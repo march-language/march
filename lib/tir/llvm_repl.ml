@@ -583,14 +583,19 @@ let emit_fns_fragment
     ~(types : Tir.type_def list)
     ~(fns : Tir.fn_def list)
     ?(extern_fns : Tir.fn_def list = [])
+    ?(ffi_externs : Tir.extern_decl list = [])
     ?(session_wraps : Llvm_ctx.session_wraps option)
     ~(repl : bool)
     () : string =
   let ctx = Llvm_ctx.make_ctx ~repl ~type_defs:types () in
   ctx.Llvm_ctx.session_wraps <- session_wraps;
   let pseudo_mod : Tir.tir_module =
-    { tm_name = "stdlib_prelude"; tm_types = types; tm_fns = fns; tm_externs = []; tm_exports = []; tm_tests = []; tm_io_fns = [] } in
+    { tm_name = "stdlib_prelude"; tm_types = types; tm_fns = fns; tm_externs = ffi_externs; tm_exports = []; tm_tests = []; tm_io_fns = [] } in
   Llvm_toplevel.build_ctor_info ctx pseudo_mod;
+  (* A module's own `extern` C functions ([ffi_externs]: e.g. a library's
+     BLAS binding, imported at the REPL) call straight into C, as they do in
+     [Llvm_toplevel.emit_module]; without this each was an unknown callee. *)
+  Llvm_toplevel.register_externs ctx ffi_externs;
   (* Register externals first so intra-fragment references resolve correctly. *)
   List.iter (fun f ->
       Hashtbl.replace ctx.Llvm_ctx.top_fns f.Tir.fn_name true;
@@ -639,6 +644,7 @@ let emit_fns_fragment
         Llvm_toplevel.emit_fn ~emit_expr ctx fn) fns;
   let out = Buffer.create 8192 in
   Llvm_toplevel.emit_preamble ~repl out;
+  ignore (Llvm_toplevel.emit_extern_declares ctx out ffi_externs);
   List.iter (fun f -> Buffer.add_string out (Llvm_toplevel.fn_declare_str f ^ "\n")) extern_fns;
   Buffer.add_buffer out ctx.Llvm_ctx.preamble;
   Buffer.add_buffer out ctx.Llvm_ctx.buf;

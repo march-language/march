@@ -327,9 +327,12 @@ let named_comparator_session =
     "let s = Map.insert(Map.empty(), \"k\", 2, Map.str_cmp)";
     "Map.get(s, \"k\", Map.str_cmp)";
     ":quit" ]
+(* A compiled `let`'s value is no longer re-evaluated by the interpreter
+   (its effects would run twice), and the JIT's heap printer reads only the
+   standard data types reliably, so a Map binding shows its type. *)
 let named_comparator_expected =
-  [ "val m = HamtMap(HLeaf(269157861, 1, \"a\"))"; "= Some(\"a\")";
-    "val s = HamtMap(HLeaf(100793738, \"k\", 2))"; "= Some(2)" ]
+  [ "val m = <Map(Int, String)>"; "= Some(\"a\")";
+    "val s = <Map(String, Int)>"; "= Some(2)" ]
 
 let test_clang_named_comparator () =
   check_session ~backend:"clang" "clang curried stdlib fn as a value"
@@ -529,6 +532,126 @@ let test_repl_tiered_prelude () =
     if not (contains ~needle:"= 3" warm) then
       Alcotest.failf "warm session did not evaluate:\n%s" warm;
     ignore (Sys.command ("rm -rf " ^ Filename.quote home))
+  end
+
+(* ── a module's own externs, and the stdlib's constructors, under the JIT ──
+   A module compiled into the JIT dylib was emitted without its `extern`
+   declarations (each C function was an unknown callee), the FFI shim
+   holding them was never loaded for compiled fragments, and the module was
+   emitted with only its own types, so its code numbered a stdlib type's
+   constructors differently from the precompiled prelude that built the
+   values (a JsonStream `EvObjStart` never matched).  March ML's Chronos
+   forecaster, imported in a notebook, hit all three. *)
+
+let ffi_f32_c = {|#include "march_ffi.h"
+march_value repl_test_f32_double(march_value xs) {
+    march_f32_slice input = march_f32_arr_borrow(xs);
+    float *output;
+    march_value ys = march_f32_arr_alloc(input.len, &output);
+    for (int64_t i = 0; i < input.len; ++i) output[i] = 2.0f * input.ptr[i];
+    return ys;
+}
+|}
+
+let test_repl_module_extern_clang () =
+  if clang_available () then begin
+    let c = Filename.temp_file "repl_ffi_f32" ".c" in
+    let oc = open_out c in
+    output_string oc ffi_f32_c;
+    close_out oc;
+    let session = [
+      "mod F32 do";
+      "  needs Ffi";
+      "  needs IO.Foreign";
+      "  extern \"repl_f32\" : Cap(Ffi) do";
+      "    blocking fn twice(xs: NativeF32Arr): NativeF32Arr = \"repl_test_f32_double\"";
+      "  end";
+      "  fn second_doubled(x: Float): Float do";
+      "    NativeArray.get_f32(twice(NativeArray.make_f32(3, x)), 1)";
+      "  end";
+      "end";
+      "F32.second_doubled(1.25)" ] in
+    let (out, code) =
+      run_repl_session ~args:("--ffi-c " ^ Filename.quote c) ~env_prefix:"" session in
+    (try Sys.remove c with _ -> ());
+    Alcotest.(check int) "module extern: REPL exit code" 0 code;
+    if contains ~needle:"Unknown_callee" out || not (contains ~needle:"2.5" out) then
+      Alcotest.failf "module extern: expected F32.second_doubled(1.25) = 2.5, got:\n%s" out
+  end
+
+(* A type sharing a short name with a stdlib type (`Chart`, as `Plot.Chart`)
+   made the stdlib type "colliding" from then on, renumbering its and later
+   stdlib types' constructors in every new fragment, while the precompiled
+   prelude kept the old numbers: after `mod UserCharts` below, a JsonStream
+   `EvObjStart` built by the prelude no longer matched.  The session's
+   collision set is now fixed when the prelude loads. *)
+let test_repl_colliding_type_keeps_stdlib_tags_clang () =
+  if clang_available () then begin
+    let session = [
+      "mod UserCharts do";
+      "  type Chart = Chart(Int, Int)";
+      "  fn area(c: Chart): Int do match c do Chart(w, h) -> w * h end end";
+      "end";
+      "mod Probe do";
+      "  fn first(s: String): String do";
+      "    match JsonStream.feed(JsonStream.start(), s) do";
+      "      Ok((Cons(JsonStream.EvObjStart, _), _)) -> \"object-start\"";
+      "      _ -> \"something-else\"";
+      "    end";
+      "  end";
+      "end";
+      "Probe.first(\"{}\")";
+      "UserCharts.area(UserCharts.Chart(6, 7))" ] in
+    let (out, code) = run_repl_session ~env_prefix:"" session in
+    Alcotest.(check int) "colliding type: REPL exit code" 0 code;
+    if not (contains ~needle:"object-start" out) || not (contains ~needle:"42" out) then
+      Alcotest.failf "colliding type: expected object-start and 42, got:\n%s" out
+  end
+
+(* MARCH_REPL_INTERP=0 means the JIT: it used to select the interpreter (any
+   value did), which cannot pass FP32 arrays to C. *)
+let test_repl_interp_zero_is_jit () =
+  if clang_available () then begin
+    let c = Filename.temp_file "repl_ffi_f32" ".c" in
+    let oc = open_out c in
+    output_string oc ffi_f32_c;
+    close_out oc;
+    let session = [
+      "mod F32 do";
+      "  needs Ffi";
+      "  needs IO.Foreign";
+      "  extern \"repl_f32\" : Cap(Ffi) do";
+      "    blocking fn twice(xs: NativeF32Arr): NativeF32Arr = \"repl_test_f32_double\"";
+      "  end";
+      "  fn second_doubled(x: Float): Float do";
+      "    NativeArray.get_f32(twice(NativeArray.make_f32(3, x)), 1)";
+      "  end";
+      "end";
+      "F32.second_doubled(1.25)" ] in
+    let (out, code) =
+      run_repl_session ~args:("--ffi-c " ^ Filename.quote c) ~env_prefix:"MARCH_REPL_INTERP=0" session in
+    (try Sys.remove c with _ -> ());
+    Alcotest.(check int) "MARCH_REPL_INTERP=0: REPL exit code" 0 code;
+    if not (contains ~needle:"2.5" out) then
+      Alcotest.failf "MARCH_REPL_INTERP=0 should run compiled (FP32 FFI), got:\n%s" out
+  end
+
+let test_repl_module_stdlib_ctor_clang () =
+  if clang_available () then begin
+    let session = [
+      "mod Probe do";
+      "  fn first(s: String): String do";
+      "    match JsonStream.feed(JsonStream.start(), s) do";
+      "      Ok((Cons(JsonStream.EvObjStart, _), _)) -> \"object-start\"";
+      "      _ -> \"something-else\"";
+      "    end";
+      "  end";
+      "end";
+      "Probe.first(\"{}\")" ] in
+    let (out, code) = run_repl_session ~env_prefix:"" session in
+    Alcotest.(check int) "stdlib ctor: REPL exit code" 0 code;
+    if not (contains ~needle:"object-start" out) then
+      Alcotest.failf "stdlib ctor: a module's match on a prelude-built EvObjStart failed:\n%s" out
   end
 
 (* ── fn redefinition sessions ────────────────────────────────────────
@@ -1966,6 +2089,14 @@ let () =
         test_repl_named_vault;
     ];
     "repl_session", [
+      Alcotest.test_case "a module's FFI extern runs (clang JIT)" `Slow
+        test_repl_module_extern_clang;
+      Alcotest.test_case "a module matches stdlib constructors (clang JIT)" `Slow
+        test_repl_module_stdlib_ctor_clang;
+      Alcotest.test_case "a same-named type keeps stdlib constructor tags (clang JIT)" `Slow
+        test_repl_colliding_type_keeps_stdlib_tags_clang;
+      Alcotest.test_case "MARCH_REPL_INTERP=0 runs the JIT" `Slow
+        test_repl_interp_zero_is_jit;
       Alcotest.test_case "a cold start compiles a tiered prelude" `Slow
         test_repl_tiered_prelude;
       Alcotest.test_case "a let's right-hand side runs once (clang JIT)" `Slow

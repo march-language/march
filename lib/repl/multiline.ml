@@ -7,11 +7,41 @@ let count_token tok buf =
   List.length (List.filter (( = ) tok) words)
 
 
-(** Net depth of open blocks: do openers minus end closers.
-    Positive means we are inside an unclosed block.
-    Known limitation: tokens inside string literals are miscounted. *)
+(** [buf] with `--` line comments and string literals (including
+    triple-quoted ones) blanked to spaces, so keyword counting sees only
+    code.  An unterminated string blanks to the end. *)
+let code_only buf =
+  let n = String.length buf in
+  let out = Bytes.of_string buf in
+  let blank i = if Bytes.get out i <> '\n' then Bytes.set out i ' ' in
+  let i = ref 0 in
+  while !i < n do
+    if buf.[!i] = '-' && !i + 1 < n && buf.[!i + 1] = '-' then begin
+      while !i < n && buf.[!i] <> '\n' do blank !i; incr i done
+    end else if !i + 2 < n && String.sub buf !i 3 = "\"\"\"" then begin
+      blank !i; blank (!i + 1); blank (!i + 2);
+      i := !i + 3;
+      while !i < n && not (!i + 2 < n && String.sub buf !i 3 = "\"\"\"") do blank !i; incr i done;
+      for k = !i to min (n - 1) (!i + 2) do blank k done;
+      i := !i + 3
+    end else if buf.[!i] = '"' then begin
+      blank !i; incr i;
+      while !i < n && buf.[!i] <> '"' do
+        if buf.[!i] = '\\' && !i + 1 < n then (blank !i; incr i);
+        blank !i; incr i
+      done;
+      if !i < n then blank !i;
+      incr i
+    end else incr i
+  done;
+  Bytes.to_string out
+
+(** Net depth of open blocks: do openers minus end closers, counted outside
+    comments and string literals (a comment such as "-- rows that do not
+    parse" used to leave the input waiting for an `end` that never came). *)
 let do_end_depth buf =
-  count_token "do" buf - count_token "end" buf
+  let code = code_only buf in
+  count_token "do" code - count_token "end" code
 
 (** Net depth of unmatched bracket/paren/brace characters, skipping over
     string literals (double-quoted) and line comments (--).

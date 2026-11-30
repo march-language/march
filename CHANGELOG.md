@@ -27,8 +27,9 @@ git log is authoritative for exact commits.
   `examples/` got an empty manifest beside it). Cells can import the project's `lib/`
   and its dependencies, including registry dependencies (before, path and git
   only, and not the project's own `lib/`), with its dependency grants; use the
-  toolchain the project pins; and run from the project root. The project's paths
-  and grants reach the cells' REPL only, not the compile of the Scroll server.
+  toolchain the project pins; and run from the project root. The project's paths,
+  grants and native code (`[[ffi]]` sources, linked libraries, Rust crates) reach
+  the cells' REPL only, not the compile of the Scroll server.
 
 ### Changed
 
@@ -48,6 +49,26 @@ git log is authoritative for exact commits.
   `let` binding was compiled and run, then evaluated again by the interpreter to
   display it, so its effects happened twice: `let x = println("a")` printed `a`
   twice. The interpreter now runs a binding only when the JIT cannot compile it.
+- **The REPL JIT runs library code that calls C.** A module compiled into a JIT
+  session (typed at the prompt or imported) now declares its `extern` C functions,
+  and the project's FFI shim is loaded for compiled fragments, so a library's BLAS
+  binding works from the REPL and from Scroll notebook cells.
+- **REPL JIT constructor tags stay consistent with the precompiled stdlib.** A
+  type sharing a short name with a stdlib type (a module's `Chart` beside
+  `Plot.Chart`), or a module emitted with only its own types, renumbered stdlib
+  constructors in later fragments, so a value the stdlib built (a JsonStream
+  event) failed to match. A session's collision set is now fixed when its stdlib
+  prelude loads.
+- **`MARCH_REPL_INTERP=0` selects the JIT.** Any value used to select the
+  interpreter.
+- **Interpreter FFI with more than one static library.** A project with two Rust
+  `[[ffi.rust]]` crates (each bundling the Rust standard library) failed to link
+  its interpreter FFI shim, so none of its externs ran; each archive now gets a
+  shared library of its own.
+- **The REPL no longer waits forever after a comment containing `do`.** Block
+  depth ignores keywords in comments and string literals.
+- **The REPL shows the type of a compiled binding it cannot safely print** (a
+  model record holding native arrays) instead of crashing.
 - **The REPL JIT can call a module typed at the prompt or imported.** Calling a
   function of a `mod` typed at the prompt, or of a module `import` loaded from
   `MARCH_LIB_PATH`, failed with `Unknown_callee` under the REPL JIT (both
