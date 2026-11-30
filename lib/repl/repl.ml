@@ -541,6 +541,15 @@ let load_in_dependency_order (decls : 'd list) (load : 'd -> (unit -> unit) opti
   in
   pass decls
 
+(** The text the REPL shows for a binding the JIT compiled: the bound name
+    compiled as an expression, which reads the binding's slot and formats it
+    as any result is.  Reading the slot, not re-running the right-hand side,
+    keeps the binding's effects (a print, a write) to the one run. *)
+let jit_binding_text jit ~tc_env name =
+  let e = March_ast.Ast.EVar { txt = name; span = March_ast.Ast.dummy_span } in
+  try snd (March_jit.Repl_jit.run_expr jit ~tc_env (wrap_expr_as_module e))
+  with _ -> "<value>"
+
 (** Compile a module's functions into the JIT dylib, so a later compiled
     fragment can call them: a fragment only declares functions an earlier
     fragment compiled, so a module the interpreter alone loaded (typed at the
@@ -1170,18 +1179,27 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                           | March_ast.Ast.DLet (_, b, _) -> wrap_let_as_module b
                           | _ -> assert false
                         in
-                        (try March_jit.Repl_jit.run_decl jit ~tc_env:!tc_env ~is_fn_decl:false ~bind_name m
-                         with Failure _ -> ());
-                        (* Always update interpreter env (source of truth for value display) *)
-                        env := March_eval.Eval.eval_prompt_decl !env d';
-                        March_eval.Eval.install_global_tail !env;
+                        (* The compiled binding is the binding: the interpreter
+                           evaluates the right-hand side only when the JIT
+                           cannot compile it, so its effects happen once. *)
+                        let jit_ok =
+                          (try March_jit.Repl_jit.run_decl jit ~tc_env:!tc_env ~is_fn_decl:false ~bind_name m; true
+                           with Failure _ -> false) in
+                        if not jit_ok then begin
+                          env := March_eval.Eval.eval_prompt_decl !env d';
+                          March_eval.Eval.install_global_tail !env
+                        end;
                         if tc_ok then
                           tc_env := { new_tc with errors = March_errors.Errors.create () };
-                        let vstr = match List.assoc_opt bind_name !env with
-                          | Some v -> March_eval.Eval.value_to_string v
-                          | None -> "?"
-                        in
-                        if not scroll_mode then Printf.printf "val %s = %s\n%!" bind_name vstr
+                        if not scroll_mode then begin
+                          let vstr =
+                            if jit_ok then jit_binding_text jit ~tc_env:!tc_env bind_name
+                            else match List.assoc_opt bind_name !env with
+                              | Some v -> March_eval.Eval.value_to_string v
+                              | None -> "?"
+                          in
+                          Printf.printf "val %s = %s\n%!" bind_name vstr
+                        end
                       | _ ->
                         env := March_eval.Eval.eval_prompt_decl !env d';
                         March_eval.Eval.install_global_tail !env;
@@ -1785,15 +1803,22 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
                | March_ast.Ast.DLet (_, b, _) -> wrap_let_as_module b
                | _ -> assert false
              in
-             (try March_jit.Repl_jit.run_decl jit ~tc_env:!tc_env ~is_fn_decl:false ~bind_name m
-              with Failure _ -> ());
-             env := capture_stdout (fun () -> March_eval.Eval.eval_prompt_decl !env d');
-             March_eval.Eval.install_global_tail !env;
+             (* As the line REPL: the interpreter runs the binding only when
+                the JIT cannot compile it. *)
+             let jit_ok =
+               (try March_jit.Repl_jit.run_decl jit ~tc_env:!tc_env ~is_fn_decl:false ~bind_name m; true
+                with Failure _ -> false) in
+             if not jit_ok then begin
+               env := capture_stdout (fun () -> March_eval.Eval.eval_prompt_decl !env d');
+               March_eval.Eval.install_global_tail !env
+             end;
              if tc_ok then
                tc_env := { new_tc with errors = March_errors.Errors.create () };
-             let vstr = match List.assoc_opt bind_name !env with
-               | Some v -> March_eval.Eval.value_to_string v
-               | None -> "?"
+             let vstr =
+               if jit_ok then jit_binding_text jit ~tc_env:!tc_env bind_name
+               else match List.assoc_opt bind_name !env with
+                 | Some v -> March_eval.Eval.value_to_string v
+                 | None -> "?"
              in
              add_line Notty.A.empty (Printf.sprintf "val %s = %s" bind_name vstr)
            | _ ->

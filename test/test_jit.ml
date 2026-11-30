@@ -129,7 +129,7 @@ let run_jit_repl ~backend bin lines =
   List.iter (fun l -> output_string oc (l ^ "\n")) lines;
   close_out oc;
   let cmd =
-    Printf.sprintf "HOME=%s MARCH_JIT_BACKEND=%s %s < %s > %s 2>&1"
+    Printf.sprintf "HOME=%s MARCH_JIT_PRELUDE_SYNC=1 MARCH_JIT_BACKEND=%s %s < %s > %s 2>&1"
       (Filename.quote (Lazy.force session_home)) backend
       (Filename.quote bin) (Filename.quote tmp_in) (Filename.quote tmp_out) in
   let status = Sys.command cmd in
@@ -375,7 +375,10 @@ let run_repl_session ?(args = "") ~env_prefix (lines : string list) : string * i
   let oc = open_out input in
   List.iter (fun l -> output_string oc l; output_char oc '\n') lines;
   close_out oc;
-  let cmd = Printf.sprintf "HOME=%s %s %s %s < %s 2>&1"
+  (* MARCH_JIT_PRELUDE_SYNC=1: the shared session HOME's prelude cache is
+     built before the first session starts, as the cross-process prelude
+     test expects; the tiered default has its own test below. *)
+  let cmd = Printf.sprintf "HOME=%s MARCH_JIT_PRELUDE_SYNC=1 %s %s %s < %s 2>&1"
       (Filename.quote (Lazy.force session_home))
       env_prefix (Filename.quote main_exe) args (Filename.quote input) in
   let ic = Unix.open_process_in cmd in
@@ -449,6 +452,83 @@ let test_repl_imported_module_clang () =
     if contains ~needle:"Unknown_callee" out
        || not (contains ~needle:"42" out) || not (contains ~needle:"Util.show 7" out) then
       Alcotest.failf "imported module: expected 42 and the module's show, got:\n%s" out
+  end
+
+(* ── a let's right-hand side runs once ─────────────────────────────────
+   Under the JIT a simple `let` was compiled and run (run_decl) and then
+   evaluated again by the interpreter for display, so any effect in it ran
+   twice: `let x = println("a")` printed "a" twice, and a Scroll control built
+   in a `let` was shown twice. *)
+
+let let_once_session =
+  [ "let r = println(\"ran-the-let\")"; "let n = 41 + 1"; "n" ]
+
+let count_occurrences ~needle hay =
+  let nl = String.length needle and hl = String.length hay in
+  let rec go i acc =
+    if i + nl > hl then acc
+    else if String.sub hay i nl = needle then go (i + nl) (acc + 1)
+    else go (i + 1) acc in
+  go 0 0
+
+let check_let_once ~label (out, code) =
+  Alcotest.(check int) (label ^ ": REPL exit code") 0 code;
+  Alcotest.(check int) (label ^ ": the let's print ran once (output: " ^ out ^ ")") 1
+    (count_occurrences ~needle:"ran-the-let" out);
+  if not (contains ~needle:"42" out) then
+    Alcotest.failf "%s: expected the bound value 42, got:\n%s" label out
+
+let test_repl_let_once_clang () =
+  if clang_available () then
+    check_let_once ~label:"clang backend" (run_repl_session ~env_prefix:"" let_once_session)
+
+let test_repl_let_once_orc () =
+  if clang_available () && March_jit.Jit_orc.available () then
+    check_let_once ~label:"ORC backend"
+      (run_repl_session ~env_prefix:"MARCH_JIT_BACKEND=orc" let_once_session)
+
+let test_repl_let_once_interp () =
+  check_let_once ~label:"interpreter"
+    (run_repl_session ~env_prefix:"MARCH_REPL_INTERP=1" let_once_session)
+
+(* ── tiered prelude on a cold start ────────────────────────────────────
+   With no cached stdlib prelude, a session compiles an unoptimized prelude
+   for itself and leaves an optimized one building in the background; the
+   next session finds that one in the cache.  Own HOME, so the cache starts
+   empty. *)
+let test_repl_tiered_prelude () =
+  if not (clang_available ()) then ()
+  else begin
+    let home = Filename.temp_dir "march_tiered_home" "" in
+    let run () =
+      let input = Filename.temp_file "march_tiered" ".txt" in
+      let oc = open_out input in
+      output_string oc "List.length([1, 2, 3])\n";
+      close_out oc;
+      let cmd = Printf.sprintf "HOME=%s %s < %s 2>&1"
+          (Filename.quote home) (Filename.quote main_exe) (Filename.quote input) in
+      let ic = Unix.open_process_in cmd in
+      let out = In_channel.input_all ic in
+      ignore (Unix.close_process_in ic);
+      (try Sys.remove input with _ -> ());
+      out in
+    let cache = Filename.concat home ".cache/march" in
+    let prelude_so () =
+      (try Sys.readdir cache with Sys_error _ -> [||]) |> Array.to_list
+      |> List.exists (fun f ->
+          String.length f > 14 && String.sub f 0 14 = "stdlib_prelude"
+          && Filename.check_suffix f ".so") in
+    let cold = run () in
+    if not (contains ~needle:"= 3" cold) then
+      Alcotest.failf "cold tiered session did not evaluate:\n%s" cold;
+    (* The optimized build is detached; give it a few minutes. *)
+    let deadline = Unix.time () +. 300. in
+    while not (prelude_so ()) && Unix.time () < deadline do Unix.sleepf 1.0 done;
+    Alcotest.(check bool) "the optimized prelude reached the cache" true (prelude_so ());
+    let warm = run () in
+    if not (contains ~needle:"= 3" warm) then
+      Alcotest.failf "warm session did not evaluate:\n%s" warm;
+    ignore (Sys.command ("rm -rf " ^ Filename.quote home))
   end
 
 (* ── fn redefinition sessions ────────────────────────────────────────
@@ -1886,6 +1966,14 @@ let () =
         test_repl_named_vault;
     ];
     "repl_session", [
+      Alcotest.test_case "a cold start compiles a tiered prelude" `Slow
+        test_repl_tiered_prelude;
+      Alcotest.test_case "a let's right-hand side runs once (clang JIT)" `Slow
+        test_repl_let_once_clang;
+      Alcotest.test_case "a let's right-hand side runs once (ORC JIT)" `Slow
+        test_repl_let_once_orc;
+      Alcotest.test_case "a let's right-hand side runs once (interpreter)" `Quick
+        test_repl_let_once_interp;
       Alcotest.test_case "module typed at the prompt is callable (clang JIT)" `Slow
         test_repl_typed_module_clang;
       Alcotest.test_case "module typed at the prompt is callable (ORC JIT)" `Slow

@@ -30,8 +30,24 @@ git log is authoritative for exact commits.
   toolchain the project pins; and run from the project root. The project's paths
   and grants reach the cells' REPL only, not the compile of the Scroll server.
 
+### Changed
+
+- **The REPL starts sooner on a new toolchain.** Its first start built the runtime
+  library with one sequential compile and the compiled standard library at `-O1`
+  before evaluating anything (most of a minute). The runtime's C files now compile
+  in parallel, and with no compiled standard library cached the REPL compiles an
+  unoptimized one for the session while an optimized build fills the cache in the
+  background (`MARCH_JIT_PRELUDE_SYNC=1` restores the old order). `forge toolchain
+  install` and `forge toolchain use` build both caches in the background, so the
+  first REPL or notebook afterwards starts warm (`MARCH_TOOLCHAIN_NO_WARMUP=1`
+  skips this).
+
 ### Fixed
 
+- **A `let` at the REPL runs its right-hand side once.** Under the REPL JIT a simple
+  `let` binding was compiled and run, then evaluated again by the interpreter to
+  display it, so its effects happened twice: `let x = println("a")` printed `a`
+  twice. The interpreter now runs a binding only when the JIT cannot compile it.
 - **The REPL JIT can call a module typed at the prompt or imported.** Calling a
   function of a `mod` typed at the prompt, or of a module `import` loaded from
   `MARCH_LIB_PATH`, failed with `Unknown_callee` under the REPL JIT (both
