@@ -803,19 +803,19 @@ client refuses, before connecting, a request outside it: `HttpClient.OutOfScope(
 
 **Limits.** The compile-time check runs in every mode, like the
 [upper limit](#cap-strict): `--compile`, `--check`, `march check`, the interpreter, the
-REPL, the JIT and the editor. The run-time guard does not: a program run by the
-interpreter, the REPL or the JIT follows redirects freely, and only a compiled binary
-refuses a redirect or a step-rewritten host outside the scope.
+REPL, the JIT and the editor. The redirect and request-rewrite guard for the
+module declaration runs in compiled binaries. Checked connections in every
+mode still use the current runtime authority.
 A message a scoped module sends to an actor it was handed (a pid from `main`) runs that
 actor's handler under the handler's module, not the sender's: the same rule as a function
 handed in as a parameter. A scoped module that spawns a network-reaching actor itself is
 refused. They bound the
 name a module connects to, not the address it resolves to, and no OS sandbox enforces
 them: what C code reached through `extern` does is outside them, as it is outside every
-check here. A scoped module cannot call a stdlib server API (its socket handles are plain
-integers) or another module's `HttpClient`-calling helper; move those to an unscoped
-module. A scope on `main`'s grant, which would bound dependencies' own code as well, is
-planned (`specs/todos/2026-11-09-host-scope-phase-2.md`).
+check here. A scoped module cannot call a stdlib server API or another module's
+`HttpClient`-calling helper. Scoped launch requests and dependency grants can
+separately bound the actual targets of checked operations.
+[Run-time authority](#run-time-authority) · [Dependency grants](#dep-grants)
 
 <a id="refusals"></a>
 ### Refusals: capability operations return `Result`
@@ -1381,22 +1381,25 @@ for more; a grant narrowed or newly added is reported but does not. See
 
 ### IO.Mut: shared mutable state
 
-`IO.Mut` covers Vault tables: process-global shared mutable hash maps. A module with no `needs IO.Mut` is statically proven never to touch shared mutable state:
+Vault tables hold process-wide shared mutable state. `IO.Mut` covers opening a
+table by name and appears in the compiler's analysis of writes.
 
 ```march
 mod Cache do
   needs IO.Mut
 
   fn store(key : String, val : Int) : () do
-    let tbl = Vault.new("app_cache")
+    let tbl : Vault(Int) = Authority.must(Vault.new("app_cache"))
     Vault.set(tbl, key, val)
   end
 end
 ```
 
-This is especially useful for library code that should have no hidden state.
-
-**Reads need no capability.** A Vault table is in-memory: no part of what a `Vault.get`/`Vault.size`/`Vault.keys` lookup does escapes the process, so it exercises no ambient authority and needs no `needs IO.Mut`. What IS authority is turning a NAME into a table handle (`Vault.new`/`Vault.whereis`, the `File.open(path)` shape) and mutating state other actors observe (`Vault.set`, `Vault.set_ttl`, `Vault.drop`, `Vault.update`); those keep `needs IO.Mut`. Accepted trade-off: a read of shared mutable state is non-deterministic (it observes another actor's writes), so `needs` no longer signals "this function is not pure" for a reader. Authority stays auditable at the boundary, since some module still had to name the table and declare the capability to create or write it.
+The runtime checks authority when a name is turned into a handle. Reads such as
+`Vault.get`, `Vault.size`, and `Vault.keys` use the handle without an `IO.Mut`
+declaration. A read can observe another actor's writes. The compiler still
+charges writes such as `Vault.set`, `Vault.set_ttl`, `Vault.drop`, and
+`Vault.update` to `IO.Mut`.
 
 A named Vault keeps its element type until it is closed. `Vault.new`,
 `Vault.open`, `Vault.whereis`, `Vault.ns_set` and `Vault.ns_get` return a

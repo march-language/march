@@ -19,6 +19,11 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Documentation
+
+- Updated the capability reference, cookbook, audit, enforcement, and threat
+  model pages for the checked IO APIs and runtime authority in 0.8.0.
+
 ## [0.8.0] - 2026-11-29
 
 See the [0.8.0 upgrade guide](https://march-lang.org/docs/upgrading-to-0-8-0/)

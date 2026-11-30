@@ -208,7 +208,7 @@ The type system enforces actor isolation: you cannot accidentally share mutable 
 
 **Parsers and other code that rewrites structured data.** Algebraic data types and pattern matching for the transformation, in-place reuse for the cost, and refinements and allocation contracts for the invariants. See [Parsing]({{ site.baseurl }}/docs/parsing/) and [What One Owner Is Worth]({{ site.baseurl }}/docs/one-owner/).
 
-**Programs that run dependencies and workers under a grant.** Each component gets the capabilities you hand it and no others, and [`forge audit`]({{ site.baseurl }}/docs/capability-audit/) shows what a dependency update newly reaches. The compile-time checks are not a sandbox on their own: the OS sandbox is opt-in, and the [threat model]({{ site.baseurl }}/docs/capability-threat-model/) says what is and is not covered.
+**Programs that run dependencies and workers under a grant.** Launch and dependency grants limit checked operations, and `forge audit` shows changes in dependency capabilities. Process confinement is available through the opt-in OS sandbox. [Capability audit]({{ site.baseurl }}/docs/capability-audit/) · [Capability threat model]({{ site.baseurl }}/docs/capability-threat-model/)
 
 ---
 

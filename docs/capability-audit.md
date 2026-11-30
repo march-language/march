@@ -21,16 +21,11 @@ March can answer it by reading declarations, because March has declarations to
 read: every module states the capabilities it needs, and the compiler checks
 those declarations against what the code does.
 
-Every route a module can use to reach a capability must be covered by its
-`needs`, or the module does not compile: a function's own `needs` clause, a
-capability builtin called directly
-(`file_write(path, data)`, an error since 2026-08-06; it was only a warning
-before), and a standard-library wrapper such as `File.write` (caught by the
-[capability upper limit]({{ site.baseurl }}/docs/capabilities/#cap-strict),
-on by default). An `extern` block is held to the same rule: a module that calls C
-without declaring `needs IO.Foreign` does not compile
-(`[extern_needs_foreign]`).
-It was only a warning before 2026-11-06.
+The compiler checks declared bounds and charges a call through a checked
+stdlib API such as `File.write` to the module that reaches it. Raw capability
+builtins are reserved for the standard library. An `extern` block requires a
+declaration of `IO.Foreign`.
+[Capability upper limit]({{ site.baseurl }}/docs/capabilities/#cap-strict)
 
 So a package's declared capability set is checked by the compiler and cannot
 drift silently. Past an `extern` block the declaration is `IO.Foreign` and the C itself is
@@ -272,11 +267,10 @@ into a settled one.
   is no fuzzy matching and no heuristic scoring to tune.
 - **Attribution is per-dependency.** You learn *which* package changed, not just
   that your application's total authority moved.
-- **March code cannot under-declare.** An undeclared use of a capability,
-  whether through a `Cap(X)` value, a direct builtin call or a stdlib wrapper,
-  is a compile error (the wrapper case through the upper limit, on by
-  default), so the declaration covers everything the module's March code
-  reaches.
+- **The default compiler checks back the declarations.** The upper limit
+  checks reached capabilities against module `needs`, including calls through
+  stdlib wrappers. Its trust assumptions are documented separately.
+  [Capability Threat Model]({{ site.baseurl }}/docs/capability-threat-model/)
 
 ### It does not prove
 

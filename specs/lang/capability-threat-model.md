@@ -9,9 +9,8 @@ permalink: /docs/capability-threat-model/
 
 # Capability Threat Model
 
-This is the one page that says what March's capability system protects against, what it
-assumes, and what it does not do. Three older pages each describe a part of it, and before
-2026-10-30 they disagreed with each other:
+This page describes the protections and assumptions of March's capability
+system. The companion pages cover the language, enforcement, and audit tools.
 
 - [Capabilities]({{ site.baseurl }}/docs/capabilities/) is the language feature (`needs`,
   `Cap(X)`, the upper limit, `main`'s grant).
@@ -22,9 +21,9 @@ assumes, and what it does not do. Three older pages each describe a part of it, 
 - The design history is in
   [`specs/2026-08-04-provable-sandbox-design.md`](../2026-08-04-provable-sandbox-design.md).
 
-Where this page and one of those disagree, this page is the one checked against the code,
-and the other is a bug to fix. Every behaviour below was checked against the compiler
-on 2026-10-30.
+The sections below describe the boundaries in March 0.8.0. The capability
+reference covers the syntax, launch grants, and checked operations in detail.
+[Run-time authority]({{ site.baseurl }}/docs/capabilities/#run-time-authority)
 
 ## Who the attacker is
 
@@ -47,13 +46,10 @@ mostly your dependencies, and want to know and limit what it can touch.
 These checks run on every `march --check` and `march --compile`. There is no flag to skip
 the first three.
 
-**Every module declares what it touches (`needs`).** If any function in a module reaches a
-capability the module does not declare in `needs`, the build fails with
-[`cap_needs`]({{ site.baseurl }}/docs/errors/cap_needs/). This holds for every route:
-a `Cap(X)` in a signature, a capability builtin called directly (`file_write(...)`), and a
-function from another module that needs it. It is an error, not a warning, and it fires
-even for a function nothing calls. (Calling a builtin directly was only a warning before
-2026-08-06. Some older pages still said so; they were wrong after that date.)
+**Modules declare capability requirements with `needs`.** The compiler checks
+declared bounds, proof-capability signatures, and capabilities reached through
+imports. User code calls checked APIs such as `File.write`. Calls to raw
+capability builtins such as `file_write` are restricted to the standard library.
 
 **The upper limit (the "ceiling").** The compiler checks every module's *emitted* code,
 after inlining and specialisation, against that module's own `needs`, and fails the build
@@ -74,28 +70,23 @@ grant does not compile ([`cap_grant`]({{ site.baseurl }}/docs/errors/cap_grant/)
 `needs IO` grants everything.
 Code that is never reached from `main` costs nothing against the grant.
 
-**Authority is not a value, and capabilities can't be forged.** IO authority is the
-current authority, not something code holds: a function uses whatever its caller runs
-under, narrowed by `restrict`, a dependency grant or a scoped `needs` clause, and nothing
-can widen it. The `Cap(IO.X)` values of earlier releases, which were erased at run time and
-granted nothing, were retired in ocap phase 7b, along with `cap_narrow` and `root_cap`. The
-capability values that remain are proof capabilities (`Session.Live`, `Actor.Introspect`,
-your own `proof cap`): they can't be built from JSON, a literal or any other data, and only
-the module that declares one can create it (`mint_cap()`, or a checked operation such as
-`Actor.introspect()`).
+**Proof capabilities are issued by their defining module.** `Cap(Session.Live)`,
+`Cap(Actor.Introspect)`, and user-defined proof capabilities remain values. The
+defining module can issue one with `mint_cap()` or through a checked operation
+such as `Actor.introspect()`. IO operations use the current authority described
+below.
 
 **Per-role grants.** A protocol role declared `role Ledger needs IO.FileWrite` gets its
 grant checked the same way `main`'s is: its code may reach only what the role names. The
 check is compile-time only: at run time a role's body runs under the authority it was made
 under, as every function value does.
 
-**Host and method scopes.** A module that declares `needs IO.NetConnect("host")`, with
-optional `methods(...)` and `no_redirects`, may reach only those hosts with those
-methods, through everything it reaches (`[cap_host_scope]`, `[cap_host_unproven]`). It is
-fail-closed: a destination the compiler cannot see is refused. Redirects and
-step-rewritten requests are checked at run time by `HttpClient`. Compile path only; not
-OS-enforced; a dependency's own code is bounded only once `main`'s grant takes a scope
-(planned). See [host scopes]({{ site.baseurl }}/docs/capabilities/#host-scopes).
+**Host and method scopes.** A scoped module's reachable destinations must be
+visible to the compiler and satisfy its declared scopes. In a compiled binary,
+`HttpClient` also checks redirects and step-rewritten requests against the
+module's scope. Runtime launch scopes and dependency grants separately apply
+to checked operations.
+[Host scopes]({{ site.baseurl }}/docs/capabilities/#host-scopes)
 
 ### 2. What is checked per function
 
@@ -115,12 +106,8 @@ What a declared bound does not cover:
   taken from a record field, a list or a ref cannot be bounded short of all of `IO`; the
   compiler rejects the narrower bound rather than accepting it.
 
-A `Cap(X)` parameter is still only an authority marker at a module boundary. A check that
-made such a parameter a ceiling existed from 2026-08-10 to 2026-08-13 ("R1 stage C",
-`check_fn_grants`) and was removed because it forced every caller to pass capabilities it
-didn't otherwise need
-([`specs/progress/2026-08-13-remove-per-function-grant-ceiling.md`](../progress/2026-08-13-remove-per-function-grant-ceiling.md)).
-Declared bounds are that check attached to a declaration instead.
+A function's `needs` clause specifies its bound. A `Cap(X)` proof parameter
+expresses which proof the caller supplies.
 
 ### 3. Reading a binary or a dependency tree
 
@@ -134,11 +121,18 @@ Two tools report what code may do. They do not stop it.
   in a compiled binary, says which module is responsible for each, and with `--strict`
   re-checks the upper limit on a binary you didn't build.
 
-### 4. At run time, opt-in: the OS sandbox
+<a id="4-at-run-time-opt-in-the-os-sandbox"></a>
+### 4. Runtime authority and the opt-in OS sandbox
 
-Everything above is checked before the program runs and then erased. To make the
-operating system enforce the grant on the running process, which also covers C code and
-raw syscalls, you opt in:
+Checked operations consult the current authority. `--grant` and `MARCH_GRANT`
+can narrow `main`'s launch request. `restrict`, applicable dependency grants,
+and scoped function `needs` clauses can narrow it further. Function values use
+the authority in force when they were created. A refusal is reported as
+`CapError`, either directly or through the operation's error type.
+[Run-time authority]({{ site.baseurl }}/docs/capabilities/#run-time-authority) · [Dependency grants]({{ site.baseurl }}/docs/capabilities/#dep-grants)
+
+For process-level confinement of foreign code and raw syscalls, enable an OS
+sandbox:
 
 - **`march --compile --cap-sandbox`**: the binary installs a deny-by-default sandbox on
   itself before any of your code runs (Seatbelt on macOS, seccomp-bpf on Linux). It
@@ -235,17 +229,17 @@ The compile-time claim holds only if all of these are true:
 
 ## Known holes (open today)
 
-- **Path scopes.** `needs IO.FileWrite("/var/lib/app")` narrows the sandbox, but a few
-  calls can bypass the compile-time scope check
-  ([`specs/todos/2026-08-04-path-scope-followups.md`](../todos/2026-08-04-path-scope-followups.md)).
-- **Handles minted from a name.** `Vault.open(name)` and `Vault.whereis(name)` turn any
-  string into a handle whose element type the caller chooses (`stdlib/vault.march`). This
-  is a type-safety gap rather than an authority gap, but it is the same pattern a
-  capability must never follow. It is also an authority gap for the stdlib's own cluster
-  tables (`node_queue_sinks`, which holds the closures a local queue writes frames
-  through, `net_kernel_mac_hooks` and `net_kernel_raw`): any `IO.Mut` holder can open
-  one by name with an element type of its choosing
-  ([`specs/todos/2026-11-13-reserved-stdlib-vault-names.md`](../todos/2026-11-13-reserved-stdlib-vault-names.md)).
+- **Path scopes.** Checked operations match filesystem paths lexically.
+  The OS sandbox has its own platform-specific path enforcement.
+  [Filesystem sandbox behavior]({{ site.baseurl }}/docs/capability-enforcement/#os-level-enforcement-sandboxing-the-compiled-binary)
+- **Module and node boundaries.** Scoped `needs` declarations on non-entry
+  modules are checked at compile time. A remote child runs with the receiving
+  node's launch authority.
+  [Runtime scope limits]({{ site.baseurl }}/docs/capabilities/#run-time-authority)
+- **Named Vaults.** Opening by name checks `IO.Mut` and the table's registered
+  element type. Reserving the standard library's internal table names is still
+  planned. [Typed Vaults]({{ site.baseurl }}/docs/capabilities/#iomut-shared-mutable-state)
+  · [Reserved-name follow-up](../todos/2026-11-13-reserved-stdlib-vault-names.md)
 
 ## Gates
 
@@ -258,6 +252,8 @@ What runs in CI today:
   scope or unforgeability checks, which are compiler logic.
 - The capability rejects in the static-semantics corpus (`specs/lang/types/reject/`), run by
   the `conformance` job.
+- The runtime authority corpus (`test/cap_conformance/`) runs checked
+  operations across the supported execution modes.
 - `--cap-sandbox` runs real compiled binaries and checks that withheld operations fail
   (`test/test_cap_sandbox_runtime.ml`).
 
