@@ -131,5 +131,6 @@ val emit_fns_fragment :
   types:Tir.type_def list ->
   fns:Tir.fn_def list ->
   ?extern_fns:Tir.fn_def list ->
+  ?ffi_externs:Tir.extern_decl list ->
   ?session_wraps:session_wraps ->
   repl:bool -> unit -> string

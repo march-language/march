@@ -580,6 +580,22 @@ forge interactive
 forge i
 ```
 
+The REPL compiles each input with its JIT. The first start on a toolchain builds two
+caches under `~/.cache/march/`: the runtime library and the compiled standard
+library. With no compiled standard library cached yet, the REPL compiles an
+unoptimized one to start sooner and leaves an optimized build running in the
+background for later sessions. `forge toolchain install` and `forge toolchain use`
+build both caches in the background, so a REPL or notebook started afterwards has
+nothing to wait for. Set `MARCH_REPL_INTERP=1` to use the interpreter instead of
+the JIT.
+
+| Variable | Effect |
+|---|---|
+| `MARCH_REPL_INTERP=1` | Evaluate REPL inputs with the interpreter instead of the JIT. |
+| `MARCH_JIT_PRELUDE_SYNC=1` | On a cold start, compile the optimized standard library before the session starts. |
+| `MARCH_BUILD_JOBS=N` | Compile the runtime library with at most `N` parallel jobs (default: the CPU count). |
+| `MARCH_TOOLCHAIN_NO_WARMUP=1` | `forge toolchain install`/`use` do not build the REPL caches. |
+
 ---
 
 ## forge search: Hoogle-style Search
@@ -1118,7 +1134,8 @@ forge toolchain install v0.8.0
 forge toolchain install nightly          # latest nightly
 forge toolchain install nightly-20251201
 
-# Switch the active toolchain
+# Switch the active toolchain (also builds its REPL caches in the background;
+# the log is ~/.march/versions/<version>/warmup.log)
 forge toolchain use v0.8.0
 
 # Pin this project to a specific version (writes .march-version)
@@ -1233,6 +1250,15 @@ forge notebook --port 8080
 # Don't open the browser automatically
 forge notebook --no-open
 ```
+
+A notebook runs in the project it belongs to: the nearest `forge.toml` at or above
+the `.scrollmd` file. Its cells can `import` the project's own `lib/` modules and its
+dependencies (path, git and registry, resolved as `forge build` resolves them, with the
+project's dependency grants), use the toolchain the project pins in `.march-version`,
+and run from the project's root, so `File.read("data/x.csv")` means the same file
+wherever you start the server. A notebook outside any project gets a `forge.toml`
+beside it. Scroll's own table, chart and control modules (`ScrollTable`,
+`ScrollChart`, `ScrollInput`) are documented in its README.
 
 ---
 

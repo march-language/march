@@ -560,6 +560,65 @@ let rec find_first_call (fn_name : string) (expr : Tir.expr)
      | Some _ as r -> r
      | None -> find_first_call fn_name e2)
 
+(** The substitution the wrapper of an authority-capture split is called at,
+    searched for in [expr], the scope of [bv].  [Auth_rt.captures] turns a
+    self-recursive local fn [go] into
+
+    {v
+      let bv = letrec [$authbody(ps) = body] in $authbody in
+      ... let go = letrec [go(ps') = ... bv(ps') ...] in go in go(args)
+    v}
+
+    The two fns carry the same type variables, but only the wrapper has a call
+    site that says what they are: nothing calls [$authbody] by name.  Empty
+    when the wrapper is not found or not called directly. *)
+let auth_split_subst (bv : string) (expr : Tir.expr) : ty_subst =
+  let calls_bv (fn : Tir.fn_def) = find_first_call bv fn.Tir.fn_body <> None in
+  let rec search (e : Tir.expr) : ty_subst option =
+    match e with
+    | Tir.ELet (x, (Tir.ELetRec ([ w ], _) as rhs), cont) when calls_bv w ->
+      let call =
+        match find_first_call w.Tir.fn_name cont with
+        | Some _ as c -> c
+        | None -> find_first_call x.Tir.v_name cont
+      in
+      (match call with
+       | Some arg_tys -> Some (build_subst w arg_tys)
+       | None -> search rhs)
+    | Tir.ELet (_, a, b) | Tir.ESeq (a, b) -> first [ a; b ]
+    | Tir.ELetRec (fns, b) ->
+      first (List.map (fun (f : Tir.fn_def) -> f.Tir.fn_body) fns @ [ b ])
+    | Tir.ECase (_, brs, d) ->
+      first (List.map (fun (br : Tir.branch) -> br.Tir.br_body) brs @ Option.to_list d)
+    | _ -> None
+  and first = function
+    | [] -> None
+    | e :: rest -> (match search e with Some _ as r -> r | None -> first rest)
+  in
+  Option.value ~default:[] (search expr)
+
+(** [expr] with an authority-capture split's body, if [expr] binds one that is
+    still generic, specialized along with its wrapper (see
+    [auth_split_subst]).  Any other [expr] is returned unchanged. *)
+let specialize_auth_split (expr : Tir.expr) : Tir.expr =
+  match expr with
+  | Tir.ELet (bv, Tir.ELetRec ([ body ], _), cont)
+    when Tir_names.is_auth_capture_body body.Tir.fn_name
+      && has_tvar (Tir.TFn (List.map (fun (p : Tir.var) -> p.Tir.v_ty) body.Tir.fn_params,
+                            body.Tir.fn_ret_ty)) ->
+    (match auth_split_subst bv.Tir.v_name cont with
+     | [] -> expr
+     | s ->
+       (match subst_expr s expr with
+        | Tir.ELet (bv', Tir.ELetRec ([ body' ], k), cont') ->
+          let body' =
+            { body' with
+              Tir.fn_body = retype_known_vars body'.Tir.fn_params body'.Tir.fn_body }
+          in
+          Tir.ELet (bv', Tir.ELetRec ([ body' ], k), cont')
+        | other -> other))
+  | _ -> expr
+
 (** Names [Dce_pre_mono] removed before this run, and the function whose body
     is being rewritten.  Set by [monomorphize]; empty when no prune ran. *)
 let pruned_names : (string, unit) Hashtbl.t ref = ref (Hashtbl.create 0)
@@ -902,6 +961,7 @@ let rec rewrite_calls
        | _ -> a)
     | _ -> a
   in
+  let expr = specialize_auth_split expr in
   match expr with
   | Tir.EAtom (Tir.AVar v as a0) when not (SSet.mem v.Tir.v_name shadowed) ->
     (* A let-bound or returned function is reachable just like a function
@@ -969,6 +1029,15 @@ let rec rewrite_calls
         shadowed (Tir.EApp ({ f_var with Tir.v_name = h }, args))
     | None ->
     (match fn_find fn_table orig_name with
+     | None when Llvm_ctx.is_repl_prior_fn orig_name ->
+       (* A function an earlier REPL/JIT fragment compiled (a module typed
+          at the prompt or imported): a call to it by its own name, never an
+          interface method, even when its last segment is `show`, `eq`,
+          `compare` or `hash`.  Stripping the prefix below would turn
+          `Chart.show(c)` into `Show$Chart.show`, as it would for a module
+          fn the native pipeline had not renamed ([Lower]'s entry-module
+          shadows), and the REPL lowers without that renaming. *)
+       expr
      | None ->
        (* Not in fn_table (builtin or external).  Before giving up, check if
           this is an unresolved interface method call that can now be resolved

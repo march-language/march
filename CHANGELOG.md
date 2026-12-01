@@ -19,6 +19,19 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Added
+
+- **Browser wasm32 builds run pure-March numeric code.** The freestanding
+  runtime now supplies Float boxes, `NativeArray` float and int arrays,
+  user `panic`, and the 128-bit multiply that checked `Int` multiplication
+  needs, so a library such as an anomaly detector builds for the browser
+  without the embedder writing runtime C. With `-DMARCH_WASM_HOST_MATH`
+  every `Math` function without a Wasm instruction (`log`, `exp`, `pow`,
+  `tan`, …) is a `math.<name>` host import, not only `sin` and `cos`.
+  Without `-DMARCH_WASM_ARRAY_RC` a native-array setter copies, since
+  nothing says whether the array is shared; with it, a sole owner is
+  updated in place.
+
 ### Changed
 
 - **The standard library's refinement verdicts are cached machine-wide.** A new project (or a
@@ -30,6 +43,81 @@ git log is authoritative for exact commits.
 - **Refinement counterexamples list their bindings in a fixed order** (by name). The order used
   to follow the solver's earlier queries, so the same error could print `n(in) = 6` before or
   after `n = -1` depending on what was cached.
+- **`forge notebook serve` runs a notebook in its project.** It finds the nearest
+  `forge.toml` at or above the notebook (before, only one in the notebook's own
+  directory, creating one there when absent, so a notebook in a project's
+  `examples/` got an empty manifest beside it). Cells can import the project's `lib/`
+  and its dependencies, including registry dependencies (before, path and git
+  only, and not the project's own `lib/`), with its dependency grants; use the
+  toolchain the project pins; and run from the project root. The project's paths,
+  grants and native code (`[[ffi]]` sources, linked libraries, Rust crates) reach
+  the cells' REPL only, not the compile of the Scroll server.
+
+### Changed
+
+- **The REPL starts sooner on a new toolchain.** Its first start built the runtime
+  library with one sequential compile and the compiled standard library at `-O1`
+  before evaluating anything (most of a minute). The runtime's C files now compile
+  in parallel, and with no compiled standard library cached the REPL compiles an
+  unoptimized one for the session while an optimized build fills the cache in the
+  background (`MARCH_JIT_PRELUDE_SYNC=1` restores the old order). `forge toolchain
+  install` and `forge toolchain use` build both caches in the background, so the
+  first REPL or notebook afterwards starts warm (`MARCH_TOOLCHAIN_NO_WARMUP=1`
+  skips this).
+
+### Fixed
+
+- **A generic local function no longer runs another type's code in programs
+  with run-time authority frames.** When any function in a compiled program had
+  a frame (a `restrict` block, or a function-level `needs` clause that reaches
+  an actor spawn or a function value, in a dependency too), a generic function's
+  self-recursive local helper could be left unspecialized: `HashMap.from_list`
+  with `Int` keys ran the `String` key code and crashed in the string hash, and
+  a smaller program failed to link (`use of undefined value '@hash'`).
+- **The refinement checker proves tuple contracts it used to skip.** A tuple return
+  refinement (`fn mk(x : Int) : {(Int, Int) | Tuple.first(_) == x}`) is now checked: proved,
+  or reported as `return_refinement_violated`, and once proved it is a fact at every call.
+  A tuple literal that names a variable (`need(x, (x, 0))`) now reaches a predicate that
+  calls a function, and a call in a record field's refinement
+  (`type Box = { v : {(Int, Int) | Tuple.first(_) > 0} }`) is checked at every construction.
+  All three were skipped as unreflectable.
+
+- **Compiled programs on Linux no longer abort when they free an object larger than
+  1 GiB.** Freeing it printed `free(): invalid pointer` and killed the process, for
+  example when a program dropped a model's weight matrix. The allocator places
+  objects that large near the top of the address space on Linux, where March's
+  check for which allocator owns a pointer did not look, so the object went to the
+  C library's `free`. macOS was not affected.
+- **A `let` at the REPL runs its right-hand side once.** Under the REPL JIT a simple
+  `let` binding was compiled and run, then evaluated again by the interpreter to
+  display it, so its effects happened twice: `let x = println("a")` printed `a`
+  twice. The interpreter now runs a binding only when the JIT cannot compile it.
+- **The REPL JIT runs library code that calls C.** A module compiled into a JIT
+  session (typed at the prompt or imported) now declares its `extern` C functions,
+  and the project's FFI shim is loaded for compiled fragments, so a library's BLAS
+  binding works from the REPL and from Scroll notebook cells.
+- **REPL JIT constructor tags stay consistent with the precompiled stdlib.** A
+  type sharing a short name with a stdlib type (a module's `Chart` beside
+  `Plot.Chart`), or a module emitted with only its own types, renumbered stdlib
+  constructors in later fragments, so a value the stdlib built (a JsonStream
+  event) failed to match. A session's collision set is now fixed when its stdlib
+  prelude loads.
+- **`MARCH_REPL_INTERP=0` selects the JIT.** Any value used to select the
+  interpreter.
+- **Interpreter FFI with more than one static library.** A project with two Rust
+  `[[ffi.rust]]` crates (each bundling the Rust standard library) failed to link
+  its interpreter FFI shim, so none of its externs ran; each archive now gets a
+  shared library of its own.
+- **The REPL no longer waits forever after a comment containing `do`.** Block
+  depth ignores keywords in comments and string literals.
+- **The REPL shows the type of a compiled binding it cannot safely print** (a
+  model record holding native arrays) instead of crashing.
+- **The REPL JIT can call a module typed at the prompt or imported.** Calling a
+  function of a `mod` typed at the prompt, or of a module `import` loaded from
+  `MARCH_LIB_PATH`, failed with `Unknown_callee` under the REPL JIT (both
+  backends); only the interpreter (`MARCH_REPL_INTERP=1`) ran it. Such a module's
+  function named like an interface method (`Chart.show(c)`) also ran the
+  interface's method (`Show`) instead of the module's own function.
 
 ### Documentation
 

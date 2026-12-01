@@ -2817,6 +2817,6 @@ let emit_repl_fn_with_closure_slot ?fast_math ~n ~bind_name ~dest_slot
     ?fast_math ~n ~bind_name ~dest_slot ~prev_slots ?helper_fns ?extern_fns
     ?session_wraps ~types fn
 
-let emit_fns_fragment ~types ~fns ?extern_fns ?session_wraps ~repl () : string =
-  Llvm_repl.emit_fns_fragment ~emit_expr ~types ~fns ?extern_fns ?session_wraps
+let emit_fns_fragment ~types ~fns ?extern_fns ?ffi_externs ?session_wraps ~repl () : string =
+  Llvm_repl.emit_fns_fragment ~emit_expr ~types ~fns ?extern_fns ?ffi_externs ?session_wraps
     ~repl ()

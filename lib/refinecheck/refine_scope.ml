@@ -1080,6 +1080,12 @@ let return_refine_sorted (fd : A.fn_def) : (string * A.expr * string option) opt
   | Some (A.TyRefine ((A.TyCon ({ A.txt = name; _ }, targs) as base), binder, pred))
     when is_adt_base base ->
     Some (binder_name binder, pred, Some (adt_sort_name ~arity:(List.length targs) name))
+  (* A tuple result, at its datatype `$Tup<n>` (the definition side proves it
+     through the walk, [Refine_post.check_tuple_post]).  The marker carries no
+     component sorts: only [Refine_resolve.reflect_scalar], which knows the
+     instance sort the caller expects, stands the contract up. *)
+  | Some (A.TyRefine (A.TyTuple ts, binder, pred)) when List.length ts >= 2 ->
+    Some (binder_name binder, pred, Some (tuple_adt (List.length ts)))
   (* A lemma's `{Unit | P}` (reflection design §4.1): [P] never mentions the
      unit value (L1), so the result's sort is never read; the declared theorem
      is what a call admits once the lemma is proved. *)
@@ -2528,7 +2534,7 @@ let scope_add_binding
           when is_record_sort srt && not (self_mentioning b.A.bind_pat pred) ->
           (n.A.txt, (binder, pred, Some srt)) :: sc
         | Some (binder, pred, Some srt)
-          when Hashtbl.mem adt_ctors srt
+          when Hashtbl.mem adt_ctors srt && (not (is_tuple_adt srt))
                && not (self_mentioning b.A.bind_pat pred) ->
           (n.A.txt, (binder, pred, Some (meas_sort_prefix ^ srt))) :: sc
         | Some _ | None -> sc)

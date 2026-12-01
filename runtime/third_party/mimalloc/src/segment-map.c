@@ -20,7 +20,15 @@ terms of the MIT license. A copy of the license can be found in the file
 #if (MI_INTPTR_SIZE > 4) && MI_TRACK_ASAN
 #define MI_SEGMENT_MAP_MAX_ADDRESS    (128*1024ULL*MI_GiB)  // 128 TiB  (see issue #881)
 #elif (MI_INTPTR_SIZE > 4)
-#define MI_SEGMENT_MAP_MAX_ADDRESS    (48*1024ULL*MI_GiB)   // 48 TiB
+// March local modification (see UPSTREAM.md): upstream maps 48 TiB here.
+// A segment mimalloc takes straight from the OS (a block of more than 1 GiB
+// gets no address hint) lands wherever mmap puts it: near 128 TiB on x86-64
+// Linux and near 256 TiB on arm64 Linux. Above the limit it is never entered
+// in the map, mi_is_in_heap_region says no, and March's provenance-routed
+// free() hands it to libc free, which aborts ("free(): invalid pointer").
+// Cover the whole 48-bit user address space; the parts are allocated on
+// demand, so this costs a static table of about 130 pointers.
+#define MI_SEGMENT_MAP_MAX_ADDRESS    (256*1024ULL*MI_GiB)  // 256 TiB
 #else
 #define MI_SEGMENT_MAP_MAX_ADDRESS    (UINT32_MAX)
 #endif
