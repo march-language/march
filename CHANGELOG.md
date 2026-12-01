@@ -57,6 +57,27 @@ git log is authoritative for exact commits.
   `Geo.Round` value could also pass as the record: a program that then read a field built
   natively and printed garbage.
 
+- **A generic local function no longer runs another type's code in programs
+  with run-time authority frames.** When any function in a compiled program had
+  a frame (a `restrict` block, or a function-level `needs` clause that reaches
+  an actor spawn or a function value, in a dependency too), a generic function's
+  self-recursive local helper could be left unspecialized: `HashMap.from_list`
+  with `Int` keys ran the `String` key code and crashed in the string hash, and
+  a smaller program failed to link (`use of undefined value '@hash'`).
+- **The refinement checker proves tuple contracts it used to skip.** A tuple return
+  refinement (`fn mk(x : Int) : {(Int, Int) | Tuple.first(_) == x}`) is now checked: proved,
+  or reported as `return_refinement_violated`, and once proved it is a fact at every call.
+  A tuple literal that names a variable (`need(x, (x, 0))`) now reaches a predicate that
+  calls a function, and a call in a record field's refinement
+  (`type Box = { v : {(Int, Int) | Tuple.first(_) > 0} }`) is checked at every construction.
+  All three were skipped as unreflectable.
+
+- **Compiled programs on Linux no longer abort when they free an object larger than
+  1 GiB.** Freeing it printed `free(): invalid pointer` and killed the process, for
+  example when a program dropped a model's weight matrix. The allocator places
+  objects that large near the top of the address space on Linux, where March's
+  check for which allocator owns a pointer did not look, so the object went to the
+  C library's `free`. macOS was not affected.
 - **A `let` at the REPL runs its right-hand side once.** Under the REPL JIT a simple
   `let` binding was compiled and run, then evaluated again by the interpreter to
   display it, so its effects happened twice: `let x = println("a")` printed `a`

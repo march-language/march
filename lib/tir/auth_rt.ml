@@ -1255,7 +1255,8 @@ let captures (m : Tir.tir_module) ~(has_frames : bool) ~(repl : bool) : Tir.tir_
       let split =
         if not !self_calls then None
         else begin
-          let bname = Lower_state.fresh_nested_name ~host "authbody" in
+          let bname =
+            Lower_state.fresh_nested_name ~host Tir_names.auth_capture_body_prefix in
           let body' = retarget ~from:name ~to_:bname fd.Tir.fn_body in
           if Dce.StringSet.mem name (Dce.free_vars body') then None else Some (bname, body')
         end
