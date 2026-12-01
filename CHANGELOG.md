@@ -76,6 +76,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- A compiled `from_json` (or `from_json_events`) on a type whose name another module also
+  declares no longer fails with "ambiguous interface-method call to `JsonFrom$T.from_json`".
+  An island with its own `type State` hit this, because the standard library declares `State`
+  types too; the interpreter was unaffected.
 - **A module's own type named like another module's no longer leaks into that module's
   records** ([#1199](https://github.com/march-language/march/issues/1199)). With `type Table`
   in both `Main` and `Shapes`, `Shapes.Holder`'s `table : Table` field was read as
