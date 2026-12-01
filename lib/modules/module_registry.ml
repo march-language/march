@@ -222,6 +222,7 @@ let qualify_sibling_types ~(mod_name : string) ~(siblings : string list)
     | TyRecord flds -> TyRecord (List.map (fun (n, t) -> (n, go t)) flds)
     | TyLinear (l, t) -> TyLinear (l, go t)
     | TyScoped t -> TyScoped (go t)
+    | TyNeeds (t, es) -> TyNeeds (go t, es)
     | (TyNat _ | TyChan _) as t -> t
     | TyNatOp (op, a, b) -> TyNatOp (op, go a, go b)
     | TyRefine (t, b, e) -> TyRefine (go t, b, e)
