@@ -76,6 +76,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`--target js`: dividing a Float by zero now stops with "division by zero"**, as the
+  interpreter and native builds do. `x /. 0.0` printed `inf` (or `-inf`, `nan`) and the
+  program went on. Code that relied on that on the JS target now stops.
+
 - **A module's own type named like another module's no longer leaks into that module's
   records** ([#1199](https://github.com/march-language/march/issues/1199)). With `type Table`
   in both `Main` and `Shapes`, `Shapes.Holder`'s `table : Table` field was read as
