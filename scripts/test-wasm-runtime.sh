@@ -19,7 +19,7 @@ rc_exports=(
     -Wl,--export=march_alloc
     -Wl,--export=march_incrc,--export=march_incrc_local
     -Wl,--export=march_decrc,--export=march_decrc_local
-    -Wl,--export=march_decrc_freed
+    -Wl,--export=march_decrc_freed,--export=march_decrc_last
 )
 build default "${rc_exports[@]}"
 build array-rc -DMARCH_WASM_ARRAY_RC "${rc_exports[@]}"
@@ -79,7 +79,7 @@ numeric_exports=(
     -Wl,--export=march_alloc_float,--export=march_unbox_float
     -Wl,--export=native_float_arr_make,--export=native_float_arr_get
     -Wl,--export=native_float_arr_set,--export=native_float_arr_length
-    -Wl,--export=march_panic_user,--export=march_math_log
+    -Wl,--export=march_panic_user,--export=march_math_log,--export=march_incrc
 )
 build numeric -DMARCH_WASM_HOST_MATH "$scratch/numeric_probe.c" "${numeric_exports[@]}"
 build numeric-rc -DMARCH_WASM_HOST_MATH -DMARCH_WASM_ARRAY_RC "$scratch/numeric_probe.c" "${numeric_exports[@]}"
@@ -103,31 +103,40 @@ function cell(runtime, tag, refs) {
   return { addr, count: () => view.getBigInt64(addr, true) };
 }
 
-const plain = instanceFor('default');
-const plainArray = cell(plain, -6, 1n);
-plain.march_incrc(plainArray.addr);
-assert.equal(plain.march_decrc_freed(plainArray.addr), 0n);
-assert.equal(plainArray.count(), 1n);
-
-const rc = instanceFor('array-rc');
-const array = cell(rc, -6, 1n);
-rc.march_incrc(array.addr);
-rc.march_incrc_local(array.addr);
-assert.equal(array.count(), 3n, 'retained array is shared and must copy on write');
-rc.march_decrc(array.addr);
-rc.march_decrc_local(array.addr);
-assert.equal(array.count(), 1n, 'sole remaining array owner can write in place');
-assert.equal(rc.march_decrc_freed(array.addr), 1n);
-assert.equal(array.count(), 0n);
-
-const other = cell(rc, 1, 1n);
-const immortal = cell(rc, -6, 1n << 40n);
-for (const addr of [other.addr, immortal.addr, 0, 3, rc.memory.buffer.byteLength - 8]) {
-  rc.march_incrc(addr);
-  assert.equal(rc.march_decrc_freed(addr), 0n);
+// Every heap object is counted, as natively: a record or constructor cell as
+// well as an array, with or without the old array-only flag.
+for (const name of ['default', 'array-rc']) {
+  const rc = instanceFor(name);
+  for (const tag of [-6, 0, 3]) {
+    const object = cell(rc, tag, 1n);
+    rc.march_incrc(object.addr);
+    rc.march_incrc_local(object.addr);
+    assert.equal(object.count(), 3n, `${name}: a retained object is shared and must not be reused in place`);
+    rc.march_decrc(object.addr);
+    rc.march_decrc_local(object.addr);
+    assert.equal(object.count(), 1n, `${name}: the sole remaining owner can write in place`);
+    assert.equal(rc.march_decrc_freed(object.addr), 1n);
+    assert.equal(object.count(), 0n);
+  }
+  // A last-reference drop releases a record's fields only when it held the last one.
+  const record = cell(rc, 0, 2n);
+  assert.equal(rc.march_decrc_last(record.addr), 0n);
+  assert.equal(record.count(), 1n);
+  assert.equal(rc.march_decrc_last(record.addr), 1n);
+  // march_alloc gives a new object its one reference.
+  const fresh = rc.march_alloc(32n);
+  assert.equal(new DataView(rc.memory.buffer).getBigInt64(fresh, true), 1n);
+  // Uncounted (zero), immortal, null, misaligned and out-of-bounds values are left alone.
+  const uncounted = cell(rc, 0, 0n);
+  const immortal = cell(rc, -6, 1n << 40n);
+  for (const addr of [uncounted.addr, immortal.addr, 0, 3, rc.memory.buffer.byteLength - 8]) {
+    rc.march_incrc(addr);
+    assert.equal(rc.march_decrc_freed(addr), 0n);
+    assert.equal(rc.march_decrc_last(addr), 0n);
+  }
+  assert.equal(uncounted.count(), 0n);
+  assert.equal(immortal.count(), 1n << 40n);
 }
-assert.equal(other.count(), 1n);
-assert.equal(immortal.count(), 1n << 40n);
 
 const math = moduleFor('math');
 const imports = WebAssembly.Module.imports(math).map(({ module, name }) => `${module}.${name}`);
@@ -169,12 +178,13 @@ for (const variant of ['numeric', 'numeric-rc']) {
   assert.equal(numeric.native_float_arr_get(arr, 2n), 1.5);
   const next = numeric.native_float_arr_set(arr, 1n, 7.25);
   assert.equal(numeric.native_float_arr_get(next, 1n), 7.25);
-  if (variant === 'numeric') {
-    assert.notEqual(next, arr, 'without counts a setter copies');
-    assert.equal(numeric.native_float_arr_get(arr, 1n), 1.5, 'the original is untouched');
-  } else {
-    assert.equal(next, arr, 'a sole owner is updated in place');
-  }
+  // Counts are kept with or without the old flag: a sole owner is updated in
+  // place, and a shared array is copied, leaving the other holder's untouched.
+  assert.equal(next, arr, `${variant}: a sole owner is updated in place`);
+  numeric.march_incrc(arr);
+  const copied = numeric.native_float_arr_set(arr, 0n, 9.5);
+  assert.notEqual(copied, arr, `${variant}: a shared array is copied`);
+  assert.equal(numeric.native_float_arr_get(arr, 0n), 1.5, `${variant}: the other holder's array is untouched`);
   assert.throws(() => numeric.native_float_arr_get(arr, 3n), WebAssembly.RuntimeError);
   assert.equal(numeric.probe_float_list(), 1.5 + 10 * -2.25);
   assert.equal(numeric.probe_int_list(), 3n * 100n - 4n);

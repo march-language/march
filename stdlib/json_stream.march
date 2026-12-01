@@ -236,8 +236,8 @@ mod JsonStream do
   -- before the chunk ends.  Both probes go through `string_index_of_from`,
   -- which is backed by `march_memmem` (two-stage memchr + memcmp) in the C
   -- runtime -- so this is the vectorized scan phase 2 leans on, with no new
-  -- C written.  Control bytes deliberately do NOT end a run: they are
-  -- passed through as content per the design's decision table.
+  -- C written.  A control byte does not end a run: `str_run` looks for one
+  -- inside it (`control_at`).
   pfn run_end(s, i) do
     match string_index_of_from(s, "\"", i) do
     None ->
@@ -251,6 +251,15 @@ mod JsonStream do
       Some(y) -> if y < x do y else x end
       end
     end
+  end
+
+  -- Index of the first byte below 0x20 in [i, stop), or 0 - 1.  RFC 8259
+  -- section 7 requires such a byte to be escaped inside a string.  Allocates
+  -- nothing.
+  pfn control_at(s, i, stop) do
+    if i >= stop do 0 - 1
+    else if string_byte_at(s, i) < 32 do i
+    else control_at(s, int_wrapping_add(i, 1), stop) end end
   end
 
   -- End of the number run starting at `i`: the first index whose byte is not
@@ -509,18 +518,25 @@ mod JsonStream do
   --
   -- The length check happens BEFORE the slice is materialized: a 10MB run
   -- against an 8MB limit must return ETokenLimit, not allocate 10MB first.
+  --
+  -- A raw control byte is reported unless the token passes its limit before
+  -- reaching it, so the verdict does not depend on where the chunks split.
   pfn str_run(s, i, cfg, mode, stack, depth, base, evs, ps, len, hi, soff) do
     let e = run_end(s, i)
     let stop = if e < 0 do string_byte_length(s) else e end
     match cfg do
     JsCfg(_, maxt, _, _) ->
-      let len2 = int_wrapping_add(len, (int_wrapping_sub(stop, i)))
+      let ctl = control_at(s, i, stop)
+      let upto = if ctl < 0 do stop else ctl end
+      let len2 = int_wrapping_add(len, (int_wrapping_sub(upto, i)))
       if len2 > maxt do Err(ETokenLimit(soff))
+      else if ctl >= 0 do
+        Err(EMalformed("unescaped control character in string literal", int_wrapping_add(base, ctl)))
       else
         go(s, stop, cfg, mode, stack, depth,
            PStr(Cons(string_slice(s, i, int_wrapping_sub(stop, i)), ps), len2, SPlain, hi, soff),
            base, evs)
-      end
+      end end
     end
   end
 

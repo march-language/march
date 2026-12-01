@@ -263,6 +263,13 @@ pfn diff_one(d) do
   end
 end
 
+  pfn malformed_at(src : String, offset : Int) : Bool do
+    match JsonStream.build(Seq.from_list(Cons(src, Nil))) do
+    Err(EMalformed(_, off)) -> off == offset
+    _ -> false
+    end
+  end
+
 describe "JsonStream" do
 
   describe "scalars one-shot" do
@@ -520,6 +527,35 @@ describe "JsonStream" do
         end
       end
     end
+  end
+
+  -- RFC 8259 section 7, and the same verdict as Json.parse.
+  describe "control characters in strings" do
+
+    test "every raw control byte is rejected at its offset" do
+      assert (List.all(List.range(0, 32), fn b ->
+        malformed_at("\"ab" ++ byte_to_char(b) ++ "c\"", 3)))
+    end
+
+    test "rejected in a key, after an escape, and at the start of a string" do
+      assert (malformed_at("{\"a\tb\": 1}", 3))
+      assert (malformed_at("\"\\nx\ny\"", 4))
+      assert (malformed_at("[\"\n\"]", 2))
+    end
+
+    test "rejected wherever the chunks split" do
+      match JsonStream.build(chunks_of2("[\"ab", "\ncd\"]")) do
+      Err(EMalformed(_, off)) -> assert (off == 4)
+      _ -> assert (false)
+      end
+    end
+
+    test "agrees with Json.parse" do
+      let corpus = Cons("\"a\nb\"", Cons("{\"k\t\": 1}",
+                   Cons("\"a\\nb\"", Cons("{\n\t\"a\": 1\r\n}", Nil))))
+      assert (diff_all(corpus))
+    end
+
   end
 
   describe "every-byte-split differential" do
