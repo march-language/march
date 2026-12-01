@@ -1,0 +1,16 @@
+mod Main do
+  needs IO
+
+  fn apply(f : Int -> Int, x : Int) : Int do
+    f(x)
+  end
+
+  fn main() do
+    let n = apply(fn x ->
+      match Authority.must(File.read("count.txt")) do
+        Ok(_) -> x + 1
+        Err(_) -> x
+      end, 1)
+    ()
+  end
+end

@@ -11,9 +11,7 @@ help: request it with a `needs` clause: `fn main() needs IO.Console do`.
     fix (`forge fix` applies it):
 
 4 -   fn main(c : Cap(IO.Console)) do
-4 +   fn main() do
-4 -   fn main(c : Cap(IO.Console)) do
-4 +   fn main(c : Cap(IO.Console)) needs IO.Console do
+4 +   fn main() needs IO.Console do
 
     run `march --explain deprecated_main_cap`
 

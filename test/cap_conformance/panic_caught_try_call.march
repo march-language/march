@@ -25,12 +25,12 @@ mod PanicCaughtTryCall do
     panic("boom")
   end
 
-  fn g(act : Bool -> Bool) : String needs IO.Console, IO.FileRead("/srv/data/") do
+  fn g(act : Bool -> Bool needs c) : String needs IO.Console, IO.FileRead("/srv/data/"), c do
     let a = caught(__try_call(act))
     "g after try_call: " ++ a ++ ", " ++ probe("/srv/data/a") ++ ", " ++ probe("/srv/b")
   end
 
-  fn f(act : Bool -> Bool) : String needs IO.Console, IO.FileRead("/srv/") do
+  fn f(act : Bool -> Bool needs c) : String needs IO.Console, IO.FileRead("/srv/"), c do
     println(g(act))
     println(g(act))
     println(g(act))

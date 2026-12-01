@@ -30,9 +30,7 @@ help: request it with a `needs` clause: `fn main() needs IO.Console do`.
     fix (`forge fix` applies it):
 
 8 -   fn main(c : Cap(IO.Console)) do
-8 +   fn main() do
-8 -   fn main(c : Cap(IO.Console)) do
-8 +   fn main(c : Cap(IO.Console)) needs IO.Console do
+8 +   fn main() needs IO.Console do
 
     run `march --explain deprecated_main_cap`
 

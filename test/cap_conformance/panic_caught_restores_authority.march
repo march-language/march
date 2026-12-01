@@ -28,7 +28,7 @@ mod PanicCaughtRestoresAuthority do
     panic("boom")
   end
 
-  fn narrow_catches(f : String -> Int, p : String) : String needs IO.Console, IO.FileRead("/srv/") do
+  fn narrow_catches(f : String -> Int needs c, p : String) : String needs IO.Console, IO.FileRead("/srv/"), c do
     let c = caught(__try_call_val(fn _ -> f(p)))
     c ++ ", then in frame: " ++ probe(p)
   end
@@ -38,7 +38,7 @@ mod PanicCaughtRestoresAuthority do
   end
 
   -- Made under main's (the launch) authority, which it keeps.
-  fn make_wide() : String -> Int do
+  fn make_wide() : (String -> Int needs (IO.Console, IO.FileRead)) do
     fn p ->
       let _ = println("in value: " ++ probe(p))
       panic("boom")

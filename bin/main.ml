@@ -8664,6 +8664,9 @@ let () =
       with Arg.Bad m -> prerr_string m; exit 2 | Arg.Help m -> print_string m; exit 0)
    | None ->
      Arg.parse specs add_input "Usage: march [options] [file.march]");
+  (match !files with
+   | [ f ] -> March_typecheck.Typecheck_builtins.entry_file := Some f
+   | _ -> ());
   install_dep_grants ?flag:!dep_grants_flag ();
   (match March_tir.Pass_switch.disabled with
    | { contents = [] } ->

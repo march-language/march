@@ -499,6 +499,18 @@ let test_fix_paths_keeps_symlinks () =
     ((Unix.lstat link).Unix.st_kind = Unix.S_LNK);
   Alcotest.(check string) "the fix landed in the file it names" cap_fix_after (read_file_text real)
 
+(* A directory holding a file and a symlink to it (test/two_node's
+   node_b.march -> node_a.march): each fix lands once, not once per name. *)
+let test_fix_paths_symlinked_twin_once () =
+  setup_hermetic_march ();
+  let dir = Filename.temp_dir "forge_fix_twin_" "" in
+  let real = Filename.concat dir "a.march" in
+  write_file real cap_fix_before;
+  Unix.symlink "a.march" (Filename.concat dir "b.march");
+  (match Cmd_fix.run_paths ~only:[ "cap_result_unhandled" ] [ dir ] with
+   | Ok _ -> () | Error e -> Alcotest.failf "forge fix failed: %s" e);
+  Alcotest.(check string) "each fix applied once" cap_fix_after (read_file_text real)
+
 let test_fix_paths_no_files () =
   let dir = Filename.temp_dir "forge_fix_empty_" "" in
   match Cmd_fix.run_paths [ dir ] with
@@ -1257,6 +1269,8 @@ let () =
         test_fix_paths_only_filters_codes;
       Alcotest.test_case "a symlink stays a symlink" `Quick
         test_fix_paths_keeps_symlinks;
+      Alcotest.test_case "a file and a symlink to it are fixed once" `Quick
+        test_fix_paths_symlinked_twin_once;
     ];
     "forge fix --contracts", [
       Alcotest.test_case "inserts @[no_alloc] and is idempotent" `Quick

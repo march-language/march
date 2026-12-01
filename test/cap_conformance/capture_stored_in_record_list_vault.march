@@ -16,17 +16,17 @@ mod CaptureStoredInRecordListVault do
     end
   end
 
-  fn make_reader() : String -> String needs IO.FileRead("/srv/") do
+  fn make_reader() : (String -> String needs IO.FileRead("/srv/")) needs IO.FileRead("/srv/") do
     fn p -> probe("IO.FileRead", p)
   end
 
-  fn call_holder(h : Holder, p : String) : String do
+  fn call_holder(h : Holder needs c, p : String) : String needs c do
     match h do
     Holder(f) -> f(p)
     end
   end
 
-  fn call_first(fs : List(String -> String), p : String) : String do
+  fn call_first(fs : List(String -> String) needs c, p : String) : String needs c do
     match fs do
     Cons(f, _) -> f(p)
     Nil -> "empty"
@@ -44,7 +44,7 @@ mod CaptureStoredInRecordListVault do
     end
   end
 
-  fn store(name : String, f : String -> String) : String do
+  fn store(name : String, f : String -> String needs c) : String do
     match Vault.new(name) do
     Ok(t) ->
       Vault.set(t, "reader", f)

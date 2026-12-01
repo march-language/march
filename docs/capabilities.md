@@ -1872,7 +1872,8 @@ fn apply(f : Int -> Int needs IO.Console, x : Int) : Int do ... end
 type Sink = Sink(String -> Result((), CapError) needs IO.Console)
 ```
 
-- `needs` binds to the nearest arrow: `a -> b -> c needs S` is `a -> (b -> c needs S)`.
+- `needs` binds to the nearest arrow, and a set at the end of a chain of arrows covers the whole
+  chain: `a -> b -> c needs S` is how a two-argument function that may do `S` is written.
 - One element is written bare, several in parentheses: `needs c`, `needs (c, IO.Console)`;
   `needs ()` is the empty set. An element is a scope, a **capture variable** (any lower-case
   name, standing for whatever the value bound to it carries), or the name of one of the
@@ -1883,21 +1884,44 @@ type Sink = Sink(String -> Result((), CapError) needs IO.Console)
   may run what `f` carries. A clause of variables alone sets **no** run-time limit; write
   `needs (), c` to also limit the function's own reach to nothing.
 
+**A bare type in a public signature captures nothing.** In a `fn`'s written parameter and result
+types, a function type or a type that holds function values, written without `needs`, is the
+empty set: `fn apply(f : Int -> Int, x : Int)` takes only functions that reach no authority. A
+position inside a written set takes the nearest set above it (`f : a -> GenTree(b) needs c`). A
+type variable (`x : a`) stands for whatever the caller's type holds. Unannotated parameters and
+results, private functions, `let`s and lambdas are inferred, and so are the REPL and test modules.
+A field in a type declaration is different: a bare arrow there captures whatever the value
+holding it captures.
+
 The compiler checks what is written:
 
+- **A value passed to a bare parameter must capture nothing** (`capture_into_pure`). The fix
+  gives the parameter a capture variable: `f : Int -> Int needs c`.
 - **A written result set must cover what the body returns** (`capture_exceeds_signature`): the
   scopes the returned value reaches, and the variable of every parameter whose function it runs.
+  A bare result type is the empty set; to say what it captures, write `: (Client needs S)`.
 - **A value passed to a parameter, or put in a field, whose type writes scopes alone** must stay
-  inside them (`capture_exceeds_param`). A set with a variable in it accepts anything.
+  inside them (`capture_exceeds_param`). A set with a variable in it accepts anything, and
+  `needs IO` accepts any authority.
+- **A public function that runs a parameter's capture variable lists it in its clause**
+  (`capture_unlisted_call`): `fn each(xs : List(a), f : a -> b needs c) : () needs c`. Passing `f`
+  on to something that calls it counts as running it. Concrete scopes in a parameter's set are
+  not charged to the clause: a function value runs under its own authority.
 - **A public function's handle parameter is borrowed** (`capture_borrow_escape`, a warning in this
   release): the function may use it, not keep it. To hand it back inside the result, name the
   parameter on a written result type: `fn reader(h : File.Handle) : (Reader needs h)`.
 - **A set written anywhere else** (a private function, a `let` annotation, a lambda's parameter)
   is `capture_set_misplaced`: those sets are inferred.
 
-A bare arrow or an unannotated parameter in a public signature is still inferred in this
-release. Making a bare arrow mean "captures nothing", and requiring a public function that calls
-a parameter to say `needs c`, comes with the standard library's migration.
+Each of these carries a fix that `forge fix` applies: a capture variable on the parameter (in
+the callee, when it is in the same file as the call) and in the clause, or the inferred set on a
+bare result type. The standard library's public functions are written this way:
+`List.map(xs : List(a), f : a -> b needs c) : List(b) needs c`.
+
+In code outside the package being built (a dependency found on `MARCH_LIB_PATH` or through
+`forge.toml`), `capture_into_pure`, `capture_exceeds_signature` and `capture_unlisted_call` are
+warnings for this release, with the same message and fix: the dependency's author can run
+`forge fix`, its user cannot.
 
 ## Capability inference hints
 

@@ -13,11 +13,11 @@ mod CaptureInsideCalledOutside do
     end
   end
 
-  fn make_reader() : String -> String needs IO.FileRead("/srv/") do
+  fn make_reader() : (String -> String needs IO.FileRead("/srv/")) needs IO.FileRead("/srv/") do
     fn p -> probe("IO.FileRead", p)
   end
 
-  fn call_with(f : String -> String, p : String) : String do
+  fn call_with(f : String -> String needs c, p : String) : String needs c do
     f(p)
   end
 

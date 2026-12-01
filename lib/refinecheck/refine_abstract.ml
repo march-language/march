@@ -811,6 +811,64 @@ let expand_markers_fn (fd : A.fn_def) : A.fn_def =
           fd.A.fn_clauses;
       A.fn_ret_ty = Option.map ty fd.A.fn_ret_ty }
 
+(* Capture sets (`f : a -> b needs c`, `(T needs S)`, ocap phase 8c) say
+   nothing a refinement can use, and every pattern in this library matches a
+   function parameter's type as a bare [TyArrow]: `List.filter`'s
+   `pred : a -> Bool[p] needs c` must read as `a -> Bool[p]`.  Drops every
+   [TyNeeds] from function signatures (parameters and results, in nested
+   modules and impls); a decl with none is handed on physically unchanged. *)
+let rec erase_needs_ty (t : A.ty) : A.ty =
+  match t with
+  | A.TyNeeds (b, _) -> erase_needs_ty b
+  | A.TyCon (c, args) ->
+    let args' = List.map erase_needs_ty args in
+    if List.for_all2 ( == ) args args' then t else A.TyCon (c, args')
+  | A.TyArrow (a, b) ->
+    let a' = erase_needs_ty a and b' = erase_needs_ty b in
+    if a' == a && b' == b then t else A.TyArrow (a', b')
+  | A.TyTuple ts ->
+    let ts' = List.map erase_needs_ty ts in
+    if List.for_all2 ( == ) ts ts' then t else A.TyTuple ts'
+  | A.TyRecord fs ->
+    let fs' = List.map (fun (n, x) -> (n, erase_needs_ty x)) fs in
+    if List.for_all2 (fun (_, x) (_, y) -> x == y) fs fs' then t else A.TyRecord fs'
+  | A.TyRefine (b, n, e) -> let b' = erase_needs_ty b in if b' == b then t else A.TyRefine (b', n, e)
+  | A.TyLinear (l, b) -> let b' = erase_needs_ty b in if b' == b then t else A.TyLinear (l, b')
+  | A.TyScoped b -> let b' = erase_needs_ty b in if b' == b then t else A.TyScoped b'
+  | A.TyChan _ | A.TyVar _ | A.TyNat _ | A.TyNatOp _ -> t
+
+let erase_needs_fn (fd : A.fn_def) : A.fn_def =
+  let opt o = match o with Some t -> let t' = erase_needs_ty t in if t' == t then o else Some t' | None -> o in
+  let param (p : A.param) = let o = opt p.A.param_ty in if o == p.A.param_ty then p else { p with A.param_ty = o } in
+  let fp (x : A.fn_param) =
+    match x with
+    | A.FPNamed p -> let p' = param p in if p' == p then x else A.FPNamed p'
+    | A.FPDefault (p, e) -> let p' = param p in if p' == p then x else A.FPDefault (p', e)
+    | A.FPPat _ -> x
+  in
+  let clause (c : A.fn_clause) =
+    let ps = List.map fp c.A.fc_params in
+    if List.for_all2 ( == ) ps c.A.fc_params then c else { c with A.fc_params = ps }
+  in
+  let cs = List.map clause fd.A.fn_clauses and r = opt fd.A.fn_ret_ty in
+  if List.for_all2 ( == ) cs fd.A.fn_clauses && r == fd.A.fn_ret_ty then fd
+  else { fd with A.fn_clauses = cs; A.fn_ret_ty = r }
+
+let rec erase_capture_sets (decls : A.decl list) : A.decl list =
+  List.map
+    (fun (d : A.decl) ->
+      match d with
+      | A.DFn (fd, sp) -> let fd' = erase_needs_fn fd in if fd' == fd then d else A.DFn (fd', sp)
+      | A.DMod (n, v, ds, sp) ->
+        let ds' = erase_capture_sets ds in
+        if List.for_all2 ( == ) ds ds' then d else A.DMod (n, v, ds', sp)
+      | A.DImpl (im, sp) ->
+        let ms = List.map (fun (n, fd) -> (n, erase_needs_fn fd)) im.A.impl_methods in
+        if List.for_all2 (fun (_, a) (_, b) -> a == b) im.A.impl_methods ms then d
+        else A.DImpl ({ im with A.impl_methods = ms }, sp)
+      | d -> d)
+    decls
+
 (* Physically the same decl wherever nothing was expanded, so a module with no
    arity-n definer is handed on untouched. *)
 let rec expand_markers (decls : A.decl list) : A.decl list =

@@ -4,12 +4,12 @@ mod ReviewMutualTypes do
   needs IO.Console
   type A = A(B, Int -> Int)
   type B = B(A) | BEnd
-  fn aaa(a : A) do
+  fn aaa(a : A needs c) needs c do
     match a do
       A(_, f) -> f(1)
     end
   end
-  fn zrunb(b : B) do
+  fn zrunb(b : B needs c) needs c do
     match b do
       B(A(_, f)) -> f(1)
       BEnd -> 0

@@ -410,7 +410,11 @@ let scan_decls (s : st) (decls : Ast.decl list) : unit =
           | _ -> ());
          (match decl with
           | Ast.DFn (def, _) ->
-            (if def.Ast.fn_vis = Ast.Public then
+            (* A generated function (a protocol's step functions, derived
+               impls, topology wiring: file `<none>` or `<control>`) has no
+               written signature to hold to the rules. *)
+            let file = def.Ast.fn_name.Ast.span.Ast.file in
+            (if def.Ast.fn_vis = Ast.Public && not (file <> "" && file.[0] = '<') then
                match def.Ast.fn_clauses with
                | cl :: _ ->
                  let params =
@@ -2465,7 +2469,17 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
   (* ── written signatures (ocap phase 8c) ── *)
   let quote x = "`" ^ x ^ "`" in
   let findings = ref [] in
-  let report ?(warning = false) ?fix code at message notes =
+  let report ?(warning = false) ?fix ?decl_file code at message notes =
+    (* In a dependency, the 8c-2 rules warn for one release (plan, Q2): a
+       finding in its code, and a call site in the program's own code that is
+       held to a dependency's signature ([decl_file]), which only that
+       dependency's author can change. *)
+    let warning =
+      warning
+      || List.mem code [ "capture_into_pure"; "capture_exceeds_signature"; "capture_unlisted_call" ]
+         && (Typecheck_builtins.file_is_dependency at.Ast.file
+             || Option.fold ~none:false ~some:Typecheck_builtins.file_is_dependency decl_file)
+    in
     findings :=
       { f_code = code; f_warning = warning; f_at = at; f_message = message; f_notes = notes; f_fix = fix }
       :: !findings
@@ -2694,8 +2708,9 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                  (quote b.b_callee) thing (quote b.b_param) ]
            | _ -> []
          in
+         let decl_file = Option.map (fun (_, _, g) -> g.g_name.Ast.span.Ast.file) sig_ in
          if b.b_bare then
-           report ?fix "capture_into_pure" b.b_at
+           report ?fix ?decl_file "capture_into_pure" b.b_at
              (Printf.sprintf "%s of %s takes %s that captures nothing, but this one captures %s." (quote b.b_param)
                 (quote b.b_callee) thing what)
              (why_lines b.b_owner b.b_vars @ Option.to_list declared @ help)
@@ -2799,9 +2814,30 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                               (back rv))
                          result_own
                      in
+                     (* one element per scope: a set of several is written
+                        `needs (A, B)` inside a type *)
                      let scopes =
-                       if S.is_unknown consts then [ "IO" ] else if S.is_empty consts then [] else [ S.to_string consts ]
+                       if S.is_unknown consts then [ "IO" ] else List.map S.scope_to_string (S.scopes consts)
                      in
+                     (* A parameter with no written type has no variable to
+                        name: a result that runs one cannot be written until
+                        the parameter is annotated, so there is no fix. *)
+                     let runs_unwritten =
+                       List.exists
+                         (fun rv ->
+                            List.exists
+                              (fun (u, _) ->
+                                 List.exists
+                                   (fun (i, p) ->
+                                      match List.nth_opt g.g_params i with
+                                      | Some (_, None) -> List.mem u (T.svars p)
+                                      | _ -> false)
+                                   (List.mapi (fun i p -> (i, p)) sc.sc_params))
+                              (back rv))
+                         result_own
+                     in
+                     if runs_unwritten then None
+                     else
                      match scopes @ List.sort_uniq compare run with
                      | [] -> None
                      | [ one ] -> Some one
