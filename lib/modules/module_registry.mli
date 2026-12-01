@@ -34,6 +34,16 @@ val module_name_to_filename : string -> string
 (** Register a module's exports in the global registry. *)
 val register : string -> module_exports -> unit
 
+(** The types a module body declares at its own level. *)
+val declared_type_names : March_ast.Ast.decl list -> string list
+
+(** [qualify_sibling_types ~mod_name ~siblings ty] rewrites each bare
+    reference in [ty] to a type in [siblings] as [mod_name.Name], so an
+    exported record's field types keep naming the defining module's types
+    wherever the record is expanded (#1199). *)
+val qualify_sibling_types :
+  mod_name:string -> siblings:string list -> March_ast.Ast.ty -> March_ast.Ast.ty
+
 (** Extract the public exports from a list of declarations (a module body).
     Called by the REPL after loading a user module via MARCH_LIB_PATH so the
     module's qualified accesses (`MyMod.foo`) resolve through the registry. *)

@@ -67,6 +67,18 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A module's own type named like another module's no longer leaks into that module's
+  records** ([#1199](https://github.com/march-language/march/issues/1199)). With `type Table`
+  in both `Main` and `Shapes`, `Shapes.Holder`'s `table : Table` field was read as
+  `Main.Table` ("expected `{ table : Table }` but got `{ table : Table }`").
+
+- **A record type no longer disappears behind another module's variant of the same name.**
+  With `type Kind = { label : String }` in one module and `type Kind = Round | Square` in
+  another, the record could not be used ("expected `Kind` but got `{ label : String }`"),
+  including from modules nested inside its own, and `Geo.Kind` could mean the record. A
+  `Geo.Round` value could also pass as the record: a program that then read a field built
+  natively and printed garbage.
+
 - **A generic local function no longer runs another type's code in programs
   with run-time authority frames.** When any function in a compiled program had
   a frame (a `restrict` block, or a function-level `needs` clause that reaches
