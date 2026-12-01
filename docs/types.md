@@ -384,7 +384,7 @@ Use the same lowercase letters in function signatures to refer to type parameter
 ```march
 fn identity(x : a) : a do x end
 
-fn map_option(opt : Option(a), f : a -> b) : Option(b) do
+fn map_option(opt : Option(a), f : a -> b needs c) : Option(b) needs c do
   match opt do
     None    -> None
     Some(x) -> Some(f(x))
@@ -713,11 +713,16 @@ Int -> Int -> Int    -- curried: takes Int, returns (Int -> Int)
 Higher-order functions:
 
 ```march
-fn apply(f : Int -> Int, x : Int) : Int do f(x) end
-fn compose(f : b -> c, g : a -> b) : a -> c do
+fn apply(f : Int -> Int needs c, x : Int) : Int needs c do f(x) end
+fn compose(f : b -> c needs c1, g : a -> b needs c2) : (a -> c needs (c1, c2)) do
   fn x -> f(g(x))
 end
 ```
+
+In a public signature a bare function type captures nothing, so a function that takes a
+callback names its capture set with a variable (`needs c`) and lists it in its own clause when
+it calls the callback. See "Writing capture sets in a public signature" in the capabilities
+reference.
 
 `Int -> Int -> Int` is also the type of a two-argument function
 `fn add(a : Int, b : Int)`: the type does not record how many arguments a
