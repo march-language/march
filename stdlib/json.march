@@ -211,6 +211,8 @@ mod Json do
   -- Scan a string body.  `i` is the current byte, `start` the byte where the
   -- current unescaped run began, `acc` the already-materialised segments
   -- (newest first).  Returns Ok((value, index just past the closing quote)).
+  -- A byte below 0x20 must arrive escaped (RFC 8259 section 7), so a raw one
+  -- is an error.
   --
   -- The common case — no escapes — reaches the closing quote with `acc` still
   -- Nil and returns ONE slice for the whole token.  Escapes split the token
@@ -254,7 +256,9 @@ mod Json do
         end
       end end
     end
-    else scan_string(s, i + 1, start, acc) end end end
+    else if c < 32 do
+      Err("unescaped control character in string literal (code " ++ int_to_string(c) ++ ")")
+    else scan_string(s, i + 1, start, acc) end end end end
   end
 
   -- Number scanning follows RFC 8259's grammar directly:
@@ -501,7 +505,9 @@ mod Json do
 
   doc """
   Parse a JSON string into a JsonValue.
-  Returns Ok(value) on success, Err(message) on parse error.
+  Returns Ok(value) on success, Err(message) on parse error.  A control
+  character (below U+0020) written raw inside a string is an error; it must be
+  escaped.
 
       march> Json.parse("null")
       Ok(Null)

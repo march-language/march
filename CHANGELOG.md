@@ -44,6 +44,11 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`Json.parse` and `JsonStream` reject a raw control character inside a string.** They
+  accepted a literal newline, tab or other byte below `0x20`, which RFC 8259 forbids and
+  browsers refuse, so broken output round-tripped through March unnoticed. Input that
+  relied on this now returns an error; write the character as an escape (`\n`, `\t`,
+  `\u0001`). `Json.to_string` already escapes them.
 - **The standard library's refinement verdicts are cached machine-wide.** A new project (or a
   fresh CI checkout) used to ask z3 the same few hundred standard-library proof queries on its
   first compile; their answers now also live in `~/.march/cas/vc` and are reused by every

@@ -3,6 +3,13 @@
 
 mod TestJson do
 
+  pfn rejected(src : String) : Bool do
+    match Json.parse(src) do
+    Ok(_) -> false
+    Err(_) -> true
+    end
+  end
+
 describe "Json" do
 
   describe "parse null" do
@@ -646,6 +653,48 @@ describe "Json" do
       Err(_) -> ()
       Ok(_) -> panic("unclosed string should return Err")
       end
+    end
+
+  end
+
+  -- RFC 8259 section 7: U+0000 through U+001F must be escaped inside a string.
+  describe "control characters in strings" do
+
+    test "every raw control byte is rejected in a string value" do
+      assert (List.all(List.range(0, 32), fn b ->
+        rejected("\"a" ++ byte_to_char(b) ++ "b\"")))
+    end
+
+    test "rejected in an object key, a nested value and after an escape" do
+      assert (rejected("{\"a\tb\": 1}"))
+      assert (rejected("{\"a\": [\"x\ny\"]}"))
+      assert (rejected("\"\\n then raw " ++ byte_to_char(1) ++ "\""))
+    end
+
+    test "the error names the control character" do
+      match Json.parse("\"a\nb\"") do
+      Ok(_) -> panic("raw newline accepted")
+      Err(e) -> assert (e == "unescaped control character in string literal (code 10)")
+      end
+    end
+
+    test "escaped control characters still parse, and round-trip" do
+      let controls = Bytes.to_string(Bytes.from_list(List.range(0, 32)))
+      match Json.parse(Json.to_string(Str(controls))) do
+      Ok(v) -> assert (v == Str(controls))
+      Err(e) -> panic(e)
+      end
+    end
+
+    test "raw tab, newline and carriage return between tokens are whitespace" do
+      match Json.parse("{\n\t\"a\": 1\r\n}") do
+      Ok(_) -> ()
+      Err(e) -> panic(e)
+      end
+    end
+
+    test "DEL and bytes above ASCII are not control characters here" do
+      assert (!rejected("\"" ++ byte_to_char(127) ++ " é\""))
     end
 
   end

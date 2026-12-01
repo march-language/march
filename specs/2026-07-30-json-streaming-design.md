@@ -193,8 +193,8 @@ Committed now so implementation doesn't improvise:
 | Nesting deeper than `max_depth` | `EDepthLimit` at the opening bracket |
 | Single token (string/number) longer than `max_token_bytes` | `ETokenLimit` — bounds the partial-token buffer, hence RSS |
 | Invalid UTF-8 in string content | **Passed through as bytes**, phase 1. March strings are byte strings and `Json.parse` does not validate either. Escape sequences are always validated (they are structural). SIMD UTF-8 validation is a phase 2 option behind the same interface, off by default for compatibility. |
-| Raw control bytes (< 0x20) inside strings | **Passed through**, matching `Json.parse` (which does not reject them). Strict-RFC rejection would be a behavior divergence; deferred with the UTF-8 question. |
-| Embedded NUL | Ordinary data (length-counted strings) |
+| Raw control bytes (< 0x20) inside strings | `EMalformed` at the byte's offset, as `Json.parse` rejects them (RFC 8259 §7). Both passed them through until 2026-12-01. |
+| Embedded NUL | `\u0000` is ordinary data (length-counted strings); a raw NUL inside a string is a control byte, as above |
 | `true`/`false`/`null` split across chunks | Held as partial token, resumed |
 | Duplicate object keys | Passed through (tokenizer has no object semantics; the decoder layer or tree builder decides) |
 
