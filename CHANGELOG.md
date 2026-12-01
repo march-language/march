@@ -19,6 +19,19 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Added
+
+- **Browser wasm32 builds run pure-March numeric code.** The freestanding
+  runtime now supplies Float boxes, `NativeArray` float and int arrays,
+  user `panic`, and the 128-bit multiply that checked `Int` multiplication
+  needs, so a library such as an anomaly detector builds for the browser
+  without the embedder writing runtime C. With `-DMARCH_WASM_HOST_MATH`
+  every `Math` function without a Wasm instruction (`log`, `exp`, `pow`,
+  `tan`, …) is a `math.<name>` host import, not only `sin` and `cos`.
+  Without `-DMARCH_WASM_ARRAY_RC` a native-array setter copies, since
+  nothing says whether the array is shared; with it, a sole owner is
+  updated in place.
+
 ### Changed
 
 - **`forge notebook serve` runs a notebook in its project.** It finds the nearest

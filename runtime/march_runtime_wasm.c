@@ -5,7 +5,8 @@
  *   - Bump allocator by default, with an opt-in host-driven tracing heap
  *   - Opt-in reference counts for native-array copy-on-write
  *   - String operations (lit, concat, eq, conversion, etc.)
- *   - Math builtins (delegates to libm or wasm intrinsics)
+ *   - Math builtins (wasm intrinsics, or host imports with MARCH_WASM_HOST_MATH)
+ *   - Float boxes, native float and int arrays, and __multi3
  *   - Panic (calls __wasm_unreachable)
  *   - No actors, no networking, no file I/O, no threads
  *
@@ -672,21 +673,60 @@ int64_t march_float_truncate(double f) { return march_float_int_checked(__builti
 int64_t march_float_to_int(double f) { return march_float_int_checked(__builtin_trunc(f)); }
 double march_int_to_float(int64_t n) { return (double)n; }
 
+/* ── Float boxes ────────────────────────────────────────────────────── */
+
+/* A Float in a type-erased slot (a List element, a closure argument) is a
+ * 24-byte box: header, then the double at byte 16. Same layout and tag
+ * (MARCH_FLOAT_TAG, -3) as march_runtime.c. */
+void *march_alloc_float(double v) {
+    char *b = march_alloc(24);
+    *(int64_t *)b = 1;
+    *(int32_t *)(b + 8) = -3;
+    memcpy(b + 16, &v, 8);
+    return b;
+}
+
+double march_unbox_float(void *p) {
+    double v;
+    memcpy(&v, (char *)p + 16, 8);
+    return v;
+}
+
 /* ── Math builtins ──────────────────────────────────────────────────── */
 
 #ifdef MARCH_WASM_HOST_MATH
-/* Freestanding browser hosts can supply the scalar trig operations that
- * have no Wasm instruction. Only a reachable wrapper requires its import. */
-__attribute__((import_module("math"), import_name("sin")))
-extern double march_host_sin(double);
-__attribute__((import_module("math"), import_name("cos")))
-extern double march_host_cos(double);
-double march_math_sin(double f)  { return march_host_sin(f); }
-double march_math_cos(double f)  { return march_host_cos(f); }
+/* Freestanding browser hosts supply the scalar operations that have no Wasm
+ * instruction, as imports from module "math" named like JavaScript's Math
+ * (exp2 is 2 ** x). Only a reachable wrapper requires its import. */
+#define MARCH_HOST_MATH1(name) \
+    __attribute__((import_module("math"), import_name(#name))) \
+    extern double march_host_##name(double); \
+    double march_math_##name(double f) { return march_host_##name(f); }
+#define MARCH_HOST_MATH2(name) \
+    __attribute__((import_module("math"), import_name(#name))) \
+    extern double march_host_##name(double, double); \
+    double march_math_##name(double a, double b) { return march_host_##name(a, b); }
+MARCH_HOST_MATH1(sin)
+MARCH_HOST_MATH1(cos)
+MARCH_HOST_MATH1(tan)
+MARCH_HOST_MATH1(asin)
+MARCH_HOST_MATH1(acos)
+MARCH_HOST_MATH1(atan)
+MARCH_HOST_MATH2(atan2)
+MARCH_HOST_MATH1(sinh)
+MARCH_HOST_MATH1(cosh)
+MARCH_HOST_MATH1(tanh)
+MARCH_HOST_MATH1(cbrt)
+MARCH_HOST_MATH1(exp)
+MARCH_HOST_MATH1(exp2)
+MARCH_HOST_MATH1(log)
+MARCH_HOST_MATH1(log2)
+MARCH_HOST_MATH1(log10)
+MARCH_HOST_MATH2(pow)
 #else
+/* Without host math these lower to libm calls, which the embedder links. */
 double march_math_sin(double f)  { return __builtin_sin(f); }
 double march_math_cos(double f)  { return __builtin_cos(f); }
-#endif
 double march_math_tan(double f)  { return __builtin_tan(f); }
 double march_math_asin(double f) { return __builtin_asin(f); }
 double march_math_acos(double f) { return __builtin_acos(f); }
@@ -695,7 +735,6 @@ double march_math_atan2(double y, double x) { return __builtin_atan2(y, x); }
 double march_math_sinh(double f) { return __builtin_sinh(f); }
 double march_math_cosh(double f) { return __builtin_cosh(f); }
 double march_math_tanh(double f) { return __builtin_tanh(f); }
-double march_math_sqrt(double f) { return __builtin_sqrt(f); }
 double march_math_cbrt(double f) { return __builtin_cbrt(f); }
 double march_math_exp(double f)  { return __builtin_exp(f); }
 double march_math_exp2(double f) { return __builtin_exp2(f); }
@@ -703,6 +742,139 @@ double march_math_log(double f)  { return __builtin_log(f); }
 double march_math_log2(double f) { return __builtin_log2(f); }
 double march_math_log10(double f){ return __builtin_log10(f); }
 double march_math_pow(double b, double e) { return __builtin_pow(b, e); }
+#endif
+/* sqrt is a Wasm instruction. */
+double march_math_sqrt(double f) { return __builtin_sqrt(f); }
+
+/* ── Native arrays ──────────────────────────────────────────────────── */
+
+/* NativeIntArr / NativeFloatArr, laid out as in march_runtime.h: header
+ * (refcount, tag MARCH_NATIVE_ARR_TAG = -6), length at byte 16, element kind
+ * at byte 24 (0 = i64, 1 = f64), elements from byte 32.
+ *
+ * A setter consumes its array. With MARCH_WASM_ARRAY_RC a sole owner
+ * (count 1) is updated in place and a shared array is copied, as natively.
+ * Without counts nothing says whether the array is shared, so every setter
+ * copies: correct, at the cost of O(n) per update. Out-of-range indexes trap. */
+
+#define WASM_NATIVE_ARR_HDR 32
+
+static void *wasm_native_arr_alloc(int64_t len, int64_t kind) {
+    if (len < 0 || len > (INT64_C(1) << 28)) __builtin_trap();
+    char *arr = march_alloc(WASM_NATIVE_ARR_HDR + len * 8);
+    *(int64_t *)arr = 1;
+    *(int32_t *)(arr + 8) = -6;
+    *(int64_t *)(arr + 16) = len;
+    *(int64_t *)(arr + 24) = kind;
+    return arr;
+}
+
+static int64_t wasm_native_arr_length(void *arr) { return *(int64_t *)((char *)arr + 16); }
+
+static char *wasm_native_slot(void *arr, int64_t i) {
+    if (i < 0 || i >= wasm_native_arr_length(arr)) __builtin_trap();
+    return (char *)arr + WASM_NATIVE_ARR_HDR + i * 8;
+}
+
+/* The array a setter may write: `arr` itself for a sole owner, else a copy. */
+static void *wasm_native_writable(void *arr, int64_t kind) {
+#ifdef MARCH_WASM_ARRAY_RC
+    if (*(int64_t *)arr == 1) return arr;
+#endif
+    int64_t len = wasm_native_arr_length(arr);
+    void *copy = wasm_native_arr_alloc(len, kind);
+    memcpy((char *)copy + WASM_NATIVE_ARR_HDR, (char *)arr + WASM_NATIVE_ARR_HDR, (size_t)(len * 8));
+#ifdef MARCH_WASM_ARRAY_RC
+    march_decrc(arr);
+#endif
+    return copy;
+}
+
+static void *wasm_nil(void) {
+    char *c = march_alloc(24);
+    *(int32_t *)(c + 8) = 0;
+    return c;
+}
+
+static void *wasm_cons(void *head, void *tail) {
+    char *c = march_alloc(32);
+    *(int32_t *)(c + 8) = 1;
+    *(void **)(c + 16) = head;
+    *(void **)(c + 24) = tail;
+    return c;
+}
+
+static int64_t wasm_list_length(void *lst) {
+    int64_t n = 0;
+    while (*(int32_t *)((char *)lst + 8) == 1) { n++; lst = *(void **)((char *)lst + 24); }
+    return n;
+}
+
+void *native_float_arr_make(int64_t len, double v) {
+    void *arr = wasm_native_arr_alloc(len, 1);
+    for (int64_t i = 0; i < len; i++) memcpy(wasm_native_slot(arr, i), &v, 8);
+    return arr;
+}
+int64_t native_float_arr_length(void *arr) { return wasm_native_arr_length(arr); }
+double native_float_arr_get(void *arr, int64_t i) {
+    double v;
+    memcpy(&v, wasm_native_slot(arr, i), 8);
+    return v;
+}
+void *native_float_arr_set(void *arr, int64_t i, double v) {
+    (void)wasm_native_slot(arr, i);
+    void *out = wasm_native_writable(arr, 1);
+    memcpy(wasm_native_slot(out, i), &v, 8);
+    return out;
+}
+/* List(Float) elements are Float boxes. */
+void *native_float_arr_from_list(void *lst) {
+    void *arr = wasm_native_arr_alloc(wasm_list_length(lst), 1);
+    for (int64_t i = 0; *(int32_t *)((char *)lst + 8) == 1; i++) {
+        double v = march_unbox_float(*(void **)((char *)lst + 16));
+        memcpy(wasm_native_slot(arr, i), &v, 8);
+        lst = *(void **)((char *)lst + 24);
+    }
+    return arr;
+}
+void *native_float_arr_to_list(void *arr) {
+    void *lst = wasm_nil();
+    for (int64_t i = wasm_native_arr_length(arr) - 1; i >= 0; i--)
+        lst = wasm_cons(march_alloc_float(native_float_arr_get(arr, i)), lst);
+    return lst;
+}
+
+void *native_int_arr_make(int64_t len, int64_t v) {
+    void *arr = wasm_native_arr_alloc(len, 0);
+    for (int64_t i = 0; i < len; i++) *(int64_t *)wasm_native_slot(arr, i) = v;
+    return arr;
+}
+int64_t native_int_arr_length(void *arr) { return wasm_native_arr_length(arr); }
+int64_t native_int_arr_get(void *arr, int64_t i) { return *(int64_t *)wasm_native_slot(arr, i); }
+void *native_int_arr_set(void *arr, int64_t i, int64_t v) {
+    (void)wasm_native_slot(arr, i);
+    void *out = wasm_native_writable(arr, 0);
+    *(int64_t *)wasm_native_slot(out, i) = v;
+    return out;
+}
+/* List(Int) elements are tagged immediates, (n << 1) | 1, pointer-width. */
+void *native_int_arr_from_list(void *lst) {
+    void *arr = wasm_native_arr_alloc(wasm_list_length(lst), 0);
+    for (int64_t i = 0; *(int32_t *)((char *)lst + 8) == 1; i++) {
+        intptr_t raw = *(intptr_t *)((char *)lst + 16);
+        *(int64_t *)wasm_native_slot(arr, i) = (raw & 1) ? (int64_t)(raw >> 1) : (int64_t)raw;
+        lst = *(void **)((char *)lst + 24);
+    }
+    return arr;
+}
+void *native_int_arr_to_list(void *arr) {
+    void *lst = wasm_nil();
+    for (int64_t i = wasm_native_arr_length(arr) - 1; i >= 0; i--) {
+        intptr_t tagged = (intptr_t)((native_int_arr_get(arr, i) << 1) | 1);
+        lst = wasm_cons((void *)tagged, lst);
+    }
+    return lst;
+}
 
 /* ── List builtins ──────────────────────────────────────────────────── */
 
@@ -735,6 +907,12 @@ void march_print(void *s) { (void)s; }
 void march_println(void *s) { (void)s; }
 
 void march_panic(void *s) {
+    (void)s;
+    __builtin_trap();
+}
+
+/* `panic(msg)` in user code: traps like march_panic. */
+void march_panic_user(void *s) {
     (void)s;
     __builtin_trap();
 }
@@ -801,5 +979,20 @@ void *march_vault_close(void *t) { (void)t; __builtin_trap(); }
 int64_t march_vault_live_tables(void) { __builtin_trap(); }
 
 /* ── LLVM intrinsic ─────────────────────────────────────────────────── */
+
+/* 128-bit multiply, which LLVM calls for an i128 product on wasm32 (checked
+ * Int multiplication widens to i128). compiler-rt is not linked into the
+ * freestanding module, so the runtime supplies it, from 64-bit pieces: the
+ * __int128 values are only split and joined here, never multiplied. */
+__int128 __multi3(__int128 a, __int128 b) {
+    uint64_t al = (uint64_t)a, ah = (uint64_t)((unsigned __int128)a >> 64);
+    uint64_t bl = (uint64_t)b, bh = (uint64_t)((unsigned __int128)b >> 64);
+    uint64_t a0 = al & 0xffffffffu, a1 = al >> 32, b0 = bl & 0xffffffffu, b1 = bl >> 32;
+    uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffu) + (p10 & 0xffffffffu);
+    uint64_t lo = (mid << 32) | (p00 & 0xffffffffu);
+    uint64_t hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32) + al * bh + ah * bl;
+    return (__int128)(((unsigned __int128)hi << 64) | lo);
+}
 
 /* llvm.ctpop.i64 is lowered by LLVM directly, but declare a fallback */

@@ -30,6 +30,60 @@ for op in div_op mod_op idiv imod ediv emod ifloordiv ifloormod fdiv shl shr; do
 done
 build checked "${checked_exports[@]}"
 
+# Numeric support a pure-March library reaches: Float boxes, native float and
+# int arrays (copy-on-write without counts, in place for a sole owner with
+# them), 128-bit multiply for checked Int arithmetic, host logarithms, and
+# user panics. The probe builds Lists the way compiled code lays them out.
+cat > "$scratch/numeric_probe.c" <<'C'
+#include <stdint.h>
+void *march_alloc(int64_t sz);
+void *march_alloc_float(double v);
+void *native_float_arr_from_list(void *lst);
+void *native_float_arr_to_list(void *arr);
+double march_unbox_float(void *p);
+void *native_int_arr_from_list(void *lst);
+int64_t native_int_arr_get(void *arr, int64_t i);
+static void *nil(void) { void *c = march_alloc(24); *(int32_t *)((char *)c + 8) = 0; return c; }
+static void *cons(void *head, void *tail) {
+    void *c = march_alloc(32);
+    *(int32_t *)((char *)c + 8) = 1;
+    *(void **)((char *)c + 16) = head;
+    *(void **)((char *)c + 24) = tail;
+    return c;
+}
+__attribute__((export_name("probe_float_list"))) double probe_float_list(void) {
+    void *lst = cons(march_alloc_float(1.5), cons(march_alloc_float(-2.25), nil()));
+    void *back = native_float_arr_to_list(native_float_arr_from_list(lst));
+    double sum = 0.0;
+    int n = 0;
+    while (*(int32_t *)((char *)back + 8) == 1) {
+        sum += march_unbox_float(*(void **)((char *)back + 16)) * (n == 0 ? 1.0 : 10.0);
+        back = *(void **)((char *)back + 24);
+        n++;
+    }
+    return n == 2 ? sum : -1.0;
+}
+__attribute__((export_name("probe_int_list"))) int64_t probe_int_list(void) {
+    void *lst = cons((void *)(intptr_t)((3 << 1) | 1), cons((void *)(intptr_t)((-4 * 2) | 1), nil()));
+    void *arr = native_int_arr_from_list(lst);
+    return native_int_arr_get(arr, 0) * 100 + native_int_arr_get(arr, 1);
+}
+__attribute__((export_name("probe_mul_hi"))) int64_t probe_mul_hi(int64_t a, int64_t b) {
+    return (int64_t)(((__int128)a * (__int128)b) >> 64);
+}
+__attribute__((export_name("probe_mul_lo"))) int64_t probe_mul_lo(int64_t a, int64_t b) {
+    return (int64_t)((__int128)a * (__int128)b);
+}
+C
+numeric_exports=(
+    -Wl,--export=march_alloc_float,--export=march_unbox_float
+    -Wl,--export=native_float_arr_make,--export=native_float_arr_get
+    -Wl,--export=native_float_arr_set,--export=native_float_arr_length
+    -Wl,--export=march_panic_user,--export=march_math_log
+)
+build numeric -DMARCH_WASM_HOST_MATH "$scratch/numeric_probe.c" "${numeric_exports[@]}"
+build numeric-rc -DMARCH_WASM_HOST_MATH -DMARCH_WASM_ARRAY_RC "$scratch/numeric_probe.c" "${numeric_exports[@]}"
+
 node - "$scratch" <<'JS'
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -106,5 +160,31 @@ for (const count of [-1n, 63n]) {
   assert.throws(() => checked.march_checked_shl(1n, count), WebAssembly.RuntimeError);
   assert.throws(() => checked.march_checked_shr(1n, count), WebAssembly.RuntimeError);
 }
-console.log('wasm32 array ownership, host trigonometry, and checked arithmetic passed');
+const hostMath = { math: { log: Math.log } };
+for (const variant of ['numeric', 'numeric-rc']) {
+  const numeric = new WebAssembly.Instance(moduleFor(variant), hostMath).exports;
+  assert.equal(numeric.march_unbox_float(numeric.march_alloc_float(-0.125)), -0.125, variant);
+  const arr = numeric.native_float_arr_make(3n, 1.5);
+  assert.equal(numeric.native_float_arr_length(arr), 3n);
+  assert.equal(numeric.native_float_arr_get(arr, 2n), 1.5);
+  const next = numeric.native_float_arr_set(arr, 1n, 7.25);
+  assert.equal(numeric.native_float_arr_get(next, 1n), 7.25);
+  if (variant === 'numeric') {
+    assert.notEqual(next, arr, 'without counts a setter copies');
+    assert.equal(numeric.native_float_arr_get(arr, 1n), 1.5, 'the original is untouched');
+  } else {
+    assert.equal(next, arr, 'a sole owner is updated in place');
+  }
+  assert.throws(() => numeric.native_float_arr_get(arr, 3n), WebAssembly.RuntimeError);
+  assert.equal(numeric.probe_float_list(), 1.5 + 10 * -2.25);
+  assert.equal(numeric.probe_int_list(), 3n * 100n - 4n);
+  for (const [a, b] of [[3n, 5n], [-7n, 9n], [(1n << 62n) + 12345n, -(1n << 40n) - 3n], [-1n, -1n]]) {
+    const p = BigInt.asIntN(128, a * b);
+    assert.equal(numeric.probe_mul_lo(a, b), BigInt.asIntN(64, p));
+    assert.equal(numeric.probe_mul_hi(a, b), BigInt.asIntN(64, p >> 64n));
+  }
+  assert.equal(numeric.march_math_log(2.5), Math.log(2.5));
+  assert.throws(() => numeric.march_panic_user(0), WebAssembly.RuntimeError);
+}
+console.log('wasm32 array ownership, host trigonometry, checked arithmetic and numeric support passed');
 JS
