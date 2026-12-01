@@ -7573,7 +7573,8 @@ let visit_fn ~root errctx defs ?(assume_params = true) (ctx : rctx) (fd : A.fn_d
     lemma_walk :=
       (if post_walk then
          match Refine_post.return_refine_ext fd, fd.A.fn_ret_ty, fd.A.fn_clauses with
-         | Some (binder, p, None), Some (A.TyRefine (base_ty, _, _)), [ c ] ->
+         | Some (binder, p, m), Some (A.TyRefine (base_ty, _, _)), [ c ]
+           when (match m with None -> true | Some s -> is_tuple_adt s) ->
            let base = sig_of_fn fd in
            let sg, args = goal_sig ~base base.param_names p in
            let rp = { (List.hd sg.refined) with Refine_encode.binder } in
@@ -7729,7 +7730,10 @@ let visit_fn ~root errctx defs ?(assume_params = true) (ctx : rctx) (fd : A.fn_d
     match !lemma_walk with
     | Some lw when lw.lw_ret ->
       post_walk_ok := lw.lw_tails = [] && lw.lw_verdicts <> []
-                      && List.for_all (( = ) Obligation.Proved) lw.lw_verdicts
+                      && List.for_all (( = ) Obligation.Proved) lw.lw_verdicts;
+      Refine_post.post_walk_verdicts :=
+        List.rev lw.lw_verdicts
+        @ List.map (fun _ -> Obligation.Skipped Obligation.Solver_undecided) lw.lw_tails
     | Some lw ->
       let n = List.length lw.lw_verdicts + List.length lw.lw_tails in
       let k = List.length (List.filter (( = ) Obligation.Proved) lw.lw_verdicts) in
