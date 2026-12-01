@@ -349,6 +349,14 @@ let advertised_requests uri =
     "textDocument/diagnostic", `Assoc [ "textDocument", td ];
   ]
 
+(* Remove a scratch directory and whatever was left in it. *)
+let rec remove_tree path =
+  if Sys.is_directory path then begin
+    Array.iter (fun n -> remove_tree (Filename.concat path n)) (Sys.readdir path);
+    Unix.rmdir path
+  end else
+    Sys.remove path
+
 let run_capability_sweep () : (string * string) list =
   Sys.set_signal Sys.sigalrm
     (Sys.Signal_handle (fun _ -> failwith "march-lsp did not respond (timeout)"));
@@ -361,12 +369,15 @@ let run_capability_sweep () : (string * string) list =
   ignore (read_until ic ~max:30 (is_id 1));
   send oc (`Assoc [ "jsonrpc", `String "2.0"; "method", `String "initialized";
                     "params", `Assoc [] ]);
-  (* A URI at the FILESYSTEM ROOT makes `project_root` fall back to "/" and the
-     workspace index then walks the whole disk — `references` and
-     `workspace/symbol` never return. That is a real (pre-existing) sharp edge
-     worth knowing about, but it is not what this test is measuring, so use a
-     path under a temporary directory the way a real client would. *)
-  let dir = Filename.get_temp_dir_name () in
+  (* With no forge.toml above it, the document's own directory is the workspace
+     root, and `references` and `workspace/symbol` index everything under it. A
+     URI at the filesystem root is refused as a root, which is not what this test
+     is measuring, so use a path under a temporary directory the way a real
+     client would. That directory is a fresh, empty one: in the shared temp
+     directory itself the walk reads whatever other programs left there, and on a
+     busy machine that outlasts the alarm. *)
+  let dir = Filename.temp_dir "march_lsp_cap_sweep_" "" in
+  Fun.protect ~finally:(fun () -> try remove_tree dir with _ -> ()) @@ fun () ->
   let uri = "file://" ^ Filename.concat dir "cap_sweep.march" in
   let text =
     "mod M do\n  fn helper(x : Int) : Int do\n    x + 1\n  end\n\
