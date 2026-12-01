@@ -678,11 +678,25 @@ double march_int_to_float(int64_t n) { return (double)n; }
 
 /* ── Float boxes ────────────────────────────────────────────────────── */
 
+/* An object whose payload holds no pointers (a Float box, a native array): on
+ * the tracing heap it is allocated atomic, so a collection neither scans it
+ * nor mistakes a number in it for a reference that keeps garbage alive. One
+ * reference, as march_alloc gives. */
+static void *wasm_scalar_alloc(int64_t size) {
+#if defined(MARCH_WASM_TRACING_HEAP)
+    char *p = march_wasm_heap_alloc_atomic(size);
+    *(int64_t *)p = 1;
+    return p;
+#else
+    return march_alloc(size);
+#endif
+}
+
 /* A Float in a type-erased slot (a List element, a closure argument) is a
  * 24-byte box: header, then the double at byte 16. Same layout and tag
  * (MARCH_FLOAT_TAG, -3) as march_runtime.c. */
 void *march_alloc_float(double v) {
-    char *b = march_alloc(24);
+    char *b = wasm_scalar_alloc(24);
     *(int64_t *)b = 1;
     *(int32_t *)(b + 8) = -3;
     memcpy(b + 16, &v, 8);
@@ -763,7 +777,7 @@ double march_math_sqrt(double f) { return __builtin_sqrt(f); }
 
 static void *wasm_native_arr_alloc(int64_t len, int64_t kind) {
     if (len < 0 || len > (INT64_C(1) << 28)) __builtin_trap();
-    char *arr = march_alloc(WASM_NATIVE_ARR_HDR + len * 8);
+    char *arr = wasm_scalar_alloc(WASM_NATIVE_ARR_HDR + len * 8);
     *(int64_t *)arr = 1;
     *(int32_t *)(arr + 8) = -6;
     *(int64_t *)(arr + 16) = len;
