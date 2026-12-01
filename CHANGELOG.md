@@ -43,6 +43,15 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The standard library's refinement verdicts are cached machine-wide.** A new project (or a
+  fresh CI checkout) used to ask z3 the same few hundred standard-library proof queries on its
+  first compile; their answers now also live in `~/.march/cas/vc` and are reused by every
+  project, so only your own code's queries reach z3 (your verdicts stay in the project's own
+  cache). Diagnostics and emitted code are unchanged. Clear it with `rm -rf ~/.march/cas/vc`;
+  `MARCH_VC_GLOBAL=0` turns it off.
+- **Refinement counterexamples list their bindings in a fixed order** (by name). The order used
+  to follow the solver's earlier queries, so the same error could print `n(in) = 6` before or
+  after `n = -1` depending on what was cached.
 - **`forge notebook serve` runs a notebook in its project.** It finds the nearest
   `forge.toml` at or above the notebook (before, only one in the notebook's own
   directory, creating one there when absent, so a notebook in a project's
