@@ -1,0 +1,131 @@
+-- `from_json` on a derived type that holds another derived type.
+--
+-- The generated decoder calls `from_json` for such a field, and `from_json`
+-- picks its implementation from the type the caller expects.  Nothing pinned
+-- that type where the call was generated, so no target was recorded:
+--   interpreted -- the call ran whichever type derived Json LAST, which showed
+--     up as a bogus "missing field" error;
+--   compiled    -- "ambiguous interface-method call to `from_json`".
+-- The generated code now annotates the decoded value with the field's declared
+-- type.  `to_json` dispatches on its argument and was never affected
+-- (nested_derive_json.march).
+--
+-- No type here shares its name with a standard-library type; that is a
+-- different dispatch path (from_json_colliding_name.march).
+--
+-- Every type derives Json before the ones that use it AND several others derive
+-- after, so neither "last derive wins" nor a single-impl fallback can pass.
+--
+-- .expected is the interpreter's output, so this rule is also an
+-- interpreter/compiled parity check.
+mod NestedDeriveFromJson do
+  needs IO.Console
+
+  type Leaf = { id : Int }
+  derive Json for Leaf
+
+  type Mid = { leaf : Leaf, label : String }
+  derive Json for Mid
+
+  type Top = { mid : Mid, n : Int }
+  derive Json for Top
+
+  -- A variant as a record field, and records and variants as variant arguments.
+  type Power = Idle | Busy(Int)
+  derive Json for Power
+
+  type Job = { power : Power, owner : Leaf }
+  derive Json for Job
+
+  type Signal = Started(Job) | Changed(Power, Leaf) | Stopped
+  derive Json for Signal
+
+  -- Recursion through a variant argument.
+  type Shrub = Tip | Branch(Shrub, Int, Shrub)
+  derive Json for Shrub
+
+  type Unrelated = { z : Bool }
+  derive Json for Unrelated
+
+  fn parsed(s : String) : Json.JsonValue do
+    match Json.parse(s) do
+      Ok(v) -> v
+      Err(e) -> panic("parse: " ++ e)
+    end
+  end
+
+  fn failure(e : Json.DecodeError) : String do
+    Json.decode_error_to_string(e)
+  end
+
+  fn top(s : String) : String do
+    let r : Result(Top, Json.DecodeError) = from_json(parsed(s))
+    match r do
+      Ok(t) -> "top id=" ++ to_string(t.mid.leaf.id) ++ " label=" ++ t.mid.label
+      Err(e) -> failure(e)
+    end
+  end
+
+  fn event(s : String) : String do
+    let r : Result(Signal, Json.DecodeError) = from_json(parsed(s))
+    match r do
+      Ok(ev) -> Json.to_string(to_json(ev))
+      Err(e) -> failure(e)
+    end
+  end
+
+  fn tree_sum(t : Shrub) : Int do
+    match t do
+      Tip -> 0
+      Branch(l, n, r) -> tree_sum(l) + n + tree_sum(r)
+    end
+  end
+
+  fn tree(s : String) : String do
+    let r : Result(Shrub, Json.DecodeError) = from_json(parsed(s))
+    match r do
+      Ok(t) -> "tree sum=" ++ to_string(tree_sum(t))
+      Err(e) -> failure(e)
+    end
+  end
+
+  pfn events_of(s : String) do
+    match JsonStream.feed(JsonStream.start(), s) do
+      Err(e) -> Err(e)
+      Ok((evs1, st2)) ->
+        match JsonStream.finish(st2) do
+          Err(e) -> Err(e)
+          Ok(evs2) -> Ok(List.append(evs1, evs2))
+        end
+    end
+  end
+
+  fn top_events(s : String) : String do
+    match events_of(s) do
+      Err(_) -> "stream-failed"
+      Ok(evs) ->
+        let r : Result((Top, List(JsonStream.Event)), Json.DecodeError) = from_json_events(evs)
+        match r do
+          Ok((t, _)) -> "events id=" ++ to_string(t.mid.leaf.id) ++ " n=" ++ to_string(t.n)
+          Err(e) -> failure(e)
+        end
+    end
+  end
+
+  fn main() : Unit needs IO.Console do
+    let good = "{\"mid\":{\"leaf\":{\"id\":7},\"label\":\"m\"},\"n\":3}"
+    let bad = "{\"mid\":{\"leaf\":{\"id\":\"x\"},\"label\":\"m\"},\"n\":3}"
+    println(top(good))
+    println(top(bad))
+    println(top_events(good))
+    println(top_events(bad))
+
+    let job = { power: Busy(4), owner: { id: 1 } }
+    println(event(Json.to_string(to_json(Started(job)))))
+    println(event(Json.to_string(to_json(Changed(Idle, { id: 2 })))))
+    println(event("{\"tag\":\"Started\",\"0\":{\"power\":{\"tag\":\"Nope\"},\"owner\":{\"id\":1}}}"))
+
+    println(tree(Json.to_string(to_json(Branch(Branch(Tip, 1, Tip), 2, Tip)))))
+    ()
+  end
+end

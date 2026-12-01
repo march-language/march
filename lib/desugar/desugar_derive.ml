@@ -814,10 +814,14 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
       | _ ->
         let inner_ok = mk_name (fv.txt ^ "_ok") in
         let inner_err = mk_name (fv.txt ^ "_err") in
+        (* `from_json` picks its implementation from the type the caller
+           expects, and nothing here would pin one before the typechecker
+           records the target: without the annotation the call runs whichever
+           type derived Json last (interpreted) or is ambiguous (compiled). *)
         EMatch (EApp (EVar (mk_name "from_json"), [EVar fv], sp), [
             { branch_pat = PatCon (mk_name "Result.Ok", [PatVar inner_ok]);
               branch_guard = None;
-              branch_body = k (EVar inner_ok) };
+              branch_body = k (EAnnot (EVar inner_ok, ty, sp)) };
             { branch_pat = PatCon (mk_name "Result.Err", [PatVar inner_err]);
               branch_guard = None;
               branch_body = ECon (mk_name "Result.Err",
@@ -1139,8 +1143,10 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
                 { branch_pat = PatCon (mk_name "Result.Ok",
                     [PatTuple ([PatVar inner_ok; PatVar inner_rest], sp)]);
                   branch_guard = None;
+                  (* Annotated for the same reason as in
+                     [decode_value_at]. *)
                   branch_body = ECon (mk_name "Result.Ok",
-                    [ETuple ([EVar inner_ok; EVar inner_rest], sp)], sp) };
+                    [ETuple ([EAnnot (EVar inner_ok, fty, sp); EVar inner_rest], sp)], sp) };
                 { branch_pat = PatCon (mk_name "Result.Err", [PatVar inner_err]);
                   branch_guard = None;
                   branch_body = ECon (mk_name "Result.Err",

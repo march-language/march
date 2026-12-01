@@ -76,6 +76,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- `from_json` and `from_json_events` now decode a derived type that holds another derived
+  type, as a record field or a variant argument. The interpreter ran whichever type derived
+  Json last and reported a bogus "missing field"; a compiled program failed to build with
+  "ambiguous interface-method call to `from_json`".
 - **A module's own type named like another module's no longer leaks into that module's
   records** ([#1199](https://github.com/march-language/march/issues/1199)). With `type Table`
   in both `Main` and `Shapes`, `Shapes.Holder`'s `table : Table` field was read as
