@@ -80,6 +80,11 @@ git log is authoritative for exact commits.
   declares no longer fails with "ambiguous interface-method call to `JsonFrom$T.from_json`".
   An island with its own `type State` hit this, because the standard library declares `State`
   types too; the interpreter was unaffected.
+- **`march check` no longer charges a nested module's impl method to the entry
+  module.** A library with `impl Interface(T)` inside a module that declared the
+  capability it used failed with "Module `LibCheck` uses `IO.Clock` but does not
+  declare `needs IO.Clock`"; the violation, when there is one, now names the
+  declaring module.
 - **A module's own type named like another module's no longer leaks into that module's
   records** ([#1199](https://github.com/march-language/march/issues/1199)). With `type Table`
   in both `Main` and `Shapes`, `Shapes.Holder`'s `table : Table` field was read as

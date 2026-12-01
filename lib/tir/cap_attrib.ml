@@ -141,7 +141,14 @@ let rec walk ~is_defined ~bound (caps, callees) (e : Tir.expr) =
 
 (* The module a TIR function belongs to.  See [attribute]'s comments. *)
 let owner_of ~(entry : string) (fn_name : string) : string =
-  match Handler_owner.owner_of fn_name with
+  let recorded =
+    match Handler_owner.owner_of fn_name with
+    | Some _ as o -> o
+    | None ->
+      (* A generic impl method is recorded under its unspecialized name. *)
+      Handler_owner.owner_of (Tir_names.strip_specialization_suffix fn_name)
+  in
+  match recorded with
   | Some o -> o
   | None ->
     (* An impl method's TIR name is the iface mangling

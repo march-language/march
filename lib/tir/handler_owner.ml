@@ -1,4 +1,6 @@
-(* Synthesized actor-handler fn name → declaring module.
+(* Fn name that does not spell its module → declaring module: synthesized
+   actor-handler fns, and impl methods ([Iface$Ty.method], recorded by
+   [Lower] for an impl inside a nested module).
 
    A handler lowered from `actor Weeble ... on Zorp` is named `Weeble_Zorp` —
    BARE, never qualified by its declaring module, and that spelling is

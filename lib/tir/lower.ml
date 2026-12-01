@@ -950,9 +950,18 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                                   type_name mname.txt))
                     ~file:(March_caps.Dep_grants.impl_method_file
                              ~impl_file:impl_sp.Ast.file mname.Ast.span);
-                  seed_if (not (in_stdlib
-                                || March_typecheck.Typecheck_builtins.span_is_stdlib impl_sp))
-                    mangled;
+                  let impl_is_stdlib =
+                    in_stdlib
+                    || March_typecheck.Typecheck_builtins.span_is_stdlib impl_sp in
+                  seed_if (not impl_is_stdlib) mangled;
+                  (* The mangled name says nothing about the module the impl is
+                     written in, so name-derived ownership charged a nested
+                     module's impl method to the ENTRY module (under `march
+                     check`, the synthetic `LibCheck`).  Record it, as for an
+                     actor's handlers.  [mod_prefix] carries a trailing dot. *)
+                  if mod_prefix <> "" && not impl_is_stdlib then
+                    Handler_owner.register ~fn_name:mangled
+                      ~owner:(String.sub mod_prefix 0 (String.length mod_prefix - 1));
                   fns := { fn with fn_name = mangled } :: !fns
                 end;
                 (* Provenance for mono's return-position fallback
