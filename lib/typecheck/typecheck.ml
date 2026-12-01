@@ -13493,12 +13493,6 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      seeding from an existing env — a seeded check re-walks the bodies it
      cares about and re-records what it finds. *)
   March_ast.Json_dispatch.reset ();
-  (* The program being checked decides what is a dependency's code (ocap 8c-2
-     warnings): every driver path (`march FILE`, `march check`/`test`, the
-     REPL, the editor) comes through here with its entry module. *)
-  (let f = m.Ast.mod_name.Ast.span.Ast.file in
-   if f <> "" && f.[0] <> '<' && not (Typecheck_builtins.file_is_stdlib f) then
-     Typecheck_builtins.entry_file := Some f);
   (* Likewise the callee -> call span map behind the [stdlib_internal] fix:
      a span from an earlier check (an LSP re-check, a REPL fragment) must not
      feed a replacement for this one. *)
