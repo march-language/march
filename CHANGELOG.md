@@ -85,6 +85,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`--target js`: dividing a Float by zero now stops with "division by zero"**, as the
+  interpreter and native builds do. `x /. 0.0` printed `inf` (or `-inf`, `nan`) and the
+  program went on. Code that relied on that on the JS target now stops.
+
 - **`march check` no longer charges a nested module's impl method to the entry
   module.** A library with `impl Interface(T)` inside a module that declared the
   capability it used failed with "Module `LibCheck` uses `IO.Clock` but does not

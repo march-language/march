@@ -488,6 +488,14 @@ let emit_int_div ctx a b =
   emit_atom ctx a; emit ctx " - "; emit_atom ctx a; emit ctx " % ";
   emit_atom ctx b; emit ctx ") / "; emit_atom ctx b; emit ctx ")"
 
+(** Float `/.`: a zero divisor stops with "division by zero" like the
+    interpreter and native code (march_checked_fdiv), instead of yielding
+    Infinity or NaN.  `=== 0` also catches -0.0, as C's `b == 0.0` does. *)
+let emit_float_div ctx a b =
+  use_runtime ctx "march_div_zero";
+  emit ctx "("; emit_atom ctx b; emit ctx " === 0 ? march_div_zero() : ";
+  emit_atom ctx a; emit ctx " / "; emit_atom ctx b; emit ctx ")"
+
 let emit_int_mod ctx a b =
   use_runtime ctx "march_mod_zero";
   emit ctx "("; emit_atom ctx b; emit ctx " === 0 ? march_mod_zero() : ";
@@ -872,6 +880,8 @@ and emit_val_impl ctx expr =
          when (match atom_ty a, atom_ty b with
                | Tir.TInt, _ | _, Tir.TInt -> true | _ -> false) ->
          emit_int_div ctx a b
+       (* Every other division is Float (`/.`, or `/` on Float operands). *)
+       | "/", [a; b] -> emit_float_div ctx a b
        (* Int `%` (the only `%`: Float has none): a zero divisor panics
           "modulo by zero" like native and the interpreter, not NaN. *)
        | "%", [a; b] -> emit_int_mod ctx a b

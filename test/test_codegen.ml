@@ -16833,17 +16833,20 @@ let test_float_to_int_range_panics () =
     Alcotest.(check string) (name ^ ": JS output") expected (String.trim js_out)
   end
 
-(** `1.0 /. 0.0` written with two literals stops with "division by zero" in a
-    default (opt.fold on) native build, as in the interpreter
-    (specs/lang/core-march.md, δ-Div-0F).  opt.fold used to compute it, so the
-    build printed `inf` / `-inf` and exited 0 while a --disable-pass opt.fold
-    build stopped (#1169).  The JS run-time `/.` does not check its divisor
-    (specs/todos/2026-11-09-js-float-div-by-zero.md), so there is no JS half. *)
+(** Float division by 0.0 or -0.0 stops with "division by zero" on all three
+    backends: the interpreter, a default (opt.fold on) native build, and
+    --target js (specs/lang/core-march.md, δ-Div-0F).  opt.fold used to compute
+    a literal quotient, so the build printed `inf` / `-inf` and exited 0 while
+    a --disable-pass opt.fold build stopped (#1169); the JS run-time division
+    did not test its divisor at all.  The computed rows keep the divisor out of
+    the source text, and one spells the operator `/`.  The JS half is skipped
+    when node is absent. *)
 let test_compiled_float_div_zero_literal () =
   List.iter (fun (name, expr) ->
     let src = Printf.sprintf
       "mod FloatDivZero do\n\
       \  needs IO.Console\n\
+      \  fn zero(n : Int) : Float do int_to_float(n - n) end\n\
       \  fn main() needs IO.Console do\n\
       \    println(\"before\")\n\
       \    println(float_to_string(%s))\n\
@@ -16858,14 +16861,31 @@ let test_compiled_float_div_zero_literal () =
     Alcotest.(check bool) (name ^ ": interpreter stops (got: " ^ interp_out ^ ")")
       true (ok interp_out);
     let bin = Filename.concat tmp (name ^ "bin") in
-    match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
-            ~main_exe ~bin ~src:src_path () with
-    | None -> ()
-    | Some bin ->
-      let run_out = read_cmd_output (Printf.sprintf "%s 2>&1; echo EXIT:$?" (Filename.quote bin)) in
-      Alcotest.(check bool) (name ^ ": compiled (opt.fold on) stops (got: " ^ run_out ^ ")")
-        true (ok run_out && ir_contains run_out "runtime error: division by zero"))
-    [ ("march_fdivz_pos", "1.0 /. 0.0"); ("march_fdivz_neg", "1.0 /. -0.0") ]
+    (match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+             ~main_exe ~bin ~src:src_path () with
+     | None -> ()
+     | Some bin ->
+       let run_out = read_cmd_output (Printf.sprintf "%s 2>&1; echo EXIT:$?" (Filename.quote bin)) in
+       Alcotest.(check bool) (name ^ ": compiled (opt.fold on) stops (got: " ^ run_out ^ ")")
+         true (ok run_out && ir_contains run_out "runtime error: division by zero"));
+    if Sys.command "command -v node >/dev/null 2>&1" <> 0 then
+      print_endline "  SKIP: node not on PATH (JS Float division by zero)"
+    else begin
+      let mjs = Filename.concat tmp (name ^ ".mjs") in
+      let (crc, cout) = run_capture (Printf.sprintf "cd %s && %s --target js -o %s %s 2>&1"
+          (Filename.quote project_root) (Filename.quote main_exe)
+          (Filename.quote mjs) (Filename.quote src_path)) in
+      if crc <> 0 then Alcotest.failf "%s: --target js compile failed (rc=%d):\n%s" name crc cout;
+      let (_, js_out) = run_capture (Printf.sprintf "node %s 2>&1; echo EXIT:$?"
+          (Filename.quote mjs)) in
+      Alcotest.(check bool) (name ^ ": JS throws division by zero (got: " ^ js_out ^ ")")
+        true (ok js_out && ir_contains js_out "Error: division by zero")
+    end)
+    [ ("march_fdivz_pos", "1.0 /. 0.0");
+      ("march_fdivz_neg", "1.0 /. -0.0");
+      ("march_fdivz_zero_zero", "0.0 /. 0.0");
+      ("march_fdivz_computed", "1.0 /. zero(3)");
+      ("march_fdivz_slash", "1.0 / zero(3)") ]
 
 (** A shift count outside [0, 62] (and a negative int_pow exponent) panics
     on both backends with the interpreter's message.  Compiled, a non-literal
@@ -22813,7 +22833,7 @@ let codegen_suites =
             test_int_overflow_uncaught_panic;
           Alcotest.test_case "Float -> Int panics on NaN, infinities and out of range (#1230; interp, compiled, JS)" `Quick
             test_float_to_int_range_panics;
-          Alcotest.test_case "Float /. by a literal zero is not folded: compiled stops like the interpreter (#1169)" `Quick
+          Alcotest.test_case "Float division by zero stops on interp, compiled and JS (#1169)" `Quick
             test_compiled_float_div_zero_literal;
           Alcotest.test_case "--target js Int is the documented 53-bit subset (interp parity in range)" `Quick
             test_js_int_subset_parity;
