@@ -815,6 +815,139 @@ mod CeilImpl do
 end
 |}
 
+(* A NESTED module's impl method, under `march check`.  The method's TIR name
+   (`Save$Thing.persist`) carries no module prefix, so name-derived ownership
+   charged its capability use to the entry module.  Under `march check` the
+   entry is the synthetic `LibCheck`, which declares nothing, so a correctly
+   declared library was rejected: "Module `LibCheck` uses `IO.FileWrite`".
+   The owner is the module that declared the impl, here `Store`, whose
+   `needs` covers it.  The second file holds `main`, which is what makes the
+   method reachable. *)
+let check_two_files ~lib_src ~app_src =
+  if not (Sys.file_exists compiler_exe) then
+    Alcotest.failf "compiler not found at %s" compiler_exe;
+  let dir = Filename.temp_file "cap_ceiling_check" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  let write name text =
+    let path = Filename.concat dir name in
+    let oc = open_out path in
+    output_string oc text;
+    close_out oc;
+    path
+  in
+  let lib = write "store.march" lib_src in
+  let app = write "app.march" app_src in
+  let out = Filename.temp_file "cap_ceiling" ".out" in
+  let rc =
+    Sys.command
+      (Printf.sprintf "MARCH_LIB_PATH=%s %s check %s %s > %s 2>&1"
+         (Filename.quote dir) (Filename.quote compiler_exe)
+         (Filename.quote app) (Filename.quote lib) (Filename.quote out))
+  in
+  let ic = open_in out in
+  let s = really_input_string ic (in_channel_length ic) in
+  close_in ic;
+  List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [ lib; app; out ];
+  (try Unix.rmdir dir with Unix.Unix_error _ -> ());
+  (rc, s)
+
+let test_nested_impl_method_under_check () =
+  let rc, out =
+    check_two_files
+      ~lib_src:
+        {|
+mod Store do
+  needs IO.FileWrite
+
+  type Thing = Thing(Int)
+
+  interface Save(a) do
+    fn persist : a -> Unit
+  end
+
+  impl Save(Thing) do
+    fn persist(_t) do
+      match Authority.must(File.write("/tmp/ceil_nested_impl_out", "d")) do
+        Ok(_)  -> ()
+        Err(_) -> ()
+      end
+    end
+  end
+
+  fn run() do
+    persist(Thing(1))
+  end
+end
+|}
+      ~app_src:
+        {|
+mod App do
+  needs IO.FileWrite
+
+  import Store
+
+  fn main() do
+    Store.run()
+  end
+end
+|}
+  in
+  if rc <> 0 then
+    Alcotest.failf
+      "a declared module's impl method was rejected by `march check` (rc=%d):\n%s"
+      rc out
+
+(* The other half: when that module does NOT declare the capability, the
+   violation names it (not the entry module). *)
+let test_nested_impl_method_violation_names_module () =
+  let rc, out =
+    check_two_files
+      ~lib_src:
+        {|
+mod Store do
+  needs IO.Console
+
+  type Thing = Thing(Int)
+
+  interface Save(a) do
+    fn persist : a -> Unit
+  end
+
+  impl Save(Thing) do
+    fn persist(_t) do
+      match Authority.must(File.write("/tmp/ceil_nested_impl_out", "d")) do
+        Ok(_)  -> ()
+        Err(_) -> ()
+      end
+    end
+  end
+
+  fn run() do
+    persist(Thing(1))
+  end
+end
+|}
+      ~app_src:
+        {|
+mod App do
+  needs IO.FileWrite
+
+  import Store
+
+  fn main() do
+    Store.run()
+  end
+end
+|}
+  in
+  if rc = 0 then
+    Alcotest.failf "an undeclared impl method passed `march check`:\n%s" out;
+  match Str.search_forward (Str.regexp_string "Module `Store` uses `IO.FileWrite`") out 0 with
+  | _ -> ()
+  | exception Not_found ->
+    Alcotest.failf "the violation did not name `Store`:\n%s" out
+
 (* ── A MARCH_LIB_PATH dependency with NO `needs` line at all ──────────────
 
    Every module above nests the violator INSIDE the entry file's own `mod
@@ -957,6 +1090,10 @@ let tests =
         test_lib_path_dependency_with_no_needs_does_not_crash;
       Alcotest.test_case "impl method covered by declaring module" `Slow
         test_impl_method_covered_by_declaring_module;
+      Alcotest.test_case "nested module impl method under march check" `Slow
+        test_nested_impl_method_under_check;
+      Alcotest.test_case "nested module impl method violation names the module" `Slow
+        test_nested_impl_method_violation_names_module;
       Alcotest.test_case "nested actor handler covered by declaring module" `Slow
         test_nested_actor_handler_satisfied_by_declaring_module;
       Alcotest.test_case "nested actor handler violation names Inner" `Slow

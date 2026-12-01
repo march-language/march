@@ -42,12 +42,16 @@ The freestanding browser runtime uses a bump allocator by default. To link
 your own allocator, compile `runtime/march_runtime_wasm.c` with
 `-DMARCH_WASM_EXTERNAL_ALLOC` and supply `void *march_alloc(int64_t size)`
 in the same module. Return a non-null, eight-byte-aligned pointer to at least
-`size` zeroed bytes in that module's linear memory, or trap on failure.
+`size` zeroed bytes in that module's linear memory, or trap on failure. Store
+1 in the first eight bytes to give the object its one reference, as the
+built-in allocators do; an object left at zero is never counted, so it is
+never reused or written in place.
 
-This option changes where allocations come from. The runtime's reference
-counting and free operations are still no-ops. An embedder that reclaims
-storage must track live allocations, including pointers retained by cached
-string literals.
+This option changes where allocations come from. The runtime counts every
+object's references as the native runtime does, so compiled code reuses a
+cell and a native array set writes in place only for a sole owner, but it
+never frees anything. An embedder that reclaims storage must track live
+allocations, including pointers retained by cached string literals.
 
 ### Host-driven tracing heap in freestanding wasm32
 

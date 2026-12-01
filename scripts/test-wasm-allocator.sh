@@ -85,6 +85,7 @@ build() {
 build default
 build external -DMARCH_WASM_EXTERNAL_ALLOC
 build tracing -DMARCH_WASM_TRACING_HEAP -DMARCH_WASM_HEAP_MAX_BYTES=1048576 \
+    -Wl,--export=native_int_arr_make,--export=native_int_arr_set,--export=march_alloc_float \
     runtime/march_wasm_heap.c
 
 node - "$scratch" <<'JS'
@@ -123,7 +124,9 @@ new Uint8Array(heap.memory.buffer, b, 64).fill(0xaa);
 new Uint8Array(heap.memory.buffer, c, 32).fill(0xbb);
 assert.equal(heap.collect(a, 0), 72, 'keeps a reachable cycle');
 assert.equal(heap.allocate(112n), b, 'reuses adjacent unreachable blocks');
-assert.ok(new Uint8Array(heap.memory.buffer, b, 112).every(byte => byte === 0));
+// A reused block is zeroed but for the new object's one reference.
+assert.equal(new DataView(heap.memory.buffer).getBigInt64(b, true), 1n);
+assert.ok(new Uint8Array(heap.memory.buffer, b + 8, 104).every(byte => byte === 0));
 assert.equal(heap.collect(a, b), 184, 'keeps both roots');
 assert.equal(heap.collect(a, c), 72, 'drops a removed root and ignores the absorbed start');
 assert.equal(heap.allocate(32n), b, 'splits a larger free block');
@@ -180,6 +183,18 @@ new DataView(mixed.memory.buffer).setUint32(reusedTraced, objectTarget, true);
 assert.equal(mixed.collect(owner, reusedTraced), 112, 'a reused block can become traced');
 assert.equal(mixed.collect(0, numeric), 16, 'retains an atomic host root through a later collection');
 assert.equal(mixed.collect(0, 0), 0, 'drops an unreferenced atomic allocation');
+
+// A native array and a Float box hold no references: an element that happens to
+// equal an allocation's address does not keep that allocation alive.
+const numbers = load('tracing');
+const garbage = numbers.allocate(24n);
+const ints = numbers.native_int_arr_make(4n, 0n);
+assert.equal(numbers.native_int_arr_set(ints, 0n, BigInt(garbage)), ints, 'a sole owner is set in place');
+const box = numbers.march_alloc_float(0);
+new DataView(numbers.memory.buffer).setUint32(box + 16, garbage, true);
+assert.equal(new DataView(numbers.memory.buffer).getBigInt64(ints, true), 1n, 'a new array has one reference');
+const kept = numbers.collect(ints, box);
+assert.equal(kept, 64 + 24, 'only the array and the box survive, not the address in them');
 
 assert.throws(() => heap.allocate(1048576n), WebAssembly.RuntimeError);
 assert.throws(() => heap.allocate(BigInt(1048576 - offset)), WebAssembly.RuntimeError);
