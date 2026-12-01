@@ -171,7 +171,7 @@ mod Range do
       march> Range.map(Range.new(1, 1), fn x -> x * x)
       []
   """
-  fn map(r : {v : IntRange | v.step != 0}, f : Int -> b) : List(b) do
+  fn map(r : {v : IntRange | v.step != 0}, f : Int -> b needs c) : List(b) needs c do
     List.map(to_list(r), f)
   end
 
@@ -185,7 +185,7 @@ mod Range do
       march> Range.filter(Range.new(0, 10), fn x -> x % 4 == 0)
       [0, 4, 8]
   """
-  fn filter(r : {v : IntRange | v.step != 0}, f : Int -> Bool[p]) : List(Int[p]) do
+  fn filter(r : {v : IntRange | v.step != 0}, f : Int -> Bool[p] needs c) : List(Int[p]) needs c do
     filter_list(to_list(r), f)
   end
 
@@ -211,7 +211,7 @@ mod Range do
       Range.each(Range.new(0, 3), fn i -> println(int_to_string(i)))
       -- prints 0, 1 and 2 on separate lines
   """
-  fn each(r : {v : IntRange | v.step != 0}, f : Int -> Unit) : Unit do
+  fn each(r : {v : IntRange | v.step != 0}, f : Int -> Unit needs c) : Unit needs c do
     fn go(i : Int) : Unit do
       if r.step > 0 do
         if i >= r.stop do
@@ -243,7 +243,7 @@ mod Range do
       march> Range.reduce(Range.new_step(3, 0, -1), [], fn (acc, x) -> Cons(x, acc))
       [1, 2, 3]
   """
-  fn reduce(r : {v : IntRange | v.step != 0}, acc : b, f : b -> Int -> b) : b do
+  fn reduce(r : {v : IntRange | v.step != 0}, acc : b, f : b -> Int -> b needs c) : b needs c do
     List.fold_left(to_list(r), acc, fn (a, x) -> f(a, x))
   end
 
@@ -318,7 +318,7 @@ mod Range do
       march> Range.all(Range.new(0, 0), fn x -> x > 100)
       true
   """
-  fn all(r : {v : IntRange | v.step != 0}, f : Int -> Bool) : Bool do
+  fn all(r : {v : IntRange | v.step != 0}, f : Int -> Bool needs c) : Bool needs c do
     List.all(to_list(r), f)
   end
 
@@ -332,7 +332,7 @@ mod Range do
       march> Range.any(Range.new(1, 5), fn x -> x == 5)
       false
   """
-  fn any(r : {v : IntRange | v.step != 0}, f : Int -> Bool) : Bool do
+  fn any(r : {v : IntRange | v.step != 0}, f : Int -> Bool needs c) : Bool needs c do
     List.any(to_list(r), f)
   end
 

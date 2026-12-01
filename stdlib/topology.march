@@ -107,7 +107,7 @@ mod Topology do
   generated `<P>_Run.offer_<R>(node, caps..., capacity, fn (s, caps..., st) ->
   M.f(env, s, caps..., st))`.
   """
-  fn role(name : String, place : TopoPlacement, open : () -> Result(SessionNode.Offer, SessionNode.RunError)) : TopoRole do
+  fn role(name : String, place : TopoPlacement, open : () -> Result(SessionNode.Offer, SessionNode.RunError) needs c) : (TopoRole needs c) do
     { name: name, place: place, capacity: 0, pinned: false,
       open: fn _ ->
         match open() do
@@ -123,7 +123,7 @@ mod Topology do
   new size.
   """
   fn offer_role(name : String, place : TopoPlacement, capacity : Int,
-                open : Int -> Result(SessionNode.Offer, SessionNode.RunError)) : TopoRole do
+                open : Int -> Result(SessionNode.Offer, SessionNode.RunError) needs c) : (TopoRole needs c) do
     { name: name, place: place, capacity: capacity, pinned: false,
       open: fn cap ->
         match open(cap) do
@@ -144,8 +144,8 @@ mod Topology do
   stopped once they have all ended (6.1: a protocol change spawns a new
   hosting actor; the old one drains and exits).
   """
-  fn actor_role(name : String, place : TopoPlacement, mk : () -> Pid(a),
-                open : Pid(a) -> Result(SessionNode.Offer, SessionNode.RunError)) : TopoRole do
+  fn actor_role(name : String, place : TopoPlacement, mk : () -> Pid(a) needs c,
+                open : Pid(a) -> Result(SessionNode.Offer, SessionNode.RunError) needs c2) : (TopoRole needs (IO.Mut, c, c2)) do
     offer_actor_role(name, place, 0, mk, fn (a, _) -> open(a))
   end
 
@@ -154,8 +154,8 @@ mod Topology do
   the capacity (the generated `fn (topology_a, topology_cap) ->
   <P>_Run.offer_hosted_<R>(node, caps..., topology_cap, topology_a, ...)`).
   """
-  fn offer_actor_role(name : String, place : TopoPlacement, capacity : Int, mk : () -> Pid(a),
-                      open : Pid(a) -> Int -> Result(SessionNode.Offer, SessionNode.RunError)) : TopoRole do
+  fn offer_actor_role(name : String, place : TopoPlacement, capacity : Int, mk : () -> Pid(a) needs c,
+                      open : Pid(a) -> Int -> Result(SessionNode.Offer, SessionNode.RunError) needs c2) : (TopoRole needs (IO.Mut, c, c2)) do
     let spare = Authority.must(Vault.fresh_table("topology_spare_" ++ name ++ "_" ++ int_to_string(next_id())))
     { name: name, place: place, capacity: capacity, pinned: false,
       open: fn cap ->
@@ -825,7 +825,7 @@ mod Topology do
   version-1 digest. Defaults for missing fields: capacity 64, soft drain
   30000 ms, hard drain 120000 ms.
   """
-  fn desired_of(text : String, pools : String -> Bool) : Result((List(TopoDesired), Int, Int), String) do
+  fn desired_of(text : String, pools : String -> Bool needs c) : Result((List(TopoDesired), Int, Int), String) needs c do
     match Json.parse(text) do
       Err(e) -> Err("not JSON: " ++ e)
       Ok(dj) ->
@@ -1195,7 +1195,7 @@ mod Topology do
   with status 1: offering nothing would be worse than failing loudly.
   Long-lived work belongs in a task or actor the hook spawns.
   """
-  fn hook(name : String, f : () -> a) : a do
+  fn hook(name : String, f : () -> a needs c) : a needs c do
     let flag : Vault(Int) = Authority.must(Vault.new("topology_hook_" ++ int_to_string(next_id())))
     let limit = hook_timeout_ms()
     let _ = task_spawn(fn _ -> watchdog(flag, name, limit, unix_time_ms()))

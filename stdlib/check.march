@@ -123,7 +123,7 @@ mod Check do
       march> Check.try_prop(fn x -> 10 / x > 0, 0)
       Err("division by zero")
   """
-  fn try_prop(prop : a -> Bool, value : a) : Result(Bool, String) do
+  fn try_prop(prop : a -> Bool needs c, value : a) : Result(Bool, String) needs c do
     __try_call(fn _ -> prop(value))
   end
 

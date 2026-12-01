@@ -347,7 +347,7 @@ mod Tls do
           Err(e)
       end
   """
-  fn connect(s : Socket, ctx : TlsCtx, hostname : String) : Result(TlsConn, TlsError) do
+  fn connect(s : Socket needs c, ctx : TlsCtx, hostname : String) : Result(TlsConn, TlsError) needs c do
     handshake(s, ctx, fn (fd, h) -> tls_connect(fd, h, hostname))
   end
 
@@ -357,7 +357,7 @@ mod Tls do
   As with `connect`, a successful handshake hands `s` over to the
   `TlsConn`; on failure `s` stays open and the caller's.
   """
-  fn accept(s : Socket, ctx : TlsCtx) : Result(TlsConn, TlsError) do
+  fn accept(s : Socket needs c, ctx : TlsCtx) : Result(TlsConn, TlsError) needs c do
     handshake(s, ctx, fn (fd, h) -> tls_accept(fd, h))
   end
 

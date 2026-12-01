@@ -1106,6 +1106,16 @@ let bare_cases =
         \      Task.await(t))\n\
         \    ()\n\
         \  end" );
+    ( "a two-argument callback's set covers the whole chain",
+      clean
+        "  fn fold(f : Int -> Int -> Int needs c, x : Int) : Int needs c do f(x, x) end\n\
+        \  fn main() do\n\
+        \    let _ = fold(fn (a, b) -> do\n\
+        \      println(\"x\")\n\
+        \      a + b\n\
+        \    end, 1)\n\
+        \    ()\n\
+        \  end" );
     ( "a private function is inferred",
       clean
         (reads_a_file

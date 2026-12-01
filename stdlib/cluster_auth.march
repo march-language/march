@@ -25,7 +25,7 @@ mod ClusterAuth do
   The handshake mode name for [a]: `"shared-secret"` for `Secret(_)`,
   `"certificate"` for `Certified(_)`. Used in logs and mode-mismatch errors.
   """
-  fn mode_name(a : Auth) : String do
+  fn mode_name(a : Auth needs c) : String do
     match a do
       Secret(_) -> "shared-secret"
       Certified(_) -> "certificate"

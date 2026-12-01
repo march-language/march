@@ -333,7 +333,7 @@ mod HttpClient do
   `retries_left`); otherwise returns `Err(Closed)`, discarding the original
   transport error. After a reconnect the returned socket is the new one.
   """
-  fn transport_keepalive(s : Socket, req, retries_left) do
+  fn transport_keepalive(s : Socket needs c, req, retries_left) do
     match HttpTransport.request_on(s, req) do
     Ok(resp) -> Ok((s, resp))
     Err(_) -> do
@@ -615,7 +615,7 @@ mod HttpClient do
   go over new connections (`handle_redirects`). Returns `Ok(response)` or
   the result of the error steps.
   """
-  fn run_on(s : Socket, req_steps, resp_steps, err_steps, max_redir, max_retries, req) do
+  fn run_on(s : Socket needs c, req_steps, resp_steps, err_steps, max_redir, max_retries, req) do
     run_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, req, "")
   end
 

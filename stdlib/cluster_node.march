@@ -3395,7 +3395,7 @@ mod ClusterNode do
   which the caller built. The capability is handed to [body] and not returned:
   only `Session` may return one.
   """
-  fn with_session(c : Cap(ClusterNode.Live), sops : Session.Ops, body : Cap(Session.Live) -> Unit) : Unit do
+  fn with_session(c : Cap(ClusterNode.Live), sops : Session.Ops, body : Cap(Session.Live) -> Unit needs c2) : Unit needs c2 do
     let d = ops(c)
     body(d.attach_session(sops))
   end
@@ -3411,7 +3411,7 @@ mod ClusterNode do
   membership change. A subscriber added late gets `NodeUp` at once for
   every member currently Alive. Returns an id for `unsubscribe`.
   """
-  fn subscribe(c : Cap(ClusterNode.Live), on_event : NodeEvent -> Unit) : Int do
+  fn subscribe(c : Cap(ClusterNode.Live), on_event : NodeEvent -> Unit needs c2) : Int do
     let d = ops(c)
     d.subscribe(on_event)
   end
@@ -3535,7 +3535,7 @@ mod ClusterNode do
   another holder's (after a partition heals, say). A watcher added while the
   name is bound gets `Bound` at once. Returns an id for `unwatch`.
   """
-  fn watch(c : Cap(ClusterNode.Live), name : String, on_event : NameEvent -> Unit) : Int do
+  fn watch(c : Cap(ClusterNode.Live), name : String, on_event : NameEvent -> Unit needs c2) : Int do
     let d = ops(c)
     d.watch(name, on_event)
   end
@@ -3601,7 +3601,7 @@ mod ClusterNode do
   peer's certificates both carry `raw_send`. The peer refuses a raw frame
   it receives from a node without raw_send in any case.
   """
-  fn queue_for(c : Cap(ClusterNode.Live), node_id : String) : Option((Pid(NodeQueue.WriterState), Int)) do
+  fn queue_for(c : Cap(ClusterNode.Live), node_id : String) : (Option((Pid(NodeQueue.WriterState), Int)) needs IO) do
     let d = ops(c)
     d.queue_for(node_id)
   end
@@ -3612,7 +3612,7 @@ mod ClusterNode do
   (session frames reach only session routes). Not for raw sends: a raw frame
   sent through it is refused by a receiver that would refuse it anyway.
   """
-  fn session_queue_for(c : Cap(ClusterNode.Live), node_id : String) : Option((Pid(NodeQueue.WriterState), Int)) do
+  fn session_queue_for(c : Cap(ClusterNode.Live), node_id : String) : (Option((Pid(NodeQueue.WriterState), Int)) needs IO) do
     let d = ops(c)
     d.session_queue_for(node_id)
   end
@@ -3646,13 +3646,13 @@ mod ClusterNode do
   in `raw_refused`, reported as `RawSendRefused`) unless this node's and the
   sender's certificates both carry `raw_send`.
   """
-  fn route(c : Cap(ClusterNode.Live), pid : Int, deliver : NodeSend.Delivery -> Result((), String)) : String do
+  fn route(c : Cap(ClusterNode.Live), pid : Int, deliver : NodeSend.Delivery -> Result((), String) needs c2) : String do
     let d = ops(c)
     d.route(pid, deliver)
   end
 
   doc "As `route`, for every message of [type_tag] with no pid route (typed receivers)."
-  fn route_type(c : Cap(ClusterNode.Live), type_tag : String, deliver : NodeSend.Delivery -> Result((), String)) : String do
+  fn route_type(c : Cap(ClusterNode.Live), type_tag : String, deliver : NodeSend.Delivery -> Result((), String) needs c2) : String do
     let d = ops(c)
     d.route_type(type_tag, deliver)
   end
@@ -3664,7 +3664,7 @@ mod ClusterNode do
   where raw sends are refused. The session layer checks the rest: frames
   carry the session id, and access points check certificates' roles.
   """
-  fn route_session(c : Cap(ClusterNode.Live), pid : Int, deliver : NodeSend.Delivery -> Result((), String)) : String do
+  fn route_session(c : Cap(ClusterNode.Live), pid : Int, deliver : NodeSend.Delivery -> Result((), String) needs c2) : String do
     let d = ops(c)
     d.route_session(pid, deliver)
   end
@@ -3685,7 +3685,7 @@ mod ClusterNode do
   <cause>" when SWIM declared the peer dead, "replaced" when a duplicate pair
   was closed, else "connection lost". Returns an id for `off_peer_closed`.
   """
-  fn on_peer_closed(c : Cap(ClusterNode.Live), f : String -> String -> Unit) : Int do
+  fn on_peer_closed(c : Cap(ClusterNode.Live), f : String -> String -> Unit needs c2) : Int do
     let d = ops(c)
     d.on_peer_closed(f)
   end
@@ -3701,7 +3701,7 @@ mod ClusterNode do
   for a session's frames (a negative seq, `session_seq`): those go to the
   session's own handler (`on_session_failed`).
   """
-  fn on_delivery_failed(c : Cap(ClusterNode.Live), f : Int -> String -> Unit) : () do
+  fn on_delivery_failed(c : Cap(ClusterNode.Live), f : Int -> String -> Unit needs c2) : () do
     let d = ops(c)
     d.on_delivery_failed(f)
   end
@@ -3731,7 +3731,7 @@ mod ClusterNode do
   not route: its endpoint is gone, a stale creation, or refused). Replaces
   any handler under [key]; `off_session_failed` removes it.
   """
-  fn on_session_failed(c : Cap(ClusterNode.Live), key : Int, f : String -> String -> Unit) : () do
+  fn on_session_failed(c : Cap(ClusterNode.Live), key : Int, f : String -> String -> Unit needs c2) : () do
     let d = ops(c)
     d.on_session_failed(key, f)
   end
@@ -3752,7 +3752,7 @@ mod ClusterNode do
   (NodeDown). The fire is at-least-once on the wire and delivered once here.
   Err when this node has no link to [target]'s node.
   """
-  fn monitor_remote(c : Cap(ClusterNode.Live), target : GlobalPid.Pid, on_down : DistLink.DownReason -> Unit) : Result(Int, String) do
+  fn monitor_remote(c : Cap(ClusterNode.Live), target : GlobalPid.Pid, on_down : DistLink.DownReason -> Unit needs c2) : Result(Int, String) do
     let d = ops(c)
     d.monitor_remote(target, on_down)
   end
@@ -3860,7 +3860,7 @@ mod ClusterNode do
       let id = ClusterNode.on_security_event(node, fn ev ->
         println(ClusterNode.security_text(ev)))
   """
-  fn on_security_event(c : Cap(ClusterNode.Live), f : SecurityEvent -> Unit) : Int do
+  fn on_security_event(c : Cap(ClusterNode.Live), f : SecurityEvent -> Unit needs c2) : Int do
     let d = ops(c)
     d.on_security_event(f)
   end

@@ -192,7 +192,7 @@ mod HttpTransport do
       let r2 = HttpTransport.request_on(s, posts_req)
       Socket.close(s)
   """
-  fn request_on(s : Socket, req) do
+  fn request_on(s : Socket needs c, req) do
     match require_plain_http(req) do
     Err(e) -> Err(e)
     Ok(_) -> request_on_plain(s, req)
@@ -247,7 +247,7 @@ mod HttpTransport do
   Refuses https:// requests with `SchemeNotSupported`.  Use the Tls
   module for streaming over TLS.
   """
-  fn stream_request_on(s : Socket, req, on_chunk) do
+  fn stream_request_on(s : Socket needs c, req, on_chunk) do
     match require_plain_http(req) do
     Err(e) -> Err(e)
     Ok(_) -> stream_request_on_plain(s, req, on_chunk)
@@ -295,7 +295,7 @@ mod HttpTransport do
   `Err(RecvError(msg))`, or `Err(Closed)` once the socket is closed. Used by
   `stream_request_on` after the headers have been read.
   """
-  @[diverges] fn stream_chunked_body(s : Socket, on_chunk, status_code, resp_headers) do
+  @[diverges] fn stream_chunked_body(s : Socket needs c, on_chunk, status_code, resp_headers) do
     match recv_chunked_frame_on(s) do
     Err(e) -> Err(e)
     Ok("") -> Ok((status_code, resp_headers, ()))
@@ -313,7 +313,7 @@ mod HttpTransport do
   returns `Err(RecvError(msg))` (`Err(Closed)` once the socket is closed).
   Used by `stream_request_on`.
   """
-  fn stream_fixed_body(s : Socket, remaining, on_chunk, status_code, resp_headers) do
+  fn stream_fixed_body(s : Socket needs c, remaining, on_chunk, status_code, resp_headers) do
     if remaining == 0 do Ok((status_code, resp_headers, ()))
     else
       match recv_chunk_on(s, remaining) do

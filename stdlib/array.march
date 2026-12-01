@@ -611,7 +611,7 @@ mod Array do
       march> Array.fold_left(Array.from_list(List.range(1, 101)), 0, fn (acc, x) -> acc + x)
       5050
   """
-  fn fold_left(v : PVec(a), acc : b, f : b -> a -> b) : b do
+  fn fold_left(v : PVec(a), acc : b, f : b -> a -> b needs c) : b needs c do
     match v do
     PVec(_, shift, root, tail) -> do
       let acc2 = trie_fold(acc, root, f)
@@ -658,7 +658,7 @@ mod Array do
   -- Assumed, not proved (a runtime sort over to_list/from_list).  Witnessed
   -- in test/native/array_sort_by.march.
   @[assume]
-  fn sort_by(v : PVec(a), le : a -> a -> Bool) : {PVec(a) | pvec_length(_) == pvec_length(v)} do
+  fn sort_by(v : PVec(a), le : a -> a -> Bool needs c) : {PVec(a) | pvec_length(_) == pvec_length(v)} needs c do
     from_list(list_stable_sort_by(to_list(v), le))
   end
 
@@ -674,7 +674,7 @@ mod Array do
   -- Assumed, not proved (a runtime sort over to_list/from_list).  Witnessed
   -- in test/native/array_sort_by.march.
   @[assume]
-  fn sort_by_key(v : PVec(a), key : a -> Int) : {PVec(a) | pvec_length(_) == pvec_length(v)} do
+  fn sort_by_key(v : PVec(a), key : a -> Int needs c) : {PVec(a) | pvec_length(_) == pvec_length(v)} needs c do
     from_list(list_sort_by_int_key(to_list(v), key))
   end
 

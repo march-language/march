@@ -67,7 +67,7 @@ mod Gen do
       march> Gen.force(Gen.Thunk(fn _ -> 7))
       7
   """
-  fn force(th : Thunk(a)) : a do
+  fn force(th : Thunk(a) needs c) : a needs c do
     match th do
     Thunk(f) -> f(true)
     end
@@ -90,7 +90,7 @@ mod Gen do
       march> Gen.tree_root(Gen.int_tree_toward(0, 10))
       10
   """
-  fn tree_root(t : GenTree(a)) : a do
+  fn tree_root(t : GenTree(a) needs c) : a do
     match t do
     GenTree(v, _) -> v
     end
@@ -107,7 +107,7 @@ mod Gen do
       march> List.length(Gen.tree_children(Gen.tree_singleton("x")))
       0
   """
-  fn tree_children(t : GenTree(a)) : List(GenTree(a)) do
+  fn tree_children(t : GenTree(a) needs c) : (List(GenTree(a)) needs c) needs c do
     match t do
     GenTree(_, th) -> force(th)
     end
@@ -139,7 +139,7 @@ mod Gen do
       march> List.map(Gen.tree_children(t), fn c -> Gen.tree_root(c))
       [0, 20, 30]
   """
-  fn tree_map(t : GenTree(a), f : a -> b) : GenTree(b) do
+  fn tree_map(t : GenTree(a) needs c, f : a -> b needs c2) : (GenTree(b) needs (c, c2)) needs c2 do
     match t do
     GenTree(v, children_th) ->
       GenTree(f(v), Thunk(fn _ ->
@@ -166,7 +166,7 @@ mod Gen do
       march> List.map(Gen.tree_children(t), fn c -> Gen.tree_root(c))
       [1, 2, 0, 1, 2]
   """
-  fn tree_bind(t : GenTree(a), f : a -> GenTree(b)) : GenTree(b) do
+  fn tree_bind(t : GenTree(a) needs c, f : a -> GenTree(b) needs c2) : (GenTree(b) needs (c, c2)) needs c2 do
     match t do
     GenTree(v, children_a_th) ->
       match f(v) do
@@ -199,7 +199,7 @@ mod Gen do
       march> Option.is_none(Gen.tree_filter(t, fn n -> n > 9))
       true
   """
-  fn tree_filter(t : GenTree(a), pred : a -> Bool) : Option(GenTree(a)) do
+  fn tree_filter(t : GenTree(a) needs c, pred : a -> Bool needs c2) : (Option(GenTree(a)) needs (c, c2)) needs c2 do
     match t do
     GenTree(v, children_th) ->
       if not(pred(v)) do None
@@ -232,7 +232,7 @@ mod Gen do
       march> rng2 == rng
       true
   """
-  fn run(g : Generator(a), rng : GenRng, size : Int) : (GenTree(a), GenRng) do
+  fn run(g : Generator(a) needs c, rng : GenRng, size : Int) : ((GenTree(a), GenRng) needs c) needs c do
     match g do
     Generator(f) -> f(rng, size)
     end
@@ -439,7 +439,7 @@ mod Gen do
       march> Gen.tree_root(t_map)
       6
   """
-  fn map(g : Generator(a), f : a -> b) : Generator(b) do
+  fn map(g : Generator(a) needs c, f : a -> b needs c2) : (Generator(b) needs (c, c2)) do
     Generator(fn (rng, size) ->
       let (t, rng2) = run(g, rng, size)
       (tree_map(t, f), rng2)
@@ -459,7 +459,7 @@ mod Gen do
       march> Gen.tree_root(t_bind)
       [0, 0, 0]
   """
-  fn bind(g : Generator(a), f : a -> Generator(b)) : Generator(b) do
+  fn bind(g : Generator(a) needs c, f : a -> Generator(b) needs c2) : (Generator(b) needs (c, c2)) do
     Generator(fn (rng, size) ->
       let (ta, rng2) = run(g, rng, size)
       let combined = tree_bind(ta, fn a_val ->
@@ -500,7 +500,7 @@ mod Gen do
       march> Gen.tree_root(t_filt)
       4
   """
-  fn filter(g : Generator(a), pred : a -> Bool) : Generator(a) do
+  fn filter(g : Generator(a) needs c, pred : a -> Bool needs c2) : (Generator(a) needs (c, c2)) do
     Generator(fn (rng, size) -> filter_attempt(g, pred, rng, size, 100))
   end
 
@@ -562,7 +562,7 @@ mod Gen do
       march> Gen.tree_root(t_pair)
       (1, "a")
   """
-  fn tuple2(ga : Generator(a), gb : Generator(b)) : Generator((a, b)) do
+  fn tuple2(ga : Generator(a) needs c, gb : Generator(b) needs c2) : (Generator((a, b)) needs (c, c2)) do
     bind(ga, fn a -> map(gb, fn b -> (a, b)))
   end
 
@@ -576,7 +576,7 @@ mod Gen do
       march> Gen.tree_root(t_trip)
       (1, "a", true)
   """
-  fn tuple3(ga : Generator(a), gb : Generator(b), gc : Generator(c)) : Generator((a, b, c)) do
+  fn tuple3(ga : Generator(a) needs c2, gb : Generator(b) needs c3, gc : Generator(c) needs c4) : (Generator((a, b, c)) needs (c2, c3, c4)) do
     bind(ga, fn a ->
       bind(gb, fn b ->
         map(gc, fn c -> (a, b, c))))
@@ -592,7 +592,7 @@ mod Gen do
 
       Gen.option(Gen.int(0, 10))
   """
-  fn option(g : Generator(a)) : Generator(Option(a)) do
+  fn option(g : Generator(a) needs c) : (Generator(Option(a)) needs c) do
     Generator(fn (rng, size) ->
       let (pick, rng2) = Random.range(rng, 0, 3)
       if pick == 0 do (tree_singleton(None), rng2)
@@ -679,7 +679,7 @@ mod Gen do
 
       Gen.list(Gen.int(-100, 100))
   """
-  fn list(g : Generator(a)) : Generator(List(a)) do
+  fn list(g : Generator(a) needs c) : (Generator(List(a)) needs c) do
     Generator(fn (rng, size) ->
       let cap = if size < 0 do 0 else size end
       let (len, rng2) = Random.range(rng, 0, cap)
@@ -707,7 +707,7 @@ mod Gen do
       march> Gen.tree_root(t_fixed)
       [0, 0, 0]
   """
-  fn list_of_size(n : Int, g : Generator(a)) : Generator(List(a)) do
+  fn list_of_size(n : Int, g : Generator(a) needs c) : (Generator(List(a)) needs c) do
     Generator(fn (rng, size) ->
       let (elems, rng2) = gen_elems(g, n, size, rng, Nil)
       (list_fixed_tree(elems), rng2)
@@ -779,7 +779,7 @@ mod Gen do
       let digit = Gen.int(48, 57)
       let digit_string = Gen.string_of(digit)
   """
-  fn string_of(char_gen : Generator(Int)) : Generator(String) do
+  fn string_of(char_gen : Generator(Int) needs c) : (Generator(String) needs c) do
     map(list(char_gen), chars_to_string)
   end
 
@@ -805,7 +805,7 @@ mod Gen do
       march> Gen.tree_root(t_sized)
       42
   """
-  fn sized(f : Int -> Generator(a)) : Generator(a) do
+  fn sized(f : Int -> Generator(a) needs c) : (Generator(a) needs c) do
     Generator(fn (rng, size) ->
       let inner = f(size)
       run(inner, rng, size)

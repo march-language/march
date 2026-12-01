@@ -442,7 +442,7 @@ mod NodeQueue do
 
       let q = NodeQueue.start_local(fn frame -> handle(frame))
   """
-  fn start_local(sink : Bytes -> Unit) do
+  fn start_local(sink : Bytes -> Unit needs c) do
     let id = -1 - Vault.incr(table(), "local", 1)
     Vault.set(sinks(), int_to_string(id), sink)
     start(id, 1152921504606846976)

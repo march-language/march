@@ -413,7 +413,7 @@ mod CRDT do
         march> CRDT.ORSet.elements(CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1"))
         [1]
     """
-    fn add(s : T(a), elem : a, to_key : a -> String, tag : String) : T(a) do
+    fn add(s : T(a), elem : a, to_key : a -> String needs c, tag : String) : T(a) needs c do
       match s do
       ORSet(m) ->
         let k = to_key(elem)
@@ -438,7 +438,7 @@ mod CRDT do
         march> CRDT.ORSet.size(CRDT.ORSet.remove(CRDT.ORSet.new(), 1, int_to_string))
         0
     """
-    fn remove(s : T(a), elem : a, to_key : a -> String) : T(a) do
+    fn remove(s : T(a), elem : a, to_key : a -> String needs c) : T(a) needs c do
       match s do
       ORSet(m) -> ORSet(Map.remove(m, to_key(elem), Map.str_cmp))
       end
@@ -455,7 +455,7 @@ mod CRDT do
         let s = CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1")
         CRDT.ORSet.contains(s, 1, int_to_string)   -- true
     """
-    fn contains(s : T(a), elem : a, to_key : a -> String) : Bool do
+    fn contains(s : T(a), elem : a, to_key : a -> String needs c) : Bool needs c do
       match s do
       ORSet(m) ->
         match Map.get(m, to_key(elem), Map.str_cmp) do

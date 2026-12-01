@@ -26,9 +26,9 @@ mod WorkDispatch do
   """
   fn pick_dispatch_target(
     members : List(NodeLoad),
-    scorer : NodeLoad -> Int,
+    scorer : NodeLoad -> Int needs c,
     now_ms : Int
-  ) : Option(NodeLoad) do
+  ) : Option(NodeLoad) needs c do
     let fresh = List.filter(members, fn nl ->
       now_ms - nl.sampled_at <= load_stale_ms())
     let n = List.length(fresh)
@@ -56,9 +56,9 @@ mod WorkDispatch do
     members : List(NodeLoad),
     idx_a : Int,
     idx_b : Int,
-    scorer : NodeLoad -> Int,
+    scorer : NodeLoad -> Int needs c,
     now_ms : Int
-  ) : Option(NodeLoad) do
+  ) : Option(NodeLoad) needs c do
     let fresh = List.filter(members, fn nl ->
       now_ms - nl.sampled_at <= load_stale_ms())
     let n = List.length(fresh)
@@ -108,9 +108,9 @@ mod WorkDispatch do
     local_pid : Pid,
     timeout_ms : Int,
     local_spare : Int,
-    fd_for : NodeLoad -> Option(Int),
-    invoke_local : () -> Result(List(Int), CallError)
-  ) : Result(List(Int), CallError) do
+    fd_for : NodeLoad -> Option(Int) needs c,
+    invoke_local : () -> Result(List(Int), CallError) needs c2
+  ) : Result(List(Int), CallError) needs c, c2 do
     match pick_dispatch_target(peers, ClusterLoad.spare_cpu_milli, now_ms) do
       None -> invoke_local()
       Some(target) ->
@@ -152,9 +152,9 @@ mod WorkDispatch do
     local_pid : Pid,
     timeout_ms : Int,
     local_spare : Int,
-    fd_for : String -> Option(Int),
-    invoke_local : () -> Result(List(Int), CallError)
-  ) : Result(List(Int), CallError) do
+    fd_for : String -> Option(Int) needs c,
+    invoke_local : () -> Result(List(Int), CallError) needs c2
+  ) : Result(List(Int), CallError) needs c, c2 do
     match ConsistentHash.get(ring, key) do
       None -> dispatch(peers, now_ms, fn_ref, args, local_pid, timeout_ms,
                        local_spare, fn nl -> fd_for(nl.node_id), invoke_local)

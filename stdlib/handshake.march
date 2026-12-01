@@ -147,7 +147,7 @@ mod Handshake do
   certificate hello at all and fails with "malformed hello".) `Ok(())` when
   the modes agree.
   """
-  fn check_mode(mine : ClusterAuth.Auth, peer : Hello) : Result((), String) do
+  fn check_mode(mine : ClusterAuth.Auth needs c, peer : Hello) : Result((), String) do
     match (mine, peer.cert) do
       (ClusterAuth.Certified(_), None) ->
         Err("Handshake: the peer runs in shared-secret mode, but this node requires a certificate "

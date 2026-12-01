@@ -120,7 +120,7 @@ mod Result do
       march> Result.map(Err("e"), fn x -> x * 10)
       Err("e")
   """
-  fn map(res : Result(a, e), f : a -> b) : Result(b, e) do
+  fn map(res : Result(a, e), f : a -> b needs c) : Result(b, e) needs c do
     match res do
     Ok(x)  -> Ok(f(x))
     Err(e) -> Err(e)
@@ -138,7 +138,7 @@ mod Result do
       march> Result.map_err(Ok(1), fn e -> e ++ "!")
       Ok(1)
   """
-  fn map_err(res : Result(a, e), f : e -> f2) : Result(a, f2) do
+  fn map_err(res : Result(a, e), f : e -> f2 needs c) : Result(a, f2) needs c do
     match res do
     Ok(x)  -> Ok(x)
     Err(e) -> Err(f(e))
@@ -159,7 +159,7 @@ mod Result do
       march> Result.flat_map(String.to_int("21"), fn n -> Ok(n * 2))
       Ok(42)
   """
-  fn flat_map(res : Result(a, e), f : a -> Result(b, e)) : Result(b, e) do
+  fn flat_map(res : Result(a, e), f : a -> Result(b, e) needs c) : Result(b, e) needs c do
     match res do
     Ok(x)  -> f(x)
     Err(e) -> Err(e)
@@ -177,7 +177,7 @@ mod Result do
       march> Result.or_else(Ok(5), fn _ -> Ok(0))
       Ok(5)
   """
-  fn or_else(res : Result(a, e), f : e -> Result(a, f2)) : Result(a, f2) do
+  fn or_else(res : Result(a, e), f : e -> Result(a, f2) needs c) : Result(a, f2) needs c do
     match res do
     Ok(x)  -> Ok(x)
     Err(e) -> f(e)

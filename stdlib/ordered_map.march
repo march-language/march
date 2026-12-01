@@ -224,7 +224,7 @@ mod OrderedMap do
       march> OrderedMap.is_empty(OrderedMap.new(compare))
       true
   """
-  fn new(cmp : k -> k -> Int) : {cmp: k -> k -> Int, tree: Tree(k, v)} do
+  fn new(cmp : k -> k -> Int needs c) : ({cmp: k -> k -> Int, tree: Tree(k, v)} needs c) do
     {cmp: cmp, tree: Leaf}
   end
 
@@ -347,7 +347,7 @@ mod OrderedMap do
       march> OrderedMap.to_list(OrderedMap.from_list([(2, "b"), (1, "a"), (2, "z")], compare))
       [(1, "a"), (2, "z")]
   """
-  fn from_list(pairs : List((k, v)), cmp : k -> k -> Int) : {cmp: k -> k -> Int, tree: Tree(k, v)} do
+  fn from_list(pairs : List((k, v)), cmp : k -> k -> Int needs c) : ({cmp: k -> k -> Int, tree: Tree(k, v)} needs c) needs c do
     List.fold_left(pairs, new(cmp), fn (m, pair) ->
       match pair do
         (k, v) -> put(m, k, v)
@@ -409,7 +409,7 @@ mod OrderedMap do
       march> OrderedMap.fold(OrderedMap.from_list([(2, "b"), (1, "a")], compare), "", fn (acc, k, v) -> acc ++ v)
       "ab"
   """
-  fn fold(m : {cmp: k -> k -> Int, tree: Tree(k, v)}, acc : b, f : b -> k -> v -> b) : b do
+  fn fold(m : {cmp: k -> k -> Int, tree: Tree(k, v)}, acc : b, f : b -> k -> v -> b needs c) : b needs c do
     tree_fold(m.tree, acc, f)
   end
 
@@ -422,7 +422,7 @@ mod OrderedMap do
       march> OrderedMap.to_list(OrderedMap.map(OrderedMap.from_list([(1, 10), (2, 20)], compare), fn (k, v) -> k + v))
       [(1, 11), (2, 22)]
   """
-  fn map(m : {cmp: k -> k -> Int, tree: Tree(k, v)}, f : k -> v -> w) : {cmp: k -> k -> Int, tree: Tree(k, w)} do
+  fn map(m : {cmp: k -> k -> Int, tree: Tree(k, v)}, f : k -> v -> w needs c) : {cmp: k -> k -> Int, tree: Tree(k, w)} needs c do
     {cmp: m.cmp, tree: tree_map(m.tree, f)}
   end
 
@@ -434,7 +434,7 @@ mod OrderedMap do
       march> OrderedMap.to_list(OrderedMap.filter(OrderedMap.from_list([(1, "a"), (2, "b"), (3, "c")], compare), fn (k, v) -> k != 2))
       [(1, "a"), (3, "c")]
   """
-  fn filter(m : {cmp: k -> k -> Int, tree: Tree(k, v)}, f : k -> v -> Bool) : {cmp: k -> k -> Int, tree: Tree(k, v)} do
+  fn filter(m : {cmp: k -> k -> Int, tree: Tree(k, v)}, f : k -> v -> Bool needs c) : {cmp: k -> k -> Int, tree: Tree(k, v)} needs c do
     {cmp: m.cmp, tree: tree_filter(m.tree, m.cmp, f)}
   end
 

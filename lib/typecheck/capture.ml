@@ -909,11 +909,28 @@ let rec strip_written (w : Ast.ty) : Ast.ty =
   | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> strip_written t
   | t -> t
 
+(* The set written at the end of a chain of arrows.  `a -> b -> c needs S`
+   parses as `a -> (b -> c needs S)`, and March writes a two-argument
+   function's type that way: the set covers every arrow of the chain (ocap
+   phase 8c-2), since the pass gives a two-argument lambda's set to the outer
+   arrow and no spelling could reach it otherwise. *)
+let rec spine_set (w : Ast.ty) : Ast.needs_elem list option =
+  match strip_written w with
+  | Ast.TyArrow (_, r) ->
+    (match strip_written r with
+     | Ast.TyNeeds (inner, es) when (match strip_written inner with Ast.TyArrow _ -> true | _ -> false) -> Some es
+     | Ast.TyArrow _ -> spine_set r
+     | _ -> None)
+  | _ -> None
+
 (* The set written on a type's own value, when one is. *)
 let written_top (w : Ast.ty) : Ast.needs_elem list option =
-  match strip_written w with Ast.TyNeeds (_, es) -> Some es | _ -> None
+  match strip_written w with Ast.TyNeeds (_, es) -> Some es | _ -> spine_set w
 
 let written_scopes (es : Ast.needs_elem list) : S.t =
+  (* `needs IO`: any authority, an untracked reach included *)
+  if List.exists (function Ast.NeedsScope ([ n ], None) -> n.Ast.txt = "IO" | _ -> false) es then S.unknown
+  else
   S.of_scopes
     (List.filter_map
        (function
@@ -927,23 +944,33 @@ let written_vars (es : Ast.needs_elem list) : string list =
 
 (* Each set a parameter's annotated type holds, with the set written on it
    ([None]: a bare position). *)
-let rec written_positions (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem list option) list =
+(* Each set a written type holds, with the set that bounds it: the one
+   written on it, or else the nearest one written above it ([above]; the
+   value it sits in), or [None] for a bare position. *)
+let rec written_positions ?above (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem list option) list =
   let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
   (* A type variable's set is parametric (what the caller's type carries),
      not a set written or bounded here. *)
   let top_of t = match t with T.Arrow (_, _, v) | T.Con (_, _, Some v) -> [ v ] | _ -> [] in
   match strip_written w with
-  | Ast.TyNeeds (inner, es) -> List.map (fun v -> (v, Some es)) (top_of t) @ written_below inner t
-  | w -> List.map (fun v -> (v, None)) (top_of t) @ written_below w t
+  (* written as a type variable: whatever the caller's type holds, at any
+     instance (a `List(a)` parameter given a list of closures) *)
+  | Ast.TyVar _ -> []
+  | Ast.TyNeeds (inner, es) -> List.map (fun v -> (v, Some es)) (top_of t) @ written_below ~above:es inner t
+  | w ->
+    let own = match spine_set w with Some es -> Some es | None -> above in
+    List.map (fun v -> (v, own)) (top_of t) @ written_below ?above:own w t
 
-and written_below (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem list option) list =
+and written_below ?above (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem list option) list =
   let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
   match strip_written w, t with
-  | Ast.TyNeeds (inner, _), _ -> written_below inner t
-  | Ast.TyArrow (a, b), T.Arrow (pa, pb, _) -> written_positions a pa @ written_positions b pb
+  | Ast.TyNeeds (inner, _), _ -> written_below ?above inner t
+  (* What the function returns sits in it; what it is given does not. *)
+  | Ast.TyArrow (a, b), T.Arrow (pa, pb, _) -> written_positions a pa @ written_positions ?above b pb
   | Ast.TyCon (_, ws), T.Con (_, ts, _) when List.length ws = List.length ts ->
-    List.concat (List.map2 written_positions ws ts)
-  | Ast.TyTuple ws, T.Tuple ts when List.length ws = List.length ts -> List.concat (List.map2 written_positions ws ts)
+    List.concat (List.map2 (written_positions ?above) ws ts)
+  | Ast.TyTuple ws, T.Tuple ts when List.length ws = List.length ts ->
+    List.concat (List.map2 (written_positions ?above) ws ts)
   | _ -> []
 
 (* Each set of scopes alone written in [w], with the variables of [t] (the
@@ -2626,7 +2653,8 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
          let what =
            if not (S.covers ~sup:b.b_set got) then
              quote (if S.is_unknown got then "IO" else S.to_string (S.minus got ~covered_by:b.b_set))
-           else "what " ^ String.concat " and " (List.map quote carried) ^ " carries"
+           else
+             "what " ^ String.concat " and " (List.map quote carried) ^ if List.length carried = 1 then " carries" else " carry"
          in
          let sig_ = Option.bind b.b_sig (fun (key, i) -> Option.map (fun g -> (key, i, g)) (Hashtbl.find_opt s.sigs key)) in
          let thing =
@@ -2733,7 +2761,9 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                           else Some (v, Option.value ~default:[] top_es, top_es = None))
                        (T.held sc.sc_result)
                  in
-                 let result_own = top_vars sc.sc_result in
+                 (* every set the fix writes for: the bare ones (a bare
+                    position sits in no written set, so the top is bare) *)
+                 let result_own = List.filter_map (fun (v, _, bare) -> if bare then Some v else None) checks in
                  let shown_ty =
                    Option.map fst (Option.bind (Capture_fix.header ~params:g.g_params_span) Capture_fix.result_type)
                  in
@@ -2745,8 +2775,6 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                     its scopes and the variables of the parameters it runs. *)
                  let inferred_set () =
                    let consts = S.without_names (List.fold_left (fun a v -> S.union a (get local v)) S.empty result_own) in
-                   if S.is_unknown consts then None
-                   else
                      let run =
                        List.concat_map
                          (fun rv ->
@@ -2760,6 +2788,10 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                                           (fun (pv, e) ->
                                              match e with
                                              | Some es when pv = u -> (match written_vars es with x :: _ -> Some x | [] -> None)
+                                             (* a bare one its own fix gives a variable *)
+                                             | None when pv = u
+                                                         && List.mem i (Option.value ~default:[] (Hashtbl.find_opt fix_params key)) ->
+                                               param_var key g i
                                              | _ -> None)
                                           (written_positions pw p)
                                       | _ -> None)
@@ -2767,7 +2799,9 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                               (back rv))
                          result_own
                      in
-                     let scopes = if S.is_empty consts then [] else [ S.to_string consts ] in
+                     let scopes =
+                       if S.is_unknown consts then [ "IO" ] else if S.is_empty consts then [] else [ S.to_string consts ]
+                     in
                      match scopes @ List.sort_uniq compare run with
                      | [] -> None
                      | [ one ] -> Some one
@@ -2803,12 +2837,11 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                    (fun (rv, es, bare) ->
                       let written_c = written_scopes es and written_v = written_vars es in
                       let consts = S.without_names (get local rv) in
-                      let own_bare = bare && List.mem rv result_own in
+                      let own_bare = bare in
                       let fixed = if own_bare then result_fix () else None in
                       let says =
                         if bare then
-                          Printf.sprintf "%s's result type %s means %s that captures nothing" (quote fname) (quote ty_text)
-                            (if own_bare then thing else "a function")
+                          Printf.sprintf "%s's result type %s means %s that captures nothing" (quote fname) (quote ty_text) thing
                         else Printf.sprintf "%s says its result captures %s" (quote fname) (quote (Ast.show_needs es))
                       in
                       let bare_note =

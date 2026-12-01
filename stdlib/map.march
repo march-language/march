@@ -593,7 +593,7 @@ mod Map do
   type. See docs/refinement-types.md, "Set Refinements".
   """
   @[assume]
-  fn get(m : Map(k, v), key : k, cmp : k -> k -> Bool) : {Option(v) | is_Some(_) == member(key, keys(m))} do
+  fn get(m : Map(k, v), key : k, cmp : k -> k -> Bool needs c) : {Option(v) | is_Some(_) == member(key, keys(m))} needs c do
     match m do
     HamtMap(node) -> do
       let h = key_hash(key)
@@ -614,7 +614,7 @@ mod Map do
       march> Map.get_or(Map.singleton("a", 1), "z", 0, fn a -> fn b -> a < b)
       0
   """
-  fn get_or(m : Map(k, v), key : k, default : v, cmp : k -> k -> Bool) : v do
+  fn get_or(m : Map(k, v), key : k, default : v, cmp : k -> k -> Bool needs c) : v needs c do
     match get(m, key, cmp) do
     Some(v) -> v
     None    -> default
@@ -667,7 +667,7 @@ mod Map do
   type. See docs/refinement-types.md, "Set Refinements".
   """
   @[assume]
-  fn insert(m : Map(k, v), key : k, val : v, cmp : k -> k -> Bool) : {Map(k, v) | keys(_) == union(keys(m), singleton(key))} do
+  fn insert(m : Map(k, v), key : k, val : v, cmp : k -> k -> Bool needs c) : {Map(k, v) | keys(_) == union(keys(m), singleton(key))} needs c do
     match m do
     HamtMap(node) -> do
       let h = key_hash(key)
@@ -696,7 +696,7 @@ mod Map do
   type. See docs/refinement-types.md, "Set Refinements".
   """
   @[assume]
-  fn remove(m : Map(k, v), key : k, cmp : k -> k -> Bool) : {Map(k, v) | keys(_) == diff(keys(m), singleton(key))} do
+  fn remove(m : Map(k, v), key : k, cmp : k -> k -> Bool needs c) : {Map(k, v) | keys(_) == diff(keys(m), singleton(key))} needs c do
     match m do
     HamtMap(node) -> do
       let h = key_hash(key)
@@ -724,7 +724,7 @@ mod Map do
       march> Map.fold(Map.empty(), 7, fn (acc, k, v) -> acc + k + v)
       7
   """
-  fn fold(m : Map(k, v), acc : b, f : b -> k -> v -> b) : b do
+  fn fold(m : Map(k, v), acc : b, f : b -> k -> v -> b needs c) : b needs c do
     match m do
     HamtMap(node) -> node_fold(acc, node, f)
     end
@@ -837,7 +837,7 @@ mod Map do
   type. See docs/refinement-types.md, "Set Refinements".
   """
   @[assume]
-  fn map_values(m : Map(k, v), f : v -> w) : {Map(k, w) | keys(_) == keys(m)} do
+  fn map_values(m : Map(k, v), f : v -> w needs c) : {Map(k, w) | keys(_) == keys(m)} needs c do
     fn go(node) do
       match node do
       HEmpty -> HEmpty
@@ -897,7 +897,7 @@ mod Map do
   gets it (an abstract refinement of two arguments, `k -> v -> Bool[p]`).
   """
   @[assume]
-  fn filter(m : Map(k, v), pred : k -> v -> Bool[p], cmp : k -> k -> Bool) : {Map(k[p], v[p]) | subset(keys(_), keys(m))} do
+  fn filter(m : Map(k, v), pred : k -> v -> Bool[p] needs c, cmp : k -> k -> Bool needs c2) : {Map(k[p], v[p]) | subset(keys(_), keys(m))} needs c, c2 do
     fn go(lst, acc) do
       match lst do
       Nil -> acc
@@ -930,7 +930,7 @@ mod Map do
   type. See docs/refinement-types.md, "Set Refinements".
   """
   @[assume]
-  fn merge(a : Map(k, v), b : Map(k, v), cmp : k -> k -> Bool) : {Map(k, v) | keys(_) == union(keys(a), keys(b))} do
+  fn merge(a : Map(k, v), b : Map(k, v), cmp : k -> k -> Bool needs c) : {Map(k, v) | keys(_) == union(keys(a), keys(b))} needs c do
     fn go(lst, acc) do
       match lst do
       Nil -> acc

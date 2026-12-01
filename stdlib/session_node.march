@@ -1004,7 +1004,7 @@ mod SessionNode do
   no peers yet: add one per remote role with `accept_from` / `connect_to`.
   [on_close] runs when a local endpoint closes, with its endpoint id.
   """
-  fn party(my_role : Int, node_id : String, on_close : Int -> Unit) : Party do
+  fn party(my_role : Int, node_id : String, on_close : Int -> Unit needs c) : (Party needs c) do
     -- The Endpoint inherits this proc's code epoch at spawn and holds it
     -- from the spawn itself until `finish` (hot reload's nesting rule, D28).
     -- The hold is part of the spawn, not a first message: a message would
@@ -1093,7 +1093,7 @@ mod SessionNode do
   does not know which role connects next.
   """
   @[stdlib_internal]
-  fn accept_from(p : Party, conn : Peer) : Party do
+  fn accept_from(p : Party, conn : Peer) : (Party needs IO) do
     announce(PeerRegistry.raw_fd(conn), p.my_role, GlobalPid.make(p.node_id, pid_to_int(p.ep), 1), "")
     match await_hello(PeerRegistry.raw_fd(conn)) do
       (their_role, peer_pid, _fp) -> start_link(p, their_role, conn, peer_pid)
@@ -1106,7 +1106,7 @@ mod SessionNode do
   wiring mistake and fails loudly.
   """
   @[stdlib_internal]
-  fn connect_to(p : Party, their_role : Int, conn : Peer) : Party do
+  fn connect_to(p : Party, their_role : Int, conn : Peer) : (Party needs IO) do
     match await_hello(PeerRegistry.raw_fd(conn)) do
       (announced, peer_pid, _fp) ->
         if announced != their_role && announced != 0 && their_role != 0 do
@@ -1123,7 +1123,7 @@ mod SessionNode do
   connection). [accepted] says which side of the connection this is.
   """
   @[stdlib_internal]
-  fn open(conn : Peer, node_id : String, accepted : Bool, on_close : Int -> Unit) : Party do
+  fn open(conn : Peer, node_id : String, accepted : Bool, on_close : Int -> Unit needs c) : (Party needs (IO, c)) needs c do
     let p = party(0, node_id, on_close)
     if accepted do accept_from(p, conn) else connect_to(p, 0, conn) end
   end
@@ -1245,7 +1245,7 @@ mod SessionNode do
   end
 
   doc "The `Session.Ops` for [p]: hand it to `Session.attach`."
-  fn ops(p : Party) : Session.Ops do
+  fn ops(p : Party) : (Session.Ops needs IO) do
     let links = p.links
     let meta = p.meta
     let handlers = p.handlers
@@ -1704,7 +1704,7 @@ mod SessionNode do
   `run_error_message` with roles shown by [name] (the generated
   `<P>_Msg.role_name`): what `<P>_Run.error_message` is.
   """
-  fn run_error_message_named(e : RunError, name : Int -> String) : String do
+  fn run_error_message_named(e : RunError, name : Int -> String needs c) : String needs c do
     match e do
       Cancelled(role, why) -> "session_node: cancelled while waiting on role " ++ name(role) ++ ": " ++ why
       RunError.Left(why) -> "session_node: left the session: " ++ why
@@ -1972,7 +1972,7 @@ mod SessionNode do
   """
   fn run(my_role : Int, peers : List(Int), node_id : String, secret : String,
          addrs : List(Addr), fingerprint : String, proto : String, roles : List((String, Int)),
-         on_close : Int -> Unit, body : Cap(Session.Live) -> Unit) : Result(Session.Outcome, RunError) do
+         on_close : Int -> Unit needs c, body : Cap(Session.Live) -> Unit needs c2) : Result(Session.Outcome, RunError) needs c, c2 do
     run_party(my_role, peers, node_id, secret, addrs, fingerprint, proto, roles, on_close, fn (_p, s) -> body(s))
   end
 
@@ -1995,9 +1995,9 @@ mod SessionNode do
   """
   fn run_hosted(my_role : Int, peers : List(Int), node_id : String, secret : String,
                 addrs : List(Addr), fingerprint : String, proto : String, roles : List((String, Int)),
-                on_close : Int -> Unit, host : Int,
-                start : Cap(Session.Live) -> Unit,
-                deliver : Cap(Session.Live) -> Int -> Bytes -> Int -> Unit) : Result(Session.Outcome, RunError) do
+                on_close : Int -> Unit needs c, host : Int,
+                start : Cap(Session.Live) -> Unit needs c2,
+                deliver : Cap(Session.Live) -> Int -> Bytes -> Int -> Unit needs c3) : Result(Session.Outcome, RunError) needs c, c2, c3 do
     run_hosted_or(my_role, peers, node_id, secret, addrs, fingerprint, proto, roles, on_close, host, start, deliver,
                   fn (_s, _role, _cause, _ep) -> ())
   end
@@ -2011,10 +2011,10 @@ mod SessionNode do
   """
   fn run_hosted_or(my_role : Int, peers : List(Int), node_id : String, secret : String,
                    addrs : List(Addr), fingerprint : String, proto : String, roles : List((String, Int)),
-                   on_close : Int -> Unit, host : Int,
-                   start : Cap(Session.Live) -> Unit,
-                   deliver : Cap(Session.Live) -> Int -> Bytes -> Int -> Unit,
-                   cancel : Cap(Session.Live) -> Int -> String -> Int -> Unit) : Result(Session.Outcome, RunError) do
+                   on_close : Int -> Unit needs c, host : Int,
+                   start : Cap(Session.Live) -> Unit needs c2,
+                   deliver : Cap(Session.Live) -> Int -> Bytes -> Int -> Unit needs c3,
+                   cancel : Cap(Session.Live) -> Int -> String -> Int -> Unit needs c4) : Result(Session.Outcome, RunError) needs c, c2, c3, c4 do
     run_party(my_role, peers, node_id, secret, addrs, fingerprint, proto, roles, on_close,
               fn (p, s) -> host_party(p, s, host, start, deliver, cancel))
   end
@@ -2651,8 +2651,8 @@ mod SessionNode do
   `<P>_Run.cluster_<Role>` supplies the role, its peers and the fingerprint.
   """
   fn run_cluster(node : Cap(ClusterNode.Live), my_role : Int, peers : List(Int), session : String,
-                 fingerprint : String, on_close : Int -> Unit, body : Cap(Session.Live) -> Unit)
-      : Result(Session.Outcome, RunError) do
+                 fingerprint : String, on_close : Int -> Unit needs c, body : Cap(Session.Live) -> Unit needs c2)
+      : Result(Session.Outcome, RunError) needs c, c2 do
     counted(node, fn () ->
       run_cluster_party(node, my_role, peers, session, fingerprint, on_close, fn (_p, s) -> body(s), fn _ -> false,
                         no_holder_check))
@@ -2718,9 +2718,9 @@ mod SessionNode do
   `run_cluster`.
   """
   fn run_cluster_hosted(node : Cap(ClusterNode.Live), my_role : Int, peers : List(Int), session : String,
-                        fingerprint : String, on_close : Int -> Unit, host : Int, start : Cap(Session.Live) -> Unit,
-                        deliver : Cap(Session.Live) -> Int -> Bytes -> Int -> Unit,
-                        cancel : Cap(Session.Live) -> Int -> String -> Int -> Unit) : Result(Session.Outcome, RunError) do
+                        fingerprint : String, on_close : Int -> Unit needs c, host : Int, start : Cap(Session.Live) -> Unit needs c2,
+                        deliver : Cap(Session.Live) -> Int -> Bytes -> Int -> Unit needs c3,
+                        cancel : Cap(Session.Live) -> Int -> String -> Int -> Unit needs c4) : Result(Session.Outcome, RunError) needs c, c2, c3, c4 do
     counted(node, fn () ->
       run_cluster_party(node, my_role, peers, session, fingerprint, on_close,
                         fn (p, s) -> host_party(p, s, host, start, deliver, cancel), fn _ -> false, no_holder_check))
@@ -3161,7 +3161,7 @@ mod SessionNode do
   """
   fn offer_role(node : Cap(ClusterNode.Live), proto : String, fingerprint : String,
            roles : List((String, Int)), compat : List((Int, List(String))), my_role : Int,
-           peers : List(Int), capacity : Int, on_close : Int -> Unit, body : Cap(Session.Live) -> Unit) : Result(Offer, RunError) do
+           peers : List(Int), capacity : Int, on_close : Int -> Unit needs c, body : Cap(Session.Live) -> Unit needs c2) : (Result(Offer, RunError) needs (IO, c, c2)) do
     let holders = ap_holder_check(node, proto, roles)
     offer_with(node, proto, fingerprint, roles, compat, my_role, capacity,
                fn (sid, abandoned) -> run_cluster_with(node, my_role, peers, sid, on_close, body, abandoned, holders))
@@ -3176,8 +3176,8 @@ mod SessionNode do
   fn offer_work_role(node : Cap(ClusterNode.Live), proto : String, fingerprint : String,
                     roles : List((String, Int)), compat : List((Int, List(String))),
                     my_role : Int, capacity : Int,
-                    start : String -> (Int -> Bool) -> Result(Session.Outcome, RunError))
-      : Result(Offer, RunError) do
+                    start : String -> (Int -> Bool) -> Result(Session.Outcome, RunError) needs c)
+      : (Result(Offer, RunError) needs c) do
     offer_with(node, proto, fingerprint, roles, compat, my_role, capacity, start)
   end
 
@@ -3189,9 +3189,9 @@ mod SessionNode do
   """
   fn start_offered_role(node : Cap(ClusterNode.Live), proto : String,
                         roles : List((String, Int)), my_role : Int, peers : List(Int),
-                        session : String, abandoned : Int -> Bool,
-                        on_close : Int -> Unit, body : Cap(Session.Live) -> Unit)
-      : Result(Session.Outcome, RunError) do
+                        session : String, abandoned : Int -> Bool needs c,
+                        on_close : Int -> Unit needs c2, body : Cap(Session.Live) -> Unit needs c3)
+      : Result(Session.Outcome, RunError) needs c, c2, c3 do
     run_cluster_with(node, my_role, peers, session, on_close, body, abandoned,
                      ap_holder_check(node, proto, roles))
   end
@@ -3208,10 +3208,10 @@ mod SessionNode do
   """
   fn offer_hosted(node : Cap(ClusterNode.Live), proto : String, fingerprint : String,
                   roles : List((String, Int)), compat : List((Int, List(String))), my_role : Int,
-                  peers : List(Int), capacity : Int, on_close : Int -> Unit, host : Int,
-                  start : String -> Cap(Session.Live) -> Unit,
-                  deliver : String -> Cap(Session.Live) -> Int -> Bytes -> Int -> Unit,
-                  cancel : String -> Cap(Session.Live) -> Int -> String -> Int -> Unit) : Result(Offer, RunError) do
+                  peers : List(Int), capacity : Int, on_close : Int -> Unit needs c, host : Int,
+                  start : String -> Cap(Session.Live) -> Unit needs c2,
+                  deliver : String -> Cap(Session.Live) -> Int -> Bytes -> Int -> Unit needs c3,
+                  cancel : String -> Cap(Session.Live) -> Int -> String -> Int -> Unit needs c4) : (Result(Offer, RunError) needs (IO, c, c2, c3, c4)) do
     let holders = ap_holder_check(node, proto, roles)
     let trace = hosted_trace_on()
     let what = proto ++ "/" ++ int_to_string(my_role) ++ " fp=" ++ fingerprint ++ " host=" ++ int_to_string(host)
@@ -3243,11 +3243,11 @@ mod SessionNode do
   """
   fn start_offered_hosted(node : Cap(ClusterNode.Live), proto : String, fingerprint : String,
                          roles : List((String, Int)), my_role : Int, peers : List(Int),
-                         sid : String, abandoned : Int -> Bool, on_close : Int -> Unit, host : Int,
-                         start : String -> Cap(Session.Live) -> Unit,
-                         deliver : String -> Cap(Session.Live) -> Int -> Bytes -> Int -> Unit,
-                         cancel : String -> Cap(Session.Live) -> Int -> String -> Int -> Unit)
-      : Result(Session.Outcome, RunError) do
+                         sid : String, abandoned : Int -> Bool needs c, on_close : Int -> Unit needs c2, host : Int,
+                         start : String -> Cap(Session.Live) -> Unit needs c3,
+                         deliver : String -> Cap(Session.Live) -> Int -> Bytes -> Int -> Unit needs c4,
+                         cancel : String -> Cap(Session.Live) -> Int -> String -> Int -> Unit needs c5)
+      : Result(Session.Outcome, RunError) needs c, c2, c3, c4, c5 do
     let holders = ap_holder_check(node, proto, roles)
     let trace = hosted_trace_on()
     let what = proto ++ "/" ++ int_to_string(my_role) ++ " fp=" ++ fingerprint ++ " host=" ++ int_to_string(host)
@@ -3653,8 +3653,8 @@ mod SessionNode do
   """
   fn initiate(node : Cap(ClusterNode.Live), proto : String, fingerprint : String,
               roles : List((String, Int)), compat : List((Int, List(String))), my_role : Int,
-              peers : List(Int), others : List(Int), on_close : Int -> Unit, body : Cap(Session.Live) -> Unit)
-      : Result(Session.Outcome, RunError) do
+              peers : List(Int), others : List(Int), on_close : Int -> Unit needs c, body : Cap(Session.Live) -> Unit needs c2)
+      : Result(Session.Outcome, RunError) needs c, c2 do
     -- Counted from the invitations on: a session still forming when a
     -- SIGTERM drain starts is waited for too (its offers refuse or it forms).
     -- Once the drain has started, a new one is refused outright: under

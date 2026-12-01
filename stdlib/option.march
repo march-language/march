@@ -102,7 +102,7 @@ mod Option do
       march> Option.unwrap_or_else(None, fn -> 2 * 21)
       42
   """
-  fn unwrap_or_else(opt : Option(a), f : () -> a) : a do
+  fn unwrap_or_else(opt : Option(a), f : () -> a needs c) : a needs c do
     match opt do
     Some(x) -> x
     None    -> f()
@@ -119,7 +119,7 @@ mod Option do
       march> Option.map(None, fn x -> x * 10)
       None
   """
-  fn map(opt : Option(a), f : a -> b) : Option(b) do
+  fn map(opt : Option(a), f : a -> b needs c) : Option(b) needs c do
     match opt do
     Some(x) -> Some(f(x))
     None    -> None
@@ -139,7 +139,7 @@ mod Option do
       march> Option.flat_map(None, fn n -> if n > 0 do Some(100 / n) else None end)
       None
   """
-  fn flat_map(opt : Option(a), f : a -> Option(b)) : Option(b) do
+  fn flat_map(opt : Option(a), f : a -> Option(b) needs c) : Option(b) needs c do
     match opt do
     Some(x) -> f(x)
     None    -> None
@@ -158,7 +158,7 @@ mod Option do
       march> Option.filter(Some(3), fn x -> x % 2 == 0)
       None
   """
-  fn filter(opt : Option(a), pred : a -> Bool[p]) : Option(a[p]) do
+  fn filter(opt : Option(a), pred : a -> Bool[p] needs c) : Option(a[p]) needs c do
     match opt do
     Some(x) -> if pred(x) do Some(x) else None end
     None    -> None
@@ -175,7 +175,7 @@ mod Option do
       march> Option.or_else(None, fn -> Some(2))
       Some(2)
   """
-  fn or_else(opt : Option(a), f : () -> Option(a)) : Option(a) do
+  fn or_else(opt : Option(a), f : () -> Option(a) needs c) : Option(a) needs c do
     match opt do
     Some(_) -> opt
     None    -> f()

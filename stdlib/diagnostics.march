@@ -133,7 +133,7 @@ mod Diagnostics do
 
   The handle is opaque; keep it to pass to `unobserve`.
   """
-  fn observe_crashes(observer : CrashReport -> Unit) : ObserverHandle do
+  fn observe_crashes(observer : CrashReport -> Unit needs c) : ObserverHandle needs c do
     ObserverHandle(diag_observe(fn call -> deliver(observer, call)))
   end
 
@@ -184,7 +184,7 @@ mod Diagnostics do
       march> Diagnostics.with_context([("a", Diagnostics.DStr("x"))], fn -> Diagnostics.with_context([("b", Diagnostics.DBool(true))], fn -> List.map(Diagnostics.current_context(), fn p -> match p do (k, _) -> k end)))
       ["b", "a"]
   """
-  fn with_context(values : List((String, DiagnosticValue)), thunk : () -> a) : a do
+  fn with_context(values : List((String, DiagnosticValue)), thunk : () -> a needs c) : a needs c do
     let saved = diag_context_get()
     diag_context_set(List.append(values, saved))
     try_finally(fn _ -> thunk(), fn _ -> diag_context_set(saved))
