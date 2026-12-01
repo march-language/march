@@ -316,6 +316,7 @@ type env = {
       stdlib-only gate lets it through. See the implementation's comment. *)
   cur_fn_public : bool;
   cap_qual_prefix : string;
+  own_records : string list;
   enclosing_package : string;
   no_panic_mod : bool;
   no_panic_modules : string list;

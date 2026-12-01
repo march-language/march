@@ -986,8 +986,15 @@ let is_stage2_literal (k : string) : bool =
   let bare = String.sub Refine.stage2_literal_prefix 1 (String.length Refine.stage2_literal_prefix - 1) in
   String.starts_with ~prefix:Refine.stage2_literal_prefix k || String.starts_with ~prefix:bare k
 
+(* The bindings every counterexample shows, ordered by constant name (byte
+   order; a model names each constant once).  z3 lists a model in an order
+   that follows the shared solver's history, so the same query printed its
+   bindings differently after a warm or a cold VC cache; sorted, the text
+   depends on the query alone.  A variable precedes its derived entries
+   (`n` before `n$in`, shown `n(in)`). *)
 let visible_model (model : (string * string) list) : (string * string) list =
   List.filter (fun (k, v) -> not (is_opaque_witness v || is_stage2_literal k)) model
+  |> List.stable_sort (fun (a, _) (b, _) -> String.compare a b)
 
 (* Inline counterexample suffix for call-site errors (e.g. precondition checks).
    Returns "" when the model is empty. *)
@@ -2243,7 +2250,7 @@ let rec relation_issues_deep (t : A.ty) : (A.span * string) list =
   here
   @
   match t with
-  | A.TyRefine (b, _, _) | A.TyLinear (_, b) | A.TyScoped b -> relation_issues_deep b
+  | A.TyRefine (b, _, _) | A.TyLinear (_, b) | A.TyScoped b | A.TyNeeds (b, _) -> relation_issues_deep b
   | A.TyCon (_, ts) | A.TyTuple ts -> List.concat_map relation_issues_deep ts
   | A.TyArrow (a, b) -> relation_issues_deep a @ relation_issues_deep b
   | A.TyRecord fs -> List.concat_map (fun (_, t) -> relation_issues_deep t) fs

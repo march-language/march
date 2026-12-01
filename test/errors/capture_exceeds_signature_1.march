@@ -1,0 +1,18 @@
+mod Weather do
+  needs IO
+
+  type Client = Client(String -> Result(String, String))
+
+  fn report(city : String) : Result(String, String) do
+    match Authority.must(File.read("/var/cache/" ++ city)) do
+      Ok(s) -> Ok(s)
+      Err(_) -> Err("no report")
+    end
+  end
+
+  fn new() : (Client needs IO.Console) do
+    Client(fn city -> report(city))
+  end
+
+  fn main() do () end
+end

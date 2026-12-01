@@ -19,10 +19,41 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
-## [0.8.1] - 2026-11-30
+## [0.8.1] - 2026-12-01
+
+### Added
+
+- Capture sets can be written in a public function's signature and in a declared type's
+  field: `f : a -> b needs c`, `: (Client needs IO.NetConnect("h"))`, `needs (c, IO.Console)`,
+  and capture variables in a function's clause (`needs c`, which sets no run-time limit). A
+  written set is checked: a result that reaches more than its written set is
+  `capture_exceeds_signature`, a value passed to (or stored in) a position whose written scopes
+  it exceeds is `capture_exceeds_param`, and a set written where nothing reads it is
+  `capture_set_misplaced`. A public function that keeps a handle parameter it does not name in
+  its result type gets the warning `capture_borrow_escape`. Nothing that compiled before is
+  rejected. See "Writing capture sets in a public signature" in the capabilities reference.
+- **Browser wasm32 builds run pure-March numeric code.** The freestanding
+  runtime now supplies Float boxes, `NativeArray` float and int arrays,
+  user `panic`, and the 128-bit multiply that checked `Int` multiplication
+  needs, so a library such as an anomaly detector builds for the browser
+  without the embedder writing runtime C. With `-DMARCH_WASM_HOST_MATH`
+  every `Math` function without a Wasm instruction (`log`, `exp`, `pow`,
+  `tan`, …) is a `math.<name>` host import, not only `sin` and `cos`.
+  Without `-DMARCH_WASM_ARRAY_RC` a native-array setter copies, since
+  nothing says whether the array is shared; with it, a sole owner is
+  updated in place.
 
 ### Changed
 
+- **The standard library's refinement verdicts are cached machine-wide.** A new project (or a
+  fresh CI checkout) used to ask z3 the same few hundred standard-library proof queries on its
+  first compile; their answers now also live in `~/.march/cas/vc` and are reused by every
+  project, so only your own code's queries reach z3 (your verdicts stay in the project's own
+  cache). Diagnostics and emitted code are unchanged. Clear it with `rm -rf ~/.march/cas/vc`;
+  `MARCH_VC_GLOBAL=0` turns it off.
+- **Refinement counterexamples list their bindings in a fixed order** (by name). The order used
+  to follow the solver's earlier queries, so the same error could print `n(in) = 6` before or
+  after `n = -1` depending on what was cached.
 - **`forge notebook serve` runs a notebook in its project.** It finds the nearest
   `forge.toml` at or above the notebook (before, only one in the notebook's own
   directory, creating one there when absent, so a notebook in a project's
@@ -46,6 +77,18 @@ git log is authoritative for exact commits.
   skips this).
 
 ### Fixed
+
+- **A module's own type named like another module's no longer leaks into that module's
+  records** ([#1199](https://github.com/march-language/march/issues/1199)). With `type Table`
+  in both `Main` and `Shapes`, `Shapes.Holder`'s `table : Table` field was read as
+  `Main.Table` ("expected `{ table : Table }` but got `{ table : Table }`").
+
+- **A record type no longer disappears behind another module's variant of the same name.**
+  With `type Kind = { label : String }` in one module and `type Kind = Round | Square` in
+  another, the record could not be used ("expected `Kind` but got `{ label : String }`"),
+  including from modules nested inside its own, and `Geo.Kind` could mean the record. A
+  `Geo.Round` value could also pass as the record: a program that then read a field built
+  natively and printed garbage.
 
 - **A generic local function no longer runs another type's code in programs
   with run-time authority frames.** When any function in a compiled program had

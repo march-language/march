@@ -120,6 +120,16 @@ let union a b =
          | Set x, Set y -> if y = [] then a.sc else if x = [] then b.sc else Set (normalise (x @ y)));
       nm = merge_names a.nm b.nm }
 
+let union_all (l : t list) : t = List.fold_left union empty l
+
+(* The scopes of [s] that [covered_by] does not cover (names dropped): what
+   a message shows as the part of a set that exceeds a bound. *)
+let minus (s : t) ~(covered_by : t) : t =
+  match s.sc, covered_by.sc with
+  | Unknown, _ -> { sc = Unknown; nm = [] }
+  | Set xs, Unknown -> ignore xs; { sc = Set []; nm = [] }
+  | Set xs, Set big -> { sc = Set (List.filter (fun x -> not (List.exists (fun y -> scope_covers y x) big)) xs); nm = [] }
+
 (* No scope part covers a tracked name, [full] and [unknown] included (design
    §3): only a set that holds the name does. *)
 let covers ~sup s =

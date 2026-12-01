@@ -190,10 +190,50 @@ let find_stdlib_file mod_name =
     then Some path
     else Hashtbl.find_opt (stdlib_index dir) mod_name
 
+(* ---- Qualifying an exported record's field types ---- *)
+
+(** The names of the types [decls] declares at its own level (not in nested
+    modules). *)
+let declared_type_names (decls : decl list) : string list =
+  List.filter_map (function
+    | DType (_, tname, _, _, _) | DAlwaysLinearType (_, tname, _, _, _) ->
+      Some tname.txt
+    | _ -> None) decls
+
+(** Rewrite every BARE reference in [ty] to one of [siblings] (types the
+    defining module declares) as [mod_name.Name].
+
+    A record's field types are stored as surface syntax and expanded wherever
+    the record is used, so an exported record's `table : Table` was resolved in
+    the REFERRING module's scope: a referrer with its own `type Table` got its
+    own type substituted into the field (#1199).  Qualifying the reference
+    when the record is exported pins it to the defining module's type. *)
+let qualify_sibling_types ~(mod_name : string) ~(siblings : string list)
+    (ty : ty) : ty =
+  let rec go = function
+    | TyCon (n, args) ->
+      let n' =
+        if not (String.contains n.txt '.') && List.mem n.txt siblings
+        then { n with txt = mod_name ^ "." ^ n.txt } else n in
+      TyCon (n', List.map go args)
+    | TyVar _ as t -> t
+    | TyArrow (a, b) -> TyArrow (go a, go b)
+    | TyTuple ts -> TyTuple (List.map go ts)
+    | TyRecord flds -> TyRecord (List.map (fun (n, t) -> (n, go t)) flds)
+    | TyLinear (l, t) -> TyLinear (l, go t)
+    | TyScoped t -> TyScoped (go t)
+    | TyNeeds (t, es) -> TyNeeds (go t, es)
+    | (TyNat _ | TyChan _) as t -> t
+    | TyNatOp (op, a, b) -> TyNatOp (op, go a, go b)
+    | TyRefine (t, b, e) -> TyRefine (go t, b, e)
+  in
+  if siblings = [] then ty else go ty
+
 (* ---- Extracting exports from parsed declarations ---- *)
 
 (** Extract public exports from a list of declarations (the body of a module). *)
 let extract_exports (mod_name : string) (decls : decl list) : module_exports =
+  let siblings = declared_type_names decls in
   let entries = List.concat_map (fun decl ->
     match decl with
     | DFn (fdef, _) ->
@@ -213,7 +253,8 @@ let extract_exports (mod_name : string) (decls : decl list) : module_exports =
       let arity = List.length tparams in
       let type_entry = match tdef with
         | TDRecord fields ->
-          let field_pairs = List.map (fun (f : field) -> (f.fld_name.txt, f.fld_ty)) fields in
+          let field_pairs = List.map (fun (f : field) ->
+              (f.fld_name.txt, qualify_sibling_types ~mod_name ~siblings f.fld_ty)) fields in
           { ex_name = tname.txt; ex_kind = ExRecord (arity, field_pairs);
             ex_public = vis = Public; ex_fn = None }
         | _ ->

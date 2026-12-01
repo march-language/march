@@ -6958,7 +6958,7 @@ let rec warn_predicate_ty ?(abstract_refs : string list = []) ?(in_scope : scope
        changes. *)
     let rec head (t : A.ty) =
       match t with
-      | A.TyRefine (b, _, _) | A.TyLinear (_, b) | A.TyScoped b -> head b
+      | A.TyRefine (b, _, _) | A.TyLinear (_, b) | A.TyScoped b | A.TyNeeds (b, _) -> head b
       | A.TyCon (n, _) -> Some (Refine_term.bare n.A.txt)
       | _ -> None
     in
@@ -6999,7 +6999,7 @@ let rec warn_predicate_ty ?(abstract_refs : string list = []) ?(in_scope : scope
   | A.TyArrow (a, b) -> go a; go b
   | A.TyTuple ts -> List.iter go ts
   | A.TyRecord fs -> List.iter (fun (_, t) -> go t) fs
-  | A.TyLinear (_, t) | A.TyScoped t -> go t
+  | A.TyLinear (_, t) | A.TyScoped t | A.TyNeeds (t, _) -> go t
   | A.TyChan _ | A.TyVar _ | A.TyNat _ | A.TyNatOp _ -> ()
 
 (* ── The single-element-type rule (strengthening design §2.4) ─────────────
@@ -7015,7 +7015,7 @@ let rec warn_predicate_ty ?(abstract_refs : string list = []) ?(in_scope : scope
    mentions a type variable or a shape this rule does not compare. *)
 let rec elem_ty_key (t : A.ty) : string option =
   match t with
-  | A.TyRefine (base, _, _) | A.TyLinear (_, base) | A.TyScoped base -> elem_ty_key base
+  | A.TyRefine (base, _, _) | A.TyLinear (_, base) | A.TyScoped base | A.TyNeeds (base, _) -> elem_ty_key base
   | A.TyCon ({ A.txt; _ }, []) -> Some txt
   | A.TyCon ({ A.txt; _ }, args) ->
     let keys = List.map elem_ty_key args in
@@ -8376,6 +8376,16 @@ let walk_leaves (decls : A.decl list) (leaf : int -> int -> rctx -> A.decl -> un
   in
   scope rctx0 decls
 
+(* [check_module]'s [?skip_stdlib_bodies] as the final walk applies it: off
+   under an audit and the termination report/inference switches.  The same
+   predicate opens the machine-wide VC tier ([Refine.shared_files]). *)
+let final_hidden ~audit (skip_stdlib_bodies : (string -> bool) option) : (string -> bool) option =
+  match skip_stdlib_bodies with
+  | Some h when audit = None && (not !Refine_term.check_all) && (not !Refine_term.infer)
+                && !Refine_term.infer_demand = None ->
+    Some h
+  | _ -> None
+
 let walk_final ~root errctx defs ~(hidden : (string -> bool) option) (decls : A.decl list) : unit =
   skipped_bodies := 0;
   match hidden with
@@ -8391,8 +8401,9 @@ let walk_final ~root errctx defs ~(hidden : (string -> bool) option) (decls : A.
         if not (decl_hidden hidden d) then Hashtbl.replace last_kept l i);
     walk_leaves decls (fun i l ctx d ->
         let kept_after = match Hashtbl.find_opt last_kept l with Some k -> k > i | None -> false in
-        if i > !last_site && (not kept_after) && decl_hidden hidden d then incr skipped_bodies
-        else visit_decl ~root errctx defs ctx d)
+        let hid = decl_hidden hidden d in
+        if i > !last_site && (not kept_after) && hid then incr skipped_bodies
+        else Refine.with_stdlib_origin hid (fun () -> visit_decl ~root errctx defs ctx d))
 
 (* =================================================================
    §22 Registration and stdlib-shape validation
@@ -9192,6 +9203,7 @@ let gate_elem_returns ~root defs (decls : A.decl list) : unit =
   in
   collect rctx0 decls;
   let proves (_, ctx, (fd : A.fn_def)) =
+    Refine.with_origin (fn_files fd) @@ fun () ->
     let saved_strict = !strict_verified and saved_hinted = !unverified_hinted in
     Fun.protect
       ~finally:(fun () ->
@@ -9234,7 +9246,7 @@ let gate_elem_returns ~root defs (decls : A.decl list) : unit =
    so `@[decrease(n)]` would look like a metric that found nothing.  These are
    every `fn` attribute some pass reads (the name before a `:` payload). *)
 let known_fn_attributes =
-  [ "abstraction"; "assume"; "decreases"; "deprecated"; "diverges"; "ghost"; "lemma"; "measure"; "net_dest"; "no_alloc"; "no_warn_race"; "no_warn_recursion"; "opaque"; "reflect"; "scoped_param"; "stdlib_internal"; "trusted";
+  [ "abstraction"; "assume"; "decreases"; "deprecated"; "diverges"; "ghost"; "lemma"; "measure"; "needs_var"; "net_dest"; "no_alloc"; "no_warn_race"; "no_warn_recursion"; "opaque"; "reflect"; "scoped_param"; "stdlib_internal"; "trusted";
     "trusted_linear"; "vectorize" ]
 
 (* Levenshtein distance, for the did-you-mean. *)
@@ -10985,13 +10997,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   in
   (* Always walk: a function may have a refined *return* (postcondition) even
      with no refined parameters, so it won't appear in [defs]. *)
-  let hidden =
-    match skip_stdlib_bodies with
-    | Some h when audit = None && (not !Refine_term.check_all) && (not !Refine_term.infer)
-                  && !Refine_term.infer_demand = None ->
-      Some h
-    | _ -> None
-  in
+  let hidden = final_hidden ~audit skip_stdlib_bodies in
   Fun.protect ~finally:(fun () -> term_sites := Hashtbl.create 1) (fun () ->
       walk_final ~root errctx defs ~hidden m.A.mod_decls);
   Hashtbl.reset Refine_term.last_divergence;
@@ -11143,6 +11149,9 @@ let rec opaque_spans acc (ds : A.decl list) =
 let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies
     (errctx : Err.ctx) (m : A.module_) : unit =
   Hashtbl.reset Refine_reflect.seed_certs;
+  let saved_shared = !Refine.shared_files in
+  Refine.shared_files := final_hidden ~audit skip_stdlib_bodies;
+  Fun.protect ~finally:(fun () -> Refine.shared_files := saved_shared) @@ fun () ->
   let before = errctx.Err.diagnostics in
   check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies errctx m;
   let opaque = lazy (opaque_spans [] m.A.mod_decls) in

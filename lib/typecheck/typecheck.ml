@@ -6535,7 +6535,7 @@ let warn_unused_params env (params : Ast.fn_param list) (body : Ast.expr) _fn_sp
     | Ast.TyCon (_, ts) | Ast.TyTuple ts -> List.concat_map refine_uses ts
     | Ast.TyArrow (a, b) | Ast.TyNatOp (_, a, b) -> refine_uses a @ refine_uses b
     | Ast.TyRecord fs -> List.concat_map (fun (_, t) -> refine_uses t) fs
-    | Ast.TyLinear (_, t) | Ast.TyScoped t -> refine_uses t
+    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) -> refine_uses t
     | Ast.TyVar _ | Ast.TyNat _ | Ast.TyChan _ -> []
   in
   let param_tys = List.filter_map (function
@@ -6635,7 +6635,7 @@ let signature_tyvar_span (def : Ast.fn_def) v =
     | Ast.TyArrow (a, b) | Ast.TyNatOp (_, a, b) ->
       (match find a with Some s -> Some s | None -> find b)
     | Ast.TyRecord fs -> List.find_map (fun (_, t) -> find t) fs
-    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> find t
+    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) | Ast.TyRefine (t, _, _) -> find t
   in
   let params = match def.fn_clauses with
     | c :: _ -> List.filter_map (function
@@ -7340,7 +7340,7 @@ let register_impl_shape ?(decl_module="") env (idef : Ast.impl_def) =
       (match StrMap.find_opt n.txt env.records with
        | Some (params, field_decls)
          when List.length params = List.length args'
-              && not (name_is_variant env n.txt) ->
+              && record_expandable env n.txt ->
          let saved = !tvars in
          List.iter2 (fun pname arg -> tvars := M.add pname arg !tvars) params args';
          let flds = List.map (fun (fn, fty) -> (fn, lenient_ty fty)) field_decls in
@@ -7352,7 +7352,7 @@ let register_impl_shape ?(decl_module="") env (idef : Ast.impl_def) =
     | Ast.TyRecord fs      ->
       TRecord (List.map (fun ((n : Ast.name), ft) -> (n.txt, lenient_ty ft)) fs)
     | Ast.TyLinear (l, t') -> TLin (l, lenient_ty t')
-    | Ast.TyScoped t' -> lenient_ty t'
+    | Ast.TyScoped t' | Ast.TyNeeds (t', _) -> lenient_ty t'
     | Ast.TyNat _ | Ast.TyNatOp _ | Ast.TyChan _ -> fresh_var 1
     | Ast.TyRefine (base, _, _) -> lenient_ty base
   in
@@ -8920,6 +8920,7 @@ let rec check_decl env (d : Ast.decl) : env =
           register_actor_ctors ~ci_module:name.txt e aname actor
         | _ -> e
       ) { scope_env with local_fns = StrMap.empty; current_module = name.txt;
+          own_records = own_records_in ~outer:env.own_records decls;
           cap_qual_prefix =
             (if env.cap_qual_prefix = "" then name.txt
              else env.cap_qual_prefix ^ "." ^ name.txt) } decls in
@@ -9230,8 +9231,27 @@ let rec check_decl env (d : Ast.decl) : env =
        Export both the local name ("JobRow") and the fully-qualified name
        ("Conduit.JobRow") so that type annotations written with the module
        prefix also resolve to a structural TRecord instead of opaque TCon. *)
-    let new_records = StrMap.fold (fun k v acc ->
-        if is_pub k then
+    (* Field types naming one of this module's own types are qualified on
+       the way out: they are surface syntax, expanded in whatever scope the
+       record is used in, and a referrer's own same-named type was captured
+       there (#1199). *)
+    let new_records =
+      let siblings = March_modules.Module_registry.declared_type_names decls in
+      let qualify (params, flds) =
+        (params, List.map (fun (f, t) ->
+             (f, March_modules.Module_registry.qualify_sibling_types
+                   ~mod_name:name.txt ~siblings t)) flds) in
+      (* A record this module merely inherited from the enclosing scope (the
+         very binding the outer env holds) is not its to export: re-exporting
+         it as `Geo.Kind` made the importer's own `Kind` record answer to
+         `Geo.Kind`, hiding Geo's variant of that name. *)
+      let inherited k v =
+        match StrMap.find_opt k env.records with
+        | Some v' -> v' == v
+        | None -> false in
+      StrMap.fold (fun k v acc ->
+        if is_pub k && not (inherited k v) then
+          let v = if List.mem k siblings then qualify v else v in
           StrMap.add (name.txt ^ "." ^ k) v (StrMap.add k v acc)
         else acc
       ) inner_env.records StrMap.empty in
@@ -13201,7 +13221,7 @@ let check_nonregular_types (errors : Err.ctx) (decls : Ast.decl list) : unit =
       1 + List.fold_left (fun m a -> max m (depth a)) 0 args
     | Ast.TyArrow (a, b) | Ast.TyNatOp (_, a, b) -> 1 + max (depth a) (depth b)
     | Ast.TyRecord fs -> 1 + List.fold_left (fun m (_, a) -> max m (depth a)) 0 fs
-    | Ast.TyLinear (_, a) | Ast.TyScoped a | Ast.TyRefine (a, _, _) -> depth a
+    | Ast.TyLinear (_, a) | Ast.TyScoped a | Ast.TyNeeds (a, _) | Ast.TyRefine (a, _, _) -> depth a
     | Ast.TyVar _ | Ast.TyNat _ | Ast.TyChan _ -> 1
   in
   let rec subst (s : (string * Ast.ty) list) (t : Ast.ty) : Ast.ty =
@@ -13213,6 +13233,8 @@ let check_nonregular_types (errors : Err.ctx) (decls : Ast.decl list) : unit =
     | Ast.TyRecord fs -> Ast.TyRecord (List.map (fun (n, a) -> (n, subst s a)) fs)
     | Ast.TyLinear (l, a) -> Ast.TyLinear (l, subst s a)
     | Ast.TyScoped a -> Ast.TyScoped (subst s a)
+
+    | Ast.TyNeeds (a, es) -> Ast.TyNeeds (subst s a, es)
     | Ast.TyRefine (a, b, p) -> Ast.TyRefine (subst s a, b, p)
     | Ast.TyNatOp (o, a, b) -> Ast.TyNatOp (o, subst s a, subst s b)
     | Ast.TyNat _ | Ast.TyChan _ -> t
@@ -13261,7 +13283,7 @@ let check_nonregular_types (errors : Err.ctx) (decls : Ast.decl list) : unit =
             | Ast.TyCon (_, args) | Ast.TyTuple args -> List.iter visit args
             | Ast.TyArrow (a, b) | Ast.TyNatOp (_, a, b) -> visit a; visit b
             | Ast.TyRecord fs -> List.iter (fun (_, a) -> visit a) fs
-            | Ast.TyLinear (_, a) | Ast.TyScoped a | Ast.TyRefine (a, _, _) -> visit a
+            | Ast.TyLinear (_, a) | Ast.TyScoped a | Ast.TyNeeds (a, _) | Ast.TyRefine (a, _, _) -> visit a
             | Ast.TyVar _ | Ast.TyNat _ | Ast.TyChan _ -> ()
         in
         visit (Ast.TyCon (name, List.map (fun p -> Ast.TyVar p) params));
@@ -13798,6 +13820,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
   let pre_env =
     { pre_env with
       current_module = m.Ast.mod_name.txt;
+      own_records = own_records_in ~outer:[] m.Ast.mod_decls;
       always_linear_types =
         always_linear_names ~modname:m.Ast.mod_name.txt m.Ast.mod_decls
         @ pre_env.always_linear_types;
@@ -14028,7 +14051,7 @@ let check_capture_escapes ~(raise_on_failure : bool) (env : env) (errors : Err.c
         | Ast.TyArrow (a, b) -> (match go a with Some s -> Some s | None -> go b)
         | Ast.TyTuple ts -> List.find_map go ts
         | Ast.TyRecord fs -> List.find_map (fun (_, t) -> go t) fs
-        | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> go t
+        | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) | Ast.TyRefine (t, _, _) -> go t
         | Ast.TyNatOp (_, a, _) -> go a
         | Ast.TyNat _ | Ast.TyChan _ -> None
       in
@@ -14036,6 +14059,7 @@ let check_capture_escapes ~(raise_on_failure : bool) (env : env) (errors : Err.c
     in
     match t with
     | Ast.TyScoped t -> Some (Option.value ~default:Ast.dummy_span (first t))
+    | Ast.TyNeeds (t, _) -> scoped_span t
     | Ast.TyCon (_, args) -> List.find_map scoped_span args
     | Ast.TyArrow (a, b) -> (match scoped_span a with Some s -> Some s | None -> scoped_span b)
     | Ast.TyTuple ts -> List.find_map scoped_span ts
@@ -14116,21 +14140,202 @@ let check_capture_escapes ~(raise_on_failure : bool) (env : env) (errors : Err.c
          | _ -> false)
       ds
   in
-  if scoped_names <> [] && (not (Err.has_errors errors)) && refers decls
+  (* ocap phase 8c: a capture set written where nothing reads it (a private
+     function, a let, a lambda's parameter, a type alias) is an error, not a
+     silent no-op: only a public signature and a declared type's field say
+     what a value may capture. *)
+  let rec has_needs (t : Ast.ty) : bool =
+    match t with
+    | Ast.TyNeeds _ -> true
+    | Ast.TyCon (_, ts) | Ast.TyTuple ts -> List.exists has_needs ts
+    | Ast.TyArrow (a, b) -> has_needs a || has_needs b
+    | Ast.TyRecord fs -> List.exists (fun (_, t) -> has_needs t) fs
+    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> has_needs t
+    | Ast.TyVar _ | Ast.TyNat _ | Ast.TyNatOp _ | Ast.TyChan _ -> false
+  in
+  let rec needs_span (t : Ast.ty) : Ast.span =
+    match t with
+    | Ast.TyNeeds (t, _) | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> needs_span t
+    | Ast.TyCon (n, ts) -> (match List.find_opt has_needs ts with Some t -> needs_span t | None -> n.Ast.span)
+    | Ast.TyVar n -> n.Ast.span
+    | Ast.TyArrow (a, b) -> if has_needs a then needs_span a else needs_span b
+    | Ast.TyTuple ts -> (match List.find_opt has_needs ts with Some t -> needs_span t | None -> Ast.dummy_span)
+    | Ast.TyRecord fs -> (match List.find_opt (fun (_, t) -> has_needs t) fs with Some (_, t) -> needs_span t | None -> Ast.dummy_span)
+    | Ast.TyNat _ | Ast.TyNatOp _ | Ast.TyChan _ -> Ast.dummy_span
+  in
+  let misplaced (where : string) (t : Ast.ty) =
+    if has_needs t then
+      Err.error ~code:Err.Code.capture_set_misplaced errors ~span:(needs_span t)
+        (Printf.sprintf
+           "A capture set written in %s means nothing there: only a public function's signature and a \
+            declared type's field say what a value may capture. Elsewhere it is inferred; remove the `needs`."
+           where)
+  in
+  let in_body (e : Ast.expr) =
+    iter_expr
+      (function
+        | Ast.ELet (b, _) -> Option.iter (misplaced "a `let` annotation") b.Ast.bind_ty
+        | Ast.ELam (ps, _, _) -> List.iter (fun (p : Ast.param) -> Option.iter (misplaced "a lambda's parameter") p.Ast.param_ty) ps
+        | _ -> ())
+      e
+  in
+  let rec written_vars_in (t : Ast.ty) : string list =
+    match t with
+    | Ast.TyNeeds (t, es) ->
+      List.filter_map (function Ast.NeedsVar n -> Some n.Ast.txt | Ast.NeedsScope _ -> None) es @ written_vars_in t
+    | Ast.TyCon (_, ts) | Ast.TyTuple ts -> List.concat_map written_vars_in ts
+    | Ast.TyArrow (a, b) -> written_vars_in a @ written_vars_in b
+    | Ast.TyRecord fs -> List.concat_map (fun (_, t) -> written_vars_in t) fs
+    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> written_vars_in t
+    | Ast.TyVar _ | Ast.TyNat _ | Ast.TyNatOp _ | Ast.TyChan _ -> []
+  in
+  let fn_param_tys (def : Ast.fn_def) : (string * Ast.ty option) list =
+    List.concat_map
+      (fun (cl : Ast.fn_clause) ->
+         List.filter_map
+           (function
+             | Ast.FPNamed p | Ast.FPDefault (p, _) -> Some (p.Ast.param_name.Ast.txt, p.Ast.param_ty)
+             | Ast.FPPat _ -> None)
+           cl.Ast.fc_params)
+      def.Ast.fn_clauses
+  in
+  (* A capture variable in a function's clause names what a parameter
+     carries: one that no parameter's type writes is most likely a
+     capability misspelt in lower case, and as a variable it would quietly
+     drop the clause's run-time limit. *)
+  let clause_vars (def : Ast.fn_def) ~(private_ : bool) =
+    match Ast.needs_vars_of_attrs def.Ast.fn_attrs with
+    | [] -> ()
+    | vs ->
+      let ps = fn_param_tys def in
+      let known =
+        List.map fst ps @ List.concat_map (fun (_, t) -> Option.fold ~none:[] ~some:written_vars_in t) ps
+      in
+      List.iter
+        (fun v ->
+           if private_ then
+             Err.error ~code:Err.Code.capture_set_misplaced errors ~span:def.Ast.fn_name.Ast.span
+               (Printf.sprintf
+                  "`%s` in the clause of `%s` is a capture variable, which only a public function's clause \
+                   lists: a private function's are inferred. Remove it."
+                  v def.Ast.fn_name.Ast.txt)
+           else if not (List.mem v known) then
+             Err.error ~code:Err.Code.capture_set_misplaced errors ~span:def.Ast.fn_name.Ast.span
+               (Printf.sprintf
+                  "`%s` in the clause of `%s` is a capture variable, but no parameter of `%s` carries it. \
+                   A capability is written with capitals (`IO.Console`); a capture variable must also be \
+                   written on a parameter's type (`f : a -> b needs %s`)."
+                  v def.Ast.fn_name.Ast.txt def.Ast.fn_name.Ast.txt v))
+        vs
+  in
+  let rec scan_written (ds : Ast.decl list) =
+    List.iter
+      (fun (d : Ast.decl) ->
+         match d with
+         | Ast.DMod (_, _, inner, _) | Ast.DDescribe (_, inner, _) -> scan_written inner
+         | Ast.DFn (def, sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           clause_vars def ~private_:(def.Ast.fn_vis = Ast.Private);
+           if def.Ast.fn_vis = Ast.Private then begin
+             List.iter
+               (fun (cl : Ast.fn_clause) ->
+                  List.iter
+                    (function
+                      | Ast.FPNamed p | Ast.FPDefault (p, _) -> Option.iter (misplaced "a private function's signature") p.Ast.param_ty
+                      | Ast.FPPat _ -> ())
+                    cl.Ast.fc_params)
+               def.Ast.fn_clauses;
+             Option.iter (misplaced "a private function's signature") def.Ast.fn_ret_ty
+           end;
+           List.iter (fun (cl : Ast.fn_clause) -> in_body cl.Ast.fc_body) def.Ast.fn_clauses
+         | Ast.DLet (_, b, sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           Option.iter (misplaced "a `let` annotation") b.Ast.bind_ty;
+           in_body b.Ast.bind_expr
+         | Ast.DType (_, _, _, Ast.TDAlias (t, _), sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           ignore sp; misplaced "a type alias" t
+         | Ast.DImpl (impl, sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           List.iter
+             (fun (_, (def : Ast.fn_def)) ->
+                List.iter (fun (_, t) -> Option.iter (misplaced "an impl method's signature") t) (fn_param_tys def);
+                Option.iter (misplaced "an impl method's signature") def.Ast.fn_ret_ty;
+                clause_vars def ~private_:true;
+                List.iter (fun (cl : Ast.fn_clause) -> in_body cl.Ast.fc_body) def.Ast.fn_clauses)
+             impl.Ast.impl_methods
+         | Ast.DInterface (iface, sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           List.iter
+             (fun (md : Ast.method_decl) ->
+                misplaced "an interface method's type (not yet checked there)" md.Ast.md_ty;
+                Option.iter in_body md.Ast.md_default)
+             iface.Ast.iface_methods
+         | Ast.DActor (_, _, a, sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           List.iter (fun (p : Ast.param) -> Option.iter (misplaced "an actor's parameter") p.Ast.param_ty) a.Ast.actor_init_params;
+           in_body a.Ast.actor_init;
+           List.iter
+             (fun (h : Ast.actor_handler) ->
+                List.iter (fun (p : Ast.param) -> Option.iter (misplaced "a message handler's parameter") p.Ast.param_ty) h.Ast.ah_params;
+                in_body h.Ast.ah_body)
+             (a.Ast.actor_handlers @ Option.to_list a.Ast.actor_on_stop)
+         | _ -> ())
+      ds
+  in
+  scan_written decls;
+  (* The written-signature rules (ocap phase 8c) need the pass when the
+     program writes a set in a public signature or a field, or has a public
+     function that takes a handle (the borrow rule). *)
+  let handle_ty (t : Ast.ty) =
+    match t with
+    | Ast.TyCon (n, []) -> List.mem n.Ast.txt Capture_ty.handle_builtins
+    | _ -> false
+  in
+  let rec wants_signatures (ds : Ast.decl list) : bool =
+    List.exists
+      (fun (d : Ast.decl) ->
+         match d with
+         | Ast.DMod (_, _, inner, _) -> wants_signatures inner
+         | Ast.DFn (def, sp) when def.Ast.fn_vis = Ast.Public && not (Typecheck_builtins.span_is_stdlib sp) ->
+           Option.fold ~none:false ~some:has_needs def.Ast.fn_ret_ty
+           || List.exists
+                (fun (cl : Ast.fn_clause) ->
+                   List.exists
+                     (function
+                       | Ast.FPNamed p | Ast.FPDefault (p, _) ->
+                         Option.fold ~none:false ~some:(fun t -> has_needs t || handle_ty t) p.Ast.param_ty
+                       | Ast.FPPat _ -> false)
+                     cl.Ast.fc_params)
+                def.Ast.fn_clauses
+         | Ast.DType (_, _, _, (Ast.TDRecord _ | Ast.TDVariant _ as td), sp) when not (Typecheck_builtins.span_is_stdlib sp) ->
+           let tys =
+             match td with
+             | Ast.TDRecord fs -> List.map (fun (f : Ast.field) -> f.Ast.fld_ty) fs
+             | Ast.TDVariant vs -> List.concat_map (fun (v : Ast.variant) -> v.Ast.var_args) vs
+             | Ast.TDAlias _ -> []
+           in
+           List.exists has_needs tys
+         | _ -> false)
+      ds
+  in
+  if (not (Err.has_errors errors))
+     && ((scoped_names <> [] && refers decls) || wants_signatures decls)
      && Sys.getenv_opt "MARCH_CAPTURE_ESCAPE" <> Some "off"
   then begin
     match
       if capture_fault_for_test then failwith "MARCH_CAPTURE_FAULT";
-      (Capture.analyse env decls).Capture.escapes
+      Capture.analyse env decls
     with
-    | escapes ->
+    | r ->
       List.iter
         (fun (e : Capture.escape) ->
            let message, notes = capture_escape_message e in
            Err.report errors
              { Err.severity = Err.Error; span = e.Capture.e_at; message; labels = []; notes;
                code = Err.Code.capture_escape; fix = None })
-        escapes
+        r.Capture.escapes;
+      List.iter
+        (fun (f : Capture.sig_finding) ->
+           Err.report errors
+             { Err.severity = (if f.Capture.f_warning then Err.Warning else Err.Error); span = f.Capture.f_at;
+               message = f.Capture.f_message; labels = []; notes = f.Capture.f_notes; code = f.Capture.f_code;
+               fix = None })
+        r.Capture.signature_findings
     | exception exn ->
       let msg = Printf.sprintf "internal compiler error in the scoped-handle check: %s" (Printexc.to_string exn) in
       (* Never a silent accept.  The editor and the REPL get a diagnostic, not

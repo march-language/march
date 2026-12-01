@@ -1199,6 +1199,17 @@ let rec has_crash_branches (steps : Ast.protocol_step list) : bool =
     variant names only removes incorrect expansions. *)
 let name_is_variant env name = ctors_name_a_variant env.ctors name
 
+(** Whether a record named [name] in [env.records] may be expanded
+    structurally from a surface annotation: not when [name] is also a variant
+    (see [name_is_variant]) unless the module being checked declares the
+    record itself.  A module's own `type Kind = { ... }` must not be hidden by
+    another module's `type Kind = A | B` sharing the flat namespace.  The
+    nominal [TCon "Kind"] the other module's constructors carry is still
+    never expanded ([expand_record_ref] keeps the plain [name_is_variant]
+    guard), so the two types stay distinct. *)
+let record_expandable env name =
+  not (name_is_variant env name) || List.mem name env.own_records
+
 (* Names of records currently being structurally expanded on the current
    [surface_ty]/[expand_record] call path. A record field that mentions its
    own type — directly (`type Tr = { left : Option(Tr), ... }`) or through a
@@ -1437,7 +1448,7 @@ let rec surface_ty env ~(tvars : (string * ty) list ref) (s : Ast.ty) : ty =
     (match StrMap.find_opt name.txt env.records with
      | Some (params, field_decls)
        when List.length params = List.length args'
-            && not (name_is_variant env name.txt) ->
+            && record_expandable env name.txt ->
        if StringSet.mem name.txt !expanding_records then
          (* Already expanding this record on the current path — a directly
             or mutually self-referential field. Stop unfolding and return
@@ -1532,6 +1543,10 @@ let rec surface_ty env ~(tvars : (string * ty) list ref) (s : Ast.ty) : ty =
   | Ast.TyLinear (lin, t) ->
     TLin (lin, surface_ty env ~tvars t)
 
+  (* A written capture set (ocap phase 8c) is the capture pass's business:
+     the HM type is the type it is written on. *)
+  | Ast.TyNeeds (t, _) -> surface_ty env ~tvars t
+
   | Ast.TyScoped t ->
     (* Desugar took every well-placed `scoped` out of the type (the callback
        parameter of a function's own parameter), so this one is misplaced. *)
@@ -1541,7 +1556,7 @@ let rec surface_ty env ~(tvars : (string * ty) list ref) (s : Ast.ty) : ty =
       | Ast.TyArrow (a, b) -> (match first_span a with Some s -> Some s | None -> first_span b)
       | Ast.TyTuple ts -> List.find_map first_span ts
       | Ast.TyRecord fs -> List.find_map (fun (_, t) -> first_span t) fs
-      | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> first_span t
+      | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) | Ast.TyRefine (t, _, _) -> first_span t
       | Ast.TyNatOp (_, a, _) -> first_span a
       | Ast.TyNat _ | Ast.TyChan _ -> None
     in
@@ -1612,6 +1627,12 @@ let instantiate_ctor env (ci : ctor_info) : ty list * ty =
 let expand_record env ty =
   match repr ty with
   | TRecord _ as t -> Some t
+  (* A nominal [TCon] naming a variant is that variant, even when a record of
+     the same bare name is in [env.records] (the flat namespace: another
+     module's record, or this module's own, which annotations expand
+     structurally and so never reach here as a [TCon]).  Expanding it into the
+     record's fields let a variant value pass as the record. *)
+  | TCon (name, _) when name_is_variant env name -> None
   | TCon (name, args) ->
     let record_info =
       match StrMap.find_opt name env.records with

@@ -49,6 +49,11 @@ val is_empty : t -> bool
 val equal : t -> t -> bool
 val union : t -> t -> t
 
+val union_all : t list -> t
+
+val minus : t -> covered_by:t -> t
+(** The scopes of the set that [covered_by] does not cover, names dropped. *)
+
 val scope_covers : scope -> scope -> bool
 (** [scope_covers a b]: everything [b] permits, [a] permits. *)
 

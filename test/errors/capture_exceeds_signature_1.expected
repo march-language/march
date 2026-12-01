@@ -1,0 +1,12 @@
+exit: 1
+-- CAPABILITY -- errors/capture_exceeds_signature_1.march
+
+`new` says its result captures `IO.Console`, but the value it returns reaches `IO.FileRead`. [capture_exceeds_signature]
+
+13 |   fn new() : (Client needs IO.Console) do
+          ^^^
+
+    Widen the set written on the result type, or narrow what the body does.
+    run `march --explain capture_exceeds_signature`
+
+

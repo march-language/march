@@ -1,0 +1,11 @@
+mod Main do
+  needs IO
+
+  type Reader = Reader(File.Handle)
+
+  fn reader(h : File.Handle) : Reader do
+    Reader(h)
+  end
+
+  fn main() do () end
+end

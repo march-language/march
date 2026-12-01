@@ -825,7 +825,7 @@ let rec ty_mentions_var (x : string) (t : ty) : bool =
   | TyCon (_, ts) | TyTuple ts -> List.exists (ty_mentions_var x) ts
   | TyArrow (a, b) | TyNatOp (_, a, b) -> ty_mentions_var x a || ty_mentions_var x b
   | TyRecord fs -> List.exists (fun (_, t) -> ty_mentions_var x t) fs
-  | TyLinear (_, t) | TyScoped t | TyRefine (t, _, _) -> ty_mentions_var x t
+  | TyLinear (_, t) | TyScoped t | TyNeeds (t, _) | TyRefine (t, _, _) -> ty_mentions_var x t
   | TyNat _ | TyChan _ -> false
 
 let rec collect_aliases (prefix : string) (decls : decl list) =
@@ -876,6 +876,8 @@ let rec subst_tyvars (env : (string * ty) list) (t : ty) : ty =
   | TyRecord fs -> TyRecord (List.map (fun (n, t) -> (n, go t)) fs)
   | TyLinear (l, t) -> TyLinear (l, go t)
   | TyScoped t -> TyScoped (go t)
+
+  | TyNeeds (t, es) -> TyNeeds (go t, es)
   | TyNatOp (op, a, b) -> TyNatOp (op, go a, go b)
   | TyRefine (b, v, e) -> TyRefine (go b, v, e)
   | TyNat _ | TyChan _ -> t
@@ -1018,6 +1020,8 @@ let rec desugar_ty (t : ty) : ty =
   | TyRecord fs        -> TyRecord (List.map (fun (n, t) -> (n, desugar_ty t)) fs)
   | TyLinear (l, t)    -> TyLinear (l, desugar_ty t)
   | TyScoped u         -> TyScoped (desugar_ty u)
+
+  | TyNeeds (u, es)         -> TyNeeds (desugar_ty u, es)
   | TyNat _            -> t
   | TyNatOp (op, a, b) -> TyNatOp (op, desugar_ty a, desugar_ty b)
   | TyChan _           -> t

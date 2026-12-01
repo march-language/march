@@ -11346,6 +11346,118 @@ let stdlib_skip_suite =
         Alcotest.(check int) "nothing skipped under --refine-audit" 0 r.sr_skipped)
   ]
 
+(* ── The machine-wide VC tier (Refine.discharge, $HOME/.march/cas/vc) ─────
+   A query asked while checking stdlib code is also looked up in, and stored
+   to, the tier under HOME, so a second project with an empty VC cache gets
+   the stdlib's verdicts without z3; a query from user code is never shared.
+   [Refine.queries_asked] counts what reached z3, [Refine.global_hits] what
+   the machine-wide tier served. *)
+let with_home (home : string) (f : unit -> 'a) : 'a =
+  let saved = Sys.getenv_opt "HOME" in
+  Unix.putenv "HOME" home;
+  Fun.protect ~finally:(fun () -> Unix.putenv "HOME" (Option.value saved ~default:"")) f
+
+let with_vc_global (v : string option) (f : unit -> 'a) : 'a =
+  let saved = Sys.getenv_opt "MARCH_VC_GLOBAL" in
+  Unix.putenv "MARCH_VC_GLOBAL" (Option.value v ~default:"");
+  Fun.protect ~finally:(fun () -> Unix.putenv "MARCH_VC_GLOBAL" (Option.value saved ~default:"")) f
+
+(* One check of [src] in project [root], stdlib prepended as [skip_run]
+   does (or not), hidden files = the stdlib's: (queries asked, global hits). *)
+let global_tier_run ~root ~with_stdlib (src : string) : int * int =
+  let m = March_desugar.Desugar.desugar_module (parse src) in
+  let m, stdlib =
+    if with_stdlib then
+      let listmod, list_path = Lazy.force stdlib_list_mod in
+      let prelude_decls, prelude_path = Lazy.force stdlib_prelude_decls in
+      ( { m with March_ast.Ast.mod_decls = (listmod :: prelude_decls) @ m.March_ast.Ast.mod_decls },
+        [ list_path; prelude_path ] )
+    else (m, [])
+  in
+  let errors, _ = March_typecheck.Typecheck.check_module m in
+  March_refine.Refine.queries_asked := 0;
+  March_refine.Refine.global_hits := 0;
+  March_refinecheck.Refine_check.check_module ~root ~stdlib_files:stdlib
+    ~skip_stdlib_bodies:(fun f -> List.mem f stdlib) errors m;
+  (!March_refine.Refine.queries_asked, !March_refine.Refine.global_hits)
+
+let global_tier_entries home =
+  if Sys.file_exists (March_refine.Vc_cache.cache_dir ~root:home) then vc_keys_under home else []
+
+(* User code reaching both the postcondition gate (a refined return) and
+   the final walk (refined calls). *)
+let global_tier_user_src =
+  "mod TierUser do\n\
+  \  fn inc(n : Int) : {Int | _ > n} do n + 1 end\n\
+  \  fn pos(n : {Int | _ > 0}) : Int do n end\n\
+  \  fn ok() : Int do pos(inc(3)) end\n\
+  \  fn bad(k : Int) : Int do pos(k) end\n\
+   end\n"
+
+let global_tier_suite =
+  [ Alcotest.test_case "a stdlib query answered in one project is served to a fresh one without z3" `Quick
+      (fun () ->
+        if not (z3_available ()) then Alcotest.skip ();
+        with_temp_root "march_vchome" @@ fun home ->
+        with_home home @@ fun () ->
+        with_vc_global None @@ fun () ->
+        let q1, h1 = with_temp_root "march_vcp1" (fun root -> global_tier_run ~root ~with_stdlib:true skip_src) in
+        Alcotest.(check int) "a cold machine-wide tier serves nothing" 0 h1;
+        Alcotest.(check bool) "the stdlib asked z3 something" true (q1 > 0);
+        Alcotest.(check bool) "and its verdicts reached the machine-wide tier" true (global_tier_entries home <> []);
+        let q2, h2 = with_temp_root "march_vcp2" (fun root -> global_tier_run ~root ~with_stdlib:true skip_src) in
+        Alcotest.(check bool) "the second project was served from the machine-wide tier" true (h2 > 0);
+        Alcotest.(check bool) "so z3 was asked less" true (q2 < q1);
+        Alcotest.(check int) "every query is either asked or served" q1 (q2 + h2);
+        (* The off switch: a fresh project asks z3 everything again. *)
+        let q3, h3 =
+          with_vc_global (Some "0") (fun () ->
+              with_temp_root "march_vcp3" (fun root -> global_tier_run ~root ~with_stdlib:true skip_src))
+        in
+        Alcotest.(check int) "MARCH_VC_GLOBAL=0: no machine-wide hits" 0 h3;
+        Alcotest.(check int) "MARCH_VC_GLOBAL=0: z3 asked everything" q1 q3)
+  ; Alcotest.test_case "a user query is never shared through the machine-wide tier" `Quick
+      (fun () ->
+        if not (z3_available ()) then Alcotest.skip ();
+        with_temp_root "march_vchome" @@ fun home ->
+        with_home home @@ fun () ->
+        with_vc_global None @@ fun () ->
+        let q1, _ = with_temp_root "march_vcp1" (fun root -> global_tier_run ~root ~with_stdlib:false global_tier_user_src) in
+        Alcotest.(check bool) "the user's code asked z3 something" true (q1 > 0);
+        Alcotest.(check (list string)) "nothing stored machine-wide" [] (global_tier_entries home);
+        let q2, h2 = with_temp_root "march_vcp2" (fun root -> global_tier_run ~root ~with_stdlib:false global_tier_user_src) in
+        Alcotest.(check int) "no machine-wide hits" 0 h2;
+        Alcotest.(check int) "a fresh project asks z3 every user query again" q1 q2)
+  ]
+
+(* ── Counterexample order (Refine_scope.visible_model) ───────────────────
+   z3 lists a model's bindings in an order that follows the shared solver's
+   history: the same query after different earlier queries (a warm or cold
+   VC cache, the machine-wide tier) printed `n(in) = 6` before or after
+   `n = -1`.  Every rendering goes through [visible_model], which orders
+   the bindings by constant name, so the text is the same whatever came
+   before. *)
+let cx_model = [ ("n$in", "6"); ("n", "(- 1)"); ("len$xs", "2"); ("f$ret1", "0"); ("b", "true") ]
+
+let cx_order_suite =
+  [ Alcotest.test_case "a counterexample's text does not depend on the model's order" `Quick
+      (fun () ->
+        let open March_refinecheck.Refine_scope in
+        let base = cx_block cx_model and inline = format_cx cx_model in
+        let rec perms = function
+          | [] -> [ [] ]
+          | l -> List.concat_map (fun x -> List.map (fun p -> x :: p) (perms (List.filter (( <> ) x) l))) l
+        in
+        List.iter
+          (fun m ->
+            Alcotest.(check string) "block" base (cx_block m);
+            Alcotest.(check string) "inline" inline (format_cx m))
+          (perms cx_model);
+        Alcotest.(check string) "the order chosen"
+          "\n\nA counterexample was found:\n\n    b = true\n    f() can return 0\n    len(xs) = 2\n    n = -1\n    n(in) = 6"
+          base)
+  ]
+
 let vf_span : March_ast.Ast.span =
   { March_ast.Ast.file = "filter.march"; start_line = 1; start_col = 1;
     end_line = 1; end_col = 9 }
@@ -14019,6 +14131,7 @@ let run_march_on_env ?cwd (env : (string * string) list) (args : string list) (p
 
 let run_march_on (args : string list) (path : string) : int * string * string =
   run_march_on_env [] args path
+
 
 (* Convenience for a single-run test: writes [src_text] to a fresh temp file,
    runs the compiler on it once, and hands back the file's own path too -- a
@@ -31025,6 +31138,8 @@ let () =
       ("no-panic-syntactic-fallback", syntactic_fallback_suite);
       ("fn-local-counters", fn_local_counter_suite);
       ("stdlib-body-skip", stdlib_skip_suite);
+      ("vc-global-tier", global_tier_suite);
+      ("counterexample-order", cx_order_suite);
       ("witness-harness", witness_harness_suite);
       ("witness-core", witness_core_suite);
       ("witness-e2e", witness_e2e_suite);

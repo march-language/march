@@ -437,3 +437,106 @@ mod Foo do pfn loop(by : Int) : Int do loop(by) end end
         (call_expression
           function: (identifier)
           (identifier))))))
+
+================================================================================
+Capture sets written in types (ocap phase 8c)
+================================================================================
+
+mod S do
+  type Sink = Sink(String -> () needs IO.Console)
+  fn each(xs : List(a), f : a -> b needs c) : () needs c do
+    ()
+  end
+  fn compose(f : b -> d needs p, g : a -> b needs q) : (a -> d needs (p, q)) needs (), p do
+    fn x -> f(g(x))
+  end
+end
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_def
+    (module_path
+      (type_identifier))
+    (type_def
+      (type_identifier)
+      (variant
+        (type_identifier)
+        (captured_type
+          (arrow_type
+            (type_constructor
+              (type_constructor))
+            (unit_type))
+          (capture_set
+            (module_path
+              (type_identifier)
+              (type_identifier))))))
+    (function_def
+      (identifier)
+      (fn_param
+        (named_param
+          (identifier)
+          (type_application
+            (type_identifier)
+            (type_variable
+              (type_variable)))))
+      (fn_param
+        (named_param
+          (identifier)
+          (captured_type
+            (arrow_type
+              (type_variable
+                (type_variable))
+              (type_variable
+                (type_variable)))
+            (capture_set
+              (identifier)))))
+      (unit_type)
+      (fn_needs
+        (identifier))
+      (block_body
+        (unit_expression)))
+    (function_def
+      (identifier)
+      (fn_param
+        (named_param
+          (identifier)
+          (captured_type
+            (arrow_type
+              (type_variable
+                (type_variable))
+              (type_variable
+                (type_variable)))
+            (capture_set
+              (identifier)))))
+      (fn_param
+        (named_param
+          (identifier)
+          (captured_type
+            (arrow_type
+              (type_variable
+                (type_variable))
+              (type_variable
+                (type_variable)))
+            (capture_set
+              (identifier)))))
+      (parenthesized_type
+        (arrow_type
+          (type_variable
+            (type_variable))
+          (type_variable
+            (type_variable)))
+        (capture_set
+          (identifier)
+          (identifier)))
+      (fn_needs
+        (identifier))
+      (block_body
+        (lambda_expression
+          (identifier)
+          (block_body
+            (call_expression
+              (identifier)
+              (call_expression
+                (identifier)
+                (identifier)))))))))

@@ -1,0 +1,13 @@
+exit: 0
+-- WARNING: CAPABILITY -- errors/capture_borrow_escape_1.march
+
+`reader` returns a value that holds its handle parameter `h`, but its result type does not say so. [capture_borrow_escape]
+
+6 |   fn reader(h : File.Handle) : Reader do
+         ^^^^^^
+
+    A public function's handle parameter is borrowed: it may be used, not kept. This becomes an error in a coming release.
+    To let it out, name it in the result type: `(Reader needs h)`.
+    run `march --explain capture_borrow_escape`
+
+
