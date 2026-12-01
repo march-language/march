@@ -240,6 +240,9 @@ type env = {
       stdlib-only gate lets it through. See the implementation's comment. *)
   cur_fn_public : bool;
   cap_qual_prefix : string;
+  own_records : string list;
+  (** Record types whose bare name means the record in the module being
+      checked: its own and its enclosing modules' ([own_records_in]). *)
   enclosing_package : string;
   no_panic_mod : bool;
   no_panic_modules : string list;
@@ -384,6 +387,11 @@ val add_ctor :
     [ctors] map value once that value has been queried a few times. *)
 val bare_ctors_of_type :
   ctor_info list StrMap.t -> string -> (string * ctor_info) list
+
+(** [own_records] for a module body nested in a module whose value is
+    [outer]. *)
+val own_records_in :
+  outer:string list -> Typecheck_types.Ast.decl list -> string list
 
 (** True when some constructor's parent type is the name or ends in
     ["." ^ name].  Same index as [bare_ctors_of_type]. *)

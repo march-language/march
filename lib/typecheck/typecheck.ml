@@ -7340,7 +7340,7 @@ let register_impl_shape ?(decl_module="") env (idef : Ast.impl_def) =
       (match StrMap.find_opt n.txt env.records with
        | Some (params, field_decls)
          when List.length params = List.length args'
-              && not (name_is_variant env n.txt) ->
+              && record_expandable env n.txt ->
          let saved = !tvars in
          List.iter2 (fun pname arg -> tvars := M.add pname arg !tvars) params args';
          let flds = List.map (fun (fn, fty) -> (fn, lenient_ty fty)) field_decls in
@@ -8920,6 +8920,7 @@ let rec check_decl env (d : Ast.decl) : env =
           register_actor_ctors ~ci_module:name.txt e aname actor
         | _ -> e
       ) { scope_env with local_fns = StrMap.empty; current_module = name.txt;
+          own_records = own_records_in ~outer:env.own_records decls;
           cap_qual_prefix =
             (if env.cap_qual_prefix = "" then name.txt
              else env.cap_qual_prefix ^ "." ^ name.txt) } decls in
@@ -9230,8 +9231,27 @@ let rec check_decl env (d : Ast.decl) : env =
        Export both the local name ("JobRow") and the fully-qualified name
        ("Conduit.JobRow") so that type annotations written with the module
        prefix also resolve to a structural TRecord instead of opaque TCon. *)
-    let new_records = StrMap.fold (fun k v acc ->
-        if is_pub k then
+    (* Field types naming one of this module's own types are qualified on
+       the way out: they are surface syntax, expanded in whatever scope the
+       record is used in, and a referrer's own same-named type was captured
+       there (#1199). *)
+    let new_records =
+      let siblings = March_modules.Module_registry.declared_type_names decls in
+      let qualify (params, flds) =
+        (params, List.map (fun (f, t) ->
+             (f, March_modules.Module_registry.qualify_sibling_types
+                   ~mod_name:name.txt ~siblings t)) flds) in
+      (* A record this module merely inherited from the enclosing scope (the
+         very binding the outer env holds) is not its to export: re-exporting
+         it as `Geo.Kind` made the importer's own `Kind` record answer to
+         `Geo.Kind`, hiding Geo's variant of that name. *)
+      let inherited k v =
+        match StrMap.find_opt k env.records with
+        | Some v' -> v' == v
+        | None -> false in
+      StrMap.fold (fun k v acc ->
+        if is_pub k && not (inherited k v) then
+          let v = if List.mem k siblings then qualify v else v in
           StrMap.add (name.txt ^ "." ^ k) v (StrMap.add k v acc)
         else acc
       ) inner_env.records StrMap.empty in
@@ -13798,6 +13818,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
   let pre_env =
     { pre_env with
       current_module = m.Ast.mod_name.txt;
+      own_records = own_records_in ~outer:[] m.Ast.mod_decls;
       always_linear_types =
         always_linear_names ~modname:m.Ast.mod_name.txt m.Ast.mod_decls
         @ pre_env.always_linear_types;

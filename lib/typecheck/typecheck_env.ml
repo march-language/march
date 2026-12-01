@@ -551,6 +551,13 @@ type env = {
       then "Lib", then "Lib.Sub", etc., mirroring [prebind_mod_members]'s
       [prefix ^ "." ^ mname.txt] recursion. The entry module's own name is
       NOT included (TIR unwraps the entry module), so this starts empty. *)
+  own_records : string list;
+  (** Record types whose bare name means the record here: those the module
+      being checked declares, plus those of its enclosing modules that no
+      nearer module redeclares ([own_records_in], set on entry to every
+      module).  A bare name that is both such a record and a variant from
+      another module means the record: the flat type namespace let the other
+      module's variant hide it ([Typecheck_unify.record_expandable]). *)
   enclosing_package : string;
   (** Top-level module name of the file being checked, set ONCE and never
       overwritten as nested modules are entered.  [current_module] is only the
@@ -963,6 +970,7 @@ let make_env errors type_map = {
   gated_shadowed = StringSet.empty;
   cur_fn_public = false;
   cap_qual_prefix = "";
+  own_records = [];
   enclosing_package = "";
   no_panic_mod = false;
   no_panic_modules = [];
@@ -1735,6 +1743,22 @@ let bare_ctors_of_type (ctors : ctor_info list StrMap.t) (type_name : string)
           | Some ci -> (k, ci) :: acc
           | None -> acc
       ) ctors []
+
+(** The value of [own_records] while checking the module whose body is
+    [decls], nested in a module whose value is [outer]: the record types
+    [decls] declares at its own level, and each of [outer] that [decls] does
+    not redeclare (as a record, variant or alias). *)
+let own_records_in ~(outer : string list) (decls : Ast.decl list) : string list =
+  let records, others = List.fold_left (fun (records, others) -> function
+      | Ast.DType (_, n, _, Ast.TDRecord _, _)
+      | Ast.DAlwaysLinearType (_, n, _, Ast.TDRecord _, _) ->
+        (n.txt :: records, others)
+      | Ast.DType (_, n, _, _, _) | Ast.DAlwaysLinearType (_, n, _, _, _) ->
+        (records, n.txt :: others)
+      | _ -> (records, others)) ([], []) decls
+  in
+  records
+  @ List.filter (fun n -> not (List.mem n others || List.mem n records)) outer
 
 (** True when some constructor's parent type is [name], or ends in
     ["." ^ name]. *)

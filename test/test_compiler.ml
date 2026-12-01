@@ -7588,6 +7588,88 @@ let test_always_linear_bare_name_does_not_infect () =
   Alcotest.(check bool) "a nested always_linear type does not infect a same-named ordinary type"
     false (has_errors ctx)
 
+(* #1199: a record's field types are surface syntax, expanded wherever the
+   record is used, so `Shapes.Holder`'s `table : Table` was resolved in Main's
+   scope and Main's own `type Table` replaced Shapes'.  Exported records now
+   carry their sibling references qualified (`Shapes.Table`). *)
+let test_record_field_sibling_not_captured () =
+  let ctx = typecheck {|mod Test do
+    mod Shapes do
+      type Table = { width : Float }
+      type Holder = { table : Table }
+      fn holder() : Holder do { table: { width: 2.0 } } end
+      fn width(h : Holder) : Float do h.table.width end
+    end
+    type Table = { at : Shapes.Holder, key : Option(Int) }
+    fn make() : Table do { at: Shapes.holder(), key: None } end
+    fn f() : Float do
+      let t = make()
+      Shapes.width(t.at)
+    end
+  end|} in
+  Alcotest.(check bool) "a referrer's same-named type does not replace a sibling field type"
+    false (has_errors ctx)
+
+(* A variant in one module hid a same-named record in another: the
+   record-expansion guard ([name_is_variant]) saw the other module's
+   constructors, so `let k : Kind = { label: .. }` failed with "expected `Kind`
+   but got `{ label : String }`"; and the nested module re-exported the
+   enclosing module's record as `Geo.Kind`, so `Geo.Kind` named the wrong type. *)
+let geo_kind_mod = {|
+    mod Geo do
+      type Kind = Round | Square
+      fn name(k : Kind) : String do match k do Round -> "r" | Square -> "s" end end
+    end
+    type Kind = { label : String }|}
+
+let test_local_record_not_hidden_by_foreign_variant () =
+  let ctx = typecheck ({|mod Test do|} ^ geo_kind_mod ^ {|
+    fn pick(k : Geo.Kind) : String do match k do Geo.Round -> "R" | Geo.Square -> "S" end end
+    fn f() : String do
+      let k : Kind = { label: "mine" }
+      pick(Geo.Square) ++ Geo.name(Geo.Round) ++ k.label
+    end
+  end|}) in
+  Alcotest.(check bool) "a module's own record and another module's same-named variant coexist"
+    false (has_errors ctx)
+
+(* The record is just as visible from a module nested inside the one that
+   declares it: a bare `Kind` there means the innermost declaration. *)
+let test_enclosing_record_not_hidden_in_child_module () =
+  let ctx = typecheck ({|mod Test do|} ^ geo_kind_mod ^ {|
+    mod User do
+      fn label(k : Kind) : String do k.label end
+    end
+    fn f() : String do User.label({ label: "nested" }) end
+  end|}) in
+  Alcotest.(check bool) "a child module sees the enclosing module's record"
+    false (has_errors ctx)
+
+(* ...unless a module in between declares a type of that name itself. *)
+let test_child_variant_still_shadows_enclosing_record () =
+  let ctx = typecheck {|mod Test do
+    type Kind = { label : String }
+    mod Geo do
+      type Kind = Round | Square
+      mod Inner do
+        fn name(k : Kind) : String do match k do Round -> "r" | Square -> "s" end end
+      end
+    end
+    fn f() : String do Geo.Inner.name(Geo.Round) end
+  end|} in
+  Alcotest.(check bool) "a nearer variant of the same name still wins"
+    false (has_errors ctx)
+
+let test_foreign_variant_value_not_local_record () =
+  let ctx = typecheck ({|mod Test do|} ^ geo_kind_mod ^ {|
+    fn f() : String do
+      let k : Kind = Geo.Round
+      k.label
+    end
+  end|}) in
+  Alcotest.(check bool) "the other module's variant value is not this module's record"
+    true (has_errors ctx)
+
 (* An actor handler's parameters were bound with a plain `bind_var`, so they
    got none of the `always_linear` promotion a named function's parameters
    get: tracked for NEITHER must-use nor at-most-once. Corpus: reject/t195-196,
@@ -20686,6 +20768,11 @@ let compiler_suites =
           Alcotest.test_case "always_linear: declared after use, drop"    `Quick test_always_linear_declared_after_use_drop;
           Alcotest.test_case "always_linear: nested module after use"     `Quick test_always_linear_nested_module_after_use;
           Alcotest.test_case "always_linear: bare name does not infect"   `Quick test_always_linear_bare_name_does_not_infect;
+          Alcotest.test_case "record field sibling type not captured (#1199)" `Quick test_record_field_sibling_not_captured;
+          Alcotest.test_case "local record not hidden by foreign variant" `Quick test_local_record_not_hidden_by_foreign_variant;
+          Alcotest.test_case "foreign variant value is not the local record" `Quick test_foreign_variant_value_not_local_record;
+          Alcotest.test_case "child module sees the enclosing record"      `Quick test_enclosing_record_not_hidden_in_child_module;
+          Alcotest.test_case "child variant shadows the enclosing record"  `Quick test_child_variant_still_shadows_enclosing_record;
           Alcotest.test_case "actor handler param: reused"                `Quick test_linear_actor_handler_param_reused;
           Alcotest.test_case "actor handler param: dropped"               `Quick test_linear_actor_handler_param_dropped;
           Alcotest.test_case "actor handler param: consumed once ok"      `Quick test_linear_actor_handler_param_consumed_ok;
