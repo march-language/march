@@ -39,9 +39,8 @@ git log is authoritative for exact commits.
   without the embedder writing runtime C. With `-DMARCH_WASM_HOST_MATH`
   every `Math` function without a Wasm instruction (`log`, `exp`, `pow`,
   `tan`, …) is a `math.<name>` host import, not only `sin` and `cos`.
-  Without `-DMARCH_WASM_ARRAY_RC` a native-array setter copies, since
-  nothing says whether the array is shared; with it, a sole owner is
-  updated in place.
+  A native-array setter updates a sole owner in place and copies a shared
+  array.
 
 ### Changed
 
@@ -54,6 +53,14 @@ git log is authoritative for exact commits.
 - **Refinement counterexamples list their bindings in a fixed order** (by name). The order used
   to follow the solver's earlier queries, so the same error could print `n(in) = 6` before or
   after `n = -1` depending on what was cached.
+- **wasm32 counts every object's references.** The freestanding runtime counted
+  only native arrays and started new objects at zero, so a constructor cell
+  another value still held could be rebuilt in place under it (a shared value
+  silently changed), and a record's array field was copied by every set. Objects
+  now start at one and are counted as natively; nothing is freed, the allocator
+  still reclaims. `MARCH_WASM_ARRAY_RC` no longer changes anything. A record's
+  array field set right after its last read is also released first natively
+  (specs/progress/2026-11-30-record-array-set-in-place-everywhere.md).
 - **`forge notebook serve` runs a notebook in its project.** It finds the nearest
   `forge.toml` at or above the notebook (before, only one in the notebook's own
   directory, creating one there when absent, so a notebook in a project's

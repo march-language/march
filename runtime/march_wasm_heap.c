@@ -119,7 +119,13 @@ static void *allocate_block(int64_t bytes, BlockState state) {
     return block + 1;
 }
 
-void *march_alloc(int64_t bytes) { return allocate_block(bytes, LIVE); }
+/* An object starts with one reference, as march_runtime.c's march_alloc gives
+ * it: compiled code counts from there (march_runtime_wasm.c). */
+void *march_alloc(int64_t bytes) {
+    void *p = allocate_block(bytes, LIVE);
+    if (bytes >= 8) *(int64_t *)p = 1;
+    return p;
+}
 
 void *march_wasm_heap_alloc_atomic(int64_t bytes) { return allocate_block(bytes, ATOMIC_LIVE); }
 

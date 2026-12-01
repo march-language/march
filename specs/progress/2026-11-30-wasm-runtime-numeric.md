@@ -14,10 +14,11 @@ The link failed on 14 symbols the freestanding runtime did not define:
   with the native header (tag -6, length at 16, kind at 24, data at 32).
   List(Int) elements are pointer-width tagged immediates on wasm32; List(Float)
   elements are Float boxes. Out-of-range indexes trap.
-- Setters: with `MARCH_WASM_ARRAY_RC` a sole owner (count 1) is updated in
-  place and a shared array copied, as natively. Without counts every setter
-  copies, because writing in place would corrupt an array still referenced
-  elsewhere (`march_incrc` is a no-op then).
+- Setters: a sole owner (count 1) is updated in place and a shared array
+  copied, as natively. (Every object is counted since
+  2026-11-30-record-array-set-in-place-everywhere.md; before, without
+  `MARCH_WASM_ARRAY_RC` every setter copied, as nothing said whether an array
+  was shared.)
 - `march_panic_user` traps, like `march_panic`.
 - `__multi3`: LLVM calls it for the i128 product that checked `Int`
   multiplication widens to, and compiler-rt is not linked. Built from 64-bit

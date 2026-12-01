@@ -682,7 +682,37 @@ let insert_owned_aggregate_param_drops (env : env) (borrowed : StringSet.t)
     (* [ty]: the type of [e]'s value, for rebinding a tail that still reads a
        candidate: the function's return type, or a let's bound type when the
        drops go into its right-hand side. *)
+    (* A candidate the rest of the path no longer mentions, through itself or
+       an alias into it, is released right here rather than at the path's end
+       -- when the rest consumes a native array.  That array is typically a
+       field of the candidate that Perceus dup'd ([dup_owned_field]): released
+       at the end, the candidate still holds a second reference when the set
+       runs and the set copies the whole array; released here, a candidate the
+       caller handed over whole leaves the field one reference and the set
+       writes in place.  Asked at every let and statement on the path, so the
+       release lands right after the last read wherever the set sits: in the
+       continuation of that read ([{ r with lanes: set_int(r.lanes, i, v) }])
+       or as the bound value of a later let ([let n = r.n in let w = r.w in
+       { w: set_i32(w, n, x), n: n + 1 }], which used to release [r] after the
+       set and copy the array once per call).  Kept to that case so every
+       other function's drops stay where they were. *)
+    let early_release live aliases (e : Tir.expr) =
+      match e with
+      | Tir.ELet _ | Tir.ESeq _ ->
+        let early =
+          List.filter (fun p -> not (Perceus_liveness.name_free_in p.Tir.v_name e)) live in
+        if early <> []
+           && Borrow.consumes_native_array e
+           && not (StringSet.exists (fun a -> Perceus_liveness.name_free_in a e) aliases)
+        then Some early else None
+      | _ -> None
+    in
     let rec push ty live aliases (e : Tir.expr) : Tir.expr =
+      match early_release live aliases e with
+      | Some early ->
+        drop_ops early (push ty (List.filter (fun p -> not (List.memq p early)) live) aliases e)
+      | None -> push_path ty live aliases e
+    and push_path ty live aliases (e : Tir.expr) : Tir.expr =
       let push_same = push ty in
       match e with
       | Tir.ELet (v, e1, e2) ->
@@ -720,28 +750,7 @@ let insert_owned_aggregate_param_drops (env : env) (borrowed : StringSet.t)
             Tir.ELet (v, push v.Tir.v_ty push_set aliases e1,
                       push_same live_e2 aliases' e2)
           else
-            (* A candidate [e2] no longer mentions, through itself or an
-               alias into it, is released right here rather than at the
-               path's end -- when [e2] consumes a native array.  That array
-               is typically a field of the candidate that Perceus dup'd
-               ([dup_owned_field]): released at the end, the candidate still
-               holds a second reference when the set runs and the set copies
-               the whole array; released here, a candidate the caller handed
-               over whole leaves the field one reference and the set writes
-               in place ([{ r with lanes: set_int(r.lanes, i, v) }]).  Kept
-               to that case so every other function's drops stay where they
-               were. *)
-            let early =
-              List.filter (fun p -> not (Perceus_liveness.name_free_in p.Tir.v_name e2)) live_e2 in
-            if early <> []
-               && Borrow.consumes_native_array e2
-               && not (StringSet.exists
-                         (fun a -> Perceus_liveness.name_free_in a e2) aliases') then
-              Tir.ELet (v, e1,
-                drop_ops early
-                  (push_same (List.filter (fun p -> not (List.memq p early)) live_e2) aliases' e2))
-            else
-              Tir.ELet (v, e1, push_same live_e2 aliases' e2)
+            Tir.ELet (v, e1, push_same live_e2 aliases' e2)
       | Tir.ESeq ((Tir.EIncRC (Tir.AVar w) | Tir.EAtomicIncRC (Tir.AVar w)
                    as e1), e2) ->
         Tir.ESeq (e1, push_same live (StringSet.remove w.Tir.v_name aliases) e2)

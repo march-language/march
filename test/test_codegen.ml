@@ -13093,6 +13093,63 @@ let test_array_field_set_matches_interpreter_compiled () =
     Alcotest.(check string) "compiled output equals the interpreter's" interp
       (read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)))
 
+(* The same, when the set is the very next binding after the last field
+   read: [let quads = m.quads; let words = m.words; { words: set_i32(words,
+   quads, v), .. }].  The early release was asked only of a let's
+   continuation, and the let holding the set comes straight after the dup of
+   [words], so [m] was released after the set and every set copied the
+   array: Ur's moving meshes, rebuilt every frame, copied the mesh once per
+   face. *)
+let mesh_field_fns = {|
+  type Mesh = { words : NativeI32Arr, quads : Int }
+  pfn face(m : Mesh, v : Int) : Mesh do
+    let quads = m.quads
+    let words = m.words
+    { words: NativeArray.set_i32(words, quads, v), quads: quads + 1 }
+  end
+  pfn fill(m : Mesh, n : Int) : Mesh do
+    if m.quads >= n do m else fill(face(m, m.quads * 3), n) end
+  end
+|}
+
+let mesh_field_main = {|
+  fn main() : Unit needs IO.Console do
+    let m = fill({ words: NativeArray.make_i32(3000, 0), quads: 0 }, 2500)
+    println(int_to_string(m.quads) ++ " " ++ int_to_string(NativeArray.get_i32(m.words, 2499)))
+    ()
+  end
+|}
+
+let test_mesh_field_set_releases_record_first () =
+  let (project_root, main_exe, src, _tmp) = write_march_source ~name:"march_meshfield_ir"
+    (float_join_src ~name:"MeshFieldIr" ~needs:"" mesh_field_fns mesh_field_main)
+  in
+  let ir = float_join_cli_ir ~project_root ~main_exe ~src in
+  let fn_ir = match ir_define ir "face" with "" -> ir_define ir "fill" | f -> f in
+  Alcotest.(check bool) "face or fill is in the IR" true (fn_ir <> "");
+  let at pat = try Some (Str.search_forward (Str.regexp_string pat) fn_ir 0) with Not_found -> None in
+  match at "call void @__drop$R2_", at "native_i32_arr_set" with
+  | None, _ -> Alcotest.fail "the mesh record is never released (the set copies the array)"
+  | _, None -> Alcotest.fail "no array set"
+  | Some drop, Some set ->
+    Alcotest.(check bool) "the record is released before the array set" true (drop < set)
+
+let test_mesh_field_set_matches_interpreter_compiled () =
+  let (project_root, main_exe, src, tmp) = write_march_source ~name:"march_meshfield_parity"
+    (float_join_src ~name:"MeshFieldParity" ~needs:"" mesh_field_fns mesh_field_main)
+  in
+  let cd = Printf.sprintf "cd %s && " (Filename.quote project_root) in
+  let interp = read_cmd_output (Printf.sprintf "%s%s %s 2>&1" cd
+      (Filename.quote main_exe) (Filename.quote src)) in
+  Alcotest.(check bool) "the interpreter printed the result" true
+    (ir_contains interp "2500 7497" && not (ir_contains interp "rror"));
+  let bin = Filename.concat tmp "meshfieldparitybin" in
+  match compile_march_or_skip ~cmd_prefix:cd ~main_exe ~bin ~src () with
+  | None -> ()
+  | Some bin ->
+    Alcotest.(check string) "compiled output equals the interpreter's" interp
+      (read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)))
+
 let test_float_case_join_matches_interpreter_compiled () =
   let (project_root, main_exe, src, tmp) = write_march_source ~name:"march_floatjoin_parity"
     (float_join_src ~name:"FloatJoinParity" ~needs:""
@@ -21881,6 +21938,10 @@ let codegen_suites =
             test_array_field_set_releases_record_first;
           Alcotest.test_case "compiled array field sets equal the interpreter" `Slow
             test_array_field_set_matches_interpreter_compiled;
+          Alcotest.test_case "a mesh's array field set releases the record first" `Quick
+            test_mesh_field_set_releases_record_first;
+          Alcotest.test_case "compiled mesh field sets equal the interpreter" `Slow
+            test_mesh_field_set_matches_interpreter_compiled;
           Alcotest.test_case "a type in an extern signature stays boxed" `Quick test_unboxed_aggregate_ffi_type_stays_boxed;
           Alcotest.test_case "module-declared aggregate is unboxed" `Quick test_module_unboxed_aggregate;
           Alcotest.test_case "C-built module aggregate stays boxed" `Quick test_module_unboxed_c_built_stays_boxed;
