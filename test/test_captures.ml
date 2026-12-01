@@ -979,6 +979,168 @@ let signature_cases =
         \  fn main() do () end"
         "capture_exceeds_signature" [ "`compose`" ] ) ]
 
+
+(* Phase 8c-2: a bare position in a public signature captures nothing, and a
+   public function lists in its clause every variable whose value it runs. *)
+let forge_exe = Filename.concat exe_dir "../forge/bin/main.exe"
+
+(* [forge fix] on [body], then [march --check] on what it wrote: the fixed
+   source and the check's exit code and output. *)
+let fixed (body : string) : string * int * string =
+  let d = Lazy.force work_dir in
+  incr counter;
+  let src = Printf.sprintf "mod T%d do\n  needs IO\n%s\nend\n" !counter body in
+  let sub = Filename.concat d (Printf.sprintf "fix%d" !counter) in
+  Sys.mkdir sub 0o755;
+  let file = Filename.concat sub "m.march" in
+  Out_channel.with_open_bin file (fun oc -> output_string oc src);
+  let home = Filename.quote (Filename.concat d "home") in
+  ignore
+    (Sys.command
+       (Printf.sprintf "cd %s && HOME=%s MARCH_BIN=%s %s fix %s > %s 2>&1" (Filename.quote sub) home
+          (Filename.quote compiler_exe) (Filename.quote forge_exe) (Filename.quote sub)
+          (Filename.quote (file ^ ".fix"))));
+  let after = In_channel.with_open_bin file In_channel.input_all in
+  let out = file ^ ".out" in
+  let rc =
+    Sys.command
+      (Printf.sprintf "cd %s && HOME=%s %s --check %s > %s 2>&1" (Filename.quote sub) home
+         (Filename.quote compiler_exe) (Filename.quote file) (Filename.quote out))
+  in
+  (after, rc, In_channel.with_open_bin out In_channel.input_all)
+
+let fixes_to (body : string) (want : string list) () =
+  let after, rc, out = fixed body in
+  List.iter
+    (fun frag -> Alcotest.(check bool) (Printf.sprintf "the fixed source has %S:\n%s" frag after) true (contains after frag))
+    want;
+  Alcotest.(check int) ("the fixed source checks clean:\n" ^ out ^ "\n-- source --\n" ^ after) 0 rc
+
+let reads_in (n : string) = "match report(\"x\") do\n      Ok(_) -> " ^ n ^ "\n      Err(_) -> 0\n    end"
+
+let bare_cases =
+  [ ( "a capturing closure into a bare parameter",
+      finds
+        (reads_a_file
+         ^ "  fn apply(f : Int -> Int, x : Int) : Int do f(x) end\n"
+         ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ", 1)"))
+        "capture_into_pure"
+        [ "`f` of `apply` takes a function that captures nothing, but this one captures `IO.FileRead`";
+          "calls `report`"; "fn apply(f : Int -> Int needs c, x : Int)" ] );
+    ( "a pure closure into a bare parameter",
+      clean
+        ("  fn apply(f : Int -> Int, x : Int) : Int do f(x) end\n"
+         ^ main_of "    let k = 3\n    let _ = apply(fn n -> n + k, 1)") );
+    ( "a capturing value into a bare data-type parameter",
+      finds
+        ("  type Client = Client(String -> Result(String, String))\n" ^ reads_a_file
+         ^ "  fn size(c : Client) : Int do 1 end\n"
+         ^ main_of "    let _ = size(Client(fn c -> report(c)))")
+        "capture_into_pure"
+        [ "`c` of `size` takes a `Client` that captures nothing, but this one captures `IO.FileRead`" ] );
+    ( "a bare arrow inside a type argument",
+      finds
+        (reads_a_file
+         ^ "  fn run_all(fs : List(Int -> Int)) : Int do 0 end\n"
+         ^ main_of ("    let _ = run_all([fn n -> " ^ reads_in "n" ^ "])"))
+        "capture_into_pure" [ "`fs` of `run_all`" ] );
+    ( "a type-variable parameter stays parametric",
+      clean
+        (reads_a_file
+         ^ "  fn keep(x : a) : a do x end\n"
+         ^ main_of ("    let g = keep(fn n -> " ^ reads_in "n" ^ ")\n    let _ = g(1)")) );
+    ( "an unannotated public parameter stays inferred",
+      clean
+        (reads_a_file
+         ^ "  fn apply(f, x : Int) : Int do f(x) end\n"
+         ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ", 1)")) );
+    ( "a capture variable accepts a capturing closure",
+      clean
+        (reads_a_file
+         ^ "  fn apply(f : Int -> Int needs c, x : Int) : Int needs c do f(x) end\n"
+         ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ", 1)")) );
+    ( "a bare result type captures nothing",
+      finds
+        ("  type Client = Client(String -> Result(String, String))\n" ^ reads_a_file
+         ^ "  fn new() : Client do Client(fn c -> report(c)) end\n  fn main() do () end")
+        "capture_exceeds_signature"
+        [ "`new`'s result type `Client` means a `Client` that captures nothing, but the value it returns reaches `IO.FileRead`";
+          "write `(Client needs IO.FileRead)`" ] );
+    ( "a bare arrow result that captures a parameter",
+      finds
+        "  fn twice(f : Int -> Int needs c) : Int -> Int do fn x -> f(f(x)) end\n  fn main() do () end"
+        "capture_exceeds_signature" [ "also runs what `f` carries" ] );
+    ( "a bare result that captures nothing",
+      clean "  fn inc() : Int -> Int do fn x -> x + 1 end\n  fn main() do () end" );
+    ( "a function that runs a variable its clause does not list",
+      finds
+        "  fn each(f : Int -> Int needs c, x : Int) : Int do f(x) end\n  fn main() do () end"
+        "capture_unlisted_call"
+        [ "`each` runs `f`, which may use what `c` stands for, but `each`'s needs clause does not list `c`" ] );
+    ( "a clause that lists it",
+      clean "  fn each(f : Int -> Int needs c, x : Int) : Int needs c do f(x) end\n  fn main() do () end" );
+    ( "a clause with scopes and the variable",
+      clean
+        "  fn each(f : Int -> Int needs c, x : Int) : Int needs IO.Console, c do\n\
+        \    println(\"x\")\n\
+        \    f(x)\n\
+        \  end\n\
+        \  fn main() do () end" );
+    ( "forwarding the parameter runs it too",
+      finds
+        "  fn each(xs : List(Int), f : Int -> Int needs c) : List(Int) do List.map(xs, f) end\n  fn main() do () end"
+        "capture_unlisted_call" [ "`each` runs `f`" ] );
+    ( "forwarding with the variable listed",
+      clean
+        "  fn each(xs : List(Int), f : Int -> Int needs c) : List(Int) needs c do List.map(xs, f) end\n  fn main() do () end" );
+    ( "returning the parameter is not running it",
+      clean "  fn id_fn(f : Int -> Int needs c) : (Int -> Int needs c) do f end\n  fn main() do () end" );
+    ( "a scoped callback with a capture variable",
+      clean
+        "  fn opening(p : String, body : scoped File.Handle -> a needs c) : Result(Result(a, File.FileError), CapError) needs c do\n\
+        \    File.with_open(p, body)\n\
+        \  end\n\
+        \  fn main() do\n\
+        \    let _ = opening(\"x\", fn h ->\n\
+        \      let t = Authority.must(Task.async(fn () -> File.read_line(h)))\n\
+        \      Task.await(t))\n\
+        \    ()\n\
+        \  end" );
+    ( "a private function is inferred",
+      clean
+        (reads_a_file
+         ^ "  pfn apply(f, x : Int) : Int do f(x) end\n"
+         ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ", 1)")) );
+    ( "forge fix adds a variable to the parameter and the clause",
+      fixes_to
+        (reads_a_file
+         ^ "  fn apply(f : Int -> Int, x : Int) : Int do f(x) end\n"
+         ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ", 1)"))
+        [ "fn apply(f : Int -> Int needs c, x : Int) : Int needs c do" ] );
+    ( "forge fix adds the variable to an existing clause",
+      fixes_to
+        "  fn each(f : Int -> Int needs c, x : Int) : Int needs IO.Console do\n\
+        \    println(\"x\")\n\
+        \    f(x)\n\
+        \  end\n\
+        \  fn main() do () end"
+        [ ": Int needs IO.Console, c do" ] );
+    ( "forge fix writes the result's set",
+      fixes_to
+        ("  type Client = Client(String -> Result(String, String))\n" ^ reads_a_file
+         ^ "  fn new() : Client do Client(fn c -> report(c)) end\n  fn main() do () end")
+        [ "fn new() : (Client needs IO.FileRead) do" ] );
+    ( "forge fix names a parameter's variable in the result",
+      fixes_to
+        "  fn twice(f : Int -> Int needs c) : Int -> Int do fn x -> f(f(x)) end\n  fn main() do () end"
+        [ "fn twice(f : Int -> Int needs c) : (Int -> Int needs c) do" ] );
+    ( "forge fix picks a fresh name per parameter",
+      fixes_to
+        (reads_a_file
+         ^ "  fn both(f : Int -> Int, g : Int -> Int, x : Int) : Int do f(g(x)) end\n"
+         ^ main_of ("    let _ = both(fn n -> " ^ reads_in "n" ^ ", fn n -> " ^ reads_in "n" ^ ", 1)"))
+        [ "fn both(f : Int -> Int needs c, g : Int -> Int needs c2, x : Int) : Int needs c, c2 do" ] ) ]
+
 let tests =
   [ ( "captures",
       [ Alcotest.test_case "a pure lambda" `Quick test_lam_pure;
@@ -1031,4 +1193,5 @@ let tests =
         Alcotest.test_case "a crash in the pass is an internal compiler error" `Quick test_pass_crash_is_an_ice;
         Alcotest.test_case "an impl method is checked" `Quick test_escape_in_impl_method ] );
     ("review", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) review_cases);
-    ("written signatures", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) signature_cases) ]
+    ("written signatures", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) signature_cases);
+    ("bare signatures", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) bare_cases) ]
