@@ -1130,16 +1130,16 @@ forge toolchain list
 forge toolchain list --remote
 
 # Install a specific version
-forge toolchain install v0.8.0
+forge toolchain install v0.8.1
 forge toolchain install nightly          # latest nightly
 forge toolchain install nightly-20251201
 
 # Switch the active toolchain (also builds its REPL caches in the background;
 # the log is ~/.march/versions/<version>/warmup.log)
-forge toolchain use v0.8.0
+forge toolchain use v0.8.1
 
 # Pin this project to a specific version (writes .march-version)
-forge toolchain pin v0.8.0
+forge toolchain pin v0.8.1
 
 # Show which toolchain resolves for the current directory
 forge toolchain which
