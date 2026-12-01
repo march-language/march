@@ -123,7 +123,9 @@ new Uint8Array(heap.memory.buffer, b, 64).fill(0xaa);
 new Uint8Array(heap.memory.buffer, c, 32).fill(0xbb);
 assert.equal(heap.collect(a, 0), 72, 'keeps a reachable cycle');
 assert.equal(heap.allocate(112n), b, 'reuses adjacent unreachable blocks');
-assert.ok(new Uint8Array(heap.memory.buffer, b, 112).every(byte => byte === 0));
+// A reused block is zeroed but for the new object's one reference.
+assert.equal(new DataView(heap.memory.buffer).getBigInt64(b, true), 1n);
+assert.ok(new Uint8Array(heap.memory.buffer, b + 8, 104).every(byte => byte === 0));
 assert.equal(heap.collect(a, b), 184, 'keeps both roots');
 assert.equal(heap.collect(a, c), 72, 'drops a removed root and ignores the absorbed start');
 assert.equal(heap.allocate(32n), b, 'splits a larger free block');
