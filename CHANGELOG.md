@@ -19,6 +19,15 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- A compiled `from_json` (or `from_json_events`) on a type whose name another module also
+  declares no longer fails with "ambiguous interface-method call to `JsonFrom$T.from_json`".
+  An island with its own `type State` hit this, because the standard library declares `State`
+  types too; the interpreter was unaffected.
+
+## [0.8.1] - 2026-12-01
+
 ### Added
 
 - Capture sets can be written in a public function's signature and in a declared type's
@@ -37,12 +46,16 @@ git log is authoritative for exact commits.
   without the embedder writing runtime C. With `-DMARCH_WASM_HOST_MATH`
   every `Math` function without a Wasm instruction (`log`, `exp`, `pow`,
   `tan`, …) is a `math.<name>` host import, not only `sin` and `cos`.
-  Without `-DMARCH_WASM_ARRAY_RC` a native-array setter copies, since
-  nothing says whether the array is shared; with it, a sole owner is
-  updated in place.
+  A native-array setter updates a sole owner in place and copies a shared
+  array.
 
 ### Changed
 
+- **`Json.parse` and `JsonStream` reject a raw control character inside a string.** They
+  accepted a literal newline, tab or other byte below `0x20`, which RFC 8259 forbids and
+  browsers refuse, so broken output round-tripped through March unnoticed. Input that
+  relied on this now returns an error; write the character as an escape (`\n`, `\t`,
+  `\u0001`). `Json.to_string` already escapes them.
 - **The standard library's refinement verdicts are cached machine-wide.** A new project (or a
   fresh CI checkout) used to ask z3 the same few hundred standard-library proof queries on its
   first compile; their answers now also live in `~/.march/cas/vc` and are reused by every
@@ -52,6 +65,14 @@ git log is authoritative for exact commits.
 - **Refinement counterexamples list their bindings in a fixed order** (by name). The order used
   to follow the solver's earlier queries, so the same error could print `n(in) = 6` before or
   after `n = -1` depending on what was cached.
+- **wasm32 counts every object's references.** The freestanding runtime counted
+  only native arrays and started new objects at zero, so a constructor cell
+  another value still held could be rebuilt in place under it (a shared value
+  silently changed), and a record's array field was copied by every set. Objects
+  now start at one and are counted as natively; nothing is freed, the allocator
+  still reclaims. `MARCH_WASM_ARRAY_RC` no longer changes anything. A record's
+  array field set right after its last read is also released first natively
+  (specs/progress/2026-11-30-record-array-set-in-place-everywhere.md).
 - **`forge notebook serve` runs a notebook in its project.** It finds the nearest
   `forge.toml` at or above the notebook (before, only one in the notebook's own
   directory, creating one there when absent, so a notebook in a project's
@@ -76,10 +97,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
-- A compiled `from_json` (or `from_json_events`) on a type whose name another module also
-  declares no longer fails with "ambiguous interface-method call to `JsonFrom$T.from_json`".
-  An island with its own `type State` hit this, because the standard library declares `State`
-  types too; the interpreter was unaffected.
+- **`--target js`: dividing a Float by zero now stops with "division by zero"**, as the
+  interpreter and native builds do. `x /. 0.0` printed `inf` (or `-inf`, `nan`) and the
+  program went on. Code that relied on that on the JS target now stops.
+
 - **`march check` no longer charges a nested module's impl method to the entry
   module.** A library with `impl Interface(T)` inside a module that declared the
   capability it used failed with "Module `LibCheck` uses `IO.Clock` but does not

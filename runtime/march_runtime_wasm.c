@@ -89,48 +89,51 @@ void *march_alloc(int64_t sz) {
     }
     unsigned char *p = heap_ptr;
     heap_ptr += align_sz;
-    /* Zero-initialize (RC = 0, tag = 0, fields = 0) */
+    /* Zero-initialize, then one reference as march_runtime.c gives (tag = 0,
+       fields = 0). */
     for (size_t i = 0; i < align_sz; i++) p[i] = 0;
+    if (align_sz >= 8) *(int64_t *)p = 1;
     return p;
 }
 #endif
 
-#ifdef MARCH_WASM_ARRAY_RC
-/* Native array setters use the count for copy-on-write. Follow the object
- * header, native array tag, and immortal count in march_runtime.h.
- * The allocator still controls reclamation. */
-static int64_t *native_array_refs(void *p) {
+/* Ownership counts, kept as the native runtime keeps them (march_runtime.c),
+ * for every heap object: compiled code reuses a cell in place when its count
+ * is one (FBIP's inline check), a native array set writes in place on the
+ * same test, and a last-reference drop hands a record's fields their own
+ * references back.  Counting only arrays left a shared record or constructor
+ * cell at its birth count of one, so FBIP rebuilt it in place under another
+ * holder, and a record's drop never released its fields, so an array read out
+ * of a record was copied by every set.  The allocator still controls
+ * reclamation: nothing here frees memory.  Follow the object header and
+ * immortal count in march_runtime.h; a count of zero (a cell built by this
+ * runtime without one) or an immortal one is never counted and so never
+ * unique.  (MARCH_WASM_ARRAY_RC, which once enabled counting for arrays only,
+ * is accepted and no longer changes anything.) */
+static int64_t *heap_refs(void *p) {
     uintptr_t addr = (uintptr_t)p;
     if (addr == 0 || (addr & 7) != 0) return NULL;
     uint64_t memory_bytes = (uint64_t)__builtin_wasm_memory_size(0) << 16;
     if (memory_bytes < 16 || (uint64_t)addr > memory_bytes - 16) return NULL;
-    if (*(const int32_t *)((const char *)p + 8) != -6) return NULL;
     int64_t *refs = p;
     return *refs > 0 && *refs < (INT64_C(1) << 40) ? refs : NULL;
 }
 
 void march_incrc(void *p) {
-    int64_t *refs = native_array_refs(p);
+    int64_t *refs = heap_refs(p);
     if (refs) ++*refs;
 }
 
+/* One when this was the last reference: the caller releases the children. */
 int64_t march_decrc_freed(void *p) {
-    int64_t *refs = native_array_refs(p);
+    int64_t *refs = heap_refs(p);
     return refs && --*refs == 0;
 }
 
 void march_decrc(void *p) { (void)march_decrc_freed(p); }
 void march_incrc_local(void *p) { march_incrc(p); }
 void march_decrc_local(void *p) { march_decrc(p); }
-#else
-/* The default runtime leaves ownership counts untouched. */
-void  march_incrc(void *p) { (void)p; }
-void  march_decrc(void *p) { (void)p; }
-int64_t march_decrc_freed(void *p) { (void)p; return 0; }
-void  march_incrc_local(void *p) { (void)p; }
-void  march_decrc_local(void *p) { (void)p; }
-#endif
-int64_t march_decrc_last(void *p) { (void)p; return 0; }
+int64_t march_decrc_last(void *p) { return march_decrc_freed(p); }
 void    march_free_last(void *p) { (void)p; }
 void  march_clo_param_own(void *p) { (void)p; }
 void  march_clo_release(void *p) { (void)p; }
@@ -675,11 +678,25 @@ double march_int_to_float(int64_t n) { return (double)n; }
 
 /* ── Float boxes ────────────────────────────────────────────────────── */
 
+/* An object whose payload holds no pointers (a Float box, a native array): on
+ * the tracing heap it is allocated atomic, so a collection neither scans it
+ * nor mistakes a number in it for a reference that keeps garbage alive. One
+ * reference, as march_alloc gives. */
+static void *wasm_scalar_alloc(int64_t size) {
+#if defined(MARCH_WASM_TRACING_HEAP)
+    char *p = march_wasm_heap_alloc_atomic(size);
+    *(int64_t *)p = 1;
+    return p;
+#else
+    return march_alloc(size);
+#endif
+}
+
 /* A Float in a type-erased slot (a List element, a closure argument) is a
  * 24-byte box: header, then the double at byte 16. Same layout and tag
  * (MARCH_FLOAT_TAG, -3) as march_runtime.c. */
 void *march_alloc_float(double v) {
-    char *b = march_alloc(24);
+    char *b = wasm_scalar_alloc(24);
     *(int64_t *)b = 1;
     *(int32_t *)(b + 8) = -3;
     memcpy(b + 16, &v, 8);
@@ -752,16 +769,15 @@ double march_math_sqrt(double f) { return __builtin_sqrt(f); }
  * (refcount, tag MARCH_NATIVE_ARR_TAG = -6), length at byte 16, element kind
  * at byte 24 (0 = i64, 1 = f64), elements from byte 32.
  *
- * A setter consumes its array. With MARCH_WASM_ARRAY_RC a sole owner
- * (count 1) is updated in place and a shared array is copied, as natively.
- * Without counts nothing says whether the array is shared, so every setter
- * copies: correct, at the cost of O(n) per update. Out-of-range indexes trap. */
+ * A setter consumes its array: a sole owner (count 1) is updated in place and a
+ * shared array is copied, as natively, since every object is counted (see
+ * march_incrc above). Out-of-range indexes trap. */
 
 #define WASM_NATIVE_ARR_HDR 32
 
 static void *wasm_native_arr_alloc(int64_t len, int64_t kind) {
     if (len < 0 || len > (INT64_C(1) << 28)) __builtin_trap();
-    char *arr = march_alloc(WASM_NATIVE_ARR_HDR + len * 8);
+    char *arr = wasm_scalar_alloc(WASM_NATIVE_ARR_HDR + len * 8);
     *(int64_t *)arr = 1;
     *(int32_t *)(arr + 8) = -6;
     *(int64_t *)(arr + 16) = len;
@@ -778,15 +794,11 @@ static char *wasm_native_slot(void *arr, int64_t i) {
 
 /* The array a setter may write: `arr` itself for a sole owner, else a copy. */
 static void *wasm_native_writable(void *arr, int64_t kind) {
-#ifdef MARCH_WASM_ARRAY_RC
     if (*(int64_t *)arr == 1) return arr;
-#endif
     int64_t len = wasm_native_arr_length(arr);
     void *copy = wasm_native_arr_alloc(len, kind);
     memcpy((char *)copy + WASM_NATIVE_ARR_HDR, (char *)arr + WASM_NATIVE_ARR_HDR, (size_t)(len * 8));
-#ifdef MARCH_WASM_ARRAY_RC
     march_decrc(arr);
-#endif
     return copy;
 }
 
