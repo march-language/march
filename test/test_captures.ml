@@ -1084,10 +1084,41 @@ let test_call_into_dependency_warns () =
 
 let test_dependency_warns_under_check () =
   (* `march check FILE` returns before the default path's argument handling:
-     the entry file comes from the checked module itself. *)
+     the check command records its entry file itself. *)
   let rc, out = two_packages ~cmd:"check" ~dep:dep_lib ~app:dep_app () in
   Alcotest.(check int) ("`march check`: a dependency's findings do not fail it:\n" ^ out) 0 rc;
   Alcotest.(check bool) ("the output warns:\n" ^ out) true (contains out "[capture_into_pure]")
+
+(* A topology program's generated work-entry adapters
+   (`__offer_work_start_<Role>`, file `<work-entry>`) have bare parameter
+   types the program never wrote: they are not held to rule 2 (two-node CI,
+   2026-12-01). *)
+let test_generated_work_entry_exempt () =
+  let d = Lazy.force work_dir in
+  incr counter;
+  let sub = Filename.concat d (Printf.sprintf "topo%d" !counter) in
+  Sys.mkdir sub 0o755;
+  let topo = Filename.concat sub "topology.json" in
+  Out_channel.with_open_bin topo (fun oc ->
+      output_string oc
+        {|{ "version": 1, "env": null, "sources": ["topology.toml"], "roles": [],
+  "pools": [ { "name": "main", "start": "CtlApp.start", "serves": [], "serves_all": false, "initiates": null,
+               "caps": null, "isolate": false, "public": [], "main": null, "replicas": null, "hosts": [] } ],
+  "drain": { "soft_ms": 2000, "hard_ms": 5000 }, "backend": null,
+  "control": { "candidates": "control", "port": 7947 } }|});
+  let app = Filename.concat sub "ctl_app.march" in
+  let src = In_channel.with_open_bin "two_node/control_plane/app.march" In_channel.input_all in
+  Out_channel.with_open_bin app (fun oc -> output_string oc src);
+  let out = app ^ ".out" in
+  let rc =
+    Sys.command
+      (Printf.sprintf "cd %s && HOME=%s %s --check --topology %s ctl_app.march > %s 2>&1" (Filename.quote sub)
+         (Filename.quote (Filename.concat d "home")) (Filename.quote compiler_exe) (Filename.quote topo)
+         (Filename.quote out))
+  in
+  let out = In_channel.with_open_bin out In_channel.input_all in
+  Alcotest.(check int) ("the control-plane app checks clean:\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("no capture finding:\n" ^ out) false (contains out "[capture_")
 
 let test_entry_package_errors () =
   let rc, out =
@@ -1361,5 +1392,7 @@ let tests =
       [ Alcotest.test_case "a dependency's findings are warnings" `Quick test_dependency_warns;
         Alcotest.test_case "a call held to a dependency's signature warns" `Quick test_call_into_dependency_warns;
         Alcotest.test_case "the entry package's are errors" `Quick test_entry_package_errors;
-        Alcotest.test_case "a dependency warns under `march check`" `Quick test_dependency_warns_under_check ] );
+        Alcotest.test_case "a dependency warns under `march check`" `Quick test_dependency_warns_under_check;
+        Alcotest.test_case "a topology's generated work-entry adapters are exempt" `Quick
+          test_generated_work_entry_exempt ] );
     ("fix placement", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) placement_cases) ]

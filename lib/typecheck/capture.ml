@@ -411,10 +411,12 @@ let scan_decls (s : st) (decls : Ast.decl list) : unit =
          (match decl with
           | Ast.DFn (def, _) ->
             (* A generated function (a protocol's step functions, derived
-               impls, topology wiring: file `<none>` or `<control>`) has no
-               written signature to hold to the rules. *)
+               impls, topology wiring, work-entry adapters) has no written
+               signature to hold to the rules. Generators tag its name's span
+               with a `<...>` file (`<none>`, `<control>`, `<work-entry>`,
+               `<topology>`, ...), never a real path. *)
             let file = def.Ast.fn_name.Ast.span.Ast.file in
-            (if def.Ast.fn_vis = Ast.Public && not (List.mem file [ "<none>"; "<control>" ]) then
+            (if def.Ast.fn_vis = Ast.Public && not (file <> "" && file.[0] = '<') then
                match def.Ast.fn_clauses with
                | cl :: _ ->
                  let params =

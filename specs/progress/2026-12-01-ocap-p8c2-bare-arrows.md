@@ -31,8 +31,9 @@ half" (approved 2026-12-01). Design: `specs/2026-11-11-ocap-capture-checking-des
   (`Dep_grants.package_of_file`) or whose nearest `forge.toml` differs from the entry file's,
   and at a call site held to such a package's signature, the three rules are warnings with the
   same message and fix.
-- **Generated code is exempt**: a function whose name lives in `<none>` or `<control>`
-  (protocol step functions, derived impls, topology wiring) has no written signature to check.
+- **Generated code is exempt**: a function whose name's span is a `<...>` file (`<none>`,
+  `<control>`, `<work-entry>`, `<topology>`, ...: protocol step functions, derived impls,
+  topology wiring, work-entry adapters) has no written signature to check.
 - **The stdlib is migrated** (53 files) by `scripts/capture-migrate.py`, which runs the
   pass in migrate mode (`MARCH_CAPTURES=all MARCH_CAPTURE_MIGRATE=1`, printing each fix as a
   `[capture-fix]` NDJSON line) and applies the fixes until none is left. It works on a project
