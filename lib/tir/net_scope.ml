@@ -248,7 +248,7 @@ let source_phrase (n : string) : string =
   | Some a, _ | _, Some a -> Printf.sprintf "actor `%s`" a
   | None, None ->
     (match Handler_owner.owner_of n, String.rindex_opt n '_' with
-     | Some _, Some i ->
+     | Some _, Some i when not (Tir_names.is_iface_mangled n) ->
        Printf.sprintf "handler `%s` of actor `%s`"
          (String.sub n (i + 1) (String.length n - i - 1)) (String.sub n 0 i)
      | _ -> "`" ^ n ^ "`")
