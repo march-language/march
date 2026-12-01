@@ -506,6 +506,8 @@ native_nested_actor_spawn: coverage audit (user + stdlib): 391 enforced, 0 inert
 native_nested_actor_spawn: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_nested_cons_ctor_heap: coverage audit (user + stdlib): 391 enforced, 0 inert (warned), 0 unenforced
 native_nested_cons_ctor_heap: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_nested_derive_from_json: coverage audit (user + stdlib): 391 enforced, 0 inert (warned), 0 unenforced
+native_nested_derive_from_json: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_nested_derive_json: coverage audit (user + stdlib): 391 enforced, 0 inert (warned), 0 unenforced
 native_nested_derive_json: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_nested_float_pattern_leak_probe: coverage audit (user + stdlib): 391 enforced, 0 inert (warned), 0 unenforced
