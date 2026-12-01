@@ -13113,7 +13113,7 @@ let mesh_field_fns = {|
 |}
 
 let mesh_field_main = {|
-  fn main(_cap_console : Cap(IO.Console)) : Unit do
+  fn main() : Unit needs IO.Console do
     let m = fill({ words: NativeArray.make_i32(3000, 0), quads: 0 }, 2500)
     println(int_to_string(m.quads) ++ " " ++ int_to_string(NativeArray.get_i32(m.words, 2499)))
     ()
