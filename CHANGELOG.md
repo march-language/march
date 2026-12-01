@@ -19,6 +19,8 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-01
+
 ### Added
 
 - Capture sets can be written in a public function's signature and in a declared type's
