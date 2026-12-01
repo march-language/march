@@ -862,6 +862,9 @@ let rec erase_capture_sets (decls : A.decl list) : A.decl list =
       | A.DMod (n, v, ds, sp) ->
         let ds' = erase_capture_sets ds in
         if List.for_all2 ( == ) ds ds' then d else A.DMod (n, v, ds', sp)
+      | A.DDescribe (name, ds, sp) ->
+        let ds' = erase_capture_sets ds in
+        if List.for_all2 ( == ) ds ds' then d else A.DDescribe (name, ds', sp)
       | A.DImpl (im, sp) ->
         let ms = List.map (fun (n, fd) -> (n, erase_needs_fn fd)) im.A.impl_methods in
         if List.for_all2 (fun (_, a) (_, b) -> a == b) im.A.impl_methods ms then d

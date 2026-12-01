@@ -1020,7 +1020,7 @@ let reads_in (n : string) = "match report(\"x\") do\n      Ok(_) -> " ^ n ^ "\n 
 
 (* Two packages, each with its own forge.toml: [dep] on MARCH_LIB_PATH and
    [app] the entry.  The exit code and output of checking the entry. *)
-let two_packages ~(dep : string) ~(app : string) : int * string =
+let two_packages ?(cmd = "--check") ~(dep : string) ~(app : string) () : int * string =
   let d = Lazy.force work_dir in
   incr counter;
   let root = Filename.concat d (Printf.sprintf "pkgs%d" !counter) in
@@ -1036,9 +1036,9 @@ let two_packages ~(dep : string) ~(app : string) : int * string =
   let out = main ^ ".out" in
   let rc =
     Sys.command
-      (Printf.sprintf "cd %s && HOME=%s MARCH_LIB_PATH=%s %s --check %s > %s 2>&1" (Filename.quote root)
+      (Printf.sprintf "cd %s && HOME=%s MARCH_LIB_PATH=%s %s %s %s > %s 2>&1" (Filename.quote root)
          (Filename.quote (Filename.concat d "home")) (Filename.quote (Filename.concat root "dep/lib"))
-         (Filename.quote compiler_exe) (Filename.quote main) (Filename.quote out))
+         (Filename.quote compiler_exe) cmd (Filename.quote main) (Filename.quote out))
   in
   (rc, In_channel.with_open_bin out In_channel.input_all)
 
@@ -1053,10 +1053,10 @@ let dep_lib =
   \  end, 1) end\n\
   end\n"
 
+let dep_app = "mod Main do\n  needs IO\n  fn main() do\n    println(int_to_string(Dep.run()))\n  end\nend\n"
+
 let test_dependency_warns () =
-  let rc, out =
-    two_packages ~dep:dep_lib ~app:"mod Main do\n  needs IO\n  fn main() do\n    println(int_to_string(Dep.run()))\n  end\nend\n"
-  in
+  let rc, out = two_packages ~dep:dep_lib ~app:dep_app () in
   Alcotest.(check int) ("a dependency's findings do not fail the build:\n" ^ out) 0 rc;
   List.iter
     (fun frag -> Alcotest.(check bool) (Printf.sprintf "the output has %S:\n%s" frag out) true (contains out frag))
@@ -1076,11 +1076,18 @@ let test_call_into_dependency_warns () =
         \      n\n\
         \    end, 1)))\n\
         \  end\n\
-        end\n"
+        end\n" ()
   in
   Alcotest.(check int) ("a call held to a dependency's signature does not fail the build:\n" ^ out) 0 rc;
   Alcotest.(check bool) ("the call site warns:\n" ^ out) true
     (contains out "`f` of `Dep.apply` takes a function that captures nothing")
+
+let test_dependency_warns_under_check () =
+  (* `march check FILE` returns before the default path's argument handling:
+     the entry file comes from the checked module itself. *)
+  let rc, out = two_packages ~cmd:"check" ~dep:dep_lib ~app:dep_app () in
+  Alcotest.(check int) ("`march check`: a dependency's findings do not fail it:\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("the output warns:\n" ^ out) true (contains out "[capture_into_pure]")
 
 let test_entry_package_errors () =
   let rc, out =
@@ -1092,7 +1099,7 @@ let test_entry_package_errors () =
         \  fn main() do\n\
         \    println(int_to_string(each(fn n -> n + Dep.one(), 1)))\n\
         \  end\n\
-        end\n"
+        end\n" ()
   in
   Alcotest.(check int) ("the entry package's own finding is an error:\n" ^ out) 1 rc;
   Alcotest.(check bool) ("the output has the slug:\n" ^ out) true (contains out "[capture_unlisted_call]")
@@ -1258,6 +1265,44 @@ let bare_cases =
            \  fn main() do () end")
         [ "fn mk() : (Int -> Int needs (IO.Console, IO.FileRead)) do" ] ) ]
 
+(* Where a fix's edits land: never in another declaration, and inside the
+   parameter's type (whole-branch review, 2026-12-01). *)
+let placement_cases =
+  [ ( "a guarded function's fix does not edit the next function",
+      fun () ->
+        let after, _, _ =
+          fixed
+            "  fn greeter(n : Int) : Int -> Int when n > 0 do\n\
+            \    fn x ->\n\
+            \      let _ = println(\"hi\")\n\
+            \      x + n\n\
+            \  end\n\
+            \  fn twice(x : Int) : Int do\n\
+            \    x * 2\n\
+            \  end\n\
+            \  fn main() do () end"
+        in
+        Alcotest.(check bool) ("`twice` is untouched:\n" ^ after) true (contains after "  fn twice(x : Int) : Int do\n") );
+    ( "a default-argument function's fix does not edit the next function",
+      fun () ->
+        let after, _, _ =
+          fixed
+            "  fn each_one(xs : List(Int), f : Int -> Int needs c, k : Int \\\\ 1) : Int do\n\
+            \    List.length(List.map(xs, f)) + k\n\
+            \  end\n\
+            \  fn helper(x : Int) : Int do\n\
+            \    x\n\
+            \  end\n\
+            \  fn main() do () end"
+        in
+        Alcotest.(check bool) ("`helper` is untouched:\n" ^ after) true (contains after "  fn helper(x : Int) : Int do\n") );
+    ( "a trailing comment after the type",
+      fixes_to
+        (reads_a_file
+         ^ "  fn apply(\n    f : Int -> Int -- the callback\n  ) : Int do f(1) end\n"
+         ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ")"))
+        [ "f : Int -> Int needs c -- the callback" ] ) ]
+
 let tests =
   [ ( "captures",
       [ Alcotest.test_case "a pure lambda" `Quick test_lam_pure;
@@ -1315,4 +1360,6 @@ let tests =
     ( "dependency code",
       [ Alcotest.test_case "a dependency's findings are warnings" `Quick test_dependency_warns;
         Alcotest.test_case "a call held to a dependency's signature warns" `Quick test_call_into_dependency_warns;
-        Alcotest.test_case "the entry package's are errors" `Quick test_entry_package_errors ] ) ]
+        Alcotest.test_case "the entry package's are errors" `Quick test_entry_package_errors;
+        Alcotest.test_case "a dependency warns under `march check`" `Quick test_dependency_warns_under_check ] );
+    ("fix placement", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) placement_cases) ]

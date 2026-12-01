@@ -414,7 +414,7 @@ let scan_decls (s : st) (decls : Ast.decl list) : unit =
                impls, topology wiring: file `<none>` or `<control>`) has no
                written signature to hold to the rules. *)
             let file = def.Ast.fn_name.Ast.span.Ast.file in
-            (if def.Ast.fn_vis = Ast.Public && not (file <> "" && file.[0] = '<') then
+            (if def.Ast.fn_vis = Ast.Public && not (List.mem file [ "<none>"; "<control>" ]) then
                match def.Ast.fn_clauses with
                | cl :: _ ->
                  let params =
@@ -2222,6 +2222,7 @@ let user_body (s : st) (k : string) : bool =
    a capturing value reaches, so each function's fix gives them all a capture
    variable. *)
 let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.decl list) : result =
+  Capture_fix.reset ();
   let top = { f_depth = 0; f_root = 0; f_vars = []; f_members = [] } in
   let s =
     { env; d = T.decls_of env; store = new_store (); states = Hashtbl.create 256; frames = []; top;
@@ -2517,7 +2518,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                  Capture_fix.insert_in ~start:g.g_params_span text at ins)
            in
            (at, ins, Option.map (fun t -> "fn " ^ g.g_name.Ast.txt ^ t) shown))
-        (Capture_fix.param_type_end ~name)
+        (Capture_fix.param_type_end ~name ~text:(match List.nth_opt g.g_params i with Some (n, _) -> n | None -> ""))
     | _ -> None
   in
   (* The parameter of [owner]'s written signature that carries input [u],
@@ -2847,10 +2848,17 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                    match written_top w, Option.bind (Capture_fix.header ~params:g.g_params_span) Capture_fix.result_type,
                          inferred_set () with
                    | None, Some (t, sp), Some set ->
-                     Some
-                       ( Printf.sprintf "(%s needs %s)" t set,
-                         March_errors.Errors.fix
-                           (March_errors.Errors.FReplace { span = sp; text = Printf.sprintf "(%s needs %s)" t set }) )
+                     let text = Printf.sprintf "(%s needs %s)" t set in
+                     let res = March_errors.Errors.FReplace { span = sp; text } in
+                     (* A set naming a pending parameter variable needs that
+                        parameter's edit in the same fix, or the variable is
+                        bound nowhere. *)
+                     if Hashtbl.mem fix_params key then
+                       Option.map
+                         (fun (f : March_errors.Errors.fix) ->
+                            (text, March_errors.Errors.fix (March_errors.Errors.FMulti (March_errors.Errors.fix_edits f.edit @ [ res ]))))
+                         (callee_fix key g)
+                     else Some (text, March_errors.Errors.fix res)
                    | _ -> None
                  in
                  let positions =

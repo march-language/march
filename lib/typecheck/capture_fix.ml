@@ -9,6 +9,10 @@ module Ast = March_ast.Ast
 
 let cache : (string, string array option) Hashtbl.t = Hashtbl.create 8
 
+(* Forget every file read: each analysis reads the source afresh (the editor's
+   process lives across saves). *)
+let reset () = Hashtbl.reset cache
+
 let lines (file : string) : string array option =
   match Hashtbl.find_opt cache file with
   | Some l -> l
@@ -56,10 +60,25 @@ let word_at (ls : string array) ((l, c) : pos) : string option =
     if !e = c then None else Some (String.sub line c (!e - c))
 
 (* The position just after the last non-blank character before [p]. *)
+(* Where line [l]'s code ends: before a `--` comment outside a string. *)
+let code_end (ls : string array) (l : int) : int =
+  let line = ls.(l - 1) in
+  let n = String.length line in
+  let rec go c in_str =
+    if c >= n then n
+    else
+      let ch = line.[c] in
+      if in_str then if ch = '\\' then go (c + 2) true else go (c + 1) (ch <> '"')
+      else if ch = '"' then go (c + 1) true
+      else if ch = '-' && c + 1 < n && line.[c + 1] = '-' then c
+      else go (c + 1) false
+  in
+  go 0 false
+
 let trim_back (ls : string array) ((l, c) : pos) : pos =
   let rec go l c =
     if c > 0 && (ls.(l - 1).[c - 1] = ' ' || ls.(l - 1).[c - 1] = '\t') then go l (c - 1)
-    else if c = 0 && l > 1 then go (l - 1) (String.length ls.(l - 2))
+    else if c = 0 && l > 1 then go (l - 1) (code_end ls (l - 1))
     else (l, c)
   in
   go l c
@@ -78,18 +97,23 @@ let slice (ls : string array) ((l1, c1) : pos) ((l2, c2) : pos) : string option 
 
 (* The end of a parameter's written type: the last character before the `,`
    or `)` that ends it at depth 0, starting after its name. *)
-let param_type_end ~(name : Ast.span) : Ast.span option =
+let param_type_end ~(name : Ast.span) ~(text : string) : Ast.span option =
   match lines name.Ast.file with
-  | None -> None
-  | Some ls ->
+  | Some ls
+    when name.Ast.start_line >= 1 && name.Ast.start_line <= Array.length ls
+         && word_at ls (name.Ast.start_line, name.Ast.start_col) = Some text ->
     let depth = ref 0 and found = ref None in
-    scan ls (name.Ast.end_line, name.Ast.end_col) (fun p ch ->
+    scan ls (name.Ast.end_line, name.Ast.end_col) (fun ((l, c) as p) ch ->
         match ch with
         | '(' | '[' | '{' -> incr depth; true
         | ')' | ']' | '}' when !depth > 0 -> decr depth; true
         | ',' | ')' when !depth = 0 -> found := Some (trim_back ls p); false
+        (* a default value (`f : T \\ v`) ends the type *)
+        | '\\' when !depth = 0 && c + 1 < String.length ls.(l - 1) && ls.(l - 1).[c + 1] = '\\' ->
+          found := Some (trim_back ls p); false
         | _ -> true);
     Option.map (at name.Ast.file) !found
+  | _ -> None
 
 type header = {
   h_file : string;
@@ -102,8 +126,13 @@ type header = {
 (* The header after a parameter list: the `:`, `needs` and `do` at depth 0. *)
 let header ~(params : Ast.span) : header option =
   match lines params.Ast.file with
-  | None -> None
-  | Some ls ->
+  | Some ls
+    (* A parameter list starts with `(`: a guarded, pattern or
+       default-argument function's clause carries the whole declaration's
+       span instead, and a source changed since parsing may not match. *)
+    when params.Ast.start_line >= 1 && params.Ast.start_line <= Array.length ls
+         && params.Ast.start_col < String.length ls.(params.Ast.start_line - 1)
+         && ls.(params.Ast.start_line - 1).[params.Ast.start_col] = '(' ->
     let depth = ref 0 and colon = ref None and needs = ref None and stop = ref None in
     scan ls (params.Ast.end_line, params.Ast.end_col) (fun ((l, c) as p) ch ->
         match ch with
@@ -121,6 +150,7 @@ let header ~(params : Ast.span) : header option =
          { h_file = params.Ast.file; h_params_end = (params.Ast.end_line, params.Ast.end_col); h_colon = !colon;
            h_needs = !needs; h_do = d })
       !stop
+  | _ -> None
 
 (* The result type's text and span, when written on one line. *)
 let result_type (h : header) : (string * Ast.span) option =
