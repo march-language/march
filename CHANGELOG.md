@@ -19,6 +19,8 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-11-30
+
 ### Changed
 
 - **`forge notebook serve` runs a notebook in its project.** It finds the nearest
