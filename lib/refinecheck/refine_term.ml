@@ -632,6 +632,19 @@ let build_graph ?type_map ~(file_mod : string) (decls : A.decl list) : graph =
         | A.DMod (name, _, inner, _) ->
           List.iter (fun p -> Hashtbl.replace mod_paths (p ^ name.A.txt ^ ".") ()) prefixes;
           register scope (mod_path ^ name.A.txt ^ ".") inner
+        (* A type's field refinements: their calls are predicate sites too
+           ([pred_sites]), so `{ v : {(Int, Int) | Tuple.first(_) > 0} }`
+           reflects `Tuple.first` at every construction, as a parameter's
+           refinement does (todo 2026-10-31-reflection-encoder-gaps). *)
+        | A.DType (_, name, _, A.TDRecord fields, _) | A.DAlwaysLinearType (_, name, _, A.TDRecord fields, _) ->
+          pending :=
+            `Tys
+              ( List.map (fun (f : A.field) -> f.A.fld_ty) fields,
+                List.map (fun (f : A.field) -> f.A.fld_name.A.txt) fields,
+                name.A.span.A.file, scope )
+            :: !pending
+        | A.DType (_, name, _, A.TDVariant vs, _) | A.DAlwaysLinearType (_, name, _, A.TDVariant vs, _) ->
+          pending := `Tys (List.concat_map (fun (v : A.variant) -> v.A.var_args) vs, [], name.A.span.A.file, scope) :: !pending
         | _ -> ())
       decls
   in
@@ -1032,6 +1045,13 @@ let build_graph ?type_map ~(file_mod : string) (decls : A.decl list) : graph =
         Option.iter
           (fun (e, fields) -> walk ~src:id ~owner ~lam:false (bind_vars SM.empty ("state" :: fields)) e)
           inv
+      | `Tys (tys, fields, file, scope) ->
+        cur := scope;
+        cur_file := file;
+        set_measure := false;
+        in_lemma := false;
+        (* A sibling field named in a field's refinement is a value. *)
+        List.iter (pred_ty (bind_vars SM.empty fields)) tys
       | `Expr (id, (owner : owner), scope) ->
         cur := scope;
         cur_file := "";

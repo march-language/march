@@ -721,6 +721,39 @@ let test_spawn_via_value_every_runtime () =
 end
 |}))
 
+(* A generic function's self-recursive local helper that captures is split
+   into a wrapper and a body bound beside it.  Mono must specialize the two
+   together: the body once stayed generic, so a [HashMap] with Int keys ran
+   the code for String keys (a compiled binary crashed in the string hash). *)
+let test_capture_generic_local_fn_every_runtime () =
+  List.iter
+    (fun (mode, outs) ->
+       (* The JavaScript target has no [hash] builtins, so no [HashMap]. *)
+       if mode <> "js" then
+         List.iter (fun out -> Alcotest.(check string) mode "300 300 300\n" out) outs)
+    (Test_authority_differential.run_modes ~envs:[ "" ]
+       ~src:{|mod GenericCapture do
+  needs IO.Console
+
+  pfn strs() : Int do
+    let m = HashMap.from_list(List.map(List.range(0, 300), fn i -> ("k" ++ int_to_string(i), i)))
+    HashMap.size(m)
+  end
+
+  pfn ints() : Int do
+    let m = HashMap.from_list(List.map(List.range(0, 300), fn i -> (i, true)))
+    List.length(List.filter(List.range(0, 300), fn i -> Option.is_some(HashMap.get(m, i))))
+  end
+
+  fn main() do
+    let line = restrict IO.Console do
+      int_to_string(strs()) ++ " " ++ int_to_string(ints()) ++ " " ++ int_to_string(strs())
+    end
+    println(line)
+  end
+end
+|})
+
 (* ── restrict blocks (ocap phase 5, Task 4) ───────────────────────────
 
    [Lower] lowers a [restrict] to a frame around its body, its layer built
@@ -1504,6 +1537,8 @@ let tests =
           `Quick test_fn_value_every_runtime;
         Alcotest.test_case "a function value runs under the authority it was made under" `Quick
           test_capture_every_runtime;
+        Alcotest.test_case "a generic local fn that captures is specialized in every native runtime" `Quick
+          test_capture_generic_local_fn_every_runtime;
         Alcotest.test_case "an actor spawned through a function value runs under the frame, interp = compiled"
           `Quick test_spawn_via_value_every_runtime ] );
     ( "auth_rt_restrict",

@@ -30,6 +30,16 @@ git log is authoritative for exact commits.
   `capture_set_misplaced`. A public function that keeps a handle parameter it does not name in
   its result type gets the warning `capture_borrow_escape`. Nothing that compiled before is
   rejected. See "Writing capture sets in a public signature" in the capabilities reference.
+- **Browser wasm32 builds run pure-March numeric code.** The freestanding
+  runtime now supplies Float boxes, `NativeArray` float and int arrays,
+  user `panic`, and the 128-bit multiply that checked `Int` multiplication
+  needs, so a library such as an anomaly detector builds for the browser
+  without the embedder writing runtime C. With `-DMARCH_WASM_HOST_MATH`
+  every `Math` function without a Wasm instruction (`log`, `exp`, `pow`,
+  `tan`, …) is a `math.<name>` host import, not only `sin` and `cos`.
+  Without `-DMARCH_WASM_ARRAY_RC` a native-array setter copies, since
+  nothing says whether the array is shared; with it, a sole owner is
+  updated in place.
 
 ### Changed
 
@@ -57,6 +67,27 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A generic local function no longer runs another type's code in programs
+  with run-time authority frames.** When any function in a compiled program had
+  a frame (a `restrict` block, or a function-level `needs` clause that reaches
+  an actor spawn or a function value, in a dependency too), a generic function's
+  self-recursive local helper could be left unspecialized: `HashMap.from_list`
+  with `Int` keys ran the `String` key code and crashed in the string hash, and
+  a smaller program failed to link (`use of undefined value '@hash'`).
+- **The refinement checker proves tuple contracts it used to skip.** A tuple return
+  refinement (`fn mk(x : Int) : {(Int, Int) | Tuple.first(_) == x}`) is now checked: proved,
+  or reported as `return_refinement_violated`, and once proved it is a fact at every call.
+  A tuple literal that names a variable (`need(x, (x, 0))`) now reaches a predicate that
+  calls a function, and a call in a record field's refinement
+  (`type Box = { v : {(Int, Int) | Tuple.first(_) > 0} }`) is checked at every construction.
+  All three were skipped as unreflectable.
+
+- **Compiled programs on Linux no longer abort when they free an object larger than
+  1 GiB.** Freeing it printed `free(): invalid pointer` and killed the process, for
+  example when a program dropped a model's weight matrix. The allocator places
+  objects that large near the top of the address space on Linux, where March's
+  check for which allocator owns a pointer did not look, so the object went to the
+  C library's `free`. macOS was not affected.
 - **A `let` at the REPL runs its right-hand side once.** Under the REPL JIT a simple
   `let` binding was compiled and run, then evaluated again by the interpreter to
   display it, so its effects happened twice: `let x = println("a")` printed `a`

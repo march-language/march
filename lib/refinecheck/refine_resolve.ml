@@ -836,7 +836,64 @@ let rec reflect_scalar
          | None -> []
        in
        Some (c, (nm, sort) :: !extra, assumptions)
+     (* A proved TUPLE contract, at the instance sort this position expects
+        (`$Tup2(Int, Int)`); its marker names only the datatype. *)
+     | Some (b, q, Some m) when (match sort with Smt.SData (a, _) -> a = m && is_tuple_adt m | _ -> false) ->
+       incr ret_ctr;
+       let nm = Printf.sprintf "%s$tup%d" fname !ret_ctr in
+       let c = Smt.Const nm in
+       let extra = ref [] in
+       let rv n =
+         if n = b || n = "_" then Some c
+         else
+           match foreign_var n with
+           | Some (t, d) ->
+             if not (List.mem d !extra) then extra := d :: !extra;
+             Some t
+           | None -> None
+       in
+       let assumptions =
+         match smt_of ~resolve_var:rv ~resolve_measure:foreign_measure ~resolve_measure_call:foreign_measure_call q with
+         | Some qa -> [ qa ]
+         | None -> []
+       in
+       Some (c, (nm, sort) :: !extra, assumptions)
      | Some _ | None -> plain actual)
+  (* A tuple literal at its tuple datatype sort: the datatype's one
+     constructor over its components, each reflected through this function
+     at its own component sort, so `(x, 0)` keeps the caller's `x`.  [plain]
+     has no variable resolver, so before this arm any literal naming a
+     variable was unreflectable (todo 2026-10-31-reflection-encoder-gaps,
+     the tuple return). *)
+  | A.ETuple ((_ :: _ :: _ as xs), _) -> (
+    let n = List.length xs in
+    match sort with
+    | Smt.SData (adt, comps) when adt = Printf.sprintf "$Tup%d" n && List.length comps = n ->
+      (* A component with no translation (a call with no contract) is a
+         fresh constant nothing constrains.  Sound both ways: a proof then
+         holds for every value of it, and [check_call] reports a violation
+         only when the negated goal is valid, so for every value too. *)
+      let parts =
+        List.map2
+          (fun a s ->
+            match
+              reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field
+                ?foreign_len ~sort:s sc a
+            with
+            | Some p -> p
+            | None ->
+              incr ret_ctr;
+              let nm = Printf.sprintf "$tupc%d" !ret_ctr in
+              (Smt.Const nm, [ (nm, s) ], []))
+          xs comps
+      in
+      begin
+        Some
+          ( ctor_term adt (tuple_ctor n) (List.map (fun (t, _, _) -> t) parts),
+            List.concat_map (fun (_, d, _) -> d) parts,
+            List.concat_map (fun (_, _, a) -> a) parts )
+      end
+    | _ -> plain actual)
   | _ -> plain actual
 
 (* The registered ADT sort a constructor belongs to.  None when the name is

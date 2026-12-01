@@ -839,6 +839,14 @@ let unlowered_marker = "$march_unlowered"
     shared) and the JS emitter memoises.  The inliners leave the layer fn
     alone ([is_auth_layer_fn]) so that call survives to codegen. *)
 let auth_body_suffix = "$auth"
+
+(** The prefix [Auth_rt.captures] mints for the body of a self-recursive
+    local fn it splits from its wrapper ([$authbody<k>_<host>]); [Mono]
+    specializes the two together. *)
+let auth_capture_body_prefix = "authbody"
+
+let is_auth_capture_body (name : string) : bool =
+  String.starts_with ~prefix:("$" ^ auth_capture_body_prefix) name
 let auth_layer_suffix = "$auth_layer"
 let enter_fn_name = "Authority.enter_fn"
 let frame_in_force_name = "Authority.frame_in_force"
