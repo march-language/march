@@ -32,13 +32,19 @@ than one qualified impl, is left alone.  The impl naming rule is now one
 function, `impl_symbol_type_name`, shared by the pre-pass and
 `collect_iface_impls`.
 
+A variant has the converse problem at the top level.  The typechecker gives a
+variant with a reserved name (`Event`, which `JsonStream` also declares) its
+own identity, `App.Event` for one declared in the entry module, and recorded
+that; the impl is `JsonFrom$Event`.
+`Typecheck_nominal.path_name_of_identity` turns the identity back into the
+entry-relative path name before it is recorded.
+
 `to_json` was unaffected: it dispatches on its argument's type.
 
-Test: `test/native/from_json_colliding_name.march` (record, event decoder and
-variant), an interpreter/compiled parity rule in `test/dune`.
+Test: `test/native/from_json_colliding_name.march` (record, event decoder,
+variants nested and at the top level), an interpreter/compiled parity rule in `test/dune`.
 
 ## Not covered
 
-A `derive Json` type with a field of another derived type does not decode, in
-either mode and whatever the names: the nested `from_json` call's result type
-is never pinned, so no decode target is recorded.  Separate bug.
+A `derive Json` type with a field of another derived type did not decode,
+whatever the names; that is march#1381.

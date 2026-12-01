@@ -83,10 +83,45 @@ mod FromJsonCollidingName do
   type Msg = Inc | Add(Int) | Reset
   derive Json for Msg
 
+  -- Variants named like a stdlib type (`JsonStream.Event`), at the top level
+  -- and in a nested module: the typechecker gives each its own identity, and
+  -- the top-level one is not module-qualified in the symbol it names.
+  type Event = Started(Int) | Stopped
+  derive Json for Event
+
+  mod Logs do
+    type Event = Line(String) | Closed
+    derive Json for Event
+
+    fn decode(s : String) : String do
+      match Json.parse(s) do
+        Err(_) -> "parse-failed"
+        Ok(v) ->
+          let r : Result(Event, Json.DecodeError) = from_json(v)
+          match r do
+            Ok(Line(t)) -> "line " ++ t
+            Ok(Closed) -> "closed"
+            Err(_) -> "log-decode-failed"
+          end
+      end
+    end
+  end
+
   fn main() : Unit needs IO.Console do
     println(Counter.decode("{\"count\":6}"))
     println(Counter.decode_events("{\"count\":42}"))
     println(Light.decode("{\"tag\":\"Dim\",\"0\":3}"))
+    println(Logs.decode("{\"tag\":\"Line\",\"0\":\"hi\"}"))
+    match Json.parse("{\"tag\":\"Started\",\"0\":5}") do
+      Err(_) -> println("parse-failed")
+      Ok(v) ->
+        let e : Result(Event, Json.DecodeError) = from_json(v)
+        match e do
+          Ok(Started(n)) -> println("started " ++ to_string(n))
+          Ok(Stopped) -> println("stopped")
+          Err(_) -> println("event-decode-failed")
+        end
+    end
     match Json.parse("{\"tag\":\"Add\",\"0\":2}") do
       Err(_) -> println("parse-failed")
       Ok(v) ->
