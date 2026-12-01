@@ -258,6 +258,70 @@ let s3 =
         expect out ~line:5 ~callee:"swap_swap" "proved";
         U.not_proved out ~line:7 ~callee:"swap_id_bad") ]
 
+(* Reflection encoder gaps (todo 2026-10-31-reflection-encoder-gaps): a tuple
+   RETURN refinement was `unreflectable-subject`, a tuple literal naming a
+   variable did not reflect as an argument, and a call in a record field's
+   refinement (`Tuple.first(_)`) was never resolved to its logic symbol.  Each
+   accept case has a reject control on the same shape. *)
+let encoder_gaps =
+  let m name body = "mod " ^ name ^ " do\n" ^ body ^ "end\n" in
+  [ gated "a tuple return refinement is proved, and a false one is violated" (fun () ->
+        let out =
+          run
+            (m "G1"
+               "  fn mk(x : Int) : {(Int, Int) | Tuple.first(_) == x} do (x, 0) end\n\
+               \  fn bad(x : Int) : {(Int, Int) | Tuple.first(_) == x} do (x + 1, 0) end\n\
+               \  fn opq(x : Int) : Int do string_byte_length(int_to_string(x)) end\n\
+               \  fn mk2(x : Int) : {(Int, Int) | Tuple.first(_) == x} do (x, opq(x)) end\n")
+        in
+        expect out ~line:2 ~callee:"mk" "proved";
+        expect out ~line:3 ~callee:"bad" "violated";
+        expect out ~line:5 ~callee:"mk2" "proved";
+        if not (contains out "return_refinement_violated") then
+          Alcotest.failf "no return_refinement_violated diagnostic for `bad`:\n%s" out);
+    gated "a tuple literal argument reaches a reflected call in the predicate" (fun () ->
+        let out =
+          run
+            (m "G2"
+               "  fn fst(t : (Int, Int)) : Int do\n\
+               \    match t do\n\
+               \      (a, _) -> a\n\
+               \    end\n\
+               \  end\n\
+               \  fn need(x : Int, _p : {(Int, Int) | fst(_) == x}) : Int do x end\n\
+               \  fn ok(x : Int) : Int do need(x, (x, 0)) end\n\
+               \  fn bad(x : Int) : Int do need(x, (x + 1, 0)) end\n")
+        in
+        expect out ~line:8 ~callee:"need" "proved";
+        expect out ~line:9 ~callee:"need" "violated");
+    gated "a proved tuple return is a fact at its callers" (fun () ->
+        let out =
+          run
+            (m "G3"
+               "  fn opq(x : Int) : Int do string_byte_length(int_to_string(x)) end\n\
+               \  fn mk(x : Int) : {(Int, Int) | Tuple.first(_) == x} do (x, opq(x)) end\n\
+               \  fn need(x : Int, _p : {(Int, Int) | Tuple.first(_) == x}) : Int do x end\n\
+               \  fn ok(y : Int) : Int do need(y, mk(y)) end\n\
+               \  fn bad(y : Int) : Int do need(y + 1, mk(y)) end\n\
+               \  fn first_is(y : Int) : {Int | _ == y} do Tuple.first(mk(y)) end\n")
+        in
+        expect out ~line:3 ~callee:"mk" "proved";
+        expect out ~line:5 ~callee:"need" "proved";
+        expect out ~line:6 ~callee:"need" "violated";
+        expect out ~line:7 ~callee:"first_is" "proved");
+    gated "a reflected call in a tuple-typed record field's refinement" (fun () ->
+        let out =
+          run
+            (m "G4"
+               "  type Box = { v : {(Int, Int) | Tuple.first(_) > 0} }\n\
+               \  fn ok() : Box do { v: (1, 0) } end\n\
+               \  fn bad() : Box do { v: (0, 0) } end\n\
+               \  fn okx(x : {Int | _ > 0}) : Box do { v: (x, 0) } end\n")
+        in
+        expect out ~line:3 ~callee:"Box" "proved";
+        expect out ~line:4 ~callee:"Box" "violated";
+        expect out ~line:5 ~callee:"Box" "proved") ]
+
 (* `cap verified` stdlib modules (2026-11-07 pass): every module that declares it
    must check clean as its own entry, the way its `cap verified` claim was
    measured; nothing else enforced a stdlib module's claim (stdlib diagnostics are

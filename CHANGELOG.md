@@ -45,6 +45,14 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **The refinement checker proves tuple contracts it used to skip.** A tuple return
+  refinement (`fn mk(x : Int) : {(Int, Int) | Tuple.first(_) == x}`) is now checked: proved,
+  or reported as `return_refinement_violated`, and once proved it is a fact at every call.
+  A tuple literal that names a variable (`need(x, (x, 0))`) now reaches a predicate that
+  calls a function, and a call in a record field's refinement
+  (`type Box = { v : {(Int, Int) | Tuple.first(_) > 0} }`) is checked at every construction.
+  All three were skipped as unreflectable.
+
 - **Compiled programs on Linux no longer abort when they free an object larger than
   1 GiB.** Freeing it printed `free(): invalid pointer` and killed the process, for
   example when a program dropped a model's weight matrix. The allocator places
