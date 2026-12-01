@@ -1,0 +1,10 @@
+mod Main do
+  pfn twice(f : Int -> Int needs c, x : Int) : Int do
+    f(f(x))
+  end
+
+  fn main() do
+    let _ = twice(fn n -> n + 1, 1)
+    ()
+  end
+end

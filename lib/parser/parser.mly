@@ -471,6 +471,21 @@
       let inner = build_with rest body else_arms sp in
       let ok_br = { branch_pat = pat; branch_guard = None; branch_body = inner } in
       EMatch (e, ok_br :: else_arms, sp)
+
+(* `a -> b -> c needs S` is `a -> (b -> c needs S)`: a set binds to the
+   nearest arrow (design §4.1).  On a type that is not an arrow it is the
+   value's own set: `(Client needs S)`. *)
+let rec attach_needs (t : ty) (es : needs_elem list) : ty =
+  match t with
+  | TyArrow (a, (TyArrow _ as r)) -> TyArrow (a, attach_needs r es)
+  | t -> TyNeeds (t, es)
+
+(* The two halves of a parsed function clause: its capabilities (a run-time
+   limit, as before), and its capture variables (ocap phase 8c), which ride in
+   the attributes as "needs_var:<name>" ([Ast.needs_vars_of_attrs]). *)
+let needs_caps nc = Option.bind nc fst
+let needs_var_attrs nc =
+  match nc with Some (_, vs) -> List.map (fun v -> "needs_var:" ^ v) vs | None -> []
 %}
 
 %token <int> INT
@@ -851,12 +866,12 @@ fn_decl:
       | DFn (def, span) -> DFn ({ def with fn_attrs = "ghost" :: def.fn_attrs }, span)
       | d -> d }
   | FN; name = fn_decl_name; _lp = LPAREN; params = separated_list(COMMA, fn_param); _rp = RPAREN;
-    ret = option(ret_annot); needs = option(fn_needs_clause); guard = option(when_guard);
+    ret = option(ret_annot); nc = option(fn_needs_clause); guard = option(when_guard);
     DO; body = block_body; END
     { DFn ({ fn_name = name;
              fn_vis = Public;
              fn_doc = None;
-             fn_attrs = [];
+             fn_attrs = needs_var_attrs nc;
              fn_ret_ty = ret;
              fn_clauses = [{ fc_params = params;
                              fc_guard = guard;
@@ -864,17 +879,17 @@ fn_decl:
                              fc_span = mk_span ($loc);
                              fc_params_span =
                                mk_span ($startpos(_lp), $endpos(_rp)) }];
-             fn_bounds = []; fn_attr_args = []; fn_needs = needs },
+             fn_bounds = []; fn_attr_args = []; fn_needs = needs_caps nc },
            mk_span ($loc)) }
   | FN; name = fn_decl_name;
     LBRACKET; bounds = separated_nonempty_list(COMMA, fn_bound_param); RBRACKET;
     _lp = LPAREN; params = separated_list(COMMA, fn_param); _rp = RPAREN;
-    ret = option(ret_annot); needs = option(fn_needs_clause); guard = option(when_guard);
+    ret = option(ret_annot); nc = option(fn_needs_clause); guard = option(when_guard);
     DO; body = block_body; END
     { DFn ({ fn_name = name;
              fn_vis = Public;
              fn_doc = None;
-             fn_attrs = [];
+             fn_attrs = needs_var_attrs nc;
              fn_ret_ty = ret;
              fn_clauses = [{ fc_params = params;
                              fc_guard = guard;
@@ -882,15 +897,15 @@ fn_decl:
                              fc_span = mk_span ($loc);
                              fc_params_span =
                                mk_span ($startpos(_lp), $endpos(_rp)) }];
-             fn_bounds = bounds; fn_attr_args = []; fn_needs = needs },
+             fn_bounds = bounds; fn_attr_args = []; fn_needs = needs_caps nc },
            mk_span ($loc)) }
   | PFN; name = fn_decl_name; _lp = LPAREN; params = separated_list(COMMA, fn_param); _rp = RPAREN;
-    ret = option(ret_annot); needs = option(fn_needs_clause); guard = option(when_guard);
+    ret = option(ret_annot); nc = option(fn_needs_clause); guard = option(when_guard);
     DO; body = block_body; END
     { DFn ({ fn_name = name;
              fn_vis = Private;
              fn_doc = None;
-             fn_attrs = [];
+             fn_attrs = needs_var_attrs nc;
              fn_ret_ty = ret;
              fn_clauses = [{ fc_params = params;
                              fc_guard = guard;
@@ -898,17 +913,17 @@ fn_decl:
                              fc_span = mk_span ($loc);
                              fc_params_span =
                                mk_span ($startpos(_lp), $endpos(_rp)) }];
-             fn_bounds = []; fn_attr_args = []; fn_needs = needs },
+             fn_bounds = []; fn_attr_args = []; fn_needs = needs_caps nc },
            mk_span ($loc)) }
   | PFN; name = fn_decl_name;
     LBRACKET; bounds = separated_nonempty_list(COMMA, fn_bound_param); RBRACKET;
     _lp = LPAREN; params = separated_list(COMMA, fn_param); _rp = RPAREN;
-    ret = option(ret_annot); needs = option(fn_needs_clause); guard = option(when_guard);
+    ret = option(ret_annot); nc = option(fn_needs_clause); guard = option(when_guard);
     DO; body = block_body; END
     { DFn ({ fn_name = name;
              fn_vis = Private;
              fn_doc = None;
-             fn_attrs = [];
+             fn_attrs = needs_var_attrs nc;
              fn_ret_ty = ret;
              fn_clauses = [{ fc_params = params;
                              fc_guard = guard;
@@ -916,7 +931,7 @@ fn_decl:
                              fc_span = mk_span ($loc);
                              fc_params_span =
                                mk_span ($startpos(_lp), $endpos(_rp)) }];
-             fn_bounds = bounds; fn_attr_args = []; fn_needs = needs },
+             fn_bounds = bounds; fn_attr_args = []; fn_needs = needs_caps nc },
            mk_span ($loc)) }
   | FN; _n = fn_decl_name; LPAREN; _ps = separated_list(COMMA, fn_param); RPAREN; error
     { error_raise
@@ -935,17 +950,17 @@ when_guard:
 (** Function parameters: can be patterns (for head matching) or named params. *)
 fn_param:
   | p = pattern { FPPat p }
-  | name = soft_lower_name; COLON; t = ty
+  | name = soft_lower_name; COLON; t = ty_needs
     { FPNamed { param_name = name; param_ty = Some t; param_lin = Unrestricted } }
-  | LINEAR; name = soft_lower_name; COLON; t = ty
+  | LINEAR; name = soft_lower_name; COLON; t = ty_needs
     { FPNamed { param_name = name; param_ty = Some t; param_lin = Linear } }
-  | AFFINE; name = soft_lower_name; COLON; t = ty
+  | AFFINE; name = soft_lower_name; COLON; t = ty_needs
     { FPNamed { param_name = name; param_ty = Some t; param_lin = Affine } }
-  | GHOST; name = soft_lower_name; COLON; t = ty
+  | GHOST; name = soft_lower_name; COLON; t = ty_needs
     { FPNamed { param_name = name; param_ty = Some t; param_lin = Ghost } }
   | name = soft_lower_name; DSLASH; default_e = expr
     { FPDefault ({ param_name = name; param_ty = None; param_lin = Unrestricted }, default_e) }
-  | name = soft_lower_name; COLON; t = ty; DSLASH; default_e = expr
+  | name = soft_lower_name; COLON; t = ty_needs; DSLASH; default_e = expr
     { FPDefault ({ param_name = name; param_ty = Some t; param_lin = Unrestricted }, default_e) }
 
 let_decl:
@@ -1124,7 +1139,7 @@ actor_init:
     { ([], e) }
 
 init_param:
-  | name = soft_lower_name; COLON; t = ty
+  | name = soft_lower_name; COLON; t = ty_needs
     { { param_name = name; param_ty = Some t; param_lin = Unrestricted } }
   | name = soft_lower_name; error
     { error_raise
@@ -1526,8 +1541,21 @@ upper_dot_path:
     [needs] ([scoped_cap_path]); a scope is enforced at run time
     (ocap phase 4). *)
 fn_needs_clause:
-  | NEEDS; LPAREN; RPAREN { ([], mk_span ($loc)) }
-  | NEEDS; caps = separated_nonempty_list(COMMA, scoped_cap_path) { (caps, mk_span ($loc)) }
+  | NEEDS; es = separated_nonempty_list(COMMA, clause_elem)
+    { (* ocap phase 8c: a capture variable in the clause says the function may
+         run what that value carries (design §4.3).  It has no run-time
+         meaning, so it rides in an attribute, and a clause of variables
+         alone sets no limit (`needs c` is not `needs ()`); `needs (), c`
+         limits the function's own reach to nothing. *)
+      let caps = List.concat_map (function `Caps cs -> cs | `Var _ -> []) es in
+      let vars = List.filter_map (function `Var (n : name) -> Some n.txt | `Caps _ -> None) es in
+      let has_caps = List.exists (function `Caps _ -> true | `Var _ -> false) es in
+      ((if has_caps then Some (caps, mk_span ($loc)) else None), vars) }
+
+clause_elem:
+  | LPAREN; RPAREN { `Caps [] }
+  | p = scoped_cap_path { `Caps [ p ] }
+  | n = lower_name { `Var n }
 
 (** An interface method's bound, [fn m : t needs A.B, C]: plain capability
     paths only.  It bounds other modules' impls statically and is never a
@@ -1893,6 +1921,25 @@ ty:
   | t = ty_nat_add ARROW u = ty { abstract_definer_arrow t u $startpos(u) }
   | t = ty_nat_add { t }
 
+(* A type that may carry a written capture set (ocap phase 8c): a
+   parameter's or a field's type, and inside parentheses.  Not a return type
+   or a let annotation directly: there a bare trailing `needs` is the
+   function's clause, so a result's own set is written `: (T needs S)`.  One
+   element bare, several in parentheses, so a set never runs into the commas
+   of the list it sits in: `f : a -> b needs (c, IO.Console), x : Int`. *)
+ty_needs:
+  | t = ty { t }
+  | t = ty; n = needs_set { attach_needs t n }
+
+needs_set:
+  | NEEDS; LPAREN; RPAREN { [] }
+  | NEEDS; e = needs_elem { [ e ] }
+  | NEEDS; LPAREN; es = separated_nonempty_list(COMMA, needs_elem); RPAREN { es }
+
+needs_elem:
+  | n = lower_name { NeedsVar n }
+  | p = scoped_cap_path { NeedsScope (fst p, snd p) }
+
 ty_nat_add:
   | a = ty_nat_add PLUS b = ty_nat_mul { TyNatOp (NatAdd, a, b) }
   | t = ty_nat_mul { t }
@@ -1934,6 +1981,7 @@ ty_atom:
   | SCOPED; t = ty_atom { TyScoped t }
   | LPAREN; RPAREN { TyTuple [] }
   | LPAREN; t = ty; RPAREN { t }
+  | LPAREN; t = ty; n = needs_set; RPAREN { attach_needs t n }
   | LPAREN; t = ty; COMMA; ts = separated_nonempty_list(COMMA, ty); RPAREN
     { TyTuple (t :: ts) }
   (* Refinement type, no binder: { Int | _ >= 0 }, { List(a) | len(_) > 0 }.
@@ -1963,14 +2011,14 @@ refine_pred:
             mk_span $loc) }
 
 ty_record_field:
-  | name = lower_name; COLON; t = ty { (name, t) }
+  | name = lower_name; COLON; t = ty_needs { (name, t) }
 
 dotted_upper_tail:
   | id = upper_name { [id] }
   | id = upper_name; DOT; rest = dotted_upper_tail { id :: rest }
 
 variant:
-  | name = upper_name; LPAREN; args = separated_nonempty_list(COMMA, ty); RPAREN
+  | name = upper_name; LPAREN; args = separated_nonempty_list(COMMA, ty_needs); RPAREN
     { { var_name = name; var_args = args; var_vis = Public } }
   | name = upper_name
     { { var_name = name; var_args = []; var_vis = Public } }
@@ -1980,23 +2028,23 @@ variant:
     { { var_name = mk_name a $loc; var_args = []; var_vis = Public } }
 
 field:
-  | name = lower_name; COLON; t = ty
+  | name = lower_name; COLON; t = ty_needs
     { { fld_name = name; fld_ty = t; fld_lin = Unrestricted } }
-  | LINEAR; name = lower_name; COLON; t = ty
+  | LINEAR; name = lower_name; COLON; t = ty_needs
     { { fld_name = name; fld_ty = t; fld_lin = Linear } }
-  | AFFINE; name = lower_name; COLON; t = ty
+  | AFFINE; name = lower_name; COLON; t = ty_needs
     { { fld_name = name; fld_ty = t; fld_lin = Affine } }
 
 param:
-  | name = soft_lower_name; COLON; t = ty
+  | name = soft_lower_name; COLON; t = ty_needs
     { { param_name = name; param_ty = Some t; param_lin = Unrestricted } }
   | name = soft_lower_name
     { { param_name = name; param_ty = None; param_lin = Unrestricted } }
   | UNDERSCORE
     { { param_name = mk_name "_" $loc; param_ty = None; param_lin = Unrestricted } }
-  | LINEAR; name = soft_lower_name; COLON; t = ty
+  | LINEAR; name = soft_lower_name; COLON; t = ty_needs
     { { param_name = name; param_ty = Some t; param_lin = Linear } }
-  | AFFINE; name = soft_lower_name; COLON; t = ty
+  | AFFINE; name = soft_lower_name; COLON; t = ty_needs
     { { param_name = name; param_ty = Some t; param_lin = Affine } }
 
 (* ---- Expressions ---- *)

@@ -1859,6 +1859,46 @@ end
 `scoped` is written only there (anywhere else is `scoped_misplaced`), and it is an ordinary
 name outside a type.
 
+### Writing capture sets in a public signature
+
+A public function can say in its signature what the function values it takes and returns may
+capture. A set is written with `needs` inside a type:
+
+```text
+fn each(xs : List(a), f : a -> b needs c) : () needs c do ... end
+fn compose(f : b -> d needs p, g : a -> b needs q) : (a -> d needs (p, q)) do ... end
+fn new() : (Client needs IO.NetConnect("api.weather.com/v1/")) do ... end
+fn apply(f : Int -> Int needs IO.Console, x : Int) : Int do ... end
+type Sink = Sink(String -> Result((), CapError) needs IO.Console)
+```
+
+- `needs` binds to the nearest arrow: `a -> b -> c needs S` is `a -> (b -> c needs S)`.
+- One element is written bare, several in parentheses: `needs c`, `needs (c, IO.Console)`;
+  `needs ()` is the empty set. An element is a scope, a **capture variable** (any lower-case
+  name, standing for whatever the value bound to it carries), or the name of one of the
+  function's parameters.
+- A set on the **result** type goes in parentheses, `: (Client needs S)`: a bare `needs` after
+  the result type is still the function's own clause.
+- The clause takes capture variables too. `fn each(...) : () needs c` says that calling `each`
+  may run what `f` carries. A clause of variables alone sets **no** run-time limit; write
+  `needs (), c` to also limit the function's own reach to nothing.
+
+The compiler checks what is written:
+
+- **A written result set must cover what the body returns** (`capture_exceeds_signature`): the
+  scopes the returned value reaches, and the variable of every parameter whose function it runs.
+- **A value passed to a parameter, or put in a field, whose type writes scopes alone** must stay
+  inside them (`capture_exceeds_param`). A set with a variable in it accepts anything.
+- **A public function's handle parameter is borrowed** (`capture_borrow_escape`, a warning in this
+  release): the function may use it, not keep it. To hand it back inside the result, name the
+  parameter on a written result type: `fn reader(h : File.Handle) : (Reader needs h)`.
+- **A set written anywhere else** (a private function, a `let` annotation, a lambda's parameter)
+  is `capture_set_misplaced`: those sets are inferred.
+
+A bare arrow or an unannotated parameter in a public signature is still inferred in this
+release. Making a bare arrow mean "captures nothing", and requiring a public function that calls
+a parameter to say `needs c`, comes with the standard library's migration.
+
 ## Capability inference hints
 
 If you call a function that requires a `needs X` declaration but your module does not have one, the compiler emits a **hint** (not an error) pointing to the call site:

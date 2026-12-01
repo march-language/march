@@ -1532,6 +1532,10 @@ let rec surface_ty env ~(tvars : (string * ty) list ref) (s : Ast.ty) : ty =
   | Ast.TyLinear (lin, t) ->
     TLin (lin, surface_ty env ~tvars t)
 
+  (* A written capture set (ocap phase 8c) is the capture pass's business:
+     the HM type is the type it is written on. *)
+  | Ast.TyNeeds (t, _) -> surface_ty env ~tvars t
+
   | Ast.TyScoped t ->
     (* Desugar took every well-placed `scoped` out of the type (the callback
        parameter of a function's own parameter), so this one is misplaced. *)
@@ -1541,7 +1545,7 @@ let rec surface_ty env ~(tvars : (string * ty) list ref) (s : Ast.ty) : ty =
       | Ast.TyArrow (a, b) -> (match first_span a with Some s -> Some s | None -> first_span b)
       | Ast.TyTuple ts -> List.find_map first_span ts
       | Ast.TyRecord fs -> List.find_map (fun (_, t) -> first_span t) fs
-      | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> first_span t
+      | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) | Ast.TyRefine (t, _, _) -> first_span t
       | Ast.TyNatOp (_, a, _) -> first_span a
       | Ast.TyNat _ | Ast.TyChan _ -> None
     in

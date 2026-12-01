@@ -60,6 +60,16 @@ let is_handle (name : string) : bool = List.mem name handle_builtins
    treated the same way. *)
 let invariant_builtins = [ "Vault"; "Pid"; "Chan"; "Ref"; "Atomic"; "Array"; "MutArray"; "Cell"; "Stream" ]
 
+(* Whether a written type has a capture set anywhere in it (ocap phase 8c). *)
+let rec surface_has_needs (s : Ast.ty) : bool =
+  match s with
+  | Ast.TyNeeds _ -> true
+  | Ast.TyCon (_, ts) | Ast.TyTuple ts -> List.exists surface_has_needs ts
+  | Ast.TyArrow (a, b) -> surface_has_needs a || surface_has_needs b
+  | Ast.TyRecord fs -> List.exists (fun (_, t) -> surface_has_needs t) fs
+  | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> surface_has_needs t
+  | Ast.TyVar _ | Ast.TyNat _ | Ast.TyNatOp _ | Ast.TyChan _ -> false
+
 let rec surface_holds_arrow (s : Ast.ty) : bool * string list =
   (* (an arrow appears outside any type parameter, the type names referenced) *)
   match s with
@@ -73,7 +83,7 @@ let rec surface_holds_arrow (s : Ast.ty) : bool * string list =
   | Ast.TyRecord fs ->
     let rs = List.map (fun (_, t) -> surface_holds_arrow t) fs in
     (List.exists fst rs, List.concat_map snd rs)
-  | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> surface_holds_arrow t
+  | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) | Ast.TyRefine (t, _, _) -> surface_holds_arrow t
   | Ast.TyVar _ | Ast.TyNat _ | Ast.TyNatOp _ | Ast.TyChan _ -> (false, [])
 
 let bare (n : string) : string =
