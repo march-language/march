@@ -4765,6 +4765,26 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/nested_derive_json.expected native_nested_derive_json.out)))
 
+; ── `from_json` on a derived type that holds another derived type ──────────
+; The generated decoder's inner `from_json` call had no pinned result type, so
+; no dispatch target was recorded.  .expected is the interpreter's output.
+(rule
+ (targets native_nested_derive_from_json native_nested_derive_from_json.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/nested_derive_from_json.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_nested_derive_from_json
+        native/nested_derive_from_json.march)
+   (with-stdout-to native_nested_derive_from_json.out
+        (system "./native_nested_derive_from_json")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/nested_derive_from_json.expected native_nested_derive_from_json.out)))
+
 ; ── Regression: Actor.call replies must be correlation-checked ──
 ; A first call times out (its handler replies late); the caller then issues a
 ; second call. Without correlating the reply to the call that's actually
