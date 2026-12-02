@@ -374,3 +374,48 @@ happens either way. The stripped stdlib modules in the compile are `Crypto`, `Ht
 `Parser`, `Config`; `Forge` is not stripped there (the task modules are pruned) but is under
 `march check`. Details and the `Crypto` hazard:
 `specs/todos/2026-12-02-stdlib-shadowing-disables-typecheck-cache.md`.
+
+## 14. forgepm after the first fixes (re-measured, same day)
+
+Changes since §12:
+- **March #1390** (`ac317d9a`): `march check` caches per-file parse and desugar results in the
+  resolver (the plan in `specs/plans/2026-12-02-march-check-resolver-cache-plan.md`).
+- **forgepm `a7f7895`** (#46, #47): bastion 0.7.0, which renames `Crypto` and `Test` to
+  `Bastion.Crypto` and `Bastion.Test`; forgepm's `Config` becomes `Forgepm.Config`; march_doc's
+  `Parser` becomes `MarchDoc.Parser`. The only remaining stdlib name clash is the `Forge` task
+  modules, which the compile prunes and `march check` still sees.
+
+Three configurations, run back to back in this session (each in its own copy and `HOME`,
+`--opt 0`, z3 on), so they share the machine's drift:
+- **old / old**: compiler `69902fb8`, forgepm `f0ac6ac` (the §12 setup);
+- **old / new**: compiler `69902fb8`, forgepm `a7f7895`;
+- **#1390 / new**: compiler `69902fb8` plus `ac317d9a` only, forgepm `a7f7895`.
+
+Current `main` (`97981e8c`) could not be used: ocap phase 8c-2 (#1388, `e4a6618b`, "dependency
+code gets the same signature errors, no warning period") rejects conduit 0.2.0, bastion 0.7.0 and
+forgepm's own handlers (`` `conn` of `Conn.send_resp` takes a `Conn` that captures nothing, but … ``).
+
+`forge build` wall time, and its two compiler calls (check, then compile):
+
+| | old / old | old / new | #1390 / new |
+|---|---|---|---|
+| cold | 125.2 s (97.5 + 27.7) | 138.3 s (109.0 + 29.3) | **52.0 s** (20.8 + 31.2) |
+| nothing changed | 94.5 s (94.3 + 0.1) | 104.0 s (103.7 + 0.2) | **18.1 s** (17.9 + 0.1) |
+| one-line edit, run 1 | 115.9 s (93.3 + 22.6) | 119.6 s (98.8 + 20.8) | **37.9 s** (15.7 + 22.2) |
+| one-line edit, run 2 | 123.0 s (99.1 + 23.8) | 124.6 s (103.9 + 20.6) | **38.4 s** (16.7 + 21.7) |
+| peak RSS | 2.5 GB | 2.5 GB | **0.75 GB** |
+
+Reading it:
+- **The check went from ~95–104 s to ~16–18 s**, and its peak memory from 2.5 GB to 0.75 GB. An
+  edit-to-build round trip is ~3.1× faster; a no-change build ~5×.
+- **The renames took ~2–3 s off the compile step** (22.6–23.8 s → 20.6–20.8 s, old compiler),
+  in line with §13's 2–4.5 s estimate: the compile now uses the cached stdlib environment.
+- **The renames alone didn't help the old check:** old / new spent ~5–10 s more in it than
+  old / old (bastion 0.7.0 and the new forgepm are different code, and this machine drifts); the
+  check was bound by import resolution either way. Not investigated further.
+- **What's left per edit (~38 s):** the check (~16 s: typecheck, the two lowerings for contracts
+  and capabilities, and a from-scratch stdlib because of `Forge`), then the compile (~22 s:
+  ~6.5 s typecheck, ~6 s TIR, ~2 s emit, ~6 s clang). The check repeats work the compile does
+  (`specs/todos/2026-12-02-forge-build-typechecks-twice.md`), and a no-change build still pays it
+  because forge's check cache needs zero warnings
+  (`specs/todos/2026-12-02-forge-check-cache-needs-zero-warnings.md`).

@@ -140,8 +140,9 @@ S2 emitter units ──► S3 IR-keyed object cache ──► GATE ──► S4 
 ### S1a — forge's own overheads (days; the largest win for larger programs)
 
 Found on forgepm (baseline-4 §12), where they are ~80% of the edit-to-build wait:
-- **`march check` re-parses the library path once per file:** 104 s of a 125 s check.
-  `specs/todos/2026-12-02-march-check-resolves-imports-per-file.md`.
+- ~~**`march check` re-parses the library path once per file**~~: done, March #1390. On forgepm
+  the check went from ~95–104 s to ~16–18 s and `forge build` after an edit from ~120 s to
+  ~38 s (baseline-4 §14).
 - **forge's check cache needs zero warnings,** so a no-change `forge build` of a project with
   warnings re-runs the whole check. `specs/todos/2026-12-02-forge-check-cache-needs-zero-warnings.md`.
 - **Shadowing a stdlib module name turns off the stdlib typecheck cache** in both check and
@@ -152,8 +153,10 @@ Found on forgepm (baseline-4 §12), where they are ~80% of the edit-to-build wai
 - A **forgepm corpus** for `scripts/compile-time-bench.sh`: needs the dependencies vendored or
   fetched by git tag, since the registry client can't be reached through a proxy.
 
-Expected on forgepm: `forge build` after a one-line edit from ~150 s to ~45 s with the first two
-items, and to about the compile step (~25 s) if the check folds into it.
+Measured after the first item and the package renames (baseline-4 §14): `forge build` after a
+one-line edit ~38 s (check ~16 s + compile ~22 s), down from ~120 s; nothing changed ~18 s. The
+check cache and folding the check into the compile are what's left of S1a: about 22 s per edit,
+and close to nothing for a no-change build.
 
 ### S1 — Cheap wins for every compile (days)
 
