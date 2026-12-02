@@ -160,3 +160,57 @@ self time only):
 - P4 (skip emitting the stdlib unit) is lower priority: emission is ~1.9 s, and 0.2 s of that is
   the atom scan.
 - `--opt 2` splitting looks cheaper than feared (§6). The B5 gate still decides.
+
+## 9. How much of the front end and TIR time is stdlib work
+
+Measured afterwards on the same machine, at `--opt 0`, with the pinned z3 (4.16.0) on `MARCH_Z3`
+so the refinement checker runs as it does for users. Scratch probes (extra `--timings` stamps,
+and a per-function TIR node count written at every pipeline snapshot) were added for the
+measurement and then removed; nothing is committed.
+
+### Front end: ~1.4 s per warm leaf edit
+
+| step | time | whose work |
+|---|---|---|
+| parse, desugar, resolve imports (user file) | ~0.005 s | user |
+| `stdlib-load` (cached parsed stdlib) | ~0.08 s | stdlib |
+| loading the cached stdlib typecheck env (`get_stdlib_tc_env`) | 0.35–0.43 s | stdlib; 0.07–0.1 s of it is the cache key: `Marshal` + MD5 of the whole stdlib AST |
+| typechecking the user module against that env | ~0.2 s | user |
+| refinement check (`Refine_check`, stdlib bodies already skipped) | ~0.7 s | **fixed per compile**: a 6-line hello program also takes 0.65–0.73 s |
+| division/overflow safety, panic surface, cap inference | ~0.08 s | walks stdlib and user declarations |
+
+When the stdlib env cache misses (any compiler rebuild), typechecking the stdlib from scratch costs
+**2.7 s** once.
+
+### Whole-program TIR: ~5.0 s
+
+Each pass's time is the median over five warm runs. Its split is the stdlib/user share of TIR
+nodes in the pass's input. That is a proportional estimate, not a measurement of where each
+pass spends its time.
+
+| pass window | time | user | stdlib, not specialised | stdlib generics specialised here |
+|---|---|---|---|---|
+| lower | 0.50 s | 16% | 84% (incl. generic bodies before mono) | — |
+| TRMC + DCE + mono | 0.28 s | 16% | 84% | — |
+| fusion, defun | 0.07 s | 4% | 60% | 36% |
+| HOF spec … Perceus | 0.56 s | 3% | 51% | 46% |
+| drop, escape | 0.19 s | 5–6% | ~50% | ~44% |
+| **`Opt.run` (TIR optimiser) + DCE** | **2.28 s** | 5% | 53% | 42% |
+| alloc-contract, cas-hash | 1.16 s | 5% | 61% | 34% |
+| **total** | **5.0 s** | **0.3 s** | **3.0 s** | **1.7 s** |
+
+The TIR optimiser runs at every `--opt` level (`opt_enabled` is on unless `--no-opt`); `--opt`
+only changes clang's level. On topology it is the largest single TIR cost (1.7–2.1 s; DCE after it
+is ~0.05 s).
+
+### Totals for the topology leaf edit (front end + TIR, ~6.4 s)
+
+| | time | share |
+|---|---|---|
+| user code | ~0.5 s | ~8% |
+| stdlib, not specialised (could in principle be done once) | ~3.5 s | ~55% |
+| stdlib generics specialised for this program | ~1.7 s | ~27% |
+| fixed per compile (refinement setup) | ~0.7 s | ~11% |
+
+Read with §3: of the whole 11.8 s edit, user code accounts for roughly 1 s (front end, TIR, and
+the 0.27 s user-unit clang). The rest is stdlib work or fixed cost.
