@@ -2,8 +2,8 @@
 
 **Date:** 2026-12-02. Second draft, after an independent source-checked review found six blockers
 in the first (§10).
-**Status:** measured (`specs/plans/incremental-codegen-cas-baseline-4.md`). Nothing built. S1 can
-start now; S2 and S3 wait on go criterion 2 (§8.1); S4 onward waits on the gate after S3 (§8.2).
+**Status:** measured (`specs/plans/incremental-codegen-cas-baseline-4.md`). Nothing built. Go
+criterion 2 is answered (§1.1): S1–S3 can start. S4 onward follows the checkpoint after S3 (§8.2).
 **Parent:** `specs/plans/incremental-codegen-cas-plan.md`, Part B. This plan replaces its B2–B5
 path. Where the two disagree, this file is newer. Line anchors are from 2026-12-02.
 
@@ -26,6 +26,33 @@ Of the emitted IR, **93% is program-independent in principle**: monomorphic stdl
 and stdlib code that exists because of user code (baseline-4 §10). User code is ~8% of the front
 end and TIR work (§9). `forge build` and `forge test` compile at `--opt 0`, where the TIR
 optimiser still runs, so the dev loop pays all of this.
+
+### 1.1 Goal (go criterion 2, answered 2026-12-02)
+
+The maintainer's answer: **local recompiles and `forge test` start-up must be fast for larger
+programs.** "No one wants to wait 15 seconds to start running a few tests."
+
+So the two loops this plan serves are:
+- **Edit, `forge build` / compiled run, at `--opt 0`.**
+- **Edit, `forge test`.** It compiles `lib/` plus every test file into **one** test-runner binary
+  with `march --compile --test --opt 0` (`forge/lib/cmd_test.ml:99-115`, `:373-411`), then runs it.
+  The wait before the first test is the whole compile.
+
+Measured for the test loop (baseline-4 §11): `test/stdlib/test_dataframe.march` (1 263 lines,
+85 tests) takes **~6–7 s** to compile after editing one test, and **~0 s** to run all 85 tests.
+The split is the same as topology's: front end ~29%, TIR ~28%, emit ~11%, clang ~31%.
+
+**Targets**, after a one-line edit on the baseline-4 machine at `--opt 0`: topology-sized programs
+and test binaries start in **under 3 s**, with nothing regressing for small programs. These are
+targets, not estimates; §6 says how far each step is expected to get.
+
+Two consequences for the plan:
+- **Test mode is first-class, not a fallback.** `--test` changes code (`Mock_dispatch` rewrites
+  interceptable operations), so it needs its own artifact from the first staged build (S6), and
+  the benchmark harness needs a test-mode corpus (S1).
+- **For larger programs, user code eventually dominates.** Once the stdlib is staged, editing a
+  test still recompiles all of `lib/`. The same staging applies one level down: dependencies, then
+  the project's `lib/`, then its tests (S8).
 
 ## 2. Target: staged compilation
 
@@ -100,6 +127,9 @@ These help small programs most, which staging helps least.
 - Stdlib env cache key (marshals and MD5s the whole stdlib AST per compile):
   `specs/todos/2026-12-02-stdlib-env-cache-key-hashes-whole-ast.md`.
 - Fixed ~0.7 s refinement cost: `specs/todos/2026-12-02-refinement-fixed-cost-per-compile.md`.
+- **A test-mode corpus in `scripts/compile-time-bench.sh`**: `test/stdlib/test_dataframe.march`
+  under `--compile --test`, with an edit recipe that renames a test and one that adds a test. Every
+  later step reports both loops.
 
 ### S2 — Emitter units (2–3 weeks, 4 PRs; byte-identical with one unit)
 
@@ -134,11 +164,16 @@ whole-program decision or adds a specialisation, which costs time, never correct
   atom names across units and leak deltas; the hello-world capability-absence test.
 - Partition from provenance, after Drop and actor lowering record it for their glue
   (baseline-4 §2 gaps).
+- Test binaries: test names, the test table and the failure-message strings that embed the file
+  name go in the shared unit. On `test_dataframe`, renaming a test changed only those strings in
+  the stdlib part, and adding a test changed 894 stdlib functions by renumbering only
+  (baseline-4 §11). The stdlib part is 1.6 s of the 1.8 s `clang -c`.
 
-### GATE (§8.2)
+### CHECKPOINT (§8.2)
 
-Re-measure. S1–S3 take roughly 35–40% off the edit for about six weeks of work. S4–S7 are
-three to four more months for the remaining stdlib share. Decide with numbers in hand.
+Re-measure both loops. S1–S3 should take roughly 25–40% off an edit for about six weeks of work,
+which does not reach §1.1's target, so the question here is not whether to continue but whether
+the S3 numbers match the prototype's before the expensive part starts.
 
 ### S4 — Boundary groundwork (4–6 weeks; each item lands in today's compiler and stands alone)
 
@@ -186,6 +221,7 @@ Serialise stage A's result (§2's table) under
   compiler developer's loop (rebuild the compiler, run one test) never waits for a whole-stdlib
   build. Cost reference: the JIT's whole-stdlib prelude took about a minute to build at `-O1` on
   4 vCPUs.
+- **Two artifacts from the start:** normal and test mode (`--test`), at `--opt 0` and `--opt 2`.
 - **Fallbacks to the whole-program path:** stdlib shadowing (`bin/main.ml:4416-4471`), hot reload
   and `--compile-so`, `--rc-trace`, `--debug-info`, sanitizer builds, JS/WASM.
 
@@ -197,6 +233,14 @@ the whole-program path while fallbacks exist.
 
 ### S8 — Later
 
+- **Staging below the stdlib, for larger programs** (§1.1). After S7 the stdlib is out of the
+  edit loop and user code is what's left. Apply the same stages per package: forge dependencies as
+  their own artifacts (keyed on the dependency's sources and the stdlib artifact), then the
+  project's `lib/` as one artifact that `forge test` reuses when only test files changed. The
+  boundary rules of §3 are the same ones, applied to a package instead of the stdlib, so S4's
+  per-full-name collision rule must not be stdlib-specific. Measure on a real multi-package forge
+  project before designing it: the repo has none with tests today (the Bastion tests in
+  `examples/bastion_tests` depend on a framework that isn't in the repo).
 - `--opt 2`: baseline-4 §6 found no measurable loss from a two-object split in a small sample.
   Gate: 5× medians on `bench/fib`, `tree_transform`, `list_ops`, `binary_trees`; over 3% → ThinLTO
   for the core, else `--opt 2` keeps the whole-program path.
@@ -224,12 +268,16 @@ the whole-program path while fallbacks exist.
 
 ## 6. Expected results (topology leaf edit, `--opt 0`; shares of today's edit)
 
-| After | Remaining | Basis |
-|---|---|---|
-| today | 100% | |
-| S1 | ~95% | measured costs of the three items |
-| S3 (stdlib unit hits) | ~62–65% | prototype: user-unit clang 0.27 s vs 4.28 s |
-| S7 | ~25–35% | front end ~10%, the ~7% program share of TIR, emit and clang, artifact load, process overhead. An estimate: nothing here has been built |
+| After | topology edit | `test_dataframe` edit | Basis |
+|---|---|---|---|
+| today | 100% (12–15 s) | 100% (6–7 s) | measured |
+| S1 | ~95% | ~90% | measured costs of the three items; the fixed refinement cost is a larger share of the smaller program |
+| S3 (stdlib unit hits) | ~62–65% | ~75% | prototype: stdlib-part `clang -c` is 4.0 of 4.3 s and 1.6 of 1.8 s |
+| S7 | ~25–35% | ~35–45% | front end, the program's share of TIR, emit and clang, artifact load, process overhead. An estimate: nothing here has been built |
+
+S7 alone reaches §1.1's 3 s target for test binaries of this size, and gets close for
+topology-sized programs. For larger programs the remaining time is mostly user code, which is what
+S8's package staging is for.
 
 For reference, the JIT with its cached prelude runs a hello program in 2.5 s end to end on the
 same machine. Each step re-measures with `scripts/compile-time-bench.sh` into a new dated baseline.
@@ -252,10 +300,11 @@ redesign.
 
 ## 8. Open decisions
 
-1. **Go criterion 2** (parent §3): who sits in the edit loop, with which command, and what latency
-   would change how they work. Needed before S2.
-2. **The gate after S3.** S1–S3 are cheap, low-risk and useful alone. S4–S7 change how the
-   language resolves names and how every pass sees callees. Decide after re-measuring.
+1. ~~**Go criterion 2**~~ (parent §3): answered 2026-12-02, §1.1. Go, for local recompiles and
+   `forge test` start-up on larger programs, with a 3 s target.
+2. **The checkpoint after S3.** S1–S3 are cheap, low-risk and useful alone, but they don't reach the
+   target. S4–S7 change how the language resolves names and how every pass sees callees. Confirm
+   S3's measured numbers against the prototype's before starting S4.
 3. **Collision semantics** (S4.1): reserving every stdlib type name is a language change.
 4. **Externs that force a stdlib type Boxed:** shim or reject.
 5. **Optimisation at the boundary:** store three body stages so Hof_spec and owned clones keep

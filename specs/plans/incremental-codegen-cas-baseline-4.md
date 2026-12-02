@@ -254,3 +254,29 @@ and so on) are demanded by stdlib code, not by the user.
 stripped): 141 files, **no dependency cycles**; the median file depends on 2 others, the largest
 transitive set is `topology` with 45. Every module also uses the prelude implicitly, and the
 prelude references `Authority`.
+
+## 11. The `forge test` loop
+
+`forge test` compiles `lib/` and every test file into one test-runner binary with
+`march --compile --test --opt 0` and runs it (`forge/lib/cmd_test.ml`). Measured on the largest
+maintained test file that compiles in that mode, `test/stdlib/test_dataframe.march` (1 263 lines,
+85 tests, 8.5 MB of IR), with z3 on:
+
+| | |
+|---|---|
+| compile after editing one test (four runs) | 5.6–7.2 s |
+| running all 85 tests | ~0 s |
+| split (one stamped run, 7.18 s) | front end 2.1 s (29%), TIR 2.05 s (28%), emit 0.8 s (11%), clang 2.2 s (31%) |
+| `clang -c -O0`: whole / stdlib part / user part | 1.77 s / 1.60 s / 0.41 s |
+| stdlib part, functions and IR | 957 functions, 6.6 MB (82% of IR) |
+
+Stability of the stdlib part (prototype split, `why_diff.py`):
+- **Renaming a test:** no function changed. The only differences are the test-name constant and a
+  failure-message string that embeds the file name, both of which belong in the shared unit.
+- **Adding a test:** 894 functions changed, all by renumbering only (0 real changes).
+
+Not measured: `test/stdlib/test_cluster_node.march` (1 435 lines) is rejected under
+`--compile --test` (`List(CnEffect)` and `Result(WireMsg, String)` have no `Eq` impl for
+`assert ... == ...`); the suite runs it through the interpreter. `examples/bastion_tests` does
+not compile either: it depends on a Bastion framework that isn't in the repo, and one file refers to
+a module that no longer exists.
