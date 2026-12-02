@@ -130,7 +130,7 @@ end|})
    (cap_narrow demands the PARENT Cap(IO) at its argument, so widening fails
    to unify). They are here because the subsumption direction was written
    backwards twice during the sandbox work and shipped once, and because the
-   runtime march_cap_narrow is `return cap;` — deliberate erasure, since the
+   runtime march_cap_narrow (since removed) was `return cap;`, erasure, since the
    gating is entirely compile-time. A property test over that runtime
    function would assert nothing; this pair is what actually holds the
    direction in place. *)
@@ -140,7 +140,7 @@ let test_attenuation_narrowing_is_accepted () =
   let ctx = typecheck {|mod Narrowing do
   needs IO
 
-  fn main(cap : Cap(IO)) do
+  fn main() needs IO do
     let w : Cap(IO.FileWrite) = cap_narrow(cap)
     println("root narrows to a descendant")
   end
@@ -161,9 +161,11 @@ let test_attenuation_widening_is_rejected () =
     println("should not typecheck")
   end
 end|} in
+  (* The widening check went with `cap_narrow` (removed after 0.8): the
+     widen is still refused, now as the retired builtin it calls. *)
   Alcotest.(check bool)
-    "Cap(IO.Console) -> Cap(IO.FileWrite) is rejected: a sibling is not a parent"
-    true (has_error_with ctx "`Cap(IO.Console)` cannot be widened to `Cap(IO.FileWrite)`")
+    "Cap(IO.Console) -> Cap(IO.FileWrite) is still rejected"
+    true (has_error_with ctx "`cap_narrow` was retired")
 
 (* ── R3 under return-type dispatch (2026-09-09) ───────────────────────────
 
@@ -253,7 +255,7 @@ let test_resolvable_dispatch_is_accepted () =
   type FjdBeta = { fjd_beta : Int }
   derive Json for A
   derive Json for FjdBeta
-  fn main(cap : Cap(IO)) do
+  fn main() needs IO do
     let x : A = from_json("{}")
     let y : FjdBeta = from_json("{}")
     println("both")

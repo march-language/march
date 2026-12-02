@@ -4,16 +4,16 @@ exit: 1
 `wants_write` takes a `Cap(IO.FileWrite)` parameter, but capability values were retired: a function no longer receives its authority, it uses the current authority, which `main`'s `needs` clause asks for and each operation checks. [cap_param_retired]
 help: remove the parameter and the argument at each call; to state what `wants_write` may use, give it a `needs` clause.
 
-27 |   pfn wants_write(w : Cap(IO.FileWrite)) : Int do 1 end
+30 |   pfn wants_write(w : Cap(IO.FileWrite)) : Int do 1 end
                            ^^^^^^^^^^^^^^^^^
 
 
     fix (`forge fix` applies it):
 
-27 -   pfn wants_write(w : Cap(IO.FileWrite)) : Int do 1 end
-27 +   pfn wants_write() : Int do 1 end
-31 -     wants_write(narrowed)
-31 +     wants_write()
+30 -   pfn wants_write(w : Cap(IO.FileWrite)) : Int do 1 end
+30 +   pfn wants_write() : Int do 1 end
+34 -     wants_write(narrowed)
+34 +     wants_write()
 
     run `march --explain cap_param_retired`
 
@@ -23,25 +23,14 @@ help: remove the parameter and the argument at each call; to state what `wants_w
 `launder` takes a `Cap(IO.Console)` parameter, but capability values were retired: a function no longer receives its authority, it uses the current authority, which `main`'s `needs` clause asks for and each operation checks. [cap_param_retired]
 help: remove the parameter and the argument at each call; to state what `launder` may use, give it a `needs` clause.
 
-29 |   pfn launder(c : Cap(IO.Console)) : Int do
+32 |   pfn launder(c : Cap(IO.Console)) : Int do
                        ^^^^^^^^^^^^^^^
 
 
     possible fix (a guess: check it before applying it):
 
-29 -   pfn launder(c : Cap(IO.Console)) : Int do
-29 +   pfn launder() : Int do
-
-
--- CAPABILITY ------------------ errors/cap_widen_3.march
-
-`Cap(IO.Console)` cannot be widened to `Cap(IO.FileWrite)` — `cap_narrow` only attenuates, so the source capability must subsume the target. [cap_widen]
-help: `Cap(IO.FileWrite)` is not below `Cap(IO.Console)` in the capability lattice. Receive it from a caller that holds an ancestor of it.
-
-30 |     let narrowed = cap_narrow(c)
-                        ^^^^^^^^^^^^^
-
-    run `march --explain cap_widen`
+32 -   pfn launder(c : Cap(IO.Console)) : Int do
+32 +   pfn launder() : Int do
 
 
 -- CAPABILITY ------------------ errors/cap_widen_3.march
@@ -49,26 +38,24 @@ help: `Cap(IO.FileWrite)` is not below `Cap(IO.Console)` in the capability latti
 `cap_narrow` was retired with the capability values it narrowed. [cap_narrow_retired]
 help: remove the call; to run code under less authority, use `restrict SCOPE do ... end`.
 
-30 |     let narrowed = cap_narrow(c)
+33 |     let narrowed = cap_narrow(c)
                         ^^^^^^^^^^^^^
 
 
 
--- WARNING: CAPABILITY --------- errors/cap_widen_3.march
+-- TYPE MISMATCH --------------- errors/cap_widen_3.march
 
-`main` asks for its authority with `Cap` parameters, which are deprecated and will be removed in the next release: a capability value grants nothing since the current authority replaced it. [deprecated_main_cap]
+`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing. Its `Cap` parameters were deprecated in 0.8 and are now removed. [main_signature]
 help: request it with a `needs` clause: `fn main() needs IO do`.
 
-34 |   fn main(cap : Cap(IO)) do
+37 |   fn main(cap : Cap(IO)) do
                      ^^^^^^^
 
 
     fix (`forge fix` applies it):
 
-34 -   fn main(cap : Cap(IO)) do
-34 +   fn main() needs IO do
-
-    run `march --explain deprecated_main_cap`
+37 -   fn main(cap : Cap(IO)) do
+37 +   fn main() needs IO do
 
 
 

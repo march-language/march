@@ -2472,17 +2472,9 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
   (* ── written signatures (ocap phase 8c) ── *)
   let quote x = "`" ^ x ^ "`" in
   let findings = ref [] in
-  let report ?(warning = false) ?fix ?decl_file code at message notes =
-    (* In a dependency, the 8c-2 rules warn for one release (plan, Q2): a
-       finding in its code, and a call site in the program's own code that is
-       held to a dependency's signature ([decl_file]), which only that
-       dependency's author can change. *)
-    let warning =
-      warning
-      || List.mem code [ "capture_into_pure"; "capture_exceeds_signature"; "capture_unlisted_call" ]
-         && (Typecheck_builtins.file_is_dependency at.Ast.file
-             || Option.fold ~none:false ~some:Typecheck_builtins.file_is_dependency decl_file)
-    in
+  (* The 8c-2 rules are errors in every package, a dependency's code and a
+     call held to its signature included: there is no warning period. *)
+  let report ?(warning = false) ?fix code at message notes =
     findings :=
       { f_code = code; f_warning = warning; f_at = at; f_message = message; f_notes = notes; f_fix = fix }
       :: !findings
@@ -2711,9 +2703,8 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                  (quote b.b_callee) thing (quote b.b_param) ]
            | _ -> []
          in
-         let decl_file = Option.map (fun (_, _, g) -> g.g_name.Ast.span.Ast.file) sig_ in
          if b.b_bare then
-           report ?fix ?decl_file "capture_into_pure" b.b_at
+           report ?fix "capture_into_pure" b.b_at
              (Printf.sprintf "%s of %s takes %s that captures nothing, but this one captures %s." (quote b.b_param)
                 (quote b.b_callee) thing what)
              (why_lines b.b_owner b.b_vars @ Option.to_list declared @ help)

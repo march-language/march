@@ -417,7 +417,7 @@ let test_fix_paths_cap_results () =
   Alcotest.(check int) "the result typechecks" 0 rc
 
 (* ocap phase 7b: `forge fix` migrates a program off the retired capability
-   values: `main`'s deprecated `Cap` parameter becomes a `needs` clause, and a
+   values: `main`'s removed `Cap` parameter becomes a `needs` clause, and a
    pass-through `Cap(IO.X)` parameter goes, with the argument at each call. *)
 let retired_fix_before = {|mod Greeter do
   needs IO.Console

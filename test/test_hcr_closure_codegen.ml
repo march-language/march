@@ -9,7 +9,7 @@ let source = {|mod ClosureEpoch do
   end
   fn callee(x : Int) : Int do x + 10 end
   fn forward(x : Int) : Int do callee(x) end
-  fn main(c : Cap(IO.Console), f : Cap(IO.Foreign)) : Unit do
+  fn main() : Unit needs IO.Console, IO.Foreign do
     let offset = 1
     println(int_to_string(probe(fn x -> callee(x) + offset)))
     println(int_to_string(probe(forward)))

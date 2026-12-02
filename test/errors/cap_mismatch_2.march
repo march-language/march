@@ -1,3 +1,6 @@
+-- Since the `Cap`-parameter form of `main` was removed (after 0.8), no
+-- capability value can reach an argument, so `cap_mismatch` is gone: the
+-- file now pins that its retired forms are rejected and fixed.
 -- A capability that CONTAINS the one needed (diagnostics plan F1): `Cap(IO)`
 -- passed where `Cap(IO.Console)` is needed.  A capability is never narrowed
 -- implicitly; the fix narrows it explicitly with `cap_narrow`.

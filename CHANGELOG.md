@@ -19,6 +19,16 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking: `fn main(c : Cap(IO.X))` is an error.** The `Cap`-parameter form of `main`,
+  deprecated in 0.8 (`deprecated_main_cap`), is now `main_signature`, with the same fix:
+  `forge fix` rewrites it to `fn main() needs IO.X`. The `cap_narrow` and `root_cap`
+  builtins are gone with it (a reference is still reported as `cap_narrow_retired` /
+  `root_cap_reference`), as are the diagnostics only that form could reach
+  (`deprecated_main_cap`, `cap_mismatch`, `cap_narrow_invalid`, `cap_widen`,
+  `cap_root_broad`). Proof capabilities, `mint_cap()` and `cap_impl` are unchanged.
+
 ### Changed
 
 - **Breaking: a bare function type in a public signature captures nothing.** In a public
@@ -29,9 +39,10 @@ git log is authoritative for exact commits.
   (`f : a -> b needs c`), and list it in the clause when the function calls it
   (`... : List(b) needs c do`): a public function that runs a parameter's variable without
   listing it is the new `capture_unlisted_call`. Each finding carries a fix that `forge fix`
-  applies. Unannotated parameters stay inferred, private functions are unaffected, and in a
-  dependency's code (and at a call held to a dependency's signature) the three rules are
-  warnings for one release. The standard library's public signatures are migrated
+  applies. Unannotated parameters stay inferred and private functions are unaffected. The
+  rules are errors in every package, dependencies included, and at a call held to a
+  dependency's signature: a dependency that has not migrated stops compiling until its author
+  runs `forge fix`. The standard library's public signatures are migrated
   (`scripts/capture-migrate.py` does the same for a project). See "Writing capture sets in a
   public signature" in the capabilities reference.
 
@@ -40,6 +51,16 @@ git log is authoritative for exact commits.
 - `march check` and `forge build` on multi-file projects no longer re-parse every library file
   once per checked file. Checking forgepm's 77 files drops from 82 s to 9 s, with the same
   output. `MARCH_NO_RESOLVER_CACHE=1` turns the cache off.
+- **A stopping HTTP server no longer waits on keep-alive connections.** On SIGTERM or SIGINT
+  the thread-pool server stopped accepting and then joined its workers, and a worker serving a
+  keep-alive connection sat in its idle wait: up to the 60 s idle timeout, and indefinitely
+  for a client whose requests kept resetting it. A `systemctl restart` therefore stalled for
+  the unit's whole stop timeout and ended in SIGKILL while the old process kept answering
+  requests (a production server took 91 s). An idle connection now closes within about 250 ms
+  of the signal, and once a stop is requested every response says `Connection: close`. A
+  request that is already partly received still finishes under its normal deadlines. The
+  event-loop server is unchanged (not measured).
+
 - A compiled `from_json` (or `from_json_events`) on a type whose name another module also
   declares no longer fails with "ambiguous interface-method call to `JsonFrom$T.from_json`".
   An island with its own `type State` hit this, because the standard library declares `State`

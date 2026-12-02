@@ -12,7 +12,7 @@ Capability values for IO were retired (object capabilities, phase 7b): a
 function no longer receives its authority as an argument, it uses the current
 authority, which `main`'s `needs` clause asks for and each operation checks. A
 `Cap(IO.X)` type anywhere, a parameter, a return type, a record field or an
-annotation, is this error. So is `cap_narrow`, which narrowed such a value
+annotation, is this error (on `main`'s own parameters it is `main_signature`). So is `cap_narrow`, which narrowed such a value
 (`cap_narrow_retired`), and a reference to `root_cap` (`root_cap_reference`).
 
 ## A program that triggers it
@@ -31,9 +31,8 @@ mod Main do
 end
 ```
 
-(`main`'s parameter is the deprecated form of its request,
-[`deprecated_main_cap`](deprecated_main_cap.md); its fix and this one
-together give the program below.)
+(`main`'s parameter is the removed form of its request, the error
+`main_signature`; its fix and this one together give the program below.)
 
 ## The fix
 

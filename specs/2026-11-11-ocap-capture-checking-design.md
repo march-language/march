@@ -621,6 +621,10 @@ trailing `needs` after the result type is the function's own clause."
   public function that returns a capturing value needs a written result set. The stdlib
   changes in the same PR: `List`, `Map`, `Seq`, `Enum`, `Option`, `Result`, `Task`,
   `HttpServer` handlers, `Check`, and every interface with a function-typed method.
+- **Dependencies get no warning period.** Rules 2–4 are errors in a dependency's code, and at
+  a call held to a dependency's signature, as in the stdlib and the entry package. A
+  dependency that has not migrated fails to compile until its author runs `forge fix`
+  (decided 2026-12-02, before 8c-2 shipped in a release).
 - **`forge fix`** rewrites both: it adds `needs c` to function-typed parameters that
   receive capturing values and to the clause where the function calls them, and writes
   the inferred set on results. It writes inferred sets as they are, kind-level where the

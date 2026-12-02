@@ -37,7 +37,7 @@
 --   end
 -- end
 --
--- fn main(io : Cap(IO)) do
+-- fn main() needs IO do
 --   let pid = spawn(Counter)
 --   Actor.cast(pid, Inc(1))
 --   run_until_idle()

@@ -85,7 +85,7 @@ mod App do
     end
   end
 
-  fn main(_c : Cap(IO.Console), _f : Cap(IO.Foreign), _p : Cap(IO.Process)) : Unit do
+  fn main() : Unit needs IO.Console, IO.Foreign, IO.Process do
     let n = env_int("HCRPIN_N", 5000)
     let deploys = env_int("HCRPIN_DEPLOYS", 4)
     let before = live_allocs()

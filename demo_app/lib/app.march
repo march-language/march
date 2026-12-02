@@ -202,7 +202,7 @@ end
 -- main
 -- ---------------------------------------------------------------------------
 
-fn main(_cap_console : Cap(IO.Console), _cap_mut : Cap(IO.Mut), _cap_netlisten : Cap(IO.NetListen)) do
+fn main() needs IO.Console, IO.Mut, IO.NetListen do
   println("==============================================")
   println(" DemoApp — Bastion dev dashboard demo")
   println("==============================================")

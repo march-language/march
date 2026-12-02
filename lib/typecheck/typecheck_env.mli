@@ -158,20 +158,6 @@ val actor_msg_ctor_keys : ci_module:string -> string -> string -> string list
 (** [Some "<Actor>_Msg"] when the name is spelled `<Actor>.Msg` (scope not checked). *)
 val actor_msg_alias_target : string -> string option
 
-(** A capability value passed where a different capability is needed
-    (specs/plans/2026-11-02-diagnostics-depth-plan.md §F1): recorded by
-    [report_mismatch] when it reports [cap_mismatch], so the end-of-module
-    pass ([Typecheck.refine_capability_reports]) can name the callee and
-    attach a fix, which need the declarations. *)
-type cap_mismatch_site = {
-  cm_span : Typecheck_types.Ast.span;           (** the argument; the diagnostic's primary span *)
-  cm_call : Typecheck_types.Ast.span option;    (** the call, when the expectation is an argument *)
-  cm_arg_name : string option;  (** the argument, when it is a plain variable *)
-  cm_have : string;             (** the capability passed, e.g. ["IO.Console"] *)
-  cm_need : string;             (** the capability needed, e.g. ["IO.FileRead"] *)
-  cm_in_fn : string;            (** [current_decl] at the site ("Mod.fn") *)
-}
-
 type env = {
   in_logical_predicate : bool;
   in_proof_hints : bool;
@@ -253,15 +239,11 @@ type env = {
   linear_generic_uses :
     (Typecheck_types.Ast.span,
      string * int list * Typecheck_types.ty list * Typecheck_types.ty * bool) Hashtbl.t;
-  cap_producer_ivars :
-    (int, Typecheck_types.Ast.span) Hashtbl.t;
   actor_init_sigs : (string, (string * Typecheck_types.ty) list) Hashtbl.t;
   (** Actor name -> its `init(p : T, …)` parameters (D24); [] for the bare
       form.  Shared hashtable, written by [DActor], read at `spawn` sites. *)
   actor_names : (string, unit) Hashtbl.t;
   (** Every declared actor's name, bare and module-qualified. *)
-  cap_narrow_factory_fns :
-    (string, Typecheck_types.Ast.span) Hashtbl.t;
   cap_dicts : (string * string) list;
   cap_dict_decl_sites :
     (Typecheck_types.Ast.span * string * string) list ref;
@@ -273,11 +255,6 @@ type env = {
   mint_cap_sites :
     (Typecheck_types.Ast.span *
      Typecheck_types.ty * bool * string)
-    list ref;
-  cap_mismatch_sites : cap_mismatch_site list ref;
-  cap_narrow_sites :
-    (Typecheck_types.Ast.span *
-     Typecheck_types.ty)
     list ref;
   node_send_sites : (Typecheck_types.Ast.span * string * Typecheck_types.ty) list ref;
   json_codecs : Typecheck_types.ty list ref;
@@ -347,12 +324,6 @@ val demote_vault_handle_vars : Typecheck_types.ty -> unit
 val demote_block_vault_handle_vars : Typecheck_types.ty -> unit
 val with_vault_pin_frame :
   int -> ((Typecheck_types.ty list -> unit) -> 'a) -> 'a
-val tag_cap_producer_result :
-  env ->
-  Typecheck_types.ty ->
-  Typecheck_types.Ast.span -> unit
-val ty_has_tagged_cap_producer :
-  env -> Typecheck_types.ty -> bool
 val test_build : bool ref
 
 val lookup_var :

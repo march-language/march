@@ -4,56 +4,57 @@ exit: 1
 `greet` takes a `Cap(IO.Console)` parameter, but capability values were retired: a function no longer receives its authority, it uses the current authority, which `main`'s `needs` clause asks for and each operation checks. [cap_param_retired]
 help: remove the parameter and the argument at each call; to state what `greet` may use, give it a `needs` clause.
 
-7 |   fn greet(con : Cap(IO.Console), name : String) : () do
-                     ^^^^^^^^^^^^^^^
+10 |   fn greet(con : Cap(IO.Console), name : String) : () do
+                      ^^^^^^^^^^^^^^^
 
 
     fix (`forge fix` applies it):
 
- 7 -   fn greet(con : Cap(IO.Console), name : String) : () do
- 7 +   fn greet(name : String) : () do
-13 -     greet(cap, "march")
-13 +     greet("march")
+10 -   fn greet(con : Cap(IO.Console), name : String) : () do
+10 +   fn greet(name : String) : () do
+16 -     greet(cap, "march")
+16 +     greet("march")
 
     run `march --explain cap_param_retired`
 
 
--- WARNING: CAPABILITY ------ errors/cap_mismatch_2.march
+-- TYPE MISMATCH ------------ errors/cap_mismatch_2.march
 
-`main` asks for its authority with `Cap` parameters, which are deprecated and will be removed in the next release: a capability value grants nothing since the current authority replaced it. [deprecated_main_cap]
+`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing. Its `Cap` parameters were deprecated in 0.8 and are now removed. [main_signature]
 help: request it with a `needs` clause: `fn main() needs IO do`.
 
-12 |   fn main(cap : Cap(IO)) do
+15 |   fn main(cap : Cap(IO)) do
                      ^^^^^^^
 
 
     fix (`forge fix` applies it):
 
-12 -   fn main(cap : Cap(IO)) do
-12 +   fn main() needs IO do
-
-    run `march --explain deprecated_main_cap`
+15 -   fn main(cap : Cap(IO)) do
+15 +   fn main() needs IO do
 
 
--- CAPABILITY --------------- errors/cap_mismatch_2.march
+-- TYPE MISMATCH ------------ errors/cap_mismatch_2.march
 
-`greet` needs console access, but `cap` is the full IO capability. [cap_mismatch]
+expected `Cap(IO.Console)` but got `Cap(IO)`. [type_mismatch]
 
-13 |     greet(cap, "march")
+16 |     greet(cap, "march")
                ^^^
 
-    `IO` contains `IO.Console`, but a capability is never narrowed implicitly.
-    help: capability values were retired; remove the parameter and this argument (see the `cap_param_retired` error on the parameter).
+    This is argument #1 of `greet`, its parameter `con`.
+    The types differ here:
+        Cap(IO)
+            ^^ expected `IO.Console`
 
-    `greet` needs `Cap(IO.Console)`:
+    the expected type comes from here:
 
-13 |     greet(cap, "march")
+16 |     greet(cap, "march")
          ^^^^^^^^^^^^^^^^^^^
 
     `cap` was bound here as `Cap(IO)`:
 
-12 |   fn main(cap : Cap(IO)) do
+15 |   fn main(cap : Cap(IO)) do
                ^^^
+    run `march --explain type_mismatch`
 
 
 

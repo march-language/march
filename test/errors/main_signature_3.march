@@ -1,0 +1,16 @@
+-- EXPECT-ERROR: `main` must take no arguments
+-- Formerly test/native/main_cap_io.march: `fn main(cap : Cap(IO)) : ()`, the
+-- old entry-point form, once SIGBUSed when compiled (march_spawn_main calls
+-- the entry through a 0-argument function pointer) and was then accepted with
+-- an adapter supplying the erased capability. Deprecated in 0.8 and removed
+-- after it, the form is now rejected before any backend sees it; the fix
+-- moves the request into a `needs` clause (the existing `: ()` return type
+-- stays in front of it).
+mod MainCapIo do
+  needs IO
+
+  fn main(cap : Cap(IO)) : () do
+    println("main ran with cap")
+    ()
+  end
+end
