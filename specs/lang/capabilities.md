@@ -1918,10 +1918,10 @@ the callee, when it is in the same file as the call) and in the clause, or the i
 bare result type. The standard library's public functions are written this way:
 `List.map(xs : List(a), f : a -> b needs c) : List(b) needs c`.
 
-In code outside the package being built (a dependency found on `MARCH_LIB_PATH` or through
-`forge.toml`), `capture_into_pure`, `capture_exceeds_signature` and `capture_unlisted_call` are
-warnings for this release, with the same message and fix: the dependency's author can run
-`forge fix`, its user cannot.
+These rules are errors in code outside the package being built too (a dependency found on
+`MARCH_LIB_PATH` or through `forge.toml`), and at a call held to a dependency's signature: there
+is no warning period. A dependency that has not migrated fails to compile, with the same
+message and fix; its author runs `forge fix` on it.
 
 ## Capability inference hints
 

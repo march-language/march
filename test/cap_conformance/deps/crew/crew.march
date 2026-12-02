@@ -64,7 +64,7 @@ mod Crew do
   end
 
   -- The caller's own function, run in a task the package spawns.
-  fn task_of(f : () -> String) : String do
+  fn task_of(f : () -> String needs c) : String needs c do
     run(f)
   end
 end

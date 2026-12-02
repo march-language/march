@@ -1055,16 +1055,22 @@ let dep_lib =
 
 let dep_app = "mod Main do\n  needs IO\n  fn main() do\n    println(int_to_string(Dep.run()))\n  end\nend\n"
 
-let test_dependency_warns () =
-  let rc, out = two_packages ~dep:dep_lib ~app:dep_app () in
-  Alcotest.(check int) ("a dependency's findings do not fail the build:\n" ^ out) 0 rc;
+(* The 8c-2 rules hold in a dependency's code exactly as in the entry
+   package's: an error, with the same message and machine fix. *)
+let errors_with (out : string) (frags : string list) =
   List.iter
     (fun frag -> Alcotest.(check bool) (Printf.sprintf "the output has %S:\n%s" frag out) true (contains out frag))
-    [ "WARNING"; "[capture_unlisted_call]"; "[capture_into_pure]" ]
+    frags;
+  Alcotest.(check bool) ("no finding is demoted to a warning:\n" ^ out) false (contains out "WARNING")
 
-let test_call_into_dependency_warns () =
-  (* `Dep.apply`'s bare parameter is the dependency's to change: the call in
-     the entry package that passes it a capturing function warns. *)
+let test_dependency_errors () =
+  let rc, out = two_packages ~dep:dep_lib ~app:dep_app () in
+  Alcotest.(check int) ("a dependency's findings fail the build:\n" ^ out) 1 rc;
+  errors_with out [ "[capture_unlisted_call]"; "[capture_into_pure]" ]
+
+let test_call_into_dependency_errors () =
+  (* `Dep.apply`'s bare parameter captures nothing: the call in the entry
+     package that passes it a capturing function is an error. *)
   let rc, out =
     two_packages ~dep:dep_lib
       ~app:
@@ -1078,16 +1084,62 @@ let test_call_into_dependency_warns () =
         \  end\n\
         end\n" ()
   in
-  Alcotest.(check int) ("a call held to a dependency's signature does not fail the build:\n" ^ out) 0 rc;
-  Alcotest.(check bool) ("the call site warns:\n" ^ out) true
-    (contains out "`f` of `Dep.apply` takes a function that captures nothing")
+  Alcotest.(check int) ("a call held to a dependency's signature fails the build:\n" ^ out) 1 rc;
+  errors_with out [ "`f` of `Dep.apply` takes a function that captures nothing" ]
 
-let test_dependency_warns_under_check () =
-  (* `march check FILE` returns before the default path's argument handling:
-     the check command records its entry file itself. *)
+let test_dependency_errors_under_check () =
   let rc, out = two_packages ~cmd:"check" ~dep:dep_lib ~app:dep_app () in
-  Alcotest.(check int) ("`march check`: a dependency's findings do not fail it:\n" ^ out) 0 rc;
-  Alcotest.(check bool) ("the output warns:\n" ^ out) true (contains out "[capture_into_pure]")
+  Alcotest.(check int) ("`march check`: a dependency's findings fail it:\n" ^ out) 1 rc;
+  errors_with out [ "[capture_into_pure]" ]
+
+(* A dependency whose only finding is a bare result arrow returning a
+   capturing closure: an error that carries the machine fix, and `forge fix`
+   run on the dependency makes the entry check clean. *)
+let dep_bare_result =
+  "mod Dep do\n\
+  \  needs IO\n\
+  \  fn loud() : Int -> Int do\n\
+  \    fn n -> do\n\
+  \      println(\"x\")\n\
+  \      n\n\
+  \    end\n\
+  \  end\n\
+  end\n"
+
+let dep_bare_result_app =
+  "mod Main do\n  needs IO\n  fn main() do\n    let f = Dep.loud()\n    println(int_to_string(f(1)))\n  end\nend\n"
+
+let test_dependency_bare_arrow_errors () =
+  let rc, out = two_packages ~dep:dep_bare_result ~app:dep_bare_result_app () in
+  Alcotest.(check int) ("a dependency's bare-arrow violation fails the build:\n" ^ out) 1 rc;
+  errors_with out [ "[capture_exceeds_signature]"; "dep.march"; "fn loud() : (Int -> Int needs IO.Console) do" ]
+
+let test_dependency_forge_fix () =
+  let d = Lazy.force work_dir in
+  let _ = two_packages ~dep:dep_bare_result ~app:dep_bare_result_app () in
+  let root = Filename.concat d (Printf.sprintf "pkgs%d" !counter) in
+  let dep_dir = Filename.concat root "dep" in
+  let home = Filename.quote (Filename.concat d "home") in
+  ignore
+    (Sys.command
+       (Printf.sprintf "cd %s && HOME=%s MARCH_BIN=%s %s fix %s > %s 2>&1" (Filename.quote dep_dir) home
+          (Filename.quote compiler_exe) (Filename.quote forge_exe) (Filename.quote dep_dir)
+          (Filename.quote (Filename.concat root "fix.out"))));
+  let dep_src = In_channel.with_open_bin (Filename.concat dep_dir "lib/dep.march") In_channel.input_all in
+  Alcotest.(check bool) ("`forge fix` wrote a set on the dependency's result:\n" ^ dep_src) true
+    (contains dep_src "needs");
+  let out = Filename.concat root "after.out" in
+  let main = Filename.concat root "app/main.march" in
+  let rc =
+    Sys.command
+      (Printf.sprintf "cd %s && HOME=%s MARCH_LIB_PATH=%s %s --check %s > %s 2>&1" (Filename.quote root) home
+         (Filename.quote (Filename.concat dep_dir "lib")) (Filename.quote compiler_exe) (Filename.quote main)
+         (Filename.quote out))
+  in
+  Alcotest.(check int)
+    ("after `forge fix` on the dependency the entry checks clean:\n" ^ In_channel.with_open_bin out In_channel.input_all
+   ^ "\n-- dep --\n" ^ dep_src)
+    0 rc
 
 (* A topology program's generated work-entry adapters
    (`__offer_work_start_<Role>`, file `<work-entry>`) have bare parameter
@@ -1419,10 +1471,12 @@ let tests =
     ("written signatures", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) signature_cases);
     ("bare signatures", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) bare_cases);
     ( "dependency code",
-      [ Alcotest.test_case "a dependency's findings are warnings" `Quick test_dependency_warns;
-        Alcotest.test_case "a call held to a dependency's signature warns" `Quick test_call_into_dependency_warns;
+      [ Alcotest.test_case "a dependency's findings are errors" `Quick test_dependency_errors;
+        Alcotest.test_case "a call held to a dependency's signature errors" `Quick test_call_into_dependency_errors;
         Alcotest.test_case "the entry package's are errors" `Quick test_entry_package_errors;
-        Alcotest.test_case "a dependency warns under `march check`" `Quick test_dependency_warns_under_check;
+        Alcotest.test_case "a dependency errors under `march check`" `Quick test_dependency_errors_under_check;
+        Alcotest.test_case "a dependency's bare result arrow is an error" `Quick test_dependency_bare_arrow_errors;
+        Alcotest.test_case "`forge fix` fixes a dependency's bare arrow" `Quick test_dependency_forge_fix;
         Alcotest.test_case "a topology's generated work-entry adapters are exempt" `Quick
           test_generated_work_entry_exempt;
         Alcotest.test_case "a shared seed env collects no earlier check's bodies" `Quick
