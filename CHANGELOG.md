@@ -37,6 +37,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- `march check` and `forge build` on multi-file projects no longer re-parse every library file
+  once per checked file. Checking forgepm's 77 files drops from 82 s to 9 s, with the same
+  output. `MARCH_NO_RESOLVER_CACHE=1` turns the cache off.
 - A compiled `from_json` (or `from_json_events`) on a type whose name another module also
   declares no longer fails with "ambiguous interface-method call to `JsonFrom$T.from_json`".
   An island with its own `type State` hit this, because the standard library declares `State`
