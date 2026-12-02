@@ -2,8 +2,9 @@
 
 **Date:** 2026-12-02. Second draft, after an independent source-checked review found six blockers
 in the first (§10).
-**Status:** measured (`specs/plans/incremental-codegen-cas-baseline-4.md`). Nothing built. Go
-criterion 2 is answered (§1.1): S1–S3 can start. S4 onward follows the checkpoint after S3 (§8.2).
+**Status:** measured (`specs/plans/incremental-codegen-cas-baseline-4.md`, including forgepm in
+§12). Nothing built. Go criterion 2 is answered (§1.1): S1a, S1–S3 can start, S1a first. S4 onward
+follows the checkpoint after S3 (§8.2).
 **Parent:** `specs/plans/incremental-codegen-cas-plan.md`, Part B. This plan replaces its B2–B5
 path. Where the two disagree, this file is newer. Line anchors are from 2026-12-02.
 
@@ -45,6 +46,21 @@ The split is the same as topology's: front end ~29%, TIR ~28%, emit ~11%, clang 
 **Targets**, after a one-line edit on the baseline-4 machine at `--opt 0`: topology-sized programs
 and test binaries start in **under 3 s**, with nothing regressing for small programs. These are
 targets, not estimates; §6 says how far each step is expected to get.
+
+**A real application, forgepm** (baseline-4 §12: 22 000 lines, four dependencies totalling
+~61 000 more). After a one-line edit, `forge build` takes **~150 s**, and the stdlib is not the
+main problem:
+- **~120 s is `march check`, run by `forge build` before compiling.** 104 s of it is import
+  resolution re-parsing the whole library path once per file, and it runs even when nothing
+  changed, because forge's check cache isn't written for a project with warnings.
+- **The compile is 26–27 s:** ~11 s typecheck (from scratch, because library modules named
+  `Forge`, `Html`, `Crypto` and others turn off the stdlib typecheck cache), ~6 s TIR, ~2 s emit,
+  ~7 s clang.
+- **The emitted code is a third each:** forgepm ~34%, its dependencies ~31%, the stdlib ~30%.
+
+So for larger programs the order of work changes: forge's own overheads first (S1a, days of work
+for ~80% of the wait), then the stdlib, then dependencies (S8a), which for forgepm matter as much
+as the stdlib.
 
 Two consequences for the plan:
 - **Test mode is first-class, not a fallback.** `--test` changes code (`Mock_dispatch` rewrites
@@ -114,11 +130,29 @@ discarding duplicates only at emission, and it skips Fusion, Hof_spec, Opt and u
 ## 4. Steps
 
 ```
-S1 cheap wins ──────────────────────────────────────────────┐ (independent, any time)
+S1a forge overheads, S1 cheap wins ─────────────────────────┐ (independent, start here)
 S2 emitter units ──► S3 IR-keyed object cache ──► GATE ──► S4 boundary groundwork ──► S5 staged pipeline, in process
                                                                                   ──► S6 artifact on disk ──► S7 default on, shipped
                                                                                                               S8 --opt 2, targets, per-module
 ```
+
+### S1a — forge's own overheads (days; the largest win for larger programs)
+
+Found on forgepm (baseline-4 §12), where they are ~80% of the edit-to-build wait:
+- **`march check` re-parses the library path once per file:** 104 s of a 125 s check.
+  `specs/todos/2026-12-02-march-check-resolves-imports-per-file.md`.
+- **forge's check cache needs zero warnings,** so a no-change `forge build` of a project with
+  warnings re-runs the whole check. `specs/todos/2026-12-02-forge-check-cache-needs-zero-warnings.md`.
+- **Shadowing a stdlib module name turns off the stdlib typecheck cache** in both check and
+  compile; forge task modules (`Forge`) and Bastion trigger it.
+  `specs/todos/2026-12-02-stdlib-shadowing-disables-typecheck-cache.md`.
+- **`forge build` typechecks everything twice** (check, then compile).
+  `specs/todos/2026-12-02-forge-build-typechecks-twice.md`. Decide after the first item lands.
+- A **forgepm corpus** for `scripts/compile-time-bench.sh`: needs the dependencies vendored or
+  fetched by git tag, since the registry client can't be reached through a proxy.
+
+Expected on forgepm: `forge build` after a one-line edit from ~150 s to ~45 s with the first two
+items, and to about the compile step (~25 s) if the check folds into it.
 
 ### S1 — Cheap wins for every compile (days)
 
@@ -233,14 +267,17 @@ the whole-program path while fallbacks exist.
 
 ### S8 — Later
 
-- **Staging below the stdlib, for larger programs** (§1.1). After S7 the stdlib is out of the
-  edit loop and user code is what's left. Apply the same stages per package: forge dependencies as
+- **S8a, staging below the stdlib, for larger programs** (§1.1). On forgepm the dependencies are
+  ~31% of the emitted code and most of the ~11 s typecheck, as much as the stdlib, so this is the
+  first S8 item, not a someday item. After S7 the stdlib is out of the edit loop and user code is
+  what's left. Apply the same stages per package: forge dependencies as
   their own artifacts (keyed on the dependency's sources and the stdlib artifact), then the
   project's `lib/` as one artifact that `forge test` reuses when only test files changed. The
   boundary rules of §3 are the same ones, applied to a package instead of the stdlib, so S4's
-  per-full-name collision rule must not be stdlib-specific. Measure on a real multi-package forge
-  project before designing it: the repo has none with tests today (the Bastion tests in
-  `examples/bastion_tests` depend on a framework that isn't in the repo).
+  per-full-name collision rule must not be stdlib-specific. forgepm is the design corpus.
+- **The app's own code** is the last third on forgepm (34%) and can't be precompiled, since it's
+  what is being edited. Past S8a, the remaining lever is per-module work inside the app: the parent
+  plan's memo layer (§12) for typecheck and lowering, and a module-level split for codegen.
 - `--opt 2`: baseline-4 §6 found no measurable loss from a two-object split in a small sample.
   Gate: 5× medians on `bench/fib`, `tree_transform`, `list_ops`, `binary_trees`; over 3% → ThinLTO
   for the core, else `--opt 2` keeps the whole-program path.
@@ -278,6 +315,21 @@ the whole-program path while fallbacks exist.
 S7 alone reaches §1.1's 3 s target for test binaries of this size, and gets close for
 topology-sized programs. For larger programs the remaining time is mostly user code, which is what
 S8's package staging is for.
+
+**forgepm, `forge build` after a one-line edit** (rough estimates from baseline-4 §12's stage
+times and origin shares; nothing built):
+
+| After | time | main saving |
+|---|---|---|
+| today | ~150 s | |
+| S1a | ~25–45 s | check: per-file re-parse, warnings cache, possibly folded into compile |
+| S1a + stdlib typecheck cache restored | ~23–43 s | stdlib typechecked from cache again |
+| S3 + S7 (stdlib staged) | ~17–20 s | the stdlib's ~30% of TIR, emit and clang |
+| S8a (dependencies staged) | ~10–12 s | the dependencies' ~31%, and their typecheck |
+| app per-module work | open | forgepm's own ~34% |
+
+The 3 s target is out of reach for an app this size without the last row. S1a is where most of
+the time goes today, and it's days of work.
 
 For reference, the JIT with its cached prelude runs a hello program in 2.5 s end to end on the
 same machine. Each step re-measures with `scripts/compile-time-bench.sh` into a new dated baseline.

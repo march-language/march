@@ -280,3 +280,86 @@ Not measured: `test/stdlib/test_cluster_node.march` (1 435 lines) is rejected un
 `assert ... == ...`); the suite runs it through the interpreter. `examples/bastion_tests` does
 not compile either: it depends on a Bastion framework that isn't in the repo, and one file refers to
 a module that no longer exists.
+
+## 12. forgepm, a real application
+
+`ForgePM/forgepm` at `f0ac6ac` (the forge.pm package registry): 22 000 lines in `lib/` (84 files)
+plus `config/` and 60 test files, with four dependencies: bastion 0.5.0 (24 000 lines),
+depot 0.4.0 (25 000), conduit 0.2.0 (12 000) and march_doc (git). Built from a scratch copy whose
+manifests point at local checkouts of those tags: forge's registry client resolves `forgepm.org`
+itself, outside this container's HTTPS proxy, so `forge deps` can't run here. Same machine, z3 on,
+`--opt 0` as `forge build` uses.
+
+### What `forge build` does
+
+Two compiler calls: `march check` over all 84 files in `lib/`, then `march --compile` of the
+entry, with all four dependencies and the project's directories on `MARCH_LIB_PATH`.
+
+| | time | peak RSS |
+|---|---|---|
+| cold `forge build` | 144 s | 2.6 GB |
+| `forge build`, nothing changed | **120 s** (check 119.7 s, compile 0.2 s cache hit) | |
+| the compile step after a one-line edit | 26–27 s | 650 MB |
+| so `forge build` after a one-line edit | **~150 s** | |
+
+### `march check`: 125 s, of which 104 s is import resolution
+
+Scratch stamps inside `run_check_cmd` (removed afterwards):
+
+| | 1 file | all 84 files |
+|---|---|---|
+| parse, resolve imports, link | 0.95 s | **104.0 s** |
+| typecheck | 9.7 s | 12.5 s |
+| `check_contracts` (lowers and runs the TIR pipeline) | 4.7 s | 6.2 s |
+| `Cap_static.check_program` (lowers and runs it again) | 2.0 s | 2.5 s |
+| total | 17.3 s | 125.2 s |
+
+Check time scales as about 17 s plus 1.2 s per file (10 files: 29 s, 30: 54 s). The cause is
+described in the code (`bin/main.ml`, `run_check_cmd`): each file's `resolve_imports` call
+auto-discovers and parses the whole library search path again, and the copies are only
+deduplicated afterwards, so forgepm and all its dependencies are parsed 84 times.
+
+**Why a no-change build pays it:** forge's check cache (`check_all`,
+`forge/lib/cmd_build.ml:787-818`) writes its marker only when the check reports zero errors **and
+zero warnings**. forgepm's check prints 14 warnings (unverified-refinement hints), so the marker is
+never written.
+
+### The compile step: 26–27 s per edit
+
+| stage | time |
+|---|---|
+| resolve imports, stdlib load | ~0.9 s |
+| typecheck stdlib + dependencies + app, from scratch | ~10.6 s |
+| refinement check | ~1.6 s |
+| lower … opt, hashing | ~6 s |
+| LLVM emission (27.5 MB of IR) | ~2.1–2.3 s |
+| clang | ~6.7–6.9 s |
+
+**The stdlib typecheck cache is off for this program.** Library modules share names with stdlib
+modules: `Forge` (forge task modules in bastion, conduit and forgepm), `Html`, `Test` and `Crypto`
+(bastion), `Parser` (march_doc) and `Config` (forgepm's `config/`). Any such shadowing makes the
+driver drop the cached stdlib environment and typecheck everything from scratch
+(`no_shadowing`, `bin/main.ml`). Every app with forge tasks, or using Bastion, is affected.
+
+### Where the emitted code comes from
+
+By provenance span, following host and derivation chains (function-body bytes):
+
+| origin | share |
+|---|---|
+| forgepm (34%: 25% own functions, 9% generics specialised for it) | 33.7% |
+| stdlib (15% generics specialised, 13% monomorphic, 3% matched by name) | 30.1% |
+| conduit | 14.9% |
+| march_doc | 6.6% |
+| bastion | 6.4% |
+| depot | 3.0% |
+| unattributed glue | 5.1% |
+
+Unlike topology (93% stdlib), the stdlib is under a third of this application. The dependencies
+are another third, and they don't change between edits either.
+
+### Side findings
+
+- A `forge deps` run that failed to reach the registry still rewrote `forge.lock`, dropping the
+  three registry packages and the `[toolchain]` pin (restored by hand).
+- forgepm commits `.forge/check-cache/*.clean` markers to git.
