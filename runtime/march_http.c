@@ -1809,6 +1809,11 @@ static void *make_conn(void *sock, int64_t method, void *path, void *path_info,
  * An explicit Connection header overrides the default in either direction.
  * raw_s:       the raw request march_string (used for version detection).
  * req_headers: parsed March List(Header). */
+/* Set by the SIGTERM/SIGINT handler (defined with the accept loop below).
+ * Connection threads read it so a graceful stop is not held up by keep-alive
+ * connections: see the idle wait in connection_thread. */
+extern _Atomic int g_http_shutdown;
+
 static int detect_keep_alive(void *raw_s, void *req_headers) {
     int keep_alive = 1;   /* optimistic default: HTTP/1.1 */
 
@@ -1990,7 +1995,8 @@ void *march_conn_from_parsed(const march_http_request_t *req,
 int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t fn,
                                const march_http_request_t *req,
                                const char *buf, size_t buf_len) {
-    int keep_alive = march_detect_keep_alive_simd(req);
+    int keep_alive = march_detect_keep_alive_simd(req)
+                     && !atomic_load_explicit(&g_http_shutdown, memory_order_relaxed);
     void *conn = march_conn_from_parsed(req, buf, buf_len, sock);
 
     /* Call the pipeline.  The compiled apply-fn CONSUMES one reference to the
@@ -2341,7 +2347,12 @@ static void *connection_thread(void *arg) {
 #endif
 
                 for (int i = 0; i < n && running; i++) {
-                    int   keep_alive  = march_detect_keep_alive_simd(&reqs[i]);
+                    /* Once a stop is requested every response says `Connection: close`,
+                     * so a client that keeps sending requests on this connection
+                     * is told to go away instead of holding the stop open. */
+                    int   keep_alive  = march_detect_keep_alive_simd(&reqs[i])
+                        && !atomic_load_explicit(&g_http_shutdown,
+                                                 memory_order_relaxed);
                     void *conn        = march_conn_from_parsed(&reqs[i],
                                                                 buf, buf_len, sock);
                     /* One fresh closure reference per call — the apply-fn
@@ -2519,9 +2530,25 @@ static void *connection_thread(void *arg) {
          * every pass, so bytes that keep trickling in do not extend a header
          * or body deadline. */
         if (march_now_ms() >= deadline) break;
-        if (buf_len == 0 && !(pc.tls && mts_has_input(pc.tls)) &&
-            !conn_wait(fd, 0, deadline))
-            break;                                         /* idle deadline */
+        if (buf_len == 0 && !(pc.tls && mts_has_input(pc.tls))) {
+            /* Idle between requests.  Wait in short slices rather than one
+             * wait to the idle deadline: a stop (SIGTERM) joins every worker,
+             * and a worker parked here for up to idle_secs -- or, for a client
+             * whose requests keep resetting the clock, indefinitely -- held
+             * the whole process open until SIGKILL.  A request that is already
+             * readable is still served (and answered `Connection: close`). */
+            int ready = 0;
+            for (;;) {
+                int64_t now   = march_now_ms();
+                int64_t slice = now + 250;
+                if (slice > deadline) slice = deadline;
+                if (conn_wait(fd, 0, slice)) { ready = 1; break; }
+                if (atomic_load_explicit(&g_http_shutdown, memory_order_relaxed)
+                    || march_now_ms() >= deadline)
+                    break;
+            }
+            if (!ready) break;                    /* idle deadline, or stopping */
+        }
         ssize_t n = pconn_recv(&pc, buf + buf_len, space);
         if (n < 0) {
             int e = errno;

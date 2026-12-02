@@ -48,6 +48,16 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A stopping HTTP server no longer waits on keep-alive connections.** On SIGTERM or SIGINT
+  the thread-pool server stopped accepting and then joined its workers, and a worker serving a
+  keep-alive connection sat in its idle wait: up to the 60 s idle timeout, and indefinitely
+  for a client whose requests kept resetting it. A `systemctl restart` therefore stalled for
+  the unit's whole stop timeout and ended in SIGKILL while the old process kept answering
+  requests (a production server took 91 s). An idle connection now closes within about 250 ms
+  of the signal, and once a stop is requested every response says `Connection: close`. A
+  request that is already partly received still finishes under its normal deadlines. The
+  event-loop server is unchanged (not measured).
+
 - A compiled `from_json` (or `from_json_events`) on a type whose name another module also
   declares no longer fails with "ambiguous interface-method call to `JsonFrom$T.from_json`".
   An island with its own `type State` hit this, because the standard library declares `State`
