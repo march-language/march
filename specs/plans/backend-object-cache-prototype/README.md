@@ -1,10 +1,10 @@
 # Backend object cache prototype (throw-away)
 
 Scripts behind `specs/plans/incremental-codegen-cas-baseline-4.md`. They test the ideas in
-`specs/plans/backend-object-cache-plan.md` **without changing the compiler**: compile a program
+`specs/plans/precompiled-stdlib-plan.md` **without changing the compiler**: compile a program
 once, split its `.ll` text into a stdlib unit and a user unit, compile each with `clang -c`, link
-with the compiler's own link command, and compare. Not used by CI or tests. Delete this
-directory once P2 lands.
+with the compiler's own link command, and compare. Not used by CI or tests. `exp2.sh`'s edit
+kinds are meant to become the S3 exit test; delete the rest once S4 lands.
 
 Needs a built compiler and forge (`dune build bin/main.exe forge/bin/main.exe`), the staged runtime,
 `clang`, `python3`, and GNU `time` at `/usr/bin/time`.

@@ -1,6 +1,6 @@
 # Backend object cache P0: measure emit vs clang at `--opt 0`
 
-**Filed:** 2026-12-02. Step P0 of `specs/plans/backend-object-cache-plan.md`.
+**Filed:** 2026-12-02. Step P0 of the backend object cache plan, since retargeted as `specs/plans/precompiled-stdlib-plan.md`.
 
 Before building the per-unit object cache, measure on `examples/topology_app`:
 
@@ -14,5 +14,5 @@ Write the results to `specs/plans/incremental-codegen-cas-baseline-4.md` and rec
 go/no-go in the plan's §6.
 
 **Done 2026-12-02.** Results: `specs/plans/incremental-codegen-cas-baseline-4.md`; summary in
-`specs/plans/backend-object-cache-plan.md` §8. All five items measured; a prototype of P2 (split,
+`specs/plans/precompiled-stdlib-plan.md` §9. All five items measured; a prototype of P2 (split,
 link, run, stability under seven edit kinds, `--opt 2` speed) went further than asked.

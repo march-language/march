@@ -1,6 +1,6 @@
 # Compile-time baseline 4 and the backend object cache prototype, 2026-12-02
 
-Step P0 of `specs/plans/backend-object-cache-plan.md`. It answers the questions P0 asked, and goes
+Step P0 of the backend object cache plan (since retargeted as `specs/plans/precompiled-stdlib-plan.md`; P1/P2 below are its S2/S4). It answers the questions P0 asked, and goes
 one step further: a throw-away prototype that splits a real program's `.ll` into a stdlib unit and
 a user unit, compiles them separately, links and runs the result. The prototype scripts are in
 `specs/plans/backend-object-cache-prototype/` (see its README). Don't edit these numbers in place;

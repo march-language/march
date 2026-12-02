@@ -20,7 +20,7 @@ Part B since 2026-10-07. Every section was source-checked once by an independent
 | B0 measurement | baselines 1–3; criterion 1 passes, re-checked 2026-11-24 | |
 | B1 structural names | landed (`specs/progress/2026-10-07-b1-structural-names.md`) | none |
 | B7.1–B7.4 | all landed (§17) | none |
-| B2, B3a, B3b / B3-lite, B4, B5 | **not started** | waits on criterion 2; step-by-step plan in `specs/plans/backend-object-cache-plan.md` (2026-12-02), which keys the first object cache on IR text instead of a TIR key |
+| B2, B3a, B3b / B3-lite, B4, B5 | **superseded** | replaced on 2026-12-02 by `specs/plans/precompiled-stdlib-plan.md`: compile the stdlib once instead of per-function keys and an N-unit object cache. B3a survives there as S2, B4 as S4 |
 | B6 / memo layer | deferred | |
 
 ---
