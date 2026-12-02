@@ -1,7 +1,9 @@
 # Backend object cache — implementation plan
 
 **Date:** 2026-12-02
-**Status:** planning. Nothing built. Step P0 (measure) is the next action.
+**Status:** P0 done (2026-12-02), with a prototype of P2: see
+`specs/plans/incremental-codegen-cas-baseline-4.md`. Results in §8 below. P1 is the next step and
+waits on go criterion 2 (§6).
 **Parent:** `specs/plans/incremental-codegen-cas-plan.md`, Part B (B2–B5). This file turns
 B3a / B3-lite / B4 into ordered, reviewable steps, using a source check done on 2026-12-02. Where
 the two disagree, this file is newer. Line anchors are from 2026-12-02.
@@ -257,6 +259,36 @@ ThinLTO with a 3% benchmark gate, else `--opt 2/3` stays monolithic. Not needed 
 2. P2 and P4 go/no-go: from P0's numbers (§3 P0 exit rule).
 3. Whether `--rc-trace` and `--debug-info` builds stay monolithic (simplest) or get per-unit
    support.
+
+## 8. What P0 and the prototype found (2026-12-02)
+
+Full numbers in `specs/plans/incremental-codegen-cas-baseline-4.md`; scripts in
+`specs/plans/backend-object-cache-prototype/`. In short (4-vCPU x86 machine, topology leaf edit):
+
+- **At `--opt 0`, clang is two thirds of the back end** (emit ~1.9 s, `clang -c` 4.3 s, link
+  0.14 s). The fear in §1 that emission dominates the dev loop was wrong, so P2 helps the dev
+  loop directly, and P4 is lower priority.
+- **The stdlib unit is 95% of the IR** (2 981 of 3 141 functions, 20.9 of 21.8 MB). Compiling only
+  the user unit takes 0.27 s at `-O0` (vs 4.28 s) and 1.2 s at `-O2` (vs 26.8 s). On a stdlib
+  hit the leaf edit would go from ~11.8 s to ~7.8 s at `--opt 0` and from ~33 s to ~7.5 s at
+  `--opt 2`.
+- **A text-level split links and runs correctly** once external globals (the capability markers)
+  are defined in one unit only. Output matched the monolithic binary on topology, three benches,
+  a Map/Sort program and an atom + stdlib-panic program.
+- **Hit rate is the hard part, and it is mostly P1's job.** Only the leaf edit leaves the stdlib
+  unit byte-identical today. A new string, a new function or a new atom change nothing real, only
+  numbering: emitter SSA names, block labels, `@.str<N>` and TIR temporaries (`_i<N>`, `$df<N>`)
+  all come from program-wide counters. **P1 requirement added: no program-wide counter may reach
+  a unit's text.** The remaining misses are the predicted ones: `Single_use_inline` (observed), new
+  specialisations (membership) and the collision set (25 functions changed by one user type).
+- **Splitting at `--opt 2` showed no measurable slowdown** in the programs tried (2.12 s vs 2.13 s on
+  a Map/Sort program). Not the B5 gate, but the loss is not obviously large.
+- Provenance gaps: drop glue, closure drops and actor glue record no provenance (P2 should add it,
+  instead of the prototype's name rules); ~3 200 lowered functions have no span (dead in topology).
+- Cheap emission win found on the way: the atom-table reference check costs 0.2 s per compile
+  (`specs/todos/2026-12-02-atom-table-reference-scan.md`). Relaxing the OCaml GC
+  (`OCAMLRUNPARAM=o=200`) saves ~0.6 s of the front half of the compile for +17% peak RSS;
+  not adopted, just measured.
 
 ## 7. Follow-ups found while writing this (not blockers for P0–P2)
 

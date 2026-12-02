@@ -12,3 +12,7 @@ Before building the per-unit object cache, measure on `examples/topology_app`:
 
 Write the results to `specs/plans/incremental-codegen-cas-baseline-4.md` and record the P2/P4
 go/no-go in the plan's §6.
+
+**Done 2026-12-02.** Results: `specs/plans/incremental-codegen-cas-baseline-4.md`; summary in
+`specs/plans/backend-object-cache-plan.md` §8. All five items measured; a prototype of P2 (split,
+link, run, stability under seven edit kinds, `--opt 2` speed) went further than asked.
