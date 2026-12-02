@@ -1826,11 +1826,12 @@ let check_app_main_exclusivity (errors : Err.ctx) (decls : decl list) : unit =
   | _ -> ()
 
 (** Check that [main], if present, has a valid entry-point signature: zero
-    parameters, or exactly one parameter of declared type [Cap(IO)] — the
-    initial IO capability the runtime grants at startup (see
-    specs/lang/capabilities.md, "Putting it together"). Any other arity or
-    parameter type is rejected here with a clear diagnostic rather than left
-    to silently misbehave downstream: the interpreter calls every [main] with
+    parameters.  A program asks for its authority with a [needs] clause.
+    Parameters that are all [Cap(K)] are the form ocap phase 7b retired
+    (deprecated in 0.8, removed after it); [Typecheck_retire] reports those
+    with a fix, so this check leaves them to it.  Any other parameter list
+    is rejected here with a clear diagnostic rather than left to silently
+    misbehave downstream: the interpreter calls every [main] with
     zero arguments regardless of its declared arity, so a 1-parameter [main]
     that slips past this check becomes a partial application that is
     evaluated but never invoked (silent no-op, no error, no output); the
@@ -1839,12 +1840,6 @@ let check_app_main_exclusivity (errors : Err.ctx) (decls : decl list) : unit =
     mismatched-arity [main] there is an ABI-level miscompile (observed as a
     SIGBUS). *)
 let check_main_signature (errors : Err.ctx) (decls : decl list) : unit =
-  (* R1 (specs/2026-08-08-r1-no-ambient-io-design.md): `main` may be granted
-     any point of the IO lattice, not only the root — the parameter type IS
-     the program's grant, and Typecheck's [check_main_grant] holds the
-     program's capability closure under it.  An unknown path (`Cap(IO.Nope)`)
-     is rejected HERE rather than silently becoming a grant nothing sits
-     under, which would read as "everything forbidden" with no explanation. *)
   let is_cap_io_ty = function
     | Some (TyCon (n, [ TyCon (inner, []) ])) ->
       (* Any authority kind: the IO lattice, and since ocap phase 7 the
@@ -1858,30 +1853,8 @@ let check_main_signature (errors : Err.ctx) (decls : decl list) : unit =
         (match def.fn_clauses with
          | [] -> ()
          | clause :: _ ->
-           (* R1 stage D
-              (specs/2026-08-10-r1-stage-d-grant-required-design.md): `main`
-              may take ANY NUMBER of capability parameters, and the grant is
-              their union.  (Stage C once applied the same union rule to
-              ordinary functions via [Typecheck.check_fn_grants]; that check
-              was removed 2026-08-13 — see
-              specs/progress/2026-08-13-remove-per-function-grant-ceiling.md —
-              so `main` is now the only place a capability-parameter union is
-              checked at all.)
-
-              This is a prerequisite for requiring a grant at all, not a
-              convenience. Before it, `main` could hold exactly ONE capability,
-              so a program needing (say) both `IO.Console` and `IO.Spawn` could
-              not state a narrow grant and had to widen to `Cap(IO)` — 30% of
-              the programs the stage-D migration touches. Flipping the default
-              without this would push a third of the ecosystem to the full
-              grant and earn a WEAKER guarantee than the ambient state it
-              replaced.
-
-              The relaxation is "one cap parameter" → "any number of cap
-              parameters", NOT "arbitrary parameters": every parameter must
-              still be a capability, so a MIXED list is rejected exactly as a
-              non-capability one is. A grant that described only some of what
-              `main` receives would not be a grant. *)
+           (* All-`Cap` parameters: the retired request form, reported
+              with its fix by [Typecheck_retire]. *)
            let cap_param = function
              | FPNamed p | FPDefault (p, _) -> is_cap_io_ty p.param_ty
              | FPPat _ -> false
@@ -1894,9 +1867,9 @@ let check_main_signature (errors : Err.ctx) (decls : decl list) : unit =
              let n_caps = List.length (List.filter cap_param params) in
              Err.error ~code:Err.Code.main_signature errors ~span:clause.fc_span
                (Printf.sprintf
-                  "`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing; the deprecated form, where every argument is a `Cap(IO)` or a narrower kind such as `Cap(IO.Console)`, is still accepted for one release.\n\
+                  "`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing.\n\
                    Found %d parameter%s, %d of which %s a capability.\n\
-                   help: use `fn main() : () needs IO.Console, IO.Spawn do ... end` to request exactly what the program needs (`Cap` parameters on `main` are deprecated since ocap phase 7b)."
+                   help: use `fn main() : () needs IO.Console, IO.Spawn do ... end` to request exactly what the program needs."
                   n (if n = 1 then "" else "s")
                   (n - n_caps) (if n - n_caps = 1 then "is not" else "are not")))
       | _ -> ()

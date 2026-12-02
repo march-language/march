@@ -1,3 +1,6 @@
+-- Since the `Cap`-parameter form of `main` was removed (after 0.8), no
+-- capability value can reach an argument, so `cap_mismatch` is gone: the
+-- file now pins that its retired forms are rejected and fixed.
 -- A capability CONTAINED BY the one needed (diagnostics plan F1): the
 -- file-read capability passed where the whole file-system one is needed.  A
 -- part does not carry the rest of its parent; the fix threads a
@@ -15,4 +18,3 @@ mod Main do
     ()
   end
 end
--- EXPECT-FIX-PARTIAL: a witness for a retired form (ocap phase 7b): its Cap(IO.X) value is now cap_param_retired / cap_narrow_retired, which no fix can remove without rewriting what the case tests

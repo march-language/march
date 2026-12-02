@@ -14078,8 +14078,9 @@ end
    bug: `--check` cached a "clean check" CAS artifact after ANY successful
    check (bin/main.ml), then a later identical-source invocation hit that
    cache and `exit 0`ed BEFORE the diagnostic-printing pass — so a module
-   that emits a warning/hint (here: the `deprecated_main_cap` warning; until
-   ocap phase 7b it was the Check-3 `Cap(IO)`-narrowing HINT, since removed)
+   that emits a warning/hint (here: an `unused_binding` warning; it was the
+   Check-3 `Cap(IO)`-narrowing HINT, then the `deprecated_main_cap` warning,
+   both since removed)
    printed it on the first (cache-miss) run and stayed SILENT on every
    subsequent (cache-hit) run. Because the CAS store lives at the shared
    project-root `.march/cas` and is cleared intermittently (concurrent
@@ -14096,8 +14097,8 @@ let test_check_diagnostic_display_deterministic () =
   let (project_root, main_exe, src, _tmp) =
     write_march_source ~name:"march_capcheck_determinism"
       "mod CapCheckDet do\n\
-      \  needs IO\n\
-      \  fn main(io : Cap(IO)) do () end\n\
+      \  fn helper(x : Int) : Int do 1 end\n\
+      \  fn main() do helper(2) end\n\
        end\n"
   in
   let check_cmd = Printf.sprintf
@@ -14110,9 +14111,9 @@ let test_check_diagnostic_display_deterministic () =
   (* The warning must actually appear (otherwise the test is vacuous — it
      would pass trivially if `--check` printed nothing at all). *)
   Alcotest.(check bool)
-    "the deprecated_main_cap warning is present in --check output"
+    "the unused_binding warning is present in --check output"
     true
-    (ir_contains first "deprecated_main_cap");
+    (ir_contains first "unused_binding");
   let all_identical = ref true in
   for _ = 2 to iterations do
     let out = read_cmd_output check_cmd in
@@ -15732,7 +15733,7 @@ end
    This is proven-dangerous ground: the FIRST version of the 1-parameter case
    passed the entry pointer straight to `march_spawn_main` with a real unused
    parameter in its LLVM signature, and the resulting ABI mismatch SIGBUS'd at
-   startup (test/native/main_cap_io.march is that incident's regression file).
+   startup (the form is now rejected: test/errors/main_signature_3.march).
    Stage D generalizes the thunk from one null to N, so the same class of
    mismatch is one hardcoded argument list away from returning.
 
@@ -19475,7 +19476,6 @@ declare ptr  @march_csv_close(ptr %handle)
 ; Resource ownership
 declare void @march_own(ptr %pid, ptr %value)
 ; Capability builtins
-declare ptr  @march_cap_narrow(ptr %cap)
 declare ptr  @march_mint_cap()
 declare ptr  @march_cap_impl(ptr %cap, ptr %dict)
 declare ptr  @march_cap_dict(ptr %cap)

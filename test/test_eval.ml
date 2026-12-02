@@ -5244,33 +5244,36 @@ let test_signal_watch_deferred () =
 (* Entry-point (`main`) signature and dispatch                         *)
 (* ------------------------------------------------------------------ *)
 
-(** `fn main(cap : Cap(IO))` — the documented pattern for receiving the
-    initial IO capability (specs/lang/capabilities.md) — is accepted by
-    [Desugar.check_main_signature] and, critically, its body actually runs.
-    Before this fix, [Eval.run_module] called every `main` with zero
-    arguments regardless of declared arity: a 1-parameter `main` became an
-    unapplied partial closure that silently never executed (no crash, no
-    output, exit looked "successful"). *)
-let test_main_cap_io_runs () =
+(** `fn main(cap : Cap(IO))`, the request form deprecated in 0.8
+    (`deprecated_main_cap`), is now rejected as [main_signature], with the fix
+    that moves the request into a `needs` clause.  It once ran here only
+    because the interpreter supplied one erased capability per parameter; with
+    the form gone, `main` is always called with no arguments. *)
+let test_main_cap_io_rejected () =
   let src = {|mod Test do
     needs IO
 
     fn main(cap : Cap(IO)) : () do
-      let _console : Cap(IO.Console) = cap_narrow(cap)
       println("main ran with cap")
       ()
     end
   end|} in
-  let buf = Buffer.create 64 in
-  March_eval.Eval.test_capture_buf := Some buf;
-  Fun.protect
-    ~finally:(fun () -> March_eval.Eval.test_capture_buf := None)
-    (fun () -> run_module_src src);
-  Alcotest.(check string) "main(cap : Cap(IO)) body executed"
-    "main ran with cap\n" (Buffer.contents buf)
+  let m = March_parser.Parse.module_of_lexbuf (Lexing.from_string src) in
+  let derrors = March_errors.Errors.create () in
+  let m = March_desugar.Desugar.desugar_module ~errors:derrors m in
+  Alcotest.(check bool) "desugar leaves the all-Cap form to the checker" false
+    (March_errors.Errors.has_errors derrors);
+  let (errors, _) = March_typecheck.Typecheck.check_module m in
+  let main_sig =
+    List.filter (fun (d : March_errors.Errors.diagnostic) ->
+        d.severity = March_errors.Errors.Error
+        && March_errors.Errors.slug_of_code d.code = "main_signature")
+      errors.March_errors.Errors.diagnostics in
+  (* The fix reads the source file, which a string source has none of;
+     test/errors/main_signature_{2,3} pin it. *)
+  Alcotest.(check int) "one main_signature error" 1 (List.length main_sig)
 
-(** 0-arity `main` keeps working unchanged (no regression from the
-    arity-aware dispatch added for the `Cap(IO)` case). *)
+(** 0-arity `main` runs. *)
 let test_main_zero_arity_still_runs () =
   let src = {|mod Test do
   needs IO.Console
@@ -5287,8 +5290,7 @@ let test_main_zero_arity_still_runs () =
   Alcotest.(check string) "main() body executed"
     "zero-arity main ran\n" (Buffer.contents buf)
 
-(** Any `main` arity/type other than 0 params or a single `Cap(IO)` param is
-    rejected at desugar time with a clear diagnostic, rather than left to
+(** A `main` with any non-`Cap` parameter is rejected at desugar time with a clear diagnostic, rather than left to
     silently misbehave downstream (interpreted: silent no-op; compiled: an
     ABI-mismatched call into `march_spawn_main`, observed as a SIGBUS). *)
 let test_main_wrong_arity_rejected () =
@@ -6092,7 +6094,7 @@ let eval_suites =
             test_signal_watch_deferred;
         ] );
       ( "main_entry_point", [
-          Alcotest.test_case "main(cap : Cap(IO)) actually runs" `Quick test_main_cap_io_runs;
+          Alcotest.test_case "main(cap : Cap(IO)) is rejected" `Quick test_main_cap_io_rejected;
           Alcotest.test_case "main() zero-arity still runs"      `Quick test_main_zero_arity_still_runs;
           Alcotest.test_case "wrong-arity main rejected"         `Quick test_main_wrong_arity_rejected;
         ] );

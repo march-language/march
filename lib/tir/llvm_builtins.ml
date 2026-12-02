@@ -1173,8 +1173,6 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_csv_close(ptr %handle)" };
   { march_name = "own"; c_name = Some "march_own"; ret_ty = Some Tir.TUnit;
     in_is_builtin = true; declare_sig = Some "declare void @march_own(ptr %pid, ptr %value)" };
-  { march_name = "cap_narrow"; c_name = Some "march_cap_narrow"; ret_ty = Some (Tir.TCon ("Cap", [Tir.TVar "a"]));
-    in_is_builtin = true; declare_sig = Some "declare ptr  @march_cap_narrow(ptr %cap)" };
   (* mint_cap() — the gated proof-cap mint, with no argument since ocap phase
      7b (it took the root Cap(IO)).  Its own symbol, returning a fresh
      capability with no dictionary. *)
@@ -2174,7 +2172,6 @@ let native_net_io_items : preamble_item list = [   (* native-only: TCP/TLS/File/
   PComment "; Resource ownership";
   PDeclare "march_own";
   PComment "; Capability builtins";
-  PDeclare "march_cap_narrow";
   PDeclare "march_mint_cap";
   PDeclare "march_cap_impl";
   PDeclare "march_cap_dict";

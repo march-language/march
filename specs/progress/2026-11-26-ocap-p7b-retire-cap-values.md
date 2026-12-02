@@ -82,6 +82,6 @@ Follows phase 7a (`2026-11-24-ocap-p7a-mock.md`) and its gap fixes
 
 - `2026-11-26-ocap-role-grant-run-time-limit.md`: a role's grant is enforced at compile
   time only.
-- `2026-11-26-ocap-remove-deprecated-main-cap-form.md`: remove the deprecated `main` form
+- `2026-11-26-ocap-remove-deprecated-main-cap-form.md`: remove the deprecated `main` form (done: `specs/progress/2026-12-02-ocap-remove-deprecated-main-cap-form.md`)
   next release, with the now-dead `cap_narrow` typing machinery and `Cap(IO)` cases in the
   checker.

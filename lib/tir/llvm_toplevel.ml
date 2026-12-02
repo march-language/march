@@ -2288,46 +2288,14 @@ let emit_module ~emit_expr
        (match main_fn_name with
         | Some name ->
           let mangled = Llvm_ctx.llvm_name (Llvm_builtins.mangle_extern name) in
-          (* [main] may be declared 0-arity or take a single [Cap(IO)]
-             parameter (checked at desugar time by
-             [Desugar.check_main_signature]). [march_spawn_main]'s runtime
-             ABI is a bare 0-argument, void-returning function pointer
-             (runtime/march_runtime.c's [main_fn_green_thread] casts and
-             calls it with no arguments), so a 1-parameter [main] cannot be
-             passed to it directly, that mismatch is exactly what produced
-             the SIGBUS. Instead of changing the scheduler ABI, emit a thin
-             0-arg adapter that supplies the erased root capability (Cap(IO)
-             compiles to a null pointer, see specs/lang/capabilities.md,
-             section Runtime behaviour) and forwards into the real, 1-arg
-             mangled main. *)
-          let main_arity =
-            match List.find_opt (fun (fn : Tir.fn_def) -> fn.Tir.fn_name = name) m.Tir.tm_fns with
-            | Some fn -> List.length fn.Tir.fn_params
-            | None -> 0
-          in
-          let spawn_target, thunk_def =
-            if main_arity = 0 then (Printf.sprintf "@%s" mangled, "")
-            else
-              (* R1 stage D: `main` may take ANY NUMBER of capability
-                 parameters, so the thunk supplies one erased null PER
-                 parameter.  Hardcoding a single `ptr null` here (as this did
-                 before stage D) reproduces the original SIGBUS class the
-                 thunk exists to prevent — the callee reads arguments that
-                 were never pushed.  Must stay in step with lib/eval/eval.ml's
-                 `main` invocation, which supplies the same count of [VUnit];
-                 test_codegen's [main_cap_adapter] group runs BOTH backends at
-                 0/1/2/3 parameters precisely because a divergence between
-                 them is invisible to either one alone. *)
-              let erased_args =
-                String.concat ", "
-                  (List.init main_arity (fun _ -> "ptr null"))
-              in
-              ("@march_main_entry_thunk",
-               Printf.sprintf
-                 "\ndefine private void @march_main_entry_thunk() {\nentry:\n\
-                    call void @%s(%s)\n\
-                    ret void\n}\n" mangled erased_args)
-          in
+          (* [main] takes no parameters ([Desugar.check_main_signature]
+             and [Typecheck_retire] reject any), which is [march_spawn_main]'s
+             runtime ABI: a bare 0-argument, void-returning function pointer
+             (runtime/march_runtime.c's [main_fn_green_thread]).  A
+             parameterised entry spawned through it was a SIGBUS once; the
+             0-arg thunk that supplied erased capabilities went with the
+             `Cap`-parameter form of `main`. *)
+          let spawn_target = Printf.sprintf "@%s" mangled in
           (* The function table (see fn_table_block): native targets only,
              the wasm runtime has no crash observers. *)
           let fn_table_setup =
@@ -2340,7 +2308,7 @@ let emit_module ~emit_expr
           Buffer.add_string out
             (Printf.sprintf "\ndeclare void @march_process_argv_init(i32 %%argc, ptr %%argv_ptr)\n\
              declare void @march_spawn_main%s(ptr %%fn)\n\
-             %s%s\
+             %s\
              define i32 @main(i32 %%argc, ptr %%argv_ptr) {\nentry:\n\
                call void @march_process_argv_init(i32 %%argc, ptr %%argv_ptr)\n\
                call void @march_clo_drops_register()\n\
@@ -2352,7 +2320,7 @@ let emit_module ~emit_expr
                ret i32 0\n}\n" (if !pin_main then "_pinned" else "")
                 (if fn_table_setup = "" then ""
                  else "declare void @march_fn_table_register(ptr, ptr, ptr)\n")
-                thunk_def fn_table_setup hr_setup stub_setup
+                fn_table_setup hr_setup stub_setup
                 (if !pin_main then "_pinned" else "") spawn_target);
           Buffer.add_string out
             (clo_drop_registration ~rec_drops:(Llvm_data.shape_drop_registrations ctx) m)

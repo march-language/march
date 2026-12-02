@@ -3196,10 +3196,12 @@ always picks the first-listed branch (`:ok`).
 > section that type, thread or narrow an IO capability *value* (`Cap(IO.X)` parameters and
 > signatures, `cap_narrow`, `root_cap`, the `mint_cap(c)` form, §2.8.3–§2.8.10 where they
 > involve those values) describe the language before that phase, and their corpus witnesses
-> now draw the retirement diagnostics: a `Cap(IO.X)` type outside `main`'s parameters is
-> `cap_param_retired`, `cap_narrow` is `cap_narrow_retired`, `root_cap` is
-> `root_cap_reference`, and `fn main(c : Cap(IO.X))` is the deprecated request form
-> (`deprecated_main_cap`). Authority is the current authority: `main`'s `needs` clause asks
+> now draw the retirement diagnostics: a `Cap(IO.X)` type is `cap_param_retired`,
+> `cap_narrow` is `cap_narrow_retired`, `root_cap` is `root_cap_reference`, and
+> `fn main(c : Cap(IO.X))`, the request form deprecated in 0.8 (`deprecated_main_cap`), is
+> `main_signature` since the release after it. The builtins `cap_narrow` and `root_cap`, and
+> the checks below that typed them (§2.8.8's narrowing, `(Cap-NoNarrowForge)`, `cap_widen`),
+> were removed with that form. Authority is the current authority: `main`'s `needs` clause asks
 > for it and each operation checks it (see [Capabilities]({{ site.baseurl }}/docs/capabilities/)).
 > The `needs` manifest, the lattice, subsumption, the behavioral caps (§2.8.11) and proof
 > capabilities (§2.8.13, minted with `mint_cap()`) are unchanged.

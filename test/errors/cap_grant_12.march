@@ -11,27 +11,15 @@
 --
 -- What makes THIS file the one that matters: `from_json`'s result type is a
 -- bare `TVar` at the application site on line 1 of `main`. It is pinned to
--- a capability only by the LATER `cap_narrow(x)` on the next line.
---
--- The reported capability is `Cap(_)`, not `Cap(IO)`, and that changed with
--- R4a (2026-08-06). `cap_narrow` used to be typed `Cap(IO) -> Cap(a)`, so it
--- pinned its argument to the ROOT and this file could name the capability.
--- R4a loosened it to `Cap(a) -> Cap(b)` so attenuation can chain, which means
--- nothing here determines WHICH capability is being forged — only that one is.
---
--- The rejection still fires, and that is not luck: `cap_in_solved_ty` reports
--- an unpinned capability argument as `_` rather than skipping it, precisely
--- because an un-pinned capability position is not a safe position. Had it
--- skipped, R4a would have silently reopened R3's hole for exactly this
--- program, and the corpus would have gone green while doing it.
+-- a capability only by the LATER `spend(x)` on the next line. (It was pinned
+-- by `cap_narrow(x)` until `cap_narrow` was removed with the `Cap`-parameter
+-- form of `main`; a proof capability's consumer pins it the same way.)
 --
 -- An eager check at the `from_json` call site therefore sees an unsolved
 -- variable and passes — it would report nothing here while still passing
--- every reject case that writes the annotation inline. That is the same trap
--- documented for `cap_narrow` at lib/typecheck/typecheck.ml:5490-5496 ("`a`
--- is pinned by LATER unification"). This file is what forces the check to be
--- a DEFERRED end-of-module pass that zonks recorded application vars, rather
--- than an inline test that only appears to work.
+-- every reject case that writes the annotation inline. This file is what
+-- forces the check to be a DEFERRED end-of-module pass that zonks recorded
+-- application vars, rather than an inline test that only appears to work.
 --
 -- `needs IO` is deliberate: it makes the module's declaration broad enough
 -- that the needs-coverage checks stay silent, so a failure here can only be
@@ -42,10 +30,17 @@
 -- result type rather than blanket-rejecting `from_json` in cap-using code.
 mod ZonkForge do
   needs IO
+  needs Db.Tok
 
-  fn main() do
+  mod Db do
+    proof cap Tok
+  end
+
+  fn spend(_t : Cap(Db.Tok)) : Int do 1 end
+
+  fn main() needs IO do
     let x = from_json("{}")
-    let w = cap_narrow(x)
-    println("forged root authority from a string literal")
+    let _n = spend(x)
+    println("forged a proof capability from a string literal")
   end
 end

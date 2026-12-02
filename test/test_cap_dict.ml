@@ -346,36 +346,6 @@ let rt_default =
       Alcotest.(check int) "identity default" 7
         (run_int dispatch_src "defaulted" [ March_eval.Eval_types.VInt 7 ]))
 
-(* Attenuation must carry the dictionary across: a narrowed capability is the
-   SAME authority, reduced, not a different one.
-
-   Since ocap phase 7b `cap_narrow` is a retired builtin the checker refuses
-   ([narrow_keeps_dict_type]); this runs the interpreter's builtin directly,
-   [eval_module] does not typecheck, so the runtime behaviour stays pinned
-   until the builtin is removed
-   (specs/todos/2026-11-26-ocap-remove-deprecated-main-cap-form.md). A mint
-   takes no capability (`mint_cap()`), so it has no dictionary to inherit. *)
-let rt_narrow_propagates =
-  Alcotest.test_case "cap_narrow propagates an attached dictionary" `Quick
-    (fun () ->
-      let src = {|mod Two do
-  type Ops = { tick : (Int) -> Int }
-  proof cap A with Ops
-  proof cap B with Ops
-  fn mk() : Cap(Two.A) do
-    cap_impl(mint_cap(), { tick: fn n -> n + 100 })
-  end
-  fn read_b(c : Cap(Two.B), n : Int) : Int do
-    match cap_dict(c) do
-      Some(d) -> d.tick(n)
-      None    -> n
-    end
-  end
-  fn through_narrow(n : Int) : Int do read_b(cap_narrow(mk()), n) end
-end|} in
-      Alcotest.(check int) "narrow keeps the dictionary" 105
-        (run_int src "through_narrow" [ March_eval.Eval_types.VInt 5 ]))
-
 (* ── derived IO-capability dictionary shapes ──────────────────────────── *)
 
 module G = March_typecheck.Io_ops_gen
@@ -700,7 +670,7 @@ let tests = [
   dict_reads_option; dict_not_bare; dict_no_declaration;
   narrow_keeps_dict_type;
   two_mods_same_dict_name; two_mods_wrong_dict;
-  rt_dispatch; rt_swap; rt_default; rt_narrow_propagates;
+  rt_dispatch; rt_swap; rt_default; 
   io_console_shape; shadow_list_matches_stdlib; io_clock_zero_arg; io_mut_has_no_dictionary;
   excluded_ops_are_documented; dict_fields_sorted;
   mock_partial_literal; mock_named_handler; mock_vault_handler; mock_field_type;

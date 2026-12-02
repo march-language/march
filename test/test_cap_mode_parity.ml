@@ -58,7 +58,7 @@ let ceiling_stdlib needs =
       end
     end
   end
-  fn main(c : Cap(IO.Console), f : Cap(IO.FileRead)) do
+  fn main() needs IO.Console, IO.FileRead do
     println(Dep.slurp("/nonexistent/cap_parity"))
   end
 end
@@ -307,7 +307,7 @@ end
 let unlowerable =
   {|mod Main do
   needs IO.Console
-  fn main(c : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     println("before")
     App.stop()
     println("after")
@@ -592,14 +592,10 @@ let not_static =
     ("cap_grant", "typechecker: main declares no grant; test/errors/cap_grant_*");
     ("cap_host_annotation", "@[net_dest] well-formedness, reported with cap_host_unproven's check");
     ("cap_impl_invalid", "cap_impl declaration check inside the typechecker");
-    ("cap_mismatch", "Cap(X) argument type check inside the typechecker");
-    ("cap_narrow_invalid", "cap_narrow call check inside the typechecker");
     ("cap_narrow_retired", "ocap phase 7b retirement check inside the typechecker every mode runs; test/errors/cap_param_retired_*");
     ("cap_needs", "the body-scan check inside the typechecker every mode runs; test/errors/cap_needs_*");
     ("cap_param_retired", "ocap phase 7b retirement check inside the typechecker every mode runs; test/errors/cap_param_retired_*");
     ("cap_result_unhandled", "a type mismatch reported by the typechecker every mode runs; test/errors/cap_result_unhandled_*");
-    ("cap_root_broad", "lint on a broad root capability; typechecker");
-    ("cap_widen", "Cap widening check inside the typechecker");
   ]
 
 let test_every_cap_code_is_classified () =

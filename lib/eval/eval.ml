@@ -3582,20 +3582,8 @@ let task_builtins : env =
      dictionaried capability AS its dictionary needs no new value constructor
      and mirrors the compiled representation exactly, where [Cap(X)] is a
      nullable pointer and [VUnit] is the null. *)
-  ; ("root_cap",   VUnit)
-  (* cap_narrow: attenuation is a compile-time check, so the runtime is the
-     IDENTITY — which is also what PROPAGATES a dictionary across a narrow.
-     This used to return [VUnit] unconditionally, discarding its argument;
-     that was invisible while every capability was [VUnit] and would silently
-     drop the dictionary now.  (march_cap_narrow, the compiled half, has always
-     been `return cap;`.) *)
-  ; ("cap_narrow", VBuiltin ("cap_narrow", function
-    | [cap] -> cap
-    | _ -> eval_error "cap_narrow: expected 1 argument"))
   (* mint_cap — the gated proof-cap mint.  Gating is a compile-time check.
-     Unlike cap_narrow this does NOT propagate: the minted proof capability is
-     a NEW capability, not an attenuation of the [Cap(IO)] it was minted from,
-     and inheriting that capability's dictionary would give it operations
+     The minted proof capability is a NEW capability, and inheriting that capability's dictionary would give it operations
      belonging to something else. *)
   ; ("mint_cap", VBuiltin ("mint_cap", function
     | [] | [VUnit] -> VUnit
@@ -5359,40 +5347,10 @@ let run_module (m : module_) : unit =
            | None -> None) with
     | None   -> ()
     | Some v ->
-      (* [main] may be declared 0-arity or take ANY NUMBER of [Cap(P)]
-         parameters (checked at desugar time by
-         [Desugar.check_main_signature]; R1 stage D made the grant a SET so a
-         program needing e.g. console AND spawn can state a narrow grant
-         instead of widening to `Cap(IO)`). Each receives the erased
-         capability, matching [root_cap]'s own runtime representation
-         ([VUnit], see the initial env binding above).
-
-         This MUST track the compiled path's entry adapter
-         (lib/tir/llvm_toplevel.ml, which supplies the same number of erased
-         nulls). The two are the same contract in two backends, and the
-         compiled-and-run parity tests in test_codegen's [main_cap_adapter]
-         group exist because only running BOTH catches a divergence — this
-         arm silently passed 0 args to a 2-parameter `main` and produced
-         "arity mismatch: expected 2 args, got 0" while the compiled side was
-         fine.
-
-         Top-level functions are bound to a [VBuiltin] recursion wrapper (see
-         the [DFn] case of [eval_decl], the "<rec:name/arity>" closure), not
-         directly to a [VClosure], so arity can't be read off [v] itself —
-         read it from the entry module's own AST instead. *)
-      let main_arity =
-        match entry with
-        | Some (_, def, _) ->
-          (match def.fn_clauses with
-           | [clause] -> Some (List.length (clause_params clause))
-           | _ -> None)
-        | None -> None
-      in
-      let args = match main_arity with
-        | Some n when n > 0 -> List.init n (fun _ -> VUnit)
-        | _ -> []
-      in
-      let _ = apply v args in
+      (* [main] takes no parameters: [Desugar.check_main_signature] and
+         [Typecheck_retire] reject any (the `Cap`-parameter form was
+         removed after 0.8), as the compiled entry requires. *)
+      let _ = apply v [] in
       run_scheduler ()
 
 (* =================================================================

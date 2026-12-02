@@ -1235,7 +1235,7 @@ void    march_own(void *pid, void *value);
  * march_get_cap), matching the interpreter's Cap(a)-typed builtins. */
 /* Explicitly revoke a capability.  After this call, march_send_checked and
  * march_is_cap_valid reject the cap.  Idempotent.  Returns the :ok atom
- * (:error for a null/non-heap cap such as the root_cap sentinel). */
+ * (:error for a null/non-heap cap such as the NULL sentinel). */
 /* returns an Atom (odd hash) as a ptr-typed value */
 void *march_revoke_cap(void *cap);
 /* Check whether cap is still valid:

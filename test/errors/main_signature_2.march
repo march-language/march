@@ -1,0 +1,12 @@
+-- EXPECT-ERROR: `main` must take no arguments
+-- The `Cap`-parameter request form, deprecated in 0.8 (`deprecated_main_cap`,
+-- ocap phase 7b) and removed after it: `main` asks for its authority with a
+-- `needs` clause. The error keeps the deprecation's fix, which rewrites the
+-- parameters into that clause.
+mod Main do
+  needs IO.Console
+
+  fn main(c : Cap(IO.Console)) do
+    println("hello")
+  end
+end

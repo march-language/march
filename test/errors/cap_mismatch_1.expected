@@ -1,79 +1,95 @@
 exit: 1
 -- CAPABILITY --------------- errors/cap_mismatch_1.march
 
+`Cap(IO.FileRead)` used in module `Main` but `IO.FileRead` is not declared in `needs`. [cap_needs]
+help: add `needs IO.FileRead` to the module body.
+
+13 |   fn read(c : Cap(IO.FileRead)) : String do "x" end
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+10 | mod Main do
+11 +   needs IO.FileRead
+
+    run `march --explain cap_needs`
+
+
+-- CAPABILITY --------------- errors/cap_mismatch_1.march
+
 `read` takes a `Cap(IO.FileRead)` parameter, but capability values were retired: a function no longer receives its authority, it uses the current authority, which `main`'s `needs` clause asks for and each operation checks. [cap_param_retired]
 help: remove the parameter and the argument at each call; to state what `read` may use, give it a `needs` clause.
 
-10 |   fn read(c : Cap(IO.FileRead)) : String do "x" end
+13 |   fn read(c : Cap(IO.FileRead)) : String do "x" end
                    ^^^^^^^^^^^^^^^^
 
 
     fix (`forge fix` applies it):
 
-10 -   fn read(c : Cap(IO.FileRead)) : String do "x" end
-10 +   fn read() : String do "x" end
-12 -   fn main(c : Cap(IO.Console)) do println(read(c)) end
-12 +   fn main(c : Cap(IO.Console)) do println(read()) end
+13 -   fn read(c : Cap(IO.FileRead)) : String do "x" end
+13 +   fn read() : String do "x" end
+15 -   fn main(c : Cap(IO.Console)) do println(read(c)) end
+15 +   fn main(c : Cap(IO.Console)) do println(read()) end
 
     run `march --explain cap_param_retired`
 
 
--- WARNING: CAPABILITY ------ errors/cap_mismatch_1.march
+-- CAPABILITY --------------- errors/cap_mismatch_1.march
 
-`main` asks for its authority with `Cap` parameters, which are deprecated and will be removed in the next release: a capability value grants nothing since the current authority replaced it. [deprecated_main_cap]
+`main` is granted `needs IO.Console`, but the program reaches `IO.FileRead` (reached from `main`: main → read). The grant is a ceiling on the WHOLE program — declaring `needs IO.FileRead` does not raise it. [cap_grant_exceeded]
+help: add `IO.FileRead` to `main`'s request (its `needs` clause, or the module's `needs` line when `main` has no clause), or request all of `IO`, or remove the use.
+
+15 |   fn main(c : Cap(IO.Console)) do println(read(c)) end
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+11 |   needs IO.Console
+12 +   needs IO.FileRead
+
+    run `march --explain cap_grant_exceeded`
+
+
+-- TYPE MISMATCH ------------ errors/cap_mismatch_1.march
+
+`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing. Its `Cap` parameters were deprecated in 0.8 and are now removed. [main_signature]
 help: request it with a `needs` clause: `fn main() needs IO.Console do`.
 
-12 |   fn main(c : Cap(IO.Console)) do println(read(c)) end
+15 |   fn main(c : Cap(IO.Console)) do println(read(c)) end
                    ^^^^^^^^^^^^^^^
 
 
-    possible fix (a guess: check it before applying it):
+    fix (`forge fix` applies it):
 
-12 -   fn main(c : Cap(IO.Console)) do println(read(c)) end
-12 +   fn main() needs IO.Console do println(read(c)) end
-
-    run `march --explain deprecated_main_cap`
+15 -   fn main(c : Cap(IO.Console)) do println(read(c)) end
+15 +   fn main() needs IO.Console do println(read(c)) end
 
 
--- CAPABILITY --------------- errors/cap_mismatch_1.march
+-- TYPE MISMATCH ------------ errors/cap_mismatch_1.march
 
-`read` needs file-read access, but `c` is the console capability. [cap_mismatch]
+expected `Cap(IO.FileRead)` but got `Cap(IO.Console)`. [type_mismatch]
 
-12 |   fn main(c : Cap(IO.Console)) do println(read(c)) end
+15 |   fn main(c : Cap(IO.Console)) do println(read(c)) end
                                                     ^
 
-    `IO.Console` and `IO.FileRead` are both parts of `IO`; neither contains the other.
-    help: give `main` a `Cap(IO.FileRead)` parameter and pass it to `read`.
-    and add `needs IO.FileRead` to the module.
+    This is argument #1 of `read`, its parameter `c`.
+    The types differ here:
+        Cap(IO.Console)
+            ^^^^^^^^^^ expected `IO.FileRead`
 
-    `read` needs `Cap(IO.FileRead)`:
+    the expected type comes from here:
 
-12 |   fn main(c : Cap(IO.Console)) do println(read(c)) end
+15 |   fn main(c : Cap(IO.Console)) do println(read(c)) end
                                                ^^^^^^^
 
     `c` was bound here as `Cap(IO.Console)`:
 
-12 |   fn main(c : Cap(IO.Console)) do println(read(c)) end
+15 |   fn main(c : Cap(IO.Console)) do println(read(c)) end
                ^
-
-    `Cap(IO.FileRead)` is named here, and the module declares no `needs IO.FileRead`:
-
-10 |   fn read(c : Cap(IO.FileRead)) : String do "x" end
-       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-    `main` is granted only `Cap(IO.Console)` here:
-
-12 |   fn main(c : Cap(IO.Console)) do println(read(c)) end
-              ^^^^^^^^^^^^^^^^^^^^^
-
-    fix (`forge fix` applies it):
-
- 7 | mod Main do
- 8 +   needs IO.FileRead
-12 -   fn main(c : Cap(IO.Console)) do println(read(c)) end
-12 +   fn main(c : Cap(IO.Console), _cap_fileread : Cap(IO.FileRead)) do println(read(_cap_fileread)) end
+    run `march --explain type_mismatch`
 
 
 
-after fix: exit 1
-I got stuck here: [syntax_error]
+after fix: exit 0

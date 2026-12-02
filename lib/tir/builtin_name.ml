@@ -12,8 +12,6 @@
     non-exhaustive match, which this project builds as an error.
 
     ONLY names dispatched by the LLVM emitter's [emit_expr] belong here.
-    [root_cap] is deliberately absent: it is dispatched in [emit_atom], not
-    [emit_expr], and adding it would make this set lie about what it covers.
     Interpreter-only builtins live in [Eval_prim]; the two sets differ. *)
 
 type t =

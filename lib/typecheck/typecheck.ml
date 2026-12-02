@@ -3047,27 +3047,6 @@ let rec infer_expr env (e : Ast.expr) : ty =
       record_use name.txt name.span env;
       if not !suppress_whole_record_use then
         record_whole_use name.txt name.span env;
-      (* R2: the root capability is granted at the boundary, not taken.  The
-         name stays BOUND (so this reports a capability error rather than
-         "I cannot find `root_cap`", and so the inferred type below stays
-         [Cap(IO)] and no cascade of unification failures follows a single
-         mistake) — only naming it is refused. *)
-      (* The root capability value was retired in ocap phase 7b: authority
-         is requested with `needs` on `main` and checked by each operation,
-         and a proof capability is minted with [mint_cap()].  Nothing takes a
-         [Cap(IO)] any more, in user code, tests, the REPL or the stdlib. *)
-      if name.txt = "root_cap" then
-        Err.error ~code:Err.Code.root_cap_reference env.errors ~span:name.span
-          (render_parts [
-            MPCode "root_cap";
-            MPText " no longer exists: there is no root capability value. ";
-            MPText "A program asks for authority with a ";
-            MPCode "needs"; MPText " clause on "; MPCode "main";
-            MPText " (e.g. "; MPCode "fn main() : () needs IO.Console do";
-            MPText "), and each operation checks it.";
-            MPBreak;
-            MPText "help: remove the reference; a function that took the root capability no longer needs it, and a proof capability is minted with ";
-            MPCode "mint_cap()"; MPText "." ]);
       (* Stdlib-only builtins (specs/progress/2026-09-22-stdlib-only-builtins.md
          and the 2026-09-24 bypass fixes): the gate sits at resolution, on the
          reference itself. A name in [stdlib_only] that still resolves to the
@@ -3268,6 +3247,25 @@ let rec infer_expr env (e : Ast.expr) : ty =
               (* The one name the message suggests is the fix; `--check-json`
                  re-checks it before calling it machine-applicable. *)
               (match guess with
+               (* The root capability value was retired in ocap phase 7b:
+                  authority is requested with `needs` on `main` and checked
+                  by each operation, and a proof capability is minted with
+                  [mint_cap()]. *)
+               | _ when name.txt = "root_cap" ->
+                 Err.error ~code:Err.Code.root_cap_reference env.errors ~span:name.span
+                   (render_parts [
+                     MPCode "root_cap";
+                     MPText " no longer exists: there is no root capability value. ";
+                     MPText "A program asks for authority with a ";
+                     MPCode "needs"; MPText " clause on "; MPCode "main";
+                     MPText " (e.g. "; MPCode "fn main() : () needs IO.Console do";
+                     MPText "), and each operation checks it.";
+                     MPBreak;
+                     MPText "help: remove the reference; a function that took the root capability no longer needs it, and a proof capability is minted with ";
+                     MPCode "mint_cap()"; MPText "." ])
+               (* Retired with the values it narrowed (ocap phase 7b);
+                  [Typecheck_retire] reports every reference. *)
+               | _ when name.txt = "cap_narrow" -> ()
                | _ when name.txt = "return" ->
                  (* The habit from languages with statements: March has
                     none, so the fix deletes the word and its space. *)
@@ -3788,46 +3786,9 @@ let rec infer_expr env (e : Ast.expr) : ty =
            n.txt);
       TError
 
-    (* Restrict cap_narrow (Part 1): its result must never be a nominal proof
-       cap. cap_narrow is the ONLY polymorphic cap producer, so closing this
-       closes the proof-cap forge in every expression position (inline arg,
-       let-binding, return, and laundered through a polymorphic function).
-       IO-lattice narrowing (Cap(IO) -> Cap(IO.Network)) is unaffected because IO
-       caps are not in env.proof_caps; proof-cap minting goes through `mint_cap`
-       (gated).
-
-       WHY A CALL-SITE / POST-CHECKING SWEEP IS INSUFFICIENT: at this point the
-       result var `a` in `Cap(a)` is NOT yet pinned — `infer_app` only pins the
-       ARGUMENT against `Cap(IO)`; `a` is pinned by LATER unification.  A recorded
-       side-table read after checking catches the directly-pinned positions
-       (R1/R7), but when the value is laundered through a polymorphic user
-       function (`consume(id(cap_narrow(cap)))`) the recorded node stays unbound
-       forever — indistinguishable from legitimate laundered IO narrowing.
-
-       THE FIX (two complementary, both here):
-       - VALUE RESTRICTION [demote_to_monomorphic]: a cap_narrow application is
-         expansive, so its result must never let-generalize.  Demoting the result
-         var to level 0 keeps `let x = cap_narrow(cap)` monomorphic so its single
-         use pins the one var.
-       - USE-SITE HOOK [tag_cap_producer_result] + the [unify] proof-cap-forge
-         arm: tag the inner cap var `a`; the instant `a` (or any var it later
-         links to) is unified with a nominal proof cap, [unify] rejects it —
-         position- and flow-independent, and it fires ONLY for proof caps so
-         IO narrowing (including through a polymorphic fn) is never touched. *)
-    | Ast.EApp (Ast.EVar { txt = "cap_narrow"; _ } as fv, [arg], sp) ->
-      let f_ty = infer_expr env fv in
-      let rty = infer_app env sp f_ty [arg] 0 in
-      demote_to_monomorphic rty;
-      tag_cap_producer_result env rty sp;
-      (* R4a: record the INSTANTIATED arrow so the sweep can read BOTH the
-         source and the target once unification has pinned them. *)
-      env.cap_narrow_sites := (sp, f_ty) :: !(env.cap_narrow_sites);
-      rty
-
-    (* mint_cap (Part 2): the GATED proof-cap mint.  Same Cap(IO) -> Cap(a)
-       inference as cap_narrow; the gate — target must be a proof cap whose
+    (* mint_cap (Part 2): the GATED proof-cap mint.  The gate — target must be a proof cap whose
        declaring module is the enclosing module, and the enclosing fn must be
-       public — is enforced by the post-checking sweep because (like cap_narrow)
+       public — is enforced by the post-checking sweep because
        the result var is not pinned until the surrounding unification runs.  We
        capture the enclosing fn/module CONTEXT here (env.cur_fn_public,
        env.current_module — lambdas inherit the enclosing fn's public-ness) since
@@ -3851,7 +3812,7 @@ let rec infer_expr env (e : Ast.expr) : ty =
            | _ -> infer_app env sp f_ty [] 0)
         | _ -> infer_app env sp f_ty [] 0
       in
-      (* Same value restriction as cap_narrow: a mint_cap application is
+      (* Value restriction: a mint_cap application is
          expansive and must not let-generalize, so the gate sweep sees the
          concrete pinned cap rather than an unbound quantified var. *)
       demote_to_monomorphic rty;
@@ -4167,9 +4128,7 @@ let rec infer_expr env (e : Ast.expr) : ty =
          "disguised" zero-arg function are indistinguishable by type alone
          once no arguments remain to unify against.
 
-         Two cases:
-          - a hardcoded denylist of builtin ambient values ([root_cap]);
-          - the general case: a name in [env.plain_let_names] — i.e. one
+         The case: a name in [env.plain_let_names] — i.e. one
             most recently bound by a simple `let name = expr` (see the
             [Ast.ELet] case of [infer_block]) — whose resolved type is a
             *concrete* non-arrow (excluding [TVar], which means "not yet
@@ -4187,8 +4146,6 @@ let rec infer_expr env (e : Ast.expr) : ty =
             site, so it can't be emptied by an unrelated binding elsewhere. *)
       let noncallable_error =
         match f, args with
-        | Ast.EVar name, [] when StringSet.mem name.txt noncallable_builtin_values ->
-          Some name
         | Ast.EVar name, [] when StringSet.mem name.txt env.plain_let_names ->
           (match repr f_ty with
            | TArrow _ | TVar _ | TError -> None
@@ -4415,15 +4372,6 @@ let rec infer_expr env (e : Ast.expr) : ty =
          let res = infer_app ?payload ~cap_op env sp f_ty args 0 in
          (match f with
           | Ast.EVar name -> suggest_argument_order env name args mark_args
-          | _ -> ());
-         (* If [f] is a cap-narrow-factory fn (its body launders a cap_narrow
-            result — recorded in check_fn), taint the call's result so the unify
-            hook fires when it is later bound to a proof cap.  This closes the
-            cross-module factory route (`consume(mk(cap))`) whose prebound scheme
-            hides the per-var taint from the hook. *)
-         (match f with
-          | Ast.EVar name when Hashtbl.mem env.cap_narrow_factory_fns name.txt ->
-            tag_cap_producer_result env res sp
           | _ -> ());
          res)
 
@@ -5749,16 +5697,6 @@ and infer_app ?payload ?(cap_op = false) env span f_ty args idx =
           | (d : Err.diagnostic) :: r ->
             Err.slug_of_code d.Err.code = Err.Code.type_mismatch || any r) in
           any env.errors.Err.diagnostics) in
-    (* Proof-cap forge taint: if this argument laundered a [cap_narrow] result
-       (its type — now unified with [param_ty] — carries a tagged cap-producer
-       var), taint [ret_ty].  This closes the launder-through-a-polymorphic-fn
-       routes (e.g. [consume(id(cap_narrow(cap)))]) where the fn's return
-       decouples from its param and would otherwise slip past the direct unify
-       hook: the tainted result is then rejected when it is bound to a proof cap.
-       Only proof caps are ever rejected downstream, so IO narrowing through the
-       same fn is unaffected. *)
-    if ty_has_tagged_cap_producer env param_ty then
-      tag_cap_producer_result env ret_ty span;
     (* An operator's operand that is a capability operation's
        [Result(T, CapError)] (`System.now_ms() + 1000`) has just bound the
        operator's shared type variable to the [Result]; report it with its
@@ -5786,10 +5724,6 @@ and infer_app ?payload ?(cap_op = false) env span f_ty args idx =
     unify env ~span
       ~reason:(Some (RBuiltin "A value being applied like a function must have a function type."))
       f_ty (TArrow (arg_ty, ret_ty));
-    (* Proof-cap forge taint (same as the TArrow branch): a laundered cap_narrow
-       argument taints the call's result so the unify hook still fires downstream. *)
-    if ty_has_tagged_cap_producer env arg_ty then
-      tag_cap_producer_result env ret_ty span;
     infer_app env span ret_ty rest (idx + 1)
   | _, TError ->
     List.iter (fun a -> ignore (infer_expr env a)) args;
@@ -7165,25 +7099,6 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
       if not (List.mem "lemma" def.fn_attrs) then
         warn_unused_params env clause.fc_params clause.fc_body fn_span;
 
-      (* Proof-cap forge value restriction across fn boundaries: if this fn's
-         body is (or launders) a [cap_narrow] result (e.g.
-         `fn mk(cap) do cap_narrow(cap) end`), its cap-producer return var must
-         NOT generalize — otherwise each cross-module call instantiates a fresh,
-         untagged copy that escapes the unify hook and can be forged into a proof
-         cap.  Demote the return type's vars to level 0 so [generalize] below
-         keeps them monomorphic, and re-tag so the shared var is caught when a
-         call binds it to a proof cap. *)
-      (* Record a cap-narrow-factory fn: its body launders a [cap_narrow] result,
-         so a cross-module call to it (which resolves to the prebound scheme,
-         invisible to the unify hook's per-var tag) must taint its result at the
-         call site — see the [EApp] handling of a factory name. *)
-      if ty_has_tagged_cap_producer env body_ty then begin
-        Hashtbl.replace env.cap_narrow_factory_fns def.fn_name.txt fn_span;
-        if env.current_module <> "" then
-          Hashtbl.replace env.cap_narrow_factory_fns
-            (env.current_module ^ "." ^ def.fn_name.txt) fn_span
-      end;
-
       let fn_ty =
         List.fold_right (fun pt acc -> TArrow (pt, acc)) param_tys body_ty
       in
@@ -8079,8 +7994,7 @@ let check_role_needs env ~proto (pdef : Ast.protocol_def) : unit =
            match March_caps.Cap_lattice.suggest_cap c.txt with
            | None ->
              (* A grant names capability kinds only: the IO kinds, which the
-                runner narrows from the `Cap(IO)` it holds with `cap_narrow`,
-                and the actor kinds (`Actor.Introspect`, `Actor.Debug`), which
+                runner's body runs under, and the actor kinds (`Actor.Introspect`, `Actor.Debug`), which
                 the body's own checked call uses and the walk bounds.  A proof
                 capability (`Session.Live`, `ClusterNode.Live`) or a foreign
                 one (`LibC`) is no kind.  Refused HERE, at the grant line,
@@ -10656,27 +10570,6 @@ let check_fn_bounds ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t) (env :
        end)
     env.fn_bound_points
 
-let span_within (inner : Ast.span) (outer : Ast.span) =
-  inner.Ast.file = outer.Ast.file
-  && (inner.Ast.start_line, inner.Ast.start_col) >= (outer.Ast.start_line, outer.Ast.start_col)
-  && (inner.Ast.end_line, inner.Ast.end_col) <= (outer.Ast.end_line, outer.Ast.end_col)
-
-(* Every call in every function, handler and top-level `let` of [decls]
-   (nested modules included), as [Calls.calls_in_expr] reports them. *)
-let all_calls_in_decls (decls : Ast.decl list) : (string * Ast.span * Ast.span) list =
-  let rec go acc = function
-    | [] -> acc
-    | Ast.DFn (def, _) :: rest ->
-      go (List.fold_left (fun a c -> March_ast.Calls.calls_in_expr a c.Ast.fc_body) acc
-            def.Ast.fn_clauses) rest
-    | Ast.DLet (_, b, _) :: rest -> go (March_ast.Calls.calls_in_expr acc b.Ast.bind_expr) rest
-    | Ast.DActor (_, _, actor, _) :: rest ->
-      go (List.fold_left (fun a (h : Ast.actor_handler) ->
-          March_ast.Calls.calls_in_expr a h.Ast.ah_body) acc (Ast.actor_body_handlers actor)) rest
-    | Ast.DMod (_, _, inner, _) :: rest -> go (go acc inner) rest
-    | _ :: rest -> go acc rest in
-  go [] decls
-
 (** A capability reach chain as source spans (specs/plans/
     2026-11-02-diagnostics-depth-plan.md §X7): for [from :: chain], each hop
     `k → r` becomes a label on the call to `r` inside `k`, and the last
@@ -10735,9 +10628,7 @@ let cap_chain_trace ?root (decls : Ast.decl list) ~(file : string) ~(from : stri
 
    The capability checks run one after another and each reports what it
    finds: the `needs` scan ([Typecheck_caps.check_module_needs]), the grant
-   walk ([check_main_grant]) and the capability-for-capability argument
-   ([Typecheck_unify.report_cap_mismatch], during body checking).  When two
-   of them are about the same missing authority, the later one folds itself
+   walk ([check_main_grant]).  When two of them are about the same missing authority, the later one folds itself
    into the earlier report — a label at its span, a sentence, and its edit
    as a second hunk of the same fix — instead of reporting again.  These
    helpers edit the accumulated diagnostics in place. *)
@@ -10749,9 +10640,6 @@ let cap_diag_find (ctx : Err.ctx) (p : Err.diagnostic -> bool) : Err.diagnostic 
 let cap_diag_replace (ctx : Err.ctx) (old_d : Err.diagnostic) (new_d : Err.diagnostic) =
   ctx.Err.diagnostics <-
     List.map (fun d -> if d == old_d then new_d else d) ctx.Err.diagnostics
-
-let cap_diag_remove (ctx : Err.ctx) (old_d : Err.diagnostic) =
-  ctx.Err.diagnostics <- List.filter (fun d -> d != old_d) ctx.Err.diagnostics
 
 (* The capabilities a [cap_needs:A,B] code names. *)
 let cap_code_caps (code : string) : string list =
@@ -10774,29 +10662,10 @@ let split_headline (message : string) : string * string =
   let n = String.length head in
   ((if n > 0 && head.[n - 1] = '.' then String.sub head 0 (n - 1) else head), rest)
 
-let cap_param_name (cap : string) =
-  (* `_cap_` prefix, never the bare leaf: `IO.Spawn` would give `spawn`, a
-     reserved keyword (see [check_main_grant]). *)
-  "_cap_" ^ String.lowercase_ascii (March_caps.Cap_lattice.leaf cap)
-
-(* An edit adding [name : Cap(cap)] as the last parameter of a one-line
-   parameter list [params] ("(…)"): an empty replace just before its `)`. *)
-let add_param_fix ~(params : Ast.span) ~(empty : bool) ~(name : string) ~(cap : string)
-  : Err.fix_kind option =
-  if params.Ast.start_line <> params.Ast.end_line || params.Ast.end_col < 1 then None
-  else
-    let at = { params with Ast.start_col = params.Ast.end_col - 1;
-                           end_col = params.Ast.end_col - 1 } in
-    Some (Err.FReplace { span = at;
-                         text = Printf.sprintf "%s%s : Cap(%s)" (if empty then "" else ", ") name cap })
-
 (* The edit adding [cap] to `main`'s request (ocap phase 7b): into `main`'s
    own `needs` clause when it has one; else, when the request is the
-   module's `needs` line, a new line `needs cap` after the first one.  None
-   for the deprecated `Cap`-parameter form: its own warning's fix rewrites
-   `main` first. *)
-let main_request_fix (decls : Ast.decl list) ~(form : [ `Params | `Needs ]) (cap : string)
-  : Err.fix_kind option =
+   module's `needs` line, a new line `needs cap` after the first one. *)
+let main_request_fix (decls : Ast.decl list) (cap : string) : Err.fix_kind option =
   let main_needs =
     List.find_map
       (function
@@ -10804,12 +10673,12 @@ let main_request_fix (decls : Ast.decl list) ~(form : [ `Params | `Needs ]) (cap
         | _ -> None)
       decls
   in
-  match form, main_needs with
-  | `Params, _ | _, None -> None
-  | `Needs, Some (Some (_, nsp)) ->
+  match main_needs with
+  | None -> None
+  | Some (Some (_, nsp)) ->
     Some (Err.FReplace { span = { nsp with Ast.start_line = nsp.Ast.end_line; start_col = nsp.Ast.end_col };
                          text = ", " ^ cap })
-  | `Needs, Some None ->
+  | Some None ->
     List.find_map
       (function
         | Ast.DNeeds (_, sp) ->
@@ -10818,151 +10687,22 @@ let main_request_fix (decls : Ast.decl list) ~(form : [ `Params | `Needs ]) (cap
         | _ -> None)
       decls
 
-(* The top-level `main`'s first clause. *)
-let main_clause_of (decls : Ast.decl list) : Ast.fn_clause option =
-  List.find_map (function
-      | Ast.DFn (def, _) when def.Ast.fn_name.txt = "main" ->
-        (match def.Ast.fn_clauses with c :: _ -> Some c | [] -> None)
-      | _ -> None) decls
-
-(** The [cap_mismatch] errors [Typecheck_unify.report_cap_mismatch] reported
-    while bodies were checked, given what needs the declarations: the
-    callee's name ("`read` needs file-read access, …"), and a fix.
-
-    - The capability passed CONTAINS the one needed (`Cap(IO)` for
-      `Cap(IO.Console)`): pass `cap_narrow(c)`.
-    - Otherwise, when the call is in `main`: thread the capability from
-      `main`, by giving it a `Cap(X)` parameter (unless it has one) and
-      passing that.  The missing `needs X` error for the same capability
-      (the callee's signature names `Cap(X)`) folds in as a second hunk.
-    - Anywhere else threading means changing every caller in between, which
-      is not mechanical; the error keeps its help line and has no fix. *)
-let refine_cap_mismatches (env : env) (decls : Ast.decl list) : unit =
-  let module L = March_caps.Cap_lattice in
-  let sites = List.rev !(env.cap_mismatch_sites) in
-  if sites <> [] then begin
-    let calls = lazy (all_calls_in_decls decls) in
-    let main_clause = main_clause_of decls in
-    List.iter (fun (site : cap_mismatch_site) ->
-        let code = Err.Code.with_arg Err.Code.cap_mismatch site.cm_need in
-        match cap_diag_find env.errors (fun d -> d.Err.code = code && d.Err.span = site.cm_span) with
-        | None -> ()
-        | Some d ->
-          let callee =
-            match site.cm_call with
-            | None -> None
-            | Some csp ->
-              List.find_map (fun (n, _, app) -> if app = csp then Some (L.leaf n) else None)
-                (Lazy.force calls) in
-          let subject = match callee, site.cm_call with
-            | Some f, _ -> Printf.sprintf "`%s`" f
-            | None, Some _ -> "this call"
-            | None, None -> "this" in
-          let arg = match site.cm_arg_name with
-            | Some n -> Printf.sprintf "`%s` is" n | None -> "this is" in
-          let to_callee = match callee with Some f -> Printf.sprintf " to `%s`" f | None -> " here" in
-          let have = site.cm_have and need = site.cm_need in
-          let in_main =
-            match main_clause with
-            | Some c -> span_within site.cm_span c.Ast.fc_span
-            | None -> false in
-          let fix, help =
-            if cap_subsumes have need then
-              (* ocap phase 7b: there is no narrowing to suggest; the
-                 parameter itself is retired ([cap_param_retired]). *)
-              None,
-              "help: capability values were retired; remove the parameter and this argument \
-               (see the `cap_param_retired` error on the parameter)."
-            else
-              match main_clause with
-              | Some c when in_main ->
-                let existing =
-                  List.find_map (function
-                      | Ast.FPNamed p | Ast.FPDefault (p, _) ->
-                        (match p.Ast.param_ty with
-                         | Some ty when March_caps.Cap_surface_ty.caps_in_ty ty = [ need ] ->
-                           Some p.Ast.param_name.Ast.txt
-                         | _ -> None)
-                      | Ast.FPPat _ -> None) c.Ast.fc_params in
-                let name = Option.value existing ~default:(cap_param_name need) in
-                let add =
-                  if existing <> None then Some None
-                  else Option.map Option.some
-                      (add_param_fix ~params:c.Ast.fc_params_span ~empty:(c.Ast.fc_params = [])
-                         ~name ~cap:need) in
-                (match add with
-                 | None -> None, List.nth d.Err.notes (List.length d.Err.notes - 1)
-                 | Some add ->
-                   Err.multi_fix [ Some (Err.FReplace { span = site.cm_span; text = name }); add ],
-                   (if existing <> None then
-                      Printf.sprintf "help: `main` already holds `%s : Cap(%s)`; pass that%s."
-                        name need to_callee
-                    else
-                      Printf.sprintf "help: give `main` a `Cap(%s)` parameter and pass it%s." need to_callee))
-              | _ -> None, List.nth d.Err.notes (List.length d.Err.notes - 1)
-          in
-          let labels =
-            List.map (fun (l : Err.label) ->
-                if Some l.Err.lbl_span = site.cm_call then
-                  { l with Err.lbl_message = Printf.sprintf "%s needs `Cap(%s)`" subject need }
-                else l) d.Err.labels in
-          let d' =
-            { d with
-              Err.message =
-                Printf.sprintf "%s needs %s, but %s %s." subject (L.access need) arg
-                  (L.the_capability have);
-              labels;
-              notes = [ L.relation ~have ~need; help ];
-              fix = Err.fix_opt fix } in
-          (* The callee's signature naming `Cap(X)` in a module without
-             `needs X`: the same missing authority, so one report. *)
-          let d' =
-            if fix = None then d'
-            else
-              match cap_diag_find env.errors (fun n ->
-                  n.Err.code = Err.Code.with_arg Err.Code.cap_needs need && n.Err.fix <> None) with
-              | Some n ->
-                cap_diag_remove env.errors n;
-                { d' with
-                  Err.labels = d'.Err.labels
-                               @ [ { Err.lbl_span = n.Err.span;
-                                     lbl_message =
-                                       Printf.sprintf "`Cap(%s)` is named here, and the module declares no `needs %s`"
-                                         need need } ];
-                  notes = d'.Err.notes @ [ Printf.sprintf "and add `needs %s` to the module." need ];
-                  fix = Err.merge_fixes [ n.Err.fix; d'.Err.fix ] }
-              | None -> d'
-          in
-          cap_diag_replace env.errors d d')
-      sites
-  end
-
-(* `main`'s request (ocap phase 4, decision 3), statically: the kinds of its
-   legacy `Cap(P)` parameters together with the paths of its `needs` clause;
-   with neither, the paths of the module's `needs` line.  Scopes play no part
-   here (they are run-time limits); [launch_request] gives the text the
-   program entry hands to [Authority.launch_init].  [`Params] says the grant
-   is written only as `Cap` parameters, which is how the diagnostics below
-   show it. *)
-let main_request_caps (decls : Ast.decl list) (def : Ast.fn_def)
-    (params : string list) : string list * [ `Params | `Needs ] =
-  (* A clause, even `needs ()`, is the request; only with neither a clause
-     nor a `Cap` parameter is it the module's `needs` line. *)
-  match params, def.Ast.fn_needs with
-  | [], None ->
-    let module_needs =
-      List.concat_map
-        (function
-          | Ast.DNeeds (caps, _) ->
-            List.map (fun (p, _) -> March_ast.Cap_request.path_text p) caps
-          | _ -> [])
-        decls
-    in
-    (List.sort_uniq String.compare module_needs, `Needs)
-  | _, None -> (List.sort_uniq String.compare params, `Params)
-  | _, Some (caps, _) ->
-    let needs = List.map (fun (p, _) -> March_ast.Cap_request.path_text p) caps in
-    (List.sort_uniq String.compare (params @ needs), `Needs)
+(* `main`'s request (ocap phase 4, decision 3), statically: the paths of
+   its `needs` clause; without one, the paths of the module's `needs` line.
+   Scopes play no part here (they are run-time limits); [launch_request]
+   gives the text the program entry hands to [Authority.launch_init]. *)
+let main_request_caps (decls : Ast.decl list) (def : Ast.fn_def) : string list =
+  (* A clause, even `needs ()`, is the request. *)
+  match def.Ast.fn_needs with
+  | None ->
+    List.sort_uniq String.compare
+      (List.concat_map
+         (function
+           | Ast.DNeeds (caps, _) -> List.map (fun (p, _) -> March_ast.Cap_request.path_text p) caps
+           | _ -> [])
+         decls)
+  | Some (caps, _) ->
+    List.sort_uniq String.compare (List.map (fun (p, _) -> March_ast.Cap_request.path_text p) caps)
 
 (* `main`'s launch request as source text and whether it carries a scope
    (decision 3); see [March_ast.Cap_request.launch_request]. *)
@@ -10990,29 +10730,14 @@ let check_main_grant ?rows ?mod_name (env : env) (decls : Ast.decl list) : unit 
      [main_site] is found whether or not a grant is present, because stage D
      needs the span to report a MISSING grant — the case where [grants] is
      empty and the program is nonetheless not pure. *)
-  let grant_form = ref `Params in
   let main_site : (string list * Ast.span * Ast.span) option =
     List.find_map
       (function
         | Ast.DFn (def, _) when def.Ast.fn_name.txt = "main" ->
           (match def.Ast.fn_clauses with
            | clause :: _ ->
-             let params =
-               List.concat_map
-                 (fun p ->
-                    match p with
-                    | Ast.FPNamed p | Ast.FPDefault (p, _) -> (
-                      match p.Ast.param_ty with
-                      | Some ty -> March_caps.Cap_surface_ty.caps_in_ty ty
-                      | None -> [])
-                    | Ast.FPPat _ -> [])
-                 clause.Ast.fc_params
-             in
-             (* Decision 3: the grant is `main`'s request, not only its
-                `Cap` parameters. *)
-             let grants, form = main_request_caps decls def params in
-             grant_form := form;
-             Some (grants, clause.Ast.fc_span, clause.Ast.fc_params_span)
+             (* Decision 3: the grant is `main`'s request. *)
+             Some (main_request_caps decls def, clause.Ast.fc_span, clause.Ast.fc_params_span)
            | [] -> None)
         | _ -> None)
       decls
@@ -11179,12 +10904,7 @@ let check_main_grant ?rows ?mod_name (env : env) (decls : Ast.decl list) : unit 
       | None -> []
     in
     let covered c = List.exists (fun g -> cap_subsumes g c) grants in
-    let show_grant =
-      match !grant_form with
-      | `Params ->
-        String.concat " + " (List.map (fun g -> Printf.sprintf "`Cap(%s)`" g) grants)
-      | `Needs -> Printf.sprintf "`needs %s`" (String.concat ", " grants)
-    in
+    let show_grant = Printf.sprintf "`needs %s`" (String.concat ", " grants) in
     List.iter
       (fun c ->
          if not (March_caps.Cap_lattice.is_authority c) then ()  (* FFI root; not this lattice *)
@@ -11241,21 +10961,15 @@ let check_main_grant ?rows ?mod_name (env : env) (decls : Ast.decl list) : unit 
                lbl_message = Printf.sprintf "`main` is granted only %s here" show_grant } in
            (* The edit that grants it: [c] added to `main`'s request
               (ocap phase 7b: a `needs` clause, never a `Cap` parameter). *)
-           let param_fix = main_request_fix decls ~form:!grant_form c in
-           (* §X3: the same missing authority already reported — a capability
-              passed for `c` whose fix threads a `Cap(c)` from `main`, or a
-              use in a module missing `needs c` — takes this as a label, a
-              sentence and (for the latter) a hunk, instead of a second error. *)
+           let param_fix = main_request_fix decls c in
+           (* §X3: the same missing authority already reported — a use in a
+              module missing `needs c` — takes this as a label, a sentence
+              and a hunk, instead of a second error. *)
            match
-             cap_diag_find env.errors (fun d ->
-                 d.Err.code = Err.Code.with_arg Err.Code.cap_mismatch c && d.Err.fix <> None),
              cap_diag_find env.errors (fun d ->
                  is_use_needs_diag d && List.mem c (cap_code_caps d.Err.code))
            with
-           | Some d, _ ->
-             cap_diag_replace env.errors d
-               { d with Err.labels = d.Err.labels @ [ grant_label ] }
-           | None, Some d when param_fix <> None ->
+           | Some d when param_fix <> None ->
              let head, rest = split_headline d.Err.message in
              let hops = match trace with
                | Some (use_sp, hop_labels) when use_sp = d.Err.span -> hop_labels
@@ -11364,18 +11078,7 @@ let main_grant_of_decls (decls : Ast.decl list) : (string list * Ast.span) optio
     (function
       | Ast.DFn (def, _) when def.Ast.fn_name.txt = "main" -> (
         match def.Ast.fn_clauses with
-        | clause :: _ ->
-          let grants =
-            List.concat_map
-              (function
-                | Ast.FPNamed p | Ast.FPDefault (p, _) -> (
-                  match p.Ast.param_ty with
-                  | Some ty -> March_caps.Cap_surface_ty.caps_in_ty ty
-                  | None -> [])
-                | Ast.FPPat _ -> [])
-              clause.Ast.fc_params
-          in
-          Some (fst (main_request_caps decls def grants), clause.Ast.fc_params_span)
+        | clause :: _ -> Some (main_request_caps decls def, clause.Ast.fc_params_span)
         | [] -> None)
       | _ -> None)
     decls
@@ -12416,8 +12119,7 @@ let rec resolve_root_value (env : env) ~(depth : int) ~(owner : string) (scope :
    root (see the comment above [dump_role_authority] for why the key looks
    the way it does), the root's value resolved and charged as described
    there, solved by [Cap_rows.solve] over COPIES of the tables.  [None] when
-   there is no root.  [decls] feeds the D34 check of a named body's own
-   `Cap` parameters; the manifest passes none. *)
+   there is no root. *)
 type role_solve = {
   rs_keyed : (string * role_root) list;
   rs_own : (string, string list) Hashtbl.t;
@@ -12430,11 +12132,9 @@ type role_solve = {
   rs_held_pids : (string, (string * string) list) Hashtbl.t;
       (** per root: pids captured but not spawned by the body (var, actor) *)
   rs_unresolved : (string, string list) Hashtbl.t;  (** per root: why a value could not be resolved *)
-  rs_type_mismatch : (string, unit) Hashtbl.t;
-      (** roots whose named body declares caps other than the role's grant *)
 }
 
-let solve_role_roots_full ?(decls = []) (env : env) : role_solve option =
+let solve_role_roots_full (env : env) : role_solve option =
   let roots = find_role_roots env in
   if roots = [] then None
   else begin
@@ -12467,41 +12167,6 @@ let solve_role_roots_full ?(decls = []) (env : env) : role_solve option =
           r.rr_what r.rr_span.Ast.start_line r.rr_span.Ast.start_col
       in
       let keyed = List.map (fun r -> (key_of r, r)) roots in
-      (* D34: a named body's own `Cap(P)` parameters ARE its grant.  When the
-         generator's type and the role line agree (every program that
-         typechecks), they are the role's grant; when a named body declares
-         a different capability, the runner call is already a type error,
-         and the walk stays silent for that root rather than reporting a
-         second, differently-worded violation against a grant the body never
-         claimed. *)
-      let declared_io_caps : (string, string list) Hashtbl.t = Hashtbl.create 32 in
-      let rec collect prefix = function
-        | Ast.DFn (def, _) -> (
-          match def.Ast.fn_clauses with
-          | clause :: _ ->
-            let caps =
-              List.concat_map
-                (function
-                  | Ast.FPNamed p | Ast.FPDefault (p, _) -> (
-                    match p.Ast.param_ty with
-                    | Some ty -> List.filter (cap_subsumes "IO") (March_caps.Cap_surface_ty.caps_in_ty ty)
-                    | None -> [])
-                  | Ast.FPPat _ -> [])
-                clause.Ast.fc_params
-            in
-            Hashtbl.replace declared_io_caps (prefix ^ def.Ast.fn_name.Ast.txt) (List.sort_uniq String.compare caps)
-          | [] -> ())
-        | Ast.DMod (nm, _, ds, _) -> List.iter (collect (prefix ^ nm.Ast.txt ^ ".")) ds
-        | _ -> ()
-      in
-      List.iter (collect "") decls;
-      let declared_caps_of ~owner n =
-        let prefix = March_caps.Cap_rows.ref_prefix ~scopes:env.fn_scopes owner in
-        match Hashtbl.find_opt declared_io_caps (prefix ^ n) with
-        | Some cs -> Some cs
-        | None -> Hashtbl.find_opt declared_io_caps n
-      in
-      let type_mismatch : (string, unit) Hashtbl.t = Hashtbl.create 4 in
       (* Per root: the lambdas charged to it (the root's own and every local
          closure it captures, transitively), keyed by synthetic name; the
          pids it holds without spawning them; and what could not be
@@ -12588,13 +12253,7 @@ let solve_role_roots_full ?(decls = []) (env : env) : role_solve option =
            List.iter
              (function
                | RVLam (owner, scope, bound, body, _) -> charge_lambda ~root_key:k k ~owner scope bound body
-               | RVName n ->
-                 (match declared_caps_of ~owner:r.rr_owner n with
-                  | Some (_ :: _ as own_grant)
-                    when own_grant <> List.sort_uniq String.compare (List.filter (cap_subsumes "IO") r.rr_grant) ->
-                    Hashtbl.replace type_mismatch k ()
-                  | _ -> ());
-                 add_refs k [ n ]
+               | RVName n -> add_refs k [ n ]
                | RVUnknown why -> push unresolved k why)
              (resolve_root_value env ~depth:8 ~owner:r.rr_owner r.rr_scope r.rr_expr))
         keyed;
@@ -12604,15 +12263,14 @@ let solve_role_roots_full ?(decls = []) (env : env) : role_solve option =
       in
       Some
         { rs_keyed = keyed; rs_own = own; rs_refs = refs; rs_rows = rows; rs_synthetic = synthetic;
-          rs_local_closures = local_closures; rs_held_pids = held_pids; rs_unresolved = unresolved;
-          rs_type_mismatch = type_mismatch }
+          rs_local_closures = local_closures; rs_held_pids = held_pids; rs_unresolved = unresolved }
   end
 
 (* The tuple view [role_capability_closures] reads. *)
 (* [check_role_grants]'s solve.  A hot-reload build asks again for the
    manifest's ROLE lines ([role_capability_closures]), after typecheck has
    finished with the env; the keyed roots and the own/refs/rows tables that
-   reads do not depend on [decls] (only [rs_type_mismatch] does), so the
+   reads are the same both times, so the
    second solve, ~3.5 s for a control-plane app, would repeat the first.
    Keyed on the tables the solve reads, which every copy of an env shares
    (the driver holds a copy of [final_env], not [final_env] itself). *)
@@ -12672,14 +12330,13 @@ let check_role_grants (env : env) (decls : Ast.decl list) : unit =
                         proto role c show_main c c))
               caps)
          env.role_grants);
-    let solved = solve_role_roots_full ~decls env in
+    let solved = solve_role_roots_full env in
     (let (k1, k2, k3, k4, k5) = role_solve_key env in
      last_role_solve := Some (k1, k2, k3, k4, k5, solved));
     match solved with
     | None -> ()
     | Some { rs_keyed = keyed; rs_own = own; rs_refs = refs; rs_rows = rows; rs_synthetic = synthetic;
-             rs_local_closures = local_closures; rs_held_pids = held_pids; rs_unresolved = unresolved;
-             rs_type_mismatch = type_mismatch } ->
+             rs_local_closures = local_closures; rs_held_pids = held_pids; rs_unresolved = unresolved } ->
     begin
       let row_of k = Option.value ~default:March_caps.Cap_rows.empty_row (Hashtbl.find_opt rows k) in
       let caps_of k = (row_of k).caps in
@@ -12703,7 +12360,7 @@ let check_role_grants (env : env) (decls : Ast.decl list) : unit =
            let show_grant = String.concat ", " (List.map (fun g -> Printf.sprintf "`%s`" g) r.rr_grant) in
            List.iter
              (fun c ->
-                if not (March_caps.Cap_lattice.is_authority c) || covered c || Hashtbl.mem type_mismatch k then ()
+                if not (March_caps.Cap_lattice.is_authority c) || covered c then ()
                 else
                   let raw_chain = cap_reach_chain ~own_caps:own ~fn_refs:refs env ~from:k ~cap:c in
                   (* As a trace (plan §X7): the use is the primary span, the
@@ -12736,9 +12393,6 @@ let check_role_grants (env : env) (decls : Ast.decl list) : unit =
                     | Some (_, sp) -> Some sp | None -> None in
                   match trace with
                   | Some (use_sp, hops) ->
-                    (* No fix: widening the role's `needs` line changes the
-                       body's signature too (one `Cap` per granted path, D34),
-                       so the edit alone leaves the program rejected. *)
                     let fix = None in
                     Err.report env.errors
                       { Err.severity = Err.Error; span = use_sp; code = Err.Code.role_grant_exceeded;
@@ -13863,14 +13517,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
         (if pre_env.enclosing_package = "" then m.Ast.mod_name.txt
          else pre_env.enclosing_package) } in
   let final_env = check_decls_with_callarity pre_env m.Ast.mod_decls in
-  (* Part 1: the cap_narrow proof-cap forge is closed by the [unify] hook
-     ([cap_producer_ivars]), which fires at the exact moment a cap_narrow-derived
-     inner var is bound to a nominal proof cap — position- and flow-independent
-     (direct, let-generalized, or laundered through a polymorphic function).  A
-     post-checking recorded-node sweep is NOT used for cap_narrow: a laundered
-     value leaves the recorded node unbound, which the sweep cannot distinguish
-     from legitimate laundered IO narrowing.
-     Part 2: enforce the mint_cap gate on every recorded site (result now pinned;
+  (* Enforce the mint_cap gate on every recorded site (result now pinned;
      enclosing fn/module context captured at record time). Shared ref → one sweep
      at the entry module covers every nested module's sites. *)
   check_mint_cap_sites final_env;
@@ -13883,8 +13530,8 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      shared key or print (specs/progress/2026-11-16-race-warnings.md). *)
   Typecheck_races.check_module ~iter_expr
     ~own_exprs:Typecheck_caps.module_own_exprs final_env.errors m.Ast.mod_decls;
-  (* Ocap phase 7b: `Cap(IO.X)` values, `cap_narrow` and `main`'s `Cap`
-     parameters are retired (lib/typecheck/typecheck_retire.ml). *)
+  (* Ocap phase 7b: `Cap(IO.X)` values and `cap_narrow` are retired, and
+     `main` takes no `Cap` parameters (lib/typecheck/typecheck_retire.ml). *)
   (* `march check` wraps its files in a synthetic [LibCheck] module, one
      [DMod] per file, so a file's `main` is one level down there. *)
   Typecheck_retire.check_module ~wrapped:(m.Ast.mod_name.Ast.txt = "LibCheck") ~iter_expr final_env.errors
@@ -13892,7 +13539,6 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
   (* A Listener whose last use is Socket.local_port (decision D-a). *)
   Listener_lint.check_module ~iter_expr
     ~own_exprs:Typecheck_caps.module_own_exprs final_env.errors m.Ast.mod_decls;
-  check_cap_narrow_sites final_env;
   (* Validate capability declarations for the top-level module *)
   (* The entry module's own name is NOT a prefix segment for cap-closure keys:
      TIR unwraps the entry module (see [lib/tir/lower.ml]'s [mod_prefix]
@@ -13916,7 +13562,6 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      itself, from what each one reaches, and nothing reads [deps]. *)
   let cap_rows = fn_capability_rows_tbl ~with_rows:false final_env in
   dump_cap_rows final_env;
-  refine_cap_mismatches final_env m.Ast.mod_decls;
   check_main_grant ~rows:cap_rows ~mod_name:m.Ast.mod_name final_env m.Ast.mod_decls;
   check_fn_bounds ~rows:cap_rows final_env;
   check_restrict_reach ~rows:cap_rows final_env;

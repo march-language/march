@@ -30,17 +30,6 @@ help: remove it; code uses the current authority, which `main`'s `needs` clause 
 
 -- CAPABILITY ------------------ errors/cap_widen_4.march
 
-`Cap(IO.Console)` cannot be widened to `Cap(IO.FileWrite)` — `cap_narrow` only attenuates, so the source capability must subsume the target. [cap_widen]
-help: `Cap(IO.FileWrite)` is not below `Cap(IO.Console)` in the capability lattice. Receive it from a caller that holds an ancestor of it.
-
-6 |     cap_narrow(c)
-        ^^^^^^^^^^^^^
-
-    run `march --explain cap_widen`
-
-
--- CAPABILITY ------------------ errors/cap_widen_4.march
-
 `cap_narrow` was retired with the capability values it narrowed. [cap_narrow_retired]
 help: remove the call; to run code under less authority, use `restrict SCOPE do ... end`.
 
@@ -49,20 +38,9 @@ help: remove the call; to run code under less authority, use `restrict SCOPE do 
 
 
 
--- CAPABILITY ------------------ errors/cap_widen_4.march
+-- TYPE MISMATCH --------------- errors/cap_widen_4.march
 
-`main` is granted `Cap(IO.Console)`, but the program reaches `IO.FileWrite` (reached from `main`: main → as_writer). The grant is a ceiling on the WHOLE program — declaring `needs IO.FileWrite` does not raise it. [cap_grant_exceeded]
-help: add `IO.FileWrite` to `main`'s request (its `needs` clause, or the module's `needs` line when `main` has no clause), or request all of `IO`, or remove the use.
-
- 9 |   fn main(c : Cap(IO.Console)) do
-       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-    run `march --explain cap_grant_exceeded`
-
-
--- WARNING: CAPABILITY --------- errors/cap_widen_4.march
-
-`main` asks for its authority with `Cap` parameters, which are deprecated and will be removed in the next release: a capability value grants nothing since the current authority replaced it. [deprecated_main_cap]
+`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing. Its `Cap` parameters were deprecated in 0.8 and are now removed. [main_signature]
 help: request it with a `needs` clause: `fn main() needs IO.Console do`.
 
 9 |   fn main(c : Cap(IO.Console)) do
@@ -73,7 +51,5 @@ help: request it with a `needs` clause: `fn main() needs IO.Console do`.
 
 9 -   fn main(c : Cap(IO.Console)) do
 9 +   fn main() needs IO.Console do
-
-    run `march --explain deprecated_main_cap`
 
 

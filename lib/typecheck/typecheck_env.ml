@@ -292,20 +292,6 @@ let actor_msg_alias_target (name : string) : string option =
       | Some i -> String.sub prefix (i + 1) (String.length prefix - i - 1) in
     Some (actor_msg_type_name actor)
 
-(** A capability value passed where a different capability is needed
-    (specs/plans/2026-11-02-diagnostics-depth-plan.md §F1): recorded by
-    [report_mismatch] when it reports [cap_mismatch], so the end-of-module
-    pass ([Typecheck.refine_capability_reports]) can name the callee and
-    attach a fix, which need the declarations. *)
-type cap_mismatch_site = {
-  cm_span : Ast.span;           (** the argument; the diagnostic's primary span *)
-  cm_call : Ast.span option;    (** the call, when the expectation is an argument *)
-  cm_arg_name : string option;  (** the argument, when it is a plain variable *)
-  cm_have : string;             (** the capability passed, e.g. ["IO.Console"] *)
-  cm_need : string;             (** the capability needed, e.g. ["IO.FileRead"] *)
-  cm_in_fn : string;            (** [current_decl] at the site ("Mod.fn") *)
-}
-
 type env = {
   in_logical_predicate : bool;
   in_proof_hints : bool;
@@ -602,39 +588,17 @@ type env = {
       fresh instantiations, and the scheme body.  Swept once the module is
       solved ([check_linear_instantiations]), when the instantiations are
       known. *)
-  cap_producer_ivars : (int, Ast.span) Hashtbl.t;
-  (** Inner cap-argument [TVar] id → the [cap_narrow] application span that
-      produced it.  A [cap_narrow(cap)] result is [Cap(a)]; we tag [a]'s id here.
-      [unify] consults this table: the instant [a] (or any var linked to it) is
-      bound to a nominal proof cap [TCon(p,[])] with [p] in [proof_caps], it is a
-      forge (a proof cap can ONLY come from [mint_cap] in a public declaring-
-      module fn or from a parameter pass-through — never from [cap_narrow]) and
-      the binding is rejected.  IO caps are not in [proof_caps], so legitimate
-      IO-lattice narrowing ([Cap(IO) -> Cap(IO.Network)]) is unaffected in every
-      position, including laundering through a polymorphic function.  A shared
-      hashtable (like [cap_closures]) so every env copy sees the same tags. *)
   actor_init_sigs : (string, (string * ty) list) Hashtbl.t;
   (** Actor name -> its `init(p1 : T1, …)` parameters (D24), recorded by the
       [DActor] arm and read by `spawn(A, …)` and by a supervise block's
       `Child name(args)` spec to check the supplied arguments.  An actor with
-      the bare `init { … }` form has the entry [].  Shared hashtable, like
-      [cap_narrow_factory_fns], so every env copy sees it. *)
+      the bare `init { … }` form has the entry [].  Shared hashtable, so every env
+      copy sees it. *)
   actor_names : (string, unit) Hashtbl.t;
   (** Every declared actor's name, bare and module-qualified, recorded where
       its name constructor is registered.  `spawn` and a supervise block's
       child line read it to tell an actor from a type's constructor of the
       same spelling.  Shared hashtable, like [actor_init_sigs]. *)
-  cap_narrow_factory_fns : (string, Ast.span) Hashtbl.t;
-  (** Names of user functions whose body IS (or launders) a [cap_narrow] result —
-      a "cap-narrow factory" (e.g. `fn mk(cap) do cap_narrow(cap) end`).  A
-      cross-module reference to such a fn resolves to its PREBOUND scheme (whose
-      vars are distinct from the pass-2 [check_fn] vars we tag), so the unify hook
-      cannot see the taint through the call.  We instead record the factory name
-      here and, at the call site, taint the call's result.  (NOTE: this path does
-      not yet close the nested-module cross-resolution route — see the batch-a
-      report's Critical-fix section; it is retained as it closes same-module
-      factory calls and is harmless.)  Shared hashtable so every env copy sees the
-      same factory set. *)
   cap_dicts : (string * string) list;
       (** Capability path -> the DICTIONARY TYPE it declares, as written in the
           `proof cap Live with SessionOps` clause.  A capability absent from
@@ -670,19 +634,6 @@ type env = {
       pinned result is [Cap(P)] with [P] a proof cap whose declaring module is
       [current_module] AND [cur_fn_public]; a proof cap from another module, a
       private fn, or a non-proof (IO) target is rejected. *)
-  cap_mismatch_sites : cap_mismatch_site list ref;
-  (** See [cap_mismatch_site]. *)
-  cap_narrow_sites : (Ast.span * ty) list ref;
-  (** Every [cap_narrow] application site, as (span, the INSTANTIATED arrow).
-      Swept by [check_cap_narrow_sites] to enforce that the source capability
-      SUBSUMES the target — R4a's replacement for the monotonicity the old
-      [Cap(IO) -> Cap(a)] argument type enforced through unification.
-
-      Deferred for the same reason as [mint_cap_sites] and [json_cap_sites]:
-      the result type is a bare var at the application site and is pinned by
-      LATER unification.  See
-      [specs/lang/types/reject/t155_cap_narrow_widen_deferred.march], which
-      exists to fail if this is ever made eager. *)
   node_send_sites : (Ast.span * string * ty) list ref;
   (** Every typed-send application site -- `Node.send(peer, to, msg)` and
       `Node.enqueue(q, to, msg, policy)` -- as (span, the callee's name, the
@@ -725,8 +676,8 @@ type env = {
       Why a deferred sweep rather than an inline check — this is the whole
       reason the mechanism exists: the result var is routinely NOT pinned at
       the application site.  In [let x = from_json(s)] followed by
-      [cap_narrow(x)], it is the LATER [cap_narrow] that unifies [x] with
-      [Cap(IO)].  An inline check reads an unsolved [TVar], reports nothing,
+      [consume(x)], it is the LATER call that unifies [x] with
+      [Cap(P)].  An inline check reads an unsolved [TVar], reports nothing,
       and still passes every test that writes the annotation inline.  Same
       trap as [mint_cap_sites] above; see
       [specs/lang/types/reject/t143_cap_from_json_deferred_zonk.march], which
@@ -978,17 +929,13 @@ let make_env errors type_map = {
   trusted_linear_body = false;
   linear_ok_ids = Hashtbl.create 16;
   linear_generic_uses = Hashtbl.create 256;
-  cap_producer_ivars = Hashtbl.create 16;
   actor_init_sigs = Hashtbl.create 16;
   actor_names = Hashtbl.create 16;
-  cap_narrow_factory_fns = Hashtbl.create 16;
   cap_dicts = [];
   cap_dict_decl_sites = ref [];
   cap_impl_sites = ref [];
   cap_dict_sites = ref [];
   mint_cap_sites = ref [];
-  cap_narrow_sites = ref [];
-  cap_mismatch_sites = ref [];
   json_cap_sites = ref [];
   node_send_sites = ref [];
   json_codecs = ref [];
@@ -1076,16 +1023,16 @@ let offer_unrefined_message lead =
 (** Value restriction for capability-producer applications.  Lower every
     [Unbound] TVar reachable in [ty] to level 0 IN PLACE, so [generalize]
     (which quantifies vars at [l > level] for any [level >= 0]) can NEVER
-    quantify them.  The result type of a [cap_narrow]/[mint_cap] application is
+    quantify them.  The result type of a [mint_cap] application is
     expansive (a function call) and must not be let-generalized: if
-    [let x = cap_narrow(cap)] generalized [x] to [∀a. Cap(a)], each use would
+    [let x = mint_cap()] generalized [x] to [∀a. Cap(a)], each use would
     instantiate a FRESH [a] pinned to that use's type while the compiler's
     single recorded result node stayed an unbound quantified var — defeating the
     post-checking proof-cap sweep and REOPENING the forge in every let-/generic-
     flow position (a value narrowed once and reused as different caps).  Pinning
     the result to a single monomorphic var makes the use-site's type flow back to
     the recorded node, so the sweep sees the concrete cap.  Consequence: a single
-    [cap_narrow]/[mint_cap] value used at two DIFFERENT cap types no longer
+    [mint_cap] value used at two DIFFERENT cap types no longer
     typechecks (the one var can't unify with both) — that pattern is not
     least-privilege threading and does not occur in real code. *)
 let rec demote_to_monomorphic (t : ty) : unit =
@@ -1235,73 +1182,6 @@ let with_vault_pin_frame (lvl : int) (f : (ty list -> unit) -> 'a) : 'a =
   in
   Fun.protect ~finally:(fun () -> vault_pin_frames := saved)
     (fun () -> f settle)
-
-(** Tag the inner cap-argument var of a [cap_narrow] result [Cap(a)] so [unify]
-    can reject the instant [a] is bound to a nominal proof cap — closing the
-    forge even when the value is laundered through a polymorphic function.  Two
-    shapes are tagged: [Cap(a)] (tag the inner var [a]) and a bare var [r] (the
-    whole value type is a still-unknown var — as happens when a laundering fn's
-    return decouples from its param; tag [r] itself).  If the type is already a
-    concrete cap, tagging is a no-op.
-
-    RECURSES into container shapes (tuples, records, and other [TCon] type
-    arguments) so the tag reaches a cap-producer var wrapped by a factory
-    function's return type — e.g. [(Cap(a), Int)] or [Option(Cap(a))] — not
-    just a bare top-level [Cap(a)]/[TVar].  Mirrors
-    [ty_has_tagged_cap_producer]'s traversal exactly: that detector already
-    walks containers to decide WHETHER to propagate the taint into a call's
-    result (see its call sites below); before this fix, the tagging half of
-    that pairing silently no-opped on any container shape it found (`| _ -> ()`),
-    so a container-wrapped cap-producer var reaching a truly fresh (never
-    independently tagged) result var never got marked.  (In practice this was
-    not independently exploitable on this tree — the ORIGINAL cap_narrow-tagged
-    var is forced monomorphic by [demote_to_monomorphic] and so is never
-    re-instantiated by generalization, and [unify]'s hook propagates the tag to
-    any var it gets bound to, including through element-wise tuple/record
-    unification — but the asymmetry left the detector/tagger pairing at the
-    call-propagation sites below inert for container-shaped results, which is
-    latent risk independent of that protection.) *)
-let rec tag_cap_producer_result (env : env) (rty : ty) (sp : Ast.span) : unit =
-  match repr rty with
-  | TCon ("Cap", [inner]) ->
-    (match repr inner with
-     | TVar r ->
-       (match !r with
-        | Unbound (id, _) -> Hashtbl.replace env.cap_producer_ivars id sp
-        | Link _ -> ())
-     | _ -> ())
-  | TVar r ->
-    (match !r with
-     | Unbound (id, _) -> Hashtbl.replace env.cap_producer_ivars id sp
-     | Link _ -> ())
-  | TCon (_, args)       -> List.iter (fun t -> tag_cap_producer_result env t sp) args
-  | TArrow (a, b)        -> tag_cap_producer_result env a sp; tag_cap_producer_result env b sp
-  | TTuple ts            -> List.iter (fun t -> tag_cap_producer_result env t sp) ts
-  | TRecord flds         -> List.iter (fun (_, t) -> tag_cap_producer_result env t sp) flds
-  | TLin (_, t)          -> tag_cap_producer_result env t sp
-  | TNatOp (_, a, b)     -> tag_cap_producer_result env a sp; tag_cap_producer_result env b sp
-  | TRefine (base, _, _) -> tag_cap_producer_result env base sp
-  | TChan _ | TNat _ | TError -> ()
-
-(** True if [ty] carries a [cap_narrow]-tagged cap-producer var anywhere — the
-    inner var of a [Cap(a)] whose [a] is tagged, or a bare tagged var.  Used to
-    propagate the forge taint through a call: an argument whose type is tainted
-    laundered a cap_narrow result, so the call's result must be tainted too. *)
-let ty_has_tagged_cap_producer (env : env) (ty : ty) : bool =
-  let tagged r = match !r with
-    | Unbound (id, _) -> Hashtbl.mem env.cap_producer_ivars id
-    | Link _ -> false in
-  let rec go t = match repr t with
-    | TVar r             -> tagged r
-    | TCon   (_, args)   -> List.exists go args
-    | TArrow (a, b)      -> go a || go b
-    | TTuple ts          -> List.exists go ts
-    | TRecord flds       -> List.exists (fun (_, t) -> go t) flds
-    | TLin   (_, t)      -> go t
-    | TNatOp (_, a, b)   -> go a || go b
-    | TRefine (base, _, _) -> go base
-    | TChan _ | TNat _ | TError -> false
-  in go ty
 
 (** True when the compiler was invoked with [--test] (the test-runner build).
 
@@ -2758,17 +2638,6 @@ let instantiate ?use_span ?use_name level env = function
   | Mono ty -> ty
   | Poly (ids, cs, ty) ->
     let subst = List.map (fun id -> (id, fresh_var level)) ids in
-    (* Proof-cap forge taint survives generalization: if a quantified var was a
-       [cap_narrow]-tagged cap-producer var (e.g. an un-annotated helper
-       `fn mk(cap) do cap_narrow(cap) end` whose return got generalized), tag its
-       fresh instantiation too, so the unify hook still fires when the laundered
-       result is bound to a proof cap at THIS call site. *)
-    List.iter (fun (id, fresh) ->
-        if Hashtbl.mem env.cap_producer_ivars id then
-          let cn_sp = Hashtbl.find env.cap_producer_ivars id in
-          (match fresh with
-           | TVar r -> (match !r with Unbound (nid, _) -> Hashtbl.replace env.cap_producer_ivars nid cn_sp | Link _ -> ())
-           | _ -> ())) subst;
     let rec inst t =
       (* Preserve a refinement wrapper through instantiation so call sites see
          the predicate on the parameter type; only the base is instantiated. *)

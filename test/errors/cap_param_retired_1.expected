@@ -18,9 +18,9 @@ help: remove the parameter and the argument at each call; to state what `greet` 
     run `march --explain cap_param_retired`
 
 
--- WARNING: CAPABILITY -- errors/cap_param_retired_1.march
+-- TYPE MISMATCH ------- errors/cap_param_retired_1.march
 
-`main` asks for its authority with `Cap` parameters, which are deprecated and will be removed in the next release: a capability value grants nothing since the current authority replaced it. [deprecated_main_cap]
+`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing. Its `Cap` parameters were deprecated in 0.8 and are now removed. [main_signature]
 help: request it with a `needs` clause: `fn main() needs IO.Console do`.
 
 8 |   fn main(c : Cap(IO.Console)) do
@@ -31,8 +31,6 @@ help: request it with a `needs` clause: `fn main() needs IO.Console do`.
 
 8 -   fn main(c : Cap(IO.Console)) do
 8 +   fn main() needs IO.Console do
-
-    run `march --explain deprecated_main_cap`
 
 
 

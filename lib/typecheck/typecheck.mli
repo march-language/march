@@ -256,14 +256,6 @@ type grant_owner = {
   mutable go_ops : (string * Ast.span) list;
 }
 type fn_bound = { fb_caps : string list; fb_span : Ast.span; fb_site : Ast.span; fb_origin : bound_origin }
-type cap_mismatch_site = {
-  cm_span : Ast.span;
-  cm_call : Ast.span option;
-  cm_arg_name : string option;
-  cm_have : string;
-  cm_need : string;
-  cm_in_fn : string;
-}
 type env = {
   in_logical_predicate : bool;
   in_proof_hints : bool;
@@ -324,17 +316,13 @@ type env = {
   trusted_linear_body : bool;
   linear_ok_ids : (int, unit) Hashtbl.t;
   linear_generic_uses : (Ast.span, string * int list * ty list * ty * bool) Hashtbl.t;
-  cap_producer_ivars : (int, Ast.span) Hashtbl.t;
   actor_init_sigs : (string, (string * ty) list) Hashtbl.t;
   actor_names : (string, unit) Hashtbl.t;
-  cap_narrow_factory_fns : (string, Ast.span) Hashtbl.t;
   cap_dicts : (string * string) list;
   cap_dict_decl_sites : (Ast.span * string * string) list ref;
   cap_impl_sites : (Ast.span * ty * ty * bool * string) list ref;
   cap_dict_sites : Ast.span list ref;
   mint_cap_sites : (Ast.span * ty * bool * string) list ref;
-  cap_mismatch_sites : cap_mismatch_site list ref;
-  cap_narrow_sites : (Ast.span * ty) list ref;
   node_send_sites : (Ast.span * string * ty) list ref;
   json_codecs : ty list ref;
   json_cap_sites : (Ast.span * ty * string) list ref;
