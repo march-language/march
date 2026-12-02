@@ -1012,8 +1012,11 @@ spawn, whoever triggered the restart.
 
 **The REPL and tests.** The REPL runs with the full authority of the person at the
 terminal; `--grant` narrows it. A test file runs under its module's `needs` line, whatever
-`main` it declares; `march test`'s doctests run as the REPL does, with the full authority
-narrowed by a grant.
+`main` it declares. `march test` runs each documented function's doctests under the
+authority its module declares: that module's own `needs` line (a module without one requests
+nothing; a nested module does not inherit its parent's), narrowed by the function's own
+`needs` clause. A doctest that reaches further is refused by `module M's needs`. A grant
+narrows them too.
 
 **Cost.** A program with no scopes, no grant and no scoped function pays two global loads
 per capability operation and one call at launch, and compiles to the same code otherwise.

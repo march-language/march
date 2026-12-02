@@ -48,6 +48,21 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Doctests run under the authority their module declares.** `march test` (and `forge test`)
+  ran every `march>` doctest with the full authority, so a doctest could read files, the
+  environment or the network beyond what its library's `needs` line allows. Each documented
+  function's doctests now run under its own module's `needs` line (a module without one
+  requests nothing), narrowed by the function's own `needs` clause; a refusal names the
+  module (`refused by module Lib's needs (...)`). `--grant` still narrows them. The stdlib's
+  `Env`, `Task`, `Control`, `Cluster` and `Authority` modules gained the `needs` line their
+  doctests use.
+- **JS: `try_finally` over an async action keeps the authority right.** On `--target js`, a
+  `try_finally` whose action awaits (it calls a `blocking` extern) handed back a pending
+  promise. The caller went on at once, so the action's code after its `await` ran under
+  whatever authority was in force then, wider than its scoped `needs` allowed, and a wider
+  captured function value's authority stayed in force in the narrower frame that ran it.
+  The call is now awaited and the authority is restored when the promise settles. The
+  caller also gets the action's value instead of the promise.
 - **A stopping HTTP server no longer waits on keep-alive connections.** On SIGTERM or SIGINT
   the thread-pool server stopped accepting and then joined its workers, and a worker serving a
   keep-alive connection sat in its idle wait: up to the 60 s idle timeout, and indefinitely
