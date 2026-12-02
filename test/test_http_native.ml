@@ -844,6 +844,65 @@ let run_pooled_e2e ~variant ~slug ~evloop () =
      | `Alive -> ()
      | st -> bail (Printf.sprintf "server process is NOT alive after the pooled exercise: it %s" (describe_status st))))
 
+
+(* ── Graceful stop with a keep-alive connection open ───────────────────────
+   SIGTERM stops the accept loop and then joins every worker thread, and a
+   worker serving a keep-alive connection sat in its idle wait (60s) -- or,
+   for a client whose requests kept resetting that clock, forever -- so
+   `systemctl restart` of a server with any open connection stalled for the
+   unit's whole stop timeout and ended in SIGKILL (forgepm, December 2026:
+   91s, answered requests the whole time).  `Idle` holds one connection open
+   after a request; `Busy` keeps sending requests on one connection across
+   the SIGTERM and must be told `Connection: close`. *)
+let run_graceful_stop_e2e ~variant ~slug ~evloop ~mode () =
+  with_compiled_server ~variant ~slug ~evloop ~server_src (fun ctx ->
+    let { bail; connect_or_bail; send; request_bytes; read_response;
+          check_response; child_pid; child_status; describe_status; _ } = ctx in
+    let timeout () = Unix.gettimeofday () +. 30.0 in
+    let pid = match child_pid () with
+      | Some p -> p | None -> bail "no server pid" in
+    let fd = connect_or_bail "keep-alive connection" in
+    Fun.protect ~finally:(fun () -> try Unix.close fd with _ -> ()) (fun () ->
+      let pending = ref "" in
+      let ping label =
+        send fd (request_bytes ~meth:"GET" ~path:"/ping" ~body:"" ~keep_alive:true);
+        let ((_, _, head) as r) = read_response fd pending ~deadline:(timeout ()) in
+        check_response label ~exp_status:200 ~exp_body:"pong" r;
+        head
+      in
+      ignore (ping "request before the stop");
+      (match mode with
+       | `Idle -> Unix.kill pid Sys.sigterm
+       | `Busy ->
+         Unix.kill pid Sys.sigterm;
+         (* The signal handler runs asynchronously; keep asking until the
+            server says it is closing.  500 requests is far more than the
+            handler needs. *)
+         let rec until_close i =
+           if i > 500 then
+             bail "500 requests after SIGTERM and the server never answered \
+                   `Connection: close`: a busy keep-alive client holds the \
+                   stop open indefinitely"
+           else
+             let head = ping (Printf.sprintf "request %d after SIGTERM" i) in
+             if find_from head "connection: close" 0 = None then until_close (i + 1)
+         in
+         until_close 1);
+      let t0 = Unix.gettimeofday () in
+      let rec wait () =
+        match child_status () with
+        | `Alive ->
+          if Unix.gettimeofday () -. t0 > 10.0 then
+            bail "server still running 10s after SIGTERM with a keep-alive \
+                  connection open: the stop waits on the connection (the idle \
+                  timeout is 60s; steady traffic never lets it expire)"
+          else (Unix.sleepf 0.05; wait ())
+        | `Exited 0 -> ()
+        | st -> bail (Printf.sprintf "server did not stop cleanly after SIGTERM: %s"
+                        (describe_status st))
+      in
+      wait ()))
+
 let suites =
   [ ("http server (compiled, end-to-end)",
      [ Alcotest.test_case
@@ -866,5 +925,15 @@ let suites =
           32-way burst, no leaked checkouts, flat RSS (compiled --opt 2)" `Quick
          (run_pooled_e2e ~variant:"pooled actor, event loop" ~slug:"pooledevloop"
             ~evloop:true);
+       Alcotest.test_case
+         "thread-pool server: SIGTERM with an idle keep-alive connection open \
+          stops within seconds (compiled --opt 2)" `Quick
+         (run_graceful_stop_e2e ~variant:"graceful stop, idle connection"
+            ~slug:"stopidle" ~evloop:false ~mode:`Idle);
+       Alcotest.test_case
+         "thread-pool server: SIGTERM while a client keeps sending requests \
+          answers `Connection: close` and stops (compiled --opt 2)" `Quick
+         (run_graceful_stop_e2e ~variant:"graceful stop, busy connection"
+            ~slug:"stopbusy" ~evloop:false ~mode:`Busy);
      ]);
   ]
