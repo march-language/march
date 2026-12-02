@@ -48,6 +48,14 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge build` and `forge check` no longer re-run the check when nothing changed and it only
+  had warnings.** forge cached a check only when it printed no errors and no warnings, so a
+  project with one warning re-checked every file on every build. A passing check is now cached
+  with its diagnostics, which a repeat build prints again with the same counts; a check with
+  errors still runs every time. A no-change `forge build` of forgepm drops from 22-53 s to
+  0.5-0.7 s. The cache key now also covers every source on the library path, so editing a
+  `path = "..."` dependency in place re-checks (it used to be skipped). `forge new` adds
+  `/.forge/check-cache/` to `.gitignore`; a project that commits that directory can delete it.
 - `march check` and `forge build` on multi-file projects no longer re-parse every library file
   once per checked file. Checking forgepm's 77 files drops from 82 s to 9 s, with the same
   output. `MARCH_NO_RESOLVER_CACHE=1` turns the cache off.

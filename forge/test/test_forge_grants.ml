@@ -310,17 +310,18 @@ let test_check_cache_key_hashes_grants () =
     (Str.global_replace (Str.regexp_string "/srv/data") "/srv/datb" text);
   let k2 = Cmd_build.check_all_cache_key ~lib_path_env:env ~compiler_id:"c" files in
   Alcotest.(check bool) "a grants-file edit changes the key" true (k1 <> k2);
-  (* No grants: the key is exactly what it was before grants existed. *)
+  (* No grants: the prefix names no grants file, so the key has no grants
+     clause and no grants file can move it. *)
   let dir0 = two_packages ~grant:None () in
   let env0 = Cmd_build.lib_path_env (load dir0) in
   let files0 = [ Filename.concat dir0 "lib/app.march" ] in
-  let buf = Buffer.create 256 in
-  Buffer.add_string buf "\x00compiler:c\x00";
-  List.iter (fun f -> Buffer.add_string buf f; Buffer.add_string buf (read_file f)) files0;
-  Buffer.add_string buf env0;
-  Alcotest.(check string) "grant-free key unchanged"
-    (Digest.to_hex (Digest.string (Buffer.contents buf)))
-    (Cmd_build.check_all_cache_key ~lib_path_env:env0 ~compiler_id:"c" files0)
+  Alcotest.(check bool) "a grant-free prefix names no grants file" true
+    (Cmd_build.dep_grants_file_of_env env0 = None);
+  let key0 () = Cmd_build.check_all_cache_key ~lib_path_env:env0 ~compiler_id:"c" files0 in
+  let before = key0 () in
+  (* The other project's grants file changing must not touch this key. *)
+  write_file (grants_of_env env) text;
+  Alcotest.(check string) "grant-free key ignores grants files" before (key0 ())
 
 (* ------------------------------------------------------------------ *)
 (*  forge audit and forge.caps.lock                                    *)
