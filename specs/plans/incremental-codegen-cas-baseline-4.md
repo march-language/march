@@ -363,3 +363,14 @@ are another third, and they don't change between edits either.
 - A `forge deps` run that failed to reach the registry still rewrote `forge.lock`, dropping the
   three registry packages and the `[toolchain]` pin (restored by hand).
 - forgepm commits `.forge/check-cache/*.clean` markers to git.
+
+## 13. Correction to §12: what stdlib shadowing costs
+
+§12 attributed forgepm's whole ~10.6 s typecheck to shadowing. A scratch build that forces the
+cached stdlib environment on (unsound; for timing only) measured it separately: typecheck from
+scratch 11.4 s and 8.9 s, against 6.5–7.1 s plus a 0.3 s cache load with the cache. So shadowing
+costs **2–4.5 s per compile**; the other ~6.5 s is typechecking forgepm and its dependencies, which
+happens either way. The stripped stdlib modules in the compile are `Crypto`, `Html`, `Test`,
+`Parser`, `Config`; `Forge` is not stripped there (the task modules are pruned) but is under
+`march check`. Details and the `Crypto` hazard:
+`specs/todos/2026-12-02-stdlib-shadowing-disables-typecheck-cache.md`.

@@ -53,9 +53,10 @@ main problem:
 - **~120 s is `march check`, run by `forge build` before compiling.** 104 s of it is import
   resolution re-parsing the whole library path once per file, and it runs even when nothing
   changed, because forge's check cache isn't written for a project with warnings.
-- **The compile is 26–27 s:** ~11 s typecheck (from scratch, because library modules named
-  `Forge`, `Html`, `Crypto` and others turn off the stdlib typecheck cache), ~6 s TIR, ~2 s emit,
-  ~7 s clang.
+- **The compile is 26–27 s:** ~9–11 s typecheck, ~6 s TIR, ~2 s emit, ~7 s clang. Of the
+  typecheck, 2–4.5 s is the stdlib checked from scratch, because library modules named `Crypto`,
+  `Html` and others replace stdlib modules and turn off its cache; the other ~6.5 s is forgepm and
+  its dependencies (baseline-4 §13).
 - **The emitted code is a third each:** forgepm ~34%, its dependencies ~31%, the stdlib ~30%.
 
 So for larger programs the order of work changes: forge's own overheads first (S1a, days of work
