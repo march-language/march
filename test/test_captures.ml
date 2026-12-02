@@ -1093,6 +1093,29 @@ let test_dependency_warns_under_check () =
    (`__offer_work_start_<Role>`, file `<work-entry>`) have bare parameter
    types the program never wrote: they are not held to rule 2 (two-node CI,
    2026-12-01). *)
+(* A seed env shared by many checks (the LSP's cached stdlib env, a test
+   harness) must not collect each check's function bodies: [fn_row_bodies]
+   appends per name, and the capture pass walks every body it holds, so each
+   check of the same file grew slower than the last (property tests went from
+   4 s to over 20 minutes once 8c-2 ran the pass on every bare arrow). *)
+let test_seed_env_keeps_no_bodies () =
+  let module Tc = March_typecheck.Typecheck in
+  let seed_src = "mod Seed do\n  fn twice(n : Int) : Int do n + n end\nend" in
+  let (_, _, seed) = Tc.check_module_full (Test_helpers.parse_and_desugar seed_src) in
+  let seed_bodies = Hashtbl.length seed.Tc.fn_row_bodies in
+  let src =
+    "mod Main do\n  fn make_adder(base : Int) : Int -> Int do\n    fn x -> x + base\n  end\n  fn main() do\n    let f = make_adder(1)\n    f(2)\n  end\nend"
+  in
+  let bodies () =
+    let (_, _, env) = Tc.check_module_full ~seed_env:seed (Test_helpers.parse_and_desugar src) in
+    Hashtbl.fold (fun _ bs n -> n + List.length bs) env.Tc.fn_row_bodies 0
+  in
+  let first = bodies () in
+  let _ = bodies () in
+  let third = bodies () in
+  Alcotest.(check int) "the third check holds as many bodies as the first" first third;
+  Alcotest.(check int) "the seed's own table is untouched" seed_bodies (Hashtbl.length seed.Tc.fn_row_bodies)
+
 let test_generated_work_entry_exempt () =
   let d = Lazy.force work_dir in
   incr counter;
@@ -1107,7 +1130,14 @@ let test_generated_work_entry_exempt () =
   "drain": { "soft_ms": 2000, "hard_ms": 5000 }, "backend": null,
   "control": { "candidates": "control", "port": 7947 } }|});
   let app = Filename.concat sub "ctl_app.march" in
-  let src = In_channel.with_open_bin "two_node/control_plane/app.march" In_channel.input_all in
+  (* Beside the executable when dune staged it, else in the source tree
+     (scripts/run-tests.sh runs the executable from the repo root). *)
+  let fixture =
+    List.find Sys.file_exists
+      [ Filename.concat exe_dir "two_node/control_plane/app.march";
+        Filename.concat exe_dir "../../../test/two_node/control_plane/app.march" ]
+  in
+  let src = In_channel.with_open_bin fixture In_channel.input_all in
   Out_channel.with_open_bin app (fun oc -> output_string oc src);
   let out = app ^ ".out" in
   let rc =
@@ -1394,5 +1424,7 @@ let tests =
         Alcotest.test_case "the entry package's are errors" `Quick test_entry_package_errors;
         Alcotest.test_case "a dependency warns under `march check`" `Quick test_dependency_warns_under_check;
         Alcotest.test_case "a topology's generated work-entry adapters are exempt" `Quick
-          test_generated_work_entry_exempt ] );
+          test_generated_work_entry_exempt;
+        Alcotest.test_case "a shared seed env collects no earlier check's bodies" `Quick
+          test_seed_env_keeps_no_bodies ] );
     ("fix placement", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) placement_cases) ]

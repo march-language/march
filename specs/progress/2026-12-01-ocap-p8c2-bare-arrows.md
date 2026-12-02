@@ -59,6 +59,18 @@ arrows, `forge fix` round trips including a set of several scopes) and group "de
 package's are errors). Each was shown red with its change undone. New golden cases for
 `capture_into_pure` and `capture_unlisted_call`, and explain pages for both.
 
+## Shared seed envs
+
+Running the pass on every public signature that can hold a function exposed an old leak:
+`fn_row_bodies` appends a function's bodies, and a seed env shared by many checks (the LSP's
+cached stdlib env, `march test`'s files, `test_properties`' stdlib seed) kept every earlier
+check's bodies. The capture pass walked them all, so each check was slower than the last; the
+macOS property step went from about 6 minutes to its 20-minute timeout. A seeded check now
+copies the table (`check_module_core`, and the LSP's `Typecheck_cache.derive`), and
+`test_properties` records its stdlib files as the stdlib's (`note_stdlib_decls`), as every
+other loader does. Regression test: captures "a shared seed env collects no earlier check's
+bodies" (red without the copy: 3 bodies expected, 7 held).
+
 ## Left open
 
 - Callers still use the inferred scheme: `specs/todos/2026-12-01-ocap-callers-see-written-scheme.md`.

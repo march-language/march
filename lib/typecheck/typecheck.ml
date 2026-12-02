@@ -13796,7 +13796,14 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
           ) env inner_decls
       | _ -> env
     ) (match seed_env with
-        | Some se -> { se with errors; type_map }
+        | Some se ->
+          (* [fn_row_bodies] APPENDS a function's bodies to what the table
+             already holds, so a seed shared by many checks (the LSP's cached
+             stdlib env, `march test`'s files, a test harness) would collect
+             every earlier check's bodies under the same name, and the capture
+             pass walks them all: each check slower than the one before.  Each
+             check gets its own copy; the seed keeps only its own bodies. *)
+          { se with errors; type_map; fn_row_bodies = Hashtbl.copy se.fn_row_bodies }
         | None -> base_env errors type_map)
       m.Ast.mod_decls
   in
