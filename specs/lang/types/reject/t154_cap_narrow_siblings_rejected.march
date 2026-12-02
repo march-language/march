@@ -1,4 +1,7 @@
--- EXPECT-ERROR: cannot be widened
+-- EXPECT-ERROR: `cap_narrow` was retired
+-- Since the `Cap`-parameter form of `main` was removed (after 0.8), the
+-- check this file pinned is gone with `cap_narrow`: the file now pins that
+-- the retired form is still rejected, as `cap_narrow_retired`.
 -- R4a — SIBLINGS: neither subsumes the other (2026-08-06).
 --
 -- `IO.FileRead` and `IO.FileWrite` are siblings under `IO.FileSystem`.

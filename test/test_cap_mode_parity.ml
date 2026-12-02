@@ -58,7 +58,7 @@ let ceiling_stdlib needs =
       end
     end
   end
-  fn main(c : Cap(IO.Console), f : Cap(IO.FileRead)) do
+  fn main() needs IO.Console, IO.FileRead do
     println(Dep.slurp("/nonexistent/cap_parity"))
   end
 end
@@ -165,7 +165,7 @@ let main_grant grant =
       Err(_) -> Authority.ignore(println("hello anyway"))
     end
   end
-  fn main(%s) : () do
+  fn main() : () needs %s do
     greet("march")
   end
 end
@@ -307,7 +307,7 @@ end
 let unlowerable =
   {|mod Main do
   needs IO.Console
-  fn main(c : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     println("before")
     App.stop()
     println("after")
@@ -358,10 +358,10 @@ let fixtures =
     fx "restrict_reach_ok" [] (restrict_reach "IO.Console")
       ~repl:(restrict_reach_repl "IO.Console");
     (* §21: the REPL runs with full authority, so no grant fixture there. *)
-    fx "main_grant" [ "cap_grant_exceeded" ] (main_grant "cap : Cap(IO.Console)")
+    fx "main_grant" [ "cap_grant_exceeded" ] (main_grant "IO.Console")
       ~skip:no_entry;
     fx "main_grant_ok" []
-      (main_grant "c : Cap(IO.Console), w : Cap(IO.FileWrite)") ~skip:no_entry;
+      (main_grant "IO.Console, IO.FileWrite") ~skip:no_entry;
     fx "path_scope" [ "cap_scope_violation" ]
       (path_scope "/etc/hosts") ~repl:(path_scope_repl "/etc/hosts")
       ~skip:(mc_nested_path_scope
@@ -592,14 +592,10 @@ let not_static =
     ("cap_grant", "typechecker: main declares no grant; test/errors/cap_grant_*");
     ("cap_host_annotation", "@[net_dest] well-formedness, reported with cap_host_unproven's check");
     ("cap_impl_invalid", "cap_impl declaration check inside the typechecker");
-    ("cap_mismatch", "Cap(X) argument type check inside the typechecker");
-    ("cap_narrow_invalid", "cap_narrow call check inside the typechecker");
     ("cap_narrow_retired", "ocap phase 7b retirement check inside the typechecker every mode runs; test/errors/cap_param_retired_*");
     ("cap_needs", "the body-scan check inside the typechecker every mode runs; test/errors/cap_needs_*");
     ("cap_param_retired", "ocap phase 7b retirement check inside the typechecker every mode runs; test/errors/cap_param_retired_*");
     ("cap_result_unhandled", "a type mismatch reported by the typechecker every mode runs; test/errors/cap_result_unhandled_*");
-    ("cap_root_broad", "lint on a broad root capability; typechecker");
-    ("cap_widen", "Cap widening check inside the typechecker");
   ]
 
 let test_every_cap_code_is_classified () =

@@ -1,9 +1,9 @@
 exit: 1
 -- TYPE MISMATCH ---------- errors/main_signature_1.march
 
-`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing; the deprecated form, where every argument is a `Cap(IO)` or a narrower kind such as `Cap(IO.Console)`, is still accepted for one release. [main_signature]
+`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing. [main_signature]
 Found 1 parameter, 1 of which is not a capability.
-help: use `fn main() : () needs IO.Console, IO.Spawn do ... end` to request exactly what the program needs (`Cap` parameters on `main` are deprecated since ocap phase 7b).
+help: use `fn main() : () needs IO.Console, IO.Spawn do ... end` to request exactly what the program needs.
 
 13 |   fn main(n : Int) : () needs IO do
        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

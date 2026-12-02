@@ -19,6 +19,16 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking: `fn main(c : Cap(IO.X))` is an error.** The `Cap`-parameter form of `main`,
+  deprecated in 0.8 (`deprecated_main_cap`), is now `main_signature`, with the same fix:
+  `forge fix` rewrites it to `fn main() needs IO.X`. The `cap_narrow` and `root_cap`
+  builtins are gone with it (a reference is still reported as `cap_narrow_retired` /
+  `root_cap_reference`), as are the diagnostics only that form could reach
+  (`deprecated_main_cap`, `cap_mismatch`, `cap_narrow_invalid`, `cap_widen`,
+  `cap_root_broad`). Proof capabilities, `mint_cap()` and `cap_impl` are unchanged.
+
 ### Changed
 
 - **Breaking: a bare function type in a public signature captures nothing.** In a public

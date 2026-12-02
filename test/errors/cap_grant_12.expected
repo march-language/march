@@ -1,22 +1,12 @@
 exit: 1
 -- CAPABILITY ----------------- errors/cap_grant_12.march
 
-`Cap(_)` cannot be deserialized — a capability may only be received, never constructed. [cap_deserialize]
+`Cap(Db.Tok)` cannot be deserialized — a capability may only be received, never constructed. [cap_deserialize]
 hint: `from_json` places no constraint on the type it produces, so it would fabricate authority from data. Receive the capability as a parameter and pass it through instead.
 
-47 |     let x = from_json("{}")
+42 |     let x = from_json("{}")
                  ^^^^^^^^^^^^^^^
 
     run `march --explain cap_deserialize`
-
-
--- CAPABILITY ----------------- errors/cap_grant_12.march
-
-`cap_narrow` was retired with the capability values it narrowed. [cap_narrow_retired]
-help: remove the call; to run code under less authority, use `restrict SCOPE do ... end`.
-
-48 |     let w = cap_narrow(x)
-                 ^^^^^^^^^^^^^
-
 
 

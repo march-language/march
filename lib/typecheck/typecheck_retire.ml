@@ -5,22 +5,25 @@
    grants narrow it.  The `Cap(IO.X)` values that once carried it are erased
    at run time and grant nothing, so this pass retires them:
 
-   - [deprecated_main_cap] (a warning, for one release): `fn main(c :
-     Cap(IO.X))`.  The fix rewrites it to `fn main() : () needs IO.X`, which
-     asks for exactly the same authority.
+   - [main_signature] (an error since the release after 0.8; a warning,
+     `deprecated_main_cap`, in 0.8): `fn main(c : Cap(IO.X))`.  The fix
+     rewrites it to `fn main() needs IO.X`, which asks for exactly the same
+     authority.  [Desugar.check_main_signature] reports every other
+     parameter list on `main`.
    - [cap_param_retired] (an error): a `Cap(IO.X)` type anywhere else, a
      parameter, a return type, a field, an annotation.  For a parameter of a
      named function the fix deletes the parameter and the argument at every
      call of the function in this file: the value was only ever passed along.
-   - [cap_narrow_retired] (an error): a call of `cap_narrow`.  It narrowed a
-     `Cap(IO.X)` value, and there is none left; an argument it produced for a
-     retired parameter goes with that parameter's fix.
+   - [cap_narrow_retired] (an error): a reference to `cap_narrow`.  It
+     narrowed a `Cap(IO.X)` value, and there is none left; an argument it
+     produced for a retired parameter goes with that parameter's fix.  The
+     builtin itself is gone, and the checker leaves the name to this pass.
 
    `Cap(Actor.Introspect)`, `Cap(Actor.Debug)`, `Cap(Session.Live)`,
    `Cap(ClusterNode.Live)` and a program's own proof capabilities stay: they
    are proof capabilities, minted by a checked operation or by [mint_cap()].
-   Only `main`'s parameters treat `Cap(Actor.X)` as a request, as phase 7a
-   did, so they are part of the deprecated form there.
+   On `main` a `Cap(Actor.X)` parameter was a request, as in phase 7a, so it
+   is part of the retired form there.
 
    The fixes edit source text, so they read the file a span names; a span of
    generated code (no file) gets the diagnostic without a fix. *)
@@ -312,13 +315,20 @@ let check_module ?(wrapped = false) ~(iter_expr : (Ast.expr -> unit) -> Ast.expr
   (* Types written inside expressions, and the calls the fixes edit. *)
   let calls : (string * Ast.expr list) list ref = ref [] in
   let narrows : Ast.span list ref = ref [] in
+  (* Every `cap_narrow` reference, and those that head a call (reported with
+     the call's span instead). *)
+  let narrow_refs : Ast.span list ref = ref [] in
+  let narrow_heads : Ast.span list ref = ref [] in
   let visit (e : Ast.expr) =
     match e with
     | Ast.ELet (b, _) -> Option.iter note b.Ast.bind_ty
     | Ast.ELam (ps, _, _) -> note_plain_params ps
     | Ast.ELetFn (_, ps, ret, _, _) -> note_plain_params ps; Option.iter note ret
     | Ast.EAnnot (_, t, _) -> note t
-    | Ast.EApp (Ast.EVar { Ast.txt = "cap_narrow"; _ }, _, sp) -> narrows := sp :: !narrows
+    | Ast.EVar { Ast.txt = "cap_narrow"; span } -> narrow_refs := span :: !narrow_refs
+    | Ast.EApp (Ast.EVar { Ast.txt = "cap_narrow"; span = hsp }, _, sp) ->
+      narrows := sp :: !narrows;
+      narrow_heads := hsp :: !narrow_heads
     | Ast.EApp (Ast.EVar f, args, _) -> calls := (f.Ast.txt, args) :: !calls
     | _ -> ()
   in
@@ -385,15 +395,15 @@ let check_module ?(wrapped = false) ~(iter_expr : (Ast.expr -> unit) -> Ast.expr
             in
             let msg =
               Printf.sprintf
-                "`main` asks for its authority with `Cap` parameters, which are deprecated and will be \
-                 removed in the next release: a capability value grants nothing since the current \
-                 authority replaced it.\n\
+                "`main` must take no arguments: it asks for the program's authority with a `needs` \
+                 clause, and the runtime passes it nothing. Its `Cap` parameters were deprecated in \
+                 0.8 and are now removed.\n\
                  help: request it with a `needs` clause: `fn main() needs %s do`."
                 (String.concat ", " uniq)
             in
             match fix with
-            | Some fix -> Err.warning_with_fix ~code:Code.deprecated_main_cap errors ~span:first_sp ~fix msg
-            | None -> Err.warning ~code:Code.deprecated_main_cap errors ~span:first_sp msg
+            | Some fix -> Err.error_with_fix ~code:Code.main_signature errors ~span:first_sp ~fix msg
+            | None -> Err.error ~code:Code.main_signature errors ~span:first_sp msg
           end
         | [] -> ())
       | _ -> ())
@@ -488,4 +498,12 @@ let check_module ?(wrapped = false) ~(iter_expr : (Ast.expr -> unit) -> Ast.expr
        Err.error ~code:Code.cap_narrow_retired errors ~span:sp
          "`cap_narrow` was retired with the capability values it narrowed.\n\
           help: remove the call; to run code under less authority, use `restrict SCOPE do ... end`.")
-    (List.rev !narrows)
+    (List.rev !narrows);
+  (* A bare `cap_narrow` (passed as a value, not called). *)
+  List.iter
+    (fun sp ->
+       if not (List.mem sp !narrow_heads || List.exists (within sp) !dropped) then
+         Err.error ~code:Code.cap_narrow_retired errors ~span:sp
+           "`cap_narrow` was retired with the capability values it narrowed.\n\
+            help: remove it; to run code under less authority, use `restrict SCOPE do ... end`.")
+    (List.rev !narrow_refs)

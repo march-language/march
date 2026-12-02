@@ -1410,11 +1410,9 @@ let declare_if_absent (ir : string) (decl : string) : string =
       march_remote_init(); march_spawn_main(thunk); march_run_scheduler()
 
     That matters for two independent reasons.  (1) [march_spawn_main]'s ABI is
-    a 0-arg void function pointer, while a March `main` may take any number of
-    capability parameters; the thunk supplies one ERASED capability per
-    parameter — a null pointer, the same value [Llvm_emit]'s `root_cap` atom
-    and llvm_toplevel's `march_main_entry_thunk` use (Cap(_) compiles to a null
-    ptr; see specs/lang/capabilities.md "Runtime behaviour").  (2) a compiled
+    a 0-arg void function pointer, while the JIT'd `main` may return a value;
+    the thunk drops it (and would pass a null for any parameter, though the
+    checker rejects a `main` with parameters).  (2) a compiled
     `main` IS a green thread: running it on the host thread instead would leave
     the scheduler unstarted, so anything that spawns a task or blocks would
     deadlock rather than run.

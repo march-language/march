@@ -189,10 +189,11 @@ stdlib-mediated route is covered by the [upper limit](#cap-strict).
 
 **`Cap(IO.X)` values were retired** (object capabilities, phase 7b). Earlier releases passed
 `Cap(IO.X)` values between functions and narrowed them with `cap_narrow`; those values were
-erased at run time and granted nothing. A `Cap(IO.X)` type outside `main`'s parameters is now
-the error [`cap_param_retired`]({{ site.baseurl }}/docs/errors/cap_param_retired/), and
-`cap_narrow` and `root_cap` are errors too. `forge fix` removes such a parameter and the
-argument at each call.
+erased at run time and granted nothing. A `Cap(IO.X)` type is now the error
+[`cap_param_retired`]({{ site.baseurl }}/docs/errors/cap_param_retired/), and `cap_narrow`
+and `root_cap` are errors too. `forge fix` removes such a parameter and the argument at each
+call. `main`'s own `Cap` parameters, deprecated in 0.8, are the error `main_signature`, whose
+fix moves them into a `needs` clause.
 
 ### Capability hierarchy
 
@@ -601,10 +602,9 @@ Three signatures, three meanings:
 | `fn main() needs ()` | **empty**: a build error the moment the program's closure reaches any capability; only a program that truly touches no IO compiles with it |
 | `fn main() needs IO.Console, IO.FileRead("/srv/")` | the clause, scopes included: the scopes are checked at run time ([Run-time authority](#run-time-authority)) |
 | `fn main() needs IO` | full IO |
-| `fn main(cap : Cap(IO.Console))` | deprecated (warning [`deprecated_main_cap`]({{ site.baseurl }}/docs/errors/deprecated_main_cap/)): the same request as `needs IO.Console`; removed in the next release |
+| `fn main(cap : Cap(IO.Console))` | an error (`main_signature`) since the release after 0.8, which deprecated it; `forge fix` rewrites it to `fn main() needs IO.Console` |
 
-`main`'s request is its `needs` clause (together with the kinds of any deprecated
-`Cap(...)` parameters). With neither, it is the module's `needs` line, so a program that prints
+`main`'s request is its `needs` clause. Without one, it is the module's `needs` line, so a program that prints
 needs only `needs IO.Console` in its module; `needs ()` on `main` requests nothing.
 A program that reaches more than its request is a compile error naming the exact
 capability to add (`` `main` performs IO but declares no grant. The program reaches
