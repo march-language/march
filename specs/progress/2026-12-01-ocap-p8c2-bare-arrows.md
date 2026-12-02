@@ -71,6 +71,14 @@ copies the table (`check_module_core`, and the LSP's `Typecheck_cache.derive`), 
 other loader does. Regression test: captures "a shared seed env collects no earlier check's
 bodies" (red without the copy: 3 bodies expected, 7 held).
 
+## Lemma manifest
+
+The stdlib migration changes the text of files that 48 shipped lemmas reach, so their digests
+in `stdlib/lemmas.verified` went stale and every check proved them again: the z3
+crash-mid-run test met those proofs first and timed out instead of reporting the crash, and
+the refinecheck job ran past its limit. Regenerated with `scripts/gen-lemma-manifest.sh`; the
+same 128 lemmas prove, only the 48 digests changed.
+
 ## Left open
 
 - Callers still use the inferred scheme: `specs/todos/2026-12-01-ocap-callers-see-written-scheme.md`.
