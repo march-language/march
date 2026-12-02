@@ -651,7 +651,7 @@ mod Tetris do
     end
   end
 
-  fn main(_cap_clock : Cap(IO.Clock), _cap_foreign : Cap(IO.Foreign)) : Unit do
+  fn main() : Unit needs IO.Clock, IO.Foreign do
     match Js.Dom.find("board") do
       None -> ()
       Some(board_el) ->
