@@ -201,6 +201,17 @@ let identity_of_path_name (q : string) : string =
   then join !current_entry q
   else q
 
+(** The inverse of [identity_of_path_name]: an identity as the entry-relative
+    path name both backends name implementations by. *)
+let path_name_of_identity (id : string) : string =
+  let prefix = !current_entry ^ "." in
+  let n = String.length prefix in
+  if !current_entry <> "" && String.starts_with ~prefix id then
+    let rest = String.sub id n (String.length id - n) in
+    if not (String.contains rest '.') && identity_of_path_name rest = id
+    then rest else id
+  else id
+
 (** Walk [m] and fill the tables.  [is_stdlib] tells a stdlib declaration
     (not counted).  [base] tells the short name of a type the base environment
     or the (cached) stdlib env already has; a stdlib variant declared in [m]

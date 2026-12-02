@@ -2790,7 +2790,11 @@ let check_json_cap_sites (env : env) : unit =
            recorded. *)
         if jname <> "to_json" then
           (match json_dispatch_target env jname inspected with
-           | Some tname -> March_ast.Json_dispatch.record sp tname
+           | Some tname ->
+             (* A top-level type with its own identity is "Entry.T" here and
+                plain `T` in the impl the backends look up. *)
+             March_ast.Json_dispatch.record sp
+               (Typecheck_nominal.path_name_of_identity tname)
            | None -> ())
       | Some cap_rendered ->
         let verb = if encoding then "serialized" else "deserialized" in
