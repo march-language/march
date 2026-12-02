@@ -276,8 +276,11 @@ Each rule cites the `typecheck.ml` arm it is transcribed from.
           Γ, x:σ ⊢ (rest of block) ⇒ τ₂
           ────────────────────────────────────────────────
           Γ ⊢ EBlock(ELet(x = e₁) :: rest) ⇒ τ₂
-          -- generalization is gated on a SIMPLE-VARIABLE pattern, NOT on e₁ being
-          --   a syntactic value: March has NO value restriction (see §4 finding 1).
+          -- generalization is gated on a SIMPLE-VARIABLE pattern, and (since
+          --   2026-12-01) on a value restriction for data: when e₁ is not a
+          --   syntactic value (`is_syntactic_value`) and τ₁ is neither an arrow
+          --   nor a bare variable, τ₁'s vars are demoted to level L first, so
+          --   they are not quantified (see §4 finding 1).
           -- ⚠ KNOWN TYPING DIVERGENCE — a `let`'s OWN type annotation
           --   (`let x : T = e₁`, parsed into `Ast.bind_ty`) is never consulted
           --   by this arm: `grep -c bind_ty lib/typecheck/typecheck.ml` = 0.
@@ -4964,10 +4967,16 @@ real, logged, open gaps against the current implementation (findings 15 and
 Type System"); the rest are faithful-but-surprising facts about the existing
 typechecker that this document exists to pin down, not bugs:
 
-1. **No value restriction.** `generalize` runs whenever the `let` binds a simple
-   `PatVar`, regardless of whether the RHS is a syntactic value (`infer_block`
-   :4318–4324). March relies on its purity/level discipline rather than the
-   ML value restriction. (`t03_let_poly` is the witness.)
+1. **A value restriction for data only.** `generalize` runs whenever the `let`
+   binds a simple `PatVar`, except that a RHS which is not a syntactic value
+   (literal, variable, lambda, or a constructor/tuple/record/atom/annotation over
+   values) and whose type is not a function or a bare variable keeps its type
+   variables monomorphic (`infer_block`, added 2026-12-01). Before that March had
+   no value restriction, and `let xs = List.map(r, fn _ -> None)` compiled to a
+   list whose `None`s used another payload type's representation than its uses
+   read (`specs/progress/2026-12-01-generalized-call-let-none-segfault.md`).
+   Function-typed results still generalize, and a lambda RHS always does
+   (`t03_let_poly` is the witness).
 2. **`+`/`==` are interface-constrained polymorphic**, resolved as ordinary
    variables, not monomorphic, not parser-overloaded (§2.1).
 3. **No partial application.** A call site must saturate the function (`reject/t03`

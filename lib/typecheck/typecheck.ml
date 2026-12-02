@@ -6028,6 +6028,17 @@ and infer_let_annotated env sp bind_ty bind_expr =
       ann_ty
     end
 
+(** A syntactic value in the ML sense: building it runs no user code, so its
+    type may be let-generalized.  See the value restriction in [infer_block]. *)
+and is_syntactic_value (e : Ast.expr) : bool =
+  match e with
+  | Ast.ELit _ | Ast.EVar _ | Ast.ELam _ -> true
+  | Ast.ECon (_, args, _) | Ast.ETuple (args, _) | Ast.EAtom (_, args, _) ->
+    List.for_all is_syntactic_value args
+  | Ast.ERecord (fields, _) -> List.for_all (fun (_, fe) -> is_syntactic_value fe) fields
+  | Ast.EAnnot (inner, _, _) -> is_syntactic_value inner
+  | _ -> false
+
 (** Infer types of all expressions in a block, threading [ELet] bindings. *)
 and infer_block env exprs =
   match exprs with
@@ -6092,6 +6103,23 @@ and infer_block env exprs =
        for that fn (not the whole program) when a parameter type names it; see
        [vault_pin_frames]. *)
     if b.bind_ty = None then demote_block_vault_handle_vars rhs_ty;
+    (* Value restriction for non-function data.  An application (or any other
+       non-value RHS: a block, match, if, ...) whose type is not a function
+       does not let-generalize.  Generalizing `let xs = List.map(r, fn _ -> None)`
+       to [∀a. List(Option(a))] let each use instantiate its own [a] while the
+       ONE value the compiler lowers kept the unbound var, which [Mono]
+       defaulted, so the compiled list held [None]s in another payload type's
+       representation than its consumers read (a null-tag segfault).
+       Demoting the escaping vars to this block's level, not to 0, leaves them
+       free for the enclosing fn's own generalization.
+       Exempt: a function type (a closure is erased, so each use may still
+       instantiate it), and a bare variable, the type of a dynamic value
+       such as [record_from_list]'s result, which must stay erased at every
+       use (`{ built with a: 1 }` lowers to [march_record_update_dyn] only
+       while [built]'s type is not pinned to the update's fields). *)
+    if not (is_syntactic_value b.bind_expr)
+       && (match repr rhs_ty with TArrow _ | TVar _ -> false | _ -> true)
+    then demote_to_level env.level rhs_ty;
     let gen_binding bnd = match bnd with
       | (name, Mono t) -> (name, generalize env.level t)
       | other          -> other

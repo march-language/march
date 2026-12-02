@@ -19,6 +19,17 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- A compiled program no longer segfaults when a `let` bound to a call that builds `None`s
+  (`let xs = List.map(r, fn _ -> None)`) is later used at `Option(Float)`. Such a `let`
+  (a non-function value that is not a literal, variable, lambda or constructor) is no longer
+  let-generalized, so its type comes from its uses.
+- A destructured result tuple (`let (d2, v) = observe(d)`) is now released when the scope
+  ends in a record literal with a literal field (`{ d: d2, n: v, minute: 0 }`). Before, every
+  call leaked the tuple and what it held, which made a fold over a detector record peak at
+  3.6 GB.
+
 ## [0.8.1] - 2026-12-01
 
 ### Added
