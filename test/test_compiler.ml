@@ -1107,6 +1107,42 @@ let test_tc_dotted_sibling_module_order () =
   Alcotest.(check bool) "dotted sibling ordered before callers: no errors"
     false (has_errors ctx)
 
+let test_tc_namespace_root_module_no_prefix_edge () =
+  (* `Ns.Repo` calls `Ns.Config.port`, and a sibling module is literally named
+     `Ns` (an app's root module) that reaches every caller of `Ns.Repo.run`.
+     module_refs_in_decls recorded EVERY dotted prefix of "Ns.Config.port", so
+     the intersection with sibling names kept "Ns" as well as "Ns.Config": a
+     false edge Ns.Repo -> Ns.  The DFS then went Ns.Repo -> Ns -> callers and
+     emitted both callers BEFORE Ns.Repo, so they unified against `run`'s
+     pass-1 placeholder and the second caller's result type failed to unify
+     with the first's.  Hit by forgepm's `forge test` build after renaming
+     `Config` to `Forgepm.Config` (`forge build` was clean: there the root
+     module is the entry, not a sibling). *)
+  let ctx = typecheck {|mod Test do
+    mod Ns.Repo do
+      fn run(f) do f(Ns.Config.port()) end
+    end
+    mod Ns do
+      fn main() do
+        let _ = Ns.Session.touch(1)
+        Ns.User.reject(1)
+      end
+    end
+    mod Ns.Session do
+      fn touch(id) do Ns.Repo.run(fn p -> if p == id do Ok(()) else Err("no") end) end
+    end
+    mod Ns.User do
+      fn reject(id) do
+        Ns.Repo.run(fn p -> if p == id do Ok({ name: "u" }) else Err("no") end)
+      end
+    end
+    mod Ns.Config do
+      fn port() do 5432 end
+    end
+  end|} in
+  Alcotest.(check bool) "no false edge to a root module named like the namespace"
+    false (has_errors ctx)
+
 let test_tc_private_nested_member_diagnostic () =
   (* A same-file qualified reference to a PRIVATE nested-module member (`A.secret`
      where `secret` is a `pfn`) is rejected — but must be diagnosed as "private to
@@ -20632,6 +20668,7 @@ let compiler_suites =
           Alcotest.test_case "identity fn"         `Quick test_tc_fn_identity;
           Alcotest.test_case "add fn"              `Quick test_tc_fn_add;
           Alcotest.test_case "dotted sibling module order" `Quick test_tc_dotted_sibling_module_order;
+          Alcotest.test_case "no prefix edge to namespace root module" `Quick test_tc_namespace_root_module_no_prefix_edge;
           Alcotest.test_case "private nested member diagnostic" `Quick test_tc_private_nested_member_diagnostic;
           Alcotest.test_case "stdlib module name wrong case" `Quick test_tc_stdlib_module_name_wrong_case;
           Alcotest.test_case "private nested member name collides with builtin" `Quick test_tc_private_nested_member_name_collides_with_builtin;

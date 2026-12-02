@@ -48,6 +48,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **An app's root module no longer reorders its other modules wrongly.** When a project has a
+  root module named like its namespace (`mod App` in `lib/app.march`), a qualified call such as
+  `App.Config.port()` also counted as a dependency on `App`. In a `forge test` build that false
+  dependency could put a module's callers ahead of the module, so an unannotated polymorphic
+  function got its type fixed by the first caller and later callers failed with `type_mismatch`;
+  `forge build` of the same project was clean. A qualified name now depends only on the module
+  that defines it.
 - `march check` and `forge build` on multi-file projects no longer re-parse every library file
   once per checked file. Checking forgepm's 77 files drops from 82 s to 9 s, with the same
   output. `MARCH_NO_RESOLVER_CACHE=1` turns the cache off.
