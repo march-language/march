@@ -9253,6 +9253,237 @@ let test_unrelated_broken_lib_module_is_pruned () =
     Alcotest.(check bool) "entry referencing broken module still errors"
       true (has_errors errors2)))
 
+(* ── Resolver file cache (todo 2026-12-02-march-check-resolves-imports-per-file)
+
+   [Resolver] caches each discovered file's parse, desugar and reachability
+   facts across [resolve_imports] calls, keyed on content.  These tests pin
+   that a call's result is the same as without the cache
+   ([MARCH_NO_RESOLVER_CACHE=1]), and that a change on disk is always seen. *)
+
+(* A structural fingerprint of any AST value that ignores desugar's synthetic
+   spans: their numbers only need to be unique in a process, so a cached AST
+   and a fresh desugar of the same file legitimately differ there. *)
+let ast_fingerprint (v : 'a) : string =
+  let buf = Buffer.create 4096 in
+  let is_synth_span o =
+    Obj.tag o = 0 && Obj.size o = 5
+    && (let f0 = Obj.field o 0 in
+        (not (Obj.is_int f0)) && Obj.tag f0 = Obj.string_tag
+        && (let s : string = Obj.obj f0 in s = "__synth__" || s = "<none>"))
+    && List.for_all (fun i -> Obj.is_int (Obj.field o i)) [1; 2; 3; 4]
+  in
+  let rec go (o : Obj.t) =
+    if Obj.is_int o then Printf.bprintf buf "%d," (Obj.obj o : int)
+    else
+      let t = Obj.tag o in
+      if t = Obj.string_tag then Printf.bprintf buf "%S," (Obj.obj o : string)
+      else if t = Obj.double_tag then Printf.bprintf buf "%h," (Obj.obj o : float)
+      else if t < Obj.no_scan_tag then begin
+        if is_synth_span o then Buffer.add_string buf "SYN,"
+        else begin
+          Printf.bprintf buf "<%d:" t;
+          for i = 0 to Obj.size o - 1 do go (Obj.field o i) done;
+          Buffer.add_string buf ">"
+        end
+      end else Printf.bprintf buf "?%d," t
+  in
+  go (Obj.repr v);
+  Buffer.contents buf
+
+let with_resolver_cache_dir prefix f =
+  let dir = Filename.temp_file prefix "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  let lib = Filename.concat dir "lib" in
+  Unix.mkdir lib 0o755;
+  let saved = Sys.getenv_opt "MARCH_LIB_PATH" in
+  Fun.protect ~finally:(fun () ->
+      Unix.putenv "MARCH_LIB_PATH" (Option.value saved ~default:"");
+      Unix.putenv "MARCH_NO_RESOLVER_CACHE" "";
+      March_resolver.Resolver.clear_cache ();
+      try ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dir)))
+      with _ -> ())
+    (fun () ->
+       Unix.putenv "MARCH_LIB_PATH" lib;
+       Unix.putenv "MARCH_NO_RESOLVER_CACHE" "";
+       March_resolver.Resolver.clear_cache ();
+       f dir lib)
+
+let write_test_file path contents =
+  let oc = open_out_bin path in output_string oc contents; close_out oc
+
+let resolve_entry ?(strict_parse = false) path =
+  let m = parse_and_desugar (read_file_contents path) in
+  March_resolver.Resolver.resolve_imports ~strict_parse ~source_file:path m
+
+(* A library with a bit of everything the resolver distinguishes: a module
+   found by its file name, one found only by its `mod` line, one kept for a
+   global-effect decl, one reached only transitively, an unreached one, one
+   that fails to parse, and one with a derive (synthetic spans). *)
+let write_cache_fixture dir lib =
+  write_test_file (Filename.concat lib "alpha.march")
+    "mod Alpha do\n  fn one() : Int do Beta.two() end\nend\n";
+  write_test_file (Filename.concat lib "beta.march")
+    "mod Beta do\n  fn two() : Int do 2 end\nend\n";
+  write_test_file (Filename.concat lib "odd_name.march")
+    "mod Gamma.Inner do\n  fn three() : Int do 3 end\nend\n";
+  write_test_file (Filename.concat lib "shapes.march")
+    "mod Shapes do\n  type Shape = Circle(Int) | Square(Int)\n  derive Eq for Shape\n  \
+     fn area(s : Shape) : Int do\n    match s do\n      Circle(r) -> r * r * 3\n      \
+     Square(w) -> w * w\n    end\n  end\nend\n";
+  write_test_file (Filename.concat lib "show_impl.march")
+    "mod ShowImpl do\n  interface Describe(a) do\n    fn describe : a -> String\n  end\n  \
+     impl Describe(Int) do\n    fn describe(x) do int_to_string(x) end\n  end\nend\n";
+  write_test_file (Filename.concat lib "unreached.march")
+    "mod Unreached do\n  fn four() : Int do 4 end\nend\n";
+  write_test_file (Filename.concat lib "broken.march")
+    "mod Broken do\n  fn oops( : Int do 1 end\nend\n";
+  let e1 = Filename.concat dir "entry_one.march" in
+  write_test_file e1
+    "mod EntryOne do\n  use Gamma.Inner\n  fn main() : Int do Alpha.one() + Gamma.Inner.three() end\nend\n";
+  let e2 = Filename.concat dir "entry_two.march" in
+  write_test_file e2
+    "mod EntryTwo do\n  fn main() : Int do Shapes.area(Square(2)) + Beta.two() end\nend\n";
+  (e1, e2)
+
+let check_same_result what (e_a, d_a, u_a) (e_b, d_b, u_b) =
+  Alcotest.(check string) (what ^ ": errors") (ast_fingerprint e_a) (ast_fingerprint e_b);
+  Alcotest.(check string) (what ^ ": decls") (ast_fingerprint d_a) (ast_fingerprint d_b);
+  Alcotest.(check (list string)) (what ^ ": user_files") u_a u_b
+
+let dmod_names decls =
+  List.filter_map (function
+      | March_ast.Ast.DMod (n, _, _, _) -> Some n.March_ast.Ast.txt
+      | _ -> None) decls
+
+let contains_sub s sub =
+  let n = String.length s and k = String.length sub in
+  let rec go i = i + k <= n && (String.sub s i k = sub || go (i + 1)) in
+  go 0
+
+let test_resolver_cache_matches_uncached () =
+  with_resolver_cache_dir "march_resolver_cache_eq_" (fun dir lib ->
+      let (e1, e2) = write_cache_fixture dir lib in
+      let run () =
+        let a1 = resolve_entry e1 in
+        let a2 = resolve_entry e2 in
+        let s1 = resolve_entry ~strict_parse:true e1 in
+        (a1, a2, s1) in
+      let parses0 = !March_resolver.Resolver.cache_parses in
+      let (c1, c2, cs) = run () in
+      let parses_cached = !March_resolver.Resolver.cache_parses - parses0 in
+      Unix.putenv "MARCH_NO_RESOLVER_CACHE" "1";
+      let parses1 = !March_resolver.Resolver.cache_parses in
+      let (u1, u2, us) = run () in
+      let parses_uncached = !March_resolver.Resolver.cache_parses - parses1 in
+      check_same_result "entry one" u1 c1;
+      check_same_result "entry two" u2 c2;
+      check_same_result "entry one, strict" us cs;
+      (* The fixture itself exercises what it claims to. *)
+      let (_, d1, _) = c1 and (_, d2, _) = c2 and (es, _, _) = cs in
+      Alcotest.(check bool) "Gamma.Inner found by its mod line" true
+        (List.mem "Gamma.Inner" (dmod_names d1));
+      Alcotest.(check bool) "Beta reached transitively" true (List.mem "Beta" (dmod_names d1));
+      Alcotest.(check bool) "ShowImpl kept for its impl" true (List.mem "ShowImpl" (dmod_names d2));
+      Alcotest.(check bool) "Unreached pruned" false (List.mem "Unreached" (dmod_names d2));
+      Alcotest.(check bool) "strict: the parse error is reported" true (es <> []);
+      (* And the cache did its job: the later calls parsed nothing again. *)
+      Alcotest.(check bool) "cached: every file parsed once over three calls" true
+        (parses_cached < parses_uncached);
+      Alcotest.(check int) "uncached: each call parses again" (3 * (parses_uncached / 3))
+        parses_uncached)
+
+let test_resolver_cache_sees_content_change () =
+  with_resolver_cache_dir "march_resolver_cache_change_" (fun dir lib ->
+      let (e1, _) = write_cache_fixture dir lib in
+      let (_, d_before, _) = resolve_entry e1 in
+      Alcotest.(check bool) "before: two() present" true
+        (contains_sub (ast_fingerprint d_before) "\"two\"");
+      write_test_file (Filename.concat lib "beta.march")
+        "mod Beta do\n  fn two_renamed() : Int do 2 end\nend\n";
+      let (_, d_after, _) = resolve_entry e1 in
+      let fp = ast_fingerprint d_after in
+      Alcotest.(check bool) "after: the new content is used" true
+        (contains_sub fp "\"two_renamed\"");
+      Unix.putenv "MARCH_NO_RESOLVER_CACHE" "1";
+      let (_, d_fresh, _) = resolve_entry e1 in
+      Alcotest.(check string) "after: same as uncached" (ast_fingerprint d_fresh) fp)
+
+let test_resolver_cache_sees_sidecar_change () =
+  with_resolver_cache_dir "march_resolver_cache_sidecar_" (fun dir lib ->
+      let tmpl = Filename.concat lib "tmpl.march" in
+      write_test_file tmpl "mod Tmpl do\n  fn five() : Int do 5 end\nend\n";
+      write_test_file (tmpl ^ ".spans") "1\tfirst_template.html\t10\t0\n2\tfirst_template.html\t11\t0\n";
+      let e = Filename.concat dir "entry.march" in
+      write_test_file e "mod Entry do\n  fn main() : Int do Tmpl.five() end\nend\n";
+      let (_, d1, _) = resolve_entry e in
+      Alcotest.(check bool) "first sidecar applied" true
+        (contains_sub (ast_fingerprint d1) "first_template.html");
+      write_test_file (tmpl ^ ".spans") "1\tsecond_template.html\t10\t0\n2\tsecond_template.html\t11\t0\n";
+      let (_, d2, _) = resolve_entry e in
+      let fp = ast_fingerprint d2 in
+      Alcotest.(check bool) "changed sidecar applied" true (contains_sub fp "second_template.html");
+      Alcotest.(check bool) "old sidecar gone" false (contains_sub fp "first_template.html"))
+
+(* Run [f] with fd 2 redirected to a file; return [f]'s result and the text. *)
+let capture_stderr f =
+  let tmp = Filename.temp_file "march_resolver_stderr_" ".txt" in
+  flush stderr;
+  let saved = Unix.dup Unix.stderr in
+  let fd = Unix.openfile tmp [ Unix.O_WRONLY; Unix.O_TRUNC; Unix.O_CREAT ] 0o600 in
+  Unix.dup2 fd Unix.stderr;
+  Unix.close fd;
+  let r =
+    Fun.protect ~finally:(fun () ->
+        flush stderr; Unix.dup2 saved Unix.stderr; Unix.close saved)
+      f in
+  let text = read_file_contents tmp in
+  Sys.remove tmp;
+  (r, text)
+
+let test_resolver_cache_parse_error_every_call () =
+  with_resolver_cache_dir "march_resolver_cache_parse_err_" (fun dir lib ->
+      let (e1, e2) = write_cache_fixture dir lib in
+      let note = "broken.march:2:" in
+      let (_, err1) = capture_stderr (fun () -> resolve_entry e1) in
+      let (_, err2) = capture_stderr (fun () -> resolve_entry e2) in
+      Alcotest.(check bool) "tolerant: noted on the first call" true (contains_sub err1 note);
+      Alcotest.(check bool) "tolerant: noted again on the second call" true (contains_sub err2 note);
+      Alcotest.(check string) "tolerant: the same note" err1 err2;
+      let errs_of (es, _, _) =
+        List.filter (fun (_, (sp : March_ast.Ast.span), _) ->
+            Filename.basename sp.March_ast.Ast.file = "broken.march") es in
+      let s1 = errs_of (resolve_entry ~strict_parse:true e1) in
+      let s2 = errs_of (resolve_entry ~strict_parse:true e2) in
+      Alcotest.(check int) "strict: error on the first call" 1 (List.length s1);
+      Alcotest.(check int) "strict: error on the second call" 1 (List.length s2);
+      (* An explicit import of the broken file reports it on every call too. *)
+      let e3 = Filename.concat dir "entry_three.march" in
+      write_test_file e3 "mod EntryThree do\n  use Broken\n  fn main() : Int do 1 end\nend\n";
+      let msgs () =
+        let (es, _, _) = resolve_entry e3 in
+        List.filter_map (fun (tag, _, msg) -> if tag = "Broken" then Some msg else None) es in
+      let m1 = msgs () in
+      let m2 = msgs () in
+      Alcotest.(check int) "import: reported" 1 (List.length m1);
+      Alcotest.(check (list string)) "import: reported again, same text" m1 m2;
+      Alcotest.(check bool) "import: path and line folded in" true
+        (contains_sub (List.hd m1) "broken.march:2: parse error"))
+
+let test_resolver_cache_sees_new_file () =
+  with_resolver_cache_dir "march_resolver_cache_new_file_" (fun dir lib ->
+      let (_, _) = write_cache_fixture dir lib in
+      let e = Filename.concat dir "entry_new.march" in
+      write_test_file e "mod EntryNew do\n  fn main() : Int do Delta.six() end\nend\n";
+      let (_, d1, _) = resolve_entry e in
+      Alcotest.(check bool) "Delta absent before it exists" false (List.mem "Delta" (dmod_names d1));
+      let sub = Filename.concat lib "more" in
+      Unix.mkdir sub 0o755;
+      write_test_file (Filename.concat sub "delta.march")
+        "mod Delta do\n  fn six() : Int do 6 end\nend\n";
+      let (_, d2, _) = resolve_entry e in
+      Alcotest.(check bool) "Delta discovered once added" true (List.mem "Delta" (dmod_names d2)))
+
 (** Regression (#1183): a module's type and constructor names are
     reachability anchors, because a bare type or constructor name resolves
     program-wide.  But a bare name that the REFERENCING source defines itself
@@ -20179,6 +20410,16 @@ let compiler_suites =
           Alcotest.test_case
             "a shared type/ctor name does not load an unreferenced lib module (#1183)"
             `Quick test_shared_type_name_does_not_load_unreferenced_module;
+          Alcotest.test_case "file cache: two entries give the uncached result"
+            `Quick test_resolver_cache_matches_uncached;
+          Alcotest.test_case "file cache: a changed file is re-read"
+            `Quick test_resolver_cache_sees_content_change;
+          Alcotest.test_case "file cache: a changed span sidecar is re-read"
+            `Quick test_resolver_cache_sees_sidecar_change;
+          Alcotest.test_case "file cache: a parse error is reported on every call"
+            `Quick test_resolver_cache_parse_error_every_call;
+          Alcotest.test_case "file cache: a newly added file is discovered"
+            `Quick test_resolver_cache_sees_new_file;
           Alcotest.test_case
             "qualified private opaque ctor from a sibling module is rejected"
             `Quick test_opaque_ctor_qualified_bypass_rejected;

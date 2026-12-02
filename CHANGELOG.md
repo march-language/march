@@ -63,6 +63,9 @@ git log is authoritative for exact commits.
   about 15 ns per operation when no scope is in force. The stdlib-only error for
   `task_spawn_link` no longer suggests `Task.async`, which links nothing: it says there is
   no replacement, since only the interpreter links a task to an actor.
+- `march check` and `forge build` on multi-file projects no longer re-parse every library file
+  once per checked file. Checking forgepm's 77 files drops from 82 s to 9 s, with the same
+  output. `MARCH_NO_RESOLVER_CACHE=1` turns the cache off.
 - **A stopping HTTP server no longer waits on keep-alive connections.** On SIGTERM or SIGINT
   the thread-pool server stopped accepting and then joined its workers, and a worker serving a
   keep-alive connection sat in its idle wait: up to the 60 s idle timeout, and indefinitely
