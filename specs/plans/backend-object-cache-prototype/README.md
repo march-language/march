@@ -17,6 +17,7 @@ Needs a built compiler and forge (`dune build bin/main.exe forge/bin/main.exe`),
 | `exp.sh OPT OUT` | Stages `examples/topology_app`, does three leaf edits, keeps stamps, `.ll`, clang command and provenance |
 | `exp2.sh OUT` | Stdlib-unit stability under seven kinds of user edit |
 | `core_closure.py LL PROV CLASSES` | What a stdlib-only compile would contain: functions reachable from monomorphic stdlib functions, by count and IR bytes |
+| `unit_stability.py BASE.ll BASE.prov NEW.ll NEW.prov` | Groups functions by source module and counts how many per-module units change between two builds, before and after per-unit renumbering |
 | `why_diff.py BASE.ll NEW.ll` | Why two stdlib units differ: added/removed/changed functions, and which changes survive per-function renaming of locals, labels and numbered globals |
 
 Known limits: the prototype splits a whole-program emission, so every unit carries the whole

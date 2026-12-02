@@ -7,8 +7,8 @@ in the first (§10).
 follows the checkpoint after S3 (§8.2).
 **Now part of:** `specs/plans/incremental-compiler-plan.md` (2026-12-02), whose target is a
 sub-second body-only edit with a resident compiler. In that plan, this plan's S1a/S1 are Phase 0,
-S2/S3 are Phase 2 (at module granularity), S4's summary record and lowering-state work are shared
-groundwork for Phases 3–4, and S4–S7 plus S8a are Phase 6, the persistence layer.
+S2/S3 are Phase 1 (at module granularity), S4's summary record and lowering-state work are shared
+groundwork for Phases 4–6, and S4–S7 plus S8a are Phase 8, the persistence layer.
 **Parent:** `specs/plans/incremental-codegen-cas-plan.md`, Part B. This plan replaces its B2–B5
 path. Where the two disagree, this file is newer. Line anchors are from 2026-12-02.
 

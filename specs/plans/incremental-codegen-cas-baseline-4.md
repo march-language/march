@@ -419,3 +419,31 @@ Reading it:
   (`specs/todos/2026-12-02-forge-build-typechecks-twice.md`), and a no-change build still pays it
   because forge's check cache needs zero warnings
   (`specs/todos/2026-12-02-forge-check-cache-needs-zero-warnings.md`).
+
+## 15. Measurements for the incremental-compiler plan review
+
+**Per-module units are stable under body edits, given per-unit numbering.** forgepm (renamed
+packages, compiler `69902fb8`), every emitted function grouped by the source file its provenance
+leads to (`backend-object-cache-prototype/unit_stability.py`): 166–167 units, 3 504 functions.
+
+| edit in `lib/forgepm/packages/name_policy.march` | units whose text changes | after per-unit renumbering |
+|---|---|---|
+| a literal inside `normalize` | 1 | 1 (the caller it is inlined into, `packages_handler`) |
+| a new `String.trim` call inside `is_reserved` | **158** | **4** (the function stops being inlined: its own module gains it, three callers change) |
+
+`name_policy` itself emits no functions in the base build: all three are inlined into callers.
+
+**How global the compiler process is** (source counts): 171 `Sys.getenv` reads (96 distinct
+variables); 149 `exit` calls in `bin/main.ml` and about 20 more inside passes; 169 module-level
+tables or refs across `lib/tir`, `lib/typecheck` and `lib/desugar`; `Typecheck.env` has about 91
+fields, 44 of them mutable, of which the LSP's `derive` resets 8. No domains or threads on the
+compile path; z3 is a lazily spawned child process.
+
+**Unannotated public functions** (regex count over `fn name(...) ... do`): forgepm 91%, depot 96%,
+march_doc 43%, bastion 33%, stdlib 32%, conduit 3%. Their types are inferred, and today a call
+site in a module checked earlier can fix them (`typecheck.ml:13247-13255`).
+
+**How fast work lands in this repo** (GitHub, 2026-11-03 to 2026-12-02): 295 merged PRs, about 10
+a day; median 3.0 h from open to merge (p75 6 h, p90 13 h). The ocap project: 22 PRs over about
+three weeks, its large phases 12–96 h from open to merge. March #1390: plan committed 15:07, PR
+merged 20:33 the same day, against a 2½-day estimate. CI is about an hour per run.

@@ -21,7 +21,7 @@ Part B since 2026-10-07. Every section was source-checked once by an independent
 | B1 structural names | landed (`specs/progress/2026-10-07-b1-structural-names.md`) | none |
 | B7.1–B7.4 | all landed (§17) | none |
 | B2, B3a, B3b / B3-lite, B4, B5 | **superseded** | replaced on 2026-12-02 by `specs/plans/precompiled-stdlib-plan.md`: compile the stdlib once instead of per-function keys and an N-unit object cache. B3a survives there as S2, B4 as S4 |
-| B6 / memo layer | deferred | taken up by `specs/plans/incremental-compiler-plan.md` (Phases 3–4, 2026-12-02) |
+| B6 / memo layer | deferred | taken up by `specs/plans/incremental-compiler-plan.md` (Phases 2 and 4–6, 2026-12-02) |
 
 ---
 
