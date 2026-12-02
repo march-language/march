@@ -5549,12 +5549,51 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
     (m : module_) : int * int * (string * string) list =
   (* Build the module environment.  Doctests belong to every documented
      function in the merged module (the stdlib's included), not to the test
-     file, so they launch as the REPL does: the full authority, narrowed by
-     MARCH_GRANT / --grant (ocap phase 4).  A fresh launch also drops the
-     test file's own authority, which [run_tests] set in this process. *)
+     file.  One launch, as the REPL's: the full authority, narrowed by
+     MARCH_GRANT / --grant (ocap phase 4); a fresh launch also drops the
+     test file's own authority, which [run_tests] set in this process.  Each
+     function's doctests then run under the authority its own module
+     declares (below), not under that launch. *)
   let env = eval_module_env ~launch:("IO", false) m in
-  (* Collect (qualified_fn_name, doc_string) pairs, walking nested mods *)
-  let rec collect_docs prefix decls =
+  (* The layers a doctest of a function runs inside: its module's `needs`
+     line, a [ByModNeeds] layer (a module with no `needs` line requests
+     nothing), then the function's own `needs` clause, the frame a call of
+     it enters, so that call pushes nothing more.  Doctest bodies are not
+     typechecked, so the module layer carries unscoped entries too: the
+     static check that enforces those on the module's code never sees a
+     doctest.  [None] with no [Authority] loaded (no stdlib), which has
+     nothing to enforce with. *)
+  let frame_layer = List.assoc_opt "Authority.frame_layer" env in
+  let mod_layers : (string, value) Hashtbl.t = Hashtbl.create 16 in
+  let layers_of mod_name mod_needs qname (def : fn_def) : unit -> value list =
+    fun () ->
+      match frame_layer with
+      | None -> []
+      | Some fl ->
+        let mod_layer =
+          match Hashtbl.find_opt mod_layers mod_name with
+          | Some l -> l
+          | None ->
+            let text, _ = March_ast.Cap_request.request_of_entries mod_needs in
+            let l =
+              match apply fl [ VString mod_name; VString text ] with
+              | VCon (tag, [ _; t; scopes ]) ->
+                VCon (tag, [ VCon ("ByModNeeds", [ VString mod_name ]); t; scopes ])
+              | _ -> failwith "internal error: Authority.frame_layer built no Layer"
+            in
+            Hashtbl.replace mod_layers mod_name l;
+            l
+        in
+        match def.fn_needs with
+        | Some (entries, _) when def.fn_name.txt <> "main" ->
+          let text, _ = March_ast.Cap_request.request_of_entries entries in
+          [ mod_layer; apply fl [ VString qname; VString text ] ]
+        | _ -> [ mod_layer ]
+  in
+  (* Collect (qualified_fn_name, doc_string, layers) triples, walking nested
+     mods; each mod's own `needs` line (a nested mod inherits none). *)
+  let rec collect_docs prefix mod_name decls =
+    let mod_needs = March_ast.Cap_request.needs_of decls in
     List.concat_map (fun decl ->
       match decl with
       | DFn (def, _) ->
@@ -5563,29 +5602,40 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
          | Some doc ->
            let qname = if prefix = "" then def.fn_name.txt
                        else prefix ^ "." ^ def.fn_name.txt in
-           [(qname, doc)])
+           [(qname, doc, layers_of mod_name mod_needs qname def)])
       | DMod (mname, _, inner, _) ->
         let new_prefix = if prefix = "" then mname.txt
                          else prefix ^ "." ^ mname.txt in
-        collect_docs new_prefix inner
+        collect_docs new_prefix new_prefix inner
       | _ -> [])
     decls
   in
-  let fn_docs = collect_docs "" m.mod_decls in
-  (* Expand docs into (test_name, example) list *)
-  let tests : (string * March_doctest.Doctest.example) list =
-    List.concat_map (fun (fname, doc) ->
+  let fn_docs = collect_docs "" m.mod_name.txt m.mod_decls in
+  (* Expand docs into (test_name, example, layers) list *)
+  let tests : (string * March_doctest.Doctest.example * (unit -> value list)) list =
+    List.concat_map (fun (fname, doc, layers) ->
       let examples = March_doctest.Doctest.extract doc in
       List.mapi (fun i ex ->
         let name = Printf.sprintf "doctest %s (%d)" fname (i + 1) in
-        (name, ex)
+        (name, ex, layers)
       ) examples
     ) fn_docs
+  in
+  (* Run [k] inside [layers] (entered with Authority.enter_fn, as a frame
+     is), the slot restored on leaving even when [k] raises. *)
+  let under layers k =
+    match layers () with
+    | [] -> k ()
+    | ls ->
+      let enter = lookup "Authority.enter_fn" env in
+      let saved = !Eval_builtins.cap_slot in
+      Fun.protect ~finally:(fun () -> Eval_builtins.cap_slot := saved)
+        (fun () -> List.iter (fun l -> ignore (apply enter [ l ])) ls; k ())
   in
   (* Filter *)
   let tests =
     if filter = "" then tests
-    else List.filter (fun (name, _) ->
+    else List.filter (fun (name, _, _) ->
            let lname = String.lowercase_ascii name in
            let lpat  = String.lowercase_ascii filter in
            let n = String.length lname and p = String.length lpat in
@@ -5598,12 +5648,12 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
   in
   let total    = List.length tests in
   let failures = ref [] in
-  List.iter (fun (name, ex) ->
+  List.iter (fun (name, ex, layers) ->
     clear_march_stack ();
     let result =
       (try
          let expr   = parse_expr ex.March_doctest.Doctest.ex_source in
-         let v      = eval_expr env expr in
+         let v      = under layers (fun () -> eval_expr env expr) in
          let actual = value_to_string v in
          (match ex.March_doctest.Doctest.ex_expected with
           | March_doctest.Doctest.ExpectOutput expected ->

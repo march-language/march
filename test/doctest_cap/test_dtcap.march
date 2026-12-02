@@ -1,0 +1,43 @@
+-- ocap: `march test` runs each documented function's doctests under the
+-- authority its module declares (its own `needs` line; a module with none
+-- requests nothing), narrowed by the function's own `needs` clause, not under
+-- the full authority (specs/progress/2026-11-17-ocap-doctests-launch-full-authority.md).
+-- Each doctest below expects the refusal; before the fix each got Ok.
+-- Run by test_eval.ml's "doctests run under their module's needs".
+mod DtCap do
+  needs IO.Console
+  needs IO.FileRead("/srv/")
+
+  doc """
+  Whether a file exists: a read inside the module's scope is admitted, one
+  outside it is refused by the module's `needs` line.
+
+      march> Authority.check("IO.FileRead", "/srv/x")
+      Ok(())
+      march> File.exists("/etc/hosts")
+      Err(CapError("IO.FileRead", "/etc/hosts", ByModNeeds("DtCap"), "IO.Console, IO.FileRead(\"/srv/\")"))
+  """
+  fn dtcap_present(p : String) : Result(Bool, CapError) do
+    File.exists(p)
+  end
+
+  doc """
+  A function's own `needs` clause bounds its doctests.
+
+      march> File.exists("/srv/x")
+      Err(CapError("IO.FileRead", "/srv/x", ByFnNeeds("dtcap_hello"), "IO.Console"))
+  """
+  fn dtcap_hello() : String needs IO.Console do
+    "hello"
+  end
+
+  mod DtCapPure do
+    doc """
+    A module with no `needs` line requests nothing.
+
+        march> Authority.check("IO.Console", "stdout")
+        Err(CapError("IO.Console", "stdout", ByModNeeds("DtCapPure"), ""))
+    """
+    fn dtcap_double(x : Int) : Int do x * 2 end
+  end
+end

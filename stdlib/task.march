@@ -29,6 +29,9 @@
 -- doc: try
 
 mod Task do
+  -- What this module's doctests run under (`march test` launches each
+  -- module's doctests under its own `needs` line).
+  needs IO.Spawn
 
   doc """
   Spawn f as a lightweight async task.
