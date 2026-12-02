@@ -27,7 +27,8 @@ shipped that grace period (latest tag v0.8.1, 2026-12-01), and the owner chose t
 - the three warning tests now expect exit 1, the slug, and no `WARNING` (a dependency's
   findings, a call held to a dependency's signature, and the same under `march check`);
 - new: a dependency whose only finding is a bare result arrow returning a capturing closure is
-  `capture_exceeds_signature`, an error in `dep.march` that prints the `forge fix` block;
+  `capture_exceeds_signature`, an error in `dep.march` that prints the fix (`(Int -> Int needs
+  IO.Console)`, shown as a "possible fix" for this rule, as on main);
 - new: `forge fix` run on that dependency writes the set, and the entry then checks clean.
 
 The four error-expecting cases were red on main before the compiler change (exit 0 with
