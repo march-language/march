@@ -1,307 +1,331 @@
 # Precompiled stdlib — implementation plan
 
-**Date:** 2026-12-02 (first written as the backend object cache plan; retargeted the same day)
-**Status:** measurement done (`specs/plans/incremental-codegen-cas-baseline-4.md`, §§1–9). S1 can
-start now. S2 onward waits on the open decisions in §8.
+**Date:** 2026-12-02. Second draft, after an independent source-checked review found six blockers
+in the first (§10).
+**Status:** measured (`specs/plans/incremental-codegen-cas-baseline-4.md`). Nothing built. S1 can
+start now; S2 and S3 wait on go criterion 2 (§8.1); S4 onward waits on the gate after S3 (§8.2).
 **Parent:** `specs/plans/incremental-codegen-cas-plan.md`, Part B. This plan replaces its B2–B5
-path (per-function TIR keys, an N-unit object cache) with a different target: compile the stdlib
-**once**, not once per program. Where the two disagree, this file is newer. Line anchors are from
-2026-12-02.
+path. Where the two disagree, this file is newer. Line anchors are from 2026-12-02.
 
-## 1. Why change the target
+## 1. The problem
 
-Today every compile re-does all the stdlib work the program reaches: typecheck environment load,
-lowering, monomorphisation, the TIR passes including the optimiser, LLVM emission and clang. For
-`examples/topology_app` (156 lines of March, 54 stdlib modules reached) a one-line edit at
-`--opt 0` costs **11.8 s** on the 4-vCPU baseline-4 machine. User code accounts for about **1 s**
-of it:
+Every compile re-does all the stdlib work the program reaches. For `examples/topology_app`
+(156 lines of March, 54 of 141 stdlib modules reached, 23 MB of LLVM IR) a one-line edit at
+`--opt 0` takes 12–15 s on the baseline-4 machine. The machine's speed drifts ~30% between
+runs, so this plan quotes **shares**:
 
-| | front end + TIR | emit | clang | total |
-|---|---|---|---|---|
-| user code | ~0.5 s | ~0.1 s | 0.27 s | **~0.9 s** |
-| stdlib, not specialised (same in every program, in principle) | ~3.5 s | ~1.0 s | ~2.2 s | **~6.7 s** |
-| stdlib generics specialised for this program | ~1.7 s | ~0.7 s | ~1.6 s | **~4.0 s** |
-| fixed per compile (refinement setup) | ~0.7 s | | | ~0.7 s |
+| stage | share of the edit |
+|---|---|
+| front end (typecheck, refinement) | ~10% |
+| whole-program TIR (lower … opt, hashing) | ~32% |
+| LLVM emission | ~16% |
+| `clang -c` (linking is negligible) | ~36% |
 
-(Front end and TIR from baseline-4 §9, by node share; emit and clang split by IR bytes, §2–3.
-Estimates, not a per-function measurement.)
+Of the emitted IR, **93% is program-independent in principle**: monomorphic stdlib functions
+(50%) plus the specialisations and glue the stdlib itself demands (43%). Only ~7% is user code
+and stdlib code that exists because of user code (baseline-4 §10). User code is ~8% of the front
+end and TIR work (§9). `forge build` and `forge test` compile at `--opt 0`, where the TIR
+optimiser still runs, so the dev loop pays all of this.
 
-The plan before this one cached the **stdlib object file** keyed on its IR text. That removes the
-clang part of the two stdlib rows (~3.8 s) and leaves ~5.9 s of stdlib work on every edit. A
-precompiled stdlib removes the whole middle row, and makes room for a specialisation cache
-that removes most of the third.
+## 2. Target: staged compilation
 
-It also helps where the object cache cannot: **cold builds** (every new project and every
-compiler upgrade compiles the stdlib again today) and every program in a project, not only the one
-being edited.
-
-## 2. Target architecture
-
-Three parts, linked into one binary:
+Compile in two stages, and never let stage A see the program:
 
 ```
-┌──────────────────────────────┐   built once per (compiler, stdlib sources, target, flag set),
-│ 1. stdlib core artifact      │   shipped with releases or built lazily into ~/.march/cas
-│    - libmarch_std.a          │   monomorphic stdlib functions, -ffunction-sections
-│    - std.tir                 │   their post-pipeline TIR (inlinable bodies) + summaries
-│    - std.generic.tir         │   generic stdlib bodies, post-lower, for specialisation
-│    - std.iface               │   typecheck env (today's get_stdlib_tc_env cache), kinds,
-│                              │   ctor tags, collision set, atom names, cap use per fn
-└──────────────────────────────┘
-┌──────────────────────────────┐   per program; cached by IR text (S4), later keyed by
-│ 2. specialisation unit       │   (generic impl hash, type args) (S7)
-│    stdlib generics at this   │
-│    program's types, owned    │
-│    clones, HOF specs on user │
-│    lambdas, drop/eq glue     │
-└──────────────────────────────┘
-┌──────────────────────────────┐   per program, every edit
-│ 3. user unit + shared unit   │   user functions; main, tables, cap markers
-└──────────────────────────────┘
+Stage A  stdlib alone  ─► core artifact   (once per compiler, stdlib sources, target, flag set)
+Stage B  user program against the artifact ─► program unit + shared unit
+link     libmarch_std.a + program unit + shared unit + runtime
 ```
 
-A compile with the artifact: typecheck the user module against `std.iface`; lower the user module;
-monomorphise user code plus the generic stdlib bodies it reaches, with core functions as externs
-that carry their summaries; run the TIR passes on user code and specialisations only; emit units
-2 and 3; link with `libmarch_std.a` (the linker's `--gc-sections` drops what the program doesn't
-use).
+**The correctness argument is the staging itself.** If the pipeline that compiles the stdlib
+never reads the user program, no decision about stdlib code can depend on it. There is no list of
+whole-program inputs to keep complete (the first draft had such a list in its S3, and review
+showed it was incomplete, §10 finding 5). What needs care is the **boundary**: how stage B treats
+functions and types it did not compile (§3).
 
-This is how Rust's std, GHC's base and OCaml's stdlib work: compiled code for monomorphic
-functions, plus inlinable or generic bodies for the caller to specialise. The March REPL/JIT
-already does a version of it: it lowers the whole stdlib once, compiles it to a cached `.so`
-(`lib/jit/repl_jit.ml:2033-2060`, `Llvm_repl.emit_fns_fragment`), and freezes the collision
-set so later fragments agree with it (`collision_set.ml:58-75`). It runs with `repl:true` (no
-unboxing, uniform closures), so the AOT version must go further.
+The core is the **whole stdlib**, a fixed universe, not "the stdlib this program reaches".
+Decisions like single-use inlining, clone budgets and owning verdicts differ between a pruned and
+a full stdlib, so a per-program subset cannot be the reference (§10 finding 5, last bullet).
 
-**Why the key can be coarse.** The old path's hard problem was an open-ended list of
-whole-program inputs for a per-function key (old §2). Here the artifact's key is just compiler
-identity, stdlib source digest, target and flag set. That is sound **only if the stdlib's compiled
-code depends on nothing in the user program**. Making that true is S3, the core of this plan.
+**Artifact contents:**
 
-## 3. What has to change: stdlib-local decisions
+| Part | What | Used for |
+|---|---|---|
+| `libmarch_std.a` | Every monomorphic stdlib function, plus every specialisation, clone and glue function the stdlib demands of itself; `-ffunction-sections` | linking |
+| symbol table | Every symbol the archive defines, with its derivation (`List.map$…`, `__drop$<ty>`, `f$own<i>`, `$hspec$`, `$ufast$`, `$mapfast$`) | Stage B looks here **before** deriving a function, and declares it if present. Without this, both sides emit the same deterministic name as two strong definitions, possibly with different bodies (finding 2) |
+| summaries | Per function: signature and `fn_kind`; borrow modes; `may_retain`; purity; allocating/retaining (with reason chain); panicky; IO; Portable positions; static-closure params and `oc_useful`; owning-apply verdict and `clo_boxes`; native-vec indices; TCO group; transitive capability use; impl and sig hashes; provenance span | every stage-B pass or analysis that reads a callee's facts |
+| bodies | Three stages, because different consumers clone from different points (finding 4): **post-lower** generic bodies (Mono); **pre-Borrow** bodies of clone-eligible functions (Hof_spec, Perceus owned clones, which build from the pre-RC body, `perceus.ml:1244-1247`); **final** bodies of inlinable functions (`Inline`, `redirect_unboxed`) | specialising and inlining across the boundary |
+| interface | Typecheck env (today's `get_stdlib_tc_env` cache); lowering's Pass-1 state (interface table, impl symbols, ctor and type tables, actor mailboxes, aliases, `stdlib_impl_syms`, `fn_needs_tbl`: about 40 process-global tables in `lower_state.ml`); `Provenance`, `Handler_owner`, `Dispatch_registry`, `Migrate_msg_pins`; kinds, constructor tags, actor message tags, atom names | typechecking and lowering the user module without re-lowering the stdlib |
 
-Today these whole-program decisions let user code change stdlib code (found by the 2026-12-02
-source check; three were observed in baseline-4 §5). Each needs a rule that depends on the stdlib
-alone:
+**Precedent, and its limit.** The REPL/JIT compiles the whole stdlib alone into a cached `.so`
+(`repl_jit.ml:2033-2135`) through the real Mono/Perceus/Drop passes, freezes the collision set
+for it, and keeps a set of already-compiled functions. That proves stage A is feasible: the
+stdlib typechecks, lowers and monomorphises without a `main`. It is **not** a precedent for stage
+B: every JIT fragment re-lowers the stdlib from AST and re-runs the passes over its bodies,
+discarding duplicates only at emission, and it skips Fusion, Hof_spec, Opt and unboxing (finding
+8). Nothing in the compiler today runs a pass against a March callee that has no body.
 
-| Decision | Today | Stdlib-local rule | User-visible effect |
+## 3. The boundary: what stage B must get right
+
+| Item | Today | Rule under staging | Kind of work |
 |---|---|---|---|
-| Collision set | Computed from all `tm_types` short names (`collision_set.ml:27-57`); a user type named like a stdlib type makes the stdlib type colliding: Boxed, globally tagged, qualified impl names (`kind.ml:136`, `llvm_toplevel.ml:1112-1154`, `lower.ml:144-170`) | Stdlib types' collision status, tags and layout are fixed from stdlib types alone (the REPL's `frozen` set). A user type that shares a short name with a stdlib type is the one that gets qualified and globally tagged | A user type named like a stdlib type may be Boxed where today it isn't. Check against `test/errors` and the collision tests |
-| Constructor tags | Collision tags from a counter over `tm_types` (`llvm_toplevel.ml:1112-1154`) | Stdlib types numbered in the artifact; user collision tags start after the stdlib's range | none |
-| Unboxing of stdlib types | A user extern mentioning a stdlib type forces it Boxed (`kind.ml:121-127`) | Stdlib types' kind fixed in the artifact. A user extern that needs a Boxed form of an unboxed stdlib type gets a boxing shim at the call | FFI calls with such types pay a conversion |
-| `Single_use_inline` | One reference in the whole program (`single_use_inline.ml:14-17, 181-240`) | Inside the stdlib: count stdlib references only. A user call never inlines a core function's impure body (it may inline pure ones through `std.tir`) | Possible small loss in user code calling single-use stdlib helpers |
-| `Drop.owning_apply_fns` | Verdict per closure type from every allocation site (`drop.ml:991-1060`) | Stdlib closure types: verdict from stdlib sites only, recorded in summaries. User code allocating a stdlib closure type must match it (owning if the summary says owning) | none expected; leak tests decide |
-| `Hof_spec` budget | 16 clones per HOF, in `tm_fns` order (`hof_spec.ml:101, 163-167`) | Separate budgets: the artifact's own, and the program's for user call sites | none |
-| `record_to_typename` | Last record with a shape wins (`mono.ml:1621-1628`) | Stdlib records' structural dispatch fixed in the artifact; user records resolve after them | A user record shaped like a stdlib record no longer takes over stdlib dispatch (today's behaviour looks like a bug) |
-| `Fold.has_user_not` | A user top-level `not` changes folding everywhere (`fold.ml:49-50`) | Applies to user code only | none |
-| Borrow, escape, purity, native-vec ABI, mutual-TCO membership | Callee-decided, so already local; but read by callers | Exported as per-function summaries in `std.tir` | none |
-| Capability markers | From `called_syms` of the whole emission | Each core function's capability use recorded in the artifact; the program emits markers for the core functions it reaches (call graph through summaries) | `forge cap inspect` unchanged |
-| Atom, function and drop tables | One per module, filled during emission | One per unit, registered at startup (runtime keeps lists; see S2) | none |
-
-S3 lands these one at a time, each behind its own switch first, with `ir-oracle` diffs reviewed
-and the benchmarks run. A rule that loses performance gets the benchmark result recorded and a
-decision before it becomes the default.
+| **Collision status** | Keyed by **short name** (`collision_set.ml:77-78`), so a stdlib type and a user type with one short name collide together or not at all; dispatch needs both Boxed and globally tagged (`llvm_dispatch.ml:14-18`); stdlib bodies and entry-file types use bare names, so `TCon "Chart"`, `f$Chart`, `__drop$Chart` can name either type | Collision status, tags, kind and impl-name qualification become per **full name**; every stdlib type name is reserved the way `Option`/`Result`/`List` are today (`lower_types.ml:60-75`), so a user type that shares one is renamed and the stdlib type is untouched | **Language and compiler redesign** (finding 3). Own design note first |
+| Constructor tags, actor message tags | Collision tags from a counter over all types; actor tags by hash plus linear probing over all keys in sorted order (`llvm_toplevel.ml:1031-1068`), so a user key can move a stdlib actor's tag | Stdlib keys numbered first, in the artifact; user keys after | mechanical |
+| Interface resolution inside stdlib bodies | Depends on the program's impl set: `$single_impl$` (`mono.ml:1130-1136`), `return_position_single_impl` (`:922-930`), collision dispatch (`:813-866`), the `show` → `to_string` fallback (`:1160-1163`) | Resolved in stage A against the stdlib's impls only. A stdlib **generic** specialised in stage B resolves against stdlib impls plus the program's | needs a count of how many monomorphic stdlib bodies hit these, then a rule |
+| Authority frames | One whole-program `has_frames` flag rewrites every authority-reaching lambda, stdlib included (`bin/main.ml:5160-5172`, `auth_rt.ml:1158`) | Stage A fixes the flag for the stdlib (measure first: does the stdlib alone set it?); stage B's flag covers program code | design, small |
+| Other pre-Mono whole-module rewrites | `Net_scope.rewrite`, `Auth_rt.grants`, `Mock_dispatch` (`bin/main.ml:5108-5168`) | Check each for effects on stdlib bodies; test-mode gets its own artifact | audit |
+| Kinds of stdlib types | A user extern mentioning a stdlib type forces it Boxed (`kind.ml:121-127`) | Fixed in the artifact; a user extern that needs a Boxed form gets a shim, or is rejected (§8.4) | design, small |
+| Derived functions | Mono, Drop, Perceus, Hof_spec, Native_map_inline mint names deterministically | Consult the artifact's symbol table first; emit only what it lacks | mechanical, per pass |
+| Clones of core functions in program code | Hof_spec and owned clones copy bodies that allocate the core's closure types | A clone or inline whose site would contradict the core's owning verdict (fails `closure_escapes`, or is an `EStackAlloc`) is **refused**; otherwise it is a double release (`drop.ml:975-990`) | enforcement in the pass, not a leak test |
+| Analyses over "all functions" | `Purity` treats an unknown callee as pure (`purity.ml:162-170`); `Alloc_contract`, `Policy_dce`, `Portable` run fixpoints over `tm_fns` only; only `Escape` is conservative | Each reads the summary for a core callee. Their **diagnostics** must match the whole-program path, not only the code | mechanical, per analysis; verify mode compares diagnostics |
+| Runtime tables | `@march_fn_table` holds a pointer to **every** function (3 109 in topology); drop-pair and record-drop tables take more addresses | Tables are built in the **shared unit from the reachable set**, or from linker-collected per-function sections. A core unit that carried its own tables would pin the whole stdlib, and `--gc-sections` would strip nothing | design (finding 1) |
+| Capability-by-absence | The linker drops runtime functions the program never references (`bin/main.ml:6940-6954`); `forge cap inspect` reads what remains | Must still hold: a test that a hello-world binary has no net or file runtime symbols, in CI from the first staged build | guard |
+| Capability markers | From the whole emission's `called_syms` | The program emits markers for the core functions it reaches, from the summaries' transitive capability use | mechanical |
+| Binary cache key, remote hashes | `Pipeline.hash_module tir` keys the binary on whole-program TIR; RPC and `remote_ref_hashes` constants bake Merkle hashes over callee graphs (`llvm_toplevel.ml:1704-1760`) | The artifact key folds into the binary key; the artifact supplies per-function hashes that the whole-program path reproduces, or staged and fallback builds of one source disagree on the wire | design |
+| Optimisation across the boundary | Whole-program: `Single_use_inline`, Hof_spec budgets, known-call, inlining all see everything | Inside the stdlib: stdlib-only. Program → core: only through stored bodies, under each pass's usual rules | benchmark gate (§5) |
 
 ## 4. Steps
 
 ```
-S1 cheap wins (any time) ─────────────────────────────────────────────────────┐
-S2 emitter units (byte-identical at N=1) ──► S4 IR-keyed unit cache ──┐       │
-S3 stdlib-local decisions ────────────────► S4 hits across programs  ─┴─► S5 skip stdlib TIR work ──► S6 ship the artifact
-                                                                           S7 specialisation cache
-                                                                           S8 --opt 2, other targets
+S1 cheap wins ──────────────────────────────────────────────┐ (independent, any time)
+S2 emitter units ──► S3 IR-keyed object cache ──► GATE ──► S4 boundary groundwork ──► S5 staged pipeline, in process
+                                                                                  ──► S6 artifact on disk ──► S7 default on, shipped
+                                                                                                              S8 --opt 2, targets, per-module
 ```
 
-### S1 — Cheap wins that help every compile (days; independent)
+### S1 — Cheap wins for every compile (days)
 
-Small programs gain most here, since a precompiled stdlib barely helps them.
-- **Atom-table scan:** 0.2 s per compile (`specs/todos/2026-12-02-atom-table-reference-scan.md`).
-- **Stdlib env cache key:** `get_stdlib_tc_env` marshals and MD5s the whole stdlib AST on every
-  compile to build its key (0.07–0.1 s, baseline-4 §9). Key on the stdlib files' digests and
-  compiler identity instead.
-- **The fixed ~0.7 s refinement cost.** A 6-line program pays it too, with stdlib bodies already
-  skipped. Profile it first; file what it finds.
-- Optional: the OCaml GC setting (`o=200` saved ~0.6 s for +17% peak RSS). A decision, not a fix.
+These help small programs most, which staging helps least.
+- Atom-table scan, 0.2 s per compile: `specs/todos/2026-12-02-atom-table-reference-scan.md`.
+- Stdlib env cache key (marshals and MD5s the whole stdlib AST per compile):
+  `specs/todos/2026-12-02-stdlib-env-cache-key-hashes-whole-ast.md`.
+- Fixed ~0.7 s refinement cost: `specs/todos/2026-12-02-refinement-fixed-cost-per-compile.md`.
 
-### S2 — Emitter units (2–3 weeks, 4 PRs; byte-identical at N=1)
+### S2 — Emitter units (2–3 weeks, 4 PRs; byte-identical with one unit)
 
-Needed by everything after it: the binary is linked from several objects. The design is the old
-plan's P1, unchanged:
-- `Llvm_toplevel.emit_module` (`llvm_toplevel.ml:1636-2559`) becomes `prepass` / `emit_unit` /
-  `emit_shared`; `unit_ir` carries what the finaliser reads today from global accumulators and
-  text scans (atom names, `called_syms`, `rec_shape_globals`, fn-table entries, `hr_so_slots`).
-- Every unit's ctx is built from the **whole** prepass (`top_fn_*` tables, `k_table`, `ctor_info`):
-  a unit that registers only its own functions builds `$clo_wrap` from use-site types, the
-  documented SIGSEGV class (`llvm_emit.ml:493-516`). Cross-unit `declare`s use the real `k_table`,
+Needed by everything after it. `Llvm_toplevel.emit_module` (`llvm_toplevel.ml:1636-2559`)
+becomes `prepass` / `emit_unit` / `emit_shared`:
+- `unit_ir` carries what the finaliser reads today from global accumulators and text scans.
+- Every unit's ctx comes from the **whole** prepass; cross-unit `declare`s use the real `k_table`,
   not `fn_declare_str`'s `Kind.empty` (`llvm_toplevel.ml:655-671`).
-- **No program-wide counter may reach a unit's text** (baseline-4 §5): emitter SSA names, block
-  labels (`case_br<N>`, `sched_yield<N>`, `tco_cont<N>`), `@.str<N>`, and TIR temporaries (the
-  inliner's `_i<N>`, Drop's `$df<N>`) become per-function or per-unit.
-- Runtime registries that keep one slot become lists: the function table
-  (`march_fn_table_register`, `march_runtime.c:2470`, one end bound per unit), RC-trace sites
-  (`:206`), and the native atom namer gets the JIT's registry fallback. Drop registrations go one
-  per unit via `@llvm.global_ctors`. Capability markers and `@main` live in the shared unit.
-- On-demand helpers (`$clo_wrap`, `__march_eq_*`, `__march_ifdispatch$*`) become `linkonce_odr`
-  under N>1, as the REPL's are (`llvm_ctx.ml:1221-1237`).
-- **Guard:** `scripts/ir-oracle.sh` zero diff at N=1 (prove red first); full suite. PRs: prepass
-  record; finaliser inputs into `unit_ir`; runtime registries with C tests; `emit_shared`.
+- **No program-wide counter reaches a unit's text:** emitter SSA names, block labels, `@.str<N>`,
+  TIR temporaries (`_i<N>`, `$df<N>`, `$jp<N>`) become per-function or per-unit (baseline-4 §5).
+- Runtime registries with one slot become lists (`march_fn_table_register`,
+  `march_rc_sites_register`); the native atom namer gets the JIT's registry fallback; drop
+  registrations go one per unit.
+- **Tables from the reachable set** (§3): design this here, since S3 already links two objects.
+- On-demand helpers (`$clo_wrap`, `__march_eq_*`, `__march_ifdispatch$*`) are `linkonce_odr` with
+  more than one unit.
+- **Guard:** `scripts/ir-oracle.sh` zero diff with one unit (prove it red first); full suite.
 
-### S3 — Stdlib-local decisions (3–5 weeks; one PR per row of §3)
+### S3 — IR-keyed object cache in today's pipeline (1–1½ weeks)
 
-**Exit test, the precondition for everything after:** the core unit's emitted IR is
-**byte-identical across different programs**. Corpus: topology, the `bench/` programs, the
-Map/Sort program and the atom/panic program from the prototype, plus the seven edit kinds from
-baseline-4 §5 (`specs/plans/backend-object-cache-prototype/exp2.sh` becomes a test). Today
-37 of 39 shared functions already match across two programs (baseline-4, after renumbering), so
-the gap is narrow but real.
+The first step users feel, with no semantic change. Emit two units (stdlib-derived, user), cache
+each object under `BLAKE3(unit .ll text ++ compiler identity ++ cc identity ++ flags)` in
+`~/.march/cas/objects-v1/`. A key on the exact IR text cannot serve a stale object; the partition
+affects hit rate only. With S2's counters fixed, the stdlib unit hits on leaf, new-string,
+new-function and new-atom edits (baseline-4 §5). It misses when user code changes a
+whole-program decision or adds a specialisation, which costs time, never correctness.
 
-Each row's PR: the new rule behind a switch; red test showing user code changed stdlib IR before;
-`ir-oracle` diff reviewed; `scripts/types-oracle.sh` for the collision row; benchmarks
-(`bench/tree_transform`, `list_ops`, `binary_trees` compiled at `--opt 2`) within 3%; then default
-on and the switch removed.
+- Expected: **about a third off the edit** when the stdlib unit hits (its clang time). The
+  prototype measured 0.27 s against 4.28 s of `clang -c` at `-O0`.
+- Guards: one unit vs two, same output and exit code on the `test_oracle` corpus and `bench/`;
+  link every `bench/*.march` and `test/native` fixture split; behaviour tests for panic location,
+  atom names across units and leak deltas; the hello-world capability-absence test.
+- Partition from provenance, after Drop and actor lowering record it for their glue
+  (baseline-4 §2 gaps).
 
-### S4 — IR-keyed unit cache (1–1½ weeks)
+### GATE (§8.2)
 
-The old plan's P2, now a stepping stone. Emit three units (core, specialisations, user), and cache
-each unit's object under `BLAKE3(unit .ll text ++ compiler identity ++ cc identity ++ flags)` in
-`~/.march/cas/objects-v1/` (global tier). Sound by construction: a key on the exact IR text cannot
-serve a stale object.
+Re-measure. S1–S3 take roughly 35–40% off the edit for about six weeks of work. S4–S7 are
+three to four more months for the remaining stdlib share. Decide with numbers in hand.
 
-With S3 done, the core unit's text is the same in every program, so this already behaves like a
-lazily built precompiled stdlib **for clang**: the first program on a machine compiles it, every
-later program and edit reuses it. Expected on topology at `--opt 0`: ~11.8 s → ~8.6 s on a
-leaf edit (the core unit's ~2.2 s of clang, plus the specialisation unit's ~1.6 s when it also
-hits).
+### S4 — Boundary groundwork (4–6 weeks; each item lands in today's compiler and stands alone)
 
-Guards as the old P2: N=1 vs split output on the `test_oracle` corpus and `bench/`; link every
-`bench/*.march` and `test/native` fixture split; behaviour tests for panic location, atom names
-across units, and leak deltas with closures and records allocated in both units.
+1. **Per-full-name collision status** with reserved stdlib type names. Design note, then
+   `Collision_set`, Kind, tag assignment, Mono dispatch, impl-name qualification,
+   `Lower_types.shadowing_tir_name`. Guards: `scripts/types-oracle.sh`, the collision tests,
+   `test/errors`; `specs/lang/` and `CHANGELOG.md` updated.
+2. **Stdlib-first numbering** for constructor tags, actor message tags, `record_to_typename`.
+3. **A summary record** (`lib/tir/summary.ml`) with the fields in §2, computed in today's
+   pipeline and checked against the facts each pass computes itself. No consumer yet: this proves
+   the list is complete pass by pass. Each of `Purity`, `Alloc_contract`, `Policy_dce`,
+   `Portable`, `Escape`, `Borrow`, `Perceus`, `Drop`, `Hof_spec`, `Inline`, `Native_map_inline`,
+   `Cap_static` gets a "callee facts" accessor that reads either a body or a summary.
+4. **Counts to settle open rules:** how many monomorphic stdlib bodies hit the program-dependent
+   interface-resolution paths; whether the stdlib alone sets `has_frames`; what `Net_scope` and
+   `Auth_rt.grants` do to stdlib bodies.
+5. **Lowering state as a value:** the Pass-1 tables in `lower_state.ml` behind one record that can
+   be saved and restored (the parent plan's §12 wanted this for other reasons).
 
-### S5 — Skip the stdlib's TIR work (3–4 weeks)
+### S5 — Staged pipeline, in process (4–6 weeks)
 
-Build the artifact's TIR half: run the pipeline once over the stdlib alone (as the REPL does, with
-S3's rules), and store `std.tir` (post-pipeline bodies plus summaries: borrow modes, escape
-`may_retain`, purity, `native_vec_param_idxs`, mutual-TCO groups, kinds, capability use) and
-`std.generic.tir` (post-lower generic bodies). Per program, the pipeline then runs over user code
-and the specialisations it demands; core functions are externs that carry summaries.
+`MARCH_STAGED=inprocess`: one process runs stage A over the whole stdlib, then stage B over the
+program, with no disk artifact. Slow (it compiles the whole stdlib every time: about 46 MB of IR
+in the JIT's prelude), so it is a **test mode**, and it is the **reference semantics** for S6.
 
-What changes in the passes: each pass that reads a callee's facts reads the summary for a core
-callee instead of its body; Mono reads generic bodies from `std.generic.tir`; Perceus owned clones
-of core functions are built from `std.tir` bodies into the specialisation unit; the TIR inliner
-may inline a core function's body from `std.tir` under its usual rules.
+Guards, all in CI before S6 starts:
+- The whole test suite and the `test_oracle` corpus under `MARCH_STAGED=inprocess`: same program
+  output, same diagnostics as today's pipeline. Byte-identical IR is **not** expected here:
+  inlining copies a callee body as of the current optimiser iteration, and the staged pipeline
+  supplies final bodies.
+- Benchmarks at `--opt 2`: within 3% of today, per benchmark (`bench/float_closure_calls` and
+  `list_ops` for the clone boundary). A loss is recorded and decided, not hidden.
+- Capability-absence test; leak-delta tests; `scripts/determinism-oracle.sh` over stage A.
 
-**Verify mode** (`MARCH_STDLIB_VERIFY=1`, one CI job over the native suite): run the old
-whole-program pipeline as well, and require the same emitted IR for the user and specialisation
-units and the same summaries. A difference is an artifact bug, reported with the function and
-the fact that differed.
+### S6 — The artifact on disk (2–3 weeks)
 
-**Fallbacks to today's whole-program path:** stdlib module shadowing (`MARCH_LIB_PATH` or the
-entry shadowing a stdlib module, `bin/main.ml:4416-4471`), `--compile-so` / hot reload (whole-program
-slot numbering), `--rc-trace`, `--debug-info`, sanitizer builds, JS/WASM until S8.
+Serialise stage A's result (§2's table) under
+`~/.march/cas/stdlib-v1/<compiler identity, stdlib digest, target, flag set>/`.
 
-Expected on topology at `--opt 0`: ~6 s per leaf edit (front end ~1.4 s, user + specialisation
-TIR ~2 s, emit ~0.8 s, clang ~1.9 s). Cold builds drop by the stdlib core's share too.
+- **Verify mode:** `MARCH_STAGED=verify` runs stage A in process as well and requires the same
+  program-unit IR and the same diagnostics as with the loaded artifact. Here byte identity **is**
+  expected: same staged pipeline, computed or loaded. One CI job runs the native suite this way.
+- **Tiered build, as the JIT's prelude does:** when no artifact exists for this compiler, compile
+  with today's whole-program path and start the artifact build detached, behind a lock file. The
+  compiler developer's loop (rebuild the compiler, run one test) never waits for a whole-stdlib
+  build. Cost reference: the JIT's whole-stdlib prelude took about a minute to build at `-O1` on
+  4 vCPUs.
+- **Fallbacks to the whole-program path:** stdlib shadowing (`bin/main.ml:4416-4471`), hot reload
+  and `--compile-so`, `--rc-trace`, `--debug-info`, sanitizer builds, JS/WASM.
 
-### S6 — Ship the artifact (1 week)
+### S7 — Default on; ship it (1 week)
 
-Build on first use into `~/.march/cas/stdlib-v1/<key>/` (lazily, like the runtime archive,
-`lib/cas/runtime_archive.ml`) and in the release build per target, so `forge toolchain install`
-brings it. One artifact per flag set that changes code: opt level, sanitize, test mode, target.
-`forge clean --cas` removes it; `march query key --stdlib` prints its key and inputs.
+Staged is the default for eligible builds; release archives carry the artifact per target;
+`forge clean --cas` removes it; `march query key --stdlib` prints its key. CI keeps one job on
+the whole-program path while fallbacks exist.
 
-### S7 — Specialisation cache (2 weeks)
+### S8 — Later
 
-The specialisation unit is now the largest per-edit cost (~4 s on topology). Key each
-specialisation on (generic body's impl hash, type arguments' layout hashes, the summaries it reads)
-and cache its post-pipeline TIR and object code by bucket. Verify mode as in S5. Expected
-topology leaf edit: ~3 s. Start only if S5's numbers show specialisations still dominate.
-
-### S8 — `--opt 2` and other targets
-
-At `--opt 2` the core is compiled once at `-O2`. The cost is LLVM inlining of core code into user
-code. Baseline-4 §6 found no measurable loss in a small sample. The gate: 5× medians on
-`bench/fib`, `tree_transform`, `list_ops`, `binary_trees`, monolithic vs artifact; over 3% → try
-ThinLTO summaries for the core (`-flto=thin`), else `--opt 2` keeps the whole-program path. JS and
-WASM targets get artifacts after native is stable.
+- `--opt 2`: baseline-4 §6 found no measurable loss from a two-object split in a small sample.
+  Gate: 5× medians on `bench/fib`, `tree_transform`, `list_ops`, `binary_trees`; over 3% → ThinLTO
+  for the core, else `--opt 2` keeps the whole-program path.
+- JS and WASM artifacts.
+- **Per-module artifacts**, if rebuilding the whole stdlib on every stdlib edit hurts stdlib
+  development. The module graph has no cycles and a median fan-out of 2 (baseline-4 §10), so it
+  is possible; decisions that are stdlib-global (single-use counts across modules) would have to
+  become module-local first.
 
 ## 5. Correctness strategy
 
 | Risk | Guard |
 |---|---|
-| Stdlib code still depends on the program after S3 | S3's exit test: core-unit IR byte-identical across programs and edit kinds, run in CI |
-| Artifact stale for its inputs | Key = compiler identity + stdlib digest + target + flags; S5 verify mode in CI |
-| A pass reads a callee fact that isn't in the summaries | Verify mode compares emitted IR and summaries against the whole-program path |
-| Units disagree on ABI, tags, repr | Tags and kinds fixed in the artifact; cross-unit declares from the real `k_table`; link tests and behaviour tests |
-| `linkonce_odr` helper copies differ | Debug check: hash each helper's text per unit, fail on a difference |
-| A program-wide table assumed in one object (atom, fn table, drop registration) | S2 moves every finaliser input into `unit_ir`; behaviour tests, not only link tests |
-| Performance loss from optimising the stdlib without the program | S3 per-row benchmarks; S8 gate |
-| Semantic change from the collision rule | Collision tests, `test/errors` corpus, `types-oracle`; documented in `specs/lang/` and `CHANGELOG.md` |
+| A stdlib decision depends on the program | Structural: stage A never sees it (S5 onward). In S3: the key is the IR text |
+| Stage B mishandles a bodiless callee | S4.3 accessors checked against today's facts; S5 suite + oracle corpus, diagnostics compared |
+| Artifact differs from what stage A computes | S6 verify mode, byte-identical IR and diagnostics, in CI |
+| Artifact stale | Key = compiler identity + stdlib digest + target + flag set |
+| Duplicate or mismatched derived symbols | Symbol table consulted before derivation; link tests over `bench/` and `test/native` |
+| Two types under one name | S4.1 per-full-name collision; `types-oracle` |
+| Core unit pins the whole stdlib | Tables from the reachable set; capability-absence test |
+| Double release from a clone against an owning core closure | Refused in the pass (§3) |
+| Performance loss from optimising the stdlib alone | Per-benchmark 3% gate in S5; S8 gate |
+| Two pipelines drift apart | One pipeline with two modes: the whole-program path is stage B with an empty artifact, once S4's rules apply to both. CI runs both while fallbacks exist |
+| Wire-format hashes differ between staged and fallback builds | Artifact supplies per-function hashes the fallback reproduces; a test compiles one source both ways and compares the RPC constants |
 
-## 6. Expected results (topology leaf edit, `--opt 0`, baseline-4 machine)
+## 6. Expected results (topology leaf edit, `--opt 0`; shares of today's edit)
 
-| After | Estimate | Main saving |
+| After | Remaining | Basis |
 |---|---|---|
-| today | 11.8 s | |
-| S1 | ~11 s | atom scan, env key, part of refinement setup |
-| S4 | ~8.6 s | core and specialisation clang reused |
-| S5 | ~6 s | core TIR and emission skipped |
-| S7 | ~3 s | specialisations reused |
+| today | 100% | |
+| S1 | ~95% | measured costs of the three items |
+| S3 (stdlib unit hits) | ~62–65% | prototype: user-unit clang 0.27 s vs 4.28 s |
+| S7 | ~25–35% | front end ~10%, the ~7% program share of TIR, emit and clang, artifact load, process overhead. An estimate: nothing here has been built |
 
-Estimates come from baseline-4's measured stage times and the proportional split in §1; each
-step re-measures with `scripts/compile-time-bench.sh` into a new dated baseline file.
+For reference, the JIT with its cached prelude runs a hello program in 2.5 s end to end on the
+same machine. Each step re-measures with `scripts/compile-time-bench.sh` into a new dated baseline.
 
 ## 7. Effort
 
 | Step | Estimate |
 |---|---|
-| S1 | days, independent |
-| S2 | 2–3 weeks (4 PRs) |
-| S3 | 3–5 weeks (one PR per decision) |
-| S4 | 1–1½ weeks |
-| S5 | 3–4 weeks |
-| S6 | 1 week |
-| S7 | 2 weeks, conditional |
-| S8 | conditional |
+| S1 | days |
+| S2 | 2–3 weeks |
+| S3 | 1–1½ weeks |
+| S4 | 4–6 weeks |
+| S5 | 4–6 weeks |
+| S6 | 2–3 weeks |
+| S7 | 1 week |
 
-About three months of work to S6. S2 and S3 can run in parallel. S4 is the first step users feel.
+About six weeks to the gate, four to five months in all. The first draft said three months; the
+review added the collision redesign, three body stages, the summary accessors and the table
+redesign.
 
 ## 8. Open decisions
 
 1. **Go criterion 2** (parent §3): who sits in the edit loop, with which command, and what latency
-   would change how they work. S1 doesn't need it; S2 onward does.
-2. **The collision rule change** (§3, first row) changes which type gets qualified and Boxed when a
-   user type shares a stdlib type's short name. It needs a language decision, recorded in
-   `specs/lang/`.
-3. **Extern boxing shims** (§3) versus rejecting externs that force a stdlib type Boxed.
-4. **Shipping:** build the artifact lazily on first use only, or also ship it in releases (larger
-   download per target).
-5. Whether `--rc-trace`, `--debug-info` and sanitizer builds get their own artifacts or keep the
-   whole-program path.
+   would change how they work. Needed before S2.
+2. **The gate after S3.** S1–S3 are cheap, low-risk and useful alone. S4–S7 change how the
+   language resolves names and how every pass sees callees. Decide after re-measuring.
+3. **Collision semantics** (S4.1): reserving every stdlib type name is a language change.
+4. **Externs that force a stdlib type Boxed:** shim or reject.
+5. **Optimisation at the boundary:** store three body stages so Hof_spec and owned clones keep
+   working across it, or stop those at the boundary and accept what the benchmarks show.
+6. **Shipping:** build on first use only, or also in release archives.
+7. **Debug, sanitizer and RC-trace builds:** own artifacts, or the whole-program path for good.
 
 ## 9. Evidence
 
-From `specs/plans/incremental-codegen-cas-baseline-4.md` (prototype scripts in
-`specs/plans/backend-object-cache-prototype/`):
-- clang is two thirds of the `--opt 0` back end; linking is 0.14 s.
-- The stdlib is 95% of topology's IR: 52% monomorphic functions, 38% specialised generics, 10%
-  drop/eq glue.
-- A text-level split into stdlib and user objects links and runs correctly, output identical on six
-  programs, once capability markers are defined in one object.
-- Only a leaf edit leaves the stdlib's IR text unchanged today; most other differences are
-  program-wide counters (S2's job), the rest are §3's decisions (`Single_use_inline` and the
-  collision set observed).
-- Splitting at `--opt 2` showed no measurable slowdown in a small sample.
-- Front end + TIR: ~0.5 s of ~6.4 s is user code; the TIR optimiser runs at every `--opt` level and
-  is the largest TIR cost (~2 s).
+`specs/plans/incremental-codegen-cas-baseline-4.md`; scripts in
+`specs/plans/backend-object-cache-prototype/`.
+- Stage shares (§1); clang is two thirds of the `--opt 0` back end; linking is 0.14 s.
+- 93% of topology's IR is reachable from monomorphic stdlib functions (§10).
+- A text-level split into stdlib and user objects links and runs, output identical on six
+  programs. The prototype copied whole-program tables into both objects, so it did **not** test
+  the table design of §3.
+- Only a leaf edit leaves the stdlib's IR text unchanged today; the other differences are
+  program-wide counters, then `Single_use_inline` and the collision set (§5).
+- No measurable `--opt 2` slowdown from a two-object split in a small sample (§6).
+- ~8% of front-end and TIR time is user code; the TIR optimiser runs at every `--opt` level (§9).
+- The JIT builds a whole-stdlib prelude (45.8 MB of IR) in about a minute and then runs hello in
+  2.5 s; it does not support actor programs (§10).
 
-## 10. Follow-ups (not blockers)
+## 10. Review record
 
-- `type_closure_hashes` (`lib/cas/pipeline.ml`) may miss module-declared types (bodies spell them by
-  short name, `type_base` is keyed by qualified name), and constructor order is not hashed though
-  tags are declaration indices (`serialize.ml:385-397`). If either is real, today's post-TIR
-  whole-binary key can serve a stale binary. Needs a red test before a todo.
-- `Join_points.jp_counter` is process-global and never reset (`join_points.ml:140-143`); it makes
-  IR text depend on what ran earlier in the process (REPL, LSP). S2 removes it with the other
-  counters.
-- Provenance gaps: drop glue, closure drops and actor glue record no provenance; ~3 200 lowered
-  functions have no span. S4's partition needs the first fixed.
+### First draft, reviewed 2026-12-02 against the source (independent read)
+
+Six blockers, four should-fixes, one note; all folded in above.
+1. **Tables pin the stdlib.** `@march_fn_table` and the drop tables take the address of every
+   function a unit defines, so a core unit would defeat `--gc-sections` and capability-by-absence.
+   → tables from the reachable set (§3, S2).
+2. **Duplicate derived symbols.** A stdlib-alone compile instantiates every generic the stdlib uses
+   itself, under the same deterministic names stage B would mint. → the symbol table (§2).
+3. **The collision rule was not expressible.** Collision is keyed by short name; the REPL's frozen
+   set is a different rule from the one the draft cited it for. → per-full-name status (S4.1).
+4. **Stored bodies at the wrong stage.** Owned clones and Hof_spec clone pre-RC bodies. → three
+   body stages, or stop at the boundary (§2, §8.5).
+5. **The list of program-dependent stdlib decisions was incomplete:** `has_frames`, actor message
+   tags, interface resolution inside stdlib bodies, and every decision that differs between a
+   pruned and a whole stdlib. → staging as the argument instead of a list (§2); whole stdlib as
+   the universe.
+6. **The exit test and verify mode proved the wrong things.** Core IR equal across programs in the
+   whole-program pipeline says nothing about a whole-stdlib compile; byte identity against the
+   whole-program path cannot hold because of inlining. → in-process staging as the reference (S5),
+   byte identity only between computed and loaded artifacts (S6).
+
+Should-fixes: analyses that treat a bodiless callee as harmless, and the full summary list (§2,
+§3); the JIT is a precedent for stage A only (§2); lowering state missing from the interface (§2,
+S4.5); the binary cache key and remote hashes (§3). Note: enforce the owning verdict in the pass
+(§3).
+
+Also changed by measurement the same day: the per-program share is ~7% of IR, not 38%, because the
+stdlib demands most specialisations itself, so the draft's specialisation cache (old S7) is
+dropped; seconds replaced by shares after a 30% machine drift; the IR-keyed object cache moved
+ahead of the staging work as the early deliverable, with a gate after it.
+
+**Verified correct by the review:** every §3 anchor from the first draft; the stdlib typechecks,
+lowers and monomorphises alone; Borrow is callee-decided; Mono names no longer depend on
+typechecker variable ids.
+
+**Not yet verified:** Cprop, Fold, Join_points, Beta_adt, Simplify and Known_call internals (they
+look body-local from their entry points); `Vectorize_check` and `Native_map_inline` internals;
+`Tir_verify`'s known-callee rule; `march query`; `--test` roots; ctor descriptor tables; whether
+orphan impls on stdlib types are accepted; whether REPL fragments agree with the prelude's borrow
+modes. S4.3 is where each gets checked.
+
+## 11. Follow-ups (not blockers)
+
+- `type_closure_hashes` (`lib/cas/pipeline.ml`) may miss module-declared types, and constructor
+  order is not hashed though tags are declaration indices (`serialize.ml:385-397`). If either is
+  real, today's post-TIR binary key can serve a stale binary. Needs a red test before a todo.
+- Provenance gaps: drop glue, closure drops and actor glue record none; ~3 200 lowered functions
+  have no span. S3's partition needs the first fixed.

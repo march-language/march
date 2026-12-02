@@ -1,6 +1,6 @@
 # Compile-time baseline 4 and the backend object cache prototype, 2026-12-02
 
-Step P0 of the backend object cache plan (since retargeted as `specs/plans/precompiled-stdlib-plan.md`; P1/P2 below are its S2/S4). It answers the questions P0 asked, and goes
+Step P0 of the backend object cache plan (since retargeted as `specs/plans/precompiled-stdlib-plan.md`; P1/P2 below are its S2/S3). It answers the questions P0 asked, and goes
 one step further: a throw-away prototype that splits a real program's `.ll` into a stdlib unit and
 a user unit, compiles them separately, links and runs the result. The prototype scripts are in
 `specs/plans/backend-object-cache-prototype/` (see its README). Don't edit these numbers in place;
@@ -214,3 +214,43 @@ is ~0.05 s).
 
 Read with §3: of the whole 11.8 s edit, user code accounts for roughly 1 s (front end, TIR, and
 the 0.27 s user-unit clang). The rest is stdlib work or fixed cost.
+
+## 10. Measurements for the plan review (same day, later)
+
+Taken while reviewing `specs/plans/precompiled-stdlib-plan.md`.
+
+**Machine drift.** The harness re-run with z3 on (`bench/results/2026-12-02-compile-time-x86_64-opt0-z3.tsv`)
+gave 15.4 s for the topology leaf edit that took 11.8 s in §1: front end 1.5 s (10%), TIR 4.9 s
+(32%), back end 8.0 s (52%). Every bucket was ~30% slower than in the morning, on a cloud VM
+with nothing else of ours running. **Quote shares from this file, not seconds.** (The front end is
+*faster* with z3: without a healthy solver the refinement pass walks stdlib bodies too.)
+
+**What a stdlib-only compile would already contain**
+(`backend-object-cache-prototype/core_closure.py`: the functions statically reachable from
+monomorphic stdlib functions in topology's `.ll`, with closure drop glue attached to its closure):
+
+| | functions | IR | share |
+|---|---|---|---|
+| monomorphic stdlib functions | 1 099 | 10.9 MB | 49.9% |
+| specialisations and glue the stdlib itself demands | 1 693 | 9.0 MB | 41.5% |
+| reached from stdlib but classified user (owned clones, hostless lambdas) | 72 | 0.4 MB | 1.8% |
+| stdlib-derived, demanded only by user code | 189 | 0.9 MB | 4.3% |
+| user and shared | 88 | 0.5 MB | 2.5% |
+
+So **93% of the IR is program-independent in principle**, not the 52% that §9's
+"not specialised" row suggests: most specialisations (`Map.get` at `ClusterNode`'s record types,
+and so on) are demanded by stdlib code, not by the user.
+
+**The JIT's whole-stdlib prelude as a cost reference** (`march --jit`, fresh `HOME`):
+- The prelude is the whole stdlib in one module: **45.8 MB of IR** (it runs fewer passes than
+  the AOT pipeline: no Fusion, Hof_spec, Opt or unboxing).
+- First run 39 s (lower + passes + emit + an `-O0` session build); the detached `-O1` build
+  finished about a minute after start.
+- With the prelude cached: a hello program runs in **2.5 s** end to end; the Map/Sort program in
+  7.4 s (its own run time is ~5 s in JIT mode against 2.1 s compiled at `--opt 2`).
+- `--jit` does not support actor programs (topology falls back to the interpreter).
+
+**Stdlib module graph** (qualified references between `stdlib/*.march`, comments and strings
+stripped): 141 files, **no dependency cycles**; the median file depends on 2 others, the largest
+transitive set is `topology` with 45. Every module also uses the prelude implicitly, and the
+prelude references `Authority`.
