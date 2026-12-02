@@ -342,6 +342,7 @@ val session_pending : Typecheck_types.session_ty -> bool
 val offer_catchall_depth : int ref
 val offer_unrefined_message : string -> string
 val demote_to_monomorphic : Typecheck_types.ty -> unit
+val demote_to_level : int -> Typecheck_types.ty -> unit
 val demote_vault_handle_vars : Typecheck_types.ty -> unit
 val demote_block_vault_handle_vars : Typecheck_types.ty -> unit
 val with_vault_pin_frame :
