@@ -48,6 +48,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- `march check` and `forge build` on multi-file projects no longer re-parse every library file
+  once per checked file. Checking forgepm's 77 files drops from 82 s to 9 s, with the same
+  output. `MARCH_NO_RESOLVER_CACHE=1` turns the cache off.
 - **A stopping HTTP server no longer waits on keep-alive connections.** On SIGTERM or SIGINT
   the thread-pool server stopped accepting and then joined its workers, and a worker serving a
   keep-alive connection sat in its idle wait: up to the 60 s idle timeout, and indefinitely
