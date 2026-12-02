@@ -165,7 +165,7 @@ let main_grant grant =
       Err(_) -> Authority.ignore(println("hello anyway"))
     end
   end
-  fn main(%s) : () do
+  fn main() : () needs %s do
     greet("march")
   end
 end
@@ -358,10 +358,10 @@ let fixtures =
     fx "restrict_reach_ok" [] (restrict_reach "IO.Console")
       ~repl:(restrict_reach_repl "IO.Console");
     (* §21: the REPL runs with full authority, so no grant fixture there. *)
-    fx "main_grant" [ "cap_grant_exceeded" ] (main_grant "cap : Cap(IO.Console)")
+    fx "main_grant" [ "cap_grant_exceeded" ] (main_grant "IO.Console")
       ~skip:no_entry;
     fx "main_grant_ok" []
-      (main_grant "c : Cap(IO.Console), w : Cap(IO.FileWrite)") ~skip:no_entry;
+      (main_grant "IO.Console, IO.FileWrite") ~skip:no_entry;
     fx "path_scope" [ "cap_scope_violation" ]
       (path_scope "/etc/hosts") ~repl:(path_scope_repl "/etc/hosts")
       ~skip:(mc_nested_path_scope
