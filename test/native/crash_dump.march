@@ -61,7 +61,7 @@ mod Main do
   fn main() needs IO, Actor.Introspect do
     let intro = Authority.must(Actor.introspect())
     let boss = spawn(Boss)
-    let _r = Actor.register(boss, "boss")
+    let _r = Authority.must(Actor.register(boss, "boss"))
     crash_child(intro, boss, 3)
     println("about to panic")
     panic("dump-main-panic-xyzzy")

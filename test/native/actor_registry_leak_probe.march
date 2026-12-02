@@ -29,7 +29,7 @@ mod ActorRegistryLeakProbe do
   pfn retired(i : Int) : Int do
     let w = spawn(W)
     let name = "w" ++ int_to_string(i)
-    let ok = Actor.register(w, name)
+    let ok = Authority.must(Actor.register(w, name))
     kill(w)
     string_length(name) + (if ok do 1 else 0 end)
   end
@@ -38,12 +38,12 @@ mod ActorRegistryLeakProbe do
   pfn unregistered(intro : Cap(Actor.Introspect), i : Int) : Int do
     let w = spawn(W)
     let name = "u" ++ int_to_string(i)
-    let _ = Actor.register(w, name)
-    let found = match Actor.whereis(intro, name) do
+    let _ = Authority.must(Actor.register(w, name))
+    let found = match Authority.must(Actor.whereis(intro, name)) do
       Some(p) -> if is_alive(p) do 1 else 0 end
       None -> 0
     end
-    let gone = Actor.unregister(name)
+    let gone = Authority.must(Actor.unregister(name))
     kill(w)
     string_length(name) + found + (if gone do 1 else 0 end)
   end
@@ -53,7 +53,7 @@ mod ActorRegistryLeakProbe do
   pfn overwritten(i : Int) : Int do
     let w = spawn(W)
     let name = "same"
-    let ok = Actor.register(w, name)
+    let ok = Authority.must(Actor.register(w, name))
     kill(w)
     sleep_ms(1)
     i * 0 + string_length(name) + (if ok do 1 else 0 end)

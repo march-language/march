@@ -1499,7 +1499,7 @@ attached at epoch 3 (:help for commands, :quit to leave)
 march> Actor.list(intro)
 [Pid(0), Pid(1), Pid(2)]
 march> let c = Actor.whereis(intro, "counter")
-c : Option(Pid(a))
+c : Result(Option(Pid(a)), CapError)
 march> List.range(1, 1000) limit: 3
 [1, 2, 3, … 996 more]
 march> println("hello")

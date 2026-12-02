@@ -1,0 +1,6 @@
+allowed true
+IO.Registry("other") refused by function claim's needs (IO.Registry("mine"))
+IO.Registry refused by function list_inside's needs (IO.Registry("mine"), Actor.Introspect)
+mine registered
+other not registered
+exit 0
