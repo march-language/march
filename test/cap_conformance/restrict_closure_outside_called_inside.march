@@ -16,18 +16,18 @@ mod RestrictClosureOutsideCalledInside do
     end
   end
 
-  fn call_with(f : String -> String, p : String) : String do
+  fn call_with(f : String -> String needs c, p : String) : String needs c do
     f(p)
   end
 
-  fn scoped(f : String -> String, p : String) : String do
+  fn scoped(f : String -> String needs c, p : String) : String needs c do
     restrict IO.FileRead("/srv/") do
       "handed in: " ++ f(p) ++ " | via helper: " ++ call_with(f, p)
         ++ " | own: " ++ probe("IO.FileRead", p)
     end
   end
 
-  fn unscoped(f : String -> String, p : String) : String do
+  fn unscoped(f : String -> String needs c, p : String) : String needs c do
     restrict IO.FileRead do
       "handed in: " ++ f(p) ++ " | own: " ++ probe("IO.Process", p)
     end
@@ -35,7 +35,7 @@ mod RestrictClosureOutsideCalledInside do
 
   -- The block calls the value only through a helper; its frame may be
   -- dropped, and the value still runs under main's authority.
-  fn unscoped_via_helper(f : String -> String, p : String) : String do
+  fn unscoped_via_helper(f : String -> String needs c, p : String) : String needs c do
     restrict IO.FileRead do
       "via helper: " ++ call_with(f, p)
     end

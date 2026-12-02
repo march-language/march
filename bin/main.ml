@@ -3222,6 +3222,7 @@ let run_test_cmd args =
   (* In quiet mode (non-verbose), collect failures across files for end-of-run reporting. *)
   let all_file_failures : (string * (string * string) list) list ref = ref [] in
   List.iter (fun filename ->
+    March_typecheck.Typecheck_builtins.entry_file := Some filename;
     let src =
       try read_file filename
       with Sys_error msg ->
@@ -4719,10 +4720,24 @@ let compile filename =
      stdlib function, reached or not. *)
   (match Sys.getenv_opt "MARCH_CAPTURES" with
    | Some ("1" | "all" as mode) ->
+     let migrate = Sys.getenv_opt "MARCH_CAPTURE_MIGRATE" = Some "1" in
      let r =
-       March_typecheck.Typecheck.capture_analyse ~all:(mode = "all") typecheck_env
+       March_typecheck.Typecheck.capture_analyse ~all:(mode = "all") ~migrate typecheck_env
          desugared.March_ast.Ast.mod_decls
      in
+     (* The migration's edits, one NDJSON diagnostic per line, for
+        scripts/capture-migrate.sh to apply (ocap phase 8c-2). *)
+     (if migrate then
+        List.iter
+          (fun (f : March_typecheck.Capture.sig_finding) ->
+             match f.f_fix with
+             | Some _ ->
+               Printf.eprintf "[capture-fix] %s\n"
+                 (March_errors.Errors.render_diagnostic_json
+                    { March_errors.Errors.severity = March_errors.Errors.Warning; span = f.f_at; message = f.f_message;
+                      labels = []; notes = []; code = f.f_code; fix = f.f_fix })
+             | None -> ())
+          r.March_typecheck.Capture.signature_findings);
      (* A scoped handle that leaves its callback inside the stdlib is not a
         diagnostic of this program (the escape check reports the program's
         own); the sweep test reads these lines. *)
@@ -7774,6 +7789,9 @@ let run_check_cmd ?(emit_caps = false) files =
   if files = [] then begin
     Printf.eprintf "march check: no files specified\n"; exit 1
   end;
+  (* The first file is the entry: a file under another forge.toml is a
+     dependency's code, whose capture findings warn (ocap 8c-2). *)
+  March_typecheck.Typecheck_builtins.entry_file := Some (List.hd files);
   let stdlib_decls = load_stdlib ~for_js:(parse_target !target_str = March_tir.Llvm_emit.Js) () in
   (* Files pulled in by import resolution (source dir / MARCH_LIB_PATH) are
      user code too: diagnostics pointing into them must be fatal even though
@@ -8650,6 +8668,9 @@ let () =
       with Arg.Bad m -> prerr_string m; exit 2 | Arg.Help m -> print_string m; exit 0)
    | None ->
      Arg.parse specs add_input "Usage: march [options] [file.march]");
+  (match !files with
+   | [ f ] -> March_typecheck.Typecheck_builtins.entry_file := Some f
+   | _ -> ());
   install_dep_grants ?flag:!dep_grants_flag ();
   (match March_tir.Pass_switch.disabled with
    | { contents = [] } ->

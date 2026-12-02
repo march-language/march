@@ -222,7 +222,7 @@ mod Config do
       march> Config.store_get(s, k)
       Some([:a, :b])
   """
-  fn list(elem : Codec(v)) : Codec(List(v)) do
+  fn list(elem : Codec(v) needs c) : (Codec(List(v)) needs c) do
     match elem do
       Codec(name, enc, dec) ->
         Codec("List(" ++ name ++ ")",
@@ -263,7 +263,7 @@ mod Config do
 
       let mode = Config.key(:myapp, :mode, Config.codec("Mode", encode_mode, decode_mode))
   """
-  fn codec(name : String, encode : v -> Value, decode : Value -> Option(v)) : Codec(v) do
+  fn codec(name : String, encode : v -> Value needs c, decode : Value -> Option(v) needs c2) : (Codec(v) needs (c, c2)) do
     Codec(name, encode, decode)
   end
 
@@ -301,7 +301,7 @@ mod Config do
       march> Config.path(Config.key(:test, :port, Config.int()))
       ":test/:port"
   """
-  fn key(ns : Atom, name : Atom, c : Codec(v)) : Key(v) do
+  fn key(ns : Atom, name : Atom, c : Codec(v) needs c2) : (Key(v) needs c2) do
     Key(to_string(ns) ++ "/" ++ to_string(name), c)
   end
 
@@ -314,7 +314,7 @@ mod Config do
       march> Config.path(Config.key_in(:test, :dev, :host, Config.string()))
       ":test/:dev/:host"
   """
-  fn key_in(ns : Atom, section : Atom, name : Atom, c : Codec(v)) : Key(v) do
+  fn key_in(ns : Atom, section : Atom, name : Atom, c : Codec(v) needs c2) : (Key(v) needs c2) do
     Key(to_string(ns) ++ "/" ++ to_string(section) ++ "/" ++ to_string(name), c)
   end
 
@@ -327,7 +327,7 @@ mod Config do
       march> Config.path(Config.endpoint_port_key())
       ":bastion/:port"
   """
-  fn path(k : Key(v)) : String do
+  fn path(k : Key(v) needs c) : String do
     match k do
       Key(p, _) -> p
     end
@@ -405,7 +405,7 @@ mod Config do
       march> Config.get_with_default(port, 0)
       4000
   """
-  fn put(k : Key(v), value : v) : Unit do
+  fn put(k : Key(v) needs c, value : v) : Unit needs c do
     table_put(global_table(), k, value)
   end
 
@@ -425,7 +425,7 @@ mod Config do
       march> Config.get(Config.key(:myapp, :host, Config.int()))
       None
   """
-  fn get(k : Key(v)) : Option(v) do
+  fn get(k : Key(v) needs c) : Option(v) needs c do
     result_to_option(table_fetch(global_table(), k))
   end
 
@@ -453,7 +453,7 @@ mod Config do
       march> Result.is_err(Config.fetch(Config.key(:test, :port, Config.string())))
       true
   """
-  fn fetch(k : Key(v)) : Result(v, Error) do
+  fn fetch(k : Key(v) needs c) : Result(v, Error) needs c do
     table_fetch(global_table(), k)
   end
 
@@ -465,7 +465,7 @@ mod Config do
       march> Config.get_with_default(Config.key(:myapp, :timeout, Config.int()), 30)
       30
   """
-  fn get_with_default(k : Key(v), default_val : v) : v do
+  fn get_with_default(k : Key(v) needs c, default_val : v) : v needs c do
     match get(k) do
       Some(x) -> x
       None    -> default_val
@@ -487,7 +487,7 @@ mod Config do
       march> Config.require(db)
       "db.local"
   """
-  fn require(k : Key(v)) : v do
+  fn require(k : Key(v) needs c) : v needs c do
     match fetch(k) do
       Ok(x)  -> x
       Err(e) -> panic(error_to_string(e))
@@ -512,7 +512,7 @@ mod Config do
       march> Config.get_with_default(secret, "")
       "dev-secret"
   """
-  fn from_env(k : Key(String), env_var : String, default_val : String) : Result(String, CapError) do
+  fn from_env(k : Key(String) needs c, env_var : String, default_val : String) : Result(String, CapError) needs c do
     let? v = read_env(env_var)
     let value = match v do
       Some(s) -> s
@@ -532,7 +532,7 @@ mod Config do
       march> Config.from_env_int(Config.key(:myapp, :workers, Config.int()), "MARCH_DOCTEST_NEVER_SET", 4)
       Ok(4)
   """
-  fn from_env_int(k : Key(Int), env_var : String, default_val : Int) : Result(Int, CapError) do
+  fn from_env_int(k : Key(Int) needs c, env_var : String, default_val : Int) : Result(Int, CapError) needs c do
     let? v = read_env(env_var)
     let value = match v do
       Some(s) ->
@@ -557,7 +557,7 @@ mod Config do
       march> Config.from_env_bool(Config.key(:myapp, :verbose, Config.bool()), "MARCH_DOCTEST_NEVER_SET", true)
       Ok(true)
   """
-  fn from_env_bool(k : Key(Bool), env_var : String, default_val : Bool) : Result(Bool, CapError) do
+  fn from_env_bool(k : Key(Bool) needs c, env_var : String, default_val : Bool) : Result(Bool, CapError) needs c do
     let? v = read_env(env_var)
     let value = match v do
       Some(s) -> s == "true" || s == "1" || s == "yes"
@@ -632,7 +632,7 @@ mod Config do
       march> Result.is_err(Config.validate(p, fn n -> n < 1024))
       true
   """
-  fn validate(k : Key(v), predicate : v -> Bool) : Result(v, String) do
+  fn validate(k : Key(v) needs c, predicate : v -> Bool needs c2) : Result(v, String) needs c, c2 do
     match fetch(k) do
       Err(e) -> Err(error_to_string(e))
       Ok(x)  -> if predicate(x) do Ok(x) else Err("Config: validation failed") end
@@ -773,7 +773,7 @@ mod Config do
       march> Option.is_none(Config.get(k))
       true
   """
-  fn store_put(store : Vault(Value), k : Key(v), value : v) : Unit do
+  fn store_put(store : Vault(Value), k : Key(v) needs c, value : v) : Unit needs c do
     table_put(store, k, value)
   end
 
@@ -787,7 +787,7 @@ mod Config do
       march> Config.store_get(store, Config.key(:myapp, :limit, Config.int()))
       None
   """
-  fn store_get(store : Vault(Value), k : Key(v)) : Option(v) do
+  fn store_get(store : Vault(Value), k : Key(v) needs c) : Option(v) needs c do
     result_to_option(table_fetch(store, k))
   end
 
@@ -801,7 +801,7 @@ mod Config do
       march> Config.store_fetch(store, Config.key(:test, :host, Config.string()))
       Err(KeyMissing(":test/:host"))
   """
-  fn store_fetch(store : Vault(Value), k : Key(v)) : Result(v, Error) do
+  fn store_fetch(store : Vault(Value), k : Key(v) needs c) : Result(v, Error) needs c do
     table_fetch(store, k)
   end
 

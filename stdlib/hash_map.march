@@ -509,7 +509,7 @@ mod HashMap do
       march> HashMap.fold(HashMap.new(), "init", fn (acc, k, v) -> acc ++ k)
       "init"
   """
-  fn fold(m : HashMap(k, v), acc : b, f : b -> k -> v -> b) : b do
+  fn fold(m : HashMap(k, v), acc : b, f : b -> k -> v -> b needs c) : b needs c do
     match m do
     HamtHashMap(node) -> node_fold(acc, node, f)
     end
@@ -672,7 +672,7 @@ mod HashMap do
   test in test/stdlib/test_hash_map.march. See docs/refinement-types.md.
   """
   @[assume]
-  fn filter(m : HashMap(k, v), pred : k -> v -> Bool[p]) : HashMap(k[p], v[p]) do
+  fn filter(m : HashMap(k, v), pred : k -> v -> Bool[p] needs c) : HashMap(k[p], v[p]) needs c do
     fn go(lst, acc) do
       match lst do
       Nil -> acc

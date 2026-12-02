@@ -13796,7 +13796,14 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
           ) env inner_decls
       | _ -> env
     ) (match seed_env with
-        | Some se -> { se with errors; type_map }
+        | Some se ->
+          (* [fn_row_bodies] APPENDS a function's bodies to what the table
+             already holds, so a seed shared by many checks (the LSP's cached
+             stdlib env, `march test`'s files, a test harness) would collect
+             every earlier check's bodies under the same name, and the capture
+             pass walks them all: each check slower than the one before.  Each
+             check gets its own copy; the seed keeps only its own bodies. *)
+          { se with errors; type_map; fn_row_bodies = Hashtbl.copy se.fn_row_bodies }
         | None -> base_env errors type_map)
       m.Ast.mod_decls
   in
@@ -14280,12 +14287,26 @@ let check_capture_escapes ~(raise_on_failure : bool) (env : env) (errors : Err.c
   scan_written decls;
   (* The written-signature rules (ocap phase 8c) need the pass when the
      program writes a set in a public signature or a field, or has a public
-     function that takes a handle (the borrow rule). *)
+     function that takes a handle (the borrow rule), or (8c-2) writes in a
+     public signature a type that may hold a function value: a bare one there
+     captures nothing.  A type of builtin scalars alone cannot. *)
   let handle_ty (t : Ast.ty) =
     match t with
     | Ast.TyCon (n, []) -> List.mem n.Ast.txt Capture_ty.handle_builtins
     | _ -> false
   in
+  let rec may_hold_fn (t : Ast.ty) =
+    match t with
+    | Ast.TyArrow _ | Ast.TyNeeds _ -> true
+    | Ast.TyCon (n, args) ->
+      not (List.mem n.Ast.txt [ "Int"; "Float"; "String"; "Bool"; "Char"; "Byte"; "Bytes"; "Unit"; "List"; "Option"; "Result"; "Map"; "Set"; "Array" ])
+      || List.exists may_hold_fn args
+    | Ast.TyTuple ts -> List.exists may_hold_fn ts
+    | Ast.TyRecord fs -> List.exists (fun (_, t) -> may_hold_fn t) fs
+    | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> may_hold_fn t
+    | _ -> false
+  in
+  let has_needs t = has_needs t || may_hold_fn t in
   let rec wants_signatures (ds : Ast.decl list) : bool =
     List.exists
       (fun (d : Ast.decl) ->
@@ -14334,7 +14355,7 @@ let check_capture_escapes ~(raise_on_failure : bool) (env : env) (errors : Err.c
            Err.report errors
              { Err.severity = (if f.Capture.f_warning then Err.Warning else Err.Error); span = f.Capture.f_at;
                message = f.Capture.f_message; labels = []; notes = f.Capture.f_notes; code = f.Capture.f_code;
-               fix = None })
+               fix = f.Capture.f_fix })
         r.Capture.signature_findings
     | exception exn ->
       let msg = Printf.sprintf "internal compiler error in the scoped-handle check: %s" (Printexc.to_string exn) in

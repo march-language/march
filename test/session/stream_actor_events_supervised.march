@@ -43,7 +43,7 @@ mod StreamActorEventsSupervised do
 
   pfn ekey(ep : Int) : String do "e" ++ int_to_string(ep) end
 
-  fn mailbox(handlers, pending) : Transport do
+  pfn mailbox(handlers, pending) : Transport do
     Vault.set(pending, "q", Deque.empty())
     {
       ops: {

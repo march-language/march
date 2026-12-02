@@ -587,7 +587,7 @@ mod Set do
   strict total order consistent with `==` on the element type. See
   docs/refinement-types.md, "Set Refinements".
   """
-  fn insert(s : Set(a), elem : a, cmp : a -> a -> Bool) : {Set(a) | elts(_) == union(elts(s), singleton(elem))} do
+  fn insert(s : Set(a), elem : a, cmp : a -> a -> Bool needs c) : {Set(a) | elts(_) == union(elts(s), singleton(elem))} needs c do
     match s do
     HamtSet(n, node) -> do
       let h = key_hash(elem)
@@ -645,7 +645,7 @@ mod Set do
   strict total order consistent with `==` on the element type. See
   docs/refinement-types.md, "Set Refinements".
   """
-  fn union(a : Set(a), b : Set(a), cmp : a -> a -> Bool) : {Set(a) | elts(_) == union(elts(a), elts(b))} do
+  fn union(a : Set(a), b : Set(a), cmp : a -> a -> Bool needs c) : {Set(a) | elts(_) == union(elts(a), elts(b))} needs c do
     match b do
     HamtSet(_, node) -> insert_node(a, node, cmp)
     end
@@ -775,7 +775,7 @@ mod Set do
   strict total order consistent with `==` on the element type. See
   docs/refinement-types.md, "Set Refinements".
   """
-  fn from_list(xs : List(a), cmp : a -> a -> Bool) : {Set(a) | elts(_) == elts(xs)} do
+  fn from_list(xs : List(a), cmp : a -> a -> Bool needs c) : {Set(a) | elts(_) == elts(xs)} needs c do
     insert_list(empty(), xs, cmp)
   end
 
@@ -792,7 +792,7 @@ mod Set do
       march> Set.fold(Set.from_list([1, 2, 3], fn a -> fn b -> a < b), 0, fn (acc, x) -> acc + x)
       6
   """
-  fn fold(s : Set(a), acc : b, f : b -> a -> b) : b do
+  fn fold(s : Set(a), acc : b, f : b -> a -> b needs c) : b needs c do
     match s do
     HamtSet(_, node) ->
       node_fold(acc, node, f)

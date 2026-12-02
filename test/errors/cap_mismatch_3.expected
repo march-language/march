@@ -30,9 +30,7 @@ help: request it with a `needs` clause: `fn main() needs IO.FileRead do`.
     possible fix (a guess: check it before applying it):
 
 13 -   fn main(fr : Cap(IO.FileRead)) do
-13 +   fn main() do
-13 -   fn main(fr : Cap(IO.FileRead)) do
-13 +   fn main(fr : Cap(IO.FileRead)) needs IO.FileRead do
+13 +   fn main() needs IO.FileRead do
 
     run `march --explain deprecated_main_cap`
 

@@ -72,7 +72,7 @@ mod LinearMap do
       march> LinearMap.to_list(LinearMap.empty(fn a -> fn b -> a < b))
       []
   """
-  fn empty(cmp : k -> k -> Bool) : LinearMap(k, v) do
+  fn empty(cmp : k -> k -> Bool needs c) : LinearMap(k, v) do
     LinearMapRep(0, cmp, Map.empty())
   end
 
@@ -289,7 +289,7 @@ mod LinearMap do
       50
   """
   @[trusted_linear(v)]
-  fn drain(m : LinearMap(k, v), acc : a, f : a -> k -> v -> a) : a do
+  fn drain(m : LinearMap(k, v), acc : a, f : a -> k -> v -> a needs c) : a needs c do
     match m do
     LinearMapRep(_, _, inner) -> Map.fold(inner, acc, f)
     end

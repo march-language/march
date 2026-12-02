@@ -141,7 +141,7 @@ mod Sort do
       march> Sort.mergesort_by([(1, "x"), (1, "y"), (0, "z")], fn a -> fn b -> Tuple.first(a) <= Tuple.first(b))
       [(0, "z"), (1, "x"), (1, "y")]
   """
-  fn mergesort_by(xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  fn mergesort_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     fn step_pairs(groups : List(List(a)), acc : List(List(a))) : List(List(a)) do
       match groups do
       Nil -> reverse_list(acc)
@@ -318,7 +318,7 @@ mod Sort do
       march> Sort.sort_small_by([9, 8, 7, 6, 5, 4, 3, 2, 1], fn a -> fn b -> a <= b)
       [1, 2, 3, 4, 5, 6, 7, 8, 9]
   """
-  fn sort_small_by(xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  fn sort_small_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     match xs do
     Nil -> Nil
     Cons(a, Nil) -> xs
@@ -371,7 +371,7 @@ mod Sort do
       march> Sort.insertion_sort_by([(1, "x"), (1, "y"), (0, "z")], fn a -> fn b -> Tuple.first(a) < Tuple.first(b))
       [(0, "z"), (1, "x"), (1, "y")]
   """
-  fn insertion_sort_by(xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  fn insertion_sort_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     fn go(lst : List(a), acc : List(a)) : List(a) do
       match lst do
       Nil        -> acc
@@ -530,7 +530,7 @@ mod Sort do
       march> Sort.timsort_by([], fn a -> fn b -> a <= b)
       []
   """
-  fn timsort_by(xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  fn timsort_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     let runs = detect_runs(xs, cmp)
     fn process(run_list : List((List(a), Int)), stack : List((List(a), Int))) : List((List(a), Int)) do
       match run_list do
@@ -631,7 +631,7 @@ mod Sort do
       march> Sort.heapsort_by([], fn a -> fn b -> a <= b)
       []
   """
-  fn heapsort_by(xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  fn heapsort_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     heap_drain(heap_build(xs, cmp), cmp, Nil)
   end
 
@@ -726,7 +726,7 @@ mod Sort do
       march> Sort.introsort_by([3, 1, 2], fn a -> fn b -> a > b)
       [3, 2, 1]
   """
-  fn introsort_by(xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  fn introsort_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     let n = list_len(xs)
     introsort_go(xs, n, 2 * log2_floor(n), cmp)
   end
@@ -753,7 +753,7 @@ mod Sort do
       march> Sort.sort([], fn a -> fn b -> a < b)
       []
   """
-  fn sort(xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  fn sort(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     let n = list_len(xs)
     if n < 16 do sort_small_by(xs, cmp)
     else if n < 64 do insertion_sort_by(xs, cmp)

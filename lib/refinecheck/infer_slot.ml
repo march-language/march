@@ -397,11 +397,16 @@ let k7_slots ~(unit_decls : A.decl list) ~(fn : string) (fd : A.fn_def) : slot l
   List.rev !out
 
 let enumerate ~(is_user : A.span -> bool) (decls : A.decl list) : slot list =
+  (* K7 matches a fold's callback parameter as a bare [TyArrow]; the stdlib
+     writes it with a capture set (`f : (b, a) -> b needs c`, ocap phase 8c-2),
+     which says nothing here, so callees are looked up with sets erased, as
+     the checker reads them. *)
+  let callees = lazy (Refine_abstract.erase_capture_sets decls) in
   PI.enum_fns [] decls
   |> List.filter (fun (_, (fd : A.fn_def)) -> is_user fd.A.fn_name.A.span)
   |> List.concat_map (fun ((_, fd) as pf) ->
          let fn = PI.qualified_of pf in
-         slots_of_fn ~fn fd @ k6_slots ~fn fd @ k7_slots ~unit_decls:decls ~fn fd)
+         slots_of_fn ~fn fd @ k6_slots ~fn fd @ k7_slots ~unit_decls:(Lazy.force callees) ~fn fd)
 
 (* ── K5 relational element refinements (multi-arg phase 1b, 2026-10-21) ──
    A two-argument container whose slots relate, `Assoc({x : Int | true},

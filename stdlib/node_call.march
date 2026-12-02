@@ -94,7 +94,7 @@ mod NodeCall do
   or write failure.
   """
   @[stdlib_internal]
-  fn serve_one(targets : Targets, fd : Int) : Result((), String) do
+  fn serve_one(targets : Targets needs c, fd : Int) : Result((), String) needs c do
     match NetKernel.recv_frame(fd, Nil) do
       Err(e) -> Err(e)
       Ok(fr) ->
@@ -132,7 +132,7 @@ mod NodeCall do
       NodeCall.serve_loop(NodeRpc.empty(), fd)
   """
   @[stdlib_internal]
-  @[diverges] fn serve_loop(targets : Targets, fd : Int) : () do
+  @[diverges] fn serve_loop(targets : Targets needs c, fd : Int) : () needs c do
     match serve_one(targets, fd) do
       Err(_) -> ()
       Ok(_) -> serve_loop(targets, fd)

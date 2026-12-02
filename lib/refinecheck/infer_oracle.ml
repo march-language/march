@@ -44,6 +44,11 @@ let split_qualified (q : string) : string list * string =
   | [] -> ([], q)
 
 let prepare ~(root : string) ~(decls : A.decl list) (s : IS.slot) : ctx option =
+  (* The checker reads signatures with capture sets erased
+     ([Refine_check.check_module_pass]); a probe must read the same ones, or a
+     stdlib fold's `f : (b, a) -> b needs c` hides its callback from the
+     accumulator rule. *)
+  let decls = Refine_abstract.erase_capture_sets decls in
   let path, name = split_qualified s.IS.fn in
   match PI.prune_with_callers path name decls with
   | None -> None

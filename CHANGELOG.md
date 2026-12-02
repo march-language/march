@@ -19,6 +19,22 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: a bare function type in a public signature captures nothing.** In a public
+  `fn`'s written parameter and result types, an arrow (or a type that holds function values)
+  written without `needs` now means the set `()`. Passing a function that captures something
+  to such a parameter is `capture_into_pure`; returning one through such a result is
+  `capture_exceeds_signature`. Write a capture variable to accept one
+  (`f : a -> b needs c`), and list it in the clause when the function calls it
+  (`... : List(b) needs c do`): a public function that runs a parameter's variable without
+  listing it is the new `capture_unlisted_call`. Each finding carries a fix that `forge fix`
+  applies. Unannotated parameters stay inferred, private functions are unaffected, and in a
+  dependency's code (and at a call held to a dependency's signature) the three rules are
+  warnings for one release. The standard library's public signatures are migrated
+  (`scripts/capture-migrate.py` does the same for a project). See "Writing capture sets in a
+  public signature" in the capabilities reference.
+
 ### Fixed
 
 - A compiled `from_json` (or `from_json_events`) on a type whose name another module also

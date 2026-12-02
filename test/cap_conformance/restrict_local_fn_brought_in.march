@@ -24,7 +24,7 @@ mod RestrictLocalFnBroughtIn do
     end
   end
 
-  fn inside_block(target : String) : (String, String -> String) do
+  fn inside_block(target : String) : ((String, String -> String) needs IO.FileRead("/srv/")) do
     restrict IO.FileRead("/srv/") do
       fn made_inside(p : String) : String do
         probe(p)

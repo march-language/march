@@ -36,11 +36,11 @@ mod Gate do
   end
 
   -- Function values handed back to the caller.
-  fn make_reader(dir : String) : String -> String do
+  fn make_reader(dir : String) : (String -> String needs IO.FileRead) do
     fn name -> probe("IO.FileRead", dir ++ name)
   end
 
-  fn get_check() : String -> String do
+  fn get_check() : (String -> String needs IO.FileRead) do
     check_path
   end
 

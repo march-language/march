@@ -344,7 +344,7 @@ mod List do
       march> List.map(["a", "b"], String.to_uppercase)
       ["A", "B"]
   """
-  fn map(xs : List(a), f : a -> b) : List(b) do
+  fn map(xs : List(a), f : a -> b needs c) : List(b) needs c do
     -- Natural style on purpose: TRMC turns this into a single-traversal loop
     -- (destination-passing, constant stack).  The old accumulator + reverse
     -- form walked the list twice.
@@ -363,7 +363,7 @@ mod List do
       march> List.each([1, 2, 3], fn x -> x * 2)
       ()
   """
-  fn each(xs : List(a), f : a -> b) : () do
+  fn each(xs : List(a), f : a -> b needs c) : () needs c do
     fn go(lst : List(a)) : () do
       match lst do
       Nil        -> ()
@@ -387,7 +387,7 @@ mod List do
       march> List.flat_map([1, 2], fn _ -> [])
       []
   """
-  fn flat_map(xs : List(a), f : a -> List(b)) : List(b) do
+  fn flat_map(xs : List(a), f : a -> List(b) needs c) : List(b) needs c do
     flat_map_go(Nil, xs, f)
   end
 
@@ -424,7 +424,7 @@ mod List do
       march> List.filter(["foo", "", "bar", ""], fn s -> !String.is_empty(s))
       ["foo", "bar"]
   """
-  fn filter(xs : List(a), pred : a -> Bool[p]) : {List(a[p]) | subset(elts(_), elts(xs)) && len(_) <= len(xs)} do
+  fn filter(xs : List(a), pred : a -> Bool[p] needs c) : {List(a[p]) | subset(elts(_), elts(xs)) && len(_) <= len(xs)} needs c do
     -- Natural style on purpose: TRMC makes it a single-traversal loop.
     match xs do
     Nil        -> Nil
@@ -460,7 +460,7 @@ mod List do
     end
   end
 
-  fn pmap(xs : List(a), f : a -> b) : List(b) do
+  fn pmap(xs : List(a), f : a -> b needs c) : List(b) needs c do
     let t = pmap_threshold()
     -- A refused IO.Spawn computes the same result sequentially.
     if length(xs) <= t || not(spawn_allowed()) do
@@ -488,7 +488,7 @@ mod List do
       march> List.pmap_n([], fn x -> x * x, 4)
       []
   """
-  fn pmap_n(xs : List(a), f : a -> b, max_concurrency : Int) : List(b) do
+  fn pmap_n(xs : List(a), f : a -> b needs c, max_concurrency : Int) : List(b) needs c do
     let n = length(xs)
     -- A refused IO.Spawn computes the same result sequentially.
     if n == 0 || not(spawn_allowed()) do map(xs, f)
@@ -516,7 +516,7 @@ mod List do
       march> List.pfilter([1, 2, 3, 4], fn x -> x % 2 == 0)
       [2, 4]
   """
-  fn pfilter(xs : List(a), pred : a -> Bool) : List(a) do
+  fn pfilter(xs : List(a), pred : a -> Bool needs c) : List(a) needs c do
     let t = pmap_threshold()
     if length(xs) <= t || not(spawn_allowed()) do
       filter(xs, pred)
@@ -548,7 +548,7 @@ mod List do
       march> List.preduce([1, 2, 3, 4], 0, fn (a, b) -> a + b)
       10
   """
-  fn preduce(xs : List(a), identity : a, combine : a -> a -> a) : a do
+  fn preduce(xs : List(a), identity : a, combine : a -> a -> a needs c) : a needs c do
     let t = pmap_threshold()
     if length(xs) <= t || not(spawn_allowed()) do
       fold_left(xs, identity, combine)
@@ -572,7 +572,7 @@ mod List do
       march> List.filter_map(["1", "x", "3"], fn s -> Result.to_option(String.to_int(s)))
       [1, 3]
   """
-  fn filter_map(xs : List(a), f : a -> Option(b)) : List(b) do
+  fn filter_map(xs : List(a), f : a -> Option(b) needs c) : List(b) needs c do
     -- Natural style on purpose: TRMC makes it a single-traversal loop.
     match xs do
     Nil        -> Nil
@@ -597,7 +597,7 @@ mod List do
       march> List.fold_left([1, 2, 3], [], fn (acc, x) -> Cons(x * 2, acc))
       [6, 4, 2]
   """
-  fn fold_left(xs : List(a), acc : b, f : b -> a -> b) : b do
+  fn fold_left(xs : List(a), acc : b, f : b -> a -> b needs c) : b needs c do
     match xs do
     Nil        -> acc
     Cons(h, t) -> fold_left(t, f(acc, h), f)
@@ -617,7 +617,7 @@ mod List do
       march> List.fold_right(["a", "b", "c"], "", fn (x, acc) -> acc ++ x)
       "cba"
   """
-  fn fold_right(xs : List(a), acc : b, f : a -> b -> b) : b do
+  fn fold_right(xs : List(a), acc : b, f : a -> b -> b needs c) : b needs c do
     fold_left(reverse(xs), acc, fn (acc, h) -> f(h, acc))
   end
 
@@ -633,7 +633,7 @@ mod List do
       march> List.scan_left([], 5, fn (acc, x) -> acc + x)
       [5]
   """
-  fn scan_left(xs : List(a), acc : b, f : b -> a -> b) : List(b) do
+  fn scan_left(xs : List(a), acc : b, f : b -> a -> b needs c) : List(b) needs c do
     fn go(a : b, lst : List(a), result : List(b)) : List(b) do
       match lst do
       Nil        -> reverse(Cons(a, result))
@@ -710,7 +710,7 @@ mod List do
       march> List.find([1, 2], fn x -> x > 4)
       None
   """
-  fn find(xs : List(a), pred : a -> Bool[p]) : Option(a[p]) do
+  fn find(xs : List(a), pred : a -> Bool[p] needs c) : Option(a[p]) needs c do
     match xs do
     Nil        -> None
     Cons(h, t) -> if pred(h) do Some(h) else find(t, pred) end
@@ -727,7 +727,7 @@ mod List do
       march> List.find_index([], fn s -> s == "c")
       None
   """
-  fn find_index(xs : List(a), pred : a -> Bool) : Option(Int) do
+  fn find_index(xs : List(a), pred : a -> Bool needs c) : Option(Int) needs c do
     fn go(lst : List(a), i : Int) : Option(Int) do
       match lst do
       Nil        -> None
@@ -748,7 +748,7 @@ mod List do
       march> List.any([], fn x -> x > 2)
       false
   """
-  fn any(xs : List(a), pred : a -> Bool) : Bool do
+  fn any(xs : List(a), pred : a -> Bool needs c) : Bool needs c do
     match xs do
     Nil        -> false
     Cons(h, t) -> if pred(h) do true else any(t, pred) end
@@ -768,7 +768,7 @@ mod List do
       march> List.all([], fn x -> x > 100)
       true
   """
-  fn all(xs : List(a), pred : a -> Bool) : Bool do
+  fn all(xs : List(a), pred : a -> Bool needs c) : Bool needs c do
     match xs do
     Nil        -> true
     Cons(h, t) -> if pred(h) do all(t, pred) else false end
@@ -799,7 +799,7 @@ mod List do
       march> List.sort_by([(1, "a"), (0, "z"), (1, "b")], fn (p, q) -> Tuple.first(p) <= Tuple.first(q))
       [(0, "z"), (1, "a"), (1, "b")]
   """
-  fn sort_by(xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  fn sort_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     fn rev_onto(rev_prefix : List(a), suffix : List(a)) : List(a) do
       match rev_prefix do
       Nil        -> suffix
@@ -906,7 +906,7 @@ mod List do
       march> List.take_while([5, 1], fn x -> x < 3)
       []
   """
-  fn take_while(xs : List(a), pred : a -> Bool[p]) : List(a[p]) do
+  fn take_while(xs : List(a), pred : a -> Bool[p] needs c) : List(a[p]) needs c do
     -- Natural style on purpose: TRMC makes it a single-traversal loop, and
     -- the element contract is proved through the self-call (an accumulator
     -- through a local helper and `reverse` proves nothing).
@@ -928,7 +928,7 @@ mod List do
       march> List.drop_while([1, 2], fn x -> x < 3)
       []
   """
-  fn drop_while(xs : List(a), pred : a -> Bool) : List(a) do
+  fn drop_while(xs : List(a), pred : a -> Bool needs c) : List(a) needs c do
     match xs do
     Nil        -> Nil
     Cons(h, t) -> if pred(h) do drop_while(t, pred) else xs end
@@ -972,7 +972,7 @@ mod List do
       march> List.partition([], fn x -> x > 0)
       ([], [])
   """
-  fn partition(xs : List(a), pred : a -> Bool[p]) : (List(a[p]), List({a | !p(_)})) do
+  fn partition(xs : List(a), pred : a -> Bool[p] needs c) : (List(a[p]), List({a | !p(_)})) needs c do
     partition_go(xs, pred, Nil, Nil)
   end
 
@@ -1073,7 +1073,7 @@ mod List do
       march> List.zip_with([1, 2, 3], [10, 20], fn (a, b) -> a + b)
       [11, 22]
   """
-  fn zip_with(xs : List(a), ys : List(b), f : a -> b -> c) : List(c) do
+  fn zip_with(xs : List(a), ys : List(b), f : a -> b -> c needs c2) : List(c) needs c2 do
     fn go(a : List(a), b : List(b), acc : List(c)) : List(c) do
       match a do
       Nil -> reverse(acc)

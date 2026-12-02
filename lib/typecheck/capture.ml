@@ -88,6 +88,10 @@ type bound = {
   b_callee : string;
   b_param : string;
   b_field : bool;  (** a declared type's field, not a function's parameter *)
+  b_bare : bool;  (** a public signature's bare position: the set [()] (ocap phase 8c-2) *)
+  b_sig : (string * int) option;  (** the callee's signature key and the parameter's index *)
+  b_top : bool;  (** the parameter's own set, not one inside its type *)
+  b_owner : string;  (** the function the value is passed from *)
 }
 
 type store = {
@@ -268,6 +272,8 @@ and signature = {
   g_params : (string * Ast.ty option) list;  (** the first clause's parameters *)
   g_ret : Ast.ty option;
   g_vars : string list;  (** the clause's capture variables *)
+  g_pspans : Ast.span list;  (** each parameter's name, as written (the first clause's) *)
+  g_params_span : Ast.span;  (** the parameter list, parentheses included *)
 }
 
 type ctx = {
@@ -404,7 +410,13 @@ let scan_decls (s : st) (decls : Ast.decl list) : unit =
           | _ -> ());
          (match decl with
           | Ast.DFn (def, _) ->
-            (if def.Ast.fn_vis = Ast.Public then
+            (* A generated function (a protocol's step functions, derived
+               impls, topology wiring, work-entry adapters) has no written
+               signature to hold to the rules. Generators tag its name's span
+               with a `<...>` file (`<none>`, `<control>`, `<work-entry>`,
+               `<topology>`, ...), never a real path. *)
+            let file = def.Ast.fn_name.Ast.span.Ast.file in
+            (if def.Ast.fn_vis = Ast.Public && not (file <> "" && file.[0] = '<') then
                match def.Ast.fn_clauses with
                | cl :: _ ->
                  let params =
@@ -417,7 +429,15 @@ let scan_decls (s : st) (decls : Ast.decl list) : unit =
                  in
                  Hashtbl.replace s.sigs (qual prefix def.Ast.fn_name.Ast.txt)
                    { g_name = def.Ast.fn_name; g_params = params; g_ret = def.Ast.fn_ret_ty;
-                     g_vars = Ast.needs_vars_of_attrs def.Ast.fn_attrs }
+                     g_vars = Ast.needs_vars_of_attrs def.Ast.fn_attrs;
+                     g_pspans =
+                       List.map
+                         (function
+                           | Ast.FPNamed p | Ast.FPDefault (p, _) -> p.Ast.param_name.Ast.span
+                           | Ast.FPPat (Ast.PatVar n) -> n.Ast.span
+                           | Ast.FPPat _ -> Ast.dummy_span)
+                         cl.Ast.fc_params;
+                     g_params_span = cl.Ast.fc_params_span }
                | [] -> ());
             (match Ast.scoped_params_of_attrs def.Ast.fn_attrs with
              | [] -> ()
@@ -895,11 +915,28 @@ let rec strip_written (w : Ast.ty) : Ast.ty =
   | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyRefine (t, _, _) -> strip_written t
   | t -> t
 
+(* The set written at the end of a chain of arrows.  `a -> b -> c needs S`
+   parses as `a -> (b -> c needs S)`, and March writes a two-argument
+   function's type that way: the set covers every arrow of the chain (ocap
+   phase 8c-2), since the pass gives a two-argument lambda's set to the outer
+   arrow and no spelling could reach it otherwise. *)
+let rec spine_set (w : Ast.ty) : Ast.needs_elem list option =
+  match strip_written w with
+  | Ast.TyArrow (_, r) ->
+    (match strip_written r with
+     | Ast.TyNeeds (inner, es) when (match strip_written inner with Ast.TyArrow _ -> true | _ -> false) -> Some es
+     | Ast.TyArrow _ -> spine_set r
+     | _ -> None)
+  | _ -> None
+
 (* The set written on a type's own value, when one is. *)
 let written_top (w : Ast.ty) : Ast.needs_elem list option =
-  match strip_written w with Ast.TyNeeds (_, es) -> Some es | _ -> None
+  match strip_written w with Ast.TyNeeds (_, es) -> Some es | _ -> spine_set w
 
 let written_scopes (es : Ast.needs_elem list) : S.t =
+  (* `needs IO`: any authority, an untracked reach included *)
+  if List.exists (function Ast.NeedsScope ([ n ], None) -> n.Ast.txt = "IO" | _ -> false) es then S.unknown
+  else
   S.of_scopes
     (List.filter_map
        (function
@@ -913,23 +950,33 @@ let written_vars (es : Ast.needs_elem list) : string list =
 
 (* Each set a parameter's annotated type holds, with the set written on it
    ([None]: a bare position). *)
-let rec written_positions (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem list option) list =
+(* Each set a written type holds, with the set that bounds it: the one
+   written on it, or else the nearest one written above it ([above]; the
+   value it sits in), or [None] for a bare position. *)
+let rec written_positions ?above (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem list option) list =
   let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
   (* A type variable's set is parametric (what the caller's type carries),
      not a set written or bounded here. *)
   let top_of t = match t with T.Arrow (_, _, v) | T.Con (_, _, Some v) -> [ v ] | _ -> [] in
   match strip_written w with
-  | Ast.TyNeeds (inner, es) -> List.map (fun v -> (v, Some es)) (top_of t) @ written_below inner t
-  | w -> List.map (fun v -> (v, None)) (top_of t) @ written_below w t
+  (* written as a type variable: whatever the caller's type holds, at any
+     instance (a `List(a)` parameter given a list of closures) *)
+  | Ast.TyVar _ -> []
+  | Ast.TyNeeds (inner, es) -> List.map (fun v -> (v, Some es)) (top_of t) @ written_below ~above:es inner t
+  | w ->
+    let own = match spine_set w with Some es -> Some es | None -> above in
+    List.map (fun v -> (v, own)) (top_of t) @ written_below ?above:own w t
 
-and written_below (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem list option) list =
+and written_below ?above (w : Ast.ty) (t : T.t) : (svar * Ast.needs_elem list option) list =
   let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
   match strip_written w, t with
-  | Ast.TyNeeds (inner, _), _ -> written_below inner t
-  | Ast.TyArrow (a, b), T.Arrow (pa, pb, _) -> written_positions a pa @ written_positions b pb
+  | Ast.TyNeeds (inner, _), _ -> written_below ?above inner t
+  (* What the function returns sits in it; what it is given does not. *)
+  | Ast.TyArrow (a, b), T.Arrow (pa, pb, _) -> written_positions a pa @ written_positions ?above b pb
   | Ast.TyCon (_, ws), T.Con (_, ts, _) when List.length ws = List.length ts ->
-    List.concat (List.map2 written_positions ws ts)
-  | Ast.TyTuple ws, T.Tuple ts when List.length ws = List.length ts -> List.concat (List.map2 written_positions ws ts)
+    List.concat (List.map2 (written_positions ?above) ws ts)
+  | Ast.TyTuple ws, T.Tuple ts when List.length ws = List.length ts ->
+    List.concat (List.map2 (written_positions ?above) ws ts)
   | _ -> []
 
 (* Each set of scopes alone written in [w], with the variables of [t] (the
@@ -946,17 +993,23 @@ let rec tvar_sets (t : T.t) : svar list =
   | T.Hole { h_ty = Some t; _ } -> tvar_sets t
   | T.Plain | T.Opaque | T.Hole { h_ty = None; _ } -> []
 
-let scope_bounds (w : Ast.ty) (t : T.t) : (svar list * Ast.needs_elem list) list =
+(* With [~public], a bare position is the set [()] (a public signature,
+   design §5): each bound says whether it came from one, and whether it is the
+   value's own set. *)
+let scope_bounds ?(public = false) (w : Ast.ty) (t : T.t) : (svar list * Ast.needs_elem list * bool * bool) list =
+  let t' = match t with T.Hole { h_ty = Some x; _ } -> x | x -> x in
+  let own = match t' with T.Arrow (_, _, v) | T.Con (_, _, Some v) -> [ v ] | _ -> [] in
   let top =
     match written_top w with
-    | Some es when written_vars es = [] -> [ (T.held t, es) ]
+    | Some es when written_vars es = [] -> [ (T.held t, es, false, true) ]
     | _ -> []
   in
   top
   @ List.filter_map
       (fun (v, e) ->
          match e with
-         | Some es when written_vars es = [] -> Some ([ v ], es)
+         | Some es when written_vars es = [] -> Some ([ v ], es, false, List.mem v own)
+         | None when public -> Some ([ v ], [], true, List.mem v own)
          | _ -> None)
       (written_positions w t)
 
@@ -990,10 +1043,11 @@ let record_decl (s : st) (ty : ty option) (names : string list) : (string * (str
 
 let rec field_bound (s : st) ~(owner : string) ~(field : string) (written : Ast.ty) (t : T.t) (at : Ast.span) : unit =
   List.iter
-    (fun (vs, es) ->
+    (fun (vs, es, _, top) ->
        s.store.bounds <-
          { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es; b_at = at;
-           b_callee = owner; b_param = field; b_field = true }
+           b_callee = owner; b_param = field; b_field = true; b_bare = false; b_sig = None; b_top = top;
+           b_owner = "" }
          :: s.store.bounds)
     (scope_bounds written t)
 
@@ -1540,12 +1594,13 @@ and named_value (s : st) (c : ctx) (n : Ast.name) (key : string) : T.t =
          (match Option.bind (List.nth_opt g.g_params i) snd with
           | Some w ->
             List.iter
-              (fun (vs, es) ->
+              (fun (vs, es, bare, top) ->
                  s.store.bounds <-
                    { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es; b_at = n.Ast.span;
-                     b_callee = n.Ast.txt; b_param = fst (List.nth g.g_params i); b_field = false }
+                     b_callee = n.Ast.txt; b_param = fst (List.nth g.g_params i); b_field = false; b_bare = bare;
+                     b_sig = Some (key, i); b_top = top; b_owner = c.owner }
                    :: s.store.bounds)
-              (scope_bounds w p)
+              (scope_bounds ~public:true w p)
           | None -> ());
          go r (i + 1)
        | _ -> ()
@@ -1751,12 +1806,13 @@ and call_named (s : st) (c : ctx) (n : Ast.name) (key : string) (args : Ast.expr
           match pty, List.nth_opt ats k, List.nth_opt args k with
           | Some w, Some a, Some ae ->
             List.iter
-              (fun (vs, es) ->
+              (fun (vs, es, bare, top) ->
                  s.store.bounds <-
                    { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es;
-                     b_at = span_of_expr ae; b_callee = n.Ast.txt; b_param = pname; b_field = false }
+                     b_at = span_of_expr ae; b_callee = n.Ast.txt; b_param = pname; b_field = false; b_bare = bare;
+                     b_sig = Some (key, k); b_top = top; b_owner = c.owner }
                    :: s.store.bounds)
-              (scope_bounds w a)
+              (scope_bounds ~public:true w a)
           | _ -> ())
        g.g_params
    | None -> ());
@@ -2023,6 +2079,7 @@ type sig_finding = {
   f_at : Ast.span;
   f_message : string;
   f_notes : string list;
+  f_fix : March_errors.Errors.fix option;
 }
 
 type result = {
@@ -2162,7 +2219,12 @@ let user_body (s : st) (k : string) : bool =
   (not (Hashtbl.mem s.env.stdlib_fns k))
   || List.exists (fun (_, b) -> written_here (span_of_expr b)) (bodies_of s k)
 
-let analyse ?unsound ?(all = false) (env : env) (decls : Ast.decl list) : result =
+(* [migrate] (the stdlib's migration, scripts/capture-migrate.sh): every bare
+   parameter of a public function that may hold a function value counts as one
+   a capturing value reaches, so each function's fix gives them all a capture
+   variable. *)
+let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.decl list) : result =
+  Capture_fix.reset ();
   let top = { f_depth = 0; f_root = 0; f_vars = []; f_members = [] } in
   let s =
     { env; d = T.decls_of env; store = new_store (); states = Hashtbl.create 256; frames = []; top;
@@ -2410,26 +2472,264 @@ let analyse ?unsound ?(all = false) (env : env) (decls : Ast.decl list) : result
   (* ── written signatures (ocap phase 8c) ── *)
   let quote x = "`" ^ x ^ "`" in
   let findings = ref [] in
-  let report ?(warning = false) code at message notes =
-    findings := { f_code = code; f_warning = warning; f_at = at; f_message = message; f_notes = notes } :: !findings
+  let report ?(warning = false) ?fix ?decl_file code at message notes =
+    (* In a dependency, the 8c-2 rules warn for one release (plan, Q2): a
+       finding in its code, and a call site in the program's own code that is
+       held to a dependency's signature ([decl_file]), which only that
+       dependency's author can change. *)
+    let warning =
+      warning
+      || List.mem code [ "capture_into_pure"; "capture_exceeds_signature"; "capture_unlisted_call" ]
+         && (Typecheck_builtins.file_is_dependency at.Ast.file
+             || Option.fold ~none:false ~some:Typecheck_builtins.file_is_dependency decl_file)
+    in
+    findings :=
+      { f_code = code; f_warning = warning; f_at = at; f_message = message; f_notes = notes; f_fix = fix }
+      :: !findings
   in
   let user_key k = all || user_body s k in
-  (* Rule 2: an argument where the signature wrote scopes alone. *)
+  let line_of (sp : Ast.span) = sp.Ast.start_line in
+  let own_of (t : T.t) = match t with T.Hole { h_ty = Some t; _ } -> t | t -> t in
+  let holds_fn (t : T.t) = match own_of t with T.Arrow _ | T.Con (_, _, Some _) -> true | _ -> false in
+  let first_scheme key = match Hashtbl.find_opt s.states key with Some (Done (sc :: _)) -> Some sc | _ -> None in
+  (* A fresh capture variable for a public function's [i]th parameter: the
+     same name from every call site, so that `forge fix` applies it once. *)
+  let param_var (key : string) (g : signature) (i : int) : string option =
+    match Capture_fix.header ~params:g.g_params_span, first_scheme key with
+    | Some h, Some sc ->
+      let taken = Capture_fix.words ~params:g.g_params_span h in
+      let bare_at j =
+        match List.nth_opt g.g_params j, List.nth_opt sc.sc_params j with
+        | Some (_, Some w), Some p -> written_top w = None && holds_fn p
+        | _ -> false
+      in
+      let rank = List.length (List.filter bare_at (List.init i Fun.id)) in
+      Some (Capture_fix.fresh_var taken rank)
+    | _ -> None
+  in
+  (* The edit giving parameter [i] the variable [v], with the signature as it
+     reads afterwards (for the help line). *)
+  let param_edit (g : signature) (i : int) (v : string) : (Ast.span * string * string option) option =
+    match List.nth_opt g.g_pspans i with
+    | Some name when name <> Ast.dummy_span ->
+      Option.map
+        (fun at ->
+           let ins = " needs " ^ v in
+           let shown =
+             Option.bind (Capture_fix.params_text ~params:g.g_params_span) (fun text ->
+                 Capture_fix.insert_in ~start:g.g_params_span text at ins)
+           in
+           (at, ins, Option.map (fun t -> "fn " ^ g.g_name.Ast.txt ^ t) shown))
+        (Capture_fix.param_type_end ~name ~text:(match List.nth_opt g.g_params i with Some (n, _) -> n | None -> ""))
+    | _ -> None
+  in
+  (* The parameter of [owner]'s written signature that carries input [u],
+     when that parameter is written with a capture variable. *)
+  let carried_by (owner : string) (u : svar) : string option =
+    match Hashtbl.find_opt s.sigs owner, first_scheme owner with
+    | Some g, Some sc ->
+      List.find_map
+        (fun (i, p) ->
+           match List.nth_opt g.g_params i with
+           | Some (pname, Some w)
+             when List.exists (fun (v, e) -> v = u && match e with Some es -> written_vars es <> [] | None -> false)
+                    (written_positions w p) ->
+             Some pname
+           | _ -> None)
+        (List.mapi (fun i p -> (i, p)) sc.sc_params)
+    | _ -> None
+  in
+  let why_lines (owner : string) (vs : svar list) : string list =
+    List.concat_map
+      (fun v ->
+         List.filter_map
+           (fun (elem, why, sp) ->
+              if elem = "?" || sp = Ast.dummy_span then None
+              else Some (Printf.sprintf "It captures `%s` because it %s (line %d)." elem why (line_of sp)))
+           (reasons ~owner v))
+      vs
+    |> List.sort_uniq compare
+  in
+  (* Rule 4's verdict for a public function: each parameter it runs whose
+     capture variable its clause does not list, with that variable. *)
+  let unlisted (key : string) (g : signature) : (string * string) list =
+    match Hashtbl.find_opt s.states key with
+    | Some (Done schemes) ->
+      let listed x = List.mem x g.g_vars in
+      List.concat_map
+        (fun sc ->
+           List.concat
+             (List.mapi
+                (fun i p ->
+                   match List.nth_opt g.g_params i with
+                   | Some (pname, Some w) when not (listed pname) ->
+                     List.filter_map
+                       (fun (v, e) ->
+                          match e with
+                          | Some es when List.mem (v, sc.sc_val) sc.sc_flows && not (List.exists listed (written_vars es)) ->
+                            (match written_vars es with x :: _ -> Some (pname, x) | [] -> None)
+                          | _ -> None)
+                       (written_positions w p)
+                   | _ -> [])
+                sc.sc_params))
+        schemes
+      |> List.sort_uniq compare
+    | _ -> []
+  in
+  (* A bound's verdict: what the value captures beyond the written set, and
+     the caller's parameters with a capture variable whose value reaches it. *)
+  let verdict (b : bound) : (S.t * string list) option =
+    let got = S.union_all (List.map (fun v -> S.without_names (get ground v)) b.b_vars) in
+    let carried =
+      if b.b_field then []
+      else
+        let ins = owner_inputs b.b_owner in
+        List.sort_uniq compare
+          (List.filter_map
+             (fun (u, _) -> if List.mem u ins then carried_by b.b_owner u else None)
+             (List.concat_map back b.b_vars))
+    in
+    if S.covers ~sup:b.b_set got && carried = [] then None else Some (got, carried)
+  in
+  (* The bare parameters each public function's fix gives a variable: those
+     a capturing value reaches anywhere in the program.  One fix per
+     function, the same from every call site, so its edits never collide. *)
+  let fix_params : (string, int list) Hashtbl.t = Hashtbl.create 8 in
   List.iter
     (fun (b : bound) ->
-       let got = S.union_all (List.map (fun v -> S.without_names (get ground v)) b.b_vars) in
-       if not (S.covers ~sup:b.b_set got) then
-         let what = quote (if S.is_unknown got then "IO" else S.to_string (S.minus got ~covered_by:b.b_set)) in
-         report "capture_exceeds_param" b.b_at
-           (if b.b_field then
-              Printf.sprintf "%s's %s holds a value that captures at most %s, but this one captures %s."
-                (quote b.b_callee) b.b_param (quote b.b_written) what
-            else
-              Printf.sprintf "%s of %s takes a function that captures at most %s, but this one captures %s."
-                (quote b.b_param) (quote b.b_callee) (quote b.b_written) what)
-           [ (if S.is_unknown got then "Part of what it captures is not tracked, so it is treated as any authority."
-              else if b.b_field then "A field's written set bounds every value put in it."
-              else Printf.sprintf "%s may use only what its signature writes for it." (quote b.b_param)) ])
+       match b.b_sig with
+       | Some (key, i) when b.b_bare && b.b_top && verdict b <> None ->
+         Hashtbl.replace fix_params key (i :: Option.value ~default:[] (Hashtbl.find_opt fix_params key))
+       | _ -> ())
+    st.bounds;
+  if migrate then
+    Hashtbl.iter
+      (fun key (g : signature) ->
+         match first_scheme key with
+         | Some sc when user_key key ->
+           List.iteri
+             (fun i p ->
+                match List.nth_opt g.g_params i with
+                | Some (_, Some w) when written_top w = None && holds_fn p ->
+                  Hashtbl.replace fix_params key (i :: Option.value ~default:[] (Hashtbl.find_opt fix_params key))
+                | _ -> ())
+             sc.sc_params
+         | _ -> ())
+      s.sigs;
+  let callee_fix (key : string) (g : signature) : March_errors.Errors.fix option =
+    match first_scheme key, Capture_fix.header ~params:g.g_params_span with
+    | Some sc, Some h ->
+      let idx = List.sort_uniq compare (Option.value ~default:[] (Hashtbl.find_opt fix_params key)) in
+      let params =
+        List.map
+          (fun i ->
+             match param_var key g i with
+             | Some v -> Option.map (fun (at, ins, _) -> (i, v, at, ins)) (param_edit g i v)
+             | None -> None)
+          idx
+      in
+      if List.mem None params then None
+      else
+        let params = List.filter_map Fun.id params in
+        let runs i =
+          match List.nth_opt sc.sc_params i with
+          | Some p -> (match own_of p with T.Arrow (_, _, v) | T.Con (_, _, Some v) -> List.mem (v, sc.sc_val) sc.sc_flows | _ -> false)
+          | None -> false
+        in
+        let clause =
+          List.filter_map (fun (i, v, _, _) -> if runs i then Some v else None) params @ List.map snd (unlisted key g)
+          |> List.fold_left (fun acc v -> if List.mem v acc then acc else acc @ [ v ]) []
+        in
+        let edits =
+          List.map (fun (_, _, at, ins) -> March_errors.Errors.FReplace { span = at; text = ins }) params
+          @ (match clause with
+             | [] -> []
+             | vs ->
+               Option.to_list
+                 (Option.map (fun (at, text) -> March_errors.Errors.FReplace { span = at; text })
+                    (Capture_fix.add_to_clause h vs)))
+        in
+        if edits = [] then None else Some (March_errors.Errors.fix (March_errors.Errors.FMulti edits))
+    | _ -> None
+  in
+  if migrate then
+    Hashtbl.iter
+      (fun key (g : signature) ->
+         if Hashtbl.mem fix_params key && user_key key then
+           report ~warning:true ?fix:(callee_fix key g) "capture_into_pure" g.g_name.Ast.span
+             (Printf.sprintf "%s has a bare parameter that may hold a function value (migration)." (quote g.g_name.Ast.txt))
+             [])
+      s.sigs;
+  (* Rule 2: an argument where the signature wrote scopes alone, or nothing
+     (a public signature's bare position captures nothing, ocap phase 8c-2). *)
+  List.iter
+    (fun (b : bound) ->
+       match verdict b with
+       | None -> ()
+       | Some (got, carried) -> begin
+         let what =
+           if not (S.covers ~sup:b.b_set got) then
+             quote (if S.is_unknown got then "IO" else S.to_string (S.minus got ~covered_by:b.b_set))
+           else
+             "what " ^ String.concat " and " (List.map quote carried) ^ if List.length carried = 1 then " carries" else " carry"
+         in
+         let sig_ = Option.bind b.b_sig (fun (key, i) -> Option.map (fun g -> (key, i, g)) (Hashtbl.find_opt s.sigs key)) in
+         let thing =
+           match sig_ with
+           | Some (_, i, g) when b.b_top ->
+             (match Option.map strip_written (Option.join (Option.map snd (List.nth_opt g.g_params i))) with
+              | Some (Ast.TyCon (n, _)) -> "a " ^ quote (T.bare n.Ast.txt)
+              | _ -> "a function")
+           | _ -> "a function"
+         in
+         let edit =
+           match sig_ with
+           | Some (key, i, g) when b.b_bare && b.b_top ->
+             Option.bind (param_var key g i) (fun v -> Option.map (fun e -> (v, e)) (param_edit g i v))
+           | _ -> None
+         in
+         let fix =
+           match edit, sig_ with
+           | Some (_, (at, _, _)), Some (key, _, g) when at.Ast.file = b.b_at.Ast.file -> callee_fix key g
+           | _ -> None
+         in
+         let declared =
+           match sig_ with
+           | Some (_, _, g) ->
+             Option.map (fun t -> Printf.sprintf "%s is declared: fn %s%s" (quote b.b_callee) g.g_name.Ast.txt t)
+               (Capture_fix.params_text ~params:g.g_params_span)
+           | None -> None
+         in
+         let help =
+           match edit with
+           | Some _ when fix <> None -> []
+           | Some (v, (_, _, Some shown)) ->
+             [ Printf.sprintf "If %s should accept %s that captures, give %s a capture variable (`needs %s`): %s"
+                 (quote b.b_callee) thing (quote b.b_param) v shown ]
+           | _ when b.b_bare ->
+             [ Printf.sprintf "If %s should accept %s that captures, give %s a capture variable (`needs c`)."
+                 (quote b.b_callee) thing (quote b.b_param) ]
+           | _ -> []
+         in
+         let decl_file = Option.map (fun (_, _, g) -> g.g_name.Ast.span.Ast.file) sig_ in
+         if b.b_bare then
+           report ?fix ?decl_file "capture_into_pure" b.b_at
+             (Printf.sprintf "%s of %s takes %s that captures nothing, but this one captures %s." (quote b.b_param)
+                (quote b.b_callee) thing what)
+             (why_lines b.b_owner b.b_vars @ Option.to_list declared @ help)
+         else
+           report "capture_exceeds_param" b.b_at
+             (if b.b_field then
+                Printf.sprintf "%s's %s holds a value that captures at most %s, but this one captures %s."
+                  (quote b.b_callee) b.b_param (quote b.b_written) what
+              else
+                Printf.sprintf "%s of %s takes a function that captures at most %s, but this one captures %s."
+                  (quote b.b_param) (quote b.b_callee) (quote b.b_written) what)
+             ((if S.is_unknown got then "Part of what it captures is not tracked, so it is treated as any authority."
+               else if b.b_field then "A field's written set bounds every value put in it."
+               else Printf.sprintf "%s may use only what its signature writes for it." (quote b.b_param))
+              :: why_lines b.b_owner b.b_vars)
+       end)
     (List.rev st.bounds);
   (* Rule 3 and the handle-borrow rule, at each public function's definition. *)
   let reach_from (v : svar) : (svar, unit) Hashtbl.t =
@@ -2462,25 +2762,115 @@ let analyse ?unsound ?(all = false) (env : env) (decls : Ast.decl list) : result
               (match g.g_ret with
                | None -> ()
                | Some w ->
+                 (* A bare position here is the set [()] (8c-2): it takes the
+                    set written nearest above it, or none. *)
                  let top_es = written_top w in
                  let written = written_positions w sc.sc_result in
                  let checks =
-                   List.filter_map
-                     (fun (v, e) -> match e, top_es with Some es, _ | None, Some es -> Some (v, es) | None, None -> None)
+                   List.map
+                     (fun (v, e) ->
+                        match e, top_es with
+                        | Some es, _ | None, Some es -> (v, es, false)
+                        | None, None -> (v, [], true))
                      written
-                   @ (match top_es with
-                      | Some es ->
-                        List.filter_map
-                          (fun v -> if List.mem_assoc v written || List.mem v (tvar_sets sc.sc_result) then None else Some (v, es))
-                          (T.held sc.sc_result)
-                      | None -> [])
+                   @ List.filter_map
+                       (fun v ->
+                          if List.mem_assoc v written || List.mem v (tvar_sets sc.sc_result) then None
+                          else Some (v, Option.value ~default:[] top_es, top_es = None))
+                       (T.held sc.sc_result)
+                 in
+                 (* every set the fix writes for: the bare ones (a bare
+                    position sits in no written set, so the top is bare) *)
+                 let result_own = List.filter_map (fun (v, _, bare) -> if bare then Some v else None) checks in
+                 let shown_ty =
+                   Option.map fst (Option.bind (Capture_fix.header ~params:g.g_params_span) Capture_fix.result_type)
+                 in
+                 let ty_text = match shown_ty with Some t -> t | None -> "_" in
+                 let thing =
+                   match strip_written w with Ast.TyCon (n, _) -> "a " ^ quote (T.bare n.Ast.txt) | _ -> "a function"
+                 in
+                 (* The result's own set as the body has it, written as source:
+                    its scopes and the variables of the parameters it runs. *)
+                 let inferred_set () =
+                   let consts = S.without_names (List.fold_left (fun a v -> S.union a (get local v)) S.empty result_own) in
+                     let run =
+                       List.concat_map
+                         (fun rv ->
+                            List.filter_map
+                              (fun (u, _) ->
+                                 List.find_map
+                                   (fun (i, p) ->
+                                      match List.nth_opt g.g_params i with
+                                      | Some (_, Some pw) ->
+                                        List.find_map
+                                          (fun (pv, e) ->
+                                             match e with
+                                             | Some es when pv = u -> (match written_vars es with x :: _ -> Some x | [] -> None)
+                                             (* a bare one its own fix gives a variable *)
+                                             | None when pv = u
+                                                         && List.mem i (Option.value ~default:[] (Hashtbl.find_opt fix_params key)) ->
+                                               param_var key g i
+                                             | _ -> None)
+                                          (written_positions pw p)
+                                      | _ -> None)
+                                   (List.mapi (fun i p -> (i, p)) sc.sc_params))
+                              (back rv))
+                         result_own
+                     in
+                     (* one element per scope: a set of several is written
+                        `needs (A, B)` inside a type *)
+                     let scopes =
+                       if S.is_unknown consts then [ "IO" ] else List.map S.scope_to_string (S.scopes consts)
+                     in
+                     (* A parameter with no written type has no variable to
+                        name: a result that runs one cannot be written until
+                        the parameter is annotated, so there is no fix. *)
+                     let runs_unwritten =
+                       List.exists
+                         (fun rv ->
+                            List.exists
+                              (fun (u, _) ->
+                                 List.exists
+                                   (fun (i, p) ->
+                                      match List.nth_opt g.g_params i with
+                                      | Some (_, None) -> List.mem u (T.svars p)
+                                      | _ -> false)
+                                   (List.mapi (fun i p -> (i, p)) sc.sc_params))
+                              (back rv))
+                         result_own
+                     in
+                     if runs_unwritten then None
+                     else
+                     match scopes @ List.sort_uniq compare run with
+                     | [] -> None
+                     | [ one ] -> Some one
+                     | many -> Some ("(" ^ String.concat ", " many ^ ")")
+                 in
+                 let result_fix () =
+                   match written_top w, Option.bind (Capture_fix.header ~params:g.g_params_span) Capture_fix.result_type,
+                         inferred_set () with
+                   | None, Some (t, sp), Some set ->
+                     let text = Printf.sprintf "(%s needs %s)" t set in
+                     let res = March_errors.Errors.FReplace { span = sp; text } in
+                     (* A set naming a pending parameter variable needs that
+                        parameter's edit in the same fix, or the variable is
+                        bound nowhere. *)
+                     if Hashtbl.mem fix_params key then
+                       Option.map
+                         (fun (f : March_errors.Errors.fix) ->
+                            (text, March_errors.Errors.fix (March_errors.Errors.FMulti (March_errors.Errors.fix_edits f.edit @ [ res ]))))
+                         (callee_fix key g)
+                     else Some (text, March_errors.Errors.fix res)
+                   | _ -> None
                  in
                  let positions =
                    List.concat
                      (List.mapi
                         (fun i p ->
                            match List.nth_opt g.g_params i with
-                           | Some (pname, Some w) -> List.map (fun (v, e) -> (v, (pname, e))) (written_positions w p)
+                           | Some (pname, Some w) ->
+                             (* a written bare position captures nothing (8c-2) *)
+                             List.map (fun (v, e) -> (v, (pname, Some (Option.value ~default:[] e)))) (written_positions w p)
                            | Some (pname, None) ->
                              List.filter_map
                                (fun v -> if List.mem v (tvar_sets p) then None else Some (v, (pname, None)))
@@ -2490,17 +2880,33 @@ let analyse ?unsound ?(all = false) (env : env) (decls : Ast.decl list) : result
                  in
                  let inputs = List.concat_map (inputs ~neg:true) sc.sc_params in
                  List.iter
-                   (fun (rv, es) ->
+                   (fun (rv, es, bare) ->
                       let written_c = written_scopes es and written_v = written_vars es in
                       let consts = S.without_names (get local rv) in
+                      let own_bare = bare in
+                      let fixed = if own_bare then result_fix () else None in
+                      let says =
+                        if bare then
+                          Printf.sprintf "%s's result type %s means %s that captures nothing" (quote fname) (quote ty_text) thing
+                        else Printf.sprintf "%s says its result captures %s" (quote fname) (quote (Ast.show_needs es))
+                      in
+                      let bare_note =
+                        match fixed with
+                        | Some (text, _) ->
+                          [ Printf.sprintf "To say what it captures, write %s: a trailing `needs` after the result type is the function's own clause." (quote text) ]
+                        | None when own_bare ->
+                          [ Printf.sprintf "To say what it captures, write `(%s needs ...)`: a trailing `needs` after the result type is the function's own clause." ty_text ]
+                        | None -> []
+                      in
                       if not (S.covers ~sup:written_c consts) then
-                        report "capture_exceeds_signature" g.g_name.Ast.span
-                          (Printf.sprintf "%s says its result captures %s, but the value it returns reaches %s."
-                             (quote fname) (quote (Ast.show_needs es))
+                        report ?fix:(Option.map snd fixed) "capture_exceeds_signature" g.g_name.Ast.span
+                          (Printf.sprintf "%s, but the value it returns reaches %s." says
                              (quote (if S.is_unknown consts then "IO" else S.to_string (S.minus consts ~covered_by:written_c))))
-                          [ (if S.is_unknown consts then
-                               "Part of what it reaches is not tracked, so it is treated as any authority."
-                             else "Widen the set written on the result type, or narrow what the body does.") ];
+                          ((if S.is_unknown consts then
+                              "Part of what it reaches is not tracked, so it is treated as any authority."
+                            else if bare then "A bare type in a public signature captures nothing."
+                            else "Widen the set written on the result type, or narrow what the body does.")
+                           :: bare_note);
                       List.iter
                         (fun (u, _) ->
                            if List.mem u inputs then
@@ -2515,18 +2921,16 @@ let analyse ?unsound ?(all = false) (env : env) (decls : Ast.decl list) : result
                                      | None -> false)
                                in
                                if not ok then
-                                 report "capture_exceeds_signature" g.g_name.Ast.span
-                                   (Printf.sprintf
-                                      "%s says its result captures %s, but the value it returns also runs what %s carries."
-                                      (quote fname) (quote (Ast.show_needs es)) (quote pname))
-                                   [ (match e with
+                                 report ?fix:(Option.map snd fixed) "capture_exceeds_signature" g.g_name.Ast.span
+                                   (Printf.sprintf "%s, but the value it returns also runs what %s carries." says (quote pname))
+                                   (bare_note @ [ (match e with
                                       | Some es' when written_vars es' <> [] ->
                                         Printf.sprintf "Add %s's variable %s to the set written on the result type."
                                           (quote pname) (quote (List.hd (written_vars es')))
                                       | _ ->
                                         Printf.sprintf
                                           "Give %s a capture variable (`needs c`) and write it on the result type too."
-                                          (quote pname)) ]
+                                          (quote pname)) ])
                              | None -> ())
                         (back rv))
                    checks);
@@ -2575,6 +2979,36 @@ let analyse ?unsound ?(all = false) (env : env) (decls : Ast.decl list) : result
                    | _ -> ())
                 (List.map (fun p -> match p with T.Hole { h_ty = Some t; _ } -> t | t -> t) sc.sc_params))
            schemes
+       | _ -> ())
+    s.sigs;
+  (* Rule 4 (8c-2): a public function that runs what a parameter's capture
+     variable stands for lists the variable in its clause.  It sets no
+     run-time limit (design §4.3): it says that calling the function may run
+     what the parameter carries. *)
+  Hashtbl.iter
+    (fun key (g : signature) ->
+       match unlisted key g with
+       | [] -> ()
+       | missing when user_key key ->
+         let fname = g.g_name.Ast.txt in
+         let params = List.sort_uniq compare (List.map fst missing) in
+         let vars = List.sort_uniq compare (List.map snd missing) in
+         let and_ xs = match List.rev xs with [] -> "" | [ x ] -> x | l :: r -> String.concat ", " (List.rev r) ^ " and " ^ l in
+         let fix =
+           if Hashtbl.mem fix_params key then callee_fix key g
+           else
+             Option.bind (Capture_fix.header ~params:g.g_params_span) (fun h ->
+                 Option.map
+                   (fun (at, text) -> March_errors.Errors.fix (March_errors.Errors.FReplace { span = at; text }))
+                   (Capture_fix.add_to_clause h vars))
+         in
+         report ?fix "capture_unlisted_call" g.g_name.Ast.span
+           (Printf.sprintf "%s runs %s, which may use what %s %s for, but %s's needs clause does not list %s."
+              (quote fname) (and_ (List.map quote params)) (and_ (List.map quote vars))
+              (if List.length vars = 1 then "stands" else "stand") (quote fname)
+              (match vars with [ v ] -> quote v | _ -> "them"))
+           [ Printf.sprintf "A capture variable in the clause sets no run-time limit: it says that calling %s may run what %s carries."
+               (quote fname) (and_ (List.map quote params)) ]
        | _ -> ())
     s.sigs;
   let signature_findings =

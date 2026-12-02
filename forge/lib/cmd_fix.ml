@@ -284,7 +284,16 @@ let rec march_files_under p =
 let max_passes = 5
 
 let run_paths ?(dry_run = false) ?(only = []) (paths : string list) =
-  let files = List.concat_map march_files_under paths in
+  (* One name per file: a symlink beside its target (test/two_node's
+     node_b.march -> node_a.march) would get every fix twice. *)
+  let files =
+    let seen = Hashtbl.create 64 in
+    List.filter
+      (fun f ->
+        let key = try Unix.realpath f with Unix.Unix_error _ -> f in
+        if Hashtbl.mem seen key then false else (Hashtbl.add seen key (); true))
+      (List.concat_map march_files_under paths)
+  in
   if files = [] then Error "no .march files under the given paths"
   else begin
     let rec go pass files_acc fixes_acc =

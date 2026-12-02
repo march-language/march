@@ -112,8 +112,16 @@ let stdlib_decls : Ast.decl list Lazy.t = lazy (
   match March_modules.Module_registry.find_stdlib_dir () with
   | None -> []
   | Some dir ->
-    List.concat_map (fun name -> load_stdlib_file (Filename.concat dir name))
-      stdlib_file_list
+    let decls =
+      List.concat_map (fun name -> load_stdlib_file (Filename.concat dir name))
+        stdlib_file_list
+    in
+    (* Record these files as the stdlib's, as every other loader does: the
+       capture pass (and the stdlib-only exemptions) tell user bodies from
+       stdlib ones by it.  Unrecorded, the seed env's ~3k stdlib bodies count
+       as the generated program's own and the pass walks them on every check. *)
+    March_typecheck.Typecheck_builtins.note_stdlib_decls decls;
+    decls
 )
 
 (** Typecheck the whole native stdlib ONCE and keep the resulting env, used as

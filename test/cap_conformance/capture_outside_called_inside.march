@@ -13,7 +13,7 @@ mod CaptureOutsideCalledInside do
     end
   end
 
-  fn run_inside(f : String -> String, p : String) : String needs IO.FileRead("/srv/") do
+  fn run_inside(f : String -> String needs c, p : String) : String needs IO.FileRead("/srv/"), c do
     "handed in: " ++ f(p) ++ " | own: " ++ probe("IO.FileRead", p)
   end
 

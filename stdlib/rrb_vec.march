@@ -99,7 +99,7 @@ mod RRB do
       march> RRB.to_list(RRB.tabulate(4, fn i -> i * i))
       [0, 1, 4, 9]
   """
-  fn tabulate(n: Int, f: Int -> a): Vec(a) do
+  fn tabulate(n: Int, f: Int -> a needs c): Vec(a) needs c do
     let count = imax(n, 0)
     fn go(i: Int, arr): Vec(a) do
       if i >= count do Vec(arr)
@@ -236,7 +236,7 @@ mod RRB do
       march> RRB.fold(s, 0, fn (acc, x) -> acc + x)
       6
   """
-  fn fold(s: Slice(a), zero: b, f: b -> a -> b): b do
+  fn fold(s: Slice(a), zero: b, f: b -> a -> b needs c): b needs c do
     match s do Slice(arr, lo, hi) ->
       fn go(i: Int, acc: b): b do
         if i >= hi do acc
@@ -326,7 +326,7 @@ mod RRB do
       RRB.each(RRB.from_list(["a", "b"]), fn s -> println(s))
       -- prints a, then b
   """
-  fn each(v: Vec(a), f: a -> Unit): Unit do
+  fn each(v: Vec(a), f: a -> Unit needs c): Unit needs c do
     fold_left(v, (), fn (_, x) -> f(x))
   end
 
@@ -343,7 +343,7 @@ mod RRB do
       march> RRB.length(RRB.map(RRB.empty(), fn x -> x + 1))
       0
   """
-  fn map(v: Vec(a), f: a -> b): Vec(b) do
+  fn map(v: Vec(a), f: a -> b needs c): Vec(b) needs c do
     match v do Vec(arr) -> Vec(Array.map(arr, f)) end
   end
 
@@ -355,7 +355,7 @@ mod RRB do
       march> RRB.to_list(RRB.sort_by(RRB.from_list([3, 1, 2]), fn (a, b) -> a <= b))
       [1, 2, 3]
   """
-  fn sort_by(v: Vec(a), le: a -> a -> Bool): Vec(a) do
+  fn sort_by(v: Vec(a), le: a -> a -> Bool needs c): Vec(a) needs c do
     match v do Vec(arr) -> Vec(Array.sort_by(arr, le)) end
   end
 
@@ -368,7 +368,7 @@ mod RRB do
       march> RRB.to_list(RRB.sort_by_key(RRB.from_list([30, 4, 200]), fn x -> 0 - x))
       [200, 30, 4]
   """
-  fn sort_by_key(v: Vec(a), key: a -> Int): Vec(a) do
+  fn sort_by_key(v: Vec(a), key: a -> Int needs c): Vec(a) needs c do
     match v do Vec(arr) -> Vec(Array.sort_by_key(arr, key)) end
   end
 
@@ -382,7 +382,7 @@ mod RRB do
       march> RRB.fold_left(RRB.from_list([1, 2, 3]), 0, fn (acc, x) -> acc + x)
       6
   """
-  fn fold_left(v: Vec(a), zero: b, f: b -> a -> b): b do
+  fn fold_left(v: Vec(a), zero: b, f: b -> a -> b needs c): b needs c do
     let s = slice(v, 0, length(v))
     fold(s, zero, f)
   end

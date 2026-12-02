@@ -42,7 +42,7 @@ mod Crew do
 
   fn hire_foreman() do spawn(Foreman) end
 
-  fn run(f : () -> String) : String do
+  fn run(f : () -> String needs c) : String needs c do
     match Task.async(f) do
     Err(e) -> "spawn: " ++ Authority.describe(e)
     Ok(t) ->

@@ -76,7 +76,7 @@ mod Signal do
   For `Term`/`Int`, registering a watcher suppresses the default shutdown on
   the first delivery (a second delivery forces it).
   """
-  fn watch(s : Sig, handler : () -> ()) : Result((), CapError) do
+  fn watch(s : Sig, handler : () -> () needs c) : Result((), CapError) needs c do
     let? _ = Authority.check("IO.Signal", name_of(s))
     -- Wrap in a 1-arg discard thunk so both backends see a uniform closure
     -- arity: the compiled runtime invokes the watcher via the same 1-arg

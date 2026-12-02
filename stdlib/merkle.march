@@ -27,7 +27,7 @@ mod Merkle do
       march> Merkle.root_hash(Merkle.leaf("abc", fn s -> s)) == Crypto.sha256("abc")
       true
   """
-  fn leaf(x : a, to_bytes : a -> String) : MerkleTree(a) do
+  fn leaf(x : a, to_bytes : a -> String needs c) : MerkleTree(a) needs c do
     MLeaf(Crypto.sha256(to_bytes(x)), x)
   end
 
@@ -75,7 +75,7 @@ mod Merkle do
       march> Option.map(Merkle.build([1, 2, 3], int_to_string), Merkle.leaves)
       Some([1, 2, 3])
   """
-  fn build(items : List(a), to_bytes : a -> String) : Option(MerkleTree(a)) do
+  fn build(items : List(a), to_bytes : a -> String needs c) : Option(MerkleTree(a)) needs c do
     match items do
     Nil -> None
     _   ->

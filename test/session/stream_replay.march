@@ -87,7 +87,7 @@ mod StreamReplay do
     end
   end
 
-  fn in_process() : Transport do
+  fn in_process() : (Transport needs (IO.Console, IO.Mut)) do
     let handlers = Authority.must(Vault.new("stream_replay_handlers"))
     let pending  = Authority.must(Vault.new("stream_replay_pending"))
     Vault.set(pending, "q", Deque.empty())

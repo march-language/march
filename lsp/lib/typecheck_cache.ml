@@ -51,6 +51,9 @@ let derive (base : Tc.env) : Tc.env =
   { base with
     Tc.errors           = Err.create ();
     type_map            = Hashtbl.copy base.Tc.type_map;
+    (* Appended to per function, so a shared table would collect every
+       keystroke's bodies and the capture pass would walk them all. *)
+    fn_row_bodies       = Hashtbl.copy base.Tc.fn_row_bodies;
     pending_constraints = ref [];
     decl_sites    = Hashtbl.create 16;
     import_tracker      = ref [];

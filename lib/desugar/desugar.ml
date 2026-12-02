@@ -1401,6 +1401,11 @@ let desugar_fn_def_tys ?(scoped_ok = true) (def : fn_def) : fn_def =
       | Some (TyArrow (TyScoped d, r)) when scoped_ok ->
         if not (List.mem i !scoped) then scoped := i :: !scoped;
         Some (TyArrow (d, r))
+      (* with a capture set on the callback (ocap phase 8c-2):
+         `f : scoped H -> r needs c` *)
+      | Some (TyNeeds (TyArrow (TyScoped d, r), es)) when scoped_ok ->
+        if not (List.mem i !scoped) then scoped := i :: !scoped;
+        Some (TyNeeds (TyArrow (d, r), es))
       | t -> t
     in
     Option.map desugar_ty t

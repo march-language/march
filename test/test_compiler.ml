@@ -5553,7 +5553,7 @@ let test_let_annot_poly_instance_accepts () =
 let test_zero_arg_lambda_unit_callback_accepts () =
   let ctx = typecheck {|mod Main do
   needs IO.Console
-    fn call_it(cb : Unit -> Unit) : Unit do cb() end
+    fn call_it(cb : Unit -> Unit needs c) : Unit needs c do cb() end
     fn once() : Unit do Authority.ignore(println("ran")) end
     fn main() needs IO.Console do call_it(fn -> once()) end
   end|} in

@@ -614,8 +614,12 @@ let run ?(root = Sys.getcwd ()) ?(kinds = all_kinds) ?(budget = default_budget)
   Fun.protect ~finally:restore @@ fun () ->
   let decls = ref m.A.mod_decls in
   let user_snapshot () =
-    let defs = RC.collect_all_defs !decls in
-    let snap = PI.walk_ledger ~root ~defs !decls in
+    (* Walked as the checker reads the program, capture sets erased
+       ([Refine_check.check_module_pass]); [decls] itself keeps them, since
+       the proposals' slots are read from it. *)
+    let ds = Refine_abstract.erase_capture_sets !decls in
+    let defs = RC.collect_all_defs ds in
+    let snap = PI.walk_ledger ~root ~defs ds in
     (List.filter (fun ((k : LD.key), _) -> is_user k.LD.span) snap, Ob.all ())
   in
   let before, _ = user_snapshot () in

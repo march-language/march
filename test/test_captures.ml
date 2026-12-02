@@ -330,21 +330,21 @@ let test_review_local_fn_recursion () =
 let test_review_mutual_types () =
   let r =
     dump
-      "  type A = A(B, Int -> Int)\n  type B = B(A) | BEnd\n  fn aaa(a : A) do\n    match a do\n      A(_, f) -> f(1)\n    end\n  end\n  fn zrunb(b : B) do\n    match b do\n      B(A(_, f)) -> f(1)\n      BEnd -> 0\n    end\n  end\n  fn main() do\n    let w = fn x -> match println(\"x\") do _ -> 1 end\n    let b = B(A(BEnd, w))\n    let r = fn () -> zrunb(b)\n    (r, aaa)\n  end"
+      "  type A = A(B, Int -> Int)\n  type B = B(A) | BEnd\n  fn aaa(a : A needs c) needs c do\n    match a do\n      A(_, f) -> f(1)\n    end\n  end\n  fn zrunb(b : B needs c) needs c do\n    match b do\n      B(A(_, f)) -> f(1)\n      BEnd -> 0\n    end\n  end\n  fn main() do\n    let w = fn x -> match println(\"x\") do _ -> 1 end\n    let b = B(A(BEnd, w))\n    let r = fn () -> zrunb(b)\n    (r, aaa)\n  end"
   in
   str "through the second of two mutually recursive types" "IO.Console" (set_at r "fn () -> zrunb")
 
 let test_review_or_pattern () =
   let r =
     dump
-      "  fn pick(t : (Int -> Int, Int -> Int), k : Int) do\n    match (t, k) do\n      ((f, _), 0) | ((_, f), 1) -> f(1)\n      _ -> 0\n    end\n  end\n  fn mkpair() do (fn x -> x, fn x -> match println(\"x\") do _ -> 1 end) end\n  fn main() do\n    let r = fn () -> pick(mkpair(), 1)\n    r\n  end"
+      "  fn pick(t : (Int -> Int, Int -> Int) needs c, k : Int) needs c do\n    match (t, k) do\n      ((f, _), 0) | ((_, f), 1) -> f(1)\n      _ -> 0\n    end\n  end\n  fn mkpair() do (fn x -> x, fn x -> match println(\"x\") do _ -> 1 end) end\n  fn main() do\n    let r = fn () -> pick(mkpair(), 1)\n    r\n  end"
   in
   str "the binder of the second alternative" "IO.Console" (set_at r "fn () -> pick")
 
 let test_review_same_named_types () =
   let r =
     dump
-      "  mod M2 do\n    needs IO.Console\n    type T = A(Int -> Int)\n    fn run(t : T) do\n      match t do\n        A(f) -> f(1)\n      end\n    end\n    fn mkp(u : Int) do\n      let l = fn (x : Int) -> match println(\"x\") do _ -> u + x end\n      A(l)\n    end\n  end\n  mod M3 do\n    type T = A(Int)\n    fn m3() do A(2) end\n  end\n  fn main() do\n    let r = fn () -> M2.run(M2.mkp(1))\n    (r, M3.m3())\n  end"
+      "  mod M2 do\n    needs IO.Console\n    type T = A(Int -> Int)\n    fn run(t : T needs c) needs c do\n      match t do\n        A(f) -> f(1)\n      end\n    end\n    fn mkp(u : Int) do\n      let l = fn (x : Int) -> match println(\"x\") do _ -> u + x end\n      A(l)\n    end\n  end\n  mod M3 do\n    type T = A(Int)\n    fn m3() do A(2) end\n  end\n  fn main() do\n    let r = fn () -> M2.run(M2.mkp(1))\n    (r, M3.m3())\n  end"
   in
   str "a constructor shared by two types of one name" "IO.Console" (set_at r "fn () -> M2.run")
 
@@ -503,7 +503,7 @@ let test_scoped_misplaced () =
 (* A function with a `scoped` callback parameter of the test's own, so these
    cases do not depend on which stdlib functions carry the marker. *)
 let opener =
-  "  fn opening(p : String, body : scoped File.Handle -> a) : Result(Result(a, File.FileError), CapError) do\n\
+  "  fn opening(p : String, body : scoped File.Handle -> a needs c) : Result(Result(a, File.FileError), CapError) needs c do\n\
   \    File.with_open(p, body)\n\
   \  end\n"
 
@@ -979,6 +979,391 @@ let signature_cases =
         \  fn main() do () end"
         "capture_exceeds_signature" [ "`compose`" ] ) ]
 
+
+(* Phase 8c-2: a bare position in a public signature captures nothing, and a
+   public function lists in its clause every variable whose value it runs. *)
+let forge_exe = Filename.concat exe_dir "../forge/bin/main.exe"
+
+(* [forge fix] on [body], then [march --check] on what it wrote: the fixed
+   source and the check's exit code and output. *)
+let fixed (body : string) : string * int * string =
+  let d = Lazy.force work_dir in
+  incr counter;
+  let src = Printf.sprintf "mod T%d do\n  needs IO\n%s\nend\n" !counter body in
+  let sub = Filename.concat d (Printf.sprintf "fix%d" !counter) in
+  Sys.mkdir sub 0o755;
+  let file = Filename.concat sub "m.march" in
+  Out_channel.with_open_bin file (fun oc -> output_string oc src);
+  let home = Filename.quote (Filename.concat d "home") in
+  ignore
+    (Sys.command
+       (Printf.sprintf "cd %s && HOME=%s MARCH_BIN=%s %s fix %s > %s 2>&1" (Filename.quote sub) home
+          (Filename.quote compiler_exe) (Filename.quote forge_exe) (Filename.quote sub)
+          (Filename.quote (file ^ ".fix"))));
+  let after = In_channel.with_open_bin file In_channel.input_all in
+  let out = file ^ ".out" in
+  let rc =
+    Sys.command
+      (Printf.sprintf "cd %s && HOME=%s %s --check %s > %s 2>&1" (Filename.quote sub) home
+         (Filename.quote compiler_exe) (Filename.quote file) (Filename.quote out))
+  in
+  (after, rc, In_channel.with_open_bin out In_channel.input_all)
+
+let fixes_to (body : string) (want : string list) () =
+  let after, rc, out = fixed body in
+  List.iter
+    (fun frag -> Alcotest.(check bool) (Printf.sprintf "the fixed source has %S:\n%s" frag after) true (contains after frag))
+    want;
+  Alcotest.(check int) ("the fixed source checks clean:\n" ^ out ^ "\n-- source --\n" ^ after) 0 rc
+
+let reads_in (n : string) = "match report(\"x\") do\n      Ok(_) -> " ^ n ^ "\n      Err(_) -> 0\n    end"
+
+(* Two packages, each with its own forge.toml: [dep] on MARCH_LIB_PATH and
+   [app] the entry.  The exit code and output of checking the entry. *)
+let two_packages ?(cmd = "--check") ~(dep : string) ~(app : string) () : int * string =
+  let d = Lazy.force work_dir in
+  incr counter;
+  let root = Filename.concat d (Printf.sprintf "pkgs%d" !counter) in
+  let mk p = Sys.mkdir p 0o755 in
+  let write f text = Out_channel.with_open_bin f (fun oc -> output_string oc text) in
+  mk root;
+  List.iter (fun x -> mk (Filename.concat root x)) [ "dep"; "dep/lib"; "app" ];
+  write (Filename.concat root "dep/forge.toml") "[package]\nname = \"dep\"\n";
+  write (Filename.concat root "app/forge.toml") "[package]\nname = \"app\"\n";
+  write (Filename.concat root "dep/lib/dep.march") dep;
+  let main = Filename.concat root "app/main.march" in
+  write main app;
+  let out = main ^ ".out" in
+  let rc =
+    Sys.command
+      (Printf.sprintf "cd %s && HOME=%s MARCH_LIB_PATH=%s %s %s %s > %s 2>&1" (Filename.quote root)
+         (Filename.quote (Filename.concat d "home")) (Filename.quote (Filename.concat root "dep/lib"))
+         (Filename.quote compiler_exe) cmd (Filename.quote main) (Filename.quote out))
+  in
+  (rc, In_channel.with_open_bin out In_channel.input_all)
+
+let dep_lib =
+  "mod Dep do\n\
+  \  needs IO\n\
+  \  fn each(f : Int -> Int needs c, x : Int) : Int do f(x) end\n\
+  \  fn apply(f : Int -> Int, x : Int) : Int do f(x) end\n\
+  \  fn run() : Int do apply(fn n -> do\n\
+  \    println(\"x\")\n\
+  \    n\n\
+  \  end, 1) end\n\
+  end\n"
+
+let dep_app = "mod Main do\n  needs IO\n  fn main() do\n    println(int_to_string(Dep.run()))\n  end\nend\n"
+
+let test_dependency_warns () =
+  let rc, out = two_packages ~dep:dep_lib ~app:dep_app () in
+  Alcotest.(check int) ("a dependency's findings do not fail the build:\n" ^ out) 0 rc;
+  List.iter
+    (fun frag -> Alcotest.(check bool) (Printf.sprintf "the output has %S:\n%s" frag out) true (contains out frag))
+    [ "WARNING"; "[capture_unlisted_call]"; "[capture_into_pure]" ]
+
+let test_call_into_dependency_warns () =
+  (* `Dep.apply`'s bare parameter is the dependency's to change: the call in
+     the entry package that passes it a capturing function warns. *)
+  let rc, out =
+    two_packages ~dep:dep_lib
+      ~app:
+        "mod Main do\n\
+        \  needs IO\n\
+        \  fn main() do\n\
+        \    println(int_to_string(Dep.apply(fn n -> do\n\
+        \      println(\"y\")\n\
+        \      n\n\
+        \    end, 1)))\n\
+        \  end\n\
+        end\n" ()
+  in
+  Alcotest.(check int) ("a call held to a dependency's signature does not fail the build:\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("the call site warns:\n" ^ out) true
+    (contains out "`f` of `Dep.apply` takes a function that captures nothing")
+
+let test_dependency_warns_under_check () =
+  (* `march check FILE` returns before the default path's argument handling:
+     the check command records its entry file itself. *)
+  let rc, out = two_packages ~cmd:"check" ~dep:dep_lib ~app:dep_app () in
+  Alcotest.(check int) ("`march check`: a dependency's findings do not fail it:\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("the output warns:\n" ^ out) true (contains out "[capture_into_pure]")
+
+(* A topology program's generated work-entry adapters
+   (`__offer_work_start_<Role>`, file `<work-entry>`) have bare parameter
+   types the program never wrote: they are not held to rule 2 (two-node CI,
+   2026-12-01). *)
+(* A seed env shared by many checks (the LSP's cached stdlib env, a test
+   harness) must not collect each check's function bodies: [fn_row_bodies]
+   appends per name, and the capture pass walks every body it holds, so each
+   check of the same file grew slower than the last (property tests went from
+   4 s to over 20 minutes once 8c-2 ran the pass on every bare arrow). *)
+let test_seed_env_keeps_no_bodies () =
+  let module Tc = March_typecheck.Typecheck in
+  let seed_src = "mod Seed do\n  fn twice(n : Int) : Int do n + n end\nend" in
+  let (_, _, seed) = Tc.check_module_full (Test_helpers.parse_and_desugar seed_src) in
+  let seed_bodies = Hashtbl.length seed.Tc.fn_row_bodies in
+  let src =
+    "mod Main do\n  fn make_adder(base : Int) : Int -> Int do\n    fn x -> x + base\n  end\n  fn main() do\n    let f = make_adder(1)\n    f(2)\n  end\nend"
+  in
+  let bodies () =
+    let (_, _, env) = Tc.check_module_full ~seed_env:seed (Test_helpers.parse_and_desugar src) in
+    Hashtbl.fold (fun _ bs n -> n + List.length bs) env.Tc.fn_row_bodies 0
+  in
+  let first = bodies () in
+  let _ = bodies () in
+  let third = bodies () in
+  Alcotest.(check int) "the third check holds as many bodies as the first" first third;
+  Alcotest.(check int) "the seed's own table is untouched" seed_bodies (Hashtbl.length seed.Tc.fn_row_bodies)
+
+let test_generated_work_entry_exempt () =
+  let d = Lazy.force work_dir in
+  incr counter;
+  let sub = Filename.concat d (Printf.sprintf "topo%d" !counter) in
+  Sys.mkdir sub 0o755;
+  let topo = Filename.concat sub "topology.json" in
+  Out_channel.with_open_bin topo (fun oc ->
+      output_string oc
+        {|{ "version": 1, "env": null, "sources": ["topology.toml"], "roles": [],
+  "pools": [ { "name": "main", "start": "CtlApp.start", "serves": [], "serves_all": false, "initiates": null,
+               "caps": null, "isolate": false, "public": [], "main": null, "replicas": null, "hosts": [] } ],
+  "drain": { "soft_ms": 2000, "hard_ms": 5000 }, "backend": null,
+  "control": { "candidates": "control", "port": 7947 } }|});
+  let app = Filename.concat sub "ctl_app.march" in
+  (* Beside the executable when dune staged it, else in the source tree
+     (scripts/run-tests.sh runs the executable from the repo root). *)
+  let fixture =
+    List.find Sys.file_exists
+      [ Filename.concat exe_dir "two_node/control_plane/app.march";
+        Filename.concat exe_dir "../../../test/two_node/control_plane/app.march" ]
+  in
+  let src = In_channel.with_open_bin fixture In_channel.input_all in
+  Out_channel.with_open_bin app (fun oc -> output_string oc src);
+  let out = app ^ ".out" in
+  let rc =
+    Sys.command
+      (Printf.sprintf "cd %s && HOME=%s %s --check --topology %s ctl_app.march > %s 2>&1" (Filename.quote sub)
+         (Filename.quote (Filename.concat d "home")) (Filename.quote compiler_exe) (Filename.quote topo)
+         (Filename.quote out))
+  in
+  let out = In_channel.with_open_bin out In_channel.input_all in
+  Alcotest.(check int) ("the control-plane app checks clean:\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("no capture finding:\n" ^ out) false (contains out "[capture_")
+
+let test_entry_package_errors () =
+  let rc, out =
+    two_packages ~dep:"mod Dep do\n  fn one() : Int do 1 end\nend\n"
+      ~app:
+        "mod Main do\n\
+        \  needs IO\n\
+        \  fn each(f : Int -> Int needs c, x : Int) : Int do f(x) end\n\
+        \  fn main() do\n\
+        \    println(int_to_string(each(fn n -> n + Dep.one(), 1)))\n\
+        \  end\n\
+        end\n" ()
+  in
+  Alcotest.(check int) ("the entry package's own finding is an error:\n" ^ out) 1 rc;
+  Alcotest.(check bool) ("the output has the slug:\n" ^ out) true (contains out "[capture_unlisted_call]")
+
+let bare_cases =
+  [ ( "a capturing closure into a bare parameter",
+      finds
+        (reads_a_file
+         ^ "  fn apply(f : Int -> Int, x : Int) : Int do f(x) end\n"
+         ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ", 1)"))
+        "capture_into_pure"
+        [ "`f` of `apply` takes a function that captures nothing, but this one captures `IO.FileRead`";
+          "calls `report`"; "fn apply(f : Int -> Int needs c, x : Int)" ] );
+    ( "a pure closure into a bare parameter",
+      clean
+        ("  fn apply(f : Int -> Int, x : Int) : Int do f(x) end\n"
+         ^ main_of "    let k = 3\n    let _ = apply(fn n -> n + k, 1)") );
+    ( "a capturing value into a bare data-type parameter",
+      finds
+        ("  type Client = Client(String -> Result(String, String))\n" ^ reads_a_file
+         ^ "  fn size(c : Client) : Int do 1 end\n"
+         ^ main_of "    let _ = size(Client(fn c -> report(c)))")
+        "capture_into_pure"
+        [ "`c` of `size` takes a `Client` that captures nothing, but this one captures `IO.FileRead`" ] );
+    ( "a bare arrow inside a type argument",
+      finds
+        (reads_a_file
+         ^ "  fn run_all(fs : List(Int -> Int)) : Int do 0 end\n"
+         ^ main_of ("    let _ = run_all([fn n -> " ^ reads_in "n" ^ "])"))
+        "capture_into_pure" [ "`fs` of `run_all`" ] );
+    ( "a type-variable parameter stays parametric",
+      clean
+        (reads_a_file
+         ^ "  fn keep(x : a) : a do x end\n"
+         ^ main_of ("    let g = keep(fn n -> " ^ reads_in "n" ^ ")\n    let _ = g(1)")) );
+    ( "an unannotated public parameter stays inferred",
+      clean
+        (reads_a_file
+         ^ "  fn apply(f, x : Int) : Int do f(x) end\n"
+         ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ", 1)")) );
+    ( "a capture variable accepts a capturing closure",
+      clean
+        (reads_a_file
+         ^ "  fn apply(f : Int -> Int needs c, x : Int) : Int needs c do f(x) end\n"
+         ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ", 1)")) );
+    ( "a bare result type captures nothing",
+      finds
+        ("  type Client = Client(String -> Result(String, String))\n" ^ reads_a_file
+         ^ "  fn new() : Client do Client(fn c -> report(c)) end\n  fn main() do () end")
+        "capture_exceeds_signature"
+        [ "`new`'s result type `Client` means a `Client` that captures nothing, but the value it returns reaches `IO.FileRead`";
+          "write `(Client needs IO.FileRead)`" ] );
+    ( "a bare arrow result that captures a parameter",
+      finds
+        "  fn twice(f : Int -> Int needs c) : Int -> Int do fn x -> f(f(x)) end\n  fn main() do () end"
+        "capture_exceeds_signature" [ "also runs what `f` carries" ] );
+    ( "a bare result that captures nothing",
+      clean "  fn inc() : Int -> Int do fn x -> x + 1 end\n  fn main() do () end" );
+    ( "a function that runs a variable its clause does not list",
+      finds
+        "  fn each(f : Int -> Int needs c, x : Int) : Int do f(x) end\n  fn main() do () end"
+        "capture_unlisted_call"
+        [ "`each` runs `f`, which may use what `c` stands for, but `each`'s needs clause does not list `c`" ] );
+    ( "a clause that lists it",
+      clean "  fn each(f : Int -> Int needs c, x : Int) : Int needs c do f(x) end\n  fn main() do () end" );
+    ( "a clause with scopes and the variable",
+      clean
+        "  fn each(f : Int -> Int needs c, x : Int) : Int needs IO.Console, c do\n\
+        \    println(\"x\")\n\
+        \    f(x)\n\
+        \  end\n\
+        \  fn main() do () end" );
+    ( "forwarding the parameter runs it too",
+      finds
+        "  fn each(xs : List(Int), f : Int -> Int needs c) : List(Int) do List.map(xs, f) end\n  fn main() do () end"
+        "capture_unlisted_call" [ "`each` runs `f`" ] );
+    ( "forwarding with the variable listed",
+      clean
+        "  fn each(xs : List(Int), f : Int -> Int needs c) : List(Int) needs c do List.map(xs, f) end\n  fn main() do () end" );
+    ( "returning the parameter is not running it",
+      clean "  fn id_fn(f : Int -> Int needs c) : (Int -> Int needs c) do f end\n  fn main() do () end" );
+    ( "a scoped callback with a capture variable",
+      clean
+        "  fn opening(p : String, body : scoped File.Handle -> a needs c) : Result(Result(a, File.FileError), CapError) needs c do\n\
+        \    File.with_open(p, body)\n\
+        \  end\n\
+        \  fn main() do\n\
+        \    let _ = opening(\"x\", fn h ->\n\
+        \      let t = Authority.must(Task.async(fn () -> File.read_line(h)))\n\
+        \      Task.await(t))\n\
+        \    ()\n\
+        \  end" );
+    ( "a two-argument callback's set covers the whole chain",
+      clean
+        "  fn fold(f : Int -> Int -> Int needs c, x : Int) : Int needs c do f(x, x) end\n\
+        \  fn main() do\n\
+        \    let _ = fold(fn (a, b) -> do\n\
+        \      println(\"x\")\n\
+        \      a + b\n\
+        \    end, 1)\n\
+        \    ()\n\
+        \  end" );
+    ( "a private function is inferred",
+      clean
+        (reads_a_file
+         ^ "  pfn apply(f, x : Int) : Int do f(x) end\n"
+         ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ", 1)")) );
+    ( "forge fix adds a variable to the parameter and the clause",
+      fixes_to
+        (reads_a_file
+         ^ "  fn apply(f : Int -> Int, x : Int) : Int do f(x) end\n"
+         ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ", 1)"))
+        [ "fn apply(f : Int -> Int needs c, x : Int) : Int needs c do" ] );
+    ( "forge fix adds the variable to an existing clause",
+      fixes_to
+        "  fn each(f : Int -> Int needs c, x : Int) : Int needs IO.Console do\n\
+        \    println(\"x\")\n\
+        \    f(x)\n\
+        \  end\n\
+        \  fn main() do () end"
+        [ ": Int needs IO.Console, c do" ] );
+    ( "forge fix writes the result's set",
+      fixes_to
+        ("  type Client = Client(String -> Result(String, String))\n" ^ reads_a_file
+         ^ "  fn new() : Client do Client(fn c -> report(c)) end\n  fn main() do () end")
+        [ "fn new() : (Client needs IO.FileRead) do" ] );
+    ( "forge fix names a parameter's variable in the result",
+      fixes_to
+        "  fn twice(f : Int -> Int needs c) : Int -> Int do fn x -> f(f(x)) end\n  fn main() do () end"
+        [ "fn twice(f : Int -> Int needs c) : (Int -> Int needs c) do" ] );
+    ( "forge fix picks a fresh name per parameter",
+      fixes_to
+        (reads_a_file
+         ^ "  fn both(f : Int -> Int, g : Int -> Int, x : Int) : Int do f(g(x)) end\n"
+         ^ main_of ("    let _ = both(fn n -> " ^ reads_in "n" ^ ", fn n -> " ^ reads_in "n" ^ ", 1)"))
+        [ "fn both(f : Int -> Int needs c, g : Int -> Int needs c2, x : Int) : Int needs c, c2 do" ] );
+    ( "no result fix while the value runs an unannotated parameter",
+      fun () ->
+        (* `f` has no written type, so no set can name it: a fix writing only
+           `IO.FileRead` would still be rejected (test/session's `mailbox`). *)
+        let rc, out =
+          march
+            (reads_a_file
+             ^ "  fn wrap(f) : Int -> Int do\n\
+               \    fn x ->\n\
+               \      let _ = report(\"a\")\n\
+               \      f(x)\n\
+               \  end\n\
+               \  fn main() do () end")
+        in
+        Alcotest.(check int) ("rejected:\n" ^ out) 1 rc;
+        Alcotest.(check bool) ("names the parameter:\n" ^ out) true
+          (contains out "Give `f` a capture variable");
+        Alcotest.(check bool) ("offers no machine fix:\n" ^ out) false (contains out "`forge fix` applies it") );
+    ( "forge fix writes a set of several scopes in parentheses",
+      fixes_to
+        (reads_a_file
+         ^ "  fn mk() : Int -> Int do\n\
+           \    fn x ->\n\
+           \      let _ = println(\"x\")\n\
+           \      " ^ reads_in "x" ^ "\n\
+           \  end\n\
+           \  fn main() do () end")
+        [ "fn mk() : (Int -> Int needs (IO.Console, IO.FileRead)) do" ] ) ]
+
+(* Where a fix's edits land: never in another declaration, and inside the
+   parameter's type (whole-branch review, 2026-12-01). *)
+let placement_cases =
+  [ ( "a guarded function's fix does not edit the next function",
+      fun () ->
+        let after, _, _ =
+          fixed
+            "  fn greeter(n : Int) : Int -> Int when n > 0 do\n\
+            \    fn x ->\n\
+            \      let _ = println(\"hi\")\n\
+            \      x + n\n\
+            \  end\n\
+            \  fn twice(x : Int) : Int do\n\
+            \    x * 2\n\
+            \  end\n\
+            \  fn main() do () end"
+        in
+        Alcotest.(check bool) ("`twice` is untouched:\n" ^ after) true (contains after "  fn twice(x : Int) : Int do\n") );
+    ( "a default-argument function's fix does not edit the next function",
+      fun () ->
+        let after, _, _ =
+          fixed
+            "  fn each_one(xs : List(Int), f : Int -> Int needs c, k : Int \\\\ 1) : Int do\n\
+            \    List.length(List.map(xs, f)) + k\n\
+            \  end\n\
+            \  fn helper(x : Int) : Int do\n\
+            \    x\n\
+            \  end\n\
+            \  fn main() do () end"
+        in
+        Alcotest.(check bool) ("`helper` is untouched:\n" ^ after) true (contains after "  fn helper(x : Int) : Int do\n") );
+    ( "a trailing comment after the type",
+      fixes_to
+        (reads_a_file
+         ^ "  fn apply(\n    f : Int -> Int -- the callback\n  ) : Int do f(1) end\n"
+         ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ")"))
+        [ "f : Int -> Int needs c -- the callback" ] ) ]
+
 let tests =
   [ ( "captures",
       [ Alcotest.test_case "a pure lambda" `Quick test_lam_pure;
@@ -1031,4 +1416,15 @@ let tests =
         Alcotest.test_case "a crash in the pass is an internal compiler error" `Quick test_pass_crash_is_an_ice;
         Alcotest.test_case "an impl method is checked" `Quick test_escape_in_impl_method ] );
     ("review", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) review_cases);
-    ("written signatures", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) signature_cases) ]
+    ("written signatures", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) signature_cases);
+    ("bare signatures", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) bare_cases);
+    ( "dependency code",
+      [ Alcotest.test_case "a dependency's findings are warnings" `Quick test_dependency_warns;
+        Alcotest.test_case "a call held to a dependency's signature warns" `Quick test_call_into_dependency_warns;
+        Alcotest.test_case "the entry package's are errors" `Quick test_entry_package_errors;
+        Alcotest.test_case "a dependency warns under `march check`" `Quick test_dependency_warns_under_check;
+        Alcotest.test_case "a topology's generated work-entry adapters are exempt" `Quick
+          test_generated_work_entry_exempt;
+        Alcotest.test_case "a shared seed env collects no earlier check's bodies" `Quick
+          test_seed_env_keeps_no_bodies ] );
+    ("fix placement", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) placement_cases) ]

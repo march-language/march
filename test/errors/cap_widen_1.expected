@@ -59,9 +59,7 @@ help: request it with a `needs` clause: `fn main() needs IO do`.
     fix (`forge fix` applies it):
 
 27 -   fn main(cap : Cap(IO)) do
-27 +   fn main() do
-27 -   fn main(cap : Cap(IO)) do
-27 +   fn main(cap : Cap(IO)) needs IO do
+27 +   fn main() needs IO do
 
     run `march --explain deprecated_main_cap`
 

@@ -100,7 +100,7 @@ mod ClosureStripApp do
   needs IO.Console
   needs IO.FileRead
 
-  fn apply1(f : (String) -> a, p : String) : a do
+  fn apply1(f : (String) -> a needs c, p : String) : a needs c do
     f(p)
   end
 

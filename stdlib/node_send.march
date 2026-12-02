@@ -305,7 +305,7 @@ mod NodeSend do
         if Node.tag_is(d, "Chat.Msg") do Ok(()) else Err("no host for " ++ d.type_tag) end)
   """
   @[stdlib_internal]
-  fn serve_one(fd : Int, my_creation : Int, dispatch : Delivery -> Result((), String)) : Result((), String) do
+  fn serve_one(fd : Int, my_creation : Int, dispatch : Delivery -> Result((), String) needs c) : Result((), String) needs c do
     serve_one_reply(fd, fd, my_creation, dispatch)
   end
 
@@ -316,7 +316,7 @@ mod NodeSend do
   against [reply_fd].
   """
   @[stdlib_internal]
-  fn serve_one_reply(fd : Int, reply_fd : Int, my_creation : Int, dispatch : Delivery -> Result((), String)) : Result((), String) do
+  fn serve_one_reply(fd : Int, reply_fd : Int, my_creation : Int, dispatch : Delivery -> Result((), String) needs c) : Result((), String) needs c do
     match NetKernel.recv_frame(fd, Nil) do
       Err(e) -> Err(e)
       Ok(fr) ->
@@ -336,7 +336,7 @@ mod NodeSend do
   `Err` only when writing that reply fails.
   """
   @[stdlib_internal]
-  fn handle_frame(frame : List(Int), reply_fd : Int, my_creation : Int, dispatch : Delivery -> Result((), String)) : Result((), String) do
+  fn handle_frame(frame : List(Int), reply_fd : Int, my_creation : Int, dispatch : Delivery -> Result((), String) needs c) : Result((), String) needs c do
     match decode_msg(frame) do
       Err(_) -> Ok(())
       Ok(d) ->

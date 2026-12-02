@@ -19,7 +19,7 @@ mod RestrictTaskInherits do
 
   let probe_l = fn () -> verdict(File.exists("/etc/hosts"))
 
-  fn run(f : () -> String) : String do
+  fn run(f : () -> String needs c) : String needs c do
     match Task.async(f) do
     Err(e) -> "spawn: " ++ Authority.describe(e)
     Ok(t) ->
@@ -36,7 +36,7 @@ mod RestrictTaskInherits do
     end
   end
 
-  fn mk() : String -> String do
+  fn mk() : (String -> String needs (IO.FileRead("/etc/hosts"), IO.FileRead("/srv/"), IO.Spawn)) do
     restrict IO.FileRead("/srv/"), IO.Spawn do
       fn p -> run(probe_l) ++ " / " ++ run(fn () -> verdict(File.exists(p)))
     end

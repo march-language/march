@@ -22,11 +22,11 @@ mod RestrictUnitAdmitsNothing do
     end
   end
 
-  fn call_with(f : String -> String, kind : String) : String do
+  fn call_with(f : String -> String needs c, kind : String) : String needs c do
     f(kind)
   end
 
-  fn nothing(handed : String -> String) : (String -> String, String) do
+  fn nothing(handed : String -> String needs c) : ((String -> String, String) needs IO) needs c do
     restrict () do
       let made = fn k -> probe(k)
       (made, made("IO.FileRead") ++ " | " ++ made("IO.Process")

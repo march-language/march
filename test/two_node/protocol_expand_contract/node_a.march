@@ -58,8 +58,8 @@ mod ProtocolSplit do
     Authority.must(Vault.open("split_session_starts"))
   end
 
-  fn start_session(h : Cap(ClusterNode.Live), sid : String, abandoned : Int -> Bool)
-      : Result(Session.Outcome, SessionNode.RunError) do
+  fn start_session(h : Cap(ClusterNode.Live), sid : String, abandoned : Int -> Bool needs c)
+      : Result(Session.Outcome, SessionNode.RunError) needs c do
     SessionNode.start_offered_role(h, "Order", Order_Msg.role_names(),
       Order_Msg.role_Shop(), Order_Msg.peers_Shop(), sid, abandoned, fn _ -> (), fn s -> do
         let _ = shop(s, Order_Shop.register(s, 0))
@@ -67,7 +67,7 @@ mod ProtocolSplit do
       end)
   end
 
-  fn open_shop(h : Cap(ClusterNode.Live), fp : String) : Result(SessionNode.Offer, SessionNode.RunError) do
+  fn open_shop(h : Cap(ClusterNode.Live), fp : String) : (Result(SessionNode.Offer, SessionNode.RunError) needs IO) do
     let callbacks = starts()
     SessionNode.offer_work_role(h, "Order", fp, Order_Msg.role_names(), Order_Msg.compat_by_role(),
       Order_Msg.role_Shop(), 64, fn (sid, abandoned) ->

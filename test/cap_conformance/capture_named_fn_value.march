@@ -19,11 +19,11 @@ mod CaptureNamedFnValue do
     probe_read(p)
   end
 
-  fn value_inside() : String -> String needs IO.FileRead("/srv/") do
+  fn value_inside() : (String -> String needs IO.FileRead("/srv/")) needs IO.FileRead("/srv/") do
     probe_read
   end
 
-  fn call_inside(f : String -> String, p : String) : String needs IO.FileRead("/srv/") do
+  fn call_inside(f : String -> String needs c, p : String) : String needs IO.FileRead("/srv/"), c do
     f(p)
   end
 

@@ -727,6 +727,28 @@ let render_fix_block ~src (f : fix) : string =
         | FReplace { span; _ } -> (span.March_ast.Ast.start_line, span.March_ast.Ast.start_col)
         | FMulti _ -> (0, 0) in
       (k, e)) (fix_edits f.edit)) |> List.map snd in
+  (* Single-line replaces on one line show as ONE changed line, every edit
+     applied: a parameter's set and the clause in one header, say. *)
+  let one_line = function
+    | FReplace { span; _ } -> span.March_ast.Ast.start_line = span.March_ast.Ast.end_line
+    | _ -> false in
+  let line_of = function FReplace { span; _ } -> span.March_ast.Ast.start_line | _ -> 0 in
+  let merged = List.filter (fun e ->
+      one_line e && List.length (List.filter (fun e' -> one_line e' && line_of e' = line_of e) edits) > 1) edits in
+  let edits = List.filter (fun e -> not (List.memq e merged)) edits in
+  let merged_rows =
+    List.concat_map (fun l ->
+        let es = List.filter (fun e -> line_of e = l) merged in
+        let col = function FReplace { span; _ } -> span.March_ast.Ast.start_col | _ -> 0 in
+        let es = List.sort (fun a b -> compare (col b) (col a)) es in
+        let after = List.fold_left (fun line -> function
+            | FReplace { span; text } ->
+              let clamp c = max 0 (min c (String.length line)) in
+              let sc = clamp span.March_ast.Ast.start_col and ec = clamp span.March_ast.Ast.end_col in
+              String.sub line 0 sc ^ text ^ String.sub line ec (String.length line - ec)
+            | _ -> line) (get l) es in
+        [ (l, '-', get l); (l, '+', after) ])
+      (List.sort_uniq compare (List.map line_of merged)) in
   let rows = List.concat_map (function
       | FInsert { after_line; text } ->
         (if after_line >= 1 then [ (after_line, '|', get after_line) ] else [])
@@ -744,6 +766,7 @@ let render_fix_block ~src (f : fix) : string =
         List.init (max 0 (el - sl + 1)) (fun i -> (sl + i, '-', get (sl + i)))
         @ List.mapi (fun i l -> (sl + i, '+', l)) (String.split_on_char '\n' joined)
       | FMulti _ -> []) edits in
+  let rows = List.stable_sort (fun (a, _, _) (b, _, _) -> compare a b) (rows @ merged_rows) in
   if rows = [] then ""
   else
     let w = List.fold_left (fun m (k, _, _) -> max m (String.length (string_of_int k))) 1 rows in

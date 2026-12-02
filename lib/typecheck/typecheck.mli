@@ -462,4 +462,4 @@ val check_letstar_repl : env -> Ast.pattern -> Ast.expr -> env
     Adds no diagnostic.  See [Capture]. *)
 val capture_analyse :
   ?unsound:[ `Drop_callee_effect | `Drop_arg_flow | `Narrow_values | `Escape ] ->
-  ?all:bool -> env -> Ast.decl list -> Capture.result
+  ?all:bool -> ?migrate:bool -> env -> Ast.decl list -> Capture.result

@@ -1,0 +1,11 @@
+mod Main do
+  needs IO
+
+  fn twice(f : Int -> Int needs c, x : Int) : Int do
+    f(f(x))
+  end
+
+  fn main() do
+    println(int_to_string(twice(fn n -> n + 1, 1)))
+  end
+end

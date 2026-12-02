@@ -219,7 +219,7 @@ mod SortedSet do
       march> SortedSet.is_empty(SortedSet.new(compare))
       true
   """
-  fn new(cmp : a -> a -> Int) : {cmp: a -> a -> Int, tree: AvlTree(a)} do
+  fn new(cmp : a -> a -> Int needs c) : ({cmp: a -> a -> Int, tree: AvlTree(a)} needs c) do
     {cmp: cmp, tree: AvlLeaf}
   end
 
@@ -287,7 +287,7 @@ mod SortedSet do
       march> SortedSet.to_list(SortedSet.from_list([3, 1, 2, 3, 1], compare))
       [1, 2, 3]
   """
-  fn from_list(items : List(a), cmp : a -> a -> Int) : {cmp: a -> a -> Int, tree: AvlTree(a)} do
+  fn from_list(items : List(a), cmp : a -> a -> Int needs c) : ({cmp: a -> a -> Int, tree: AvlTree(a)} needs c) needs c do
     List.fold_left(items, new(cmp), fn (s, v) -> add(s, v))
   end
 
@@ -381,7 +381,7 @@ mod SortedSet do
       march> SortedSet.fold(SortedSet.from_list([3, 1, 2], compare), 0, fn (acc, x) -> acc * 10 + x)
       123
   """
-  fn fold(s : {cmp: a -> a -> Int, tree: AvlTree(a)}, acc : b, f : b -> a -> b) : b do
+  fn fold(s : {cmp: a -> a -> Int, tree: AvlTree(a)}, acc : b, f : b -> a -> b needs c) : b needs c do
     tree_fold(s.tree, acc, f)
   end
 

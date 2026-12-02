@@ -39,7 +39,7 @@ mod NodeRpc do
       let t = NodeRpc.enroll(NodeRpc.empty(), "Math", "double",
         { sig_hash: sh, impl_hash: ih, invoke: fn args -> Ok(args) })
   """
-  fn enroll(t : Targets, module_name : String, fn_name : String, target : Target) : Targets do
+  fn enroll(t : Targets needs c, module_name : String, fn_name : String, target : Target) : (Targets needs (IO, c)) needs c do
     match t do
       Targets(m) -> Targets(Map.insert(m, target_key(module_name, fn_name), target, Map.str_cmp))
     end
@@ -61,7 +61,7 @@ mod NodeRpc do
   mismatch `TypeMismatch`. This makes `NodeCall.serve_one(NodeRpc.empty(),
   fd)` work for any module that defines remote stubs.
   """
-  fn handle_request(t : Targets, req : CallRequest) : CallReply do
+  fn handle_request(t : Targets needs c, req : CallRequest) : CallReply needs c do
     match t do
       Targets(m) ->
         match Map.get(m, target_key(req.fref.module_name, req.fref.fn_name), Map.str_cmp) do
@@ -98,7 +98,7 @@ mod NodeRpc do
   (`handle_request`). None for a frame that does not decode as a
   `CallRequest`: the sender framed garbage, so there is nothing to answer.
   """
-  fn handle_frame(t : Targets, bytes : List(Int)) : Option(CallReply) do
+  fn handle_frame(t : Targets needs c, bytes : List(Int)) : Option(CallReply) needs c do
     match RemoteCall.decode_request(bytes) do
       Err(_)  -> None
       Ok(req) -> Some(handle_request(t, req))

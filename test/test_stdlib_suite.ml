@@ -12332,7 +12332,7 @@ let frame_pin_src version =
   "mod Main do\nneeds IO\n" ^ count ^ "actor Probe do\n" ^ state
   ^ "\non Tick() do\nprintln(\"fresh-\" ++ int_to_string(calc()))\nstate\nend\non_stop do\n"
   ^ stop ^ "\nend\nend\n" ^ migration
-  ^ "fn hold_frame(done : String, step : Int -> ()) : () do\nif Authority.must(File.exists(done)) do () else\nstep(0)\nhold_frame(done, step)\nend\nend\n"
+  ^ "fn hold_frame(done : String, step : Int -> () needs c) : () needs c do\nif Authority.must(File.exists(done)) do () else\nstep(0)\nhold_frame(done, step)\nend\nend\n"
   ^ "fn main() needs IO do\nlet a = spawn(Probe)\nprintln(\"frame-ready\")\n"
   ^ "let step = fn mark -> do\nif calc() != 101 do panic(\"old frame crossed ABI\") else () end\nif mark == 1 do Authority.ignore(println(\"old-closure-101\")) else () end\nsend(a, Tick())\nsleep_ms(50)\nend\n"
   ^ "hold_frame(Authority.must(Env.require(\"MARCH_FRAME_FINISH\")), step)\nstep(1)\n"

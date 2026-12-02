@@ -133,7 +133,7 @@ mod Socket do
   control wiring does); otherwise hold a use with `with_raw`.
   """
   @[stdlib_internal]
-  fn raw_fd(s : Socket) : Int do
+  fn raw_fd(s : Socket needs c) : Int do
     let fd = handle_enter(s, kind_tcp())
     if fd == -1 do -1 else
       handle_leave(s)
@@ -219,7 +219,7 @@ mod Socket do
 
       Socket.write(s, "PING\r\n")
   """
-  fn write(s : Socket, data : String) : Result((), SocketError) do
+  fn write(s : Socket needs c, data : String) : Result((), SocketError) needs c do
     with_raw(s, fn fd ->
       match tcp_send_all(fd, data) do
       Ok(_)    -> Ok(())
@@ -246,7 +246,7 @@ mod Socket do
         Err(e) -> println(Socket.error_message(e))
       end
   """
-  fn recv(s : Socket, max_bytes : Int) : Result(String, SocketError) do
+  fn recv(s : Socket needs c, max_bytes : Int) : Result(String, SocketError) needs c do
     with_raw(s, fn fd ->
       let r = match tcp_recv_chunk(fd, max_bytes) do
         Ok(data) -> Ok(data)
@@ -280,7 +280,7 @@ mod Socket do
         other -> other
       end
   """
-  fn recv_timeout(s : Socket, max_bytes : Int, timeout_ms : Int) : Result(String, SocketError) do
+  fn recv_timeout(s : Socket needs c, max_bytes : Int, timeout_ms : Int) : Result(String, SocketError) needs c do
     with_raw(s, fn fd ->
       let r = match tcp_recv_chunk_timeout(fd, max_bytes, timeout_ms) do
         Ok(data) -> Ok(data)
@@ -317,7 +317,7 @@ mod Socket do
       let? _ = Socket.set_recv_timeout(s, 30000)
       Tls.connect(s, ctx, "example.com")
   """
-  fn set_recv_timeout(s : Socket, timeout_ms : Int) : Result((), SocketError) do
+  fn set_recv_timeout(s : Socket needs c, timeout_ms : Int) : Result((), SocketError) do
     with_raw(s, fn fd ->
       match tcp_set_recv_timeout(fd, timeout_ms) do
       Ok(_)    -> Ok(())
@@ -346,7 +346,7 @@ mod Socket do
         Err(e) -> Socket.close(s)
       end
   """
-  fn recv_deadline(s : Socket, max_bytes : Int, timeout_ms : Int) : Result(Option(String), SocketError) do
+  fn recv_deadline(s : Socket needs c, max_bytes : Int, timeout_ms : Int) : Result(Option(String), SocketError) needs c do
     with_raw(s, fn fd ->
       let r = match tcp_recv_timeout(fd, max_bytes, timeout_ms) do
         Ok(data) -> Ok(data)
@@ -369,7 +369,7 @@ mod Socket do
         Err(e) -> println(Socket.error_message(e))
       end
   """
-  fn recv_exact(s : Socket, n : Int) : Result(Bytes, SocketError) do
+  fn recv_exact(s : Socket needs c, n : Int) : Result(Bytes, SocketError) needs c do
     with_raw(s, fn fd ->
       match tcp_recv_exact(fd, n) do
       Ok(b) -> Ok(b)
@@ -384,7 +384,7 @@ mod Socket do
   The address of the peer s is connected to, as a string (`"127.0.0.1"`);
   `Err(SocketError.Closed)` once s is closed.
   """
-  fn peer_addr(s : Socket) : Result(String, SocketError) do
+  fn peer_addr(s : Socket needs c) : Result(String, SocketError) do
     with_raw(s, fn fd -> Ok(tcp_peer_addr(fd)))
   end
 
@@ -393,7 +393,7 @@ mod Socket do
   descriptor is released once every use in flight has returned.
   `Err(SocketError.Closed)` if s was already closed.
   """
-  fn close(s : Socket) : Result((), SocketError) do
+  fn close(s : Socket needs c) : Result((), SocketError) do
     if handle_close(s) do Ok(()) else Err(SocketError.Closed) end
   end
 
@@ -411,7 +411,7 @@ mod Socket do
         let? _ = Socket.write(s, "HEAD / HTTP/1.0\r\n\r\n")
         Socket.recv(s, 4096))
   """
-  fn with_connection(host : String, port : Int, f : scoped Socket -> Result(a, SocketError)) : Result(Result(a, SocketError), CapError) do
+  fn with_connection(host : String, port : Int, f : scoped Socket -> Result(a, SocketError) needs c) : Result(Result(a, SocketError), CapError) needs c do
     let? c = connect(host, port)
     match c do
     Err(e) -> Ok(Err(e))
@@ -452,7 +452,7 @@ mod Socket do
   this one waits, this returns `Err(SocketError.Closed)`; other failures are
   `Err(AcceptFailed(msg))`.
   """
-  fn accept(l : Listener) : Result(Socket, SocketError) do
+  fn accept(l : Listener needs c) : Result(Socket, SocketError) needs c do
     with_listener(l, fn fd ->
       match tcp_accept(fd) do
       Ok(c)    -> Ok(adopt(c))
@@ -464,7 +464,7 @@ mod Socket do
   As `accept`, giving up after timeout_ms with nothing pending:
   `Err(RecvTimeout(timeout_ms))`. timeout_ms <= 0 waits for ever.
   """
-  fn accept_timeout(l : Listener, timeout_ms : Int) : Result(Socket, SocketError) do
+  fn accept_timeout(l : Listener needs c, timeout_ms : Int) : Result(Socket, SocketError) needs c do
     with_listener(l, fn fd ->
       match tcp_accept_timeout(fd, timeout_ms) do
       Ok(c) -> Ok(adopt(c))
@@ -484,7 +484,7 @@ mod Socket do
   you are done with it (`close_listener(l)`, or the accept loop). The
   compiler warns about this case (`listener_closed_early`).
   """
-  fn local_port(l : Listener) : Result(Int, SocketError) do
+  fn local_port(l : Listener needs c) : Result(Int, SocketError) do
     with_listener(l, fn fd ->
       match tcp_local_port(fd) do
       Ok(p)    -> Ok(p)
@@ -496,7 +496,7 @@ mod Socket do
   Stop listening. A task blocked in `accept` on l wakes with `Err(SocketError.Closed)`.
   `Err(SocketError.Closed)` if l was already closed.
   """
-  fn close_listener(l : Listener) : Result((), SocketError) do
+  fn close_listener(l : Listener needs c) : Result((), SocketError) do
     if handle_close(l) do Ok(()) else Err(SocketError.Closed) end
   end
 

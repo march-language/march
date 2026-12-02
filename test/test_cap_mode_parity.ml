@@ -90,7 +90,7 @@ let ceiling_value needs =
   needs IO.Console, IO.FileRead
   mod Inner do
     needs %s
-    fn apply1(f : (String) -> a, p : String) : a do
+    fn apply1(f : (String) -> a needs c, p : String) : a needs c do
       f(p)
     end
     fn go() : () do
