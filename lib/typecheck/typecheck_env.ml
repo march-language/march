@@ -719,7 +719,7 @@ type env = {
       two tables carry. This is the seed the `--check`-side capability ceiling
       ([check_stdlib_mediated_ceiling]) needs: a `Cap(X)` parameter is not a
       body USE (it is handled by Check 1/4), so folding sig caps in here would
-      reintroduce the `fn main(cap : Cap(IO))` false positive that
+      reintroduce the `Cap(IO)`-signature false positive that
       specs/progress/2026-08-08-ceiling-signature-only-fixed.md closed on the
       `--compile` side. Recorded at the BODY-scan call sites only (never the
       sig_caps site), keyed exactly like [cap_closures]. *)

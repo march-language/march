@@ -14135,7 +14135,7 @@ let test_grant_dead_code_is_not_charged () =
 let test_main_signature_accepts_narrow_cap () =
   (* Pre-R1, [Desugar.check_main_signature] accepted exactly Cap(IO); a
      narrow grant must not be rejected at the signature. *)
-  Alcotest.(check bool) "fn main(cap : Cap(IO.Console)) is a legal signature"
+  Alcotest.(check bool) "fn main() needs IO.Console is a legal signature"
     false
     (desugar_has_errors {|mod GrantSig do
       needs IO.Console

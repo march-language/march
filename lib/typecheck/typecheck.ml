@@ -6517,8 +6517,7 @@ let warn_unused_params env (params : Ast.fn_param list) (body : Ast.expr) _fn_sp
      that *is* a capability, not one that merely contains one. This checks
      the DIRECT form only — the same recognition [caps_in_ty] itself uses at
      its own top match arm (`cap_surface_ty.ml`'s `TyCon (con, [arg]) when
-     con.txt = "Cap"`) — so `fn main(cap : Cap(IO.Console))` and every plain
-     `Cap(X)` parameter stay exempt, while a capability merely nested inside
+     con.txt = "Cap"`) — so every plain `Cap(X)` parameter stays exempt, while a capability merely nested inside
      a container or arrow type does not. *)
   let is_cap_ty = function
     | Some (Ast.TyCon (con, [_])) -> con.txt = "Cap"
@@ -10235,7 +10234,7 @@ let () = Typecheck_env.registry_fn_scheme := prebind_fn_scheme
    first check in the capability system that says NO rather than "declare
    it": every earlier check (1b, the ceiling, R3, R2) verifies that the
    MANIFEST is truthful, and a hostile module with a truthful manifest passes
-   them all.  Here, `fn main(cap : Cap(IO.Console))` makes "this program
+   them all.  Here, `fn main() needs IO.Console` makes "this program
    reaches nothing beyond the console" a compile-time property no `needs`
    line can override.
 

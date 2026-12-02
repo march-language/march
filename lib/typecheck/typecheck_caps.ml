@@ -2069,7 +2069,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
      `proof cap X` in mod M auto-covers `needs M.X` so the module needn't repeat itself. *)
   (* Every [Cap(X)] Check 1 is itself separately demanding (below).  Check
      1b's aggregation (further down) must drop any capability already
-     SUBSUMED by one of these — else `fn main(cap : Cap(IO))` demands
+     SUBSUMED by one of these — else a `Cap(IO)` signature demands
      `needs IO` here while Check 1b separately demands `needs IO.Clock`,
      `needs IO.Console`, `needs IO.Random`, ... for the same body: `needs
      IO` alone already covers all of them, so `forge fix` applying both
