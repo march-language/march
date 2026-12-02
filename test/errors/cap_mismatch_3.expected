@@ -4,72 +4,58 @@ exit: 1
 `tidy` takes a `Cap(IO.FileSystem)` parameter, but capability values were retired: a function no longer receives its authority, it uses the current authority, which `main`'s `needs` clause asks for and each operation checks. [cap_param_retired]
 help: remove the parameter and the argument at each call; to state what `tidy` may use, give it a `needs` clause.
 
-9 |   fn tidy(fs : Cap(IO.FileSystem), path : String) : String do
-                   ^^^^^^^^^^^^^^^^^^
+12 |   fn tidy(fs : Cap(IO.FileSystem), path : String) : String do
+                    ^^^^^^^^^^^^^^^^^^
 
 
     fix (`forge fix` applies it):
 
- 9 -   fn tidy(fs : Cap(IO.FileSystem), path : String) : String do
- 9 +   fn tidy(path : String) : String do
-14 -     let _ = tidy(fr, "/tmp/x")
-14 +     let _ = tidy("/tmp/x")
+12 -   fn tidy(fs : Cap(IO.FileSystem), path : String) : String do
+12 +   fn tidy(path : String) : String do
+17 -     let _ = tidy(fr, "/tmp/x")
+17 +     let _ = tidy("/tmp/x")
 
     run `march --explain cap_param_retired`
 
 
--- WARNING: CAPABILITY ------ errors/cap_mismatch_3.march
+-- TYPE MISMATCH ------------ errors/cap_mismatch_3.march
 
-`main` asks for its authority with `Cap` parameters, which are deprecated and will be removed in the next release: a capability value grants nothing since the current authority replaced it. [deprecated_main_cap]
+`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing. Its `Cap` parameters were deprecated in 0.8 and are now removed. [main_signature]
 help: request it with a `needs` clause: `fn main() needs IO.FileRead do`.
 
-13 |   fn main(fr : Cap(IO.FileRead)) do
+16 |   fn main(fr : Cap(IO.FileRead)) do
                     ^^^^^^^^^^^^^^^^
 
 
-    possible fix (a guess: check it before applying it):
+    fix (`forge fix` applies it):
 
-13 -   fn main(fr : Cap(IO.FileRead)) do
-13 +   fn main() do
-13 -   fn main(fr : Cap(IO.FileRead)) do
-13 +   fn main(fr : Cap(IO.FileRead)) needs IO.FileRead do
-
-    run `march --explain deprecated_main_cap`
+16 -   fn main(fr : Cap(IO.FileRead)) do
+16 +   fn main() needs IO.FileRead do
 
 
--- CAPABILITY --------------- errors/cap_mismatch_3.march
+-- TYPE MISMATCH ------------ errors/cap_mismatch_3.march
 
-`tidy` needs file-system access, but `fr` is the file-read capability. [cap_mismatch]
+expected `Cap(IO.FileSystem)` but got `Cap(IO.FileRead)`. [type_mismatch]
 
-14 |     let _ = tidy(fr, "/tmp/x")
+17 |     let _ = tidy(fr, "/tmp/x")
                       ^^
 
-    `IO.FileRead` is a part of `IO.FileSystem`; it does not carry the rest of `IO.FileSystem`.
-    help: give `main` a `Cap(IO.FileSystem)` parameter and pass it to `tidy`.
+    This is argument #1 of `tidy`, its parameter `fs`.
+    The types differ here:
+        Cap(IO.FileRead)
+            ^^^^^^^^^^^ expected `IO.FileSystem`
 
-    `tidy` needs `Cap(IO.FileSystem)`:
+    the expected type comes from here:
 
-14 |     let _ = tidy(fr, "/tmp/x")
+17 |     let _ = tidy(fr, "/tmp/x")
                  ^^^^^^^^^^^^^^^^^^
 
     `fr` was bound here as `Cap(IO.FileRead)`:
 
-13 |   fn main(fr : Cap(IO.FileRead)) do
+16 |   fn main(fr : Cap(IO.FileRead)) do
                ^^
-
-    `main` is granted only `Cap(IO.FileRead)` here:
-
-13 |   fn main(fr : Cap(IO.FileRead)) do
-              ^^^^^^^^^^^^^^^^^^^^^^^
-
-    fix (`forge fix` applies it):
-
-13 -   fn main(fr : Cap(IO.FileRead)) do
-13 +   fn main(fr : Cap(IO.FileRead), _cap_filesystem : Cap(IO.FileSystem)) do
-14 -     let _ = tidy(fr, "/tmp/x")
-14 +     let _ = tidy(_cap_filesystem, "/tmp/x")
+    run `march --explain type_mismatch`
 
 
 
-after fix: exit 1
-This string is never closed: I reached the end of the file inside it. [lex_error]
+after fix: exit 0

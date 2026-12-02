@@ -24,7 +24,7 @@ mod RestrictModuleLevelClosureCapturesNothing do
     end
   end
 
-  fn fn_reader() : String -> String do
+  fn fn_reader() : (String -> String needs IO.FileRead("/srv/")) do
     restrict IO.FileRead("/srv/") do
       fn p -> probe(p)
     end

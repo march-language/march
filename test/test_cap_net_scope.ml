@@ -185,7 +185,7 @@ let test_closure_from_unscoped_main_ok () =
       Ok(_) -> "ok"
       Err(_) -> "err"
     end)|}
-       "    fn run(fetch : String -> String) : String do\n      fetch(\"/x\")\n    end")
+       "    fn run(fetch : String -> String needs c) : String needs c do\n      fetch(\"/x\")\n    end")
 
 let test_unscoped_module_unchecked () =
   accepts "unscoped module, URL from a parameter"

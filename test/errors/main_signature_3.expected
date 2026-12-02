@@ -1,0 +1,18 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/main_signature_3.march
+
+`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing. Its `Cap` parameters were deprecated in 0.8 and are now removed. [main_signature]
+help: request it with a `needs` clause: `fn main() needs IO do`.
+
+12 |   fn main(cap : Cap(IO)) : () do
+                     ^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+12 -   fn main(cap : Cap(IO)) : () do
+12 +   fn main() : () needs IO do
+
+
+
+after fix: exit 0

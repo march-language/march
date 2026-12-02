@@ -352,10 +352,9 @@ let sorted ctx =
    - an [unbound_variable] for `y` on the arm of an [or_pattern_binding]
      error naming `y`: the name is unbound because only some alternatives
      bind it;
-   - [cap_root_broad] while any error outside the capability checks exists:
-     it is advice on a program that does not typecheck yet. [cap_grant] is
-     kept (and sorted after the other errors): hiding it cost a second turn
-     on every program that also forgot the grant (one-turn metric, §M1);
+   - [cap_grant] is kept (and sorted after the other errors): hiding it
+     cost a second turn on every program that also forgot the grant
+     (one-turn metric, §M1);
    - a [cap_ceiling:X] when a [cap_needs:X] error reports the same missing
      `needs` (it points at the use, the ceiling at the module header, and
      the two carry the same fix), or when [import_cap_missing] reports the
@@ -379,8 +378,7 @@ let sorted ctx =
    - an [ambiguous_constructor] hint inside a [send_wrong_actor] error: that
      error already says which actor the bare message resolves to;
    - any advisory HINT on the exact span of an error (§X4): the error is what
-     to fix there, and an advisory stacked on it can contradict its fix (a
-     `cap_root_broad` "narrow `Cap(IO)`" under a `cap_needs` "add `needs IO`");
+     to fix there, and an advisory stacked on it can contradict its fix;
    - a [refinement_unverified] hint on the span of a [lemma_unproved_call]
      warning, which already says the precondition is not proved there; the
      warning takes over the precondition and the reason as one note.
@@ -424,15 +422,6 @@ let suppress_cascades ?(visible = fun (_ : diagnostic) -> true)
      visible one would turn a rejected program into an accepted one. *)
   let is_err d = d.severity = Error && visible d in
   let has_slug sl d = slug_of_code d.code = sl in
-  (* The capability checks' codes: every code naming `cap` (`cap_needs`,
-     `import_cap_missing`, `root_cap_reference`, …) except
-     `linear_captured`, plus the grant and `needs` codes that don't. *)
-  let capability_slug sl =
-    (contains_sub sl "cap" && not (contains_sub sl "captured"))
-    || contains_sub sl "role_grant"
-    || List.mem sl [ Code.extern_needs_foreign; Code.io_not_allowed; Code.unused_needs ] in
-  let non_cap_error =
-    List.exists (fun d -> is_err d && not (capability_slug (slug_of_code d.code))) ds in
   let arity_spans =
     List.filter_map (fun d ->
         if is_err d && has_slug Code.callback_arity_mismatch d then Some d.span else None) ds in
@@ -548,7 +537,6 @@ let suppress_cascades ?(visible = fun (_ : diagnostic) -> true)
                            (o.message :: o.notes))
                     or_pattern_msgs
                 | None -> false))
-        || (sl = Code.cap_root_broad && non_cap_error)
         || (sl = Code.session_state_mismatch && session_errors > 1
             && contains_sub d.message "expected a channel endpoint but got `")
         || (sl = Code.mint_cap_invalid
@@ -727,6 +715,28 @@ let render_fix_block ~src (f : fix) : string =
         | FReplace { span; _ } -> (span.March_ast.Ast.start_line, span.March_ast.Ast.start_col)
         | FMulti _ -> (0, 0) in
       (k, e)) (fix_edits f.edit)) |> List.map snd in
+  (* Single-line replaces on one line show as ONE changed line, every edit
+     applied: a parameter's set and the clause in one header, say. *)
+  let one_line = function
+    | FReplace { span; _ } -> span.March_ast.Ast.start_line = span.March_ast.Ast.end_line
+    | _ -> false in
+  let line_of = function FReplace { span; _ } -> span.March_ast.Ast.start_line | _ -> 0 in
+  let merged = List.filter (fun e ->
+      one_line e && List.length (List.filter (fun e' -> one_line e' && line_of e' = line_of e) edits) > 1) edits in
+  let edits = List.filter (fun e -> not (List.memq e merged)) edits in
+  let merged_rows =
+    List.concat_map (fun l ->
+        let es = List.filter (fun e -> line_of e = l) merged in
+        let col = function FReplace { span; _ } -> span.March_ast.Ast.start_col | _ -> 0 in
+        let es = List.sort (fun a b -> compare (col b) (col a)) es in
+        let after = List.fold_left (fun line -> function
+            | FReplace { span; text } ->
+              let clamp c = max 0 (min c (String.length line)) in
+              let sc = clamp span.March_ast.Ast.start_col and ec = clamp span.March_ast.Ast.end_col in
+              String.sub line 0 sc ^ text ^ String.sub line ec (String.length line - ec)
+            | _ -> line) (get l) es in
+        [ (l, '-', get l); (l, '+', after) ])
+      (List.sort_uniq compare (List.map line_of merged)) in
   let rows = List.concat_map (function
       | FInsert { after_line; text } ->
         (if after_line >= 1 then [ (after_line, '|', get after_line) ] else [])
@@ -744,6 +754,7 @@ let render_fix_block ~src (f : fix) : string =
         List.init (max 0 (el - sl + 1)) (fun i -> (sl + i, '-', get (sl + i)))
         @ List.mapi (fun i l -> (sl + i, '+', l)) (String.split_on_char '\n' joined)
       | FMulti _ -> []) edits in
+  let rows = List.stable_sort (fun (a, _, _) (b, _, _) -> compare a b) (rows @ merged_rows) in
   if rows = [] then ""
   else
     let w = List.fold_left (fun m (k, _, _) -> max m (String.length (string_of_int k))) 1 rows in

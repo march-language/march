@@ -10059,10 +10059,12 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
      2026-10-18 §9 phase 3).  The identity on a module with no definer of
      several arguments. *)
   let m =
-    let ds = Refine_abstract.expand_markers m.A.mod_decls in
+    let ds = Refine_abstract.expand_markers (Refine_abstract.erase_capture_sets m.A.mod_decls) in
     if List.for_all2 ( == ) ds m.A.mod_decls then m else { m with A.mod_decls = ds }
   in
-  let pre_desugar_decls = Option.map Refine_abstract.expand_markers pre_desugar_decls in
+  let pre_desugar_decls =
+    Option.map (fun ds -> Refine_abstract.expand_markers (Refine_abstract.erase_capture_sets ds)) pre_desugar_decls
+  in
   (* An anonymous-record parameter's field refinements become a refinement
      on the parameter over a synthetic record sort (gap G5). *)
   (* The deployed build's contracts are facts about a migration's input

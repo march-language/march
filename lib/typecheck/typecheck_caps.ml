@@ -3,7 +3,7 @@
 
     [cap_annots_in_expr], [check_module_needs] (1,296 lines — the
     second-largest function in the checker), [cap_in_solved_ty],
-    [check_cap_narrow_sites], [check_json_cap_sites], [check_mint_cap_sites]
+    [check_json_cap_sites], [check_mint_cap_sites]
     and the four [fn_*_capability_closures] accessors.  Lifted verbatim out of
     [Typecheck] on 2026-08-26; the largest single win in Phase 6.
 
@@ -1647,8 +1647,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
 
          [main] is skipped — [check_main_grant] is its discharge point.
          [Cap(a)] contributes nothing: [caps_in_ty] yields no path for a type
-         VARIABLE, so capability-polymorphic plumbing like [cap_narrow]'s
-         signature creates no gate. *)
+         VARIABLE, so capability-polymorphic plumbing creates no gate. *)
       let param_caps = List.concat_map cap_paths_in_surface_ty param_tys in
       if param_caps <> [] && def.fn_name.txt <> "main" then
         Hashtbl.replace env.fn_grant_points qname
@@ -2070,7 +2069,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
      `proof cap X` in mod M auto-covers `needs M.X` so the module needn't repeat itself. *)
   (* Every [Cap(X)] Check 1 is itself separately demanding (below).  Check
      1b's aggregation (further down) must drop any capability already
-     SUBSUMED by one of these — else `fn main(cap : Cap(IO))` demands
+     SUBSUMED by one of these — else a `Cap(IO)` signature demands
      `needs IO` here while Check 1b separately demands `needs IO.Clock`,
      `needs IO.Console`, `needs IO.Random`, ... for the same body: `needs
      IO` alone already covers all of them, so `forge fix` applying both
@@ -2626,57 +2625,6 @@ let rec cap_in_solved_ty (t : ty) : string option =
   | TChan _ -> None     (* session_ty carries no capability *)
   | TError -> None      (* already-reported error sentinel; stay quiet *)
 
-(** R4a: attenuation must move DOWN the lattice, or stay level.
-
-    This is what stops [cap_narrow] widening now that its argument type is
-    [Cap(a)] rather than [Cap(IO)].  Before R4a the argument type did the work
-    through unification and there was nothing to bypass; this sweep is weaker
-    in kind, so its coverage is the whole guarantee.
-
-    Deferred, not eager, for the same reason as every other capability sweep
-    here: the result var is pinned by LATER unification (reject/t155).
-
-    Enforced only when BOTH sides resolve to concrete IO-lattice capabilities:
-
-    - A PROOF cap on either side is left alone.  Proof capabilities are not in
-      the IO lattice, and they have their own discipline ([mint_cap]'s gate and
-      Check 6).  [cap_narrow(root) : Cap(Db.Migrated)] typechecks today and is
-      governed by Check 6 on the way out; making subsumption reject it here
-      would silently change proof-cap semantics under cover of an IO change.
-    - An UNPINNED side is silent.  A [cap_narrow] whose result never gets
-      pinned to a concrete capability is a result never USED as one, so no
-      authority is exercised and there is nothing to widen into.  (I proposed
-      failing closed here and was wrong: the R3 argument for silence on an
-      unresolved [from_json] result applies unchanged, and failing closed would
-      reject ordinary code that narrows into a polymorphic position.) *)
-let check_cap_narrow_sites (env : env) : unit =
-  let concrete t = match repr t with
-    | TCon ("Cap", [inner]) ->
-      (match repr inner with TCon (p, []) -> Some p | _ -> None)
-    | _ -> None
-  in
-  let is_proof p = List.mem_assoc p env.proof_caps in
-  List.iter (fun (sp, f_ty) ->
-      match repr f_ty with
-      | TArrow (src_ty, dst_ty) ->
-        (match concrete src_ty, concrete dst_ty with
-         | Some src, Some dst
-           when not (is_proof src) && not (is_proof dst)
-             && not (March_caps.Cap_lattice.cap_subsumes src dst) ->
-           Err.error ~code:Err.Code.cap_widen env.errors ~span:sp
-             (render_parts [
-               MPCode ("Cap(" ^ src ^ ")");
-               MPText " cannot be widened to "; MPCode ("Cap(" ^ dst ^ ")");
-               MPText " — "; MPCode "cap_narrow";
-               MPText " only attenuates, so the source capability must subsume the target.";
-               MPBreak;
-               MPText "help: "; MPCode ("Cap(" ^ dst ^ ")");
-               MPText " is not below "; MPCode ("Cap(" ^ src ^ ")");
-               MPText " in the capability lattice. Receive it from a caller that holds an ancestor of it." ])
-         | _ -> ())
-      | _ -> ()
-    ) !(env.cap_narrow_sites)
-
 (** The nominal type a `from_json` family call decodes TO, read out of the
     SOLVED result type, or [None] if nothing pinned it.
 
@@ -2790,7 +2738,11 @@ let check_json_cap_sites (env : env) : unit =
            recorded. *)
         if jname <> "to_json" then
           (match json_dispatch_target env jname inspected with
-           | Some tname -> March_ast.Json_dispatch.record sp tname
+           | Some tname ->
+             (* A top-level type with its own identity is "Entry.T" here and
+                plain `T` in the impl the backends look up. *)
+             March_ast.Json_dispatch.record sp
+               (Typecheck_nominal.path_name_of_identity tname)
            | None -> ())
       | Some cap_rendered ->
         let verb = if encoding then "serialized" else "deserialized" in
@@ -3218,8 +3170,7 @@ let check_cap_dict_decls (env : env) : unit =
     - IO CAP: there is no declaring module, so the rule above has nothing to
       bind to.  Admitted only under [--test] ([Typecheck_env.test_build]).
 
-    An UNPINNED result is rejected, not ignored — unlike [check_cap_narrow_sites],
-    where silence is right.  The difference: a [cap_impl] whose result never gets
+    An UNPINNED result is rejected, not ignored: a [cap_impl] whose result never gets
     pinned is precisely the polymorphic-supplier forge ([forall a. _ -> Cap(a)]),
     a supplier that could re-implement every capability at once.  This mirrors
     [check_mint_cap_sites]'s third arm. *)
@@ -3336,7 +3287,7 @@ let check_cap_impl_sites (env : env) : unit =
     declaring module equals the site's enclosing module AND the site's enclosing
     fn is public.  A proof cap from another module or a mint in a private/non-
     declaring fn is rejected (unforgeability); a non-proof (IO) target is
-    rejected too — attenuating IO caps is [cap_narrow]'s job.  The enclosing
+    rejected too (IO authority is a `needs` request, not a value).  The enclosing
     fn/module context was captured at record time (unavailable now). *)
 let check_mint_cap_sites (env : env) : unit =
   List.iter (fun (sp, rty, cur_fn_public, current_module) ->
@@ -3357,8 +3308,7 @@ let check_mint_cap_sites (env : env) : unit =
                     MPText " elsewhere, receive it as a parameter and pass it through, or call a public factory in ";
                     MPCode declaring_mod; MPText "." ])
             | None ->
-              (* mint_cap used to produce a non-proof (IO) cap — disallow; that's
-                 cap_narrow's job. *)
+              (* mint_cap used to produce a non-proof (IO) cap — disallow. *)
               Err.error ~code:Err.Code.mint_cap_invalid env.errors ~span:sp
                 (render_parts [
                   MPText "mint_cap is only for proof capabilities; an IO capability is not a value: ";

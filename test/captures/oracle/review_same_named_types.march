@@ -5,7 +5,7 @@ mod ReviewSameNamedTypes do
   mod M2 do
     needs IO.Console
     type T = A(Int -> Int)
-    fn run(t : T) do
+    fn run(t : T needs c) needs c do
       match t do
         A(f) -> f(1)
       end

@@ -14,13 +14,13 @@ mod RestrictClosureInsideCalledOutside do
     end
   end
 
-  fn make_reader() : String -> String do
+  fn make_reader() : (String -> String needs IO.FileRead("/srv/")) do
     restrict IO.FileRead("/srv/") do
       fn p -> probe(p)
     end
   end
 
-  fn call_with(f : String -> String, p : String) : String do
+  fn call_with(f : String -> String needs c, p : String) : String needs c do
     f(p)
   end
 

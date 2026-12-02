@@ -49,14 +49,14 @@ mod PanicCaughtMortalMark do
     "g after try_finally: " ++ b ++ ", " ++ probe("/srv/data/a") ++ ", " ++ probe("/srv/b")
   end
 
-  fn g_outside(act : Bool -> Int, guarded : Bool -> Int) : String needs IO.Console, IO.FileRead("/srv/data/") do
+  fn g_outside(act : Bool -> Int needs c, guarded : Bool -> Int needs c2) : String needs IO.Console, IO.FileRead("/srv/data/"), c, c2 do
     let a = caught(__try_call_val(act))
     println("g_outside after try_call: " ++ a ++ ", " ++ probe("/srv/data/a") ++ ", " ++ probe("/srv/b"))
     let b = caught(__try_call_val(guarded))
     "g_outside after try_finally: " ++ b ++ ", " ++ probe("/srv/data/a") ++ ", " ++ probe("/srv/b")
   end
 
-  fn f_outside(act : Bool -> Int, guarded : Bool -> Int) : String needs IO.Console, IO.FileRead("/srv/") do
+  fn f_outside(act : Bool -> Int needs c, guarded : Bool -> Int needs c2) : String needs IO.Console, IO.FileRead("/srv/"), c, c2 do
     println(g_outside(act, guarded))
     println(g_outside(act, guarded))
     println(g_outside(act, guarded))

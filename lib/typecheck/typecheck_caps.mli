@@ -61,7 +61,6 @@ val check_deferred_imports : env -> unit
 
 (** Single-purpose capability passes, each run once per [check_module]. *)
 
-val check_cap_narrow_sites : env -> unit
 val check_json_cap_sites : env -> unit
 
 (** The typed remote send: every recorded `Node.send` site must have a

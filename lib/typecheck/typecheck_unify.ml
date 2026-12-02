@@ -65,58 +65,6 @@ let format_ty_for_error t =
     "\n    " ^ String.concat "\n    " (String.split_on_char '\n' (pp_ty_pretty ~indent:4 ~width:60 t))
   else "`" ^ flat ^ "`"
 
-(** A capability passed where a different one is needed
-    (specs/plans/2026-11-02-diagnostics-depth-plan.md §F1).  [unify] reaches
-    this from the [Cap] argument it recursed into, so [have]/[need] are the
-    two IO-lattice names and [p] the whole capability-valued expression.
-    Reported as [cap_mismatch], not as a type mismatch between two
-    unrelated-looking types, with one line of the lattice and the way out;
-    [Typecheck.refine_capability_reports] later names the callee and attaches
-    the fix, which need the declarations.  Recorded in
-    [env.cap_mismatch_sites] for that pass. *)
-let report_cap_mismatch env ~span ~reason ~(p : provided) ~have ~need =
-  let module L = March_caps.Cap_lattice in
-  let call = match reason with
-    | Some (RFnArg (sp, _)) | Some (RBecause (RFnArg (sp, _), _)) -> Some sp
-    | _ -> None in
-  let subject = match call with Some _ -> "this call" | None -> "this" in
-  let arg = match p.p_name with
-    | Some n -> Printf.sprintf "`%s` is" n
-    | None -> "this is" in
-  (* ocap phase 7b: a `Cap(IO.X)` value only reaches here in retired code,
-     whose parameter carries its own [cap_param_retired] error. *)
-  let help =
-    "help: capability values were retired; remove the parameter and this argument \
-     (see the `cap_param_retired` error on the parameter)."
-  in
-  let labels =
-    (match call with
-     | Some csp when csp <> span ->
-       [ { Err.lbl_span = csp;
-           lbl_message = Printf.sprintf "%s needs `Cap(%s)`" subject need } ]
-     | _ -> [])
-    @ (match p.p_name with
-        | Some n ->
-          (match StrMap.find_opt n env.binder_spans with
-           | Some bsp when bsp <> span && bsp <> p.p_span ->
-             [ { Err.lbl_span = bsp;
-                 lbl_message = Printf.sprintf "`%s` was bound here as `Cap(%s)`" n have } ]
-           | _ -> [])
-        | None -> [])
-  in
-  env.cap_mismatch_sites :=
-    { cm_span = span; cm_call = call; cm_arg_name = p.p_name;
-      cm_have = have; cm_need = need; cm_in_fn = !(env.current_decl) }
-    :: !(env.cap_mismatch_sites);
-  Err.report env.errors
-    { Err.severity = Error; span;
-      message =
-        Printf.sprintf "%s needs %s, but %s %s." subject (L.access need) arg
-          (L.the_capability have);
-      labels;
-      notes = [ L.relation ~have ~need; help ];
-      code = Err.Code.with_arg Err.Code.cap_mismatch need; fix = None }
-
 (** The first field that differs between a provided and a required record. *)
 let record_fields_note provided_flds required_flds =
   (* [report_type_mismatch]'s [expected] holds what was PROVIDED and its
@@ -306,19 +254,6 @@ let report_protocol_step_order env ~span ~provided
               :: repeat_note @ Option.to_list diagram;
       code = Err.Code.protocol_step_order; fix = None }
 
-(* A capability for another capability: its own message (§F1). *)
-let cap_pair_of ~occurs_violation ?provided expected found =
-    match repr expected, repr found, provided with
-    | TCon (have, []), TCon (need, []), Some p
-      when (not occurs_violation) && have <> need
-           && cap_subsumes "IO" have && cap_subsumes "IO" need
-           && (match repr p.p_ty with
-               | TCon ("Cap", [ inner ]) ->
-                 (match repr inner with TCon (h, []) -> h = have | _ -> false)
-               | _ -> false) ->
-      Some (have, need, p)
-    | _ -> None
-
 (* ── ocap phase 1: a capability operation's Result where its value was wanted ──
 
    Every capability operation returns [Result(T, CapError)]
@@ -474,9 +409,6 @@ let qualify_if_alike a b (f : unit -> 'r) : 'r =
 (** Report a type mismatch with a conversational Elm-style message. *)
 let rec report_mismatch env ~span ?(occurs_violation = false) ~reason ?provided expected found =
   qualify_if_alike expected found @@ fun () ->
-  match cap_pair_of ~occurs_violation ?provided expected found with
-  | Some (have, need, p) -> report_cap_mismatch env ~span ~reason ~p ~have ~need
-  | None ->
   match (if occurs_violation then None
          else cap_result_payload ~provided_ty:expected ~required:found) with
   | Some payload ->
@@ -974,14 +906,12 @@ let rec unify env ~span ?(reason = None) ?provided t1 t2 =
 
 (** [unify]'s walk.  A plain mismatch below the root ([depth > 0]) is
     collected in [inner] for [unify] to report once on the whole pair; an
-    occurs failure and a capability-for-capability pair keep their own
-    reports, at the part. *)
+    occurs failure keeps its own report, at the part. *)
 and unify_at env ~span ~reason ?provided ~inner ~depth t1 t2 =
   let unify env ~span ~reason ?provided a b =
     unify_at env ~span ~reason ?provided ~inner ~depth:(depth + 1) a b in
   let report_mismatch env ~span ?(occurs_violation = false) ~reason ?provided a b =
-    if depth = 0 || occurs_violation
-       || cap_pair_of ~occurs_violation ?provided a b <> None then
+    if depth = 0 || occurs_violation then
       report_mismatch env ~span ~occurs_violation ~reason ?provided a b
     else inner := (a, b) :: !inner in
   let t1 = normalize_tnat t1 and t2 = normalize_tnat t2 in
@@ -1000,47 +930,6 @@ and unify_at env ~span ~reason ?provided ~inner ~depth t1 t2 =
          report_mismatch env ~span ~reason ?provided ~occurs_violation:true t1 t2;
          r := Link TError
        end else begin
-         (* Proof-cap forge hook: if [r] is a tagged [cap_narrow]-result inner
-            var (see [cap_producer_ivars]), reject the instant it is bound to a
-            nominal proof cap — a cap_narrow value can NEVER become a proof cap,
-            in any position or flow (direct, let-generalized, or laundered
-            through a polymorphic function). If it binds to ANOTHER var, propagate
-            the tag so the check fires when that var is eventually pinned. IO caps
-            are not in [proof_caps], so IO-lattice narrowing is never affected. *)
-         (match Hashtbl.find_opt env.cap_producer_ivars id with
-          | Some cn_sp ->
-            let forge_error p =
-              Err.error ~code:Err.Code.cap_narrow_invalid env.errors ~span:cn_sp
-                (render_parts [
-                  MPCode "cap_narrow"; MPText " cannot produce "; MPCode ("Cap(" ^ p ^ ")");
-                  MPText " — "; MPCode ("Cap(" ^ p ^ ")");
-                  MPText " is a proof capability, not an IO capability.";
-                  MPBreak;
-                  MPText "hint: a proof capability may only be minted by a public function of its declaring module via ";
-                  MPCode "mint_cap";
-                  MPText "; cap_narrow only attenuates IO capabilities." ])
-            in
-            (match repr t with
-             (* Tag is on the inner cap var: [a] binds directly to a proof cap. *)
-             | TCon (p, []) when List.mem_assoc p env.proof_caps -> forge_error p
-             (* Tag is on a whole-value var (laundered result): binds to Cap(P). *)
-             | TCon ("Cap", [inner]) ->
-               (match repr inner with
-                | TCon (p, []) when List.mem_assoc p env.proof_caps -> forge_error p
-                | TVar r2 ->
-                  (* Cap of an unbound var: propagate the tag to the inner var. *)
-                  (match !r2 with
-                   | Unbound (id2, _) -> Hashtbl.replace env.cap_producer_ivars id2 cn_sp
-                   | Link _ -> ())
-                | _ -> ())
-             (* Binds to another bare var: propagate the tag so the check fires
-                when that var is eventually pinned. *)
-             | TVar r2 ->
-               (match !r2 with
-                | Unbound (id2, _) -> Hashtbl.replace env.cap_producer_ivars id2 cn_sp
-                | Link _ -> ())
-             | _ -> ())
-          | None -> ());
          (* A [linear x : a] opt-in is keyed on [a]'s id.  If [a] is linked to
             another unbound variable, that one becomes the representative the
             scheme will quantify, so the mark moves with it -- else the opt-in

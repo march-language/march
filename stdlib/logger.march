@@ -404,7 +404,7 @@ mod Logger do
       march> Logger.field_count()
       0
   """
-  fn with_scope(fields : List(LogField), thunk : () -> a) : a do
+  fn with_scope(fields : List(LogField), thunk : () -> a needs c) : a needs c do
     let depth_before = logger_field_count()
     with_fields(fields)
     try_finally(thunk, fn _ -> logger_pop_to_depth(depth_before))
@@ -557,7 +557,7 @@ mod Logger do
       ["sink"]
       march> Logger.clear_appenders()
   """
-  fn add_appender(a : Appender) : Unit do
+  fn add_appender(a : Appender needs c) : Unit needs c do
     match a do
     Appender(name, cb) -> logger_register_appender(name, fn call -> deliver(cb, call))
     end
@@ -844,7 +844,7 @@ mod Logger do
 
       Logger.add_appender(Logger.appender_stderr(Logger.format_json))
   """
-  fn appender_stderr(format_fn : LogEntry -> String) : Appender do
+  fn appender_stderr(format_fn : LogEntry -> String needs c) : (Appender needs (IO.Console, c)) do
     -- A refused console drops the line: logging must not fail the program.
     Appender("stderr", fn entry -> Authority.ignore(IO.warn(format_fn(entry))))
   end
@@ -855,7 +855,7 @@ mod Logger do
 
       Logger.add_appender(Logger.appender_stdout(Logger.format_logfmt))
   """
-  fn appender_stdout(format_fn : LogEntry -> String) : Appender do
+  fn appender_stdout(format_fn : LogEntry -> String needs c) : (Appender needs (IO.Console, c)) do
     Appender("stdout", fn entry -> Authority.ignore(println(format_fn(entry))))
   end
 
@@ -867,7 +867,7 @@ mod Logger do
 
       Logger.add_appender(Logger.appender_file("/var/log/app.log", Logger.format_json))
   """
-  fn appender_file(path : String, format_fn : LogEntry -> String) : Appender do
+  fn appender_file(path : String, format_fn : LogEntry -> String needs c) : (Appender needs (IO.FileWrite, c)) do
     Appender("file:" ++ path, fn entry -> do
       let line = format_fn(entry) ++ "\n"
       let _ = File.append(path, line)
@@ -884,7 +884,7 @@ mod Logger do
       Logger.add_appender(Logger.appender_callback("collector", fn e ->
         Telemetry.emit(Logger.entry_message(e))))
   """
-  fn appender_callback(name : String, on_entry : LogEntry -> Unit) : Appender do
+  fn appender_callback(name : String, on_entry : LogEntry -> Unit needs c) : (Appender needs c) do
     Appender(name, on_entry)
   end
 
@@ -1145,7 +1145,7 @@ mod Logger do
         process()
       end)
   """
-  fn with_span(name : String, thunk : () -> a) : a do
+  fn with_span(name : String, thunk : () -> a needs c) : a needs c do
     let span_id = random_hex(8)             -- 16 hex chars (8 bytes)
     let parent  = current_span_id()
     let trace   = match current_trace_id() do

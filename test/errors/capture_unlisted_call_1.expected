@@ -1,0 +1,20 @@
+exit: 1
+-- CAPABILITY ------ errors/capture_unlisted_call_1.march
+
+`twice` runs `f`, which may use what `c` stands for, but `twice`'s needs clause does not list `c`. [capture_unlisted_call]
+
+4 |   fn twice(f : Int -> Int needs c, x : Int) : Int do
+         ^^^^^
+
+    A capture variable in the clause sets no run-time limit: it says that calling `twice` may run what `f` carries.
+
+    fix (`forge fix` applies it):
+
+4 -   fn twice(f : Int -> Int needs c, x : Int) : Int do
+4 +   fn twice(f : Int -> Int needs c, x : Int) : Int needs c do
+
+    run `march --explain capture_unlisted_call`
+
+
+
+after fix: exit 0

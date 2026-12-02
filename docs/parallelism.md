@@ -205,7 +205,7 @@ built on the exact same [`task_spawn`/`task_await_unwrap`]({{ site.baseurl }}/do
 primitives you could call yourself. Stripped down, `List.pmap(xs, f)` does this:
 
 ```march
-fn pmap(xs : List(a), f : a -> b) : List(b) do
+fn pmap(xs : List(a), f : a -> b needs c) : List(b) needs c do
   let t = pmap_threshold()
   if length(xs) <= t do
     map(xs, f)                                              -- at/below cutoff: plain sequential map

@@ -18,7 +18,7 @@ mod TaskInheritsCapture do
 
   let probe_l = fn () -> verdict(File.exists("/etc/hosts"))
 
-  fn run(f : () -> String) : String do
+  fn run(f : () -> String needs c) : String needs c do
     match Task.async(f) do
     Err(e) -> "spawn: " ++ Authority.describe(e)
     Ok(t) ->
@@ -33,7 +33,7 @@ mod TaskInheritsCapture do
     run(fn () -> verdict(File.exists("/etc/hosts"))) ++ " / " ++ run(probe_l)
   end
 
-  fn mk() : String -> String needs IO.FileRead("/srv/"), IO.Spawn do
+  fn mk() : (String -> String needs (IO.FileRead("/etc/hosts"), IO.FileRead("/srv/"), IO.Spawn)) needs IO.FileRead("/srv/"), IO.Spawn do
     fn p -> run(probe_l) ++ " / " ++ run(fn () -> verdict(File.exists(p)))
   end
 

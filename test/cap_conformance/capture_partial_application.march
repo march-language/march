@@ -15,11 +15,11 @@ mod CapturePartialApplication do
     end
   end
 
-  fn formed_inside() : String -> Result((), CapError) needs IO.FileRead("/srv/") do
+  fn formed_inside() : (String -> Result((), CapError) needs IO.FileRead("/srv/")) needs IO.FileRead("/srv/") do
     fn p -> Authority.check("IO.FileRead", p)
   end
 
-  fn call_inside(f : String -> Result((), CapError), p : String) : String needs IO.FileRead("/srv/") do
+  fn call_inside(f : String -> Result((), CapError) needs c, p : String) : String needs IO.FileRead("/srv/"), c do
     verdict(f(p), p)
   end
 

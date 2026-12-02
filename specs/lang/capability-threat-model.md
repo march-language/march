@@ -61,8 +61,7 @@ runs). `march --compile` runs the full check; `march --check` runs a subset of i
 doesn't over-report.
 
 **`main`'s grant bounds the whole program.** `main`'s request is the program's grant:
-its `needs` clause (or, in the form deprecated since ocap phase 7b, its `Cap`
-parameters), or, with neither, the module's `needs` line. A program that reaches anything outside the grant fails to build
+its `needs` clause, or, without one, the module's `needs` line. A program that reaches anything outside the grant fails to build
 (`[cap_grant_exceeded]`), no matter
 what any module declares. A `main` whose request is empty (`needs ()`, or no clause and no
 module `needs` line) is granted nothing, so a program that performs IO without stating its

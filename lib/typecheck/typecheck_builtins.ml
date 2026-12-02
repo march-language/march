@@ -1063,21 +1063,6 @@ let builtin_bindings : (string * scheme) list =
        declared type directly, so declare as Mono Int (not TArrow unit Int). *)
     ("pmap_threshold",     Mono t_int);
     ("get_work_pool",      Mono (TCon ("WorkPool", [])));
-    (* Capability builtins.  root_cap is a bare value (use `root_cap`, never
-       `root_cap()`) — see [noncallable_builtin_values]. *)
-    ("root_cap",   Mono (TCon ("Cap", [TCon ("IO", [])])));
-    (* R4a (2026-08-06): source is [Cap(a)], not [Cap(IO)], so attenuation can
-       CHAIN — a holder of [Cap(IO.FileSystem)] can hand out
-       [Cap(IO.FileRead)].  Before this, the argument was literally the root,
-       so only [main] could attenuate and least-privilege threading was
-       unwritable past the first hop.
-       The monotonicity that the old argument type enforced structurally (a
-       widen simply failed to unify) now lives in [check_cap_narrow_sites].
-       That is weaker IN KIND — an application site the sweep does not record
-       is a silently permitted widen — which is why every site is recorded at
-       one place below and why reject/t153-t155 are the load-bearing witnesses
-       rather than decorative ones. *)
-    ("cap_narrow", poly2 (fun a b -> TArrow (TCon ("Cap", [a]), TCon ("Cap", [b]))));
     (* mint_cap: the gated proof-cap mint, [mint_cap()] (ocap phase 7b: it
        took the root [Cap(IO)] until that was retired).  The GATE
        (declaring-module + public fn, proof-cap target only) is enforced in the
@@ -2099,15 +2084,6 @@ let builtin_bindings : (string * scheme) list =
     ("simd_u8x16_first_set", Mono (TArrow (TCon ("U8x16", []), t_int)));
   ]
 
-(** Builtins declared with a bare (non-[TArrow]) scheme that must NOT be
-    called with [()] — unlike [pmap_threshold], [get_work_pool],
-    [task_cancel_token_new], the [logger_*]/[process_*] readers, [self], and
-    [remote_count] (all genuinely invoked as [name()], exactly like a
-    zero-param user [fn] — see the [pmap_threshold] comment above), [root_cap]
-    is a plain ambient value: reference it bare ([let c = root_cap]).
-    [infer_app]'s [| [], t -> t] base case cannot tell these apart from its
-    types alone (both look like "call site with 0 args, callee type is
-    non-arrow"), so [Ast.EApp]'s handler special-cases names in this set. *)
 (* Shared source of truth for [Modules.Prelude_collision.check]'s two
    builtin-name inputs, used by every caller (bin/main.ml, the LSP's
    lsp/lib/analysis.ml) so they can never independently drift from what the
@@ -2149,8 +2125,6 @@ let qualified_type_builtins : StringSet.t =
    function is a genuine collision — see Prelude_collision's doc comment. *)
 let prelude_collision_iface_arities : (string * int) list =
   [ ("eq", 2); ("compare", 2); ("show", 1); ("hash", 1) ]
-
-let noncallable_builtin_values = StringSet.of_list [ "root_cap" ]
 
 (** Builtins that accept a VARIABLE number of arguments.
 

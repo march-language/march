@@ -3571,7 +3571,7 @@ function's own element return (the same induction rule as
 [Tier 2](#limitations)). Together these prove a hand-written refined `map`:
 
 ```march
-fn map_pos(xs : List(Int), g : (Int) -> {Int | _ > 0}) : List({Int | _ > 0}) do
+fn map_pos(xs : List(Int), g : (Int) -> {Int | _ > 0} needs c) : List({Int | _ > 0}) needs c do
   match xs do
     Nil -> Nil
     Cons(h, t) -> Cons(g(h), map_pos(t, g))   -- proved
@@ -3610,7 +3610,7 @@ records no obligation.
 says so:
 
 ```march
-fn filter(xs : List(a), pred : a -> Bool[p]) : {List(a[p]) | subset(elts(_), elts(xs))}
+fn filter(xs : List(a), pred : a -> Bool[p] needs c) : {List(a[p]) | subset(elts(_), elts(xs))} needs c
 ```
 
 `p` is an *abstract refinement*. The signature uses it twice:
@@ -3683,7 +3683,7 @@ fact is proved, not assumed.
 ending in `Bool[p]`, and put `a[p]` in an element slot of the return:
 
 ```march
-fn keep_if(xs : List(a), pred : a -> Bool[p]) : List(a[p]) do … end
+fn keep_if(xs : List(a), pred : a -> Bool[p] needs c) : List(a[p]) needs c do … end
 ```
 
 The body must prove that return like any other element contract. A body that
@@ -3698,7 +3698,7 @@ obligation.
 checked as if the parameter's elements carried the passed predicate:
 
 ```march
-fn need(xs : List(a[p]), keep : a -> Bool[p]) : Int do … end
+fn need(xs : List(a[p]), keep : a -> Bool[p] needs c) : Int needs c do … end
 
 need(pos, fn y -> y > 0)      -- proved, when pos : List({Int | _ > 0})
 need([1, 2], fn y -> y > 0)   -- proved
@@ -3723,7 +3723,7 @@ At a call, the checker reads the slot with `p` replaced by the passed
 predicate:
 
 ```march
-fn rej(xs : List(a), pred : a -> Bool[p]) : List({a | !p(_)}) do
+fn rej(xs : List(a), pred : a -> Bool[p] needs c) : List({a | !p(_)}) needs c do
   match xs do
   Nil -> Nil
   Cons(h, t) -> if pred(h) do rej(t, pred) else Cons(h, rej(t, pred)) end
@@ -3910,7 +3910,7 @@ Each proves its own contract on the definition side. None is assumed.
 one element slot per component:
 
 ```march
-fn partition(xs : List(a), pred : a -> Bool[p]) : (List(a[p]), List({a | !p(_)}))
+fn partition(xs : List(a), pred : a -> Bool[p] needs c) : (List(a[p]), List({a | !p(_)})) needs c
 
 let (pos, neg) = List.partition(ys, fn y -> y > 0)
 sum_pos(pos)                                  -- proved: `y > 0`
@@ -3979,7 +3979,7 @@ shorthand marks every slot that `p` relates, in slot order:
 ```march
 type Assoc(k, v) = ANil | ACons(k, v, Assoc(k, v))
 
-fn filt(a : Assoc(k, v), keep : k -> v -> Bool[p]) : Assoc(k[p], v[p]) do
+fn filt(a : Assoc(k, v), keep : k -> v -> Bool[p] needs c) : Assoc(k[p], v[p]) needs c do
   match a do
     ANil -> ANil
     ACons(k, v, t) -> if keep(k, v) do ACons(k, v, filt(t, keep)) else filt(t, keep) end
@@ -4025,7 +4025,7 @@ the relation it produces with the demand. A demand about one slot is met by
 mod Filt do
   type Assoc(k, v) = ANil | ACons(k, v, Assoc(k, v))
 
-  fn filt(a : Assoc(k, v), keep : k -> v -> Bool[p]) : Assoc(k[p], v[p]) do
+  fn filt(a : Assoc(k, v), keep : k -> v -> Bool[p] needs c) : Assoc(k[p], v[p]) needs c do
     match a do
       ANil -> ANil
       ACons(k, v, t) -> if keep(k, v) do ACons(k, v, filt(t, keep)) else filt(t, keep) end
@@ -4112,7 +4112,7 @@ relation constant still binds it. Passing one that always returns `false` is a
 violation for any non-empty argument:
 
 ```march
-fn need(a : Assoc({x : k | true}, {y : v | p(x, y)}), keep : k -> v -> Bool[p]) : Int do … end
+fn need(a : Assoc({x : k | true}, {y : v | p(x, y)}), keep : k -> v -> Bool[p] needs c) : Int needs c do … end
 
 need(ACons(1, 2, ANil), fn (k, v) -> v > k)       -- proved
 need(ACons(1, 2, ANil), fn (_k, _v) -> false)     -- violation: the entry (1, 2)
@@ -4174,8 +4174,8 @@ on a key and a value together:
 
 ```march
 @[assume]
-fn filter(m : Map(k, v), pred : k -> v -> Bool[p], cmp : k -> k -> Bool)
-    : {Map(k[p], v[p]) | subset(keys(_), keys(m))} do … end
+fn filter(m : Map(k, v), pred : k -> v -> Bool[p] needs c, cmp : k -> k -> Bool needs c2)
+    : {Map(k[p], v[p]) | subset(keys(_), keys(m))} needs c, c2 do … end
 ```
 
 ```march
@@ -4225,7 +4225,7 @@ no key-set contract:
 
 ```march
 @[assume]
-fn filter(m : HashMap(k, v), pred : k -> v -> Bool[p]) : HashMap(k[p], v[p]) do … end
+fn filter(m : HashMap(k, v), pred : k -> v -> Bool[p] needs c) : HashMap(k[p], v[p]) needs c do … end
 ```
 
 Its property test is in `test/stdlib/test_hash_map.march`. `OrderedMap.filter`
@@ -4369,7 +4369,7 @@ A demand on the result of a fold is read as the invariant its accumulator
 keeps. Look at `List.fold_left`'s signature:
 
 ```march
-fn fold_left(xs : List(a), acc : b, f : b -> a -> b) : b
+fn fold_left(xs : List(a), acc : b, f : b -> a -> b needs c) : b needs c
 ```
 
 It is generic in `b`. So every `b` it returns is either the initial value or

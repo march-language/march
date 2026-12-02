@@ -115,7 +115,7 @@ mod Parser do
       march> Result.map_err(Parser.run(Parser.lit("let"), "lex"), fn e -> Parser.render("lex", e))
       Err("1:1: I was expecting `let`")
   """
-  fn run(p : Parser(a), input : String) : Result(a, ParseErr) do
+  fn run(p : Parser(a) needs c, input : String) : Result(a, ParseErr) needs c do
     match p do
       Parser(f) ->
         match f(input, 0) do
@@ -148,7 +148,7 @@ mod Parser do
       march> Result.map_err(Parser.run_all(Parser.take_while1("digits", fn b -> b >= 48 && b <= 57), "123xyz"), fn e -> Parser.render("123xyz", e))
       Err("1:4: I was expecting end of input")
   """
-  fn run_all(p : Parser(a), input : String) : Result(a, ParseErr) do
+  fn run_all(p : Parser(a) needs c, input : String) : Result(a, ParseErr) needs c do
     run(skip_then(p, eof()), input)
   end
 
@@ -284,7 +284,7 @@ mod Parser do
       march> Result.map_err(Parser.run_all(Parser.and_then(Parser.lit("a"), Parser.lit("b")), "ax"), fn e -> Parser.render("ax", e))
       Err("1:2: I was expecting `b`")
   """
-  fn and_then(p : Parser(a), q : Parser(b)) : Parser((a, b)) do
+  fn and_then(p : Parser(a) needs c, q : Parser(b) needs c2) : (Parser((a, b)) needs (c, c2)) do
     match (p, q) do
       (Parser(pf), Parser(qf)) ->
         Parser(fn (input, i) ->
@@ -317,7 +317,7 @@ mod Parser do
       march> Result.map_err(Parser.run_all(Parser.alt(Parser.lit("yes"), Parser.lit("no")), "maybe"), fn e -> Parser.render("maybe", e))
       Err("1:1: I was expecting `yes` or `no`")
   """
-  fn alt(p : Parser(a), q : Parser(a)) : Parser(a) do
+  fn alt(p : Parser(a) needs c, q : Parser(a) needs c2) : (Parser(a) needs (c, c2)) do
     match (p, q) do
       (Parser(pf), Parser(qf)) ->
         Parser(fn (input, i) ->
@@ -376,7 +376,7 @@ mod Parser do
       march> Result.map_err(Parser.run(Parser.byte_if("digit", fn b -> b >= 48 && b <= 57), ""), fn e -> Parser.render("", e))
       Err("1:1: I was expecting digit")
   """
-  fn byte_if(name : String, pred : Int -> Bool) : Parser(Int) do
+  fn byte_if(name : String, pred : Int -> Bool needs c) : (Parser(Int) needs c) do
     Parser(fn (input, i) ->
       let b = string_byte_at(input, i)
       if b >= 0 && pred(b) do ROk(b, i + 1, i)
@@ -415,7 +415,7 @@ mod Parser do
       march> Parser.run_all(Parser.map(Parser.take_while1("digits", fn b -> b >= 48 && b <= 57), fn s -> string_to_int(s)), "2024")
       Ok(Some(2024))
   """
-  fn map(p : Parser(a), f : a -> b) : Parser(b) do
+  fn map(p : Parser(a) needs c, f : a -> b needs c2) : (Parser(b) needs (c, c2)) do
     match p do
       Parser(pf) ->
         Parser(fn (input, i) ->
@@ -449,7 +449,7 @@ mod Parser do
       march> Parser.run(Parser.delay(fn -> Parser.lit("z")), "z")
       Ok("z")
   """
-  fn delay(thunk : Unit -> Parser(a)) : Parser(a) do
+  fn delay(thunk : Unit -> Parser(a) needs c) : (Parser(a) needs c) do
     Parser(fn (input, i) ->
       match thunk() do
         Parser(f) -> f(input, i)
@@ -473,7 +473,7 @@ mod Parser do
       march> Result.map_err(Parser.run(Parser.take_while1("digits", fn b -> b >= 48 && b <= 57), "xyz"), fn e -> Parser.render("xyz", e))
       Err("1:1: I was expecting digits")
   """
-  fn take_while1(name : String, pred : Int -> Bool) : Parser(String) do
+  fn take_while1(name : String, pred : Int -> Bool needs c) : (Parser(String) needs c) do
     Parser(fn (input, i) ->
       let j = scan_while(input, i, pred)
       if j > i do ROk(string_slice(input, i, j - i), j, i)
@@ -492,7 +492,7 @@ mod Parser do
       march> Parser.run(Parser.take_while(fn b -> b == 32), "abc")
       Ok("")
   """
-  fn take_while(pred : Int -> Bool) : Parser(String) do
+  fn take_while(pred : Int -> Bool needs c) : (Parser(String) needs c) do
     Parser(fn (input, i) ->
       let j = scan_while(input, i, pred)
       ROk(string_slice(input, i, j - i), j, i))
@@ -511,7 +511,7 @@ mod Parser do
       march> Parser.run_all(Parser.and_then(Parser.optional(Parser.lit("-")), Parser.lit("42")), "42")
       Ok((None, "42"))
   """
-  fn optional(p : Parser(a)) : Parser(Option(a)) do
+  fn optional(p : Parser(a) needs c) : (Parser(Option(a)) needs c) do
     match p do
       Parser(f) ->
         Parser(fn (input, i) ->
@@ -544,7 +544,7 @@ mod Parser do
       march> Parser.run_all(Parser.flat_map(Parser.byte_if("digit", fn b -> b >= 48 && b <= 57), fn d -> Parser.repeat(Parser.lit("x"), d - 48)), "3xxx")
       Ok(["x", "x", "x"])
   """
-  fn flat_map(p : Parser(a), f : a -> Parser(b)) : Parser(b) do
+  fn flat_map(p : Parser(a) needs c, f : a -> Parser(b) needs c2) : (Parser(b) needs (c, c2)) do
     match p do
       Parser(pf) ->
         Parser(fn (input, i) ->
@@ -580,7 +580,7 @@ mod Parser do
       march> Result.map_err(Parser.run_all(Parser.repeat(Parser.lit("ab"), 3), "abab"), fn e -> Parser.render("abab", e))
       Err("1:5: I was expecting `ab`")
   """
-  fn repeat(p : Parser(a), n : Int) : Parser(List(a)) do
+  fn repeat(p : Parser(a) needs c, n : Int) : (Parser(List(a)) needs c) do
     match p do
       Parser(pf) -> Parser(fn (input, i) -> repeat_go(pf, input, i, n, Nil, i))
     end
@@ -599,7 +599,7 @@ mod Parser do
       march> Parser.run_all(Parser.skip_then(Parser.lit("42"), Parser.lit(";")), "42;")
       Ok("42")
   """
-  fn skip_then(p : Parser(a), q : Parser(b)) : Parser(a) do
+  fn skip_then(p : Parser(a) needs c, q : Parser(b) needs c2) : (Parser(a) needs (c, c2)) do
     map(and_then(p, q), fn (pr) -> match pr do (x, _) -> x end)
   end
 
@@ -621,7 +621,7 @@ mod Parser do
       march> Parser.run_all(Parser.many(Parser.lit("ab")), "")
       Ok([])
   """
-  fn many(p : Parser(a)) : Parser(List(a)) do
+  fn many(p : Parser(a) needs c) : (Parser(List(a)) needs c) do
     match p do
       Parser(pf) -> Parser(fn (input, i) -> many_go(pf, input, i, Nil, i))
     end
@@ -637,7 +637,7 @@ mod Parser do
       march> Result.map_err(Parser.run_all(Parser.many1(Parser.lit("a")), ""), fn e -> Parser.render("", e))
       Err("1:1: I was expecting `a`")
   """
-  fn many1(p : Parser(a)) : Parser(List(a)) do
+  fn many1(p : Parser(a) needs c) : (Parser(List(a)) needs c) do
     map(and_then(p, many(p)), fn (pr) -> match pr do (x, xs) -> Cons(x, xs) end)
   end
 
@@ -652,7 +652,7 @@ mod Parser do
       march> Parser.run_all(Parser.sep_by(Parser.lit("x"), Parser.lit(",")), "")
       Ok([])
   """
-  fn sep_by(p : Parser(a), sep : Parser(b)) : Parser(List(a)) do
+  fn sep_by(p : Parser(a) needs c, sep : Parser(b) needs c2) : (Parser(List(a)) needs (c, c2)) do
     alt(sep_by1(p, sep), pure(Nil))
   end
 
@@ -668,7 +668,7 @@ mod Parser do
       march> Result.map_err(Parser.run_all(Parser.sep_by1(Parser.lit("x"), Parser.lit(",")), "x,x,"), fn e -> Parser.render("x,x,", e))
       Err("1:4: I was expecting end of input")
   """
-  fn sep_by1(p : Parser(a), sep : Parser(b)) : Parser(List(a)) do
+  fn sep_by1(p : Parser(a) needs c, sep : Parser(b) needs c2) : (Parser(List(a)) needs (c, c2)) do
     map(and_then(p, many(skip_first(sep, p))),
         fn (pr) -> match pr do (x, xs) -> Cons(x, xs) end)
   end
@@ -693,7 +693,7 @@ mod Parser do
       march> Parser.run_all(Parser.skip_first(Parser.lit("#"), Parser.lit("42")), "#42")
       Ok("42")
   """
-  fn skip_first(p : Parser(a), q : Parser(b)) : Parser(b) do
+  fn skip_first(p : Parser(a) needs c, q : Parser(b) needs c2) : (Parser(b) needs (c, c2)) do
     map(and_then(p, q), fn (pr) -> match pr do (_, y) -> y end)
   end
 
@@ -714,7 +714,7 @@ mod Parser do
       march> Result.map_err(Parser.run(Parser.alt(Parser.commit(Parser.lit("ab")), Parser.lit("x")), "x"), fn e -> Parser.render("x", e))
       Err("1:1: I was expecting `ab`")
   """
-  fn commit(p : Parser(a)) : Parser(a) do
+  fn commit(p : Parser(a) needs c) : (Parser(a) needs c) do
     match p do
       Parser(f) ->
         Parser(fn (input, i) ->
@@ -755,7 +755,7 @@ mod Parser do
       march> Result.map_err(Parser.run(Parser.alt(Parser.then_commit(Parser.lit("a"), Parser.lit("b")), Parser.map(Parser.lit("ac"), fn s -> (s, ""))), "ac"), fn e -> Parser.render("ac", e))
       Err("1:2: I was expecting `b`")
   """
-  fn then_commit(p : Parser(a), q : Parser(b)) : Parser((a, b)) do
+  fn then_commit(p : Parser(a) needs c, q : Parser(b) needs c2) : (Parser((a, b)) needs (c, c2)) do
     and_then(p, commit(q))
   end
 
@@ -779,7 +779,7 @@ mod Parser do
       march> Result.map_err(Parser.run_all(Parser.ctx("pair", Parser.then_commit(Parser.lit("("), Parser.lit(")"))), "(x"), fn e -> Parser.render("(x", e))
       Err("1:2: I was expecting `)` in the pair that started at 1:1")
   """
-  fn ctx(name : String, p : Parser(a)) : Parser(a) do
+  fn ctx(name : String, p : Parser(a) needs c) : (Parser(a) needs c) do
     match p do
       Parser(f) ->
         Parser(fn (input, i) ->
@@ -819,7 +819,7 @@ mod Parser do
       march> Result.map_err(Parser.run(Parser.label("a pair", Parser.and_then(Parser.lit("("), Parser.lit(")"))), "(x"), fn e -> Parser.render("(x", e))
       Err("1:2: I was expecting `)`")
   """
-  fn label(name : String, p : Parser(a)) : Parser(a) do
+  fn label(name : String, p : Parser(a) needs c) : (Parser(a) needs c) do
     match p do
       Parser(f) ->
         Parser(fn (input, i) ->
@@ -874,7 +874,7 @@ mod Parser do
       march> Parser.run(Parser.alt(Parser.fence(Parser.then_commit(Parser.lit("a"), Parser.lit("b"))), Parser.map(Parser.lit("ac"), fn s -> (s, ""))), "ac")
       Ok(("ac", ""))
   """
-  fn fence(p : Parser(a)) : Parser(a) do
+  fn fence(p : Parser(a) needs c) : (Parser(a) needs c) do
     match p do
       Parser(f) ->
         Parser(fn (input, i) ->
@@ -918,7 +918,7 @@ mod Parser do
       march> List.map(Result.unwrap_or(Parser.run_all(Parser.many(Parser.recover(Parser.skip_then(Parser.lit("ok"), Parser.lit(";")), Parser.lit(";"))), "ok;BAD;ok;"), Nil), fn r -> Result.map_err(r, fn e -> e.pos))
       [Ok("ok"), Err(3), Ok("ok")]
   """
-  fn recover(p : Parser(a), sync : Parser(b)) : Parser(Result(a, ParseErr)) do
+  fn recover(p : Parser(a) needs c, sync : Parser(b) needs c2) : (Parser(Result(a, ParseErr)) needs (c, c2)) do
     match (p, sync) do
       (Parser(pf), Parser(sf)) ->
         Parser(fn (input, i) ->

@@ -42,7 +42,7 @@ mod Crew do
 
   fn hire_foreman() do spawn(Foreman) end
 
-  fn run(f : () -> String) : String do
+  fn run(f : () -> String needs c) : String needs c do
     match Task.async(f) do
     Err(e) -> "spawn: " ++ Authority.describe(e)
     Ok(t) ->
@@ -64,7 +64,7 @@ mod Crew do
   end
 
   -- The caller's own function, run in a task the package spawns.
-  fn task_of(f : () -> String) : String do
+  fn task_of(f : () -> String needs c) : String needs c do
     run(f)
   end
 end

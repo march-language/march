@@ -452,9 +452,6 @@ let emit_atom_raw ctx (atom : Tir.atom) : string * string =
   | Tir.ADefRef did ->
     (* Reference to a top-level def by content hash — emit as a function pointer *)
     ("ptr", "@" ^ llvm_name (mangle_extern did.Tir.did_name))
-  | Tir.AVar v when v.Tir.v_name = "root_cap" ->
-    (* Capability token: represented as null ptr at runtime *)
-    ("ptr", "null")
   | Tir.AVar v when v.Tir.v_name = "get_work_pool" ->
     (* Phase 1: work pool is a null sentinel *)
     ("ptr", "null")

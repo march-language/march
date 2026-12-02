@@ -7,6 +7,7 @@ exit: 1
                        ^^^^^^^
 
     `f` may use only what its signature writes for it.
+    It captures `IO.FileRead("count.txt")` because it calls `File.read` (line 10).
     run `march --explain capture_exceeds_param`
 
 

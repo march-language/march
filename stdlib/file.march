@@ -286,7 +286,7 @@ mod File do
 
       File.read_line(h)   -- Ok(Some("first line"))
   """
-  fn read_line(h : File.Handle) : Result(Option(String), FileError) do
+  fn read_line(h : File.Handle needs c) : Result(Option(String), FileError) do
     with_raw(h, fn fd -> Ok(file_read_line(fd)))
   end
 
@@ -294,7 +294,7 @@ mod File do
   Read up to `size` bytes from `h`. Returns `Ok(Some(chunk))` (the last
   chunk may be shorter), `Ok(None)` at end of file, or `Err(Closed)`.
   """
-  fn read_chunk(h : File.Handle, size : Int) : Result(Option(String), FileError) do
+  fn read_chunk(h : File.Handle needs c, size : Int) : Result(Option(String), FileError) do
     with_raw(h, fn fd -> Ok(file_read_chunk(fd, size)))
   end
 
@@ -303,7 +303,7 @@ mod File do
   `Err(Closed)` once `h` is closed, or `Err(IoError(msg))`. Named
   `write_to` because `File.write(path, data)` writes a whole file by path.
   """
-  fn write_to(h : File.Handle, data : String) : Result((), FileError) do
+  fn write_to(h : File.Handle needs c, data : String) : Result((), FileError) do
     with_raw(h, fn fd -> file_write_handle(fd, data))
   end
 
@@ -315,7 +315,7 @@ mod File do
 
       File.seek(h, 0)     -- back to the start: Ok(0)
   """
-  fn seek(h : File.Handle, offset : Int) : Result(Int, FileError) do
+  fn seek(h : File.Handle needs c, offset : Int) : Result(Int, FileError) do
     with_raw(h, fn fd -> file_seek(fd, offset))
   end
 
@@ -328,7 +328,7 @@ mod File do
   progress on another task finishes first; the descriptor is released
   when it does.
   """
-  fn close(h : File.Handle) : Result((), FileError) do
+  fn close(h : File.Handle needs c) : Result((), FileError) do
     -- Flush inside a use, before the close: a write that only fails when
     -- the buffer is written out is reported here, not lost in the release.
     let fd = handle_enter(h, 1)
@@ -351,7 +351,7 @@ mod File do
 
       File.with_open("notes.txt", fn h -> File.read_line(h))
   """
-  fn with_open(path : String, f : scoped File.Handle -> a) : Result(Result(a, FileError), CapError) do
+  fn with_open(path : String, f : scoped File.Handle -> a needs c) : Result(Result(a, FileError), CapError) needs c do
     let? _ = Authority.check("IO.FileRead", path)
     let performed = match open_raw(path) do
     Err(e) -> Err(e)
@@ -377,7 +377,7 @@ mod File do
       File.with_open_write("out.txt", File.Truncate, fn h ->
         File.write_to(h, "hello\n"))
   """
-  fn with_open_write(path : String, mode : WriteMode, f : scoped File.Handle -> a) : Result(Result(a, FileError), CapError) do
+  fn with_open_write(path : String, mode : WriteMode, f : scoped File.Handle -> a needs c) : Result(Result(a, FileError), CapError) needs c do
     let? _ = Authority.check("IO.FileWrite", path)
     let performed = match open_write_raw(path, mode) do
     Err(e) -> Err(e)
@@ -492,7 +492,7 @@ mod File do
       File.open_in(d, "sub/b.txt")    -- Ok(handle)
       File.open_in(d, "../secret")    -- Err(Escapes("../secret"))
   """
-  fn open_in(d : File.Dir, rel : String) : Result(File.Handle, FileError) do
+  fn open_in(d : File.Dir needs c, rel : String) : Result(File.Handle, FileError) do
     with_dir(d, fn fd -> open_at(fd, rel, 0))
   end
 
@@ -506,7 +506,7 @@ mod File do
 
       File.open_write_in(d, "out.log", File.Append)
   """
-  fn open_write_in(d : File.Dir, rel : String, mode : WriteMode) : Result(File.Handle, FileError) do
+  fn open_write_in(d : File.Dir needs c, rel : String, mode : WriteMode) : Result(File.Handle, FileError) needs c do
     let flags = match mode do
       Truncate -> 1
       Append -> 2
@@ -524,7 +524,7 @@ mod File do
 
       File.list_in(d, "")      -- Ok(["a.txt", "sub"])
   """
-  fn list_in(d : File.Dir, rel : String) : Result(List(String), FileError) do
+  fn list_in(d : File.Dir needs c, rel : String) : Result(List(String), FileError) do
     with_dir(d, fn fd -> dir_list_at(fd, rel))
   end
 
@@ -533,7 +533,7 @@ mod File do
   Every later `open_in` / `open_write_in` / `list_in` on `d` returns
   `Err(Closed)`; handles already opened through `d` keep working.
   """
-  fn close_dir(d : File.Dir) : Result((), FileError) do
+  fn close_dir(d : File.Dir needs c) : Result((), FileError) do
     if handle_close(d) do Ok(()) else Err(Closed) end
   end
 

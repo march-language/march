@@ -51,7 +51,7 @@ mod HcrSessionA do
         else shop(s, Order_Shop.choose_more(s, st1, version())) end)
     end
 
-    fn offers() : Vault(SessionNode.Offer) do
+    fn offers() : (Vault(SessionNode.Offer) needs IO) do
       match Authority.must(Vault.whereis("hcr_offers")) do
         Some(v) -> v
         None -> Authority.must(Vault.new("hcr_offers"))

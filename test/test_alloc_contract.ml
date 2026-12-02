@@ -882,7 +882,7 @@ needs IO
 fn describe(i : Int) : String do "n=" ++ int_to_string(i) end
 fn width(i : Int) : Int do String.byte_size(describe(i)) end
 fn twice(i : Int) : Int do i + i end
-fn main(cap : Cap(IO)) : Unit do Authority.ignore(println(int_to_string(width(1) + twice(2)))) end
+fn main() : Unit needs IO do Authority.ignore(println(int_to_string(width(1) + twice(2)))) end
 end|}
 
 let test_report_contracts_prefers_strongest_form () =
@@ -960,7 +960,7 @@ mod Render do
   cap no_alloc
   fn render(xs : List(String)) : String do format_row(xs) end
 end
-fn main(cap : Cap(IO)) : Unit do Authority.ignore(println(Render.render(["a", "b"]))) end|}
+fn main() : Unit needs IO do Authority.ignore(println(Render.render(["a", "b"]))) end|}
 
 let test_cap_rejects_allocating_callee () =
   let needle = "`Render.render` is in `cap no_alloc` module `Render` but allocates" in
@@ -992,7 +992,7 @@ fn sum(t : Tree.Shape) : Int do
     Tree.Fork(l, r) -> sum(l) + sum(r)
   end
 end
-fn main(cap : Cap(IO)) : Unit do
+fn main() : Unit needs IO do
   println(int_to_string(sum(Tree.inc_leaves(Tree.Fork(Tree.Tip(1), Tree.Tip(2))))))
   ()
 end|}
@@ -1006,7 +1006,7 @@ let cap_tuple_src = cap_src {|mod Pair do
   cap no_alloc
   fn make_pair(a : Int, b : Int) : (Int, Int) do (a, b) end
 end
-fn main(cap : Cap(IO)) : Unit do
+fn main() : Unit needs IO do
   let (a, b) = Pair.make_pair(1, 2)
   println(int_to_string(a + b))
   ()
@@ -1034,7 +1034,7 @@ let cap_arith_src = cap_src {|mod Math do
     if d > 0 do d else 0 - d end
   end
 end
-fn main(cap : Cap(IO)) : Unit do
+fn main() : Unit needs IO do
   println(int_to_string(Math.max3(1, 7, 3) + Math.abs_diff(2, 5)))
   ()
 end|}
@@ -1065,7 +1065,7 @@ mod Dsp do
     fn spread(x : Int) : (Int, Int) do (x, x + 1) end
   end
 end
-fn main(cap : Cap(IO)) : Unit do
+fn main() : Unit needs IO do
   let (a, _) = Dsp.Inner.spread(1)
   println(int_to_string(mix(Dsp.Sample(a))))
   ()

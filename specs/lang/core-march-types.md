@@ -276,8 +276,11 @@ Each rule cites the `typecheck.ml` arm it is transcribed from.
           Γ, x:σ ⊢ (rest of block) ⇒ τ₂
           ────────────────────────────────────────────────
           Γ ⊢ EBlock(ELet(x = e₁) :: rest) ⇒ τ₂
-          -- generalization is gated on a SIMPLE-VARIABLE pattern, NOT on e₁ being
-          --   a syntactic value: March has NO value restriction (see §4 finding 1).
+          -- generalization is gated on a SIMPLE-VARIABLE pattern, and (since
+          --   2026-12-01) on a value restriction for data: when e₁ is not a
+          --   syntactic value (`is_syntactic_value`) and τ₁ is neither an arrow
+          --   nor a bare variable, τ₁'s vars are demoted to level L first, so
+          --   they are not quantified (see §4 finding 1).
           -- ⚠ KNOWN TYPING DIVERGENCE — a `let`'s OWN type annotation
           --   (`let x : T = e₁`, parsed into `Ast.bind_ty`) is never consulted
           --   by this arm: `grep -c bind_ty lib/typecheck/typecheck.ml` = 0.
@@ -3193,10 +3196,12 @@ always picks the first-listed branch (`:ok`).
 > section that type, thread or narrow an IO capability *value* (`Cap(IO.X)` parameters and
 > signatures, `cap_narrow`, `root_cap`, the `mint_cap(c)` form, §2.8.3–§2.8.10 where they
 > involve those values) describe the language before that phase, and their corpus witnesses
-> now draw the retirement diagnostics: a `Cap(IO.X)` type outside `main`'s parameters is
-> `cap_param_retired`, `cap_narrow` is `cap_narrow_retired`, `root_cap` is
-> `root_cap_reference`, and `fn main(c : Cap(IO.X))` is the deprecated request form
-> (`deprecated_main_cap`). Authority is the current authority: `main`'s `needs` clause asks
+> now draw the retirement diagnostics: a `Cap(IO.X)` type is `cap_param_retired`,
+> `cap_narrow` is `cap_narrow_retired`, `root_cap` is `root_cap_reference`, and
+> `fn main(c : Cap(IO.X))`, the request form deprecated in 0.8 (`deprecated_main_cap`), is
+> `main_signature` since the release after it. The builtins `cap_narrow` and `root_cap`, and
+> the checks below that typed them (§2.8.8's narrowing, `(Cap-NoNarrowForge)`, `cap_widen`),
+> were removed with that form. Authority is the current authority: `main`'s `needs` clause asks
 > for it and each operation checks it (see [Capabilities]({{ site.baseurl }}/docs/capabilities/)).
 > The `needs` manifest, the lattice, subsumption, the behavioral caps (§2.8.11) and proof
 > capabilities (§2.8.13, minted with `mint_cap()`) are unchanged.
@@ -4964,10 +4969,16 @@ real, logged, open gaps against the current implementation (findings 15 and
 Type System"); the rest are faithful-but-surprising facts about the existing
 typechecker that this document exists to pin down, not bugs:
 
-1. **No value restriction.** `generalize` runs whenever the `let` binds a simple
-   `PatVar`, regardless of whether the RHS is a syntactic value (`infer_block`
-   :4318–4324). March relies on its purity/level discipline rather than the
-   ML value restriction. (`t03_let_poly` is the witness.)
+1. **A value restriction for data only.** `generalize` runs whenever the `let`
+   binds a simple `PatVar`, except that a RHS which is not a syntactic value
+   (literal, variable, lambda, or a constructor/tuple/record/atom/annotation over
+   values) and whose type is not a function or a bare variable keeps its type
+   variables monomorphic (`infer_block`, added 2026-12-01). Before that March had
+   no value restriction, and `let xs = List.map(r, fn _ -> None)` compiled to a
+   list whose `None`s used another payload type's representation than its uses
+   read (`specs/progress/2026-12-01-generalized-call-let-none-segfault.md`).
+   Function-typed results still generalize, and a lambda RHS always does
+   (`t03_let_poly` is the witness).
 2. **`+`/`==` are interface-constrained polymorphic**, resolved as ordinary
    variables, not monomorphic, not parser-overloaded (§2.1).
 3. **No partial application.** A call site must saturate the function (`reject/t03`

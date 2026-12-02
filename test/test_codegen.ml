@@ -14078,8 +14078,9 @@ end
    bug: `--check` cached a "clean check" CAS artifact after ANY successful
    check (bin/main.ml), then a later identical-source invocation hit that
    cache and `exit 0`ed BEFORE the diagnostic-printing pass — so a module
-   that emits a warning/hint (here: the `deprecated_main_cap` warning; until
-   ocap phase 7b it was the Check-3 `Cap(IO)`-narrowing HINT, since removed)
+   that emits a warning/hint (here: an `unused_binding` warning; it was the
+   Check-3 `Cap(IO)`-narrowing HINT, then the `deprecated_main_cap` warning,
+   both since removed)
    printed it on the first (cache-miss) run and stayed SILENT on every
    subsequent (cache-hit) run. Because the CAS store lives at the shared
    project-root `.march/cas` and is cleared intermittently (concurrent
@@ -14096,8 +14097,8 @@ let test_check_diagnostic_display_deterministic () =
   let (project_root, main_exe, src, _tmp) =
     write_march_source ~name:"march_capcheck_determinism"
       "mod CapCheckDet do\n\
-      \  needs IO\n\
-      \  fn main(io : Cap(IO)) do () end\n\
+      \  fn helper(x : Int) : Int do 1 end\n\
+      \  fn main() do helper(2) end\n\
        end\n"
   in
   let check_cmd = Printf.sprintf
@@ -14110,9 +14111,9 @@ let test_check_diagnostic_display_deterministic () =
   (* The warning must actually appear (otherwise the test is vacuous — it
      would pass trivially if `--check` printed nothing at all). *)
   Alcotest.(check bool)
-    "the deprecated_main_cap warning is present in --check output"
+    "the unused_binding warning is present in --check output"
     true
-    (ir_contains first "deprecated_main_cap");
+    (ir_contains first "unused_binding");
   let all_identical = ref true in
   for _ = 2 to iterations do
     let out = read_cmd_output check_cmd in
@@ -14743,6 +14744,145 @@ let test_poly_let_none_niche_unsafe_compiled () =
                            matches the interpreter (not SIGSEGV at 0x8)" opt)
           (poly_let_none_expected ^ "\nEXIT:0") run_out)
     [0; 1; 2; 3]
+
+(* ── A generalized `let` whose RHS is a CALL, used at a niche-unsafe type ──
+   The call-RHS sibling of #1173.  `let maxima = List.map(r, fn _ -> None)`
+   was let-generalized to [∀a. List(Option(a))]; each use instantiated its
+   own [a], but the one value the compiler lowers kept the unbound var, so
+   Mono specialised the map at a defaulted payload type and its [None]s were
+   raw nulls that the Option(Float) consumer read a tag through: SIGSEGV at
+   0x8.  #1173's lowering-side retyping deliberately excludes calls, so the
+   typechecker now applies the value restriction: a non-value RHS of
+   non-function type is not generalized and its type flows from its uses.
+   (specs/progress/2026-12-01-generalized-call-let-none-segfault.md) *)
+let poly_let_call_src =
+  {|mod Main do
+  needs IO.Console
+
+  pfn pick(a: Option(Float), b: Option(Float)): Option(Float) do
+    match a do
+      Some(x) -> Some(x)
+      None -> b
+    end
+  end
+
+  pfn nones(n: Int) do List.map(List.range(0, n), fn _ -> None) end
+
+  pfn count(xs: List(Option(Float))): Int do
+    List.length(List.filter(xs, fn o -> Option.is_some(o)))
+  end
+
+  fn main(): Unit needs IO.Console do
+    let row = [Some(1.0), None, Some(2.0)]
+    let maxima = List.map(List.range(0, 3), fn _ -> None)
+    let out = List.map(List.zip(maxima, row), fn p -> match p do (a, b) -> pick(a, b) end)
+    let rep = List.repeat(None, 3)
+    let out2 = List.map(List.zip(rep, row), fn p -> match p do (a, b) -> pick(a, b) end)
+    let gen = nones(3)
+    let out3 = List.map(List.zip(gen, row), fn p -> match p do (a, b) -> pick(a, b) end)
+    let blk = if List.length(row) > 1 do List.map(row, fn _ -> None) else Nil end
+    let out4 = List.map(List.zip(blk, row), fn p -> match p do (a, b) -> pick(a, b) end)
+    Authority.must(println(int_to_string(count(out)) ++ " " ++ int_to_string(count(out2))
+      ++ " " ++ int_to_string(count(out3)) ++ " " ++ int_to_string(count(out4))))
+  end
+end
+|}
+
+let test_poly_let_call_none_compiled () =
+  let expected = "2 2 2 2" in
+  let (project_root, main_exe, src, tmp) =
+    write_march_source ~name:"march_poly_let_call" poly_let_call_src in
+  let interp_out = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src)) in
+  Alcotest.(check string) "interpreter baseline" expected interp_out;
+  List.iter (fun opt ->
+      let bin = Filename.concat tmp (Printf.sprintf "polyletcall_o%d" opt) in
+      match compile_march_or_skip
+              ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+              ~extra_args:(Printf.sprintf "--opt %d" opt) ~main_exe ~bin ~src () with
+      | None -> ()  (* legitimate, counted skip: no clang on PATH *)
+      | Some bin ->
+        let run_out = read_cmd_output
+            (Printf.sprintf "%s 2>&1; echo EXIT:$?" (Filename.quote bin)) in
+        Alcotest.(check string)
+          (Printf.sprintf "--opt %d: `let xs = <call building Nones>` zipped with an \
+                           Option(Float) list matches the interpreter (not SIGSEGV at 0x8)" opt)
+          (expected ^ "\nEXIT:0") run_out)
+    [0; 2]
+
+(* ── A destructured result tuple is dropped when the scope ends in a record
+   literal with a LITERAL field ──
+   `let (d2, v) = observe(d)` followed by `{ d: d2, n: v, minute: 0 }` never
+   released the tuple: Perceus's aggregate scope-end drop needs the scope
+   value's type, and [tir_expr_ty] typed a record literal only when every
+   field was a variable.  So every call leaked the tuple and whatever it held
+   besides [d2] (a 3.6 GB peak in a detector replay loop).  Run 2000 steps
+   through both a fold and a self-recursive loop and require the live-object
+   gauge not to grow with the count.
+   (specs/progress/2026-12-01-destructured-tuple-leak-literal-record-field.md) *)
+let test_destructured_tuple_dropped_before_literal_record_compiled () =
+  let (project_root, main_exe, src, tmp) = write_march_source ~name:"tuple_drop_gauge"
+    {|mod TupleDropGauge do
+  needs IO.Console
+  needs Ffi
+  needs IO.Foreign
+  extern "m" : Cap(Ffi) do
+    fn live_allocs(): Int = "march_live_allocs"
+  end
+  type Det = {step: Int, xs: List(Int)}
+  type Run = {d: Det, n: Int, minute: Int}
+  pfn observe(d: Det): (Det, Int) do
+    ({ step: d.step + 1, xs: Cons(d.step, Nil) }, 1)
+  end
+  pfn step(run: Run): Run do
+    let (d2, v) = observe(run.d)
+    { d: d2, n: run.n + v, minute: 0 }
+  end
+  pfn walk(i: Int, run: Run): Run do
+    if i == 0 do run else walk(i - 1, step(run)) end
+  end
+  pfn fresh(): Run do { d: { step: 0, xs: Nil }, n: 0, minute: 0 } end
+  pfn walked(n: Int): Int do
+    let fin = walk(n, fresh())
+    fin.n
+  end
+  pfn folded(n: Int): Int do
+    let fin = List.fold_left(List.range(0, n), fresh(), fn (run, _i) -> step(run))
+    fin.n
+  end
+  fn main() needs IO.Console, IO.Foreign do
+    let warm = walked(50) + folded(50)
+    let base = live_allocs()
+    let a = walked(2000)
+    let grew_walk = live_allocs() - base
+    let base2 = live_allocs()
+    let b = folded(2000)
+    let grew_fold = live_allocs() - base2
+    let verdict = if warm == 100 && a == 2000 && b == 2000 && grew_walk < 50 && grew_fold < 50 do "BOUNDED"
+      else "steps " ++ int_to_string(warm + a + b) ++ " GREW " ++ int_to_string(grew_walk)
+        ++ " / " ++ int_to_string(grew_fold) end
+    println(verdict)
+  end
+end
+|}
+  in
+  let bin = Filename.concat tmp "tuple_drop_gauge_bin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src () with
+  | None -> ()
+  | Some bin ->
+    let run_out = read_cmd_output (Printf.sprintf
+      "perl -e 'alarm 60; exec @ARGV' %s 2>&1" (Filename.quote bin)) in
+    if run_out <> "BOUNDED" then
+      let report =
+        if String.length run_out >= 6 && String.sub run_out 0 6 = "steps "
+        then rc_trace_report ~project_root ~main_exe ~src ~tmp
+        else "(not collected: the program did not finish)" in
+      Alcotest.failf
+        "a destructured result tuple must be released when the scope ends in a \
+         record literal with a literal field; expected BOUNDED, got %S\n\n\
+         --- RC trace report (--rc-trace + MARCH_TRACE_GC=1) ---\n%s"
+        run_out report
 
 (* ── A generic fn whose type variable is only in its RETURN type ─────────
    `fn make_none() : Option(a)` has no type variable in its parameters, so
@@ -15593,7 +15733,7 @@ end
    This is proven-dangerous ground: the FIRST version of the 1-parameter case
    passed the entry pointer straight to `march_spawn_main` with a real unused
    parameter in its LLVM signature, and the resulting ABI mismatch SIGBUS'd at
-   startup (test/native/main_cap_io.march is that incident's regression file).
+   startup (the form is now rejected: test/errors/main_signature_3.march).
    Stage D generalizes the thunk from one null to N, so the same class of
    mismatch is one hardcoded argument list away from returning.
 
@@ -19336,7 +19476,6 @@ declare ptr  @march_csv_close(ptr %handle)
 ; Resource ownership
 declare void @march_own(ptr %pid, ptr %value)
 ; Capability builtins
-declare ptr  @march_cap_narrow(ptr %cap)
 declare ptr  @march_mint_cap()
 declare ptr  @march_cap_impl(ptr %cap, ptr %dict)
 declare ptr  @march_cap_dict(ptr %cap)
@@ -22761,6 +22900,10 @@ let codegen_suites =
       ( "poly_let_none_codegen", [
           Alcotest.test_case "generalized `let x = None` at a niche-unsafe Option (#1173)" `Quick
             test_poly_let_none_niche_unsafe_compiled;
+          Alcotest.test_case "generalized `let xs = <call>` holding Nones at Option(Float)" `Quick
+            test_poly_let_call_none_compiled;
+          Alcotest.test_case "destructured tuple dropped before a literal-field record" `Quick
+            test_destructured_tuple_dropped_before_literal_record_compiled;
           Alcotest.test_case "return-only type variable specialised per call site" `Quick
             test_return_only_poly_niche_compiled;
           Alcotest.test_case "interface method passed as a value" `Quick

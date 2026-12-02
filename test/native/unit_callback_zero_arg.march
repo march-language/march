@@ -11,7 +11,7 @@
 mod UnitCallbackZeroArg do
   needs IO.Console
 
-  fn run_twice(cb : Unit -> Unit) : Unit do
+  fn run_twice(cb : Unit -> Unit needs c) : Unit needs c do
     cb()
     cb()
   end

@@ -15,7 +15,7 @@
 -- Ocap phase 7b: `main` no longer receives a value. It ASKS, with a `needs`
 -- clause, and the program runs under that authority: the private helper
 -- below uses it without being handed anything. (The `Cap(IO)` parameter form
--- is deprecated, `deprecated_main_cap`.) If this file ever stops
+-- was deprecated in 0.8 and is now the error `main_signature`.) If this file ever stops
 -- typechecking, reject/t152 has stopped being a fix and started being a
 -- removal.
 mod GrantedRoot do

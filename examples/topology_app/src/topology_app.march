@@ -120,7 +120,7 @@ mod TopologyApp do
 
     -- Offers take a moment to register (and, across processes, to reach
     -- this node): try again until one answers.
-    fn retry(f : Int -> Option(Int), left : Int) : Int do
+    fn retry(f : Int -> Option(Int) needs c, left : Int) : Int needs c do
       match f(0) do
         Some(v) -> v
         None ->

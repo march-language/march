@@ -108,7 +108,7 @@ end|} {|  println(int_to_string(List.length(nested(Box(acc_new(), 1), [1, 2]))))
 let test_through_wrapper () =
   rejects "through a wrapper"
     (program {|
-fn wrapper(xs : List(Int), f : Int -> Int) : List(Int) do
+fn wrapper(xs : List(Int), f : Int -> Int needs c) : List(Int) needs c do
   List.pmap(xs, f)
 end
 fn via_wrapper(a : Acc, xs : List(Int)) : List(Int) do

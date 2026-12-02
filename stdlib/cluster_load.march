@@ -52,7 +52,7 @@ mod ClusterLoad do
   Pick the candidate your `score` function rates highest (argmax).  Ties keep the
   earlier candidate.  Returns None for an empty list.
   """
-  fn pick_by(candidates : List(NodeLoad), score : NodeLoad -> Int) : Option(NodeLoad) do
+  fn pick_by(candidates : List(NodeLoad), score : NodeLoad -> Int needs c) : Option(NodeLoad) needs c do
     match candidates do
       Nil -> None
       Cons(first, rest) -> Some(pick_go(rest, first, score(first), score))

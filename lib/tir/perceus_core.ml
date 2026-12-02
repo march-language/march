@@ -527,13 +527,18 @@ let builtin_op_result_ty (name : string) (args : Tir.atom list) : Tir.ty option 
     which needs a correctly-typed temporary to rebind the scope's value, and a
     wrong type there is a miscompile (an i64 result stored through a ptr
     slot).  Refusing merely leaves that aggregate undropped. *)
+let atom_ty (a : Tir.atom) : Tir.ty option =
+  match a with
+  | Tir.AVar w -> Some w.Tir.v_ty
+  | Tir.ALit (March_ast.Ast.LitInt _) -> Some Tir.TInt
+  | Tir.ALit (March_ast.Ast.LitBool _) -> Some Tir.TBool
+  | Tir.ALit (March_ast.Ast.LitFloat _) -> Some Tir.TFloat
+  | Tir.ALit (March_ast.Ast.LitString _) -> Some Tir.TString
+  | _ -> None
+
 let rec tir_expr_ty (e : Tir.expr) : Tir.ty option =
   match e with
-  | Tir.EAtom (Tir.AVar w) -> Some w.Tir.v_ty
-  | Tir.EAtom (Tir.ALit (March_ast.Ast.LitInt _)) -> Some Tir.TInt
-  | Tir.EAtom (Tir.ALit (March_ast.Ast.LitBool _)) -> Some Tir.TBool
-  | Tir.EAtom (Tir.ALit (March_ast.Ast.LitFloat _)) -> Some Tir.TFloat
-  | Tir.EAtom (Tir.ALit (March_ast.Ast.LitString _)) -> Some Tir.TString
+  | Tir.EAtom a -> atom_ty a
   | Tir.ELet (_, _, body) | Tir.ESeq (_, body) -> tir_expr_ty body
   | Tir.EApp (f, args) ->
     (match f.Tir.v_ty with
@@ -568,20 +573,17 @@ let rec tir_expr_ty (e : Tir.expr) : Tir.ty option =
   (* A tuple literal is typed by its elements.  Every atom must be typed, or
      the whole is unknown. *)
   | Tir.ETuple atoms ->
-    let tys = List.filter_map (function
-        | Tir.AVar w -> Some w.Tir.v_ty
-        | Tir.ALit (March_ast.Ast.LitInt _) -> Some Tir.TInt
-        | Tir.ALit (March_ast.Ast.LitBool _) -> Some Tir.TBool
-        | Tir.ALit (March_ast.Ast.LitFloat _) -> Some Tir.TFloat
-        | Tir.ALit (March_ast.Ast.LitString _) -> Some Tir.TString
-        | _ -> None) atoms in
+    let tys = List.filter_map atom_ty atoms in
     if List.length tys = List.length atoms then Some (Tir.TTuple tys) else None
+  (* Literal fields are typed like a tuple's literal elements.  Requiring
+     every field to be a variable made `{ d = d2, minute = 0 }` "type unknown",
+     so a function ending in such a literal never dropped the tuple it had
+     destructured (`let (d2, v) = observe(d)`): the tuple, and everything it
+     held but [d2], leaked on every call. *)
   | Tir.ERecord fs ->
     (* TRecord is sorted by field name; preserve that invariant. *)
     let named = List.filter_map (fun (n, a) ->
-      match a with
-      | Tir.AVar w -> Some (n, w.Tir.v_ty)
-      | _ -> None) fs in
+      Option.map (fun t -> (n, t)) (atom_ty a)) fs in
     if List.length named = List.length fs
     then Some (Tir.TRecord (List.sort (fun (a, _) (b, _) -> String.compare a b) named))
     else None

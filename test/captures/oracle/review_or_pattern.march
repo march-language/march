@@ -2,7 +2,7 @@
 -- different parts of the value.
 mod ReviewOrPattern do
   needs IO.Console
-  fn pick(t : (Int -> Int, Int -> Int), k : Int) do
+  fn pick(t : (Int -> Int, Int -> Int) needs c, k : Int) needs c do
     match (t, k) do
       ((f, _), 0) | ((_, f), 1) -> f(1)
       _ -> 0

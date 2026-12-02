@@ -237,7 +237,7 @@ mod Html do
 
   Cost: O(n) where n is the length of the list.
   """
-  fn list(items : List(a), render_fn : a -> IOList) : IOList do
+  fn list(items : List(a), render_fn : a -> IOList needs c) : IOList needs c do
     list_acc(items, render_fn, IOList.empty())
   end
 
@@ -471,7 +471,7 @@ mod Html do
 
   Cost: O(1) — just calls the function.
   """
-  fn render_partial(partial_fn : a -> IOList, arg : a) : IOList do
+  fn render_partial(partial_fn : a -> IOList needs c, arg : a) : IOList needs c do
     partial_fn(arg)
   end
 
@@ -490,7 +490,7 @@ mod Html do
 
   Cost: O(n) where n is the length of the list.
   """
-  fn render_collection(items : List(a), partial_fn : a -> IOList) : IOList do
+  fn render_collection(items : List(a), partial_fn : a -> IOList needs c) : IOList needs c do
     list(items, partial_fn)
   end
 

@@ -1,0 +1,18 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/main_signature_2.march
+
+`main` must take no arguments: it asks for the program's authority with a `needs` clause, and the runtime passes it nothing. Its `Cap` parameters were deprecated in 0.8 and are now removed. [main_signature]
+help: request it with a `needs` clause: `fn main() needs IO.Console do`.
+
+9 |   fn main(c : Cap(IO.Console)) do
+                  ^^^^^^^^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+9 -   fn main(c : Cap(IO.Console)) do
+9 +   fn main() needs IO.Console do
+
+
+
+after fix: exit 0

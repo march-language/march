@@ -31,7 +31,7 @@ mod RestrictPanicCaughtRestores do
     end
   end
 
-  fn narrow_catches(f : String -> Int, p : String) : String do
+  fn narrow_catches(f : String -> Int needs c, p : String) : String needs c do
     restrict IO.FileRead("/srv/") do
       let c = caught(__try_call_val(fn _ -> f(p)))
       c ++ ", then in restrict: " ++ probe(p)
@@ -43,7 +43,7 @@ mod RestrictPanicCaughtRestores do
   end
 
   -- Made under main's (the launch) authority, which it keeps.
-  fn make_wide() : String -> Int do
+  fn make_wide() : (String -> Int needs (IO.Console, IO.FileRead)) do
     fn p ->
       let _ = println("in value: " ++ probe(p))
       panic("boom")

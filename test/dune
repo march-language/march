@@ -129,8 +129,8 @@
        (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1)))   ; see "CI sharding" above
  (modules run_captures test_capture_set test_captures test_capture_golden test_capture_oracle)
  (libraries march_test_helpers march_caps march_ast march_parser march_desugar march_typecheck march_errors alcotest unix str)
- (deps ../bin/main.exe (source_tree ../stdlib) (source_tree captures) (source_tree cap_conformance)
-       (source_tree ../bench) (source_tree ../examples))
+ (deps ../bin/main.exe ../forge/bin/main.exe (source_tree ../stdlib) (source_tree captures) (source_tree cap_conformance)
+       (source_tree ../bench) (source_tree ../examples) two_node/control_plane/app.march)
  (action (run %{test} -e)))
 
 (test
@@ -6345,30 +6345,6 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/toml_get_int.expected native_toml_get_int.out)))
-
-; ── Regression: `fn main(cap : Cap(IO)) : ()` compiles and runs (SIGBUS fix) ──
-(rule
- (targets native_main_cap_io native_main_cap_io.out)
- (deps (file %{exe:../bin/main.exe})
-       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
-       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
-       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
-       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
-       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
-       (file ../runtime/march_deque.h)
-       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
-       (file ../runtime/base64.c) (file ../runtime/sha1.c)
-       (file native/main_cap_io.march))
- (action
-  (progn
-   (run %{exe:../bin/main.exe} --compile -o native_main_cap_io
-        native/main_cap_io.march)
-   (with-stdout-to native_main_cap_io.out
-        (system "./native_main_cap_io")))))
-
-(rule
- (alias runtest)
- (action (diff native/main_cap_io.expected native_main_cap_io.out)))
 
 ; ── P6 regression: unboxed newtype (Counter(Int)) — construct + match across ──
 ; ── function boundaries with tagged scalar payload.  No heap allocation.     ──
@@ -13441,6 +13417,34 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/from_json_dispatch.expected native_from_json_dispatch.out)))
+
+; ── `from_json` on a type whose short name another module also declares ──
+; The call-site rewrite named `JsonFrom$State.from_json` while lowering had
+; registered the impl as `JsonFrom$Counter.State.from_json`.  .expected is the
+; interpreter's output, so this is an interpreter/compiled parity check.
+(rule
+ (targets native_from_json_colliding_name native_from_json_colliding_name.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (source_tree ../stdlib)
+       (file native/from_json_colliding_name.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_from_json_colliding_name
+        native/from_json_colliding_name.march)
+   (with-stdout-to native_from_json_colliding_name.out
+        (system "./native_from_json_colliding_name")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/from_json_colliding_name.expected native_from_json_colliding_name.out)))
 
 ; ── Compiled `to_string`/`println` on a user ADT renders the constructor ──
 ; A boxed ADT cell carries a per-type tag and nothing else, so the type-erased

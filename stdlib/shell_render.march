@@ -217,7 +217,7 @@ mod ShellRender do
       march> ShellRender.list([], 2, int_to_string)
       "[]"
   """
-  fn list(xs : List(a), limit : Int, f : a -> String) : String do
+  fn list(xs : List(a), limit : Int, f : a -> String needs c) : String needs c do
     "[" ++ items(xs, limit, f) ++ "]"
   end
 
@@ -349,7 +349,7 @@ mod ShellRender do
       march> ShellRender.native_array([1, 2, 3], 2, int_to_string) == "NativeArray[1, 2, … 1 more]"
       true
   """
-  fn native_array(xs : List(a), limit : Int, f : a -> String) : String do
+  fn native_array(xs : List(a), limit : Int, f : a -> String needs c) : String needs c do
     "NativeArray[" ++ items(xs, limit, f) ++ "]"
   end
 

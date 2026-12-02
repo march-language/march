@@ -1053,10 +1053,8 @@ and emit_val_impl ctx expr =
       (* Capability dictionaries (--test turns capability mocking on).  A
          capability is undefined or its dictionary, as native's is NULL or
          the dictionary (march_cap_impl / march_cap_dict); [cap_dict] reads
-         it back as an Option.  [root_cap] is the undefined sentinel (a const
-         in [builtin_wrappers]); a minted capability carries no dictionary. *)
+         it back as an Option.  A minted capability carries no dictionary. *)
       | "cap_impl", [_; d] -> emit_atom ctx d
-      | "cap_narrow", [c] -> emit_atom ctx c
       | "mint_cap", ([] | [_]) -> emit ctx "undefined"
       | "cap_dict", [c] ->
         emit ctx "(("; emit_atom ctx c; emit ctx " == null) ? { $: \"None\" } : { $: \"Some\", _0: ";
@@ -2058,7 +2056,6 @@ const not_bool        = { _0: ($_, x) => !x };
 const negate_int      = { _0: ($_, x) => march_int_ovf(-x, 3) };
 const negate_float    = { _0: ($_, x) => -x };
 const float_abs       = { _0: ($_, x) => Math.abs(x) };
-const root_cap        = undefined;
 |}
 
 (** Raised by [emit_module] when used C-backed externs are compiled with [--target js].

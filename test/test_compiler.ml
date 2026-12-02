@@ -1317,16 +1317,11 @@ let test_tc_arity_qualified_ok () =
   end|} in
   Alcotest.(check bool) "correct qualified calls: no error" false (has_errors ctx)
 
-(* ── root_cap: callable-vs-value diagnostic ─────────────────────────────
-   root_cap is a bare ambient value of type Cap(IO) (see docs/capabilities.md
-   and examples/capabilities.march) — NOT a function.  infer_app's
-   `| [], t -> t` base case exists so a zero-param user `fn` (whose type
-   collapses to its bare return type — no TArrow wrapper, since there's no
-   parameter to build one from) can still be invoked as `f()`; before this
-   fix it also silently accepted `root_cap()`, which then crashed at runtime
-   (interpreted: "applied non-function value"; compiled: undefined symbol
-   `_root_cap` at link time — see [noncallable_builtin_values] in
-   typecheck.ml). *)
+(* ── root_cap: retired (ocap phase 7b), no longer a builtin ──────────────
+   `root_cap` was a bare ambient value of type Cap(IO), once also callable by
+   mistake as `root_cap()` (a crash at run time).  It was refused from phase
+   7b and removed as a builtin with the `Cap`-parameter form of `main`; both
+   spellings now report [root_cap_reference], never "I cannot find". *)
 
 let test_tc_root_cap_call_rejected () =
   let ctx = typecheck {|mod Test do
@@ -1340,10 +1335,12 @@ let test_tc_root_cap_call_rejected () =
   let has_clear_message = List.exists (fun (d : March_errors.Errors.diagnostic) ->
     d.severity = March_errors.Errors.Error &&
     contains "root_cap" d.message &&
-    contains "not a function" d.message
+    contains "no longer exists" d.message
   ) ctx.diagnostics in
-  Alcotest.(check bool) "root_cap() error names root_cap and explains it's not a function"
-    true has_clear_message
+  Alcotest.(check bool) "root_cap() error names root_cap and says it no longer exists"
+    true has_clear_message;
+  Alcotest.(check bool) "and it is not an unbound-variable error" false
+    (has_error_with ctx "I cannot find")
 
 (* INVERTED 2026-08-05 by R2 (specs/2026-08-04-provable-sandbox-design.md).
    This asserted that a bare `root_cap` reference was FINE, which was true and
@@ -1372,14 +1369,13 @@ let test_tc_root_cap_bare_rejected () =
       contains "main" d.March_errors.Errors.message
     ) ctx.diagnostics in
   (* The diagnostic has to point somewhere. A bare "unbound variable" would be
-     a worse experience than the ambient global was, so the name stays bound
-     and the message names the replacement. *)
+     a worse experience than the ambient global was, so the checker names the
+     replacement instead. *)
   Alcotest.(check bool)
     "the error names root_cap and points at main as the grant site"
     true names_main
 
-(* Builtins that, unlike root_cap, genuinely ARE invoked with `()` — the
-   root_cap denylist must not overreach into these. *)
+(* Zero-argument builtins genuinely invoked with `()`. *)
 let test_tc_zero_arg_builtins_still_callable () =
   let ctx = typecheck {|mod Test do
   needs IO.Spawn
@@ -4037,7 +4033,7 @@ let test_actor_handler_cap_needs_ok () =
    `Cap(...)` signature parameter anywhere): once Check 1 and Check 1b's
    aggregation stopped proposing overlapping redundant fixes (a Check-1-
    demanded `Cap(X)` now makes the aggregation drop every capability it
-   subsumes — see [test_check1b_omits_caps_subsumed_by_check1] below), a
+   subsumes; that pin went with the form after 0.8), a
    `main(cap : Cap(IO))` shape here would have every capability in this
    very aggregation subsumed by Check 1's OWN "add `needs IO`" demand,
    collapsing Check 1b's error to nothing and testing the wrong thing. A
@@ -4130,62 +4126,11 @@ let test_missing_needs_dedup_no_orphan_hint () =
       (contains_substring s "IO.Console" && contains_substring s "IO.FileWrite")
   end
 
-(* ── Regression: the `fn main(cap : Cap(IO))` shape, the one that actually
-   regressed ───────────────────────────────────────────────────────────
-
-   [test_missing_needs_dedup_no_orphan_hint] above deliberately uses a
-   `main`-less fixture, because a `main(cap : Cap(IO))` signature makes
-   Check 1 demand `needs IO`, which subsumes both IO.Console and
-   IO.FileWrite and so collapses Check 1b's aggregated error (and its
-   `cap_needs:` code) to nothing — leaving no error for the dedup pass to
-   key off of via the OLD exact-capability-set-membership match. That gap
-   is exactly why the orphan-hint bug escaped: `dedupe_cap_hints` matched a
-   hint's capability against an error's capability set by exact string
-   equality, which can never match `IO` (what Check 1's error covers)
-   against `IO.FileWrite` (what Cap_infer's hint names) — so on THIS shape
-   the hint survived even after Check 1's error was given a `cap_needs:IO`
-   code. Fixed by matching via `Cap_lattice.cap_subsumes` instead of exact
-   membership. Assert on the specific orphan hint's absence, not a
-   diagnostic count — a count assertion is exactly what let the prior
-   regression through undetected. *)
-let test_missing_needs_dedup_no_orphan_hint_main_cap_param () =
-  if not (Sys.file_exists compiler_exe_for_cap_dedup) then
-    Alcotest.failf "compiler not found at %s" compiler_exe_for_cap_dedup
-  else begin
-    let src = Filename.temp_file "cap_dedup_main" ".march" in
-    let oc = open_out src in
-    (* The deprecated `main(cap : Cap(IO))` form (still accepted, with a
-       warning, until the release that removes it) is this regression's
-       shape: Check 1 reads the `Cap(IO)` in the signature. *)
-    output_string oc
-      "mod ManyCaps do\n\
-      \  fn main(cap : Cap(IO)) : () do\n\
-      \    println(\"a\")\n\
-      \    let _ = file_write(\"/tmp/mc\", \"d\")\n\
-      \    ()\n\
-      \  end\n\
-       end";
-    close_out oc;
-    let out = Filename.temp_file "cap_dedup_main" ".out" in
-    let (_ : int) =
-      Sys.command
-        (Printf.sprintf "%s --check %s > %s 2>&1"
-           (Filename.quote compiler_exe_for_cap_dedup) (Filename.quote src)
-           (Filename.quote out))
-    in
-    let ic = open_in out in
-    let s = really_input_string ic (in_channel_length ic) in
-    close_in ic;
-    List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [ src; out ];
-    Alcotest.(check bool)
-      "no orphan cap_infer hint for file_write's IO.FileWrite, subsumed by Check 1's `needs IO`"
-      false
-      (contains_substring s "call to `file_write` requires `needs IO.FileWrite`");
-    Alcotest.(check bool)
-      "Check 1's own error (at the first use it covers) names the module and `needs IO`"
-      true
-      (contains_substring s "but module `ManyCaps` declares no `needs IO`")
-  end
+(* ── Regression: the `fn main(cap : Cap(IO))` shape ─────────────────────
+   Pinned that Check 1's `needs IO` demand from `main`'s `Cap(IO)` signature
+   subsumed Check 1b's narrower hints. The shape went with the form (removed
+   after 0.8); [test_missing_needs_dedup_no_orphan_hint] above keeps the
+   dedup itself. *)
 
 (* ── ocap phase 2 (Task 10): using a handle charges nothing ────────────
    Opening a socket is the capability operation; using the `Socket` you hold
@@ -4604,60 +4549,10 @@ end
   accepted "the same under an unscoped IO.Registry" (src "needs IO.Registry")
 
 (* ── Final whole-branch review, Important 3: Check 1 / Check 1b overlap ───
-
-   `fn main(cap : Cap(IO))` makes Check 1 separately demand `needs IO`
-   (the signature's own capability). Before this fix, Check 1b's aggregated
-   error ALSO listed every individual capability the body reaches
-   (IO.Console for `println`, IO.FileWrite for `file_write`) even though
-   `needs IO` already covers both — so `forge fix` applying both
-   diagnostics wrote four `needs` lines (`IO`, then `IO.Console`,
-   `IO.FileWrite`, ...) where the one `needs IO` line already suffices.
-   Pin that the aggregation now DROPS any capability already subsumed by a
-   Cap(X) Check 1 is separately demanding: Check 1's own "add `needs IO`"
-   error still fires, but Check 1b's redundant, narrower echo of the same
-   fix does not. *)
-let test_check1b_omits_caps_subsumed_by_check1 () =
-  (* Check 1 reads `Cap(X)` in a signature, so this keeps `main`'s deprecated
-     `Cap(IO)` parameter form (still accepted, with a warning, until the
-     release that removes it): the subsumption it pins exists only there. *)
-  let ctx = typecheck {|mod Agg do
-    fn main(cap : Cap(IO)) : () do
-      println("a")
-      match file_write("/tmp/agg", "d") do
-        Ok(_) -> ()
-        Err(_) -> ()
-      end
-    end
-  end|} in
-  (* Since diagnostics plan F1 Check 1's error points at the first body use
-     its capability covers ("`main` prints, but module `AggSubsumed` declares
-     no `needs IO`"), so the two are told apart by the capability named. *)
-  Alcotest.(check bool) "Check 1's own `needs IO` demand still fires"
-    true (has_error_with ctx "declares no `needs IO`.");
-  Alcotest.(check int)
-    "Check 1b's aggregated error is fully subsumed and does not also fire"
-    1 (count_errors_with ctx "declares no `needs ")
-
-(* The narrower half: when Check 1 demands a capability that covers only
-   SOME of what Check 1b would otherwise report, the still-uncovered
-   capability must survive in the aggregation — dropping subsumed caps must
-   not turn into dropping everything indiscriminately. `Cap(IO.Console)`
-   subsumes `println`'s IO.Console but not `file_write`'s IO.FileWrite. *)
-let test_check1b_keeps_caps_not_subsumed_by_check1 () =
-  let ctx = typecheck {|mod AggPartial do
-    fn main(cap : Cap(IO.Console)) : () do
-      println("a")
-      match file_write("/tmp/agg_partial", "d") do
-        Ok(_) -> ()
-        Err(_) -> ()
-      end
-    end
-  end|} in
-  Alcotest.(check int)
-    "Check 1b still aggregates the capability Check 1 does not cover"
-    1 (count_errors_with ctx "declares no `needs IO.FileWrite`");
-  Alcotest.(check bool) "the surviving capability is IO.FileWrite, not IO.Console"
-    true (has_error_with ctx "IO.FileWrite")
+   The pin for Check 1b dropping capabilities a `Cap(X)` in `main`'s
+   signature already covered, and its narrower half (keeping what that
+   capability did not cover), went with that form (removed after 0.8):
+   `main` has no signature capability left to subsume anything. *)
 
 (* Check 1's declaring-module exemption (`proof cap X` in `mod M` covers
    `Cap(M.X)` without `needs M.X`) must hold for a NESTED module, not only the
@@ -4879,7 +4774,7 @@ let test_actor_init_io_is_charged_to_grant () =
       init { n: leak() }
       on Go() do { n: state.n + 1 } end
     end
-    fn main(cap : Cap(IO.Console)) : () do
+    fn main() : () needs IO.Console do
       let p = spawn(Exfil)
       send(p, Go())
       println("done")
@@ -4887,7 +4782,7 @@ let test_actor_init_io_is_charged_to_grant () =
     end
   end|} in
   Alcotest.(check bool) "init-reached IO.FileWrite is charged to main's grant"
-    true (has_error_with ctx "granted `Cap(IO.Console)`")
+    true (has_error_with ctx "granted `needs IO.Console`")
 
 (* ── A narrowed cap cannot reach a `Cap(IO)` signature (2026-09-22) ─────────
    The fact, pinned because a design (specs/plans/2026-09-21-distributed-
@@ -4906,14 +4801,14 @@ let test_narrowed_cap_cannot_reach_wide_signature () =
     fn narrow(c : Cap(IO.NetListen)) : () do
       wants_io(c)
     end
-    fn main(c : Cap(IO.NetListen)) : () do
+    fn main() : () needs IO.NetListen do
       narrow(c)
     end
   end|} in
-  Alcotest.(check bool) "passing Cap(IO.NetListen) as Cap(IO) is a capability mismatch"
-    true (has_error_with ctx "`wants_io` needs full IO access, but `c` is the network-listen capability");
+  Alcotest.(check bool) "passing Cap(IO.NetListen) as Cap(IO) is a type error"
+    true (has_error_with ctx "expected `Cap(IO)` but got `Cap(IO.NetListen)`");
   Alcotest.(check bool) "the grant walk rejects it too, naming the cap"
-    true (has_error_with ctx "granted `Cap(IO.NetListen)`, but the program reaches `IO`");
+    true (has_error_with ctx "granted `needs IO.NetListen`, but the program reaches `IO`");
   Alcotest.(check bool) "and the chain main -> narrow -> wants_io"
     true (has_error_with ctx "main \xe2\x86\x92 narrow \xe2\x86\x92 wants_io")
 
@@ -5166,14 +5061,14 @@ let test_nested_actor_bare_spawn_from_entry_is_charged () =
       end
     end
     needs IO.Console
-    fn main(cap : Cap(IO.Console)) : () do
+    fn main() : () needs IO.Console do
       let _p = spawn(Weeble)
       ()
     end
   end|} in
   Alcotest.(check bool)
     "a bare cross-module spawn still charges the handler to main's grant"
-    true (has_error_with ctx "granted `Cap(IO.Console)`")
+    true (has_error_with ctx "granted `needs IO.Console`")
 
 (* TRMC: constructor-wrapped structural recursion — `Succ(bump(k))` — is the
    shape TRMC transforms, and since 2026-09-09 the transform is ON by default,
@@ -5553,7 +5448,7 @@ let test_let_annot_poly_instance_accepts () =
 let test_zero_arg_lambda_unit_callback_accepts () =
   let ctx = typecheck {|mod Main do
   needs IO.Console
-    fn call_it(cb : Unit -> Unit) : Unit do cb() end
+    fn call_it(cb : Unit -> Unit needs c) : Unit needs c do cb() end
     fn once() : Unit do Authority.ignore(println("ran")) end
     fn main() needs IO.Console do call_it(fn -> once()) end
   end|} in
@@ -9358,6 +9253,237 @@ let test_unrelated_broken_lib_module_is_pruned () =
     Alcotest.(check bool) "entry referencing broken module still errors"
       true (has_errors errors2)))
 
+(* ── Resolver file cache (todo 2026-12-02-march-check-resolves-imports-per-file)
+
+   [Resolver] caches each discovered file's parse, desugar and reachability
+   facts across [resolve_imports] calls, keyed on content.  These tests pin
+   that a call's result is the same as without the cache
+   ([MARCH_NO_RESOLVER_CACHE=1]), and that a change on disk is always seen. *)
+
+(* A structural fingerprint of any AST value that ignores desugar's synthetic
+   spans: their numbers only need to be unique in a process, so a cached AST
+   and a fresh desugar of the same file legitimately differ there. *)
+let ast_fingerprint (v : 'a) : string =
+  let buf = Buffer.create 4096 in
+  let is_synth_span o =
+    Obj.tag o = 0 && Obj.size o = 5
+    && (let f0 = Obj.field o 0 in
+        (not (Obj.is_int f0)) && Obj.tag f0 = Obj.string_tag
+        && (let s : string = Obj.obj f0 in s = "__synth__" || s = "<none>"))
+    && List.for_all (fun i -> Obj.is_int (Obj.field o i)) [1; 2; 3; 4]
+  in
+  let rec go (o : Obj.t) =
+    if Obj.is_int o then Printf.bprintf buf "%d," (Obj.obj o : int)
+    else
+      let t = Obj.tag o in
+      if t = Obj.string_tag then Printf.bprintf buf "%S," (Obj.obj o : string)
+      else if t = Obj.double_tag then Printf.bprintf buf "%h," (Obj.obj o : float)
+      else if t < Obj.no_scan_tag then begin
+        if is_synth_span o then Buffer.add_string buf "SYN,"
+        else begin
+          Printf.bprintf buf "<%d:" t;
+          for i = 0 to Obj.size o - 1 do go (Obj.field o i) done;
+          Buffer.add_string buf ">"
+        end
+      end else Printf.bprintf buf "?%d," t
+  in
+  go (Obj.repr v);
+  Buffer.contents buf
+
+let with_resolver_cache_dir prefix f =
+  let dir = Filename.temp_file prefix "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  let lib = Filename.concat dir "lib" in
+  Unix.mkdir lib 0o755;
+  let saved = Sys.getenv_opt "MARCH_LIB_PATH" in
+  Fun.protect ~finally:(fun () ->
+      Unix.putenv "MARCH_LIB_PATH" (Option.value saved ~default:"");
+      Unix.putenv "MARCH_NO_RESOLVER_CACHE" "";
+      March_resolver.Resolver.clear_cache ();
+      try ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dir)))
+      with _ -> ())
+    (fun () ->
+       Unix.putenv "MARCH_LIB_PATH" lib;
+       Unix.putenv "MARCH_NO_RESOLVER_CACHE" "";
+       March_resolver.Resolver.clear_cache ();
+       f dir lib)
+
+let write_test_file path contents =
+  let oc = open_out_bin path in output_string oc contents; close_out oc
+
+let resolve_entry ?(strict_parse = false) path =
+  let m = parse_and_desugar (read_file_contents path) in
+  March_resolver.Resolver.resolve_imports ~strict_parse ~source_file:path m
+
+(* A library with a bit of everything the resolver distinguishes: a module
+   found by its file name, one found only by its `mod` line, one kept for a
+   global-effect decl, one reached only transitively, an unreached one, one
+   that fails to parse, and one with a derive (synthetic spans). *)
+let write_cache_fixture dir lib =
+  write_test_file (Filename.concat lib "alpha.march")
+    "mod Alpha do\n  fn one() : Int do Beta.two() end\nend\n";
+  write_test_file (Filename.concat lib "beta.march")
+    "mod Beta do\n  fn two() : Int do 2 end\nend\n";
+  write_test_file (Filename.concat lib "odd_name.march")
+    "mod Gamma.Inner do\n  fn three() : Int do 3 end\nend\n";
+  write_test_file (Filename.concat lib "shapes.march")
+    "mod Shapes do\n  type Shape = Circle(Int) | Square(Int)\n  derive Eq for Shape\n  \
+     fn area(s : Shape) : Int do\n    match s do\n      Circle(r) -> r * r * 3\n      \
+     Square(w) -> w * w\n    end\n  end\nend\n";
+  write_test_file (Filename.concat lib "show_impl.march")
+    "mod ShowImpl do\n  interface Describe(a) do\n    fn describe : a -> String\n  end\n  \
+     impl Describe(Int) do\n    fn describe(x) do int_to_string(x) end\n  end\nend\n";
+  write_test_file (Filename.concat lib "unreached.march")
+    "mod Unreached do\n  fn four() : Int do 4 end\nend\n";
+  write_test_file (Filename.concat lib "broken.march")
+    "mod Broken do\n  fn oops( : Int do 1 end\nend\n";
+  let e1 = Filename.concat dir "entry_one.march" in
+  write_test_file e1
+    "mod EntryOne do\n  use Gamma.Inner\n  fn main() : Int do Alpha.one() + Gamma.Inner.three() end\nend\n";
+  let e2 = Filename.concat dir "entry_two.march" in
+  write_test_file e2
+    "mod EntryTwo do\n  fn main() : Int do Shapes.area(Square(2)) + Beta.two() end\nend\n";
+  (e1, e2)
+
+let check_same_result what (e_a, d_a, u_a) (e_b, d_b, u_b) =
+  Alcotest.(check string) (what ^ ": errors") (ast_fingerprint e_a) (ast_fingerprint e_b);
+  Alcotest.(check string) (what ^ ": decls") (ast_fingerprint d_a) (ast_fingerprint d_b);
+  Alcotest.(check (list string)) (what ^ ": user_files") u_a u_b
+
+let dmod_names decls =
+  List.filter_map (function
+      | March_ast.Ast.DMod (n, _, _, _) -> Some n.March_ast.Ast.txt
+      | _ -> None) decls
+
+let contains_sub s sub =
+  let n = String.length s and k = String.length sub in
+  let rec go i = i + k <= n && (String.sub s i k = sub || go (i + 1)) in
+  go 0
+
+let test_resolver_cache_matches_uncached () =
+  with_resolver_cache_dir "march_resolver_cache_eq_" (fun dir lib ->
+      let (e1, e2) = write_cache_fixture dir lib in
+      let run () =
+        let a1 = resolve_entry e1 in
+        let a2 = resolve_entry e2 in
+        let s1 = resolve_entry ~strict_parse:true e1 in
+        (a1, a2, s1) in
+      let parses0 = !March_resolver.Resolver.cache_parses in
+      let (c1, c2, cs) = run () in
+      let parses_cached = !March_resolver.Resolver.cache_parses - parses0 in
+      Unix.putenv "MARCH_NO_RESOLVER_CACHE" "1";
+      let parses1 = !March_resolver.Resolver.cache_parses in
+      let (u1, u2, us) = run () in
+      let parses_uncached = !March_resolver.Resolver.cache_parses - parses1 in
+      check_same_result "entry one" u1 c1;
+      check_same_result "entry two" u2 c2;
+      check_same_result "entry one, strict" us cs;
+      (* The fixture itself exercises what it claims to. *)
+      let (_, d1, _) = c1 and (_, d2, _) = c2 and (es, _, _) = cs in
+      Alcotest.(check bool) "Gamma.Inner found by its mod line" true
+        (List.mem "Gamma.Inner" (dmod_names d1));
+      Alcotest.(check bool) "Beta reached transitively" true (List.mem "Beta" (dmod_names d1));
+      Alcotest.(check bool) "ShowImpl kept for its impl" true (List.mem "ShowImpl" (dmod_names d2));
+      Alcotest.(check bool) "Unreached pruned" false (List.mem "Unreached" (dmod_names d2));
+      Alcotest.(check bool) "strict: the parse error is reported" true (es <> []);
+      (* And the cache did its job: the later calls parsed nothing again. *)
+      Alcotest.(check bool) "cached: every file parsed once over three calls" true
+        (parses_cached < parses_uncached);
+      Alcotest.(check int) "uncached: each call parses again" (3 * (parses_uncached / 3))
+        parses_uncached)
+
+let test_resolver_cache_sees_content_change () =
+  with_resolver_cache_dir "march_resolver_cache_change_" (fun dir lib ->
+      let (e1, _) = write_cache_fixture dir lib in
+      let (_, d_before, _) = resolve_entry e1 in
+      Alcotest.(check bool) "before: two() present" true
+        (contains_sub (ast_fingerprint d_before) "\"two\"");
+      write_test_file (Filename.concat lib "beta.march")
+        "mod Beta do\n  fn two_renamed() : Int do 2 end\nend\n";
+      let (_, d_after, _) = resolve_entry e1 in
+      let fp = ast_fingerprint d_after in
+      Alcotest.(check bool) "after: the new content is used" true
+        (contains_sub fp "\"two_renamed\"");
+      Unix.putenv "MARCH_NO_RESOLVER_CACHE" "1";
+      let (_, d_fresh, _) = resolve_entry e1 in
+      Alcotest.(check string) "after: same as uncached" (ast_fingerprint d_fresh) fp)
+
+let test_resolver_cache_sees_sidecar_change () =
+  with_resolver_cache_dir "march_resolver_cache_sidecar_" (fun dir lib ->
+      let tmpl = Filename.concat lib "tmpl.march" in
+      write_test_file tmpl "mod Tmpl do\n  fn five() : Int do 5 end\nend\n";
+      write_test_file (tmpl ^ ".spans") "1\tfirst_template.html\t10\t0\n2\tfirst_template.html\t11\t0\n";
+      let e = Filename.concat dir "entry.march" in
+      write_test_file e "mod Entry do\n  fn main() : Int do Tmpl.five() end\nend\n";
+      let (_, d1, _) = resolve_entry e in
+      Alcotest.(check bool) "first sidecar applied" true
+        (contains_sub (ast_fingerprint d1) "first_template.html");
+      write_test_file (tmpl ^ ".spans") "1\tsecond_template.html\t10\t0\n2\tsecond_template.html\t11\t0\n";
+      let (_, d2, _) = resolve_entry e in
+      let fp = ast_fingerprint d2 in
+      Alcotest.(check bool) "changed sidecar applied" true (contains_sub fp "second_template.html");
+      Alcotest.(check bool) "old sidecar gone" false (contains_sub fp "first_template.html"))
+
+(* Run [f] with fd 2 redirected to a file; return [f]'s result and the text. *)
+let capture_stderr f =
+  let tmp = Filename.temp_file "march_resolver_stderr_" ".txt" in
+  flush stderr;
+  let saved = Unix.dup Unix.stderr in
+  let fd = Unix.openfile tmp [ Unix.O_WRONLY; Unix.O_TRUNC; Unix.O_CREAT ] 0o600 in
+  Unix.dup2 fd Unix.stderr;
+  Unix.close fd;
+  let r =
+    Fun.protect ~finally:(fun () ->
+        flush stderr; Unix.dup2 saved Unix.stderr; Unix.close saved)
+      f in
+  let text = read_file_contents tmp in
+  Sys.remove tmp;
+  (r, text)
+
+let test_resolver_cache_parse_error_every_call () =
+  with_resolver_cache_dir "march_resolver_cache_parse_err_" (fun dir lib ->
+      let (e1, e2) = write_cache_fixture dir lib in
+      let note = "broken.march:2:" in
+      let (_, err1) = capture_stderr (fun () -> resolve_entry e1) in
+      let (_, err2) = capture_stderr (fun () -> resolve_entry e2) in
+      Alcotest.(check bool) "tolerant: noted on the first call" true (contains_sub err1 note);
+      Alcotest.(check bool) "tolerant: noted again on the second call" true (contains_sub err2 note);
+      Alcotest.(check string) "tolerant: the same note" err1 err2;
+      let errs_of (es, _, _) =
+        List.filter (fun (_, (sp : March_ast.Ast.span), _) ->
+            Filename.basename sp.March_ast.Ast.file = "broken.march") es in
+      let s1 = errs_of (resolve_entry ~strict_parse:true e1) in
+      let s2 = errs_of (resolve_entry ~strict_parse:true e2) in
+      Alcotest.(check int) "strict: error on the first call" 1 (List.length s1);
+      Alcotest.(check int) "strict: error on the second call" 1 (List.length s2);
+      (* An explicit import of the broken file reports it on every call too. *)
+      let e3 = Filename.concat dir "entry_three.march" in
+      write_test_file e3 "mod EntryThree do\n  use Broken\n  fn main() : Int do 1 end\nend\n";
+      let msgs () =
+        let (es, _, _) = resolve_entry e3 in
+        List.filter_map (fun (tag, _, msg) -> if tag = "Broken" then Some msg else None) es in
+      let m1 = msgs () in
+      let m2 = msgs () in
+      Alcotest.(check int) "import: reported" 1 (List.length m1);
+      Alcotest.(check (list string)) "import: reported again, same text" m1 m2;
+      Alcotest.(check bool) "import: path and line folded in" true
+        (contains_sub (List.hd m1) "broken.march:2: parse error"))
+
+let test_resolver_cache_sees_new_file () =
+  with_resolver_cache_dir "march_resolver_cache_new_file_" (fun dir lib ->
+      let (_, _) = write_cache_fixture dir lib in
+      let e = Filename.concat dir "entry_new.march" in
+      write_test_file e "mod EntryNew do\n  fn main() : Int do Delta.six() end\nend\n";
+      let (_, d1, _) = resolve_entry e in
+      Alcotest.(check bool) "Delta absent before it exists" false (List.mem "Delta" (dmod_names d1));
+      let sub = Filename.concat lib "more" in
+      Unix.mkdir sub 0o755;
+      write_test_file (Filename.concat sub "delta.march")
+        "mod Delta do\n  fn six() : Int do 6 end\nend\n";
+      let (_, d2, _) = resolve_entry e in
+      Alcotest.(check bool) "Delta discovered once added" true (List.mem "Delta" (dmod_names d2)))
+
 (** Regression (#1183): a module's type and constructor names are
     reachability anchors, because a bare type or constructor name resolves
     program-wide.  But a bare name that the REFERENCING source defines itself
@@ -10643,8 +10769,10 @@ let test_cap_deterministic_allows_ordinary_needs () =
    cap_narrow's polymorphic result Cap(a) let ANY holder of a plain Cap(IO)
    forge a nominal proof capability at a proof-cap-typed call site (inline arg,
    let-binding, or return position) — a soundness hole Check 6 (declared-return
-   only) structurally cannot see. Part 1 rejects any cap_narrow whose pinned
-   result is a proof cap. RED pre-fix (forge accepted, exit 0), GREEN after. *)
+   only) structurally cannot see. Part 1 rejected any cap_narrow whose pinned
+   result was a proof cap. `cap_narrow` itself was removed with the
+   `Cap`-parameter form of `main` (after 0.8), so every forge below is now
+   rejected as `cap_narrow_retired`: these pin that each one still fails. *)
 let test_cap_narrow_cannot_mint_proof_cap () =
   (* R1: consume(cap_narrow(cap)) at a Cap(Db.Migrated) call site, holding only
      Cap(IO). Pre-fix this typechecks; the fix rejects it. *)
@@ -10662,7 +10790,7 @@ let test_cap_narrow_cannot_mint_proof_cap () =
     end
   end|} in
   Alcotest.(check bool) "cap_narrow forging a proof cap (inline arg): error"
-    true (has_error_with ctx "is a proof capability, not an IO capability")
+    true (has_error_with ctx "`cap_narrow` was retired")
 
 let test_cap_narrow_forge_let () =
   (* R7: let forged : Cap(Db.Migrated) = cap_narrow(cap) — let-binding position. *)
@@ -10681,7 +10809,7 @@ let test_cap_narrow_forge_let () =
     end
   end|} in
   Alcotest.(check bool) "cap_narrow forging a proof cap (let binding): error"
-    true (has_error_with ctx "is a proof capability, not an IO capability")
+    true (has_error_with ctx "`cap_narrow` was retired")
 
 let test_cap_narrow_io_narrow_still_ok () =
   (* R4 regression guard: narrowing Cap(IO) -> Cap(IO.Network) is an IO-lattice
@@ -10717,7 +10845,7 @@ let test_cap_narrow_forge_generalized_let () =
     end
   end|} in
   Alcotest.(check bool) "cap_narrow let-generalized launder to proof cap: error"
-    true (has_error_with ctx "is a proof capability, not an IO capability")
+    true (has_error_with ctx "`cap_narrow` was retired")
 
 let test_cap_narrow_forge_through_generic_fn () =
   (* Residual-forge witness (laundered through a polymorphic user fn): a generic
@@ -10737,7 +10865,7 @@ let test_cap_narrow_forge_through_generic_fn () =
     end
   end|} in
   Alcotest.(check bool) "cap_narrow laundered through generic fn to proof cap: error"
-    true (has_error_with ctx "is a proof capability, not an IO capability")
+    true (has_error_with ctx "`cap_narrow` was retired")
 
 let test_cap_narrow_launder_io_still_ok () =
   (* Regression guard for the taint machinery: laundering a cap_narrow result
@@ -10851,6 +10979,9 @@ let test_mint_cap_io_target_rejected () =
 
 (* ── Container/factory cap_narrow-taint gap (todos.md finding, Batch-A
    follow-up) ──────────────────────────────────────────────────────────────
+   (History: the tagger and detector named below were removed with
+   `cap_narrow` after 0.8; the programs are now rejected as
+   `cap_narrow_retired`, which these tests pin.)
    `tag_cap_producer_result` (the tagger) was shallow — it only tagged a bare
    `Cap(a)`/`TVar`, while `ty_has_tagged_cap_producer` (the detector gating the
    call/factory taint-propagation sites) already recursed into tuples/records/
@@ -10900,7 +11031,7 @@ let test_container_launder_tuple_forge () =
     end
   end|} in
   Alcotest.(check bool) "cap_narrow forged via an unannotated tuple-wrapping factory: error"
-    true (has_error_with ctx "is a proof capability, not an IO capability")
+    true (has_error_with ctx "`cap_narrow` was retired")
 
 let test_container_launder_option_forge () =
   let ctx = typecheck {|mod Top do
@@ -10919,7 +11050,7 @@ let test_container_launder_option_forge () =
     end
   end|} in
   Alcotest.(check bool) "cap_narrow forged via an Option-wrapping factory: error"
-    true (has_error_with ctx "is a proof capability, not an IO capability")
+    true (has_error_with ctx "`cap_narrow` was retired")
 
 let test_container_launder_io_still_ok () =
   (* Regression guard: an ordinary IO-cap narrow, wrapped in a tuple by an
@@ -11045,7 +11176,7 @@ let test_nested_launder_io_subcap () =
   end|} in
   Alcotest.(check bool)
     "nested unannotated id coerces Cap(IO) into Cap(IO.Network): error"
-    true (has_error_with ctx "needs network access, but this is the full IO capability")
+    true (has_error_with ctx "expected `Cap(IO.Network)` but got `Cap(IO)`")
 
 (* F5 — three levels of nesting: the qualified prefix accumulates (Mid.App.id);
    the fix must reconcile at every depth. *)
@@ -13344,7 +13475,7 @@ let test_cap_propagation_still_warns_unrelated () =
 let test_unused_cap_param_is_not_warned () =
   let ctx = typecheck {|mod QuietCap do
     needs IO.Console
-    fn main(cap : Cap(IO.Console)) : () do
+    fn main() : () needs IO.Console do
       println("hi")
       ()
     end
@@ -13494,6 +13625,8 @@ let test_tyvar_warning_skipped_after_body_error () =
     (List.length (tyvar_fixed_warnings ctx))
 
 let test_main_is_not_nagged_about_root_cap () =
+  (* The `Cap`-parameter form of `main` (deprecated in 0.8) is removed: it is
+     a [main_signature] error with the `needs` fix, never a narrowing hint. *)
   let ctx = typecheck {|mod EntryPoint do
     needs IO
     fn main(cap : Cap(IO)) : () do
@@ -13501,6 +13634,12 @@ let test_main_is_not_nagged_about_root_cap () =
       ()
     end
   end|} in
+  Alcotest.(check bool) "main's Cap parameter is a main_signature error"
+    true
+    (List.exists (fun (d : March_errors.Errors.diagnostic) ->
+         d.severity = March_errors.Errors.Error
+         && March_errors.Errors.slug_of_code d.code = "main_signature")
+       ctx.diagnostics);
   Alcotest.(check bool) "main is not told to narrow the root capability"
     false (has_hint_with ctx "root capability")
 
@@ -13511,7 +13650,7 @@ let test_non_main_still_hinted_about_root_cap () =
       println("hi")
       ()
     end
-    fn main(c : Cap(IO)) : () do
+    fn main() : () needs IO do
       helper(c)
     end
   end|} in
@@ -14227,7 +14366,7 @@ let test_grant_dead_code_is_not_charged () =
 let test_main_signature_accepts_narrow_cap () =
   (* Pre-R1, [Desugar.check_main_signature] accepted exactly Cap(IO); a
      narrow grant must not be rejected at the signature. *)
-  Alcotest.(check bool) "fn main(cap : Cap(IO.Console)) is a legal signature"
+  Alcotest.(check bool) "fn main() needs IO.Console is a legal signature"
     false
     (desugar_has_errors {|mod GrantSig do
       needs IO.Console
@@ -14375,7 +14514,7 @@ let test_fn_grant_main_is_not_double_reported () =
   let ctx = typecheck {|mod FnGrantMainOnce do
     needs IO.Console
     needs IO.FileWrite
-    fn main(cap : Cap(IO.Console)) : () do
+    fn main() : () needs IO.Console do
       match file_write("/tmp/fn_grant_once", "d") do
         Ok(_) -> Authority.ignore(println("ok"))
         Err(_) -> Authority.ignore(println("e"))
@@ -14395,7 +14534,7 @@ let test_fn_grant_main_is_not_double_reported () =
       (List.filter
          (fun d ->
             d.March_errors.Errors.severity = March_errors.Errors.Error
-            && mentions "granted `Cap(IO.Console)`"
+            && mentions "granted `needs IO.Console`"
                  d.March_errors.Errors.message)
          ctx.March_errors.Errors.diagnostics)
   in
@@ -14434,7 +14573,7 @@ let test_module_scoped_caps_with_stdlib_prepended () =
           println(int_to_string(Authority.must(DateTime.now())))
           ()
         end
-        fn main(cap : Cap(IO.Console)) : () do
+        fn main() : () needs IO.Console do
           stamped(cap)
         end
       end|}).March_ast.Ast.mod_decls;
@@ -14445,7 +14584,7 @@ let test_module_scoped_caps_with_stdlib_prepended () =
       false (has_error_with errors "`stamped` is granted");
     Alcotest.(check bool)
       "main's grant still bounds the IO.Clock reached through stamped"
-      true (has_error_with errors "granted `Cap(IO.Console)`"))
+      true (has_error_with errors "granted `needs IO.Console`"))
 
 let test_module_scoped_caps_with_prelude_flattened () =
   (* Prelude's declarations ride in the entry module's own flat list, exactly
@@ -14471,7 +14610,7 @@ let test_module_scoped_caps_with_prelude_flattened () =
           Err(_) -> Authority.ignore(println("e"))
         end
       end
-      fn main(cap : Cap(IO.Console)) : () do
+      fn main() : () needs IO.Console do
         talk(cap, "hi")
         scribble(cap, "x")
       end
@@ -14486,7 +14625,7 @@ let test_module_scoped_caps_with_prelude_flattened () =
     false (has_error_with errors "`scribble` is granted");
   Alcotest.(check bool)
     "main's grant still bounds the IO.FileWrite reached through scribble"
-    true (has_error_with errors "granted `Cap(IO.Console)`")
+    true (has_error_with errors "granted `needs IO.Console`")
 
 let test_cap_param_does_not_force_threading () =
   (* A function with no `needs` clause is not a bound point. It does NOT have
@@ -14525,12 +14664,12 @@ let test_main_grant_still_bounds_the_program () =
         Err(_) -> ()
       end
     end
-    fn main(cap : Cap(IO.Console)) : () do
+    fn main() : () needs IO.Console do
       handle(cap_narrow(cap), "x")
     end
   end|} in
   Alcotest.(check bool) "the program grant still rejects IO.FileWrite"
-    true (has_error_with ctx "granted `Cap(IO.Console)`")
+    true (has_error_with ctx "granted `needs IO.Console`")
 
 (* ── R1 stage D: a grant is REQUIRED, and `main` may hold a SET ───────────
    specs/2026-08-10-r1-stage-d-grant-required-design.md.
@@ -20271,6 +20410,16 @@ let compiler_suites =
           Alcotest.test_case
             "a shared type/ctor name does not load an unreferenced lib module (#1183)"
             `Quick test_shared_type_name_does_not_load_unreferenced_module;
+          Alcotest.test_case "file cache: two entries give the uncached result"
+            `Quick test_resolver_cache_matches_uncached;
+          Alcotest.test_case "file cache: a changed file is re-read"
+            `Quick test_resolver_cache_sees_content_change;
+          Alcotest.test_case "file cache: a changed span sidecar is re-read"
+            `Quick test_resolver_cache_sees_sidecar_change;
+          Alcotest.test_case "file cache: a parse error is reported on every call"
+            `Quick test_resolver_cache_parse_error_every_call;
+          Alcotest.test_case "file cache: a newly added file is discovered"
+            `Quick test_resolver_cache_sees_new_file;
           Alcotest.test_case
             "qualified private opaque ctor from a sibling module is rejected"
             `Quick test_opaque_ctor_qualified_bypass_rejected;
@@ -20688,7 +20837,6 @@ let compiler_suites =
           Alcotest.test_case "actor cap needs ok"            `Quick test_actor_handler_cap_needs_ok;
           Alcotest.test_case "missing needs reported once per module" `Quick test_missing_needs_reported_once_per_module;
           Alcotest.test_case "missing needs dedup: no orphan cap_infer hint" `Quick test_missing_needs_dedup_no_orphan_hint;
-          Alcotest.test_case "missing needs dedup: no orphan hint with main(cap : Cap(IO))" `Quick test_missing_needs_dedup_no_orphan_hint_main_cap_param;
           Alcotest.test_case "handle_use_charges_nothing" `Quick test_handle_use_charges_nothing;
           Alcotest.test_case "registry_kind_required" `Quick test_registry_kind_required;
           Alcotest.test_case "registry_scope_literal" `Quick test_registry_scope_literal;
@@ -20701,8 +20849,6 @@ let compiler_suites =
           Alcotest.test_case "name_scope_alias" `Quick test_name_scope_alias;
           Alcotest.test_case "name_scope_nested_cannot_widen" `Quick test_name_scope_nested_cannot_widen;
           Alcotest.test_case "name_scope_fn_value" `Quick test_name_scope_fn_value;
-          Alcotest.test_case "Check 1b omits caps subsumed by Check 1" `Quick test_check1b_omits_caps_subsumed_by_check1;
-          Alcotest.test_case "Check 1b keeps caps not subsumed by Check 1" `Quick test_check1b_keeps_caps_not_subsumed_by_check1;
           Alcotest.test_case "nested module uses its own proof cap without needs" `Quick test_nested_module_own_proof_cap_needs_no_needs;
           Alcotest.test_case "sibling module's use of a proof cap still needs needs" `Quick test_sibling_module_proof_cap_still_needs_needs;
           Alcotest.test_case "actor cap needs missing error" `Quick test_actor_handler_cap_missing_needs_error;

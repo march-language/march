@@ -22,25 +22,25 @@ mod Gate do
   end
 
   -- Callbacks: run the caller's function, then probe on its own.
-  fn run_cb(f : String -> String, p : String) : String do
+  fn run_cb(f : String -> String needs c, p : String) : String needs c do
     f(p)
   end
 
-  fn run_cb_then_probe(f : String -> String, p : String) : String do
+  fn run_cb_then_probe(f : String -> String needs c, p : String) : String needs c do
     f(p) ++ " / gate: " ++ check_path(p)
   end
 
   -- In and out of the package: hand control back to the caller's function.
-  fn bounce(n : Int, f : Int -> String) : String do
+  fn bounce(n : Int, f : Int -> String needs c) : String needs c do
     f(n)
   end
 
   -- Function values handed back to the caller.
-  fn make_reader(dir : String) : String -> String do
+  fn make_reader(dir : String) : (String -> String needs IO.FileRead) do
     fn name -> probe("IO.FileRead", dir ++ name)
   end
 
-  fn get_check() : String -> String do
+  fn get_check() : (String -> String needs IO.FileRead) do
     check_path
   end
 

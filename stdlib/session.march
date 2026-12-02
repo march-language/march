@@ -140,7 +140,7 @@ mod Session do
   park a delivery that arrives before the continuation that wants it
   (messages from different peers race; see `SessionNode`).
   """
-  fn suspend(c : Cap(Session.Live), ep : Int, from : Int, handler : Int -> Bytes -> Int -> Int) : Int do
+  fn suspend(c : Cap(Session.Live), ep : Int, from : Int, handler : Int -> Bytes -> Int -> Int needs c2) : Int needs c2 do
     match cap_dict(c) do
       Some(d) -> d.suspend(ep, from, handler)
       None    -> no_transport()
@@ -155,7 +155,7 @@ mod Session do
   endpoint's drain handler runs). A transport that never drains treats it as
   `suspend`.
   """
-  fn suspend_at_boundary(c : Cap(Session.Live), ep : Int, from : Int, handler : Int -> Bytes -> Int -> Int) : Int do
+  fn suspend_at_boundary(c : Cap(Session.Live), ep : Int, from : Int, handler : Int -> Bytes -> Int -> Int needs c2) : Int needs c2 do
     match cap_dict(c) do
       Some(d) -> d.suspend_at_boundary(ep, from, handler)
       None    -> no_transport()
@@ -171,7 +171,7 @@ mod Session do
   endpoint sent that came back. The generated `recv_…_or_drain` and
   `offer_…_or_drain` call this.
   """
-  fn on_drain(c : Cap(Session.Live), ep : Int, handler : Int -> List(Bytes) -> Int -> Int) : Int do
+  fn on_drain(c : Cap(Session.Live), ep : Int, handler : Int -> List(Bytes) -> Int -> Int needs c2) : Int needs c2 do
     match cap_dict(c) do
       Some(d) -> d.on_drain(ep, handler)
       None    -> no_transport()
@@ -231,7 +231,7 @@ mod Session do
   nothing more and nothing from it is queued. The generated `recv_…_or` and
   `offer_…_or` call this.
   """
-  fn on_cancel(c : Cap(Session.Live), ep : Int, handler : Int -> String -> Int -> Int) : Int do
+  fn on_cancel(c : Cap(Session.Live), ep : Int, handler : Int -> String -> Int -> Int needs c2) : Int needs c2 do
     match cap_dict(c) do
       Some(d) -> d.on_cancel(ep, handler)
       None    -> no_transport()
@@ -246,7 +246,7 @@ mod Session do
   from the protocol's crash branch. The generated `recv_…` of a message step
   with `or crash do … end` calls this.
   """
-  fn on_crash(c : Cap(Session.Live), ep : Int, role : Int, handler : Int -> String -> Int -> Int) : Int do
+  fn on_crash(c : Cap(Session.Live), ep : Int, role : Int, handler : Int -> String -> Int -> Int needs c2) : Int needs c2 do
     match cap_dict(c) do
       Some(d) -> d.on_crash(ep, role, handler)
       None    -> no_transport()
@@ -754,7 +754,7 @@ mod Session do
   `close(())` retires the transport once its session is over; its tables
   stay registered for the life of the process otherwise.
   """
-  fn in_process() : InProcess do
+  fn in_process() : (InProcess needs IO.Mut) do
     in_process_with(fn _ -> ())
   end
 
@@ -771,7 +771,7 @@ mod Session do
       let lines = Authority.must(Vault.new("trace"))
       let t = Session.in_process_with(fn line -> Vault.set(lines, line, 1))
   """
-  fn in_process_with(trace : String -> ()) : InProcess do
+  fn in_process_with(trace : String -> () needs c) : (InProcess needs (IO.Mut, c)) do
     let tag = int_to_string(Vault.incr(Authority.must(Vault.open("session_in_process_ids")), "n", 1))
     let st = {
       handlers: Authority.must(Vault.new("session_in_process_handlers_" ++ tag)),

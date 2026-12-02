@@ -37,7 +37,7 @@ mod Enum do
       march> Enum.map([1, 2, 3], fn x -> x * 2)
       [2, 4, 6]
   """
-  fn map(xs : List(a), f : a -> b) : List(b) do
+  fn map(xs : List(a), f : a -> b needs c) : List(b) needs c do
     fn go(lst : List(a), acc : List(b)) : List(b) do
       match lst do
       Nil        -> rev(acc)
@@ -63,7 +63,7 @@ mod Enum do
       march> Enum.flat_map([1, 2], fn _ -> [])
       []
   """
-  fn flat_map(xs : List(a), f : a -> List(b)) : List(b) do
+  fn flat_map(xs : List(a), f : a -> List(b) needs c) : List(b) needs c do
     -- append_list: append ys onto xs (xs ++ ys). O(|xs|).
     fn append_list(left : List(b), right : List(b)) : List(b) do
       fn rev_onto(rev_xs, ys) do
@@ -101,7 +101,7 @@ mod Enum do
       march> Enum.filter([1, 2, 3, 4], fn x -> x > 2)
       [3, 4]
   """
-  fn filter(xs : List(a), pred : a -> Bool[p]) : List(a[p]) do
+  fn filter(xs : List(a), pred : a -> Bool[p] needs c) : List(a[p]) needs c do
     -- List.filter's natural body, copied rather than called (this module
     -- avoids depending on List). TRMC makes it a single-traversal loop, and
     -- the element contract is proved through the self-call.
@@ -128,7 +128,7 @@ mod Enum do
       march> Enum.fold(["a", "b"], "", fn acc -> fn x -> acc ++ x)
       "ab"
   """
-  fn fold(xs : List(a), zero : b, f : b -> a -> b) : b do
+  fn fold(xs : List(a), zero : b, f : b -> a -> b needs c) : b needs c do
     fn go(lst : List(a), acc : b) : b do
       match lst do
       Nil        -> acc
@@ -156,7 +156,7 @@ mod Enum do
       march> Enum.reduce([], fn a -> fn b -> a + b)
       None
   """
-  fn reduce(xs : List(a), f : a -> a -> a) : Option(a) do
+  fn reduce(xs : List(a), f : a -> a -> a needs c) : Option(a) needs c do
     match xs do
     Nil        -> None
     Cons(h, t) -> do
@@ -182,7 +182,7 @@ mod Enum do
 
       Enum.each(["a", "b"], fn s -> println(s))
   """
-  fn each(xs : List(a), f : a -> b) : Unit do
+  fn each(xs : List(a), f : a -> b needs c) : Unit needs c do
     match xs do
     Nil        -> ()
     Cons(h, t) -> do
@@ -229,7 +229,7 @@ mod Enum do
       march> Enum.any([], fn x -> x > 2)
       false
   """
-  fn any(xs : List(a), pred : a -> Bool) : Bool do
+  fn any(xs : List(a), pred : a -> Bool needs c) : Bool needs c do
     match xs do
     Nil        -> false
     Cons(h, t) -> do
@@ -252,7 +252,7 @@ mod Enum do
       march> Enum.all([], fn x -> x > 2)
       true
   """
-  fn all(xs : List(a), pred : a -> Bool) : Bool do
+  fn all(xs : List(a), pred : a -> Bool needs c) : Bool needs c do
     match xs do
     Nil        -> true
     Cons(h, t) -> do
@@ -277,7 +277,7 @@ mod Enum do
       march> Enum.find([1, 2, 3], fn x -> x > 5)
       None
   """
-  fn find(xs : List(a), pred : a -> Bool[p]) : Option(a[p]) do
+  fn find(xs : List(a), pred : a -> Bool[p] needs c) : Option(a[p]) needs c do
     match xs do
     Nil        -> None
     Cons(h, t) -> do
@@ -306,7 +306,7 @@ mod Enum do
       march> Enum.group_by([1, 1, 2, 3, 3, 1], fn x -> x)
       [(1, [1, 1]), (2, [2]), (3, [3, 3]), (1, [1])]
   """
-  fn group_by(xs : List(a), key : a -> k) : List((k, List(a))) do
+  fn group_by(xs : List(a), key : a -> k needs c) : List((k, List(a))) needs c do
     fn go(lst : List(a), cur_key : k, cur_group : List(a), acc : List((k, List(a)))) : List((k, List(a))) do
       match lst do
       Nil -> do
@@ -347,7 +347,7 @@ mod Enum do
       march> Enum.zip_with([1, 2, 3], [10, 20], fn x -> fn y -> x + y)
       [11, 22]
   """
-  fn zip_with(xs : List(a), ys : List(b), f : a -> b -> c) : List(c) do
+  fn zip_with(xs : List(a), ys : List(b), f : a -> b -> c needs c2) : List(c) needs c2 do
     fn go(as_ : List(a), bs : List(b), acc : List(c)) : List(c) do
       match as_ do
       Nil -> rev(acc)
@@ -387,7 +387,7 @@ mod Enum do
       march> Enum.sort_by([3, 1, 2], fn a -> fn b -> a >= b)
       [3, 2, 1]
   """
-  fn sort_by(xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  fn sort_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     -- Delegate to the canonical Sort.sort entrypoint, which picks an
     -- algorithm based on input size (sort_small_by < 16, insertion_sort_by
     -- < 64, timsort_by ≥ 64).
@@ -408,7 +408,7 @@ mod Enum do
       march> Enum.timsort_by([3, 1, 2], fn a -> fn b -> a <= b)
       [1, 2, 3]
   """
-  fn timsort_by(xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  fn timsort_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     Sort.timsort_by(xs, cmp)
   end
 
@@ -425,7 +425,7 @@ mod Enum do
       march> Enum.introsort_by([3, 1, 2], fn a -> fn b -> a <= b)
       [1, 2, 3]
   """
-  fn introsort_by(xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  fn introsort_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     Sort.introsort_by(xs, cmp)
   end
 
@@ -444,7 +444,7 @@ mod Enum do
       march> Enum.sort_small_by([3, 1, 2], fn a -> fn b -> a <= b)
       [1, 2, 3]
   """
-  fn sort_small_by(xs : List(a), cmp : a -> a -> Bool) : List(a) do
+  fn sort_small_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     Sort.sort_small_by(xs, cmp)
   end
 
@@ -463,7 +463,7 @@ mod Enum do
       march> Enum.chunk_by([1, 1, 2, 1], fn x -> x % 2)
       [(1, [1, 1]), (0, [2]), (1, [1])]
   """
-  fn chunk_by(xs : List(a), key : a -> k) : List((k, List(a))) do
+  fn chunk_by(xs : List(a), key : a -> k needs c) : List((k, List(a))) needs c do
     group_by(xs, key)
   end
 
@@ -594,7 +594,7 @@ mod Enum do
       march> Enum.uniq_by(["alice", "bob", "anna"], fn s -> string_slice(s, 0, 1))
       ["alice", "bob"]
   """
-  fn uniq_by(xs : List(a), f : a -> k) : List(a) do
+  fn uniq_by(xs : List(a), f : a -> k needs c) : List(a) needs c do
     fn go(lst, seen, acc) do
       match lst do
       Nil        -> rev(acc)
@@ -680,7 +680,7 @@ mod Enum do
       march> Enum.scan([], 0, fn acc -> fn x -> acc + x)
       [0]
   """
-  fn scan(xs : List(a), zero : b, f : b -> a -> b) : List(b) do
+  fn scan(xs : List(a), zero : b, f : b -> a -> b needs c) : List(b) needs c do
     fn go(lst, acc, result) do
       match lst do
       Nil        -> rev(result)
@@ -741,7 +741,7 @@ mod Enum do
       march> Enum.take_while([1, 2, 3, 1], fn x -> x < 3)
       [1, 2]
   """
-  fn take_while(xs : List(a), pred : a -> Bool[p]) : List(a[p]) do
+  fn take_while(xs : List(a), pred : a -> Bool[p] needs c) : List(a[p]) needs c do
     -- List.take_while's natural body, copied rather than called (this
     -- module avoids depending on List). TRMC makes it a single-traversal
     -- loop, and the element contract is proved through the self-call.
@@ -761,7 +761,7 @@ mod Enum do
       march> Enum.drop_while([1, 2], fn x -> x < 3)
       []
   """
-  fn drop_while(xs : List(a), pred : a -> Bool) : List(a) do
+  fn drop_while(xs : List(a), pred : a -> Bool needs c) : List(a) needs c do
     match xs do
     Nil        -> Nil
     Cons(h, t) ->
@@ -783,7 +783,7 @@ mod Enum do
       march> Enum.min_by([], fn s -> string_length(s))
       None
   """
-  fn min_by(xs : List(a), f : a -> k) : Option(a) do
+  fn min_by(xs : List(a), f : a -> k needs c) : Option(a) needs c do
     match xs do
     Nil        -> None
     Cons(h, t) ->
@@ -811,7 +811,7 @@ mod Enum do
       march> Enum.max_by(["ab", "cd"], fn s -> string_length(s))
       Some("ab")
   """
-  fn max_by(xs : List(a), f : a -> k) : Option(a) do
+  fn max_by(xs : List(a), f : a -> k needs c) : Option(a) needs c do
     match xs do
     Nil        -> None
     Cons(h, t) ->
@@ -916,7 +916,7 @@ mod Enum do
       march> Enum.find(Enum.frequencies_ord(["a", "b", "a", "c"], fn a -> fn b -> a < b), fn p -> Tuple.first(p) == "a")
       Some(("a", 2))
   """
-  fn frequencies_ord(xs : List(a), cmp : a -> a -> Bool) : List((a, Int)) do
+  fn frequencies_ord(xs : List(a), cmp : a -> a -> Bool needs c) : List((a, Int)) needs c do
     fn go(lst, acc) do
       match lst do
       Nil        -> Map.entries(acc)

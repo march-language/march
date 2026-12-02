@@ -4719,10 +4719,24 @@ let compile filename =
      stdlib function, reached or not. *)
   (match Sys.getenv_opt "MARCH_CAPTURES" with
    | Some ("1" | "all" as mode) ->
+     let migrate = Sys.getenv_opt "MARCH_CAPTURE_MIGRATE" = Some "1" in
      let r =
-       March_typecheck.Typecheck.capture_analyse ~all:(mode = "all") typecheck_env
+       March_typecheck.Typecheck.capture_analyse ~all:(mode = "all") ~migrate typecheck_env
          desugared.March_ast.Ast.mod_decls
      in
+     (* The migration's edits, one NDJSON diagnostic per line, for
+        scripts/capture-migrate.sh to apply (ocap phase 8c-2). *)
+     (if migrate then
+        List.iter
+          (fun (f : March_typecheck.Capture.sig_finding) ->
+             match f.f_fix with
+             | Some _ ->
+               Printf.eprintf "[capture-fix] %s\n"
+                 (March_errors.Errors.render_diagnostic_json
+                    { March_errors.Errors.severity = March_errors.Errors.Warning; span = f.f_at; message = f.f_message;
+                      labels = []; notes = []; code = f.f_code; fix = f.f_fix })
+             | None -> ())
+          r.March_typecheck.Capture.signature_findings);
      (* A scoped handle that leaves its callback inside the stdlib is not a
         diagnostic of this program (the escape check reports the program's
         own); the sweep test reads these lines. *)

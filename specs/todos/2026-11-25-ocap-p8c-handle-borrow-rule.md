@@ -7,6 +7,8 @@ may not let it escape, and one that keeps it names it in its result,
 function's handle parameters are inferred, public or private, and the error is reported at the
 scoped callback that lets the handle out through whatever it called.
 
+**2026-12-01:** 8c-2 (`specs/progress/2026-12-01-ocap-p8c2-bare-arrows.md`) did not change this rule: `capture_borrow_escape` is still a warning. Still open as below.
+
 **2026-11-30:** 8c-1 shipped the parse of `(T needs h)` and the definition-site check as the warning `capture_borrow_escape` (`specs/progress/2026-11-30-ocap-p8c1-written-signatures.md`). Open: make it an error in 8c-2, and point an escape through a library function at its signature.
 
 For 8c, with the other public-signature rules:

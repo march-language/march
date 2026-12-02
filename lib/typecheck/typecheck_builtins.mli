@@ -130,7 +130,6 @@ val variadic_builtin : string -> (ty * ty * int) option
 val prelude_collision_builtin_names : string list
 val qualified_type_builtins : StringSet.t
 val prelude_collision_iface_arities : (string * int) list
-val noncallable_builtin_values : StringSet.t
 
 (** [base_env ctx span_tys] is the environment a fresh module starts from. *)
 val base_env : Err.ctx -> (Ast.span, ty) Hashtbl.t -> env

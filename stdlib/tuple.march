@@ -55,7 +55,7 @@ mod Tuple do
       march> Tuple.map_first((1, "a"), fn x -> x + 1)
       (2, "a")
   """
-  fn map_first(t : (a, b), f : a -> c) : (c, b) do
+  fn map_first(t : (a, b), f : a -> c needs c2) : (c, b) needs c2 do
     let (x, y) = t
     (f(x), y)
   end
@@ -69,7 +69,7 @@ mod Tuple do
       march> Tuple.map_second((1, "a"), fn s -> s ++ "!")
       (1, "a!")
   """
-  fn map_second(t : (a, b), f : b -> c) : (a, c) do
+  fn map_second(t : (a, b), f : b -> c needs c2) : (a, c) needs c2 do
     let (x, y) = t
     (x, f(y))
   end
@@ -83,7 +83,7 @@ mod Tuple do
       march> Tuple.map_both((1, "a"), fn x -> x * 10, String.to_uppercase)
       (10, "A")
   """
-  fn map_both(t : (a, b), f : a -> c, g : b -> d) : (c, d) do
+  fn map_both(t : (a, b), f : a -> c needs c2, g : b -> d needs c3) : (c, d) needs c2, c3 do
     let (x, y) = t
     (f(x), g(y))
   end
@@ -125,7 +125,7 @@ mod Tuple do
       march> Tuple.apply((3, 4), fn p -> Tuple.first(p) * Tuple.second(p))
       12
   """
-  fn apply(t : (a, b), f : (a, b) -> c) : c do
+  fn apply(t : (a, b), f : (a, b) -> c needs c2) : c needs c2 do
     f(t)
   end
 
@@ -140,7 +140,7 @@ mod Tuple do
       march> Tuple.both((1, "a"), fn x -> x > 0, String.is_empty)
       false
   """
-  fn both(t : (a, b), p : a -> Bool, q : b -> Bool) : Bool do
+  fn both(t : (a, b), p : a -> Bool needs c, q : b -> Bool needs c2) : Bool needs c, c2 do
     let (x, y) = t
     p(x) && q(y)
   end

@@ -172,7 +172,7 @@ mod Process do
   has closed its stdout (typically on exit), or Err(Closed) after
   wait_proc. Blocks until a full line is available.
   """
-  fn read_line(p : Process) : Result(Option(String), ProcessError) do
+  fn read_line(p : Process needs c) : Result(Option(String), ProcessError) do
     with_live(p, fn lp -> Ok(process_read_line(lp)))
   end
 
@@ -182,14 +182,14 @@ mod Process do
   sees it without delay. Include a trailing newline if the child reads
   line-by-line.
   """
-  fn write(p : Process, data : String) : Result((), ProcessError) do
+  fn write(p : Process needs c, data : String) : Result((), ProcessError) do
     with_live(p, fn lp ->
       process_write(lp, data)
       Ok(()))
   end
 
   doc "Send SIGTERM to the process. Returns Ok(()), or Err(Closed) after wait_proc (a reaped child's pid may already belong to another process)."
-  fn kill(p : Process) : Result((), ProcessError) do
+  fn kill(p : Process needs c) : Result((), ProcessError) do
     with_live(p, fn lp ->
       process_kill_proc(lp)
       Ok(()))
@@ -201,7 +201,7 @@ mod Process do
   and then the handle, so every later use of `p` is Err(Closed). Call it
   after the process exits (read_line returned Ok(None)) or after kill.
   """
-  fn wait_proc(p : Process) : Result(Int, ProcessError) do
+  fn wait_proc(p : Process needs c) : Result(Int, ProcessError) do
     let r = with_live(p, fn lp -> exit_or_closed(process_wait_proc(lp)))
     let _ = handle_close(p)
     r

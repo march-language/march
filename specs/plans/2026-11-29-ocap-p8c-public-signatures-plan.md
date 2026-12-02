@@ -46,6 +46,9 @@ attributes, as 8b did for `scoped`.
    *Recommended:* rules 2–4 are errors in the stdlib and the entry package, and warnings (same
    message and fix) in dependency code for one release. A dependency's author can run `forge fix`;
    its user cannot edit it. *Alternative:* errors everywhere, as the design says.
+   *Superseded 2026-12-02, before any release shipped 8c-2:* errors everywhere. The
+   warning-only path for dependency code (Task C) is removed;
+   `specs/progress/2026-12-02-ocap-p8c2-dependency-errors.md`.
 3. **One PR or two.** *Recommended:* two.
    - **8c-1, nothing that compiles today stops compiling:** sets in surface types (`a -> b needs
      c`, `(T needs S)`); a written set is checked where it is written (rule 3 for a written result
@@ -140,3 +143,94 @@ exhaustive `Ast.ty` match (the 8b sweep list), `tree-sitter-march/grammar.js`,
 - Checks for each PR: the full suite; `scripts/oracle-base.sh all`; `scripts/capture-cost.sh`;
   binary size of the bench programs, base vs branch; a fresh whole-branch review; a draft PR with
   the results in its body.
+
+---
+
+## 8c-2: the breaking half (planned 2026-12-01, after 8c-1 merged as #1368)
+
+8c-1 checks a written set where it is written. 8c-2 makes a public signature's *bare* positions
+mean "captures nothing", adds rule 4, gives each finding a machine fix, and migrates the stdlib
+so that what compiled before still compiles.
+
+**Survey.** About 245 public stdlib functions write an arrow in a parameter or result type
+(`Enum` 23, `List` 21, `OrderedMap` 17, `SortedSet` 15, the cluster modules, …). No stdlib
+interface has a function-typed method, and across the repo two interface methods do. Forge
+gives every dependency its own root with a `forge.toml` (path deps, and git or registry
+deps under `~/.march/cas/deps/`).
+
+### Rulings for 8c-2
+
+- **What "bare" covers.** In a public `fn`'s *written* parameter and result types, an arrow
+  or a data type that holds function values (a `T.Con` with its own set), written without
+  `needs`, is the set `()`. Type variables stay parametric. Unwritten parameters and results
+  stay inferred (Q1). A field in a type declaration keeps 8a's meaning (the enclosing value's
+  set).
+- **Callers keep the inferred scheme.** The checks now bound it by the written one at every
+  public position (bare included), so callers can only see less than the signature says.
+  Cost if wrong: a body change that stays inside its signature can still change a caller's
+  verdict. The full "callers see the written scheme" switch is a follow-up todo.
+- **Dependency code** is a file whose nearest `forge.toml` differs from the entry file's
+  (Q2). There, rules 2–4 are warnings with the same message and fix. The stdlib is always
+  checked as errors, by a test over the whole stdlib (`MARCH_CAPTURES=all`).
+- **Machine fixes** insert text at zero-width spans found in the source, because `Ast.ty`
+  has no spans: the end of a parameter's type (the next `,` or `)` at depth 0 after the
+  parameter's name), and the point before ` do` for a clause. Variables are named `c`,
+  then `c2`, `c3`, …, skipping names already used in the signature. A fix that cannot find
+  its place is `Has_placeholders` (shown, not applied).
+- **Interface methods** take written sets like a public `fn` (no longer
+  `capture_set_misplaced`); an impl's result is checked against the method's written result
+  (rule 3). Nothing in the stdlib uses it.
+
+### Task A: bare means "captures nothing" (rules 2 and 3)
+
+**Files:** `lib/typecheck/capture.ml` (`scope_bounds`, rule 3), `lib/typecheck/typecheck.ml`,
+`lib/errors/code.ml`, `test/test_captures.ml` (group `bare signatures`), `test/errors/`.
+
+- Rule 2 at a bare parameter: `capture_into_pure` (§11.1). Message names the callee and
+  parameter, what the argument captures and why, and prints the callee's declaration. Fix
+  (in the callee's file): add `needs c` to the parameter's type, and to the callee's clause
+  when the callee calls it.
+- Rule 3 at a bare result: `capture_exceeds_signature`, the unparenthesised variant of §11.3.
+  Fix: write the result as `(T needs S)`, where S is the inferred set with parameter
+  variables by name.
+- Tests: reject and accept for each; a bare data-type parameter (`c : Client`); a type
+  variable parameter stays parametric; an unannotated parameter stays inferred; the fix
+  applied by `forge fix` leaves a program that checks clean. Red: each fails with the rule
+  switched off.
+
+### Task B: rule 4, `capture_unlisted_call` (§11.4)
+
+- A public function whose written parameter carries a capture variable (or is named in a
+  set) and whose body runs it (the variable reaches the scheme's `sc_val`) must list the
+  variable in its clause. One diagnostic per function, naming every missing variable; fix
+  adds them to the clause (`needs c` before ` do`, or `, c` after an existing clause).
+- Tests: reject, accept, forwarding (`List.map(xs, f)` in a function with `f : … needs c`),
+  partial application and pipes, `forge fix` round trip.
+
+### Task C: dependency code warns
+
+*Superseded 2026-12-02: dependency code errors like the entry package's (Q2 above). The
+predicate and the warning path below were removed before 8c-2 shipped.*
+
+- `Typecheck_builtins.file_is_dependency` (nearest `forge.toml` differs from the entry's;
+  the entry is set by the driver). Rules 2–4 become warnings there.
+- Test: a two-package fixture (`test/captures/dep/…`) gives warnings in the dependency and
+  errors in the entry; the stdlib test gives errors.
+
+### Task D: stdlib migration
+
+- A script (`scripts/capture-migrate.py`, kept for user projects too) adds a fresh variable to
+  every bare arrow in a public stdlib signature's parameter types, then runs `--check-json`
+  over the stdlib and applies rule-3/rule-4 fixes until none remain. Nested arrows that the
+  script cannot place are done by hand.
+- `Task.async` carries its callback's set in its result (§9.2).
+- Done when the stdlib test is clean, `scripts/run-tests.sh` is green, and a sweep of
+  `examples/`, `bench/`, `specs/lang/` and test fixtures has no new error (or each is migrated
+  in the same change).
+
+### Task E: records and checks
+
+Same as Task 6: explain pages for the new slugs, `specs/lang/capabilities.md`,
+`### Changed` in the CHANGELOG, progress file, close the umbrella todo; the full suite,
+`scripts/oracle-base.sh all` (IR changes only where stdlib line numbers move), capture cost,
+binary size, a fresh whole-branch review, and a draft PR.

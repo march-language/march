@@ -53,7 +53,7 @@ mod StreamActorSupervised do
     end
   end
 
-  fn mailbox(handlers, pending) : Transport do
+  pfn mailbox(handlers, pending) : Transport do
     Vault.set(pending, "q", Deque.empty())
     {
       ops: {
