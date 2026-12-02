@@ -79,6 +79,18 @@ crash-mid-run test met those proofs first and timed out instead of reporting the
 the refinecheck job ran past its limit. Regenerated with `scripts/gen-lemma-manifest.sh`; the
 same 128 lemmas prove, only the 48 digests changed.
 
+## Refinement inference over migrated folds
+
+`--refine-infer`'s fold-accumulator kind (K7) matched the stdlib's `fold_left`/`fold_right`
+callback as a bare arrow, and its probes and before/after walk read the declarations
+unerased, while the checker erases capture sets first (`Refine_abstract.erase_capture_sets`).
+After the migration (`f : (b, a) -> b needs c`) no accumulator was proposed, and an applied one
+did not re-check as predicted. The slot finder looks callees up erased, and the oracle's
+`prepare` and the driver's snapshot walk erased declarations; the slots themselves still come
+from the unerased tree, so a spliced edit never drops a written set. Covered by the existing
+refinecheck groups `infer-accumulator` (F1) and `infer-vocab-oct` (K7 cases 23, 24, 25, 28),
+red on the branch before this change.
+
 ## Left open
 
 - Callers still use the inferred scheme: `specs/todos/2026-12-01-ocap-callers-see-written-scheme.md`.
