@@ -12,3 +12,6 @@ Fix: resolve imports once for the whole file set (or share one parse cache, keye
 content, across the calls), keeping the per-file `user_files` bookkeeping. Check: same
 diagnostics on forgepm and on `forge check` over the repo's projects; check time close to the
 one-file time plus the typecheck of the extra files.
+
+**Plan:** `specs/plans/2026-12-02-check-resolver-cache-plan.md` (per-file caches in the resolver,
+keyed on content; output unchanged by design).
