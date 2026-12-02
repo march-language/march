@@ -265,6 +265,174 @@ let collect_lib_files dir =
   in
   walk [] dir
 
+(* ── Per-file cache across [resolve_imports] calls ─────────────────────────
+
+   `march check` (and so `forge build` / `forge check`) calls
+   [resolve_imports] once per listed file, and every call reads, parses and
+   desugars the WHOLE library search path: on a project with ~600 discovered
+   files that was ~1 s per call, 95% of it identical in every call.  The
+   cache below keeps, per file, the work that depends on the file alone (its
+   parse, its desugar, the `mod` lines [find_file] scans for, its reachability
+   tokens and anchors).  Every per-call decision (what is loaded, reached,
+   kept, sorted, emitted, which errors are reported) is still made per call,
+   so a call's result is the same as with no cache.
+
+   Keys.  An entry is keyed on the path string the file is opened under,
+   which is what its spans record (a relative and an absolute spelling of one
+   file get separate entries, as they get different spans).  It is used only
+   while the file's content digest and the digest of its span-remap sidecar
+   ([March_ast.Span_remap.load_sidecar], `<file>.spans`) are unchanged; a new
+   version replaces the old entry, so a path holds one entry.  The desugared
+   AST is further keyed on [desugar_env_key]: every process-wide input of
+   [Desugar.desugar_module] besides the AST (audited 2026-12-02: the
+   stdlib-file predicate, the hot-reload migration baselines, protocol
+   baselines and expand labels, topology protocols, [emit_runner], the
+   migrate-check flag).  Desugar's synthetic span counters are not inputs:
+   their numbers must be unique in a process, not equal across desugars.
+
+   Failures.  A parse failure is cached as its (message, line, column) and
+   reported again by every call, exactly as before.  A desugar that RAISES
+   (the resolver passes no error context, so a desugar error is a raised
+   [ParseError]) stores nothing, so the next call raises again.
+
+   [MARCH_NO_RESOLVER_CACHE=1] gives each call a private table instead, which
+   is the uncached behaviour (for equivalence checks and bisecting). *)
+
+type desugared = {
+  d_key : Digest.t;
+  d_ast : March_ast.Ast.module_;
+  d_anchors : string list Lazy.t;  (* [provided_anchor_names] of its decls *)
+  d_global : bool Lazy.t;          (* [has_global_effect_decl] of its decls *)
+  d_seed : ref_seed Lazy.t;        (* [ref_seed ~own_decls:decls src] *)
+}
+
+type parsed =
+  | P_error of string * int * int  (* [parse_march_file_pos]'s Error *)
+  | P_ok of desugared
+
+type cache_entry = {
+  ce_path : string;
+  ce_src : string;
+  ce_digest : Digest.t;
+  ce_sidecar : Digest.t option;
+  ce_tokens : (string, unit) Hashtbl.t Lazy.t;  (* [referenced_name_tokens] *)
+  ce_mods : (string, unit) Hashtbl.t Lazy.t;    (* see [declared_mod_lines] *)
+  mutable ce_parsed : parsed option;
+}
+
+let file_cache : (string, cache_entry) Hashtbl.t = Hashtbl.create 256
+
+(** Counters for tests: entries (re)built, and parses (+ desugars) run. *)
+let cache_builds = ref 0
+let cache_parses = ref 0
+
+let clear_cache () = Hashtbl.reset file_cache
+
+let cache_disabled () =
+  match Sys.getenv_opt "MARCH_NO_RESOLVER_CACHE" with
+  | Some ("" | "0") | None -> false
+  | Some _ -> true
+
+(** Every NAME for which [src] has a line starting with `mod NAME` followed
+    by a space, tab, CR, LF or the end of the text: exactly the names the old
+    per-lookup text scan ([file_declares] in [resolve_imports]) matched. *)
+let declared_mod_lines src =
+  let tbl = Hashtbl.create 4 in
+  let slen = String.length src in
+  let is_ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' in
+  let rec scan i =
+    if i + 4 <= slen then begin
+      if (i = 0 || src.[i - 1] = '\n') && String.sub src i 4 = "mod " then begin
+        let j = ref (i + 4) in
+        while !j < slen && not (is_ws src.[!j]) do incr j done;
+        Hashtbl.replace tbl (String.sub src (i + 4) (!j - i - 4)) ()
+      end;
+      match String.index_from_opt src i '\n' with
+      | Some k -> scan (k + 1)
+      | None -> ()
+    end
+  in
+  scan 0;
+  tbl
+
+(* The digest of [path]'s span-remap sidecar, or [None] when there is none
+   (or it cannot be read: [load_sidecar] then applies none either). *)
+let sidecar_digest path =
+  let sp = path ^ ".spans" in
+  if Sys.file_exists sp then
+    (try Some (Digest.string (read_file sp)) with _ -> None)
+  else None
+
+(** A digest of every process-wide input [Desugar.desugar_module] reads
+    besides the module (see the cache comment above).  If one of them ever
+    holds a value [Marshal] refuses, every call gets a fresh key, which turns
+    desugar caching off rather than risk a stale AST. *)
+let desugar_env_counter = ref 0
+let desugar_env_key () =
+  let module E = March_desugar.Desugar_endpoints in
+  let module MD = March_desugar.Desugar_migrate_derive in
+  let module S = March_desugar.Desugar_simulation in
+  try
+    let baselines =
+      List.sort compare (Hashtbl.fold (fun k v acc -> (k, v) :: acc) E.baselines []) in
+    Digest.string
+      (Marshal.to_string
+         ( !March_desugar.Desugar_migrate_check.enabled, !E.emit_runner,
+           baselines, !E.expand_labels, !E.topology_protocols,
+           ( !MD.baseline, !MD.rollback_baseline, !MD.baseline_tys,
+             !MD.consented_drops ),
+           !S.baseline )
+         [ Marshal.No_sharing ])
+  with _ ->
+    incr desugar_env_counter;
+    Digest.string (Printf.sprintf "uncacheable-%d" !desugar_env_counter)
+
+(** [path]'s entry for its current content [src], building a new one (and
+    replacing a stale one) when the content or sidecar changed. *)
+let cache_entry_for cache path src =
+  let digest = Digest.string src in
+  let sidecar = sidecar_digest path in
+  match Hashtbl.find_opt cache path with
+  | Some e when e.ce_digest = digest && e.ce_sidecar = sidecar -> e
+  | _ ->
+    incr cache_builds;
+    let e = { ce_path = path; ce_src = src; ce_digest = digest; ce_sidecar = sidecar;
+              ce_tokens = lazy (referenced_name_tokens src);
+              ce_mods = lazy (declared_mod_lines src);
+              ce_parsed = None } in
+    Hashtbl.replace cache path e;
+    e
+
+(** The entry's parse, desugared with [~is_entry:false] under [env_key] —
+    what the resolver did to every file it loaded. *)
+let parsed_of ~env_key e =
+  let key =
+    Digest.string
+      (env_key ^ if !March_desugar.Desugar_actor_names.is_stdlib_file e.ce_path
+        then "s" else "u") in
+  match e.ce_parsed with
+  | Some (P_error _ as p) -> p
+  | Some (P_ok d as p) when d.d_key = key -> p
+  | _ ->
+    incr cache_parses;
+    let p =
+      match parse_march_file_pos e.ce_path e.ce_src with
+      | Error (msg, line, col) -> P_error (msg, line, col)
+      | Ok ast ->
+        let ast = March_desugar.Desugar.desugar_module ~is_entry:false ast in
+        let decls = ast.March_ast.Ast.mod_decls in
+        P_ok { d_key = key; d_ast = ast;
+               d_anchors = lazy (provided_anchor_names decls);
+               d_global = lazy (has_global_effect_decl decls);
+               d_seed = lazy (
+                 let own = Hashtbl.create 16 in
+                 List.iter (fun a -> Hashtbl.replace own a ())
+                   (provided_anchor_names decls);
+                 { seed_tokens = Lazy.force e.ce_tokens; seed_own = own }) }
+    in
+    e.ce_parsed <- Some p;
+    p
+
 (* ── Dependency grants: one module name, one side (ocap phase 6, Q2) ──────
 
    Under a grants file ([March_caps.Dep_grants.active () <> []]) a module name
@@ -386,7 +554,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
      Seeds step-2 reachability analysis so that a qualified reference made
      from an explicitly-imported module (e.g. `use App` then `App.Sub.foo`)
      still keeps [App.Sub] in the build. *)
-  let loaded_srcs : (string * March_ast.Ast.decl list) list ref = ref [] in
+  let loaded_srcs : ref_seed list ref = ref [] in
   let errors : (string * March_ast.Ast.span * string) list ref = ref [] in
   let dummy_span = March_ast.Ast.dummy_span in
   (* Dependency grants (see [error_code] above): which side each module name
@@ -488,28 +656,36 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
       grants
   end;
 
+  (* The file cache (see [file_cache]), and this call's reads: each file is
+     read, and each directory walked, at most once per call.  Not across
+     calls, so a changed or added file is always seen. *)
+  let cache = if cache_disabled () then Hashtbl.create 64 else file_cache in
+  let env_key = desugar_env_key () in
+  let read_memo : (string, (cache_entry, string) result) Hashtbl.t = Hashtbl.create 256 in
+  let entry_of path =
+    match Hashtbl.find_opt read_memo path with
+    | Some r -> r
+    | None ->
+      let r =
+        match read_file path with
+        | src -> Ok (cache_entry_for cache path src)
+        | exception Sys_error msg -> Error msg in
+      Hashtbl.replace read_memo path r;
+      r
+  in
+  let dir_memo : (string, string list) Hashtbl.t = Hashtbl.create 8 in
+  let lib_files dir =
+    match Hashtbl.find_opt dir_memo dir with
+    | Some fs -> fs
+    | None -> let fs = collect_lib_files dir in Hashtbl.replace dir_memo dir fs; fs
+  in
   (* Does [path] declare `mod [mod_name]` at the start of a line?  A cheap
      textual check — enough to locate the file, which is then parsed
      properly by [load]. *)
   let file_declares path mod_name =
-    match (try Some (read_file path) with Sys_error _ -> None) with
-    | None -> false
-    | Some src ->
-      let needle = "mod " ^ mod_name in
-      let nlen = String.length needle in
-      let slen = String.length src in
-      let rec scan i =
-        if i + nlen > slen then false
-        else if (i = 0 || src.[i - 1] = '\n')
-                && String.sub src i nlen = needle
-                && (i + nlen = slen
-                    || (match src.[i + nlen] with
-                        | ' ' | '\t' | '\n' | '\r' -> true
-                        | _ -> false))
-        then true
-        else scan (i + 1)
-      in
-      scan 0
+    match entry_of path with
+    | Error _ -> false
+    | Ok e -> Hashtbl.mem (Lazy.force e.ce_mods) mod_name
   in
 
   (* The conventional dotted->path mapping first ("MyApp.Router" ->
@@ -536,7 +712,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
     | None ->
       List.find_map (fun dir ->
           List.find_opt (fun p -> file_declares p mod_name)
-            (collect_lib_files dir)
+            (lib_files dir)
         ) search_path
   in
 
@@ -570,23 +746,30 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
           else begin
             Hashtbl.add loaded_paths canon_fp ();
             note_user_file file_path canon_fp;
-            let src =
-              try read_file file_path
-              with Sys_error msg ->
+            let entry =
+              match entry_of file_path with
+              | Ok e -> Some e
+              | Error msg ->
                 errors := (mod_name, from_span,
                   Printf.sprintf "Cannot read `%s`: %s." file_path msg) :: !errors;
-                ""
+                None
             in
-            if src = "" then []
-            else
-              match parse_march_file file_path src with
-              | Error msg ->
-                loaded_srcs := (src, []) :: !loaded_srcs;
-                errors := (mod_name, from_span, msg) :: !errors; []
-              | Ok ast ->
-                let ast = March_desugar.Desugar.desugar_module ~is_entry:false ast in
+            match entry with
+            | None -> []
+            | Some e when e.ce_src = "" -> []
+            | Some e ->
+              match parsed_of ~env_key e with
+              | P_error (msg, line, _col) ->
+                (* [parse_march_file]'s message: path and line folded in. *)
+                loaded_srcs :=
+                  { seed_tokens = Lazy.force e.ce_tokens; seed_own = Hashtbl.create 1 }
+                  :: !loaded_srcs;
+                errors := (mod_name, from_span,
+                           Printf.sprintf "%s:%d: %s" file_path line msg) :: !errors; []
+              | P_ok d ->
+                let ast = d.d_ast in
                 claim ast.March_ast.Ast.mod_name file_path;
-                loaded_srcs := (src, ast.March_ast.Ast.mod_decls) :: !loaded_srcs;
+                loaded_srcs := Lazy.force d.d_seed :: !loaded_srcs;
                 (* Mark resolved BEFORE recursing so cycles don't duplicate. *)
                 Hashtbl.add resolved mod_name [];
                 let transitive = load_refs ast.March_ast.Ast.mod_decls in
@@ -672,17 +855,18 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
          lib dirs, keeping its source text for reachability analysis. *)
       let all_parsed =
         List.concat_map (fun (dir_idx, lib_dir) ->
-            let files = collect_lib_files lib_dir in
+            let files = lib_files lib_dir in
             List.filter_map (fun file_path ->
                 let canon_fp =
                   (try Unix.realpath file_path with Unix.Unix_error _ -> file_path) in
                 if Hashtbl.mem loaded_paths canon_fp then None
                 else
-                  let src = try read_file file_path with Sys_error _ -> "" in
-                  if src = "" then None
-                  else
-                    match parse_march_file_pos file_path src with
-                    | Error (msg, line, col) when strict_parse ->
+                  match entry_of file_path with
+                  | Error _ -> None
+                  | Ok e when e.ce_src = "" -> None
+                  | Ok e ->
+                    match parsed_of ~env_key e with
+                    | P_error (msg, line, col) when strict_parse ->
                       let span = { March_ast.Ast.file = file_path;
                                    start_line = line; start_col = col;
                                    end_line = line; end_col = col } in
@@ -692,12 +876,10 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
                                  ^ "test module and silently run fewer tests)")
                                 :: !errors;
                       None
-                    | Error (msg, line, _col) ->
+                    | P_error (msg, line, _col) ->
                       Printf.eprintf "[lib] %s:%d: %s\n%!" file_path line msg; None
-                    | Ok ast ->
-                      Some (dir_idx, canon_fp, file_path,
-                            March_desugar.Desugar.desugar_module ~is_entry:false ast,
-                            src)
+                    | P_ok d ->
+                      Some (dir_idx, canon_fp, file_path, d.d_ast, d)
               ) files
           ) (List.mapi (fun i d -> (i, d)) all_lib_paths)
       in
@@ -726,10 +908,8 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
            that also keep it (see [seed_reaches]), and the seed of its own
            source (transitive spread). *)
         let discovered =
-          List.map (fun (_, _, _, ast, src) ->
-              let decls = ast.March_ast.Ast.mod_decls in
-              (mod_name_of ast, provided_anchor_names decls,
-               ref_seed ~own_decls:decls src))
+          List.map (fun (_, _, _, ast, d) ->
+              (mod_name_of ast, Lazy.force d.d_anchors, Lazy.force d.d_seed))
             all_parsed
         in
         let queue : ref_seed Queue.t = Queue.create () in
@@ -744,19 +924,17 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
            used only by a non-entry test file has no seed that ever reaches
            it, and disappears from the program with a misleading "Unknown
            module" error at typecheck time instead of a pruning diagnostic. *)
-        let unconditional_srcs =
-          List.filter_map (fun (_, _, _, ast, src) ->
-              let decls = ast.March_ast.Ast.mod_decls in
-              if has_global_effect_decl decls then Some (src, decls) else None)
+        let unconditional_seeds =
+          List.filter_map (fun (_, _, _, _, d) ->
+              if Lazy.force d.d_global then Some (Lazy.force d.d_seed) else None)
             all_parsed
         in
-        let seed_texts =
+        let seeds =
           (match entry_src with
-           | Some s -> [(s, m.March_ast.Ast.mod_decls)]
+           | Some s -> [ref_seed ~own_decls:m.March_ast.Ast.mod_decls s]
            | None -> [])
-          @ !loaded_srcs @ unconditional_srcs in
-        List.iter (fun (t, own_decls) -> Queue.add (ref_seed ~own_decls t) queue)
-          seed_texts;
+          @ !loaded_srcs @ unconditional_seeds in
+        List.iter (fun seed -> Queue.add seed queue) seeds;
         while not (Queue.is_empty queue) do
           let seed = Queue.take queue in
           List.iter (fun (mn, anchors, own_seed) ->
@@ -768,10 +946,10 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
             discovered
         done
       end;
-      let keep ast =
+      let keep ast d =
         not pruning_enabled
         || Hashtbl.mem reachable (mod_name_of ast)
-        || has_global_effect_decl ast.March_ast.Ast.mod_decls
+        || Lazy.force d.d_global
       in
       (* Sort: SEARCH-PATH ORDER first, then more dot-segments in mod name
          (namespace leaves), then alphabetically for determinism.
@@ -799,9 +977,9 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
          the string the file was parsed under (= what its spans carry),
          recorded for user_files.  A pruned module is skipped entirely — never
          noted as a user file, never emitted, never typechecked. *)
-      List.concat_map (fun (_dir_idx, canon_fp, orig_path, ast, _src) ->
+      List.concat_map (fun (_dir_idx, canon_fp, orig_path, ast, d) ->
           if Hashtbl.mem loaded_paths canon_fp then []
-          else if not (keep ast) then []
+          else if not (keep ast d) then []
           else begin
             Hashtbl.add loaded_paths canon_fp ();
             note_user_file orig_path canon_fp;
