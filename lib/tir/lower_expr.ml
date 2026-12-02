@@ -1153,8 +1153,13 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
          | Some tname ->
            let iface =
              if jname = "from_json" then "JsonFrom" else "JsonFromEvents" in
-           Some (Ast.EVar { txt = iface ^ "$" ^ tname ^ "." ^ jname;
-                            span = fn_span }))
+           let symbol = iface ^ "$" ^ tname ^ "." ^ jname in
+           (* A type whose short name is shared is lowered under its
+              module-qualified name. *)
+           let symbol =
+             Option.value ~default:symbol
+               (Hashtbl.find_opt Lower_state._json_decoder_aliases symbol) in
+           Some (Ast.EVar { txt = symbol; span = fn_span }))
       | _ -> None
     in
     let resolved_f = match json_dispatch_rewrite with

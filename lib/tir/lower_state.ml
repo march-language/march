@@ -891,6 +891,15 @@ let _protocol_roles : (string, string list) Hashtbl.t = Hashtbl.create 8
     actor names, like the actor type names (see [collect_type_names]). *)
 let _actor_mailboxes : (string, int * int) Hashtbl.t = Hashtbl.create 8
 
+(** `JsonFrom$T.from_json` -> the symbol lowering actually gave that decoder,
+    for a `derive Json` type whose short name T another declaration shares
+    ([Collision_set]): `JsonFrom$Counter.State.from_json`.  A `from_json` call
+    site is resolved by the typechecker to the short name, so its rewrite in
+    [Lower_expr] must be redirected.  Filled by
+    [Lower.collect_json_decoder_aliases] before any function is lowered,
+    because a derived decoder body calls other decoders. *)
+let _json_decoder_aliases : (string, string) Hashtbl.t = Hashtbl.create 8
+
 (** Module-alias prefix table: maps a `alias Long.Path as Short` declaration's
     short name to its full module path (e.g. "PubSub" -> "Bastion.PubSub").
     Consulted as an ORDER-INDEPENDENT fallback in [resolve_use_alias]: a

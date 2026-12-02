@@ -35,6 +35,13 @@ git log is authoritative for exact commits.
   (`scripts/capture-migrate.py` does the same for a project). See "Writing capture sets in a
   public signature" in the capabilities reference.
 
+### Fixed
+
+- A compiled `from_json` (or `from_json_events`) on a type whose name another module also
+  declares no longer fails with "ambiguous interface-method call to `JsonFrom$T.from_json`".
+  An island with its own `type State` hit this, because the standard library declares `State`
+  types too; the interpreter was unaffected.
+
 ## [0.8.1] - 2026-12-01
 
 ### Added
