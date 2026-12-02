@@ -1,0 +1,8 @@
+top id=7 label=m
+$.mid.leaf.id: expected Int
+events id=7 n=3
+$.mid.leaf.id: expected Int
+{"tag":"Started","0":{"power":{"tag":"Busy","0":4},"owner":{"id":1}}}
+{"tag":"Changed","0":{"tag":"Idle"},"1":{"id":2}}
+$[0].power.tag: unknown variant `Nope`
+tree sum=3

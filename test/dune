@@ -4765,6 +4765,26 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/nested_derive_json.expected native_nested_derive_json.out)))
 
+; ── `from_json` on a derived type that holds another derived type ──────────
+; The generated decoder's inner `from_json` call had no pinned result type, so
+; no dispatch target was recorded.  .expected is the interpreter's output.
+(rule
+ (targets native_nested_derive_from_json native_nested_derive_from_json.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/nested_derive_from_json.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_nested_derive_from_json
+        native/nested_derive_from_json.march)
+   (with-stdout-to native_nested_derive_from_json.out
+        (system "./native_nested_derive_from_json")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/nested_derive_from_json.expected native_nested_derive_from_json.out)))
+
 ; ── Regression: Actor.call replies must be correlation-checked ──
 ; A first call times out (its handler replies late); the caller then issues a
 ; second call. Without correlating the reply to the call that's actually
@@ -13421,6 +13441,34 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/from_json_dispatch.expected native_from_json_dispatch.out)))
+
+; ── `from_json` on a type whose short name another module also declares ──
+; The call-site rewrite named `JsonFrom$State.from_json` while lowering had
+; registered the impl as `JsonFrom$Counter.State.from_json`.  .expected is the
+; interpreter's output, so this is an interpreter/compiled parity check.
+(rule
+ (targets native_from_json_colliding_name native_from_json_colliding_name.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (source_tree ../stdlib)
+       (file native/from_json_colliding_name.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_from_json_colliding_name
+        native/from_json_colliding_name.march)
+   (with-stdout-to native_from_json_colliding_name.out
+        (system "./native_from_json_colliding_name")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/from_json_colliding_name.expected native_from_json_colliding_name.out)))
 
 ; ── Compiled `to_string`/`println` on a user ADT renders the constructor ──
 ; A boxed ADT cell carries a per-type tag and nothing else, so the type-erased

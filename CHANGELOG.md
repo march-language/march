@@ -21,6 +21,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- A compiled `from_json` (or `from_json_events`) on a type whose name another module also
+  declares no longer fails with "ambiguous interface-method call to `JsonFrom$T.from_json`".
+  An island with its own `type State` hit this, because the standard library declares `State`
+  types too; the interpreter was unaffected.
 - A compiled program no longer segfaults when a `let` bound to a call that builds `None`s
   (`let xs = List.map(r, fn _ -> None)`) is later used at `Option(Float)`. Such a `let`
   (a non-function value that is not a literal, variable, lambda or constructor) is no longer
@@ -101,6 +105,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- `from_json` and `from_json_events` now decode a derived type that holds another derived
+  type, as a record field or a variant argument. The interpreter ran whichever type derived
+  Json last and reported a bogus "missing field"; a compiled program failed to build with
+  "ambiguous interface-method call to `from_json`".
 - **`--target js`: dividing a Float by zero now stops with "division by zero"**, as the
   interpreter and native builds do. `x /. 0.0` printed `inf` (or `-inf`, `nan`) and the
   program went on. Code that relied on that on the JS target now stops.

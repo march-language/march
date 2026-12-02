@@ -141,6 +141,71 @@ let rec collect_actor_mailboxes decls =
       | _ -> ()
     ) decls
 
+(** The type name an impl is dispatched under: the head of its `impl I(T)`. *)
+let impl_head_type_name (ty : Ast.ty) : string =
+  match ty with
+  | Ast.TyCon (n, _) when Lower_types.shadowing_tir_name n <> None ->
+    Option.get (Lower_types.shadowing_tir_name n)
+  | Ast.TyCon ({ txt = name; _ }, _) -> name
+  (* Tuples dispatch by ARITY ("$Tuple2", "$Tuple3", …) so a distinct
+     `impl Show((a,b))` vs `impl Show((a,b,c))` each resolve to their
+     own method — arity-agnostic "$Tuple" collapsed them onto one slot.
+     Mirrors the arity-keyed tuple pattern tags (`Tir_names.tuple_tag`)
+     and the matching lookup in [Lower_state.resolve_iface_method]. *)
+  | Ast.TyTuple tys -> Printf.sprintf "$Tuple%d" (List.length tys)
+  | Ast.TyRecord _ -> "$Record"
+  | _ -> "$Unknown"
+
+(** The type part of an impl method's mangled symbol.  A colliding short type
+    name gets a symbol qualified by THIS impl's declaring module ([mod_prefix],
+    already threaded for rename_tir_vars, ending in ".") so two same-short-name
+    impls of a GENERAL interface no longer mangle onto one symbol
+    (last-write-wins miscompile — see accept/t89's doc comment).
+    Single-declaration types are untouched: mangled/qualified_key/dispatch-table
+    entries stay byte-identical.  Not gated on interface name: Eq/Ord/Show/Hash
+    impls for colliding types (accept/t88) are unaffected either way because
+    those dispatch natively through ctor-qualified structural functions
+    (ensure_adt_eq_fn &c.), never consulting this mangled symbol table —
+    qualifying their entries too is harmless. *)
+let impl_symbol_type_name collision_set ~mod_prefix (type_name : string) : string =
+  if Lower_types.shadows_builtin_adt type_name then type_name
+  else if mod_prefix <> "" && Collision_set.is_colliding collision_set type_name then
+    mod_prefix ^ type_name
+  else type_name
+
+(** Fill [Lower_state._json_decoder_aliases].  A bare symbol is redirected only
+    when it names no impl of its own and exactly one qualified impl stands
+    behind it.  Two modules that both derive Json for same-named variant types
+    are left alone: the typechecker gives those distinct identities and records
+    the qualified name itself. *)
+let collect_json_decoder_aliases collision_set decls : unit =
+  let symbol iface ty meth = iface ^ "$" ^ ty ^ "." ^ meth in
+  let rec walk mod_prefix acc decls =
+    List.fold_left (fun acc d ->
+        match d with
+        | Ast.DImpl (idef, _)
+          when idef.impl_iface.txt = "JsonFrom"
+            || idef.impl_iface.txt = "JsonFromEvents" ->
+          let ty = impl_head_type_name idef.impl_ty in
+          let owner = impl_symbol_type_name collision_set ~mod_prefix ty in
+          List.fold_left (fun acc ((m : Ast.name), _) ->
+              (symbol idef.impl_iface.txt ty m.txt,
+               symbol idef.impl_iface.txt owner m.txt) :: acc
+            ) acc idef.impl_methods
+        | Ast.DMod (sub_name, _, inner, _) ->
+          walk (mod_prefix ^ sub_name.txt ^ ".") acc inner
+        | _ -> acc
+      ) acc decls
+  in
+  let impls = List.sort_uniq compare (walk "" [] decls) in
+  Hashtbl.reset Lower_state._json_decoder_aliases;
+  List.iter (fun (bare, actual) ->
+      match List.filter (fun (b, _) -> b = bare) impls with
+      | [ _ ] when actual <> bare ->
+        Hashtbl.replace Lower_state._json_decoder_aliases bare actual
+      | _ -> ()
+    ) impls
+
 (** Pre-Pass-1 AST walker that reproduces the SET of TIR type NAMES Pass 2
     will eventually populate into [tm_types], computed BEFORE
     [collect_iface_impls] (Pass 1) runs — the [types] ref Pass 2 fills is
@@ -367,6 +432,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
      both at the top-level prefix), so the two stay in agreement about which
      modules are in scope. See [Lower_state.compute_shared_ctor_collisions]. *)
   Lower_state.compute_shared_ctor_collisions (stdlib_context @ m.mod_decls);
+  collect_json_decoder_aliases collision_set (stdlib_context @ m.mod_decls);
   (* env is constructed fresh here (module-scoped fields only — the
      reset-at-entry set, per the plan's landmine classification): [type_map]
      is set once from the caller's argument and never mutated again this
@@ -759,37 +825,9 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                 Hashtbl.replace !_iface_methods m.md_name.txt []
             ) idef.iface_methods
         | Ast.DImpl (idef, impl_sp) ->
-          let type_name = match idef.impl_ty with
-            | Ast.TyCon (n, _) when Lower_types.shadowing_tir_name n <> None ->
-              Option.get (Lower_types.shadowing_tir_name n)
-            | Ast.TyCon ({ txt = name; _ }, _) -> name
-            (* Tuples dispatch by ARITY ("$Tuple2", "$Tuple3", …) so a distinct
-               `impl Show((a,b))` vs `impl Show((a,b,c))` each resolve to their
-               own method — arity-agnostic "$Tuple" collapsed them onto one slot.
-               Mirrors the arity-keyed tuple pattern tags (`Tir_names.tuple_tag`)
-               and the matching lookup in [Lower_state.resolve_iface_method]. *)
-            | Ast.TyTuple tys -> Printf.sprintf "$Tuple%d" (List.length tys)
-            | Ast.TyRecord _ -> "$Record"
-            | _ -> "$Unknown"
-          in
-          (* Collision-conditional: a colliding short type name gets a symbol
-             qualified by THIS impl's declaring module (mod_prefix, already
-             threaded for rename_tir_vars) so two same-short-name impls of a
-             GENERAL interface no longer mangle onto one symbol (last-write-wins
-             miscompile — see accept/t89's doc comment). Single-declaration
-             types are untouched: mangled/qualified_key/dispatch-table entries
-             stay byte-identical. Not gated on interface name: Eq/Ord/Show/Hash
-             impls for colliding types (accept/t88) are unaffected either way
-             because those dispatch natively through ctor-qualified structural
-             functions (ensure_adt_eq_fn &c.), never consulting this mangled
-             symbol table — qualifying their entries too is harmless. *)
+          let type_name = impl_head_type_name idef.impl_ty in
           let declaring_qualified_type_name =
-            if Lower_types.shadows_builtin_adt type_name then type_name
-            else if mod_prefix <> "" && Collision_set.is_colliding collision_set type_name then
-              (* mod_prefix already ends in "." (see the DMod recursion below) *)
-              String.sub mod_prefix 0 (String.length mod_prefix - 1) ^ "." ^ type_name
-            else type_name
-          in
+            impl_symbol_type_name collision_set ~mod_prefix type_name in
           (* [_iface_methods] keys plain method-dispatch rows (below) by the
              BARE method name only (never by interface), so two UNRELATED
              interfaces that happen to declare a same-named method (e.g. a

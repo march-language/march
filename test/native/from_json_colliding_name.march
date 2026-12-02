@@ -1,0 +1,137 @@
+-- `from_json` / `from_json_events` on a type whose SHORT name is also declared
+-- by another module.
+--
+-- The typechecker records the decode target by short name ("State"), but TIR
+-- lowering names a colliding type's impl by its declaring module
+-- (`JsonFrom$Counter.State.from_json`).  The rewritten call named a symbol that
+-- did not exist, so the compiled build failed with "ambiguous interface-method
+-- call" while the interpreter ran fine.  An island with the natural
+-- `type State` hit this, because the stdlib declares `State` types of its own.
+--
+-- `Other` declares `State` and `Mode` without deriving Json, so the collision
+-- does not depend on what the stdlib happens to declare.  `Msg` derives too, so
+-- more than one impl is in scope and Mono's single-impl fallback cannot help.
+--
+-- .expected is the interpreter's output: an interpreter/compiled parity check.
+mod FromJsonCollidingName do
+  needs IO.Console
+
+  mod Other do
+    type State = { label : String }
+    type Mode = { level : Int }
+  end
+
+  mod Counter do
+    type State = { count : Int }
+    derive Json for State
+
+    fn decode(s : String) : String do
+      match Json.parse(s) do
+        Err(_) -> "parse-failed"
+        Ok(v) ->
+          let r : Result(State, Json.DecodeError) = from_json(v)
+          match r do
+            Ok(st) -> "count=" ++ to_string(st.count)
+            Err(_) -> "state-decode-failed"
+          end
+      end
+    end
+
+    pfn events_of(s : String) do
+      match JsonStream.feed(JsonStream.start(), s) do
+        Err(e) -> Err(e)
+        Ok((evs1, st2)) ->
+          match JsonStream.finish(st2) do
+            Err(e) -> Err(e)
+            Ok(evs2) -> Ok(List.append(evs1, evs2))
+          end
+      end
+    end
+
+    fn decode_events(s : String) : String do
+      match events_of(s) do
+        Err(_) -> "stream-failed"
+        Ok(evs) ->
+          let r : Result((State, List(JsonStream.Event)), Json.DecodeError) = from_json_events(evs)
+          match r do
+            Ok((st, _)) -> "events count=" ++ to_string(st.count)
+            Err(_) -> "event-decode-failed"
+          end
+      end
+    end
+  end
+
+  mod Light do
+    type Mode = Off | On(Int) | Dim(Int)
+    derive Json for Mode
+
+    fn decode(s : String) : String do
+      match Json.parse(s) do
+        Err(_) -> "parse-failed"
+        Ok(v) ->
+          let r : Result(Mode, Json.DecodeError) = from_json(v)
+          match r do
+            Ok(On(n)) -> "on " ++ to_string(n)
+            Ok(Dim(n)) -> "dim " ++ to_string(n)
+            Ok(Off) -> "off"
+            Err(_) -> "mode-decode-failed"
+          end
+      end
+    end
+  end
+
+  type Msg = Inc | Add(Int) | Reset
+  derive Json for Msg
+
+  -- Variants named like a stdlib type (`JsonStream.Event`), at the top level
+  -- and in a nested module: the typechecker gives each its own identity, and
+  -- the top-level one is not module-qualified in the symbol it names.
+  type Event = Started(Int) | Stopped
+  derive Json for Event
+
+  mod Logs do
+    type Event = Line(String) | Closed
+    derive Json for Event
+
+    fn decode(s : String) : String do
+      match Json.parse(s) do
+        Err(_) -> "parse-failed"
+        Ok(v) ->
+          let r : Result(Event, Json.DecodeError) = from_json(v)
+          match r do
+            Ok(Line(t)) -> "line " ++ t
+            Ok(Closed) -> "closed"
+            Err(_) -> "log-decode-failed"
+          end
+      end
+    end
+  end
+
+  fn main() : Unit needs IO.Console do
+    println(Counter.decode("{\"count\":6}"))
+    println(Counter.decode_events("{\"count\":42}"))
+    println(Light.decode("{\"tag\":\"Dim\",\"0\":3}"))
+    println(Logs.decode("{\"tag\":\"Line\",\"0\":\"hi\"}"))
+    match Json.parse("{\"tag\":\"Started\",\"0\":5}") do
+      Err(_) -> println("parse-failed")
+      Ok(v) ->
+        let e : Result(Event, Json.DecodeError) = from_json(v)
+        match e do
+          Ok(Started(n)) -> println("started " ++ to_string(n))
+          Ok(Stopped) -> println("stopped")
+          Err(_) -> println("event-decode-failed")
+        end
+    end
+    match Json.parse("{\"tag\":\"Add\",\"0\":2}") do
+      Err(_) -> println("parse-failed")
+      Ok(v) ->
+        let m : Result(Msg, Json.DecodeError) = from_json(v)
+        match m do
+          Ok(Add(n)) -> println("add " ++ to_string(n))
+          Ok(_) -> println("other msg")
+          Err(_) -> println("msg-decode-failed")
+        end
+    end
+    ()
+  end
+end
