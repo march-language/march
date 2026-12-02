@@ -103,6 +103,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- `from_json` and `from_json_events` now decode a derived type that holds another derived
+  type, as a record field or a variant argument. The interpreter ran whichever type derived
+  Json last and reported a bogus "missing field"; a compiled program failed to build with
+  "ambiguous interface-method call to `from_json`".
 - **`--target js`: dividing a Float by zero now stops with "division by zero"**, as the
   interpreter and native builds do. `x /. 0.0` printed `inf` (or `-inf`, `nan`) and the
   program went on. Code that relied on that on the JS target now stops.
