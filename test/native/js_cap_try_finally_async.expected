@@ -1,0 +1,8 @@
+narrow action after await: IO.FileRead("/etc/hosts") refused by function narrow's needs (IO.Console, IO.Foreign, IO.FileRead("/srv/"))
+narrow cleanup: IO.FileRead("/etc/hosts") refused by function narrow's needs (IO.Console, IO.Foreign, IO.FileRead("/srv/"))
+3, after narrow: allowed /etc/hosts
+wide value after await: allowed /etc/hosts
+narrow frame after the wide value: IO.FileRead("/etc/hosts") refused by function narrow_wide's needs (IO.Console, IO.Foreign, IO.FileRead("/srv/"))
+5, after narrow_wide: allowed /etc/hosts
+restrict cleanup: IO.FileRead("/etc/hosts") refused by the restrict at js_cap_try_finally_async.march:60 (IO.Console, IO.Foreign, IO.FileRead("/srv/"))
+9, after restrict: allowed /etc/hosts
