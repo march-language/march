@@ -46,6 +46,9 @@ attributes, as 8b did for `scoped`.
    *Recommended:* rules 2–4 are errors in the stdlib and the entry package, and warnings (same
    message and fix) in dependency code for one release. A dependency's author can run `forge fix`;
    its user cannot edit it. *Alternative:* errors everywhere, as the design says.
+   *Superseded 2026-12-02, before any release shipped 8c-2:* errors everywhere. The
+   warning-only path for dependency code (Task C) is removed;
+   `specs/progress/2026-12-02-ocap-p8c2-dependency-errors.md`.
 3. **One PR or two.** *Recommended:* two.
    - **8c-1, nothing that compiles today stops compiling:** sets in surface types (`a -> b needs
      c`, `(T needs S)`); a written set is checked where it is written (rule 3 for a written result
@@ -205,6 +208,9 @@ deps under `~/.march/cas/deps/`).
   partial application and pipes, `forge fix` round trip.
 
 ### Task C: dependency code warns
+
+*Superseded 2026-12-02: dependency code errors like the entry package's (Q2 above). The
+predicate and the warning path below were removed before 8c-2 shipped.*
 
 - `Typecheck_builtins.file_is_dependency` (nearest `forge.toml` differs from the entry's;
   the entry is set by the driver). Rules 2–4 become warnings there.

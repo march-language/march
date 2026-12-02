@@ -145,35 +145,6 @@ let file_under_stdlib_root (f : string) : bool =
 let file_is_stdlib (f : string) : bool =
   List.mem f !stdlib_source_files || file_under_stdlib_root f
 
-let entry_file : string option ref = ref None
-
-let forge_roots : (string, string option) Hashtbl.t = Hashtbl.create 16
-
-(* The nearest directory at or above [dir] holding a [forge.toml]. *)
-let rec forge_root (dir : string) : string option =
-  match Hashtbl.find_opt forge_roots dir with
-  | Some r -> r
-  | None ->
-    let r =
-      if Sys.file_exists (Filename.concat dir "forge.toml") then Some dir
-      else
-        let up = Filename.dirname dir in
-        if up = dir then None else forge_root up
-    in
-    Hashtbl.replace forge_roots dir r;
-    r
-
-let root_of_file (f : string) : string option =
-  let abs = if Filename.is_relative f then Filename.concat (Sys.getcwd ()) f else f in
-  forge_root (Filename.dirname abs)
-
-let file_is_dependency (f : string) : bool =
-  f <> "" && f.[0] <> '<' && (not (file_is_stdlib f))
-  && (March_caps.Dep_grants.package_of_file f <> None
-      || match !entry_file, root_of_file f with
-         | Some e, Some r -> root_of_file e <> Some r
-         | _ -> false)
-
 let span_is_stdlib (sp : Ast.span) : bool =
   file_is_stdlib sp.Ast.file
 

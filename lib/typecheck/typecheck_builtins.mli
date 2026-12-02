@@ -58,20 +58,6 @@ val note_stdlib_decls : Ast.decl list -> unit
     stdlib-only gates) and the driver's diagnostic filter all use it. *)
 val file_is_stdlib : string -> bool
 
-(** The program's entry file, set by the driver once its arguments are read;
-    [file_is_dependency] compares against it. *)
-val entry_file : string option ref
-
-(** Whether [f] belongs to a dependency rather than the package being built:
-    it is in a package the dependency grants name
-    ([March_caps.Dep_grants.package_of_file]), or its nearest directory
-    holding a [forge.toml] exists and is not the entry file's (forge gives
-    every dependency its own root).  Otherwise (no [forge.toml] above it, or
-    no entry file) it is the package's own.  In a
-    dependency the written-signature rules of ocap phase 8c-2 are warnings
-    for one release. *)
-val file_is_dependency : string -> bool
-
 (** The names of every built-in type of the base environment
     ([builtin_types]), for a consumer that must know which short type names
     the typechecker already gives a meaning to (the refinement checker counts

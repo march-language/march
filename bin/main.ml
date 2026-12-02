@@ -3222,7 +3222,6 @@ let run_test_cmd args =
   (* In quiet mode (non-verbose), collect failures across files for end-of-run reporting. *)
   let all_file_failures : (string * (string * string) list) list ref = ref [] in
   List.iter (fun filename ->
-    March_typecheck.Typecheck_builtins.entry_file := Some filename;
     let src =
       try read_file filename
       with Sys_error msg ->
@@ -7789,9 +7788,6 @@ let run_check_cmd ?(emit_caps = false) files =
   if files = [] then begin
     Printf.eprintf "march check: no files specified\n"; exit 1
   end;
-  (* The first file is the entry: a file under another forge.toml is a
-     dependency's code, whose capture findings warn (ocap 8c-2). *)
-  March_typecheck.Typecheck_builtins.entry_file := Some (List.hd files);
   let stdlib_decls = load_stdlib ~for_js:(parse_target !target_str = March_tir.Llvm_emit.Js) () in
   (* Files pulled in by import resolution (source dir / MARCH_LIB_PATH) are
      user code too: diagnostics pointing into them must be fatal even though
@@ -8668,9 +8664,6 @@ let () =
       with Arg.Bad m -> prerr_string m; exit 2 | Arg.Help m -> print_string m; exit 0)
    | None ->
      Arg.parse specs add_input "Usage: march [options] [file.march]");
-  (match !files with
-   | [ f ] -> March_typecheck.Typecheck_builtins.entry_file := Some f
-   | _ -> ());
   install_dep_grants ?flag:!dep_grants_flag ();
   (match March_tir.Pass_switch.disabled with
    | { contents = [] } ->

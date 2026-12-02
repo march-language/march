@@ -29,9 +29,10 @@ git log is authoritative for exact commits.
   (`f : a -> b needs c`), and list it in the clause when the function calls it
   (`... : List(b) needs c do`): a public function that runs a parameter's variable without
   listing it is the new `capture_unlisted_call`. Each finding carries a fix that `forge fix`
-  applies. Unannotated parameters stay inferred, private functions are unaffected, and in a
-  dependency's code (and at a call held to a dependency's signature) the three rules are
-  warnings for one release. The standard library's public signatures are migrated
+  applies. Unannotated parameters stay inferred and private functions are unaffected. The
+  rules are errors in every package, dependencies included, and at a call held to a
+  dependency's signature: a dependency that has not migrated stops compiling until its author
+  runs `forge fix`. The standard library's public signatures are migrated
   (`scripts/capture-migrate.py` does the same for a project). See "Writing capture sets in a
   public signature" in the capabilities reference.
 
