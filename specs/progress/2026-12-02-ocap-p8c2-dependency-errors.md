@@ -33,6 +33,13 @@ shipped that grace period (latest tag v0.8.1, 2026-12-01), and the owner chose t
 The four error-expecting cases were red on main before the compiler change (exit 0 with
 warnings); the `forge fix` case passes on both, as the fix was already carried by the warning.
 
+## Fixtures migrated
+
+Two conformance dependencies still had bare callback parameters, which had only warned:
+`test/cap_conformance/deps/gate` (`run_cb`, `run_cb_then_probe`, `bounce`) and
+`deps/crew` (`task_of`) now write `f : ... needs c` and list `c` in the clause. The capture
+oracle's conformance-corpus case (`capture_oracle` 11, Slow) caught it.
+
 ## Docs
 
 CHANGELOG's `[Unreleased]` 8c-2 entry, `specs/lang/capabilities.md` (regenerated
