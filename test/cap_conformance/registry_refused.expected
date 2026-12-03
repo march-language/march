@@ -1,0 +1,5 @@
+IO.Registry("svc") refused by the launch grant (IO.Console, IO.Spawn, Actor.Introspect)
+IO.Registry("svc") refused by the launch grant (IO.Console, IO.Spawn, Actor.Introspect)
+IO.Registry refused by the launch grant (IO.Console, IO.Spawn, Actor.Introspect)
+IO.Registry("svc") refused by the launch grant (IO.Console, IO.Spawn, Actor.Introspect)
+exit 0

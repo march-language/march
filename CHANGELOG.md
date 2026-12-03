@@ -48,6 +48,21 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Security: the actor name registry is checked at run time.** `Actor.register`,
+  `Actor.unregister`, `Actor.whereis` and `Actor.registered` were judged against
+  `IO.Registry` at compile time only, so a narrowed launch (`MARCH_GRANT` without
+  `IO.Registry`), a `restrict` block, or a function's `needs IO.Registry("logger")` given a
+  computed name did not stop them: a program could register, release or resolve any name.
+  Each now calls `Authority.check("IO.Registry", name)` first (`Actor.registered`, which
+  lists every name, checks the target `""`, which only an unscoped `IO.Registry` admits) and
+  leaves the registry untouched when refused. **Breaking:** they return
+  `Result(Bool, CapError)`, `Result(Option(Pid), CapError)` and
+  `Result(List(String), CapError)`; write `Authority.must(...)` where a program held the
+  authority already. The raw `actor_register` / `actor_unregister` builtins, which skipped
+  the check, are now internal to the standard library like the other two. The check costs
+  about 15 ns per operation when no scope is in force. The stdlib-only error for
+  `task_spawn_link` no longer suggests `Task.async`, which links nothing: it says there is
+  no replacement, since only the interpreter links a task to an actor.
 - `march check` and `forge build` on multi-file projects no longer re-parse every library file
   once per checked file. Checking forgepm's 77 files drops from 82 s to 9 s, with the same
   output. `MARCH_NO_RESOLVER_CACHE=1` turns the cache off.

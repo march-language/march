@@ -1,0 +1,30 @@
+-- GRANT: IO.Console, IO.Spawn, Actor.Introspect
+-- Registering, unregistering and resolving an actor name are IO.Registry
+-- operations (design §6: a lookup by name is an open): under a launch grant
+-- without IO.Registry each is refused with the name as its target, listing
+-- every name is refused with target "", and nothing is registered.
+mod RegistryRefused do
+  needs IO.Console, IO.Spawn, IO.Registry, Actor.Introspect
+
+  actor Svc do
+    state { n : Int }
+    init { n: 0 }
+    on Ping() do state end
+  end
+
+  fn verdict(r : Result(a, CapError)) : String do
+    match r do
+    Ok(_) -> "allowed"
+    Err(e) -> Authority.describe(e)
+    end
+  end
+
+  fn main() do
+    let c = Authority.must(Actor.introspect())
+    let pid = spawn(Svc)
+    println(verdict(Actor.register(pid, "svc")))
+    println(verdict(Actor.whereis(c, "svc")))
+    println(verdict(Actor.registered(c)))
+    println(verdict(Actor.unregister("svc")))
+  end
+end
