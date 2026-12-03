@@ -838,6 +838,40 @@ export function march_cap_cwd() {
   }
 }
 
+/** Authority's path canonicalisation (cap_realpath): the walk of canon in
+ *  runtime/march_authority.c, which every backend repeats. `.` dropped, `..`
+ *  drops the last resolved component, a symbolic link replaced by its
+ *  target, and from the first component that does not exist (or with no
+ *  filesystem, as in a browser) the rest folded lexically; "" after 40
+ *  links. */
+export function march_cap_realpath(p) {
+  const fs = (typeof process !== "undefined" && process.getBuiltinModule)
+    ? process.getBuiltinModule("fs") : null;
+  let q = String(p).split("/");
+  let qi = 0, links = 0, missing = !fs;
+  const res = [];
+  while (qi < q.length) {
+    const c = q[qi++];
+    if (c === "" || c === ".") continue;
+    if (c === "..") { res.pop(); continue; }
+    res.push(c);
+    if (missing) continue;
+    const path = "/" + res.join("/");
+    let st;
+    try { st = fs.lstatSync(path); } catch (_e) { missing = true; continue; }
+    if (!st.isSymbolicLink()) continue;
+    if (++links > 40) return "";
+    let t;
+    try { t = fs.readlinkSync(path); } catch (_e) { missing = true; continue; }
+    if (t === "") { missing = true; continue; }
+    res.pop();
+    if (t[0] === "/") res.length = 0;
+    q = t.split("/").concat(q.slice(qi));
+    qi = 0;
+  }
+  return "/" + res.join("/");
+}
+
 /** Authority.launch_init's launch error: the text verbatim on fd 2
  *  (synchronously, so the exit cannot truncate it), then exit status 2. */
 export function march_cap_launch_fail(text) {
