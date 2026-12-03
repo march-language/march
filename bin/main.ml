@@ -4294,10 +4294,23 @@ let compile filename =
          sees a syntax error as a diagnostic rather than as "no output".
          Unlike the post-typecheck --check-json exit below this stays exit 1,
          as a parse failure always has. *)
-      if !check_json then
+      if !check_json then begin
         List.iter (fun d ->
           print_string (March_errors.Errors.render_diagnostic_json d ^ "\n"))
           diags;
+        (* A multi-file run whose entry does not parse checks nothing else:
+           hand the other files to one more run (they see this one as a
+           module that does not parse, as their own per-file runs did). *)
+        match !check_json_files with
+        | _ :: (_ :: _ as rest) ->
+          flush stdout;
+          let args = Array.append (Fix_verify.base_args ~files:!check_json_files)
+              (Array.of_list rest) in
+          let pid = Unix.create_process Sys.executable_name args
+              Unix.stdin Unix.stdout Unix.stderr in
+          ignore (Unix.waitpid [] pid)
+        | _ -> ()
+      end;
       exit 1
   in
   stamp "parse";
@@ -4837,10 +4850,26 @@ let compile filename =
     (* The resolver's errors (an unresolved import, a dependency-grants
        module conflict) were printed to stderr above; tooling sees them too. *)
     let resolve_diags = List.map March_resolver.Resolver.diagnostic_of_error resolve_errors in
+    let all = resolve_diags @ diags @ cap in
+    let shown = match !check_json_files with
+      | [] -> Fix_verify.verify ~src ~verifiable:is_user_file all
+      | files -> Fix_verify.verify_files ~entry:filename ~files ~verifiable:is_user_file all in
     List.iter (fun (d : March_errors.Errors.diagnostic) ->
       if is_user_file d then
         print_string (March_errors.Errors.render_diagnostic_json d ^ "\n")
-    ) (Fix_verify.verify ~src ~verifiable:is_user_file (resolve_diags @ diags @ cap));
+    ) shown;
+    (* A listed file this program did not load (not under the entry's
+       directory or MARCH_LIB_PATH) gets the single-file run it would have
+       had on its own. *)
+    (match !check_json_files with
+     | [] -> ()
+     | files ->
+       let loaded = List.map Fix_verify.realpath (filename :: user_files) in
+       List.iter (fun f ->
+           if not (List.mem (Fix_verify.realpath f) loaded) then
+             List.iter (fun l -> print_string (l ^ "\n"))
+               (Fix_verify.single_file_lines ~files f))
+         files);
     exit 0
   end;
   let frontend_rejected =
@@ -8518,7 +8547,7 @@ let () =
     ("--explain", Arg.String (fun code ->
          print_string (March_errors.Explain.explain code); exit 0),
      "SLUG Print the explanation page for a diagnostic code (the [slug] at the end of an error's first line)");
-    ("--check-json", Arg.Set check_json,  " Emit diagnostics as NDJSON to stdout (for tooling such as forge fix)");
+    ("--check-json", Arg.Set check_json,  " Emit diagnostics as NDJSON to stdout (for tooling such as forge fix); with several files, the first is the entry and every file's diagnostics come from one run");
     ("--fix-verify-source", Arg.String (fun p -> fix_verify_source := Some p),
      "PATH (internal) Read the source text from PATH, keeping the file name given; used to re-check a fix");
     ("--no-measure-axioms", Arg.Clear measure_axioms, " Reflect @[measure] functions symbolically instead of axiomatising them (skips datatype/quantifier reasoning and the soundness gate)");
@@ -8767,4 +8796,8 @@ let () =
      | Some args -> March_eval.Eval.program_argv := Some (f :: args)
      | None -> ());
     compile f
+  | _ :: _ :: _ when !check_json && !fix_verify_source = None ->
+    let all = List.rev !files in
+    check_json_files := all;
+    compile (List.hd all)
   | _   -> Printf.eprintf "Usage: march [options] [file.march]\n"; exit 1
