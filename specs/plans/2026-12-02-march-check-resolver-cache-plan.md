@@ -5,8 +5,8 @@
 straight as `specs/progress/2026-12-02-march-check-resolves-imports-per-file.md`)
 **Context:** step S1a of `specs/plans/precompiled-stdlib-plan.md`; numbers from
 `specs/plans/incremental-codegen-cas-baseline-4.md` §12 plus the scratch probes below (removed
-afterwards; nothing committed). Line anchors are from 2026-12-02. (Neither cited plan is in
-this repository; the measurements as landed are in the progress file.)
+afterwards; nothing committed). Line anchors are from 2026-12-02. (Both cited plans were added to
+the repository after this one landed; the measurements as landed are in the progress file.)
 
 ## 1. Problem
 
