@@ -1012,8 +1012,11 @@ spawn, whoever triggered the restart.
 
 **The REPL and tests.** The REPL runs with the full authority of the person at the
 terminal; `--grant` narrows it. A test file runs under its module's `needs` line, whatever
-`main` it declares; `march test`'s doctests run as the REPL does, with the full authority
-narrowed by a grant.
+`main` it declares. `march test` runs each documented function's doctests under the
+authority its module declares: that module's own `needs` line (a module without one requests
+nothing; a nested module does not inherit its parent's), narrowed by the function's own
+`needs` clause. A doctest that reaches further is refused by `module M's needs`. A grant
+narrows them too.
 
 **Cost.** A program with no scopes, no grant and no scoped function pays two global loads
 per capability operation and one call at launch, and compiles to the same code otherwise.
@@ -1925,6 +1928,13 @@ Each of these carries a fix that `forge fix` applies: a capture variable on the 
 the callee, when it is in the same file as the call) and in the clause, or the inferred set on a
 bare result type. The standard library's public functions are written this way:
 `List.map(xs : List(a), f : a -> b needs c) : List(b) needs c`.
+
+**Callers see the signature, not the body.** At a call, a public function's written positions
+are taken as written: a result type `(Int -> Int needs c)` captures whatever the argument for
+`c` captures, `(Int -> Int needs IO.Console)` captures `IO.Console`, and a clause `needs c` runs
+what the argument for `c` carries, even when the body happens to do less. So a body change that
+stays inside the signature never changes a caller's verdict. Unannotated parameters and results,
+and type variables, still take what the body does.
 
 These rules are errors in code outside the package being built too (a dependency found on
 `MARCH_LIB_PATH` or through `forge.toml`), and at a call held to a dependency's signature: there

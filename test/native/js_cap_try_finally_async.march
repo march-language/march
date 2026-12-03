@@ -1,0 +1,66 @@
+-- ocap on the JS target: a `try_finally` whose action is async (it calls a
+-- `blocking` extern, so it returns a promise) keeps the authority slot right
+-- across the `await` (specs/progress/2026-11-19-ocap-js-try-finally-promise-unwind.md).
+-- The call is awaited and the slot is put back when the promise settles, so
+--   - the action's code after its `await` runs under its own authority, not
+--     under whatever the caller installed after try_finally returned;
+--   - a wider captured function value's authority does not stay installed
+--     in the narrower frame that ran it;
+--   - the caller gets the action's value, not a pending promise.
+-- Before the fix `narrow`'s action after its await and `narrow_wide` after
+-- the wide value both printed `allowed /etc/hosts`, and each number was a
+-- pending promise.
+-- JS only (the extern is a JS module); a test/cap_conformance fixture must
+-- run on every backend.
+mod JsCapTryFinallyAsync do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Foreign
+  needs IO.Foreign.Blocking
+
+  extern "./js_cap_try_finally_async_helper.mjs" : Cap(IO.Foreign) do
+    blocking fn delayAdd(a: Int, b: Int) : Int
+  end
+
+  fn probe(target : String) : String do
+    match Authority.check("IO.FileRead", target) do
+    Ok(_) -> "allowed " ++ target
+    Err(e) -> Authority.describe(e)
+    end
+  end
+
+  -- A narrowed frame whose try_finally action awaits, then reads.
+  fn narrow(p : String) : Int needs IO.Console, IO.Foreign, IO.FileRead("/srv/") do
+    try_finally(fn _ ->
+                  let n = delayAdd(1, 2)
+                  let _ = println("narrow action after await: " ++ probe(p))
+                  n,
+                fn _ -> println("narrow cleanup: " ++ probe(p)))
+  end
+
+  -- Made under the launch authority, which it keeps.
+  fn make_wide(t : String) : (Unit -> Int needs (IO.Console, IO.Foreign, IO.FileRead)) do
+    fn _ ->
+      let n = delayAdd(2, 3)
+      let _ = println("wide value after await: " ++ probe(t))
+      n
+  end
+
+  fn narrow_wide(f : Unit -> Int needs c) : Int needs IO.Console, IO.Foreign, IO.FileRead("/srv/"), c do
+    let n = try_finally(f, fn _ -> ())
+    let _ = println("narrow frame after the wide value: " ++ probe("/etc/hosts"))
+    n
+  end
+
+  fn main() do
+    let a = narrow("/etc/hosts")
+    println(int_to_string(a) ++ ", after narrow: " ++ probe("/etc/hosts"))
+    let b = narrow_wide(make_wide("/etc/hosts"))
+    println(int_to_string(b) ++ ", after narrow_wide: " ++ probe("/etc/hosts"))
+    let c = restrict IO.Console, IO.Foreign, IO.FileRead("/srv/") do
+      try_finally(fn _ -> delayAdd(4, 5),
+                  fn _ -> println("restrict cleanup: " ++ probe("/etc/hosts")))
+    end
+    println(int_to_string(c) ++ ", after restrict: " ++ probe("/etc/hosts"))
+  end
+end

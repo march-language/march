@@ -204,6 +204,11 @@ type scheme = {
   sc_iface : svar list;
   sc_bounds : (svar * S.t) list;
   sc_flows : (svar * svar) list;
+  sc_call_bounds : (svar * S.t) list;
+  sc_call_flows : (svar * svar) list;
+      (** what a caller sees: [sc_bounds] and [sc_flows] with each position
+          the public signature writes taken as written (see [written_view]);
+          the checks of the function's own body keep the inferred ones *)
 }
 
 type fstate = Done of scheme list | Active of active list * int  (** the depth of its group's root frame *)
@@ -752,13 +757,13 @@ let generalise (s : st) (key : string) (value : (svar, S.t) Hashtbl.t) (a : acti
          !out)
       iface
   in
+  let bounds = List.filter_map (fun v -> let c = get v in if S.is_empty c then None else Some (v, c)) iface in
   { sc_params = params;
     sc_param_tys = List.map (function T.Hole h -> h.T.h_hm | _ -> None) a.a_params;
     sc_result_ty = a.a_result_ty;
     sc_kind_params = List.sort_uniq compare a.a_kind_params;
     sc_result = result; sc_own = own; sc_val = a.a_val; sc_iface = iface;
-    sc_bounds = List.filter_map (fun v -> let c = get v in if S.is_empty c then None else Some (v, c)) iface;
-    sc_flows = flows }
+    sc_bounds = bounds; sc_flows = flows; sc_call_bounds = bounds; sc_call_flows = flows }
 
 type inst = {
   i_fresh : (svar, svar) Hashtbl.t;
@@ -850,8 +855,8 @@ let rec subst (s : st) (i : inst) (formal : T.t) (hm : ty option) : T.t =
 let finish_inst (s : st) (i : inst) (sc : scheme) ~(why : reason) : unit =
   List.iter (fun v -> ignore (inst_var s i v)) sc.sc_iface;
   Hashtbl.replace s.store.effects (inst_var s i sc.sc_val) ();
-  List.iter (fun (v, c) -> add_const s.store ~why (inst_var s i v) c) sc.sc_bounds;
-  List.iter (fun (u, v) -> add_edge s.store (inst_var s i u) (inst_var s i v)) sc.sc_flows;
+  List.iter (fun (v, c) -> add_const s.store ~why (inst_var s i v) c) sc.sc_call_bounds;
+  List.iter (fun (u, v) -> add_edge s.store (inst_var s i u) (inst_var s i v)) sc.sc_call_flows;
   Hashtbl.iter (fun v v' -> add_edge s.store ~ground_only:true v' v) i.i_fresh
 
 (* ── scoped handles: names and escape positions ─────────────────────────── *)
@@ -1012,6 +1017,77 @@ let scope_bounds ?(public = false) (w : Ast.ty) (t : T.t) : (svar list * Ast.nee
          | None when public -> Some ([ v ], [], true, List.mem v own)
          | _ -> None)
       (written_positions w t)
+
+(* Each set in [t] with whether it is an output of the function ([true]:
+   what the function hands out, at [pos]) or an input (what it is given):
+   a function's parameter flips the side. *)
+let rec polarities ~(pos : bool) (t : T.t) : (svar * bool) list =
+  match t with
+  | T.Plain | T.Opaque | T.Hole { h_ty = None; _ } -> []
+  | T.Hole { h_ty = Some t; _ } -> polarities ~pos t
+  | T.Arrow (a, b, v) -> ((v, pos) :: polarities ~pos:(not pos) a) @ polarities ~pos b
+  | T.Con (_, args, so) -> List.map (fun v -> (v, pos)) (Option.to_list so) @ List.concat_map (polarities ~pos) args
+  | T.Tuple ts -> List.concat_map (polarities ~pos) ts
+  | T.Record fs -> List.concat_map (fun (_, x) -> polarities ~pos x) fs
+  | T.Var (_, v) -> [ (v, pos) ]
+
+(* What callers of a public function see (ocap phase 8c, after 8c-2): each
+   set at a position its signature writes is the set written there, not the
+   one inferred from the body.  An output's bounds are its written scopes and
+   it receives exactly the inputs that share one of its written variables;
+   the function's value (what running it runs) receives the inputs whose
+   variables its clause lists.  Unwritten parameters and results, and type
+   variables, keep the inferred scheme, and so does every flow out of them.
+   The checks bound the inferred scheme by this one, so a caller only ever
+   sees more than the body does, and a body edit that stays inside the
+   signature cannot change a caller's verdict. *)
+let written_view (g : signature) (sc : scheme) : scheme =
+  if List.length g.g_params <> List.length sc.sc_params then sc
+  else begin
+    let tbl : (svar, Ast.needs_elem list * bool) Hashtbl.t = Hashtbl.create 16 in
+    let note ~pos w t =
+      let pol = polarities ~pos t in
+      List.iter
+        (fun (v, e) ->
+           match List.assoc_opt v pol with
+           | Some out when not (Hashtbl.mem tbl v) -> Hashtbl.replace tbl v (Option.value ~default:[] e, out)
+           | _ -> ())
+        (written_positions w t)
+    in
+    List.iteri
+      (fun k p -> match List.nth_opt g.g_params k with Some (_, Some w) -> note ~pos:false w p | _ -> ())
+      sc.sc_params;
+    (match g.g_ret with Some w -> note ~pos:true w sc.sc_result | None -> ());
+    if Hashtbl.length tbl = 0 && g.g_vars = [] then sc
+    else begin
+      let written v = Hashtbl.mem tbl v || v = sc.sc_val in
+      let vars_of v =
+        if v = sc.sc_val then g.g_vars
+        else match Hashtbl.find_opt tbl v with Some (es, true) -> written_vars es | _ -> []
+      in
+      let inputs = Hashtbl.fold (fun v (es, out) acc -> if out then acc else (v, written_vars es) :: acc) tbl [] in
+      let outputs = sc.sc_val :: Hashtbl.fold (fun v (_, out) acc -> if out then v :: acc else acc) tbl [] in
+      let added =
+        List.concat_map
+          (fun o ->
+             let want = vars_of o in
+             List.filter_map
+               (fun (u, xs) -> if u <> o && List.exists (fun x -> List.mem x want) xs then Some (u, o) else None)
+               inputs)
+          outputs
+      in
+      let kept = List.filter (fun (u, v) -> not (written v && Hashtbl.mem tbl u)) sc.sc_flows in
+      let bounds =
+        List.filter (fun (v, _) -> not (Hashtbl.mem tbl v)) sc.sc_bounds
+        @ Hashtbl.fold
+            (fun v (es, out) acc ->
+               let c = written_scopes es in
+               if out && not (S.is_empty c) then (v, c) :: acc else acc)
+            tbl []
+      in
+      { sc with sc_call_bounds = bounds; sc_call_flows = List.sort_uniq compare (kept @ added) }
+    end
+  end
 
 (* A field whose declaration writes a set of scopes alone bounds what is
    put in it (design §8.1 rule 2). *)
@@ -2039,6 +2115,11 @@ and state_of (s : st) (key : string) : fstate =
       List.iter
         (fun (k, acts) ->
            let schemes = List.map (generalise s k value) acts in
+           let schemes =
+             match Hashtbl.find_opt s.sigs k with
+             | Some g -> List.map (written_view g) schemes
+             | None -> schemes
+           in
            Hashtbl.replace s.states k (Done schemes);
            Hashtbl.replace s.fn_iface k schemes)
         ((key, acts) :: frame.f_members);

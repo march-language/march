@@ -9303,6 +9303,27 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 
 (rule (alias runtest) (action (diff native/js_ffi_async.expected js_ffi_async.out)))
 
+; js_cap_try_finally_async — ocap: a try_finally over an async action keeps
+; the authority slot right across the await (JS only: the extern is a JS module)
+(rule
+ (targets js_cap_try_finally_async_helper.mjs)
+ (deps (file native/js_cap_try_finally_async_helper.mjs))
+ (action (copy native/js_cap_try_finally_async_helper.mjs js_cap_try_finally_async_helper.mjs)))
+
+(rule
+ (targets js_cap_try_finally_async.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/js_cap_try_finally_async.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_cap_try_finally_async.mjs native/js_cap_try_finally_async.march)))
+
+(rule
+ (targets js_cap_try_finally_async.out)
+ (deps js_cap_try_finally_async.mjs js_cap_try_finally_async_helper.mjs march_runtime.mjs)
+ (action (with-stdout-to js_cap_try_finally_async.out (run node js_cap_try_finally_async.mjs))))
+
+(rule (alias runtest) (action (diff native/js_cap_try_finally_async.expected js_cap_try_finally_async.out)))
+
 ; js_ffi_raises — verifies `raises` externs wrap JS throw into Err, success into Ok
 (rule
  (targets js_ffi_raises_helper.mjs)

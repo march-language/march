@@ -47,6 +47,9 @@ type ctx = {
   (* extern march names that actually appear in emitted code; drives lazy bridge emit *)
   async_fns    : (string, unit) Hashtbl.t;
   (* user function names that must be emitted as `async function` (Chunk A) *)
+  async_clos   : (string, unit) Hashtbl.t;
+  (* locals of the function being emitted that hold a closure whose code is an
+     async fn: a `try_finally` over one is awaited (see [async_clos_of]) *)
   fn_lines     : (string, int) Hashtbl.t;
   (* fn_name → 1-indexed source line; looked up when recording source map segments *)
   segments     : (int * int) list ref;
@@ -97,6 +100,7 @@ let create_ctx ?(fn_lines=[]) () = {
   extern_fns   = Hashtbl.create 8;
   used_externs = Hashtbl.create 8;
   async_fns    = Hashtbl.create 8;
+  async_clos   = Hashtbl.create 8;
   fn_lines     = (let t = Hashtbl.create 16 in
                   List.iter (fun (n, l) -> Hashtbl.replace t n l) fn_lines; t);
   segments     = ref [];
@@ -700,6 +704,49 @@ and calls_in_atom = function
   | Tir.ADefRef d -> [d.Tir.did_name]
   | Tir.ALit _    -> []
 
+(** The locals of [body] bound to a closure whose code is an async fn (or to
+    another such local): a value-tail [EAlloc] whose fields name an async fn.
+    Run after [compute_async_fns].  A [try_finally] whose action is one of them
+    returns a promise, so its call is awaited (ocap: the authority slot is put
+    back when that promise settles, and the caller waits for it, so nothing
+    runs in between under the action's authority). *)
+let async_clos_of (ctx : ctx) (body : Tir.expr) : (string, unit) Hashtbl.t =
+  let tbl = Hashtbl.create 4 in
+  let async_atom = function
+    | Tir.AVar v -> Hashtbl.mem ctx.async_fns v.Tir.v_name || Hashtbl.mem tbl v.Tir.v_name
+    | Tir.ADefRef d -> Hashtbl.mem ctx.async_fns d.Tir.did_name
+    | Tir.ALit _ -> false in
+  let rec tail_async = function
+    | Tir.ELet (_, _, b) | Tir.ELetRec (_, b) | Tir.ESeq (_, b) -> tail_async b
+    | Tir.ECase (_, brs, d) ->
+      List.exists (fun (br : Tir.branch) -> tail_async br.Tir.br_body) brs
+      || (match d with Some e -> tail_async e | None -> false)
+    | Tir.EAlloc (_, fields) -> List.exists async_atom fields
+    | Tir.EAtom (Tir.AVar v) -> Hashtbl.mem tbl v.Tir.v_name
+    | _ -> false in
+  let rec walk = function
+    | Tir.ELet (v, e, b) ->
+      walk e;
+      if tail_async e then Hashtbl.replace tbl v.Tir.v_name ()
+      else Hashtbl.remove tbl v.Tir.v_name;
+      walk b
+    | Tir.ELetRec (fns, b) ->
+      List.iter (fun (fn : Tir.fn_def) -> walk fn.Tir.fn_body) fns; walk b
+    | Tir.ESeq (a, b) -> walk a; walk b
+    | Tir.ECase (_, brs, d) ->
+      List.iter (fun (br : Tir.branch) -> walk br.Tir.br_body) brs;
+      Option.iter walk d
+    | _ -> () in
+  walk body;
+  tbl
+
+(** True when [a], a [try_finally] action, is known to return a promise. *)
+let async_action (ctx : ctx) (a : Tir.atom) : bool =
+  match a with
+  | Tir.AVar v -> Hashtbl.mem ctx.async_clos v.Tir.v_name
+  | Tir.ADefRef d -> Hashtbl.mem ctx.async_fns d.Tir.did_name
+  | Tir.ALit _ -> false
+
 (** Populate ctx.async_fns via seed + fixpoint over tm_fns.
     Seed: a fn is async if it directly calls a JsModuleBlocking extern.
     Fixpoint: a fn is async if it calls any already-async fn.
@@ -1035,8 +1082,11 @@ and emit_val_impl ctx expr =
         emit ctx (rt ^ "("); emit_atom ctx a; emit ctx ")"
       | "try_finally", [a; c] ->
         use_runtime ctx "march_try_finally";
+        let aw = async_action ctx a in
+        if aw then emit ctx "(await ";
         emit ctx "march_try_finally("; emit_atom ctx a; emit ctx ", ";
-        emit_atom ctx c; emit ctx ")"
+        emit_atom ctx c; emit ctx ")";
+        if aw then emit ctx ")"
       | "diag_context_get", _ ->
         use_runtime ctx "march_diag_context_get";
         emit ctx "march_diag_context_get()"
@@ -1293,7 +1343,7 @@ and emit_val_impl ctx expr =
       | Some ed -> (match classify_js_extern ed with
                     | JsModuleBlocking | JsModuleBlockingRaises -> true
                     | _ -> false)
-      | None -> Hashtbl.mem ctx.async_fns name)
+      | None -> Hashtbl.mem ctx.async_fns name || Hashtbl.mem ctx.async_clos name)
       (calls_in_expr expr) in
     if has_async then emit ctx "(await (async () => {\n"
     else emit ctx "(() => {\n";
@@ -1325,6 +1375,12 @@ and emit_val_impl ctx expr =
          | None -> Hashtbl.mem ctx.async_fns d.Tir.did_name)
       | _ -> false
     in
+    (* The runtime's [try_finally] wrapper over an async action (above). *)
+    let is_async_call = is_async_call || (match f, args with
+      | Tir.AVar v, a :: _ ->
+        v.Tir.v_name = "try_finally" && not (Hashtbl.mem ctx.fn_names "try_finally")
+        && async_action ctx a
+      | _ -> false) in
     if is_async_call then emit ctx "(await ";
     emit_atom ctx f;
     emit ctx "._0(";
@@ -1762,6 +1818,9 @@ and emit_fn_body ctx (params : Tir.var list) ~slots body =
      restored — a nested fn's body reaches outer values via $fv closure fields,
      never by their source names, so it only needs its own params in scope. *)
   let saved_names = Hashtbl.copy ctx.name_env in
+  let saved_clos = Hashtbl.copy ctx.async_clos in
+  Hashtbl.reset ctx.async_clos;
+  Hashtbl.iter (fun k () -> Hashtbl.replace ctx.async_clos k ()) (async_clos_of ctx body);
   Hashtbl.clear ctx.name_env;
   List.iteri (fun i p ->
     Hashtbl.replace ctx.name_env p.Tir.v_name (mangle p.Tir.v_name);
@@ -1769,6 +1828,8 @@ and emit_fn_body ctx (params : Tir.var list) ~slots body =
       emitl ctx (Printf.sprintf "const %s = $tco_a%d;" (mangle p.Tir.v_name) i))
     params;
   emit_stmts ctx body;
+  Hashtbl.reset ctx.async_clos;
+  Hashtbl.iter (fun k () -> Hashtbl.replace ctx.async_clos k ()) saved_clos;
   Hashtbl.clear ctx.name_env;
   Hashtbl.iter (fun k v -> Hashtbl.replace ctx.name_env k v) saved_names;
   Hashtbl.clear ctx.param_names

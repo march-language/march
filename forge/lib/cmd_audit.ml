@@ -189,8 +189,8 @@ type collected = {
    - the dependency's own files (every .march file under its root),
    - its lib path: the exact MARCH_LIB_PATH/PATH prefix it is analyzed
      under, AND the contents of every .march file on that path — the prefix
-     string alone misses a path dependency edited in place (the limitation
-     [Cmd_build.check_all_cache_key] documents),
+     string alone misses a path dependency edited in place
+     ([Cmd_build.check_all_cache_key] hashes the same sources),
    - the compiler ([Cap_package.compiler_identity]), so a new toolchain
      re-analyzes everything.
    Only successful analyses are cached. A failure is re-run every time, so a

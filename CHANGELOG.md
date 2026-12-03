@@ -51,9 +51,38 @@ git log is authoritative for exact commits.
   after an edit takes about as long as the longer of the two steps: forgepm's drops from ~27 s to
   ~17 s. The compile writes into a staging directory, so a failed check or compile no longer
   touches the previous build's binary.
+- **Callers of a public function see its written capture sets.** A call now takes each
+  position the signature writes as written, not as the body happens to use it: a result
+  `(Int -> Int needs c)` captures what the argument for `c` captures, a result written with
+  scopes captures them, and a clause `needs c` runs what the argument for `c` carries. A body
+  edit that stays inside its signature no longer changes any caller's verdict. A caller can
+  now be rejected where it was accepted before, when the callee's body did less than its
+  signature says. Unannotated parameters and results and type variables are unchanged.
 
 ### Fixed
 
+- **Doctests run under the authority their module declares.** `march test` (and `forge test`)
+  ran every `march>` doctest with the full authority, so a doctest could read files, the
+  environment or the network beyond what its library's `needs` line allows. Each documented
+  function's doctests now run under its own module's `needs` line (a module without one
+  requests nothing), narrowed by the function's own `needs` clause; a refusal names the
+  module (`refused by module Lib's needs (...)`). `--grant` still narrows them. The stdlib's
+  `Env`, `Task`, `Control`, `Cluster` and `Authority` modules gained the `needs` line their
+  doctests use.
+- **JS: `try_finally` over an async action keeps the authority right.** On `--target js`, a
+  `try_finally` whose action awaits (it calls a `blocking` extern) handed back a pending
+  promise. The caller went on at once, so the action's code after its `await` ran under
+  whatever authority was in force then, wider than its scoped `needs` allowed, and a wider
+  captured function value's authority stayed in force in the narrower frame that ran it.
+  The call is now awaited and the authority is restored when the promise settles. The
+  caller also gets the action's value instead of the promise.
+- **An app's root module no longer reorders its other modules wrongly.** When a project has a
+  root module named like its namespace (`mod App` in `lib/app.march`), a qualified call such as
+  `App.Config.port()` also counted as a dependency on `App`. In a `forge test` build that false
+  dependency could put a module's callers ahead of the module, so an unannotated polymorphic
+  function got its type fixed by the first caller and later callers failed with `type_mismatch`;
+  `forge build` of the same project was clean. A qualified name now depends only on the module
+  that defines it.
 - **Security: the actor name registry is checked at run time.** `Actor.register`,
   `Actor.unregister`, `Actor.whereis` and `Actor.registered` were judged against
   `IO.Registry` at compile time only, so a narrowed launch (`MARCH_GRANT` without
@@ -69,6 +98,14 @@ git log is authoritative for exact commits.
   about 15 ns per operation when no scope is in force. The stdlib-only error for
   `task_spawn_link` no longer suggests `Task.async`, which links nothing: it says there is
   no replacement, since only the interpreter links a task to an actor.
+- **`forge build` and `forge check` no longer re-run the check when nothing changed and it only
+  had warnings.** forge cached a check only when it printed no errors and no warnings, so a
+  project with one warning re-checked every file on every build. A passing check is now cached
+  with its diagnostics, which a repeat build prints again with the same counts; a check with
+  errors still runs every time. A no-change `forge build` of forgepm drops from 22-53 s to
+  0.5-0.7 s. The cache key now also covers every source on the library path, so editing a
+  `path = "..."` dependency in place re-checks (it used to be skipped). `forge new` adds
+  `/.forge/check-cache/` to `.gitignore`; a project that commits that directory can delete it.
 - `march check` and `forge build` on multi-file projects no longer re-parse every library file
   once per checked file. Checking forgepm's 77 files drops from 82 s to 9 s, with the same
   output. `MARCH_NO_RESOLVER_CACHE=1` turns the cache off.

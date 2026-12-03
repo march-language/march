@@ -6632,7 +6632,7 @@ function Authority$launch_init(request, scoped) {
               const $f22 = $t3._0;
               {
                 const e = $f22;
-                march_panic_site("stdlib/authority.march", 193, 16, 76);
+                march_panic_site("stdlib/authority.march", 196, 16, 76);
                 {
                   let $t4;
                   {
@@ -14358,7 +14358,7 @@ function restart() {
                         const $f4_i14972 = r_i14969._0;
                         {
                           const e_i14973 = $f4_i14972;
-                          march_panic_site("stdlib/authority.march", 99, 14, 58);
+                          march_panic_site("stdlib/authority.march", 102, 14, 58);
                           {
                             let $t2_i14976;
                             {

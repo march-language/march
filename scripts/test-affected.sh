@@ -61,6 +61,7 @@ expect oracles "types" -- lib/typecheck/typecheck.ml
 expect suites "stdlib_march" -- test/stdlib/test_list.march
 expect suites "errors" -- test/errors/foo_1.expected
 expect suites "test_reports" -- test/test_reports/assert_values.expected
+expect suites "eval" -- test/doctest_cap/test_dtcap.march
 expect suites "test_reports" -- test/run_test_reports.ml
 expect suites "test_reports" -- lib/errors/test_report.ml
 expect suites "cap_conformance" -- test/cap_conformance/refuse_clock.march

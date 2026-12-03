@@ -334,6 +334,8 @@ native_js_bundle_ambiguous: coverage audit (user + stdlib): 391 enforced, 0 iner
 native_js_bundle_ambiguous: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_js_canvas_available: coverage audit (user + stdlib): 391 enforced, 0 inert (warned), 0 unenforced
 native_js_canvas_available: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_js_cap_try_finally_async: coverage audit (user + stdlib): 391 enforced, 0 inert (warned), 0 unenforced
+native_js_cap_try_finally_async: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_js_closure_reuse_apply_slot: coverage audit (user + stdlib): 391 enforced, 0 inert (warned), 0 unenforced
 native_js_closure_reuse_apply_slot: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_js_dom_available: coverage audit (user + stdlib): 391 enforced, 0 inert (warned), 0 unenforced

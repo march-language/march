@@ -45,6 +45,9 @@
 --
 -- doc: try
 mod Control do
+  -- What this module's doctests run under (`march test` launches each
+  -- module's doctests under its own `needs` line).
+  needs IO.Mut
   -- ── the release document ─────────────────────────────────────────────────
 
   -- Which of a step's target nodes the step applies to.
