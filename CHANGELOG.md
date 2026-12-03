@@ -68,6 +68,16 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge fix` writes a capture set on an arrow without widening the values inside it.** For a
+  public function returning a closure over a type that holds functions (a plug,
+  `fn serve(cfg) : Conn -> Conn`), the `capture_exceeds_signature` fix wrote
+  `(Conn -> Conn needs IO.FileRead)`, which also made both `Conn`s capture `IO.FileRead`, so
+  every function taking a bare `Conn` refused the plug's result and the fix was only offered as
+  a guess. It now writes `((Conn needs ()) -> (Conn needs ()) needs IO.FileRead)`, leaving a
+  position bare only where the body's value there does reach the set
+  (`((Conn needs ()) -> Conn needs IO)`). The `capture_into_pure` fix on a callback parameter
+  does the same (`p : (Conn needs ()) -> (Conn needs ()) needs c`).
+
 - **`march`, `forge` and the language server no longer hang or crash on a symbolic-link
   cycle.** A source directory holding a link back to itself (`sub -> .`) made every recursive
   directory walk descend through it again and again. With two such links `march --check` never
