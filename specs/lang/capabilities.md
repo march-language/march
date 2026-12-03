@@ -1420,11 +1420,19 @@ expect behind it, so both are authority. A module that calls them declares
 machine fix, so `forge fix` adds it. `Actor.whereis` and `Actor.registered` still take a
 `Cap(Actor.Introspect)` as well.
 
+Each of the four is a checked operation: it calls `Authority.check("IO.Registry", name)`
+first and returns `Result(_, CapError)` (`Actor.registered`, which names no one name, checks
+the target `""`, which only an unscoped `IO.Registry` admits). A launch grant without
+`IO.Registry`, a `restrict` block that leaves it out, or a function's
+`needs IO.Registry("logger")` given another name refuses it at run time and leaves the
+registry as it was. The raw builtins behind them (`actor_register`, `actor_unregister`,
+`actor_whereis`, `actor_registered`) are internal to the standard library.
+
 ```march
 mod Pool do
   needs IO.Registry
 
-  fn publish(pid) : Bool do
+  fn publish(pid) : Result(Bool, CapError) do
     Actor.register(pid, "pool")
   end
 end
@@ -1472,7 +1480,7 @@ mod Sessions do
   needs IO.Mut("sessions")                         -- only the "sessions" table
   needs IO.Registry("logger", prefix("worker."))   -- "logger" and any "worker.…"
 
-  fn start(pid) : Bool do
+  fn start(pid) : Result(Bool, CapError) do
     Actor.register(pid, "worker.1")                -- in scope
   end
 end

@@ -67,13 +67,14 @@ let queued  = mailbox_size(pid)               -- one actor's current queue depth
 ```
 
 `mailbox_size` needs a `Pid`, which a monitoring loop rarely has on hand. For an actor
-registered under a name, `Actor.whereis(name)` supplies one, and keeps supplying one
+registered under a name, `Actor.whereis(intro, name)` supplies one, and keeps supplying one
 across supervisor restarts, where a cached `Pid` would have gone stale:
 
 ```march
-match Actor.whereis("ingest") do
-  Some(pid) -> check_depth(mailbox_size(pid))
-  None      -> ()                 -- not registered, or mid-restart
+match Actor.whereis(intro, "ingest") do
+  Ok(Some(pid)) -> check_depth(mailbox_size(pid))
+  Ok(None)      -> ()             -- not registered, or mid-restart
+  Err(_)        -> ()             -- IO.Registry refused for "ingest"
 end
 ```
 

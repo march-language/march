@@ -3,7 +3,7 @@
 mod RegScope do
   needs IO.Registry("logger", prefix("worker."))
 
-  fn publish(pid) : Bool do
+  fn publish(pid) : Result(Bool, CapError) do
     Actor.register(pid, "other")
   end
 end

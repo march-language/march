@@ -30,14 +30,14 @@ mod Main do
   fn main() needs IO.Console, IO.Mut, IO.Registry, IO.Foreign, Actor.Introspect do
     let intro = Authority.must(Actor.introspect())
     let a = spawn(Counter)
-    println("register a: " ++ bool_to_string(Actor.register(a, "worker")))
-    println("listed before kill: " ++ bool_to_string(List.member(Actor.registered(intro), "worker")))
+    println("register a: " ++ bool_to_string(Authority.must(Actor.register(a, "worker"))))
+    println("listed before kill: " ++ bool_to_string(List.member(Authority.must(Actor.registered(intro)), "worker")))
     let internal : Option(Vault(Int)) = Authority.must(Vault.whereis("$actor_registry"))
     println("internal table hidden: " ++ bool_to_string(Option.is_none(internal)))
     println("raw table has key before kill: " ++ bool_to_string(raw_has_worker()))
     kill(a)
     run_until_idle()
-    println("listed after kill: " ++ bool_to_string(List.member(Actor.registered(intro), "worker")))
+    println("listed after kill: " ++ bool_to_string(List.member(Authority.must(Actor.registered(intro)), "worker")))
     println("raw table has key after kill: " ++ bool_to_string(raw_has_worker()))
   end
 end

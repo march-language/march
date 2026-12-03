@@ -176,7 +176,7 @@ mod ProcReclaimKillRespawn do
     else
       let w = spawn(Worker)
       Actor.set_queue_limit(w, 4, 3)
-      let _ = Actor.register(w, "w" ++ int_to_string(i))
+      let _ = Authority.must(Actor.register(w, "w" ++ int_to_string(i)))
       let _ = monitor(watcher, w)
       let t_send = Authority.must(Task.async(fn -> hammer(w, 256)))
       let req = if i % 10 == 0 do SlowReq else GetReq end
