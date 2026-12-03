@@ -447,3 +447,45 @@ site in a module checked earlier can fix them (`typecheck.ml:13247-13255`).
 a day; median 3.0 h from open to merge (p75 6 h, p90 13 h). The ocap project: 22 PRs over about
 three weeks, its large phases 12–96 h from open to merge. March #1390: plan committed 15:07, PR
 merged 20:33 the same day, against a 2½-day estimate. CI is about an hour per run.
+
+## 16. forgepm after forge's own two fixes (same day, later)
+
+The two `forge build` overheads §14 left (`specs/progress/2026-12-02-forge-check-cache-needs-zero-warnings.md`,
+`specs/progress/2026-12-02-forge-build-typechecks-twice.md`):
+- **A (March #1395):** the check cache keeps a passing check that has warnings and replays them;
+  its key also hashes the library path's sources.
+- **B:** an app's orphan check runs alongside the compile instead of before it. The one-process
+  design (`--compile` typechecking the orphans) was rejected: check and compile are different
+  front ends, so the orphans' diagnostics would change.
+
+Same setup as §14: forgepm `a7f7895` in a scratch copy with the four dependencies at their locked
+tags by path, compiler `69902fb8` plus `ac317d9a` (current `main` and `3bd5c27a`'s first parent
+both reject forgepm under ocap phase 8c), z3 on, `--opt 0`. A logging `march` first on `PATH`
+timed each compiler call. Each table's columns ran interleaved in one session; the machine was at
+load average ~30-90 from other sessions, so compare within a table, not across.
+
+**A, no-change build** (forge at `main` vs A):
+
+| | before | after |
+|---|---|---|
+| run 1 | 52.96 s (check 51.5, compile 0.84) | 0.69 s (compile 0.22) |
+| run 2 | 22.13 s (check 21.3, compile 0.26) | 0.51 s (compile 0.19) |
+
+**B, one-line edit and no-change build** (forge at `main` vs B, load ~30-40):
+
+| | before | after |
+|---|---|---|
+| edit, run 1 | 27.89 s (check 16.1, compile 11.2) | 16.98 s (check 16.4, compile 11.2) |
+| edit, run 2 | 27.63 s (check 15.7, compile 11.4) | 17.38 s (check 16.9, compile 12.0) |
+| edit, run 3 | 27.15 s (check 15.6, compile 11.0) | 17.39 s (check 16.9, compile 11.7) |
+| nothing changed | 16.27 / 16.88 s | 17.48 / 16.63 s |
+
+Reading it:
+- **A takes a no-change build from the check's cost to the compile's cache hit plus ~0.3 s of
+  forge** (the key's lib-path hashing is 39-54 ms of that, over 610 files).
+- **B takes an edit's build from check + compile to the longer of the two**, here the check
+  (~16.5 s); the compile (~11 s in this session, against ~22 s in §14's) runs underneath it. Peak
+  memory is the two processes' sum.
+- **Together**, an edit costs about the check and a no-change build about half a second. What is
+  left per edit is the check itself: typecheck plus the two lowerings for contracts and
+  capabilities, repeating front-end work the compile also does.
