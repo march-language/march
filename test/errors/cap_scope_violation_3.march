@@ -6,12 +6,12 @@ mod Outer do
   mod Inner do
     needs IO.Registry
 
-    fn drop_any(name : String) : Bool do
+    fn drop_any(name : String) : Result(Bool, CapError) do
       Actor.unregister(name)
     end
   end
 
-  fn drop_logger() : Bool do
+  fn drop_logger() : Result(Bool, CapError) do
     Actor.unregister("logger")
   end
 end

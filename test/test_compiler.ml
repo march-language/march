@@ -4314,7 +4314,7 @@ let test_registry_kind_required () =
   let src = {|mod RegKind do
   needs IO.Console
   fn reg(pid) do
-    let ok = Actor.register(pid, "x")
+    let ok = Authority.must(Actor.register(pid, "x"))
     println(bool_to_string(ok))
   end
 end
@@ -4454,7 +4454,7 @@ let test_name_scope_every_body () =
     {|mod P do
   needs IO.Registry("logger")
   interface Runner(a) do
-    fn run : a -> Bool
+    fn run : a -> Result(Bool, CapError)
   end
   type Box = Box(Int)
   impl Runner(Box) do
