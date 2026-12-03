@@ -234,9 +234,16 @@ let parse_march_file path src =
     [Sys.readdir] order is unspecified and filesystem-dependent, which
     would make whole-program module discovery vary across machines. *)
 let collect_lib_files dir =
-  let rec walk acc d =
+  (* [March_fswalk]: a link back to a directory on the current path
+     (`sub -> .`) is not entered again; two in one directory made this walk
+     double at every level and `march --check` never returned. *)
+  let rec walk ancestors acc d =
     if not (Sys.file_exists d && Sys.is_directory d) then acc
-    else begin
+    else
+    match March_fswalk.Fswalk.enter ancestors d with
+    | None -> acc
+    | Some ancestors ->
+    begin
       (* A permission-denied directory (e.g. macOS's $TMPDIR/TemporaryItems,
          which [Sys.is_directory] reports as a directory since it stats fine,
          but whose contents are "Operation not permitted") makes [Sys.readdir]
@@ -257,13 +264,13 @@ let collect_lib_files dir =
              the link) raise [Sys_error]; skip any entry we can't stat rather
              than aborting the whole compile. *)
           match Sys.is_directory p with
-          | true -> walk acc p
+          | true -> walk ancestors acc p
           | false -> if Filename.check_suffix p ".march" then p :: acc else acc
           | exception (Sys_error _ | Unix.Unix_error _) -> acc)
         acc entries
     end
   in
-  walk [] dir
+  walk March_fswalk.Fswalk.root [] dir
 
 (* ── Per-file cache across [resolve_imports] calls ─────────────────────────
 

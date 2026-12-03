@@ -47,18 +47,24 @@ let normalize_rel_path (p : string) : string option =
   Option.map (String.concat "/") (go [] (String.split_on_char '/' p))
 
 (* Every directory under [dir] (to [depth]) holding [rel], in sorted order. *)
-let rec find_all_under ~(depth : int) (dir : string) (rel : string) : string list =
-  let here = Filename.concat dir rel in
-  let found = if Sys.file_exists here then [ here ] else [] in
-  if depth = 0 then found
-  else
-    let entries = try Array.to_list (Sys.readdir dir) with Sys_error _ -> [] in
-    found @ List.concat_map (fun d ->
-        let path = Filename.concat dir d in
-        if d <> "" && d.[0] <> '.' && d <> "_build" && d <> "node_modules"
-           && (try Sys.is_directory path with Sys_error _ -> false)
-        then find_all_under ~depth:(depth - 1) path rel else [])
-      (List.sort String.compare entries)
+let find_all_under ~(depth : int) (dir : string) (rel : string) : string list =
+  let rec go ancestors ~depth dir =
+    match March_fswalk.Fswalk.enter ancestors dir with
+    | None -> []
+    | Some ancestors ->
+    let here = Filename.concat dir rel in
+    let found = if Sys.file_exists here then [ here ] else [] in
+    if depth = 0 then found
+    else
+      let entries = try Array.to_list (Sys.readdir dir) with Sys_error _ -> [] in
+      found @ List.concat_map (fun d ->
+          let path = Filename.concat dir d in
+          if d <> "" && d.[0] <> '.' && d <> "_build" && d <> "node_modules"
+             && (try Sys.is_directory path with Sys_error _ -> false)
+          then go ancestors ~depth:(depth - 1) path else [])
+        (List.sort String.compare entries)
+  in
+  go March_fswalk.Fswalk.root ~depth dir
 
 let read_whole_file (path : string) : string =
   let ic = open_in_bin path in
@@ -3057,24 +3063,11 @@ let fmt_file filename =
 (** Collect all .march files under a directory recursively.
     Tolerant of unreadable entries: a permission-denied subdirectory (whose
     [Sys.readdir] raises) or an entry we cannot [Sys.is_directory]-stat (e.g. a
-    dangling symlink) is skipped rather than aborting the whole walk — mirrors
-    [March_resolver.Resolver.collect_lib_files]. *)
-let rec march_files_in dir =
-  let entries = try Sys.readdir dir with Sys_error _ -> [||] in
-  Array.sort compare entries;
-  Array.fold_left (fun acc entry ->
-    (* Skip dotfiles/dotdirs and macOS AppleDouble junk. "._x.march" is a binary
-       resource-fork file macOS creates (invisible there, a real file on Linux)
-       that ends in ".march" but is NOT source — the lexer chokes on its leading
-       NUL. Also skips .git/.march/etc. Never a source module either way. *)
-    if String.length entry > 0 && entry.[0] = '.' then acc
-    else
-    let path = Filename.concat dir entry in
-    match Sys.is_directory path with
-    | true -> acc @ march_files_in path
-    | false -> if Filename.check_suffix path ".march" then acc @ [path] else acc
-    | exception (Sys_error _ | Unix.Unix_error _) -> acc
-  ) [] entries
+    dangling symlink) is skipped rather than aborting the whole walk, dotfiles
+    and macOS AppleDouble junk ("._x.march") are skipped, and a symbolic link
+    back to a directory on the current path is not entered again.  It is
+    [March_resolver.Resolver.collect_lib_files], in sorted walk order. *)
+let march_files_in dir = List.rev (collect_lib_files dir)
 
 (* Dependency grants (ocap phase 6): load the grants file named by
    `--dep-grants FILE`, else by MARCH_DEP_GRANTS, once per process and before

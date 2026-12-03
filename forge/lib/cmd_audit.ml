@@ -74,20 +74,23 @@ let parse_file path : A.decl list option =
     surface. *)
 let march_files_under root =
   let acc = ref [] in
-  let rec walk dir =
+  let rec walk ancestors dir =
+    match March_fswalk.Fswalk.enter ancestors dir with
+    | None -> ()
+    | Some ancestors ->
     match Sys.readdir dir with
     | entries ->
       Array.iter
         (fun name ->
           if name <> ".march" && name <> ".git" then begin
             let path = Filename.concat dir name in
-            if Sys.is_directory path then walk path
+            if Sys.is_directory path then walk ancestors path
             else if Filename.check_suffix name ".march" then acc := path :: !acc
           end)
         entries
     | exception Sys_error _ -> ()
   in
-  if Sys.file_exists root && Sys.is_directory root then walk root;
+  if Sys.file_exists root && Sys.is_directory root then walk March_fswalk.Fswalk.root root;
   List.sort compare !acc
 
 let sorted_uniq xs = List.sort_uniq compare xs

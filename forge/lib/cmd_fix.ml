@@ -268,14 +268,20 @@ let apply_items items dry_run =
 
 (* Every .march file under [p] (a file or a directory), skipping dot
    directories and _build. *)
-let rec march_files_under p =
-  if Sys.file_exists p && Sys.is_directory p then
-    Sys.readdir p |> Array.to_list |> List.sort compare
-    |> List.concat_map (fun f ->
-        if f = "" || f.[0] = '.' || f = "_build" then []
-        else march_files_under (Filename.concat p f))
-  else if Filename.check_suffix p ".march" && Sys.file_exists p then [ p ]
-  else []
+let march_files_under p =
+  let rec go ancestors p =
+    if Sys.file_exists p && Sys.is_directory p then
+      match March_fswalk.Fswalk.enter ancestors p with
+      | None -> []
+      | Some ancestors ->
+        Sys.readdir p |> Array.to_list |> List.sort compare
+        |> List.concat_map (fun f ->
+            if f = "" || f.[0] = '.' || f = "_build" then []
+            else go ancestors (Filename.concat p f))
+    else if Filename.check_suffix p ".march" && Sys.file_exists p then [ p ]
+    else []
+  in
+  go March_fswalk.Fswalk.root p
 
 (* [forge fix PATH...]: fix the .march files under the given paths, outside
    any project (a repository's test corpus, say). A fix can uncover the next
