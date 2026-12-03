@@ -765,8 +765,9 @@ let make_path_dep_project_for_cache () =
     its arguments to a log, then execs the compiler under test.  [f] gets a
     function returning how many logged invocations were `march check`.
     This proves whether the check ran, rather than inferring it from a
-    marker file. *)
-let with_logging_march f =
+    marker file.  [with_logging_march_log] also hands [f] the log ([~log]),
+    one line per invocation. *)
+let with_logging_march_log f =
   let real =
     match Sys.getenv_opt "MARCH_TEST_BIN" with
     | Some rel when Filename.is_relative rel -> Filename.concat (Sys.getcwd ()) rel
@@ -791,7 +792,9 @@ let with_logging_march f =
     ~finally:(fun () ->
         Unix.putenv "PATH" old_path;
         ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dir))))
-    (fun () -> f checks)
+    (fun () -> f ~log checks)
+
+let with_logging_march f = with_logging_march_log (fun ~log:_ checks -> f checks)
 
 (** [f ()]'s result and everything written to fd 2 meanwhile, forge's own
     stderr and its subprocesses' alike. *)
@@ -850,6 +853,58 @@ let test_check_cache_replays_warnings () =
                (contains err3 "unused_param")
            | (Error m, _) -> Alcotest.fail ("forge build failed: " ^ m));
           Alcotest.(check int) "forge build starts no march check" 1 (checks ())))
+
+(* -------------------------------------------- forge fix: one compiler run *)
+
+(* `forge fix` in a project asks the compiler ONCE for every file's fixes
+   (`march --check-json F1 F2 ...`), as `forge check` checks the project in
+   one `march check`; it used to run `march --check-json FILE` per file, each
+   typechecking the whole dependency graph again (10 minutes a pass on a
+   76-file project).  Three lib files each need a fix; one run fixes all
+   three, and the next run finds nothing.
+   (specs/progress/2026-12-03-forge-fix-one-compiler-run.md) *)
+
+let unit_result_module ~mod_name ~fn_name =
+  Printf.sprintf
+    "mod %s do\n  needs IO.Console\n\n  fn %s(name : String) : () do\n    println(\"hello, \" ++ name)\n  end\nend\n"
+    mod_name fn_name
+
+let unit_result_module_fixed ~mod_name ~fn_name =
+  Printf.sprintf
+    "mod %s do\n  needs IO.Console\n\n  fn %s(name : String) : () do\n    println(\"hello, \" ++ name)\n    ()\n  end\nend\n"
+    mod_name fn_name
+
+let test_fix_project_one_compiler_run () =
+  setup_hermetic_march ();
+  Unix.putenv "MARCH_BIN" "";
+  with_logging_march_log (fun ~log _checks ->
+      with_project ~project_type:Project.Lib (fun _name root ->
+          let lib f = Filename.concat (Filename.concat root "lib") f in
+          let mods = [ ("alpha.march", "Alpha", "greet");
+                       ("beta.march", "Beta", "wave");
+                       ("gamma.march", "Gamma", "nod") ] in
+          List.iter (fun (f, m, fn) ->
+              write_file (lib f) (unit_result_module ~mod_name:m ~fn_name:fn)) mods;
+          let check_json_runs () =
+            if not (Sys.file_exists log) then 0
+            else
+              List.length
+                (List.filter (fun l -> contains l "--check-json")
+                   (String.split_on_char '\n' (read_file_text log))) in
+          (match Cmd_fix.run () with
+           | Ok m ->
+             Alcotest.(check bool) ("all three fixed: " ^ m) true
+               (contains m "3 files changed, 3 fixes applied")
+           | Error e -> Alcotest.failf "forge fix failed: %s" e);
+          List.iter (fun (f, m, fn) ->
+              Alcotest.(check string) (f ^ " fixed") (unit_result_module_fixed ~mod_name:m ~fn_name:fn)
+                (read_file_text (lib f))) mods;
+          Alcotest.(check int) "one compiler run for the whole project" 1 (check_json_runs ());
+          (match Cmd_fix.run () with
+           | Ok m -> Alcotest.(check string) "the next run finds nothing"
+                       "no auto-fixable diagnostics found" m
+           | Error e -> Alcotest.failf "second forge fix failed: %s" e);
+          Alcotest.(check int) "one more run for the second pass" 2 (check_json_runs ())))
 
 let test_check_cache_lib_edit_reruns () =
   with_logging_march (fun checks ->
@@ -1556,6 +1611,10 @@ let () =
     "forge run", [
       Alcotest.test_case "interpreted run passes [ffi] sources to the compiler" `Quick
         test_run_interpreted_passes_ffi_sources;
+    ];
+    "forge fix", [
+      Alcotest.test_case "one compiler run fixes every file of a project" `Quick
+        test_fix_project_one_compiler_run;
     ];
     "forge fix PATH", [
       Alcotest.test_case "rewrites capability results and is idempotent" `Quick

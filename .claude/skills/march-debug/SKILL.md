@@ -323,6 +323,10 @@ git diff test/snapshots/                # this diff IS the review artifact
 ## Machine-readable diagnostics
 
 `--check-json` emits diagnostics as NDJSON on stdout (what `forge fix` consumes).
+`march --check-json F1 F2 ...` is the project form `forge fix` uses: F1 is the entry, and
+one run reports every file, each file's fixes verified as `--check-json FILE` would verify
+them (`Fix_verify.verify_files` in `bin/fix_verify.ml`; `MARCH_FIX_VERIFY_JOBS` caps the
+parallel re-checks).
 
 ## A test or CI job is red
 
