@@ -25,15 +25,15 @@
     "probe": "mod Probe do\n  needs IO.FileWrite\n  needs IO.Clock\n  needs IO.Spawn\n"
   },
   "generated": {
-    "commit": "8c7f7430a",
-    "date": "2026-11-26",
+    "commit": "286531459",
+    "date": "2026-12-02",
     "inputs_sha256": "a58bdd0416fecd1f0f3c9f261e340effca63e0667f9bc844fdc8560941f46089"
   },
   "modules": {
     "classes": {
-      "inside": 15,
-      "none": 120,
-      "outside": 25
+      "inside": 18,
+      "none": 115,
+      "outside": 27
     },
     "list": [
       {
@@ -51,12 +51,6 @@
       {
         "cls": "none",
         "name": "Array",
-        "needs": [],
-        "own": false
-      },
-      {
-        "cls": "none",
-        "name": "Authority",
         "needs": [],
         "own": false
       },
@@ -152,12 +146,6 @@
       },
       {
         "cls": "none",
-        "name": "Cluster",
-        "needs": [],
-        "own": false
-      },
-      {
-        "cls": "none",
         "name": "ClusterAuth",
         "needs": [],
         "own": false
@@ -201,12 +189,6 @@
       {
         "cls": "none",
         "name": "ConsistentHash",
-        "needs": [],
-        "own": false
-      },
-      {
-        "cls": "none",
-        "name": "Control",
         "needs": [],
         "own": false
       },
@@ -267,12 +249,6 @@
       {
         "cls": "none",
         "name": "Enum",
-        "needs": [],
-        "own": false
-      },
-      {
-        "cls": "none",
-        "name": "Env",
         "needs": [],
         "own": false
       },
@@ -698,12 +674,6 @@
       },
       {
         "cls": "none",
-        "name": "Task",
-        "needs": [],
-        "own": false
-      },
-      {
-        "cls": "none",
         "name": "Test",
         "needs": [],
         "own": false
@@ -754,6 +724,22 @@
         "cls": "none",
         "name": "Zstd",
         "needs": [],
+        "own": false
+      },
+      {
+        "cls": "inside",
+        "name": "Authority",
+        "needs": [
+          "IO.Console"
+        ],
+        "own": false
+      },
+      {
+        "cls": "inside",
+        "name": "Control",
+        "needs": [
+          "IO.Mut"
+        ],
         "own": false
       },
       {
@@ -856,6 +842,14 @@
       },
       {
         "cls": "inside",
+        "name": "Task",
+        "needs": [
+          "IO.Spawn"
+        ],
+        "own": false
+      },
+      {
+        "cls": "inside",
         "name": "Trace",
         "needs": [
           "Actor.Debug"
@@ -885,6 +879,14 @@
         "needs": [
           "IO",
           "IO.Registry"
+        ],
+        "own": false
+      },
+      {
+        "cls": "outside",
+        "name": "Cluster",
+        "needs": [
+          "IO.Process"
         ],
         "own": false
       },
@@ -943,6 +945,14 @@
         "name": "DistLink",
         "needs": [
           "IO.NetConnect"
+        ],
+        "own": false
+      },
+      {
+        "cls": "outside",
+        "name": "Env",
+        "needs": [
+          "IO.Process"
         ],
         "own": false
       },
