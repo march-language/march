@@ -742,6 +742,169 @@ let test_check_cache_short_circuits_unchanged_rebuild () =
           true (mtime_before = mtime_after)
       end)
 
+(** A standalone lib project with no deps, for the check-cache tests. *)
+let make_path_dep_project_for_cache () =
+  let root = Filename.temp_dir "forge_cachedep_" "" in
+  Unix.mkdir (Filename.concat root "lib") 0o755;
+  write_file (Filename.concat root "forge.toml")
+    "[package]\nname = \"leafc\"\nversion = \"0.1.0\"\ntype = \"lib\"\n";
+  root
+
+(* ------------------------------------------- check cache: warnings, lib path *)
+
+(** Run [f] with a logging `march` first on PATH: each invocation appends
+    its arguments to a log, then execs the compiler under test.  [f] gets a
+    function returning how many logged invocations were `march check`.
+    This proves whether the check ran, rather than inferring it from a
+    marker file. *)
+let with_logging_march f =
+  let real =
+    match Sys.getenv_opt "MARCH_TEST_BIN" with
+    | Some rel when Filename.is_relative rel -> Filename.concat (Sys.getcwd ()) rel
+    | Some abs -> abs
+    | None -> Alcotest.fail "MARCH_TEST_BIN unset" in
+  let dir = Filename.temp_dir "march_logging_bin_" "" in
+  let log = Filename.concat dir "invocations.log" in
+  let wrapper = Filename.concat dir "march" in
+  write_file wrapper
+    (Printf.sprintf "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\nexec %s \"$@\"\n"
+       (Filename.quote log) (Filename.quote real));
+  Unix.chmod wrapper 0o755;
+  let old_path = Option.value ~default:"" (Sys.getenv_opt "PATH") in
+  Unix.putenv "PATH" (dir ^ ":" ^ old_path);
+  let checks () =
+    if not (Sys.file_exists log) then 0
+    else
+      List.length
+        (List.filter (fun l -> String.starts_with ~prefix:"check " l)
+           (String.split_on_char '\n' (read_file_text log))) in
+  Fun.protect
+    ~finally:(fun () ->
+        Unix.putenv "PATH" old_path;
+        ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dir))))
+    (fun () -> f checks)
+
+(** [f ()]'s result and everything written to fd 2 meanwhile, forge's own
+    stderr and its subprocesses' alike. *)
+let capture_stderr f =
+  let tmp = Filename.temp_file "forge_stderr" ".txt" in
+  flush stderr;
+  let saved = Unix.dup Unix.stderr in
+  let fd = Unix.openfile tmp [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o644 in
+  Unix.dup2 fd Unix.stderr;
+  Unix.close fd;
+  let restore () = flush stderr; Unix.dup2 saved Unix.stderr; Unix.close saved in
+  let r = (try f () with e -> restore (); raise e) in
+  restore ();
+  let text = read_file_text tmp in
+  Sys.remove tmp;
+  (r, text)
+
+let check_lib proj =
+  let lib_dir = Filename.concat proj.Project.root "lib" in
+  let files = Cmd_build.find_march_files lib_dir in
+  let lib_path_env = Cmd_build.lib_path_env proj in
+  let cache_dir = Filename.concat proj.Project.root (Filename.concat ".forge" "check-cache") in
+  Cmd_build.check_all ~lib_path_env ~cache_dir files
+
+let load_proj () =
+  match Project.load () with
+  | Ok p -> p
+  | Error m -> Alcotest.fail ("project load failed: " ^ m)
+
+let triple = Alcotest.(triple int int int)
+
+(** A check that passes with a warning is cached: the second run does not
+    start `march check`, replays the same diagnostics (plain: stderr is not a
+    terminal here) and returns the same counts. *)
+let test_check_cache_replays_warnings () =
+  with_logging_march (fun checks ->
+      with_project ~project_type:Project.Lib (fun _name root ->
+          write_file (Filename.concat root (Filename.concat "lib" "warns.march"))
+            (warning_module_source ~mod_name:"Warns");
+          let proj = load_proj () in
+          let (r1, err1) = capture_stderr (fun () -> check_lib proj) in
+          Alcotest.(check int) "first run starts march check" 1 (checks ());
+          Alcotest.check triple "first run: passes with one warning" (0, 0, 1) r1;
+          Alcotest.(check bool) "first run prints the warning" true
+            (contains err1 "unused_param");
+          let (r2, err2) = capture_stderr (fun () -> check_lib proj) in
+          Alcotest.(check int) "second run starts no march check" 1 (checks ());
+          Alcotest.check triple "second run: same counts" r1 r2;
+          Alcotest.(check string) "second run replays the same diagnostics" err1 err2;
+          Alcotest.(check bool) "replay to a non-terminal has no ANSI escapes" false
+            (String.contains err2 '\027');
+          (* And through `forge build` itself. *)
+          (match capture_stderr (fun () -> Cmd_build.build ~release:false ()) with
+           | (Ok _, err3) ->
+             Alcotest.(check bool) "forge build replays the warning" true
+               (contains err3 "unused_param")
+           | (Error m, _) -> Alcotest.fail ("forge build failed: " ^ m));
+          Alcotest.(check int) "forge build starts no march check" 1 (checks ())))
+
+let test_check_cache_lib_edit_reruns () =
+  with_logging_march (fun checks ->
+      with_project ~project_type:Project.Lib (fun _name root ->
+          let warns = Filename.concat root (Filename.concat "lib" "warns.march") in
+          write_file warns (warning_module_source ~mod_name:"Warns");
+          let proj = load_proj () in
+          ignore (capture_stderr (fun () -> check_lib proj));
+          write_file warns (good_module_source ~mod_name:"Warns");
+          let (r, _) = capture_stderr (fun () -> check_lib proj) in
+          Alcotest.(check int) "an edited lib/ file re-runs march check" 2 (checks ());
+          Alcotest.check triple "the edit fixed the warning" (0, 0, 0) r))
+
+(** Editing a file of a path dependency, with forge.toml and MARCH_LIB_PATH
+    unchanged, re-runs the check: the key hashes the library path's sources,
+    not just its spelling. *)
+let test_check_cache_path_dep_edit_reruns () =
+  let dep_root = make_path_dep_project_for_cache () in
+  Fun.protect ~finally:(fun () ->
+      ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dep_root))))
+    (fun () ->
+      let leaf = Filename.concat dep_root (Filename.concat "lib" "leaf.march") in
+      write_file leaf "mod Leaf do\n\n  fn value() : Int do\n    99\n  end\n\nend\n";
+      with_logging_march (fun checks ->
+          with_project ~project_type:Project.Lib (fun _name root ->
+              let oc = open_out_gen [ Open_append ] 0o644 (Filename.concat root "forge.toml") in
+              Printf.fprintf oc "\n[deps.leafc]\npath = %S\n" dep_root;
+              close_out oc;
+              write_file (Filename.concat root (Filename.concat "lib" "user_mod.march"))
+                "mod UserMod do\n\n  fn use_leaf() : Int do\n    Leaf.value()\n  end\n\nend\n";
+              let proj = load_proj () in
+              let (r1, _) = capture_stderr (fun () -> check_lib proj) in
+              Alcotest.check triple "first check passes" (0, 0, 0) r1;
+              ignore (capture_stderr (fun () -> check_lib proj));
+              Alcotest.(check int) "unchanged: cached" 1 (checks ());
+              (* Break the dependency: Leaf.value now returns a String. *)
+              write_file leaf
+                "mod Leaf do\n\n  fn value() : String do\n    \"x\"\n  end\n\nend\n";
+              let (r2, _) = capture_stderr (fun () -> check_lib proj) in
+              Alcotest.(check int) "a path dependency's edit re-runs march check" 2 (checks ());
+              Alcotest.(check bool) "and the re-run sees the break" true
+                (let (failed, e, _) = r2 in failed = 1 && e > 0))))
+
+let test_check_cache_never_caches_errors () =
+  with_logging_march (fun checks ->
+      with_project ~project_type:Project.Lib (fun _name root ->
+          write_file (Filename.concat root (Filename.concat "lib" "orphan.march"))
+            (broken_module_source ~mod_name:"Orphan");
+          let proj = load_proj () in
+          let (r1, _) = capture_stderr (fun () -> check_lib proj) in
+          let (r2, _) = capture_stderr (fun () -> check_lib proj) in
+          Alcotest.(check int) "a failing check runs every time" 2 (checks ());
+          Alcotest.check triple "same result both times" r1 r2;
+          Alcotest.(check bool) "it failed" true (let (f, _, _) = r1 in f = 1)))
+
+let test_lib_dirs_of_env () =
+  let env =
+    Printf.sprintf "PATH=/x:$PATH MARCH_DEP_GRANTS=%s MARCH_LIB_PATH=%s "
+      (Filename.quote "/g/grants.toml")
+      (String.concat ":" (List.map Filename.quote [ "/a/lib"; "/b c/it's"; "/d" ])) in
+  Alcotest.(check (list string)) "round-trips the quoted list"
+    [ "/a/lib"; "/b c/it's"; "/d" ] (Cmd_build.lib_dirs_of_env env);
+  Alcotest.(check (list string)) "no MARCH_LIB_PATH" [] (Cmd_build.lib_dirs_of_env "PATH=/x ")
+
 (* -------------------------------------------------------------- forge build *)
 
 let test_build_lib_with_broken_orphan_fails () =
@@ -1225,6 +1388,16 @@ let () =
         test_check_stdlib_shadow_does_not_corrupt_unrelated_module;
       Alcotest.test_case "check: qualified-call cycle does not break bare ctor ordering" `Quick
         test_check_qualified_cycle_does_not_break_bare_ctor_ordering;
+      Alcotest.test_case "check cache replays warnings without re-running" `Quick
+        test_check_cache_replays_warnings;
+      Alcotest.test_case "check cache: a lib/ edit re-runs" `Quick
+        test_check_cache_lib_edit_reruns;
+      Alcotest.test_case "check cache: a path dependency edit re-runs" `Quick
+        test_check_cache_path_dep_edit_reruns;
+      Alcotest.test_case "check cache: errors are never cached" `Quick
+        test_check_cache_never_caches_errors;
+      Alcotest.test_case "lib_dirs_of_env parses the quoted path" `Quick
+        test_lib_dirs_of_env;
       Alcotest.test_case "lib_path_env walks transitive path deps" `Quick
         test_lib_path_env_walks_transitive_path_deps;
       Alcotest.test_case "direct path dep beats transitive git dep of same name" `Quick

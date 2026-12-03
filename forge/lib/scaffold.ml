@@ -48,7 +48,9 @@ let editorconfig =
    indent_style = space\n\
    indent_size = 2\n"
 
-let gitignore = "/.march/\n/march-phases/\n*.ll\n"
+(* [/.forge/check-cache/]: forge build/check's cache of passing checks holds
+   diagnostics with this machine's absolute paths; it is never worth committing. *)
+let gitignore = "/.march/\n/.forge/check-cache/\n/march-phases/\n*.ll\n"
 
 let march_lint_toml =
   "# .march-lint.toml\n\

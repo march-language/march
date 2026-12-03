@@ -630,24 +630,25 @@ let run_capturing_stderr cmd =
   (try Sys.remove tmp with Sys_error _ -> ());
   (rc, content)
 
+(** [s] with its ANSI SGR sequences ([ESC [ ... m]) removed. *)
+let strip_ansi s =
+  let b = Buffer.create (String.length s) in
+  let i = ref 0 and n = String.length s in
+  while !i < n do
+    if s.[!i] = '\027' && !i + 1 < n && s.[!i + 1] = '[' then begin
+      i := !i + 2;
+      while !i < n && s.[!i] <> 'm' do incr i done;
+      if !i < n then incr i
+    end else begin
+      Buffer.add_char b s.[!i]; incr i
+    end
+  done;
+  Buffer.contents b
+
 (** Count ERROR/WARNING diagnostic headers in captured compiler stderr.
     Handles both the rich block format ("-- TYPE MISMATCH --- file") and the simple
     one-liner format ("file:line:col: error: msg"). *)
 let count_diagnostics content =
-  let strip_ansi s =
-    let b = Buffer.create (String.length s) in
-    let i = ref 0 and n = String.length s in
-    while !i < n do
-      if s.[!i] = '\027' && !i + 1 < n && s.[!i + 1] = '[' then begin
-        i := !i + 2;
-        while !i < n && s.[!i] <> 'm' do incr i done;
-        if !i < n then incr i
-      end else begin
-        Buffer.add_char b s.[!i]; incr i
-      end
-    done;
-    Buffer.contents b
-  in
   let has_sub s sub =
     let sl = String.length s and bl = String.length sub in
     let found = ref false and i = ref 0 in
@@ -746,37 +747,103 @@ let compiler_identity ~toolchain_prefix =
   let stdlib = Option.value ~default:"" (Sys.getenv_opt "MARCH_STDLIB") in
   Digest.to_hex (Digest.string (String.concat "\x00" (parts @ [ global; stdlib ])))
 
+(** The directories a prefix built by {!lib_path_env} puts on
+    MARCH_LIB_PATH, in order: the inverse of its [':'-joined Filename.quote].
+    [check_all_cache_key] hashes the sources under them, so the key covers
+    what the compiler reads from the library path, not just its spelling. *)
+let lib_dirs_of_env (env : string) : string list =
+  let tag = "MARCH_LIB_PATH=" in
+  let n = String.length env and tl = String.length tag in
+  let rec find i =
+    if i + tl > n then None
+    else if String.sub env i tl = tag
+         && (i = 0 || env.[i - 1] = ' ') then Some (i + tl)
+    else find (i + 1)
+  in
+  match find 0 with
+  | None -> []
+  | Some start ->
+    (* A value is quoted segments ('...', each ' written as '\'') and bare
+       characters, ':' separating entries, ending at an unquoted space. *)
+    let items = ref [] and cur = Buffer.create 64 in
+    let flush () =
+      if Buffer.length cur > 0 then items := Buffer.contents cur :: !items;
+      Buffer.clear cur in
+    let rec bare i =
+      if i >= n || env.[i] = ' ' then ()
+      else match env.[i] with
+        | ':' -> flush (); bare (i + 1)
+        | '\'' -> quoted (i + 1)
+        | '\\' when i + 1 < n -> Buffer.add_char cur env.[i + 1]; bare (i + 2)
+        | c -> Buffer.add_char cur c; bare (i + 1)
+    and quoted i =
+      if i >= n then ()
+      else if env.[i] = '\'' then bare (i + 1)
+      else (Buffer.add_char cur env.[i]; quoted (i + 1))
+    in
+    bare start;
+    flush ();
+    List.rev !items
+
+(** Every source the compiler can read from library directory [dir]: each
+    [.march] file and its [.march.spans] sidecar, walked like the resolver's
+    [collect_lib_files] (dot entries skipped, unreadable directories empty,
+    sorted).  Over-including only costs a cache miss; under-including is a
+    stale hit. *)
+let lib_dir_sources dir =
+  let rec walk acc d =
+    let entries = try Sys.readdir d with Sys_error _ -> [||] in
+    Array.sort compare entries;
+    Array.fold_left (fun acc name ->
+        if String.length name > 0 && name.[0] = '.' then acc
+        else
+          let p = Filename.concat d name in
+          match Sys.is_directory p with
+          | true -> walk acc p
+          | false ->
+            if Filename.check_suffix p ".march" || Filename.check_suffix p ".march.spans"
+            then p :: acc else acc
+          | exception Sys_error _ -> acc)
+      acc entries
+  in
+  if Sys.file_exists dir && Sys.is_directory dir then List.rev (walk [] dir) else []
+
 (** Digest [files]' sorted paths + contents + [lib_path_env], so any edit to
     a checked file, a change to MARCH_LIB_PATH or a different compiler
     ([compiler_id], {!compiler_identity}) invalidates the cache below.
 
-    Known limitation: this does NOT hash the *contents* of directories on
-    MARCH_LIB_PATH, only the env-var string itself.  Editing a local
-    `path = "../foo"` dependency's source in place, without touching
-    forge.toml/forge.lock (and thus without changing MARCH_LIB_PATH), will
-    not invalidate this cache.  Delete `.forge/check-cache/` if that bites.
+    Every source under each MARCH_LIB_PATH directory ({!lib_dir_sources}) is
+    hashed by path and contents too, so editing a `path = "../foo"`
+    dependency in place re-checks.  On forgepm (~600 files, four
+    dependencies) that costs a few milliseconds; see
+    specs/progress/2026-12-02-forge-check-cache-needs-zero-warnings.md.
 
     The dependency-grants file the prefix names (MARCH_DEP_GRANTS) is hashed
     by contents: a narrowed grant must re-check.  A prefix with no grants
-    adds nothing, so a grant-free key is unchanged. *)
+    adds nothing. *)
 let check_all_cache_key ~lib_path_env ~compiler_id files =
   let buf = Buffer.create 4096 in
+  (* Each file by path and the digest of its bytes ([Digest.file] reads it
+     in C, without copying it into the buffer). *)
+  let add_file f =
+    Buffer.add_string buf f;
+    Buffer.add_char buf '\x00';
+    Buffer.add_string buf
+      (try Digest.to_hex (Digest.file f) with Sys_error _ -> "<unreadable>");
+    Buffer.add_char buf '\x00' in
+  (* v2: entries carry replayable diagnostics and the key covers the
+     library path's sources. *)
+  Buffer.add_string buf "forge-check-cache v2\x00";
   (* The compiler too: a new compiler can add checks (ocap phase 3 ran the
      capability ceiling and host scopes under `march check`), and a marker
      written by the old one must not skip them. *)
   Buffer.add_string buf ("\x00compiler:" ^ compiler_id ^ "\x00");
-  List.iter (fun f ->
-      Buffer.add_string buf f;
-      (try
-         let ic = open_in_bin f in
-         let n = in_channel_length ic in
-         let b = Bytes.create n in
-         really_input ic b 0 n;
-         close_in ic;
-         Buffer.add_bytes buf b
-       with Sys_error _ -> ())
-    ) (List.sort String.compare files);
+  List.iter add_file (List.sort String.compare files);
   Buffer.add_string buf lib_path_env;
+  List.iter (fun dir ->
+      Buffer.add_string buf ("\x00libdir:" ^ dir ^ "\x00");
+      List.iter add_file (lib_dir_sources dir))
+    (lib_dirs_of_env lib_path_env);
   (match dep_grants_file_of_env lib_path_env with
    | None -> ()
    | Some f ->
@@ -784,14 +851,33 @@ let check_all_cache_key ~lib_path_env ~compiler_id files =
      Buffer.add_string buf (try Project.read_file f with Sys_error _ -> "<unreadable>"));
   Digest.to_hex (Digest.string (Buffer.contents buf))
 
+(** The check cache's entry for [key]: [<key>.pass] holds the diagnostics a
+    passing check printed with ANSI colour removed (empty when it printed
+    none), and [<key>.pass.color] the same text as it was coloured, present
+    only when the run that wrote the entry coloured it. *)
+let check_pass_path ~cache_dir key = Filename.concat cache_dir (key ^ ".pass")
+
+let write_atomically path text =
+  let tmp = path ^ ".tmp." ^ string_of_int (Unix.getpid ()) in
+  let oc = open_out_bin tmp in
+  output_string oc text;
+  close_out oc;
+  Sys.rename tmp path
+
 (** Typecheck every file in [files] together in a single [march check]
     subprocess, so the stdlib and any shared imports are parsed and
-    typechecked once instead of once per file (previously: one subprocess
-    per file, each re-parsing the whole stdlib).  On a fully-clean repeat
-    call (no errors, no warnings, nothing changed) short-circuits via
-    [cache_dir] instead of invoking [march] at all, so a repeated no-op
-    `forge build`/`forge check` doesn't regress relative to the old
-    per-file behavior (which benefited from the compiler's own CAS cache).
+    typechecked once instead of once per file.
+
+    A passing check (exit 0, no errors) is cached under [cache_dir], warnings
+    and hints included: a repeat call with nothing changed does not run
+    [march] at all, replays the stored diagnostics to stderr and returns the
+    same counts, so the summary line and the exit status are unchanged
+    (the compiler's own CAS replays a compile's diagnostics the same way,
+    [Cas.store_diagnostics]).  A check with errors is never cached.
+
+    The replay is coloured only where forge would have coloured the live run
+    (stderr is a terminal) and the entry holds the coloured text; otherwise
+    it is the plain text.
     Returns [(n_failed, total_errors, total_warnings)]; n_failed is 0 or 1
     since all files are checked as one combined module. *)
 let check_all ~lib_path_env ~cache_dir files =
@@ -799,22 +885,34 @@ let check_all ~lib_path_env ~cache_dir files =
   else begin
     let compiler_id = compiler_identity ~toolchain_prefix:lib_path_env in
     let key = check_all_cache_key ~lib_path_env ~compiler_id files in
-    let marker = Filename.concat cache_dir (key ^ ".clean") in
-    if Sys.file_exists marker then (0, 0, 0)
-    else begin
+    let pass = check_pass_path ~cache_dir key in
+    let color_path = pass ^ ".color" in
+    match (try Some (Project.read_file pass) with Sys_error _ -> None) with
+    | Some plain ->
+      let text =
+        if plain <> "" && Unix.isatty Unix.stderr then
+          (try Project.read_file color_path with Sys_error _ -> plain)
+        else plain in
+      output_string stderr text;
+      flush stderr;
+      let (e, w) = count_diagnostics plain in
+      (0, e, w)
+    | None ->
       let quoted = String.concat " " (List.map Filename.quote files) in
       let cmd = Printf.sprintf "%smarch check %s" lib_path_env quoted in
       let (rc, content) = run_capturing_stderr cmd in
       let (e, w) = count_diagnostics content in
-      if rc = 0 && e = 0 && w = 0 then begin
-        (try Project.mkdir_p cache_dir with Sys_error _ -> ());
+      if rc = 0 && e = 0 then begin
+        let plain = strip_ansi content in
         (try
-           let oc = open_out marker in
-           close_out oc
-         with Sys_error _ -> ())
+           Project.mkdir_p cache_dir;
+           (* The colour copy first: a reader that sees [.pass] may look for it. *)
+           if plain <> content then write_atomically color_path content
+           else (try Sys.remove color_path with Sys_error _ -> ());
+           write_atomically pass plain
+         with Sys_error _ | Unix.Unix_error _ -> ())
       end;
       ((if rc = 0 then 0 else 1), e, w)
-    end
   end
 
 (** Cross-target aliases in the compiler's canonical form. *)
