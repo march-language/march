@@ -49,7 +49,10 @@ let should_skip name =
     Returns paths relative to [root_dir], sorted lexicographically. *)
 let collect_files root_dir =
   let files = ref [] in
-  let rec walk rel_dir abs_dir =
+  let rec walk ancestors rel_dir abs_dir =
+    match March_fswalk.Fswalk.enter ancestors abs_dir with
+    | None -> ()
+    | Some ancestors ->
     (try
        let entries = Sys.readdir abs_dir in
        Array.iter (fun name ->
@@ -58,14 +61,14 @@ let collect_files root_dir =
                else rel_dir ^ "/" ^ name in
              let abs_path = Filename.concat abs_dir name in
              if Sys.is_directory abs_path then
-               walk rel_path abs_path
+               walk ancestors rel_path abs_path
              else
                files := rel_path :: !files
            end
          ) entries
      with Sys_error _ -> ())
   in
-  walk "" root_dir;
+  walk March_fswalk.Fswalk.root "" root_dir;
   List.sort String.compare !files
 
 (* ------------------------------------------------------------------ *)

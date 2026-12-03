@@ -13,14 +13,20 @@ let is_test_file name =
    && Filename.check_suffix name ".march")
   || Filename.check_suffix name "_test.march"
 
-let rec find_test_files dir =
+let find_test_files dir =
+  let rec go ancestors dir =
+  match March_fswalk.Fswalk.enter ancestors dir with
+  | None -> []
+  | Some ancestors ->
   List.sort compare (Array.to_list (Sys.readdir dir))
   |> List.concat_map (fun entry ->
     let path = Filename.concat dir entry in
     if Sys.file_exists path && Sys.is_directory path then
-      find_test_files path
+      go ancestors path
     else if is_test_file entry then [path]
     else [])
+  in
+  go March_fswalk.Fswalk.root dir
 
 (** Expand any directories in [paths] to their test files; keep plain files as-is. *)
 let expand_paths paths =
@@ -31,13 +37,19 @@ let expand_paths paths =
 
 (** The [.march] files under [dir], recursively, that are not test files:
     fixtures and helpers the test modules use. *)
-let rec find_helper_files dir =
+let find_helper_files dir =
+  let rec go ancestors dir =
+  match March_fswalk.Fswalk.enter ancestors dir with
+  | None -> []
+  | Some ancestors ->
   List.sort compare (Array.to_list (Sys.readdir dir))
   |> List.concat_map (fun entry ->
     let path = Filename.concat dir entry in
-    if Sys.file_exists path && Sys.is_directory path then find_helper_files path
+    if Sys.file_exists path && Sys.is_directory path then go ancestors path
     else if Filename.check_suffix entry ".march" && not (is_test_file entry) then [path]
     else [])
+  in
+  go March_fswalk.Fswalk.root dir
 
 let real p = try Unix.realpath p with Unix.Unix_error _ -> p
 
@@ -218,15 +230,18 @@ let project_sources root =
     (fun d ->
       let dir = Filename.concat root d in
       if Sys.file_exists dir && Sys.is_directory dir then
-        let rec walk dir =
+        let rec walk ancestors dir =
+          match March_fswalk.Fswalk.enter ancestors dir with
+          | None -> []
+          | Some ancestors ->
           List.sort compare (Array.to_list (Sys.readdir dir))
           |> List.concat_map (fun e ->
                  let p = Filename.concat dir e in
-                 if Sys.is_directory p then walk p
+                 if Sys.is_directory p then walk ancestors p
                  else if Filename.check_suffix e ".march" then [ p ]
                  else [])
         in
-        walk dir
+        walk March_fswalk.Fswalk.root dir
       else [])
     [ "lib"; "src" ]
 

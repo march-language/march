@@ -241,7 +241,10 @@ let extract_from_string src =
       that happens to be named for testing) still counts. *)
 let march_files_under root =
   let files = ref [] in
-  let rec walk dir =
+  let rec walk ancestors dir =
+    match March_fswalk.Fswalk.enter ancestors dir with
+    | None -> ()
+    | Some ancestors ->
     (try
        let entries = Sys.readdir dir in
        Array.iter (fun name ->
@@ -249,14 +252,14 @@ let march_files_under root =
            if Sys.is_directory path then begin
              let is_dot_dir = String.length name > 0 && name.[0] = '.' in
              let is_root_test_dir = dir = root && name = "test" in
-             if not (is_dot_dir || is_root_test_dir) then walk path
+             if not (is_dot_dir || is_root_test_dir) then walk ancestors path
            end
            else if Filename.check_suffix name ".march" then
              files := path :: !files
          ) entries
      with Sys_error _ -> ())
   in
-  walk root;
+  walk March_fswalk.Fswalk.root root;
   List.sort String.compare !files
 
 (** Extract the combined API surface of a package source tree, together with

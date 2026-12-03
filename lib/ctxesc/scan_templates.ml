@@ -194,17 +194,23 @@ let scan_file tbl path =
        reported as a template problem. *)
     ()
 
-let rec walk dir f =
-  match Sys.readdir dir with
-  | entries ->
-    Array.iter
-      (fun e ->
-         let p = Filename.concat dir e in
-         if e = ".march" || e = ".claude" || e = "_build" || e = ".git" then ()
-         else if Sys.is_directory p then walk p f
-         else if Filename.check_suffix p ".march" then f p)
-      entries
-  | exception Sys_error _ -> ()
+let walk dir f =
+  let rec go ancestors dir =
+    match March_fswalk.Fswalk.enter ancestors dir with
+    | None -> ()
+    | Some ancestors ->
+    match Sys.readdir dir with
+    | entries ->
+      Array.iter
+        (fun e ->
+           let p = Filename.concat dir e in
+           if e = ".march" || e = ".claude" || e = "_build" || e = ".git" then ()
+           else if Sys.is_directory p then go ancestors p
+           else if Filename.check_suffix p ".march" then f p)
+        entries
+    | exception Sys_error _ -> ()
+  in
+  go March_fswalk.Fswalk.root dir
 
 let () =
   if Array.length Sys.argv < 3 then begin

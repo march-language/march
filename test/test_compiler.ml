@@ -8736,6 +8736,45 @@ let test_resolver_skips_dangling_symlink () =
   Alcotest.(check bool) "dangling symlink not collected"
     false (List.exists (fun p -> Filename.basename p = "broken") files)
 
+(** A symbolic link back to a directory on the walk's path is a cycle: two
+    of them in one directory (`sub -> .`, `again -> .`) made
+    [collect_lib_files] double at every level, so `march --check` with that
+    directory on MARCH_LIB_PATH never returned.  The alarm turns a hang into a
+    failure.  A link to a directory OFF the path is still walked. *)
+let test_resolver_symlink_cycle () =
+  let dir = Filename.temp_file "march_resolver_cycle_" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  let write p = let oc = open_out p in output_string oc "mod M do\nend\n"; close_out oc in
+  write (Filename.concat dir "foo.march");
+  Unix.mkdir (Filename.concat dir "a") 0o755;
+  Unix.mkdir (Filename.concat dir "b") 0o755;
+  write (Filename.concat dir "b/bar.march");
+  Unix.symlink "." (Filename.concat dir "sub");
+  Unix.symlink "." (Filename.concat dir "again");
+  Unix.symlink ".." (Filename.concat dir "a/up");
+  Unix.symlink "../b" (Filename.concat dir "a/b_link");
+  let old = Sys.signal Sys.sigalrm (Sys.Signal_handle (fun _ -> failwith "walk did not return in 10s")) in
+  ignore (Unix.alarm 10);
+  let files =
+    Fun.protect ~finally:(fun () -> ignore (Unix.alarm 0); Sys.set_signal Sys.sigalrm old)
+      (fun () -> March_resolver.Resolver.collect_lib_files dir) in
+  let rel = List.sort compare (List.map (fun p ->
+      String.sub p (String.length dir + 1) (String.length p - String.length dir - 1)) files) in
+  Alcotest.(check (list string)) "each file once per acyclic path"
+    [ "a/b_link/bar.march"; "b/bar.march"; "foo.march" ] rel;
+  (* The refactoring engine's walk (forge rename / LSP workspace edits). *)
+  ignore (Unix.alarm 10);
+  let old = Sys.signal Sys.sigalrm (Sys.Signal_handle (fun _ -> failwith "walk did not return in 10s")) in
+  let refactor_files =
+    Fun.protect ~finally:(fun () -> ignore (Unix.alarm 0); Sys.set_signal Sys.sigalrm old)
+      (fun () -> March_refactor.Refactor.discover_march_files dir) in
+  let rel = List.sort compare (List.map (fun p ->
+      String.sub p (String.length dir + 1) (String.length p - String.length dir - 1)) refactor_files) in
+  Alcotest.(check (list string)) "refactor: each file once per acyclic path"
+    [ "a/b_link/bar.march"; "b/bar.march"; "foo.march" ] rel;
+  ignore (Sys.command ("rm -rf " ^ Filename.quote dir))
+
 (** Regression test for the O(var-refs * imports) blowup in
     [Typecheck.record_use]: every EVar lookup used to linearly scan
     [env.import_tracker], whose length is one entry per use/import/alias
@@ -20437,6 +20476,8 @@ let compiler_suites =
         [
           Alcotest.test_case "collect_lib_files skips dangling symlinks" `Quick
             test_resolver_skips_dangling_symlink;
+          Alcotest.test_case "collect_lib_files stops at symlink cycles" `Quick
+            test_resolver_symlink_cycle;
           Alcotest.test_case
             "large multi-file MARCH_LIB_PATH check is not quadratic (record_use import_tracker)"
             `Slow test_large_multi_file_check_is_not_quadratic;

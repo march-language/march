@@ -32,4 +32,4 @@
 (executable
  (name scan_templates)
  (modules scan_templates)
- (libraries march_ctxesc march_ast march_lexer march_parser))
+ (libraries march_ctxesc march_fswalk march_ast march_lexer march_parser))

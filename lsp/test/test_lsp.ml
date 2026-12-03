@@ -206,6 +206,7 @@ let () =
     "workspace symbols", [
       "index + query across files", `Quick, test_workspace_index_cross_file;
       "cross-file references", `Quick, test_workspace_cross_file_references;
+      "workspace walk stops at symlink cycles", `Quick, test_workspace_walk_stops_at_symlink_cycles;
     ];
     "position", [
       Alcotest.test_case "span_to_range single-line"    `Quick test_span_to_range_single_line;

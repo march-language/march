@@ -8,4 +8,5 @@
    march_errors
    march_caps
    march_modules
+   march_fswalk
    unix))

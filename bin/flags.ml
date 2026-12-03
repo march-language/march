@@ -109,6 +109,12 @@ let check_json     = ref false   (* --check-json: emit diagnostics as NDJSON to 
    keeping its file name, for the child run that re-checks a fix
    (bin/fix_verify.ml). *)
 let fix_verify_source : string option ref = ref None
+(* `--check-json F1 F2 ...`: every input file, the entry (F1) first.  One run
+   checks the program F1 loads and prints the diagnostics of all of them,
+   each file's fixes verified against that file ([Fix_verify.verify_files]),
+   so `forge fix` asks once per project instead of once per file.  Empty for
+   an ordinary single-file run. *)
+let check_json_files : string list ref = ref []
 let emit_core_ast_file : string option ref = ref None  (* --emit-core-ast <file>: dump desugared core AST + verdict + diagnostics as JSON to stdout *)
 let measure_axioms = ref true    (* --no-measure-axioms: reflect @[measure]s symbolically *)
 let refine_report  = ref false   (* --refine-report: print obligation-ledger proved/violated/skipped counts *)

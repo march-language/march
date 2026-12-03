@@ -12,18 +12,24 @@ module Search = March_search.Search
 (* ------------------------------------------------------------------ *)
 
 (** Collect every directory (including nested subdirs) under [dir]. *)
-let rec collect_dirs acc dir =
-  match Sys.is_directory dir with
-  | exception Sys_error _ -> acc
-  | false -> acc
-  | true ->
-    let children =
-      try Sys.readdir dir |> Array.to_list
-          |> List.map (Filename.concat dir)
-          |> List.sort String.compare
-      with Sys_error _ -> []
-    in
-    List.fold_left collect_dirs (dir :: acc) children
+let collect_dirs acc dir =
+  let rec go ancestors acc dir =
+    match Sys.is_directory dir with
+    | exception Sys_error _ -> acc
+    | false -> acc
+    | true ->
+      match March_fswalk.Fswalk.enter ancestors dir with
+      | None -> acc
+      | Some ancestors ->
+        let children =
+          try Sys.readdir dir |> Array.to_list
+              |> List.map (Filename.concat dir)
+              |> List.sort String.compare
+          with Sys_error _ -> []
+        in
+        List.fold_left (go ancestors) (dir :: acc) children
+  in
+  go March_fswalk.Fswalk.root acc dir
 
 (** All source directories contributed by project dependencies. *)
 let dep_source_dirs ~root (all_deps : (string * Project.dep) list) =

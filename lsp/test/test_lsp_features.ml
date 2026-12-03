@@ -529,6 +529,24 @@ let test_workspace_cross_file_references () =
   Alcotest.(check (list string)) "references span both files"
     [ "a.march"; "b.march" ] files_of
 
+(** A symbolic link back to a directory on the walk's path (`sub -> .`,
+    `again -> .`) is not entered again: before, the index walk followed it to
+    its depth bound, listing each file once per path through the links (64k
+    times for one file) until the file cap cut it off. *)
+let test_workspace_walk_stops_at_symlink_cycles () =
+  let module W = March_lsp_lib.Workspace in
+  let dir = Filename.temp_file "lsp_walk_cycle_" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  let oc = open_out (Filename.concat dir "a.march") in
+  output_string oc "mod A do\nend\n"; close_out oc;
+  Unix.symlink "." (Filename.concat dir "sub");
+  Unix.symlink "." (Filename.concat dir "again");
+  let files = W.walk_dir [] dir in
+  ignore (Sys.command ("rm -rf " ^ Filename.quote dir));
+  Alcotest.(check (list string)) "each file once"
+    [ Filename.concat dir "a.march" ] files
+
 (* ------------------------------------------------------------------ *)
 (* Query facade (Phase 2)                                              *)
 (* ------------------------------------------------------------------ *)
