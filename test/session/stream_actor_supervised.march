@@ -42,7 +42,7 @@ mod StreamActorSupervised do
   -- Ownership is a NAME.  `Actor.register` refuses a name a live actor holds,
   -- which never happens here (one registration per endpoint, at spawn).
   fn claim(ep : Int, p) : () do
-    let _ = Actor.register(p, ekey(ep))
+    let _ = Authority.must(Actor.register(p, ekey(ep)))
     ()
   end
 
@@ -108,7 +108,7 @@ mod StreamActorSupervised do
         match Vault.get(handlers, ekey(to)) do
           None -> panic("stream_actor_supervised: delivery to " ++ int_to_string(to) ++ " with no continuation installed")
           Some(_) ->
-            match Actor.whereis(intro, ekey(to)) do
+            match Authority.must(Actor.whereis(intro, ekey(to))) do
               Some(p) ->
                 send(p, Deliver(handlers, to, from, msg))
                 run_until_idle()
@@ -209,7 +209,7 @@ mod StreamActorSupervised do
       (None, _) -> ()
       (Some((to, from, msg)), rest) ->
         Vault.set(pending, "q", rest)
-        match Actor.whereis(intro, ekey(to)) do
+        match Authority.must(Actor.whereis(intro, ekey(to))) do
           Some(p) ->
             send(p, Deliver(handlers, to, from, msg))
             run_until_idle()

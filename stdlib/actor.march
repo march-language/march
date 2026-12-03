@@ -228,16 +228,22 @@ mod Actor do
 
   doc """
   Register `pid` under `name`, so holders can re-resolve it after a restart.
-  Returns false if the name is already held by a LIVE actor, or if `pid` is
+  `Ok(false)` if the name is already held by a LIVE actor, or if `pid` is
   dead. A registered actor's name is carried forward across supervisor
   restarts, so callers should hold the name, not the Pid.
 
+  An `IO.Registry` operation on `name`: `Err(CapError(...))`, and nothing
+  registered, when the current authority does not admit it (a launch grant
+  without `IO.Registry`, or a name scope such as
+  `needs IO.Registry("logger")` that does not list `name`).
+
       let pid = spawn(Counter)
-      Actor.register(pid, "counter")          -- true
-      Actor.register(spawn(Counter), "counter")  -- false: held by a live actor
+      Actor.register(pid, "counter")          -- Ok(true)
+      Actor.register(spawn(Counter), "counter")  -- Ok(false): held by a live actor
   """
-  fn register(pid, name) do
-    actor_register(pid, name)
+  fn register(pid, name : String) : Result(Bool, CapError) do
+    let? _ = Authority.check("IO.Registry", name)
+    Ok(actor_register(pid, name))
   end
 
   doc """
@@ -277,32 +283,37 @@ mod Actor do
   end
 
   doc """
-  Remove a name. Returns false if it was not registered.  Needs no
-  capability: releasing a name reveals nothing.
+  Remove a name. `Ok(false)` if it was not registered. An `IO.Registry`
+  operation on `name`, checked like `register`: releasing a name you do not
+  hold would let you claim it next.
 
   ## Examples
 
       march> Actor.unregister("doc_never_registered")
-      false
+      Ok(false)
   """
-  fn unregister(name) do
-    actor_unregister(name)
+  fn unregister(name : String) : Result(Bool, CapError) do
+    let? _ = Authority.check("IO.Registry", name)
+    Ok(actor_unregister(name))
   end
 
   doc """
   Resolve a name to the actor currently holding it. Returns None if the name
   is unregistered, or if its actor has died — including the window while a
   supervised actor is waiting out its restart backoff, which is the honest
-  signal that the service is mid-restart. Registering is not authority;
-  resolving a name you were never handed is, so this takes the cap.
+  signal that the service is mid-restart. Resolving a name you were never
+  handed is authority, so this takes the cap, and it is an `IO.Registry`
+  operation on `name`, checked like `register`.
 
       match Actor.whereis(c, "counter") do
-        Some(pid) -> Actor.cast(pid, Inc(1))
-        None      -> ()        -- not running, or mid-restart
+        Ok(Some(pid)) -> Actor.cast(pid, Inc(1))
+        Ok(None)      -> ()    -- not running, or mid-restart
+        Err(e)        -> println(Authority.describe(e))
       end
   """
-  fn whereis(_c : Cap(Actor.Introspect), name) do
-    actor_whereis(name)
+  fn whereis(_c : Cap(Actor.Introspect), name : String) : Result(Option(Pid(a)), CapError) do
+    let? _ = Authority.check("IO.Registry", name)
+    Ok(actor_whereis(name))
   end
 
   doc """
@@ -371,12 +382,15 @@ mod Actor do
 
   doc """
   Every currently-registered name, as a list of strings.  A snapshot, like
-  `list`.
+  `list`. An `IO.Registry` operation naming no one name (target `""`):
+  listing every name exceeds any name scope, so only an unscoped
+  `IO.Registry` admits it.
 
-      List.each(Actor.registered(c), fn name -> println(name))
+      List.each(Authority.must(Actor.registered(c)), fn name -> println(name))
   """
-  fn registered(_c : Cap(Actor.Introspect)) do
-    actor_registered()
+  fn registered(_c : Cap(Actor.Introspect)) : Result(List(String), CapError) do
+    let? _ = Authority.check("IO.Registry", "")
+    Ok(actor_registered())
   end
 
   doc """

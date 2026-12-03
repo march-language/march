@@ -49,7 +49,7 @@ mod Main do
     let c = Authority.must(Actor.introspect())
     let w = spawn(W)
     let _s = spawn(Sup)
-    let _r = Actor.register(w, "worker")
+    let _r = Authority.must(Actor.register(w, "worker"))
     let _ = send(w, Work(1))
     let _ = send(w, Work(2))
     let _ = send(w, Work(3))

@@ -12,18 +12,18 @@ mod Main do
   fn main() needs IO, Actor.Introspect do
     let intro = Authority.must(Actor.introspect())
     let a = spawn(Counter)
-    println("register a: " ++ bool_to_string(Actor.register(a, "worker")))
-    println("listed before kill: " ++ bool_to_string(List.member(Actor.registered(intro), "worker")))
+    println("register a: " ++ bool_to_string(Authority.must(Actor.register(a, "worker"))))
+    println("listed before kill: " ++ bool_to_string(List.member(Authority.must(Actor.registered(intro)), "worker")))
     kill(a)
     run_until_idle()
     -- Task 5: registry_retire_actor must have dropped "worker" from the
     -- forward table (and a's reverse index) by now, so it no longer shows
-    -- up in Actor.registered() even though nothing explicitly unregistered
+    -- up in Authority.must(Actor.registered()) even though nothing explicitly unregistered
     -- it. Before this task the entry would linger forever.
-    println("listed after kill: " ++ bool_to_string(List.member(Actor.registered(intro), "worker")))
+    println("listed after kill: " ++ bool_to_string(List.member(Authority.must(Actor.registered(intro)), "worker")))
     let b = spawn(Counter)
-    println("register b: " ++ bool_to_string(Actor.register(b, "worker")))
-    match Actor.whereis(intro, "worker") do
+    println("register b: " ++ bool_to_string(Authority.must(Actor.register(b, "worker"))))
+    match Authority.must(Actor.whereis(intro, "worker")) do
       Some(_) -> println("resolved after reuse: true")
       None    -> println("resolved after reuse: false")
     end

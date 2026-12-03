@@ -1,0 +1,47 @@
+-- A name scope on a function's needs clause limits the registry at run time
+-- (design §6): a computed name it lists is registered and resolves, any
+-- other name is refused by the function's needs and never registered, and
+-- the listing (which names every name) is refused inside the scope.
+mod RegistryFnScopeRefused do
+  needs IO.Console, IO.Spawn, IO.Registry, Actor.Introspect
+
+  actor Svc do
+    state { n : Int }
+    init { n: 0 }
+    on Ping() do state end
+  end
+
+  fn verdict(r : Result(Bool, CapError)) : String do
+    match r do
+    Ok(b) -> "allowed " ++ bool_to_string(b)
+    Err(e) -> Authority.describe(e)
+    end
+  end
+
+  fn claim(pid, name : String) : String needs IO.Registry("mine") do
+    verdict(Actor.register(pid, name))
+  end
+
+  fn list_inside(c : Cap(Actor.Introspect)) : String needs IO.Registry("mine"), Actor.Introspect do
+    match Actor.registered(c) do
+    Ok(_) -> "allowed"
+    Err(e) -> Authority.describe(e)
+    end
+  end
+
+  fn found(c : Cap(Actor.Introspect), name : String) : String do
+    match Authority.must(Actor.whereis(c, name)) do
+    Some(_) -> name ++ " registered"
+    None -> name ++ " not registered"
+    end
+  end
+
+  fn main() do
+    let c = Authority.must(Actor.introspect())
+    println(claim(spawn(Svc), "mi" ++ "ne"))
+    println(claim(spawn(Svc), "oth" ++ "er"))
+    println(list_inside(c))
+    println(found(c, "mine"))
+    println(found(c, "other"))
+  end
+end
