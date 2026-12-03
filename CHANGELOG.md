@@ -45,6 +45,13 @@ git log is authoritative for exact commits.
   runs `forge fix`. The standard library's public signatures are migrated
   (`scripts/capture-migrate.py` does the same for a project). See "Writing capture sets in a
   public signature" in the capabilities reference.
+- **Callers of a public function see its written capture sets.** A call now takes each
+  position the signature writes as written, not as the body happens to use it: a result
+  `(Int -> Int needs c)` captures what the argument for `c` captures, a result written with
+  scopes captures them, and a clause `needs c` runs what the argument for `c` carries. A body
+  edit that stays inside its signature no longer changes any caller's verdict. A caller can
+  now be rejected where it was accepted before, when the callee's body did less than its
+  signature says. Unannotated parameters and results and type variables are unchanged.
 
 ### Fixed
 

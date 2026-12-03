@@ -1042,6 +1042,86 @@ let two_packages ?(cmd = "--check") ~(dep : string) ~(app : string) () : int * s
   in
   (rc, In_channel.with_open_bin out In_channel.input_all)
 
+(* Callers of a public function see the capture scheme its signature writes,
+   not the one inferred from its body: two bodies that both stay inside one
+   signature give every caller the same verdict.  [variants] are the callee's
+   bodies; [program] puts one in place of BODY. *)
+let same_verdict (program : string) (variants : string list) (code : string) (has : string list) () =
+  List.iter
+    (fun v ->
+       let at = String.length (Option.get (after program "BODY")) in
+       let n = String.length program in
+       let body = String.sub program 0 (n - at - 4) ^ v ^ String.sub program (n - at) at in
+       finds body code has ())
+    variants
+
+let println_lam = "fn z -> do\n      let _ = println(\"y\")\n      z\n    end"
+
+let written_scheme_cases =
+  [ ( "a result's written variable carries the argument out",
+      same_verdict
+        ("  fn make(f : Int -> Int needs c) : (Int -> Int needs c) do\n\
+         \    let _ = f\n\
+         \    BODY\n\
+         \  end\n\
+         \  fn apply(g : Int -> Int, x : Int) : Int do g(x) end\n\
+         \  fn main() do\n\
+         \    let h = make(" ^ println_lam ^ ")\n\
+         \    let _ = apply(h, 1)\n\
+         \    ()\n\
+         \  end")
+        [ "fn x -> x"; "fn x -> f(x)" ] "capture_into_pure" [ "`g` of `apply`"; "captures `IO.Console`" ] );
+    ( "a result's written scopes are what it captures",
+      same_verdict
+        ("  fn mk() : (Int -> Int needs IO.Console) do\n\
+         \    BODY\n\
+         \  end\n\
+         \  fn apply(g : Int -> Int, x : Int) : Int do g(x) end\n\
+         \  fn main() do\n\
+         \    let _ = apply(mk(), 1)\n\
+         \    ()\n\
+         \  end")
+        [ "fn x -> x"; println_lam ] "capture_into_pure" [ "`g` of `apply`"; "captures `IO.Console`" ] );
+    ( "a clause's written variable runs the argument",
+      same_verdict
+        "  fn run(f : Int -> Int needs c, x : Int) : Int needs c do\n\
+        \    let _ = f\n\
+        \    BODY\n\
+        \  end\n\
+        \  fn caller(p : Int -> Int needs d, x : Int) : Int do run(p, x) end\n\
+        \  fn main() do println(int_to_string(caller(fn z -> z, 1))) end"
+        [ "x + 0"; "f(x)" ] "capture_unlisted_call" [ "`caller` runs `p`" ] );
+    ( "an unwritten result keeps the inferred scheme",
+      clean
+        "  fn make(f : Int -> Int needs c) do\n\
+        \    let _ = f\n\
+        \    fn x -> x\n\
+        \  end\n\
+        \  fn apply(g : Int -> Int, x : Int) : Int do g(x) end\n\
+        \  fn main() do\n\
+        \    let h = make(fn z -> do\n\
+        \      let _ = println(\"y\")\n\
+        \      z\n\
+        \    end)\n\
+        \    let _ = apply(h, 1)\n\
+        \    ()\n\
+        \  end" );
+    ( "a written type variable stays parametric",
+      clean
+        "  fn first(x : a, y : b) : a do\n\
+        \    let _ = y\n\
+        \    x\n\
+        \  end\n\
+        \  fn apply(g : Int -> Int, x : Int) : Int do g(x) end\n\
+        \  fn main() do\n\
+        \    let h = first(fn x -> x, fn z -> do\n\
+        \      let _ = println(\"y\")\n\
+        \      z\n\
+        \    end)\n\
+        \    let _ = apply(h, 1)\n\
+        \    ()\n\
+        \  end" ) ]
+
 let dep_lib =
   "mod Dep do\n\
   \  needs IO\n\
@@ -1470,6 +1550,7 @@ let tests =
     ("review", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) review_cases);
     ("written signatures", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) signature_cases);
     ("bare signatures", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) bare_cases);
+    ("callers see the written scheme", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) written_scheme_cases);
     ( "dependency code",
       [ Alcotest.test_case "a dependency's findings are errors" `Quick test_dependency_errors;
         Alcotest.test_case "a call held to a dependency's signature errors" `Quick test_call_into_dependency_errors;
