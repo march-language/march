@@ -678,22 +678,26 @@ let is_test_file name =
   || Filename.check_suffix name "_test.march"
 
 let find_march_files dir =
-  let rec walk acc d =
+  let rec walk ancestors acc d =
     if not (Sys.file_exists d) then acc
-    else begin
+    else
+    match (if Sys.is_directory d then March_fswalk.Fswalk.enter ancestors d else Some ancestors) with
+    | None -> acc
+    | Some ancestors ->
+    begin
       let entries = Sys.readdir d in
       Array.sort compare entries;
       Array.fold_left (fun acc name ->
           let path = Filename.concat d name in
           if Sys.is_directory path then
             (if name = ".forge" || name = ".march" || name = "_build" || name = ".git" then acc
-             else walk acc path)
+             else walk ancestors acc path)
           else if Filename.check_suffix name ".march" && not (is_test_file name) then path :: acc
           else acc)
         acc entries
     end
   in
-  List.rev (walk [] dir)
+  List.rev (walk March_fswalk.Fswalk.root [] dir)
 
 (** Parse [src] as the module in file [path] (the path goes into every span). *)
 let parse_source ~path (src : string) : (Ast.module_, string) result =

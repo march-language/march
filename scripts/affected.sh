@@ -124,6 +124,11 @@ classify() {
     lib/ast/*|lib/desugar/*)
       add SUITES compiler eval codegen stdlib stdlib_march errors test_reports $ALL_LSP; add ORACLES types ir
       reason "$f" "front-end suites, types+ir oracles" ;;
+    lib/fswalk/*)
+      # The directory-walk cycle guard: every recursive walk (resolver,
+      # refactor, bin, forge, LSP workspace index).
+      add SUITES compiler eval stdlib_march dep_grants $ALL_LSP; add DUNE @forge/test/runtest
+      reason "$f" "compiler, eval, stdlib_march, dep_grants, lsp suites, forge tests" ;;
     lib/typecheck/*|lib/modules/*|lib/resolver/*)
       # dep_grants: the resolver's module-conflict check and the type
       # checker's grant check (ocap phase 6) are driven end to end there.

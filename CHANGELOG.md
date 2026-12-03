@@ -68,6 +68,14 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march`, `forge` and the language server no longer hang or crash on a symbolic-link
+  cycle.** A source directory holding a link back to itself (`sub -> .`) made every recursive
+  directory walk descend through it again and again. With two such links `march --check` never
+  returned, `forge build`, `forge test`, `forge lint`, `forge format` and the other forge
+  commands that scan a tree died with "Too many levels of symbolic links", and the language
+  server listed each file thousands of times until its index cap cut it short. A link back to
+  a directory on the current path is now not entered again. A link to any other directory is
+  still followed.
 - **Security: run-time path scopes follow symbolic links, and a module's own path scope is
   enforced.** A path target was matched against its scope lexically, so a symbolic link inside
   `IO.FileRead("/srv/")` that points at `/etc/passwd`, a dangling link (a write creates the file

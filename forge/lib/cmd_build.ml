@@ -24,23 +24,31 @@ let is_test_file name =
   || Filename.check_suffix name "_test.march"
 
 let find_march_files dir =
-  let rec walk acc d =
+  (* [March_fswalk]: a link back to a directory on the current path
+     (`sub -> .`) is not entered again, or two such links make the walk
+     double at every level and never return. *)
+  let rec walk ancestors acc d =
     if not (Sys.file_exists d) then acc
-    else begin
+    else
+    match (if Sys.is_directory d then March_fswalk.Fswalk.enter ancestors d
+           else Some ancestors) with
+    | None -> acc
+    | Some ancestors ->
+    begin
       (* Sort entries: raw Sys.readdir order is filesystem-dependent, which
          would make file discovery order nondeterministic across machines. *)
       let entries = Sys.readdir d in
       Array.sort compare entries;
       Array.fold_left (fun acc name ->
           let path = Filename.concat d name in
-          if Sys.is_directory path then walk acc path
+          if Sys.is_directory path then walk ancestors acc path
           else if Filename.check_suffix name ".march" && not (is_test_file name)
           then path :: acc
           else acc)
         acc entries
     end
   in
-  walk [] dir
+  walk March_fswalk.Fswalk.root [] dir
 
 (** Collect [dir] plus every nested subdirectory under it.
 
@@ -53,19 +61,21 @@ let find_march_files dir =
     Entries are sorted so MARCH_LIB_PATH order is deterministic across
     machines (raw [Sys.readdir] order is filesystem-dependent). *)
 let collect_lib_dirs dir =
-  let rec walk acc d =
+  let rec walk ancestors acc d =
     if not (Sys.file_exists d && Sys.is_directory d) then acc
-    else begin
+    else
+    match March_fswalk.Fswalk.enter ancestors d with
+    | None -> acc
+    | Some ancestors ->
       let acc = d :: acc in
       let entries = Sys.readdir d in
       Array.sort compare entries;
       Array.fold_left (fun acc name ->
           let path = Filename.concat d name in
-          if Sys.is_directory path then walk acc path else acc)
+          if Sys.is_directory path then walk ancestors acc path else acc)
         acc entries
-    end
   in
-  List.rev (walk [] dir)
+  List.rev (walk March_fswalk.Fswalk.root [] dir)
 
 (** Read the full contents of a file, returning empty string on error. *)
 let read_file path =
@@ -791,7 +801,10 @@ let lib_dirs_of_env (env : string) : string list =
     sorted).  Over-including only costs a cache miss; under-including is a
     stale hit. *)
 let lib_dir_sources dir =
-  let rec walk acc d =
+  let rec walk ancestors acc d =
+    match March_fswalk.Fswalk.enter ancestors d with
+    | None -> acc
+    | Some ancestors ->
     let entries = try Sys.readdir d with Sys_error _ -> [||] in
     Array.sort compare entries;
     Array.fold_left (fun acc name ->
@@ -799,14 +812,15 @@ let lib_dir_sources dir =
         else
           let p = Filename.concat d name in
           match Sys.is_directory p with
-          | true -> walk acc p
+          | true -> walk ancestors acc p
           | false ->
             if Filename.check_suffix p ".march" || Filename.check_suffix p ".march.spans"
             then p :: acc else acc
           | exception Sys_error _ -> acc)
       acc entries
   in
-  if Sys.file_exists dir && Sys.is_directory dir then List.rev (walk [] dir) else []
+  if Sys.file_exists dir && Sys.is_directory dir
+  then List.rev (walk March_fswalk.Fswalk.root [] dir) else []
 
 (** Digest [files]' sorted paths + contents + [lib_path_env], so any edit to
     a checked file, a change to MARCH_LIB_PATH or a different compiler
@@ -1297,18 +1311,21 @@ let finish_compile job =
 
 (** Find files matching a given extension under [dir], recursively. *)
 let find_files_with_ext ext dir =
-  let rec walk acc d =
+  let rec walk ancestors acc d =
     if not (Sys.file_exists d) then acc
     else
+    match March_fswalk.Fswalk.enter ancestors d with
+    | None -> acc
+    | Some ancestors ->
       Array.fold_left (fun acc name ->
           let path = Filename.concat d name in
-          if Sys.is_directory path then walk acc path
+          if Sys.is_directory path then walk ancestors acc path
           else if Filename.check_suffix name ext
           then path :: acc
           else acc)
         acc (Sys.readdir d)
   in
-  walk [] dir
+  walk March_fswalk.Fswalk.root [] dir
 
 (** Run preprocessors declared in forge.toml.
     For each [preprocessors] entry (extension → command), find matching files

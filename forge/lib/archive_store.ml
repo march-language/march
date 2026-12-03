@@ -260,17 +260,22 @@ let read_tasks_from_toml toml_path =
       ) doc.Toml.sections
 
 (** Recursively collect a directory and all its subdirectories (sorted). *)
-let rec walk_dirs acc d =
-  if not (Sys.file_exists d && Sys.is_directory d) then acc
-  else begin
-    let acc = d :: acc in
-    let entries = Sys.readdir d in
-    Array.sort compare entries;
-    Array.fold_left (fun acc name ->
-        let path = Filename.concat d name in
-        if Sys.is_directory path then walk_dirs acc path else acc)
-      acc entries
-  end
+let walk_dirs acc d =
+  let rec go ancestors acc d =
+    if not (Sys.file_exists d && Sys.is_directory d) then acc
+    else
+    match March_fswalk.Fswalk.enter ancestors d with
+    | None -> acc
+    | Some ancestors ->
+      let acc = d :: acc in
+      let entries = Sys.readdir d in
+      Array.sort compare entries;
+      Array.fold_left (fun acc name ->
+          let path = Filename.concat d name in
+          if Sys.is_directory path then go ancestors acc path else acc)
+        acc entries
+  in
+  go March_fswalk.Fswalk.root acc d
 
 (** Lib paths to add to MARCH_LIB_PATH for tasks running from an archive root.
     Includes lib/ AND all of its descendant directories (so tasks can import

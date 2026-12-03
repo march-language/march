@@ -812,6 +812,71 @@ let capture_stderr f =
   Sys.remove tmp;
   (r, text)
 
+(** A symbolic link back to a directory on the walk's path (two of them,
+    `sub -> .` and `again -> .`) made forge's directory walks double at every
+    level, so `forge build` / `forge test` never returned.  Each walk now stops
+    at the cycle; the alarm turns a hang into a failure. *)
+let test_walks_stop_at_symlink_cycles () =
+  let dir = Filename.temp_file "forge_walk_cycle_" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  let write p = let oc = open_out p in output_string oc "mod M do\nend\n"; close_out oc in
+  write (Filename.concat dir "foo.march");
+  write (Filename.concat dir "test_foo.march");
+  Unix.mkdir (Filename.concat dir "sub_dir") 0o755;
+  Unix.symlink "." (Filename.concat dir "sub");
+  Unix.symlink "." (Filename.concat dir "again");
+  Unix.symlink ".." (Filename.concat dir "sub_dir/up");
+  let rel p = String.sub p (String.length dir) (String.length p - String.length dir) in
+  let within f =
+    let old = Sys.signal Sys.sigalrm (Sys.Signal_handle (fun _ -> failwith "walk did not return in 10s")) in
+    ignore (Unix.alarm 10);
+    Fun.protect ~finally:(fun () -> ignore (Unix.alarm 0); Sys.set_signal Sys.sigalrm old) f
+  in
+  let sorted f = List.sort compare (List.map rel (within f)) in
+  Alcotest.(check (list string)) "find_march_files" [ "/foo.march" ]
+    (sorted (fun () -> Cmd_build.find_march_files dir));
+  Alcotest.(check (list string)) "collect_lib_dirs" [ ""; "/sub_dir" ]
+    (sorted (fun () -> Cmd_build.collect_lib_dirs dir));
+  Alcotest.(check (list string)) "find_test_files" [ "/test_foo.march" ]
+    (sorted (fun () -> Cmd_test.find_test_files dir));
+  Alcotest.(check (list string)) "find_helper_files" [ "/foo.march" ]
+    (sorted (fun () -> Cmd_test.find_helper_files dir));
+  (* The rest: each ends, finds the real files, and never goes through a
+     cyclic link (no `sub/`, `again/` or `up/` component in a result). *)
+  let acyclic what (paths : string list) expect =
+    let bad p = List.exists (fun c -> List.mem c [ "sub"; "again"; "up" ])
+        (String.split_on_char '/' p) in
+    Alcotest.(check (list string)) (what ^ ": no cyclic path") []
+      (List.filter bad (List.map rel paths));
+    List.iter (fun e ->
+        Alcotest.(check bool) (what ^ " finds " ^ e) true
+          (List.exists (fun p -> Filename.basename p = e) paths)) expect
+  in
+  acyclic "Cmd_build.lib_dir_sources" (within (fun () -> Cmd_build.lib_dir_sources dir)) [ "foo.march" ];
+  acyclic "Cmd_build.find_files_with_ext" (within (fun () -> Cmd_build.find_files_with_ext ".march" dir)) [ "foo.march" ];
+  acyclic "Cmd_lint.collect_march_files" (within (fun () -> Cmd_lint.collect_march_files dir)) [ "foo.march" ];
+  acyclic "Cmd_format.collect_march_files" (within (fun () -> Cmd_format.collect_march_files dir)) [ "foo.march" ];
+  acyclic "Cmd_fix.march_files_under" (within (fun () -> Cmd_fix.march_files_under dir)) [ "foo.march" ];
+  acyclic "Cmd_audit.march_files_under" (within (fun () -> Cmd_audit.march_files_under dir)) [ "foo.march" ];
+  acyclic "Topology.find_march_files" (within (fun () -> Topology.find_march_files dir)) [ "foo.march" ];
+  acyclic "Resolver_api_surface.march_files_under"
+    (within (fun () -> Resolver_api_surface.march_files_under dir)) [ "foo.march" ];
+  acyclic "Resolver_cas_package.collect_files"
+    (List.map (fun r -> Filename.concat dir r) (within (fun () -> Resolver_cas_package.collect_files dir)))
+    [ "foo.march" ];
+  acyclic "Archive_store.walk_dirs" (within (fun () -> Archive_store.walk_dirs [] dir)) [ "sub_dir" ];
+  acyclic "Cmd_search.collect_dirs" (within (fun () -> Cmd_search.collect_dirs [] dir)) [ "sub_dir" ];
+  Unix.mkdir (Filename.concat dir "src") 0o755;
+  Unix.symlink ".." (Filename.concat dir "src/up");
+  (* Walked from src/: `up` reaches the project root, which is not on that
+     walk's path, so it is entered once; inside it `src`, `sub` and `again`
+     lead back onto the path and are not. *)
+  Alcotest.(check (list string)) "Cmd_test.project_sources"
+    [ "/src/up/foo.march"; "/src/up/test_foo.march" ]
+    (sorted (fun () -> Cmd_test.project_sources dir));
+  ignore (Sys.command ("rm -rf " ^ Filename.quote dir))
+
 let check_lib proj =
   let lib_dir = Filename.concat proj.Project.root "lib" in
   let files = Cmd_build.find_march_files lib_dir in
@@ -1550,6 +1615,7 @@ let () =
   Alcotest.run "build_check" [
     "forge check", [
       Alcotest.test_case "clean lib project passes"          `Quick test_check_clean_lib;
+      Alcotest.test_case "directory walks stop at symlink cycles" `Quick test_walks_stop_at_symlink_cycles;
       Alcotest.test_case "broken orphan in lib fails check"  `Quick test_check_catches_broken_orphan_in_lib;
       Alcotest.test_case "multiple clean files pass"         `Quick test_check_passes_with_multiple_clean_files;
       Alcotest.test_case "empty lib/ errors"                 `Quick test_check_empty_lib_fails;

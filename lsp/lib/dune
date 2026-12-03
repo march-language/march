@@ -3,6 +3,7 @@
  (ocamlopt_flags (:standard -w -7))
  (flags (:standard -w -7))
  (libraries
+  march_fswalk
   march_ast
   march_parser
   march_lexer

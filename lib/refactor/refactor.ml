@@ -20,7 +20,10 @@ let discover_march_files root : string list =
     || name = "_build_wt" || (String.length name > 0 && name.[0] = '.')
   in
   let acc = ref [] in
-  let rec walk dir =
+  let rec walk ancestors dir =
+    match March_fswalk.Fswalk.enter ancestors dir with
+    | None -> ()
+    | Some ancestors ->
     match Sys.readdir dir with
     | exception _ -> ()
     | entries ->
@@ -28,12 +31,12 @@ let discover_march_files root : string list =
       Array.iter (fun name ->
           let path = Filename.concat dir name in
           if (try Sys.is_directory path with _ -> false) then
-            (if not (skip name) then walk path)
+            (if not (skip name) then walk ancestors path)
           else if Filename.check_suffix name ".march" then
             acc := path :: !acc)
         entries
   in
-  walk root;
+  walk March_fswalk.Fswalk.root root;
   List.rev !acc
 
 let read_file path =
