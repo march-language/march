@@ -1071,6 +1071,132 @@ let compile_entry ~lib_path_env ~ffi_flags ~output ~release ~dump_phases ?target
   let (e, w) = count_diagnostics content in
   (rc, e, w)
 
+(** [text] with every occurrence of [sub] replaced by [by]. *)
+let replace_all ~sub ~by text =
+  let n = String.length text and k = String.length sub in
+  if k = 0 then text
+  else begin
+    let b = Buffer.create n in
+    let rec go i =
+      if i > n - k then Buffer.add_substring b text i (n - i)
+      else if String.sub text i k = sub then (Buffer.add_string b by; go (i + k))
+      else (Buffer.add_char b text.[i]; go (i + 1))
+    in
+    go 0;
+    Buffer.contents b
+  end
+
+(** A compile running in the background (see [start_compile]). *)
+type compile_job = {
+  cj_pid : int;
+  cj_out : string;          (* its captured stdout *)
+  cj_err : string;          (* its captured stderr *)
+  cj_staging : string;      (* the directory it writes its output into *)
+  cj_output_dir : string;   (* where a successful build's files go *)
+}
+
+let staging_prefix = ".forge-compile."
+
+let rm_rf path = ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote path)))
+
+(** Remove staging directories left by a forge that died mid-build: those
+    whose pid is no longer running. *)
+let sweep_stale_staging dir =
+  let entries = try Sys.readdir dir with Sys_error _ -> [||] in
+  Array.iter (fun name ->
+      let pl = String.length staging_prefix in
+      if String.length name > pl && String.sub name 0 pl = staging_prefix then
+        match int_of_string_opt (String.sub name pl (String.length name - pl)) with
+        | Some pid when pid <> Unix.getpid () ->
+          let alive =
+            try Unix.kill pid 0; true
+            with Unix.Unix_error (Unix.ESRCH, _, _) -> false | Unix.Unix_error _ -> true in
+          if not alive then rm_rf (Filename.concat dir name)
+        | _ -> ())
+    entries
+
+(** Start [compile_command] in the background, its stdout and stderr captured
+    to files and its output written into a staging directory next to
+    [output] ([<dir>/.forge-compile.<pid>/<basename>]), so a compile that is
+    stopped or fails never touches the previous build.  [finish_compile]
+    moves a successful build's files into place.  Same colour rule as
+    [run_capturing_stderr]. *)
+let start_compile ~lib_path_env ~ffi_flags ~output ~release ~dump_phases ?target ?hcr
+    ~pin_main entry =
+  let output_dir = Filename.dirname output in
+  sweep_stale_staging output_dir;
+  let staging = Filename.concat output_dir (staging_prefix ^ string_of_int (Unix.getpid ())) in
+  rm_rf staging;
+  Project.mkdir_p staging;
+  let staged_output = Filename.concat staging (Filename.basename output) in
+  let cmd =
+    compile_command ~lib_path_env ~ffi_flags ~output:staged_output ~release ~dump_phases
+      ?target ?hcr ~pin_main entry in
+  let color_env = if Unix.isatty Unix.stderr then "MARCH_COLOR=always " else "" in
+  let out = Filename.temp_file "forge_compile" ".out" in
+  let err = Filename.temp_file "forge_compile" ".err" in
+  let fd_out = Unix.openfile out [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
+  let fd_err = Unix.openfile err [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
+  flush stdout; flush stderr;
+  let pid =
+    Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; color_env ^ cmd |]
+      Unix.stdin fd_out fd_err in
+  Unix.close fd_out;
+  Unix.close fd_err;
+  { cj_pid = pid; cj_out = out; cj_err = err; cj_staging = staging; cj_output_dir = output_dir }
+
+let rec wait_job pid =
+  match Unix.waitpid [] pid with
+  | (_, Unix.WEXITED n) -> n
+  | (_, (Unix.WSIGNALED _ | Unix.WSTOPPED _)) -> 255
+  | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait_job pid
+
+let read_and_remove path =
+  let s = try Project.read_file path with Sys_error _ -> "" in
+  (try Sys.remove path with Sys_error _ -> ());
+  s
+
+(** Stop a background compile: its children first (the shell may not have
+    exec'd [march]), then the shell.  Its output and staging are discarded. *)
+let cancel_compile job =
+  ignore (Sys.command (Printf.sprintf "pkill -TERM -P %d 2>/dev/null" job.cj_pid));
+  (try Unix.kill job.cj_pid Sys.sigterm with Unix.Unix_error _ -> ());
+  ignore (wait_job job.cj_pid);
+  ignore (read_and_remove job.cj_out);
+  ignore (read_and_remove job.cj_err);
+  rm_rf job.cj_staging
+
+(** Wait for a background compile, print what it printed (stdout, then its
+    stderr), and on success move every file it wrote into the output
+    directory.  Returns [(exit_code, n_errors, n_warnings)] like
+    [compile_entry]. *)
+let finish_compile job =
+  let rc = wait_job job.cj_pid in
+  (* The compiler names its output (`compiled <path>`): name the real one,
+     not the staging directory it wrote into. *)
+  let unstage =
+    let from = job.cj_staging ^ Filename.dir_sep and into = job.cj_output_dir ^ Filename.dir_sep in
+    fun text -> replace_all ~sub:from ~by:into text in
+  let out = unstage (read_and_remove job.cj_out) in
+  let err = unstage (read_and_remove job.cj_err) in
+  output_string stdout out; flush stdout;
+  output_string stderr err; flush stderr;
+  let moved =
+    rc <> 0 ||
+    (let entries = try Sys.readdir job.cj_staging with Sys_error _ -> [||] in
+     Array.for_all (fun name ->
+         let src = Filename.concat job.cj_staging name
+         and dst = Filename.concat job.cj_output_dir name in
+         if Sys.file_exists dst && Sys.is_directory dst then rm_rf dst;
+         try Sys.rename src dst; true
+         with Sys_error msg ->
+           Printf.eprintf "forge: cannot move %s into place: %s\n%!" src msg;
+           false)
+       entries) in
+  rm_rf job.cj_staging;
+  let (e, w) = count_diagnostics err in
+  ((if moved then rc else 1), e, w)
+
 (** Find files matching a given extension under [dir], recursively. *)
 let find_files_with_ext ext dir =
   let rec walk acc d =
@@ -1369,10 +1495,10 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
         match Project.entry ~js:(match target with Some ("js" | "javascript") -> true | _ -> false) proj with
         | Error e -> Error e
         | Ok entry_path ->
-        (* Check every lib/ file individually before compilation so that orphan
-           modules (not imported by the entry) don't silently rot.  This runs
-           before compile_entry so failures report "typecheck failed" rather
-           than a linker or runtime error. *)
+        (* Check every other lib/ file so that orphan modules (not imported
+           by the entry, so never seen by the compile) don't silently rot.
+           It runs alongside the compile (below); a failure is reported as
+           "typecheck failed" and stops the compile. *)
         let orphan_files =
           let abs_entry = try Unix.realpath entry_path with _ -> entry_path in
           List.filter (fun f ->
@@ -1381,13 +1507,19 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
           ) files
         in
         let cache_dir = Filename.concat proj.Project.root (Filename.concat ".forge" "check-cache") in
-        let (orphan_failed, te, tw) = check_all ~lib_path_env ~cache_dir orphan_files in
-        if orphan_failed > 0 then begin
-          print_build_summary ~t0 ~errors:te ~warnings:tw;
-          Error "typecheck failed"
-        end else begin
-          let output =
-            Filename.concat build_dir (proj.Project.name ^ output_suffix ^ output_ext target) in
+        let check () = check_all ~lib_path_env ~cache_dir orphan_files in
+        let check_failed (orphan_failed, te, tw) =
+          if orphan_failed > 0 then begin
+            print_build_summary ~t0 ~errors:te ~warnings:tw;
+            true
+          end else false
+        in
+        let output =
+          Filename.concat build_dir (proj.Project.name ^ output_suffix ^ output_ext target) in
+        (* The steps that must succeed before the compile can start.  When one
+           fails, the check still runs first, as it always did, so a broken
+           orphan is still reported ahead of an FFI or npm error. *)
+        let compile_setup =
           (* FFI shim flags: [[ffi]] C sources/links plus, if declared, a built
              [[ffi.rust]] staticlib archive (shared with [forge test]). *)
           match ffi_flags_full ?target ~release proj with
@@ -1401,7 +1533,13 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
           in
           match npm_result with
           | Error e -> Error e
-          | Ok () ->
+          | Ok () -> Ok ffi_flags
+        in
+        match compile_setup with
+        | Error e ->
+          let r = check () in
+          if check_failed r then Error "typecheck failed" else Error e
+        | Ok ffi_flags ->
           let hcr =
             match proj.Project.project_type, proj.Project.hot_reload with
             | (Project.App | Project.Tool), Some hr ->
@@ -1415,13 +1553,29 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
             | Some f -> f
             | None -> protocol_flags ~root:proj.Project.root (entry_path :: files)
           in
-          let (rc, ce, cw) = compile_entry ~lib_path_env ~ffi_flags:(ffi_flags ^ topology_flags ^ protocol_flags ^ extra_flags) ~output ~release ~dump_phases ?target
-              ?hcr ~pin_main:proj.Project.pin_main entry_path in
-          print_build_summary ~t0 ~errors:(te + ce) ~warnings:(tw + cw);
-          if rc = 0 then begin
-            do_islands ();
-            Ok output
+          (* The orphan check and the compile run at the same time
+             (specs/progress/2026-12-02-forge-build-typechecks-twice.md): the
+             compile starts in the background, writing into a private staging
+             directory, while [check_all] runs.  What is printed, and in what
+             order, is what the two steps printed one after the other: the
+             check's diagnostics, then the compile's.  A failed check stops
+             the compile and leaves the previous build output untouched. *)
+          let job =
+            start_compile ~lib_path_env
+              ~ffi_flags:(ffi_flags ^ topology_flags ^ protocol_flags ^ extra_flags)
+              ~output ~release ~dump_phases ?target ?hcr ~pin_main:proj.Project.pin_main
+              entry_path in
+          let (_, te, tw) as r = check () in
+          if check_failed r then begin
+            cancel_compile job;
+            Error "typecheck failed"
+          end else begin
+            let (rc, ce, cw) = finish_compile job in
+            print_build_summary ~t0 ~errors:(te + ce) ~warnings:(tw + cw);
+            if rc = 0 then begin
+              do_islands ();
+              Ok output
+            end
+            else Error (Printf.sprintf "march compiler exited with code %d" rc)
           end
-          else Error (Printf.sprintf "march compiler exited with code %d" rc)
-        end
     end
