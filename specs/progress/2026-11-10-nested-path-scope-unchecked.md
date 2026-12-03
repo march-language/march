@@ -37,7 +37,9 @@ functions and lets. A nested module declares its own `needs` (an undeclared use 
 `cap_ceiling`), so its own declarations are the whole story.
 
 Red on main: the repro above, and the same with `File.exists` in a nested module and in a
-nested actor handler, passed `--check`. Now each is `cap_scope_violation` ("... which is
+nested actor handler, passed `--check` (re-run with this branch's tests on main 7bb13f328:
+"a nested module is judged by its own scope" fails, "should have been rejected but was
+accepted"). Now each is `cap_scope_violation` ("... which is
 outside it"); `test/test_cap_scope.ml` "a nested module is judged by its own scope", and
 `test/test_cap_mode_parity.ml` runs `path_scope` under `march check` and in the REPL (both
-skips, which pointed here, removed).
+skips, which pointed here, removed). No run-time cost: a compile-time check.

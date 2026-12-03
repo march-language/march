@@ -100,6 +100,17 @@ IO.FileRead("/nonexistent-march-scope/../etc/hosts") refused by module Lib's nee
 ...
 ```
 
+**Red step, on `origin/main` 7bb13f328** (this branch's tests, main's compiler, runtime and
+stdlib): `mod_scope_computed_refused` printed `read` / `allowed (no such file)` /
+`allowed (no such file)` / `allowed` ... in the interpreter, JIT, compiled code and the
+REPL: every computed path outside `Lib`'s scope was performed.
+
+**Cost** (compiled `--opt 2`, macOS arm64, 200k computed-path `File.exists` calls in a
+module scoped to `/tmp/`, best of 3): 1.4 µs before (unchecked: the hole) and 9.9 µs after;
+the check is a C parse of the module's needs text plus the target's `lstat` walk (see
+`2026-11-17-ocap-path-scope-realpath.md`). Only modules with a scoped path line and a
+computed path pay it; every other module is left physically unchanged.
+
 Not covered (documented in `specs/lang/capabilities.md`): a path reached through a function
 written in another module or through a function value is that module's (or that value's)
 operation, by §4's charging rule. Host scopes on a module line have no such gap: a computed
