@@ -61,6 +61,16 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge fix` writes a capture set on an arrow without widening the values inside it.** For a
+  public function returning a closure over a type that holds functions (a plug,
+  `fn serve(cfg) : Conn -> Conn`), the `capture_exceeds_signature` fix wrote
+  `(Conn -> Conn needs IO.FileRead)`, which also made both `Conn`s capture `IO.FileRead`, so
+  every function taking a bare `Conn` refused the plug's result and the fix was only offered as
+  a guess. It now writes `((Conn needs ()) -> (Conn needs ()) needs IO.FileRead)`, leaving a
+  position bare only where the body's value there does reach the set
+  (`((Conn needs ()) -> Conn needs IO)`). The `capture_into_pure` fix on a callback parameter
+  does the same (`p : (Conn needs ()) -> (Conn needs ()) needs c`).
+
 - **Security: run-time path scopes follow symbolic links, and a module's own path scope is
   enforced.** A path target was matched against its scope lexically, so a symbolic link inside
   `IO.FileRead("/srv/")` that points at `/etc/passwd`, a dangling link (a write creates the file

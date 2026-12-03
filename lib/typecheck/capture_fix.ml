@@ -115,6 +115,23 @@ let param_type_end ~(name : Ast.span) ~(text : string) : Ast.span option =
     Option.map (at name.Ast.file) !found
   | _ -> None
 
+(* A parameter's whole written type, when it is on one line: from the first
+   character after its `:` to [param_type_end]. *)
+let param_type_span ~(name : Ast.span) ~(text : string) : Ast.span option =
+  match lines name.Ast.file, param_type_end ~name ~text with
+  | Some ls, Some e ->
+    let colon = ref None in
+    scan ls (name.Ast.end_line, name.Ast.end_col) (fun p ch ->
+        if ch = ':' then (colon := Some p; false) else ch = ' ' || ch = '\t');
+    (match !colon with
+     | Some (l, c) ->
+       let l, c = trim_front ls (l, c + 1) in
+       if l = e.Ast.start_line && c <= e.Ast.start_col then
+         Some { e with Ast.start_line = l; start_col = c }
+       else None
+     | None -> None)
+  | _ -> None
+
 type header = {
   h_file : string;
   h_params_end : pos;  (** just after the parameter list's `)` *)
@@ -211,6 +228,17 @@ let insert_in ~(start : Ast.span) (text : string) (p : Ast.span) (ins : string) 
     else None
   else None
 
+(* [text] with the span [p] replaced by [ins], where [text] starts at
+   [start] and [p] is on its line. *)
+let replace_in ~(start : Ast.span) (text : string) (p : Ast.span) (ins : string) : string option =
+  if p.Ast.start_line = start.Ast.start_line && p.Ast.end_line = p.Ast.start_line
+     && start.Ast.start_line = start.Ast.end_line then
+    let k = p.Ast.start_col - start.Ast.start_col and e = p.Ast.end_col - start.Ast.start_col in
+    if k >= 0 && k <= e && e <= String.length text then
+      Some (String.sub text 0 k ^ ins ^ String.sub text e (String.length text - e))
+    else None
+  else None
+
 (* The [n]th fresh capture variable name ([n] from 0): `c`, `c2`, `c3`, …,
    skipping [taken]. *)
 let fresh_var (taken : string list) (n : int) : string =
@@ -219,3 +247,106 @@ let fresh_var (taken : string list) (n : int) : string =
     if List.mem v taken then go (i + 1) k else if k = 0 then v else go (i + 1) (k - 1)
   in
   go 1 n
+
+(* ── the narrow form of a set written on an arrow ───────────────────────── *)
+
+(* A set written on an arrow is the nearest one above every position inside
+   it, so `(Conn -> Conn needs S)` also says both `Conn`s may capture [S]
+   (8c-2): a caller then refuses the closure's result wherever a bare `Conn`
+   is expected.  The narrow form writes `needs ()` on each position inside
+   the arrow that can hold a function value and is not one the inference
+   says carries the set, so the set describes what the closure itself
+   reaches: `((Conn needs ()) -> (Conn needs ()) needs S)`.
+
+   A position's [role] is whether the function being fixed hands its value
+   out ([`Out]: what a returned closure returns, what the function passes to
+   a callback parameter) or receives it from outside ([`In]: what a returned
+   closure is given, what a callback parameter returns).  [keeps v] says the
+   set must stay on the out position whose own set is [v]; an in position is
+   given `needs ()` unless [keeps_in v] (by default never: nothing in the
+   body says what outside code will hand it). *)
+
+module T = Capture_ty
+
+let own_set (t : T.t) : T.svar option =
+  match t with T.Arrow (_, _, v) | T.Con (_, _, Some v) -> Some v | _ -> None
+
+let unhole (t : T.t) : T.t = match t with T.Hole { h_ty = Some t; _ } -> t | t -> t
+
+exception Unprintable
+
+(* [w] as source, as written (no position changed). *)
+let rec plain_text (w : Ast.ty) : string =
+  match w with
+  | Ast.TyCon (n, []) -> n.Ast.txt
+  | Ast.TyCon (n, args) -> n.Ast.txt ^ "(" ^ String.concat ", " (List.map plain_text args) ^ ")"
+  | Ast.TyVar n -> n.Ast.txt
+  | Ast.TyArrow (a, b) -> arrow_param a ^ " -> " ^ plain_text b
+  | Ast.TyTuple ts -> "(" ^ String.concat ", " (List.map plain_text ts) ^ ")"
+  | Ast.TyRecord fs ->
+    "{ " ^ String.concat ", " (List.map (fun ((n : Ast.name), t) -> n.Ast.txt ^ " : " ^ plain_text t) fs) ^ " }"
+  (* a set inside a type's parentheses or a tuple must be parenthesised *)
+  | Ast.TyNeeds (t, es) -> "(" ^ plain_text t ^ " needs " ^ Ast.show_needs es ^ ")"
+  | Ast.TyLinear (Ast.Linear, t) -> "linear " ^ plain_text t
+  | Ast.TyLinear (Ast.Affine, t) -> "affine " ^ plain_text t
+  | Ast.TyLinear (_, t) -> plain_text t
+  | Ast.TyScoped t -> "scoped " ^ plain_text t
+  | Ast.TyNat n -> string_of_int n
+  | Ast.TyNatOp _ | Ast.TyChan _ | Ast.TyRefine _ -> raise Unprintable
+
+(* An arrow's parameter: parenthesised when it is itself an arrow. *)
+and arrow_param (a : Ast.ty) : string =
+  match a with Ast.TyArrow _ -> "(" ^ plain_text a ^ ")" | a -> plain_text a
+
+(* The narrow text of a bare written type [w] whose capture shape is [t],
+   the value the caller writes a set on, or [None] when no position inside
+   it needs `needs ()` (the caller keeps the text as written) or it cannot
+   be printed back. *)
+let narrow ?(keeps_in = fun _ -> false) ~(keeps : T.svar -> bool) ~(top_role : [ `In | `Out ]) (w : Ast.ty) (t : T.t)
+  : string option =
+  let changed = ref false in
+  let flip = function `In -> `Out | `Out -> `In in
+  (* Whether the set must stay on a position: its own set does, or one of
+     the positions inside it with the same role does (a value that holds a
+     capturing one captures too). *)
+  let rec stays role (t : T.t) : bool =
+    let t = unhole t in
+    (match own_set t with Some v -> if role = `Out then keeps v else keeps_in v | None -> false)
+    ||
+    match t with
+    | T.Arrow (a, b, _) -> stays (flip role) a || stays role b
+    | T.Con (_, ts, _) | T.Tuple ts -> List.exists (stays role) ts
+    | T.Record fs -> List.exists (fun (_, x) -> stays role x) fs
+    | _ -> false
+  in
+  let narrowed role (t : T.t) = own_set (unhole t) <> None && not (stays role t) in
+  (* [w] at a position inside the set *)
+  let rec pos role (w : Ast.ty) (t : T.t) : string =
+    match w with
+    (* a set written here already bounds everything inside it *)
+    | Ast.TyNeeds _ | Ast.TyVar _ -> plain_text w
+    | Ast.TyLinear (l, w') ->
+      (match l with Ast.Linear -> "linear " | Ast.Affine -> "affine " | _ -> "") ^ pos role w' t
+    | Ast.TyScoped w' -> "scoped " ^ pos role w' t
+    | _ when narrowed role t ->
+      changed := true;
+      "(" ^ plain_text w ^ " needs ())"
+    | _ -> inside role w t
+  (* [w]'s own text, each position inside it narrowed *)
+  and inside role (w : Ast.ty) (t : T.t) : string =
+    match w, unhole t with
+    | Ast.TyArrow (a, b), T.Arrow (ta, tb, _) ->
+      let r = flip role in
+      (match a with
+       | Ast.TyArrow _ when not (narrowed r ta) -> "(" ^ inside r a ta ^ ")"
+       | _ -> pos r a ta)
+      ^ " -> " ^ pos role b tb
+    | Ast.TyCon (n, ws), T.Con (_, ts, _) when ws <> [] && List.length ws = List.length ts ->
+      n.Ast.txt ^ "(" ^ String.concat ", " (List.map2 (pos role) ws ts) ^ ")"
+    | Ast.TyTuple ws, T.Tuple ts when List.length ws = List.length ts ->
+      "(" ^ String.concat ", " (List.map2 (pos role) ws ts) ^ ")"
+    | _ -> plain_text w
+  in
+  match (try Some (inside top_role w t) with Unprintable -> None) with
+  | Some s when !changed -> Some s
+  | _ -> None

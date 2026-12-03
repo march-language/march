@@ -2582,8 +2582,21 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
   in
   (* The edit giving parameter [i] the variable [v], with the signature as it
      reads afterwards (for the help line). *)
-  let param_edit (g : signature) (i : int) (v : string) : (Ast.span * string * string option) option =
+  let param_edit ?narrowed (g : signature) (i : int) (v : string) : (Ast.span * string * string option) option =
+    let text = match List.nth_opt g.g_params i with Some (n, _) -> n | None -> "" in
     match List.nth_opt g.g_pspans i with
+    | Some name when name <> Ast.dummy_span && narrowed <> None
+                     && Capture_fix.param_type_span ~name ~text <> None ->
+      (* the narrow form replaces the whole written type (see [param_narrow]) *)
+      Option.map
+        (fun at ->
+           let ins = Option.get narrowed ^ " needs " ^ v in
+           let shown =
+             Option.bind (Capture_fix.params_text ~params:g.g_params_span) (fun text ->
+                 Capture_fix.replace_in ~start:g.g_params_span text at ins)
+           in
+           (at, ins, Option.map (fun t -> "fn " ^ g.g_name.Ast.txt ^ t) shown))
+        (Capture_fix.param_type_span ~name ~text)
     | Some name when name <> Ast.dummy_span ->
       Option.map
         (fun at ->
@@ -2664,6 +2677,24 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
     in
     if S.covers ~sup:b.b_set got && carried = [] then None else Some (got, carried)
   in
+  (* Parameter [i]'s written type in the narrow form its fix writes the
+     variable on ([Capture_fix.narrow]): a position inside it that the body
+     hands to the callback keeps the variable when the body's value there
+     reaches something; one the caller supplies (what the callback returns)
+     is narrowed unless some call site passes an argument that captures
+     somewhere inside it (a nested bound does not say where, so then none
+     of the caller's positions is narrowed). *)
+  let param_narrow (key : string) (g : signature) (i : int) : string option =
+    match first_scheme key, List.nth_opt g.g_params i with
+    | Some sc, Some (_, Some w) ->
+      Option.bind (List.nth_opt sc.sc_params i) (fun p ->
+          let supplied =
+            List.exists (fun (b : bound) -> b.b_sig = Some (key, i) && (not b.b_top) && verdict b <> None) st.bounds
+          in
+          Capture_fix.narrow ~keeps_in:(fun _ -> supplied) ~keeps:(fun v -> not (S.is_empty (get local v)))
+            ~top_role:`In w p)
+    | _ -> None
+  in
   (* The bare parameters each public function's fix gives a variable: those
      a capturing value reaches anywhere in the program.  One fix per
      function, the same from every call site, so its edits never collide. *)
@@ -2697,7 +2728,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
         List.map
           (fun i ->
              match param_var key g i with
-             | Some v -> Option.map (fun (at, ins, _) -> (i, v, at, ins)) (param_edit g i v)
+             | Some v -> Option.map (fun (at, ins, _) -> (i, v, at, ins)) (param_edit ?narrowed:(param_narrow key g i) g i v)
              | None -> None)
           idx
       in
@@ -2758,7 +2789,8 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
          let edit =
            match sig_ with
            | Some (key, i, g) when b.b_bare && b.b_top ->
-             Option.bind (param_var key g i) (fun v -> Option.map (fun e -> (v, e)) (param_edit g i v))
+             Option.bind (param_var key g i) (fun v ->
+                 Option.map (fun e -> (v, e)) (param_edit ?narrowed:(param_narrow key g i) g i v))
            | _ -> None
          in
          let fix =
@@ -2922,6 +2954,16 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                    match written_top w, Option.bind (Capture_fix.header ~params:g.g_params_span) Capture_fix.result_type,
                          inferred_set () with
                    | None, Some (t, sp), Some set ->
+                     (* The set describes what the closure reaches: each
+                        position inside it that can hold a function value
+                        gets `needs ()`, unless the body hands out a value
+                        there that reaches a scope or runs a parameter (see
+                        [Capture_fix.narrow]). *)
+                     let param_ins = List.concat_map (inputs ~neg:true) sc.sc_params in
+                     let keeps v =
+                       (not (S.is_empty (get local v))) || List.exists (fun (u, _) -> List.mem u param_ins) (back v)
+                     in
+                     let t = Option.value ~default:t (Capture_fix.narrow ~keeps ~top_role:`Out w sc.sc_result) in
                      let text = Printf.sprintf "(%s needs %s)" t set in
                      let res = March_errors.Errors.FReplace { span = sp; text } in
                      (* A set naming a pending parameter variable needs that
