@@ -60,6 +60,13 @@ git log is authoritative for exact commits.
   a path the module's code computes is now checked against the module's own scope where it
   is used (`Err(CapError(..., ByModNeeds("Lib"), ...))`), and the literal check reads the
   module's own `needs` in every function, actor handler, impl method and test.
+- **An app's root module no longer reorders its other modules wrongly.** When a project has a
+  root module named like its namespace (`mod App` in `lib/app.march`), a qualified call such as
+  `App.Config.port()` also counted as a dependency on `App`. In a `forge test` build that false
+  dependency could put a module's callers ahead of the module, so an unannotated polymorphic
+  function got its type fixed by the first caller and later callers failed with `type_mismatch`;
+  `forge build` of the same project was clean. A qualified name now depends only on the module
+  that defines it.
 - **Security: the actor name registry is checked at run time.** `Actor.register`,
   `Actor.unregister`, `Actor.whereis` and `Actor.registered` were judged against
   `IO.Registry` at compile time only, so a narrowed launch (`MARCH_GRANT` without
@@ -75,6 +82,14 @@ git log is authoritative for exact commits.
   about 15 ns per operation when no scope is in force. The stdlib-only error for
   `task_spawn_link` no longer suggests `Task.async`, which links nothing: it says there is
   no replacement, since only the interpreter links a task to an actor.
+- **`forge build` and `forge check` no longer re-run the check when nothing changed and it only
+  had warnings.** forge cached a check only when it printed no errors and no warnings, so a
+  project with one warning re-checked every file on every build. A passing check is now cached
+  with its diagnostics, which a repeat build prints again with the same counts; a check with
+  errors still runs every time. A no-change `forge build` of forgepm drops from 22-53 s to
+  0.5-0.7 s. The cache key now also covers every source on the library path, so editing a
+  `path = "..."` dependency in place re-checks (it used to be skipped). `forge new` adds
+  `/.forge/check-cache/` to `.gitignore`; a project that commits that directory can delete it.
 - `march check` and `forge build` on multi-file projects no longer re-parse every library file
   once per checked file. Checking forgepm's 77 files drops from 82 s to 9 s, with the same
   output. `MARCH_NO_RESOLVER_CACHE=1` turns the cache off.

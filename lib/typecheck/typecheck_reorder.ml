@@ -93,27 +93,44 @@ let dependency_order_dfn_run (run : Ast.decl list) : Ast.decl list =
 (* Collect the set of module-name prefixes referenced (qualified) anywhere in a
    list of declarations: qualified function/value uses ("Mod.f"), qualified
    constructors ("Mod.Ctor") and qualified type names ("Mod.T").  Used to order
-   sibling modules so a module is checked AFTER the modules it depends on. *)
-let module_refs_in_decls (decls : Ast.decl list) : StringSet.t =
+   sibling modules so a module is checked AFTER the modules it depends on.
+
+   With [~within] (the sibling-module names), each reference records only the
+   LONGEST of its prefixes that is in [within] — the module that owns the name —
+   rather than every prefix.  Without it, every dotted prefix is returned. *)
+let module_refs_in_decls ?within (decls : Ast.decl list) : StringSet.t =
   let acc = ref StringSet.empty in
   let add (s : string) =
-    (* Record EVERY dotted prefix, not just the first segment: a sibling
+    (* Consider EVERY dotted prefix, not just the first segment: a sibling
        module can itself have a dotted name (`mod Depot.Schema`), so a
        reference "Depot.Schema.define" depends on "Depot.Schema", not only
-       on "Depot" (often an empty namespace container).  The caller
-       intersects with the actual sibling-name set, so non-module prefixes
-       are dropped.  First-segment-only extraction left dotted siblings
-       unordered relative to their callers, and every caller then unified
-       against one shared pass-1 Mono placeholder — the first call site
-       pinned the parameter types for all the others. *)
-    let rec go i =
+       on "Depot" (often an empty namespace container).  First-segment-only
+       extraction left dotted siblings unordered relative to their callers,
+       and every caller then unified against one shared pass-1 Mono
+       placeholder — the first call site pinned the parameter types for all
+       the others.
+
+       But keep only the longest prefix that names a sibling.  Recording all
+       of them made "App.Config.port" depend on a root module literally named
+       `App` as well as on `App.Config`.  A root module typically reaches
+       every other module, so that false edge sent the ordering DFS from
+       `App.Repo` through `App` to `App.Repo`'s own callers, which were then
+       emitted (and checked) before `App.Repo` — the same placeholder pinning
+       as above (forgepm's `forge test` build, after `Config` became
+       `Forgepm.Config`). *)
+    let rec go i found =
       match String.index_from_opt s i '.' with
       | Some j when j > 0 ->
-        acc := StringSet.add (String.sub s 0 j) !acc;
-        go (j + 1)
-      | _ -> ()
+        let p = String.sub s 0 j in
+        (match within with
+         | None -> acc := StringSet.add p !acc; go (j + 1) found
+         | Some names ->
+           go (j + 1) (if StringSet.mem p names then Some p else found))
+      | _ -> found
     in
-    go 0
+    match go 0 None with
+    | Some p -> acc := StringSet.add p !acc
+    | None -> ()
   in
   let rec ty (t : Ast.ty) =
     match t with
@@ -401,7 +418,8 @@ let dependency_order_dmod_run (run : Ast.decl list) : Ast.decl list =
         Hashtbl.replace base_deps modname
           (StringSet.remove modname
              (StringSet.inter name_set
-                (StringSet.union (module_refs_in_decls decls) (hard_deps_of decls)))))
+                (StringSet.union (module_refs_in_decls ~within:name_set decls)
+                   (hard_deps_of decls)))))
       info;
     let import_deps : (string, StringSet.t) Hashtbl.t = Hashtbl.create 16 in
     List.iter (fun (modname, (decls, _)) ->
