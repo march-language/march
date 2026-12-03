@@ -489,3 +489,24 @@ Reading it:
 - **Together**, an edit costs about the check and a no-change build about half a second. What is
   left per edit is the check itself: typecheck plus the two lowerings for contracts and
   capabilities, repeating front-end work the compile also does.
+
+## 17. forgepm with both forge fixes merged (2026-12-03)
+
+§16 timed A and B each against the `main` of its day, at load average ~30-90. This re-times them
+together: forge built from `main` at `55da69dff` (both #1395 and #1398 merged) against forge built
+before either. Same setup otherwise (forgepm `a7f7895`, compiler `69902fb8` plus `ac317d9a`, z3 on,
+`--opt 0`, the logging `march`). The two forges ran interleaved in one session at load average
+~4-8, so these numbers are steadier than §16's.
+
+| | before both | `main` (A + B) |
+|---|---|---|
+| one-line edit, run 1 | 20.73 s (check 11.6, compile 8.4) | 12.83 s (check 12.3, compile 8.9) |
+| one-line edit, run 2 | 21.01 s (check 11.9, compile 8.6) | 12.93 s (check 12.4, compile 8.9) |
+| one-line edit, run 3 | 21.26 s (check 12.1, compile 8.7) | 12.88 s (check 12.4, compile 8.9) |
+| nothing changed | 12.80 / 12.63 s (check ~12.1, compile 0.14) | 0.35 / 0.34 s (compile 0.12) |
+
+Reading it:
+- **An edit costs the check alone**: ~12.9 s against ~21 s, the compile running underneath it.
+  Running alongside the compile costs the check about 0.3-0.5 s.
+- **A no-change build is forge's overhead plus the compile's cache hit**, ~0.35 s against ~12.7 s.
+- The next per-edit cost is still the check itself, as §16 says.
