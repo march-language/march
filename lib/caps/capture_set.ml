@@ -25,6 +25,7 @@ let unknown_origin : t = { sc = Unknown; nm = [ origin_mark ] }
 let has_unknown_origin (t : t) : bool = List.mem origin_mark t.nm
 let names (t : t) : name list = List.filter (fun n -> n <> origin_mark) t.nm
 let without_names (t : t) : t = { t with nm = [] }
+let only_names (t : t) : t = { sc = Set []; nm = names t }
 let merge_names (a : name list) (b : name list) : name list =
   if b = [] then a else if a = [] then b else List.sort_uniq (fun x y -> compare (x.id, x.label) (y.id, y.label)) (a @ b)
 

@@ -61,6 +61,16 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A dependency's capture errors no longer depend on how it is called.** What a caller passed
+  to a parameter a public signature writes, or to a parameter of a function value returned
+  through a written result type (`: ((Conn needs ()) -> Conn)`), flowed on into the callee's
+  body, so a dependency whose own check was clean could fail inside its own files in one app
+  and not another. The body is now checked once, against its signature (a written input is
+  what the signature lets in), and a caller that passes more is told at its own call:
+  `capture_into_pure` / `capture_exceeds_param`, including the new "`Dep.plug` returns a
+  function that takes a `Conn` that captures nothing, but it is given one that captures `IO`".
+  A caller can be rejected where it was accepted before when it passes a returned function
+  more than its written parameter allows.
 - **Security: run-time path scopes follow symbolic links, and a module's own path scope is
   enforced.** A path target was matched against its scope lexically, so a symbolic link inside
   `IO.FileRead("/srv/")` that points at `/etc/passwd`, a dangling link (a write creates the file

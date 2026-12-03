@@ -37,6 +37,10 @@ type edge = {
   names : bool;  (** false: tracked names do not travel along it *)
   narrow : S.t option;  (** the source is narrowed by this before it flows *)
   ground_only : bool;  (** an instantiation's link back to its scheme *)
+  written_in : bool;
+      (** an instance's link back to an input position its public signature
+          writes (see [finish_inst]): in the solve the body's checks read, only
+          tracked names travel along it *)
   ewhy : reason option;
 }
 
@@ -92,6 +96,9 @@ type bound = {
   b_sig : (string * int) option;  (** the callee's signature key and the parameter's index *)
   b_top : bool;  (** the parameter's own set, not one inside its type *)
   b_owner : string;  (** the function the value is passed from *)
+  b_returned : bool;
+      (** a parameter of the function value a public function returns: [b_at]
+          is the call that returned it, [b_param] the written type's name *)
 }
 
 type store = {
@@ -125,11 +132,14 @@ let add_const (st : store) ?why (v : svar) (c : S.t) : unit =
     | None -> ()
   end
 
-let add_edge (st : store) ?narrow ?(ground_only = false) ?(names = true) ?why (u : svar) (v : svar) : unit =
+let add_edge (st : store) ?narrow ?(ground_only = false) ?(written_in = false) ?(names = true) ?why (u : svar) (v : svar) : unit =
   if u <> v then begin
     let es = Option.value ~default:[] (Hashtbl.find_opt st.succ u) in
-    if not (List.exists (fun e -> e.dst = v && e.narrow = narrow && e.ground_only = ground_only && e.names = names) es) then
-      Hashtbl.replace st.succ u ({ dst = v; names; narrow; ground_only; ewhy = why } :: es)
+    if not
+         (List.exists
+            (fun e -> e.dst = v && e.narrow = narrow && e.ground_only = ground_only && e.written_in = written_in && e.names = names)
+            es)
+    then Hashtbl.replace st.succ u ({ dst = v; names; narrow; ground_only; written_in; ewhy = why } :: es)
   end
 
 let add_unknown (st : store) (v : svar) ~(cause : string) (sp : Ast.span) : unit =
@@ -141,8 +151,10 @@ let add_unknown (st : store) (v : svar) ~(cause : string) (sp : Ast.span) : unit
   add_const st v S.unknown ~why:{ why = "not tracked: " ^ cause; rspan = sp }
 
 (* The least solution reachable from [seeds], over plain and narrowing
-   edges, and over the grounding edges too when [ground]. *)
-let solve (st : store) ~(ground : bool) (seeds : svar list) : (svar, S.t) Hashtbl.t =
+   edges, and over the grounding edges too when [ground].  With [~body], what
+   a caller passes to a position a public signature writes stays out of the
+   callee's body: the solve the body's own checks read. *)
+let solve ?(body = false) (st : store) ~(ground : bool) (seeds : svar list) : (svar, S.t) Hashtbl.t =
   let value : (svar, S.t) Hashtbl.t = Hashtbl.create 256 in
   let get v = Option.value ~default:S.empty (Hashtbl.find_opt value v) in
   let work = Queue.create () in
@@ -161,6 +173,7 @@ let solve (st : store) ~(ground : bool) (seeds : svar list) : (svar, S.t) Hashtb
       (fun e ->
          if ground || not e.ground_only then begin
            let incoming = match e.narrow with Some by -> S.narrow cu ~by | None -> cu in
+           let incoming = if body && e.written_in then S.only_names incoming else incoming in
            let incoming =
              if e.names && not (Hashtbl.mem st.effects e.dst) then incoming else S.without_names incoming
            in
@@ -209,6 +222,11 @@ type scheme = {
       (** what a caller sees: [sc_bounds] and [sc_flows] with each position
           the public signature writes taken as written (see [written_view]);
           the checks of the function's own body keep the inferred ones *)
+  sc_written_in : (svar * S.t) list;
+      (** each input position the public signature writes (a parameter's
+          sets, and the parameters of a function value it returns), with the
+          scopes written there: a caller's value is judged against it at the
+          call, so it does not flow on into the body (see [finish_inst]) *)
 }
 
 type fstate = Done of scheme list | Active of active list * int  (** the depth of its group's root frame *)
@@ -763,7 +781,8 @@ let generalise (s : st) (key : string) (value : (svar, S.t) Hashtbl.t) (a : acti
     sc_result_ty = a.a_result_ty;
     sc_kind_params = List.sort_uniq compare a.a_kind_params;
     sc_result = result; sc_own = own; sc_val = a.a_val; sc_iface = iface;
-    sc_bounds = bounds; sc_flows = flows; sc_call_bounds = bounds; sc_call_flows = flows }
+    sc_bounds = bounds; sc_flows = flows; sc_call_bounds = bounds; sc_call_flows = flows;
+    sc_written_in = [] }
 
 type inst = {
   i_fresh : (svar, svar) Hashtbl.t;
@@ -857,7 +876,19 @@ let finish_inst (s : st) (i : inst) (sc : scheme) ~(why : reason) : unit =
   Hashtbl.replace s.store.effects (inst_var s i sc.sc_val) ();
   List.iter (fun (v, c) -> add_const s.store ~why (inst_var s i v) c) sc.sc_call_bounds;
   List.iter (fun (u, v) -> add_edge s.store (inst_var s i u) (inst_var s i v)) sc.sc_call_flows;
-  Hashtbl.iter (fun v v' -> add_edge s.store ~ground_only:true v' v) i.i_fresh
+  (* An input position the public signature writes is held to the written set
+     at the call (rule 2), and the body is checked once against that set (its
+     own written scopes seed it, see [state_of]); what a caller passes there
+     must not reach the body's own checks, or a dependency's body would get
+     errors that depend on how an app uses it.  It still reaches the sets the
+     pass reports for the body's function values (those say what they can do
+     at run time), and tracked handle names still travel either way, so a
+     handle that escapes through the body is still found. *)
+  Hashtbl.iter
+    (fun v v' ->
+       let written_in = List.mem_assoc v sc.sc_written_in in
+       add_edge s.store ~ground_only:true ~written_in v' v)
+    i.i_fresh
 
 (* ── scoped handles: names and escape positions ─────────────────────────── *)
 
@@ -1018,6 +1049,16 @@ let scope_bounds ?(public = false) (w : Ast.ty) (t : T.t) : (svar list * Ast.nee
          | _ -> None)
       (written_positions w t)
 
+(* The parameters of the function value a written result type describes,
+   each with the instance type at that position: [: (A -> B -> C needs S)]
+   gives [A] and [B]. *)
+let rec returned_params (w : Ast.ty) (t : T.t) : (Ast.ty * T.t) list =
+  let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
+  match strip_written w, t with
+  | Ast.TyNeeds (inner, _), _ -> returned_params inner t
+  | Ast.TyArrow (a, b), T.Arrow (pa, pb, _) -> (a, pa) :: returned_params b pb
+  | _ -> []
+
 (* Each set in [t] with whether it is an output of the function ([true]:
    what the function hands out, at [pos]) or an input (what it is given):
    a function's parameter flips the side. *)
@@ -1085,7 +1126,9 @@ let written_view (g : signature) (sc : scheme) : scheme =
                if out && not (S.is_empty c) then (v, c) :: acc else acc)
             tbl []
       in
-      { sc with sc_call_bounds = bounds; sc_call_flows = List.sort_uniq compare (kept @ added) }
+      let written_in = Hashtbl.fold (fun v (es, out) acc -> if out then acc else (v, written_scopes es) :: acc) tbl [] in
+      { sc with sc_call_bounds = bounds; sc_call_flows = List.sort_uniq compare (kept @ added);
+        sc_written_in = List.sort compare written_in }
     end
   end
 
@@ -1123,7 +1166,7 @@ let rec field_bound (s : st) ~(owner : string) ~(field : string) (written : Ast.
        s.store.bounds <-
          { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es; b_at = at;
            b_callee = owner; b_param = field; b_field = true; b_bare = false; b_sig = None; b_top = top;
-           b_owner = "" }
+           b_owner = ""; b_returned = false }
          :: s.store.bounds)
     (scope_bounds written t)
 
@@ -1674,7 +1717,7 @@ and named_value (s : st) (c : ctx) (n : Ast.name) (key : string) : T.t =
                  s.store.bounds <-
                    { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es; b_at = n.Ast.span;
                      b_callee = n.Ast.txt; b_param = fst (List.nth g.g_params i); b_field = false; b_bare = bare;
-                     b_sig = Some (key, i); b_top = top; b_owner = c.owner }
+                     b_sig = Some (key, i); b_top = top; b_owner = c.owner; b_returned = false }
                    :: s.store.bounds)
               (scope_bounds ~public:true w p)
           | None -> ());
@@ -1886,12 +1929,32 @@ and call_named (s : st) (c : ctx) (n : Ast.name) (key : string) (args : Ast.expr
                  s.store.bounds <-
                    { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es;
                      b_at = span_of_expr ae; b_callee = n.Ast.txt; b_param = pname; b_field = false; b_bare = bare;
-                     b_sig = Some (key, k); b_top = top; b_owner = c.owner }
+                     b_sig = Some (key, k); b_top = top; b_owner = c.owner; b_returned = false }
                    :: s.store.bounds)
               (scope_bounds ~public:true w a)
           | _ -> ())
        g.g_params
    | None -> ());
+  (* So is what is passed to a function value the call returns, where the
+     result type writes its parameters (`: ((Conn needs ()) -> Conn)`): the
+     body is checked against those sets, so a caller that passes more is told
+     here, at its own call, and never inside the callee's body. *)
+  (match Hashtbl.find_opt s.sigs key, Hashtbl.find_opt s.states key with
+   | Some ({ g_ret = Some w; _ } as g), Some (Done (_ :: _)) when nargs = List.length g.g_params ->
+     List.iter
+       (fun (pw, pt) ->
+          let thing = match strip_written pw with Ast.TyNeeds (t, _) -> strip_written t | t -> t in
+          let thing = match thing with Ast.TyCon (tn, _) -> T.bare tn.Ast.txt | _ -> "" in
+          List.iter
+            (fun (vs, es, bare, top) ->
+               s.store.bounds <-
+                 { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es; b_at = sp;
+                   b_callee = n.Ast.txt; b_param = thing; b_field = false; b_bare = bare; b_sig = None; b_top = top;
+                   b_owner = c.owner; b_returned = true }
+                 :: s.store.bounds)
+            (scope_bounds ~public:true pw pt))
+       (returned_params w join)
+   | _ -> ());
   (* An open or lookup may return a table populated elsewhere. A concrete
      element type does not determine the capture set of those values. *)
   (match key with
@@ -2120,6 +2183,8 @@ and state_of (s : st) (key : string) : fstate =
              | Some g -> List.map (written_view g) schemes
              | None -> schemes
            in
+           (* The body sees a written input as what the signature lets in. *)
+           List.iter (fun sc -> List.iter (fun (v, c) -> add_const s.store v c) sc.sc_written_in) schemes;
            Hashtbl.replace s.states k (Done schemes);
            Hashtbl.replace s.fn_iface k schemes)
         ((key, acts) :: frame.f_members);
@@ -2332,6 +2397,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
   let all_vars = List.init st.next Fun.id in
   let local = solve st ~ground:false all_vars in
   let ground = solve st ~ground:true all_vars in
+  let ground_body = solve ~body:true st ~ground:true all_vars in
   let get tbl v =
     match Hashtbl.find_opt tbl v with
     | Some x -> x
@@ -2610,6 +2676,23 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
              Some pname
            | _ -> None)
         (List.mapi (fun i p -> (i, p)) sc.sc_params)
+      |> (function
+        | Some _ as found -> found
+        | None ->
+          (* a parameter of the function value it returns, written with a
+             capture variable: named by that variable *)
+          (match g.g_ret with
+           | Some w ->
+             List.find_map
+               (fun (pw, pt) ->
+                  List.find_map
+                    (fun (v, e) ->
+                       match e with
+                       | Some es when v = u -> (match written_vars es with x :: _ -> Some x | [] -> None)
+                       | _ -> None)
+                    (written_positions pw pt))
+               (returned_params w sc.sc_result)
+           | None -> None))
     | _ -> None
   in
   let why_lines (owner : string) (vs : svar list) : string list =
@@ -2652,11 +2735,15 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
   (* A bound's verdict: what the value captures beyond the written set, and
      the caller's parameters with a capture variable whose value reaches it. *)
   let verdict (b : bound) : (S.t * string list) option =
-    let got = S.union_all (List.map (fun v -> S.without_names (get ground v)) b.b_vars) in
+    let got = S.union_all (List.map (fun v -> S.without_names (get ground_body v)) b.b_vars) in
     let carried =
       if b.b_field then []
       else
-        let ins = owner_inputs b.b_owner in
+        let ins =
+          owner_inputs b.b_owner
+          @ List.concat_map (fun sc -> inputs sc.sc_result)
+              (Option.value ~default:[] (Hashtbl.find_opt s.fn_iface b.b_owner))
+        in
         List.sort_uniq compare
           (List.filter_map
              (fun (u, _) -> if List.mem u ins then carried_by b.b_owner u else None)
@@ -2784,7 +2871,40 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                  (quote b.b_callee) thing (quote b.b_param) ]
            | _ -> []
          in
-         if b.b_bare then
+         if b.b_returned then begin
+           let thing =
+             if not b.b_top then "a value"
+             else if b.b_param = "" then "a function"
+             else "a " ^ quote b.b_param
+           in
+           let declared =
+             Option.bind (Hashtbl.find_opt s.sigs (Option.value ~default:"" (resolve s b.b_owner b.b_callee)))
+               (fun g ->
+                  match Capture_fix.params_text ~params:g.g_params_span,
+                        Option.bind (Capture_fix.header ~params:g.g_params_span) Capture_fix.result_type with
+                  | Some ps, Some (ret, _) ->
+                    Some (Printf.sprintf "%s is declared: fn %s%s : %s" (quote b.b_callee) g.g_name.Ast.txt ps ret)
+                  | _ -> None)
+           in
+           let notes = why_lines b.b_owner b.b_vars @ Option.to_list declared in
+           let untracked = "Part of what it captures is not tracked, so it is treated as any authority." in
+           let notes = if b.b_bare && S.is_unknown got then untracked :: notes else notes in
+           if b.b_bare then
+             report "capture_into_pure" b.b_at
+               (Printf.sprintf "%s returns a function that takes %s that captures nothing, but it is given one that captures %s."
+                  (quote b.b_callee) thing what)
+               (notes
+                @ [ Printf.sprintf "If that function should accept %s that captures, give its parameter a capture variable in %s's result type (`needs c`)."
+                      thing (quote b.b_callee) ])
+           else
+             report "capture_exceeds_param" b.b_at
+               (Printf.sprintf "%s returns a function that takes %s that captures at most %s, but it is given one that captures %s."
+                  (quote b.b_callee) thing (quote b.b_written) what)
+               ((if S.is_unknown got then untracked
+                 else "That function may use only what the result type writes for its parameter.")
+                :: notes)
+         end
+         else if b.b_bare then
            report ?fix "capture_into_pure" b.b_at
              (Printf.sprintf "%s of %s takes %s that captures nothing, but this one captures %s." (quote b.b_param)
                 (quote b.b_callee) thing what)
