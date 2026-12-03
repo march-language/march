@@ -17,6 +17,9 @@
 -- This module performs no operation of its own and has no `needs` line.
 
 mod Authority do
+  -- What this module's doctests run under (`march test` launches each
+  -- module's doctests under its own `needs` line).
+  needs IO.Console
 
   -- The run-time authority (ocap phase 4, specs/plans/2026-11-15-ocap-p4-
   -- runtime-plan.md). The current authority is a stack of layers, innermost

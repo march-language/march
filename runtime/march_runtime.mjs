@@ -1100,7 +1100,13 @@ export function march_panic_err(msg) {
 /* try_finally(action, cleanup): action's value; cleanup runs after it
  * returns or throws, and the error goes on (march_try_finally in
  * march_runtime.c).  Both closures take one ignored argument.  An action
- * that returns a promise (an async closure) is cleaned up when it settles. */
+ * that returns a promise (an async closure) is cleaned up when it settles,
+ * and the emitted call awaits it (js_emit's async_action).  The authority
+ * slot is put back then, not when the promise is returned: the action's
+ * code after an `await` still runs under its own authority, and a rejection
+ * after an `await` skipped the restores of the frames it left, so the
+ * cleanup and the caller run under the authority the try_finally was
+ * entered under. */
 export function march_try_finally(action, cleanup) {
   const capMark = marchCapSlot;
   let r;
@@ -1112,7 +1118,9 @@ export function march_try_finally(action, cleanup) {
     throw e;
   }
   if (r !== null && typeof r === "object" && typeof r.then === "function")
-    return r.finally(() => cleanup._0(cleanup, undefined));
+    return r.then(
+      (v) => { marchCapUnwind(capMark); cleanup._0(cleanup, undefined); return v; },
+      (e) => { marchCapUnwind(capMark); cleanup._0(cleanup, undefined); throw e; });
   cleanup._0(cleanup, undefined);
   return r;
 }

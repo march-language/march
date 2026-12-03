@@ -60,6 +60,21 @@ git log is authoritative for exact commits.
   a path the module's code computes is now checked against the module's own scope where it
   is used (`Err(CapError(..., ByModNeeds("Lib"), ...))`), and the literal check reads the
   module's own `needs` in every function, actor handler, impl method and test.
+- **Doctests run under the authority their module declares.** `march test` (and `forge test`)
+  ran every `march>` doctest with the full authority, so a doctest could read files, the
+  environment or the network beyond what its library's `needs` line allows. Each documented
+  function's doctests now run under its own module's `needs` line (a module without one
+  requests nothing), narrowed by the function's own `needs` clause; a refusal names the
+  module (`refused by module Lib's needs (...)`). `--grant` still narrows them. The stdlib's
+  `Env`, `Task`, `Control`, `Cluster` and `Authority` modules gained the `needs` line their
+  doctests use.
+- **JS: `try_finally` over an async action keeps the authority right.** On `--target js`, a
+  `try_finally` whose action awaits (it calls a `blocking` extern) handed back a pending
+  promise. The caller went on at once, so the action's code after its `await` ran under
+  whatever authority was in force then, wider than its scoped `needs` allowed, and a wider
+  captured function value's authority stayed in force in the narrower frame that ran it.
+  The call is now awaited and the authority is restored when the promise settles. The
+  caller also gets the action's value instead of the promise.
 - **An app's root module no longer reorders its other modules wrongly.** When a project has a
   root module named like its namespace (`mod App` in `lib/app.march`), a qualified call such as
   `App.Config.port()` also counted as a dependency on `App`. In a `forge test` build that false

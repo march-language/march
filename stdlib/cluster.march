@@ -9,6 +9,9 @@
 -- Malformed entries (missing colon, non-numeric port) are silently skipped.
 -- For testing or hardcoded configs use `Cluster.from_list`.
 mod Cluster do
+  -- What this module's doctests run under (`march test` launches each
+  -- module's doctests under its own `needs` line).
+  needs IO.Process
   type NodeAddr = {
     host : String,
     port : Int

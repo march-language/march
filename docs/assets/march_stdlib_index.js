@@ -211,6 +211,7 @@ window.marchModuleIndex = {
    "unavailable": "it needs the cluster runtime",
    "uses": [
     "Authority",
+    "IO",
     "List",
     "String",
     "System"
@@ -356,6 +357,7 @@ window.marchModuleIndex = {
     "Authority",
     "Bytes",
     "ClusterNode",
+    "IO",
     "Json",
     "List",
     "NodeCert",

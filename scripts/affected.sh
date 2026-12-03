@@ -200,6 +200,8 @@ classify() {
     test/dep_grants/*) add SUITES dep_grants; reason "$f" "dep_grants" ;;
     test/captures/*) add SUITES captures; reason "$f" "captures" ;;
     test/test_reports/*) add SUITES test_reports; reason "$f" "test_reports" ;;
+    # Read by test_eval.ml's "doctests run under their module's needs".
+    test/doctest_cap/*) add SUITES eval; reason "$f" "eval" ;;
     # The capture oracle runs over the conformance fixtures too.
     test/cap_conformance/*) add SUITES cap_conformance captures; reason "$f" "cap_conformance, captures" ;;
     test/two_node/*)
