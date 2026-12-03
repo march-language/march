@@ -32,6 +32,9 @@ val names : t -> name list
 
 val without_names : t -> t
 
+val only_names : t -> t
+(** Its tracked handle names alone: no scopes, and not the unknown-origin mark. *)
+
 val unknown_origin : t
 (** [unknown], marked as a value whose origin the pass does not know (a
     function value read from a table opened by name): calling it with a scoped

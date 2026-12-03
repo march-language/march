@@ -1975,6 +1975,14 @@ what the argument for `c` carries, even when the body happens to do less. So a b
 stays inside the signature never changes a caller's verdict. Unannotated parameters and results,
 and type variables, still take what the body does.
 
+The other direction holds too: **the body sees the signature, not its callers.** A body is checked
+once, with each written parameter (and each parameter of a function value its written result
+type returns) taken to hold what the signature lets in, so nothing a caller passes can make the
+callee's body fail. What a caller passes is checked at the caller: a value given to the function
+that `fn plug() : ((Conn needs ()) -> Conn)` returns must capture nothing, and one that captures is
+reported at the call to `plug` ("`plug` returns a function that takes a `Conn` that captures
+nothing, but it is given one that captures ...").
+
 These rules are errors in code outside the package being built too (a dependency found on
 `MARCH_LIB_PATH` or through `forge.toml`), and at a call held to a dependency's signature: there
 is no warning period. A dependency that has not migrated fails to compile, with the same

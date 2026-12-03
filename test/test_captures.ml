@@ -1200,6 +1200,82 @@ let test_dependency_errors_under_check () =
   Alcotest.(check int) ("`march check`: a dependency's findings fail it:\n" ^ out) 1 rc;
   errors_with out [ "[capture_into_pure]" ]
 
+(* A dependency's body is judged once, against its own signatures: what a
+   caller passes to a position the signature writes is held to that set at
+   the caller, and never reaches the dependency's body (bastion's island
+   plugs, 0.9.0: the app's IO-capturing Conn was reported inside
+   `IslandAssets.plug`'s returned lambda). *)
+let dep_plugs =
+  "mod Dep do\n\
+  \  needs IO\n\
+  \  type Box = Box(Int -> Int)\n\
+  \  fn assets(_n : Int) : ((Box needs ()) -> (Box needs ())) do\n\
+  \    fn b -> serve(b)\n\
+  \  end\n\
+  \  fn socket(_n : Int) : ((Box needs ()) -> Box needs IO) do\n\
+  \    fn _b -> Box(fn x -> do\n\
+  \      println(\"x\")\n\
+  \      x\n\
+  \    end)\n\
+  \  end\n\
+  \  fn pass(b : Box) : Box do serve(b) end\n\
+  \  fn serve(b : Box) : Box do b end\n\
+  end\n"
+
+let plugs_app (body : string) =
+  "mod Main do\n  needs IO\n  fn main() do\n" ^ body
+  ^ "\n    match b do\n    Dep.Box(f) -> println(int_to_string(f(1)))\n    end\n  end\nend\n"
+
+let no_finding_in_dep (out : string) =
+  Alcotest.(check bool) ("nothing is reported inside the dependency's body:\n" ^ out) false (contains out "dep.march")
+
+let test_dependency_returned_param_at_caller () =
+  let rc, out =
+    two_packages ~dep:dep_plugs
+      ~app:(plugs_app "    let ws = Dep.socket(1)\n    let assets = Dep.assets(2)\n    let b = assets(ws(Dep.Box(fn x -> x)))")
+      ()
+  in
+  Alcotest.(check int) ("passing more than the returned function's written parameter set fails:\n" ^ out) 1 rc;
+  errors_with out
+    [ "[capture_exceeds_param]"; "`Dep.assets` returns a function that takes a `Box` that captures at most `()`";
+      "let assets = Dep.assets(2)" ];
+  no_finding_in_dep out
+
+let test_dependency_returned_param_clean () =
+  let rc, out =
+    two_packages ~dep:dep_plugs
+      ~app:(plugs_app "    let assets = Dep.assets(2)\n    let b = assets(Dep.Box(fn x -> x))") ()
+  in
+  Alcotest.(check int) ("a pure value for the returned function's pure parameter is clean:\n" ^ out) 0 rc
+
+let test_dependency_param_at_caller_only () =
+  let rc, out =
+    two_packages ~dep:dep_plugs
+      ~app:(plugs_app "    let b = Dep.pass(Dep.Box(fn x -> do\n      println(\"y\")\n      x\n    end))") ()
+  in
+  Alcotest.(check int) ("a capturing value for a bare parameter fails at the caller:\n" ^ out) 1 rc;
+  errors_with out [ "[capture_into_pure]"; "`b` of `Dep.pass` takes a `Box` that captures nothing" ];
+  no_finding_in_dep out
+
+(* The other half: a written input's scopes are what the body sees, so the
+   dependency's own check reports what any caller could trigger there. *)
+let test_dependency_written_input_seeds_body () =
+  let dep =
+    "mod Dep do\n\
+    \  needs IO\n\
+    \  type Box = Box(Int -> Int)\n\
+    \  fn plug(_n : Int) : ((Box needs IO.Console) -> (Box needs IO.Console)) do\n\
+    \    fn b -> serve(b)\n\
+    \  end\n\
+    \  fn serve(b : Box) : Box do b end\n\
+    end\n"
+  in
+  let rc, out =
+    two_packages ~dep ~app:(plugs_app "    let p = Dep.plug(1)\n    let b = p(Dep.Box(fn x -> x))") ()
+  in
+  Alcotest.(check int) ("the dependency's body fails on its own, whatever the caller passes:\n" ^ out) 1 rc;
+  errors_with out [ "[capture_into_pure]"; "dep.march"; "`b` of `serve` takes a `Box` that captures nothing, but this one captures `IO.Console`" ]
+
 (* A dependency whose only finding is a bare result arrow returning a
    capturing closure: an error that carries the machine fix, and `forge fix`
    run on the dependency makes the entry check clean. *)
@@ -1619,6 +1695,14 @@ let tests =
         Alcotest.test_case "a call held to a dependency's signature errors" `Quick test_call_into_dependency_errors;
         Alcotest.test_case "the entry package's are errors" `Quick test_entry_package_errors;
         Alcotest.test_case "a dependency errors under `march check`" `Quick test_dependency_errors_under_check;
+        Alcotest.test_case "a returned function's written parameter is checked at the caller" `Quick
+          test_dependency_returned_param_at_caller;
+        Alcotest.test_case "a returned function's written parameter: a pure value is clean" `Quick
+          test_dependency_returned_param_clean;
+        Alcotest.test_case "a bare parameter is checked at the caller, not in the body" `Quick
+          test_dependency_param_at_caller_only;
+        Alcotest.test_case "a written input's scopes seed the dependency's body" `Quick
+          test_dependency_written_input_seeds_body;
         Alcotest.test_case "a dependency's bare result arrow is an error" `Quick test_dependency_bare_arrow_errors;
         Alcotest.test_case "`forge fix` fixes a dependency's bare arrow" `Quick test_dependency_forge_fix;
         Alcotest.test_case "a topology's generated work-entry adapters are exempt" `Quick
