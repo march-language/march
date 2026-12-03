@@ -1018,6 +1018,34 @@ let fixes_to (body : string) (want : string list) () =
 
 let reads_in (n : string) = "match report(\"x\") do\n      Ok(_) -> " ^ n ^ "\n      Err(_) -> 0\n    end"
 
+(* A plug over a type with a function-typed field (bastion's `Static.serve`
+   shape): [serve] is its written result type. *)
+let plug_conn = "  type Conn = Conn(Int, List(Int -> Int))\n"
+
+let plug_halt =
+  "  fn halt(conn : Conn) : Conn do\n\
+  \    match conn do\n\
+  \      Conn(_, bs) -> Conn(500, bs)\n\
+  \    end\n\
+  \  end\n"
+
+let plug_program ~(serve : string) =
+  plug_conn ^ reads_a_file ^ plug_halt
+  ^ "  pfn handle(cfg : String, conn : Conn) : Conn do\n\
+    \    match report(cfg) do\n\
+    \      Ok(_) -> conn\n\
+    \      Err(_) -> halt(conn)\n\
+    \    end\n\
+    \  end\n\
+    \  fn serve(cfg : String) : " ^ serve ^ " do\n\
+    \    fn conn -> handle(cfg, conn)\n\
+    \  end\n\
+    \  fn pipeline(conn : Conn) : Conn do\n\
+    \    let plug = serve(\"x\")\n\
+    \    halt(plug(halt(conn)))\n\
+    \  end\n\
+    \  fn main() do () end"
+
 (* Two packages, each with its own forge.toml: [dep] on MARCH_LIB_PATH and
    [app] the entry.  The exit code and output of checking the entry. *)
 let two_packages ?(cmd = "--check") ~(dep : string) ~(app : string) () : int * string =
@@ -1532,7 +1560,42 @@ let bare_cases =
            \      " ^ reads_in "x" ^ "\n\
            \  end\n\
            \  fn main() do () end")
-        [ "fn mk() : (Int -> Int needs (IO.Console, IO.FileRead)) do" ] ) ]
+        [ "fn mk() : (Int -> Int needs (IO.Console, IO.FileRead)) do" ] );
+    (* A set written on an arrow is the nearest one above the `Conn`s inside
+       it: `(Conn -> Conn needs IO.FileRead)` would make the plug's result
+       capture `IO.FileRead` too, and `halt` (bare: captures nothing) refuse
+       it.  The fix writes `needs ()` on them instead. *)
+    ( "the arrow-only set form makes a caller refuse the plug's result",
+      finds (plug_program ~serve:"(Conn -> Conn needs IO.FileRead)") "capture_into_pure"
+        [ "`conn` of `halt` takes a `Conn` that captures nothing, but this one captures `IO.FileRead`." ] );
+    ( "forge fix keeps the positions inside a plug's set pure",
+      fixes_to (plug_program ~serve:"Conn -> Conn")
+        [ "fn serve(cfg : String) : ((Conn needs ()) -> (Conn needs ()) needs IO.FileRead) do" ] );
+    ( "forge fix leaves the set on a plug's result when the result reaches it",
+      fixes_to
+        (plug_conn ^ reads_a_file
+         ^ "  pfn hook(cfg : String, conn : Conn) : Conn do\n\
+           \    match conn do\n\
+           \      Conn(s, _) -> Conn(s, [fn x -> " ^ reads_in "x" ^ "])\n\
+           \    end\n\
+           \  end\n\
+           \  fn socket(cfg : String) : Conn -> Conn do\n\
+           \    fn conn -> hook(cfg, conn)\n\
+           \  end\n\
+           \  fn main() do () end")
+        [ "fn socket(cfg : String) : ((Conn needs ()) -> Conn needs IO.FileRead) do" ] );
+    ( "forge fix keeps the positions inside a plug parameter's variable pure",
+      fixes_to
+        (plug_conn ^ reads_a_file ^ plug_halt
+         ^ "  fn run(p : Conn -> Conn, conn : Conn) : Conn do\n\
+           \    halt(p(halt(conn)))\n\
+           \  end\n"
+         ^ main_of
+             "    let _ = run(fn conn -> match report(\"x\") do\n\
+             \      Ok(_) -> conn\n\
+             \      Err(_) -> halt(conn)\n\
+             \    end, Conn(0, []))")
+        [ "fn run(p : (Conn needs ()) -> (Conn needs ()) needs c, conn : Conn) : Conn needs c do" ] ) ]
 
 (* Where a fix's edits land: never in another declaration, and inside the
    parameter's type (whole-branch review, 2026-12-01). *)

@@ -60,6 +60,21 @@ fn compose(f : b -> d needs p, g : a -> b needs q) : (a -> d needs (p, q)) do
 end
 ```
 
+A set written on an arrow is also the set of every position inside it, so
+when the returned function takes or returns a value that holds functions, say
+that those positions capture nothing; `forge fix` writes it this way:
+
+```text
+fn serve(root : String) : ((Conn needs ()) -> (Conn needs ()) needs IO.FileRead) do
+  fn conn -> handle(root, conn)
+end
+```
+
+Written as `(Conn -> Conn needs IO.FileRead)`, the `Conn` it returns would
+capture `IO.FileRead` too, and a caller could not pass it to a function that
+takes a bare `Conn`. When the returned value really does reach the set, leave
+that position bare: `((Conn needs ()) -> Conn needs IO)`.
+
 A signature may say more than the body needs; it may not say less. The set on
 the result type goes in parentheses, because a bare `needs` after the result
 type is the function's own clause.

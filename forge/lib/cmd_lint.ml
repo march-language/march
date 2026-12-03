@@ -56,15 +56,21 @@ let load_config path =
 (* File discovery                                                      *)
 (* ------------------------------------------------------------------ *)
 
-let rec collect_march_files dir =
-  if not (Sys.file_exists dir) then []
-  else
-    List.sort compare (Array.to_list (Sys.readdir dir))
-    |> List.concat_map (fun name ->
-        let path = Filename.concat dir name in
-        if Sys.is_directory path then collect_march_files path
-        else if Filename.check_suffix name ".march" then [path]
-        else [])
+let collect_march_files dir =
+  let rec go ancestors dir =
+    if not (Sys.file_exists dir) then []
+    else
+    match (if Sys.is_directory dir then March_fswalk.Fswalk.enter ancestors dir else Some ancestors) with
+    | None -> []
+    | Some ancestors ->
+      List.sort compare (Array.to_list (Sys.readdir dir))
+      |> List.concat_map (fun name ->
+          let path = Filename.concat dir name in
+          if Sys.is_directory path then go ancestors path
+          else if Filename.check_suffix name ".march" then [path]
+          else [])
+  in
+  go March_fswalk.Fswalk.root dir
 
 (* ------------------------------------------------------------------ *)
 (* Output formatting                                                   *)

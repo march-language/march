@@ -1948,6 +1948,26 @@ the callee, when it is in the same file as the call) and in the clause, or the i
 bare result type. The standard library's public functions are written this way:
 `List.map(xs : List(a), f : a -> b needs c) : List(b) needs c`.
 
+A set the fix writes on an arrow describes what the function value itself reaches. Since a
+position inside a written set takes that set, the fix writes `needs ()` on each position inside
+the arrow that can hold a function value (a nested arrow, or a type with function-typed fields
+such as a `Conn`) and that is not itself what reaches the set. For a plug that reads files:
+
+```text
+fn serve(cfg : StaticConfig) : Conn -> Conn do ... end                                  -- before
+fn serve(cfg : StaticConfig) : ((Conn needs ()) -> (Conn needs ()) needs IO.FileRead) do ... end
+```
+
+With `(Conn -> Conn needs IO.FileRead)` instead, the `Conn` the plug returns would capture
+`IO.FileRead` too, and every public `fn f(conn : Conn)` (bare: captures nothing) would refuse
+it. A position the function hands out stays bare, taking the set, when the body's value there
+does reach something: a plug whose returned `Conn` holds a capturing closure gets
+`((Conn needs ()) -> Conn needs IO)`. A position the function is handed (the plug's parameter
+`Conn`, or what a callback parameter returns) gets `needs ()`, since nothing in the body says
+what a caller will pass there; the parameter fix writes `p : (Conn needs ()) -> (Conn needs ())
+needs c` the same way, unless a call site passes a callback whose result captures. Positions
+that cannot hold a function value (`Int`, `String`, plain data) are left as written.
+
 **Callers see the signature, not the body.** At a call, a public function's written positions
 are taken as written: a result type `(Int -> Int needs c)` captures whatever the argument for
 `c` captures, `(Int -> Int needs IO.Console)` captures `IO.Console`, and a clause `needs c` runs

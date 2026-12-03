@@ -218,12 +218,15 @@ let warn_truncated ~root ~count =
 let walk_dir acc root =
   let count = ref (List.length acc) in
   let truncated = ref false in
-  let rec go acc dir depth =
+  let rec go ancestors acc dir depth =
     if !count >= max_walk_files || depth > max_walk_depth then begin
       if !count >= max_walk_files then truncated := true;
       acc
     end
     else
+    match March_fswalk.Fswalk.enter ancestors dir with
+    | None -> acc
+    | Some ancestors ->
       match Sys.readdir dir with
       | exception _ -> acc
       | entries ->
@@ -233,14 +236,14 @@ let walk_dir acc root =
             else
               let path = Filename.concat dir name in
               if (try Sys.is_directory path with _ -> false) then
-                go acc path (depth + 1)
+                go ancestors acc path (depth + 1)
               else if Filename.check_suffix name ".march" then begin
                 incr count; path :: acc
               end
               else acc)
           acc entries
   in
-  let result = go acc root 0 in
+  let result = go March_fswalk.Fswalk.root acc root 0 in
   if !truncated then warn_truncated ~root ~count:!count;
   result
 

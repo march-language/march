@@ -58,6 +58,13 @@ git log is authoritative for exact commits.
   edit that stays inside its signature no longer changes any caller's verdict. A caller can
   now be rejected where it was accepted before, when the callee's body did less than its
   signature says. Unannotated parameters and results and type variables are unchanged.
+- **`forge fix` checks a project in one compiler run.** It used to run
+  `march --check-json` once per file, and each run typechecked the whole dependency graph again
+  (about 10 minutes on a 76-file project, 4 on conduit). `march --check-json` now accepts
+  several files: the first is the entry, and one run reports every file's diagnostics with
+  their fixes, each fix still verified against its own file. On conduit (45 files) a pass
+  drops from about 9 minutes to 16 s, with the same edits. `forge fix PATH...` and
+  `forge fix --contracts` still check one file at a time.
 
 ### Fixed
 
@@ -71,6 +78,24 @@ git log is authoritative for exact commits.
   function that takes a `Conn` that captures nothing, but it is given one that captures `IO`".
   A caller can be rejected where it was accepted before when it passes a returned function
   more than its written parameter allows.
+- **`forge fix` writes a capture set on an arrow without widening the values inside it.** For a
+  public function returning a closure over a type that holds functions (a plug,
+  `fn serve(cfg) : Conn -> Conn`), the `capture_exceeds_signature` fix wrote
+  `(Conn -> Conn needs IO.FileRead)`, which also made both `Conn`s capture `IO.FileRead`, so
+  every function taking a bare `Conn` refused the plug's result and the fix was only offered as
+  a guess. It now writes `((Conn needs ()) -> (Conn needs ()) needs IO.FileRead)`, leaving a
+  position bare only where the body's value there does reach the set
+  (`((Conn needs ()) -> Conn needs IO)`). The `capture_into_pure` fix on a callback parameter
+  does the same (`p : (Conn needs ()) -> (Conn needs ()) needs c`).
+
+- **`march`, `forge` and the language server no longer hang or crash on a symbolic-link
+  cycle.** A source directory holding a link back to itself (`sub -> .`) made every recursive
+  directory walk descend through it again and again. With two such links `march --check` never
+  returned, `forge build`, `forge test`, `forge lint`, `forge format` and the other forge
+  commands that scan a tree died with "Too many levels of symbolic links", and the language
+  server listed each file thousands of times until its index cap cut it short. A link back to
+  a directory on the current path is now not entered again. A link to any other directory is
+  still followed.
 - **Security: run-time path scopes follow symbolic links, and a module's own path scope is
   enforced.** A path target was matched against its scope lexically, so a symbolic link inside
   `IO.FileRead("/srv/")` that points at `/etc/passwd`, a dangling link (a write creates the file

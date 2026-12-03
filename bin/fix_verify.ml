@@ -49,19 +49,22 @@ let codes_of_ndjson out =
 
 let count c codes = List.length (List.filter (( = ) c) codes)
 
-(* The codes of [patched], checked by a child run of this executable with the
-   same arguments; [None] when the child could not be run. *)
-let check_patched ~patched =
+(* A child run of this executable checking [patched] as the entry's text,
+   with arguments [args] (default: this run's), started but not waited for. *)
+type pending = { pid : int; tmp : string; out : string }
+
+let cleanup p = (try Sys.remove p.tmp with _ -> ()); (try Sys.remove p.out with _ -> ())
+
+let spawn_patched ?(args = Sys.argv) patched =
   let tmp = Filename.temp_file "march_fix_verify" ".march" in
   let out = Filename.temp_file "march_fix_verify" ".json" in
-  let cleanup () = (try Sys.remove tmp with _ -> ()); (try Sys.remove out with _ -> ()) in
   try
     let oc = open_out_bin tmp in
     output_string oc patched;
     close_out oc;
     (* [--check-json] whatever the run was: the codes are read from it. *)
     let args =
-      Array.append Sys.argv [| "--check-json"; "--fix-verify-source"; tmp |] in
+      Array.append args [| "--check-json"; "--fix-verify-source"; tmp |] in
     let prev = Sys.getenv_opt "MARCH_FIX_VERIFY" in
     Unix.putenv "MARCH_FIX_VERIFY" "0";
     let out_fd = Unix.openfile out [ Unix.O_WRONLY; Unix.O_TRUNC; Unix.O_CREAT ] 0o600 in
@@ -72,13 +75,47 @@ let check_patched ~patched =
             Unix.close out_fd; Unix.close null;
             Unix.putenv "MARCH_FIX_VERIFY" (Option.value prev ~default:""))
         (fun () -> Unix.create_process Sys.executable_name args Unix.stdin out_fd null) in
-    let _ = Unix.waitpid [] pid in
-    let ic = open_in_bin out in
-    let s = really_input_string ic (in_channel_length ic) in
-    close_in ic;
-    cleanup ();
-    Some (codes_of_ndjson s)
-  with _ -> cleanup (); None
+    Some { pid; tmp; out }
+  with _ -> cleanup { pid = 0; tmp; out }; None
+
+(* The codes the child printed; [None] when it could not be run. *)
+let collect = function
+  | None -> None
+  | Some p ->
+    try
+      let _ = Unix.waitpid [] p.pid in
+      let ic = open_in_bin p.out in
+      let s = really_input_string ic (in_channel_length ic) in
+      close_in ic;
+      cleanup p;
+      Some (codes_of_ndjson s)
+    with _ -> cleanup p; None
+
+(* The codes of [patched], checked by a child run. *)
+let check_patched ?args patched = collect (spawn_patched ?args patched)
+
+(* How many re-checks a multi-file run keeps going at once: each is a whole
+   compiler (a few hundred MB on a real project).  MARCH_FIX_VERIFY_JOBS
+   overrides. *)
+let jobs () =
+  match Option.bind (Sys.getenv_opt "MARCH_FIX_VERIFY_JOBS") int_of_string_opt with
+  | Some n when n >= 1 -> n
+  | _ -> max 1 (min 8 (Domain.recommended_domain_count () / 2))
+
+(* [check_patched] for each [(args, patched)], at most [jobs ()] at a time;
+   the results in order. *)
+let check_many reqs =
+  let jobs = jobs () in
+  let rec go acc running = function
+    | req :: rest when List.length running < jobs ->
+      let (args, patched) = req in
+      go acc (running @ [ spawn_patched ~args patched ]) rest
+    | pending ->
+      (match running with
+       | [] -> List.rev acc
+       | p :: running -> go (collect p :: acc) running pending)
+  in
+  go [] [] reqs
 
 let downgrade (d : Err.diagnostic) =
   match d.fix with
@@ -86,51 +123,181 @@ let downgrade (d : Err.diagnostic) =
     { d with fix = Some { f with tier = Err.Maybe_incorrect } }
   | _ -> d
 
+let is_machine_applicable (d : Err.diagnostic) =
+  match d.fix with Some f -> f.tier = Err.Machine_applicable | None -> false
+
+let edits_of ds = List.filter_map (fun (d : Err.diagnostic) ->
+    Option.map (fun (f : Err.fix) -> f.edit) d.fix) ds
+
+(* The verdict on all of [fixed] at once: [after] (the codes with them
+   applied) has fewer of each fixed code, by as many as were fixed, and no
+   more of any other, than [before]. *)
+let batch_clean ~before ~fixed = function
+  | None -> false
+  | Some after ->
+    let n_fixed c = count c (List.map (fun (d : Err.diagnostic) -> d.code) fixed) in
+    List.for_all (fun c -> count c after <= count c before - n_fixed c)
+      (List.sort_uniq compare (before @ after))
+
+(* The verdict on [d] alone: fewer of its code, no more of any other. *)
+let alone_clean ~before (d : Err.diagnostic) = function
+  | None -> false
+  | Some after ->
+    count d.code after < count d.code before
+    && List.for_all (fun c -> c = d.code || count c after <= count c before)
+      (List.sort_uniq compare after)
+
+let downgrade_failed failed diags =
+  if failed = [] then diags
+  else List.map (fun d -> if List.memq d failed then downgrade d else d) diags
+
 (** [diags] (a type-checked program's, as `--check-json` is about to print
     them) with every machine-applicable fix that does not survive a re-check
     downgraded.  [verifiable d] says which diagnostics are this file's own. *)
 let verify ~src ~(verifiable : Err.diagnostic -> bool) (diags : Err.diagnostic list) =
   let is_candidate (d : Err.diagnostic) =
-    verifiable d && d.severity <> Err.Hint
-    && (match d.fix with Some f -> f.tier = Err.Machine_applicable | None -> false) in
+    verifiable d && d.severity <> Err.Hint && is_machine_applicable d in
   let candidates = List.filter is_candidate diags in
   if candidates = [] || not (enabled ()) then diags
   else begin
     let before = List.map (fun (d : Err.diagnostic) -> d.code)
         (List.filter (fun (d : Err.diagnostic) -> verifiable d && d.severity <> Err.Hint) diags) in
-    let edits_of ds = List.filter_map (fun (d : Err.diagnostic) ->
-        Option.map (fun (f : Err.fix) -> f.edit) d.fix) ds in
+    let run ds = check_patched (Err.apply_edits src (edits_of ds)) in
     (* Every candidate at once: when that is clean, so is each one. *)
-    let batch_ok =
-      match check_patched ~patched:(Err.apply_edits src (edits_of candidates)) with
-      | None -> false
-      | Some after ->
-        let fixed c = count c (List.map (fun (d : Err.diagnostic) -> d.code) candidates) in
-        List.for_all (fun c -> count c after <= count c before - fixed c)
-          (List.sort_uniq compare (before @ after)) in
-    if batch_ok then diags
-    else begin
-      let verdicts = Hashtbl.create 8 in
-      List.iteri (fun i (d : Err.diagnostic) ->
-          let ok =
-            i < max_individual
-            && (match check_patched ~patched:(Err.apply_edits src (edits_of [ d ])) with
-                | None -> false
-                | Some after ->
-                  count d.code after < count d.code before
-                  && List.for_all (fun c -> c = d.code || count c after <= count c before)
-                    (List.sort_uniq compare after)) in
-          Hashtbl.replace verdicts i ok)
-        candidates;
-      let idx = ref (-1) in
-      List.map (fun (d : Err.diagnostic) ->
-          if is_candidate d then begin
-            incr idx;
-            if Hashtbl.find verdicts !idx then d else downgrade d
-          end else d)
+    if batch_clean ~before ~fixed:candidates (run candidates) then diags
+    else
+      downgrade_failed
+        (List.filteri (fun i d ->
+             not (i < max_individual && alone_clean ~before d (run [ d ]))) candidates)
         diags
-    end
   end
+
+let realpath p = try Unix.realpath p with Unix.Unix_error _ -> p
+
+(** This run's command line with the listed input [files] taken out: the
+    flags a child run of some of them repeats.  An option value spelled
+    exactly like an input file would be dropped too; forge passes none. *)
+let base_args ~files =
+  match Array.to_list Sys.argv with
+  | [] -> [| Sys.executable_name |]
+  | argv0 :: rest -> Array.of_list (argv0 :: List.filter (fun a -> not (List.mem a files)) rest)
+
+(** [verify] for a multi-file `--check-json F1 F2 ...` run, which checks a
+    whole project in one process for `forge fix` (it used to run
+    `--check-json FILE` once per file).  Each listed file's
+    machine-applicable fixes are tried exactly as that per-file run tried
+    them: in the program `--check-json FILE` checks, FILE as the entry (its
+    text patched through [--fix-verify-source]), against the codes that
+    program has unpatched.  Not against this run's program: which modules a
+    run loads, and so which diagnostics it reports, depends on its entry
+    (measured on conduit, 2026-12-03: a module's capture error showed up
+    under some entries and not others), and a fix judged in another program
+    than its own per-file run's got another verdict.
+
+    So a file with fixes costs a re-check for its baseline (none for the
+    entry, whose baseline is this run) and one for its fixes together, the
+    files' re-checks running side by side ({!jobs}), and a file without
+    fixes costs nothing.  When a file's fixes are not clean together, each
+    of its first [max_individual] is tried alone, as {!verify} does.  A
+    machine-applicable fix in a user file that was not listed (a dependency
+    on MARCH_LIB_PATH) is downgraded: nothing tried it.  Hints are left as
+    {!verify} leaves them. *)
+let verify_files ~entry ~files ~(verifiable : Err.diagnostic -> bool)
+    (diags : Err.diagnostic list) =
+  if not (enabled ()) then diags
+  else begin
+    let reals = Hashtbl.create 64 in
+    let real f =
+      match Hashtbl.find_opt reals f with
+      | Some r -> r
+      | None -> let r = realpath f in Hashtbl.replace reals f r; r in
+    let file_of (d : Err.diagnostic) = real d.span.March_ast.Ast.file in
+    (* Each listed file once, by real path, under the spelling it was listed
+       with (the spelling its per-file run's entry had). *)
+    let listed =
+      List.fold_left (fun acc f ->
+          if List.mem_assoc (real f) acc then acc else acc @ [ (real f, f) ]) [] files in
+    let is_candidate (d : Err.diagnostic) =
+      verifiable d && d.severity <> Err.Hint && is_machine_applicable d in
+    let diags =
+      List.map (fun d ->
+          if is_candidate d && not (List.mem_assoc (file_of d) listed) then downgrade d else d)
+        diags in
+    let entry_before = List.map (fun (d : Err.diagnostic) -> d.code)
+        (List.filter (fun (d : Err.diagnostic) -> verifiable d && d.severity <> Err.Hint) diags) in
+    (* (is the entry, single-file arguments, text, candidates) per listed
+       file with any; a file that cannot be read has its fixes downgraded. *)
+    let unreadable = ref [] in
+    let groups =
+      List.filter_map (fun (rf, f) ->
+          match List.filter (fun d -> is_candidate d && file_of d = rf) diags with
+          | [] -> None
+          | cs ->
+            match In_channel.with_open_bin f In_channel.input_all with
+            | src -> Some (rf = real entry, Array.append (base_args ~files) [| f |], src, cs)
+            | exception Sys_error _ -> unreadable := cs @ !unreadable; None)
+        listed in
+    let patched src ds = Err.apply_edits src (edits_of ds) in
+    (* Baselines, then each file's fixes together. *)
+    let baselines =
+      let others = List.filter (fun (is_entry, _, _, _) -> not is_entry) groups in
+      let codes = check_many (List.map (fun (_, args, src, _) -> (args, src)) others) in
+      let tbl = List.combine (List.map (fun (_, args, _, _) -> args) others) codes in
+      List.map (fun (is_entry, args, _, _) ->
+          if is_entry then Some entry_before else List.assq args tbl) groups in
+    let batches =
+      check_many (List.map (fun (_, args, src, cs) -> (args, patched src cs)) groups) in
+    (* The files whose fixes were not clean together, each fix alone. *)
+    let alone =
+      List.concat
+        (List.map2 (fun ((_, args, src, cs), before) batch ->
+             match before with
+             | None -> List.map (fun d -> (d, None)) cs
+             | Some before when batch_clean ~before ~fixed:cs batch -> []
+             | Some before ->
+               List.mapi (fun i d -> (d, if i < max_individual then Some (before, args, src) else None)) cs)
+            (List.combine groups baselines) batches) in
+    let tried = List.filter_map (fun (_, t) -> t) alone in
+    let results =
+      ref (check_many (List.map2 (fun (_, args, src) (d, _) -> (args, patched src [ d ]))
+                         tried (List.filter (fun (_, t) -> t <> None) alone))) in
+    let failed =
+      List.filter_map (fun (d, t) ->
+          match t with
+          | None -> Some d
+          | Some (before, _, _) ->
+            let r = List.hd !results in
+            results := List.tl !results;
+            if alone_clean ~before d r then None else Some d)
+        alone in
+    downgrade_failed (failed @ !unreadable) diags
+  end
+
+(** Run [file] as a single-file `--check-json` child of this run (its own
+    verification included) and return its NDJSON lines about [file]: for a
+    listed file the multi-file run did not load. *)
+let single_file_lines ~files file =
+  let out = Filename.temp_file "march_check_json" ".json" in
+  let cleanup () = try Sys.remove out with _ -> () in
+  try
+    let out_fd = Unix.openfile out [ Unix.O_WRONLY; Unix.O_TRUNC; Unix.O_CREAT ] 0o600 in
+    let null = Unix.openfile "/dev/null" [ Unix.O_WRONLY ] 0 in
+    let pid =
+      Fun.protect ~finally:(fun () -> Unix.close out_fd; Unix.close null)
+        (fun () ->
+           Unix.create_process Sys.executable_name
+             (Array.append (base_args ~files) [| file |]) Unix.stdin out_fd null) in
+    let _ = Unix.waitpid [] pid in
+    let s = In_channel.with_open_bin out In_channel.input_all in
+    cleanup ();
+    let rf = realpath file in
+    let file_re = Str.regexp {|"file":"\([^"\\]*\)"|} in
+    List.filter (fun l ->
+        match Str.search_forward file_re l 0 with
+        | _ -> let f = Str.matched_group 1 l in f = file || realpath f = rf
+        | exception Not_found -> false)
+      (String.split_on_char '\n' s)
+  with _ -> cleanup (); []
 
 (** A parse error's diagnostics, with a machine-applicable fix downgraded
     unless the patched source parses, or parses further: its first error now

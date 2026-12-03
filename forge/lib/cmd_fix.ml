@@ -81,15 +81,43 @@ let march_bin () =
   | Some b when b <> "" -> Filename.quote b
   | _ -> "march"
 
+(* Run [cmd] and parse every fix line it prints. *)
+let fixes_of_command ~opt_in cmd =
+  let items = ref [] in
+  let ic = Unix.open_process_in cmd in
+  (try
+    while true do
+      let line = input_line ic in
+      List.iter (fun fi -> items := fi :: !items) (parse_fix_line ~opt_in line)
+    done
+  with End_of_file -> ());
+  ignore (Unix.close_process_in ic);
+  !items
+
+(* A project's fixes from ONE compiler run: `march --check-json F1 F2 ...`
+   checks the program its first file (the entry) loads and prints every
+   listed file's diagnostics, each file's fixes verified against that file
+   just as `march --check-json FILE` would verify them
+   (specs/progress/2026-12-03-forge-fix-one-compiler-run.md).  It used to be
+   one `--check-json FILE` per file, each typechecking the whole dependency
+   graph again: ~10 minutes a pass on a 76-file project. *)
+let collect_project_fixes ?(opt_in = []) ~lib_path_env files : fix_item list =
+  if files = [] then []
+  else
+    fixes_of_command ~opt_in
+      (Printf.sprintf "%s%s --check-json %s 2>/dev/null"
+         lib_path_env (march_bin ()) (String.concat " " (List.map Filename.quote files)))
+
 (* [contracts] switches the input from the ordinary diagnostic stream
    (`march --check-json`) to the contract-generation one
    (`march --compile --report-contracts`), which emits the same NDJSON shape
    with an `insert` fix per function verified allocation-free.  [scope_globs]
-   comes from forge.toml's `[contracts] no_alloc`. *)
+   comes from forge.toml's `[contracts] no_alloc`.  One run per file: the
+   files of [forge fix PATH...] are separate programs, and a contracts run
+   compiles its file. *)
 let collect_all_fixes ?(contracts = false) ?(scope_globs = []) ?(opt_in = []) ~lib_path_env files
   : fix_item list =
-  let all_items = ref [] in
-  List.iter (fun file ->
+  List.concat_map (fun file ->
     let cmd =
       if contracts then
         (* No --no-cap-strict.  This command used to carry one because
@@ -115,16 +143,8 @@ let collect_all_fixes ?(contracts = false) ?(scope_globs = []) ?(opt_in = []) ~l
       else
         Printf.sprintf "%s%s --check-json %s 2>/dev/null"
           lib_path_env (march_bin ()) (Filename.quote file) in
-    let ic = Unix.open_process_in cmd in
-    (try
-      while true do
-        let line = input_line ic in
-        List.iter (fun fi -> all_items := fi :: !all_items) (parse_fix_line ~opt_in line)
-      done
-    with End_of_file -> ());
-    ignore (Unix.close_process_in ic)
-  ) files;
-  !all_items
+    fixes_of_command ~opt_in cmd
+  ) (List.rev files)
 
 let read_lines path =
   let ic = open_in path in
@@ -254,7 +274,11 @@ let apply_items items dry_run =
   ) items;
   let total_fixes = ref 0 in
   let total_files = ref 0 in
-  Hashtbl.iter (fun path file_items ->
+  (* In path order: hash order changed with how the items arrived, so the
+     "fixed" lines came out in a different order run to run. *)
+  let files = List.sort compare (Hashtbl.fold (fun path _ acc -> path :: acc) by_file []) in
+  List.iter (fun path ->
+    let file_items = Hashtbl.find by_file path in
     let n = apply_fixes_to_file path file_items dry_run in
     if n > 0 then begin
       incr total_files;
@@ -263,19 +287,25 @@ let apply_items items dry_run =
         Printf.printf "fixed %s (%d change%s)\n" path n
           (if n = 1 then "" else "s")
     end
-  ) by_file;
+  ) files;
   (!total_files, !total_fixes)
 
 (* Every .march file under [p] (a file or a directory), skipping dot
    directories and _build. *)
-let rec march_files_under p =
-  if Sys.file_exists p && Sys.is_directory p then
-    Sys.readdir p |> Array.to_list |> List.sort compare
-    |> List.concat_map (fun f ->
-        if f = "" || f.[0] = '.' || f = "_build" then []
-        else march_files_under (Filename.concat p f))
-  else if Filename.check_suffix p ".march" && Sys.file_exists p then [ p ]
-  else []
+let march_files_under p =
+  let rec go ancestors p =
+    if Sys.file_exists p && Sys.is_directory p then
+      match March_fswalk.Fswalk.enter ancestors p with
+      | None -> []
+      | Some ancestors ->
+        Sys.readdir p |> Array.to_list |> List.sort compare
+        |> List.concat_map (fun f ->
+            if f = "" || f.[0] = '.' || f = "_build" then []
+            else go ancestors (Filename.concat p f))
+    else if Filename.check_suffix p ".march" && Sys.file_exists p then [ p ]
+    else []
+  in
+  go March_fswalk.Fswalk.root p
 
 (* [forge fix PATH...]: fix the .march files under the given paths, outside
    any project (a repository's test corpus, say). A fix can uncover the next
@@ -315,6 +345,21 @@ let run_paths ?(dry_run = false) ?(only = []) (paths : string list) =
             (if dry_run then " (dry run — no files written)" else ""))
   end
 
+(* [files] with the one the compiler should take as the entry first: an
+   app's or tool's entry (already first), else a library's root module
+   `lib/<package>.march` when there is one.  The entry decides which modules
+   the run loads, and the root module is the one that names the rest. *)
+let project_entry_first (proj : Project.project) files =
+  match proj.Project.project_type with
+  | Project.App | Project.Tool -> files
+  | Project.Lib ->
+    let root_mod =
+      Filename.concat (Filename.concat proj.Project.root "lib") (proj.Project.name ^ ".march") in
+    let real f = try Unix.realpath f with Unix.Unix_error _ -> f in
+    match List.partition (fun f -> real f = real root_mod) files with
+    | (r :: _, rest) -> r :: rest
+    | ([], _) -> files
+
 let run ?(dry_run = false) ?(contracts = false) ?(only = []) () =
   match Project.load () with
   | Error msg -> Error msg
@@ -337,9 +382,12 @@ let run ?(dry_run = false) ?(contracts = false) ?(only = []) () =
     else begin
       let lib_path_env = Cmd_build.lib_path_env proj in
       let items =
-        collect_all_fixes ~contracts ~opt_in:only
-          ~scope_globs:(if contracts then proj.Project.contracts_no_alloc else [])
-          ~lib_path_env all_files in
+        if contracts then
+          collect_all_fixes ~contracts ~opt_in:only
+            ~scope_globs:proj.Project.contracts_no_alloc ~lib_path_env all_files
+        else
+          collect_project_fixes ~opt_in:only ~lib_path_env
+            (project_entry_first proj all_files) in
       let items =
         if only = [] then items
         else List.filter (fun fi -> List.mem (base_code fi.fi_code) only) items in

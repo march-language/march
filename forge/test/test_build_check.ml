@@ -765,8 +765,9 @@ let make_path_dep_project_for_cache () =
     its arguments to a log, then execs the compiler under test.  [f] gets a
     function returning how many logged invocations were `march check`.
     This proves whether the check ran, rather than inferring it from a
-    marker file. *)
-let with_logging_march f =
+    marker file.  [with_logging_march_log] also hands [f] the log ([~log]),
+    one line per invocation. *)
+let with_logging_march_log f =
   let real =
     match Sys.getenv_opt "MARCH_TEST_BIN" with
     | Some rel when Filename.is_relative rel -> Filename.concat (Sys.getcwd ()) rel
@@ -791,7 +792,9 @@ let with_logging_march f =
     ~finally:(fun () ->
         Unix.putenv "PATH" old_path;
         ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dir))))
-    (fun () -> f checks)
+    (fun () -> f ~log checks)
+
+let with_logging_march f = with_logging_march_log (fun ~log:_ checks -> f checks)
 
 (** [f ()]'s result and everything written to fd 2 meanwhile, forge's own
     stderr and its subprocesses' alike. *)
@@ -808,6 +811,71 @@ let capture_stderr f =
   let text = read_file_text tmp in
   Sys.remove tmp;
   (r, text)
+
+(** A symbolic link back to a directory on the walk's path (two of them,
+    `sub -> .` and `again -> .`) made forge's directory walks double at every
+    level, so `forge build` / `forge test` never returned.  Each walk now stops
+    at the cycle; the alarm turns a hang into a failure. *)
+let test_walks_stop_at_symlink_cycles () =
+  let dir = Filename.temp_file "forge_walk_cycle_" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  let write p = let oc = open_out p in output_string oc "mod M do\nend\n"; close_out oc in
+  write (Filename.concat dir "foo.march");
+  write (Filename.concat dir "test_foo.march");
+  Unix.mkdir (Filename.concat dir "sub_dir") 0o755;
+  Unix.symlink "." (Filename.concat dir "sub");
+  Unix.symlink "." (Filename.concat dir "again");
+  Unix.symlink ".." (Filename.concat dir "sub_dir/up");
+  let rel p = String.sub p (String.length dir) (String.length p - String.length dir) in
+  let within f =
+    let old = Sys.signal Sys.sigalrm (Sys.Signal_handle (fun _ -> failwith "walk did not return in 10s")) in
+    ignore (Unix.alarm 10);
+    Fun.protect ~finally:(fun () -> ignore (Unix.alarm 0); Sys.set_signal Sys.sigalrm old) f
+  in
+  let sorted f = List.sort compare (List.map rel (within f)) in
+  Alcotest.(check (list string)) "find_march_files" [ "/foo.march" ]
+    (sorted (fun () -> Cmd_build.find_march_files dir));
+  Alcotest.(check (list string)) "collect_lib_dirs" [ ""; "/sub_dir" ]
+    (sorted (fun () -> Cmd_build.collect_lib_dirs dir));
+  Alcotest.(check (list string)) "find_test_files" [ "/test_foo.march" ]
+    (sorted (fun () -> Cmd_test.find_test_files dir));
+  Alcotest.(check (list string)) "find_helper_files" [ "/foo.march" ]
+    (sorted (fun () -> Cmd_test.find_helper_files dir));
+  (* The rest: each ends, finds the real files, and never goes through a
+     cyclic link (no `sub/`, `again/` or `up/` component in a result). *)
+  let acyclic what (paths : string list) expect =
+    let bad p = List.exists (fun c -> List.mem c [ "sub"; "again"; "up" ])
+        (String.split_on_char '/' p) in
+    Alcotest.(check (list string)) (what ^ ": no cyclic path") []
+      (List.filter bad (List.map rel paths));
+    List.iter (fun e ->
+        Alcotest.(check bool) (what ^ " finds " ^ e) true
+          (List.exists (fun p -> Filename.basename p = e) paths)) expect
+  in
+  acyclic "Cmd_build.lib_dir_sources" (within (fun () -> Cmd_build.lib_dir_sources dir)) [ "foo.march" ];
+  acyclic "Cmd_build.find_files_with_ext" (within (fun () -> Cmd_build.find_files_with_ext ".march" dir)) [ "foo.march" ];
+  acyclic "Cmd_lint.collect_march_files" (within (fun () -> Cmd_lint.collect_march_files dir)) [ "foo.march" ];
+  acyclic "Cmd_format.collect_march_files" (within (fun () -> Cmd_format.collect_march_files dir)) [ "foo.march" ];
+  acyclic "Cmd_fix.march_files_under" (within (fun () -> Cmd_fix.march_files_under dir)) [ "foo.march" ];
+  acyclic "Cmd_audit.march_files_under" (within (fun () -> Cmd_audit.march_files_under dir)) [ "foo.march" ];
+  acyclic "Topology.find_march_files" (within (fun () -> Topology.find_march_files dir)) [ "foo.march" ];
+  acyclic "Resolver_api_surface.march_files_under"
+    (within (fun () -> Resolver_api_surface.march_files_under dir)) [ "foo.march" ];
+  acyclic "Resolver_cas_package.collect_files"
+    (List.map (fun r -> Filename.concat dir r) (within (fun () -> Resolver_cas_package.collect_files dir)))
+    [ "foo.march" ];
+  acyclic "Archive_store.walk_dirs" (within (fun () -> Archive_store.walk_dirs [] dir)) [ "sub_dir" ];
+  acyclic "Cmd_search.collect_dirs" (within (fun () -> Cmd_search.collect_dirs [] dir)) [ "sub_dir" ];
+  Unix.mkdir (Filename.concat dir "src") 0o755;
+  Unix.symlink ".." (Filename.concat dir "src/up");
+  (* Walked from src/: `up` reaches the project root, which is not on that
+     walk's path, so it is entered once; inside it `src`, `sub` and `again`
+     lead back onto the path and are not. *)
+  Alcotest.(check (list string)) "Cmd_test.project_sources"
+    [ "/src/up/foo.march"; "/src/up/test_foo.march" ]
+    (sorted (fun () -> Cmd_test.project_sources dir));
+  ignore (Sys.command ("rm -rf " ^ Filename.quote dir))
 
 let check_lib proj =
   let lib_dir = Filename.concat proj.Project.root "lib" in
@@ -850,6 +918,58 @@ let test_check_cache_replays_warnings () =
                (contains err3 "unused_param")
            | (Error m, _) -> Alcotest.fail ("forge build failed: " ^ m));
           Alcotest.(check int) "forge build starts no march check" 1 (checks ())))
+
+(* -------------------------------------------- forge fix: one compiler run *)
+
+(* `forge fix` in a project asks the compiler ONCE for every file's fixes
+   (`march --check-json F1 F2 ...`), as `forge check` checks the project in
+   one `march check`; it used to run `march --check-json FILE` per file, each
+   typechecking the whole dependency graph again (10 minutes a pass on a
+   76-file project).  Three lib files each need a fix; one run fixes all
+   three, and the next run finds nothing.
+   (specs/progress/2026-12-03-forge-fix-one-compiler-run.md) *)
+
+let unit_result_module ~mod_name ~fn_name =
+  Printf.sprintf
+    "mod %s do\n  needs IO.Console\n\n  fn %s(name : String) : () do\n    println(\"hello, \" ++ name)\n  end\nend\n"
+    mod_name fn_name
+
+let unit_result_module_fixed ~mod_name ~fn_name =
+  Printf.sprintf
+    "mod %s do\n  needs IO.Console\n\n  fn %s(name : String) : () do\n    println(\"hello, \" ++ name)\n    ()\n  end\nend\n"
+    mod_name fn_name
+
+let test_fix_project_one_compiler_run () =
+  setup_hermetic_march ();
+  Unix.putenv "MARCH_BIN" "";
+  with_logging_march_log (fun ~log _checks ->
+      with_project ~project_type:Project.Lib (fun _name root ->
+          let lib f = Filename.concat (Filename.concat root "lib") f in
+          let mods = [ ("alpha.march", "Alpha", "greet");
+                       ("beta.march", "Beta", "wave");
+                       ("gamma.march", "Gamma", "nod") ] in
+          List.iter (fun (f, m, fn) ->
+              write_file (lib f) (unit_result_module ~mod_name:m ~fn_name:fn)) mods;
+          let check_json_runs () =
+            if not (Sys.file_exists log) then 0
+            else
+              List.length
+                (List.filter (fun l -> contains l "--check-json")
+                   (String.split_on_char '\n' (read_file_text log))) in
+          (match Cmd_fix.run () with
+           | Ok m ->
+             Alcotest.(check bool) ("all three fixed: " ^ m) true
+               (contains m "3 files changed, 3 fixes applied")
+           | Error e -> Alcotest.failf "forge fix failed: %s" e);
+          List.iter (fun (f, m, fn) ->
+              Alcotest.(check string) (f ^ " fixed") (unit_result_module_fixed ~mod_name:m ~fn_name:fn)
+                (read_file_text (lib f))) mods;
+          Alcotest.(check int) "one compiler run for the whole project" 1 (check_json_runs ());
+          (match Cmd_fix.run () with
+           | Ok m -> Alcotest.(check string) "the next run finds nothing"
+                       "no auto-fixable diagnostics found" m
+           | Error e -> Alcotest.failf "second forge fix failed: %s" e);
+          Alcotest.(check int) "one more run for the second pass" 2 (check_json_runs ())))
 
 let test_check_cache_lib_edit_reruns () =
   with_logging_march (fun checks ->
@@ -1495,6 +1615,7 @@ let () =
   Alcotest.run "build_check" [
     "forge check", [
       Alcotest.test_case "clean lib project passes"          `Quick test_check_clean_lib;
+      Alcotest.test_case "directory walks stop at symlink cycles" `Quick test_walks_stop_at_symlink_cycles;
       Alcotest.test_case "broken orphan in lib fails check"  `Quick test_check_catches_broken_orphan_in_lib;
       Alcotest.test_case "multiple clean files pass"         `Quick test_check_passes_with_multiple_clean_files;
       Alcotest.test_case "empty lib/ errors"                 `Quick test_check_empty_lib_fails;
@@ -1556,6 +1677,10 @@ let () =
     "forge run", [
       Alcotest.test_case "interpreted run passes [ffi] sources to the compiler" `Quick
         test_run_interpreted_passes_ffi_sources;
+    ];
+    "forge fix", [
+      Alcotest.test_case "one compiler run fixes every file of a project" `Quick
+        test_fix_project_one_compiler_run;
     ];
     "forge fix PATH", [
       Alcotest.test_case "rewrites capability results and is idempotent" `Quick
