@@ -991,9 +991,18 @@ A panic that unwinds out of a function and is caught (by a supervisor, a task jo
 runner) restores the authority in force where the catch was entered, so the unwound
 function's clause is not left in force.
 
-Path scopes compare whole segments lexically: a relative target is resolved against the
-current directory, `.` and `..` are folded, and `/srvx/y` is not inside `/srv/`. Symlinks
-are not resolved (`specs/todos/2026-11-17-ocap-path-scope-realpath.md`). Host scopes
+Path scopes compare whole segments of the paths the filesystem reaches: a relative target
+is resolved against the current directory, then the target and each scope path are walked
+from the root the way the OS walks them, so a symbolic link in the part that exists is
+replaced by what it points to and a `..` after it goes up from there, and the part that does
+not exist yet is folded lexically. `/srvx/y` is not inside `/srv/`; a link inside `/srv/`
+that points at `/etc/passwd` is outside it, and so is a dangling link whose target is outside
+(a write would create the file there); a scope written through a link (`/tmp` on macOS,
+which is `/private/tmp`) admits what lies under its target. More than 40 links on one path
+is refused. A compiled program resolves each scope's own path once per thread and keeps
+the answer, so a scope names the directory its path reached when it was first used; the
+target is resolved on every check. The check and the operation are separate system calls, so a link swapped
+between them is not seen (`specs/todos/2026-12-02-ocap-path-scope-toctou.md`). Host scopes
 compare the host (and port, and path prefix) a connection is opened to; name scopes the
 `Vault` or registry name.
 
@@ -1035,9 +1044,19 @@ panics on a refusal.
 
 **Not yet enforced at run time.** Authority does not travel with a remote child
 started on another node: the receiving node runs it under its own launch authority
-(`specs/todos/2026-11-17-ocap-cross-node-authority.md`). A module's own scoped `needs`
-line is checked at compile time only, except as the program's request when it is the
-entry module's and `main` has none.
+(`specs/todos/2026-11-17-ocap-cross-node-authority.md`).
+
+**A module's own scoped `needs` line** limits the module's own operations (design §4),
+nested modules and library modules included. A literal path outside it is a compile-time
+`cap_scope_violation`; a path the module's code computes is checked where it is used: a call
+of a stdlib path operation (`File.read(p)`, `File.copy(a, b)`, `Dir.list(p)`,
+`Csv.read_all(p, ...)`, ...) in that module's code returns
+`Err(CapError(kind, path, ByModNeeds("Lib"), "<the module's needs>"))` for a path outside
+the scope, before the operation runs. It is not a frame: code the module calls in another
+module is judged by that module's own line, and the authority in force still applies as
+well. The module whose `needs` line is the program's request (the entry module, when `main`
+has no `needs` clause) is not checked twice. A path reached through a function written in
+another module, or through a function value, is that module's (or the value's) operation.
 
 <a id="restrict"></a>
 ### Narrowing a block: `restrict`

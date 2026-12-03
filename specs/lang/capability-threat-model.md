@@ -228,12 +228,14 @@ The compile-time claim holds only if all of these are true:
 
 ## Known holes (open today)
 
-- **Path scopes.** Checked operations match filesystem paths lexically.
-  The OS sandbox has its own platform-specific path enforcement.
+- **Path scopes.** Checked operations resolve symbolic links before matching, but
+  the check and the operation are separate system calls: a link swapped between
+  them (a time-of-check race) is not seen. The OS sandbox has its own
+  platform-specific path enforcement.
   [Filesystem sandbox behavior]({{ site.baseurl }}/docs/capability-enforcement/#os-level-enforcement-sandboxing-the-compiled-binary)
-- **Module and node boundaries.** Scoped `needs` declarations on non-entry
-  modules are checked at compile time. A remote child runs with the receiving
-  node's launch authority.
+- **Node boundaries.** A remote child runs with the receiving node's launch
+  authority. (A non-entry module's scoped path `needs` is checked at run time where
+  its code computes a path.)
   [Runtime scope limits]({{ site.baseurl }}/docs/capabilities/#run-time-authority)
 - **Named Vaults.** Opening by name checks `IO.Mut` and the table's registered
   element type. Reserving the standard library's internal table names is still

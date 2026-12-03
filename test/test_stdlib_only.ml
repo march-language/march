@@ -394,7 +394,7 @@ let test_shipped_table () =
       "cap_check_raw";
       (* ocap phase 4: the authority slot and the launch layers *)
       "cap_layers"; "cap_set_launch"; "cap_save"; "cap_restore"; "cap_push"; "cap_enter"; "cap_grant_text";
-      "cap_cwd"; "cap_launch_fail";
+      "cap_cwd"; "cap_realpath"; "cap_launch_fail";
       (* ocap phase 7: the mock registry *)
       "mock_register"; "mock_lookup";
       "reload_request";
@@ -415,7 +415,7 @@ let test_shipped_table () =
                                                      "dir_open"; "dir_open_write"; "file_open_at"; "dir_list_at";
                                                      "cap_check_raw";
                                                      "cap_layers"; "cap_set_launch"; "cap_save"; "cap_restore"; "cap_push"; "cap_enter"; "cap_grant_text";
-                                                     "cap_cwd"; "cap_launch_fail";
+                                                     "cap_cwd"; "cap_realpath"; "cap_launch_fail";
                                                      (* ocap phase 7: pid_of_int's wrapper is the checked
                                                         Actor.pid_from_int (asserted below); the mock
                                                         registry points at `mock` blocks *)

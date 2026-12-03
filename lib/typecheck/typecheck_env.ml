@@ -2395,6 +2395,7 @@ let stdlib_only_hand_written : (string * string) list =
       ("cap_enter", "use `Authority.check(kind, target)`");
       ("cap_grant_text", "use `Authority.check(kind, target)`");
       ("cap_cwd", "use `Process.cwd()`");
+      ("cap_realpath", "use `Authority.check(kind, target)`");
       ("cap_launch_fail", "use `IO.eprintln` and `Process.exit`");
       (* ocap phase 7: the mock registry; user code writes `mock ... with ... do`. *)
       ("mock_register", "use a `mock SCOPE with HANDLER do ... end` block (test builds)");

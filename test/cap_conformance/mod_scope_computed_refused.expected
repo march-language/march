@@ -1,0 +1,8 @@
+IO.FileRead("/etc/hosts") refused by module Lib's needs (IO.FileSystem("/nonexistent-march-scope/"))
+allowed (no such file)
+IO.FileRead("/nonexistent-march-scope/../etc/hosts") refused by module Lib's needs (IO.FileSystem("/nonexistent-march-scope/"))
+IO.FileRead("/etc/hosts") refused by module Lib's needs (IO.FileSystem("/nonexistent-march-scope/"))
+IO.FileWrite("/tmp/march_mod_scope_y") refused by module Lib's needs (IO.FileSystem("/nonexistent-march-scope/"))
+true
+main: allowed
+exit 0

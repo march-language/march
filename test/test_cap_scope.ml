@@ -347,6 +347,50 @@ let test_csv_open_inside_scope_is_accepted () =
     (try ignore (Str.search_forward (Str.regexp_string "outside it") out 0); true
      with Not_found -> false)
 
+(* A nested module is judged by its OWN scoped `needs`, not its parent's
+   (specs/progress/2026-11-10-nested-path-scope-unchecked.md): under an
+   unscoped parent, a literal path outside the nested module's scope is
+   rejected, in a function and in an actor handler alike; inside it is
+   accepted. *)
+let nested_src path =
+  Printf.sprintf {|mod Main do
+  needs IO.Console, IO.FileRead, IO.Spawn
+  mod R do
+    needs IO.FileRead("/srv/data/")
+    fn r() : Bool do
+      match File.exists("%s") do
+        Ok(b) -> b
+        Err(_) -> false
+      end
+    end
+  end
+  fn main() do println(bool_to_string(R.r())) end
+end
+|} path
+
+let nested_actor_src path =
+  Printf.sprintf {|mod Main do
+  needs IO.Console, IO.FileRead, IO.Spawn
+  mod R do
+    needs IO.FileRead("/srv/data/")
+    actor A do
+      state { n : Int }
+      init { n: 0 }
+      on Go() do
+        let _ = File.exists("%s")
+        state
+      end
+    end
+  end
+  fn main() do println("x") end
+end
+|} path
+
+let test_nested_module_own_scope () =
+  rejects "a nested module's literal path outside its own scope" (nested_src "/etc/hostname");
+  accepts "a nested module's literal path inside its own scope" (nested_src "/srv/data/a.txt");
+  rejects "a nested actor handler's literal path outside the scope" (nested_actor_src "/etc/hostname")
+
 (* ── The scope itself must be meaningful ─────────────────────────────
    A scope that cannot constrain anything used to parse and be silently
    ignored, which reads as enforcement that is not there. Asserted on the
@@ -486,4 +530,6 @@ let tests =
         test_csv_open_outside_scope_is_rejected;
       Alcotest.test_case "csv_open inside scope is accepted" `Slow
         test_csv_open_inside_scope_is_accepted;
+      Alcotest.test_case "a nested module is judged by its own scope" `Slow
+        test_nested_module_own_scope;
     ]

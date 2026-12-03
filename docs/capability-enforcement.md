@@ -78,8 +78,11 @@ level. [Host scopes]({{ site.baseurl }}/docs/capabilities/#host-scopes)
 
 **Path scopes.** A filesystem capability can be narrowed to a directory subtree: `needs IO.FileWrite("/var/lib/myapp")`. A literal path outside every declared scope is a compile error, and `--cap-sandbox` narrows its write grant to the declared subtrees. Two scopes are compile errors rather than being silently ignored: a path scope on a capability that is not `IO.FileRead`, `IO.FileWrite` or `IO.FileSystem` (for example `needs IO.Network("/etc")`, or `needs IO("/srv")`; scope the filesystem capability you mean instead), and a relative scope (`"etc/myapp"`, `"./out"`), which would name a different directory depending on the working directory at run time.
 
-March normalizes paths **lexically** for compile-time scope checks and for
-checked operations at runtime. The macOS `--cap-sandbox` profile separately
+March normalizes paths **lexically** for compile-time scope checks. A checked
+operation at run time compares the paths the filesystem reaches instead: symbolic
+links in the existing part of the target and of each scope are resolved first, so a
+link out of a scope is refused (the check and the open are separate calls, so a link
+swapped between them is not seen). The macOS `--cap-sandbox` profile separately
 resolves each write scope at startup, using its longest existing prefix for a
 path the program has yet to create. On Linux, the embedded seccomp policy
 enforces the `IO.FileWrite` syscall class as a whole. Checked March operations

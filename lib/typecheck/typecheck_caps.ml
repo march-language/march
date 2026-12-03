@@ -312,36 +312,18 @@ let fn_transitive_capability_closures_tbl (env : env)
    only, at a call of one of these builtins or of its stdlib entry point
    ([path_arg_entries]: File.read, File.open, Csv.read_all, ...); a computed
    path is left to the run-time check. *)
-let path_arg_builtins : (string * int list) list = [
-  ("file_read", [0]); ("file_open", [0]); ("file_exists", [0]);
-  ("file_stat", [0]); ("dir_list", [0]); ("dir_exists", [0]);
-  ("file_write", [0]); ("file_append", [0]); ("file_delete", [0]);
-  ("file_open_write", [0]); ("dir_open", [0]); ("dir_open_write", [0]);
-  ("dir_mkdir", [0]); ("dir_mkdir_p", [0]); ("dir_rmdir", [0]);
-  ("dir_rm_rf", [0]);
-  (* csv_open(path, delimiter, mode): the path is argument 0 (the mode is
-     the atom).  Missing until 2026-09-28, so a scoped IO.FileRead never
-     checked it. *)
-  ("csv_open", [0]);
-  (* Both arguments are paths. *)
-  ("file_rename", [0; 1]); ("file_copy", [0; 1]);
-]
+let path_arg_builtins : (string * int list) list = March_caps.Path_ops.builtin_indices
 
-(* The stdlib entry points of those builtins ([Cap_ops] entries: `File.read`
-   for [file_read], `Csv.read_all` for [csv_open], ...), each keyed to its
-   builtin so the capability and the scope are looked up exactly as for a
-   direct call.  Every entry takes its path(s) at the builtin's indices
-   (`File.rename(src, dest)`, `File.open_write(path, mode)`,
-   `Csv.each_row(path, delimiter, mode, f)`).  Since ocap phase 4 (Task 8)
-   user code may not call the raw builtins at all, so these are where a
-   literal path is seen. *)
+(* The stdlib entry points of those builtins (`File.read` for [file_read],
+   `Csv.read_all` for [csv_open], ...), each keyed to its builtin so the
+   capability and the scope are looked up exactly as for a direct call
+   ([March_caps.Path_ops.entries]).  Since ocap phase 4 (Task 8) user code may
+   not call the raw builtins at all, so these are where a literal path is
+   seen.  A computed path at the same call sites is checked at run time: by
+   the authority in force, and, in a module whose own `needs` scopes the
+   capability, against that scope ([March_desugar.Desugar_mod_scope]). *)
 let path_arg_entries : (string * (string * int list)) list =
-  List.concat_map (fun (builtin, idxs) ->
-      match March_caps.Cap_ops.classify builtin with
-      | Some (March_caps.Cap_ops.Checked { entry; _ }) ->
-        List.map (fun e -> (e, (builtin, idxs))) entry
-      | _ -> [])
-    path_arg_builtins
+  List.map (fun (e, (b, ps)) -> (e, (b, List.map fst ps))) March_caps.Path_ops.entries
 
 (* Literal path arguments at capability-builtin call sites.
    Deliberately only LITERALS: a computed path is left to runtime enforcement
@@ -407,7 +389,7 @@ let rec literal_path_uses (acc : (string * string * Ast.span) list)
    the named tables only through them.  The raw builtins user code can still
    name are listed too, so a direct call is no way around the scope.  This is
    the wrapper-level scan the path scopes do not have yet
-   (specs/todos/2026-11-12-path-scope-not-checked-at-wrappers.md): the
+   (specs/progress/2026-11-12-path-scope-not-checked-at-wrappers.md): the
    wrappers pass the name straight through, so the literal at the call site
    is the name the operation uses. *)
 let name_arg_fns : (string * (string * int)) list = [
@@ -616,7 +598,7 @@ let rec module_own_exprs (decls : Ast.decl list) : Ast.expr list =
 (* [check_name_scopes env ~nested decls] judges every name use in a module's
    own code against the module's OWN name scopes (its [DNeeds] among
    [decls], not [env.mod_need_scopes], which for a nested module still holds
-   the enclosing module's: specs/todos/2026-11-10-nested-path-scope-unchecked.md).
+   the enclosing module's: specs/progress/2026-11-10-nested-path-scope-unchecked.md).
    Quiet when the module has no declaration covering the capability (the
    ceiling reports that) or any unscoped one (any name is in scope).
 
@@ -1892,14 +1874,17 @@ let check_module_needs (env : env) (mod_name : Ast.name)
          it twice would be noise;
        - at least one UNSCOPED declaration -> silent; unscoped means any path,
          so nothing is out of scope;
-       - a computed path -> not collected at all, so nothing to say. *)
-  List.iter (fun (d : Ast.decl) ->
-      let bodies = match d with
-        | Ast.DFn (def, _) -> List.map (fun c -> c.Ast.fc_body) def.fn_clauses
-        | Ast.DLet (_, b, _) -> [ b.Ast.bind_expr ]
-        | _ -> []
-      in
-      List.iter (fun body ->
+       - a computed path -> not collected at all, so nothing to say (it is
+         checked at run time: March_desugar.Desugar_mod_scope).
+     The scopes are the module's OWN declarations ([declared_scopes_of
+     decls]), not [env.mod_need_scopes], which for a nested module holds the
+     enclosing module's (specs/progress/2026-11-10-nested-path-scope-
+     unchecked.md); a nested module declares its own `needs` (cap_ceiling).
+     Every body of the module's own code is read ([module_own_exprs]: fns,
+     lets, actors, impl methods, tests), the code the run-time check
+     rewrites. *)
+  let own_scopes = declared_scopes_of decls in
+  List.iter (fun body ->
           List.iter (fun (builtin, path, sp) ->
               match cap_of_builtin_call builtin with
               | None -> ()
@@ -1909,7 +1894,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
                    IO.FileRead. *)
                 let relevant =
                   List.filter (fun (declared, _) -> cap_subsumes declared cap)
-                    env.mod_need_scopes
+                    own_scopes
                 in
                 if relevant <> [] then begin
                   let unscoped = List.exists (fun (_, sc) -> sc = None) relevant in
@@ -1937,8 +1922,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
                   end
                 end)
             (literal_path_uses [] body))
-        bodies)
-    decls;
+    (module_own_exprs decls);
 
   (* ── Name-scope violations (IO.Mut, IO.Registry) ── *)
   check_name_scopes env ~nested:(cap_qname_prefix <> "") decls;

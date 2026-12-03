@@ -919,6 +919,7 @@ let builtin_bindings : (string * scheme) list =
        relative path target. Not process_cwd: that is an IO.Process
        operation, and charging it would charge every checked operation. *)
     ("cap_cwd",         Mono (TArrow (t_unit, t_string)));
+    ("cap_realpath",    Mono (TArrow (t_string, t_string)));
     (* Authority.launch_init's launch error: writes the text verbatim to fd 2
        and exits with status 2; never returns. Unit is what its one call
        site (a `()`-typed helper) needs. Not process_exit / print_stderr:

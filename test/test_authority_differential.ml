@@ -233,12 +233,14 @@ end
 |}
     (String.concat "\n" calls)
 
+(* A symbolic link is removed, never followed ([link_layout] makes loops). *)
 let rec rm_rf p =
-  if Sys.file_exists p then
-    if Sys.is_directory p then begin
-      Array.iter (fun f -> rm_rf (Filename.concat p f)) (Sys.readdir p);
-      Sys.rmdir p
-    end else Sys.remove p
+  match (Unix.lstat p).Unix.st_kind with
+  | exception Unix.Unix_error _ -> ()
+  | Unix.S_DIR ->
+    Array.iter (fun f -> rm_rf (Filename.concat p f)) (Sys.readdir p);
+    Sys.rmdir p
+  | _ -> Sys.remove p
 
 let read_all ic =
   let b = Buffer.create 256 in
@@ -474,7 +476,10 @@ let sh ~dir ~home ?(env = "") cmd =
     Printf.sprintf "%s<exit %d>\n%s" out code err
 
 (* [src] built once per mode and run under each env; one output per env. *)
-let run_modes ~src ~envs : (string * string list) list =
+let rec run_modes ~src ~envs : (string * string list) list = run_modes_setup ~setup:ignore ~src ~envs
+
+(* [run_modes] with [setup] run on each mode's fresh cwd before the build. *)
+and run_modes_setup ~(setup : string -> unit) ~src ~envs : (string * string list) list =
   let exe = Filename.quote (Test_helpers.find_main_exe ()) in
   let modes = [ "interp"; "jit"; "compiled" ] @ (if Lazy.force have_node then [ "js" ] else []) in
   List.map (fun mode ->
@@ -483,6 +488,7 @@ let run_modes ~src ~envs : (string * string list) list =
       Unix.mkdir home 0o755;
       Unix.mkdir (Filename.concat home ".cache") 0o755;
       Fun.protect ~finally:(fun () -> try rm_rf dir with _ -> ()) (fun () ->
+          setup dir;
           let oc = open_out_bin (Filename.concat dir "launch.march") in
           output_string oc src;
           close_out oc;
@@ -740,6 +746,71 @@ let test_cwd () =
           Alcotest.(check string) mode "ok refused ok ok refused refused\n" got)
         outs)
     (run_modes ~src:cwd_src ~envs:[ "" ])
+
+(* A path target and its scope are compared as the paths the filesystem
+   reaches (specs/progress/2026-11-17-ocap-path-scope-realpath.md): a
+   symbolic link inside a scope that points outside it, a dangling one, a
+   `..` through a link, and a link loop are refused; a link that stays
+   inside, and a scope written through a link, admit.  The layout is built
+   under each mode's fresh cwd in [.fs] ([link_layout]): its loops
+   (`sub -> .`, `dirlink -> .fs`) must stay where the compiler's resolver,
+   which walks the source's directory and follows directory links, never
+   looks (it skips dot entries; a loop it can reach hangs every compile of a
+   file beside it, the whole $TMPDIR included).  The cwd holds one file link, `in_rel`, for a relative target that only its
+   resolution brings inside the scope.  Every runtime must give the same
+   verdicts. *)
+let link_layout dir =
+  let fs = Filename.concat dir ".fs" in
+  Unix.mkdir fs 0o755;
+  let p s = Filename.concat fs s in
+  Unix.mkdir (p "scope") 0o755;
+  let touch f = close_out (open_out_bin (p f)) in
+  touch "scope/inside.txt";
+  touch "outside.txt";
+  Unix.symlink (p "outside.txt") (p "scope/esc");
+  Unix.symlink (p "newfile") (p "scope/dangling");
+  Unix.symlink "." (p "scope/sub");
+  Unix.symlink fs (p "scope/dirlink");
+  Unix.symlink "loop2" (p "scope/loop1");
+  Unix.symlink "loop1" (p "scope/loop2");
+  Unix.symlink (p "scope") (p "link_to_scope");
+  Unix.symlink (p "scope/inside.txt") (Filename.concat dir "in_rel")
+
+let link_src = {|mod LinkFixture do
+  needs IO
+  fn v(r : Result((), CapError)) : String do
+    match r do
+    Ok(_) -> "ok"
+    Err(_) -> "refused"
+    end
+  end
+  fn rd(p : String) : String do v(Authority.check("IO.FileRead", p)) end
+  fn main() needs IO do
+    let b = process_cwd() ++ "/.fs"
+    let r = Authority.enter_fn(Authority.frame_layer("g", "IO.FileRead(\"" ++ b ++ "/scope\")"))
+    let line1 = String.join([rd(b ++ "/scope/inside.txt"), rd(b ++ "/scope/esc"),
+                             rd(b ++ "/scope/dangling"), rd(b ++ "/scope/sub/inside.txt"),
+                             rd(b ++ "/scope/dirlink/outside.txt"),
+                             rd(b ++ "/scope/dirlink/scope/inside.txt"), rd(b ++ "/scope/loop1"),
+                             rd("in_rel"), rd(b ++ "/link_to_scope/inside.txt"),
+                             rd(b ++ "/scope/dirlink/../outside.txt")], " ")
+    cap_restore(r)
+    let r2 = Authority.enter_fn(Authority.frame_layer("h", "IO.FileRead(\"" ++ b ++ "/link_to_scope\")"))
+    let line2 = rd(b ++ "/scope/inside.txt") ++ " " ++ rd(b ++ "/outside.txt")
+    cap_restore(r2)
+    println(line1)
+    println(line2)
+  end
+end
+|}
+
+let test_symlinks () =
+  List.iter (fun (mode, outs) ->
+      List.iter (fun got ->
+          Alcotest.(check string) mode
+            "ok refused refused ok refused ok refused ok ok refused\nok refused\n" got)
+        outs)
+    (run_modes_setup ~setup:link_layout ~src:link_src ~envs:[ "" ])
 
 (* When the current directory cannot be read (here: it was removed), cap_cwd
    is "" in every runtime and a relative target is refused, never resolved
@@ -1136,6 +1207,7 @@ let tests =
         Alcotest.test_case "an unscoped launch with no grant sets nothing" `Quick
           test_unscoped;
         Alcotest.test_case "relative targets resolve against the cwd" `Quick test_cwd;
+        Alcotest.test_case "symbolic links and .. are resolved before matching" `Quick test_symlinks;
         Alcotest.test_case "enter_grant pushes a grant once" `Quick test_enter_grant;
         Alcotest.test_case "a mock layer admits what it covers and never refuses" `Quick
           test_mock_layer;

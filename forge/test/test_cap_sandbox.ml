@@ -380,6 +380,12 @@ let bwrap_usable () =
   | 0 -> true
   | _ -> false
 
+(* The program prints whether each write succeeded and never panics: under a
+   scoped grant the out-of-scope write is refused by March itself (the
+   module's own scoped `needs` is checked at run time,
+   specs/progress/2026-11-12-path-scope-not-checked-at-wrappers.md) before
+   the OS sandbox would deny it, and a refused write is an `Err`, not an
+   abort; either layer refusing prints `outscope=1`. *)
 let scope_fixture ~modname ~decl ~inside ~outside =
   Printf.sprintf
     {|mod %s do
@@ -388,13 +394,13 @@ let scope_fixture ~modname ~decl ~inside ~outside =
 
   fn main() : Unit needs IO.Console, IO.FileWrite do
     let outside = "%s"
-    match Authority.must(File.write("%s", "x")) do
-      Ok(_) -> println("inscope=0")
-      Err(_) -> println("inscope=1")
+    match File.write("%s", "x") do
+      Ok(Ok(_)) -> println("inscope=0")
+      _ -> println("inscope=1")
     end
-    match Authority.must(File.write(outside ++ "", "x")) do
-      Ok(_) -> println("outscope=0")
-      Err(_) -> println("outscope=1")
+    match File.write(outside ++ "", "x") do
+      Ok(Ok(_)) -> println("outscope=0")
+      _ -> println("outscope=1")
     end
     ()
   end
@@ -450,6 +456,15 @@ let test_cap_run_enforces_declared_scope () =
      | Error e -> Alcotest.fail e);
     reset ();
     Alcotest.(check int) "scoped binary runs" 0 (cap_run scoped);
+    let run_out =
+      let ic = open_in (scoped ^ ".run") in
+      let s = really_input_string ic (in_channel_length ic) in
+      close_in ic; s
+    in
+    Alcotest.(check bool) "scoped: in-scope write succeeded" true
+      (has_deny run_out "inscope=0");
+    Alcotest.(check bool) "scoped: out-of-scope write refused" true
+      (has_deny run_out "outscope=1");
     Alcotest.(check bool) "in-scope write reached the host" true
       (Sys.file_exists inside);
     Alcotest.(check bool) "out-of-scope write did NOT reach the host" false

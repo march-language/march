@@ -1255,7 +1255,7 @@ and emit_val_impl ctx expr =
         let f = "march_" ^ name in
         use_runtime ctx f;
         emit ctx (f ^ "()")
-      | ("mock_register" | "mock_lookup"), [a] ->
+      | ("mock_register" | "mock_lookup" | "cap_realpath"), [a] ->
         let f = "march_" ^ name in
         use_runtime ctx f;
         emit ctx (f ^ "("); emit_atom ctx a; emit ctx ")"

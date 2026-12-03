@@ -238,6 +238,8 @@ let extern_borrow_table : (string * bool list) list = [
   ("march_cap_enter",            [true]);
   (* cap_launch_fail writes its text to fd 2 and exits: it only reads it. *)
   ("march_cap_launch_fail",      [true]);
+  (* cap_realpath only reads its path; the result is a fresh string. *)
+  ("march_cap_realpath",         [true]);
   (* Task 4b, runtime/march_authority.c: every argument is only read; a value
      stored into a result is incref'd there. *)
   ("march_cap_rt_parse",         [true]);
@@ -451,6 +453,7 @@ let extern_borrow_table : (string * bool list) list = [
   (* ocap phase 7: the registry takes its own reference to the handler. *)
   ("mock_register",        [true]);
   ("cap_launch_fail",      [true]);
+  ("cap_realpath",         [true]);
   ("cap_rt_parse",         [true]);
   ("cap_rt_admits",        [true; true; true; true]);
   ("cap_rt_subset",        [true; true]);

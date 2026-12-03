@@ -2989,6 +2989,41 @@ let base_env : env =
         | args when args = [] || args = [VUnit] ->
           VString (try Sys.getcwd () with Sys_error _ -> "")
         | _ -> eval_error "cap_cwd: takes no arguments"))
+  ; ("cap_realpath", VBuiltin ("cap_realpath", function
+        (* Authority's path canonicalisation (the walk of canon in
+           runtime/march_authority.c, which every backend repeats): `.`
+           dropped, `..` drops the last resolved component, a symbolic link
+           replaced by its target, and from the first component that does
+           not exist the rest folded lexically; "" after 40 links.  With no
+           filesystem (the browser REPL's js_of_ocaml, whose Unix.lstat
+           raises Failure) the walk is lexical, like the JS runtime's. *)
+        | [VString p] ->
+          let rec walk q res links missing =
+            match q with
+            | [] -> Some res
+            | ("" | ".") :: rest -> walk rest res links missing
+            | ".." :: rest -> walk rest (match res with [] -> [] | _ :: up -> up) links missing
+            | c :: rest ->
+              let res' = c :: res in
+              if missing then walk rest res' links true
+              else
+                let path = "/" ^ String.concat "/" (List.rev res') in
+                match Unix.lstat path with
+                | exception (Unix.Unix_error _ | Failure _) -> walk rest res' links true
+                | { Unix.st_kind = Unix.S_LNK; _ } ->
+                  if links >= 40 then None
+                  else (match Unix.readlink path with
+                      | exception (Unix.Unix_error _ | Failure _) -> walk rest res' links true
+                      | "" -> walk rest res' links true
+                      | t ->
+                        let base = if t.[0] = '/' then [] else res in
+                        walk (String.split_on_char '/' t @ rest) base (links + 1) false)
+                | _ -> walk rest res' links false
+          in
+          VString (match walk (String.split_on_char '/' p) [] 0 false with
+              | None -> ""
+              | Some res -> "/" ^ String.concat "/" (List.rev res))
+        | _ -> eval_error "cap_realpath: expected a String"))
   ; ("cap_launch_fail", VBuiltin ("cap_launch_fail", function
         (* Authority.launch_init's launch error: the text verbatim on fd 2,
            then exit status 2. *)
