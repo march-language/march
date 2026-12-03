@@ -43,6 +43,8 @@ let setup_hermetic_march () =
       exit 2
     end;
     let bindir = Filename.temp_dir "march_hermetic_bin_" "" in
+    (* Absolute from here on: some cases build wrappers from inside a project. *)
+    Unix.putenv "MARCH_TEST_BIN" abs;
     let link = Filename.concat bindir "march" in
     (try Unix.symlink abs link
      with Unix.Unix_error _ ->
@@ -62,6 +64,13 @@ let setup_hermetic_march () =
      | Some d when d <> "" ->
        let d = if Filename.is_relative d then Filename.concat (Sys.getcwd ()) d else d in
        Unix.putenv "MARCH_STDLIB" d
+     | _ -> ());
+    (* The staged runtime, for the app cases that run a real native compile
+       (same reason as the stdlib above). *)
+    (match Sys.getenv_opt "MARCH_TEST_RUNTIME_DIR" with
+     | Some d when d <> "" ->
+       let d = if Filename.is_relative d then Filename.concat (Sys.getcwd ()) d else d in
+       Unix.putenv "MARCH_RUNTIME_DIR" d
      | _ -> ())
 
 let write_file path content =
@@ -948,6 +957,119 @@ let test_build_app_with_broken_orphan_fails_before_compile () =
           true
           (contains_substring m "typecheck"))
 
+(* ------------------------------------- forge build: check alongside compile *)
+
+(** Run [f] with a timing `march` first on PATH: it appends
+    `<start|end> <check|compile> <seconds>` lines to a log around each
+    invocation, and holds `march check` for [check_delay] seconds first, so a
+    test can see whether the compile ran while the check did. *)
+let with_timing_march ~check_delay f =
+  let real =
+    match Sys.getenv_opt "MARCH_TEST_BIN" with
+    | Some rel when Filename.is_relative rel -> Filename.concat (Sys.getcwd ()) rel
+    | Some abs -> abs
+    | None -> Alcotest.fail "MARCH_TEST_BIN unset" in
+  let dir = Filename.temp_dir "march_timing_bin_" "" in
+  let log = Filename.concat dir "events.log" in
+  let wrapper = Filename.concat dir "march" in
+  write_file wrapper
+    (Printf.sprintf
+       "#!/bin/sh\n\
+        now() { perl -MTime::HiRes=time -e 'printf \"%%.3f\", time'; }\n\
+        case \"$1\" in check) k=check ;; --compile) k=compile ;; *) k=other ;; esac\n\
+        echo \"start $k $(now)\" >> %s\n\
+        [ \"$k\" = check ] && sleep %d\n\
+        %s \"$@\"; rc=$?\n\
+        echo \"end $k $(now)\" >> %s\n\
+        exit $rc\n"
+       (Filename.quote log) check_delay (Filename.quote real) (Filename.quote log));
+  Unix.chmod wrapper 0o755;
+  let old_path = Option.value ~default:"" (Sys.getenv_opt "PATH") in
+  Unix.putenv "PATH" (dir ^ ":" ^ old_path);
+  let event ev kind =
+    let lines =
+      if Sys.file_exists log then String.split_on_char '\n' (read_file_text log) else [] in
+    List.find_map (fun l ->
+        match String.split_on_char ' ' l with
+        | [ e; k; t ] when e = ev && k = kind -> float_of_string_opt t
+        | _ -> None) lines in
+  Fun.protect
+    ~finally:(fun () ->
+        Unix.putenv "PATH" old_path;
+        ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dir))))
+    (fun () -> f event)
+
+let capture_fd2 f =
+  let tmp = Filename.temp_file "forge_stderr" ".txt" in
+  flush stderr;
+  let saved = Unix.dup Unix.stderr in
+  let fd = Unix.openfile tmp [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o644 in
+  Unix.dup2 fd Unix.stderr;
+  Unix.close fd;
+  let restore () = flush stderr; Unix.dup2 saved Unix.stderr; Unix.close saved in
+  let r = (try f () with e -> restore (); raise e) in
+  restore ();
+  let text = read_file_text tmp in
+  Sys.remove tmp;
+  (r, text)
+
+let staging_dirs output =
+  let dir = Filename.dirname output in
+  List.filter (fun n -> String.starts_with ~prefix:".forge-compile." n)
+    (Array.to_list (try Sys.readdir dir with Sys_error _ -> [||]))
+
+(** An app's orphan check and its compile run at the same time: the compile
+    starts before the (held) check ends.  The build succeeds, the check's
+    warning is printed, the binary is in place and no staging is left. *)
+let test_build_app_check_runs_alongside_compile () =
+  with_timing_march ~check_delay:3 (fun event ->
+      with_project ~project_type:Project.App (fun _name root ->
+          write_file (Filename.concat root (Filename.concat "lib" "warns.march"))
+            (warning_module_source ~mod_name:"Warns");
+          match capture_fd2 (fun () -> Cmd_build.build ~release:false ()) with
+          | (Error m, err) -> Alcotest.failf "expected the app to build: %s\n%s" m err
+          | (Ok output, err) ->
+            Alcotest.(check bool) "the binary is in place" true (Sys.file_exists output);
+            Alcotest.(check (list string)) "no staging left" [] (staging_dirs output);
+            Alcotest.(check bool) "the check's warning is printed" true
+              (contains err "unused_param");
+            Alcotest.(check bool) "the compile's output names the real path, not the staging" false
+              (contains err ".forge-compile.");
+            Alcotest.(check bool) "the compile reports the real output path" true
+              (contains err output);
+            (match event "start" "compile", event "end" "check" with
+             | Some cs, Some ce ->
+               Alcotest.(check bool)
+                 (Printf.sprintf "the compile started (%.2f) before the check ended (%.2f)" cs ce)
+                 true (cs < ce)
+             | _ -> Alcotest.fail "both the check and the compile should have run")))
+
+(** A broken orphan still fails the build with "typecheck failed", and the
+    previous binary is left untouched even though the compile (which does
+    not see the orphan) ran meanwhile and could have finished first. *)
+let test_build_app_broken_orphan_keeps_previous_binary () =
+  with_project ~project_type:Project.App (fun name root ->
+      let output =
+        match capture_fd2 (fun () -> Cmd_build.build ~release:false ()) with
+        | (Ok o, _) -> o
+        | (Error m, err) -> Alcotest.failf "first build should pass: %s\n%s" m err in
+      let before = Digest.to_hex (Digest.file output) in
+      (* Change what the compile would produce, and break an orphan. *)
+      let entry = Filename.concat root (Filename.concat "lib" (name ^ ".march")) in
+      write_file entry (read_file_text entry ^ "\n-- a change the compile would pick up\n");
+      write_file (Filename.concat root (Filename.concat "lib" "orphan.march"))
+        (broken_module_source ~mod_name:"Orphan");
+      with_timing_march ~check_delay:3 (fun _event ->
+          match capture_fd2 (fun () -> Cmd_build.build ~release:false ()) with
+          | (Ok o, _) -> Alcotest.failf "expected the broken orphan to fail the build: %s" o
+          | (Error m, err) ->
+            Alcotest.(check string) "the failure is the check's" "typecheck failed" m;
+            if not (contains err "orphan.march") then
+              Alcotest.failf "the check's error should be printed; stderr was:\n%s" err;
+            Alcotest.(check string) "the previous binary is untouched" before
+              (Digest.to_hex (Digest.file output));
+            Alcotest.(check (list string)) "no staging left" [] (staging_dirs output)))
+
 (** Scaffold a minimal standalone lib project by hand (no [Scaffold], since
     we need full control over its [deps] section): [name]/forge.toml +
     [name]/lib/, with [deps] entries pointing at other path-dep roots. *)
@@ -1407,6 +1529,10 @@ let () =
       Alcotest.test_case "lib with broken orphan fails build"     `Quick test_build_lib_with_broken_orphan_fails;
       Alcotest.test_case "clean lib builds (no binary emitted)"   `Quick test_build_lib_clean_succeeds;
       Alcotest.test_case "app with broken orphan fails in check"  `Quick test_build_app_with_broken_orphan_fails_before_compile;
+      Alcotest.test_case "app: the check runs alongside the compile" `Quick
+        test_build_app_check_runs_alongside_compile;
+      Alcotest.test_case "app: a broken orphan keeps the previous binary" `Quick
+        test_build_app_broken_orphan_keeps_previous_binary;
     ];
     "forge test", [
       Alcotest.test_case "project_env honors .march-version toolchain pin" `Quick

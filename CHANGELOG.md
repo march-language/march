@@ -45,6 +45,12 @@ git log is authoritative for exact commits.
   runs `forge fix`. The standard library's public signatures are migrated
   (`scripts/capture-migrate.py` does the same for a project). See "Writing capture sets in a
   public signature" in the capabilities reference.
+- **`forge build` checks an app's other `lib/` files while it compiles the entry**, instead of
+  before. The output and exit status are what they were: the check's diagnostics, then the
+  compile's, and a broken orphan module still fails the build with "typecheck failed". A build
+  after an edit takes about as long as the longer of the two steps: forgepm's drops from ~27 s to
+  ~17 s. The compile writes into a staging directory, so a failed check or compile no longer
+  touches the previous build's binary.
 - **Callers of a public function see its written capture sets.** A call now takes each
   position the signature writes as written, not as the body happens to use it: a result
   `(Int -> Int needs c)` captures what the argument for `c` captures, a result written with
