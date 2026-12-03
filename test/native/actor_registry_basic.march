@@ -12,15 +12,15 @@ mod Main do
   fn main() needs IO, Actor.Introspect do
     let intro = Authority.must(Actor.introspect())
     let pid = spawn(Counter)
-    println("registered: " ++ bool_to_string(Actor.register(pid, "counter")))
-    match Actor.whereis(intro, "counter") do
+    println("registered: " ++ bool_to_string(Authority.must(Actor.register(pid, "counter"))))
+    match Authority.must(Actor.whereis(intro, "counter")) do
       Some(_) -> println("found")
       None    -> println("missing")
     end
-    println("dup: " ++ bool_to_string(Actor.register(pid, "counter")))
+    println("dup: " ++ bool_to_string(Authority.must(Actor.register(pid, "counter"))))
     kill(pid)
     run_until_idle()
-    match Actor.whereis(intro, "counter") do
+    match Authority.must(Actor.whereis(intro, "counter")) do
       Some(_) -> println("still there")
       None    -> println("gone after kill")
     end

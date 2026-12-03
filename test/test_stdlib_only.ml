@@ -375,7 +375,10 @@ let task8_raw_builtins = [
     "signal_watch"; "signal_raise_self";
     "task_spawn"; "task_spawn_link"; "task_spawn_steal"; "task_spawn_with_cancel";
     "vault_acquire_typed"; "vault_new"; "vault_whereis"; "vault_ns_set"; "vault_ns_get";
-    "vault_ns_drop" ]
+    "vault_ns_drop";
+    (* the IO.Registry wrappers check at run time since 2026-12-02
+       (specs/progress/2026-11-19-ocap-registry-runtime-check.md) *)
+    "actor_register"; "actor_unregister" ]
 
 (* The shipped table: the four reference-forging builtins, each pointing at
    the `Actor` wrapper that takes a `Cap(Actor.Introspect)`. Every suggestion
@@ -461,10 +464,20 @@ let test_raw_capability_builtins_gated () =
       else begin
         Alcotest.(check bool) (name ^ " is stdlib-only") true
           (List.mem_assoc name !TB.stdlib_only);
-        Alcotest.(check bool) (name ^ " suggestion names " ^ List.hd entry) true
-          (contains ~needle:("`" ^ List.hd entry) (List.assoc name !TB.stdlib_only))
+        match entry with
+        | [] ->
+          Alcotest.(check bool) (name ^ " (no entry point) says why") true
+            (List.mem_assoc name C.no_entry_point
+             && List.assoc name !TB.stdlib_only = List.assoc name C.no_entry_point)
+        | e :: _ ->
+          Alcotest.(check bool) (name ^ " suggestion names " ^ e) true
+            (contains ~needle:("`" ^ e) (List.assoc name !TB.stdlib_only))
       end)
     C.gated;
+  List.iter (fun (name, _) ->
+      Alcotest.(check bool) (name ^ " (no entry point) is a gated row with none") true
+        (List.assoc_opt name C.gated = Some []))
+    C.no_entry_point;
   Alcotest.(check (list string)) "the shadowed row is println"
     [ "println" ] C.shadowed_by_stdlib;
   List.iter (fun (name, _) ->
@@ -505,6 +518,28 @@ end|} in
     "`random_bytes` is internal to the standard library; use `Crypto.random_bytes`." ctx;
   refused "uuid_v4 (a value reference)"
     "`uuid_v4` is internal to the standard library; use `UUID.v4`." ctx;
+  (* IO.Registry (specs/progress/2026-11-19-ocap-registry-runtime-check.md):
+     registering and releasing a name directly would skip the wrappers'
+     run-time check, so both builtins are gated; and task_spawn_link, which
+     has no checked entry point, says there is no replacement rather than
+     naming `Task.async`, which links nothing. *)
+  let ctx = typecheck {|mod App do
+  needs IO.Registry, IO.Spawn
+  fn go(p : Pid(a)) do
+    let r = actor_register(p, "svc")
+    let u = actor_unregister("svc")
+    let t = task_spawn_link(fn _ -> 1, p)
+    r && u
+  end
+end|} in
+  refused "actor_register"
+    "`actor_register` is internal to the standard library; use `Actor.register`." ctx;
+  refused "actor_unregister"
+    "`actor_unregister` is internal to the standard library; use `Actor.unregister`." ctx;
+  refused "task_spawn_link"
+    "`task_spawn_link` is internal to the standard library; there is no replacement: only the interpreter links a task to an actor" ctx;
+  Alcotest.(check bool) "task_spawn_link's hint does not offer Task.async as a replacement" false
+    (has_error_with ctx "`task_spawn_link` is internal to the standard library; use `Task.async`");
   (* A module's own function of the same name is not the builtin. *)
   Alcotest.(check bool) "a local unix_time_ms is user code" false
     (has_error_with (typecheck {|mod App do

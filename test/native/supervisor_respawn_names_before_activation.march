@@ -70,7 +70,7 @@ mod SupervisorRespawnNamesBeforeActivation do
   -- starving the crashing child and the restart at 1 or 2 schedulers under
   -- TSAN, which defers the preemption signal to its next intercepted call.
   fn resolve(intro : Cap(Actor.Introspect), name, prev, deadline) do
-    let found = match Actor.whereis(intro, name) do
+    let found = match Authority.must(Actor.whereis(intro, name)) do
       Some(p) -> if pid_to_int(p) != prev do Some(p) else None end
       None    -> None
     end
@@ -133,8 +133,8 @@ mod SupervisorRespawnNamesBeforeActivation do
     let sup = spawn(Sup)
     let a = Authority.must(Actor.pid_from_int(child_int(sup, "a")))
     let b = Authority.must(Actor.pid_from_int(child_int(sup, "b")))
-    println("registered: " ++ bool_to_string(Actor.register(a, "worker_a")
-                                            && Actor.register(b, "worker_b")))
+    println("registered: " ++ bool_to_string(Authority.must(Actor.register(a, "worker_a"))
+                                            && Authority.must(Actor.register(b, "worker_b"))))
     let total = 300
     let ta = Authority.must(Task.async(fn () -> rounds(intro, "worker_a", -1, 0, total, 0, 0, 0)))
     let tb = Authority.must(Task.async(fn () -> rounds(intro, "worker_b", -1, 0, total, 0, 0, 0)))

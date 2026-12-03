@@ -1,0 +1,19 @@
+corpus	scenario	run	opt	status	total_ms	front_ms	tir_ms	back_ms	cpu_ms	post_opt_ms
+topology	cold	1	2	miss	52676	3956	3694	44844	52510	973
+topology	cold	2	2	miss	50316	3997	4061	42091	50000	967
+topology	cold	3	2	miss	50289	3895	3764	42438	50059	871
+topology	warm	1	2	src-hit	150				120	
+topology	warm	2	2	src-hit	123				100	
+topology	warm	3	2	src-hit	113				80	
+topology	comment	1	2	tir-hit	5760	1651	3675		5729	897
+topology	comment	2	2	tir-hit	5741	1637	3669		5720	893
+topology	comment	3	2	tir-hit	5496	1661	3416		5420	851
+topology	leaf	1	2	miss	32521	1765	3454	27095	32299	867
+topology	leaf	2	2	miss	33069	1647	3640	27562	32940	888
+topology	leaf	3	2	miss	34022	1648	3829	28328	33949	953
+topology	sig	1	2	n/a						
+topology	sig	2	2	n/a						
+topology	sig	3	2	n/a						
+topology	field	1	2	n/a						
+topology	field	2	2	n/a						
+topology	field	3	2	n/a						

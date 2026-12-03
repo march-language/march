@@ -82,7 +82,9 @@ let table : (string * cls) list = [
   ("signal_raise_self",      c ["Signal.raise"]);
   (* IO.Spawn *)
   ("task_spawn",             c ["Task.async"]);
-  ("task_spawn_link",        c ["Task.async"]);
+  (* No entry point: only the interpreter links a task to an actor
+     ([no_entry_point] says so in the gate's hint). *)
+  ("task_spawn_link",        c []);
   ("task_spawn_steal",       c ["Task.async_steal"]);
   ("task_spawn_with_cancel", c ["Task.async_cancellable"]);
   ("get_work_pool",          Use);
@@ -104,13 +106,12 @@ let table : (string * cls) list = [
   ("vault_reap",             Use);
   ("vault_close",            Use);
   (* IO.Registry (ocap p2b): finding an actor by name and registering one are
-     opens.  Charged at compile time and judged against name scopes; there is
-     no run-time Authority.check (or Result return) yet, so the stdlib
-     wrappers are allowlisted in test/test_cap_check_coverage.ml
-     (specs/todos/2026-11-19-ocap-registry-runtime-check.md).
-     actor_whereis / actor_registered were already stdlib-only. *)
-  ("actor_register",         c ~gated:false ["Actor.register"]);
-  ("actor_unregister",       c ~gated:false ["Actor.unregister"]);
+     opens.  Charged at compile time and judged against name scopes, and
+     checked at run time by the four `Actor` wrappers
+     (`Authority.check("IO.Registry", name)`, target "" for the listing),
+     which return `Result(_, CapError)`.  All four builtins are stdlib-only. *)
+  ("actor_register",         c ["Actor.register"]);
+  ("actor_unregister",       c ["Actor.unregister"]);
   ("actor_whereis",          c ["Actor.whereis"]);
   ("actor_registered",       c ["Actor.registered"]);
 ]
@@ -128,15 +129,22 @@ let shadowed_by_stdlib = [ "println" ]
 let rename_differs = [
   ("print_stderr", "`IO.warn` adds a newline");
   ("task_spawn", "`Task.async` takes a zero-argument function");
-  ("task_spawn_link", "`Task.async` takes a zero-argument function and links nothing");
   ("task_spawn_steal", "`Task.async_steal` takes a zero-argument function");
   ("task_spawn_with_cancel", "`Task.async_cancellable` takes a zero-argument function");
+]
+
+let no_entry_point = [
+  ("task_spawn_link",
+   "there is no replacement: only the interpreter links a task to an actor, \
+    and the compiled and JavaScript task runtimes have no link; use \
+    `Task.async` and watch the actor with `monitor` or `is_alive`");
 ]
 
 let stdlib_only_hint name =
   let hint =
     match List.assoc_opt name gated with
-    | None | Some [] -> None
+    | None -> None
+    | Some [] -> List.assoc_opt name no_entry_point
     | Some [ e ] -> Some (Printf.sprintf "use `%s`" e)
     | Some (e :: rest) ->
       Some (Printf.sprintf "use `%s` (or %s)" e

@@ -14,7 +14,8 @@ type cls =
       (** A capability operation.  Every stdlib function that calls it must
           call [Authority.check] first (test/test_cap_check_coverage.ml).
           [entry] are the public stdlib functions a program calls instead,
-          the first being what the stdlib-only gate suggests.  [gated] is
+          the first being what the stdlib-only gate suggests ([] for a row
+          in [no_entry_point]).  [gated] is
           whether user code may no longer call the builtin directly: false
           for builtins ocap phase 2 wraps in handle types and gates itself. *)
   | Use
@@ -45,6 +46,11 @@ val rename_differs : (string * string) list
     drop-in replacement, each with why: the [stdlib_internal] diagnostic
     offers no fix for these ([Typecheck.stdlib_only_fix]) and its hint
     carries the reason ([stdlib_only_hint]). *)
+
+val no_entry_point : (string * string) list
+(** The [gated] rows with no entry point ([entry = []]), each with the hint
+    the stdlib-only gate gives instead of one: [task_spawn_link], whose
+    task/actor link only the interpreter implements. *)
 
 val stdlib_only_hint : string -> string option
 (** For a [gated] row, the stdlib-only gate's suggestion: [use `E1`], or
