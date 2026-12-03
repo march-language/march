@@ -367,8 +367,17 @@ static void test_reclaim_retains_image(void) {
  * guards below caught it).  Readers now signal they are running before the
  * publisher starts, and the publisher runs until the race has demonstrably
  * been exercised (MIN_PUBS publishes, MIN_PINS pins and at least one publish
- * that found its reclaim candidate pinned), capped by MAX_PUBS and a
- * wall-clock deadline.
+ * that found its reclaim candidate pinned), bounded ONLY by a wall-clock
+ * deadline.  There used to be a publish cap too (1M): on a loaded ubuntu
+ * runner the publisher hit it in ~2 s with pins=643, the readers simply not
+ * scheduled yet, and the pin guard failed although nothing was wrong.  Slow
+ * readers now extend the run instead: once the publish-side targets are met
+ * the publisher keeps publishing but sleeps between bursts, handing the CPU
+ * to the readers, and the guard fails only if the deadline passes with too
+ * few pins.  Without a publish cap k is unbounded, so the closed flags live
+ * in a ring indexed by k modulo RECL_CLOSED_RING, each entry cleared before
+ * its next occupant is published; at most MARCH_MAX_LIVE_VERSIONS versions
+ * are live (pinnable) at once, so a reader can never see a recycled flag.
  *
  * The blocked publish is made to happen by a HANDSHAKE, not left to chance.
  * The free-running readers alone overlapped a publish only by luck: on busy
@@ -387,9 +396,9 @@ static void test_reclaim_retains_image(void) {
  * guard then fires). */
 #define RECL_READERS   4
 #define RECL_MIN_PUBS  20000
-#define RECL_MAX_PUBS  1000000
 #define RECL_MIN_PINS  10000
 #define RECL_DEADLINE_S 10
+#define RECL_CLOSED_RING (1u << 16)          /* power of two, >> live versions */
 static _Atomic uint32_t g_recl_k       = 0;
 static _Atomic int      g_recl_stop    = 0;
 static _Atomic int      g_recl_started = 0;
@@ -397,14 +406,19 @@ static _Atomic long     g_recl_bad     = 0;
 static _Atomic long     g_recl_pins    = 0;
 static _Atomic long     g_recl_blocked = 0;   /* publisher's blocked count, for recl_holder */
 static _Atomic long     g_recl_held    = 0;   /* holder handshakes completed */
-static _Atomic uint8_t  g_recl_closed[RECL_MAX_PUBS + 2];
+static _Atomic uint8_t  g_recl_closed[RECL_CLOSED_RING];
 
-static void *recl_fn(uint32_t k)     { return (void *)(uintptr_t)(0x100000u + 16u * k); }
-static void *recl_handle(uint32_t k) { return (void *)(uintptr_t)(0x900000u + 16u * k); }
+static void *recl_fn(uint32_t k)     { return (void *)(0x100000u + (uintptr_t)16u * k); }
+static void *recl_handle(uint32_t k) { return (void *)(0x900000u + (uintptr_t)16u * k); }
+
+/* Version k's closed flag (see RECL_CLOSED_RING above). */
+static _Atomic uint8_t *recl_closed(uint32_t k) {
+    return &g_recl_closed[k & (RECL_CLOSED_RING - 1)];
+}
 
 static void recl_close_hook(void *handle) {
     uint32_t k = (uint32_t)(((uintptr_t)handle - 0x900000u) / 16u);
-    atomic_store_explicit(&g_recl_closed[k], 1, memory_order_seq_cst);
+    atomic_store_explicit(recl_closed(k), 1, memory_order_seq_cst);
 }
 
 static void *recl_reader(void *arg) {
@@ -427,7 +441,7 @@ static void *recl_reader(void *arg) {
          * the publisher simply never overlapped.  Yielding inside the window
          * makes the overlap happen by construction on a busy or small box. */
         if ((iter & 7) == 0) sched_yield();
-        if (atomic_load_explicit(&g_recl_closed[got], memory_order_seq_cst))
+        if (atomic_load_explicit(recl_closed(got), memory_order_seq_cst))
             atomic_fetch_add_explicit(&g_recl_bad, 1, memory_order_relaxed);
         march_dispatch_leave(0, v);
     }
@@ -469,9 +483,9 @@ static void *recl_holder(void *arg) {
         while (atomic_load_explicit(&g_recl_blocked, memory_order_acquire) == before
                && !atomic_load_explicit(&g_recl_stop, memory_order_acquire))
             sched_yield();
-        if (atomic_load_explicit(&g_recl_closed[recl_k_of(fa)], memory_order_seq_cst))
+        if (atomic_load_explicit(recl_closed(recl_k_of(fa)), memory_order_seq_cst))
             atomic_fetch_add_explicit(&g_recl_bad, 1, memory_order_relaxed);
-        if (atomic_load_explicit(&g_recl_closed[recl_k_of(fb)], memory_order_seq_cst))
+        if (atomic_load_explicit(recl_closed(recl_k_of(fb)), memory_order_seq_cst))
             atomic_fetch_add_explicit(&g_recl_bad, 1, memory_order_relaxed);
         march_dispatch_leave(0, vb);
         march_dispatch_leave(0, va);
@@ -495,19 +509,28 @@ static void test_reclaim_race_threads(void) {
     struct timespec t0, now;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     long blocked = 0;
+    int deadline_hit = 0;
     uint32_t k = 1;
     /* Counts attempts, not publishes: a blocked attempt does not advance k,
        so a deadline keyed on k alone would never be checked while blocked. */
     for (unsigned long attempt = 1;; attempt++) {
-        if (k > RECL_MAX_PUBS) break;
-        if (k > RECL_MIN_PUBS && blocked > 0
+        int pubs_done = k > RECL_MIN_PUBS && blocked > 0;
+        if (pubs_done
             && atomic_load_explicit(&g_recl_pins, memory_order_relaxed) >= RECL_MIN_PINS)
             break;
         if ((attempt & 1023) == 0) {
             clock_gettime(CLOCK_MONOTONIC, &now);
-            if (now.tv_sec - t0.tv_sec >= RECL_DEADLINE_S) break;
+            if (now.tv_sec - t0.tv_sec >= RECL_DEADLINE_S) { deadline_hit = 1; break; }
             sched_yield();                  /* let readers in on a small runner */
         }
+        /* Publish side done, readers behind (starved on a loaded runner):
+           keep the race going, but mostly get out of their way. */
+        if (pubs_done && (attempt & 63) == 0) {
+            struct timespec nap = { 0, 200 * 1000 };   /* 200 us */
+            nanosleep(&nap, NULL);
+        }
+        /* k's closed flag last belonged to k - RECL_CLOSED_RING, long gone. */
+        atomic_store_explicit(recl_closed(k), 0, memory_order_seq_cst);
         int idx = march_dispatch_publish_epoch(0, recl_fn(k), H1, NULL, MARCH_NATIVE, k);
         if (idx < 0) {                      /* a reader holds the old version */
             blocked++;
@@ -543,8 +566,9 @@ static void test_reclaim_race_threads(void) {
     march_dispatch_shutdown();
     march_epoch_reset_for_test();
     printf("%s: test_reclaim_race_threads (publishes=%u pins=%ld blocked_publishes=%ld "
-           "holder_handshakes=%ld overlap=%ld)\n",
-           bad == 0 ? "PASS" : "FAIL", k - 1, pins, blocked, held, bad);
+           "holder_handshakes=%ld overlap=%ld%s)\n",
+           bad == 0 ? "PASS" : "FAIL", k - 1, pins, blocked, held, bad,
+           deadline_hit ? " deadline_hit" : "");
 }
 
 /* ── 9b. a version's epoch is written before it can become live ───────────
