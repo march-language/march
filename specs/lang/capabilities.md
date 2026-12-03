@@ -1918,6 +1918,13 @@ the callee, when it is in the same file as the call) and in the clause, or the i
 bare result type. The standard library's public functions are written this way:
 `List.map(xs : List(a), f : a -> b needs c) : List(b) needs c`.
 
+**Callers see the signature, not the body.** At a call, a public function's written positions
+are taken as written: a result type `(Int -> Int needs c)` captures whatever the argument for
+`c` captures, `(Int -> Int needs IO.Console)` captures `IO.Console`, and a clause `needs c` runs
+what the argument for `c` carries, even when the body happens to do less. So a body change that
+stays inside the signature never changes a caller's verdict. Unannotated parameters and results,
+and type variables, still take what the body does.
+
 These rules are errors in code outside the package being built too (a dependency found on
 `MARCH_LIB_PATH` or through `forge.toml`), and at a call held to a dependency's signature: there
 is no warning period. A dependency that has not migrated fails to compile, with the same
