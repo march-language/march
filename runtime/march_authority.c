@@ -50,6 +50,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* Size over speed: this file is linked into every binary that does a
@@ -301,6 +302,49 @@ static int norm_within(sv p, sv n) {
 /* path_within(scope, p): segment-wise, whatever the two are written as. */
 static int path_within(arena *ar, sv scope, sv p) {
     return norm_within(normalize(ar, scope), normalize(ar, p));
+}
+
+/* canon(p), p absolute: the path the OS would reach, as far as it exists.
+ * Components are walked left to right from the root: `.` is dropped, `..`
+ * drops the last resolved component (resolved components are real, so this
+ * is the OS's answer), a symbolic link is replaced by its target (an
+ * absolute one restarts at the root), and from the first component that does
+ * not exist (or cannot be examined) the rest is folded lexically.  The
+ * result is normalized and absolute; "" after more than 40 links (a loop),
+ * which no scope admits.  Every runtime implements this same walk
+ * (Authority's cap_realpath: lib/eval, runtime/march_runtime.mjs). */
+static sv canon(arena *ar, sv p) {
+    svl q = sv_split(ar, p, '/');      /* the work list, consumed from [qi] */
+    int qi = 0, links = 0, missing = 0;
+    svl res = { 0 };                   /* resolved components */
+    while (qi < q.n) {
+        sv c = q.v[qi++];
+        if (c.n == 0 || sv_eqz(c, ".")) continue;
+        if (sv_eqz(c, "..")) { if (res.n > 0) res.n--; continue; }
+        svl_push(ar, &res, c);
+        if (missing) continue;
+        sv path = svl_join_pre(ar, "/", res, "/");
+        char *z = (char *)ar_alloc(ar, (size_t)path.n + 1);
+        memcpy(z, path.p, (size_t)path.n);
+        z[path.n] = 0;
+        struct stat st;
+        if (lstat(z, &st) != 0) { missing = 1; continue; }
+        if (!S_ISLNK(st.st_mode)) continue;
+        if (++links > 40) return sv_z("");
+        char buf[4096];
+        ssize_t n = readlink(z, buf, sizeof(buf));
+        if (n <= 0) { missing = 1; continue; }
+        char *t = (char *)ar_alloc(ar, (size_t)n);
+        memcpy(t, buf, (size_t)n);
+        sv tv = { t, (int64_t)n };
+        res.n--;
+        if (t[0] == '/') res.n = 0;
+        /* the link's components, then what was left */
+        svl nq = sv_split(ar, tv, '/');
+        for (int i = qi; i < q.n; i++) svl_push(ar, &nq, q.v[i]);
+        q = nq; qi = 0;
+    }
+    return svl_join_pre(ar, "/", res, "/");
 }
 
 /* ── Hosts ─────────────────────────────────────────────────────────────── */
@@ -929,11 +973,38 @@ static void *mk_scopes(pscopes *ps) {
 /* Any element of the string list [l] satisfying [pred]. */
 /* Some path of [ps] (normalized when [normal], else any spelling) holds
  * the normalized path [n]. */
-static int any_within(arena *ar, void *ps, sv n, int normal) {
-    for (void *l = ps; v_is_cons(l); l = V_FLD(l, 1)) {
-        sv p = sv_m(V_FLD(l, 0));
-        if (norm_within(normal ? p : normalize(ar, p), n)) return 1;
-    }
+/* [n] is a canonical path (canon); each scope path is canonicalised too
+ * (Authority.real_paths), so both are what the filesystem reaches. */
+/* canon of a scope's own path, remembered per thread: a scope is the same
+ * few strings on every check, and its walk is several lstat/readlink calls
+ * (on macOS, about half of a scoped check's cost).  A scope therefore names
+ * the directory its path reached when this thread first used it; a target
+ * is never remembered (that would be a time-of-check hole). */
+#define SCOPE_CACHE 16
+static __thread struct { char *key; char *val; int64_t kn, vn; } scope_cache[SCOPE_CACHE];
+static __thread int scope_cache_next;
+
+static sv canon_scope(arena *ar, sv p) {
+    for (int i = 0; i < SCOPE_CACHE; i++)
+        if (scope_cache[i].key && scope_cache[i].kn == p.n && memcmp(scope_cache[i].key, p.p, (size_t)p.n) == 0)
+            return (sv){ scope_cache[i].val, scope_cache[i].vn };
+    sv c = canon(ar, p);
+    char *k = (char *)malloc((size_t)p.n + 1), *v = (char *)malloc((size_t)c.n + 1);
+    if (!k || !v) { free(k); free(v); return c; }
+    memcpy(k, p.p, (size_t)p.n);
+    memcpy(v, c.p, (size_t)c.n);
+    int i = scope_cache_next;
+    scope_cache_next = (i + 1) % SCOPE_CACHE;
+    free(scope_cache[i].key);
+    free(scope_cache[i].val);
+    scope_cache[i].key = k; scope_cache[i].kn = p.n;
+    scope_cache[i].val = v; scope_cache[i].vn = c.n;
+    return c;
+}
+
+static int any_within(arena *ar, void *ps, sv n) {
+    for (void *l = ps; v_is_cons(l); l = V_FLD(l, 1))
+        if (norm_within(canon_scope(ar, sv_m(V_FLD(l, 0))), n)) return 1;
     return 0;
 }
 
@@ -954,7 +1025,7 @@ static int arg_admits(arena *ar, void *arg, sv kind, sv target, sv cwd) {
     case 1: {   /* Paths */
         if (!path_kind(kind)) return 0;
         if (cwd.n == 0 && !sv_startsz(target, "/")) return 0;
-        return any_within(ar, V_FLD(arg, 0), normalize(ar, resolve(ar, cwd, target)), 0);
+        return any_within(ar, V_FLD(arg, 0), canon(ar, resolve(ar, cwd, target)));
     }
     case 2:     /* Hosts */
         return host_kind(kind) ? host_permits(ar, sv_m(V_FLD(arg, 0)), target) : target.n == 0;
@@ -971,7 +1042,7 @@ static int arg_admits(arena *ar, void *arg, sv kind, sv target, sv cwd) {
     case 5:     /* PathsAt */
         if (!path_kind(kind)) return 0;
         if (cwd.n == 0 && !sv_startsz(target, "/")) return 0;
-        return any_within(ar, V_FLD(arg, 0), normalize(ar, resolve(ar, cwd, target)), 1);
+        return any_within(ar, V_FLD(arg, 0), canon(ar, resolve(ar, cwd, target)));
     default:
         return 0;
     }
@@ -1297,6 +1368,16 @@ static void *mk_refusal(void *kind, void *target, void *limit, void *text) {
     V_FLD(e, 2) = limit;
     V_FLD(e, 3) = text;
     return mk_result(1, e);
+}
+
+/* cap_realpath(path): canon, for the March policy (interpreter-free
+ * builds call it from Authority.real_paths / arg_admits only when the March
+ * policy is linked, which a native program normally is not). */
+void *march_cap_realpath(void *path) {
+    arena ar; ar_init(&ar);
+    void *r = mk_str(canon(&ar, sv_m(path)));
+    ar_free(&ar);
+    return r;
 }
 
 /* The current directory, "" when it cannot be read (cap_cwd). */

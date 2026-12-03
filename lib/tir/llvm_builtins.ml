@@ -1111,6 +1111,11 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr    @march_mock_lookup(i64 %id)" };
   { march_name = "cap_cwd"; c_name = Some "march_cap_cwd"; ret_ty = Some Tir.TString;
     in_is_builtin = true; declare_sig = Some "declare ptr    @march_cap_cwd()" };
+  (* Authority's path canonicalisation (runtime/march_authority.c canon):
+     a run-time path target and its scopes are compared as the paths the
+     filesystem reaches. *)
+  { march_name = "cap_realpath"; c_name = Some "march_cap_realpath"; ret_ty = Some Tir.TString;
+    in_is_builtin = true; declare_sig = Some "declare ptr    @march_cap_realpath(ptr %path)" };
   (* Authority.launch_init's launch error: the text on fd 2, exit 2. Its own
      symbol, not attributed in cap_symbols (print_stderr / process_exit
      would be, and launch_init is linked into every program). *)
@@ -2145,6 +2150,7 @@ let native_net_io_items : preamble_item list = [   (* native-only: TCP/TLS/File/
   PDeclare "march_cap_enter";
   PDeclare "march_cap_grant_text";
   PDeclare "march_cap_cwd";
+  PDeclare "march_cap_realpath";
   PDeclare "march_mock_register";
   PDeclare "march_mock_lookup";
   PDeclare "march_cap_launch_fail";

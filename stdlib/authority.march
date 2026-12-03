@@ -160,6 +160,22 @@ mod Authority do
     first_refusal(kind, kind_chain(kind), target, cwd, layers)
   end
 
+  doc """
+  The run-time check of a module's own scoped `needs` (design §4): whether
+  module `mod_name`'s declarations, `needs_text` as a scope list, admit an
+  operation of capability `kind` on `target`; `Err(CapError(kind, target,
+  ByModNeeds(mod_name), needs_text))` when they do not. The compiler calls
+  it before a capability operation whose path that module's code computes
+  (lib/desugar/desugar_mod_scope.ml); it is not a frame, and the authority
+  in force is checked by the operation itself.
+  """
+  fn check_module(mod_name : String, needs_text : String, kind : String, target : String) : Result((), CapError) do
+    match parse(needs_text) do
+    Ok(scopes) -> check_layers(kind, target, [Layer(ByModNeeds(mod_name), needs_text, scopes)])
+    Err(e) -> panic("internal: the needs of module " ++ mod_name ++ " is not a scope list: " ++ e)
+    end
+  end
+
   -- `chain` is `kind_chain(kind)`, walked once per check, not per scope.
   pfn first_refusal(kind : String, chain : List(String), target : String, cwd : String, layers : List(Layer)) : Result((), CapError) do
     match layers do
@@ -315,7 +331,7 @@ mod Authority do
     Paths(ps) ->
       if not(path_kind(kind)) do false
       else if cwd == "" && not(string_starts_with(target, "/")) do false
-      else any_within(ps, resolve(cwd, target)) end end
+      else any_within(real_paths(ps), cap_realpath(resolve(cwd, target))) end end
     Hosts(spec) -> if host_kind(kind) do host_permits(spec, target) else target == "" end
     Names(ns, pre) -> name_kind(kind) && name_admits(ns, pre, target)
     HostAt(_, h, wild, port) ->
@@ -330,7 +346,21 @@ mod Authority do
     PathsAt(ps) ->
       if not(path_kind(kind)) do false
       else if cwd == "" && not(string_starts_with(target, "/")) do false
-      else any_normal_within(ps, normalize(resolve(cwd, target))) end end
+      else any_normal_within(real_paths(ps), cap_realpath(resolve(cwd, target))) end end
+    end
+  end
+
+  -- A path target and each scope path are compared as the paths the
+  -- filesystem reaches (`cap_realpath`: symbolic links in the existing
+  -- prefix resolved, `.` and `..` folded as the OS folds them), so a link
+  -- inside a scope that points outside it, or a `..` through one, is not
+  -- admitted, and a scope written through a link (`/tmp` on macOS) admits
+  -- what lies under its target.  Every runtime walks the same way
+  -- (runtime/march_authority.c `canon`).
+  pfn real_paths(ps : List(String)) : List(String) do
+    match ps do
+    Nil -> Nil
+    Cons(p, rest) -> Cons(cap_realpath(p), real_paths(rest))
     end
   end
 
@@ -529,7 +559,8 @@ mod Authority do
   end
   -- END GENERATED capability lattice
 
-  -- ── Paths (Cap_scope: lexical, whole segments) ───────────────────────
+  -- ── Paths (Cap_scope: whole segments; a run-time target and its scopes
+  --    are first canonicalised by cap_realpath, see real_paths) ─────────
 
   pfn resolve(cwd : String, p : String) : String do
     if string_starts_with(p, "/") do p else cwd ++ "/" ++ p end

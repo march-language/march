@@ -2742,4 +2742,6 @@ let desugar_module ?errors ?(is_entry = true) (m : module_) : module_ =
     if is_entry then strip_entry_self_qual m.mod_name.txt decls else decls in
   let entry_prefix = if is_entry then "" else m.mod_name.txt ^ "." in
   let decls = qualify_module_refs ~entry_prefix decls in
-  { m with mod_decls = decls }
+  (* A computed path in a module whose own `needs` scopes it is checked
+     against that scope where it is used (ocap design §4). *)
+  Desugar_mod_scope.rewrite_module ~is_entry { m with mod_decls = decls }

@@ -221,6 +221,7 @@ march_cap_mark_t march_cap_mark(void);
 void    march_cap_unwind(march_cap_mark_t mark);
 void   *march_cap_grant_text(void);
 void   *march_cap_cwd(void);
+void   *march_cap_realpath(void *path);
 int64_t march_mock_register(void *handler);
 void   *march_mock_lookup(int64_t id);
 void    march_cap_launch_fail(void *text);

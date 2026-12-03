@@ -25,3 +25,19 @@ Every mode accepts it, `--compile` included. The path-scope walk is in
 `lib/typecheck/typecheck_caps.ml` (`literal_path_uses` and the `mod_need_scopes` filter);
 check which module's scopes `env.mod_need_scopes` holds when the nested module's bodies are
 walked. `test/test_cap_mode_parity.ml` skips `path_scope` under `march_check` for this.
+
+## Done (2026-12-02)
+
+The literal-path check (`lib/typecheck/typecheck_caps.ml`, path-scope violations) judged a
+module's code against `env.mod_need_scopes`, which for a nested module holds the enclosing
+module's declarations. It now uses the module's own (`declared_scopes_of decls`), as
+`check_name_scopes` already did, and reads every body of the module's own code
+(`module_own_exprs`: functions, lets, actor handlers, impl methods, tests), not only
+functions and lets. A nested module declares its own `needs` (an undeclared use is
+`cap_ceiling`), so its own declarations are the whole story.
+
+Red on main: the repro above, and the same with `File.exists` in a nested module and in a
+nested actor handler, passed `--check`. Now each is `cap_scope_violation` ("... which is
+outside it"); `test/test_cap_scope.ml` "a nested module is judged by its own scope", and
+`test/test_cap_mode_parity.ml` runs `path_scope` under `march check` and in the REPL (both
+skips, which pointed here, removed).

@@ -36,7 +36,7 @@ let impure_builtins = [
   (* ocap phase 4: the authority slot is mutable state; every read and write
      is ordered against the others and against the checks. *)
   "cap_layers"; "cap_set_launch"; "cap_save"; "cap_restore"; "cap_push";
-  "cap_enter"; "cap_grant_text"; "cap_cwd"; "cap_launch_fail";
+  "cap_enter"; "cap_grant_text"; "cap_cwd"; "cap_realpath"; "cap_launch_fail";
       "mock_register"; "mock_lookup";
   (* Task 4b: the C policy reads the slot, the cwd and MARCH_GRANT, and
      sets the launch layers. *)

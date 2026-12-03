@@ -56,3 +56,52 @@ time. A nested `Lib` with `needs IO.FileRead("/srv/data")` under an unscoped par
 module's scoped `needs` is checked at run time where the target is computed;
 `specs/lang/capabilities.md` documents the gap. The literal-path case in a nested module is
 `2026-11-10-nested-path-scope-unchecked.md`.
+
+## Done (2026-12-02): the module's own scope, judged at the call site
+
+The remaining case: a scoped `needs` on a module that is not the entry module was never
+judged at run time. Design §4 says a module's `needs` limits the module's own operations
+(those it performs through the stdlib included), checked at run time where the target is
+computed, and that a module line needs no frame. So it is a check at the call site, not a
+frame: `lib/desugar/desugar_mod_scope.ml` rewrites, in a module whose own `needs` scopes a
+filesystem capability with no unscoped declaration covering it, each call of a path entry
+point (`March_caps.Path_ops.entries`, the table the literal check now shares) whose path
+argument is not a literal into
+
+```
+do
+  let $mp0 = <arg 0> ... (every argument, in order)
+  match Authority.check_module("<Mod>", "<its needs>", "<kind>", $mp<i>) do
+  Err($me) -> Err($me)
+  Ok(_) -> File.read($mp0, ...)
+  end
+end
+```
+
+(one check per computed path argument; `File.copy` reads its source and writes its
+destination). Every path entry point returns `Result(_, CapError)`, so a refusal is the
+operation's own `Err`, `ByModNeeds("<Mod>")`. `Authority.check_module` parses the module's
+needs text and runs `check_layers` on that one layer (in a native program both are the C
+runtime's). Being a source rewrite before type checking, it is the same in the interpreter,
+the JIT, compiled code and JS. Not rewritten: the module whose line IS the launch request
+(the module declaring the entry `main` when `main` has no `needs` clause, or the top module
+with no `main`), and every module with no scoped path declaration, which is left physically
+unchanged.
+
+Red on main: `Lib.rd("/etc/" ++ "hosts")` under a nested `needs IO.FileRead("/srv/data")`
+read the file (interpreted and compiled: `read 263`). JS has no file builtins, so the hole
+does not exist there (the fixture is in `js_unsupported`). Now:
+`test/cap_conformance/mod_scope_computed_refused` (interpreter, JIT, compiled, REPL):
+
+```
+IO.FileRead("/etc/hosts") refused by module Lib's needs (...)
+allowed (no such file)
+IO.FileRead("/nonexistent-march-scope/../etc/hosts") refused by module Lib's needs (...)
+...
+```
+
+Not covered (documented in `specs/lang/capabilities.md`): a path reached through a function
+written in another module or through a function value is that module's (or that value's)
+operation, by §4's charging rule. Host scopes on a module line have no such gap: a computed
+host there is already refused at compile time (`cap_host_unproven`), and computed names under a
+module's name scope likewise.

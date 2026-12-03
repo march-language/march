@@ -37,8 +37,6 @@ let no_entry = [ ("march_check", "march check has no entry point, so no grant") 
 
 (* Pre-existing bugs of `march check`'s synthetic wrapping, filed
    2026-11-10, not this phase's. *)
-let mc_nested_path_scope =
-  [ ("march_check", "nested-module path scope unchecked: specs/todos/2026-11-10-nested-path-scope-unchecked.md") ]
 
 let mc_inner_unresolved =
   [ ("march_check", "march check: `Unknown module Inner` on a twice-nested call: specs/todos/2026-11-10-march-check-nested-module-resolution.md") ]
@@ -363,9 +361,7 @@ let fixtures =
     fx "main_grant_ok" []
       (main_grant "IO.Console, IO.FileWrite") ~skip:no_entry;
     fx "path_scope" [ "cap_scope_violation" ]
-      (path_scope "/etc/hosts") ~repl:(path_scope_repl "/etc/hosts")
-      ~skip:(mc_nested_path_scope
-             @ [ ("repl", "a module declared at the prompt is checked as a nested module: specs/todos/2026-11-10-nested-path-scope-unchecked.md") ]);
+      (path_scope "/etc/hosts") ~repl:(path_scope_repl "/etc/hosts");
     fx "path_scope_ok" [] (path_scope "/nonexistent/cap_parity/a.txt")
       ~repl:(path_scope_repl "/nonexistent/cap_parity/a.txt");
     fx "host_scope" [ "cap_host_scope" ]

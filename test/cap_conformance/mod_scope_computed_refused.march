@@ -1,0 +1,49 @@
+-- A module's own path-scoped needs limits the paths its code computes, at
+-- run time (design §4; specs/progress/2026-11-12-path-scope-not-checked-at-
+-- wrappers.md): a nested module's computed path outside its scope is refused
+-- with ByModNeeds naming the module, both paths of a copy are judged, a path
+-- inside is performed, and the unscoped entry module is not limited by it.
+mod ModScopeComputedRefused do
+  needs IO.Console, IO.FileSystem
+
+  mod Lib do
+    needs IO.FileSystem("/nonexistent-march-scope/")
+
+    fn rd(p : String) : String do
+      match File.read(p) do
+      Ok(Ok(_)) -> "read"
+      Ok(Err(_)) -> "allowed (no such file)"
+      Err(e) -> Authority.describe(e)
+      end
+    end
+
+    fn cp(a : String, b : String) : String do
+      match File.copy(a, b) do
+      Ok(_) -> "allowed"
+      Err(e) -> Authority.describe(e)
+      end
+    end
+
+    fn is_mod_refusal(p : String) : Bool do
+      match File.exists(p) do
+      Err(CapError("IO.FileRead", t, ByModNeeds("Lib"), _)) -> t == p
+      _ -> false
+      end
+    end
+  end
+
+  fn main() do
+    let etc = "/etc/"
+    let scope = "/nonexistent-march-scope/"
+    println(Lib.rd(etc ++ "hosts"))
+    println(Lib.rd(scope ++ "x"))
+    println(Lib.rd(scope ++ "../etc/hosts"))
+    println(Lib.cp(etc ++ "hosts", scope ++ "y"))
+    println(Lib.cp(scope ++ "x", "/tmp/" ++ "march_mod_scope_y"))
+    println(bool_to_string(Lib.is_mod_refusal(etc ++ "hosts")))
+    match File.exists(etc ++ "hosts") do
+    Ok(_) -> println("main: allowed")
+    Err(e) -> println(Authority.describe(e))
+    end
+  end
+end

@@ -48,6 +48,18 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Security: run-time path scopes follow symbolic links, and a module's own path scope is
+  enforced.** A path target was matched against its scope lexically, so a symbolic link inside
+  `IO.FileRead("/srv/")` that points at `/etc/passwd`, a dangling link (a write creates the file
+  outside), or a `..` after a link was admitted. The target and each scope path are now
+  compared as the paths the filesystem reaches, in every runtime, so those are refused and a
+  scope written through a link (`/tmp` on macOS) admits what lies under its target (a link
+  swapped between the check and the open is still not seen). A scoped `needs` on a nested or
+  library module was not enforced at all for a computed path (`Lib.rd("/etc/" ++ "hosts")`
+  read the file) and, for a literal path, a nested module was judged by its parent's line:
+  a path the module's code computes is now checked against the module's own scope where it
+  is used (`Err(CapError(..., ByModNeeds("Lib"), ...))`), and the literal check reads the
+  module's own `needs` in every function, actor handler, impl method and test.
 - `march check` and `forge build` on multi-file projects no longer re-parse every library file
   once per checked file. Checking forgepm's 77 files drops from 82 s to 9 s, with the same
   output. `MARCH_NO_RESOLVER_CACHE=1` turns the cache off.
