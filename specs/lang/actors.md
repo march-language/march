@@ -826,34 +826,42 @@ mod Main do
   fn main() needs IO do
     let c = Authority.must(Actor.introspect())
     let pid = spawn(Counter)
-    println("registered: " ++ bool_to_string(Actor.register(pid, "counter")))
-    println("names: " ++ int_to_string(List.length(Actor.registered(c))))
+    println("registered: " ++ bool_to_string(Authority.must(Actor.register(pid, "counter"))))
+    println("names: " ++ int_to_string(List.length(Authority.must(Actor.registered(c)))))
 
     -- Resolve the name once, then reuse the Pid for the whole burst.
     match Actor.whereis(c, "counter") do
-      None -> println("counter is unavailable right now — retry")
-      Some(here) ->
+      Err(e) -> println(Authority.describe(e))
+      Ok(None) -> println("counter is unavailable right now — retry")
+      Ok(Some(here)) ->
         let _ = send(here, Bump())
         let _ = send(here, Bump())
         println("sent")
     end
 
-    println("unregistered: " ++ bool_to_string(Actor.unregister("counter")))
+    println("unregistered: " ++ bool_to_string(Authority.must(Actor.unregister("counter"))))
   end
 end
 ```
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `Actor.register(pid, name)` | `Bool` | Bind `name` to `pid`. `false` if `pid` is already dead, or if `name` is currently held by a *live* actor. |
-| `Actor.unregister(name)` | `Bool` | Release the name. `false` if it was not registered. |
-| `Actor.whereis(c, name)` | `Option(Pid)` | The actor currently holding `name`. `c : Cap(Actor.Introspect)`. |
-| `Actor.registered(c)` | `List(String)` | Every name currently bound; order unspecified. |
+| `Actor.register(pid, name)` | `Result(Bool, CapError)` | Bind `name` to `pid`. `Ok(false)` if `pid` is already dead, or if `name` is currently held by a *live* actor. |
+| `Actor.unregister(name)` | `Result(Bool, CapError)` | Release the name. `Ok(false)` if it was not registered. |
+| `Actor.whereis(c, name)` | `Result(Option(Pid), CapError)` | The actor currently holding `name`. `c : Cap(Actor.Introspect)`. |
+| `Actor.registered(c)` | `Result(List(String), CapError)` | Every name currently bound; order unspecified. |
+
+Each is an `IO.Registry` operation, checked at run time like every capability operation:
+`Err(CapError(...))`, and the registry untouched, when the current authority does not admit
+the name (a launch grant without `IO.Registry`, or a name scope such as a function's
+`needs IO.Registry("logger")` that does not list it). `Actor.registered` names no one name,
+so only an unscoped `IO.Registry` admits it. See
+[IO.Registry](capabilities.md#ioregistry-naming-and-finding-actors).
 
 A name is released automatically when its actor dies, so a name never resolves to a dead
 Pid and you do not have to unregister from a crash path.
 
-`whereis` returns an `Option` because a name can be *momentarily* unresolvable. While a
+`whereis` returns an `Option` (inside its `Result`) because a name can be *momentarily* unresolvable. While a
 supervised child is being respawned (in particular while it waits out its restart backoff)
 the old actor is gone and its replacement does not exist yet. `None` there is the accurate
 signal that the service is mid-restart, not that the name was never registered; retry
@@ -910,7 +918,8 @@ need no proof cap. All four registry functions (`register`, `unregister`, `where
 `registered`) are charged the `IO.Registry` capability, a child of `IO`, so the module
 declares `needs IO.Registry` or, as in the examples above, `needs IO`. Without it the
 module is rejected with `cap_ceiling`, and `forge fix` adds the line. The raw builtins behind these wrappers (`pid_of_int`,
-`actor_pid_indices`, `actor_whereis`, `actor_registered`) are internal to the standard
+`actor_pid_indices`, `actor_whereis`, `actor_registered`, and `actor_register` /
+`actor_unregister` behind the checked `Actor.register` / `Actor.unregister`) are internal to the standard
 library; a program that calls one is rejected at typecheck time with the wrapper to use:
 
 ```

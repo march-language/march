@@ -2994,7 +2994,9 @@ let base_env : env =
            runtime/march_authority.c, which every backend repeats): `.`
            dropped, `..` drops the last resolved component, a symbolic link
            replaced by its target, and from the first component that does
-           not exist the rest folded lexically; "" after 40 links. *)
+           not exist the rest folded lexically; "" after 40 links.  With no
+           filesystem (the browser REPL's js_of_ocaml, whose Unix.lstat
+           raises Failure) the walk is lexical, like the JS runtime's. *)
         | [VString p] ->
           let rec walk q res links missing =
             match q with
@@ -3007,11 +3009,11 @@ let base_env : env =
               else
                 let path = "/" ^ String.concat "/" (List.rev res') in
                 match Unix.lstat path with
-                | exception Unix.Unix_error _ -> walk rest res' links true
+                | exception (Unix.Unix_error _ | Failure _) -> walk rest res' links true
                 | { Unix.st_kind = Unix.S_LNK; _ } ->
                   if links >= 40 then None
                   else (match Unix.readlink path with
-                      | exception Unix.Unix_error _ -> walk rest res' links true
+                      | exception (Unix.Unix_error _ | Failure _) -> walk rest res' links true
                       | "" -> walk rest res' links true
                       | t ->
                         let base = if t.[0] = '/' then [] else res in

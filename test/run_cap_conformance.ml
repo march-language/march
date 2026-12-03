@@ -127,6 +127,8 @@ let js_unsupported : (string * string) list = [
   ("mock_actor", "the JS target has no tasks");
   ("mock_task", "the JS target has no tasks");
   ("mod_scope_computed_refused", "the JS target has no file builtins (`file_read`, `file_copy`, `file_exists`)");
+  ("registry_refused", "the JS target has no actors (`spawn`, `actor_register`)");
+  ("registry_fn_scope_refused", "the JS target has no actors (`spawn`, `actor_register`)");
   ("mock_admits_handled", "the JS target has no `file_read`, which the test build's dispatch wrapper names");
   ("mock_scoped", "the JS target has no `file_read`, which the test build's dispatch wrapper names");
   ("mock_unhandled_refused", "the JS target has no `file_exists` or `process_exit`");
