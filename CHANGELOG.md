@@ -87,6 +87,12 @@ git log is authoritative for exact commits.
   position bare only where the body's value there does reach the set
   (`((Conn needs ()) -> Conn needs IO)`). The `capture_into_pure` fix on a callback parameter
   does the same (`p : (Conn needs ()) -> (Conn needs ()) needs c`).
+- **`forge fix` fixes a plug together with the public wrappers that return it.** When
+  `fn serve_with_config(cfg) : Conn -> Conn` got its `capture_exceeds_signature` fix, the
+  functions returning its result through their own bare `Conn -> Conn` (`fn serve()`,
+  `fn serve_with_prefix(p)`) then reported the same error, so the fix was only offered as a
+  guess and `forge fix` skipped all three. The fix now writes the same set on each such wrapper
+  in the file (and on their wrappers), and is applied when the whole edit checks clean.
 
 - **`march`, `forge` and the language server no longer hang or crash on a symbolic-link
   cycle.** A source directory holding a link back to itself (`sub -> .`) made every recursive

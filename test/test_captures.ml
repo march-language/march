@@ -1584,6 +1584,39 @@ let bare_cases =
            \  end\n\
            \  fn main() do () end")
         [ "fn socket(cfg : String) : ((Conn needs ()) -> Conn needs IO.FileRead) do" ] );
+    ( "forge fix carries a plug's result fix to the wrappers that return it",
+      (* bastion's `Static.serve*`: fixing the plug alone moves the error onto
+         its wrappers, so the fix writes the set on them too *)
+      fixes_to
+        (plug_conn ^ reads_a_file ^ plug_halt
+         ^ "  pfn handle(cfg : String, conn : Conn) : Conn do\n\
+           \    match report(cfg) do\n\
+           \      Ok(_) -> conn\n\
+           \      Err(_) -> halt(conn)\n\
+           \    end\n\
+           \  end\n\
+           \  fn serve_with_config(cfg : String) : Conn -> Conn do\n\
+           \    fn conn -> handle(cfg, conn)\n\
+           \  end\n\
+           \  fn serve() : Conn -> Conn do\n\
+           \    serve_with_config(\"x\")\n\
+           \  end\n\
+           \  fn serve_with_prefix(p : String) : Conn -> Conn do\n\
+           \    let plug = serve_with_config(p)\n\
+           \    fn conn -> plug(conn)\n\
+           \  end\n\
+           \  fn serve_default() : Conn -> Conn do\n\
+           \    serve()\n\
+           \  end\n\
+           \  fn pipeline(conn : Conn) : Conn do\n\
+           \    let plug = serve_default()\n\
+           \    halt(plug(halt(conn)))\n\
+           \  end\n\
+           \  fn main() do () end")
+        [ "fn serve_with_config(cfg : String) : ((Conn needs ()) -> (Conn needs ()) needs IO.FileRead) do";
+          "fn serve() : ((Conn needs ()) -> (Conn needs ()) needs IO.FileRead) do";
+          "fn serve_with_prefix(p : String) : ((Conn needs ()) -> (Conn needs ()) needs IO.FileRead) do";
+          "fn serve_default() : ((Conn needs ()) -> (Conn needs ()) needs IO.FileRead) do" ] );
     ( "forge fix keeps the positions inside a plug parameter's variable pure",
       fixes_to
         (plug_conn ^ reads_a_file ^ plug_halt
