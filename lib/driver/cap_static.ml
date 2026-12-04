@@ -570,7 +570,14 @@ let one_line why =
    at exactly the point the compile path takes its pre-opt snapshot (its
    [before_opt] hook), so attribution sees the same TIR.  A lowering failure
    is [Unchecked], never a rejection: the caller warns and runs the program. *)
-let check_program ?(test_mode = false) ~opt ~is_js (i : input) : outcome =
+let check_program ?(test_mode = false) ?shared ~opt ~is_js (i : input) : outcome =
+  (* A shared run ([Contract_pipeline.shared_check]) lowers the same program
+     the same way only for the native pipeline outside test mode. *)
+  let shared = match shared with
+    | Some (sc : March_tir.Contract_pipeline.shared_check)
+      when (not test_mode) && (not is_js)
+           && sc.March_tir.Contract_pipeline.sc_m == i.desugared -> Some sc
+    | _ -> None in
   let scoped =
     List.exists (fun (_, ds) -> ds <> [])
       (March_typecheck.Typecheck.declared_net_scopes i.tc_env
@@ -579,22 +586,34 @@ let check_program ?(test_mode = false) ~opt ~is_js (i : input) : outcome =
   if not ((i.cap_strict && not (entry_is_stdlib i)) || scoped) then Checked [] else
   match
     (try
-       let tir =
-         March_tir.Lower.lower_module ~type_map:i.type_map ~test_mode i.desugared
+       let tir, iface_methods = match shared with
+         | Some sc ->
+           (match Lazy.force sc.March_tir.Contract_pipeline.sc_lowered with
+            | Ok r -> r | Error e -> raise e)
+         | None ->
+           let tir =
+             March_tir.Lower.lower_module ~type_map:i.type_map ~test_mode i.desugared
+           in
+           (tir, March_tir.Lower.get_iface_methods ())
        in
-       let iface_methods = March_tir.Lower.get_iface_methods () in
        let hs = host_scope_findings i tir in
+       let ceiling_of pre_opt =
+         let attribution = cap_attribution i ~pre_opt in
+         ceiling_findings i ~pre_opt ~attribution in
        let ceiling =
          if not i.cap_strict then empty
          else
-           match
-             March_tir.Contract_pipeline.run ~iface_methods ~is_js ~opt
-               ~before_opt:(fun t -> raise (Stop_at_pre_opt t)) tir
-           with
-           | _ -> empty  (* unreachable: [before_opt] always runs *)
-           | exception Stop_at_pre_opt pre_opt ->
-             let attribution = cap_attribution i ~pre_opt in
-             ceiling_findings i ~pre_opt ~attribution
+           match shared with
+           | Some sc ->
+             (match Lazy.force sc.March_tir.Contract_pipeline.sc_pre_opt with
+              | Ok pre_opt -> ceiling_of pre_opt | Error e -> raise e)
+           | None ->
+             match
+               March_tir.Contract_pipeline.run ~iface_methods ~is_js ~opt
+                 ~before_opt:(fun t -> raise (Stop_at_pre_opt t)) tir
+             with
+             | _ -> empty  (* unreachable: [before_opt] always runs *)
+             | exception Stop_at_pre_opt pre_opt -> ceiling_of pre_opt
        in
        Ok (hs.findings @ ceiling.findings)
      with

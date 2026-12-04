@@ -35,6 +35,10 @@ git log is authoritative for exact commits.
   allocating/retaining sets behind `@[no_alloc]` were computed on every compile; they
   are now computed only for a program with an allocation contract or a `NoAlloc`
   policy, or for `--report-contracts` and the editor. 0.2-0.9 s off a compile.
+- **`march check` lowers the program once.** When both the allocation-contract pass and
+  the capability pass ran, each lowered the whole program and ran the TIR pipeline on it.
+  They now share one lowering and one run (native targets, outside `--test`, no
+  allocation obligation), saving ~1.8 s of a ~9 s check of depot's `lib/`.
 
 - **Breaking: a bare function type in a public signature captures nothing.** In a public
   `fn`'s written parameter and result types, an arrow (or a type that holds function values)
@@ -73,6 +77,14 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Security: `Tls.set_groups` with only post-quantum groups now requires post-quantum key
+  exchange ([#1400](https://github.com/march-language/march/issues/1400)).** The documented
+  way to require it, `Tls.set_groups(ctx, ["X25519MLKEM768"])`, only set the offered group
+  list, so a peer limited to TLS 1.2 could still complete a classical RSA key exchange, which
+  ignores that list. A list of ML-KEM groups only now raises the context's minimum version to
+  TLS 1.3, and `Tls.connect` / `Tls.accept` refuse a handshake that did not agree on an ML-KEM
+  group. A list that includes a classical group is unchanged: preference only.
+
 - **A dependency's capture errors no longer depend on how it is called.** What a caller passed
   to a parameter a public signature writes, or to a parameter of a function value returned
   through a written result type (`: ((Conn needs ()) -> Conn)`), flowed on into the callee's
@@ -92,6 +104,12 @@ git log is authoritative for exact commits.
   position bare only where the body's value there does reach the set
   (`((Conn needs ()) -> Conn needs IO)`). The `capture_into_pure` fix on a callback parameter
   does the same (`p : (Conn needs ()) -> (Conn needs ()) needs c`).
+- **`forge fix` fixes a plug together with the public wrappers that return it.** When
+  `fn serve_with_config(cfg) : Conn -> Conn` got its `capture_exceeds_signature` fix, the
+  functions returning its result through their own bare `Conn -> Conn` (`fn serve()`,
+  `fn serve_with_prefix(p)`) then reported the same error, so the fix was only offered as a
+  guess and `forge fix` skipped all three. The fix now writes the same set on each such wrapper
+  in the file (and on their wrappers), and is applied when the whole edit checks clean.
 
 - **`march`, `forge` and the language server no longer hang or crash on a symbolic-link
   cycle.** A source directory holding a link back to itself (`sub -> .`) made every recursive
