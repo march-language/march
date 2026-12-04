@@ -2587,6 +2587,13 @@ let seed_vc_cache dir =
    measured group times that is within 5% of the best split, so there is no
    weight table to go stale.
 
+   [?first] names groups to hand out before the others, for a suite whose
+   few heavy groups sit late in its list (run_stdlib, run_compiler: there a
+   heavy group that starts last is the whole tail, 10-20% of the wall).  It
+   only reorders: a stale entry costs speed, never coverage.  A name that
+   matches no group is still an error, like [keep_os_sensitive]'s, so a
+   rename shows up at once.
+
    Each child's output is printed whole when it finishes, under a
    `==> group` header, then one summary line: groups, tests run, wall time,
    the slowest groups, and every group that failed.  Exit status 1 if any
@@ -2617,7 +2624,10 @@ let tests_run_of output =
   in
   last 0 None
 
-let run_groups name (groups : (string * unit Alcotest.test_case list) list) =
+let run_groups ?(first = []) name (groups : (string * unit Alcotest.test_case list) list) =
+  (match List.filter (fun g -> not (List.mem_assoc g groups)) first with
+   | [] -> ()
+   | missing -> failwith ("run_groups ~first: no such group: " ^ String.concat ", " missing));
   match Stdlib.Sys.getenv_opt "MARCH_TEST_GROUP" with
   | Some g when g <> "" -> (
     match List.filter (fun (n, _) -> n = g) groups with
@@ -2638,6 +2648,7 @@ let run_groups name (groups : (string * unit Alcotest.test_case list) list) =
       Alcotest.run name groups
     end else begin
       let names = List.fold_left (fun acc (n, _) -> if List.mem n acc then acc else n :: acc) [] groups |> List.rev in
+      let names = first @ List.filter (fun n -> not (List.mem n first)) names in
       let total = List.length names in
       let exe = Stdlib.Sys.executable_name in
       let log_root = List.fold_left Filename.concat (Stdlib.Sys.getcwd ()) [ "_build"; "_tests"; name ^ ".groups" ] in
