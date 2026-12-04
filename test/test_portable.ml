@@ -251,6 +251,152 @@ end|} {|  let a = acc_new()
   println(int_to_string(finish(a)))|})
     "4\n"
 
+(* ── The check paths' gate (march check / march --check) ────────────── *)
+
+(* A library declaring a resource, as depot does (`resource Db`), loaded
+   through MARCH_LIB_PATH.  [dep_src] is the library, [app] the checked file. *)
+let dep_src = {|mod Dep do
+needs Ffi
+needs IO.Foreign
+resource Acc
+extern "rt" : Cap(Ffi) do
+  fn acc_new(): Acc = "ffi_acc_new"
+  fn acc_push(a: Acc, n: Int): Int = "ffi_acc_push"
+end
+fn push(a : Acc, n : Int) : Int do
+  acc_push(a, n)
+end
+fn fresh() : Acc needs IO.Foreign do
+  acc_new()
+end
+end
+|}
+
+let check_with_dep ~mode app =
+  let dir = Filename.temp_dir "portable_gate" "" in
+  let lib = Filename.concat dir "lib" in
+  Sys.mkdir lib 0o755;
+  let write p s = let oc = open_out p in output_string oc s; close_out oc in
+  write (Filename.concat lib "dep.march") dep_src;
+  let app_file = Filename.concat dir "app.march" in
+  write app_file app;
+  let log = Filename.concat dir "out.log" in
+  let rc = Sys.command (Printf.sprintf "cd %s && MARCH_LIB_PATH=%s %s %s %s > %s 2>&1"
+                          (Filename.quote dir) (Filename.quote lib)
+                          (Filename.quote Test_cap_ceiling.compiler_exe) mode
+                          (Filename.quote app_file) (Filename.quote log)) in
+  let ic = open_in log in
+  let out = really_input_string ic (in_channel_length ic) in
+  close_in ic;
+  ignore (Sys.command ("rm -rf " ^ Filename.quote dir));
+  (rc, out)
+
+let test_gate_dep_resource_inferred () =
+  (* The app never writes `Acc`: the handle's type is inferred from
+     `Dep.fresh()`.  A gate that looked for resource type NAMES in the
+     user's code would miss this; both check paths must still reject. *)
+  let app = {|mod Main do
+needs IO.Console
+needs IO.Spawn
+needs IO.Foreign
+fn go(xs : List(Int)) : List(Int) needs IO.Foreign, IO.Spawn do
+  let a = Dep.fresh()
+  List.pmap(xs, fn x -> Dep.push(a, x))
+end
+fn main() : Unit needs IO.Console, IO.Foreign, IO.Spawn do
+  let _ = List.length(go([1, 2]))
+end
+end
+|} in
+  List.iter (fun mode ->
+      let (rc, out) = check_with_dep ~mode app in
+      if rc = 0 then Alcotest.failf "%s: expected reject:\n%s" mode out;
+      List.iter (fun needle ->
+          if not (contains out needle) then
+            Alcotest.failf "%s: missing %S in:\n%s" mode needle out)
+        [ "passes a closure that captures `a` to `List.pmap`";
+          "`a` is a native resource handle (`Acc`)"; "[portable_capture]" ])
+    [ "check"; "--check" ]
+
+let parse_decls src =
+  match March_parser.Parse.module_ ~filename:"gate.march" src with
+  | Ok m -> (March_desugar.Desugar.desugar_module m).March_ast.Ast.mod_decls
+  | Error _ -> Alcotest.fail "gate fixture does not parse"
+
+let gate_lowers ~program ~user =
+  let before = !March_tir.Contract_pipeline.check_lowerings in
+  let m = { March_ast.Ast.mod_name = { March_ast.Ast.txt = "Gate"; span = March_ast.Ast.dummy_span };
+            mod_decls = program @ user } in
+  ignore (March_tir.Contract_pipeline.check_contracts ~opt:true
+            ~user_decls:(March_tir.Alloc_contract.collect
+                           { m with March_ast.Ast.mod_decls = user })
+            ~user_ast:user m);
+  !March_tir.Contract_pipeline.check_lowerings > before
+
+let lib_decls = lazy (parse_decls dep_src)
+
+let test_gate_dep_without_parallel_not_lowered () =
+  (* Depends on a resource-declaring library, uses its handle, never runs
+     anything in parallel: nothing [Portable] could report, so no lowering. *)
+  let user = parse_decls {|mod Main do
+fn go(xs : List(Int)) : List(Int) do
+  let a = Dep.fresh()
+  List.map(xs, fn x -> Dep.push(a, x))
+end
+end
+|} in
+  Alcotest.(check bool) "not lowered" false
+    (gate_lowers ~program:(Lazy.force lib_decls) ~user)
+
+let test_gate_parallel_lowered () =
+  let parallel src =
+    gate_lowers ~program:(Lazy.force lib_decls) ~user:(parse_decls src) in
+  Alcotest.(check bool) "List.pmap: lowered" true (parallel {|mod Main do
+fn go(xs : List(Int)) : List(Int) do
+  List.pmap(xs, fn x -> x + 1)
+end
+end
+|});
+  (* A wrapper in the library is found by the fixpoint, by name. *)
+  let lib_with_wrapper = parse_decls {|mod Par do
+fn each(xs : List(Int), f : Int -> Int) : List(Int) do
+  List.pmap(xs, f)
+end
+end
+|} in
+  Alcotest.(check bool) "through a library wrapper: lowered" true
+    (gate_lowers ~program:(Lazy.force lib_decls @ lib_with_wrapper)
+       ~user:(parse_decls {|mod Main do
+fn go(xs : List(Int)) : List(Int) do
+  Par.each(xs, fn x -> x)
+end
+end
+|}));
+  Alcotest.(check bool) "a function value: lowered" true (parallel {|mod Main do
+fn go(xs : List(Int)) : List(Int) do
+  let p = List.pmap
+  p(xs, fn x -> x)
+end
+end
+|});
+  (* A policy type keeps the Tagged(_, NoAlloc) check in reach. *)
+  Alcotest.(check bool) "NoAlloc policy type: lowered" true (parallel {|mod Main do
+type NoAlloc = NoAlloc
+fn go(x : Int) : Int do
+  x
+end
+end
+|})
+
+let test_gate_no_resource_not_lowered () =
+  Alcotest.(check bool) "no resource anywhere: not lowered" false
+    (gate_lowers ~program:[] ~user:(parse_decls {|mod Main do
+fn go(xs : List(Int)) : List(Int) do
+  List.pmap(xs, fn x -> x + 1)
+end
+end
+|}))
+
 let tests = [
   Alcotest.test_case "reject: direct capture"                   `Quick test_direct_capture;
   Alcotest.test_case "reject: through data"                     `Quick test_through_data;
@@ -267,4 +413,8 @@ let tests = [
   Alcotest.test_case "accept: zero-arg extern is not a capture" `Quick test_zero_arg_extern_is_not_a_capture;
   Alcotest.test_case "accept: sequential map may capture"       `Quick test_sequential_map_may_capture;
   Alcotest.test_case "accept: task_spawn is out of scope"       `Quick test_task_spawn_out_of_scope;
+  Alcotest.test_case "check gate: dep resource, inferred type"  `Quick test_gate_dep_resource_inferred;
+  Alcotest.test_case "check gate: dep resource, no parallel code" `Quick test_gate_dep_without_parallel_not_lowered;
+  Alcotest.test_case "check gate: parallel code is lowered"     `Quick test_gate_parallel_lowered;
+  Alcotest.test_case "check gate: no resource, not lowered"     `Quick test_gate_no_resource_not_lowered;
 ]

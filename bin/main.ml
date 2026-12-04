@@ -4854,7 +4854,8 @@ let compile filename =
       March_tir.Contract_pipeline.shared_check ~type_map ~opt:!opt_enabled
         ~full:((not !check_json)
                && March_tir.Contract_pipeline.check_contracts_needed
-                 ~user_decls:user_contract_decls desugared)
+                 ~user_decls:user_contract_decls
+                 ~user_ast:user_only_desugared.March_ast.Ast.mod_decls desugared)
         desugared) in
   let cap_findings = lazy (
     cap_findings_of cap_static_input
@@ -4920,7 +4921,8 @@ let compile filename =
     List.filter is_user_file
       (March_tir.Contract_pipeline.check_contracts ~type_map
          ?shared:(Lazy.force shared_check) ~opt:!opt_enabled
-         ~user_decls:user_contract_decls desugared)) in
+         ~user_decls:user_contract_decls
+         ~user_ast:user_only_desugared.March_ast.Ast.mod_decls desugared)) in
   let contract_rejected () =
     List.exists (fun (d : March_errors.Errors.diagnostic) ->
         d.severity = March_errors.Errors.Error) (Lazy.force contract_diags)
@@ -8065,12 +8067,12 @@ let run_check_cmd ?(emit_caps = false) files =
       else
         March_tir.Contract_pipeline.shared_check ~type_map:check_type_map
           ~opt:!opt_enabled
-          ~full:(March_tir.Contract_pipeline.check_contracts_needed ~user_decls whole)
+          ~full:(March_tir.Contract_pipeline.check_contracts_needed ~user_decls ~user_ast:all_decls whole)
           whole in
     let contract_diags =
       List.filter is_user_file
         (March_tir.Contract_pipeline.check_contracts ~type_map:check_type_map
-           ?shared ~opt:!opt_enabled ~user_decls whole)
+           ?shared ~opt:!opt_enabled ~user_decls ~user_ast:all_decls whole)
     in
     let sev_is sev (d : March_errors.Errors.diagnostic) = d.severity = sev in
     List.iter (print_diag "warning")

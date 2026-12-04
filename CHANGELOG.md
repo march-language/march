@@ -53,6 +53,13 @@ git log is authoritative for exact commits.
   the capability pass ran, each lowered the whole program and ran the TIR pipeline on it.
   They now share one lowering and one run (native targets, outside `--test`, no
   allocation obligation), saving ~1.8 s of a ~9 s check of depot's `lib/`.
+- **`march check` no longer lowers every program that uses depot.** The check's
+  allocation-contract pass ran a full extra lowering whenever any module in the
+  program (dependencies included) declared a `resource`, as depot does. It now runs
+  without an obligation only when the checked code can reach a parallel combinator
+  (`List.pmap`, `Parallel.*`, `Task.async_stream`) or declares a `NoAlloc` policy
+  type, the only cases it can report on. `march check` of depot's own `lib/` drops
+  from ~9 s to ~3 s.
 
 - **Breaking: a bare function type in a public signature captures nothing.** In a public
   `fn`'s written parameter and result types, an arrow (or a type that holds function values)
