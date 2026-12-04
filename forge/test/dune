@@ -61,6 +61,7 @@
 
 (rule
  (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
  (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib))
  (action
   (setenv MARCH_TEST_BIN %{bin:march}
@@ -258,6 +259,7 @@
 
 (rule
  (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
  (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib)
        (source_tree %{workspace_root}/examples/topology_app) (source_tree fixtures/upgrade))
  (action
