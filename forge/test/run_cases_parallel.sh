@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 # run_cases_parallel.sh EXE [JOBS]
 #
+# MARCH_CASES_SKIP (optional): case descriptions to leave out, one per line
+# (forge/test/dune sets it on macOS under MARCH_CI_SKIP_OS_INDEPENDENT=1).
+# `EXE list` truncates long descriptions ("a clean upgrade passes (sessions
+# compl..."), so an entry matches a case when the listed text, minus its
+# trailing "...", and the entry are prefixes of one another: give the whole
+# description, as written in the test file. An entry that matches no case, or
+# more than one, is an error (a renamed case must not silently start running
+# on macOS again, or skip another one). Every skipped case is printed.
+#
 # Runs every case of the alcotest binary EXE as its own process, JOBS at a
 # time (default: $MARCH_TEST_JOBS, else 3), then prints each case's output in
 # order and exits 1 if any case failed.
@@ -27,7 +36,7 @@ trap 'rm -rf "$work"' EXIT
 # `list` prints "<group> <index> <description>" per case, with ANSI colour.
 "$exe" list 2>"$work/list.err" | sed 's/\x1b\[[0-9;]*m//g' \
   | awk 1 > "$work/list"   # awk 1: BSD sed drops the newline a last line lacks
-sed -nE 's/^[[:space:]]*(.*[^[:space:]])[[:space:]]+([0-9]+)[[:space:]]{2,}.*$/\1\t\2/p' \
+sed -nE 's/^[[:space:]]*(.*[^[:space:]])[[:space:]]+([0-9]+)[[:space:]]{2,}(.*)$/\1\t\2\t\3/p' \
   "$work/list" | awk 1 > "$work/cases"
 n=$(awk 'END { print NR }' "$work/cases")
 # Cross-check the parse against a plain count of case lines, so a format
@@ -39,6 +48,35 @@ if [ "$n" -eq 0 ]; then
   exit 2
 fi
 [ "$n" -eq "$listed" ] || { echo "run_cases_parallel: parsed $n cases but $exe lists $listed" >&2; exit 2; }
+
+skipped=0
+if [ -n "${MARCH_CASES_SKIP:-}" ]; then
+  : > "$work/skipidx"
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    hits=$(awk -F'\t' -v e="$entry" '{
+        d = $3; sub(/\.\.\.[[:space:]]*$/, "", d); sub(/[[:space:]]+$/, "", d)
+        if (d != "" && (index(e, d) == 1 || index(d, e) == 1)) printf "%d ", NR
+      }' "$work/cases")
+    set -- $hits
+    if [ $# -eq 0 ]; then
+      echo "run_cases_parallel: MARCH_CASES_SKIP entry matches no case: $entry" >&2
+      echo "  cases of $exe:" >&2; cut -f3 "$work/cases" | sed 's/^/    /' >&2
+      exit 2
+    elif [ $# -gt 1 ]; then
+      echo "run_cases_parallel: MARCH_CASES_SKIP entry matches $# cases ($hits): $entry" >&2
+      exit 2
+    fi
+    echo "$1" >> "$work/skipidx"
+    awk -F'\t' -v k="$1" -v e="$entry" 'NR == k { printf "run_cases_parallel: SKIPPING %s #%s: %s\n", $1, $2, e }' "$work/cases"
+  done <<< "$MARCH_CASES_SKIP"
+  sort -un "$work/skipidx" > "$work/skipidx.u"
+  skipped=$(awk 'END { print NR }' "$work/skipidx.u")
+  awk -F'\t' 'NR == FNR { skip[$1] = 1; next } !(FNR in skip)' "$work/skipidx.u" "$work/cases" > "$work/cases.run"
+  mv "$work/cases.run" "$work/cases"
+  n=$(awk 'END { print NR }' "$work/cases")
+  if [ "$n" -eq 0 ]; then echo "run_cases_parallel: MARCH_CASES_SKIP skips every case" >&2; exit 2; fi
+fi
 
 # One worker per case: <k> <group> <index>. The group goes through as an
 # anchored, regex-escaped selector so it names exactly that group.
@@ -58,7 +96,7 @@ awk -F'\t' '{ printf "%d\t%s\t%s\n", NR, $1, $2 }' "$work/cases" \
 
 rc=0
 k=0
-while IFS=$'\t' read -r group idx; do
+while IFS=$'\t' read -r group idx _desc; do
   k=$((k + 1))
   echo "=== $group #$idx (exit $(cat "$work/$k.rc" 2>/dev/null || echo '?'))"
   cat "$work/$k.log" 2>/dev/null
@@ -69,5 +107,5 @@ while IFS=$'\t' read -r group idx; do
     echo "run_cases_parallel: case $group #$idx did not run exactly one test" >&2; rc=1
   fi
 done < "$work/cases"
-echo "run_cases_parallel: $n case(s), $jobs at a time, $([ $rc = 0 ] && echo all passed || echo FAILED)"
+echo "run_cases_parallel: $n case(s) run, $skipped skipped, $jobs at a time, $([ $rc = 0 ] && echo all passed || echo FAILED)"
 exit $rc
