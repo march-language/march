@@ -31,7 +31,7 @@ mod TestCluster do
     end
 
     test "parses a single host:port" do
-      System.put_env("MARCH_CLUSTER_NODES", "127.0.0.1:29852")
+      Authority.must(System.put_env("MARCH_CLUSTER_NODES", "127.0.0.1:29852"))
       let addrs = Cluster.from_env()
       assert (List.length(addrs) == 1)
       match List.head_opt(addrs) do
@@ -43,19 +43,19 @@ mod TestCluster do
     end
 
     test "parses multiple comma-separated entries" do
-      System.put_env("MARCH_CLUSTER_NODES", "10.0.0.1:29852,10.0.0.2:29853")
+      Authority.must(System.put_env("MARCH_CLUSTER_NODES", "10.0.0.1:29852,10.0.0.2:29853"))
       let addrs = Cluster.from_env()
       assert (List.length(addrs) == 2)
     end
 
     test "trims whitespace around entries" do
-      System.put_env("MARCH_CLUSTER_NODES", " 10.0.0.1:29852 , 10.0.0.2:29853 ")
+      Authority.must(System.put_env("MARCH_CLUSTER_NODES", " 10.0.0.1:29852 , 10.0.0.2:29853 "))
       let addrs = Cluster.from_env()
       assert (List.length(addrs) == 2)
     end
 
     test "skips malformed entries silently" do
-      System.put_env("MARCH_CLUSTER_NODES", "good:9000,no-colon,bad-port:xyz,10.0.0.1:1")
+      Authority.must(System.put_env("MARCH_CLUSTER_NODES", "good:9000,no-colon,bad-port:xyz,10.0.0.1:1"))
       let addrs = Cluster.from_env()
       assert (List.length(addrs) == 2)
     end

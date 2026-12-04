@@ -21,3 +21,23 @@ Linear values must be consumed exactly once. Bind it to a name and pass it to so
     run `march --explain linear_discarded`
 
 
+-- WARNING: CAPABILITY --- errors/linear_captured_6.march
+
+`main` returns this capability operation's result, so a refusal is silently dropped. [cap_result_discarded]
+
+12 |     HttpServer.new(8080) |> HttpServer.plug(handler) |> HttpServer.listen()
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Handle the refusal (`match`, `let?`), write `Authority.must(...)` to panic if the operation is refused, or `let _ = ...` to discard it on purpose.
+
+    fix (`forge fix` applies it):
+
+12 -     HttpServer.new(8080) |> HttpServer.plug(handler) |> HttpServer.listen()
+12 +     Authority.must(HttpServer.new(8080) |> HttpServer.plug(handler) |> HttpServer.listen())
+
+    run `march --explain cap_result_discarded`
+
+
+
+after fix: exit 1
+The linear value `rb` cannot be captured by a closure. [linear_captured]

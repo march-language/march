@@ -7,9 +7,9 @@ mod Main do
   needs IO.Console
   needs IO.Signal
   fn main() needs IO.Console, IO.Signal do
-    Signal.watch(Signal.Term, fn -> Authority.ignore(println("term handler")))
+    Authority.must(Signal.watch(Signal.Term, fn -> Authority.ignore(println("term handler"))))
     println("before term")
-    Signal.raise(Signal.Term)
+    Authority.must(Signal.raise(Signal.Term))
     println("survived term")
   end
 end

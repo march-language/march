@@ -37,6 +37,6 @@ mod ConsoleRefused do
   end
 
   fn main() needs IO.Console, IO.Process do
-    Process.exit(verdict())
+    Authority.must(Process.exit(verdict()))
   end
 end

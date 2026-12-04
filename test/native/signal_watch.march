@@ -27,9 +27,9 @@ mod Main do
   needs IO.Console
   needs IO.Signal
   fn main() needs IO.Console, IO.Signal do
-    Signal.watch(Signal.Usr2, fn -> Authority.ignore(println("caught usr2")))
+    Authority.must(Signal.watch(Signal.Usr2, fn -> Authority.ignore(println("caught usr2"))))
     println("before raise")
-    Signal.raise(Signal.Usr2)
+    Authority.must(Signal.raise(Signal.Usr2))
     println("after raise")
   end
 end

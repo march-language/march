@@ -51,12 +51,12 @@ mod CertWrongOperatorA do
 
   fn main() needs IO do
     let pki = Authority.must(Env.require("PKI"))
-    Process.set_env("MARCH_NODE_NAME", me())
-    Process.set_env("MARCH_NODE_PORT", int_to_string(Authority.must(Env.require_int("MARCH_PORT_A"))))
-    Process.set_env("MARCH_CLUSTER_NODES", "127.0.0.1:" ++ int_to_string(Authority.must(Env.require_int("MARCH_PORT_B"))))
-    Process.set_env("MARCH_NODE_CERT", pki ++ "/" ++ me() ++ ".cert")
-    Process.set_env("MARCH_NODE_KEY", pki ++ "/" ++ me() ++ ".key")
-    Process.set_env("MARCH_CLUSTER_OPERATOR_PUBKEY", pki ++ "/op1/operator.pub")
+    Authority.must(Process.set_env("MARCH_NODE_NAME", me()))
+    Authority.must(Process.set_env("MARCH_NODE_PORT", int_to_string(Authority.must(Env.require_int("MARCH_PORT_A")))))
+    Authority.must(Process.set_env("MARCH_CLUSTER_NODES", "127.0.0.1:" ++ int_to_string(Authority.must(Env.require_int("MARCH_PORT_B")))))
+    Authority.must(Process.set_env("MARCH_NODE_CERT", pki ++ "/" ++ me() ++ ".cert"))
+    Authority.must(Process.set_env("MARCH_NODE_KEY", pki ++ "/" ++ me() ++ ".key"))
+    Authority.must(Process.set_env("MARCH_CLUSTER_OPERATOR_PUBKEY", pki ++ "/op1/operator.pub"))
     let cfg = match ClusterNode.config_from_env() do
       Ok(x) -> x
       Err(e) -> panic(e)

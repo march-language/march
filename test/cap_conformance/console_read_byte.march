@@ -7,9 +7,9 @@ mod ConsoleReadByte do
   needs IO.Process
 
   fn main() needs IO.Console, IO.Process do
-    match IO.read_byte() do
+    Authority.must(match IO.read_byte() do
     Err(CapError("IO.Console", "stdin", ByLaunch, "IO.Process")) -> Process.exit(0)
     _ -> Process.exit(1)
-    end
+    end)
   end
 end

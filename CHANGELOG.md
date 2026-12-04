@@ -19,6 +19,19 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Added
+
+- **A discarded capability refusal is now a warning, `cap_result_discarded`.** A capability
+  operation's `Result(_, CapError)` written as a statement (any line of a block but its last),
+  or returned from `main`, used to be dropped without a word, so a refusal was silent:
+  `server |> HttpServer.listen()`, `HttpServer.bind_host(...)`, `File.write(...)`, and the
+  registry calls `Actor.register` / `unregister` / `whereis` / `registered` that return a
+  `Result` since this release. The warning's fix, which `forge fix` applies, wraps the call in
+  `Authority.must(...)` (it panics with the refusal's description); `let _ = ...` discards the
+  result on purpose and stays silent. Console output is exempt: a `println` on its own line, a
+  helper whose result is a `println`'s, and a `main` ending in one need nothing. It is a
+  warning, so every program that compiled before still compiles.
+
 ### Removed
 
 - **Breaking: `fn main(c : Cap(IO.X))` is an error.** The `Cap`-parameter form of `main`,

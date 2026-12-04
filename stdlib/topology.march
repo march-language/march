@@ -398,7 +398,9 @@ mod Topology do
       Some(p) -> if Authority.must(File.exists(p)) do apply_file(st, p, "start") else false end
       None -> false
     end
-    Signal.watch(Signal.Hup, fn -> reload(node))
+    -- SIGHUP reload is a convenience: under an authority without
+    -- IO.Signal the node still places, it just does not reload on HUP.
+    let _ = Signal.watch(Signal.Hup, fn -> reload(node))
     let meta = st.meta
     let _ = ClusterNode.subscribe(node, fn ev ->
       match ev do

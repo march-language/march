@@ -851,11 +851,25 @@ scope (`IO.FileRead("/etc/motd")`) and the limit that refused it
 (`ByLaunch`, `ByFnNeeds(f)`, `ByModNeeds(m)`, `ByRestrict(at)`, `ByGrant(pkg)`)
 with that limit's scope list. `Authority.describe(e)` renders it.
 
-Using an operation only for its effect needs nothing: a statement's result is
-discarded (`println("hi")` on its own line). Where the value is wanted, handle
-the refusal (`match`, `let?`), or write `Authority.must(e)`, which takes the
-value and panics with the description on a refusal. `Authority.ignore(e)`
-discards a result where `()` is expected.
+Printing only for its effect needs nothing: a statement's result is discarded
+(`println("hi")` on its own line). Where the value is wanted, handle the refusal
+(`match`, `let?`), or write `Authority.must(e)`, which takes the value and panics
+with the description on a refusal. `Authority.ignore(e)` discards a result where
+`()` is expected.
+
+Any other operation written as a statement, or returned from `main`, drops its
+refusal unread, so it gets the warning `cap_result_discarded`, with
+`Authority.must(...)` as its fix:
+
+```march
+server |> HttpServer.listen()                    -- warning: a refusal is lost
+Authority.must(server |> HttpServer.listen())    -- panics if refused
+let _ = Actor.unregister("logger")               -- discarded on purpose: silent
+```
+
+Console output (`println`, `IO.puts`, `IO.write`, `IO.warn`, and a function
+whose result is theirs) is exempt: a refused print has nowhere to report its
+refusal.
 
 Code written before operations returned `Result` gets the diagnostic
 `cap_result_unhandled` with the fix: a line `()` after a unit result on its own

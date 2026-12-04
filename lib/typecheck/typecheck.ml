@@ -2655,6 +2655,157 @@ let rec branch_leaf (e : Ast.expr) =
   | Ast.EBlock ((_ :: _ as es), _) -> branch_leaf (List.nth es (List.length es - 1))
   | e -> e
 
+(* ── cap_result_discarded ─────────────────────────────────────────
+   A capability operation's [Result(T, CapError)] whose value is thrown
+   away: a non-final block expression, or [main]'s result.  A warning, not an
+   error.  Console output is exempt: a refused `println` has nowhere to report
+   its refusal, and a statement `println(...)` is the documented way to print
+   (specs/lang/capabilities.md), so the check looks at where the result comes
+   from: the leaves of the expression (a block's last expression, every arm of
+   an `if` or `match`), each a call of a console operation, of a diverging
+   builtin, of a function defined in this check (decided by that function's
+   own leaves once every body is inferred), or anything else, which warns.
+   `let _ = e` is the explicit discard and stays silent.  Sites are recorded
+   while [infer_block] and [check_fn] infer and judged by
+   [report_cap_result_discards] at the end of the check: no extra AST pass. *)
+type cap_leaf =
+  | CapLeafQuiet              (* console output, a call that never returns,
+                                 a call through a local binding, `Ok(...)` *)
+  | CapLeafFn of Ast.span     (* a function defined in this check: its name span *)
+  | CapLeafOther
+
+(* The stdlib's console output operations ([Cap_ops] IO.Console rows'
+   entry points, and the builtins they wrap). *)
+let cap_console_ops =
+  [ "println"; "print"; "print_line"; "print_stderr";
+    "Prelude.println"; "IO.puts"; "IO.write"; "IO.warn" ]
+
+let cap_diverging_calls = [ "panic"; "todo"; "unreachable" ]
+
+(* Names bound by a module-level `let` in this check: a call of one is a call
+   of a closure, like a call through a local binding. *)
+let cap_module_let_names : (string, unit) Hashtbl.t = Hashtbl.create 16
+
+(* Function name span -> the leaves of its body when the body has type
+   [Result(_, CapError)], [None] for any other function checked in this run.
+   A function not in the table (the seeded stdlib's) is judged by its name. *)
+let cap_fn_leaves : (Ast.span, cap_leaf list option) Hashtbl.t = Hashtbl.create 64
+
+(* Discarded results awaiting judgement: the diagnostics context, the span
+   to underline, the leaves, whether it is [main]'s result, and whether the
+   expression is a call (the [Authority.must] fix is offered only for one: a
+   whole `if` or `match` wrapped reads worse than the hint). *)
+type cap_discard_site = {
+  cd_errors : Err.ctx;
+  cd_span : Ast.span;
+  cd_leaves : cap_leaf list;
+  cd_main : bool;
+  cd_call : bool;
+}
+
+let cap_discard_sites : cap_discard_site list ref = ref []
+
+(* A block's last expression (by span) -> its leaves, recorded by
+   [infer_block] in the block's own scope, where its local bindings are
+   visible: a function body is judged from outside that scope. *)
+let cap_block_tail_leaves : (Ast.span, cap_leaf list) Hashtbl.t = Hashtbl.create 64
+
+let rec cap_leaves env (e : Ast.expr) : cap_leaf list =
+  match e with
+  | Ast.EBlock ((_ :: _ as es), _) ->
+    let last = List.nth es (List.length es - 1) in
+    (match Hashtbl.find_opt cap_block_tail_leaves (span_of_expr last) with
+     | Some ls -> ls
+     | None -> cap_leaves env last)
+  | Ast.EIf (_, a, b, _) -> cap_leaves env a @ cap_leaves env b
+  | Ast.EMatch (_, brs, _) ->
+    List.concat_map (fun (b : Ast.branch) -> cap_leaves env b.Ast.branch_body) brs
+  | Ast.ECond (arms, _) -> List.concat_map (fun (_, body) -> cap_leaves env body) arms
+  | Ast.ERestrict (_, body, _) -> cap_leaves env body
+  | Ast.EMock (_, _, body, _) -> cap_leaves env body
+  | Ast.EAnnot (e, _, _) -> cap_leaves env e
+  (* `Ok(...)` carries no refusal; an `Err(...)` may be one passed on. *)
+  | Ast.ECon ({ Ast.txt = ("Ok" | "Result.Ok"); _ }, _, _) -> [ CapLeafQuiet ]
+  | Ast.EApp (Ast.EVar f, _, _) ->
+    let n = f.Ast.txt in
+    if List.mem n cap_console_ops || List.mem n cap_diverging_calls then [ CapLeafQuiet ]
+    else
+      (match StrMap.find_opt n env.fn_arities with
+       | Some (_, sp) -> [ CapLeafFn sp ]
+       | None ->
+         match StrMap.find_opt n env.qual_fn_arities with
+         | Some (_, sp) -> [ CapLeafFn sp ]
+         | None ->
+           (* A call through a local binding (a parameter, `let g = fn ...`):
+              the closure's body is out of sight, and a higher-order helper
+              returning its callback's result is not discarding anything of
+              its own. *)
+           if StrMap.mem n env.binder_spans || StrMap.mem n env.lambda_arities
+              || Hashtbl.mem cap_module_let_names n
+           then [ CapLeafQuiet ] else [ CapLeafOther ])
+  | _ -> [ CapLeafOther ]
+
+let is_cap_result_ty t =
+  match repr t with
+  | TCon ("Result", [ _; err ]) -> is_cap_error_ty err
+  | _ -> false
+
+(* Record a discarded expression [e] of type [t], if [t] is a capability
+   result.  [sp] defaults to [e]'s own span. *)
+let note_cap_discard ?(main = false) env (e : Ast.expr) (t : ty) =
+  if is_cap_result_ty t then
+    let leaf = branch_leaf e in
+    cap_discard_sites :=
+      { cd_errors = env.errors; cd_span = span_of_expr leaf;
+        cd_leaves = cap_leaves env e; cd_main = main;
+        cd_call = (match leaf with Ast.EApp _ | Ast.EPipe _ -> true | _ -> false) }
+      :: !cap_discard_sites
+
+let report_cap_result_discards () =
+  let memo : (Ast.span, bool) Hashtbl.t = Hashtbl.create 16 in
+  let rec quiet visiting = function
+    | CapLeafQuiet -> true
+    | CapLeafOther -> false
+    | CapLeafFn sp ->
+      (match Hashtbl.find_opt memo sp with
+       | Some b -> b
+       | None ->
+         if List.mem sp visiting then true
+         else
+           let b = match Hashtbl.find_opt cap_fn_leaves sp with
+             | Some (Some ls) -> List.for_all (quiet (sp :: visiting)) ls
+             (* Checked here, but its own result type was not a capability
+                result: it is generic, and this call's result came from an
+                argument, such as a callback's. *)
+             | Some None -> true
+             | None -> false in
+           Hashtbl.replace memo sp b; b) in
+  let seen : (Ast.span, unit) Hashtbl.t = Hashtbl.create 16 in
+  List.iter (fun { cd_errors = errors; cd_span = sp; cd_leaves = leaves;
+                   cd_main = main; cd_call = call } ->
+      if not (List.for_all (quiet []) leaves) && not (Hashtbl.mem seen sp) then begin
+        Hashtbl.replace seen sp ();
+        Err.report errors
+          { Err.severity = Err.Warning; span = sp;
+            message =
+              (if main then
+                 "`main` returns this capability operation's result, so a \
+                  refusal is silently dropped."
+               else
+                 "This capability operation's result is discarded, so a \
+                  refusal is silently dropped.");
+            labels = [];
+            notes =
+              [ "Handle the refusal (`match`, `let?`), write `Authority.must(...)` \
+                 to panic if the operation is refused, or `let _ = ...` to \
+                 discard it on purpose." ];
+            code = Err.Code.cap_result_discarded;
+            fix = (if call then Some (Err.fix (cap_wrap_fix "Authority.must(" sp))
+                   else None) }
+      end)
+    (List.rev !cap_discard_sites);
+  cap_discard_sites := []
+
 (** A `let?` / `let*` checked against a known type is desugared code: its
     value is its continuation's, so a mismatch found on the whole binding
     (`let? n = get()` underlined for `Ok(n)`'s type two lines down) moves to
@@ -5977,7 +6128,11 @@ and is_syntactic_value (e : Ast.expr) : bool =
 and infer_block env exprs =
   match exprs with
   | [] -> t_unit
-  | [ e ] -> infer_expr env e
+  | [ e ] ->
+    let t = infer_expr env e in
+    if is_cap_result_ty t then
+      Hashtbl.replace cap_block_tail_leaves (span_of_expr e) (cap_leaves env e);
+    t
   | Ast.ELet (b, sp) :: rest ->
     (* Use enter_level so the RHS is checked at a fresh level.  This ensures
        that `occurs` lowers any TVars that escape into outer-scope types (e.g.
@@ -6353,7 +6508,7 @@ and infer_block env exprs =
           StrMap.add name.txt (List.length params, name.span) env'.fn_arities } in
     infer_block env' rest
   | e :: rest ->
-    ignore (infer_expr env e);
+    note_cap_discard env e (infer_expr env e);
     infer_block env rest
 
 (** Check the `init` arguments supplied for actor [actor_name] — by
@@ -7098,6 +7253,14 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
       if not (List.mem "lemma" def.fn_attrs) then
         warn_unused_params env clause.fc_params clause.fc_body fn_span;
 
+      (* cap_result_discarded: what a caller discarding this function's
+         result would be discarding, and [main]'s own result. *)
+      if is_cap_result_ty body_ty then begin
+        Hashtbl.replace cap_fn_leaves def.fn_name.span
+          (Some (cap_leaves body_env clause.fc_body));
+        if def.fn_name.txt = "main" then
+          note_cap_discard ~main:true body_env clause.fc_body body_ty
+      end else Hashtbl.replace cap_fn_leaves def.fn_name.span None;
       let fn_ty =
         List.fold_right (fun pt acc -> TArrow (pt, acc)) param_tys body_ty
       in
@@ -8462,6 +8625,9 @@ let rec check_decl env (d : Ast.decl) : env =
       | Ast.PatVar _ -> List.map gen_bnd bindings
       | _            -> bindings
     in
+    (match b.bind_pat with
+     | Ast.PatVar n -> Hashtbl.replace cap_module_let_names n.Ast.txt ()
+     | _ -> ());
     bind_vars bindings' env
 
   | Ast.DType (_vis, name, params, typedef, _sp) ->
@@ -13178,6 +13344,10 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      a span from an earlier check (an LSP re-check, a REPL fragment) must not
      feed a replacement for this one. *)
   Hashtbl.reset stdlib_only_call_spans;
+  Hashtbl.reset cap_fn_leaves;
+  Hashtbl.reset cap_module_let_names;
+  Hashtbl.reset cap_block_tail_leaves;
+  cap_discard_sites := [];
   (* Colliding variant types' identities (`A.Note` / `B.Note`).  Recomputed
      per check, so per REPL fragment too: a fragment sees only its own
      declarations, and a user type with a reserved handle name (`Process`)
@@ -13548,6 +13718,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
   check_module_needs final_env m.Ast.mod_name m.Ast.mod_decls
     ~cap_qname_prefix:"";
   check_deferred_imports final_env;
+  report_cap_result_discards ();
   (* R1: hold the program's capability closure under main's grant. *)
   (* [check_main_grant] deliberately does not consult [deps]/[unknown] (see
      its own comment on the [unknown]-ignoring arm), and after stage C's

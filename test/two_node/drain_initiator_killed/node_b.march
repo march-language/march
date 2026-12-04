@@ -61,7 +61,7 @@ mod DrainInitKilledB do
         println("node-b: up")
         Topology.place(h, [ Topology.offer_role("Order.Ledger", Topology.everywhere(), 32,
                               fn cap -> Order_Run.offer_Ledger(h, cap, fn (s, st) -> ledger(s, st))) ])
-        Topology.drain_on_signal(h, 1000, 4000)
+        Authority.must(Topology.drain_on_signal(h, 1000, 4000))
         let _ = Task.async(fn () -> watch_c(h))
         Topology.supervise_offers(h)
     end

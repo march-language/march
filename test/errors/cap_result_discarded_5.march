@@ -1,0 +1,17 @@
+mod Main do
+  needs IO.Console
+
+  -- Console output is exempt: a `println` on its own line, a helper whose
+  -- result is a `println`'s, and `main` ending in one need nothing.
+  fn report(label : String, n : Int) do
+    if n > 0 do println(label ++ ": " ++ int_to_string(n))
+    else IO.warn(label ++ ": none") end
+  end
+
+  fn main() do
+    println("start")
+    report("a", 1)
+    report("b", 0)
+    IO.puts("end")
+  end
+end

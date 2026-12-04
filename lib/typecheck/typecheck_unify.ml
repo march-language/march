@@ -344,16 +344,20 @@ let cap_fix_text (sp : Ast.span) : string option =
       end
     with Invalid_argument _ -> None
 
-let cap_result_fix ~(payload : ty) (sp : Ast.span) : Err.fix_kind =
-  let wrap pre =
-    match cap_fix_text sp with
-    | Some text -> Err.FReplace { span = sp; text = pre ^ text ^ ")" }
-    | None ->
+(* [sp]'s expression wrapped in a call: [pre] is `Authority.must(` and the
+   like, closed with `)`. *)
+let cap_wrap_fix pre (sp : Ast.span) : Err.fix_kind =
+  match cap_fix_text sp with
+  | Some text -> Err.FReplace { span = sp; text = pre ^ text ^ ")" }
+  | None ->
     Err.FMulti
       [ Err.FReplace { span = { sp with Ast.end_line = sp.Ast.start_line;
                                         end_col = sp.Ast.start_col }; text = pre };
         Err.FReplace { span = { sp with Ast.start_line = sp.Ast.end_line;
-                                        start_col = sp.Ast.end_col }; text = ")" } ] in
+                                        start_col = sp.Ast.end_col }; text = ")" } ]
+
+let cap_result_fix ~(payload : ty) (sp : Ast.span) : Err.fix_kind =
+  let wrap pre = cap_wrap_fix pre sp in
   match repr payload with
   | TTuple [] ->
     (match cap_fix_own_lines sp with

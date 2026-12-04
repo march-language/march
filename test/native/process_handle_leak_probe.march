@@ -104,7 +104,7 @@ mod Main do
     if i == n do ok
     else
       let key = "MARCH_PROC_LEAK_PROBE_" ++ int_to_string(i % 4)
-      Process.set_env(key, "v" ++ int_to_string(i))
+      Authority.must(Process.set_env(key, "v" ++ int_to_string(i)))
       let hit = match Authority.must(Process.env(key)) do
         Some(_) -> 1
         None -> 0

@@ -57,7 +57,7 @@ mod ProcessSpawnErrors do
       Err(e) -> Authority.ignore(println("cat: Err " ++ to_string(e)))
     end
     -- cwd and environment are inherited, including a set_env made here.
-    Process.set_env("MARCH_SPAWN_FIXTURE_VAR", "from-parent")
+    Authority.must(Process.set_env("MARCH_SPAWN_FIXTURE_VAR", "from-parent"))
     show_run("env", Authority.must(Process.run("sh", ["-c", "printf %s \"$MARCH_SPAWN_FIXTURE_VAR\""])))
     match Authority.must(Process.run("sh", ["-c", "pwd -P"])) do
       Ok(res) ->

@@ -56,7 +56,7 @@ mod MyApp do
     let _ = send(pid, PrintHistory("pre_migrate history="))
     -- Block on TCP port 8765.  The test script connects here after hot-deploy,
     -- which unblocks tcp_accept so we can print post-migration state.
-    match tcp_listen(8765) do
+    Authority.must(match tcp_listen(8765) do
       Err(e) ->
         println("ERROR tcp_listen: " ++ e)
       Ok(listen_fd) ->
@@ -66,7 +66,7 @@ mod MyApp do
         let _ = send(pid, Inc())
         let _ = send(pid, PrintCount("post_inc count="))
         send(pid, PrintHistory("post_inc history="))
-    end
+    end)
   end
 
 end

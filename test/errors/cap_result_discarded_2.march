@@ -1,0 +1,11 @@
+mod Main do
+  needs IO.Console, IO.Registry
+
+  -- Since 0.9.0 the registry operations return `Result(_, CapError)`: a
+  -- refusal written as a statement is lost. The fix takes the value and
+  -- panics on a refusal.
+  fn main() do
+    Actor.unregister("logger")
+    println("released")
+  end
+end

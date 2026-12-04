@@ -46,6 +46,7 @@ let cap_narrow_retired = "cap_narrow_retired"
 let cap_needs = "cap_needs"
 let cap_param_retired = "cap_param_retired"
 let cap_restrict = "cap_restrict"
+let cap_result_discarded = "cap_result_discarded"
 let cap_result_unhandled = "cap_result_unhandled"
 let cap_scope_violation = "cap_scope_violation"
 let cap_unchecked = "cap_unchecked"
@@ -288,6 +289,7 @@ let all = [
   cap_needs;
   cap_param_retired;
   cap_restrict;
+  cap_result_discarded;
   cap_result_unhandled;
   cap_scope_violation;
   cap_unchecked;
@@ -553,7 +555,7 @@ let category_table : (string * string list) list = [
     cap_host_annotation; cap_host_scope; cap_host_unproven;
     cap_impl_invalid; cap_narrow_retired; cap_needs;
     cap_param_retired;
-    cap_restrict; cap_result_unhandled; cap_scope_violation; cap_unchecked;
+    cap_restrict; cap_result_discarded; cap_result_unhandled; cap_scope_violation; cap_unchecked;
     dep_grant_exceeded; dep_grant_invalid; dep_grant_scope; extern_cap_missing;
     extern_needs_foreign; import_cap_missing; invalid_cap_scope;
     io_not_allowed; mint_cap_invalid; mock_handler_field; mock_outside_test;

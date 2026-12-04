@@ -1,4 +1,15 @@
 exit: 1
+-- WARNING: CAPABILITY ------ errors/cap_restrict_3.march
+
+This capability operation's result is discarded, so a refusal is silently dropped. [cap_result_discarded]
+
+14 |     restrict IO.Console do
+         ^^^^^^^^^^^^^^^^^^^^^^
+
+    Handle the refusal (`match`, `let?`), write `Authority.must(...)` to panic if the operation is refused, or `let _ = ...` to discard it on purpose.
+    run `march --explain cap_result_discarded`
+
+
 -- CAPABILITY --------------- errors/cap_restrict_3.march
 
 `File.read` needs `IO.FileRead`, which the restrict at cap_restrict_3.march:14 does not allow. [cap_restrict]

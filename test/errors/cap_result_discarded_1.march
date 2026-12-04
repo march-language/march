@@ -1,0 +1,8 @@
+mod Main do
+  needs IO.Console, IO.FileWrite
+
+  fn main() do
+    File.write("/tmp/march-report.txt", "done\n")
+    println("saved")
+  end
+end
