@@ -310,7 +310,15 @@ let stdlib_module_names = March_driver.Cap_static.stdlib_module_names
     identical to what today's from-scratch combined check would have done
     for stdlib's own portion, not a reduced approximation of it. *)
 let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
-  let content_hash = Digest.to_hex (Digest.string (Marshal.to_string stdlib_decls [])) in
+  (* Keyed on what determines [stdlib_decls] (the stdlib load's directory,
+     file digest and target, plus which loaded modules a shadowing filter
+     dropped: [Toolchain.stdlib_decls_identity]), not on a Marshal of the
+     whole AST, which cost 0.07-0.1 s per compile before the cache was even
+     read.  Decls that are not a filtering of the last load fall back to the
+     Marshal digest. *)
+  let content_hash = match stdlib_decls_identity stdlib_decls with
+    | Some h -> h
+    | None -> Digest.to_hex (Digest.string (Marshal.to_string stdlib_decls [])) in
   let home = (try Sys.getenv "HOME" with Not_found -> ".") in
   let cache_dir = Filename.concat home ".cache/march" in
   let short_hash = String.sub content_hash 0 16 in
@@ -4823,9 +4831,23 @@ let compile filename =
      interpreter, --jit): lowered on demand by [Cap_static.check_program].
      Forced only on a front-end-clean program.  A program the compiler cannot
      lower is not rejected for it: one [cap_unchecked] warning says why. *)
+  (* One lowering and pipeline run for both TIR-side passes below (the
+     capability checks and the allocation contracts), when they would lower
+     the same way: native, not --test.  It runs past the pre-opt snapshot
+     only when the contract pass will read the result (it lowers at all, and
+     this mode forces it: --check-json does not). *)
+  let shared_check = lazy (
+    if is_js_target || !do_test then None
+    else
+      March_tir.Contract_pipeline.shared_check ~type_map ~opt:!opt_enabled
+        ~full:((not !check_json)
+               && March_tir.Contract_pipeline.check_contracts_needed
+                 ~user_decls:user_contract_decls desugared)
+        desugared) in
   let cap_findings = lazy (
     cap_findings_of cap_static_input
-      (March_driver.Cap_static.check_program ~test_mode:!do_test ~opt:!opt_enabled
+      (March_driver.Cap_static.check_program ~test_mode:!do_test
+         ?shared:(Lazy.force shared_check) ~opt:!opt_enabled
          ~is_js:is_js_target cap_static_input)) in
   let cap_diags () =
     List.filter_map (function
@@ -4885,7 +4907,7 @@ let compile filename =
   let contract_diags = lazy (
     List.filter is_user_file
       (March_tir.Contract_pipeline.check_contracts ~type_map
-         ~opt:!opt_enabled
+         ?shared:(Lazy.force shared_check) ~opt:!opt_enabled
          ~user_decls:user_contract_decls desugared)) in
   let contract_rejected () =
     List.exists (fun (d : March_errors.Errors.diagnostic) ->
@@ -5621,8 +5643,8 @@ let compile filename =
       let cands =
         March_tir.Alloc_contract.generation_candidates
           ~decls:contract_decls
-          ~allocating:pipe.March_tir.Contract_pipeline.allocating
-          ~retaining:pipe.March_tir.Contract_pipeline.retaining
+          ~allocating:(Lazy.force pipe.March_tir.Contract_pipeline.allocating)
+          ~retaining:(Lazy.force pipe.March_tir.Contract_pipeline.retaining)
           ~globs ~is_user tir
       in
       List.iter (fun ((d : March_tir.Alloc_contract.decl_info), form) ->
@@ -8004,12 +8026,23 @@ let run_check_cmd ?(emit_caps = false) files =
       March_ast.Ast.mod_name = { March_ast.Ast.txt = "LibCheck"; span = dummy_span };
       March_ast.Ast.mod_decls = decls;
     } in
+    (* One program value for both TIR-side passes, so they can share one
+       lowering and pipeline run ([Contract_pipeline.shared_check]): native
+       only, as `march check` never runs in test mode. *)
+    let whole = program (stdlib_decls @ all_decls) in
+    let user_decls = March_tir.Alloc_contract.collect (program all_decls) in
+    let is_js = parse_target !target_str = March_tir.Llvm_emit.Js in
+    let shared =
+      if is_js then None
+      else
+        March_tir.Contract_pipeline.shared_check ~type_map:check_type_map
+          ~opt:!opt_enabled
+          ~full:(March_tir.Contract_pipeline.check_contracts_needed ~user_decls whole)
+          whole in
     let contract_diags =
       List.filter is_user_file
         (March_tir.Contract_pipeline.check_contracts ~type_map:check_type_map
-           ~opt:!opt_enabled
-           ~user_decls:(March_tir.Alloc_contract.collect (program all_decls))
-           (program (stdlib_decls @ all_decls)))
+           ?shared ~opt:!opt_enabled ~user_decls whole)
     in
     let sev_is sev (d : March_errors.Errors.diagnostic) = d.severity = sev in
     List.iter (print_diag "warning")
@@ -8023,14 +8056,13 @@ let run_check_cmd ?(emit_caps = false) files =
     | Some tc_env ->
       let filename = List.hd files in
       let input = {
-        March_driver.Cap_static.desugared = program (stdlib_decls @ all_decls);
+        March_driver.Cap_static.desugared = whole;
         stdlib_decls; tc_env; type_map = check_type_map;
         src = (try read_file filename with Sys_error _ -> "");
         filename; read_file; cap_strict = !cap_strict } in
       let fs =
         cap_findings_of input
-          (March_driver.Cap_static.check_program ~opt:!opt_enabled
-             ~is_js:(parse_target !target_str = March_tir.Llvm_emit.Js) input) in
+          (March_driver.Cap_static.check_program ?shared ~opt:!opt_enabled ~is_js input) in
       List.iter (function
           | March_driver.Cap_static.Bare text -> prerr_string text
           | March_driver.Cap_static.Diag d ->

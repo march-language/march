@@ -3706,8 +3706,8 @@ let run_tir_pass (a : t) : t =
              March_tir.Alloc_contract.attr_of_form form))
           (March_tir.Alloc_contract.generation_candidates
              ~decls:contract_decls
-             ~allocating:pipe.March_tir.Contract_pipeline.allocating
-             ~retaining:pipe.March_tir.Contract_pipeline.retaining
+             ~allocating:(Lazy.force pipe.March_tir.Contract_pipeline.allocating)
+             ~retaining:(Lazy.force pipe.March_tir.Contract_pipeline.retaining)
              ~globs:[]
              ~is_user:(fun (sp : Ast.span) -> sp.Ast.file = a.filename)
              tir)
