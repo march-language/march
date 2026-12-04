@@ -4605,6 +4605,7 @@ let compile filename =
         && (!refine_infer_stdlib || !refine_infer_modules <> [] || user_diag ~filename ~user_files d))
       (March_errors.Errors.sorted errors) in
   let typed_ok = infer_gate_errors = [] in
+  stamp "infer";
   (* Phase A1b: discharge refinement-precondition VCs at call sites. *)
   let audit_result = ref [] in
   (* --termination-report demands every recursive SCC of user code (design
@@ -4632,9 +4633,11 @@ let compile filename =
   if !termination_report then
     print_termination_report ~filename ~user_files ~type_map desugared;
   if !refine_audit then print_refine_audit ~filename ~user_files !audit_result;
+  stamp "refine";
   (* Division- and overflow-safety: Z3-backed checks for `cap no_panic` modules. *)
   March_refinecheck.Division_safety.check_module errors desugared;
   March_refinecheck.Overflow_safety.check_module ~type_map errors desugared;
+  stamp "div-overflow";
   if !refine_report_sites_all then print_refine_report_sites_all ~filename ~user_files ();
   if !reflect_deps then print_reflect_deps ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ~user_files ();
   if !emit_lemma_manifest then begin
@@ -4685,6 +4688,7 @@ let compile filename =
      non-destructive now ([Obligation.with_scratch]), so this ordering is
      belt-and-braces rather than the only thing holding it up; keep both. *)
   March_refinecheck.Panic_surface_by_proof.check_module errors desugared;
+  stamp "panic-surface";
   (* Precondition suggestion.  Must follow the report and the two passes above:
      every hypothesis probe resets the obligation ledger, so anything that reads
      it afterwards would describe the last hypothesis rather than the program. *)

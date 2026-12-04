@@ -31,6 +31,9 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`--timings` splits the refinement stage.** It now prints `infer`, `refine`, `div-overflow`
+  and `panic-surface` stamps, so the refinement checker's share of a compile is visible without a
+  patched compiler.
 - **The stdlib typecheck cache no longer hashes the whole stdlib AST.** Its key is now
   the stdlib files' digest (already read to load them), the target and which modules a
   project shadows, instead of a Marshal of every stdlib declaration on every compile
