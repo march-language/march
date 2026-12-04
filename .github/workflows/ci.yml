@@ -1589,14 +1589,16 @@ jobs:
           fi
           echo "OK: all $(wc -l < all.txt) property groups are covered by a shard or the oracle."
 
-  # Everything macOS needs beyond `test (macos-26, all)`, in one job: every
-  # QCheck property group except the interp-vs-compiled oracle (Linux-only,
-  # in property-oracle), and the OS-sensitive @vault-scale benchmark. Until
+  # Everything macOS needs beyond `test (macos-26, all)`, in one job: the two
+  # QCheck property groups that shell out to the compiler (the rest are pure
+  # OCaml, run by the Linux property-tests shards; the interp-vs-compiled
+  # oracle is Linux-only, in property-oracle), and the OS-sensitive
+  # @vault-scale benchmark. Until
   # 2026-10-07 this was five macOS jobs (ocaml-build, three property-tests
   # shards, conformance) against an org-wide cap of five macOS runners.
   #
-  # The group list comes from the binary itself (minus the oracle group),
-  # regex-escaped, so a new group runs here without anyone editing this.
+  # The groups are named explicitly and the step fails if one is missing from
+  # `test_properties.exe list`, so a rename cannot silently drop it.
   macos-checks:
     runs-on: macos-26
     timeout-minutes: 68  # +20 for a cold pinned-z3 build (march-setup)
@@ -1620,19 +1622,35 @@ jobs:
           dune shutdown 2>/dev/null || true
           dune build bin/main.exe test/test_properties.exe
 
-      - name: Property tests (every group but the oracle)
+      - name: Property tests (the groups that run the compiler)
         timeout-minutes: 20
         run: |
           set -euo pipefail
           B=_build/default/test/test_properties.exe
+          # Only the groups that shell out to the compiler binary depend on
+          # the OS (spawning, temp files, exit codes). Every other group is
+          # pure QCheck over OCaml code, already run by the Linux
+          # property-tests shards. Verified by reading test_properties.ml:
+          # `oracle_check` (the oracle group), the record-update converged
+          # case and the --timings case are the only users of the march
+          # binary; the oracle group stays Linux-only (property-oracle).
           # Same group extraction as property-coverage. No MARCH_BIN: the
-          # oracle group is excluded by the filter, not by a missing compiler.
-          filter=$($B list 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' \
+          # test finds _build/default/bin/main.exe from the repo root.
+          groups='oracle: record-update converged (unit)
+          cli: timings (unit)'
+          listed=$($B list 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' \
             | sed -E 's/[[:space:]]+[0-9]+[[:space:]]+.*$//' | sed -E 's/[[:space:]]+$//' \
-            | grep -v '^$' | grep -v 'qcheck random seed' | sort -u \
-            | grep -vxF 'oracle: interp = compiled' \
+            | grep -v '^$' | grep -v 'qcheck random seed' | sort -u)
+          [ -n "$listed" ] || { echo "::error::no property groups listed"; exit 1; }
+          while IFS= read -r g; do
+            g=$(echo "$g" | sed -E 's/^[[:space:]]+//')
+            echo "$listed" | grep -qxF "$g" || {
+              echo "::error::property group '$g' is not in 'test_properties.exe list' (renamed or removed?); update the macos-checks step"
+              exit 1
+            }
+          done <<< "$groups"
+          filter=$(echo "$groups" | sed -E 's/^[[:space:]]+//' \
             | sed 's/[][\.*^$+?(){}|]/\\&/g' | paste -sd'|' -)
-          [ -n "$filter" ] || { echo "::error::no property groups listed"; exit 1; }
           echo "filter: $filter"
           $B test "$filter" -e 2>&1 | tee /tmp/props.log
           ran=$(grep -cE '\[(OK|FAIL)\]' /tmp/props.log || true)
