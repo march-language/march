@@ -2588,8 +2588,8 @@ let seed_vc_cache dir =
    weight table to go stale.
 
    [?first] names groups to hand out before the others, for a suite whose
-   few heavy groups sit late in its list (run_stdlib, run_compiler: there a
-   heavy group that starts last is the whole tail, 10-20% of the wall).  It
+   few heavy groups sit late in its list (test_refinecheck: there a heavy
+   group that starts last is the whole tail, ~10% of the wall).  It
    only reorders: a stale entry costs speed, never coverage.  A name that
    matches no group is still an error, like [keep_os_sensitive]'s, so a
    rename shows up at once.

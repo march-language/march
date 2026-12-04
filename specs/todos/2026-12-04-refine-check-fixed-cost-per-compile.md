@@ -1,6 +1,6 @@
 `[P3]` # Refinement check costs ~0.5 s on every compile, even of a program with no refinements
 
-Found while looking at CI run times (`2026-12-04-ci-macos-tail-fan-out.md`). A warm
+Found while looking at CI run times (`2026-12-04-ci-refinecheck-heavy-groups-first.md`). A warm
 `march --compile --opt 2` of a 10-line program (`test/native/range_reduce.march`, private
 `HOME` with the stdlib caches already built, pinned z3 4.16.0 on PATH) takes ~1.4 s wall.
 Split with temporary `stamp`s around the passes inside the `typecheck` stage of

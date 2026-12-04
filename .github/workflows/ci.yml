@@ -238,13 +238,7 @@ jobs:
             # test/run_codegen.ml and test/run_compiler.ml: the rest run on the
             # ubuntu shards, and this runner's 3 cores are the bottleneck of
             # the slowest job in the workflow.
-            # MARCH_TEST_PROCS=2 is for run_stdlib and run_compiler (the only
-            # suites this job runs that read it; Test_helpers.run_groups). In
-            # one process each they were the last two suites to finish, 19-24
-            # and 11-14 min, the last ~11 min of the job with one core idle
-            # (December 2026). Two, not $(nproc): the box is already busy, and
-            # the timing-sensitive HTTP and upgrade-from cases run beside them.
-            all)         MARCH_TEST_PROCS=2 MARCH_CI_SKIP_OS_INDEPENDENT=1 dune runtest ;;
+            all)         MARCH_CI_SKIP_OS_INDEPENDENT=1 dune runtest ;;
             *) echo "::error::unknown test shard '${{ matrix.shard }}'"; exit 1 ;;
           esac
           } 2>&1 | tee "$MARCH_EVIDENCE_DIR/test.log"

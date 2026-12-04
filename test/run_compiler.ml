@@ -9,15 +9,9 @@
 
    The rest is typechecking, capability rules, diagnostics and CAS/cache logic;
    where it compiles a program, it asserts on the compiler's answer, not the
-   binary's. None of it failed on macOS alone in Oct 2026.
-
-   run_groups, so CI's macOS job can run these groups in MARCH_TEST_PROCS
-   processes: in one process they took 11-14 min there, the job's last suite
-   but one (December 2026). The three slowest (~115-155 s each on a 4-core
-   Linux box) come late in the list, so they start first. *)
+   binary's. None of it failed on macOS alone in Oct 2026. *)
 let () =
-  Test_helpers.run_groups "march-compiler"
-    ~first:[ "cap_sandbox_runtime"; "link_deps"; "compile_ll_race" ]
+  Alcotest.run "march-compiler"
     (Test_helpers.keep_os_sensitive
        (Test_compiler.compiler_suites @ Test_ctxesc.tests @ Test_stdlib_only.tests
         @ Test_hcr_stdlib_actors.tests @ Test_check_cas_cap_strict.tests)
