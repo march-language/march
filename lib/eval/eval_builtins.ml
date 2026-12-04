@@ -3025,10 +3025,18 @@ let base_env : env =
               | Some res -> "/" ^ String.concat "/" (List.rev res))
         | _ -> eval_error "cap_realpath: expected a String"))
   ; ("cap_launch_fail", VBuiltin ("cap_launch_fail", function
-        (* Authority.launch_init's launch error: the text verbatim on fd 2,
-           then exit status 2. *)
+        (* Authority.launch_init's launch error: the text on fd 2, then exit
+           status 2.  A grant given as `--grant` (MARCH_GRANT_FROM_FLAG, set
+           by the CLI) is named as the flag, as march_cap_launch_fail does. *)
         | [VString text] ->
           flush stdout;
+          let var = "march: MARCH_GRANT " in
+          let text =
+            if Sys.getenv_opt "MARCH_GRANT_FROM_FLAG" <> None
+               && String.starts_with ~prefix:var text then
+              "march: --grant "
+              ^ String.sub text (String.length var) (String.length text - String.length var)
+            else text in
           prerr_string text; flush stderr;
           exit 2
         | _ -> eval_error "cap_launch_fail: expected String"))

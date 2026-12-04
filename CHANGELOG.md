@@ -93,6 +93,11 @@ git log is authoritative for exact commits.
 
 - **Regex: `\n`, `\r` and `\t` outside a character class match a newline, carriage return
   and tab.** They matched the letters `n`, `r` and `t`, while `[\n]` already matched a newline.
+- **A bad `--grant` names `--grant`.** `march --grant BAD file.march`, `march repl --grant BAD`
+  and `march test --grant BAD` reported `march: MARCH_GRANT is not a scope list` (or
+  `MARCH_GRANT grants ...`), naming a variable the user never set; they now say `--grant`. A
+  trailing `march repl --grant` with no value now reports the missing value instead of trying to
+  open a preload file named `--grant`.
 - **Security: `Tls.set_groups` with only post-quantum groups now requires post-quantum key
   exchange ([#1400](https://github.com/march-language/march/issues/1400)).** The documented
   way to require it, `Tls.set_groups(ctx, ["X25519MLKEM768"])`, only set the offered group
