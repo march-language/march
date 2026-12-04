@@ -31,6 +31,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The compiler's major GC runs less often.** It starts with `space_overhead` 200 instead of
+  OCaml's 120: 3-4% faster compiles and checks, for 4-26% more peak memory.
+  `OCAMLRUNPARAM=o=120` restores the old pacing.
+
 - **Native Linux builds link with lld when `ld.lld` is on `PATH`.** About 0.17 s off a
   build of a large program (0.27 s -> 0.10 s for forgepm's link). Not for cross,
   `--static`, sanitizer or hot-reload builds; `MARCH_NO_LLD=1` turns it off.
@@ -53,6 +57,13 @@ git log is authoritative for exact commits.
   the capability pass ran, each lowered the whole program and ran the TIR pipeline on it.
   They now share one lowering and one run (native targets, outside `--test`, no
   allocation obligation), saving ~1.8 s of a ~9 s check of depot's `lib/`.
+- **`march check` no longer lowers every program that uses depot.** The check's
+  allocation-contract pass ran a full extra lowering whenever any module in the
+  program (dependencies included) declared a `resource`, as depot does. It now runs
+  without an obligation only when the checked code can reach a parallel combinator
+  (`List.pmap`, `Parallel.*`, `Task.async_stream`) or declares a `NoAlloc` policy
+  type, the only cases it can report on. `march check` of depot's own `lib/` drops
+  from ~9 s to ~3 s.
 
 - **Breaking: a bare function type in a public signature captures nothing.** In a public
   `fn`'s written parameter and result types, an arrow (or a type that holds function values)
@@ -97,6 +108,13 @@ git log is authoritative for exact commits.
   when its body calls one, instead of help text alone. A capture set written inside a type
   argument, `List(Int -> Int needs c)`, now parses; it used to be reported as the enclosing
   `mod` having no matching `end`.
+- **Regex: `\n`, `\r` and `\t` outside a character class match a newline, carriage return
+  and tab.** They matched the letters `n`, `r` and `t`, while `[\n]` already matched a newline.
+- **A bad `--grant` names `--grant`.** `march --grant BAD file.march`, `march repl --grant BAD`
+  and `march test --grant BAD` reported `march: MARCH_GRANT is not a scope list` (or
+  `MARCH_GRANT grants ...`), naming a variable the user never set; they now say `--grant`. A
+  trailing `march repl --grant` with no value now reports the missing value instead of trying to
+  open a preload file named `--grant`.
 - **Security: `Tls.set_groups` with only post-quantum groups now requires post-quantum key
   exchange ([#1400](https://github.com/march-language/march/issues/1400)).** The documented
   way to require it, `Tls.set_groups(ctx, ["X25519MLKEM768"])`, only set the offered group

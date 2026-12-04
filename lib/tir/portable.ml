@@ -341,6 +341,102 @@ let rec declares_resource_in (decls : March_ast.Ast.decl list) : bool =
 let declares_resource (m : March_ast.Ast.module_) : bool =
   declares_resource_in m.March_ast.Ast.mod_decls
 
+(** Every expression a declaration carries, grouped by the name it defines
+    (a function, a top-level [let]'s variables, an impl or default method;
+    [None] for code no other code can call by name: actor, app and test
+    bodies).  Exhaustive over [Ast.decl], with no catch-all, so a new form
+    that carries code is a compile error here rather than a subtree the gate
+    below silently skips. *)
+let rec decl_code (d : March_ast.Ast.decl) : (string list * March_ast.Ast.expr list) list =
+  let open March_ast.Ast in
+  let fn_exprs (fd : fn_def) =
+    List.concat_map (fun (c : fn_clause) ->
+        c.fc_body
+        :: Option.to_list c.fc_guard
+        @ List.filter_map (function FPDefault (_, e) -> Some e | FPPat _ | FPNamed _ -> None)
+          c.fc_params)
+      fd.fn_clauses
+    @ List.concat_map snd fd.fn_attr_args in
+  let handler (h : actor_handler) = h.ah_body :: Option.to_list h.ah_ensures in
+  match d with
+  | DFn (fd, _) -> [ ([ fd.fn_name.txt ], fn_exprs fd) ]
+  | DLet (_, b, _) -> [ (March_ast.Calls.pattern_vars [] b.bind_pat, [ b.bind_expr ]) ]
+  | DActor (_, _, ad, _) ->
+    [ ([],
+       ad.actor_init
+       :: List.concat_map handler ad.actor_handlers
+       @ Option.fold ~none:[] ~some:handler ad.actor_on_stop
+       @ Option.to_list ad.actor_invariant
+       @ Option.fold ~none:[] ~some:(fun (_, e) -> [ e ]) ad.actor_migrate
+       @ Option.fold ~none:[] ~some:(fun sc ->
+           List.concat_map (fun sf -> sf.sf_init_args) sc.sc_fields) ad.actor_supervise) ]
+  | DMod (_, _, inner, _) | DDescribe (_, inner, _) -> List.concat_map decl_code inner
+  | DInterface (idef, _) ->
+    List.filter_map (fun (md : method_decl) ->
+        Option.map (fun e -> ([ md.md_name.txt ], [ e ])) md.md_default)
+      idef.iface_methods
+    @ List.map (fun fd -> ([ fd.fn_name.txt ], fn_exprs fd)) idef.iface_laws
+  | DImpl (idef, _) ->
+    List.map (fun ((n : name), fd) -> ([ n.txt; fd.fn_name.txt ], fn_exprs fd))
+      idef.impl_methods
+  | DApp (a, _) ->
+    [ ([], a.app_body :: Option.to_list a.app_on_start @ Option.to_list a.app_on_stop) ]
+  | DTest (t, _) -> [ ([], [ t.test_body ]) ]
+  | DSetup (e, _) | DSetupAll (e, _) -> [ ([], [ e ]) ]
+  | DType _ | DProtocol _ | DSig _ | DExtern _ | DUse _ | DAlias _ | DNeeds _
+  | DProofCap _ | DOpts _ | DAlwaysLinearType _ | DTransitions _ | DDeriving _
+  | DSatisfy _ -> []
+
+let last_segment (s : string) : string =
+  match String.rindex_opt s '.' with
+  | Some i -> String.sub s (i + 1) (String.length s - i - 1)
+  | None -> s
+
+(** Whether [e] refers to any name whose last segment is in [names]: a
+    variable ([pmap], [List.pmap]) or a field selection ([List.pmap] parsed
+    as a field of [List]).  Matching on the last segment alone, ignoring the
+    qualifier and local shadowing, can only answer yes more often than the
+    resolved name would. *)
+let mentions (names : SSet.t) (e : March_ast.Ast.expr) : bool =
+  March_ast.Calls.exists_subexpr (function
+      | March_ast.Ast.EVar n -> SSet.mem (last_segment n.March_ast.Ast.txt) names
+      | March_ast.Ast.EField (_, f, _) -> SSet.mem f.March_ast.Ast.txt names
+      | _ -> false)
+    e
+
+(** Whether code in [user] can hand a closure to a parallel position, which
+    is the only way [check] can report anything in it.
+
+    A violation is reported at the function that allocates the closure (or
+    the named function a lambda sits in), and it needs that function to pass
+    the closure to a parallel slot: a parameter of a [seeds] combinator, or a
+    parameter or capture of a function that hands it on to one.  Each such
+    hand-off is a call or closure allocation in TIR, so in the source it is a
+    reference to the callee by name, inside the reporting function's own body
+    (a lambda's body included).  So: take the names of every function in the
+    whole [program] whose body (transitively, by name) refers to a seed, and
+    look for any of them in [user].  If none appears, no function in [user]
+    reaches a parallel slot, and [check] has nothing to report there. *)
+let reaches_parallel ~(program : March_ast.Ast.decl list)
+    ~(user : March_ast.Ast.decl list) : bool =
+  let defs =
+    List.map (fun (names, es) -> (List.map last_segment names, es))
+      (List.concat_map decl_code program) in
+  let tainted = ref (SSet.of_list (List.map (fun (s, _) -> last_segment s) seeds)) in
+  let changed = ref true in
+  while !changed do
+    changed := false;
+    List.iter (fun (names, es) ->
+        if names <> [] && not (List.for_all (fun n -> SSet.mem n !tainted) names)
+           && List.exists (mentions !tainted) es then begin
+          tainted := List.fold_left (fun s n -> SSet.add n s) !tainted names;
+          changed := true
+        end)
+      defs
+  done;
+  List.exists (fun (_, es) -> List.exists (mentions !tainted) es)
+    (List.concat_map decl_code user)
+
 (* ── Diagnostics ────────────────────────────────────────────────────────── *)
 
 (** A lifted lambda's apply function -> the function that allocates its

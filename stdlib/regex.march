@@ -640,7 +640,11 @@ mod Regex do
           else if e == 87 do RANotWord
           else if e == 115 do RASpace
           else if e == 83 do RANotSpace
-          else RALit(e) end end end end end end
+          -- '\n' '\r' '\t' are the control bytes, as in parse_class_body.
+          else if e == 110 do RALit(10)
+          else if e == 114 do RALit(13)
+          else if e == 116 do RALit(9)
+          else RALit(e) end end end end end end end end end
         Ok((atom, i + 2))
       end
       end

@@ -3,6 +3,21 @@
 open Toolchain
 open Flags
 
+(* Major-GC pacing: [space_overhead] 200 instead of OCaml 5's 120.  Measured
+   on topology, test_dataframe, depot's `march check` and forgepm's check
+   (interleaved, median of 3): 3-4% less wall time, 4-26% more peak RSS; a
+   larger minor heap was slower.  OCAMLRUNPARAM's own `o=` still wins, so
+   the old pacing is one `OCAMLRUNPARAM=o=120` away. *)
+let () =
+  let sets_o =
+    match Sys.getenv_opt "OCAMLRUNPARAM" with
+    | None -> false
+    | Some s ->
+      List.exists (fun kv -> String.length kv >= 2 && kv.[0] = 'o' && kv.[1] = '=')
+        (String.split_on_char ',' s)
+  in
+  if not sets_o then Gc.set { (Gc.get ()) with Gc.space_overhead = 200 }
+
 (* ── JS output bundling ─────────────────────────────────────────────
 
    [march --target js -o out/x.mjs] leaves out/ runnable: every module the
@@ -3094,6 +3109,14 @@ let march_files_in dir = List.rev (collect_lib_files dir)
    anything type-checks.  With neither set nothing is read and the active set
    stays empty, so every pass that reads it is the identity.  An invalid file
    is a one-line error and exit 1, not an exception. *)
+(* `--grant SCOPES`: MARCH_GRANT for this run, marked as given by the flag
+   (MARCH_GRANT_FROM_FLAG) so a launch error names `--grant`, not the
+   variable the user never set (cap_launch_fail in lib/eval/eval_builtins.ml
+   and march_cap_launch_fail in runtime/march_runtime.c). *)
+let set_grant_flag (scopes : string) : unit =
+  Unix.putenv "MARCH_GRANT" scopes;
+  Unix.putenv "MARCH_GRANT_FROM_FLAG" "1"
+
 let install_dep_grants ?flag () =
   let module G = March_caps.Dep_grants in
   match G.load ?flag () with
@@ -3192,7 +3215,7 @@ let run_test_cmd args =
     | "--ffi-so" :: v :: rest -> March_eval.Eval.ffi_shim_so := Some v; parse_args rest
     (* --grant SCOPES narrows each test file's launch authority, as
        MARCH_GRANT does (ocap phase 4). *)
-    | "--grant" :: v :: rest -> Unix.putenv "MARCH_GRANT" v; parse_args rest
+    | "--grant" :: v :: rest -> set_grant_flag v; parse_args rest
     | a :: rest -> targets := a :: !targets; parse_args rest
   in
   parse_args args;
@@ -4854,7 +4877,8 @@ let compile filename =
       March_tir.Contract_pipeline.shared_check ~type_map ~opt:!opt_enabled
         ~full:((not !check_json)
                && March_tir.Contract_pipeline.check_contracts_needed
-                 ~user_decls:user_contract_decls desugared)
+                 ~user_decls:user_contract_decls
+                 ~user_ast:user_only_desugared.March_ast.Ast.mod_decls desugared)
         desugared) in
   let cap_findings = lazy (
     cap_findings_of cap_static_input
@@ -4920,7 +4944,8 @@ let compile filename =
     List.filter is_user_file
       (March_tir.Contract_pipeline.check_contracts ~type_map
          ?shared:(Lazy.force shared_check) ~opt:!opt_enabled
-         ~user_decls:user_contract_decls desugared)) in
+         ~user_decls:user_contract_decls
+         ~user_ast:user_only_desugared.March_ast.Ast.mod_decls desugared)) in
   let contract_rejected () =
     List.exists (fun (d : March_errors.Errors.diagnostic) ->
         d.severity = March_errors.Errors.Error) (Lazy.force contract_diags)
@@ -8065,12 +8090,12 @@ let run_check_cmd ?(emit_caps = false) files =
       else
         March_tir.Contract_pipeline.shared_check ~type_map:check_type_map
           ~opt:!opt_enabled
-          ~full:(March_tir.Contract_pipeline.check_contracts_needed ~user_decls whole)
+          ~full:(March_tir.Contract_pipeline.check_contracts_needed ~user_decls ~user_ast:all_decls whole)
           whole in
     let contract_diags =
       List.filter is_user_file
         (March_tir.Contract_pipeline.check_contracts ~type_map:check_type_map
-           ?shared ~opt:!opt_enabled ~user_decls whole)
+           ?shared ~opt:!opt_enabled ~user_decls ~user_ast:all_decls whole)
     in
     let sev_is sev (d : March_errors.Errors.diagnostic) = d.severity = sev in
     List.iter (print_diag "warning")
@@ -8370,7 +8395,10 @@ let () =
       | "--ffi-so" :: v :: rest -> March_eval.Eval.ffi_shim_so := Some v; parse_repl_args rest
       (* --grant narrows the REPL's launch authority, as MARCH_GRANT does
          (ocap phase 4, design §21). *)
-      | "--grant" :: v :: rest -> Unix.putenv "MARCH_GRANT" v; parse_repl_args rest
+      | "--grant" :: v :: rest -> set_grant_flag v; parse_repl_args rest
+      | [ "--grant" ] ->
+        prerr_endline "march: --grant needs a value: a scope list, e.g. --grant 'IO.Console'";
+        exit 2
       | a :: rest ->
         if !preload_file = None then preload_file := Some a;
         parse_repl_args rest
@@ -8535,7 +8563,7 @@ let () =
     ("--compile",    Arg.Set do_compile,  " Compile to native binary via clang");
     ("--jit",        Arg.Set jit_mode,
      " Run the program through the in-process ORC JIT instead of the interpreter (experimental)");
-    ("--grant",      Arg.String (fun g -> Unix.putenv "MARCH_GRANT" g),
+    ("--grant",      Arg.String set_grant_flag,
      "<scopes>  Narrow the program's launch authority for this run, as MARCH_GRANT does (interpreter, --jit, REPL); e.g. --grant 'IO.Console, IO.FileRead(\"/srv/\")'");
     ("--compile-so", Arg.Set compile_so,
      " Compile as a shared library for hot reload patching (no @main, no dispatch init)");

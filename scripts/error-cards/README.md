@@ -11,8 +11,11 @@ than as an illustration.
 ## Rendering
 
 ```
-python3 scripts/error-cards/render.py --out /tmp/cards ./_build/default/bin/main.exe
+python3 scripts/error-cards/render.py --out /tmp/cards "$PWD/_build/default/bin/main.exe"
 ```
+
+Pass the compiler as an absolute path: the script runs it from `src/`, so a relative path
+is not found.
 
 Output defaults to a temp directory and **is not committed**, for two reasons:
 
@@ -38,10 +41,13 @@ no longer demonstrates anything looks fine and is worse than a stale card.
 | `src/scale.march` | A contract the solver could not decide, and the `cap verified` escalation |
 | `src/tokens.march` | A missing capability with the call chain from `main` that forced it |
 
-`tokens.march` deliberately shows both diagnostics the compiler emits for one
-missing capability (a Warning carrying the mechanical `needs` fix, and a Hint
-carrying the chain). They overlap in their first line; see
-`specs/todos/2026-08-03-capability-diagnostic-duplication.md`.
+`tokens.march` deliberately shows both errors the compiler emits for one missing
+capability: `cap_ceiling`, because the module uses `IO.Random` without declaring
+`needs IO.Random` (fix: add that line), and `cap_grant_exceeded`, because `main` is
+granted only `IO.Console` while the program reaches `IO.Random` through
+`main → issue → make_token` (fix: add `IO.Random` to `main`'s `needs` clause). Both
+point at the same missing capability; see
+`specs/todos/2026-08-10-capability-diagnostic-duplication.md`.
 
 ## Turning these into images
 

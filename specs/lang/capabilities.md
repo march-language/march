@@ -960,6 +960,9 @@ march: MARCH_GRANT is not a scope list: unexpected `;`
 march: MARCH_GRANT grants IO.FileRead, which main does not request (main requests: IO.Console)
 ```
 
+A grant given to `march` as `--grant` (a run, `march repl` or `march test`) is named
+`--grant` in these lines instead of `MARCH_GRANT`.
+
 **Scoped function `needs`.** A function bound may carry scopes. While the function runs,
 its clause is a further limit around everything it reaches by direct calls, and the
 scopes are checked against the target each operation is actually given:

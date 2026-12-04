@@ -11631,8 +11631,8 @@ void *march_mock_lookup(int64_t id) {
     return h;
 }
 
-/* Authority.launch_init's launch error (cap_launch_fail): the text verbatim
- * on fd 2, then exit status 2. Its own symbol, deliberately absent from the
+/* Authority.launch_init's launch error (cap_launch_fail): the text on fd 2
+ * (verbatim, but for the `--grant` naming below), then exit status 2. Its own symbol, deliberately absent from the
  * capability symbol table (lib/caps/cap_symbols.ml). */
 void march_cap_launch_fail(void *text) {
     fflush(stdout);
@@ -11640,6 +11640,23 @@ void march_cap_launch_fail(void *text) {
         march_string *s = (march_string *)text;
         const char *p = s->data;
         size_t left = (size_t)s->len;
+        /* A grant given as `--grant` (MARCH_GRANT_FROM_FLAG, set by the CLI
+         * for the interpreter, --jit and the REPL) is named as the flag, as
+         * the interpreter's cap_launch_fail does. */
+        static const char var[] = "march: MARCH_GRANT ";
+        static const char flag[] = "march: --grant ";
+        const char *ff = getenv("MARCH_GRANT_FROM_FLAG");
+        if (ff != NULL && left >= sizeof var - 1 && memcmp(p, var, sizeof var - 1) == 0) {
+            const char *q = flag;
+            size_t ql = sizeof flag - 1;
+            while (ql > 0) {
+                ssize_t w = write(2, q, ql);
+                if (w < 0) { if (errno == EINTR) continue; break; }
+                q += w; ql -= (size_t)w;
+            }
+            p += sizeof var - 1;
+            left -= sizeof var - 1;
+        }
         while (left > 0) {
             ssize_t w = write(2, p, left);
             if (w < 0) { if (errno == EINTR) continue; break; }

@@ -403,13 +403,32 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
   { pre_opt; final = tir; vectorize_diags; contract_diags; allocating; retaining; k_table;
     borrow_map }
 
+(** Whether the program declares a type a [Tagged(_, P)] parameter can name
+    as a policy [Alloc_contract.check] judges ([Policy_dce.policy_table]:
+    [NoAlloc], or [Realtime], which implies it).  The stdlib declares neither,
+    so a program with a policy-tagged function declares one itself. *)
+let rec declares_policy_type (decls : March_ast.Ast.decl list) : bool =
+  List.exists (function
+      | March_ast.Ast.DType (_, n, _, _, _) | March_ast.Ast.DAlwaysLinearType (_, n, _, _, _) ->
+        List.mem n.March_ast.Ast.txt [ "NoAlloc"; "Realtime" ]
+      | March_ast.Ast.DMod (_, _, inner, _) -> declares_policy_type inner
+      | _ -> false)
+    decls
+
+(** How many times [check_contracts] has lowered a program in this process:
+    lets a test show that a program it gates out is never lowered. *)
+let check_lowerings = ref 0
+
 (** Whether [check_contracts] lowers [m] at all (its gate, exposed so a
     caller sharing one lowering between it and the capability pass knows,
     before either runs, whether the shared run must go past the pre-opt
     snapshot). *)
 let check_contracts_needed ~(user_decls : Alloc_contract.decl_info list)
-    (m : March_ast.Ast.module_) : bool =
-  List.exists Alloc_contract.is_obligation user_decls || Portable.declares_resource m
+    ~(user_ast : March_ast.Ast.decl list) (m : March_ast.Ast.module_) : bool =
+  List.exists Alloc_contract.is_obligation user_decls
+  || (Portable.declares_resource m
+      && (declares_policy_type m.March_ast.Ast.mod_decls
+          || Portable.reaches_parallel ~program:m.March_ast.Ast.mod_decls ~user:user_ast))
 
 (** One lowering and one pipeline run, shared by the check paths' two TIR
     consumers: [check_contracts] (the whole pipeline) and
@@ -476,19 +495,32 @@ let shared_check ?type_map ~opt ~full (m : March_ast.Ast.module_) : shared_check
     Perceus reuses in place would be rejected here and accepted compiled.
 
     [user_decls] are the obligations to report on.  When the program has
-    none this costs nothing.  When lowering or a pass raises (a construct the
+    none this costs nothing.
+
+    Without an obligation the pipeline can still report two things, and it
+    runs only when one of them is possible: a [Portable] violation (needs a
+    native [resource] somewhere in the program AND code in [user_ast] that
+    can reach a parallel combinator, see [Portable.reaches_parallel]) and a
+    [Tagged(_, NoAlloc)] policy violation (needs a [NoAlloc] or [Realtime]
+    type, see [declares_policy_type]).  A program that only depends on a
+    library declaring a resource (depot's [resource Db]) and never runs code
+    in parallel is not lowered here at all.
+
+    When lowering or a pass raises (a construct the
     compiled backend does not support), each obligation gets a
     [no_alloc_unchecked] warning instead of a rejection: the check could not
     run, which is not evidence the contract is broken. *)
 let check_contracts ?type_map ?shared ~opt ~(user_decls : Alloc_contract.decl_info list)
+    ~(user_ast : March_ast.Ast.decl list)
     (m : March_ast.Ast.module_) : March_errors.Errors.diagnostic list =
-  if not (check_contracts_needed ~user_decls m) then []
+  if not (check_contracts_needed ~user_decls ~user_ast m) then []
   else
     let shared = match shared with
       | Some sc when sc.sc_full && sc.sc_m == m -> Some sc
       | _ -> None in
     match
       (try
+         incr check_lowerings;
          let pipe = match shared with
            | Some sc ->
              (match Lazy.force sc.sc_final with Ok pipe -> pipe | Error e -> raise e)
