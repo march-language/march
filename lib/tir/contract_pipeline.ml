@@ -400,6 +400,70 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
   { pre_opt; final = tir; vectorize_diags; contract_diags; allocating; retaining; k_table;
     borrow_map }
 
+(** Whether [check_contracts] lowers [m] at all (its gate, exposed so a
+    caller sharing one lowering between it and the capability pass knows,
+    before either runs, whether the shared run must go past the pre-opt
+    snapshot). *)
+let check_contracts_needed ~(user_decls : Alloc_contract.decl_info list)
+    (m : March_ast.Ast.module_) : bool =
+  List.exists Alloc_contract.is_obligation user_decls || Portable.declares_resource m
+
+(** One lowering and one pipeline run, shared by the check paths' two TIR
+    consumers: [check_contracts] (the whole pipeline) and
+    [Cap_static.check_program] (the lowered module, and the pre-opt snapshot
+    its [before_opt] hook sees).  Each field is forced on demand and keeps a
+    failure as [Error] so each consumer turns it into its own diagnostic
+    ([no_alloc_unchecked] / [cap_unchecked]) exactly as when it lowered for
+    itself. *)
+type shared_check = {
+  sc_m : March_ast.Ast.module_;
+  sc_full : bool;
+  (** Run past the pre-opt snapshot to the end (the contract pass will read
+      the result).  When false the run stops at the snapshot. *)
+  sc_lowered : (Tir.tir_module * (string, (string * string) list) Hashtbl.t, exn) Stdlib.result Lazy.t;
+  sc_pre_opt : (Tir.tir_module, exn) Stdlib.result Lazy.t;
+  sc_final : (result, exn) Stdlib.result Lazy.t;
+}
+
+exception Stop_at_pre_opt
+
+(** [shared_check ?type_map ~opt ~full m]: [None] when the two passes would
+    not run the same pipeline, so sharing would change what one of them sees.
+    They lower [m] with the same type map and [opt] (the callers pass the
+    same), with [test_mode] off and the native pipeline (the callers share
+    only then); what differs is that the contract pass hands [run] the
+    program's allocation obligations ([decls]), which root their functions
+    against both DCEs that run before the snapshot.  So share only when
+    there is no such root, which leaves the two [run]s identical up to the
+    snapshot. *)
+let shared_check ?type_map ~opt ~full (m : March_ast.Ast.module_) : shared_check option =
+  let decls = Alloc_contract.collect m in
+  if List.exists Alloc_contract.is_obligation decls then None
+  else begin
+    let sc_lowered = lazy (
+      try
+        let tir = Lower.lower_module ?type_map m in
+        Ok (tir, Lower.get_iface_methods ())
+      with (Out_of_memory | Stack_overflow) as e -> raise e | e -> Error e) in
+    let pre_opt = ref None in
+    let sc_final = lazy (
+      match Lazy.force sc_lowered with
+      | Error e -> Error e
+      | Ok (tir, iface_methods) ->
+        try
+          let before_opt t =
+            pre_opt := Some t;
+            if not full then raise Stop_at_pre_opt in
+          Ok (run ~iface_methods ~decls ~opt ~before_opt tir)
+        with (Out_of_memory | Stack_overflow) as e -> raise e | e -> Error e) in
+    let sc_pre_opt = lazy (
+      match Lazy.force sc_final, !pre_opt with
+      | _, Some t -> Ok t           (* a failure after the snapshot is not the cap pass's *)
+      | Error e, None -> Error e
+      | Ok _, None -> Error (Failure "pipeline returned without a pre-opt snapshot")) in
+    Some { sc_m = m; sc_full = full; sc_lowered; sc_pre_opt; sc_final }
+  end
+
 (** The allocation contracts, judged without emitting anything: what `march
     --check` and `march check` run when the program carries an obligation
     (`cap no_alloc` or a function-level @[no_alloc] form).  Lowers [m] (the
@@ -413,16 +477,22 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
     compiled backend does not support), each obligation gets a
     [no_alloc_unchecked] warning instead of a rejection: the check could not
     run, which is not evidence the contract is broken. *)
-let check_contracts ?type_map ~opt ~(user_decls : Alloc_contract.decl_info list)
+let check_contracts ?type_map ?shared ~opt ~(user_decls : Alloc_contract.decl_info list)
     (m : March_ast.Ast.module_) : March_errors.Errors.diagnostic list =
-  if not (List.exists Alloc_contract.is_obligation user_decls
-          || Portable.declares_resource m) then []
+  if not (check_contracts_needed ~user_decls m) then []
   else
+    let shared = match shared with
+      | Some sc when sc.sc_full && sc.sc_m == m -> Some sc
+      | _ -> None in
     match
       (try
-         let tir = Lower.lower_module ?type_map m in
-         let iface_methods = Lower.get_iface_methods () in
-         let pipe = run ~iface_methods ~decls:(Alloc_contract.collect m) ~opt tir in
+         let pipe = match shared with
+           | Some sc ->
+             (match Lazy.force sc.sc_final with Ok pipe -> pipe | Error e -> raise e)
+           | None ->
+             let tir = Lower.lower_module ?type_map m in
+             let iface_methods = Lower.get_iface_methods () in
+             run ~iface_methods ~decls:(Alloc_contract.collect m) ~opt tir in
          Ok pipe.contract_diags
        with
        | (Out_of_memory | Stack_overflow) as e -> raise e
