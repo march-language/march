@@ -20,7 +20,52 @@ third of the slot-time removed.
 | D | main only: `lazy-lower-gate` folded into `determinism` | ~10 Linux min per main run | none |
 | E | `refine-agreement`: non-x86 legs check only the fixtures that ask a distinct query | ~7 macOS min per main push (and aarch64) | none (by construction, checked each run) |
 
-Suggested order: E and A first (largest, no coverage question), then D, then B and C.
+Suggested order: see "Goal and order" below (it replaces an earlier A/E-first order).
+
+## Goal and order: PR throughput on a fixed runner pool, coverage kept
+
+The account has 20 Linux and 5 macOS runners for all runs together. A PR run's longest job
+is ~66 min, but PR runs take 147-187 min end to end: the rest is jobs waiting for a runner,
+because ~8 runs overlap. So what limits throughput is total job-minutes, not the longest job
+and not the dependencies between jobs. Per PR run: ~460 Linux min (23 min of the 20-runner
+pool) and ~78 macOS min (16 min of the 5-runner pool). Linux is the tighter pool.
+
+Measured over the last 300 `ci.yml` runs (24 Nov - 4 Dec 2026; a job cancelled while queued
+counted as zero):
+
+| Where the minutes go | Linux | macOS |
+|---|---|---|
+| PR runs cancelled by a newer push (58 runs; median 369 Linux min each, median life 60 min) | ~15% | ~13% |
+| PR runs that failed (33 runs, full cost each) | ~12% | ~13% |
+| of all runs: minutes spent after the run's first job had failed | 4% | 3% |
+| main runs that failed (22 of 65) | ~9% | ~10% |
+
+Levers, by size, with what each costs in coverage:
+
+1. **Superseded runs (~15%).** A push that replaces a run 27-102 min old throws its minutes
+   away. Options: a cheap first tier (build, doc-lint, a quick suite; ~10 min) that the heavy
+   jobs `needs`, so a run replaced early costs little and a PR that does not build costs
+   almost nothing; and fewer pushes per PR (mean 2.0, max 8). No coverage cost. The tier adds
+   ~10 min to a lone run's wall time.
+2. **Fixed refinement cost per compile** (`specs/todos/2026-12-04-refine-check-fixed-cost-per-compile.md`):
+   ~26% of every fixture compile, in every job that compiles fixtures. No coverage cost;
+   compiler work, guarded by the refine and ir oracles.
+3. **A, B, C, E below:** ~17 of ~92 macOS min per run, E on main pushes only.
+4. **Stop a run at its first failed job (4%).** Costs information: later failures in the same
+   run are not seen until the next push. Not recommended without evidence it saves pushes.
+5. **D below:** ~10 Linux min per main run.
+6. **Fewer shards (~2%).** Setup plus build is ~2 min per job; merging the small jobs
+   (`captures` 8 min, one shard each off sanitize-gate, two-node, property-tests) saves 8-10
+   min per run and makes a lone run slower. Do it last: the right count depends on 1-5.
+7. **Choosing jobs from the changed paths (~1%).** With rules strict enough to keep coverage
+   (a job is skipped only when every changed file is on a list it cannot read), 7 of the last
+   80 merged PRs could skip the refinecheck shard and 4 the compiled-path jobs: most PRs touch
+   `bin/main.ml` (26), `lib/tir` (22), `lib/typecheck` (17) or `test/dune` (16), and every test
+   binary links nearly every library. `scripts/affected.sh`'s rules skip far more (41 of 80
+   for refinecheck) but are dev-loop rules, too loose for a merge gate.
+
+Not measured: how many of the failed runs were flakes. A flaky failure costs a whole rerun,
+so the known flakes (`.claude/skills/steward`) may be worth more than items 4-7.
 
 ## A. macOS: OS-independent work runs on Linux only
 
