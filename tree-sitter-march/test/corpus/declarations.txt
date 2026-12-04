@@ -540,3 +540,41 @@ end
               (call_expression
                 (identifier)
                 (identifier)))))))))
+
+================================================================================
+Capture set inside a type argument
+================================================================================
+
+fn apply_all(fs : List(Int -> Int needs c), x : Int) : Int needs c do
+  x
+end
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_def
+    (identifier)
+    (fn_param
+      (named_param
+        (identifier)
+        (type_application
+          (type_identifier)
+          (captured_type
+            (arrow_type
+              (type_constructor
+                (type_constructor))
+              (type_constructor
+                (type_constructor)))
+            (capture_set
+              (identifier))))))
+    (fn_param
+      (named_param
+        (identifier)
+        (type_constructor
+          (type_constructor))))
+    (type_constructor
+      (type_constructor))
+    (fn_needs
+      (identifier))
+    (block_body
+      (identifier))))

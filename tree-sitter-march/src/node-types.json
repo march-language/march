@@ -13269,6 +13269,10 @@
           "named": true
         },
         {
+          "type": "captured_type",
+          "named": true
+        },
+        {
           "type": "linear_type",
           "named": true
         },

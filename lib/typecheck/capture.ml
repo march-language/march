@@ -95,6 +95,9 @@ type bound = {
   b_bare : bool;  (** a public signature's bare position: the set [()] (ocap phase 8c-2) *)
   b_sig : (string * int) option;  (** the callee's signature key and the parameter's index *)
   b_top : bool;  (** the parameter's own set, not one inside its type *)
+  b_reach : bool;
+      (** a variable written at the top of the parameter's type would bound
+          it: its own set, or a bare position inside it ([top_reaches]) *)
   b_owner : string;  (** the function the value is passed from *)
   b_returned : bool;
       (** a parameter of the function value a public function returns: [b_at]
@@ -1053,6 +1056,21 @@ let scope_bounds ?(public = false) (w : Ast.ty) (t : T.t) : (svar list * Ast.nee
          | _ -> None)
       (written_positions w t)
 
+(* The sets of [t] that a capture variable written at the top of the bare
+   written type [w] bounds: its own set and every bare position inside it the
+   variable reaches (a nested bare position takes the set written above it,
+   ocap phase 8c-2), as an arrow inside a type argument does in
+   `fs : List(Int -> Int) needs c`, but not what an arrow is given. *)
+let covered_by_top (w : Ast.ty) (t : T.t) : svar list =
+  let c = { Ast.txt = "c"; span = Ast.dummy_span } in
+  List.filter_map
+    (fun (v, e) -> match e with Some [ Ast.NeedsVar n ] when n == c (* this very name, not one written in [w] *) -> Some v | _ -> None)
+    (written_positions (Ast.TyNeeds (w, [ Ast.NeedsVar c ])) t)
+
+(* Whether the parameter fix, a variable at the top of [w], bounds [vs]. *)
+let top_reaches (w : Ast.ty) (t : T.t) (vs : svar list) : bool =
+  written_top w = None && vs <> [] && (let pos = covered_by_top w t in List.for_all (fun v -> List.mem v pos) vs)
+
 (* The parameters of the function value a written result type describes,
    each with the instance type at that position: [: (A -> B -> C needs S)]
    gives [A] and [B]. *)
@@ -1170,7 +1188,7 @@ let rec field_bound (s : st) ~(owner : string) ~(field : string) (written : Ast.
        s.store.bounds <-
          { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es; b_at = at;
            b_callee = owner; b_param = field; b_field = true; b_bare = false; b_sig = None; b_top = top;
-           b_owner = ""; b_returned = false }
+           b_reach = false; b_owner = ""; b_returned = false }
          :: s.store.bounds)
     (scope_bounds written t)
 
@@ -1721,7 +1739,8 @@ and named_value (s : st) (c : ctx) (n : Ast.name) (key : string) : T.t =
                  s.store.bounds <-
                    { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es; b_at = n.Ast.span;
                      b_callee = n.Ast.txt; b_param = fst (List.nth g.g_params i); b_field = false; b_bare = bare;
-                     b_sig = Some (key, i); b_top = top; b_owner = c.owner; b_returned = false }
+                     b_sig = Some (key, i); b_top = top; b_reach = top || top_reaches w p vs; b_owner = c.owner;
+                     b_returned = false }
                    :: s.store.bounds)
               (scope_bounds ~public:true w p)
           | None -> ());
@@ -1934,7 +1953,8 @@ and call_named (s : st) (c : ctx) (n : Ast.name) (key : string) (args : Ast.expr
                  s.store.bounds <-
                    { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es;
                      b_at = span_of_expr ae; b_callee = n.Ast.txt; b_param = pname; b_field = false; b_bare = bare;
-                     b_sig = Some (key, k); b_top = top; b_owner = c.owner; b_returned = false }
+                     b_sig = Some (key, k); b_top = top; b_reach = top || top_reaches w a vs; b_owner = c.owner;
+                     b_returned = false }
                    :: s.store.bounds)
               (scope_bounds ~public:true w a)
           | _ -> ())
@@ -1955,7 +1975,7 @@ and call_named (s : st) (c : ctx) (n : Ast.name) (key : string) (args : Ast.expr
                s.store.bounds <-
                  { b_vars = vs; b_set = written_scopes es; b_written = Ast.show_needs es; b_at = sp;
                    b_callee = n.Ast.txt; b_param = thing; b_field = false; b_bare = bare; b_sig = None; b_top = top;
-                   b_owner = c.owner; b_returned = true }
+                   b_reach = false; b_owner = c.owner; b_returned = true }
                  :: s.store.bounds)
             (scope_bounds ~public:true pw pt))
        (returned_params w join)
@@ -2633,9 +2653,9 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
   in
   let user_key k = all || user_body s k in
   let line_of (sp : Ast.span) = sp.Ast.start_line in
-  let own_of (t : T.t) = match t with T.Hole { h_ty = Some t; _ } -> t | t -> t in
-  let holds_fn (t : T.t) = match own_of t with T.Arrow _ | T.Con (_, _, Some _) -> true | _ -> false in
   let first_scheme key = match Hashtbl.find_opt s.states key with Some (Done (sc :: _)) -> Some sc | _ -> None in
+  (* A bare parameter the capture fix can give a variable. *)
+  let fixable_param (w : Ast.ty) (p : T.t) : bool = written_top w = None && covered_by_top w p <> [] in
   (* A fresh capture variable for a public function's [i]th parameter: the
      same name from every call site, so that `forge fix` applies it once. *)
   let param_var (key : string) (g : signature) (i : int) : string option =
@@ -2644,7 +2664,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
       let taken = Capture_fix.words ~params:g.g_params_span h in
       let bare_at j =
         match List.nth_opt g.g_params j, List.nth_opt sc.sc_params j with
-        | Some (_, Some w), Some p -> written_top w = None && holds_fn p
+        | Some (_, Some w), Some p -> fixable_param w p
         | _ -> false
       in
       let rank = List.length (List.filter bare_at (List.init i Fun.id)) in
@@ -2794,7 +2814,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
   List.iter
     (fun (b : bound) ->
        match b.b_sig with
-       | Some (key, i) when b.b_bare && b.b_top && verdict b <> None ->
+       | Some (key, i) when b.b_bare && b.b_reach && verdict b <> None ->
          Hashtbl.replace fix_params key (i :: Option.value ~default:[] (Hashtbl.find_opt fix_params key))
        | _ -> ())
     st.bounds;
@@ -2806,7 +2826,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
            List.iteri
              (fun i p ->
                 match List.nth_opt g.g_params i with
-                | Some (_, Some w) when written_top w = None && holds_fn p ->
+                | Some (_, Some w) when fixable_param w p ->
                   Hashtbl.replace fix_params key (i :: Option.value ~default:[] (Hashtbl.find_opt fix_params key))
                 | _ -> ())
              sc.sc_params
@@ -2827,10 +2847,13 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
       if List.mem None params then None
       else
         let params = List.filter_map Fun.id params in
+        (* The body runs what the new variable bounds: the parameter's own
+           set, or one inside it (a closure taken out of a list), flows into
+           the function's value. *)
         let runs i =
-          match List.nth_opt sc.sc_params i with
-          | Some p -> (match own_of p with T.Arrow (_, _, v) | T.Con (_, _, Some v) -> List.mem (v, sc.sc_val) sc.sc_flows | _ -> false)
-          | None -> false
+          match List.nth_opt g.g_params i, List.nth_opt sc.sc_params i with
+          | Some (_, Some w), Some p -> List.exists (fun v -> List.mem (v, sc.sc_val) sc.sc_flows) (covered_by_top w p)
+          | _ -> false
         in
         let clause =
           List.filter_map (fun (i, v, _, _) -> if runs i then Some v else None) params @ List.map snd (unlisted key g)
@@ -2880,7 +2903,7 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
          in
          let edit =
            match sig_ with
-           | Some (key, i, g) when b.b_bare && b.b_top ->
+           | Some (key, i, g) when b.b_bare && b.b_reach ->
              Option.bind (param_var key g i) (fun v ->
                  Option.map (fun e -> (v, e)) (param_edit ?narrowed:(param_narrow key g i) g i v))
            | _ -> None

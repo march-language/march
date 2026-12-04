@@ -1,0 +1,21 @@
+exit: 1
+-- CAPABILITY ---------- errors/capture_into_pure_2.march
+
+`fs` of `apply_all` takes a function that captures nothing, but this one captures `IO.FileRead("count.txt")`. [capture_into_pure]
+
+ 9 |     let n = apply_all([fn x ->
+                           ^^^^^^^^
+
+    It captures `IO.FileRead("count.txt")` because it calls `File.read` (line 10).
+    `apply_all` is declared: fn apply_all(fs : List(Int -> Int), x : Int)
+
+    fix (`forge fix` applies it):
+
+4 -   fn apply_all(fs : List(Int -> Int), x : Int) : Int do
+4 +   fn apply_all(fs : List(Int -> Int) needs c, x : Int) : Int needs c do
+
+    run `march --explain capture_into_pure`
+
+
+
+after fix: exit 0

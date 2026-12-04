@@ -115,6 +115,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge fix` migrates a function type inside a type argument.** A parameter such as
+  `fs : List(Int -> Int)` given a capturing closure (`capture_into_pure`) now carries a fix
+  that `forge fix` applies, `fs : List(Int -> Int) needs c` plus `needs c` on the function
+  when its body calls one, instead of help text alone. A capture set written inside a type
+  argument, `List(Int -> Int needs c)`, now parses; it used to be reported as the enclosing
+  `mod` having no matching `end`.
 - **Regex: `\n`, `\r` and `\t` outside a character class match a newline, carriage return
   and tab.** They matched the letters `n`, `r` and `t`, while `[\n]` already matched a newline.
 - **A bad `--grant` names `--grant`.** `march --grant BAD file.march`, `march repl --grant BAD`

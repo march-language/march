@@ -1948,10 +1948,13 @@ ty_nat_mul:
   | a = ty_nat_mul STAR b = ty_app { TyNatOp (NatMul, a, b) }
   | t = ty_app { t }
 
+(* A type argument may carry a set, as a parameter's type may: inside the
+   parentheses nothing else can follow `needs`, so `List(Int -> Int needs c)`
+   reads as `List((Int -> Int needs c))`. *)
 ty_app:
-  | id = upper_name; LPAREN; args = separated_nonempty_list(COMMA, ty); RPAREN
+  | id = upper_name; LPAREN; args = separated_nonempty_list(COMMA, ty_needs); RPAREN
     { TyCon (id, args) }
-  | id = upper_name; DOT; rest = dotted_upper_tail; LPAREN; args = separated_nonempty_list(COMMA, ty); RPAREN
+  | id = upper_name; DOT; rest = dotted_upper_tail; LPAREN; args = separated_nonempty_list(COMMA, ty_needs); RPAREN
     { let joined = id.txt ^ "." ^ String.concat "." (List.map (fun (n : March_ast.Ast.name) -> n.txt) rest) in
       TyCon (mk_name joined $loc, args) }
   | t = ty_post { t }
