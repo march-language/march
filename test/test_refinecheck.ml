@@ -31062,8 +31062,13 @@ end
         hcr_expect ~rc:1 ~has:[ "Tally.state: REFUSED, a counterexample exists" ]
           (hcr_check ~src:(src "{ count: old.count, history: Nil }") prior next)) ]
 
+(* ~first: the five slowest groups (7-11 min each on CI's 4-vCPU runner,
+   December 2026) start before the rest. In list order reflect-lemma was
+   handed out ~34 min into the run and finished last, alone; heavy first
+   measured ~10% off the wall (2071 s -> ~1860 s, 4 processes). *)
 let () =
   Test_helpers.run_groups "march-refinecheck"
+    ~first:[ "audit-baseline"; "reflect-lemma"; "reflect-unfold"; "reflect-report"; "infer-apply" ]
     [ ("refinecheck", suite);
       ("hcr-variance", hcr_variance_suite);
       ("bounds-a2", a2_suite);
