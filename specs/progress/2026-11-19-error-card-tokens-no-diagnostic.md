@@ -11,3 +11,14 @@ nothing. (This wave only moved its raw `random_bytes` call to
 What to do: drop the `needs IO.Random` line and the `Cap(IO.Random)` parameter so
 the sample shows the missing capability again, re-render the cards, and update the
 README's description of what the card shows to match the diagnostic printed now.
+
+## Fixed (2026-12-04)
+
+By 2026-12-04 the sample had already been moved to `fn main() needs IO.Console, IO.Random`,
+which `march --check` still accepted silently, so `render.py` stopped on it. Dropping
+`IO.Random` from the module's `needs` and from `main`'s clause makes it fail again with
+`cap_ceiling` and `cap_grant_exceeded`; the second names the chain
+`main → issue → make_token`. `render.py` renders all four cards again. The README now
+describes those two diagnostics, points at the current duplication todo
+(`2026-08-10-capability-diagnostic-duplication.md`), and says the compiler must be passed
+as an absolute path (the script runs it from `src/`).
