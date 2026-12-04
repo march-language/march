@@ -31,6 +31,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The compiler's major GC runs less often.** It starts with `space_overhead` 200 instead of
+  OCaml's 120: 3-4% faster compiles and checks, for 4-26% more peak memory.
+  `OCAMLRUNPARAM=o=120` restores the old pacing.
+
 - **Native Linux builds link with lld when `ld.lld` is on `PATH`.** About 0.17 s off a
   build of a large program (0.27 s -> 0.10 s for forgepm's link). Not for cross,
   `--static`, sanitizer or hot-reload builds; `MARCH_NO_LLD=1` turns it off.
