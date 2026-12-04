@@ -31,6 +31,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Native Linux builds link with lld when `ld.lld` is on `PATH`.** About 0.17 s off a
+  build of a large program (0.27 s -> 0.10 s for forgepm's link). Not for cross,
+  `--static`, sanitizer or hot-reload builds; `MARCH_NO_LLD=1` turns it off.
+
 - **Breaking: a bare function type in a public signature captures nothing.** In a public
   `fn`'s written parameter and result types, an arrow (or a type that holds function values)
   written without `needs` now means the set `()`. Passing a function that captures something
