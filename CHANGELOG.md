@@ -31,6 +31,9 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Native Linux builds link with lld when `ld.lld` is on `PATH`.** About 0.17 s off a
+  build of a large program (0.27 s -> 0.10 s for forgepm's link). Not for cross,
+  `--static`, sanitizer or hot-reload builds; `MARCH_NO_LLD=1` turns it off.
 - **`--timings` splits the refinement stage.** It now prints `infer`, `refine`, `div-overflow`
   and `panic-surface` stamps, so the refinement checker's share of a compile is visible without a
   patched compiler.

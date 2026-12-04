@@ -2665,6 +2665,18 @@ let parse_target s =
 (* CAS cache key                                                       *)
 (* ------------------------------------------------------------------ *)
 
+(** Whether an executable `ld.lld` is on PATH (what `clang -fuse-ld=lld`
+    runs).  Looked up once per process. *)
+let ld_lld_on_path : bool Lazy.t = lazy (
+  match Sys.getenv_opt "PATH" with
+  | None -> false
+  | Some path ->
+    List.exists (fun dir ->
+        dir <> ""
+        && (let p = Filename.concat dir "ld.lld" in
+            try Unix.access p [ Unix.X_OK ]; true with Unix.Unix_error _ -> false))
+      (String.split_on_char ':' path))
+
 (** True on an arm64/aarch64 host (the [Native] target's architecture). *)
 let host_is_arm64 =
   let v = lazy (
@@ -7308,11 +7320,27 @@ let compile filename =
                contributed nothing: "undefined reference to `rusty_add'" on
                Linux, while macOS's ld64, which is order-insensitive, linked
                fine.  Measured 2026-09-28, Ubuntu 24.04 arm64. *)
+            (* lld for the ordinary native Linux link, when `ld.lld` is on
+               PATH: linking forgepm took 0.26-0.28 s with the default linker
+               and 0.10 s with lld (warm).  Only the case that was measured:
+               a native executable on Linux.  Not macOS (ld64), not a cross
+               build (zig cc and the glibc-floor rules in [parse_target]),
+               not --static, a sanitizer build, a --hot-reload server or a
+               --compile-so patch (their export and undefined-symbol rules
+               were not checked under lld).  MARCH_NO_LLD=1 turns it off. *)
+            let lld_flag =
+              if link_is_linux
+                 && (match xtarget with March_tir.Llvm_emit.Native -> true | _ -> false)
+                 && not !static_build && san_flag = ""
+                 && !hot_reload_prefix = None && not !compile_so
+                 && Sys.getenv_opt "MARCH_NO_LLD" = None
+                 && Lazy.force ld_lld_on_path
+              then " -fuse-ld=lld" else "" in
             let cmd = Printf.sprintf
-              "%s%s%s%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s%s %s%s%s %s%s%s -o %s%s%s%s%s"
+              "%s%s%s%s%s%s%s%s -Wno-unused-command-line-argument -fno-strict-aliasing -fwrapv%s%s%s%s%s %s%s%s %s%s%s -o %s%s%s%s%s%s"
               cc_driver opt_flag dbg_flag san_flag rdynamic_flag so_flag arch_cflags section_cflags evloop_flag ffi_inc signing_define cap_sandbox_define hcr_identity_flags runtime_inputs pre_ll_libs blake3_flags2
               (Filename.quote ll_tmp) post_ll_libs ffi_link (Filename.quote out_bin)
-              math_flag ucontext_flag reload_ldl strip_flag in
+              math_flag ucontext_flag reload_ldl strip_flag lld_flag in
             (if Sys.getenv_opt "MARCH_ECHO_CC" <> None then
                Printf.eprintf "MARCH_CC_CMD: %s\n%!" cmd);
             let rc = Sys.command cmd in
