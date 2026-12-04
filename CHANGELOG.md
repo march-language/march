@@ -31,6 +31,11 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`march check` lowers the program once.** When both the allocation-contract pass and
+  the capability pass ran, each lowered the whole program and ran the TIR pipeline on it.
+  They now share one lowering and one run (native targets, outside `--test`, no
+  allocation obligation), saving ~1.8 s of a ~9 s check of depot's `lib/`.
+
 - **Breaking: a bare function type in a public signature captures nothing.** In a public
   `fn`'s written parameter and result types, an arrow (or a type that holds function values)
   written without `needs` now means the set `()`. Passing a function that captures something

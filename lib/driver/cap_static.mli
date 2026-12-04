@@ -79,7 +79,12 @@ type outcome =
   | Checked of finding list
   | Unchecked of string  (** lowering failed; a one-line reason *)
 
-val check_program : ?test_mode:bool -> opt:bool -> is_js:bool -> input -> outcome
+val check_program :
+  ?test_mode:bool -> ?shared:March_tir.Contract_pipeline.shared_check ->
+  opt:bool -> is_js:bool -> input -> outcome
 (** Lowers [input.desugared] and runs both checks, stopping the post-lower
-    pipeline at the compile path's pre-opt point.  Never raises for a program
+    pipeline at the compile path's pre-opt point.  With [shared] (built for
+    this same [input.desugared]; ignored under [test_mode] or [is_js]) it
+    reads the lowering and the pre-opt snapshot from that shared run instead
+    of lowering again.  Never raises for a program
     the compiler cannot lower: that is [Unchecked]. *)
