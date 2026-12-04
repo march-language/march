@@ -60,3 +60,13 @@ Not done here, for a separate decision:
   candidates by macOS process time: `upgrade-from` (7 cases, ~35 process-min, all through
   the same dlopen reload path), `build_check` 6 min, `march-dep-grants` 4 min,
   `march-eval` 4 min.
+
+## Also: refinecheck starts its heaviest groups first
+
+The Linux `refinecheck` shard (48-64 min Test step, already `MARCH_TEST_PROCS=$(nproc)`)
+had the same tail: in list order `reflect-lemma` (14-20 min on CI) was handed out ~34 min in
+and finished last, alone. `test/test_refinecheck.ml` now passes `~first` with the five
+slowest groups (`audit-baseline`, `reflect-lemma`, `reflect-unfold`, `reflect-report`,
+`infer-apply`). From a full local run's group times (227 groups, 7396 group-seconds, 4
+processes): 2071 s in list order, ~1857 s heavy first (lower bound 1849 s). Checked that
+the four children started first are those groups.
