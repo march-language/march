@@ -68,6 +68,14 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Security: `Tls.set_groups` with only post-quantum groups now requires post-quantum key
+  exchange ([#1400](https://github.com/march-language/march/issues/1400)).** The documented
+  way to require it, `Tls.set_groups(ctx, ["X25519MLKEM768"])`, only set the offered group
+  list, so a peer limited to TLS 1.2 could still complete a classical RSA key exchange, which
+  ignores that list. A list of ML-KEM groups only now raises the context's minimum version to
+  TLS 1.3, and `Tls.connect` / `Tls.accept` refuse a handshake that did not agree on an ML-KEM
+  group. A list that includes a classical group is unchanged: preference only.
+
 - **A dependency's capture errors no longer depend on how it is called.** What a caller passed
   to a parameter a public signature writes, or to a parameter of a function value returned
   through a written result type (`: ((Conn needs ()) -> Conn)`), flowed on into the callee's
