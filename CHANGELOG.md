@@ -91,6 +91,8 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Regex: `\n`, `\r` and `\t` outside a character class match a newline, carriage return
+  and tab.** They matched the letters `n`, `r` and `t`, while `[\n]` already matched a newline.
 - **Security: `Tls.set_groups` with only post-quantum groups now requires post-quantum key
   exchange ([#1400](https://github.com/march-language/march/issues/1400)).** The documented
   way to require it, `Tls.set_groups(ctx, ["X25519MLKEM768"])`, only set the offered group

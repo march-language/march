@@ -142,6 +142,20 @@ describe "Regex" do
       assert Regex.matches("[^a-z]", "HELLO")
     end
 
+    -- \n \r \t outside a class are the control bytes, as inside one, not
+    -- the letters n, r and t.
+    test "control escapes outside a class" do
+      assert Regex.matches("a\\nb", "a\nb")
+      assert not(Regex.matches("a\\nb", "anb"))
+      assert Regex.matches("a\\rb", "a\rb")
+      assert not(Regex.matches("a\\rb", "arb"))
+      assert Regex.matches("a\\tb", "a\tb")
+      assert not(Regex.matches("a\\tb", "atb"))
+      assert Regex.matches("[\\n]", "\n")
+      assert Regex.matches_linear("a\\tb", "a\tb")
+      assert not(Regex.matches_linear("a\\tb", "atb"))
+    end
+
   end
 
   describe "find" do
