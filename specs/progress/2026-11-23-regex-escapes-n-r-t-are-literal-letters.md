@@ -30,3 +30,11 @@ the text `a^b`), while a `$` that is not at the end is treated as an anchor and 
 Found 2026-11-23 while reading the Regex todos for
 specs/plans/2026-11-23-pre-1.0-bug-first-plan.md (unit U14); confirmed by running the repro on
 a build of `4744a0830`.
+
+## Fixed (2026-12-04)
+
+`parse_atom` now maps `\n`, `\r` and `\t` to bytes 10, 13 and 9, as `parse_class_body`
+does. Pinned by "control escapes outside a class" in `test/stdlib/test_regex.march`
+(both matchers), red before the fix interpreted and compiled (`--compile --test`). The
+anchor question noted above is not part of this fix; it stays with
+2026-11-11-regex-mid-pattern-dollar-truncates.md.

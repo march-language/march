@@ -1,6 +1,5 @@
 mod CapErr do
   needs IO.Console
-  needs IO.Random
 
   fn make_token() : String do
     Bytes.to_string(Authority.must(Crypto.random_bytes(16)))
@@ -10,7 +9,7 @@ mod CapErr do
     make_token()
   end
 
-  fn main() needs IO.Console, IO.Random do
+  fn main() needs IO.Console do
     println(issue())
   end
 

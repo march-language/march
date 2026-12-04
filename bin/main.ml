@@ -3109,6 +3109,14 @@ let march_files_in dir = List.rev (collect_lib_files dir)
    anything type-checks.  With neither set nothing is read and the active set
    stays empty, so every pass that reads it is the identity.  An invalid file
    is a one-line error and exit 1, not an exception. *)
+(* `--grant SCOPES`: MARCH_GRANT for this run, marked as given by the flag
+   (MARCH_GRANT_FROM_FLAG) so a launch error names `--grant`, not the
+   variable the user never set (cap_launch_fail in lib/eval/eval_builtins.ml
+   and march_cap_launch_fail in runtime/march_runtime.c). *)
+let set_grant_flag (scopes : string) : unit =
+  Unix.putenv "MARCH_GRANT" scopes;
+  Unix.putenv "MARCH_GRANT_FROM_FLAG" "1"
+
 let install_dep_grants ?flag () =
   let module G = March_caps.Dep_grants in
   match G.load ?flag () with
@@ -3207,7 +3215,7 @@ let run_test_cmd args =
     | "--ffi-so" :: v :: rest -> March_eval.Eval.ffi_shim_so := Some v; parse_args rest
     (* --grant SCOPES narrows each test file's launch authority, as
        MARCH_GRANT does (ocap phase 4). *)
-    | "--grant" :: v :: rest -> Unix.putenv "MARCH_GRANT" v; parse_args rest
+    | "--grant" :: v :: rest -> set_grant_flag v; parse_args rest
     | a :: rest -> targets := a :: !targets; parse_args rest
   in
   parse_args args;
@@ -8387,7 +8395,10 @@ let () =
       | "--ffi-so" :: v :: rest -> March_eval.Eval.ffi_shim_so := Some v; parse_repl_args rest
       (* --grant narrows the REPL's launch authority, as MARCH_GRANT does
          (ocap phase 4, design §21). *)
-      | "--grant" :: v :: rest -> Unix.putenv "MARCH_GRANT" v; parse_repl_args rest
+      | "--grant" :: v :: rest -> set_grant_flag v; parse_repl_args rest
+      | [ "--grant" ] ->
+        prerr_endline "march: --grant needs a value: a scope list, e.g. --grant 'IO.Console'";
+        exit 2
       | a :: rest ->
         if !preload_file = None then preload_file := Some a;
         parse_repl_args rest
@@ -8552,7 +8563,7 @@ let () =
     ("--compile",    Arg.Set do_compile,  " Compile to native binary via clang");
     ("--jit",        Arg.Set jit_mode,
      " Run the program through the in-process ORC JIT instead of the interpreter (experimental)");
-    ("--grant",      Arg.String (fun g -> Unix.putenv "MARCH_GRANT" g),
+    ("--grant",      Arg.String set_grant_flag,
      "<scopes>  Narrow the program's launch authority for this run, as MARCH_GRANT does (interpreter, --jit, REPL); e.g. --grant 'IO.Console, IO.FileRead(\"/srv/\")'");
     ("--compile-so", Arg.Set compile_so,
      " Compile as a shared library for hot reload patching (no @main, no dispatch init)");

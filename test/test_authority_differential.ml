@@ -1016,7 +1016,20 @@ let test_entry_repl () =
           let has sub = try ignore (Str.search_forward (Str.regexp_string sub) bad 0); true
             with Not_found -> false in
           Alcotest.(check bool) (engine ^ ": a malformed grant exits 2\n" ^ bad) true
-            (has "<exit 2>\n" && has "\nmarch: MARCH_GRANT is not a scope list"))
+            (has "<exit 2>\n" && has "\nmarch: MARCH_GRANT is not a scope list");
+          (* The same grant given as `repl --grant` is named as the flag, as
+             `march --grant` names it; a trailing `--grant` with no value is
+             a usage error, not a preload file called `--grant`. *)
+          let flag = sh ~dir ~home ~env:env0 (exe ^ " repl --grant 'IO.Console(' < in.txt") in
+          let has_in out sub = try ignore (Str.search_forward (Str.regexp_string sub) out 0); true
+            with Not_found -> false in
+          Alcotest.(check bool) (engine ^ ": repl --grant BAD names --grant\n" ^ flag) true
+            (has_in flag "<exit 2>\n" && has_in flag "\nmarch: --grant is not a scope list"
+             && not (has_in flag "MARCH_GRANT"));
+          let bare = sh ~dir ~home ~env:env0 (exe ^ " repl --grant < in.txt") in
+          Alcotest.(check bool) (engine ^ ": a trailing --grant reports a missing value\n" ^ bare) true
+            (has_in bare "<exit 2>\n" && has_in bare "march: --grant needs a value"
+             && not (has_in bare "cannot open")))
         [ ("jit", ""); ("interp", "MARCH_REPL_INTERP=1") ])
 
 (* Fix round 1, I2: an entry that lowers to `App.main` (the file's own
@@ -1134,8 +1147,15 @@ let test_grant_flag () =
       let t = sh ~dir ~home (exe ^ " test --grant IO.Clock launch_test.march") in
       Alcotest.(check bool) ("march test --grant\n" ^ t) true
         (try ignore (Str.search_forward (Str.regexp_string
-            "<exit 2>\nmarch: MARCH_GRANT grants IO.Clock") t 0); true
-         with Not_found -> false))
+            "<exit 2>\nmarch: --grant grants IO.Clock") t 0); true
+         with Not_found -> false);
+      (* A launch error names the grant's source: the flag, not MARCH_GRANT. *)
+      Alcotest.(check string) "interp --grant BAD"
+        "<exit 2>\nmarch: --grant is not a scope list: a scope is not closed: expected `)`\n"
+        (sh ~dir ~home (exe ^ " --grant 'IO.Console(' --stdlib-source entry.march"));
+      Alcotest.(check string) "--jit --grant BAD"
+        "<exit 2>\nmarch: --grant is not a scope list: a scope is not closed: expected `)`\n"
+        (sh ~dir ~home (exe ^ " --grant 'IO.Console(' --jit --stdlib-source entry.march")))
 
 (* ── Size: a printing program links no March matcher (Task 4b) ─────────
    Hello world (`needs IO.Console` + println), compiled --opt 2: the IR
