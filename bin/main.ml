@@ -3,6 +3,21 @@
 open Toolchain
 open Flags
 
+(* Major-GC pacing: [space_overhead] 200 instead of OCaml 5's 120.  Measured
+   on topology, test_dataframe, depot's `march check` and forgepm's check
+   (interleaved, median of 3): 3-4% less wall time, 4-26% more peak RSS; a
+   larger minor heap was slower.  OCAMLRUNPARAM's own `o=` still wins, so
+   the old pacing is one `OCAMLRUNPARAM=o=120` away. *)
+let () =
+  let sets_o =
+    match Sys.getenv_opt "OCAMLRUNPARAM" with
+    | None -> false
+    | Some s ->
+      List.exists (fun kv -> String.length kv >= 2 && kv.[0] = 'o' && kv.[1] = '=')
+        (String.split_on_char ',' s)
+  in
+  if not sets_o then Gc.set { (Gc.get ()) with Gc.space_overhead = 200 }
+
 (* ── JS output bundling ─────────────────────────────────────────────
 
    [march --target js -o out/x.mjs] leaves out/ runnable: every module the
