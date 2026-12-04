@@ -253,6 +253,43 @@ let test_stdlib_ast_cache_is_per_directory () =
         (names_dir b dir_a && names_dir b dir_b))
       blobs)
 
+(* ── The env cache's key: what determines the stdlib decls, not a Marshal of
+   them.  The same stdlib must hit (including when the second run reads the
+   parsed AST from its own cache instead of parsing), and an edit to any
+   stdlib file must miss. ─────────────────────────────────────────────── *)
+let test_env_key_follows_stdlib_source () =
+  let main_exe = Test_helpers.find_main_exe () in
+  let src_stdlib =
+    Filename.concat (Filename.dirname (Filename.dirname main_exe)) "stdlib" in
+  if not (Sys.file_exists src_stdlib) then
+    Alcotest.failf "stdlib not found next to the compiler at %s" src_stdlib;
+  with_temp_home (fun home ->
+    let dir = Filename.concat home "stdlib_copy" in
+    Alcotest.(check int) "copy stdlib" 0
+      (Sys.command (Printf.sprintf "cp -R %s %s && chmod -R u+w %s"
+                      (Filename.quote src_stdlib) (Filename.quote dir)
+                      (Filename.quote dir)));
+    let prog = Filename.concat home "prog.march" in
+    let oc = open_out prog in
+    output_string oc stdlib_heavy_src; close_out oc;
+    let run () =
+      Alcotest.(check int) "--emit-llvm exits 0" 0
+        (Sys.command (Printf.sprintf
+                        "MARCH_STDLIB=%s HOME=%s %s --emit-llvm %s > /dev/null 2>&1"
+                        (Filename.quote dir) (Filename.quote home)
+                        (Filename.quote main_exe) (Filename.quote prog))) in
+    run ();
+    Alcotest.(check int) "cold run writes one env blob" 1
+      (List.length (cli_cache_files home));
+    run ();
+    Alcotest.(check int) "same stdlib, warm AST cache: the env blob is reused" 1
+      (List.length (cli_cache_files home));
+    let oc = open_out_gen [ Open_append ] 0o644 (Filename.concat dir "list.march") in
+    output_string oc "\n-- an edit\n"; close_out oc;
+    run ();
+    Alcotest.(check int) "an edited stdlib file misses: a second env blob" 2
+      (List.length (cli_cache_files home)))
+
 let tests = [
   Alcotest.test_case "cold/warm cli tcenv cache: IR byte-identical" `Quick
     test_ir_identical_cold_vs_warm_cache;
@@ -260,4 +297,6 @@ let tests = [
     test_stdlib_ast_cache_is_per_directory;
   Alcotest.test_case "shadowed stdlib module bypasses the cli tcenv cache" `Quick
     test_shadowed_run_bypasses_cli_cache;
+  Alcotest.test_case "env cache key follows the stdlib source" `Quick
+    test_env_key_follows_stdlib_source;
 ]

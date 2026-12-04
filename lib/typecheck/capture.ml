@@ -116,11 +116,15 @@ type store = {
   succ : (svar, edge list) Hashtbl.t;
   unknown_causes : (string, int) Hashtbl.t;
   mutable unknown_at : (string * Ast.span) list;
+  mutable sig_calls : (string * string * T.t) list;
+      (** each call of a function with a written signature: the callee, the
+          caller and the call's result, so a result fix can follow the
+          callee's result into the public functions that return it *)
 }
 
 let new_store () =
   { next = 0; sinks = []; bounds = []; uses = []; next_name = 0; effects = Hashtbl.create 256; consts = Hashtbl.create 1024; const_why = Hashtbl.create 256; succ = Hashtbl.create 1024;
-    unknown_causes = Hashtbl.create 8; unknown_at = [] }
+    unknown_causes = Hashtbl.create 8; unknown_at = []; sig_calls = [] }
 
 let add_const (st : store) ?why (v : svar) (c : S.t) : unit =
   if not (S.is_empty c) then begin
@@ -1915,6 +1919,7 @@ and call_named (s : st) (c : ctx) (n : Ast.name) (key : string) (args : Ast.expr
             add_unknown s.store c.own ~cause:"an authority check of a computed kind" sp;
           finish a.a_result (List.length a.a_params))
        pick);
+  if Hashtbl.mem s.sigs key then s.store.sig_calls <- (key, c.owner, join) :: s.store.sig_calls;
   (* An argument for a parameter whose public signature writes a set of
      scopes alone is bounded by it (rule 2).  A set with a variable in it
      bounds nothing: the variable is whatever the argument carries. *)
@@ -2973,6 +2978,10 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
     let t = match t with T.Hole { h_ty = Some t'; _ } -> t' | t -> t in
     match t with T.Arrow (_, _, v) | T.Con (_, _, Some v) | T.Var (_, v) -> [ v ] | _ -> []
   in
+  (* Each public function with a bare result whose fix writes a set of
+     scopes alone: its result type as written, the text the fix writes, and
+     the edit. *)
+  let result_fixed : (string, string * string * March_errors.Errors.fix_kind) Hashtbl.t = Hashtbl.create 8 in
   Hashtbl.iter
     (fun key (g : signature) ->
        match Hashtbl.find_opt s.states key with
@@ -3065,15 +3074,17 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                      in
                      if runs_unwritten then None
                      else
-                     match scopes @ List.sort_uniq compare run with
-                     | [] -> None
-                     | [ one ] -> Some one
-                     | many -> Some ("(" ^ String.concat ", " many ^ ")")
+                     Option.map (fun set -> (set, run = []))
+                       (match scopes @ List.sort_uniq compare run with
+                        | [] -> None
+                        | [ one ] -> Some one
+                        | many -> Some ("(" ^ String.concat ", " many ^ ")"))
                  in
                  let result_fix () =
                    match written_top w, Option.bind (Capture_fix.header ~params:g.g_params_span) Capture_fix.result_type,
                          inferred_set () with
-                   | None, Some (t, sp), Some set ->
+                   | None, Some (t, sp), Some (set, scopes_only) ->
+                     let written_text = t in
                      (* The set describes what the closure reaches: each
                         position inside it that can hold a function value
                         gets `needs ()`, unless the body hands out a value
@@ -3094,7 +3105,12 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                          (fun (f : March_errors.Errors.fix) ->
                             (text, March_errors.Errors.fix (March_errors.Errors.FMulti (March_errors.Errors.fix_edits f.edit @ [ res ]))))
                          (callee_fix key g)
-                     else Some (text, March_errors.Errors.fix res)
+                     else begin
+                       (* A set of scopes alone means the same in a wrapper
+                          that returns this result: see [carry_result_fixes]. *)
+                       if scopes_only then Hashtbl.replace result_fixed key (written_text, text, res);
+                       Some (text, March_errors.Errors.fix res)
+                     end
                    | _ -> None
                  in
                  let positions =
@@ -3245,6 +3261,107 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
                (quote fname) (and_ (List.map quote params)) ]
        | _ -> ())
     s.sigs;
+  (* A wrapper's result.  A public function whose bare result is the result
+     of a fixed function (`fn serve() : Conn -> Conn do serve_with_config("x")
+     end`) sees that function as its signature writes it, so it reports the
+     same code only once the fix is applied, and the fix verifier would see
+     one diagnostic become two.  So the fix carries the same edit for each
+     such wrapper in the file, and for the wrappers of those, when the
+     wrapper's result type is written the same and it has no
+     `capture_exceeds_signature` of its own.  The verifier still checks the
+     whole edit. *)
+  let carry_result_fixes (findings : sig_finding list) : sig_finding list =
+    if Hashtbl.length result_fixed = 0 then findings
+    else begin
+      let returns_result_of : (string, string list) Hashtbl.t = Hashtbl.create 8 in
+      let reaches_result (from : svar list) (owner : string) =
+        match Hashtbl.find_opt s.states owner with
+        | Some (Done schemes) ->
+          let targets = List.concat_map (fun sc -> T.svars sc.sc_result) schemes in
+          let seen = Hashtbl.create 32 in
+          let rec go x =
+            List.mem x targets
+            || (not (Hashtbl.mem seen x)
+                && (Hashtbl.replace seen x ();
+                    List.exists (fun e -> e.narrow = None && (not e.ground_only) && go e.dst)
+                      (Option.value ~default:[] (Hashtbl.find_opt st.succ x))))
+          in
+          targets <> [] && List.exists go from
+        | _ -> false
+      in
+      List.iter
+        (fun (callee, owner, join) ->
+           if callee <> owner && Hashtbl.mem s.sigs owner && reaches_result (T.svars join) owner then
+             Hashtbl.replace returns_result_of callee
+               (owner :: Option.value ~default:[] (Hashtbl.find_opt returns_result_of callee)))
+        st.sig_calls;
+      let norm text = String.concat " " (List.filter (( <> ) "") (String.split_on_char ' '
+                        (String.map (function '\n' | '\t' | '\r' -> ' ' | ch -> ch) text))) in
+      let reported key =
+        match Hashtbl.find_opt s.sigs key with
+        | Some g ->
+          List.exists (fun f -> f.f_code = "capture_exceeds_signature" && f.f_at = g.g_name.Ast.span) findings
+        | None -> true
+      in
+      (* The wrappers of [key] the fix carries to, nearest first, with the
+         edit for each. *)
+      let wrappers key written text (file : string) =
+        let seen = Hashtbl.create 8 in
+        Hashtbl.replace seen key ();
+        let rec go acc = function
+          | [] -> List.rev acc
+          | k :: rest ->
+            let callers =
+              List.sort_uniq compare (Option.value ~default:[] (Hashtbl.find_opt returns_result_of k)) in
+            let fresh = List.filter (fun c -> not (Hashtbl.mem seen c)) callers in
+            List.iter (fun c -> Hashtbl.replace seen c ()) fresh;
+            let ok =
+              List.filter_map
+                (fun c ->
+                   match Hashtbl.find_opt s.sigs c with
+                   | Some ({ g_ret = Some w; _ } as g) when user_key c && written_top w = None && not (reported c) ->
+                     (match Option.bind (Capture_fix.header ~params:g.g_params_span) Capture_fix.result_type with
+                      | Some (t, sp) when norm t = norm written && sp.Ast.file = file ->
+                        Some (c, g.g_name.Ast.txt, March_errors.Errors.FReplace { span = sp; text })
+                      | _ -> None)
+                   | _ -> None)
+                fresh
+            in
+            go (List.rev_append ok acc) (rest @ List.map (fun (c, _, _) -> c) ok)
+        in
+        List.map (fun (_, name, e) -> (name, e)) (go [] [ key ])
+      in
+      List.map
+        (fun f ->
+           match f.f_fix with
+           | Some fx when f.f_code = "capture_exceeds_signature" ->
+             let edits = March_errors.Errors.fix_edits fx.edit in
+             let carried =
+               Hashtbl.fold
+                 (fun key (written, text, res) acc ->
+                    match acc, res with
+                    | None, March_errors.Errors.FReplace { span; _ } when List.mem res edits ->
+                      (match wrappers key written text span.Ast.file with [] -> None | ws -> Some ws)
+                    | _ -> acc)
+                 result_fixed None
+             in
+             (match carried with
+              | None -> f
+              | Some ws ->
+                let names = List.map (fun (n, _) -> quote n) ws in
+                let and_ = match List.rev names with
+                  | [] -> "" | [ x ] -> x | l :: r -> String.concat ", " (List.rev r) ^ " and " ^ l in
+                { f with
+                  f_fix = Some { fx with edit = March_errors.Errors.FMulti (edits @ List.map snd ws) };
+                  f_notes =
+                    f.f_notes
+                    @ [ Printf.sprintf "%s %s its result through the same result type, so the fix writes the set there too."
+                          and_ (if List.length ws = 1 then "returns" else "return") ] })
+           | _ -> f)
+        findings
+    end
+  in
+  let findings = ref (carry_result_fixes !findings) in
   let signature_findings =
     List.sort_uniq
       (fun a b -> match cmp_span a.f_at b.f_at with 0 -> compare a.f_message b.f_message | c -> c)

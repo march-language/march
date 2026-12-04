@@ -178,6 +178,7 @@ type ctx = Llvm_ctx.ctx = {
   repl : bool;
   wasm32 : bool;
   mutable shape_meta : bool;
+  mutable atom_table_defined : bool;
   rec_shape_globals : (string, string * string) Hashtbl.t;
   mutable ctor_desc_globals : (string * string) option;
   ctor_desc_ids : (string, int) Hashtbl.t;
