@@ -83,7 +83,8 @@ mod TlsGroupsProbe do
             ()
           else () end
           Tls.close(conn)
-        Err(_) ->
+        Err(e) ->
+          println("S REFUSED " ++ Tls.error_to_string(e))
           let _ = Socket.close(s)
           ()
         end
@@ -178,12 +179,46 @@ mod TlsGroupsProbe do
     end
   end
 
+  -- Issue #1400: a context restricted to post-quantum groups must refuse a
+  -- peer that can only do a classical exchange (P1: a TLS 1.2 RSA-only
+  -- server, which ignores the group list), and still agree on the hybrid
+  -- group with a TLS 1.3 peer that has it (P2, the control).
+  -- P0, before the restriction, is the control that the RSA-only peer is up
+  -- and speaks TLS 1.2 to a default context.
+  fn pq_client(port) do
+    println("AVAIL " ++ bool_to_string(Tls.post_quantum_available()))
+    match Authority.must(Tls.client_ctx(client_config())) do
+    Err(_) -> Authority.ignore(println("C FAIL ctx"))
+    Ok(ctx) ->
+      handshake("P0", ctx, env_int("MARCH_TLS_RSA_PORT"))
+      match Tls.set_groups(ctx, ["X25519MLKEM768"]) do
+      Err(e) -> Authority.ignore(println("P FAIL set_groups " ++ Tls.error_to_string(e)))
+      Ok(_) ->
+        handshake("P1", ctx, env_int("MARCH_TLS_RSA_PORT"))
+        handshake("P2", ctx, port)
+      end
+      Tls.ctx_free(ctx)
+    end
+  end
+
+  fn pq_server_groups(ctx) do
+    if env_or("MARCH_TLS_PQ", "") == "1" do
+      match Tls.set_groups(ctx, ["X25519MLKEM768"]) do
+      Err(e) -> Authority.ignore(println("S FAIL set_groups " ++ Tls.error_to_string(e)))
+      Ok(_) -> ()
+      end
+    else () end
+  end
+
   fn main() needs IO.NetConnect, IO.NetListen, IO.Process, IO.Console, IO.Spawn, IO.Mut do
     let port = env_int("MARCH_TLS_PORT")
-    if env_or("MARCH_TLS_ROLE", "client") == "server" do
+    let role = env_or("MARCH_TLS_ROLE", "client")
+    if role == "pqclient" do pq_client(port)
+    else if role == "server" do
       match Authority.must(Tls.server_ctx(Tls.server_config(env_or("MARCH_TLS_CERT", ""), env_or("MARCH_TLS_KEY", "")))) do
       Err(e) -> Authority.ignore(println("S FAIL ctx " ++ Tls.error_to_string(e)))
       Ok(ctx) ->
+        pq_server_groups(ctx)
         match Authority.must(Socket.listen(port)) do
         Err(e) -> Authority.ignore(println("S FAIL listen " ++ Socket.error_message(e)))
         Ok(l) ->
@@ -193,7 +228,7 @@ mod TlsGroupsProbe do
         end
       end
     else client(port)
-    end
+    end end
   end
 
 end
@@ -318,7 +353,168 @@ let test_pq_groups () =
       end
   end
 
+(* ── Issue #1400: a post-quantum-only group list is enforced ───────────────
+
+   [Tls.set_groups(ctx, ["X25519MLKEM768"])] documents itself as REQUIRING
+   post-quantum key exchange.  The group list alone did not: TLS 1.2 RSA key
+   exchange never consults it, so a peer limited to TLS 1.2 RSA completed a
+   classical handshake.  The peers here:
+
+   - an [openssl s_server -tls1_2 -cipher kRSA] (RSA key transport only, no
+     group involved).  It must be real OpenSSL: LibreSSL's s_server does not
+     serve this configuration, so [openssl_cli] looks past a LibreSSL on PATH
+     for Homebrew's OpenSSL;
+   - the probe's March server with its context restricted to ML-KEM;
+   - an [openssl s_client -tls1_2 -cipher kRSA] against that server.
+
+   Asserted:
+   P0 (control)  a DEFAULT client context completes a handshake with the
+                 RSA-only server, so the peer is up and P1's refusal is the
+                 restriction, not a dead peer;
+   P1            the PQ-restricted client refuses the RSA-only server;
+   server side   the PQ-restricted March server refuses the TLS 1.2 RSA
+                 s_client (it and the readiness probe are the two refusals,
+                 and no handshake on it ends classical);
+   P2 (control)  a PQ-restricted client and the PQ-restricted server agree on
+                 X25519MLKEM768 over TLS 1.3, on both ends.
+
+   Skip policy as above, plus: no OpenSSL (not LibreSSL) CLI, and a linked
+   OpenSSL without ML-KEM (then set_groups itself must be the Err). *)
+
+let openssl_cli () =
+  let version cmd =
+    match Unix.open_process_in (Filename.quote cmd ^ " version 2>/dev/null") with
+    | ic ->
+      let line = try input_line ic with End_of_file -> "" in
+      ignore (Unix.close_process_in ic);
+      line
+    | exception Unix.Unix_error _ -> ""
+  in
+  List.find_opt
+    (fun c -> let v = version c in String.length v >= 8 && String.sub v 0 8 = "OpenSSL ")
+    [ "openssl"; "/opt/homebrew/opt/openssl@3/bin/openssl"; "/usr/local/opt/openssl@3/bin/openssl" ]
+
+(* Run [argv] with [env], stdin from /dev/null and stdout+stderr to [out];
+   kill it after [secs]. *)
+let spawn ~env ~out argv =
+  let null = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
+  let fd = Unix.openfile out [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o600 in
+  let pid = Unix.create_process_env argv.(0) argv env null fd fd in
+  Unix.close null;
+  Unix.close fd;
+  pid
+
+let reap pid =
+  (try Unix.kill pid Sys.sigkill with Unix.Unix_error _ -> ());
+  (try ignore (Unix.waitpid [] pid) with Unix.Unix_error _ -> ())
+
+let wait_exit ~secs pid =
+  let deadline = Unix.gettimeofday () +. secs in
+  let rec go () =
+    match Unix.waitpid [ Unix.WNOHANG ] pid with
+    | 0, _ when Unix.gettimeofday () < deadline -> Thread.delay 0.05; go ()
+    | 0, _ -> reap pid
+    | _ -> ()
+    | exception Unix.Unix_error _ -> ()
+  in
+  go ()
+
+let count hay needle =
+  let nl = String.length needle and hl = String.length hay in
+  let rec go i n =
+    if i + nl > hl then n
+    else if String.sub hay i nl = needle then go (i + nl) (n + 1)
+    else go (i + 1) n in
+  if nl = 0 then 0 else go 0 0
+
+let test_pq_required () =
+  match openssl_cli () with
+  | None -> Printf.printf "  [skip] PQ-required probe: no OpenSSL (not LibreSSL) CLI\n"
+  | Some cli ->
+  let dir = Filename.concat (Filename.get_temp_dir_name ())
+      (Printf.sprintf "march-tlspqreq-%d" (Unix.getpid ())) in
+  (try Unix.mkdir dir 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+  let f name = Filename.concat dir name in
+  let cert = f "cert.pem" and key = f "key.pem" and src = f "probe.march"
+  and bin = f "probe.bin" and s_out = f "server.out" and c_out = f "client.out"
+  and rsa_out = f "rsa_server.out" and sc_out = f "s_client.out" in
+  let cleanup () =
+    List.iter (fun p -> try Sys.remove p with Sys_error _ -> ())
+      [ cert; key; src; bin; s_out; c_out; rsa_out; sc_out ];
+    (try Unix.rmdir dir with Unix.Unix_error _ -> ())
+  in
+  Fun.protect ~finally:cleanup @@ fun () ->
+  let gen = Printf.sprintf
+      "%s req -x509 -newkey rsa:2048 -nodes -keyout %s -out %s -days 1 \
+       -subj /CN=127.0.0.1 >/dev/null 2>&1"
+      (Filename.quote cli) (Filename.quote key) (Filename.quote cert) in
+  if Sys.command gen <> 0 then
+    Printf.printf "  [skip] PQ-required probe: %s could not mint a certificate\n" cli
+  else begin
+    let oc = open_out src in
+    output_string oc probe_src;
+    close_out oc;
+    match compile_march_or_skip ~main_exe:(find_main_exe ()) ~bin ~src () with
+    | None -> ()
+    | Some bin ->
+      let rsa_port = free_port () and pq_port = free_port () in
+      (* Drop inherited MARCH_TLS_* (test_pq_groups putenv's some). *)
+      let inherited =
+        List.filter (fun kv -> not (String.length kv >= 10 && String.sub kv 0 10 = "MARCH_TLS_"))
+          (Array.to_list (Unix.environment ())) in
+      let env extra = Array.of_list (inherited @ extra) in
+      let rsa = spawn ~env:(env []) ~out:rsa_out
+          [| cli; "s_server"; "-accept"; string_of_int rsa_port; "-cert"; cert; "-key"; key;
+             "-tls1_2"; "-cipher"; "kRSA"; "-quiet" |] in
+      Fun.protect ~finally:(fun () -> reap rsa) @@ fun () ->
+      if not (wait_bound rsa_port) then
+        Alcotest.failf "PQ-required probe: %s s_server never listened:\n%s" cli (read_file rsa_out);
+      (* Accepts: readiness probe, the TLS 1.2 RSA s_client, then P2. *)
+      let server = spawn ~out:s_out [| bin |]
+          ~env:(env [ Printf.sprintf "MARCH_TLS_PORT=%d" pq_port; "MARCH_TLS_ROLE=server";
+                      "MARCH_TLS_ACCEPTS=3"; "MARCH_TLS_PQ=1";
+                      "MARCH_TLS_CERT=" ^ cert; "MARCH_TLS_KEY=" ^ key ]) in
+      Fun.protect ~finally:(fun () -> reap server) @@ fun () ->
+      if not (wait_bound pq_port) then
+        Alcotest.failf "PQ-required probe: the March server never listened:\n%s" (read_file s_out);
+      let sc = spawn ~env:(env []) ~out:sc_out
+          [| cli; "s_client"; "-connect"; Printf.sprintf "127.0.0.1:%d" pq_port;
+             "-tls1_2"; "-cipher"; "kRSA" |] in
+      wait_exit ~secs:10. sc;
+      let client = spawn ~out:c_out [| bin |]
+          ~env:(env [ "MARCH_TLS_ROLE=pqclient"; Printf.sprintf "MARCH_TLS_PORT=%d" pq_port;
+                      Printf.sprintf "MARCH_TLS_RSA_PORT=%d" rsa_port ]) in
+      wait_exit ~secs:30. client;
+      wait_exit ~secs:5. server;
+      let c = read_file c_out and s = read_file s_out in
+      let ctx = Printf.sprintf "client:\n%s\nserver:\n%s\ns_client:\n%s" c s (read_file sc_out) in
+      let check what cond = Alcotest.(check bool) (what ^ "\n" ^ ctx) true cond in
+      if contains c "C FAIL ctx" then
+        Printf.printf "  [skip] PQ-required probe: no usable OpenSSL TLS context\n"
+      else begin
+        check "control: a default context completes TLS 1.2 RSA with the RSA-only peer"
+          (contains c "P0 group=" && not (contains c "P0 FAIL"));
+        if contains c "AVAIL true" then begin
+          check "a PQ-restricted client refuses a TLS 1.2 RSA-only server"
+            (contains c "P1 FAIL handshake" && not (contains c "P1 group="));
+          check "a PQ-restricted server refuses a TLS 1.2 RSA-only client"
+            (not (contains s "S FAIL set_groups") && count s "S REFUSED" >= 2
+             && not (contains s "pq=false"));
+          check "control: PQ-restricted client and server agree on X25519MLKEM768"
+            (contains c "P2 group=X25519MLKEM768 pq=true"
+             && contains s "S group=X25519MLKEM768 pq=true")
+        end else begin
+          Printf.printf
+            "  [note] linked OpenSSL has no ML-KEM: asserting set_groups refuses the PQ list\n";
+          check "without ML-KEM, set_groups([X25519MLKEM768]) is an Err"
+            (contains c "P FAIL set_groups")
+        end
+      end
+  end
+
 let suites =
   [ ( "tls_groups",
       [ Alcotest.test_case "post-quantum key exchange by default (compiled)" `Slow
-          test_pq_groups ] ) ]
+          test_pq_groups;
+        Alcotest.test_case "a post-quantum-only group list refuses classical peers (#1400)" `Slow
+          test_pq_required ] ) ]

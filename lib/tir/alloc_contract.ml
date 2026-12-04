@@ -1032,16 +1032,19 @@ let has_noalloc_policy (fd : Tir.fn_def) : bool =
     There used to be a TRMC note here too, for a constructor allocation in a
     TRMC-eligible function; it could only fire with TRMC off, and TRMC can no
     longer be turned off. *)
-let check ~decls ~(allocating : (string, reason) Hashtbl.t)
-    ?(retaining : (string, retain) Hashtbl.t = Hashtbl.create 0) ~opt
+let check ~decls ~(allocating : (string, reason) Hashtbl.t Lazy.t)
+    ?(retaining : (string, retain) Hashtbl.t Lazy.t = lazy (Hashtbl.create 0)) ~opt
     (m : Tir.tir_module)
   : March_errors.Errors.diagnostic list =
+  (* [allocating] / [retaining] are lazy (Contract_pipeline builds them
+     lazily): forced only for a function that carries a NoAlloc policy or a
+     declared obligation, so a program with neither never computes them. *)
   let seen = Hashtbl.create 16 in
   let policy_diags =
     List.filter_map (fun (fd : Tir.fn_def) ->
         let n = fd.Tir.fn_name in
         if not (has_noalloc_policy fd) then None
-        else match Hashtbl.find_opt allocating n with
+        else match Hashtbl.find_opt (Lazy.force allocating) n with
           | None -> None
           | Some reason ->
             let name = display_name n in
@@ -1057,9 +1060,12 @@ let check ~decls ~(allocating : (string, reason) Hashtbl.t)
   policy_diags @
   List.filter_map (fun (fd : Tir.fn_def) ->
       let n = fd.Tir.fn_name in
-      match decl_of decls n, Hashtbl.find_opt allocating n with
-      | Some ({ d_form = Some ((Hard | Warn) as form); _ } as d), Some reason
+      match decl_of decls n with
+      | Some ({ d_form = Some ((Hard | Warn) as form); _ } as d)
         when not (Hashtbl.mem seen d.d_name) ->
+        (match Hashtbl.find_opt (Lazy.force allocating) n with
+         | None -> None
+         | Some reason ->
         Hashtbl.replace seen d.d_name ();
         let name = source_name d.d_name in
         let severity, suffix =
@@ -1076,7 +1082,7 @@ let check ~decls ~(allocating : (string, reason) Hashtbl.t)
           | Some m -> Printf.sprintf "`%s` is in `cap no_alloc` module `%s`" name m
           | None -> Printf.sprintf "`%s` is marked @[no_alloc]" name in
         Some (diag ~severity ~span:d.d_name_span ~code:March_errors.Code.no_alloc
-                (failure_message ~head ~name ~suffix reason))
+                (failure_message ~head ~name ~suffix reason)))
       | _ -> None) m.Tir.tm_fns
   @
   (* @[no_alloc(transient)]: same shape, different question.  A transient
@@ -1086,9 +1092,12 @@ let check ~decls ~(allocating : (string, reason) Hashtbl.t)
   (let seen_t = Hashtbl.create 16 in
    List.filter_map (fun (fd : Tir.fn_def) ->
        let n = fd.Tir.fn_name in
-       match decl_of decls n, Hashtbl.find_opt retaining n with
-       | Some ({ d_form = Some Transient; _ } as d), Some reason
+       match decl_of decls n with
+       | Some ({ d_form = Some Transient; _ } as d)
          when not (Hashtbl.mem seen_t d.d_name) ->
+         (match Hashtbl.find_opt (Lazy.force retaining) n with
+          | None -> None
+          | Some reason ->
          Hashtbl.replace seen_t d.d_name ();
          let msg =
            Printf.sprintf
@@ -1101,7 +1110,7 @@ let check ~decls ~(allocating : (string, reason) Hashtbl.t)
                  d.d_name ]
            | _ -> [] in
          Some (diag ~severity:March_errors.Errors.Error ~span:d.d_name_span
-                 ~code:March_errors.Code.no_alloc_transient ~notes msg)
+                 ~code:March_errors.Code.no_alloc_transient ~notes msg))
        | _ -> None) m.Tir.tm_fns)
 
 (* ── Where the contract is not judged ──────────────────────────────────── *)
