@@ -31,6 +31,11 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The stdlib typecheck cache no longer hashes the whole stdlib AST.** Its key is now
+  the stdlib files' digest (already read to load them), the target and which modules a
+  project shadows, instead of a Marshal of every stdlib declaration on every compile
+  (0.07-0.1 s).
+
 - **Breaking: a bare function type in a public signature captures nothing.** In a public
   `fn`'s written parameter and result types, an arrow (or a type that holds function values)
   written without `needs` now means the set `()`. Passing a function that captures something

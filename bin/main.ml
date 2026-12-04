@@ -310,7 +310,15 @@ let stdlib_module_names = March_driver.Cap_static.stdlib_module_names
     identical to what today's from-scratch combined check would have done
     for stdlib's own portion, not a reduced approximation of it. *)
 let get_stdlib_tc_env ~for_js (stdlib_decls : March_ast.Ast.decl list) =
-  let content_hash = Digest.to_hex (Digest.string (Marshal.to_string stdlib_decls [])) in
+  (* Keyed on what determines [stdlib_decls] (the stdlib load's directory,
+     file digest and target, plus which loaded modules a shadowing filter
+     dropped: [Toolchain.stdlib_decls_identity]), not on a Marshal of the
+     whole AST, which cost 0.07-0.1 s per compile before the cache was even
+     read.  Decls that are not a filtering of the last load fall back to the
+     Marshal digest. *)
+  let content_hash = match stdlib_decls_identity stdlib_decls with
+    | Some h -> h
+    | None -> Digest.to_hex (Digest.string (Marshal.to_string stdlib_decls [])) in
   let home = (try Sys.getenv "HOME" with Not_found -> ".") in
   let cache_dir = Filename.concat home ".cache/march" in
   let short_hash = String.sub content_hash 0 16 in
