@@ -402,8 +402,21 @@ let run_all (names : string list) : (string, (string * run) list) Hashtbl.t =
              let out = f (m ^ ".out") and err = f (m ^ ".err") in
              let out, err =
                if m = "repl" then
+                 (* The REPL alone gets its grant as `--grant`, and a launch
+                    error names its source, so its `march: --grant ...` line
+                    reads as the other runtimes' `march: MARCH_GRANT ...`
+                    against the one .expected (the rest of the line must
+                    still match). *)
+                 let as_env l =
+                   let flag = "march: --grant " in
+                   if String.starts_with ~prefix:flag l then
+                     "march: MARCH_GRANT "
+                     ^ String.sub l (String.length flag) (String.length l - String.length flag)
+                   else l in
                  (repl_program_output out,
-                  String.concat "\n" (List.filter not_timing (String.split_on_char '\n' err)))
+                  String.concat "\n"
+                    (List.map as_env
+                       (List.filter not_timing (String.split_on_char '\n' err))))
                else (out, err) in
              (m, { out; err; code = int_of_string (String.trim (f (m ^ ".code"))) }))
             modes);

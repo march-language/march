@@ -28,3 +28,8 @@ Pinned in `test/test_authority_differential.ml`: `launch_entry` 3 (the REPL, JIT
 interpreter: `repl --grant 'IO.Console('` names `--grant`; a bare trailing `--grant`
 reports the missing value) and 4 (`--grant BAD` with the interpreter and `--jit`; `march
 test --grant IO.Clock` now reads `--grant grants IO.Clock`). Both were red before the fix.
+
+`test/run_cap_conformance.ml` gives the REPL leg its grant as `--grant` and the other four
+runtimes `MARCH_GRANT`, against one `.expected`; it now reads the REPL's leading
+`march: --grant ` as `march: MARCH_GRANT ` before comparing (the rest of the line still
+has to match), which `grant_malformed_launch_error` needed.
