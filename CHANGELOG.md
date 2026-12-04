@@ -31,6 +31,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Compiles skip the allocation analysis when nothing reads it.** The transitive
+  allocating/retaining sets behind `@[no_alloc]` were computed on every compile; they
+  are now computed only for a program with an allocation contract or a `NoAlloc`
+  policy, or for `--report-contracts` and the editor. 0.2-0.9 s off a compile.
 - **`march check` lowers the program once.** When both the allocation-contract pass and
   the capability pass ran, each lowered the whole program and ran the TIR pipeline on it.
   They now share one lowering and one run (native targets, outside `--test`, no

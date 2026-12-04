@@ -16,10 +16,10 @@ type result = {
   vectorize_diags : March_errors.Errors.diagnostic list;
   contract_diags : March_errors.Errors.diagnostic list;
   (** @[no_alloc] verdicts over [final]. *)
-  allocating : (string, Alloc_contract.reason) Hashtbl.t;
+  allocating : (string, Alloc_contract.reason) Hashtbl.t Lazy.t;
   (** The transitive allocating set over [final], by TIR fn name — for the
       LSP lens / quick fix and --report-contracts. *)
-  retaining : (string, Alloc_contract.retain) Hashtbl.t;
+  retaining : (string, Alloc_contract.retain) Hashtbl.t Lazy.t;
   (** The @[no_alloc(transient)] counterpart: functions that hand an
       allocation to something outliving the call. *)
   k_table : Kind.table;
@@ -392,8 +392,11 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
      reasoned against, re-keyed to the final type list ([Kind.rebind]). *)
   Provenance.sweep ~pass:"pipeline-end" tir;
   let k_table = Kind.rebind k0 tir.Tir.tm_types in
-  let allocating = Alloc_contract.allocating_fns ~k_table ~decls tir in
-  let retaining = Alloc_contract.retaining_fns ~k_table ~decls tir in
+  (* Lazy: read only by [Alloc_contract.check] for a declared obligation or a
+     NoAlloc-policy function, and by --report-contracts and the LSP's
+     contract lens.  0.2-0.6 s per compile otherwise spent for nothing. *)
+  let allocating = lazy (Alloc_contract.allocating_fns ~k_table ~decls tir) in
+  let retaining = lazy (Alloc_contract.retaining_fns ~k_table ~decls tir) in
   let contract_diags =
     portable_diags @ Alloc_contract.check ~decls ~allocating ~retaining ~opt tir in
   stamp_tir "alloc-contract" tir;

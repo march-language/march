@@ -9955,7 +9955,8 @@ let test_policy_noalloc_alloc_violation () =
   Alcotest.(check bool) "Alloc_contract sees the allocation" true
     (Hashtbl.mem allocating "process");
   Alcotest.(check bool) "and reports it against the policy" true
-    (March_tir.Alloc_contract.check ~decls:[] ~allocating ~opt:true m <> [])
+    (March_tir.Alloc_contract.check ~decls:[] ~allocating:(Lazy.from_val allocating)
+       ~opt:true m <> [])
 
 let test_policy_noalloc_clean () =
   let m = mk_module [mk_tagged_fn "NoAlloc" (tir_int_lit 42)] in
