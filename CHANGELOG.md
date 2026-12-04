@@ -31,6 +31,11 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Code generation no longer rescans the emitted module for atom calls.** Whether to
+  emit the atom name table was decided by copying and searching the whole module text up
+  to four times (0.2 s on a 21 MB module); the emitter now records it as it writes the
+  calls. The emitted code is unchanged.
+
 - **Breaking: a bare function type in a public signature captures nothing.** In a public
   `fn`'s written parameter and result types, an arrow (or a type that holds function values)
   written without `needs` now means the set `()`. Passing a function that captures something
