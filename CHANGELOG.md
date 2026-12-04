@@ -31,6 +31,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`march check` no longer lowers every program that uses depot.** The check's
+  allocation-contract pass ran a full extra lowering whenever any module in the
+  program (dependencies included) declared a `resource`, as depot does. It now runs
+  without an obligation only when the checked code can reach a parallel combinator
+  (`List.pmap`, `Parallel.*`, `Task.async_stream`) or declares a `NoAlloc` policy
+  type, the only cases it can report on. `march check` of depot's own `lib/` drops
+  from ~9 s to ~3 s.
+
 - **Breaking: a bare function type in a public signature captures nothing.** In a public
   `fn`'s written parameter and result types, an arrow (or a type that holds function values)
   written without `needs` now means the set `()`. Passing a function that captures something

@@ -4882,7 +4882,8 @@ let compile filename =
     List.filter is_user_file
       (March_tir.Contract_pipeline.check_contracts ~type_map
          ~opt:!opt_enabled
-         ~user_decls:user_contract_decls desugared)) in
+         ~user_decls:user_contract_decls
+         ~user_ast:user_only_desugared.March_ast.Ast.mod_decls desugared)) in
   let contract_rejected () =
     List.exists (fun (d : March_errors.Errors.diagnostic) ->
         d.severity = March_errors.Errors.Error) (Lazy.force contract_diags)
@@ -8005,6 +8006,7 @@ let run_check_cmd ?(emit_caps = false) files =
         (March_tir.Contract_pipeline.check_contracts ~type_map:check_type_map
            ~opt:!opt_enabled
            ~user_decls:(March_tir.Alloc_contract.collect (program all_decls))
+           ~user_ast:all_decls
            (program (stdlib_decls @ all_decls)))
     in
     let sev_is sev (d : March_errors.Errors.diagnostic) = d.severity = sev in
