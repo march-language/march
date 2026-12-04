@@ -300,6 +300,9 @@ type ctx = {
      field reads can recover field names at runtime.  See the
      "Record shape registry" section in runtime/march_extras.c. *)
   mutable shape_meta : bool;
+  (* [Llvm_toplevel.emit_atom_show_table] has defined @march_atom_to_string in
+     this ctx's [extra_fns] (it is the only definer); a second call is a no-op. *)
+  mutable atom_table_defined : bool;
   (* Record shape descriptor → (descriptor string global, i32 id-cache global). *)
   rec_shape_globals : (string, string * string) Hashtbl.t;
   (* Constructor-name descriptor for this compilation unit (see
@@ -460,6 +463,7 @@ let make_ctx ?(fast_math=false) ?(pmap_threshold=1024) ?(repl=false) ?(wasm32=fa
   repl;
   wasm32;
   shape_meta = true;
+  atom_table_defined = false;
   rec_shape_globals = Hashtbl.create 16;
   ctor_desc_globals = None;
   ctor_desc_ids = Hashtbl.create 64;
