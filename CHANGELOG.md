@@ -31,6 +31,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`--timings` splits the refinement stage.** It now prints `infer`, `refine`, `div-overflow`
+  and `panic-surface` stamps, so the refinement checker's share of a compile is visible without a
+  patched compiler.
+
 - **Breaking: a bare function type in a public signature captures nothing.** In a public
   `fn`'s written parameter and result types, an arrow (or a type that holds function values)
   written without `needs` now means the set `()`. Passing a function that captures something
