@@ -399,7 +399,7 @@ module.exports = grammar({
 
     type_application: $ => seq(
       field('name', choice($.type_identifier, $.qualified_type)),
-      '(', commaSep1($._type), ')',
+      '(', commaSep1($._type_with_needs), ')',
     ),
 
     // A type named through its module: `Mgrep.Search.MatcherMode.Mode`.
@@ -451,7 +451,7 @@ module.exports = grammar({
 
     variant: $ => seq(
       field('name', choice($.type_identifier, $.atom_literal)),
-      optional(seq('(', commaSep1(choice($._type, $.captured_type)), ')')),
+      optional(seq('(', commaSep1($._type_with_needs), ')')),
     ),
 
     record_type_field: $ => seq(

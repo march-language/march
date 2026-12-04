@@ -91,6 +91,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge fix` migrates a function type inside a type argument.** A parameter such as
+  `fs : List(Int -> Int)` given a capturing closure (`capture_into_pure`) now carries a fix
+  that `forge fix` applies, `fs : List(Int -> Int) needs c` plus `needs c` on the function
+  when its body calls one, instead of help text alone. A capture set written inside a type
+  argument, `List(Int -> Int needs c)`, now parses; it used to be reported as the enclosing
+  `mod` having no matching `end`.
 - **Security: `Tls.set_groups` with only post-quantum groups now requires post-quantum key
   exchange ([#1400](https://github.com/march-language/march/issues/1400)).** The documented
   way to require it, `Tls.set_groups(ctx, ["X25519MLKEM768"])`, only set the offered group

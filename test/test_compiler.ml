@@ -20287,6 +20287,32 @@ end|} in
     Alcotest.(check (option string)) "scope" (Some "/a/") sc
   | _ -> Alcotest.fail "fn f's needs clause did not parse to one scoped entry"
 
+(* A capture set written inside a type argument (ocap 8c-2): it used to be
+   reported as the enclosing `mod` having no matching `end`. *)
+let test_needs_in_type_arg_parses () =
+  let param_ty src =
+    let m = parse_module src in
+    List.find_map (function
+        | March_ast.Ast.DFn (d, _) when d.March_ast.Ast.fn_name.txt = "f" ->
+          (match d.fn_clauses with
+           | { fc_params = March_ast.Ast.FPNamed { param_ty = Some t; _ } :: _; _ } :: _ ->
+             Some (March_ast.Ast.show_ty t)
+           | _ -> None)
+        | _ -> None) m.March_ast.Ast.mod_decls
+  in
+  let bare = param_ty {|mod M do
+  fn f(fs : List(Int -> Int needs c), x : Int) : Int needs c do x end
+end|} in
+  let parened = param_ty {|mod M do
+  fn f(fs : List((Int -> Int needs c)), x : Int) : Int needs c do x end
+end|} in
+  Alcotest.(check bool) "parsed" true (bare <> None);
+  Alcotest.(check (option string)) "same as the parenthesised form" parened bare;
+  let two = param_ty {|mod M do
+  fn f(m : Map(String, Int -> Int needs (c, IO.Console))) do () end
+end|} in
+  Alcotest.(check bool) "a later argument with a set parses" true (two <> None)
+
 let test_scoped_fn_needs_typecheck () =
   (* Accepted: a scoped function bound within the module's needs; scopes
      are run-time limits, so statically the bound is its paths. *)
@@ -20360,6 +20386,7 @@ let launch_request_suite =
       Alcotest.test_case "a nested entry main" `Quick test_launch_request_nested_entry;
       Alcotest.test_case "a missing launch_init fails closed" `Quick test_launch_fails_closed;
       Alcotest.test_case "a scoped fn needs parses" `Quick test_scoped_fn_needs_parses;
+      Alcotest.test_case "a capture set inside a type argument parses" `Quick test_needs_in_type_arg_parses;
       Alcotest.test_case "a scoped fn needs typechecks" `Quick test_scoped_fn_needs_typecheck;
       Alcotest.test_case "main's needs clause is the grant" `Quick test_main_needs_is_the_grant;
       Alcotest.test_case "a scoped fn needs formats" `Quick test_scoped_fn_needs_formats ] )
