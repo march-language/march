@@ -2522,6 +2522,7 @@ let called_syms : (string, unit) Hashtbl.t = Hashtbl.create 64
 let reset_called_syms () = Hashtbl.reset called_syms
 let called_c_symbols () =
   Hashtbl.fold (fun k () acc -> k :: acc) called_syms []
+let called_c_symbol c = Hashtbl.mem called_syms c
 
 (* C symbols a bare user function name must not be emitted as.
 

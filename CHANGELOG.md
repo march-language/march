@@ -31,6 +31,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Code generation no longer rescans the emitted module for atom calls.** Whether to
+  emit the atom name table was decided by copying and searching the whole module text up
+  to four times (0.2 s on a 21 MB module); the emitter now records it as it writes the
+  calls. The emitted code is unchanged.
 - **Compiles skip the allocation analysis when nothing reads it.** The transitive
   allocating/retaining sets behind `@[no_alloc]` were computed on every compile; they
   are now computed only for a program with an allocation contract or a `NoAlloc`

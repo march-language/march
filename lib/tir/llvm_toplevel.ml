@@ -721,26 +721,55 @@ let buffer_contains (b : Buffer.t) (needle : string) : bool =
     march_runtime.c) for a hash its own table lacks before answering
     ":<atom>".  The registry calls each module's pure lookup, never this
     function, so the fallback cannot recurse. *)
+(* The runtime symbols whose calls need the table, as the text search
+   matched them: `call ptr @<sym>`.  Not [march_logger_dispatch]: it returns
+   unit and is emitted as `call void @march_logger_dispatch(`, which the
+   search's `call ptr @march_logger_dispatch(` needle never matched (a program
+   that logs through Logger also calls [march_logger_get_context]); counting it
+   would add the table to a program that calls only the dispatcher
+   (test/native/same_named_builtin_abi_parity: ir-oracle red). *)
+let atom_table_callers = [ "march_atom_to_string"; "march_logger_get_context" ]
+
 let emit_atom_show_table ?(jit = false) ctx =
   let in_module s =
     buffer_contains ctx.Llvm_ctx.buf s
     || buffer_contains ctx.Llvm_ctx.extra_fns s
   in
+  (* The facts, recorded during emission rather than searched for in the
+     finished text (each search copied and scanned the whole module: 0.2 s on
+     a 21 MB module).  A call to a builtin reaches the IR through
+     [Llvm_builtins.mangle_extern], which records the C symbol
+     ([Llvm_builtins.called_c_symbol]); [emit_module] resets that table before emitting, so for
+     the AOT module it says exactly which runtime symbols the code calls.
+     JIT/REPL emitters never reset it, so they keep the text search (their
+     modules are one fragment each), as does a module with a user [extern]
+     bound to one of these C symbols (its calls go through [extern_map], not
+     [mangle_extern]). *)
+  let scan =
+    jit
+    || Hashtbl.fold (fun _ c acc ->
+        acc || List.mem c ("march_logger_dispatch" :: atom_table_callers))
+         ctx.Llvm_ctx.extern_map false in
   (* The C runtime renders an LAtom log field through this table too
      (logvalue_scalar_str, march_runtime.c, via the registration emitted
      below), so a program that logs gets it even when it never calls
      atom_to_string. *)
   let referenced =
-    in_module "call ptr @march_atom_to_string"
-    || in_module "call ptr @march_logger_dispatch("
-    || in_module "call ptr @march_logger_get_context("
-    || (jit && ctx.Llvm_ctx.shape_meta
-        && Hashtbl.length ctx.Llvm_ctx.atom_names > 0)
+    if scan then
+      in_module "call ptr @march_atom_to_string"
+      || in_module "call ptr @march_logger_dispatch("
+      || in_module "call ptr @march_logger_get_context("
+      || (jit && ctx.Llvm_ctx.shape_meta
+          && Hashtbl.length ctx.Llvm_ctx.atom_names > 0)
+    else List.exists Llvm_builtins.called_c_symbol atom_table_callers
   in
   let already_defined =
-    buffer_contains ctx.Llvm_ctx.extra_fns "define internal ptr @march_atom_to_string"
+    ctx.Llvm_ctx.atom_table_defined
+    || (scan && buffer_contains ctx.Llvm_ctx.extra_fns
+                  "define internal ptr @march_atom_to_string")
   in
   if referenced && not already_defined then begin
+    ctx.Llvm_ctx.atom_table_defined <- true;
     (* Pre-seed the atoms the RUNTIME itself produces (the capability plane's
        :ok/:error from march_send_checked/march_revoke_cap) so they render as
        ":ok"/":error" even when the program never writes those literals —

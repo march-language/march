@@ -77,6 +77,8 @@ val builtin_owned_boxed_return : string -> bool
 val builtin_param_llvm_tys : string -> string list option
 val reset_called_syms : unit -> unit
 val called_c_symbols : unit -> string list
+val called_c_symbol : string -> bool
+(** [called_c_symbol c]: [c] is in the [called_c_symbols] set (no list built). *)
 
 (** Declaration from the runtime signature table, keyed by C symbol. *)
 val c_declare_signature : string -> string option
