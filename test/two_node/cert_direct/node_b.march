@@ -46,9 +46,9 @@ mod CertDirectB do
 
   fn main() needs IO do
     let pki = Authority.must(Env.require("PKI"))
-    Process.set_env("MARCH_NODE_CERT", pki ++ "/" ++ me() ++ ".cert")
-    Process.set_env("MARCH_NODE_KEY", pki ++ "/" ++ me() ++ ".key")
-    Process.set_env("MARCH_CLUSTER_OPERATOR_PUBKEY", pki ++ "/operator.pub")
+    Authority.must(Process.set_env("MARCH_NODE_CERT", pki ++ "/" ++ me() ++ ".cert"))
+    Authority.must(Process.set_env("MARCH_NODE_KEY", pki ++ "/" ++ me() ++ ".key"))
+    Authority.must(Process.set_env("MARCH_CLUSTER_OPERATOR_PUBKEY", pki ++ "/operator.pub"))
     match Pair_Run.run_B(me(), "unused-secret", Pair_Run.addrs_from_env(), fn (s, st) -> pair(s, st)) do
       Ok(_) -> println(me() ++ ": Pair closed")
       Err(e) -> println(me() ++ ": Pair: " ++ Pair_Run.error_message(e))

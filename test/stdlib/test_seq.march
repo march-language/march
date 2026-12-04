@@ -691,7 +691,7 @@ end
 describe "from_file_lines" do
   test "reads all lines of a temp file" do
     let path = "/tmp/march_seq_test_lines.txt"
-    File.write(path, "first\nsecond\nthird\n")
+    Authority.must(File.write(path, "first\nsecond\nthird\n"))
     match Authority.must(Seq.from_file_lines(path)) do
     Err(_) -> assert false
     Ok(s) -> assert (Seq.to_list(s) == ["first", "second", "third"])
@@ -707,7 +707,7 @@ describe "from_file_lines" do
 
   test "take respects laziness (small file)" do
     let path = "/tmp/march_seq_test_take.txt"
-    File.write(path, "1\n2\n3\n4\n5\n")
+    Authority.must(File.write(path, "1\n2\n3\n4\n5\n"))
     match Authority.must(Seq.from_file_lines(path)) do
     Err(_) -> assert false
     Ok(s) -> assert (Seq.to_list(Seq.take(s, 2)) == ["1", "2"])
@@ -718,7 +718,7 @@ end
 describe "from_file_chunks" do
   test "yields fixed-size byte chunks" do
     let path = "/tmp/march_seq_test_chunks.txt"
-    File.write(path, "abcdefgh")
+    Authority.must(File.write(path, "abcdefgh"))
     match Authority.must(Seq.from_file_chunks(path, 3)) do
     Err(_) -> assert false
     Ok(s)  -> do

@@ -445,7 +445,7 @@ fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
     Some(p) -> p
     None    ->
       IO.warn("forge notebook: FORGE_NB_INPUT not set")
-      Process.exit(1)
+      Authority.must(Process.exit(1))
       ""
   end
 
@@ -465,7 +465,7 @@ fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
   end
 
   -- Read notebook file
-  match Authority.must(File.read(input_path)) do
+  Authority.must(match Authority.must(File.read(input_path)) do
     Err(msg) ->
       IO.warn("forge notebook: cannot read " ++ input_path ++ ": " ++ msg)
       Process.exit(1)
@@ -508,7 +508,7 @@ fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
         Ok(_) ->
           IO.puts("forge notebook: wrote " ++ output_path)
       end
-  end
+  end)
 end
 
 end

@@ -47,7 +47,7 @@ mod DrainInitiatedB do
       Err(e) -> panic(e)
       Ok(h) ->
         if ClusterNode.await_members(h, 1, 120000) do () else panic("node-b: never joined") end
-        Topology.drain_on_signal(h, 10000, 30000)
+        Authority.must(Topology.drain_on_signal(h, 10000, 30000))
         let _ = Task.async(fn () -> session(h))
         -- The drain exits the process.
         idle()

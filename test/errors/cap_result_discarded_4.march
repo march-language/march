@@ -1,0 +1,9 @@
+mod Main do
+  needs IO.Console, IO.FileWrite
+
+  -- `let _ = ...` is the explicit discard: no warning.
+  fn main() do
+    let _ = File.write("/tmp/march-report.txt", "done\n")
+    println("saved")
+  end
+end

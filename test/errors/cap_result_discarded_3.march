@@ -1,0 +1,9 @@
+mod Main do
+  needs IO.Console, IO.FileWrite
+
+  -- `main`'s own result: a refusal returned from `main` is dropped too.
+  fn main() do
+    println("saving")
+    File.write("/tmp/march-report.txt", "done\n")
+  end
+end

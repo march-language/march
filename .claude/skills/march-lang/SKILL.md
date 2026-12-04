@@ -1036,8 +1036,10 @@ Directly callable without module qualification (built into the evaluator).
 clock (`System.now`, `System.now_ms`, `DateTime.now`), random, `Process.env` and
 friends, spawns (`Task.async`), table opens (`Vault.new/open/whereis`), signals,
 files (`File.read : Result(Result(String, FileError), CapError)`, nested),
-`Socket.connect`, `Dns.resolve`. A call on its own line needs nothing (the
-result is discarded). In a `: ()` function ending in `println(...)`, add a line
+`Socket.connect`, `Dns.resolve`. A `println` on its own line needs nothing (the
+result is discarded); any other operation written as a statement, or returned
+from `main`, warns `cap_result_discarded` (fix: `Authority.must(...)`; silence
+with `let _ = ...`). In a `: ()` function ending in `println(...)`, add a line
 `()`; where the value is needed write `Authority.must(e)` (panics on a refusal)
 or match it. The diagnostic is `cap_result_unhandled`; `forge fix` applies the
 fix. Using a handle (`Vault.set`, socket send/recv) is not an operation.

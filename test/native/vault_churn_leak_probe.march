@@ -136,7 +136,7 @@ mod Main do
 
   pfn ns(i : Int, stop : Int) : () do
     if i >= stop do () else
-      Vault.ns_set("vault_churn_ns", "n", mk(i))
+      Authority.must(Vault.ns_set("vault_churn_ns", "n", mk(i)))
       let _ : Option(Rec) = Authority.must(Vault.ns_get("vault_churn_ns", "n"))
       ns(i + 1, stop)
     end

@@ -591,6 +591,7 @@ let not_static =
     ("cap_narrow_retired", "ocap phase 7b retirement check inside the typechecker every mode runs; test/errors/cap_param_retired_*");
     ("cap_needs", "the body-scan check inside the typechecker every mode runs; test/errors/cap_needs_*");
     ("cap_param_retired", "ocap phase 7b retirement check inside the typechecker every mode runs; test/errors/cap_param_retired_*");
+    ("cap_result_discarded", "a warning from the typechecker every mode runs; test/errors/cap_result_discarded_*");
     ("cap_result_unhandled", "a type mismatch reported by the typechecker every mode runs; test/errors/cap_result_unhandled_*");
   ]
 

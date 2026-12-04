@@ -148,7 +148,7 @@ mod SteadyStateRing do
     println("BUCKET 16 " ++ int_to_string(c16))
     println("BUCKET 17 " ++ int_to_string(c17))
     println("END")
-    System.exit(0)
+    Authority.must(System.exit(0))
     ()
   end
 

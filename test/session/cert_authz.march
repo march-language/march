@@ -151,7 +151,7 @@ mod CertAuthz do
   pfn invites(net : Net, id : String) : Int do Vault.get_or(net.meta, "sent SessionAP.Invite to " ++ id, 0) end
 
   fn main() needs IO do
-    Process.set_env("MARCH_SESSION_CONNECT_MS", "3000")
+    Authority.must(Process.set_env("MARCH_SESSION_CONNECT_MS", "3000"))
 
     -- SessionAP.authorize, pure.
     let ok = cert("x", ["Checkout.Ledger:offer", "Checkout.Client:initiate"])

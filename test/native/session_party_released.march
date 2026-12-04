@@ -57,7 +57,7 @@ mod Main do
     let per = (live_allocs() - a0) / 20
     println("sessions failed: " ++ int_to_string(bad))
     println("objects left per session under 120: " ++ bool_to_string(per < 120))
-    Process.exit(0)
+    Authority.must(Process.exit(0))
     ()
   end
 end

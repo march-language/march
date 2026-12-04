@@ -118,7 +118,7 @@ mod UpgradeTraffic do
       Authority.ignore(println("upgrade traffic: all checks passed"))
     else
       println("upgrade traffic: FAILED")
-      Process.exit(1)
+      Authority.must(Process.exit(1))
       ()
     end
   end

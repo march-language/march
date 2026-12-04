@@ -112,7 +112,7 @@ mod CertDowngradeAfterRestart do
         println("release 4 (a certificate from before ordered serials): ok=" ++ to_string(f.ok) ++ " " ++ f.detail)
         show_cert(node, "at the end")
         ClusterNode.stop(node)
-        System.exit(0)
+        Authority.must(System.exit(0))
         ()
     end
   end

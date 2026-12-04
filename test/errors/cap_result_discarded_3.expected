@@ -1,0 +1,20 @@
+exit: 0
+-- WARNING: CAPABILITY -- errors/cap_result_discarded_3.march
+
+`main` returns this capability operation's result, so a refusal is silently dropped. [cap_result_discarded]
+
+7 |     File.write("/tmp/march-report.txt", "done\n")
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Handle the refusal (`match`, `let?`), write `Authority.must(...)` to panic if the operation is refused, or `let _ = ...` to discard it on purpose.
+
+    fix (`forge fix` applies it):
+
+7 -     File.write("/tmp/march-report.txt", "done\n")
+7 +     Authority.must(File.write("/tmp/march-report.txt", "done\n"))
+
+    run `march --explain cap_result_discarded`
+
+
+
+after fix: exit 0

@@ -1,0 +1,20 @@
+exit: 0
+-- WARNING: CAPABILITY -- errors/cap_result_discarded_2.march
+
+This capability operation's result is discarded, so a refusal is silently dropped. [cap_result_discarded]
+
+8 |     Actor.unregister("logger")
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Handle the refusal (`match`, `let?`), write `Authority.must(...)` to panic if the operation is refused, or `let _ = ...` to discard it on purpose.
+
+    fix (`forge fix` applies it):
+
+8 -     Actor.unregister("logger")
+8 +     Authority.must(Actor.unregister("logger"))
+
+    run `march --explain cap_result_discarded`
+
+
+
+after fix: exit 0
