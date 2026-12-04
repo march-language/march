@@ -31,6 +31,11 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Compiles skip the allocation analysis when nothing reads it.** The transitive
+  allocating/retaining sets behind `@[no_alloc]` were computed on every compile; they
+  are now computed only for a program with an allocation contract or a `NoAlloc`
+  policy, or for `--report-contracts` and the editor. 0.2-0.9 s off a compile.
+
 - **Breaking: a bare function type in a public signature captures nothing.** In a public
   `fn`'s written parameter and result types, an arrow (or a type that holds function values)
   written without `needs` now means the set `()`. Passing a function that captures something

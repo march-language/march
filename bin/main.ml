@@ -5617,8 +5617,8 @@ let compile filename =
       let cands =
         March_tir.Alloc_contract.generation_candidates
           ~decls:contract_decls
-          ~allocating:pipe.March_tir.Contract_pipeline.allocating
-          ~retaining:pipe.March_tir.Contract_pipeline.retaining
+          ~allocating:(Lazy.force pipe.March_tir.Contract_pipeline.allocating)
+          ~retaining:(Lazy.force pipe.March_tir.Contract_pipeline.retaining)
           ~globs ~is_user tir
       in
       List.iter (fun ((d : March_tir.Alloc_contract.decl_info), form) ->
