@@ -610,6 +610,33 @@ let stdlib_source_hash ?(for_js=false) () =
     let hash = Digest.to_hex (Digest.string (Buffer.contents buf)) in
     Some (stdlib_dir, hash, paths)
 
+(** The last [load_stdlib] result in this process, with what determines it:
+    the stdlib directory, the content digest of its files, and [for_js] (the
+    compiler build is fixed for the process).  [stdlib_decls_identity] uses it
+    to key caches on the load instead of marshalling the decls. *)
+let last_stdlib_load : (string * March_ast.Ast.decl list) option ref = ref None
+
+(** A digest that determines [decls] when they are the last [load_stdlib]
+    result or a filtering of it (the callers drop shadowed modules), checked
+    element by element by physical identity: the load's identity plus the
+    positions dropped.  [None] for anything else. *)
+let stdlib_decls_identity (decls : March_ast.Ast.decl list) : string option =
+  match !last_stdlib_load with
+  | None -> None
+  | Some (ident, loaded) ->
+    let rec go i loaded passed dropped =
+      match loaded, passed with
+      | _, [] ->
+        Some (List.rev_append dropped (List.mapi (fun k _ -> i + k) loaded))
+      | l :: ls, p :: ps when l == p -> go (i + 1) ls ps dropped
+      | _ :: ls, _ -> go (i + 1) ls passed (i :: dropped)
+      | [], _ :: _ -> None
+    in
+    Option.map (fun dropped ->
+        Digest.to_hex (Digest.string
+          (ident ^ "\x00" ^ String.concat "," (List.map string_of_int dropped))))
+      (go 0 loaded decls [])
+
 (** Load all stdlib modules and return their declarations, to be
     prepended to the user module before evaluation.
     Uses a content-hash-keyed cache of parsed+desugared ASTs. *)
@@ -670,6 +697,8 @@ let load_stdlib ?(for_js=false) () =
        [March_ast.Refine_msg]'s table, so the stdlib's entries are stored
        beside the decls and put back on a hit. *)
     let stdlib_paths = List.map (Filename.concat stdlib_dir) file_list in
+    let load_ident =
+      String.concat "\x00" [ stdlib_dir; source_hash; string_of_bool for_js ] in
     (* Cache hit: unmarshal parsed ASTs *)
     match (try
       if Sys.file_exists cache_path then begin
@@ -683,6 +712,7 @@ let load_stdlib ?(for_js=false) () =
     | Some (decls, refine_msgs) ->
       March_ast.Refine_msg.restore ~files:stdlib_paths refine_msgs;
       March_typecheck.Typecheck_builtins.note_stdlib_decls decls;
+      last_stdlib_load := Some (load_ident, decls);
       decls
     | None ->
       (* Cache miss: parse all files, then cache *)
@@ -707,6 +737,7 @@ let load_stdlib ?(for_js=false) () =
          `march test`, `march check`, the REPL and its JIT, warm-cache) loads
          it here. *)
       March_typecheck.Typecheck_builtins.note_stdlib_decls decls;
+      last_stdlib_load := Some (load_ident, decls);
       decls
 
 (* BLAKE3 for the runtime .so (march_blake3.c, which march_reload.c uses to

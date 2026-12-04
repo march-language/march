@@ -31,6 +31,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The stdlib typecheck cache no longer hashes the whole stdlib AST.** Its key is now
+  the stdlib files' digest (already read to load them), the target and which modules a
+  project shadows, instead of a Marshal of every stdlib declaration on every compile
+  (0.07-0.1 s).
 - **Code generation no longer rescans the emitted module for atom calls.** Whether to
   emit the atom name table was decided by copying and searching the whole module text up
   to four times (0.2 s on a 21 MB module); the emitter now records it as it writes the
