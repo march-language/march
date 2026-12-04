@@ -29,9 +29,8 @@ the emitter are unchanged.
 
 `--timings`, `test/stdlib/test_dataframe.march` compiled cold (fresh HOME and
 cwd, interleaved): `opt` -> `alloc-contract` 1.07-1.11 s before, 0.20-0.21 s
-after. (That run's absolute stamps came from a different stdlib copy, see the
-note in `specs/plans/incremental-codegen-cas-baseline-4.md` §18; the step
-itself does not depend on it.)
+after. (The absolute stamps of that run came from a compiler reading a stale staged stdlib copy;
+the step's own cost does not depend on it.)
 
 ## Tests
 
