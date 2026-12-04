@@ -335,17 +335,115 @@ void *march_tls_server_ctx(void *cert_file, void *key_file, void *ca_file,
     return make_ok_int((int64_t)(uintptr_t)ctx);
 }
 
+/* ── Post-quantum-required contexts (issue #1400) ─────────────────────── *
+ *
+ * A group list in which every group is an ML-KEM group (its name contains
+ * "MLKEM", any case: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024,
+ * MLKEM768, ...) makes the context PQ-REQUIRED.  The group list alone does not
+ * enforce that: TLS 1.2 RSA (and finite-field DHE) key exchange ignores the
+ * group list, so a peer that offers only TLS 1.2 could still agree on a
+ * classical exchange.  A PQ-required context therefore
+ *   1. has its minimum protocol version raised to TLS 1.3, where every
+ *      handshake key exchange draws from the group list, and
+ *   2. has march_tls_connect / march_tls_accept check, once per completed
+ *      handshake, that the negotiated group is an ML-KEM group (OpenSSL only
+ *      negotiates a group from the context's list, which is all ML-KEM);
+ *      anything else (no group at all, as in a PSK-only resumption) is shut
+ *      down and returned as Err.
+ * A later set_groups with a list that is not ML-KEM-only lifts both again and
+ * restores the minimum version the context had before.
+ *
+ * The flag lives in the context's ex_data: NULL = not PQ-required, otherwise
+ * (previous minimum version + 1), so it needs no allocation and no free. */
+
+static int g_pq_ex_index = -1;
+static pthread_once_t g_pq_ex_once = PTHREAD_ONCE_INIT;
+static void pq_ex_init(void) {
+    g_pq_ex_index = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL, NULL);
+}
+static int pq_ex_index(void) {
+    pthread_once(&g_pq_ex_once, pq_ex_init);
+    return g_pq_ex_index;
+}
+
+/* 1 if the group name [name] (length [n]) names an ML-KEM group. */
+static int group_is_mlkem(const char *name, size_t n) {
+    for (size_t i = 0; i + 5 <= n; i++) {
+        if ((name[i]   | 0x20) == 'm' && (name[i+1] | 0x20) == 'l' &&
+            (name[i+2] | 0x20) == 'k' && (name[i+3] | 0x20) == 'e' &&
+            (name[i+4] | 0x20) == 'm') return 1;
+    }
+    return 0;
+}
+
+/* 1 if every group the OpenSSL group list [g] adds is an ML-KEM group (and it
+ * adds at least one).  Separators are ':' and the OpenSSL 3.5 tuple '/'; the
+ * '?' (ignore if unknown) and '*' (send a key share) prefixes are skipped; a
+ * '-' entry removes a group, so it adds nothing.  Any other entry, including
+ * DEFAULT, makes the list not ML-KEM-only. */
+static int groups_all_mlkem(const char *g) {
+    int added = 0;
+    while (*g) {
+        const char *end = g;
+        while (*end && *end != ':' && *end != '/') end++;
+        const char *t = g;
+        while (t < end && (*t == '?' || *t == '*')) t++;
+        if (t < end && *t != '-') {
+            if (!group_is_mlkem(t, (size_t)(end - t))) return 0;
+            added = 1;
+        }
+        g = *end ? end + 1 : end;
+    }
+    return added;
+}
+
+/* Called once per successful handshake.  NULL if [ssl] may be returned, else
+ * the reason to refuse it. */
+static const char *pq_required_violation(SSL *ssl) {
+    if (!SSL_CTX_get_ex_data(SSL_get_SSL_CTX(ssl), pq_ex_index())) return NULL;
+    int nid = SSL_get_negotiated_group(ssl);
+    const char *name = nid ? SSL_group_to_name(ssl, nid) : NULL;
+    if (name && group_is_mlkem(name, strlen(name))) return NULL;
+    return "post-quantum key exchange required, but the handshake did not "
+           "negotiate an ML-KEM group";
+}
+
+static void tls_shutdown_quiet(SSL *ssl);
+
 /* Replace a context's key-exchange groups with [groups], an OpenSSL group
  * list ("X25519MLKEM768:X25519", "X25519", ...).  An unknown name, or one the
- * linked OpenSSL lacks, is an Err and leaves the context as it was. */
+ * linked OpenSSL lacks, is an Err and leaves the context as it was.  An
+ * ML-KEM-only list makes the context PQ-required (see above). */
 void *march_tls_ctx_set_groups(int64_t ctx_handle, void *groups) {
     if (!ctx_handle) return make_err("set_groups: no context");
     SSL_CTX *ctx = (SSL_CTX *)(uintptr_t)ctx_handle;
     const char *g = ms_cstr(groups);
     if (!g || g[0] == '\0') return make_err("set_groups: empty group list");
+    int pq_only = groups_all_mlkem(g);
+    void *was = SSL_CTX_get_ex_data(ctx, pq_ex_index());
+    if (pq_only && !was) {
+        /* Raise the floor first, so a failure leaves the context unchanged. */
+        long prev = SSL_CTX_get_min_proto_version(ctx);
+        if (prev < TLS1_3_VERSION
+            && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION) != 1) {
+            const char *e = ossl_error();
+            return make_err(e && e[0] ? e : "set_groups: cannot require TLS 1.3");
+        }
+        if (SSL_CTX_set1_groups_list(ctx, g) != 1) {
+            const char *e = ossl_error();
+            (void)SSL_CTX_set_min_proto_version(ctx, (int)prev);
+            return make_err(e && e[0] ? e : "set_groups: unsupported group list");
+        }
+        SSL_CTX_set_ex_data(ctx, pq_ex_index(), (void *)(intptr_t)(prev + 1));
+        return make_ok_int(0);
+    }
     if (SSL_CTX_set1_groups_list(ctx, g) != 1) {
         const char *e = ossl_error();
         return make_err(e && e[0] ? e : "set_groups: unsupported group list");
+    }
+    if (!pq_only && was) {
+        (void)SSL_CTX_set_min_proto_version(ctx, (int)((intptr_t)was - 1));
+        SSL_CTX_set_ex_data(ctx, pq_ex_index(), NULL);
     }
     return make_ok_int(0);
 }
@@ -518,6 +616,12 @@ void *march_tls_connect(int64_t fd, int64_t ctx_handle, void *hostname) {
         SSL_free(ssl);
         return r;
     }
+    const char *pq = pq_required_violation(ssl);
+    if (pq) {
+        tls_shutdown_quiet(ssl);
+        SSL_free(ssl);
+        return make_err(pq);
+    }
 
     return make_ok_int((int64_t)(uintptr_t)ssl);
 }
@@ -540,6 +644,12 @@ void *march_tls_accept(int64_t fd, int64_t ctx_handle) {
         void *r = timed_out ? make_err(MARCH_RECV_TIMEOUT_MSG) : tls_ssl_error(ssl, err, "SSL_accept failed");
         SSL_free(ssl);
         return r;
+    }
+    const char *pq = pq_required_violation(ssl);
+    if (pq) {
+        tls_shutdown_quiet(ssl);
+        SSL_free(ssl);
+        return make_err(pq);
     }
 
     return make_ok_int((int64_t)(uintptr_t)ssl);
