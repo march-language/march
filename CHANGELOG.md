@@ -44,6 +44,19 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **A `let` bound to a call no longer gets a polymorphic type (may break code).** When a
+  block `let` binds a non-function value computed by a call, such as `let xs = mk()` or
+  `let es = record_entries(r)`, it now has one type, taken from its uses. Before, each use
+  could pick a different type. Using it at two types is now a `type_mismatch`: for example,
+  `Cons(1, xs)` and `Cons("a", xs)` with the same `xs`. One case passes the checker and
+  goes wrong at run time. `record_entries` returns a single list, so all its values share
+  one type. Reading a `Bool` field and a `String` field from the same list now gives both
+  the same type. If the values only reach `to_string` or `==`, nothing reports an error and
+  the program misreads them. (depot's `create_index` read `unique` and `name` this way; fixed
+  in depot 0.4.1.) To fix: read each field with `record_get(r, "field")`, or call the producer
+  once for each type. Functions, literals, variables, lambdas and constructors are still
+  generalized.
+
 - **The compiler's major GC runs less often.** It starts with `space_overhead` 200 instead of
   OCaml's 120: 3-4% faster compiles and checks, for 4-26% more peak memory.
   `OCAMLRUNPARAM=o=120` restores the old pacing.
