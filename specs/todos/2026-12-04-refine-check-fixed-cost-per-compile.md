@@ -51,9 +51,10 @@ callers are not attributed): polymorphic `compare_val` 12%, `caml_hash` 8%, GC m
 `compare` on structured keys (spans, strings) spread across many passes, not one hot loop.
 A profile with frame pointers (`ocaml-option-fp` switch) would name them.
 
-**`--check` only:** `Cap_static.check_program` (9%) and `Contract_pipeline` (7%) call
-`Lower.lower_module` without `~lazy_bodies`, so a `--check` lowers the whole stdlib eagerly.
-`--compile` lowers lazily (`2026-11-26-lazy-stdlib-lowering.md`).
+**`--check` only:** `Cap_static.check_program` (9%) and `Contract_pipeline` (7%) called
+`Lower.lower_module` without `~lazy_bodies`, so a `--check` lowered the whole stdlib eagerly.
+Fixed 2026-12-05 (`specs/progress/2026-12-05-check-lazy-stdlib-lowering.md`): `--check` now
+lowers lazily, as `--compile` does. The refinement pass's own cost above is unchanged.
 
 Ideas, unmeasured:
 - Cache the prewalk's stdlib-only results next to the stdlib tcenv cache (same key: the
