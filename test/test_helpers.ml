@@ -2575,6 +2575,82 @@ let seed_vc_cache dir =
     Out_channel.with_open_bin p (fun oc -> output_string oc data))
     (vc_seed_files ())
 
+(* ── Stdlib type-environment seed for fresh test HOMEs ────────────────────
+   The compiler caches the stdlib's parsed AST and its typechecked environment
+   under $HOME/.cache/march (bin/main.ml [get_stdlib_tc_env]:
+   stdlib_tcenv_cli_<compiler build id>_<stdlib identity>.bin, and
+   stdlib_ast_*.bin).  A test that runs the compiler under a private, empty
+   HOME, which most CLI-driving cases do for isolation, therefore rebuilds
+   both on its first invocation: ~2 s of a ~3.9 s `--check` of a small program
+   (measured 2026-12-04: 1.7 s warm HOME, 3.9 s empty HOME).
+
+   [seed_tcenv_cache home] copies those files into [home]/.cache/march.  They
+   are produced once per process by the compiler under test (a `--check` of an
+   empty module in a private directory and HOME), so what lands in a test's
+   HOME is exactly what a cold run of that compiler would have written there.
+   The compiler still decides whether to use a file: both names carry the
+   compiler build id and the stdlib identity, so a file for another compiler
+   or another stdlib (a test that points MARCH_STDLIB elsewhere) is simply not
+   found and the run goes cold, as before.  Existing files are never
+   overwritten.
+
+   Tests ABOUT the cache or cold start (test_tcenv_cli_cache, anything asserting
+   on a miss, on what gets created, or on HOME's contents) must not call this.
+   MARCH_TEST_TCENV_SEED=0 turns it off, for checking that a cold run agrees. *)
+let tcenv_seed_mu = Mutex.create ()
+let tcenv_seed : string option option ref = ref None  (* Some None: computed, none *)
+
+let tcenv_seed_dir () =
+  Mutex.protect tcenv_seed_mu @@ fun () ->
+  match !tcenv_seed with
+  | Some s -> s
+  | None ->
+    let exe = Filename.concat (Filename.dirname Stdlib.Sys.executable_name) "../bin/main.exe" in
+    let s =
+      if Stdlib.Sys.getenv_opt "MARCH_TEST_TCENV_SEED" = Some "0" || not (Stdlib.Sys.file_exists exe) then None
+      else begin
+        let dir = Filename.temp_dir "tcenv_seed" "" in
+        let home = Filename.concat dir "home" in
+        Unix.mkdir home 0o755;
+        Out_channel.with_open_bin (Filename.concat dir "seed.march") (fun oc ->
+          output_string oc "mod TcenvSeed do\n  fn main() : Int do 0 end\nend\n");
+        let rc = Sys.command (Printf.sprintf
+          "cd %s && env -u MARCH_REFINE_Z3_LOG -u MARCH_REFINE_RLIMIT_LOG -u MARCH_REFINE_Z3_ERRORS \
+           HOME=%s %s --check seed.march > /dev/null 2>&1"
+          (Filename.quote dir) (Filename.quote home) (Filename.quote exe)) in
+        let cache = List.fold_left Filename.concat home [ ".cache"; "march" ] in
+        if rc = 0 && Stdlib.Sys.file_exists cache then begin
+          at_exit (fun () -> try test_remove_tree dir with _ -> ());
+          Some cache
+        end
+        else begin (try test_remove_tree dir with _ -> ()); None end
+      end
+    in
+    tcenv_seed := Some s;
+    s
+
+let copy_file_to src dst =
+  let tmp = Printf.sprintf "%s.%d.seedtmp" dst (Unix.getpid ()) in
+  In_channel.with_open_bin src (fun ic ->
+    Out_channel.with_open_bin tmp (fun oc -> Out_channel.output_string oc (In_channel.input_all ic)));
+  Unix.rename tmp dst
+
+let seed_tcenv_cache home =
+  match tcenv_seed_dir () with
+  | None -> ()
+  | Some seed ->
+    let dst = List.fold_left Filename.concat home [ ".cache"; "march" ] in
+    let rec copy rel =
+      let s = if rel = "" then seed else Filename.concat seed rel in
+      let d = if rel = "" then dst else Filename.concat dst rel in
+      if Stdlib.Sys.is_directory s then begin
+        test_mkdir_p d;
+        Array.iter (fun n -> copy (if rel = "" then n else Filename.concat rel n)) (Stdlib.Sys.readdir s)
+      end
+      else if not (Stdlib.Sys.file_exists d) then copy_file_to s d
+    in
+    copy ""
+
 (* ── Alcotest groups in parallel processes ────────────────────────────────
    [run_groups name groups] is [Alcotest.run name groups], except that with
    MARCH_TEST_PROCS=N (N > 1) it runs each group in its own child process

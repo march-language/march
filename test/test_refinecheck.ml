@@ -14109,6 +14109,10 @@ let write_march_fixture (src_text : string) : string =
 let run_march_on_env ?cwd (env : (string * string) list) (args : string list) (path : string)
     : int * string * string =
   require_refine_audit_compiler ();
+  (* A private HOME starts with the stdlib's cached type environment, as a
+     cold run of this compiler would have built it (MARCH_TEST_TCENV_SEED=0
+     turns that off). *)
+  Option.iter Test_helpers.seed_tcenv_cache (List.assoc_opt "HOME" env);
   let out = Filename.temp_file "refine_audit" ".out" in
   let err = Filename.temp_file "refine_audit" ".err" in
   let env_prefix =
@@ -25660,6 +25664,7 @@ let march_exe_rel () = Filename.concat (Filename.dirname Sys.executable_name) ".
 let run_cli args src =
   with_temp_root "infercli" (fun dir ->
       Test_helpers.seed_vc_cache dir;
+      Test_helpers.seed_tcenv_cache dir;
       let f = Filename.concat dir "m.march" in
       Out_channel.with_open_bin f (fun oc -> output_string oc src);
       let out = Filename.concat dir "out.txt" in
@@ -25671,6 +25676,7 @@ let run_cli args src =
       (code, In_channel.with_open_bin out In_channel.input_all))
 
 let run_cli_in ?(env = "") dir args =
+  Test_helpers.seed_tcenv_cache dir;
   let out = Filename.concat dir "out.txt" in
   let cmd =
     Printf.sprintf "cd %s && %s HOME=%s %s %s m.march > %s 2>&1" (Filename.quote dir) env (Filename.quote dir)
