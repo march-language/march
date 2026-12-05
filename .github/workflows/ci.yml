@@ -1247,6 +1247,82 @@ jobs:
         timeout-minutes: 10
         run: LAZY_GATE_FLAGS=--stdlib-source scripts/lazy-lower-gate.sh -w "$RUNNER_TEMP/lazy-lower-gate-demo" demo/*.march
 
+  # The whole-pass refinement skip (specs/progress/2026-12-05-refine-skip-
+  # when-nothing-to-check.md) must not change what `march --check` prints:
+  # every program of the corpus is checked with and without
+  # MARCH_REFINE_SKIP=0 and the output must be identical.  The skip's decision
+  # is syntactic, so it can only start to miss an obligation when the
+  # refinement checker changes: this runs where refine-agreement-gate says the
+  # checker or the z3 pin changed (pushes to main, and pull requests touching
+  # lib/refine/ or lib/refinecheck/), in two shards.  Needs the pinned z3 (the
+  # skip is off without a healthy one) but no OCaml toolchain: it runs the
+  # ocaml-build exe.  Measured locally (2026-12-05): ~1,900 programs, about
+  # 2 CPU-hours; ~15 min per shard on a 4-vCPU runner.
+  refine-skip-gate:
+    needs: [ocaml-build, refine-agreement-gate]
+    if: needs.refine-agreement-gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the apt mirror
+        uses: ./.github/actions/apt-mirror-fallback
+
+      - name: Install system dependencies (blake3, the compiler's only runtime .so)
+        run: |
+          sudo apt-get install -y libbrotli-dev libzstd-dev llvm-dev
+          git clone --depth 1 https://github.com/BLAKE3-team/BLAKE3.git /tmp/blake3
+          cd /tmp/blake3/c
+          gcc -O2 -shared -fPIC -o libblake3.so \
+            blake3.c blake3_dispatch.c blake3_portable.c \
+            blake3_sse2_x86-64_unix.S blake3_sse41_x86-64_unix.S \
+            blake3_avx2_x86-64_unix.S blake3_avx512_x86-64_unix.S
+          sudo cp libblake3.so /usr/local/lib/libblake3.so
+          sudo ldconfig
+
+      # The pinned z3, from the cache march-setup fills (same key); built
+      # only on a miss, as march-setup does.
+      - name: Restore the pinned z3
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/march-z3
+          key: z3-${{ runner.os }}-${{ runner.arch }}-release-${{ hashFiles('z3.version', 'scripts/install-z3.sh') }}
+      - name: Put the pinned z3 on PATH (built on a cache miss)
+        timeout-minutes: 30
+        run: |
+          mkdir -p "$HOME/.cache/march-z3"
+          if [ ! -x "$HOME/.cache/march-z3/z3" ]; then
+            docker run --rm -v "$PWD:/work:ro" -v "$HOME/.cache/march-z3:/out" -w /work alpine:3.21 \
+              sh -euc 'apk add --no-cache bash build-base cmake python3 curl >/dev/null && bash scripts/install-z3.sh /out --static'
+          fi
+          "$HOME/.cache/march-z3/z3" --version
+          echo "$HOME/.cache/march-z3" >> "$GITHUB_PATH"
+
+      - name: Download prebuilt exes
+        uses: actions/download-artifact@v8
+        with:
+          name: ocaml-build-exes-ubuntu-24.04-${{ github.run_id }}
+          path: _build/default
+      - name: Restore exec bits (the artifact zip does not preserve them)
+        run: |
+          f=_build/default/bin/main.exe
+          [ -f "$f" ] || { echo "::error::$f missing from the ocaml-build artifact"; exit 1; }
+          chmod +x "$f"
+
+      - name: Self-test (the gate must go RED on a real difference)
+        if: matrix.shard == 1
+        timeout-minutes: 5
+        run: scripts/refine-skip-gate.sh --self-test
+
+      - name: Refinement-skip identity gate (shard ${{ matrix.shard }}/2)
+        timeout-minutes: 40
+        run: scripts/refine-skip-gate.sh --shard ${{ matrix.shard }}/2 -w "$RUNNER_TEMP/refine-skip-gate"
+
   # Differential-oracle CI (test/test_properties.ml's "oracle: interp = compiled"
   # group, ~1090 QCheck-generated compile-vs-interpret comparisons). This is NOT
   # wired into `dune runtest`'s Test step above: MARCH_BIN isn't set there, so

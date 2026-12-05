@@ -11346,6 +11346,61 @@ let stdlib_skip_suite =
         Alcotest.(check int) "nothing skipped under --refine-audit" 0 r.sr_skipped)
   ]
 
+(* ── Whole-pass skip (Refine_check.nothing_to_check) ─────────────────────
+   Under the stdlib-body skip's conditions, a program that gives the pass
+   nothing to check skips it whole.  These pin the decision on each kind of
+   thing that must keep the pass on, that an ordinary program is skipped, and
+   that skipping changes no diagnostic.  scripts/refine-skip-gate.sh checks
+   the same claim over the test corpus with the real driver. *)
+let whole_skip_why (src : string) : string option =
+  let m = March_desugar.Desugar.desugar_module (parse src) in
+  let listmod, list_path = Lazy.force stdlib_list_mod in
+  let prelude_decls, prelude_path = Lazy.force stdlib_prelude_decls in
+  let decls = (listmod :: prelude_decls) @ m.March_ast.Ast.mod_decls in
+  March_refinecheck.Refine_check.nothing_to_check
+    ~is_user:(fun f -> f <> list_path && f <> prelude_path) decls
+
+let whole_skip_plain =
+  "mod Plain do\n\
+  \  fn total(xs : List(Int)) : Int do List.fold_left(xs, 0, fn (a, x) -> a + x) end\n\
+  \  @[deprecated(\"use total\")]\n\
+  \  fn sum(xs : List(Int)) : Int do total(List.map(xs, fn x -> x * 2)) end\n\
+  \  fn main() : Int do sum([1, 2, 3]) end\n\
+   end\n"
+
+let whole_skip_suite =
+  let keeps name src =
+    Alcotest.test_case ("kept on: " ^ name) `Quick (fun () ->
+        match whole_skip_why src with
+        | Some _ -> ()
+        | None -> Alcotest.failf "the pass would be skipped on a program with %s" name)
+  in
+  let wrap body = "mod Keep do\n" ^ body ^ "  fn main() : Int do 0 end\nend\n" in
+  [ Alcotest.test_case "an ordinary program is skipped" `Quick (fun () ->
+        match whole_skip_why whole_skip_plain with
+        | None -> ()
+        | Some why -> Alcotest.failf "not skipped: %s" why)
+  ; keeps "a refined parameter" (wrap "  fn pos(n : {Int | _ > 0}) : Int do n end\n")
+  ; keeps "a refined return" (wrap "  fn inc(n : Int) : {Int | _ > n} do n + 1 end\n")
+  ; keeps "a refined let" (wrap "  fn f(n : Int) : Int do\n    let m : {Int | _ >= 0} = 3\n    m\n  end\n")
+  ; keeps "an assert" (wrap "  fn f(n : Int) : Int do\n    assert n > 0\n    n\n  end\n")
+  ; keeps "a call to a stdlib function with a precondition"
+      (wrap "  fn f(xs : List(Int)) : Int do List.head(xs) end\n")
+  ; keeps "that function passed as a value"
+      (wrap "  fn f(xss : List(List(Int))) : List(Int) do List.map(xss, List.head) end\n")
+  ; keeps "a proof attribute" (wrap "  @[decreases(n)]\n  fn f(n : Int) : Int do if n <= 0 do 0 else f(n - 1) end end\n")
+  ; keeps "a `cap` declaration" "mod Keep do\n  cap no_panic\n  fn main() : Int do 0 end\nend\n"
+  ; Alcotest.test_case "skipping it changes no diagnostic" `Quick (fun () ->
+        let diags () = (skip_run ~hide:hide_stdlib whole_skip_plain).sr_user_diags in
+        let skipped = diags () in
+        let saved = Sys.getenv_opt "MARCH_REFINE_SKIP" in
+        Unix.putenv "MARCH_REFINE_SKIP" "0";
+        let full =
+          Fun.protect ~finally:(fun () -> Unix.putenv "MARCH_REFINE_SKIP" (Option.value saved ~default:"")) diags
+        in
+        Alcotest.(check (list string)) "user diagnostics identical" full skipped)
+  ]
+
 (* ── The machine-wide VC tier (Refine.discharge, $HOME/.march/cas/vc) ─────
    A query asked while checking stdlib code is also looked up in, and stored
    to, the tier under HOME, so a second project with an empty VC cache gets
@@ -31149,6 +31204,7 @@ let () =
       ("no-panic-syntactic-fallback", syntactic_fallback_suite);
       ("fn-local-counters", fn_local_counter_suite);
       ("stdlib-body-skip", stdlib_skip_suite);
+      ("refine-whole-skip", whole_skip_suite);
       ("vc-global-tier", global_tier_suite);
       ("counterexample-order", cx_order_suite);
       ("witness-harness", witness_harness_suite);
