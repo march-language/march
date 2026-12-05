@@ -10,10 +10,13 @@
       - Inline form when expression fits within 80 columns
 
     Comment preservation: comments are extracted from the original source text
-    with their line numbers and re-inserted at declaration boundaries.  Comments
-    that appear between declarations (section headers, separators) are faithfully
-    reproduced.  Comments embedded deep inside expressions are a known limitation
-    of AST-based formatting and are not preserved in this implementation. *)
+    with their line numbers and re-inserted at declaration boundaries (above
+    `mod`, between declarations, after the last one, after the module).  The
+    AST has no comments, so a declaration with a comment inside it (in its
+    body, or between its doc string and its `fn`) is copied from the source
+    as written, re-indented, rather than re-printed.  The round-trip check
+    ([verify_format]) refuses any output that loses or reorders a comment.
+    Blank lines between statements of a block are kept. *)
 
 open March_ast.Ast
 
@@ -22,22 +25,45 @@ open March_ast.Ast
 (* ------------------------------------------------------------------ *)
 
 type comment = {
-  com_line : int;    (** 1-based start line *)
-  com_text : string; (** raw comment text (including -- / {- -}) *)
+  com_line : int;     (** 1-based start line *)
+  com_end_line : int; (** 1-based end line (a block comment can span lines) *)
+  com_text : string;  (** raw comment text (including -- / {- -}) *)
+}
+
+(** What the formatter knows about each source line (1-based; index 0 is
+    unused).  [lit_start.(l)]: line [l] begins inside a string literal or a
+    block comment, so its leading whitespace is content, not indentation.
+    [code.(l)]: some character of line [l] is code (a string literal counts).
+    [com.(l)]: some part of line [l] is a comment. *)
+type line_info = {
+  lit_start : bool array;
+  code      : bool array;
+  com       : bool array;
 }
 
 (** Scan [src] for [-- line comments] and [{- block comments -}],
-    returning them in order with their 1-based start line numbers.
-    String literals are skipped so that [--] inside a string is not
-    mistaken for a comment. *)
-let extract_comments src =
+    returning them in order with their 1-based start line numbers, plus the
+    per-line facts in {!line_info}.  String literals are skipped so that
+    [--] inside a string is not mistaken for a comment. *)
+let scan_source src =
   let n = String.length src in
+  let nlines =
+    1 + String.fold_left (fun k c -> if c = '\n' then k + 1 else k) 0 src in
+  let info = {
+    lit_start = Array.make (nlines + 2) false;
+    code      = Array.make (nlines + 2) false;
+    com       = Array.make (nlines + 2) false;
+  } in
   let comments = ref [] in
   let i = ref 0 in
   let line = ref 1 in
+  (* A newline seen while inside a literal or comment: the next line starts
+     inside it. *)
+  let newline_inside () = incr line; info.lit_start.(!line) <- true in
   while !i < n do
     let c = src.[!i] in
     if c = '"' then begin
+      info.code.(!line) <- true;
       (* Skip over a string literal — handles backslash escapes. *)
       incr i;
       let in_triple =
@@ -51,16 +77,18 @@ let extract_comments src =
           if !i + 2 < n && src.[!i] = '"' && src.[!i+1] = '"' && src.[!i+2] = '"' then begin
             i := !i + 3; stop := true
           end else begin
-            if src.[!i] = '\n' then incr line;
+            if src.[!i] = '\n' then (newline_inside (); info.code.(!line) <- true);
             incr i
           end
         done
       end else begin
         (* Regular string: skip until closing unescaped quote *)
         while !i < n && src.[!i] <> '"' do
-          if src.[!i] = '\\' && !i + 1 < n then i := !i + 2
-          else begin
-            if src.[!i] = '\n' then incr line;
+          if src.[!i] = '\\' && !i + 1 < n then begin
+            if src.[!i + 1] = '\n' then (newline_inside (); info.code.(!line) <- true);
+            i := !i + 2
+          end else begin
+            if src.[!i] = '\n' then (newline_inside (); info.code.(!line) <- true);
             incr i
           end
         done;
@@ -68,12 +96,15 @@ let extract_comments src =
       end
     end else if c = '-' && !i + 1 < n && src.[!i+1] = '-' then begin
       let start_line = !line in
+      info.com.(!line) <- true;
       let j = ref (!i + 2) in
       while !j < n && src.[!j] <> '\n' do incr j done;
-      comments := { com_line = start_line; com_text = String.sub src !i (!j - !i) } :: !comments;
+      comments := { com_line = start_line; com_end_line = start_line;
+                    com_text = String.sub src !i (!j - !i) } :: !comments;
       i := !j
     end else if c = '{' && !i + 1 < n && src.[!i+1] = '-' then begin
       let start_line = !line in
+      info.com.(!line) <- true;
       let depth = ref 1 in
       let j = ref (!i + 2) in
       while !j < n && !depth > 0 do
@@ -82,18 +113,50 @@ let extract_comments src =
         end else if !j + 1 < n && src.[!j] = '-' && src.[!j+1] = '}' then begin
           decr depth; j := !j + 2
         end else begin
-          if src.[!j] = '\n' then incr line;
+          if src.[!j] = '\n' then (newline_inside (); info.com.(!line) <- true);
           incr j
         end
       done;
-      comments := { com_line = start_line; com_text = String.sub src !i (!j - !i) } :: !comments;
+      comments := { com_line = start_line; com_end_line = !line;
+                    com_text = String.sub src !i (!j - !i) } :: !comments;
       i := !j
     end else begin
-      if c = '\n' then incr line;
+      if c = '\n' then incr line
+      else if c <> ' ' && c <> '\t' && c <> '\r' then info.code.(!line) <- true;
       incr i
     end
   done;
-  List.rev !comments
+  (List.rev !comments, info)
+
+let extract_comments src = fst (scan_source src)
+
+(** The source lines and per-line facts of the module being formatted.  Read
+    only (never advanced), so speculative rendering may consult them freely.
+    Empty outside [format_module]. *)
+let cur_lines : string array ref = ref [||]
+let cur_info : line_info ref =
+  ref { lit_start = [||]; code = [||]; com = [||] }
+
+(** A [March_ast.Ast.span] block, recognised structurally: the only
+    five-field record whose first field is a string and whose other four are
+    immediate ints. *)
+let is_span_obj o =
+  Obj.is_block o && Obj.tag o = 0 && Obj.size o = 5
+  && (let f0 = Obj.field o 0 in Obj.is_block f0 && Obj.tag f0 = Obj.string_tag)
+  && Obj.is_int (Obj.field o 1) && Obj.is_int (Obj.field o 2)
+  && Obj.is_int (Obj.field o 3) && Obj.is_int (Obj.field o 4)
+
+(** Line [l] of the current source is empty or whitespace only, outside any
+    literal or comment. *)
+let src_blank l =
+  let info = !cur_info in
+  l >= 1 && l < Array.length info.code
+  && not info.lit_start.(l) && not info.code.(l) && not info.com.(l)
+
+(** Some line strictly between [a] and [b] is blank. *)
+let blank_between a b =
+  let rec go l = l < b && (src_blank l || go (l + 1)) in
+  go (a + 1)
 
 (* ------------------------------------------------------------------ *)
 (* Formatting context                                                  *)
@@ -129,14 +192,36 @@ let indented ctx f =
   (try f () with e -> ctx.indent <- ctx.indent - 1; raise e);
   ctx.indent <- ctx.indent - 1
 
+(** The output so far ends with an empty line (or is empty). *)
+let ends_blank ctx =
+  let n = Buffer.length ctx.buf in
+  n = 0 || (n >= 2 && Buffer.nth ctx.buf (n - 1) = '\n' && Buffer.nth ctx.buf (n - 2) = '\n')
+
+(** Emit comment [c] at the current indentation, keeping a blank source line
+    before it (unless the output already ends with one) and after it (when
+    [next_line], the line of whatever follows, is further down). *)
+let emit_comment ctx c ~next_line =
+  if src_blank (c.com_line - 1) && not (ends_blank ctx) then nl ctx;
+  (* A multi-line block comment's continuation lines are content. *)
+  (match String.index_opt c.com_text '\n' with
+   | None -> line ctx c.com_text
+   | Some _ -> put ctx (ind ctx); put ctx c.com_text; nl ctx);
+  if c.com_end_line + 1 < next_line && src_blank (c.com_end_line + 1) then nl ctx
+
 (** Flush all comments whose line number is strictly less than [node_line]
     (i.e. the comment appeared before the node starts). *)
 let flush_comments_before ctx node_line =
   while ctx.com_idx < Array.length ctx.comments &&
         ctx.comments.(ctx.com_idx).com_line < node_line do
     let c = ctx.comments.(ctx.com_idx) in
-    line ctx c.com_text;
-    ctx.com_idx <- ctx.com_idx + 1
+    ctx.com_idx <- ctx.com_idx + 1;
+    let next_line =
+      if ctx.com_idx < Array.length ctx.comments
+         && ctx.comments.(ctx.com_idx).com_line < node_line
+      then ctx.comments.(ctx.com_idx).com_line
+      else node_line
+    in
+    emit_comment ctx c ~next_line
   done
 
 (* ------------------------------------------------------------------ *)
@@ -471,8 +556,10 @@ let try_collect_interp expr =
       | [] -> Some (prefix, List.rev acc)
       | EApp (EVar { txt = "to_string"; _ }, [e], _) :: ELit (LitString s, _) :: rest ->
         collect_pairs ((e, s) :: acc) rest
-      | [EApp (EVar { txt = "to_string"; _ }, [e], _)] ->
-        collect_pairs ((e, "") :: acc) []
+      (* Two interpolations with nothing between them ("${a}${b}"):
+         [desugar_interp] emits no empty segment there. *)
+      | EApp (EVar { txt = "to_string"; _ }, [e], _) :: rest ->
+        collect_pairs ((e, "") :: acc) rest
       | _ -> None
     in
     collect_pairs [] rest
@@ -605,6 +692,15 @@ let rec lets_only_body e =
 (* ------------------------------------------------------------------ *)
 (* Expressions                                                         *)
 (* ------------------------------------------------------------------ *)
+
+(** The span of a block statement, for keeping the source's blank lines
+    between statements; [None] for a node that carries no span of its own. *)
+let stmt_span e =
+  let o = Obj.repr e in
+  if Obj.is_block o && Obj.size o >= 1 then
+    let last = Obj.field o (Obj.size o - 1) in
+    if is_span_obj last then Some (Obj.obj last : span) else None
+  else None
 
 (* One renderer serves every position.  [render ind lvl e] is [e]'s text for
    a position that needs binding level [lvl], parenthesised when [e] binds
@@ -860,8 +956,47 @@ and emit_stmt ctx e =
 
   | EProof (p, _) -> emit_proof ctx p
 
-  | _ ->
-    line ctx (ex e)
+  | _ -> emit_wide ctx ~suffix:"" e
+
+(** [e] followed by [suffix] on a line of its own, broken across lines when
+    it does not fit in 80 columns: a call one argument per line, a [++] chain
+    one operand per line (the operator ending each line but the last), a
+    list or record literal one element per line.  Anything else, or anything
+    that fits, is one line.  Without this a call or a string concatenation
+    written across lines came back on a single line hundreds of columns
+    wide. *)
+and emit_wide ctx ~suffix e =
+  let ex x = render ctx.indent lv_expr x in
+  let s = ex e in
+  if is_multiline e || String.length s + String.length suffix + ctx.indent * 2 <= 80 then
+    line ctx (s ^ suffix)
+  else
+    match e with
+    | ECon ({ txt = "Cons"; _ }, [_; _], _) when try_collect_list [] e <> None ->
+      emit_literal_multiline ctx ~suffix e
+    | ERecord ((_ :: _), _) -> emit_literal_multiline ctx ~suffix e
+    | EApp (EVar { txt = "++"; _ }, [_; _], _) when try_collect_interp e = None ->
+      (* `++` is left-associative: the chain is its left spine. *)
+      let rec spine acc = function
+        | EApp (EVar { txt = "++"; _ }, [l; r], _) -> spine (r :: acc) l
+        | first -> (first, acc)
+      in
+      let first, rest = spine [] e in
+      line ctx (render ctx.indent lv_add first ^ " ++");
+      let n = List.length rest in
+      List.iteri (fun i seg ->
+        let seg_s = render ctx.indent lv_mul seg in
+        line ctx (if i = n - 1 then seg_s ^ suffix else seg_s ^ " ++")) rest
+    | _ ->
+      match plain_call e with
+      | Some (head, (_ :: _ as args)) when not (trailing_multiline args) ->
+        line ctx (call_head ctx.indent head ^ "(");
+        let n = List.length args in
+        indented ctx (fun () ->
+          List.iteri (fun i a ->
+            emit_wide ctx ~suffix:(if i = n - 1 then "" else ",") a) args);
+        line ctx (")" ^ suffix)
+      | _ -> line ctx (s ^ suffix)
 
 (** [kw = r] for a [let?] / [let*] binding, breaking after [=] when [r]
     does not fit. *)
@@ -922,7 +1057,7 @@ and emit_literal_multiline ctx ~suffix e =
       emit_literal_multiline ctx ~suffix:sfx el
     | ERecord ((_ :: _), _) when should_break ctx.indent el ->
       emit_literal_multiline ctx ~suffix:sfx el
-    | _ -> line ctx (ex el ^ sfx)
+    | _ -> emit_wide ctx ~suffix:sfx el
   in
   let emit_elems elems =
     let n = List.length elems in
@@ -938,9 +1073,12 @@ and emit_literal_multiline ctx ~suffix e =
         let head = name.txt ^ ": " in
         match v with
         | (ECon ({ txt = "Cons"; _ }, [_; _], _) | ERecord ((_ :: _), _))
-          when should_break (ctx.indent + 1) v
-               && not (is_multiline v)
-               && String.length head + String.length (ex v) + ctx.indent * 2 > 80 ->
+          (* The width counts the field name and the trailing comma: a
+             [should_break] test on the value alone let an 83-column line
+             through. *)
+          when not (is_multiline v)
+               && String.length head + String.length (ex v) + String.length sfx
+                  + ctx.indent * 2 > 80 ->
           line ctx (head ^ (match v with ERecord _ -> "{" | _ -> "["));
           (* Re-enter through the element path so nested literals break at
              the next level; the opener was emitted with the field name. *)
@@ -986,6 +1124,12 @@ and emit_call_multiline ctx ~prefix ~head args =
     in
     let sep = if init_args = [] then "" else ", " in
     let args_s = String.concat ", " (List.map (render ind lv_expr) init_args) in
+    (* Leading arguments too wide for the head line break as they would on
+       a line of their own. *)
+    let args_s =
+      if Buffer.length buf + String.length head + String.length args_s + 2 * ind <= 80 then args_s
+      else String.concat ", " (List.map (wide_text ctx ~extra:0 lv_expr) init_args)
+    in
     match last, plain_call last with
     | ELam (params, body, _), _ ->
       Buffer.add_string buf
@@ -1002,10 +1146,30 @@ and emit_call_multiline ctx ~prefix ~head args =
   indented ctx (fun () -> emit_body ctx body);
   line ctx (String.make depth ')')
 
+(** [e] as text for a position on the current line that needs binding level
+    [lvl], with [extra] columns of the line already taken: [render] when it
+    fits, else the {!emit_wide} layout (whose continuation lines carry their
+    own indentation). *)
+and wide_text ctx ~extra lvl e =
+  let s = render ctx.indent lvl e in
+  if is_multiline e || level_of e < lvl
+     || String.length s + extra + 2 * ctx.indent <= 80 then s
+  else sub_block ctx.indent (fun c -> emit_wide c ~suffix:"" e)
+
 (** Emit the body of a fn / match arm — unwraps a single EBlock. *)
 and emit_body ctx body =
   match body with
-  | EBlock (es, _) -> List.iter (emit_stmt ctx) es
+  | EBlock (es, _) ->
+    (* A blank line between two statements in the source stays. *)
+    ignore (List.fold_left (fun prev e ->
+        (match prev, stmt_span e with
+         | Some (p : span), Some (sp : span) when blank_between p.end_line sp.start_line ->
+           nl ctx
+         | _ -> ());
+        emit_stmt ctx e;
+        match stmt_span e with
+        | Some sp -> Some sp
+        | None -> None) None es)
   | _ -> emit_stmt ctx body
 
 (** One match (or cond) arm: [head -> body], or [head -> do ... end] when
@@ -1019,7 +1183,7 @@ and emit_arm ctx head body =
     line ctx (Printf.sprintf "%s -> %s" head (render ctx.indent lv_expr body))
 
 and emit_match ctx subj arms =
-  line ctx (Printf.sprintf "match %s do" (render ctx.indent lv_pipe subj));
+  line ctx (Printf.sprintf "match %s do" (wide_text ctx ~extra:9 lv_pipe subj));
   List.iter (fun arm ->
     let guard = match arm.branch_guard with
       | None   -> ""
@@ -1236,15 +1400,94 @@ let fmt_fn_needs (needs : ((name list * string option) list * span) option) : st
     " needs "
     ^ String.concat ", " (List.map (March_ast.Cap_request.scoped_text ~quote:quote_string) caps)
 
-(** Emit a list of declarations separated by blank lines,
-    flushing comments before each one. *)
-let rec emit_decls ctx decls =
+(** The last source line of [decl]: the furthest end line of any span in it.
+    A declaration's own span is not enough: a multi-clause function carries
+    only its first clause's span. *)
+let decl_end_line decl =
+  let best = ref (get_span decl).end_line in
+  let rec walk o =
+    if Obj.is_block o then begin
+      if is_span_obj o then
+        (let (sp : span) = Obj.obj o in if sp.end_line > !best then best := sp.end_line)
+      else if Obj.tag o < Obj.no_scan_tag then
+        for i = 0 to Obj.size o - 1 do walk (Obj.field o i) done
+    end
+  in
+  walk (Obj.repr decl);
+  !best
+
+(** The first line in [a..b] holding code, or [b + 1] if none does. *)
+let first_code_line a b =
+  let info = !cur_info in
+  let rec go l =
+    if l > b then b + 1
+    else if l >= 1 && l < Array.length info.code && info.code.(l) then l
+    else go (l + 1)
+  in
+  go a
+
+(** Copy source lines [a..b] to the output as written, moved to the current
+    indentation.  A line that begins inside a string literal or a block
+    comment is copied untouched: its leading whitespace is content. *)
+let emit_verbatim ctx a b =
+  let lines = !cur_lines and info = !cur_info in
+  let lead s =
+    let n = String.length s in
+    let rec go i = if i < n && (s.[i] = ' ' || s.[i] = '\t') then go (i + 1) else i in
+    go 0
+  in
+  let delta = ctx.indent * 2 - lead lines.(a - 1) in
+  for l = a to b do
+    let s = lines.(l - 1) in
+    if info.lit_start.(l) then put ctx s
+    else if String.trim s = "" then ()
+    else if delta >= 0 then (put ctx (String.make delta ' '); put ctx s)
+    else begin
+      let k = min (-delta) (lead s) in
+      put ctx (String.sub s k (String.length s - k))
+    end;
+    nl ctx
+  done
+
+(** Emit a list of declarations separated by blank lines, flushing comments
+    before each one.  [after] is the last line of whatever precedes the list
+    (the enclosing [mod ... do] line).
+
+    The printer re-creates a declaration from its AST, which has no comments,
+    so a comment inside a declaration (between its first and last line, its
+    doc string and attributes included) has nowhere to go.  Such a
+    declaration is copied from the source as written instead: unformatted,
+    but nothing in it is lost.  A nested module is printed declaration by
+    declaration, so only its own comments decide. *)
+let rec emit_decls ?(after = 0) ctx decls =
   let arr = Array.of_list decls in
   let n = Array.length arr in
+  let prev_end = ref after in
   Array.iteri (fun i decl ->
     let span = get_span decl in
-    flush_comments_before ctx span.start_line;
-    emit_decl ctx decl;
+    let last = decl_end_line decl in
+    (* The declaration's first line: its doc string or attribute when it has
+       one, which the declaration's span does not cover. *)
+    let first = min span.start_line (first_code_line (!prev_end + 1) span.start_line) in
+    flush_comments_before ctx first;
+    let interior =
+      ctx.com_idx < Array.length ctx.comments
+      && ctx.comments.(ctx.com_idx).com_line <= last
+    in
+    let shares_line =
+      !prev_end >= first
+      || (i < n - 1 && (get_span arr.(i + 1)).start_line <= last)
+    in
+    (match decl with
+     | DMod _ -> emit_decl ctx decl
+     | _ when interior && not shares_line && Array.length !cur_lines >= last ->
+       emit_verbatim ctx first last;
+       while ctx.com_idx < Array.length ctx.comments
+             && ctx.comments.(ctx.com_idx).com_line <= last do
+         ctx.com_idx <- ctx.com_idx + 1
+       done
+     | _ -> emit_decl ctx decl);
+    prev_end := last;
     if i < n - 1 && not (same_compact_run decl arr.(i + 1)) then nl ctx
   ) arr
 
@@ -1378,11 +1621,14 @@ and emit_decl ctx = function
        end
     )
 
-  | DMod (name, _vis, decls, _) ->
+  | DMod (name, _vis, decls, sp) ->
     line ctx (Printf.sprintf "mod %s do" name.txt);
     nl ctx;
-    indented ctx (fun () -> emit_decls ctx decls);
-    nl ctx;
+    indented ctx (fun () ->
+      emit_decls ~after:sp.start_line ctx decls;
+      (* Comments after the last declaration, before the module's `end`. *)
+      flush_comments_before ctx sp.end_line);
+    if not (ends_blank ctx) then nl ctx;
     line ctx "end"
 
   | DInterface (iface, _) ->
@@ -1772,19 +2018,41 @@ and emit_proto_step ctx = function
 (** Format a complete module.
     [src] is the original source text used to extract and re-insert comments. *)
 let format_module ?(src = "") m =
-  let comments = extract_comments src in
+  let comments, info = scan_source src in
   let ctx = make_ctx comments in
-  line ctx (Printf.sprintf "mod %s do" m.mod_name.txt);
-  nl ctx;
-  indented ctx (fun () -> emit_decls ctx m.mod_decls);
-  nl ctx;
-  line ctx "end";
-  (* Ensure trailing newline *)
-  let result = Buffer.contents ctx.buf in
-  if result <> "" && result.[String.length result - 1] <> '\n' then
-    result ^ "\n"
-  else
-    result
+  let saved = (!cur_lines, !cur_info) in
+  cur_lines := Array.of_list (String.split_on_char '\n' src);
+  cur_info := info;
+  Fun.protect ~finally:(fun () ->
+      cur_lines := fst saved; cur_info := snd saved) (fun () ->
+    let mod_line = m.mod_name.span.start_line in
+    (* The module's closing `end`: the last line holding code. *)
+    let end_line =
+      let rec go l = if l < 1 || info.code.(l) then l else go (l - 1) in
+      if src = "" then max_int else go (Array.length info.code - 1)
+    in
+    (* Comments above `mod` (a file header) stay above it. *)
+    flush_comments_before ctx mod_line;
+    if ctx.com_idx > 0 && src_blank (mod_line - 1) && not (ends_blank ctx) then nl ctx;
+    line ctx (Printf.sprintf "mod %s do" m.mod_name.txt);
+    nl ctx;
+    indented ctx (fun () ->
+      emit_decls ~after:mod_line ctx m.mod_decls;
+      (* Comments after the last declaration, before the module's `end`. *)
+      flush_comments_before ctx end_line);
+    if not (ends_blank ctx) then nl ctx;
+    line ctx "end";
+    (* Comments after the module (a file trailer). *)
+    if ctx.com_idx < Array.length ctx.comments then begin
+      if src_blank (end_line + 1) then nl ctx;
+      flush_comments_before ctx max_int
+    end;
+    (* Ensure trailing newline *)
+    let result = Buffer.contents ctx.buf in
+    if result <> "" && result.[String.length result - 1] <> '\n' then
+      result ^ "\n"
+    else
+      result)
 
 (* ------------------------------------------------------------------ *)
 (* Round-trip safety net                                               *)
@@ -1801,12 +2069,7 @@ let format_module ?(src = "") m =
     reformat moves everything around.  Comments are not in the AST, so
     dropping one is not a difference this can see. *)
 let equal_modulo_spans (a : 'a) (b : 'a) : bool =
-  let is_span o =
-    Obj.is_block o && Obj.tag o = 0 && Obj.size o = 5
-    && (let f0 = Obj.field o 0 in Obj.is_block f0 && Obj.tag f0 = Obj.string_tag)
-    && Obj.is_int (Obj.field o 1) && Obj.is_int (Obj.field o 2)
-    && Obj.is_int (Obj.field o 3) && Obj.is_int (Obj.field o 4)
-  in
+  let is_span = is_span_obj in
   let rec eq a b =
     if Obj.is_int a || Obj.is_int b then a == b
     else if is_span a && is_span b then true
@@ -1849,7 +2112,7 @@ let rec format_source_checked ~filename src : (string, string) result =
          (List.map (fun d -> March_errors.Errors.render_diagnostic ~src ~filename d) diags))
   | Ok m ->
     let formatted = format_module ~src m in
-    Result.map (fun () -> formatted) (verify_format_of ~filename m formatted)
+    Result.map (fun () -> formatted) (verify_format_of ~filename ~src m formatted)
 
 (** [Ok ()] when [formatted], the formatter's output for the source [src],
     parses back to the same AST as [src]; otherwise [Error why], a sentence
@@ -1858,9 +2121,9 @@ let rec format_source_checked ~filename src : (string, string) result =
 and verify_format ~filename ~src formatted : (unit, string) result =
   match March_parser.Parse.module_ ~filename src with
   | Error _ -> Error "the input does not parse"
-  | Ok m -> verify_format_of ~filename m formatted
+  | Ok m -> verify_format_of ~filename ~src m formatted
 
-and verify_format_of ~filename m formatted =
+and verify_format_of ~filename ~src m formatted =
   match March_parser.Parse.module_ ~filename formatted with
   | Error diags ->
     let first = match diags with
@@ -1869,8 +2132,26 @@ and verify_format_of ~filename m formatted =
     in
     Error (Printf.sprintf "the formatted output does not parse%s" first)
   | Ok m2 ->
-    if equal_modulo_spans m m2 then Ok ()
-    else Error "the formatted output parses to a different program"
+    if not (equal_modulo_spans m m2) then
+      Error "the formatted output parses to a different program"
+    else
+      (* Comments are not in the AST, so the check above cannot see one go
+         missing.  Every comment of the input must come out, in order. *)
+      let texts s = List.map (fun c -> String.trim c.com_text) (extract_comments s) in
+      let before = texts src and after = texts formatted in
+      if before = after then Ok ()
+      else
+        let rec first_lost = function
+          | x :: xs, y :: ys when x = y -> first_lost (xs, ys)
+          | x :: _, _ -> Some x
+          | [], _ -> None
+        in
+        Error
+          (match first_lost (before, after) with
+           | Some c ->
+             let c = if String.length c > 60 then String.sub c 0 60 ^ "..." else c in
+             Printf.sprintf "the formatted output drops or moves a comment (%s)" c
+           | None -> "the formatted output adds a comment")
 
 (** [format_source] for callers that report the failure: a source that does
     not parse yields its diagnostics instead of an exception.  [stuck] is

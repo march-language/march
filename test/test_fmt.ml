@@ -497,6 +497,131 @@ end|} in
       "fn/fn boundary",      "  end\n\n  fn g" ]
 
 (* ------------------------------------------------------------------ *)
+(* Nothing is lost: comments, blank lines, wide expressions            *)
+(* ------------------------------------------------------------------ *)
+
+(** [format_source_checked] accepts [src], and the output passes the full
+    round-trip property, keeps every comment of [src] in order and is a
+    fixpoint.  Returns the output. *)
+let check_lossless label src =
+  match March_format.Format.format_source_checked ~filename:"t.march" src with
+  | Error why -> Alcotest.fail (Printf.sprintf "%s: refused: %s" label why)
+  | Ok out ->
+    let texts s =
+      List.map (fun (c : March_format.Format.comment) -> String.trim c.com_text)
+        (March_format.Format.extract_comments s) in
+    Alcotest.(check (list string)) (label ^ ": comments kept") (texts src) (texts out);
+    check_roundtrip label src;
+    out
+
+let index_of hay needle =
+  let hl = String.length hay and nl = String.length needle in
+  let rec go i = if i + nl > hl then -1 else if String.sub hay i nl = needle then i else go (i + 1) in
+  go 0
+
+(* Every comment forgepm lost to `forge format` (2026-12-05): inside a
+   function body, after the last declaration, above `mod`, between a doc
+   string and its `fn`, between the clauses of a multi-head function. *)
+let test_comments_inside_bodies_kept () =
+  let src = {|-- File header.
+-- Second header line.
+
+mod T do
+
+doc "Start it."
+fn start() do
+  let a = 1
+  -- NOTE: explains the next line.
+  let b = a + 1
+
+  -- Store it.
+  b
+end
+
+doc "A doc."
+-- A comment between the doc string and the fn.
+fn f(x) do
+  x
+end
+
+fn g(0) do 0 end
+-- Between clauses.
+fn g(n) do n end
+
+fn last() do
+  1 -- trailing on a code line
+end
+
+-- After the last declaration.
+end
+-- After the module.
+|} in
+  let out = check_lossless "comments" src in
+  Alcotest.(check bool) "header stays above mod" true
+    (index_of out "-- File header." < index_of out "mod T do")
+
+let test_comment_lines_between_decls_keep_spacing () =
+  let src = {|mod T do
+
+fn a() do 1 end
+
+-- ── Section ──────────────────
+
+fn b() do 2 end
+end
+|} in
+  let out = check_lossless "section" src in
+  Alcotest.(check bool) "blank after section header" true
+    (index_of out "──\n\n  fn b" >= 0)
+
+(* A comment the printer cannot place (here: in a declaration sharing its
+   line with another) is a refusal, never a silent loss. *)
+let test_unplaceable_comment_refused () =
+  let src = "mod T do\n  fn a() do 1 end fn b() do\n  -- c\n  2 end\nend\n" in
+  match March_format.Format.format_source_checked ~filename:"t.march" src with
+  | Ok out ->
+    if index_of out "-- c" < 0 then Alcotest.fail ("comment silently dropped:\n" ^ out)
+  | Error why ->
+    Alcotest.(check bool) "names the comment" true (index_of why "comment" >= 0)
+
+let test_blank_lines_between_statements_kept () =
+  let src = "mod T do\n  fn f() do\n    let a = 1\n\n    let b = 2\n    a + b\n  end\nend\n" in
+  let out = check_lossless "blank" src in
+  Alcotest.(check bool) "blank line kept" true (index_of out "let a = 1\n\n    let b = 2\n" >= 0)
+
+(* `~H"""${a}${b}"""`: two interpolations with nothing between them used to
+   print as `~H(... ++ ...)`, which does not parse (forgepm pages.march). *)
+let test_adjacent_interpolations () =
+  ignore (check_lossless "sigil"
+    "mod T do\n  fn f(a, b) do\n    ~H\"\"\"${a}${b}${a}\"\"\"\n  end\nend\n");
+  ignore (check_lossless "string"
+    "mod T do\n  fn f(a, b) do\n    \"x${a}${b}\"\n  end\nend\n")
+
+let max_line_len s =
+  List.fold_left (fun m l -> max m (String.length l)) 0 (String.split_on_char '\n' s)
+
+(* A call, a `++` chain or a match subject written across lines used to come
+   back on one line hundreds of columns wide. *)
+let test_wide_expressions_break () =
+  let src = {|mod T do
+fn f(db, key) do
+  let sql =
+    "SELECT id, user_id, permissions FROM api_keys " ++
+    "WHERE key_hash = $1 AND revoked_at IS NULL " ++
+    "LIMIT 1"
+  Depot.Schema.define("api_keys", { fields: { id: "UUID", user_id: "UUID", name: "String", key_hash: "String" } })
+  match Db.exec(db, "SELECT id FROM api_keys WHERE key_hash = $1 LIMIT 1", [ParamText(key)]) do
+  Ok(r) -> r
+  Err(e) -> e
+  end
+end
+end
+|} in
+  let out = check_lossless "wide" src in
+  if max_line_len out > 80 then
+    Alcotest.fail (Printf.sprintf "a line is over 80 columns:\n%s" out)
+
+(* ------------------------------------------------------------------ *)
 (* Stdlib file roundtrip                                               *)
 (* ------------------------------------------------------------------ *)
 
@@ -983,6 +1108,14 @@ let () =
       test_case "cap run is tight"    `Quick test_cap_run_is_tight;
       test_case "unrelated decls keep blank line" `Quick
         test_unrelated_decls_keep_blank_line;
+    ];
+    "lossless", [
+      test_case "comments inside bodies kept" `Quick test_comments_inside_bodies_kept;
+      test_case "section comment spacing" `Quick test_comment_lines_between_decls_keep_spacing;
+      test_case "unplaceable comment never lost" `Quick test_unplaceable_comment_refused;
+      test_case "blank lines between statements" `Quick test_blank_lines_between_statements_kept;
+      test_case "adjacent interpolations" `Quick test_adjacent_interpolations;
+      test_case "wide expressions break" `Quick test_wide_expressions_break;
     ];
     "wide literals", [
       test_case "list of records breaks"        `Quick test_wide_list_of_records_breaks;
