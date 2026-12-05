@@ -44,6 +44,11 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`march --check` is faster.** A check no longer lowers the whole standard library to run the
+  capability ceiling; it lowers only what the program reaches, as `--compile` already did. That
+  is about 0.2 s of a 1.5 to 2 s check of a small program. The diagnostics are unchanged.
+  `--timings` now also shows the check's lowering (`check-lower`, `check-pre-opt`).
+
 - **A `let` bound to a call no longer gets a polymorphic type (may break code).** When a
   block `let` binds a non-function value computed by a call, such as `let xs = mk()` or
   `let es = record_entries(r)`, it now has one type, taken from its uses. Before, each use

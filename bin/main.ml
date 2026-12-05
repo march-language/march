@@ -4861,6 +4861,52 @@ let compile filename =
     March_driver.Cap_static.desugared; stdlib_decls; tc_env = typecheck_env;
     type_map; src; filename; read_file; cap_strict = !cap_strict } in
   let print_cap_findings = print_cap_findings ~src ~filename ~read_file in
+  (* Lazy lowering of stdlib fn bodies (Lower.lower_module ~lazy_bodies):
+     only where the pre-mono prune runs and nothing between lowering and
+     the prune reads functions the program does not reach.  Off, so eager
+     as before: wherever the prune is off; the dumps and query/verify
+     modes, which show every lowered function; a shared object, wasm and
+     test builds; --report-contracts; the TRMC report and alias audit, which
+     read every body; and three ocap features whose passes analyse whole
+     modules before the prune (dependency grants, host-scoped network
+     capabilities, test-build mocking).  The emitted program is the same
+     either way (scripts/lazy-lower-gate.sh).
+
+     Read by two lowerings: the compile path's, and the check paths' one
+     shared lowering ([shared_check] below: the capability ceiling, which
+     every --check runs since cap_strict is the default, and the allocation
+     contracts).  Both run [Contract_pipeline.run], whose pre-mono prune has
+     the same gate (opt, no hot reload, native, dce-pre-mono on), so what
+     the check passes read, the pre-opt snapshot, is taken after the prune
+     has removed every unreached stub.  The one reader before the prune,
+     [Cap_static.host_scope_findings], runs only with host-scoped network
+     capabilities, which keep lowering eager here.  A module with no entry
+     point (a library file under --check) has no prune roots: the demand loop
+     then lowers every body, as eager lowering would.  --check output is the
+     same either way (scripts/lazy-lower-gate.sh --check). *)
+  let lazy_bodies = lazy (
+      let t = parse_target !target_str in
+      let net_scoped () =
+        not (List.for_all (fun (_, ds) -> ds = [])
+               (March_typecheck.Typecheck.declared_net_scopes typecheck_env
+                  ~entry_module:desugared.March_ast.Ast.mod_name.March_ast.Ast.txt)) in
+      if !opt_enabled && !hot_reload_prefix = None && not is_js_target
+         && not (March_tir.Llvm_emit.is_wasm_target t) && t <> March_tir.Llvm_emit.Js
+         && not !compile_so && not !do_test && not !report_contracts
+         && March_tir.Pass_switch.on "dce-pre-mono" && March_tir.Pass_switch.on "lazy-lower"
+         && not !dump_phases && Sys.getenv_opt "MARCH_DUMP_TXT" = None
+         && !query_collector = None && !query_req = None
+         && not (March_tir.Tir_verify.enabled ())
+         && Sys.getenv_opt "MARCH_TRMC_REPORT" = None
+         && Sys.getenv_opt "MARCH_ALIAS_AUDIT" = None
+         && not (cap_mocking ())
+         && March_caps.Dep_grants.active () = []
+         && not (net_scoped ())
+      then
+        Some { March_tir.Lower.lz_extra_roots = (fun () ->
+            March_tir.Auth_rt.minted_callees ~needs:March_tir.Lower.fn_needs_tbl
+              ~sites:March_tir.Lower.restrict_sites ~grants:March_tir.Lower.fn_grant_tbl) }
+      else None) in
   (* The TIR-side capability checks for the modes that do not lower the
      program themselves (--check, --check-json, --emit-core-ast, the
      interpreter, --jit): lowered on demand by [Cap_static.check_program].
@@ -4875,6 +4921,26 @@ let compile filename =
     if is_js_target || !do_test then None
     else
       March_tir.Contract_pipeline.shared_check ~type_map ~opt:!opt_enabled
+        ?lazy_bodies:(Lazy.force lazy_bodies)
+        (* --timings: the check paths' lowering and pipeline used to be
+           invisible after the `typecheck` stamp, though they are a third of
+           a plain --check.  The counts also show whether lazy lowering
+           engaged (scripts/lazy-lower-gate.sh --check reads them). *)
+        ~stamp_tir:(fun label tir ->
+            stamp (if not !do_timings then label
+                   else
+                     label ^ "  " ^ March_tir.Tir_metrics.to_string
+                       (March_tir.Tir_metrics.of_module tir)
+                     (* The snapshot the capability ceiling reads, as a
+                        digest of its printed functions (in order) and
+                        types: the gate's evidence that lazy lowering left
+                        it unchanged, finer than the counts. *)
+                     ^ (if label <> "check-pre-opt" then ""
+                        else
+                          "  tir=" ^ String.sub (Digest.to_hex (Digest.string
+                            (String.concat "\n"
+                               (List.map March_tir.Pp.string_of_fn_def tir.March_tir.Tir.tm_fns
+                                @ List.map March_tir.Pp.string_of_type_def tir.March_tir.Tir.tm_types)))) 0 12)))
         ~full:((not !check_json)
                && March_tir.Contract_pipeline.check_contracts_needed
                  ~user_decls:user_contract_decls
@@ -5141,40 +5207,7 @@ let compile filename =
     (* Phase 1: AST after parse+desugar — user file only (no stdlib). *)
     (if !dump_phases then
        phases := March_dump.Dump.ast_phase user_ast "parse" :: !phases);
-    (* Lazy lowering of stdlib fn bodies (Lower.lower_module ~lazy_bodies):
-       only where the pre-mono prune runs and nothing between lowering and
-       the prune reads functions the program does not reach.  Off, so eager
-       as before: wherever the prune is off; the dumps and query/verify
-       modes, which show every lowered function; a shared object, wasm and
-       test builds; --report-contracts; the TRMC report and alias audit, which
-       read every body; and three ocap features whose passes analyse whole
-       modules before the prune (dependency grants, host-scoped network
-       capabilities, test-build mocking).  The emitted program is the same
-       either way (scripts/lazy-lower-gate.sh). *)
-    let lazy_bodies =
-      let t = parse_target !target_str in
-      let net_scoped () =
-        not (List.for_all (fun (_, ds) -> ds = [])
-               (March_typecheck.Typecheck.declared_net_scopes typecheck_env
-                  ~entry_module:desugared.March_ast.Ast.mod_name.March_ast.Ast.txt)) in
-      if !opt_enabled && !hot_reload_prefix = None && not is_js_target
-         && not (March_tir.Llvm_emit.is_wasm_target t) && t <> March_tir.Llvm_emit.Js
-         && not !compile_so && not !do_test && not !report_contracts
-         && March_tir.Pass_switch.on "dce-pre-mono" && March_tir.Pass_switch.on "lazy-lower"
-         && not !dump_phases && dump_txt = None
-         && !query_collector = None && !query_req = None
-         && not (March_tir.Tir_verify.enabled ())
-         && Sys.getenv_opt "MARCH_TRMC_REPORT" = None
-         && Sys.getenv_opt "MARCH_ALIAS_AUDIT" = None
-         && not (cap_mocking ())
-         && March_caps.Dep_grants.active () = []
-         && not (net_scoped ())
-      then
-        Some { March_tir.Lower.lz_extra_roots = (fun () ->
-            March_tir.Auth_rt.minted_callees ~needs:March_tir.Lower.fn_needs_tbl
-              ~sites:March_tir.Lower.restrict_sites ~grants:March_tir.Lower.fn_grant_tbl) }
-      else None
-    in
+    let lazy_bodies = Lazy.force lazy_bodies in
     let launch =
       (* The freestanding browser has no process environment supplying
          MARCH_GRANT. Authority.launch_init is a no-op for unscoped requests

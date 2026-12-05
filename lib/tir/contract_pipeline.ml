@@ -457,14 +457,26 @@ exception Stop_at_pre_opt
     program's allocation obligations ([decls]), which root their functions
     against both DCEs that run before the snapshot.  So share only when
     there is no such root, which leaves the two [run]s identical up to the
-    snapshot. *)
-let shared_check ?type_map ~opt ~full (m : March_ast.Ast.module_) : shared_check option =
+    snapshot.
+
+    [?stamp_tir label tir]: called with the lowered module ("check-lower")
+    and the pre-opt snapshot ("check-pre-opt"); the driver turns these into
+    --timings lines with the module's counts.
+
+    [?lazy_bodies]: lower the stdlib's bodies on demand
+    ([Lower.lower_module ~lazy_bodies]).  The caller passes it only where
+    [run]'s pre-mono prune runs (opt, native, no hot reload), so both
+    consumers read TIR taken after the prune has removed the unreached
+    stubs.  Never with an obligation: that case does not share. *)
+let shared_check ?type_map ?lazy_bodies ?(stamp_tir = fun _ _ -> ()) ~opt ~full
+    (m : March_ast.Ast.module_) : shared_check option =
   let decls = Alloc_contract.collect m in
   if List.exists Alloc_contract.is_obligation decls then None
   else begin
     let sc_lowered = lazy (
       try
-        let tir = Lower.lower_module ?type_map m in
+        let tir = Lower.lower_module ?type_map ?lazy_bodies m in
+        stamp_tir "check-lower" tir;
         Ok (tir, Lower.get_iface_methods ())
       with (Out_of_memory | Stack_overflow) as e -> raise e | e -> Error e) in
     let pre_opt = ref None in
@@ -475,6 +487,7 @@ let shared_check ?type_map ~opt ~full (m : March_ast.Ast.module_) : shared_check
         try
           let before_opt t =
             pre_opt := Some t;
+            stamp_tir "check-pre-opt" t;
             if not full then raise Stop_at_pre_opt in
           Ok (run ~iface_methods ~decls ~opt ~before_opt tir)
         with (Out_of_memory | Stack_overflow) as e -> raise e | e -> Error e) in
