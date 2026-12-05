@@ -70,6 +70,21 @@
 ; (Test_helpers.keep_os_sensitive): ~10% and ~40% of their time. They had
 ; grown to 40 and 35 min on the macOS runner, started late behind the
 ; test/native compiles, and pushed the job past its 75 min step timeout.
+;
+; Since 2026-12-04 the same switch also drops, as whole units: every
+; `--target js` diff rule below (march to JS, then node: no native code, no OS
+; call; the rules are gated, their compile and node rules then never build),
+; the node-only js_byte_view_cache rule, test_emit_core_ast (`--emit-core-ast`
+; JSON from the front end) and, in forge/test/dune, test_entry_rule and
+; test_hcr_manifest_diff (entry-file choice and manifest diffing; the native
+; compile, the .so link and loading a patch into a running process stay
+; covered on macOS by test/native, run_compiler's hcr groups and the three
+; `upgrade-from` cases kept there). NOT dropped, on purpose: run_dep_grants
+; (its membership and `forge build` cases create symlinks out of a granted root
+; and compare real paths through macOS's /tmp -> /private/tmp alias, and some
+; cases compile and run natively). The keep-list part (run_eval, stdlib_march,
+; z3_lookup, build_check) is not done yet. Add a rule here when you add a
+; JS-only diff rule: one that is not gated runs on macOS for no reason.
 ; cap_strip / cap_markers shell out to the real compiler and inspect the
 ; linked binary, so main.exe AND the staged runtime tree must exist before
 ; this runner starts.  Without these deps the tests resolved nothing and
@@ -1625,6 +1640,7 @@
 
 (rule
  (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" above
  (deps (file %{exe:../bin/main.exe})
        (source_tree emit_core_ast)
        (source_tree %{project_root}/specs/lang/types))
@@ -2301,7 +2317,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_adt_ord_operators.mjs march_runtime.mjs)
  (action (with-stdout-to js_adt_ord_operators.out (run node js_adt_ord_operators.mjs))))
 
-(rule (alias runtest) (action (diff native/adt_ord_operators.expected js_adt_ord_operators.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/adt_ord_operators.expected js_adt_ord_operators.out)))
 
 ; An owned record handed to consumers only through dup'd uses (two calls, a
 ; closure capture, a store into another record) is still owned at the end of
@@ -8780,7 +8798,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_atom_ctor_field.mjs march_runtime.mjs)
  (action (with-stdout-to js_atom_ctor_field.out (run node js_atom_ctor_field.mjs))))
 
-(rule (alias runtest) (action (diff native/atom_ctor_field.expected js_atom_ctor_field.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/atom_ctor_field.expected js_atom_ctor_field.out)))
 
 ; Regression: multi-head fn with a literal-Int arg pattern must not infinite-loop
 ; under --target js (js_emit all_imm_lit_tags). Non-js-prefixed source, so it
@@ -8797,7 +8817,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_multihead_literal_arg.mjs march_runtime.mjs)
  (action (with-stdout-to js_multihead_literal_arg.out (run node js_multihead_literal_arg.mjs))))
 
-(rule (alias runtest) (action (diff native/multihead_literal_arg.expected js_multihead_literal_arg.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/multihead_literal_arg.expected js_multihead_literal_arg.out)))
 
 ; Regression: bare `==`/`!=` on a non-primitive operand (Option(ADT)) must
 ; deep-compare under --target js (js_emit march_deep_eq), not JS `===` (reference
@@ -8815,7 +8837,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_option_adt_eq.mjs march_runtime.mjs)
  (action (with-stdout-to js_option_adt_eq.out (run node js_option_adt_eq.mjs))))
 
-(rule (alias runtest) (action (diff native/option_adt_eq.expected js_option_adt_eq.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/option_adt_eq.expected js_option_adt_eq.out)))
 
 (rule
  (targets js_closure_bool_field.mjs)
@@ -8829,7 +8853,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_closure_bool_field.mjs march_runtime.mjs)
  (action (with-stdout-to js_closure_bool_field.out (run node js_closure_bool_field.mjs))))
 
-(rule (alias runtest) (action (diff native/closure_bool_field.expected js_closure_bool_field.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/closure_bool_field.expected js_closure_bool_field.out)))
 
 (rule
  (targets js_default_args_nested.mjs)
@@ -8843,7 +8869,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_default_args_nested.mjs march_runtime.mjs)
  (action (with-stdout-to js_default_args_nested.out (run node js_default_args_nested.mjs))))
 
-(rule (alias runtest) (action (diff native/default_args_nested.expected js_default_args_nested.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/default_args_nested.expected js_default_args_nested.out)))
 
 (rule
  (targets js_iface_method_collision.mjs)
@@ -8857,7 +8885,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_iface_method_collision.mjs march_runtime.mjs)
  (action (with-stdout-to js_iface_method_collision.out (run node js_iface_method_collision.mjs))))
 
-(rule (alias runtest) (action (diff native/iface_method_collision.expected js_iface_method_collision.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/iface_method_collision.expected js_iface_method_collision.out)))
 
 (rule
  (targets js_let_tuple_destructure.mjs)
@@ -8871,7 +8901,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_let_tuple_destructure.mjs march_runtime.mjs)
  (action (with-stdout-to js_let_tuple_destructure.out (run node js_let_tuple_destructure.mjs))))
 
-(rule (alias runtest) (action (diff native/let_tuple_destructure.expected js_let_tuple_destructure.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/let_tuple_destructure.expected js_let_tuple_destructure.out)))
 
 ; ── Regression: shadowed same-block `let` under --target js (TDZ crash) ────
 ; See the native_let_shadow_rebind rule above for the full writeup — this is
@@ -8888,7 +8920,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_let_shadow_rebind.mjs march_runtime.mjs)
  (action (with-stdout-to js_let_shadow_rebind.out (run node js_let_shadow_rebind.mjs))))
 
-(rule (alias runtest) (action (diff native/let_shadow_rebind.expected js_let_shadow_rebind.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/let_shadow_rebind.expected js_let_shadow_rebind.out)))
 
 (rule
  (targets js_newtype_counter.mjs)
@@ -8902,7 +8936,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_newtype_counter.mjs march_runtime.mjs)
  (action (with-stdout-to js_newtype_counter.out (run node js_newtype_counter.mjs))))
 
-(rule (alias runtest) (action (diff native/newtype_counter.expected js_newtype_counter.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/newtype_counter.expected js_newtype_counter.out)))
 
 (rule
  (targets js_option_niche.mjs)
@@ -8916,7 +8952,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_option_niche.mjs march_runtime.mjs)
  (action (with-stdout-to js_option_niche.out (run node js_option_niche.mjs))))
 
-(rule (alias runtest) (action (diff native/option_niche.expected js_option_niche.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/option_niche.expected js_option_niche.out)))
 
 (rule
  (targets js_qualified_ctor_pattern.mjs)
@@ -8930,7 +8968,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_qualified_ctor_pattern.mjs march_runtime.mjs)
  (action (with-stdout-to js_qualified_ctor_pattern.out (run node js_qualified_ctor_pattern.mjs))))
 
-(rule (alias runtest) (action (diff native/qualified_ctor_pattern.expected js_qualified_ctor_pattern.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/qualified_ctor_pattern.expected js_qualified_ctor_pattern.out)))
 
 (rule
  (targets js_tuple_scalar_fields.mjs)
@@ -8944,7 +8984,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_tuple_scalar_fields.mjs march_runtime.mjs)
  (action (with-stdout-to js_tuple_scalar_fields.out (run node js_tuple_scalar_fields.mjs))))
 
-(rule (alias runtest) (action (diff native/tuple_scalar_fields.expected js_tuple_scalar_fields.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/tuple_scalar_fields.expected js_tuple_scalar_fields.out)))
 
 (rule
  (targets js_zero_arg_closure_default.mjs)
@@ -8958,7 +9000,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_zero_arg_closure_default.mjs march_runtime.mjs)
  (action (with-stdout-to js_zero_arg_closure_default.out (run node js_zero_arg_closure_default.mjs))))
 
-(rule (alias runtest) (action (diff native/zero_arg_closure_default.expected js_zero_arg_closure_default.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/zero_arg_closure_default.expected js_zero_arg_closure_default.out)))
 
 ; js_dom_available — verifies that dom.march is auto-loaded for --target js builds
 (rule
@@ -8973,7 +9017,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_dom_available.mjs march_runtime.mjs)
  (action (with-stdout-to js_dom_available.out (run node js_dom_available.mjs))))
 
-(rule (alias runtest) (action (diff native/js_dom_available.expected js_dom_available.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_dom_available.expected js_dom_available.out)))
 
 ; js_dom_timeout_callback — verifies Dom.set_timeout's `Int -> Unit` callback
 ; (dummy ignored arg, not `Unit -> Unit`) both typechecks with `fn _ -> ...`
@@ -8990,7 +9036,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_dom_timeout_callback.mjs march_runtime.mjs march_dom.mjs)
  (action (with-stdout-to js_dom_timeout_callback.out (run node js_dom_timeout_callback.mjs))))
 
-(rule (alias runtest) (action (diff native/js_dom_timeout_callback.expected js_dom_timeout_callback.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_dom_timeout_callback.expected js_dom_timeout_callback.out)))
 
 ; js_canvas_available — verifies that canvas.march is auto-loaded for --target js builds
 (rule
@@ -9005,7 +9053,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_canvas_available.mjs march_runtime.mjs)
  (action (with-stdout-to js_canvas_available.out (run node js_canvas_available.mjs))))
 
-(rule (alias runtest) (action (diff native/js_canvas_available.expected js_canvas_available.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_canvas_available.expected js_canvas_available.out)))
 
 ; js_random_determinism — pins stdlib Random on the JS target: the fixture
 ; self-checks range/distinctness and the golden diff pins cross-run
@@ -9023,7 +9073,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_random_determinism.mjs march_runtime.mjs)
  (action (with-stdout-to js_random_determinism.out (run node js_random_determinism.mjs))))
 
-(rule (alias runtest) (action (diff native/js_random_determinism.expected js_random_determinism.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_random_determinism.expected js_random_determinism.out)))
 
 ; js_closure_reuse_apply_slot — a closure allocated in a match arm where the
 ; scrutinee cell is dead is rewritten by Perceus from EAlloc to EReuse. The JS
@@ -9045,7 +9097,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_closure_reuse_apply_slot.mjs march_runtime.mjs)
  (action (with-stdout-to js_closure_reuse_apply_slot.out (run node js_closure_reuse_apply_slot.mjs))))
 
-(rule (alias runtest) (action (diff native/js_closure_reuse_apply_slot.expected js_closure_reuse_apply_slot.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_closure_reuse_apply_slot.expected js_closure_reuse_apply_slot.out)))
 
 ; js_let_shadowing — self-referencing block-`let` shadowing on the JS target:
 ; `let x = <expr using x>` must read the outer x, not TDZ on a hoisted inner
@@ -9064,7 +9118,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_match_stmt_fallthrough.mjs march_runtime.mjs)
  (action (with-stdout-to js_match_stmt_fallthrough.out (run node js_match_stmt_fallthrough.mjs))))
 
-(rule (alias runtest) (action (diff native/js_match_stmt_fallthrough.expected js_match_stmt_fallthrough.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_match_stmt_fallthrough.expected js_match_stmt_fallthrough.out)))
 
 ; js_self_tail_call_rc_drop — a self-recursive tail call whose Cons-branch
 ; drops a heap-allocated (RC'd) binding it never read must still return its
@@ -9084,7 +9140,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_self_tail_call_rc_drop.mjs march_runtime.mjs)
  (action (with-stdout-to js_self_tail_call_rc_drop.out (run node js_self_tail_call_rc_drop.mjs))))
 
-(rule (alias runtest) (action (diff native/js_self_tail_call_rc_drop.expected js_self_tail_call_rc_drop.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_self_tail_call_rc_drop.expected js_self_tail_call_rc_drop.out)))
 
 ; js_let_shadowing — self-referencing block-`let` shadowing on the JS target:
 ; `let x = <expr using x>` must read the outer x, not TDZ on a hoisted inner
@@ -9101,7 +9159,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_let_shadowing.mjs march_runtime.mjs)
  (action (with-stdout-to js_let_shadowing.out (run node js_let_shadowing.mjs))))
 
-(rule (alias runtest) (action (diff native/js_let_shadowing.expected js_let_shadowing.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_let_shadowing.expected js_let_shadowing.out)))
 
 ; Regression (#1170): a module-level `let` outside the entry module (nested
 ; mod, stdlib Bytes.b64_alphabet) is a zero-param fn in TIR; --target js read
@@ -9118,7 +9178,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_module_let_value.mjs march_runtime.mjs)
  (action (with-stdout-to js_module_let_value.out (run node js_module_let_value.mjs))))
 
-(rule (alias runtest) (action (diff native/module_let_value.expected js_module_let_value.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/module_let_value.expected js_module_let_value.out)))
 
 ; Regression: a function-typed module-level `let` outside the entry module
 ; (`mod Cst do let inc = fn x -> x + 1 end`) is a zero-param fn returning the
@@ -9152,7 +9214,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_module_let_fn.mjs march_runtime.mjs)
  (action (with-stdout-to js_module_let_fn.out (run node js_module_let_fn.mjs))))
 
-(rule (alias runtest) (action (diff native/module_let_fn.expected js_module_let_fn.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/module_let_fn.expected js_module_let_fn.out)))
 
 (rule
  (targets interp_module_let_fn.out)
@@ -9180,7 +9244,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_shadowed_negate_not.mjs march_runtime.mjs)
  (action (with-stdout-to js_shadowed_negate_not.out (run node js_shadowed_negate_not.mjs))))
 
-(rule (alias runtest) (action (diff native/shadowed_negate_not.expected js_shadowed_negate_not.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/shadowed_negate_not.expected js_shadowed_negate_not.out)))
 
 (rule
  (targets native_shadowed_negate_not native_shadowed_negate_not.out)
@@ -9217,7 +9283,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action (with-stdout-to js_shadowed_builtin_cross_module.out
           (run node js_shadowed_builtin_cross_module.mjs))))
 
-(rule (alias runtest)
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
  (action (diff native/shadowed_builtin_cross_module.expected
                js_shadowed_builtin_cross_module.out)))
 
@@ -9266,7 +9334,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_shadowed_builtin_name.mjs march_runtime.mjs)
  (action (with-stdout-to js_shadowed_builtin_name.out (run node js_shadowed_builtin_name.mjs))))
 
-(rule (alias runtest) (action (diff native/shadowed_builtin_name.expected js_shadowed_builtin_name.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/shadowed_builtin_name.expected js_shadowed_builtin_name.out)))
 
 ; js_extern_import — verifies extern "node:..." imports via ES import syntax
 (rule
@@ -9281,7 +9351,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_extern_import.mjs march_runtime.mjs)
  (action (with-stdout-to js_extern_import.out (run node js_extern_import.mjs))))
 
-(rule (alias runtest) (action (diff native/js_extern_import.expected js_extern_import.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_extern_import.expected js_extern_import.out)))
 
 ; js_ffi_async — verifies `blocking` externs emit `async function` + `await` on JS target
 (rule
@@ -9301,7 +9373,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_ffi_async.mjs js_ffi_async_helper.mjs march_runtime.mjs)
  (action (with-stdout-to js_ffi_async.out (run node js_ffi_async.mjs))))
 
-(rule (alias runtest) (action (diff native/js_ffi_async.expected js_ffi_async.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_ffi_async.expected js_ffi_async.out)))
 
 ; js_cap_try_finally_async — ocap: a try_finally over an async action keeps
 ; the authority slot right across the await (JS only: the extern is a JS module)
@@ -9322,7 +9396,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_cap_try_finally_async.mjs js_cap_try_finally_async_helper.mjs march_runtime.mjs)
  (action (with-stdout-to js_cap_try_finally_async.out (run node js_cap_try_finally_async.mjs))))
 
-(rule (alias runtest) (action (diff native/js_cap_try_finally_async.expected js_cap_try_finally_async.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_cap_try_finally_async.expected js_cap_try_finally_async.out)))
 
 ; js_ffi_raises — verifies `raises` externs wrap JS throw into Err, success into Ok
 (rule
@@ -9342,7 +9418,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_ffi_raises.mjs js_ffi_raises_helper.mjs march_runtime.mjs)
  (action (with-stdout-to js_ffi_raises.out (run node js_ffi_raises.mjs))))
 
-(rule (alias runtest) (action (diff native/js_ffi_raises.expected js_ffi_raises.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_ffi_raises.expected js_ffi_raises.out)))
 
 ; js_ffi_cbacked — negative test: C-backed extern on --target js must fail with diagnostic
 (rule
@@ -9355,7 +9433,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
     (run %{exe:../bin/main.exe} --target js
          -o js_ffi_cbacked.mjs native/js_ffi_cbacked.march)))))
 
-(rule (alias runtest) (action (diff native/js_ffi_cbacked.expected js_ffi_cbacked.err)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_ffi_cbacked.expected js_ffi_cbacked.err)))
 
 ; js_unmapped_builtin — negative test: a builtin with no JS mapping must be a
 ; compile error (previously a silent bare-call emit → runtime ReferenceError)
@@ -9369,7 +9449,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
     (run %{exe:../bin/main.exe} --target js
          -o js_unmapped_builtin.mjs native/js_unmapped_builtin.march)))))
 
-(rule (alias runtest) (action (diff native/js_unmapped_builtin.expected js_unmapped_builtin.err)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_unmapped_builtin.expected js_unmapped_builtin.err)))
 
 ; js_ffi_blocking_raises — both flags set: await + try/catch → Ok/Err
 (rule
@@ -9389,7 +9471,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_ffi_blocking_raises.mjs js_ffi_blocking_raises_helper.mjs march_runtime.mjs)
  (action (with-stdout-to js_ffi_blocking_raises.out (run node js_ffi_blocking_raises.mjs))))
 
-(rule (alias runtest) (action (diff native/js_ffi_blocking_raises.expected js_ffi_blocking_raises.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_ffi_blocking_raises.expected js_ffi_blocking_raises.out)))
 
 ; ── FFI Float in generic slots: raises Result(Float,_) Ok payload, and
 ; ── Option(Float)/Option(Unit) returns via march_some_boxed / march_none_boxed.
@@ -12956,6 +13040,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action (with-stdout-to js_string_to_float_grammar.out (run node js_string_to_float_grammar.mjs))))
 
 (rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest)
  (action (diff native/string_to_float_grammar.expected js_string_to_float_grammar.out)))
 
@@ -15993,7 +16078,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_tail_loop.mjs march_runtime.mjs )
  (action (with-stdout-to js_tail_loop.out (run node js_tail_loop.mjs))))
 
-(rule (alias runtest) (action (diff native/js_tail_loop.expected js_tail_loop.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_tail_loop.expected js_tail_loop.out)))
 
 ; js_mutual_tail — mutual tail calls run in constant stack via the $mutco dispatcher.
 (rule
@@ -16008,7 +16095,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_mutual_tail.mjs march_runtime.mjs )
  (action (with-stdout-to js_mutual_tail.out (run node js_mutual_tail.mjs))))
 
-(rule (alias runtest) (action (diff native/js_mutual_tail.expected js_mutual_tail.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_mutual_tail.expected js_mutual_tail.out)))
 
 ; js_native_arrays — NativeArray as typed arrays: native wrap semantics, u8_arr_to_bytes.
 (rule
@@ -16023,7 +16112,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_native_arrays.mjs march_runtime.mjs )
  (action (with-stdout-to js_native_arrays.out (run node js_native_arrays.mjs))))
 
-(rule (alias runtest) (action (diff native/js_native_arrays.expected js_native_arrays.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_native_arrays.expected js_native_arrays.out)))
 
 (rule
  (targets js_binary_string_helper.mjs)
@@ -16043,7 +16134,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_binary_string.mjs march_runtime.mjs js_binary_string_helper.mjs)
  (action (with-stdout-to js_binary_string.out (run node js_binary_string.mjs))))
 
-(rule (alias runtest) (action (diff native/js_binary_string.expected js_binary_string.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_binary_string.expected js_binary_string.out)))
 
 ; js_byte_view_cache — byte_at on a big string finds its cached byte view by key,
 ; not by comparing contents (Safari compares a 3.5 MB string with itself in linear time).
@@ -16052,7 +16145,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps march_runtime.mjs (file native/js_byte_view_cache.mjs))
  (action (with-stdout-to js_byte_view_cache.out (run node native/js_byte_view_cache.mjs))))
 
-(rule (alias runtest) (action (diff native/js_byte_view_cache.expected js_byte_view_cache.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_byte_view_cache.expected js_byte_view_cache.out)))
 
 ; js_int_check — without --js-int-check, a product beyond 2^53 prints the rounded double (release output unchanged).
 (rule
@@ -16067,7 +16162,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_int_check.mjs march_runtime.mjs )
  (action (with-stdout-to js_int_check.out (run node js_int_check.mjs))))
 
-(rule (alias runtest) (action (diff native/js_int_check.expected js_int_check.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_int_check.expected js_int_check.out)))
 
 ; js_int_check_c — --js-int-check throws on an Int result/literal beyond ±(2^53 - 1), naming the function
 (rule
@@ -16083,7 +16180,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action (with-stdout-to js_int_check_c.out
    (system "node js_int_check_c.mjs 2>&1 | grep '^RangeError: ' | sed 's/^RangeError: //' | head -1; true"))))
 
-(rule (alias runtest) (action (diff native/js_int_check_c.expected js_int_check_c.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_int_check_c.expected js_int_check_c.out)))
 
 ; js_int_check_lit — --js-int-check throws on an Int result/literal beyond ±(2^53 - 1), naming the function
 (rule
@@ -16099,7 +16198,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action (with-stdout-to js_int_check_lit.out
    (system "node js_int_check_lit.mjs 2>&1 | grep '^RangeError: ' | sed 's/^RangeError: //' | head -1; true"))))
 
-(rule (alias runtest) (action (diff native/js_int_check_lit.expected js_int_check_lit.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_int_check_lit.expected js_int_check_lit.out)))
 
 ; js_unreached_c_extern — a C-backed extern main never reaches doesn't fail a JS build.
 (rule
@@ -16114,7 +16215,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_unreached_c_extern.mjs march_runtime.mjs )
  (action (with-stdout-to js_unreached_c_extern.out (run node js_unreached_c_extern.mjs))))
 
-(rule (alias runtest) (action (diff native/js_unreached_c_extern.expected js_unreached_c_extern.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_unreached_c_extern.expected js_unreached_c_extern.out)))
 
 ; js_argv — process_argv under Node is the arguments after the script.
 (rule
@@ -16129,7 +16232,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_argv.mjs march_runtime.mjs)
  (action (with-stdout-to js_argv.out (run node js_argv.mjs one two))))
 
-(rule (alias runtest) (action (diff native/js_argv.expected js_argv.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_argv.expected js_argv.out)))
 
 ; js_bundle — without --no-copy-runtime the output directory gets every module
 ; the program imports (runtime, built-in canvas, a relative extern module in a
@@ -16143,7 +16248,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
   (with-stdout-to js_bundle.out
    (system "rm -rf js_bundle_out && mkdir js_bundle_out && %{exe:../bin/main.exe} --target js -o js_bundle_out/js_bundle.mjs native/js_bundle.march 2>/dev/null && cd js_bundle_out && node js_bundle.mjs && echo \"files: $(find . -name '*.mjs' | LC_ALL=C sort | sed 's|^\\./||' | tr '\\n' ' ' | sed 's/ $//')\""))))
 
-(rule (alias runtest) (action (diff native/js_bundle.expected js_bundle.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_bundle.expected js_bundle.out)))
 
 ; extern_js_module_native — a module declaring JS-module externs ("./x.mjs")
 ; compiles natively when nothing native calls them (valid C symbol names).
@@ -16175,7 +16282,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_tuple_let_match.mjs march_runtime.mjs )
  (action (with-stdout-to js_tuple_let_match.out (run node js_tuple_let_match.mjs))))
 
-(rule (alias runtest) (action (diff native/js_tuple_let_match.expected js_tuple_let_match.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_tuple_let_match.expected js_tuple_let_match.out)))
 
 ; js_local_shadows_fn — a let local named like a module function is the local, not the function's closure.
 (rule
@@ -16190,7 +16299,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_local_shadows_fn.mjs march_runtime.mjs )
  (action (with-stdout-to js_local_shadows_fn.out (run node js_local_shadows_fn.mjs))))
 
-(rule (alias runtest) (action (diff native/js_local_shadows_fn.expected js_local_shadows_fn.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_local_shadows_fn.expected js_local_shadows_fn.out)))
 
 ; js_bitops — bitwise ops agree with native at the int32 boundary, for negatives and wide values (int32 fast path + exact helper).
 (rule
@@ -16205,7 +16316,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_bitops.mjs march_runtime.mjs )
  (action (with-stdout-to js_bitops.out (run node js_bitops.mjs))))
 
-(rule (alias runtest) (action (diff native/js_bitops.expected js_bitops.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_bitops.expected js_bitops.out)))
 
 ; js_no_iife — compound expressions in value position are statements that
 ; assign their result, not one immediately invoked closure each.
@@ -16223,7 +16336,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
   (with-stdout-to js_no_iife.out
    (system "node js_no_iife.mjs && echo \"iife $(awk '/^function shape\\(/{f=1} f&&/^}/{f=0} f' js_no_iife.mjs | grep -c '(() =>')\""))))
 
-(rule (alias runtest) (action (diff native/js_no_iife.expected js_no_iife.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_no_iife.expected js_no_iife.out)))
 
 ; js_let_shadow_target — a let bound to a match whose arms bind the same name keeps its own value (statement-mode emission).
 (rule
@@ -16238,7 +16353,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_let_shadow_target.mjs march_runtime.mjs )
  (action (with-stdout-to js_let_shadow_target.out (run node js_let_shadow_target.mjs))))
 
-(rule (alias runtest) (action (diff native/js_let_shadow_target.expected js_let_shadow_target.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_let_shadow_target.expected js_let_shadow_target.out)))
 
 ; js_bundle_ambiguous — two different files at an extern module's relative
 ; path stop the bundling with an error instead of copying either.
@@ -16252,7 +16369,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
   (with-stdout-to js_bundle_ambiguous.out
    (system "rm -rf amb_out && mkdir amb_out && { %{exe:../bin/main.exe} --target js -o amb_out/x.mjs native/js_bundle_ambiguous.march 2>&1 >/dev/null; true; } | grep '^march: error' | head -1"))))
 
-(rule (alias runtest) (action (diff native/js_bundle_ambiguous.expected js_bundle_ambiguous.out)))
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_bundle_ambiguous.expected js_bundle_ambiguous.out)))
 
 (rule
  (targets test_hcr_frame_unwind_runner)

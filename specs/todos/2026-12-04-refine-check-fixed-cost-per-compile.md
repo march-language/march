@@ -24,6 +24,37 @@ Why it matters: CI compiles thousands of small programs. The macOS `test` job al
 minutes, December 2026), and the Linux shards, the ASAN gate and two-node do the same kind
 of work. At ~0.5 s each that is minutes of runner CPU per job.
 
+## Measured further (2026-12-04, same setup)
+
+**Share of real compiles.** All 463 `test/native/*.march`, `--compile --opt 2`, 4 at a time,
+private warm `HOME`: the refinement pass is 416 of 1595 process-seconds (**26%**). Per
+compile (426 that built with default flags): refine p10 0.61 s, p50 0.80 s, p90 1.29 s;
+whole compile p50 2.4 s. The p10 is the fixed cost: ~25% of a typical fixture compile.
+
+**Where it goes.** Temporary timers between the phases of `check_module_pass` on a warm
+`--check` of a 10-line program (seconds, two runs):
+
+| phase (code between the markers) | time |
+|---|---|
+| `Refine_term.analyze` over the whole program (forced by `diverges_conflicts`: the stdlib has `@[diverges]` fns and measures; `Refine_reflect.install` needs it anyway) | 0.12 |
+| reflection install (`Refine_reflect.install`: R1-R11 analysis and logic definitions of every reflectable fn) | 0.19-0.24 |
+| lemma gating / manifest | 0.04 |
+| induction-hypothesis prep and walk | 0.08 |
+| termination planning | 0.02 |
+| final walk (stdlib bodies already skipped) | 0.05-0.06 |
+
+Every row is dominated by the stdlib, whose answer is the same on every compile.
+
+**Whole-compile profile** (perf, DWARF stacks; the switch has no frame pointers, so OCaml
+callers are not attributed): polymorphic `compare_val` 12%, `caml_hash` 8%, GC marking 8%
+(plus minor GC), `Hashtbl.find_opt` 2.5%. That points at polymorphic hashtables and
+`compare` on structured keys (spans, strings) spread across many passes, not one hot loop.
+A profile with frame pointers (`ocaml-option-fp` switch) would name them.
+
+**`--check` only:** `Cap_static.check_program` (9%) and `Contract_pipeline` (7%) call
+`Lower.lower_module` without `~lazy_bodies`, so a `--check` lowers the whole stdlib eagerly.
+`--compile` lowers lazily (`2026-11-26-lazy-stdlib-lowering.md`).
+
 Ideas, unmeasured:
 - Cache the prewalk's stdlib-only results next to the stdlib tcenv cache (same key: the
   compiler digest and the stdlib sources), when the user program declares no refinement,

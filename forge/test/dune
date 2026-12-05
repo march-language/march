@@ -61,6 +61,7 @@
 
 (rule
  (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
  (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib))
  (action
   (setenv MARCH_TEST_BIN %{bin:march}
@@ -233,6 +234,7 @@
 
 (rule
  (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; macOS runs the variant below
  (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib)
        (source_tree fixtures/upgrade))
  (action
@@ -244,6 +246,30 @@
        ; Every case at once, 3 at a time (run_cases_parallel.sh): one after
        ; another they were the `rest` CI shard's long pole (913 s).
        (run bash %{dep:run_cases_parallel.sh} %{exe:test_upgrade_from.exe}))))))))
+
+; The same, on macOS (MARCH_CI_SKIP_OS_INDEPENDENT=1, set only by CI's macOS
+; `test` job): the three cases that each use a distinct OS path stay (a clean
+; upgrade: reload socket and loading the patch into the process; a patch that
+; spawns a task: the patch against the host process's runtime, Mach-O vs ELF
+; symbol resolution; the in-cluster control plane: TCP, two processes), plus
+; the quick refusal. Skipped, and still run on Linux: the entry module's own
+; top-level functions (naming in the compiler), dropped messages (portable
+; counters) and migrate_msg (compiler logic; run_stdlib's "HCR migrate_msg"
+; case still runs on macOS). run_cases_parallel.sh fails on an entry that
+; matches no case, and prints each skipped case.
+(rule
+ (alias runtest)
+ (enabled_if (= %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib)
+       (source_tree fixtures/upgrade))
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv FORGE_TEST_BIN %{bin:forge}
+    (setenv MARCH_TEST_RUNTIME_DIR %{workspace_root}/runtime
+     (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+      (setenv UPGRADE_FIXTURES_DIR fixtures/upgrade
+       (setenv MARCH_CASES_SKIP "a patch to the entry module's own top-level functions is hot deployed\nan upgrade that drops messages fails on the counters\nan upgrade that removes a handler and converts it with migrate_msg passes"
+        (run bash %{dep:run_cases_parallel.sh} %{exe:test_upgrade_from.exe})))))))))
 
 ; test_hcr_manifest_diff.ml: a one-line edit to a topology app's function, or
 ; to a top-level function of the entry module, flags exactly that function in
@@ -258,6 +284,7 @@
 
 (rule
  (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
  (deps (source_tree %{workspace_root}/runtime) (source_tree %{workspace_root}/stdlib)
        (source_tree %{workspace_root}/examples/topology_app) (source_tree fixtures/upgrade))
  (action
