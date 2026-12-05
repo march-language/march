@@ -23,11 +23,12 @@
 #
 # Not vacuous: each run sets MARCH_REFINE_SKIP_DEBUG, which prints one
 # `refine-skip:` line (dropped before comparing); the gate demands the skip
-# engaged on at least 300 programs (a shard of N on 300/N).  `--self-test` demands that a real
-# difference turns it red: it forces the skip (MARCH_REFINE_SKIP=force) on a
+# engaged on at least 300 programs (a shard of N: 300/N).  `--self-test`
+# demands that a real difference turns it red: it forces the skip
+# (MARCH_REFINE_SKIP=force) on a
 # program whose refinement check fails, which must then differ.
 #
-#   scripts/refine-skip-gate.sh                 # whole corpus (~1,900 programs)
+#   scripts/refine-skip-gate.sh                 # whole corpus (~1,900 programs, ~1 h on 4 cores)
 #   scripts/refine-skip-gate.sh FILE...         # just these programs
 #   scripts/refine-skip-gate.sh --self-test     # must report RED and exit 0
 #   scripts/refine-skip-gate.sh -j 8 -w DIR     # parallelism / keep the work dir

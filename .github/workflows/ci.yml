@@ -1254,10 +1254,11 @@ jobs:
   # is syntactic, so it can only start to miss an obligation when the
   # refinement checker changes: this runs where refine-agreement-gate says the
   # checker or the z3 pin changed (pushes to main, and pull requests touching
-  # lib/refine/ or lib/refinecheck/), in two shards.  Needs the pinned z3 (the
+  # lib/refine/ or lib/refinecheck/), in three shards.  Needs the pinned z3 (the
   # skip is off without a healthy one) but no OCaml toolchain: it runs the
-  # ocaml-build exe.  Measured locally (2026-12-05): ~1,900 programs, about
-  # 2 CPU-hours; ~15 min per shard on a 4-vCPU runner.
+  # ocaml-build exe.  Measured locally (2026-12-05): 1,915 programs, ~65 min
+  # on 4 cores (a program the skip does not engage on is checked once), so
+  # ~22 min per shard on a 4-vCPU runner.
   refine-skip-gate:
     needs: [ocaml-build, refine-agreement-gate]
     if: needs.refine-agreement-gate.outputs.run == 'true'
@@ -1266,7 +1267,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
 
@@ -1319,9 +1320,9 @@ jobs:
         timeout-minutes: 5
         run: scripts/refine-skip-gate.sh --self-test
 
-      - name: Refinement-skip identity gate (shard ${{ matrix.shard }}/2)
+      - name: Refinement-skip identity gate (shard ${{ matrix.shard }}/3)
         timeout-minutes: 40
-        run: scripts/refine-skip-gate.sh --shard ${{ matrix.shard }}/2 -w "$RUNNER_TEMP/refine-skip-gate"
+        run: scripts/refine-skip-gate.sh --shard ${{ matrix.shard }}/3 -w "$RUNNER_TEMP/refine-skip-gate"
 
   # Differential-oracle CI (test/test_properties.ml's "oracle: interp = compiled"
   # group, ~1090 QCheck-generated compile-vs-interpret comparisons). This is NOT
