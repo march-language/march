@@ -152,6 +152,21 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge format` no longer destroys files.** It ran whatever `march` came first on PATH,
+  which could be an old release without the formatter's safety check: on a real project that
+  wrote a file that no longer parsed and dropped comments across the codebase. It now formats
+  in-process with the formatter it was built with, and leaves any file it cannot format
+  unchanged.
+- **`march fmt` / `forge format` keep every comment.** A comment inside a function body was
+  moved out of the function, and one after the last declaration or after the module was
+  deleted. A declaration with a comment inside it is now kept as written (re-indented), file
+  headers and trailing comments stay where they were, and the formatter refuses to write any
+  output that loses a comment. Blank lines between statements are kept.
+- **`march fmt` no longer breaks `~H"""${a}${b}"""`.** Two interpolations with nothing between
+  them made the formatter print a sigil that did not parse.
+- **`march fmt` wraps long calls and `++` chains** one argument or operand per line instead of
+  joining a hand-wrapped expression into one very long line.
+
 - **`capture_into_pure` now fixes a callee in another file of your project.** Passing a
   capturing closure to a bare callback parameter of a function in another module
   (`Repo.transaction(f : DbConn -> Result(a, String))` called from a controller) used to

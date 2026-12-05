@@ -712,6 +712,72 @@ let test_drift_silent_when_unlocked () =
   Alcotest.(check bool) "no lock entry -> no warning (record-only, never override)"
     true (Toolchain.toolchain_drift ~locked:None ~resolved:(Some "0.7.0") = None)
 
+(* forge format -------------------------------------------------------------- *)
+
+(* `forge format` formats in-process.  It used to run the first `march` on
+   PATH, which on 2026-12-05 was a v0.5.0 with no round-trip check: it wrote
+   an unparseable file over forgepm's pages.march and dropped comments.  A
+   `march` on PATH that would destroy every file it is given must change
+   nothing here. *)
+let test_format_ignores_path_march () =
+  let dir = fresh_dir () in
+  write_file (Filename.concat dir "forge.toml") "[package]\nname = \"x\"\ntype = \"lib\"\n";
+  Unix.mkdir (Filename.concat dir "lib") 0o755;
+  let file = Filename.concat dir "lib/x.march" in
+  let src =
+    "-- Header.\nmod X do\n\nfn f(a, b) do\n  -- Inside the body.\n  ~H\"\"\"${a}${b}\"\"\"\nend\nend\n" in
+  write_file file src;
+  let bad = fresh_dir () in
+  let shim = Filename.concat bad "march" in
+  write_file shim "#!/bin/sh\nfor f in \"$@\"; do echo DESTROYED > \"$f\"; done\n";
+  Unix.chmod shim 0o755;
+  let old_path = try Sys.getenv "PATH" with Not_found -> "" in
+  let old_cwd = Sys.getcwd () in
+  Unix.putenv "PATH" (bad ^ ":" ^ old_path);
+  Sys.chdir dir;
+  let result =
+    Fun.protect ~finally:(fun () -> Sys.chdir old_cwd; Unix.putenv "PATH" old_path)
+      (fun () -> Cmd_format.run ~check:false ~stdin:false)
+  in
+  (match result with Ok () -> () | Error e -> Alcotest.failf "forge format failed: %s" e);
+  let out = read_file file in
+  let has s = (try ignore (Str.search_forward (Str.regexp_string s) out 0); true
+                          with Not_found -> false) in
+  Alcotest.(check bool) "not the PATH march's output" false (has "DESTROYED");
+  Alcotest.(check bool) "header comment kept" true (has "-- Header.");
+  Alcotest.(check bool) "body comment kept" true (has "-- Inside the body.");
+  Alcotest.(check bool) "sigil kept" true (has "${a}${b}");
+  (* A second run is a no-op, and --check agrees. *)
+  Sys.chdir dir;
+  let check =
+    Fun.protect ~finally:(fun () -> Sys.chdir old_cwd)
+      (fun () -> Cmd_format.run ~check:true ~stdin:false) in
+  Alcotest.(check bool) "formatted output passes --check" true (check = Ok ())
+
+(* A file whose formatted output would not survive the round-trip check is
+   reported and left byte for byte as it was. *)
+let test_format_text_outcomes () =
+  (match Cmd_format.format_text ~filename:"a.march" "mod A do\nfn f() do 1 end\nend\n" with
+   | Cmd_format.Changed _ -> ()
+   | _ -> Alcotest.fail "expected Changed");
+  (match Cmd_format.format_text ~filename:"a.march" "mod A do\nfn f( do\nend\n" with
+   | Cmd_format.Not_parsed _ -> ()
+   | _ -> Alcotest.fail "expected Not_parsed");
+  (* A comment in a declaration that shares its line with another cannot be
+     placed where it was: it is kept (moved after the declaration) or the
+     file is refused, never silently dropped. *)
+  let contains s sub =
+    try ignore (Str.search_forward (Str.regexp_string sub) s 0); true
+    with Not_found -> false in
+  match Cmd_format.format_text ~filename:"a.march"
+          "mod A do\n  fn a() do 1 end fn b() do\n  -- c\n  2 end\nend\n" with
+  | Cmd_format.Refused why ->
+    Alcotest.(check bool) "names the comment" true (contains why "comment")
+  | Cmd_format.Changed out ->
+    Alcotest.(check bool) "comment kept" true (contains out "-- c")
+  | Cmd_format.Not_parsed _ | Cmd_format.Unchanged ->
+    Alcotest.fail "expected Changed or Refused"
+
 (* forge.toml metadata fields (license / repository / homepage) ----------- *)
 
 let test_project_metadata_fields () =
@@ -3783,6 +3849,10 @@ let () =
       Alcotest.test_case "external: unknown -> forge-x" `Quick test_external_found;
       Alcotest.test_case "external: built-in wins"  `Quick test_external_builtin_wins;
       Alcotest.test_case "external: not found"      `Quick test_external_not_found;
+    ];
+    "format", [
+      Alcotest.test_case "ignores the march on PATH" `Quick test_format_ignores_path_march;
+      Alcotest.test_case "format_text outcomes"      `Quick test_format_text_outcomes;
     ];
     "licenses", [
       Alcotest.test_case "format: human + MISSING"  `Quick test_licenses_format_human;
