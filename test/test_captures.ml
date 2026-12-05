@@ -1226,8 +1226,16 @@ let plugs_app (body : string) =
   "mod Main do\n  needs IO\n  fn main() do\n" ^ body
   ^ "\n    match b do\n    Dep.Box(f) -> println(int_to_string(f(1)))\n    end\n  end\nend\n"
 
+(* No diagnostic is located in the dependency (a header `-- ... dep.march`
+   or a `dep.march:LINE:` position).  A caller's capture fix may still name
+   the file it would edit ("possible fix ..., in dep/lib/dep.march:"). *)
 let no_finding_in_dep (out : string) =
-  Alcotest.(check bool) ("nothing is reported inside the dependency's body:\n" ^ out) false (contains out "dep.march")
+  let located l =
+    contains l "dep.march"
+    && ((String.length l >= 3 && String.sub l 0 3 = "-- ") || contains l "dep.march:")
+    && not (contains l "possible fix") && not (contains l "fix (") in
+  Alcotest.(check bool) ("nothing is reported inside the dependency's body:\n" ^ out) false
+    (List.exists located (String.split_on_char '\n' out))
 
 let test_dependency_returned_param_at_caller () =
   let rc, out =
