@@ -152,6 +152,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A type no longer counts as holding functions because another module's type of the same name
+  does.** The capture pass merged declared types by bare name, so bastion's
+  `IslandSocket.SocketConfig` (two strings) was treated like the stdlib's
+  `ChannelSocket.SocketConfig`, which holds functions. With two such types the pass now looks the
+  type up by its qualified name; the new `capture_bare_callback` warning had flagged parameters
+  of the plain one.
 - **`forge format` no longer destroys files.** It ran whatever `march` came first on PATH,
   which could be an old release without the formatter's safety check: on a real project that
   wrote a file that no longer parsed and dropped comments across the codebase. It now formats

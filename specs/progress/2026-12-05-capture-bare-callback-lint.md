@@ -21,6 +21,12 @@ forgepm hit six of these against bastion and conduit main.
   a caller's `capture_into_pure` offers. When a selected parameter's set flows into the result
   (`sc_flows` to `sc_result`), the fix would leave the result short, so it is downgraded to
   maybe-incorrect: offered, not applied unasked.
+- `lib/typecheck/capture_ty.ml`: whether a declared type holds a function value is looked up by
+  the name the environment gives it, qualified when two modules declare one bare name (`A.Cfg`,
+  `B.Cfg`), before falling back to the bare-name merge. Without it the lint flagged bastion's
+  `IslandSocket.SocketConfig` and `Islands.Registry`, which hold no functions, because the
+  stdlib's `ChannelSocket.SocketConfig` and bastion's `IslandSocket.Registry` do. Field types are
+  still merged by bare name (written unqualified).
 - Opt out with a written set: `needs ()` says "pure on purpose" (`fixable_param` skips any
   written set).
 - `bin/main.ml`, `bin/flags.ml`: `--library` (also accepted by `march check`), which sets the
@@ -38,10 +44,12 @@ forgepm hit six of these against bastion and conduit main.
 
 ## Measured (march main d2ddd0ac7 + this change)
 
-- bastion main 35c2f17: 23 warnings (the `Controller` render/action family, `Js.add_event_listener`,
-  and parameters of function-holding types: `Registry`, `SocketConfig`, `Cmd(a)`,
-  `List(Conn -> Conn)`, `ChannelRoutes`). `forge fix` applied 13 fixes in 6 files (one of them a `cap_result_discarded` fix) and the build
-  stayed clean (`march check --library` over the 76 files: no errors); the rest are offered.
+- bastion main 35c2f17: 16 warnings (23 before the same-name fix: 7 were parameters of
+  `IslandSocket.SocketConfig` and `Islands.Registry`, which hold no functions). They are the
+  `Controller` render/action family, `Js.add_event_listener`, and parameters of
+  function-holding types: `IslandHandler`, `Cmd(a)`, `List(Conn -> Conn)`, `ActionResult`,
+  `ChannelRoutes`. `forge fix` applies some; bastion#27 fixes them all, after which
+  `forge build`, `march check --library` and `forge test` (391) are clean.
 - conduit main: 7 (`Conduit.register`, `register_default`, `register_cron`, `Cron.register`,
   `WorkflowRegistry.register`, `Backoff.custom`, `Schema.build`).
 - depot 0.4.1: none. The stdlib is not checked with `--library`; its public functions write
@@ -54,4 +62,7 @@ forgepm hit six of these against bastion and conduit main.
   is not the program `forge build` checks (`specs/todos/2026-12-04-check-json-multi-file-vs-march-check.md`).
 - The fix does not write the variable on a result that returns what the callback carries
   (bastion's `Cmd.map`); those are maybe-incorrect.
+- A local helper function makes the pass think its parent runs what the helper's closures
+  capture (`specs/todos/2026-12-05-capture-local-helper-runs-param.md`); bastion's `Cmd.map`
+  worked around it.
 - The LSP does not pass `--library`, so the editor does not show the warning.
