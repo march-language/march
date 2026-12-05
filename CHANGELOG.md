@@ -44,6 +44,12 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Compiling or checking a program without refinements is faster.** When a program has no
+  refinement, proof, assertion or `cap` declaration of its own and calls no standard-library
+  function with a precondition, the refinement checker now skips its standard-library work. That
+  is about 0.6 s of every such compile or check (about 1.5 s on a cold verification cache). The
+  diagnostics are unchanged. `MARCH_REFINE_SKIP=0` turns it off.
+
 - **`march --check` is faster.** A check no longer lowers the whole standard library to run the
   capability ceiling; it lowers only what the program reaches, as `--compile` already did. That
   is about 0.2 s of a 1.5 to 2 s check of a small program. The diagnostics are unchanged.

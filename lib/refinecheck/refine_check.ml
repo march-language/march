@@ -10047,12 +10047,16 @@ let record_inferred (t : Refine_term.t) res =
         g.RT.sccs.(si))
     res
 
+(* [check_module_pass]'s early return under [check_module]'s whole-pass skip
+   ([nothing_to_check]); [check_module] catches it. *)
+exception Nothing_to_check
+
 let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
     ?(stdlib_files : string list = [])
     ?(audit : ((Refine_audit.site * Refine_audit.disposition) list -> unit) option)
     ?(pre_desugar_decls : A.decl list option)
     ?(type_map : (A.span, March_typecheck.Typecheck.ty) Hashtbl.t option)
-    ?(skip_stdlib_bodies : (string -> bool) option)
+    ?(skip_stdlib_bodies : (string -> bool) option) ?(nothing_to_check = false)
     (errctx : Err.ctx) (m : A.module_) : unit =
   (* The occurrence sugar `T(k[p], v[p])` of an arity-n abstract refinement is
      its long form before anything reads a signature (multi-arg design
@@ -10306,6 +10310,12 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
     lazy (Refine_term.analyze ?type_map ~file_mod:m.A.mod_name.A.txt m.A.mod_decls)
   in
   warn_unknown_attributes errctx m.A.mod_decls;
+  (* [check_module]'s whole-pass skip ([nothing_to_check]): the registration
+     above is cheap, the passes after this one (division and overflow safety
+     over a stdlib `cap no_panic` module) read it, and the unknown-attribute
+     warning is syntactic; everything below works over the stdlib for a
+     final walk that has nothing to find. *)
+  if nothing_to_check then raise_notrace Nothing_to_check;
   diverges_conflicts errctx term m.A.mod_decls all_mfns;
   (* Reflection, phase 1a (specs/2026-10-29-refinement-reflection-design.md
      §3): every function that passes R1-R9 and R11 gets a logic symbol and
@@ -11148,14 +11158,259 @@ let rec opaque_spans acc (ds : A.decl list) =
       | _ -> acc)
     acc ds
 
+(* ── Whole-pass skip ─────────────────────────────────────────────────────
+   Most programs give this pass nothing to check: no refinement, proof,
+   assertion or contract-related attribute of their own, and no call to a
+   stdlib function whose signature carries one.  Under the same conditions
+   as [?skip_stdlib_bodies] (no report or audit reads the ledger, a healthy
+   z3, no hot reload), such a program's check can produce no diagnostic in
+   the user's files: every phase before the final walk works over the
+   stdlib, whose results only the walk reads, and the walk over the user's
+   code finds no obligation.  [nothing_to_check] answers that question
+   conservatively, by syntax and by bare name (a user call that merely
+   shares a name with a contracted stdlib function keeps the pass on).  It
+   returns the first reason the pass must run, or [None].
+   See specs/progress/2026-12-05-refine-skip-when-nothing-to-check.md. *)
+let rec ty_refined (t : A.ty) : bool =
+  match t with
+  | A.TyRefine _ -> true
+  | A.TyCon (_, ts) | A.TyTuple ts -> List.exists ty_refined ts
+  | A.TyArrow (a, b) | A.TyNatOp (_, a, b) -> ty_refined a || ty_refined b
+  | A.TyRecord fs -> List.exists (fun (_, t) -> ty_refined t) fs
+  | A.TyLinear (_, t) | A.TyScoped t | A.TyNeeds (t, _) -> ty_refined t
+  | A.TyVar _ | A.TyNat _ | A.TyChan _ -> false
+
+let opt_ty_refined = function Some t -> ty_refined t | None -> false
+
+let param_refined (p : A.param) = opt_ty_refined p.A.param_ty
+
+let bare_name (s : string) : string =
+  match String.rindex_opt s '.' with Some i -> String.sub s (i + 1) (String.length s - i - 1) | None -> s
+
+(* The attributes of [known_fn_attributes] this pass never reads (only
+   [warn_unknown_attributes] does, which runs under the skip too).  Any other,
+   an unknown one included, keeps the pass on. *)
+let inert_fn_attributes =
+  [ "deprecated"; "needs_var"; "net_dest"; "no_alloc"; "no_warn_race"; "no_warn_recursion"; "scoped_param";
+    "stdlib_internal"; "vectorize" ]
+
+let attr_name (a : string) = match String.index_opt a ':' with Some i -> String.sub a 0 i | None -> a
+
+let nothing_to_check ~(is_user : string -> bool) (decls : A.decl list) : string option =
+  (* The bare names a user program may not mention: every stdlib function,
+     impl method, interface method, actor message, type, constructor and
+     record field whose declaration carries a refinement, a proof attribute
+     or a law. *)
+  (* A user decl is one whose own span is in a user file; a stdlib decl's
+     span is in a stdlib file. *)
+  let decl_file = function
+    | A.DFn (fd, _) -> Some fd.A.fn_name.A.span.A.file
+    | A.DLet (_, _, sp) | A.DType (_, _, _, _, sp) | A.DActor (_, _, _, sp) | A.DProtocol (_, _, sp)
+    | A.DMod (_, _, _, sp) | A.DSig (_, _, sp) | A.DInterface (_, sp) | A.DImpl (_, sp) | A.DExtern (_, sp)
+    | A.DUse (_, sp) | A.DAlias (_, sp) | A.DNeeds (_, sp) | A.DProofCap (_, _, sp) | A.DOpts (_, sp)
+    | A.DAlwaysLinearType (_, _, _, _, sp) | A.DTransitions (_, _, sp) | A.DApp (_, sp) | A.DDeriving (_, _, sp)
+    | A.DSatisfy (_, _, sp) | A.DTest (_, sp) | A.DDescribe (_, _, sp) | A.DSetup (_, sp) | A.DSetupAll (_, sp) ->
+      Some sp.A.file
+  in
+  (* A module or `describe` is never classified itself: its declarations are,
+     one by one (a stdlib module's own span need not be in its file). *)
+  let user_decl d = match decl_file d with Some f -> is_user f | None -> true in
+  let contracted : (string, unit) Hashtbl.t = Hashtbl.create 256 in
+  let add n = Hashtbl.replace contracted (bare_name n) () in
+  (* A refined return alone is not a contract a caller must meet: at a call
+     it is only an assumption, and a program with no obligation of its own
+     has nothing to use it for.  A refined parameter is a precondition every
+     call must discharge, and a proof attribute (a lemma, a measure, a
+     reflected function) is read wherever the function is named. *)
+  let params_refined (fd : A.fn_def) =
+    List.exists
+      (fun (c : A.fn_clause) ->
+        List.exists (function A.FPNamed p | A.FPDefault (p, _) -> param_refined p | A.FPPat _ -> false) c.A.fc_params)
+      fd.A.fn_clauses
+  in
+  let fn_contracted (fd : A.fn_def) =
+    params_refined fd || List.exists (fun a -> not (List.mem (attr_name a) inert_fn_attributes)) fd.A.fn_attrs
+  in
+  let rec scan_std (ds : A.decl list) =
+    List.iter
+      (function
+        | A.DFn (fd, _) -> if fn_contracted fd then add fd.A.fn_name.A.txt
+        | A.DImpl (idf, _) ->
+          List.iter (fun (n, fd) -> if fn_contracted fd then (add n.A.txt; add fd.A.fn_name.A.txt)) idf.A.impl_methods
+        | A.DInterface (idf, _) ->
+          (* An impl of an interface with a law or a refined method owes a
+             proof: the user's `impl` names the interface. *)
+          if idf.A.iface_laws <> [] || List.exists (fun (md : A.method_decl) -> ty_refined md.A.md_ty) idf.A.iface_methods
+          then add idf.A.iface_name.A.txt;
+          List.iter (fun (md : A.method_decl) -> if ty_refined md.A.md_ty then add md.A.md_name.A.txt) idf.A.iface_methods;
+          List.iter (fun (fd : A.fn_def) -> add fd.A.fn_name.A.txt) idf.A.iface_laws
+        | A.DActor (_, n, ad, _) ->
+          let refined =
+            ad.A.actor_invariant <> None
+            || List.exists (fun (f : A.field) -> ty_refined f.A.fld_ty) ad.A.actor_state
+            || List.exists param_refined ad.A.actor_init_params
+          in
+          if refined then add n.A.txt;
+          List.iter
+            (fun (h : A.actor_handler) ->
+              if refined || h.A.ah_ensures <> None || List.exists param_refined h.A.ah_params then add h.A.ah_msg.A.txt)
+            (A.actor_body_handlers ad)
+        | A.DType (_, n, _, td, _) | A.DAlwaysLinearType (_, n, _, td, _) -> (
+          match td with
+          | A.TDAlias (t, vps) -> if ty_refined t || vps <> [] then add n.A.txt
+          | A.TDVariant vs ->
+            if List.exists (fun (v : A.variant) -> List.exists ty_refined v.A.var_args) vs then begin
+              add n.A.txt;
+              List.iter (fun (v : A.variant) -> add v.A.var_name.A.txt) vs
+            end
+          | A.TDRecord fs ->
+            if List.exists (fun (f : A.field) -> ty_refined f.A.fld_ty) fs then begin
+              add n.A.txt;
+              List.iter (fun (f : A.field) -> add f.A.fld_name.A.txt) fs
+            end)
+        | A.DMod (_, _, inner, _) | A.DDescribe (_, inner, _) -> scan_std inner
+        | _ -> ())
+      (List.filter
+         (function A.DMod _ | A.DDescribe _ -> true | d -> not (user_decl d))
+         ds)
+  in
+  let reason = ref None in
+  let fail why = if !reason = None then reason := Some why in
+  let mention (n : string) = if Hashtbl.mem contracted (bare_name n) then fail ("mentions `" ^ n ^ "`") in
+  let ty (t : A.ty) =
+    if ty_refined t then fail "a refinement type";
+    let rec names (t : A.ty) =
+      match t with
+      | A.TyCon (n, ts) -> mention n.A.txt; List.iter names ts
+      | A.TyTuple ts -> List.iter names ts
+      | A.TyArrow (a, b) | A.TyNatOp (_, a, b) -> names a; names b
+      | A.TyRecord fs -> List.iter (fun ((f : A.name), t) -> mention f.A.txt; names t) fs
+      | A.TyLinear (_, t) | A.TyScoped t | A.TyNeeds (t, _) | A.TyRefine (t, _, _) -> names t
+      | A.TyVar _ | A.TyNat _ | A.TyChan _ -> ()
+    in
+    names t
+  in
+  let param (p : A.param) = Option.iter ty p.A.param_ty in
+  let expr (e : A.expr) =
+    Refine_encode.iter_all
+      (fun e ->
+        match e with
+        | A.EVar n -> mention n.A.txt
+        | A.ECon (n, _, _) -> mention n.A.txt
+        | A.ERecord (fs, _) | A.ERecordUpdate (_, fs, _) -> List.iter (fun ((f : A.name), _) -> mention f.A.txt) fs
+        | A.EField (_, f, _) -> mention f.A.txt
+        | A.ELam (ps, _, _) -> List.iter param ps
+        | A.ELet (b, _) -> Option.iter ty b.A.bind_ty
+        | A.ELetFn (_, ps, rt, _, _) -> List.iter param ps; Option.iter ty rt
+        | A.EAnnot (_, t, _) -> ty t
+        | A.EProof _ -> fail "a proof"
+        | A.EAssert _ -> fail "an assert"
+        | A.ERefineMsg _ -> fail "a refinement message"
+        | _ -> ())
+      e
+  in
+  let fn (fd : A.fn_def) =
+    List.iter
+      (fun a ->
+        let name = attr_name a in
+        if not (List.mem name inert_fn_attributes) then
+          fail (Printf.sprintf "`@[%s]` on `%s`" name fd.A.fn_name.A.txt))
+      fd.A.fn_attrs;
+    Option.iter ty fd.A.fn_ret_ty;
+    List.iter
+      (fun (c : A.fn_clause) ->
+        List.iter
+          (function A.FPNamed p -> param p | A.FPDefault (p, d) -> param p; expr d | A.FPPat _ -> ())
+          c.A.fc_params;
+        Option.iter expr c.A.fc_guard;
+        expr c.A.fc_body)
+      fd.A.fn_clauses
+  in
+  let rec scan_user (ds : A.decl list) =
+    List.iter
+      (fun d ->
+        if !reason = None then
+          match d with
+          | A.DMod (_, _, inner, _) | A.DDescribe (_, inner, _) -> scan_user inner
+          | d when not (user_decl d) -> ()
+          | A.DFn (fd, _) -> fn fd
+          | A.DLet (_, b, _) -> Option.iter ty b.A.bind_ty; expr b.A.bind_expr
+          | A.DType (_, _, _, td, _) | A.DAlwaysLinearType (_, _, _, td, _) -> (
+            match td with
+            | A.TDAlias (t, vps) -> ty t; if vps <> [] then fail "a value-indexed alias"
+            | A.TDVariant vs -> List.iter (fun (v : A.variant) -> List.iter ty v.A.var_args) vs
+            | A.TDRecord fs -> List.iter (fun (f : A.field) -> ty f.A.fld_ty) fs)
+          | A.DActor (_, _, ad, _) ->
+            if ad.A.actor_invariant <> None then fail "an actor invariant";
+            List.iter (fun (f : A.field) -> ty f.A.fld_ty) ad.A.actor_state;
+            List.iter param ad.A.actor_init_params;
+            expr ad.A.actor_init;
+            List.iter
+              (fun (h : A.actor_handler) ->
+                if h.A.ah_ensures <> None then fail "a handler `ensures`";
+                List.iter param h.A.ah_params;
+                expr h.A.ah_body)
+              (A.actor_body_handlers ad);
+            Option.iter (fun (h : A.actor_handler) -> expr h.A.ah_body) ad.A.actor_on_stop
+          | A.DImpl (idf, _) ->
+            mention idf.A.impl_iface.A.txt;
+            List.iter (fun (_, fd) -> fn fd) idf.A.impl_methods
+          | A.DInterface (idf, _) ->
+            if idf.A.iface_laws <> [] then fail "an interface law";
+            List.iter
+              (fun (md : A.method_decl) -> ty md.A.md_ty; Option.iter expr md.A.md_default)
+              idf.A.iface_methods
+          | A.DApp (app, _) ->
+            expr app.A.app_body;
+            Option.iter expr app.A.app_on_start;
+            Option.iter expr app.A.app_on_stop
+          | A.DTest (t, _) -> expr t.A.test_body
+          | A.DSetup (e, _) | A.DSetupAll (e, _) -> expr e
+          | A.DOpts _ -> fail "a `cap` declaration"
+          | A.DProofCap _ -> fail "a proof capability"
+          | A.DSig (_, sd, _) -> List.iter (fun (_, t) -> ty t) sd.A.sig_fns
+          | A.DExtern (ed, _) ->
+            List.iter
+              (fun (ef : A.extern_fn) -> ty ef.A.ef_ret_ty; List.iter (fun (_, t) -> ty t) ef.A.ef_params)
+              ed.A.ext_fns
+          (* The ones the final walk does not walk either ([walk_final]'s "not
+             walked" list): no annotation or expression a predicate can be in. *)
+          | A.DProtocol _ | A.DTransitions _ | A.DDeriving _ | A.DSatisfy _ | A.DUse _ | A.DAlias _ | A.DNeeds _ -> ())
+      ds
+  in
+  scan_std decls;
+  scan_user decls;
+  !reason
+
 let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies
     (errctx : Err.ctx) (m : A.module_) : unit =
   Hashtbl.reset Refine_reflect.seed_certs;
+  (* The whole-pass skip needs every condition the stdlib-body skip does
+     ([final_hidden]; the driver decides the rest: no report, audit or debug
+     switch reads what the walk produced, z3 is healthy, no hot reload);
+     [MARCH_REFINE_SKIP=0] turns it off (an A/B switch for the gate, not a
+     user setting). *)
+  let nothing_to_check =
+    match final_hidden ~audit skip_stdlib_bodies with
+    | Some _ when Sys.getenv_opt "MARCH_REFINE_SKIP" = Some "force" ->
+      (* scripts/refine-skip-gate.sh --self-test only: skip whatever the
+         program says, so the gate can show it sees the difference. *)
+      true
+    | Some hidden when Sys.getenv_opt "MARCH_REFINE_SKIP" <> Some "0" ->
+      let why = nothing_to_check ~is_user:(fun f -> not (hidden f)) m.A.mod_decls in
+      (match Sys.getenv_opt "MARCH_REFINE_SKIP_DEBUG", why with
+       | Some _, Some w -> Printf.eprintf "refine-skip: off (%s)\n%!" w
+       | Some _, None -> Printf.eprintf "refine-skip: on\n%!"
+       | None, _ -> ());
+      why = None
+    | _ -> false
+  in
   let saved_shared = !Refine.shared_files in
   Refine.shared_files := final_hidden ~audit skip_stdlib_bodies;
   Fun.protect ~finally:(fun () -> Refine.shared_files := saved_shared) @@ fun () ->
   let before = errctx.Err.diagnostics in
-  check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies errctx m;
+  (try check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies ~nothing_to_check errctx m
+   with Nothing_to_check -> ());
   let opaque = lazy (opaque_spans [] m.A.mod_decls) in
   let late =
     Hashtbl.fold
@@ -11180,5 +11435,5 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
     errctx.Err.diagnostics <- before;
     Fun.protect
       ~finally:(fun () -> Hashtbl.reset Refine_reflect.seed_certs)
-      (fun () -> check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies errctx m)
+      (fun () -> check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies ~nothing_to_check errctx m)
   end

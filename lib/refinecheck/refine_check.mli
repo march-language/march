@@ -118,7 +118,13 @@ val rctx0 : rctx
     reads what the stdlib walk itself produced (the obligation ledger, the
     reflection frontier, hot-reload logic hashes, ...); bin/main.ml's
     [refine_skip_stdlib_bodies] is that list.  Omitted (every caller but the
-    driver's compile path), the walk is unchanged. *)
+    driver's compile path), the walk is unchanged.
+
+    Under the same conditions, a program that gives the pass nothing to check
+    ([nothing_to_check] answers [None]) skips it whole: only the module
+    registration and the unknown-attribute warning run.
+    [MARCH_REFINE_SKIP=0] turns that off; scripts/refine-skip-gate.sh pins
+    that it prints nothing different. *)
 val check_module :
   ?root:string ->
   ?measure_axioms:bool ->
@@ -333,6 +339,14 @@ val lemma_fact_spans : (A.span, unit) Hashtbl.t
 (** L1: a lemma's declared result is [{Unit | P}] with [P] not mentioning the
     unit value; [Ok (binder, P)], or [Error why]. *)
 val lemma_post : A.fn_def -> (string * A.expr, string) result
+
+(** Why [check_module] must run the whole pass on a program, or [None] when
+    the program gives it nothing to check: no refinement type, proof,
+    assertion, `cap` declaration or proof attribute in a declaration whose
+    file [is_user] accepts, and no mention, by bare name, of a function,
+    method, message, type, constructor or field the other declarations give a
+    precondition, a proof attribute or a law.  Syntactic and conservative. *)
+val nothing_to_check : is_user:(string -> bool) -> A.decl list -> string option
 
 (** How many decls the last [check_module]'s final walk left out under
     [?skip_stdlib_bodies] (0 without it).  For the test that pins that the

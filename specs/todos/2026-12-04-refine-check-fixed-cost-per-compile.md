@@ -56,13 +56,18 @@ A profile with frame pointers (`ocaml-option-fp` switch) would name them.
 Fixed 2026-12-05 (`specs/progress/2026-12-05-check-lazy-stdlib-lowering.md`): `--check` now
 lowers lazily, as `--compile` does. The refinement pass's own cost above is unchanged.
 
-Ideas, unmeasured:
+**Skip when nothing to check: done 2026-12-05**
+(`specs/progress/2026-12-05-refine-skip-when-nothing-to-check.md`). A program with no
+refinement, proof, assertion, `cap` or proof attribute of its own that mentions no stdlib name
+with a precondition skips the pass: ~0.65 s → ~0.03 s. It engages on 274 of the 463
+`test/native` programs. What stays open is the cost for the rest:
+
 - Cache the prewalk's stdlib-only results next to the stdlib tcenv cache (same key: the
-  compiler digest and the stdlib sources), when the user program declares no refinement,
-  lemma or `@[decreases]` and reflects nothing.
-- Skip the prewalk entirely when nothing user-visible can read its output (the same
-  conditions as `refine_skip_stdlib_bodies`, plus: the user program has no refinement
-  annotations and calls no contracted stdlib function).
+  compiler digest and the stdlib sources). Unmeasured; the phases fill many global tables, so
+  this is a larger change.
+- Raise the skip's share: resolve a qualified mention (`List.size`) against the stdlib module
+  instead of matching the bare name (mind aliases), and let `march test` pass
+  `?skip_stdlib_bodies`.
 
 Any change here must keep `scripts/refine-oracle.sh` and `scripts/ir-oracle.sh` green
 (slot hashes fold in reflected logic hashes).
