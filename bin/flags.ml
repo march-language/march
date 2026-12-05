@@ -96,6 +96,9 @@ let static_build   = ref false
    is the only one that sees a stdlib-MEDIATED capability use; leaving it
    opt-in meant the default build enforced nothing on that route. *)
 let cap_strict     = ref true
+(* `--library`: the listed files are a library package's (forge passes it for
+   `type = "lib"`); turns on the library-only lint [capture_bare_callback]. *)
+let library        = ref false
 (* `--stdlib-source`: the entry file(s) ARE standard-library sources, checked
    under a spelling that is not under the resolved stdlib root (the CI
    ratchet's `march --check --stdlib-source stdlib/list.march` from the repo

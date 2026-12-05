@@ -835,7 +835,7 @@ let lib_dir_sources dir =
     The dependency-grants file the prefix names (MARCH_DEP_GRANTS) is hashed
     by contents: a narrowed grant must re-check.  A prefix with no grants
     adds nothing. *)
-let check_all_cache_key ~lib_path_env ~compiler_id files =
+let check_all_cache_key ?(library = false) ~lib_path_env ~compiler_id files =
   let buf = Buffer.create 4096 in
   (* Each file by path and the digest of its bytes ([Digest.file] reads it
      in C, without copying it into the buffer). *)
@@ -852,6 +852,8 @@ let check_all_cache_key ~lib_path_env ~compiler_id files =
      capability ceiling and host scopes under `march check`), and a marker
      written by the old one must not skip them. *)
   Buffer.add_string buf ("\x00compiler:" ^ compiler_id ^ "\x00");
+  (* `--library` adds warnings, which the pass marker replays. *)
+  if library then Buffer.add_string buf "\x00library\x00";
   List.iter add_file (List.sort String.compare files);
   Buffer.add_string buf lib_path_env;
   List.iter (fun dir ->
@@ -894,11 +896,15 @@ let write_atomically path text =
     it is the plain text.
     Returns [(n_failed, total_errors, total_warnings)]; n_failed is 0 or 1
     since all files are checked as one combined module. *)
-let check_all ~lib_path_env ~cache_dir files =
+(* [library]: the files are a `type = "lib"` package's, checked with
+   `march check --library` (its library-only lint, `capture_bare_callback`).
+   Not for an app's orphan modules: an app's public function is called from
+   its own package, where the call site's fix edits it. *)
+let check_all ?(library = false) ~lib_path_env ~cache_dir files =
   if files = [] then (0, 0, 0)
   else begin
     let compiler_id = compiler_identity ~toolchain_prefix:lib_path_env in
-    let key = check_all_cache_key ~lib_path_env ~compiler_id files in
+    let key = check_all_cache_key ~library ~lib_path_env ~compiler_id files in
     let pass = check_pass_path ~cache_dir key in
     let color_path = pass ^ ".color" in
     match (try Some (Project.read_file pass) with Sys_error _ -> None) with
@@ -913,7 +919,8 @@ let check_all ~lib_path_env ~cache_dir files =
       (0, e, w)
     | None ->
       let quoted = String.concat " " (List.map Filename.quote files) in
-      let cmd = Printf.sprintf "%smarch check %s" lib_path_env quoted in
+      let cmd =
+        Printf.sprintf "%smarch check%s %s" lib_path_env (if library then " --library" else "") quoted in
       let (rc, content) = run_capturing_stderr cmd in
       let (e, w) = count_diagnostics content in
       if rc = 0 && e = 0 then begin
@@ -1598,7 +1605,7 @@ let build ~release ?(dump_phases=false) ?(frozen=false) ?target ?topology_pools
       match proj.Project.project_type with
       | Project.Lib ->
         let cache_dir = Filename.concat proj.Project.root (Filename.concat ".forge" "check-cache") in
-        let (failed, errors, warnings) = check_all ~lib_path_env ~cache_dir files in
+        let (failed, errors, warnings) = check_all ~library:true ~lib_path_env ~cache_dir files in
         print_build_summary ~t0 ~errors ~warnings;
         if failed > 0 then
           Error "typecheck failed"

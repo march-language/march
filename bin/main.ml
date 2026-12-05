@@ -3061,6 +3061,22 @@ let run_interp_cap_checks ~(input : March_driver.Cap_static.input) ~test_mode ~i
 (** Cross-file import resolution — single shared implementation in
     lib/resolver (also used by the REPL and the LSP), so editor
     diagnostics, REPL loads, and forge builds resolve modules identically. *)
+(* `--library`: [capture_bare_callback] for the public functions of [files]
+   (the package's own; a dependency loaded from MARCH_LIB_PATH is not). *)
+let set_library_lint files =
+  March_typecheck.Capture.lint_bare_callbacks :=
+    if not !library then None
+    else
+      let own = List.map Fix_verify.realpath files in
+      let memo = Hashtbl.create 64 in
+      Some (fun f ->
+          match Hashtbl.find_opt memo f with
+          | Some b -> b
+          | None ->
+            let b = List.mem f files || List.mem (Fix_verify.realpath f) own in
+            Hashtbl.replace memo f b;
+            b)
+
 let resolve_imports ~source_file m =
   (* A `--test` build is strict about discovered files that fail to parse:
      see Resolver.resolve_imports's [strict_parse] doc. *)
@@ -4176,6 +4192,8 @@ let compile filename =
           (if !stdlib_source then ["stdlib-source"] else [])
           @ z3_cas_tag ()
           @ (if !cap_strict then ["capstrict"] else [])
+          (* --library adds warnings: a run without it must not satisfy one with it. *)
+          @ (if !library then ["library"] else [])
           @ grants_cas_tag ()
           @ (match !protocol_baseline_tag with Some t -> ["pbase:" ^ t] | None -> [])
           @ Schema_migration.baseline_cas_tag ()
@@ -4591,6 +4609,7 @@ let compile filename =
      would double-report.  Respects `--no-cap-strict`. *)
   March_typecheck.Typecheck.cap_strict_ceiling :=
     !cap_strict && not (!dump_tir || !emit_llvm || !do_compile || !dump_phases);
+  set_library_lint (filename :: !check_json_files);
   March_typecheck.Typecheck.dump_role_authority := !dump_role_authority;
   (* This pipeline runs [Panic_surface_by_proof] below, so the typechecker's
      syntactic ban must leave the contracted names to it.  Set BEFORE
@@ -8028,6 +8047,7 @@ let run_check_cmd ?(emit_caps = false) files =
      verdicts, so it runs neither. *)
   March_typecheck.Typecheck.stdlib_source_files := stdlib_span_files stdlib_decls;
   March_typecheck.Typecheck.cap_strict_ceiling := !cap_strict && not emit_caps;
+  set_library_lint files;
   if !stdlib_source then
     List.iter (fun f ->
         March_typecheck.Typecheck.stdlib_source_files :=
@@ -8342,6 +8362,9 @@ let () =
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
     let flag, rest = peel_dep_grants rest in
     install_dep_grants ?flag ();
+    (* `--library` anywhere among the files, as forge passes it. *)
+    if List.mem "--library" rest then library := true;
+    let rest = List.filter (fun a -> a <> "--library") rest in
     run_check_cmd rest
   end;
   (* `march caps <files...>` — the package's inferred capability set as JSON.
@@ -8637,6 +8660,7 @@ let () =
      "<cpu>  CPU for the C compiler: -march=<cpu> on x86_64 (e.g. native, x86-64-v3, skylake-avx512), -mcpu=<cpu> on arm64 (e.g. native, apple-m1). Default: -msse4.2 on x86_64, the target baseline on arm64. Part of the build-cache key");
     ("--cap-strict", Arg.Set cap_strict, " Treat `needs` as a hard ceiling (the DEFAULT since 2026-08-08; accepted for compatibility and to state the intent explicitly)");
     ("--stdlib-source", Arg.Set stdlib_source, " The entry file(s) are standard-library sources checked under a path outside the resolved stdlib root (e.g. `march --check --stdlib-source stdlib/actor.march` from the repo root): exempt them from the stdlib-only builtin gate. Never inferred from the file name");
+    ("--library", Arg.Set library, " The files are a library package's (forge passes it for `type = \"lib\"`): warn (`capture_bare_callback`) on each public function with a bare callback parameter, which its callers could not pass a capturing function");
     ("--no-cap-strict", Arg.Clear cap_strict, " Do not enforce `needs` as a ceiling: allow a module's emitted code to use capabilities it does not declare");
     ("--cap-sandbox", Arg.Set cap_sandbox, " Embed a self-imposed capability sandbox applied at startup (opt-in; macOS Seatbelt / Linux seccomp-bpf)");
     ("--static", Arg.Set static_build, " With --compile: a self-contained executable (Linux: static, musl hosts only; macOS: no library outside /usr/lib and /System)");

@@ -621,6 +621,19 @@ let test_check_cache_key_includes_compiler () =
   Alcotest.(check bool) "same compiler, same key" true (key "a" = key "a");
   Alcotest.(check bool) "another compiler, another key" false (key "a" = key "b")
 
+(** `--library` (a lib package's check) adds `capture_bare_callback`
+    warnings, which the pass marker replays: a marker written without it
+    must not answer a check with it. *)
+let test_check_cache_key_includes_library () =
+  let f = Filename.temp_file "check_key" ".march" in
+  let oc = open_out f in
+  output_string oc "mod K do\n  fn f() : Int do 1 end\nend\n";
+  close_out oc;
+  let key library = Cmd_build.check_all_cache_key ~library ~lib_path_env:"" ~compiler_id:"a" [ f ] in
+  let lib, plain = key true, key false in
+  Sys.remove f;
+  Alcotest.(check bool) "library and plain checks have different keys" false (lib = plain)
+
 (** Regression test for a stdlib-shadowing bug in [run_check_cmd]
     (bin/main.ml): the single-file `--check`/`--compile` path already strips
     a stdlib module from the combined declaration list when a project file
@@ -882,7 +895,8 @@ let check_lib proj =
   let files = Cmd_build.find_march_files lib_dir in
   let lib_path_env = Cmd_build.lib_path_env proj in
   let cache_dir = Filename.concat proj.Project.root (Filename.concat ".forge" "check-cache") in
-  Cmd_build.check_all ~lib_path_env ~cache_dir files
+  (* As `forge build` does: a lib package is checked with `--library`. *)
+  Cmd_build.check_all ~library:(proj.Project.project_type = Project.Lib) ~lib_path_env ~cache_dir files
 
 let load_proj () =
   match Project.load () with
@@ -1650,6 +1664,8 @@ let () =
         test_check_cache_short_circuits_unchanged_rebuild;
       Alcotest.test_case "check cache key includes the compiler" `Quick
         test_check_cache_key_includes_compiler;
+      Alcotest.test_case "check cache key includes --library" `Quick
+        test_check_cache_key_includes_library;
       Alcotest.test_case "check does not duplicate shared-module diagnostics" `Quick
         test_check_does_not_duplicate_shared_module_diagnostics;
       Alcotest.test_case "check: stdlib shadow does not corrupt an unrelated module" `Quick

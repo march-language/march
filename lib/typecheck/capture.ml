@@ -28,6 +28,14 @@ type svar = T.svar
 (* MARCH_CAPTURE_DEBUG=1: every untracked spot, with its cause, on stderr. *)
 let debug = Sys.getenv_opt "MARCH_CAPTURE_DEBUG" <> None
 
+(* `--library` (forge passes it for a `type = "lib"` package): the files it
+   holds true of are the package's own, and each public function there with
+   a bare callback parameter draws [capture_bare_callback].  A library's
+   callers find out about a bare callback only when their capturing closure
+   is rejected at their own call, an error they cannot fix in the library;
+   the warning moves it to the library's author.  [None]: off. *)
+let lint_bare_callbacks : (string -> bool) option ref = ref None
+
 (* ── the constraint store ───────────────────────────────────────────────── *)
 
 type reason = { why : string; rspan : Ast.span }
@@ -2818,6 +2826,35 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
          Hashtbl.replace fix_params key (i :: Option.value ~default:[] (Hashtbl.find_opt fix_params key))
        | _ -> ())
     st.bounds;
+  (* [capture_bare_callback]: a library package's own public functions, the
+     same parameters the migration selects.  Writing `needs ()` on one says
+     it is pure on purpose ([fixable_param] skips a written set). *)
+  let lint_file (g : signature) =
+    match !lint_bare_callbacks with
+    | Some own -> own g.g_name.Ast.span.Ast.file
+    | None -> false
+  in
+  let lint_params : (string, int list) Hashtbl.t = Hashtbl.create 8 in
+  if Option.is_some !lint_bare_callbacks && not migrate then
+    Hashtbl.iter
+      (fun key (g : signature) ->
+         match first_scheme key with
+         | Some sc when user_key key && lint_file g ->
+           let is =
+             List.concat
+               (List.mapi
+                  (fun i p ->
+                     match List.nth_opt g.g_params i with
+                     | Some (_, Some w) when fixable_param w p -> [ i ]
+                     | _ -> [])
+                  sc.sc_params)
+           in
+           if is <> [] then begin
+             Hashtbl.replace lint_params key is;
+             Hashtbl.replace fix_params key (is @ Option.value ~default:[] (Hashtbl.find_opt fix_params key))
+           end
+         | _ -> ())
+      s.sigs;
   if migrate then
     Hashtbl.iter
       (fun key (g : signature) ->
@@ -2879,6 +2916,75 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
              (Printf.sprintf "%s has a bare parameter that may hold a function value (migration)." (quote g.g_name.Ast.txt))
              [])
       s.sigs;
+  Hashtbl.iter
+    (fun key is ->
+       match Hashtbl.find_opt s.sigs key with
+       | None -> ()
+       | Some g ->
+         let names = List.filter_map (fun i -> Option.map fst (List.nth_opt g.g_params i)) is in
+         let at =
+           match List.nth_opt g.g_pspans (List.hd is) with
+           | Some sp when sp <> Ast.dummy_span -> sp
+           | _ -> g.g_name.Ast.span
+         in
+         let listed =
+           match List.rev_map quote names with
+           | [] -> ""
+           | [ n ] -> n
+           | last :: rest -> String.concat ", " (List.rev rest) ^ " and " ^ last
+         in
+         (* A parameter of a named type (a record or variant holding
+            functions) is named by its type, as [capture_into_pure] does. *)
+         let holder i =
+           match Option.map strip_written (Option.join (Option.map snd (List.nth_opt g.g_params i))) with
+           | Some (Ast.TyCon _ as w) ->
+             (try Some (quote (Capture_fix.plain_text w)) with Capture_fix.Unprintable -> Some "its type")
+           | _ -> None
+         in
+         let message =
+           match is with
+           | [ i ] ->
+             (match holder i with
+              | Some ty ->
+                Printf.sprintf
+                  "%s's parameter %s has type %s, whose functions capture nothing: a caller cannot pass one holding a function that uses a capability (one that logs, say)."
+                  (quote g.g_name.Ast.txt) listed ty
+              | None ->
+                Printf.sprintf
+                  "%s's parameter %s takes a function that captures nothing: a caller cannot pass one that uses a capability (one that logs, say)."
+                  (quote g.g_name.Ast.txt) listed)
+           | _ ->
+             Printf.sprintf
+               "%s's parameters %s take functions that capture nothing: a caller cannot pass ones that use a capability (that log, say)."
+               (quote g.g_name.Ast.txt) listed
+         in
+         (* The fix writes the variable on the parameter and the clause, not
+            on the result: when the function returns what a parameter carries
+            (`fn map(cmd : Cmd(a), ...) : Cmd(b)`) the result needs it too, so
+            the fix is offered but not applied unasked. *)
+         let returns_param =
+           match first_scheme key with
+           | Some sc ->
+             let results = T.svars sc.sc_result in
+             List.exists
+               (fun i ->
+                  match List.nth_opt g.g_params i, List.nth_opt sc.sc_params i with
+                  | Some (_, Some w), Some p ->
+                    List.exists (fun v -> List.exists (fun r -> List.mem (v, r) sc.sc_flows) results) (covered_by_top w p)
+                  | _ -> false)
+               is
+           | None -> true
+         in
+         let fix =
+           Option.map
+             (fun (f : March_errors.Errors.fix) ->
+                if returns_param then { f with tier = March_errors.Errors.Maybe_incorrect } else f)
+             (callee_fix key g)
+         in
+         report ~warning:true ?fix March_errors.Errors.Code.capture_bare_callback at message
+           [ "A caller whose callback captures gets `capture_into_pure` at their own call, which they cannot fix in this library.";
+             "Give it a capture variable (`needs c`), as the fix does; write `needs ()` instead if it is pure on purpose." ])
+    lint_params;
   (* Rule 2: an argument where the signature wrote scopes alone, or nothing
      (a public signature's bare position captures nothing, ocap phase 8c-2). *)
   List.iter

@@ -21,6 +21,19 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **A library's public function with a bare callback parameter is now a warning,
+  `capture_bare_callback`.** Since this release a bare function type in a public signature
+  captures nothing, so `fn register(name : String, performer : String -> Result((), String))`
+  rejects every performer that does IO. The library's own build stayed clean, because nothing in
+  the library passes one; its callers found out when their call failed with
+  `capture_into_pure`, which they cannot fix in the library. `forge build`, `forge check` and
+  `forge fix` now check a `type = "lib"` package with `--library`, which reports each such
+  function where it is defined. The warning's fix, which `forge fix` applies, writes a capture
+  variable on the parameter and in the clause (`performer : ... needs c) : String needs c`); when
+  the function also returns what the callback carries, the fix is offered but not applied, since
+  the result needs the variable too. Write `needs ()` on a callback that is pure on purpose.
+  Off for apps and for a dependency's code.
+
 - **A discarded capability refusal is now a warning, `cap_result_discarded`.** A capability
   operation's `Result(_, CapError)` written as a statement (any line of a block but its last),
   or returned from `main`, used to be dropped without a word, so a refusal was silent:

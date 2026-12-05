@@ -1959,6 +1959,12 @@ The compiler checks what is written:
   parameter on a written result type: `fn reader(h : File.Handle) : (Reader needs h)`.
 - **A set written anywhere else** (a private function, a `let` annotation, a lambda's parameter)
   is `capture_set_misplaced`: those sets are inferred.
+- **In a library package, a public function with a bare callback parameter is a warning**
+  (`capture_bare_callback`, with `--library`, which `forge build`, `forge check` and `forge fix`
+  pass for a `type = "lib"` package). Nothing in the library passes such a parameter a capturing
+  function, so its own build is clean; a caller that does gets `capture_into_pure` at their call
+  and cannot fix it there. Write `needs c` on the parameter, or `needs ()` if it is pure on
+  purpose.
 
 Each of these carries a fix that `forge fix` applies: a capture variable on the parameter (in
 the callee, when it is in the same file as the call) and in the clause, or the inferred set on a

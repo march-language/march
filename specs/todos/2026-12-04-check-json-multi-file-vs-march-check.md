@@ -32,6 +32,34 @@ MARCH_FIX_VERIFY=0 march --check-json lib/bastion.march <the other files>
   result `needs c` removed, so the original "missed in nested modules" case did not
   reproduce on this compiler. Re-test it before treating it as part of this.
 
+## Root causes (investigated 2026-12-05, bastion main 35c2f17)
+
+The differences above have four separate causes; in three, `forge build` is the one missing
+real errors:
+
+1. **`forge build` never checks `lib/**/test_*.march`.** `Cmd_build.is_test_file` drops them
+   from the library check, but bastion's `lib/testing/test_*.march` are shipped helper modules
+   (`Bastion.Test.Channel`, ...), not tests. `TestChannel.intercept : () -> ()` returns a closure
+   reaching `IO` (`capture_exceeds_signature`): real, and only `--check-json` (which checks the
+   file) reports it.
+2. **A package and its dependency both define `CmdDepot`.** bastion's `lib/runtime/cmd_depot.march`
+   is a 32-line stub; depot's `lib/forge/cmd_depot.march` the real one. `run_check_cmd`'s dedup
+   keeps whichever DMod comes first, silently: in forge's file order the stub, so the task
+   `main`s in `lib/forge/depot_*.march` look clean; with the real one their
+   `needs IO.Console, IO.Process` is too narrow (`IO.Clock`, `IO.FileRead`, `IO.FileWrite`).
+   Same finding, two codes: `cap_bound` (typecheck) and `cap_grant_exceeded` (compile path).
+3. **A type path resolves through an unimported module only when that module is loaded.**
+   `channel_server.march` writes `Channel.ChannelConn` with no alias to `Bastion.Channel`. With
+   `App.Channel` in the program, `Channel.Conn` (a type) resolves to it; a value path
+   (`Channel.make`) never does; with it not loaded, `Channel` is the stdlib's and the check fails
+   (the 10 `unknown_qualified_name`).
+4. **A typecheck error hides the TIR-side capture checks** (by design, both pipelines): with the
+   `cap_bound`s present, `march check` never reached `intercept`'s error.
+
+Fixes these suggest, separate from unifying the pipelines: a hard error for a module name
+defined both by a package and by its dependency; checking `lib/**/test_*.march` in a library
+(they are library code there); type and value paths resolved by one rule.
+
 ## Fix direction
 
 One pipeline. Either `--check-json F1 F2 ...` builds the same combined program
