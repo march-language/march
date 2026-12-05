@@ -51,20 +51,38 @@ let count c codes = List.length (List.filter (( = ) c) codes)
 
 (* A child run of this executable checking [patched] as the entry's text,
    with arguments [args] (default: this run's), started but not waited for. *)
-type pending = { pid : int; tmp : string; out : string }
+type pending = { pid : int; tmps : string list; out : string }
 
-let cleanup p = (try Sys.remove p.tmp with _ -> ()); (try Sys.remove p.out with _ -> ())
+let cleanup p =
+  List.iter (fun t -> try Sys.remove t with _ -> ()) p.tmps;
+  (try Sys.remove p.out with _ -> ())
 
-let spawn_patched ?(args = Sys.argv) patched =
+(* A patched program: the entry's text, and [(file, text)] for each other
+   module a fix edits (a callee's signature), read through
+   [--fix-verify-overlay]. *)
+type patched = { entry_text : string; overlays : (string * string) list }
+
+let write_tmp text =
   let tmp = Filename.temp_file "march_fix_verify" ".march" in
+  let oc = open_out_bin tmp in
+  output_string oc text;
+  close_out oc;
+  tmp
+
+let spawn_patched ?(args = Sys.argv) (p : patched) =
+  let tmps = ref [] in
   let out = Filename.temp_file "march_fix_verify" ".json" in
   try
-    let oc = open_out_bin tmp in
-    output_string oc patched;
-    close_out oc;
+    let tmp = write_tmp p.entry_text in
+    tmps := [ tmp ];
+    let overlay_args =
+      List.concat_map (fun (f, text) ->
+          let t = write_tmp text in
+          tmps := t :: !tmps;
+          [ "--fix-verify-overlay"; f ^ "=" ^ t ]) p.overlays in
     (* [--check-json] whatever the run was: the codes are read from it. *)
     let args =
-      Array.append args [| "--check-json"; "--fix-verify-source"; tmp |] in
+      Array.concat [ args; [| "--check-json"; "--fix-verify-source"; tmp |]; Array.of_list overlay_args ] in
     let prev = Sys.getenv_opt "MARCH_FIX_VERIFY" in
     Unix.putenv "MARCH_FIX_VERIFY" "0";
     let out_fd = Unix.openfile out [ Unix.O_WRONLY; Unix.O_TRUNC; Unix.O_CREAT ] 0o600 in
@@ -75,8 +93,8 @@ let spawn_patched ?(args = Sys.argv) patched =
             Unix.close out_fd; Unix.close null;
             Unix.putenv "MARCH_FIX_VERIFY" (Option.value prev ~default:""))
         (fun () -> Unix.create_process Sys.executable_name args Unix.stdin out_fd null) in
-    Some { pid; tmp; out }
-  with _ -> cleanup { pid = 0; tmp; out }; None
+    Some { pid; tmps = !tmps; out }
+  with _ -> cleanup { pid = 0; tmps = !tmps; out }; None
 
 (* The codes the child printed; [None] when it could not be run. *)
 let collect = function
@@ -129,6 +147,36 @@ let is_machine_applicable (d : Err.diagnostic) =
 let edits_of ds = List.filter_map (fun (d : Err.diagnostic) ->
     Option.map (fun (f : Err.fix) -> f.edit) d.fix) ds
 
+let realpath p = try Unix.realpath p with Unix.Unix_error _ -> p
+
+(* The file an edit names when it is not [file] (the diagnostic's). *)
+let other_file ~file = function
+  | Err.FReplace { span; _ } ->
+    let f = span.March_ast.Ast.file in
+    if f = "" || f = file || realpath f = realpath file then None else Some f
+  | _ -> None
+
+(** Whether [d]'s fix edits a file other than its own. *)
+let edits_elsewhere (d : Err.diagnostic) =
+  match d.fix with
+  | None -> []
+  | Some f ->
+    List.sort_uniq compare
+      (List.filter_map (other_file ~file:d.span.March_ast.Ast.file) (Err.fix_edits f.edit))
+
+(* [ds]' fixes applied: those in [file] to [src], the rest to their own
+   files' text (unreadable ones are left out, and the check then fails). *)
+let patch ~file src ds : patched =
+  let edits = List.concat_map Err.fix_edits (edits_of ds) in
+  let here, there = List.partition (fun e -> other_file ~file e = None) edits in
+  let files = List.sort_uniq compare (List.filter_map (other_file ~file) there) in
+  let overlays =
+    List.filter_map (fun f ->
+        match In_channel.with_open_bin f In_channel.input_all with
+        | text -> Some (f, Err.apply_edits text (List.filter (fun e -> other_file ~file e = Some f) there))
+        | exception Sys_error _ -> None) files in
+  { entry_text = Err.apply_edits src here; overlays }
+
 (* The verdict on all of [fixed] at once: [after] (the codes with them
    applied) has fewer of each fixed code, by as many as were fixed, and no
    more of any other, than [before]. *)
@@ -154,7 +202,7 @@ let downgrade_failed failed diags =
 (** [diags] (a type-checked program's, as `--check-json` is about to print
     them) with every machine-applicable fix that does not survive a re-check
     downgraded.  [verifiable d] says which diagnostics are this file's own. *)
-let verify ~src ~(verifiable : Err.diagnostic -> bool) (diags : Err.diagnostic list) =
+let verify ?(file = "") ~src ~(verifiable : Err.diagnostic -> bool) (diags : Err.diagnostic list) =
   let is_candidate (d : Err.diagnostic) =
     verifiable d && d.severity <> Err.Hint && is_machine_applicable d in
   let candidates = List.filter is_candidate diags in
@@ -162,7 +210,7 @@ let verify ~src ~(verifiable : Err.diagnostic -> bool) (diags : Err.diagnostic l
   else begin
     let before = List.map (fun (d : Err.diagnostic) -> d.code)
         (List.filter (fun (d : Err.diagnostic) -> verifiable d && d.severity <> Err.Hint) diags) in
-    let run ds = check_patched (Err.apply_edits src (edits_of ds)) in
+    let run ds = check_patched (patch ~file src ds) in
     (* Every candidate at once: when that is clean, so is each one. *)
     if batch_clean ~before ~fixed:candidates (run candidates) then diags
     else
@@ -171,8 +219,6 @@ let verify ~src ~(verifiable : Err.diagnostic -> bool) (diags : Err.diagnostic l
              not (i < max_individual && alone_clean ~before d (run [ d ]))) candidates)
         diags
   end
-
-let realpath p = try Unix.realpath p with Unix.Unix_error _ -> p
 
 (** This run's command line with the listed input [files] taken out: the
     flags a child run of some of them repeats.  An option value spelled
@@ -221,7 +267,10 @@ let verify_files ~entry ~files ~(verifiable : Err.diagnostic -> bool)
       verifiable d && d.severity <> Err.Hint && is_machine_applicable d in
     let diags =
       List.map (fun d ->
-          if is_candidate d && not (List.mem_assoc (file_of d) listed) then downgrade d else d)
+          if is_candidate d
+             && (not (List.mem_assoc (file_of d) listed)
+                 || List.exists (fun f -> not (List.mem_assoc (real f) listed)) (edits_elsewhere d))
+          then downgrade d else d)
         diags in
     let entry_before = List.map (fun (d : Err.diagnostic) -> d.code)
         (List.filter (fun (d : Err.diagnostic) -> verifiable d && d.severity <> Err.Hint) diags) in
@@ -234,14 +283,15 @@ let verify_files ~entry ~files ~(verifiable : Err.diagnostic -> bool)
           | [] -> None
           | cs ->
             match In_channel.with_open_bin f In_channel.input_all with
-            | src -> Some (rf = real entry, Array.append (base_args ~files) [| f |], src, cs)
+            | src -> Some (rf = real entry, Array.append (base_args ~files) [| f |], (f, src), cs)
             | exception Sys_error _ -> unreadable := cs @ !unreadable; None)
         listed in
-    let patched src ds = Err.apply_edits src (edits_of ds) in
+    let patched (file, src) ds = patch ~file src ds in
+    let unpatched (_, src) = { entry_text = src; overlays = [] } in
     (* Baselines, then each file's fixes together. *)
     let baselines =
       let others = List.filter (fun (is_entry, _, _, _) -> not is_entry) groups in
-      let codes = check_many (List.map (fun (_, args, src, _) -> (args, src)) others) in
+      let codes = check_many (List.map (fun (_, args, src, _) -> (args, unpatched src)) others) in
       let tbl = List.combine (List.map (fun (_, args, _, _) -> args) others) codes in
       List.map (fun (is_entry, args, _, _) ->
           if is_entry then Some entry_before else List.assq args tbl) groups in

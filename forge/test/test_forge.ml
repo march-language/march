@@ -2209,6 +2209,14 @@ let test_fix_only_opts_into_guesses () =
   Alcotest.(check int) "naming another code does not" 0
     (List.length (Cmd_fix.parse_fix_line ~opt_in:[ "unused_binding" ] line))
 
+(* An edit naming another file (`"file"`, the cross-file capture fix) is
+   applied to that file, the rest of the fix to the diagnostic's. *)
+let test_fix_edit_names_its_file () =
+  let line =
+    {|{"severity":"error","file":"a.march","start_line":5,"start_col":3,"end_line":5,"end_col":9,"message":"m","code":"capture_into_pure","fix":{"kind":"multi","edits":[{"kind":"replace","start_line":2,"start_col":47,"end_line":2,"end_col":47,"text":" needs c","file":"b.march"},{"kind":"replace","start_line":1,"start_col":0,"end_line":1,"end_col":0,"text":"x"}],"applicability":"machine-applicable"}}|} in
+  Alcotest.(check (list string)) "each edit goes to its own file" [ "b.march"; "a.march" ]
+    (List.map (fun fi -> fi.Cmd_fix.fi_file) (Cmd_fix.parse_fix_line line))
+
 let test_schema_tag_check () =
   let parse s = List.assoc "Tally" (Schema_diff.parse_schemas_json (Yojson.Safe.from_string s)) in
   let schema ?(mm = "") handlers =
@@ -3879,6 +3887,7 @@ let () =
         test_drop_consent;
       Alcotest.test_case "fix --only opts into a code's guessed fixes" `Quick
         test_fix_only_opts_into_guesses;
+      Alcotest.test_case "a fix edit names its file" `Quick test_fix_edit_names_its_file;
       Alcotest.test_case "migrate_msg stub from handler signatures" `Quick test_migrate_msg_stub;
       Alcotest.test_case "ACTIVATE4: caps csv is sorted own caps per function" `Quick test_activate4_caps_csv_is_sorted_own_caps_per_function;
       Alcotest.test_case "branch: caps present, no flag -> ACTIVATE4" `Quick test_branch_caps_present_no_flag_selects_activate4;

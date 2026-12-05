@@ -133,6 +133,15 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`capture_into_pure` now fixes a callee in another file of your project.** Passing a
+  capturing closure to a bare callback parameter of a function in another module
+  (`Repo.transaction(f : DbConn -> Result(a, String))` called from a controller) used to
+  show the `needs c` header only as a note, and `forge fix` reported "no auto-fixable
+  diagnostics found". The fix now edits the callee's header, shown under that file's name,
+  and `forge fix` applies it. It never edits a dependency's signature: a library callback
+  still has to be given `needs c` by the library. In `--check-json` such an edit carries a
+  `"file"` field.
+
 - **`forge fix` migrates a function type inside a type argument.** A parameter such as
   `fs : List(Int -> Int)` given a capturing closure (`capture_into_pure`) now carries a fix
   that `forge fix` applies, `fs : List(Int -> Int) needs c` plus `needs c` on the function

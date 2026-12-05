@@ -196,13 +196,27 @@ let seed_reaches seed ~mod_name ~anchors =
       Hashtbl.mem seed.seed_tokens a && not (Hashtbl.mem seed.seed_own a))
     anchors
 
-let read_file path =
+(** Patched texts read in place of files on disk, by real path: the
+    [--fix-verify-overlay FILE=TMP] a fix verification child gets when the fix
+    it is trying edits a module other than the entry (a callee's signature,
+    say).  Empty in every ordinary run. *)
+let overlays : (string, string) Hashtbl.t = Hashtbl.create 1
+
+let overlay_key p = try Unix.realpath p with Unix.Unix_error _ -> p
+
+let read_disk path =
   let ic = open_in_bin path in
   let n  = in_channel_length ic in
   let b  = Bytes.create n in
   really_input ic b 0 n;
   close_in ic;
   Bytes.to_string b
+
+let read_file path =
+  if Hashtbl.length overlays = 0 then read_disk path
+  else match Hashtbl.find_opt overlays (overlay_key path) with
+    | Some tmp -> read_disk tmp
+    | None -> read_disk path
 
 (** Parse [src] (read from [path]).  Applies a span-remap sidecar when one
     exists (template-lowered files).  On failure returns the parser's message

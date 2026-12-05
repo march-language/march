@@ -971,6 +971,31 @@ let test_fix_project_one_compiler_run () =
            | Error e -> Alcotest.failf "second forge fix failed: %s" e);
           Alcotest.(check int) "one more run for the second pass" 2 (check_json_runs ())))
 
+(* A capturing closure passed to a bare callback parameter of a function in
+   ANOTHER project file (forgepm's `Repo.transaction(f : DbConn -> ...)`):
+   the `capture_into_pure` fix edits the callee's header, so its edits name
+   that file, and `forge fix` applies them there.  It used to offer no fix
+   at all for a callee outside the diagnostic's file.
+   (specs/progress/2026-12-04-capture-fix-cross-file-callee.md) *)
+let test_fix_capture_into_pure_cross_file () =
+  setup_hermetic_march ();
+  Unix.putenv "MARCH_BIN" "";
+  with_project ~project_type:Project.Lib (fun _name root ->
+      let lib f = Filename.concat (Filename.concat root "lib") f in
+      write_file (lib "caller.march")
+        "mod Caller do\n  needs IO\n\n  fn go() : Result(Int, String) do\n    Repo.transaction(fn x ->\n      match Authority.must(File.read(\"c.txt\")) do\n        Ok(_) -> Ok(x)\n        Err(_) -> Err(\"no\")\n      end)\n  end\nend\n";
+      write_file (lib "repo.march")
+        "mod Repo do\n  fn transaction(f : Int -> Result(Int, String)) : Result(Int, String) do\n    f(1)\n  end\nend\n";
+      (match Cmd_fix.run () with
+       | Ok m -> Alcotest.(check bool) ("the callee is fixed: " ^ m) true (contains m "1 file changed")
+       | Error e -> Alcotest.failf "forge fix failed: %s" e);
+      Alcotest.(check string) "the callee's parameter and result get `needs c`"
+        "mod Repo do\n  fn transaction(f : Int -> Result(Int, String) needs c) : Result(Int, String) needs c do\n    f(1)\n  end\nend\n"
+        (read_file_text (lib "repo.march"));
+      (match Cmd_fix.run () with
+       | Ok m -> Alcotest.(check string) "nothing left" "no auto-fixable diagnostics found" m
+       | Error e -> Alcotest.failf "second forge fix failed: %s" e))
+
 let test_check_cache_lib_edit_reruns () =
   with_logging_march (fun checks ->
       with_project ~project_type:Project.Lib (fun _name root ->
@@ -1681,6 +1706,8 @@ let () =
     "forge fix", [
       Alcotest.test_case "one compiler run fixes every file of a project" `Quick
         test_fix_project_one_compiler_run;
+      Alcotest.test_case "capture_into_pure fixes a callee in another file" `Quick
+        test_fix_capture_into_pure_cross_file;
     ];
     "forge fix PATH", [
       Alcotest.test_case "rewrites capability results and is idempotent" `Quick
