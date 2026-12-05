@@ -92,27 +92,35 @@ let bare (n : string) : string =
 type decls = {
   d_env : env;
   d_fields : (string, Ast.ty list) Hashtbl.t;  (** bare declared type -> every field's surface type *)
+  d_exact : (string, Ast.ty list) Hashtbl.t;  (** declared type, as the environment names it -> its fields' types *)
   d_holds : (string, bool) Hashtbl.t;
 }
 
 let decls_of (env : env) : decls =
   let d_fields = Hashtbl.create 256 in
+  let d_exact = Hashtbl.create 256 in
   let add ty_name tys =
     let k = bare ty_name in
-    Hashtbl.replace d_fields k (tys @ Option.value ~default:[] (Hashtbl.find_opt d_fields k))
+    Hashtbl.replace d_fields k (tys @ Option.value ~default:[] (Hashtbl.find_opt d_fields k));
+    Hashtbl.replace d_exact ty_name (tys @ Option.value ~default:[] (Hashtbl.find_opt d_exact ty_name))
   in
   StrMap.iter (fun _ cis -> List.iter (fun (ci : ctor_info) -> add ci.ci_type ci.ci_arg_tys) cis) env.ctors;
   StrMap.iter (fun name (_, fields) -> add name (List.map snd fields)) env.records;
-  { d_env = env; d_fields; d_holds = Hashtbl.create 64 }
+  { d_env = env; d_fields; d_exact; d_holds = Hashtbl.create 64 }
 
 (* Whether a value of declared type [name] can hold a function value through
-   its own fields (type arguments carry their own sets).  Two declared types
-   with one bare name are merged, which can only answer [true] more often. *)
+   its own fields (type arguments carry their own sets).  The type itself is
+   looked up by the name the environment gives it, which is qualified when two
+   modules declare one bare name (`A.Cfg`, `B.Cfg`), so a type is not taken to
+   hold functions because another module's type of the same name does.  The
+   types its fields name are written bare, so those are merged by bare name,
+   which can only answer [true] more often. *)
 let rec holds (d : decls) (name : string) : bool =
   if is_handle name then true else holds_declared d name
 
 and holds_declared (d : decls) (name : string) : bool =
-  let root = bare name in
+  let exact = Hashtbl.find_opt d.d_exact name in
+  let root = match exact with Some _ when bare name <> name -> name | _ -> bare name in
   match Hashtbl.find_opt d.d_holds root with
   | Some b -> b
   | None ->
@@ -125,7 +133,7 @@ and holds_declared (d : decls) (name : string) : bool =
       else if Hashtbl.mem visited k then false
       else (
         Hashtbl.replace visited k ();
-        match Hashtbl.find_opt d.d_fields k with
+        match if k = root && root <> bare root then exact else Hashtbl.find_opt d.d_fields k with
         | None ->
           (* A builtin type with no declaration.  A handle holds no function
              value; a task holds the function it runs. *)

@@ -1770,8 +1770,43 @@ let test_library_not_dependency () =
   Alcotest.(check bool) ("the listed file's `twice` is reported:\n" ^ out) true (contains out "`twice`'s parameter `f`");
   Alcotest.(check bool) ("the dependency's `apply` is not:\n" ^ out) false (contains out "`apply`'s parameter")
 
+(* Two modules declaring one type name: the one holding no function is not
+   reported because the other's holds one (bastion's IslandSocket.SocketConfig
+   against the stdlib's ChannelSocket.SocketConfig). *)
+let test_library_same_type_name () =
+  let rc, out =
+    two_packages ~cmd:"check --library"
+      ~dep:"mod Dep do\n  type Cfg = Cfg(Int -> Int)\n  fn run(c : Cfg needs c) : Int needs c do\n    match c do\n      Cfg(f) -> f(1)\n    end\n  end\nend\n"
+      ~app:
+        "mod Main do\n\
+        \  type Cfg = Cfg(String)\n\
+        \  type Box = Box(Int -> Int)\n\
+        \  fn path(c : Cfg) : String do\n\
+        \    match c do\n\
+        \      Cfg(p) -> p\n\
+        \    end\n\
+        \  end\n\
+        \  fn open(b : Box) : Int do\n\
+        \    match b do\n\
+        \      Box(f) -> f(1)\n\
+        \    end\n\
+        \  end\n\
+        \  fn main() do\n\
+        \    let _ = Dep.run(Dep.Cfg(fn x -> x))\n\
+        \    let _ = open(Box(fn x -> x))\n\
+        \    let _ = path(Cfg(\"x\"))\n\
+        \    ()\n\
+        \  end\n\
+         end\n" ()
+  in
+  Alcotest.(check int) ("clean:\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("`open`, whose Box holds a function, is reported:\n" ^ out) true
+    (contains out "`open`'s parameter `b`");
+  Alcotest.(check bool) ("`path`, whose Cfg holds none, is not:\n" ^ out) false (contains out "`path`'s parameter")
+
 let library_cases =
   [ Alcotest.test_case "a bare callback parameter is reported, with its fix" `Quick test_library_warns;
+    Alcotest.test_case "another module's type of the same name" `Quick test_library_same_type_name;
     Alcotest.test_case "off without --library" `Quick test_library_off_by_default;
     Alcotest.test_case "a fix that misses the result is only offered" `Quick test_library_fix_tiers;
     Alcotest.test_case "a dependency's functions are not reported" `Quick test_library_not_dependency ]

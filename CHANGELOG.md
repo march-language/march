@@ -152,6 +152,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A type no longer counts as holding functions because another module's type of the same name
+  does.** The capture pass merged declared types by bare name, so bastion's
+  `IslandSocket.SocketConfig` (two strings) was treated like the stdlib's
+  `ChannelSocket.SocketConfig`, which holds functions. With two such types the pass now looks the
+  type up by its qualified name; the new `capture_bare_callback` warning had flagged parameters
+  of the plain one.
 - **`capture_into_pure` now fixes a callee in another file of your project.** Passing a
   capturing closure to a bare callback parameter of a function in another module
   (`Repo.transaction(f : DbConn -> Result(a, String))` called from a controller) used to
