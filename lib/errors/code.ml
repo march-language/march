@@ -122,6 +122,7 @@ let mock_handler_field = "mock_handler_field"
 let mock_outside_test = "mock_outside_test"
 let mock_scope_invalid = "mock_scope_invalid"
 let scoped_misplaced = "scoped_misplaced"
+let capture_bare_callback = "capture_bare_callback"
 let capture_escape = "capture_escape"
 let capture_exceeds_param = "capture_exceeds_param"
 let capture_exceeds_signature = "capture_exceeds_signature"
@@ -365,6 +366,7 @@ let all = [
   mock_outside_test;
   mock_scope_invalid;
   scoped_misplaced;
+  capture_bare_callback;
   capture_escape;
   capture_exceeds_param;
   capture_exceeds_signature;
@@ -559,7 +561,7 @@ let category_table : (string * string list) list = [
     dep_grant_exceeded; dep_grant_invalid; dep_grant_scope; extern_cap_missing;
     extern_needs_foreign; import_cap_missing; invalid_cap_scope;
     io_not_allowed; mint_cap_invalid; mock_handler_field; mock_outside_test;
-    mock_scope_invalid; scoped_misplaced; capture_escape; capture_exceeds_param;
+    mock_scope_invalid; scoped_misplaced; capture_bare_callback; capture_escape; capture_exceeds_param;
     capture_exceeds_signature; capture_borrow_escape; capture_set_misplaced; capture_into_pure;
     capture_unlisted_call; proof_cap_foreign;
     proof_cap_mint_private; proof_cap_return; role_grant_exceeded;

@@ -1676,6 +1676,106 @@ let placement_cases =
          ^ main_of ("    let _ = apply(fn n -> " ^ reads_in "n" ^ ")"))
         [ "f : Int -> Int needs c -- the callback" ] ) ]
 
+(* ── `--library`: capture_bare_callback ─────────────────────────────────── *)
+
+(* A library package's public function with a bare callback parameter: its
+   callers would get `capture_into_pure` at their own call for any capturing
+   callback, an error they cannot fix in the library.  `--library` (forge
+   passes it for `type = "lib"`) reports it at the definition, with the
+   parameter edit `forge fix` applies. *)
+let lib_body =
+  "  type Box = Box(Int -> Int)\n\
+  \  fn apply(f : Int -> Int, x : Int) : Int do\n\
+  \    f(x)\n\
+  \  end\n\
+  \  fn register(name : String, on : String -> Unit, render : Int -> String) : String do\n\
+  \    on(name)\n\
+  \    render(1)\n\
+  \  end\n\
+  \  fn boxed(b : Box, x : Int) : Int do\n\
+  \    match b do\n\
+  \      Box(f) -> f(x)\n\
+  \    end\n\
+  \  end\n\
+  \  fn pure_on_purpose(f : Int -> Int needs (), x : Int) : Int do\n\
+  \    f(x)\n\
+  \  end\n\
+  \  fn already(f : Int -> Int needs c, x : Int) : Int needs c do\n\
+  \    f(x)\n\
+  \  end\n\
+  \  fn generic(f : a, x : Int) : (a, Int) do\n\
+  \    (f, x)\n\
+  \  end\n\
+  \  pfn hidden(f : Int -> Int) : Int do\n\
+  \    f(1)\n\
+  \  end\n\
+  \  fn compose(f : Int -> Int, g : Int -> Int) : Int -> Int do\n\
+  \    fn x -> g(f(x))\n\
+  \  end\n"
+
+let count_of hay needle =
+  let n = String.length needle in
+  let rec go i acc =
+    if i + n > String.length hay then acc
+    else if String.sub hay i n = needle then go (i + n) (acc + 1)
+    else go (i + 1) acc
+  in
+  go 0 0
+
+let test_library_warns () =
+  let rc, out = march ~flags:"--check --library" lib_body in
+  Alcotest.(check int) ("a warning, not an error:\n" ^ out) 0 rc;
+  List.iter
+    (fun frag -> Alcotest.(check bool) (Printf.sprintf "the output has %S:\n%s" frag out) true (contains out frag))
+    [ "`apply`'s parameter `f` takes a function that captures nothing";
+      "fn apply(f : Int -> Int needs c, x : Int) : Int needs c do";
+      "`register`'s parameters `on` and `render` take functions that capture nothing";
+      "on : String -> Unit needs c, render : Int -> String needs c2) : String needs c, c2 do";
+      "`boxed`'s parameter `b` has type `Box`, whose functions capture nothing";
+      "`compose`'s parameters `f` and `g`" ];
+  (* apply, register, boxed, compose: not `needs ()`, `needs c`, a type
+     variable or a pfn. *)
+  Alcotest.(check int) ("four functions are reported:\n" ^ out) 4 (count_of out "[capture_bare_callback]")
+
+let test_library_off_by_default () =
+  let rc, out = march lib_body in
+  Alcotest.(check int) ("clean:\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("no capture_bare_callback without --library:\n" ^ out) false
+    (contains out "capture_bare_callback")
+
+(* A function returning what its callback carries needs the variable on its
+   result too, which the fix does not write: offered, never applied unasked. *)
+let test_library_fix_tiers () =
+  let _, out = march ~flags:"--check-json --library" lib_body in
+  let lines = List.filter (fun l -> contains l "\"code\":\"capture_bare_callback\"") (String.split_on_char '\n' out) in
+  let tier fn =
+    match List.find_opt (fun l -> contains l (Printf.sprintf "`%s`'s" fn)) lines with
+    | Some l when contains l "machine-applicable" -> "machine-applicable"
+    | Some l when contains l "maybe-incorrect" -> "maybe-incorrect"
+    | Some _ -> "other"
+    | None -> "none"
+  in
+  Alcotest.(check string) ("apply's fix is applied:\n" ^ out) "machine-applicable" (tier "apply");
+  Alcotest.(check string) ("compose's fix is only offered:\n" ^ out) "maybe-incorrect" (tier "compose")
+
+(* `march check --library FILES` (what `forge build` runs for a library):
+   the listed package's functions are reported, a dependency's are not. *)
+let test_library_not_dependency () =
+  let rc, out =
+    two_packages ~cmd:"check --library"
+      ~dep:"mod Dep do\n  fn apply(f : Int -> Int, x : Int) : Int do f(x) end\nend\n"
+      ~app:"mod Main do\n  fn twice(f : Int -> Int, x : Int) : Int do f(f(x)) end\n  fn main() do\n    let _ = Dep.apply(fn x -> x, twice(fn x -> x, 1))\n    ()\n  end\nend\n" ()
+  in
+  Alcotest.(check int) ("clean:\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("the listed file's `twice` is reported:\n" ^ out) true (contains out "`twice`'s parameter `f`");
+  Alcotest.(check bool) ("the dependency's `apply` is not:\n" ^ out) false (contains out "`apply`'s parameter")
+
+let library_cases =
+  [ Alcotest.test_case "a bare callback parameter is reported, with its fix" `Quick test_library_warns;
+    Alcotest.test_case "off without --library" `Quick test_library_off_by_default;
+    Alcotest.test_case "a fix that misses the result is only offered" `Quick test_library_fix_tiers;
+    Alcotest.test_case "a dependency's functions are not reported" `Quick test_library_not_dependency ]
+
 let tests =
   [ ( "captures",
       [ Alcotest.test_case "a pure lambda" `Quick test_lam_pure;
@@ -1750,4 +1850,5 @@ let tests =
           test_generated_work_entry_exempt;
         Alcotest.test_case "a shared seed env collects no earlier check's bodies" `Quick
           test_seed_env_keeps_no_bodies ] );
-    ("fix placement", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) placement_cases) ]
+    ("fix placement", List.map (fun (n, f) -> Alcotest.test_case n `Quick f) placement_cases);
+    ("library lint (--library)", library_cases) ]

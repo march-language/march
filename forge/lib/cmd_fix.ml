@@ -105,12 +105,13 @@ let fixes_of_command ~opt_in cmd =
    (specs/progress/2026-12-03-forge-fix-one-compiler-run.md).  It used to be
    one `--check-json FILE` per file, each typechecking the whole dependency
    graph again: ~10 minutes a pass on a 76-file project. *)
-let collect_project_fixes ?(opt_in = []) ~lib_path_env files : fix_item list =
+let collect_project_fixes ?(opt_in = []) ?(library = false) ~lib_path_env files : fix_item list =
   if files = [] then []
   else
     fixes_of_command ~opt_in
-      (Printf.sprintf "%s%s --check-json %s 2>/dev/null"
-         lib_path_env (march_bin ()) (String.concat " " (List.map Filename.quote files)))
+      (Printf.sprintf "%s%s --check-json%s %s 2>/dev/null"
+         lib_path_env (march_bin ()) (if library then " --library" else "")
+         (String.concat " " (List.map Filename.quote files)))
 
 (* [contracts] switches the input from the ordinary diagnostic stream
    (`march --check-json`) to the contract-generation one
@@ -396,6 +397,7 @@ let run ?(dry_run = false) ?(contracts = false) ?(only = []) () =
             ~scope_globs:proj.Project.contracts_no_alloc ~lib_path_env all_files
         else
           collect_project_fixes ~opt_in:only ~lib_path_env
+            ~library:(proj.Project.project_type = Project.Lib)
             (project_entry_first proj all_files) in
       let items =
         if only = [] then items
