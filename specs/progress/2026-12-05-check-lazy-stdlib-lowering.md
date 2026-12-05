@@ -37,14 +37,21 @@ pre-mono prune then dropped nearly all of it before the pre-opt snapshot the cei
 ## Evidence
 
 - `scripts/lazy-lower-gate.sh --check` over the IR corpus, `test/cap_conformance`, the multi-file
-  fixtures, `specs/lang/types/{accept,reject}` and `test/errors` (the full sweep's result is recorded below when it finishes; at the first commit 654 of
-  1,680 programs were identical and none differed): exit codes,
+  fixtures, `specs/lang/types/{accept,reject}` and `test/errors`: all
+  1,680 programs identical, lazy lowering engaged on 807 (5,883 s on 4 cores). Where it engaged
+  fits the design: 441 of 463 `test/native`, 0 of 293 type rejects and 34 of 515 `test/errors`
+  cases (a front-end error stops the TIR-side checks), 1 of the 38 `types/accept` files with no
+  `fn main` (no prune roots: every body is lowered, and the output still matched): exit codes,
   diagnostics, `--check-json` and the pre-opt digest identical. Its `--self-test` (list fusion
   off on the eager side) reports RED. Two perturbations first tried for the self-test stayed
   green and were dropped: the pre-mono prune off (`dce-early` drops the same functions before
   the snapshot) and `simplify-pre` off (no effect on that program); the digest was added because
   the counts alone missed the fusion change.
 - `ffi_codec.march`: `check-lower` 0.20 s lazy vs 0.44 s eager, pre-opt snapshot identical.
+  Over 18 `test/native` fixtures (fresh HOME each, best of two): 0.24 s saved per check on
+  average, about 13% of a warm 1.5-2 s check.
+- Suites: errors (516), captures (192), cap_conformance (475) and run_compiler's capability and
+  contract groups (322 tests in 20 groups, `--check` and its CAS-key group included) pass.
 
 Found while doing this: the `--check` source cache does not key on `--disable-pass`
 (`specs/todos/2026-12-05-check-source-cache-ignores-disable-pass.md`).
