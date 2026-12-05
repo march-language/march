@@ -63,13 +63,17 @@ let parse_fix_line ?(opt_in = []) line : fix_item list =
       let sev  = j |> member "severity" |> to_string in
       let msg  = j |> member "message" |> to_string in
       let code = match j |> member "code" with `String c -> c | _ -> "" in
+      (* An edit in another file than the diagnostic's names it
+         (`"file"`: the capture fix giving a callee in another module
+         `needs c`); the callers apply it only to a file they own. *)
+      let file_of e = match e |> member "file" with `String f -> f | _ -> file in
       let fixes =
         match fix_j |> member "kind" |> to_string with
-        | "multi" -> List.map parse_fix_kind (fix_j |> member "edits" |> to_list)
-        | _ -> [ parse_fix_kind fix_j ]
+        | "multi" -> List.map (fun e -> (file_of e, parse_fix_kind e)) (fix_j |> member "edits" |> to_list)
+        | _ -> [ (file_of fix_j, parse_fix_kind fix_j) ]
       in
-      List.map (fun fix ->
-          { fi_file = file; fi_severity = sev; fi_message = msg; fi_code = code;
+      List.map (fun (fi_file, fix) ->
+          { fi_file; fi_severity = sev; fi_message = msg; fi_code = code;
             fi_fix = fix }) fixes
     end
   with _ -> []
@@ -331,6 +335,11 @@ let run_paths ?(dry_run = false) ?(only = []) (paths : string list) =
       let items =
         if only = [] then items
         else List.filter (fun fi -> List.mem (base_code fi.fi_code) only) items in
+      (* Only the files asked about: an edit in another (a dependency's
+         signature) is not this run's to make. *)
+      let reals = List.map (fun f -> try Unix.realpath f with Unix.Unix_error _ -> f) files in
+      let items = List.filter (fun fi ->
+          List.mem (try Unix.realpath fi.fi_file with Unix.Unix_error _ -> fi.fi_file) reals) items in
       let (nf, nx) = apply_items items dry_run in
       let files_acc = files_acc + nf and fixes_acc = fixes_acc + nx in
       if nx = 0 || dry_run || pass >= max_passes then (files_acc, fixes_acc)

@@ -125,6 +125,17 @@ let severity_to_lsp (sev : Err.severity) =
    (`{"fix": {"kind": "replace", ...}}`), so the generic quick-fix adapter in
    [Code_actions_diag] can offer every compiler fix without a per-message
    rule, and any other client can apply it too (D4, diagnostics plan §8). *)
+(* A fix with an edit in another file than [file] (the capture fix giving a
+   callee in another module `needs c`) is left out: the quick-fix adapter
+   edits the diagnostic's own document, and would put that edit there.
+   `forge fix` applies it. *)
+let local_fix ~(file : string) (fix : Err.fix option) : Err.fix option =
+  match fix with
+  | Some f when List.exists (function
+      | Err.FReplace { span; _ } -> span.Ast.file <> "" && span.Ast.file <> file
+      | _ -> false) (Err.fix_edits f.edit) -> None
+  | f -> f
+
 let fix_data (fix : Err.fix option) : Yojson.Safe.t option =
   let rec edit : Err.fix_kind -> Yojson.Safe.t = function
     | Err.FInsert { after_line; text } ->
@@ -228,7 +239,7 @@ let diag_to_lsp ~filename (d : Err.diagnostic) =
       ?code
       ?codeDescription
       ?relatedInformation
-      ?data:(fix_data d.fix)
+      ?data:(fix_data (local_fix ~file:d.span.Ast.file d.fix))
       ())
 
 (* ------------------------------------------------------------------ *)
@@ -2551,7 +2562,7 @@ let analyse ~filename ~src : t =
       ~severity:Lsp.Types.DiagnosticSeverity.Error
       ~message:(`String msg) ~source:"march"
       ~code:(`String d.code)
-      ?data:(fix_data d.fix) ()
+      ?data:(fix_data (local_fix ~file:d.span.Ast.file d.fix)) ()
   in
   match parse_result with
   | Error diags ->

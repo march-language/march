@@ -4907,7 +4907,7 @@ let compile filename =
     let resolve_diags = List.map March_resolver.Resolver.diagnostic_of_error resolve_errors in
     let all = resolve_diags @ diags @ cap in
     let shown = match !check_json_files with
-      | [] -> Fix_verify.verify ~src ~verifiable:is_user_file all
+      | [] -> Fix_verify.verify ~file:filename ~src ~verifiable:is_user_file all
       | files -> Fix_verify.verify_files ~entry:filename ~files ~verifiable:is_user_file all in
     List.iter (fun (d : March_errors.Errors.diagnostic) ->
       if is_user_file d then
@@ -4982,7 +4982,7 @@ let compile filename =
      declared: re-checking there would rerun a compile. *)
   let shown =
     if !do_check && !shell_socket = None
-    then Fix_verify.verify ~src ~verifiable:is_user_file diags else diags in
+    then Fix_verify.verify ~file:filename ~src ~verifiable:is_user_file diags else diags in
   List.iter (fun (d : March_errors.Errors.diagnostic) ->
       if is_user_file d
          && (!shell_socket = None || d.severity = March_errors.Errors.Error) then
@@ -8635,6 +8635,14 @@ let () =
     ("--check-json", Arg.Set check_json,  " Emit diagnostics as NDJSON to stdout (for tooling such as forge fix); with several files, the first is the entry and every file's diagnostics come from one run");
     ("--fix-verify-source", Arg.String (fun p -> fix_verify_source := Some p),
      "PATH (internal) Read the source text from PATH, keeping the file name given; used to re-check a fix");
+    ("--fix-verify-overlay", Arg.String (fun spec ->
+         match String.index_opt spec '=' with
+         | Some i ->
+           Hashtbl.replace March_resolver.Resolver.overlays
+             (March_resolver.Resolver.overlay_key (String.sub spec 0 i))
+             (String.sub spec (i + 1) (String.length spec - i - 1))
+         | None -> raise (Arg.Bad "--fix-verify-overlay takes FILE=PATH")),
+     "FILE=PATH (internal) Read module FILE's text from PATH; used to re-check a fix that edits another module");
     ("--no-measure-axioms", Arg.Clear measure_axioms, " Reflect @[measure] functions symbolically instead of axiomatising them (skips datatype/quantifier reasoning and the soundness gate)");
     ("--why-copies", Arg.Set why_copies,
      " Report each place in your code where a function builds a new copy of a value instead of reusing it in place, because the value is used again afterwards; with a fix that reorders when that is safe. Stops before code generation");

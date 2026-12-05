@@ -2910,7 +2910,14 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
          in
          let fix =
            match edit, sig_ with
-           | Some (_, (at, _, _)), Some (key, _, g) when at.Ast.file = b.b_at.Ast.file -> callee_fix key g
+           (* The callee may be in another file: its edits then carry that
+              file, the fix verification patches it as an overlay, and
+              `forge fix` applies it only to a file of the project, never a
+              dependency's.  A stdlib callee's signature is not the
+              programmer's to edit. *)
+           | Some (_, (at, _, _)), Some (key, _, g)
+             when at.Ast.file = b.b_at.Ast.file || not (Typecheck_builtins.span_is_stdlib at) ->
+             callee_fix key g
            | _ -> None
          in
          let declared =

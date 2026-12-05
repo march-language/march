@@ -704,7 +704,17 @@ let header_severity (line : string) : severity option =
 (* A diagnostic's fix, shown under it as the lines it changes: `N - old`,
    `N + new`, and for an inserted line the line it goes after (`N | …`).  The
    heading says how far the fix can be trusted (its tier). *)
-let render_fix_block ~src (f : fix) : string =
+let render_fix_block ?(file = "") ~src (f : fix) : string =
+  (* A fix whose edits are all in one other file (a callee's signature)
+     shows that file's lines, under its name. *)
+  let elsewhere =
+    match List.sort_uniq compare (List.map (function
+        | FReplace { span; _ } -> span.March_ast.Ast.file
+        | _ -> file) (fix_edits f.edit)) with
+    | [ g ] when g <> "" && g <> file && file <> "" ->
+      (try Some (g, In_channel.with_open_bin g In_channel.input_all) with Sys_error _ -> None)
+    | _ -> None in
+  let src = match elsewhere with Some (_, t) -> t | None -> src in
   let lines = Array.of_list (String.split_on_char '\n' src) in
   let n = Array.length lines in
   let get i = if i >= 1 && i <= n then lines.(i - 1) else "" in
@@ -762,6 +772,15 @@ let render_fix_block ~src (f : fix) : string =
       | Machine_applicable -> "fix (`forge fix` applies it):"
       | Has_placeholders -> "fix, with a placeholder to fill in:"
       | Maybe_incorrect -> "possible fix (a guess: check it before applying it):" in
+    let heading = match elsewhere with
+      | Some (g, _) ->
+        let cwd = try Sys.getcwd () ^ "/" with Sys_error _ -> "" in
+        let g =
+          if cwd <> "/" && String.starts_with ~prefix:cwd g then
+            String.sub g (String.length cwd) (String.length g - String.length cwd)
+          else g in
+        String.sub heading 0 (String.length heading - 1) ^ ", in " ^ g ^ ":"
+      | None -> heading in
     let row (k, mark, l) =
       let ns = string_of_int k in
       let g = String.make (w - String.length ns) ' ' ^ ns ^ " " ^ String.make 1 mark ^ " " in
@@ -861,7 +880,7 @@ let render_diagnostic ~src ?(filename = "") (d : diagnostic) : string =
          pad ^ paint (sev_plain_code d.severity) underline;
          notes_block ]
        @ label_blocks)
-    ^ (let fix = match d.fix with Some f -> render_fix_block ~src f | None -> ""
+    ^ (let fix = match d.fix with Some f -> render_fix_block ~file:d.span.March_ast.Ast.file ~src f | None -> ""
        and explain = explain_hint d in
        (* A blank line between the fix's last row and the explain pointer. *)
        fix ^ (if fix <> "" && explain <> "" then "\n" else "") ^ explain)
@@ -970,10 +989,17 @@ let render_diagnostic_json ?(related = true) (d : diagnostic) : string =
       Printf.sprintf {|{"kind":"delete","start_line":%d,"end_line":%d}|}
         start_line end_line
     | FReplace { span = rs; text } ->
-      Printf.sprintf {|{"kind":"replace","start_line":%d,"start_col":%d,"end_line":%d,"end_col":%d,"text":%s}|}
+      (* An edit in another file than the diagnostic's (the capture fix
+         giving a callee's parameter `needs c`) names its file; one in the
+         diagnostic's own file keeps the old shape. *)
+      let file_field =
+        let f = rs.March_ast.Ast.file in
+        if f = "" || f = sp.March_ast.Ast.file then ""
+        else Printf.sprintf {|,"file":%s|} (json_string f) in
+      Printf.sprintf {|{"kind":"replace","start_line":%d,"start_col":%d,"end_line":%d,"end_col":%d,"text":%s%s}|}
         rs.March_ast.Ast.start_line rs.March_ast.Ast.start_col
         rs.March_ast.Ast.end_line   rs.March_ast.Ast.end_col
-        (json_string text)
+        (json_string text) file_field
     (* A multi-edit fix: {"kind":"multi","edits":[<insert|delete|replace>…]},
        each edit's positions relative to the original source. *)
     | FMulti fs ->
