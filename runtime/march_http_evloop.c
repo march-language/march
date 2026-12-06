@@ -647,7 +647,7 @@ static void handle_read(int evfd, conn_state_t *c) {
             /* One fresh closure reference per call — the compiled apply-fn
              * consumes it (see march_process_one_request in march_http.c). */
             march_incrc_local(pipeline);
-            void *result_conn = fn(pipeline, conn);
+            void *result_conn = march_http_call_pipeline(fn, pipeline, conn);
 
             if (!result_conn) {
                 if (batch_n > 0) { conn_out(c, batch_iov, batch_n); }

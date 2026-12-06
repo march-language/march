@@ -837,6 +837,9 @@ __attribute__((weak)) uint32_t march_sched_work_epoch(void) { return 0; }
 typedef struct march_code_frame {
     struct march_code_frame *previous;
     uint32_t epoch, slot, version;
+    /* Fresh work (march_work_fresh_enter): the newest epoch this frame's
+     * boundary calls may be promoted to, or 0.  Pinned while the frame lives. */
+    uint32_t fresh;
     int dispatch;
     void *owned_closure;
     uint32_t owned_closure_refs;
@@ -893,9 +896,64 @@ static void frame_pop(void **head) {
         atomic_fetch_sub_explicit(&g_slots[f->slot].ring[f->version].refs,
                                   1, memory_order_acq_rel);
     march_epoch_unpin(f->epoch);
+    if (f->fresh) march_epoch_unpin(f->fresh);
     free(f);
 }
 void march_frame_leave(void) { frame_pop(march_sched_frame_slot()); }
+
+/* Carry an enclosing fresh-work promotion into a nested frame [f] whose code
+ * is older than it.  The outer frame holds a pin on outer->fresh, so this pin
+ * cannot fail. */
+static void frame_inherit_fresh(march_code_frame *f, march_code_frame *outer) {
+    if (!outer || !outer->fresh || outer->fresh <= f->epoch) return;
+    if (march_epoch_pin(outer->fresh) != 0) return;
+    f->fresh = outer->fresh;
+}
+
+void march_frame_enter_closure(uint32_t epoch) {
+    march_code_frame *outer = march_frame_mark();
+    march_frame_enter(epoch);
+    frame_inherit_fresh(march_frame_mark(), outer);
+}
+
+int march_work_fresh_enter(void) {
+    /* Plain builds have no dispatch slots: nothing to promote, no frame. */
+    if (atomic_load_explicit(&g_n_slots, memory_order_acquire) == 0) return 0;
+    march_frame_enter(0);
+    march_code_frame *f = march_frame_mark();
+    uint32_t cur;
+    do { cur = march_epoch_current(); } while (march_epoch_pin(cur) != 0);
+    /* Kept even when equal to f->epoch (a foreign thread enters current):
+     * closures entered below run older epochs and inherit it from here. */
+    f->fresh = cur;
+    return 1;
+}
+
+/* Fresh work: [*fn]/[*version] were selected at the frame's own epoch.  If the
+ * version the fresh epoch selects has the same ABI, switch to it and move the
+ * frame to the fresh epoch; its code then runs exactly as a new request's
+ * would.  An ABI change keeps the old version (and keeps checking nested calls
+ * one by one), so old code never passes arguments to an incompatible callee. */
+static void frame_promote(march_code_frame *f, uint32_t name_id,
+                          void **fn, uint32_t *version) {
+    uint32_t fresh = f->fresh;
+    if (!fresh || fresh <= f->epoch) return;
+    uint32_t v2;
+    void *fn2 = march_dispatch_enter_gen(name_id, fresh, &v2);
+    if (!fn2) return;
+    const char *old_sig = g_slots[name_id].ring[*version].sig_hash;
+    const char *new_sig = g_slots[name_id].ring[v2].sig_hash;
+    int same = v2 == *version
+        || (old_sig[0] && new_sig[0] && strcmp(old_sig, new_sig) == 0);
+    if (!same) { march_dispatch_leave(name_id, v2); return; }
+    /* f->fresh already holds a pin on [fresh], so this one cannot fail. */
+    if (march_epoch_pin(fresh) != 0) { march_dispatch_leave(name_id, v2); return; }
+    march_dispatch_leave(name_id, *version);
+    march_epoch_unpin(f->epoch);
+    f->epoch = fresh;
+    *fn = fn2;
+    *version = v2;
+}
 void march_frame_unwind(void *mark) {
     void **head = march_sched_frame_slot();
     while (*head != mark) {
@@ -912,10 +970,13 @@ static void frame_dispatch_leave(uint32_t slot, uint32_t version) {
     }
 }
 void *march_dispatch_enter_unit(uint32_t name_id, uint32_t *out_version) {
+    march_code_frame *outer = march_frame_mark();
     march_frame_enter(0);
     march_code_frame *f = march_frame_mark();
+    frame_inherit_fresh(f, outer);
     uint32_t version;
     void *fn = march_dispatch_enter_gen(name_id, f->epoch, &version);
+    if (fn) frame_promote(f, name_id, &fn, &version);
     if (out_version) *out_version = version;
     if (!fn) { march_frame_leave(); return NULL; }
     f->dispatch = 1;

@@ -182,6 +182,13 @@ git log is authoritative for exact commits.
   then ignored, so `--target linux/amd64` built a native patch that the Linux server refused as
   built for another target. They now override `forge.toml`'s `[hot-reload]` `target` and
   `module_prefix` for that deploy.
+- **A hot deploy now reaches a running HTTP server's requests.** `HttpServer` calls one pipeline
+  closure, built at boot, for every request, and a closure runs the code of the epoch that created
+  it. So `forge deploy hot` activated cleanly but the server kept answering with boot code until
+  the next restart. Each request now runs as fresh work: a call into hot-reloadable code goes to
+  the newest deployed version when its signature matches the one the calling code was built
+  against, and stays on the old version when the signature changed. Closures stored and called
+  outside a request still run the code that created them.
 - **The editor shows `capture_bare_callback` in a library package.** The language server did not
   turn the warning on, so a bare callback parameter in a `type = "lib"` package went unreported
   until `forge build`.
