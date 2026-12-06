@@ -21,6 +21,18 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`forge login` and `forge logout`.** `forge login` logs you in through the browser, like
+  `gh auth login`: it shows a one-time code, opens the registry's `/device` page, and once you sign
+  in there as usual (password and 2FA on the website, never in the CLI) and approve, it stores a
+  short-lived publish key (30 days by default, `--ttl-days` up to 90) in the macOS Keychain, or
+  libsecret via `secret-tool` on Linux. On macOS the Keychain item trusts only the `forge` binary,
+  so any other program that asks for it, including `security find-generic-password`, gets an
+  allow/deny prompt. The key is never printed or written to a file. Login needs an interactive
+  terminal (one "press Enter" prompt), so it refuses to run from a script, pipe, CI job or coding
+  agent. Logging in again revokes the key it replaces. `forge logout` revokes the key on the
+  registry and removes it from the store. (forgepm `specs/2026-12-04-forge-login-key-expiry.md`
+  phase C; server side ForgePM/forgepm#55.)
+
 - **A library's public function with a bare callback parameter is now a warning,
   `capture_bare_callback`.** Since this release a bare function type in a public signature
   captures nothing, so `fn register(name : String, performer : String -> Result((), String))`
@@ -56,6 +68,13 @@ git log is authoritative for exact commits.
   `cap_root_broad`). Proof capabilities, `mint_cap()` and `cap_impl` are unchanged.
 
 ### Changed
+
+- **`forge publish` and `forge retire` read the key that `forge login` stored, and honour
+  `FORGE_TOKEN` only in CI** (`CI` or `GITHUB_ACTIONS` set to `true`/`1`). Outside CI an exported
+  `FORGE_TOKEN` is ignored with a warning to remove it, because every program you run, coding
+  agents included, can read your environment. Run `forge login` once instead. The key now reaches
+  the registry client on its stdin rather than in its environment, and is stripped from the
+  environment of every registry subprocess, `forge deps` included.
 
 - **Compiling or checking a program without refinements is faster.** When a program has no
   refinement, proof, assertion or `cap` declaration of its own and calls no standard-library

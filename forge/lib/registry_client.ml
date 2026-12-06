@@ -102,48 +102,127 @@ let fetch_env ~url ~out =
       "FORGE_OUT=" ^ out ]
     @ stdlib_env
   in
-  Array.append (Unix.environment ()) (Array.of_list base_env)
+  let inherited =
+    List.filter
+      (fun kv -> not (String.length kv >= 12 && String.sub kv 0 12 = "FORGE_TOKEN="))
+      (Array.to_list (Unix.environment ()))
+  in
+  Array.of_list (inherited @ base_env)
 
-(** Run the embedded registry.march task with FORGE_ACTION=<action> and the
-    given env vars. Returns the subprocess's exit code (0/1/2/3/4/5 per
-    registry.march's own convention — see this plan's Global Constraints).
-    `token` and every value in `extra_env` are passed ONLY via the child's
-    environment array, never via argv or a shell string. *)
-let run_action ~action ~token ~registry ~pkg_dir ~extra_env =
-  match Net_gate.permit ~what:(Printf.sprintf "%s to %s" action registry)
-          ~remedy:"Publishing to or retiring from a registry needs network access." with
-  | Error e -> prerr_endline ("error: " ^ e); 1
+(** The inherited environment minus FORGE_TOKEN: the key reaches the child
+    on stdin only, so it must not ride along in the env block either (on
+    macOS, `ps eww` shows a process's environment to its user). *)
+let child_base_env () =
+  Array.of_list
+    (List.filter
+       (fun kv -> not (String.length kv >= 12 && String.sub kv 0 12 = "FORGE_TOKEN="))
+       (Array.to_list (Unix.environment ())))
+
+let stdlib_env_list () =
+  match Archive_store.find_stdlib_dir () with
+  | None -> []
+  | Some p -> [ "MARCH_STDLIB=" ^ p ]
+
+(** Spawn [binary] with [env], writing [stdin_data] to its stdin through a
+    pipe. With [~capture:true] its stdout is read through a pipe and returned;
+    otherwise it inherits ours. stderr is always inherited. Returns
+    (exit code, captured stdout). Secrets go only through [stdin_data]. *)
+let spawn_with_stdin ~binary ~env ~stdin_data ~capture =
+  let (in_r, in_w) = Unix.pipe ~cloexec:true () in
+  let (out_r, out_w) =
+    if capture then Unix.pipe ~cloexec:true () else (Unix.stdin, Unix.stdout)
+  in
+  let pid = Unix.create_process_env binary [| binary |] env in_r out_w Unix.stderr in
+  Unix.close in_r;
+  if capture then Unix.close out_w;
+  (* The child reads its stdin lines before doing anything else, and they are
+     a few hundred bytes, so writing all of it first can't deadlock. *)
+  let oc = Unix.out_channel_of_descr in_w in
+  (* A child that exits without reading would otherwise SIGPIPE us. *)
+  let prev_pipe = Sys.signal Sys.sigpipe Sys.Signal_ignore in
+  (try output_string oc stdin_data; close_out oc with Sys_error _ -> ());
+  Sys.set_signal Sys.sigpipe prev_pipe;
+  let captured =
+    if not capture then ""
+    else begin
+      let ic = Unix.in_channel_of_descr out_r in
+      let buf = Buffer.create 1024 in
+      (try while true do Buffer.add_channel buf ic 1 done with End_of_file -> ());
+      close_in ic;
+      Buffer.contents buf
+    end
+  in
+  let (_, status) = Unix.waitpid [] pid in
+  let code =
+    match status with
+    | Unix.WEXITED n -> n
+    | Unix.WSIGNALED _ | Unix.WSTOPPED _ -> 3
+  in
+  (code, captured)
+
+(** Compile the client, run it, clean up. *)
+let with_client ~what f =
+  match Net_gate.permit ~what
+          ~remedy:"Talking to a registry needs network access." with
+  | Error e -> Error e
   | Ok () ->
-  let tmp_src = write_temp Registry_march_src.content ".march" in
-  match compile_registry_task tmp_src with
-  | Error _rc ->
-    (try Sys.remove tmp_src with Sys_error _ -> ());
-    1 (* client/config-class failure: our own embedded client failed to compile *)
-  | Ok binary ->
-    (try Unix.chmod binary 0o755 with Unix.Unix_error _ -> ());
-    let stdlib_env =
-      match Archive_store.find_stdlib_dir () with
-      | None -> []
-      | Some p -> [ "MARCH_STDLIB=" ^ p ]
-    in
+    let tmp_src = write_temp Registry_march_src.content ".march" in
+    match compile_registry_task tmp_src with
+    | Error _rc ->
+      (try Sys.remove tmp_src with Sys_error _ -> ());
+      Error "the embedded registry client failed to compile"
+    | Ok binary ->
+      (try Unix.chmod binary 0o755 with Unix.Unix_error _ -> ());
+      let r = f binary in
+      (try Sys.remove tmp_src with Sys_error _ -> ());
+      (try Sys.remove binary with Sys_error _ -> ());
+      Ok r
+
+(** Run the embedded registry.march task with FORGE_ACTION=<action>. Returns
+    the subprocess's exit code (0/1/2/3/4/5 per registry.march's convention).
+    [token] goes ONLY to the child's stdin; [extra_env] holds non-secret
+    values. Output goes straight to our terminal. *)
+let run_action ~action ~token ~registry ~pkg_dir ~extra_env =
+  let r =
+    with_client ~what:(Printf.sprintf "%s to %s" action registry) (fun binary ->
+        let base_env =
+          [ "FORGE_ACTION=" ^ action;
+            "FORGE_REGISTRY=" ^ registry;
+            "FORGE_PKG_DIR=" ^ pkg_dir ]
+          @ List.map (fun (k, v) -> k ^ "=" ^ v) extra_env
+          @ stdlib_env_list ()
+        in
+        let env = Array.append (child_base_env ()) (Array.of_list base_env) in
+        fst (spawn_with_stdin ~binary ~env ~stdin_data:(token ^ "\n") ~capture:false))
+  in
+  match r with
+  | Ok code -> code
+  | Error e -> prerr_endline ("error: " ^ e); 1
+
+(** One HTTP request through an already-compiled client's `request` action
+    (see [with_client]), with the response captured rather than printed (it
+    may hold a new key). [token] ("" for none) and [body] (one line, e.g.
+    compact JSON) go to the child's stdin. Returns [Ok (status, body)], or
+    [Error] on a transport or setup failure. *)
+let request_on ~binary ~meth ~url ~token ~content_type ~body =
+  if String.contains body '\n' || String.contains token '\n' then
+    Error "internal: request body and token must be one line"
+  else
     let base_env =
-      [ "FORGE_ACTION=" ^ action;
-        "FORGE_TOKEN=" ^ token;
-        "FORGE_REGISTRY=" ^ registry;
-        "FORGE_PKG_DIR=" ^ pkg_dir ]
-      @ List.map (fun (k, v) -> k ^ "=" ^ v) extra_env
-      @ stdlib_env
+      [ "FORGE_ACTION=request"; "FORGE_METHOD=" ^ meth; "FORGE_URL=" ^ url;
+        "FORGE_CONTENT_TYPE=" ^ content_type ]
+      @ stdlib_env_list ()
     in
-    let env = Array.append (Unix.environment ()) (Array.of_list base_env) in
-    (* argv is just [binary] — no secrets, ever. The child inherits our real
-       stdin/stdout/stderr fds directly. *)
-    let pid =
-      Unix.create_process_env binary [| binary |] env
-        Unix.stdin Unix.stdout Unix.stderr
-    in
-    let (_, status) = Unix.waitpid [] pid in
-    (try Sys.remove tmp_src with Sys_error _ -> ());
-    (try Sys.remove binary with Sys_error _ -> ());
-    (match status with
-     | Unix.WEXITED n -> n
-     | Unix.WSIGNALED _ | Unix.WSTOPPED _ -> 3 (* treat a crashed child as a transport-class failure *))
+    let env = Array.append (child_base_env ()) (Array.of_list base_env) in
+    match spawn_with_stdin ~binary ~env ~stdin_data:(token ^ "\n" ^ body ^ "\n") ~capture:true with
+    | (0, out) ->
+      (match String.index_opt out '\n' with
+       | None -> Error "malformed response from the registry client"
+       | Some i ->
+         (match int_of_string_opt (String.trim (String.sub out 0 i)) with
+          | None -> Error "malformed response from the registry client"
+          | Some st -> Ok (st, String.sub out (i + 1) (String.length out - i - 1))))
+    | (_, out) ->
+      (* Non-zero exit: the client's output is a transport/usage message,
+         never a response body, so it is safe to show. *)
+      Error (let m = String.trim out in if m = "" then "the registry client failed" else m)

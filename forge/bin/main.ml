@@ -14,7 +14,7 @@ let handle_msg = function
 
 let known_builtin_names =
   [ "new"; "init"; "build"; "check"; "run"; "compile"; "test"; "lint"; "refactor"; "format";
-    "refine"; "interactive"; "i"; "clean"; "deps"; "add"; "publish"; "retire";
+    "refine"; "interactive"; "i"; "clean"; "deps"; "add"; "publish"; "retire"; "login"; "logout";
     "install"; "uninstall"; "archives"; "update"; "verify";
     "toolchain"; "upgrade"; "watch"; "bench"; "version"; "release";
     "licenses"; "tree"; "outdated"; "why"; "search"; "notebook"; "doc"; "phases"; "cap"; "audit"; "ffi"; "fix"; "help";
@@ -776,7 +776,11 @@ let publish_cmd =
            ~doc:"Allow a http:// registry (local dev only)")
   in
   let run o d r ins = handle (Cmd_publish.run ~old_source_dir:o ~dry_run:d ~registry:r ~insecure:ins ()) in
-  Cmd.v (Cmd.info "publish" ~doc:"Validate and publish the current package")
+  Cmd.v (Cmd.info "publish" ~doc:"Validate and publish the current package"
+           ~man:[ `S Manpage.s_description;
+                  `P "Authenticates with the key $(b,forge login) stored in the OS credential \
+                      store. $(b,FORGE_TOKEN) is used only in CI ($(b,CI) or \
+                      $(b,GITHUB_ACTIONS) set to true); elsewhere it is ignored with a warning." ])
     Term.(const run $ old_source $ dry_run $ registry $ insecure)
 
 (* ---------------------------------------------------------------- forge retire *)
@@ -802,6 +806,55 @@ let retire_cmd =
   let run v r reg ins = handle (Cmd_retire.run ~version:v ~reason:r ~registry:reg ~insecure:ins ()) in
   Cmd.v (Cmd.info "retire" ~doc:"Retire a published version of the current package")
     Term.(const run $ version_arg $ reason $ registry $ insecure)
+
+(* ---------------------------------------------------------- forge login/out *)
+
+let login_cmd =
+  let registry =
+    Arg.(value & opt (some string) None &
+         info ["registry"] ~docv:"URL"
+           ~doc:"Registry base URL (default: $(b,FORGE_REGISTRY) env var, or https://forgepm.org)")
+  in
+  let ttl_days =
+    Arg.(value & opt int 30 &
+         info ["ttl-days"] ~docv:"N" ~doc:"Key lifetime in days (1-90, default 30)")
+  in
+  let allow_retire =
+    Arg.(value & flag & info ["allow-retire"]
+           ~doc:"Also grant the 'retire' permission (off by default)")
+  in
+  let insecure =
+    Arg.(value & flag & info ["insecure"]
+           ~doc:"Allow a http:// registry on localhost (local dev only)")
+  in
+  let run r t ar ins =
+    handle (Cmd_login.run ~registry:r ~ttl_days:t ~allow_retire:ar ~insecure:ins ())
+  in
+  Cmd.v (Cmd.info "login"
+           ~doc:"Log in to a registry in your browser and store a short-lived publish key in the OS credential store"
+           ~man:[ `S Manpage.s_description;
+                  `P "Shows a one-time code and opens the registry in your browser, where you sign \
+                      in as usual and approve the login. The resulting API key goes into the macOS \
+                      Keychain (or libsecret on Linux) and is never printed. $(b,forge publish) \
+                      then uses it automatically.";
+                  `P "Needs an interactive terminal: it cannot be run from a script, a pipe, \
+                      CI or a coding agent. In CI, set $(b,FORGE_TOKEN) instead." ])
+    Term.(const run $ registry $ ttl_days $ allow_retire $ insecure)
+
+let logout_cmd =
+  let registry =
+    Arg.(value & opt (some string) None &
+         info ["registry"] ~docv:"URL"
+           ~doc:"Registry base URL (default: $(b,FORGE_REGISTRY) env var, or https://forgepm.org)")
+  in
+  let insecure =
+    Arg.(value & flag & info ["insecure"]
+           ~doc:"Allow a http:// registry (local dev only)")
+  in
+  let run r ins = handle (Cmd_logout.run ~registry:r ~insecure:ins ()) in
+  Cmd.v (Cmd.info "logout"
+           ~doc:"Revoke this machine's login key and remove it from the OS credential store")
+    Term.(const run $ registry $ insecure)
 
 (* -------------------------------------------------------------- forge install *)
 
@@ -2424,7 +2477,7 @@ let default_term =
 let () =
   let cmds =
     [ new_cmd; init_cmd; build_cmd; check_cmd; fix_cmd; run_cmd; compile_cmd; test_cmd; lint_cmd; refine_cmd; refactor_cmd; format_cmd;
-      interactive_cmd; i_cmd; clean_cmd; deps_cmd; add_cmd; publish_cmd; retire_cmd;
+      interactive_cmd; i_cmd; clean_cmd; deps_cmd; add_cmd; publish_cmd; retire_cmd; login_cmd; logout_cmd;
       install_cmd; uninstall_cmd; archives_cmd; update_cmd; verify_cmd;
       toolchain_cmd; upgrade_cmd; watch_cmd; bench_cmd; version_cmd; release_cmd;
       licenses_cmd; tree_cmd; outdated_cmd; why_cmd; search_cmd; notebook_cmd; doc_cmd; phases_cmd; query_cmd;

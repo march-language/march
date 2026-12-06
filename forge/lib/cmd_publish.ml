@@ -93,26 +93,20 @@ let run ~old_source_dir ~dry_run ~registry ~insecure () =
         "dry-run: package validated, not submitted to registry\n%!";
       Ok ()
     end else begin
-      let registry_url =
-        match registry with
-        | Some r -> r
-        | None ->
-          (match Sys.getenv_opt "FORGE_REGISTRY" with
-           | Some r -> r
-           | None -> "https://forgepm.org")
-      in
+      let registry_url = Forge_auth.registry_of_flag registry in
       match Registry_client.validate_registry_url ~registry:registry_url ~insecure with
       | Error msg -> Error msg
       | Ok () ->
-        let token = match Sys.getenv_opt "FORGE_TOKEN" with Some t -> t | None -> "" in
-        if token = "" then
-          Error "FORGE_TOKEN is required (an API key with the 'publish' permission) — set it in your environment, never pass it as a flag"
-        else begin
+        match Forge_auth.resolve ~registry:registry_url ~perm:"publish" with
+        | Error msg -> Error msg
+        | Ok auth ->
           let rc =
-            Registry_client.run_action ~action:"publish" ~token
+            Registry_client.run_action ~action:"publish" ~token:auth.Forge_auth.token
               ~registry:registry_url ~pkg_dir:proj.Project.root ~extra_env:[]
           in
           if rc = 0 then Ok ()
-          else Error (Printf.sprintf "publish failed (exit %d) — see output above" rc)
-        end
+          else
+            (match rc, Forge_auth.expired_hint auth with
+             | 4, Some hint -> Error hint
+             | _ -> Error (Printf.sprintf "publish failed (exit %d) — see output above" rc))
     end
