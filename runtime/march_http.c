@@ -2001,7 +2001,7 @@ int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t f
      * connection lifetime, no per-request RC bump needed" comment here assumed
      * the opposite contract. */
     march_incrc_local(pipeline);
-    void *result_conn = fn(pipeline, conn);
+    void *result_conn = march_http_call_pipeline(fn, pipeline, conn);
 
     if (!result_conn) {
         march_http_send_response(fd, 500, make_nil(),
@@ -2347,7 +2347,7 @@ static void *connection_thread(void *arg) {
                     /* One fresh closure reference per call — the apply-fn
                      * consumes it (see march_process_one_request). */
                     march_incrc_local(pipeline);
-                    void *result_conn = fn(pipeline, conn);
+                    void *result_conn = march_http_call_pipeline(fn, pipeline, conn);
 
                     if (!result_conn) {
                         if (batch_n > 0) {
