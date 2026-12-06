@@ -2,13 +2,17 @@
 -- HTTP/TLS (no curl, no cohttp). Run by the OCaml shims (cmd_publish.ml /
 -- cmd_retire.ml), which COMPILE this file (native TLS only works compiled) and run
 -- it with env:
---   FORGE_ACTION    "publish" | "retire"           (default publish)
---   FORGE_TOKEN     API key (Bearer) with publish/retire permission (required)
+--   FORGE_ACTION    "publish" | "retire" | "request" | "fetch"  (default publish)
 --   FORGE_REGISTRY  registry base URL              (default https://forgepm.org)
 --   FORGE_PKG_DIR   package dir (has forge.toml)   (publish; default ".")
 --   FORGE_VERSION   version to retire              (retire)
 --   FORGE_REASON    retirement reason text         (retire; default "")
 --   FORGE_INSECURE  "1" to allow an http:// registry (local dev)
+--   FORGE_METHOD, FORGE_URL, FORGE_CONTENT_TYPE  (request)
+-- Secrets never come from env or argv. stdin line 1 is the API key (Bearer)
+-- for publish/retire/request ("" for none); for request, line 2 is the
+-- one-line request body. The OCaml side resolves the key (OS credential
+-- store, or FORGE_TOKEN in CI) and writes it here.
 -- Exit codes (specs/forge-publish-client.md §7): 0 ok · 1 config · 2 local ·
 -- 3 transport · 4 server 4xx · 5 server 5xx.  self-contained: only the stdlib
 -- (Tls/Socket, Crypto, Toml, Uri, Process, File) + one `tar` shell-out.
@@ -233,6 +237,9 @@ fn friendly(code, server_msg, status) do
   "forbidden"                -> "this package is owned by another account"
   "name_too_similar"         -> "name is confusable with an existing package"
   "not_found"                -> "no such package/version"
+  "api_key_expired"          -> "your API key has expired — run `forge login`"
+  "invalid_api_key"          -> "the registry rejected this API key (revoked or unknown) — run `forge login`"
+  "missing_api_key"          -> "no API key was sent — run `forge login`"
   "" -> if String.byte_size(server_msg) > 0 do server_msg else "server returned HTTP " ++ int_to_string(status) end
   _  -> if String.byte_size(server_msg) > 0 do server_msg else code end
   end
@@ -354,10 +361,10 @@ end
 
 fn run_publish() do
   let registry = Authority.must(Env.get("FORGE_REGISTRY", "https://forgepm.org"))
-  let token    = Authority.must(Env.get("FORGE_TOKEN", ""))
+  let token    = Authority.must(IO.read_line())
   let pkg_dir  = Authority.must(Env.get("FORGE_PKG_DIR", "."))
   if String.byte_size(token) == 0 do
-    println("error: FORGE_TOKEN is required (an API key with the 'publish' permission)")
+    println("error: no API key (an API key with the 'publish' permission is required)")
     Process.exit(1)
   else
     match do_publish(registry, token, pkg_dir) do
@@ -373,12 +380,12 @@ end
 
 fn run_retire() do
   let registry = Authority.must(Env.get("FORGE_REGISTRY", "https://forgepm.org"))
-  let token    = Authority.must(Env.get("FORGE_TOKEN", ""))
+  let token    = Authority.must(IO.read_line())
   let pkg_dir  = Authority.must(Env.get("FORGE_PKG_DIR", "."))
   let version  = Authority.must(Env.get("FORGE_VERSION", ""))
   let reason   = Authority.must(Env.get("FORGE_REASON", ""))
   if String.byte_size(token) == 0 do
-    println("error: FORGE_TOKEN is required (an API key with the 'retire' permission)")
+    println("error: no API key (an API key with the 'retire' permission is required)")
     Process.exit(1)
   else if String.byte_size(version) == 0 do
     println("error: a version to retire is required")
@@ -430,10 +437,37 @@ pfn run_fetch() do
   end
 end
 
+-- One HTTP request for the OCaml side (`forge login`, `forge logout`), whose
+-- response it parses itself. stdin: line 1 = API key or "", line 2 = body.
+-- stdout (a pipe the caller reads, never a terminal): the status line, then
+-- the raw body, which for a login holds the new key. Exit 0 whenever a
+-- response arrived, whatever its status; 1 usage; 3 transport.
+pfn run_request() do
+  let token  = Authority.must(IO.read_line())
+  let body   = Authority.must(IO.read_line())
+  let method = Authority.must(Env.get("FORGE_METHOD", "GET"))
+  let url    = Authority.must(Env.get("FORGE_URL", ""))
+  let ctype  = Authority.must(Env.get("FORGE_CONTENT_TYPE", ""))
+  if String.byte_size(url) == 0 do
+    do println("error: FORGE_URL is required") Process.exit(1) end
+  else
+    let auth    = if String.byte_size(token) == 0 do [] else auth_headers(token) end
+    let headers = if String.byte_size(ctype) == 0 do auth else List.append(auth, [("Content-Type", ctype)]) end
+    match request(method, url, headers, body) do
+    Err(e)       -> do println("transport: " ++ e) Process.exit(3) end
+    Ok((st, bd)) -> do
+      Authority.ignore(IO.write(int_to_string(st) ++ "\n" ++ bd))
+      Process.exit(0)
+    end
+    end
+  end
+end
+
 fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.NetConnect, IO.Process, IO.Random do
   Authority.must(match Authority.must(Env.get("FORGE_ACTION", "publish")) do
   "retire" -> run_retire()
-  "fetch"  -> run_fetch()
+  "fetch"   -> run_fetch()
+  "request" -> run_request()
   _        -> run_publish()
   end)
 end

@@ -1,6 +1,20 @@
 (library
  (name march_forge)
- (libraries unix march_fswalk march_ast march_lexer march_parser march_desugar march_search march_format march_lint march_refactor yojson digestif march_ed25519 march_caps march_cas notty notty.unix))
+ (libraries unix march_fswalk march_ast march_lexer march_parser march_desugar march_search march_format march_lint march_refactor yojson digestif march_ed25519 march_caps march_cas notty notty.unix)
+ ; macOS Keychain for `forge login`'s credential store (credential_store.ml).
+ ; The stub compiles to "unsupported" off Apple; only macOS links Security.
+ (foreign_stubs (language c) (names keychain_stubs))
+ (c_library_flags (:include keychain_link_flags.sexp)))
+
+(rule
+ (target keychain_link_flags.sexp)
+ (enabled_if (= %{system} macosx))
+ (action (with-stdout-to %{target} (echo "(-framework Security -framework CoreFoundation)"))))
+
+(rule
+ (target keychain_link_flags.sexp)
+ (enabled_if (<> %{system} macosx))
+ (action (with-stdout-to %{target} (echo "()"))))
 
 (rule
  (target notebook_march_src.ml)
