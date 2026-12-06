@@ -19,6 +19,8 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-06
+
 ### Added
 
 - **`forge login` and `forge logout`.** `forge login` logs you in through the browser, like
