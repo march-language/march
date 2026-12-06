@@ -8,12 +8,28 @@
 #include "march_http_parse_simd.h"
 #include "march_http_response.h"
 #include "march_runtime.h"
+#include "march_dispatch.h"
 #include <ctype.h>
 #include <stddef.h>
 #include <stdint.h>
 
 /* Closure function pointer: fn(closure, arg) → result. */
 typedef void *(*closure_fn_t)(void *clo, void *arg);
+
+/* Run one request through the pipeline closure (the caller supplies the
+ * closure reference the apply-fn consumes).  The pipeline and its plugs are
+ * closures built at boot, and a closure runs the code of the epoch that
+ * created it, so without this a hot deploy would never reach request
+ * handling.  Each request is fresh work instead (march_work_fresh_enter):
+ * boundary calls go to the newest version whose ABI matches. */
+static inline void *march_http_call_pipeline(closure_fn_t fn, void *pipeline,
+                                             void *conn) {
+    void *mark = march_frame_mark();
+    int fresh = march_work_fresh_enter();
+    void *result = fn(pipeline, conn);
+    if (fresh) march_frame_unwind(mark);
+    return result;
+}
 
 /* ── Releasing handler results ────────────────────────────────────────
  * The pipeline returns a Conn the runtime only reads (status, headers, body)

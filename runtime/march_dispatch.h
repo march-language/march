@@ -211,6 +211,19 @@ void *march_dispatch_enter_work_compatible(uint32_t name_id,
  * A watermark survives longjmp; unwind releases nested dispatch refs too. */
 void march_frame_enter(uint32_t epoch);
 void march_frame_leave(void);
+/* A closure's apply frame: march_frame_enter(epoch), keeping any enclosing
+ * fresh-work promotion (march_work_fresh_enter). */
+void march_frame_enter_closure(uint32_t epoch);
+/* Fresh work.  Long-lived servers call one boot-time closure per request
+ * (HttpServer's pipeline), and a closure runs the code of the epoch that
+ * created it, so a deploy would never reach request handling.  This pushes a
+ * frame that marks what runs inside it as new work: each boundary call made
+ * under it goes to the version the newest epoch selects when that version's
+ * ABI (sig_hash) equals the one the caller was built against, and stays on
+ * the caller's version otherwise.  Closures entered inside inherit it.
+ * Returns 1 if it pushed a frame (pair with march_frame_leave), 0 in a build
+ * without dispatch slots. */
+int march_work_fresh_enter(void);
 /* Apply wrappers transfer their callee-owned environment reference here
  * until the compiler emits its normal release. Unwind releases it once. */
 void march_frame_own_closure(void *closure);
