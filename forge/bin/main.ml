@@ -819,10 +819,6 @@ let login_cmd =
     Arg.(value & opt int 30 &
          info ["ttl-days"] ~docv:"N" ~doc:"Key lifetime in days (1-90, default 30)")
   in
-  let recovery =
-    Arg.(value & flag & info ["recovery-code"]
-           ~doc:"Use a 2FA recovery code instead of an authenticator code")
-  in
   let allow_retire =
     Arg.(value & flag & info ["allow-retire"]
            ~doc:"Also grant the 'retire' permission (off by default)")
@@ -831,18 +827,19 @@ let login_cmd =
     Arg.(value & flag & info ["insecure"]
            ~doc:"Allow a http:// registry on localhost (local dev only)")
   in
-  let run r t rc ar ins =
-    handle (Cmd_login.run ~registry:r ~ttl_days:t ~recovery_code:rc ~allow_retire:ar ~insecure:ins ())
+  let run r t ar ins =
+    handle (Cmd_login.run ~registry:r ~ttl_days:t ~allow_retire:ar ~insecure:ins ())
   in
   Cmd.v (Cmd.info "login"
-           ~doc:"Log in to a registry and store a short-lived publish key in the OS credential store"
+           ~doc:"Log in to a registry in your browser and store a short-lived publish key in the OS credential store"
            ~man:[ `S Manpage.s_description;
-                  `P "Prompts on the terminal for your email, password and 2FA code, and stores \
-                      the resulting API key in the macOS Keychain (or libsecret on Linux). The \
-                      key is never printed. $(b,forge publish) then uses it automatically.";
+                  `P "Shows a one-time code and opens the registry in your browser, where you sign \
+                      in as usual and approve the login. The resulting API key goes into the macOS \
+                      Keychain (or libsecret on Linux) and is never printed. $(b,forge publish) \
+                      then uses it automatically.";
                   `P "Needs an interactive terminal: it cannot be run from a script, a pipe, \
                       CI or a coding agent. In CI, set $(b,FORGE_TOKEN) instead." ])
-    Term.(const run $ registry $ ttl_days $ recovery $ allow_retire $ insecure)
+    Term.(const run $ registry $ ttl_days $ allow_retire $ insecure)
 
 let logout_cmd =
   let registry =

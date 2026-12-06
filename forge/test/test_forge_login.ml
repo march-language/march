@@ -59,7 +59,7 @@ let test_ci_detected () =
 let test_expired_hint () =
   let e expires_at =
     { Forge_auth.token = "t";
-      entry = Some { Credential_store.key = "t"; key_id = "1"; email = "e"; expires_at } }
+      entry = Some { Credential_store.key = "t"; key_id = "1"; username = "u"; expires_at } }
   in
   Alcotest.(check (option string)) "past"
     (Some "Your key expired on 2001-02-03. Run `forge login`.")
@@ -84,29 +84,38 @@ let test_login_url () =
   Alcotest.(check bool) "userinfo trick" false (ok "http://localhost@evil.com" true);
   Alcotest.(check bool) "no scheme" false (ok "forgepm.org" false)
 
-let test_login_body () =
-  let pw = "p\"w\\x\ttab" in
-  let body =
-    Cmd_login.login_body ~email:"a@b.c" ~password:pw ~second:"123456" ~recovery:false
-      ~ttl_days:30 ~allow_retire:false
-  in
-  Alcotest.(check bool) "one line" false (String.contains body '\n');
-  let j = Yojson.Safe.from_string body in
+let test_start_body () =
+  let j = Yojson.Safe.from_string (Cmd_login.start_body ~ttl_days:30 ~allow_retire:false) in
   let open Yojson.Safe.Util in
-  Alcotest.(check string) "password survives escaping" pw (j |> member "password" |> to_string);
-  Alcotest.(check string) "otp" "123456" (j |> member "otp" |> to_string);
   Alcotest.(check int) "ttl" 30 (j |> member "ttl_days" |> to_int);
   Alcotest.(check (list string)) "publish only by default" [ "publish" ]
     (j |> member "permissions" |> to_list |> List.map to_string);
-  let rbody =
-    Cmd_login.login_body ~email:"a@b.c" ~password:"x" ~second:"abcd-efgh" ~recovery:true
-      ~ttl_days:7 ~allow_retire:true
-  in
-  let rj = Yojson.Safe.from_string rbody in
-  Alcotest.(check string) "recovery code field" "abcd-efgh" (rj |> member "recovery_code" |> to_string);
-  Alcotest.(check bool) "no otp with recovery" true (rj |> member "otp" = `Null);
+  Alcotest.(check bool) "names the machine" true
+    (String.length (j |> member "key_name" |> to_string) > String.length "forge on ");
+  let rj = Yojson.Safe.from_string (Cmd_login.start_body ~ttl_days:7 ~allow_retire:true) in
   Alcotest.(check (list string)) "retire on request" [ "publish"; "retire" ]
-    (rj |> member "permissions" |> to_list |> List.map to_string)
+    (rj |> member "permissions" |> to_list |> List.map to_string);
+  let pb = Cmd_login.poll_body "ab\"c" in
+  Alcotest.(check bool) "poll body is one line" false (String.contains pb '\n');
+  Alcotest.(check string) "device code survives escaping" "ab\"c"
+    (Yojson.Safe.from_string pb |> member "device_code" |> to_string)
+
+let test_parse_start () =
+  let body = {|{"device_code":"dc","user_code":"BCDF-GHJK","verification_uri":"https://r/device","verification_uri_complete":"https://r/device?code=BCDF-GHJK","expires_in":600,"interval":5}|} in
+  (match Cmd_login.parse_start body with
+   | Some st ->
+     Alcotest.(check string) "user code" "BCDF-GHJK" st.Cmd_login.user_code;
+     Alcotest.(check string) "complete uri" "https://r/device?code=BCDF-GHJK" st.verification_uri_complete;
+     Alcotest.(check int) "interval" 5 st.interval;
+     Alcotest.(check int) "expires_in" 600 st.expires_in
+   | None -> Alcotest.fail "expected a parse");
+  (match Cmd_login.parse_start {|{"device_code":"dc","user_code":"X","verification_uri":"u","interval":0}|} with
+   | Some st ->
+     Alcotest.(check string) "complete falls back to the plain uri" "u" st.verification_uri_complete;
+     Alcotest.(check int) "interval floored at 1" 1 st.interval
+   | None -> Alcotest.fail "expected a parse");
+  Alcotest.(check bool) "missing device_code" true (Cmd_login.parse_start {|{"user_code":"X","verification_uri":"u"}|} = None);
+  Alcotest.(check bool) "junk" true (Cmd_login.parse_start "<html>" = None)
 
 let test_error_line_never_shows_key () =
   let k = fake_key 'b' in
@@ -114,19 +123,20 @@ let test_error_line_never_shows_key () =
   let line = Cmd_login.error_line 500 body in
   Alcotest.(check bool) "key scrubbed" false
     (try ignore (Str.search_forward (Str.regexp_string k) line 0); true with Not_found -> false);
-  Alcotest.(check string) "invalid_credentials" "wrong email, password or 2FA code"
-    (Cmd_login.error_line 401 {|{"error":"invalid_credentials","message":"x"}|});
-  Alcotest.(check string) "429" "too many login attempts; wait a minute and try again"
+  Alcotest.(check string) "access_denied" "the login was denied in the browser"
+    (Cmd_login.error_line 400 {|{"error":"access_denied","message":"x"}|});
+  Alcotest.(check string) "429" "too many requests; wait a minute and try again"
     (Cmd_login.error_line 429 "")
 
 let test_parse_success () =
   let k = fake_key 'c' in
-  let body = Printf.sprintf {|{"key":"%s","id":"42","expires_at":"2027-01-01 00:00:00+00","permissions":["publish"]}|} k in
+  let body = Printf.sprintf {|{"key":"%s","username":"chase","id":"42","expires_at":"2027-01-01T00:00:00Z","permissions":["publish"]}|} k in
   (match Cmd_login.parse_success body with
-   | Some (key, id, exp) ->
+   | Some (key, id, exp, user) ->
      Alcotest.(check bool) "key" true (key = k);
      Alcotest.(check string) "id" "42" id;
-     Alcotest.(check string) "exp" "2027-01-01 00:00:00+00" exp
+     Alcotest.(check string) "exp" "2027-01-01T00:00:00Z" exp;
+     Alcotest.(check string) "username" "chase" user
    | None -> Alcotest.fail "expected a parse");
   Alcotest.(check bool) "no key -> None" true (Cmd_login.parse_success {|{"id":"1"}|} = None);
   Alcotest.(check bool) "junk -> None" true (Cmd_login.parse_success "<html>" = None)
@@ -144,14 +154,14 @@ let test_no_tty () =
 let test_login_refuses_without_tty () =
   with_env [ ("FORGE_TEST_TTY_PATH", Some "/nonexistent/forge-test-tty") ] (fun () ->
       match Cmd_login.run ~registry:(Some "https://registry.invalid") ~ttl_days:30
-              ~recovery_code:false ~allow_retire:false ~insecure:false () with
+              ~allow_retire:false ~insecure:false () with
       | Error m -> Alcotest.(check string) "message" Tty.no_tty_msg m
       | Ok () -> Alcotest.fail "login ran without a tty")
 
 (* ── Credential store ───────────────────────────────────────────────────── *)
 
 let test_entry_json () =
-  let e = { Credential_store.key = fake_key 'd'; key_id = "7"; email = "a@b.c";
+  let e = { Credential_store.key = fake_key 'd'; key_id = "7"; username = "u";
             expires_at = "2027-01-01" } in
   Alcotest.(check bool) "round trip" true
     (Credential_store.entry_of_json (Credential_store.entry_to_json e) = Some e);
@@ -165,7 +175,7 @@ let test_entry_json () =
    headless machine with no usable store this is skipped, not failed. *)
 let test_store_round_trip () =
   let registry = Printf.sprintf "https://forge-test-%d-%d.invalid" (Unix.getpid ()) (Random.bits ()) in
-  let e = { Credential_store.key = fake_key 'e'; key_id = "99"; email = "t@example.test";
+  let e = { Credential_store.key = fake_key 'e'; key_id = "99"; username = "tester";
             expires_at = "2027-01-01 00:00:00+00" } in
   match Credential_store.save ~registry e with
   | Error m -> Printf.printf "  (skipped: credential store unavailable: %s)\n%!" m
@@ -190,7 +200,8 @@ let () =
          Alcotest.test_case "expired hint" `Quick test_expired_hint ]);
       ("login",
        [ Alcotest.test_case "url rules" `Quick test_login_url;
-         Alcotest.test_case "request body" `Quick test_login_body;
+         Alcotest.test_case "request bodies" `Quick test_start_body;
+         Alcotest.test_case "parse start" `Quick test_parse_start;
          Alcotest.test_case "error line" `Quick test_error_line_never_shows_key;
          Alcotest.test_case "parse success" `Quick test_parse_success;
          Alcotest.test_case "no tty" `Quick test_no_tty;

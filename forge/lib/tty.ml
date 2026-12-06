@@ -1,16 +1,17 @@
 (** Prompts on the controlling terminal for `forge login` (forgepm
     specs/2026-12-04-forge-login-key-expiry.md §6.1, §14.4).
 
-    Every prompt reads and writes /dev/tty, never stdin/stdout, so a password
-    or TOTP code can't come from a pipe, a file, argv or the environment, and
-    never lands in captured output. With no controlling terminal (an agent's
+    Every prompt reads and writes /dev/tty, never stdin/stdout, so an answer
+    can't come from a pipe, a file, argv or the environment, and never lands
+    in captured output. With no controlling terminal (an agent's
     non-interactive shell, CI, a pipe) [open_tty] fails and login refuses to
-    run: there is deliberately no other way in. *)
+    run: there is deliberately no other way in. [~secret:true] turns echo off,
+    for any future prompt that needs it. *)
 
 let no_tty_msg =
-  "forge login needs an interactive terminal (it reads your password and \
-   2FA code from /dev/tty only). Run it yourself in Terminal.app, iTerm2 or \
-   another terminal; not through an agent, a pipe or CI."
+  "forge login needs an interactive terminal: run it yourself in Terminal.app, \
+   iTerm2 or another terminal, not through an agent, a pipe or CI. (In CI, set \
+   FORGE_TOKEN instead.)"
 
 (** Overridable for tests: FORGE_TEST_TTY_PATH points at a path that doesn't
     exist to simulate "no controlling terminal". Only ever makes opening a TTY

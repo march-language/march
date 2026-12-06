@@ -18,7 +18,7 @@
 type entry = {
   key : string;         (** raw API key; never print *)
   key_id : string;      (** server id, for DELETE /api/v1/keys/:id *)
-  email : string;
+  username : string;
   expires_at : string;  (** ISO-8601 from the server *)
 }
 
@@ -46,14 +46,14 @@ let account = "api-key"
 let entry_to_json e =
   Yojson.Safe.to_string
     (`Assoc [ ("key", `String e.key); ("id", `String e.key_id);
-              ("email", `String e.email); ("expires_at", `String e.expires_at) ])
+              ("username", `String e.username); ("expires_at", `String e.expires_at) ])
 
 let entry_of_json s =
   match Yojson.Safe.from_string s with
   | `Assoc kv ->
     let str k = match List.assoc_opt k kv with Some (`String v) -> v | _ -> "" in
     if str "key" = "" then None
-    else Some { key = str "key"; key_id = str "id"; email = str "email";
+    else Some { key = str "key"; key_id = str "id"; username = str "username";
                 expires_at = str "expires_at" }
   | _ -> None
   | exception Yojson.Json_error _ -> None
