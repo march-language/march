@@ -171,6 +171,17 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A hot patch to a function with many callers no longer fails as `ERR bad_signature`.** The
+  reload server sorted an `ACTIVATE` line's `callers:` list into a 1 KiB buffer and silently
+  dropped the rest, then checked the signature against the shortened list. A page layout that 11
+  pages call (a 1,899-byte list) could never be hot-deployed. The list now gets the full line
+  length, and one with more names than the server holds is refused as
+  `ERR bad_format callers_too_long`. `ACTIVATE2` also no longer reads past its signed-message
+  buffer when the message is long.
+- **`forge deploy hot --target` and `--module-prefix` take effect.** Both flags were parsed and
+  then ignored, so `--target linux/amd64` built a native patch that the Linux server refused as
+  built for another target. They now override `forge.toml`'s `[hot-reload]` `target` and
+  `module_prefix` for that deploy.
 - **The editor shows `capture_bare_callback` in a library package.** The language server did not
   turn the warning on, so a bare callback parameter in a `type = "lib"` package went unreported
   until `forge build`.

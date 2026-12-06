@@ -250,6 +250,28 @@ let test_stdlib_change_restart () =
   let p = P.classify (input [ build ~old:legacy nw ]) in
   refuse "legacy baseline" (P.render p) [ "the standard library changed" ]
 
+(** [forge deploy hot --target]/[--module-prefix] reach the patch build.
+    They used to be parsed and dropped, so [--target linux/amd64] built a
+    native patch that the Linux server refused.  The flags override
+    forge.toml's [hot-reload] values; without them the toml's stay. *)
+let test_deploy_hot_cli_overrides () =
+  let dir = Filename.temp_dir "deploy_hot_cli_" "" in
+  Out_channel.with_open_bin (Filename.concat dir "forge.toml") (fun oc ->
+      output_string oc "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n\
+                        [hot-reload]\nmodule_prefix = \"App\"\nsocket = \"/tmp/app.sock\"\n");
+  let proj = match Project.load_from_dir dir with
+    | Ok p -> p | Error m -> Alcotest.failf "forge.toml: %s" m in
+  let hr p = match p.Project.hot_reload with
+    | Some hr -> (hr.Project.hr_target, hr.Project.hr_module_prefix)
+    | None -> Alcotest.fail "no [hot-reload]" in
+  let pair = Alcotest.(pair (option string) (option string)) in
+  Alcotest.check pair "no flags: forge.toml's values" (None, Some "App")
+    (hr (Cmd_deploy_hot.with_cli_overrides proj));
+  Alcotest.check pair "--target overrides, the prefix stays" (Some "linux/amd64", Some "App")
+    (hr (Cmd_deploy_hot.with_cli_overrides ~target:"linux/amd64" proj));
+  Alcotest.check pair "--module-prefix overrides" (None, Some "Other")
+    (hr (Cmd_deploy_hot.with_cli_overrides ~module_prefix:"Other" proj))
+
 (** `forge deploy hot` ([Cmd_deploy_hot.run], also the path of `forge test
     --upgrade-from` and the two-node scenarios' hcr_deploy) refuses a stdlib
     change before it connects, instead of finding nothing to activate and
@@ -923,6 +945,7 @@ let () =
         Alcotest.test_case "deploy hot: first, unchanged, narrowed pass; no derivation fails closed" `Quick test_pool_caps_narrow_unchanged_first;
         Alcotest.test_case "forge build warns about a widened pool (D26)" `Quick test_pool_caps_build_warning;
         Alcotest.test_case "deploy hot runs the pool gate before building" `Quick test_pool_gate_runs_before_build;
+        Alcotest.test_case "deploy hot: --target and --module-prefix reach the build" `Quick test_deploy_hot_cli_overrides;
         Alcotest.test_case "a granted widening is not recorded when a later stage refuses" `Quick test_pool_gate_not_recorded_when_later_refused;
       ]);
     ("render", [ Alcotest.test_case "the six blocks of 6.8, in order" `Quick test_six_blocks ]);

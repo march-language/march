@@ -2577,6 +2577,19 @@ let build_so_for ~(drop : string list) ~(accept_unproved : string list) ~(target
 let build_so ~drop ~accept_unproved ~proj ~output =
   build_so_for ~drop ~accept_unproved ~target:None ~proj ~output
 
+(** [forge deploy hot --target T --module-prefix P]: this deploy's values for
+    forge.toml's [hot-reload] [target] and [module_prefix].  The flags used to
+    be parsed and dropped, so [--target linux/amd64] silently built a native
+    patch, which the server then refused as built for another target. *)
+let with_cli_overrides ?target ?module_prefix (proj : Project.project) : Project.project =
+  match proj.Project.hot_reload with
+  | None -> proj
+  | Some hr ->
+    let pick cli toml = match cli with Some _ -> cli | None -> toml in
+    let hr = { hr with Project.hr_target = pick target hr.Project.hr_target;
+                       hr_module_prefix = pick module_prefix hr.Project.hr_module_prefix } in
+    { proj with Project.hot_reload = Some hr }
+
 (* ─── Entry point ────────────────────────────────────────────────────────── *)
 
 (** [pool_gate], when given, runs right after [Topology.gate] and before
@@ -2594,12 +2607,13 @@ let no_pool_gate : pool_gate = fun _ ~env:_ -> Ok (fun () -> ())
     a remote Linux host) to be deployed without a local rebuild. *)
 let deploy ?(output="") ?(so="") ?(old_schemas="") ?(grant_caps=([] : string list)) ?(no_cap_gate=false)
     ?(accept_unproved=([] : string list)) ?(drop=([] : string list))
-    ?(pool_gate = no_pool_gate) ()
+    ?(pool_gate = no_pool_gate) ?target ?module_prefix ()
     : (unit, string) result =
   (* Load project *)
   match Project.load () with
   | Error m -> Error m
   | Ok proj ->
+    let proj = with_cli_overrides ?target ?module_prefix proj in
     match Topology.gate ~proj () with
     | Error m -> Error m
     | Ok () ->
@@ -2770,11 +2784,12 @@ let save_schemas_baseline ~new_schemas_path ~prev_schemas_path =
     - [timeout_ms]: canary health-check window in milliseconds (default 30 000). *)
 let deploy_env ?(output="") ?(so="") ?(old_schemas="") ?(env="") ?(canary=0) ?(timeout_ms=30000)
     ?(grant_caps=([] : string list)) ?(no_cap_gate=false) ?(pool_gate = no_pool_gate)
-    ?(accept_unproved=([] : string list)) ?(drop=([] : string list)) ()
+    ?(accept_unproved=([] : string list)) ?(drop=([] : string list)) ?target ?module_prefix ()
     : (unit, string) result =
   match Project.load () with
   | Error m -> Error m
   | Ok proj ->
+    let proj = with_cli_overrides ?target ?module_prefix proj in
     (* The topology overlay of the same name applies when one exists. *)
     match Topology.gate ?env:(if env = "" then None else Some env) ~proj () with
     | Error m -> Error m
