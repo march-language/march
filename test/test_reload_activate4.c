@@ -499,6 +499,107 @@ static void test_batch_audit_carries_caps(void) {
     close(fd);
 }
 
+/* 5c. A long callers: list is verified whole.  The server used to sort it
+ *     into a 1 KiB buffer and silently cut the rest, so a function with many
+ *     callers (a page layout every page calls: 11 callers, 1,899 bytes) was
+ *     refused as ERR bad_signature.  The list goes out unsorted here and is
+ *     signed sorted, as forge signs it.  Covers ACTIVATE3 and ACTIVATE4, the
+ *     batch path (staged entries keep a heap copy), and the honest error for
+ *     a list with more names than the server holds. */
+static void long_callers(int n, int sorted, char *out, size_t max) {
+    size_t used = 0;
+    out[0] = '\0';
+    for (int k = 0; k < n; k++) {
+        int i = sorted ? k : n - 1 - k;
+        used += (size_t)snprintf(out + used, max - used, "%sTest.Pages.page_%03d$String$IOList$String",
+                                 k ? "," : "", i);
+    }
+}
+
+static void activate_long(int fd, int v4, const char *name, int n_callers,
+                          char *resp, int resp_max) {
+    static char sorted[12000], wire[12000], signed_msg[14000], line[16000];
+    long_callers(n_callers, 1, sorted, sizeof(sorted));
+    long_callers(n_callers, 0, wire, sizeof(wire));
+    char impl_hash[65], cas_hash[65];
+    memset(impl_hash, '7', 64); impl_hash[64] = '\0';
+    memset(cas_hash,  '8', 64); cas_hash[64]  = '\0';
+    uint32_t epoch = g_epoch++;
+    char root[65];
+    expected_cap_root(NULL, 0, root);
+    if (v4)
+        snprintf(signed_msg, sizeof(signed_msg),
+                 "ACTIVATE4 %s %s %s %d epoch:%u cap_root:%s callers:%s",
+                 name, impl_hash, cas_hash, 0, epoch, root, sorted);
+    else
+        snprintf(signed_msg, sizeof(signed_msg),
+                 "ACTIVATE3 %s %s %s %d epoch:%u callers:%s",
+                 name, impl_hash, cas_hash, 0, epoch, sorted);
+    char sig_b64[128];
+    sign_b64(signed_msg, sig_b64);
+    if (v4)
+        snprintf(line, sizeof(line),
+                 "ACTIVATE4 %s %s %s %s %d epoch:%u cap_root:%s caps: callers:%s",
+                 name, impl_hash, cas_hash, sig_b64, 0, epoch, root, wire);
+    else
+        snprintf(line, sizeof(line), "ACTIVATE3 %s %s %s %s %d epoch:%u callers:%s",
+                 name, impl_hash, cas_hash, sig_b64, 0, epoch, wire);
+    send_line(fd, line);
+    read_resp(fd, resp, resp_max);
+    if (strncmp(resp, "ERR missing_artifact", 20) != 0 && strncmp(resp, "OK ", 3) != 0)
+        fprintf(stderr, "    %s answered: %s\n", name, resp);
+}
+
+static void test_long_callers_list(void) {
+    int fd = connect_sock(SOCK_PATH);
+    CHECK(fd >= 0, "connected to reload server");
+    if (fd < 0) return;
+    char resp[512];
+    /* 40 callers of 41 bytes: about 1.7 KiB, well past the old 1 KiB cut. */
+    activate_long(fd, 0, "test_fn_long_v3", 40, resp, sizeof(resp));
+    CHECK(strncmp(resp, "ERR missing_artifact", 20) == 0,
+          "ACTIVATE3 with a 1.7 KiB callers list verifies (CAS-miss, not bad_signature)");
+    activate_long(fd, 1, "test_fn_long_v4", 40, resp, sizeof(resp));
+    CHECK(strncmp(resp, "ERR missing_artifact", 20) == 0,
+          "ACTIVATE4 with a 1.7 KiB callers list verifies (CAS-miss, not bad_signature)");
+    /* 250 callers: about 10 KiB, still inside one request line. */
+    activate_long(fd, 1, "test_fn_long_v4b", 250, resp, sizeof(resp));
+    CHECK(strncmp(resp, "ERR missing_artifact", 20) == 0,
+          "ACTIVATE4 with a 10 KiB callers list verifies");
+
+    send_line(fd, "BEGIN_BATCH");
+    read_resp(fd, resp, sizeof(resp));
+    CHECK(strcmp(resp, "OK") == 0, "BEGIN_BATCH ok");
+    activate_long(fd, 1, "test_fn_long_batch", 40, resp, sizeof(resp));
+    CHECK(strncmp(resp, "OK ", 3) == 0, "a long-callers ACTIVATE4 inside a batch is staged");
+    send_line(fd, "COMMIT_BATCH");
+    read_resp(fd, resp, sizeof(resp));
+    CHECK(strcmp(resp, "ERR commit_partial_failure") == 0,
+          "the staged long-callers entry reaches activation (CAS-miss)");
+    char empty_root[65];
+    expected_cap_root(NULL, 0, empty_root);
+    check_audit("test_fn_long_batch", "[]", empty_root, "err_cas_miss");
+
+    /* More names than the server holds: an honest error, never a cut list. */
+    static char many[16000];
+    size_t used = 0;
+    for (int i = 0; i < 2100 && used + 8 < sizeof(many); i++)
+        used += (size_t)snprintf(many + used, sizeof(many) - used, "%sf%d", i ? "," : "", i);
+    static char line[16300];
+    char impl_hash[65], cas_hash[65];
+    memset(impl_hash, '7', 64); impl_hash[64] = '\0';
+    memset(cas_hash,  '8', 64); cas_hash[64]  = '\0';
+    snprintf(line, sizeof(line), "ACTIVATE3 test_fn_many %s %s %s 0 epoch:%u callers:%s",
+             impl_hash, cas_hash,
+             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+             g_epoch++, many);
+    send_line(fd, line);
+    read_resp(fd, resp, sizeof(resp));
+    CHECK(strcmp(resp, "ERR bad_format callers_too_long") == 0,
+          "a callers list with more names than the server holds is refused as callers_too_long");
+    close(fd);
+}
+
 /* 6. Policy enforcement: run with $MARCH_DEPLOY_POLICY pointed at a small
  *    file. Needs its own server (policy is loaded lazily/once per process),
  *    so this spawns as a forked child with the env var set, exercised via
@@ -2023,6 +2124,11 @@ int main(int argc, char **argv) {
     march_dispatch_register_name(12, "test_fn_digest");
     march_dispatch_register_name(13, "Counter_dispatch");
     march_dispatch_register_name(14, "KnownOnly_dispatch");
+    /* test_long_callers_list */
+    march_dispatch_register_name(15, "test_fn_long_v3");
+    march_dispatch_register_name(16, "test_fn_long_v4");
+    march_dispatch_register_name(17, "test_fn_long_v4b");
+    march_dispatch_register_name(18, "test_fn_long_batch");
     march_dispatch_publish(14, (void *)0x1010, "baseline", NULL, MARCH_NATIVE);
     march_dispatch_publish(13, (void *)0x1010, "baseline", NULL, MARCH_NATIVE);
     march_dispatch_publish(10, (void *)0x1010, "baseline", NULL, MARCH_NATIVE);
@@ -2056,6 +2162,7 @@ int main(int argc, char **argv) {
         test_empty_caps_real_empty_root_admitted();
         test_activate3_regression();
         test_batch_audit_carries_caps();
+        test_long_callers_list();
         test_epoch_model_wait_pins_drain();
         test_activate6_role_closures();
         test_topology_push();

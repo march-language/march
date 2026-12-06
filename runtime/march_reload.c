@@ -2225,7 +2225,7 @@ struct march_staged {
     char     name[256];
     char     impl_hash[128];
     char     cas_hash[128];
-    char     callers[1024];
+    char    *callers;    /* sorted callers csv (heap, may be "") */
     uint32_t epoch;
     int      migrate_required;
     char    *caps;       /* ACTIVATE4 only (heap, may be ""); NULL otherwise */
@@ -2246,9 +2246,52 @@ struct rl_session {
 static void session_discard_staged(struct rl_session *S) {
     for (int k = 0; k < S->n_staged; k++) {
         free(S->staged[k].caps); free(S->staged[k].cap_root); free(S->staged[k].roles);
-        free(S->staged[k].signed_msg); free(S->staged[k].sig_b64);
+        free(S->staged[k].signed_msg); free(S->staged[k].sig_b64); free(S->staged[k].callers);
     }
     S->n_staged = 0;
+}
+
+/* The mandatory " callers:<csv>" field of an ACTIVATE line, sorted into
+ * [out] (RELOAD_LINE_MAX bytes): the canonical form the signature covers.
+ * 1 = parsed, 0 = absent, -1 = more names than fit.  Never truncates: a list
+ * cut short rebuilds a different signed message, which fails as
+ * ERR bad_signature and reads as tampering.  (A layout function every page
+ * calls had a 1,899-byte list, and the old 1 KiB buffer cut it.)  Static
+ * scratch: requests are handled one at a time, under g_req_lock. */
+#define RELOAD_MAX_CALLERS 2048
+static int parse_callers_field(const char *line, char *out) {
+    static char tmp[RELOAD_LINE_MAX];
+    static char *tokens[RELOAD_MAX_CALLERS];
+    out[0] = '\0';
+    const char *cp = strstr(line, " callers:");
+    if (!cp) return 0;
+    const char *csv = cp + 9;
+    size_t tlen = strcspn(csv, "\r\n");
+    if (tlen >= RELOAD_LINE_MAX) return -1;
+    memcpy(tmp, csv, tlen); tmp[tlen] = '\0';
+    if (tmp[0] == '\0') return 1;
+    int ntok = 0;
+    for (char *p = tmp;;) {
+        if (ntok >= RELOAD_MAX_CALLERS) return -1;
+        tokens[ntok++] = p;
+        char *c = strchr(p, ',');
+        if (!c) break;
+        *c = '\0'; p = c + 1;
+    }
+    for (int i = 1; i < ntok; i++) {
+        char *key = tokens[i]; int j = i - 1;
+        while (j >= 0 && strcmp(tokens[j], key) > 0) { tokens[j+1] = tokens[j]; j--; }
+        tokens[j+1] = key;
+    }
+    /* The joined list is exactly as long as the input: it fits. */
+    char *o = out;
+    for (int i = 0; i < ntok; i++) {
+        if (i > 0) *o++ = ',';
+        size_t sl = strlen(tokens[i]);
+        memcpy(o, tokens[i], sl); o += sl;
+    }
+    *o = '\0';
+    return 1;
 }
 
 /* Dispatch ONE request line (already read into `line`, RELOAD_LINE_MAX bytes,
@@ -2589,41 +2632,11 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         }
 
         /* Parse mandatory callers:<csv>, then sort for canonical form. */
-        char callers_sorted[1024] = {0};
-        {
-            const char *cp = strstr(line, " callers:");
-            if (!cp) { wresp(fd, "ERR bad_format missing_callers\n"); return; }
-            const char *csv = cp + 9;
-            char tmp[1024]; size_t tlen = 0;
-            while (csv[tlen] && csv[tlen] != '\n' && csv[tlen] != '\r'
-                   && tlen < sizeof(tmp) - 1)
-                tlen++;
-            memcpy(tmp, csv, tlen); tmp[tlen] = '\0';
-
-            if (tmp[0] != '\0') {
-                char *tokens[256]; int ntok = 0;
-                char *p = tmp;
-                while (*p && ntok < 255) {
-                    tokens[ntok++] = p;
-                    char *c = strchr(p, ',');
-                    if (!c) break;
-                    *c = '\0'; p = c + 1;
-                }
-                for (int i = 1; i < ntok; i++) {
-                    char *key = tokens[i]; int j = i - 1;
-                    while (j >= 0 && strcmp(tokens[j], key) > 0)
-                        { tokens[j+1] = tokens[j]; j--; }
-                    tokens[j+1] = key;
-                }
-                char *out = callers_sorted; size_t rem = sizeof(callers_sorted);
-                for (int i = 0; i < ntok && rem > 1; i++) {
-                    if (i > 0) { *out++ = ','; rem--; }
-                    size_t sl = strlen(tokens[i]);
-                    if (sl >= rem) sl = rem - 1;
-                    memcpy(out, tokens[i], sl); out += sl; rem -= sl;
-                }
-                *out = '\0';
-            }
+        static char callers_sorted[RELOAD_LINE_MAX];
+        switch (parse_callers_field(line, callers_sorted)) {
+        case 0:  wresp(fd, "ERR bad_format missing_callers\n"); return;
+        case -1: wresp(fd, "ERR bad_format callers_too_long\n"); return;
+        default: break;
         }
 
 #if HAVE_SIGNING_KEY
@@ -2635,10 +2648,13 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         if (all_zero) { wresp(fd, "ERR signing_not_configured\n"); return; }
 
         /* Reconstruct the canonical signed message from parsed values. */
-        char signed_msg[1024];
+        static char signed_msg[RELOAD_LINE_MAX];
         int smlen = snprintf(signed_msg, sizeof(signed_msg),
                              "ACTIVATE2 %s %s %s epoch:%u callers:%s",
                              name, impl_hash, cas_hash, activate_epoch, callers_sorted);
+        if (smlen < 0 || smlen >= (int)sizeof(signed_msg)) {
+            wresp(fd, "ERR signed_msg_truncated\n"); return;
+        }
 
         unsigned char sigbytes[64];
         int siglen = b64_decode(sig_b64, strlen(sig_b64), sigbytes);
@@ -2691,41 +2707,11 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         }
 
         /* Parse mandatory callers:<csv>, then sort for canonical form. */
-        char callers_sorted[1024] = {0};
-        {
-            const char *cp = strstr(line, " callers:");
-            if (!cp) { wresp(fd, "ERR bad_format missing_callers\n"); return; }
-            const char *csv = cp + 9;
-            char tmp[1024]; size_t tlen = 0;
-            while (csv[tlen] && csv[tlen] != '\n' && csv[tlen] != '\r'
-                   && tlen < sizeof(tmp) - 1)
-                tlen++;
-            memcpy(tmp, csv, tlen); tmp[tlen] = '\0';
-
-            if (tmp[0] != '\0') {
-                char *tokens[256]; int ntok = 0;
-                char *p = tmp;
-                while (*p && ntok < 255) {
-                    tokens[ntok++] = p;
-                    char *c = strchr(p, ',');
-                    if (!c) break;
-                    *c = '\0'; p = c + 1;
-                }
-                for (int i = 1; i < ntok; i++) {
-                    char *key = tokens[i]; int j = i - 1;
-                    while (j >= 0 && strcmp(tokens[j], key) > 0)
-                        { tokens[j+1] = tokens[j]; j--; }
-                    tokens[j+1] = key;
-                }
-                char *out = callers_sorted; size_t rem = sizeof(callers_sorted);
-                for (int i = 0; i < ntok && rem > 1; i++) {
-                    if (i > 0) { *out++ = ','; rem--; }
-                    size_t sl = strlen(tokens[i]);
-                    if (sl >= rem) sl = rem - 1;
-                    memcpy(out, tokens[i], sl); out += sl; rem -= sl;
-                }
-                *out = '\0';
-            }
+        static char callers_sorted[RELOAD_LINE_MAX];
+        switch (parse_callers_field(line, callers_sorted)) {
+        case 0:  wresp(fd, "ERR bad_format missing_callers\n"); return;
+        case -1: wresp(fd, "ERR bad_format callers_too_long\n"); return;
+        default: break;
         }
 
 #if HAVE_SIGNING_KEY
@@ -2737,7 +2723,7 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         if (all_zero) { wresp(fd, "ERR signing_not_configured\n"); return; }
 
         /* Reconstruct the canonical signed message — now includes migrate_required. */
-        char signed_msg[2048];
+        static char signed_msg[RELOAD_LINE_MAX];
         int smlen = snprintf(signed_msg, sizeof(signed_msg),
                              "ACTIVATE3 %s %s %s %d epoch:%u callers:%s",
                              name, impl_hash, cas_hash, migrate_required,
@@ -2777,13 +2763,12 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             strncpy(staged[S->n_staged].name,      name,            255);
             strncpy(staged[S->n_staged].impl_hash, impl_hash,       127);
             strncpy(staged[S->n_staged].cas_hash,  cas_hash,        127);
-            strncpy(staged[S->n_staged].callers,   callers_sorted, 1023);
+            staged[S->n_staged].callers = strdup(callers_sorted);
             staged[S->n_staged].epoch           = activate_epoch;
             staged[S->n_staged].migrate_required = migrate_required;
             staged[S->n_staged].name[255]      = '\0';
             staged[S->n_staged].impl_hash[127] = '\0';
             staged[S->n_staged].cas_hash[127]  = '\0';
-            staged[S->n_staged].callers[1023]  = '\0';
             staged[S->n_staged].so_digest[0] = '\0';
             staged[S->n_staged].caps     = NULL;   /* no cap data pre-ACTIVATE4 */
             staged[S->n_staged].cap_root = NULL;
@@ -2922,41 +2907,11 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         audit_caps_t ac4 = { caps_buf, cap_root, roles_buf };
 
         /* Parse mandatory callers:<csv>, then sort for canonical form. */
-        char callers_sorted[1024] = {0};
-        {
-            const char *cp = strstr(line, " callers:");
-            if (!cp) { wresp(fd, "ERR bad_format missing_callers\n"); return; }
-            const char *csv = cp + 9;
-            char tmp[1024]; size_t tlen = 0;
-            while (csv[tlen] && csv[tlen] != '\n' && csv[tlen] != '\r'
-                   && tlen < sizeof(tmp) - 1)
-                tlen++;
-            memcpy(tmp, csv, tlen); tmp[tlen] = '\0';
-
-            if (tmp[0] != '\0') {
-                char *tokens[256]; int ntok = 0;
-                char *p = tmp;
-                while (*p && ntok < 255) {
-                    tokens[ntok++] = p;
-                    char *c = strchr(p, ',');
-                    if (!c) break;
-                    *c = '\0'; p = c + 1;
-                }
-                for (int i = 1; i < ntok; i++) {
-                    char *key = tokens[i]; int j = i - 1;
-                    while (j >= 0 && strcmp(tokens[j], key) > 0)
-                        { tokens[j+1] = tokens[j]; j--; }
-                    tokens[j+1] = key;
-                }
-                char *out = callers_sorted; size_t rem = sizeof(callers_sorted);
-                for (int i = 0; i < ntok && rem > 1; i++) {
-                    if (i > 0) { *out++ = ','; rem--; }
-                    size_t sl = strlen(tokens[i]);
-                    if (sl >= rem) sl = rem - 1;
-                    memcpy(out, tokens[i], sl); out += sl; rem -= sl;
-                }
-                *out = '\0';
-            }
+        static char callers_sorted[RELOAD_LINE_MAX];
+        switch (parse_callers_field(line, callers_sorted)) {
+        case 0:  wresp(fd, "ERR bad_format missing_callers\n"); return;
+        case -1: wresp(fd, "ERR bad_format callers_too_long\n"); return;
+        default: break;
         }
 
 #if HAVE_SIGNING_KEY
@@ -2969,7 +2924,7 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
 
         /* Reconstruct the canonical signed message — cap_root is signed,
          * caps is NOT (see file-header note above). */
-        char signed_msg[RELOAD_LINE_MAX];
+        static char signed_msg[RELOAD_LINE_MAX];
         char so_field[80] = "";
         if (v7) snprintf(so_field, sizeof(so_field), " so_blake3:%s", so_digest);
         int smlen = v6
@@ -3089,13 +3044,12 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             strncpy(staged[S->n_staged].name,      name,            255);
             strncpy(staged[S->n_staged].impl_hash, impl_hash,       127);
             strncpy(staged[S->n_staged].cas_hash,  cas_hash,        127);
-            strncpy(staged[S->n_staged].callers,   callers_sorted, 1023);
+            staged[S->n_staged].callers = strdup(callers_sorted);
             staged[S->n_staged].epoch           = activate_epoch;
             staged[S->n_staged].migrate_required = migrate_required;
             staged[S->n_staged].name[255]      = '\0';
             staged[S->n_staged].impl_hash[127] = '\0';
             staged[S->n_staged].cas_hash[127]  = '\0';
-            staged[S->n_staged].callers[1023]  = '\0';
             /* Heap-owned: the staged array lives on this thread's stack
              * (256 entries); inline 1 KB caps buffers would overflow a
              * 512 KB macOS secondary-thread stack.  Freed on commit,
@@ -3159,7 +3113,7 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             items[i].name      = staged[i].name;
             items[i].impl_hash = staged[i].impl_hash;
             items[i].cas_hash  = staged[i].cas_hash;
-            items[i].callers   = staged[i].callers[0] ? staged[i].callers : NULL;
+            items[i].callers   = staged[i].callers && staged[i].callers[0] ? staged[i].callers : NULL;
             items[i].epoch     = staged[i].epoch;
             items[i].migrate   = staged[i].migrate_required;
             items[i].ac        = staged[i].caps ? &acs[i] : NULL;
@@ -3179,7 +3133,7 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         int committed = r == 0 ? S->n_staged : 0;
         for (int k = 0; k < S->n_staged; k++) {
             free(staged[k].caps); free(staged[k].cap_root); free(staged[k].roles);
-    free(staged[k].signed_msg); free(staged[k].sig_b64);
+    free(staged[k].signed_msg); free(staged[k].sig_b64); free(staged[k].callers);
         }
         S->in_batch = 0; S->n_staged = 0;
         if (r == 0) {
@@ -3298,7 +3252,7 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
     } else if (strcmp(line, "ROLLBACK_BATCH") == 0) {
         for (int k = 0; k < S->n_staged; k++) {
             free(staged[k].caps); free(staged[k].cap_root); free(staged[k].roles);
-    free(staged[k].signed_msg); free(staged[k].sig_b64);
+    free(staged[k].signed_msg); free(staged[k].sig_b64); free(staged[k].callers);
         }
         S->in_batch = 0; S->n_staged = 0;
         wresp(fd, "OK\n");
