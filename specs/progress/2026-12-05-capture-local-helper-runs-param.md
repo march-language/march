@@ -25,3 +25,15 @@ what the local function's closures capture.
 
 Done when the example checks clean without the workaround; bastion's `Cmd.map` (bastion#27)
 can then go back to a local helper if wanted.
+
+## Fixed 2026-12-05
+
+A function value's set flows into the set of the function that creates it (`walk_fn_value`'s
+creation edge, the only kind of edge with `names = false`). `generalise` followed that edge when
+it computed a scheme's flows, so `x`'s variable reached `go`'s set through the closure `go`
+builds, and `go(cmd)` then put it in `map`'s called-values set: "`map` runs `cmd`".
+
+`generalise` no longer follows a creation edge. Making a function value runs nothing; what it
+holds from outside its creator already reaches the creator by the capture edges (`use_local`),
+and a call of the value charges the caller through the value's own set. A helper that does call
+the parameter is still reported (`test/test_captures.ml`, "a local helper that runs a parameter").

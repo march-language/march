@@ -2633,8 +2633,30 @@ let analyse ~filename ~src : t =
     let with_deps =
       Typecheck_cache.deps_env ~key:deps_digest base ~deps:extra_decls in
     let scratch   = Typecheck_cache.derive with_deps in
+    (* `march check --library` parity: a file under a `type = "lib"`
+       package's lib/ draws [capture_bare_callback] here too.  forge leaves
+       lib/**/test_*.march out of a build, so they are left out here. *)
+    let library_file =
+      filename <> "" && filename <> "<unknown>"
+      && (let base = Filename.basename filename in
+          not (String.length base >= 5 && String.sub base 0 5 = "test_"))
+      &&
+      match Forge_config.find_forge_root (Filename.dirname filename) with
+      | None -> false
+      | Some root ->
+        (match March_forge.Project.load_from_dir root with
+         | Ok proj when proj.March_forge.Project.project_type = March_forge.Project.Lib ->
+           let lib = Filename.concat root "lib" ^ Filename.dir_sep in
+           let n = String.length lib in
+           String.length filename > n && String.sub filename 0 n = lib
+         | _ -> false)
+    in
     let (errors, type_map, final_env) =
-      Tc.check_module_with_env_full scratch desugared
+      let lint = March_typecheck.Capture.lint_bare_callbacks in
+      let saved = !lint in
+      lint := if library_file then Some (fun f -> f = filename) else None;
+      Fun.protect ~finally:(fun () -> lint := saved)
+        (fun () -> Tc.check_module_with_env_full scratch desugared)
     in
     (* Merge desugar diagnostics into the typecheck context so they surface
        through the same diag_to_lsp path (user-file filter, span ordering). *)

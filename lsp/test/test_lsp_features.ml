@@ -1574,3 +1574,28 @@ let test_tir_pass_reports_host_scope () =
 let test_tir_pass_does_not_duplicate_ceiling () =
   Alcotest.(check (list string)) "one cap_ceiling" [ "cap_ceiling" ]
     (cap_codes (An.run_tir_pass (An.run_tir_pass (analyse ceiling_stdlib_src))))
+
+(* `march check --library` parity: a file under a `type = "lib"` package's
+   lib/ shows `capture_bare_callback`; the same file in an app does not. *)
+let bare_callback_diags ~(ptype : string) : string list =
+  let base = Filename.temp_file "march_lsp_library_" "" in
+  Sys.remove base;
+  Sys.mkdir base 0o755;
+  Sys.mkdir (Filename.concat base "lib") 0o755;
+  let write rel content =
+    let oc = open_out (Filename.concat base rel) in
+    output_string oc content; close_out oc in
+  write "forge.toml"
+    (Printf.sprintf "[package]\nname=\"lbc\"\nversion=\"0.1.0\"\ntype=\"%s\"\n[deps]\n" ptype);
+  let src = "mod Lbc do\n  fn each(xs : List(Int), f : Int -> Int) : List(Int) do\n    List.map(xs, f)\n  end\nend\n" in
+  let file = Filename.concat base "lib/lbc.march" in
+  write "lib/lbc.march" src;
+  let a = An.analyse ~filename:file ~src in
+  List.filter_map (fun (d : Lsp.Types.Diagnostic.t) ->
+      match d.message with
+      | `String s when contains_sub s "captures nothing" || contains_sub s "bare" -> Some s
+      | _ -> None) a.An.diagnostics
+
+let test_library_bare_callback_shown () =
+  Alcotest.(check bool) "a lib package's file is warned" true (bare_callback_diags ~ptype:"lib" <> []);
+  Alcotest.(check (list string)) "an app's file is not" [] (bare_callback_diags ~ptype:"app")
