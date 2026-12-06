@@ -758,7 +758,7 @@ void march_clo_forget_epoch(void *clo) {
  * protection to the call's frame. Runtime callbacks use the same prologue. */
 void march_clo_frame_enter(void *clo) {
     march_hdr *h = clo;
-    march_frame_enter(h && h->tag == MARCH_CLOSURE_TAG ? (uint32_t)h->pad : 0);
+    march_frame_enter_closure(h && h->tag == MARCH_CLOSURE_TAG ? (uint32_t)h->pad : 0);
 }
 
 /* ── Reference counting ──────────────────────────────────────────────── */
