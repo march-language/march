@@ -1591,7 +1591,6 @@ let deploy_hot_cmd =
                  build does not use aborts the deploy.")
   in
   let run o s target prefix e c t grant_caps no_cap_gate old_schemas accept_unproved drop =
-    ignore target; ignore prefix;
     let accept_unproved =
       List.concat_map (fun a -> List.filter (( <> ) "") (String.split_on_char ',' a))
         accept_unproved in
@@ -1602,10 +1601,11 @@ let deploy_hot_cmd =
       if e = "" && c = 0 then
         (* Single-server fast path (backward compat) *)
         Cmd_deploy_hot.deploy ~output:o ~so:s ~old_schemas ~grant_caps ~no_cap_gate ~pool_gate
-          ~accept_unproved ~drop ()
+          ~accept_unproved ~drop ?target ?module_prefix:prefix ()
       else
         Cmd_deploy_hot.deploy_env ~output:o ~so:s ~old_schemas ~env:e ~canary:c ~timeout_ms:t
-          ~grant_caps ~no_cap_gate ~pool_gate ~accept_unproved ~drop ()
+          ~grant_caps ~no_cap_gate ~pool_gate ~accept_unproved ~drop ?target
+          ?module_prefix:prefix ()
     in
     match result with
     | Ok () -> ()
