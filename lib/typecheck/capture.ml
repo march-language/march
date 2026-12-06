@@ -779,7 +779,14 @@ let generalise (s : st) (key : string) (value : (svar, S.t) Hashtbl.t) (a : acti
          let rec dfs x =
            List.iter
              (fun e ->
-                if (not e.ground_only) && e.narrow = None && not (Hashtbl.mem seen e.dst) then begin
+                (* Not along a creation edge ([names] false): making a
+                   function value runs nothing it holds.  What it holds from
+                   outside its creator reaches the creator by the capture
+                   edges, and a call of it by its own set, so only what the
+                   creator was handed as a parameter stops here; following
+                   the edge said a function runs a parameter that a local
+                   helper only wrapped in a closure. *)
+                if (not e.ground_only) && e.narrow = None && e.names && not (Hashtbl.mem seen e.dst) then begin
                   Hashtbl.replace seen e.dst ();
                   if Hashtbl.mem is_iface e.dst && e.dst <> u then out := (u, e.dst) :: !out;
                   dfs e.dst

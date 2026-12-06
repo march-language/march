@@ -171,6 +171,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **The editor shows `capture_bare_callback` in a library package.** The language server did not
+  turn the warning on, so a bare callback parameter in a `type = "lib"` package went unreported
+  until `forge build`.
+- **A local helper no longer makes its function "run" a parameter it only wraps.** A function
+  whose local helper put a parameter's function inside a new closure got `capture_unlisted_call`
+  ("`map` runs `cmd`") though nothing called it. A helper that does call it is still reported.
 - **A type no longer counts as holding functions because another module's type of the same name
   does.** The capture pass merged declared types by bare name, so bastion's
   `IslandSocket.SocketConfig` (two strings) was treated like the stdlib's

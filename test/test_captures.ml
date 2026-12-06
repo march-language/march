@@ -1804,8 +1804,41 @@ let test_library_same_type_name () =
     (contains out "`open`'s parameter `b`");
   Alcotest.(check bool) ("`path`, whose Cfg holds none, is not:\n" ^ out) false (contains out "`path`'s parameter")
 
+(* A local helper that only wraps its parameter's function in a new closure
+   does not make its parent "run" the parameter (bastion's `Cmd.map`); one
+   that calls it still does. *)
+let local_helper body =
+  Printf.sprintf
+    "mod M do\n\
+    \  type Cmd(m) = CNone | CGet(String -> m)\n\
+    \  fn map(cmd : Cmd(a) needs c2, f : a -> b needs c) : (Cmd(b) needs (c, c2)) needs c do\n\
+    \    fn go(x : Cmd(a) needs c2) : (Cmd(b) needs (c, c2)) do\n\
+    \      match x do\n\
+    \      CNone -> CNone\n\
+    \      CGet(h) -> %s\n\
+    \      end\n\
+    \    end\n\
+    \    go(cmd)\n\
+    \  end\n\
+     end\n" body
+
+let test_local_helper_wraps () =
+  let rc, out = march ~flags:"--check --library" (local_helper "CGet(fn s -> f(h(s)))") in
+  Alcotest.(check int) ("clean:\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("no capture_unlisted_call:\n" ^ out) false (contains out "capture_unlisted_call")
+
+let test_local_helper_runs () =
+  let _, out =
+    march ~flags:"--check --library"
+      (local_helper "let _ = h(\"x\")\n        CGet(fn s -> f(h(s)))")
+  in
+  Alcotest.(check bool) ("`map` runs `cmd`:\n" ^ out) true
+    (contains out "capture_unlisted_call" && contains out "`map` runs `cmd`")
+
 let library_cases =
-  [ Alcotest.test_case "a bare callback parameter is reported, with its fix" `Quick test_library_warns;
+  [ Alcotest.test_case "a local helper that only wraps a parameter" `Quick test_local_helper_wraps;
+    Alcotest.test_case "a local helper that runs a parameter" `Quick test_local_helper_runs;
+Alcotest.test_case "a bare callback parameter is reported, with its fix" `Quick test_library_warns;
     Alcotest.test_case "another module's type of the same name" `Quick test_library_same_type_name;
     Alcotest.test_case "off without --library" `Quick test_library_off_by_default;
     Alcotest.test_case "a fix that misses the result is only offered" `Quick test_library_fix_tiers;
