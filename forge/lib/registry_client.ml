@@ -65,9 +65,24 @@ let compile_registry_task tmp_src =
     | None -> ""
     | Some p -> Printf.sprintf "MARCH_STDLIB=%s " (Filename.quote p)
   in
-  let cmd = Printf.sprintf "%s%s --compile -o %s %s"
-      stdlib_env (Filename.quote march) (Filename.quote out) (Filename.quote tmp_src) in
+  (* The compiler's chatter (clang's target-triple warning, "compiled <path>")
+     is noise in the middle of `forge login` or `forge publish`, so it goes
+     to a log that is shown only if compilation fails. *)
+  let log = Filename.temp_file "forge_registry_compile_" ".log" in
+  let cmd = Printf.sprintf "%s%s --compile -o %s %s > %s 2>&1"
+      stdlib_env (Filename.quote march) (Filename.quote out) (Filename.quote tmp_src)
+      (Filename.quote log) in
   let rc = Sys.command cmd in
+  if rc <> 0 then begin
+    (try
+       let ic = open_in_bin log in
+       let text = really_input_string ic (in_channel_length ic) in
+       close_in ic;
+       prerr_string text
+     with Sys_error _ | End_of_file -> ());
+    (try Sys.remove out with Sys_error _ -> ())
+  end;
+  (try Sys.remove log with Sys_error _ -> ());
   if rc <> 0 then Error rc else Ok out
 
 (** Compile the embedded registry.march client to a fresh temp binary and
