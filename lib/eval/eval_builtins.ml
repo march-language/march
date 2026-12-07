@@ -231,6 +231,12 @@ let vault_create ?element_type ?(register_name = true) name =
    | None -> ());
   id
 
+(* Mirrors march_tcp_connect: disable Nagle on a connected client socket, so a
+   request written as several small writes isn't held for the peer's delayed
+   ACK (~40 ms per round trip on Linux).  Best-effort. *)
+let tcp_client_nodelay fd =
+  try Unix.setsockopt fd Unix.TCP_NODELAY true with Unix.Unix_error _ -> ()
+
 let base_env : env =
   (* δ-rules — core-march.md §4.4. These bindings ARE the primitive operators;
      surface `a + b` etc. is ordinary application (EApp) of the VBuiltin bound
@@ -2266,6 +2272,7 @@ let base_env : env =
                 let fd = socket ai.ai_family ai.ai_socktype ai.ai_protocol in
                 (try
                    connect fd ai.ai_addr;
+                   tcp_client_nodelay fd;
                    VCon ("Ok", [VInt (Obj.magic fd : int)])
                  with Unix_error (err, _, _) ->
                    close fd;
@@ -2301,6 +2308,7 @@ let base_env : env =
                           | None -> ()
                           | Some e -> raise (Unix_error (e, "connect", "")))));
                    clear_nonblock fd;
+                   tcp_client_nodelay fd;
                    VCon ("Ok", [VInt (Obj.magic fd : int)])
                  with Unix_error (err, _, _) ->
                    close fd;
