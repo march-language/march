@@ -22,6 +22,7 @@
                                               (`forge deploy` on the cluster backend, over
                                               Cluster_deploy): CANARY=<n> CANARY_MS RESTS_MS
                                               TOPOLOGY=<digest file to push> FOLLOW_S
+                                              GRANT_CAPS (as for deploy)
       hcr_deploy certs <dir> <host:port,...> <item>...
                                               a release of certificate items (step 12b) through
                                               the control plane, as `forge cluster cert/revoke
@@ -206,7 +207,11 @@ let () =
                             hb_new_schemas = so ^ ".schemas.json" } ];
                   topology_body; push_topology; canary = geti "CANARY" 0; canary_window_ms = geti "CANARY_MS" 2000;
                   rest_window_ms = geti "REST_MS" 0; work_dir = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "hcr_release_%d" (Unix.getpid ()));
-                  entry_path = ""; grant_caps = []; follow_s = float_of_int (geti "FOLLOW_S" 120);
+                  entry_path = "";
+                  grant_caps = (match Sys.getenv_opt "GRANT_CAPS" with
+                                | Some g -> List.filter (fun c -> c <> "") (String.split_on_char ',' g)
+                                | None -> []);
+                  follow_s = float_of_int (geti "FOLLOW_S" 120);
                   new_slots = not no_new_slots } in
        (match March_forge.Cluster_deploy.run sp with
         | Ok report -> print_string report

@@ -19,3 +19,8 @@ Task 4 (patch images export `__march_hcr_resolve`, resolve their slot-id cells t
 Task 5 (the reload server: `ACTIVATE7` of a name the image declares in `__march_hcr_sigs`
 registers it, `ERR bad_migrate` / `ERR duplicate_name` / `ERR slot_limit` / `ERR slot_alloc`,
 the `SLOTS` verb, listings, digests and replay over grown slots, display epochs) is done.
+Task 9 (end to end: `test/two_node/hot_new_slot`, four builds deployed to running nodes
+with no restart: the plain path, the `--no-new-slots` carrier leg and its documented
+limitation, the ssh path's retry after `ERR slot_limit`, and the control-plane path with a
+full table on one node; `hcr_deploy reload` no longer waits for an `END` after `SLOTS`)
+is done.
