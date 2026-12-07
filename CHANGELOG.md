@@ -21,6 +21,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Compiled HTTP servers free the procs their handlers spawn again.** `HttpServer.listen`
+  holds a scheduler thread until shutdown (the accept loop, or the event loop's `pthread_join`).
+  That thread kept its last quiescent-state announcement for ever, which pinned the reclaim epoch:
+  no proc that exited afterwards was freed, about 550 bytes per task a handler spawned. Every
+  checkout from depot's `Pool` runs one, so the pool leaked on every request. The thread now
+  leaves QSBR mode for the blocking stretch (`march_reclaim_block_begin`/`_end`). The pooled-actor
+  HTTP test now checks that the dead procs are freed.
 - **`forge fix` no longer writes a capture set that rejects every caller of a callback with three
   or more arguments.** For `f : A -> Int -> Int -> B` the `capture_into_pure` fix wrote
   `f : A -> (Int -> Int -> B needs ()) needs c`, which then failed each call site with

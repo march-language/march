@@ -749,6 +749,9 @@ let run_http_e2e ~variant ~slug ~evloop () =
      3. /stats out=0 afterwards: every checkout was checked back in
      4. server RSS grew < 8 MiB across the burst (a per-request conn leak
         would be 1600 x 64 KiB ~ 100 MiB)
+     5. /reclaim: the dead procs of the checkout tasks are freed (none was,
+        ~550 bytes a request, while listen pinned the reclaim epoch; too
+        small for the RSS bound in 4 to see)
    plus the process is still alive. *)
 
 let pooled_server_src () =
@@ -829,6 +832,20 @@ let run_pooled_e2e ~variant ~slug ~evloop () =
       else (Unix.sleepf 0.1; stats_zero (tries - 1))
     in
     stats_zero 20;
+
+    (* 5. dead procs freed. 1800 checkouts ran a task each; reclamation runs
+       behind a grace period, so wait for most of them, not all. *)
+    let rec freed_enough tries =
+      let (st, body) = get "/reclaim" in
+      let n = if st = 200 && String.length body > 6 && String.sub body 0 6 = "freed="
+        then int_of_string_opt (String.sub body 6 (String.length body - 6)) else None in
+      match n with
+      | Some n when n >= 1000 -> ()
+      | _ when tries = 0 ->
+        bail (Printf.sprintf "/reclaim after 1800 pooled requests: expected freed >= 1000, got %d %S (dead procs are never freed: a blocked scheduler thread pins the reclaim epoch)" st body)
+      | _ -> Unix.sleepf 0.1; freed_enough (tries - 1)
+    in
+    freed_enough 50;
 
     (* 4. RSS flat *)
     let rss_after = rss_kib (pid ()) in
