@@ -774,6 +774,19 @@ static void test_epoch_pin_table(void) {
     if (g_failed == 0) printf("PASS: test_epoch_pin_table\n");
 }
 
+static void test_count_and_names(void) {
+    march_dispatch_init(4);
+    CHECK(march_dispatch_count() == 4, "count is 4 after init(4)");
+    CHECK(march_dispatch_base_count() == 4, "base_count is 4 after init(4)");
+    march_dispatch_register_name(2, "A.f");
+    CHECK(march_dispatch_id_to_name(2) != NULL
+          && strcmp(march_dispatch_id_to_name(2), "A.f") == 0, "id 2 is named A.f");
+    CHECK(march_dispatch_id_to_name(3) == NULL, "unnamed id has no name");
+    CHECK(march_dispatch_id_to_name(4) == NULL, "out-of-range id has no name");
+    march_dispatch_shutdown();
+    if (g_failed == 0) printf("PASS: test_count_and_names\n");
+}
+
 int main(void) {
     test_first_publish_and_enter();
     test_leave_drops_refs();
@@ -792,6 +805,7 @@ int main(void) {
     test_equal_epochs_prefer_current();
     test_staged_version_invisible();
     test_epoch_pin_table();
+    test_count_and_names();
     if (g_failed == 0) { printf("test_dispatch: all checks passed\n"); return 0; }
     fprintf(stderr, "test_dispatch: %d check(s) failed\n", g_failed);
     return 1;

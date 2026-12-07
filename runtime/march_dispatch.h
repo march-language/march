@@ -97,6 +97,12 @@ const char *march_dispatch_sig_hash(uint32_t name_id, uint32_t version);
 const char *march_dispatch_baseline_hash(uint32_t name_id);  /* Phase 4 */
 const char *march_dispatch_id_to_name(uint32_t name_id);     /* Phase 4 */
 
+/* Ids in use, including the sentinel slot: 4 after march_dispatch_init(4).
+ * base_count is the number of ids the binary was built with; it equals count
+ * until runtime slot registration can grow the table. */
+uint32_t march_dispatch_count(void);
+uint32_t march_dispatch_base_count(void);
+
 /* Phase 7: per-slot activation metadata for VERSIONS_DETAIL. */
 void        march_dispatch_set_activation(uint32_t name_id, long long ts_ms,
                                           const char *signer_hex);
