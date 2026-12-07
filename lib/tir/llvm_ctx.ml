@@ -1384,8 +1384,9 @@ let emit_reduction_check ctx =
     running table (2026-10-02: version 2 of protocol_expand_contract added
     `may_choose_later`, and the patched `shop`'s call to `shop_phase` entered
     `start_driver`'s slot; both nodes died on SIGSEGV).  So a patch loads the
-    id from a private cell [__march_init] fills by NAME against the running
-    table ([march_dispatch_name_to_id]).  A name the running binary has no
+    id from a private cell [__march_hcr_resolve] fills by NAME against the
+    running table ([march_dispatch_resolve_cell]); [__march_init] calls it,
+    and an activation that registers new slots calls it again.  A name the running binary has no
     slot for (a function new in this version) stays 0, a slot never
     published: the call takes the direct path to the .so's own definition. *)
 let hr_slot_id ctx (name : string) (id0 : int) : string =
@@ -1400,7 +1401,10 @@ let hr_slot_id ctx (name : string) (id0 : int) : string =
         g
     in
     let r = fresh ctx "hrid" in
-    emit ctx (Printf.sprintf "%s = load i32, ptr %s" r cell);
+    (* Atomic: a deploy that registers new slots re-resolves the cells of an
+       image that may already be running ([__march_hcr_resolve]).  Loaded
+       once per site, so one call enters and leaves with the same id. *)
+    emit ctx (Printf.sprintf "%s = load atomic i32, ptr %s unordered, align 4" r cell);
     r
   end
 

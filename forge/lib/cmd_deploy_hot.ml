@@ -881,7 +881,10 @@ let same_abi_rest (a : string) (b : string) : bool =
 
 (** What a version bump that a running server predates changed, in words. *)
 let abi_change_note (patch_version : int) : string =
-  if patch_version >= 5 then
+  if patch_version >= 6 then
+    " (march-hcr-v6 registers new dispatch slots at deploy and re-resolves a patch's \
+     slot ids through runtime entry points this patch requires)"
+  else if patch_version >= 5 then
     " (march-hcr-v5 adds per-frame routing and closure lifetime hooks required by this patch)"
   else if patch_version >= 4 then
     " (from march-hcr-v4, a boundary function's signature hash covers its parameters' \

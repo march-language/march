@@ -298,11 +298,11 @@ error: deploy aborted, nothing was activated: deploy this build with a restart
 
 A **toolchain upgrade that changes the hot-reload ABI** is a restart deploy too. Every
 binary and patch records an ABI id (`# hcr_abi` in the manifest, `HCR_INFO` on the
-server, `march-hcr-v5;triple=...;ptr=8` today). When the running server's id is older
+server, `march-hcr-v6;triple=...;ptr=8` today). When the running server's id is older
 than the patch's, `forge deploy hot` refuses before it uploads anything:
 
 ```
-error: the running server was built by an older March toolchain (HCR ABI march-hcr-v4;triple=...) than this patch (march-hcr-v5;triple=...). The hot-reload ABI changed in between (march-hcr-v5 adds per-frame routing and closure lifetime hooks required by this patch), so this server cannot take hot patches from this toolchain, and nothing was deployed. Restart the server once on a base build from this toolchain (a cold deploy); hot deploys work again after that
+error: the running server was built by an older March toolchain (HCR ABI march-hcr-v5;triple=...) than this patch (march-hcr-v6;triple=...). The hot-reload ABI changed in between (march-hcr-v6 registers new dispatch slots at deploy and re-resolves a patch's slot ids through runtime entry points this patch requires), so this server cannot take hot patches from this toolchain, and nothing was deployed. Restart the server once on a base build from this toolchain (a cold deploy); hot deploys work again after that
 ```
 
 The server repeats the check after it loads a patch (`ERR identity abi mismatch`), so an

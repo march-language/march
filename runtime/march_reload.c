@@ -200,7 +200,7 @@
 #define MARCH_HCR_STRINGIFY1(x) #x
 #define MARCH_HCR_STRINGIFY(x) MARCH_HCR_STRINGIFY1(x)
 #ifndef MARCH_HCR_ABI_ID
-#define MARCH_HCR_ABI_ID "march-hcr-v5;triple=" MARCH_HCR_STRINGIFY(MARCH_HCR_TRIPLE) ";ptr=8"
+#define MARCH_HCR_ABI_ID "march-hcr-v6;triple=" MARCH_HCR_STRINGIFY(MARCH_HCR_TRIPLE) ";ptr=8"
 #endif
 
 /* ── Signing public key (embedded at build time) ──────────────────────── */

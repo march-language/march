@@ -202,6 +202,20 @@ let contains (haystack : string) (needle : string) : bool =
   nl = 0 || go 0
 
 (* MyApp.A() = MyApp.B();  MyApp.B() = 1  — both reloadable under "MyApp". *)
+(* The body of the function whose define line contains [sig], up to its
+   closing brace ("" when absent). *)
+let fn_body ir sig_ =
+  let lines = String.split_on_char '\n' ir in
+  let rec skip = function
+    | [] -> []
+    | l :: rest ->
+      if String.length l > 7 && String.sub l 0 7 = "define " && contains l sig_ then take [] rest
+      else skip rest
+  and take acc = function
+    | [] | "}" :: _ -> List.rev acc
+    | l :: rest -> take (l :: acc) rest in
+  String.concat "\n" (skip lines)
+
 let two_boundary_module () : Tir.tir_module =
   let b : Tir.fn_def =
     { fn_name = "MyApp.B"; fn_params = []; fn_ret_ty = Tir.TInt;
@@ -326,12 +340,25 @@ let test_compile_so_resolves_slots_by_name () =
   check "no constant slot id at a .so call site" false
     (contains ir "call ptr @march_dispatch_enter_unit(i32 2,"
      || contains ir "call ptr @march_dispatch_enter_unit(i32 3,");
-  check "the call site loads its slot id from a cell" true
+  (* Atomic: a deploy that registers new slots re-resolves the cells of an
+     image that may already be running (design D7).  A site loads its cell
+     once, so one call enters and leaves with the same id. *)
+  check "the call site loads its slot id from a cell, atomically" true
+    (contains ir "= load atomic i32, ptr @.hr_slot0 unordered, align 4");
+  check "no plain load of a slot cell" false
     (contains ir "= load i32, ptr @.hr_slot0");
   check "the cell starts at 0 (never published: the direct path)" true
     (contains ir "@.hr_slot0 = private global i32 0");
-  check "__march_init resolves the cell by name" true
-    (contains ir "c\"MyApp.B\\00\"" && contains ir "call i32 @march_dispatch_name_to_id(ptr @.hr_slotname0, ptr @.hr_slot0)");
+  check "the image exports a resolve function" true
+    (contains ir "define void @__march_hcr_resolve()");
+  check "__march_hcr_resolve resolves the cell by name" true
+    (contains ir "c\"MyApp.B\\00\""
+     && contains (fn_body ir "@__march_hcr_resolve()")
+          "call void @march_dispatch_resolve_cell(ptr @.hr_slotname0, ptr @.hr_slot0)");
+  check "__march_init calls __march_hcr_resolve" true
+    (contains (fn_body ir "@__march_init(i32 %epoch)") "call void @__march_hcr_resolve()");
+  check "no non-atomic name_to_id store into a cell" false
+    (contains ir "call i32 @march_dispatch_name_to_id(");
   check "leave uses the same resolved id" false
     (contains ir "call void @march_dispatch_leave(i32 2,");
   (* The base binary keeps constant ids: its own table is the running one. *)
@@ -340,6 +367,51 @@ let test_compile_so_resolves_slots_by_name () =
   check "the base binary still calls by constant id" true
     (contains base "call ptr @march_dispatch_enter_unit(i32 3,");
   check "the base binary has no slot cells" false (contains base "@.hr_slot0")
+
+(* march_dispatch_resolve_cell is declared only in a --compile-so
+   --hot-reload image's preamble: every other program's IR is unchanged. *)
+let test_resolve_cell_only_in_patches () =
+  let m = two_boundary_module () in
+  let base = LE.emit_module ~hot_reload:(Some (HR.default_config "MyApp")) m in
+  check "base binary: no resolve_cell" false (contains base "march_dispatch_resolve_cell");
+  let plain = LE.emit_module m in
+  check "no --hot-reload: no resolve_cell" false (contains plain "march_dispatch_resolve_cell");
+  let so = LE.emit_module ~emit_main:false m in
+  check "--compile-so without --hot-reload: no resolve_cell" false
+    (contains so "march_dispatch_resolve_cell");
+  check "--compile-so without --hot-reload: no resolve function" false
+    (contains so "__march_hcr_resolve");
+  let patch = LE.emit_module ~emit_main:false ~hot_reload:(Some (HR.default_config "MyApp")) m in
+  check "patch image declares resolve_cell" true
+    (contains patch "declare void @march_dispatch_resolve_cell(ptr, ptr)")
+
+(* A function the base module does not have (MyApp.Aa) is defined with
+   external linkage, so the runtime can publish it as a new slot's first
+   version, and it has a line in __march_hcr_sigs (design D7a). *)
+let test_new_slot_fn_is_exported () =
+  let m = two_boundary_module () in
+  let aa : Tir.fn_def =
+    { fn_name = "MyApp.Aa"; fn_params = []; fn_ret_ty = Tir.TInt;
+      fn_body = Tir.EApp ({ Tir.v_name = "MyApp.B";
+                            v_ty = Tir.TFn ([], Tir.TInt); v_lin = Tir.Unr }, []);
+      fn_kind = Tir.FnNormal } in
+  let h = String.make 64 'a' in
+  let sigs = Hashtbl.create 4 in
+  List.iter (fun n -> Hashtbl.replace sigs n h) ["MyApp.A"; "MyApp.B"; "MyApp.Aa"];
+  let ir = LE.emit_module ~emit_main:false ~hr_sig_hashes:sigs
+             ~hot_reload:(Some (HR.default_config "MyApp"))
+             { m with Tir.tm_fns = aa :: m.Tir.tm_fns } in
+  let def_line =
+    String.split_on_char '\n' ir
+    |> List.find_opt (fun l -> String.length l > 7 && String.sub l 0 7 = "define "
+                               && contains l "@MyApp.Aa(") in
+  (match def_line with
+   | None -> Alcotest.fail "MyApp.Aa is not defined in the patch"
+   | Some l ->
+     check ("MyApp.Aa is exported: " ^ l) false
+       (contains l " internal " || contains l " private "));
+  check "MyApp.Aa has a line in __march_hcr_sigs" true
+    (contains ir ("MyApp.Aa " ^ h ^ "\\0A"))
 
 (* ── Protocol v2: ACTIVATE2 signed message format ───────────────────────── *)
 
@@ -515,6 +587,8 @@ let () =
       Alcotest.test_case "compile_so+hot_reload emits epoch" `Quick test_compile_so_with_hot_reload_epoch;
       Alcotest.test_case "compile_so without hot_reload: no epoch" `Quick test_compile_so_without_hot_reload_no_epoch;
       Alcotest.test_case "compile_so resolves slot ids by name" `Quick test_compile_so_resolves_slots_by_name;
+      Alcotest.test_case "resolve_cell only in patch images" `Quick test_resolve_cell_only_in_patches;
+      Alcotest.test_case "a new slot's fn is exported"   `Quick test_new_slot_fn_is_exported;
     ]);
     ("protocol_v2", [
       Alcotest.test_case "ACTIVATE2 signed message canonical form" `Quick test_activate2_signed_message_format;

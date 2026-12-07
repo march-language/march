@@ -19,6 +19,14 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Changed
+
+- **Hot-reload ABI 6: a patch image re-resolves its slot ids by name on request.** A
+  `--compile-so --hot-reload` image now exports `__march_hcr_resolve` and reads its slot-id
+  cells atomically, the groundwork for registering a new function's dispatch slot at deploy.
+  Nodes need one restart on a base built by this toolchain before they accept its hot patches;
+  forge's preflight refuses the deploy with that advice until then.
+
 ### Fixed
 
 - **`forge fix` no longer writes a capture set that rejects every caller of a callback with three

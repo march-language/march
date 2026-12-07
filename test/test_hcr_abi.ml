@@ -12,10 +12,14 @@ let test_linux_identities () =
     "linux/amd64" amd64.canonical_target;
   Alcotest.(check string) "arm64 canonical target"
     "linux/arm64" arm64.canonical_target;
-  (* v5: frame/closure routing calls and closure epoch tags need the new
-     runtime; preflight must refuse loading them into earlier processes. *)
+  (* v6: a patch image exports __march_hcr_resolve and calls
+     march_dispatch_resolve_cell, and the runtime registers new slots at
+     deploy; preflight must refuse loading it into earlier processes. *)
+  let id = March_tir.Hcr_abi.abi_id arm64 in
+  Alcotest.(check bool) ("ABI id starts with march-hcr-v6; " ^ id) true
+    (String.length id >= 13 && String.sub id 0 13 = "march-hcr-v6;");
   Alcotest.(check string) "ABI id"
-    "march-hcr-v5;triple=aarch64-unknown-linux-gnu;ptr=8"
+    "march-hcr-v6;triple=aarch64-unknown-linux-gnu;ptr=8"
     (March_tir.Hcr_abi.abi_id arm64)
 
 let test_unsupported_target () =

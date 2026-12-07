@@ -14,3 +14,5 @@ Design and task breakdown: `specs/plans/2026-12-07-hcr-runtime-slot-registration
 Progress: Task 1 (route all dispatch-table access through `slot_at`, add
 `march_dispatch_count` / `march_dispatch_base_count`, move the id-to-name array into
 the slot) is done; the rest is open.
+Task 4 (patch images export `__march_hcr_resolve`, resolve their slot-id cells through
+`march_dispatch_resolve_cell` and load them atomically; HCR ABI 6) is done.

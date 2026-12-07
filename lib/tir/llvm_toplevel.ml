@@ -1729,7 +1729,8 @@ let emit_module ~emit_expr
      must not export a spurious epoch entry point. *)
   if ctx.Llvm_ctx.compile_so && hot_reload <> None then
     Buffer.add_string ctx.Llvm_ctx.preamble
-      "@__march_hcr_epoch = private global i32 0\n";
+      "@__march_hcr_epoch = private global i32 0\n\
+       declare void @march_dispatch_resolve_cell(ptr, ptr)\n";
   (* Distributed OTP L4: populate CAS hash maps for remote_ref_hashes constant folding. *)
   Hashtbl.iter (Hashtbl.replace ctx.Llvm_ctx.remote_impl_hashes) remote_impl_hashes;
   Hashtbl.iter (Hashtbl.replace ctx.Llvm_ctx.remote_sig_hashes)  remote_sig_hashes;
@@ -2208,8 +2209,12 @@ let emit_module ~emit_expr
           Only emitted when --hot-reload is active; a plain --compile-so build
           without --hot-reload must not export a spurious epoch entry point. *)
        (* It also resolves the patch's slot-ID cells by name against the
-          running table (Llvm_ctx.hr_slot_id): the reload server calls it
-          after dlopen, before activating anything in the .so. *)
+          running table (Llvm_ctx.hr_slot_id), through @__march_hcr_resolve:
+          the reload server calls __march_init after dlopen, before
+          activating anything in the .so, and an activation that registers
+          new slots calls __march_hcr_resolve again after publishing their
+          names (march_hcr_unit.resolve_fn), so this image's calls to a
+          function it introduces go through the new slot. *)
        let cells =
          Hashtbl.fold (fun n g acc -> (n, g) :: acc) ctx.Llvm_ctx.hr_so_slots []
          |> List.sort compare
@@ -2220,14 +2225,20 @@ let emit_module ~emit_expr
          Printf.bprintf out
            "@.hr_slotname%d = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n"
            i (String.length n + 1) (Llvm_ctx.llvm_escape_string n);
-         (* name_to_id leaves the cell alone (0) when the name is unknown. *)
+         (* resolve_cell leaves the cell alone (0: the direct path to this
+            image's own copy) when the name is unknown, and stores a known
+            name's id atomically: the image may already be running. *)
          Printf.bprintf resolve
-           "  call i32 @march_dispatch_name_to_id(ptr @.hr_slotname%d, ptr %s)\n" i g)
+           "  call void @march_dispatch_resolve_cell(ptr @.hr_slotname%d, ptr %s)\n" i g)
          cells;
        Buffer.add_string out
-         ("\ndefine void @__march_init(i32 %epoch) {\nentry:\n\
-          \  store i32 %epoch, ptr @__march_hcr_epoch\n"
+         ("\ndefine void @__march_hcr_resolve() {\nentry:\n"
           ^ Buffer.contents resolve
+          ^ "  ret void\n}\n");
+       Buffer.add_string out
+         ("\ndefine void @__march_init(i32 %epoch) {\nentry:\n\
+          \  store i32 %epoch, ptr @__march_hcr_epoch\n\
+          \  call void @__march_hcr_resolve()\n"
           (* The patch's own closure capture-release and record shape drops,
              as main's prologue registers the base's: without them a closure
              type the patch introduces leaks its captures whenever it is
