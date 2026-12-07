@@ -91,6 +91,13 @@ let try_check ?(assume = []) ~preamble (s : Solver.t) (vc : Smt.vc)
   in
   match Solver.check ~preamble ~assume s vc with
   | r -> consecutive_hangs := 0; Ok r
+  | exception Solver.Model_hung ->
+      (* An answer, without its counterexample: z3 is healthy but stuck
+         building the model, so it is replaced and nothing is reported. *)
+      consecutive_hangs := 0;
+      shared_solver := None;
+      Solver.close s;
+      Ok (Solver.Sat [])
   | exception Solver.Hung ->
       incr consecutive_hangs;
       let e = fail "stopped responding" `Hung in

@@ -275,6 +275,57 @@ let rlimit_suite =
             Alcotest.(check bool)
               (Printf.sprintf "8 queries cost about 3 backstops, not 8 (took %.1f s)" dt)
               true (dt < 2.0)));
+    (* z3 4.16.0 answers `sat` and then loops without end in `(get-model)`
+       when the model needs a fresh value of a datatype with a Float64 field.
+       The verdict is in hand, so the query is refuted without its values,
+       after a short wait and with no solver warning; before, it cost the
+       whole hang backstop and counted as z3 having stopped responding. *)
+    Alcotest.test_case "a_model_that_never_comes_keeps_its_verdict" `Quick (fun () ->
+        (* `sat` to every query; no answer to `(get-model)` once the query
+           declared a datatype with a Float64 field. *)
+        let fake = write_fake_z3 "march_z3_nomodel"
+            "[ \"$1\" = --version ] && { echo 'Z3 version 4.16.0 - 64 bit'; exit 0; }\nh=0\nwhile read l; do case \"$l\" in \"(reset)\"*) h=0;; \"(declare-datatypes\"*Float64*) h=1;; \"(check-sat\"*) echo sat;; \"(get-model)\"*) \
+             if [ $h = 1 ]; then cat > /dev/null; fi; echo '()';; esac; done" in
+        let root = Filename.concat (Filename.dirname fake) "root" in
+        let preamble = "(declare-datatypes ((T 0)) (((mk (f0 Float64) (f1 Bool)))))" in
+        with_fake_z3 ~backstop_ms:"30000" fake (fun () ->
+            Unix.putenv "MARCH_Z3_MODEL_BACKSTOP_MS" "300";
+            Fun.protect ~finally:(fun () -> Unix.putenv "MARCH_Z3_MODEL_BACKSTOP_MS" "") (fun () ->
+                let t0 = Unix.gettimeofday () in
+                (match Refine.discharge ~root ~preamble (numbered_vc 1) with
+                 | Refine.Refuted [] -> ()
+                 | _ -> Alcotest.fail "sat without a model is refuted, with no values");
+                Alcotest.(check bool) "did not wait for the hang backstop" true (Unix.gettimeofday () -. t0 < 5.0);
+                Alcotest.(check (option string)) "not a solver failure" None !Refine.solver_failure;
+                (match Refine.discharge ~root (numbered_vc 2) with
+                 | Refine.Refuted _ -> ()
+                 | _ -> Alcotest.fail "the next query gets a fresh z3");
+                Alcotest.(check bool) "the verdict is cached" true
+                  (Vc_cache.lookup ~root (Vc_cache.key_of_vc ~preamble (numbered_vc 1)) <> None))));
+    (* The same against the real z3: a list of tuples with a Float field. *)
+    with_solver "float_datatype_model_does_not_hang" (fun _ ->
+        let root = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "march_fdt_%d" (Unix.getpid ())) in
+        let preamble =
+          "(declare-datatypes ((T 0)) (((mk (f0 Float64) (f1 Bool)))))\n\
+           (declare-datatypes ((L 0)) (((Nil) (Cons (hd T) (tl L)))))\n\
+           (declare-fun g (L) L)\n(declare-const a L)\n(declare-const b L)\n(declare-const c L)\n\
+           (assert (distinct a b c (g a)))" in
+        Refine.shutdown ();
+        Unix.putenv "MARCH_Z3_MODEL_BACKSTOP_MS" "500";
+        Fun.protect
+          ~finally:(fun () -> Refine.shutdown (); Unix.putenv "MARCH_Z3_MODEL_BACKSTOP_MS" "")
+          (fun () ->
+            let t0 = Unix.gettimeofday () in
+            let vc : Smt.vc =
+              { decls = [ ("d", Smt.SInt) ];
+                assumptions = [ Smt.Gt (Smt.Const "d", Smt.IntLit 1) ];
+                goal = Smt.Ne (Smt.Const "d", Smt.IntLit 5) }
+            in
+            (match Refine.discharge ~root ~preamble vc with
+             | Refine.Refuted _ -> ()
+             | _ -> Alcotest.fail "the query is satisfiable");
+            Alcotest.(check bool) "answered promptly" true (Unix.gettimeofday () -. t0 < 10.0);
+            Alcotest.(check (option string)) "not a solver failure" None !Refine.solver_failure));
     (* A z3 that answers queries but whose `--version` fails has no identity:
        its verdicts must not be stored (they would sit under the "noz3" key and
        be served, silently, to a later run that has no z3 at all). *)

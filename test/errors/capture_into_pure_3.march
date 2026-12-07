@@ -1,0 +1,18 @@
+mod Main do
+  needs IO
+
+  type Acc = Acc(Int)
+
+  fn walk(xs : List(Int), acc : Acc, f : Acc -> Int -> Int -> Acc) : Acc do
+    List.fold_left(xs, acc, fn (a, x) -> f(a, x, 1))
+  end
+
+  fn main() do
+    let r = walk([1, 2], Acc(0), fn (a, x, k) ->
+      match Authority.must(File.read("count.txt")) do
+        Ok(_) -> Acc(x + k)
+        Err(_) -> a
+      end)
+    ()
+  end
+end

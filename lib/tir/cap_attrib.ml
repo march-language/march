@@ -201,8 +201,17 @@ let attribute ?(transparent = fun _ -> false)
      [transparent_fns] check deliberately ignores the entry guard above:
      prelude functions' owner IS the entry module, which is exactly why they
      need their own predicate. *)
+  (* A test build routes every call of an interceptable IO builtin through a
+     generated wrapper ([Mock_dispatch], `__march_dispatch_file_write`), so
+     the capability sits in the wrapper, not in the function that made the
+     call.  The wrapper is the compiler's, injected into the entry file with
+     a bare name: charged as itself it made the ENTRY module, a test module,
+     answer for every capability any module of the program uses (a Markdown
+     test asked for `needs IO.NetListen` because the library also has a dev
+     server).  It is seen through, to the callers a release build charges. *)
+  let is_dispatch = March_typecheck.Io_ops_gen.is_dispatch_name in
   let see_through fn_name =
-    transparent_fns fn_name || is_transparent (owner_of fn_name)
+    is_dispatch fn_name || transparent_fns fn_name || is_transparent (owner_of fn_name)
   in
 
   let direct : (string, SSet.t) Hashtbl.t = Hashtbl.create 64 in
@@ -305,7 +314,12 @@ let attribute ?(transparent = fun _ -> false)
      honest answer rather than dropping the row. *)
   let responsible_owners fn_name =
     let r = reach_from fn_name in
-    if SSet.is_empty r then [ owner_of fn_name ] else SSet.elements r
+    if not (SSet.is_empty r) then SSet.elements r
+    else if is_dispatch fn_name then
+      (* As a release build names the stdlib module the call is written in. *)
+      List.sort_uniq compare
+        (List.map owner_of (Option.value ~default:[] (Hashtbl.find_opt callers fn_name)))
+    else [ owner_of fn_name ]
   in
 
   let seen : (string * string, unit) Hashtbl.t = Hashtbl.create 32 in

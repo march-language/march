@@ -964,7 +964,7 @@ end
    deliberately NOT expressible with [compile_with] (single temp file) —
    the bug is specific to a module arriving from a second file, so the test
    needs its own two-file harness. *)
-let compile_with_lib_dep ~lib_name ~lib_src entry_src =
+let compile_with_lib_dep ?(flags = "") ~lib_name ~lib_src entry_src =
   if not (Sys.file_exists compiler_exe) then
     Alcotest.failf "compiler not found at %s" compiler_exe;
   let lib_dir = Filename.temp_file "cap_ceiling_lib" "" in
@@ -982,8 +982,8 @@ let compile_with_lib_dep ~lib_name ~lib_src entry_src =
   let bin = Filename.temp_file "cap_ceiling" ".bin" in
   let rc =
     Sys.command
-      (Printf.sprintf "MARCH_LIB_PATH=%s %s --compile -o %s %s > %s 2>&1"
-         (Filename.quote lib_dir) (Filename.quote compiler_exe)
+      (Printf.sprintf "MARCH_LIB_PATH=%s %s %s --compile -o %s %s > %s 2>&1"
+         (Filename.quote lib_dir) (Filename.quote compiler_exe) flags
          (Filename.quote bin) (Filename.quote src) (Filename.quote out))
   in
   let ic = open_in out in
@@ -1059,6 +1059,57 @@ end
    undeclared FileWrite is charged to IT, not seen through and credited to the
    caller (which here declares FileWrite and so would cover it).  Transparency
    is decided by where the declaration comes from, never by its name. *)
+(* A test build routes each IO builtin through a generated wrapper
+   (`__march_dispatch_file_write`, lib/tir/mock_dispatch.ml) that the driver
+   injects into the ENTRY file under a bare name.  Attribution charged the
+   wrapper as itself, so the test module had to declare every capability any
+   module of the program uses: sigil's Markdown tests were asked for
+   `needs IO.NetListen` because the library also has a dev server.  The
+   wrapper is seen through to its callers, as in a release build. *)
+let keeper_lib ~needs =
+  Printf.sprintf {|
+mod Keeper do
+%s
+  fn save(p : String) : () do
+    match File.write(p, "d") do
+      Ok(_)  -> ()
+      Err(_) -> ()
+    end
+  end
+end
+|} (if needs then "  needs IO.FileWrite\n" else "")
+
+let keeper_test_entry = {|
+mod KeeperTest do
+  test "save" do
+    let _ = Keeper.save("/nonexistent-dir/march_cap_ceiling_keeper")
+    assert 1 == 1
+  end
+end
+|}
+
+let test_test_build_charges_the_library_not_the_test_module () =
+  let rc, out =
+    compile_with_lib_dep ~flags:"--test" ~lib_name:"keeper.march"
+      ~lib_src:(keeper_lib ~needs:true) keeper_test_entry
+  in
+  if rc <> 0 then
+    Alcotest.failf
+      "a test module over a library that declares its own `needs` should \
+       compile with --test, but was rejected:\n%s" out
+
+let test_test_build_still_catches_the_library () =
+  let rc, out =
+    compile_with_lib_dep ~flags:"--test" ~lib_name:"keeper.march"
+      ~lib_src:(keeper_lib ~needs:false) keeper_test_entry
+  in
+  if rc = 0 then Alcotest.failf "a library using IO.FileWrite with no `needs` compiled with --test:\n%s" out;
+  let has sub = match Str.search_forward (Str.regexp_string sub) out 0 with _ -> true | exception Not_found -> false in
+  if not (has "Module `Keeper` uses `IO.FileWrite`") then
+    Alcotest.failf "the violation should name `Keeper`:\n%s" out;
+  if has "Module `KeeperTest`" then
+    Alcotest.failf "the test module was charged for the library's use:\n%s" out
+
 let test_user_module_named_like_stdlib_is_not_transparent () =
   rejects_naming "user module named Yaml" ~expect:"Yaml"
     {|
@@ -1088,6 +1139,10 @@ let tests =
       Alcotest.test_case
         "MARCH_LIB_PATH dependency with no needs does not crash" `Slow
         test_lib_path_dependency_with_no_needs_does_not_crash;
+      Alcotest.test_case "test build: the library is charged, not the test module" `Slow
+        test_test_build_charges_the_library_not_the_test_module;
+      Alcotest.test_case "test build: a library missing its needs is still caught" `Slow
+        test_test_build_still_catches_the_library;
       Alcotest.test_case "impl method covered by declaring module" `Slow
         test_impl_method_covered_by_declaring_module;
       Alcotest.test_case "nested module impl method under march check" `Slow
