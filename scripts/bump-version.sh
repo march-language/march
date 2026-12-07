@@ -123,8 +123,14 @@ built="$(./_build/default/bin/main.exe --version | awk '{print $2}')"
 [ "$built" = "$version" ] || die "built binary reports '$built', expected '$version'"
 echo "  march --version reports $version"
 
+# docs/_data/ownership.json records the compiler's version; CI's conformance
+# job compares it with a fresh run, so a release commit without this is red
+# (the 0.9.0 cut).
+python3 scripts/gen-ownership-data.py >/dev/null || die "gen-ownership-data.py failed"
+echo "  docs/_data/ownership.json regenerated"
+
 step "6/7  commit and tag"
-git add CHANGELOG.md dune-project march.opam march-lsp.opam forge.opam
+git add CHANGELOG.md dune-project march.opam march-lsp.opam forge.opam docs/_data/ownership.json
 git commit -q -m "release: $version"
 git tag -a "v$version" -m "March $version"
 ./scripts/check-version-tag.sh "v$version" || die "tag guard failed on the release commit"

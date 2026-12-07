@@ -37,9 +37,9 @@
     }
   },
   "generated": {
-    "commit": "f02c57cae",
-    "compiler": "march 0.8.1",
-    "date": "2026-12-01",
+    "commit": "6b6bdf608",
+    "compiler": "march 0.9.0",
+    "date": "2026-12-06",
     "inputs_sha256": "c84e1b87ff7057526da1657c37e3a1d3bd0a650b2050c2915b52e909364b4daf"
   },
   "linear": {
