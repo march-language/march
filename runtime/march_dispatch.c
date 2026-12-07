@@ -40,6 +40,36 @@ void march_dispatch_retain_image(void *handle) {
     /* Deliberately no dlclose: see above. */
 }
 
+/* Distinct patch images committed since start (SLOTS images:).  A handle
+ * seen before is not counted again: two functions of one image, and a
+ * retried deploy that re-opens the same file, get the same handle.
+ * Writers are serialised by the reload server (g_req_lock, or replay before
+ * the server starts); the count is read on any thread. */
+static void          **g_noted_images;
+static size_t          g_noted_n, g_noted_cap;
+static _Atomic(uint64_t) g_mapped_images = 0;
+
+void march_dispatch_note_image(void *handle) {
+    if (!handle) return;
+    for (size_t i = 0; i < g_noted_n; i++)
+        if (g_noted_images[i] == handle) return;
+    if (g_noted_n == g_noted_cap) {
+        size_t nc = g_noted_cap ? g_noted_cap * 2 : 16;
+        void **n = (void **)realloc(g_noted_images, nc * sizeof(*n));
+        if (!n) {   /* counted, not remembered: a later note counts it again */
+            atomic_fetch_add_explicit(&g_mapped_images, 1, memory_order_relaxed);
+            return;
+        }
+        g_noted_images = n; g_noted_cap = nc;
+    }
+    g_noted_images[g_noted_n++] = handle;
+    atomic_fetch_add_explicit(&g_mapped_images, 1, memory_order_relaxed);
+}
+
+uint64_t march_dispatch_mapped_images(void) {
+    return atomic_load_explicit(&g_mapped_images, memory_order_relaxed);
+}
+
 static void slot_release_handle(void *handle) {
     if (!handle) return;
     if (g_close_hook) { g_close_hook(handle); return; }
@@ -173,6 +203,8 @@ uint32_t march_dispatch_base_count(void) {
 }
 
 size_t march_dispatch_slot_bytes(void) { return sizeof(MarchDispatchSlot); }
+
+uint32_t march_dispatch_max_slots(void) { return g_max_slots; }
 
 void march_dispatch_set_max_slots_for_test(uint32_t max) {
     g_max_slots = (max == 0 || max > MARCH_DISPATCH_MAX_SLOTS)
@@ -621,6 +653,10 @@ __attribute__((noinline)) static void *enter_traced(MarchDispatchSlot *s,
                                                     uint32_t name_id, uint32_t v,
                                                     uint32_t tm, uint32_t ep,
                                                     uint32_t *out_version) {
+    /* The display epoch (march_dispatch_display_epoch): [v] is live and
+     * pinned here, so a ring epoch of 0 on a born slot is its first version,
+     * reported at the epoch that registered it.  Off the untraced path. */
+    if (!ep) ep = atomic_load_explicit(&s->born_epoch, memory_order_relaxed);
     march_trace_hit(name_id, tm, ep);
     if (out_version) *out_version = v;
     return s->ring[v].fn_ptr;
@@ -850,8 +886,11 @@ uint32_t march_dispatch_born_epoch(uint32_t id) {
 }
 
 uint32_t march_dispatch_display_epoch(uint32_t id, uint32_t version) {
+    /* Only a born slot's LIVE epoch-0 version (its first one) reports the
+     * born epoch; an empty or reclaimed ring index reports its ring epoch. */
     uint32_t ep = march_dispatch_epoch(id, version);
-    return ep ? ep : march_dispatch_born_epoch(id);
+    if (ep || !march_dispatch_live(id, version)) return ep;
+    return march_dispatch_born_epoch(id);
 }
 
 /* march_dispatch_enter_gen's body, for a slot already found. */

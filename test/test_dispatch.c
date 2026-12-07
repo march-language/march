@@ -1004,6 +1004,42 @@ static void test_trace_hit(void) {
     if (g_failed == 0) printf("PASS: test_trace_hit\n");
 }
 
+static uint32_t born_slot_setup(int *idx1, int *idx2);
+
+/* A trace hit reports the display epoch: a born slot's epoch-0 first
+ * version is reported at its born epoch, a later version at its own. */
+static void test_trace_hit_born_epoch(void) {
+    int i1, i2;
+    uint32_t s = born_slot_setup(&i1, &i2);
+    march_dispatch_set_born_epoch(s, 4);
+    CHECK(march_dispatch_trace_mask(s, 1, 0) == 1, "trace mask set");
+    uint32_t v = 99;
+    g_hits = 0;
+    CHECK(march_dispatch_enter_gen(s, 3, &v) == FN1 && v == (uint32_t)i1, "epoch 3 reaches FN1");
+    march_dispatch_leave(s, v);
+    CHECK(g_hits == 1 && g_hit_epoch == 4, "FN1's hit reports the born epoch, not 0");
+    CHECK(march_dispatch_enter_gen(s, 5, &v) == FN2 && v == (uint32_t)i2, "epoch 5 reaches FN2");
+    march_dispatch_leave(s, v);
+    CHECK(g_hits == 2 && g_hit_epoch == 5, "FN2's hit reports its ring epoch");
+    march_dispatch_shutdown();
+    march_epoch_reset_for_test();
+    if (g_failed == 0) printf("PASS: test_trace_hit_born_epoch\n");
+}
+
+/* SLOTS images: distinct handles, each counted once. */
+static void test_mapped_images(void) {
+    static int a, b;
+    uint64_t m0 = march_dispatch_mapped_images();
+    march_dispatch_note_image(NULL);
+    CHECK(march_dispatch_mapped_images() == m0, "a NULL handle is not an image");
+    march_dispatch_note_image(&a);
+    march_dispatch_note_image(&a);
+    CHECK(march_dispatch_mapped_images() == m0 + 1, "one handle noted twice counts once");
+    march_dispatch_note_image(&b);
+    CHECK(march_dispatch_mapped_images() == m0 + 2, "a second handle counts");
+    if (g_failed == 0) printf("PASS: test_mapped_images\n");
+}
+
 /* A refused ensure_capacity allocates nothing: a reserve after it (with the
  * limit lifted, which allocates nothing either) finds no chunk for the id and
  * aborts.  Run in a child, since the abort is the observable. */
@@ -1137,6 +1173,12 @@ static void test_display_epoch(void) {
           "FN1 is displayed at the born epoch");
     CHECK(march_dispatch_display_epoch(s, (uint32_t)i2) == 5,
           "FN2 is displayed at its ring epoch");
+    {
+        uint32_t empty = 3u - (uint32_t)i1 - (uint32_t)i2;   /* never live */
+        CHECK(!march_dispatch_live(s, empty), "the third ring index was never live");
+        CHECK(march_dispatch_display_epoch(s, empty) == 0,
+              "an empty ring index of a born slot displays 0, not the born epoch");
+    }
     CHECK(march_dispatch_publish_epoch(2, FN1, H1, S1, MARCH_NATIVE, 3) == 0, "base publish");
     CHECK(march_dispatch_born_epoch(2) == 0, "a base slot has no born epoch");
     CHECK(march_dispatch_display_epoch(2, 0) == march_dispatch_epoch(2, 0)
@@ -1186,6 +1228,8 @@ int main(void) {
     test_first_version_serves_older_epochs();
     test_first_version_reclaim();
     test_display_epoch();
+    test_trace_hit_born_epoch();
+    test_mapped_images();
     test_slot_size();
     if (g_failed == 0) { printf("test_dispatch: all checks passed\n"); return 0; }
     fprintf(stderr, "test_dispatch: %d check(s) failed\n", g_failed);

@@ -141,6 +141,10 @@ size_t   march_dispatch_slot_bytes(void);
  * MARCH_DISPATCH_MAX_SLOTS.  march_dispatch_init applies the test-only
  * environment variable MARCH_TEST_DISPATCH_MAX_SLOTS the same way. */
 void     march_dispatch_set_max_slots_for_test(uint32_t max);
+/* The total-id limit in force (MARCH_DISPATCH_MAX_SLOTS unless lowered):
+ * count never passes it.  Read by the reload server's SLOTS and
+ * ERR slot_limit answers (writer side, under g_req_lock). */
+uint32_t march_dispatch_max_slots(void);
 
 /* Phase 7: per-slot activation metadata for VERSIONS_DETAIL. */
 void        march_dispatch_set_activation(uint32_t name_id, long long ts_ms,
@@ -183,6 +187,13 @@ void march_dispatch_set_close_hook(void (*hook)(void *handle));
 void     march_dispatch_retain_image(void *handle);
 uint64_t march_dispatch_retained_images(void);
 
+/* Distinct patch images committed since start, replay included (the reload
+ * server's SLOTS images:).  note_image is called once per successful
+ * activation for each distinct handle it committed; a handle noted before
+ * is not counted again.  Writers serialised by the reload server. */
+void     march_dispatch_note_image(void *handle);
+uint64_t march_dispatch_mapped_images(void);
+
 /* Phase 9: epoch-tagged dispatch.
  *
  * Each MarchFnVersion now carries a uint32_t epoch (0 = pre-Phase-9 / no epoch).
@@ -215,7 +226,8 @@ uint32_t march_dispatch_epoch(uint32_t name_id, uint32_t version);
  * baseline does; the deploy epoch that registered it is kept as born_epoch.
  * born_epoch is 0 for a base slot.  display_epoch is the epoch to report for
  * a version (status, snapshot, SOURCE, trace hits): its ring epoch, or the
- * slot's born_epoch for a born slot's epoch-0 version, so no view shows 0. */
+ * slot's born_epoch for a born slot's LIVE epoch-0 version, so no view shows
+ * 0 (an empty or reclaimed ring index reports its ring epoch). */
 void     march_dispatch_set_born_epoch(uint32_t id, uint32_t epoch);
 uint32_t march_dispatch_born_epoch(uint32_t id);
 uint32_t march_dispatch_display_epoch(uint32_t id, uint32_t version);

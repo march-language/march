@@ -98,6 +98,22 @@
  *     the node holds a release, or with MARCH_HCR_REQUIRE_RELEASE=1, it is
  *     refused (ERR artifact_digest_required), wrapped or not, and a
  *     persisted one is not replayed (see "Host-local persisted state").
+ *     Only ACTIVATE7 registers a function the node does not know
+ *     (specs/plans/2026-12-07-hcr-runtime-slot-registration-plan.md, D5):
+ *     when the image has a "<name> <sig>" line for it in __march_hcr_sigs
+ *     and exports it, the activation gives it a new dispatch slot (audit
+ *     result ok_registered).  Otherwise, and for every older verb, an
+ *     unknown name is ERR unknown_name <name>.  A new function with a
+ *     migrate flag is ERR bad_migrate <name>; one unknown name twice in a
+ *     batch is ERR duplicate_name <name>; a full or unallocatable slot table
+ *     is ERR slot_limit <used> <max> / ERR slot_alloc.  Nothing changes on
+ *     any of these, and COMMIT_BATCH passes each through unchanged.
+ *   SLOTS                                             → SLOTS base:<n> added:<n> max:<n>
+ *                                                       slot_bytes:<n> images:<n>
+ *     The dispatch table's size: base slots (no sentinel), slots registered
+ *     since start, the most that can exist (room left + added), one slot's
+ *     bytes, and distinct patch images committed since start (replay
+ *     included).  Reports only.
  *   TOPOLOGY <blake3> <sig64> <size>\n                → READY | ERR <reason>
  *     <topology file, exactly size bytes>            → OK <blake3> | ERR <reason>
  *     A signed reconciler action (plan section 5): the signature is over
@@ -460,14 +476,17 @@ static void stack_push(unsigned long long seq, uint32_t epoch, const char *signe
 }
 
 /* blake3 over "name <hash>\n" for every registered slot, where <hash> is
- * the baseline impl hash (0), running one (1), or prospective stack head (2). */
+ * the baseline impl hash (0), running one (1), or prospective stack head (2).
+ * The base digest (0) covers the slots the binary was built with, never one
+ * registered at runtime (D9); 1 and 2 cover every named slot. */
 static void slots_digest(int current, char out[65]) {
     size_t cap = 4096, len = 0;
     char *buf = (char *)malloc(cap);
     if (!buf) { snprintf(out, 65, "%064d", 0); return; }
-    for (uint32_t i = 1; i < 65536; i++) {
+    uint32_t n_ids = current ? march_dispatch_count() : march_dispatch_base_count();
+    for (uint32_t i = 1; i < n_ids; i++) {
         const char *name = march_dispatch_id_to_name(i);
-        if (!name) break;
+        if (!name) continue;
         const char *h = current ? march_dispatch_impl_hash(i, march_dispatch_current(i))
                                 : march_dispatch_baseline_hash(i);
         if (current == 2) {
@@ -1024,8 +1043,28 @@ static int patch_sig_hash(void *handle, const char *name, char out[65]) {
 
 /* Activate [n] functions as one deploy.  Returns 0 (OK), 1 (WAIT: nothing
  * changed, [resp] holds the WAIT line) or -1 (error: nothing changed, [resp]
- * holds the ERR line). */
+ * holds the ERR line).
+ *
+ * A name the node does not know is registered (D5 of specs/plans/2026-12-07-
+ * hcr-runtime-slot-registration-plan.md) only when its item came from
+ * ACTIVATE7 (a non-empty so_digest: the operator signed the bytes) and the
+ * image declares it in __march_hcr_sigs and exports it; it goes to
+ * march_hcr_activate as a born unit.  Every other unknown name is
+ * ERR unknown_name, as before.  A name the node knows always takes the
+ * known-slot path. */
 static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
+    /* One unknown name twice in a batch: refused before anything is loaded. */
+    for (int i = 0; i < n; i++) {
+        uint32_t known;
+        if (!it[i].so_digest || march_dispatch_name_to_id(it[i].name, &known)) continue;
+        for (int j = 0; j < i; j++) {
+            if (strcmp(it[j].name, it[i].name) != 0) continue;
+            write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac,
+                            "err_duplicate_name");
+            snprintf(resp, rsz, "ERR duplicate_name %.200s\n", it[i].name);
+            return -1;
+        }
+    }
     march_hcr_unit *u = (march_hcr_unit *)calloc((size_t)n, sizeof(*u));
     char (*sigs)[65] = (char (*)[65])calloc((size_t)n, 65);
     if (!u || !sigs) { free(u); free(sigs); snprintf(resp, rsz, "ERR oom\n"); return -1; }
@@ -1036,8 +1075,11 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
     int opened = 0, rc = -1, inited = 0;
     uint32_t req = 0;
     for (int i = 0; i < n; i++, opened++) {
-        uint32_t slot_id;
-        if (!march_dispatch_name_to_id(it[i].name, &slot_id)) {
+        uint32_t slot_id = 0;
+        /* born: a name the node does not know, from ACTIVATE7; whether the
+         * image declares it is checked once it is loaded. */
+        int born = !march_dispatch_name_to_id(it[i].name, &slot_id);
+        if (born && !it[i].so_digest) {
             write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac, "err_abi");
             snprintf(resp, rsz, "ERR unknown_name %.200s\n", it[i].name);
             goto fail;
@@ -1078,16 +1120,38 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
             goto fail;
         }
         void *fn_ptr = dlsym(handle, it[i].name);
+        int has_sig = patch_sig_hash(handle, it[i].name, sigs[i]);
+        if (born && (!has_sig || !fn_ptr)) {
+            /* Only a slot function of the patch's own build can get a slot:
+             * never a stdlib function or a program entry (D5). */
+            write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac, "err_abi");
+            snprintf(resp, rsz, "ERR unknown_name %.200s\n", it[i].name);
+            dlclose(handle);
+            goto fail;
+        }
         if (!fn_ptr) {
             write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac, "err_dlsym");
             snprintf(resp, rsz, "ERR dlsym_failed %.200s\n", it[i].name);
             dlclose(handle);
             goto fail;
         }
-        u[i].slot           = slot_id;
+        if (born && it[i].migrate) {
+            /* A new function has no earlier state or messages to migrate. */
+            write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac,
+                            "err_bad_migrate");
+            snprintf(resp, rsz, "ERR bad_migrate %.200s\n", it[i].name);
+            dlclose(handle);
+            goto fail;
+        }
+        u[i].slot           = slot_id;   /* 0 for a born unit: activate fills it */
+        u[i].born_name      = born ? it[i].name : NULL;
+        {
+            void *raw_resolve = dlsym(handle, "__march_hcr_resolve");
+            if (raw_resolve) memcpy(&u[i].resolve_fn, &raw_resolve, sizeof(u[i].resolve_fn));
+        }
         u[i].fn             = fn_ptr;
         u[i].impl_hash      = it[i].impl_hash;
-        u[i].sig_hash       = patch_sig_hash(handle, it[i].name, sigs[i]) ? sigs[i] : NULL;
+        u[i].sig_hash       = has_sig ? sigs[i] : NULL;
         u[i].kind           = (uint8_t)MARCH_NATIVE;
         u[i].state_changed  = (it[i].migrate & MIGRATE_STATE) != 0;
         u[i].msgs_changed   = (it[i].migrate & MIGRATE_MSGS) != 0;
@@ -1234,6 +1298,19 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
         rc = 1;
         goto fail;
     }
+    if (e == MARCH_HCR_SLOT_LIMIT || e == MARCH_HCR_SLOT_ALLOC) {
+        /* D10: the born units' slots do not fit; nothing changed. */
+        int limit = e == MARCH_HCR_SLOT_LIMIT;
+        for (int i = 0; i < n; i++)
+            write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac,
+                            limit ? "err_slot_limit" : "err_slot_alloc");
+        if (limit)
+            snprintf(resp, rsz, "ERR slot_limit %u %u\n",
+                     march_dispatch_count(), march_dispatch_max_slots());
+        else
+            snprintf(resp, rsz, "ERR slot_alloc\n");
+        goto fail;
+    }
     if (e <= 0) {
         for (int i = 0; i < n; i++)
             write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac, "err_publish");
@@ -1244,6 +1321,11 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
      * Commit it first, then the snapshot. A post-publication I/O failure cannot
      * be rolled back safely: fail-stop rather than acknowledge undurable code. */
     if (!g_restoring && !finish_state(1)) persistence_fatal();
+    /* D9: the running-code digest now covers the names this batch
+     * registered (replay recomputes it once, at its end). */
+    if (!g_restoring) slots_digest(1, g_manifest_digest);
+    /* SLOTS images: each distinct image this activation committed. */
+    for (int i = 0; i < n; i++) march_dispatch_note_image(u[i].handle);
     schemas_merge(schema_updates);
     schema_updates = NULL;
     schemas_finish(1);
@@ -1265,7 +1347,8 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
                 it[i].callers && it[i].callers[0] ? it[i].callers : NULL);
             g_audit_accepted = schema_accepted_for(it[i].name);
             g_audit_dropped = schema_dropped_for(it[i].name);
-            write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac, "ok");
+            write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac,
+                            u[i].born_name ? "ok_registered" : "ok");
             g_audit_accepted = NULL;
             g_audit_dropped = NULL;
         }
@@ -1762,7 +1845,11 @@ static void replay_state(const char *socket_path) {
             else if (!verify_signed_line(e->msg, e->sig_b64)) why = "err_restore_sig";
             else if (!has_so && (g_require_release || g_release_seq > 0))
                 why = "err_restore_no_digest";   /* nothing signed to check the bytes against */
-            else if (!march_dispatch_name_to_id(e->name, &slot)) why = "err_restore_unknown_name";
+            /* An unknown name in a v7 entry is not refused here: its batch
+             * registers it through activate_items, as the live deploy did
+             * (D5).  Only ACTIVATE7 registers, so an older entry is. */
+            else if (!has_so && !march_dispatch_name_to_id(e->name, &slot))
+                why = "err_restore_unknown_name";
             else {
                 cas_artifact_path(cpath, sizeof(cpath), e->cas_hash);
                 if (access(cpath, F_OK) != 0) why = "err_restore_cas_miss";
@@ -1836,9 +1923,13 @@ static void replay_state(const char *socket_path) {
                     if (rl && resp[rl - 1] == '\n') resp[rl - 1] = '\0';
                     fprintf(stderr, "[hcr] restore: deploy %llu not republished (%s)\n",
                             ents[i].seq, resp);
+                    const char *why = r == 1 ? "err_restore_wait"
+                        : strncmp(resp, "ERR slot_limit", 14) == 0 ? "err_restore_slot_limit"
+                        : strncmp(resp, "ERR slot_alloc", 14) == 0 ? "err_restore_slot_alloc"
+                        : "err_restore_publish";
                     for (int y = 0; y < k; y++)
                         write_audit_log(items[y].name, items[y].impl_hash, items[y].cas_hash,
-                                        NULL, r == 1 ? "err_restore_wait" : "err_restore_publish");
+                                        NULL, why);
                     g_restored_skipped += k;
                     blocked_suffix = 1;
                     if (r == 1) {
@@ -2378,7 +2469,8 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
 
     /* ── ABI_QUERY ────────────────────────────────────────────────── */
     } else if (strcmp(line, "ABI_QUERY") == 0) {
-        for (uint32_t i = 1; i < 65536; i++) {  /* 1-based; slot 0 = sentinel */
+        uint32_t n_ids = march_dispatch_count();
+        for (uint32_t i = 1; i < n_ids; i++) {  /* 1-based; slot 0 = sentinel */
             uint32_t cur = march_dispatch_current(i);
             const char *h = march_dispatch_impl_hash(i, cur);
             if (!h) break;
@@ -2405,11 +2497,31 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         }
         wresp(fd, "END\n");
 
+    /* ── SLOTS: the dispatch table's size (runtime slot registration) ──
+     *   SLOTS base:<n> added:<n> max:<n> slot_bytes:<n> images:<n>
+     * base excludes the sentinel; max is the ids that can still be added
+     * plus added; images counts distinct patch images committed since
+     * start, replay included. */
+    } else if (strcmp(line, "SLOTS") == 0) {
+        uint32_t count = march_dispatch_count(), base = march_dispatch_base_count();
+        uint32_t lim = march_dispatch_max_slots();
+        uint32_t added = count > base ? count - base : 0;
+        uint32_t room = lim > count ? lim - count : 0;
+        char resp[192];
+        int n = snprintf(resp, sizeof(resp),
+                         "SLOTS base:%u added:%u max:%u slot_bytes:%zu images:%llu\n",
+                         base ? base - 1 : 0, added, room + added,
+                         march_dispatch_slot_bytes(),
+                         (unsigned long long)march_dispatch_mapped_images());
+        write_safe(fd, resp, n, sizeof(resp));
+
     /* ── VERSIONS ─────────────────────────────────────────────────── */
     } else if (strcmp(line, "VERSIONS") == 0) {
-        for (uint32_t i = 1; i < 65536; i++) {  /* 1-based; slot 0 = sentinel */
+        /* Every named slot, base and registered at runtime. */
+        uint32_t n_ids = march_dispatch_count(), n_base = march_dispatch_base_count();
+        for (uint32_t i = 1; i < n_ids; i++) {  /* 1-based; slot 0 = sentinel */
             const char *name = march_dispatch_id_to_name(i);
-            if (!name) break;
+            if (!name) continue;
             const char *base = march_dispatch_baseline_hash(i);
             uint32_t cur = march_dispatch_current(i);
             const char *hot  = march_dispatch_impl_hash(i, cur);
@@ -2417,8 +2529,10 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             int n = snprintf(resp, sizeof(resp), "VERSION %s baseline %s\n",
                              name, base && base[0] ? base : "(none)");
             write_safe(fd, resp, n, sizeof(resp));
-            /* Emit "hot" line only when impl_hash differs from baseline */
-            if (hot && hot[0] && base && base[0] && strcmp(hot, base) != 0) {
+            /* Emit "hot" line only when impl_hash differs from baseline; a
+             * slot registered at runtime has no baseline and is all hot. */
+            if (hot && hot[0]
+                    && (i >= n_base || (base && base[0] && strcmp(hot, base) != 0))) {
                 n = snprintf(resp, sizeof(resp), "VERSION %s hot %s\n", name, hot);
                 write_safe(fd, resp, n, sizeof(resp));
             }
@@ -2427,14 +2541,15 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
 
     /* ── VERSIONS_DETAIL ──────────────────────────────────────────── */
     } else if (strcmp(line, "VERSIONS_DETAIL") == 0) {
-        for (uint32_t i = 1; i < 65536; i++) {  /* 1-based; slot 0 = sentinel */
+        uint32_t n_ids = march_dispatch_count();
+        for (uint32_t i = 1; i < n_ids; i++) {  /* 1-based; slot 0 = sentinel */
             const char *name = march_dispatch_id_to_name(i);
-            if (!name) break;
+            if (!name) continue;
             uint32_t cur = march_dispatch_current(i);
             const char *h   = march_dispatch_impl_hash(i, cur);
             long long   ts  = march_dispatch_activated_at(i);
             const char *sig = march_dispatch_signer_hex(i);
-            uint32_t    ep  = march_dispatch_epoch(i, cur);
+            uint32_t    ep  = march_dispatch_display_epoch(i, cur);
             char resp[512];
             int n = snprintf(resp, sizeof(resp),
                              "SLOT %u %s %s %lld %s %u\n",
@@ -3139,9 +3254,14 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         if (r == 0) {
             int n = snprintf(resp, sizeof(resp), "OK %d\n", committed);
             write_safe(fd, resp, n, sizeof(resp));
-        } else if (strncmp(resp, "ERR migration_check ", 20) == 0) {
+        } else if (strncmp(resp, "ERR migration_check ", 20) == 0
+                   || strncmp(resp, "ERR slot_", 9) == 0
+                   || strncmp(resp, "ERR duplicate_name ", 19) == 0
+                   || strncmp(resp, "ERR bad_migrate ", 16) == 0) {
             /* M10: the live-data migration check names the actor and the
-             * failing conjunct; the operator needs that, not a bare code. */
+             * failing conjunct; the operator needs that, not a bare code.
+             * A slot limit or allocation failure (D10), and a refused new
+             * function (D5), likewise: forge acts on each. */
             wresp(fd, resp);
         } else {
             wresp(fd, "ERR commit_partial_failure\n");

@@ -942,7 +942,8 @@ typedef struct {
  * filled when some slot has no reclaimable version or the pin table is
  * full (nothing changed), MARCH_HCR_SLOT_LIMIT / MARCH_HCR_SLOT_ALLOC when
  * the born units' slots do not fit (nothing changed), or MARCH_HCR_ERROR
- * (nothing changed). */
+ * (nothing changed; among others, a born unit whose born_name is already
+ * registered, or two born units with one name). */
 /* Hot reload M10 (live-data migration check): run [check], a patch's
  * __migrate_check_<Actor>, on a copy of the state of every live actor on
  * dispatch slot [slot], each on its own thread between handlers, waiting at

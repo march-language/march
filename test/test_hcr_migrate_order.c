@@ -1205,6 +1205,44 @@ static void test_slot_limit_registers_nothing(void) {
     CHECK(march_epoch_current() == epoch0, "the epoch is unchanged");
 }
 
+/* Step 0 refuses a born unit whose name is already registered, and two born
+ * units with one name, before anything changes: no count growth, no epoch,
+ * no staged version on the known unit's slot. */
+static void test_born_name_guard(void) {
+    printf("-- a born unit with a known or repeated name is refused --\n");
+    uint32_t known = 0;
+    CHECK(march_dispatch_name_to_id("New.f", &known), "New.f was registered earlier");
+    uint32_t count0 = march_dispatch_count(), epoch0 = march_epoch_current();
+    uint32_t cur0 = march_dispatch_current(SLOT_BORN_LIMIT);
+    march_hcr_unit u[2] = {
+        { .slot = SLOT_BORN_LIMIT, .fn = (void *)v2_dispatch, .impl_hash = "guard2",
+          .kind = MARCH_NATIVE, .ring_idx = -1 },
+        born_unit("New.f", (void *)born_fn2) };
+    CHECK(march_hcr_activate(u, 2, 0, 0, 0, NULL) == MARCH_HCR_ERROR,
+          "a born unit naming a registered function is refused");
+    march_hcr_unit d[3] = {
+        { .slot = SLOT_BORN_LIMIT, .fn = (void *)v2_dispatch, .impl_hash = "guard2",
+          .kind = MARCH_NATIVE, .ring_idx = -1 },
+        born_unit("New.dup", (void *)born_fn),
+        born_unit("New.dup", (void *)born_fn2) };
+    CHECK(march_hcr_activate(d, 3, 0, 0, 0, NULL) == MARCH_HCR_ERROR,
+          "two born units with one name are refused");
+    int staged = 0;
+    for (uint32_t i = 0; i < MARCH_MAX_LIVE_VERSIONS; i++) {
+        const char *h = march_dispatch_impl_hash(SLOT_BORN_LIMIT, i);
+        if (h && strcmp(h, "guard2") == 0) staged = 1;
+    }
+    CHECK(!staged, "the known unit's slot has no staged version");
+    CHECK(march_dispatch_current(SLOT_BORN_LIMIT) == cur0, "its current version is unchanged");
+    CHECK(march_dispatch_count() == count0, "count is unchanged");
+    uint32_t id = 0;
+    CHECK(!march_dispatch_name_to_id("New.dup", &id), "New.dup is not findable");
+    CHECK(march_dispatch_name_to_id("New.f", &id) && id == known, "New.f keeps its slot");
+    CHECK(march_dispatch_enter(known, &id) == (void *)born_fn, "New.f still reaches its fn");
+    march_dispatch_leave(known, id);
+    CHECK(march_epoch_current() == epoch0, "the epoch is unchanged");
+}
+
 static void test_main(void) {
     /* This C harness is an external deployment controller, not compiled
      * March user code. Its fresh actors/sends intentionally follow current. */
@@ -1235,6 +1273,7 @@ static void test_main(void) {
     test_born_units_skip_prechecks();
     test_wait_registers_nothing();
     test_slot_limit_registers_nothing();
+    test_born_name_guard();
     march_hcr_counters c; march_hcr_counters_get(&c);
     printf("-- counters: deferred=%lld converted=%lld dropped=%lld killed=%lld "
            "advances=%lld early=%lld forced=%lld lost=%lld --\n",

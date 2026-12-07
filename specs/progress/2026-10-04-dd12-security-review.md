@@ -109,6 +109,16 @@ test/hcr_deploy.exe`. The cert findings compile/run their own `.march` repros.
   table. A post-#727 stdlib name is not in the slot table → `ERR unknown_name`; a
   patch cannot bind into a stdlib slot. `unslotted_carriers` is forge-side
   planning that only emits more signed ACTIVATEs for registered slots.
+  *Update 2026-12-07 (runtime slot registration, `specs/plans/2026-12-07-hcr-runtime-slot-registration-plan.md`
+  D5):* an unknown name is no longer refused by `ERR unknown_name` alone. An
+  `ACTIVATE7` (signed over the artifact's bytes) naming an unknown name registers
+  a new slot for it, but only when the image's own `__march_hcr_sigs` table has a
+  line for that name and the image exports it. That table lists only the slot
+  functions of the patch's own build (`Hot_reload.is_slot_fn` excludes the stdlib
+  and program entries), so a patch still cannot create, or bind into, a slot for a
+  stdlib function or a program entry: that is now enforced by the sigs-table rule.
+  Every older verb, and a name outside the table, still answers `ERR unknown_name`
+  (`activate_items`, `runtime/march_reload.c`).
 - **Certificate authorization basics.** Cert-for-another-node, wrong-operator,
   expired, wrong-key and revoked are all refused
   (`stdlib/cluster_node.march:2893-2900`, `stdlib/control.march:1277`); roles come

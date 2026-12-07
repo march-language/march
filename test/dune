@@ -1123,6 +1123,15 @@
  (deps  (file test_reload_activate4_runner) (file reload_keys.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (run ./test_reload_activate4_runner reload_keys.txt restore)))
 
+; Runtime slot registration (specs/plans/2026-12-07-hcr-runtime-slot-
+; registration-plan.md, Task 5): ACTIVATE7 of a name the patch declares
+; registers it; SLOTS, listings, display epochs, limits, replay.  Each server
+; lifetime is a forked child.
+(rule
+ (alias runtest)
+ (deps  (file test_reload_activate4_runner) (file reload_keys.txt) (file hcr_stub.so) (file hcr_evil.so))
+ (action (run ./test_reload_activate4_runner reload_keys.txt new-slots)))
+
 ; Activated actor schemas follow the signed image and release across restart.
 (rule
  (alias runtest)

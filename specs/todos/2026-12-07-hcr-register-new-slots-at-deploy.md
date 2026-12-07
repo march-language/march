@@ -16,3 +16,6 @@ Progress: Task 1 (route all dispatch-table access through `slot_at`, add
 the slot) is done; the rest is open.
 Task 4 (patch images export `__march_hcr_resolve`, resolve their slot-id cells through
 `march_dispatch_resolve_cell` and load them atomically; HCR ABI 6) is done.
+Task 5 (the reload server: `ACTIVATE7` of a name the image declares in `__march_hcr_sigs`
+registers it, `ERR bad_migrate` / `ERR duplicate_name` / `ERR slot_limit` / `ERR slot_alloc`,
+the `SLOTS` verb, listings, digests and replay over grown slots, display epochs) is done.

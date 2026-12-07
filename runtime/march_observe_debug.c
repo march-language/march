@@ -626,7 +626,7 @@ static const char *verb_source(march_jw *w, const char *args) {
     march_jw_obj_begin(w);
     march_jw_key(w, "name");      march_jw_str(w, r.name);
     march_jw_key(w, "impl_hash"); march_jw_str(w, h);
-    march_jw_key(w, "epoch");     march_jw_u64(w, march_dispatch_epoch(id, v));
+    march_jw_key(w, "epoch");     march_jw_u64(w, march_dispatch_display_epoch(id, v));
     march_jw_key(w, "source");    march_jw_strn(w, text, len);
     march_jw_obj_end(w);
     free(text);

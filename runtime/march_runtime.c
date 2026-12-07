@@ -9293,6 +9293,18 @@ static void hcr_stage_setup(const march_hcr_unit *u) {
 int march_hcr_activate(march_hcr_unit *u, int n, uint32_t requested_epoch,
                        int64_t soft_ms, int64_t hard_ms, march_hcr_wait *wait) {
     if (n <= 0) return MARCH_HCR_ERROR;
+    /* A born unit names a function the node does not know, once per batch:
+     * a registered name, or one name twice, would publish a second slot
+     * under it.  The reload server never sends either; refuse here too,
+     * before any side effect. */
+    for (int i = 0; i < n; i++) {
+        if (!u[i].born_name) continue;
+        uint32_t known;
+        if (march_dispatch_name_to_id(u[i].born_name, &known)) return MARCH_HCR_ERROR;
+        for (int j = 0; j < i; j++)
+            if (u[j].born_name && strcmp(u[j].born_name, u[i].born_name) == 0)
+                return MARCH_HCR_ERROR;
+    }
     march_hcr_prune_migration_pins();
     /* Born units (u[i].born_name) have no slot yet ([slot] is 0) and so no
      * actors and no ring: every pre-check below skips them.  hcr_snapshot(0)

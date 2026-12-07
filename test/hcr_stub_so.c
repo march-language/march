@@ -1,7 +1,8 @@
 /* hcr_stub_so.c -- a minimal hot-patch shared object for the reload
  * server's end-to-end epoch test (test_reload_activate4.c, "epoch model").
  * It exports what march_reload.c dlsym's from a real --compile-so patch: the
- * activated function and __march_init.  No runtime dependencies.
+ * activated functions, __march_init, __march_hcr_sigs and
+ * __march_hcr_resolve.  No runtime dependencies.
  *
  * Built twice (test/dune): hcr_stub.so, and with -DHCR_STUB_EVIL
  * hcr_evil.so, the attacker's bytes of the dd12 review's CAS-substitution
@@ -30,6 +31,35 @@ int64_t test_fn_digest(void) { return 1337; }
 #else
 int64_t test_fn_epoch(void) { return 42 + (int64_t)g_epoch * 0; }
 int64_t test_fn_digest(void) { return 42; }
+#endif
+
+/* A function new in this patch (the base build has no slot for it): an
+ * ACTIVATE7 naming it registers a slot (the "new-slots" mode), because the
+ * image declares it in __march_hcr_sigs below. */
+#ifdef HCR_STUB_EVIL
+int64_t added_fn(void) { return 1337; }
+#else
+int64_t added_fn(void) { return 7; }
+#endif
+
+/* The slot functions of this "build" and their ABI hashes, one
+ * "<name> <64 hex>" line each (lib/tir/llvm_toplevel.ml emits the same
+ * table for a --hot-reload --compile-so patch).  undeclared_fn is exported
+ * but has no line: a patch cannot register a slot for it. */
+const char __march_hcr_sigs[] =
+    "test_fn_epoch 1111111111111111111111111111111111111111111111111111111111111111\n"
+    "test_fn_digest 2222222222222222222222222222222222222222222222222222222222222222\n"
+    "added_fn aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+int64_t undeclared_fn(void) { return 9; }
+
+/* The runtime calls this once after registering a batch's new functions
+ * (re-resolving the image's slot cells); the stub only counts the calls. */
+static int64_t g_resolves;
+void __march_hcr_resolve(void) { g_resolves++; }
+#ifdef HCR_STUB_EVIL
+int64_t hcr_evil_resolve_count(void) { return g_resolves; }
+#else
+int64_t hcr_stub_resolve_count(void) { return g_resolves; }
 #endif
 
 /* Counter was built with --accept-unproved Counter.state (spaced as a

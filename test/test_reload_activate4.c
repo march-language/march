@@ -26,6 +26,9 @@
  * (ERR cap_tamper / ERR cap_policy), is exactly what proves the gate ran
  * and produced the correct verdict before do_activate touched the CAS.
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE   /* RTLD_DEFAULT (the new-slots mode) */
+#endif
 #include "march_reload.h"
 #include "march_dispatch.h"
 #include "march_cap_lattice.h"
@@ -2015,6 +2018,428 @@ static void test_restart_durability(void) {
     CHECK(!marker_exists(), "phase 15: the substituted artifact's code never ran");
 }
 
+/* ── new-slots: ACTIVATE7 registers a function the node does not know ──
+ * (specs/plans/2026-12-07-hcr-runtime-slot-registration-plan.md, Task 5:
+ * D3, D4, D5, D9, D10.)  The base "build" has two slots, test_fn_epoch and
+ * test_fn_digest (march_dispatch_init(3): id 0 is the sentinel); hcr_stub.so
+ * also exports added_fn and declares it in __march_hcr_sigs.  Every server
+ * lifetime is a forked child (run_phase) and requests go over the real
+ * socket.  Scenarios that must not replay each other's stack use their own
+ * socket path (the state directory is keyed by it). */
+#include <dlfcn.h>
+#include "march_observe.h"
+
+static const char EVIL_CAS[] =
+    "8888888888888888888888888888888888888888888888888888888888888888";
+static const char ADDED_SIG[] =
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+static uint32_t g_ns_limit_to_count;   /* 1: lower the slot limit to count at boot */
+
+static void ns_use_socket(const char *tag) {
+    static char path[96];
+    snprintf(path, sizeof(path), "/tmp/march_reload_ns_%s_%d.sock", tag, (int)getpid());
+    SOCK_PATH = path;
+}
+
+static void ns_boot(void) {
+    march_dispatch_init(3);
+    march_dispatch_register_name(1, "test_fn_epoch");
+    march_dispatch_register_name(2, "test_fn_digest");
+    march_dispatch_publish(1, (void *)0x1010, "baseline", NULL, MARCH_NATIVE);
+    march_dispatch_publish(2, (void *)0x1010, "baseline", NULL, MARCH_NATIVE);
+    /* After init: init applies MARCH_TEST_DISPATCH_MAX_SLOTS (unset: none). */
+    if (g_ns_limit_to_count) march_dispatch_set_max_slots_for_test(march_dispatch_count());
+    march_reload_server_start(SOCK_PATH);
+}
+
+/* An ACTIVATE7 line for [name] over [cas] whose bytes digest to [so]. */
+static void ns_activate7_line(const char *name, const char *cas, const char *so,
+                              int migrate, char *line, size_t max) {
+    char root[65];
+    expected_cap_root(NULL, 0, root);
+    char msg[2048], sig[128];
+    snprintf(msg, sizeof(msg),
+             "ACTIVATE7 %s %s %s %d epoch:0 so_blake3:%s cap_root:%s callers:",
+             name, HOT_IMPL_HEX, cas, migrate, so, root);
+    sign_b64(msg, sig);
+    snprintf(line, max,
+             "ACTIVATE7 %s %s %s %s %d epoch:0 so_blake3:%s cap_root:%s caps: callers:",
+             name, HOT_IMPL_HEX, cas, sig, migrate, so, root);
+}
+
+static void ns_activate7(int fd, const char *name, const char *cas, const char *so,
+                         int migrate, char *resp, int max) {
+    char line[4096];
+    ns_activate7_line(name, cas, so, migrate, line, sizeof(line));
+    send_line(fd, line);
+    read_resp(fd, resp, max);
+}
+
+/* A batch of ACTIVATE7 lines over the stub; the COMMIT_BATCH answer. */
+static void ns_batch(int fd, const char **names, int n, const char *cas, const char *so,
+                     char *resp, int max) {
+    send_line(fd, "BEGIN_BATCH"); read_resp(fd, resp, max);
+    for (int i = 0; i < n; i++) {
+        ns_activate7(fd, names[i], cas, so, 0, resp, max);
+        if (strncmp(resp, "OK ", 3) != 0)
+            fprintf(stderr, "    staging %s: %s\n", names[i], resp);
+    }
+    send_line(fd, "COMMIT_BATCH"); read_resp(fd, resp, max);
+}
+
+/* The SLOTS answer, and one field of it (-1 if absent). */
+static long ns_slots(int fd, const char *field, char *resp, int max) {
+    send_line(fd, "SLOTS");
+    read_resp(fd, resp, max);
+    char key[32];
+    snprintf(key, sizeof(key), " %s:", field);
+    const char *p = strstr(resp, key);
+    return p ? strtol(p + strlen(key), NULL, 10) : -1;
+}
+
+static int ns_connect_and_upload(char good[65]) {
+    int fd = connect_sock(SOCK_PATH);
+    CHECK(fd >= 0, "new-slots: connected");
+    if (fd < 0) return -1;
+    char resp[512];
+    file_digest("hcr_stub.so", good);
+    put_file(fd, ART_CAS, "hcr_stub.so", good, resp, sizeof(resp));
+    CHECK(strncmp(resp, "OK ", 3) == 0, "new-slots: the stub's signed bytes uploaded");
+    return fd;
+}
+
+static int ns_audit_has(const char *fn, const char *result) {
+    char f[300], r[96], line[4096];
+    snprintf(f, sizeof(f), "\"fn\":\"%s\"", fn);
+    snprintf(r, sizeof(r), "\"result\":\"%s\"", result);
+    int found = 0;
+    FILE *fp = fopen(g_audit_path, "r");
+    while (fp && fgets(line, sizeof(line), fp))
+        if (strstr(line, f) && strstr(line, r)) found = 1;
+    if (fp) fclose(fp);
+    return found;
+}
+
+/* The VERSIONS_DETAIL epoch of [name] (-1 if it has no SLOT line). */
+static long ns_detail_epoch(const char *detail, const char *name) {
+    char key[300];
+    snprintf(key, sizeof(key), " %s ", name);
+    for (const char *p = detail; (p = strstr(p, "SLOT ")) != NULL; p++) {
+        const char *eol = strchr(p, '\n');
+        const char *k = strstr(p, key);
+        if (!k || (eol && k > eol)) continue;
+        const char *last = eol ? eol : p + strlen(p);
+        while (last > p && last[-1] != ' ') last--;
+        return strtol(last, NULL, 10);
+    }
+    return -1;
+}
+
+static void ns_observe(const char *verb, char *out, size_t max) {
+    march_observe_snapshot_install();
+    march_jw w;
+    march_jw_init(&w, 1 << 20);
+    march_observe_handle(verb, strlen(verb), &w);
+    snprintf(out, max, "%s", march_jw_text(&w));
+    march_jw_free(&w);
+}
+
+/* older_verbs_do_not_register, undeclared_name_does_not_register,
+ * born_unit_refusals, then activate7_registers and listing_covers_every_slot. */
+static void ph_ns_main(void) {
+    ns_boot();
+    char good[65], resp[512], v[8192], want[300];
+    int fd = ns_connect_and_upload(good);
+    if (fd < 0) return;
+
+    /* Older verbs never register. */
+    {
+        char root[65];
+        expected_cap_root(NULL, 0, root);
+        do_activate4(fd, "added_fn", "", root, "", resp, sizeof(resp));
+        CHECK(strcmp(resp, "ERR unknown_name added_fn") == 0, "ACTIVATE4 of a new name: unknown_name");
+        if (strcmp(resp, "ERR unknown_name added_fn") != 0) fprintf(stderr, "    got: %s\n", resp);
+        do_activate6(fd, "added_fn", ART_CAS, "", "", resp, sizeof(resp));
+        CHECK(strcmp(resp, "ERR unknown_name added_fn") == 0, "ACTIVATE6 of a new name: unknown_name");
+        if (strcmp(resp, "ERR unknown_name added_fn") != 0) fprintf(stderr, "    got: %s\n", resp);
+        CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 0, "SLOTS added:0 after the older verbs");
+    }
+    /* A name outside the image's sigs table never registers. */
+    {
+        static const char *const names[] = { "main", "undeclared_fn", "ghost_fn" };
+        for (int i = 0; i < 3; i++) {
+            ns_activate7(fd, names[i], ART_CAS, good, 0, resp, sizeof(resp));
+            snprintf(want, sizeof(want), "ERR unknown_name %s", names[i]);
+            CHECK(strcmp(resp, want) == 0, "ACTIVATE7 of an undeclared name: unknown_name");
+            if (strcmp(resp, want) != 0) fprintf(stderr, "    %s got: %s\n", names[i], resp);
+        }
+        CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 0, "SLOTS added:0 after undeclared names");
+    }
+    /* Born-unit refusals, before anything changes. */
+    {
+        ns_activate7(fd, "added_fn", ART_CAS, good, 1, resp, sizeof(resp));
+        CHECK(strcmp(resp, "ERR bad_migrate added_fn") == 0, "a born unit with a migrate flag: bad_migrate");
+        if (strcmp(resp, "ERR bad_migrate added_fn") != 0) fprintf(stderr, "    got: %s\n", resp);
+        CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 0, "SLOTS added:0 after bad_migrate");
+        static const char *const twice[] = { "added_fn", "added_fn" };
+        ns_batch(fd, (const char **)twice, 2, ART_CAS, good, resp, sizeof(resp));
+        CHECK(strcmp(resp, "ERR duplicate_name added_fn") == 0,
+              "a batch naming one new function twice: COMMIT_BATCH duplicate_name");
+        if (strcmp(resp, "ERR duplicate_name added_fn") != 0) fprintf(stderr, "    got: %s\n", resp);
+        CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 0, "SLOTS added:0 after duplicate_name");
+    }
+    /* activate7_registers. */
+    {
+        int64_t (*resolves)(void) = NULL;
+        static const char *const one[] = { "added_fn" };
+        ns_batch(fd, (const char **)one, 1, ART_CAS, good, resp, sizeof(resp));
+        CHECK(strcmp(resp, "OK 1") == 0, "a batch with one ACTIVATE7 of added_fn: OK 1");
+        if (strcmp(resp, "OK 1") != 0) fprintf(stderr, "    got: %s\n", resp);
+        restore_versions(fd, v, sizeof(v), "ABI_QUERY");
+        snprintf(want, sizeof(want), "SLOT 3 added_fn %s %s\n", HOT_IMPL_HEX, ADDED_SIG);
+        CHECK(strstr(v, want) != NULL, "ABI_QUERY lists added_fn with its hash and sig");
+        if (!strstr(v, want)) fprintf(stderr, "    ABI_QUERY:\n%s", v);
+        restore_versions(fd, v, sizeof(v), "VERSIONS");
+        CHECK(strstr(v, "VERSION added_fn baseline (none)\n") != NULL, "VERSIONS: added_fn baseline (none)");
+        snprintf(want, sizeof(want), "VERSION added_fn hot %s\n", HOT_IMPL_HEX);
+        CHECK(strstr(v, want) != NULL, "VERSIONS: added_fn hot line");
+        if (!strstr(v, want)) fprintf(stderr, "    VERSIONS:\n%s", v);
+        CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 1, "SLOTS added:1");
+        CHECK(strncmp(resp, "SLOTS base:2 added:1 max:", 25) == 0, "SLOTS: base excludes the sentinel");
+        {
+            char w2[160];
+            snprintf(w2, sizeof(w2), " max:%u slot_bytes:%zu images:1",
+                     (unsigned)(MARCH_DISPATCH_MAX_SLOTS - 3), march_dispatch_slot_bytes());
+            CHECK(strstr(resp, w2) != NULL, "SLOTS: max, slot_bytes and images");
+            if (!strstr(resp, w2)) fprintf(stderr, "    want ...%s\n    got: %s\n", w2, resp);
+        }
+        CHECK(ns_audit_has("added_fn", "ok_registered"), "audit: ok_registered");
+        void *raw = dlsym(RTLD_DEFAULT, "hcr_stub_resolve_count");
+        if (raw) memcpy(&resolves, &raw, sizeof(resolves));
+        CHECK(resolves && resolves() == 1, "the image re-resolved its cells once");
+        CHECK(call_current("added_fn") == 7, "added_fn runs the patch's code");
+    }
+    /* listing_covers_every_slot. */
+    {
+        static const char *const all[] = { "test_fn_epoch", "test_fn_digest", "added_fn" };
+        char detail[8192], snap[65536], which[4096];
+        restore_versions(fd, v, sizeof(v), "VERSIONS");
+        restore_versions(fd, detail, sizeof(detail), "VERSIONS_DETAIL");
+        ns_observe("EPOCHS", snap, sizeof(snap));
+        for (int i = 0; i < 3; i++) {
+            snprintf(want, sizeof(want), "VERSION %s baseline ", all[i]);
+            CHECK(strstr(v, want) != NULL, "VERSIONS lists every slot");
+            CHECK(ns_detail_epoch(detail, all[i]) >= 0, "VERSIONS_DETAIL lists every slot");
+            snprintf(want, sizeof(want), "\"name\":\"%s\"", all[i]);
+            CHECK(strstr(snap, want) != NULL, "the observe snapshot lists every slot");
+        }
+        {
+            /* D9: the running-code digest covers the registered slot. */
+            char body[512], digest[65];
+            int bn = snprintf(body, sizeof(body),
+                              "test_fn_epoch baseline\ntest_fn_digest baseline\nadded_fn %s\n",
+                              HOT_IMPL_HEX);
+            march_blake3_hex((const unsigned char *)body, (size_t)bn, digest);
+            snprintf(want, sizeof(want), " manifest:%s ", digest);
+            CHECK(strstr(detail, want) != NULL,
+                  "the running-code digest is recomputed with added_fn");
+            if (!strstr(detail, want)) fprintf(stderr, "    want%s\n    got:\n%s", want, detail);
+        }
+        long ep = ns_detail_epoch(detail, "added_fn");
+        CHECK(ep > 0 && (uint32_t)ep == march_dispatch_born_epoch(3),
+              "VERSIONS_DETAIL shows added_fn at its born epoch, not 0");
+        snprintf(want, sizeof(want), "\"name\":\"added_fn\",\"impl_hash\":\"%s\",\"epoch\":%ld,",
+                 HOT_IMPL_HEX, ep);
+        CHECK(strstr(snap, want) != NULL, "the snapshot shows added_fn at its born epoch");
+        if (!strstr(snap, want)) fprintf(stderr, "    want %s\n    snapshot: %s\n", want, snap);
+        ns_observe("WHICH added_fn", which, sizeof(which));
+        CHECK(strstr(which, "\"patched\":true") != NULL, "WHICH: a born slot is patched");
+        snprintf(want, sizeof(want), "\"epoch\":%ld", ep);
+        CHECK(strstr(which, want) != NULL, "WHICH: at its born epoch");
+        if (!strstr(which, want) || !strstr(which, "\"patched\":true"))
+            fprintf(stderr, "    WHICH: %s\n", which);
+    }
+    close(fd);
+}
+
+/* images_counts_distinct_images. */
+static void ph_ns_images(void) {
+    ns_boot();
+    char good[65], evil[65], resp[512];
+    int fd = ns_connect_and_upload(good);
+    if (fd < 0) return;
+    uint32_t base = march_epoch_current();
+    CHECK(march_epoch_pin(base) == 0, "images: a unit pinned at the base epoch");
+    static const char *const two[] = { "test_fn_epoch", "test_fn_digest" };
+    ns_batch(fd, (const char **)two, 2, ART_CAS, good, resp, sizeof(resp));
+    CHECK(strcmp(resp, "OK 2") == 0, "images: one batch of two functions of one image");
+    CHECK(ns_slots(fd, "images", resp, sizeof(resp)) == 1, "images: SLOTS images:1");
+    uint32_t e1 = march_epoch_current();
+    CHECK(march_epoch_pin(e1) == 0, "images: a unit pinned at the first deploy's epoch");
+    ns_activate7(fd, "test_fn_epoch", ART_CAS, good, 0, resp, sizeof(resp));
+    CHECK(strncmp(resp, "OK ", 3) == 0, "images: the same image deployed again");
+    CHECK(ns_slots(fd, "images", resp, sizeof(resp)) == 1, "images: the same image is not counted again");
+    file_digest("hcr_evil.so", evil);
+    put_file(fd, EVIL_CAS, "hcr_evil.so", evil, resp, sizeof(resp));
+    CHECK(strncmp(resp, "OK ", 3) == 0, "images: other bytes uploaded under a new digest");
+    static const char *const one[] = { "test_fn_epoch" };
+    ns_batch(fd, (const char **)one, 1, EVIL_CAS, evil, resp, sizeof(resp));
+    CHECK(strncmp(resp, "WAIT ", 5) == 0, "images: the new image's batch waits (ring full)");
+    if (strncmp(resp, "WAIT ", 5) != 0) fprintf(stderr, "    got: %s\n", resp);
+    CHECK(ns_slots(fd, "images", resp, sizeof(resp)) == 1, "images: a batch that waits adds nothing");
+    march_epoch_unpin(base);
+    send_line(fd, "COMMIT_BATCH"); read_resp(fd, resp, sizeof(resp));
+    CHECK(strcmp(resp, "OK 1") == 0, "images: the retried batch activates");
+    CHECK(ns_slots(fd, "images", resp, sizeof(resp)) == 2, "images: SLOTS images:2, counted once");
+    march_epoch_unpin(e1);
+    close(fd);
+}
+
+/* slot_limit_through_a_batch. */
+static void ph_ns_slot_limit(void) {
+    g_ns_limit_to_count = 1;
+    ns_boot();
+    char good[65], resp[512], v[8192];
+    int fd = ns_connect_and_upload(good);
+    if (fd < 0) return;
+    static const char *const two[] = { "test_fn_epoch", "added_fn" };
+    ns_batch(fd, (const char **)two, 2, ART_CAS, good, resp, sizeof(resp));
+    CHECK(strcmp(resp, "ERR slot_limit 3 3") == 0,
+          "a batch past the slot limit: COMMIT_BATCH answers ERR slot_limit <used> <max>");
+    if (strcmp(resp, "ERR slot_limit 3 3") != 0) fprintf(stderr, "    got: %s\n", resp);
+    restore_versions(fd, v, sizeof(v), "ABI_QUERY");
+    CHECK(strstr(v, "SLOT 1 test_fn_epoch baseline ") != NULL, "the known function's hash is unchanged");
+    CHECK(strstr(v, "added_fn") == NULL, "added_fn is not listed");
+    CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 0, "SLOTS added:0");
+    CHECK(strstr(resp, " max:0 ") != NULL, "SLOTS max:0: nothing can be added");
+    CHECK(ns_audit_has("added_fn", "err_slot_limit"), "audit: err_slot_limit");
+    close(fd);
+}
+
+/* wait_then_retry_registers. */
+static void ph_ns_wait_retry(void) {
+    ns_boot();
+    char good[65], resp[512], detail[8192];
+    int fd = ns_connect_and_upload(good);
+    if (fd < 0) return;
+    uint32_t base = march_epoch_current();
+    CHECK(march_epoch_pin(base) == 0, "wait: a unit pinned at the base epoch");
+    ns_activate7(fd, "test_fn_epoch", ART_CAS, good, 0, resp, sizeof(resp));
+    CHECK(strncmp(resp, "OK ", 3) == 0, "wait: first deploy");
+    uint32_t e1 = march_epoch_current();
+    CHECK(march_epoch_pin(e1) == 0, "wait: a unit pinned at the first deploy's epoch");
+    ns_activate7(fd, "test_fn_epoch", ART_CAS, good, 0, resp, sizeof(resp));
+    CHECK(strncmp(resp, "OK ", 3) == 0, "wait: second deploy takes the third version");
+    static const char *const two[] = { "test_fn_epoch", "added_fn" };
+    ns_batch(fd, (const char **)two, 2, ART_CAS, good, resp, sizeof(resp));
+    CHECK(strncmp(resp, "WAIT ", 5) == 0, "wait: the batch with a new function waits");
+    if (strncmp(resp, "WAIT ", 5) != 0) fprintf(stderr, "    got: %s\n", resp);
+    CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 0, "wait: SLOTS added:0 while waiting");
+    march_epoch_unpin(base);
+    send_line(fd, "COMMIT_BATCH"); read_resp(fd, resp, sizeof(resp));
+    CHECK(strcmp(resp, "OK 2") == 0, "wait: the retried batch activates and registers");
+    if (strcmp(resp, "OK 2") != 0) fprintf(stderr, "    got: %s\n", resp);
+    restore_versions(fd, detail, sizeof(detail), "VERSIONS_DETAIL");
+    long ep = ns_detail_epoch(detail, "added_fn");
+    CHECK(ep > 0 && (uint32_t)ep == march_epoch_current(),
+          "wait: VERSIONS_DETAIL shows the born epoch, not 0");
+    if (!(ep > 0)) fprintf(stderr, "    VERSIONS_DETAIL:\n%s", detail);
+    CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 1, "wait: SLOTS added:1");
+    march_epoch_unpin(e1);
+    close(fd);
+}
+
+/* replay_registers: phase 1 registers added_fn (direct form) and records the
+ * NODE_STATE base; phase 2 replays it. */
+static void ns_base_field(int fd, char out[80]) {
+    char v[4096];
+    restore_versions(fd, v, sizeof(v), "NODE_STATE");
+    const char *b = strstr(v, " base:");
+    out[0] = '\0';
+    if (b) sscanf(b + 6, "%79s", out);
+}
+static void ns_base_path(char *out, size_t max) {
+    snprintf(out, max, "%s/ns_base_%s.txt", g_restore_home, strrchr(SOCK_PATH, '_') + 1);
+}
+static void ph_ns_replay_activate(void) {
+    ns_boot();
+    char good[65], resp[512], b[80], path[300];
+    int fd = ns_connect_and_upload(good);
+    if (fd < 0) return;
+    ns_activate7(fd, "added_fn", ART_CAS, good, 0, resp, sizeof(resp));
+    snprintf(path, sizeof(path), "OK %s", HOT_IMPL_HEX);
+    CHECK(strcmp(resp, path) == 0, "replay phase 1: the direct ACTIVATE7 of added_fn answers OK");
+    if (strcmp(resp, path) != 0) fprintf(stderr, "    got: %s\n", resp);
+    CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 1, "replay phase 1: SLOTS added:1");
+    ns_base_field(fd, b);
+    ns_base_path(path, sizeof(path));
+    FILE *f = fopen(path, "w");
+    if (f) { fputs(b, f); fclose(f); }
+    CHECK(f && b[0], "replay phase 1: the base digest recorded");
+    close(fd);
+}
+static void ph_ns_replayed(void) {
+    ns_boot();
+    int fd = connect_sock(SOCK_PATH);
+    CHECK(fd >= 0, "replay phase 2: connected");
+    if (fd < 0) return;
+    char v[8192], resp[512], b[80], b1[80] = "", path[300];
+    restore_versions(fd, v, sizeof(v), "VERSIONS_DETAIL");
+    CHECK(strstr(v, "RESTORED entries:1 skipped:0 mode:replayed ") != NULL,
+          "replay phase 2: RESTORED ... mode:replayed");
+    if (!strstr(v, "RESTORED entries:1 skipped:0 mode:replayed ")) fprintf(stderr, "    got:\n%s", v);
+    CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 1, "replay phase 2: SLOTS added:1");
+    CHECK(strstr(resp, " images:1") != NULL, "replay phase 2: the replayed image is counted");
+    ns_base_field(fd, b);
+    ns_base_path(path, sizeof(path));
+    FILE *f = fopen(path, "r");
+    if (f) { if (!fgets(b1, sizeof(b1), f)) b1[0] = '\0'; fclose(f); }
+    CHECK(b[0] && strcmp(b, b1) == 0, "replay phase 2: NODE_STATE base: is phase 1's");
+    CHECK(call_current("added_fn") == 7, "replay phase 2: added_fn runs the patch's code");
+    close(fd);
+}
+static void ph_ns_replay_limited(void) {
+    g_ns_limit_to_count = 1;
+    ns_boot();
+    int fd = connect_sock(SOCK_PATH);
+    CHECK(fd >= 0, "replay limit: connected");
+    if (fd < 0) return;
+    char resp[512];
+    CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 0, "replay limit: nothing registered");
+    close(fd);
+}
+static int ns_state_mentions(const char *needle) {
+    char key[65], path[600], line[8192];
+    topo_digest(SOCK_PATH, key);
+    snprintf(path, sizeof(path), "%s/.march/cas/hcr_state/%.16s/state", g_restore_home, key);
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    int found = 0;
+    while (fgets(line, sizeof(line), f)) if (strstr(line, needle)) found = 1;
+    fclose(f);
+    return found;
+}
+
+static void test_new_slots(void) {
+    ns_use_socket("main");
+    CHECK(run_phase(ph_ns_main) == 0, "new-slots: refusals, registration and listings");
+    ns_use_socket("images");
+    CHECK(run_phase(ph_ns_images) == 0, "new-slots: SLOTS counts distinct images");
+    ns_use_socket("limit");
+    CHECK(run_phase(ph_ns_slot_limit) == 0, "new-slots: the slot limit through a batch");
+    ns_use_socket("wait");
+    CHECK(run_phase(ph_ns_wait_retry) == 0, "new-slots: WAIT, then the retry registers");
+    ns_use_socket("replay");
+    CHECK(run_phase(ph_ns_replay_activate) == 0, "new-slots: register, then exit");
+    CHECK(run_phase(ph_ns_replayed) == 0, "new-slots: a restart replays the registration");
+    ns_use_socket("replaycap");
+    CHECK(run_phase(ph_ns_replay_activate) == 0, "new-slots: register, then exit (capacity)");
+    CHECK(ns_state_mentions("added_fn") == 1, "new-slots: the state file holds added_fn");
+    CHECK(run_phase(ph_ns_replay_limited) == 0, "new-slots: a restart without room");
+    CHECK(restore_audit_has("err_restore_slot_limit"), "new-slots: the replay failure is audited");
+    CHECK(ns_state_mentions("added_fn") == 0, "new-slots: the rewritten state file drops added_fn");
+}
+
 static void test_large_schema_response(void) {
     int fd = connect_sock(SOCK_PATH);
     CHECK(fd >= 0, "large schema client connects");
@@ -2043,7 +2468,7 @@ static void test_large_schema_response(void) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <keys_file> [policy|policy-all|restore]\n", argv[0]);
+        fprintf(stderr, "usage: %s <keys_file> [policy|policy-all|restore|schemas-restore|schemas-large|new-slots]\n", argv[0]);
         return 2;
     }
     if (!load_secret_key(argv[1])) {
@@ -2089,6 +2514,19 @@ int main(int argc, char **argv) {
         CHECK(run_phase(ph_schema_directory_sync_failure) == 74, "directory sync failure fail-stops without acknowledgement");
         test_schema_chain();
         return g_failed ? 1 : 0;
+    }
+    if (argc >= 3 && strcmp(argv[2], "new-slots") == 0) {
+        /* Every server lifetime is a forked child, as in restore. */
+        g_restore_home = home;
+        test_new_slots();
+        unlink(g_audit_path);
+        unlink(g_marker);
+        if (g_failed == 0) {
+            printf("test_reload_activate4_new_slots: all checks passed\n");
+            return 0;
+        }
+        fprintf(stderr, "test_reload_activate4_new_slots: %d check(s) failed\n", g_failed);
+        return 1;
     }
     if (argc >= 3 && strcmp(argv[2], "restore") == 0) {
         /* Nothing is started in this process: every server lifetime is a
