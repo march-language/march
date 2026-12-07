@@ -10,7 +10,8 @@
                                               GRANT_CAPS=<cap,...>: the operator's
                                               `--grant-cap`s (authorize a widening);
                                               ENTRY=<file>: the build's entry, for the
-                                              migration check an actor contract needs
+                                              migration check an actor contract needs;
+                                              NO_NEW_SLOTS=1: --no-new-slots (also for release)
       hcr_deploy policy <project root> <pool> <.hcr_manifest>
                                               the node policy `forge host init` writes
                                               for <pool> (Host_init.policy_text): its
@@ -118,6 +119,9 @@ let probe_release ~sk ~seq ~topology =
 
 let now_ms () = int_of_float (Unix.gettimeofday () *. 1000.)
 
+(* NO_NEW_SLOTS=1: `forge deploy hot --no-new-slots` (deploy, release). *)
+let no_new_slots = Sys.getenv_opt "NO_NEW_SLOTS" = Some "1"
+
 (* A write the way an attacker sends it: the line and the body at once,
    without waiting for READY or AUTH. The verdict: "OK" when the server took
    it, "refused (<why>)" otherwise. *)
@@ -157,7 +161,7 @@ let () =
            March_forge.Cmd_deploy_hot.run ~tunnel:false ~ssh_host:"local" ~remote_socket:socket
              ~signing_pubkey:pk ~sk ~manifest ~so_path:so ~old_schemas_path:old_schemas
              ~new_schemas_path:(so ^ ".schemas.json") ~old_manifest_path:old_manifest ~grant_caps
-             ?entry_path:(Sys.getenv_opt "ENTRY") ()
+             ?entry_path:(Sys.getenv_opt "ENTRY") ~new_slots:(not no_new_slots) ()
          with Failure m -> Error m | Unix.Unix_error (e, _, _) -> Error (Unix.error_message e)
        in
        (match r with
@@ -202,7 +206,8 @@ let () =
                             hb_new_schemas = so ^ ".schemas.json" } ];
                   topology_body; push_topology; canary = geti "CANARY" 0; canary_window_ms = geti "CANARY_MS" 2000;
                   rest_window_ms = geti "REST_MS" 0; work_dir = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "hcr_release_%d" (Unix.getpid ()));
-                  entry_path = ""; grant_caps = []; follow_s = float_of_int (geti "FOLLOW_S" 120) } in
+                  entry_path = ""; grant_caps = []; follow_s = float_of_int (geti "FOLLOW_S" 120);
+                  new_slots = not no_new_slots } in
        (match March_forge.Cluster_deploy.run sp with
         | Ok report -> print_string report
         | Error m -> prerr_endline ("hcr_deploy: " ^ m); exit 1))

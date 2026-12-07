@@ -288,6 +288,246 @@ let unslotted_carriers ~(registered : string -> bool) ~(prior : manifest option)
 let is_legacy_manifest (m : manifest) : bool =
   not (List.exists (fun fm -> fm.fn_has_caps) m.functions)
 
+(* ─── Registering new slots at deploy (HCR ABI 6) ────────────────────────────
+
+   A node running HCR ABI 6 registers a dispatch slot for a function it has
+   none for when an ACTIVATE7 names it and the patch image declares it in
+   its __march_hcr_sigs table (runtime/march_reload.c, activate_items).  Only
+   ACTIVATE7 registers (it signs the image's bytes); every older verb answers
+   [ERR unknown_name].  A registered function's running callers still hold
+   their own copy of it, so the slots that reach it through unslotted code
+   are activated with it (its carriers), exactly as for a function shipped
+   inside its callers. *)
+
+(** The functions one node's deploy activates, and why. *)
+type activation = {
+  changed        : fn_manifest list;       (** the node has a slot; hash differs *)
+  registered_now : fn_manifest list;       (** no slot on the node; in manifest.slots *)
+  carriers       : (string * string) list; (** (carrier, via) *)
+  unreachable    : fn_manifest list;       (** no slot, not registered: ships in callers *)
+}
+
+(** The server's MARCH_MAX_BATCH (runtime/march_reload.c): one batch, and so
+    one deploy, activates at most this many functions. *)
+let max_batch = 256
+
+(** Will [run] send ACTIVATE7 for [m]?  Not for a legacy manifest (no caps=
+    fields: ACTIVATE3) nor under --no-cap-gate (ACTIVATE3); only ACTIVATE7
+    registers a slot, so neither registers anything. *)
+let chooses_activate7 ~(no_cap_gate : bool) (m : manifest) : bool =
+  (not (is_legacy_manifest m)) && not no_cap_gate
+
+(** [activation_set ~new_slots ~declared ~registered ~slot_hash ~prior m]:
+    what a deploy of [m] activates on a node whose slots are [registered]
+    (each running [slot_hash n]).  [prior] is the manifest of what runs.
+
+    [new_slots] false: the carrier path (--no-new-slots, a retry after
+    [ERR slot_...], or a deploy that will not send ACTIVATE7): nothing is
+    registered, and the result is today's ([unslotted_carriers]).
+    [declared n]: the image's __march_hcr_sigs has a line for [n]; only those
+    are registered.  The manifest's [# slots] set can name a generated
+    function with no emitted definition, which the node would refuse.
+
+    A function registered now is registered whatever its hash in [prior]:
+    the node has no slot for it, and its running callers each carry a copy,
+    so they are activated with it.  [unreachable] are the functions the node
+    has no slot for and this deploy does not register that changed since
+    [prior] (all of them without it); they reach the node only inside their
+    carriers. *)
+let activation_set ~(new_slots : bool) ~(declared : string -> bool) ~(registered : string -> bool)
+    ~(slot_hash : string -> string) ~(prior : manifest option) (m : manifest) : activation =
+  let slot_set = Hashtbl.create 64 in
+  List.iter (fun n -> Hashtbl.replace slot_set n ()) (Option.value ~default:[] m.slots);
+  let changed = List.filter (fun f -> registered f.fn_name && slot_hash f.fn_name <> f.fn_impl_hash) m.functions in
+  let registered_now =
+    if not new_slots then []
+    else List.filter (fun f ->
+        not (registered f.fn_name) && Hashtbl.mem slot_set f.fn_name && declared f.fn_name) m.functions
+  in
+  let now = Hashtbl.create 16 in
+  List.iter (fun f -> Hashtbl.replace now f.fn_name ()) registered_now;
+  let reg n = registered n || Hashtbl.mem now n in
+  let prior_hash = Hashtbl.create 1024 in
+  Option.iter (fun p -> List.iter (fun f -> Hashtbl.replace prior_hash f.fn_name f.fn_impl_hash) p.functions) prior;
+  let changed_since_prior f =
+    match Hashtbl.find_opt prior_hash f.fn_name with Some h -> h <> f.fn_impl_hash | None -> true in
+  let unreachable =
+    List.filter (fun f -> not (reg f.fn_name) && changed_since_prior f) m.functions in
+  (* The carriers of what is registered now (whatever changed), then those of
+     what ships inside its callers (what changed); the walk stops at a slot
+     registered now too, which is in the batch. *)
+  let callers = Hashtbl.create 1024 in
+  List.iter (fun f -> Hashtbl.replace callers f.fn_name f.fn_callers) m.functions;
+  let carriers_of fname =
+    let seen = Hashtbl.create 16 and out = ref [] in
+    let rec up = function
+      | [] -> ()
+      | n :: rest when Hashtbl.mem seen n -> up rest
+      | n :: rest ->
+        Hashtbl.replace seen n ();
+        if reg n then (out := n :: !out; up rest)
+        else up (Option.value ~default:[] (Hashtbl.find_opt callers n) @ rest)
+    in
+    up (Option.value ~default:[] (Hashtbl.find_opt callers fname));
+    List.map (fun c -> (c, fname)) !out
+  in
+  let in_batch = Hashtbl.create 64 in
+  List.iter (fun f -> Hashtbl.replace in_batch f.fn_name ()) (changed @ registered_now);
+  let carriers =
+    List.concat_map (fun f -> carriers_of f.fn_name) registered_now
+    @ unslotted_carriers ~registered:reg ~prior m
+    |> List.filter (fun (c, _) -> not (Hashtbl.mem in_batch c))
+    |> List.sort_uniq compare
+  in
+  { changed; registered_now; carriers; unreachable }
+
+(** The distinct functions [a] activates. *)
+let activation_names (a : activation) : string list =
+  List.sort_uniq String.compare
+    (List.map (fun f -> f.fn_name) (a.changed @ a.registered_now) @ List.map fst a.carriers)
+
+(** Refuse, before anything is sent, a deploy that one batch cannot hold.
+    [fallback] is the same deploy on the carrier path (no registrations):
+    --no-new-slots is suggested only when it would fit.  Without it, the
+    carriers that exist only for a registration are left out. *)
+let check_batch ?(fallback : activation option) (a : activation) : (unit, string) result =
+  let n = List.length (activation_names a) in
+  if n <= max_batch then Ok ()
+  else begin
+    let without =
+      match fallback with
+      | Some f -> List.length (activation_names f)
+      | None ->
+        let regs = List.map (fun f -> f.fn_name) a.registered_now in
+        List.length (activation_names
+                       { a with registered_now = [];
+                                carriers = List.filter (fun (_, via) -> not (List.mem via regs)) a.carriers })
+    in
+    let advice =
+      if a.registered_now <> [] && without <= max_batch then "Deploy with --no-new-slots, or by restart."
+      else "Deploy by restart."
+    in
+    Error (Printf.sprintf "this deploy activates %d functions; one batch holds %d. %s" n max_batch advice)
+  end
+
+(** The remedy for a node's refusal to register ([ERR slot_limit <used>
+    <max>] / [ERR slot_alloc]); [None] for any other answer.  [`Ssh]: forge
+    retries that node on the carrier path itself.  [`Cluster]: the signed
+    lines were relayed as recorded, so the operator redeploys. *)
+let slot_refusal_message ~(backend : [ `Ssh | `Cluster ]) ~(node : string) ~(env : string) ~(names : string list)
+    (resp : string) : string option =
+  let compact = "forge deploy --compact" ^ (if env = "" then "" else " --env " ^ env) in
+  let what = match names with [] -> "new functions" | ns -> String.concat ", " ns in
+  let remedy =
+    match backend with
+    | `Ssh ->
+      Printf.sprintf "Retrying without new slots (the function ships inside its callers); run %s to free them." compact
+    | `Cluster -> Printf.sprintf "Redeploy with --no-new-slots, or run %s." compact
+  in
+  match String.split_on_char ' ' (String.trim resp) with
+  | "ERR" :: "slot_limit" :: rest ->
+    let max = match rest with [ _; m ] -> m | _ -> "the" in
+    Some (Printf.sprintf "node %s cannot register %s: all %s function slots are in use. Nothing was changed. %s"
+            node what max remedy)
+  | "ERR" :: w :: _ when String.length w >= 5 && String.sub w 0 5 = "slot_" ->
+    Some (Printf.sprintf "node %s is out of memory for new function slots. Nothing was changed. %s" node remedy)
+  | _ -> None
+
+let is_hex64 s =
+  String.length s = 64 && String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) s
+
+(** The file offset of virtual address [addr] in the image [data]: through
+    its PT_LOAD program headers (ELF64, little-endian) or its LC_SEGMENT_64
+    commands (Mach-O 64); [addr] itself for any other format (a dylib's
+    __TEXT segment starts at address 0, offset 0). *)
+let image_offset (data : string) (addr : int) : int option =
+  let len = String.length data in
+  let u16 o = if o + 2 <= len then Some (String.get_uint16_le data o) else None in
+  let u32 o = if o + 4 <= len then Some (Int32.to_int (String.get_int32_le data o) land 0xffffffff) else None in
+  let u64 o = if o + 8 <= len then Some (Int64.to_int (String.get_int64_le data o)) else None in
+  let ( let* ) = Option.bind in
+  let in_seg ~vaddr ~size ~off = if addr >= vaddr && addr < vaddr + size then Some (addr - vaddr + off) else None in
+  if len >= 64 && String.sub data 0 4 = "\127ELF" && data.[4] = '\002' && data.[5] = '\001' then begin
+    let* phoff = u64 0x20 in
+    let* phentsize = u16 0x36 in
+    let* phnum = u16 0x38 in
+    let rec go i =
+      if i >= phnum then None
+      else
+        let h = phoff + (i * phentsize) in
+        match u32 h, u64 (h + 8), u64 (h + 16), u64 (h + 32) with
+        | Some 1, Some off, Some vaddr, Some filesz ->
+          (match in_seg ~vaddr ~size:filesz ~off with Some o -> Some o | None -> go (i + 1))
+        | _ -> go (i + 1)
+    in
+    go 0
+  end else if len >= 32 && u32 0 = Some 0xfeedfacf then begin
+    let* ncmds = u32 16 in
+    let rec go i at =
+      if i >= ncmds then None
+      else
+        let* cmd = u32 at in
+        let* size = u32 (at + 4) in
+        let found =
+          if cmd = 0x19 then
+            match u64 (at + 24), u64 (at + 40), u64 (at + 48) with
+            | Some vaddr, Some off, Some filesz -> in_seg ~vaddr ~size:filesz ~off
+            | _ -> None
+          else None
+        in
+        match found with Some o -> Some o | None -> if size = 0 then None else go (i + 1) (at + size)
+    in
+    go 0 32
+  end else Some addr
+
+(** The names in an image's __march_hcr_sigs table, read from the .so file.
+
+    The table is one NUL-terminated string of ["<name> <64 hex>\n"] lines
+    (lib/tir/llvm_toplevel.ml). [nm] gives the symbol's address (as
+    [so_exports_symbol] asks it: [-D] for ELF, [-g] for Mach-O, whose leading
+    underscore is accepted), the image's segments give its offset, and the
+    string there must be made of such lines only. Read from the bytes, never
+    by loading the image (its constructors, its references into the runtime).
+    An image with no table (an older ABI) or an empty one gives [Ok []]:
+    nothing is registered, the carrier path. *)
+let so_declared_slots (path : string) : (string list, string) result =
+  match In_channel.with_open_bin path In_channel.input_all with
+  | exception Sys_error m -> Error m
+  | data ->
+    let nm_out =
+      let cmd = Printf.sprintf "{ nm -D %s 2>/dev/null; nm -g %s 2>/dev/null; }"
+          (Filename.quote path) (Filename.quote path) in
+      let ic = Unix.open_process_in cmd in
+      let out = In_channel.input_all ic in
+      ignore (Unix.close_process_in ic);
+      out
+    in
+    let addr =
+      List.find_map (fun l ->
+          match List.filter (( <> ) "") (String.split_on_char ' ' (String.trim l)) with
+          | [ a; _; ("__march_hcr_sigs" | "___march_hcr_sigs") ] -> int_of_string_opt ("0x" ^ a)
+          | _ -> None)
+        (String.split_on_char '\n' nm_out)
+    in
+    match addr with
+    | None -> Ok []
+    | Some a ->
+      match image_offset data a with
+      | None -> Error (Printf.sprintf "%s: __march_hcr_sigs (address 0x%x) is in no segment of the file" path a)
+      | Some off when off < 0 || off >= String.length data ->
+        Error (Printf.sprintf "%s: __march_hcr_sigs (address 0x%x) is outside the file" path a)
+      | Some off ->
+        let stop = Option.value ~default:(String.length data) (String.index_from_opt data off '\000') in
+        let tbl = String.sub data off (stop - off) in
+        let lines = List.filter (( <> ) "") (String.split_on_char '\n' tbl) in
+        let names = List.map (fun l ->
+            match String.split_on_char ' ' l with
+            | [ n; h ] when n <> "" && is_hex64 h -> Some n
+            | _ -> None) lines in
+        if (tbl = "" || tbl.[String.length tbl - 1] = '\n') && List.for_all Option.is_some names then
+          Ok (List.sort_uniq String.compare (List.filter_map Fun.id names))
+        else Error (Printf.sprintf "%s: __march_hcr_sigs is not a slot table" path)
+
 (** [fn_cap_root own_caps] — per-function cap_root, matching byte-for-byte the
     server's recompute recipe in runtime/march_reload.c's compute_cap_root:
     split → sort_uniq → march_cap_normalize → join "\n" → blake3. Mirrored
@@ -1538,11 +1778,24 @@ let deploy_connected (_conn : conn) ~signing_pubkey:_ ~sk:_ ~manifest:_
 (** [tunnel] (default): reach [remote_socket] on [ssh_host] through an ssh
     tunnel. [~tunnel:false]: [remote_socket] is a socket on this machine,
     connected to directly ([forge test --upgrade-from]'s local processes);
-    [ssh_host] is then only a label. *)
-let run ?(tunnel = true) ~ssh_host ~remote_socket ~signing_pubkey ~sk ~manifest ~so_path
+    [ssh_host] is then only a label.
+
+    [new_slots] (default true): register the functions this build has a slot
+    for and the node has none ([activation_set]); false is --no-new-slots,
+    the carrier path. It is forced false when this deploy will not send
+    ACTIVATE7 ([chooses_activate7]). A node that refuses to register
+    ([ERR slot_limit], [ERR slot_alloc]: nothing changed) is deployed again
+    on the carrier path. [env] names the environment in the remedy text. *)
+let rec run ?(tunnel = true) ~ssh_host ~remote_socket ~signing_pubkey ~sk ~manifest ~so_path
     ?(old_schemas_path="") ?(new_schemas_path="") ?(entry_path="")
     ?(old_manifest_path="") ?(provided_epoch=0) ?(grant_caps=([] : string list))
-    ?(no_cap_gate=false) ?(accept_unproved=([] : string list)) ?(drop=([] : string list)) () =
+    ?(no_cap_gate=false) ?(accept_unproved=([] : string list)) ?(drop=([] : string list))
+    ?(new_slots = true) ?(env = "") ?(carrier_why = "") () =
+  (* Set when the node refused to register (ERR slot_...); [run] then
+     deploys again with [new_slots] false. *)
+  let slot_refused : string option ref = ref None in
+  let registering : string list ref = ref [] in
+  let result =
   without_sigpipe @@ fun () ->
   let new_schemas_path = if new_schemas_path = "" then so_path ^ ".schemas.json"
     else new_schemas_path in
@@ -1629,44 +1882,80 @@ let run ?(tunnel = true) ~ssh_host ~remote_socket ~signing_pubkey ~sk ~manifest 
         end
       in
 
-      (* 4. Set-diff: functions where new impl_hash ≠ current *)
-      let not_registered = List.filter (fun fm ->
-        not (Hashtbl.mem slot_map fm.fn_name)
-      ) manifest.functions in
+      (* 4. Set-diff: the functions whose slot runs another impl_hash, the
+         ones this deploy registers (new since the node's last restart), and
+         the running slots that carry either kind of new function
+         ([activation_set]). *)
+      let prior =
+        if old_manifest_path <> "" && Sys.file_exists old_manifest_path then
+          Result.to_option (parse_manifest old_manifest_path)
+        else None
+      in
+      let registered = Hashtbl.mem slot_map in
+      let slot_hash n =
+        match Hashtbl.find_opt slot_map n with Some s -> s.slot_impl_hash | None -> "" in
+      (* Only ACTIVATE7 registers (D7a): not for a legacy manifest, nor
+         under --no-cap-gate. *)
+      let activate7 = chooses_activate7 ~no_cap_gate manifest in
+      let new_slots = new_slots && activate7 in
+      let carrier_path_why =
+        if carrier_why <> "" then carrier_why
+        else if not activate7 && no_cap_gate then "--no-cap-gate"
+        else if not activate7 then "legacy manifest"
+        else "--no-new-slots" in
+      let declared =
+        let candidates = List.exists (fun fm ->
+            not (registered fm.fn_name)
+            && List.mem fm.fn_name (Option.value ~default:[] manifest.slots)) manifest.functions in
+        if not (new_slots && candidates) then fun _ -> false
+        else match so_declared_slots so_path with
+          | Ok names ->
+            let t = Hashtbl.create 64 in
+            List.iter (fun n -> Hashtbl.replace t n ()) names;
+            Hashtbl.mem t
+          | Error m ->
+            Printf.printf "NOTE: cannot read the patch's slot table (%s): new functions ship inside their callers\n%!" m;
+            fun _ -> false
+      in
+      let act = activation_set ~new_slots ~declared ~registered ~slot_hash ~prior manifest in
+      let fallback =
+        if act.registered_now = [] then act
+        else activation_set ~new_slots:false ~declared ~registered ~slot_hash ~prior manifest in
+      (match check_batch ~fallback act with
+       | Ok () -> ()
+       | Error m -> Unix.close fd; failwith m);
+      registering := List.map (fun fm -> fm.fn_name) act.registered_now;
+      if act.registered_now <> [] then
+        Printf.printf "registering %d new function(s): %s\n%!" (List.length act.registered_now)
+          (String.concat ", " !registering);
+      let not_registered = act.unreachable in
       if not_registered <> [] then begin
-        Printf.printf "NOTE: %d function(s) are new and require a server restart to register:\n"
-          (List.length not_registered);
+        if new_slots then
+          Printf.printf "NOTE: %d function(s) have no slot on the node and are not registered; \
+                         they ship inside their callers:\n" (List.length not_registered)
+        else
+          Printf.printf "NOTE: %d function(s) are new; they ship inside their callers (%s):\n"
+            (List.length not_registered) carrier_path_why;
         List.iter (fun fm -> Printf.printf "  %s\n" fm.fn_name) not_registered
       end;
-      let changed_slots = List.filter (fun fm ->
-        match Hashtbl.find_opt slot_map fm.fn_name with
-        | None -> false  (* new function — needs restart, not a hot deploy *)
-        | Some slot -> slot.slot_impl_hash <> fm.fn_impl_hash
-      ) manifest.functions in
-      (* Callers that carry a changed function the server has no slot for
-         (see [unslotted_carriers]), activated though their own hash is the
+      let changed_slots = act.changed in
+      let registered_now = act.registered_now in
+      (* Callers that carry a function the server has no slot for (see
+         [unslotted_carriers]), activated though their own hash is the
          running one. *)
-      let carriers =
-        let prior =
-          if old_manifest_path <> "" && Sys.file_exists old_manifest_path then
-            Result.to_option (parse_manifest old_manifest_path)
-          else None
-        in
-        unslotted_carriers ~registered:(Hashtbl.mem slot_map) ~prior manifest
-        |> List.filter (fun (c, _) ->
-             not (List.exists (fun fm -> fm.fn_name = c) changed_slots))
-      in
+      let carriers = act.carriers in
       List.iter (fun (c, via) ->
           Printf.printf "NOTE: redeploying %s: it carries %s, which has no slot in the running build\n" c via)
         carriers;
       let to_activate = List.filter (fun fm ->
-          List.memq fm changed_slots || List.mem_assoc fm.fn_name carriers)
+          List.memq fm changed_slots || List.memq fm registered_now || List.mem_assoc fm.fn_name carriers)
           manifest.functions
       in
+      let born fm = List.memq fm registered_now in
 
       if to_activate = [] then begin
         if not_registered <> [] then
-          Printf.printf "No hot-deployable changes detected (new functions require a restart).\n%!"
+          Printf.printf "No hot-deployable changes detected (the new functions have no running caller to carry them; a restart delivers them).\n%!"
         else
           Printf.printf "No changes detected — server is already up to date.\n%!";
         Unix.close fd;
@@ -2118,6 +2407,10 @@ let run ?(tunnel = true) ~ssh_host ~remote_socket ~signing_pubkey ~sk ~manifest 
               if flen > dlen && String.sub fm.fn_name (flen - dlen) dlen = dispatch_suffix
                  && msgs_changed (String.sub fm.fn_name 0 (flen - dlen))
               then migrate_required lor 2 else migrate_required in
+            (* A function registered now has no earlier state or messages to
+               migrate (the node refuses a born unit with a migrate flag,
+               ERR bad_migrate). *)
+            let migrate_required = if born fm then 0 else migrate_required in
             (* Protocol v3/v4: migrate_required is also signed so it can't be
                forged between the signature and the server.
 
@@ -2133,7 +2426,7 @@ let run ?(tunnel = true) ~ssh_host ~remote_socket ~signing_pubkey ~sk ~manifest 
             let callers_sorted = List.sort String.compare fm.fn_callers in
             let callers_csv = String.concat "," callers_sorted in
             let epoch_n = if hcr_epoch > 0 then hcr_epoch else 0 in
-            let use_activate4 = (not (is_legacy_manifest manifest)) && not no_cap_gate in
+            let use_activate4 = activate7 in
             if not use_activate4 && (not (is_legacy_manifest manifest)) && no_cap_gate then
               Printf.printf
                 "  NOTE: %s — --no-cap-gate forces legacy ACTIVATE3 (capability admission skipped)\n%!"
@@ -2202,6 +2495,10 @@ let run ?(tunnel = true) ~ssh_host ~remote_socket ~signing_pubkey ~sk ~manifest 
                   "  FAILED %s: %s — deploy rejected by node capability policy\n%!"
                   fm.fn_name resp;
                 incr failed
+              end else if String.length resp >= 9 && String.sub resp 0 9 = "ERR slot_" then begin
+                Printf.eprintf "  FAILED %s: %s\n%!" fm.fn_name resp;
+                slot_refused := Some resp;
+                incr failed
               end else begin
                 Printf.eprintf "  FAILED %s: %s\n%!" fm.fn_name
                   (Option.value (describe_release_refusal resp) ~default:resp);
@@ -2257,6 +2554,8 @@ let run ?(tunnel = true) ~ssh_host ~remote_socket ~signing_pubkey ~sk ~manifest 
                    Printf.eprintf
                      "  refused: %s's new migrate_state fails on its live state (%s); \
                       nothing was activated\n%!" actor (String.concat " " rest)
+                 | "ERR" :: w :: _ when String.length w >= 5 && String.sub w 0 5 = "slot_" ->
+                   slot_refused := Some commit_resp
                  | _ -> ());
                 failed := !activated  (* mark all as failed *)
               end
@@ -2283,6 +2582,17 @@ let run ?(tunnel = true) ~ssh_host ~remote_socket ~signing_pubkey ~sk ~manifest 
       Error (Printf.sprintf "%s: %s" fn (Unix.error_message e))))
   in
   result
+  in
+  match !slot_refused with
+  | Some resp when new_slots ->
+    let msg =
+      Option.value ~default:resp
+        (slot_refusal_message ~backend:`Ssh ~node:ssh_host ~env ~names:!registering resp) in
+    Printf.eprintf "%s\n%!" msg;
+    run ~tunnel ~ssh_host ~remote_socket ~signing_pubkey ~sk ~manifest ~so_path ~old_schemas_path
+      ~new_schemas_path ~entry_path ~old_manifest_path ~provided_epoch ~grant_caps ~no_cap_gate
+      ~accept_unproved ~drop ~new_slots:false ~env ~carrier_why:"the node could not register them" ()
+  | _ -> result
 
 (* ─── Status: VERSIONS_DETAIL dashboard ─────────────────────────────────── *)
 
@@ -2610,7 +2920,7 @@ let no_pool_gate : pool_gate = fun _ ~env:_ -> Ok (fun () -> ())
     a remote Linux host) to be deployed without a local rebuild. *)
 let deploy ?(output="") ?(so="") ?(old_schemas="") ?(grant_caps=([] : string list)) ?(no_cap_gate=false)
     ?(accept_unproved=([] : string list)) ?(drop=([] : string list))
-    ?(pool_gate = no_pool_gate) ?target ?module_prefix ()
+    ?(pool_gate = no_pool_gate) ?target ?module_prefix ?(new_slots = true) ()
     : (unit, string) result =
   (* Load project *)
   match Project.load () with
@@ -2698,7 +3008,7 @@ let deploy ?(output="") ?(so="") ?(old_schemas="") ?(grant_caps=([] : string lis
                   ~old_manifest_path:prev_manifest_path
                   ~grant_caps
                   ~no_cap_gate
-                  ~accept_unproved ~drop
+                  ~accept_unproved ~drop ~new_slots
                   ()
               in
               (* After successful deploy, save new schemas as the baseline for next time *)
@@ -2751,7 +3061,7 @@ let ping_server ~ssh_host ~remote_socket : bool =
 let deploy_one ?(tunnel = true) ~(host : Hosts.host) ~sk ~manifest ~so_path
     ~old_schemas_path ~new_schemas_path ?(entry_path="") ?(old_manifest_path="")
     ?(provided_epoch=0) ?(grant_caps=([] : string list)) ?(no_cap_gate=false)
-    ?(accept_unproved=([] : string list)) ?(drop=([] : string list)) ()
+    ?(accept_unproved=([] : string list)) ?(drop=([] : string list)) ?(new_slots = true) ?(env = "") ()
     : (int, string) result =
   let label = Printf.sprintf "%s [%s]" host.Hosts.ssh host.Hosts.name in
   Printf.printf "\n── %s\n%!" label;
@@ -2764,7 +3074,7 @@ let deploy_one ?(tunnel = true) ~(host : Hosts.host) ~sk ~manifest ~so_path
     ~provided_epoch
     ~grant_caps
     ~no_cap_gate
-    ~accept_unproved ~drop
+    ~accept_unproved ~drop ~new_slots ~env
     ()
 
 let save_schemas_baseline ~new_schemas_path ~prev_schemas_path =
@@ -2787,7 +3097,8 @@ let save_schemas_baseline ~new_schemas_path ~prev_schemas_path =
     - [timeout_ms]: canary health-check window in milliseconds (default 30 000). *)
 let deploy_env ?(output="") ?(so="") ?(old_schemas="") ?(env="") ?(canary=0) ?(timeout_ms=30000)
     ?(grant_caps=([] : string list)) ?(no_cap_gate=false) ?(pool_gate = no_pool_gate)
-    ?(accept_unproved=([] : string list)) ?(drop=([] : string list)) ?target ?module_prefix ()
+    ?(accept_unproved=([] : string list)) ?(drop=([] : string list)) ?target ?module_prefix
+    ?(new_slots = true) ()
     : (unit, string) result =
   match Project.load () with
   | Error m -> Error m
@@ -2881,7 +3192,8 @@ let deploy_env ?(output="") ?(so="") ?(old_schemas="") ?(env="") ?(canary=0) ?(t
                 deploy_one ~host ~sk ~manifest ~so_path:so_path2
                   ~old_schemas_path:(if old_schemas = "" then prev_schemas_path else old_schemas)
                   ~new_schemas_path ~entry_path ~old_manifest_path:prev_manifest_path
-                  ~provided_epoch:shared_epoch ~grant_caps ~no_cap_gate ~accept_unproved ~drop ()
+                  ~provided_epoch:shared_epoch ~grant_caps ~no_cap_gate ~accept_unproved ~drop
+                  ~new_slots ~env ()
               in
               (* Every host, each reported; one after another (Hosts.run_on). *)
               let simultaneous_deploy hosts = Hosts.run_on ~strategy:`All hosts deploy_step in

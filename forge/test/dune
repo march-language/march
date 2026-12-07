@@ -308,9 +308,12 @@
 ; test_deploy_plan.ml: `forge deploy --plan`'s classification
 ; (Deploy_plan.classify) on fixture pairs, one per branch, and the six-block
 ; rendering (distributed-deploys build step 10b). In-process, no toolchain.
+; test/hcr_stub.so: the reload test's stub patch, whose __march_hcr_sigs
+; table Cmd_deploy_hot.so_declared_slots reads (found exe-relative).
 (test
  (name test_deploy_plan)
  (modules test_deploy_plan)
+ (deps ../../test/hcr_stub.so)
  (libraries march_forge march_ast march_desugar march_errors alcotest str unix))
 
 ; test_deploy_e2e.ml: `forge host init`, `forge deploy` and `forge deploy

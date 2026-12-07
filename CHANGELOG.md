@@ -19,6 +19,18 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Added
+
+- **`forge deploy hot` registers functions that are new since the server's last restart.**
+  A new slot function the patch declares gets its own dispatch slot at deploy
+  (`registering N new function(s): ...`), and its running callers are redeployed with it; it no
+  longer needs a restart or ships only inside its callers. `--no-new-slots` (on `forge deploy hot`
+  and `forge deploy`) keeps the old carrier path. A node whose slot table is full
+  (`ERR slot_limit`) or out of memory (`ERR slot_alloc`) changes nothing, and forge retries it on
+  the carrier path and suggests `forge deploy --compact`; through the control plane the release
+  step halts with that advice. A deploy that activates more than 256 functions (one batch) is
+  refused before anything is sent.
+
 ### Changed
 
 - **Hot-reload ABI 6: a patch image re-resolves its slot ids by name on request.** A

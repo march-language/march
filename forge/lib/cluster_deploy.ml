@@ -318,6 +318,7 @@ type spec = {
   entry_path : string;
   grant_caps : string list;
   follow_s : float;              (** how long to follow the rollout *)
+  new_slots : bool;              (** register functions new since the nodes' restart; false: --no-new-slots *)
 }
 
 let write_tmp dir name data =
@@ -391,7 +392,7 @@ let build_release (sp : spec) ~(head : status) : (Control_release.t, string) res
           record_hot ~dir ~seq ~sk:sp.sk ~pubkey:sp.pubkey
             ~old_manifest_path:(restrict_manifest ~slots ~dir hb.hb_old_manifest) ~manifest:hb.hb_manifest ~so_path:hb.hb_so
             ~old_schemas_path:hb.hb_old_schemas ~new_schemas_path:hb.hb_new_schemas ~entry_path:sp.entry_path
-            ~grant_caps:sp.grant_caps ()
+            ~grant_caps:sp.grant_caps ~new_slots:sp.new_slots ()
         in
         let steps =
           if sp.canary > 0 then begin
@@ -447,6 +448,31 @@ let render_status (s : status) : string =
 let step_of_decision (d : string) : int option =
   try Scanf.sscanf d "step %d:" (fun n -> Some n) with _ -> None
 
+(** What to do about a halt, when the decision says why: a node that could
+    not register a new function ([ERR slot_limit] / [ERR slot_alloc], design
+    D10) changed nothing, and a release relays the lines it recorded to every
+    node, so forge cannot retry that node on the carrier path itself. *)
+let halt_advice ~(env : string) (decision : string) : string =
+  let find sub =
+    let n = String.length decision and k = String.length sub in
+    let rec go i = if i + k > n then None else if String.sub decision i k = sub then Some i else go (i + 1) in
+    go 0
+  in
+  match find "ERR slot_" with
+  | None -> ""
+  | Some i ->
+    let resp = String.sub decision i (String.length decision - i) in
+    let node =
+      match find "HALTED on " with
+      | Some j ->
+        let rest = String.sub decision (j + 10) (String.length decision - j - 10) in
+        (match String.index_opt rest ':' with Some k -> String.sub rest 0 k | None -> rest)
+      | None -> "a node"
+    in
+    match Cmd_deploy_hot.slot_refusal_message ~backend:`Cluster ~node ~env ~names:[] resp with
+    | Some m -> "  " ^ m ^ "\n"
+    | None -> ""
+
 (** Poll STATUS until the release [seq] completes or halts, printing the
     leader's decision as it changes, each under the step it is about when
     [steps] describes them (a step's [Control_release.show_step]). A halted
@@ -460,7 +486,7 @@ let step_of_decision (d : string) : int option =
     [prepare] waits for a leader), and says who leads when one answers.
     [poll], [sleep] and [now] are STATUS, [Unix.sleepf] and the clock (a
     test passes its own). *)
-let follow ?(steps : Control_release.step list = []) ?(leader_wait_s = 120.) ?poll ?(sleep = Unix.sleepf)
+let follow ?(steps : Control_release.step list = []) ?(leader_wait_s = 120.) ?poll ?(sleep = Unix.sleepf) ?(env = "")
     ?(now = Unix.gettimeofday) (eps : endpoint list) ~(seq : int) ~(timeout_s : float)
   : (string, string) result =
   let poll = match poll with Some f -> f | None -> fun () -> status eps in
@@ -508,7 +534,8 @@ let follow ?(steps : Control_release.step list = []) ?(leader_wait_s = 120.) ?po
             List.iter (fun n -> Printf.printf "    note: %s\n%!" n) s.notes
           end;
           if s.state = "complete" then Ok (render_status s)
-          else if s.state = "halted" then Error (Printf.sprintf "the release halted: %s\n%s" s.decision (render_status s))
+          else if s.state = "halted" then
+            Error (Printf.sprintf "the release halted: %s\n%s%s" s.decision (render_status s) (halt_advice ~env s.decision))
           else (sleep 1.0; go None)
         end else if s.head_seq > seq then
           Error (Printf.sprintf "a newer release (%d) superseded this one before it finished" s.head_seq)
@@ -549,7 +576,7 @@ let send_and_follow (sp : spec) (release : Control_release.t) : (string, string)
    | _ -> ());
   let* resp = send_release sp.endpoints ~body in
   Printf.printf "release %d accepted (%s)\n%!" release.Control_release.seq resp;
-  follow ~steps:release.Control_release.steps sp.endpoints ~seq:release.Control_release.seq ~timeout_s:sp.follow_s
+  follow ~steps:release.Control_release.steps ~env:(if sp.env = "default" then "" else sp.env) sp.endpoints ~seq:release.Control_release.seq ~timeout_s:sp.follow_s
 
 (** The whole deploy: status, release, upload, send, follow. *)
 let run (sp : spec) : (string, string) result =

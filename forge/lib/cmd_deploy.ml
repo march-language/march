@@ -398,6 +398,7 @@ type opts = {
   timeout_ms : int;                     (** the canary window *)
   up_timeout : float;                   (** seconds a restarted node has to answer PING *)
   follow_s   : float;                   (** cluster backend: how long to follow a release *)
+  new_slots  : bool;                    (** register functions new since a node's restart; false: [--no-new-slots] *)
   confirm    : string -> bool;          (** asks the operator; [yes] skips it *)
 }
 
@@ -414,7 +415,7 @@ let ask_stdin prompt =
   end
 
 let default_opts = { yes = false; grant_caps = []; compact = false; canary = 0; timeout_ms = 30000; up_timeout = 60.;
-                     follow_s = 1800.; confirm = ask_stdin }
+                     follow_s = 1800.; new_slots = true; confirm = ask_stdin }
 
 let pool_of c name = List.find (fun (p : Topology.pool) -> p.pool_name = name) c.t.pools
 
@@ -662,7 +663,8 @@ let run_ssh c ~(opts : opts) : (string, string) result =
                   Cmd_deploy_hot.deploy_one ~tunnel:c.transport.tunnel ~host:n.sn ~sk:c.sk
                     ~manifest:a.a_manifest ~so_path:a.a_so
                     ~old_schemas_path:(schemas_file c pp.pp_build) ~new_schemas_path:a.a_schemas ~entry_path
-                    ~old_manifest_path:(manifest_file c pp.pp_build) ~provided_epoch:epoch ~grant_caps:opts.grant_caps ()
+                    ~old_manifest_path:(manifest_file c pp.pp_build) ~provided_epoch:epoch ~grant_caps:opts.grant_caps
+                    ~new_slots:opts.new_slots ?env:c.env ()
                 in
                 Ok ())
         in
@@ -827,7 +829,8 @@ let release_spec c ~(opts : opts) ~eps ~(artifacts : artifact list) ~n (pools : 
        topology_body = Topology.digest_text c.t; push_topology = topology; canary = opts.canary;
        canary_window_ms = opts.timeout_ms; rest_window_ms = 0;
        work_dir = release_scratch n;
-       entry_path = Result.value (Project.entry c.proj) ~default:""; grant_caps = opts.grant_caps; follow_s = opts.follow_s }
+       entry_path = Result.value (Project.entry c.proj) ~default:""; grant_caps = opts.grant_caps; follow_s = opts.follow_s;
+       new_slots = opts.new_slots }
 
 (** How the deploy is carried out on the cluster backend, for the plan. *)
 let render_segments c (segs : segment list) : string =

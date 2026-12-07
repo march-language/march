@@ -172,16 +172,33 @@ let test_hot_patch () =
    callee), so its running-slot callers carry it (2026-10-02,
    protocol_expand_contract: the contract changed `may_choose_later`, new in
    the expand, and `shop_phase`, its caller, kept the expand's copy). *)
+let with_callers cs f = { f with Cmd_deploy_hot.fn_callers = cs }
+
+(** The protocol_expand_contract shape: `may_choose_later` is a slot of this
+    build the running one (slots host_tick, shop, shop_phase) lacks; its
+    callers are `shop_phase` and a closure of `shop`. *)
+let shop_v2 ?(slots = [ "host_tick"; "may_choose_later"; "shop"; "shop_phase" ]) ?(shop_caps = [])
+    ?(mcl_caps = []) mcl =
+  { (manifest [ fm ~caps:shop_caps "shop" "s1" |> with_callers [ "$lam1$apply" ];
+                fm "$lam1$apply" "l1" |> with_callers [ "shop" ];
+                fm "shop_phase" "p1" |> with_callers [ "$lam1$apply"; "host_tick" ];
+                fm "host_tick" "h1";
+                fm ~caps:mcl_caps "may_choose_later" mcl |> with_callers [ "$lam1$apply"; "shop_phase" ] ])
+    with Cmd_deploy_hot.slots = Some slots }
+
+let shop_registered n = List.mem n [ "host_tick"; "shop"; "shop_phase" ]
+
+(** What a node running [m] answers for a slot's impl hash. *)
+let slot_hash_of (m : Cmd_deploy_hot.manifest) n =
+  match List.find_opt (fun (f : Cmd_deploy_hot.fn_manifest) -> f.fn_name = n) m.functions with
+  | Some f -> f.fn_impl_hash
+  | None -> ""
+
+let names (fs : Cmd_deploy_hot.fn_manifest list) = List.map (fun (f : Cmd_deploy_hot.fn_manifest) -> f.fn_name) fs
+
 let test_unslotted_carriers () =
-  let with_callers cs f = { f with Cmd_deploy_hot.fn_callers = cs } in
-  let v2 mcl =
-    { (manifest [ fm "shop" "s1" |> with_callers [ "$lam1$apply" ];
-                  fm "$lam1$apply" "l1" |> with_callers [ "shop" ];
-                  fm "shop_phase" "p1" |> with_callers [ "$lam1$apply"; "host_tick" ];
-                  fm "host_tick" "h1";
-                  fm "may_choose_later" mcl |> with_callers [ "$lam1$apply"; "shop_phase" ] ])
-      with Cmd_deploy_hot.slots = Some [ "host_tick"; "may_choose_later"; "shop"; "shop_phase" ] } in
-  let registered n = List.mem n [ "host_tick"; "shop"; "shop_phase" ] in
+  let v2 mcl = shop_v2 mcl in
+  let registered = shop_registered in
   let carriers ?prior m = Cmd_deploy_hot.unslotted_carriers ~registered ~prior m in
   let pairs = Alcotest.(list (pair string string)) in
   Alcotest.check pairs "changed since what runs: every running caller carries it"
@@ -199,6 +216,144 @@ let test_unslotted_carriers () =
   Alcotest.(check (list string)) "without # slots: undeliverable, a restart" [ "may_choose_later" ]
     (Deploy_plan.undeliverable ~slots:[ "host_tick"; "shop"; "shop_phase" ] ~changed:[ "may_choose_later" ]
        { (v2 "m2") with Cmd_deploy_hot.slots = None })
+
+(* ── registering new slots at deploy (HCR ABI 6, D7/D7a) ───────────────── *)
+
+let pairs = Alcotest.(list (pair string string))
+let strings = Alcotest.(list string)
+
+let activation ?(new_slots = true) ?(declared = fun _ -> true) ?(registered = shop_registered)
+    ?(running = shop_v2 "m1") ?prior m =
+  Cmd_deploy_hot.activation_set ~new_slots ~declared ~registered ~slot_hash:(slot_hash_of running) ~prior m
+
+let mcl_carriers = [ ("shop", "may_choose_later"); ("shop_phase", "may_choose_later") ]
+
+let test_registers_new_slot () =
+  List.iter (fun (what, prior) ->
+      let a = activation ?prior (shop_v2 "m1") in
+      Alcotest.check strings (what ^ ": registered now") [ "may_choose_later" ] (names a.registered_now);
+      Alcotest.check pairs (what ^ ": its running callers carry it") mcl_carriers a.carriers;
+      Alcotest.check strings (what ^ ": nothing changed") [] (names a.changed);
+      Alcotest.(check bool) (what ^ ": not unreachable") false (List.mem "may_choose_later" (names a.unreachable)))
+    [ ("the prior build has the same hash", Some (shop_v2 "m1"));
+      ("the prior build has another hash", Some (shop_v2 "m0"));
+      ("no prior build", None) ]
+
+let test_registered_is_ordinary () =
+  let registered n = shop_registered n || n = "may_choose_later" in
+  let a = activation ~registered ~prior:(shop_v2 "m1") (shop_v2 "m2") in
+  Alcotest.check strings "changed" [ "may_choose_later" ] (names a.changed);
+  Alcotest.check pairs "no carriers" [] a.carriers;
+  Alcotest.check strings "nothing registered" [] (names a.registered_now)
+
+let test_no_new_slots_is_today () =
+  let prior = shop_v2 "m1" and m = shop_v2 "m2" in
+  let a = activation ~new_slots:false ~prior m in
+  Alcotest.check strings "nothing registered" [] (names a.registered_now);
+  Alcotest.check strings "unreachable" [ "may_choose_later" ] (names a.unreachable);
+  Alcotest.check pairs "the carriers unslotted_carriers names"
+    (Cmd_deploy_hot.unslotted_carriers ~registered:shop_registered ~prior:(Some prior) m) a.carriers;
+  Alcotest.check pairs "which are its running callers" mcl_carriers a.carriers
+
+let test_not_a_slot_never_registered () =
+  let m = shop_v2 ~slots:[ "host_tick"; "shop"; "shop_phase" ] "m2" in
+  let a = activation ~prior:(shop_v2 "m1") m in
+  Alcotest.check strings "nothing registered" [] (names a.registered_now);
+  Alcotest.check strings "unreachable" [ "may_choose_later" ] (names a.unreachable)
+
+let test_undeclared_not_registered () =
+  let a = activation ~declared:(fun n -> n <> "may_choose_later") ~prior:(shop_v2 "m1") (shop_v2 "m2") in
+  Alcotest.check strings "nothing registered" [] (names a.registered_now);
+  Alcotest.check strings "unreachable" [ "may_choose_later" ] (names a.unreachable);
+  Alcotest.check pairs "its callers carry it" mcl_carriers a.carriers
+
+let test_no_activate7_no_registration () =
+  let m = shop_v2 "m1" in
+  let legacy = { m with Cmd_deploy_hot.functions =
+                          List.map (fun (f : Cmd_deploy_hot.fn_manifest) -> { f with fn_has_caps = false }) m.functions } in
+  Alcotest.(check bool) "a current manifest sends ACTIVATE7" true (Cmd_deploy_hot.chooses_activate7 ~no_cap_gate:false m);
+  Alcotest.(check bool) "--no-cap-gate does not" false (Cmd_deploy_hot.chooses_activate7 ~no_cap_gate:true m);
+  Alcotest.(check bool) "a legacy manifest does not" false (Cmd_deploy_hot.chooses_activate7 ~no_cap_gate:false legacy);
+  List.iter (fun (what, no_cap_gate, m) ->
+      let a = activation ~new_slots:(Cmd_deploy_hot.chooses_activate7 ~no_cap_gate m) m in
+      Alcotest.check strings (what ^ ": nothing registered") [] (names a.registered_now))
+    [ ("--no-cap-gate", true, m); ("legacy manifest", false, legacy) ]
+
+(** The reload test's stub patch (test/hcr_stub.so, built by test/dune's
+    rule for it), found next to this executable in the build tree. *)
+let hcr_stub_so () =
+  let p = Filename.concat (Filename.dirname Sys.executable_name) "../../test/hcr_stub.so" in
+  if not (Sys.file_exists p) then
+    Alcotest.failf "%s is missing: build it (dune build --root . test/hcr_stub.so)" p;
+  p
+
+let test_so_declared_slots () =
+  (match Cmd_deploy_hot.so_declared_slots (hcr_stub_so ()) with
+   | Ok ns ->
+     Alcotest.check strings "the stub's __march_hcr_sigs table" [ "added_fn"; "test_fn_digest"; "test_fn_epoch" ]
+       (List.sort compare ns)
+   | Error e -> Alcotest.failf "so_declared_slots: %s" e);
+  (match Cmd_deploy_hot.so_declared_slots "/nonexistent/patch.so" with
+   | Ok _ -> Alcotest.fail "a missing file read as a table"
+   | Error _ -> ());
+  Alcotest.(check int) "max_batch is the server's MARCH_MAX_BATCH" 256 Cmd_deploy_hot.max_batch
+
+(** D8: a registered function's callers ship in the same batch, so its caps
+    widen the deploy only when no activated function had them before. *)
+let test_new_function_caps () =
+  let prior = shop_v2 ~slots:[ "host_tick"; "shop"; "shop_phase" ] ~shop_caps:[ "IO.Console" ] "m1" in
+  let prior = { prior with Cmd_deploy_hot.functions =
+                             List.filter (fun (f : Cmd_deploy_hot.fn_manifest) -> f.fn_name <> "may_choose_later")
+                               prior.functions } in
+  let scoped m =
+    let a = activation ~running:prior ~prior m in
+    let by_name n = List.find (fun (f : Cmd_deploy_hot.fn_manifest) -> f.fn_name = n) m.functions in
+    Cmd_deploy_hot.compute_scoped_caps
+      ~to_activate:(a.changed @ a.registered_now @ List.map (fun (c, _) -> by_name c) a.carriers) ~prior:(Some prior)
+  in
+  let (p, n) = scoped (shop_v2 ~shop_caps:[ "IO.Console" ] ~mcl_caps:[ "IO.Console" ] "m1") in
+  Alcotest.check strings "the same caps: no widening" p n;
+  Alcotest.check strings "no widening computed" [] (Cmd_deploy_hot.compute_cap_widening ~prior:p ~new_caps:n);
+  let (p, n) = scoped (shop_v2 ~shop_caps:[ "IO.Console" ] ~mcl_caps:[ "IO.FileWrite" ] "m1") in
+  Alcotest.(check bool) "the new set has IO.FileWrite" true (List.mem "IO.FileWrite" n);
+  Alcotest.(check bool) "the prior set does not" false (List.mem "IO.FileWrite" p)
+
+let test_renders_slot_limit () =
+  (match Cmd_deploy_hot.slot_refusal_message ~backend:`Ssh ~node:"back-1" ~env:"prod" ~names:[ "Back.retry" ]
+           "ERR slot_limit 1048576 1048576" with
+   | Some m ->
+     expect "slot_limit" m [ "node back-1 cannot register Back.retry"; "all 1048576 function slots are in use";
+                              "Nothing was changed"; "Retrying without new slots"; "forge deploy --compact --env prod" ]
+   | None -> Alcotest.fail "ERR slot_limit not recognised");
+  (match Cmd_deploy_hot.slot_refusal_message ~backend:`Ssh ~node:"back-1" ~env:"prod" ~names:[ "Back.retry" ]
+           "ERR slot_alloc" with
+   | Some m -> expect "slot_alloc" m [ "node back-1 is out of memory for new function slots"; "Nothing was changed";
+                                       "Retrying without new slots" ]
+   | None -> Alcotest.fail "ERR slot_alloc not recognised");
+  (match Cmd_deploy_hot.slot_refusal_message ~backend:`Cluster ~node:"back-1" ~env:"prod" ~names:[]
+           "ERR slot_limit 1048576 1048576" with
+   | Some m -> expect "cluster" m [ "Nothing was changed"; "Redeploy with --no-new-slots"; "forge deploy --compact --env prod" ];
+     refuse "cluster" m [ "Retrying" ]
+   | None -> Alcotest.fail "ERR slot_limit not recognised (cluster)");
+  Alcotest.(check (option string)) "another answer is not a slot refusal" None
+    (Cmd_deploy_hot.slot_refusal_message ~backend:`Ssh ~node:"back-1" ~env:"prod" ~names:[] "ERR unknown_name x")
+
+let test_too_many_for_one_batch () =
+  let fms prefix n = List.init n (fun i -> fm (Printf.sprintf "%s%d" prefix i) "h") in
+  let act ?(registered_now = []) ?(carriers = []) changed =
+    { Cmd_deploy_hot.changed; registered_now; carriers; unreachable = [] } in
+  (match Cmd_deploy_hot.check_batch (act (fms "f" 300)) with
+   | Error m -> expect "300 changed" m [ "this deploy activates 300 functions; one batch holds 256"; "Deploy by restart" ];
+     refuse "300 changed" m [ "--no-new-slots" ]
+   | Ok () -> Alcotest.fail "300 functions fit one batch");
+  let regs = fms "r" 30 in
+  let carriers = List.init 30 (fun i -> (Printf.sprintf "c%d" i, "r0")) in
+  (match Cmd_deploy_hot.check_batch (act ~registered_now:regs ~carriers (fms "f" 200)) with
+   | Error m -> expect "registrations pass the limit" m [ "one batch holds 256"; "Deploy with --no-new-slots, or by restart" ]
+   | Ok () -> Alcotest.fail "260 functions fit one batch");
+  (match Cmd_deploy_hot.check_batch (act ~registered_now:regs (fms "f" 200)) with
+   | Ok () -> ()
+   | Error m -> Alcotest.failf "230 functions refused: %s" m)
 
 let test_unslotted_changes () =
   let callers name cs fns = List.map (fun (f : Cmd_deploy_hot.fn_manifest) ->
@@ -930,6 +1085,18 @@ let () =
         Alcotest.test_case "placement: push; labels: restart" `Quick test_placement;
         Alcotest.test_case "C runtime, ABI and target changes restart" `Quick test_runtime_identity_restart;
         Alcotest.test_case "compaction: --compact and compact_after" `Quick test_compaction;
+      ]);
+    ("new slots", [
+        Alcotest.test_case "registers a new slot function" `Quick test_registers_new_slot;
+        Alcotest.test_case "once registered it is an ordinary slot" `Quick test_registered_is_ordinary;
+        Alcotest.test_case "--no-new-slots is today's behaviour" `Quick test_no_new_slots_is_today;
+        Alcotest.test_case "a function that is not a slot is never registered" `Quick test_not_a_slot_never_registered;
+        Alcotest.test_case "a slot the image does not declare is not registered" `Quick test_undeclared_not_registered;
+        Alcotest.test_case "no ACTIVATE7, no registration" `Quick test_no_activate7_no_registration;
+        Alcotest.test_case "so_declared_slots reads the stub's table" `Quick test_so_declared_slots;
+        Alcotest.test_case "a new function's caps are a widening only when new to the batch" `Quick test_new_function_caps;
+        Alcotest.test_case "renders slot_limit" `Quick test_renders_slot_limit;
+        Alcotest.test_case "too many for one batch" `Quick test_too_many_for_one_batch;
       ]);
     ("protocols", [
         Alcotest.test_case "versions: same, added, removed, breaking, loops" `Quick test_protocol_structure;
