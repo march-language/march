@@ -3482,6 +3482,27 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/vault_churn_leak_probe.expected native_vault_churn_leak_probe.out)))
 
+; ── An expired Vault entry stayed linked, value and all, until its key was
+; written or dropped: reads only skipped it and nothing swept, so a cache keyed
+; by request path kept every entry it stored. Red before the fix: both "freed"
+; lines printed false.
+(rule
+ (targets native_vault_ttl_expiry_frees native_vault_ttl_expiry_frees.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/vault_ttl_expiry_frees.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_vault_ttl_expiry_frees
+        native/vault_ttl_expiry_frees.march)
+   (with-stdout-to native_vault_ttl_expiry_frees.out
+        (system "./native_vault_ttl_expiry_frees")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/vault_ttl_expiry_frees.expected native_vault_ttl_expiry_frees.out)))
+
 ; ── Compiled `to_string(())` printed `0` (the interpreter prints `()`): the
 ; unit value is typed as the empty tuple, so Mono keyed the Show lookup
 ; "$Tuple0" and fell through to the generic runtime formatter. Both backends
