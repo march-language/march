@@ -12763,25 +12763,81 @@ void *march_file_read(void *path_ptr) {
     return mk_ok(s);
 }
 
+/* Write `len` bytes to `path` through one open(2)/write(2)/close(2), checking
+   every step.  The whole payload goes to the kernel in ONE write() call (the
+   loop only continues after a short write or EINTR), so with O_APPEND two
+   processes appending lines to the same file cannot interleave within a line;
+   stdio would split a payload larger than its buffer into several writes.
+   close(2) is checked too: on NFS and some other filesystems a deferred write
+   error (ENOSPC, EIO, EDQUOT) is first reported there.  `durable` forces the
+   data to stable storage before returning: fsync(2), or F_FULLFSYNC on Apple
+   platforms, where fsync only reaches the drive's volatile cache (falling
+   back to fsync where the filesystem rejects F_FULLFSYNC, as SQLite does).
+   Every failure maps errno the way the interpreter's file_error_of_unix does.
+   Returns 0 on success, -1 with errno set on failure. */
+static int march_file_put(const char *path, const char *data, int64_t len,
+                          int flags, int durable) {
+    int fd;
+    do { fd = open(path, flags | O_WRONLY | O_CREAT | O_CLOEXEC, 0666); }
+    while (fd < 0 && errno == EINTR);
+    if (fd < 0) return -1;
+    int64_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, data + off, (size_t)(len - off));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            goto fail;
+        }
+        if (w == 0) { errno = EIO; goto fail; }
+        off += (int64_t)w;
+    }
+    if (durable) {
+        int rc;
+#ifdef F_FULLFSYNC
+        rc = fcntl(fd, F_FULLFSYNC);
+        if (rc != 0) rc = fsync(fd);
+#else
+        rc = fsync(fd);
+#endif
+        if (rc != 0) goto fail;
+    }
+    /* No EINTR retry on close: POSIX leaves the fd state unspecified after
+       EINTR, and on Linux/macOS it is already closed, so a retry could close
+       an fd another thread just opened.  EINTR from close is not a data loss. */
+    if (close(fd) != 0 && errno != EINTR) return -1;
+    return 0;
+fail: {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+}
+
 void *march_file_write(void *path_ptr, void *data_ptr) {
     march_string *ps = (march_string *)path_ptr;
     march_string *ds = (march_string *)data_ptr;
-    FILE *f = fopen(ps->data, "wb");
-    if (!f) return mk_err_errno_file_rw(ps->data);
-    size_t w = fwrite(ds->data, 1, (size_t)ds->len, f);
-    fclose(f);
-    if ((int64_t)w != ds->len) return mk_err_file_cstr(FILEERR_IO_ERROR, "write failed");
+    if (march_file_put(ps->data, ds->data, ds->len, O_TRUNC, 0) != 0)
+        return mk_err_errno_file_rw(ps->data);
     return mk_ok_unit();
 }
 
 void *march_file_append(void *path_ptr, void *data_ptr) {
     march_string *ps = (march_string *)path_ptr;
     march_string *ds = (march_string *)data_ptr;
-    FILE *f = fopen(ps->data, "ab");
-    if (!f) return mk_err_errno_file_rw(ps->data);
-    size_t w = fwrite(ds->data, 1, (size_t)ds->len, f);
-    fclose(f);
-    if ((int64_t)w != ds->len) return mk_err_file_cstr(FILEERR_IO_ERROR, "write failed");
+    if (march_file_put(ps->data, ds->data, ds->len, O_APPEND, 0) != 0)
+        return mk_err_errno_file_rw(ps->data);
+    return mk_ok_unit();
+}
+
+/* file_append_sync: file_append, then force the data to stable storage
+   before reporting Ok.  For logs whose loss after a reported success matters
+   (audit trails); costs a device flush per call. */
+void *march_file_append_sync(void *path_ptr, void *data_ptr) {
+    march_string *ps = (march_string *)path_ptr;
+    march_string *ds = (march_string *)data_ptr;
+    if (march_file_put(ps->data, ds->data, ds->len, O_APPEND, 1) != 0)
+        return mk_err_errno_file_rw(ps->data);
     return mk_ok_unit();
 }
 

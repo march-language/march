@@ -209,6 +209,43 @@ let beneath_error ?(dir_open = false) ~(listing : bool) (rel : string) (e : int)
   | 4 when listing -> VCon ("IsDirectory", [VString rel])
   | _ -> VCon ("IoError", [VString (Printf.sprintf "%s: %s" rel msg)])
 
+(* file_write / file_append / file_append_sync: mirror march_file_put in
+   runtime/march_runtime.c.  Unix-level calls, not an out_channel, so a
+   deferred write error surfacing at close (ENOSPC, EIO) is an [Err], not
+   swallowed by [close_out_noerr]; a payload up to 64 KiB reaches the kernel
+   in one write(2), so O_APPEND writers don't interleave within a line;
+   [~durable] fsyncs before close.  Every failure maps through
+   [file_error_of_unix], as the C runtime's mk_err_errno_file_rw does. *)
+let file_put (path : string) (data : string) (mode : Unix.open_flag list)
+    ~(durable : bool) : value =
+  match Unix.openfile path (Unix.O_WRONLY :: Unix.O_CREAT :: Unix.O_CLOEXEC :: mode) 0o666 with
+  | exception Unix.Unix_error (e, _, _) -> VCon ("Err", [file_error_of_unix path e])
+  | fd ->
+    let failed =
+      try
+        let len = String.length data in
+        let off = ref 0 in
+        while !off < len do
+          match Unix.single_write_substring fd data !off (len - !off) with
+          | 0 -> raise (Unix.Unix_error (Unix.EIO, "write", path))
+          | n -> off := !off + n
+          | exception Unix.Unix_error (Unix.EINTR, _, _) -> ()
+        done;
+        if durable then Unix.fsync fd;
+        None
+      with Unix.Unix_error (e, _, _) -> Some e
+    in
+    match failed with
+    | Some e ->
+      (try Unix.close fd with Unix.Unix_error _ -> ());
+      VCon ("Err", [file_error_of_unix path e])
+    | None ->
+      (* close is checked (deferred write errors land here) but never
+         retried: after EINTR the fd is already gone on Linux and macOS. *)
+      (match Unix.close fd with
+       | () | exception Unix.Unix_error (Unix.EINTR, _, _) -> VCon ("Ok", [VAtom "ok"])
+       | exception Unix.Unix_error (e, _, _) -> VCon ("Err", [file_error_of_unix path e]))
+
 let vault_create ?element_type ?(register_name = true) name =
   let registry_key = (name, Option.is_some element_type) in
   let id = !vault_next_id in
@@ -1841,28 +1878,16 @@ let base_env : env =
       | _ -> eval_error "file_read(path)"))
 
   ; ("file_write", VBuiltin ("file_write", function
-      | [VString path; VString data] ->
-        (try
-           let oc = open_out path in
-           Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () ->
-             output_string oc data;
-             VCon ("Ok", [VAtom "ok"]))
-         with
-         | Unix.Unix_error (e, _, _) -> VCon ("Err", [file_error_of_unix path e])
-         | Sys_error msg            -> VCon ("Err", [file_error_of_sys path msg]))
+      | [VString path; VString data] -> file_put path data [Unix.O_TRUNC] ~durable:false
       | _ -> eval_error "file_write(path, data)"))
 
   ; ("file_append", VBuiltin ("file_append", function
-      | [VString path; VString data] ->
-        (try
-           let oc = open_out_gen [Open_append; Open_creat] 0o644 path in
-           Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () ->
-             output_string oc data;
-             VCon ("Ok", [VAtom "ok"]))
-         with
-         | Unix.Unix_error (e, _, _) -> VCon ("Err", [file_error_of_unix path e])
-         | Sys_error msg            -> VCon ("Err", [file_error_of_sys path msg]))
+      | [VString path; VString data] -> file_put path data [Unix.O_APPEND] ~durable:false
       | _ -> eval_error "file_append(path, data)"))
+
+  ; ("file_append_sync", VBuiltin ("file_append_sync", function
+      | [VString path; VString data] -> file_put path data [Unix.O_APPEND] ~durable:true
+      | _ -> eval_error "file_append_sync(path, data)"))
 
   ; ("file_delete", VBuiltin ("file_delete", function
       | [VString path] ->

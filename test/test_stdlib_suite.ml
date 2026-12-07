@@ -11067,6 +11067,93 @@ let test_compiled_file_dir_err_are_real_fileerrors () =
         interp_line compiled_line)
       (List.combine cases interp_lines) compiled_lines
 
+(* ── file_write / file_append / file_append_sync: write errors surface ─────
+   These builtins used to be fopen + fwrite + fclose, comparing only fwrite's
+   count. That count is bytes BUFFERED, so a write the kernel refused at flush
+   time (a full disk, EIO) reached fclose, whose result was ignored, and the
+   call returned Ok with the data gone. The interpreter had the same hole via
+   close_out_noerr. Both now write with open/write/close and check each step
+   (march_file_put in runtime/march_runtime.c, file_put in
+   lib/eval/eval_builtins.ml).
+
+   A full disk is simulated portably with RLIMIT_FSIZE: under `ulimit -f 0`
+   with SIGXFSZ ignored, any write to a regular file fails with EFBIG. Under
+   the old code that is exactly the swallowed case: fwrite buffers the bytes,
+   reports full success, and the EFBIG at fclose is dropped. On Linux the same
+   program also runs against /dev/full (ENOSPC on every write). Only the
+   program runs under the limit: its stdout goes through a pipe to `cat`,
+   which writes the capture file from outside the subshell.
+
+   The happy-path run pins that file_append_sync appends (it fsyncs; the test
+   cannot observe durability, only that the call succeeds and the bytes land),
+   and that each backend prints the same lines. *)
+let test_compiled_file_write_errors_surface () =
+  let main_exe = find_main_exe () in
+  let tmp = Filename.temp_file "march_writeerr" "" in
+  Sys.remove tmp; Unix.mkdir tmp 0o755;
+  let target = Filename.concat tmp "out.log" in
+  let src = Filename.concat tmp "writeerr.march" in
+  let oc = open_out src in
+  output_string oc "mod FileWriteErrRegress do\n";
+  output_string oc "  needs IO.FileSystem\n";
+  output_string oc "  needs IO.Console\n";
+  output_string oc "  needs IO.Process\n";
+  output_string oc "  fn show(r) needs IO.Console do\n";
+  output_string oc "    match r do\n    Ok(_) -> println(\"ok\")\n    Err(e) -> println(to_string(e))\n    end\n  end\n";
+  output_string oc "  fn main() needs IO.Console, IO.FileSystem, IO.Process do\n";
+  output_string oc "    let path = match process_argv() do\n      Cons(_, Cons(p, _)) -> p\n      _ -> \"\"\n    end\n";
+  output_string oc "    show(file_write(path, \"w\\n\"))\n";
+  output_string oc "    show(file_append(path, \"a\\n\"))\n";
+  output_string oc "    show(file_append_sync(path, \"s\\n\"))\n";
+  output_string oc "  end\nend\n";
+  close_out oc;
+  let read_file p = let ic = open_in_bin p in let s = In_channel.input_all ic in close_in ic; s in
+  let lines out = String.split_on_char '\n' out |> List.map String.trim
+                  |> List.filter (fun l -> l <> "") in
+  let limited cmd = Printf.sprintf "(ulimit -f 0; trap '' XFSZ; exec %s) | cat" cmd in
+  let is_linux = (try String.trim (snd (run_capture_rc "uname -s")) = "Linux" with _ -> false) in
+  let check_failed ~what ~needle out =
+    let ls = lines out in
+    Alcotest.(check int) (what ^ ": one line per call") 3 (List.length ls);
+    List.iter2 (fun call l ->
+      let ok = String.length l >= 8 && String.sub l 0 8 = "IoError(" in
+      let has_needle =
+        let n = String.length needle and m = String.length l in
+        let rec go i = i + n <= m && (String.sub l i n = needle || go (i + 1)) in go 0 in
+      if not (ok && has_needle) then
+        Alcotest.failf "%s: %s returned %S, want IoError(... %s ...)" what call l needle)
+      ["file_write"; "file_append"; "file_append_sync"] ls
+  in
+  let run_backend ~label ~cmd_of =
+    (* happy path: all three succeed and the bytes land in order *)
+    (try Sys.remove target with _ -> ());
+    let (rc, out) = run_capture_rc (cmd_of target) in
+    Alcotest.(check int) (label ^ ": happy run exits 0") 0 rc;
+    Alcotest.(check (list string)) (label ^ ": happy run prints ok x3")
+      ["ok"; "ok"; "ok"] (lines out);
+    Alcotest.(check string) (label ^ ": write then append then append_sync")
+      "w\na\ns\n" (read_file target);
+    (* RLIMIT_FSIZE = 0: every write fails with EFBIG *)
+    (try Sys.remove target with _ -> ());
+    let (_, out) = run_capture_rc (limited (cmd_of target)) in
+    check_failed ~what:(label ^ " under ulimit -f 0") ~needle:"too large" out;
+    if is_linux && Sys.file_exists "/dev/full" then begin
+      let (_, out) = run_capture_rc (cmd_of "/dev/full") in
+      check_failed ~what:(label ^ " on /dev/full") ~needle:"No space left" out
+    end
+  in
+  (* --stdlib-source: the raw file_* builtins are stdlib-only since ocap
+     phase 4, as in test_compiled_file_dir_err_are_real_fileerrors. *)
+  run_backend ~label:"interpreter" ~cmd_of:(fun p ->
+    Printf.sprintf "%s --stdlib-source %s --args %s" (Filename.quote main_exe)
+      (Filename.quote src) (Filename.quote p));
+  let bin = Filename.concat tmp "writeerrbin" in
+  match compile_march_or_skip ~extra_args:"--stdlib-source" ~main_exe ~bin ~src () with
+  | None -> ()  (* legitimate, counted skip: no clang on PATH *)
+  | Some bin ->
+    run_backend ~label:"compiled" ~cmd_of:(fun p ->
+      Printf.sprintf "%s %s" (Filename.quote bin) (Filename.quote p))
+
 (* ── Harness: parallel_cases bodies may assert concurrently ────────────────
    Every Alcotest assertion with a message prints through ONE shared Format
    formatter; on OCaml 5.5.1 two domains doing it at once raise
@@ -15852,6 +15939,8 @@ let stdlib_suites =
           test_compiled_csv_open_err_is_fileerror;
         Alcotest.test_case "file_*/dir_* Err payloads are real FileError cells with the right tag, parity (compiled)" `Slow
           test_compiled_file_dir_err_are_real_fileerrors;
+        Alcotest.test_case "file_write/append/append_sync: a failed write is Err, not Ok (EFBIG, /dev/full), parity (compiled)" `Slow
+          test_compiled_file_write_errors_surface;
         Alcotest.test_case "FBIP same_arity: dead 1-field cell NOT reused for 5-field ctor, parity (compiled)" `Slow
           test_compiled_fbip_arity_no_overflow;
         Alcotest.test_case "actor niche msg + run_until_idle + kill: no SIGSEGV, parity (compiled)" `Slow

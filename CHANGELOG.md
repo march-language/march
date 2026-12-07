@@ -19,8 +19,21 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Added
+
+- **`File.append_sync(path, data)`**, a durable `File.append`: it forces the data to stable
+  storage (fsync, or `F_FULLFSYNC` on macOS) before returning `Ok`, under the same `IO.FileWrite`
+  check. For logs whose loss after a reported success matters, such as an audit trail. Plain
+  `append` is unchanged in cost; fsync on every call is a device flush, so it stays opt-in.
+
 ### Fixed
 
+- **`File.write` and `File.append` now return `Err` when the write fails.** They buffered through
+  stdio and checked only how many bytes were buffered, ignoring the result of the final flush, so
+  a write the kernel refused (a full disk, an I/O error, a file-size limit) came back `Ok` with the
+  data lost. Every step is now checked, in compiled code and in the interpreter, and the failure
+  is an `IoError` carrying the path and the OS reason. The payload also goes to the kernel in a
+  single write, so lines appended by concurrent writers no longer interleave.
 - **`forge fix` no longer writes a capture set that rejects every caller of a callback with three
   or more arguments.** For `f : A -> Int -> Int -> B` the `capture_into_pure` fix wrote
   `f : A -> (Int -> Int -> B needs ()) needs c`, which then failed each call site with

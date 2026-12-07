@@ -121,6 +121,30 @@ describe "File.append" do
   end
 end
 
+describe "File.append_sync" do
+  test "appends, creating the file when missing" do
+    let path = "/tmp/march_tf_append_sync_09b"
+    let _ = File.delete(path)
+    match Authority.must(File.append_sync(path, "one\n")) do
+    Err(_) -> assert false
+    Ok(_)  -> ()
+    end
+    match Authority.must(File.append_sync(path, "two\n")) do
+    Err(_) -> assert false
+    Ok(_)  -> ()
+    end
+    assert (read_ok(path) == "one\ntwo\n")
+    let _ = Authority.must(File.delete(path))
+  end
+
+  test "a missing parent directory is Err, not Ok" do
+    match Authority.must(File.append_sync("/tmp/march_tf_no_such_dir_09c/x.log", "x")) do
+    Ok(_)  -> assert false
+    Err(_) -> ()
+    end
+  end
+end
+
 describe "File.copy" do
   test "creates new file with same content" do
     let src  = "/tmp/march_tf_copy_src_10"

@@ -11,7 +11,7 @@ let w = "IO.FileWrite"
 let builtins : (string * (int * string) list) list = [
   ("file_read", [ (0, r) ]); ("file_open", [ (0, r) ]); ("file_exists", [ (0, r) ]);
   ("file_stat", [ (0, r) ]); ("dir_list", [ (0, r) ]); ("dir_exists", [ (0, r) ]);
-  ("file_write", [ (0, w) ]); ("file_append", [ (0, w) ]); ("file_delete", [ (0, w) ]);
+  ("file_write", [ (0, w) ]); ("file_append", [ (0, w) ]); ("file_append_sync", [ (0, w) ]); ("file_delete", [ (0, w) ]);
   ("file_open_write", [ (0, w) ]); ("dir_open", [ (0, r) ]); ("dir_open_write", [ (0, w) ]);
   ("dir_mkdir", [ (0, w) ]); ("dir_mkdir_p", [ (0, w) ]); ("dir_rmdir", [ (0, w) ]);
   ("dir_rm_rf", [ (0, w) ]);
