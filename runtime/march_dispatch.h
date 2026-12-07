@@ -127,7 +127,11 @@ int      march_dispatch_ensure_capacity(uint32_t n);
 /* Take the next id.  Only after ensure_capacity said 0 for it: cannot
  * fail.  The slot has no name and no version; no reader knows the id. */
 uint32_t march_dispatch_reserve_slot(void);
-/* Give a reserved slot its name (copied) and make it findable by name. */
+/* Give a reserved slot its name (copied) and make it findable by name.
+ * Ignores a base id and an already-named slot.  Called after the slot's
+ * first version is committed, where an activation can no longer fail (D3),
+ * so an allocation failure here (the copy or the name entry) prints one line
+ * to stderr and aborts: a fail-stop, never a half-published name. */
 void     march_dispatch_publish_name(uint32_t id, const char *name);
 /* Store [name]'s id into [cell] if the name is known; else leave it. */
 void     march_dispatch_resolve_cell(const char *name, _Atomic(uint32_t) *cell);
@@ -146,8 +150,8 @@ const char *march_dispatch_signer_hex(uint32_t name_id);
 
 /* Name registry: maps function name strings → dispatch slot IDs.
  * Populated at startup by @main alongside march_dispatch_publish (register_name
- * keeps the caller's string: rodata), and later by march_dispatch_publish_name
- * (copies it).  Lookups are lock-free on any thread; writers are serialised
+ * keeps the caller's string: rodata; base ids only, any other id is ignored),
+ * and later by march_dispatch_publish_name (copies it).  Lookups are lock-free on any thread; writers are serialised
  * (startup, or under g_req_lock). */
 void march_dispatch_register_name(uint32_t id, const char *name);
 int  march_dispatch_name_to_id(const char *name, uint32_t *out_id);
@@ -205,6 +209,16 @@ int      march_dispatch_publish_epoch(uint32_t name_id, void *fn_ptr,
 void    *march_dispatch_enter_gen(uint32_t name_id, uint32_t caller_epoch,
                                   uint32_t *out_version);
 uint32_t march_dispatch_epoch(uint32_t name_id, uint32_t version);
+
+/* A slot registered at runtime (D4) stages its first version at ring epoch
+ * 0, so it serves every epoch older than its next version, as a base slot's
+ * baseline does; the deploy epoch that registered it is kept as born_epoch.
+ * born_epoch is 0 for a base slot.  display_epoch is the epoch to report for
+ * a version (status, snapshot, SOURCE, trace hits): its ring epoch, or the
+ * slot's born_epoch for a born slot's epoch-0 version, so no view shows 0. */
+void     march_dispatch_set_born_epoch(uint32_t id, uint32_t epoch);
+uint32_t march_dispatch_born_epoch(uint32_t id);
+uint32_t march_dispatch_display_epoch(uint32_t id, uint32_t version);
 
 /* ── The unified epoch model (D12, D32, D33; plan II.4.1-II.4.2) ─────────
  *

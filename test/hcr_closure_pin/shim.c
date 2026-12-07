@@ -16,24 +16,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct {
-    uint32_t    slot;
-    void       *fn;
-    const char *impl_hash;
-    const char *sig_hash;
-    uint8_t     kind;
-    void     *(*migrate_fn)(void *);
-    void     *(*migrate_msg_fn)(void *, void *);
-    int         state_changed;
-    int         msgs_changed;
-    void       *handle;
-    int         ring_idx;
-} march_hcr_unit;
-typedef struct { uint32_t epoch; int64_t pins; int64_t deadline_ms; int table_full; } march_hcr_wait;
-int      march_hcr_activate(march_hcr_unit *units, int n, uint32_t requested_epoch,
-                            int64_t soft_ms, int64_t hard_ms, march_hcr_wait *wait);
-int      march_dispatch_name_to_id(const char *name, uint32_t *out_id);
-uint32_t march_epoch_next(uint32_t requested);
+/* march_hcr_unit / march_hcr_activate / march_hcr_wait, march_dispatch_*,
+ * march_epoch_*: the runtime's own declarations, so the unit's layout can
+ * never drift from the one march_hcr_activate indexes. */
+#include "march_runtime.h"
+#include "march_dispatch.h"
 
 #define MAXN 8
 
@@ -89,9 +76,6 @@ int64_t hcrpin_retained(void) {
 /* Model admission of an external request, rather than a nested call from
  * baseline main. Keep the explicit frame until the request has returned;
  * closures that escape it retain their own creation-epoch pin. */
-uint32_t march_epoch_current(void);
-void march_frame_enter(uint32_t epoch);
-void march_frame_leave(void);
 int64_t hcrpin_request_begin(void) {
     march_frame_enter(march_epoch_current());
     return 0;

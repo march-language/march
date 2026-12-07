@@ -93,6 +93,9 @@ typedef struct {
                                                           read it while a writer publishes it. */
     _Atomic(uint32_t) msg_schema_epoch;                /* D30: epoch of the actor's last message-type
                                                           change (0 = never); see march_dispatch.h */
+    _Atomic(uint32_t) born_epoch;                      /* D4: the deploy epoch that registered this
+                                                          (grown) slot; 0 for a base slot.  Written
+                                                          before publish_name (release). */
 } MarchDispatchSlot;
 
 /* Two regions of ids (D1):
@@ -241,23 +244,36 @@ static uint32_t name_hash(const char *s) {
     return h & (MARCH_NAME_BUCKETS - 1);
 }
 
-/* [name] must outlive the registry (rodata, or a copy the slot owns). */
-static void name_insert(uint32_t id, const char *name) {
+/* [name] must outlive the registry (rodata, or a copy the slot owns).
+ * 0, or -1 if the entry could not be allocated (nothing changed). */
+static int name_insert(uint32_t id, const char *name) {
     uint32_t b = name_hash(name);
     NameEntry *e = (NameEntry *)malloc(sizeof(NameEntry));
-    if (!e) return;
+    if (!e) return -1;
     e->name = name;
     e->id   = id;
     e->next = atomic_load_explicit(&g_name_buckets[b], memory_order_relaxed);
     atomic_store_explicit(&g_name_buckets[b], e, memory_order_release);
+    return 0;
 }
 
 void march_dispatch_register_name(uint32_t id, const char *name) {
-    if (!name) return;
+    /* Base ids only: a grown slot's name is publish_name's copy, which
+     * shutdown frees -- a caller-owned pointer stored there would be freed
+     * too. */
+    if (!name || id >= atomic_load_explicit(&g_base_count, memory_order_relaxed)) return;
     /* id→name reverse lookup (Phase 4) */
     MarchDispatchSlot *slot = slot_at(id);
     if (slot) atomic_store_explicit(&slot->name, name, memory_order_release);
-    name_insert(id, name);   /* points into the binary's rodata — stable lifetime */
+    (void)name_insert(id, name);   /* points into the binary's rodata — stable lifetime */
+}
+
+/* publish_name runs after a born slot's first version is committed, where
+ * an activation can no longer fail (D3): running out of memory there is a
+ * fail-stop, like the activation's other late allocations. */
+static void publish_name_oom(void) {
+    fputs("march: out of memory publishing a dispatch slot name\n", stderr);
+    abort();
 }
 
 void march_dispatch_publish_name(uint32_t id, const char *name) {
@@ -268,9 +284,9 @@ void march_dispatch_publish_name(uint32_t id, const char *name) {
     if (!name || !slot || atomic_load_explicit(&slot->name, memory_order_relaxed))
         return;
     char *copy = strdup(name);   /* the caller's string lives in a request buffer */
-    if (!copy) return;
+    if (!copy) publish_name_oom();
     atomic_store_explicit(&slot->name, copy, memory_order_release);
-    name_insert(id, copy);
+    if (name_insert(id, copy) != 0) publish_name_oom();
 }
 
 int march_dispatch_name_to_id(const char *name, uint32_t *out_id) {
@@ -456,8 +472,12 @@ int march_dispatch_stage(uint32_t name_id, void *fn_ptr,
     int idx;
     if (!any_live) {
         idx = 0;  /* first publish into a fresh slot */
-        /* Capture baseline_impl_hash (never overwritten on subsequent publishes) */
-        if (impl_hash) {
+        /* Capture baseline_impl_hash (never overwritten on subsequent
+         * publishes).  A slot registered at runtime (id >= base_count) has
+         * no baseline: its first version is a deploy's (D5). */
+        if (name_id >= atomic_load_explicit(&g_base_count, memory_order_relaxed)) {
+            s->baseline_impl_hash[0] = '\0';
+        } else if (impl_hash) {
             strncpy(s->baseline_impl_hash, impl_hash, 64);
             s->baseline_impl_hash[64] = '\0';
         } else {
@@ -817,6 +837,21 @@ uint32_t march_dispatch_epoch(uint32_t name_id, uint32_t version) {
     MarchDispatchSlot *s = slot_at(name_id);
     if (!s || version >= MARCH_MAX_LIVE_VERSIONS) return 0;
     return atomic_load_explicit(&s->ring[version].epoch, memory_order_relaxed);
+}
+
+void march_dispatch_set_born_epoch(uint32_t id, uint32_t epoch) {
+    MarchDispatchSlot *s = slot_at(id);
+    if (s) atomic_store_explicit(&s->born_epoch, epoch, memory_order_relaxed);
+}
+
+uint32_t march_dispatch_born_epoch(uint32_t id) {
+    MarchDispatchSlot *s = slot_at(id);
+    return s ? atomic_load_explicit(&s->born_epoch, memory_order_relaxed) : 0;
+}
+
+uint32_t march_dispatch_display_epoch(uint32_t id, uint32_t version) {
+    uint32_t ep = march_dispatch_epoch(id, version);
+    return ep ? ep : march_dispatch_born_epoch(id);
 }
 
 /* march_dispatch_enter_gen's body, for a slot already found. */

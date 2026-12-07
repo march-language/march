@@ -24,6 +24,8 @@
  * 14. runtime slot registration: ensure_capacity / reserve_slot /
  *     publish_name grow the table past its base slots in chunks; a reserved
  *     slot is inert until published; growth is safe under concurrent readers
+ * 15. a born slot's first version (ring epoch 0) serves every older epoch,
+ *     is kept while one is pinned, and is displayed at its born epoch
  */
 #include "../runtime/march_dispatch.h"
 #include <stdio.h>
@@ -34,6 +36,10 @@
 #include <unistd.h>
 #include <time.h>
 #include <stdatomic.h>
+#include <stdlib.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <sys/wait.h>
 
 static int g_failed = 0;
 
@@ -998,6 +1004,150 @@ static void test_trace_hit(void) {
     if (g_failed == 0) printf("PASS: test_trace_hit\n");
 }
 
+/* A refused ensure_capacity allocates nothing: a reserve after it (with the
+ * limit lifted, which allocates nothing either) finds no chunk for the id and
+ * aborts.  Run in a child, since the abort is the observable. */
+static void test_refused_capacity_allocates_nothing(void) {
+    march_dispatch_init(4);
+    march_dispatch_set_max_slots_for_test(4);
+    CHECK(march_dispatch_ensure_capacity(1) == MARCH_DISPATCH_CAP_LIMIT,
+          "no room under a limit of base_count");
+    CHECK(march_dispatch_count() == 4, "the refusal leaves count unchanged");
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        int fd = open("/dev/null", O_WRONLY);
+        if (fd >= 0) dup2(fd, 2);
+        march_dispatch_set_max_slots_for_test(0);
+        (void)march_dispatch_reserve_slot();   /* aborts: no chunk was allocated */
+        _exit(0);
+    }
+    int st = 0;
+    CHECK(pid > 0 && waitpid(pid, &st, 0) == pid, "child ran");
+    CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT,
+          "a reserve after the refusal finds no chunk (the refusal allocated none)");
+    march_dispatch_set_max_slots_for_test(0);
+    CHECK(march_dispatch_ensure_capacity(1) == 0, "within the limit, capacity is granted");
+    CHECK(march_dispatch_count() == 4, "count unchanged before reserve");
+    CHECK(march_dispatch_reserve_slot() == 4, "and the next id is still base_count");
+    march_dispatch_shutdown();
+    if (g_failed == 0) printf("PASS: test_refused_capacity_allocates_nothing\n");
+}
+
+/* MARCH_TEST_DISPATCH_MAX_SLOTS, read by init, lowers the limit. */
+static void test_max_slots_env(void) {
+    setenv("MARCH_TEST_DISPATCH_MAX_SLOTS", "6", 1);
+    march_dispatch_init(4);
+    unsetenv("MARCH_TEST_DISPATCH_MAX_SLOTS");
+    CHECK(march_dispatch_ensure_capacity(3) == MARCH_DISPATCH_CAP_LIMIT,
+          "the env limit of 6 refuses 3 more slots");
+    CHECK(march_dispatch_ensure_capacity(2) == 0, "and grants 2");
+    march_dispatch_init(4);
+    CHECK(march_dispatch_ensure_capacity(3) == 0, "a re-init without the env restores the default");
+    march_dispatch_shutdown();
+    if (g_failed == 0) printf("PASS: test_max_slots_env\n");
+}
+
+/* register_name is for base ids only: a grown slot's name must be
+ * publish_name's copy (shutdown frees it). */
+static void test_register_name_ignores_grown_ids(void) {
+    march_dispatch_init(4);
+    CHECK(march_dispatch_ensure_capacity(1) == 0, "capacity");
+    uint32_t id = march_dispatch_reserve_slot();
+    uint32_t got = 0;
+    march_dispatch_register_name(id, "Grown.r");
+    CHECK(march_dispatch_id_to_name(id) == NULL, "register_name leaves a grown slot unnamed");
+    CHECK(march_dispatch_name_to_id("Grown.r", &got) == 0, "and does not make the name findable");
+    march_dispatch_register_name(9, "Out.r");
+    CHECK(march_dispatch_name_to_id("Out.r", &got) == 0, "nor for an id past count");
+    march_dispatch_publish_name(id, "Grown.p");
+    CHECK(march_dispatch_name_to_id("Grown.p", &got) == 1 && got == id,
+          "publish_name still names the slot");
+    march_dispatch_shutdown();
+    if (g_failed == 0) printf("PASS: test_register_name_ignores_grown_ids\n");
+}
+
+/* ── A born slot's first version is staged at ring epoch 0 (D4) ────────── */
+
+static void *FN5 = (void *)0x5555;
+
+/* A reserved slot S: FN1 at epoch 0, then FN2 at epoch 5 (current 5). */
+static uint32_t born_slot_setup(int *idx1, int *idx2) {
+    march_dispatch_init(4);
+    march_epoch_reset_for_test();
+    CHECK(march_dispatch_ensure_capacity(1) == 0, "capacity");
+    uint32_t s = march_dispatch_reserve_slot();
+    *idx1 = march_dispatch_stage(s, FN1, H1, S1, MARCH_NATIVE, 0);
+    CHECK(*idx1 >= 0, "FN1 staged at epoch 0");
+    march_dispatch_commit(s, (uint32_t)*idx1);
+    advance_to(5);
+    *idx2 = march_dispatch_stage(s, FN2, H2, S1, MARCH_NATIVE, 5);
+    CHECK(*idx2 >= 0 && *idx2 != *idx1, "FN2 staged at epoch 5");
+    march_dispatch_commit(s, (uint32_t)*idx2);
+    return s;
+}
+
+static void test_first_version_serves_older_epochs(void) {
+    int i1, i2;
+    uint32_t s = born_slot_setup(&i1, &i2);
+    uint32_t v = 99;
+    CHECK(march_dispatch_enter_gen(s, 3, &v) == FN1 && v == (uint32_t)i1,
+          "an epoch-3 caller reaches the epoch-0 first version");
+    march_dispatch_leave(s, v);
+    CHECK(march_dispatch_enter_gen(s, 5, &v) == FN2 && v == (uint32_t)i2,
+          "an epoch-5 caller reaches FN2");
+    march_dispatch_leave(s, v);
+    CHECK(march_dispatch_baseline_hash(s) && march_dispatch_baseline_hash(s)[0] == '\0',
+          "a born slot's first stage sets no baseline hash");
+    march_dispatch_shutdown();
+    march_epoch_reset_for_test();
+    if (g_failed == 0) printf("PASS: test_first_version_serves_older_epochs\n");
+}
+
+static void test_first_version_reclaim(void) {
+    int i1, i2;
+    uint32_t s = born_slot_setup(&i1, &i2);
+    CHECK(march_epoch_reserve(3) == 0, "epoch 3 pinned");
+    int i3 = march_dispatch_stage(s, FN3, H1, S1, MARCH_NATIVE, 6);
+    CHECK(i3 >= 0 && i3 != i1, "FN3 does not reuse FN1's index");
+    march_dispatch_commit(s, (uint32_t)i3);
+    advance_to(6);   /* epoch 5 loses its role pin: FN2 becomes reclaimable */
+    int i4 = march_dispatch_stage(s, FN4, H2, S1, MARCH_NATIVE, 7);
+    CHECK(i4 == i2, "FN4 reclaims FN2's index, never FN1's while epoch 3 is pinned");
+    march_dispatch_commit(s, (uint32_t)i4);
+    uint32_t v = 99;
+    CHECK(march_dispatch_enter_gen(s, 3, &v) == FN1, "epoch 3 still reaches FN1");
+    march_dispatch_leave(s, v);
+    march_epoch_unpin(3);
+    int i5 = march_dispatch_stage(s, FN5, H1, S1, MARCH_NATIVE, 8);
+    CHECK(i5 == i1, "after epoch 3 is unpinned, FN1's index is reused");
+    march_dispatch_shutdown();
+    march_epoch_reset_for_test();
+    if (g_failed == 0) printf("PASS: test_first_version_reclaim\n");
+}
+
+static void test_display_epoch(void) {
+    int i1, i2;
+    uint32_t s = born_slot_setup(&i1, &i2);
+    CHECK(march_dispatch_born_epoch(s) == 0, "born_epoch is 0 until set");
+    march_dispatch_set_born_epoch(s, 5);
+    CHECK(march_dispatch_born_epoch(s) == 5, "born_epoch reads back");
+    CHECK(march_dispatch_epoch(s, (uint32_t)i1) == 0, "FN1's ring epoch stays 0");
+    CHECK(march_dispatch_display_epoch(s, (uint32_t)i1) == 5,
+          "FN1 is displayed at the born epoch");
+    CHECK(march_dispatch_display_epoch(s, (uint32_t)i2) == 5,
+          "FN2 is displayed at its ring epoch");
+    CHECK(march_dispatch_publish_epoch(2, FN1, H1, S1, MARCH_NATIVE, 3) == 0, "base publish");
+    CHECK(march_dispatch_born_epoch(2) == 0, "a base slot has no born epoch");
+    CHECK(march_dispatch_display_epoch(2, 0) == march_dispatch_epoch(2, 0)
+          && march_dispatch_display_epoch(2, 0) == 3, "a base slot displays its ring epoch");
+    CHECK(march_dispatch_publish(1, FN1, H1, S1, MARCH_NATIVE) == 0, "base baseline publish");
+    CHECK(march_dispatch_display_epoch(1, 0) == 0, "a base slot's baseline displays 0");
+    march_dispatch_shutdown();
+    march_epoch_reset_for_test();
+    if (g_failed == 0) printf("PASS: test_display_epoch\n");
+}
+
 static void test_slot_size(void) {
     CHECK(march_dispatch_slot_bytes() <= 1024, "a slot fits in 1 KiB");
     if (g_failed == 0)
@@ -1030,6 +1180,12 @@ int main(void) {
     test_resolve_cell();
     test_growth_under_readers();
     test_trace_hit();
+    test_refused_capacity_allocates_nothing();
+    test_max_slots_env();
+    test_register_name_ignores_grown_ids();
+    test_first_version_serves_older_epochs();
+    test_first_version_reclaim();
+    test_display_epoch();
     test_slot_size();
     if (g_failed == 0) { printf("test_dispatch: all checks passed\n"); return 0; }
     fprintf(stderr, "test_dispatch: %d check(s) failed\n", g_failed);
