@@ -62,8 +62,23 @@ need durability, so durability is opt-in.
 - `test/stdlib/test_file.march`: `File.append_sync` appends/creates, and a
   missing parent directory is `Err`.
 
-## Not covered
+## Parent-directory sync on create
 
-`append_sync` does not fsync the parent directory, so the *creation* of a new
-file is not itself durable (see
-`specs/todos/2026-12-07-append-sync-fsync-parent-dir-on-create.md`).
+When a durable call *creates* the file, the new directory entry lives in the
+parent directory, so `march_file_put` syncs that too (after closing the file),
+through `march_fsync_parent_dir` (same F_FULLFSYNC-then-fsync helper). To know
+whether the call creates the file it opens with `O_CREAT|O_EXCL` first, then
+the existing file on EEXIST; a file that vanished in between, or a dangling
+symlink (which O_EXCL refuses), falls back to a plain `O_CREAT` open and syncs
+the directory anyway. EINVAL/ENOTSUP from the directory sync (filesystems that
+cannot sync a directory) are not errors. The interpreter mirrors it
+(`fsync_parent_dir` in `lib/eval/eval_builtins.ml`; OCaml's Unix has no
+ENOTSUP constructor, so on macOS only EINVAL/EOPNOTSUPP are tolerated there).
+Plain `append`/`write` are unchanged: no syncs at all.
+
+Verified on macOS by interposing `fcntl`/`fsync` (DYLD_INSERT_LIBRARIES) in a
+compiled binary: appending to a new `sub/new2.log` issued F_FULLFSYNC on the
+file and then on `sub`; appending to an existing file issued it on the file
+only. Functional cases (new file, existing file, bare relative path, dangling
+symlink, missing directory) agree between interpreter and compiled output;
+`test/stdlib/test_file.march` covers creating a file in a fresh directory.

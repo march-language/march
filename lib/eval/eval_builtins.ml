@@ -216,9 +216,35 @@ let beneath_error ?(dir_open = false) ~(listing : bool) (rel : string) (e : int)
    in one write(2), so O_APPEND writers don't interleave within a line;
    [~durable] fsyncs before close.  Every failure maps through
    [file_error_of_unix], as the C runtime's mk_err_errno_file_rw does. *)
+let fsync_parent_dir (path : string) : unit =
+  let dfd = Unix.openfile (Filename.dirname path) [Unix.O_RDONLY; Unix.O_CLOEXEC] 0 in
+  Fun.protect ~finally:(fun () -> try Unix.close dfd with Unix.Unix_error _ -> ())
+    (fun () ->
+      (* EINVAL / ENOTSUP: the filesystem cannot sync a directory; no data lost. *)
+      try Unix.fsync dfd
+      with Unix.Unix_error ((Unix.EINVAL | Unix.EOPNOTSUPP), _, _) -> ())
+
 let file_put (path : string) (data : string) (mode : Unix.open_flag list)
     ~(durable : bool) : value =
-  match Unix.openfile path (Unix.O_WRONLY :: Unix.O_CREAT :: Unix.O_CLOEXEC :: mode) 0o666 with
+  let base = Unix.O_WRONLY :: Unix.O_CLOEXEC :: mode in
+  (* A durable call that CREATES the file also syncs the parent directory
+     (march_fsync_parent_dir in the C runtime): O_EXCL first to learn whether
+     it creates; a file that vanished in between, or a dangling symlink, falls
+     back to a plain O_CREAT open and syncs the directory anyway. *)
+  let created = ref false in
+  let open_ () =
+    if not durable then Unix.openfile path (Unix.O_CREAT :: base) 0o666
+    else
+      match Unix.openfile path (Unix.O_CREAT :: Unix.O_EXCL :: base) 0o666 with
+      | fd -> created := true; fd
+      | exception Unix.Unix_error (Unix.EEXIST, _, _) ->
+        (match Unix.openfile path base 0o666 with
+         | fd -> fd
+         | exception Unix.Unix_error (Unix.ENOENT, _, _) ->
+           created := true;
+           Unix.openfile path (Unix.O_CREAT :: base) 0o666)
+  in
+  match open_ () with
   | exception Unix.Unix_error (e, _, _) -> VCon ("Err", [file_error_of_unix path e])
   | fd ->
     let failed =
@@ -243,7 +269,10 @@ let file_put (path : string) (data : string) (mode : Unix.open_flag list)
       (* close is checked (deferred write errors land here) but never
          retried: after EINTR the fd is already gone on Linux and macOS. *)
       (match Unix.close fd with
-       | () | exception Unix.Unix_error (Unix.EINTR, _, _) -> VCon ("Ok", [VAtom "ok"])
+       | () | exception Unix.Unix_error (Unix.EINTR, _, _) ->
+         (match if !created then fsync_parent_dir path with
+          | () -> VCon ("Ok", [VAtom "ok"])
+          | exception Unix.Unix_error (e, _, _) -> VCon ("Err", [file_error_of_unix path e]))
        | exception Unix.Unix_error (e, _, _) -> VCon ("Err", [file_error_of_unix path e]))
 
 let vault_create ?element_type ?(register_name = true) name =

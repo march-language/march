@@ -175,8 +175,9 @@ mod File do
   doc """
   Like `append`, but forces the data to stable storage before returning
   `Ok`: fsync, or `F_FULLFSYNC` on macOS, where plain fsync stops at the
-  drive's cache. For logs whose loss after a reported success matters,
-  such as an audit trail. It costs a device flush per call (milliseconds
+  drive's cache. When the call creates the file it also syncs the parent
+  directory, so the new file itself survives a crash. For logs whose loss
+  after a reported success matters, such as an audit trail. It costs a device flush per call (milliseconds
   on many disks), so batch lines into one call where you can.
 
   ## Examples

@@ -23,8 +23,10 @@ git log is authoritative for exact commits.
 
 - **`File.append_sync(path, data)`**, a durable `File.append`: it forces the data to stable
   storage (fsync, or `F_FULLFSYNC` on macOS) before returning `Ok`, under the same `IO.FileWrite`
-  check. For logs whose loss after a reported success matters, such as an audit trail. Plain
-  `append` is unchanged in cost; fsync on every call is a device flush, so it stays opt-in.
+  check; when the call creates the file it syncs the parent directory as well, so the new file
+  itself survives a crash. For logs whose loss after a reported success matters, such as an
+  audit trail. Plain `append` is unchanged in cost; fsync on every call is a device flush, so it
+  stays opt-in.
 
 ### Fixed
 

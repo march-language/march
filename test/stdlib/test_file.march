@@ -137,6 +137,23 @@ describe "File.append_sync" do
     let _ = Authority.must(File.delete(path))
   end
 
+  test "creates a file in a fresh directory (the parent-dir sync path)" do
+    let dir = "/tmp/march_tf_append_sync_dir_09d"
+    let _ = Dir.rm_rf(dir)
+    let _ = Authority.must(Dir.mkdir(dir))
+    let path = dir ++ "/audit.log"
+    match Authority.must(File.append_sync(path, "a\n")) do
+    Err(_) -> assert false
+    Ok(_)  -> ()
+    end
+    match Authority.must(File.append_sync(path, "b\n")) do
+    Err(_) -> assert false
+    Ok(_)  -> ()
+    end
+    assert (read_ok(path) == "a\nb\n")
+    let _ = Authority.must(Dir.rm_rf(dir))
+  end
+
   test "a missing parent directory is Err, not Ok" do
     match Authority.must(File.append_sync("/tmp/march_tf_no_such_dir_09c/x.log", "x")) do
     Ok(_)  -> assert false

@@ -12773,13 +12773,72 @@ void *march_file_read(void *path_ptr) {
    data to stable storage before returning: fsync(2), or F_FULLFSYNC on Apple
    platforms, where fsync only reaches the drive's volatile cache (falling
    back to fsync where the filesystem rejects F_FULLFSYNC, as SQLite does).
+   When a durable call CREATES the file, the new directory entry lives in the
+   parent directory, so that is synced too (after the file is closed);
+   otherwise a crash could lose the whole file, and the line in it, after Ok.
    Every failure maps errno the way the interpreter's file_error_of_unix does.
    Returns 0 on success, -1 with errno set on failure. */
+
+/* fsync an open fd: F_FULLFSYNC on Apple platforms, fsync where the
+   filesystem rejects it (or elsewhere). */
+static int march_full_fsync(int fd) {
+#ifdef F_FULLFSYNC
+    if (fcntl(fd, F_FULLFSYNC) == 0) return 0;
+#endif
+    return fsync(fd);
+}
+
+/* Sync the directory holding `path`, making a just-created entry durable.
+   EINVAL / ENOTSUP mean this filesystem cannot sync a directory (some network
+   and FUSE filesystems), not that data was lost, so they are not errors. */
+static int march_fsync_parent_dir(const char *path) {
+    size_t n = strlen(path);
+    char *dir = (char *)malloc(n + 2);
+    if (!dir) { errno = ENOMEM; return -1; }
+    memcpy(dir, path, n + 1);
+    /* dirname: drop trailing slashes, then the last component. */
+    while (n > 1 && dir[n - 1] == '/') dir[--n] = '\0';
+    char *slash = strrchr(dir, '/');
+    if (!slash)              { dir[0] = '.'; dir[1] = '\0'; }
+    else if (slash == dir)   { dir[1] = '\0'; }
+    else                     { *slash = '\0'; }
+    int dfd;
+    do { dfd = open(dir, O_RDONLY | O_CLOEXEC); } while (dfd < 0 && errno == EINTR);
+    free(dir);
+    if (dfd < 0) return -1;
+    int rc = march_full_fsync(dfd);
+    if (rc != 0 && (errno == EINVAL || errno == ENOTSUP)) rc = 0;
+    int saved = errno;
+    close(dfd);
+    errno = saved;
+    return rc;
+}
+
 static int march_file_put(const char *path, const char *data, int64_t len,
                           int flags, int durable) {
     int fd;
-    do { fd = open(path, flags | O_WRONLY | O_CREAT | O_CLOEXEC, 0666); }
-    while (fd < 0 && errno == EINTR);
+    int created = 0;
+    if (durable) {
+        /* Learn whether this call creates the file: O_EXCL first, then the
+           existing file.  If it vanished in between (or `path` is a dangling
+           symlink, which O_EXCL refuses), fall back to a plain O_CREAT open
+           and sync the directory anyway; an extra sync is only a cost. */
+        do { fd = open(path, flags | O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666); }
+        while (fd < 0 && errno == EINTR);
+        if (fd >= 0) created = 1;
+        else if (errno == EEXIST) {
+            do { fd = open(path, flags | O_WRONLY | O_CLOEXEC); }
+            while (fd < 0 && errno == EINTR);
+            if (fd < 0 && errno == ENOENT) {
+                do { fd = open(path, flags | O_WRONLY | O_CREAT | O_CLOEXEC, 0666); }
+                while (fd < 0 && errno == EINTR);
+                created = 1;
+            }
+        }
+    } else {
+        do { fd = open(path, flags | O_WRONLY | O_CREAT | O_CLOEXEC, 0666); }
+        while (fd < 0 && errno == EINTR);
+    }
     if (fd < 0) return -1;
     int64_t off = 0;
     while (off < len) {
@@ -12791,20 +12850,12 @@ static int march_file_put(const char *path, const char *data, int64_t len,
         if (w == 0) { errno = EIO; goto fail; }
         off += (int64_t)w;
     }
-    if (durable) {
-        int rc;
-#ifdef F_FULLFSYNC
-        rc = fcntl(fd, F_FULLFSYNC);
-        if (rc != 0) rc = fsync(fd);
-#else
-        rc = fsync(fd);
-#endif
-        if (rc != 0) goto fail;
-    }
+    if (durable && march_full_fsync(fd) != 0) goto fail;
     /* No EINTR retry on close: POSIX leaves the fd state unspecified after
        EINTR, and on Linux/macOS it is already closed, so a retry could close
        an fd another thread just opened.  EINTR from close is not a data loss. */
     if (close(fd) != 0 && errno != EINTR) return -1;
+    if (created && march_fsync_parent_dir(path) != 0) return -1;
     return 0;
 fail: {
         int saved = errno;
