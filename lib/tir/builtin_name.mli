@@ -17,6 +17,7 @@ type t =
   | Get_work_pool
   | Html_auto_escape
   | Html_escape_ctx
+  | Html_hole
   | Int_abs
   | Int_div
   | Int_div_euclid

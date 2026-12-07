@@ -1,0 +1,100 @@
+-- A nested `~H` partial is linked into the enclosing template, not copied.
+--
+-- Every hole used to lower to `html_escape_ctx(id, v) : String`, so a hole
+-- whose value was itself an IOList (a nested template) was flattened into a
+-- fresh String (march_html_auto_escape -> mh_iolist_copy) just so
+-- `IOList.from_strings` could wrap it back up as a leaf. A layout around a
+-- page body copied the whole page on every render (about 1-2% of CPU on a
+-- warm forgepm `/login`). Holes now lower to `html_hole(id, v) : IOList`; in
+-- HTML context an IOList value is the hole's output, shared with a reference
+-- of its own (Llvm_emit_html.emit_html_hole_static).
+--
+-- SIGNAL. `wrap_iol` and `wrap_str` are the same template, with an IOList
+-- hole and with a String hole. A String hole allocates two objects that an
+-- IOList hole no longer needs: the escaped String and the IOList.Str leaf
+-- around it. So `wrap_str` allocates exactly 2 more live objects than
+-- `wrap_iol`. Before the change they allocated the same number: the IOList
+-- hole made a flattened String and a leaf too.
+--
+-- The other legs pin what sharing must not break: the rendered bytes are
+-- identical, nothing leaks over many renders, and the partial is still intact
+-- after an enclosing template that shared it has been freed (a missing
+-- reference would free it with the outer list).
+mod Main do
+
+  needs IO.Console
+
+  pfn item(i : Int) : IOList do
+    ~H"<li class=\"x\">${i} &amp; <b>${"a<b"}</b></li>"
+  end
+
+  pfn items(n : Int, acc : IOList) : IOList do
+    if n <= 0 do acc else items(n - 1, ~H"${item(n)}${acc}") end
+  end
+
+  pfn layout(content : IOList) : IOList do
+    ~H"<html><body><main>${content}</main></body></html>"
+  end
+
+  pfn wrap_iol(content : IOList) : IOList do
+    ~H"<div>${content}</div>"
+  end
+
+  pfn wrap_str(content : String) : IOList do
+    ~H"<div>${content}</div>"
+  end
+
+  pfn render(n : Int) : String do
+    IOList.to_string(layout(~H"<ul>${items(n, IOList.empty())}</ul>"))
+  end
+
+  pfn churn(n : Int, acc : Int) : Int do
+    if n == 0 do acc else churn(n - 1, acc + string_byte_length(render(3))) end
+  end
+
+  pfn hold_iol(inner : IOList) : Int do
+    let a0 = live_allocs()
+    let page = wrap_iol(inner)
+    let d = live_allocs() - a0
+    d + string_byte_length(IOList.to_string(page)) * 0
+  end
+
+  pfn hold_str(inner : String) : Int do
+    let a0 = live_allocs()
+    let page = wrap_str(inner)
+    let d = live_allocs() - a0
+    d + string_byte_length(IOList.to_string(page)) * 0
+  end
+
+  pfn outer_then_inner(inner : IOList) : String do
+    let once = IOList.to_string(layout(inner))
+    once ++ "|" ++ IOList.to_string(inner)
+  end
+
+  fn main() needs IO.Console do
+    println(render(2))
+    let expect = "<html><body><main><ul><li class=\"x\">1 &amp; <b>a&lt;b</b></li><li class=\"x\">2 &amp; <b>a&lt;b</b></li></ul></main></body></html>"
+    println("byte-identical: " ++ bool_to_string(render(2) == expect))
+
+    let inner = items(20, IOList.empty())
+    let flat = IOList.to_string(inner)
+    let d_iol = hold_iol(inner)
+    let d_str = hold_str(flat)
+    println("IOList hole allocates 2 fewer objects than a String hole: "
+      ++ bool_to_string(d_str - d_iol == 2))
+
+    churn(50, 0)
+    let a0 = live_allocs()
+    let total = churn(5000, 0)
+    -- A bound far below the iteration count: one lazily built runtime object
+    -- can show up once, a per-render leak shows up thousands of times.
+    println("5000 nested renders, " ++ int_to_string(total) ++ " bytes, leaked nothing: "
+      ++ bool_to_string(live_allocs() - a0 < 50))
+
+    let p = items(3, IOList.empty())
+    let both = outer_then_inner(p)
+    println("partial intact after its layout was freed: "
+      ++ bool_to_string(both == "<html><body><main>" ++ IOList.to_string(p) ++ "</main></body></html>|" ++ IOList.to_string(p)))
+  end
+
+end
