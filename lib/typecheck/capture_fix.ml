@@ -340,7 +340,14 @@ let narrow ?(keeps_in = fun _ -> false) ~(keeps : T.svar -> bool) ~(top_role : [
       (match a with
        | Ast.TyArrow _ when not (narrowed r ta) -> "(" ^ inside r a ta ^ ")"
        | _ -> pos r a ta)
-      ^ " -> " ^ pos role b tb
+      ^ " -> "
+      ^ (match b, unhole tb with
+         (* The next arrow of a chain is the same function's next argument
+            (`A -> B -> C` is how a two-argument function is written), and
+            the set written at the end of the chain covers it: `needs ()`
+            on it would contradict that set at every call. *)
+         | Ast.TyArrow _, T.Arrow _ -> inside role b tb
+         | _ -> pos role b tb)
     | Ast.TyCon (n, ws), T.Con (_, ts, _) when ws <> [] && List.length ws = List.length ts ->
       n.Ast.txt ^ "(" ^ String.concat ", " (List.map2 (pos role) ws ts) ^ ")"
     | Ast.TyTuple ws, T.Tuple ts when List.length ws = List.length ts ->

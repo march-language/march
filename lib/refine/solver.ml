@@ -27,6 +27,39 @@ let backstop_ms () : int =
   | Some s -> (match int_of_string_opt (String.trim s) with Some n when n > 0 -> n | _ -> 60_000)
   | None -> 60_000
 
+(* z3 answered `sat` and then did not produce the model.  The verdict stands;
+   only the counterexample's values are lost.  The child is still busy, so the
+   caller must reap it ([Refine.try_check]). *)
+exception Model_hung
+
+(* z3 (4.16.0) can loop without end in `(get-model)` when a datatype has a
+   Float64 field: building the model may need a value of that datatype
+   distinct from the ones it has, and its floating-point value factory never
+   yields a new one (`datatype_factory::get_fresh_value`).  The rlimit does
+   not bound model construction, so before this each such query cost the full
+   hang backstop and was reported as z3 having stopped responding.  A model
+   that is coming arrives in milliseconds; for a query that declares such a
+   datatype the wait is cut to this.  MARCH_Z3_MODEL_BACKSTOP_MS overrides it
+   (tests). *)
+let model_backstop_ms () : int =
+  let d =
+    match Sys.getenv_opt "MARCH_Z3_MODEL_BACKSTOP_MS" with
+    | Some s -> (match int_of_string_opt (String.trim s) with Some n when n > 0 -> n | _ -> 1_000)
+    | None -> 1_000
+  in
+  min d (backstop_ms ())
+
+(* Does the query declare a datatype with a Float64 field? *)
+let float_datatype (query : string) : bool =
+  let has sub line =
+    let n = String.length sub and h = String.length line in
+    let rec at i = i + n <= h && (String.sub line i n = sub || at (i + 1)) in
+    at 0
+  in
+  List.exists
+    (fun line -> has "(declare-datatypes" line && has " Float64)" line)
+    (String.split_on_char '\n' query)
+
 (* Per-query resource limits (z3's `:rlimit`, a count of solver steps, not
    time).  The values are measured against the corpus and the stdlib
    (specs/progress/2026-11-02-z3-rlimit-measurement.md).  Stage-2 reflection
@@ -621,26 +654,41 @@ let check ?(preamble = "") ?(assume : string list = []) ?rlimit (t : t) (vc : Sm
   if assume <> [] then Buffer.add_string b "(set-option :produce-unsat-cores true)\n";
   Buffer.add_string b (Printf.sprintf "(set-option :rlimit %d)\n" rlimit);
   (* Measure-axiom preamble (datatype + uninterpreted-fn declarations + axioms). *)
-  Buffer.add_string b
-    (Smt.hoist_string_decls ((if preamble = "" then "" else preamble ^ "\n") ^ Smt.assertion_block vc));
-  if assume = [] then Buffer.add_string b "(check-sat)\n"
-  else Buffer.add_string b (Printf.sprintf "(check-sat-assuming (%s))\n" (String.concat " " assume));
-  let sent = Buffer.contents b in
-  output_string t.oc sent;
-  flush t.oc;
-  (* [MARCH_REFINE_Z3_LOG=<file>]: append every query, exactly as sent, with
-     the verdict z3 gave it.  A debugging aid for comparing solver versions:
-     piping z3's stdout through `tee` stalls this driver's line-by-line
-     protocol, so the log is written from inside instead. *)
-  Option.iter (fun p -> append_file p (";; ==== sent\n" ^ sent)) (env_file "MARCH_REFINE_Z3_LOG");
-  deadline := Unix.gettimeofday () +. (float_of_int (backstop_ms ()) /. 1000.);
+  let body = Smt.hoist_string_decls ((if preamble = "" then "" else preamble ^ "\n") ^ Smt.assertion_block vc) in
+  let options = Buffer.contents b in
+  let check_cmd =
+    if assume = [] then "(check-sat)\n"
+    else Printf.sprintf "(check-sat-assuming (%s))\n" (String.concat " " assume)
+  in
+  (* A query whose model z3 may never finish ([model_backstop_ms]) is first
+     asked with model construction off, which always answers: on a plain
+     `check-sat` z3 builds the model before it prints `sat`, so the verdict
+     itself would be lost with it.  Only a `sat` is then asked again for its
+     model, under the short wait. *)
+  let hazard = float_datatype body in
+  let errors = ref [] in
+  let round ~models ~wait_ms =
+    let sent =
+      options
+      (* always written: `(reset)` does not restore this option *)
+      ^ (if models then "(set-option :model true)\n" else "(set-option :model false)\n")
+      ^ body ^ check_cmd in
+    output_string t.oc sent;
+    flush t.oc;
+    (* [MARCH_REFINE_Z3_LOG=<file>]: append every query, exactly as sent, with
+       the verdict z3 gave it.  A debugging aid for comparing solver versions:
+       piping z3's stdout through `tee` stalls this driver's line-by-line
+       protocol, so the log is written from inside instead. *)
+    Option.iter (fun p -> append_file p (";; ==== sent\n" ^ sent)) (env_file "MARCH_REFINE_Z3_LOG");
+    deadline := Unix.gettimeofday () +. (float_of_int wait_ms /. 1000.);
+    read_verdict ~errors t.ic ~saw_error:false
+  in
   let ask cmd =
     output_string t.oc cmd;
     flush t.oc;
     read_balanced t.ic
   in
-  let errors = ref [] in
-  let verdict, saw_error = read_verdict ~errors t.ic ~saw_error:false in
+  let verdict, saw_error = round ~models:(not hazard) ~wait_ms:(backstop_ms ()) in
   if saw_error then
     record_malformed ~query:(preamble ^ "\n" ^ Smt.assertion_block vc) (List.rev !errors);
   let rlimit_log = env_file "MARCH_REFINE_RLIMIT_LOG" in
@@ -659,6 +707,18 @@ let check ?(preamble = "") ?(assume : string list = []) ?rlimit (t : t) (vc : Sm
           Unsat
       | "unsat" -> Unsat
       | "unknown" -> Unknown
+      | "sat" when hazard ->
+          (match
+             (match round ~models:true ~wait_ms:(model_backstop_ms ()) with
+              | "sat", false -> Model.of_string (ask "(get-model)\n")
+              | _ -> [])
+           with
+           | m -> Sat m
+           | exception Hung ->
+               Option.iter
+                 (fun p -> append_file p ";; ==== verdict: sat (the model did not come)\n")
+                 (env_file "MARCH_REFINE_Z3_LOG");
+               raise Model_hung)
       | "sat" -> Sat (Model.of_string (ask "(get-model)\n"))
       (* Not an error line and not a verdict => the child is wedged or dead.
          Raising here is correct: Refine reaps and respawns it. *)

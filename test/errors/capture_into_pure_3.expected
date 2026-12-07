@@ -1,0 +1,21 @@
+exit: 1
+-- CAPABILITY ---------- errors/capture_into_pure_3.march
+
+`f` of `walk` takes a function that captures nothing, but this one captures `IO.FileRead("count.txt")`. [capture_into_pure]
+
+11 |     let r = walk([1, 2], Acc(0), fn (a, x, k) ->
+                                      ^^^^^^^^^^^^^^^
+
+    It captures `IO.FileRead("count.txt")` because it calls `File.read` (line 12).
+    `walk` is declared: fn walk(xs : List(Int), acc : Acc, f : Acc -> Int -> Int -> Acc)
+
+    fix (`forge fix` applies it):
+
+6 -   fn walk(xs : List(Int), acc : Acc, f : Acc -> Int -> Int -> Acc) : Acc do
+6 +   fn walk(xs : List(Int), acc : Acc, f : Acc -> Int -> Int -> Acc needs c) : Acc needs c do
+
+    run `march --explain capture_into_pure`
+
+
+
+after fix: exit 0

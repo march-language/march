@@ -19,6 +19,24 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`forge fix` no longer writes a capture set that rejects every caller of a callback with three
+  or more arguments.** For `f : A -> Int -> Int -> B` the `capture_into_pure` fix wrote
+  `f : A -> (Int -> Int -> B needs ()) needs c`, which then failed each call site with
+  `capture_exceeds_param`. It now writes `f : A -> Int -> Int -> B needs c`.
+- **Refinement checking no longer stalls on a record or tuple with a `Float` field.** z3 4.16.0
+  can loop forever building the counterexample for such a query; each one cost a 60-second wait,
+  ended in a `solver_unavailable` warning, and was paid again by every file that loaded the
+  library (`forge fix` on one project took 14 minutes). The verdict is now taken without the
+  model, and the model is given one second. `march --check` on that project's first file went
+  from 184 s to 13 s cold.
+- **`forge test` no longer asks a test module to declare capabilities its tests never use.** In a
+  test build, every capability used anywhere in the program was charged to the test module
+  (`cap_ceiling`: a Markdown test was asked for `needs IO.NetListen` because the library also has
+  a dev server). The module that makes the call is charged, as in a release build. A test that
+  really performs IO still needs the line: a test file runs under its module's `needs`.
+
 ## [0.9.0] - 2026-12-06
 
 ### Added
