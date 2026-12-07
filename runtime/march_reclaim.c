@@ -215,6 +215,19 @@ void march_reclaim_sched_detach(void) {
     atomic_store_explicit(&t->slot->epoch, 0, memory_order_release);
 }
 
+/* ── blocking a scheduler thread (see march_reclaim.h) ───────────────── */
+
+int march_reclaim_block_begin(void) {
+    march_reclaim_tls *t = &tl_reclaim;
+    if (!t->qsbr || t->depth != 0) return 0;
+    march_reclaim_sched_detach();
+    return 1;
+}
+
+void march_reclaim_block_end(int switched) {
+    if (switched) march_reclaim_sched_attach();
+}
+
 /* ── retire list ──────────────────────────────────────────────────────── */
 
 typedef struct {

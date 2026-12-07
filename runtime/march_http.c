@@ -23,6 +23,7 @@
 #include "march_http_io.h"
 #include "march_preempt.h"
 #include "march_scheduler.h"   /* march_sched_wait_fd: park a green thread on a socket */
+#include "march_reclaim.h"     /* march_reclaim_block_begin/end around the blocking listen */
 #include "march_http_parse_simd.h"
 #include "march_http_response.h"
 
@@ -2949,6 +2950,17 @@ void march_http_server_listen(int64_t port, int64_t max_conns,
     if (g_march_https.tls)
         fprintf(stderr, "march: HTTPS on port %lld\n", (long long)port);
 
+    /* The accept loop below holds this scheduler thread until shutdown:
+     * leave QSBR mode for it, or the thread's last quiescent announcement
+     * pins the reclaim epoch and no proc that exits is ever freed (~550
+     * bytes per task a handler spawns; see march_reclaim_block_begin).
+     * Only now: march_http_pool_start_max above yields this green thread
+     * (march_sched_run_on_sched_stack), which can move it to another OS
+     * thread, and begin/end must bracket a stretch with no yield in it.
+     * Not in sequential mode, where handlers run on this green thread and
+     * may park it. */
+    int switched = sequential ? 0 : march_reclaim_block_begin();
+
     while (!atomic_load_explicit(&g_http_shutdown, memory_order_relaxed)) {
         if (listen_fd < 0 && !march_https_awaiting_cert()) {
             listen_fd = tcp_listen_raw(port);
@@ -3010,6 +3022,7 @@ void march_http_server_listen(int64_t port, int64_t max_conns,
         }
         pthread_mutex_unlock(&g_pool.queue.lock);
     }
+    march_reclaim_block_end(switched);
 
     if (listen_fd >= 0) close((int)listen_fd);
     if (plain_fd >= 0) close((int)plain_fd);

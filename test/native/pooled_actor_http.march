@@ -8,6 +8,7 @@
 -- holding a 64 KiB Bytes) because an Int reply is an immediate whose decrc
 -- is a no-op and hid the Perceus niche-reuse corruption depot hit in July.
 -- Driven by test/test_http_native.ml (run_pooled_e2e); no .expected file.
+-- /reclaim reports how many dead proc structs the runtime has freed.
 mod PooledActorHttp do
   needs IO.Process
   needs IO.NetListen
@@ -84,6 +85,11 @@ mod PooledActorHttp do
       end
     (:get, Cons("stats", Nil)) ->
       conn |> HttpServer.text(200, "out=" ++ int_to_string(actor_get_int(pool, 1)))
+    -- Dead proc structs freed so far (every checkout's task is one). Stayed
+    -- 0 for ever while the listen call held a scheduler thread in QSBR mode
+    -- and pinned the reclaim epoch: ~550 bytes leaked per request.
+    (:get, Cons("reclaim", Nil)) ->
+      conn |> HttpServer.text(200, "freed=" ++ int_to_string(Scheduler.stat(8)))
     _ -> conn |> HttpServer.text(404, "Not Found")
     end
   end

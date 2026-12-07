@@ -68,6 +68,21 @@ void    march_reclaim_check_switch(const char *site);
 int     march_reclaim_suspend(void);
 void    march_reclaim_resume(int depth);
 
+/* A green thread about to block its scheduler thread in C indefinitely (the
+ * HTTP server's listen: an accept loop or a pthread_join that only returns at
+ * shutdown) leaves quiescent-state mode for the duration.  A scheduler thread
+ * announces a quiescent state only at the top of sched_loop, so one parked
+ * inside such a call kept its last announcement for ever and every object
+ * retired after it -- every proc that exited -- was never freed (~550 bytes
+ * per task spawned from an HTTP handler).  In explicit mode the thread is
+ * offline except inside an enter/exit pair, like any non-scheduler thread.
+ * begin returns whether it switched (only a QSBR thread outside a critical
+ * section does); pass that to end, on the SAME OS thread: the call between
+ * them must not park the green thread (blocking in C is fine -- preemption
+ * only sets a flag that compiled code polls). */
+int     march_reclaim_block_begin(void);
+void    march_reclaim_block_end(int switched);
+
 /* Scheduler-thread hooks (march_scheduler.c's sched_loop only). */
 void    march_reclaim_sched_attach(void);   /* sched_loop start: QSBR, online */
 void    march_reclaim_quiescent(void);      /* top of every loop iteration    */
