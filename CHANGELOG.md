@@ -30,6 +30,14 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **An expired `Vault` entry is freed, not just hidden.** It used to stay in the table, value and
+  all, until the same key was written or dropped. A read only skipped it, because it holds the
+  shard's read lock, and nothing swept. A cache keyed by request path kept every entry it ever
+  stored. Now each write sweeps its own shard of the table, at most once a second, and a read
+  that finds its key expired unlinks it. Either way the stdlib's reap releases the value with its
+  typed drop. `Vault.incr` now reaps too, and the module doc no longer claims that expired entries
+  are "evicted on access". A table that is never written again keeps its expired entries until it
+  is closed.
 - **Compiled HTTP servers free the procs their handlers spawn again.** `HttpServer.listen`
   holds a scheduler thread until shutdown (the accept loop, or the event loop's `pthread_join`).
   That thread kept its last quiescent-state announcement for ever, which pinned the reclaim epoch:

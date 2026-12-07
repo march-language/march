@@ -1,0 +1,8 @@
+records held while live: true
+expired records freed by writes: true
+size counts live entries: true
+kept forever: r7 50
+kept long ttl: r2
+expired read is None: true
+expired record freed by the read: true
+second read is still None: true
