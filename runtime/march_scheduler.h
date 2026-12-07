@@ -1117,6 +1117,18 @@ int march_sched_getaddrinfo(const char *host, const char *port,
  * MARCH_FDWAIT_ERROR (-1): the same three-way shape as march_sched_wait_fd,
  * and the same contract -- never call it under the preempt mask. */
 int march_sched_wait_fds(const int *fds, int n, int64_t deadline_ms);
+/* pthread_join each of threads[0..n-1] without holding a scheduler.
+ *
+ * On a green thread the joins run on a detached helper thread and the caller
+ * parks, so its scheduler thread goes on running other procs.  A server whose
+ * main green thread waited for its OS threads with a plain pthread_join (or
+ * sat in a select() accept loop) held a scheduler for the life of the
+ * process; with one scheduler per CPU, a one-CPU machine then had none left,
+ * and anything a handler started on the scheduler (Task.async, an actor
+ * call) waited for ever.  Off a scheduler, or if the helper cannot start, it
+ * joins in place outside QSBR mode. */
+void march_sched_join_threads(pthread_t *threads, int n);
+
 int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms);
 
 /* Cancel every wait on [fd], now and until march_sched_fdwait_forget(fd).

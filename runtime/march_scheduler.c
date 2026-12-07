@@ -5233,6 +5233,73 @@ int march_sched_getaddrinfo(const char *host, const char *port,
     return rc;
 }
 
+/* ── pthread_join on a helper thread ─────────────────────────────────── */
+
+typedef struct {
+    pthread_t     *threads;
+    int            n;
+    march_proc    *proc;
+    _Atomic int    done;    /* every thread has been joined */
+    _Atomic int    woke;    /* the wake has been issued; the caller may leave */
+} join_req;
+
+static void *join_thread(void *arg) {
+    join_req *q = (join_req *)arg;
+    for (int i = 0; i < q->n; i++)
+        pthread_join(q->threads[i], NULL);
+    /* Same hand-off as resolve_thread: the request lives on the caller's
+     * green-thread stack, which it must not leave before the wake. */
+    march_proc *p = q->proc;
+    atomic_store_explicit(&q->done, 1, memory_order_release);
+    march_sched_wake(p);
+    atomic_store_explicit(&q->woke, 1, memory_order_release);
+    return NULL;
+}
+
+typedef struct {
+    join_req *q;
+    int       created;
+} join_spawn;
+
+/* Start the detached join_thread, on the scheduler's native stack for the
+ * reason given at resolve_spawn_thread. */
+static void join_spawn_thread(void *arg) {
+    join_spawn *s = (join_spawn *)arg;
+    pthread_t t;
+    pthread_attr_t attr;
+    s->created = 0;
+    if (pthread_attr_init(&attr) != 0) return;
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    s->created = pthread_create(&t, &attr, join_thread, s->q) == 0;
+    pthread_attr_destroy(&attr);
+}
+
+void march_sched_join_threads(pthread_t *threads, int n) {
+    if (n <= 0) return;
+    march_proc *p = tl_sched ? tl_sched->current : NULL;
+    if (p && atomic_load_explicit(&g_preempt_active, memory_order_acquire)) {
+        join_req q;
+        q.threads = threads; q.n = n; q.proc = p;
+        atomic_store(&q.done, 0); atomic_store(&q.woke, 0);
+        join_spawn s = { &q, 0 };
+        march_sched_run_on_sched_stack(join_spawn_thread, &s);
+        if (s.created) {
+            while (!atomic_load_explicit(&q.done, memory_order_acquire))
+                (void)march_sched_park_self_until(march_now_ms() + 1000);
+            while (!atomic_load_explicit(&q.woke, memory_order_acquire))
+                march_sched_yield();
+            return;
+        }
+    }
+    /* No scheduler (or no helper): join here.  This holds the OS thread, so
+     * leave QSBR mode for the wait, or a scheduler thread's last quiescent
+     * announcement pins the reclaim epoch (see march_reclaim_block_begin). */
+    int switched = march_reclaim_block_begin();
+    for (int i = 0; i < n; i++)
+        pthread_join(threads[i], NULL);
+    march_reclaim_block_end(switched);
+}
+
 static void *preempt_daemon(void *arg) {
     (void)arg;
     const int signo = march_preempt_signal();
