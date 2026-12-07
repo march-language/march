@@ -314,6 +314,7 @@ let builtin_cap_table : (string * string) list = [
   ("http_server_bind_host", "IO.NetListen");
   ("http_server_plain_listener", "IO.NetListen");
   ("http_server_set_timeouts",   "IO.NetListen");
+  ("http_server_set_max_request", "IO.NetListen");
   ("http_server_tls_configure",  "IO.NetListen");
   ("http_server_reload_tls",     "IO.NetListen");
   (* IO.Process *)
@@ -1410,6 +1411,8 @@ let builtin_bindings : (string * scheme) list =
     ("http_server_tls_configure", Mono (TArrow (t_int, TArrow (t_string, TArrow (t_string, TArrow (t_int, TArrow (t_int, TCon ("Result", [t_int; t_string]))))))));
     (* http_server_set_timeouts(handshake_secs, header_secs, progress_secs) -> Unit *)
     ("http_server_set_timeouts",  Mono (TArrow (t_int, TArrow (t_int, TArrow (t_int, t_unit)))));
+    (* http_server_set_max_request(bytes) -> Unit: the per-request size cap for the next listen *)
+    ("http_server_set_max_request", Mono (TArrow (t_int, t_unit)));
     (* http_server_reload_tls(kind, a, b) -> Result(Int, String) *)
     ("http_server_reload_tls",    Mono (TArrow (t_int, TArrow (t_string, TArrow (t_string, TCon ("Result", [t_int; t_string]))))));
     (* http_server_plain_listener(port, pipeline_fn) -> Unit: an extra plain-HTTP port for the next listen *)

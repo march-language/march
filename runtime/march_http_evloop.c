@@ -561,6 +561,21 @@ static ssize_t conn_out(conn_state_t *c, struct iovec *iov, int n) {
     return (ssize_t)total;
 }
 
+/* The request at the front of rbuf is over march_http_max_request(): one
+ * best-effort 413 (it is ~100 bytes, so an idle socket takes it at once; the
+ * loop never waits on a client for it), then close without reading the
+ * rest of the body. */
+static void reject_too_large(int evfd, conn_state_t *c) {
+    if (c->tls) {
+        struct iovec v = { (void *)march_http_413_response, march_http_413_response_len };
+        if (march_tls_write_iov(c, &v, 1) == 0) (void)march_tls_flush(c, NULL);
+    } else {
+        (void)send(c->fd, march_http_413_response, march_http_413_response_len, 0);
+        shutdown(c->fd, SHUT_WR);
+    }
+    close_conn(evfd, c);
+}
+
 static void handle_read(int evfd, conn_state_t *c) {
     void       *pipeline = c->pipeline;
     size_t      before = c->rbuf_len;
@@ -569,6 +584,11 @@ static void handle_read(int evfd, conn_state_t *c) {
 
     if (r == IO_ERROR) {
         close_conn(evfd, c);
+        return;
+    }
+    if (r == IO_TOO_LARGE) {
+        if (c->tls) (void)march_tls_flush(c, NULL);   /* handshake output first */
+        reject_too_large(evfd, c);
         return;
     }
 
@@ -804,6 +824,21 @@ static void handle_read(int evfd, conn_state_t *c) {
             close_conn(evfd, c);
             return;
         }
+    }
+    /* A pipelined request left behind the ones just served may already show
+     * (its headers) that it cannot fit; refuse it now rather than waiting
+     * for body bytes the client may hold back (Expect: 100-continue). */
+    if (c->rbuf_len > 0 &&
+        march_http_request_over_cap(c->rbuf, c->rbuf_len, march_http_max_request())) {
+        reject_too_large(evfd, c);
+        return;
+    }
+    /* Drop a buffer grown for a large request once it is consumed, so an
+     * idle keep-alive connection holds 64 KB, not its largest upload. */
+    if (c->rbuf_len == 0 && c->rbuf_cap > CONN_READ_BUF_SIZE) {
+        free(c->rbuf);
+        c->rbuf = NULL;
+        c->rbuf_cap = 0;
     }
     update_read_phase(c, got_bytes, 1);
     /* fd stays armed for read (edge-triggered, already registered). */

@@ -718,6 +718,8 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_http_server_tls_configure(i64 %kind, ptr %a, ptr %b, i64 %poll_secs, i64 %wait_for_cert)" };
   { march_name = "http_server_set_timeouts"; c_name = Some "march_http_server_set_timeouts"; ret_ty = Some Tir.TUnit;
     in_is_builtin = true; declare_sig = Some "declare void @march_http_server_set_timeouts(i64 %handshake_secs, i64 %header_secs, i64 %progress_secs)" };
+  { march_name = "http_server_set_max_request"; c_name = Some "march_http_server_set_max_request"; ret_ty = Some Tir.TUnit;
+    in_is_builtin = true; declare_sig = Some "declare void @march_http_server_set_max_request(i64 %n)" };
   { march_name = "http_server_reload_tls"; c_name = Some "march_http_server_reload_tls"; ret_ty = Some (Tir.TCon ("Result", [Tir.TInt; Tir.TString]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_http_server_reload_tls(i64 %kind, ptr %a, ptr %b)" };
   { march_name = "http_server_plain_listener"; c_name = Some "march_http_server_plain_listener"; ret_ty = Some Tir.TUnit;
@@ -1964,6 +1966,7 @@ let native_net_io_items : preamble_item list = [   (* native-only: TCP/TLS/File/
   PDeclare "march_http_server_bind_host";
   PDeclare "march_http_server_tls_configure";
   PDeclare "march_http_server_set_timeouts";
+  PDeclare "march_http_server_set_max_request";
   PDeclare "march_http_server_reload_tls";
   PDeclare "march_http_server_plain_listener";
   PDeclare "march_http_conn_is_tls";

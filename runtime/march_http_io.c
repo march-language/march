@@ -11,6 +11,7 @@
 #include "march_http_parse_simd.h"
 #define MARCH_TLS_VIA_OPS     /* TLS through g_march_tls_ops: see march_tls_ops.h */
 #include "march_tls_ops.h"
+#include "march_https.h"    /* march_http_max_request */
 
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -41,14 +42,66 @@ int march_http_has_header_end(const char *buf, size_t len) {
     return 0;
 }
 
+/* ── Request size cap (both servers) ──────────────────────────────────── */
+
+const char march_http_413_response[] =
+    "HTTP/1.1 413 Payload Too Large\r\n"
+    "Content-Type: text/plain\r\n"
+    "Content-Length: 17\r\n"
+    "Connection: close\r\n"
+    "\r\n"
+    "Request Too Large";
+const size_t march_http_413_response_len = sizeof march_http_413_response - 1;
+
+/* Content-Length of a parsed request, saturating instead of wrapping (the
+ * parser's own reader wraps on a 20-digit value, which must not slip under
+ * the cap); 0 when absent. */
+static size_t content_length_sat(const march_http_request_t *req) {
+    for (size_t i = 0; i < req->num_headers; i++) {
+        const march_http_header_t *h = &req->headers[i];
+        if (h->name_len != 14) continue;
+        int match = 1;
+        for (size_t j = 0; j < 14; j++) {
+            char ch = h->name[j];
+            if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+            if (ch != "content-length"[j]) { match = 0; break; }
+        }
+        if (!match) continue;
+        size_t j = 0, v = 0;
+        while (j < h->value_len && (h->value[j] == ' ' || h->value[j] == '\t')) j++;
+        for (; j < h->value_len; j++) {
+            char ch = h->value[j];
+            if (ch < '0' || ch > '9') break;
+            size_t d = (size_t)(ch - '0');
+            if (v > (SIZE_MAX - d) / 10) return SIZE_MAX;
+            v = v * 10 + d;
+        }
+        return v;
+    }
+    return 0;
+}
+
+int march_http_request_over_cap(const char *buf, size_t len, size_t max) {
+    if (len == 0) return 0;
+    /* Incomplete at max bytes: it needs at least one more, so it is over.
+     * (A request of exactly max bytes would have parsed complete.) */
+    if (len >= max) return 1;
+    march_http_request_t req;
+    int hdr = march_http_parse_request_simd(buf, len, &req);
+    if (hdr <= 0) return 0;                 /* headers incomplete (or malformed) */
+    size_t cl = content_length_sat(&req);
+    return cl > max || (size_t)hdr > max - cl;
+}
+
 /* ── Non-blocking recv ────────────────────────────────────────────────── */
 
-/* Make room for at least one more byte in c->rbuf; 0 ok, -1 at the cap. */
-static int rbuf_reserve(conn_state_t *c) {
+/* Make room for at least one more byte in c->rbuf, never past max; 0 ok,
+ * -1 at the cap or out of memory. */
+static int rbuf_reserve(conn_state_t *c, size_t max) {
     if (c->rbuf_len < c->rbuf_cap) return 0;
-    if (c->rbuf_cap >= CONN_READ_BUF_MAX) return -1;
+    if (c->rbuf_cap >= max && c->rbuf_cap > 0) return -1;
     size_t ncap = c->rbuf_cap ? c->rbuf_cap * 2 : CONN_READ_BUF_SIZE;
-    if (ncap > CONN_READ_BUF_MAX) ncap = CONN_READ_BUF_MAX;
+    if (c->rbuf_cap > 0 && ncap > max) ncap = max;
     char *nbuf = (char *)realloc(c->rbuf, ncap);
     if (!nbuf) return -1;
     c->rbuf     = nbuf;
@@ -85,8 +138,13 @@ static io_result_t recv_tls(conn_state_t *c) {
         if (h == MTS_FAIL) return IO_ERROR;
         if (h != MTS_DONE) return peer_closed ? IO_ERROR : IO_PARTIAL;
     }
+    size_t max = march_http_max_request();
     for (;;) {
-        if (rbuf_reserve(c) != 0) return IO_ERROR;
+        if (rbuf_reserve(c, max) != 0) {
+            if (rbuf_has_request(c)) return IO_COMPLETE;
+            return march_http_request_over_cap(c->rbuf, c->rbuf_len, max)
+                   ? IO_TOO_LARGE : IO_ERROR;
+        }
         size_t k = 0;
         mts_rc r = mts_read(c->tls, c->rbuf + c->rbuf_len, c->rbuf_cap - c->rbuf_len, &k);
         c->rbuf_len += k;
@@ -95,6 +153,8 @@ static io_result_t recv_tls(conn_state_t *c) {
         if (r == MTS_FAIL) return IO_ERROR;
     }
     if (rbuf_has_request(c)) return IO_COMPLETE;
+    if (c->rbuf_len > 0 && march_http_request_over_cap(c->rbuf, c->rbuf_len, max))
+        return IO_TOO_LARGE;
     return peer_closed ? IO_ERROR : IO_PARTIAL;
 }
 
@@ -161,18 +221,20 @@ io_result_t march_recv_nonblocking(conn_state_t *c) {
      *     with nothing logged, because the request was never dispatched. Any
      *     upload over 64 KB was affected.
      *
-     * Only a request past CONN_READ_BUF_MAX is refused, which is where the
-     * thread-pool server draws the line too. */
+     * A request that cannot fit march_http_max_request() is refused
+     * (IO_TOO_LARGE), which is where the thread-pool server draws the line
+     * too. It is refused as soon as its headers are in when their
+     * Content-Length already passes the cap, so an oversized upload costs
+     * at most one read's worth of buffer, not the cap. */
+    size_t max = march_http_max_request();
     for (;;) {
         if (c->rbuf_len == c->rbuf_cap) {
-            if (c->rbuf_cap >= CONN_READ_BUF_MAX)
-                return IO_ERROR;                  /* genuinely too large */
-            size_t ncap = c->rbuf_cap ? c->rbuf_cap * 2 : CONN_READ_BUF_SIZE;
-            if (ncap > CONN_READ_BUF_MAX) ncap = CONN_READ_BUF_MAX;
-            char *nbuf = (char *)realloc(c->rbuf, ncap);
-            if (!nbuf) return IO_ERROR;
-            c->rbuf     = nbuf;
-            c->rbuf_cap = ncap;
+            if (rbuf_reserve(c, max) != 0) {
+                /* Full: requests left behind a deferred write may be
+                 * complete; only an incomplete front request is too large. */
+                if (rbuf_has_request(c)) return IO_COMPLETE;
+                return (c->rbuf_cap >= max) ? IO_TOO_LARGE : IO_ERROR;
+            }
         }
 
         ssize_t n = recv(c->fd, c->rbuf + c->rbuf_len,
@@ -195,6 +257,9 @@ io_result_t march_recv_nonblocking(conn_state_t *c) {
         if (march_http_parse_pipelined(c->rbuf, c->rbuf_len,
                                        &probe, 1, &consumed) > 0)
             return IO_COMPLETE;
+        /* Incomplete: refuse it now if it can never fit. */
+        if (march_http_request_over_cap(c->rbuf, c->rbuf_len, max))
+            return IO_TOO_LARGE;
     }
 
     /* Socket drained. One last parse: the final recv may have completed a
@@ -268,6 +333,15 @@ conn_state_t *conn_state_alloc(void) {
 }
 
 void conn_state_free(conn_state_t *c) {
+    /* Keep only an initial-size read buffer on the free list: one grown for
+     * a large upload would otherwise stay allocated for as long as the
+     * thread lives, once per pooled connection. */
+    if (c->rbuf_cap > CONN_READ_BUF_SIZE) {
+        free(c->rbuf);
+        c->rbuf = NULL;
+        c->rbuf_cap = 0;
+    }
+    c->rbuf_len = 0;
     c->next_free = tl_free_list;
     tl_free_list = c;
 }

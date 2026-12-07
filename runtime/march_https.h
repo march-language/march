@@ -22,7 +22,13 @@ typedef struct {
     int   files;            /* the certificate came from files (pollable) */
     int   plain_port;       /* extra plain-HTTP listener; 0 = none */
     void *plain_pipeline;   /* its pipeline closure (owned) */
+    int64_t max_request;    /* bytes one request (headers + body) may take;
+                               HttpServer.max_request_bytes, default 32 MiB */
 } march_https_config_t;
+
+/* Default for max_request: what both servers hard-coded before it was
+ * configurable. */
+#define MARCH_HTTP_MAX_REQUEST_DEFAULT ((int64_t)32 * 1024 * 1024)
 
 extern march_https_config_t g_march_https;   /* defaults: 0,10,30,30,60,60,0,0,NULL */
 
@@ -33,6 +39,11 @@ void    march_http_server_set_timeouts(int64_t handshake_secs, int64_t header_se
                                        int64_t progress_secs);
 void   *march_http_server_reload_tls(int64_t kind, void *a, void *b);
 void    march_http_server_plain_listener(int64_t port, void *pipeline);
+/* HttpServer.max_request_bytes: n > 0 sets the per-request cap. */
+void    march_http_server_set_max_request(int64_t n);
+/* The cap both servers enforce: MARCH_HTTP_MAX_REQUEST_BYTES when set to a
+ * positive integer (an operator override, read once), else max_request. */
+size_t  march_http_max_request(void);
 int64_t march_http_conn_is_tls(int64_t fd);
 
 /* WebSocket handoff of a connection that may be TLS (march_http.c). The
