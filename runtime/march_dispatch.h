@@ -98,10 +98,45 @@ const char *march_dispatch_baseline_hash(uint32_t name_id);  /* Phase 4 */
 const char *march_dispatch_id_to_name(uint32_t name_id);     /* Phase 4 */
 
 /* Ids in use, including the sentinel slot: 4 after march_dispatch_init(4).
- * base_count is the number of ids the binary was built with; it equals count
- * until runtime slot registration can grow the table. */
+ * base_count is the number of ids the binary was built with (fixed by init);
+ * count also includes every id reserved since (march_dispatch_reserve_slot),
+ * published or not. */
 uint32_t march_dispatch_count(void);
 uint32_t march_dispatch_base_count(void);
+
+/* ── Runtime slot registration: the table grows ─────────────────────────────
+ * Ids below base_count live in the array init allocated.  Ids from
+ * base_count up live in chunks of MARCH_DISPATCH_CHUNK_SLOTS slots, calloc'd
+ * on demand and never moved or freed until shutdown, so a slot pointer (and
+ * its name) stays valid while the table grows.  Readers on any thread need no
+ * lock; every accessor below follows the same rules as for a base slot.
+ *
+ * WRITERS (ensure_capacity, reserve_slot, publish_name, and staging into a
+ * reserved slot) must be serialised by the caller: the reload server holds
+ * g_req_lock (march_reload.c) around every call.  Registration order (D3):
+ * ensure_capacity, then reserve_slot, then stage + commit the first version,
+ * then publish_name -- so a name is never findable before its slot holds a
+ * version. */
+#define MARCH_DISPATCH_CHUNK_SLOTS 1024u
+#define MARCH_DISPATCH_MAX_SLOTS   (1u << 20)
+#define MARCH_DISPATCH_CAP_LIMIT  (-1)   /* id space spent */
+#define MARCH_DISPATCH_CAP_ALLOC  (-2)   /* chunk calloc failed */
+/* Make room for [n] more slots: allocate the chunks they need.  0, or a
+ * negative code with nothing changed.  Idempotent. */
+int      march_dispatch_ensure_capacity(uint32_t n);
+/* Take the next id.  Only after ensure_capacity said 0 for it: cannot
+ * fail.  The slot has no name and no version; no reader knows the id. */
+uint32_t march_dispatch_reserve_slot(void);
+/* Give a reserved slot its name (copied) and make it findable by name. */
+void     march_dispatch_publish_name(uint32_t id, const char *name);
+/* Store [name]'s id into [cell] if the name is known; else leave it. */
+void     march_dispatch_resolve_cell(const char *name, _Atomic(uint32_t) *cell);
+/* sizeof one slot, for capacity reporting and the test's size bound. */
+size_t   march_dispatch_slot_bytes(void);
+/* Lower the total-id limit (count may not pass it); 0 restores
+ * MARCH_DISPATCH_MAX_SLOTS.  march_dispatch_init applies the test-only
+ * environment variable MARCH_TEST_DISPATCH_MAX_SLOTS the same way. */
+void     march_dispatch_set_max_slots_for_test(uint32_t max);
 
 /* Phase 7: per-slot activation metadata for VERSIONS_DETAIL. */
 void        march_dispatch_set_activation(uint32_t name_id, long long ts_ms,
@@ -110,8 +145,10 @@ long long   march_dispatch_activated_at(uint32_t name_id);
 const char *march_dispatch_signer_hex(uint32_t name_id);
 
 /* Name registry: maps function name strings → dispatch slot IDs.
- * Populated at startup by @main alongside march_dispatch_publish.
- * Thread-safe for concurrent reads after startup; writes are startup-only. */
+ * Populated at startup by @main alongside march_dispatch_publish (register_name
+ * keeps the caller's string: rodata), and later by march_dispatch_publish_name
+ * (copies it).  Lookups are lock-free on any thread; writers are serialised
+ * (startup, or under g_req_lock). */
 void march_dispatch_register_name(uint32_t id, const char *name);
 int  march_dispatch_name_to_id(const char *name, uint32_t *out_id);
 
