@@ -21,6 +21,15 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **TCP client sockets no longer stall ~40 ms per request on Linux.** `Socket.connect` /
+  `Socket.connect_timeout` (and so `Tls.connect` and every HTTP client) left Nagle on. A client that
+  writes a request as several small writes and then waits for the reply, as depot does for every
+  Postgres query (Parse/Bind/Describe/Execute/Sync), had every write after the first held until the
+  peer's delayed ACK, ~40 ms on Linux: forgepm paid 42 ms per query. Client sockets now set
+  `TCP_NODELAY` after connecting, as accepted HTTP server sockets already did, in both the compiled
+  runtime and the interpreter. macOS loopback never showed it. Regression test:
+  `test/native/tcp_client_nodelay.march` (825 ms for 20 round trips on Linux before, a few ms after).
+
 - **`forge fix` no longer writes a capture set that rejects every caller of a callback with three
   or more arguments.** For `f : A -> Int -> Int -> B` the `capture_into_pure` fix wrote
   `f : A -> (Int -> Int -> B needs ()) needs c`, which then failed each call site with
