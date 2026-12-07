@@ -30,6 +30,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **The scheduler's pid table no longer grows with every proc ever spawned.** It was one array
+  indexed by pid; pids are never reused, so it doubled with the highest pid and kept every
+  superseded copy, about 16 bytes per spawn for the life of the process. A server that spawns a
+  task per request (each checkout from depot's `Pool` runs one) grew without bound. The table is
+  now a directory of 512-pid chunks, and a chunk is freed once its procs are gone, so it tracks the
+  procs alive. Walks over it (idle detection, hot-reload stops) now skip empty ranges.
 - **An HTTP server no longer holds a scheduler thread for its whole life.** The thread-pool
   server's accept loop sat in `select()` on the main green thread, and the event-loop server
   waited for its threads with `pthread_join` there. Either way one scheduler thread was gone for

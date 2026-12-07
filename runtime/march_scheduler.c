@@ -480,38 +480,57 @@ static size_t sched_page_size(void) {
 
 /* ── Process registry (for march_sched_find) ──────────────────────────── */
 
-/* Historical fixed size; now only the INITIAL capacity and the growth
- * floor (registry_add never shrinks below this many slots even when a
- * pid+1 alone would suffice, so small-scale programs never pay for more
- * than one allocation's worth of growth churn). */
-#define MARCH_MAX_PROCS 65536
-
-/* The registry is a single header-prefixed allocation behind one atomic
- * pointer: { cap; slots[cap] }.  Readers (march_sched_find, the MARCH_DEBUG
- * SIGSEGV-handler walker, wake_idle_daemons, march_sched_wait_idle) load the
- * pointer ONCE with acquire and bound every access by THAT snapshot's cap —
- * so a reader that raced a growth and got the old (smaller) array is still
- * memory-safe: it simply doesn't see pids beyond the old cap yet.
+/* pid -> proc, for every proc not yet reaped.  Pids come from g_next_pid and
+ * are never reused, so the key space grows with every spawn while the live
+ * set stays small (a server spawns a task per pooled query).
  *
- * Growth (registry_add, under g_registry_mu): allocate a new, larger array,
- * memcpy the old slots in, zero the rest, release-store the new pointer, and
- * deliberately LEAK the old array — an unlocked reader (the SIGSEGV-handler
- * walker in particular, which runs in signal context and cannot take
- * g_registry_mu) may still hold a pointer to it. (Procs themselves were
- * leak-don't-free too until march_reclaim; these arrays still are.) Capacity
- * doubles each time, so the number of leaked arrays is O(log2(max pid)),
- * not O(pid). */
+ * Two levels: a directory of chunk pointers, and chunks of MARCH_REG_CHUNK
+ * slots allocated on the first registration in their pid range.  A chunk is
+ * retired once it is empty AND every pid in it has been handed out (so no
+ * later spawn lands there; a late registration into a retired chunk's range
+ * just allocates a new one).  Memory is O(live chunks) plus a directory of
+ * one pointer per MARCH_REG_CHUNK pids ever spawned.
+ *
+ * Until 2026-12-07 this was one flat slots[pid] array that doubled with the
+ * highest pid and leaked every superseded array: about 16 bytes of RSS per
+ * proc ever spawned, never returned (forgepm's pooled queries, one task
+ * each, grew 66 MB over 2.5M requests).
+ *
+ * Readers (march_sched_find and the MARCH_DEBUG signal-context walker) load
+ * the directory pointer, then a chunk pointer, then a slot, each with
+ * acquire, and bound every index by THAT directory snapshot's size.  Every
+ * march_sched_find caller is inside a reclaim critical section (scheduler
+ * threads are always in one between quiescent points), so a chunk or a
+ * superseded directory that a reader may still hold is retired to
+ * march_reclaim, never freed in place.  The signal-context walker cannot
+ * enter one; it runs only on MARCH_DEBUG's way to _exit, the same accepted
+ * cost as reading procs there.
+ *
+ * Writers (registry_add/remove, and the re-init) hold g_registry_mu, and so
+ * do the locked walkers (march_sched_wait_idle, wake_idle_daemons,
+ * march_sched_stop_epoch): a chunk is unlinked under the mutex, so a locked
+ * walker never sees one that is being retired. */
+#define MARCH_REG_SHIFT   9
+#define MARCH_REG_CHUNK   ((int64_t)1 << MARCH_REG_SHIFT)   /* 512 pids, 4 KB */
+#define MARCH_REG_MASK    (MARCH_REG_CHUNK - 1)
+/* Initial directory size: 64K pids (1 KB of pointers), the old flat array's
+ * initial capacity. */
+#define MARCH_REG_INITIAL_CHUNKS 128
+
 typedef struct {
-    int64_t      cap;
+    int64_t      live;   /* registered procs in this chunk; under g_registry_mu */
     /* Atomic: march_sched_find reads a slot with no lock while the reaper
-     * NULLs it under g_registry_mu.  That was a dormant plain-load race while
-     * march_sched_find had no callers; it is now the resolver for every
-     * holder that stores a pid (ThreadSanitizer found it on the
-     * kill-then-respawn fixture).  Publication is release (add) / acquire
-     * (find); NULLing is release, and is sequenced before the reap's
+     * NULLs it under g_registry_mu (ThreadSanitizer found the plain-load race
+     * on the kill-then-respawn fixture).  Publication is release (add) /
+     * acquire (find); NULLing is release, and is sequenced before the reap's
      * march_reclaim_retire, which is what makes a NULL-or-live result safe
      * inside a critical section. */
-    march_proc *_Atomic slots[];
+    march_proc *_Atomic slots[MARCH_REG_CHUNK];
+} march_reg_chunk;
+
+typedef struct {
+    int64_t                     nchunks;
+    march_reg_chunk *_Atomic    chunks[];
 } march_registry;
 
 static _Atomic(march_registry *) g_registry = NULL;
@@ -521,55 +540,87 @@ static int64_t     g_proc_count = 0;   /* under g_registry_mu */
  * sched_loop removes a DEAD proc from the registry (under this mutex)
  * strictly BEFORE freeing it, so a LOCKED walker either sees the slot
  * populated with a not-yet-freed proc or sees NULL — never a dangling
- * pointer.  Locked walkers: march_sched_wait_idle and wake_idle_daemons.
- * march_sched_find and the MARCH_DEBUG signal-context walker do NOT take
- * this lock (the latter cannot, from signal context) — they rely solely on
- * the atomic-pointer-plus-embedded-cap snapshot pattern above for safety;
- * they may transiently miss a proc that's mid-registration, never see a
- * dangling one. */
+ * pointer.  See the discipline note above for the unlocked readers. */
 static pthread_mutex_t g_registry_mu = PTHREAD_MUTEX_INITIALIZER;
 
-static march_registry *registry_alloc(int64_t cap) {
-    march_registry *r =
-        (march_registry *)calloc(1, sizeof(march_registry) + cap * sizeof(march_proc *));
+static march_registry *registry_alloc(int64_t nchunks) {
+    march_registry *r = (march_registry *)calloc(
+        1, sizeof(march_registry) + (size_t)nchunks * sizeof(march_reg_chunk *));
     if (!r) {
         fputs("march_sched: out of memory (registry alloc)\n", stderr);
         march_abort(__func__);
     }
-    r->cap = cap;
+    r->nchunks = nchunks;
     return r;
 }
 
+/* The chunk holding [pid] in directory [r], or NULL.  Any reader. */
+static inline march_reg_chunk *registry_chunk(march_registry *r, int64_t pid,
+                                              memory_order mo) {
+    int64_t ci = pid >> MARCH_REG_SHIFT;
+    if (!r || pid < 0 || ci >= r->nchunks) return NULL;
+    return atomic_load_explicit(&r->chunks[ci], mo);
+}
+
 static void registry_add(march_proc *p) {
+    march_registry *old_dir = NULL;
     pthread_mutex_lock(&g_registry_mu);
     march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
-    if (!r || p->pid >= r->cap) {
-        int64_t old_cap = r ? r->cap : 0;
-        int64_t new_cap = old_cap * 2;
-        if (new_cap < p->pid + 1) new_cap = p->pid + 1;
-        if (new_cap < MARCH_MAX_PROCS) new_cap = MARCH_MAX_PROCS;
-        march_registry *nr = registry_alloc(new_cap);
-        for (int64_t i = 0; r && i < old_cap; i++)   /* under g_registry_mu */
-            atomic_store_explicit(&nr->slots[i],
-                atomic_load_explicit(&r->slots[i], memory_order_relaxed),
+    int64_t ci = p->pid >> MARCH_REG_SHIFT;
+    if (!r || ci >= r->nchunks) {
+        int64_t old_n = r ? r->nchunks : 0;
+        int64_t new_n = old_n * 2;
+        if (new_n < ci + 1) new_n = ci + 1;
+        if (new_n < MARCH_REG_INITIAL_CHUNKS) new_n = MARCH_REG_INITIAL_CHUNKS;
+        march_registry *nr = registry_alloc(new_n);
+        for (int64_t i = 0; i < old_n; i++)   /* under g_registry_mu */
+            atomic_store_explicit(&nr->chunks[i],
+                atomic_load_explicit(&r->chunks[i], memory_order_relaxed),
                 memory_order_relaxed);
         atomic_store_explicit(&g_registry, nr, memory_order_release);
-        /* Deliberately leaked: see the discipline note above `g_registry`. */
+        old_dir = r;   /* an unlocked reader may still hold it: retire below */
         r = nr;
     }
-    atomic_store_explicit(&r->slots[p->pid], p, memory_order_release);
+    march_reg_chunk *c = atomic_load_explicit(&r->chunks[ci], memory_order_relaxed);
+    if (!c) {
+        c = (march_reg_chunk *)calloc(1, sizeof *c);
+        if (!c) {
+            fputs("march_sched: out of memory (registry chunk)\n", stderr);
+            march_abort(__func__);
+        }
+        atomic_store_explicit(&r->chunks[ci], c, memory_order_release);
+    }
+    atomic_store_explicit(&c->slots[p->pid & MARCH_REG_MASK], p, memory_order_release);
+    c->live++;
     g_proc_count++;
     pthread_mutex_unlock(&g_registry_mu);
+    /* Outside the mutex: a retire may poll, and a poll runs free functions
+     * (proc_free) that must not run under our lock. */
+    if (old_dir) march_reclaim_retire(old_dir, free);
 }
 
 static void registry_remove(march_proc *p) {
+    march_reg_chunk *dead = NULL;
     pthread_mutex_lock(&g_registry_mu);
     march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
-    if (r && p->pid < r->cap) {
-        atomic_store_explicit(&r->slots[p->pid], NULL, memory_order_release);
+    march_reg_chunk *c = registry_chunk(r, p->pid, memory_order_relaxed);
+    if (c) {
+        atomic_store_explicit(&c->slots[p->pid & MARCH_REG_MASK], NULL,
+                              memory_order_release);
+        /* Retire the chunk once it is empty and its whole pid range has been
+         * handed out.  The second test keeps the newest chunk, where serial
+         * spawn-and-exit (a task per request) would otherwise free and
+         * reallocate it on every proc. */
+        int64_t ci = p->pid >> MARCH_REG_SHIFT;
+        int64_t next = atomic_load_explicit(&g_next_pid, memory_order_relaxed);
+        if (--c->live == 0 && (ci + 1) * MARCH_REG_CHUNK <= next) {
+            atomic_store_explicit(&r->chunks[ci], NULL, memory_order_release);
+            dead = c;
+        }
     }
     g_proc_count--;
     pthread_mutex_unlock(&g_registry_mu);
+    if (dead) march_reclaim_retire(dead, free);
 }
 
 /* ── Stack allocation helpers (Phase 4: lazy virtual-memory growth) ───── */
@@ -973,9 +1024,11 @@ fatal:
          * the way to _exit. */
         march_registry *reg = atomic_load_explicit(&g_registry, memory_order_acquire);
         int64_t hi_pid = atomic_load_explicit(&g_next_pid, memory_order_acquire);
-        if (reg && hi_pid > reg->cap) hi_pid = reg->cap;
         for (int64_t i = 0; reg && i < hi_pid; i++) {
-            march_proc *q = atomic_load_explicit(&reg->slots[i], memory_order_acquire);
+            march_reg_chunk *rc = registry_chunk(reg, i, memory_order_acquire);
+            if (!rc) { i |= MARCH_REG_MASK; continue; }   /* skip the whole chunk */
+            march_proc *q = atomic_load_explicit(&rc->slots[i & MARCH_REG_MASK],
+                                                 memory_order_acquire);
             if (!q || !q->stack_mmap_base) continue;
             char *lo = (char *)q->stack_mmap_base;
             char *hi = lo + q->stack_alloc;
@@ -1712,17 +1765,21 @@ void march_sched_init(void) {
      * so march_sched_stat(2) starts each init at a known 0. */
     atomic_store_explicit(&g_runq_len, 0, memory_order_relaxed);
     /* Re-init (e.g. a C test harness calling march_sched_init() a second
-     * time in the same process) reuses whatever allocation growth already
-     * produced rather than freeing it — freeing would race any unlocked
-     * reader (march_sched_find, the MARCH_DEBUG walker) that still holds
-     * the old pointer, and the leak-don't-free discipline for growth
-     * already accepts these allocations living for process lifetime.
-     * Zeroing the slots (not the header) is enough to make every pid look
-     * unregistered again. */
+     * time in the same process) keeps the directory and its chunks rather
+     * than freeing them: an unlocked reader (march_sched_find, the
+     * MARCH_DEBUG walker) may still hold a pointer.  Zeroing every slot and
+     * live count is enough to make every pid look unregistered again; a
+     * chunk left this way is retired by the first registry_remove that
+     * empties it again, or stays (bounded by the previous run). */
     {
         march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
-        for (int64_t i = 0; r && i < r->cap; i++)
-            atomic_store_explicit(&r->slots[i], NULL, memory_order_relaxed);
+        for (int64_t ci = 0; r && ci < r->nchunks; ci++) {
+            march_reg_chunk *c = atomic_load_explicit(&r->chunks[ci], memory_order_relaxed);
+            if (!c) continue;
+            for (int64_t j = 0; j < MARCH_REG_CHUNK; j++)
+                atomic_store_explicit(&c->slots[j], NULL, memory_order_relaxed);
+            c->live = 0;
+        }
     }
     g_proc_count = 0;
     g_timer_len = 0;   /* keep the heap allocation; the mutex is static */
@@ -2103,10 +2160,11 @@ static int wake_idle_daemons(void) {
     int woken = 0;
     pthread_mutex_lock(&g_registry_mu);
     march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
-    int64_t hi = atomic_load_explicit(&g_next_pid, memory_order_acquire);
-    if (r && hi > r->cap) hi = r->cap;
-    for (int64_t i = 0; r && i < hi; i++) {
-        march_proc *q = atomic_load_explicit(&r->slots[i], memory_order_relaxed);
+    for (int64_t i = 0; r && i < r->nchunks * MARCH_REG_CHUNK; i++) {
+        march_reg_chunk *c = registry_chunk(r, i, memory_order_relaxed);
+        if (!c) { i |= MARCH_REG_MASK; continue; }   /* skip the whole chunk */
+        march_proc *q = atomic_load_explicit(&c->slots[i & MARCH_REG_MASK],
+                                             memory_order_relaxed);
         if (!q || !q->is_daemon) continue;
         if (atomic_load_explicit(&q->status, memory_order_acquire) == PROC_WAITING
                 && !mbox_waiting_has_deliverable(q)) {
@@ -2999,10 +3057,11 @@ void march_sched_wait_idle(void) {
         int busy = 0;
         pthread_mutex_lock(&g_registry_mu);
         march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
-        int64_t hi = atomic_load_explicit(&g_next_pid, memory_order_acquire);
-        if (r && hi > r->cap) hi = r->cap;
-        for (int64_t i = 0; r && i < hi && !busy; i++) {
-            march_proc *q = atomic_load_explicit(&r->slots[i], memory_order_relaxed);
+        for (int64_t i = 0; r && i < r->nchunks * MARCH_REG_CHUNK && !busy; i++) {
+            march_reg_chunk *c = registry_chunk(r, i, memory_order_relaxed);
+            if (!c) { i |= MARCH_REG_MASK; continue; }   /* skip the whole chunk */
+            march_proc *q = atomic_load_explicit(&c->slots[i & MARCH_REG_MASK],
+                                                 memory_order_relaxed);
             if (!q || q == self) continue;
             march_proc_status st =
                 atomic_load_explicit(&q->status, memory_order_acquire);
@@ -3199,11 +3258,27 @@ int64_t march_sched_total_spawned(void) {
     return atomic_load_explicit(&g_next_pid, memory_order_relaxed);
 }
 
+/* Bytes the pid registry holds now (directory + live chunks), for leak
+ * tests: it must track the procs alive, not the procs ever spawned. */
+int64_t march_sched_registry_bytes(void) {
+    pthread_mutex_lock(&g_registry_mu);
+    march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
+    int64_t n = 0;
+    if (r) {
+        n = (int64_t)(sizeof(march_registry) + (size_t)r->nchunks * sizeof(march_reg_chunk *));
+        for (int64_t ci = 0; ci < r->nchunks; ci++)
+            if (atomic_load_explicit(&r->chunks[ci], memory_order_relaxed))
+                n += (int64_t)sizeof(march_reg_chunk);
+    }
+    pthread_mutex_unlock(&g_registry_mu);
+    return n;
+}
+
 march_proc *march_sched_find(int64_t pid) {
-    if (pid < 0) return NULL;
     march_registry *r = atomic_load_explicit(&g_registry, memory_order_acquire);
-    if (!r || pid >= r->cap) return NULL;
-    return atomic_load_explicit(&r->slots[pid], memory_order_acquire);
+    march_reg_chunk *c = registry_chunk(r, pid, memory_order_acquire);
+    if (!c) return NULL;
+    return atomic_load_explicit(&c->slots[pid & MARCH_REG_MASK], memory_order_acquire);
 }
 
 /* ── Phase 4: compiled-code reduction counting ────────────────────────── */
@@ -3844,8 +3919,11 @@ int64_t march_sched_stop_epoch(uint32_t upto) {
     int64_t n = 0;
     pthread_mutex_lock(&g_registry_mu);
     march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
-    for (int64_t i = 0; r && i < r->cap; i++) {
-        march_proc *p = atomic_load_explicit(&r->slots[i], memory_order_acquire);
+    for (int64_t i = 0; r && i < r->nchunks * MARCH_REG_CHUNK; i++) {
+        march_reg_chunk *c = registry_chunk(r, i, memory_order_relaxed);
+        if (!c) { i |= MARCH_REG_MASK; continue; }   /* skip the whole chunk */
+        march_proc *p = atomic_load_explicit(&c->slots[i & MARCH_REG_MASK],
+                                             memory_order_acquire);
         if (!p || p->actor) continue;
         uint32_t ce = atomic_load_explicit(&p->code_epoch, memory_order_relaxed);
         if (!ce || ce > upto) continue;

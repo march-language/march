@@ -16520,3 +16520,25 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/record_shared_release.expected native_record_shared_release.out)))
+
+; ── Regression: the pid registry holds the procs alive, not every pid ever
+; spawned. It was a flat slots[pid] array that doubled and leaked the old
+; arrays, ~16 bytes per proc ever spawned (a task per pooled depot query).
+(rule
+ (targets native_pid_registry_bounded native_pid_registry_bounded.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../runtime)
+       (file native/pid_registry_bounded.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_RUNTIME_DIR ../runtime
+   (progn
+    (run %{exe:../bin/main.exe} --compile -o native_pid_registry_bounded
+         native/pid_registry_bounded.march)
+    (with-stdout-to native_pid_registry_bounded.out
+         (system "./native_pid_registry_bounded"))))))
+
+(rule
+ (alias runtest)
+ (deps native_pid_registry_bounded.out native/pid_registry_bounded.expected)
+ (action (diff native/pid_registry_bounded.expected native_pid_registry_bounded.out)))
