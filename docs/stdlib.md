@@ -633,6 +633,7 @@ Duration.to_milliseconds(d)  -- 30000  (Duration.milliseconds(n) is a *construct
 File.read("data.txt")              -- Result(String, String)
 File.write("out.txt", "content")   -- Result((), String)
 File.append("log.txt", "line\n")   -- Result((), String)
+File.append_sync("audit.log", l)   -- like append, but fsyncs before Ok
 File.exists("config.json")         -- Bool
 File.delete("temp.txt")            -- Result((), String)
 File.copy("src.txt", "dst.txt")    -- Result((), String)
