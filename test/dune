@@ -10203,6 +10203,25 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/tcp_connect_refused_after_park.expected native_tcp_connect_refused_after_park.out)))
 
+; ── A client socket has Nagle off: two small writes then a read don't wait
+; out the peer's delayed ACK (~40 ms per round trip on Linux) ──
+(rule
+ (targets native_tcp_client_nodelay native_tcp_client_nodelay.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/tcp_client_nodelay.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_tcp_client_nodelay
+        native/tcp_client_nodelay.march)
+   (with-stdout-to native_tcp_client_nodelay.out
+        (system "./native_tcp_client_nodelay")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/tcp_client_nodelay.expected native_tcp_client_nodelay.out)))
+
 ; ── tcp_connect resolves a hostname from green threads; the resolver helper
 ; thread is created on the scheduler's native stack, not the green one ──
 (rule
