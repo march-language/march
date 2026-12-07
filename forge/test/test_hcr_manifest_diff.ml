@@ -99,7 +99,7 @@ let check what ~old ~new_ ~expect ~slots =
   Alcotest.(check (list string)) (what ^ ": nothing removed but generated names") []
     (List.filter (fun n -> not (generated n)) d.removed);
   Alcotest.(check (list string)) (what ^ ": every change reaches a changed slot") []
-    (Deploy_plan.undeliverable ~slots ~changed:d.changed new_)
+    (Deploy_plan.undeliverable ~new_slots:false ~slots ~changed:d.changed new_)
 
 let topology_base = lazy (
   let dir = project [ getenv_abs "TOPOLOGY_APP_DIR" ] in

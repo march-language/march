@@ -122,10 +122,10 @@ let derived_v1 = [ ("back", ([ "IO.Console" ], [])); ("front", ([ "IO.Console" ]
 
 let input ?(old_t = Some (topo ())) ?(new_t = topo ()) ?(protocols = [ ("Echo", Some echo, Some echo) ])
     ?(old_derived = Some derived_v1) ?(new_derived = Some derived_v1) ?(grant = []) ?(live = []) ?(compact = false)
-    ?compact_after ?(pending = []) builds =
+    ?compact_after ?(pending = []) ?(new_slots = true) builds =
   { P.i_env = Some "prod"; i_old_topology = old_t; i_new_topology = new_t; i_builds = builds;
     i_protocols = protocols; i_pending = pending; i_old_derived = old_derived; i_new_derived = new_derived; i_grant_caps = grant;
-    i_live = live; i_compact = compact; i_compact_after = compact_after }
+    i_live = live; i_compact = compact; i_compact_after = compact_after; i_new_slots = new_slots }
 
 let mech (p : P.plan) pool =
   match List.find_opt (fun (pp : P.pool_plan) -> pp.pp_pool = pool) p.pools with
@@ -212,12 +212,39 @@ let test_unslotted_carriers () =
   (* The planner agrees: a changed new slot is deliverable once a running
      slot calls it, changed or not; before `# slots` it was a restart. *)
   Alcotest.(check (list string)) "deliverable through its carriers" []
-    (Deploy_plan.undeliverable ~slots:[ "host_tick"; "shop"; "shop_phase" ] ~changed:[ "may_choose_later" ] (v2 "m2"));
+    (Deploy_plan.undeliverable ~new_slots:false ~slots:[ "host_tick"; "shop"; "shop_phase" ] ~changed:[ "may_choose_later" ] (v2 "m2"));
   Alcotest.(check (list string)) "without # slots: undeliverable, a restart" [ "may_choose_later" ]
-    (Deploy_plan.undeliverable ~slots:[ "host_tick"; "shop"; "shop_phase" ] ~changed:[ "may_choose_later" ]
+    (Deploy_plan.undeliverable ~new_slots:false ~slots:[ "host_tick"; "shop"; "shop_phase" ] ~changed:[ "may_choose_later" ]
        { (v2 "m2") with Cmd_deploy_hot.slots = None })
 
-(* ── registering new slots at deploy (HCR ABI 6, D7/D7a) ───────────────── *)
+(* ── the planner and new slots (D7a, D10) ──────────────────────────────── *)
+
+let test_new_slot_is_hot () =
+  let m = { (manifest [ fm "host_tick" "h1"; fm "orphan" "o1" ]) with Cmd_deploy_hot.slots = Some [ "host_tick"; "orphan" ] } in
+  let und ~new_slots m = Deploy_plan.undeliverable ~new_slots ~slots:[ "host_tick" ] ~changed:[ "orphan" ] m in
+  Alcotest.(check (list string)) "a new slot with no slotted caller is hot" [] (und ~new_slots:true m);
+  Alcotest.(check (list string)) "--no-new-slots: undeliverable" [ "orphan" ] (und ~new_slots:false m);
+  let m' = { m with Cmd_deploy_hot.slots = Some [ "host_tick" ] } in
+  Alcotest.(check (list string)) "not a slot: a restart (new slots)" [ "orphan" ] (und ~new_slots:true m');
+  Alcotest.(check (list string)) "not a slot: a restart (no new slots)" [ "orphan" ] (und ~new_slots:false m')
+
+let test_render_added_registered () =
+  let old = manifest [ fm "host_tick" "h1" ] in
+  let nw = manifest [ fm "host_tick" "h1"; fm "extra" "e1" ] in
+  let p = P.classify (input [ build ~old nw ]) in
+  expect "render with new slots" (P.render p) [ "added: extra (registered at deploy)" ];
+  let p = P.classify (input ~new_slots:false [ build ~old nw ]) in
+  expect "render without" (P.render p)
+    [ "added: extra (they ship inside the patch; their dispatch slots come with the next restart)" ]
+
+let test_more_than_one_batch_restarts () =
+  let names = List.init 300 (fun i -> Printf.sprintf "f%d" i) in
+  let mk h = { (manifest (List.map (fun n -> fm n h) names)) with Cmd_deploy_hot.slots = Some names } in
+  let p = P.classify (input [ build ~slots:names ~old:(mk "a") (mk "b") ]) in
+  check_mech "300 changed slots" (mech p "back") is_restart;
+  expect "render" (P.render p) [ "one batch holds 256" ]
+
+(* ── registering new slots at deploy (HCR ABI 6, D7/D7a)───────────────── *)
 
 let pairs = Alcotest.(list (pair string string))
 let strings = Alcotest.(list string)
@@ -1122,6 +1149,9 @@ let () =
         Alcotest.test_case "following a release through a leader change" `Quick test_cluster_follow_rides_out_leader_change;
         Alcotest.test_case "which backend: [control], --via" `Quick test_cluster_backend_choice;
         Alcotest.test_case "control API endpoints" `Quick test_cluster_endpoints;
+        Alcotest.test_case "a new slot function with no slotted caller is hot" `Quick test_new_slot_is_hot;
+        Alcotest.test_case "render: added functions are registered at deploy" `Quick test_render_added_registered;
+        Alcotest.test_case "more than one batch is a restart" `Quick test_more_than_one_batch_restarts;
         Alcotest.test_case "the recorder's baseline is the nodes' slots" `Quick test_restrict_manifest;
       ]);
   ]

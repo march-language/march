@@ -33,6 +33,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`forge deploy --plan` treats a new function as a hot patch.** A new slot function with no
+  slotted caller no longer forces a restart (its `added:` line reads `registered at deploy`);
+  `--no-new-slots` restores the old rule. A build that activates more than one batch (256
+  functions) is planned as a restart, with the reason.
 - **Hot-reload ABI 6: a patch image re-resolves its slot ids by name on request.** A
   `--compile-so --hot-reload` image now exports `__march_hcr_resolve` and reads its slot-id
   cells atomically, the groundwork for registering a new function's dispatch slot at deploy.

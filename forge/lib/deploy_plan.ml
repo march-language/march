@@ -160,6 +160,7 @@ type input = {
   i_live         : live list;
   i_compact      : bool;          (** [--compact]: rebuild base images from the current version *)
   i_compact_after : int option;   (** forge.toml [hot-reload] compact_after *)
+  i_new_slots    : bool;          (** register new dispatch slots at deploy; false: [--no-new-slots] *)
 }
 
 (* ── Output ───────────────────────────────────────────────────────────── *)
@@ -235,6 +236,7 @@ type plan = {
   live       : live list;
   topology   : Topology.t;
   first      : bool;                               (** nothing deployed yet *)
+  new_slots  : bool;                               (** a new function is registered at deploy (not [--no-new-slots]) *)
 }
 
 (* ── Helpers ──────────────────────────────────────────────────────────── *)
@@ -298,7 +300,7 @@ let fn_diff (o : Cmd_deploy_hot.manifest option) (n : Cmd_deploy_hot.manifest) :
     the running one lacks is reached by any running slot above it: the
     executor redeploys that caller to carry it
     ([Cmd_deploy_hot.unslotted_carriers]), changed or not. *)
-let undeliverable ~(slots : string list) ~(changed : string list) (m : Cmd_deploy_hot.manifest) : string list =
+let undeliverable ~(new_slots : bool) ~(slots : string list) ~(changed : string list) (m : Cmd_deploy_hot.manifest) : string list =
   let slot = Hashtbl.create 64 and chg = Hashtbl.create 64 and callers = Hashtbl.create 4096 in
   List.iter (fun n -> Hashtbl.replace slot n ()) slots;
   List.iter (fun n -> Hashtbl.replace chg n ()) changed;
@@ -318,7 +320,10 @@ let undeliverable ~(slots : string list) ~(changed : string list) (m : Cmd_deplo
     in
     up (Option.value ~default:[] (Hashtbl.find_opt callers f))
   in
-  List.filter (fun f -> not (Hashtbl.mem slot f) && not (deliverable f)) changed
+  (* [new_slots]: the executor registers a new slot of the build at deploy
+     (ACTIVATE7), so it needs no caller; --no-new-slots keeps the carrier rule. *)
+  List.filter (fun f ->
+      not (Hashtbl.mem slot f) && not (new_slots && Hashtbl.mem new_slot f) && not (deliverable f)) changed
 
 (** [<actor lowercased-first>_migrate_state] in the manifest (the name the
     compiler aliases as [__migrate_<Actor>]). *)
@@ -634,12 +639,29 @@ let classify (i : input) : plan =
               then Some (Printf.sprintf "%s: %s" c.subject c.detail) else None) placement
           @ (match b.b_slots with
               | Some slots when b.b_old <> None ->
-                (match undeliverable ~slots ~changed:fd.changed b.b_new with
+                (match undeliverable ~new_slots:i.i_new_slots ~slots ~changed:fd.changed b.b_new with
                  | [] -> []
                  | fs ->
                    [ Printf.sprintf "%d changed function(s) have no dispatch slot in the running base build and no \
                                      changed caller that has one, so a hot patch cannot reach them: %s"
                        (List.length fs) (list_some_fwd fs) ])
+              | _ -> [])
+          (* One batch holds [Cmd_deploy_hot.max_batch] functions (the server's
+             MARCH_MAX_BATCH); a deploy that activates more is a restart. *)
+          @ (match b.b_slots, b.b_old with
+              | Some slots, Some o ->
+                let running = Hashtbl.create 256 and hash = Hashtbl.create 1024 in
+                List.iter (fun n -> Hashtbl.replace running n ()) slots;
+                List.iter (fun (f : Cmd_deploy_hot.fn_manifest) -> Hashtbl.replace hash f.fn_name f.fn_impl_hash) o.functions;
+                let act =
+                  Cmd_deploy_hot.activation_set ~new_slots:i.i_new_slots ~declared:(fun _ -> true)
+                    ~registered:(Hashtbl.mem running)
+                    ~slot_hash:(fun n -> Option.value ~default:"" (Hashtbl.find_opt hash n))
+                    ~prior:(Some o) b.b_new
+                in
+                (match Cmd_deploy_hot.check_batch act with
+                 | Ok () -> []
+                 | Error m -> [ m ])
               | _ -> [])
           @ (match List.assoc_opt bname compact with
               | Some why -> [ "compaction: " ^ why ^ "; the base image is rebuilt from the current version" ]
@@ -721,7 +743,7 @@ let classify (i : input) : plan =
   in
   { env = i.i_env; builds; protocols; placement; hooks; runtime; pools; order_why = !order_why; splits; verdict;
     pending = i.i_pending; widenings;
-    derived; compact; live = i.i_live; topology = t; first }
+    derived; compact; live = i.i_live; topology = t; first; new_slots = i.i_new_slots }
 
 (* ── render: the six blocks of 6.8 ────────────────────────────────────── *)
 
@@ -776,7 +798,10 @@ let render (p : plan) : string =
         say "  build %s (pools %s): %d function(s) changed, %d added, %d removed\n" bi.b_name pools
           (List.length fd.changed) (List.length fd.added) (List.length fd.removed);
         if fd.changed <> [] then say "    changed: %s\n" (list_some fd.changed);
-        if fd.added <> [] then say "    added: %s (they ship inside the patch; their dispatch slots come with the next restart)\n" (list_some fd.added);
+        if fd.added <> [] then
+          say "    added: %s (%s)\n" (list_some fd.added)
+            (if p.new_slots then "registered at deploy"
+             else "they ship inside the patch; their dispatch slots come with the next restart");
         if fd.removed <> [] then say "    removed: %s\n" (list_some fd.removed);
         if fd.sig_changed <> [] then say "    signature changed: %s\n" (list_some fd.sig_changed);
         List.iter (fun ac ->
