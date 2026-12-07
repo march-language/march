@@ -16520,3 +16520,26 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/record_shared_release.expected native_record_shared_release.out)))
+
+; ── Regression: a thunk handed to __try_call_val releases its captures. Its
+; environment was marked non-owning (Borrow.closure_escapes: "not an escape"),
+; so every capture leaked one reference per call; depot's Pool.with_conn leaked
+; its callback closure on every pooled query.
+(rule
+ (targets native_try_call_thunk_captures_freed native_try_call_thunk_captures_freed.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../runtime)
+       (file native/try_call_thunk_captures_freed.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_RUNTIME_DIR ../runtime
+   (progn
+    (run %{exe:../bin/main.exe} --compile -o native_try_call_thunk_captures_freed
+         native/try_call_thunk_captures_freed.march)
+    (with-stdout-to native_try_call_thunk_captures_freed.out
+         (system "./native_try_call_thunk_captures_freed"))))))
+
+(rule
+ (alias runtest)
+ (deps native_try_call_thunk_captures_freed.out native/try_call_thunk_captures_freed.expected)
+ (action (diff native/try_call_thunk_captures_freed.expected native_try_call_thunk_captures_freed.out)))
