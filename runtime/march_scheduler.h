@@ -1181,10 +1181,11 @@ void march_errno_set(int e);
  * that critical section ends: this is the resolver for every holder that
  * stores a pid because it can outlive the proc (see march_proc's LIFETIME
  * comment).  A non-NULL result cannot be freed before the critical section
- * ends, but it may already be DEAD (its reap can race the lookup, and a
- * reader holding a pre-growth registry snapshot still sees a slot the reaper
- * cleared in the new array): every caller treats DEAD as "gone". */
+ * ends, but it may already be DEAD (its reap can race the lookup): every
+ * caller treats DEAD as "gone". */
 march_proc  *march_sched_find(int64_t pid);
+/* Bytes the pid registry holds now (directory + live chunks); for leak tests. */
+int64_t      march_sched_registry_bytes(void);
 
 /* ── send_after / cancel_timer (specs/progress/2026-08-12-language-level-
  * timers.md) — a SEND-kind entry in the same timer min-heap that already
