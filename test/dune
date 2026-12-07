@@ -3461,6 +3461,28 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/h_sigil_hole_leak_probe.expected native_h_sigil_hole_leak_probe.out)))
 
+; ── A nested ~H partial is linked into the enclosing template, not flattened
+; into a fresh String and wrapped back up (a layout used to copy the whole page
+; per render). live_allocs() comparison of an IOList hole against a String
+; hole, plus byte-identical output, no leak, and the shared partial intact
+; after its layout is freed. Red on main: the allocation leg.
+(rule
+ (targets native_h_sigil_nested_iolist_shared native_h_sigil_nested_iolist_shared.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/h_sigil_nested_iolist_shared.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_h_sigil_nested_iolist_shared
+        native/h_sigil_nested_iolist_shared.march)
+   (with-stdout-to native_h_sigil_nested_iolist_shared.out
+        (system "./native_h_sigil_nested_iolist_shared")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/h_sigil_nested_iolist_shared.expected native_h_sigil_nested_iolist_shared.out)))
+
 ; ── A Vault write released only the displaced value's own cell, never its
 ; children; a closed table must be freed. live_allocs() deltas per operation,
 ; booleans in the golden. Red on main: every displaced-value leg.

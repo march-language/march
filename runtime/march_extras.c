@@ -3529,8 +3529,8 @@ static int64_t mh_iolist_size(void *iolist) {
     if (!iolist) return 0;
     int32_t tag = *(int32_t *)((char *)iolist + 8);
     if (tag == 1) {
-        march_string *str = (march_string *)*(void **)((char *)iolist + 16);
-        return str ? str->len : 0;
+        void *str = *(void **)((char *)iolist + 16);
+        return str ? march_str_len(str) : 0;
     } else if (tag == 2) {
         void *list = *(void **)((char *)iolist + 16);
         int64_t total = 0;
@@ -3549,8 +3549,13 @@ static int64_t mh_iolist_copy(void *iolist, char *buf, int64_t off) {
     if (!iolist) return off;
     int32_t tag = *(int32_t *)((char *)iolist + 8);
     if (tag == 1) {
-        march_string *str = (march_string *)*(void **)((char *)iolist + 16);
-        if (str) { for (int64_t i = 0; i < str->len; i++) buf[off++] = str->data[i]; }
+        void *str = *(void **)((char *)iolist + 16);
+        if (str) {
+            char scratch[MARCH_SSO_MAX + 1];
+            int64_t n = march_str_len(str);
+            memcpy(buf + off, march_str_data(str, scratch), (size_t)n);
+            off += n;
+        }
         return off;
     } else if (tag == 2) {
         void *list = *(void **)((char *)iolist + 16);
@@ -3694,11 +3699,11 @@ void *march_html_auto_escape(void *v) {
             return r;
         }
     }
+    /* Flatten straight into the result: one copy, no scratch buffer. */
     int64_t sz = mh_iolist_size(v);
-    char *buf = (char *)malloc((size_t)(sz + 1));
-    mh_iolist_copy(v, buf, 0);
-    void *r = march_string_lit(buf, sz);
-    free(buf);
+    march_string *r = (march_string *)march_string_alloc(sz);
+    mh_iolist_copy(v, r->data, 0);
+    r->data[sz] = '\0';
     return r;
 }
 
@@ -4448,6 +4453,32 @@ void *march_html_auto_escape_dyn(void *v) {
     void *r = html_escape_bytes(d ? d : "", d ? march_str_len(s) : 0);
     march_decrc(s);
     return r;
+}
+
+/* IOList.Str(s): one leaf cell, stamped with IOList's type id so the _dyn
+ * dispatchers above recognise it.  Takes ownership of [s]. */
+void *march_iolist_leaf(void *s) {
+    void *cell = march_alloc(16 + 8);
+    ((march_hdr *)cell)->tag = 1;                     /* IOList.Str */
+    ((march_hdr *)cell)->pad = iolist_type_id();
+    *(void **)((char *)cell + 16) = s;
+    return cell;
+}
+
+/* `~H` hole (html_hole) on an ERASED value, and the fallback for a runtime
+ * escaper id.  A genuine IOList in HTML context (escaper 0) IS the hole's
+ * output: hand it back with a reference of our own (the argument is
+ * borrowed) instead of flattening it.  Everything else is escaped exactly as
+ * march_html_escape_ctx_dyn escapes it and wrapped as one leaf.  The static
+ * dispatch is Llvm_emit_html.emit_html_hole_static. */
+void *march_html_hole_dyn(int64_t escaper_id, void *v) {
+    if (escaper_id == 0 && v && ((uintptr_t)v & 1u) == 0 && IS_HEAP_PTR(v)
+        && ((march_hdr *)v)->tag >= 0
+        && is_iolist_type_id(march_hdr_type_id(v))) {
+        march_incrc(v);
+        return v;
+    }
+    return march_iolist_leaf(march_html_escape_ctx_dyn(escaper_id, v));
 }
 
 /* ── Capability checks ─────────────────────────────────────────────────────
