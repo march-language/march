@@ -303,7 +303,9 @@ let () =
       (* A list answer ends at END; anything else is one line. *)
       let first = March_forge.Cmd_deploy_hot.recv_line conn in
       print_endline first;
-      let listy = List.exists (fun p -> String.length first >= String.length p && String.sub first 0 (String.length p) = p)
+      let starts p = String.length first >= String.length p && String.sub first 0 (String.length p) = p in
+      (* SLOTS (the table's size) is one line, though it starts like SLOT. *)
+      let listy = (not (starts "SLOTS ")) && List.exists starts
           [ "STATUS"; "AUDIT"; "SLOT"; "STATE"; "VERSION"; "EPOCH"; "COUNTERS"; "RESTORED"; "ARTIFACT" ] in
       if listy then begin
         let rec go () = let l = March_forge.Cmd_deploy_hot.recv_line conn in print_endline l; if l <> "END" then go () in
