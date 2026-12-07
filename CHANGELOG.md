@@ -21,6 +21,14 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`HttpServer.max_request_bytes(server, n)`**: the most one request (request line,
+  headers and body) may take, default 32 MiB as before; `MARCH_HTTP_MAX_REQUEST_BYTES`
+  overrides it at run time. It is enforced before any plug, on every route: a request
+  whose `Content-Length` passes the limit is answered `413 Payload Too Large` as soon as
+  its headers arrive, without its body being read into memory, so concurrent oversized
+  uploads can no longer make a server buffer 32 MiB each before authentication runs.
+  Both server modes, plain and TLS.
+
 - **`File.append_sync(path, data)`**, a durable `File.append`: it forces the data to stable
   storage (fsync, or `F_FULLFSYNC` on macOS) before returning `Ok`, under the same `IO.FileWrite`
   check; when the call creates the file it syncs the parent directory as well, so the new file
@@ -29,6 +37,11 @@ git log is authoritative for exact commits.
   stays opt-in.
 
 ### Fixed
+
+- **An oversized HTTP request now gets a 413 in every mode.** The event-loop server closed
+  the connection without a response, and the thread-pool server sent none over TLS. The
+  event loop also no longer keeps a read buffer grown for a large upload once the request
+  is served.
 
 - **A closure handed to `__try_call_val` (or `__try_call`) releases what it captured.** The
   thunk's environment was treated as not owning its captures, although each one had been given a

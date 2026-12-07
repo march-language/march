@@ -920,6 +920,140 @@ let run_graceful_stop_e2e ~variant ~slug ~evloop ~mode () =
       in
       wait ()))
 
+(* ── Request size cap (HttpServer.max_request_bytes) ──────────────────────
+   Every request on every route used to be buffered up to a hard-coded 32 MiB
+   before any plug (auth included) ran, so a few dozen concurrent anonymous
+   uploads could exhaust a memory-limited server (forgepm, December 2026:
+   ~22 x 32 MiB past a 700 MB MemoryMax). The cap is now configurable and is
+   enforced as soon as the headers arrive: an over-cap Content-Length is
+   answered 413 WITHOUT the body being sent at all here, which is what proves
+   the server did not wait to buffer it. *)
+
+(** A server whose only interesting route reports the body's byte count (so a
+    32 MiB body is not echoed back). [cap] is spliced in as
+    [HttpServer.max_request_bytes(cap)]; [None] keeps the default. *)
+let size_cap_server_src cap =
+  Printf.sprintf {|mod HttpSizeCapE2e do
+
+  needs IO.Process
+  needs IO.NetListen
+
+  fn router(conn) do
+    match (HttpServer.method(conn), HttpServer.path_info(conn)) do
+    (:get, Cons("ping", Nil)) -> conn |> HttpServer.text(200, "pong")
+    (:post, Cons("len", Nil)) ->
+      conn |> HttpServer.text(200, int_to_string(String.byte_size(HttpServer.req_body(conn))))
+    _ -> conn |> HttpServer.text(404, "Not Found")
+    end
+  end
+
+  fn port_from_env() do
+    match Authority.must(Process.env("MARCH_TEST_HTTP_PORT")) do
+    Some(s) ->
+      match string_to_int(s) do
+      Some(n) -> n
+      None -> 0
+      end
+    None -> 0
+    end
+  end
+
+  fn main() needs IO.NetListen, IO.Process do
+    let port = port_from_env()
+    if port == 0 do
+      Authority.ignore(Process.exit(2))
+    else
+      Authority.must(HttpServer.new(port)
+      %s|> HttpServer.plug(router)
+      |> HttpServer.listen())
+    end
+  end
+
+end
+|}
+    (match cap with
+     | None -> ""
+     | Some n -> Printf.sprintf "|> HttpServer.max_request_bytes(%d)\n      " n)
+
+(** The head of a POST /len whose WHOLE request (head + body) is [total]
+    bytes; returns (head, body length). *)
+let sized_head total =
+  let head_for clen =
+    Printf.sprintf
+      "POST /len HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
+       Content-Length: %d\r\n\r\n" clen in
+  (* The head's length depends on the digits of clen; settle it. *)
+  let rec fix clen =
+    let h = head_for clen in
+    let c' = total - String.length h in
+    if c' = clen then (h, clen) else fix c' in
+  fix (total - String.length (head_for total))
+
+let run_size_cap_e2e ~variant ~slug ~evloop ?(extra_env = [||]) ~cap ~effective () =
+  with_compiled_server ~extra_env ~variant ~slug ~evloop
+    ~server_src:(size_cap_server_src cap) (fun ctx ->
+    let { bail; connect_or_bail; send; read_response; check_response;
+          child_status; describe_status; _ } = ctx in
+    let timeout () = Unix.gettimeofday () +. 30.0 in
+    let with_conn label f =
+      let fd = connect_or_bail label in
+      Fun.protect ~finally:(fun () -> try Unix.close fd with _ -> ()) (fun () -> f fd) in
+    (* Over the cap by its Content-Length: send ONLY the head and expect the
+       413 back. A server that waited to buffer the body would answer nothing
+       (the client sends no more) and this read would time out. Then EOF. *)
+    let expect_413_from_head label total =
+      with_conn label (fun fd ->
+        let (head, _) = sized_head total in
+        send fd head;
+        let pending = ref "" in
+        let (st, body, _) = read_response fd pending ~deadline:(timeout ()) in
+        if st <> 413 then
+          bail (Printf.sprintf "%s: expected 413 for a %d-byte request (cap %d) from \
+                                its headers alone, got %d %S" label total effective st body);
+        (match Unix.select [ fd ] [] [] 10.0 with
+         | [], _, _ -> bail (label ^ ": the connection stayed open after the 413")
+         | _ ->
+           let b = Bytes.create 16 in
+           let n = try Unix.read fd b 0 16 with Unix.Unix_error _ -> 0 in
+           if n <> 0 then bail (label ^ ": bytes after the 413; expected the close")))
+    in
+    (* Exactly at the cap: served, and the whole body arrived. *)
+    let expect_served label total =
+      with_conn label (fun fd ->
+        let (head, clen) = sized_head total in
+        let body = String.make clen 'x' in
+        send fd (head ^ body);
+        let pending = ref "" in
+        check_response (Printf.sprintf "%s (%d-byte request, cap %d)" label total effective)
+          ~exp_status:200 ~exp_body:(string_of_int clen)
+          (read_response fd pending ~deadline:(timeout ())))
+    in
+    expect_served "request exactly at the cap" effective;
+    expect_413_from_head "one byte over the cap" (effective + 1);
+    expect_413_from_head "Content-Length far past the cap" (effective * 64);
+    (* No Content-Length: a header section that never ends. Exactly [cap]
+       bytes, so the server reads all of it (no unread bytes, no RST eating
+       the response) and refuses it on the bytes it actually holds. *)
+    if effective <= 4 * 1024 * 1024 then
+      with_conn "headers alone filling the cap" (fun fd ->
+        let start = "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: " in
+        send fd (start ^ String.make (effective - String.length start) 'p');
+        let pending = ref "" in
+        let (st, body, _) = read_response fd pending ~deadline:(timeout ()) in
+        if st <> 413 then
+          bail (Printf.sprintf "an unterminated %d-byte header section (cap %d): \
+                                expected 413, got %d %S" effective effective st body));
+    (* Still serving. *)
+    with_conn "ping after the refusals" (fun fd ->
+      send fd "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+      let pending = ref "" in
+      check_response "GET /ping after the refusals" ~exp_status:200 ~exp_body:"pong"
+        (read_response fd pending ~deadline:(timeout ())));
+    match child_status () with
+    | `Alive -> ()
+    | st -> bail (Printf.sprintf "server is NOT alive after the size-cap exercise: it %s"
+                    (describe_status st)))
+
 let suites =
   [ ("http server (compiled, end-to-end)",
      [ Alcotest.test_case
@@ -970,5 +1104,31 @@ let suites =
           answers `Connection: close` and stops (compiled --opt 2)" `Quick
          (run_graceful_stop_e2e ~variant:"graceful stop, busy connection"
             ~slug:"stopbusy" ~evloop:false ~mode:`Busy);
+       Alcotest.test_case
+         "thread-pool server: max_request_bytes(100000) serves a request at \
+          the cap and answers 413 from the headers alone above it" `Quick
+         (run_size_cap_e2e ~variant:"size cap, thread pool" ~slug:"capPool"
+            ~evloop:false ~cap:(Some 100_000) ~effective:100_000);
+       Alcotest.test_case
+         "event-loop server: max_request_bytes(100000) serves a request at \
+          the cap and answers 413 from the headers alone above it" `Quick
+         (run_size_cap_e2e ~variant:"size cap, event loop" ~slug:"capEvloop"
+            ~evloop:true ~cap:(Some 100_000) ~effective:100_000);
+       Alcotest.test_case
+         "event-loop server: MARCH_HTTP_MAX_REQUEST_BYTES overrides \
+          max_request_bytes (and a cap below the 64 KB initial buffer holds)" `Quick
+         (run_size_cap_e2e ~variant:"size cap, env override" ~slug:"capEnv"
+            ~evloop:true ~extra_env:[| "MARCH_HTTP_MAX_REQUEST_BYTES=20000" |]
+            ~cap:(Some 100_000) ~effective:20_000);
+       Alcotest.test_case
+         "thread-pool server: default cap is still 32 MiB (a 32 MiB request \
+          is served, one byte more is refused)" `Quick
+         (run_size_cap_e2e ~variant:"default cap, thread pool" ~slug:"capDefPool"
+            ~evloop:false ~cap:None ~effective:(32 * 1024 * 1024));
+       Alcotest.test_case
+         "event-loop server: default cap is still 32 MiB (a 32 MiB request \
+          is served, one byte more is refused)" `Quick
+         (run_size_cap_e2e ~variant:"default cap, event loop" ~slug:"capDefEvloop"
+            ~evloop:true ~cap:None ~effective:(32 * 1024 * 1024));
      ]);
   ]

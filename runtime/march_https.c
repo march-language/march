@@ -16,6 +16,7 @@ march_https_config_t g_march_https = {
     .tls = 0, .handshake_secs = 10, .header_secs = 30, .progress_secs = 30,
     .idle_secs = 60, .poll_secs = 60, .wait_for_cert = 0, .files = 0,
     .plain_port = 0, .plain_pipeline = NULL,
+    .max_request = MARCH_HTTP_MAX_REQUEST_DEFAULT,
 };
 
 const march_tls_ops_t *g_march_tls_ops = NULL;
@@ -25,6 +26,33 @@ void march_http_server_set_timeouts(int64_t handshake_secs, int64_t header_secs,
     if (handshake_secs > 0) g_march_https.handshake_secs = (int)handshake_secs;
     if (header_secs > 0)    g_march_https.header_secs = (int)header_secs;
     if (progress_secs > 0)  g_march_https.progress_secs = (int)progress_secs;
+}
+
+void march_http_server_set_max_request(int64_t n) {
+    if (n > 0) g_march_https.max_request = n;
+}
+
+static int64_t g_max_request_env;   /* 0: unset or invalid */
+static pthread_once_t g_max_request_once = PTHREAD_ONCE_INIT;
+
+static void max_request_env_init(void) {
+    const char *v = getenv("MARCH_HTTP_MAX_REQUEST_BYTES");
+    if (!v || !*v) return;
+    char *end = NULL;
+    long long n = strtoll(v, &end, 10);
+    if (end && *end == '\0' && n > 0) {
+        g_max_request_env = (int64_t)n;
+    } else {
+        fprintf(stderr, "march: http: ignoring MARCH_HTTP_MAX_REQUEST_BYTES=%s "
+                        "(want a positive integer)\n", v);
+    }
+}
+
+size_t march_http_max_request(void) {
+    pthread_once(&g_max_request_once, max_request_env_init);
+    int64_t n = g_max_request_env > 0 ? g_max_request_env : g_march_https.max_request;
+    if (n <= 0) n = MARCH_HTTP_MAX_REQUEST_DEFAULT;
+    return (size_t)n;
 }
 
 void march_http_server_plain_listener(int64_t port, void *pipeline) {
