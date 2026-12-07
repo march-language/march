@@ -543,7 +543,7 @@ let short8 (v : E.version) = String.sub v.v_fingerprint 0 8
 let test_protocol_drain () =
   let v2 = proto_named "Echo" echo_v2_breaking in
   let nw = manifest (replace_fn "Echo_Msg.fingerprint" "fp2" (replace_fn "Echo_Server.recv_Ask" "r2" base_fns)) in
-  let live = [ { P.l_node = "back-b1"; l_pool = "back"; l_up = true; l_running = 3; l_offers = [ "Echo.Server" ]; l_stack = None } ] in
+  let live = [ { P.l_node = "back-b1"; l_pool = "back"; l_up = true; l_running = 3; l_offers = [ "Echo.Server" ]; l_stack = None; l_slots = None } ] in
   let p = P.classify (input ~live ~protocols:[ ("Echo", Some echo, Some v2) ] [ build ~old:(manifest base_fns) nw ]) in
   check_mech "back serves Echo" (mech p "back") (function P.Hot_drain [ "Echo" ] -> true | _ -> false);
   check_mech "front initiates Echo" (mech p "front") (function P.Hot_drain [ "Echo" ] -> true | _ -> false);
@@ -782,12 +782,33 @@ let test_compaction () =
   let p = P.classify (input ~compact:true [ b ]) in
   check_mech "--compact" (mech p "back") is_restart;
   expect "render" (P.render p) [ "compaction: --compact; the base image is rebuilt from the current version" ];
-  let live n = [ { P.l_node = "back-b1"; l_pool = "back"; l_up = true; l_running = 0; l_offers = []; l_stack = Some n } ] in
+  let live n = [ { P.l_node = "back-b1"; l_pool = "back"; l_up = true; l_running = 0; l_offers = []; l_stack = Some n; l_slots = None } ] in
   let p = P.classify (input ~live:(live 12) ~compact_after:10 [ b ]) in
   check_mech "above compact_after" (mech p "back") is_restart;
   expect "render" (P.render p) [ "a persisted patch stack of 12 entries is above compact_after = 10" ];
   let p = P.classify (input ~live:(live 3) ~compact_after:10 [ b ]) in
   check_mech "below compact_after" (mech p "back") (fun m -> m = P.Nothing)
+
+let usage = { Cmd_deploy_hot.base = 412; added = 37; max = 1048164; slot_bytes = 736; images = 90 }
+
+let test_slot_usage () =
+  let line = "SLOTS base:412 added:37 max:1048164 slot_bytes:736 images:90" in
+  Alcotest.(check bool) "parse" true (Cmd_deploy_hot.parse_slots line = Some usage);
+  Alcotest.(check bool) "older server" true (Cmd_deploy_hot.parse_slots "ERR unknown_command" = None);
+  Alcotest.(check string) "render" "Slots: 412 base, 37 added; 90 patch images mapped"
+    (Cmd_deploy_hot.render_slot_usage usage);
+  Alcotest.(check bool) "not nearly full" false (Cmd_deploy_hot.slots_nearly_full usage);
+  Alcotest.(check bool) "nearly full" true
+    (Cmd_deploy_hot.slots_nearly_full { usage with added = 950000 })
+
+let test_nearly_full_compacts () =
+  let b = build ~old:(manifest base_fns) (manifest base_fns) in
+  let live s = [ { P.l_node = "back-b1"; l_pool = "back"; l_up = true; l_running = 0; l_offers = []; l_stack = None; l_slots = s } ] in
+  let p = P.classify (input ~live:(live (Some { usage with added = 950000 })) [ b ]) in
+  check_mech "nearly full" (mech p "back") is_restart;
+  expect "render" (P.render p) [ "the slot table is nearly full" ];
+  let p = P.classify (input ~live:(live (Some usage)) [ b ]) in
+  check_mech "roomy" (mech p "back") (fun m -> m = P.Nothing)
 
 let test_six_blocks () =
   let p = P.classify (input [ build ~old:(manifest base_fns) (manifest (replace_fn "Back.helper" "x2" base_fns)) ]) in
@@ -1112,6 +1133,8 @@ let () =
         Alcotest.test_case "placement: push; labels: restart" `Quick test_placement;
         Alcotest.test_case "C runtime, ABI and target changes restart" `Quick test_runtime_identity_restart;
         Alcotest.test_case "compaction: --compact and compact_after" `Quick test_compaction;
+        Alcotest.test_case "slot usage: parse, render, nearly full" `Quick test_slot_usage;
+        Alcotest.test_case "a nearly full table plans a compaction" `Quick test_nearly_full_compacts;
       ]);
     ("new slots", [
         Alcotest.test_case "registers a new slot function" `Quick test_registers_new_slot;

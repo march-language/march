@@ -2692,6 +2692,28 @@ let describe_stack (st : stack_size) : string =
       st.st_artifacts (if st.st_artifacts = 1 then "" else "s")
       (human_bytes st.st_cas_bytes)
 
+(** The SLOTS answer (runtime slot registration):
+    ["SLOTS base:<n> added:<n> max:<n> slot_bytes:<n> images:<n>"]. [base]
+    is the slots the build was linked with, [added] those registered at
+    deploy time since start, [max] the most [added] can reach, [images] the
+    patch images mapped. [None] for anything else (an older server answers
+    [ERR unknown_command]). *)
+type slot_usage = { base : int; added : int; max : int; slot_bytes : int; images : int }
+
+let parse_slots (resp : string) : slot_usage option =
+  try
+    Scanf.sscanf resp "SLOTS base:%d added:%d max:%d slot_bytes:%d images:%d%!"
+      (fun base added max slot_bytes images -> Some { base; added; max; slot_bytes; images })
+  with _ -> None
+
+(** One status line: ["Slots: 412 base, 37 added; 90 patch images mapped"]. *)
+let render_slot_usage (u : slot_usage) : string =
+  Printf.sprintf "Slots: %d base, %d added; %d patch image%s mapped"
+    u.base u.added u.images (if u.images = 1 then "" else "s")
+
+(** The table is nearly full: [added * 10 >= max * 9]. *)
+let slots_nearly_full (u : slot_usage) : bool = u.added * 10 >= u.max * 9
+
 let run_status ?(env="") () : (unit, string) result =
   match Project.load () with
   | Error m -> Error m
@@ -2717,6 +2739,7 @@ let run_status ?(env="") () : (unit, string) result =
         let multi_node = List.length servers > 1 in
         let pins_by_node : (string, string list) Hashtbl.t = Hashtbl.create 4 in
         let stack_by_node : (string, stack_size) Hashtbl.t = Hashtbl.create 4 in
+        let slots_by_node : (string, slot_usage) Hashtbl.t = Hashtbl.create 4 in
         let query_server (srv : Project.hot_reload_env) =
           let local = fresh_sock "march_status" in
           Printf.printf "Connecting to %s...\n%!" srv.Project.hre_ssh_host;
@@ -2734,6 +2757,10 @@ let run_status ?(env="") () : (unit, string) result =
               send_line conn "COMPACT";
               (match parse_compact (recv_line conn) with
                | Some st -> Hashtbl.replace stack_by_node srv.Project.hre_name st
+               | None -> ());
+              send_line conn "SLOTS";
+              (match parse_slots (recv_line conn) with
+               | Some u -> Hashtbl.replace slots_by_node srv.Project.hre_name u
                | None -> ());
               Unix.close fd;
               Hashtbl.replace pins_by_node srv.Project.hre_name pins;
@@ -2836,7 +2863,10 @@ let run_status ?(env="") () : (unit, string) result =
             | None -> ()
             | Some st ->
               Printf.printf "\nPatch stack%s: %s\n"
-                (if multi_node then " (" ^ node_name ^ ")" else "") (describe_stack st)
+                (if multi_node then " (" ^ node_name ^ ")" else "") (describe_stack st);
+              (match Hashtbl.find_opt slots_by_node node_name with
+               | Some u -> Printf.printf "  %s\n" (render_slot_usage u)
+               | None -> ())
           ) nodes;
           Ok ()
         end

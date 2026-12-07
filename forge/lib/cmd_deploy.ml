@@ -322,7 +322,8 @@ let live_of_status (ss : Reconcile.node_status list) : Deploy_plan.live list =
         l_offers = (match s.report with Some r -> r.r_offers | None -> []);
         l_stack = (match s.reload with
             | Some (Ok ri) -> Option.map (fun st -> st.Cmd_deploy_hot.st_entries) ri.compact
-            | _ -> None) })
+            | _ -> None);
+        l_slots = (match s.reload with Some (Ok ri) -> ri.slots | _ -> None) })
     ss
 
 (** Everything [Deploy_plan.classify] needs, with the patches it was

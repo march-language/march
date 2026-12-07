@@ -21,6 +21,14 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **The reload socket answers `SLOTS`; `forge hot-reload status` and `forge deploy --plan` show
+  the dispatch table's fill, and a nearly full table plans a compaction.** `SLOTS` reports
+  `base`, `added`, `max`, `slot_bytes` and `images`; forge prints `Slots: 412 base, 37 added; 90
+  patch images mapped` under "Patch stack:" (and per node in the plan's section 6, over ssh).
+  When `added * 10 >= max * 9` on a node, the plan rebuilds that build's base image like
+  `--compact`, so the added slots are folded back into the base table. An older server's
+  `ERR unknown_command` simply shows no line.
+
 - **`forge deploy hot` registers functions that are new since the server's last restart.**
   A new slot function the patch declares gets its own dispatch slot at deploy
   (`registering N new function(s): ...`), and its running callers are redeployed with it; it no

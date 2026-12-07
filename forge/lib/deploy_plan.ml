@@ -143,6 +143,7 @@ type live = {
   l_running  : int;          (** sessions running on the node *)
   l_offers   : string list;
   l_stack    : int option;   (** persisted patch entries (COMPACT) *)
+  l_slots    : Cmd_deploy_hot.slot_usage option;  (** the dispatch table's fill (SLOTS) *)
 }
 
 type derived = (string * (string list * string list)) list   (** pool -> (caps, initiates) *)
@@ -585,6 +586,15 @@ let classify (i : input) : plan =
         if b.b_old = None then None
         else if i.i_compact then Some (b.b_name, "--compact")
         else
+          let full = List.find_map (fun l ->
+              match l.l_slots with
+              | Some u when List.mem l.l_pool b.b_pools && Cmd_deploy_hot.slots_nearly_full u -> Some (l, u)
+              | _ -> None) i.i_live in
+          match full with
+          | Some (l, u) ->
+            Some (b.b_name, Printf.sprintf "the slot table is nearly full on %s (%d of %d added slots used)"
+                    l.l_node u.added u.max)
+          | None ->
           match i.i_compact_after with
           | Some n ->
             let stack = List.fold_left (fun acc l ->
@@ -963,6 +973,10 @@ let render (p : plan) : string =
         (if inits = [] then "(none)" else String.concat ", " inits) (mark inits (Option.map snd old)))
     p.derived;
   if p.derived = [] then say "  derived values: not available (the compiler's analysis did not run)\n";
+  List.iter (fun l ->
+      match l.l_slots with
+      | Some u -> say "  node %s: %s\n" l.l_node (Cmd_deploy_hot.render_slot_usage u)
+      | None -> ()) p.live;
   List.iter (fun (b, why) ->
       say "  compaction: build %s: %s; its hosts restart on a base image rebuilt from the current version and \
            their persisted patch stack is cleared\n" b why) p.compact;
