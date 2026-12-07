@@ -43,8 +43,11 @@
 --   Vault.update(table, key, fn)         — apply fn to existing value
 --   Vault.size(table)                    — number of live entries
 --
--- TTL semantics: expiry is checked lazily on get/update/size.  There is
--- no background sweeper thread; expired entries are evicted on access.
+-- TTL semantics: an expired entry stops being returned at once.  Its memory
+-- is freed when a read finds it expired, when the same key is written or
+-- dropped, or by the sweep each write does of its part of the table (at most
+-- once a second per part).  There is no background sweeper thread, so a table
+-- that is never written again keeps its expired entries until it is closed.
 --
 -- doc: try
 
@@ -294,7 +297,14 @@ mod Vault do
       None
   """
   fn get(table, key) do
-    vault_get(table, key)
+    match vault_get(table, key) do
+    None -> do
+      -- A miss may have unlinked the key's expired entry; free its value.
+      reap(table, key)
+      None
+    end
+    found -> found
+    end
   end
 
   doc """
@@ -413,7 +423,9 @@ mod Vault do
       4
   """
   fn incr(table, key, delta) : Int do
-    vault_incr(table, key, delta)
+    let n = vault_incr(table, key, delta)
+    reap(table, key)
+    n
   end
 
   doc """
@@ -483,7 +495,7 @@ mod Vault do
       0
   """
   fn get_or(table, key, default) do
-    match vault_get(table, key) do
+    match get(table, key) do
     Some(v) -> v
     None    -> default
     end
@@ -532,7 +544,7 @@ mod Vault do
       false
   """
   fn has(table, key) : Bool do
-    match vault_get(table, key) do
+    match get(table, key) do
     Some(_) -> true
     None    -> false
     end
