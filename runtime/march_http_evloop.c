@@ -24,7 +24,6 @@
 #include "march_http_parse_simd.h"
 #include "march_http_response.h"
 #include "march_scheduler.h"   /* march_sched_run_on_sched_stack */
-#include "march_reclaim.h"     /* march_reclaim_block_begin/end around the join */
 #include "march_https.h"       /* g_march_https: phase timeouts, plain listener */
 #define MARCH_TLS_VIA_OPS       /* TLS through g_march_tls_ops: see march_tls_ops.h */
 #include "march_tls_ops.h"      /* per-connection TLS, the fd -> session registry */
@@ -1104,18 +1103,12 @@ void march_evloop_server_listen(int port, void *pipeline) {
 
     fprintf(stderr, "march: %d event-loop threads running\n", started);
 
-    /* Wait for all threads to exit (on shutdown signal).  This holds the
-     * scheduler thread until shutdown: leave QSBR mode for it, or its last
-     * quiescent announcement pins the reclaim epoch and no proc that exits
-     * is ever freed (~550 bytes per task a handler spawns; see
-     * march_reclaim_block_begin).  Only now, after evloop_spawn_all:
-     * march_sched_run_on_sched_stack yields this green thread, which can
-     * move it to another OS thread, and begin/end must bracket a stretch
-     * with no yield in it. */
-    int switched = march_reclaim_block_begin();
-    for (int i = 0; i < started; i++)
-        pthread_join(threads[i], NULL);
-    march_reclaim_block_end(switched);
+    /* Wait for all threads to exit (on shutdown signal), parked: a plain
+     * pthread_join here held this scheduler thread for the life of the
+     * server, and on a one-CPU machine (one scheduler) nothing a handler
+     * started on the scheduler -- Task.async, an actor call -- ever ran
+     * (see march_sched_join_threads). */
+    march_sched_join_threads(threads, started);
 
     free(threads);
     fprintf(stderr, "march: event-loop server stopped\n");

@@ -773,8 +773,8 @@ let conn_body_ok body =
         | None -> false)
     && String.sub body i (String.length body - i) = ":65536"
 
-let run_pooled_e2e ~variant ~slug ~evloop () =
-  with_compiled_server ~variant ~slug ~evloop ~server_src:(pooled_server_src ())
+let run_pooled_e2e ?extra_env ~variant ~slug ~evloop () =
+  with_compiled_server ?extra_env ~variant ~slug ~evloop ~server_src:(pooled_server_src ())
     (fun ctx ->
     let { bail; connect_or_bail; send; request_bytes; read_response;
           child_status; describe_status; child_pid; _ } = ctx in
@@ -942,6 +942,24 @@ let suites =
           32-way burst, no leaked checkouts, flat RSS (compiled --opt 2)" `Quick
          (run_pooled_e2e ~variant:"pooled actor, event loop" ~slug:"pooledevloop"
             ~evloop:true);
+       (* One scheduler, as on a one-CPU machine (the default is one per
+          CPU).  The server's main green thread used to hold its scheduler
+          for the life of the server -- the thread-pool accept loop sat in
+          select() on it, the event loop in pthread_join -- so no scheduler
+          was left to run the checkout's Task.async and every pooled request
+          hung (forgepm on a 1-vCPU host, December 2026). *)
+       Alcotest.test_case
+         "thread-pool server, one scheduler: depot-shaped actor Pool from \
+          handler pthreads still answers (compiled --opt 2)" `Quick
+         (run_pooled_e2e ~extra_env:[| "MARCH_NUM_SCHEDULERS=1" |]
+            ~variant:"pooled actor, thread pool, 1 scheduler"
+            ~slug:"pooledpool1s" ~evloop:false);
+       Alcotest.test_case
+         "event-loop server, one scheduler: depot-shaped actor Pool from \
+          evloop pthreads still answers (compiled --opt 2)" `Quick
+         (run_pooled_e2e ~extra_env:[| "MARCH_NUM_SCHEDULERS=1" |]
+            ~variant:"pooled actor, event loop, 1 scheduler"
+            ~slug:"pooledevloop1s" ~evloop:true);
        Alcotest.test_case
          "thread-pool server: SIGTERM with an idle keep-alive connection open \
           stops within seconds (compiled --opt 2)" `Quick

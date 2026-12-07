@@ -30,6 +30,16 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **An HTTP server no longer holds a scheduler thread for its whole life.** The thread-pool
+  server's accept loop sat in `select()` on the main green thread, and the event-loop server
+  waited for its threads with `pthread_join` there. Either way one scheduler thread was gone for
+  good. The runtime starts one scheduler per CPU, so on a one-CPU machine none was left, and
+  anything a handler started on the scheduler (`Task.async`, `actor_call`, a depot `Pool`
+  checkout) waited for ever: every database request in forgepm hung on a 1-vCPU host. The accept
+  loop now runs on its own OS thread, and both servers wait through the new
+  `march_sched_join_threads`, which joins on a helper thread while the green thread parks.
+  New one-scheduler cases in the pooled-actor HTTP tests (`MARCH_NUM_SCHEDULERS=1`, both servers).
+
 - **An expired `Vault` entry is freed, not just hidden.** It used to stay in the table, value and
   all, until the same key was written or dropped. A read only skipped it, because it holds the
   shard's read lock, and nothing swept. A cache keyed by request path kept every entry it ever
