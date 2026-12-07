@@ -156,7 +156,13 @@ mod File do
   end
   doc """
   Append `data` to the end of `path`, creating the file if it does not
-  exist. Returns `Ok(:ok)` or `Err(FileError)`.
+  exist. Returns `Ok(:ok)` or `Err(FileError)`; a write error the kernel
+  reports only at close (a full disk, an I/O error) is an `Err` too.
+
+  The data goes to the kernel in one write, so lines appended by
+  concurrent writers do not interleave. `Ok` means the kernel has the
+  data, not the disk: a crash or power loss can still drop it. Use
+  `append_sync` when that matters.
 
   ## Examples
 
@@ -165,6 +171,22 @@ mod File do
   fn append(path, data) do
     let? _ = Authority.check("IO.FileWrite", path)
     Ok(file_append(path, data))
+  end
+  doc """
+  Like `append`, but forces the data to stable storage before returning
+  `Ok`: fsync, or `F_FULLFSYNC` on macOS, where plain fsync stops at the
+  drive's cache. When the call creates the file it also syncs the parent
+  directory, so the new file itself survives a crash. For logs whose loss
+  after a reported success matters, such as an audit trail. It costs a device flush per call (milliseconds
+  on many disks), so batch lines into one call where you can.
+
+  ## Examples
+
+      File.append_sync("audit.log", "{\"event\":\"publish\"}\n")
+  """
+  fn append_sync(path, data) do
+    let? _ = Authority.check("IO.FileWrite", path)
+    Ok(file_append_sync(path, data))
   end
   doc """
   Delete the file at `path`. Returns `Ok(:ok)`, or `Err(FileError)` if it

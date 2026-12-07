@@ -19,6 +19,15 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Added
+
+- **`File.append_sync(path, data)`**, a durable `File.append`: it forces the data to stable
+  storage (fsync, or `F_FULLFSYNC` on macOS) before returning `Ok`, under the same `IO.FileWrite`
+  check; when the call creates the file it syncs the parent directory as well, so the new file
+  itself survives a crash. For logs whose loss after a reported success matters, such as an
+  audit trail. Plain `append` is unchanged in cost; fsync on every call is a device flush, so it
+  stays opt-in.
+
 ### Fixed
 
 - **Compiled HTTP servers free the procs their handlers spawn again.** `HttpServer.listen`
@@ -28,6 +37,20 @@ git log is authoritative for exact commits.
   checkout from depot's `Pool` runs one, so the pool leaked on every request. The thread now
   leaves QSBR mode for the blocking stretch (`march_reclaim_block_begin`/`_end`). The pooled-actor
   HTTP test now checks that the dead procs are freed.
+- **`File.write` and `File.append` now return `Err` when the write fails.** They buffered through
+  stdio and checked only how many bytes were buffered, ignoring the result of the final flush, so
+  a write the kernel refused (a full disk, an I/O error, a file-size limit) came back `Ok` with the
+  data lost. Every step is now checked, in compiled code and in the interpreter, and the failure
+  is an `IoError` carrying the path and the OS reason. The payload also goes to the kernel in a
+  single write, so lines appended by concurrent writers no longer interleave.
+- **TCP client sockets no longer stall ~40 ms per request on Linux.** `Socket.connect` /
+  `Socket.connect_timeout` (and so `Tls.connect` and every HTTP client) left Nagle on. A client that
+  writes a request as several small writes and then waits for the reply, as depot does for every
+  Postgres query (Parse/Bind/Describe/Execute/Sync), had every write after the first held until the
+  peer's delayed ACK, ~40 ms on Linux: forgepm paid 42 ms per query. Client sockets now set
+  `TCP_NODELAY` after connecting, as accepted HTTP server sockets already did, in both the compiled
+  runtime and the interpreter. macOS loopback never showed it. Regression test:
+  `test/native/tcp_client_nodelay.march` (825 ms for 20 round trips on Linux before, a few ms after).
 - **`forge fix` no longer writes a capture set that rejects every caller of a callback with three
   or more arguments.** For `f : A -> Int -> Int -> B` the `capture_into_pure` fix wrote
   `f : A -> (Int -> Int -> B needs ()) needs c`, which then failed each call site with

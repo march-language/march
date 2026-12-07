@@ -367,7 +367,7 @@ let task9_raw_builtins = [ "http_server_listen"; "http_server_bind_host" ]
 let task8_raw_builtins = [
     "print"; "print_line"; "print_stderr"; "io_read_line"; "io_read_byte";
     "file_exists"; "file_read"; "file_stat"; "dir_exists"; "dir_list";
-    "file_write"; "file_append"; "file_delete"; "file_rename"; "file_copy";
+    "file_write"; "file_append"; "file_append_sync"; "file_delete"; "file_rename"; "file_copy";
     "dir_mkdir"; "dir_mkdir_p"; "dir_rmdir"; "dir_rm_rf"; "dns_resolve";
     "process_env"; "process_set_env"; "process_cwd"; "process_argv"; "process_pid";
     "process_exit"; "process_spawn_sync"; "process_spawn_lines";

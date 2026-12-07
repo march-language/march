@@ -4785,7 +4785,7 @@ let inlay_hints_for ?(perf_annotations = true) ?(param_names = true)
       "file_read_line",    "IO.FileRead";  "file_read_chunk",   "IO.FileRead";
       "dir_exists",        "IO.FileRead";  "dir_list",          "IO.FileRead";
       "csv_open",          "IO.FileRead";  "csv_next_row",      "IO.FileRead";
-      "file_write",        "IO.FileWrite"; "file_append",       "IO.FileWrite";
+      "file_write",        "IO.FileWrite"; "file_append",       "IO.FileWrite"; "file_append_sync", "IO.FileWrite";
       "file_delete",       "IO.FileWrite"; "file_rename",       "IO.FileWrite";
       "file_open_write",   "IO.FileWrite"; "dir_open_write",    "IO.FileWrite";
       "dir_open",          "IO.FileRead";

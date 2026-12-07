@@ -44,6 +44,7 @@ let table : (string * string) list = [
   (* IO.FileWrite *)
   ("march_file_write",             "IO.FileWrite");
   ("march_file_append",            "IO.FileWrite");
+  ("march_file_append_sync",       "IO.FileWrite");
   ("march_file_open_write",        "IO.FileWrite");
   ("march_dir_open_write",         "IO.FileWrite");
   ("march_file_delete",            "IO.FileWrite");

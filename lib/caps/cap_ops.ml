@@ -23,6 +23,7 @@ let table : (string * cls) list = [
   ("dir_list",               c ["Dir.list"]);
   ("file_write",             c ["File.write"]);
   ("file_append",            c ["File.append"]);
+  ("file_append_sync",       c ["File.append_sync"]);
   ("file_delete",            c ["File.delete"]);
   ("file_rename",            c ["File.rename"]);
   ("file_copy",              c ["File.copy"]);

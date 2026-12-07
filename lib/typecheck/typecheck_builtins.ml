@@ -275,6 +275,7 @@ let builtin_cap_table : (string * string) list = [
   (* IO.FileWrite *)
   ("file_write",            "IO.FileWrite");
   ("file_append",           "IO.FileWrite");
+  ("file_append_sync",      "IO.FileWrite");
   (* file_open_write opens a stream for writing (File.open_write). The
      handle-taking file_write_handle / file_seek are charged nothing: the
      handle came from a checked open (ocap phase 2). *)
@@ -1244,6 +1245,7 @@ let builtin_bindings : (string * scheme) list =
     ("file_read",       Mono (TArrow (t_string, t_result t_string (TCon ("FileError", [])))));
     ("file_write",      Mono (TArrow (t_string, TArrow (t_string, t_result t_unit (TCon ("FileError", []))))));
     ("file_append",     Mono (TArrow (t_string, TArrow (t_string, t_result t_unit (TCon ("FileError", []))))));
+    ("file_append_sync", Mono (TArrow (t_string, TArrow (t_string, t_result t_unit (TCon ("FileError", []))))));
     ("file_delete",     Mono (TArrow (t_string, t_result t_unit (TCon ("FileError", [])))));
     ("file_copy",       Mono (TArrow (t_string, TArrow (t_string, t_result t_unit (TCon ("FileError", []))))));
     ("file_rename",     Mono (TArrow (t_string, TArrow (t_string, t_result t_unit (TCon ("FileError", []))))));

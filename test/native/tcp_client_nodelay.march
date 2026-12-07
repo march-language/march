@@ -1,0 +1,93 @@
+-- A client socket from `Socket.connect` has Nagle off (TCP_NODELAY), so a
+-- request written as several small writes goes out at once instead of waiting
+-- for the peer's ACK of the first one.
+--
+-- Postgres's extended query is five small writes (Parse/Bind/Describe/Execute/
+-- Sync), then the client waits for the reply. With Nagle on, every write after
+-- the first was held until the server ACKed the first, and Linux delays that
+-- ACK ~40 ms (the server is still waiting for the rest of the request, so it
+-- has nothing to piggyback the ACK on). depot paid ~42 ms per query on a Linux
+-- host (forgepm's /health: one connect + SELECT 1 = 60 ms). macOS loopback ACKs
+-- at once, so this passes there with or without the fix; it is the Linux CI run
+-- that guards it.
+--
+-- Each round trip: the client writes two small chunks, the server reads both
+-- (recv_exact) and answers one byte. 20 round trips take a few ms with
+-- TCP_NODELAY and >= 800 ms (20 x 40 ms) without it; the bound is 400 ms.
+mod TcpClientNodelay do
+  needs IO
+  needs IO.Console
+  needs IO.Clock
+  needs IO.NetConnect
+  needs IO.NetListen
+  needs IO.Spawn
+
+  pfn rounds() : Int do
+    20
+  end
+
+  -- Server side: for each round, read both chunks (6 bytes), answer "k".
+  pfn serve(s : Socket, n : Int) : Int do
+    if n <= 0 do 0
+    else
+      match Socket.recv_exact(s, 6) do
+        Err(_) -> n
+        Ok(_) ->
+          match Socket.write(s, "k") do
+            Err(_) -> n
+            Ok(_) -> serve(s, n - 1)
+          end
+      end
+    end
+  end
+
+  -- Client side: two small writes, then wait for the answer.
+  pfn ask(s : Socket, n : Int) : Int do
+    if n <= 0 do 0
+    else
+      let _ = Socket.write(s, "abc")
+      let _ = Socket.write(s, "def")
+      match Socket.recv_exact(s, 1) do
+        Err(_) -> n
+        Ok(_) -> ask(s, n - 1)
+      end
+    end
+  end
+
+  fn main() needs IO do
+    let l = match Authority.must(Socket.listen(0)) do
+      Ok(l) -> l
+      Err(e) -> panic("listen: " ++ Socket.error_message(e))
+    end
+    let port = match Socket.local_port(l) do
+      Ok(p) -> p
+      Err(e) -> panic("port: " ++ Socket.error_message(e))
+    end
+    let server = Authority.must(Task.async(fn () -> do
+      match Socket.accept(l) do
+        Ok(s) ->
+          let left = serve(s, rounds())
+          let _ = Socket.close(s)
+          left
+        Err(_) -> -1
+      end
+    end))
+    let c = match Authority.must(Socket.connect("127.0.0.1", port)) do
+      Ok(s) -> s
+      Err(e) -> panic("connect: " ++ Socket.error_message(e))
+    end
+    let t0 = Authority.must(System.now_ms())
+    let left = ask(c, rounds())
+    let took = Authority.must(System.now_ms()) - t0
+    let _ = Socket.close(c)
+    println("client rounds left: " ++ int_to_string(left))
+    println("server rounds left: " ++ int_to_string(task_await_unwrap(server)))
+    if took < 400 do
+      println("small writes not delayed")
+    else
+      println("small writes delayed: " ++ int_to_string(took) ++ " ms for " ++ int_to_string(rounds()) ++ " round trips")
+    end
+    let _ = Socket.close_listener(l)
+    ()
+  end
+end

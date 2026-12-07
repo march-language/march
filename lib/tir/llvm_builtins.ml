@@ -768,6 +768,8 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_file_write(ptr %path, ptr %data)" };
   { march_name = "file_append"; c_name = Some "march_file_append"; ret_ty = Some (Tir.TCon ("Result", [Tir.TUnit; Tir.TCon ("FileError", [])]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_file_append(ptr %path, ptr %data)" };
+  { march_name = "file_append_sync"; c_name = Some "march_file_append_sync"; ret_ty = Some (Tir.TCon ("Result", [Tir.TUnit; Tir.TCon ("FileError", [])]));
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_file_append_sync(ptr %path, ptr %data)" };
   { march_name = "file_delete"; c_name = Some "march_file_delete"; ret_ty = Some (Tir.TCon ("Result", [Tir.TUnit; Tir.TCon ("FileError", [])]));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_file_delete(ptr %path)" };
   { march_name = "file_copy"; c_name = Some "march_file_copy"; ret_ty = Some (Tir.TCon ("Result", [Tir.TUnit; Tir.TCon ("FileError", [])]));
@@ -1987,6 +1989,7 @@ let native_net_io_items : preamble_item list = [   (* native-only: TCP/TLS/File/
   PDeclare "march_dir_list_at";
   PDeclare "march_file_write";
   PDeclare "march_file_append";
+  PDeclare "march_file_append_sync";
   PDeclare "march_file_delete";
   PDeclare "march_file_copy";
   PDeclare "march_file_rename";
