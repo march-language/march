@@ -1,0 +1,4 @@
+capturing callback freed: true
+borrowed heap capture freed: true
+reused callback freed: true
+panicking callback freed: true

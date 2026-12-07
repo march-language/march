@@ -961,6 +961,43 @@ let apply_name_of_clo (clo_name : string) : string option =
       if uid = "" then None
       else Some (Tir_names.apply_fn_name ~fn_name:(String.sub base 0 i) ~lam_uid:uid)
 
+(** True iff [clo] is handed to [__try_call] / [__try_call_val] somewhere in
+    [e] as the thunk.
+
+    [Borrow.closure_escapes] calls that "not an escape", and for the borrow
+    fixpoint it is right: the runtime runs the thunk and lets it go, so a
+    value the thunk captures need not be owned by the enclosing function
+    (that is what fixed the Depot Transaction.run use-after-free).  It is the
+    wrong question for THIS pass.  A join point is non-owning because it is
+    minted after Perceus ([opt.join-points]), so nothing incremented what it
+    captures.  A try-call thunk is a lambda the program wrote: Perceus saw its
+    [alloc $Clo_…] and gave the environment a reference to each capture, by
+    moving the last use in or by an [inc_rc] (a borrowed parameter gets one).
+    Its apply function then released the environment without releasing those
+    references, so every capture leaked one reference per call.  Measured:
+    depot's [Pool.with_conn] (`__try_call_val(fn _ -> callback(conn))`) leaked
+    the callback closure on every pooled query, about 120 B of RSS per request
+    in forgepm under wrk. *)
+let rec passed_to_try_call (clo : string) (e : Tir.expr) : bool =
+  let is_try = Tir_names.is_try_call in
+  let atom_is (a : Tir.atom) =
+    match a with Tir.AVar v -> String.equal v.Tir.v_name clo | _ -> false
+  in
+  match e with
+  | Tir.ECallPtr (Tir.AVar f, args) when is_try f.Tir.v_name -> List.exists atom_is args
+  | Tir.EApp (callee, args) when is_try callee.Tir.v_name -> List.exists atom_is args
+  | Tir.ELet (v, e1, e2) ->
+    passed_to_try_call clo e1
+    || (not (String.equal v.Tir.v_name clo) && passed_to_try_call clo e2)
+  | Tir.ELetRec (fns, body) ->
+    passed_to_try_call clo body
+    || List.exists (fun fn -> passed_to_try_call clo fn.Tir.fn_body) fns
+  | Tir.ECase (_, branches, default) ->
+    List.exists (fun br -> passed_to_try_call clo br.Tir.br_body) branches
+    || Option.fold ~none:false ~some:(passed_to_try_call clo) default
+  | Tir.ESeq (e1, e2) -> passed_to_try_call clo e1 || passed_to_try_call clo e2
+  | _ -> false
+
 (** Closure types whose environment OWNS its captures, keyed by apply-fn name.
 
     This is the gate the first version of this pass was missing, and without it
@@ -986,7 +1023,10 @@ let apply_name_of_clo (clo_name : string) : string option =
     or a closure type with no allocation site at all, all disqualify it.
     [Borrow.closure_escapes] is reused verbatim rather than re-derived, so this
     pass and the borrow fixpoint cannot drift apart on the one question that
-    decides whether the release is a reclaim or a double free. *)
+    decides whether the release is a reclaim or a double free.  The one
+    addition is a thunk handed to [__try_call*] ([passed_to_try_call]): not an
+    escape for the borrow fixpoint, but Perceus gave its environment its
+    captures, so it owns them. *)
 let owning_apply_fns (m : Tir.tir_module) : (string, unit) Hashtbl.t =
   (* clo type name -> false as soon as one site fails to transfer ownership. *)
   let verdict : (string, bool) Hashtbl.t = Hashtbl.create 64 in
@@ -1037,7 +1077,9 @@ let owning_apply_fns (m : Tir.tir_module) : (string, unit) Hashtbl.t =
          passes [`Bound], which is the judgement it used to make inline. *)
       note n (match k with
           | `Returned -> true
-          | `Bound (v, body) -> Borrow.closure_escapes v.Tir.v_name body
+          | `Bound (v, body) ->
+            Borrow.closure_escapes v.Tir.v_name body
+            || passed_to_try_call v.Tir.v_name body
           | `Unknown -> false)
     | Tir.ELet (v, e1, e2) -> scan (`Bound (v, e2)) e1; scan k e2
     | Tir.ESeq (e1, e2) -> scan `Unknown e1; scan k e2
