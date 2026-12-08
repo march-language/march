@@ -345,7 +345,10 @@ let hcr_stub_so () =
 let test_so_declared_slots () =
   (match Cmd_deploy_hot.so_declared_slots (hcr_stub_so ()) with
    | Ok ns ->
-     Alcotest.check strings "the stub's __march_hcr_sigs table" [ "added_fn"; "test_fn_digest"; "test_fn_epoch" ]
+     (* test/hcr_stub_long_name.h: "long_name_x" 64 times, 704 characters. *)
+     let long_name = String.concat "" (List.init 64 (fun _ -> "long_name_x")) in
+     Alcotest.check strings "the stub's __march_hcr_sigs table"
+       [ "added_fn"; long_name; "test_fn_digest"; "test_fn_epoch" ]
        (List.sort compare ns)
    | Error e -> Alcotest.failf "so_declared_slots: %s" e);
   (match Cmd_deploy_hot.so_declared_slots "/nonexistent/patch.so" with

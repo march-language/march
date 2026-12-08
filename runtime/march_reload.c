@@ -190,6 +190,7 @@
 #include "tweetnacl.h"
 #include "march_sig.h"
 #include <stdatomic.h>
+#include <stdarg.h>
 #include <pthread.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -266,6 +267,29 @@ static int b64_decode(const char *in, size_t inlen, unsigned char *out) {
 
 #define RELOAD_BACKLOG  4
 #define RELOAD_LINE_MAX 16384   /* an ACTIVATE6 line carries every role's closure */
+/* The longest function name a request may carry, NUL included: a quarter of
+ * a request line, so a name always leaves room for the hashes, signature and
+ * fields beside it.  Generated names in large programs run to 500
+ * characters.  A request whose name is longer is refused with
+ * ERR name_too_long, never cut and misparsed.  MARCH_HCR_NAME_W is the same
+ * bound as a scanf field width (a literal, so it can be stringified). */
+#define MARCH_HCR_NAME_MAX (RELOAD_LINE_MAX / 4)
+#define MARCH_HCR_NAME_W   4095
+_Static_assert(MARCH_HCR_NAME_W + 1 == MARCH_HCR_NAME_MAX, "MARCH_HCR_NAME_W is MARCH_HCR_NAME_MAX - 1");
+#define HCR_XSTR1(x) #x
+#define HCR_XSTR(x) HCR_XSTR1(x)
+#define HCR_NAME_SCAN "%" HCR_XSTR(MARCH_HCR_NAME_W) "s"
+/* An activation's reply ([resp] of activate_items): an ERR line may name a
+ * function in full. */
+#define HCR_RESP_MAX (MARCH_HCR_NAME_MAX + 1024)
+
+/* Is the first token of [args] (a request's function name) longer than
+ * MARCH_HCR_NAME_W?  Checked before a request is scanned, so an over-long
+ * name is refused by name instead of being split into the next fields. */
+static int name_field_too_long(const char *args) {
+    while (*args == ' ') args++;
+    return strcspn(args, " \t\r\n") > MARCH_HCR_NAME_W;
+}
 #define CAS_HASH_LEN    64      /* compilation_hash: 64 hex chars */
 #define CAS_MAX_ARTIFACT (64 * 1024 * 1024)  /* 64 MB sanity limit */
 
@@ -432,20 +456,20 @@ static const char *g_restored_mode = "none"; /* none|replayed|off|base_changed *
 
 /* name/impl/cas of a signed message: "<ACTIVATEn> name impl cas ..." or
  * the v1 form "name impl cas".  1 on success. */
-static int parse_signed_fields(const char *msg, char name[256], char impl[128], char cas[128]) {
-    char a[256], b[256], c[256], d[256];
-    int k = sscanf(msg, "%255s %255s %255s %255s", a, b, c, d);
-    if (k >= 4 && strncmp(a, "ACTIVATE", 8) == 0) {
-        snprintf(name, 256, "%s", b);
-        snprintf(impl, 128, "%s", c);
-        snprintf(cas, 128, "%s", d);
-    } else if (k >= 3 && strncmp(a, "ACTIVATE", 8) != 0) {
-        snprintf(name, 256, "%s", a);
-        snprintf(impl, 128, "%s", b);
-        snprintf(cas, 128, "%s", c);
-    } else {
-        return 0;
+static int parse_signed_fields(const char *msg, char name[MARCH_HCR_NAME_MAX], char impl[128], char cas[128]) {
+    const char *p = msg;
+    while (*p == ' ') p++;
+    if (strncmp(p, "ACTIVATE", 8) == 0) {          /* skip the verb */
+        p += strcspn(p, " ");
+        while (*p == ' ') p++;
     }
+    /* The name may be up to MARCH_HCR_NAME_W characters; a longer one was
+     * never accepted live, and is malformed here. */
+    if (name_field_too_long(p)) return 0;
+    char i2[256], c2[256];
+    if (sscanf(p, HCR_NAME_SCAN " %255s %255s", name, i2, c2) != 3) return 0;
+    snprintf(impl, 128, "%s", i2);
+    snprintf(cas, 128, "%s", c2);
     return is_hex64(cas);
 }
 
@@ -472,7 +496,7 @@ static void stack_push(unsigned long long seq, uint32_t epoch, const char *signe
     e->signer = strdup(signer && signer[0] ? signer : "-");
     e->sig_b64 = strdup(sig ? sig : "");
     e->msg = strdup(msg ? msg : "");
-    char name[256], impl[128], cas[128];
+    char name[MARCH_HCR_NAME_MAX], impl[128], cas[128];
     if (e->msg && parse_signed_fields(e->msg, name, impl, cas)) {
         e->name = strdup(name); e->impl_hash = strdup(impl); e->cas_hash = strdup(cas);
     }
@@ -812,8 +836,35 @@ static void wresp(int fd, const char *s) { rl_write(fd, s, strlen(s)); }
  * actually-written; writing that many bytes reads off the end of the buffer
  * when the format string's inputs exceed bufsz). */
 static void write_safe(int fd, const char *buf, int snprintf_ret, size_t bufsz) {
-    int n = snprintf_ret < (int)bufsz ? snprintf_ret : (int)bufsz - 1;
-    if (n > 0) rl_write(fd, buf, (size_t)n);
+    if (snprintf_ret <= 0 || bufsz < 2) return;
+    if (snprintf_ret < (int)bufsz) { rl_write(fd, buf, (size_t)snprintf_ret); return; }
+    /* Clamped: the line's trailing newline was cut off.  Put it back, or
+     * the next reply line would merge into this one for the client's line
+     * parser.  (Reply lines that carry a name use wprintf, which never
+     * clamps.) */
+    rl_write(fd, buf, bufsz - 2);
+    rl_write(fd, "\n", 1);
+}
+
+/* One reply line, formatted whole however long it is (a function name can
+ * be MARCH_HCR_NAME_MAX bytes): on the stack when it fits, else on the
+ * heap. */
+static void wprintf(int fd, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void wprintf(int fd, const char *fmt, ...) {
+    char small[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(small, sizeof(small), fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if (n < (int)sizeof(small)) { rl_write(fd, small, (size_t)n); return; }
+    char *big = (char *)malloc((size_t)n + 1);
+    if (!big) { write_safe(fd, small, n, sizeof(small)); return; }
+    va_start(ap, fmt);
+    vsnprintf(big, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    rl_write(fd, big, (size_t)n);
+    free(big);
 }
 
 /* ── Audit log ───────────────────────────────────────────────────────────── */
@@ -943,11 +994,11 @@ static void write_audit_log(const char *fn, const char *impl_hash,
 typedef void *(*migrate_fn_t)(void *);
 static migrate_fn_t resolve_migrate_fn(void *handle, const char *name,
                                        uint32_t slot_id) {
-    char migrate_sym[320];
+    char migrate_sym[MARCH_HCR_NAME_MAX + 32];
     const char *dispatch_sfx = "_dispatch";
     size_t name_len = strlen(name);
     size_t dsfx_len = strlen(dispatch_sfx);
-    char actor_short[256];
+    char actor_short[MARCH_HCR_NAME_MAX];
     if (name_len > dsfx_len &&
         strcmp(name + name_len - dsfx_len, dispatch_sfx) == 0) {
         size_t alen = name_len - dsfx_len;
@@ -982,11 +1033,10 @@ static migrate_fn_t resolve_migrate_fn(void *handle, const char *name,
 typedef void *(*migrate_msg_fn_t)(void *, void *);
 static migrate_msg_fn_t resolve_migrate_msg_fn(void *handle, const char *name,
                                                uint32_t slot_id) {
-    char sym[320];
+    char sym[MARCH_HCR_NAME_MAX + 32];
     size_t name_len = strlen(name), dlen = strlen("_dispatch");
     size_t alen = (name_len > dlen && strcmp(name + name_len - dlen, "_dispatch") == 0)
                   ? name_len - dlen : name_len;
-    if (alen > 255) alen = 255;
     snprintf(sym, sizeof(sym), "__migrate_msg_%.*s", (int)alen, name);
     for (char *p = sym + 14; *p; p++) if (*p == '.') *p = '_';
     void *raw = dlsym(handle, sym);
@@ -1065,7 +1115,7 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
             if (strcmp(it[j].name, it[i].name) != 0) continue;
             write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac,
                             "err_duplicate_name");
-            snprintf(resp, rsz, "ERR duplicate_name %.200s\n", it[i].name);
+            snprintf(resp, rsz, "ERR duplicate_name %s\n", it[i].name);
             return -1;
         }
     }
@@ -1085,7 +1135,7 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
         int born = !march_dispatch_name_to_id(it[i].name, &slot_id);
         if (born && !it[i].so_digest) {
             write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac, "err_abi");
-            snprintf(resp, rsz, "ERR unknown_name %.200s\n", it[i].name);
+            snprintf(resp, rsz, "ERR unknown_name %s\n", it[i].name);
             goto fail;
         }
         char path[640]; cas_artifact_path(path, sizeof(path), it[i].cas_hash);
@@ -1129,13 +1179,13 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
             /* Only a slot function of the patch's own build can get a slot:
              * never a stdlib function or a program entry (D5). */
             write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac, "err_abi");
-            snprintf(resp, rsz, "ERR unknown_name %.200s\n", it[i].name);
+            snprintf(resp, rsz, "ERR unknown_name %s\n", it[i].name);
             dlclose(handle);
             goto fail;
         }
         if (!fn_ptr) {
             write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac, "err_dlsym");
-            snprintf(resp, rsz, "ERR dlsym_failed %.200s\n", it[i].name);
+            snprintf(resp, rsz, "ERR dlsym_failed %s\n", it[i].name);
             dlclose(handle);
             goto fail;
         }
@@ -1143,7 +1193,7 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
             /* A new function has no earlier state or messages to migrate. */
             write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac,
                             "err_bad_migrate");
-            snprintf(resp, rsz, "ERR bad_migrate %.200s\n", it[i].name);
+            snprintf(resp, rsz, "ERR bad_migrate %s\n", it[i].name);
             dlclose(handle);
             goto fail;
         }
@@ -1170,7 +1220,7 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
         if (u[i].state_changed && !u[i].migrate_fn) {
             write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac,
                             "err_migrate_missing");
-            snprintf(resp, rsz, "ERR migrate_missing %.200s\n", it[i].name);
+            snprintf(resp, rsz, "ERR migrate_missing %s\n", it[i].name);
             dlclose(handle);
             goto fail;
         }
@@ -1179,7 +1229,7 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
         u[i].handle         = handle;
         u[i].ring_idx       = -1;
         {
-            char sym[320];
+            char sym[MARCH_HCR_NAME_MAX + 32];
             size_t len = strlen(it[i].name);
             if (len > 9 && strcmp(it[i].name + len - 9, "_dispatch") == 0) {
                 snprintf(sym, sizeof(sym), "__on_stop_%.*s", (int)(len - 9), it[i].name);
@@ -1271,7 +1321,7 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
             for (const char *p = it[i].name; p < it[i].name + len - 9; p++)
                 if (*p == '.') short_name = p + 1;
             int alen = (int)(it[i].name + len - 9 - short_name);
-            char sym[320];
+            char sym[MARCH_HCR_NAME_MAX + 32];
             snprintf(sym, sizeof(sym), "__migrate_check_%.*s", alen, short_name);
             void *raw = dlsym(u[i].handle, sym);
             if (!raw) continue;
@@ -1394,7 +1444,7 @@ static void do_activate(int fd, const char *name, const char *impl_hash,
     act_item it = { name, impl_hash, cas_hash, callers_csv, activate_epoch,
                     migrate, ac, g_last_signed, g_last_sig, so_digest,
                     g_activation_release_seq, g_activation_release_id };
-    char resp[512];
+    char resp[HCR_RESP_MAX];
     int r = activate_items(&it, 1, resp, sizeof(resp));
     if (r == 0) {
         int n = snprintf(resp, sizeof(resp), "OK %s\n", impl_hash);
@@ -1801,7 +1851,7 @@ static void replay_state(const char *socket_path) {
         memset(e, 0, sizeof(*e));
         e->seq = seq; e->epoch = ep;
         e->signer = strdup(signer); e->sig_b64 = strdup(sig); e->msg = strdup(line + 6 + off);
-        char nm[256], im[128], cs[128];
+        char nm[MARCH_HCR_NAME_MAX], im[128], cs[128];
         if (e->msg && parse_signed_fields(e->msg, nm, im, cs)) {
             e->name = strdup(nm); e->impl_hash = strdup(im); e->cas_hash = strdup(cs);
         }
@@ -1914,7 +1964,7 @@ static void replay_state(const char *socket_path) {
                 idx[k++] = x;
             }
             if (k > 0) {
-                char resp[512];
+                char resp[HCR_RESP_MAX];
                 int r = activate_items(items, k, resp, sizeof(resp));
                 if (r == 0) {
                     uint32_t cur = march_epoch_current();
@@ -2320,7 +2370,7 @@ out:
  * Heap-allocated: 256 entries do not belong on a 512 KiB macOS thread stack. */
 #define MARCH_MAX_BATCH 256
 struct march_staged {
-    char     name[256];
+    char    *name;       /* heap: up to MARCH_HCR_NAME_MAX bytes */
     char     impl_hash[128];
     char     cas_hash[128];
     char    *callers;    /* sorted callers csv (heap, may be "") */
@@ -2345,6 +2395,7 @@ static void session_discard_staged(struct rl_session *S) {
     for (int k = 0; k < S->n_staged; k++) {
         free(S->staged[k].caps); free(S->staged[k].cap_root); free(S->staged[k].roles);
         free(S->staged[k].signed_msg); free(S->staged[k].sig_b64); free(S->staged[k].callers);
+        free(S->staged[k].name);
     }
     S->n_staged = 0;
 }
@@ -2414,8 +2465,8 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
      * loads.  Sticky like the release rule above: refused (wrapped or not)
      * once the node holds a release or must. */
     if (is_unbound_activate(line) && (g_require_release || g_release_seq > 0)) {
-        char nm[256] = "", im[128] = "", cs[128] = "";
-        sscanf(line, "%*s %255s %127s %127s", nm, im, cs);
+        char nm[MARCH_HCR_NAME_MAX] = "", im[128] = "", cs[128] = "";
+        sscanf(line, "%*s " HCR_NAME_SCAN " %127s %127s", nm, im, cs);
         write_audit_log(nm, im, cs, NULL, "err_artifact_digest_required");
         wresp(fd, "ERR artifact_digest_required\n");
         return;
@@ -2484,23 +2535,12 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             const char *name    = march_dispatch_id_to_name(i);
             const char *sig     = march_dispatch_sig_hash(i, cur);
             const char *callers = march_dispatch_callers(i);
-            char resp[1024];
-            int n;
-            if (callers && callers[0]) {
-                n = snprintf(resp, sizeof(resp), "SLOT %u %s %s %s callers:%s\n",
-                             i,
-                             name ? name : "(none)",
-                             h[0] ? h : "(none)",
-                             sig && sig[0] ? sig : "(none)",
-                             callers);
-            } else {
-                n = snprintf(resp, sizeof(resp), "SLOT %u %s %s %s\n",
-                             i,
-                             name ? name : "(none)",
-                             h[0] ? h : "(none)",
-                             sig && sig[0] ? sig : "(none)");
-            }
-            write_safe(fd, resp, n, sizeof(resp));
+            if (callers && callers[0])
+                wprintf(fd, "SLOT %u %s %s %s callers:%s\n", i, name ? name : "(none)",
+                        h[0] ? h : "(none)", sig && sig[0] ? sig : "(none)", callers);
+            else
+                wprintf(fd, "SLOT %u %s %s %s\n", i, name ? name : "(none)",
+                        h[0] ? h : "(none)", sig && sig[0] ? sig : "(none)");
         }
         wresp(fd, "END\n");
 
@@ -2532,16 +2572,12 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             const char *base = march_dispatch_baseline_hash(i);
             uint32_t cur = march_dispatch_current(i);
             const char *hot  = march_dispatch_impl_hash(i, cur);
-            char resp[512];
-            int n = snprintf(resp, sizeof(resp), "VERSION %s baseline %s\n",
-                             name, base && base[0] ? base : "(none)");
-            write_safe(fd, resp, n, sizeof(resp));
+            wprintf(fd, "VERSION %s baseline %s\n", name, base && base[0] ? base : "(none)");
             /* Emit "hot" line only when impl_hash differs from baseline; a
              * slot registered at runtime has no baseline and is all hot. */
             if (hot && hot[0]
                     && (i >= n_base || (base && base[0] && strcmp(hot, base) != 0))) {
-                n = snprintf(resp, sizeof(resp), "VERSION %s hot %s\n", name, hot);
-                write_safe(fd, resp, n, sizeof(resp));
+                wprintf(fd, "VERSION %s hot %s\n", name, hot);
             }
         }
         wresp(fd, "END\n");
@@ -2557,16 +2593,8 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             long long   ts  = march_dispatch_activated_at(i);
             const char *sig = march_dispatch_signer_hex(i);
             uint32_t    ep  = march_dispatch_display_epoch(i, cur);
-            char resp[512];
-            int n = snprintf(resp, sizeof(resp),
-                             "SLOT %u %s %s %lld %s %u\n",
-                             i,
-                             name,
-                             h && h[0] ? h : "(none)",
-                             ts,
-                             sig && sig[0] ? sig : "(none)",
-                             ep);
-            write_safe(fd, resp, n, sizeof(resp));
+            wprintf(fd, "SLOT %u %s %s %lld %s %u\n",
+                    i, name, h && h[0] ? h : "(none)", ts, sig && sig[0] ? sig : "(none)", ep);
         }
         {
             /* Delivery-failure counters (II.4.7); parsers skip non-SLOT
@@ -2667,9 +2695,10 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
 
     /* ── ACTIVATE ─────────────────────────────────────────────────── */
     } else if (strncmp(line, "ACTIVATE ", 9) == 0) {
-        char name[256], impl_hash[128], cas_hash[128], sig_b64[256];
+        char name[MARCH_HCR_NAME_MAX], impl_hash[128], cas_hash[128], sig_b64[256];
         char migrate_required_str[8] = {0};
-        int parsed = sscanf(line + 9, "%255s %127s %127s %255s %7s",
+        if (name_field_too_long(line + 9)) { wresp(fd, "ERR name_too_long\n"); return; }
+        int parsed = sscanf(line + 9, HCR_NAME_SCAN " %127s %127s %255s %7s",
                             name, impl_hash, cas_hash, sig_b64,
                             migrate_required_str);
         if (parsed < 4) {
@@ -2691,9 +2720,12 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         if (all_zero) { wresp(fd, "ERR signing_not_configured\n"); return; }
 
         /* Signed message is "<name> <impl_hash> <cas_hash>" */
-        char signed_msg[640];
+        static char signed_msg[RELOAD_LINE_MAX];
         int smlen = snprintf(signed_msg, sizeof(signed_msg), "%s %s %s",
                              name, impl_hash, cas_hash);
+        if (smlen < 0 || smlen >= (int)sizeof(signed_msg)) {
+            wresp(fd, "ERR signed_msg_truncated\n"); return;
+        }
 
         /* Decode base64 signature */
         unsigned char sigbytes[64];
@@ -2734,9 +2766,10 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
      * preventing replay attacks that forge the epoch or caller list.
      * Signed message: "ACTIVATE2 <name> <impl_hash> <cas_hash> epoch:<N> callers:<sorted-csv>" */
     } else if (strncmp(line, "ACTIVATE2 ", 10) == 0) {
-        char name[256], impl_hash[128], cas_hash[128], sig_b64[256];
+        char name[MARCH_HCR_NAME_MAX], impl_hash[128], cas_hash[128], sig_b64[256];
         char migrate_str[8] = {0};
-        if (sscanf(line + 10, "%255s %127s %127s %255s %7s",
+        if (name_field_too_long(line + 10)) { wresp(fd, "ERR name_too_long\n"); return; }
+        if (sscanf(line + 10, HCR_NAME_SCAN " %127s %127s %255s %7s",
                    name, impl_hash, cas_hash, sig_b64, migrate_str) < 5) {
             wresp(fd, "ERR bad_format\n"); return;
         }
@@ -2809,9 +2842,10 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
      * preventing unsigned modification of the migration flag.
      * Signed message: "ACTIVATE3 <name> <impl_hash> <cas_hash> <migrate> epoch:<N> callers:<sorted-csv>" */
     } else if (strncmp(line, "ACTIVATE3 ", 10) == 0) {
-        char name[256], impl_hash[128], cas_hash[128], sig_b64[256];
+        char name[MARCH_HCR_NAME_MAX], impl_hash[128], cas_hash[128], sig_b64[256];
         char migrate_str[8] = {0};
-        if (sscanf(line + 10, "%255s %127s %127s %255s %7s",
+        if (name_field_too_long(line + 10)) { wresp(fd, "ERR name_too_long\n"); return; }
+        if (sscanf(line + 10, HCR_NAME_SCAN " %127s %127s %255s %7s",
                    name, impl_hash, cas_hash, sig_b64, migrate_str) < 5) {
             wresp(fd, "ERR bad_format\n"); return;
         }
@@ -2882,13 +2916,13 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             if (S->n_staged >= MARCH_MAX_BATCH) {
                 wresp(fd, "ERR batch_full\n"); return;
             }
-            strncpy(staged[S->n_staged].name,      name,            255);
+            staged[S->n_staged].name = strdup(name);
+            if (!staged[S->n_staged].name) { wresp(fd, "ERR oom\n"); return; }
             strncpy(staged[S->n_staged].impl_hash, impl_hash,       127);
             strncpy(staged[S->n_staged].cas_hash,  cas_hash,        127);
             staged[S->n_staged].callers = strdup(callers_sorted);
             staged[S->n_staged].epoch           = activate_epoch;
             staged[S->n_staged].migrate_required = migrate_required;
-            staged[S->n_staged].name[255]      = '\0';
             staged[S->n_staged].impl_hash[127] = '\0';
             staged[S->n_staged].cas_hash[127]  = '\0';
             staged[S->n_staged].so_digest[0] = '\0';
@@ -2932,9 +2966,10 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         if (v7 && hex_field(line, " so_blake3:", " cap_root:", so_digest) != 1) {
             wresp(fd, "ERR bad_format missing_so_blake3\n"); return;
         }
-        char name[256], impl_hash[128], cas_hash[128], sig_b64[256];
+        char name[MARCH_HCR_NAME_MAX], impl_hash[128], cas_hash[128], sig_b64[256];
         char migrate_str[8] = {0};
-        if (sscanf(line + 10, "%255s %127s %127s %255s %7s",
+        if (name_field_too_long(line + 10)) { wresp(fd, "ERR name_too_long\n"); return; }
+        if (sscanf(line + 10, HCR_NAME_SCAN " %127s %127s %255s %7s",
                    name, impl_hash, cas_hash, sig_b64, migrate_str) < 5) {
             wresp(fd, "ERR bad_format\n"); return;
         }
@@ -3163,13 +3198,13 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             if (S->n_staged >= MARCH_MAX_BATCH) {
                 wresp(fd, "ERR batch_full\n"); return;
             }
-            strncpy(staged[S->n_staged].name,      name,            255);
+            staged[S->n_staged].name = strdup(name);
+            if (!staged[S->n_staged].name) { wresp(fd, "ERR oom\n"); return; }
             strncpy(staged[S->n_staged].impl_hash, impl_hash,       127);
             strncpy(staged[S->n_staged].cas_hash,  cas_hash,        127);
             staged[S->n_staged].callers = strdup(callers_sorted);
             staged[S->n_staged].epoch           = activate_epoch;
             staged[S->n_staged].migrate_required = migrate_required;
-            staged[S->n_staged].name[255]      = '\0';
             staged[S->n_staged].impl_hash[127] = '\0';
             staged[S->n_staged].cas_hash[127]  = '\0';
             /* Heap-owned: the staged array lives on this thread's stack
@@ -3245,7 +3280,7 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             items[i].release_seq = staged[i].release_seq;
             items[i].release_id = staged[i].release_id;
         }
-        char resp[512];
+        char resp[HCR_RESP_MAX];
         int r = S->n_staged ? activate_items(items, S->n_staged, resp, sizeof(resp)) : 0;
         free(items); free(acs);
         if (r == 1) {           /* WAIT: the batch stays staged */
@@ -3256,6 +3291,7 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         for (int k = 0; k < S->n_staged; k++) {
             free(staged[k].caps); free(staged[k].cap_root); free(staged[k].roles);
     free(staged[k].signed_msg); free(staged[k].sig_b64); free(staged[k].callers);
+            free(staged[k].name);
         }
         S->in_batch = 0; S->n_staged = 0;
         if (r == 0) {
@@ -3380,6 +3416,7 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         for (int k = 0; k < S->n_staged; k++) {
             free(staged[k].caps); free(staged[k].cap_root); free(staged[k].roles);
     free(staged[k].signed_msg); free(staged[k].sig_b64); free(staged[k].callers);
+            free(staged[k].name);
         }
         S->in_batch = 0; S->n_staged = 0;
         wresp(fd, "OK\n");

@@ -61,6 +61,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Hot deploys of functions with names longer than 255 characters.** The reload server read a
+  name into a 256-byte buffer, so a deploy naming a longer one (generated names in large
+  programs run to 500 characters) failed with a misleading `ERR bad_cas_hash` or
+  `ERR bad_format`, and a reply line too long for its buffer lost its newline and merged with
+  the next. Names up to 4095 characters now work through every activation verb, a batch,
+  restart replay, `VERSIONS`, `VERSIONS_DETAIL` and `ABI_QUERY`; a longer one is refused with
+  `ERR name_too_long`. `WHICH` and `SOURCE` on the observe socket take names up to 2047.
 - **`forge fix` no longer writes a capture set that rejects every caller of a callback with three
   or more arguments.** For `f : A -> Int -> Int -> B` the `capture_into_pure` fix wrote
   `f : A -> (Int -> Int -> B needs ()) needs c`, which then failed each call site with

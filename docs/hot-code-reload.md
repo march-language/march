@@ -433,6 +433,10 @@ and the server applies these rules to it):
   has no slot line.
 - A node's registrations are persisted with the patch stack and replayed in order at
   restart ([Restart durability](#restart-durability)).
+- A function name may be up to 4095 characters (a quarter of a request line); generated
+  names in large programs run to 500. A request naming a longer one is refused with
+  `ERR name_too_long`. `WHICH` and `SOURCE` on the observe socket take names up to 2047
+  characters.
 
 `forge deploy hot --no-new-slots` (also on `forge deploy`) forces the older carrier path:
 a new function is not registered and ships only inside its callers' patches. Forge also
@@ -1769,11 +1773,6 @@ These are still open:
 - **The control-plane view of slots is the union over the nodes.** If one node of a build
   lacks a slot the others have (it replayed a shorter stack), it registers the function when
   next activated, but forge does not redeploy that node's callers.
-- **Function names longer than 255 characters cannot be hot deployed.** The reload server
-  parses names into fixed-size buffers, so a deploy naming one fails with a misleading
-  `ERR bad_cas_hash` or `ERR bad_format`, and long names can merge reply lines. Generated
-  names in large programs can reach that length.
-  ([todo](https://github.com/march-language/march/blob/main/specs/todos/2026-12-07-hcr-reload-names-over-255-chars.md))
 - **Old patch images stay mapped.** A reclaimed version's `.so` is never unloaded, so a
   long-lived node keeps one mapped image per deploy until it restarts.
   ([todo](https://github.com/march-language/march/blob/main/specs/todos/2026-10-13-hcr-unload-unreachable-patch-images.md))

@@ -43,7 +43,6 @@ Known limitations and follow-ups are in `docs/hot-code-reload.md` "Current limit
 `2026-12-07-reload-server-sigpipe.md`,
 `2026-12-07-cluster-release-not-registered-noise.md`,
 `2026-12-07-affected-sh-rule-for-dispatch-tests.md`,
-`2026-12-07-hcr-reload-names-over-255-chars.md`,
 `2026-12-07-hcr-impl-hash-churn-on-added-function.md`,
 `2026-12-07-hcr-slot-registration-test-gaps.md`.
 
@@ -54,3 +53,17 @@ registers nothing for a manifest the executor sends without `ACTIVATE7`
 `slots_nearly_full` is false for `max = 0`; `ABI_QUERY` skips a slot with no version instead of
 stopping the listing; a batch refused for `slot_limit`/`slot_alloc` audits only its born units
 as `err_slot_*` and the rest as `err_batch`.
+
+Names over 255 characters (found by the forgepm validation, which has 300-500 character
+generated names; pre-existing): `runtime/march_reload.c` parsed request names into 256-byte
+buffers (the `ACTIVATE`-`ACTIVATE7` parsers, `parse_signed_fields` for `stack_push` and replay,
+the release-refusal audit, `march_staged.name`, the v1 `signed_msg[640]`) and formatted
+`VERSIONS` / `VERSIONS_DETAIL` / `ABI_QUERY` lines into 512/1024-byte buffers, and `write_safe`
+dropped a clamped line's newline. Now: `MARCH_HCR_NAME_MAX` (`RELOAD_LINE_MAX / 4`, 4096 with
+the NUL) bounds a name, checked before scanning (`ERR name_too_long`, never a misparse);
+staged names are heap copies; name-bearing reply lines go through `wprintf` (heap when long);
+`write_safe` keeps the newline when it clamps; activation `ERR` lines name the function whole
+(`HCR_RESP_MAX`); the migrate/on-stop symbol buffers fit a full name. The observe plane's
+`WHICH`/`SOURCE` take `MARCH_OBSERVE_FN_NAME_MAX` (2048) instead of 256. Pinned by
+`test/test_reload_activate4.c` `ph_ns_long_name` / `ph_ns_long_name_replayed` (a 704-character
+name from `test/hcr_stub_long_name.h`, exported by `test/hcr_stub_so.c`).

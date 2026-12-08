@@ -2028,6 +2028,7 @@ static void test_restart_durability(void) {
  * socket path (the state directory is keyed by it). */
 #include <dlfcn.h>
 #include "march_observe.h"
+#include "hcr_stub_long_name.h"
 
 static const char EVIL_CAS[] =
     "8888888888888888888888888888888888888888888888888888888888888888";
@@ -2057,11 +2058,14 @@ static void ns_activate7_line(const char *name, const char *cas, const char *so,
                               int migrate, char *line, size_t max) {
     char root[65];
     expected_cap_root(NULL, 0, root);
-    char msg[2048], sig[128];
-    snprintf(msg, sizeof(msg),
+    size_t mmax = strlen(name) + 1024;   /* a long name (the long-name phase) */
+    char *msg = (char *)malloc(mmax), sig[128];
+    if (!msg) { line[0] = '\0'; return; }
+    snprintf(msg, mmax,
              "ACTIVATE7 %s %s %s %d epoch:0 so_blake3:%s cap_root:%s callers:",
              name, HOT_IMPL_HEX, cas, migrate, so, root);
     sign_b64(msg, sig);
+    free(msg);
     snprintf(line, max,
              "ACTIVATE7 %s %s %s %s %d epoch:0 so_blake3:%s cap_root:%s caps: callers:",
              name, HOT_IMPL_HEX, cas, sig, migrate, so, root);
@@ -2069,9 +2073,12 @@ static void ns_activate7_line(const char *name, const char *cas, const char *so,
 
 static void ns_activate7(int fd, const char *name, const char *cas, const char *so,
                          int migrate, char *resp, int max) {
-    char line[4096];
-    ns_activate7_line(name, cas, so, migrate, line, sizeof(line));
+    size_t lmax = strlen(name) + 1024;
+    char *line = (char *)malloc(lmax);
+    if (!line) { resp[0] = '\0'; return; }
+    ns_activate7_line(name, cas, so, migrate, line, lmax);
     send_line(fd, line);
+    free(line);
     read_resp(fd, resp, max);
 }
 
@@ -2425,6 +2432,129 @@ static int ns_state_mentions(const char *needle) {
     return found;
 }
 
+/* names_over_255_chars: a 704-character name (hcr_stub_long_name.h)
+ * registers through a batch, re-activates directly, lists whole in VERSIONS,
+ * VERSIONS_DETAIL and ABI_QUERY (one line each, never merged with the
+ * next), and replays at restart; a name over the server's cap is refused
+ * by name. */
+static const char *const ns_long = HCR_LONG_NAME_STR;
+
+/* Every reply line of [verb] up to END, raw and whole, into a heap buffer. */
+static char *ns_reply(int fd, const char *verb) {
+    send_line(fd, verb);
+    size_t cap = 1 << 16, n = 0;
+    char *out = (char *)malloc(cap);
+    if (!out) return NULL;
+    out[0] = '\0';
+    for (;;) {
+        char c;
+        if (read(fd, &c, 1) != 1 || n + 1 >= cap) break;
+        out[n++] = c; out[n] = '\0';
+        if (c == '\n' && (n == 4 || (n > 4 && out[n - 5] == '\n'))
+                && strcmp(out + n - 4, "END\n") == 0) break;
+    }
+    return out;
+}
+
+/* Every line of [reply] starts with one of [prefixes] (NULL-terminated). */
+static int ns_lines_ok(const char *reply, const char *const *prefixes) {
+    if (!reply || !*reply) return 0;
+    for (const char *p = reply; *p; ) {
+        const char *eol = strchr(p, '\n');
+        if (!eol) return 0;
+        int ok = 0;
+        for (int i = 0; prefixes[i]; i++)
+            if (!strncmp(p, prefixes[i], strlen(prefixes[i]))) ok = 1;
+        if (!ok) {
+            fprintf(stderr, "    unexpected line: %.80s...\n", p);
+            return 0;
+        }
+        p = eol + 1;
+    }
+    return 1;
+}
+
+static void ph_ns_long_name(void) {
+    ns_boot();
+    char good[65], resp[512];
+    char *want = (char *)malloc(4096);
+    int fd = ns_connect_and_upload(good);
+    if (fd < 0 || !want) return;
+    CHECK(strlen(ns_long) == HCR_LONG_NAME_LEN, "long name: the fixture name is 704 characters");
+
+    /* Over the cap: refused by name, not misparsed. */
+    {
+        size_t len = 5000;
+        char *huge = (char *)malloc(len + 1);
+        memset(huge, 'z', len); huge[len] = '\0';
+        ns_activate7(fd, huge, ART_CAS, good, 0, resp, sizeof(resp));
+        CHECK(strcmp(resp, "ERR name_too_long") == 0, "long name: a 5000-character name is ERR name_too_long");
+        if (strcmp(resp, "ERR name_too_long") != 0) fprintf(stderr, "    got: %s\n", resp);
+        free(huge);
+    }
+
+    /* A batch registers it beside a known function. */
+    const char *two[] = { "test_fn_epoch", ns_long };
+    ns_batch(fd, two, 2, ART_CAS, good, resp, sizeof(resp));
+    CHECK(strcmp(resp, "OK 2") == 0, "long name: the batch registers it (OK 2)");
+    if (strcmp(resp, "OK 2") != 0) fprintf(stderr, "    got: %s\n", resp);
+    CHECK(call_current(ns_long) == 11, "long name: it runs the patch's code");
+    CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 1, "long name: SLOTS added:1");
+
+    /* Now known: a direct ACTIVATE7 takes the known-slot path. */
+    ns_activate7(fd, ns_long, ART_CAS, good, 0, resp, sizeof(resp));
+    snprintf(want, 4096, "OK %s", HOT_IMPL_HEX);
+    CHECK(strcmp(resp, want) == 0, "long name: a direct ACTIVATE7 of the known name answers OK");
+    if (strcmp(resp, want) != 0) fprintf(stderr, "    got: %s\n", resp);
+
+    static const char *const vp[] = { "VERSION ", "END", NULL };
+    static const char *const dp[] = { "SLOT ", "COUNTERS ", "RESTORED ", "END", NULL };
+    static const char *const ap[] = { "SLOT ", "END", NULL };
+    char *r = ns_reply(fd, "VERSIONS");
+    snprintf(want, 4096, "\nVERSION %s hot %s\n", ns_long, HOT_IMPL_HEX);
+    CHECK(r && strstr(r, want), "long name: VERSIONS lists it whole");
+    CHECK(ns_lines_ok(r, vp), "long name: VERSIONS lines are whole");
+    free(r);
+    r = ns_reply(fd, "VERSIONS_DETAIL");
+    snprintf(want, 4096, " %s %s ", ns_long, HOT_IMPL_HEX);
+    CHECK(r && strstr(r, want), "long name: VERSIONS_DETAIL lists it whole");
+    CHECK(ns_lines_ok(r, dp), "long name: VERSIONS_DETAIL lines are whole");
+    free(r);
+    r = ns_reply(fd, "ABI_QUERY");
+    snprintf(want, 4096, " %s %s %s\n", ns_long, HOT_IMPL_HEX, HCR_LONG_SIG);
+    CHECK(r && strstr(r, want), "long name: ABI_QUERY lists it with its hash and sig");
+    CHECK(ns_lines_ok(r, ap), "long name: ABI_QUERY lines are whole");
+    free(r);
+    /* The observe plane's WHICH finds it by its whole name. */
+    {
+        char *snap = (char *)malloc(1 << 16);
+        snprintf(want, 4096, "WHICH %s", ns_long);
+        ns_observe(want, snap, 1 << 16);
+        snprintf(want, 4096, "\"name\":\"%s\"", ns_long);
+        CHECK(strstr(snap, want) && strstr(snap, HOT_IMPL_HEX), "long name: WHICH answers for it");
+        if (!strstr(snap, want)) fprintf(stderr, "    WHICH: %.300s\n", snap);
+        free(snap);
+    }
+    free(want);
+    close(fd);
+}
+static void ph_ns_long_name_replayed(void) {
+    ns_boot();
+    int fd = connect_sock(SOCK_PATH);
+    CHECK(fd >= 0, "long name replay: connected");
+    if (fd < 0) return;
+    char resp[512];
+    char *r = ns_reply(fd, "VERSIONS_DETAIL");
+    CHECK(r && strstr(r, "RESTORED entries:3 skipped:0 mode:replayed "),
+          "long name replay: all three entries replayed");
+    if (!(r && strstr(r, "RESTORED entries:3 skipped:0 mode:replayed ")))
+        fprintf(stderr, "    got:\n%s", r ? r : "(null)");
+    free(r);
+    CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 1, "long name replay: SLOTS added:1");
+    CHECK(call_current(ns_long) == 11, "long name replay: it runs the patch's code");
+    close(fd);
+}
+
 static void test_new_slots(void) {
     ns_use_socket("main");
     CHECK(run_phase(ph_ns_main) == 0, "new-slots: refusals, registration and listings");
@@ -2437,6 +2567,9 @@ static void test_new_slots(void) {
     ns_use_socket("replay");
     CHECK(run_phase(ph_ns_replay_activate) == 0, "new-slots: register, then exit");
     CHECK(run_phase(ph_ns_replayed) == 0, "new-slots: a restart replays the registration");
+    ns_use_socket("longname");
+    CHECK(run_phase(ph_ns_long_name) == 0, "new-slots: a 704-character name registers, batches, lists");
+    CHECK(run_phase(ph_ns_long_name_replayed) == 0, "new-slots: a restart replays the long name");
     ns_use_socket("replaycap");
     CHECK(run_phase(ph_ns_replay_activate) == 0, "new-slots: register, then exit (capacity)");
     CHECK(ns_state_mentions("added_fn") == 1, "new-slots: the state file holds added_fn");

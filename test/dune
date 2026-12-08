@@ -1024,7 +1024,7 @@
 
 (rule
  (targets test_reload_activate4_runner)
- (deps    test_reload_activate4.c
+ (deps    test_reload_activate4.c hcr_stub_long_name.h
           reload_keys.txt
           hcr_stub.so
           ../runtime/march_reload.c ../runtime/march_reload.h
@@ -1082,7 +1082,7 @@
 ; The stub patch the reload test's epoch-model case uploads and activates.
 (rule
  (targets hcr_stub.so)
- (deps    hcr_stub_so.c ../runtime/march_hcr_identity.c ../runtime/march_hcr_identity.h)
+ (deps    hcr_stub_so.c hcr_stub_long_name.h ../runtime/march_hcr_identity.c ../runtime/march_hcr_identity.h)
  (action  (run bash -c
             "%{cc} -shared -fPIC \
              -DMARCH_HCR_TRIPLE=arm64-apple-macosx26.0.0 \
@@ -1093,7 +1093,7 @@
 ; exports and identity markers as hcr_stub.so, other code (hcr_stub_so.c).
 (rule
  (targets hcr_evil.so)
- (deps    hcr_stub_so.c ../runtime/march_hcr_identity.c ../runtime/march_hcr_identity.h)
+ (deps    hcr_stub_so.c hcr_stub_long_name.h ../runtime/march_hcr_identity.c ../runtime/march_hcr_identity.h)
  (action  (run bash -c
             "%{cc} -shared -fPIC -DHCR_STUB_EVIL \
              -DMARCH_HCR_TRIPLE=arm64-apple-macosx26.0.0 \

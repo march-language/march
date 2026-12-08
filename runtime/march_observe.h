@@ -114,9 +114,16 @@ int march_observe_add_verbs(const march_observe_verb *v, size_t n);
  * gets the same envelope a socket client would. */
 void march_observe_handle(const char *line, size_t n, march_jw *out);
 
+/* The longest function name WHICH and SOURCE take, NUL included: half a
+ * request line (MARCH_OBSERVE_LINE_MAX), room for the verb and, on the debug
+ * plane, the signature.  Generated names in large programs run to 500
+ * characters. */
+#define MARCH_OBSERVE_FN_NAME_MAX 2048
+
 /* 1 iff [name] looks like a function name (letters, digits, '_', '.', '$', a
- * quote; 1-255 bytes): what WHICH and SOURCE accept before looking it up
- * among the registered reload slots.  Never used to build a path. */
+ * quote; 1 to MARCH_OBSERVE_FN_NAME_MAX - 1 bytes): what WHICH and SOURCE
+ * accept before looking it up among the registered reload slots.  Never used
+ * to build a path. */
 int march_observe_fn_name_ok(const char *name);
 
 /* 1 while the calling thread is answering an in-process request

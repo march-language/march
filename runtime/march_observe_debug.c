@@ -69,10 +69,10 @@ typedef struct {
     char    sig[160];
     char    nonce[MARCH_SIG_NONCE_MAX + 2];
     char    boot[40];
-    char    fn[1024];              /* TRACE_START's comma-separated names */
+    char    fn[MARCH_OBSERVE_LINE_MAX]; /* TRACE_START's comma-separated names */
     char    events[64];            /* TRACE_START's actor-event kinds */
     char    pids[128];             /* TRACE_START's pid filter */
-    char    name[256];             /* SOURCE's function name */
+    char    name[MARCH_OBSERVE_FN_NAME_MAX]; /* SOURCE's function name */
     int     local;                 /* in-process caller: the cap is the signature */
     int64_t not_after_ms;
     int64_t v[K_NUM];

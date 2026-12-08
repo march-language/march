@@ -742,7 +742,7 @@ static const char *verb_epochs(march_jw *w, const char *args) {
  * reload slot's identity.  A name that is not a slot (an unreloadable
  * function, a typo, a build without --hot-reload) is not_found. */
 static const char *verb_which(march_jw *w, const char *args) {
-    char name[256];
+    char name[MARCH_OBSERVE_FN_NAME_MAX];
     const char *p = args;
     if (!next_word(&p, name, sizeof name) || !only_spaces(p)) return "bad_args";
     if (!march_observe_fn_name_ok(name)) return "bad_args";

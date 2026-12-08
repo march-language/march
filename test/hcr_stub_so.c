@@ -11,6 +11,7 @@
  * a marker file ($MARCH_TEST_EVIL_MARKER) behind, so the test can tell
  * whether any of its code was ever mapped. */
 #include <stdint.h>
+#include "hcr_stub_long_name.h"
 #ifdef HCR_STUB_EVIL
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +43,10 @@ int64_t added_fn(void) { return 1337; }
 int64_t added_fn(void) { return 7; }
 #endif
 
+/* A new function whose name is longer than 255 characters (704): the
+ * "new-slots" mode registers it, batches it and replays it. */
+int64_t HCR_LONG_NAME(void) { return 11; }
+
 /* The slot functions of this "build" and their ABI hashes, one
  * "<name> <64 hex>" line each (lib/tir/llvm_toplevel.ml emits the same
  * table for a --hot-reload --compile-so patch).  undeclared_fn is exported
@@ -49,7 +54,8 @@ int64_t added_fn(void) { return 7; }
 const char __march_hcr_sigs[] =
     "test_fn_epoch 1111111111111111111111111111111111111111111111111111111111111111\n"
     "test_fn_digest 2222222222222222222222222222222222222222222222222222222222222222\n"
-    "added_fn aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+    "added_fn aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+    HCR_LONG_NAME_STR " " HCR_LONG_SIG "\n";
 int64_t undeclared_fn(void) { return 9; }
 
 /* The runtime calls this once after registering a batch's new functions
