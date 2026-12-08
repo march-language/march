@@ -1099,6 +1099,30 @@ let owning_apply_fns (m : Tir.tir_module) : (string, unit) Hashtbl.t =
         | None -> ()) verdict;
   owning
 
+(** Apply functions of closures handed to [__try_call*] ([passed_to_try_call]
+    at an [ELet]-bound allocation site).  [rewrite_apply_clo_drop] gives them
+    its [eager] release. *)
+let try_thunk_apply_fns (m : Tir.tir_module) : (string, unit) Hashtbl.t =
+  let out = Hashtbl.create 16 in
+  let rec scan (e : Tir.expr) : unit =
+    match e with
+    | Tir.ELet (v, ((Tir.EAlloc (Tir.TCon (n, _), _) | Tir.EReuse (_, Tir.TCon (n, _), _))), e2)
+      when Tir_names.is_clo_struct n ->
+      (if passed_to_try_call v.Tir.v_name e2 then
+         match apply_name_of_clo n with
+         | Some a -> Hashtbl.replace out a ()
+         | None -> ());
+      scan e2
+    | Tir.ELet (_, e1, e2) | Tir.ESeq (e1, e2) -> scan e1; scan e2
+    | Tir.ELetRec (fns, body) ->
+      List.iter (fun f -> scan f.Tir.fn_body) fns; scan body
+    | Tir.ECase (_, brs, def) ->
+      List.iter (fun br -> scan br.Tir.br_body) brs; Option.iter scan def
+    | _ -> ()
+  in
+  List.iter (fun f -> scan f.Tir.fn_body) m.Tir.tm_fns;
+  out
+
 (** Release a capturing apply function's captures when its own release of the
     environment is the one that frees it.
 
@@ -1157,7 +1181,8 @@ let owning_apply_fns (m : Tir.tir_module) : (string, unit) Hashtbl.t =
     else means Perceus spliced no release here (a capture-free apply function,
     the REPL-only arm) and there is nothing to pair child releases with. *)
 let rewrite_apply_clo_drop ?(module_fns : (string, unit) Hashtbl.t option)
-    ?(heap = true) ?(boxes : int list = []) (env : env) (body : Tir.expr) : Tir.expr =
+    ?(heap = true) ?(eager = false) ?(boxes : int list = []) (env : env)
+    (body : Tir.expr) : Tir.expr =
   let clo = Tir_names.clo_param_name in
   let clo_var =
     { Tir.v_name = clo; v_ty = Tir.TPtr Tir.TUnit; v_lin = Tir.Unr } in
@@ -1434,6 +1459,54 @@ let rewrite_apply_clo_drop ?(module_fns : (string, unit) Hashtbl.t option)
         Option.map rewrite_alias_drops default)
     | other -> other
   in
+  (* A thunk handed to [__try_call*] ([eager]): its body is the code most
+     likely to panic, and a caught panic skips every tail, so a release moved
+     to the tails would leave the environment allocated on every caught panic
+     (cap_runtime_slot's fast_paths_no_leak: one environment per caught
+     [panic]).  Instead the frame takes its own reference to each capture
+     ([inc_rc]) while it still holds the environment, releases the
+     environment at the splice point (dropping the captures on the path where
+     that freed it), and drops its own references at every tail.  Owning the
+     captures makes the early release safe against a concurrent holder too.
+     A caught panic then leaks only the frame's references to the captures,
+     as any caught panic leaks what its frame owned.  Used only when work
+     follows a call in the body ([bare_tail_call] says why). *)
+  (* A body that is only a call (after Perceus' [inc_rc]s for it) keeps the
+     tail placement: [push] puts the release in front of the call, so a panic
+     in the callee finds the environment already released, and the callee
+     owns what it was handed.  [eager_release] would instead strand the
+     frame's own references on that panic. *)
+  let rec bare_tail_call (e : Tir.expr) : bool =
+    match e with
+    | Tir.ESeq (Tir.EIncRC _, e2) -> bare_tail_call e2
+    | Tir.ECallPtr _ | Tir.EApp _ -> true
+    | _ -> false
+  in
+  let eager_release (rest : Tir.expr) : Tir.expr =
+    let caps = List.rev !captures in
+    let drops () = chain (List.map (drop_op env) caps) in
+    let rec at_tails (e : Tir.expr) : Tir.expr =
+      match e with
+      | Tir.ELet (v, e1, e2) -> Tir.ELet (v, e1, at_tails e2)
+      | Tir.ESeq (e1, e2) -> Tir.ESeq (e1, at_tails e2)
+      | Tir.ELetRec (fns, inner) -> Tir.ELetRec (fns, at_tails inner)
+      | Tir.ECase (a, branches, default) ->
+        Tir.ECase (a,
+          List.map (fun br -> { br with Tir.br_body = at_tails br.Tir.br_body }) branches,
+          Option.map at_tails default)
+      | tail ->
+        let r = { Tir.v_name = fresh env "cres"; v_ty = Tir.TVar "_"; v_lin = Tir.Unr } in
+        Tir.ELet (r, tail, Tir.ESeq (drops (), Tir.EAtom (Tir.AVar r)))
+    in
+    let incs body =
+      List.fold_right (fun (c : Tir.var) acc -> Tir.ESeq (Tir.EIncRC (Tir.AVar c), acc))
+        caps body in
+    incs (release clo_var (fun freed ->
+        Tir.ESeq (Tir.ECase (Tir.AVar freed,
+            [ { Tir.br_tag = "True"; br_vars = []; br_body = drops () } ],
+            Some unit_expr),
+          at_tails rest)))
+  in
   let rec walk (e : Tir.expr) : Tir.expr option =
     match e with
     | Tir.ELet (v, e1, rest) when is_clo_source clo e1 ->
@@ -1444,6 +1517,8 @@ let rewrite_apply_clo_drop ?(module_fns : (string, unit) Hashtbl.t option)
     | Tir.ESeq (Tir.EDecRC (Tir.AVar v), rest) when String.equal v.Tir.v_name clo ->
       if !captures = [] && boxes = [] then None
       else if !captures = [] then Some (freed_release clo_var (rewrite_alias_drops rest))
+      else if eager && Hashtbl.length clo_aliases = 0 && not (bare_tail_call rest)
+      then Some (eager_release rest)
       else Some (tail_release (rewrite_alias_drops rest))
     | _ -> None
   in
@@ -1724,6 +1799,7 @@ let run ?(k_table : Kind.table option) ?(borrow_map : Borrow.borrow_map option)
      [owning_apply_fns] for why this gate is load-bearing rather than an
      optimisation. *)
   let owning = owning_apply_fns m in
+  let try_thunks = try_thunk_apply_fns m in
   (* Apply fn -> the [$fvN] indices of its environment's unboxed-aggregate
      captures.  Each is a box the environment alone owns, whether or not it
      owns its heap captures ([rewrite_apply_clo_drop]'s [boxes]), so these are
@@ -1749,7 +1825,9 @@ let run ?(k_table : Kind.table option) ?(borrow_map : Borrow.borrow_map option)
         let heap = Hashtbl.mem owning f.Tir.fn_name in
         let boxes = boxes_of f.Tir.fn_name in
         if f.Tir.fn_kind = Tir.FnApply && (heap || boxes <> [])
-        then rewrite_apply_clo_drop ~module_fns ~heap ~boxes env f.Tir.fn_body
+        then
+          let eager = heap && Hashtbl.mem try_thunks f.Tir.fn_name in
+          rewrite_apply_clo_drop ~module_fns ~heap ~eager ~boxes env f.Tir.fn_body
         else f.Tir.fn_body
       in
       Hashtbl.reset env.owned_locals;

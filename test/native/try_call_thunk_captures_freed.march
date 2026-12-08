@@ -72,13 +72,30 @@ mod Main do
     end
   end
 
+  -- 5. Work follows the call that panics, so a release placed at the tails
+  --    never runs on a caught panic. The capture is a literal (immortal), so
+  --    only the environment itself can leak. Before the eager release it
+  --    leaked one environment per caught panic.
+  pfn boom_at(x : Int, i : Int) : Int do
+    if x > i do panic("boom") else x end
+  end
+
+  pfn work_after_panic(i : Int) : Int do
+    let s = "lit"
+    match __try_call_val(fn _ -> boom_at(1000000, i) + string_byte_length(s)) do
+    Ok(n) -> n
+    Err(_) -> 1
+    end
+  end
+
   pfn run(mode : Int, i : Int, n : Int, acc : Int) : Int do
     if i >= n do acc else
       let c = "conn" ++ int_to_string(i)
       let v = if mode == 1 do int_cb(i)
               else if mode == 2 do heap_cb(c, i)
               else if mode == 3 do reused_cb(i)
-              else panicking_cb(i) end end end
+              else if mode == 4 do panicking_cb(i)
+              else work_after_panic(i) end end end end
       run(mode, i + 1, n, acc + v)
     end
   end
@@ -98,5 +115,6 @@ mod Main do
     check("borrowed heap capture freed", 2)
     check("reused callback freed", 3)
     check("panicking callback freed", 4)
+    check("work after a caught panic freed", 5)
   end
 end

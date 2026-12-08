@@ -27,12 +27,26 @@ always a lambda from the source, built before Perceus.
 transferring ownership in `owning_apply_fns`. The apply function now ends in the usual
 `march_decrc_freed($clo)` / release-captures tail.
 
+That tail placement alone broke a caught panic. The release sits after the body's last read of a
+capture, so when the body has work after a call that panics, the panic skips it and the
+environment stays allocated: CI's `cap_runtime_slot` `fast_paths_no_leak` (a thunk whose body is
+wrapped in authority-frame `cap_restore`s around a panicking call) leaked one environment per
+caught panic in jit and compiled modes. So a try-call thunk's apply function
+(`Drop.try_thunk_apply_fns`) gets an eager release instead, unless its body is a bare tail call:
+it takes its own reference to each capture (`inc_rc`) while it still holds the environment,
+releases the environment at the splice point, and drops its references at every tail. A bare
+tail call keeps the tail placement, which already puts the release in front of the call. With the
+eager release a caught panic leaks only the frame's references to the captures, as any caught
+panic leaks what its frame owned.
+
 ## Test
 
 `test/native/try_call_thunk_captures_freed.march` checks `live_allocs()` over 1000 calls for a
 capturing callback, a borrowed heap capture with a heap result (the `Pool.with_conn` shape), a
 callback that is called again after the guard, and a callback that panics. Each leaked 1000–2000
-objects before the fix.
+objects before the fix. A fifth case, work after a caught panic (an immortal literal capture, so
+only the environment can leak), guards the eager release; the tail-only version of the fix leaked
+1000 there.
 
 ## Not covered
 
