@@ -41,12 +41,24 @@ mod TaskResultReleasedBeforeTask do
     end
   end
 
+  -- Waits for live_allocs() to stop moving: a finished task's worker thread
+  -- can still be releasing it when the awaiting proc resumes (an idle
+  -- scheduler wakes as soon as work arrives), and a reading in that window
+  -- counts the in-flight object. A real leak still settles at its count.
+  pfn settled(prev : Int, tries : Int) : Int do
+    sleep_ms(5)
+    let cur = live_allocs()
+    if cur == prev || tries <= 0 do cur else settled(cur, tries - 1) end
+  end
+
+  pfn live() : Int do settled(live_allocs(), 200) end
+
   fn main() needs IO.Console, IO.Spawn do
     println("tuples=" ++ int_to_string(tuple_leg(300, 0)))
     println("floats=" ++ float_to_string(float_leg(4, 0.0)))
-    let b0 = live_allocs()
+    let b0 = live()
     let f = float_leg(2000, 0.0)
-    let b1 = live_allocs()
+    let b1 = live()
     println("floats2k=" ++ float_to_string(f) ++ " leaked=" ++ int_to_string(b1 - b0))
   end
 end
