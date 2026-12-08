@@ -3257,9 +3257,9 @@ static void ws_sendq_teardown(ws_sendq_t *q, int drained);
 
 /* The send queue a WsSocket's handle box owns, or NULL (a wss:// socket,
  * or a box that is not a WsSocket's). It lives in the box's spare word
- * (offset 40, zeroed by march_handle_new): aux stays 1, the borrowed mark
+ * (MARCH_HANDLE_SPARE, march_runtime.h): aux stays 1, the borrowed mark
  * Tls.handshake refuses. */
-#define WS_BOX_SENDQ(box) (*(ws_sendq_t **)((char *)(box) + 40))
+#define WS_BOX_SENDQ(box) (*(ws_sendq_t **)&MARCH_HANDLE_SPARE(box))
 
 /* WsSocket(box): header(16) + one field, a TCP_BORROWED handle box over [v]
  * (stdlib/websocket.march: `opaque type WsSocket = WsSocket(Socket)`). The
@@ -3483,6 +3483,19 @@ static size_t ws_sendq_max(void) {
 }
 
 static ws_sendq_t *ws_sendq_new(int fd, void *box) {
+    /* The handler thread got the fd back in blocking mode, and macOS does
+     * not honour MSG_DONTWAIT on a blocking socket's sendmsg: a full send
+     * buffer blocked the "non-blocking" write. Every read and write on a
+     * WsSocket already handles EAGAIN by parking (recv_exact,
+     * send2_parked, ws_sendq_drain), so the descriptor itself goes
+     * non-blocking -- before the allocation, so the fd mode is the same
+     * whether or not the queue exists (a failed calloc falls back to the
+     * direct, parking write path on the same non-blocking fd). */
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0 && !(fl & O_NONBLOCK)) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+#if !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
+    { int one = 1; (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
+#endif
     ws_sendq_t *q = calloc(1, sizeof *q);
     if (!q) return NULL;           /* no queue: sends write directly, as before */
     pthread_mutex_init(&q->mu, NULL);
@@ -3490,17 +3503,6 @@ static ws_sendq_t *ws_sendq_new(int fd, void *box) {
     atomic_init(&q->refs, 1);
     q->fd = fd;
     q->box = box;
-    /* The handler thread got the fd back in blocking mode, and macOS does
-     * not honour MSG_DONTWAIT on a blocking socket's sendmsg: a full send
-     * buffer blocked the "non-blocking" write. Every read and write on a
-     * WsSocket already handles EAGAIN by parking (recv_exact,
-     * send2_parked, ws_sendq_drain), so the descriptor itself goes
-     * non-blocking. */
-    int fl = fcntl(fd, F_GETFL, 0);
-    if (fl >= 0 && !(fl & O_NONBLOCK)) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
-#if !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
-    { int one = 1; (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
-#endif
     return q;
 }
 

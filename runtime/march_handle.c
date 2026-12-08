@@ -201,7 +201,7 @@ void *march_handle_new(int64_t kind, int64_t raw, int64_t aux) {
     *(int64_t *)((char *)h + 16) = raw;
     *(int64_t *)((char *)h + 24) = aux;
     atomic_init(h_state(h), 0);
-    *(int64_t *)((char *)h + 40) = 0;
+    MARCH_HANDLE_SPARE(h) = NULL;
     fd_own(owned_fd(kind, raw, aux), 1);
     return h;
 }

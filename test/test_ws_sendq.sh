@@ -9,13 +9,15 @@
 #       full and in order, takes under 2 s, and no send to a reader returns
 #       false (a slow peer never parks the broadcaster).
 #   (b) send_queued to the non-reading socket returns false once about
-#       1 MiB (MARCH_WS_SENDQ_MAX) is queued, and getting there never parks.
+#       1 MiB (MARCH_WS_SENDQ_MAX) is queued, and getting there never parks;
+#       once its peer reads D bytes it accepts about D bytes again (the cap
+#       counts bytes queued now, not bytes ever sent).
 #   (c) frames sent alternately with send_frame and send_queued on one
 #       socket arrive in call order (each carries its sequence number).
 #   (d) 8 tasks send to every socket at once (send_queued, some send_frame)
 #       while half the clients and the slow one disconnect under them: the
-#       server survives, and each surviving reader sees every task's frames
-#       in that task's call order. Run it against a MARCH_SANITIZE=thread
+#       server survives, and each surviving reader gets all 800 frames, each
+#       task's in that task's call order. Run it against a MARCH_SANITIZE=thread
 #       build (WSQ_BIN, WSQ_LOG) to race-check the queue.
 #
 # Standalone (not a dune test), like test_ws_disconnect.sh:
@@ -130,7 +132,7 @@ s.close()
 
 # ── (a) broadcast to 50 readers + 1 non-reader ──────────────────────────
 N, ROUNDS = 50, 200
-slow, _ = connect("/slow", rcvbuf=4096)      # never read from
+slow, slow_rest = connect("/slow", rcvbuf=4096)   # not read until (b)
 results = [None] * N
 socks = []
 for k in range(N):
@@ -170,20 +172,57 @@ if not bad:
     print(f"(a) all {N} readers got {ROUNDS} frames in order; broadcast {go['ms']} ms")
 
 # ── (b) the cap on the non-reading socket ────────────────────────────────
+# Accepted bytes = what the kernel took (server send buffer, autotuned up to
+# net.inet.tcp.autosndbufmax / tcp_wmem max, plus the client's receive
+# buffer) + what the queue holds, and the queue refuses only once it holds
+# more than CAP - one frame. The kernel share is not observable from here,
+# so the absolute check is loose; the drain-and-refill check below pins the
+# queue's share: after the peer reads D bytes, the queue gives D bytes back
+# to the kernel and accepts about D bytes again -- the cap counts queued
+# bytes, not bytes ever sent.
+CAP, FRAME = 1048576, 4100                    # FRAME: 4096 payload + 4 header
 fill = kv(get("/fill"))
 print("(b) /fill:", fill)
 accepted = int(go["slow_ok"]) + int(fill["accepted"])
-bytes_ok = accepted * 4100
+bytes_ok = accepted * FRAME
 if int(fill["accepted"]) >= 5000:
     FAIL.append("(b) send_queued to the non-reading socket never returned false")
-elif bytes_ok < 1048576:
+elif bytes_ok < CAP:
     FAIL.append(f"(b) refused after only {bytes_ok} bytes (< 1 MiB queued)")
-elif bytes_ok > 1048576 + 6 * 1048576:
-    FAIL.append(f"(b) accepted {bytes_ok} bytes: far more than 1 MiB + kernel buffers")
+elif bytes_ok > CAP + FRAME + 4 * 1048576 + 262144:
+    FAIL.append(f"(b) accepted {bytes_ok} bytes: more than 1 MiB + one frame + the "
+                f"kernel's maximum send buffer (4 MiB) + receive buffer")
 if int(fill["ms"]) >= 1000:
     FAIL.append(f"(b) filling the queue took {fill['ms']} ms: send_queued parked?")
+# Drain D bytes on the slow client, let the flusher refill the kernel, refill.
+D = 256 * 1024
+slow.settimeout(10)
+sr = Reader(slow, slow_rest)
+drained = 0
+try:
+    while drained < D:
+        op, p = sr.frame()
+        drained += len(p) + (4 if len(p) >= 126 else 2)
+except Exception as e:
+    FAIL.append(f"(b) reading the slow socket: {e}")
+time.sleep(0.5)
+refill = kv(get("/fill"))
+print(f"(b) drained {drained} bytes, then /fill:", refill)
+re_bytes = int(refill["accepted"]) * FRAME
+if int(refill["accepted"]) == 0:
+    FAIL.append("(b) the socket still refused frames after its peer drained 256 KiB")
+# Upper slack: the kernel's send buffer autotunes up as the peer reads
+# (observed +88..+200 KiB on macOS loopback); a cap that never refills would
+# give 0 and a missing cap 5000 frames, so the window still pins it.
+elif not (drained - 2 * FRAME <= re_bytes <= drained + 512 * 1024):
+    FAIL.append(f"(b) after draining {drained} bytes the queue took {re_bytes} bytes "
+                f"again (want about {drained}: the cap must track queued bytes)")
+if int(refill["ms"]) >= 1000:
+    FAIL.append(f"(b) refilling took {refill['ms']} ms: send_queued parked?")
 if not any(f.startswith("(b)") for f in FAIL):
-    print(f"(b) non-reading socket refused after {accepted} frames (~{bytes_ok // 1024} KiB): OK")
+    print(f"(b) non-reading socket refused after {accepted} frames (~{bytes_ok // 1024} KiB); "
+          f"accepted {refill['accepted']} frames (~{re_bytes // 1024} KiB) again after "
+          f"its peer drained {drained // 1024} KiB: OK")
 
 # ── (d) 8 tasks sending at once while clients disconnect under them ─────
 # Readers 0-24 and the slow client vanish 50 ms into the storm (their
@@ -232,7 +271,10 @@ if bad:
     FAIL.append(f"(d) {len(bad)} surviving readers saw frames out of order, e.g. {bad[:3]}")
 else:
     counts = [results[k] for k in range(N // 2, N)]
-    print(f"(d) {len(counts)} surviving readers: per-task order kept; frames each min {min(counts)} max {max(counts)} of 800")
+    if min(counts) != 800:
+        FAIL.append(f"(d) surviving readers got min {min(counts)} max {max(counts)} of 800 frames")
+    else:
+        print(f"(d) {len(counts)} surviving readers: per-task order kept; all 800 frames each")
 if get("/") != "ok":
     FAIL.append("(d) server not serving after the storm")
 
