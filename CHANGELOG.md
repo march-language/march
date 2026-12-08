@@ -112,6 +112,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Random.int` no longer returns the same value for every call within a second.** It seeded
+  from the Unix time in whole seconds; it now seeds from the seconds and the nanosecond part of
+  the clock, avalanche-mixed so adjacent readings give unrelated values. Calls get different
+  seeds once the clock has ticked between them (about a microsecond natively and in the
+  interpreter, a millisecond on the JS backend), so calls in a tight native loop can still
+  repeat; thread an Rng through `Random.range` for sequences. It still needs only `IO.Clock`.
+
 - **The event-loop HTTP server no longer drops responses for a pipelining client that reads
   slowly.** When a pipelined batch filled the connection's iovec array (about 28 small
   responses), the server flushed it with a single `writev` and ignored the result; if the
