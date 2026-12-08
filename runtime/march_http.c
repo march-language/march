@@ -3191,12 +3191,13 @@ void march_ws_handshake(int64_t fd, void *key_string) {
 }
 
 /* recv_all_bytes: read exactly `n` bytes from fd into buf. Returns 0 on
- * success, -1 on error or close.  Parks (march_sched_wait_fd) between
- * chunks; the syscall itself never blocks (readiness is a hint). */
+ * success, -1 on error or close.  Tries the (non-blocking) recv FIRST and
+ * parks (march_sched_wait_fd) only when it reports EAGAIN: a frame's bytes
+ * usually arrive together, and parking up front cost one fdwait wake-up
+ * (up to a scheduler tick) per call, several calls per frame. */
 static int recv_exact(int fd, uint8_t *buf, size_t n) {
     size_t got = 0;
     while (got < n) {
-        if (march_sched_wait_fd(fd, 0, 0) < 0) return -1;
         sigset_t saved;
         march_block_preempt(&saved);
         ssize_t r = recv(fd, buf + got, n - got, MSG_DONTWAIT);
@@ -3207,7 +3208,11 @@ static int recv_exact(int fd, uint8_t *buf, size_t n) {
          * stale EAGAIN read as a real error is a spurious "recv failed". */
         int recv_errno = r < 0 ? march_errno_now() : 0;
         march_unblock_preempt(&saved);
-        if (r < 0 && (recv_errno == EINTR || recv_errno == EAGAIN || recv_errno == EWOULDBLOCK)) continue;
+        if (r < 0 && recv_errno == EINTR) continue;
+        if (r < 0 && (recv_errno == EAGAIN || recv_errno == EWOULDBLOCK)) {
+            if (march_sched_wait_fd(fd, 0, 0) < 0) return -1;
+            continue;
+        }
         if (r <= 0) return -1;
         got += (size_t)r;
     }
@@ -3287,14 +3292,18 @@ static int ws_recv_exact(int64_t v, uint8_t *buf, size_t n) {
         got += k;
         if (k > 0) continue;
         if (r == MTS_EOF || r == MTS_FAIL) { rc = -1; break; }
-        if (march_sched_wait_fd(fd, 0, 0) < 0) { rc = -1; break; }
         char tmp[16384];
         sigset_t saved;
         march_block_preempt(&saved);
         ssize_t m = recv(fd, tmp, sizeof tmp, MSG_DONTWAIT);
-        int e = m < 0 ? march_errno_now() : 0;     /* parked above */
+        int e = m < 0 ? march_errno_now() : 0;     /* may have parked before */
         march_unblock_preempt(&saved);
-        if (m < 0 && (e == EINTR || e == EAGAIN || e == EWOULDBLOCK)) continue;
+        if (m < 0 && e == EINTR) continue;
+        if (m < 0 && (e == EAGAIN || e == EWOULDBLOCK)) {
+            /* Nothing buffered: park until readable, then retry. */
+            if (march_sched_wait_fd(fd, 0, 0) < 0) { rc = -1; break; }
+            continue;
+        }
         if (m <= 0) { rc = -1; break; }
         mts_lock(s);
         int f = mts_feed(s, tmp, (size_t)m);
@@ -3309,14 +3318,59 @@ static int ws_send_all_cb(int fd, const void *buf, size_t n) {
     return send_all_parked(fd, (const char *)buf, n, NULL) < 0 ? -1 : 0;
 }
 
+/* Write a then b with sendmsg (one syscall for both in the usual case),
+ * with send_all_parked's semantics: MSG_DONTWAIT, no SIGPIPE, park on a full
+ * send buffer, resume after partial writes.  0 ok, -1 on failure. */
+static int send2_parked(int fd, const void *a, size_t al, const void *b, size_t bl) {
+    struct iovec iov[2];
+    int cnt = 0;
+    if (al) { iov[cnt].iov_base = (void *)a; iov[cnt].iov_len = al; cnt++; }
+    if (bl) { iov[cnt].iov_base = (void *)b; iov[cnt].iov_len = bl; cnt++; }
+    struct iovec *cur = iov;
+    int flags = MSG_DONTWAIT;
+#if defined(MSG_NOSIGNAL)
+    flags |= MSG_NOSIGNAL;
+#elif defined(SO_NOSIGPIPE)
+    { int one = 1; (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
+#endif
+    while (cnt > 0) {
+        struct msghdr mh;
+        memset(&mh, 0, sizeof mh);
+        mh.msg_iov = cur;
+        mh.msg_iovlen = cnt;
+        sigset_t saved;
+        march_block_preempt(&saved);
+        ssize_t n = sendmsg(fd, &mh, flags);
+        int e = n < 0 ? march_errno_now() : 0;
+        march_unblock_preempt(&saved);
+        if (n < 0) {
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) {
+                if (march_sched_wait_fd(fd, 1, 0) < 0) return -1;
+                continue;
+            }
+            return -1;
+        }
+        if (n == 0) return -1;
+        while (n > 0 && cnt > 0) {
+            if ((size_t)n >= cur->iov_len) {
+                n -= (ssize_t)cur->iov_len;
+                cur++;
+                cnt--;
+            } else {
+                cur->iov_base = (char *)cur->iov_base + n;
+                cur->iov_len -= (size_t)n;
+                n = 0;
+            }
+        }
+    }
+    return 0;
+}
+
 /* Send a then b (either may be empty) as one unit. 0 ok, -1 on failure. */
 static int ws_send_bufs(int64_t v, const void *a, size_t al, const void *b, size_t bl) {
     int fd = WS_FD(v);
-    if (WS_GEN(v) == 0) {
-        if (al && send_all_parked(fd, (const char *)a, al, NULL) < 0) return -1;
-        if (bl && send_all_parked(fd, (const char *)b, bl, NULL) < 0) return -1;
-        return 0;
-    }
+    if (WS_GEN(v) == 0) return send2_parked(fd, a, al, b, bl);
     march_tls_session_t *s = mts_registry_acquire(fd, WS_GEN(v));
     if (!s) return -1;
     int rc = mts_ws_send(s, a, al, b, bl, ws_send_all_cb, fd);
@@ -3395,56 +3449,74 @@ void *march_ws_recv(int64_t fd) {
     uint64_t payload_len = hdr2[1] & 0x7F;
     (void)fin;
 
-    /* Extended payload length */
-    if (payload_len == 126) {
-        uint8_t ext[2];
-        if (ws_recv_exact(sock, ext, 2) < 0) goto closed;
+    /* Extended payload length and masking key (clients always mask,
+     * servers never do), read together in one call. */
+    size_t ext_len = payload_len == 126 ? 2 : payload_len == 127 ? 8 : 0;
+    size_t extra = ext_len + (masked ? 4 : 0);
+    uint8_t ext[12];
+    if (extra > 0 && ws_recv_exact(sock, ext, extra) < 0) goto closed;
+    if (ext_len == 2) {
         payload_len = ((uint64_t)ext[0] << 8) | ext[1];
-    } else if (payload_len == 127) {
-        uint8_t ext[8];
-        if (ws_recv_exact(sock, ext, 8) < 0) goto closed;
+    } else if (ext_len == 8) {
         payload_len = 0;
         for (int i = 0; i < 8; i++)
             payload_len = (payload_len << 8) | ext[i];
     }
-
-    /* Masking key (clients always mask, servers never do) */
     uint8_t mask[4] = {0, 0, 0, 0};
-    if (masked) {
-        if (ws_recv_exact(sock, mask, 4) < 0) goto closed;
-    }
+    if (masked) memcpy(mask, ext + ext_len, 4);
 
-    /* Read payload */
-    if (payload_len > 0) {
-        if (payload_len > 16 * 1024 * 1024) goto closed;  /* 16MB limit */
+    if (payload_len > 16 * 1024 * 1024) goto closed;  /* 16MB limit */
+
+    /* Text and binary payloads are read straight into the March string
+     * that carries them (no staging buffer, no second copy); other opcodes
+     * use a scratch buffer. */
+    march_string *str = NULL;
+    uint8_t *dst;
+    if (opcode == 0x1 || opcode == 0x2) {
+        str = (march_string *)march_string_alloc((int64_t)payload_len);
+        dst = (uint8_t *)str->data;
+    } else {
         payload = malloc(payload_len + 1);
         if (!payload) goto closed;
-        if (ws_recv_exact(sock, payload, payload_len) < 0) {
+        dst = payload;
+    }
+    if (payload_len > 0) {
+        if (ws_recv_exact(sock, dst, payload_len) < 0) {
             /* `closed:` frees payload — jumping straight there avoids a
                double-free (freeing here and again at the label). */
+            if (str) march_decrc(str);
             goto closed;
         }
-        /* Unmask */
         if (masked) {
-            for (uint64_t i = 0; i < payload_len; i++)
-                payload[i] ^= mask[i % 4];
+            /* Unmask 8 bytes at a time; 8 is a multiple of the 4-byte key,
+             * so the tail continues the key at offset i % 4. */
+            uint64_t m8;
+            uint8_t m8b[8] = { mask[0], mask[1], mask[2], mask[3],
+                               mask[0], mask[1], mask[2], mask[3] };
+            memcpy(&m8, m8b, 8);
+            uint64_t i = 0;
+            for (; i + 8 <= payload_len; i += 8) {
+                uint64_t w;
+                memcpy(&w, dst + i, 8);
+                w ^= m8;
+                memcpy(dst + i, &w, 8);
+            }
+            for (; i < payload_len; i++)
+                dst[i] ^= mask[i % 4];
         }
-        payload[payload_len] = '\0';
     }
+    dst[payload_len] = '\0';
 
     void *result = NULL;
     switch (opcode) {
         case 0x1: {  /* Text */
-            void *s = march_string_lit(payload ? (char *)payload : "",
-                                       (int64_t)payload_len);
             result = march_alloc(16 + 8);
             /* tag = 0 (TextFrame) */
-            *(void **)((char *)result + 16) = s;
+            *(void **)((char *)result + 16) = str;
             break;
         }
         case 0x2: {  /* Binary */
-            void *s = march_string_lit(payload ? (char *)payload : "",
-                                       (int64_t)payload_len);
+            void *s = str;
             result = march_alloc(16 + 8);
             *(int32_t *)((char *)result + 8) = 1;  /* tag = 1 (BinaryFrame) */
             *(void **)((char *)result + 16) = s;
