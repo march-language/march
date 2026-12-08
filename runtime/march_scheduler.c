@@ -5000,8 +5000,6 @@ void march_sched_fdwait_forget(int fd) {
     pthread_mutex_unlock(&g_fdwait_mu);
 }
 
-static void fdwait_poller_start(void);
-
 /* Under g_fdwait_mu.  The store is atomic because fdwait_service reads
  * g_fdwait_fd from the preempt daemon WITHOUT the mutex (a plain racy int,
  * reported by TSAN); every other access holds g_fdwait_mu. */
@@ -5018,7 +5016,6 @@ static int fdwait_open(void) {
 #endif
     if (fd < 0) return -1;
     __atomic_store_n(&g_fdwait_fd, fd, __ATOMIC_RELEASE);
-    fdwait_poller_start();
     return 0;
 }
 
@@ -5138,12 +5135,26 @@ static void *fdwait_poller_main(void *arg) {
     sigset_t all;
     sigfillset(&all);
     pthread_sigmask(SIG_BLOCK, &all, NULL);
+    /* The poller fd may not exist yet: this thread is started just before
+     * the first registration takes g_fdwait_mu (fdwait_poller_ensure). */
+    pthread_mutex_lock(&g_fdwait_mu);
+    int ok = fdwait_open() == 0;
+    pthread_mutex_unlock(&g_fdwait_mu);
+    if (!ok) return NULL;
     for (;;) fdwait_service_ex(1);
     return NULL;
 }
 
-/* Under g_fdwait_mu, right after the poller fd is created. */
-static void fdwait_poller_start(void) {
+/* Runs on a scheduler's NATIVE stack (march_sched_run_on_sched_stack), never
+ * on a green thread's: under ASAN, pthread_create runs with every signal
+ * blocked, so when glibc's allocate_stack touched a green-stack page that had
+ * not been grown yet, the lazy-growth SIGSEGV could not be delivered and the
+ * kernel killed the process with no report, exit 139.  Started from
+ * march_sched_wait_fd's green thread (#1451) that took down two-node nodes
+ * in the sanitize gate and test_scheduler_fdwait under -fsanitize=address
+ * on Linux; resolve_spawn_thread below has the same constraint. */
+static void fdwait_poller_spawn(void *arg) {
+    (void)arg;
     pthread_attr_t attr;
     pthread_t th;
     if (pthread_attr_init(&attr) != 0) return;
@@ -5151,6 +5162,20 @@ static void fdwait_poller_start(void) {
     pthread_attr_setstacksize(&attr, 64 * 1024);
     (void)pthread_create(&th, &attr, fdwait_poller_main, NULL);  /* best effort */
     pthread_attr_destroy(&attr);
+}
+
+/* Start the poller thread once per process, from the first green thread to
+ * wait on an fd.  Called WITHOUT g_fdwait_mu: the spawn yields to the
+ * scheduler, and this green thread may resume on another OS thread, which
+ * must not then unlock a mutex taken on the first.  The caller has not
+ * registered yet, so nothing can wake it during the yield; if the thread
+ * cannot be started, the preempt daemon's drain still delivers every wake. */
+static _Atomic int g_fdwait_poller_started = 0;
+static void fdwait_poller_ensure(void) {
+    if (atomic_load_explicit(&g_fdwait_poller_started, memory_order_acquire)) return;
+    int expected = 0;
+    if (!atomic_compare_exchange_strong(&g_fdwait_poller_started, &expected, 1)) return;
+    march_sched_run_on_sched_stack(fdwait_poller_spawn, NULL);
 }
 
 /* How often a blocking wait looks for a cancellation (march_sched_fdwait_cancel
@@ -5222,6 +5247,8 @@ int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms) {
         q.fd = fd; q.events = want_write ? POLLOUT : POLLIN; q.revents = 0;
         if (poll(&q, 1, 0) > 0) return MARCH_FDWAIT_READY;
     }
+
+    fdwait_poller_ensure();
 
     fdwait_ent ent;
     ent.fd = fd; ent.want_write = want_write; ent.proc = p; ent.done = 0; ent.cancelled = 0;
@@ -5309,6 +5336,8 @@ int march_sched_wait_fds(const int *fds, int n, int64_t deadline_ms) {
         for (int i = 0; i < n; i++) if (pfds[i].revents) return i + 1;
         return MARCH_FDWAIT_TIMEOUT;
     }
+
+    fdwait_poller_ensure();
 
     fdwait_ent ents[4];
     pthread_mutex_lock(&g_fdwait_mu);
