@@ -33,9 +33,14 @@ let test_msgpack_forms () =
   Alcotest.(check string) "bin8" "c4020102" (h (Cmd_cluster.Bin "\x01\x02"));
   Alcotest.(check string) "fixarray" "920102" (h (Cmd_cluster.Arr [Cmd_cluster.Int 1; Cmd_cluster.Int 2]))
 
+(* Short root on purpose: record_hot binds a unix socket under this directory, and a socket
+   path is capped near 104 bytes. macOS's $TMPDIR (/var/folders/...), under dune's action dir,
+   already passes that (ENAMETOOLONG on the macOS CI leg), so prefer /tmp when it exists. *)
 let with_tmpdir f =
-  let d = Filename.concat (Filename.get_temp_dir_name ())
-      (Printf.sprintf "forge-cluster-%d-%d" (Unix.getpid ()) (Random.bits ())) in
+  let root = if Sys.file_exists "/tmp" && Sys.is_directory "/tmp" then "/tmp"
+    else Filename.get_temp_dir_name () in
+  let d = Filename.concat root
+      (Printf.sprintf "fc-%d-%d" (Unix.getpid ()) (Random.bits ())) in
   Unix.mkdir d 0o700;
   Fun.protect ~finally:(fun () -> ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote d)))) (fun () -> f d)
 
