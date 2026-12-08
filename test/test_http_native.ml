@@ -833,28 +833,42 @@ let run_pooled_e2e ?extra_env ~variant ~slug ~evloop () =
     in
     stats_zero 20;
 
-    (* 5. dead procs freed. 1800 checkouts ran a task each; reclamation runs
-       behind a grace period, so wait for most of them, not all. *)
-    let rec freed_enough tries =
+    (* 5. dead procs freed. 1800 checkouts ran a task each, and every one must
+       be reclaimed. Reclamation runs behind a grace period, which a loaded CI
+       machine with one scheduler can stretch to seconds, so allow up to 30 s.
+       Wait for all of them before measuring RSS: each unreclaimed task still
+       holds its stack (64 KiB), and measuring at freed=1000 once read ~800
+       pending stacks (~50 MB) as a leak on Linux CI. *)
+    let read_freed () =
       let (st, body) = get "/reclaim" in
       let n = if st = 200 && String.length body > 6 && String.sub body 0 6 = "freed="
         then int_of_string_opt (String.sub body 6 (String.length body - 6)) else None in
-      match n with
-      | Some n when n >= 1000 -> ()
-      | _ when tries = 0 ->
-        bail (Printf.sprintf "/reclaim after 1800 pooled requests: expected freed >= 1000, got %d %S (dead procs are never freed: a blocked scheduler thread pins the reclaim epoch)" st body)
-      | _ -> Unix.sleepf 0.1; freed_enough (tries - 1)
+      (st, body, n)
     in
-    freed_enough 50;
+    let rec freed_all tries =
+      match read_freed () with
+      | (_, _, Some n) when n >= 1800 -> n
+      | (st, body, _) when tries = 0 ->
+        bail (Printf.sprintf "/reclaim after 1800 pooled requests: expected freed >= 1800 within 30 s, got %d %S (dead procs are never freed: a blocked scheduler thread pins the reclaim epoch)" st body)
+      | _ -> Unix.sleepf 0.1; freed_all (tries - 1)
+    in
+    let freed = freed_all 300 in
 
-    (* 4. RSS flat *)
-    let rss_after = rss_kib (pid ()) in
+    (* 4. RSS flat. Freed stacks go back to the OS a little after reclamation,
+       so give RSS up to 5 s to settle before calling it a leak. *)
+    let bound_kib = 8 * 1024 in
+    let rec settled_rss tries =
+      let rss = rss_kib (pid ()) in
+      if rss < 0 || rss - rss_before <= bound_kib || tries = 0 then rss
+      else (Unix.sleepf 0.25; settled_rss (tries - 1))
+    in
+    let rss_after = settled_rss 20 in
     if rss_before < 0 || rss_after < 0 then
       bail (Printf.sprintf "could not read server RSS (before=%d after=%d KiB)" rss_before rss_after);
     let growth_kib = rss_after - rss_before in
-    Printf.eprintf "[pooled e2e %s] server rss before=%d KiB after=%d KiB growth=%d KiB\n%!" variant rss_before rss_after growth_kib;
-    if growth_kib > 8 * 1024 then
-      bail (Printf.sprintf "server RSS grew %d KiB across 1600 pooled requests (before %d, after %d): a per-request leak of the pooled conn or its reply" growth_kib rss_before rss_after);
+    Printf.eprintf "[pooled e2e %s] server rss before=%d KiB after=%d KiB growth=%d KiB freed=%d\n%!" variant rss_before rss_after growth_kib freed;
+    if growth_kib > bound_kib then
+      bail (Printf.sprintf "server RSS grew %d KiB across 1600 pooled requests (before %d, after %d, freed=%d): a per-request leak of the pooled conn or its reply" growth_kib rss_before rss_after freed);
 
     (* alive *)
     (match child_status () with
