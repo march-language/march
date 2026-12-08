@@ -856,37 +856,99 @@ let run_pooled_e2e ?extra_env ~variant ~slug ~evloop () =
       go 300
     in
 
-    (* Warm-up burst, unmeasured. The thread-pool server starts more workers
-       while its workers are blocked (pool_grow_if_starved), and with one
-       scheduler a handler blocks on every checkout, so the first burst grows
-       the pool and each new thread's stack stays resident: ~49 MB on Linux
-       CI with every task reclaimed. That is a one-time high-water mark, not
-       a per-request cost, so it is reached before rss_before is read, and the
-       measured burst below must then leave RSS flat. *)
-    burst "warm-up burst";
-    stats_zero 20;
-    let _ = freed_all 1800 in
-    let rss_before = rss_kib (pid ()) in
+    (* 4. RSS flat. One measured burst cannot tell a per-request leak from
+       one-time growth, and on Linux the thread-pool server keeps growing
+       once in a way no single warm-up reliably exhausts. The pool starts a
+       worker whenever every worker is busy (pool_grow_if_starved), so its
+       size is the highest concurrency any burst has reached so far, and that
+       peak is a race between 32 clients: on a loaded runner a later burst
+       can out-peak the warm-up and start more workers. Each new worker brings
+       its own mimalloc thread heap and stack, ~2 MB resident on Linux, which
+       stays resident while the worker idles. Reproduced on linux/arm64 with
+       the same mimalloc build: one measured burst went from 35 to 40 threads
+       and RSS rose 10.8 MB, the size of the 10.9 MB failure on ubuntu CI.
+       That growth is bounded (the pool never shrinks, so it can only happen
+       until the peak is reached); a per-request leak instead adds the same
+       amount to EVERY burst.
 
-    burst "concurrent burst";
-    stats_zero 20;
-    let freed = freed_all 3400 in
-
-    (* 4. RSS flat. Freed stacks go back to the OS a little after reclamation,
-       so give RSS up to 5 s to settle before calling it a leak. *)
+       So: one unmeasured warm-up, then [measured_bursts] equal bursts, with
+       RSS settled after each. A burst's growth is credited [per_thread_kib]
+       for each thread the server gained during it (only where /proc gives a
+       thread count; elsewhere nothing is credited), and the credited growth
+       must average at most [bound_kib] per burst. The credit is ~1.4x the
+       measured per-worker cost: generous enough that pool growth never
+       reads as a leak, small enough that an 8 KiB-per-request leak still
+       fails when the pool grows in the same bursts (checked: its credited
+       total stays well over the bound). The sensitivity is the old
+       single-burst check's (8 MiB per 1600 requests, ~5 KiB per request),
+       averaged over three bursts instead of read off one. *)
     let bound_kib = 8 * 1024 in
-    let rec settled_rss tries =
-      let rss = rss_kib (pid ()) in
-      if rss < 0 || rss - rss_before <= bound_kib || tries = 0 then rss
-      else (Unix.sleepf 0.25; settled_rss (tries - 1))
+    let per_thread_kib = 3 * 1024 in
+    let measured_bursts = 3 in
+    let requests_per_burst = 32 * 50 in
+    (* Threads in the server; -1 where /proc is absent (macOS). *)
+    let threads_of pid =
+      try
+        let ic = open_in (Printf.sprintf "/proc/%d/status" pid) in
+        Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+          let rec go () =
+            let line = input_line ic in
+            if String.length line > 8 && String.sub line 0 8 = "Threads:" then
+              int_of_string (String.trim (String.sub line 8 (String.length line - 8)))
+            else go ()
+          in
+          go ())
+      with _ -> -1
     in
-    let rss_after = settled_rss 20 in
-    if rss_before < 0 || rss_after < 0 then
-      bail (Printf.sprintf "could not read server RSS (before=%d after=%d KiB)" rss_before rss_after);
-    let growth_kib = rss_after - rss_before in
-    Printf.eprintf "[pooled e2e %s] server rss before=%d KiB after=%d KiB growth=%d KiB freed=%d\n%!" variant rss_before rss_after growth_kib freed;
-    if growth_kib > bound_kib then
-      bail (Printf.sprintf "server RSS grew %d KiB across 1600 pooled requests (before %d, after %d, freed=%d): a per-request leak of the pooled conn or its reply" growth_kib rss_before rss_after freed);
+    (* Each burst ends with every checkout back in the pool and every task
+       reclaimed, then gives RSS up to 5 s to settle (freed stacks go back to
+       the OS a little after reclamation). *)
+    let finish_burst ~freed_want ~prev_rss ~prev_threads =
+      stats_zero 20;
+      let freed = freed_all freed_want in
+      let threads = threads_of (pid ()) in
+      let credit_kib =
+        if threads < 0 || prev_threads < 0 then 0
+        else per_thread_kib * max 0 (threads - prev_threads) in
+      let rec settled_rss tries =
+        let rss = rss_kib (pid ()) in
+        if rss < 0 || prev_rss < 0 || rss - prev_rss - credit_kib <= bound_kib || tries = 0 then rss
+        else (Unix.sleepf 0.25; settled_rss (tries - 1))
+      in
+      let rss = settled_rss 20 in
+      if rss < 0 then bail "could not read server RSS";
+      (freed, rss, threads, credit_kib)
+    in
+
+    (* Warm-up burst, unmeasured: absorbs most of the one-time growth. *)
+    burst "warm-up burst";
+    let freed_want = ref (200 + requests_per_burst) in
+    let (_, rss0, threads0, _) =
+      finish_burst ~freed_want:!freed_want ~prev_rss:(-1) ~prev_threads:(-1) in
+    Printf.eprintf "[pooled e2e %s] after warm-up: rss=%d KiB threads=%d\n%!"
+      variant rss0 threads0;
+
+    let rec measure i prev_rss prev_threads acc =
+      if i > measured_bursts then List.rev acc
+      else begin
+        burst (Printf.sprintf "measured burst %d/%d" i measured_bursts);
+        freed_want := !freed_want + requests_per_burst;
+        let (freed, rss, threads, credit) =
+          finish_burst ~freed_want:!freed_want ~prev_rss ~prev_threads in
+        let growth = rss - prev_rss in
+        Printf.eprintf "[pooled e2e %s] burst %d/%d: rss=%d KiB growth=%d KiB threads=%d (credit %d KiB) freed=%d\n%!"
+          variant i measured_bursts rss growth threads credit freed;
+        measure (i + 1) rss threads ((growth, growth - credit) :: acc)
+      end
+    in
+    let growths = measure 1 rss0 threads0 [] in
+    let net_kib = List.fold_left (fun acc (_, n) -> acc + n) 0 growths in
+    let net_bound_kib = measured_bursts * bound_kib in
+    if net_kib > net_bound_kib then
+      bail (Printf.sprintf "server RSS grew %d KiB over %d bursts of %d pooled requests after crediting %d KiB per new server thread (growth per burst: %s KiB; bound %d): a per-request leak of the pooled conn or its reply"
+              net_kib measured_bursts requests_per_burst per_thread_kib
+              (String.concat ", " (List.map (fun (g, _) -> string_of_int g) growths))
+              net_bound_kib);
 
     (* alive *)
     (match child_status () with
