@@ -56,6 +56,12 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Upgraded WebSockets run on green threads instead of one OS thread each.** A compiled
+  server now holds well past the old macOS cap of 9187 concurrent WebSockets (12000 tested at
+  35 KB RSS per connection, down from ~90-140 KB), pool-mode workers are no longer held for a
+  WebSocket's lifetime, and a panic in a WebSocket handler closes that connection instead of
+  exiting the process. `MARCH_WS_OS_THREADS=1` restores the OS-thread behaviour.
+
 - **`~H` templates render about 2.4× faster in compiled code.** Each template now becomes one
   runtime call (`march_html_render`) that sizes every run of literal text and holes up front and
   writes it into a single String, instead of a leaf, cons cell and temporary String per part; a

@@ -44,46 +44,191 @@
 #include <time.h>
 #include <poll.h>
 
-/* ── WebSocket upgrade thread ─────────────────────────────────────────── */
+/* ── WebSocket handlers: green threads (default) or OS threads ───────── */
+/*
+ * After the 101, an upgraded connection's handler (a March closure,
+ * WsSocket -> Unit) runs until the client goes away -- for a live site,
+ * hours.  It used to get a detached OS thread of its own, which capped a
+ * server at the OS thread limit (9187 WebSockets on macOS,
+ * kern.num_taskthreads 9216) at ~90-215 KB RSS each.  It now runs on a green
+ * thread (march_sched_spawn): a lazily grown stack (4 KiB to start, 1 MiB at
+ * most), parked on its socket by march_sched_wait_fd when it waits for a
+ * frame or for room to send, so a parked WebSocket costs no OS thread.
+ *
+ * MARCH_WS_OS_THREADS=1 keeps the OS-thread path (read once).
+ *
+ * march_ws_spawn_handler takes over the fd, the TLS session (wss://), one
+ * reference to the closure and the malloc'd Sec-WebSocket-Key; the handler
+ * sends the 101, runs the closure, then closes the connection
+ * (march_ws_sock_done, march_ws_tls_teardown).
+ */
 
-typedef struct {
+typedef struct ws_upgrade_arg {
     int                  fd;
     march_tls_session_t *tls;          /* NULL for plain */
     int64_t              ws_value;     /* the WsSocket Int (march_ws_sock_value) */
     void                *ws_closure;   /* March closure: WsSocket -> Unit */
     char                *key;          /* Sec-WebSocket-Key */
     size_t               key_len;
+    /* Green path: the live-handler list (ws_live_*), so a stopping server
+     * can wake every handler parked on its socket. */
+    struct ws_upgrade_arg *live_prev, *live_next;
 } ws_upgrade_arg_t;
 
-/* Thread that sends the 101 and runs the blocking WebSocket handler.
- * Owns the fd (and the TLS session) and closes them on exit, once no other
- * task is using the socket (march_ws_tls_teardown). */
+int march_ws_os_threads(void) {
+    static _Atomic int cached = -1;
+    int v = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (v < 0) {
+        const char *e = getenv("MARCH_WS_OS_THREADS");
+        v = (e && strcmp(e, "1") == 0) ? 1 : 0;
+        atomic_store_explicit(&cached, v, memory_order_relaxed);
+    }
+    return v;
+}
+
+/* Green WebSocket handlers still running.  Each handler is a non-daemon
+ * green thread, so a program whose main returned (the server stopped) does
+ * not exit until they end (the scheduler waits for every non-daemon proc;
+ * the old detached OS threads simply died at exit).  march_ws_wake_all,
+ * called when a server stops, shuts every one's socket down so its recv
+ * fails and the handler returns.
+ * A handler leaves the list before its fd is closed, under the lock, so the
+ * shutdown never reaches a reused descriptor number. */
+static pthread_mutex_t   g_ws_live_mu   = PTHREAD_MUTEX_INITIALIZER;
+static ws_upgrade_arg_t *g_ws_live_head = NULL;
+
+static void ws_live_add(ws_upgrade_arg_t *a) {
+    pthread_mutex_lock(&g_ws_live_mu);
+    a->live_prev = NULL;
+    a->live_next = g_ws_live_head;
+    if (g_ws_live_head) g_ws_live_head->live_prev = a;
+    g_ws_live_head = a;
+    pthread_mutex_unlock(&g_ws_live_mu);
+}
+
+static void ws_live_remove(ws_upgrade_arg_t *a) {
+    pthread_mutex_lock(&g_ws_live_mu);
+    if (a->live_prev) a->live_prev->live_next = a->live_next;
+    else g_ws_live_head = a->live_next;
+    if (a->live_next) a->live_next->live_prev = a->live_prev;
+    pthread_mutex_unlock(&g_ws_live_mu);
+}
+
+void march_ws_wake_all(void) {
+    pthread_mutex_lock(&g_ws_live_mu);
+    /* shutdown(2) alone fires the fd's kqueue/epoll registration, so a
+     * handler parked in march_sched_wait_fd wakes and its recv reads EOF.
+     * (Not march_sched_fdwait_cancel: its list is scanned linearly, and N
+     * entries would make this O(N^2).) */
+    for (ws_upgrade_arg_t *a = g_ws_live_head; a; a = a->live_next)
+        (void)shutdown(a->fd, SHUT_RDWR);
+    pthread_mutex_unlock(&g_ws_live_mu);
+}
+
+/* Run the closure; on the green path a panic in it ends this handler, not
+ * the process: the proc's crash_jmp catches it, as for a supervised actor
+ * (march_panic).  The longjmp skips the handler's releases, so what it held
+ * leaks; the connection is still closed by the caller. */
+static void ws_run_closure(void *ws_closure, void *ws_sock) {
+    march_proc *self = march_sched_current();
+    if (!self) { call_closure1(ws_closure, ws_sock); return; }
+    void *frame_mark = march_frame_mark();
+    march_cap_mark_t auth_mark = march_cap_mark();
+    jmp_buf jb;
+    jmp_buf *saved_crash = self->crash_jmp;
+    self->crash_jmp = &jb;
+    if (setjmp(jb) == 0) {
+        call_closure1(ws_closure, ws_sock);
+    } else {
+        march_frame_unwind(frame_mark);
+        march_cap_unwind(auth_mark);
+        const char *m = self->crash_message ? self->crash_message : "panic";
+        size_t mlen = self->crash_message ? self->crash_message_len : 5;
+        fprintf(stderr, "march: WebSocket handler panicked: %.*s "
+                        "(connection closed; the server carries on)\n",
+                (int)(mlen > 500 ? 500 : mlen), m);
+        free(self->crash_message);
+        self->crash_message = NULL;
+        self->crash_message_len = 0;
+    }
+    self->crash_jmp = saved_crash;
+}
+
+/* Send the 101 and run the handler; the caller closes the connection.
+ * Shared by both paths. */
+static void ws_handler_body(ws_upgrade_arg_t *a) {
+    march_ws_send_101(a->ws_value, a->key, a->key_len);
+    free(a->key);
+    a->key = NULL;
+
+    void *ws_box;
+    void *ws_sock = march_ws_sock_new(a->ws_value, &ws_box);
+    ws_run_closure(a->ws_closure, ws_sock);
+    march_ws_sock_done(ws_box);
+}
+
+/* Green-thread entry.  The fd stays non-blocking: every WebSocket read and
+ * write tries MSG_DONTWAIT first and parks this green thread on EAGAIN
+ * (march_sched_wait_fd).  No march_rc_set_thread_concurrent: a scheduler
+ * thread already takes the atomic path for "local" refcounts
+ * (march_sched_in_scheduler), and the flag is per OS thread -- set from a
+ * green thread it would stick to whichever scheduler thread ran it. */
+static void ws_handler_task(void *arg) {
+    ws_upgrade_arg_t *a = (ws_upgrade_arg_t *)arg;
+    ws_handler_body(a);
+    ws_live_remove(a);                 /* before the fd number can be reused */
+    march_ws_tls_teardown(a->fd, a->tls);
+    free(a);
+}
+
+/* OS-thread entry (MARCH_WS_OS_THREADS=1): the old path, unchanged. */
 static void *ws_handler_thread(void *arg) {
     ws_upgrade_arg_t *a = (ws_upgrade_arg_t *)arg;
-    int   fd         = a->fd;
-    march_tls_session_t *tls = a->tls;
-    int64_t ws_value = a->ws_value;
-    void *ws_closure = a->ws_closure;
 
     /* This OS thread runs compiled March code outside the scheduler — force
      * atomic "local" refcounts so it doesn't race shared closures/constants. */
     march_rc_set_thread_concurrent(1);
 
     /* Switch fd back to blocking — WS send/recv use blocking syscalls. */
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (flags >= 0) fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+    int flags = fcntl(a->fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(a->fd, F_SETFL, flags & ~O_NONBLOCK);
 
-    march_ws_send_101(ws_value, a->key, a->key_len);
-    free(a->key);
+    ws_handler_body(a);
+    march_ws_tls_teardown(a->fd, a->tls);
     free(a);
-
-    void *ws_box;
-    void *ws_sock = march_ws_sock_new(ws_value, &ws_box);
-    call_closure1(ws_closure, ws_sock);
-    march_ws_sock_done(ws_box);
-
-    march_ws_tls_teardown(fd, tls);
     return NULL;
+}
+
+int march_ws_spawn_handler(int fd, march_tls_session_t *tls, void *ws_closure,
+                           char *key, size_t key_len) {
+    ws_upgrade_arg_t *targ = calloc(1, sizeof(*targ));
+    if (!targ) return -1;
+    targ->fd         = fd;
+    targ->tls        = tls;
+    targ->ws_value   = march_ws_sock_value(fd, tls);
+    targ->ws_closure = ws_closure;
+    targ->key        = key;
+    targ->key_len    = key_len;
+    if (!march_ws_os_threads()) {
+        /* march_sched_spawn may be called from a thread that is not a
+         * scheduler (this event-loop thread, a pool worker): it then pushes
+         * onto the global run queue under its mutex and wakes an idle
+         * scheduler, and gives the proc the schedulers' signal mask
+         * (sched_spawn_common). */
+        ws_live_add(targ);
+        if (march_sched_spawn(ws_handler_task, targ)) return 0;
+        ws_live_remove(targ);
+    } else {
+        pthread_t tid;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        int rc = pthread_create(&tid, &attr, ws_handler_thread, targ);
+        pthread_attr_destroy(&attr);
+        if (rc == 0) return 0;
+    }
+    free(targ);
+    return -1;
 }
 
 /* ── Platform event API selection ─────────────────────────────────────── */
@@ -456,7 +601,7 @@ static void detach_conn(int evfd, conn_state_t *c) {
 #elif EVLOOP_USE_EPOLL
     epoll_ctl(evfd, EPOLL_CTL_DEL, c->fd, NULL);
 #endif
-    /* Do NOT close c->fd — the WebSocket thread takes ownership (through a
+    /* Do NOT close c->fd — the WebSocket handler takes ownership (through a
      * box of its own); this connection's Conns no longer reach it. */
     march_http_conn_sock_handoff(c->sock);
     c->sock = NULL;
@@ -465,9 +610,10 @@ static void detach_conn(int evfd, conn_state_t *c) {
     conn_state_free(c);
 }
 
-/* Hand an upgraded connection to a WebSocket handler thread: the loop
- * forgets it (the TLS session stays registered under the fd, now in
- * WebSocket mode) and the thread sends the 101 and runs the handler. */
+/* Hand an upgraded connection to its WebSocket handler (a green thread, or
+ * an OS thread under MARCH_WS_OS_THREADS=1; march_ws_spawn_handler): the
+ * loop forgets it (the TLS session stays registered under the fd, now in
+ * WebSocket mode) and the handler sends the 101 and runs the closure. */
 static void evloop_ws_handoff(int evfd, conn_state_t *c) {
     int   fd  = c->fd;
     march_tls_session_t *tls = c->tls;
@@ -480,23 +626,7 @@ static void evloop_ws_handoff(int evfd, conn_state_t *c) {
     c->ws_pending = 0;
     detach_conn(evfd, c);
     if (tls) mts_ws_begin(tls);
-    ws_upgrade_arg_t *targ = malloc(sizeof(*targ));
-    if (targ) {
-        targ->fd         = fd;
-        targ->tls        = tls;
-        targ->ws_value   = march_ws_sock_value(fd, tls);
-        targ->ws_closure = clo;
-        targ->key        = key;
-        targ->key_len    = klen;
-        pthread_t tid;
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        int rc = pthread_create(&tid, &attr, ws_handler_thread, targ);
-        pthread_attr_destroy(&attr);
-        if (rc == 0) return;
-        free(targ);
-    }
+    if (march_ws_spawn_handler(fd, tls, clo, key, klen) == 0) return;
     free(key);
     march_decrc(clo);
     march_ws_tls_teardown(fd, tls);
@@ -680,17 +810,17 @@ static void handle_read(int evfd, conn_state_t *c) {
                 break;
             }
 
-            /* WebSocket upgrade: complete the HTTP 101 handshake and hand
-             * the fd off to a dedicated blocking thread that runs the
-             * March WS handler closure.  The event-loop thread retains no
-             * reference to the fd after this point. */
+            /* WebSocket upgrade: hand the fd off to the handler that sends
+             * the 101 and runs the March WS closure (evloop_ws_handoff).
+             * The event-loop thread retains no reference to the fd after
+             * this point. */
             char    *rc_p        = (char *)result_conn;
             void    *upgrade_val = *(void **)(rc_p + 112);
             int32_t  upgrade_tag = *(int32_t *)((char *)upgrade_val + 8);
             if (upgrade_tag == 1) {
-                /* WebSocket upgrade. The handler runs on its own thread with
-                 * the fd; this loop thread never waits on the client: the
-                 * 101 is sent from the handler thread, and over TLS the
+                /* WebSocket upgrade. The handler runs on its own green
+                 * thread with the fd; this loop thread never waits on the
+                 * client: the 101 is sent from the handler, and over TLS the
                  * batch's earlier responses drain first through the normal
                  * write phase (ws_pending, finished in handle_write). */
                 void *ws_closure = *(void **)((char *)upgrade_val + 16);
@@ -712,7 +842,7 @@ static void handle_read(int evfd, conn_state_t *c) {
                 }
                 memcpy(c->ws_key, ws_key->data, (size_t)ws_key->len);
                 c->ws_key_len = (size_t)ws_key->len;
-                /* The WS thread's call consumes one closure reference; the
+                /* The WS handler's call consumes one closure reference; the
                  * result's `upgrade` field owns another, released with the
                  * result just below. */
                 march_incrc(ws_closure);
@@ -1144,6 +1274,9 @@ void march_evloop_server_listen(int port, void *pipeline) {
      * started on the scheduler -- Task.async, an actor call -- ever ran
      * (see march_sched_join_threads). */
     march_sched_join_threads(threads, started);
+    /* The loops are gone; end the WebSocket handlers still parked on their
+     * sockets, or the program would not exit until every client left. */
+    march_ws_wake_all();
 
     free(threads);
     fprintf(stderr, "march: event-loop server stopped\n");

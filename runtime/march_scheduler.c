@@ -4895,8 +4895,8 @@ static void march_preempt_signal_handler(int sig, siginfo_t *si, void *uctx) {
 /* ── fd readiness: park a green thread on a socket ────────────────────────
  *
  * One kqueue/epoll fd for the process (g_fdwait_fd), armed ONE-SHOT per wait,
- * and a list of waiters (g_fdwait_head) keyed by fd.  The preempt daemon
- * drains the poller every quantum (fdwait_service) and wakes the waiters
+ * and the waiters on each fd (g_fdwait_tab, a list per fd, indexed by fd).
+ * The preempt daemon drains the poller every quantum (fdwait_service) and wakes the waiters
  * whose fd fired; the waiter itself removes its entry when it returns, for
  * any reason.
  *
@@ -4936,8 +4936,40 @@ typedef struct fdwait_ent {
 } fdwait_ent;
 
 static pthread_mutex_t  g_fdwait_mu   = PTHREAD_MUTEX_INITIALIZER;
-static fdwait_ent      *g_fdwait_head = NULL;
 static int              g_fdwait_fd   = -1;    /* kqueue()/epoll_create1(), lazily */
+
+/* The waiters, under g_fdwait_mu: g_fdwait_tab[fd] lists the entries on fd
+ * (usually one).  Indexed by fd, not one global list: with a parked green
+ * thread per socket (a WebSocket server holds thousands) every event, every
+ * registration and every removal walked the whole list, which made a burst
+ * of N wake-ups cost O(N^2) under this one mutex -- 6000 WebSockets took
+ * 19 s to echo one frame each, 12000 timed out.  Grown on demand, never
+ * shrunk (one pointer per descriptor number ever waited on). */
+static fdwait_ent     **g_fdwait_tab     = NULL;
+static int              g_fdwait_tab_cap = 0;
+
+/* Under g_fdwait_mu.  The list of waiters on [fd] (NULL when none). */
+static inline fdwait_ent *fdwait_bucket(int fd) {
+    return (fd >= 0 && fd < g_fdwait_tab_cap) ? g_fdwait_tab[fd] : NULL;
+}
+
+/* Under g_fdwait_mu.  Add [e] to its fd's list: 0, or -1 (errno set). */
+static int fdwait_insert(fdwait_ent *e) {
+    int fd = e->fd;
+    if (fd < 0) { errno = EBADF; return -1; }
+    if (fd >= g_fdwait_tab_cap) {
+        int cap = g_fdwait_tab_cap ? g_fdwait_tab_cap : 1024;
+        while (cap <= fd) cap *= 2;
+        fdwait_ent **t = (fdwait_ent **)realloc(g_fdwait_tab, (size_t)cap * sizeof *t);
+        if (!t) { errno = ENOMEM; return -1; }
+        memset(t + g_fdwait_tab_cap, 0, (size_t)(cap - g_fdwait_tab_cap) * sizeof *t);
+        g_fdwait_tab = t;
+        g_fdwait_tab_cap = cap;
+    }
+    e->next = g_fdwait_tab[fd];
+    g_fdwait_tab[fd] = e;
+    return 0;
+}
 
 /* Descriptors whose waits are cancelled (march_sched_fdwait_cancel), under
  * g_fdwait_mu.  Small: an entry lives from a handle's close until its last
@@ -4978,7 +5010,7 @@ void march_sched_fdwait_cancel(int fd) {
         }
     }
     /* Rule 1 above: wake under the mutex, so no entry can leave meanwhile. */
-    for (fdwait_ent *e = g_fdwait_head; e; e = e->next) {
+    for (fdwait_ent *e = fdwait_bucket(fd); e; e = e->next) {
         if (e->fd != fd || e->done) continue;
         e->done = 1;
         e->cancelled = 1;
@@ -5044,11 +5076,11 @@ static int fdwait_arm(int fd, int want_write) {
  * waiter still on it, or drop the fd from the poller entirely so a reused
  * number can never carry a stale registration. */
 static void fdwait_remove(fdwait_ent *ent) {
-    fdwait_ent **pp = &g_fdwait_head;
+    if (ent->fd < 0 || ent->fd >= g_fdwait_tab_cap) return;   /* never inserted */
+    fdwait_ent **pp = &g_fdwait_tab[ent->fd];
     while (*pp && *pp != ent) pp = &(*pp)->next;
     if (*pp) *pp = ent->next;
-    fdwait_ent *other = g_fdwait_head;
-    while (other && other->fd != ent->fd) other = other->next;
+    fdwait_ent *other = g_fdwait_tab[ent->fd];
     if (other) { (void)fdwait_arm(other->fd, other->want_write); return; }
 #if defined(MARCH_FDWAIT_KQUEUE)
     struct kevent evs[2];
@@ -5106,7 +5138,7 @@ static void fdwait_service_ex(int block) {
 #endif
         pthread_mutex_lock(&g_fdwait_mu);
         for (int i = 0; i < n; i++) {
-            for (fdwait_ent *e = g_fdwait_head; e; e = e->next) {
+            for (fdwait_ent *e = fdwait_bucket(fds[i]); e; e = e->next) {
                 if (e->fd != fds[i] || e->done) continue;
                 if (writes[i] >= 0 && e->want_write != writes[i]) continue;
                 e->done = 1;
@@ -5263,8 +5295,12 @@ int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms) {
         pthread_mutex_unlock(&g_fdwait_mu);
         return fdwait_blocking(fd, want_write, deadline_ms);
     }
-    ent.next = g_fdwait_head;
-    g_fdwait_head = &ent;
+    if (fdwait_insert(&ent) < 0) {
+        int saved = errno;
+        pthread_mutex_unlock(&g_fdwait_mu);
+        errno = saved;
+        return MARCH_FDWAIT_ERROR;
+    }
     if (fdwait_arm(fd, want_write) < 0) {
         int saved = errno;
         fdwait_remove(&ent);
@@ -5356,11 +5392,10 @@ int march_sched_wait_fds(const int *fds, int n, int64_t deadline_ms) {
     for (int i = 0; i < n; i++) {
         ents[i].fd = fds[i]; ents[i].want_write = 0; ents[i].proc = p; ents[i].done = 0;
         ents[i].cancelled = 0;
-        ents[i].next = g_fdwait_head;
-        g_fdwait_head = &ents[i];
-        if (fdwait_arm(fds[i], 0) < 0) {
+        int bad = fdwait_insert(&ents[i]) < 0;
+        if (bad || fdwait_arm(fds[i], 0) < 0) {
             int saved = errno;
-            for (int j = 0; j <= i; j++) fdwait_remove(&ents[j]);
+            for (int j = 0; j < i + !bad; j++) fdwait_remove(&ents[j]);
             pthread_mutex_unlock(&g_fdwait_mu);
             errno = saved;
             return MARCH_FDWAIT_ERROR;
