@@ -26,3 +26,14 @@ val emit_html_escape_ctx_static :
 val emit_html_escape_ctx_dynamic :
   emit_atom:(Llvm_ctx.ctx -> Tir.atom -> string * string) ->
   Llvm_ctx.ctx -> Tir.atom -> Tir.atom -> string * string
+
+(** Body of the `html_hole` arm for a compile-time escaper id: an IOList
+    result, sharing a nested IOList in HTML context. *)
+val emit_html_hole_static :
+  emit_atom:(Llvm_ctx.ctx -> Tir.atom -> string * string) ->
+  Llvm_ctx.ctx -> int -> Tir.atom -> string * string
+
+(** Body of the `html_hole` arm for a runtime escaper id. *)
+val emit_html_hole_dynamic :
+  emit_atom:(Llvm_ctx.ctx -> Tir.atom -> string * string) ->
+  Llvm_ctx.ctx -> Tir.atom -> Tir.atom -> string * string

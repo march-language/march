@@ -104,6 +104,11 @@ static inline int32_t march_bytes_type_id(void) {
 void   *march_html_auto_escape_dyn(void *v);
 /* Same decision under a context escaper id (march_extras.c). */
 void   *march_html_escape_ctx_dyn(int64_t escaper_id, void *v);
+/* `~H` hole returning an IOList (html_hole): shares a nested IOList in HTML
+ * context, otherwise escapes and wraps (march_extras.c). */
+void   *march_html_hole_dyn(int64_t escaper_id, void *v);
+/* IOList.Str(s), taking ownership of [s] (march_extras.c). */
+void   *march_iolist_leaf(void *s);
 /* Installed by march_ctor_table_ensure: renders a heap cell by its header
  * type id, or returns NULL when the id is unknown/ambiguous.  NULL until a
  * descriptor is registered, so the WASM runtime and binaries with no erased

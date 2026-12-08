@@ -1,0 +1,5 @@
+<html><body><main><ul><li class="x">1 &amp; <b>a&lt;b</b></li><li class="x">2 &amp; <b>a&lt;b</b></li></ul></main></body></html>
+byte-identical: true
+IOList hole allocates 2 fewer objects than a String hole: true
+5000 nested renders, 840000 bytes, leaked nothing: true
+partial intact after its layout was freed: true

@@ -267,3 +267,47 @@ let emit_html_escape_ctx_dynamic ~emit_atom ctx (idx : Tir.atom)
     if owned then emit_decrc ctx v;
     ("ptr", r)
 
+
+(** Body of the `html_hole` arm for a COMPILE-TIME escaper id: the hole form
+    the ~H desugar emits, which returns an IOList rather than a String.
+
+    A nested IOList partial in HTML context is already-safe markup, and
+    [emit_html_escape_ctx_static] would flatten it into a fresh String only
+    for the template to wrap that String back up as a leaf: a full copy of
+    the partial per enclosing template, so a layout copied the whole page.
+    Here it is handed back as the hole's IOList instead.  The argument is
+    borrowed (Borrow's extern_borrow_table), so the shared cell gets a
+    reference of its own.  Every other value takes exactly the String path
+    [emit_html_escape_ctx_static] takes and is wrapped as one leaf, so the
+    escaping and trust decisions stay in one place. *)
+let emit_html_hole_static ~emit_atom ctx (id : int) (a : Tir.atom)
+  : string * string =
+  match atom_tir_ty a with
+  | Tir.TCon ("IOList", _) when id = 0 (* Context.escaper_id EscHtml *) ->
+    let (actual_ty, v) = emit_atom ctx a in
+    let v = coerce ctx actual_ty v "ptr" in
+    emit_incrc ctx v;
+    ("ptr", v)
+  | Tir.TVar _ when ctx.shape_meta ->
+    let (actual_ty, v) = emit_atom ctx a in
+    let v = coerce ctx actual_ty v "ptr" in
+    Llvm_ctor_desc.emit_ensure ctx;
+    let r = fresh ctx "holedyn" in
+    emit ctx
+      (Printf.sprintf "%s = call ptr @march_html_hole_dyn(i64 %d, ptr %s)" r id v);
+    ("ptr", r)
+  | _ ->
+    let (_, s) = emit_html_escape_ctx_static ~emit_atom ctx id a in
+    let r = fresh ctx "hole" in
+    emit ctx (Printf.sprintf "%s = call ptr @march_iolist_leaf(ptr %s)" r s);
+    ("ptr", r)
+
+(** Body of the `html_hole` arm for a RUNTIME escaper id.  The desugar always
+    emits a literal id; this keeps a hand-written call correct: the String
+    path of [emit_html_escape_ctx_dynamic], wrapped as one leaf. *)
+let emit_html_hole_dynamic ~emit_atom ctx (idx : Tir.atom) (a : Tir.atom)
+  : string * string =
+  let (_, s) = emit_html_escape_ctx_dynamic ~emit_atom ctx idx a in
+  let r = fresh ctx "holed" in
+  emit ctx (Printf.sprintf "%s = call ptr @march_iolist_leaf(ptr %s)" r s);
+  ("ptr", r)
