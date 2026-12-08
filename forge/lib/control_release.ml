@@ -203,10 +203,16 @@ let serve_recorder ~listener ~(old : Cmd_deploy_hot.manifest) ~(manifest : Cmd_d
     [old_manifest_path] says runs: BEGIN_BATCH, one ACTIVATE per changed
     function (each wrapped in the release [seq]), COMMIT_BATCH. Everything
     [forge deploy hot] would check on a node it checks here, from the
-    baseline manifest; an error names what it refused. *)
+    baseline manifest; an error names what it refused.
+
+    [new_slots] (default true): the release registers the functions the
+    nodes have no slot for, as [forge deploy hot] does ([Cmd_deploy_hot.run]);
+    false is --no-new-slots. The recorder never refuses a registration, so a
+    node that does ([ERR slot_limit]) halts the release step on itself: the
+    lines are relayed as recorded, with no per-node retry (design D10). *)
 let record_hot ~(dir : string) ~(seq : int) ~(sk : bytes) ~(pubkey : string) ~(old_manifest_path : string)
     ~(manifest : Cmd_deploy_hot.manifest) ~(so_path : string) ?(old_schemas_path = "") ?(new_schemas_path = "")
-    ?(entry_path = "") ?(grant_caps = []) () : (string list, string) result =
+    ?(entry_path = "") ?(grant_caps = []) ?(new_slots = true) () : (string list, string) result =
   let* old =
     if old_manifest_path <> "" && Sys.file_exists old_manifest_path then Cmd_deploy_hot.parse_manifest old_manifest_path
     else Error "there is no record of what the nodes run (no baseline manifest): the first deploy of a build goes through the process backend"
@@ -235,7 +241,7 @@ let record_hot ~(dir : string) ~(seq : int) ~(sk : bytes) ~(pubkey : string) ~(o
     let r =
       try
         Cmd_deploy_hot.run ~tunnel:false ~ssh_host:"release" ~remote_socket:sock ~signing_pubkey:pubkey ~sk ~manifest
-          ~so_path ~old_schemas_path ~new_schemas_path ~entry_path ~old_manifest_path ~provided_epoch:1 ~grant_caps ()
+          ~so_path ~old_schemas_path ~new_schemas_path ~entry_path ~old_manifest_path ~provided_epoch:1 ~grant_caps ~new_slots ()
       with Failure m -> Error m | Unix.Unix_error (e, _, _) -> Error (Unix.error_message e)
     in
     ignore (Unix.waitpid [] pid);

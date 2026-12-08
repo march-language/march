@@ -21,6 +21,24 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **The reload socket answers `SLOTS`; `forge hot-reload status` and `forge deploy --plan` show
+  the dispatch table's fill, and a nearly full table plans a compaction.** `SLOTS` reports
+  `base`, `added`, `max`, `slot_bytes` and `images`; forge prints `Slots: 412 base, 37 added; 90
+  patch images mapped` under "Patch stack:" (and per node in the plan's section 6, over ssh).
+  When `added * 10 >= max * 9` on a node, the plan rebuilds that build's base image like
+  `--compact`, so the added slots are folded back into the base table. An older server's
+  `ERR unknown_command` simply shows no line.
+
+- **`forge deploy hot` registers functions that are new since the server's last restart.**
+  A new slot function the patch declares gets its own dispatch slot at deploy
+  (`registering N new function(s): ...`), and its running callers are redeployed with it; it no
+  longer needs a restart or ships only inside its callers. `--no-new-slots` (on `forge deploy hot`
+  and `forge deploy`) keeps the old carrier path. A node whose slot table is full
+  (`ERR slot_limit`) or out of memory (`ERR slot_alloc`) changes nothing, and forge retries it on
+  the carrier path and suggests `forge deploy --compact`; through the control plane the release
+  step halts with that advice. A deploy that activates more than 256 functions (one batch) is
+  refused before anything is sent.
+
 - **`HttpServer.max_request_bytes(server, n)`**: the most one request (request line,
   headers and body) may take, default 32 MiB as before; `MARCH_HTTP_MAX_REQUEST_BYTES`
   overrides it at run time. It is enforced before any plug, on every route: a request
@@ -36,7 +54,35 @@ git log is authoritative for exact commits.
   audit trail. Plain `append` is unchanged in cost; fsync on every call is a device flush, so it
   stays opt-in.
 
+### Changed
+
+- **`forge deploy --plan` treats a new function as a hot patch.** A new slot function with no
+  slotted caller no longer forces a restart (its `added:` line reads `registered at deploy`;
+  an added function without a dispatch slot is listed apart, as shipping inside its callers);
+  `--no-new-slots`, or a manifest old enough to deploy without ACTIVATE7, keeps the old rule. A build that activates more than one batch (256
+  functions) is planned as a restart, with the reason.
+- **Hot-reload ABI 6: a patch image re-resolves its slot ids by name on request.** A
+  `--compile-so --hot-reload` image now exports `__march_hcr_resolve` and reads its slot-id
+  cells atomically, the groundwork for registering a new function's dispatch slot at deploy.
+  Nodes need one restart on a base built by this toolchain before they accept its hot patches;
+  forge's preflight refuses the deploy with that advice until then.
+
+### Documentation
+
+- **Hot code reload: new functions, and what still needs a restart.** `docs/hot-code-reload.md`
+  gains "Functions new since the last restart" and "What still needs a restart", and its limitations
+  list now covers private copies in earlier images, one-host pools, and `--no-new-slots` on the
+  cluster backend.
+
 ### Fixed
+
+- **Hot deploys of functions with names longer than 255 characters.** The reload server read a
+  name into a 256-byte buffer, so a deploy naming a longer one (generated names in large
+  programs run to 500 characters) failed with a misleading `ERR bad_cas_hash` or
+  `ERR bad_format`, and a reply line too long for its buffer lost its newline and merged with
+  the next. Names up to 4095 characters now work through every activation verb, a batch,
+  restart replay, `VERSIONS`, `VERSIONS_DETAIL` and `ABI_QUERY`; a longer one is refused with
+  `ERR name_too_long`. `WHICH` and `SOURCE` on the observe socket take names up to 2047.
 
 - **A closure handed to `__try_call_val` (or `__try_call`) releases what it captured.** The
   thunk's environment was treated as not owning its captures, although each one had been given a

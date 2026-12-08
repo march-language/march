@@ -199,7 +199,8 @@ enum { SLOT_ORDER = 1, SLOT_MANY, SLOT_DRAIN, SLOT_DRAIN_FMT, SLOT_BUSY,
        SLOT_HOLD, SLOT_EARLY, SLOT_CONVERT, SLOT_FULL, SLOT_HARD, SLOT_DEATH,
        SLOT_TASKS, SLOT_ORIGIN, SLOT_CHILD, SLOT_SPAWNER,
        SLOT_NESTED, SLOT_SPAWNOLD, SLOT_PLAINDEPLOY, SLOT_STOP, SLOT_STOP_CALLBACK,
-       SLOT_CHAIN, SLOT_CHAIN_GAP, N_SLOTS };
+       SLOT_CHAIN, SLOT_CHAIN_GAP, SLOT_BORN_KNOWN, SLOT_BORN_WAIT,
+       SLOT_BORN_LIMIT, N_SLOTS };
 #define N_MANY 2100   /* > the old 2048-entry snapshot cap */
 
 static void reset(void) {
@@ -1034,6 +1035,214 @@ static void test_stop_migration(void) {
           "migrated actor runs latest independent callback once");
 }
 
+/* ── An activation registers the functions it introduces ─────────────────
+ * (specs/plans/2026-12-07-hcr-runtime-slot-registration-plan.md, Task 3:
+ * D3, D4, D10.)  A born unit (born_name set) gets a reserved slot, its
+ * first version at ring epoch 0, then its name; a refusal changes nothing. */
+static void born_fn(void) {}
+static void born_fn2(void) {}
+static int g_resolved;
+static void count_resolve(void) { g_resolved++; }
+static void *born_migrate(void *old) { return old; }
+static void born_stop(void *actor) { (void)actor; }
+
+static march_hcr_unit born_unit(const char *name, void *fn) {
+    march_hcr_unit u = { .fn = fn, .impl_hash = "born1", .kind = MARCH_NATIVE,
+                         .ring_idx = -1, .born_name = name };
+    return u;
+}
+
+static void test_activate_registers_born_unit(void) {
+    printf("-- an activation registers its born units --\n");
+    g_resolved = 0;
+    uint32_t count0 = march_dispatch_count();
+    march_hcr_unit u[3] = {
+        { .slot = SLOT_BORN_KNOWN, .fn = (void *)v2_dispatch, .impl_hash = "known2",
+          .kind = MARCH_NATIVE, .ring_idx = -1, .resolve_fn = count_resolve },
+        born_unit("New.f", (void *)born_fn),
+        born_unit("New.f2", (void *)born_fn2) };
+    u[1].resolve_fn = count_resolve;   /* one image: one resolve function */
+    u[2].resolve_fn = count_resolve;
+    int e = march_hcr_activate(u, 3, 0, 0, 0, NULL);
+    CHECK(e > 0, "the activation succeeds");
+    uint32_t id = 0, id2 = 0;
+    CHECK(march_dispatch_name_to_id("New.f", &id) && id >= march_dispatch_base_count(),
+          "New.f is findable at an id past base_count");
+    CHECK(march_dispatch_name_to_id("New.f2", &id2) && id2 == id + 1,
+          "New.f2 at the next id");
+    CHECK(u[1].slot == id && u[2].slot == id2, "the units' slots are filled in");
+    CHECK(march_dispatch_count() == count0 + 2, "count grew by the two born units");
+    CHECK(march_dispatch_epoch(id, march_dispatch_current(id)) == 0,
+          "the first version is at ring epoch 0");
+    CHECK(e > 0 && march_dispatch_born_epoch(id) == (uint32_t)e,
+          "born_epoch is the activation's epoch");
+    CHECK(e > 0 && march_dispatch_display_epoch(id, march_dispatch_current(id)) == (uint32_t)e,
+          "and is the displayed epoch");
+    const char *bh = march_dispatch_baseline_hash(id);
+    CHECK(bh && bh[0] == '\0', "a born slot has no baseline hash");
+    uint32_t v = 99;
+    CHECK(march_dispatch_enter(id, &v) == (void *)born_fn, "enter reaches the born fn");
+    march_dispatch_leave(id, v);
+    CHECK(g_resolved == 1, "the image's resolve function ran once");
+    CHECK(strcmp(march_dispatch_impl_hash(SLOT_BORN_KNOWN,
+                                          march_dispatch_current(SLOT_BORN_KNOWN)),
+                 "known2") == 0, "the known unit was committed too");
+}
+
+static void test_born_unit_keeps_its_setup(void) {
+    printf("-- a born unit's on_stop and handle --\n");
+    march_hcr_unit b = born_unit("New.g", (void *)born_fn);
+    b.on_stop_fn = born_stop;
+    b.handle = (void *)(uintptr_t)0x4a11;   /* never dlclose'd: retained */
+    CHECK(march_hcr_activate(&b, 1, 0, 0, 0, NULL) > 0, "born New.g");
+    uint32_t id = 0;
+    CHECK(march_dispatch_name_to_id("New.g", &id), "New.g registered");
+    CHECK(march_dispatch_on_stop(id, march_dispatch_current(id)) == born_stop,
+          "the first version carries the unit's on_stop");
+    march_hcr_unit k = { .slot = id, .fn = (void *)born_fn2, .impl_hash = "g2",
+                         .kind = MARCH_NATIVE, .ring_idx = -1 };
+    CHECK(march_hcr_activate(&k, 1, 0, 0, 0, NULL) > 0, "a second deploy of the now-known slot");
+    CHECK(march_dispatch_current(id) == (uint32_t)k.ring_idx, "the second version is current");
+    CHECK(march_dispatch_on_stop(id, march_dispatch_current(id)) == born_stop,
+          "on_stop is copied forward from the first version");
+}
+
+static void test_born_units_skip_prechecks(void) {
+    printf("-- a batch of only born units, with live non-HCR actors --\n");
+    reset();
+    atomic_store(&g_gate_open, 1);
+    atomic_store(&g_plain_handled, 0);
+    /* A regular actor (no dispatch slot: meta dispatch id 0) with an on_stop
+     * registered: what hcr_snapshot(0) would find for a unit whose slot is
+     * still 0. */
+    int64_t *clo = (int64_t *)march_alloc(24);
+    void (*fnp)(void *, void *, void *) = plain_apply;
+    memcpy(&clo[2], &fnp, sizeof fnp);
+    static int64_t stop_clo[] = {INT64_MAX, 0, 0};
+    stop_clo[2] = (int64_t)(uintptr_t)old_stop;
+    march_register_actor_on_stop(clo, stop_clo);
+    int64_t *a = (int64_t *)march_alloc(48);
+    a[2] = (int64_t)(uintptr_t)clo;
+    a[3] = 1;
+    int64_t *st = (int64_t *)march_alloc(24);
+    a[4] = (int64_t)(uintptr_t)st;
+    march_spawn(a);
+    send(a, MSG_INC);
+    wait_until(&g_plain_handled, 1, 3000);
+    march_hcr_unit b[2] = { born_unit("New.h", (void *)born_fn),
+                            born_unit("New.h2", (void *)born_fn2) };
+    /* A state change with a migration and no on_stop: refused for a known
+     * slot that has actors with on_stop callbacks; a born slot has none. */
+    b[0].state_changed = 1; b[0].migrate_fn = born_migrate;
+    int e = march_hcr_activate(b, 2, 0, 0, 0, NULL);
+    CHECK(e > 0, "activates (no MARCH_HCR_ERROR from the on_stop pre-check)");
+    uint32_t id = 0;
+    CHECK(march_dispatch_name_to_id("New.h", &id) && id == b[0].slot, "New.h registered");
+    send(a, MSG_INC);
+    wait_until(&g_plain_handled, 2, 3000);
+    sleep_ms(20);
+    /* It does get the deploy's epoch marker, as every live actor does
+     * (test_non_hcr_actor_advances); a slot-0 actor never runs a state
+     * migration, so the born unit's migrate_fn cannot reach it either way. */
+    CHECK(atomic_load(&g_plain_handled) == 2, "the regular actor still runs");
+    march_kill(a);
+}
+
+static void test_wait_registers_nothing(void) {
+    printf("-- an activation that waits registers nothing --\n");
+    /* Fill the known slot's ring (baseline + two more) and pin every version:
+     * no ring version is free or reclaimable, so the activation waits. */
+    CHECK(march_dispatch_publish(SLOT_BORN_WAIT, (void *)v1_dispatch, "w-b", NULL, MARCH_NATIVE) >= 0
+          && march_dispatch_publish(SLOT_BORN_WAIT, (void *)v1_dispatch, "w-c", NULL, MARCH_NATIVE) >= 0,
+          "ring filled");
+    uint32_t pinned[MARCH_MAX_LIVE_VERSIONS];
+    for (uint32_t i = 0; i < MARCH_MAX_LIVE_VERSIONS; i++)
+        CHECK(march_dispatch_enter_version(SLOT_BORN_WAIT, i, &pinned[i]) != NULL,
+              "version pinned");
+    uint32_t count0 = march_dispatch_count(), epoch0 = march_epoch_current();
+    march_hcr_unit u[2] = {
+        { .slot = SLOT_BORN_WAIT, .fn = (void *)v2_dispatch, .impl_hash = "wait2",
+          .kind = MARCH_NATIVE, .ring_idx = -1 },
+        born_unit("New.w", (void *)born_fn) };
+    march_hcr_wait w;
+    CHECK(march_hcr_activate(u, 2, 0, 0, 0, &w) == MARCH_HCR_WAIT, "the activation waits");
+    uint32_t id = 0;
+    CHECK(march_dispatch_count() == count0, "count is unchanged");
+    CHECK(!march_dispatch_name_to_id("New.w", &id), "New.w is not findable");
+    CHECK(march_epoch_current() == epoch0, "the epoch is unchanged");
+    for (uint32_t i = 0; i < MARCH_MAX_LIVE_VERSIONS; i++)
+        march_dispatch_leave(SLOT_BORN_WAIT, pinned[i]);
+    u[1].slot = 0;
+    int e = march_hcr_activate(u, 2, 0, 0, 0, NULL);
+    CHECK(e > 0, "after the pins are released it activates");
+    CHECK(march_dispatch_name_to_id("New.w", &id) && id == count0, "New.w registered at the next id");
+    CHECK(march_dispatch_epoch(id, march_dispatch_current(id)) == 0, "at ring epoch 0");
+    CHECK(e > 0 && march_dispatch_born_epoch(id) == (uint32_t)e, "born at the retry's epoch");
+}
+
+static void test_slot_limit_registers_nothing(void) {
+    printf("-- an activation past the slot limit registers nothing --\n");
+    uint32_t count0 = march_dispatch_count(), epoch0 = march_epoch_current();
+    uint32_t cur0 = march_dispatch_current(SLOT_BORN_LIMIT);
+    march_dispatch_set_max_slots_for_test(march_dispatch_base_count());
+    march_hcr_unit u[2] = {
+        { .slot = SLOT_BORN_LIMIT, .fn = (void *)v2_dispatch, .impl_hash = "limit2",
+          .kind = MARCH_NATIVE, .ring_idx = -1 },
+        born_unit("New.l", (void *)born_fn) };
+    CHECK(march_hcr_activate(u, 2, 0, 0, 0, NULL) == MARCH_HCR_SLOT_LIMIT,
+          "the activation answers MARCH_HCR_SLOT_LIMIT");
+    march_dispatch_set_max_slots_for_test(0);
+    int staged = 0;
+    for (uint32_t i = 0; i < MARCH_MAX_LIVE_VERSIONS; i++) {
+        const char *h = march_dispatch_impl_hash(SLOT_BORN_LIMIT, i);
+        if (h && strcmp(h, "limit2") == 0) staged = 1;
+    }
+    CHECK(!staged, "the known unit's slot has no staged version");
+    CHECK(march_dispatch_current(SLOT_BORN_LIMIT) == cur0, "its current version is unchanged");
+    CHECK(march_dispatch_count() == count0, "count is unchanged");
+    uint32_t id = 0;
+    CHECK(!march_dispatch_name_to_id("New.l", &id), "New.l is not findable");
+    CHECK(march_epoch_current() == epoch0, "the epoch is unchanged");
+}
+
+/* Step 0 refuses a born unit whose name is already registered, and two born
+ * units with one name, before anything changes: no count growth, no epoch,
+ * no staged version on the known unit's slot. */
+static void test_born_name_guard(void) {
+    printf("-- a born unit with a known or repeated name is refused --\n");
+    uint32_t known = 0;
+    CHECK(march_dispatch_name_to_id("New.f", &known), "New.f was registered earlier");
+    uint32_t count0 = march_dispatch_count(), epoch0 = march_epoch_current();
+    uint32_t cur0 = march_dispatch_current(SLOT_BORN_LIMIT);
+    march_hcr_unit u[2] = {
+        { .slot = SLOT_BORN_LIMIT, .fn = (void *)v2_dispatch, .impl_hash = "guard2",
+          .kind = MARCH_NATIVE, .ring_idx = -1 },
+        born_unit("New.f", (void *)born_fn2) };
+    CHECK(march_hcr_activate(u, 2, 0, 0, 0, NULL) == MARCH_HCR_ERROR,
+          "a born unit naming a registered function is refused");
+    march_hcr_unit d[3] = {
+        { .slot = SLOT_BORN_LIMIT, .fn = (void *)v2_dispatch, .impl_hash = "guard2",
+          .kind = MARCH_NATIVE, .ring_idx = -1 },
+        born_unit("New.dup", (void *)born_fn),
+        born_unit("New.dup", (void *)born_fn2) };
+    CHECK(march_hcr_activate(d, 3, 0, 0, 0, NULL) == MARCH_HCR_ERROR,
+          "two born units with one name are refused");
+    int staged = 0;
+    for (uint32_t i = 0; i < MARCH_MAX_LIVE_VERSIONS; i++) {
+        const char *h = march_dispatch_impl_hash(SLOT_BORN_LIMIT, i);
+        if (h && strcmp(h, "guard2") == 0) staged = 1;
+    }
+    CHECK(!staged, "the known unit's slot has no staged version");
+    CHECK(march_dispatch_current(SLOT_BORN_LIMIT) == cur0, "its current version is unchanged");
+    CHECK(march_dispatch_count() == count0, "count is unchanged");
+    uint32_t id = 0;
+    CHECK(!march_dispatch_name_to_id("New.dup", &id), "New.dup is not findable");
+    CHECK(march_dispatch_name_to_id("New.f", &id) && id == known, "New.f keeps its slot");
+    CHECK(march_dispatch_enter(known, &id) == (void *)born_fn, "New.f still reaches its fn");
+    march_dispatch_leave(known, id);
+    CHECK(march_epoch_current() == epoch0, "the epoch is unchanged");
+}
+
 static void test_main(void) {
     /* This C harness is an external deployment controller, not compiled
      * March user code. Its fresh actors/sends intentionally follow current. */
@@ -1059,6 +1268,12 @@ static void test_main(void) {
     test_spawn_hold_precedes_marker();
     test_dead_held_actor_releases_pin();
     test_dead_actor_releases_pins();
+    test_activate_registers_born_unit();
+    test_born_unit_keeps_its_setup();
+    test_born_units_skip_prechecks();
+    test_wait_registers_nothing();
+    test_slot_limit_registers_nothing();
+    test_born_name_guard();
     march_hcr_counters c; march_hcr_counters_get(&c);
     printf("-- counters: deferred=%lld converted=%lld dropped=%lld killed=%lld "
            "advances=%lld early=%lld forced=%lld lost=%lld --\n",
@@ -1110,7 +1325,8 @@ static void register_slots(void) {
         "Early_dispatch", "Convert_dispatch", "Full_dispatch",
         "Hard_dispatch", "Death_dispatch", "Tasks_dispatch", "Origin_dispatch", "Child_dispatch", "Spawner_dispatch",
         "Nested_dispatch", "SpawnOld_dispatch", "PlainDeploy_dispatch", "Stop_dispatch", "Stop_on_stop",
-        "Chain_dispatch", "ChainGap_dispatch" };
+        "Chain_dispatch", "ChainGap_dispatch", "BornKnown.f", "BornWait.f",
+        "BornLimit.f" };
     march_dispatch_init(N_SLOTS);
     for (uint32_t i = 1; i < N_SLOTS; i++) {
         march_dispatch_register_name(i, names[i]);

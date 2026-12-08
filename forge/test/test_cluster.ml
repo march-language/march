@@ -33,9 +33,14 @@ let test_msgpack_forms () =
   Alcotest.(check string) "bin8" "c4020102" (h (Cmd_cluster.Bin "\x01\x02"));
   Alcotest.(check string) "fixarray" "920102" (h (Cmd_cluster.Arr [Cmd_cluster.Int 1; Cmd_cluster.Int 2]))
 
+(* Short root on purpose: record_hot binds a unix socket under this directory, and a socket
+   path is capped near 104 bytes. macOS's $TMPDIR (/var/folders/...), under dune's action dir,
+   already passes that (ENAMETOOLONG on the macOS CI leg), so prefer /tmp when it exists. *)
 let with_tmpdir f =
-  let d = Filename.concat (Filename.get_temp_dir_name ())
-      (Printf.sprintf "forge-cluster-%d-%d" (Unix.getpid ()) (Random.bits ())) in
+  let root = if Sys.file_exists "/tmp" && Sys.is_directory "/tmp" then "/tmp"
+    else Filename.get_temp_dir_name () in
+  let d = Filename.concat root
+      (Printf.sprintf "fc-%d-%d" (Unix.getpid ()) (Random.bits ())) in
   Unix.mkdir d 0o700;
   Fun.protect ~finally:(fun () -> ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote d)))) (fun () -> f d)
 
@@ -151,6 +156,83 @@ let test_control_roles () =
     "App.Worker:offer,Ctl.Agent:initiate,Ctl.Control:offer"
     (roles "App.Worker:offer,Ctl.Agent:initiate" true true)
 
+(* ── HCR ABI 6: a release registers new functions ──────────────────────── *)
+
+let contains s sub =
+  let n = String.length s and k = String.length sub in
+  let rec go i = i + k <= n && (String.sub s i k = sub || go (i + 1)) in
+  go 0
+
+let hex64 c = String.make 64 c
+
+(** A previous build (what the nodes run: host_tick, shop, shop_phase) and a
+    patch that adds the slot `may_choose_later`, called by shop_phase and a
+    closure of shop (protocol_expand_contract's shape). The patch's bytes
+    carry the __march_hcr_sigs table [so_declared_slots] reads. *)
+let write_release_fixture d =
+  let w name text = let p = Filename.concat d name in Cmd_cluster.write_file p text; p in
+  let old_manifest =
+    w "old.hcr_manifest"
+      "# march-hcr-manifest v2\n# cas_hash c0\n# module_prefix App\n# slots host_tick,shop,shop_phase\n\
+       host_tick h1 s callers: caps=\nshop s1 s callers:$lam1$apply caps=\n\
+       shop_phase p1 s callers:$lam1$apply,host_tick caps=\n" in
+  let new_manifest =
+    w "p.so.hcr_manifest"
+      "# march-hcr-manifest v2\n# cas_hash c1\n# module_prefix App\n\
+       # slots host_tick,may_choose_later,shop,shop_phase\n\
+       host_tick h1 s callers: caps=\nshop s1 s callers:$lam1$apply caps=\n\
+       $lam1$apply l1 s callers:shop caps=\nshop_phase p1 s callers:$lam1$apply,host_tick caps=\n\
+       may_choose_later m1 s callers:$lam1$apply,shop_phase caps=\n" in
+  let src =
+    w "p.c"
+      (Printf.sprintf "long may_choose_later(void) { return 4; }\nconst char __march_hcr_sigs[] = \"%s\";\n"
+         (String.concat "" (List.map (fun (n, c) -> n ^ " " ^ hex64 c ^ "\\n")
+                              [ ("host_tick", '1'); ("shop", '2'); ("shop_phase", '3'); ("may_choose_later", '4') ]))) in
+  let so = Filename.concat d "p.so" in
+  if Sys.command (Printf.sprintf "cc -shared -fPIC -o %s %s" (Filename.quote so) (Filename.quote src)) <> 0 then
+    Alcotest.fail "cc could not build the fixture patch";
+  let schemas = w "old.schemas.json" "{}" in
+  (old_manifest, new_manifest, so, schemas)
+
+let test_release_registers () =
+  with_tmpdir (fun d ->
+    let (old_manifest, new_manifest, so, schemas) = write_release_fixture d in
+    let manifest = match Cmd_deploy_hot.parse_manifest new_manifest with
+      | Ok m -> m | Error e -> Alcotest.fail e in
+    let (pk, sk) = March_ed25519.Ed25519.keygen () in
+    let pubkey = March_ed25519.Ed25519.pk_to_base64 pk in
+    let record ?new_slots sub =
+      match Control_release.record_hot ~dir:(Filename.concat d sub) ~seq:7 ~sk ~pubkey ~old_manifest_path:old_manifest
+              ~manifest ~so_path:so ~old_schemas_path:schemas ~new_schemas_path:(Filename.concat d "none.json")
+              ?new_slots () with
+      | Ok lines -> lines
+      | Error e -> Alcotest.failf "record_hot: %s" e
+    in
+    let activates name lines =
+      List.filter (fun l -> contains l (" ACTIVATE7 " ^ name ^ " ") || String.starts_with ~prefix:("ACTIVATE7 " ^ name ^ " ") l) lines in
+    let lines = record "rec1" in
+    Alcotest.(check (option string)) "the batch opens first" (Some "BEGIN_BATCH") (List.nth_opt lines 0);
+    Alcotest.(check (option string)) "and commits last" (Some "COMMIT_BATCH") (List.nth_opt (List.rev lines) 0);
+    List.iter (fun n ->
+        Alcotest.(check int) (n ^ " has one ACTIVATE7 line") 1 (List.length (activates n lines)))
+      [ "may_choose_later"; "shop"; "shop_phase" ];
+    Alcotest.(check int) "and nothing else is activated" 5 (List.length lines);
+    let lines = record ~new_slots:false "rec2" in
+    Alcotest.(check int) "--no-new-slots: no line for may_choose_later" 0
+      (List.length (activates "may_choose_later" lines));
+    List.iter (fun n ->
+        Alcotest.(check int) (n ^ " still carries it") 1 (List.length (activates n lines)))
+      [ "shop"; "shop_phase" ])
+
+let test_cluster_full_table () =
+  let halted = { Cluster_deploy.head_seq = 7; head_digest = "abc"; state = "halted"; leader = "ctl-1";
+                 decision = "step 1: HALTED on back-1: ERR slot_limit 1048576 1048576"; nodes = []; notes = [] } in
+  match Cluster_deploy.follow ~env:"prod" ~poll:(fun () -> Ok halted) ~sleep:(fun _ -> ()) [] ~seq:7 ~timeout_s:5. with
+  | Ok _ -> Alcotest.fail "a halted release reported success"
+  | Error m ->
+    List.iter (fun s -> if not (contains m s) then Alcotest.failf "expected %S in:\n%s" s m)
+      [ "ERR slot_limit"; "Nothing was changed"; "--no-new-slots"; "forge deploy --compact --env prod" ]
+
 let () =
   Alcotest.run "forge cluster"
     [ ("certificates",
@@ -160,4 +242,7 @@ let () =
          Alcotest.test_case "control role shortcuts" `Quick test_control_roles ]);
       ("delivery (step 12b)",
        [ Alcotest.test_case "certificate items in a release" `Quick test_release_items;
-         Alcotest.test_case "--deliver: the node key, what is delivered, the deploy key" `Quick test_deliver_flags ]) ]
+         Alcotest.test_case "--deliver: the node key, what is delivered, the deploy key" `Quick test_deliver_flags ]);
+      ("new slots (HCR ABI 6)",
+       [ Alcotest.test_case "a release registers through the recorder" `Quick test_release_registers;
+         Alcotest.test_case "a full table on the cluster path" `Quick test_cluster_full_table ]) ]

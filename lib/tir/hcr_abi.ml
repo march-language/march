@@ -26,7 +26,13 @@ type t = {
 (* 5: per-frame routing and closure epoch ownership add runtime entry points
    and a closure header tag. Patches require the matching runtime so old
    servers get a restart diagnostic before dlopen or execution. *)
-let runtime_abi = 5
+(* 6: a patch image exports __march_hcr_resolve and resolves its slot-id
+   cells through march_dispatch_resolve_cell (atomic cells), and the runtime
+   registers dispatch slots for functions a patch introduces at deploy
+   (specs/plans/2026-12-07-hcr-runtime-slot-registration-plan.md).  A v5 runtime
+   lacks the entry point, and a v5 forge cannot drive the registration, so
+   both are refused by identity and need one restart on a v6 build. *)
+let runtime_abi = 6
 
 let contains haystack needle =
   let hay_len = String.length haystack in

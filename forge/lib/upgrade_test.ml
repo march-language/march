@@ -210,7 +210,7 @@ let deploy_through_control ~(t : Topology.t) ~(nodes : Reconcile.node list) ~sk 
           rest_window_ms = 0;
           (* Short: the recorder's socket lives here (sun_path). *)
           work_dir = Filename.concat "/tmp" (Printf.sprintf "forge-upgrade-%d" (Unix.getpid ()));
-          entry_path; grant_caps = []; follow_s = env_float "MARCH_UPGRADE_TEST_S" 180. }
+          entry_path; grant_caps = []; follow_s = env_float "MARCH_UPGRADE_TEST_S" 180.; new_slots = true }
       |> Result.map print_string
     end
 

@@ -279,6 +279,7 @@ type reload_info = {
   restored : restored option;  (** None: a server that predates step 10a *)
   compact  : Cmd_deploy_hot.stack_size option;  (** the COMPACT answer; None: predates it *)
   hcr      : Cmd_deploy_hot.hcr_info option;    (** HCR_INFO; None: predates #606 *)
+  slots    : Cmd_deploy_hot.slot_usage option;  (** SLOTS; None: predates runtime slot registration *)
 }
 
 (** Ask an open reload-server connection for VERSIONS_DETAIL, PINS, COMPACT
@@ -293,7 +294,9 @@ let query_conn conn : reload_info =
   Cmd_deploy_hot.send_line conn "COMPACT";
   let compact = Cmd_deploy_hot.parse_compact (Cmd_deploy_hot.recv_line conn) in
   let hcr = Result.to_option (Cmd_deploy_hot.query_hcr_info_connected conn) in
-  { versions; pins; restored; compact; hcr }
+  Cmd_deploy_hot.send_line conn "SLOTS";
+  let slots = Cmd_deploy_hot.parse_slots (Cmd_deploy_hot.recv_line conn) in
+  { versions; pins; restored; compact; hcr; slots }
 
 type node_status = {
   node   : node;
@@ -693,6 +696,9 @@ let render_status (ss : node_status list) : string =
             | _ -> ());
            (match ri.compact with
             | Some st -> Printf.bprintf b "  patch stack: %s\n" (Cmd_deploy_hot.describe_stack st)
+            | None -> ());
+           (match ri.slots with
+            | Some u -> Printf.bprintf b "  %s\n" (Cmd_deploy_hot.render_slot_usage u)
             | None -> ());
            List.iter (fun l -> Printf.bprintf b "  %s\n" l) ri.pins)
       end)

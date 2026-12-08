@@ -1,0 +1,11 @@
+answer: v1
+answer: v2:a:hi
+answer: v2:b:hi
+answer: v2:b:yo
+answer: v2:b:yo
+greeters: a=hi
+greeters: a=hi b=hi
+greeters: a=hi b=yo
+greeters: a=yo b=yo
+node: up
+node: up

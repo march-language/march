@@ -1573,6 +1573,14 @@ let deploy_hot_cmd =
     Arg.(value & opt string "" & info ["old-schemas"] ~docv:"PATH"
       ~doc:"Explicit running schema baseline for servers without SCHEMAS reporting.")
   in
+  let no_new_slots =
+    Arg.(value & flag &
+         info ["no-new-slots"]
+           ~doc:"Do not register functions that are new since a server's last restart: \
+                 each ships inside its running callers, which are redeployed with it (the \
+                 behaviour before HCR ABI 6). Without it, a new slot function the patch \
+                 declares gets its own dispatch slot at deploy.")
+  in
   let accept_unproved =
     Arg.(value & opt_all string [] &
          info ["accept-unproved"] ~docv:"ACTOR.LAW"
@@ -1590,7 +1598,8 @@ let deploy_hot_cmd =
                  signed schemas, so the server's audit log records it; a $(b,--drop) the \
                  build does not use aborts the deploy.")
   in
-  let run o s target prefix e c t grant_caps no_cap_gate old_schemas accept_unproved drop =
+  let run o s target prefix e c t grant_caps no_cap_gate old_schemas accept_unproved drop no_new_slots =
+    let new_slots = not no_new_slots in
     let accept_unproved =
       List.concat_map (fun a -> List.filter (( <> ) "") (String.split_on_char ',' a))
         accept_unproved in
@@ -1601,11 +1610,11 @@ let deploy_hot_cmd =
       if e = "" && c = 0 then
         (* Single-server fast path (backward compat) *)
         Cmd_deploy_hot.deploy ~output:o ~so:s ~old_schemas ~grant_caps ~no_cap_gate ~pool_gate
-          ~accept_unproved ~drop ?target ?module_prefix:prefix ()
+          ~accept_unproved ~drop ?target ?module_prefix:prefix ~new_slots ()
       else
         Cmd_deploy_hot.deploy_env ~output:o ~so:s ~old_schemas ~env:e ~canary:c ~timeout_ms:t
           ~grant_caps ~no_cap_gate ~pool_gate ~accept_unproved ~drop ?target
-          ?module_prefix:prefix ()
+          ?module_prefix:prefix ~new_slots ()
     in
     match result with
     | Ok () -> ()
@@ -1613,7 +1622,7 @@ let deploy_hot_cmd =
   in
   Cmd.v (Cmd.info "hot"
            ~doc:"Build and hot-deploy changed functions to a running server (or fleet)")
-  Term.(const run $ output $ so $ target $ module_prefix $ env_name $ canary $ timeout $ grant_cap $ no_cap_gate $ old_schemas $ accept_unproved $ drop)
+  Term.(const run $ output $ so $ target $ module_prefix $ env_name $ canary $ timeout $ grant_cap $ no_cap_gate $ old_schemas $ accept_unproved $ drop $ no_new_slots)
 
 let deploy_term =
   let env_arg =
@@ -1667,7 +1676,12 @@ let deploy_term =
            ~doc:"Cluster backend: how long to follow a release before handing it back to the leader \
                  (default: 1800; the release keeps going, and $(b,--status) shows it).")
   in
-  let run env plan grant_caps yes canary timeout compact via status audit follow =
+  let no_new_slots =
+    Arg.(value & flag & info ["no-new-slots"]
+           ~doc:"Hot-patched pools: do not register functions that are new since a node's last restart; each \
+                 ships inside its running callers (as for $(b,forge deploy hot --no-new-slots)).")
+  in
+  let run env plan grant_caps yes canary timeout compact via status audit follow no_new_slots =
     let fail m = Printf.eprintf "error: %s\n%!" m; exit 1 in
     match Project.load () with
     | Error m -> fail m
@@ -1677,7 +1691,8 @@ let deploy_term =
       else match audit with
         | Some n -> (match Cmd_deploy.audit_text ~proj ~env ~n with Ok t -> print_string t | Error m -> fail m)
         | None ->
-          let opts = { Cmd_deploy.default_opts with yes; grant_caps; canary; timeout_ms = timeout; compact; follow_s = follow } in
+          let opts = { Cmd_deploy.default_opts with yes; grant_caps; canary; timeout_ms = timeout; compact; follow_s = follow;
+                                                      new_slots = not no_new_slots } in
           if plan then
             match Cmd_deploy.plan_only ~via ~opts ~proj ~env ~grant_caps ~compact () with
             | Ok text -> print_string text
@@ -1687,7 +1702,7 @@ let deploy_term =
             | Ok msg -> print_endline msg
             | Error m -> fail m
   in
-  Term.(const run $ env_arg $ plan $ grant_cap $ yes $ canary $ timeout $ compact $ via $ status $ audit $ follow)
+  Term.(const run $ env_arg $ plan $ grant_cap $ yes $ canary $ timeout $ compact $ via $ status $ audit $ follow $ no_new_slots)
 
 let deploy_cmd =
   Cmd.group ~default:deploy_term

@@ -322,12 +322,13 @@ let live_of_status (ss : Reconcile.node_status list) : Deploy_plan.live list =
         l_offers = (match s.report with Some r -> r.r_offers | None -> []);
         l_stack = (match s.reload with
             | Some (Ok ri) -> Option.map (fun st -> st.Cmd_deploy_hot.st_entries) ri.compact
-            | _ -> None) })
+            | _ -> None);
+        l_slots = (match s.reload with Some (Ok ri) -> ri.slots | _ -> None) })
     ss
 
 (** Everything [Deploy_plan.classify] needs, with the patches it was
     computed from. [derived]: the compiler's analysis, when it could run. *)
-let gather c ~grant_caps ~compact ~(artifacts : artifact list) ~(derived : Deploy_plan.derived option)
+let gather c ~grant_caps ~compact ~new_slots ~(artifacts : artifact list) ~(derived : Deploy_plan.derived option)
     ~(status : Reconcile.node_status list) ~protocols ~pending : Deploy_plan.input =
   let old_t =
     let p = Reconcile.deployed_topology_file ~root:c.root c.env in
@@ -364,12 +365,13 @@ let gather c ~grant_caps ~compact ~(artifacts : artifact list) ~(derived : Deplo
   { Deploy_plan.i_env = c.env; i_old_topology = old_t; i_new_topology = c.t; i_builds = builds; i_protocols = protocols;
     i_pending = pending;
     i_old_derived = Option.bind (read_json (derived_file c)) derived_of_json; i_new_derived = derived;
-    i_grant_caps = grant_caps; i_live = live_of_status status; i_compact = compact; i_compact_after = compact_after }
+    i_grant_caps = grant_caps; i_live = live_of_status status; i_compact = compact; i_compact_after = compact_after;
+    i_new_slots = new_slots }
 
 (** Check, decide the split, build, gather and classify: the plan, the
     patches it is for, and the protocol flags every build of it takes.
     [status] is what the nodes report; by default the backend's (ssh). *)
-let make_plan ?status c ~grant_caps ~compact
+let make_plan ?status c ~grant_caps ~compact ~new_slots
   : (Deploy_plan.plan * artifact list * Deploy_plan.derived option * string, string) result =
   let derived =
     match Topology_run.compiler_derived c.proj with
@@ -385,7 +387,7 @@ let make_plan ?status c ~grant_caps ~compact
   let pflags = protocol_build_flags c splits in
   let* artifacts = build_patches c ~pflags in
   let status = match status with Some f -> f () | None -> c.backend.status () in
-  let input = gather c ~grant_caps ~compact ~artifacts ~derived ~status ~protocols ~pending in
+  let input = gather c ~grant_caps ~compact ~new_slots ~artifacts ~derived ~status ~protocols ~pending in
   Ok (Deploy_plan.classify input, artifacts, derived, pflags)
 
 (* ── Carrying a plan out (item 4) ─────────────────────────────────────── *)
@@ -398,6 +400,7 @@ type opts = {
   timeout_ms : int;                     (** the canary window *)
   up_timeout : float;                   (** seconds a restarted node has to answer PING *)
   follow_s   : float;                   (** cluster backend: how long to follow a release *)
+  new_slots  : bool;                    (** register functions new since a node's restart; false: [--no-new-slots] *)
   confirm    : string -> bool;          (** asks the operator; [yes] skips it *)
 }
 
@@ -414,7 +417,7 @@ let ask_stdin prompt =
   end
 
 let default_opts = { yes = false; grant_caps = []; compact = false; canary = 0; timeout_ms = 30000; up_timeout = 60.;
-                     follow_s = 1800.; confirm = ask_stdin }
+                     follow_s = 1800.; new_slots = true; confirm = ask_stdin }
 
 let pool_of c name = List.find (fun (p : Topology.pool) -> p.pool_name = name) c.t.pools
 
@@ -625,7 +628,7 @@ let restart_pool c ~(opts : opts) ~(plan : Deploy_plan.plan) ~pflags ~(artifacts
 (** [forge deploy --env <env>] on the ssh backend: plan, confirm, carry out, record. *)
 let run_ssh c ~(opts : opts) : (string, string) result =
   Reconcile.with_lock ~root:c.root (fun () ->
-      let* (plan, artifacts, derived, pflags) = make_plan c ~grant_caps:opts.grant_caps ~compact:opts.compact in
+      let* (plan, artifacts, derived, pflags) = make_plan c ~grant_caps:opts.grant_caps ~compact:opts.compact ~new_slots:opts.new_slots in
       print_string (Deploy_plan.render plan);
       if Deploy_plan.blocked plan then
         Error "the deploy is blocked (see \"2. Mechanism and why\"); nothing was changed"
@@ -662,7 +665,8 @@ let run_ssh c ~(opts : opts) : (string, string) result =
                   Cmd_deploy_hot.deploy_one ~tunnel:c.transport.tunnel ~host:n.sn ~sk:c.sk
                     ~manifest:a.a_manifest ~so_path:a.a_so
                     ~old_schemas_path:(schemas_file c pp.pp_build) ~new_schemas_path:a.a_schemas ~entry_path
-                    ~old_manifest_path:(manifest_file c pp.pp_build) ~provided_epoch:epoch ~grant_caps:opts.grant_caps ()
+                    ~old_manifest_path:(manifest_file c pp.pp_build) ~provided_epoch:epoch ~grant_caps:opts.grant_caps
+                    ~new_slots:opts.new_slots ?env:c.env ()
                 in
                 Ok ())
         in
@@ -827,7 +831,8 @@ let release_spec c ~(opts : opts) ~eps ~(artifacts : artifact list) ~n (pools : 
        topology_body = Topology.digest_text c.t; push_topology = topology; canary = opts.canary;
        canary_window_ms = opts.timeout_ms; rest_window_ms = 0;
        work_dir = release_scratch n;
-       entry_path = Result.value (Project.entry c.proj) ~default:""; grant_caps = opts.grant_caps; follow_s = opts.follow_s }
+       entry_path = Result.value (Project.entry c.proj) ~default:""; grant_caps = opts.grant_caps; follow_s = opts.follow_s;
+       new_slots = opts.new_slots }
 
 (** How the deploy is carried out on the cluster backend, for the plan. *)
 let render_segments c (segs : segment list) : string =
@@ -864,7 +869,7 @@ let cluster_plan c ~(opts : opts) =
       Cluster_deploy.no_status
   in
   let* (plan, artifacts, derived, pflags) =
-    make_plan ~status:(fun () -> cluster_node_status c head) c ~grant_caps:opts.grant_caps ~compact:opts.compact in
+    make_plan ~status:(fun () -> cluster_node_status c head) c ~grant_caps:opts.grant_caps ~compact:opts.compact ~new_slots:opts.new_slots in
   Ok (eps, head, plan, artifacts, derived, pflags)
 
 (** [forge deploy --plan] on the cluster backend: the plan, then each release
@@ -956,7 +961,7 @@ let plan_only ?transport ?service_ctl ?layout_prefix ?(via = `Auto) ?(opts = def
   match backend with
   | `Cluster -> plan_cluster c ~opts
   | `Ssh ->
-    let* (plan, _, _, _) = make_plan c ~grant_caps ~compact in
+    let* (plan, _, _, _) = make_plan c ~grant_caps ~compact ~new_slots:opts.new_slots in
     Ok (Deploy_plan.render plan)
 
 (** [forge deploy --env <env>]: plan, confirm, carry out, record. *)

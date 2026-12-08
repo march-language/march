@@ -248,6 +248,51 @@ A retired version is freed only after its `refs` hits zero **and** a grace epoch
 
 Long-lived connections (WebSocket/SSE/streaming) can pin an old version for hours; unbounded, a day of deploys never reclaims. So: **at most `MARCH_MAX_LIVE_VERSIONS` per slot (default 2).** A reload that would exceed the cap triggers a **purge** — fibers/actors/connections still pinned to the oldest version are terminated (connection closed, actor restarted via supervisor) so it can be freed. Surfaced loudly: `forge deploy hot` prints `purge: 3 long-lived connections on MyApp.WS will be closed — proceed? [y/N]` and reuses `BastionHotDeploy` drain for the affected sockets only.
 
+### Registering a function at deploy (shipped 2026-12-07)
+
+A function new since the last restart gets a dispatch slot at deploy, under HCR ABI 6. Design
+and tasks: `specs/plans/2026-12-07-hcr-runtime-slot-registration-plan.md`; the operator's view is
+`docs/hot-code-reload.md` "Functions new since the last restart". The decisions, as built:
+
+- **D1. The table grows in chunks.** Ids below `base_count` stay in the base array (the per-call
+  path for a base slot is unchanged); ids above live in 1024-slot chunks behind a fixed directory
+  of atomic pointers, limit `MARCH_DISPATCH_MAX_SLOTS` = 1048576. A chunk is allocated on demand
+  and never moved or freed (`runtime/march_dispatch.c` `slot_at`).
+- **D2. Writers hold `g_req_lock`, readers are on any thread.** Registration runs on the reload
+  request path or in replay; every accessor acquire-loads the count before touching an id at or
+  above `base_count`. Names are copied (the caller's buffer is a request buffer).
+- **D3. A named slot is never vacant.** `march_hcr_activate` reserves the id, stages the first
+  version with the usual per-unit setup, commits it, then publishes the name. Capacity and chunk
+  allocation are checked in step 0 with `can_stage`, so a refusal (`WAIT`, `MARCH_HCR_SLOT_LIMIT`,
+  `MARCH_HCR_SLOT_ALLOC`) changes nothing and a retry is a first attempt.
+- **D4. The first version is staged at ring epoch 0** so it serves every epoch below the next
+  version's, as a base slot's baseline does. The deploy epoch is kept as `born_epoch` and is what
+  every view reports (`march_dispatch_display_epoch`). The slot keeps one ring entry for the
+  process's life, as a base slot does around its baseline.
+- **D5. Only `ACTIVATE7` registers, and only a name the patch declares** in its
+  `__march_hcr_sigs` table; a stdlib function or program entry never gets a slot. A born unit with
+  a migrate flag is `ERR bad_migrate`; one unknown name twice in a batch is `ERR duplicate_name`.
+  Replay registers in order. A born slot's baseline hash is empty (`VERSIONS` prints
+  `baseline (none)`).
+- **D6. HCR ABI 6, no feature negotiation.** A patch of this toolchain cannot load into an older
+  runtime and an older forge cannot deploy to this one; both are refused by the existing
+  identity check.
+- **D7. The patch re-resolves after registration, and forge redeploys the callers.** The image
+  exports `__march_hcr_resolve` (cells only; `__march_init` calls it too), cells are atomic, and
+  `march_hcr_activate` calls each distinct image's resolve after publishing. Images loaded by
+  earlier deploys are not touched: their closures and actors keep a private copy until restart.
+  forge activates, with every function it registers, the running slots that reach it through
+  unslotted code. D7a: forge registers only names the image's own sigs table declares, and only
+  when it sends `ACTIVATE7` (not a legacy manifest, not `--no-cap-gate`, not `--no-new-slots`).
+  A race this leaves, by design: an image that is already running when its resolve is called can
+  observe a new cell id before `g_count` (`runtime/march_dispatch.c`) makes the id visible. Enter
+  returns NULL for it and the call takes the image's own copy of the function, which is benign;
+  the exception is an actor work entry, whose NULL path panics. Only an image re-resolved while
+  its code may be running is affected.
+
+Limits fail before anything changes (`ERR slot_limit <used> <max>`, `ERR slot_alloc`, passed
+through `COMMIT_BATCH`); `SLOTS` reports `base`, `added`, `max`, `slot_bytes`, `images`.
+
 ### Rollback
 
 Because the prior artifact is still content-addressed in the CAS, rollback (manual or `--canary` health-triggered) is a hot reload that re-activates the previous `impl_hash`. No rebuild, no separate artifact store.

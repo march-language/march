@@ -1,0 +1,67 @@
+-- Scenario "hot_new_slot", build 1 (the base): Back.serve answers "v1" and
+-- there is no Greeter. app_v2.march adds Back.tag and the actor Greeter,
+-- app_v3.march changes only Back.tag, app_v4.march only Greeter's handler.
+-- node_b.march is the same program (the carrier leg runs on node-b). See
+-- scenario.sh.
+mod HotSlot do
+  needs IO.Console
+  needs IO.Spawn
+  needs IO.Clock
+  needs IO.Mut
+  needs ClusterNode.Live
+
+  -- What the greeters answer, one "<tag>=<answer>" per greeter; empty in a
+  -- build with no Greeter.
+  fn report() : String do "" end
+
+  mod Back do
+    fn serve() : String do "v1" end
+  end
+
+  pfn seen() : Vault(String) do Authority.must(Vault.open("hot_slot_seen")) end
+
+  -- Print `<key>: <value>` each time the value changes. Only Poller writes.
+  @[no_warn_race]
+  pfn print_change(key : String, v : String) : () do
+    let s = seen()
+    if v == "" || Vault.get_or(s, key, "") == v do ()
+    else
+      Vault.set(s, key, v)
+      println(key ++ ": " ++ v)
+      ()
+    end
+  end
+
+  -- The poller is an actor: a loop in main keeps the epoch it started at,
+  -- while an actor moves to the newest code at its marker.
+  type PollerState = { polls : Int }
+
+  actor Poller do
+    state { polls : Int }
+    init { polls: 0 }
+    on Poll() do
+      print_change("answer", Back.serve())
+      print_change("greeters", report())
+      { polls: state.polls + 1 }
+    end
+  end
+
+  pfn drive(p : Pid(PollerState)) : () do
+    let _ = send(p, Poll)
+    sleep_ms(100)
+    drive(p)
+  end
+
+  fn main() : () do
+    println("node: up")
+    drive(spawn(Poller))
+  end
+
+  -- The pool's start hook, for the control-plane leg's topology build
+  -- (--topology), whose generated main replaces this module's.
+  fn start(_node : Cap(ClusterNode.Live)) : () do
+    println("node: up")
+    let _ = Task.async(fn () -> drive(spawn(Poller)))
+    ()
+  end
+end

@@ -897,7 +897,12 @@ void march_actor_set_call_tags(void *actor, const int32_t *tags, int64_t n);
  * returning the converted message, or [sentinel] for None.  [state_changed] /
  * [msgs_changed]: what the deploy's schema diff says changed for this
  * actor.  [handle]: the dlopen handle the version will own (NULL in tests).
- * [ring_idx] is filled in. */
+ * [ring_idx] is filled in.  [born_name] non-NULL: the unit is a function new
+ * in this patch, with no slot yet; march_hcr_activate reserves one, fills in
+ * [slot], stages the first version at ring epoch 0 and publishes the name
+ * (D3, D4 of specs/plans/2026-12-07-hcr-runtime-slot-registration-plan.md).
+ * [resolve_fn]: the image's __march_hcr_resolve (re-resolves its slot cells),
+ * or NULL; after registering, each distinct one runs once. */
 typedef struct {
     uint32_t    slot;
     void       *fn;
@@ -911,6 +916,8 @@ typedef struct {
     void       *handle;
     int         ring_idx;
     void      (*on_stop_fn)(void *);
+    const char *born_name;
+    void      (*resolve_fn)(void);
 } march_hcr_unit;
 
 /* Why an activation could not proceed yet (MARCH_HCR_WAIT): the oldest
@@ -923,8 +930,10 @@ typedef struct {
     int      table_full;   /* 1: the epoch pin table has no free entry */
 } march_hcr_wait;
 
-#define MARCH_HCR_WAIT  (-1)
-#define MARCH_HCR_ERROR (-2)
+#define MARCH_HCR_WAIT       (-1)
+#define MARCH_HCR_ERROR      (-2)
+#define MARCH_HCR_SLOT_LIMIT (-3)   /* born units: the slot id space is spent */
+#define MARCH_HCR_SLOT_ALLOC (-4)   /* born units: no memory for their slots */
 
 /* Activate [n] functions as ONE deploy (II.4.6): stage each into its slot
  * (live = 0), commit them all (live, current), advance the current epoch to
@@ -936,7 +945,10 @@ typedef struct {
  * < 0 = $MARCH_HCR_DRAIN_MS / $MARCH_HCR_HARD_DRAIN_MS, else the defaults;
  * 0 = none).  Returns the deploy's epoch (> 0), MARCH_HCR_WAIT with [wait]
  * filled when some slot has no reclaimable version or the pin table is
- * full (nothing changed), or MARCH_HCR_ERROR (nothing changed). */
+ * full (nothing changed), MARCH_HCR_SLOT_LIMIT / MARCH_HCR_SLOT_ALLOC when
+ * the born units' slots do not fit (nothing changed), or MARCH_HCR_ERROR
+ * (nothing changed; among others, a born unit whose born_name is already
+ * registered, or two born units with one name). */
 /* Hot reload M10 (live-data migration check): run [check], a patch's
  * __migrate_check_<Actor>, on a copy of the state of every live actor on
  * dispatch slot [slot], each on its own thread between handlers, waiting at

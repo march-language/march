@@ -9271,12 +9271,49 @@ static int hcr_slot_has_on_stop(uint32_t slot) {
     return found;
 }
 
+/* The per-version setup of a staged unit: its ring on_stop_fn (copied
+ * forward from the current version when the deploy supplies none and the
+ * state is unchanged; a born unit's slot has no current version, so it gets
+ * the unit's own), its image handle, and keep_for_older for a migration. */
+static void hcr_stage_setup(const march_hcr_unit *u) {
+    uint32_t idx = (uint32_t)u->ring_idx;
+    void (*stop_fn)(void *) = u->on_stop_fn;
+    if (!stop_fn && !u->state_changed && !u->born_name)
+        stop_fn = march_dispatch_on_stop(u->slot, march_dispatch_current(u->slot));
+    march_dispatch_set_on_stop(u->slot, idx, stop_fn);
+    if (u->handle)
+        march_dispatch_set_handle(u->slot, idx, u->handle);
+    /* The version's .so holds a migration an older actor still has to
+     * run: keep it while anything older is pinned. */
+    if ((u->state_changed && u->migrate_fn)
+            || (u->msgs_changed && u->migrate_msg_fn))
+        march_dispatch_set_keep_for_older(u->slot, idx);
+}
+
 int march_hcr_activate(march_hcr_unit *u, int n, uint32_t requested_epoch,
                        int64_t soft_ms, int64_t hard_ms, march_hcr_wait *wait) {
     if (n <= 0) return MARCH_HCR_ERROR;
-    march_hcr_prune_migration_pins();
+    /* A born unit names a function the node does not know, once per batch:
+     * a registered name, or one name twice, would publish a second slot
+     * under it.  The reload server never sends either; refuse here too,
+     * before any side effect. */
     for (int i = 0; i < n; i++) {
-        if (!u[i].state_changed || !hcr_slot_has_on_stop(u[i].slot)) continue;
+        if (!u[i].born_name) continue;
+        uint32_t known;
+        if (march_dispatch_name_to_id(u[i].born_name, &known)) return MARCH_HCR_ERROR;
+        for (int j = 0; j < i; j++)
+            if (u[j].born_name && strcmp(u[j].born_name, u[i].born_name) == 0)
+                return MARCH_HCR_ERROR;
+    }
+    march_hcr_prune_migration_pins();
+    /* Born units (u[i].born_name) have no slot yet ([slot] is 0) and so no
+     * actors and no ring: every pre-check below skips them.  hcr_snapshot(0)
+     * would return every actor that has no dispatch slot. */
+    uint32_t n_born = 0;
+    for (int i = 0; i < n; i++) if (u[i].born_name) n_born++;
+    for (int i = 0; i < n; i++) {
+        if (u[i].born_name || !u[i].state_changed
+                || !hcr_slot_has_on_stop(u[i].slot)) continue;
         if (!u[i].on_stop_fn) return MARCH_HCR_ERROR;
         uint32_t callback_slot;
         if (hcr_on_stop_slot(u[i].slot, &callback_slot)) {
@@ -9289,12 +9326,20 @@ int march_hcr_activate(march_hcr_unit *u, int n, uint32_t requested_epoch,
     if (soft_ms < 0) soft_ms = hcr_env_ms("MARCH_HCR_DRAIN_MS", MARCH_HCR_DRAIN_MS_DEFAULT);
     if (hard_ms < 0) hard_ms = hcr_env_ms("MARCH_HCR_HARD_DRAIN_MS", 0);
 
-    /* 0. Every slot must have a ring version to stage into, and the pin
-     * table room for the new epoch; otherwise nothing changes and the
-     * caller waits (D32). */
+    /* 0. Room for the born units' slots (D10: a limit or an allocation
+     * failure is refused here, before anything a reader can see changes;
+     * chunks it allocates stay for the next registration).  Then every
+     * known slot must have a ring version to stage into, and the pin table
+     * room for the new epoch; otherwise nothing changes and the caller
+     * waits (D32). */
+    if (n_born) {
+        int cap = march_dispatch_ensure_capacity(n_born);
+        if (cap == MARCH_DISPATCH_CAP_LIMIT) return MARCH_HCR_SLOT_LIMIT;
+        if (cap != 0) return MARCH_HCR_SLOT_ALLOC;
+    }
     int blocked = 0;
     for (int i = 0; i < n && !blocked; i++)
-        blocked = !march_dispatch_can_stage(u[i].slot);
+        if (!u[i].born_name) blocked = !march_dispatch_can_stage(u[i].slot);
     uint32_t epoch = march_epoch_next(requested_epoch);
     int table_full = !blocked && march_epoch_reserve(epoch) != 0;
     if (blocked || table_full) {
@@ -9313,26 +9358,53 @@ int march_hcr_activate(march_hcr_unit *u, int n, uint32_t requested_epoch,
         return MARCH_HCR_WAIT;
     }
 
-    /* 1. Stage every version (live = 0: no reader can select it). */
+    /* 1. Stage every known unit's version (live = 0: no reader can select
+     * it). */
     for (int i = 0; i < n; i++) {
+        if (u[i].born_name) continue;
         u[i].ring_idx = march_dispatch_stage(u[i].slot, u[i].fn, u[i].impl_hash,
                                              u[i].sig_hash, u[i].kind, epoch);
         if (u[i].ring_idx < 0) {
-            for (int j = 0; j < i; j++) march_dispatch_unstage(u[j].slot, (uint32_t)u[j].ring_idx);
+            for (int j = 0; j < i; j++)
+                if (!u[j].born_name)
+                    march_dispatch_unstage(u[j].slot, (uint32_t)u[j].ring_idx);
             march_epoch_unpin(epoch);   /* the reservation */
             return MARCH_HCR_ERROR;
         }
-        void (*stop_fn)(void *) = u[i].on_stop_fn;
-        if (!stop_fn && !u[i].state_changed)
-            stop_fn = march_dispatch_on_stop(u[i].slot, march_dispatch_current(u[i].slot));
-        march_dispatch_set_on_stop(u[i].slot, (uint32_t)u[i].ring_idx, stop_fn);
-        if (u[i].handle)
-            march_dispatch_set_handle(u[i].slot, (uint32_t)u[i].ring_idx, u[i].handle);
-        /* The version's .so holds a migration an older actor still has to
-         * run: keep it while anything older is pinned. */
-        if ((u[i].state_changed && u[i].migrate_fn)
-                || (u[i].msgs_changed && u[i].migrate_msg_fn))
-            march_dispatch_set_keep_for_older(u[i].slot, (uint32_t)u[i].ring_idx);
+        hcr_stage_setup(&u[i]);
+    }
+
+    /* 1b. Register the born units (D3).  Nothing below returns an error;
+     * what can still go wrong ends the process (fail-stops).  For each:
+     * reserve an id (nobody knows it yet), stage the first version at ring
+     * epoch 0 (D4: it serves every epoch older than the slot's next version,
+     * as a base slot's baseline does) with the same per-unit setup as step
+     * 1, commit it, record the deploy epoch as born_epoch, and only then
+     * publish the name, so a name is never findable before its slot holds a
+     * version. */
+    for (int i = 0; i < n; i++) {
+        if (!u[i].born_name) continue;
+        u[i].slot = march_dispatch_reserve_slot();
+        u[i].ring_idx = march_dispatch_stage(u[i].slot, u[i].fn, u[i].impl_hash,
+                                             u[i].sig_hash, u[i].kind, 0);
+        if (u[i].ring_idx < 0) {   /* a fresh slot always has ring index 0 */
+            fputs("march: hot reload: staging into a new dispatch slot failed\n", stderr);
+            abort();
+        }
+        hcr_stage_setup(&u[i]);
+        march_dispatch_commit(u[i].slot, (uint32_t)u[i].ring_idx);
+        march_dispatch_set_born_epoch(u[i].slot, epoch);
+        march_dispatch_publish_name(u[i].slot, u[i].born_name);
+    }
+    /* D7: each image re-resolves its slot cells, so its calls to a function
+     * registered just now go through the new slot.  Once per image. */
+    if (n_born) {
+        for (int i = 0; i < n; i++) {
+            if (!u[i].resolve_fn) continue;
+            int seen = 0;
+            for (int j = 0; j < i && !seen; j++) seen = u[j].resolve_fn == u[i].resolve_fn;
+            if (!seen) u[i].resolve_fn();
+        }
     }
 
     /* 2. The log record and the message-schema epochs, before anything can
@@ -9346,7 +9418,8 @@ int march_hcr_activate(march_hcr_unit *u, int n, uint32_t requested_epoch,
      * these versions: every pinned unit resolves at or below its own epoch.
      * Only runtime maintenance and proc-less entry points follow current. */
     for (int i = 0; i < n; i++)
-        march_dispatch_commit(u[i].slot, (uint32_t)u[i].ring_idx);
+        if (!u[i].born_name)   /* committed in step 1b */
+            march_dispatch_commit(u[i].slot, (uint32_t)u[i].ring_idx);
 
     /* 4. Advance: new tasks and sessions now pin [epoch], and the reserved
      * entry becomes the current role's pin. */

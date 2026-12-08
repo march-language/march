@@ -1,0 +1,108 @@
+-- Scenario "hot_new_slot", build 4: build 3 with only Greeter's handler
+-- changed: it answers `word()`, "yo", a function new in this build (so this
+-- deploy too has a slot to register, which the control-plane leg refuses on
+-- a node whose table is full). Every Greeter whose dispatch id names its slot
+-- runs the new handler after its marker. See scenario.sh.
+mod HotSlot do
+  needs IO.Console
+  needs IO.Spawn
+  needs IO.Clock
+  needs IO.Mut
+  needs ClusterNode.Live
+
+  fn word() : String do "yo" end
+
+  -- Actor.call's request: a sentinel, matched to `on Ask` by its index.
+  type AskReq = AskReq
+
+  actor Greeter do
+    state { asked : Int }
+    init { asked: 0 }
+    on Ask(reply_to) do
+      Actor.reply(reply_to, word())
+      { asked: state.asked + 1 }
+    end
+  end
+
+  pfn greeters() : Vault(Pid(GreeterState)) do Authority.must(Vault.open("hot_slot_greeters")) end
+
+  type GreeterState = { asked : Int }
+
+  -- The long-lived Greeter for a tag: spawned by whichever code first asks
+  -- for it, and kept, so a later build's handler reaches it at its marker.
+  @[no_warn_race]
+  fn greeter(t : String) : Pid(GreeterState) do
+    let g = greeters()
+    match Vault.get(g, t) do
+      Some(p) -> p
+      None ->
+        let p = spawn(Greeter)
+        Vault.set(g, t, p)
+        p
+    end
+  end
+
+  fn ask(p : Pid(GreeterState)) : String do
+    match Actor.call(p, AskReq, 5000) do
+      Ok(s) -> s
+      Err(_) -> "?"
+    end
+  end
+
+  fn report() : String do
+    let tags = if Back.tag() == "a" do Cons("a", Nil) else Cons("a", Cons(Back.tag(), Nil)) end
+    String.join(List.map(tags, fn t -> t ++ "=" ++ ask(greeter(t))), " ")
+  end
+
+  mod Back do
+    fn tag() : String do "b" end
+    fn serve() : String do "v2:" ++ tag() ++ ":" ++ HotSlot.ask(HotSlot.greeter(tag())) end
+  end
+
+  pfn seen() : Vault(String) do Authority.must(Vault.open("hot_slot_seen")) end
+
+  -- Print `<key>: <value>` each time the value changes. Only Poller writes.
+  @[no_warn_race]
+  pfn print_change(key : String, v : String) : () do
+    let s = seen()
+    if v == "" || Vault.get_or(s, key, "") == v do ()
+    else
+      Vault.set(s, key, v)
+      println(key ++ ": " ++ v)
+      ()
+    end
+  end
+
+  -- The poller is an actor: a loop in main keeps the epoch it started at,
+  -- while an actor moves to the newest code at its marker.
+  type PollerState = { polls : Int }
+
+  actor Poller do
+    state { polls : Int }
+    init { polls: 0 }
+    on Poll() do
+      print_change("answer", Back.serve())
+      print_change("greeters", report())
+      { polls: state.polls + 1 }
+    end
+  end
+
+  pfn drive(p : Pid(PollerState)) : () do
+    let _ = send(p, Poll)
+    sleep_ms(100)
+    drive(p)
+  end
+
+  fn main() : () do
+    println("node: up")
+    drive(spawn(Poller))
+  end
+
+  -- The pool's start hook, for the control-plane leg's topology build
+  -- (--topology), whose generated main replaces this module's.
+  fn start(_node : Cap(ClusterNode.Live)) : () do
+    println("node: up")
+    let _ = Task.async(fn () -> drive(spawn(Poller)))
+    ()
+  end
+end

@@ -670,7 +670,7 @@ with `Authority.must(Actor.introspect())`; a module that names the capability de
 | `Recon.node_stats(c)` | `NodeStats`: actors, queued, `rss_bytes`, `live_objects`, schedulers, `crashes_total` |
 | `Recon.crashes(c, n)` | `List(CrashReport)`: seq, kind, pid, type, supervisor, restart, at_ms |
 | `Recon.epochs(c)` | `EpochReport`: current epoch and (epoch, pins) pairs |
-| `Recon.which(c, name)` | `Result(FnVersion, String)`: `impl_hash`, `baseline_hash`, `patched`, `epoch`, `activated_at_ms` of a reloadable function (`Err("not_found")` if `name` is no slot) |
+| `Recon.which(c, name)` | `Result(FnVersion, String)`: `impl_hash`, `baseline_hash`, `patched`, `epoch`, `activated_at_ms` of a reloadable function (`baseline_hash` is `None` for a function registered at deploy, which the program was not built with; `Err("not_found")` if `name` is no slot) |
 | `Recon.source(d, name)` | `Result(String, String)`: the running version's source; needs `Cap(Actor.Debug)` and `SOURCE` in `$MARCH_DEBUG_POLICY` (`Err("policy")`, `Err("no_source")`) |
 | `Recon.scheduler_usage(c, window_ms)` | `List((Int, Float))`: (scheduler id, fraction busy) |
 | `Diagnose.run(c, window_ms)` | `List(Finding)`: the `forge diagnose` findings for this program |
@@ -1437,8 +1437,9 @@ has two answers, an identity and a body.
 ```
 
 `impl_hash` is the hash `forge deploy hot` diffs and `VERSIONS` prints.
-`baseline_hash` is the one the program was built with, and `patched` says
-whether they differ. `activated_at_ms` is 0 for the baseline. A name that is
+`baseline_hash` is the one the program was built with (`null` for a function
+registered at deploy, which the program was not built with; `patched` is true
+for it), and `patched` says whether they differ. `activated_at_ms` is 0 for the baseline. A name that is
 not a slot (a typo, a function the build does not make reloadable, a build
 without `--hot-reload`) answers `not_found`.
 

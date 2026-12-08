@@ -40,6 +40,36 @@ void march_dispatch_retain_image(void *handle) {
     /* Deliberately no dlclose: see above. */
 }
 
+/* Distinct patch images committed since start (SLOTS images:).  A handle
+ * seen before is not counted again: two functions of one image, and a
+ * retried deploy that re-opens the same file, get the same handle.
+ * Writers are serialised by the reload server (g_req_lock, or replay before
+ * the server starts); the count is read on any thread. */
+static void          **g_noted_images;
+static size_t          g_noted_n, g_noted_cap;
+static _Atomic(uint64_t) g_mapped_images = 0;
+
+void march_dispatch_note_image(void *handle) {
+    if (!handle) return;
+    for (size_t i = 0; i < g_noted_n; i++)
+        if (g_noted_images[i] == handle) return;
+    if (g_noted_n == g_noted_cap) {
+        size_t nc = g_noted_cap ? g_noted_cap * 2 : 16;
+        void **n = (void **)realloc(g_noted_images, nc * sizeof(*n));
+        if (!n) {   /* counted, not remembered: a later note counts it again */
+            atomic_fetch_add_explicit(&g_mapped_images, 1, memory_order_relaxed);
+            return;
+        }
+        g_noted_images = n; g_noted_cap = nc;
+    }
+    g_noted_images[g_noted_n++] = handle;
+    atomic_fetch_add_explicit(&g_mapped_images, 1, memory_order_relaxed);
+}
+
+uint64_t march_dispatch_mapped_images(void) {
+    return atomic_load_explicit(&g_mapped_images, memory_order_relaxed);
+}
+
 static void slot_release_handle(void *handle) {
     if (!handle) return;
     if (g_close_hook) { g_close_hook(handle); return; }
@@ -86,42 +116,159 @@ typedef struct {
     long long         activated_at_ms;                 /* Phase 7: Unix ms of last ACTIVATE */
     char              signer_hex[65];                  /* Phase 7: pubkey hex of last ACTIVATE signer */
     char             *callers_str;                     /* Phase 8: comma-separated caller names, or NULL */
+    _Atomic(const char *) name;                        /* id->name reverse lookup (Phase 4).  A base
+                                                          slot's points into rodata (not owned); a
+                                                          grown slot's is publish_name's copy, freed
+                                                          by shutdown.  Atomic: status listings can
+                                                          read it while a writer publishes it. */
     _Atomic(uint32_t) msg_schema_epoch;                /* D30: epoch of the actor's last message-type
                                                           change (0 = never); see march_dispatch.h */
+    _Atomic(uint32_t) born_epoch;                      /* D4: the deploy epoch that registered this
+                                                          (grown) slot; 0 for a base slot.  Written
+                                                          before publish_name (release). */
 } MarchDispatchSlot;
 
-/* g_slots / g_n_slots are written once by march_dispatch_init (startup, main
- * thread) and read by every boundary call on every worker thread.  They are
- * atomic so the one-time publication is a proper release/acquire handoff:
- * march_dispatch_init release-stores g_slots THEN g_n_slots (the gate); a hot
- * reader acquire-loads g_n_slots first and, on a non-zero result, is guaranteed
- * to see the fully-written g_slots pointer.  Cold accessors (reload-server
- * thread, post-startup) use relaxed loads — correctness there rests on the
- * startup happens-before, and this keeps the change to the hot path minimal. */
+/* Two regions of ids (D1):
+ *
+ *   [0, g_base_count)        the array march_dispatch_init allocated (g_slots).
+ *                            g_slots and g_base_count are written once per init.
+ *   [g_base_count, g_count)  ids reserved at runtime (march_dispatch_reserve_slot),
+ *                            in chunks of MARCH_DISPATCH_CHUNK_SLOTS reached
+ *                            through the fixed directory g_chunks.  A chunk is
+ *                            calloc'd by ensure_capacity and never moved or freed
+ *                            until shutdown.
+ *
+ * Every accessor goes through slot_at (enter/enter_gen: base_slot_at, then
+ * slot_at on their cold path), which use acquire loads only:
+ *  - init stores g_slots and g_count, then release-stores g_base_count (the
+ *    gate); a reader that acquire-loads a non-zero g_base_count sees the
+ *    g_slots pointer and the calloc-zeroed slots.  A base id costs exactly
+ *    these two acquire loads and one branch, as before the table could grow.
+ *  - ensure_capacity release-stores each new chunk pointer, and reserve_slot
+ *    release-stores g_count after it; an accessor acquire-loads g_count before
+ *    touching an id at or above g_base_count, then acquire-loads the chunk.
+ * Writers (ensure_capacity, reserve_slot, publish_name, register_name) are
+ * serialised by their callers: startup, or g_req_lock in march_reload.c (D2).
+ * init/shutdown run with no concurrent writer. */
 static _Atomic(MarchDispatchSlot *) g_slots      = NULL;
-static _Atomic(uint32_t)            g_n_slots    = 0;
-static const char        **g_id_to_name = NULL;  /* Phase 4: dense id→name array */
+static _Atomic(uint32_t)            g_base_count = 0;   /* base ids, incl. the sentinel */
+static _Atomic(uint32_t)            g_count      = 0;   /* base + reserved ids */
 
-/* Relaxed accessors for cold (single-threaded, post-startup) call sites so the
- * bulk of this file reads exactly as before. */
-static inline uint32_t n_slots_relaxed(void) {
-    return atomic_load_explicit(&g_n_slots, memory_order_relaxed);
+#define MARCH_DISPATCH_CHUNKS (MARCH_DISPATCH_MAX_SLOTS / MARCH_DISPATCH_CHUNK_SLOTS)
+static _Atomic(MarchDispatchSlot *) g_chunks[MARCH_DISPATCH_CHUNKS];
+/* Total-id limit; written by init and the test seam (writer side only). */
+static uint32_t g_max_slots = MARCH_DISPATCH_MAX_SLOTS;
+
+/* The grown region: kept out of line so slot_at's base-id path stays as
+ * small as it was. */
+__attribute__((noinline)) static MarchDispatchSlot *slot_at_grown(uint32_t id) {
+    uint32_t base = atomic_load_explicit(&g_base_count, memory_order_acquire);
+    if (id < base || id >= atomic_load_explicit(&g_count, memory_order_acquire))
+        return NULL;
+    uint32_t off = id - base;
+    if (off >= MARCH_DISPATCH_MAX_SLOTS) return NULL;
+    MarchDispatchSlot *chunk = atomic_load_explicit(
+        &g_chunks[off / MARCH_DISPATCH_CHUNK_SLOTS], memory_order_acquire);
+    return chunk ? &chunk[off % MARCH_DISPATCH_CHUNK_SLOTS] : NULL;
 }
-static inline MarchDispatchSlot *slots_relaxed(void) {
-    return atomic_load_explicit(&g_slots, memory_order_relaxed);
+
+/* A base id's slot, or NULL when [id] is not a base id (it may still be a
+ * grown one: slot_at).  The hot accessors (enter, enter_gen) call this and
+ * tail-call a cold path on NULL, so a base-slot call compiles to exactly the
+ * code it did before the table could grow: no frame, no NULL test of the
+ * result.  g_slots is non-NULL whenever base > 0 (init), which tells the
+ * compiler the result needs no second test. */
+static inline MarchDispatchSlot *base_slot_at(uint32_t id) {
+    uint32_t base = atomic_load_explicit(&g_base_count, memory_order_acquire);
+    if (__builtin_expect(id >= base, 0)) return NULL;
+    MarchDispatchSlot *slots = atomic_load_explicit(&g_slots, memory_order_acquire);
+    if (!slots) __builtin_unreachable();
+    return &slots[id];
+}
+
+/* The ONE place that knows how a slot id maps to a slot (with base_slot_at
+ * and slot_at_grown): NULL when the id is out of range (see the note above
+ * for the loads it makes). */
+static inline MarchDispatchSlot *slot_at(uint32_t id) {
+    MarchDispatchSlot *s = base_slot_at(id);
+    if (__builtin_expect(s != NULL, 1)) return s;
+    return slot_at_grown(id);
+}
+
+uint32_t march_dispatch_count(void) {
+    return atomic_load_explicit(&g_count, memory_order_acquire);
+}
+uint32_t march_dispatch_base_count(void) {
+    return atomic_load_explicit(&g_base_count, memory_order_acquire);
+}
+
+size_t march_dispatch_slot_bytes(void) { return sizeof(MarchDispatchSlot); }
+
+uint32_t march_dispatch_max_slots(void) { return g_max_slots; }
+
+void march_dispatch_set_max_slots_for_test(uint32_t max) {
+    g_max_slots = (max == 0 || max > MARCH_DISPATCH_MAX_SLOTS)
+                      ? MARCH_DISPATCH_MAX_SLOTS : max;
+}
+
+int march_dispatch_ensure_capacity(uint32_t n) {
+    uint32_t count = atomic_load_explicit(&g_count, memory_order_relaxed);
+    uint32_t base  = atomic_load_explicit(&g_base_count, memory_order_relaxed);
+    if (n == 0) return 0;
+    if (count > g_max_slots || n > g_max_slots - count) return MARCH_DISPATCH_CAP_LIMIT;
+    /* Chunks covering grown offsets [count - base, count - base + n). */
+    uint32_t first = (count - base) / MARCH_DISPATCH_CHUNK_SLOTS;
+    uint32_t last  = (count - base + n - 1) / MARCH_DISPATCH_CHUNK_SLOTS;
+    if (last >= MARCH_DISPATCH_CHUNKS) return MARCH_DISPATCH_CAP_LIMIT;
+    /* Allocated chunks always form a prefix of g_chunks, so the ones this
+     * call allocates are [mine, last]. */
+    uint32_t mine = last + 1;
+    for (uint32_t c = first; c <= last; c++) {
+        if (atomic_load_explicit(&g_chunks[c], memory_order_relaxed)) continue;
+        if (mine > c) mine = c;
+        MarchDispatchSlot *chunk = calloc(MARCH_DISPATCH_CHUNK_SLOTS, sizeof(MarchDispatchSlot));
+        if (!chunk) {
+            /* Undo this call's chunks.  No reader reaches them: count never
+             * covered their ids, and slot_at checks count first. */
+            for (uint32_t u = mine; u < c; u++) {
+                free(atomic_load_explicit(&g_chunks[u], memory_order_relaxed));
+                atomic_store_explicit(&g_chunks[u], NULL, memory_order_relaxed);
+            }
+            return MARCH_DISPATCH_CAP_ALLOC;
+        }
+        atomic_store_explicit(&g_chunks[c], chunk, memory_order_release);
+    }
+    return 0;
+}
+
+uint32_t march_dispatch_reserve_slot(void) {
+    uint32_t id = atomic_load_explicit(&g_count, memory_order_relaxed);
+    uint32_t base = atomic_load_explicit(&g_base_count, memory_order_relaxed);
+    uint32_t off = id - base;
+    if (id >= g_max_slots || off >= MARCH_DISPATCH_MAX_SLOTS
+            || !atomic_load_explicit(&g_chunks[off / MARCH_DISPATCH_CHUNK_SLOTS],
+                                     memory_order_relaxed)) {
+        fputs("march: dispatch slot reserved without ensure_capacity\n", stderr);
+        abort();
+    }
+    /* Release: a reader that sees the new count sees the chunk pointer. */
+    atomic_store_explicit(&g_count, id + 1, memory_order_release);
+    return id;
 }
 
 /* ── Name registry ──────────────────────────────────────────────────────── */
 
-#define MARCH_NAME_BUCKETS 64   /* must be power of two */
+#define MARCH_NAME_BUCKETS 1024   /* must be power of two */
 
 typedef struct NameEntry {
     const char       *name;
     uint32_t          id;
-    struct NameEntry *next;
+    struct NameEntry *next;   /* immutable once the entry is published */
 } NameEntry;
 
-static NameEntry *g_name_buckets[MARCH_NAME_BUCKETS];
+/* Lock-free reads: an entry is fully written, then release-stored as its
+ * bucket's head; a reader acquire-loads the head and walks plain `next`s. */
+static _Atomic(NameEntry *) g_name_buckets[MARCH_NAME_BUCKETS];
 
 static uint32_t name_hash(const char *s) {
     uint32_t h = 2166136261u;
@@ -129,25 +276,56 @@ static uint32_t name_hash(const char *s) {
     return h & (MARCH_NAME_BUCKETS - 1);
 }
 
-void march_dispatch_register_name(uint32_t id, const char *name) {
-    if (!name) return;
-    /* id→name reverse lookup (Phase 4) */
-    if (id < g_n_slots && g_id_to_name)
-        g_id_to_name[id] = name;
-    /* name→id hash table */
+/* [name] must outlive the registry (rodata, or a copy the slot owns).
+ * 0, or -1 if the entry could not be allocated (nothing changed). */
+static int name_insert(uint32_t id, const char *name) {
     uint32_t b = name_hash(name);
     NameEntry *e = (NameEntry *)malloc(sizeof(NameEntry));
-    if (!e) return;
-    e->name = name;   /* points into the binary's rodata — stable lifetime */
+    if (!e) return -1;
+    e->name = name;
     e->id   = id;
-    e->next = g_name_buckets[b];
-    g_name_buckets[b] = e;
+    e->next = atomic_load_explicit(&g_name_buckets[b], memory_order_relaxed);
+    atomic_store_explicit(&g_name_buckets[b], e, memory_order_release);
+    return 0;
+}
+
+void march_dispatch_register_name(uint32_t id, const char *name) {
+    /* Base ids only: a grown slot's name is publish_name's copy, which
+     * shutdown frees -- a caller-owned pointer stored there would be freed
+     * too. */
+    if (!name || id >= atomic_load_explicit(&g_base_count, memory_order_relaxed)) return;
+    /* id→name reverse lookup (Phase 4) */
+    MarchDispatchSlot *slot = slot_at(id);
+    if (slot) atomic_store_explicit(&slot->name, name, memory_order_release);
+    (void)name_insert(id, name);   /* points into the binary's rodata — stable lifetime */
+}
+
+/* publish_name runs after a born slot's first version is committed, where
+ * an activation can no longer fail (D3): running out of memory there is a
+ * fail-stop, like the activation's other late allocations. */
+static void publish_name_oom(void) {
+    fputs("march: out of memory publishing a dispatch slot name\n", stderr);
+    abort();
+}
+
+void march_dispatch_publish_name(uint32_t id, const char *name) {
+    /* Reserved slots only (shutdown frees the copy of a grown slot's name),
+     * and once: a slot's name never changes. */
+    if (id < atomic_load_explicit(&g_base_count, memory_order_relaxed)) return;
+    MarchDispatchSlot *slot = slot_at(id);
+    if (!name || !slot || atomic_load_explicit(&slot->name, memory_order_relaxed))
+        return;
+    char *copy = strdup(name);   /* the caller's string lives in a request buffer */
+    if (!copy) publish_name_oom();
+    atomic_store_explicit(&slot->name, copy, memory_order_release);
+    if (name_insert(id, copy) != 0) publish_name_oom();
 }
 
 int march_dispatch_name_to_id(const char *name, uint32_t *out_id) {
     if (!name) return 0;
     uint32_t b = name_hash(name);
-    for (NameEntry *e = g_name_buckets[b]; e; e = e->next) {
+    for (NameEntry *e = atomic_load_explicit(&g_name_buckets[b], memory_order_acquire);
+         e; e = e->next) {
         if (strcmp(e->name, name) == 0) {
             if (out_id) *out_id = e->id;
             return 1;
@@ -156,52 +334,67 @@ int march_dispatch_name_to_id(const char *name, uint32_t *out_id) {
     return 0;
 }
 
+void march_dispatch_resolve_cell(const char *name, _Atomic(uint32_t) *cell) {
+    uint32_t id;
+    if (cell && march_dispatch_name_to_id(name, &id))
+        atomic_store_explicit(cell, id, memory_order_release);
+}
+
 void march_dispatch_init(uint32_t n_slots) {
     march_dispatch_shutdown();
+    const char *lim = getenv("MARCH_TEST_DISPATCH_MAX_SLOTS");
+    march_dispatch_set_max_slots_for_test(lim ? (uint32_t)strtoul(lim, NULL, 10) : 0);
     MarchDispatchSlot *slots = (MarchDispatchSlot *)calloc(n_slots, sizeof(MarchDispatchSlot));
-    const char       **names = (const char **)calloc(n_slots, sizeof(const char *));
-    g_id_to_name = names;
-    /* Store the slot array (relaxed) BEFORE the gate. */
+    if (!slots) n_slots = 0;
+    /* Store the slot array and the count (relaxed) BEFORE the gate. */
     atomic_store_explicit(&g_slots, slots, memory_order_relaxed);
-    if (!slots || !names) {
-        free(slots);
-        free(names);
-        atomic_store_explicit(&g_slots, NULL, memory_order_relaxed);
-        g_id_to_name = NULL;
-        atomic_store_explicit(&g_n_slots, 0, memory_order_release);
-        return;
-    }
-    /* Publish the table with a release store on g_n_slots: this is the gate.
-     * A worker's first boundary call acquire-loads g_n_slots (in enter/enter_gen)
+    atomic_store_explicit(&g_count, n_slots, memory_order_relaxed);
+    /* Publish the table with a release store on g_base_count: this is the gate.
+     * A worker's first boundary call acquire-loads g_base_count (in slot_at)
      * and, seeing a non-zero count, is guaranteed to also see the g_slots pointer
      * and the calloc-zeroed slot contents written above. */
-    atomic_store_explicit(&g_n_slots, n_slots, memory_order_release);
+    atomic_store_explicit(&g_base_count, n_slots, memory_order_release);
+}
+
+/* Free what a slot owns; its .so handles stay mapped (slot_release_handle):
+ * exit handlers and other threads can still drop or call a closure a patch
+ * built. */
+static void slot_release(MarchDispatchSlot *s, int owns_name) {
+    free(s->callers_str);
+    s->callers_str = NULL;
+    for (uint32_t v = 0; v < MARCH_MAX_LIVE_VERSIONS; v++) {
+        slot_release_handle(s->ring[v].handle);
+        s->ring[v].handle = NULL;
+    }
+    if (owns_name)
+        free((char *)atomic_load_explicit(&s->name, memory_order_relaxed));
+    atomic_store_explicit(&s->name, NULL, memory_order_relaxed);
 }
 
 void march_dispatch_shutdown(void) {
-    /* Close the gate first so no reader indexes a slot array we are about to
-     * free.  (Shutdown runs at process teardown, single-threaded in practice.) */
-    uint32_t n = n_slots_relaxed();
-    MarchDispatchSlot *slots = slots_relaxed();
-    atomic_store_explicit(&g_n_slots, 0, memory_order_release);
-    for (uint32_t i = 0; i < n; i++) {
-        free(slots[i].callers_str);
-        slots[i].callers_str = NULL;
-        /* Let go of any live .so handles (server shutdown path).  They stay
-         * mapped (slot_release_handle): exit handlers and other threads can
-         * still drop or call a closure a patch built. */
-        for (uint32_t v = 0; v < MARCH_MAX_LIVE_VERSIONS; v++) {
-            slot_release_handle(slots[i].ring[v].handle);
-            slots[i].ring[v].handle = NULL;
-        }
+    /* Close the gates first so no reader indexes a slot we are about to free.
+     * (Shutdown runs at process teardown, single-threaded in practice.) */
+    uint32_t base  = atomic_load_explicit(&g_base_count, memory_order_acquire);
+    uint32_t count = atomic_load_explicit(&g_count, memory_order_acquire);
+    MarchDispatchSlot *slots = atomic_load_explicit(&g_slots, memory_order_acquire);
+    atomic_store_explicit(&g_base_count, 0, memory_order_release);
+    atomic_store_explicit(&g_count, 0, memory_order_release);
+    for (uint32_t i = 0; i < base; i++) slot_release(&slots[i], 0);
+    for (uint32_t id = base; id < count; id++) {
+        MarchDispatchSlot *chunk = atomic_load_explicit(
+            &g_chunks[(id - base) / MARCH_DISPATCH_CHUNK_SLOTS], memory_order_relaxed);
+        if (chunk) slot_release(&chunk[(id - base) % MARCH_DISPATCH_CHUNK_SLOTS], 1);
+    }
+    for (uint32_t c = 0; c < MARCH_DISPATCH_CHUNKS; c++) {
+        free(atomic_load_explicit(&g_chunks[c], memory_order_relaxed));
+        atomic_store_explicit(&g_chunks[c], NULL, memory_order_relaxed);
     }
     free(slots);
     atomic_store_explicit(&g_slots, NULL, memory_order_relaxed);
-    free(g_id_to_name); g_id_to_name = NULL;
     for (int i = 0; i < MARCH_NAME_BUCKETS; i++) {
-        NameEntry *e = g_name_buckets[i];
+        NameEntry *e = atomic_load_explicit(&g_name_buckets[i], memory_order_relaxed);
         while (e) { NameEntry *nx = e->next; free(e); e = nx; }
-        g_name_buckets[i] = NULL;
+        atomic_store_explicit(&g_name_buckets[i], NULL, memory_order_relaxed);
     }
 }
 
@@ -277,8 +470,8 @@ static int pick_ring_slot(MarchDispatchSlot *s, int *out_reclaim) {
 }
 
 int march_dispatch_can_stage(uint32_t name_id) {
-    if (name_id >= n_slots_relaxed()) return 0;
-    MarchDispatchSlot *s = &slots_relaxed()[name_id];
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) return 0;
     int any_live = 0;
     for (uint32_t i = 0; i < MARCH_MAX_LIVE_VERSIONS; i++)
         if (atomic_load_explicit(&s->ring[i].live, memory_order_relaxed)
@@ -290,16 +483,17 @@ int march_dispatch_can_stage(uint32_t name_id) {
 }
 
 int march_dispatch_live(uint32_t name_id, uint32_t version) {
-    if (name_id >= n_slots_relaxed() || version >= MARCH_MAX_LIVE_VERSIONS) return 0;
-    return atomic_load_explicit(&slots_relaxed()[name_id].ring[version].live,
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s || version >= MARCH_MAX_LIVE_VERSIONS) return 0;
+    return atomic_load_explicit(&s->ring[version].live,
                                 memory_order_acquire) != 0;
 }
 
 int march_dispatch_stage(uint32_t name_id, void *fn_ptr,
                          const char *impl_hash, const char *sig_hash,
                          uint8_t kind, uint32_t epoch) {
-    if (name_id >= g_n_slots) return -1;
-    MarchDispatchSlot *s = &g_slots[name_id];
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) return -1;
 
     int any_live = 0;
     for (uint32_t i = 0; i < MARCH_MAX_LIVE_VERSIONS; i++)
@@ -310,8 +504,12 @@ int march_dispatch_stage(uint32_t name_id, void *fn_ptr,
     int idx;
     if (!any_live) {
         idx = 0;  /* first publish into a fresh slot */
-        /* Capture baseline_impl_hash (never overwritten on subsequent publishes) */
-        if (impl_hash) {
+        /* Capture baseline_impl_hash (never overwritten on subsequent
+         * publishes).  A slot registered at runtime (id >= base_count) has
+         * no baseline: its first version is a deploy's (D5). */
+        if (name_id >= atomic_load_explicit(&g_base_count, memory_order_relaxed)) {
+            s->baseline_impl_hash[0] = '\0';
+        } else if (impl_hash) {
             strncpy(s->baseline_impl_hash, impl_hash, 64);
             s->baseline_impl_hash[64] = '\0';
         } else {
@@ -388,8 +586,8 @@ int march_dispatch_stage(uint32_t name_id, void *fn_ptr,
 }
 
 void march_dispatch_commit(uint32_t name_id, uint32_t version) {
-    if (name_id >= g_n_slots || version >= MARCH_MAX_LIVE_VERSIONS) return;
-    MarchDispatchSlot *s = &g_slots[name_id];
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s || version >= MARCH_MAX_LIVE_VERSIONS) return;
     MarchFnVersion *v = &s->ring[version];
     if (!v->staged) return;
     v->staged = 0;
@@ -400,13 +598,15 @@ void march_dispatch_commit(uint32_t name_id, uint32_t version) {
 }
 
 void march_dispatch_set_keep_for_older(uint32_t name_id, uint32_t version) {
-    if (name_id >= g_n_slots || version >= MARCH_MAX_LIVE_VERSIONS) return;
-    g_slots[name_id].ring[version].keep_for_older = 1;
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s || version >= MARCH_MAX_LIVE_VERSIONS) return;
+    s->ring[version].keep_for_older = 1;
 }
 
 void march_dispatch_unstage(uint32_t name_id, uint32_t version) {
-    if (name_id >= g_n_slots || version >= MARCH_MAX_LIVE_VERSIONS) return;
-    MarchFnVersion *v = &g_slots[name_id].ring[version];
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s || version >= MARCH_MAX_LIVE_VERSIONS) return;
+    MarchFnVersion *v = &s->ring[version];
     if (!v->staged) return;
     v->staged = 0;
     v->handle = NULL;   /* the caller still owns (and closes) its handle */
@@ -440,22 +640,32 @@ __attribute__((weak)) void march_trace_hit(uint32_t name_id, uint32_t mask, uint
  * [name_id]'s trace mask.  The new mask, or -1 for a slot that does not
  * exist.  Only march_trace.c calls this. */
 int march_dispatch_trace_mask(uint32_t name_id, uint32_t set, uint32_t clear) {
-    if (name_id >= atomic_load_explicit(&g_n_slots, memory_order_acquire)) return -1;
-    MarchDispatchSlot *s = &atomic_load_explicit(&g_slots, memory_order_acquire)[name_id];
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) return -1;
     if (set) atomic_fetch_or_explicit(&s->traced, set, memory_order_seq_cst);
     if (clear) atomic_fetch_and_explicit(&s->traced, ~clear, memory_order_seq_cst);
     return (int)atomic_load_explicit(&s->traced, memory_order_relaxed);
 }
 
-void *march_dispatch_enter(uint32_t name_id, uint32_t *out_version) {
-    /* Acquire-load the gate: a non-zero count synchronises-with the release
-       store in march_dispatch_init, so g_slots below is guaranteed published. */
-    if (name_id >= atomic_load_explicit(&g_n_slots, memory_order_acquire)) {
-        if (out_version) *out_version = 0;
-        return NULL;
-    }
-    MarchDispatchSlot *slots = atomic_load_explicit(&g_slots, memory_order_acquire);
-    MarchDispatchSlot *s = &slots[name_id];
+/* The tail of a successful enter/enter_gen on a traced slot (R8).  Out of
+ * line and tail-called, so the untraced path needs no stack frame. */
+__attribute__((noinline)) static void *enter_traced(MarchDispatchSlot *s,
+                                                    uint32_t name_id, uint32_t v,
+                                                    uint32_t tm, uint32_t ep,
+                                                    uint32_t *out_version) {
+    /* The display epoch (march_dispatch_display_epoch): [v] is live and
+     * pinned here, so a ring epoch of 0 on a born slot is its first version,
+     * reported at the epoch that registered it.  Off the untraced path. */
+    if (!ep) ep = atomic_load_explicit(&s->born_epoch, memory_order_relaxed);
+    march_trace_hit(name_id, tm, ep);
+    if (out_version) *out_version = v;
+    return s->ring[v].fn_ptr;
+}
+
+/* march_dispatch_enter's body, for a slot already found. */
+__attribute__((always_inline))
+static inline void *enter_in(MarchDispatchSlot *s, uint32_t name_id,
+                             uint32_t *out_version) {
     uint32_t v = atomic_load_explicit(&s->current, memory_order_acquire);
     /* Publication gate.  During the startup warmup window a worker thread can
        reach this slot before its first march_dispatch_publish has run (or before
@@ -485,21 +695,41 @@ void *march_dispatch_enter(uint32_t name_id, uint32_t *out_version) {
     { /* R8: see march_dispatch_enter_gen. */
         uint32_t tm = atomic_load_explicit(&s->traced, memory_order_relaxed);
         if (__builtin_expect(tm != 0, 0))
-            march_trace_hit(name_id, tm,
-                            atomic_load_explicit(&s->ring[v].epoch, memory_order_relaxed));
+            return enter_traced(s, name_id, v, tm,
+                                atomic_load_explicit(&s->ring[v].epoch, memory_order_relaxed),
+                                out_version);
     }
     if (out_version) *out_version = v;
     return s->ring[v].fn_ptr;
 }
 
+/* Not a base id: a grown slot, or out of range. */
+__attribute__((noinline)) static void *enter_other(uint32_t name_id,
+                                                   uint32_t *out_version) {
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) {
+        if (out_version) *out_version = 0;
+        return NULL;
+    }
+    return enter_in(s, name_id, out_version);
+}
+
+void *march_dispatch_enter(uint32_t name_id, uint32_t *out_version) {
+    /* Acquire-load the gate: a non-zero count synchronises-with the release
+       store in march_dispatch_init, so g_slots is guaranteed published.  A
+       base id stays on this path; anything else tail-calls enter_other. */
+    MarchDispatchSlot *s = base_slot_at(name_id);
+    if (__builtin_expect(!s, 0)) return enter_other(name_id, out_version);
+    return enter_in(s, name_id, out_version);
+}
+
 void *march_dispatch_enter_version(uint32_t name_id, uint32_t version,
                                    uint32_t *out_version) {
     if (out_version) *out_version = 0;
-    if (name_id >= atomic_load_explicit(&g_n_slots, memory_order_acquire)
-            || version >= MARCH_MAX_LIVE_VERSIONS)
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s || version >= MARCH_MAX_LIVE_VERSIONS)
         return NULL;
-    MarchDispatchSlot *slots = atomic_load_explicit(&g_slots, memory_order_acquire);
-    MarchFnVersion *v = &slots[name_id].ring[version];
+    MarchFnVersion *v = &s->ring[version];
     if (!atomic_load_explicit(&v->live, memory_order_acquire)) return NULL;
     /* Pin, then re-validate: the same seq_cst Dekker pair with the
        reclaimer's retire-store/refs-load as march_dispatch_enter. */
@@ -520,62 +750,69 @@ void march_dispatch_leave_unit(uint32_t name_id, uint32_t version) {
 }
 
 void march_dispatch_leave(uint32_t name_id, uint32_t version) {
-    if (name_id >= g_n_slots || version >= MARCH_MAX_LIVE_VERSIONS) return;
-    atomic_fetch_sub_explicit(&g_slots[name_id].ring[version].refs, 1,
-                              memory_order_acq_rel);
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s || version >= MARCH_MAX_LIVE_VERSIONS) return;
+    atomic_fetch_sub_explicit(&s->ring[version].refs, 1, memory_order_acq_rel);
 }
 
 void march_dispatch_set_on_stop(uint32_t id, uint32_t version, void (*fn)(void *)) {
-    if (id < g_n_slots && version < MARCH_MAX_LIVE_VERSIONS)
-        g_slots[id].ring[version].on_stop_fn = fn;
+    MarchDispatchSlot *s = slot_at(id);
+    if (s && version < MARCH_MAX_LIVE_VERSIONS)
+        s->ring[version].on_stop_fn = fn;
 }
 void march_dispatch_set_initial_on_stop(uint32_t id, void (*fn)(void *)) {
     march_dispatch_set_on_stop(id, march_dispatch_current(id), fn);
 }
 void (*march_dispatch_on_stop(uint32_t id, uint32_t version))(void *) {
-    if (id >= g_n_slots || version >= MARCH_MAX_LIVE_VERSIONS) return NULL;
-    return g_slots[id].ring[version].on_stop_fn;
+    MarchDispatchSlot *s = slot_at(id);
+    if (!s || version >= MARCH_MAX_LIVE_VERSIONS) return NULL;
+    return s->ring[version].on_stop_fn;
 }
 int march_dispatch_has_on_stop(uint32_t id) {
-    if (id >= g_n_slots) return 0;
-    return g_slots[id].ring[march_dispatch_current(id)].on_stop_fn != NULL;
+    MarchDispatchSlot *s = slot_at(id);
+    if (!s) return 0;
+    return s->ring[march_dispatch_current(id)].on_stop_fn != NULL;
 }
 
 uint32_t march_dispatch_current(uint32_t name_id) {
-    if (name_id >= g_n_slots) return 0;
-    return atomic_load_explicit(&g_slots[name_id].current, memory_order_acquire);
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) return 0;
+    return atomic_load_explicit(&s->current, memory_order_acquire);
 }
 
 uint64_t march_dispatch_refs(uint32_t name_id, uint32_t version) {
-    if (name_id >= g_n_slots || version >= MARCH_MAX_LIVE_VERSIONS) return 0;
-    return atomic_load_explicit(&g_slots[name_id].ring[version].refs,
-                                memory_order_acquire);
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s || version >= MARCH_MAX_LIVE_VERSIONS) return 0;
+    return atomic_load_explicit(&s->ring[version].refs, memory_order_acquire);
 }
 
 const char *march_dispatch_impl_hash(uint32_t name_id, uint32_t version) {
-    if (name_id >= g_n_slots || version >= MARCH_MAX_LIVE_VERSIONS) return NULL;
-    return g_slots[name_id].ring[version].impl_hash;
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s || version >= MARCH_MAX_LIVE_VERSIONS) return NULL;
+    return s->ring[version].impl_hash;
 }
 
 const char *march_dispatch_sig_hash(uint32_t name_id, uint32_t version) {
-    if (name_id >= g_n_slots || version >= MARCH_MAX_LIVE_VERSIONS) return NULL;
-    return g_slots[name_id].ring[version].sig_hash;
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s || version >= MARCH_MAX_LIVE_VERSIONS) return NULL;
+    return s->ring[version].sig_hash;
 }
 
 const char *march_dispatch_baseline_hash(uint32_t name_id) {
-    if (name_id >= g_n_slots) return NULL;
-    return g_slots[name_id].baseline_impl_hash;
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) return NULL;
+    return s->baseline_impl_hash;
 }
 
 const char *march_dispatch_id_to_name(uint32_t name_id) {
-    if (!g_id_to_name || name_id >= g_n_slots) return NULL;
-    return g_id_to_name[name_id];
+    MarchDispatchSlot *s = slot_at(name_id);
+    return s ? atomic_load_explicit(&s->name, memory_order_acquire) : NULL;
 }
 
 void march_dispatch_set_activation(uint32_t name_id, long long ts_ms,
                                     const char *signer_hex) {
-    if (name_id >= g_n_slots) return;
-    MarchDispatchSlot *s = &g_slots[name_id];
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) return;
     s->activated_at_ms = ts_ms;
     if (signer_hex) {
         strncpy(s->signer_hex, signer_hex, 64);
@@ -586,26 +823,30 @@ void march_dispatch_set_activation(uint32_t name_id, long long ts_ms,
 }
 
 long long march_dispatch_activated_at(uint32_t name_id) {
-    if (name_id >= g_n_slots) return 0;
-    return g_slots[name_id].activated_at_ms;
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) return 0;
+    return s->activated_at_ms;
 }
 
 const char *march_dispatch_signer_hex(uint32_t name_id) {
-    if (name_id >= g_n_slots) return NULL;
-    return g_slots[name_id].signer_hex;
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) return NULL;
+    return s->signer_hex;
 }
 
 /* Phase 8: per-slot caller-set storage for coordinated upgrade gate. */
 void march_dispatch_set_callers(uint32_t name_id, const char *callers_str) {
-    if (name_id >= g_n_slots) return;
-    free(g_slots[name_id].callers_str);
-    g_slots[name_id].callers_str = (callers_str && callers_str[0])
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) return;
+    free(s->callers_str);
+    s->callers_str = (callers_str && callers_str[0])
         ? strdup(callers_str) : NULL;
 }
 
 const char *march_dispatch_callers(uint32_t name_id) {
-    if (name_id >= g_n_slots) return NULL;
-    return g_slots[name_id].callers_str;
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) return NULL;
+    return s->callers_str;
 }
 
 /* Store the dlopen handle for a ring slot so the slot can let go of it when
@@ -614,8 +855,9 @@ const char *march_dispatch_callers(uint32_t name_id) {
  * Baseline publishes (from the main binary's startup code) never call this —
  * their slots keep handle = NULL (calloc'd to zero). */
 void march_dispatch_set_handle(uint32_t name_id, uint32_t version, void *handle) {
-    if (name_id >= g_n_slots || version >= MARCH_MAX_LIVE_VERSIONS) return;
-    g_slots[name_id].ring[version].handle = handle;
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s || version >= MARCH_MAX_LIVE_VERSIONS) return;
+    s->ring[version].handle = handle;
 }
 
 /* Phase 9: publish with explicit epoch tag. */
@@ -628,26 +870,33 @@ int march_dispatch_publish_epoch(uint32_t name_id, void *fn_ptr,
 /* Phase 9: read the deploy epoch stored in a ring slot version.
  * Used by VERSIONS_DETAIL to include the epoch in the server response. */
 uint32_t march_dispatch_epoch(uint32_t name_id, uint32_t version) {
-    if (name_id >= g_n_slots || version >= MARCH_MAX_LIVE_VERSIONS) return 0;
-    return atomic_load_explicit(&g_slots[name_id].ring[version].epoch,
-                                memory_order_relaxed);
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s || version >= MARCH_MAX_LIVE_VERSIONS) return 0;
+    return atomic_load_explicit(&s->ring[version].epoch, memory_order_relaxed);
 }
 
-/* Phase 9: epoch-aware enter.
- * Find the newest live slot whose epoch <= caller_epoch.
- * If caller_epoch == 0 or no such slot, fall back to march_dispatch_enter. */
-void *march_dispatch_enter_gen(uint32_t name_id, uint32_t caller_epoch,
-                               uint32_t *out_version) {
-    if (caller_epoch == 0)
-        return march_dispatch_enter(name_id, out_version);
-    /* Acquire the publication gate (see march_dispatch_enter). */
-    if (name_id >= atomic_load_explicit(&g_n_slots, memory_order_acquire)) {
-        if (out_version) *out_version = 0;
-        return NULL;
-    }
-    MarchDispatchSlot *slots = atomic_load_explicit(&g_slots, memory_order_acquire);
-    MarchDispatchSlot *s = &slots[name_id];
+void march_dispatch_set_born_epoch(uint32_t id, uint32_t epoch) {
+    MarchDispatchSlot *s = slot_at(id);
+    if (s) atomic_store_explicit(&s->born_epoch, epoch, memory_order_relaxed);
+}
 
+uint32_t march_dispatch_born_epoch(uint32_t id) {
+    MarchDispatchSlot *s = slot_at(id);
+    return s ? atomic_load_explicit(&s->born_epoch, memory_order_relaxed) : 0;
+}
+
+uint32_t march_dispatch_display_epoch(uint32_t id, uint32_t version) {
+    /* Only a born slot's LIVE epoch-0 version (its first one) reports the
+     * born epoch; an empty or reclaimed ring index reports its ring epoch. */
+    uint32_t ep = march_dispatch_epoch(id, version);
+    if (ep || !march_dispatch_live(id, version)) return ep;
+    return march_dispatch_born_epoch(id);
+}
+
+/* march_dispatch_enter_gen's body, for a slot already found. */
+__attribute__((always_inline))
+static inline void *enter_gen_in(MarchDispatchSlot *s, uint32_t name_id,
+                                 uint32_t caller_epoch, uint32_t *out_version) {
     /* Scan the ring for the best match: live, epoch <= caller_epoch,
      * maximum epoch value.  MARCH_MAX_LIVE_VERSIONS iterations, no lock. */
     int    best_idx   = -1;
@@ -692,10 +941,38 @@ void *march_dispatch_enter_gen(uint32_t name_id, uint32_t caller_epoch,
     { /* R8: one relaxed load of a word on the line `current` is on, and a
          never-taken branch while no trace session watches this slot. */
         uint32_t tm = atomic_load_explicit(&s->traced, memory_order_relaxed);
-        if (__builtin_expect(tm != 0, 0)) march_trace_hit(name_id, tm, best_ep);
+        if (__builtin_expect(tm != 0, 0))
+            return enter_traced(s, name_id, v, tm, best_ep, out_version);
     }
     if (out_version) *out_version = v;
     return s->ring[v].fn_ptr;
+}
+
+/* Not a base id: a grown slot, or out of range. */
+__attribute__((noinline)) static void *enter_gen_other(uint32_t name_id,
+                                                       uint32_t caller_epoch,
+                                                       uint32_t *out_version) {
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) {
+        if (out_version) *out_version = 0;
+        return NULL;
+    }
+    return enter_gen_in(s, name_id, caller_epoch, out_version);
+}
+
+/* Phase 9: epoch-aware enter.
+ * Find the newest live slot whose epoch <= caller_epoch.
+ * If caller_epoch == 0 or no such slot, fall back to march_dispatch_enter. */
+void *march_dispatch_enter_gen(uint32_t name_id, uint32_t caller_epoch,
+                               uint32_t *out_version) {
+    if (caller_epoch == 0)
+        return march_dispatch_enter(name_id, out_version);
+    /* Acquire the publication gate (see march_dispatch_enter); a non-base id
+       tail-calls the cold path, as there. */
+    MarchDispatchSlot *s = base_slot_at(name_id);
+    if (__builtin_expect(!s, 0))
+        return enter_gen_other(name_id, caller_epoch, out_version);
+    return enter_gen_in(s, name_id, caller_epoch, out_version);
 }
 
 
@@ -892,9 +1169,12 @@ static void frame_pop(void **head) {
     f->owned_closure_refs = 0;
     for (uint32_t i = 0; i < refs; i++) march_frame_drop_closure(closure);
     *head = f->previous;
-    if (f->dispatch && f->slot < g_n_slots)
-        atomic_fetch_sub_explicit(&g_slots[f->slot].ring[f->version].refs,
-                                  1, memory_order_acq_rel);
+    if (f->dispatch) {
+        MarchDispatchSlot *s = slot_at(f->slot);
+        if (s)
+            atomic_fetch_sub_explicit(&s->ring[f->version].refs,
+                                      1, memory_order_acq_rel);
+    }
     march_epoch_unpin(f->epoch);
     if (f->fresh) march_epoch_unpin(f->fresh);
     free(f);
@@ -918,7 +1198,7 @@ void march_frame_enter_closure(uint32_t epoch) {
 
 int march_work_fresh_enter(void) {
     /* Plain builds have no dispatch slots: nothing to promote, no frame. */
-    if (atomic_load_explicit(&g_n_slots, memory_order_acquire) == 0) return 0;
+    if (atomic_load_explicit(&g_base_count, memory_order_acquire) == 0) return 0;
     march_frame_enter(0);
     march_code_frame *f = march_frame_mark();
     uint32_t cur;
@@ -941,8 +1221,9 @@ static void frame_promote(march_code_frame *f, uint32_t name_id,
     uint32_t v2;
     void *fn2 = march_dispatch_enter_gen(name_id, fresh, &v2);
     if (!fn2) return;
-    const char *old_sig = g_slots[name_id].ring[*version].sig_hash;
-    const char *new_sig = g_slots[name_id].ring[v2].sig_hash;
+    MarchDispatchSlot *slot = slot_at(name_id);   /* non-NULL: enter_gen succeeded */
+    const char *old_sig = slot->ring[*version].sig_hash;
+    const char *new_sig = slot->ring[v2].sig_hash;
     int same = v2 == *version
         || (old_sig[0] && new_sig[0] && strcmp(old_sig, new_sig) == 0);
     if (!same) { march_dispatch_leave(name_id, v2); return; }
@@ -998,7 +1279,7 @@ void *march_dispatch_enter_work_compatible(uint32_t name_id,
     void *fn = march_dispatch_enter_gen(name_id, epoch, &version);
     if (!fn) { march_frame_leave(); return NULL; }
     /* The acquired reference prevents reuse of the ABI fields while checked. */
-    if (strcmp(g_slots[name_id].ring[version].sig_hash, expected_sig_hash) != 0) {
+    if (strcmp(slot_at(name_id)->ring[version].sig_hash, expected_sig_hash) != 0) {
         march_dispatch_leave(name_id, version);
         march_frame_leave();
         return NULL;
@@ -1016,7 +1297,7 @@ void *march_dispatch_enter_version_frame(uint32_t id, uint32_t version,
     /* Old-format messages may outlive the epoch. If its dependencies are
      * already retired, report unavailable so the mailbox policy drops it. */
     if (epoch && march_epoch_pin(epoch) != 0) {
-        atomic_fetch_sub_explicit(&g_slots[id].ring[version].refs, 1, memory_order_acq_rel);
+        atomic_fetch_sub_explicit(&slot_at(id)->ring[version].refs, 1, memory_order_acq_rel);
         return NULL;
     }
     march_frame_enter(epoch);
@@ -1027,14 +1308,13 @@ void *march_dispatch_enter_version_frame(uint32_t id, uint32_t version,
 }
 
 void march_dispatch_set_msg_schema_epoch(uint32_t name_id, uint32_t epoch) {
-    if (name_id >= n_slots_relaxed()) return;
-    atomic_store_explicit(&slots_relaxed()[name_id].msg_schema_epoch, epoch,
-                          memory_order_release);
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) return;
+    atomic_store_explicit(&s->msg_schema_epoch, epoch, memory_order_release);
 }
 
 uint32_t march_dispatch_msg_schema_epoch(uint32_t name_id) {
-    if (name_id >= atomic_load_explicit(&g_n_slots, memory_order_acquire)) return 0;
-    MarchDispatchSlot *slots = atomic_load_explicit(&g_slots, memory_order_acquire);
-    return atomic_load_explicit(&slots[name_id].msg_schema_epoch,
-                                memory_order_acquire);
+    MarchDispatchSlot *s = slot_at(name_id);
+    if (!s) return 0;
+    return atomic_load_explicit(&s->msg_schema_epoch, memory_order_acquire);
 }

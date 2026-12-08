@@ -206,6 +206,7 @@ let test_status_reads_reports_and_reload_server () =
   (match a.reload with
    | Some (Ok ri) ->
      Alcotest.(check int) "two slots" 2 (List.length ri.versions);
+     Alcotest.(check bool) "an older server's ERR unknown_command is no slot usage" true (ri.slots = None);
      Alcotest.(check (option int)) "dropped counter" (Some 2) (Reconcile.pins_counter ri.pins "dropped");
      Alcotest.(check (option int)) "converted counter" (Some 4) (Reconcile.pins_counter ri.pins "converted");
      Alcotest.(check (list (triple int int bool))) "epochs" [ (1, 3, false); (2, 1, true) ] (Reconcile.pins_epochs ri.pins)
@@ -391,6 +392,7 @@ let fake_hcr_server ?(conns = 1) ~pk ~log path =
              say "SLOT 0 App.f abc123 0 (none) 0\nSLOT 1 App.g def456 1700000000000 ab12 2\n\
                   RESTORED entries:2 skipped:1 mode:replayed stack:2 manifest:aaaa topology:-\nEND\n"
            | [ "PINS" ] -> say "EPOCH 2 pins:1 current\nCOUNTERS deferred:0 converted:0 dropped:0 killed:0\nEND\n"
+           | [ "SLOTS" ] -> say "SLOTS base:412 added:37 max:1048164 slot_bytes:736 images:90\n"
            | [ "COMPACT" ] -> say "STACK entries:2 functions:2 deploys:1 artifacts:1 cas_bytes:2048\n"
            | [ "GET_EPOCH" ] -> say "EPOCH 7\n"
            | [ "PING" ] -> say "PONG\n"
@@ -495,12 +497,14 @@ let test_ssh_push_and_status () =
           (Option.map (fun r -> r.Reconcile.rs_mode) ri.restored);
         Alcotest.(check (option int)) "stack" (Some 2)
           (Option.map (fun st -> st.Cmd_deploy_hot.st_entries) ri.compact);
+        Alcotest.(check (option string)) "slots" (Some "Slots: 412 base, 37 added; 90 patch images mapped")
+          (Option.map Cmd_deploy_hot.render_slot_usage ri.slots);
         Alcotest.(check (option string)) "target" (Some "linux/arm64")
           (Option.map (fun h -> h.Cmd_deploy_hot.target) ri.hcr);
         let text = Reconcile.render_status ss in
         List.iter (fun w -> if not (contains text w) then Alcotest.failf "expected %S in:\n%s" w text)
           [ "a-web-1 (pool a, host root@web-1, port 7950)"; "restored at start: 2 patch entries (1 skipped), mode replayed";
-            "patch stack: 2 persisted patches"; "(target linux/arm64)" ]
+            "patch stack: 2 persisted patches"; "Slots: 412 base, 37 added"; "(target linux/arm64)" ]
       | Some (Error m) -> Alcotest.failf "reload: %s" m
       | None -> Alcotest.fail "no reload info")
    | _ -> Alcotest.fail "one status expected")
@@ -709,6 +713,14 @@ let test_upgrade_refused_with_restart_advice () =
      List.iter (fun frag -> Alcotest.(check bool) (frag ^ " in: " ^ m) true (contains m frag))
        [ "per-frame routing"; "Restart the server once"; "nothing was deployed" ]
    | Ok () -> Alcotest.fail "a v5 patch was accepted by a v4 server");
+  let v6 = "march-hcr-v6;triple=aarch64-unknown-linux-gnu;ptr=8" in
+  Alcotest.(check bool) "abi_change_note 6 names version 6" true
+    (contains (Cmd_deploy_hot.abi_change_note 6) "march-hcr-v6");
+  (match Cmd_deploy_hot.check_identity ~manifest:(v2 ~abi:v6 ()) ~info:{ info with abi = v5 } with
+   | Error m ->
+     List.iter (fun frag -> Alcotest.(check bool) (frag ^ " in: " ^ m) true (contains m frag))
+       [ "march-hcr-v6"; "new dispatch slots"; "Restart the server once"; "nothing was deployed" ]
+   | Ok () -> Alcotest.fail "a v6 patch was accepted by a v5 server");
   (* End to end against a server that answers an older ABI. *)
   let dir = short_tmp () in
   let (pk, sk) = March_ed25519.Ed25519.keygen () in

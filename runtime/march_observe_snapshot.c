@@ -692,9 +692,12 @@ static void write_epochs(march_jw *w) {
     march_jw_arr_end(w);
     march_jw_key(w, "slots");
     march_jw_arr_begin(w);
-    for (uint32_t i = 1; i < 65536; i++) {   /* 1-based; slot 0 = sentinel */
+    /* Every slot, base and registered at runtime (1-based; slot 0 = sentinel;
+     * an id reserved but not yet named has no row). */
+    uint32_t n_ids = march_dispatch_count();
+    for (uint32_t i = 1; i < n_ids; i++) {
         const char *name = march_dispatch_id_to_name(i);
-        if (!name) break;
+        if (!name) continue;
         uint32_t v = march_dispatch_current(i);
         const char *h = march_dispatch_impl_hash(i, v);
         const char *sig = march_dispatch_signer_hex(i);
@@ -703,7 +706,7 @@ static void write_epochs(march_jw *w) {
         march_jw_key(w, "name");  march_jw_str(w, name);
         march_jw_key(w, "impl_hash");
         if (h && h[0]) march_jw_str(w, h); else march_jw_null(w);
-        march_jw_key(w, "epoch"); march_jw_u64(w, march_dispatch_epoch(i, v));
+        march_jw_key(w, "epoch"); march_jw_u64(w, march_dispatch_display_epoch(i, v));
         march_jw_key(w, "activated_at_ms"); march_jw_i64(w, march_dispatch_activated_at(i));
         march_jw_key(w, "signer");
         if (sig && sig[0]) march_jw_str(w, sig); else march_jw_null(w);
@@ -739,7 +742,7 @@ static const char *verb_epochs(march_jw *w, const char *args) {
  * reload slot's identity.  A name that is not a slot (an unreloadable
  * function, a typo, a build without --hot-reload) is not_found. */
 static const char *verb_which(march_jw *w, const char *args) {
-    char name[256];
+    char name[MARCH_OBSERVE_FN_NAME_MAX];
     const char *p = args;
     if (!next_word(&p, name, sizeof name) || !only_spaces(p)) return "bad_args";
     if (!march_observe_fn_name_ok(name)) return "bad_args";
@@ -757,8 +760,10 @@ static const char *verb_which(march_jw *w, const char *args) {
     march_jw_key(w, "baseline_hash");
     if (base && base[0]) march_jw_str(w, base); else march_jw_null(w);
     march_jw_key(w, "patched");
-    march_jw_bool(w, h && h[0] && base && base[0] && strcmp(h, base) != 0);
-    march_jw_key(w, "epoch"); march_jw_u64(w, march_dispatch_epoch(id, v));
+    /* A slot registered at runtime has no baseline: it is all patch. */
+    march_jw_bool(w, h && h[0] && (id >= march_dispatch_base_count()
+                                   || (base && base[0] && strcmp(h, base) != 0)));
+    march_jw_key(w, "epoch"); march_jw_u64(w, march_dispatch_display_epoch(id, v));
     march_jw_key(w, "activated_at_ms"); march_jw_i64(w, at);
     march_jw_obj_end(w);
     return NULL;

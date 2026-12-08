@@ -9,7 +9,9 @@ runtime/march_dispatch.c): its closures, immortal statics and closure-drop
 table entries (`march_clo_register_drops`) may still point into it, and
 nothing counts them. So a long-lived node keeps one mapped image per deploy
 until restart. `march_dispatch_retained_images()` counts the retained handle
-references.
+references; the reload server's `SLOTS` reply reports `images:`, the distinct patch images
+loaded and committed (`march_dispatch_mapped_images()`), which is the number this todo
+would shrink.
 
 ## To unload safely, all of these are needed
 
