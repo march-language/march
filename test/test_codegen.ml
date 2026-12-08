@@ -18950,6 +18950,8 @@ declare ptr  @march_value_to_string_typed(ptr %v, i32 %type_id)
 declare ptr  @march_html_auto_escape_dyn(ptr %v)
 declare ptr  @march_html_escape_ctx_dyn(i64 %id, ptr %v)
 declare ptr  @march_html_hole_dyn(i64 %id, ptr %v)
+declare ptr  @march_html_render(i64 %n, ptr %kinds, ptr %vals)
+declare ptr  @march_iolist_to_string(ptr %iol)
 declare ptr  @march_iolist_leaf(ptr %s)
 declare ptr  @march_value_to_string_repr(ptr %v)
 declare i32  @march_record_shape_intern(ptr %desc)
@@ -19645,7 +19647,7 @@ let test_builtin_group_total () =
   in
   Alcotest.(check int) "arith" 27 (count March_tir.Llvm_emit.Bg_arith);
   Alcotest.(check int) "task" 25 (count March_tir.Llvm_emit.Bg_task);
-  Alcotest.(check int) "record" 19 (count March_tir.Llvm_emit.Bg_record)
+  Alcotest.(check int) "record" 21 (count March_tir.Llvm_emit.Bg_record)
 
 let test_builtin_name_roundtrip () =
   List.iter
@@ -19658,7 +19660,7 @@ let test_builtin_name_roundtrip () =
         Alcotest.failf "builtin %S round-tripped to a different constructor" s
       | None -> Alcotest.failf "builtin %S has no of_string entry" s)
     March_tir.Builtin_name.all;
-  Alcotest.(check int) "constructor count" 72
+  Alcotest.(check int) "constructor count" 74
     (List.length March_tir.Builtin_name.all);
   (* Distinct names: two constructors mapping to one string would make the
      Hashtbl silently drop one direction of the round trip. *)
