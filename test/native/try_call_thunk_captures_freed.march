@@ -1,0 +1,120 @@
+-- Leak guard: a thunk handed to __try_call_val must release what it captured.
+--
+-- Borrow.closure_escapes calls a closure passed to __try_call* "not an
+-- escape", and Drop.owning_apply_fns used that verdict to mark the thunk's
+-- environment as NOT owning its captures, so freeing the environment released
+-- nothing it held. But Perceus had already given the environment a reference
+-- to each capture (the last use moved in, or an inc_rc for a borrowed one), so
+-- every capture leaked one reference per call. depot's Pool.with_conn wraps its
+-- callback exactly like `guard` below and leaked the callback closure on every
+-- pooled query (about 120 B of RSS per request in forgepm).
+--
+-- SIGNAL: live_allocs() deltas over 1000 calls, printed as booleans so the
+-- golden is deterministic. Before the fix each case leaked 1000 or 2000.
+mod Main do
+  needs IO
+  needs IO.Console
+
+  type Res = { columns : List(String), rows : List(List(Option(String))), tag : String }
+
+  -- Pool.with_conn's shape: the callback reaches the guard through a closure.
+  pfn guard(cb, c) do
+    match __try_call_val(fn _ -> cb(c)) do
+    Ok(v) -> Ok(v)
+    Err(msg) -> Err(msg)
+    end
+  end
+
+  pfn query(c : String, i : Int) : Result(Res, String) do
+    if i < 0 do Err("neg") else
+      Ok({ columns: ["x"], rows: [[Some(c ++ int_to_string(i))]], tag: "SELECT 1" })
+    end
+  end
+
+  -- 1. A capturing callback with an Int result: only the closure can leak.
+  pfn int_cb(i : Int) : Int do
+    match guard(fn x -> x + i, 5) do
+    Ok(n) -> n
+    Err(_) -> 0
+    end
+  end
+
+  -- 2. A borrowed heap capture (c is still used after the guard) and a heap
+  --    result, as in Pool.with_conn(pool, fn db -> Db.exec(db, sql, params)).
+  pfn heap_cb(c : String, i : Int) : Int do
+    let r = guard(fn s -> query(s, i), c)
+    let n = match r do
+      Ok(Ok(res)) -> List.length(res.rows)
+      Ok(Err(_)) -> 0
+      Err(_) -> 0
+    end
+    n + string_byte_length(c)
+  end
+
+  -- 3. The callback is called again after the guard, so the thunk's capture
+  --    of it is a shared reference, not the last one.
+  pfn reused_cb(i : Int) : Int do
+    let cb = fn x -> x + i
+    let a = match guard(cb, 1) do
+      Ok(n) -> n
+      Err(_) -> 0
+    end
+    a + cb(2)
+  end
+
+  -- 4. The callback panics: the thunk's captures must still be released.
+  --    (A literal message: a message built at run time leaks on its own when
+  --    the panic is caught, a separate issue this test does not cover.)
+  pfn panicking_cb(i : Int) : Int do
+    match guard(fn x -> if x > i do panic("boom") else x end, 1000000) do
+    Ok(n) -> n
+    Err(_) -> 1
+    end
+  end
+
+  -- 5. Work follows the call that panics, so a release placed at the tails
+  --    never runs on a caught panic. The capture is a literal (immortal), so
+  --    only the environment itself can leak. Before the eager release it
+  --    leaked one environment per caught panic.
+  pfn boom_at(x : Int, i : Int) : Int do
+    if x > i do panic("boom") else x end
+  end
+
+  pfn work_after_panic(i : Int) : Int do
+    let s = "lit"
+    match __try_call_val(fn _ -> boom_at(1000000, i) + string_byte_length(s)) do
+    Ok(n) -> n
+    Err(_) -> 1
+    end
+  end
+
+  pfn run(mode : Int, i : Int, n : Int, acc : Int) : Int do
+    if i >= n do acc else
+      let c = "conn" ++ int_to_string(i)
+      let v = if mode == 1 do int_cb(i)
+              else if mode == 2 do heap_cb(c, i)
+              else if mode == 3 do reused_cb(i)
+              else if mode == 4 do panicking_cb(i)
+              else work_after_panic(i) end end end end
+      run(mode, i + 1, n, acc + v)
+    end
+  end
+
+  pfn check(label : String, mode : Int) : () do
+    let _ = run(mode, 0, 100, 0)
+    let base = live_allocs()
+    let _ = run(mode, 0, 1000, 0)
+    let d = live_allocs() - base
+    let ok = d < 50
+    println(label ++ ": " ++ (if ok do "true" else "false (" ++ int_to_string(d) ++ ")" end))
+    ()
+  end
+
+  fn main() do
+    check("capturing callback freed", 1)
+    check("borrowed heap capture freed", 2)
+    check("reused callback freed", 3)
+    check("panicking callback freed", 4)
+    check("work after a caught panic freed", 5)
+  end
+end

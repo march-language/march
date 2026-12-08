@@ -30,6 +30,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A closure handed to `__try_call_val` (or `__try_call`) releases what it captured.** The
+  thunk's environment was treated as not owning its captures, although each one had been given a
+  reference when the closure was built, so every captured value leaked one reference per call.
+  depot's `Pool.with_conn` wraps its callback this way (`__try_call_val(fn _ -> callback(conn))`)
+  and leaked the callback closure on every pooled query, plus a reference to the connection.
+  A caught panic also frees the thunk's environment, including when the thunk does more work
+  after the call that panicked.
 - **An HTTP server no longer holds a scheduler thread for its whole life.** The thread-pool
   server's accept loop sat in `select()` on the main green thread, and the event-loop server
   waited for its threads with `pthread_join` there. Either way one scheduler thread was gone for
