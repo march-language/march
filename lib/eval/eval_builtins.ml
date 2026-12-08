@@ -3641,6 +3641,10 @@ let base_env : env =
   ; ("http_server_set_timeouts", VBuiltin ("http_server_set_timeouts", function
       | [VInt _; VInt _; VInt _] -> VUnit
       | _ -> eval_error "http_server_set_timeouts(handshake_secs, header_secs, progress_secs)"))
+  (* The interpreter's dev server keeps no per-request cap (like max_connections). *)
+  ; ("http_server_set_max_request", VBuiltin ("http_server_set_max_request", function
+      | [VInt _] -> VUnit
+      | _ -> eval_error "http_server_set_max_request(bytes)"))
   ; ("http_server_reload_tls", VBuiltin ("http_server_reload_tls", function
       | [VInt _; VString _; VString _] ->
         VCon ("Err", [VString "reload_tls: no TLS server is configured"])

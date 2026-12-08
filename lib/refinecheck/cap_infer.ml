@@ -76,6 +76,7 @@ let cap_table : (string * string) list = [
   ("http_server_bind_host", "IO.NetListen");
   ("http_server_plain_listener", "IO.NetListen");
   ("http_server_set_timeouts",   "IO.NetListen");
+  ("http_server_set_max_request", "IO.NetListen");
   ("http_server_tls_configure",  "IO.NetListen");
   ("http_server_reload_tls",     "IO.NetListen");
   (* IO.Process *)

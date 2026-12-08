@@ -662,7 +662,7 @@ Functions always in scope without `use`:
 
 **HttpClient** — `new_client`, `add_request_step`, `with_redirects`, `with_retry`, `run`, `get`, `post`, `put_request`, `delete`, `stream_get`; steps: `step_default_headers`, `step_bearer_auth`, `step_basic_auth`, `step_base_url`, `step_content_type`, `step_raise_on_error`
 
-**HttpServer** — `method`, `path`, `path_info`, `query_string`, `req_headers`, `req_body`, `get_req_header`, `get_resp_header`, `get_assign`, `put_resp_header`, `assign`, `send_resp`, `halt`, `text`, `json`, `html`, `redirect`, `run_pipeline`, `new`, `plug`, `max_connections`, `idle_timeout`
+**HttpServer** — `method`, `path`, `path_info`, `query_string`, `req_headers`, `req_body`, `get_req_header`, `get_resp_header`, `get_assign`, `put_resp_header`, `assign`, `send_resp`, `halt`, `text`, `json`, `html`, `redirect`, `run_pipeline`, `new`, `plug`, `max_connections`, `idle_timeout`, `max_request_bytes`
 
 **TLS** — `default_client_config`, `h2_client_config`, `server_config`, `client_ctx`, `server_ctx`, `connect`, `accept`, `read`, `write`, `close`, `ctx_free`, `negotiated_alpn`, `peer_cn`, `https_get`
 
