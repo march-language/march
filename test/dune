@@ -385,6 +385,29 @@
  (action  (setenv MARCH_NUM_SCHEDULERS ""
            (run ./test_scheduler_fdwait_runner))))
 
+; ── Loop hosts: green threads hosted by a non-scheduler thread ─────────
+; march_sched_host_* (the HTTP event loop's handlers): a hosted proc that
+; never parks finishes in place on the host's thread; one that parks on a
+; socket or a timer leaves the host free and is woken back onto it; a proc
+; spawned from a hosted one runs on a scheduler.  Two schedulers run on a
+; background thread; the test's main thread is the "loop".
+(rule
+ (targets test_scheduler_host_runner)
+ (deps    test_scheduler_host.c
+          ../runtime/march_scheduler.c ../runtime/march_reclaim.c ../runtime/march_reclaim.h
+          ../runtime/march_scheduler.h
+          ../runtime/march_deque.h)
+ (action  (run %{cc} -std=gnu11 -Wall -Wextra -I../runtime
+               -DMARCH_NUM_SCHEDULERS=2
+               -o %{targets}
+               test_scheduler_host.c ../runtime/march_scheduler.c ../runtime/march_reclaim.c
+               -lpthread)))
+(rule
+ (alias   runtest)
+ (deps    (file test_scheduler_host_runner))
+ (action  (setenv MARCH_NUM_SCHEDULERS ""
+           (run ./test_scheduler_host_runner))))
+
 ; ── C scheduler mailbox capacity + drop-policy tests (Task 7) ───────────
 ; Multi-scheduler (pinned at 4, see below), matching the timer rule
 ; above: deterministic by construction (scheduler is never run), so the
@@ -1368,6 +1391,28 @@
  (alias   runtest)
  (deps    (file test_tls_server_runner))
  (action  (run ./test_tls_server_runner)))
+
+; ── Event-loop connection state: buffers and free list ──────────────────
+; march_tls_ops.h pulls in OpenSSL headers (only the headers: the test
+; stubs g_march_tls_ops and never takes the TLS path).
+(rule
+ (targets test_http_io_runner)
+ (deps    test_http_io.c
+          ../runtime/march_http_io.c
+          ../runtime/march_http_io.h
+          ../runtime/march_http_parse_simd.c
+          ../runtime/march_http_parse_simd.h
+          ../runtime/march_http_response.h
+          ../runtime/march_https.h
+          ../runtime/march_tls_ops.h
+          ../runtime/march_tls_server.h
+          ../runtime/march_tls_session.h)
+ (action  (system "%{cc} -std=gnu11 -Wall -Wextra -I../runtime -O1 -o %{targets} test_http_io.c ../runtime/march_http_io.c ../runtime/march_http_parse_simd.c $(pkg-config --cflags openssl 2>/dev/null)")))
+
+(rule
+ (alias   runtest)
+ (deps    (file test_http_io_runner))
+ (action  (run ./test_http_io_runner)))
 
 ; ── Zero-copy response builder tests ────────────────────────────────────
 (rule

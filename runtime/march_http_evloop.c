@@ -23,7 +23,8 @@
 #include "march_http.h"
 #include "march_http_parse_simd.h"
 #include "march_http_response.h"
-#include "march_scheduler.h"   /* march_sched_run_on_sched_stack */
+#include "march_scheduler.h"   /* march_sched_run_on_sched_stack, loop hosts */
+#include "march_reclaim.h"     /* the loop thread is a quiescent-state reader */
 #include "march_https.h"       /* g_march_https: phase timeouts, plain listener */
 #define MARCH_TLS_VIA_OPS       /* TLS through g_march_tls_ops: see march_tls_ops.h */
 #include "march_tls_ops.h"      /* per-connection TLS, the fd -> session registry */
@@ -93,6 +94,7 @@ static void *ws_handler_thread(void *arg) {
 #  define EVLOOP_USE_KQUEUE 1
 #elif defined(__linux__)
 #  include <sys/epoll.h>
+#  include <sys/eventfd.h>
 #  define EVLOOP_USE_EPOLL  1
 #else
 #  error "Event loop requires kqueue (macOS/BSD) or epoll (Linux)"
@@ -358,6 +360,22 @@ static void arm_read(int evfd, conn_state_t *c) {
 #endif
 }
 
+/* Ask for a readable event again while the fd is already armed for read:
+ * re-adding the filter (kqueue) or re-modifying it (epoll) re-checks
+ * readiness, so bytes already sitting in the socket raise an event. */
+static void rearm_read(int evfd, conn_state_t *c) {
+#if EVLOOP_USE_KQUEUE
+    struct kevent ev;
+    EV_SET(&ev, c->fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, c);
+    kevent(evfd, &ev, 1, NULL, 0, NULL);
+#elif EVLOOP_USE_EPOLL
+    struct epoll_event ev;
+    ev.events   = EPOLLIN | EPOLLET;
+    ev.data.ptr = c;
+    epoll_ctl(evfd, EPOLL_CTL_MOD, c->fd, &ev);
+#endif
+}
+
 /* ── Close and free a connection ──────────────────────────────────────── */
 
 static void close_conn(int evfd, conn_state_t *c) {
@@ -507,6 +525,7 @@ static void evloop_ws_handoff(int evfd, conn_state_t *c) {
 static void evloop_defer_write(int evfd, conn_state_t *c,
                                 struct iovec *remaining, int n_remaining,
                                 size_t scratch_used, int keep_alive) {
+    if (conn_state_reserve_write(c) != 0) { close_conn(evfd, c); return; }
     /* Snapshot TLS scratch so iovecs remain valid after handle_read returns.
      * scratch_snap is MARCH_RESPONSE_SCRATCH_SIZE bytes — always fits. */
     if (scratch_used > 0) {
@@ -575,8 +594,553 @@ static void reject_too_large(int evfd, conn_state_t *c) {
     close_conn(evfd, c);
 }
 
+/* Drop the first [k] bytes of c->rbuf (requests already served). */
+static void rbuf_consume(conn_state_t *c, size_t k) {
+    if (k >= c->rbuf_len) { c->rbuf_len = 0; return; }
+    if (k == 0) return;
+    memmove(c->rbuf, c->rbuf + k, c->rbuf_len - k);
+    c->rbuf_len -= k;
+}
+
+/* ── Handlers on green threads hosted by the loop ─────────────────────── */
+/*
+ * The loop parses a connection's buffered requests and builds their Conns,
+ * then runs the batch's handlers as ONE green thread hosted by this loop
+ * thread itself (march_sched_host_spawn, march_scheduler.h):
+ *
+ *   - A batch whose handlers never park runs to completion in place -- one
+ *     context switch in and one out, on this thread -- and its responses are
+ *     written at once, exactly as when the handlers ran inline.
+ *   - A handler that parks (march_sched_wait_fd on a database socket, a
+ *     sleep, an actor call) suspends its green thread and the loop carries
+ *     on serving every other connection.  By default the green thread then
+ *     leaves the loop (march_sched_host_set_release) and finishes on
+ *     whichever scheduler thread its wake lands on, so the work after a
+ *     database round trip runs on every core.  Once the batch is done its
+ *     results go on the loop's done list, the loop is woken (EVFILT_USER /
+ *     eventfd), and they are written like any others (evloop_finish_job).
+ *     MARCH_HTTP_HANDLER_RESUME=loop keeps it on the loop instead: its wake
+ *     puts it on this loop's run queue and the loop resumes it after its
+ *     next kevent/epoll_wait.
+ *
+ * Before this the handlers ran inline on a thread with no green thread to
+ * park (march_sched_wait_fd fell back to a blocking poll there), so requests
+ * that touched a database ran one at a time per loop thread -- and on macOS,
+ * where one loop thread takes every connection (SO_REUSEPORT does not
+ * balance), one at a time for the whole server.  Handing each batch to a
+ * scheduler thread instead (the first version of this change) fixed that but
+ * cost every request a cross-thread hop and a wake, ~6x the latency of a
+ * cheap route at one connection.  Hosting keeps the cheap route inline-fast;
+ * only a handler that actually waits pays for the hop, once.  Resuming
+ * parked handlers on the loop avoids even that, but caps everything they do
+ * after their wait at one core per loop thread: on macOS, half the /db
+ * throughput of handing them to the schedulers.
+ *
+ * The connection, its buffers, deadlines, writes and closing stay with the
+ * loop code (on the loop's native stack, never on the handler's green
+ * stack).  While a batch is suspended the connection is `busy`, untimed, and
+ * its events are only remembered (read_pending / close_pending) until the
+ * results come back; one batch per connection is in flight at a time, so
+ * responses still go out in request order.
+ *
+ * MARCH_HTTP_INLINE_HANDLERS=1 runs the handlers inline on the loop thread,
+ * the old way. */
+
+typedef struct evloop_ctx evloop_ctx_t;
+
+typedef struct evloop_job {
+    struct evloop_job *next;
+    evloop_ctx_t      *ctx;
+    conn_state_t      *c;
+    void              *pipeline;
+    closure_fn_t       fn;
+    int                n;        /* requests parsed */
+    int                ran;      /* handlers run: results[0..ran) */
+    size_t             served;   /* rbuf bytes of requests 0..ran-1 */
+    _Atomic int        state;    /* JOB_RUNNING -> JOB_DONE, or -> JOB_ASYNC -> JOB_DONE */
+    void              *conns[EVLOOP_PIPELINE_BATCH];
+    int                keep_alives[EVLOOP_PIPELINE_BATCH];
+    void              *results[EVLOOP_PIPELINE_BATCH];
+    size_t             req_end[EVLOOP_PIPELINE_BATCH];  /* where request i ends in rbuf */
+} evloop_job_t;
+
+/* A job's handoff between the loop and its green thread.  The loop moves
+ * RUNNING -> ASYNC when march_sched_host_spawn returns with the batch not
+ * done (it parked, or yielded); the green thread moves to DONE when the
+ * handlers are, and queues the job for the loop only if it finds ASYNC.  A
+ * released green thread (march_sched_host_set_release) can finish on a
+ * scheduler before the loop's CAS, which then finds DONE and writes the
+ * responses at once. */
+enum { JOB_RUNNING = 0, JOB_ASYNC, JOB_DONE };
+
+/* One per loop thread.  The loop thread owns everything but the done list,
+ * which green threads append to from any thread under `mu`; `evfd` /
+ * `wake_fd` are written by wakers (the host's notify, a finishing job)
+ * until `closed`. */
+struct evloop_ctx {
+    int               evfd;
+#if EVLOOP_USE_EPOLL
+    int               wake_fd;   /* eventfd registered in evfd */
+#endif
+    march_sched_host *host;
+    pthread_t         loop_thread;
+    pthread_mutex_t   mu;
+    evloop_job_t     *done_head, *done_tail;  /* finished async jobs, FIFO (mu) */
+    int               signalled; /* a wake for the done list is pending (mu) */
+    int               closed;    /* no more wakes (mu) */
+    int64_t           outstanding;  /* async jobs not yet back (loop only) */
+    int               stopping;  /* shutting down: finish batches, then close */
+};
+
+static _Thread_local evloop_ctx_t *tl_evctx;
+
+/* epoll user data / kqueue udata for the host's wake. */
+#define EVLOOP_WAKE ((void *)3)
+
+/* Where a handler that parks finishes.  Default: it leaves the loop at its
+ * first park and finishes on the schedulers (march_sched_host_set_release),
+ * so the CPU work after a database round trip is spread over every core
+ * rather than over the loop thread -- which on macOS, where one loop thread
+ * takes every connection, is one core for the whole server.
+ * MARCH_HTTP_HANDLER_RESUME=loop resumes it on the loop instead: no
+ * cross-thread hop at all, at the cost of that cap. */
+static int evloop_release_handlers(void) {
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    const char *v = getenv("MARCH_HTTP_HANDLER_RESUME");
+    cached = (v && strcmp(v, "loop") == 0) ? 0 : 1;
+    return cached;
+}
+
+static int evloop_inline_handlers(void) {
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    const char *v = getenv("MARCH_HTTP_INLINE_HANDLERS");
+    cached = (v && v[0] && strcmp(v, "0") != 0 && strcmp(v, "false") != 0
+              && strcmp(v, "no") != 0) ? 1 : 0;
+    return cached;
+}
+
+/* The host's notify: a proc of this loop became runnable on another thread
+ * (its socket fired, a timer, an actor's reply).  Called under the host's
+ * lock; must not touch the scheduler. */
+static void evloop_wake_notify(void *arg) {
+    evloop_ctx_t *x = (evloop_ctx_t *)arg;
+#if EVLOOP_USE_KQUEUE
+    struct kevent ev;
+    EV_SET(&ev, 0, EVFILT_USER, 0, NOTE_TRIGGER, 0, EVLOOP_WAKE);
+    (void)kevent(x->evfd, &ev, 1, NULL, 0, NULL);
+#elif EVLOOP_USE_EPOLL
+    uint64_t one = 1;
+    (void)!write(x->wake_fd, &one, sizeof one);
+#endif
+}
+
+static evloop_ctx_t *evloop_ctx_new(int evfd) {
+    evloop_ctx_t *x = calloc(1, sizeof *x);
+    if (!x) return NULL;
+    x->evfd = evfd;
+#if EVLOOP_USE_KQUEUE
+    struct kevent ev;
+    EV_SET(&ev, 0, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, EVLOOP_WAKE);
+    if (kevent(evfd, &ev, 1, NULL, 0, NULL) < 0) { free(x); return NULL; }
+#elif EVLOOP_USE_EPOLL
+    x->wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (x->wake_fd < 0) { free(x); return NULL; }
+    struct epoll_event ev;
+    ev.events   = EPOLLIN | EPOLLET;
+    ev.data.ptr = EVLOOP_WAKE;
+    if (epoll_ctl(evfd, EPOLL_CTL_ADD, x->wake_fd, &ev) < 0) {
+        close(x->wake_fd);
+        free(x);
+        return NULL;
+    }
+#endif
+    x->host = march_sched_host_new(evloop_wake_notify, x);
+    if (!x->host) {
+#if EVLOOP_USE_EPOLL
+        close(x->wake_fd);
+#endif
+        free(x);
+        return NULL;
+    }
+    march_sched_host_set_release(x->host, evloop_release_handlers());
+    x->loop_thread = pthread_self();
+    pthread_mutex_init(&x->mu, NULL);
+    return x;
+}
+
+/* The loop has exited and every hosted batch has finished: no more wakes.
+ * The host stays allocated (see march_sched_host_new); the ctx is freed. */
+static void evloop_ctx_close(evloop_ctx_t *x) {
+    if (!x) return;
+    march_sched_host_close(x->host);
+    pthread_mutex_lock(&x->mu);
+    x->closed = 1;
+    pthread_mutex_unlock(&x->mu);
+#if EVLOOP_USE_EPOLL
+    close(x->wake_fd);
+#endif
+    free(x);
+}
+
+/* Is this handler result a WebSocket upgrade? (Conn.upgrade at +112.) */
+static int result_is_upgrade(void *result_conn) {
+    void *upgrade_val = *(void **)((char *)result_conn + 112);
+    return *(int32_t *)((char *)upgrade_val + 8) == 1;
+}
+
+/* The most iovecs march_populate_response_ka can give this result: status
+ * line, 4 per header, Date, Connection (4), then Content-Length, the blank
+ * line and the body.  Keep in step with march_populate_response_ka. */
+static int result_iov_bound(void *r) {
+    int   n   = 1 + 1 + 4 + 3;
+    void *cur = *(void **)((char *)r + 80);         /* resp_headers */
+    while (cur && *(int32_t *)((char *)cur + 8) != 0 && n < MARCH_RESPONSE_MAX_IOVEC) {
+        n  += 4;
+        cur = *(void **)((char *)cur + 24);
+    }
+    return n < MARCH_RESPONSE_MAX_IOVEC ? n : MARCH_RESPONSE_MAX_IOVEC;
+}
+
+/* Run a batch's handlers, in order, stopping after a failed handler, a
+ * WebSocket upgrade or a request that closes the connection (the requests
+ * behind it get no response, as before).
+ *
+ * Also stopping BEFORE a handler whose response might not fit in the
+ * batch's iovec array (CONN_BATCH_IOV_MAX): respond_batch writes the batch
+ * whole, and the requests not run stay in rbuf (only [served] bytes are
+ * consumed) to be served once that write is out -- by the loop, or after a
+ * deferred write drains, by handle_write.  A handler is never run unless
+ * its response is sure of a place, so no response is dropped. */
+static void evloop_run_handlers(evloop_job_t *j) {
+    int iov = 0;                           /* bound on the batch's iovecs so far */
+    for (int i = 0; i < j->n; i++) {
+        if (iov + MARCH_RESPONSE_MAX_IOVEC > CONN_BATCH_IOV_MAX) break;
+        /* One fresh closure reference per call — the compiled apply-fn
+         * consumes it (see march_process_one_request in march_http.c). */
+        march_incrc_local(j->pipeline);
+        void *r = march_http_call_pipeline(j->fn, j->pipeline, j->conns[i]);
+        j->conns[i] = NULL;                       /* consumed */
+        j->results[i] = r;
+        j->ran = i + 1;
+        j->served = j->req_end[i];
+        if (!r || result_is_upgrade(r) || !j->keep_alives[i]) break;
+        iov += result_iov_bound(r);
+    }
+}
+
+/* The batch is back on the loop: drop the Conns of requests it did not run
+ * (they stay in rbuf and are parsed again), and the served requests from
+ * rbuf, before anything is written -- the write paths may return early, and
+ * bytes left behind would be parsed, and their handlers run, again. */
+static void evloop_settle_job(evloop_job_t *j) {
+    for (int i = j->ran; i < j->n; i++)
+        if (j->conns[i]) { march_http_release_conn(j->conns[i]); j->conns[i] = NULL; }
+    rbuf_consume(j->c, j->served);
+}
+
+/* Hosted green-thread entry: run the handlers.  If the loop is already
+ * waiting on the batch (JOB_ASYNC: it parked, and the loop returned from
+ * march_sched_host_spawn), queue it on the loop's done list and wake the
+ * loop unless this IS the loop's thread (a proc resumed by
+ * march_sched_host_run, whose caller drains the list next).  Released, this
+ * may run on any scheduler thread.  Nothing here touches the connection. */
+static void evloop_job_main(void *arg) {
+    evloop_job_t *j = (evloop_job_t *)arg;
+    evloop_run_handlers(j);
+    if (atomic_exchange_explicit(&j->state, JOB_DONE, memory_order_acq_rel) != JOB_ASYNC)
+        return;                          /* the loop writes it in place */
+    evloop_ctx_t *x = j->ctx;
+    int on_loop = pthread_equal(pthread_self(), x->loop_thread);
+    pthread_mutex_lock(&x->mu);
+    j->next = NULL;
+    if (x->done_tail) x->done_tail->next = j;
+    else              x->done_head = j;
+    x->done_tail = j;
+    if (!on_loop && !x->signalled && !x->closed) {
+        x->signalled = 1;
+        evloop_wake_notify(x);
+    }
+    pthread_mutex_unlock(&x->mu);
+}
+
+/* Outcome of writing a batch's responses. */
+enum { RB_CONTINUE = 0,   /* sent; the connection is open and reading */
+       RB_STOP };         /* closed, write deferred, or handed to a WebSocket */
+
+/* Write the responses for results[0..ran) — in order; a NULL result is a
+ * handler that failed (500, then close). */
+static int respond_batch(int evfd, conn_state_t *c, void **results,
+                         const int *keep_alives, int ran) {
+    /* Build all N responses into a single iovec batch. */
+    struct iovec     batch_iov[CONN_BATCH_IOV_MAX];
+    int              batch_n = 0;
+    march_response_t bresp;
+    bresp.iov_count    = 0;
+    bresp.scratch_used = 0;
+
+    int batch_keep_alive = 1;
+    /* Results whose iovecs are in batch_iov.  Released after the writev
+     * that drains them, or parked on the connection (pending_release)
+     * when the write is deferred — their body/header strings are what
+     * the deferred iovecs point at. */
+    void *done_conns[EVLOOP_PIPELINE_BATCH];
+    int   done_n = 0;
+
+    for (int i = 0; i < ran; i++) {
+        int   keep_alive  = keep_alives[i];
+        void *result_conn = results[i];
+
+        if (!result_conn) {
+            if (batch_n > 0) { conn_out(c, batch_iov, batch_n); }
+            if (c->tls) (void)march_tls_flush(c, NULL);
+            else march_http_send_response(c->fd, 500, make_nil(),
+                march_string_lit("Internal Server Error", 21));
+            march_http_release_conns(done_conns, &done_n);
+            close_conn(evfd, c);
+            return RB_STOP;
+        }
+
+        /* WebSocket upgrade: complete the HTTP 101 handshake and hand
+         * the fd off to a dedicated blocking thread that runs the
+         * March WS handler closure.  The event-loop thread retains no
+         * reference to the fd after this point. */
+        char *rc_p = (char *)result_conn;
+        if (result_is_upgrade(result_conn)) {
+            /* WebSocket upgrade. The handler runs on its own thread with
+             * the fd; this loop thread never waits on the client: the
+             * 101 is sent from the handler thread, and over TLS the
+             * batch's earlier responses drain first through the normal
+             * write phase (ws_pending, finished in handle_write). */
+            void *upgrade_val = *(void **)(rc_p + 112);
+            void *ws_closure = *(void **)((char *)upgrade_val + 16);
+            march_string *ws_key = (march_string *)find_ws_key_header(*(void **)(rc_p + 56));
+            if (!ws_key || ws_key->len <= 0 || ws_key->len > 256) {
+                march_http_release_conns(done_conns, &done_n);
+                march_http_release_conn(result_conn);
+                close_conn(evfd, c);
+                return RB_STOP;
+            }
+            c->ws_key = malloc((size_t)ws_key->len);
+            if (!c->ws_key) {
+                march_http_release_conns(done_conns, &done_n);
+                march_http_release_conn(result_conn);
+                close_conn(evfd, c);
+                return RB_STOP;
+            }
+            memcpy(c->ws_key, ws_key->data, (size_t)ws_key->len);
+            c->ws_key_len = (size_t)ws_key->len;
+            /* The WS thread's call consumes one closure reference; the
+             * result's `upgrade` field owns another, released with the
+             * result just below. */
+            march_incrc(ws_closure);
+            c->ws_closure = ws_closure;
+
+            if (batch_n > 0) {
+                if (c->tls) conn_out(c, batch_iov, batch_n);
+                else writev(c->fd, batch_iov, batch_n);
+            }
+            march_http_release_conns(done_conns, &done_n);
+            march_http_release_conn(result_conn);
+            if (c->tls) {
+                int sent = tls_send_or_defer(evfd, c, 1);
+                if (sent < 0) return RB_STOP;                 /* closed */
+                if (sent == 0) { c->ws_pending = 1; return RB_STOP; }
+            }
+            evloop_ws_handoff(evfd, c);
+            return RB_STOP;
+        }
+
+        int64_t resp_status  = *(int64_t *)(rc_p + 72);
+        void   *resp_headers = *(void **)(rc_p + 80);
+        void   *resp_body    = *(void **)(rc_p + 88);
+        if (resp_status == 0) resp_status = 200;
+
+        march_response_clear_no_free(&bresp);
+        march_populate_response_ka(&bresp, resp_status,
+                                    resp_headers, resp_body, keep_alive);
+        /* Cannot happen: evloop_run_handlers ran no handler whose response
+         * might not fit (result_iov_bound).  Should it ever, close rather
+         * than overrun batch_iov or drop a response quietly.  (Until 2026-12
+         * a full batch was written early here and the result ignored, so a
+         * slow reader lost the responses that writev could not take.) */
+        if (batch_n + bresp.iov_count > CONN_BATCH_IOV_MAX) {
+            march_http_release_conns(done_conns, &done_n);
+            for (int k = i; k < ran; k++) march_http_release_conn(results[k]);
+            close_conn(evfd, c);
+            return RB_STOP;
+        }
+        memcpy(batch_iov + batch_n, bresp.iov,
+               (size_t)bresp.iov_count * sizeof(struct iovec));
+        batch_n += bresp.iov_count;
+        done_conns[done_n++] = result_conn;
+
+        batch_keep_alive = keep_alive;
+        if (!keep_alive) break;
+    }
+
+    if (batch_n == 0) return RB_CONTINUE;
+
+    if (c->tls) {
+        ssize_t w = conn_out(c, batch_iov, batch_n);
+        /* Encrypted (copied) into the session: the results are done. */
+        march_http_release_conns(done_conns, &done_n);
+        if (w < 0) { close_conn(evfd, c); return RB_STOP; }
+        int s = tls_send_or_defer(evfd, c, batch_keep_alive);
+        if (s <= 0) return RB_STOP;
+        if (!batch_keep_alive) { close_conn(evfd, c); return RB_STOP; }
+        return RB_CONTINUE;
+    }
+
+    /* ── Single non-blocking writev for the entire batch ─────── */
+    ssize_t nsent = writev(c->fd, batch_iov, batch_n);
+
+    if (nsent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        park_pending(c, done_conns, &done_n);
+        evloop_defer_write(evfd, c, batch_iov, batch_n,
+                           bresp.scratch_used, batch_keep_alive);
+        return RB_STOP;
+    }
+
+    if (nsent < 0) {
+        march_http_release_conns(done_conns, &done_n);
+        close_conn(evfd, c);
+        return RB_STOP;
+    }
+
+    /* Partial send — advance past sent iovecs, defer rest. */
+    {
+        size_t total = 0;
+        for (int j = 0; j < batch_n; j++) total += batch_iov[j].iov_len;
+        if ((size_t)nsent < total) {
+            int    rem_pos = 0;
+            size_t rem     = (size_t)nsent;
+            while (rem > 0 && rem_pos < batch_n) {
+                if (rem >= batch_iov[rem_pos].iov_len) {
+                    rem -= batch_iov[rem_pos].iov_len;
+                    rem_pos++;
+                } else {
+                    batch_iov[rem_pos].iov_base =
+                        (char *)batch_iov[rem_pos].iov_base + rem;
+                    batch_iov[rem_pos].iov_len -= rem;
+                    rem = 0;
+                }
+            }
+            park_pending(c, done_conns, &done_n);
+            evloop_defer_write(evfd, c,
+                               batch_iov + rem_pos, batch_n - rem_pos,
+                               bresp.scratch_used, batch_keep_alive);
+            return RB_STOP;
+        }
+    }
+    /* Every byte of the batch is out: the results' strings are no longer
+     * referenced by any iovec. */
+    march_http_release_conns(done_conns, &done_n);
+
+    /* Full batch sent in one call (common case). */
+    if (!batch_keep_alive) {
+        close_conn(evfd, c);
+        return RB_STOP;
+    }
+    return RB_CONTINUE;
+}
+
+/* Serve the complete requests in c->rbuf, batch by batch: each batch's
+ * handlers run as a green thread hosted by this loop (or inline, see
+ * evloop_inline_handlers).  A batch that parks leaves the connection busy
+ * and this returns; evloop_finish_job picks up from there. */
+static void serve_buffered(int evfd, conn_state_t *c, int got_bytes) {
+    void        *pipeline = c->pipeline;
+    char        *clo = (char *)pipeline;
+    closure_fn_t fn  = *(closure_fn_t *)(clo + 16);
+
+    while (c->rbuf_len > 0) {
+        march_http_request_t reqs[EVLOOP_PIPELINE_BATCH];
+        size_t consumed = 0;
+        int n = march_http_parse_pipelined(c->rbuf, c->rbuf_len,
+                                            reqs, EVLOOP_PIPELINE_BATCH,
+                                            &consumed);
+        if (n <= 0) break;
+
+        evloop_job_t  local;
+        evloop_job_t *j = &local;
+        int green = tl_evctx && !evloop_inline_handlers();
+        if (green) {
+            j = malloc(sizeof *j);
+            if (!j) { j = &local; green = 0; }
+        }
+        j->next = NULL; j->ctx = tl_evctx; j->c = c;
+        j->pipeline = pipeline; j->fn = fn; j->n = n; j->ran = 0;
+        j->served = 0;
+        atomic_init(&j->state, JOB_RUNNING);
+
+        /* Build the Conns here, on the loop, from reqs[i] (pointers into
+         * rbuf); each copies every string it keeps (march_string_lit).
+         * Where each request ends in rbuf: the next one starts at its method
+         * (a CRLF the parser skipped before it goes with the earlier
+         * request, harmlessly), the last ends at [consumed].  rbuf is not
+         * shifted until the batch is back (evloop_settle_job), and only by
+         * the requests it ran; while the batch runs the connection is busy
+         * and nothing touches rbuf. */
+        if (!c->sock) c->sock = march_http_conn_sock(c->fd);
+        for (int i = 0; i < n; i++) {
+            j->req_end[i]     = i + 1 < n ? (size_t)(reqs[i + 1].method - c->rbuf) : consumed;
+            j->keep_alives[i] = march_detect_keep_alive_simd(&reqs[i]);
+            j->conns[i]       = march_conn_from_parsed(&reqs[i],
+                                                        c->rbuf, c->rbuf_len,
+                                                        c->sock);
+        }
+
+        if (green) {
+            if (march_sched_host_spawn(tl_evctx->host, evloop_job_main, j) == 0) {
+                int running = JOB_RUNNING;
+                if (atomic_compare_exchange_strong_explicit(
+                        &j->state, &running, JOB_ASYNC,
+                        memory_order_acq_rel, memory_order_acquire)) {
+                    /* Parked: the connection waits for evloop_finish_job,
+                     * untimed (the client is waiting on us, not we on it). */
+                    tl_evctx->outstanding++;
+                    c->busy = 1;
+                    conn_set_phase(c, PH_NONE);
+                    return;
+                }
+                /* JOB_DONE: finished in place (or, released, already). */
+            } else {
+                evloop_run_handlers(j);     /* no green thread: inline */
+            }
+            local = *j;
+            free(j);
+            j = &local;
+        } else {
+            evloop_run_handlers(j);
+        }
+        evloop_settle_job(j);
+
+        if (respond_batch(evfd, c, j->results, j->keep_alives, j->ran) != RB_CONTINUE)
+            return;
+    }
+    /* A pipelined request left behind the ones just served may already show
+     * (its headers) that it cannot fit; refuse it now rather than waiting
+     * for body bytes the client may hold back (Expect: 100-continue). */
+    if (c->rbuf_len > 0 &&
+        march_http_request_over_cap(c->rbuf, c->rbuf_len, march_http_max_request())) {
+        reject_too_large(evfd, c);
+        return;
+    }
+    conn_state_read_drained(c);   /* an idle connection holds no read buffer */
+    update_read_phase(c, got_bytes, 1);
+    /* fd stays armed for read (edge-triggered, already registered).  A read
+     * that stopped at a full buffer left bytes no new edge will announce.
+     * (A batch that parked returned above; evloop_finish_job comes back
+     * here once it is written, so the re-arm still happens.) */
+    if (c->read_more) rearm_read(evfd, c);
+}
+
 static void handle_read(int evfd, conn_state_t *c) {
-    void       *pipeline = c->pipeline;
+    /* Its handlers are running: read once the results are back. */
+    if (c->busy) { c->read_pending = 1; return; }
+
     size_t      before = c->rbuf_len;
     io_result_t r = march_recv_nonblocking(c);
     int         got_bytes = c->rbuf_len > before;
@@ -604,243 +1168,63 @@ static void handle_read(int evfd, conn_state_t *c) {
     }
 
     /* IO_COMPLETE — at least one full request buffered.  Process all
-     * pipelined requests in the buffer and send responses as one batch.
-     * Same pattern as connection_thread (Phase 0 batch writev), but using
-     * a single non-blocking writev attempt with EAGAIN fallback. */
-    char        *clo = (char *)pipeline;
-    closure_fn_t fn  = *(closure_fn_t *)(clo + 16);
+     * pipelined requests in the buffer and send responses as one batch per
+     * parse (a single non-blocking writev attempt with EAGAIN fallback). */
+    serve_buffered(evfd, c, got_bytes);
+}
 
-    while (c->rbuf_len > 0) {
-        march_http_request_t reqs[EVLOOP_PIPELINE_BATCH];
-        size_t consumed = 0;
-        int n = march_http_parse_pipelined(c->rbuf, c->rbuf_len,
-                                            reqs, EVLOOP_PIPELINE_BATCH,
-                                            &consumed);
-        if (n <= 0) break;
-
-        /* Build Conn objects NOW — reqs[i] pointers reference c->rbuf at its
-         * current position.  We must call march_conn_from_parsed before the
-         * memmove below, which overwrites the buffer and invalidates those
-         * pointers.  march_conn_from_parsed copies all string data (via
-         * march_string_lit) so the resulting Conn is safe after the shift. */
-        void *pre_conns[EVLOOP_PIPELINE_BATCH];
-        int   pre_keep_alives[EVLOOP_PIPELINE_BATCH];
-        if (!c->sock) c->sock = march_http_conn_sock(c->fd);
-        for (int i = 0; i < n; i++) {
-            pre_keep_alives[i] = march_detect_keep_alive_simd(&reqs[i]);
-            pre_conns[i]       = march_conn_from_parsed(&reqs[i],
-                                                         c->rbuf, c->rbuf_len,
-                                                         c->sock);
-        }
-
-        /* Shift consumed bytes NOW — before any send or early return.
-         * Critical: EAGAIN/partial paths return early below; if the shift
-         * were at the bottom of the loop, those paths would leave consumed
-         * bytes in c->rbuf and re-parse the same requests next time.
-         * Safe: pre_conns[] already copied all string data above. */
-        if (consumed > 0 && consumed < c->rbuf_len) {
-            memmove(c->rbuf, c->rbuf + consumed, c->rbuf_len - consumed);
-            c->rbuf_len -= consumed;
-        } else if (consumed >= c->rbuf_len) {
-            c->rbuf_len = 0;
-        }
-
-        /* Build all N responses into a single iovec batch. */
-        struct iovec     batch_iov[CONN_BATCH_IOV_MAX];
-        int              batch_n = 0;
-        march_response_t bresp;
-        bresp.iov_count    = 0;
-        bresp.scratch_used = 0;
-
-        int batch_keep_alive = 1;
-        int batch_ok         = 1;
-        /* Results whose iovecs are in batch_iov.  Released after the writev
-         * that drains them, or parked on the connection (pending_release)
-         * when the write is deferred — their body/header strings are what
-         * the deferred iovecs point at. */
-        void *done_conns[EVLOOP_PIPELINE_BATCH];
-        int   done_n = 0;
-
-        for (int i = 0; i < n; i++) {
-            int   keep_alive  = pre_keep_alives[i];
-            void *conn        = pre_conns[i];
-            /* One fresh closure reference per call — the compiled apply-fn
-             * consumes it (see march_process_one_request in march_http.c). */
-            march_incrc_local(pipeline);
-            void *result_conn = march_http_call_pipeline(fn, pipeline, conn);
-
-            if (!result_conn) {
-                if (batch_n > 0) { conn_out(c, batch_iov, batch_n); }
-                if (c->tls) (void)march_tls_flush(c, NULL);
-                else march_http_send_response(c->fd, 500, make_nil(),
-                    march_string_lit("Internal Server Error", 21));
-                march_http_release_conns(done_conns, &done_n);
-                close_conn(evfd, c);
-                batch_ok = 0;
-                break;
-            }
-
-            /* WebSocket upgrade: complete the HTTP 101 handshake and hand
-             * the fd off to a dedicated blocking thread that runs the
-             * March WS handler closure.  The event-loop thread retains no
-             * reference to the fd after this point. */
-            char    *rc_p        = (char *)result_conn;
-            void    *upgrade_val = *(void **)(rc_p + 112);
-            int32_t  upgrade_tag = *(int32_t *)((char *)upgrade_val + 8);
-            if (upgrade_tag == 1) {
-                /* WebSocket upgrade. The handler runs on its own thread with
-                 * the fd; this loop thread never waits on the client: the
-                 * 101 is sent from the handler thread, and over TLS the
-                 * batch's earlier responses drain first through the normal
-                 * write phase (ws_pending, finished in handle_write). */
-                void *ws_closure = *(void **)((char *)upgrade_val + 16);
-                march_string *ws_key = (march_string *)find_ws_key_header(*(void **)(rc_p + 56));
-                if (!ws_key || ws_key->len <= 0 || ws_key->len > 256) {
-                    march_http_release_conns(done_conns, &done_n);
-                    march_http_release_conn(result_conn);
-                    close_conn(evfd, c);
-                    batch_ok = 0;
-                    break;
-                }
-                c->ws_key = malloc((size_t)ws_key->len);
-                if (!c->ws_key) {
-                    march_http_release_conns(done_conns, &done_n);
-                    march_http_release_conn(result_conn);
-                    close_conn(evfd, c);
-                    batch_ok = 0;
-                    break;
-                }
-                memcpy(c->ws_key, ws_key->data, (size_t)ws_key->len);
-                c->ws_key_len = (size_t)ws_key->len;
-                /* The WS thread's call consumes one closure reference; the
-                 * result's `upgrade` field owns another, released with the
-                 * result just below. */
-                march_incrc(ws_closure);
-                c->ws_closure = ws_closure;
-
-                if (batch_n > 0) {
-                    if (c->tls) conn_out(c, batch_iov, batch_n);
-                    else writev(c->fd, batch_iov, batch_n);
-                }
-                march_http_release_conns(done_conns, &done_n);
-                march_http_release_conn(result_conn);
-                batch_ok = 0;
-                if (c->tls) {
-                    int sent = tls_send_or_defer(evfd, c, 1);
-                    if (sent < 0) break;                 /* closed */
-                    if (sent == 0) { c->ws_pending = 1; break; }
-                }
-                evloop_ws_handoff(evfd, c);
-                break;
-            }
-
-            int64_t resp_status  = *(int64_t *)(rc_p + 72);
-            void   *resp_headers = *(void **)(rc_p + 80);
-            void   *resp_body    = *(void **)(rc_p + 88);
-            if (resp_status == 0) resp_status = 200;
-
-            /* Overflow guard: flush early if batch is near capacity. */
-            if (batch_n + MARCH_RESPONSE_MAX_IOVEC > CONN_BATCH_IOV_MAX) {
-                conn_out(c, batch_iov, batch_n);
-                batch_n            = 0;
-                march_http_release_conns(done_conns, &done_n);
-                bresp.scratch_used = 0;
-            }
-
-            march_response_clear_no_free(&bresp);
-            march_populate_response_ka(&bresp, resp_status,
-                                        resp_headers, resp_body, keep_alive);
-            memcpy(batch_iov + batch_n, bresp.iov,
-                   (size_t)bresp.iov_count * sizeof(struct iovec));
-            batch_n += bresp.iov_count;
-            done_conns[done_n++] = result_conn;
-
-            batch_keep_alive = keep_alive;
-            if (!keep_alive) break;
-        }
-
-        if (!batch_ok) return;
-        if (batch_n == 0) continue;
-
-        if (c->tls) {
-            ssize_t w = conn_out(c, batch_iov, batch_n);
-            /* Encrypted (copied) into the session: the results are done. */
-            march_http_release_conns(done_conns, &done_n);
-            if (w < 0) { close_conn(evfd, c); return; }
-            int s = tls_send_or_defer(evfd, c, batch_keep_alive);
-            if (s <= 0) return;
-            if (!batch_keep_alive) { close_conn(evfd, c); return; }
-            continue;
-        }
-
-        /* ── Single non-blocking writev for the entire batch ─────── */
-        ssize_t nsent = writev(c->fd, batch_iov, batch_n);
-
-        if (nsent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            park_pending(c, done_conns, &done_n);
-            evloop_defer_write(evfd, c, batch_iov, batch_n,
-                               bresp.scratch_used, batch_keep_alive);
-            return;
-        }
-
-        if (nsent < 0) {
-            march_http_release_conns(done_conns, &done_n);
-            close_conn(evfd, c);
-            return;
-        }
-
-        /* Partial send — advance past sent iovecs, defer rest. */
-        {
-            size_t total = 0;
-            for (int j = 0; j < batch_n; j++) total += batch_iov[j].iov_len;
-            if ((size_t)nsent < total) {
-                int    rem_pos = 0;
-                size_t rem     = (size_t)nsent;
-                while (rem > 0 && rem_pos < batch_n) {
-                    if (rem >= batch_iov[rem_pos].iov_len) {
-                        rem -= batch_iov[rem_pos].iov_len;
-                        rem_pos++;
-                    } else {
-                        batch_iov[rem_pos].iov_base =
-                            (char *)batch_iov[rem_pos].iov_base + rem;
-                        batch_iov[rem_pos].iov_len -= rem;
-                        rem = 0;
-                    }
-                }
-                park_pending(c, done_conns, &done_n);
-                evloop_defer_write(evfd, c,
-                                   batch_iov + rem_pos, batch_n - rem_pos,
-                                   bresp.scratch_used, batch_keep_alive);
-                return;
-            }
-        }
-        /* Every byte of the batch is out: the results' strings are no longer
-         * referenced by any iovec. */
-        march_http_release_conns(done_conns, &done_n);
-
-        /* Full batch sent in one call (common case). */
-        if (!batch_keep_alive) {
-            close_conn(evfd, c);
-            return;
-        }
-    }
-    /* A pipelined request left behind the ones just served may already show
-     * (its headers) that it cannot fit; refuse it now rather than waiting
-     * for body bytes the client may hold back (Expect: 100-continue). */
-    if (c->rbuf_len > 0 &&
-        march_http_request_over_cap(c->rbuf, c->rbuf_len, march_http_max_request())) {
-        reject_too_large(evfd, c);
+/* A batch that had parked has finished: write its responses, then
+ * carry on with the connection (more buffered requests, bytes that arrived
+ * meanwhile, or the close that was waiting). */
+static void evloop_finish_job(int evfd, evloop_job_t *j) {
+    conn_state_t *c = j->c;
+    c->busy = 0;
+    evloop_settle_job(j);
+    if (c->close_pending) {
+        for (int i = 0; i < j->ran; i++)
+            if (j->results[i]) march_http_release_conn(j->results[i]);
+        free(j);
+        close_conn(evfd, c);
         return;
     }
-    /* Drop a buffer grown for a large request once it is consumed, so an
-     * idle keep-alive connection holds 64 KB, not its largest upload. */
-    if (c->rbuf_len == 0 && c->rbuf_cap > CONN_READ_BUF_SIZE) {
-        free(c->rbuf);
-        c->rbuf = NULL;
-        c->rbuf_cap = 0;
+    int stopping = j->ctx->stopping;
+    int st = respond_batch(evfd, c, j->results, j->keep_alives, j->ran);
+    free(j);
+    if (st != RB_CONTINUE) return;
+    if (stopping) { close_conn(evfd, c); return; }
+    if (c->read_pending || (c->tls && mts_has_input(c->tls))) {
+        c->read_pending = 0;
+        handle_read(evfd, c);
+        return;
     }
-    update_read_phase(c, got_bytes, 1);
-    /* fd stays armed for read (edge-triggered, already registered). */
+    serve_buffered(evfd, c, 0);
+}
+
+/* Run what this loop hosts that is runnable, then write every batch that
+ * finished.  Returns 1 if hosted procs are runnable again (poll, don't
+ * block). */
+static int evloop_run_hosted(int evfd) {
+    evloop_ctx_t *x = tl_evctx;
+    if (!x) return 0;
+    int more = march_sched_host_run(x->host);
+    pthread_mutex_lock(&x->mu);
+    evloop_job_t *list = x->done_head;
+    x->done_head = x->done_tail = NULL;
+    x->signalled = 0;
+    pthread_mutex_unlock(&x->mu);
+    while (list) {
+        evloop_job_t *j = list;
+        list = j->next;
+        x->outstanding--;
+        evloop_finish_job(evfd, j);
+    }
+    return more;
+}
+
+/* An EOF or error event: close now, or once a running batch is back. */
+static void evloop_close_event(int evfd, conn_state_t *c) {
+    if (c->busy) { c->close_pending = 1; return; }
+    close_conn(evfd, c);
 }
 
 /* ── Handle a writable connection ─────────────────────────────────────── */
@@ -954,8 +1338,17 @@ static void *evloop_run(void *arg) {
     struct epoll_event events[EVLOOP_MAX_EVENTS];
 #endif
 
+    /* Handlers as green threads hosted here (NULL: inline).  Hosted code is
+     * green-thread code, so this thread reads reclaimable structures the
+     * way a scheduler thread does: quiescent at the top of every turn,
+     * offline while it waits (march_reclaim.h). */
+    tl_evctx = evloop_inline_handlers() ? NULL : evloop_ctx_new(evfd);
+    if (tl_evctx) march_reclaim_sched_attach();
+    int hosted_runnable = 0;   /* poll without blocking: procs are runnable */
+
     /* ── Main event loop ──────────────────────────────────────────── */
     while (!atomic_load_explicit(&g_http_shutdown, memory_order_relaxed)) {
+        if (tl_evctx) march_reclaim_quiescent();
         /* Bootstrap mode: bind the HTTPS listener once a certificate exists
          * (checked at least once a second, the loop's longest wait). */
         if (listener_fd < 0 && !march_https_awaiting_cert()) {
@@ -974,17 +1367,24 @@ static void *evloop_run(void *arg) {
             }
         }
 
+        int wait_ms = hosted_runnable ? 0 : heap_wait_ms(1000);
+        if (tl_evctx && wait_ms > 0) march_reclaim_offline();
 #if EVLOOP_USE_KQUEUE
-        int wait_ms = heap_wait_ms(1000);
         struct timespec ts = { .tv_sec = wait_ms / 1000,
                                .tv_nsec = (long)(wait_ms % 1000) * 1000000L };
         int nev = kevent(evfd, NULL, 0, events, EVLOOP_MAX_EVENTS, &ts);
 #elif EVLOOP_USE_EPOLL
-        int nev = epoll_wait(evfd, events, EVLOOP_MAX_EVENTS, heap_wait_ms(1000));
+        int nev = epoll_wait(evfd, events, EVLOOP_MAX_EVENTS, wait_ms);
 #endif
+        int wait_errno = errno;
+        if (tl_evctx && wait_ms > 0) march_reclaim_online();
 
         if (nev < 0) {
-            if (errno == EINTR) { sweep_deadlines(evfd); continue; }
+            if (wait_errno == EINTR) {
+                hosted_runnable = evloop_run_hosted(evfd);
+                sweep_deadlines(evfd);
+                continue;
+            }
             break;
         }
 
@@ -1001,9 +1401,11 @@ static void *evloop_run(void *arg) {
                 accept_connections(plain_fd, evfd, 0, plain_pipeline);
                 continue;
             }
+            if (events[i].filter == EVFILT_USER)
+                continue;                 /* hosted procs: run below */
 
             if (events[i].flags & (EV_EOF | EV_ERROR)) {
-                if (c) close_conn(evfd, c);
+                if (c) evloop_close_event(evfd, c);
                 continue;
             }
 
@@ -1025,10 +1427,15 @@ static void *evloop_run(void *arg) {
                 accept_connections(plain_fd, evfd, 0, plain_pipeline);
                 continue;
             }
+            if (c == EVLOOP_WAKE) {       /* hosted procs: run below */
+                uint64_t v;
+                (void)!read(tl_evctx->wake_fd, &v, sizeof v);
+                continue;
+            }
 
             uint32_t ev = events[i].events;
             if (ev & (EPOLLERR | EPOLLHUP)) {
-                close_conn(evfd, c);
+                evloop_close_event(evfd, c);
                 continue;
             }
 
@@ -1040,9 +1447,37 @@ static void *evloop_run(void *arg) {
             }
 #endif
         }
+        /* Resume the handlers whose waits are over (and write the batches
+         * that finished) before the deadline sweep: a busy connection is
+         * untimed, and one that just went back to reading is timed again. */
+        hosted_runnable = evloop_run_hosted(evfd);
         sweep_deadlines(evfd);
     }
 
+    /* Shutting down with batches still parked: let them finish (an inline
+     * handler held the loop until it returned, too), write their responses
+     * and close those connections.  Other events are no longer served. */
+    if (tl_evctx) {
+        tl_evctx->stopping = 1;
+        while (march_sched_host_live(tl_evctx->host) > 0 || tl_evctx->outstanding > 0) {
+            march_reclaim_quiescent();
+            int wait_ms = hosted_runnable ? 0 : 100;
+            if (wait_ms > 0) march_reclaim_offline();
+#if EVLOOP_USE_KQUEUE
+            struct timespec ts = { 0, (long)wait_ms * 1000000L };
+            (void)kevent(evfd, NULL, 0, events, EVLOOP_MAX_EVENTS, &ts);
+#elif EVLOOP_USE_EPOLL
+            (void)epoll_wait(evfd, events, EVLOOP_MAX_EVENTS, wait_ms);
+            uint64_t v;
+            (void)!read(tl_evctx->wake_fd, &v, sizeof v);
+#endif
+            if (wait_ms > 0) march_reclaim_online();
+            hosted_runnable = evloop_run_hosted(evfd);
+        }
+        march_reclaim_sched_detach();
+    }
+    evloop_ctx_close(tl_evctx);
+    tl_evctx = NULL;
     if (listener_fd >= 0) close(listener_fd);
     if (plain_fd >= 0) close(plain_fd);
     close(evfd);

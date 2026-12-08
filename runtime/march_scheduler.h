@@ -586,6 +586,13 @@ typedef struct march_proc {
      * multi-producer send benchmark (4 senders into one mailbox) moved by
      * about 10%: a cache-line layout effect, not instructions. */
     _Atomic int64_t            actor_pid1;
+    /* The loop host this proc belongs to (march_sched_host_spawn), or NULL
+     * for every ordinary proc.  Set once at spawn, never changed.  A hosted
+     * proc is only ever dispatched by its host, on the host's OS thread:
+     * every enqueue goes to the host's run queue (proc_enqueue_woken), never
+     * to a deque, the global runq or the pin queue, so it never migrates.
+     * While queued there it is linked through `next`, like the global runq. */
+    struct march_sched_host   *host;
 } march_proc;
 
 /* Bump a single-writer counter: relaxed load + store, the same instructions
@@ -658,6 +665,11 @@ typedef struct march_scheduler {
      * the switch returns, before the proc is re-queued.  Owner thread only. */
     void          (*after_switch_fn)(void *);
     void           *after_switch_arg;
+    /* Non-NULL for the scheduler struct embedded in a loop host
+     * (march_sched_host): it is tl_sched only while that host dispatches one
+     * of its procs, and has no deque anybody pops or steals from, so a spawn
+     * on it goes to the global run queue.  NULL for g_scheds[]. */
+    struct march_sched_host *host;
     _Atomic int     tls_live;     /* 1 only while this thread is inside
                                    * sched_loop, with its TLS materialised.
                                    * The preempt handler writes TLS only when
@@ -762,6 +774,57 @@ march_proc  *march_sched_spawn_pinned(void (*fn)(void *), void *arg);
  * park forever unless killed and must not prevent program exit once main
  * and all task procs have completed. */
 march_proc  *march_sched_spawn_daemon(void (*fn)(void *), void *arg);
+
+/* ── Loop hosts: green threads run by an OS thread that is not a scheduler ──
+ * An event loop (the HTTP server's, march_http_evloop.c) wants to run each
+ * piece of work as a green thread ON ITS OWN THREAD: work that never parks
+ * finishes in place with one context switch in and one out, no hop to
+ * another thread; work that parks (march_sched_wait_fd on a database socket,
+ * a sleep, an actor call) suspends, the loop carries on, and the proc is
+ * resumed by the loop when whatever it waits for wakes it.
+ *
+ * A hosted proc is a full march_proc (every park primitive, timers, the
+ * fdwait poller, panics and catchers work unchanged) with one difference:
+ * it never runs anywhere but its host.  march_sched_wake and every other
+ * enqueue put it on the host's run queue and, when that queue was idle and
+ * the waker is another thread, call the host's notify(notify_arg) -- under
+ * the host's lock, so the loop can stop that by march_sched_host_close.
+ * notify must be cheap and must not call back into the scheduler (an
+ * EVFILT_USER trigger or an eventfd write).
+ *
+ * Every call below except march_sched_host_new is made by the host's own
+ * OS thread, outside any green thread: the loop's native stack.  The first
+ * spawn or run on a thread prepares it (signal altstack for green-stack
+ * growth, allocator warm-up, TLS).  Reclamation: the host thread should be a
+ * quiescent-state reader (march_reclaim_sched_attach, march_reclaim_quiescent
+ * at the top of every loop turn, offline around its blocking wait), exactly
+ * like sched_loop, because hosted code is green-thread code.
+ *
+ * Hosts are never freed (a dead proc's owner_sched still names the host's
+ * scheduler struct for racy readers such as the observe walk). */
+typedef struct march_sched_host march_sched_host;
+march_sched_host *march_sched_host_new(void (*notify)(void *), void *notify_arg);
+/* Spawn fn(arg) as a proc of [h] and run it now, until it returns or parks.
+ * Returns 0, or -1 when no proc could be made (then fn has not run). */
+int          march_sched_host_spawn(march_sched_host *h, void (*fn)(void *), void *arg);
+/* Run each proc that is runnable on [h] right now, once (until it returns,
+ * parks or yields).  Returns 1 if procs are runnable again afterwards (the
+ * loop should poll without blocking), else 0. */
+int          march_sched_host_run(march_sched_host *h);
+/* Release mode (off by default; set before the first spawn): a hosted proc
+ * stops being hosted the first time it switches out (parks or yields) and
+ * runs from then on as an ordinary proc, on whichever scheduler wakes it --
+ * it may migrate, like any proc.  Work that never parks still finishes
+ * inside march_sched_host_spawn; work that waits gets every scheduler
+ * thread for the rest of its run instead of sharing the host's one.  The
+ * host's caller learns of a released proc's end its own way (the proc's
+ * code tells it); march_sched_host_live stops counting it at release. */
+void         march_sched_host_set_release(march_sched_host *h, int on);
+/* Procs of [h] that have not finished yet (host thread only). */
+int64_t      march_sched_host_live(const march_sched_host *h);
+/* No notify after this returns (the loop is about to close what notify
+ * writes to).  Procs may still be woken and run by march_sched_host_run. */
+void         march_sched_host_close(march_sched_host *h);
 
 /* Cooperatively yield the CPU back to the scheduler. */
 void         march_sched_yield(void);
