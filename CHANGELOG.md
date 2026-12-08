@@ -56,6 +56,19 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`Socket.recv_exact` makes one syscall per call instead of five when the bytes are already
+  buffered, and socket reads and writes no longer mask the preemption signal.** The non-blocking
+  (`MSG_DONTWAIT`) recv/send/sendmsg calls behind `Socket.recv`, `recv_exact`, `write` and the
+  WebSocket paths dropped the two `pthread_sigmask` calls around them: they cannot block, so none
+  of `march_preempt.h`'s reasons for the mask applies (connect, socket and getaddrinfo keep it).
+  `recv_exact`/`recv` no longer call `getsockopt(SO_RCVTIMEO)` on every read: a per-fd bit set by
+  `tcp_set_recv_timeout` says whether a timeout may exist, so a socket that never had one skips it
+  (and a stale bit costs only that getsockopt, never a wrong deadline). `recv_exact` reads first
+  and parks only on `EAGAIN`, skipping the zero-timeout poll when the bytes are already there.
+  Where `MSG_NOSIGNAL` is missing (older macOS SDKs), `SO_NOSIGPIPE` is set once per socket when it
+  is created or accepted instead of on every write. On macOS, reading a 4-message Postgres-shaped
+  reply went from ~47 syscalls to ~15, and 160k buffered `recv_exact` calls take 76 ms instead of
+  ~280 ms.
 - **`~H` templates render about 2.4× faster in compiled code.** Each template now becomes one
   runtime call (`march_html_render`) that sizes every run of literal text and holes up front and
   writes it into a single String, instead of a leaf, cons cell and temporary String per part; a

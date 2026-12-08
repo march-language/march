@@ -29,6 +29,21 @@
  * deferred past the syscall, never lost.  A thread parked in a blocking syscall
  * is not burning its scheduling quantum anyway, so deferral is harmless.
  *
+ * EXEMPT: calls that cannot block.  A recv()/send()/sendmsg() that passes
+ * MSG_DONTWAIT (or runs on an O_NONBLOCK fd) and gets its deadline from a
+ * readiness wait (march_sched_wait_fd / march_wait_readable) rather than from
+ * SO_RCVTIMEO during the call needs no mask, because none of the three reasons
+ * above applies: it is not getaddrinfo; it returns at once (data, EAGAIN, or
+ * an error), so the window for EINTR is the copy itself and every caller
+ * still retries EINTR; and there is no in-call SO_RCVTIMEO timer for an
+ * SA_RESTART restart to reset.  The preempt handler itself
+ * (march_preempt_signal_handler) only sets flags and saves/restores errno, so
+ * it is harmless if it lands mid-call.  Dropping the mask there saves two
+ * sigprocmask syscalls per read or write on the socket fast path (it was
+ * ~half the syscalls of a Depot reply read).  KEEP the mask on: socket() and
+ * connect() in tcp_connect; SSL reads/writes on blocking sockets; any recv()
+ * without MSG_DONTWAIT on a blocking fd; anything near getaddrinfo.
+ *
  * NOTE the scope limit called out in PR #320: pthread_sigmask is per-OS-thread
  * while green threads multiplex over those threads.  That is sound here because
  * the mask is taken and released around a single syscall on the thread actually
