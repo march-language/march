@@ -2486,6 +2486,8 @@ static void ph_ns_long_name(void) {
     {
         size_t len = 5000;
         char *huge = (char *)malloc(len + 1);
+        CHECK(huge != NULL, "long name: allocated the over-cap name");
+        if (!huge) { free(want); close(fd); return; }
         memset(huge, 'z', len); huge[len] = '\0';
         ns_activate7(fd, huge, ART_CAS, good, 0, resp, sizeof(resp));
         CHECK(strcmp(resp, "ERR name_too_long") == 0, "long name: a 5000-character name is ERR name_too_long");

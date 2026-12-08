@@ -840,7 +840,7 @@ static void write_safe(int fd, const char *buf, int snprintf_ret, size_t bufsz) 
     if (snprintf_ret < (int)bufsz) { rl_write(fd, buf, (size_t)snprintf_ret); return; }
     /* Clamped: the line's trailing newline was cut off.  Put it back, or
      * the next reply line would merge into this one for the client's line
-     * parser.  (Reply lines that carry a name use wprintf, which never
+     * parser.  (Reply lines that carry a name use reply_printf, which never
      * clamps.) */
     rl_write(fd, buf, bufsz - 2);
     rl_write(fd, "\n", 1);
@@ -849,8 +849,8 @@ static void write_safe(int fd, const char *buf, int snprintf_ret, size_t bufsz) 
 /* One reply line, formatted whole however long it is (a function name can
  * be MARCH_HCR_NAME_MAX bytes): on the stack when it fits, else on the
  * heap. */
-static void wprintf(int fd, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-static void wprintf(int fd, const char *fmt, ...) {
+static void reply_printf(int fd, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void reply_printf(int fd, const char *fmt, ...) {
     char small[1024];
     va_list ap;
     va_start(ap, fmt);
@@ -2466,8 +2466,13 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
      * once the node holds a release or must. */
     if (is_unbound_activate(line) && (g_require_release || g_release_seq > 0)) {
         char nm[MARCH_HCR_NAME_MAX] = "", im[128] = "", cs[128] = "";
-        sscanf(line, "%*s " HCR_NAME_SCAN " %127s %127s", nm, im, cs);
-        write_audit_log(nm, im, cs, NULL, "err_artifact_digest_required");
+        const char *args = line + strcspn(line, " ");
+        if (name_field_too_long(args))
+            write_audit_log("(too long)", "", "", NULL, "err_artifact_digest_required");
+        else {
+            sscanf(line, "%*s " HCR_NAME_SCAN " %127s %127s", nm, im, cs);
+            write_audit_log(nm, im, cs, NULL, "err_artifact_digest_required");
+        }
         wresp(fd, "ERR artifact_digest_required\n");
         return;
     }
@@ -2536,10 +2541,10 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             const char *sig     = march_dispatch_sig_hash(i, cur);
             const char *callers = march_dispatch_callers(i);
             if (callers && callers[0])
-                wprintf(fd, "SLOT %u %s %s %s callers:%s\n", i, name ? name : "(none)",
+                reply_printf(fd, "SLOT %u %s %s %s callers:%s\n", i, name ? name : "(none)",
                         h[0] ? h : "(none)", sig && sig[0] ? sig : "(none)", callers);
             else
-                wprintf(fd, "SLOT %u %s %s %s\n", i, name ? name : "(none)",
+                reply_printf(fd, "SLOT %u %s %s %s\n", i, name ? name : "(none)",
                         h[0] ? h : "(none)", sig && sig[0] ? sig : "(none)");
         }
         wresp(fd, "END\n");
@@ -2572,12 +2577,12 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             const char *base = march_dispatch_baseline_hash(i);
             uint32_t cur = march_dispatch_current(i);
             const char *hot  = march_dispatch_impl_hash(i, cur);
-            wprintf(fd, "VERSION %s baseline %s\n", name, base && base[0] ? base : "(none)");
+            reply_printf(fd, "VERSION %s baseline %s\n", name, base && base[0] ? base : "(none)");
             /* Emit "hot" line only when impl_hash differs from baseline; a
              * slot registered at runtime has no baseline and is all hot. */
             if (hot && hot[0]
                     && (i >= n_base || (base && base[0] && strcmp(hot, base) != 0))) {
-                wprintf(fd, "VERSION %s hot %s\n", name, hot);
+                reply_printf(fd, "VERSION %s hot %s\n", name, hot);
             }
         }
         wresp(fd, "END\n");
@@ -2593,7 +2598,7 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
             long long   ts  = march_dispatch_activated_at(i);
             const char *sig = march_dispatch_signer_hex(i);
             uint32_t    ep  = march_dispatch_display_epoch(i, cur);
-            wprintf(fd, "SLOT %u %s %s %lld %s %u\n",
+            reply_printf(fd, "SLOT %u %s %s %lld %s %u\n",
                     i, name, h && h[0] ? h : "(none)", ts, sig && sig[0] ? sig : "(none)", ep);
         }
         {
