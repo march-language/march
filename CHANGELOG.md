@@ -21,6 +21,16 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`WebSocket.send_queued(socket, frame) : Bool` sends without ever parking the caller.**
+  Each plain `ws://` socket has a FIFO send queue: `send_queued` appends the frame (sharing
+  its string, no copy), writes what the socket takes at once, and leaves the rest to a
+  background flusher task, so a broadcast to many sockets is never held up by one slow
+  client. It returns `false` (frame not queued) once more than `MARCH_WS_SENDQ_MAX` bytes
+  (default 1 MiB) would sit behind a peer that stopped reading, or the socket is closed.
+  `send_frame` goes through the same queue and still returns once its frame is written,
+  so frames from both leave in call order. Incoming frames are unmasked 16 bytes at a time
+  (NEON / SSE2).
+
 - **The reload socket answers `SLOTS`; `forge hot-reload status` and `forge deploy --plan` show
   the dispatch table's fill, and a nearly full table plans a compaction.** `SLOTS` reports
   `base`, `added`, `max`, `slot_bytes` and `images`; forge prints `Slots: 412 base, 37 added; 90

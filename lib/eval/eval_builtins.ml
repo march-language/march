@@ -3671,13 +3671,25 @@ let base_env : env =
         ws_recv_frame sock
       | _ -> eval_error "ws_recv(fd)"))
 
-  (* ws_send(fd, frame) → Unit *)
+  (* ws_send(box, fd, frame) → Unit.  [box] owns the compiled runtime's
+     per-socket send queue; the interpreter writes the frame directly. *)
   ; ("ws_send", VBuiltin ("ws_send", function
-      | [VInt fd; frame] ->
+      | [_box; VInt fd; frame] ->
         let sock = (Obj.magic fd : Unix.file_descr) in
         ws_send_frame sock frame;
         VUnit
-      | _ -> eval_error "ws_send(fd, frame)"))
+      | _ -> eval_error "ws_send(box, fd, frame)"))
+
+  (* ws_send_queued(box, fd, frame) → Bool.  The compiled runtime queues the
+     frame and never parks (runtime/march_http.c ws_sendq_t); the
+     interpreter's single-threaded server has no queue, so it writes the
+     frame now and reports it accepted. *)
+  ; ("ws_send_queued", VBuiltin ("ws_send_queued", function
+      | [_box; VInt fd; frame] ->
+        let sock = (Obj.magic fd : Unix.file_descr) in
+        ws_send_frame sock frame;
+        VBool true
+      | _ -> eval_error "ws_send_queued(box, fd, frame)"))
 
   (* ws_select(fd, _actor_fd, timeout_ms) → SelectResult *)
   (* Simplified: just does a recv with a timeout then returns WsData or Timeout *)

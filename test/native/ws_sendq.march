@@ -1,0 +1,220 @@
+-- test/native/ws_sendq.march
+--
+-- Server for test/test_ws_sendq.sh: the per-socket FIFO send queue behind
+-- WebSocket.send_queued (runtime/march_http.c, ws_sendq_t).
+--
+--   /push   a reading client: registered, then the handler drains recv.
+--   /slow   a client that never reads: registered as "slow".
+--   /go     HTTP: broadcast 200 rounds of a 4 KB frame with send_queued to
+--           every /push socket and to the slow one; reports the wall time,
+--           how many sends to the readers returned false (must be 0) and how
+--           many the slow socket accepted.
+--   /fill   HTTP: send_queued 4 KB frames to the slow socket until one
+--           returns false (the queue cap, MARCH_WS_SENDQ_MAX, default 1 MiB);
+--           reports how many were accepted and how long that took.
+--   /order  a client that gets 300 frames of varied size, alternating
+--           send_frame and send_queued, each carrying its sequence number.
+--   /storm  HTTP: 8 tasks at once each send 100 frames "T<k>:<r>:..." to
+--           every /push socket and the slow one (send_queued, with every
+--           tenth a send_frame to the readers), while the test closes
+--           clients under them; reports the wall time.
+--
+-- Not a self-checking fixture: it is a server, run by the shell test.
+
+mod WsSendq do
+  needs IO.Console
+  needs IO.NetListen
+  needs IO.WebSocket
+  needs IO.Mut
+  needs IO.Clock
+  needs IO.Process
+  needs IO.Spawn
+
+  fn socks() : Vault(WsSocket) do
+    Authority.must(Vault.open("wsq_socks"))
+  end
+
+  fn counts() : Vault(Int) do
+    Authority.must(Vault.open("wsq_counts"))
+  end
+
+  fn now() : Int do
+    Authority.must(System.now_ms())
+  end
+
+  fn drain(socket) do
+    match WebSocket.recv(socket) do
+    Close(_, _) -> ()
+    _ -> drain(socket)
+    end
+  end
+
+  fn on_push(socket) do
+    let i = Vault.incr(counts(), "n", 1)
+    Vault.set(socks(), i, socket)
+    drain(socket)
+  end
+
+  fn on_slow(socket) do
+    Vault.set(socks(), "slow", socket)
+    drain(socket)
+  end
+
+  -- One round: send [frame] to sockets 1..n; returns how many returned false.
+  fn round(frame, i, n, fails) do
+    if i > n do fails
+    else
+      match Vault.get(socks(), i) do
+      Some(s) ->
+        let ok = WebSocket.send_queued(s, frame)
+        round(frame, i + 1, n, if ok do fails else fails + 1 end)
+      None -> round(frame, i + 1, n, fails)
+      end
+    end
+  end
+
+  fn send_slow(frame) : Bool do
+    match Vault.get(socks(), "slow") do
+    Some(s) -> WebSocket.send_queued(s, frame)
+    None -> false
+    end
+  end
+
+  fn rounds(pad, r, n, fails, slow_ok) do
+    if r >= 200 do (fails, slow_ok)
+    else
+      let frame = TextFrame(int_to_string(r) ++ ":" ++ pad)
+      let f = round(frame, 1, n, fails)
+      let s = if send_slow(frame) do slow_ok + 1 else slow_ok end
+      rounds(pad, r + 1, n, f, s)
+    end
+  end
+
+  fn go(conn) do
+    let n = Vault.get_or(counts(), "n", 0)
+    let pad = string_repeat("x", 4090)
+    let t0 = now()
+    let (fails, slow_ok) = rounds(pad, 0, n, 0, 0)
+    let ms = now() - t0
+    conn |> HttpServer.text(200, "clients=" ++ int_to_string(n) ++ " ms=" ++ int_to_string(ms)
+      ++ " fails=" ++ int_to_string(fails) ++ " slow_ok=" ++ int_to_string(slow_ok))
+  end
+
+  fn fill_loop(frame, k) do
+    if k >= 5000 do k
+    else if send_slow(frame) do fill_loop(frame, k + 1)
+    else k end end
+  end
+
+  fn fill(conn) do
+    let frame = TextFrame(string_repeat("y", 4096))
+    let t0 = now()
+    let k = fill_loop(frame, 0)
+    let ms = now() - t0
+    conn |> HttpServer.text(200, "accepted=" ++ int_to_string(k) ++ " ms=" ++ int_to_string(ms))
+  end
+
+  -- One storm round: [frame] to sockets 1..n, send_frame on every tenth
+  -- round (it parks until written, or returns when the socket failed).
+  fn storm_round(frame, sync, i, n) do
+    if i > n do ()
+    else
+      match Vault.get(socks(), i) do
+      Some(s) ->
+        if sync do WebSocket.send_frame(s, frame)
+        else
+          let _ = WebSocket.send_queued(s, frame)
+          ()
+        end
+      None -> ()
+      end
+      storm_round(frame, sync, i + 1, n)
+    end
+  end
+
+  fn storm_task(k, r, n) do
+    if r >= 100 do 0
+    else
+      let frame = TextFrame("T" ++ int_to_string(k) ++ ":" ++ int_to_string(r) ++ ":" ++ string_repeat("s", 1000 + r * 37))
+      storm_round(frame, r % 10 == 9, 1, n)
+      let _ = send_slow(frame)
+      storm_task(k, r + 1, n)
+    end
+  end
+
+  fn storm_spawn(k, n, acc) do
+    if k >= 8 do acc
+    else storm_spawn(k + 1, n, Cons(Authority.must(Task.async(fn () -> storm_task(k, 0, n))), acc))
+    end
+  end
+
+  fn await_all(ts) do
+    match ts do
+    Nil -> ()
+    Cons(t, rest) ->
+      let _ = Task.await_unwrap(t)
+      await_all(rest)
+    end
+  end
+
+  fn storm(conn) do
+    let n = Vault.get_or(counts(), "n", 0)
+    let t0 = now()
+    await_all(storm_spawn(0, n, Nil))
+    let ms = now() - t0
+    conn |> HttpServer.text(200, "ms=" ++ int_to_string(ms))
+  end
+
+  fn order_loop(socket, i) do
+    if i >= 300 do ()
+    else
+      let body = int_to_string(i) ++ ":" ++ string_repeat("z", (i * 7919) % 70000)
+      if i % 2 == 0 do
+        WebSocket.send_frame(socket, TextFrame(body))
+        order_loop(socket, i + 1)
+      else
+        if WebSocket.send_queued(socket, TextFrame(body)) do order_loop(socket, i + 1)
+        else
+          println("order: send_queued refused frame " ++ int_to_string(i))
+          WebSocket.close(socket, 1011, "refused")
+        end
+      end
+    end
+  end
+
+  fn on_order(socket) do
+    order_loop(socket, 0)
+    drain(socket)
+  end
+
+  fn router(conn) do
+    match (HttpServer.method(conn), HttpServer.path_info(conn)) do
+    (:get, Cons("push", Nil)) -> WebSocket.upgrade(conn, fn s -> on_push(s))
+    (:get, Cons("slow", Nil)) -> WebSocket.upgrade(conn, fn s -> on_slow(s))
+    (:get, Cons("order", Nil)) -> WebSocket.upgrade(conn, fn s -> on_order(s))
+    (:get, Cons("go", Nil)) -> go(conn)
+    (:get, Cons("fill", Nil)) -> fill(conn)
+    (:get, Cons("storm", Nil)) -> storm(conn)
+    (:get, Nil) -> conn |> HttpServer.text(200, "ok")
+    _ -> conn |> HttpServer.text(404, "Not Found")
+    end
+  end
+
+  fn port() : Int do
+    match Authority.must(Process.env("WSQ_PORT")) do
+    Some(s) ->
+      match string_to_int(s) do
+      Some(p) -> p
+      None -> 9894
+      end
+    None -> 9894
+    end
+  end
+
+  fn main() do
+    Authority.must(HttpServer.new(port())
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+
+end

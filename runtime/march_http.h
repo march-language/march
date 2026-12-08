@@ -253,9 +253,16 @@ void march_ws_handshake(int64_t fd, void *key_string);
  * On error (connection closed) returns a Close(1001, "") frame. */
 void *march_ws_recv(int64_t fd);
 
-/* Send a WebSocket frame to fd.
- * frame: a March WsFrame value (same tag layout as march_ws_recv). */
-void march_ws_send(int64_t fd, void *frame);
+/* Send a WebSocket frame on the socket [box] (the WsSocket's handle box,
+ * which owns its send queue) / [v] (the value handle_enter returned).
+ * frame: a March WsFrame value (same tag layout as march_ws_recv).
+ * Returns once the frame is written; frames queued before it go first. */
+void march_ws_send(void *box, int64_t v, void *frame);
+
+/* Queue a WebSocket frame on [box] / [v] without ever parking: 1 queued,
+ * 0 refused (MARCH_WS_SENDQ_MAX, default 1 MiB, would be passed; or the
+ * socket is closed). Per-socket order is FIFO across both calls. */
+int64_t march_ws_send_queued(void *box, int64_t v, void *frame);
 
 /* Wait for either a WebSocket frame or a message on an actor pipe.
  * fd:        WebSocket socket file descriptor

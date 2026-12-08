@@ -666,7 +666,7 @@ Functions always in scope without `use`:
 
 **TLS** — `default_client_config`, `h2_client_config`, `server_config`, `client_ctx`, `server_ctx`, `connect`, `accept`, `read`, `write`, `close`, `ctx_free`, `negotiated_alpn`, `peer_cn`, `https_get`
 
-**WebSocket** — `new`, `send`, `receive`, `close`, `is_open`
+**WebSocket** — `upgrade`, `recv`, `send_frame`, `send_queued` (never parks; `false` past `MARCH_WS_SENDQ_MAX`), `close`, `select`
 
 **Socket** — handles `Socket` (connection) and `Listener`; a use after `close` is `Err(Closed)`, closing wakes a task parked in `recv`/`accept`: `connect`, `connect_timeout`, `write`, `recv`, `recv_timeout`, `recv_deadline`, `set_recv_timeout`, `peer_addr`, `close`, `with_connection`, `listen(port)` (0 = any free port), `accept`, `accept_timeout`, `local_port`, `close_listener`. `Tls.connect(s, ctx, host)` / `Tls.accept(s, ctx)` take the `Socket` over on success (`Tls.close` closes both)
 
