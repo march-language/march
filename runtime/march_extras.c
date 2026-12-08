@@ -798,11 +798,24 @@ void *march_uuid_v4(void) {
 
 #define VAULT_BUCKETS 512
 
+/* A push_capped entry's elements, oldest first from [head], in a circular
+ * buffer: a push is O(1) instead of a copy of the whole list.  [buf] holds
+ * one reference per element, exactly as a list cell would.  See
+ * vault_push_capped_in. */
+typedef struct vault_ring {
+    void   **buf;
+    int64_t  cap;   /* slots allocated */
+    int64_t  head;  /* index of the oldest element */
+    int64_t  len;   /* elements held */
+} vault_ring;
+
 typedef struct vault_node {
     char             *key;        /* C string (malloc'd copy) */
-    void             *value;      /* March heap value (RC managed) */
+    void             *value;      /* March heap value (RC managed); a Nil
+                                     placeholder while [ring] is set */
     int64_t           expires_ms; /* 0 = no expiry */
     struct vault_node *next;
+    vault_ring       *ring;       /* NULL unless push_capped owns the entry */
 } vault_node;
 
 /* Reads take a SHARED lock so concurrent lookups do not serialise — Vault is
@@ -1061,6 +1074,59 @@ static void vault_bury(vault_shard *sh, void *v) {
     atomic_store_explicit(&sh->ndead, n + 1, memory_order_relaxed);
 }
 
+/* ── push_capped rings ───────────────────────────────────────────────────
+ * Vault.push_capped keeps a bounded log (a request ring, a buffer of log
+ * lines).  It used to rebuild the whole list on every push: count it, copy
+ * every head into an array, allocate a fresh spine and drop the old one,
+ * all under the shard's write lock -- O(n) per push, so a buffer that
+ * grows with traffic made pushing quadratic.  Now the entry's elements live
+ * in a [vault_ring] on the node and a push is O(1).
+ *
+ * The list is still what every other operation sees:
+ *  - get builds a fresh list from the ring (O(n), under the read lock;
+ *    each element incrc'd, as a read of a stored list would share it);
+ *  - anything else that reads, replaces or drops the value first calls
+ *    [vault_node_settle], which turns the ring back into an ordinary list
+ *    in [value] (the references move, nothing is copied twice).
+ * An element a push evicts is buried as a one-element list, so the typed
+ * reap drops it with List(v)'s drop -- the same drop the old spine got. */
+
+static void *vault_cons(void *head, void *tail) {
+    void *cons = march_alloc(16 + 16);
+    *(int32_t *)((char *)cons + 8) = 1; /* Cons */
+    *(void **)((char *)cons + 16)  = head;
+    *(void **)((char *)cons + 24)  = tail;
+    return cons;
+}
+
+/* The ring's elements as a List, oldest first.  [share]: incrc each element
+ * (a read); otherwise the ring's references move into the list. */
+static void *vault_ring_list(const vault_ring *r, int share) {
+    void *list = march_alloc(16); /* Nil */
+    for (int64_t i = r->len - 1; i >= 0; i--) {
+        void *e = r->buf[(r->head + i) % r->cap];
+        if (share) march_incrc(e);
+        list = vault_cons(e, list);
+    }
+    return list;
+}
+
+static void vault_ring_free(vault_ring *r) {
+    free(r->buf);
+    free(r);
+}
+
+/* Turn [n]'s ring (if any) back into a list in [n]->value.  Caller holds the
+ * write lock of [n]'s shard [sh]. */
+static void vault_node_settle(vault_shard *sh, vault_node *n) {
+    if (!n->ring) return;
+    void *list = vault_ring_list(n->ring, 0);
+    vault_ring_free(n->ring);
+    n->ring = NULL;
+    vault_bury(sh, n->value); /* the Nil placeholder */
+    n->value = list;
+}
+
 /* Live vault_data blocks: tables created and not yet freed by their handle's
  * destructor.  A leak gauge for tests (march_vault_live_tables). */
 static _Atomic int64_t vault_live_tables = 0;
@@ -1197,6 +1263,10 @@ static void vault_data_free(void *p) {
         vault_node *n = vd->buckets[i];
         while (n) {
             vault_node *next = n->next;
+            if (n->ring) {
+                march_decrc(vault_ring_list(n->ring, 0));
+                vault_ring_free(n->ring);
+            }
             march_decrc(n->value);
             free(n->key);
             free(n);
@@ -1398,6 +1468,7 @@ static void vault_sweep_shard_locked(vault_data *vd, unsigned si, int64_t now) {
             vault_node *n = *pp;
             if (n->expires_ms != 0 && now > n->expires_ms) {
                 *pp = n->next;
+                vault_node_settle(sh, n);
                 vault_bury(sh, n->value);
                 free(n->key);
                 free(n);
@@ -1442,6 +1513,7 @@ static void vault_evict_expired(vault_data *vd, uint32_t h, const char *key, int
         if (strcmp(n->key, key) == 0) {
             if (n->expires_ms != 0 && now > n->expires_ms) {
                 *pp = n->next;
+                vault_node_settle(sh, n);
                 vault_bury(sh, n->value);
                 free(n->key);
                 free(n);
@@ -1463,6 +1535,7 @@ static void * vault_set_in(vault_data *vd, void *key_val, void *value) {
     while (n) {
         if (strcmp(n->key, key) == 0) {
             /* Overwrite */
+            vault_node_settle(vault_shard_for(vd, h), n);
             vault_bury(vault_shard_for(vd, h), n->value);
             march_incrc(value);
             n->value      = value;
@@ -1476,6 +1549,7 @@ static void * vault_set_in(vault_data *vd, void *key_val, void *value) {
     }
     /* Insert new */
     vault_node *nn = malloc(sizeof(vault_node));
+    nn->ring = NULL;
     nn->key        = key;
     nn->expires_ms = 0;
     march_incrc(value);
@@ -1497,6 +1571,7 @@ static void * vault_set_ttl_in(vault_data *vd, void *key_val, void *value, int64
     vault_node *n = vd->buckets[h];
     while (n) {
         if (strcmp(n->key, key) == 0) {
+            vault_node_settle(vault_shard_for(vd, h), n);
             vault_bury(vault_shard_for(vd, h), n->value);
             march_incrc(value);
             n->value      = value;
@@ -1508,6 +1583,7 @@ static void * vault_set_ttl_in(vault_data *vd, void *key_val, void *value, int64
         n = n->next;
     }
     vault_node *nn = malloc(sizeof(vault_node));
+    nn->ring = NULL;
     nn->key        = key;
     nn->expires_ms = expires;
     march_incrc(value);
@@ -1540,6 +1616,7 @@ static int64_t vault_put_new_in(vault_data *vd, void *key_val, void *value, int6
                 return 0;
             }
             /* expired entry — claim it in place */
+            vault_node_settle(vault_shard_for(vd, h), n);
             vault_bury(vault_shard_for(vd, h), n->value);
             march_incrc(value);
             n->value      = value;
@@ -1552,6 +1629,7 @@ static int64_t vault_put_new_in(vault_data *vd, void *key_val, void *value, int6
     }
     /* absent — insert */
     vault_node *nn = malloc(sizeof(vault_node));
+    nn->ring = NULL;
     nn->key        = key;
     nn->expires_ms = expires;
     march_incrc(value);
@@ -1578,6 +1656,7 @@ static int64_t vault_incr_in(vault_data *vd, void *key_val, int64_t delta) {
     while (n) {
         if (strcmp(n->key, key) == 0) {
             int live   = (n->expires_ms == 0 || now <= n->expires_ms);
+            vault_node_settle(vault_shard_for(vd, h), n);
             int is_int = (((int64_t)n->value) & 1) != 0;
             int64_t cur = (live && is_int) ? (((int64_t)n->value) >> 1) : 0;
             if (!is_int) vault_bury(vault_shard_for(vd, h), n->value); /* replacing a heap value (live or stale) */
@@ -1593,6 +1672,7 @@ static int64_t vault_incr_in(vault_data *vd, void *key_val, int64_t delta) {
     /* absent — insert delta */
     int64_t nv = delta;
     vault_node *nn = malloc(sizeof(vault_node));
+    nn->ring = NULL;
     nn->key        = key;
     nn->expires_ms = 0;
     nn->value      = (void *)(((uint64_t)nv << 1) | 1u);
@@ -1607,70 +1687,99 @@ static int64_t vault_incr_in(vault_data *vd, void *key_val, int64_t delta) {
 /* Atomic bounded list push: append `value` to the March list at `key` (newest
  * at the tail) and keep only the last `max_n` elements, all under one lock.
  * A missing/expired/non-list entry starts from the empty list; max_n <= 0 keeps
- * everything. March list layout: Nil = [hdr], Cons = [hdr][head@16][tail@24],
- * tag@8 (0 = Nil, 1 = Cons). Returns Unit. */
+ * everything.  O(1) per push: the entry's elements live in a [vault_ring]
+ * (see "push_capped rings" above), and readers still get the List.  March
+ * list layout: Nil = [hdr], Cons = [hdr][head@16][tail@24], tag@8 (0 = Nil,
+ * 1 = Cons).  Returns Unit. */
+
+/* Append [e] (a reference the ring now owns) to [r], first evicting the
+ * oldest elements so at most [max_n] remain (max_n <= 0: no cap).  An
+ * evicted element is buried in [sh] as a one-element list. */
+static void vault_ring_push(vault_shard *sh, vault_ring *r, void *e, int64_t max_n) {
+    while (max_n > 0 && r->len >= max_n) {
+        void *old = r->buf[r->head];
+        r->head = (r->head + 1) % r->cap;
+        r->len--;
+        vault_bury(sh, vault_cons(old, march_alloc(16)));
+    }
+    if (r->len == r->cap) {
+        int64_t cap = r->cap ? r->cap * 2 : 8;
+        if (max_n > 0 && cap > max_n) cap = max_n;
+        if (cap <= r->len) cap = r->len + 1;
+        void **buf = malloc((size_t)cap * sizeof(void *));
+        if (!buf) abort();
+        for (int64_t i = 0; i < r->len; i++)
+            buf[i] = r->buf[(r->head + i) % r->cap];
+        free(r->buf);
+        r->buf  = buf;
+        r->cap  = cap;
+        r->head = 0;
+    }
+    r->buf[(r->head + r->len) % r->cap] = e;
+    r->len++;
+}
+
+static vault_ring *vault_ring_new(void) {
+    vault_ring *r = calloc(1, sizeof(vault_ring));
+    if (!r) abort();
+    return r;
+}
+
 static void * vault_push_capped_in(vault_data *vd, void *key_val, void *value, int64_t max_n) {
     char *key = vault_key_cstr(key_val);
     uint32_t h = vault_hash(key);
     int64_t now = vault_now_ms();
-    vault_wr_lock(&vault_shard_for(vd, h)->lock);
+    vault_shard *sh = vault_shard_for(vd, h);
+    vault_wr_lock(&sh->lock);
 
     vault_node *match = NULL;
     for (vault_node *p = vd->buckets[h]; p; p = p->next) {
         if (strcmp(p->key, key) == 0) { match = p; break; }
     }
     int live = match && (match->expires_ms == 0 || now <= match->expires_ms);
-    void *old_list = live ? match->value : NULL;
 
-    /* Count current elements. */
-    int64_t count = 0;
-    for (void *c = old_list; c && *(int32_t *)((char *)c + 8) == 1;
-         c = *(void **)((char *)c + 24)) count++;
-
-    int64_t total = count + 1;
-    int64_t keep  = (max_n > 0 && total > max_n) ? max_n : total;
-    int64_t drop  = total - keep;
-
-    /* Collect heads (old, oldest-first) then the appended value. */
-    void **arr = malloc((size_t)total * sizeof(void *));
-    int64_t idx = 0;
-    for (void *c = old_list; c && *(int32_t *)((char *)c + 8) == 1;
-         c = *(void **)((char *)c + 24)) {
-        arr[idx++] = *(void **)((char *)c + 16);
+    if (match && !match->ring) {
+        /* An ordinary value: a list stored by set (or an expired entry).
+         * A live list's elements move into a new ring (each incrc'd, then
+         * the old list is buried: net zero for every element); anything
+         * else is dropped and the ring starts empty, as before. */
+        vault_ring *r = vault_ring_new();
+        void *old = match->value;
+        if (live && IS_HEAP_PTR(old)) {
+            for (void *c = old; c && *(int32_t *)((char *)c + 8) == 1;
+                 c = *(void **)((char *)c + 24)) {
+                void *e = *(void **)((char *)c + 16);
+                march_incrc(e);
+                vault_ring_push(sh, r, e, 0);
+            }
+        }
+        vault_bury(sh, old);
+        match->value = march_alloc(16); /* Nil placeholder */
+        match->ring  = r;
+    } else if (match && !live) {
+        /* An expired ring: bury what it held and start again. */
+        vault_node_settle(sh, match);
+        vault_bury(sh, match->value);
+        match->value = march_alloc(16);
+        match->ring  = vault_ring_new();
     }
-    arr[count] = value;
+    if (match && !live) match->expires_ms = 0;
 
-    /* Build the kept window [drop .. total-1], head = oldest kept, tail-first.
-     * incrc each kept element so the new list owns a reference. */
-    void *list = march_alloc(16); /* Nil (tag 0) */
-    for (int64_t i = total - 1; i >= drop; i--) {
-        march_incrc(arr[i]);
-        void *cons = march_alloc(16 + 16);
-        *(int32_t *)((char *)cons + 8) = 1; /* Cons */
-        *(void **)((char *)cons + 16)  = arr[i];
-        *(void **)((char *)cons + 24)  = list;
-        list = cons;
-    }
-    free(arr);
-
+    march_incrc(value); /* the caller's reference is borrowed */
     if (match) {
-        /* Bury the old value (the live list, or a stale expired one) for
-         * march_vault_reap: its typed drop releases the old spine and each
-         * old head once -- kept heads net zero (we incrc'd them above),
-         * dropped heads are freed, deeply. */
-        vault_bury(vault_shard_for(vd, h), match->value);
-        match->value = list;
-        if (!live) match->expires_ms = 0;
+        vault_ring_push(sh, match->ring, value, max_n);
         vault_unlock_after_write(vd, h);
         free(key);
     } else {
         vault_node *nn = malloc(sizeof(vault_node));
         nn->key        = key; /* ownership transferred */
         nn->expires_ms = 0;
-        nn->value      = list;
+        nn->value      = march_alloc(16); /* Nil placeholder */
+        nn->ring       = vault_ring_new();
+        vault_ring_push(sh, nn->ring, value, max_n);
         nn->next       = vd->buckets[h];
         vd->buckets[h] = nn;
-        vault_shard_for(vd, h)->count++;
+        sh->count++;
         vault_unlock_after_write(vd, h);
     }
     return NULL; /* Unit */
@@ -1692,8 +1801,13 @@ static void * vault_get_in(vault_data *vd, void *key_val) {
          * n->value between the read and the incrc otherwise. Safe under a
          * shared/read lock because march_incrc is an atomic RMW on the
          * value's own rc field, not a mutation of the table. */
-        march_incrc(n->value);
-        result = make_some(n->value);
+        if (n->ring) {
+            /* A push_capped ring: a fresh list sharing its elements. */
+            result = make_some(vault_ring_list(n->ring, 1));
+        } else {
+            march_incrc(n->value);
+            result = make_some(n->value);
+        }
     } else {
         result = make_none();
         expired = vault_has_expired(vd, h, key, now);
@@ -1717,6 +1831,7 @@ static void * vault_drop_in(vault_data *vd, void *key_val) {
         if (strcmp((*pp)->key, key) == 0) {
             vault_node *dead = *pp;
             *pp = dead->next;
+            vault_node_settle(vault_shard_for(vd, h), dead);
             vault_bury(vault_shard_for(vd, h), dead->value);
             free(dead->key);
             free(dead);
@@ -1885,6 +2000,7 @@ static void *vault_close_in(vault_data *vd, void *handle) {
             vd->buckets[i] = NULL;
             while (b) {
                 vault_node *next = b->next;
+                vault_node_settle(sh, b);
                 b->next = taken;
                 taken = b;
                 b = next;
