@@ -749,6 +749,9 @@ let run_http_e2e ~variant ~slug ~evloop () =
      3. /stats out=0 afterwards: every checkout was checked back in
      4. server RSS grew < 8 MiB across the burst (a per-request conn leak
         would be 1600 x 64 KiB ~ 100 MiB)
+     5. /reclaim: the dead procs of the checkout tasks are freed (none was,
+        ~550 bytes a request, while listen pinned the reclaim epoch; too
+        small for the RSS bound in 4 to see)
    plus the process is still alive. *)
 
 let pooled_server_src () =
@@ -770,8 +773,8 @@ let conn_body_ok body =
         | None -> false)
     && String.sub body i (String.length body - i) = ":65536"
 
-let run_pooled_e2e ~variant ~slug ~evloop () =
-  with_compiled_server ~variant ~slug ~evloop ~server_src:(pooled_server_src ())
+let run_pooled_e2e ?extra_env ~variant ~slug ~evloop () =
+  with_compiled_server ?extra_env ~variant ~slug ~evloop ~server_src:(pooled_server_src ())
     (fun ctx ->
     let { bail; connect_or_bail; send; request_bytes; read_response;
           child_status; describe_status; child_pid; _ } = ctx in
@@ -829,6 +832,20 @@ let run_pooled_e2e ~variant ~slug ~evloop () =
       else (Unix.sleepf 0.1; stats_zero (tries - 1))
     in
     stats_zero 20;
+
+    (* 5. dead procs freed. 1800 checkouts ran a task each; reclamation runs
+       behind a grace period, so wait for most of them, not all. *)
+    let rec freed_enough tries =
+      let (st, body) = get "/reclaim" in
+      let n = if st = 200 && String.length body > 6 && String.sub body 0 6 = "freed="
+        then int_of_string_opt (String.sub body 6 (String.length body - 6)) else None in
+      match n with
+      | Some n when n >= 1000 -> ()
+      | _ when tries = 0 ->
+        bail (Printf.sprintf "/reclaim after 1800 pooled requests: expected freed >= 1000, got %d %S (dead procs are never freed: a blocked scheduler thread pins the reclaim epoch)" st body)
+      | _ -> Unix.sleepf 0.1; freed_enough (tries - 1)
+    in
+    freed_enough 50;
 
     (* 4. RSS flat *)
     let rss_after = rss_kib (pid ()) in
@@ -925,6 +942,24 @@ let suites =
           32-way burst, no leaked checkouts, flat RSS (compiled --opt 2)" `Quick
          (run_pooled_e2e ~variant:"pooled actor, event loop" ~slug:"pooledevloop"
             ~evloop:true);
+       (* One scheduler, as on a one-CPU machine (the default is one per
+          CPU).  The server's main green thread used to hold its scheduler
+          for the life of the server -- the thread-pool accept loop sat in
+          select() on it, the event loop in pthread_join -- so no scheduler
+          was left to run the checkout's Task.async and every pooled request
+          hung (forgepm on a 1-vCPU host, December 2026). *)
+       Alcotest.test_case
+         "thread-pool server, one scheduler: depot-shaped actor Pool from \
+          handler pthreads still answers (compiled --opt 2)" `Quick
+         (run_pooled_e2e ~extra_env:[| "MARCH_NUM_SCHEDULERS=1" |]
+            ~variant:"pooled actor, thread pool, 1 scheduler"
+            ~slug:"pooledpool1s" ~evloop:false);
+       Alcotest.test_case
+         "event-loop server, one scheduler: depot-shaped actor Pool from \
+          evloop pthreads still answers (compiled --opt 2)" `Quick
+         (run_pooled_e2e ~extra_env:[| "MARCH_NUM_SCHEDULERS=1" |]
+            ~variant:"pooled actor, event loop, 1 scheduler"
+            ~slug:"pooledevloop1s" ~evloop:true);
        Alcotest.test_case
          "thread-pool server: SIGTERM with an idle keep-alive connection open \
           stops within seconds (compiled --opt 2)" `Quick

@@ -1229,6 +1229,7 @@ void   *march_file_err(int64_t tag, const char *payload, int64_t len);
 void   *march_file_string_list(char **names, int64_t n);
 void   *march_file_write(void *path, void *data);
 void   *march_file_append(void *path, void *data);
+void   *march_file_append_sync(void *path, void *data);
 void   *march_file_delete(void *path);
 void   *march_file_copy(void *src, void *dst);
 void   *march_file_rename(void *src, void *dst);

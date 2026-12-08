@@ -23,6 +23,7 @@
 #include "march_http_io.h"
 #include "march_preempt.h"
 #include "march_scheduler.h"   /* march_sched_wait_fd: park a green thread on a socket */
+#include "march_reclaim.h"     /* march_reclaim_block_begin/end around the blocking listen */
 #include "march_http_parse_simd.h"
 #include "march_http_response.h"
 
@@ -1111,6 +1112,20 @@ static void *tcp_connect_impl(void *host_ptr, int64_t port, int64_t timeout_ms) 
     }
     /* Back to blocking: readers and writers of this fd assume it. */
     if (fl >= 0) (void)fcntl(fd, F_SETFL, fl);
+    /* Disable Nagle, as connection_thread does for accepted sockets.  Clients
+     * write a request as several small writes and then wait for the reply
+     * (a Postgres extended query is Parse/Bind/Describe/Execute/Sync, five
+     * writes).  With Nagle on, every write after the first is held until the
+     * peer ACKs, and Linux delays that ACK ~40 ms, so each round trip stalled
+     * ~40 ms on Linux (measured: 42.7 ms per query against Postgres 18; 0.07
+     * ms with TCP_NODELAY).  macOS loopback ACKs at once and never showed it.
+     * Best-effort: a socket that refuses the option still works. */
+#if defined(IPPROTO_TCP) && defined(TCP_NODELAY)
+    if (crc == 0) {
+        int one = 1;
+        (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    }
+#endif
     if (crc < 0) {
         int saved_errno = cerr;
         march_unblock_preempt(&saved);
@@ -2849,6 +2864,97 @@ int march_http_evloop_enabled(void) {
 #endif
 }
 
+/* The thread-pool server's accept loop (march_http_server_listen). */
+typedef struct {
+    int64_t port;
+    int64_t listen_fd;   /* -1 until bound in bootstrap mode (tls_wait_for_cert) */
+    int64_t plain_fd;
+    void   *pipeline;
+    int     sequential;
+} accept_ctx;
+
+static void accept_loop(accept_ctx *c) {
+    while (!atomic_load_explicit(&g_http_shutdown, memory_order_relaxed)) {
+        if (c->listen_fd < 0 && !march_https_awaiting_cert()) {
+            c->listen_fd = tcp_listen_raw(c->port);
+            if (c->listen_fd < 0) {
+                fprintf(stderr, "march_http_server_listen: tcp_listen(%lld) failed: %s\n",
+                        (long long)c->port, strerror(errno));
+                break;
+            }
+            fprintf(stderr, "march: https: certificate installed; HTTPS listening on port %lld\n",
+                    (long long)c->port);
+        }
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        if (c->listen_fd >= 0) FD_SET((int)c->listen_fd, &rfds);
+        if (c->plain_fd >= 0) FD_SET((int)c->plain_fd, &rfds);
+        int maxfd = (int)(c->plain_fd > c->listen_fd ? c->plain_fd : c->listen_fd);
+        struct timeval tv = {.tv_sec = 1, .tv_usec = 0};
+        int r = select(maxfd + 1, &rfds, NULL, NULL, &tv);
+        /* march_errno_now(): tcp_accept_raw below parks, so on a later
+         * iteration of this loop a direct `errno` can be the errno of the
+         * scheduler thread this green thread left (march_scheduler.h). */
+        if (r < 0) {
+            if (march_errno_now() == EINTR) continue;
+            break;
+        }
+        if (r == 0) continue;   /* timeout — check g_http_shutdown and loop */
+
+        int on_plain = c->plain_fd >= 0 && FD_ISSET((int)c->plain_fd, &rfds)
+                       && !(c->listen_fd >= 0 && FD_ISSET((int)c->listen_fd, &rfds));
+        int64_t client_fd = tcp_accept_raw(on_plain ? c->plain_fd : c->listen_fd);
+        if (client_fd < 0) continue;
+
+        if (c->sequential) {
+            /* Handle inline on this (scheduler green-thread) accept loop. */
+            conn_thread_arg_t *a = malloc(sizeof(conn_thread_arg_t));
+            if (!a) { close((int)client_fd); continue; }
+            a->client_fd = (int)client_fd;
+            a->pipeline  = on_plain ? g_march_https.plain_pipeline : c->pipeline;
+            a->is_tls    = on_plain ? 0 : g_march_https.tls;
+            connection_thread(a);   /* handles fd and frees a */
+            continue;
+        }
+
+        /* Pool path: enqueue the accepted fd for a worker.
+         * Block if the queue is full rather than dropping the connection. */
+        pthread_mutex_lock(&g_pool.queue.lock);
+        while (g_pool.queue.count == MARCH_HTTP_QUEUE_CAPACITY &&
+               !atomic_load_explicit(&g_http_shutdown, memory_order_relaxed)) {
+            pthread_cond_wait(&g_pool.queue.not_full, &g_pool.queue.lock);
+        }
+        if (!atomic_load_explicit(&g_http_shutdown, memory_order_relaxed)) {
+            g_pool.queue.fds[g_pool.queue.tail] = (int)client_fd;
+            g_pool.queue.plain[g_pool.queue.tail] = (unsigned char)on_plain;
+            g_pool.queue.tail = (g_pool.queue.tail + 1) % MARCH_HTTP_QUEUE_CAPACITY;
+            g_pool.queue.count++;
+            pthread_cond_signal(&g_pool.queue.not_empty);
+        } else {
+            close((int)client_fd);
+        }
+        pthread_mutex_unlock(&g_pool.queue.lock);
+    }
+}
+
+static void *accept_thread(void *arg) {
+    accept_loop((accept_ctx *)arg);
+    return NULL;
+}
+
+typedef struct {
+    accept_ctx *ctx;
+    pthread_t  *thread;
+    int         created;
+} accept_spawn;
+
+/* Start accept_thread on the scheduler's native stack (see
+ * resolve_spawn_thread in march_scheduler.c). */
+static void accept_spawn_thread(void *arg) {
+    accept_spawn *s = (accept_spawn *)arg;
+    s->created = pthread_create(s->thread, NULL, accept_thread, s->ctx) == 0;
+}
+
 void march_http_server_listen(int64_t port, int64_t max_conns,
                                int64_t idle_timeout, void *pipeline,
                                void *release) {
@@ -2935,67 +3041,31 @@ void march_http_server_listen(int64_t port, int64_t max_conns,
     if (g_march_https.tls)
         fprintf(stderr, "march: HTTPS on port %lld\n", (long long)port);
 
-    while (!atomic_load_explicit(&g_http_shutdown, memory_order_relaxed)) {
-        if (listen_fd < 0 && !march_https_awaiting_cert()) {
-            listen_fd = tcp_listen_raw(port);
-            if (listen_fd < 0) {
-                fprintf(stderr, "march_http_server_listen: tcp_listen(%lld) failed: %s\n",
-                        (long long)port, strerror(errno));
-                break;
-            }
-            fprintf(stderr, "march: https: certificate installed; HTTPS listening on port %lld\n",
-                    (long long)port);
-        }
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        if (listen_fd >= 0) FD_SET((int)listen_fd, &rfds);
-        if (plain_fd >= 0) FD_SET((int)plain_fd, &rfds);
-        int maxfd = (int)(plain_fd > listen_fd ? plain_fd : listen_fd);
-        struct timeval tv = {.tv_sec = 1, .tv_usec = 0};
-        int r = select(maxfd + 1, &rfds, NULL, NULL, &tv);
-        /* march_errno_now(): tcp_accept_raw below parks, so on a later
-         * iteration of this loop a direct `errno` can be the errno of the
-         * scheduler thread this green thread left (march_scheduler.h). */
-        if (r < 0) {
-            if (march_errno_now() == EINTR) continue;
-            break;
-        }
-        if (r == 0) continue;   /* timeout — check g_http_shutdown and loop */
-
-        int on_plain = plain_fd >= 0 && FD_ISSET((int)plain_fd, &rfds)
-                       && !(listen_fd >= 0 && FD_ISSET((int)listen_fd, &rfds));
-        int64_t client_fd = tcp_accept_raw(on_plain ? plain_fd : listen_fd);
-        if (client_fd < 0) continue;
-
-        if (sequential) {
-            /* Handle inline on this (scheduler green-thread) accept loop. */
-            conn_thread_arg_t *a = malloc(sizeof(conn_thread_arg_t));
-            if (!a) { close((int)client_fd); continue; }
-            a->client_fd = (int)client_fd;
-            a->pipeline  = on_plain ? g_march_https.plain_pipeline : pipeline;
-            a->is_tls    = on_plain ? 0 : g_march_https.tls;
-            connection_thread(a);   /* handles fd and frees a */
-            continue;
-        }
-
-        /* Pool path: enqueue the accepted fd for a worker.
-         * Block if the queue is full rather than dropping the connection. */
-        pthread_mutex_lock(&g_pool.queue.lock);
-        while (g_pool.queue.count == MARCH_HTTP_QUEUE_CAPACITY &&
-               !atomic_load_explicit(&g_http_shutdown, memory_order_relaxed)) {
-            pthread_cond_wait(&g_pool.queue.not_full, &g_pool.queue.lock);
-        }
-        if (!atomic_load_explicit(&g_http_shutdown, memory_order_relaxed)) {
-            g_pool.queue.fds[g_pool.queue.tail] = (int)client_fd;
-            g_pool.queue.plain[g_pool.queue.tail] = (unsigned char)on_plain;
-            g_pool.queue.tail = (g_pool.queue.tail + 1) % MARCH_HTTP_QUEUE_CAPACITY;
-            g_pool.queue.count++;
-            pthread_cond_signal(&g_pool.queue.not_empty);
+    accept_ctx ctx = { port, listen_fd, plain_fd, pipeline, sequential };
+    if (sequential) {
+        /* Handlers run inline on this green thread and may park it. */
+        accept_loop(&ctx);
+    } else {
+        /* The accept loop blocks in select(): run it on its own OS thread
+         * and wait for that parked.  On this green thread it held its
+         * scheduler thread for the life of the server, and with one
+         * scheduler per CPU a one-CPU machine had none left, so anything a
+         * handler started on the scheduler (Task.async, an actor call: a
+         * depot Pool checkout) waited for ever.  It also had to leave QSBR
+         * mode for the loop, or the pinned reclaim epoch kept every exited
+         * proc (march_reclaim_block_begin). */
+        pthread_t t;
+        accept_spawn sp = { &ctx, &t, 0 };
+        march_sched_run_on_sched_stack(accept_spawn_thread, &sp);
+        if (sp.created) {
+            march_sched_join_threads(&t, 1);
         } else {
-            close((int)client_fd);
+            int switched = march_reclaim_block_begin();
+            accept_loop(&ctx);
+            march_reclaim_block_end(switched);
         }
-        pthread_mutex_unlock(&g_pool.queue.lock);
     }
+    listen_fd = ctx.listen_fd;   /* the loop binds it late in bootstrap mode */
 
     if (listen_fd >= 0) close((int)listen_fd);
     if (plain_fd >= 0) close((int)plain_fd);

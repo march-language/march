@@ -1103,9 +1103,12 @@ void march_evloop_server_listen(int port, void *pipeline) {
 
     fprintf(stderr, "march: %d event-loop threads running\n", started);
 
-    /* Wait for all threads to exit (on shutdown signal). */
-    for (int i = 0; i < started; i++)
-        pthread_join(threads[i], NULL);
+    /* Wait for all threads to exit (on shutdown signal), parked: a plain
+     * pthread_join here held this scheduler thread for the life of the
+     * server, and on a one-CPU machine (one scheduler) nothing a handler
+     * started on the scheduler -- Task.async, an actor call -- ever ran
+     * (see march_sched_join_threads). */
+    march_sched_join_threads(threads, started);
 
     free(threads);
     fprintf(stderr, "march: event-loop server stopped\n");

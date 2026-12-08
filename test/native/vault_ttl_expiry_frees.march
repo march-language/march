@@ -1,0 +1,80 @@
+-- Leak guard: an expired Vault entry must be freed, not just hidden.
+--
+-- Before this test, an expired entry stayed linked (with its value) until the
+-- same key was written or dropped: a read only skipped it, and nothing swept.
+-- A cache keyed by request path kept every page it ever stored (forgepm's
+-- PageCache and DocsCache both had to work around it). Now each write sweeps
+-- its own part of the table at most once a second, and a read that finds its
+-- key expired unlinks it; either way the value goes to the graveyard and the
+-- stdlib's reap releases it deeply.
+--
+-- SIGNAL: live_allocs() deltas against bounds far below what the expired
+-- records hold (each record is ~52 objects), printed as booleans so the golden
+-- is deterministic. The `kept` lines check that live entries survive a sweep.
+mod Main do
+  needs IO
+  needs IO.Console
+  needs IO.Mut
+  needs IO.Clock
+
+  type Rec = { name : String, items : List(String), n : Int }
+
+  pfn mk(i : Int) : Rec do
+    { name: "r" ++ int_to_string(i),
+      items: List.map(List.range(0, 50), fn j -> "s" ++ int_to_string(j + i)),
+      n: i }
+  end
+
+  pfn fill(t : Vault(Rec), prefix : String, i : Int, stop : Int, ttl : Int) : () do
+    if i >= stop do () else
+      Vault.set_ttl(t, prefix ++ int_to_string(i), mk(i), ttl)
+      fill(t, prefix, i + 1, stop, ttl)
+    end
+  end
+
+  pfn report(label : String, ok : Bool, d : Int) : () do
+    println(label ++ ": " ++ (if ok do "true" else "false (" ++ int_to_string(d) ++ ")" end))
+    ()
+  end
+
+  fn main() needs IO.Console, IO.Mut, IO.Clock do
+    -- 1. Writes sweep: 1000 records under distinct keys expire; later writes
+    --    to other keys free them.
+    let t : Vault(Rec) = Authority.must(Vault.new("ttl_sweep"))
+    let base = live_allocs()
+    fill(t, "page", 0, 1000, 1)
+    let held = live_allocs() - base
+    report("records held while live", held > 40000, held)
+    Vault.set(t, "forever", mk(7))
+    fill(t, "long", 0, 3, 3600)
+    sleep_ms(1200)
+    -- Writes under fresh keys, enough to land in every part of the table,
+    -- so every part gets its sweep.
+    fill(t, "late", 0, 64, 3600)
+    let left = live_allocs() - base
+    -- What stays: "forever", the 3 "long" and 64 "late" records (~68 x 52),
+    -- far below the 1000 expired ones (~52,000).
+    report("expired records freed by writes", left < 10000, left)
+    report("size counts live entries", Vault.size(t) == 68, Vault.size(t))
+    match Vault.get(t, "forever") do
+      Some(r) -> println("kept forever: " ++ r.name ++ " " ++ int_to_string(List.length(r.items)))
+      None -> println("kept forever: MISSING")
+    end
+    match Vault.get(t, "long2") do
+      Some(r) -> println("kept long ttl: " ++ r.name)
+      None -> println("kept long ttl: MISSING")
+    end
+
+    -- 2. A read frees: one expired record, no writes since; the get that
+    --    misses it releases it.
+    let r : Vault(Rec) = Authority.must(Vault.new("ttl_read"))
+    Vault.set_ttl(r, "only", mk(1), 1)
+    sleep_ms(1200)
+    let before_get = live_allocs()
+    let gone = Option.is_none(Vault.get(r, "only"))
+    let freed = before_get - live_allocs()
+    println("expired read is None: " ++ bool_to_string(gone))
+    report("expired record freed by the read", freed > 40, freed)
+    report("second read is still None", Option.is_none(Vault.get(r, "only")), 0)
+  end
+end

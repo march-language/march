@@ -1023,6 +1023,9 @@ typedef struct {
     void          **dead;
     int64_t         dead_cap;
     _Atomic int64_t ndead;
+    /* When this shard's buckets are next swept for expired entries (see
+     * [vault_unlock_after_write]); written under [lock]'s write side. */
+    int64_t         next_sweep_ms;
 } vault_shard;
 
 typedef struct {
@@ -1369,6 +1372,88 @@ void *march_vault_acquire_typed(void *name, void *type, int64_t mode) {
  * C strings, stored values get their own march_incrc -- so they are BORROWED
  * builtins (lib/tir/borrow.ml), all but vault_update's closure, which the
  * apply call consumes. */
+/* ── Freeing expired entries ──────────────────────────────────────────── */
+/* An expired entry used to stay linked until something wrote or dropped the
+ * same key: a read only skipped it (it holds the shard's read lock, so it
+ * cannot unlink), and nothing swept.  A cache whose keys come and go -- one
+ * per request path, say -- kept every entry it ever stored.  Two things now
+ * unlink them, both under a shard's write lock, burying the values so the
+ * stdlib's reap releases them with their typed drop:
+ *   - every write sweeps its own shard, at most once per
+ *     VAULT_SWEEP_INTERVAL_MS, so a table that keeps being written keeps
+ *     its expired entries collected;
+ *   - a get that finds its key expired takes the write lock and unlinks it
+ *     ([vault_evict_expired]); stdlib Vault.get reaps after such a miss.
+ * A table that is never written again keeps its expired entries until it is
+ * closed, as before. */
+#define VAULT_SWEEP_INTERVAL_MS 1000
+
+/* Unlink and bury every expired entry in shard [si].  Caller holds that
+ * shard's write lock. */
+static void vault_sweep_shard_locked(vault_data *vd, unsigned si, int64_t now) {
+    vault_shard *sh = &vd->shards[si];
+    for (unsigned i = si; i < VAULT_BUCKETS; i += VAULT_WR_SHARDS) {
+        vault_node **pp = &vd->buckets[i];
+        while (*pp) {
+            vault_node *n = *pp;
+            if (n->expires_ms != 0 && now > n->expires_ms) {
+                *pp = n->next;
+                vault_bury(sh, n->value);
+                free(n->key);
+                free(n);
+                sh->count--;
+            } else {
+                pp = &n->next;
+            }
+        }
+    }
+}
+
+/* Release a write lock taken on bucket [h]'s shard, first sweeping that shard
+ * if its interval has passed.  Every write path ends here instead of in a
+ * bare vault_wr_unlock, so the stdlib's reap after the write collects what
+ * the sweep buried (the reap targets the same shard). */
+static void vault_unlock_after_write(vault_data *vd, uint32_t h) {
+    vault_shard *sh = vault_shard_for(vd, h);
+    int64_t now = vault_now_ms();
+    if (now >= sh->next_sweep_ms) {
+        sh->next_sweep_ms = now + VAULT_SWEEP_INTERVAL_MS;
+        vault_sweep_shard_locked(vd, (unsigned)(h & (VAULT_WR_SHARDS - 1)), now);
+    }
+    vault_wr_unlock(&sh->lock);
+}
+
+/* Whether bucket [h] holds [key] as an expired entry.  Caller holds the
+ * shard's lock, either side. */
+static int vault_has_expired(vault_data *vd, uint32_t h, const char *key, int64_t now) {
+    for (vault_node *n = vd->buckets[h]; n; n = n->next)
+        if (strcmp(n->key, key) == 0)
+            return n->expires_ms != 0 && now > n->expires_ms;
+    return 0;
+}
+
+/* Unlink and bury [key] if it is (still) expired.  Takes the write lock. */
+static void vault_evict_expired(vault_data *vd, uint32_t h, const char *key, int64_t now) {
+    vault_shard *sh = vault_shard_for(vd, h);
+    vault_wr_lock(&sh->lock);
+    vault_node **pp = &vd->buckets[h];
+    while (*pp) {
+        vault_node *n = *pp;
+        if (strcmp(n->key, key) == 0) {
+            if (n->expires_ms != 0 && now > n->expires_ms) {
+                *pp = n->next;
+                vault_bury(sh, n->value);
+                free(n->key);
+                free(n);
+                sh->count--;
+            }
+            break;
+        }
+        pp = &n->next;
+    }
+    vault_wr_unlock(&sh->lock);
+}
+
 static void * vault_set_in(vault_data *vd, void *key_val, void *value) {
     char *key = vault_key_cstr(key_val);
     uint32_t h = vault_hash(key);
@@ -1383,7 +1468,7 @@ static void * vault_set_in(vault_data *vd, void *key_val, void *value) {
             n->value      = value;
             n->expires_ms = 0;
             (void)now;
-            vault_wr_unlock(&vault_shard_for(vd, h)->lock);
+            vault_unlock_after_write(vd, h);
             free(key);
             return NULL; /* Unit */
         }
@@ -1398,7 +1483,7 @@ static void * vault_set_in(vault_data *vd, void *key_val, void *value) {
     nn->next       = vd->buckets[h];
     vd->buckets[h] = nn;
     vault_shard_for(vd, h)->count++;
-    vault_wr_unlock(&vault_shard_for(vd, h)->lock);
+    vault_unlock_after_write(vd, h);
     return NULL; /* Unit */
 }
 
@@ -1416,7 +1501,7 @@ static void * vault_set_ttl_in(vault_data *vd, void *key_val, void *value, int64
             march_incrc(value);
             n->value      = value;
             n->expires_ms = expires;
-            vault_wr_unlock(&vault_shard_for(vd, h)->lock);
+            vault_unlock_after_write(vd, h);
             free(key);
             return NULL;
         }
@@ -1430,7 +1515,7 @@ static void * vault_set_ttl_in(vault_data *vd, void *key_val, void *value, int64
     nn->next       = vd->buckets[h];
     vd->buckets[h] = nn;
     vault_shard_for(vd, h)->count++;
-    vault_wr_unlock(&vault_shard_for(vd, h)->lock);
+    vault_unlock_after_write(vd, h);
     return NULL;
 }
 
@@ -1450,7 +1535,7 @@ static int64_t vault_put_new_in(vault_data *vd, void *key_val, void *value, int6
         if (strcmp(n->key, key) == 0) {
             if (n->expires_ms == 0 || now <= n->expires_ms) {
                 /* live entry already present — do not overwrite */
-                vault_wr_unlock(&vault_shard_for(vd, h)->lock);
+                vault_unlock_after_write(vd, h);
                 free(key);
                 return 0;
             }
@@ -1459,7 +1544,7 @@ static int64_t vault_put_new_in(vault_data *vd, void *key_val, void *value, int6
             march_incrc(value);
             n->value      = value;
             n->expires_ms = expires;
-            vault_wr_unlock(&vault_shard_for(vd, h)->lock);
+            vault_unlock_after_write(vd, h);
             free(key);
             return 1;
         }
@@ -1474,7 +1559,7 @@ static int64_t vault_put_new_in(vault_data *vd, void *key_val, void *value, int6
     nn->next       = vd->buckets[h];
     vd->buckets[h] = nn;
     vault_shard_for(vd, h)->count++;
-    vault_wr_unlock(&vault_shard_for(vd, h)->lock);
+    vault_unlock_after_write(vd, h);
     return 1;
 }
 
@@ -1499,7 +1584,7 @@ static int64_t vault_incr_in(vault_data *vd, void *key_val, int64_t delta) {
             int64_t nv = cur + delta;
             n->value = (void *)(((uint64_t)nv << 1) | 1u);
             if (!live) n->expires_ms = 0;
-            vault_wr_unlock(&vault_shard_for(vd, h)->lock);
+            vault_unlock_after_write(vd, h);
             free(key);
             return nv;
         }
@@ -1514,7 +1599,7 @@ static int64_t vault_incr_in(vault_data *vd, void *key_val, int64_t delta) {
     nn->next       = vd->buckets[h];
     vd->buckets[h] = nn;
     vault_shard_for(vd, h)->count++;
-    vault_wr_unlock(&vault_shard_for(vd, h)->lock);
+    vault_unlock_after_write(vd, h);
     return nv;
 }
 
@@ -1576,7 +1661,7 @@ static void * vault_push_capped_in(vault_data *vd, void *key_val, void *value, i
         vault_bury(vault_shard_for(vd, h), match->value);
         match->value = list;
         if (!live) match->expires_ms = 0;
-        vault_wr_unlock(&vault_shard_for(vd, h)->lock);
+        vault_unlock_after_write(vd, h);
         free(key);
     } else {
         vault_node *nn = malloc(sizeof(vault_node));
@@ -1586,7 +1671,7 @@ static void * vault_push_capped_in(vault_data *vd, void *key_val, void *value, i
         nn->next       = vd->buckets[h];
         vd->buckets[h] = nn;
         vault_shard_for(vd, h)->count++;
-        vault_wr_unlock(&vault_shard_for(vd, h)->lock);
+        vault_unlock_after_write(vd, h);
     }
     return NULL; /* Unit */
 }
@@ -1601,6 +1686,7 @@ static void * vault_get_in(vault_data *vd, void *key_val) {
     unsigned stripe = vault_rd_lock(&vault_shard_for(vd, h)->lock);
     vault_node *n = vault_find(vd, key, now);
     void *result;
+    int expired = 0;
     if (n) {
         /* march_incrc must stay inside the lock: a concurrent drop could free
          * n->value between the read and the incrc otherwise. Safe under a
@@ -1610,8 +1696,12 @@ static void * vault_get_in(vault_data *vd, void *key_val) {
         result = make_some(n->value);
     } else {
         result = make_none();
+        expired = vault_has_expired(vd, h, key, now);
     }
     vault_rd_unlock(&vault_shard_for(vd, h)->lock, stripe);
+    /* A read lock can't unlink: retake the shard for writing to free an
+     * expired entry this read found (the stdlib's get reaps after a miss). */
+    if (expired) vault_evict_expired(vd, h, key, now);
     free(key);
     return result;
 }
@@ -1635,7 +1725,7 @@ static void * vault_drop_in(vault_data *vd, void *key_val) {
         }
         pp = &(*pp)->next;
     }
-    vault_wr_unlock(&vault_shard_for(vd, h)->lock);
+    vault_unlock_after_write(vd, h);
     free(key);
     return NULL;
 }
