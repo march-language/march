@@ -95,6 +95,16 @@ git log is authoritative for exact commits.
   segfaulting in the two-node sanitize gate, and `test_scheduler_fdwait` failed every time under
   `-fsanitize=address`. The poller is now started from the scheduler's own stack, like the
   resolver thread, before the waiter takes the fdwait lock.
+- **`__try_call`, `__try_call_val`, `try_finally` and the REPL guard are safe on several threads at
+  once.** They shared the test harness's process-global `jmp_buf` and message buffer, saving and
+  restoring them around the call, so two threads inside a catcher at the same time overwrote
+  each other's: a panic, or just Darwin's `setjmp` (which reloads its return address from the
+  buffer), jumped onto the other thread's stack and crashed the process. Depot's
+  `Pool.with_conn` runs every query under `__try_call_val`, so any server handling database
+  requests on more than one thread could crash. Each catcher now pushes a frame of its own onto
+  a per-green-thread chain (per OS thread off the scheduler), and `march_panic` unwinds to the
+  innermost one. Messages, the `panic: ` / `todo: ` prefix, nesting, and what is reported to
+  crash observers are unchanged.
 
 - **A socket read no longer waits up to a millisecond for data that is already there.** A green
   thread waiting on a socket (`Socket.recv_exact`, `Socket.recv`, writes that fill the send
