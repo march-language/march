@@ -56,6 +56,18 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The HTTP event loop runs each batch of request handlers as a green thread, so handlers that
+  wait (on a database, `sleep_ms`, a socket) no longer hold up the loop.** The loop thread hosts
+  the green thread itself (`march_sched_host_*` in `march_scheduler.h`). A batch that never parks
+  finishes in place, on the loop thread, at about 1 µs of overhead (the host reuses up to 32 small
+  stacks). A batch that parks frees the loop for other connections. By default it then finishes on
+  the scheduler threads, and the loop writes its responses when it returns.
+  `MARCH_HTTP_HANDLER_RESUME=loop` resumes it on the loop thread instead, and
+  `MARCH_HTTP_INLINE_HANDLERS=1` restores the old inline calls. Response order, pipelining,
+  keep-alive, the WebSocket hand-off, TLS, deadlines and the 413 path are unchanged. On a loaded
+  macOS machine, a 10 ms `sleep_ms` route at 16 connections went from about 100 to about 1,480
+  requests/s, and a one-query route at 32 connections from about 1.5–2.4k to 5.3–5.8k.
+
 - **`Socket.recv_exact` makes one syscall per call instead of five when the bytes are already
   buffered, and socket reads and writes no longer mask the preemption signal.** The non-blocking
   (`MSG_DONTWAIT`) recv/send/sendmsg calls behind `Socket.recv`, `recv_exact`, `write` and the

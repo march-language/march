@@ -140,6 +140,17 @@ struct conn_state {
     char         *ws_key;                /* Sec-WebSocket-Key, malloc'd copy */
     size_t        ws_key_len;
 
+    /* ── A batch running on a green thread (march_http_evloop.c) ─────── */
+    /* busy: the connection's current batch of requests is running in its
+     * handlers on a green thread; the loop leaves the connection alone until
+     * the results come back (evloop_finish_job). Events that arrive meanwhile
+     * are remembered: read_pending (more bytes, or TLS input, to read) and
+     * close_pending (EOF/error: close once the results are back, since the
+     * green thread still holds this connection's Conns). */
+    int           busy;
+    int           read_pending;
+    int           close_pending;
+
     /* ── Free-list link ─────────────────────────────────────────────── */
     conn_state_t *next_free;
 };
