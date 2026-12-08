@@ -5000,7 +5000,8 @@ void march_sched_fdwait_forget(int fd) {
     pthread_mutex_unlock(&g_fdwait_mu);
 }
 
-/* Under g_fdwait_mu. */
+static void fdwait_poller_start(void);
+
 /* Under g_fdwait_mu.  The store is atomic because fdwait_service reads
  * g_fdwait_fd from the preempt daemon WITHOUT the mutex (a plain racy int,
  * reported by TSAN); every other access holds g_fdwait_mu. */
@@ -5017,6 +5018,7 @@ static int fdwait_open(void) {
 #endif
     if (fd < 0) return -1;
     __atomic_store_n(&g_fdwait_fd, fd, __ATOMIC_RELEASE);
+    fdwait_poller_start();
     return 0;
 }
 
@@ -5064,9 +5066,11 @@ static void fdwait_remove(fdwait_ent *ent) {
 #endif
 }
 
-/* Called from the preempt daemon every quantum: drain whatever fired and
- * wake its waiters (rule 1 above: the wake happens under the mutex). */
-static void fdwait_service(void) {
+/* Drain whatever fired and wake its waiters (rule 1 above: the wake happens
+ * under the mutex).  [block] = 0 never waits (the preempt daemon, every
+ * quantum, as a backstop); [block] = 1 waits for the first event without a
+ * timeout (the fdwait poller thread), then drains what else is there. */
+static void fdwait_service_ex(int block) {
     /* Unlocked read (see fdwait_open): -1 until the first wait_fd. */
     const int pfd = __atomic_load_n(&g_fdwait_fd, __ATOMIC_ACQUIRE);
     if (pfd < 0) return;
@@ -5075,7 +5079,8 @@ static void fdwait_service(void) {
 #if defined(MARCH_FDWAIT_KQUEUE)
         struct kevent evs[64];
         struct timespec zero = { 0, 0 };
-        int got = kevent(pfd, NULL, 0, evs, 64, &zero);
+        int got = kevent(pfd, NULL, 0, evs, 64, block ? NULL : &zero);
+        block = 0;
         if (got < 0 && errno == EINTR) continue;
         if (got <= 0) return;
         for (int i = 0; i < got; i++) {
@@ -5085,7 +5090,8 @@ static void fdwait_service(void) {
         }
 #elif defined(MARCH_FDWAIT_EPOLL)
         struct epoll_event evs[64];
-        int got = epoll_wait(pfd, evs, 64, 0);
+        int got = epoll_wait(pfd, evs, 64, block ? -1 : 0);
+        block = 0;
         if (got < 0 && errno == EINTR) continue;
         if (got <= 0) return;
         for (int i = 0; i < got; i++) {
@@ -5113,6 +5119,38 @@ static void fdwait_service(void) {
         pthread_mutex_unlock(&g_fdwait_mu);
         if (got < 64) return;
     }
+}
+
+static void fdwait_service(void) { fdwait_service_ex(0); }
+
+/* The fdwait poller: one detached thread, started with the poller fd, that
+ * blocks on it and wakes a waiter the moment its fd fires.  Without it the
+ * only drain is the preempt daemon's, once a quantum: every park on a socket
+ * cost up to MARCH_QUANTUM_US (1 ms) of wake latency, which made a database
+ * round trip of ~0.1 ms take ~1-2 ms per message received.  The daemon's
+ * drain stays as a backstop (if this thread could not be started, or between
+ * its wake-ups); both drain the same one-shot registrations under
+ * g_fdwait_mu, so an event is delivered once whichever thread reads it. */
+static void *fdwait_poller_main(void *arg) {
+    (void)arg;
+    /* No signal is meant for this thread (the preempt tick is pthread_kill'd
+     * at scheduler threads); keep process-directed ones off it too. */
+    sigset_t all;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, NULL);
+    for (;;) fdwait_service_ex(1);
+    return NULL;
+}
+
+/* Under g_fdwait_mu, right after the poller fd is created. */
+static void fdwait_poller_start(void) {
+    pthread_attr_t attr;
+    pthread_t th;
+    if (pthread_attr_init(&attr) != 0) return;
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, 64 * 1024);
+    (void)pthread_create(&th, &attr, fdwait_poller_main, NULL);  /* best effort */
+    pthread_attr_destroy(&attr);
 }
 
 /* How often a blocking wait looks for a cancellation (march_sched_fdwait_cancel
@@ -5173,6 +5211,17 @@ int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms) {
     march_proc *p = tl_sched ? tl_sched->current : NULL;
     if (!p || !atomic_load_explicit(&g_preempt_active, memory_order_acquire))
         return fdwait_blocking(fd, want_write, deadline_ms);
+
+    /* Ready already (the rest of a message the last recv() did not take, the
+     * next message of a pipelined reply, room in the send buffer)?  Then one
+     * zero-timeout poll() answers it, without registering and parking.  An
+     * error or hangup counts as ready: the caller's syscall reports it.  A
+     * cancelled fd still goes through the check below. */
+    if (!fdwait_is_cancelled_locked(fd)) {
+        struct pollfd q;
+        q.fd = fd; q.events = want_write ? POLLOUT : POLLIN; q.revents = 0;
+        if (poll(&q, 1, 0) > 0) return MARCH_FDWAIT_READY;
+    }
 
     fdwait_ent ent;
     ent.fd = fd; ent.want_write = want_write; ent.proc = p; ent.done = 0; ent.cancelled = 0;

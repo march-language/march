@@ -76,6 +76,15 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A socket read no longer waits up to a millisecond for data that is already there.** A green
+  thread waiting on a socket (`Socket.recv_exact`, `Socket.recv`, writes that fill the send
+  buffer, TLS, HTTP client reads) always parked first and was woken only when the scheduler's
+  preempt daemon next drained the poller, once per 1 ms quantum. A depot query receives six
+  messages with two reads each, so a loopback query took ~12 ms instead of ~0.2 ms.
+  `march_sched_wait_fd` now returns at once when the fd is already ready, and a poller thread
+  wakes a parked waiter as soon as its fd fires: a depot point query on loopback went from
+  12.4 ms to 0.17 ms.
+
 - **Hot deploys of functions with names longer than 255 characters.** The reload server read a
   name into a 256-byte buffer, so a deploy naming a longer one (generated names in large
   programs run to 500 characters) failed with a misleading `ERR bad_cas_hash` or
