@@ -76,6 +76,15 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A program built with AddressSanitizer on Linux no longer dies at its first socket wait.**
+  The fdwait poller thread added for prompt socket wakes was started from the waiting green
+  thread's stack. Under ASan, `pthread_create` runs with every signal blocked, so when glibc
+  touched a green-stack page that had not been grown yet, the stack-growth fault could not be
+  delivered and the kernel killed the process: exit 139, no report. It showed up as nodes
+  segfaulting in the two-node sanitize gate, and `test_scheduler_fdwait` failed every time under
+  `-fsanitize=address`. The poller is now started from the scheduler's own stack, like the
+  resolver thread, before the waiter takes the fdwait lock.
+
 - **A socket read no longer waits up to a millisecond for data that is already there.** A green
   thread waiting on a socket (`Socket.recv_exact`, `Socket.recv`, writes that fill the send
   buffer, TLS, HTTP client reads) always parked first and was woken only when the scheduler's
