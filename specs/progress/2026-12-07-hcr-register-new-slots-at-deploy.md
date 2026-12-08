@@ -42,4 +42,15 @@ Known limitations and follow-ups are in `docs/hot-code-reload.md` "Current limit
 `2026-12-07-compaction-trigger-without-a-deploy.md`,
 `2026-12-07-reload-server-sigpipe.md`,
 `2026-12-07-cluster-release-not-registered-noise.md`,
-`2026-12-07-affected-sh-rule-for-dispatch-tests.md`.
+`2026-12-07-affected-sh-rule-for-dispatch-tests.md`,
+`2026-12-07-hcr-reload-names-over-255-chars.md`,
+`2026-12-07-hcr-impl-hash-churn-on-added-function.md`,
+`2026-12-07-hcr-slot-registration-test-gaps.md`.
+
+Final-review fixes: the plan's `added:` line names only functions with a slot in the new build
+as "registered at deploy" (the rest are listed as shipping inside their callers); the planner
+registers nothing for a manifest the executor sends without `ACTIVATE7`
+(`Deploy_plan.registers_new_slots` reuses `Cmd_deploy_hot.chooses_activate7`);
+`slots_nearly_full` is false for `max = 0`; `ABI_QUERY` skips a slot with no version instead of
+stopping the listing; a batch refused for `slot_limit`/`slot_alloc` audits only its born units
+as `err_slot_*` and the rest as `err_batch`.

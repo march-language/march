@@ -284,6 +284,11 @@ and tasks: `specs/plans/2026-12-07-hcr-runtime-slot-registration-plan.md`; the o
   forge activates, with every function it registers, the running slots that reach it through
   unslotted code. D7a: forge registers only names the image's own sigs table declares, and only
   when it sends `ACTIVATE7` (not a legacy manifest, not `--no-cap-gate`, not `--no-new-slots`).
+  A race this leaves, by design: an image that is already running when its resolve is called can
+  observe a new cell id before `g_count` (`runtime/march_dispatch.c`) makes the id visible. Enter
+  returns NULL for it and the call takes the image's own copy of the function, which is benign;
+  the exception is an actor work entry, whose NULL path panics. Only an image re-resolved while
+  its code may be running is affected.
 
 Limits fail before anything changes (`ERR slot_limit <used> <max>`, `ERR slot_alloc`, passed
 through `COMMIT_BATCH`); `SLOTS` reports `base`, `added`, `max`, `slot_bytes`, `images`.

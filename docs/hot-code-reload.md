@@ -396,7 +396,15 @@ unslotted helper), so they call the new function too:
 registering 3 new function(s): Back.retry, Back.backoff, Back.jitter
 ```
 
-Rules the server enforces (the operator's signature covers all of them):
+A patch image that is already running when it is re-resolved can, for a moment, read a new
+slot id before the dispatch table shows that id as in use. The lookup then finds no
+version for it, and the call runs the image's own copy of the function: the same code,
+so this is harmless. The exception is an actor's work entry, whose lookup has no copy to
+fall back on and panics instead. Only an image whose code may already be running when it
+is re-resolved is exposed.
+
+Rules the server enforces (the operator signs each request that registers a function,
+and the server applies these rules to it):
 
 - Only a signed `ACTIVATE7` request registers a name, and only a name the patch itself
   declares in its slot table; a patch cannot create a slot for a standard-library
@@ -1690,8 +1698,9 @@ When it grows long, `forge deploy --compact --env <env>` rebuilds each build's b
 
 ## What still needs a restart
 
-A hot deploy covers ordinary code changes, including new functions. These still need a
-restart; `forge deploy --plan` names the one that applies.
+A hot deploy covers ordinary code changes, including new functions. These are the common
+causes of a deploy that is not hot: most need a restart, a few are blocked or waited on
+until you act. `forge deploy --plan` names the one that applies.
 
 | Cause | Why |
 |---|---|
@@ -1703,7 +1712,7 @@ restart; `forge deploy --plan` names the one that applies.
 | A changed function with no dispatch slot and no changed caller that has one | Nothing running can reach the new body. A function new since the last restart is not in this row, unless `--no-new-slots` is given: it registers a slot |
 | A deploy that activates more than 256 functions | One batch holds 256 |
 | The patch stack is longer than `compact_after`, or the slot table is nearly full | Compaction rebuilds the base image |
-| Replay cannot retain the stack within the version and epoch bounds | The node exits at start with a diagnostic |
+| At start, replay cannot keep the patch stack within the version and epoch bounds | The node exits at start with a diagnostic. (A replayed batch that cannot register its slots because the table is full is a different case: it is dropped with every later batch, and the node starts.) |
 
 Not a restart, but not unbounded: a deploy that needs a fourth live version of a function
 or a ninth pinned epoch waits. There is no hard drain deadline by default
@@ -1760,6 +1769,11 @@ These are still open:
 - **The control-plane view of slots is the union over the nodes.** If one node of a build
   lacks a slot the others have (it replayed a shorter stack), it registers the function when
   next activated, but forge does not redeploy that node's callers.
+- **Function names longer than 255 characters cannot be hot deployed.** The reload server
+  parses names into fixed-size buffers, so a deploy naming one fails with a misleading
+  `ERR bad_cas_hash` or `ERR bad_format`, and long names can merge reply lines. Generated
+  names in large programs can reach that length.
+  ([todo](https://github.com/march-language/march/blob/main/specs/todos/2026-12-07-hcr-reload-names-over-255-chars.md))
 - **Old patch images stay mapped.** A reclaimed version's `.so` is never unloaded, so a
   long-lived node keeps one mapped image per deploy until it restarts.
   ([todo](https://github.com/march-language/march/blob/main/specs/todos/2026-10-13-hcr-unload-unreachable-patch-images.md))

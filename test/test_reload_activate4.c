@@ -2313,6 +2313,11 @@ static void ph_ns_slot_limit(void) {
     CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 0, "SLOTS added:0");
     CHECK(strstr(resp, " max:0 ") != NULL, "SLOTS max:0: nothing can be added");
     CHECK(ns_audit_has("added_fn", "err_slot_limit"), "audit: err_slot_limit");
+    /* Only the born unit ran out of room; the known one was refused with
+     * its batch. */
+    CHECK(!ns_audit_has("test_fn_epoch", "err_slot_limit"),
+          "audit: the known function is not tagged err_slot_limit");
+    CHECK(ns_audit_has("test_fn_epoch", "err_batch"), "audit: the known function is tagged err_batch");
     close(fd);
 }
 

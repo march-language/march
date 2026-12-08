@@ -2711,8 +2711,9 @@ let render_slot_usage (u : slot_usage) : string =
   Printf.sprintf "Slots: %d base, %d added; %d patch image%s mapped"
     u.base u.added u.images (if u.images = 1 then "" else "s")
 
-(** The table is nearly full: [added * 10 >= max * 9]. *)
-let slots_nearly_full (u : slot_usage) : bool = u.added * 10 >= u.max * 9
+(** The table is nearly full: [added * 10 >= max * 9].  A node that reports
+    no table ([max] 0) is never full. *)
+let slots_nearly_full (u : slot_usage) : bool = u.max > 0 && u.added * 10 >= u.max * 9
 
 let run_status ?(env="") () : (unit, string) result =
   match Project.load () with

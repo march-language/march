@@ -335,9 +335,13 @@ static uint32_t load_next_epoch(void) {
  *   base <hex>        blake3 over "name baseline_impl_hash\n" of every slot
  *                     of the binary that wrote it (the build it patches)
  *   topology <hex|->  the digest of the last topology pushed (TOPOLOGY)
- *   manifest <hex>    blake3 over "name current_impl_hash\n" of every slot:
- *                     the code actually running, for the reconciler to
- *                     compare against its desired state
+ *   manifest <hex>    blake3 over "name current_impl_hash\n" of every slot
+ *                     known when the line is written: the code actually
+ *                     running, for the reconciler to compare against its
+ *                     desired state.  It is written before activation, so it
+ *                     leaves out the names the in-flight batch registers;
+ *                     the in-memory digest covers them once the batch
+ *                     commits, and replay recomputes it at its end
  *   seq <n>           the last deploy's sequence number
  *   entry <seq> <epoch> <signer_hex|-> <sig64> <signed message>
  *                     one per activated function, in activation order; a
@@ -1299,11 +1303,14 @@ static int activate_items(const act_item *it, int n, char *resp, size_t rsz) {
         goto fail;
     }
     if (e == MARCH_HCR_SLOT_LIMIT || e == MARCH_HCR_SLOT_ALLOC) {
-        /* D10: the born units' slots do not fit; nothing changed. */
+        /* D10: the born units' slots do not fit; nothing changed.  Only a
+         * born unit asked for a slot; the batch's known functions were
+         * refused with it (err_batch). */
         int limit = e == MARCH_HCR_SLOT_LIMIT;
         for (int i = 0; i < n; i++)
             write_audit_log(it[i].name, it[i].impl_hash, it[i].cas_hash, it[i].ac,
-                            limit ? "err_slot_limit" : "err_slot_alloc");
+                            !u[i].born_name ? "err_batch"
+                            : limit ? "err_slot_limit" : "err_slot_alloc");
         if (limit)
             snprintf(resp, rsz, "ERR slot_limit %u %u\n",
                      march_dispatch_count(), march_dispatch_max_slots());
@@ -2473,7 +2480,7 @@ static void handle_line(int fd, struct rl_session *S, char *line) {
         for (uint32_t i = 1; i < n_ids; i++) {  /* 1-based; slot 0 = sentinel */
             uint32_t cur = march_dispatch_current(i);
             const char *h = march_dispatch_impl_hash(i, cur);
-            if (!h) break;
+            if (!h) continue;   /* a slot with no version yet; later ids may have one */
             const char *name    = march_dispatch_id_to_name(i);
             const char *sig     = march_dispatch_sig_hash(i, cur);
             const char *callers = march_dispatch_callers(i);

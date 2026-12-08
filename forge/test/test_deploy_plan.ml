@@ -230,12 +230,40 @@ let test_new_slot_is_hot () =
 
 let test_render_added_registered () =
   let old = manifest [ fm "host_tick" "h1" ] in
-  let nw = manifest [ fm "host_tick" "h1"; fm "extra" "e1" ] in
+  (* [extra] gets a dispatch slot; [helper] (inlined, or a private helper
+     without one) does not, so nothing registers it: it ships inside its
+     callers. *)
+  let nw = { (manifest [ fm "host_tick" "h1"; fm "extra" "e1"; fm "helper" "x1" ]) with
+             Cmd_deploy_hot.slots = Some [ "host_tick"; "extra" ] } in
   let p = P.classify (input [ build ~old nw ]) in
-  expect "render with new slots" (P.render p) [ "added: extra (registered at deploy)" ];
+  let text = P.render p in
+  expect "render with new slots" text
+    [ "added: extra (registered at deploy)"; "added, no dispatch slot: helper (they ship inside their callers)" ];
+  refuse "render with new slots" text [ "helper (registered at deploy)"; "extra, helper" ];
   let p = P.classify (input ~new_slots:false [ build ~old nw ]) in
-  expect "render without" (P.render p)
-    [ "added: extra (they ship inside the patch; their dispatch slots come with the next restart)" ]
+  let text = P.render p in
+  expect "render without" text
+    [ "added: extra (they ship inside the patch; their dispatch slots come with the next restart)";
+      "added, no dispatch slot: helper (they ship inside their callers)" ];
+  (* A legacy manifest (no caps= fields) deploys with ACTIVATE3, which
+     registers nothing. *)
+  let legacy (m : Cmd_deploy_hot.manifest) = { m with Cmd_deploy_hot.functions =
+                            List.map (fun (f : Cmd_deploy_hot.fn_manifest) -> { f with fn_has_caps = false }) m.functions } in
+  let p = P.classify (input [ build ~old:(legacy old) (legacy nw) ]) in
+  refuse "render, legacy manifest" (P.render p) [ "registered at deploy" ]
+
+(** The planner registers a new slot only when the executor would:
+    a legacy manifest is sent with ACTIVATE3 ([Cmd_deploy_hot.chooses_activate7]
+    is false), so a changed function with no running slot and no slotted
+    caller stays a restart. *)
+let test_legacy_manifest_registers_nothing () =
+  let mk h = { (manifest [ fm "host_tick" "h1"; fm "orphan" h ]) with Cmd_deploy_hot.slots = Some [ "host_tick"; "orphan" ] } in
+  let legacy (m : Cmd_deploy_hot.manifest) = { m with Cmd_deploy_hot.functions =
+                            List.map (fun (f : Cmd_deploy_hot.fn_manifest) -> { f with fn_has_caps = false }) m.functions } in
+  let p = P.classify (input [ build ~slots:[ "host_tick" ] ~old:(mk "o1") (mk "o2") ]) in
+  check_mech "current manifest: registered at deploy" (mech p "back") (fun m -> m = P.Hot);
+  let p = P.classify (input [ build ~slots:[ "host_tick" ] ~old:(legacy (mk "o1")) (legacy (mk "o2")) ]) in
+  check_mech "legacy manifest: no registration, a restart" (mech p "back") is_restart
 
 let test_more_than_one_batch_restarts () =
   let names = List.init 300 (fun i -> Printf.sprintf "f%d" i) in
@@ -799,7 +827,11 @@ let test_slot_usage () =
     (Cmd_deploy_hot.render_slot_usage usage);
   Alcotest.(check bool) "not nearly full" false (Cmd_deploy_hot.slots_nearly_full usage);
   Alcotest.(check bool) "nearly full" true
-    (Cmd_deploy_hot.slots_nearly_full { usage with added = 950000 })
+    (Cmd_deploy_hot.slots_nearly_full { usage with added = 950000 });
+  (* A node reporting no table (max 0, nothing added) is not full: 0 >= 0
+     must not trigger a compaction. *)
+  Alcotest.(check bool) "max 0: not nearly full" false
+    (Cmd_deploy_hot.slots_nearly_full { usage with added = 0; max = 0 })
 
 let test_nearly_full_compacts () =
   let b = build ~old:(manifest base_fns) (manifest base_fns) in
@@ -1174,6 +1206,7 @@ let () =
         Alcotest.test_case "control API endpoints" `Quick test_cluster_endpoints;
         Alcotest.test_case "a new slot function with no slotted caller is hot" `Quick test_new_slot_is_hot;
         Alcotest.test_case "render: added functions are registered at deploy" `Quick test_render_added_registered;
+        Alcotest.test_case "a legacy manifest registers no new slot" `Quick test_legacy_manifest_registers_nothing;
         Alcotest.test_case "more than one batch is a restart" `Quick test_more_than_one_batch_restarts;
         Alcotest.test_case "the recorder's baseline is the nodes' slots" `Quick test_restrict_manifest;
       ]);

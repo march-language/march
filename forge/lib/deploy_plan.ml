@@ -326,6 +326,14 @@ let undeliverable ~(new_slots : bool) ~(slots : string list) ~(changed : string 
   List.filter (fun f ->
       not (Hashtbl.mem slot f) && not (new_slots && Hashtbl.mem new_slot f) && not (deliverable f)) changed
 
+(** Does a deploy of [b] register the new dispatch slots of its build?  Only
+    when [new_slots] (not [--no-new-slots]) and the executor sends ACTIVATE7
+    for its manifest ([Cmd_deploy_hot.chooses_activate7], the executor's own
+    predicate): a legacy manifest goes out as ACTIVATE3, which registers
+    nothing.  [forge deploy] has no [--no-cap-gate], so that half is false. *)
+let registers_new_slots ~(new_slots : bool) (b : build_in) : bool =
+  new_slots && Cmd_deploy_hot.chooses_activate7 ~no_cap_gate:false b.b_new
+
 (** [<actor lowercased-first>_migrate_state] in the manifest (the name the
     compiler aliases as [__migrate_<Actor>]). *)
 let has_migrate_state (m : Cmd_deploy_hot.manifest) actor =
@@ -618,6 +626,7 @@ let classify (i : input) : plan =
                        b_slots = None },
                      { changed = []; added = []; removed = []; sig_changed = [] }, [])
         in
+        let new_slots = registers_new_slots ~new_slots:i.i_new_slots b in
         let blocked =
           List.filter_map (fun ac ->
               match ac.ac_compat_error with
@@ -649,7 +658,7 @@ let classify (i : input) : plan =
               then Some (Printf.sprintf "%s: %s" c.subject c.detail) else None) placement
           @ (match b.b_slots with
               | Some slots when b.b_old <> None ->
-                (match undeliverable ~new_slots:i.i_new_slots ~slots ~changed:fd.changed b.b_new with
+                (match undeliverable ~new_slots ~slots ~changed:fd.changed b.b_new with
                  | [] -> []
                  | fs ->
                    [ Printf.sprintf "%d changed function(s) have no dispatch slot in the running base build and no \
@@ -664,7 +673,7 @@ let classify (i : input) : plan =
                 List.iter (fun n -> Hashtbl.replace running n ()) slots;
                 List.iter (fun (f : Cmd_deploy_hot.fn_manifest) -> Hashtbl.replace hash f.fn_name f.fn_impl_hash) o.functions;
                 let act =
-                  Cmd_deploy_hot.activation_set ~new_slots:i.i_new_slots ~declared:(fun _ -> true)
+                  Cmd_deploy_hot.activation_set ~new_slots ~declared:(fun _ -> true)
                     ~registered:(Hashtbl.mem running)
                     ~slot_hash:(fun n -> Option.value ~default:"" (Hashtbl.find_opt hash n))
                     ~prior:(Some o) b.b_new
@@ -808,10 +817,20 @@ let render (p : plan) : string =
         say "  build %s (pools %s): %d function(s) changed, %d added, %d removed\n" bi.b_name pools
           (List.length fd.changed) (List.length fd.added) (List.length fd.removed);
         if fd.changed <> [] then say "    changed: %s\n" (list_some fd.changed);
-        if fd.added <> [] then
-          say "    added: %s (%s)\n" (list_some fd.added)
-            (if p.new_slots then "registered at deploy"
-             else "they ship inside the patch; their dispatch slots come with the next restart");
+        (* Only a function with a dispatch slot in the new build ([# slots])
+           is registered; the rest (inlined, or helpers without a slot)
+           reach the node only inside the callers that change with them.  A
+           manifest without [# slots] registers nothing (activation_set). *)
+        let next_restart = "they ship inside the patch; their dispatch slots come with the next restart" in
+        (match bi.b_new.Cmd_deploy_hot.slots with
+         | None -> if fd.added <> [] then say "    added: %s (%s)\n" (list_some fd.added) next_restart
+         | Some slotted ->
+           let (with_slot, no_slot) = List.partition (fun f -> List.mem f slotted) fd.added in
+           if with_slot <> [] then
+             say "    added: %s (%s)\n" (list_some with_slot)
+               (if registers_new_slots ~new_slots:p.new_slots bi then "registered at deploy" else next_restart);
+           if no_slot <> [] then
+             say "    added, no dispatch slot: %s (they ship inside their callers)\n" (list_some no_slot));
         if fd.removed <> [] then say "    removed: %s\n" (list_some fd.removed);
         if fd.sig_changed <> [] then say "    signature changed: %s\n" (list_some fd.sig_changed);
         List.iter (fun ac ->
