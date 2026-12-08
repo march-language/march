@@ -127,6 +127,39 @@ static void fresh_pair(void) {
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, g_sv) == 0);
 }
 
+/* 8. Wake latency: ping-pong over a socketpair between two green threads.
+ * Every hop parks the reader until the other side writes.  When only the
+ * preempt daemon drained the poller (once per MARCH_QUANTUM_US, 1 ms) each
+ * hop waited for the next tick, so 200 round trips took ~200-400 ms; the
+ * fdwait poller thread wakes the reader as soon as the byte lands. */
+#define PP_ROUNDS 200
+static int g_pp[2];
+static _Atomic int64_t g_pp_elapsed = -1;
+static _Atomic int     g_pp_ok      = 0;
+static void pp_hop(int fd, char *c) {
+    int r = march_sched_wait_fd(fd, 0, march_now_ms() + 5000);
+    if (r != MARCH_FDWAIT_READY || read(fd, c, 1) != 1) atomic_store(&g_pp_ok, -1);
+}
+static void pinger(void *arg) {
+    (void)arg;
+    int64_t start = march_now_ms();
+    char c = 'p';
+    for (int i = 0; i < PP_ROUNDS; i++) {
+        if (write(g_pp[0], &c, 1) != 1) atomic_store(&g_pp_ok, -1);
+        pp_hop(g_pp[0], &c);
+    }
+    atomic_store(&g_pp_elapsed, march_now_ms() - start);
+    if (atomic_load(&g_pp_ok) == 0) atomic_store(&g_pp_ok, 1);
+}
+static void ponger(void *arg) {
+    (void)arg;
+    char c;
+    for (int i = 0; i < PP_ROUNDS; i++) {
+        pp_hop(g_pp[1], &c);
+        if (write(g_pp[1], &c, 1) != 1) atomic_store(&g_pp_ok, -1);
+    }
+}
+
 int main(void) {
     alarm(30);
 
@@ -221,5 +254,18 @@ int main(void) {
     assert(atomic_load(&g_sibling_done_at) < atomic_load(&g_resolve_done_at));   /* the resolver parked */
 
     printf("test_scheduler_fdwait: all passed\n");
+    /* 8 */
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, g_pp) == 0);
+    march_sched_init();
+    march_sched_spawn(ponger, NULL);
+    march_sched_spawn(pinger, NULL);
+    march_sched_request_shutdown();
+    march_sched_run();
+    assert(atomic_load(&g_pp_ok) == 1);
+    printf("  ping-pong: %d round trips in %lld ms\n", PP_ROUNDS,
+           (long long)atomic_load(&g_pp_elapsed));
+    assert(atomic_load(&g_pp_elapsed) < 100);
+    close(g_pp[0]); close(g_pp[1]);
+
     return 0;
 }
