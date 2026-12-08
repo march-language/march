@@ -113,6 +113,8 @@ Request-response handler with Plug-style middleware pipeline.
 - `new(port)` (line 196): Create server config
 - `plug(server, p)` (line 200): Add middleware plug
 - `max_connections(server, n)`, `idle_timeout(server, secs)` (lines 207-217): Configure
+- `max_request_bytes(server, n)`: the most one request (request line, headers and body)
+  may take, default 32 MiB; see "Request size limit" below
 - `listen(server)` (line 221): Start blocking server (calls `http_server_listen` builtin)
 
 ### HTTPS (`HttpServer.tls`)
@@ -260,6 +262,50 @@ All heavy lifting is in C for performance. March code calls these builtins which
 - 200 "OK", 201 "Created", 204 "No Content", 301 "Moved Permanently", 302 "Found", 304 "Not Modified"
 - 400 "Bad Request", 401 "Unauthorized", 403 "Forbidden", 404 "Not Found", 405 "Method Not Allowed"
 - 500 "Internal Server Error", 101 "Switching Protocols"
+
+### Request size limit (`HttpServer.max_request_bytes`)
+
+Both server modes buffer a whole request before the plug pipeline runs, so
+the limit is enforced in the runtime, before any plug (authentication
+included) and on every route. `march_http_max_request()` (`runtime/march_https.c`)
+is the cap: `MARCH_HTTP_MAX_REQUEST_BYTES` when set to a positive integer (an
+operator override, read once), else `HttpServer.max_request_bytes` (builtin
+`http_server_set_max_request`, set by `listen`/`spawn_n` with the other
+options), else 32 MiB, the value both servers hard-coded before.
+
+- **Early refusal.** Once a request's headers are in, `march_http_request_over_cap`
+  (`runtime/march_http_io.c`) adds the header bytes to its `Content-Length`
+  (read saturating, so a 20-digit value cannot wrap under the cap); over the
+  cap, the server sends `413 Payload Too Large` with `Connection: close` and
+  closes without reading the body. An oversized upload therefore costs one
+  read's worth of buffer, not the cap.
+- **Bytes received.** A request with no `Content-Length` (or headers that never
+  end) is refused once it holds `cap` bytes and is still incomplete. The read
+  buffer never grows past the cap (64 KB initially, doubling).
+- **Memory held.** The event loop drops a grown read buffer when the request
+  is consumed and when a connection returns to the free list; the pool shrinks
+  its buffer back to 64 KB between requests. Before this, a pooled event-loop
+  connection kept its largest buffer for the life of the thread.
+- **Both modes and TLS**: the event loop used to close silently at the cap and
+  the pool sent no 413 over TLS; both now answer 413 on plain and TLS
+  connections. The interpreter's development server does not enforce it.
+- **Not done: a global byte budget.** A cap on bytes buffered across all
+  connections was considered and left out: per-request cap x connection limit
+  already bounds the total (`max_request_bytes` x `max_connections`), the
+  early refusal means only requests that fit the cap are ever buffered in
+  full, and a shared counter would need accounting at every buffer
+  grow/shrink/free in both servers plus a policy for which connection to
+  refuse when the budget is hit (a legitimate upload mid-body, or the next
+  one). An app that needs a tighter total bound lowers `max_connections`.
+- **Known limit**: closing a socket that still has unread body bytes makes the
+  kernel send RST, which can discard the 413 before the client reads it, so a
+  client that streams its body without waiting may see a reset instead. A
+  client that sends `Expect: 100-continue` (curl does for bodies over 1 MiB)
+  waits and gets the 413.
+
+Tests: `test/test_http_native.ml`, `run_size_cap_e2e` (both modes; at-cap
+request served, 413 from headers alone above it, unterminated headers at the
+cap, the env override, and the unchanged 32 MiB default).
 
 ### HTTP Server Accept Loop (`march_http_server_listen`)
 

@@ -4090,6 +4090,117 @@ end|}
          Alcotest.(check bool) "no error" false
            (has_refine_error_from ~stdlib_files:[ "/opt/march/share/march/list.march" ]
               ~file:"/home/u/proj/stdlib/list.march" src)))
+;
+
+    (* ── Dotted modules and import chains (2026-12-07) ───────────────────────
+       `mod A.B do … end` parses to ONE `DMod` named "A.B", not two nested
+       ones — the shape of every library file on `MARCH_LIB_PATH`.  The glob
+       gate's module lookup matched one path segment per `DMod`, so it never
+       found a dotted module, called every `import Depot.Query` unresolvable,
+       and withdrew the alias program-wide.  It also followed every import
+       INSIDE a glob's target with a fuel of 4, and real library import chains
+       always exhausted it.  Measured on forgepm (depot + bastion + conduit on
+       the lib path): every `List.length`-guarded obligation in the program,
+       stdlib's own included, was skipped. *)
+    gated "a glob import of a DOTTED module with no List keeps the alias" (fun () ->
+        Alcotest.(check bool) "error" true
+          (has_refine_error_d
+             {|
+mod QDot do
+  mod Lib.Util do
+    fn size(xs : List(Int)) : Int do 0 end
+  end
+  import Lib.Util
+  fn head(xs : {List(Int) | len(_) > 0}) : Int do 0 end
+  fn go(ys : List(Int)) : Int do
+    if List.length(ys) == 0 do head(ys) else 0 end
+  end
+  fn main() : Int do go([1]) end
+end|}));
+
+    gated "a glob import of a DOTTED module that DOES define List.length withdraws the alias"
+      (fun () ->
+        Alcotest.(check bool) "no error" false
+          (has_refine_error_d
+             {|
+mod QDotShim do
+  mod Lib.Shim do
+    mod List do
+      fn length(xs : List(Int)) : Int do 0 end
+    end
+  end
+  import Lib.Shim
+  fn head(xs : {List(Int) | len(_) > 0}) : Int do 0 end
+  fn go(ys : List(Int)) : Int do
+    if List.length(ys) == 0 do head(ys) else 0 end
+  end
+  fn main() : Int do go([1]) end
+end|}));
+
+    (* A pre-existing soundness hole, closed by the same change.  The member
+       gate keyed on the WHOLE module name, so a dotted `mod Shim.List` was
+       never seen as defining `List.length`, while `import Shim` (resolving to
+       the separate `mod Shim`) found no `List` inside it either: the alias
+       stayed on.  But the glob does bring the sibling in: measured, this
+       program's `List.length([1, 2])` is the user's (99), not 2.  The gate
+       now keys on the LAST segment of a dotted name. *)
+    gated "a dotted `mod X.List` defining `length` withdraws the alias" (fun () ->
+        Alcotest.(check bool) "no error" false
+          (has_refine_error_d
+             {|
+mod QDotList do
+  mod Shim.List do
+    fn length(xs : List(Int)) : Int do 0 end
+  end
+  mod Shim do
+    fn f() : Int do 0 end
+  end
+  import Shim
+  fn head(xs : {List(Int) | len(_) > 0}) : Int do 0 end
+  fn go(ys : List(Int)) : Int do
+    if List.length(ys) == 0 do head(ys) else 0 end
+  end
+  fn main() : Int do go([1]) end
+end|}));
+
+    (* glob_no_reexport_chain: March imports do not re-export, so what a glob's
+       target itself imports cannot reach the importer, however deep the chain.
+       Six links: the old walk's fuel (4) ran out and withdrew. *)
+    gated "glob_no_reexport_chain: a long import chain keeps the alias" (fun () ->
+        Alcotest.(check bool) "error" true
+          (has_refine_error_d
+             {|
+mod QChain do
+  mod C6 do
+    fn f6() : Int do 6 end
+  end
+  mod C5 do
+    import C6
+    fn f5() : Int do 5 end
+  end
+  mod C4 do
+    import C5
+    fn f4() : Int do 4 end
+  end
+  mod C3 do
+    import C4
+    fn f3() : Int do 3 end
+  end
+  mod C2 do
+    import C3
+    fn f2() : Int do 2 end
+  end
+  mod C1 do
+    import C2
+    fn f1() : Int do 1 end
+  end
+  import C1
+  fn head(xs : {List(Int) | len(_) > 0}) : Int do 0 end
+  fn go(ys : List(Int)) : Int do
+    if List.length(ys) == 0 do head(ys) else 0 end
+  end
+  fn main() : Int do go([1]) end
+end|}))
   ]
 
 (* ── Measure aliases, string side: BYTE length only ────────────────────────

@@ -2073,11 +2073,13 @@ int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t f
 /* Per-connection read buffer size.  Large enough to hold many pipelined
  * GET requests in one recv() (wrk sends 16 at a time ≈ 1.5–2 KB). */
 #define CONN_BUF_SIZE (64 * 1024)
-/* Upper bound a single request (headers + body) may grow to before a 413.
- * The per-connection buffer starts at CONN_BUF_SIZE and doubles on demand up to
- * this cap, so large request bodies — e.g. registry package tarball uploads —
- * are accepted instead of being rejected at the initial 64KB. */
-#define MAX_REQ_SIZE (32 * 1024 * 1024)
+/* The upper bound a single request (headers + body) may reach before a 413 is
+ * march_http_max_request() (HttpServer.max_request_bytes, default 32 MiB).
+ * The per-connection buffer starts at CONN_BUF_SIZE and doubles on demand up
+ * to that cap, so large request bodies (e.g. registry package tarball
+ * uploads) are accepted instead of being rejected at the initial 64KB; a
+ * request whose Content-Length already passes the cap is refused as soon as
+ * its headers are in, before any of its body is buffered. */
 
 /* macOS TCP_NOPUSH around pipelined batches is OFF. Darwin does not push
  * queued data when TCP_NOPUSH is cleared, so a batch smaller than one
@@ -2239,6 +2241,14 @@ static int pconn_writev(pconn_t *pc, struct iovec *iov, int iovcnt) {
     return tls_send_all(pc);
 }
 
+/* Answer an oversized request with 413 (plain or TLS) and stop writing; the
+ * caller closes without reading the rest of the body. */
+static void pconn_send_413(pconn_t *pc) {
+    struct iovec v = { (void *)march_http_413_response, march_http_413_response_len };
+    (void)pconn_writev(pc, &v, 1);
+    if (!pc->tls) shutdown(pc->fd, SHUT_WR);
+}
+
 /* Each connection worker: keep-alive loop with HTTP pipelining support.
  * Reads into a persistent buffer, parses up to PIPELINE_BATCH requests
  * per recv(), batches all response iovecs into a single writev() call,
@@ -2284,7 +2294,8 @@ static void *connection_thread(void *arg) {
     closure_fn_t fn  = *(closure_fn_t *)(clo + 16);
 
     /* Persistent per-connection read buffer.  Starts at CONN_BUF_SIZE and grows
-       on demand (see the recv step below) up to MAX_REQ_SIZE. */
+       on demand (see the recv step below) up to max_req. */
+    const size_t max_req = march_http_max_request();
     size_t buf_cap = CONN_BUF_SIZE;
     char  *buf     = malloc(buf_cap);
     size_t buf_len = 0;   /* valid bytes in buf */
@@ -2500,35 +2511,55 @@ static void *connection_thread(void *arg) {
 
         if (!running) break;
 
+        /* Drop a buffer grown for a large request once it is consumed, so an
+         * idle keep-alive connection holds CONN_BUF_SIZE, not its largest
+         * upload. */
+        if (buf_len == 0 && buf_cap > CONN_BUF_SIZE) {
+            char *nbuf = realloc(buf, CONN_BUF_SIZE);
+            if (nbuf) { buf = nbuf; buf_cap = CONN_BUF_SIZE; }
+        }
+
+        /* The request at the front of the buffer is incomplete (the loop
+         * above served every complete one). Refuse it once it can never fit
+         * max_req: when its headers arrive with a Content-Length past the
+         * cap (before its body is read), or when it holds max_req bytes and
+         * is still incomplete (a request with no Content-Length). */
+        if (buf_len > 0 && !headers_done) {
+            headers_done = march_http_has_header_end(buf, buf_len);
+            if (headers_done && march_http_request_over_cap(buf, buf_len, max_req)) {
+                pconn_send_413(&pc);
+                break;
+            }
+        }
+        if (buf_len > 0 && buf_len >= max_req) {   /* incomplete, so it needs more */
+            pconn_send_413(&pc);
+            break;
+        }
+
         /* 4. Read more data from the socket. */
         size_t space = buf_cap - buf_len;
         if (space == 0) {
             /* Buffer full with no complete request yet — grow it (doubling) up
-               to MAX_REQ_SIZE before giving up, so large request bodies (e.g.
+               to max_req before giving up, so large request bodies (e.g.
                registry tarball uploads) are accepted rather than 413'd at the
                initial 64KB.  Only a request that exceeds the cap gets a 413. */
-            if (buf_cap >= MAX_REQ_SIZE) {
-                if (!pc.tls)
-                    march_http_send_response(fd, 413, make_nil(),
-                                             march_string_lit("Request Too Large", 17));
+            if (buf_cap >= max_req) {
+                pconn_send_413(&pc);
                 break;
             }
             size_t new_cap = buf_cap * 2;
-            if (new_cap > MAX_REQ_SIZE) new_cap = MAX_REQ_SIZE;
+            if (new_cap > max_req) new_cap = max_req;
             char *nbuf = realloc(buf, new_cap);
             if (!nbuf) {
-                if (!pc.tls)
-                    march_http_send_response(fd, 413, make_nil(),
-                                             march_string_lit("Request Too Large", 17));
+                pconn_send_413(&pc);
                 break;
             }
             buf     = nbuf;
             buf_cap = new_cap;
             space   = buf_cap - buf_len;
         }
-        /* Wait for bytes until this phase's deadline. */
-        if (buf_len > 0 && !headers_done)
-            headers_done = march_http_has_header_end(buf, buf_len);
+        /* Wait for bytes until this phase's deadline (headers_done is
+           current: the size check above just updated it). */
         int64_t deadline;
         if (buf_len == 0)
             deadline = t_idle + (int64_t)g_march_https.idle_secs * 1000;

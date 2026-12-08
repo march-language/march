@@ -3461,6 +3461,28 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/h_sigil_hole_leak_probe.expected native_h_sigil_hole_leak_probe.out)))
 
+; ── A nested ~H partial is linked into the enclosing template, not flattened
+; into a fresh String and wrapped back up (a layout used to copy the whole page
+; per render). live_allocs() comparison of an IOList hole against a String
+; hole, plus byte-identical output, no leak, and the shared partial intact
+; after its layout is freed. Red on main: the allocation leg.
+(rule
+ (targets native_h_sigil_nested_iolist_shared native_h_sigil_nested_iolist_shared.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/h_sigil_nested_iolist_shared.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_h_sigil_nested_iolist_shared
+        native/h_sigil_nested_iolist_shared.march)
+   (with-stdout-to native_h_sigil_nested_iolist_shared.out
+        (system "./native_h_sigil_nested_iolist_shared")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/h_sigil_nested_iolist_shared.expected native_h_sigil_nested_iolist_shared.out)))
+
 ; ── A Vault write released only the displaced value's own cell, never its
 ; children; a closed table must be freed. live_allocs() deltas per operation,
 ; booleans in the golden. Red on main: every displaced-value leg.
@@ -16520,3 +16542,48 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/record_shared_release.expected native_record_shared_release.out)))
+
+; ── Regression: a thunk handed to __try_call_val releases its captures. Its
+; environment was marked non-owning (Borrow.closure_escapes: "not an escape"),
+; so every capture leaked one reference per call; depot's Pool.with_conn leaked
+; its callback closure on every pooled query.
+(rule
+ (targets native_try_call_thunk_captures_freed native_try_call_thunk_captures_freed.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../runtime)
+       (file native/try_call_thunk_captures_freed.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_RUNTIME_DIR ../runtime
+   (progn
+    (run %{exe:../bin/main.exe} --compile -o native_try_call_thunk_captures_freed
+         native/try_call_thunk_captures_freed.march)
+    (with-stdout-to native_try_call_thunk_captures_freed.out
+         (system "./native_try_call_thunk_captures_freed"))))))
+
+(rule
+ (alias runtest)
+ (deps native_try_call_thunk_captures_freed.out native/try_call_thunk_captures_freed.expected)
+ (action (diff native/try_call_thunk_captures_freed.expected native_try_call_thunk_captures_freed.out)))
+
+; ── Regression: the pid registry holds the procs alive, not every pid ever
+; spawned. It was a flat slots[pid] array that doubled and leaked the old
+; arrays, ~16 bytes per proc ever spawned (a task per pooled depot query).
+(rule
+ (targets native_pid_registry_bounded native_pid_registry_bounded.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../runtime)
+       (file native/pid_registry_bounded.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_RUNTIME_DIR ../runtime
+   (progn
+    (run %{exe:../bin/main.exe} --compile -o native_pid_registry_bounded
+         native/pid_registry_bounded.march)
+    (with-stdout-to native_pid_registry_bounded.out
+         (system "./native_pid_registry_bounded"))))))
+
+(rule
+ (alias runtest)
+ (deps native_pid_registry_bounded.out native/pid_registry_bounded.expected)
+ (action (diff native/pid_registry_bounded.expected native_pid_registry_bounded.out)))

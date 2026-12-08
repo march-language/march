@@ -482,7 +482,7 @@ let desugar_expr_warning ~code ~(sp : span) ?hint msg : unit =
     [EApp(CSRF.tag_string, [EVar "conn"])] call between the two halves.
 
     The injected call returns [String] (not IOList), so it is valid as an
-    element in the [List(String)] passed to [IOList.from_strings].
+    part of the template once [html_interp_to_iolist] wraps it as a leaf.
 
     Only called when [csrf_conn_in_scope] holds — the caller guarantees a
     [conn] variable is lexically in scope (the standard Bastion convention
@@ -590,9 +590,11 @@ let inject_csrf_tokens (parts : expr list) (sp : span) : expr list =
     note above [csrf_conn_in_scope]).
 
     The result is:
-      IOList.from_strings(["static1", Html.escape(to_string(e1)), "static2", ...])
+      IOList.from_list([IOList.from_string("static1"), html_hole(id, e1),
+                        IOList.from_string("static2"), ...])
     which produces a multi-segment IOList without building an intermediate
-    concatenated string. *)
+    concatenated string.  A hole whose value is itself an IOList (a nested
+    ~H partial) is linked in as is, not flattened. *)
 let html_interp_to_iolist (content : expr) (sp : span) : expr =
   let parts = decompose_concat content in
   (* First pass: replace <island> tags with IslandView calls *)
@@ -628,7 +630,23 @@ let html_interp_to_iolist (content : expr) (sp : span) : expr =
      happened, so the terminal check below would report a second, derived
      error ("does not end in a well-formed state") for the same mistake. *)
   let literal_rejected = ref false in
-  let lit s psp = ELit (LitString s, psp) in
+  (* Every part is an IOList: a fixed chunk or an injected String becomes one
+     leaf, and a hole is html_hole, whose IOList result lets a nested ~H
+     partial be linked in as is instead of flattened into a String (a copy of
+     the whole partial per enclosing template). *)
+  (* Distinct spans for generated nodes: see the CRITICAL note on the
+     cons-list below.  The leaf wrapper gets one too, so its IOList result
+     does not share a type_map entry with the String literal inside it. *)
+  let uid = ref 1 in
+  let uniq_span () =
+    let n = !uid in
+    incr uid;
+    { sp with start_col = sp.start_col + n; end_col = sp.end_col + n }
+  in
+  let leaf e _psp =
+    let s = uniq_span () in
+    EApp (EVar { txt = "IOList.from_string"; span = s }, [e], s) in
+  let lit s psp = leaf (ELit (LitString s, psp)) psp in
   let parts = List.concat_map (fun part ->
     match part with
     | ELit (LitString s, psp) ->
@@ -651,7 +669,7 @@ let html_interp_to_iolist (content : expr) (sp : span) : expr =
          ctx := ctx';
          let id = March_ctxesc.Context.escaper_id esc in
          let call =
-           EApp (EVar { txt = "html_escape_ctx"; span = psp },
+           EApp (EVar { txt = "html_hole"; span = psp },
                  [ELit (LitInt id, psp); inner], psp) in
          if subst = "" then [call] else [lit subst psp; call]
        | Error diag ->
@@ -670,7 +688,7 @@ let html_interp_to_iolist (content : expr) (sp : span) : expr =
          desugar_expr_error ~code:Err.Code.template_fragment_position ~sp
            "A template fragment can only be inserted in element content, not \
             inside a tag or attribute.");
-      [part]
+      [leaf part sp]
   ) parts in
   (* A template must not end mid-tag, mid-attribute or mid-comment: whatever
      the caller concatenates next would splice into it, which is exactly the
@@ -688,23 +706,17 @@ let html_interp_to_iolist (content : expr) (sp : span) : expr =
      by its span, and the TIR lowerer reads that map to decide which ADT a
      bare constructor belongs to (`ty_of_span span` → "TypeName.Ctor").
      If the inner `Cons`/`Nil` nodes shared the sigil span with the outer
-     `IOList.from_strings(...)` application, the application's result type
-     (`IOList`) would clobber the list's `List(String)` type in the map, and
+     `IOList.from_list(...)` application, the application's result type
+     (`IOList`) would clobber the list's `List(IOList)` type in the map, and
      every `Cons`/`Nil` would lower to the non-existent `IOList.Cons`/`Nil`
      tags — rendering the template as the empty string.  We derive a unique
      span per node by offsetting the columns so the map entries never collide
      while still pointing at (roughly) the sigil's source location. *)
-  let uid = ref 1 in
-  let uniq_span () =
-    let n = !uid in
-    incr uid;
-    { sp with start_col = sp.start_col + n; end_col = sp.end_col + n }
-  in
   let list_expr = List.fold_right (fun e acc ->
     let s = uniq_span () in
     ECon ({ txt = "Cons"; span = s }, [e; acc], s)
   ) parts (let s = uniq_span () in ECon ({ txt = "Nil"; span = s }, [], s)) in
-  EApp (EVar { txt = "IOList.from_strings"; span = sp }, [list_expr], sp)
+  EApp (EVar { txt = "IOList.from_list"; span = sp }, [list_expr], sp)
 
 (* ---- Pipe desugaring ---- *)
 

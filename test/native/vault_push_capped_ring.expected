@@ -1,0 +1,16 @@
+capped: [5,6,7]
+after read: [6,7,8]
+from set: [12,13,14]
+set over ring: [99]
+uncapped push: [99,100]
+cap shrunk: [9,10]
+dropped: none
+restarted: [7]
+updated: [14]
+size: 3
+records flat: true
+records: n2006/a2006+b,n2007/a2007+b,n2008/a2008+b,n2009/a2009+b
+floats flat: true
+floats: 1003.5,1004.,1004.5
+big: 50000 from 150000
+closed

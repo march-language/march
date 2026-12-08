@@ -57,6 +57,7 @@ let table : (string * cls) list = [
   ("http_server_bind_host",  c ~gated:false ["HttpServer.bind_host"]);
   ("http_server_wait",       Use);
   ("http_server_set_timeouts", Use);
+  ("http_server_set_max_request", Use);
   ("http_server_tls_configure", Use);
   ("http_server_reload_tls", Use);
   (* IO.Process *)

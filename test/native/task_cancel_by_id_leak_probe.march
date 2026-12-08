@@ -12,6 +12,10 @@
 -- second time), the double-free witness for the borrow.
 --
 -- SIGNAL: live_allocs() deltas over 1,000 iterations; each must be 0.
+-- Each reading waits for live_allocs() to stop moving: a finished task's
+-- worker thread can still be releasing it when the awaiting proc resumes
+-- (an idle scheduler wakes as soon as work arrives), and reading in that
+-- window counts the in-flight object in one leg and its free in the next.
 mod TaskCancelByIdLeakProbe do
   needs IO.Console
   needs IO.Spawn
@@ -44,14 +48,22 @@ mod TaskCancelByIdLeakProbe do
     end
   end
 
+  pfn settled(prev : Int, tries : Int) : Int do
+    sleep_ms(5)
+    let cur = live_allocs()
+    if cur == prev || tries <= 0 do cur else settled(cur, tries - 1) end
+  end
+
+  pfn live() : Int do settled(live_allocs(), 200) end
+
   fn main() needs IO.Console, IO.Spawn do
     println("cancel=" ++ int_to_string(cancel_leg(4, 0)))
     println("again=" ++ int_to_string(again_leg(4, 0)))
-    let b0 = live_allocs()
+    let b0 = live()
     let a = cancel_leg(1000, 0)
-    let b1 = live_allocs()
+    let b1 = live()
     let b = again_leg(1000, 0)
-    let b2 = live_allocs()
+    let b2 = live()
     println("cancel1k=" ++ int_to_string(a) ++ " leaked=" ++ int_to_string(b1 - b0))
     println("again1k=" ++ int_to_string(b) ++ " leaked=" ++ int_to_string(b2 - b1))
   end

@@ -314,6 +314,7 @@ let builtin_cap_table : (string * string) list = [
   ("http_server_bind_host", "IO.NetListen");
   ("http_server_plain_listener", "IO.NetListen");
   ("http_server_set_timeouts",   "IO.NetListen");
+  ("http_server_set_max_request", "IO.NetListen");
   ("http_server_tls_configure",  "IO.NetListen");
   ("http_server_reload_tls",     "IO.NetListen");
   (* IO.Process *)
@@ -1410,6 +1411,8 @@ let builtin_bindings : (string * scheme) list =
     ("http_server_tls_configure", Mono (TArrow (t_int, TArrow (t_string, TArrow (t_string, TArrow (t_int, TArrow (t_int, TCon ("Result", [t_int; t_string]))))))));
     (* http_server_set_timeouts(handshake_secs, header_secs, progress_secs) -> Unit *)
     ("http_server_set_timeouts",  Mono (TArrow (t_int, TArrow (t_int, TArrow (t_int, t_unit)))));
+    (* http_server_set_max_request(bytes) -> Unit: the per-request size cap for the next listen *)
+    ("http_server_set_max_request", Mono (TArrow (t_int, t_unit)));
     (* http_server_reload_tls(kind, a, b) -> Result(Int, String) *)
     ("http_server_reload_tls",    Mono (TArrow (t_int, TArrow (t_string, TArrow (t_string, TCon ("Result", [t_int; t_string]))))));
     (* http_server_plain_listener(port, pipeline_fn) -> Unit: an extra plain-HTTP port for the next listen *)
@@ -1927,6 +1930,12 @@ let builtin_bindings : (string * scheme) list =
        never dispatch on a heap tag. See the "Carried over from Task 0" note in
        specs/plans/2026-08-05-contextual-autoescaping.md. *)
     ("html_escape_ctx",    poly1 (fun a -> TArrow (t_int, TArrow (a, t_string))));
+    (* html_hole: ∀a. Int -> a -> IOList
+       What the ~H desugar emits for each hole.  Same escaper id and same
+       escaping as html_escape_ctx, but the result is an IOList, so a nested
+       IOList partial in HTML context is linked into the template as is
+       instead of being flattened into a String. *)
+    ("html_hole",          poly1 (fun a -> TArrow (t_int, TArrow (a, TCon ("IOList", [])))));
     (* iolist_hash_fnv1a: IOList -> String
        FNV-1a 64-bit hash over segments, returns 16-char hex string.
        Used by IOList.hash and Html.content_hash for ETag generation. *)

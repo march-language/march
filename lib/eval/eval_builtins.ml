@@ -303,6 +303,60 @@ let vault_create ?element_type ?(register_name = true) name =
 let tcp_client_nodelay fd =
   try Unix.setsockopt fd Unix.TCP_NODELAY true with Unix.Unix_error _ -> ()
 
+(* Contextual escaper: the interpreter's half of html_escape_ctx. The
+   escapers themselves live in March_ctxesc.Escape so the interpreter and the
+   C runtime cannot drift apart -- an interpreter that escapes differently
+   from compiled code is precisely how the ~H ADT misread stayed hidden (see
+   specs/progress/2026-08-05-h-sigil-adt-misread.md).  Shared by the
+   html_escape_ctx and html_hole builtins below. *)
+let html_escape_ctx_impl =
+  let rec iolist_flatten v =
+    match v with
+    | VCon ("Empty", []) -> ""
+    | VCon ("Str", [VString s]) -> s
+    | VCon ("Segments", [lst]) ->
+      let rec concat_list l =
+        match l with
+        | VCon ("Nil", []) -> ""
+        | VCon ("Cons", [h; t]) -> iolist_flatten h ^ concat_list t
+        | _ -> ""
+      in
+      concat_list lst
+    | _ -> ""
+  in
+  function
+  | [VInt id; v] ->
+    let is_html_ctx = id = 0 in
+    (match v with
+     (* Already-safe HTML, and the context is HTML: insert verbatim.
+        Anywhere else it is a context mismatch, so it gets flattened and
+        then escaped for wherever it actually landed. *)
+     (* Context-indexed trust: each Trusted* type names the one context
+        its string may be inserted into verbatim. `Safe` is the legacy
+        context-free form, treated as HTML trust. Mirrors the table in
+        lib/tir/llvm_emit.ml -- the compiled backend resolves this
+        statically, the interpreter at runtime, and they must agree. *)
+     | VCon (("Safe" | "TrustedHtml"), [VString s]) when id = 0 -> VString s
+     | VCon ("TrustedAttr", [VString s]) when id = 1 -> VString s
+     | VCon ("TrustedUrl", [VString s]) when id = 2 || id = 3 || id = 10 -> VString s
+     | VCon ("TrustedCss", [VString s]) when id = 4 || id = 7 -> VString s
+     (* Both JS escapers: 5 inside a string literal, 9 at an expression
+        position. They differ in POSITION within one language, like the
+        url and css pairs above, and expression position is the only place
+        trusted JS is worth inserting at all. *)
+     | VCon ("TrustedJs", [VString s]) when id = 5 || id = 9 -> VString s
+     (* Trusted, but not for THIS context -- escape it like anything else. *)
+     | VCon (("Safe" | "TrustedHtml" | "TrustedAttr" | "TrustedUrl"
+             | "TrustedCss" | "TrustedJs"), [VString s]) ->
+       VString (March_ctxesc.Escape.apply_id id s)
+     | (VCon ("Empty", []) | VCon ("Str", _) | VCon ("Segments", _))
+       when is_html_ctx -> VString (iolist_flatten v)
+     | VCon ("Empty", []) | VCon ("Str", _) | VCon ("Segments", _) ->
+       VString (March_ctxesc.Escape.apply_id id (iolist_flatten v))
+     | VString s -> VString (March_ctxesc.Escape.apply_id id s)
+     | v -> VString (March_ctxesc.Escape.apply_id id (value_display v)))
+  | _ -> eval_error "html_escape_ctx: expected (Int, value)"
+
 let base_env : env =
   (* δ-rules — core-march.md §4.4. These bindings ARE the primitive operators;
      surface `a + b` etc. is ordinary application (EApp) of the VBuiltin bound
@@ -978,58 +1032,21 @@ let base_env : env =
     (* ---- HTML template builtins ---- *)
 
     (* html_escape_str: OCaml-level HTML entity escaping for the auto-escape builtin. *)
-  (* Contextual escaper: the interpreter's half of html_escape_ctx. The
-     escapers themselves live in March_ctxesc.Escape so the interpreter and the
-     C runtime cannot drift apart -- an interpreter that escapes differently
-     from compiled code is precisely how the ~H ADT misread stayed hidden (see
-     specs/progress/2026-08-05-h-sigil-adt-misread.md). *)
-  ; ("html_escape_ctx", VBuiltin ("html_escape_ctx",
-      let rec iolist_flatten v =
-        match v with
-        | VCon ("Empty", []) -> ""
-        | VCon ("Str", [VString s]) -> s
-        | VCon ("Segments", [lst]) ->
-          let rec concat_list l =
-            match l with
-            | VCon ("Nil", []) -> ""
-            | VCon ("Cons", [h; t]) -> iolist_flatten h ^ concat_list t
-            | _ -> ""
-          in
-          concat_list lst
-        | _ -> ""
-      in
-      function
-      | [VInt id; v] ->
-        let is_html_ctx = id = 0 in
-        (match v with
-         (* Already-safe HTML, and the context is HTML: insert verbatim.
-            Anywhere else it is a context mismatch, so it gets flattened and
-            then escaped for wherever it actually landed. *)
-         (* Context-indexed trust: each Trusted* type names the one context
-            its string may be inserted into verbatim. `Safe` is the legacy
-            context-free form, treated as HTML trust. Mirrors the table in
-            lib/tir/llvm_emit.ml -- the compiled backend resolves this
-            statically, the interpreter at runtime, and they must agree. *)
-         | VCon (("Safe" | "TrustedHtml"), [VString s]) when id = 0 -> VString s
-         | VCon ("TrustedAttr", [VString s]) when id = 1 -> VString s
-         | VCon ("TrustedUrl", [VString s]) when id = 2 || id = 3 || id = 10 -> VString s
-         | VCon ("TrustedCss", [VString s]) when id = 4 || id = 7 -> VString s
-         (* Both JS escapers: 5 inside a string literal, 9 at an expression
-            position. They differ in POSITION within one language, like the
-            url and css pairs above, and expression position is the only place
-            trusted JS is worth inserting at all. *)
-         | VCon ("TrustedJs", [VString s]) when id = 5 || id = 9 -> VString s
-         (* Trusted, but not for THIS context -- escape it like anything else. *)
-         | VCon (("Safe" | "TrustedHtml" | "TrustedAttr" | "TrustedUrl"
-                 | "TrustedCss" | "TrustedJs"), [VString s]) ->
-           VString (March_ctxesc.Escape.apply_id id s)
-         | (VCon ("Empty", []) | VCon ("Str", _) | VCon ("Segments", _))
-           when is_html_ctx -> VString (iolist_flatten v)
-         | VCon ("Empty", []) | VCon ("Str", _) | VCon ("Segments", _) ->
-           VString (March_ctxesc.Escape.apply_id id (iolist_flatten v))
-         | VString s -> VString (March_ctxesc.Escape.apply_id id s)
-         | v -> VString (March_ctxesc.Escape.apply_id id (value_display v)))
-      | _ -> eval_error "html_escape_ctx: expected (Int, value)"))
+  (* Contextual escaper: see html_escape_ctx_impl above. *)
+  ; ("html_escape_ctx", VBuiltin ("html_escape_ctx", html_escape_ctx_impl))
+  (* The IOList form of a `~H` hole, which the desugar emits.  A nested
+     IOList partial in HTML context IS the hole's output, so it is linked
+     into the template as is rather than flattened (the compiled backend
+     shares the cell: Llvm_emit_html.emit_html_hole_static).  Every other
+     value is escaped exactly as html_escape_ctx escapes it, then wrapped as
+     one IOList leaf. *)
+  ; ("html_hole", VBuiltin ("html_hole", function
+      | [VInt 0; (VCon (("Empty" | "Str" | "Segments"), _) as v)] -> v
+      | [VInt _; _] as args ->
+        (match html_escape_ctx_impl args with
+         | VString _ as s -> VCon ("Str", [s])
+         | r -> r)
+      | _ -> eval_error "html_hole: expected (Int, value)"))
   ; ("html_auto_escape", VBuiltin ("html_auto_escape",
       let html_escape_str s =
         (* Replace & first to avoid double-escaping *)
@@ -3624,6 +3641,10 @@ let base_env : env =
   ; ("http_server_set_timeouts", VBuiltin ("http_server_set_timeouts", function
       | [VInt _; VInt _; VInt _] -> VUnit
       | _ -> eval_error "http_server_set_timeouts(handshake_secs, header_secs, progress_secs)"))
+  (* The interpreter's dev server keeps no per-request cap (like max_connections). *)
+  ; ("http_server_set_max_request", VBuiltin ("http_server_set_max_request", function
+      | [VInt _] -> VUnit
+      | _ -> eval_error "http_server_set_max_request(bytes)"))
   ; ("http_server_reload_tls", VBuiltin ("http_server_reload_tls", function
       | [VInt _; VString _; VString _] ->
         VCon ("Err", [VString "reload_tls: no TLS server is configured"])
