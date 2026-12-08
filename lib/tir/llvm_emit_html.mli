@@ -37,3 +37,7 @@ val emit_html_hole_static :
 val emit_html_hole_dynamic :
   emit_atom:(Llvm_ctx.ctx -> Tir.atom -> string * string) ->
   Llvm_ctx.ctx -> Tir.atom -> Tir.atom -> string * string
+
+val emit_html_render :
+  emit_atom:(Llvm_ctx.ctx -> Tir.atom -> string * string) ->
+  Llvm_ctx.ctx -> Tir.atom list -> string * string

@@ -205,6 +205,8 @@ let named_builtin_allocates : Builtin_name.t -> bool = function
   | Builtin_name.Int_to_string | Builtin_name.To_string
   | Builtin_name.Html_auto_escape | Builtin_name.Html_escape_ctx
   | Builtin_name.Html_hole
+  | Builtin_name.Html_render
+  | Builtin_name.Iolist_to_string
   | Builtin_name.Actor_register | Builtin_name.Actor_reply
   | Builtin_name.Chan_choose | Builtin_name.Chan_send | Builtin_name.Get_work_pool
   | Builtin_name.Mpst_send | Builtin_name.Receive | Builtin_name.Record_from_list
@@ -613,6 +615,8 @@ let named_builtin_retains : Builtin_name.t -> bool = function
   | Builtin_name.Int_to_string | Builtin_name.To_string
   | Builtin_name.Html_auto_escape | Builtin_name.Html_escape_ctx
   | Builtin_name.Html_hole
+  | Builtin_name.Html_render
+  | Builtin_name.Iolist_to_string
   | Builtin_name.Int_abs | Builtin_name.Int_div | Builtin_name.Int_div_euclid
   | Builtin_name.Int_div_floor | Builtin_name.Int_mod_floor
   | Builtin_name.Int_max_value | Builtin_name.Int_min_value | Builtin_name.Int_mod

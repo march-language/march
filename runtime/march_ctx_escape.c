@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 /* Small append helper. [out] may be NULL, in which case we only count. */
 typedef struct { char *out; size_t n; } sink;
@@ -43,21 +44,183 @@ static int is_unreserved(unsigned char c) {
  * attribute delimiter, so a value containing one could break out of a
  * double-quoted attribute. It is harmless to escape it in PCDATA too, but we
  * keep the two distinct so the PCDATA output stays minimal. */
-static void esc_html_like(sink *s, const char *src, size_t len, int attr) {
-    for (size_t i = 0; i < len; i++) {
-        char c = src[i];
-        switch (c) {
-        case '&':  put_str(s, "&amp;"); break;
-        case '<':  put_str(s, "&lt;"); break;
-        case '>':  put_str(s, "&gt;"); break;
-        case '"':  put_str(s, "&quot;"); break;
-        case '\'': put_str(s, "&#39;"); break;
-        case '`':
-            if (attr) put_str(s, "&#96;"); else put1(s, c);
-            break;
-        default: put1(s, c);
+/* Bytes each character ADDS when escaped: "&amp;" replaces 1 byte with 5,
+ * so '&' adds 4.  Row 0 is element content, row 1 an attribute value. */
+static const unsigned char html_extra_tbl[2][256] = {
+    { ['&'] = 4, ['<'] = 3, ['>'] = 3, ['"'] = 5, ['\''] = 4 },
+    { ['&'] = 4, ['<'] = 3, ['>'] = 3, ['"'] = 5, ['\''] = 4, ['`'] = 4 },
+};
+
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#define HTML_ESC_SIMD 1
+#define HTML_ESC_NEON 1
+/* Per-lane bytes ADDED by escaping the 16 bytes at [p] (0 where a byte needs
+ * nothing); the five/six match masks are disjoint, so OR-ing the weighted
+ * masks gives each lane its own weight. */
+static inline uint8x16_t html_chunk_weights(const unsigned char *p, int attr) {
+    uint8x16_t v = vld1q_u8(p);
+    uint8x16_t w = vorrq_u8(
+        vorrq_u8(vandq_u8(vceqq_u8(v, vdupq_n_u8('&')), vdupq_n_u8(4)),
+                 vandq_u8(vceqq_u8(v, vdupq_n_u8('<')), vdupq_n_u8(3))),
+        vorrq_u8(vandq_u8(vceqq_u8(v, vdupq_n_u8('>')), vdupq_n_u8(3)),
+                 vandq_u8(vceqq_u8(v, vdupq_n_u8('"')), vdupq_n_u8(5))));
+    w = vorrq_u8(w, vandq_u8(vceqq_u8(v, vdupq_n_u8('\'')), vdupq_n_u8(4)));
+    if (attr) w = vorrq_u8(w, vandq_u8(vceqq_u8(v, vdupq_n_u8('`')), vdupq_n_u8(4)));
+    return w;
+}
+/* A 64-bit mask with a nibble of ones for each lane of [w] that is nonzero. */
+static inline uint64_t html_nibble_mask(uint8x16_t w) {
+    uint8x16_t m = vtstq_u8(w, w);
+    return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
+}
+/* Nonzero when any of the 16 bytes at [p] needs escaping. */
+static inline __attribute__((unused)) int html_chunk_special(const unsigned char *p, int attr) {
+    return vmaxvq_u8(html_chunk_weights(p, attr)) != 0;
+}
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#define HTML_ESC_SIMD 1
+static inline int html_chunk_special(const unsigned char *p, int attr) {
+    __m128i v = _mm_loadu_si128((const __m128i *)p);
+    __m128i m = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('&')), _mm_cmpeq_epi8(v, _mm_set1_epi8('<'))),
+                             _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('>')), _mm_cmpeq_epi8(v, _mm_set1_epi8('"'))));
+    m = _mm_or_si128(m, _mm_cmpeq_epi8(v, _mm_set1_epi8('\'')));
+    if (attr) m = _mm_or_si128(m, _mm_cmpeq_epi8(v, _mm_set1_epi8('`')));
+    return _mm_movemask_epi8(m) != 0;
+}
+#endif
+
+size_t march_html_escape_extra(const char *src, size_t len, int attr) {
+    const unsigned char *d = (const unsigned char *)src;
+    const unsigned char *tbl = html_extra_tbl[attr ? 1 : 0];
+    size_t i = 0, extra = 0;
+#if defined(HTML_ESC_NEON)
+    for (; i + 16 <= len; i += 16) extra += vaddvq_u8(html_chunk_weights(d + i, attr));
+#elif defined(HTML_ESC_SIMD)
+    for (; i + 16 <= len; i += 16) {
+        if (!html_chunk_special(d + i, attr)) continue;
+        for (size_t j = i; j < i + 16; j++) extra += tbl[d[j]];
+    }
+#endif
+    for (; i < len; i++) extra += tbl[d[i]];
+    return extra;
+}
+
+/* Write one possibly-special byte; returns the bytes written. */
+static inline size_t html_put(char *o, unsigned char c, int attr) {
+    switch (c) {
+    case '&':  memcpy(o, "&amp;", 5);  return 5;
+    case '<':  memcpy(o, "&lt;", 4);   return 4;
+    case '>':  memcpy(o, "&gt;", 4);   return 4;
+    case '"':  memcpy(o, "&quot;", 6); return 6;
+    case '\'': memcpy(o, "&#39;", 5);  return 5;
+    case '`':
+        if (attr) { memcpy(o, "&#96;", 5); return 5; }
+        *o = (char)c; return 1;
+    default:   *o = (char)c; return 1;
+    }
+}
+
+/* Branchless write tables: for each byte, its replacement packed little-endian
+ * into a word (the byte itself when it needs no escaping) and its length.
+ * The hot loop stores the whole word and advances by the length, so a byte
+ * costs one load, one store and one add whatever it is.  Built once. */
+static uint64_t html_rep_word[2][256];
+static unsigned char html_rep_len[2][256];
+static int html_rep_ready = 0;
+
+static void html_rep_init(void) {
+    for (int t = 0; t < 2; t++)
+        for (int c = 0; c < 256; c++) {
+            char b[8] = {0};
+            size_t n = html_put(b, (unsigned char)c, t);
+            uint64_t w = 0;
+            memcpy(&w, b, 8);
+            html_rep_word[t][c] = w;
+            html_rep_len[t][c] = (unsigned char)n;
+        }
+    __atomic_store_n(&html_rep_ready, 1, __ATOMIC_RELEASE);
+}
+
+size_t march_html_escape_write_n(char *out, size_t out_len, const char *src, size_t len, int attr) {
+    if (!__atomic_load_n(&html_rep_ready, __ATOMIC_ACQUIRE)) html_rep_init();
+    const unsigned char *d = (const unsigned char *)src;
+    const int t = attr ? 1 : 0;
+    const uint64_t *rw = html_rep_word[t];
+    const unsigned char *rl = html_rep_len[t];
+    char *o = out;
+    size_t i = 0;
+    /* A word store writes 8 bytes, so it is only used while at least 8
+       bytes of output remain: [safe] counts down the output still to come,
+       and the last few bytes are copied at their exact length. */
+    size_t safe = out_len;
+#if defined(HTML_ESC_NEON)
+    for (; i + 16 <= len; i += 16) {
+        uint64_t mask = html_nibble_mask(html_chunk_weights(d + i, attr));
+        if (!mask) { memcpy(o, d + i, 16); o += 16; safe -= 16; continue; }
+        /* The chunk in a padded buffer, so a clean run can always be moved
+           with one fixed 16-byte store (its tail is overwritten by what
+           follows) instead of a variable-length memcpy call. */
+        unsigned char tmp[32];
+        vst1q_u8(tmp, vld1q_u8(d + i));
+        size_t pos = 0;
+        while (mask) {
+            size_t b = (size_t)__builtin_ctzll(mask) >> 2;
+            size_t run = b - pos;
+            if (safe >= 16) vst1q_u8((unsigned char *)o, vld1q_u8(tmp + pos));
+            else memcpy(o, tmp + pos, run);
+            o += run; safe -= run;
+            unsigned char c = tmp[b];
+            if (safe >= 8) { uint64_t w = rw[c]; memcpy(o, &w, 8); }
+            else memcpy(o, &rw[c], rl[c]);
+            o += rl[c]; safe -= rl[c];
+            pos = b + 1;
+            mask &= ~(0xFULL << (b * 4));
+        }
+        size_t run = 16 - pos;
+        if (safe >= 16) vst1q_u8((unsigned char *)o, vld1q_u8(tmp + pos));
+        else memcpy(o, tmp + pos, run);
+        o += run; safe -= run;
+    }
+#elif defined(HTML_ESC_SIMD)
+    for (; i + 16 <= len; i += 16) {
+        if (!html_chunk_special(d + i, attr)) {
+            memcpy(o, d + i, 16); o += 16; safe -= 16; continue;
+        }
+        for (size_t j = i; j < i + 16; j++) {
+            unsigned char c = d[j];
+            if (safe >= 8) {
+                uint64_t w = rw[c];
+                memcpy(o, &w, 8);
+            } else {
+                memcpy(o, &rw[c], rl[c]);
+            }
+            o += rl[c]; safe -= rl[c];
         }
     }
+#endif
+    for (; i < len; i++) {
+        unsigned char c = d[i];
+        if (safe >= 8) {
+            uint64_t w = rw[c];
+            memcpy(o, &w, 8);
+        } else {
+            memcpy(o, &rw[c], rl[c]);
+        }
+        o += rl[c]; safe -= rl[c];
+    }
+    return (size_t)(o - out);
+}
+
+size_t march_html_escape_write(char *out, const char *src, size_t len, int attr) {
+    return march_html_escape_write_n(out, len + march_html_escape_extra(src, len, attr),
+                                     src, len, attr);
+}
+
+static void esc_html_like(sink *s, const char *src, size_t len, int attr) {
+    if (s->out) s->n += march_html_escape_write(s->out + s->n, src, len, attr);
+    else        s->n += len + march_html_escape_extra(src, len, attr);
 }
 
 /* ── URL component ─────────────────────────────────────────────────────── */

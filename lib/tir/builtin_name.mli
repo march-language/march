@@ -18,6 +18,8 @@ type t =
   | Html_auto_escape
   | Html_escape_ctx
   | Html_hole
+  | Html_render
+  | Iolist_to_string
   | Int_abs
   | Int_div
   | Int_div_euclid

@@ -68,4 +68,19 @@
  * would be the wrong way to fail. */
 size_t march_ctx_escape(int escaper_id, const char *src, size_t len, char *out);
 
+/* The HTML and attribute escapers (ids MARCH_ESC_HTML / MARCH_ESC_ATTR), split
+ * into their two passes so a caller can size a whole template before writing
+ * it. [attr] is 0 for element content, 1 for an attribute value (which also
+ * escapes the backtick). Same output as march_ctx_escape with that id.
+ *
+ * march_html_escape_extra: how many bytes escaping ADDS to [len] -- 0 means
+ * the input needs no escaping and can be used as is.
+ * march_html_escape_write: writes the escaped bytes to [out] and returns the
+ * byte count; [out] must hold len + march_html_escape_extra(...) bytes. */
+size_t march_html_escape_extra(const char *src, size_t len, int attr);
+size_t march_html_escape_write(char *out, const char *src, size_t len, int attr);
+/* march_html_escape_write when the caller already knows the output size
+ * ([out_len] = len + march_html_escape_extra(...)), which it must be exactly. */
+size_t march_html_escape_write_n(char *out, size_t out_len, const char *src, size_t len, int attr);
+
 #endif /* MARCH_CTX_ESCAPE_H */

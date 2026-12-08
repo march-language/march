@@ -3686,6 +3686,48 @@ static int64_t mh_iolist_copy(void *iolist, char *buf, int64_t off) {
     return off;
 }
 
+/* Escape the String [v] (borrowed) under [escaper_id]; returns an owned String.
+ *
+ * HTML and attribute values are measured first: when nothing needs escaping
+ * -- the common case for template data -- the input itself is returned with a
+ * new reference, no copy.  Otherwise the result is allocated once at its exact
+ * size and written in place.  Until 2026-12 every hole measured, wrote into a
+ * malloc'd scratch buffer, then copied that into a fresh String and freed it:
+ * about 200 ns a hole whether or not anything was escaped. */
+static void *mh_escape_string(int64_t escaper_id, void *v) {
+    char sso[MARCH_SSO_MAX + 1];
+    const char *d = march_str_data(v, sso);
+    size_t n = (size_t)march_str_len(v);
+    if (escaper_id == MARCH_ESC_HTML || escaper_id == MARCH_ESC_ATTR) {
+        int attr = escaper_id == MARCH_ESC_ATTR;
+        size_t extra = march_html_escape_extra(d, n, attr);
+        if (extra == 0) { march_incrc(v); return v; }
+        march_string *r = (march_string *)march_string_alloc((int64_t)(n + extra));
+        march_html_escape_write_n(r->data, n + extra, d, n, attr);
+        r->data[n + extra] = '\0';
+        return r;
+    }
+    if (escaper_id == MARCH_ESC_NONE) { march_incrc(v); return v; }
+    size_t need = march_ctx_escape((int)escaper_id, d, n, NULL);
+    march_string *r = (march_string *)march_string_alloc((int64_t)need);
+    march_ctx_escape((int)escaper_id, d, n, r->data);
+    r->data[need] = '\0';
+    return r;
+}
+
+/* Decimal text of [n] into [buf] (at least 21 bytes); returns its length.
+ * Replaces snprintf("%lld"), which takes the locale lock on every call. */
+static int mh_i64_to_dec(int64_t n, char *buf) {
+    char tmp[24];
+    int k = 0;
+    uint64_t u = n < 0 ? (uint64_t)0 - (uint64_t)n : (uint64_t)n;
+    do { tmp[k++] = (char)('0' + (u % 10)); u /= 10; } while (u);
+    int len = 0;
+    if (n < 0) buf[len++] = '-';
+    while (k) buf[len++] = tmp[--k];
+    return len;
+}
+
 /* Contextual escaper entry point for ~H (Task 4).
  *
  * Takes an escaper id chosen at COMPILE time from the parse context (see
@@ -3700,6 +3742,7 @@ static int64_t mh_iolist_copy(void *iolist, char *buf, int64_t off) {
  * than guessing. */
 void *march_html_escape_ctx(int64_t escaper_id, void *v) {
     if (!v) return march_string_lit("", 0);
+    if (march_str_is_inline(v)) return mh_escape_string(escaper_id, v);
     if (((uintptr_t)v & 1u) != 0 || ((march_hdr *)v)->tag != MARCH_STRING_TAG) {
         fprintf(stderr,
                 "march_html_escape_ctx: expected a String, got %s. The caller "
@@ -3708,13 +3751,7 @@ void *march_html_escape_ctx(int64_t escaper_id, void *v) {
                 (((uintptr_t)v & 1u) != 0) ? "an immediate" : "a constructor");
         abort();
     }
-    march_string *s = (march_string *)v;
-    size_t need = march_ctx_escape((int)escaper_id, s->data, (size_t)s->len, NULL);
-    char *out = (char *)malloc(need + 1);
-    size_t wrote = march_ctx_escape((int)escaper_id, s->data, (size_t)s->len, out);
-    void *r = march_string_lit(out, (int64_t)wrote);
-    free(out);
-    return r;
+    return mh_escape_string(escaper_id, v);
 }
 
 static int32_t iolist_type_id(void);   /* defined with the ctor table below */
@@ -3722,50 +3759,24 @@ static int is_iolist_type_id(int32_t tid);
 
 /* HTML-escape [n] bytes of [d] into a fresh March string. */
 static void *html_escape_bytes(const char *d, int64_t n) {
-    char *out = (char *)malloc((size_t)(n * 6 + 1));
-    int64_t o = 0;
-    for (int64_t i = 0; i < n; i++) {
-        char c = d[i];
-        if (c == '&') { memcpy(out + o, "&amp;", 5); o += 5; }
-        else if (c == '<') { memcpy(out + o, "&lt;", 4); o += 4; }
-        else if (c == '>') { memcpy(out + o, "&gt;", 4); o += 4; }
-        else if (c == '"') { memcpy(out + o, "&quot;", 6); o += 6; }
-        else if (c == '\'') { memcpy(out + o, "&#39;", 5); o += 5; }
-        else { out[o++] = c; }
-    }
-    void *r = march_string_lit(out, o);
-    free(out);
+    size_t extra = march_html_escape_extra(d, (size_t)n, 0);
+    march_string *r = (march_string *)march_string_alloc(n + (int64_t)extra);
+    march_html_escape_write(r->data, d, (size_t)n, 0);
+    r->data[n + (int64_t)extra] = '\0';
     return r;
 }
 
 void *march_html_auto_escape(void *v) {
     /* Immediate (tagged int / nullary constructor): low bit set. */
-    if (((uintptr_t)v & 1u) != 0) {
-        int64_t n = (intptr_t)v >> 1;
-        char b[32];
-        int len = snprintf(b, sizeof(b), "%lld", (long long)n);
+    if (((uintptr_t)v & 1u) != 0 && !march_str_is_inline(v)) {
+        char b[24];
+        int len = mh_i64_to_dec((intptr_t)v >> 1, b);
         return march_string_lit(b, (int64_t)len);
     }
     if (!v) return march_string_lit("", 0);
+    if (march_str_is_inline(v)) return mh_escape_string(MARCH_ESC_HTML, v);
     int32_t tag = ((march_hdr *)v)->tag;
-    if (tag == MARCH_STRING_TAG) {
-        march_string *s = (march_string *)v;
-        int64_t n = s->len;
-        char *out = (char *)malloc((size_t)(n * 6 + 1));
-        int64_t o = 0;
-        for (int64_t i = 0; i < n; i++) {
-            char c = s->data[i];
-            if (c == '&') { memcpy(out + o, "&amp;", 5); o += 5; }
-            else if (c == '<') { memcpy(out + o, "&lt;", 4); o += 4; }
-            else if (c == '>') { memcpy(out + o, "&gt;", 4); o += 4; }
-            else if (c == '"') { memcpy(out + o, "&quot;", 6); o += 6; }
-            else if (c == '\'') { memcpy(out + o, "&#39;", 5); o += 5; }
-            else { out[o++] = c; }
-        }
-        void *r = march_string_lit(out, o);
-        free(out);
-        return r;
-    }
+    if (tag == MARCH_STRING_TAG) return mh_escape_string(MARCH_ESC_HTML, v);
     /* Constructor with tag >= 0.  This USED to assume "it must be an IOList"
        and flatten it verbatim, which was a guess the runtime cannot make:
        constructor tags are numbered per type starting at 0, so every user ADT
@@ -4595,6 +4606,338 @@ void *march_html_hole_dyn(int64_t escaper_id, void *v) {
         return v;
     }
     return march_iolist_leaf(march_html_escape_ctx_dyn(escaper_id, v));
+}
+
+/* ── IOList.to_string, native (iolist_to_string) ─────────────────────────
+ *
+ * Two passes over the tree -- size, then copy straight into the one result
+ * String -- with an explicit stack, so a long `append(acc, x)` chain (a left
+ * spine one level deeper per append) cannot overflow the C stack.  The March
+ * definition in stdlib/iolist.march built a cons cell per leaf, reversed the
+ * list and joined it; Lower_expr routes native calls here instead.  Borrows
+ * [iol]. */
+typedef struct { void **p; int64_t n, cap; void *small[64]; } iol_stack;
+
+static void iol_push(iol_stack *s, void *x) {
+    if (s->n == s->cap) {
+        int64_t cap = s->cap * 2;
+        void **g = malloc((size_t)cap * sizeof *g);
+        memcpy(g, s->p, (size_t)s->n * sizeof *g);
+        if (s->p != s->small) free(s->p);
+        s->p = g; s->cap = cap;
+    }
+    s->p[s->n++] = x;
+}
+
+/* Visit the leaves of [iol] in order; [buf] NULL measures. */
+static int64_t iol_walk(void *iol, char *buf) {
+    iol_stack st; st.p = st.small; st.n = 0; st.cap = 64;
+    int64_t off = 0;
+    void *node = iol;
+    for (;;) {
+        /* [node] is an IOList cell (or NULL); a pushed entry is a List cell
+           whose remaining elements are still to visit. */
+        if (node) {
+            int32_t tag = *(int32_t *)((char *)node + 8);
+            if (tag == 1) {
+                void *str = *(void **)((char *)node + 16);
+                if (str) {
+                    int64_t n = march_str_len(str);
+                    if (buf) {
+                        char sso[MARCH_SSO_MAX + 1];
+                        memcpy(buf + off, march_str_data(str, sso), (size_t)n);
+                    }
+                    off += n;
+                }
+            } else if (tag == 2) {
+                iol_push(&st, *(void **)((char *)node + 16));
+            }
+        }
+        node = NULL;
+        while (st.n > 0) {
+            void *lst = st.p[st.n - 1];
+            if (!lst || *(int32_t *)((char *)lst + 8) == 0) { st.n--; continue; }
+            node = *(void **)((char *)lst + 16);
+            st.p[st.n - 1] = *(void **)((char *)lst + 24);
+            break;
+        }
+        if (!node && st.n == 0) break;
+    }
+    if (st.p != st.small) free(st.p);
+    return off;
+}
+
+/* Release one reference to the IOList [iol], freeing every cell that
+   reference kept alive, iteratively.  The compiler's synthesized drop for
+   IOList recurses once per tree level, and an `append(acc, x)` loop builds
+   a left spine one level deeper per append, so dropping a 100k-append
+   document that way overflows the native stack (the stdlib to_string this
+   builtin replaces consumed the tree level by level and never did).
+   Uses the deep-drop primitives (march_decrc_last / march_free_last), so
+   every cell is decremented with the same atomic policy as a synthesized
+   drop.  A stack entry with bit 0 set is a List cell, otherwise an IOList
+   cell (heap cells are 8-byte aligned). */
+static void iol_release(void *iol) {
+    iol_stack st; st.p = st.small; st.n = 0; st.cap = 64;
+    iol_push(&st, iol);
+    while (st.n > 0) {
+        uintptr_t e = (uintptr_t)st.p[--st.n];
+        void *c = (void *)(e & ~(uintptr_t)1);
+        if (!march_decrc_last(c)) continue;
+        int32_t tag = *(int32_t *)((char *)c + 8);
+        if (e & 1) {                     /* List: Cons(head, tail) */
+            if (tag == 1) {
+                void *head = *(void **)((char *)c + 16);
+                void *tail = *(void **)((char *)c + 24);
+                iol_push(&st, (void *)((uintptr_t)tail | 1));
+                iol_push(&st, head);
+            }
+        } else if (tag == 1) {           /* Str(String) */
+            march_decrc(*(void **)((char *)c + 16));
+        } else if (tag == 2) {           /* Segments(List(IOList)) */
+            iol_push(&st, (void *)((uintptr_t)*(void **)((char *)c + 16) | 1));
+        }
+        march_free_last(c);
+    }
+    if (st.p != st.small) free(st.p);
+}
+
+/* IOList.to_string.  CONSUMES [iol] (Borrow lists it owned): the tree is
+   released here, iteratively, after the copy. */
+void *march_iolist_to_string(void *iol) {
+    void *res;
+    void *str = (iol && *(int32_t *)((char *)iol + 8) == 1)
+                    ? *(void **)((char *)iol + 16) : NULL;
+    if (str) {
+        /* A single leaf is its own String: share it. */
+        march_incrc(str);
+        res = str;
+    } else {
+        int64_t sz = iol_walk(iol, NULL);
+        march_string *r = (march_string *)march_string_alloc(sz);
+        iol_walk(iol, r->data);
+        r->data[sz] = '\0';
+        res = r;
+    }
+    iol_release(iol);
+    return res;
+}
+
+/* ── ~H whole-template render (html_render) ────────────────────────────────
+ *
+ * The native lowering of a `~H` template (Lower_expr, IOList.html_template):
+ * every literal chunk and hole of one template arrives here in a single call,
+ * as parallel arrays of part kinds and values, and each run of parts between
+ * nested IOLists is sized once and written into ONE String.  A template with
+ * no nested partial is therefore one String plus its leaf, where the generic
+ * lowering built a leaf per literal, a cons cell per part, and a temporary
+ * String per escaped hole (about 15 allocations for a two-hole table row).
+ *
+ * A part kind is (HR_* << 16) | escaper id.  Every value is BORROWED
+ * (Borrow.all_args_borrowed_builtins); a nested IOList that is linked into the
+ * result gets a reference of its own.  The emitter (Llvm_emit_html.
+ * emit_html_render) normalises anything it cannot pass raw -- a Safe, a
+ * Float, a user ADT -- to an already-escaped String (HR_VERB) and releases it
+ * after the call, so the escaping and trust decisions stay where
+ * emit_html_escape_ctx_static makes them. */
+#define HR_LIT    1   /* literal chunk: copied as is */
+#define HR_IOLIST 2   /* nested IOList: linked in, not copied */
+#define HR_INT    3   /* raw Int (in the pointer slot); ids HTML/ATTR/NONE only */
+#define HR_STR    4   /* String, escaped with the part's id */
+#define HR_VERB   5   /* String already escaped/trusted: copied as is */
+#define HR_DYN    6   /* erased value: decided by header type id at run time */
+
+static void *hr_iolist_cell(int32_t tag, void *field) {
+    void *c = march_alloc(field ? 24 : 16);
+    ((march_hdr *)c)->tag = tag;
+    ((march_hdr *)c)->pad = iolist_type_id();
+    if (field) *(void **)((char *)c + 16) = field;
+    return c;
+}
+
+static int32_t hr_list_type_id(void) {
+    static int32_t id = 0;
+    return march_type_id_memo(&id, "List");
+}
+
+static int hr_dec_len(int64_t n) {
+    uint64_t u = n < 0 ? (uint64_t)0 - (uint64_t)n : (uint64_t)n;
+    int len = n < 0 ? 1 : 0;
+    do { len++; u /= 10; } while (u);
+    return len;
+}
+
+#define HR_SLACK 16
+/* Copy [n] bytes to a destination that has HR_SLACK spare bytes. Short
+   fragments (the common case: literal template text, ids) use two
+   overlapping fixed-width moves instead of a libc memcpy call. */
+static inline void hr_copy(char *o, const char *d, size_t n) {
+    if (n >= 8 && n <= 16) {
+        uint64_t a, b;
+        memcpy(&a, d, 8); memcpy(&b, d + n - 8, 8);
+        memcpy(o, &a, 8); memcpy(o + n - 8, &b, 8);
+    } else if (n >= 4 && n < 8) {
+        uint32_t a, b;
+        memcpy(&a, d, 4); memcpy(&b, d + n - 4, 4);
+        memcpy(o, &a, 4); memcpy(o + n - 4, &b, 4);
+    } else if (n < 4) {
+        for (size_t t = 0; t < n; t++) o[t] = d[t];
+    } else {
+        memcpy(o, d, n);
+    }
+}
+
+static int hr_needs_no_escape(void *x, int attr) {
+    char sso[MARCH_SSO_MAX + 1];
+    const char *d = march_str_data(x, sso);
+    return march_html_escape_extra(d, (size_t)march_str_len(x), attr) == 0;
+}
+
+void *march_html_render(int64_t n, const int64_t *kinds, void *const *vals) {
+    enum { SMALL = 32 };
+    int64_t k_small[SMALL]; void *v_small[SMALL]; int64_t sz_small[SMALL];
+    int64_t *k  = n <= SMALL ? k_small  : malloc((size_t)n * sizeof *k);
+    void   **v  = n <= SMALL ? v_small  : malloc((size_t)n * sizeof *v);
+    int64_t *sz = n <= SMALL ? sz_small : malloc((size_t)n * sizeof *sz);
+    int has_dyn = 0;
+
+    /* Resolve erased parts first: a genuine IOList in HTML context is linked
+       in (march_html_hole_dyn's rule); anything else becomes the String
+       march_html_escape_ctx_dyn produces, released at the end. */
+    for (int64_t i = 0; i < n; i++) {
+        k[i] = kinds[i]; v[i] = vals[i];
+        if ((k[i] >> 16) != HR_DYN) continue;
+        int64_t id = k[i] & 0xFFFF;
+        void *x = v[i];
+        if (id == 0 && x && ((uintptr_t)x & 1u) == 0 && IS_HEAP_PTR(x)
+            && ((march_hdr *)x)->tag >= 0
+            && is_iolist_type_id(march_hdr_type_id(x))) {
+            k[i] = (int64_t)HR_IOLIST << 16;
+        } else {
+            v[i] = march_html_escape_ctx_dyn(id, x);
+            k[i] = ((int64_t)HR_DYN << 16) | 0x8000;   /* owned verbatim String */
+            has_dyn = 1;
+        }
+    }
+
+    void *out[SMALL]; void **segs = out; int64_t nseg = 0, cap = SMALL;
+    int64_t i = 0;
+    while (i < n) {
+        if ((k[i] >> 16) == HR_IOLIST) {
+            void *x = v[i++];
+            if (!x) continue;
+            march_incrc(x);
+            if (nseg == cap) {
+                void **g = malloc((size_t)(cap * 2) * sizeof *g);
+                memcpy(g, segs, (size_t)nseg * sizeof *g);
+                if (segs != out) free(segs);
+                segs = g; cap *= 2;
+            }
+            segs[nseg++] = x;
+            continue;
+        }
+        /* A run of one String that needs no escaping -- a template that is
+           all literal text, or a literal between two nested IOLists -- is
+           linked in rather than copied (a literal is immortal, so this is
+           what IOList.from_string(lit) did). */
+        if (i + 1 >= n || (k[i + 1] >> 16) == HR_IOLIST) {
+            int kind = (int)(k[i] >> 16), id = (int)(k[i] & 0x7FFF);
+            void *x = v[i];
+            int plain = kind == HR_LIT || kind == HR_VERB
+                || (kind == HR_STR && (id == MARCH_ESC_NONE
+                    || ((id == MARCH_ESC_HTML || id == MARCH_ESC_ATTR)
+                        && hr_needs_no_escape(x, id == MARCH_ESC_ATTR))));
+            if (plain && kind != HR_DYN) {
+                i++;
+                if (march_str_len(x) == 0) continue;
+                march_incrc(x);
+                if (nseg == cap) {
+                    void **g = malloc((size_t)(cap * 2) * sizeof *g);
+                    memcpy(g, segs, (size_t)nseg * sizeof *g);
+                    if (segs != out) free(segs);
+                    segs = g; cap *= 2;
+                }
+                segs[nseg++] = march_iolist_leaf(x);
+                continue;
+            }
+        }
+        /* Size the run [i, j). */
+        int64_t j = i, total = 0;
+        for (; j < n && (k[j] >> 16) != HR_IOLIST; j++) {
+            int kind = (int)(k[j] >> 16);
+            int id = (int)(k[j] & 0x7FFF);
+            if (kind == HR_INT) { sz[j] = hr_dec_len((intptr_t)v[j]); total += sz[j]; continue; }
+            char sso[MARCH_SSO_MAX + 1];
+            const char *d = march_str_data(v[j], sso);
+            int64_t len = march_str_len(v[j]);
+            if (kind == HR_STR) {
+                if (id == MARCH_ESC_HTML || id == MARCH_ESC_ATTR)
+                    len += (int64_t)march_html_escape_extra(d, (size_t)len, id == MARCH_ESC_ATTR);
+                else if (id != MARCH_ESC_NONE)
+                    len = (int64_t)march_ctx_escape(id, d, (size_t)len, NULL);
+            }
+            sz[j] = len; total += len;
+        }
+        if (total > 0) {
+            /* HR_SLACK spare bytes past the payload let the escaper and
+               hr_copy use fixed-width stores right up to the end of the
+               run; the string's length is set back to the payload. */
+            march_string *r = (march_string *)march_string_alloc(total + HR_SLACK);
+            r->len = total;
+            char *o = r->data;
+            char *const oend = r->data + total + HR_SLACK;
+            for (int64_t q = i; q < j; q++) {
+                int kind = (int)(k[q] >> 16);
+                int id = (int)(k[q] & 0x7FFF);
+                if (kind == HR_INT) { mh_i64_to_dec((intptr_t)v[q], o); o += sz[q]; continue; }
+                char sso[MARCH_SSO_MAX + 1];
+                const char *d = march_str_data(v[q], sso);
+                size_t len = (size_t)march_str_len(v[q]);
+                if (kind == HR_STR && id != MARCH_ESC_NONE) {
+                    if (id == MARCH_ESC_HTML || id == MARCH_ESC_ATTR)
+                        march_html_escape_write_n(o, (size_t)(oend - o), d, len, id == MARCH_ESC_ATTR);
+                    else
+                        march_ctx_escape(id, d, len, o);
+                } else {
+                    hr_copy(o, d, len);
+                }
+                o += sz[q];
+            }
+            *o = '\0';
+            if (nseg == cap) {
+                void **g = malloc((size_t)(cap * 2) * sizeof *g);
+                memcpy(g, segs, (size_t)nseg * sizeof *g);
+                if (segs != out) free(segs);
+                segs = g; cap *= 2;
+            }
+            segs[nseg++] = march_iolist_leaf(r);
+        }
+        i = j;
+    }
+
+    void *res;
+    if (nseg == 0)      res = hr_iolist_cell(0, NULL);           /* Empty */
+    else if (nseg == 1) res = segs[0];
+    else {
+        void *lst = march_alloc(16);                              /* Nil */
+        ((march_hdr *)lst)->pad = hr_list_type_id();
+        for (int64_t q = nseg - 1; q >= 0; q--) {
+            void *c = march_alloc(32);
+            ((march_hdr *)c)->tag = 1;                            /* Cons */
+            ((march_hdr *)c)->pad = hr_list_type_id();
+            ((void **)((char *)c + 16))[0] = segs[q];
+            ((void **)((char *)c + 16))[1] = lst;
+            lst = c;
+        }
+        res = hr_iolist_cell(2, lst);                             /* Segments */
+    }
+
+    if (has_dyn)
+        for (int64_t q = 0; q < n; q++)
+            if (k[q] == (((int64_t)HR_DYN << 16) | 0x8000)) march_decrc(v[q]);
+    if (segs != out) free(segs);
+    if (k != k_small) { free(k); free(v); free(sz); }
+    return res;
 }
 
 /* ── Capability checks ─────────────────────────────────────────────────────

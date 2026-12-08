@@ -5234,6 +5234,10 @@ let compile filename =
       parse_target !target_str <> March_tir.Llvm_emit.Wasm32Unknown
       || !do_test || snd (March_typecheck.Typecheck.launch_request desugared)
     in
+    March_tir.Lower_state.html_render_native :=
+      (match parse_target !target_str with
+       | March_tir.Llvm_emit.Js -> false
+       | t -> not (March_tir.Llvm_emit.is_wasm_target t));
     let tir =
       try March_tir.Lower.lower_module ~type_map ~test_mode:!do_test ~hot_reload:(Option.is_some !hot_reload_prefix) ~launch ?lazy_bodies desugared
       with

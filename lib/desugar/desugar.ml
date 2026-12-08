@@ -716,7 +716,7 @@ let html_interp_to_iolist (content : expr) (sp : span) : expr =
     let s = uniq_span () in
     ECon ({ txt = "Cons"; span = s }, [e; acc], s)
   ) parts (let s = uniq_span () in ECon ({ txt = "Nil"; span = s }, [], s)) in
-  EApp (EVar { txt = "IOList.from_list"; span = sp }, [list_expr], sp)
+  EApp (EVar { txt = "IOList.html_template"; span = sp }, [list_expr], sp)
 
 (* ---- Pipe desugaring ---- *)
 

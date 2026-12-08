@@ -142,6 +142,23 @@ mod IOList do
   end
 
   doc """
+  The IOList a `~H` template builds from its parts: the same value as
+  `from_list(xs)`.  The desugar calls this rather than `from_list` so the
+  native compiler can recognise a whole template and render each run of
+  literal chunks and escaped holes into one String in a single runtime call
+  (`march_html_render`), instead of a leaf per chunk and a temporary String
+  per hole.  Calling it directly is the same as calling `from_list`.
+
+      march> IOList.to_string(IOList.html_template([IOList.from_string("a"), IOList.from_string("b")]))
+      "ab"
+
+  Cost: O(1).
+  """
+  fn html_template(xs : List(IOList)) : IOList do
+    from_list(xs)
+  end
+
+  doc """
   Flatten an IOList into a single `String` by collecting all leaf segments
   and concatenating them.
 

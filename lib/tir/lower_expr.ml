@@ -296,6 +296,29 @@ let literal_scope_text (entries : March_caps.Scope_expr.entry list) : string * b
     This is the core ANF trick: non-atomic expressions get a fresh
     variable name, their lowered form becomes the RHS of an [ELet],
     and the continuation [k] receives the bound variable as an atom. *)
+
+(* The part list of a ~H template, as Desugar.html_interp_to_iolist builds it:
+   a literal cons list of [IOList.from_string(<literal>)] (code -1),
+   [html_hole(<id>, e)] (code id) and [IOList.from_string(e)] for an injected
+   fragment (code -2).  [None] for any other shape, which then lowers as the
+   ordinary call it also is. *)
+let rec html_template_parts (e : Ast.expr) : (int * Ast.expr) list option =
+  match e with
+  | Ast.ECon ({ txt = "Nil"; _ }, [], _) -> Some []
+  | Ast.ECon ({ txt = "Cons"; _ }, [hd; tl], _) ->
+    (match html_template_part hd, html_template_parts tl with
+     | Some p, Some rest -> Some (p :: rest)
+     | _ -> None)
+  | _ -> None
+and html_template_part (e : Ast.expr) : (int * Ast.expr) option =
+  match e with
+  | Ast.EApp (Ast.EVar { txt = "IOList.from_string"; _ },
+              [ (Ast.ELit (Ast.LitString _, _) as l) ], _) -> Some (-1, l)
+  | Ast.EApp (Ast.EVar { txt = "html_hole"; _ },
+              [ Ast.ELit (Ast.LitInt id, _); v ], _) when id >= 0 -> Some (id, v)
+  | Ast.EApp (Ast.EVar { txt = "IOList.from_string"; _ }, [ frag ], _) -> Some (-2, frag)
+  | _ -> None
+
 let rec lower_to_atom_k (env : env) (e : Ast.expr) (k : Tir.atom -> Tir.expr) : Tir.expr =
   match e with
   | Ast.ELit (lit, _) -> k (Tir.ALit lit)
@@ -963,6 +986,28 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
       Fun.protect ~finally:(fun () -> panic_site_lowering := saved)
         (fun () -> lower_expr env call) in
     Tir.ESeq (site, lowered)
+  (* A whole ~H template: see Lower_state.html_render_native. *)
+  | Ast.EApp (Ast.EVar { txt = "IOList.html_template"; _ }, [lst], _)
+    when !Lower_state.html_render_native && html_template_parts lst <> None ->
+    let parts = Option.get (html_template_parts lst) in
+    lower_atoms_k env (List.map snd parts) (fun atoms ->
+      let args = List.concat (List.map2 (fun (code, _) a ->
+          [Tir.ALit (Ast.LitInt code); a]) parts atoms) in
+      let arg_tys = List.concat (List.map (fun (_, e) ->
+          [Tir.TInt; ty_of_expr env e]) parts) in
+      Tir.EApp ({ Tir.v_name = "html_render";
+                  v_ty = Tir.TFn (arg_tys, Tir.TCon ("IOList", []));
+                  v_lin = Tir.Unr }, args))
+
+  (* IOList.to_string on the native backend: march_iolist_to_string, one
+     sizing pass and one copy, no per-leaf cons cells. *)
+  | Ast.EApp (Ast.EVar { txt = "IOList.to_string"; _ }, [iol], _)
+    when !Lower_state.html_render_native ->
+    lower_to_atom_k env iol (fun a ->
+      Tir.EApp ({ Tir.v_name = "iolist_to_string";
+                  v_ty = Tir.TFn ([Tir.TCon ("IOList", [])], Tir.TString);
+                  v_lin = Tir.Unr }, [a]))
+
   | Ast.EApp (Ast.EVar { txt = "Chan.new"; _ }, [proto_arg], _) ->
     lower_to_atom_k env proto_arg (fun proto' ->
       let fn_var : Tir.var = {

@@ -109,6 +109,8 @@ void   *march_html_escape_ctx_dyn(int64_t escaper_id, void *v);
 void   *march_html_hole_dyn(int64_t escaper_id, void *v);
 /* IOList.Str(s), taking ownership of [s] (march_extras.c). */
 void   *march_iolist_leaf(void *s);
+void   *march_html_render(int64_t n, const int64_t *kinds, void *const *vals);
+void   *march_iolist_to_string(void *iol);
 /* Installed by march_ctor_table_ensure: renders a heap cell by its header
  * type id, or returns NULL when the id is unknown/ambiguous.  NULL until a
  * descriptor is registered, so the WASM runtime and binaries with no erased

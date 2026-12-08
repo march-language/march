@@ -31,6 +31,8 @@ type t =
   | Html_auto_escape
   | Html_escape_ctx
   | Html_hole
+  | Html_render
+  | Iolist_to_string
   | Int_abs
   | Int_div
   | Int_div_euclid
@@ -108,6 +110,8 @@ let to_string = function
   | Html_auto_escape -> "html_auto_escape"
   | Html_escape_ctx -> "html_escape_ctx"
   | Html_hole -> "html_hole"
+  | Html_render -> "html_render"
+  | Iolist_to_string -> "iolist_to_string"
   | Int_abs -> "int_abs"
   | Int_div -> "int_div"
   | Int_div_euclid -> "int_div_euclid"
@@ -171,6 +175,8 @@ let all =
     Float_nan; Float_neg_infinity;
     Float_to_string; Get_work_pool; Html_auto_escape; Html_escape_ctx;
     Html_hole;
+    Html_render;
+    Iolist_to_string;
     String_concat_n;
     Int_abs; Int_div; Int_div_euclid; Int_max_value; Int_min_value;
     Int_div_floor; Int_mod_floor;
