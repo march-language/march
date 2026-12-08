@@ -10,7 +10,8 @@ usage:
   ws_many_client.py panic PORT N SERVER_PID
       Open N WebSockets to /ws and one to /panic.  Send a frame on /panic
       (its handler echoes it, then panics), wait, then send a frame on each
-      normal one.  Prints `ok=<k> alive=<0|1>`.
+      normal one.  Prints `ok=<k> alive=<0|1> closed=<0|1>` (closed: the
+      panicked connection got EOF).
 
 Each socket binds an explicit source port from SRC_BASE (default 2000)
 upward, skipping ports already in use, so N is not capped by the ~16k macOS
@@ -180,12 +181,21 @@ async def panic(port, n, pid):
         await echo(p, 0)                       # echoed, then the handler panics
     except Exception as e:
         print("panic conn: %r" % e, file=sys.stderr)
-    await asyncio.sleep(1.0)
+    # The server must close the panicked connection: EOF (FIN), no more frames.
+    closed = 0
+    try:
+        extra = await asyncio.wait_for(p.r.read(1), TIMEOUT)
+        closed = 1 if extra == b"" else 0
+        if not closed:
+            print("panic conn: unexpected byte %r" % extra, file=sys.stderr)
+    except Exception as e:
+        print("panic conn: no FIN: %r" % e, file=sys.stderr)
+    await asyncio.sleep(0.5)
     er = await asyncio.gather(*(echo(c, i) for i, c in enumerate(conns)), return_exceptions=True)
     ok = sum(1 for r in er if not isinstance(r, BaseException))
-    print("ok=%d alive=%d (first error: %s)" % (ok, 1 if alive(pid) else 0, first_err(er)),
-          file=sys.stderr)
-    print("ok=%d alive=%d" % (ok, 1 if alive(pid) else 0))
+    print("ok=%d alive=%d closed=%d (first error: %s)"
+          % (ok, 1 if alive(pid) else 0, closed, first_err(er)), file=sys.stderr)
+    print("ok=%d alive=%d closed=%d" % (ok, 1 if alive(pid) else 0, closed))
     for c in conns + [p]:
         c.close()
 

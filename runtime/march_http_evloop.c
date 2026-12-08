@@ -127,8 +127,18 @@ void march_ws_wake_all(void) {
 
 /* Run the closure; on the green path a panic in it ends this handler, not
  * the process: the proc's crash_jmp catches it, as for a supervised actor
- * (march_panic).  The longjmp skips the handler's releases, so what it held
- * leaks; the connection is still closed by the caller. */
+ * (march_panic).  Limits of that isolation:
+ *  - A catcher inside the handler (try_call, try_finally) still gets the
+ *    panic first; catchers are per green thread (march_proc.catch_top), so
+ *    another thread's catcher never does.  Under the --test harness
+ *    (march_test_in_test, process-global) the harness's jmp_buf wins.
+ *  - The longjmp skips the handler's releases, so what it held leaks.
+ *  - March code sees no Close frame and nothing after the handler runs:
+ *    cleanup a framework does when the handler RETURNS (a connection-count
+ *    release, a presence leave) does not happen for a panicked handler.
+ *    The socket itself is closed by the caller as usual.
+ *  - A panic in a task the handler spawned, or on the OS-thread path
+ *    (MARCH_WS_OS_THREADS=1), still exits the process. */
 static void ws_run_closure(void *ws_closure, void *ws_sock) {
     march_proc *self = march_sched_current();
     if (!self) { call_closure1(ws_closure, ws_sock); return; }
@@ -189,7 +199,9 @@ static void *ws_handler_thread(void *arg) {
      * atomic "local" refcounts so it doesn't race shared closures/constants. */
     march_rc_set_thread_concurrent(1);
 
-    /* Switch fd back to blocking — WS send/recv use blocking syscalls. */
+    /* Back to blocking, as this path always did.  Not required: WebSocket
+     * I/O sends and receives with MSG_DONTWAIT and waits in
+     * march_sched_wait_fd, which off the scheduler is a plain poll(). */
     int flags = fcntl(a->fd, F_GETFL, 0);
     if (flags >= 0) fcntl(a->fd, F_SETFL, flags & ~O_NONBLOCK);
 
@@ -582,7 +594,8 @@ static void park_pending(conn_state_t *c, void **conns, int *n) {
 }
 
 /* ── Detach a connection from the event loop without closing the fd ───── */
-/* Used for WebSocket upgrades: the fd is handed off to a blocking thread. */
+/* Used for WebSocket upgrades: the fd is handed off to its handler
+ * (march_ws_spawn_handler). */
 
 static void detach_conn(int evfd, conn_state_t *c) {
     heap_remove(c);                          /* a WebSocket is not timed here */

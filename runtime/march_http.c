@@ -2511,12 +2511,16 @@ static void *connection_thread(void *arg) {
                 if (batch_n > 0) pconn_writev(&pc, batch_iov, batch_n);
                 march_http_release_conns(done_conns, &done_n);
 
-                /* Release TCP_NOPUSH / TCP_CORK → kernel flushes. */
+                /* Release TCP_NOPUSH / TCP_CORK → kernel flushes.  Not
+                 * after a WebSocket handoff (ws_spawned): the upgrade
+                 * released it already, and the fd is the handler's now --
+                 * it may have closed it, and the number may belong to
+                 * another connection. */
 #if defined(__APPLE__) && defined(TCP_NOPUSH) && MARCH_HTTP_POOL_NOPUSH
-                if (do_cork) { int zero = 0; setsockopt(fd, IPPROTO_TCP, TCP_NOPUSH,
+                if (do_cork && !ws_spawned) { int zero = 0; setsockopt(fd, IPPROTO_TCP, TCP_NOPUSH,
                                             &zero, sizeof(zero)); }
 #elif defined(__linux__) && defined(TCP_CORK)
-                if (do_cork) { int zero = 0; setsockopt(fd, IPPROTO_TCP, TCP_CORK,
+                if (do_cork && !ws_spawned) { int zero = 0; setsockopt(fd, IPPROTO_TCP, TCP_CORK,
                                             &zero, sizeof(zero)); }
 #endif
             }

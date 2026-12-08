@@ -9,7 +9,8 @@
 # Phase 1 (scale): open N WebSockets (default 12000) at once, one echo on each.
 #   Asserts ok == N and server RSS / N < 48 KB.
 # Phase 2 (panic isolation): 100 normal WebSockets + one whose handler panics
-#   after its first frame.  Asserts all 100 still echo and the server lives.
+#   after its first frame.  Asserts all 100 still echo, the server lives, and
+#   the panicked connection is closed (EOF).
 #
 # MARCH_WS_OS_THREADS=1 is passed through to the server (the old OS-thread
 # path).  There only ok == N is asserted: that path costs ~130 KB RSS per
@@ -85,11 +86,12 @@ OUT=$(SRC_BASE=40000 python3 "$HERE/ws_many_client.py" panic "$PORT" 100 "$SERVE
 echo "$OUT"
 OK=$(echo "$OUT" | sed -n 's/.*ok=\([0-9]*\).*/\1/p' | tail -1)
 ALIVE=$(echo "$OUT" | sed -n 's/.*alive=\([0-9]*\).*/\1/p' | tail -1)
-if [ "${OK:-0}" -ne 100 ] || [ "${ALIVE:-0}" -ne 1 ]; then
+CLOSED=$(echo "$OUT" | sed -n 's/.*closed=\([0-9]*\).*/\1/p' | tail -1)
+if [ "${OK:-0}" -ne 100 ] || [ "${ALIVE:-0}" -ne 1 ] || [ "${CLOSED:-0}" -ne 1 ]; then
   if [ "$OS_THREADS" -eq 1 ]; then
     echo "NOTE: OS-thread path: a handler panic exits the process (ok=${OK:-0}/100 alive=${ALIVE:-0}); not asserted"
   else
-    echo "FAIL: after a handler panic, ok=${OK:-0}/100 alive=${ALIVE:-0}"
+    echo "FAIL: after a handler panic, ok=${OK:-0}/100 alive=${ALIVE:-0} panicked-conn-closed=${CLOSED:-0}"
     echo "--- server log (tail) ---"; tail -10 "$LOG"
     FAILED=1
   fi

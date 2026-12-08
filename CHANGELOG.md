@@ -60,7 +60,9 @@ git log is authoritative for exact commits.
   server now holds well past the old macOS cap of 9187 concurrent WebSockets (12000 tested at
   35 KB RSS per connection, down from ~90-140 KB), pool-mode workers are no longer held for a
   WebSocket's lifetime, and a panic in a WebSocket handler closes that connection instead of
-  exiting the process. `MARCH_WS_OS_THREADS=1` restores the OS-thread behaviour.
+  exiting the process (the handler's code after the panic does not run, and nothing sees a
+  Close frame, so cleanup a framework does when the handler returns is skipped).
+  `MARCH_WS_OS_THREADS=1` restores the OS-thread behaviour.
 
 - **`~H` templates render about 2.4× faster in compiled code.** Each template now becomes one
   runtime call (`march_html_render`) that sizes every run of literal text and holes up front and
