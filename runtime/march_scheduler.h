@@ -476,6 +476,12 @@ typedef struct march_proc {
      * the proc for the crash_jmp migration reason. */
     void                      *diag_ctx;
     jmp_buf                   *diag_jmp;
+    /* The innermost panic catcher (__try_call, __try_call_val, try_finally,
+     * the REPL guard) running on this green thread: a march_catch on this
+     * proc's own stack, linked to the one it is nested in; NULL when none.
+     * march_runtime.c's "Catching a panic" has the protocol.  Lives on the
+     * proc for the crash_jmp migration reason. */
+    void                      *catch_top;
     /* The source site of the panic call about to run (march_panic_site,
      * emitted by lowering right before a direct panic/todo/unreachable
      * call): a March String literal (never freed) and its line, 0 = none.
