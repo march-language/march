@@ -51,6 +51,16 @@ git log is authoritative for exact commits.
   event loop also no longer keeps a read buffer grown for a large upload once the request
   is served.
 
+- **The scheduler's pid table no longer grows with every proc ever spawned.** It was one array
+  indexed by pid; pids are never reused, so it doubled with the highest pid and kept every
+  superseded copy, about 16 bytes per spawn for the life of the process. A server that spawns a
+  task per request (each checkout from depot's `Pool` runs one) grew without bound. The table is
+  now a directory of 512-pid chunks, and a chunk is freed once its procs are gone, so it tracks the
+  procs alive. Walks over it (idle detection, hot-reload stops) now skip empty ranges.
+- **`run_until_idle()` waits for a proc a timer is waking.** Between a timer firing and the wake
+  it delivers, the parked proc looked idle with no timer pending, so `run_until_idle()` could
+  return before, for instance, a supervisor's delayed restart had run (about 1 run in 100 under
+  load, after a kill).
 - **An HTTP server no longer holds a scheduler thread for its whole life.** The thread-pool
   server's accept loop sat in `select()` on the main green thread, and the event-loop server
   waited for its threads with `pthread_join` there. Either way one scheduler thread was gone for

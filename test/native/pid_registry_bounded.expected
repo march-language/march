@@ -1,0 +1,2 @@
+registry bounded after 200k tasks: true
+long-lived actor still reachable: true
