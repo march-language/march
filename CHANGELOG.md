@@ -51,6 +51,13 @@ git log is authoritative for exact commits.
   Nodes need one restart on a base built by this toolchain before they accept its hot patches;
   forge's preflight refuses the deploy with that advice until then.
 
+### Documentation
+
+- **Hot code reload: new functions, and what still needs a restart.** `docs/hot-code-reload.md`
+  gains "Functions new since the last restart" and "What still needs a restart", and its limitations
+  list now covers private copies in earlier images, one-host pools, and `--no-new-slots` on the
+  cluster backend.
+
 ### Fixed
 
 - **`forge fix` no longer writes a capture set that rejects every caller of a callback with three

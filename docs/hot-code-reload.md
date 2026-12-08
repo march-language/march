@@ -61,6 +61,7 @@ need to drain traffic before a routine code push. Some edge cases are still open
 - [Sequenced releases: no replayed requests](#sequenced-releases-no-replayed-requests)
 - [Artifact integrity: the signature covers the bytes](#artifact-integrity-the-signature-covers-the-bytes)
 - [Restart durability](#restart-durability)
+- [What still needs a restart](#what-still-needs-a-restart)
 
 - [See also](#see-also)
 
@@ -77,6 +78,7 @@ connections, sessions in flight, and the warm process.
 | A function body, an actor handler, a nested module's function | Hot patch of just that function |
 | An actor's state shape | Hot patch plus a `migrate_state`, written or derived (no `@compat` policy waives it) |
 | An actor's message type | Hot patch plus a `migrate_msg`, or old-format messages are dropped and counted; a message several such changes old goes through each deploy's `migrate_msg` in order |
+| A function that is new since the server's last restart | Hot patch: the server gives it a dispatch slot at deploy ([below](#functions-new-since-the-last-restart)) |
 | A function's signature | Hot patch; every caller must be in the same batch, unless the server supports epoch-tagged dispatch |
 | A protocol a `choose` branch was added to | Hot patch, receivers of the choice before its chooser |
 | `main`, a topology hook, generated protocol code, the standard library, the runtime | A restart; `forge deploy` plans it for you |
@@ -345,7 +347,8 @@ unit, and waits for the node's reload server before the next host; the signed to
 goes last. What was deployed is kept in `.forge/deploy/<env>/` and is what the next
 plan compares against.
 
-A hot patch can only replace **dispatch slots**. With the entry module as the prefix
+A hot patch replaces **dispatch slots**, and can add new ones (see
+[Functions new since the last restart](#functions-new-since-the-last-restart)). With the entry module as the prefix
 (what forge passes), these are every function you write in the entry file: its
 top-level functions, the functions of its nested modules (`Back.serve_one`), and your
 actors' dispatch functions; plus anything under an explicit `[hot-reload]
@@ -371,14 +374,72 @@ boundary:
   loaded them from, not by name, so an actor of yours named like a stdlib one, or
   declared in a file named like a stdlib file, keeps its slot.
 
-A change the running base cannot swap (a function with no slot and no changed caller
-that has one) is planned as a restart, and the plan says which functions. A one-line
+A change the running base cannot swap is planned as a restart, and the plan says why;
+the causes are listed in [What still needs a restart](#what-still-needs-a-restart). A one-line
 edit flags only the function it is in: the names the compiler numbers (`$lam12`,
 `$jp7`) are renumbered by any edit, but a function's hot-reload identity does not see
 those numbers, so the functions that merely refer to one are not "changed".
 
 The `[[hot-reload.env]]` fleet table below and `forge deploy hot --env <name>` keep
 working for a project without a topology.
+
+### Functions new since the last restart
+
+A function you add after a node started has no dispatch slot in the running binary.
+`forge deploy hot` and `forge deploy` register one for it as part of the deploy: the
+server adds the name to its dispatch table, the patch's calls are re-resolved to the new
+slot, and no restart is needed. forge prints what it registers, and redeploys the
+running slots that reach the function through code that has no slot of its own (an
+unslotted helper), so they call the new function too:
+
+```
+registering 3 new function(s): Back.retry, Back.backoff, Back.jitter
+```
+
+Rules the server enforces (the operator's signature covers all of them):
+
+- Only a signed `ACTIVATE7` request registers a name, and only a name the patch itself
+  declares in its slot table; a patch cannot create a slot for a standard-library
+  function or a program entry. Any other verb naming an unknown function is still
+  refused (`ERR unknown_name`).
+- A new function has no earlier state or messages, so a migration flag on it is refused
+  (`ERR bad_migrate <name>`), and so is a batch naming the same new function twice
+  (`ERR duplicate_name <name>`).
+- A registered function's first version runs from the epoch it was deployed at in every
+  view (`EPOCHS`, `WHICH`, `SOURCE`, the trace), and `VERSIONS` shows its baseline as
+  `baseline (none)`. `Recon.which` reports a `baseline_hash` of `null` for it.
+- A batch holds at most 256 functions, registrations and the callers redeployed with
+  them included. forge refuses a larger deploy before anything is sent
+  (`this deploy activates 300 functions; one batch holds 256.`), and `forge deploy --plan`
+  plans a restart for it. When switching to `--no-new-slots` would make it fit, the message
+  says so.
+- The table grows in chunks of 1024 slots, up to 1,048,576 ids in all; a slot is about
+  0.72 KiB. A full table, or one that cannot allocate, refuses the whole batch and
+  changes nothing: `ERR slot_limit <used> <max>` or `ERR slot_alloc`. All four refusals
+  pass through `COMMIT_BATCH` unchanged.
+- The `SLOTS` request answers one line, with no `END`:
+  `SLOTS base:412 added:37 max:1048164 slot_bytes:744 images:90` (`images` counts the
+  distinct patch images the server has loaded and committed). `forge hot-reload status`
+  prints it under "Patch stack:" as `Slots: 412 base, 37 added; 90 patch images mapped`; an
+  older server's `ERR unknown_command` just shows no line. The cluster backend's status
+  has no slot line.
+- A node's registrations are persisted with the patch stack and replayed in order at
+  restart ([Restart durability](#restart-durability)).
+
+`forge deploy hot --no-new-slots` (also on `forge deploy`) forces the older carrier path:
+a new function is not registered and ships only inside its callers' patches. Forge also
+uses the carrier path by itself for a legacy manifest, under `--no-cap-gate` (neither
+sends `ACTIVATE7`), and for a name the patch's slot table does not declare. On the ssh
+path, when a node answers `ERR slot_limit` or `ERR slot_alloc` forge prints why and
+retries that node once on the carrier path:
+
+```
+node back-1 cannot register Back.retry: all 1048576 function slots are in use. Nothing was changed. Retrying without new slots (the function ships inside its callers); run forge deploy --compact --env prod to free them.
+```
+
+Hot-reload ABI 6 introduced this. A patch built by this toolchain does not load into an
+older runtime, and an older forge cannot deploy to this one; both are refused with the
+usual "restart on a current base build" advice.
 
 ### Through the in-cluster control plane
 
@@ -469,6 +530,13 @@ further one is answered `ERR busy`) and closes one that sends nothing for
 before it is read. Candidates must run the same control-plane code: an older candidate
 does not speak the handshake, so its copies to a newer one, and the newer one's to it,
 are refused until both are upgraded.
+
+**New functions through the control plane.** forge runs the deploy once against a recorder
+and relays the signed lines to every node, so there is no per-node retry. A node that
+answers `ERR slot_limit` or `ERR slot_alloc` fails its release step and the release halts
+with `Redeploy with --no-new-slots, or run forge deploy --compact --env prod.` Nothing was
+changed on that node. forge's idea of which functions are slots is the union over the
+nodes, so nodes of one build are assumed to hold the same patch stack.
 
 `forge test --upgrade-from` deploys through the control plane too when the topology has a
 `[control]` section, and `forge run --processes` gives each local process its own control
@@ -1595,6 +1663,7 @@ At start, before `march_reload_server_start` returns, the server replays it:
 - Each entry's **signature is verified again** from the stored signed line with the key baked into the binary.
 - An invalid entry (bad signature, missing artifact, unknown function) is audited (`"type":"restore"`, `"result":"err_restore_sig"` and so on). Its **whole deploy batch and every later batch are refused**: a later migration may depend on the missing version. The server retains the verified prefix, or the base build if no complete batch precedes the failure. A malformed stack line prevents all replay because its batch dependencies cannot be established.
 - An `ACTIVATE7` entry's artifact must **still hash to its signed digest** (`err_restore_digest` otherwise), and is loaded through the same verified copy as a live deploy, so bytes replaced in the CAS while the node was down are not replayed. An entry written before `ACTIVATE7` has no signed digest to check its bytes against: it is replayed only where such a line would still be accepted live (no release held, no `MARCH_HCR_REQUIRE_RELEASE`), and refused otherwise (`err_restore_no_digest`), stopping replay at that batch.
+- A function a signed `ACTIVATE7` entry registered is registered again, in order, when its batch replays, so its slot exists before any later batch that calls it. A batch that cannot register because the table is full or out of memory is audited (`err_restore_slot_limit` / `err_restore_slot_alloc`) and is dropped with every later batch, as for any refused entry.
 - Every complete deploy batch is republished in its original order, including signed migration flags and the helper functions that migrations may call. This preserves multi-hop state conversions for actors initialized by the base program after restart. Successfully replayed history remains in the rewritten stack; a refused suffix is removed. If bounded version or epoch capacity cannot retain that history, startup exits with an explicit full-release/restart diagnostic instead of dropping migrations or continuing on an incomplete chain.
 - A **different build** on the same socket (its baseline digest differs) does not replay the stack: patches of one build are not patches of another. The file is set aside as `state.base-changed`.
 - `MARCH_HCR_NO_REPLAY=1` starts from the base binary and sets the stack aside as `state.no-replay`: the escape hatch for a patch that breaks the boot.
@@ -1613,7 +1682,38 @@ RESTORED entries:1 skipped:0 mode:replayed stack:1 manifest:<hex> topology:<hex>
 Patch stack: 3 persisted patches over 2 deploys (2 functions), 1 artifact, 1.2 MiB in the CAS
 ```
 
+`forge hot-reload status` also prints the slot table's fill (`Slots: 412 base, 37 added; 90 patch images mapped`, from the `SLOTS` request). `forge deploy` rebuilds a build's base image by itself when a node's added slots reach 90% of the room for them (`added * 10 >= max * 9`), with the reason `the slot table is nearly full`; the restart folds every added slot into the new base table. The check runs inside a `forge deploy` run on the ssh backend; the cluster backend reports no slot usage, so it never triggers there.
+
 When it grows long, `forge deploy --compact --env <env>` rebuilds each build's base image from the current version, restarts its hosts onto it (the new base build makes the server set the old stack aside) and removes what was set aside; each node then reports an empty stack. With `[hot-reload] compact_after = N` in `forge.toml`, `forge deploy` does this by itself for a build whose nodes report a stack longer than `N`.
+
+---
+
+## What still needs a restart
+
+A hot deploy covers ordinary code changes, including new functions. These still need a
+restart; `forge deploy --plan` names the one that applies.
+
+| Cause | Why |
+|---|---|
+| `main`, or a topology start hook, changed | The root frame cannot be swapped; a hook runs once, at start |
+| Standard library, toolchain, C runtime, HCR ABI or target changed | A different base image |
+| Generated protocol endpoint code, or the control-plane wiring, changed | A session must finish on its endpoint code, and the control plane runs the deploy |
+| A parameter's borrow mode changed, or a reflected function's body changed | Running callers were compiled against the old borrow mode, and a reflected body is part of its callers' proofs |
+| A placement change classed `Needs_restart`, a new pool, or a changed process layout | That pool restarts |
+| A changed function with no dispatch slot and no changed caller that has one | Nothing running can reach the new body. A function new since the last restart is not in this row, unless `--no-new-slots` is given: it registers a slot |
+| A deploy that activates more than 256 functions | One batch holds 256 |
+| The patch stack is longer than `compact_after`, or the slot table is nearly full | Compaction rebuilds the base image |
+| Replay cannot retain the stack within the version and epoch bounds | The node exits at start with a diagnostic |
+
+Not a restart, but not unbounded: a deploy that needs a fourth live version of a function
+or a ninth pinned epoch waits. There is no hard drain deadline by default
+(`MARCH_HCR_HARD_DRAIN_MS` is 0), a hard deadline kills the actors still on the old code, and
+forge gives up after `MARCH_DEPLOY_WAIT_S` (600 s).
+
+A restart keeps the service up only when the pool has two or more hosts, the deploy uses
+the default rolling strategy (not `simultaneous`), and it runs on the ssh backend (the
+cluster backend prints `NEEDS SSH` for a restart step). A restart also loses in-memory
+actor state.
 
 ---
 
@@ -1637,6 +1737,29 @@ These are still open:
 - **Sandboxed reload writes need `IO.FileWrite`.** Without it, the compiler warns
   and the sandbox rejects artifact and persistence writes. Read-only observation
   remains available.
+- **Code from an earlier image keeps a private copy of a function registered later.** A
+  closure an earlier patch built and that is still held (in actor state, a Vault, a timer),
+  and an actor it spawned while the function had no slot (its dispatch id was read as 0 and
+  is kept), keep calling that image's own copy. They reach the new slot after the next
+  restart. Redeploying callers updates slotted callers only.
+- **A one-host pool, or a restart, has downtime and loses actor state.** See
+  [What still needs a restart](#what-still-needs-a-restart).
+- **On a single server without `topology.toml`, the `--compact` advice may not apply.**
+  `forge deploy` refuses a project with no topology ("for a single server use `forge deploy
+  hot`"), so `forge deploy --compact` cannot run there. After `ERR slot_limit` forge's
+  carrier-path retry still delivers the deploy; to free the added slots restart the
+  server onto a freshly built base image yourself. Nothing compacts automatically on this
+  path, because the near-full check lives in `forge deploy`.
+- **The cluster backend with `--no-new-slots` can strand callers (reasoned, not tested).** The
+  recorder answers from the last deployed manifest, so after a `--no-new-slots` release of a
+  build that added `Back.tag`, a later release without the flag sees `Back.tag` as an
+  existing slot and sends `ACTIVATE7` for it. The server registers it, but forge does not
+  redeploy the callers that carried it in the earlier carrier images, and those keep their
+  stale private copy until a restart. Use `--no-new-slots` consistently across a run of
+  releases, or compact first.
+- **The control-plane view of slots is the union over the nodes.** If one node of a build
+  lacks a slot the others have (it replayed a shorter stack), it registers the function when
+  next activated, but forge does not redeploy that node's callers.
 - **Old patch images stay mapped.** A reclaimed version's `.so` is never unloaded, so a
   long-lived node keeps one mapped image per deploy until it restarts.
   ([todo](https://github.com/march-language/march/blob/main/specs/todos/2026-10-13-hcr-unload-unreachable-patch-images.md))
