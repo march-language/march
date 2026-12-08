@@ -18103,29 +18103,73 @@ static void logvalue_scalar_str(void *lv, char *buf, size_t cap) {
     }
 }
 
-static void logvalue_print(void *lv) {
+/* A log line under construction.  The no-appender fallback formats the
+ * whole line here and hands it to stderr in ONE fwrite: stderr is
+ * unbuffered, so the old per-piece fputc/fwrite/fputs calls cost one
+ * write(2) each -- about eight per line, all under march_logger_mutex.
+ * Profiling a Bastion app (2026-12) put ~87% of a plaintext request's CPU
+ * in those writes.  One write per line also keeps concurrent lines from
+ * interleaving mid-line. */
+typedef struct {
+    char  *p;
+    size_t len, cap;
+    char   inl[512];
+} logger_line;
+
+static void logger_line_init(logger_line *b) {
+    b->p = b->inl; b->len = 0; b->cap = sizeof b->inl;
+}
+
+static void logger_line_put(logger_line *b, const char *s, size_t n) {
+    if (b->len + n > b->cap) {
+        size_t cap = b->cap * 2;
+        while (cap < b->len + n) cap *= 2;
+        char *np = malloc(cap);
+        if (!np) return;                      /* drop the piece, keep the line */
+        memcpy(np, b->p, b->len);
+        if (b->p != b->inl) free(b->p);
+        b->p = np; b->cap = cap;
+    }
+    memcpy(b->p + b->len, s, n);
+    b->len += n;
+}
+
+static void logger_line_puts(logger_line *b, const char *s) {
+    logger_line_put(b, s, strlen(s));
+}
+
+/* A March String (heap or SSO immediate). */
+static void logger_line_str(logger_line *b, void *s) {
+    char sso[MARCH_SSO_MAX + 1];
+    logger_line_put(b, march_str_data(s, sso), (size_t)march_str_len(s));
+}
+
+static void logger_line_emit(logger_line *b) {
+    fwrite(b->p, 1, b->len, stderr);
+    if (b->p != b->inl) free(b->p);
+}
+
+static void logvalue_print(logger_line *b, void *lv) {
     if (IS_HEAP_PTR(lv) && *(int32_t *)((char *)lv + 8) == 0) {   /* LStr */
-        march_string *ms = *(march_string **)((char *)lv + 16);
-        fwrite(ms->data, 1, (size_t)ms->len, stderr);
+        logger_line_str(b, *(void **)((char *)lv + 16));
         return;
     }
     char buf[64];
     logvalue_scalar_str(lv, buf, sizeof buf);
-    fputs(buf, stderr);
+    logger_line_puts(b, buf);
 }
 
-static void logger_v2_print_fields(void *lst) {
+static void logger_v2_print_fields(logger_line *b, void *lst) {
     int first = 1;
     while (*(int32_t *)((char *)lst + 8) != 0) {
         void *field = *(void **)((char *)lst + 16);
         lst         = *(void **)((char *)lst + 24);
         void *k = *(void **)((char *)field + 16);
         void *v = *(void **)((char *)field + 24);
-        if (!first) fputs(", ", stderr);
-        march_string *ks = (march_string *)k;
-        fwrite(ks->data, 1, (size_t)ks->len, stderr);
-        fputc('=', stderr);
-        logvalue_print(v);
+        if (!first) logger_line_put(b, ", ", 2);
+        logger_line_str(b, k);
+        logger_line_put(b, "=", 1);
+        logvalue_print(b, v);
         first = 0;
     }
 }
@@ -18358,19 +18402,22 @@ void *march_logger_dispatch(void *level_str, void *msg, void *module_name, void 
     int64_t n = 0;
     for (logger_appender *e = logger_appenders; e; e = e->next) n++;
     if (n == 0) {
-        march_string *ls = (march_string *)level_str;
-        march_string *ms = (march_string *)msg;
-        fputc('[', stderr);
-        fwrite(ls->data, 1, (size_t)ls->len, stderr);
-        fputs("] ", stderr);
-        fwrite(ms->data, 1, (size_t)ms->len, stderr);
-        if (fields && *(int32_t *)((char *)fields + 8) != 0) {
-            fputs(" {", stderr);
-            logger_v2_print_fields(fields);
-            fputc('}', stderr);
-        }
-        fputc('\n', stderr);
+        /* The arguments are borrowed from the caller, so formatting needs
+         * no lock: the mutex guards only the appender list. */
         pthread_mutex_unlock(&march_logger_mutex);
+        logger_line b;
+        logger_line_init(&b);
+        logger_line_put(&b, "[", 1);
+        logger_line_str(&b, level_str);
+        logger_line_put(&b, "] ", 2);
+        logger_line_str(&b, msg);
+        if (fields && *(int32_t *)((char *)fields + 8) != 0) {
+            logger_line_put(&b, " {", 2);
+            logger_v2_print_fields(&b, fields);
+            logger_line_put(&b, "}", 1);
+        }
+        logger_line_put(&b, "\n", 1);
+        logger_line_emit(&b);
         return NULL;
     }
     /* Snapshot: each callback gets its own reference, which its call
