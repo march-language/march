@@ -214,6 +214,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **A log line with no appender registered is one write, not about eight.** The stderr fallback
+  (`[LEVEL] msg {k=v, ...}`) used to reach unbuffered stderr one piece at a time — every `fputc`,
+  `fwrite` and `fputs` its own `write(2)` — while holding the logger mutex. The line is now built in a
+  buffer outside the mutex and written in one `fwrite`, so concurrent lines can no longer interleave
+  mid-line either. Output is byte-for-byte unchanged. In a Bastion app, whose default pipeline logs
+  every request, this cut CPU per plaintext request from about 58 µs to 14 µs (19.5k → 78k requests/s
+  on one core, macOS arm64).
+
 - **`forge publish` and `forge retire` read the key that `forge login` stored, and honour
   `FORGE_TOKEN` only in CI** (`CI` or `GITHUB_ACTIONS` set to `true`/`1`). Outside CI an exported
   `FORGE_TOKEN` is ignored with a warning to remove it, because every program you run, coding
