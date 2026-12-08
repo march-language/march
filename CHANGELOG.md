@@ -56,6 +56,17 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`~H` templates render about 2.4× faster in compiled code.** Each template now becomes one
+  runtime call (`march_html_render`) that sizes every run of literal text and holes up front and
+  writes it into a single String, instead of a leaf, cons cell and temporary String per part; a
+  nested IOList hole is linked in, not copied. HTML/attribute escaping is a SIMD scan plus
+  branchless table writes (NEON on arm64, SSE2 on x86-64), and a hole needing no escaping is shared
+  rather than copied. `IOList.to_string` is native too and takes ownership of the tree, freeing it
+  iteratively, so 100k-deep `append` chains still flatten without overflowing the stack. Output is
+  byte-for-byte unchanged and the interpreter and JS backends are untouched. In a Bastion app, a
+  50-row escaped fortunes page fell from 36.7 to 15.4 µs of server CPU per request (macOS arm64,
+  one core, `wrk` pipelined ×16).
+
 - **`forge deploy --plan` treats a new function as a hot patch.** A new slot function with no
   slotted caller no longer forces a restart (its `added:` line reads `registered at deploy`;
   an added function without a dispatch slot is listed apart, as shipping inside its callers);

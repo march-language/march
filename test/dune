@@ -16596,3 +16596,35 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (deps native_pid_registry_bounded.out native/pid_registry_bounded.expected)
  (action (diff native/pid_registry_bounded.expected native_pid_registry_bounded.out)))
+
+; ── ~H native render path: stress parity (html_render / iolist_to_string) ──
+; The native lowering renders a whole ~H template in one call
+; (march_html_render) and flattens IOLists in C (march_iolist_to_string).
+; Covers specials on 16-byte SIMD chunk edges, attribute context, Int
+; extremes, nested and erased holes, more holes than the inline segment
+; buffer, and 100k-deep append chains in both directions: to_string owns and
+; releases the tree iteratively, where a borrowed builtin left the recursive
+; synthesized drop to overflow the stack. .expected is the interpreter's.
+(rule
+ (targets native_h_render_stress native_h_render_stress.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c)
+       (file ../runtime/march_ctx_escape.h) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file native/h_render_stress.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_h_render_stress
+        native/h_render_stress.march)
+   (with-stdout-to native_h_render_stress.out
+        (system "./native_h_render_stress")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/h_render_stress.expected native_h_render_stress.out)))

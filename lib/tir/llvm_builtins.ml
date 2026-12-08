@@ -181,6 +181,13 @@ let builtins : builtin list = [
     in_is_builtin = false; declare_sig = Some "declare ptr  @march_html_escape_ctx(i64 %id, ptr %v)" };
   { march_name = "html_hole"; c_name = Some "march_html_hole_dyn"; ret_ty = Some (Tir.TCon ("IOList", []));
     in_is_builtin = false; declare_sig = Some "declare ptr  @march_html_hole_dyn(i64 %id, ptr %v)" };
+  (* Variadic at the TIR level (the native lowering of a whole ~H template,
+     Lower_expr); at the ABI level (count, kinds, values), spread into stack
+     arrays by Llvm_emit_html.emit_html_render. *)
+  { march_name = "iolist_to_string"; c_name = Some "march_iolist_to_string"; ret_ty = Some Tir.TString;
+    in_is_builtin = false; declare_sig = Some "declare ptr  @march_iolist_to_string(ptr %iol)" };
+  { march_name = "html_render"; c_name = Some "march_html_render"; ret_ty = Some (Tir.TCon ("IOList", []));
+    in_is_builtin = false; declare_sig = Some "declare ptr  @march_html_render(i64 %n, ptr %kinds, ptr %vals)" };
   { march_name = "record_keys"; c_name = Some "march_record_keys"; ret_ty = Some (Tir.TCon ("List", [Tir.TString]));
     in_is_builtin = false; declare_sig = Some "declare ptr  @march_record_keys(ptr %rec)" };
   { march_name = "record_values"; c_name = Some "march_record_values"; ret_ty = Some (Tir.TCon ("List", [Tir.TVar "_"]));
@@ -1656,6 +1663,8 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PDeclare "march_html_auto_escape_dyn";
   PDeclare "march_html_escape_ctx_dyn";
   PDeclare "march_html_hole_dyn";
+  PDeclare "march_html_render";
+  PDeclare "march_iolist_to_string";
   PDeclare "march_iolist_leaf";
   PDeclare "march_value_to_string_repr";
   PDeclare "march_record_shape_intern";

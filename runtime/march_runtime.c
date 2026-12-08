@@ -1415,10 +1415,31 @@ void *march_string_lit_static(const char *utf8, int64_t len, void **cell) {
     return winner;
 }
 
+/* Two digits per step from a 200-byte pair table, written straight into the
+ * result.  Until 2026-12 this was snprintf("%lld"), which takes the locale
+ * lock on every call -- 7% of a 50-row ~H page. */
+static const char march_dec_pairs[201] =
+    "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+    "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+
 void *march_int_to_string(int64_t n) {
-    char buf[32];
-    int len = snprintf(buf, sizeof(buf), "%lld", (long long)n);
-    return march_string_lit(buf, len);
+    uint64_t u = n < 0 ? (uint64_t)0 - (uint64_t)n : (uint64_t)n;
+    char tmp[24];
+    char *e = tmp + sizeof tmp, *p = e;
+    while (u >= 100) {
+        unsigned r = (unsigned)(u % 100);
+        u /= 100;
+        p -= 2; memcpy(p, march_dec_pairs + 2 * r, 2);
+    }
+    if (u >= 10) { p -= 2; memcpy(p, march_dec_pairs + 2 * u, 2); }
+    else         { *--p = (char)('0' + u); }
+    if (n < 0) *--p = '-';
+    int64_t len = (int64_t)(e - p);
+    march_string *s = march_string_alloc(len);
+    memcpy(s->data, p, (size_t)len);
+    s->data[len] = '\0';
+    return s;
 }
 
 /* Byte-for-byte reproduce the interpreter's OCaml `string_of_float`

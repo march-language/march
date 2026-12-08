@@ -311,3 +311,69 @@ let emit_html_hole_dynamic ~emit_atom ctx (idx : Tir.atom) (a : Tir.atom)
   let r = fresh ctx "holed" in
   emit ctx (Printf.sprintf "%s = call ptr @march_iolist_leaf(ptr %s)" r s);
   ("ptr", r)
+
+(** Body of the `html_render` arm: a whole `~H` template in one runtime call
+    (march_html_render), the native lowering of [IOList.html_template] in
+    [Lower_expr].  The arguments come in (code, value) pairs: code -1 is a
+    literal chunk, -2 an injected fragment (island SSR, CSRF token), and a
+    code >= 0 a hole with that escaper id.
+
+    Each part is passed raw when the runtime can finish it without help -- a
+    literal, a String to escape, an Int in a context where digits need no
+    escaping, a nested IOList in HTML context (linked in, as
+    [emit_html_hole_static] does), an erased value (decided at run time, as
+    march_html_hole_dyn decides).  Everything else goes through
+    [emit_html_escape_ctx_static] exactly as a lone hole would, so the trust
+    and escaping decisions stay in one place, and the escaped String it
+    returns is released after the call.  Every value is borrowed
+    (Borrow.all_args_borrowed_builtins). *)
+let emit_html_render ~emit_atom ctx (args : Tir.atom list) : string * string =
+  let hr_lit = 1 lsl 16 and hr_iolist = 2 lsl 16 and hr_int = 3 lsl 16
+  and hr_str = 4 lsl 16 and hr_verb = 5 lsl 16 and hr_dyn = 6 lsl 16 in
+  let rec pairs = function
+    | Tir.ALit (March_ast.Ast.LitInt code) :: v :: rest -> (code, v) :: pairs rest
+    | [] -> []
+    | _ -> failwith "LLVM emit: html_render expects (code, value) pairs"
+  in
+  let ps = pairs args in
+  let n = List.length ps in
+  let ks = fresh ctx "hrk" and vs = fresh ctx "hrv" in
+  emit ctx (Printf.sprintf "%s = alloca [%d x i64]" ks n);
+  emit ctx (Printf.sprintf "%s = alloca [%d x ptr]" vs n);
+  let owned = ref [] in
+  List.iteri (fun i (code, a) ->
+    let as_ptr () = let (t, v) = emit_atom ctx a in coerce ctx t v "ptr" in
+    let kind, v =
+      if code = -1 then (hr_lit, as_ptr ())
+      else if code = -2 then
+        (match atom_tir_ty a with
+         | Tir.TCon ("IOList", _) -> (hr_iolist, as_ptr ())
+         | _ -> (hr_verb, as_ptr ()))
+      else
+        match atom_tir_ty a with
+        | Tir.TCon ("IOList", _) when code = 0 -> (hr_iolist, as_ptr ())
+        | Tir.TVar _ when ctx.shape_meta ->
+          let p = as_ptr () in
+          Llvm_ctor_desc.emit_ensure ctx;
+          (hr_dyn lor code, p)
+        | Tir.TString -> (hr_str lor code, as_ptr ())
+        | Tir.TInt when code = 0 || code = 1 || code = 6 ->
+          let (t, v) = emit_atom ctx a in
+          let iv = coerce ctx t v "i64" in
+          let p = fresh ctx "hrint" in
+          emit ctx (Printf.sprintf "%s = inttoptr i64 %s to ptr" p iv);
+          (hr_int lor code, p)
+        | _ ->
+          let (_, s) = emit_html_escape_ctx_static ~emit_atom ctx code a in
+          owned := s :: !owned;
+          (hr_verb, s)
+    in
+    let kslot = fresh ctx "hrks" and vslot = fresh ctx "hrvs" in
+    emit ctx (Printf.sprintf "%s = getelementptr [%d x i64], ptr %s, i64 0, i64 %d" kslot n ks i);
+    emit ctx (Printf.sprintf "store i64 %d, ptr %s" kind kslot);
+    emit ctx (Printf.sprintf "%s = getelementptr [%d x ptr], ptr %s, i64 0, i64 %d" vslot n vs i);
+    emit ctx (Printf.sprintf "store ptr %s, ptr %s" v vslot)) ps;
+  let r = fresh ctx "hr" in
+  emit ctx (Printf.sprintf "%s = call ptr @march_html_render(i64 %d, ptr %s, ptr %s)" r n ks vs);
+  List.iter (fun s -> emit_decrc ctx s) !owned;
+  ("ptr", r)

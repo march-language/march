@@ -48,6 +48,14 @@ let _fn_counter = ref 0
 let _module_counter = ref 0
 let _in_fn_body = ref false
 
+(* Lower a whole `~H` template ([IOList.html_template] applied to the literal
+   part list the desugar builds) to one [html_render] call, rendered by
+   march_html_render into a single String per run of parts.  Only the native
+   backend has that runtime function, so the native compile path turns this on
+   (bin/main.ml) and every other consumer of the lowering -- the JS backend --
+   keeps the plain call. *)
+let html_render_native = ref false
+
 let fresh_name (prefix : string) : string =
   if !_in_fn_body then begin
     incr _fn_counter;

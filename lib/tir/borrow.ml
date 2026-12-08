@@ -332,6 +332,12 @@ let extern_borrow_table : (string * bool list) list = [
      back (a nested IOList partial in HTML context) takes its own reference
      to it (Llvm_emit_html.emit_html_hole_static, march_html_hole_dyn). *)
   ("html_hole",            [true; true]);
+  (* OWNED: march_iolist_to_string releases the tree itself, iteratively,
+     after copying it.  Borrowed, the caller's synthesized IOList drop ran
+     afterwards and recursed once per tree level, overflowing the native
+     stack on a long `append(acc, x)` chain (the stdlib to_string it
+     replaces consumed the tree level by level). *)
+  ("iolist_to_string",     [false]);
   ("string_chars",         [true]);
   ("string_from_chars",    [true]);
   (* march_tcp_send_all (march_http.c) writes the String's bytes to the
@@ -664,7 +670,7 @@ let extern_borrow_table : (string * bool list) list = [
     those arguments and emit no drop for them.  For [string_concat_n], whose C
     implementation borrows all its parts, that leaks every operand past the
     third. *)
-let all_args_borrowed_builtins = [ "string_concat_n" ]
+let all_args_borrowed_builtins = [ "string_concat_n"; "html_render" ]
 
 let ends_with ~(suffix : string) (s : string) : bool =
   let sl = String.length suffix and n = String.length s in

@@ -278,6 +278,8 @@ native_h_css_url_context: coverage audit (user + stdlib): 391 enforced, 0 inert 
 native_h_css_url_context: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_h_escape_ctx_builtin: coverage audit (user + stdlib): 391 enforced, 0 inert (warned), 0 unenforced
 native_h_escape_ctx_builtin: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_h_render_stress: coverage audit (user + stdlib): 391 enforced, 0 inert (warned), 0 unenforced
+native_h_render_stress: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_h_sigil_adt_interp: coverage audit (user + stdlib): 391 enforced, 0 inert (warned), 0 unenforced
 native_h_sigil_adt_interp: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_h_sigil_hole_leak_probe: coverage audit (user + stdlib): 391 enforced, 0 inert (warned), 0 unenforced

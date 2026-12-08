@@ -1,0 +1,45 @@
+mod HRenderStress do
+  needs IO.Console
+
+  pfn chain(i : Int, n : Int, acc : IOList) : IOList do
+    match i > n do
+    true  -> acc
+    false -> chain(i + 1, n, IOList.append(acc, ~H"<b>${i}</b>"))
+    end
+  end
+
+  pfn rchain(i : Int, n : Int, acc : IOList) : IOList do
+    match i > n do
+    true  -> acc
+    false -> rchain(i + 1, n, IOList.append(~H"<i>${i}</i>", acc))
+    end
+  end
+
+  pfn show_any(x : a) : IOList do
+    ~H"<p>${x}</p>"
+  end
+
+  fn main() : Unit needs IO.Console do
+    let edge = "0123456789abcde<0123456789abcd\"&0123456789abcdef'`>"
+    let long = String.repeat("a&b<c>d\"e'f`g", 40)
+    let empty = ""
+    let tiny = "<"
+    let sso = "a&b"
+    println(IOList.to_string(~H"""<div title="${edge}" data-x='${long}'>${edge}|${long}|${empty}|${tiny}|${sso}</div>"""))
+    println(IOList.to_string(~H"""<a href="${tiny}">${0}${-1}${4611686018427387903}${-4611686018427387903 - 1}${123456789}</a>"""))
+    let inner = ~H"<em>${tiny}</em>"
+    println(IOList.to_string(~H"""<x>${inner}${inner}${empty}${inner}</x>"""))
+    println(IOList.to_string(~H"""${empty}"""))
+    println(IOList.to_string(~H"""${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${sso}${inner}${sso}"""))
+    println(IOList.to_string(show_any(edge)))
+    println(IOList.to_string(show_any(42)))
+    println(IOList.to_string(show_any(inner)))
+    let big = IOList.to_string(chain(1, 100000, IOList.empty()))
+    println(int_to_string(String.byte_size(big)))
+    println(String.slice(big, 0, 40))
+    let rbig = IOList.to_string(rchain(1, 100000, IOList.empty()))
+    println(int_to_string(String.byte_size(rbig)))
+    println(String.slice(rbig, 0, 40))
+    ()
+  end
+end
