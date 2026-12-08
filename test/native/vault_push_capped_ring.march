@@ -1,0 +1,131 @@
+-- Vault.push_capped keeps its entry in a ring on the C side (O(1) per push),
+-- while every other operation still sees a List. This checks that the list a
+-- reader gets is right after each kind of switch between the two forms, that
+-- nothing leaks or is over-released (records and Floats as elements), and that
+-- a large bounded buffer stays cheap: 200,000 pushes into a 50,000-element cap
+-- used to rebuild the whole list on every push (about 10^10 cell copies),
+-- which this test's timeout would not survive.
+mod Main do
+  needs IO
+  needs IO.Console
+  needs IO.Mut
+
+  type Rec = { name : String, tags : List(String) }
+
+  pfn show(xs : List(Int)) : String do
+    "[" ++ String.join(List.map(xs, fn x -> int_to_string(x)), ",") ++ "]"
+  end
+
+  pfn got(t : Vault(List(Int)), k : String) : String do
+    match Vault.get(t, k) do
+      Some(xs) -> show(xs)
+      None -> "none"
+    end
+  end
+
+  pfn pushes(t : Vault(List(Int)), k : String, i : Int, stop : Int, cap : Int) : () do
+    if i >= stop do () else
+      Vault.push_capped(t, k, i, cap)
+      pushes(t, k, i + 1, stop, cap)
+    end
+  end
+
+  pfn rec_pushes(t : Vault(List(Rec)), i : Int, stop : Int) : () do
+    if i >= stop do () else
+      Vault.push_capped(t, "r", { name: "n" ++ int_to_string(i), tags: Cons("a" ++ int_to_string(i), Cons("b", Nil)) }, 4)
+      rec_pushes(t, i + 1, stop)
+    end
+  end
+
+  pfn float_pushes(t : Vault(List(Float)), i : Int, stop : Int) : () do
+    if i >= stop do () else
+      Vault.push_capped(t, "f", int_to_float(i) *. 0.5, 3)
+      float_pushes(t, i + 1, stop)
+    end
+  end
+
+  pfn names(xs : List(Rec)) : String do
+    String.join(List.map(xs, fn r -> r.name ++ "/" ++ String.join(r.tags, "+")), ",")
+  end
+
+  fn main() needs IO do
+    let t : Vault(List(Int)) = Authority.must(Vault.new("ring_ints"))
+
+    -- Fill past the cap: oldest dropped, order kept.
+    pushes(t, "a", 1, 8, 3)
+    println("capped: " ++ got(t, "a"))
+
+    -- A read does not disturb the ring; a push after it continues it.
+    let _ = got(t, "a")
+    Vault.push_capped(t, "a", 8, 3)
+    println("after read: " ++ got(t, "a"))
+
+    -- A list stored by set becomes the ring's start.
+    Vault.set(t, "b", [10, 11, 12, 13])
+    Vault.push_capped(t, "b", 14, 3)
+    println("from set: " ++ got(t, "b"))
+
+    -- set over a ring replaces it.
+    Vault.set(t, "b", [99])
+    println("set over ring: " ++ got(t, "b"))
+    Vault.push_capped(t, "b", 100, 0)
+    println("uncapped push: " ++ got(t, "b"))
+
+    -- A smaller cap trims at the next push.
+    pushes(t, "c", 0, 10, 0)
+    Vault.push_capped(t, "c", 10, 2)
+    println("cap shrunk: " ++ got(t, "c"))
+
+    -- drop removes it; a push starts again from empty.
+    Vault.delete(t, "c")
+    println("dropped: " ++ got(t, "c"))
+    Vault.push_capped(t, "c", 7, 2)
+    println("restarted: " ++ got(t, "c"))
+
+    -- update reads the list and writes a plain one back.
+    Vault.update(t, "c", fn xs -> List.map(xs, fn x -> x * 2))
+    println("updated: " ++ got(t, "c"))
+
+    -- Keys and size see ring entries like any other.
+    println("size: " ++ int_to_string(Vault.size(t)))
+
+    -- Elements with children, then Floats (stored raw in a List(Float) cell).
+    let rt : Vault(List(Rec)) = Authority.must(Vault.new("ring_recs"))
+    rec_pushes(rt, 0, 10)
+    let a = live_allocs()
+    rec_pushes(rt, 10, 2010)
+    let d = live_allocs() - a
+    println("records flat: " ++ (if d < 200 do "true" else "false (" ++ int_to_string(d) ++ ")" end))
+    match Vault.get(rt, "r") do
+      Some(rs) -> println("records: " ++ names(rs))
+      None -> println("records: none")
+    end
+
+    let ft : Vault(List(Float)) = Authority.must(Vault.new("ring_floats"))
+    float_pushes(ft, 0, 10)
+    let b = live_allocs()
+    float_pushes(ft, 10, 2010)
+    let fd = live_allocs() - b
+    println("floats flat: " ++ (if fd < 200 do "true" else "false (" ++ int_to_string(fd) ++ ")" end))
+    match Vault.get(ft, "f") do
+      Some(fs) -> println("floats: " ++ String.join(List.map(fs, fn x -> float_to_string(x)), ","))
+      None -> println("floats: none")
+    end
+
+    -- Large bounded buffer: linear, not quadratic.
+    pushes(t, "big", 0, 200000, 50000)
+    match Vault.get(t, "big") do
+      Some(xs) -> do
+        let first = match xs do Cons(x, _) -> x | Nil -> 0 - 1 end
+        println("big: " ++ int_to_string(List.length(xs)) ++ " from " ++ int_to_string(first))
+      end
+      None -> println("big: none")
+    end
+
+    -- close returns everything, ring entries included.
+    let _ = Vault.close(rt)
+    let _ = Vault.close(ft)
+    let _ = Vault.close(t)
+    println("closed")
+  end
+end
