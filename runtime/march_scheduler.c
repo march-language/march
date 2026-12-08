@@ -284,6 +284,57 @@ static march_proc           *g_runq_tail = NULL;
  * relaxed atomics rather than plain state. */
 static _Atomic int64_t       g_runq_len  = 0;
 
+/* ── Idle wake ─────────────────────────────────────────────────────────
+ * A scheduler with nothing to run used to nanosleep(1 ms) and look again, so
+ * work pushed onto the global or pin run queue by another thread waited for
+ * the end of that sleep: 0-1.1 ms, about 0.55 ms on average.  That is the
+ * common case for a compiled HTTP server, whose handlers run on their own
+ * threads: every Task.async a handler makes (depot's Pool.checkout makes one
+ * per query) lands in the global runq while the scheduler sleeps.
+ *
+ * Now an idle scheduler waits on g_idle_cv for at most the same 1 ms, and a
+ * push to either shared queue signals it when someone is waiting.  The 1 ms
+ * timeout stays, so the loop still wakes as often as before when nothing
+ * signals (timers, reclaim, shutdown checks), and a missed signal costs at
+ * most what every push cost before.  The waiter registers in g_idle_waiters
+ * (seq_cst) before it re-checks the queues under g_idle_mu, and the pusher
+ * reads g_idle_waiters (seq_cst) after its push: one side always sees the
+ * other.  A push with no idle scheduler costs one atomic load. */
+static pthread_mutex_t g_idle_mu      = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_idle_cv;
+static _Atomic int     g_idle_waiters = 0;
+static pthread_once_t  g_idle_cv_once = PTHREAD_ONCE_INIT;
+
+/* CLOCK_MONOTONIC where pthread_condattr_setclock exists (not macOS), so a
+ * wall-clock step cannot stretch the wait. */
+static int g_idle_cv_monotonic = 0;
+
+static void idle_cv_init(void) {
+#if defined(__APPLE__)
+    pthread_cond_init(&g_idle_cv, NULL);
+#else
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0)
+        g_idle_cv_monotonic = 1;
+    pthread_cond_init(&g_idle_cv, &attr);
+    pthread_condattr_destroy(&attr);
+#endif
+}
+
+/* Called after a proc is pushed onto a shared run queue.  `all` wakes every
+ * idle scheduler: a pinned proc can run only on scheduler 0, and a single
+ * signal might go to another one. */
+static void idle_wake(int all) {
+    if (atomic_load_explicit(&g_idle_waiters, memory_order_seq_cst) == 0)
+        return;
+    pthread_once(&g_idle_cv_once, idle_cv_init);
+    pthread_mutex_lock(&g_idle_mu);
+    if (all) pthread_cond_broadcast(&g_idle_cv);
+    else     pthread_cond_signal(&g_idle_cv);
+    pthread_mutex_unlock(&g_idle_mu);
+}
+
 static void global_runq_push(march_proc *p) {
     dbg_mark_enqueued(p, "global_runq_push");
     p->next = NULL;
@@ -296,6 +347,7 @@ static void global_runq_push(march_proc *p) {
     g_runq_tail = p;
     pthread_mutex_unlock(&g_runq_mu);
     atomic_fetch_add_explicit(&g_runq_len, 1, memory_order_relaxed);
+    idle_wake(0);
 }
 
 static march_proc *global_runq_pop(void) {
@@ -353,6 +405,33 @@ static void pin_runq_push(march_proc *p) {
     }
     g_pinq_tail = p;
     pthread_mutex_unlock(&g_pinq_mu);
+    idle_wake(1);
+}
+
+/* Idle wait: up to 1 ms on g_idle_cv, returning early when a push to a
+ * shared run queue signals it (see idle_wake).  Returns at once if such a
+ * push already happened. */
+static void idle_wait_1ms(int sched_id) {
+    pthread_once(&g_idle_cv_once, idle_cv_init);
+    atomic_fetch_add_explicit(&g_idle_waiters, 1, memory_order_seq_cst);
+    pthread_mutex_lock(&g_idle_mu);
+    int pending =
+        atomic_load_explicit(&g_runq_head, memory_order_seq_cst) != NULL
+        || (sched_id == 0
+            && atomic_load_explicit(&g_pinq_head, memory_order_seq_cst) != NULL);
+    if (!pending) {
+        struct timespec deadline;
+        clock_gettime(g_idle_cv_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME,
+                      &deadline);
+        deadline.tv_nsec += 1000000;   /* 1 ms */
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec  += 1;
+            deadline.tv_nsec -= 1000000000L;
+        }
+        (void)pthread_cond_timedwait(&g_idle_cv, &g_idle_mu, &deadline);
+    }
+    pthread_mutex_unlock(&g_idle_mu);
+    atomic_fetch_sub_explicit(&g_idle_waiters, 1, memory_order_seq_cst);
 }
 
 static march_proc *pin_runq_pop(void) {
@@ -2365,14 +2444,15 @@ static void sched_loop(march_scheduler *sched) {
                 continue;  /* woken procs are in the global runq — next
                             * iteration's global_runq_pop picks them up */
             MARCH_SCHED_STAT_BUMP(sched->stat_idle_polls);
-            /* No runnable process: sleep 1ms to avoid burning CPU at idle.
-             * sched_yield() alone causes ~99% CPU on a waiting server. */
-            struct timespec idle_sleep = { 0, 1000000 }; /* 1ms */
+            /* No runnable process: wait up to 1ms to avoid burning CPU at
+             * idle (sched_yield() alone causes ~99% CPU on a waiting server),
+             * or until another thread pushes work onto a shared run queue
+             * (idle_wait_1ms). */
             /* Offline while asleep, so an idle scheduler never holds back a
              * grace period; online (store + fence) before touching anything. */
             uint64_t idle_t0 = march_mono_ns();
             march_reclaim_offline();
-            nanosleep(&idle_sleep, NULL);
+            idle_wait_1ms(sched->id);
             march_reclaim_online();
             uint64_t idle_t1 = march_mono_ns();
             atomic_store_explicit(&sched->idle_ns,
