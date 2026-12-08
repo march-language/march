@@ -5051,29 +5051,45 @@ static int fdwait_open(void) {
     return 0;
 }
 
-/* Under g_fdwait_mu.  Arm [fd] one-shot for the direction asked. */
-static int fdwait_arm(int fd, int want_write) {
+/* Under g_fdwait_mu.  Arm [fd] one-shot for every direction a waiter on it
+ * that has not been woken yet wants -- the UNION, not only the newest
+ * waiter's.  A reader and a writer can both be parked on one socket (a
+ * WebSocket handler waiting for a frame while another green thread waits for
+ * room to send), and epoll keeps ONE event set per fd: arming just the
+ * newest direction (EPOLL_CTL_MOD replaces the set) dropped the other
+ * waiter's interest, and it slept until something else happened on the
+ * socket.  kqueue's read and write filters are separate, so re-adding both
+ * there only re-enables what is already wanted.  Nothing wanted: 0. */
+static int fdwait_arm_fd(int fd) {
+    int want_r = 0, want_w = 0;
+    for (fdwait_ent *e = fdwait_bucket(fd); e; e = e->next) {
+        if (e->done) continue;
+        if (e->want_write) want_w = 1; else want_r = 1;
+    }
+    if (!want_r && !want_w) return 0;
 #if defined(MARCH_FDWAIT_KQUEUE)
-    struct kevent ev;
-    EV_SET(&ev, (uintptr_t)fd, want_write ? EVFILT_WRITE : EVFILT_READ,
-           EV_ADD | EV_ONESHOT, 0, 0, NULL);
-    return kevent(g_fdwait_fd, &ev, 1, NULL, 0, NULL) < 0 ? -1 : 0;
+    struct kevent ev[2];
+    int k = 0;
+    if (want_r) { EV_SET(&ev[k], (uintptr_t)fd, EVFILT_READ,  EV_ADD | EV_ONESHOT, 0, 0, NULL); k++; }
+    if (want_w) { EV_SET(&ev[k], (uintptr_t)fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, NULL); k++; }
+    return kevent(g_fdwait_fd, ev, k, NULL, 0, NULL) < 0 ? -1 : 0;
 #elif defined(MARCH_FDWAIT_EPOLL)
     struct epoll_event ev;
     memset(&ev, 0, sizeof ev);
-    ev.events  = (want_write ? EPOLLOUT : EPOLLIN) | EPOLLONESHOT;
+    ev.events  = (want_r ? EPOLLIN : 0) | (want_w ? EPOLLOUT : 0) | EPOLLONESHOT;
     ev.data.fd = fd;
     if (epoll_ctl(g_fdwait_fd, EPOLL_CTL_ADD, fd, &ev) == 0) return 0;
     if (errno != EEXIST) return -1;
     return epoll_ctl(g_fdwait_fd, EPOLL_CTL_MOD, fd, &ev) < 0 ? -1 : 0;
 #else
-    (void)fd; (void)want_write;
+    (void)fd;
+    errno = ENOSYS;
     return -1;
 #endif
 }
 
-/* Under g_fdwait_mu.  Remove [ent]; then either re-arm the fd for another
- * waiter still on it, or drop the fd from the poller entirely so a reused
+/* Under g_fdwait_mu.  Remove [ent]; then either re-arm the fd for the
+ * waiters still on it (fdwait_arm_fd: all their directions), or drop the fd from the poller entirely so a reused
  * number can never carry a stale registration. */
 static void fdwait_remove(fdwait_ent *ent) {
     if (ent->fd < 0 || ent->fd >= g_fdwait_tab_cap) return;   /* never inserted */
@@ -5081,7 +5097,7 @@ static void fdwait_remove(fdwait_ent *ent) {
     while (*pp && *pp != ent) pp = &(*pp)->next;
     if (*pp) *pp = ent->next;
     fdwait_ent *other = g_fdwait_tab[ent->fd];
-    if (other) { (void)fdwait_arm(other->fd, other->want_write); return; }
+    if (other) { (void)fdwait_arm_fd(ent->fd); return; }
 #if defined(MARCH_FDWAIT_KQUEUE)
     struct kevent evs[2];
     EV_SET(&evs[0], (uintptr_t)ent->fd, EVFILT_READ,  EV_DELETE, 0, 0, NULL);
@@ -5144,6 +5160,12 @@ static void fdwait_service_ex(int block) {
                 e->done = 1;
                 march_sched_wake(e->proc);
             }
+#if defined(MARCH_FDWAIT_EPOLL)
+            /* One-shot disarmed the fd's WHOLE event set, so a waiter in the
+             * other direction that this event did not wake must be armed
+             * again (kqueue disarmed only the filter that fired). */
+            (void)fdwait_arm_fd(fds[i]);
+#endif
         }
         pthread_mutex_unlock(&g_fdwait_mu);
         if (got < 64) return;
@@ -5301,7 +5323,7 @@ int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms) {
         errno = saved;
         return MARCH_FDWAIT_ERROR;
     }
-    if (fdwait_arm(fd, want_write) < 0) {
+    if (fdwait_arm_fd(fd) < 0) {
         int saved = errno;
         fdwait_remove(&ent);
         pthread_mutex_unlock(&g_fdwait_mu);
@@ -5393,7 +5415,7 @@ int march_sched_wait_fds(const int *fds, int n, int64_t deadline_ms) {
         ents[i].fd = fds[i]; ents[i].want_write = 0; ents[i].proc = p; ents[i].done = 0;
         ents[i].cancelled = 0;
         int bad = fdwait_insert(&ents[i]) < 0;
-        if (bad || fdwait_arm(fds[i], 0) < 0) {
+        if (bad || fdwait_arm_fd(fds[i]) < 0) {
             int saved = errno;
             for (int j = 0; j < i + !bad; j++) fdwait_remove(&ents[j]);
             pthread_mutex_unlock(&g_fdwait_mu);
