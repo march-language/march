@@ -2163,18 +2163,15 @@ static void do_actor_death(void *actor, march_death_reason reason,
  * eval_builtins.ml's panic_ / todo_).  march_panic's fail buffer holds the
  * bare message -- the compiled test runner prints it that way -- so
  * __try_call / __try_call_val prepend this when building their Err.  Set
- * immediately before the longjmp by the SAME thread that runs the catching
- * setjmp, like march_test_fail_buf itself; the catchers clear it on entry
- * and restore the outer value on exit.
+ * immediately before march_panic, which moves it into the catching
+ * march_catch (and clears it) before unwinding.
  *
- * Every access is a relaxed atomic: concurrent panics in supervised actors
- * (each caught by its own green thread's crash trap, which never reads this)
- * all write it.  Only __try_call / __try_call_val read it, and only between
- * a panic and its catch on one thread, so relaxed ordering is all it needs;
- * the atomics just keep those unrelated writes from being a data race. */
-static const char *march_panic_prefix = NULL;
-#define PANIC_PREFIX_SET(v) __atomic_store_n(&march_panic_prefix, (v), __ATOMIC_RELAXED)
-#define PANIC_PREFIX_GET()  __atomic_load_n(&march_panic_prefix, __ATOMIC_RELAXED)
+ * Thread-local: it is set and read on one thread with no yield between
+ * (march_panic copies it into the catching march_catch before unwinding),
+ * so concurrent panics on other threads never see each other's prefix. */
+static _Thread_local const char *march_panic_prefix = NULL;
+#define PANIC_PREFIX_SET(v) (march_panic_prefix = (v))
+#define PANIC_PREFIX_GET()  (march_panic_prefix)
 
 void *march_panic_ext(void *s) {
     PANIC_PREFIX_SET("panic: ");
@@ -2203,19 +2200,80 @@ void *march_unreachable_ext(void) {
     return NULL;
 }
 
+/* ── Catching a panic ─────────────────────────────────────────────────
+ * __try_call, __try_call_val, try_finally and the REPL guard each push a
+ * march_catch on their own C stack and pop it when they return.  The chain
+ * is per green thread (march_proc.catch_top, which migrates with the proc
+ * between scheduler threads) or, for code running on no green thread (main,
+ * an event-loop thread), per OS thread.  march_panic unwinds to the
+ * innermost catcher, after copying the message and prefix into it.
+ *
+ * Until 2026-12 the catchers shared the test harness's process-global
+ * march_test_jmp_buf / march_test_fail_buf (saving and restoring them around
+ * the call), so two threads inside a catcher at once overwrote each other's
+ * jmp_buf and a panic -- or just Darwin's setjmp, which reloads its return
+ * address from the buffer -- jumped into the other thread's stack.  Depot's
+ * Pool.with_conn runs every query under __try_call_val, so any concurrent
+ * server hit it.  The test harness keeps the global: it runs on one thread,
+ * outside every catcher. */
+typedef struct march_catch {
+    jmp_buf             jb;
+    struct march_catch *prev;
+    int                 handled;   /* 1: the catch is the handling (not a crash
+                                      to report); 0: try_finally, re-raises */
+    const char         *prefix;    /* march_panic_prefix at the panic */
+    void               *msg;       /* the panic's message, a march_string the
+                                      catcher owns; NULL until it panics */
+} march_catch;
+
+static _Thread_local void *tl_catch_top = NULL;
+
+static void **catch_slot(void) {
+    march_proc *p = march_sched_current();
+    return p ? &p->catch_top : &tl_catch_top;
+}
+
+/* 1 if a catcher on this thread will handle a panic raised now (so it is
+ * not a crash to report). */
+static int catch_chain_handles(void) {
+    for (march_catch *k = (march_catch *)*catch_slot(); k; k = k->prev)
+        if (k->handled) return 1;
+    return 0;
+}
+
+/* Push k; the caller then does `if (setjmp(k->jb) == 0) { ... }` and, on
+ * both paths, catch_pop(k). */
+static void catch_push(march_catch *k, int handled) {
+    void **slot = catch_slot();
+    k->prev    = (march_catch *)*slot;
+    k->handled = handled;
+    k->prefix  = NULL;
+    k->msg     = NULL;
+    *slot = k;
+}
+
+static void catch_pop(march_catch *k) {
+    *catch_slot() = k->prev;
+}
+
 /* The Err message of a caught panic: the prefix march_panic_ext /
- * march_todo_ext recorded, then the fail buffer (or [fallback] when empty). */
-static void *march_caught_panic_message(const char *fallback) {
-    const char *msg = march_test_fail_buf[0] ? march_test_fail_buf : fallback;
-    const char *pre = PANIC_PREFIX_GET();
-    if (!pre) pre = "";
-    size_t pl = strlen(pre), ml = strlen(msg);
+ * march_todo_ext recorded, then the message (or [fallback] when none).
+ * Consumes k->msg. */
+static void *march_caught_panic_message(march_catch *k, const char *fallback) {
+    march_string *ms = (march_string *)k->msg;
+    const char *msg = ms ? ms->data : fallback;
+    size_t ml = ms ? (size_t)ms->len : strlen(fallback);
+    const char *pre = k->prefix ? k->prefix : "";
+    size_t pl = strlen(pre);
     char *buf = (char *)malloc(pl + ml + 1);
     if (!buf) { fputs("march: out of memory\n", stderr); exit(1); }
     memcpy(buf, pre, pl);
-    memcpy(buf + pl, msg, ml + 1);
+    memcpy(buf + pl, msg, ml);
+    buf[pl + ml] = '\0';
     void *str = march_string_lit(buf, (int64_t)(pl + ml));
     free(buf);
+    if (ms) march_decrc(ms);
+    k->msg = NULL;
     return str;
 }
 
@@ -2237,14 +2295,16 @@ static void crash_ring_push(int64_t pid, const char *type, int kind,
  *   - a panic inside an observer lands on the proc's diag_jmp, abandons that
  *     observer, and dispatch moves on to the next one;
  *   - no report is dispatched while one is being dispatched on this proc;
- *   - march_test_in_test is cleared for the dispatch, so an observer's panic
- *     never unwinds into a try_finally that encloses the ORIGINAL panic.
+ *   - march_test_in_test and the catch chain are cleared for the dispatch,
+ *     so an observer's panic never unwinds into a try_finally that encloses
+ *     the ORIGINAL panic.
  * Observers run inline, so they must not block: the documented contract is
  * to hand the report to an actor or queue and return.
  *
- * "Nobody handles" means march_panic_handled is 0.  try_finally intercepts
- * a panic through the test trap too, but only to run its cleanup and
- * re-raise, so it does not set march_panic_handled; its re-raise sets
+ * "Nobody handles" means march_panic_handled is 0 (the test harness) and no
+ * catcher on this thread handles it (catch_chain_handles).  try_finally
+ * catches a panic too, but only to run its cleanup and re-raise, so its
+ * march_catch is not marked handled; its re-raise sets
  * march_panic_reraise so the same panic is not reported twice.  The report
  * is built at the ORIGINAL panic, which is why with_context's context (a
  * try_finally) is still in place when it is captured.
@@ -2636,6 +2696,9 @@ static void diag_dispatch(int kind, const char *msg, size_t msg_len,
     int saved_in_test = march_test_in_test;
     const char *saved_prefix = PANIC_PREFIX_GET();
     march_test_in_test = 0;
+    void **cslot = catch_slot();
+    void *saved_catch = *cslot;
+    *cslot = NULL;
     jmp_buf **jslot = diag_jmp_slot();
     for (volatile int64_t k = 0; k < n; k++) {
         void *frame_mark = march_frame_mark();
@@ -2656,6 +2719,7 @@ static void diag_dispatch(int kind, const char *msg, size_t msg_len,
         *jslot = NULL;
     }
     march_test_in_test = saved_in_test;
+    *catch_slot() = saved_catch;
     PANIC_PREFIX_SET(saved_prefix);
     march_decrc(frames);
     march_decrc(message);
@@ -2849,9 +2913,11 @@ void march_panic(void *s) {
         int reraise = march_panic_reraise;
         march_panic_reraise = 0;
         jmp_buf **dj = diag_jmp_slot();
-        if (*dj && !march_test_in_test) longjmp(**dj, 1);
+        march_catch *k = (march_catch *)*catch_slot();
+        if (*dj && !k && !march_test_in_test) longjmp(**dj, 1);
         if (!*dj && !reraise && !march_panic_handled
-            && atomic_load_explicit(&g_diag_count, memory_order_relaxed) > 0) {
+            && atomic_load_explicit(&g_diag_count, memory_order_relaxed) > 0
+            && !catch_chain_handles()) {
             march_proc *cp = march_sched_current();
             diag_dispatch(cp && cp->crash_jmp ? MARCH_DIAG_KIND_ACTOR_CRASHED
                                               : MARCH_DIAG_KIND_PANIC,
@@ -2859,6 +2925,18 @@ void march_panic(void *s) {
         }
         report_file = site_file;
         report_line = site_line;
+    }
+    /* Inside a catcher on this thread: hand it the message and unwind to it
+     * (see "Catching a panic").  The prefix is consumed here, like the
+     * recorded site above. */
+    {
+        march_catch *k = (march_catch *)*catch_slot();
+        if (k) {
+            k->prefix = PANIC_PREFIX_GET();
+            PANIC_PREFIX_SET(NULL);
+            k->msg = march_string_lit(ms->data, ms->len);
+            longjmp(k->jb, 1);
+        }
     }
     /* In test mode, capture the message and longjmp back to the test runner
        instead of terminating the process. */
@@ -3201,9 +3279,13 @@ void march_test_run(void (*fn)(void), const char *name, void (*setup)(void)) {
     march_panic_handled = 1;   /* a failing test is not a crash to report */
     void *frame_mark = march_frame_mark();
     march_cap_mark_t auth_mark = march_cap_mark();
+    void *catch_mark = *catch_slot();
     int jmp_rc = setjmp(march_test_jmp_buf);
     march_frame_unwind(frame_mark);
     march_cap_unwind(auth_mark);
+    /* A trapped fault (march_test_signal_handler) jumps here past any
+       catcher the test was inside; drop them from the chain. */
+    *catch_slot() = catch_mark;
     if (jmp_rc == 0) {
         fn();
         march_test_in_test = 0;
@@ -3950,44 +4032,28 @@ void *march_try_call(void *thunk) {
     typedef int64_t (*apply_fn_t)(void *, int64_t);
     apply_fn_t apply = *(apply_fn_t *)((char *)thunk + 16);
 
-    /* Save outer panic-handler state so nested __try_call works correctly
-       (e.g. a property runner called from within another property). */
-    jmp_buf saved_jmp;
-    char    saved_fail[sizeof(march_test_fail_buf)];
-    int     saved_in_test = march_test_in_test;
-    memcpy(&saved_jmp, &march_test_jmp_buf, sizeof(jmp_buf));
-    memcpy(saved_fail, march_test_fail_buf, sizeof(march_test_fail_buf));
-
-    const char *saved_prefix = PANIC_PREFIX_GET();
-    int saved_handled = march_panic_handled;
-    march_test_fail_buf[0] = '\0';
-    march_test_in_test     = 1;
-    march_panic_handled    = 1;   /* the Err is the handling: not a crash */
-    PANIC_PREFIX_SET(NULL);
+    /* A catcher of its own on this thread's chain, so nesting works (a
+       property runner inside another property) and concurrent catchers on
+       other threads never meet (see "Catching a panic"). */
+    march_catch k;
+    catch_push(&k, 1);   /* the Err is the handling: not a crash */
 
     int64_t ok_result = 0;
     int     panicked  = 0;
 
-    if (setjmp(march_test_jmp_buf) == 0) {
+    if (setjmp(k.jb) == 0) {
         ok_result = apply(thunk, 1);   /* 1 = dummy Bool argument */
     } else {
         march_frame_unwind(frame_mark);
         march_cap_unwind(auth_mark);
         panicked = 1;
     }
+    catch_pop(&k);
 
-    /* Capture the panic message before restoring the outer fail buffer:
-     * "panic: <msg>" for panic(msg), as the interpreter reports it (until
+    /* "panic: <msg>" for panic(msg), as the interpreter reports it (until
      * 2026-09-28 the compiled Err carried the bare message). */
     void *err_str = NULL;
-    if (panicked) err_str = march_caught_panic_message("property panicked");
-
-    /* Restore the outer panic handler. */
-    memcpy(&march_test_jmp_buf, &saved_jmp, sizeof(jmp_buf));
-    memcpy(march_test_fail_buf, saved_fail, sizeof(march_test_fail_buf));
-    march_test_in_test = saved_in_test;
-    march_panic_handled = saved_handled;
-    PANIC_PREFIX_SET(saved_prefix);
+    if (panicked) err_str = march_caught_panic_message(&k, "property panicked");
 
     /* No march_decrc(thunk) here. Like the task_spawn trampoline (see its
      * comment), a CAPTURING thunk's own apply function now releases its one
@@ -4051,21 +4117,12 @@ static void   *march_repl_guard_msg  = NULL;
 static int64_t march_repl_guarded(void *fptr, int kind) {
     void *frame_mark = march_frame_mark();
     march_cap_mark_t auth_mark = march_cap_mark();
-    jmp_buf saved_jmp;
-    char    saved_fail[sizeof(march_test_fail_buf)];
-    int     saved_in_test = march_test_in_test;
-    memcpy(&saved_jmp, &march_test_jmp_buf, sizeof(jmp_buf));
-    memcpy(saved_fail, march_test_fail_buf, sizeof(march_test_fail_buf));
-    const char *saved_prefix = PANIC_PREFIX_GET();
-    int saved_handled = march_panic_handled;
-    march_test_fail_buf[0] = '\0';
-    march_test_in_test     = 1;
-    march_panic_handled    = 1;   /* the REPL's message is the handling */
-    PANIC_PREFIX_SET(NULL);
+    march_catch k;
+    catch_push(&k, 1);   /* the REPL's message is the handling */
 
     volatile int panicked = 0;
     march_repl_guard_word = 0;
-    if (setjmp(march_test_jmp_buf) == 0) {
+    if (setjmp(k.jb) == 0) {
         if (kind == 1) {
             double d = ((double (*)(void))fptr)();
             int64_t bits;
@@ -4083,16 +4140,11 @@ static int64_t march_repl_guarded(void *fptr, int kind) {
         march_cap_unwind(auth_mark);
         panicked = 1;
     }
+    catch_pop(&k);
     if (panicked) {
         if (march_repl_guard_msg) march_decrc(march_repl_guard_msg);
-        march_repl_guard_msg = march_caught_panic_message("panic");
+        march_repl_guard_msg = march_caught_panic_message(&k, "panic");
     }
-
-    memcpy(&march_test_jmp_buf, &saved_jmp, sizeof(jmp_buf));
-    memcpy(march_test_fail_buf, saved_fail, sizeof(march_test_fail_buf));
-    march_test_in_test = saved_in_test;
-    march_panic_handled = saved_handled;
-    PANIC_PREFIX_SET(saved_prefix);
     return panicked;
 }
 
@@ -4133,38 +4185,23 @@ void *march_try_call_val(void *thunk) {
     typedef int64_t (*apply_fn_t)(void *, int64_t);
     apply_fn_t apply = *(apply_fn_t *)((char *)thunk + 16);
 
-    jmp_buf saved_jmp;
-    char    saved_fail[sizeof(march_test_fail_buf)];
-    int     saved_in_test = march_test_in_test;
-    memcpy(&saved_jmp, &march_test_jmp_buf, sizeof(jmp_buf));
-    memcpy(saved_fail, march_test_fail_buf, sizeof(march_test_fail_buf));
-
-    const char *saved_prefix = PANIC_PREFIX_GET();
-    int saved_handled = march_panic_handled;
-    march_test_fail_buf[0] = '\0';
-    march_test_in_test     = 1;
-    march_panic_handled    = 1;   /* the Err is the handling: not a crash */
-    PANIC_PREFIX_SET(NULL);
+    march_catch k;
+    catch_push(&k, 1);   /* the Err is the handling: not a crash */
 
     int64_t ok_result = 0;
     int     panicked  = 0;
 
-    if (setjmp(march_test_jmp_buf) == 0) {
+    if (setjmp(k.jb) == 0) {
         ok_result = apply(thunk, 1);   /* 1 = dummy Bool argument */
     } else {
         march_frame_unwind(frame_mark);
         march_cap_unwind(auth_mark);
         panicked = 1;
     }
+    catch_pop(&k);
 
     void *err_str = NULL;
-    if (panicked) err_str = march_caught_panic_message("call panicked");
-
-    memcpy(&march_test_jmp_buf, &saved_jmp, sizeof(jmp_buf));
-    memcpy(march_test_fail_buf, saved_fail, sizeof(march_test_fail_buf));
-    march_test_in_test = saved_in_test;
-    march_panic_handled = saved_handled;
-    PANIC_PREFIX_SET(saved_prefix);
+    if (panicked) err_str = march_caught_panic_message(&k, "call panicked");
 
     /* No march_decrc(thunk) — see the identical comment in __try_call above. */
 
@@ -4198,10 +4235,8 @@ void *march_try_call_val(void *thunk) {
  * the panic path is the whole point: without it a panicking callback leaks
  * the resource.
  *
- * Panic capture reuses the test-harness longjmp channel exactly like
- * __try_call / __try_call_val above (save/restore of march_test_jmp_buf +
- * march_test_fail_buf + march_test_in_test supports nesting); see their
- * header comments for the closure layout and for why there is NO
+ * Panic capture is a march_catch, exactly like __try_call / __try_call_val
+ * above (see "Catching a panic"); see their header comments for the closure layout and for why there is NO
  * march_decrc of either closure here (a capturing closure's apply function
  * releases its own $clo reference as its first action, on both the
  * normal-return and the longjmp path).
@@ -4224,54 +4259,53 @@ void *march_try_finally(void *action, void *cleanup) {
     apply_fn_t apply_action  = *(apply_fn_t *)((char *)action + 16);
     apply_fn_t apply_cleanup = *(apply_fn_t *)((char *)cleanup + 16);
 
-    jmp_buf saved_jmp;
-    char    saved_fail[sizeof(march_test_fail_buf)];
-    int     saved_in_test = march_test_in_test;
-    memcpy(&saved_jmp, &march_test_jmp_buf, sizeof(jmp_buf));
-    memcpy(saved_fail, march_test_fail_buf, sizeof(march_test_fail_buf));
-
-    march_test_fail_buf[0] = '\0';
-    march_test_in_test     = 1;
+    /* Not marked handled: the panic is re-raised after cleanup, and is
+       reported (or not) where it was raised. */
+    march_catch k;
+    catch_push(&k, 0);
 
     int64_t result   = 0;
     int     panicked = 0;
 
-    if (setjmp(march_test_jmp_buf) == 0) {
+    if (setjmp(k.jb) == 0) {
         result = apply_action(action, 1);   /* 1 = dummy Bool argument */
     } else {
         march_frame_unwind(frame_mark);
         march_cap_unwind(auth_mark);
         panicked = 1;
     }
+    catch_pop(&k);
 
-    /* Capture action's panic message before cleanup can clobber the buffer. */
+    /* The bare message; the prefix goes back in place for the re-raise
+       below, so an outer __try_call reports it as it would have. */
     void *err_str = NULL;
+    const char *err_prefix = k.prefix;
     if (panicked) {
-        const char *msg = march_test_fail_buf[0]
-            ? march_test_fail_buf : "panic";
-        err_str = march_string_lit(msg, (int64_t)strlen(msg));
+        k.prefix = NULL;
+        err_str = march_caught_panic_message(&k, "panic");
     }
 
     /* Run cleanup under its own guard: its panic must neither mask action's
-       panic nor escape a successful action. */
-    march_test_fail_buf[0] = '\0';
-    if (setjmp(march_test_jmp_buf) == 0) {
+       panic nor escape a successful action.  Marked handled: a panic in
+       cleanup is swallowed, not a crash. */
+    march_catch kc;
+    catch_push(&kc, 1);
+    if (setjmp(kc.jb) == 0) {
         (void)apply_cleanup(cleanup, 1);
     }
+    catch_pop(&kc);
+    if (kc.msg) march_decrc(kc.msg);   /* cleanup panicked — swallowed */
     march_frame_unwind(frame_mark);
     march_cap_unwind(auth_mark);
-    /* else: cleanup panicked — swallowed. */
 
-    /* Restore the outer panic handler BEFORE re-raising, so the re-raise
-       lands in the caller's handler, not back in our own (stale) setjmp. */
-    memcpy(&march_test_jmp_buf, &saved_jmp, sizeof(jmp_buf));
-    memcpy(march_test_fail_buf, saved_fail, sizeof(march_test_fail_buf));
-    march_test_in_test = saved_in_test;
+    /* Both catchers are popped BEFORE re-raising, so the re-raise lands in
+       the caller's catcher, not back in our own (stale) setjmp. */
 
     if (panicked) {
         /* The same panic, already reported to any crash observer at the
          * point it was raised (with its context and stack still there). */
         march_panic_reraise = 1;
+        PANIC_PREFIX_SET(err_prefix);
         march_panic(err_str);   /* does not return */
     }
     return (void *)result;
