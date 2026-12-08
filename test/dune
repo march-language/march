@@ -1369,6 +1369,28 @@
  (deps    (file test_tls_server_runner))
  (action  (run ./test_tls_server_runner)))
 
+; ── Event-loop connection state: buffers and free list ──────────────────
+; march_tls_ops.h pulls in OpenSSL headers (only the headers: the test
+; stubs g_march_tls_ops and never takes the TLS path).
+(rule
+ (targets test_http_io_runner)
+ (deps    test_http_io.c
+          ../runtime/march_http_io.c
+          ../runtime/march_http_io.h
+          ../runtime/march_http_parse_simd.c
+          ../runtime/march_http_parse_simd.h
+          ../runtime/march_http_response.h
+          ../runtime/march_https.h
+          ../runtime/march_tls_ops.h
+          ../runtime/march_tls_server.h
+          ../runtime/march_tls_session.h)
+ (action  (system "%{cc} -std=gnu11 -Wall -Wextra -I../runtime -O1 -o %{targets} test_http_io.c ../runtime/march_http_io.c ../runtime/march_http_parse_simd.c $(pkg-config --cflags openssl 2>/dev/null)")))
+
+(rule
+ (alias   runtest)
+ (deps    (file test_http_io_runner))
+ (action  (run ./test_http_io_runner)))
+
 ; ── Zero-copy response builder tests ────────────────────────────────────
 (rule
  (targets test_http_response_runner)

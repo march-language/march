@@ -100,6 +100,27 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **The event-loop HTTP server gives a connection's memory back once it is idle or closed.**
+  Each connection cost about 44 KB resident, and none of it came back after the connection
+  closed: on macOS, 2,000 connect-then-close connections left RSS at 94 MB (from 5 MB), and a
+  `wrk -c2000` run left it at 75 MB. Three things held it. `conn_state_t` carried its 8 KB
+  deferred-write iovec array and 16 KB scratch snapshot inline, and the allocation `memset`
+  wrote every page of them; they are now one block allocated on a connection's first deferred
+  write. The 64 KB read buffer stayed with the connection for its whole life and across
+  free-list reuse; it now starts at 16 KB and is freed whenever its bytes have all been served,
+  so an idle keep-alive connection holds no read buffer and malloc hands the same few hot ones
+  from connection to connection. And the per-thread free list kept every closed connection; it
+  now keeps at most 16. The same 2,000 connections now leave RSS at 4 MB, and so does
+  `wrk -c2000`. Pipelined plaintext CPU per request is unchanged within noise.
+
+- **The event-loop HTTP server no longer hangs a connection whose pipelined requests fill a
+  read.** The read path returns as soon as one complete request is buffered, without reading
+  the socket dry. When that read had filled the buffer, the remaining bytes stayed in the
+  socket, and since the loop is edge-triggered no new event announced them: the connection
+  hung until the client gave up. 20,000 pipelined GETs sent at once got about 3,640 answers.
+  Such a read now marks the connection, and the loop re-arms its read once the buffered
+  requests are served.
+
 - **A program built with AddressSanitizer on Linux no longer dies at its first socket wait.**
   The fdwait poller thread added for prompt socket wakes was started from the waiting green
   thread's stack. Under ASan, `pthread_create` runs with every signal blocked, so when glibc

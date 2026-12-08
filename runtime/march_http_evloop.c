@@ -358,6 +358,22 @@ static void arm_read(int evfd, conn_state_t *c) {
 #endif
 }
 
+/* Ask for a readable event again while the fd is already armed for read:
+ * re-adding the filter (kqueue) or re-modifying it (epoll) re-checks
+ * readiness, so bytes already sitting in the socket raise an event. */
+static void rearm_read(int evfd, conn_state_t *c) {
+#if EVLOOP_USE_KQUEUE
+    struct kevent ev;
+    EV_SET(&ev, c->fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, c);
+    kevent(evfd, &ev, 1, NULL, 0, NULL);
+#elif EVLOOP_USE_EPOLL
+    struct epoll_event ev;
+    ev.events   = EPOLLIN | EPOLLET;
+    ev.data.ptr = c;
+    epoll_ctl(evfd, EPOLL_CTL_MOD, c->fd, &ev);
+#endif
+}
+
 /* ── Close and free a connection ──────────────────────────────────────── */
 
 static void close_conn(int evfd, conn_state_t *c) {
@@ -507,6 +523,7 @@ static void evloop_ws_handoff(int evfd, conn_state_t *c) {
 static void evloop_defer_write(int evfd, conn_state_t *c,
                                 struct iovec *remaining, int n_remaining,
                                 size_t scratch_used, int keep_alive) {
+    if (conn_state_reserve_write(c) != 0) { close_conn(evfd, c); return; }
     /* Snapshot TLS scratch so iovecs remain valid after handle_read returns.
      * scratch_snap is MARCH_RESPONSE_SCRATCH_SIZE bytes — always fits. */
     if (scratch_used > 0) {
@@ -832,15 +849,11 @@ static void handle_read(int evfd, conn_state_t *c) {
         reject_too_large(evfd, c);
         return;
     }
-    /* Drop a buffer grown for a large request once it is consumed, so an
-     * idle keep-alive connection holds 64 KB, not its largest upload. */
-    if (c->rbuf_len == 0 && c->rbuf_cap > CONN_READ_BUF_SIZE) {
-        free(c->rbuf);
-        c->rbuf = NULL;
-        c->rbuf_cap = 0;
-    }
+    conn_state_read_drained(c);   /* an idle connection holds no read buffer */
     update_read_phase(c, got_bytes, 1);
-    /* fd stays armed for read (edge-triggered, already registered). */
+    /* fd stays armed for read (edge-triggered, already registered).  A read
+     * that stopped at a full buffer left bytes no new edge will announce. */
+    if (c->read_more) rearm_read(evfd, c);
 }
 
 /* ── Handle a writable connection ─────────────────────────────────────── */

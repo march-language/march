@@ -34,10 +34,20 @@ typedef enum {
 
 /* ── Per-connection read buffer ───────────────────────────────────────── */
 
-/* Initial per-connection read buffer.  64 KB is enough for many pipelined GET
+/* Initial per-connection read buffer.  16 KB holds hundreds of pipelined GET
  * requests in a single recv() call; it GROWS on demand (doubling) for requests
- * with larger bodies — see march_recv_nonblocking. */
-#define CONN_READ_BUF_SIZE (64 * 1024)
+ * with larger bodies — see march_recv_nonblocking.  It exists only while the
+ * connection has unconsumed bytes: once a read's requests are all served the
+ * buffer is freed (conn_state_read_drained), so an idle keep-alive connection
+ * holds none, and malloc hands the same few hot buffers from one connection
+ * to the next. */
+#define CONN_READ_BUF_SIZE (16 * 1024)
+
+/* Most conn_state_t objects a loop thread keeps on its free list for reuse.
+ * Past this, a closed connection's state and buffers go back to malloc, so a
+ * burst of connections does not stay resident after it ends.  Reuse within a
+ * thread is LIFO, so a steady load reuses the same few hot objects. */
+#define CONN_FREE_LIST_MAX 16
 
 /* The ceiling on one buffered request is not a constant: both servers read
  * march_http_max_request() (march_https.h; HttpServer.max_request_bytes,
@@ -61,22 +71,35 @@ struct conn_state {
      * edge-triggered, so a full buffer that cannot be grown is a permanent
      * stall — no further readable event is delivered for data already sitting
      * in the socket, and the connection hangs until the peer gives up.
-     * Retained across free-list reuse so a busy connection allocates once. */
+     * Freed whenever it is drained (conn_state_read_drained). */
     char         *rbuf;                  /* NULL until the first read */
     size_t        rbuf_cap;              /* allocated bytes */
     size_t        rbuf_len;              /* valid bytes in rbuf */
+    /* Set when march_recv_nonblocking returned IO_COMPLETE straight after
+     * a recv that filled all the room it had: the socket may hold more,
+     * and (edge-triggered) no new event will say so.  The loop re-arms the
+     * read once it has served what is buffered. */
+    int           read_more;
 
     /* ── Write state ────────────────────────────────────────────────── */
     /* Holds remaining iovecs when a batch writev returns EAGAIN.
-     * Sized to hold a full CONN_BATCH_IOV_MAX-entry batch (defined above). */
-    struct iovec  wbuf[CONN_BATCH_IOV_MAX];
+     * CONN_BATCH_IOV_MAX entries (defined above) once allocated.
+     *
+     * wbuf and scratch_snap are NOT inline: together they are 24 KB, and
+     * most connections never defer a write.  Inline, every connection paid
+     * for them (and the allocation memset touched every page), which is
+     * where most of a connection's resident memory went.  Both live in one
+     * block allocated on the first deferred write (conn_state_reserve_write)
+     * and freed with the conn_state_t. */
+    struct iovec *wbuf;                  /* NULL until the first deferred write */
     int           wbuf_count;
     int           wbuf_pos;              /* next iovec entry to send */
 
     /* Snapshot of TLS scratch bytes used by this batch's responses.
-     * Must be exactly MARCH_RESPONSE_SCRATCH_SIZE so the pointer fixup in
-     * evloop_defer_write is always safe — any TLS scratch offset is valid. */
-    char          scratch_snap[MARCH_RESPONSE_SCRATCH_SIZE];
+     * Exactly MARCH_RESPONSE_SCRATCH_SIZE bytes once allocated, so the
+     * pointer fixup in evloop_defer_write is always safe — any TLS scratch
+     * offset is valid.  Points into wbuf's block. */
+    char         *scratch_snap;
     size_t        scratch_snap_len;
 
     /* Handler results whose response bytes are still in flight (a deferred
@@ -167,11 +190,21 @@ void march_tls_conn_free_out(conn_state_t *c);
 
 /* Allocate a conn_state_t from the calling thread's free-list, or malloc
  * a fresh one if the list is empty.  The returned object is zeroed except
- * for the free-list pointer. */
+ * for the write block it keeps across reuse (wbuf/scratch_snap). */
 conn_state_t *conn_state_alloc(void);
 
-/* Return a conn_state_t to the calling thread's free-list for reuse. */
+/* Return a conn_state_t to the calling thread's free-list for reuse (its
+ * read buffer freed), or to malloc with all its buffers when the list
+ * already holds CONN_FREE_LIST_MAX. */
 void conn_state_free(conn_state_t *c);
+
+/* Free c->rbuf if it holds no unconsumed bytes (the connection is idle).
+ * Called once the requests from a read have all been served. */
+void conn_state_read_drained(conn_state_t *c);
+
+/* Make sure c->wbuf (CONN_BATCH_IOV_MAX iovecs) and c->scratch_snap
+ * (MARCH_RESPONSE_SCRATCH_SIZE bytes) exist; 0 ok, -1 out of memory. */
+int conn_state_reserve_write(conn_state_t *c);
 
 /* ── Helpers ──────────────────────────────────────────────────────────── */
 

@@ -155,6 +155,7 @@ static io_result_t recv_tls(conn_state_t *c) {
     if (rbuf_has_request(c)) return IO_COMPLETE;
     if (c->rbuf_len > 0 && march_http_request_over_cap(c->rbuf, c->rbuf_len, max))
         return IO_TOO_LARGE;
+    conn_state_read_drained(c);
     return peer_closed ? IO_ERROR : IO_PARTIAL;
 }
 
@@ -227,18 +228,19 @@ io_result_t march_recv_nonblocking(conn_state_t *c) {
      * Content-Length already passes the cap, so an oversized upload costs
      * at most one read's worth of buffer, not the cap. */
     size_t max = march_http_max_request();
+    c->read_more = 0;
     for (;;) {
         if (c->rbuf_len == c->rbuf_cap) {
             if (rbuf_reserve(c, max) != 0) {
                 /* Full: requests left behind a deferred write may be
                  * complete; only an incomplete front request is too large. */
-                if (rbuf_has_request(c)) return IO_COMPLETE;
+                if (rbuf_has_request(c)) { c->read_more = 1; return IO_COMPLETE; }
                 return (c->rbuf_cap >= max) ? IO_TOO_LARGE : IO_ERROR;
             }
         }
 
-        ssize_t n = recv(c->fd, c->rbuf + c->rbuf_len,
-                         c->rbuf_cap - c->rbuf_len, 0);
+        size_t  room = c->rbuf_cap - c->rbuf_len;
+        ssize_t n = recv(c->fd, c->rbuf + c->rbuf_len, room, 0);
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;  /* drained */
@@ -255,8 +257,11 @@ io_result_t march_recv_nonblocking(conn_state_t *c) {
         march_http_request_t probe;
         size_t consumed = 0;
         if (march_http_parse_pipelined(c->rbuf, c->rbuf_len,
-                                       &probe, 1, &consumed) > 0)
+                                       &probe, 1, &consumed) > 0) {
+            /* A short read emptied the socket; a full one may not have. */
+            c->read_more = ((size_t)n == room);
             return IO_COMPLETE;
+        }
         /* Incomplete: refuse it now if it can never fit. */
         if (march_http_request_over_cap(c->rbuf, c->rbuf_len, max))
             return IO_TOO_LARGE;
@@ -271,6 +276,7 @@ io_result_t march_recv_nonblocking(conn_state_t *c) {
                                        &probe, 1, &consumed) > 0)
             return IO_COMPLETE;
     }
+    conn_state_read_drained(c);   /* a wakeup that brought nothing holds nothing */
     return IO_PARTIAL;
 }
 
@@ -309,39 +315,71 @@ io_result_t march_send_nonblocking(conn_state_t *c) {
 
 /* ── Per-thread connection state pool ─────────────────────────────────── */
 
+/* A connection's resident cost is what it touches: the small conn_state_t,
+ * the pages of rbuf that recv() fills, and the write block only once a write
+ * is deferred.  Nothing here memsets a buffer.
+ *
+ * Closed connections go back to the thread's free list, up to
+ * CONN_FREE_LIST_MAX; past that their memory goes back to malloc.  Before the
+ * cap, a burst of c connections left c pooled objects (each with a 64 KB
+ * read buffer and 24 KB of inline write state, all of it written by the
+ * allocation memset) resident for the life of the thread. */
+
 static _Thread_local conn_state_t *tl_free_list = NULL;
+static _Thread_local int           tl_free_n    = 0;
+
+int conn_state_reserve_write(conn_state_t *c) {
+    if (c->wbuf) return 0;
+    /* One block: the iovec array, then the scratch snapshot.  Not zeroed —
+     * evloop_defer_write writes every entry it later reads. */
+    size_t iov_bytes = (size_t)CONN_BATCH_IOV_MAX * sizeof(struct iovec);
+    char *blk = (char *)malloc(iov_bytes + MARCH_RESPONSE_SCRATCH_SIZE);
+    if (!blk) return -1;
+    c->wbuf         = (struct iovec *)blk;
+    c->scratch_snap = blk + iov_bytes;
+    return 0;
+}
+
+void conn_state_read_drained(conn_state_t *c) {
+    if (c->rbuf_len != 0 || !c->rbuf) return;
+    free(c->rbuf);
+    c->rbuf = NULL;
+    c->rbuf_cap = 0;
+}
+
+static void conn_state_release(conn_state_t *c) {
+    free(c->rbuf);
+    free(c->wbuf);                       /* scratch_snap lives in this block */
+    free(c);
+}
 
 conn_state_t *conn_state_alloc(void) {
     conn_state_t *c = tl_free_list;
-    char  *keep_buf = NULL;
-    size_t keep_cap = 0;
-    if (c) {
-        tl_free_list = c->next_free;
-        /* Carry the read buffer across reuse — the memset below would
-         * otherwise drop the pointer and leak it, and a connection that has
-         * already grown its buffer should not have to grow it again. */
-        keep_buf = c->rbuf;
-        keep_cap = c->rbuf_cap;
-    } else {
-        c = (conn_state_t *)malloc(sizeof(conn_state_t));
-        if (!c) return NULL;
-    }
+    if (!c) return (conn_state_t *)calloc(1, sizeof(conn_state_t));
+    tl_free_list = c->next_free;
+    tl_free_n--;
+    /* Carry the write block across reuse — the memset below would
+     * otherwise drop the pointer and leak it. */
+    struct iovec *keep_wbuf = c->wbuf;
+    char         *keep_snap = c->scratch_snap;
     memset(c, 0, sizeof(conn_state_t));
-    c->rbuf     = keep_buf;
-    c->rbuf_cap = keep_cap;
+    c->wbuf         = keep_wbuf;
+    c->scratch_snap = keep_snap;
     return c;
 }
 
 void conn_state_free(conn_state_t *c) {
-    /* Keep only an initial-size read buffer on the free list: one grown for
-     * a large upload would otherwise stay allocated for as long as the
-     * thread lives, once per pooled connection. */
-    if (c->rbuf_cap > CONN_READ_BUF_SIZE) {
-        free(c->rbuf);
-        c->rbuf = NULL;
-        c->rbuf_cap = 0;
+    if (tl_free_n >= CONN_FREE_LIST_MAX) {
+        conn_state_release(c);
+        return;
     }
+    /* A pooled object keeps its write block (bounded by the cap) but never
+     * a read buffer: those come and go with the bytes (rbuf_reserve). */
+    free(c->rbuf);
+    c->rbuf = NULL;
+    c->rbuf_cap = 0;
     c->rbuf_len = 0;
     c->next_free = tl_free_list;
     tl_free_list = c;
+    tl_free_n++;
 }
