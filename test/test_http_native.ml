@@ -796,32 +796,33 @@ let run_pooled_e2e ?extra_env ~variant ~slug ~evloop () =
       if st <> 200 || not (conn_body_ok body) then
         bail (Printf.sprintf "sequential request %d/200: expected 200 conn=<1..64>:65536, got %d %S" i st body)
     done;
-    let rss_before = rss_kib (pid ()) in
 
     (* 2. concurrent burst: 32 threads x 50 requests. Threads record their
        first failure instead of calling bail (Alcotest.fail from a non-main
        thread is not reliable). *)
-    let failures = Mutex.create () in
-    let first_failure = ref None in
-    let note_failure msg =
-      Mutex.lock failures;
-      (if !first_failure = None then first_failure := Some msg);
-      Mutex.unlock failures
+    let burst label =
+      let failures = Mutex.create () in
+      let first_failure = ref None in
+      let note_failure msg =
+        Mutex.lock failures;
+        (if !first_failure = None then first_failure := Some msg);
+        Mutex.unlock failures
+      in
+      let worker t () =
+        try
+          for i = 1 to 50 do
+            let (st, body) = get "/" in
+            if st <> 200 || not (conn_body_ok body) then
+              note_failure (Printf.sprintf "thread %d request %d/50: got %d %S" t i st body)
+          done
+        with e -> note_failure (Printf.sprintf "thread %d raised %s" t (Printexc.to_string e))
+      in
+      let threads = List.init 32 (fun t -> Thread.create (worker t) ()) in
+      List.iter Thread.join threads;
+      (match !first_failure with
+       | Some msg -> bail (label ^ ": " ^ msg)
+       | None -> ())
     in
-    let worker t () =
-      try
-        for i = 1 to 50 do
-          let (st, body) = get "/" in
-          if st <> 200 || not (conn_body_ok body) then
-            note_failure (Printf.sprintf "thread %d request %d/50: got %d %S" t i st body)
-        done
-      with e -> note_failure (Printf.sprintf "thread %d raised %s" t (Printexc.to_string e))
-    in
-    let threads = List.init 32 (fun t -> Thread.create (worker t) ()) in
-    List.iter Thread.join threads;
-    (match !first_failure with
-     | Some msg -> bail ("concurrent burst: " ^ msg)
-     | None -> ());
 
     (* 3. no leaked checkouts. Checkin is an async send; allow it to land. *)
     let rec stats_zero tries =
@@ -831,10 +832,9 @@ let run_pooled_e2e ?extra_env ~variant ~slug ~evloop () =
         bail (Printf.sprintf "/stats after burst: expected 200 out=0, got %d %S (checkouts never checked back in)" st body)
       else (Unix.sleepf 0.1; stats_zero (tries - 1))
     in
-    stats_zero 20;
 
-    (* 5. dead procs freed. 1800 checkouts ran a task each, and every one must
-       be reclaimed. Reclamation runs behind a grace period, which a loaded CI
+    (* 5. dead procs freed. Every checkout runs a task, and every one must be
+       reclaimed. Reclamation runs behind a grace period, which a loaded CI
        machine with one scheduler can stretch to seconds, so allow up to 30 s.
        Wait for all of them before measuring RSS: each unreclaimed task still
        holds its stack (64 KiB), and measuring at freed=1000 once read ~800
@@ -845,14 +845,32 @@ let run_pooled_e2e ?extra_env ~variant ~slug ~evloop () =
         then int_of_string_opt (String.sub body 6 (String.length body - 6)) else None in
       (st, body, n)
     in
-    let rec freed_all tries =
-      match read_freed () with
-      | (_, _, Some n) when n >= 1800 -> n
-      | (st, body, _) when tries = 0 ->
-        bail (Printf.sprintf "/reclaim after 1800 pooled requests: expected freed >= 1800 within 30 s, got %d %S (dead procs are never freed: a blocked scheduler thread pins the reclaim epoch)" st body)
-      | _ -> Unix.sleepf 0.1; freed_all (tries - 1)
+    let freed_all want =
+      let rec go tries =
+        match read_freed () with
+        | (_, _, Some n) when n >= want -> n
+        | (st, body, _) when tries = 0 ->
+          bail (Printf.sprintf "/reclaim after %d pooled requests: expected freed >= %d within 30 s, got %d %S (dead procs are never freed: a blocked scheduler thread pins the reclaim epoch)" want want st body)
+        | _ -> Unix.sleepf 0.1; go (tries - 1)
+      in
+      go 300
     in
-    let freed = freed_all 300 in
+
+    (* Warm-up burst, unmeasured. The thread-pool server starts more workers
+       while its workers are blocked (pool_grow_if_starved), and with one
+       scheduler a handler blocks on every checkout, so the first burst grows
+       the pool and each new thread's stack stays resident: ~49 MB on Linux
+       CI with every task reclaimed. That is a one-time high-water mark, not
+       a per-request cost, so it is reached before rss_before is read, and the
+       measured burst below must then leave RSS flat. *)
+    burst "warm-up burst";
+    stats_zero 20;
+    let _ = freed_all 1800 in
+    let rss_before = rss_kib (pid ()) in
+
+    burst "concurrent burst";
+    stats_zero 20;
+    let freed = freed_all 3400 in
 
     (* 4. RSS flat. Freed stacks go back to the OS a little after reclamation,
        so give RSS up to 5 s to settle before calling it a leak. *)
