@@ -96,17 +96,29 @@ mod RecordSharedRelease do
     end
   end
 
+  -- Waits for live_allocs() to stop moving: a finished task's worker thread
+  -- can still be releasing it when the awaiting proc resumes (an idle
+  -- scheduler wakes as soon as work arrives), and a reading in that window
+  -- counts the in-flight object. A real leak still settles at its count.
+  pfn settled(prev : Int, tries : Int) : Int do
+    sleep_ms(5)
+    let cur = live_allocs()
+    if cur == prev || tries <= 0 do cur else settled(cur, tries - 1) end
+  end
+
+  pfn live() : Int do settled(live_allocs(), 200) end
+
   fn main() : Unit needs IO.Console, IO.Spawn do
     let warm = shared(5) + final(5, 0) + two_owners(5, 0) + tasks(3, 0)
-    let a0 = live_allocs()
+    let a0 = live()
     let s = shared(2000)
-    let a1 = live_allocs()
+    let a1 = live()
     let f = final(200, 0)
-    let a2 = live_allocs()
+    let a2 = live()
     let t = two_owners(200, 0)
-    let a3 = live_allocs()
+    let a3 = live()
     let k = tasks(40, 0)
-    let a4 = live_allocs()
+    let a4 = live()
     println("warmup " ++ int_to_string(warm))
     println("shared: total " ++ int_to_string(s) ++ ", growth " ++ int_to_string(a1 - a0))
     println("final: total " ++ int_to_string(f) ++ ", growth " ++ int_to_string(a2 - a1))

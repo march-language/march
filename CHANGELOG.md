@@ -39,6 +39,14 @@ git log is authoritative for exact commits.
   step halts with that advice. A deploy that activates more than 256 functions (one batch) is
   refused before anything is sent.
 
+- **`HttpServer.max_request_bytes(server, n)`**: the most one request (request line,
+  headers and body) may take, default 32 MiB as before; `MARCH_HTTP_MAX_REQUEST_BYTES`
+  overrides it at run time. It is enforced before any plug, on every route: a request
+  whose `Content-Length` passes the limit is answered `413 Payload Too Large` as soon as
+  its headers arrive, without its body being read into memory, so concurrent oversized
+  uploads can no longer make a server buffer 32 MiB each before authentication runs.
+  Both server modes, plain and TLS.
+
 - **`File.append_sync(path, data)`**, a durable `File.append`: it forces the data to stable
   storage (fsync, or `F_FULLFSYNC` on macOS) before returning `Ok`, under the same `IO.FileWrite`
   check; when the call creates the file it syncs the parent directory as well, so the new file
@@ -75,6 +83,30 @@ git log is authoritative for exact commits.
   the next. Names up to 4095 characters now work through every activation verb, a batch,
   restart replay, `VERSIONS`, `VERSIONS_DETAIL` and `ABI_QUERY`; a longer one is refused with
   `ERR name_too_long`. `WHICH` and `SOURCE` on the observe socket take names up to 2047.
+
+- **A closure handed to `__try_call_val` (or `__try_call`) releases what it captured.** The
+  thunk's environment was treated as not owning its captures, although each one had been given a
+  reference when the closure was built, so every captured value leaked one reference per call.
+  depot's `Pool.with_conn` wraps its callback this way (`__try_call_val(fn _ -> callback(conn))`)
+  and leaked the callback closure on every pooled query, plus a reference to the connection.
+  A caught panic also frees the thunk's environment, including when the thunk does more work
+  after the call that panicked.
+
+- **An oversized HTTP request now gets a 413 in every mode.** The event-loop server closed
+  the connection without a response, and the thread-pool server sent none over TLS. The
+  event loop also no longer keeps a read buffer grown for a large upload once the request
+  is served.
+
+- **The scheduler's pid table no longer grows with every proc ever spawned.** It was one array
+  indexed by pid; pids are never reused, so it doubled with the highest pid and kept every
+  superseded copy, about 16 bytes per spawn for the life of the process. A server that spawns a
+  task per request (each checkout from depot's `Pool` runs one) grew without bound. The table is
+  now a directory of 512-pid chunks, and a chunk is freed once its procs are gone, so it tracks the
+  procs alive. Walks over it (idle detection, hot-reload stops) now skip empty ranges.
+- **`run_until_idle()` waits for a proc a timer is waking.** Between a timer firing and the wake
+  it delivers, the parked proc looked idle with no timer pending, so `run_until_idle()` could
+  return before, for instance, a supervisor's delayed restart had run (about 1 run in 100 under
+  load, after a kill).
 - **An HTTP server no longer holds a scheduler thread for its whole life.** The thread-pool
   server's accept loop sat in `select()` on the main green thread, and the event-loop server
   waited for its threads with `pthread_join` there. Either way one scheduler thread was gone for

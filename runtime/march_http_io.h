@@ -39,9 +39,9 @@ typedef enum {
  * with larger bodies — see march_recv_nonblocking. */
 #define CONN_READ_BUF_SIZE (64 * 1024)
 
-/* Hard ceiling on one buffered request.  Matches MAX_REQ_SIZE in march_http.c
- * so the two servers refuse the same things. */
-#define CONN_READ_BUF_MAX  (32 * 1024 * 1024)
+/* The ceiling on one buffered request is not a constant: both servers read
+ * march_http_max_request() (march_https.h; HttpServer.max_request_bytes,
+ * default 32 MiB), so the two refuse the same things. */
 
 /* ── Per-connection state ─────────────────────────────────────────────── */
 
@@ -127,14 +127,18 @@ typedef enum {
     IO_COMPLETE,   /* operation finished (full request read / response sent) */
     IO_PARTIAL,    /* need more events (EAGAIN) */
     IO_ERROR,      /* unrecoverable error — close connection */
+    IO_TOO_LARGE,  /* the request at the front is over the size cap: answer
+                      413 and close (recv only) */
 } io_result_t;
 
 /* ── Non-blocking recv ────────────────────────────────────────────────── */
 
 /* Read available data from c->fd into c->rbuf.  Returns:
- *   IO_COMPLETE — at least one complete HTTP request is in the buffer
- *   IO_PARTIAL  — got EAGAIN, need to wait for more readability
- *   IO_ERROR    — connection closed or fatal error */
+ *   IO_COMPLETE  — at least one complete HTTP request is in the buffer
+ *   IO_PARTIAL   — got EAGAIN, need to wait for more readability
+ *   IO_ERROR     — connection closed or fatal error
+ *   IO_TOO_LARGE — the request at the front cannot fit march_http_max_request()
+ *                  (its Content-Length says so, or its bytes already passed it) */
 io_result_t march_recv_nonblocking(conn_state_t *c);
 
 /* ── Non-blocking send ────────────────────────────────────────────────── */
@@ -173,6 +177,18 @@ void conn_state_free(conn_state_t *c);
 
 /* 1 if buf[0..len) contains CRLFCRLF, the end of a request's headers. */
 int march_http_has_header_end(const char *buf, size_t len);
+
+/* 1 when the request at the front of buf[0..len), which is NOT yet complete,
+ * can never fit in max bytes (headers + body): either len already reached
+ * max (it still needs more), or its headers are in and header bytes +
+ * Content-Length pass it.
+ * Lets a server refuse an oversized upload as soon as its headers arrive,
+ * without buffering the body. */
+int march_http_request_over_cap(const char *buf, size_t len, size_t max);
+
+/* The response both servers send for an oversized request. */
+extern const char   march_http_413_response[];
+extern const size_t march_http_413_response_len;
 
 /* Set fd to O_NONBLOCK.  Returns 0 on success, -1 on error. */
 int march_set_nonblocking(int fd);

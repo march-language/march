@@ -69,11 +69,12 @@ mod IOList do
   fn append(a : IOList, b : IOList) : IOList do
     match a do
     Empty -> b
-    _ ->
+    _ -> do
       match b do
       Empty -> a
-      _ -> Segments(Cons(a, Cons(b, Nil)))
+      _ -> Segments([a, b])
       end
+    end
     end
   end
 
@@ -113,13 +114,30 @@ mod IOList do
   fn from_strings(xs : List(String)) : IOList do
     fn map_strings(ys : List(String)) : List(IOList) do
       match ys do
-      Nil        -> Nil
+      Nil -> []
       Cons(s, t) -> Cons(Str(s), map_strings(t))
       end
     end
     match xs do
     Nil -> Empty
-    _   -> Segments(map_strings(xs))
+    _ -> Segments(map_strings(xs))
+    end
+  end
+
+  doc """
+  Build an IOList from a `List(IOList)`, keeping each element as is.  This is
+  what a `~H` template builds: a nested template is linked in by reference,
+  not copied.
+
+      march> IOList.to_string(IOList.from_list([IOList.from_string("a"), IOList.from_string("b")]))
+      "ab"
+
+  Cost: O(1).
+  """
+  fn from_list(xs : List(IOList)) : IOList do
+    match xs do
+    Nil -> Empty
+    _ -> Segments(xs)
     end
   end
 

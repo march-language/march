@@ -796,32 +796,33 @@ let run_pooled_e2e ?extra_env ~variant ~slug ~evloop () =
       if st <> 200 || not (conn_body_ok body) then
         bail (Printf.sprintf "sequential request %d/200: expected 200 conn=<1..64>:65536, got %d %S" i st body)
     done;
-    let rss_before = rss_kib (pid ()) in
 
     (* 2. concurrent burst: 32 threads x 50 requests. Threads record their
        first failure instead of calling bail (Alcotest.fail from a non-main
        thread is not reliable). *)
-    let failures = Mutex.create () in
-    let first_failure = ref None in
-    let note_failure msg =
-      Mutex.lock failures;
-      (if !first_failure = None then first_failure := Some msg);
-      Mutex.unlock failures
+    let burst label =
+      let failures = Mutex.create () in
+      let first_failure = ref None in
+      let note_failure msg =
+        Mutex.lock failures;
+        (if !first_failure = None then first_failure := Some msg);
+        Mutex.unlock failures
+      in
+      let worker t () =
+        try
+          for i = 1 to 50 do
+            let (st, body) = get "/" in
+            if st <> 200 || not (conn_body_ok body) then
+              note_failure (Printf.sprintf "thread %d request %d/50: got %d %S" t i st body)
+          done
+        with e -> note_failure (Printf.sprintf "thread %d raised %s" t (Printexc.to_string e))
+      in
+      let threads = List.init 32 (fun t -> Thread.create (worker t) ()) in
+      List.iter Thread.join threads;
+      (match !first_failure with
+       | Some msg -> bail (label ^ ": " ^ msg)
+       | None -> ())
     in
-    let worker t () =
-      try
-        for i = 1 to 50 do
-          let (st, body) = get "/" in
-          if st <> 200 || not (conn_body_ok body) then
-            note_failure (Printf.sprintf "thread %d request %d/50: got %d %S" t i st body)
-        done
-      with e -> note_failure (Printf.sprintf "thread %d raised %s" t (Printexc.to_string e))
-    in
-    let threads = List.init 32 (fun t -> Thread.create (worker t) ()) in
-    List.iter Thread.join threads;
-    (match !first_failure with
-     | Some msg -> bail ("concurrent burst: " ^ msg)
-     | None -> ());
 
     (* 3. no leaked checkouts. Checkin is an async send; allow it to land. *)
     let rec stats_zero tries =
@@ -831,30 +832,61 @@ let run_pooled_e2e ?extra_env ~variant ~slug ~evloop () =
         bail (Printf.sprintf "/stats after burst: expected 200 out=0, got %d %S (checkouts never checked back in)" st body)
       else (Unix.sleepf 0.1; stats_zero (tries - 1))
     in
-    stats_zero 20;
 
-    (* 5. dead procs freed. 1800 checkouts ran a task each; reclamation runs
-       behind a grace period, so wait for most of them, not all. *)
-    let rec freed_enough tries =
+    (* 5. dead procs freed. Every checkout runs a task, and every one must be
+       reclaimed. Reclamation runs behind a grace period, which a loaded CI
+       machine with one scheduler can stretch to seconds, so allow up to 30 s.
+       Wait for all of them before measuring RSS: each unreclaimed task still
+       holds its stack (64 KiB), and measuring at freed=1000 once read ~800
+       pending stacks (~50 MB) as a leak on Linux CI. *)
+    let read_freed () =
       let (st, body) = get "/reclaim" in
       let n = if st = 200 && String.length body > 6 && String.sub body 0 6 = "freed="
         then int_of_string_opt (String.sub body 6 (String.length body - 6)) else None in
-      match n with
-      | Some n when n >= 1000 -> ()
-      | _ when tries = 0 ->
-        bail (Printf.sprintf "/reclaim after 1800 pooled requests: expected freed >= 1000, got %d %S (dead procs are never freed: a blocked scheduler thread pins the reclaim epoch)" st body)
-      | _ -> Unix.sleepf 0.1; freed_enough (tries - 1)
+      (st, body, n)
     in
-    freed_enough 50;
+    let freed_all want =
+      let rec go tries =
+        match read_freed () with
+        | (_, _, Some n) when n >= want -> n
+        | (st, body, _) when tries = 0 ->
+          bail (Printf.sprintf "/reclaim after %d pooled requests: expected freed >= %d within 30 s, got %d %S (dead procs are never freed: a blocked scheduler thread pins the reclaim epoch)" want want st body)
+        | _ -> Unix.sleepf 0.1; go (tries - 1)
+      in
+      go 300
+    in
 
-    (* 4. RSS flat *)
-    let rss_after = rss_kib (pid ()) in
+    (* Warm-up burst, unmeasured. The thread-pool server starts more workers
+       while its workers are blocked (pool_grow_if_starved), and with one
+       scheduler a handler blocks on every checkout, so the first burst grows
+       the pool and each new thread's stack stays resident: ~49 MB on Linux
+       CI with every task reclaimed. That is a one-time high-water mark, not
+       a per-request cost, so it is reached before rss_before is read, and the
+       measured burst below must then leave RSS flat. *)
+    burst "warm-up burst";
+    stats_zero 20;
+    let _ = freed_all 1800 in
+    let rss_before = rss_kib (pid ()) in
+
+    burst "concurrent burst";
+    stats_zero 20;
+    let freed = freed_all 3400 in
+
+    (* 4. RSS flat. Freed stacks go back to the OS a little after reclamation,
+       so give RSS up to 5 s to settle before calling it a leak. *)
+    let bound_kib = 8 * 1024 in
+    let rec settled_rss tries =
+      let rss = rss_kib (pid ()) in
+      if rss < 0 || rss - rss_before <= bound_kib || tries = 0 then rss
+      else (Unix.sleepf 0.25; settled_rss (tries - 1))
+    in
+    let rss_after = settled_rss 20 in
     if rss_before < 0 || rss_after < 0 then
       bail (Printf.sprintf "could not read server RSS (before=%d after=%d KiB)" rss_before rss_after);
     let growth_kib = rss_after - rss_before in
-    Printf.eprintf "[pooled e2e %s] server rss before=%d KiB after=%d KiB growth=%d KiB\n%!" variant rss_before rss_after growth_kib;
-    if growth_kib > 8 * 1024 then
-      bail (Printf.sprintf "server RSS grew %d KiB across 1600 pooled requests (before %d, after %d): a per-request leak of the pooled conn or its reply" growth_kib rss_before rss_after);
+    Printf.eprintf "[pooled e2e %s] server rss before=%d KiB after=%d KiB growth=%d KiB freed=%d\n%!" variant rss_before rss_after growth_kib freed;
+    if growth_kib > bound_kib then
+      bail (Printf.sprintf "server RSS grew %d KiB across 1600 pooled requests (before %d, after %d, freed=%d): a per-request leak of the pooled conn or its reply" growth_kib rss_before rss_after freed);
 
     (* alive *)
     (match child_status () with
@@ -920,6 +952,140 @@ let run_graceful_stop_e2e ~variant ~slug ~evloop ~mode () =
       in
       wait ()))
 
+(* ── Request size cap (HttpServer.max_request_bytes) ──────────────────────
+   Every request on every route used to be buffered up to a hard-coded 32 MiB
+   before any plug (auth included) ran, so a few dozen concurrent anonymous
+   uploads could exhaust a memory-limited server (forgepm, December 2026:
+   ~22 x 32 MiB past a 700 MB MemoryMax). The cap is now configurable and is
+   enforced as soon as the headers arrive: an over-cap Content-Length is
+   answered 413 WITHOUT the body being sent at all here, which is what proves
+   the server did not wait to buffer it. *)
+
+(** A server whose only interesting route reports the body's byte count (so a
+    32 MiB body is not echoed back). [cap] is spliced in as
+    [HttpServer.max_request_bytes(cap)]; [None] keeps the default. *)
+let size_cap_server_src cap =
+  Printf.sprintf {|mod HttpSizeCapE2e do
+
+  needs IO.Process
+  needs IO.NetListen
+
+  fn router(conn) do
+    match (HttpServer.method(conn), HttpServer.path_info(conn)) do
+    (:get, Cons("ping", Nil)) -> conn |> HttpServer.text(200, "pong")
+    (:post, Cons("len", Nil)) ->
+      conn |> HttpServer.text(200, int_to_string(String.byte_size(HttpServer.req_body(conn))))
+    _ -> conn |> HttpServer.text(404, "Not Found")
+    end
+  end
+
+  fn port_from_env() do
+    match Authority.must(Process.env("MARCH_TEST_HTTP_PORT")) do
+    Some(s) ->
+      match string_to_int(s) do
+      Some(n) -> n
+      None -> 0
+      end
+    None -> 0
+    end
+  end
+
+  fn main() needs IO.NetListen, IO.Process do
+    let port = port_from_env()
+    if port == 0 do
+      Authority.ignore(Process.exit(2))
+    else
+      Authority.must(HttpServer.new(port)
+      %s|> HttpServer.plug(router)
+      |> HttpServer.listen())
+    end
+  end
+
+end
+|}
+    (match cap with
+     | None -> ""
+     | Some n -> Printf.sprintf "|> HttpServer.max_request_bytes(%d)\n      " n)
+
+(** The head of a POST /len whose WHOLE request (head + body) is [total]
+    bytes; returns (head, body length). *)
+let sized_head total =
+  let head_for clen =
+    Printf.sprintf
+      "POST /len HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
+       Content-Length: %d\r\n\r\n" clen in
+  (* The head's length depends on the digits of clen; settle it. *)
+  let rec fix clen =
+    let h = head_for clen in
+    let c' = total - String.length h in
+    if c' = clen then (h, clen) else fix c' in
+  fix (total - String.length (head_for total))
+
+let run_size_cap_e2e ~variant ~slug ~evloop ?(extra_env = [||]) ~cap ~effective () =
+  with_compiled_server ~extra_env ~variant ~slug ~evloop
+    ~server_src:(size_cap_server_src cap) (fun ctx ->
+    let { bail; connect_or_bail; send; read_response; check_response;
+          child_status; describe_status; _ } = ctx in
+    let timeout () = Unix.gettimeofday () +. 30.0 in
+    let with_conn label f =
+      let fd = connect_or_bail label in
+      Fun.protect ~finally:(fun () -> try Unix.close fd with _ -> ()) (fun () -> f fd) in
+    (* Over the cap by its Content-Length: send ONLY the head and expect the
+       413 back. A server that waited to buffer the body would answer nothing
+       (the client sends no more) and this read would time out. Then EOF. *)
+    let expect_413_from_head label total =
+      with_conn label (fun fd ->
+        let (head, _) = sized_head total in
+        send fd head;
+        let pending = ref "" in
+        let (st, body, _) = read_response fd pending ~deadline:(timeout ()) in
+        if st <> 413 then
+          bail (Printf.sprintf "%s: expected 413 for a %d-byte request (cap %d) from \
+                                its headers alone, got %d %S" label total effective st body);
+        (match Unix.select [ fd ] [] [] 10.0 with
+         | [], _, _ -> bail (label ^ ": the connection stayed open after the 413")
+         | _ ->
+           let b = Bytes.create 16 in
+           let n = try Unix.read fd b 0 16 with Unix.Unix_error _ -> 0 in
+           if n <> 0 then bail (label ^ ": bytes after the 413; expected the close")))
+    in
+    (* Exactly at the cap: served, and the whole body arrived. *)
+    let expect_served label total =
+      with_conn label (fun fd ->
+        let (head, clen) = sized_head total in
+        let body = String.make clen 'x' in
+        send fd (head ^ body);
+        let pending = ref "" in
+        check_response (Printf.sprintf "%s (%d-byte request, cap %d)" label total effective)
+          ~exp_status:200 ~exp_body:(string_of_int clen)
+          (read_response fd pending ~deadline:(timeout ())))
+    in
+    expect_served "request exactly at the cap" effective;
+    expect_413_from_head "one byte over the cap" (effective + 1);
+    expect_413_from_head "Content-Length far past the cap" (effective * 64);
+    (* No Content-Length: a header section that never ends. Exactly [cap]
+       bytes, so the server reads all of it (no unread bytes, no RST eating
+       the response) and refuses it on the bytes it actually holds. *)
+    if effective <= 4 * 1024 * 1024 then
+      with_conn "headers alone filling the cap" (fun fd ->
+        let start = "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: " in
+        send fd (start ^ String.make (effective - String.length start) 'p');
+        let pending = ref "" in
+        let (st, body, _) = read_response fd pending ~deadline:(timeout ()) in
+        if st <> 413 then
+          bail (Printf.sprintf "an unterminated %d-byte header section (cap %d): \
+                                expected 413, got %d %S" effective effective st body));
+    (* Still serving. *)
+    with_conn "ping after the refusals" (fun fd ->
+      send fd "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+      let pending = ref "" in
+      check_response "GET /ping after the refusals" ~exp_status:200 ~exp_body:"pong"
+        (read_response fd pending ~deadline:(timeout ())));
+    match child_status () with
+    | `Alive -> ()
+    | st -> bail (Printf.sprintf "server is NOT alive after the size-cap exercise: it %s"
+                    (describe_status st)))
+
 let suites =
   [ ("http server (compiled, end-to-end)",
      [ Alcotest.test_case
@@ -970,5 +1136,31 @@ let suites =
           answers `Connection: close` and stops (compiled --opt 2)" `Quick
          (run_graceful_stop_e2e ~variant:"graceful stop, busy connection"
             ~slug:"stopbusy" ~evloop:false ~mode:`Busy);
+       Alcotest.test_case
+         "thread-pool server: max_request_bytes(100000) serves a request at \
+          the cap and answers 413 from the headers alone above it" `Quick
+         (run_size_cap_e2e ~variant:"size cap, thread pool" ~slug:"capPool"
+            ~evloop:false ~cap:(Some 100_000) ~effective:100_000);
+       Alcotest.test_case
+         "event-loop server: max_request_bytes(100000) serves a request at \
+          the cap and answers 413 from the headers alone above it" `Quick
+         (run_size_cap_e2e ~variant:"size cap, event loop" ~slug:"capEvloop"
+            ~evloop:true ~cap:(Some 100_000) ~effective:100_000);
+       Alcotest.test_case
+         "event-loop server: MARCH_HTTP_MAX_REQUEST_BYTES overrides \
+          max_request_bytes (and a cap below the 64 KB initial buffer holds)" `Quick
+         (run_size_cap_e2e ~variant:"size cap, env override" ~slug:"capEnv"
+            ~evloop:true ~extra_env:[| "MARCH_HTTP_MAX_REQUEST_BYTES=20000" |]
+            ~cap:(Some 100_000) ~effective:20_000);
+       Alcotest.test_case
+         "thread-pool server: default cap is still 32 MiB (a 32 MiB request \
+          is served, one byte more is refused)" `Quick
+         (run_size_cap_e2e ~variant:"default cap, thread pool" ~slug:"capDefPool"
+            ~evloop:false ~cap:None ~effective:(32 * 1024 * 1024));
+       Alcotest.test_case
+         "event-loop server: default cap is still 32 MiB (a 32 MiB request \
+          is served, one byte more is refused)" `Quick
+         (run_size_cap_e2e ~variant:"default cap, event loop" ~slug:"capDefEvloop"
+            ~evloop:true ~cap:None ~effective:(32 * 1024 * 1024));
      ]);
   ]

@@ -8550,32 +8550,72 @@ let rec collect_measure_fns (decls : A.decl list) : (string * A.fn_def) list =
    assumption set, which makes violations EASIER to prove and reports correct
    code — a false positive, this pass's cardinal sin. *)
 
-(* Walk [path] down through nested `mod` declarations from [root]. *)
+(* The segments of a module declaration's name.  `mod A.B.C do … end` parses
+   to ONE `DMod` whose name is the dotted string "A.B.C" ([join_mod_path] in the
+   parser), not three nested ones — and that is the shape of every library file
+   on `MARCH_LIB_PATH` (`mod Depot.Query`, `mod Bastion.Crypto`, …). *)
+let mod_name_segs (n : A.name) : string list = String.split_on_char '.' n.A.txt
+
+(* The rest of [path] after the module named [n], when [n]'s segments are a
+   prefix of it: `Some []` for an exact match, `None` when [n] is not on the
+   path.  Matching one SEGMENT per `DMod` instead (the old rule) never matched
+   a dotted declaration, so every glob import of a dotted module was
+   "unresolvable" and withdrew the measure aliases program-wide. *)
+let strip_mod_prefix (n : A.name) (path : A.name list) : A.name list option =
+  let rec go segs (p : A.name list) =
+    match segs, p with
+    | [], rest -> Some rest
+    | s :: segs', (seg : A.name) :: p' when s = seg.A.txt -> go segs' p'
+    | _ -> None
+  in
+  go (mod_name_segs n) path
+
+(* Walk [path] down through `mod` declarations from [root], dotted (`mod A.B`)
+   or nested (`mod A do mod B`) alike.  Every declaration on the path counts,
+   and their bodies are returned together: two `mod`s can reach the same path
+   (a dotted one and a nested one, or a module split across declarations), and
+   the callers ask whether ANY of them provides a competitor, so answering from
+   the first match alone could miss one. *)
 let find_module_decls (root : A.decl list) (path : A.name list) : A.decl list option =
   let rec descend ds = function
     | [] -> Some ds
-    | (seg : A.name) :: rest ->
-      let rec search = function
-        | [] -> None
-        | A.DMod (n, _, ds', _) :: _ when n.A.txt = seg.A.txt -> descend ds' rest
-        | _ :: tl -> search tl
+    | path ->
+      let hits =
+        List.filter_map
+          (function
+            | A.DMod (n, _, ds', _) -> (
+              match strip_mod_prefix n path with
+              | Some rest -> descend ds' rest
+              | None -> None)
+            | _ -> None)
+          ds
       in
-      search ds
+      (match hits with [] -> None | hs -> Some (List.concat hs))
   in
   match path with [] -> None | _ -> descend root path
 
 (* Does a glob import of the module at [path] bring a competitor into scope?
 
-   [binds_decl] recognises a NON-`use` declaration of the target module that
-   provides the thing (a nested `mod List`, a `fn string_byte_length`, …).
-   [names_it] answers whether an explicit selector list names it, and
-   [single_binds] whether a bare `use A.B` (no selector) binds it under its
-   last segment.  A `use` INSIDE the target is followed transitively, since we
-   cannot be sure March does not re-export it; [fuel] bounds that walk and its
-   exhaustion, like any other unresolved case, withdraws. *)
+   [binds_decl] recognises a declaration of the target module that provides
+   the thing (a nested `mod List`, a `fn string_byte_length`, …).  Only the
+   target's OWN declarations count: March imports do not re-export.  Whatever
+   the target itself imports — `import Y`, `use Y.*`, `use Y.List`,
+   `alias Y.List as List` — binds names in the target's body only, and a glob
+   import of the target never carries them along (measured 2026-12-07 on
+   march a5ff423db; the `glob_no_reexport_chain` case in test_refinecheck.ml's
+   length-alias suite pins the chain).  An earlier revision followed every `use`
+   inside the target transitively "since we cannot be sure March does not
+   re-export it", with a fuel of 4 whose exhaustion withdrew.  In a real
+   program that fuel always ran out: library modules import each other in
+   long chains (depot's `Message` alone), so one `import Depot.Query` anywhere
+   on `MARCH_LIB_PATH` withdrew `List.length`'s alias for the whole program.
+   Dropping the walk is sound even without the no-re-export fact: the member
+   scan in [stdlib_member_defs_ok] already visits EVERY declaration in the
+   unit, nested modules included, so any competitor a re-export chain could
+   reach is seen there directly.  An unresolvable path still withdraws, as
+   before. *)
 let glob_import_competes ~(root : A.decl list) ~(unit_name : string)
-    ~(binds_decl : A.decl -> bool) ~(names_it : A.name list -> bool)
-    ~(single_binds : A.name list -> bool) (path : A.name list) : bool =
+    ~(binds_decl : A.decl -> bool) (path : A.name list) : bool =
   (* A path may be written relative to the unit's own module (`import
      System.Process` from inside `mod System`), whose declarations ARE the
      root list rather than a `DMod` within it. *)
@@ -8587,26 +8627,13 @@ let glob_import_competes ~(root : A.decl list) ~(unit_name : string)
       | (hd : A.name) :: tl when hd.A.txt = unit_name -> find_module_decls root tl
       | _ -> None)
   in
-  let rec provides fuel ds =
+  let rec provides ds =
     List.exists
       (fun d ->
-        binds_decl d
-        ||
-        match d with
-        | A.DDescribe (_, ds', _) -> provides fuel ds'
-        | A.DUse (u, _) -> (
-          match u.A.use_sel with
-          | A.UseSingle -> single_binds u.A.use_path
-          | A.UseNames xs -> names_it xs
-          | A.UseExcept xs -> (not (names_it xs)) && glob fuel u.A.use_path
-          | A.UseAll -> glob fuel u.A.use_path)
-        | _ -> false)
+        binds_decl d || match d with A.DDescribe (_, ds', _) -> provides ds' | _ -> false)
       ds
-  and glob fuel p =
-    if fuel <= 0 then true
-    else match resolve p with Some ds -> provides (fuel - 1) ds | None -> true
   in
-  glob 4 path
+  match resolve path with Some ds -> provides ds | None -> true
 
 (* Is the qualified spelling `<md>.<fn>` still the standard library's own?
    Parameterised over the pair so the `List.length` and `String.byte_size`
@@ -8685,12 +8712,11 @@ let stdlib_member_defs_ok ~(md : string) ~(fn : string) ~(mod_name : string)
   let glob_competes path =
     glob_import_competes ~root:decls ~unit_name:mod_name
       ~binds_decl:(function
-        | A.DMod (n, _, _, _) -> n.A.txt = md
+        (* A dotted `mod A.<md>` or `mod <md>.B` inside the target may also
+           put a module under the bare name `<md>`; count any segment. *)
+        | A.DMod (n, _, _, _) -> List.mem md (mod_name_segs n)
         | A.DAlias (a, _) -> a.A.alias_name.A.txt = md
         | _ -> false)
-      ~names_it:mentions_md
-      ~single_binds:(fun p ->
-        match List.rev p with last :: _ -> last.A.txt = md | [] -> false)
       path
   in
   (* A `use`/`alias` competes for the bare name `<md>` on the same terms a
@@ -8804,11 +8830,14 @@ let stdlib_member_defs_ok ~(md : string) ~(fn : string) ~(mod_name : string)
     let rec descend_all ds p =
       match p with
       | [] -> [ ds ]
-      | (seg : A.name) :: rest ->
+      | _ :: _ ->
         let rec at_level acc = function
           | [] -> acc
-          | A.DMod (n, _, ds', _) :: tl when n.A.txt = seg.A.txt ->
-            at_level (descend_all ds' rest @ acc) tl
+          (* Dotted declarations match by prefix ([strip_mod_prefix]). *)
+          | A.DMod (n, _, ds', _) :: tl -> (
+            match strip_mod_prefix n p with
+            | Some rest' -> at_level (descend_all ds' rest' @ acc) tl
+            | None -> at_level acc tl)
           | A.DDescribe (_, ds', _) :: tl -> at_level (at_level acc ds') tl
           | _ :: tl -> at_level acc tl
         in
@@ -8920,7 +8949,12 @@ let stdlib_member_defs_ok ~(md : string) ~(fn : string) ~(mod_name : string)
              rebinds sp ((not (mentions_md xs)) && glob_competes u.A.use_path)
            | A.UseAll -> rebinds sp (glob_competes u.A.use_path))
         (* ── Contains declarations; recurse ──────────────────────────────── *)
-        | A.DMod (name, _, ds, _) -> go (name.A.txt = md) ds
+        (* A dotted `mod Q.<md>` is the same module as a `mod <md>` nested in
+           `mod Q`, so its members compete exactly as the nested one's do: key
+           on the LAST segment, not the whole dotted name (which never equals
+           a bare `<md>` once dotted). *)
+        | A.DMod (name, _, ds, _) ->
+          go (match List.rev (mod_name_segs name) with last :: _ -> last = md | [] -> false) ds
         (* A `describe` block does not open a module scope of its own, so its
            declarations sit at the enclosing module's level. *)
         | A.DDescribe (_, ds, _) -> go in_mod ds
@@ -9064,8 +9098,6 @@ let bare_builtin_undefined ?(mod_name = "") (name : string) (decls : A.decl list
         | A.DImpl (idf, _) ->
           List.exists (fun ((mn : A.name), _) -> mn.A.txt = name) idf.A.impl_methods
         | _ -> false)
-      ~names_it:named
-      ~single_binds:(fun _ -> false)
       path
   in
   let fn_def_takes (sp : A.span) (fd : A.fn_def) =

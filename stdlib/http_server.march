@@ -434,7 +434,8 @@ mod HttpServer do
     Int,                 -- header timeout secs (default 30)
     Int,                 -- body/response progress timeout secs (default 30)
     Int,                 -- extra plain-HTTP listener port (0 = none)
-    List(Conn -> Conn)   -- its plugs
+    List(Conn -> Conn),  -- its plugs
+    Int                  -- max request bytes, headers + body (default 32 MiB)
   )
 
   -- Server config type
@@ -458,7 +459,7 @@ mod HttpServer do
       |> HttpServer.listen())
   """
   fn new(port) do
-    Server(port, Nil, 1000, 60, ServerOpts(None, 10, 60, false, 30, 30, 0, Nil))
+    Server(port, Nil, 1000, 60, ServerOpts(None, 10, 60, false, 30, 30, 0, Nil, 33554432))
   end
 
   doc """
@@ -522,12 +523,12 @@ mod HttpServer do
   """
   fn tls(server, src) do
     match opts(server) do
-    ServerOpts(_, hs, poll, wait, hdr, prog, pp, pplugs) -> do
+    ServerOpts(_, hs, poll, wait, hdr, prog, pp, pplugs, mrb) -> do
       let configure = match src do
         TlsFiles(c, k) -> tls_configure_call(0, c, k)
         TlsPem(c, k) -> tls_configure_call(1, c, k)
       end
-      with_opts(server, ServerOpts(Some(configure), hs, poll, wait, hdr, prog, pp, pplugs))
+      with_opts(server, ServerOpts(Some(configure), hs, poll, wait, hdr, prog, pp, pplugs, mrb))
     end
     end
   end
@@ -552,8 +553,8 @@ mod HttpServer do
   doc "Close a connection whose TLS handshake has not finished within `secs` seconds (default 10)."
   fn tls_handshake_timeout(server, secs) do
     match opts(server) do
-    ServerOpts(t, _, poll, wait, hdr, prog, pp, pplugs) ->
-      with_opts(server, ServerOpts(t, secs, poll, wait, hdr, prog, pp, pplugs))
+    ServerOpts(t, _, poll, wait, hdr, prog, pp, pplugs, mrb) ->
+      with_opts(server, ServerOpts(t, secs, poll, wait, hdr, prog, pp, pplugs, mrb))
     end
   end
 
@@ -564,8 +565,8 @@ mod HttpServer do
   """
   fn tls_poll_interval(server, secs) do
     match opts(server) do
-    ServerOpts(t, hs, _, wait, hdr, prog, pp, pplugs) ->
-      with_opts(server, ServerOpts(t, hs, secs, wait, hdr, prog, pp, pplugs))
+    ServerOpts(t, hs, _, wait, hdr, prog, pp, pplugs, mrb) ->
+      with_opts(server, ServerOpts(t, hs, secs, wait, hdr, prog, pp, pplugs, mrb))
     end
   end
 
@@ -578,16 +579,16 @@ mod HttpServer do
   """
   fn tls_wait_for_cert(server) do
     match opts(server) do
-    ServerOpts(t, hs, poll, _, hdr, prog, pp, pplugs) ->
-      with_opts(server, ServerOpts(t, hs, poll, true, hdr, prog, pp, pplugs))
+    ServerOpts(t, hs, poll, _, hdr, prog, pp, pplugs, mrb) ->
+      with_opts(server, ServerOpts(t, hs, poll, true, hdr, prog, pp, pplugs, mrb))
     end
   end
 
   doc "Close a connection that has not sent a request's complete headers within `secs` seconds of its first byte (default 30)."
   fn header_timeout(server, secs) do
     match opts(server) do
-    ServerOpts(t, hs, poll, wait, _, prog, pp, pplugs) ->
-      with_opts(server, ServerOpts(t, hs, poll, wait, secs, prog, pp, pplugs))
+    ServerOpts(t, hs, poll, wait, _, prog, pp, pplugs, mrb) ->
+      with_opts(server, ServerOpts(t, hs, poll, wait, secs, prog, pp, pplugs, mrb))
     end
   end
 
@@ -598,8 +599,41 @@ mod HttpServer do
   """
   fn progress_timeout(server, secs) do
     match opts(server) do
-    ServerOpts(t, hs, poll, wait, hdr, _, pp, pplugs) ->
-      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, secs, pp, pplugs))
+    ServerOpts(t, hs, poll, wait, hdr, _, pp, pplugs, mrb) ->
+      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, secs, pp, pplugs, mrb))
+    end
+  end
+
+  doc """
+  Refuse any request larger than `bytes`, counting its request line, headers
+  and body (default 33554432, i.e. 32 MiB). The check runs before any plug,
+  so it applies on every route and before authentication: a request whose
+  `Content-Length` passes the limit is answered `413 Payload Too Large` and
+  its connection closed as soon as its headers arrive, without reading the
+  body into memory; a request with no `Content-Length` is refused once its
+  bytes pass the limit. The server never buffers more than `bytes` for one
+  request, so a few concurrent oversized uploads cannot exhaust memory.
+  Set it a little above the largest body the app accepts (headers take a
+  few KB). Applies to both server modes and to `plain_listener`; the
+  `MARCH_HTTP_MAX_REQUEST_BYTES` environment variable, when set to a positive
+  integer, overrides it at run time. The interpreter's development server
+  does not enforce it. Panics when `bytes` is not positive.
+
+  ## Examples
+
+      Authority.must(HttpServer.new(4000)
+      |> HttpServer.max_request_bytes(11 * 1024 * 1024)
+      |> HttpServer.plug(router)
+      |> HttpServer.listen())
+  """
+  fn max_request_bytes(server, bytes) do
+    if bytes < 1 do
+      panic("HttpServer.max_request_bytes: want a positive byte count, got " ++ int_to_string(bytes))
+    else
+      match opts(server) do
+      ServerOpts(t, hs, poll, wait, hdr, prog, pp, pplugs, _) ->
+        with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog, pp, pplugs, bytes))
+      end
     end
   end
 
@@ -620,8 +654,8 @@ mod HttpServer do
   """
   fn plain_listener(server, port, plugs) do
     match opts(server) do
-    ServerOpts(t, hs, poll, wait, hdr, prog, _, _) ->
-      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog, port, plugs))
+    ServerOpts(t, hs, poll, wait, hdr, prog, _, _, mrb) ->
+      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog, port, plugs, mrb))
     end
   end
 
@@ -780,7 +814,7 @@ mod HttpServer do
   -- before anything is bound.
   pfn configure_runtime(o) : Result((), CapError) do
     match o do
-    ServerOpts(t, hs, poll, wait, hdr, prog, pp, pplugs) -> do
+    ServerOpts(t, hs, poll, wait, hdr, prog, pp, pplugs, mrb) -> do
       let? _ = if pp > 0 do Authority.check("IO.NetListen", int_to_string(pp)) else Ok(()) end
       match t do
       None -> ()
@@ -792,6 +826,7 @@ mod HttpServer do
         end
       end
       http_server_set_timeouts(hs, hdr, prog)
+      http_server_set_max_request(mrb)
       if pp > 0 do
         let plain_fn = fn conn -> run_pipeline(conn, pplugs)
         http_server_plain_listener(pp, plain_fn)

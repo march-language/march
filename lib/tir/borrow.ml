@@ -327,6 +327,11 @@ let extern_borrow_table : (string * bool list) list = [
      back.  Guard: test/native/h_sigil_hole_leak_probe.march. *)
   ("html_auto_escape",     [true]);
   ("html_escape_ctx",      [true; true]);
+  (* html_hole is the `~H` hole form that returns an IOList.  It borrows its
+     value like the escapers above; the one arm that hands the value itself
+     back (a nested IOList partial in HTML context) takes its own reference
+     to it (Llvm_emit_html.emit_html_hole_static, march_html_hole_dyn). *)
+  ("html_hole",            [true; true]);
   ("string_chars",         [true]);
   ("string_from_chars",    [true]);
   (* march_tcp_send_all (march_http.c) writes the String's bytes to the
