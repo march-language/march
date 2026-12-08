@@ -4363,7 +4363,18 @@ static void timer_service(int64_t now_ms) {
         pthread_mutex_unlock(&g_timer_mu);
         if (!have_ent) { march_reclaim_exit(); return; }
         if (ent.kind == MARCH_TIMER_WAKE) {
-            if (!stale) march_sched_wake(tp);   /* outside the lock: wake can spin */
+            if (!stale) {
+                march_sched_wake(tp);   /* outside the lock: wake can spin */
+                /* After the wake, as after a mailbox push: between the pop
+                 * above and this wake, tp is WAITING with no message and no
+                 * heap entry, so a march_sched_wait_idle scan in that window
+                 * finds nothing to wait for.  The bump makes that scan retry
+                 * (a supervisor's delayed restart, parked here, was missed
+                 * that way: cap_conformance grant_actor_restricted_for_life
+                 * read the old child after run_until_idle(), about 1 run in
+                 * 100 under load). */
+                sched_note_activity();
+            }
             march_reclaim_exit();
             continue;
         }

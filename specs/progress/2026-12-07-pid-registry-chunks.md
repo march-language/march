@@ -42,3 +42,18 @@ of shadow memory at its end, on main as well).
 
 forgepm `/health` (one pooled query) under `wrk`, linux/arm64 `--release`, with both fixes: flat
 RSS over 340k requests, against 113–118 B per request before.
+
+## Also fixed: a timer wake hidden from `march_sched_wait_idle`
+
+CI's `cap_conformance` `grant_actor_restricted_for_life` (compiled) failed on this branch: after
+killing a supervised child, `run_until_idle()` returned before the supervisor's restart, so the
+app read the old child. Measured under 16-way parallel load on macOS: 13 of 1300 runs with this
+runtime, 0 of 1300 with main's; disabling chunk retirement did not help (2 of 500), so the cause
+was the walkers' longer scan widening an existing window.
+
+`timer_service` pops a WAKE entry under `g_timer_mu` and wakes its proc after unlocking. In
+between, the proc is WAITING with no message and no heap entry, and nothing has bumped
+`g_sched_activity`, so a `wait_idle` scan in that window reports idle. The supervisor's second
+restart is delayed (backoff), so it parks on exactly such a timer. `timer_service` now calls
+`sched_note_activity()` after the wake, as `mbox_push_node` does after a push. With that, 0 of
+1600 runs failed.
