@@ -592,6 +592,14 @@ static void reject_too_large(int evfd, conn_state_t *c) {
     close_conn(evfd, c);
 }
 
+/* Drop the first [k] bytes of c->rbuf (requests already served). */
+static void rbuf_consume(conn_state_t *c, size_t k) {
+    if (k >= c->rbuf_len) { c->rbuf_len = 0; return; }
+    if (k == 0) return;
+    memmove(c->rbuf, c->rbuf + k, c->rbuf_len - k);
+    c->rbuf_len -= k;
+}
+
 static void handle_read(int evfd, conn_state_t *c) {
     void       *pipeline = c->pipeline;
     size_t      before = c->rbuf_len;
@@ -635,32 +643,16 @@ static void handle_read(int evfd, conn_state_t *c) {
                                             &consumed);
         if (n <= 0) break;
 
-        /* Build Conn objects NOW — reqs[i] pointers reference c->rbuf at its
-         * current position.  We must call march_conn_from_parsed before the
-         * memmove below, which overwrites the buffer and invalidates those
-         * pointers.  march_conn_from_parsed copies all string data (via
-         * march_string_lit) so the resulting Conn is safe after the shift. */
-        void *pre_conns[EVLOOP_PIPELINE_BATCH];
-        int   pre_keep_alives[EVLOOP_PIPELINE_BATCH];
+        /* Where each parsed request ends in rbuf: the next one starts at its
+         * method (any CRLF the parser skipped before it goes with the earlier
+         * request, harmlessly), the last ends at [consumed].  A batch may stop
+         * before its last request (the iovec guard below); only the requests
+         * whose handlers ran leave rbuf, and the rest are parsed again. */
+        size_t req_end[EVLOOP_PIPELINE_BATCH];
+        for (int i = 0; i < n; i++)
+            req_end[i] = i + 1 < n ? (size_t)(reqs[i + 1].method - c->rbuf) : consumed;
+        size_t served = 0;   /* rbuf bytes of the requests whose handlers ran */
         if (!c->sock) c->sock = march_http_conn_sock(c->fd);
-        for (int i = 0; i < n; i++) {
-            pre_keep_alives[i] = march_detect_keep_alive_simd(&reqs[i]);
-            pre_conns[i]       = march_conn_from_parsed(&reqs[i],
-                                                         c->rbuf, c->rbuf_len,
-                                                         c->sock);
-        }
-
-        /* Shift consumed bytes NOW — before any send or early return.
-         * Critical: EAGAIN/partial paths return early below; if the shift
-         * were at the bottom of the loop, those paths would leave consumed
-         * bytes in c->rbuf and re-parse the same requests next time.
-         * Safe: pre_conns[] already copied all string data above. */
-        if (consumed > 0 && consumed < c->rbuf_len) {
-            memmove(c->rbuf, c->rbuf + consumed, c->rbuf_len - consumed);
-            c->rbuf_len -= consumed;
-        } else if (consumed >= c->rbuf_len) {
-            c->rbuf_len = 0;
-        }
 
         /* Build all N responses into a single iovec batch. */
         struct iovec     batch_iov[CONN_BATCH_IOV_MAX];
@@ -679,8 +671,25 @@ static void handle_read(int evfd, conn_state_t *c) {
         int   done_n = 0;
 
         for (int i = 0; i < n; i++) {
-            int   keep_alive  = pre_keep_alives[i];
-            void *conn        = pre_conns[i];
+            /* Room for one more response?  A response takes at most
+             * MARCH_RESPONSE_MAX_IOVEC iovecs; when that might not fit, end
+             * the batch HERE, before running this request's handler: the
+             * batch is sent (or deferred) whole below, and this request and
+             * the ones behind it stay in rbuf, served by the loop or, after a
+             * deferred write drains, by handle_write.  Until 2026-12 the
+             * batch was written early at this point and the result ignored,
+             * so a client that read slowly lost the ~28 responses the early
+             * writev could not take. */
+            if (batch_n + MARCH_RESPONSE_MAX_IOVEC > CONN_BATCH_IOV_MAX) break;
+
+            /* Built from reqs[i], which points into rbuf: nothing has moved
+             * rbuf yet (it shifts once, after this loop).  The Conn copies
+             * every string it keeps (march_string_lit). */
+            int   keep_alive  = march_detect_keep_alive_simd(&reqs[i]);
+            void *conn        = march_conn_from_parsed(&reqs[i],
+                                                       c->rbuf, c->rbuf_len,
+                                                       c->sock);
+            served = req_end[i];
             /* One fresh closure reference per call — the compiled apply-fn
              * consumes it (see march_process_one_request in march_http.c). */
             march_incrc_local(pipeline);
@@ -705,6 +714,9 @@ static void handle_read(int evfd, conn_state_t *c) {
             void    *upgrade_val = *(void **)(rc_p + 112);
             int32_t  upgrade_tag = *(int32_t *)((char *)upgrade_val + 8);
             if (upgrade_tag == 1) {
+                /* The upgrade request is served: it must not be parsed again
+                 * while a TLS handoff waits for earlier responses to drain. */
+                rbuf_consume(c, served);
                 /* WebSocket upgrade. The handler runs on its own thread with
                  * the fd; this loop thread never waits on the client: the
                  * 101 is sent from the handler thread, and over TLS the
@@ -756,14 +768,6 @@ static void handle_read(int evfd, conn_state_t *c) {
             void   *resp_body    = *(void **)(rc_p + 88);
             if (resp_status == 0) resp_status = 200;
 
-            /* Overflow guard: flush early if batch is near capacity. */
-            if (batch_n + MARCH_RESPONSE_MAX_IOVEC > CONN_BATCH_IOV_MAX) {
-                conn_out(c, batch_iov, batch_n);
-                batch_n            = 0;
-                march_http_release_conns(done_conns, &done_n);
-                bresp.scratch_used = 0;
-            }
-
             march_response_clear_no_free(&bresp);
             march_populate_response_ka(&bresp, resp_status,
                                         resp_headers, resp_body, keep_alive);
@@ -777,6 +781,10 @@ static void handle_read(int evfd, conn_state_t *c) {
         }
 
         if (!batch_ok) return;
+        /* Drop the served requests from rbuf NOW, before any send or early
+         * return: the EAGAIN/partial paths below return, and bytes left
+         * behind would be parsed (and their handlers run) again. */
+        rbuf_consume(c, served);
         if (batch_n == 0) continue;
 
         if (c->tls) {

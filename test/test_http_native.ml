@@ -586,6 +586,34 @@ let run_http_e2e ~variant ~slug ~evloop () =
         (read_response pl_fd pending ~deadline)
     done);
 
+  (* ── Phase C1: a long pipelined burst to a client that reads slowly ──── *)
+  (* Regression guard. The event-loop server batches up to 32 pipelined
+     responses into one writev; when a batch neared its iovec cap (~28
+     responses) it wrote the batch early and IGNORED the result, so once the
+     client's receive buffer was full (EAGAIN or a short write) those
+     responses vanished and the connection carried on with the next ones.
+     A small receive buffer and a pause before reading make the socket fill
+     mid-batch; numbered bodies make a dropped or reordered response show. *)
+  let slow_fd = connect_or_bail "slow-reader pipelining connection" in
+  Fun.protect ~finally:(fun () -> try Unix.close slow_fd with _ -> ()) (fun () ->
+    (try Unix.setsockopt_int slow_fd Unix.SO_RCVBUF 4096 with _ -> ());
+    let n = 6000 in
+    let burst = Buffer.create (n * 80) in
+    for i = 1 to n do
+      Buffer.add_string burst
+        (request_bytes ~meth:"POST" ~path:"/echo"
+           ~body:(Printf.sprintf "slow-%d" i) ~keep_alive:true)
+    done;
+    send slow_fd (Buffer.contents burst);
+    Unix.sleepf 0.5;
+    let pending = ref "" in
+    let deadline = Unix.gettimeofday () +. req_timeout *. 4. in
+    for i = 1 to n do
+      check_response (Printf.sprintf "slow-reader pipelined response %d/%d" i n)
+        ~exp_status:200 ~exp_body:(Printf.sprintf "slow-%d" i)
+        (read_response slow_fd pending ~deadline)
+    done);
+
   (* ── Phase C2: bodies larger than one read buffer ────────────────────── *)
   (* Regression guard. The event-loop server read into a FIXED 64 KB inline
      buffer. A body larger than that filled it, failed to parse, and returned

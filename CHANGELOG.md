@@ -100,6 +100,15 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **The event-loop HTTP server no longer drops responses for a pipelining client that reads
+  slowly.** When a pipelined batch filled the connection's iovec array (about 28 small
+  responses), the server flushed it with a single `writev` and ignored the result; if the
+  client's receive window was full, that `writev` failed with `EAGAIN` and those responses were
+  lost, after their handlers had run. The batch now stops before running a request whose
+  response might not fit, and leaves that request and the ones after it in the read buffer, so
+  they are served once the pending write drains. Regression test: phase C1 of the native HTTP
+  e2e test, which pipelines 6000 requests at a client with a 4 KB receive buffer.
+
 - **The event-loop HTTP server gives a connection's memory back once it is idle or closed.**
   Each connection cost about 44 KB resident, and none of it came back after the connection
   closed: on macOS, 2,000 connect-then-close connections left RSS at 94 MB (from 5 MB), and a
