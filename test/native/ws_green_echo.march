@@ -27,7 +27,7 @@ mod WsGreenEcho do
     end
   end
 
-  pfn ws_loop(socket) do
+  @[diverges] pfn ws_loop(socket) do
     match WebSocket.recv(socket) do
     TextFrame(msg) ->
       WebSocket.send_frame(socket, TextFrame(msg))
