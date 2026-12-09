@@ -2486,6 +2486,7 @@ let stdlib_only_hand_written : (string * string) list =
       ("ws_recv", "use `WebSocket.recv(socket)` on a `WebSocket.WsSocket`");
       ("ws_send", "use `WebSocket.send_frame(socket, frame)` on a `WebSocket.WsSocket`");
       ("ws_send_queued", "use `WebSocket.send_queued(socket, frame)` on a `WebSocket.WsSocket`");
+      ("ws_abort", "use `WebSocket.abort(socket, code, reason)` on a `WebSocket.WsSocket`");
       ("ws_select", "use `WebSocket.select(socket, timeout_ms)` on a `WebSocket.WsSocket`");
       ("http_server_spawn_n", "use `HttpServer.spawn_n(server, n)`");
       ("http_server_wait", "use `HttpServer.wait_for(handle)`");

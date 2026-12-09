@@ -344,6 +344,36 @@ int64_t march_handle_close(void *h) {
     return 1;
 }
 
+/* Set CLOSED like march_handle_close, but do nothing to the descriptor and
+ * return holding an in-flight use of the caller's own (1), or 0 when the box
+ * was closed already.  The use keeps a borrowed descriptor open (a drain
+ * waits for it) until march_handle_close_release.  WebSocket.abort. */
+int64_t march_handle_close_hold(void *h) {
+    check_box(h, "close_hold");
+    _Atomic int64_t *st = h_state(h);
+    int64_t s = atomic_load_explicit(st, memory_order_acquire);
+    for (;;) {
+        if (s & ST_CLOSED) return 0;
+        if (atomic_compare_exchange_weak_explicit(st, &s, (s | ST_CLOSED) + IN_ONE,
+                                                  memory_order_acq_rel, memory_order_acquire))
+            return 1;
+    }
+}
+
+/* End the use march_handle_close_hold returned (1); releases the box if it
+ * was the last one in flight. */
+void march_handle_close_release(void *h) {
+    check_box(h, "close_release");
+    handle_leave_count(h);
+}
+
+/* Cancel every fd wait on [fd] (march_sched_fdwait_cancel), so a use parked
+ * on it wakes now.  Sticky until forgotten: a borrowed box's drain forgets
+ * it (march_handle_close_drain), accept forgets it on a reused number. */
+void march_handle_cancel_fd_waits(int64_t fd) {
+    fd_cancel_waits(fd);
+}
+
 static int64_t drain_now_ms(void) {
     if (march_now_ms) return march_now_ms();
     struct timespec ts;
@@ -409,8 +439,11 @@ int64_t march_handle_close_drain(void *h, int64_t timeout_ms) {
     /* The sticky cancel would otherwise outlive the borrowed descriptor (a
      * TCP_BORROWED release never forgets it) and cancel the waits of the
      * next connection that gets the number.  Owned kinds forget it at
-     * release, which must still see it if a use is stranded. */
-    if (woke && drained && k == MARCH_HANDLE_TCP_BORROWED) fd_forget_cancel(fd);
+     * release, which must still see it if a use is stranded.  Forget it
+     * even when this drain did not cancel: march_handle_cancel_fd_waits
+     * (WebSocket.abort) may have, and with nothing in flight there is no
+     * use left for it to protect. */
+    if (drained && k == MARCH_HANDLE_TCP_BORROWED && fd >= 0) fd_forget_cancel(fd);
     if (own) handle_leave_count(h);                /* releases (owned kinds) */
     return drained;
 }

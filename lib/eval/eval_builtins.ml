@@ -3691,6 +3691,13 @@ let base_env : env =
         VBool true
       | _ -> eval_error "ws_send_queued(box, fd, frame)"))
 
+  (* ws_abort(box, code, reason) → Bool.  The interpreter's single-threaded
+     server has no send queue and nothing parked to wake: report the socket
+     as not aborted (the handler still ends it with a normal close). *)
+  ; ("ws_abort", VBuiltin ("ws_abort", function
+      | [_box; VInt _; VString _] -> VBool false
+      | _ -> eval_error "ws_abort(box, code, reason)"))
+
   (* ws_select(fd, _actor_fd, timeout_ms) → SelectResult *)
   (* Simplified: just does a recv with a timeout then returns WsData or Timeout *)
   ; ("ws_select", VBuiltin ("ws_select", function

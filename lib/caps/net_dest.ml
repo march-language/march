@@ -19,7 +19,7 @@ let builtin_dest (name : string) : dest option =
   | "tcp_set_recv_timeout" | "tcp_recv_chunked_frame" | "tcp_recv_timeout"
   | "tls_connect" | "tls_read" | "tls_read_timeout" | "tls_write"
   | "tls_negotiated_alpn" | "tls_peer_cn" | "tls_negotiated_group"
-  | "ws_recv" | "ws_send" | "ws_send_queued" | "ws_select"
+  | "ws_recv" | "ws_send" | "ws_send_queued" | "ws_abort" | "ws_select"
   | "udp_close" | "udp_local_addr" | "udp_stats" | "udp_recv_batch" ->
     Some Handle
   (* Server side. *)

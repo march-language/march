@@ -88,7 +88,7 @@ let builtin_names : StringSet.t =
       "http_parse_request"; "http_serialize_response"; "http_server_listen";
       "http_serialize_request"; "http_parse_response";
       (* WebSocket builtins *)
-      "ws_handshake"; "ws_recv"; "ws_send"; "ws_send_queued"; "ws_select";
+      "ws_handshake"; "ws_recv"; "ws_send"; "ws_send_queued"; "ws_abort"; "ws_select";
       (* CSV builtins *)
       "csv_open"; "csv_next_row"; "csv_close";
       (* Resource ownership *)

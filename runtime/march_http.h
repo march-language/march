@@ -263,6 +263,7 @@ void march_ws_send(void *box, int64_t v, void *frame);
  * 0 refused (MARCH_WS_SENDQ_MAX, default 1 MiB, would be passed; or the
  * socket is closed). Per-socket order is FIFO across both calls. */
 int64_t march_ws_send_queued(void *box, int64_t v, void *frame);
+int64_t march_ws_abort(void *box, int64_t code, void *reason);
 
 /* Wait for either a WebSocket frame or a message on an actor pipe.
  * fd:        WebSocket socket file descriptor

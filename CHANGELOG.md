@@ -21,6 +21,16 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`WebSocket.abort(socket, code, reason) : Bool` ends a connection now, from any task,
+  without parking.** It drops the socket's queued frames (a `send_frame` waiting on them
+  returns, unsent), makes one non-blocking attempt to send `Close(code, reason)` (skipped if
+  a frame is half written, and over `wss://`), and shuts the socket down: a task blocked in
+  `recv` gets `Close(1001)` at once, `select` returns, and later sends are refused. It
+  returns `true` for the call that closed the socket and `false` if it was already closed,
+  so a broadcaster can evict a peer that fell behind (`send_queued` returned `false`)
+  exactly once, with no bookkeeping. Safe concurrently with the socket's own handler and
+  with the server's teardown (it holds a use of the socket handle, so the descriptor stays
+  valid until it is done). Test: `test/test_ws_abort.sh`.
 - **`WebSocket.send_queued(socket, frame) : Bool` sends without ever parking the caller.**
   Each plain `ws://` socket has a FIFO send queue: `send_queued` appends the frame (sharing
   its string, no copy), writes what the socket takes at once, and leaves the rest to a
