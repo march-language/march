@@ -19273,6 +19273,7 @@ declare void @march_ws_handshake(i64 %fd, ptr %key)
 declare ptr  @march_ws_recv(i64 %fd)
 declare void @march_ws_send(ptr %box, i64 %fd, ptr %frame)
 declare i64  @march_ws_send_queued(ptr %box, i64 %fd, ptr %frame)
+declare i64  @march_ws_abort(ptr %box, i64 %code, ptr %reason)
 declare ptr  @march_ws_select(i64 %fd, ptr %pipe, i64 %timeout)
 ; File/Dir builtins
 declare i64  @march_file_exists(ptr %s)

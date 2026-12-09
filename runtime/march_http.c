@@ -4185,6 +4185,80 @@ int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
     return ok;
 }
 
+/* WebSocket.abort: end the connection now, from any task (a broadcaster
+ * evicting a peer that stopped reading, typically).  1 when this call closed
+ * the socket, 0 when it was closed already (an earlier abort, or the
+ * server's teardown), in which case nothing happens.
+ *
+ *   1. march_handle_close_hold: CLOSED is set and we hold an in-flight use,
+ *      so the server's teardown (march_ws_sock_done -> close_drain) waits
+ *      for us before the descriptor or the queue can go, and every later
+ *      enter fails: recv/select/send_* on the socket return at once
+ *      (Close(1001), Timeout, nothing sent, false).
+ *   2. ws:// only: under the queue mutex (so no writer is mid-sendmsg) the
+ *      queued frames are dropped (send_frame waiters wake with "not sent")
+ *      and the queue refuses more.  Then ONE non-blocking write of
+ *      Close(code, reason), unless the head frame was partly written: a
+ *      Close after half a frame would corrupt the stream.  It is a best
+ *      effort; a peer whose receive window is full does not get it.
+ *      wss:// sends no Close frame (a TLS write can park).
+ *   3. shutdown(SHUT_RDWR) + fd-wait cancel: a task parked in recv, select,
+ *      or a flusher parked on writability wakes now (the same wake-up the
+ *      drain uses).  The cancel is forgotten by the teardown's drain.
+ *   4. The use ends; the server's own teardown closes the descriptor when
+ *      the handler returns, exactly as for any other close. */
+/* A close code an endpoint may send (RFC 6455 7.4): 1000-1003, 1007-1014,
+ * 3000-4999.  WebSocket.abort's refinement already requires one; this is
+ * the backstop for a value that reached the runtime anyway (1004/1005/1006/
+ * 1015 are reserved and must never be sent): it becomes 1011, internal
+ * error. */
+static uint16_t ws_abort_close_code(int64_t code) {
+    if ((code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) ||
+        (code >= 3000 && code <= 4999))
+        return (uint16_t)code;
+    return 1011;
+}
+
+int64_t march_ws_abort(void *box, int64_t code, void *reason) {
+    if (!box || !march_handle_close_hold(box)) return 0;
+    int64_t v = MARCH_HANDLE_RAW(box);
+    int fd = WS_FD(v);
+    ws_sendq_t *q = WS_BOX_SENDQ(box);
+    if (q) {
+        pthread_mutex_lock(&q->mu);
+        int was_closed = q->closed;
+        int partial = q->head && q->head->off > 0;
+        ws_sendq_fail_locked(q);
+        if (!was_closed && !partial) {
+            march_string *r = (march_string *)reason;
+            size_t rl = r ? (size_t)r->len : 0;
+            if (rl > 123) rl = 123;                 /* control frame payload <= 125 */
+            uint8_t buf[2 + 2 + 123];
+            uint16_t c = ws_abort_close_code(code);
+            buf[0] = 0x88;                           /* FIN + Close */
+            buf[1] = (uint8_t)(2 + rl);
+            buf[2] = (uint8_t)(c >> 8);
+            buf[3] = (uint8_t)(c & 0xFF);
+            if (rl) memcpy(buf + 4, r->data, rl);
+            int flags = MSG_DONTWAIT;
+#if defined(MSG_NOSIGNAL)
+            flags |= MSG_NOSIGNAL;
+#endif
+            sigset_t saved;
+            march_block_preempt(&saved);
+            (void)send(fd, buf, 4 + rl, flags);
+            march_unblock_preempt(&saved);
+        }
+        pthread_mutex_unlock(&q->mu);
+    }
+    if (fd >= 0) {
+        (void)shutdown(fd, SHUT_RDWR);
+        march_handle_cancel_fd_waits(fd);
+    }
+    march_handle_close_release(box);
+    return 1;
+}
+
 /* Select on WebSocket fd and optional actor notification pipe.
  * SelectResult(a) tag layout:
  *   WsData(WsFrame)  → tag 0, field[0] = WsFrame ptr

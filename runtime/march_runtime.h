@@ -430,6 +430,7 @@ void march_clo_frame_enter(void *clo);
 #define MARCH_HANDLE_SIZE 48
 #define MARCH_HANDLE_SPARE_OFFSET 40
 #define MARCH_HANDLE_SPARE(h) (*(void **)((char *)(h) + MARCH_HANDLE_SPARE_OFFSET))
+#define MARCH_HANDLE_RAW(h)   (*(int64_t *)((char *)(h) + 16))
 #define MARCH_HANDLE_FILE         1   /* raw: fh-table handle (march_file_open) */
 #define MARCH_HANDLE_DIR          2   /* raw: an O_DIRECTORY fd */
 #define MARCH_HANDLE_TCP          3   /* raw: a connected socket fd */
@@ -462,6 +463,14 @@ int64_t march_handle_close(void *h);
  * between enter and leave; the cancel then stays until accept hands the
  * number to a new descriptor, march_handle_fd_accepted). */
 int64_t march_handle_close_drain(void *h, int64_t timeout_ms);
+/* Set CLOSED without touching the descriptor and return holding an
+ * in-flight use (1; end it with march_handle_close_release), or 0 when the
+ * box was closed already.  A drain of the box waits for that use. */
+int64_t march_handle_close_hold(void *h);
+void    march_handle_close_release(void *h);
+/* Wake every task parked on [fd] (sticky fd-wait cancel; see
+ * march_handle_close_drain for when it is forgotten). */
+void    march_handle_cancel_fd_waits(int64_t fd);
 /* Call on every descriptor accept() returns: forgets a sticky fd-wait cancel
  * a timed-out drain left on the number (march_handle.c). */
 void    march_handle_fd_accepted(int64_t fd);

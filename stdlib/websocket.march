@@ -148,7 +148,7 @@ mod WebSocket do
   ## Examples
 
       if WebSocket.send_queued(socket, TextFrame(json)) do ()
-      else WebSocket.close(socket, 1008, "too slow") end
+      else let _ = WebSocket.abort(socket, 1013, "send queue full") end
   """
   fn send_queued(socket : WsSocket, frame : WsFrame) : Bool do
     match socket do
@@ -159,6 +159,47 @@ mod WebSocket do
         handle_leave(b)
         ok
       end
+    end
+  end
+
+  doc """
+  End the connection now, from any task, without waiting for the peer.
+  Returns `true` when this call closed the socket, `false` when it was
+  closed already (an earlier `abort`, or the connection ended), in which
+  case nothing happens.
+
+  Frames still in the socket's send queue are dropped, then one
+  non-blocking attempt is made to send `Close(code, reason)` (the reason is
+  cut to 123 bytes); a peer that is not reading may not get it. The socket
+  is then shut down: a task blocked in `recv` gets `Close(1001, "going
+  away")` at once, `select` returns, `send_queued` returns `false` and
+  `send_frame` sends nothing. The handler then returns as for any close,
+  and the server closes the TCP connection.
+
+  This is how a broadcaster drops a peer that has fallen too far behind
+  (`send_queued` returned `false`): unlike `close`, which queues its Close
+  frame behind everything the peer has not read and waits for it, `abort`
+  never parks the caller. Over `wss://` no Close frame is sent (a TLS write
+  could park); the connection is still shut down.
+
+  `code` must be a close code an endpoint may send (RFC 6455 section 7.4):
+  one of the registered codes 1000-1003 and 1007-1014, or an application
+  code in 3000-4999. 1004, 1005, 1006 and 1015 are reserved and never go on
+  the wire, and codes below 1000 are not used. A literal outside that set
+  is a compile-time error. A computed code the checker cannot prove valid
+  only draws a `refinement_unverified` hint, so the runtime checks again:
+  any code outside the set is sent as 1011 (internal error).
+
+  ## Examples
+
+      if WebSocket.send_queued(socket, TextFrame(json)) do ()
+      else let _ = WebSocket.abort(socket, 1013, "send queue full") end
+  """
+  fn abort(socket : WsSocket,
+           code : {Int | (_ >= 1000 && _ <= 1003) || (_ >= 1007 && _ <= 1014) || (_ >= 3000 && _ <= 4999)},
+           reason : String) : Bool do
+    match socket do
+    WsSocket(b) -> ws_abort(b, code, reason)
     end
   end
 

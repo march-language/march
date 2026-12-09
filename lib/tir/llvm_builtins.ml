@@ -743,6 +743,8 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare void @march_ws_send(ptr %box, i64 %fd, ptr %frame)" };
   { march_name = "ws_send_queued"; c_name = Some "march_ws_send_queued"; ret_ty = Some Tir.TBool;
     in_is_builtin = true; declare_sig = Some "declare i64  @march_ws_send_queued(ptr %box, i64 %fd, ptr %frame)" };
+  { march_name = "ws_abort"; c_name = Some "march_ws_abort"; ret_ty = Some Tir.TBool;
+    in_is_builtin = true; declare_sig = Some "declare i64  @march_ws_abort(ptr %box, i64 %code, ptr %reason)" };
   { march_name = "ws_select"; c_name = Some "march_ws_select"; ret_ty = Some (Tir.TCon ("Result", [Tir.TVar "a"; Tir.TString]));
     in_is_builtin = false; declare_sig = Some "declare ptr  @march_ws_select(i64 %fd, ptr %pipe, i64 %timeout)" };
   { march_name = "file_exists"; c_name = Some "march_file_exists"; ret_ty = Some Tir.TBool;
@@ -1990,6 +1992,7 @@ let native_net_io_items : preamble_item list = [   (* native-only: TCP/TLS/File/
   PDeclare "march_ws_recv";
   PDeclare "march_ws_send";
   PDeclare "march_ws_send_queued";
+  PDeclare "march_ws_abort";
   PDeclare "march_ws_select";
   PComment "; File/Dir builtins";
   PDeclare "march_file_exists";

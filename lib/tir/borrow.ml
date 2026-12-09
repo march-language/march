@@ -154,6 +154,8 @@ let extern_borrow_table : (string * bool list) list = [
      and to the box for a flusher task. *)
   ("ws_send",           [true; false; true]);
   ("ws_send_queued",    [true; false; true]);
+  (* ws_abort(box, code, reason) reads the box and copies the reason. *)
+  ("ws_abort",          [true; false; true]);
   ("is_alive",          [true]);
   ("march_is_alive",    [true]);
   ("actor_is_draining", [true]);

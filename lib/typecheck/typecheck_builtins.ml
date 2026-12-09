@@ -299,7 +299,7 @@ let builtin_cap_table : (string * string) list = [
   ("dist_monitor_ack",      "IO.NetConnect");
   ("dist_monitor_forget_node", "IO.NetConnect");
   (* IO.WebSocket — a least-privilege sub-cap of IO.NetConnect. Its
-     builtins (ws_recv / ws_send / ws_send_queued / ws_select) act on a WebSocket.WsSocket the
+     builtins (ws_recv / ws_send / ws_send_queued / ws_abort / ws_select) act on a WebSocket.WsSocket the
      HTTP server's upgrade hands over, so since ocap phase 2 they charge
      nothing; the capability stays declarable. *)
   (* IO.Network *)
@@ -1427,6 +1427,9 @@ let builtin_bindings : (string * scheme) list =
        returned for it. *)
     ("ws_send",   Mono (TArrow (TCon ("Socket", []), TArrow (t_int, TArrow (TCon ("WsFrame", []), t_unit)))));
     ("ws_send_queued", Mono (TArrow (TCon ("Socket", []), TArrow (t_int, TArrow (TCon ("WsFrame", []), t_bool)))));
+    (* ws_abort(box, code, reason): close the WsSocket whose handle box is
+       [box] at once (runtime/march_http.c march_ws_abort). *)
+    ("ws_abort", Mono (TArrow (TCon ("Socket", []), TArrow (t_int, TArrow (t_string, t_bool)))));
     ("ws_select", Mono (TArrow (t_int, TArrow (t_int, TArrow (t_int, TCon ("SelectResult", []))))));
     (* Dir I/O builtins — same FileError-vs-poly1 gap as the File builtins
        above (see eval.ml's dir_list/dir_mkdir/dir_mkdir_p/dir_rmdir/dir_rm_rf). *)
