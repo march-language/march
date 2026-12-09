@@ -3424,8 +3424,13 @@ static void ws_session_done(march_tls_session_t *s) {
     mts_free(s);
 }
 
-static int ws_recv_exact(int64_t v, uint8_t *buf, size_t n) {
-    if (WS_GEN(v) == 0) return recv_exact(WS_FD(v), buf, n);
+/* wss:// reads.  noinline, and apart from ws_recv_exact, for its 16 KB
+ * ciphertext buffer: a function's frame is allocated whole on entry, so
+ * with this inline every plain ws:// handler parked in a read would sit on
+ * 16 KB of stack it never uses (a parked WebSocket's resident cost is its
+ * stack depth). */
+__attribute__((noinline))
+static int ws_recv_exact_tls(int64_t v, uint8_t *buf, size_t n) {
     march_tls_session_t *s = ws_session_begin(v);
     if (!s) return -1;
     int fd = WS_FD(v), rc = 0;
@@ -3456,6 +3461,11 @@ static int ws_recv_exact(int64_t v, uint8_t *buf, size_t n) {
     }
     ws_session_done(s);
     return rc;
+}
+
+static int ws_recv_exact(int64_t v, uint8_t *buf, size_t n) {
+    if (WS_GEN(v) == 0) return recv_exact(WS_FD(v), buf, n);
+    return ws_recv_exact_tls(v, buf, n);
 }
 
 static int ws_send_all_cb(int fd, const void *buf, size_t n) {

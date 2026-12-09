@@ -3537,6 +3537,28 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/h_sigil_nested_iolist_shared.expected native_h_sigil_nested_iolist_shared.out)))
 
+; ── A CSRF token injected into a ~H form (an injected fragment, code -2 of
+; march_html_render) is a String. It was typed by span, where the type_map
+; holds the template's IOList, so the token was linked in as an IOList node
+; (rendering as nothing) and released with __drop$IOList (crashing forgepm's
+; admin pages when they were freed). Red on main: the token legs.
+(rule
+ (targets native_h_sigil_csrf_fragment native_h_sigil_csrf_fragment.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/h_sigil_csrf_fragment.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_h_sigil_csrf_fragment
+        native/h_sigil_csrf_fragment.march)
+   (with-stdout-to native_h_sigil_csrf_fragment.out
+        (system "./native_h_sigil_csrf_fragment")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/h_sigil_csrf_fragment.expected native_h_sigil_csrf_fragment.out)))
+
 ; ── A Vault write released only the displaced value's own cell, never its
 ; children; a closed table must be freed. live_allocs() deltas per operation,
 ; booleans in the golden. Red on main: every displaced-value leg.

@@ -1085,23 +1085,16 @@ static void *stack_reuse(size_t *alloc_size, void **mmap_base_out) {
 
     size_t page  = sched_page_size();
     size_t total = MARCH_STACK_MAX + page;
-    /* Re-protect the whole range PROT_NONE, then re-commit the top
-     * MARCH_STACK_INITIAL window — mirrors stack_alloc_lazy's fresh-mmap
-     * layout exactly, so nothing downstream can tell a recycled stack from
-     * a new one. */
-    if (mprotect(mem, total, PROT_NONE) != 0
-            || mprotect((char *)mem + MARCH_STACK_MAX, MARCH_STACK_INITIAL,
-                        PROT_READ | PROT_WRITE) != 0) {
+    /* stack_retire already overlaid the whole range with fresh PROT_NONE
+     * memory (no pages, no old protections): re-commit the top
+     * MARCH_STACK_INITIAL window — stack_alloc_lazy's fresh-mmap layout
+     * exactly, so nothing downstream can tell a recycled stack from a new
+     * one. */
+    if (mprotect((char *)mem + MARCH_STACK_MAX, MARCH_STACK_INITIAL,
+                 PROT_READ | PROT_WRITE) != 0) {
         munmap(mem, total);
         return NULL;                      /* fall back to a fresh mmap */
     }
-#ifdef MADV_FREE
-    /* Advise the kernel it may reclaim the physical pages backing the
-     * previous occupant's (now PROT_NONE) stack body immediately, rather
-     * than waiting for memory pressure — the whole point of recycling is
-     * to keep resident memory bounded under churn, not just VMA count. */
-    madvise((char *)mem + page, MARCH_STACK_MAX - page, MADV_FREE);
-#endif
     *alloc_size    = total;
     *mmap_base_out = mem;
     return (char *)mem + MARCH_STACK_MAX;
@@ -1110,9 +1103,17 @@ static void *stack_reuse(size_t *alloc_size, void **mmap_base_out) {
 /* Return a dead proc's stack reservation to the free-list for reuse by a
  * future spawn. Never called under MARCH_ASAN_BUILD — see the call site. */
 static void stack_retire(void *mmap_base) {
-    stack_free_node *n = (stack_free_node *)malloc(sizeof *n);
+    /* Give the dead stack's pages back now, not when (if ever) a later
+     * spawn reuses it: overlaying the reservation with fresh PROT_NONE
+     * memory discards them (madvise MADV_FREE leaves them counted until
+     * memory pressure on macOS).  stack_reuse re-commits the top. */
+    stack_free_node *n = NULL;
+    if (mmap(mmap_base, MARCH_STACK_MAX + sched_page_size(), PROT_NONE,
+             MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) != MAP_FAILED)
+        n = (stack_free_node *)malloc(sizeof *n);
     if (!n) {
-        /* Can't record it on the free-list; don't leak the mapping either. */
+        /* Can't reset it or record it on the free-list; don't leak the
+         * mapping either. */
         munmap(mmap_base, MARCH_STACK_MAX + sched_page_size());
         return;
     }
@@ -1121,6 +1122,51 @@ static void stack_retire(void *mmap_base) {
     n->next = g_stack_free;
     g_stack_free = n;
     pthread_mutex_unlock(&g_stack_free_mu);
+}
+
+/* ── Trimming a parked proc's stack ─────────────────────────────────── */
+
+/* A green stack only grows: a handler that went deep once (a TLS
+ * handshake, a big frame, a deep recursion) keeps those pages for the rest
+ * of its life, though it may then spend hours parked near the top waiting
+ * on a socket.  stack_trim_idle, run by the proc itself right before it
+ * parks, gives back every page below the one it is using (with
+ * STACK_TRIM_SLACK bytes of headroom for the park itself): it overlays them
+ * with fresh PROT_NONE memory, which discards them (on macOS too, where
+ * madvise leaves them counted), and moves stack_base up, so a later deep
+ * call grows the stack again through the SIGSEGV handler like any other
+ * growth.  Everything below the stack pointer is dead, and no other thread
+ * touches a running proc's stack, so this is safe without a lock.
+ *
+ * Rate: at most once per STACK_TRIM_GAP_MS per proc when it parks (a busy
+ * socket that goes deep on every message must not re-grow its stack on
+ * every message), plus whenever a wait has already lasted a full chunk
+ * (march_sched_wait_fd), so a proc that went idle right after a burst is
+ * still trimmed within a minute. */
+#define STACK_TRIM_SLACK  4096
+#define STACK_TRIM_GAP_MS 1000
+
+__attribute__((noinline))
+static void stack_trim_idle(march_proc *p, int force) {
+#ifndef MARCH_ASAN_BUILD
+    if (!p || !p->stack_mmap_base) return;
+    int64_t now = march_now_ms();
+    if (!force && now - p->stack_trim_ms < STACK_TRIM_GAP_MS) return;
+    p->stack_trim_ms = now;
+    size_t page = sched_page_size();
+    char  probe;
+    char *sp   = (char *)&probe;
+    char *keep = (char *)(((uintptr_t)(sp - STACK_TRIM_SLACK)) & ~(uintptr_t)(page - 1));
+    char *lo   = (char *)p->stack_base;
+    char *top  = (char *)p->stack_mmap_base + p->stack_alloc;
+    if (sp <= lo || sp > top || keep <= lo) return;   /* not on this stack, or nothing to give */
+    if (mmap(lo, (size_t)(keep - lo), PROT_NONE,
+             MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED)
+        return;
+    p->stack_base = keep;
+#else
+    (void)p; (void)force;
+#endif
 }
 
 /* ── SIGSEGV handler for lazy stack growth ───────────────────────────── */
@@ -2437,7 +2483,7 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
          * (see march_sched_host.cache): makecontext below rebuilds it, over
          * the whole stack as far as it had grown. */
         p->ctx = cached_ctx;
-        char *top = (char *)p->stack_mmap_base + MARCH_STACK_MAX + MARCH_STACK_INITIAL;
+        char *top = (char *)p->stack_mmap_base + p->stack_alloc;
         p->ctx->uc_stack.ss_sp   = p->stack_base;
         p->ctx->uc_stack.ss_size = (size_t)(top - (char *)p->stack_base);
         p->ctx->uc_link          = NULL;
@@ -2459,8 +2505,14 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
             free(p);
             return NULL;
         }
+        /* The whole committed window, up to the reservation's end: the
+         * commit is page-granular, so MARCH_STACK_INITIAL (4 KiB) is a whole
+         * page, and on 16 KiB-page systems (Apple silicon) a 4 KiB context
+         * would start the stack 12 KiB below the top of its page -- 12 KiB
+         * resident and never used, and a growth fault after 4 KiB. */
         p->ctx->uc_stack.ss_sp   = p->stack_base;
-        p->ctx->uc_stack.ss_size = MARCH_STACK_INITIAL;
+        p->ctx->uc_stack.ss_size = (size_t)((char *)p->stack_mmap_base + p->stack_alloc
+                                            - (char *)p->stack_base);
         p->ctx->uc_link          = NULL; /* Trampoline manages the return explicitly. */
         /* Spawned from a thread that is not a scheduler: run under the
          * schedulers' mask, not the caller's (see g_sched_sigmask).  Whatever
@@ -2743,7 +2795,7 @@ static void dispatch_check_ctx(const march_scheduler *sched, const march_proc *p
 static int host_cache_put(march_proc *p) {
     march_sched_host *h = p->host;
     if (h->ncache >= HOST_CACHE_MAX) return 0;
-    char *top = (char *)p->stack_mmap_base + MARCH_STACK_MAX + MARCH_STACK_INITIAL;
+    char *top = (char *)p->stack_mmap_base + p->stack_alloc;
     if (top - (char *)p->stack_base > HOST_CACHE_COMMIT_MAX) return 0;
     h->cache[h->ncache].mmap_base  = p->stack_mmap_base;
     h->cache[h->ncache].stack_base = (char *)p->stack_base;
@@ -6035,6 +6087,10 @@ int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms) {
     }
     pthread_mutex_unlock(&g_fdwait_mu);
 
+    /* About to park, maybe for hours (an idle WebSocket): give back the
+     * stack pages below this frame (rate-limited; see stack_trim_idle). */
+    stack_trim_idle(p, 0);
+
     int result;
     for (;;) {
         int64_t chunk = march_now_ms() + 60000;
@@ -6044,6 +6100,7 @@ int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms) {
         if (ent.done) { result = ent.cancelled ? MARCH_FDWAIT_ERROR : MARCH_FDWAIT_READY; break; }
         if (deadline_ms > 0 && march_now_ms() >= deadline_ms) { result = MARCH_FDWAIT_TIMEOUT; break; }
         pthread_mutex_unlock(&g_fdwait_mu);
+        stack_trim_idle(p, 1);         /* a full chunk idle: trim regardless */
     }
     fdwait_remove(&ent);           /* still under g_fdwait_mu */
     pthread_mutex_unlock(&g_fdwait_mu);

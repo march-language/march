@@ -40,7 +40,7 @@ mod WsAbort do
     Authority.must(System.now_ms())
   end
 
-  fn wait_close(socket) : Int do
+  @[diverges] fn wait_close(socket) : Int do
     match WebSocket.recv(socket) do
     Close(code, _) -> code
     _ -> wait_close(socket)
@@ -57,7 +57,7 @@ mod WsAbort do
     Vault.set(ints(), "ended:" ++ k, 1)
   end
 
-  fn on_echo(socket) do
+  @[diverges] fn on_echo(socket) do
     match WebSocket.recv(socket) do
     TextFrame(s) ->
       WebSocket.send_frame(socket, TextFrame(s))

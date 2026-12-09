@@ -990,11 +990,29 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
   | Ast.EApp (Ast.EVar { txt = "IOList.html_template"; _ }, [lst], _)
     when !Lower_state.html_render_native && html_template_parts lst <> None ->
     let parts = Option.get (html_template_parts lst) in
-    lower_atoms_k env (List.map snd parts) (fun atoms ->
+    (* An injected fragment (code -2) is the argument of the
+       `IOList.from_string(frag)` the desugar wrote, so it is a String.  Its
+       type is NOT looked up by span: the desugar builds the injected call
+       (CSRF.tag_string(conn), an island's IOList.to_string(render(...))) with
+       the whole template's span, where the type_map records the template's
+       type, IOList.  Under that type the emitter linked the String into the
+       result as an IOList node and Perceus dropped the borrowed String with
+       __drop$IOList, which walks its bytes as pointers: a ~H form with
+       `conn` in scope crashed when the page was freed. *)
+    let part_ty (code, e) = if code = -2 then Tir.TString else ty_of_expr env e in
+    let rec lower_parts ps k = match ps with
+      | [] -> k []
+      | (-2, e) :: rest ->
+        let v = fresh_var Tir.TString in
+        Tir.ELet (v, lower_expr env e,
+                  lower_parts rest (fun atoms -> k (Tir.AVar v :: atoms)))
+      | (_, e) :: rest ->
+        lower_to_atom_k env e (fun a -> lower_parts rest (fun atoms -> k (a :: atoms)))
+    in
+    lower_parts parts (fun atoms ->
       let args = List.concat (List.map2 (fun (code, _) a ->
           [Tir.ALit (Ast.LitInt code); a]) parts atoms) in
-      let arg_tys = List.concat (List.map (fun (_, e) ->
-          [Tir.TInt; ty_of_expr env e]) parts) in
+      let arg_tys = List.concat (List.map (fun p -> [Tir.TInt; part_ty p]) parts) in
       Tir.EApp ({ Tir.v_name = "html_render";
                   v_ty = Tir.TFn (arg_tys, Tir.TCon ("IOList", []));
                   v_lin = Tir.Unr }, args))
