@@ -42,7 +42,7 @@ mod WsSendq do
     Authority.must(System.now_ms())
   end
 
-  fn drain(socket) do
+  @[diverges] fn drain(socket) do
     match WebSocket.recv(socket) do
     Close(_, _) -> ()
     _ -> drain(socket)

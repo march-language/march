@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <unistd.h>
 
 /* ── Lightweight test harness ─────────────────────────────────────────── */
 
@@ -150,6 +151,52 @@ static void test_work_stealing(void) {
     TEST_PASS();
 }
 
+/* ── Test 4: test_runnext_spinning_waker ──────────────────────────────── */
+/*
+ * A wake made by a green thread goes to its own scheduler's run-next slot
+ * (march_sched_wake -> runnext_put), to run once the waker switches out.  A
+ * waker that never switches out must not strand its target there: an idle
+ * scheduler takes it from the slot.  Here the sender spins, without yielding,
+ * until the receiver has run; before idle schedulers looked in other
+ * schedulers' slots this would spin to the 2 s deadline.
+ */
+
+static _Atomic int     g_rn_parking  = 0;
+static _Atomic int     g_rn_got      = 0;
+static _Atomic int64_t g_rn_latency  = -1;
+static march_proc     *g_rn_receiver = NULL;
+
+static void rn_receiver(void *arg) {
+    (void)arg;
+    atomic_store(&g_rn_parking, 1);
+    (void)march_sched_recv();
+    atomic_store(&g_rn_got, 1);
+}
+
+static void rn_spinning_sender(void *arg) {
+    (void)arg;
+    while (!atomic_load(&g_rn_parking)) march_sched_yield();
+    usleep(20 * 1000);   /* let the receiver finish parking */
+    int64_t t0 = march_now_ms();
+    march_sched_send(g_rn_receiver, (void *)(intptr_t)1);
+    while (!atomic_load(&g_rn_got) && march_now_ms() - t0 < 2000) { /* spin */ }
+    atomic_store(&g_rn_latency, march_now_ms() - t0);
+}
+
+static void test_runnext_spinning_waker(void) {
+    g_rn_parking = 0;
+    g_rn_got     = 0;
+    g_rn_latency = -1;
+    march_sched_init();
+    g_rn_receiver = march_sched_spawn(rn_receiver, NULL);
+    march_sched_spawn(rn_spinning_sender, NULL);
+    run_to_quiescence();
+    TEST_ASSERT(g_rn_got == 1, "receiver should get the message");
+    TEST_ASSERT(g_rn_latency >= 0 && g_rn_latency < 500,
+                "an idle scheduler should run the target while its waker spins");
+    TEST_PASS();
+}
+
 /* ── Entry point ──────────────────────────────────────────────────────── */
 
 int main(void) {
@@ -157,6 +204,7 @@ int main(void) {
     test_multithread_spawn_10000();
     test_multithread_send_recv();
     test_work_stealing();
+    test_runnext_spinning_waker();
     printf("\nResults: %d passed, %d failed\n",
            g_tests_passed, g_tests_failed);
     return g_tests_failed > 0 ? 1 : 0;

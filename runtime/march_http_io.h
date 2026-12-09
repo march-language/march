@@ -89,8 +89,10 @@ struct conn_state {
      * most connections never defer a write.  Inline, every connection paid
      * for them (and the allocation memset touched every page), which is
      * where most of a connection's resident memory went.  Both live in one
-     * block allocated on the first deferred write (conn_state_reserve_write)
-     * and freed with the conn_state_t. */
+     * block allocated when a write is deferred (conn_state_reserve_write)
+     * and freed as soon as that write drains (conn_state_write_drained), so
+     * a connection that was once slow to read does not keep 24 KB for the
+     * rest of its keep-alive life. */
     struct iovec *wbuf;                  /* NULL until the first deferred write */
     int           wbuf_count;
     int           wbuf_pos;              /* next iovec entry to send */
@@ -106,18 +108,24 @@ struct conn_state {
      * write keeps iovecs pointing into their body/header strings).  Released
      * through the March-side drop (march_http_release_conn) when the write
      * completes or the connection closes — never before. */
-    void         *pending_release[EVLOOP_PIPELINE_BATCH];
+    /* EVLOOP_PIPELINE_BATCH slots in the write block (so they exist
+     * whenever a write is deferred, and an idle connection does not carry
+     * 256 bytes of empty slots). */
+    void        **pending_release;       /* NULL without a write block */
     int           pending_release_n;
 
     /* ── Deadline (march_http_evloop.c) ──────────────────────────────── */
     /* Each connection is in exactly one timed phase (TLS handshake, idle,
      * headers, body, write) or none (an upgraded WebSocket). deadline_ms is
-     * when that phase gives up; heap_pos is the connection's 1-based slot
-     * in its thread's deadline heap, 0 when it is not in it (so a zeroed
-     * conn_state_t is correctly "not timed"). */
+     * when that phase gives up.  The connection sits in its thread's
+     * timing wheel (march_http_evloop.c) on an intrusive list: tw_slot is
+     * its wheel slot + 1, 0 when it is not timed (so a zeroed conn_state_t
+     * is correctly "not timed"). */
     int64_t       deadline_ms;
     int           timed_phase;
-    int           heap_pos;
+    int           tw_slot;
+    conn_state_t *tw_next;
+    conn_state_t *tw_prev;
 
     /* ── TLS and listener (march_http_evloop.c) ─────────────────────── */
     /* tls is NULL for a plain connection, which then never touches the
@@ -200,22 +208,47 @@ void march_tls_conn_free_out(conn_state_t *c);
 /* ── Connection state pool (per-thread) ──────────────────────────────── */
 
 /* Allocate a conn_state_t from the calling thread's free-list, or malloc
- * a fresh one if the list is empty.  The returned object is zeroed except
- * for the write block it keeps across reuse (wbuf/scratch_snap). */
+ * a fresh one if the list is empty.  The returned object is zeroed. */
 conn_state_t *conn_state_alloc(void);
 
 /* Return a conn_state_t to the calling thread's free-list for reuse (its
- * read buffer freed), or to malloc with all its buffers when the list
- * already holds CONN_FREE_LIST_MAX. */
+ * buffers freed), or to malloc when the list already holds
+ * CONN_FREE_LIST_MAX.  Any parked results must already be released. */
 void conn_state_free(conn_state_t *c);
 
 /* Free c->rbuf if it holds no unconsumed bytes (the connection is idle).
  * Called once the requests from a read have all been served. */
 void conn_state_read_drained(conn_state_t *c);
 
-/* Make sure c->wbuf (CONN_BATCH_IOV_MAX iovecs) and c->scratch_snap
+/* Make sure c->wbuf (CONN_BATCH_IOV_MAX iovecs), c->pending_release
+ * (EVLOOP_PIPELINE_BATCH slots) and c->scratch_snap
  * (MARCH_RESPONSE_SCRATCH_SIZE bytes) exist; 0 ok, -1 out of memory. */
 int conn_state_reserve_write(conn_state_t *c);
+
+/* Free the write block once a deferred write has drained (wbuf_count and
+ * wbuf_pos are reset).  The next deferred write allocates a fresh one. */
+void conn_state_write_drained(conn_state_t *c);
+
+/* Park one handler result until the connection's deferred write drains:
+ * 0 ok, -1 without a write block (reserve it first) or with every slot
+ * taken.  The slots live in the write block. */
+int conn_state_park_pending(conn_state_t *c, void *conn);
+
+/* ── Returning freed memory to the OS ─────────────────────────────────── */
+
+/* Count bytes of connection memory freed outside the steady state (grown
+ * read buffers, write blocks, connection objects past the pool). */
+void march_http_note_freed(size_t bytes);
+
+/* Called by a loop thread about to block: if enough connection memory has
+ * been freed since the last time, and at least a second has passed, ask
+ * malloc to hand its empty pages back to the OS (macOS
+ * malloc_zone_pressure_relief, glibc malloc_trim), and have every loop
+ * thread collect its own mimalloc heap (mi_collect) the next time it is
+ * about to block.  After a burst of
+ * connections ends, resident memory then falls back instead of staying at
+ * the peak.  Cheap when there is nothing to do. */
+void march_http_maybe_release_memory(void);
 
 /* ── Helpers ──────────────────────────────────────────────────────────── */
 
