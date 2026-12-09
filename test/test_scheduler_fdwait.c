@@ -127,6 +127,75 @@ static void fresh_pair(void) {
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, g_sv) == 0);
 }
 
+/* 9. A reader and a writer parked on the SAME socket, in both orders: a
+ * WebSocket handler waiting for a frame while another green thread waits
+ * for room to send.  epoll keeps one event set per fd, so arming only the
+ * newest waiter's direction (EPOLL_CTL_MOD) dropped the other one's
+ * interest, and a one-shot event for one direction disarmed the other: the
+ * second waiter then slept to its deadline.  kqueue has separate filters. */
+static _Atomic int     g_rw_rd = -99, g_rw_wr = -99;
+static _Atomic int64_t g_rw_rd_at = -1, g_rw_wr_at = -1;
+static int64_t         g_rw_t0;
+static void rw_reader(void *arg) {
+    (void)arg;
+    int r = march_sched_wait_fd(g_sv[0], 0, march_now_ms() + 5000);
+    atomic_store(&g_rw_rd_at, march_now_ms() - g_rw_t0);
+    atomic_store(&g_rw_rd, r);
+}
+static void rw_writer(void *arg) {
+    (void)arg;
+    int r = march_sched_wait_fd(g_sv[0], 1, march_now_ms() + 5000);
+    atomic_store(&g_rw_wr_at, march_now_ms() - g_rw_t0);
+    atomic_store(&g_rw_wr, r);
+}
+static void rw_make_readable(void) { char c = 'r'; (void)write(g_sv[1], &c, 1); }
+static void rw_make_writable(void) { drain(g_sv[1]); }
+/* One direction becomes ready at ~60 ms, the other only at ~1500 ms, so a
+ * waiter whose interest was dropped shows: it would sleep until the other
+ * waiter's event (whose removal re-armed the fd) instead of waking at 60. */
+#define RW_LATE_MS 1500
+static void rw_writable_then_readable(void *arg) {
+    (void)arg; nap(60); rw_make_writable(); nap(RW_LATE_MS - 60); rw_make_readable();
+}
+static void rw_readable_then_writable(void *arg) {
+    (void)arg; nap(60); rw_make_readable(); nap(RW_LATE_MS - 60); rw_make_writable();
+}
+/* g_sv[0] with a full send buffer (not writable) and nothing to read. */
+static void rw_fresh_full(void) {
+    fresh_pair();
+    int fl = fcntl(g_sv[0], F_GETFL, 0);
+    fcntl(g_sv[0], F_SETFL, fl | O_NONBLOCK);
+    char buf[4096];
+    memset(buf, 'f', sizeof buf);
+    while (send(g_sv[0], buf, sizeof buf, 0) > 0) {}
+    atomic_store(&g_rw_rd, -99); atomic_store(&g_rw_wr, -99);
+    atomic_store(&g_rw_rd_at, -1); atomic_store(&g_rw_wr_at, -1);
+}
+static void rw_case(void (*first)(void *), void (*second)(void *), void (*events)(void *),
+                    int reader_early) {
+    rw_fresh_full();
+    march_sched_init();
+    g_rw_t0 = march_now_ms();
+    march_sched_spawn(first, NULL);       /* parks first */
+    march_sched_spawn(second, NULL);      /* parks second: re-arms the fd */
+    march_sched_spawn(events, NULL);
+    march_sched_request_shutdown();
+    march_sched_run();
+    if (getenv("FDWAIT_TEST_VERBOSE"))
+        printf("  rw case: reader %d at %lld ms, writer %d at %lld ms\n",
+               atomic_load(&g_rw_rd), (long long)atomic_load(&g_rw_rd_at),
+               atomic_load(&g_rw_wr), (long long)atomic_load(&g_rw_wr_at));
+    assert(atomic_load(&g_rw_rd) == MARCH_FDWAIT_READY);
+    assert(atomic_load(&g_rw_wr) == MARCH_FDWAIT_READY);
+    /* The early direction's waiter woke for its own event (~60 ms), the
+     * late one for its event (~1500 ms), neither for the 5 s deadline. */
+    int64_t early = reader_early ? atomic_load(&g_rw_rd_at) : atomic_load(&g_rw_wr_at);
+    int64_t late  = reader_early ? atomic_load(&g_rw_wr_at) : atomic_load(&g_rw_rd_at);
+    assert(early < RW_LATE_MS / 2);
+    assert(late >= RW_LATE_MS - 100 && late < RW_LATE_MS + 1500);
+    drain(g_sv[0]); close(g_sv[0]); close(g_sv[1]);
+}
+
 /* 8. Wake latency: ping-pong over a socketpair between two green threads.
  * Every hop parks the reader until the other side writes.  When only the
  * preempt daemon drained the poller (once per MARCH_QUANTUM_US, 1 ms) each
@@ -252,6 +321,14 @@ int main(void) {
     assert(atomic_load(&g_resolve_rc) == 0);
     assert(atomic_load(&g_sibling_done_at) > 0);
     assert(atomic_load(&g_sibling_done_at) < atomic_load(&g_resolve_done_at));   /* the resolver parked */
+
+    /* 9: writer parks first, reader second (the reader's arm must keep the
+     * writer's interest); the writer's event fires first (the one-shot must
+     * not leave the reader disarmed).  Then the mirror image. */
+    rw_case(rw_writer, rw_reader, rw_writable_then_readable, 0);
+    rw_case(rw_reader, rw_writer, rw_readable_then_writable, 1);
+    rw_case(rw_writer, rw_reader, rw_readable_then_writable, 1);
+    rw_case(rw_reader, rw_writer, rw_writable_then_readable, 0);
 
     printf("test_scheduler_fdwait: all passed\n");
     /* 8 */

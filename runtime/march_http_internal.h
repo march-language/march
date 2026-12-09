@@ -114,6 +114,21 @@ void march_http_conn_sock_done(void *sock);
  * thread), not closed: no drain, no shutdown. */
 void march_http_conn_sock_handoff(void *sock);
 
+/* ── Upgraded WebSockets (march_http_evloop.c) ──
+ * march_ws_spawn_handler starts the handler of an upgraded connection: a
+ * green thread (march_sched_spawn), or a detached OS thread when
+ * MARCH_WS_OS_THREADS=1 (march_ws_os_threads, read once).  On success (0)
+ * it owns [fd], [tls] (wss://, already mts_ws_begin'd), one reference to
+ * [ws_closure] and the malloc'd [key]: it sends the 101, runs the closure
+ * and closes the connection.  On failure (-1) the caller still owns them.
+ * march_ws_wake_all, for a stopping server, shuts down the socket of every
+ * green handler still running so it returns. */
+typedef struct march_tls_session march_tls_session_t;
+int  march_ws_os_threads(void);
+int  march_ws_spawn_handler(int fd, march_tls_session_t *tls, void *ws_closure,
+                            char *key, size_t key_len);
+void march_ws_wake_all(void);
+
 /* Detect keep-alive from a parsed SIMD request (HTTP version + Connection hdr).
  * Returns 1 for keep-alive, 0 for close. */
 int march_detect_keep_alive_simd(const march_http_request_t *req);

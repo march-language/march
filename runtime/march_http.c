@@ -2401,6 +2401,7 @@ static void *connection_thread(void *arg) {
     pconn_t pc = { fd, NULL };
     int     running = 1;
     int     ws_handed = 0;        /* the TLS session went to a WebSocket handler */
+    int     ws_spawned = 0;       /* fd and session went to a green WebSocket handler */
     if (is_tls) {
         pc.tls = mts_new_from_slot();
         if (!pc.tls) {
@@ -2512,11 +2513,36 @@ static void *connection_thread(void *arg) {
                             *(void **)((char *)upgrade_val + 16);
                         void *ws_key =
                             find_ws_key_header(*(void **)(rc_p + 56));
-                        if (ws_key) {
-                            /* Back to blocking, with no receive timeout (the
-                               deadlines above are waits, not socket options):
-                               an idle WebSocket's reads block until the peer
-                               sends or closes. */
+                        if (ws_key && !march_ws_os_threads()) {
+                            /* Hand the connection to a green-thread handler
+                             * (march_ws_spawn_handler) and give this worker
+                             * back to the pool: the handler owns the fd (kept
+                             * non-blocking; it parks on it) and the TLS
+                             * session, sends the 101 and closes both. */
+                            march_string *k = (march_string *)ws_key;
+                            char *key = (k->len > 0 && k->len <= 256)
+                                        ? malloc((size_t)k->len) : NULL;
+                            if (key) {
+                                memcpy(key, k->data, (size_t)k->len);
+                                if (pc.tls) mts_ws_begin(pc.tls);
+                                /* The handler consumes one closure reference;
+                                 * the result's `upgrade` still owns another. */
+                                march_incrc(ws_closure);
+                                if (march_ws_spawn_handler(fd, pc.tls, ws_closure,
+                                                           key, (size_t)k->len) == 0) {
+                                    ws_spawned = 1;
+                                } else {
+                                    free(key);
+                                    march_decrc(ws_closure);
+                                    if (pc.tls) ws_handed = 1;   /* torn down below */
+                                }
+                            }
+                        } else if (ws_key) {
+                            /* MARCH_WS_OS_THREADS=1: the handler runs right
+                               here, on this worker.  Back to blocking, with no
+                               receive timeout (the deadlines above are waits,
+                               not socket options): an idle WebSocket's reads
+                               block until the peer sends or closes. */
                             int fl = fcntl(fd, F_GETFL, 0);
                             if (fl >= 0) fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
                             /* wss://: the WsSocket names its session (see
@@ -2576,12 +2602,16 @@ static void *connection_thread(void *arg) {
                 if (batch_n > 0) pconn_writev(&pc, batch_iov, batch_n);
                 march_http_release_conns(done_conns, &done_n);
 
-                /* Release TCP_NOPUSH / TCP_CORK → kernel flushes. */
+                /* Release TCP_NOPUSH / TCP_CORK → kernel flushes.  Not
+                 * after a WebSocket handoff (ws_spawned): the upgrade
+                 * released it already, and the fd is the handler's now --
+                 * it may have closed it, and the number may belong to
+                 * another connection. */
 #if defined(__APPLE__) && defined(TCP_NOPUSH) && MARCH_HTTP_POOL_NOPUSH
-                if (do_cork) { int zero = 0; setsockopt(fd, IPPROTO_TCP, TCP_NOPUSH,
+                if (do_cork && !ws_spawned) { int zero = 0; setsockopt(fd, IPPROTO_TCP, TCP_NOPUSH,
                                             &zero, sizeof(zero)); }
 #elif defined(__linux__) && defined(TCP_CORK)
-                if (do_cork) { int zero = 0; setsockopt(fd, IPPROTO_TCP, TCP_CORK,
+                if (do_cork && !ws_spawned) { int zero = 0; setsockopt(fd, IPPROTO_TCP, TCP_CORK,
                                             &zero, sizeof(zero)); }
 #endif
             }
@@ -2704,6 +2734,11 @@ static void *connection_thread(void *arg) {
     }
 
     free(buf);
+    if (ws_spawned) {
+        /* The handler owns the fd and the session now: no close here. */
+        march_http_conn_sock_handoff(sock);
+        return NULL;
+    }
     march_http_conn_sock_done(sock);
     if (ws_handed) {
         march_ws_tls_teardown(fd, pc.tls);   /* waits out other tasks' sends */
@@ -3192,6 +3227,9 @@ void march_http_server_listen(int64_t port, int64_t max_conns,
     if (listen_fd >= 0) close((int)listen_fd);
     if (plain_fd >= 0) close((int)plain_fd);
     if (!sequential) march_http_pool_stop();
+    /* End the green WebSocket handlers still parked on their sockets, or the
+     * program would not exit until every client left. */
+    march_ws_wake_all();
 }
 
 /* ── spawn_n / wait ──────────────────────────────────────────────────── */

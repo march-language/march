@@ -1,0 +1,75 @@
+-- test/native/ws_green_echo.march
+--
+-- WebSocket echo server for test/test_ws_many.sh (many concurrent
+-- WebSockets; each upgraded handler runs on a green thread unless
+-- MARCH_WS_OS_THREADS=1).
+--
+--   /ws     echoes every text/binary frame unchanged until Close
+--   /panic  echoes the first text frame, then panics in the handler
+--   /       "ok" (readiness probe)
+--
+-- The port comes from WS_PORT (default 9890).
+
+mod WsGreenEcho do
+  needs IO.Console
+  needs IO.Process
+  needs IO.NetListen
+  needs IO.WebSocket
+
+  pfn port() do
+    match Authority.must(Process.env("WS_PORT")) do
+    Some(s) ->
+      match string_to_int(s) do
+      Some(n) -> n
+      None -> 9890
+      end
+    None -> 9890
+    end
+  end
+
+  pfn ws_loop(socket) do
+    match WebSocket.recv(socket) do
+    TextFrame(msg) ->
+      WebSocket.send_frame(socket, TextFrame(msg))
+      ws_loop(socket)
+    BinaryFrame(data) ->
+      WebSocket.send_frame(socket, BinaryFrame(data))
+      ws_loop(socket)
+    Ping ->
+      WebSocket.send_frame(socket, Pong)
+      ws_loop(socket)
+    Pong -> ws_loop(socket)
+    Close(code, reason) -> WebSocket.close(socket, code, reason)
+    end
+  end
+
+  pfn panic_handler(socket) do
+    match WebSocket.recv(socket) do
+    TextFrame(msg) ->
+      WebSocket.send_frame(socket, TextFrame(msg))
+      panic("boom")
+    _ -> panic("boom")
+    end
+  end
+
+  pfn router(conn) do
+    match (HttpServer.method(conn), HttpServer.path_info(conn)) do
+    (:get, Cons("ws", Nil)) ->
+      WebSocket.upgrade(conn, fn socket -> ws_loop(socket))
+    (:get, Cons("panic", Nil)) ->
+      WebSocket.upgrade(conn, fn socket -> panic_handler(socket))
+    (:get, Nil) ->
+      conn |> HttpServer.text(200, "ok")
+    _ ->
+      conn |> HttpServer.text(404, "Not Found")
+    end
+  end
+
+  pfn main() needs IO.Console, IO.Process, IO.NetListen, IO.WebSocket do
+    let p = port()
+    println("ws_green_echo listening on " ++ int_to_string(p))
+    Authority.must(HttpServer.new(p)
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+end

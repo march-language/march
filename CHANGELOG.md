@@ -66,6 +66,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Upgraded WebSockets run on green threads instead of one OS thread each.** A compiled
+  server now holds well past the old macOS cap of 9187 concurrent WebSockets (12000 tested at
+  35 KB RSS per connection, down from ~90-140 KB), pool-mode workers are no longer held for a
+  WebSocket's lifetime, and a panic in a WebSocket handler closes that connection instead of
+  exiting the process (the handler's code after the panic does not run, and nothing sees a
+  Close frame, so cleanup a framework does when the handler returns is skipped).
+  `MARCH_WS_OS_THREADS=1` restores the OS-thread behaviour.
+
 - **The HTTP event loop runs each batch of request handlers as a green thread, so handlers that
   wait (on a database, `sleep_ms`, a socket) no longer hold up the loop.** The loop thread hosts
   the green thread itself (`march_sched_host_*` in `march_scheduler.h`). A batch that never parks
