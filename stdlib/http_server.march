@@ -231,12 +231,11 @@ mod HttpServer do
       end
   """
   fn get_req_header(conn, name) do
-    let lower_name = string_to_lowercase(name)
     fn find(hs) do
       match hs do
       Nil -> None
       Cons(Header(n, v), rest) -> do
-        if string_to_lowercase(n) == lower_name do Some(v)
+        if header_name_eq(n, name) do Some(v)
         else find(rest) end
       end
       end
@@ -244,17 +243,42 @@ mod HttpServer do
     find(req_headers(conn))
   end
 
+  -- Header names are ASCII tokens, compared without case.  Byte by byte, so
+  -- a lookup allocates nothing: it used to lowercase every header name it
+  -- passed, a new string per header per lookup.  Unequal lengths, the
+  -- common case, are rejected before reading a byte.
+  pfn header_name_eq(a, b) do
+    let n = string_byte_length(a)
+    if n != string_byte_length(b) do false
+    else header_name_eq_from(a, b, 0, n) end
+  end
+
+  pfn header_name_eq_from(a, b, i, n) do
+    if i >= n do true
+    else do
+      let x = string_byte_at(a, i)
+      let y = string_byte_at(b, i)
+      if x == y do header_name_eq_from(a, b, i + 1, n)
+      else if ascii_lower(x) == ascii_lower(y) do header_name_eq_from(a, b, i + 1, n)
+      else false end end
+    end
+    end
+  end
+
+  pfn ascii_lower(c) do
+    if c >= 65 && c <= 90 do c + 32 else c end
+  end
+
   doc """
   Look up a response header set so far, case-insensitively. Because
   `put_resp_header` prepends, this returns the most recently put value.
   """
   fn get_resp_header(conn, name) do
-    let lower_name = string_to_lowercase(name)
     fn find(hs) do
       match hs do
       Nil -> None
       Cons(Header(n, v), rest) -> do
-        if string_to_lowercase(n) == lower_name do Some(v)
+        if header_name_eq(n, name) do Some(v)
         else find(rest) end
       end
       end
