@@ -97,6 +97,14 @@ mod Random do
     -- logical in the interpreter but arithmetic natively.
     let lo = mask32(n)
     let hi = mask32((n - lo) / (65536 * 65536))
+    seed_words(lo, hi)
+  end
+
+  -- Build a warmed-up Rng from two 32-bit words (each in [0, 2^32)).
+  -- `seed` passes the low/high words of its Int; `int` passes the clock's
+  -- sub-second nanoseconds and whole seconds, which keeps every value under
+  -- 2^32 and so exact on the JS backend too (no 63-bit seed Int needed).
+  pfn seed_words(lo : Int, hi : Int) : Rng do
     let a = mix32(lo)
     let b = mix32(int_xor(hi, a))
     let c = mix32(int_xor(lo, b))
@@ -209,11 +217,16 @@ mod Random do
   end
 
   doc """
-  Generate a random integer in [lo, hi] (inclusive), seeding from the
-  current Unix time in whole seconds. Not reproducible, and two calls in
-  the same second return the same value; thread an Rng through `range`
-  instead when you need a sequence of values. Same `lo <= hi` requirement
-  as `range`.
+  Generate a random integer in [lo, hi] (inclusive), seeding a fresh Rng
+  from the current wall-clock time at sub-second resolution (the seconds
+  and the nanosecond part of `unix_time`, avalanche-mixed so adjacent
+  clock readings give unrelated values). Not reproducible. Two calls get
+  different seeds whenever the clock has ticked between them: about a
+  microsecond natively and in the interpreter, a millisecond on the JS
+  backend (`Date.now`). Calls closer together than that can still repeat
+  a value, so thread an Rng through `range` when you need a sequence of
+  values, and use `Crypto.random_bytes` for anything security-sensitive.
+  Same `lo <= hi` requirement as `range`.
 
   ## Examples
 
@@ -221,7 +234,10 @@ mod Random do
   """
   fn int(lo : Int, hi : Int) : Result(Int, CapError) do
     let? _ = Authority.check("IO.Clock", "")
-    let rng = seed(float_to_int(unix_time(())))
+    let t = unix_time(())
+    let secs = float_to_int(t)
+    let nanos = float_to_int((t -. int_to_float(secs)) *. 1000000000.0)
+    let rng = seed_words(mask32(nanos), mask32(secs))
     let (n, _) = range(rng, lo, hi)
     Ok(n)
   end
