@@ -21,6 +21,16 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`WebSocket.send_queued(socket, frame) : Bool` sends without ever parking the caller.**
+  Each plain `ws://` socket has a FIFO send queue: `send_queued` appends the frame (sharing
+  its string, no copy), writes what the socket takes at once, and leaves the rest to a
+  background flusher task, so a broadcast to many sockets is never held up by one slow
+  client. It returns `false` (frame not queued) once more than `MARCH_WS_SENDQ_MAX` bytes
+  (default 1 MiB) would sit behind a peer that stopped reading, or the socket is closed.
+  `send_frame` goes through the same queue and still returns once its frame is written,
+  so frames from both leave in call order. Incoming frames are unmasked 16 bytes at a time
+  (NEON / SSE2).
+
 - **The reload socket answers `SLOTS`; `forge hot-reload status` and `forge deploy --plan` show
   the dispatch table's fill, and a nearly full table plans a compaction.** `SLOTS` reports
   `base`, `added`, `max`, `slot_bytes` and `images`; forge prints `Slots: 412 base, 37 added; 90
@@ -64,6 +74,31 @@ git log is authoritative for exact commits.
   Close frame, so cleanup a framework does when the handler returns is skipped).
   `MARCH_WS_OS_THREADS=1` restores the OS-thread behaviour.
 
+- **The HTTP event loop runs each batch of request handlers as a green thread, so handlers that
+  wait (on a database, `sleep_ms`, a socket) no longer hold up the loop.** The loop thread hosts
+  the green thread itself (`march_sched_host_*` in `march_scheduler.h`). A batch that never parks
+  finishes in place, on the loop thread, at about 1 µs of overhead (the host reuses up to 32 small
+  stacks). A batch that parks frees the loop for other connections. By default it then finishes on
+  the scheduler threads, and the loop writes its responses when it returns.
+  `MARCH_HTTP_HANDLER_RESUME=loop` resumes it on the loop thread instead, and
+  `MARCH_HTTP_INLINE_HANDLERS=1` restores the old inline calls. Response order, pipelining,
+  keep-alive, the WebSocket hand-off, TLS, deadlines and the 413 path are unchanged. On a loaded
+  macOS machine, a 10 ms `sleep_ms` route at 16 connections went from about 100 to about 1,480
+  requests/s, and a one-query route at 32 connections from about 1.5–2.4k to 5.3–5.8k.
+
+- **`Socket.recv_exact` makes one syscall per call instead of five when the bytes are already
+  buffered, and socket reads and writes no longer mask the preemption signal.** The non-blocking
+  (`MSG_DONTWAIT`) recv/send/sendmsg calls behind `Socket.recv`, `recv_exact`, `write` and the
+  WebSocket paths dropped the two `pthread_sigmask` calls around them: they cannot block, so none
+  of `march_preempt.h`'s reasons for the mask applies (connect, socket and getaddrinfo keep it).
+  `recv_exact`/`recv` no longer call `getsockopt(SO_RCVTIMEO)` on every read: a per-fd bit set by
+  `tcp_set_recv_timeout` says whether a timeout may exist, so a socket that never had one skips it
+  (and a stale bit costs only that getsockopt, never a wrong deadline). `recv_exact` reads first
+  and parks only on `EAGAIN`, skipping the zero-timeout poll when the bytes are already there.
+  Where `MSG_NOSIGNAL` is missing (older macOS SDKs), `SO_NOSIGPIPE` is set once per socket when it
+  is created or accepted instead of on every write. On macOS, reading a 4-message Postgres-shaped
+  reply went from ~47 syscalls to ~15, and 160k buffered `recv_exact` calls take 76 ms instead of
+  ~280 ms.
 - **`~H` templates render about 2.4× faster in compiled code.** Each template now becomes one
   runtime call (`march_html_render`) that sizes every run of literal text and holes up front and
   writes it into a single String, instead of a leaf, cons cell and temporary String per part; a
@@ -95,6 +130,43 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Random.int` no longer returns the same value for every call within a second.** It seeded
+  from the Unix time in whole seconds; it now seeds from the seconds and the nanosecond part of
+  the clock, avalanche-mixed so adjacent readings give unrelated values. Calls get different
+  seeds once the clock has ticked between them (about a microsecond natively and in the
+  interpreter, a millisecond on the JS backend), so calls in a tight native loop can still
+  repeat; thread an Rng through `Random.range` for sequences. It still needs only `IO.Clock`.
+
+- **The event-loop HTTP server no longer drops responses for a pipelining client that reads
+  slowly.** When a pipelined batch filled the connection's iovec array (about 28 small
+  responses), the server flushed it with a single `writev` and ignored the result; if the
+  client's receive window was full, that `writev` failed with `EAGAIN` and those responses were
+  lost, after their handlers had run. The batch now stops before running a request whose
+  response might not fit, and leaves that request and the ones after it in the read buffer, so
+  they are served once the pending write drains. Regression test: phase C1 of the native HTTP
+  e2e test, which pipelines 6000 requests at a client with a 4 KB receive buffer.
+
+- **The event-loop HTTP server gives a connection's memory back once it is idle or closed.**
+  Each connection cost about 44 KB resident, and none of it came back after the connection
+  closed: on macOS, 2,000 connect-then-close connections left RSS at 94 MB (from 5 MB), and a
+  `wrk -c2000` run left it at 75 MB. Three things held it. `conn_state_t` carried its 8 KB
+  deferred-write iovec array and 16 KB scratch snapshot inline, and the allocation `memset`
+  wrote every page of them; they are now one block allocated on a connection's first deferred
+  write. The 64 KB read buffer stayed with the connection for its whole life and across
+  free-list reuse; it now starts at 16 KB and is freed whenever its bytes have all been served,
+  so an idle keep-alive connection holds no read buffer and malloc hands the same few hot ones
+  from connection to connection. And the per-thread free list kept every closed connection; it
+  now keeps at most 16. The same 2,000 connections now leave RSS at 4 MB, and so does
+  `wrk -c2000`. Pipelined plaintext CPU per request is unchanged within noise.
+
+- **The event-loop HTTP server no longer hangs a connection whose pipelined requests fill a
+  read.** The read path returns as soon as one complete request is buffered, without reading
+  the socket dry. When that read had filled the buffer, the remaining bytes stayed in the
+  socket, and since the loop is edge-triggered no new event announced them: the connection
+  hung until the client gave up. 20,000 pipelined GETs sent at once got about 3,640 answers.
+  Such a read now marks the connection, and the loop re-arms its read once the buffered
+  requests are served.
+
 - **A program built with AddressSanitizer on Linux no longer dies at its first socket wait.**
   The fdwait poller thread added for prompt socket wakes was started from the waiting green
   thread's stack. Under ASan, `pthread_create` runs with every signal blocked, so when glibc
@@ -103,7 +175,6 @@ git log is authoritative for exact commits.
   segfaulting in the two-node sanitize gate, and `test_scheduler_fdwait` failed every time under
   `-fsanitize=address`. The poller is now started from the scheduler's own stack, like the
   resolver thread, before the waiter takes the fdwait lock.
-
 - **`__try_call`, `__try_call_val`, `try_finally` and the REPL guard are safe on several threads at
   once.** They shared the test harness's process-global `jmp_buf` and message buffer, saving and
   restoring them around the call, so two threads inside a catcher at the same time overwrote

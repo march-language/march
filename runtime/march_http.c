@@ -61,6 +61,11 @@
 #include <limits.h>
 #include <time.h>
 #include <alloca.h>
+#if defined(__ARM_NEON)
+#  include <arm_neon.h>       /* ws_unmask */
+#elif defined(__SSE2__)
+#  include <emmintrin.h>      /* ws_unmask */
+#endif
 #if defined(__linux__)
 #  include <sys/sendfile.h>
 #endif
@@ -111,6 +116,89 @@ static int march_wait_readable(int fd, int64_t timeout_ms) {
      * march_sched_wait_fd; mask around the recv() that follows instead. */
     int64_t deadline = timeout_ms > 0 ? march_now_ms() + timeout_ms : 0;
     return march_sched_wait_fd(fd, 0, deadline);
+}
+
+/* ── Per-fd socket-option memo ────────────────────────────────────────
+ * Two socket options used to cost a syscall on every read or write:
+ *
+ *   FDF_RCVTIMEO — "SO_RCVTIMEO may be set on this fd".  recv_exact and
+ *     recv_chunk turn the fd's SO_RCVTIMEO into a scheduler deadline, which
+ *     meant a getsockopt() per call (Depot does two recv_exact per Postgres
+ *     message).  The only writer of SO_RCVTIMEO in the runtime is
+ *     march_tcp_set_recv_timeout, which sets this bit before the setsockopt
+ *     and clears it only after a successful clear.  With the bit CLEAR the fd
+ *     has no timeout and the getsockopt is skipped; with it SET the kernel is
+ *     still asked, so the bit is a hint that can only cost a syscall, never
+ *     return a wrong deadline.  A stale bit on a reused fd number therefore
+ *     wastes one getsockopt per read and nothing more; tcp_connect and accept
+ *     clear it anyway (fd_flags_created), and accept copies the listener's
+ *     bit because an accepted socket inherits the listener's SO_RCVTIMEO.
+ *
+ *   FDF_NOSIGPIPE — "SO_NOSIGPIPE is set on this fd" (macOS/BSD; Linux uses
+ *     MSG_NOSIGNAL per call and never reads it).  Unlike the hint above, a
+ *     stale SET bit would skip the setsockopt on a fresh socket, so every
+ *     socket-creation site in this file clears it (fd_flags_created) and sets
+ *     the option at once.  The other creator whose fds reach send_all_parked
+ *     is the event-loop HTTP server's accept (march_http_evloop.c); every
+ *     server entry point ignores SIGPIPE process-wide first
+ *     (march_http_server_listen), so a stale bit there cannot raise one.
+ *
+ * Keyed by fd number, relaxed atomics: each entry is one independent byte.
+ * fds at or above FD_FLAG_SLOTS fall back to the syscall every time. */
+#define FD_FLAG_SLOTS 65536
+#define FDF_NOSIGPIPE 0x1
+#define FDF_RCVTIMEO  0x2
+static _Atomic uint8_t g_fd_flags[FD_FLAG_SLOTS];
+
+static inline int fd_flag_slot(int fd) { return fd >= 0 && fd < FD_FLAG_SLOTS; }
+
+static inline uint8_t fd_flags_get(int fd) {
+    return fd_flag_slot(fd)
+        ? atomic_load_explicit(&g_fd_flags[fd], memory_order_relaxed)
+        : (uint8_t)(FDF_RCVTIMEO);   /* unknown: ask the kernel, set NOSIGPIPE */
+}
+
+static inline void fd_flags_set(int fd, uint8_t f) {
+    if (fd_flag_slot(fd)) atomic_fetch_or_explicit(&g_fd_flags[fd], f, memory_order_relaxed);
+}
+
+static inline void fd_flags_clear(int fd, uint8_t f) {
+    if (fd_flag_slot(fd)) atomic_fetch_and_explicit(&g_fd_flags[fd], (uint8_t)~f, memory_order_relaxed);
+}
+
+/* Suppress SIGPIPE on writes to fd, once per socket on macOS/BSD. */
+static inline void fd_ensure_nosigpipe(int fd) {
+#if !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
+    if (fd_flags_get(fd) & FDF_NOSIGPIPE) return;
+    int one = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one) == 0)
+        fd_flags_set(fd, FDF_NOSIGPIPE);
+#else
+    (void)fd;
+#endif
+}
+
+/* A socket-creation site just got [fd] (socket()/accept()): forget whatever
+ * the number's previous owner left in the memo, and set SO_NOSIGPIPE now so
+ * the first write need not.  [inherit] is the creating listener's flags
+ * (accept) or 0. */
+static void fd_flags_created(int fd, uint8_t inherit) {
+    if (fd_flag_slot(fd))
+        atomic_store_explicit(&g_fd_flags[fd], (uint8_t)(inherit & FDF_RCVTIMEO),
+                              memory_order_relaxed);
+    fd_ensure_nosigpipe(fd);
+}
+
+/* The fd's SO_RCVTIMEO as an absolute march_now_ms deadline, 0 when none.
+ * Skips the getsockopt when the memo says no timeout was ever set. */
+static int64_t fd_rcvtimeo_deadline(int fd) {
+    if (!(fd_flags_get(fd) & FDF_RCVTIMEO)) return 0;
+    struct timeval tv;
+    socklen_t tvlen = sizeof tv;
+    if (getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, &tvlen) == 0
+            && (tv.tv_sec > 0 || tv.tv_usec > 0))
+        return march_now_ms() + (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+    return 0;
 }
 
 /* ── Helpers ─────────────────────────────────────────────────────────── */
@@ -273,7 +361,10 @@ static int64_t tcp_accept_raw_until(int64_t listen_fd, int64_t deadline_ms) {
             aerr = fd < 0 ? march_errno_now() : 0;
         } while (fd < 0 && aerr == EINTR);
         if (fd < 0 && (aerr == EAGAIN || aerr == EWOULDBLOCK)) continue;
-        if (fd >= 0) march_handle_fd_accepted(fd);
+        if (fd >= 0) {
+            march_handle_fd_accepted(fd);
+            fd_flags_created(fd, fd_flags_get((int)listen_fd));
+        }
         return (int64_t)fd;
     }
 }
@@ -513,20 +604,20 @@ static int send_all_parked(int fd, const char *buf, size_t remaining,
      * down itself, as a session does when its heartbeat gives up on a peer --
      * must fail with EPIPE, not raise SIGPIPE and kill the process.  Linux
      * suppresses the signal per call (MSG_NOSIGNAL); macOS/BSD per socket
-     * (SO_NOSIGPIPE), set on every call so an fd from anywhere is covered.
-     * The same approach as write_nosigpipe in march_monitor_registry.c. */
+     * (SO_NOSIGPIPE), set once per fd (fd_ensure_nosigpipe: at creation by
+     * tcp_connect/accept, else on the first write to an fd from elsewhere).
+     *
+     * No preempt mask around the send: MSG_DONTWAIT means it cannot block,
+     * so none of march_preempt.h's reasons apply (see "Exempt" there); the
+     * EINTR retry stays. */
     int flags = MSG_DONTWAIT;
 #if defined(MSG_NOSIGNAL)
     flags |= MSG_NOSIGNAL;
-#elif defined(SO_NOSIGPIPE)
-    { int one = 1; (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
 #endif
+    fd_ensure_nosigpipe(fd);
     while (remaining > 0) {
-        sigset_t saved;
-        march_block_preempt(&saved);
         ssize_t sent = send(fd, buf, remaining, flags);
         int send_errno = sent < 0 ? march_errno_now() : 0;
-        march_unblock_preempt(&saved);
         if (sent < 0) {
             if (send_errno == EINTR) continue;
             if (send_errno == EAGAIN || send_errno == EWOULDBLOCK) {
@@ -608,8 +699,8 @@ void *march_tcp_recv_all(int64_t fd_arg, int64_t max_bytes, int64_t timeout_ms) 
     char chunk[65536];
     char *accum = NULL;
     size_t total = 0;
-    /* The wait parks the green thread and must run unmasked; the preempt mask
-     * is taken around each recv() only (see march_sched_wait_fd). */
+    /* The wait parks the green thread; the recv() after it is MSG_DONTWAIT
+     * and so needs no preempt mask (march_preempt.h, "Exempt"). */
     while ((int64_t)total < max_bytes) {
         if (deadline) {
             int64_t remaining = deadline - march_now_ms();
@@ -633,8 +724,6 @@ void *march_tcp_recv_all(int64_t fd_arg, int64_t max_bytes, int64_t timeout_ms) 
         size_t to_read = sizeof(chunk);
         if ((int64_t)(total + to_read) > max_bytes)
             to_read = (size_t)(max_bytes - (int64_t)total);
-        sigset_t saved;
-        march_block_preempt(&saved);
         /* MSG_DONTWAIT: the readiness was a hint and may be stale; never let
          * the syscall itself hold the scheduler thread. */
         ssize_t n = recv(fd, chunk, to_read, MSG_DONTWAIT);
@@ -644,7 +733,6 @@ void *march_tcp_recv_all(int64_t fd_arg, int64_t max_bytes, int64_t timeout_ms) 
          * A real error read back as EAGAIN/EINTR is a busy retry loop; a
          * stale EAGAIN read as a real error is a spurious "recv failed". */
         int recv_errno = n < 0 ? march_errno_now() : 0;
-        march_unblock_preempt(&saved);
         if (n < 0) {
             if (recv_errno == EINTR) continue;   /* preemption signal — retry */
             if (recv_errno == EAGAIN || recv_errno == EWOULDBLOCK) continue;  /* stale hint: wait again */
@@ -673,15 +761,9 @@ void *march_tcp_recv_chunk(int64_t fd_arg, int64_t max_bytes) {
     /* Park until readable rather than block the scheduler thread in recv().
      * An fd carrying SO_RCVTIMEO (tcp_set_recv_timeout) keeps that deadline:
      * it is read back and applied to the wait, so the untimed recv still
-     * times out exactly as it did when the kernel enforced it. */
-    int64_t deadline = 0;
-    {
-        struct timeval tv;
-        socklen_t tvlen = sizeof tv;
-        if (getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, &tvlen) == 0
-                && (tv.tv_sec > 0 || tv.tv_usec > 0))
-            deadline = march_now_ms() + (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
-    }
+     * times out exactly as it did when the kernel enforced it.  The
+     * getsockopt is skipped for an fd never given one (fd_rcvtimeo_deadline). */
+    int64_t deadline = fd_rcvtimeo_deadline(fd);
     ssize_t n;
     for (;;) {
         int ready = march_sched_wait_fd(fd, 0, deadline);
@@ -689,10 +771,9 @@ void *march_tcp_recv_chunk(int64_t fd_arg, int64_t max_bytes) {
         if (ready < 0) { free(buf); return make_err("recv failed"); }
         /* The readiness was a hint and may be stale: MSG_DONTWAIT so the
          * syscall never holds the scheduler thread, and back to the wait on
-         * EAGAIN.  The preempt mask around the syscall stays (SA_RESTART
-         * would otherwise restart it under every SIGUSR1). */
-        sigset_t saved;
-        march_block_preempt(&saved);
+         * EAGAIN.  No preempt mask: a MSG_DONTWAIT recv cannot block, so
+         * there is no SO_RCVTIMEO timer for SA_RESTART to reset (the
+         * deadline lives in the wait above); march_preempt.h, "Exempt". */
         /* march_errno_now(), not a direct `errno`: the wait above parked, so
          * on glibc the errno address clang computed before the park belongs
          * to the scheduler thread this green thread left (march_scheduler.h).
@@ -702,7 +783,6 @@ void *march_tcp_recv_chunk(int64_t fd_arg, int64_t max_bytes) {
         do { n = recv(fd, buf, sz, MSG_DONTWAIT);
              recv_errno = n < 0 ? march_errno_now() : 0;
         } while (n < 0 && recv_errno == EINTR);
-        march_unblock_preempt(&saved);
         if (n >= 0) break;
         if (recv_errno == EAGAIN || recv_errno == EWOULDBLOCK) continue;
         free(buf);
@@ -736,9 +816,8 @@ void *march_tcp_recv_chunk_timeout(int64_t fd_arg, int64_t max_bytes, int64_t ti
         if (ready == MARCH_FDWAIT_TIMEOUT) { free(buf); return make_err(MARCH_RECV_TIMEOUT_MSG); }
         if (ready < 0) { free(buf); return make_err("recv failed"); }
         /* Readiness is a hint that may be stale: MSG_DONTWAIT, back to the
-         * wait on EAGAIN, deadline still counting. */
-        sigset_t saved;
-        march_block_preempt(&saved);
+         * wait on EAGAIN, deadline still counting.  Unmasked: it cannot
+         * block (march_preempt.h, "Exempt"). */
         /* march_errno_now(), not a direct `errno`: the wait above parked, so
          * on glibc the errno address clang computed before the park belongs
          * to the scheduler thread this green thread left (march_scheduler.h).
@@ -748,7 +827,6 @@ void *march_tcp_recv_chunk_timeout(int64_t fd_arg, int64_t max_bytes, int64_t ti
         do { n = recv(fd, buf, sz, MSG_DONTWAIT);
              recv_errno = n < 0 ? march_errno_now() : 0;
         } while (n < 0 && recv_errno == EINTR);
-        march_unblock_preempt(&saved);
         if (n >= 0) break;
         if (recv_errno == EAGAIN || recv_errno == EWOULDBLOCK) continue;
         free(buf);
@@ -762,7 +840,7 @@ void *march_tcp_recv_chunk_timeout(int64_t fd_arg, int64_t max_bytes, int64_t ti
 
 /* tcp_recv_timeout(fd, max_bytes, timeout_ms) → Result(Option(String), String)
  *
- * The same read as march_tcp_recv_chunk_timeout above — same preempt blocking,
+ * The same read as march_tcp_recv_chunk_timeout above — same unmasked recv,
  * same errno capture, same march_wait_readable — and differs only in how it
  * reports an expired deadline: Ok(None) rather than Err(MARCH_RECV_TIMEOUT_MSG).
  *
@@ -787,8 +865,7 @@ void *march_tcp_recv_timeout(int64_t fd_arg, int64_t max_bytes, int64_t timeout_
         int ready = march_sched_wait_fd(fd, 0, deadline);
         if (ready == MARCH_FDWAIT_TIMEOUT) { free(buf); return make_ok(NULL); }
         if (ready < 0) { free(buf); return make_err("recv failed"); }
-        sigset_t saved;
-        march_block_preempt(&saved);
+        /* MSG_DONTWAIT: no preempt mask needed (march_preempt.h, "Exempt"). */
         /* march_errno_now(), not a direct `errno`: the wait above parked, so
          * on glibc the errno address clang computed before the park belongs
          * to the scheduler thread this green thread left (march_scheduler.h).
@@ -797,7 +874,6 @@ void *march_tcp_recv_timeout(int64_t fd_arg, int64_t max_bytes, int64_t timeout_
         do { n = recv(fd, buf, sz, MSG_DONTWAIT);
              recv_errno = n < 0 ? march_errno_now() : 0;
         } while (n < 0 && recv_errno == EINTR);
-        march_unblock_preempt(&saved);
         if (n >= 0) break;
         if (recv_errno == EAGAIN || recv_errno == EWOULDBLOCK) continue;   /* stale hint */
         break;
@@ -835,11 +911,16 @@ void *march_tcp_set_recv_timeout(int64_t fd_arg, int64_t timeout_ms) {
         tv.tv_sec = (time_t)(timeout_ms / 1000);
         tv.tv_usec = (suseconds_t)((timeout_ms % 1000) * 1000);
     }
+    /* The memo bit goes up BEFORE the option and comes down only AFTER it is
+     * cleared, so a concurrent reader that skips the getsockopt never misses a
+     * timeout that is in force (see fd_rcvtimeo_deadline). */
+    if (timeout_ms > 0) fd_flags_set(fd, FDF_RCVTIMEO);
     if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) {
         char errbuf[64];
         snprintf(errbuf, sizeof(errbuf), "setsockopt(SO_RCVTIMEO): %s", strerror(errno));
         return make_err(errbuf);
     }
+    if (timeout_ms <= 0) fd_flags_clear(fd, FDF_RCVTIMEO);
     return make_ok(make_unit());
 }
 
@@ -854,41 +935,48 @@ void *march_tcp_recv_exact(int64_t fd, int64_t n) {
         /* Ok(Bytes("")) — an empty Bytes wrapper, not a bare empty String. */
         return make_ok(make_bytes_from_raw(NULL, 0));
     }
-    int64_t deadline = 0;
-    {
-        struct timeval tv;
-        socklen_t tvlen = sizeof tv;
-        if (getsockopt((int)fd, SOL_SOCKET, SO_RCVTIMEO, &tv, &tvlen) == 0
-                && (tv.tv_sec > 0 || tv.tv_usec > 0))
-            deadline = march_now_ms() + (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
-    }
+    /* No getsockopt for an fd never given a timeout (fd_rcvtimeo_deadline). */
+    int64_t deadline = fd_rcvtimeo_deadline((int)fd);
     uint8_t *buf = (uint8_t *)malloc((size_t)n);
     if (!buf) return make_err("tcp_recv_exact: OOM");
     size_t received = 0;
+    /* Read FIRST, park only when the socket has nothing (EAGAIN).  Depot
+     * reads each Postgres message as recv_exact(5) then recv_exact(len), and
+     * a reply's messages arrive together, so all but the first read of a
+     * reply find their bytes already buffered: waiting up front cost a
+     * zero-timeout poll() per call (march_sched_wait_fd's fast path) for
+     * nothing.  Neither the recv nor the wait is masked: the wait parks, and
+     * a MSG_DONTWAIT recv cannot block (march_preempt.h, "Exempt").  The
+     * deadline is still enforced by the wait; a read that keeps finding data
+     * never needs it.  A socket another task closed is shut down
+     * (march_handle_close), so the read sees EOF and fails as before. */
+    int need_wait = 0;
     while ((int64_t)received < n) {
-        /* Park until readable (unmasked), then read what is there with the
-         * preempt mask held around the syscall only. */
-        int ready = march_sched_wait_fd((int)fd, 0, deadline);
-        if (ready == MARCH_FDWAIT_TIMEOUT) {
-            free(buf);
-            return make_err("tcp_recv_exact: timed out");
+        if (need_wait) {
+            int ready = march_sched_wait_fd((int)fd, 0, deadline);
+            if (ready == MARCH_FDWAIT_TIMEOUT) {
+                free(buf);
+                return make_err("tcp_recv_exact: timed out");
+            }
+            if (ready < 0) {
+                free(buf);
+                return make_err("tcp_recv_exact: wait failed");
+            }
+            need_wait = 0;
         }
-        if (ready < 0) {
-            free(buf);
-            return make_err("tcp_recv_exact: wait failed");
-        }
-        sigset_t saved;
-        march_block_preempt(&saved);
         ssize_t r = recv((int)fd, buf + received, (size_t)(n - (int64_t)received), MSG_DONTWAIT);
-        /* march_errno_now(), not a direct `errno`: the wait above parked, so
-         * on glibc the errno address clang computed before the park belongs
-         * to the scheduler thread this green thread left (march_scheduler.h).
-         * A real error read back as EAGAIN/EINTR is a busy retry loop; a
-         * stale EAGAIN read as a real error is a spurious "recv failed". */
+        /* march_errno_now(), not a direct `errno`: an earlier wait may have
+         * parked, so on glibc the errno address clang computed before the
+         * park belongs to the scheduler thread this green thread left
+         * (march_scheduler.h).  A real error read back as EAGAIN/EINTR is a
+         * busy retry loop; a stale EAGAIN read as a real error is a spurious
+         * "recv failed". */
         int recv_errno = r < 0 ? march_errno_now() : 0;
-        march_unblock_preempt(&saved);
         if (r < 0 && recv_errno == EINTR) continue;   /* preemption signal — retry */
-        if (r < 0 && (recv_errno == EAGAIN || recv_errno == EWOULDBLOCK)) continue;  /* stale hint */
+        if (r < 0 && (recv_errno == EAGAIN || recv_errno == EWOULDBLOCK)) {
+            need_wait = 1;                             /* nothing buffered: park */
+            continue;
+        }
         if (r <= 0) {
             free(buf);
             return make_err("tcp_recv_exact: connection closed");
@@ -1044,6 +1132,9 @@ static void *tcp_connect_impl(void *host_ptr, int64_t port, int64_t timeout_ms) 
      * holding its scheduler thread; the flags are restored before the fd is
      * handed out, every reader and writer assumes a blocking socket.
      * (getaddrinfo above still blocks: there is no async resolver.) */
+    /* A fresh descriptor: drop the number's previous memo entries, set
+     * SO_NOSIGPIPE once (fd_flags_created). */
+    fd_flags_created(fd, 0);
     int fl = fcntl(fd, F_GETFL, 0);
     if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
     /* connect() is the one blocking call here that must NOT simply be
@@ -3236,8 +3327,7 @@ void march_ws_handshake(int64_t fd, void *key_string) {
 static int recv_exact(int fd, uint8_t *buf, size_t n) {
     size_t got = 0;
     while (got < n) {
-        sigset_t saved;
-        march_block_preempt(&saved);
+        /* Unmasked: MSG_DONTWAIT cannot block (march_preempt.h, "Exempt"). */
         ssize_t r = recv(fd, buf + got, n - got, MSG_DONTWAIT);
         /* march_errno_now(), not a direct `errno`: the wait above parked, so
          * on glibc the errno address clang computed before the park belongs
@@ -3245,7 +3335,6 @@ static int recv_exact(int fd, uint8_t *buf, size_t n) {
          * A real error read back as EAGAIN/EINTR is a busy retry loop; a
          * stale EAGAIN read as a real error is a spurious "recv failed". */
         int recv_errno = r < 0 ? march_errno_now() : 0;
-        march_unblock_preempt(&saved);
         if (r < 0 && recv_errno == EINTR) continue;
         if (r < 0 && (recv_errno == EAGAIN || recv_errno == EWOULDBLOCK)) {
             if (march_sched_wait_fd(fd, 0, 0) < 0) return -1;
@@ -3284,11 +3373,23 @@ int64_t march_ws_sock_value(int fd, march_tls_session_t *s) {
     return s ? ((int64_t)fd | ((int64_t)mts_gen(s) << 32)) : (int64_t)fd;
 }
 
+typedef struct ws_sendq ws_sendq_t;
+static ws_sendq_t *ws_sendq_new(int fd, void *box);
+static void ws_sendq_teardown(ws_sendq_t *q, int drained);
+
+/* The send queue a WsSocket's handle box owns, or NULL (a wss:// socket,
+ * or a box that is not a WsSocket's). It lives in the box's spare word
+ * (MARCH_HANDLE_SPARE, march_runtime.h): aux stays 1, the borrowed mark
+ * Tls.handshake refuses. */
+#define WS_BOX_SENDQ(box) (*(ws_sendq_t **)&MARCH_HANDLE_SPARE(box))
+
 /* WsSocket(box): header(16) + one field, a TCP_BORROWED handle box over [v]
  * (stdlib/websocket.march: `opaque type WsSocket = WsSocket(Socket)`). The
- * box is never released onto the fd: the server closes the connection. */
+ * box is never released onto the fd: the server closes the connection.
+ * A plain ws:// box also owns the socket's send queue (ws_sendq_t). */
 void *march_ws_sock_new(int64_t v, void **box_out) {
     void *box = march_handle_new(MARCH_HANDLE_TCP_BORROWED, v, 1);  /* aux 1: borrowed (Socket.borrow) */
+    if (WS_GEN(v) == 0) WS_BOX_SENDQ(box) = ws_sendq_new(WS_FD(v), box);
     void *ws_sock = march_alloc(16 + 8);
     *(void **)((char *)ws_sock + 16) = box;   /* the WsSocket owns one reference */
     march_incrc(box);                         /* ... and the caller another */
@@ -3297,8 +3398,15 @@ void *march_ws_sock_new(int64_t v, void **box_out) {
 }
 
 void march_ws_sock_done(void *box) {
-    /* The caller closes (or tears down) the fd next: drain, as for a Conn. */
-    (void)march_handle_close_drain(box, MARCH_BORROWED_DRAIN_MS);
+    /* The caller closes (or tears down) the fd next: drain, as for a Conn.
+     * The drain wakes a flusher parked on the socket (shutdown + fd-wait
+     * cancel); it fails the queue and leaves. */
+    int drained = (int)march_handle_close_drain(box, MARCH_BORROWED_DRAIN_MS);
+    ws_sendq_t *q = WS_BOX_SENDQ(box);
+    if (q) {
+        if (drained) WS_BOX_SENDQ(box) = NULL;
+        ws_sendq_teardown(q, drained);
+    }
     march_decrc(box);
 }
 
@@ -3331,11 +3439,9 @@ static int ws_recv_exact(int64_t v, uint8_t *buf, size_t n) {
         if (k > 0) continue;
         if (r == MTS_EOF || r == MTS_FAIL) { rc = -1; break; }
         char tmp[16384];
-        sigset_t saved;
-        march_block_preempt(&saved);
+        /* Unmasked: MSG_DONTWAIT cannot block (march_preempt.h, "Exempt"). */
         ssize_t m = recv(fd, tmp, sizeof tmp, MSG_DONTWAIT);
         int e = m < 0 ? march_errno_now() : 0;     /* may have parked before */
-        march_unblock_preempt(&saved);
         if (m < 0 && e == EINTR) continue;
         if (m < 0 && (e == EAGAIN || e == EWOULDBLOCK)) {
             /* Nothing buffered: park until readable, then retry. */
@@ -3368,19 +3474,16 @@ static int send2_parked(int fd, const void *a, size_t al, const void *b, size_t 
     int flags = MSG_DONTWAIT;
 #if defined(MSG_NOSIGNAL)
     flags |= MSG_NOSIGNAL;
-#elif defined(SO_NOSIGPIPE)
-    { int one = 1; (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
 #endif
+    fd_ensure_nosigpipe(fd);
     while (cnt > 0) {
         struct msghdr mh;
         memset(&mh, 0, sizeof mh);
         mh.msg_iov = cur;
         mh.msg_iovlen = cnt;
-        sigset_t saved;
-        march_block_preempt(&saved);
+        /* Unmasked: MSG_DONTWAIT cannot block (march_preempt.h, "Exempt"). */
         ssize_t n = sendmsg(fd, &mh, flags);
         int e = n < 0 ? march_errno_now() : 0;
-        march_unblock_preempt(&saved);
         if (n < 0) {
             if (e == EINTR) continue;
             if (e == EAGAIN || e == EWOULDBLOCK) {
@@ -3413,6 +3516,352 @@ static int ws_send_bufs(int64_t v, const void *a, size_t al, const void *b, size
     if (!s) return -1;
     int rc = mts_ws_send(s, a, al, b, bl, ws_send_all_cb, fd);
     mts_free(s);
+    return rc;
+}
+
+/* ── Per-socket FIFO send queue (plain ws://) ─────────────────────────── */
+/*
+ * Every frame sent on a plain WebSocket goes through its socket's queue, a
+ * singly linked list of frames under one mutex, so frames leave in the
+ * order the calls appended them whichever call made them:
+ *
+ *   send_queued (march_ws_send_queued) never parks. It appends the frame,
+ *     holding a reference to the frame's String (no copy), and when no one
+ *     is flushing makes one non-blocking write pass. It refuses the frame
+ *     (returns 0, nothing queued) only when the bytes already queued plus
+ *     this frame would pass MARCH_WS_SENDQ_MAX (default 1 MiB) -- a peer
+ *     that stopped reading -- or the socket is closed.
+ *   send_frame (march_ws_send) appends too, then returns only once its own
+ *     frame is written (or the socket failed), parking meanwhile.
+ *
+ * One flusher at a time: [flushing] is owned by whoever writes. A caller
+ * that finds it clear takes it and writes what the socket accepts; if bytes
+ * remain it hands the role to a lazily spawned green "flusher" task, which
+ * parks on march_sched_wait_fd(fd, 1, 0) and drains the queue, clearing
+ * [flushing] when the queue is empty or the socket fails. A send_frame that
+ * finds a flusher at work waits for its frame (parked as a green thread,
+ * on [cv] as an OS thread); the flusher marks it done. The socket write
+ * itself is a non-blocking sendmsg made under the mutex (a whole batch of
+ * frames, header and payload iovecs, per call); no one parks holding it.
+ *
+ * Lifetime: the WsSocket's handle box owns the queue (WS_BOX_SENDQ) and a
+ * flusher task holds a reference of its own (refs), plus one to the box.
+ * The task enters the box like any use (march_handle_enter), so the
+ * server's close_drain waits for it -- and wakes it: the fd-wait cancel
+ * makes its wait fail, it fails the queue and leaves. A task that only
+ * starts after the close finds the box closed and fails the queue without
+ * touching the socket. march_ws_sock_done then drops every queued frame
+ * (decref'ing its string, waking any waiter) and the box's reference.
+ *
+ * wss:// sockets have no queue here: their frames go through
+ * mts_ws_send's ciphertext queue as before (ws_send_bufs), so TLS record
+ * order is unchanged, and send_queued there can park like send_frame.
+ */
+#define WS_SENDQ_IOV 64
+#define WS_SENDQ_DEFAULT_MAX ((size_t)1 << 20)
+
+typedef struct ws_sendq_waiter {
+    march_proc *proc;   /* green thread to wake, or NULL: an OS thread on cv */
+    int         done;   /* the frame was written (ok) or dropped (!ok) */
+    int         ok;
+} ws_sendq_waiter;
+
+typedef struct ws_sendq_item {
+    struct ws_sendq_item *next;
+    march_string    *s;        /* the payload, one reference; NULL: none */
+    size_t           off;      /* bytes of hdr + payload written so far */
+    uint8_t          hdr[10];
+    uint8_t          hdr_len;
+    ws_sendq_waiter *waiter;   /* a send_frame waiting for this frame */
+} ws_sendq_item;
+
+struct ws_sendq {
+    pthread_mutex_t mu;
+    pthread_cond_t  cv;            /* OS-thread waiters (send_frame off a green thread) */
+    _Atomic int     refs;          /* the box's one + one per flusher task */
+    int             fd;
+    void           *box;           /* the WsSocket's handle box (not a reference) */
+    ws_sendq_item  *head, *tail;
+    size_t          queued_bytes;  /* unwritten bytes of every queued frame */
+    int             flushing;      /* someone owns the write side */
+    int             closed;        /* torn down or failed: queue nothing more */
+};
+
+static size_t ws_sendq_max(void) {
+    static _Atomic size_t cached = 0;
+    size_t m = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (m) return m;
+    const char *e = getenv("MARCH_WS_SENDQ_MAX");
+    char *end = NULL;
+    long long x = e ? strtoll(e, &end, 10) : 0;
+    m = (e && end != e && x > 0) ? (size_t)x : WS_SENDQ_DEFAULT_MAX;
+    atomic_store_explicit(&cached, m, memory_order_relaxed);
+    return m;
+}
+
+static ws_sendq_t *ws_sendq_new(int fd, void *box) {
+    /* The handler thread got the fd back in blocking mode, and macOS does
+     * not honour MSG_DONTWAIT on a blocking socket's sendmsg: a full send
+     * buffer blocked the "non-blocking" write. Every read and write on a
+     * WsSocket already handles EAGAIN by parking (recv_exact,
+     * send2_parked, ws_sendq_drain), so the descriptor itself goes
+     * non-blocking -- before the allocation, so the fd mode is the same
+     * whether or not the queue exists (a failed calloc falls back to the
+     * direct, parking write path on the same non-blocking fd). */
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0 && !(fl & O_NONBLOCK)) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+#if !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
+    { int one = 1; (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
+#endif
+    ws_sendq_t *q = calloc(1, sizeof *q);
+    if (!q) return NULL;           /* no queue: sends write directly, as before */
+    pthread_mutex_init(&q->mu, NULL);
+    pthread_cond_init(&q->cv, NULL);
+    atomic_init(&q->refs, 1);
+    q->fd = fd;
+    q->box = box;
+    return q;
+}
+
+static void ws_sendq_unref(ws_sendq_t *q) {
+    if (atomic_fetch_sub_explicit(&q->refs, 1, memory_order_acq_rel) != 1) return;
+    pthread_cond_destroy(&q->cv);
+    pthread_mutex_destroy(&q->mu);
+    free(q);
+}
+
+static inline size_t ws_item_len(const ws_sendq_item *it) {
+    return (size_t)it->hdr_len + (it->s ? (size_t)it->s->len : 0);
+}
+
+/* A queue item for [frame] (a WsFrame, tag layout above march_ws_recv):
+ * the header, and the payload String with a reference of the item's own.
+ * NULL for an unknown tag or out of memory. */
+static ws_sendq_item *ws_item_new(void *frame) {
+    int32_t tag = *(int32_t *)((char *)frame + 8);
+    uint8_t opcode;
+    march_string *s = NULL;
+    switch (tag) {
+        case 0:  /* TextFrame(String) */
+        case 1:  /* BinaryFrame(String) */
+            opcode = tag == 0 ? 0x01 : 0x02;
+            s = *(march_string **)((char *)frame + 16);
+            march_incrc(s);
+            break;
+        case 2: opcode = 0x09; break;   /* Ping */
+        case 3: opcode = 0x0A; break;   /* Pong */
+        case 4: {                       /* Close(Int, String): status + reason */
+            opcode = 0x08;
+            int64_t code = *(int64_t *)((char *)frame + 16);
+            march_string *reason = *(march_string **)((char *)frame + 24);
+            size_t rl = reason ? (size_t)reason->len : 0;
+            s = (march_string *)march_string_alloc((int64_t)(2 + rl));
+            s->data[0] = (char)((code >> 8) & 0xFF);
+            s->data[1] = (char)(code & 0xFF);
+            if (rl) memcpy(s->data + 2, reason->data, rl);
+            break;
+        }
+        default:
+            return NULL;
+    }
+    ws_sendq_item *it = malloc(sizeof *it);
+    if (!it) { march_decrc(s); return NULL; }
+    it->next = NULL;
+    it->s = s;
+    it->off = 0;
+    it->waiter = NULL;
+    size_t n = s ? (size_t)s->len : 0;
+    it->hdr[0] = 0x80 | opcode;    /* FIN=1, RSV=0; server frames are unmasked */
+    if (n < 126) {
+        it->hdr[1] = (uint8_t)n;
+        it->hdr_len = 2;
+    } else if (n < 65536) {
+        it->hdr[1] = 126;
+        it->hdr[2] = (uint8_t)(n >> 8);
+        it->hdr[3] = (uint8_t)(n & 0xFF);
+        it->hdr_len = 4;
+    } else {
+        it->hdr[1] = 127;
+        for (int i = 0; i < 8; i++)
+            it->hdr[2 + i] = (uint8_t)(((uint64_t)n >> (56 - 8 * i)) & 0xFF);
+        it->hdr_len = 10;
+    }
+    return it;
+}
+
+/* Under q->mu (or before the item is shared): release the item, telling a
+ * waiting send_frame how its frame ended. */
+static void ws_item_done(ws_sendq_t *q, ws_sendq_item *it, int ok) {
+    march_decrc(it->s);
+    ws_sendq_waiter *w = it->waiter;
+    if (w) {
+        w->ok = ok;
+        w->done = 1;
+        if (w->proc) march_sched_wake(w->proc);   /* a permit if it has not parked yet */
+        else if (q) pthread_cond_broadcast(&q->cv);
+    }
+    free(it);
+}
+
+/* Under q->mu: drop every queued frame and refuse new ones. */
+static void ws_sendq_fail_locked(ws_sendq_t *q) {
+    q->closed = 1;
+    ws_sendq_item *it = q->head;
+    q->head = q->tail = NULL;
+    q->queued_bytes = 0;
+    while (it) {
+        ws_sendq_item *nx = it->next;
+        ws_item_done(q, it, 0);
+        it = nx;
+    }
+}
+
+/* Under q->mu: [n] bytes left the socket; retire the frames they finish. */
+static void ws_sendq_consume(ws_sendq_t *q, size_t n) {
+    while (n > 0 && q->head) {
+        ws_sendq_item *it = q->head;
+        size_t left = ws_item_len(it) - it->off;
+        if (n < left) {
+            it->off += n;
+            q->queued_bytes -= n;
+            return;
+        }
+        n -= left;
+        q->queued_bytes -= left;
+        q->head = it->next;
+        if (!q->head) q->tail = NULL;
+        ws_item_done(q, it, 1);
+    }
+}
+
+/* Under q->mu, by the owner of [flushing]: write what the socket takes
+ * without waiting. 1 when the queue is empty, 0 when the socket is full and
+ * bytes remain, -1 on a write error. Never parks. */
+static int ws_sendq_write(ws_sendq_t *q) {
+    int flags = MSG_DONTWAIT;
+#if defined(MSG_NOSIGNAL)
+    flags |= MSG_NOSIGNAL;
+#endif
+    for (;;) {
+        struct iovec iov[WS_SENDQ_IOV];
+        int cnt = 0;
+        size_t want = 0;
+        for (ws_sendq_item *it = q->head; it && cnt + 2 <= WS_SENDQ_IOV; it = it->next) {
+            size_t off = it->off;
+            if (off < it->hdr_len) {
+                iov[cnt].iov_base = it->hdr + off;
+                iov[cnt].iov_len = it->hdr_len - off;
+                want += iov[cnt].iov_len;
+                cnt++;
+                off = 0;
+            } else {
+                off -= it->hdr_len;
+            }
+            size_t plen = it->s ? (size_t)it->s->len : 0;
+            if (off < plen) {
+                iov[cnt].iov_base = it->s->data + off;
+                iov[cnt].iov_len = plen - off;
+                want += iov[cnt].iov_len;
+                cnt++;
+            }
+        }
+        if (cnt == 0) return 1;
+        struct msghdr mh;
+        memset(&mh, 0, sizeof mh);
+        mh.msg_iov = iov;
+        mh.msg_iovlen = cnt;
+        sigset_t saved;
+        march_block_preempt(&saved);
+        ssize_t n = sendmsg(q->fd, &mh, flags);
+        int e = n < 0 ? march_errno_now() : 0;
+        march_unblock_preempt(&saved);
+        if (n < 0) {
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) return 0;
+            return -1;
+        }
+        if (n == 0) return -1;
+        ws_sendq_consume(q, (size_t)n);
+        if ((size_t)n < want) return q->head ? 0 : 1;   /* the socket is full */
+    }
+}
+
+/* Under q->mu, by the owner of [flushing]: write, parking for the socket
+ * between passes (the mutex is released while parked), until the queue is
+ * empty (1, [flushing] cleared), the socket fails (-1, the queue failed and
+ * [flushing] cleared) or [mine] is done with frames still queued (0: the
+ * caller still owns [flushing] and must hand it on). */
+static int ws_sendq_drain(ws_sendq_t *q, ws_sendq_waiter *mine) {
+    for (;;) {
+        int r = q->closed ? -1 : ws_sendq_write(q);
+        if (r != 0) {
+            if (r < 0) ws_sendq_fail_locked(q);
+            q->flushing = 0;
+            return r;
+        }
+        if (mine && mine->done) return 0;
+        pthread_mutex_unlock(&q->mu);
+        int w = march_sched_wait_fd(q->fd, 1, 0);
+        pthread_mutex_lock(&q->mu);
+        if (w < 0) {
+            ws_sendq_fail_locked(q);
+            q->flushing = 0;
+            return -1;
+        }
+    }
+}
+
+/* The background flusher: owns [flushing] from its spawner. */
+static void ws_sendq_flusher(void *arg) {
+    ws_sendq_t *q = (ws_sendq_t *)arg;
+    void *box = q->box;
+    int64_t v = march_handle_enter(box, MARCH_HANDLE_TCP);
+    pthread_mutex_lock(&q->mu);
+    if (v == -1) {
+        /* Closed before this task ran: the socket may be gone, so fail the
+         * queue (waking any send_frame) without touching it. */
+        ws_sendq_fail_locked(q);
+        q->flushing = 0;
+    } else {
+        (void)ws_sendq_drain(q, NULL);
+    }
+    pthread_mutex_unlock(&q->mu);
+    if (v != -1) march_handle_leave(box);
+    march_decrc(box);
+    ws_sendq_unref(q);
+}
+
+/* Called without q->mu by the owner of [flushing] (inside a use of the box)
+ * when frames remain: pass the role to a flusher task. If no task can be
+ * spawned, drain here (parking) rather than strand the queue. */
+static void ws_sendq_hand_off(ws_sendq_t *q) {
+    atomic_fetch_add_explicit(&q->refs, 1, memory_order_relaxed);
+    march_incrc(q->box);
+    if (march_sched_spawn_daemon_unpinned(ws_sendq_flusher, q)) return;
+    march_decrc(q->box);
+    atomic_fetch_sub_explicit(&q->refs, 1, memory_order_relaxed);   /* the box still holds one */
+    pthread_mutex_lock(&q->mu);
+    (void)ws_sendq_drain(q, NULL);
+    pthread_mutex_unlock(&q->mu);
+}
+
+/* march_ws_sock_done, after the box's drain: drop what is still queued.
+ * When a use is stranded in flight ([drained] 0) it may still reach the
+ * queue, so the box's reference is kept (the queue leaks, never freed
+ * under a user). */
+static void ws_sendq_teardown(ws_sendq_t *q, int drained) {
+    pthread_mutex_lock(&q->mu);
+    ws_sendq_fail_locked(q);
+    pthread_mutex_unlock(&q->mu);
+    if (drained) ws_sendq_unref(q);
+}
+
+/* No queue (wss://, or none could be made): write the frame directly. */
+static int ws_item_send_direct(int64_t v, ws_sendq_item *it) {
+    const char *p = it->s ? it->s->data : NULL;
+    size_t pl = it->s ? (size_t)it->s->len : 0;
+    int rc = ws_send_bufs(v, it->hdr, it->hdr_len, p, pl);
+    ws_item_done(NULL, it, rc == 0);
     return rc;
 }
 
@@ -3459,6 +3908,55 @@ void march_ws_send_101(int64_t v, const char *key, size_t key_len) {
         "Sec-WebSocket-Accept: %s\r\n\r\n",
         b64);
     if (n > 0) (void)ws_send_bufs(v, resp, (size_t)n, NULL, 0);
+}
+
+/* XOR [n] bytes at [p] with the repeating 4-byte client mask, in place:
+ * 64 then 16 bytes at a time with NEON (aarch64) or SSE2 (x86-64), then 8
+ * at a time (SWAR, also the whole loop elsewhere), then bytewise. 16 and 8
+ * are multiples of the key length, so each stage continues the key at
+ * offset i % 4. */
+static void ws_unmask(uint8_t *p, uint64_t n, const uint8_t mask[4]) {
+    uint8_t mb[16];
+    for (int k = 0; k < 16; k++) mb[k] = mask[k & 3];
+    uint64_t i = 0;
+#if defined(__ARM_NEON)
+    uint8x16_t m = vld1q_u8(mb);
+    for (; i + 64 <= n; i += 64) {
+        uint8x16_t a = vld1q_u8(p + i),      b = vld1q_u8(p + i + 16);
+        uint8x16_t c = vld1q_u8(p + i + 32), d = vld1q_u8(p + i + 48);
+        vst1q_u8(p + i,      veorq_u8(a, m));
+        vst1q_u8(p + i + 16, veorq_u8(b, m));
+        vst1q_u8(p + i + 32, veorq_u8(c, m));
+        vst1q_u8(p + i + 48, veorq_u8(d, m));
+    }
+    for (; i + 16 <= n; i += 16)
+        vst1q_u8(p + i, veorq_u8(vld1q_u8(p + i), m));
+#elif defined(__SSE2__)
+    __m128i m = _mm_loadu_si128((const __m128i *)mb);
+    for (; i + 64 <= n; i += 64) {
+        __m128i a = _mm_loadu_si128((const __m128i *)(p + i));
+        __m128i b = _mm_loadu_si128((const __m128i *)(p + i + 16));
+        __m128i c = _mm_loadu_si128((const __m128i *)(p + i + 32));
+        __m128i d = _mm_loadu_si128((const __m128i *)(p + i + 48));
+        _mm_storeu_si128((__m128i *)(p + i),      _mm_xor_si128(a, m));
+        _mm_storeu_si128((__m128i *)(p + i + 16), _mm_xor_si128(b, m));
+        _mm_storeu_si128((__m128i *)(p + i + 32), _mm_xor_si128(c, m));
+        _mm_storeu_si128((__m128i *)(p + i + 48), _mm_xor_si128(d, m));
+    }
+    for (; i + 16 <= n; i += 16)
+        _mm_storeu_si128((__m128i *)(p + i),
+                         _mm_xor_si128(_mm_loadu_si128((const __m128i *)(p + i)), m));
+#endif
+    uint64_t m8;
+    memcpy(&m8, mb, 8);
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        w ^= m8;
+        memcpy(p + i, &w, 8);
+    }
+    for (; i < n; i++)
+        p[i] ^= mask[i & 3];
 }
 
 /* WsFrame tag layout (matches March declaration order):
@@ -3525,23 +4023,7 @@ void *march_ws_recv(int64_t fd) {
             if (str) march_decrc(str);
             goto closed;
         }
-        if (masked) {
-            /* Unmask 8 bytes at a time; 8 is a multiple of the 4-byte key,
-             * so the tail continues the key at offset i % 4. */
-            uint64_t m8;
-            uint8_t m8b[8] = { mask[0], mask[1], mask[2], mask[3],
-                               mask[0], mask[1], mask[2], mask[3] };
-            memcpy(&m8, m8b, 8);
-            uint64_t i = 0;
-            for (; i + 8 <= payload_len; i += 8) {
-                uint64_t w;
-                memcpy(&w, dst + i, 8);
-                w ^= m8;
-                memcpy(dst + i, &w, 8);
-            }
-            for (; i < payload_len; i++)
-                dst[i] ^= mask[i % 4];
-        }
+        if (masked) ws_unmask(dst, payload_len, mask);
     }
     dst[payload_len] = '\0';
 
@@ -3611,83 +4093,86 @@ closed:
     }
 }
 
-/* Send a WebSocket frame to fd (server→client, unmasked). */
-void march_ws_send(int64_t fd, void *frame) {
+/* Send a WebSocket frame (server→client, unmasked) on the socket [box] /
+ * [v] names (WebSocket.send_frame, inside a use of the box). Returns once
+ * this frame is written or the socket failed; frames queued before it go
+ * out first. */
+void march_ws_send(void *box, int64_t v, void *frame) {
     if (!frame) return;
-    int64_t sock = fd;                  /* a WsSocket value: see WS_FD */
-
-    int32_t tag = *(int32_t *)((char *)frame + 8);
-
-    uint8_t opcode;
-    const uint8_t *payload = NULL;
-    size_t payload_len = 0;
-    uint8_t close_hdr[2] = {0, 0};
-
-    march_string *payload_str = NULL;
-
-    switch (tag) {
-        case 0:  /* TextFrame(String) */
-            opcode = 0x01;
-            payload_str = *(march_string **)((char *)frame + 16);
-            break;
-        case 1:  /* BinaryFrame(String) */
-            opcode = 0x02;
-            payload_str = *(march_string **)((char *)frame + 16);
-            break;
-        case 2:  /* Ping */
-            opcode = 0x09;
-            break;
-        case 3:  /* Pong */
-            opcode = 0x0A;
-            break;
-        case 4: {  /* Close(Int, String) */
-            opcode = 0x08;
-            int64_t code = *(int64_t *)((char *)frame + 16);
-            payload_str   = *(march_string **)((char *)frame + 24);
-            /* Build 2-byte close status + reason */
-            size_t reason_len = payload_str ? (size_t)payload_str->len : 0;
-            uint8_t *close_buf = alloca(2 + reason_len);
-            close_buf[0] = (uint8_t)((code >> 8) & 0xFF);
-            close_buf[1] = (uint8_t)(code & 0xFF);
-            if (reason_len > 0 && payload_str)
-                memcpy(close_buf + 2, payload_str->data, reason_len);
-            payload     = close_buf;
-            payload_len = 2 + reason_len;
-            payload_str = NULL;  /* already set payload directly */
-            break;
+    ws_sendq_item *it = ws_item_new(frame);
+    if (!it) return;
+    ws_sendq_t *q = box ? WS_BOX_SENDQ(box) : NULL;
+    if (!q) { (void)ws_item_send_direct(v, it); return; }
+    ws_sendq_waiter w = { march_sched_current(), 0, 0 };
+    it->waiter = &w;
+    pthread_mutex_lock(&q->mu);
+    if (q->closed) {
+        pthread_mutex_unlock(&q->mu);
+        it->waiter = NULL;
+        ws_item_done(NULL, it, 0);
+        return;
+    }
+    if (q->tail) q->tail->next = it; else q->head = it;
+    q->tail = it;
+    q->queued_bytes += ws_item_len(it);
+    if (!q->flushing) {
+        /* We write it ourselves: no one to wake when it is done (a wake
+         * would leave this green thread a stray permit). */
+        w.proc = NULL;
+        q->flushing = 1;
+        int r = ws_sendq_drain(q, &w);
+        pthread_mutex_unlock(&q->mu);
+        if (r == 0) ws_sendq_hand_off(q);   /* ours is out, others remain */
+        return;
+    }
+    /* A flusher is at work: it writes our frame in turn and marks it done. */
+    while (!w.done) {
+        if (w.proc) {
+            pthread_mutex_unlock(&q->mu);
+            march_sched_park_self();
+            pthread_mutex_lock(&q->mu);
+        } else {
+            pthread_cond_wait(&q->cv, &q->mu);
         }
-        default:
-            return;
     }
+    pthread_mutex_unlock(&q->mu);
+}
 
-    if (payload_str) {
-        payload     = (const uint8_t *)payload_str->data;
-        payload_len = (size_t)payload_str->len;
+/* Queue a WebSocket frame without parking (WebSocket.send_queued, inside a
+ * use of the box). 1 when the frame was queued (possibly already written);
+ * 0 when it was not: the queued bytes would pass MARCH_WS_SENDQ_MAX (a frame
+ * larger than the cap is still taken when the queue is empty, or it could
+ * never be sent), or the socket is closed or failed. */
+int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
+    if (!frame) return 0;
+    ws_sendq_t *q = box ? WS_BOX_SENDQ(box) : NULL;
+    ws_sendq_item *it = ws_item_new(frame);
+    if (!it) return 0;
+    if (!q) return ws_item_send_direct(v, it) == 0;
+    size_t n = ws_item_len(it);
+    pthread_mutex_lock(&q->mu);
+    if (q->closed || (q->queued_bytes > 0 && q->queued_bytes + n > ws_sendq_max())) {
+        pthread_mutex_unlock(&q->mu);
+        ws_item_done(NULL, it, 0);
+        return 0;
     }
-
-    /* Build frame header: FIN=1, RSV=0, opcode; MASK=0, payload_len */
-    uint8_t frame_hdr[10];
-    int hdr_len;
-    frame_hdr[0] = 0x80 | opcode;  /* FIN=1 */
-
-    if (payload_len < 126) {
-        frame_hdr[1] = (uint8_t)payload_len;
-        hdr_len = 2;
-    } else if (payload_len < 65536) {
-        frame_hdr[1] = 126;
-        frame_hdr[2] = (uint8_t)(payload_len >> 8);
-        frame_hdr[3] = (uint8_t)(payload_len & 0xFF);
-        hdr_len = 4;
-    } else {
-        frame_hdr[1] = 127;
-        for (int i = 0; i < 8; i++)
-            frame_hdr[2 + i] = (uint8_t)((payload_len >> (56 - 8*i)) & 0xFF);
-        hdr_len = 10;
+    if (q->tail) q->tail->next = it; else q->head = it;
+    q->tail = it;
+    q->queued_bytes += n;
+    int ok = 1, hand_off = 0;
+    if (!q->flushing) {
+        q->flushing = 1;
+        int r = ws_sendq_write(q);
+        if (r == 0) {
+            hand_off = 1;                   /* keep [flushing] for the task */
+        } else {
+            if (r < 0) { ws_sendq_fail_locked(q); ok = 0; }
+            q->flushing = 0;
+        }
     }
-
-    (void)ws_send_bufs(sock, frame_hdr, (size_t)hdr_len, payload, payload_len);
-
-    (void)close_hdr;
+    pthread_mutex_unlock(&q->mu);
+    if (hand_off) ws_sendq_hand_off(q);
+    return ok;
 }
 
 /* Select on WebSocket fd and optional actor notification pipe.

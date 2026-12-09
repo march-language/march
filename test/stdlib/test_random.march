@@ -2,6 +2,7 @@
 -- Run with: dune exec march -- test test/stdlib/test_random.march
 
 mod TestRandom do
+  needs IO.Clock
 
 -- ---- Helpers ----
 
@@ -298,6 +299,40 @@ test "choice_weighted is deterministic" do
   let (a, _) = Random.choice_weighted(Random.seed(7), items)
   let (b, _) = Random.choice_weighted(Random.seed(7), items)
   assert a == b
+end
+
+
+-- ---- Random.int (clock-seeded) ----
+
+pfn clock_ints(lo : Int, hi : Int, n : Int, acc : List(Int)) : List(Int) do
+  if n <= 0 do List.reverse(acc)
+  else clock_ints(lo, hi, n - 1, Cons(Authority.must(Random.int(lo, hi)), acc)) end
+end
+
+pfn count_changes(xs : List(Int), acc : Int) : Int do
+  match xs do
+    Cons(a, Cons(b, rest)) ->
+      count_changes(Cons(b, rest), if a != b do acc + 1 else acc end)
+    _ -> acc
+  end
+end
+
+test "Random.int: back-to-back calls usually differ" do
+  -- It used to reseed from whole seconds, so every call within a second
+  -- returned the same value (about 1 change per 100 interpreted calls).
+  -- With a sub-second seed most adjacent pairs differ; require only 10 of
+  -- the 99, since calls inside one clock tick may still repeat (exact
+  -- distinctness would be flaky, especially natively).
+  let xs = clock_ints(1, 1000000, 100, Nil)
+  assert count_changes(xs, 0) >= 10
+end
+
+test "Random.int: results stay within [lo, hi]" do
+  let xs = clock_ints(1, 10, 200, Nil)
+  assert List.all(xs, fn x -> x >= 1 && x <= 10)
+  let ys = clock_ints(-5, 5, 200, Nil)
+  assert List.all(ys, fn y -> y >= -5 && y <= 5)
+  assert Authority.must(Random.int(7, 7)) == 7
 end
 
 end

@@ -530,6 +530,74 @@ int64_t march_sched_thread_stat(int sched_id, int which) {
 
 static _Thread_local march_scheduler *tl_sched = NULL;
 
+/* ── Loop hosts (see march_sched_host_new in march_scheduler.h) ──────── */
+struct march_sched_host {
+    /* tl_sched while one of this host's procs runs; its sched_ctx is where
+     * they switch back to.  Its deque is never used. */
+    march_scheduler   sched;
+    pthread_mutex_t   mu;
+    march_proc       *head, *tail;  /* runnable procs, FIFO, linked by ->next */
+    int               signalled;    /* notify called since the last take     */
+    int               closed;       /* march_sched_host_close: notify no more */
+    int               release;      /* march_sched_host_set_release */
+    void            (*notify)(void *);
+    void             *notify_arg;
+    /* Owner thread only. */
+    int64_t           live;         /* procs spawned and not yet dead */
+    int               prepared;     /* host_prepare_thread has run */
+    /* Stacks and contexts of this host's dead procs, for its next spawns
+     * (host_cache_put / sched_spawn_common).  A dead proc's stack and
+     * context are never touched again (the free-list argument at
+     * stack_reuse), and both the reap and the spawn run on this thread, so
+     * the next hosted proc takes them over as they are: no re-protecting
+     * the 1 MiB reservation, no getcontext.  Those were three quarters of
+     * a hosted spawn's cost on macOS (mprotect, madvise, and getcontext's
+     * sigaltstack/getrlimit/sigprocmask calls).  Not under ASAN, which
+     * never recycles stacks either (see sched_spawn_common). */
+#define HOST_CACHE_MAX        32
+#define HOST_CACHE_COMMIT_MAX (64 * 1024)  /* grown deeper: give it back */
+    int               ncache;
+    struct {
+        void       *mmap_base;
+        char       *stack_base;   /* usable bottom, as far as it had grown */
+        ucontext_t *ctx;
+    } cache[HOST_CACHE_MAX];
+};
+
+/* Put [p] on its host's run queue.  The only enqueue a hosted proc ever
+ * gets: it is never in a deque, the global runq or the pin queue, so it is
+ * only ever dispatched by its host, on the host's thread.
+ *
+ * notify is skipped when the pusher is the host's own thread mid-dispatch
+ * (a proc that yields or parks-and-is-woken while march_sched_host_run is on
+ * the stack): march_sched_host_run reports a non-empty queue itself.
+ * noinline: it reads tl_sched, and is called from paths that may have
+ * switched (march_sched_wake from a green thread that migrated). */
+__attribute__((noinline))
+static void host_push(march_sched_host *h, march_proc *p) {
+    dbg_mark_enqueued(p, "host_push");
+    p->next = NULL;
+    const int from_host = tl_sched == &h->sched;
+    pthread_mutex_lock(&h->mu);
+    if (h->tail) h->tail->next = p;
+    else         h->head = p;
+    h->tail = p;
+    if (!from_host && !h->signalled && !h->closed) {
+        h->signalled = 1;
+        if (h->notify) h->notify(h->notify_arg);
+    }
+    pthread_mutex_unlock(&h->mu);
+}
+
+/* Enqueue a proc a waker just moved WAITING -> RUNNABLE (march_sched_wake,
+ * and sched_loop's PARKED handoff): its host's queue, the pin queue, or the
+ * global run queue.  Never a deque -- see march_sched_wake. */
+static inline void proc_enqueue_woken(march_proc *p) {
+    if (p->host)                 host_push(p->host, p);
+    else if (proc_is_pinned(p))  pin_runq_push(p);
+    else                         global_runq_push(p);
+}
+
 /* Definition of the sentinel exported via march_scheduler.h. */
 int march_recv_no_msg_sentinel;
 
@@ -2031,7 +2099,8 @@ void march_cap_release(void *layers);
 
 static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
                                       int is_daemon, int pinned,
-                                      int follow_current) {
+                                      int follow_current,
+                                      march_sched_host *host) {
     march_proc *p = (march_proc *)calloc(1, sizeof(march_proc));
     if (!p) {
         fputs("march_sched: out of memory (process alloc)\n", stderr);
@@ -2041,6 +2110,7 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
     p->pid        = atomic_fetch_add_explicit(&g_next_pid, 1, memory_order_relaxed);
     p->is_daemon  = is_daemon;
     p->pinned     = pinned;
+    p->host       = host;
     /* NEW→RUNNABLE: trivially single-winner (the proc is not yet published
      * to any other thread); the enqueue below is the one matching enqueue. */
     p->status     = PROC_RUNNABLE;
@@ -2077,8 +2147,17 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
      * path and keep leaking, same as before this task (the leak is
      * bounded and diagnostic builds are not the workload this fixes). */
     p->stack_base = NULL;
+    ucontext_t *cached_ctx = NULL;   /* with a stack from host->cache */
 #ifndef MARCH_ASAN_BUILD
-    p->stack_base = stack_reuse(&p->stack_alloc, &p->stack_mmap_base);
+    if (host && host->ncache > 0) {
+        host->ncache--;
+        p->stack_mmap_base = host->cache[host->ncache].mmap_base;
+        p->stack_base      = host->cache[host->ncache].stack_base;
+        p->stack_alloc     = MARCH_STACK_MAX + sched_page_size();
+        cached_ctx         = host->cache[host->ncache].ctx;
+    }
+    if (!p->stack_base)
+        p->stack_base = stack_reuse(&p->stack_alloc, &p->stack_mmap_base);
 #endif
     if (!p->stack_base)
         p->stack_base = stack_alloc_lazy(&p->stack_alloc, &p->stack_mmap_base);
@@ -2092,31 +2171,48 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
 
     /* Build the execution context -- in its own allocation, freed at the
      * reap (see the ctx field comment in march_scheduler.h). */
-    p->ctx = (ucontext_t *)calloc(1, sizeof(ucontext_t));
-    if (!p->ctx || getcontext(p->ctx) != 0) {
-        fputs(p->ctx ? "march_sched: getcontext failed\n"
-                     : "march_sched: out of memory (context alloc)\n", stderr);
-        atomic_fetch_add_explicit(&march_stat_counters[MARCH_STAT_STACK_FAIL],
-                                   1, memory_order_relaxed);
-        free(p->ctx);
-        munmap(p->stack_mmap_base, p->stack_alloc);
-        free(p);
-        return NULL;
-    }
-    p->ctx->uc_stack.ss_sp   = p->stack_base;
-    p->ctx->uc_stack.ss_size = MARCH_STACK_INITIAL;
-    p->ctx->uc_link          = NULL; /* Trampoline manages the return explicitly. */
-    /* Spawned from a thread that is not a scheduler: run under the
-     * schedulers' mask, not the caller's (see g_sched_sigmask).  Whatever
-     * happens to the mask record, the synchronous fault signals the
-     * stack-growth handler depends on are never blocked in a green thread. */
-    if (!tl_sched) {
+    if (cached_ctx) {
+        /* A context getcontext initialised for an earlier proc of this host
+         * (see march_sched_host.cache): makecontext below rebuilds it, over
+         * the whole stack as far as it had grown. */
+        p->ctx = cached_ctx;
+        char *top = (char *)p->stack_mmap_base + MARCH_STACK_MAX + MARCH_STACK_INITIAL;
+        p->ctx->uc_stack.ss_sp   = p->stack_base;
+        p->ctx->uc_stack.ss_size = (size_t)(top - (char *)p->stack_base);
+        p->ctx->uc_link          = NULL;
         if (atomic_load_explicit(&g_sched_sigmask_set, memory_order_acquire))
             p->ctx->uc_sigmask = g_sched_sigmask;
         sigdelset(&p->ctx->uc_sigmask, SIGSEGV);
         sigdelset(&p->ctx->uc_sigmask, SIGBUS);
         sigdelset(&p->ctx->uc_sigmask, SIGILL);
         sigdelset(&p->ctx->uc_sigmask, SIGFPE);
+    } else {
+        p->ctx = (ucontext_t *)calloc(1, sizeof(ucontext_t));
+        if (!p->ctx || getcontext(p->ctx) != 0) {
+            fputs(p->ctx ? "march_sched: getcontext failed\n"
+                         : "march_sched: out of memory (context alloc)\n", stderr);
+            atomic_fetch_add_explicit(&march_stat_counters[MARCH_STAT_STACK_FAIL],
+                                       1, memory_order_relaxed);
+            free(p->ctx);
+            munmap(p->stack_mmap_base, p->stack_alloc);
+            free(p);
+            return NULL;
+        }
+        p->ctx->uc_stack.ss_sp   = p->stack_base;
+        p->ctx->uc_stack.ss_size = MARCH_STACK_INITIAL;
+        p->ctx->uc_link          = NULL; /* Trampoline manages the return explicitly. */
+        /* Spawned from a thread that is not a scheduler: run under the
+         * schedulers' mask, not the caller's (see g_sched_sigmask).  Whatever
+         * happens to the mask record, the synchronous fault signals the
+         * stack-growth handler depends on are never blocked in a green thread. */
+        if (!tl_sched) {
+            if (atomic_load_explicit(&g_sched_sigmask_set, memory_order_acquire))
+                p->ctx->uc_sigmask = g_sched_sigmask;
+            sigdelset(&p->ctx->uc_sigmask, SIGSEGV);
+            sigdelset(&p->ctx->uc_sigmask, SIGBUS);
+            sigdelset(&p->ctx->uc_sigmask, SIGILL);
+            sigdelset(&p->ctx->uc_sigmask, SIGFPE);
+        }
     }
 
     /* Pass the proc pointer as two 32-bit ints (makecontext portability). */
@@ -2171,10 +2267,17 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
      *
      * A pinned proc goes to the scheduler-0-only pin queue from either
      * caller: a worker's deque could be stolen from, and the global runq is
-     * popped by every scheduler. */
-    if (proc_is_pinned(p)) {
+     * popped by every scheduler.
+     *
+     * A hosted proc is not queued at all: march_sched_host_spawn dispatches
+     * it at once.  A proc spawned FROM a hosted one (tl_sched is the host's
+     * scheduler struct, whose deque nobody pops) is an ordinary proc and
+     * goes to the global run queue. */
+    if (host) {
+        /* dispatched by the caller */
+    } else if (proc_is_pinned(p)) {
         pin_runq_push(p);
-    } else if (tl_sched) {
+    } else if (tl_sched && !tl_sched->host) {
         /* march_deque_push returns -1 when the local deque is at
          * MARCH_DEQUE_CAPACITY (4096). Silently dropping the return value
          * here used to strand p: it's already RUNNABLE and counted in
@@ -2199,30 +2302,30 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
 }
 
 march_proc *march_sched_spawn(void (*fn)(void *), void *arg) {
-    return sched_spawn_common(fn, arg, 0, 0, 0);
+    return sched_spawn_common(fn, arg, 0, 0, 0, NULL);
 }
 
 march_proc *march_sched_spawn_pinned(void (*fn)(void *), void *arg) {
-    return sched_spawn_common(fn, arg, 0, 1, 0);
+    return sched_spawn_common(fn, arg, 0, 1, 0, NULL);
 }
 
 march_proc *march_sched_spawn_daemon(void (*fn)(void *), void *arg) {
-    return sched_spawn_common(fn, arg, 1, 0, 0);
+    return sched_spawn_common(fn, arg, 1, 0, 0, NULL);
 }
 
 march_proc *march_sched_spawn_main(void (*fn)(void *), void *arg,
                                    int sched_pinned) {
-    march_proc *p = sched_spawn_common(fn, arg, 0, sched_pinned, 3);
+    march_proc *p = sched_spawn_common(fn, arg, 0, sched_pinned, 3, NULL);
     march_dispatch_release_main_reservation();
     return p;
 }
 
 march_proc *march_sched_spawn_current(void (*fn)(void *), void *arg) {
-    return sched_spawn_common(fn, arg, 0, 0, 2);
+    return sched_spawn_common(fn, arg, 0, 0, 2, NULL);
 }
 
 march_proc *march_sched_spawn_daemon_unpinned(void (*fn)(void *), void *arg) {
-    return sched_spawn_common(fn, arg, 1, 0, 1);
+    return sched_spawn_common(fn, arg, 1, 0, 1, NULL);
 }
 
 /* ── Per-thread scheduler loop with work-stealing ────────────────────── */
@@ -2348,6 +2451,269 @@ static void dispatch_check_ctx(const march_scheduler *sched, const march_proc *p
             (unsigned long long)hi,
             (int)atomic_load_explicit(&p->status, memory_order_acquire));
     march_abort(__func__);
+}
+
+#ifndef MARCH_ASAN_BUILD
+/* Keep dead hosted proc [p]'s stack and context for its host's next spawn.
+ * 0 (the caller retires them as usual) when the cache is full or the stack
+ * grew past HOST_CACHE_COMMIT_MAX, so a cached stack never pins more than
+ * that much resident memory. */
+static int host_cache_put(march_proc *p) {
+    march_sched_host *h = p->host;
+    if (h->ncache >= HOST_CACHE_MAX) return 0;
+    char *top = (char *)p->stack_mmap_base + MARCH_STACK_MAX + MARCH_STACK_INITIAL;
+    if (top - (char *)p->stack_base > HOST_CACHE_COMMIT_MAX) return 0;
+    h->cache[h->ncache].mmap_base  = p->stack_mmap_base;
+    h->cache[h->ncache].stack_base = (char *)p->stack_base;
+    h->cache[h->ncache].ctx        = p->ctx;
+    h->ncache++;
+    return 1;
+}
+#endif
+
+/* Tear down a proc that just switched back to its scheduler DEAD: the
+ * registry, its epoch pin and authority, parked senders, its mailbox, its
+ * stack and context, and finally the struct (through march_reclaim).  Run by
+ * the scheduler (or loop host) that dispatched it, on that thread's native
+ * stack, right after the switch.  `p` is not touched after it returns. */
+static void sched_reap_dead(march_proc *p) {
+    atomic_store_explicit(&p->hold_next_spawn, 0, memory_order_relaxed);
+    registry_remove(p);
+    march_frame_clear(&p->code_frames);
+    /* ocap phase 4: the proc's reference to its authority. */
+    if (p->auth.auth) {
+        void *auth = p->auth.auth;
+        p->auth.auth = NULL;
+        march_cap_release(auth);
+    }
+    /* What frames this thread never left had saved (it died inside
+     * them: a crash, a stop, a kill). */
+    if (p->auth.saved) {
+        void **saved = p->auth.saved;
+        uint32_t n = p->auth.len;
+        p->auth.saved = NULL;
+        p->auth.len = p->auth.cap = 0;
+        for (uint32_t i = 0; i < n; i++) march_cap_release(saved[i]);
+        free(saved);
+    }
+    /* Handle uses it never left (killed while parked in a recv or
+     * an accept, or dead of a panic inside one): leave them, or a
+     * close of the box would wait for ever for this thread.  Weak:
+     * a test link may leave march_handle.c out. */
+    if (p->auth.entered) {
+        void **entered = p->auth.entered;
+        uint32_t n = p->auth.elen;
+        p->auth.entered = NULL;
+        p->auth.elen = p->auth.ecap = 0;
+        while (n > 0) march_handle_leave_abandoned(entered[--n]);
+        free(entered);
+    }
+    /* The epoch pin taken at spawn (or moved there by an advance):
+     * dropped exactly once, here.  The PROC_DEAD release store
+     * orders the proc's last code_epoch write before this read. */
+    {
+        uint32_t ce = atomic_load_explicit(&p->code_epoch,
+                                           memory_order_relaxed);
+        if (ce) march_epoch_unpin(ce);
+    }
+    march_hcr_prune_migration_pins();
+    atomic_fetch_sub_explicit(&g_live_procs, 1, memory_order_release);
+    if (!p->is_daemon)
+        atomic_fetch_sub_explicit(&g_live_nondaemon, 1, memory_order_release);
+    /* Task 8: wake any senders parked under MARCH_MBOX_BLOCK
+     * waiting for THIS proc's mailbox to drain below low-water --
+     * it never will now, since p just died. Unconditional (not
+     * gated on the low-water check mbox_wake_send_waiters_if_low
+     * uses for the ordinary drain path -- every waiter needs
+     * waking here, not just enough to cross a threshold), but the
+     * SAME "walk and wake entirely under p's own mbox_lock"
+     * discipline -- see mbox_wake_send_waiters_if_low's comment
+     * for why waking after releasing the lock is a real,
+     * deterministic-once-triggered race, not just a style choice.
+     * This is also the release half of the dead-during-registration
+     * race closed by the recheck in mbox_block_register_and_park --
+     * see its comment for the full happens-before argument (this
+     * release pairs with that acquire). */
+    mbox_lock_acquire(p);
+    march_proc *dead_w = p->mbox_send_waiters;
+    p->mbox_send_waiters = NULL;
+    while (dead_w) {
+        march_proc *dead_next = dead_w->send_wait_next;
+        dead_w->send_wait_next = NULL;
+        /* After the last touch of the link, and before `p` can be
+         * retired below: a parked sender that reads 0 here knows it
+         * need not (and must not) dereference `p` again. */
+        atomic_store_explicit(&dead_w->send_wait_linked, 0,
+                              memory_order_release);
+        march_sched_wake(dead_w);
+        dead_w = dead_next;
+    }
+    mbox_lock_release(p);
+    /* Task 14: dispose every message still queued in this proc's
+     * mailbox -- it will never be received now that p is DEAD, and
+     * without this the queue leaks (mailbox nodes are already freed
+     * by mbox_pop; only the payloads leak) for the lifetime of the
+     * program.
+     *
+     * Collect-then-dispose, NOT dispose-under-lock: march_mbox_dispose
+     * can re-enter this module (see the re-entrancy contract on
+     * march_sched_set_msg_dtor) -- the registered runtime dtor is
+     * march_decrc, whose free path can run an arbitrary
+     * FFI-registered C dtor (march_run_resource_dtor), and a dtor
+     * that sends on cleanup would spin forever on p->mbox_lock if we
+     * were still holding it. So: pop every message under the lock
+     * into a local list (mbox_pop already fully unlinks each node,
+     * so holding the msg outside the lock is safe), release the
+     * lock, THEN dispose each one.
+     *
+     * This drain happens BEFORE the stack retire below to keep proc
+     * teardown logically grouped (wake senders -> drain queue ->
+     * retire stack); mailbox nodes are heap allocations independent
+     * of the proc's stack mapping, so the two have no ordering
+     * dependency on each other. */
+    {
+        /* Raw node pops (markers included): an epoch marker is
+         * disposed through the marker dtor, which gives back the
+         * epoch pin it holds; everything else through the message
+         * dtor. */
+        march_mbox_node *drained = NULL;
+        mbox_lock_acquire(p);
+        while (p->control_mailbox || p->mailbox) {
+            int ctl = p->control_mailbox != NULL;
+            march_mbox_node *dn = ctl
+                ? mbox_unlink(p, &p->control_mailbox,
+                              &p->control_mbox_tail, NULL,
+                              p->control_mailbox, 1)
+                : mbox_unlink(p, &p->mailbox, &p->mbox_tail, NULL,
+                              p->mailbox, 0);
+            dn->next = drained;
+            drained = dn;
+        }
+        mbox_lock_release(p);
+        while (drained) {
+            march_mbox_node *next = drained->next;
+            if (drained->marker) march_marker_dispose(drained->msg,
+                                                      drained->epoch);
+            else march_mbox_dispose(drained->msg);
+            free(drained);
+            drained = next;
+        }
+    }
+    /* Recycle the STACK reservation (Task 12) and free the execution
+     * context (below) — the rest of the proc STRUCT, 256 bytes on
+     * macOS/arm64, still leaks; see the "Deliberately NOT munmap ...
+     * / free(p)" comment immediately below for why that part is
+     * unchanged (Task 2's timers and cross-thread actor-meta
+     * readers depend on `p` staying valid forever). The stack
+     * mapping has no such reader: see the safety argument on the
+     * stack free-list definitions above (stack_reuse/stack_retire)
+     * for the full case that nothing can touch a dead proc's stack
+     * after this point. Not under MARCH_ASAN_BUILD — see the
+     * comment at the stack_reuse call site in sched_spawn_common.
+     *
+     * After this point p->stack_mmap_base is NULL (so the
+     * MARCH_DEBUG fatal walker, which reads it with no lock, skips
+     * this proc) and p's ucontext/stack_base are stale/garbage;
+     * both are fine because a DEAD proc is never dispatched or
+     * grown again. */
+#ifndef MARCH_ASAN_BUILD
+    /* A hosted proc's stack and context go back to its host, for the next
+     * one (march_sched_host.cache); this runs on the host's thread. */
+    if (p->host && p->stack_mmap_base && p->ctx && host_cache_put(p)) {
+        p->stack_mmap_base = NULL;
+        p->stack_base      = NULL;
+        p->ctx             = NULL;
+        atomic_fetch_add_explicit(
+            &march_stat_counters[MARCH_STAT_STACKS_RECYCLED], 1,
+            memory_order_relaxed);
+        atomic_fetch_add_explicit(
+            &march_stat_counters[MARCH_STAT_CTX_RELEASED], 1,
+            memory_order_relaxed);
+    }
+    if (p->stack_mmap_base) {
+        stack_retire(p->stack_mmap_base);
+        p->stack_mmap_base = NULL;
+        p->stack_base      = NULL;
+        atomic_fetch_add_explicit(
+            &march_stat_counters[MARCH_STAT_STACKS_RECYCLED], 1,
+            memory_order_relaxed);
+    }
+#endif
+    /* The execution context goes with the stack, by the same
+     * argument (the stack free-list comment above): this proc never
+     * runs again, and nothing else ever reads its context -- the
+     * stale cross-thread readers the comment below is about touch
+     * status, pid and mailbox fields only.  Its final swapcontext
+     * saved into it BEFORE control reached this thread, so nothing
+     * is writing it either.  Freed in EVERY build, unlike the stack:
+     * under ASAN a stale reader of a dead proc's context is then a
+     * reported use-after-free rather than a silent read.  This is
+     * 880 of the struct's 1136 bytes on macOS/arm64
+     * (specs/progress/2026-09-17-proc-ctx-released-at-death.md). */
+    /* The Diagnostics crash context this proc still held (a context
+     * left set by a path that skipped with_context's cleanup, such
+     * as a task cancellation).  Dropped outside every lock, like the
+     * mailbox payloads above. */
+    if (p->diag_ctx) {
+        void *dctx = p->diag_ctx;
+        p->diag_ctx = NULL;
+        march_diag_proc_exit(dctx);
+    }
+    if (p->ctx) {
+        free(p->ctx);
+        p->ctx = NULL;
+        atomic_fetch_add_explicit(
+            &march_stat_counters[MARCH_STAT_CTX_RELEASED], 1,
+            memory_order_relaxed);
+    }
+    /* Retire the struct itself.  It is unreachable to NEW readers:
+     * registry_remove ran above, the actor's own thread unpublished
+     * its meta's green_thread (MARCH_GT_EXITED) before its fn
+     * returned, and every holder
+     * that can outlive a proc (Task word 2, reply-ref field 0, timer
+     * entries) stores a pid and resolves it through the registry.
+     * A reader that resolved it earlier is inside a critical section,
+     * and march_reclaim frees `p` only after every such section has
+     * ended.  `p` is not touched below this line.
+     *
+     * The history the comment below records is why this cannot be a
+     * plain free(p): it was one, and a stale cross-thread reader
+     * corrupted the heap. */
+    atomic_fetch_add_explicit(
+        &march_stat_counters[MARCH_STAT_PROCS_RETIRED], 1,
+        memory_order_relaxed);
+    march_reclaim_retire(p, proc_free);
+    /* Why not free(p) here (historical, 2026-08; what march_reclaim
+     * replaced):
+     *
+     * march_actor_meta.green_thread (march_runtime.c) holds a
+     * march_proc* that is read from OTHER OS threads (do_actor_death,
+     * march_actor_broadcast_migrate, march_actor_call/reply) with NO
+     * synchronization against this thread's registry_remove/free —
+     * only the SEPARATE g_registry array (walked by
+     * march_sched_wait_idle / wake_idle_daemons, under g_registry_mu)
+     * had that protection. A reader on another thread can therefore
+     * still be mid-dereference of `p` (or about to dereference it)
+     * at the exact moment this branch would have freed it and a
+     * later spawn's calloc reused the same address for an unrelated
+     * proc — confirmed via ThreadSanitizer as a genuine, not
+     * benign, data race causing heap corruption (intermittent
+     * SIGSEGV/SIGBUS/hangs) under supervision's kill-then-
+     * immediately-respawn pattern, and reproducible with plain
+     * kill()+spawn() with no supervision involved at all.
+     *
+     * Leaving `p` (and its stack mmap) allocated forever makes every
+     * stale reader safe: p->status still correctly reads PROC_DEAD
+     * (already-dead handling is required everywhere regardless, so
+     * this adds no new cases to handle), and the memory is never
+     * repurposed out from under a reader that hasn't yet noticed
+     * the process died. This trades an unreclaimed-memory leak
+     * (bounded by total actors ever spawned+killed over a program's
+     * lifetime) for eliminating the crash; proper reclamation
+     * (e.g. reference counting or an epoch/hazard-pointer scheme)
+     * was the separate, larger undertaking that is now
+     * march_reclaim (specs/progress/2026-09-23-proc-struct-
+     * reclamation-metas.md). */
 }
 
 static void sched_loop(march_scheduler *sched) {
@@ -2674,237 +3040,11 @@ static void sched_loop(march_scheduler *sched) {
                         memory_order_acq_rel, memory_order_acquire)) {
                     atomic_store_explicit(&p->wake_pending, 0,
                                           memory_order_relaxed);
-                    if (proc_is_pinned(p))
-                        pin_runq_push(p);
-                    else
-                        global_runq_push(p);
+                    proc_enqueue_woken(p);
                 }
             }
         } else if (st == PROC_DEAD) {
-            atomic_store_explicit(&p->hold_next_spawn, 0, memory_order_relaxed);
-            registry_remove(p);
-            march_frame_clear(&p->code_frames);
-            /* ocap phase 4: the proc's reference to its authority. */
-            if (p->auth.auth) {
-                void *auth = p->auth.auth;
-                p->auth.auth = NULL;
-                march_cap_release(auth);
-            }
-            /* What frames this thread never left had saved (it died inside
-             * them: a crash, a stop, a kill). */
-            if (p->auth.saved) {
-                void **saved = p->auth.saved;
-                uint32_t n = p->auth.len;
-                p->auth.saved = NULL;
-                p->auth.len = p->auth.cap = 0;
-                for (uint32_t i = 0; i < n; i++) march_cap_release(saved[i]);
-                free(saved);
-            }
-            /* Handle uses it never left (killed while parked in a recv or
-             * an accept, or dead of a panic inside one): leave them, or a
-             * close of the box would wait for ever for this thread.  Weak:
-             * a test link may leave march_handle.c out. */
-            if (p->auth.entered) {
-                void **entered = p->auth.entered;
-                uint32_t n = p->auth.elen;
-                p->auth.entered = NULL;
-                p->auth.elen = p->auth.ecap = 0;
-                while (n > 0) march_handle_leave_abandoned(entered[--n]);
-                free(entered);
-            }
-            /* The epoch pin taken at spawn (or moved there by an advance):
-             * dropped exactly once, here.  The PROC_DEAD release store
-             * orders the proc's last code_epoch write before this read. */
-            {
-                uint32_t ce = atomic_load_explicit(&p->code_epoch,
-                                                   memory_order_relaxed);
-                if (ce) march_epoch_unpin(ce);
-            }
-            march_hcr_prune_migration_pins();
-            atomic_fetch_sub_explicit(&g_live_procs, 1, memory_order_release);
-            if (!p->is_daemon)
-                atomic_fetch_sub_explicit(&g_live_nondaemon, 1, memory_order_release);
-            /* Task 8: wake any senders parked under MARCH_MBOX_BLOCK
-             * waiting for THIS proc's mailbox to drain below low-water --
-             * it never will now, since p just died. Unconditional (not
-             * gated on the low-water check mbox_wake_send_waiters_if_low
-             * uses for the ordinary drain path -- every waiter needs
-             * waking here, not just enough to cross a threshold), but the
-             * SAME "walk and wake entirely under p's own mbox_lock"
-             * discipline -- see mbox_wake_send_waiters_if_low's comment
-             * for why waking after releasing the lock is a real,
-             * deterministic-once-triggered race, not just a style choice.
-             * This is also the release half of the dead-during-registration
-             * race closed by the recheck in mbox_block_register_and_park --
-             * see its comment for the full happens-before argument (this
-             * release pairs with that acquire). */
-            mbox_lock_acquire(p);
-            march_proc *dead_w = p->mbox_send_waiters;
-            p->mbox_send_waiters = NULL;
-            while (dead_w) {
-                march_proc *dead_next = dead_w->send_wait_next;
-                dead_w->send_wait_next = NULL;
-                /* After the last touch of the link, and before `p` can be
-                 * retired below: a parked sender that reads 0 here knows it
-                 * need not (and must not) dereference `p` again. */
-                atomic_store_explicit(&dead_w->send_wait_linked, 0,
-                                      memory_order_release);
-                march_sched_wake(dead_w);
-                dead_w = dead_next;
-            }
-            mbox_lock_release(p);
-            /* Task 14: dispose every message still queued in this proc's
-             * mailbox -- it will never be received now that p is DEAD, and
-             * without this the queue leaks (mailbox nodes are already freed
-             * by mbox_pop; only the payloads leak) for the lifetime of the
-             * program.
-             *
-             * Collect-then-dispose, NOT dispose-under-lock: march_mbox_dispose
-             * can re-enter this module (see the re-entrancy contract on
-             * march_sched_set_msg_dtor) -- the registered runtime dtor is
-             * march_decrc, whose free path can run an arbitrary
-             * FFI-registered C dtor (march_run_resource_dtor), and a dtor
-             * that sends on cleanup would spin forever on p->mbox_lock if we
-             * were still holding it. So: pop every message under the lock
-             * into a local list (mbox_pop already fully unlinks each node,
-             * so holding the msg outside the lock is safe), release the
-             * lock, THEN dispose each one.
-             *
-             * This drain happens BEFORE the stack retire below to keep proc
-             * teardown logically grouped (wake senders -> drain queue ->
-             * retire stack); mailbox nodes are heap allocations independent
-             * of the proc's stack mapping, so the two have no ordering
-             * dependency on each other. */
-            {
-                /* Raw node pops (markers included): an epoch marker is
-                 * disposed through the marker dtor, which gives back the
-                 * epoch pin it holds; everything else through the message
-                 * dtor. */
-                march_mbox_node *drained = NULL;
-                mbox_lock_acquire(p);
-                while (p->control_mailbox || p->mailbox) {
-                    int ctl = p->control_mailbox != NULL;
-                    march_mbox_node *dn = ctl
-                        ? mbox_unlink(p, &p->control_mailbox,
-                                      &p->control_mbox_tail, NULL,
-                                      p->control_mailbox, 1)
-                        : mbox_unlink(p, &p->mailbox, &p->mbox_tail, NULL,
-                                      p->mailbox, 0);
-                    dn->next = drained;
-                    drained = dn;
-                }
-                mbox_lock_release(p);
-                while (drained) {
-                    march_mbox_node *next = drained->next;
-                    if (drained->marker) march_marker_dispose(drained->msg,
-                                                              drained->epoch);
-                    else march_mbox_dispose(drained->msg);
-                    free(drained);
-                    drained = next;
-                }
-            }
-            /* Recycle the STACK reservation (Task 12) and free the execution
-             * context (below) — the rest of the proc STRUCT, 256 bytes on
-             * macOS/arm64, still leaks; see the "Deliberately NOT munmap ...
-             * / free(p)" comment immediately below for why that part is
-             * unchanged (Task 2's timers and cross-thread actor-meta
-             * readers depend on `p` staying valid forever). The stack
-             * mapping has no such reader: see the safety argument on the
-             * stack free-list definitions above (stack_reuse/stack_retire)
-             * for the full case that nothing can touch a dead proc's stack
-             * after this point. Not under MARCH_ASAN_BUILD — see the
-             * comment at the stack_reuse call site in sched_spawn_common.
-             *
-             * After this point p->stack_mmap_base is NULL (so the
-             * MARCH_DEBUG fatal walker, which reads it with no lock, skips
-             * this proc) and p's ucontext/stack_base are stale/garbage;
-             * both are fine because a DEAD proc is never dispatched or
-             * grown again. */
-#ifndef MARCH_ASAN_BUILD
-            if (p->stack_mmap_base) {
-                stack_retire(p->stack_mmap_base);
-                p->stack_mmap_base = NULL;
-                p->stack_base      = NULL;
-                atomic_fetch_add_explicit(
-                    &march_stat_counters[MARCH_STAT_STACKS_RECYCLED], 1,
-                    memory_order_relaxed);
-            }
-#endif
-            /* The execution context goes with the stack, by the same
-             * argument (the stack free-list comment above): this proc never
-             * runs again, and nothing else ever reads its context -- the
-             * stale cross-thread readers the comment below is about touch
-             * status, pid and mailbox fields only.  Its final swapcontext
-             * saved into it BEFORE control reached this thread, so nothing
-             * is writing it either.  Freed in EVERY build, unlike the stack:
-             * under ASAN a stale reader of a dead proc's context is then a
-             * reported use-after-free rather than a silent read.  This is
-             * 880 of the struct's 1136 bytes on macOS/arm64
-             * (specs/progress/2026-09-17-proc-ctx-released-at-death.md). */
-            /* The Diagnostics crash context this proc still held (a context
-             * left set by a path that skipped with_context's cleanup, such
-             * as a task cancellation).  Dropped outside every lock, like the
-             * mailbox payloads above. */
-            if (p->diag_ctx) {
-                void *dctx = p->diag_ctx;
-                p->diag_ctx = NULL;
-                march_diag_proc_exit(dctx);
-            }
-            if (p->ctx) {
-                free(p->ctx);
-                p->ctx = NULL;
-                atomic_fetch_add_explicit(
-                    &march_stat_counters[MARCH_STAT_CTX_RELEASED], 1,
-                    memory_order_relaxed);
-            }
-            /* Retire the struct itself.  It is unreachable to NEW readers:
-             * registry_remove ran above, the actor's own thread unpublished
-             * its meta's green_thread (MARCH_GT_EXITED) before its fn
-             * returned, and every holder
-             * that can outlive a proc (Task word 2, reply-ref field 0, timer
-             * entries) stores a pid and resolves it through the registry.
-             * A reader that resolved it earlier is inside a critical section,
-             * and march_reclaim frees `p` only after every such section has
-             * ended.  `p` is not touched below this line.
-             *
-             * The history the comment below records is why this cannot be a
-             * plain free(p): it was one, and a stale cross-thread reader
-             * corrupted the heap. */
-            atomic_fetch_add_explicit(
-                &march_stat_counters[MARCH_STAT_PROCS_RETIRED], 1,
-                memory_order_relaxed);
-            march_reclaim_retire(p, proc_free);
-            /* Why not free(p) here (historical, 2026-08; what march_reclaim
-             * replaced):
-             *
-             * march_actor_meta.green_thread (march_runtime.c) holds a
-             * march_proc* that is read from OTHER OS threads (do_actor_death,
-             * march_actor_broadcast_migrate, march_actor_call/reply) with NO
-             * synchronization against this thread's registry_remove/free —
-             * only the SEPARATE g_registry array (walked by
-             * march_sched_wait_idle / wake_idle_daemons, under g_registry_mu)
-             * had that protection. A reader on another thread can therefore
-             * still be mid-dereference of `p` (or about to dereference it)
-             * at the exact moment this branch would have freed it and a
-             * later spawn's calloc reused the same address for an unrelated
-             * proc — confirmed via ThreadSanitizer as a genuine, not
-             * benign, data race causing heap corruption (intermittent
-             * SIGSEGV/SIGBUS/hangs) under supervision's kill-then-
-             * immediately-respawn pattern, and reproducible with plain
-             * kill()+spawn() with no supervision involved at all.
-             *
-             * Leaving `p` (and its stack mmap) allocated forever makes every
-             * stale reader safe: p->status still correctly reads PROC_DEAD
-             * (already-dead handling is required everywhere regardless, so
-             * this adds no new cases to handle), and the memory is never
-             * repurposed out from under a reader that hasn't yet noticed
-             * the process died. This trades an unreclaimed-memory leak
-             * (bounded by total actors ever spawned+killed over a program's
-             * lifetime) for eliminating the crash; proper reclamation
-             * (e.g. reference counting or an epoch/hazard-pointer scheme)
-             * was the separate, larger undertaking that is now
-             * march_reclaim (specs/progress/2026-09-23-proc-struct-
-             * reclamation-metas.md). */
+            sched_reap_dead(p);
         }
         /* PROC_WAITING: process parked itself; a wakeup call re-enqueues it. */
     }
@@ -2921,8 +3061,22 @@ static void sched_loop(march_scheduler *sched) {
     atomic_store_explicit(&sched->tls_live, 0, memory_order_release);
 }
 
+/* Set up the allocator's per-thread state for the calling OS thread
+ * (march_runtime.c, STRONG; this WEAK no-op is the standalone-unit-test
+ * fallback, like march_signal_drain below). */
+__attribute__((weak)) void march_alloc_thread_warm(void) { }
+
 static void *sched_thread_entry(void *arg) {
     march_scheduler *sched = (march_scheduler *)arg;
+    /* On this thread's own (native, full-size) stack, before any green
+     * thread runs here.  Otherwise the thread's first allocation is made by
+     * whichever green thread runs first, and mimalloc's lazy per-thread heap
+     * setup -- which seeds its random state through the OS CSPRNG
+     * (CCRandomGenerateBytes on macOS, several KB of stack) -- runs on that
+     * green thread's small, lazily grown stack and faults past its end
+     * ("fatal SIGBUS ... fault outside its stack").  A worker that sat idle
+     * until an HTTP handler or a task landed on it hit this. */
+    march_alloc_thread_warm();
     sched_loop(sched);
     /* A worker thread is about to exit: block the preemption signal so no
      * tick is delivered to it at all during pthread_exit (a pending one is
@@ -2936,6 +3090,174 @@ static void *sched_thread_entry(void *arg) {
     sigaddset(&block, march_preempt_signal());
     pthread_sigmask(SIG_BLOCK, &block, NULL);
     return NULL;
+}
+
+/* ── Loop hosts: implementation (contract in march_scheduler.h) ──────── */
+
+static _Atomic int g_next_host_id = 0;
+
+march_sched_host *march_sched_host_new(void (*notify)(void *), void *notify_arg) {
+    void *mem = NULL;
+    if (posix_memalign(&mem, 64, sizeof(march_sched_host)) != 0 || !mem)
+        return NULL;
+    march_sched_host *h = (march_sched_host *)mem;
+    memset(h, 0, sizeof *h);
+    pthread_mutex_init(&h->mu, NULL);
+    h->notify     = notify;
+    h->notify_arg = notify_arg;
+    h->sched.host = h;
+    /* Above every real scheduler index, so a fatal report or the observe
+     * walk (owner_sched->id) tells a loop host from a scheduler. */
+    h->sched.id = MARCH_MAX_SCHEDULERS + 1
+                + atomic_fetch_add_explicit(&g_next_host_id, 1, memory_order_relaxed);
+    return h;
+}
+
+/* What sched_loop does for its thread before the first dispatch, minus what
+ * only a real scheduler needs (the preempt tick's tls_live/running flags --
+ * the preemption daemon never signals a host thread; compiled code still
+ * polls the global march_preempt_request and yields through the host). */
+static void host_prepare_thread(march_sched_host *h) {
+    if (h->prepared) return;
+    h->prepared = 1;
+    setup_alt_stack();           /* green-stack growth faults land here */
+    march_alloc_thread_warm();   /* allocator TLS on the native stack */
+    march_tls_reductions = MARCH_REDUCTION_BUDGET;
+#ifdef MARCH_TSAN_BUILD
+    h->sched.tsan_fiber = __tsan_get_current_fiber();
+#endif
+}
+
+/* Run one RUNNABLE proc of [h] until it switches back, then settle it: the
+ * same claim, switch and post-switch handling as sched_loop's dispatch, with
+ * the host's queue standing in for every run queue.  tl_sched is the host's
+ * scheduler struct only for the duration, so the loop's own code (outside
+ * any green thread) still runs as a foreign thread, as it always has. */
+static void host_dispatch(march_sched_host *h, march_proc *p) {
+    march_scheduler *sched = &h->sched;
+    march_proc_status claim = PROC_RUNNABLE;
+    if (!atomic_compare_exchange_strong_explicit(
+            &p->status, &claim, PROC_RUNNING,
+            memory_order_acq_rel, memory_order_acquire)) {
+        /* Nothing else enqueues or cancels a hosted proc (it is never a
+         * Task), so this would be a single-membership violation. */
+        fprintf(stderr, "march_sched[BUG]: hosted pid %lld not RUNNABLE at "
+                "dispatch (status=%d)\n", (long long)p->pid, (int)claim);
+        march_abort(__func__);
+    }
+    p->reductions = MARCH_REDUCTION_BUDGET;
+    __atomic_store_n(&p->owner_sched, sched, __ATOMIC_RELAXED);
+    MARCH_SCHED_STAT_BUMP(sched->stat_dispatches);
+    int64_t run_ms = atomic_load_explicit(&g_coarse_ms, memory_order_relaxed);
+    if (run_ms == 0) {
+        if ((sched->stat_dispatches & 1023) == 1) sched->now_ms = march_now_ms();
+        run_ms = sched->now_ms;
+    }
+    march_proc_bump(p->slices);
+    atomic_store_explicit(&p->last_run_ms, run_ms, memory_order_relaxed);
+    dbg_mark_dispatched(p, sched->id);
+    if (!p->ctx) {
+        fprintf(stderr, "march_sched[BUG]: dispatch of reaped hosted pid %lld\n",
+                (long long)p->pid);
+        march_abort(__func__);
+    }
+    dispatch_check_ctx(sched, p);
+
+    march_scheduler *saved = tl_sched;
+    tl_sched = sched;
+    sched->current = p;
+    MARCH_ASAN_SWITCH_TO_PROC(sched, p);
+    MARCH_TSAN_SWITCH_TO_PROC(p);
+    swapcontext(&sched->sched_ctx, p->ctx);
+    MARCH_ASAN_SWITCH_DONE(sched);
+    if (__builtin_expect(sched->after_switch_fn != NULL, 0)) {
+        void (*fn)(void *) = sched->after_switch_fn;
+        sched->after_switch_fn = NULL;
+        fn(sched->after_switch_arg);
+    }
+    dbg_mark_undispatched(p);
+    sched->current = NULL;
+
+    march_proc_status st = atomic_load_explicit(&p->status, memory_order_acquire);
+    if (h->release && (st == PROC_RUNNABLE || st == PROC_PARKED)) {
+        /* Release mode: the proc stops being hosted the first time it
+         * switches out and finishes as an ordinary proc on the schedulers.
+         * Cleared before the WAITING store below, which publishes the proc
+         * to wakers: a waker's WAITING->RUNNABLE CAS (acquire) then reads
+         * host == NULL and sends it to the global run queue. */
+        p->host = NULL;
+        h->live--;
+    }
+    if (st == PROC_RUNNABLE) {
+        proc_enqueue_woken(p);           /* yielded: back of the line */
+    } else if (st == PROC_PARKED) {
+        /* sched_loop's PARKED handoff, verbatim: the context is saved now;
+         * publish WAITING, then redeem a permit a waker left meanwhile. */
+        atomic_store_explicit(&p->status, PROC_WAITING, memory_order_seq_cst);
+        if (atomic_load_explicit(&p->wake_pending, memory_order_seq_cst)) {
+            march_proc_status waiting = PROC_WAITING;
+            if (atomic_compare_exchange_strong_explicit(
+                    &p->status, &waiting, PROC_RUNNABLE,
+                    memory_order_acq_rel, memory_order_acquire)) {
+                atomic_store_explicit(&p->wake_pending, 0, memory_order_relaxed);
+                proc_enqueue_woken(p);
+            }
+        }
+    } else if (st == PROC_DEAD) {
+        h->live--;
+        sched_reap_dead(p);
+    }
+    /* PROC_WAITING: parked; a waker puts it back on the host's queue. */
+    /* Only now: the settling above runs as sched_loop's does, on a scheduler
+     * thread outside any green thread (host_push sees its own host and skips
+     * notify; a reap's disposers see the scheduler control plane). */
+    tl_sched = saved;
+}
+
+int march_sched_host_spawn(march_sched_host *h, void (*fn)(void *), void *arg) {
+    host_prepare_thread(h);
+    march_proc *p = sched_spawn_common(fn, arg, 0, 0, 0, h);
+    if (!p) return -1;
+    h->live++;
+    host_dispatch(h, p);
+    return 0;
+}
+
+int march_sched_host_run(march_sched_host *h) {
+    pthread_mutex_lock(&h->mu);
+    march_proc *list = h->head;
+    h->head = h->tail = NULL;
+    h->signalled = 0;
+    pthread_mutex_unlock(&h->mu);
+    if (list) host_prepare_thread(h);
+    /* Exactly the procs that were queued at the take: one that yields or is
+     * woken again meanwhile goes back on the queue for the next turn, so a
+     * busy proc cannot keep the loop from its sockets. */
+    while (list) {
+        march_proc *p = list;
+        list = p->next;
+        p->next = NULL;
+        dbg_mark_dequeued(p, "host_run");
+        host_dispatch(h, p);
+    }
+    pthread_mutex_lock(&h->mu);
+    int more = h->head != NULL;
+    pthread_mutex_unlock(&h->mu);
+    return more;
+}
+
+void march_sched_host_set_release(march_sched_host *h, int on) {
+    h->release = on ? 1 : 0;
+}
+
+int64_t march_sched_host_live(const march_sched_host *h) {
+    return h->live;
+}
+
+void march_sched_host_close(march_sched_host *h) {
+    pthread_mutex_lock(&h->mu);
+    h->closed = 1;
+    pthread_mutex_unlock(&h->mu);
 }
 
 void march_sched_request_shutdown(void) {
@@ -4258,11 +4580,9 @@ void march_sched_wake(march_proc *target) {
      *
      * The one exception is a pinned proc, which must not be picked up by a
      * worker: it goes to the scheduler-0-only pin queue, which scheduler 0
-     * checks right after the global runq on every iteration. */
-    if (proc_is_pinned(target))
-        pin_runq_push(target);
-    else
-        global_runq_push(target);
+     * checks right after the global runq on every iteration.  A hosted proc
+     * goes to its host's queue (proc_enqueue_woken). */
+    proc_enqueue_woken(target);
 }
 
 /* Park the calling green thread until woken.  See the header doc comment

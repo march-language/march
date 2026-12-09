@@ -62,7 +62,7 @@ let table : (string * string) list = [
   ("march_dist_monitor_pending",   "IO.NetConnect");
   ("march_dist_monitor_ack_pid",   "IO.NetConnect");
   ("march_dist_monitor_forget_node_str", "IO.NetConnect");
-  (* IO.WebSocket: march_ws_recv / ws_send / ws_select act on a held
+  (* IO.WebSocket: march_ws_recv / ws_send / ws_send_queued / ws_select act on a held
      WsSocket and charge nothing since ocap phase 2 (Task 10). *)
   (* IO.Network *)
   ("march_dns_resolve",            "IO.Network");

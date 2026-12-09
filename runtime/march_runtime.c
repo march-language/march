@@ -1122,6 +1122,18 @@ void *march_clo_float_arg(void *p) {
 _Thread_local int march_tls_concurrent_rc = 0;
 void march_rc_set_thread_concurrent(int on) { march_tls_concurrent_rc = on; }
 
+/* Called by each scheduler worker thread on its native stack before it runs
+ * any green thread (sched_thread_entry): make the allocator set up its
+ * per-thread state now, where there is stack for it (see the caller). */
+void march_alloc_thread_warm(void) {
+#ifdef MARCH_USE_MIMALLOC
+    (void)mi_heap_get_default();
+    mi_free(mi_malloc(16));
+#else
+    free(malloc(16));
+#endif
+}
+
 void march_incrc_local(void *p) {
     if (!IS_HEAP_PTR(p)) return;
     /* When called from a scheduler worker thread, multiple tasks may share the

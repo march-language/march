@@ -417,7 +417,10 @@ void march_clo_frame_enter(void *clo);
 /* A handle box (runtime/march_handle.c; ocap phase 2, spec §6): a
  * reference-counted cell holding one raw descriptor and a closed flag, the
  * runtime form of File.Handle, File.Dir, Socket, Listener and Process.
- *   [rc][tag=MARCH_HANDLE_TAG][pad=kind][raw@16][aux@24][state@32][pad@40]
+ *   [rc][tag=MARCH_HANDLE_TAG][pad=kind][raw@16][aux@24][state@32][spare@40]
+ * spare (MARCH_HANDLE_SPARE) is zeroed by march_handle_new and otherwise
+ * unused by march_handle.c; a ws:// WsSocket's TCP_BORROWED box keeps its
+ * send queue there (march_http.c, WS_BOX_SENDQ).
  * state (an _Atomic int64): bit 0 closed, bit 1 released, bits 2.. the
  * in-flight count.  A use brackets the raw descriptor with enter/leave; the
  * descriptor is released exactly once, by whichever of close, the last leave
@@ -425,6 +428,8 @@ void march_clo_frame_enter(void *clo);
  * flight.  A message copy shares the box (rc+1), never byte-copies it. */
 #define MARCH_HANDLE_TAG ((int32_t)-10)
 #define MARCH_HANDLE_SIZE 48
+#define MARCH_HANDLE_SPARE_OFFSET 40
+#define MARCH_HANDLE_SPARE(h) (*(void **)((char *)(h) + MARCH_HANDLE_SPARE_OFFSET))
 #define MARCH_HANDLE_FILE         1   /* raw: fh-table handle (march_file_open) */
 #define MARCH_HANDLE_DIR          2   /* raw: an O_DIRECTORY fd */
 #define MARCH_HANDLE_TCP          3   /* raw: a connected socket fd */
