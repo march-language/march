@@ -1,0 +1,60 @@
+-- A CSRF token injected into a `~H` form is a String, not an IOList.
+--
+-- With `conn` in scope, the desugar puts `CSRF.tag_string(conn)` right after
+-- each mutating `<form ...>` opening tag, as an injected fragment (code -2 of
+-- the whole-template render, march_html_render). It builds that call with the
+-- whole template's span, and the type_map records the TEMPLATE's type there:
+-- IOList. The lowering used to type the fragment by span, so the emitter
+-- passed the String as a nested IOList (HR_IOLIST) and Perceus released the
+-- borrowed String with __drop$IOList. A String linked into the result as an
+-- IOList node renders as nothing, so the token was silently missing from the
+-- page. When the page was freed, __drop$IOList walked the string's bytes as
+-- list cells, which crashed forgepm's admin pages.
+--
+-- The legs: the token is in the rendered form, once per form; the template
+-- around a nested form renders it too; many renders leak nothing; and freeing
+-- the pages does not crash.
+mod Main do
+
+  needs IO.Console
+
+  mod CSRF do
+    fn tag_string(conn : String) : String do
+      "<input type=\"hidden\" name=\"_csrf\" value=\"" ++ conn ++ "\">"
+    end
+  end
+
+  pfn row(conn : String, id : String) : IOList do
+    ~H"<div><form action=\"/reject\" method=\"post\"><input name=\"id\" value=\"${id}\"></form><form action=\"/approve\" method=\"post\"><input name=\"id\" value=\"${id}\"></form></div>"
+  end
+
+  pfn rows(conn : String, n : Int, acc : IOList) : IOList do
+    if n <= 0 do acc else rows(conn, n - 1, IOList.append(acc, row(conn, "u-" ++ int_to_string(n)))) end
+  end
+
+  pfn page(conn : String, n : Int) : String do
+    let inner = ~H"<section>${rows(conn, n, IOList.empty())}</section>"
+    IOList.to_string(~H"<main>${inner}</main>")
+  end
+
+  pfn count(s : String, sub : String) : Int do
+    List.length(String.split(s, sub)) - 1
+  end
+
+  pfn churn(n : Int, acc : Int) : Int do
+    if n == 0 do acc else churn(n - 1, acc + string_byte_length(page("tok-" ++ int_to_string(n), 3))) end
+  end
+
+  fn main() needs IO.Console do
+    println(IOList.to_string(row("tok", "u-1")))
+    let p = page("tok", 2)
+    println("one token per form: " ++ bool_to_string(count(p, "name=\"_csrf\" value=\"tok\"") == 4))
+
+    churn(50, 0)
+    let a0 = live_allocs()
+    let total = churn(5000, 0)
+    println("5000 renders, " ++ int_to_string(total) ++ " bytes, leaked nothing: "
+      ++ bool_to_string(live_allocs() - a0 < 50))
+  end
+
+end

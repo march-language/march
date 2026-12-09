@@ -170,6 +170,8 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`~H` forms with `conn` in scope lost their CSRF token, and could crash when the page was freed.** The token the desugar injects after a mutating `<form>` tag (`CSRF.tag_string(conn)`, a String) was typed by its span, which holds the whole template's type, `IOList`. Since the whole-template render, the String was linked into the page as an IOList node (rendering as nothing) and released with `__drop$IOList` (a segfault in forgepm's admin pages). Injected fragments are now typed `String`. Island SSR fragments go through the same path. Test: `test/native/h_sigil_csrf_fragment.march`.
+
 - **A busy server's timer heap no longer grows with every timed wait that ends early.** The
   scheduler's timer heap has no cancellation: a timed park that is woken before its deadline
   leaves its entry behind until the deadline passes. Since HTTP handlers became green threads,
