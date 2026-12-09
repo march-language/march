@@ -74,6 +74,20 @@ git log is authoritative for exact commits.
   Close frame, so cleanup a framework does when the handler returns is skipped).
   `MARCH_WS_OS_THREADS=1` restores the OS-thread behaviour.
 
+- **Green threads switch without system calls on aarch64 and x86_64 (macOS and Linux).** The
+  scheduler's `swapcontext` is replaced by a small assembly switch that saves the callee-saved
+  registers and the stack pointer. `swapcontext` also saved and restored the signal mask on
+  every switch; on macOS that cost three system calls. A hosted spawn, run and reap
+  (`test_scheduler_host`) drops from 1.6 µs to 0.12 µs on an M-series Mac. Other targets and
+  ASan/TSan builds keep `ucontext`, and so does a build with `-DMARCH_UCONTEXT`.
+
+- **A wake made by a green thread runs on the waker's own scheduler next, instead of waking an
+  idle one.** An actor call and its reply now stay on one thread. With a Depot pool smaller
+  than the requests in flight (2/8 at 32 connections, `/db`), CPU per request drops from about
+  200 µs to 163 µs at the same throughput (137 µs with the new context switch). After 16 such runs in a row a scheduler serves the
+  global queue, and an idle scheduler takes a woken proc whose waker keeps running.
+  `MARCH_SCHED_RUNNEXT=0` turns it off.
+
 - **The HTTP event loop runs each batch of request handlers as a green thread, so handlers that
   wait (on a database, `sleep_ms`, a socket) no longer hold up the loop.** The loop thread hosts
   the green thread itself (`march_sched_host_*` in `march_scheduler.h`). A batch that never parks
