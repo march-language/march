@@ -66,6 +66,17 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Fewer allocations per HTTP request.** The runtime builds each request's `Conn`
+  with shared, never-freed `Nil`, `""` and `NoUpgrade` values and shares the strings for
+  common header names (`Host`, `Accept`, …, exact spelling only), instead of allocating them
+  per request. `HttpServer.get_req_header` and `get_resp_header` compare names byte by byte
+  rather than lowercasing every header they pass. `Logger.format_json` quotes strings with
+  `json_quote_string` (one pass, not five `replace_all`s) and joins each line once, and
+  `Logger.level_from_string` skips lowercasing for the spellings `level_to_string` writes.
+  The `Conn` type and every accessor are unchanged. A Bastion plaintext request with request
+  logging went from 143 to 114 allocations, and pipelined it went from 8.4 to 6.5 µs of CPU
+  (133k → 167k req/s on an M-series Mac).
+
 - **`Json.to_string` is faster.** Strings are quoted and escaped
   by a new `json_quote_string` builtin in one C pass, where the March escaper made two calls
   per byte, and an array or object is written as one list of pieces joined once instead of
@@ -177,6 +188,10 @@ git log is authoritative for exact commits.
   cluster backend.
 
 ### Fixed
+
+- **`Logger.format_json` writes valid JSON for every string.** It escaped only `\\`, `"`,
+  `\n`, `\r` and `\t`, so any other control byte (a BEL in a message, say) went out raw. It
+  now escapes them the way `Json.to_string` does (`\b`, `\f`, `\u00XX`).
 
 - **`~H` forms with `conn` in scope lost their CSRF token, and could crash when the page was freed.** The token the desugar injects after a mutating `<form>` tag (`CSRF.tag_string(conn)`, a String) was typed by its span, which holds the whole template's type, `IOList`. Since the whole-template render, the String was linked into the page as an IOList node (rendering as nothing) and released with `__drop$IOList` (a segfault in forgepm's admin pages). Injected fragments are now typed `String`. Island SSR fragments go through the same path. Test: `test/native/h_sigil_csrf_fragment.march`.
 

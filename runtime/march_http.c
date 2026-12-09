@@ -1786,6 +1786,49 @@ static int64_t method_string_to_atom(const char *s, size_t len) {
 /* Split a path string on "/" into a March List(String).
  * Empty segments are filtered out: "/users/42" → ["users", "42"], "/" → [].
  * Builds the list in forward order by collecting segments first. */
+/* The constant parts of every Conn, shared instead of allocated per request:
+ * `Nil` (no response headers, no assigns, no path segments), `""` (no query,
+ * no body, the empty response body) and `NoUpgrade`.  Immortal, like
+ * g_send_some_cell in march_runtime.c: march_decrc skips them, FBIP's rc == 1
+ * test is false so nothing reuses them in place, and they hold no children.
+ * Six to eight allocations and frees per request, gone. */
+static int64_t g_conn_nil[2] __attribute__((aligned(16))) = { MARCH_RC_IMMORTAL, 0 };
+static int64_t g_conn_no_upgrade[2] __attribute__((aligned(16))) = { MARCH_RC_IMMORTAL, 0 };
+static struct {
+    int64_t rc; int32_t tag; int32_t pad; int64_t len; char data[8];
+} g_conn_empty_str __attribute__((aligned(16))) = {
+    MARCH_RC_IMMORTAL, MARCH_STRING_TAG, 0, 0, { 0 } };
+#define CONN_NIL        ((void *)g_conn_nil)
+#define CONN_NO_UPGRADE ((void *)g_conn_no_upgrade)
+#define CONN_EMPTY_STR  ((void *)&g_conn_empty_str)
+
+/* Header names a client usually sends, in the spelling it usually sends them.
+ * A request header whose name is byte-for-byte one of these shares an
+ * immortal string instead of getting its own: one allocation fewer per such
+ * header, and the Conn sees exactly the bytes the client sent. */
+static const char *const conn_common_names[] = {
+    "Host", "User-Agent", "Accept", "Accept-Language", "Accept-Encoding",
+    "Connection", "Cookie", "Content-Type", "Content-Length", "Referer",
+    "Origin", "Authorization", "Cache-Control", "Upgrade-Insecure-Requests",
+    "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-Site", "Sec-Fetch-User",
+    "If-None-Match", "If-Modified-Since", "X-Requested-With", "X-Request-Id",
+    "X-Forwarded-For", "X-Forwarded-Proto", "Upgrade", "Pragma",
+    "host", "user-agent", "accept", "accept-language", "accept-encoding",
+    "connection", "cookie", "content-type", "content-length", "referer",
+    "origin", "authorization", "cache-control", "x-request-id",
+};
+#define CONN_COMMON_N (sizeof conn_common_names / sizeof conn_common_names[0])
+static void *conn_common_cells[CONN_COMMON_N];
+
+static void *conn_header_name(const char *name, size_t len) {
+    for (size_t i = 0; i < CONN_COMMON_N; i++) {
+        const char *c = conn_common_names[i];
+        if (c[0] == name[0] && strlen(c) == len && memcmp(c, name, len) == 0)
+            return march_string_lit_static(c, (int64_t)len, &conn_common_cells[i]);
+    }
+    return march_string_lit(name, (int64_t)len);
+}
+
 static void *split_path_info(const char *path, size_t path_len) {
     /* Collect segment start/length pairs on the stack */
     const char *segs[256];
@@ -1809,7 +1852,7 @@ static void *split_path_info(const char *path, size_t path_len) {
     }
 
     /* Build list in reverse so Cons nesting is correct (forward order) */
-    void *list = make_nil();
+    void *list = CONN_NIL;
     for (int j = seg_count - 1; j >= 0; j--) {
         void *s = march_string_lit(segs[j], (int64_t)seg_lens[j]);
         list = make_cons(s, list);
@@ -2064,17 +2107,18 @@ void *march_conn_from_parsed(const march_http_request_t *req,
     } else {
         path_len  = req->path_len;
         path_str  = march_string_lit(req->path, (int64_t)path_len);
-        query_str = march_string_lit("", 0);
+        query_str = CONN_EMPTY_STR;
     }
 
     /* path_info List(String) */
     void *path_info = split_path_info(req->path, path_len);
 
     /* Request headers → March List(Header) */
-    void *headers = make_nil();
+    void *headers = CONN_NIL;
     for (size_t i = 0; i < req->num_headers; i++) {
         const march_http_header_t *h = &req->headers[i];
-        void *hname = march_string_lit(h->name,  (int64_t)h->name_len);
+        void *hname = h->name_len ? conn_header_name(h->name, h->name_len)
+                                  : CONN_EMPTY_STR;
         void *hval  = march_string_lit(h->value, (int64_t)h->value_len);
         headers     = make_cons(make_header(hname, hval), headers);
     }
@@ -2085,14 +2129,14 @@ void *march_conn_from_parsed(const march_http_request_t *req,
     (void)buf_len;
     void *req_body = (req->body && req->body_len > 0)
         ? march_string_lit(req->body, (int64_t)req->body_len)
-        : march_string_lit("", 0);
+        : CONN_EMPTY_STR;
 
     march_incrc(sock);                    /* the Conn's own reference */
     return make_conn(
         sock, method, path_str, path_info, query_str,
         headers, req_body,
-        0, make_nil(), march_string_lit("", 0),
-        make_bool(0), make_nil(), make_no_upgrade()
+        0, CONN_NIL, CONN_EMPTY_STR,
+        make_bool(0), CONN_NIL, CONN_NO_UPGRADE
     );
 }
 
