@@ -17,6 +17,8 @@
 #       client closes the connection at the same moment: exactly one abort
 #       wins on every socket the client kept, at most one on the others, and
 #       the server survives.
+#   (e) A close code computed at run time (the refinement cannot reject it):
+#       a reserved 1005 reaches the peer as 1011, an application 4000 as is.
 #   (d) Afterwards 40 new /echo WebSockets (reusing the aborted descriptors'
 #       numbers) all echo: an abort's fd-wait cancel does not outlive its
 #       connection.
@@ -214,6 +216,20 @@ except Exception:
 if not alive:
     FAIL.append("(c) server died")
 print(f"(c) kept sockets won {sorted(set(map(str, kept)))}, closing sockets won {sorted(set(map(str, closed)))}; server alive: {alive}")
+
+# ── (e) the runtime's close-code backstop ───────────────────────────────
+for path, want in (("/abort1005", (1011, "reserved")), ("/abort4000", (4000, "app"))):
+    s, r, i = open_ws()
+    d = kv(get(f"{path}?{i}"))
+    try:
+        op, p = r.frame()
+        got = (struct.unpack(">H", p[:2])[0], p[2:].decode()) if op == 8 else (op, p[:40])
+    except Exception as e:
+        got = repr(e)
+    if d.get("first") != "true" or got != want:
+        FAIL.append(f"(e) {path}: {d}, peer got {got!r}, want Close{want}")
+    s.close()
+    print(f"(e) {path}: {d}; peer got {got}")
 
 # ── (d) reused descriptor numbers work ──────────────────────────────────
 time.sleep(0.5)

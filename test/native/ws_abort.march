@@ -12,6 +12,10 @@
 --              results, the send result and how long the first abort took.
 --   /race?i    HTTP: 8 tasks abort socket i at once; reports how many won.
 --   /ended?i   HTTP: "ended=<0|1> code=<close code the handler's recv saw>".
+--   /abort1005?i, /abort4000?i
+--              HTTP: abort socket i with a code computed at run time (so the
+--              refinement cannot reject it): 1005 is reserved and must go out
+--              as 1011, 4000 unchanged.
 --
 -- Not a self-checking fixture: it is a server, run by the shell test.
 
@@ -80,6 +84,14 @@ mod WsAbort do
     end
   end
 
+  -- A close code the checker cannot see: only the runtime's backstop applies.
+  fn code_of(s : String) : Int do
+    match string_to_int(s) do
+    Some(n) -> n
+    None -> 1000
+    end
+  end
+
   fn race_spawn(s, k, acc) do
     if k >= 8 do acc
     else race_spawn(s, k + 1, Cons(Authority.must(Task.async(fn () -> WebSocket.abort(s, 1013, "race"))), acc))
@@ -107,6 +119,10 @@ mod WsAbort do
         let second = WebSocket.abort(s, 1013, "again")
         let sent = WebSocket.send_queued(s, TextFrame("after"))
         "first=" ++ b2s(first) ++ " second=" ++ b2s(second) ++ " sent=" ++ b2s(sent) ++ " ms=" ++ int_to_string(ms))
+    (:get, Cons("abort1005", Nil)) ->
+      with_sock(conn, fn s -> "first=" ++ b2s(WebSocket.abort(s, code_of("1005"), "reserved")))
+    (:get, Cons("abort4000", Nil)) ->
+      with_sock(conn, fn s -> "first=" ++ b2s(WebSocket.abort(s, code_of("4000"), "app")))
     (:get, Cons("race", Nil)) ->
       with_sock(conn, fn s -> "won=" ++ int_to_string(count_won(race_spawn(s, 0, Nil), 0)))
     (:get, Cons("ended", Nil)) -> do

@@ -30,7 +30,9 @@ git log is authoritative for exact commits.
   so a broadcaster can evict a peer that fell behind (`send_queued` returned `false`)
   exactly once, with no bookkeeping. Safe concurrently with the socket's own handler and
   with the server's teardown (it holds a use of the socket handle, so the descriptor stays
-  valid until it is done). Test: `test/test_ws_abort.sh`.
+  valid until it is done). `code` is refined to the close codes an endpoint may send
+  (RFC 6455 7.4: 1000-1003, 1007-1014, 3000-4999); the runtime sends 1011 for anything
+  else that reaches it. Test: `test/test_ws_abort.sh`.
 - **`WebSocket.send_queued(socket, frame) : Bool` sends without ever parking the caller.**
   Each plain `ws://` socket has a FIFO send queue: `send_queued` appends the frame (sharing
   its string, no copy), writes what the socket takes at once, and leaves the rest to a

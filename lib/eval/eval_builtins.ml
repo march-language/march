@@ -3691,11 +3691,35 @@ let base_env : env =
         VBool true
       | _ -> eval_error "ws_send_queued(box, fd, frame)"))
 
-  (* ws_abort(box, code, reason) → Bool.  The interpreter's single-threaded
-     server has no send queue and nothing parked to wake: report the socket
-     as not aborted (the handler still ends it with a normal close). *)
+  (* ws_abort(box, code, reason) → Bool, as runtime/march_http.c
+     march_ws_abort: false when the box is closed already; otherwise the box
+     is closed (later recv/select/send_* see a closed socket), one
+     non-blocking write of Close(code, reason) is tried (the interpreter has
+     no send queue to drop), and the socket is shut down so a parked recv
+     wakes.  The descriptor itself stays open: the server owns and closes it
+     (TCP_BORROWED). *)
   ; ("ws_abort", VBuiltin ("ws_abort", function
-      | [_box; VInt _; VString _] -> VBool false
+      | [VHandle c; VInt code; VString reason] ->
+        if c.h_closed then VBool false
+        else begin
+          c.h_closed <- true;
+          (match c.h_raw with
+           | VInt fd ->
+             let sock = (Obj.magic fd : Unix.file_descr) in
+             let code =
+               if (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014)
+                  || (code >= 3000 && code <= 4999) then code else 1011 in
+             let reason =
+               if String.length reason > 123 then String.sub reason 0 123 else reason in
+             (try
+                Unix.set_nonblock sock;
+                ws_send_frame sock (VCon ("Close", [VInt code; VString reason]))
+              with _ -> ());
+             (try Unix.shutdown sock Unix.SHUTDOWN_ALL with _ -> ())
+           | _ -> ());
+          VBool true
+        end
+      | [_; VInt _; VString _] -> eval_error "march: ws_abort: not a handle box"
       | _ -> eval_error "ws_abort(box, code, reason)"))
 
   (* ws_select(fd, _actor_fd, timeout_ms) → SelectResult *)

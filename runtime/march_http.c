@@ -4197,6 +4197,18 @@ int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
  *      drain uses).  The cancel is forgotten by the teardown's drain.
  *   4. The use ends; the server's own teardown closes the descriptor when
  *      the handler returns, exactly as for any other close. */
+/* A close code an endpoint may send (RFC 6455 7.4): 1000-1003, 1007-1014,
+ * 3000-4999.  WebSocket.abort's refinement already requires one; this is
+ * the backstop for a value that reached the runtime anyway (1004/1005/1006/
+ * 1015 are reserved and must never be sent): it becomes 1011, internal
+ * error. */
+static uint16_t ws_abort_close_code(int64_t code) {
+    if ((code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) ||
+        (code >= 3000 && code <= 4999))
+        return (uint16_t)code;
+    return 1011;
+}
+
 int64_t march_ws_abort(void *box, int64_t code, void *reason) {
     if (!box || !march_handle_close_hold(box)) return 0;
     int64_t v = MARCH_HANDLE_RAW(box);
@@ -4212,7 +4224,7 @@ int64_t march_ws_abort(void *box, int64_t code, void *reason) {
             size_t rl = r ? (size_t)r->len : 0;
             if (rl > 123) rl = 123;                 /* control frame payload <= 125 */
             uint8_t buf[2 + 2 + 123];
-            uint16_t c = (code < 0 || code > 65535) ? 1011 : (uint16_t)code;
+            uint16_t c = ws_abort_close_code(code);
             buf[0] = 0x88;                           /* FIN + Close */
             buf[1] = (uint8_t)(2 + rl);
             buf[2] = (uint8_t)(c >> 8);

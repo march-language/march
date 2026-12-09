@@ -182,12 +182,22 @@ mod WebSocket do
   never parks the caller. Over `wss://` no Close frame is sent (a TLS write
   could park); the connection is still shut down.
 
+  `code` must be a close code an endpoint may send (RFC 6455 section 7.4):
+  one of the registered codes 1000-1003 and 1007-1014, or an application
+  code in 3000-4999. 1004, 1005, 1006 and 1015 are reserved and never go on
+  the wire, and codes below 1000 are not used. A literal outside that set
+  is a compile-time error. A computed code the checker cannot prove valid
+  only draws a `refinement_unverified` hint, so the runtime checks again:
+  any code outside the set is sent as 1011 (internal error).
+
   ## Examples
 
       if WebSocket.send_queued(socket, TextFrame(json)) do ()
       else let _ = WebSocket.abort(socket, 1013, "send queue full") end
   """
-  fn abort(socket : WsSocket, code : Int, reason : String) : Bool do
+  fn abort(socket : WsSocket,
+           code : {Int | (_ >= 1000 && _ <= 1003) || (_ >= 1007 && _ <= 1014) || (_ >= 3000 && _ <= 4999)},
+           reason : String) : Bool do
     match socket do
     WsSocket(b) -> ws_abort(b, code, reason)
     end
