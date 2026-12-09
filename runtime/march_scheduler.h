@@ -44,6 +44,32 @@
 #  include <sanitizer/tsan_interface.h>
 #endif
 
+/* Green-thread execution context.
+ *
+ * On aarch64 and x86_64 (macOS, Linux) a context is just a saved stack
+ * pointer: march_ctx_swap pushes the callee-saved registers onto the current
+ * stack, stores the stack pointer, loads the other one and pops.  No system
+ * call.  swapcontext, the fallback, saves and restores the signal mask on
+ * every switch -- one rt_sigprocmask on glibc; on macOS getcontext adds
+ * sigaltstack and getrlimit, about 1.3 us per round trip on an M-series
+ * machine.  Green threads never change the signal mask across a switch (no
+ * handler switches contexts, and every thread that runs them runs under the
+ * schedulers' mask; see sched_unblock_fault_signals), so carrying it in the
+ * context bought nothing.
+ *
+ * ucontext stays for every other target, for sanitizer builds (ASan and TSan
+ * intercept swapcontext and pair it with their fiber annotations), and when
+ * MARCH_UCONTEXT is defined. */
+#if !defined(MARCH_UCONTEXT) && !defined(MARCH_ASAN_BUILD) && !defined(MARCH_TSAN_BUILD) \
+    && (defined(__aarch64__) || defined(__x86_64__)) \
+    && (defined(__APPLE__) || defined(__linux__))
+#  define MARCH_FAST_CTX 1
+typedef struct march_ctx { void *sp; } march_ctx;
+#else
+#  define MARCH_FAST_CTX 0
+typedef ucontext_t march_ctx;
+#endif
+
 /* ── Constants ────────────────────────────────────────────────────────── */
 
 /* Initial usable stack per green thread (Phase 4: lazy growth).
@@ -381,7 +407,7 @@ typedef struct march_proc {
      * still make run_until_idle() block for the full 5000ms. calloc
      * zero-inits this to 0, matching "never parked yet." */
     _Atomic int64_t             park_gen;
-    ucontext_t                *ctx;          /* Saved execution context (makecontext/swap).
+    march_ctx                 *ctx;          /* Saved execution context (march_ctx_swap).
                                               * Its own allocation, not embedded: it is 880 of
                                               * this struct's 1136 bytes (macOS/arm64), it is
                                               * meaningful only while the proc can be
@@ -613,7 +639,7 @@ void march_observe_count_send(void);
 typedef struct march_scheduler {
     march_deque     local_queue;  /* Work-stealing deque of RUNNABLE processes   */
     march_proc     *current;      /* Currently running process (NULL = in sched) */
-    ucontext_t      sched_ctx;    /* Scheduler context; processes yield here     */
+    march_ctx       sched_ctx;    /* Scheduler context; processes yield here     */
     _Atomic int     running;      /* Non-zero while scheduler loop is active.
                                    * Atomic: written by the owning scheduler
                                    * thread, read concurrently by the preemption
@@ -677,6 +703,15 @@ typedef struct march_scheduler {
                                    * during pthread_exit's TSD cleanup, when
                                    * a TLS access mallocs) is consumed and
                                    * dropped. */
+    /* "Run next" slot: a proc a green thread running on this scheduler just
+     * woke (march_sched_wake), run as soon as that green thread switches
+     * out, ahead of the run queues, on this same thread -- no idle-wake
+     * signal, no other thread involved.  Written with atomic exchange by
+     * the waker (always this scheduler's own thread) and taken with atomic
+     * exchange by the owner or, on its idle path, by another scheduler, so
+     * a proc in it has exactly one taker.  See sched_take_runnext. */
+    _Atomic(struct march_proc *) runnext;
+    int             runnext_streak;  /* consecutive run-next dispatches (owner) */
 #ifdef MARCH_ASAN_BUILD
     /* ASan fiber-switch bookkeeping for THIS scheduler's own native-thread
      * "fiber" (see march_proc.asan_fake_stack for the full rationale). */
