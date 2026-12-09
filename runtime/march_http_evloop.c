@@ -274,15 +274,28 @@ int march_ws_spawn_handler(int fd, march_tls_session_t *tls, void *ws_closure,
  *   PH_WRITE      response waiting on a full socket       progress_secs, reset by each send
  *   PH_NONE       upgraded WebSocket: not timed here
  *
- * The deadlines live in a per-thread binary min-heap of conn_state_t
- * pointers (each knows its slot), swept after every kevent/epoll_wait; the
- * wait itself is bounded by the earliest deadline.
+ * The deadlines live in a per-thread hashed timing wheel: TW_SLOTS lists of
+ * connections, one per TW_TICK_MS tick, a connection in the slot of its
+ * deadline's tick (deadlines more than a turn away share slots with nearer
+ * ones and are skipped until their turn).  Entering a phase, resetting a
+ * progress deadline and closing are all O(1): no reordering per request,
+ * whatever the number of connections.  A deadline fires at most one tick
+ * late, never early.  After every kevent/epoll_wait the ticks that have
+ * passed are swept; the wait itself is bounded by the end of the next
+ * non-empty slot's tick.
  */
 enum { PH_NONE = 0, PH_HANDSHAKE, PH_IDLE, PH_HEADERS, PH_BODY, PH_WRITE };
 
-static _Thread_local conn_state_t **tl_heap;
-static _Thread_local int            tl_heap_n;
-static _Thread_local int            tl_heap_cap;
+#define TW_TICK_MS 32
+#define TW_SLOTS   1024                      /* power of two: ~33 s a turn */
+#define TW_WORDS   (TW_SLOTS / 64)
+
+/* Allocated by the thread's first timed connection (8 KB of slots): a
+ * thread that never times one pays nothing. */
+static _Thread_local conn_state_t **tl_tw;
+static _Thread_local uint64_t      tl_tw_bits[TW_WORDS];  /* non-empty slots */
+static _Thread_local int64_t       tl_tw_cursor = -1;     /* next tick to sweep */
+static _Thread_local int           tl_tw_n;               /* timed connections */
 
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -290,42 +303,31 @@ static int64_t now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static void heap_swap(int i, int j) {          /* 0-based slots */
-    conn_state_t *a = tl_heap[i], *b = tl_heap[j];
-    tl_heap[i] = b; b->heap_pos = i + 1;
-    tl_heap[j] = a; a->heap_pos = j + 1;
+static inline int tw_slot_of(int64_t deadline_ms) {
+    return (int)((deadline_ms / TW_TICK_MS) & (TW_SLOTS - 1));
 }
 
-static void heap_up(int i) {
-    while (i > 0) {
-        int p = (i - 1) / 2;
-        if (tl_heap[p]->deadline_ms <= tl_heap[i]->deadline_ms) break;
-        heap_swap(i, p);
-        i = p;
-    }
+static void tw_unlink(conn_state_t *c) {
+    if (c->tw_slot == 0) return;
+    int s = c->tw_slot - 1;
+    if (c->tw_prev) c->tw_prev->tw_next = c->tw_next;
+    else            tl_tw[s] = c->tw_next;
+    if (c->tw_next) c->tw_next->tw_prev = c->tw_prev;
+    if (!tl_tw[s]) tl_tw_bits[s >> 6] &= ~(1ull << (s & 63));
+    c->tw_next = c->tw_prev = NULL;
+    c->tw_slot = 0;
+    tl_tw_n--;
 }
 
-static void heap_down(int i) {
-    for (;;) {
-        int l = 2 * i + 1, r = l + 1, m = i;
-        if (l < tl_heap_n && tl_heap[l]->deadline_ms < tl_heap[m]->deadline_ms) m = l;
-        if (r < tl_heap_n && tl_heap[r]->deadline_ms < tl_heap[m]->deadline_ms) m = r;
-        if (m == i) break;
-        heap_swap(i, m);
-        i = m;
-    }
-}
-
-static void heap_remove(conn_state_t *c) {
-    if (c->heap_pos == 0) return;
-    int i = c->heap_pos - 1;
-    c->heap_pos = 0;
-    tl_heap_n--;
-    if (i == tl_heap_n) return;
-    tl_heap[i] = tl_heap[tl_heap_n];
-    tl_heap[i]->heap_pos = i + 1;
-    heap_up(i);
-    heap_down(tl_heap[i]->heap_pos - 1);
+static void tw_link(conn_state_t *c) {
+    int s = tw_slot_of(c->deadline_ms);
+    c->tw_prev = NULL;
+    c->tw_next = tl_tw[s];
+    if (tl_tw[s]) tl_tw[s]->tw_prev = c;
+    tl_tw[s] = c;
+    tl_tw_bits[s >> 6] |= 1ull << (s & 63);
+    c->tw_slot = s + 1;
+    tl_tw_n++;
 }
 
 static int phase_secs(int phase) {
@@ -340,36 +342,46 @@ static int phase_secs(int phase) {
 }
 
 /* Enter [phase] with a fresh deadline (also used to reset a progress
- * deadline). PH_NONE takes the connection out of the heap. */
+ * deadline). PH_NONE takes the connection off the wheel. */
 static void conn_set_phase(conn_state_t *c, int phase) {
     c->timed_phase = phase;
     int secs = phase_secs(phase);
-    if (phase == PH_NONE || secs <= 0) { heap_remove(c); return; }
-    c->deadline_ms = now_ms() + (int64_t)secs * 1000;
-    if (c->heap_pos) {
-        int i = c->heap_pos - 1;
-        heap_up(i);
-        heap_down(c->heap_pos - 1);
-        return;
+    if (phase == PH_NONE || secs <= 0) { tw_unlink(c); return; }
+    if (!tl_tw) {
+        tl_tw = calloc(TW_SLOTS, sizeof *tl_tw);
+        if (!tl_tw) return;                  /* untimed rather than crash */
     }
-    if (tl_heap_n == tl_heap_cap) {
-        int ncap = tl_heap_cap ? tl_heap_cap * 2 : 256;
-        conn_state_t **n = realloc(tl_heap, (size_t)ncap * sizeof *n);
-        if (!n) return;                      /* untimed rather than crash */
-        tl_heap = n;
-        tl_heap_cap = ncap;
-    }
-    tl_heap[tl_heap_n] = c;
-    c->heap_pos = ++tl_heap_n;
-    heap_up(tl_heap_n - 1);
+    int64_t now = now_ms();
+    if (tl_tw_cursor < 0) tl_tw_cursor = now / TW_TICK_MS;
+    c->deadline_ms = now + (int64_t)secs * 1000;
+    /* Same slot (a reset within the tick): only the deadline moves. */
+    if (c->tw_slot && c->tw_slot - 1 == tw_slot_of(c->deadline_ms)) return;
+    tw_unlink(c);
+    tw_link(c);
 }
 
-/* Milliseconds until the earliest deadline, capped at [cap_ms]. */
-static int heap_wait_ms(int cap_ms) {
-    if (tl_heap_n == 0) return cap_ms;
-    int64_t d = tl_heap[0]->deadline_ms - now_ms();
-    if (d < 0) d = 0;
-    return d < cap_ms ? (int)d : cap_ms;
+/* Milliseconds until the next non-empty slot's tick ends, capped at
+ * [cap_ms]: by then any deadline in it that is due this turn has passed. */
+static int tw_wait_ms(int cap_ms) {
+    if (tl_tw_n == 0) return cap_ms;
+    /* The cursor is the last tick swept (its slot may still hold entries
+     * due later in that tick): scan from it. */
+    int64_t now = now_ms();
+    int start = (int)(tl_tw_cursor & (TW_SLOTS - 1));
+    int max_ticks = cap_ms / TW_TICK_MS + 1;
+    for (int d = 0; d < max_ticks && d < TW_SLOTS; d++) {
+        int s = (start + d) & (TW_SLOTS - 1);
+        if ((s & 63) == 0 && d + 64 <= max_ticks && tl_tw_bits[s >> 6] == 0) {
+            d += 63;                                  /* a whole empty word */
+            continue;
+        }
+        if (tl_tw_bits[s >> 6] & (1ull << (s & 63))) {
+            int64_t w = (tl_tw_cursor + d + 1) * TW_TICK_MS - now;
+            if (w < 0) w = 0;
+            return w < cap_ms ? (int)w : cap_ms;
+        }
+    }
+    return cap_ms;
 }
 
 /* ── Shutdown flag (shared with march_http.c) ─────────────────────────── */
@@ -535,8 +547,15 @@ static void rearm_read(int evfd, conn_state_t *c) {
 
 /* ── Close and free a connection ──────────────────────────────────────── */
 
+/* Release the handler results parked behind a deferred write (their slots
+ * go with the write block). */
+static void release_pending(conn_state_t *c) {
+    if (c->pending_release_n > 0)
+        march_http_release_conns(c->pending_release, &c->pending_release_n);
+}
+
 static void close_conn(int evfd, conn_state_t *c) {
-    heap_remove(c);
+    tw_unlink(c);
     if (c->ws_closure) { march_decrc(c->ws_closure); c->ws_closure = NULL; }
     free(c->ws_key);
     c->ws_key = NULL;
@@ -561,15 +580,29 @@ static void close_conn(int evfd, conn_state_t *c) {
     march_http_conn_sock_done(c->sock);     /* before the number can be reused */
     c->sock = NULL;
     close(c->fd);
-    march_http_release_conns(c->pending_release, &c->pending_release_n);
+    release_pending(c);
     conn_state_free(c);
 }
 
-/* Close every connection whose phase deadline has passed. */
+/* Close every connection whose phase deadline has passed: walk the slots
+ * of the ticks since the last sweep, up to and including the current one
+ * (whose not-yet-due entries stay, so it is walked again next time). */
 static void sweep_deadlines(int evfd) {
-    int64_t now = now_ms();
-    while (tl_heap_n > 0 && tl_heap[0]->deadline_ms <= now)
-        close_conn(evfd, tl_heap[0]);
+    if (tl_tw_cursor < 0) return;
+    int64_t now = now_ms(), now_tick = now / TW_TICK_MS;
+    if (tl_tw_n == 0) { tl_tw_cursor = now_tick; return; }
+    int64_t from = tl_tw_cursor;
+    if (now_tick - from >= TW_SLOTS) from = now_tick - TW_SLOTS + 1;  /* a full turn */
+    for (int64_t t = from; t <= now_tick && tl_tw_n > 0; t++) {
+        int s = (int)(t & (TW_SLOTS - 1));
+        conn_state_t *c = tl_tw[s];
+        while (c) {
+            conn_state_t *next = c->tw_next;
+            if (c->deadline_ms <= now) close_conn(evfd, c);
+            c = next;
+        }
+    }
+    tl_tw_cursor = now_tick;
 }
 
 /* After a read: which phase is the connection in now? Empty buffer: idle
@@ -603,12 +636,20 @@ static void update_read_phase(conn_state_t *c, int got_bytes, int dispatched) {
  * programming error. */
 static void park_pending(conn_state_t *c, void **conns, int *n) {
     for (int i = 0; i < *n; i++) {
-        if (c->pending_release_n < EVLOOP_PIPELINE_BATCH)
-            c->pending_release[c->pending_release_n++] = conns[i];
-        else
+        if (conn_state_park_pending(c, conns[i]) != 0)
             march_http_release_conn(conns[i]);
     }
     *n = 0;
+}
+
+/* Before parking results behind a deferred write: the write block (which
+ * holds the slots) must exist.  Out of memory: release the results, close
+ * the connection and return 0 — nothing may point into them afterwards. */
+static int defer_reserve(int evfd, conn_state_t *c, void **conns, int *n) {
+    if (conn_state_reserve_write(c) == 0) return 1;
+    march_http_release_conns(conns, n);
+    close_conn(evfd, c);
+    return 0;
 }
 
 /* ── Detach a connection from the event loop without closing the fd ───── */
@@ -616,7 +657,7 @@ static void park_pending(conn_state_t *c, void **conns, int *n) {
  * (march_ws_spawn_handler). */
 
 static void detach_conn(int evfd, conn_state_t *c) {
-    heap_remove(c);                          /* a WebSocket is not timed here */
+    tw_unlink(c);                            /* a WebSocket is not timed here */
 #if EVLOOP_USE_KQUEUE
     /* Explicitly delete both kqueue filters.  We are NOT closing the fd, so
      * kqueue won't remove them automatically, and a WebSocket handed off
@@ -637,7 +678,7 @@ static void detach_conn(int evfd, conn_state_t *c) {
     march_http_conn_sock_handoff(c->sock);
     c->sock = NULL;
     march_tls_conn_free_out(c);
-    march_http_release_conns(c->pending_release, &c->pending_release_n);
+    release_pending(c);
     conn_state_free(c);
 }
 
@@ -1140,6 +1181,7 @@ static int respond_batch(int evfd, conn_state_t *c, void **results,
     ssize_t nsent = writev(c->fd, batch_iov, batch_n);
 
     if (nsent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        if (!defer_reserve(evfd, c, done_conns, &done_n)) return RB_STOP;
         park_pending(c, done_conns, &done_n);
         evloop_defer_write(evfd, c, batch_iov, batch_n,
                            bresp.scratch_used, batch_keep_alive);
@@ -1170,6 +1212,7 @@ static int respond_batch(int evfd, conn_state_t *c, void **results,
                     rem = 0;
                 }
             }
+            if (!defer_reserve(evfd, c, done_conns, &done_n)) return RB_STOP;
             park_pending(c, done_conns, &done_n);
             evloop_defer_write(evfd, c,
                                batch_iov + rem_pos, batch_n - rem_pos,
@@ -1409,15 +1452,15 @@ static void handle_write(int evfd, conn_state_t *c) {
         return;
     }
 
-    /* The deferred write has drained: release the results it referenced. */
-    march_http_release_conns(c->pending_release, &c->pending_release_n);
+    /* The deferred write has drained: release the results it referenced,
+     * and the write block (a connection that idles holds none). */
+    release_pending(c);
 
     /* Response sent + keep-alive: back to reading. Pipelined requests that
      * arrived behind the deferred batch are still in rbuf (they used to be
      * discarded here) and raise no new readable edge: serve them now. */
     c->phase     = CONN_PHASE_READING;
-    c->wbuf_count = 0;
-    c->wbuf_pos   = 0;
+    conn_state_write_drained(c);
     conn_set_phase(c, PH_IDLE);
     arm_read(evfd, c);
     if (c->rbuf_len > 0) handle_read(evfd, c);
@@ -1510,7 +1553,8 @@ static void *evloop_run(void *arg) {
             }
         }
 
-        int wait_ms = hosted_runnable ? 0 : heap_wait_ms(1000);
+        int wait_ms = hosted_runnable ? 0 : tw_wait_ms(1000);
+        if (wait_ms > 0) march_http_maybe_release_memory();
         if (tl_evctx && wait_ms > 0) march_reclaim_offline();
 #if EVLOOP_USE_KQUEUE
         struct timespec ts = { .tv_sec = wait_ms / 1000,
@@ -1621,6 +1665,8 @@ static void *evloop_run(void *arg) {
     }
     evloop_ctx_close(tl_evctx);
     tl_evctx = NULL;
+    free(tl_tw);                             /* every connection is closed */
+    tl_tw = NULL;
     if (listener_fd >= 0) close(listener_fd);
     if (plain_fd >= 0) close(plain_fd);
     close(evfd);

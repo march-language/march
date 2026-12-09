@@ -78,6 +78,19 @@ git log is authoritative for exact commits.
   than when it is reused. Measured on macOS/arm64 with 1,000 idle echo WebSockets:
   36 KB → 20 KB of footprint each, and 40 MB → 9 MB once they have all closed;
   `test/test_ws_many.sh 8000` reports 34 → 18 KB/conn.
+- **Idle HTTP connections cost less memory.** The event-loop server's keep-alive
+  connection now holds about 300 bytes of heap while idle, down from about 560: the
+  slots for results parked behind a deferred write are allocated only while a write is
+  deferred. A connection that once had to queue a response for a slow reader no longer
+  keeps its 24 KB write block for the rest of its keep-alive life; the block is freed
+  as soon as the write drains (measured: 25 KB → 0.6–0.9 KB per such connection).
+  Connection deadlines (idle, header, body, write, TLS handshake) now live in a
+  per-thread timing wheel instead of a binary heap, so entering a phase or resetting a
+  deadline is O(1) at any connection count; a deadline fires at most 32 ms late, never
+  early. When a loop thread is about to block after at least 1 MiB of connection memory
+  was freed (at most once a second), the server asks malloc to return empty pages to the
+  OS (`malloc_zone_pressure_relief` on macOS, `malloc_trim` on glibc) and each loop
+  thread collects its mimalloc heap, so resident memory falls back after a burst.
 
 - **Upgraded WebSockets run on green threads instead of one OS thread each.** A compiled
   server now holds well past the old macOS cap of 9187 concurrent WebSockets (12000 tested at
@@ -86,6 +99,20 @@ git log is authoritative for exact commits.
   exiting the process (the handler's code after the panic does not run, and nothing sees a
   Close frame, so cleanup a framework does when the handler returns is skipped).
   `MARCH_WS_OS_THREADS=1` restores the OS-thread behaviour.
+
+- **Green threads switch without system calls on aarch64 and x86_64 (macOS and Linux).** The
+  scheduler's `swapcontext` is replaced by a small assembly switch that saves the callee-saved
+  registers and the stack pointer. `swapcontext` also saved and restored the signal mask on
+  every switch; on macOS that cost three system calls. A hosted spawn, run and reap
+  (`test_scheduler_host`) drops from 1.6 µs to 0.12 µs on an M-series Mac. Other targets and
+  ASan/TSan builds keep `ucontext`, and so does a build with `-DMARCH_UCONTEXT`.
+
+- **A wake made by a green thread runs on the waker's own scheduler next, instead of waking an
+  idle one.** An actor call and its reply now stay on one thread. With a Depot pool smaller
+  than the requests in flight (2/8 at 32 connections, `/db`), CPU per request drops from about
+  200 µs to 163 µs at the same throughput (137 µs with the new context switch). After 16 such runs in a row a scheduler serves the
+  global queue, and an idle scheduler takes a woken proc whose waker keeps running.
+  `MARCH_SCHED_RUNNEXT=0` turns it off.
 
 - **The HTTP event loop runs each batch of request handlers as a green thread, so handlers that
   wait (on a database, `sleep_ms`, a socket) no longer hold up the loop.** The loop thread hosts

@@ -118,6 +118,161 @@
 #  define MARCH_TSAN_SWITCH_TO_SCHED(sched) ((void)0)
 #endif
 
+/* ── Context switch (see march_ctx in march_scheduler.h) ──────────────────
+ *
+ * march_ctx_swap(from, to): save the running context into *from and resume
+ * *to.  Returns when something later swaps back into *from.
+ *
+ * The saved frame, at the stored stack pointer, holds the callee-saved
+ * registers and, last, the return address, so resuming is "pop and ret".  A
+ * new context gets a hand-built frame (march_ctx_make) whose return address
+ * is march_ctx_boot, which calls entry(arg) on the fresh stack with its first
+ * two callee-saved slots as the arguments.
+ *
+ *   aarch64 (AAPCS64; x18 is the platform register on Apple, untouched):
+ *     sp+0   x19 x20 x21 x22 x23 x24 x25 x26 x27 x28   (x19 = arg, x20 = entry)
+ *     sp+80  x29 x30                                    (x30 = resume address)
+ *     sp+96  d8 .. d15                                  160 bytes in all
+ *   x86_64 (SysV):
+ *     sp+0   mxcsr (4 bytes), x87 control word (2)      8-byte slot
+ *     sp+8   r15 r14 r13 r12 rbx rbp                    (r12 = arg, r13 = entry)
+ *     sp+56  return address                             64 bytes in all
+ *
+ * The signal mask is not saved: see march_ctx in the header. */
+#if MARCH_FAST_CTX
+#  if defined(__APPLE__)
+#    define MARCH_CTX_SYM(n)   "_" #n
+#    define MARCH_CTX_HIDE(n)  ".private_extern _" #n "\n"
+#    define MARCH_CTX_TYPE(n)  ""
+#  else
+#    define MARCH_CTX_SYM(n)   #n
+#    define MARCH_CTX_HIDE(n)  ".hidden " #n "\n"
+#    define MARCH_CTX_TYPE(n)  ".type " #n ", %function\n"
+#  endif
+
+void march_ctx_swap(march_ctx *from, march_ctx *to);
+void march_ctx_boot(void);
+
+#  if defined(__aarch64__)
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    ".globl " MARCH_CTX_SYM(march_ctx_swap) "\n"
+    MARCH_CTX_HIDE(march_ctx_swap)
+    MARCH_CTX_TYPE(march_ctx_swap)
+    MARCH_CTX_SYM(march_ctx_swap) ":\n"
+    "    sub  sp, sp, #160\n"
+    "    stp  x19, x20, [sp, #0]\n"
+    "    stp  x21, x22, [sp, #16]\n"
+    "    stp  x23, x24, [sp, #32]\n"
+    "    stp  x25, x26, [sp, #48]\n"
+    "    stp  x27, x28, [sp, #64]\n"
+    "    stp  x29, x30, [sp, #80]\n"
+    "    stp  d8,  d9,  [sp, #96]\n"
+    "    stp  d10, d11, [sp, #112]\n"
+    "    stp  d12, d13, [sp, #128]\n"
+    "    stp  d14, d15, [sp, #144]\n"
+    "    mov  x9, sp\n"
+    "    str  x9, [x0]\n"
+    "    ldr  x9, [x1]\n"
+    "    mov  sp, x9\n"
+    "    ldp  x19, x20, [sp, #0]\n"
+    "    ldp  x21, x22, [sp, #16]\n"
+    "    ldp  x23, x24, [sp, #32]\n"
+    "    ldp  x25, x26, [sp, #48]\n"
+    "    ldp  x27, x28, [sp, #64]\n"
+    "    ldp  x29, x30, [sp, #80]\n"
+    "    ldp  d8,  d9,  [sp, #96]\n"
+    "    ldp  d10, d11, [sp, #112]\n"
+    "    ldp  d12, d13, [sp, #128]\n"
+    "    ldp  d14, d15, [sp, #144]\n"
+    "    add  sp, sp, #160\n"
+    "    ret\n"
+    ".p2align 4\n"
+    ".globl " MARCH_CTX_SYM(march_ctx_boot) "\n"
+    MARCH_CTX_HIDE(march_ctx_boot)
+    MARCH_CTX_TYPE(march_ctx_boot)
+    MARCH_CTX_SYM(march_ctx_boot) ":\n"
+    "    mov  x0, x19\n"
+    "    blr  x20\n"
+    "    brk  #0x1\n"           /* entry never returns */
+);
+#  elif defined(__x86_64__)
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    ".globl " MARCH_CTX_SYM(march_ctx_swap) "\n"
+    MARCH_CTX_HIDE(march_ctx_swap)
+    MARCH_CTX_TYPE(march_ctx_swap)
+    MARCH_CTX_SYM(march_ctx_swap) ":\n"
+    "    pushq %rbp\n"
+    "    pushq %rbx\n"
+    "    pushq %r12\n"
+    "    pushq %r13\n"
+    "    pushq %r14\n"
+    "    pushq %r15\n"
+    "    subq  $8, %rsp\n"
+    "    stmxcsr (%rsp)\n"
+    "    fnstcw  4(%rsp)\n"
+    "    movq  %rsp, (%rdi)\n"
+    "    movq  (%rsi), %rsp\n"
+    "    ldmxcsr (%rsp)\n"
+    "    fldcw   4(%rsp)\n"
+    "    addq  $8, %rsp\n"
+    "    popq  %r15\n"
+    "    popq  %r14\n"
+    "    popq  %r13\n"
+    "    popq  %r12\n"
+    "    popq  %rbx\n"
+    "    popq  %rbp\n"
+    "    ret\n"
+    ".p2align 4\n"
+    ".globl " MARCH_CTX_SYM(march_ctx_boot) "\n"
+    MARCH_CTX_HIDE(march_ctx_boot)
+    MARCH_CTX_TYPE(march_ctx_boot)
+    MARCH_CTX_SYM(march_ctx_boot) ":\n"
+    "    movq  %r12, %rdi\n"
+    "    callq *%r13\n"
+    "    ud2\n"                 /* entry never returns */
+);
+#  endif
+
+/* Build a context that, on its first resume, runs entry(arg) on the stack
+ * whose top (highest address) is [top].
+ *
+ * The frame starts MARCH_CTX_TOP_SLACK bytes below the top, not at it.
+ * makecontext leaves room there too (its own arguments), and something reads
+ * just above a frame that sits right at the top: x86_64 code under Rosetta
+ * faulted reading the 16 bytes past the end of the stack's mapping, every
+ * time, in test_scheduler_fdwait's shutdown case. */
+#  define MARCH_CTX_TOP_SLACK 64
+static void march_ctx_make(march_ctx *ctx, char *top, void (*entry)(void *), void *arg) {
+    uintptr_t t = ((uintptr_t)top - MARCH_CTX_TOP_SLACK) & ~(uintptr_t)15;
+#  if defined(__aarch64__)
+    uint64_t *f = (uint64_t *)(t - 160);
+    memset(f, 0, 160);
+    f[0]  = (uint64_t)(uintptr_t)arg;           /* x19 */
+    f[1]  = (uint64_t)(uintptr_t)entry;         /* x20 */
+    f[10] = 0;                                  /* x29: end of the frame chain */
+    f[11] = (uint64_t)(uintptr_t)march_ctx_boot;/* x30 */
+#  else
+    uint64_t *f = (uint64_t *)(t - 64);
+    memset(f, 0, 64);
+    uint32_t mxcsr = 0x1F80;                    /* the ABI's initial values */
+    uint16_t fpucw = 0x037F;
+    memcpy((char *)f, &mxcsr, 4);
+    memcpy((char *)f + 4, &fpucw, 2);
+    f[4] = (uint64_t)(uintptr_t)arg;            /* r12 */
+    f[3] = (uint64_t)(uintptr_t)entry;          /* r13 */
+    f[6] = 0;                                   /* rbp: end of the frame chain */
+    f[7] = (uint64_t)(uintptr_t)march_ctx_boot; /* return address, at t - 8 */
+#  endif
+    ctx->sp = f;
+}
+#else
+#  define march_ctx_swap(from, to) swapcontext((from), (to))
+#endif
+
 /* ── Global state ─────────────────────────────────────────────────────── */
 
 /* Sized by MARCH_MAX_SCHEDULERS (the hard bound), not by
@@ -560,7 +715,7 @@ struct march_sched_host {
     struct {
         void       *mmap_base;
         char       *stack_base;   /* usable bottom, as far as it had grown */
-        ucontext_t *ctx;
+        march_ctx  *ctx;
     } cache[HOST_CACHE_MAX];
 };
 
@@ -596,6 +751,67 @@ static inline void proc_enqueue_woken(march_proc *p) {
     if (p->host)                 host_push(p->host, p);
     else if (proc_is_pinned(p))  pin_runq_push(p);
     else                         global_runq_push(p);
+}
+
+/* ── Run next ──────────────────────────────────────────────────────────
+ * A wake goes to the global run queue and signals an idle scheduler, which
+ * leaves the kernel, takes the proc and, once it parks, sleeps again: on
+ * macOS about 20 us of system time per hand-off.  For the commonest wake --
+ * a green thread sends to an actor or replies to a caller and then parks --
+ * that is all waste: the waker's own scheduler is about to be free.  So a
+ * wake made by a green thread running on a scheduler puts the target in
+ * that scheduler's run-next slot instead (no signal), and the scheduler
+ * runs it as soon as the waker switches out.  An actor call and its reply
+ * then stay on one thread.  Measured on macOS with a DB pool smaller than
+ * the requests in flight (every checkout a round trip through the pool
+ * actor): 5.3 global pushes per request, each one an idle-scheduler wake.
+ *
+ * Fairness: after RUNNEXT_STREAK_MAX run-next dispatches in a row the
+ * scheduler looks at the global queue first, so a ping-pong pair cannot
+ * starve it.  Latency: a waker that keeps running delays its target until
+ * it switches out or an idle scheduler, which looks in every slot before it
+ * sleeps (at least once a millisecond), takes it.  MARCH_SCHED_RUNNEXT=0
+ * turns it off. */
+#define RUNNEXT_STREAK_MAX 16
+
+static int g_runnext_on = -1;   /* -1: read MARCH_SCHED_RUNNEXT on first use */
+
+static int runnext_enabled(void) {
+    int v = __atomic_load_n(&g_runnext_on, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char *e = getenv("MARCH_SCHED_RUNNEXT");
+        v = !(e && (strcmp(e, "0") == 0 || strcmp(e, "false") == 0 || strcmp(e, "no") == 0));
+        __atomic_store_n(&g_runnext_on, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+
+/* Try to put [target] (just moved WAITING -> RUNNABLE by this waker) in the
+ * calling scheduler's run-next slot.  0 when the caller is not a green
+ * thread on a real scheduler (a loop host, a foreign thread, sched_loop
+ * itself) or the target belongs on a host or the pin queue: the caller
+ * enqueues it as usual.  noinline: reads tl_sched, and its callers may
+ * switch afterwards (see host_push). */
+__attribute__((noinline))
+static int runnext_put(march_proc *target) {
+    march_scheduler *s = tl_sched;
+    if (!s || s->host || !s->current || target->host || proc_is_pinned(target)
+            || !runnext_enabled())
+        return 0;
+    dbg_mark_enqueued(target, "runnext_put");
+    march_proc *old = atomic_exchange_explicit(&s->runnext, target, memory_order_acq_rel);
+    /* Displaced: the earlier target goes where it would have gone. */
+    if (old) global_runq_push(old);
+    return 1;
+}
+
+/* Take the proc in scheduler [s]'s run-next slot, or NULL.  Any scheduler
+ * thread: the exchange makes exactly one taker. */
+static march_proc *sched_take_runnext(march_scheduler *s) {
+    if (atomic_load_explicit(&s->runnext, memory_order_relaxed) == NULL) return NULL;
+    march_proc *p = atomic_exchange_explicit(&s->runnext, NULL, memory_order_acq_rel);
+    if (p) dbg_mark_dequeued(p, "runnext_take");
+    return p;
 }
 
 /* Definition of the sentinel exported via march_scheduler.h. */
@@ -1819,13 +2035,8 @@ static void mbox_unlink_send_waiter(march_proc *target, march_proc *self) {
 
 /* ── Trampoline ───────────────────────────────────────────────────────── */
 
-/* makecontext() accepts only int-sized variadic arguments.  We split the
- * 64-bit proc pointer into high/low 32-bit halves for portability. */
-static void proc_trampoline(int arg_hi, int arg_lo) {
-    /* Reassemble the pointer without sign-extension hazards. */
-    uintptr_t addr = ((uintptr_t)(uint32_t)arg_hi << 32)
-                   | ((uintptr_t)(uint32_t)arg_lo);
-    march_proc *proc = (march_proc *)(void *)addr;
+static void proc_run(void *arg) {
+    march_proc *proc = (march_proc *)arg;
 
     /* This proc's very first execution resumes here (via makecontext), not
      * at "the instruction after its own swapcontext-away call" like every
@@ -1846,6 +2057,17 @@ static void proc_trampoline(int arg_hi, int arg_lo) {
     /* If we ever return here the OS context is gone — abort defensively. */
     march_abort(__func__);
 }
+
+#if !MARCH_FAST_CTX
+/* makecontext() accepts only int-sized variadic arguments.  We split the
+ * 64-bit proc pointer into high/low 32-bit halves for portability. */
+static void proc_trampoline(int arg_hi, int arg_lo) {
+    /* Reassemble the pointer without sign-extension hazards. */
+    uintptr_t addr = ((uintptr_t)(uint32_t)arg_hi << 32)
+                   | ((uintptr_t)(uint32_t)arg_lo);
+    proc_run((void *)addr);
+}
+#endif
 
 /* ── Public API ───────────────────────────────────────────────────────── */
 
@@ -2138,6 +2360,27 @@ static sigset_t   g_sched_sigmask;
 static _Atomic int g_sched_sigmask_set;
 static _Atomic int g_sched_sigmask_claim;   /* sched_loop: who records it */
 
+/* With the fast context (MARCH_FAST_CTX) a green thread runs under the mask
+ * of whichever thread dispatches it -- nothing is restored at the switch --
+ * so every such thread unblocks the synchronous fault signals the
+ * stack-growth handler depends on, once, before its first dispatch: a
+ * scheduler at the top of sched_loop, a loop host in march_sched_host_run.
+ * Neither changes its mask afterwards while green threads can run. */
+static void sched_unblock_fault_signals(void) {
+#if MARCH_FAST_CTX
+    static __thread int done;
+    if (done) return;
+    done = 1;
+    sigset_t m;
+    sigemptyset(&m);
+    sigaddset(&m, SIGSEGV);
+    sigaddset(&m, SIGBUS);
+    sigaddset(&m, SIGILL);
+    sigaddset(&m, SIGFPE);
+    pthread_sigmask(SIG_UNBLOCK, &m, NULL);
+#endif
+}
+
 /* march_runtime.c (STRONG; WEAK no-op fallbacks for the standalone scheduler
  * tests below, beside march_signal_drain's). */
 void march_incrc(void *p);
@@ -2193,7 +2436,7 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
      * path and keep leaking, same as before this task (the leak is
      * bounded and diagnostic builds are not the workload this fixes). */
     p->stack_base = NULL;
-    ucontext_t *cached_ctx = NULL;   /* with a stack from host->cache */
+    march_ctx  *cached_ctx = NULL;   /* with a stack from host->cache */
 #ifndef MARCH_ASAN_BUILD
     if (host && host->ncache > 0) {
         host->ncache--;
@@ -2217,6 +2460,24 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
 
     /* Build the execution context -- in its own allocation, freed at the
      * reap (see the ctx field comment in march_scheduler.h). */
+#if MARCH_FAST_CTX
+    {
+        /* The stack's top is fixed; stack_base is its committed low end. */
+        char *top = cached_ctx
+            ? (char *)p->stack_mmap_base + MARCH_STACK_MAX + MARCH_STACK_INITIAL
+            : (char *)p->stack_base + MARCH_STACK_INITIAL;
+        p->ctx = cached_ctx ? cached_ctx : (march_ctx *)malloc(sizeof(march_ctx));
+        if (!p->ctx) {
+            fputs("march_sched: out of memory (context alloc)\n", stderr);
+            atomic_fetch_add_explicit(&march_stat_counters[MARCH_STAT_STACK_FAIL],
+                                       1, memory_order_relaxed);
+            munmap(p->stack_mmap_base, p->stack_alloc);
+            free(p);
+            return NULL;
+        }
+        march_ctx_make(p->ctx, top, proc_run, p);
+    }
+#else
     if (cached_ctx) {
         /* A context getcontext initialised for an earlier proc of this host
          * (see march_sched_host.cache): makecontext below rebuilds it, over
@@ -2272,6 +2533,7 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
     int       arg_hi = (int)(uint32_t)(addr >> 32);
     int       arg_lo = (int)(uint32_t)(addr & 0xFFFFFFFFu);
     makecontext(p->ctx, (void (*)(void))proc_trampoline, 2, arg_hi, arg_lo);
+#endif
 
     /* After every failure return above: the pin is dropped only at the reap. */
     /* follow_current: 1 = unpinned maintenance, 2 = the current epoch (a
@@ -2471,6 +2733,25 @@ static void proc_free(void *v) {
  *
  * Cost: two bit tests and, on Linux, two compares, next to a swapcontext
  * that itself makes a sigprocmask syscall. */
+#if MARCH_FAST_CTX
+/* The fast context saves no signal mask: green threads run under their
+ * thread's, which sched_unblock_fault_signals keeps clear of SIGSEGV/SIGBUS.
+ * The stack-pointer check is the whole check, on every platform. */
+static void dispatch_check_ctx(const march_scheduler *sched, const march_proc *p) {
+    uint64_t sp = (uint64_t)(uintptr_t)p->ctx->sp;
+    uint64_t lo = (uint64_t)(uintptr_t)p->stack_mmap_base;
+    uint64_t hi = lo + (uint64_t)p->stack_alloc;
+    if (__builtin_expect(lo == 0 || (sp >= lo && sp <= hi), 1)) return;
+    fprintf(stderr,
+            "march_sched[BUG]: dispatch of pid %lld on scheduler %d with a "
+            "context it did not save (stack pointer outside its stack): "
+            "saved sp=0x%llx, stack [0x%llx, 0x%llx], status=%d\n",
+            (long long)p->pid, sched->id, (unsigned long long)sp,
+            (unsigned long long)lo, (unsigned long long)hi,
+            (int)atomic_load_explicit(&p->status, memory_order_acquire));
+    march_abort(__func__);
+}
+#else
 static uint64_t ctx_saved_sp(const ucontext_t *uc) {
 #if defined(__linux__) && defined(__x86_64__)
     return (uint64_t)uc->uc_mcontext.gregs[REG_RSP];
@@ -2504,6 +2785,7 @@ static void dispatch_check_ctx(const march_scheduler *sched, const march_proc *p
             (int)atomic_load_explicit(&p->status, memory_order_acquire));
     march_abort(__func__);
 }
+#endif /* MARCH_FAST_CTX */
 
 #ifndef MARCH_ASAN_BUILD
 /* Keep dead hosted proc [p]'s stack and context for its host's next spawn.
@@ -2773,6 +3055,7 @@ static void sched_loop(march_scheduler *sched) {
      * threads.  The SIGSEGV handler for lazy stack growth requires SA_ONSTACK
      * so it can run even when the green thread's stack is exhausted. */
     setup_alt_stack();
+    sched_unblock_fault_signals();
     /* One writer: the first scheduler to claim it (they all start at once,
      * and two plain writes of the mask would race). */
     int unclaimed = 0;
@@ -2844,9 +3127,20 @@ static void sched_loop(march_scheduler *sched) {
          * while the actor it woke starves in the global queue.  The check is
          * one lock-free acquire load when the queue is empty (the common
          * case); FIFO pop order doubles as wake fairness. */
-        march_proc *p = global_runq_pop();
+        /* The run-next slot first (see runnext_put), unless this scheduler
+         * has taken it RUNNEXT_STREAK_MAX times in a row: then the global
+         * queue gets its turn. */
+        march_proc *p = NULL;
+        if (sched->runnext_streak < RUNNEXT_STREAK_MAX) {
+            p = sched_take_runnext(sched);
+            if (p) sched->runnext_streak++;
+        }
+        if (!p) {
+            sched->runnext_streak = 0;
+            p = global_runq_pop();
+        }
         /* Set for procs dequeued from a queue whose pop already did its own
-         * dbg_mark_dequeued (global runq, pin queue). */
+         * dbg_mark_dequeued (run-next slot, global runq, pin queue). */
         int from_global = (p != NULL);
 
         /* Single-scheduler: use steal (FIFO) for fairness and compatibility.
@@ -2900,6 +3194,16 @@ static void sched_loop(march_scheduler *sched) {
                 p = (march_proc *)march_deque_steal(&g_scheds[victim].local_queue);
                 if (p) break;
             }
+        }
+
+        /* Nothing queued anywhere we looked: this scheduler's own run-next
+         * slot (skipped above on a long streak), then every other one's --
+         * a waker that keeps running has not let its target run yet. */
+        if (!p) {
+            p = sched_take_runnext(sched);
+            for (int i = 0; !p && i < g_num_scheds; i++)
+                if (i != sched->id) p = sched_take_runnext(&g_scheds[i]);
+            if (p) from_global = 1;
         }
 
         if (p && !from_global) dbg_mark_dequeued(p, "local_pop_or_steal");
@@ -3016,7 +3320,7 @@ static void sched_loop(march_scheduler *sched) {
         MARCH_ASAN_SWITCH_TO_PROC(sched, p);
         MARCH_TSAN_SWITCH_TO_PROC(p);
         atomic_store_explicit(&sched->busy, 1, memory_order_relaxed);
-        swapcontext(&sched->sched_ctx, p->ctx);
+        march_ctx_swap(&sched->sched_ctx, p->ctx);
         atomic_store_explicit(&sched->busy, 0, memory_order_relaxed);
         MARCH_ASAN_SWITCH_DONE(sched);
         /* march_sched_run_on_sched_stack: p asked for fn to run on this
@@ -3173,6 +3477,7 @@ static void host_prepare_thread(march_sched_host *h) {
     if (h->prepared) return;
     h->prepared = 1;
     setup_alt_stack();           /* green-stack growth faults land here */
+    sched_unblock_fault_signals();
     march_alloc_thread_warm();   /* allocator TLS on the native stack */
     march_tls_reductions = MARCH_REDUCTION_BUDGET;
 #ifdef MARCH_TSAN_BUILD
@@ -3220,7 +3525,7 @@ static void host_dispatch(march_sched_host *h, march_proc *p) {
     sched->current = p;
     MARCH_ASAN_SWITCH_TO_PROC(sched, p);
     MARCH_TSAN_SWITCH_TO_PROC(p);
-    swapcontext(&sched->sched_ctx, p->ctx);
+    march_ctx_swap(&sched->sched_ctx, p->ctx);
     MARCH_ASAN_SWITCH_DONE(sched);
     if (__builtin_expect(sched->after_switch_fn != NULL, 0)) {
         void (*fn)(void *) = sched->after_switch_fn;
@@ -3469,7 +3774,7 @@ void march_sched_yield(void) {
     march_reclaim_check_switch("march_sched_yield");
     MARCH_ASAN_SWITCH_TO_SCHED(p);
     MARCH_TSAN_SWITCH_TO_SCHED(tl_sched);
-    swapcontext(p->ctx, &tl_sched->sched_ctx);
+    march_ctx_swap(p->ctx, &tl_sched->sched_ctx);
     MARCH_ASAN_SWITCH_DONE(p);
     /* Execution resumes here after the scheduler re-schedules us — possibly
      * on a different OS thread than the one that called this function. */
@@ -3645,7 +3950,7 @@ void march_sched_exit(void) {
      * MARCH_ASAN_SWITCH_DONE call. */
     MARCH_ASAN_SWITCH_TO_SCHED(p);
     MARCH_TSAN_SWITCH_TO_SCHED(p->owner_sched);
-    swapcontext(p->ctx, &p->owner_sched->sched_ctx);
+    march_ctx_swap(p->ctx, &p->owner_sched->sched_ctx);
     march_abort(__func__); /* Should never be reached. */
 }
 
@@ -4438,7 +4743,7 @@ static void mbox_recv_park_once(march_proc *p) {
     march_reclaim_check_switch("march_sched_recv");
     MARCH_ASAN_SWITCH_TO_SCHED(p);
     MARCH_TSAN_SWITCH_TO_SCHED(s);
-    swapcontext(p->ctx, &s->sched_ctx);
+    march_ctx_swap(p->ctx, &s->sched_ctx);
     MARCH_ASAN_SWITCH_DONE(p);
 }
 
@@ -4633,7 +4938,12 @@ void march_sched_wake(march_proc *target) {
      * The one exception is a pinned proc, which must not be picked up by a
      * worker: it goes to the scheduler-0-only pin queue, which scheduler 0
      * checks right after the global runq on every iteration.  A hosted proc
-     * goes to its host's queue (proc_enqueue_woken). */
+     * goes to its host's queue (proc_enqueue_woken).
+     *
+     * Except: a wake made by a green thread on a scheduler goes to that
+     * scheduler's run-next slot, which only that thread writes (an atomic
+     * exchange, not a deque push; see runnext_put). */
+    if (runnext_put(target)) return;
     proc_enqueue_woken(target);
 }
 
@@ -4698,7 +5008,7 @@ void march_sched_park_self(void) {
     march_reclaim_check_switch("march_sched_park_self");
     MARCH_ASAN_SWITCH_TO_SCHED(p);
     MARCH_TSAN_SWITCH_TO_SCHED(tl_sched);
-    swapcontext(p->ctx, &tl_sched->sched_ctx);
+    march_ctx_swap(p->ctx, &tl_sched->sched_ctx);
     MARCH_ASAN_SWITCH_DONE(p);
     /* Resumed: some waker called march_sched_wake(p), which CAS'd us
      * WAITING->RUNNABLE; sched_loop's dispatch CAS'd RUNNABLE->RUNNING
@@ -5093,7 +5403,7 @@ static void *march_sched_recv_until_mode(int64_t deadline_ms, int user_only,
     march_reclaim_check_switch("march_sched_recv_until");
     MARCH_ASAN_SWITCH_TO_SCHED(p);
     MARCH_TSAN_SWITCH_TO_SCHED(tl_sched);
-    swapcontext(p->ctx, &tl_sched->sched_ctx);
+    march_ctx_swap(p->ctx, &tl_sched->sched_ctx);
     MARCH_ASAN_SWITCH_DONE(p);
     atomic_fetch_add_explicit(&p->park_gen, 1, memory_order_relaxed);
     /* Context is now saved.  The scheduler (sched_loop) transitions us from
