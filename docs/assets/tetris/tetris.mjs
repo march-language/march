@@ -6304,39 +6304,39 @@ function Authority$describe(e) {
                         break;
                       }
                       case "ByFnNeeds": {
-                        const $f1_i9877 = limit._0;
+                        const $f1_i9885 = limit._0;
                         {
-                          const f_i9878 = $f1_i9877;
-                          $rc_65 = march_string_concat3("function ", f_i9878, "'s needs");
+                          const f_i9886 = $f1_i9885;
+                          $rc_65 = march_string_concat3("function ", f_i9886, "'s needs");
                         }
                         break;
                       }
                       case "ByModNeeds": {
-                        const $f2_i9879 = limit._0;
+                        const $f2_i9887 = limit._0;
                         {
-                          const m_i9880 = $f2_i9879;
-                          $rc_65 = march_string_concat3("module ", m_i9880, "'s needs");
+                          const m_i9888 = $f2_i9887;
+                          $rc_65 = march_string_concat3("module ", m_i9888, "'s needs");
                         }
                         break;
                       }
                       case "ByRestrict": {
-                        const $f3_i9881 = limit._0;
+                        const $f3_i9889 = limit._0;
                         {
-                          const w_i9882 = $f3_i9881;
-                          $rc_65 = ("the restrict at " + w_i9882);
+                          const w_i9890 = $f3_i9889;
+                          $rc_65 = ("the restrict at " + w_i9890);
                         }
                         break;
                       }
                       case "ByGrant": {
-                        const $f4_i9883 = limit._0;
+                        const $f4_i9891 = limit._0;
                         {
-                          const p_i9884 = $f4_i9883;
-                          $rc_65 = ("the grant to package " + p_i9884);
+                          const p_i9892 = $f4_i9891;
+                          $rc_65 = ("the grant to package " + p_i9892);
                         }
                         break;
                       }
                       case "ByMock": {
-                        const $f5_i9885 = limit._0;
+                        const $f5_i9893 = limit._0;
                         $rc_65 = "a mock";
                         break;
                       }
@@ -6393,114 +6393,114 @@ function Authority$check(kind, target) {
         }
       } else {
         {
-          const $t1_i9889 = march_cap_layers();
+          const $t1_i9897 = march_cap_layers();
           {
-            const kind_i14954 = kind;
+            const kind_i14972 = kind;
             {
-              let cwd_i14962;
+              let cwd_i14980;
               {
-                let $t3_i14961;
+                let $t3_i14979;
                 {
-                  let $t1_i14959;
+                  let $t1_i14977;
                   {
-                    let $t2_i59_i14958;
+                    let $t2_i59_i14976;
                     {
-                      const $t1_i58_i14957 = (kind === "IO.FileRead");
-                      if ($t1_i58_i14957 === true) {
-                        $t2_i59_i14958 = true;
+                      const $t1_i58_i14975 = (kind === "IO.FileRead");
+                      if ($t1_i58_i14975 === true) {
+                        $t2_i59_i14976 = true;
                       } else {
-                        $t2_i59_i14958 = (kind === "IO.FileWrite");
+                        $t2_i59_i14976 = (kind === "IO.FileWrite");
                       }
                     }
-                    if ($t2_i59_i14958 === true) {
-                      $t1_i14959 = true;
+                    if ($t2_i59_i14976 === true) {
+                      $t1_i14977 = true;
                     } else {
-                      $t1_i14959 = (kind === "IO.FileSystem");
+                      $t1_i14977 = (kind === "IO.FileSystem");
                     }
                   }
-                  if ($t1_i14959 === true) {
+                  if ($t1_i14977 === true) {
                     {
-                      const $t2_i14960 = march_string_starts_with(target, "/");
-                      $t3_i14961 = (!$t2_i14960);
+                      const $t2_i14978 = march_string_starts_with(target, "/");
+                      $t3_i14979 = (!$t2_i14978);
                     }
                   } else {
-                    $t3_i14961 = false;
+                    $t3_i14979 = false;
                   }
                 }
-                if ($t3_i14961 === true) {
-                  cwd_i14962 = march_cap_cwd();
+                if ($t3_i14979 === true) {
+                  cwd_i14980 = march_cap_cwd();
                 } else {
-                  cwd_i14962 = "/";
+                  cwd_i14980 = "/";
                 }
               }
               {
-                let $t4_i14963;
+                let $t4_i14981;
                 {
-                  let p_i15022;
+                  let p_i15040;
                   if (kind === "IO.Console") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else if (kind === "IO.FileSystem") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else if (kind === "IO.FileRead") {
-                    p_i15022 = "IO.FileSystem";
+                    p_i15040 = "IO.FileSystem";
                   } else if (kind === "IO.FileWrite") {
-                    p_i15022 = "IO.FileSystem";
+                    p_i15040 = "IO.FileSystem";
                   } else if (kind === "IO.Network") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else if (kind === "IO.NetConnect") {
-                    p_i15022 = "IO.Network";
+                    p_i15040 = "IO.Network";
                   } else if (kind === "IO.NetListen") {
-                    p_i15022 = "IO.Network";
+                    p_i15040 = "IO.Network";
                   } else if (kind === "IO.Process") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else if (kind === "IO.Clock") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else if (kind === "IO.Random") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else if (kind === "IO.Signal") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else if (kind === "IO.Database") {
-                    p_i15022 = "IO.NetConnect";
+                    p_i15040 = "IO.NetConnect";
                   } else if (kind === "IO.Spawn") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else if (kind === "IO.Mut") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else if (kind === "IO.Telemetry") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else if (kind === "IO.NetConnect.TLS") {
-                    p_i15022 = "IO.NetConnect";
+                    p_i15040 = "IO.NetConnect";
                   } else if (kind === "IO.WebSocket") {
-                    p_i15022 = "IO.NetConnect";
+                    p_i15040 = "IO.NetConnect";
                   } else if (kind === "IO.Foreign") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else if (kind === "IO.Foreign.Blocking") {
-                    p_i15022 = "IO.Foreign";
+                    p_i15040 = "IO.Foreign";
                   } else if (kind === "IO.Registry") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else if (kind === "IO.Cluster") {
-                    p_i15022 = "IO";
+                    p_i15040 = "IO";
                   } else {
-                    p_i15022 = "";
+                    p_i15040 = "";
                   }
                   {
-                    const $t1_i15023 = (p_i15022 === "");
-                    if ($t1_i15023 === true) {
+                    const $t1_i15041 = (p_i15040 === "");
+                    if ($t1_i15041 === true) {
                       {
-                        const $t2_i15024 = { $: "Nil" };
-                        $t4_i14963 = { $: "Cons", _0: kind, _1: $t2_i15024 };
+                        const $t2_i15042 = { $: "Nil" };
+                        $t4_i14981 = { $: "Cons", _0: kind, _1: $t2_i15042 };
                       }
                     } else {
                       {
-                        const $trmc3_i15025 = { $: "Cons", _0: kind, _1: null };
-                        Authority$kind_chain$dps(p_i15022, $trmc3_i15025);
-                        $t4_i14963 = $trmc3_i15025;
+                        const $trmc3_i15043 = { $: "Cons", _0: kind, _1: null };
+                        Authority$kind_chain$dps(p_i15040, $trmc3_i15043);
+                        $t4_i14981 = $trmc3_i15043;
                       }
                     }
                   }
                 }
                 {
-                  const $rc_67_i14964 = Authority$first_refusal(kind, $t4_i14963, target, cwd_i14962, $t1_i9889);
-                  return $rc_67_i14964;
+                  const $rc_67_i14982 = Authority$first_refusal(kind, $t4_i14981, target, cwd_i14980, $t1_i9897);
+                  return $rc_67_i14982;
                 }
               }
             }
@@ -6957,25 +6957,25 @@ function Authority$arg_admits(arg, kind, target, cwd) {
                     {
                       let $rc_81;
                       {
-                        const $t1_i9907 = march_string_starts_with($t8, "/");
+                        const $t1_i9915 = march_string_starts_with($t8, "/");
                         {
-                          let $t2_i9913;
+                          let $t2_i9921;
                           {
-                            const $t1_i75_i9909 = march_string_split($t8, "/");
+                            const $t1_i75_i9917 = march_string_split($t8, "/");
                             {
-                              const $t2_i76_i9910 = { $: "Nil" };
+                              const $t2_i76_i9918 = { $: "Nil" };
                               {
-                                const $t3_i77_i9911 = Authority$fold_segments($t1_i75_i9909, $t2_i76_i9910);
+                                const $t3_i77_i9919 = Authority$fold_segments($t1_i75_i9917, $t2_i76_i9918);
                                 {
-                                  const $t4_i78_i9912 = { $: "Nil" };
-                                  $t2_i9913 = Authority$rev($t3_i77_i9911, $t4_i78_i9912);
+                                  const $t4_i78_i9920 = { $: "Nil" };
+                                  $t2_i9921 = Authority$rev($t3_i77_i9919, $t4_i78_i9920);
                                 }
                               }
                             }
                           }
                           {
-                            const $rc_92_i9914 = Authority$any_within_segs($t6, $t1_i9907, $t2_i9913);
-                            $rc_81 = $rc_92_i9914;
+                            const $rc_92_i9922 = Authority$any_within_segs($t6, $t1_i9915, $t2_i9921);
+                            $rc_81 = $rc_92_i9922;
                           }
                         }
                       }
@@ -8351,21 +8351,21 @@ function Authority$host_permits(spec, target) {
   {
     let raw;
     {
-      const spec_i9915 = spec;
+      const spec_i9923 = spec;
       {
-        const $t1_i9916 = march_string_index_of(spec, ";");
-        switch ($t1_i9916.$) {
+        const $t1_i9924 = march_string_index_of(spec, ";");
+        switch ($t1_i9924.$) {
           case "None": {
             raw = spec;
             break;
           }
           case "Some": {
-            const $f2_i9917 = $t1_i9916._0;
+            const $f2_i9925 = $t1_i9924._0;
             {
-              const i_i9918 = $f2_i9917;
+              const i_i9926 = $f2_i9925;
               {
-                const $rc_106_i9919 = march_string_slice(spec, 0, i_i9918);
-                raw = $rc_106_i9919;
+                const $rc_106_i9927 = march_string_slice(spec, 0, i_i9926);
+                raw = $rc_106_i9927;
               }
             }
             break;
@@ -8942,13 +8942,13 @@ function Authority$host_part_pattern(s, path) {
                                     {
                                       let $t23;
                                       {
-                                        const $t1_i9921 = (name !== "");
-                                        if ($t1_i9921 === true) {
+                                        const $t1_i9929 = (name !== "");
+                                        if ($t1_i9929 === true) {
                                           {
-                                            const $t2_i9922 = march_string_split(name, ".");
+                                            const $t2_i9930 = march_string_split(name, ".");
                                             {
-                                              const $rc_135_i9923 = Authority$labels_ok($t2_i9922);
-                                              $t23 = $rc_135_i9923;
+                                              const $rc_135_i9931 = Authority$labels_ok($t2_i9930);
+                                              $t23 = $rc_135_i9931;
                                             }
                                           }
                                         } else {
@@ -9207,14 +9207,14 @@ function Authority$parse_scope_path(p) {
     {
       let $t2;
       {
-        const l_i9931 = $t1;
-        switch (l_i9931.$) {
+        const l_i9939 = $t1;
+        switch (l_i9939.$) {
           case "Cons": {
-            const $f1_i9932 = l_i9931._0;
-            const $f2_i9933 = l_i9931._1;
+            const $f1_i9940 = l_i9939._0;
+            const $f2_i9941 = l_i9939._1;
             {
-              const rest_i9934 = $f2_i9933;
-              $t2 = rest_i9934;
+              const rest_i9942 = $f2_i9941;
+              $t2 = rest_i9942;
             }
             break;
           }
@@ -9231,22 +9231,22 @@ function Authority$parse_scope_path(p) {
       {
         let parts;
         {
-          const l_i9924 = $t2;
+          const l_i9932 = $t2;
           {
-            const $t1_i9925 = { $: "Nil" };
+            const $t1_i9933 = { $: "Nil" };
             {
-              let $t2_i9926;
-              $t2_i9926 = Authority$rev($t2, $t1_i9925);
-              switch ($t2_i9926.$) {
+              let $t2_i9934;
+              $t2_i9934 = Authority$rev($t2, $t1_i9933);
+              switch ($t2_i9934.$) {
                 case "Cons": {
-                  const $f4_i9927 = $t2_i9926._0;
-                  const $f5_i9928 = $t2_i9926._1;
-                  if ($f4_i9927 === "") {
+                  const $f4_i9935 = $t2_i9934._0;
+                  const $f5_i9936 = $t2_i9934._1;
+                  if ($f4_i9935 === "") {
                     {
-                      const r_i9929 = $f5_i9928;
+                      const r_i9937 = $f5_i9936;
                       {
-                        const $t3_i9930 = { $: "Nil" };
-                        parts = Authority$rev(r_i9929, $t3_i9930);
+                        const $t3_i9938 = { $: "Nil" };
+                        parts = Authority$rev(r_i9937, $t3_i9938);
                       }
                     }
                   } else {
@@ -10583,41 +10583,41 @@ function Authority$parse_entry(toks) {
             {
               let $t1;
               {
-                let $t5_i9941;
+                let $t5_i9949;
                 {
-                  let $t4_i9940;
+                  let $t4_i9948;
                   {
-                    let $t3_i9939;
+                    let $t3_i9947;
                     {
-                      let $t2_i9938;
+                      let $t2_i9946;
                       {
-                        const $t1_i9937 = march_string_starts_with(k, "\"");
-                        $t2_i9938 = (!$t1_i9937);
+                        const $t1_i9945 = march_string_starts_with(k, "\"");
+                        $t2_i9946 = (!$t1_i9945);
                       }
-                      if ($t2_i9938 === true) {
-                        $t3_i9939 = (k !== "(");
+                      if ($t2_i9946 === true) {
+                        $t3_i9947 = (k !== "(");
                       } else {
-                        $t3_i9939 = false;
+                        $t3_i9947 = false;
                       }
                     }
-                    if ($t3_i9939 === true) {
-                      $t4_i9940 = (k !== ")");
+                    if ($t3_i9947 === true) {
+                      $t4_i9948 = (k !== ")");
                     } else {
-                      $t4_i9940 = false;
+                      $t4_i9948 = false;
                     }
                   }
-                  if ($t4_i9940 === true) {
-                    $t5_i9941 = (k !== ",");
+                  if ($t4_i9948 === true) {
+                    $t5_i9949 = (k !== ",");
                   } else {
-                    $t5_i9941 = false;
+                    $t5_i9949 = false;
                   }
                 }
-                if ($t5_i9941 === true) {
+                if ($t5_i9949 === true) {
                   {
-                    const $t6_i9942 = march_string_split(k, ".");
+                    const $t6_i9950 = march_string_split(k, ".");
                     {
-                      const $rc_157_i9943 = Authority$kind_parts_ok($t6_i9942);
-                      $t1 = $rc_157_i9943;
+                      const $rc_157_i9951 = Authority$kind_parts_ok($t6_i9950);
+                      $t1 = $rc_157_i9951;
                     }
                   }
                 } else {
@@ -11509,29 +11509,29 @@ function Authority$scope_arg(k, strs, opts) {
                       {
                         let $t8;
                         {
-                          const l_i9953 = strs;
-                          switch (l_i9953.$) {
+                          const l_i9961 = strs;
+                          switch (l_i9961.$) {
                             case "Nil": {
                               $t8 = { $: "Nil" };
                               break;
                             }
                             case "Cons": {
-                              const $f3_i9954 = l_i9953._0;
-                              const $f4_i9955 = l_i9953._1;
+                              const $f3_i9962 = l_i9961._0;
+                              const $f4_i9963 = l_i9961._1;
                               {
-                                const rest_i9956 = $f4_i9955;
+                                const rest_i9964 = $f4_i9963;
                                 {
-                                  const x_i9957 = $f3_i9954;
+                                  const x_i9965 = $f3_i9962;
                                   {
-                                    let $t1_i9959;
+                                    let $t1_i9967;
                                     {
-                                      const $rc_211_i9958 = Authority$normalize(x_i9957);
-                                      $t1_i9959 = $rc_211_i9958;
+                                      const $rc_211_i9966 = Authority$normalize(x_i9965);
+                                      $t1_i9967 = $rc_211_i9966;
                                     }
                                     {
-                                      const $trmc4_i9960 = { $: "Cons", _0: $t1_i9959, _1: null };
-                                      Authority$map_normalize$dps(rest_i9956, $trmc4_i9960);
-                                      $t8 = $trmc4_i9960;
+                                      const $trmc4_i9968 = { $: "Cons", _0: $t1_i9967, _1: null };
+                                      Authority$map_normalize$dps(rest_i9964, $trmc4_i9968);
+                                      $t8 = $trmc4_i9968;
                                     }
                                   }
                                 }
@@ -11590,29 +11590,29 @@ function Authority$scope_arg(k, strs, opts) {
                     {
                       let $t13;
                       {
-                        const l_i9944 = more;
-                        switch (l_i9944.$) {
+                        const l_i9952 = more;
+                        switch (l_i9952.$) {
                           case "Nil": {
                             $t13 = { $: "Nil" };
                             break;
                           }
                           case "Cons": {
-                            const $f3_i9946 = l_i9944._0;
-                            const $f4_i9947 = l_i9944._1;
+                            const $f3_i9954 = l_i9952._0;
+                            const $f4_i9955 = l_i9952._1;
                             {
-                              const rest_i9948 = $f4_i9947;
+                              const rest_i9956 = $f4_i9955;
                               {
-                                const x_i9949 = $f3_i9946;
+                                const x_i9957 = $f3_i9954;
                                 {
-                                  let $t1_i9951;
+                                  let $t1_i9959;
                                   {
-                                    const $rc_209_i9950 = ("name=" + x_i9949);
-                                    $t1_i9951 = $rc_209_i9950;
+                                    const $rc_209_i9958 = ("name=" + x_i9957);
+                                    $t1_i9959 = $rc_209_i9958;
                                   }
                                   {
-                                    const $trmc4_i9952 = { $: "Cons", _0: $t1_i9951, _1: null };
-                                    Authority$prefix_all$dps(rest_i9948, "name=", $trmc4_i9952);
-                                    $t13 = $trmc4_i9952;
+                                    const $trmc4_i9960 = { $: "Cons", _0: $t1_i9959, _1: null };
+                                    Authority$prefix_all$dps(rest_i9956, "name=", $trmc4_i9960);
+                                    $t13 = $trmc4_i9960;
                                   }
                                 }
                               }
@@ -12087,29 +12087,29 @@ function Authority$scope_text(s) {
                                   {
                                     let $t7;
                                     {
-                                      const l_i9961 = $t6;
-                                      switch (l_i9961.$) {
+                                      const l_i9969 = $t6;
+                                      switch (l_i9969.$) {
                                         case "Nil": {
                                           $t7 = { $: "Nil" };
                                           break;
                                         }
                                         case "Cons": {
-                                          const $f3_i9963 = l_i9961._0;
-                                          const $f4_i9964 = l_i9961._1;
+                                          const $f3_i9971 = l_i9969._0;
+                                          const $f4_i9972 = l_i9969._1;
                                           {
-                                            const rest_i9965 = $f4_i9964;
+                                            const rest_i9973 = $f4_i9972;
                                             {
-                                              const x_i9966 = $f3_i9963;
+                                              const x_i9974 = $f3_i9971;
                                               {
-                                                let $t1_i9968;
+                                                let $t1_i9976;
                                                 {
-                                                  const $rc_207_i9967 = march_string_concat3("prefix(", x_i9966, ")");
-                                                  $t1_i9968 = $rc_207_i9967;
+                                                  const $rc_207_i9975 = march_string_concat3("prefix(", x_i9974, ")");
+                                                  $t1_i9976 = $rc_207_i9975;
                                                 }
                                                 {
-                                                  const $trmc4_i9969 = { $: "Cons", _0: $t1_i9968, _1: null };
-                                                  Authority$wrap_all$dps(rest_i9965, "prefix(", $trmc4_i9969);
-                                                  $t7 = $trmc4_i9969;
+                                                  const $trmc4_i9977 = { $: "Cons", _0: $t1_i9976, _1: null };
+                                                  Authority$wrap_all$dps(rest_i9973, "prefix(", $trmc4_i9977);
+                                                  $t7 = $trmc4_i9977;
                                                 }
                                               }
                                             }
@@ -13026,64 +13026,64 @@ const Authority$mock_covers$clo = { _0: ($_, scopes, kind, target, cwd) => Autho
 
 function Js$Dom$find(id) {
   {
-    const $rc_2765 = dom_get_element_by_id$clo._0(dom_get_element_by_id$clo, id);
-    return $rc_2765;
+    const $rc_2752 = dom_get_element_by_id$clo._0(dom_get_element_by_id$clo, id);
+    return $rc_2752;
   }
 }
 const Js$Dom$find$clo = { _0: ($_, id) => Js$Dom$find(id) };
 
 function Js$Dom$create(tag) {
   {
-    const $rc_2768 = dom_create_element$clo._0(dom_create_element$clo, tag);
-    return $rc_2768;
+    const $rc_2755 = dom_create_element$clo._0(dom_create_element$clo, tag);
+    return $rc_2755;
   }
 }
 const Js$Dom$create$clo = { _0: ($_, tag) => Js$Dom$create(tag) };
 
 function Js$Dom$append(parent, child) {
   {
-    const $rc_2771 = dom_append_child$clo._0(dom_append_child$clo, parent, child);
-    return $rc_2771;
+    const $rc_2758 = dom_append_child$clo._0(dom_append_child$clo, parent, child);
+    return $rc_2758;
   }
 }
 const Js$Dom$append$clo = { _0: ($_, parent, child) => Js$Dom$append(parent, child) };
 
 function Js$Dom$get_attr(el, name) {
   {
-    const $rc_2784 = dom_get_attribute$clo._0(dom_get_attribute$clo, el, name);
-    return $rc_2784;
+    const $rc_2771 = dom_get_attribute$clo._0(dom_get_attribute$clo, el, name);
+    return $rc_2771;
   }
 }
 const Js$Dom$get_attr$clo = { _0: ($_, el, name) => Js$Dom$get_attr(el, name) };
 
 function Js$Dom$set_attr(el, name, val) {
   {
-    const $rc_2785 = dom_set_attribute$clo._0(dom_set_attribute$clo, el, name, val);
-    return $rc_2785;
+    const $rc_2772 = dom_set_attribute$clo._0(dom_set_attribute$clo, el, name, val);
+    return $rc_2772;
   }
 }
 const Js$Dom$set_attr$clo = { _0: ($_, el, name, val) => Js$Dom$set_attr(el, name, val) };
 
 function Js$Dom$add_class(el, cls) {
   {
-    const $rc_2788 = dom_class_add$clo._0(dom_class_add$clo, el, cls);
-    return $rc_2788;
+    const $rc_2775 = dom_class_add$clo._0(dom_class_add$clo, el, cls);
+    return $rc_2775;
   }
 }
 const Js$Dom$add_class$clo = { _0: ($_, el, cls) => Js$Dom$add_class(el, cls) };
 
 function Js$Dom$set_style(el, prop, val) {
   {
-    const $rc_2792 = dom_set_style$clo._0(dom_set_style$clo, el, prop, val);
-    return $rc_2792;
+    const $rc_2779 = dom_set_style$clo._0(dom_set_style$clo, el, prop, val);
+    return $rc_2779;
   }
 }
 const Js$Dom$set_style$clo = { _0: ($_, el, prop, val) => Js$Dom$set_style(el, prop, val) };
 
 function Js$Dom$listen(el, event, handler) {
   {
-    const $rc_2796 = dom_add_event_listener$clo._0(dom_add_event_listener$clo, el, event, handler);
-    return $rc_2796;
+    const $rc_2783 = dom_add_event_listener$clo._0(dom_add_event_listener$clo, el, event, handler);
+    return $rc_2783;
   }
 }
 const Js$Dom$listen$clo = { _0: ($_, el, event, handler) => Js$Dom$listen(el, event, handler) };
@@ -13323,10 +13323,10 @@ function TetrisLogic$clear_lines(board) {
   {
     let rows;
     {
-      const go_i6085 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
+      const go_i6087 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
       {
-        const $t5_i6087 = { $: "Nil" };
-        rows = go$apply$0_List_range(go_i6085, 19, $t5_i6087);
+        const $t5_i6089 = { $: "Nil" };
+        rows = go$apply$0_List_range(go_i6087, 19, $t5_i6089);
       }
     }
     {
@@ -13347,10 +13347,10 @@ function TetrisLogic$clear_lines(board) {
             {
               let kept_cells;
               {
-                const f_i6080 = $t6;
+                const f_i6082 = $t6;
                 {
-                  const $t1_i6081 = { $: "Nil" };
-                  kept_cells = List$flat_map_go$List_Int$List_Int$Fn_Int_List_Int($t1_i6081, kept_rows, f_i6080);
+                  const $t1_i6083 = { $: "Nil" };
+                  kept_cells = List$flat_map_go$List_Int$List_Int$Fn_Int_List_Int($t1_i6083, kept_rows, f_i6082);
                 }
               }
               {
@@ -13358,10 +13358,10 @@ function TetrisLogic$clear_lines(board) {
                 {
                   let blank_cells;
                   {
-                    const go_i6077 = { $: "$Clo_go$0_List_repeat_Int_Int", _0: go$apply$0_List_repeat_Int_Int, _1: 0 };
+                    const go_i6079 = { $: "$Clo_go$0_List_repeat_Int_Int", _0: go$apply$0_List_repeat_Int_Int, _1: 0 };
                     {
-                      const $t4_i6078 = { $: "Nil" };
-                      blank_cells = go$apply$0_List_repeat_Int_Int(go_i6077, $t8, $t4_i6078);
+                      const $t4_i6080 = { $: "Nil" };
+                      blank_cells = go$apply$0_List_repeat_Int_Int(go_i6079, $t8, $t4_i6080);
                     }
                   }
                   {
@@ -13369,25 +13369,25 @@ function TetrisLogic$clear_lines(board) {
                     {
                       let $t9;
                       {
-                        const xs_i14976 = blank_cells;
+                        const xs_i14994 = blank_cells;
                         {
-                          const ys_i14977 = kept_cells;
-                          switch (xs_i14976.$) {
+                          const ys_i14995 = kept_cells;
+                          switch (xs_i14994.$) {
                             case "Nil": {
                               $t9 = kept_cells;
                               break;
                             }
                             case "Cons": {
-                              const $f2_i14978 = xs_i14976._0;
-                              const $f3_i14979 = xs_i14976._1;
+                              const $f2_i14996 = xs_i14994._0;
+                              const $f3_i14997 = xs_i14994._1;
                               {
-                                const t_i14980 = $f3_i14979;
+                                const t_i14998 = $f3_i14997;
                                 {
-                                  const h_i14981 = $f2_i14978;
+                                  const h_i14999 = $f2_i14996;
                                   {
-                                    const $trmc4_i14982 = { $: "Cons", _0: h_i14981, _1: null };
-                                    List$append$dps$List_Int$List_Int$List_Int(t_i14980, kept_cells, $trmc4_i14982);
-                                    $t9 = $trmc4_i14982;
+                                    const $trmc4_i15000 = { $: "Cons", _0: h_i14999, _1: null };
+                                    List$append$dps$List_Int$List_Int$List_Int(t_i14998, kept_cells, $trmc4_i15000);
+                                    $t9 = $trmc4_i15000;
                                   }
                                 }
                               }
@@ -13421,28 +13421,28 @@ function int_list_to_string(xs) {
     {
       let $t2;
       {
-        const xs_i14983 = xs;
+        const xs_i15001 = xs;
         {
-          const f_i14984 = $t1;
-          switch (xs_i14983.$) {
+          const f_i15002 = $t1;
+          switch (xs_i15001.$) {
             case "Nil": {
               $t2 = { $: "Nil" };
               break;
             }
             case "Cons": {
-              const $f3_i14985 = xs_i14983._0;
-              const $f4_i14986 = xs_i14983._1;
+              const $f3_i15003 = xs_i15001._0;
+              const $f4_i15004 = xs_i15001._1;
               {
-                const t_i14987 = $f4_i14986;
+                const t_i15005 = $f4_i15004;
                 {
-                  const h_i14988 = $f3_i14985;
+                  const h_i15006 = $f3_i15003;
                   {
-                    let $t1_i14989;
-                    $t1_i14989 = f_i14984._0(f_i14984, h_i14988);
+                    let $t1_i15007;
+                    $t1_i15007 = f_i15002._0(f_i15002, h_i15006);
                     {
-                      const $trmc4_i14990 = { $: "Cons", _0: $t1_i14989, _1: null };
-                      List$map$dps$List_Int$Fn_Int_String$List_String(t_i14987, f_i14984, $trmc4_i14990);
-                      $t2 = $trmc4_i14990;
+                      const $trmc4_i15008 = { $: "Cons", _0: $t1_i15007, _1: null };
+                      List$map$dps$List_Int$Fn_Int_String$List_String(t_i15005, f_i15002, $trmc4_i15008);
+                      $t2 = $trmc4_i15008;
                     }
                   }
                 }
@@ -13457,8 +13457,8 @@ function int_list_to_string(xs) {
         }
       }
       {
-        const $rc_2847 = march_string_join($t2, ",");
-        return $rc_2847;
+        const $rc_2834 = march_string_join($t2, ",");
+        return $rc_2834;
       }
     }
   }
@@ -13536,8 +13536,8 @@ function next_piece(rng) {
                                 {
                                   let rng2;
                                   {
-                                    const $t1_i13728 = ((rng * 16807) < 4611686018427387904 && (rng * 16807) >= -4611686018427387904 ? (rng * 16807) : march_int_ovf((rng * 16807), 2));
-                                    rng2 = (2147483647 === 0 ? march_mod_zero() : $t1_i13728 % 2147483647);
+                                    const $t1_i13746 = ((rng * 16807) < 4611686018427387904 && (rng * 16807) >= -4611686018427387904 ? (rng * 16807) : march_int_ovf((rng * 16807), 2));
+                                    rng2 = (2147483647 === 0 ? march_mod_zero() : $t1_i13746 % 2147483647);
                                   }
                                   {
                                     const idx = (7 === 0 ? march_mod_zero() : rng2 % 7);
@@ -13605,12 +13605,12 @@ function get_int_attr(el, name, _default) {
           {
             let $t2;
             {
-              const $rc_2849 = march_string_to_int(s);
-              $t2 = $rc_2849;
+              const $rc_2836 = march_string_to_int(s);
+              $t2 = $rc_2836;
             }
             {
-              const $rc_2848 = Option$unwrap_or$Option_Int$Int($t2, _default);
-              return $rc_2848;
+              const $rc_2835 = Option$unwrap_or$Option_Int$Int($t2, _default);
+              return $rc_2835;
             }
           }
         }
@@ -13662,28 +13662,28 @@ function rotate_n($tco_a0, $tco_a1) {
       {
         let $t1;
         {
-          const xs_i14991 = cells;
+          const xs_i15009 = cells;
           {
-            const f_i14992 = TetrisLogic$rotate_cell$clo;
-            switch (xs_i14991.$) {
+            const f_i15010 = TetrisLogic$rotate_cell$clo;
+            switch (xs_i15009.$) {
               case "Nil": {
                 $t1 = { $: "Nil" };
                 break;
               }
               case "Cons": {
-                const $f3_i14993 = xs_i14991._0;
-                const $f4_i14994 = xs_i14991._1;
+                const $f3_i15011 = xs_i15009._0;
+                const $f4_i15012 = xs_i15009._1;
                 {
-                  const t_i14995 = $f4_i14994;
+                  const t_i15013 = $f4_i15012;
                   {
-                    const h_i14996 = $f3_i14993;
+                    const h_i15014 = $f3_i15011;
                     {
-                      let $t1_i14997;
-                      $t1_i14997 = f_i14992._0(f_i14992, h_i14996);
+                      let $t1_i15015;
+                      $t1_i15015 = f_i15010._0(f_i15010, h_i15014);
                       {
-                        const $trmc4_i14998 = { $: "Cons", _0: $t1_i14997, _1: null };
-                        List$map$dps$List_T_Int_Int$Fn_T_Int_Int_T_Int_Int$List_T_Int_Int(t_i14995, f_i14992, $trmc4_i14998);
-                        $t1 = $trmc4_i14998;
+                        const $trmc4_i15016 = { $: "Cons", _0: $t1_i15015, _1: null };
+                        List$map$dps$List_T_Int_Int$Fn_T_Int_Int_T_Int_Int$List_T_Int_Int(t_i15013, f_i15010, $trmc4_i15016);
+                        $t1 = $trmc4_i15016;
                       }
                     }
                   }
@@ -13718,8 +13718,8 @@ function spawn_piece(next, board, rng) {
     {
       let over;
       {
-        const $t8_i6097 = { $: "$Clo_$lam0_TetrisLogic_collides$0_TetrisLogic_collides", _0: $lam0_TetrisLogic_collides$apply$0_TetrisLogic_collides, _1: board, _2: 3, _3: 0 };
-        over = List$any$List_T_Int_Int$Fn_T_Int_Int_Bool(cells, $t8_i6097);
+        const $t8_i6099 = { $: "$Clo_$lam0_TetrisLogic_collides$0_TetrisLogic_collides", _0: $lam0_TetrisLogic_collides$apply$0_TetrisLogic_collides, _1: board, _2: 3, _3: 0 };
+        over = List$any$List_T_Int_Int$Fn_T_Int_Int_Bool(cells, $t8_i6099);
       }
       {
         const $t1 = next_piece(rng);
@@ -13751,12 +13751,12 @@ function set_text_if_found(id, text) {
         {
           const el = $f2;
           {
-            const el_i13729 = el;
+            const el_i13747 = el;
             {
-              const text_i13730 = text;
+              const text_i13748 = text;
               {
-                const $rc_2781_i13731 = dom_set_text$clo._0(dom_set_text$clo, el, text);
-                return $rc_2781_i13731;
+                const $rc_2768_i13749 = dom_set_text$clo._0(dom_set_text$clo, el, text);
+                return $rc_2768_i13749;
               }
             }
           }
@@ -13780,8 +13780,8 @@ function with_state(f) {
         let $t1;
         $t1 = get_str_attr(el, "data-over", "false");
         {
-          const $rc_2858 = ($t1 === "true");
-          over = $rc_2858;
+          const $rc_2845 = ($t1 === "true");
+          over = $rc_2845;
         }
       }
       if (over === true) {
@@ -13795,15 +13795,15 @@ function with_state(f) {
             {
               let $t3;
               {
-                let $rc_2857;
+                let $rc_2844;
                 {
-                  const $t1_i6127 = march_string_split($t2, ",");
+                  const $t1_i6129 = march_string_split($t2, ",");
                   {
-                    const $t3_i6128 = { $: "$Clo_$lam0_string_to_int_list$0_string_to_int_list", _0: $lam0_string_to_int_list$apply$0_string_to_int_list };
-                    $rc_2857 = List$map$List_String$Fn_String_Int($t1_i6127, $t3_i6128);
+                    const $t3_i6130 = { $: "$Clo_$lam0_string_to_int_list$0_string_to_int_list", _0: $lam0_string_to_int_list$apply$0_string_to_int_list };
+                    $rc_2844 = List$map$List_String$Fn_String_Int($t1_i6129, $t3_i6130);
                   }
                 }
-                $t3 = $rc_2857;
+                $t3 = $rc_2844;
               }
               board = Array$from_list$List_Int($t3);
             }
@@ -13814,23 +13814,23 @@ function with_state(f) {
               let $t4;
               $t4 = get_str_attr(el, "data-piece", "I");
               {
-                let $rc_2856;
+                let $rc_2843;
                 if ($t4 === "I") {
-                  $rc_2856 = { $: "I" };
+                  $rc_2843 = { $: "I" };
                 } else if ($t4 === "O") {
-                  $rc_2856 = { $: "O" };
+                  $rc_2843 = { $: "O" };
                 } else if ($t4 === "T") {
-                  $rc_2856 = { $: "T" };
+                  $rc_2843 = { $: "T" };
                 } else if ($t4 === "S") {
-                  $rc_2856 = { $: "S" };
+                  $rc_2843 = { $: "S" };
                 } else if ($t4 === "Z") {
-                  $rc_2856 = { $: "Z" };
+                  $rc_2843 = { $: "Z" };
                 } else if ($t4 === "J") {
-                  $rc_2856 = { $: "J" };
+                  $rc_2843 = { $: "J" };
                 } else {
-                  $rc_2856 = { $: "L" };
+                  $rc_2843 = { $: "L" };
                 }
-                piece = $rc_2856;
+                piece = $rc_2843;
               }
             }
             {
@@ -13848,23 +13848,23 @@ function with_state(f) {
                       let $t5;
                       $t5 = get_str_attr(el, "data-next", "O");
                       {
-                        let $rc_2855;
+                        let $rc_2842;
                         if ($t5 === "I") {
-                          $rc_2855 = { $: "I" };
+                          $rc_2842 = { $: "I" };
                         } else if ($t5 === "O") {
-                          $rc_2855 = { $: "O" };
+                          $rc_2842 = { $: "O" };
                         } else if ($t5 === "T") {
-                          $rc_2855 = { $: "T" };
+                          $rc_2842 = { $: "T" };
                         } else if ($t5 === "S") {
-                          $rc_2855 = { $: "S" };
+                          $rc_2842 = { $: "S" };
                         } else if ($t5 === "Z") {
-                          $rc_2855 = { $: "Z" };
+                          $rc_2842 = { $: "Z" };
                         } else if ($t5 === "J") {
-                          $rc_2855 = { $: "J" };
+                          $rc_2842 = { $: "J" };
                         } else {
-                          $rc_2855 = { $: "L" };
+                          $rc_2842 = { $: "L" };
                         }
-                        next = $rc_2855;
+                        next = $rc_2842;
                       }
                     }
                     {
@@ -13914,21 +13914,21 @@ function with_state(f) {
                                                   {
                                                     let $eff;
                                                     {
-                                                      let $t2_i6122;
+                                                      let $t2_i6124;
                                                       {
-                                                        const go_i14897 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
+                                                        const go_i14915 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
                                                         {
-                                                          const $t5_i14899 = { $: "Nil" };
-                                                          $t2_i6122 = go$apply$0_List_range(go_i14897, 19, $t5_i14899);
+                                                          const $t5_i14917 = { $: "Nil" };
+                                                          $t2_i6124 = go$apply$0_List_range(go_i14915, 19, $t5_i14917);
                                                         }
                                                       }
                                                       {
-                                                        const $t12_i6123 = { $: "$Clo_$lam0_render_board$0_render_board", _0: $lam0_render_board$apply$0_render_board, _1: board2 };
+                                                        const $t12_i6125 = { $: "$Clo_$lam0_render_board$0_render_board", _0: $lam0_render_board$apply$0_render_board, _1: board2 };
                                                         {
-                                                          const f_i14893 = $t12_i6123;
+                                                          const f_i14911 = $t12_i6125;
                                                           {
-                                                            const go_i14894 = { $: "$Clo_go$0_List_each_List_Int_Fn_Int_T_", _0: go$apply$0_List_each_List_Int_Fn_Int_T_, _1: f_i14893 };
-                                                            $eff = go$apply$0_List_each_List_Int_Fn_Int_T_(go_i14894, $t2_i6122);
+                                                            const go_i14912 = { $: "$Clo_go$0_List_each_List_Int_Fn_Int_T_", _0: go$apply$0_List_each_List_Int_Fn_Int_T_, _1: f_i14911 };
+                                                            $eff = go$apply$0_List_each_List_Int_Fn_Int_T_(go_i14912, $t2_i6124);
                                                           }
                                                         }
                                                       }
@@ -13938,16 +13938,16 @@ function with_state(f) {
                                                     let $eff;
                                                     if (over2 === false) {
                                                       {
-                                                        const base_cells_i6117 = TetrisLogic$piece_cells(piece2);
+                                                        const base_cells_i6119 = TetrisLogic$piece_cells(piece2);
                                                         {
-                                                          const rotated_i6118 = rotate_n(base_cells_i6117, rot2);
+                                                          const rotated_i6120 = rotate_n(base_cells_i6119, rot2);
                                                           {
-                                                            const $t17_i6119 = { $: "$Clo_$lam0_render_falling$0_render_falling", _0: $lam0_render_falling$apply$0_render_falling, _1: x2, _2: y2, _3: piece2 };
+                                                            const $t17_i6121 = { $: "$Clo_$lam0_render_falling$0_render_falling", _0: $lam0_render_falling$apply$0_render_falling, _1: x2, _2: y2, _3: piece2 };
                                                             {
-                                                              const f_i14890 = $t17_i6119;
+                                                              const f_i14908 = $t17_i6121;
                                                               {
-                                                                const go_i14891 = { $: "$Clo_go$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_", _0: go$apply$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_, _1: f_i14890 };
-                                                                $eff = go$apply$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_(go_i14891, rotated_i6118);
+                                                                const go_i14909 = { $: "$Clo_go$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_", _0: go$apply$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_, _1: f_i14908 };
+                                                                $eff = go$apply$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_(go_i14909, rotated_i6120);
                                                               }
                                                             }
                                                           }
@@ -13966,8 +13966,8 @@ function with_state(f) {
                                                       {
                                                         const $t7 = String(score2);
                                                         {
-                                                          const $rc_2854 = ("Score: " + $t7);
-                                                          $t8 = $rc_2854;
+                                                          const $rc_2841 = ("Score: " + $t7);
+                                                          $t8 = $rc_2841;
                                                         }
                                                       }
                                                       $eff = set_text_if_found("score", $t8);
@@ -13984,8 +13984,8 @@ function with_state(f) {
                                                           $t10 = String($t9);
                                                         }
                                                         {
-                                                          const $rc_2853 = ("Level: " + $t10);
-                                                          $t11 = $rc_2853;
+                                                          const $rc_2840 = ("Level: " + $t10);
+                                                          $t11 = $rc_2840;
                                                         }
                                                       }
                                                       $eff = set_text_if_found("level", $t11);
@@ -13998,8 +13998,8 @@ function with_state(f) {
                                                       {
                                                         const $t12 = piece_to_string(next2);
                                                         {
-                                                          const $rc_2852 = ("Next: " + $t12);
-                                                          $t13 = $rc_2852;
+                                                          const $rc_2839 = ("Next: " + $t12);
+                                                          $t13 = $rc_2839;
                                                         }
                                                       }
                                                       $eff = set_text_if_found("next", $t13);
@@ -14022,16 +14022,16 @@ function with_state(f) {
                                                         {
                                                           let $t14;
                                                           {
-                                                            const $t1_i6110 = { $: "Nil" };
+                                                            const $t1_i6112 = { $: "Nil" };
                                                             {
-                                                              const $t2_i6111 = { $: "$Clo_$lam0_Array_to_list$0_Array_to_list_PVec_Int", _0: $lam0_Array_to_list$apply$0_Array_to_list_PVec_Int };
+                                                              const $t2_i6113 = { $: "$Clo_$lam0_Array_to_list$0_Array_to_list_PVec_Int", _0: $lam0_Array_to_list$apply$0_Array_to_list_PVec_Int };
                                                               {
-                                                                const rev_i6112 = Array$fold_left$PVec_Int$List_Int$Fn_List_Int_Int_List_Int(board2, $t1_i6110, $t2_i6111);
+                                                                const rev_i6114 = Array$fold_left$PVec_Int$List_Int$Fn_List_Int_Int_List_Int(board2, $t1_i6112, $t2_i6113);
                                                                 {
-                                                                  const go_i14887 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
+                                                                  const go_i14905 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
                                                                   {
-                                                                    const $t6_i14888 = { $: "Nil" };
-                                                                    $t14 = go$apply$0_Array_lst_rev_List_Int(go_i14887, rev_i6112, $t6_i14888);
+                                                                    const $t6_i14906 = { $: "Nil" };
+                                                                    $t14 = go$apply$0_Array_lst_rev_List_Int(go_i14905, rev_i6114, $t6_i14906);
                                                                   }
                                                                 }
                                                               }
@@ -14047,8 +14047,8 @@ function with_state(f) {
                                                       {
                                                         let $t16;
                                                         {
-                                                          const $rc_2851 = piece_to_string(piece2);
-                                                          $t16 = $rc_2851;
+                                                          const $rc_2838 = piece_to_string(piece2);
+                                                          $t16 = $rc_2838;
                                                         }
                                                         $eff = Js$Dom$set_attr(el, "data-piece", $t16);
                                                       }
@@ -14079,8 +14079,8 @@ function with_state(f) {
                                                       {
                                                         let $t20;
                                                         {
-                                                          const $rc_2850 = piece_to_string(next2);
-                                                          $t20 = $rc_2850;
+                                                          const $rc_2837 = piece_to_string(next2);
+                                                          $t20 = $rc_2837;
                                                         }
                                                         $eff = Js$Dom$set_attr(el, "data-next", $t20);
                                                       }
@@ -14202,8 +14202,8 @@ function lock_and_advance(board, piece, rot, x, y, next, score, lines, rng) {
             }
           }
           {
-            const $t7_i6135 = { $: "$Clo_$lam0_TetrisLogic_lock_piece$0_TetrisLogic_lock_piece", _0: $lam0_TetrisLogic_lock_piece$apply$0_TetrisLogic_lock_piece, _1: $t2, _2: x, _3: y };
-            locked = List$fold_left$List_T_Int_Int$PVec_Int$Fn_PVec_Int_T_Int_Int_PVec_Int(cells, board, $t7_i6135);
+            const $t7_i6137 = { $: "$Clo_$lam0_TetrisLogic_lock_piece$0_TetrisLogic_lock_piece", _0: $lam0_TetrisLogic_lock_piece$apply$0_TetrisLogic_lock_piece, _1: $t2, _2: x, _3: y };
+            locked = List$fold_left$List_T_Int_Int$PVec_Int$Fn_PVec_Int_T_Int_Int_PVec_Int(cells, board, $t7_i6137);
           }
         }
         {
@@ -14285,8 +14285,8 @@ function is_paused() {
       $t2 = get_str_attr($t1, "data-paused", "false");
     }
     {
-      const $rc_2859 = ($t2 === "true");
-      return $rc_2859;
+      const $rc_2846 = ($t2 === "true");
+      return $rc_2846;
     }
   }
 }
@@ -14327,8 +14327,8 @@ function toggle_pause() {
         let $t1;
         $t1 = get_str_attr(el, "data-over", "false");
         {
-          const $rc_2860 = ($t1 === "true");
-          over = $rc_2860;
+          const $rc_2847 = ($t1 === "true");
+          over = $rc_2847;
         }
       }
       if (over === true) {
@@ -14361,8 +14361,8 @@ function fall_from($tco_a0, $tco_a1, $tco_a2, $tco_a3) {
       {
         const $t1 = ((cur_y + 1) < 4611686018427387904 && (cur_y + 1) >= -4611686018427387904 ? (cur_y + 1) : march_int_ovf((cur_y + 1), 0));
         {
-          const $t8_i6143 = { $: "$Clo_$lam0_TetrisLogic_collides$0_TetrisLogic_collides", _0: $lam0_TetrisLogic_collides$apply$0_TetrisLogic_collides, _1: board, _2: x, _3: $t1 };
-          $t2 = List$any$List_T_Int_Int$Fn_T_Int_Int_Bool(cells, $t8_i6143);
+          const $t8_i6145 = { $: "$Clo_$lam0_TetrisLogic_collides$0_TetrisLogic_collides", _0: $lam0_TetrisLogic_collides$apply$0_TetrisLogic_collides, _1: board, _2: x, _3: $t1 };
+          $t2 = List$any$List_T_Int_Int$Fn_T_Int_Int_Bool(cells, $t8_i6145);
         }
       }
       if ($t2 === true) {
@@ -14393,48 +14393,48 @@ function restart() {
     {
       let board;
       {
-        let $t4_i6162;
+        let $t4_i6164;
         {
-          const go_i14918 = { $: "$Clo_go$0_List_repeat_Int_Int", _0: go$apply$0_List_repeat_Int_Int, _1: 0 };
+          const go_i14936 = { $: "$Clo_go$0_List_repeat_Int_Int", _0: go$apply$0_List_repeat_Int_Int, _1: 0 };
           {
-            const $t4_i14919 = { $: "Nil" };
-            $t4_i6162 = go$apply$0_List_repeat_Int_Int(go_i14918, 200, $t4_i14919);
+            const $t4_i14937 = { $: "Nil" };
+            $t4_i6164 = go$apply$0_List_repeat_Int_Int(go_i14936, 200, $t4_i14937);
           }
         }
-        board = Array$from_list$List_Int($t4_i6162);
+        board = Array$from_list$List_Int($t4_i6164);
       }
       {
         let rng0;
         {
-          let raw_i13737;
+          let raw_i13755;
           {
-            let $t4_i13736;
+            let $t4_i13754;
             {
-              let $t3_i13735;
+              let $t3_i13753;
               {
-                let $t2_i13734;
+                let $t2_i13752;
                 {
-                  let $t1_i13733;
+                  let $t1_i13751;
                   {
-                    const $t1_i15007 = Authority$check("IO.Clock", "");
-                    switch ($t1_i15007.$) {
+                    const $t1_i15025 = Authority$check("IO.Clock", "");
+                    switch ($t1_i15025.$) {
                       case "Ok": {
-                        const $f4_i15008 = $t1_i15007._0;
+                        const $f4_i15026 = $t1_i15025._0;
                         {
-                          let $t3_i15010;
+                          let $t3_i15028;
                           {
-                            const $t2_i15009 = {  };
-                            $t3_i15010 = march_unix_time();
+                            const $t2_i15027 = {  };
+                            $t3_i15028 = march_unix_time();
                           }
-                          $t1_i13733 = { $: "Ok", _0: $t3_i15010 };
+                          $t1_i13751 = { $: "Ok", _0: $t3_i15028 };
                         }
                         break;
                       }
                       case "Err": {
-                        const $f5_i15011 = $t1_i15007._0;
+                        const $f5_i15029 = $t1_i15025._0;
                         {
-                          const $letq_err_i15012 = $f5_i15011;
-                          $t1_i13733 = { $: "Err", _0: $letq_err_i15012 };
+                          const $letq_err_i15030 = $f5_i15029;
+                          $t1_i13751 = { $: "Err", _0: $letq_err_i15030 };
                         }
                         break;
                       }
@@ -14445,31 +14445,31 @@ function restart() {
                     }
                   }
                   {
-                    const r_i14999 = $t1_i13733;
-                    switch (r_i14999.$) {
+                    const r_i15017 = $t1_i13751;
+                    switch (r_i15017.$) {
                       case "Ok": {
-                        const $f3_i15000 = r_i14999._0;
+                        const $f3_i15018 = r_i15017._0;
                         {
-                          const v_i15001 = $f3_i15000;
-                          $t2_i13734 = v_i15001;
+                          const v_i15019 = $f3_i15018;
+                          $t2_i13752 = v_i15019;
                         }
                         break;
                       }
                       case "Err": {
-                        const $f4_i15002 = r_i14999._0;
+                        const $f4_i15020 = r_i15017._0;
                         {
-                          const e_i15003 = $f4_i15002;
+                          const e_i15021 = $f4_i15020;
                           march_panic_site("stdlib/authority.march", 102, 14, 58);
                           {
-                            let $t2_i15006;
+                            let $t2_i15024;
                             {
-                              const $t1_i15004 = Authority$describe(e_i15003);
+                              const $t1_i15022 = Authority$describe(e_i15021);
                               {
-                                const $rc_3021_i15005 = ("capability refused: " + $t1_i15004);
-                                $t2_i15006 = $rc_3021_i15005;
+                                const $rc_3008_i15023 = ("capability refused: " + $t1_i15022);
+                                $t2_i15024 = $rc_3008_i15023;
                               }
                             }
-                            throw march_panic_error("panic: ", $t2_i15006);
+                            throw march_panic_error("panic: ", $t2_i15024);
                           }
                         }
                         break;
@@ -14481,18 +14481,18 @@ function restart() {
                     }
                   }
                 }
-                $t3_i13735 = ($t2_i13734 * 1000000.0);
+                $t3_i13753 = ($t2_i13752 * 1000000.0);
               }
-              $t4_i13736 = march_float_to_int($t3_i13735);
+              $t4_i13754 = march_float_to_int($t3_i13753);
             }
-            raw_i13737 = march_int_mod($t4_i13736, 2147483646);
+            raw_i13755 = march_int_mod($t4_i13754, 2147483646);
           }
           {
-            const $t5_i13738 = (raw_i13737 <= 0);
-            if ($t5_i13738 === true) {
-              rng0 = ((raw_i13737 + 2147483646) < 4611686018427387904 && (raw_i13737 + 2147483646) >= -4611686018427387904 ? (raw_i13737 + 2147483646) : march_int_ovf((raw_i13737 + 2147483646), 0));
-            } else if ($t5_i13738 === false) {
-              rng0 = raw_i13737;
+            const $t5_i13756 = (raw_i13755 <= 0);
+            if ($t5_i13756 === true) {
+              rng0 = ((raw_i13755 + 2147483646) < 4611686018427387904 && (raw_i13755 + 2147483646) >= -4611686018427387904 ? (raw_i13755 + 2147483646) : march_int_ovf((raw_i13755 + 2147483646), 0));
+            } else if ($t5_i13756 === false) {
+              rng0 = raw_i13755;
             } else {
               throw march_panic_error("panic: ", "non-exhaustive pattern match");
             }
@@ -14531,21 +14531,21 @@ function restart() {
                             {
                               let $eff;
                               {
-                                let $t2_i6157;
+                                let $t2_i6159;
                                 {
-                                  const go_i14913 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
+                                  const go_i14931 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
                                   {
-                                    const $t5_i14915 = { $: "Nil" };
-                                    $t2_i6157 = go$apply$0_List_range(go_i14913, 19, $t5_i14915);
+                                    const $t5_i14933 = { $: "Nil" };
+                                    $t2_i6159 = go$apply$0_List_range(go_i14931, 19, $t5_i14933);
                                   }
                                 }
                                 {
-                                  const $t12_i6158 = { $: "$Clo_$lam0_render_board$0_render_board", _0: $lam0_render_board$apply$0_render_board, _1: board };
+                                  const $t12_i6160 = { $: "$Clo_$lam0_render_board$0_render_board", _0: $lam0_render_board$apply$0_render_board, _1: board };
                                   {
-                                    const f_i14909 = $t12_i6158;
+                                    const f_i14927 = $t12_i6160;
                                     {
-                                      const go_i14910 = { $: "$Clo_go$0_List_each_List_Int_Fn_Int_T_", _0: go$apply$0_List_each_List_Int_Fn_Int_T_, _1: f_i14909 };
-                                      $eff = go$apply$0_List_each_List_Int_Fn_Int_T_(go_i14910, $t2_i6157);
+                                      const go_i14928 = { $: "$Clo_go$0_List_each_List_Int_Fn_Int_T_", _0: go$apply$0_List_each_List_Int_Fn_Int_T_, _1: f_i14927 };
+                                      $eff = go$apply$0_List_each_List_Int_Fn_Int_T_(go_i14928, $t2_i6159);
                                     }
                                   }
                                 }
@@ -14554,16 +14554,16 @@ function restart() {
                             {
                               let $eff;
                               {
-                                const base_cells_i6152 = TetrisLogic$piece_cells(piece);
+                                const base_cells_i6154 = TetrisLogic$piece_cells(piece);
                                 {
-                                  const rotated_i6153 = rotate_n(base_cells_i6152, rot);
+                                  const rotated_i6155 = rotate_n(base_cells_i6154, rot);
                                   {
-                                    const $t17_i6154 = { $: "$Clo_$lam0_render_falling$0_render_falling", _0: $lam0_render_falling$apply$0_render_falling, _1: x, _2: y, _3: piece };
+                                    const $t17_i6156 = { $: "$Clo_$lam0_render_falling$0_render_falling", _0: $lam0_render_falling$apply$0_render_falling, _1: x, _2: y, _3: piece };
                                     {
-                                      const f_i14906 = $t17_i6154;
+                                      const f_i14924 = $t17_i6156;
                                       {
-                                        const go_i14907 = { $: "$Clo_go$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_", _0: go$apply$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_, _1: f_i14906 };
-                                        $eff = go$apply$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_(go_i14907, rotated_i6153);
+                                        const go_i14925 = { $: "$Clo_go$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_", _0: go$apply$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_, _1: f_i14924 };
+                                        $eff = go$apply$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_(go_i14925, rotated_i6155);
                                       }
                                     }
                                   }
@@ -14579,8 +14579,8 @@ function restart() {
                                 {
                                   const $t3 = piece_to_string(next);
                                   {
-                                    const $rc_2863 = ("Next: " + $t3);
-                                    $t4 = $rc_2863;
+                                    const $rc_2850 = ("Next: " + $t3);
+                                    $t4 = $rc_2850;
                                   }
                                 }
                                 $eff = set_text_if_found("next", $t4);
@@ -14598,16 +14598,16 @@ function restart() {
                                 {
                                   let $t5;
                                   {
-                                    const $t1_i6145 = { $: "Nil" };
+                                    const $t1_i6147 = { $: "Nil" };
                                     {
-                                      const $t2_i6146 = { $: "$Clo_$lam0_Array_to_list$0_Array_to_list_PVec_Int", _0: $lam0_Array_to_list$apply$0_Array_to_list_PVec_Int };
+                                      const $t2_i6148 = { $: "$Clo_$lam0_Array_to_list$0_Array_to_list_PVec_Int", _0: $lam0_Array_to_list$apply$0_Array_to_list_PVec_Int };
                                       {
-                                        const rev_i6147 = Array$fold_left$PVec_Int$List_Int$Fn_List_Int_Int_List_Int(board, $t1_i6145, $t2_i6146);
+                                        const rev_i6149 = Array$fold_left$PVec_Int$List_Int$Fn_List_Int_Int_List_Int(board, $t1_i6147, $t2_i6148);
                                         {
-                                          const go_i14903 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
+                                          const go_i14921 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
                                           {
-                                            const $t6_i14904 = { $: "Nil" };
-                                            $t5 = go$apply$0_Array_lst_rev_List_Int(go_i14903, rev_i6147, $t6_i14904);
+                                            const $t6_i14922 = { $: "Nil" };
+                                            $t5 = go$apply$0_Array_lst_rev_List_Int(go_i14921, rev_i6149, $t6_i14922);
                                           }
                                         }
                                       }
@@ -14623,8 +14623,8 @@ function restart() {
                               {
                                 let $t7;
                                 {
-                                  const $rc_2862 = piece_to_string(piece);
-                                  $t7 = $rc_2862;
+                                  const $rc_2849 = piece_to_string(piece);
+                                  $t7 = $rc_2849;
                                 }
                                 $eff = Js$Dom$set_attr(el, "data-piece", $t7);
                               }
@@ -14655,8 +14655,8 @@ function restart() {
                               {
                                 let $t11;
                                 {
-                                  const $rc_2861 = piece_to_string(next);
-                                  $t11 = $rc_2861;
+                                  const $rc_2848 = piece_to_string(next);
+                                  $t11 = $rc_2848;
                                 }
                                 $eff = Js$Dom$set_attr(el, "data-next", $t11);
                               }
@@ -14756,8 +14756,8 @@ function restore_from_request() {
                                   let $t2;
                                   $t2 = get_str_attr(req, "data-over", "false");
                                   {
-                                    const $rc_2869 = ($t2 === "true");
-                                    over = $rc_2869;
+                                    const $rc_2856 = ($t2 === "true");
+                                    over = $rc_2856;
                                   }
                                 }
                                 {
@@ -14765,8 +14765,8 @@ function restore_from_request() {
                                   {
                                     const $t3 = get_str_attr(req, "data-paused", "false");
                                     {
-                                      const $rc_2868 = ($t3 === "true");
-                                      paused = $rc_2868;
+                                      const $rc_2855 = ($t3 === "true");
+                                      paused = $rc_2855;
                                     }
                                   }
                                   {
@@ -14774,10 +14774,10 @@ function restore_from_request() {
                                     {
                                       let $t4;
                                       {
-                                        const $t1_i6177 = march_string_split(board_s, ",");
+                                        const $t1_i6179 = march_string_split(board_s, ",");
                                         {
-                                          const $t3_i6178 = { $: "$Clo_$lam0_string_to_int_list$0_string_to_int_list", _0: $lam0_string_to_int_list$apply$0_string_to_int_list };
-                                          $t4 = List$map$List_String$Fn_String_Int($t1_i6177, $t3_i6178);
+                                          const $t3_i6180 = { $: "$Clo_$lam0_string_to_int_list$0_string_to_int_list", _0: $lam0_string_to_int_list$apply$0_string_to_int_list };
+                                          $t4 = List$map$List_String$Fn_String_Int($t1_i6179, $t3_i6180);
                                         }
                                       }
                                       board = Array$from_list$List_Int($t4);
@@ -14819,21 +14819,21 @@ function restore_from_request() {
                                         {
                                           let $eff;
                                           {
-                                            let $t2_i6172;
+                                            let $t2_i6174;
                                             {
-                                              const go_i14928 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
+                                              const go_i14946 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
                                               {
-                                                const $t5_i14930 = { $: "Nil" };
-                                                $t2_i6172 = go$apply$0_List_range(go_i14928, 19, $t5_i14930);
+                                                const $t5_i14948 = { $: "Nil" };
+                                                $t2_i6174 = go$apply$0_List_range(go_i14946, 19, $t5_i14948);
                                               }
                                             }
                                             {
-                                              const $t12_i6173 = { $: "$Clo_$lam0_render_board$0_render_board", _0: $lam0_render_board$apply$0_render_board, _1: board };
+                                              const $t12_i6175 = { $: "$Clo_$lam0_render_board$0_render_board", _0: $lam0_render_board$apply$0_render_board, _1: board };
                                               {
-                                                const f_i14924 = $t12_i6173;
+                                                const f_i14942 = $t12_i6175;
                                                 {
-                                                  const go_i14925 = { $: "$Clo_go$0_List_each_List_Int_Fn_Int_T_", _0: go$apply$0_List_each_List_Int_Fn_Int_T_, _1: f_i14924 };
-                                                  $eff = go$apply$0_List_each_List_Int_Fn_Int_T_(go_i14925, $t2_i6172);
+                                                  const go_i14943 = { $: "$Clo_go$0_List_each_List_Int_Fn_Int_T_", _0: go$apply$0_List_each_List_Int_Fn_Int_T_, _1: f_i14942 };
+                                                  $eff = go$apply$0_List_each_List_Int_Fn_Int_T_(go_i14943, $t2_i6174);
                                                 }
                                               }
                                             }
@@ -14843,16 +14843,16 @@ function restore_from_request() {
                                           let $eff;
                                           if (over === false) {
                                             {
-                                              const base_cells_i6167 = TetrisLogic$piece_cells(piece);
+                                              const base_cells_i6169 = TetrisLogic$piece_cells(piece);
                                               {
-                                                const rotated_i6168 = rotate_n(base_cells_i6167, rot);
+                                                const rotated_i6170 = rotate_n(base_cells_i6169, rot);
                                                 {
-                                                  const $t17_i6169 = { $: "$Clo_$lam0_render_falling$0_render_falling", _0: $lam0_render_falling$apply$0_render_falling, _1: x, _2: y, _3: piece };
+                                                  const $t17_i6171 = { $: "$Clo_$lam0_render_falling$0_render_falling", _0: $lam0_render_falling$apply$0_render_falling, _1: x, _2: y, _3: piece };
                                                   {
-                                                    const f_i14921 = $t17_i6169;
+                                                    const f_i14939 = $t17_i6171;
                                                     {
-                                                      const go_i14922 = { $: "$Clo_go$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_", _0: go$apply$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_, _1: f_i14921 };
-                                                      $eff = go$apply$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_(go_i14922, rotated_i6168);
+                                                      const go_i14940 = { $: "$Clo_go$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_", _0: go$apply$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_, _1: f_i14939 };
+                                                      $eff = go$apply$0_List_each_List_T_Int_Int_Fn_T_Int_Int_T_(go_i14940, rotated_i6170);
                                                     }
                                                   }
                                                 }
@@ -14871,8 +14871,8 @@ function restore_from_request() {
                                             {
                                               const $t5 = String(score);
                                               {
-                                                const $rc_2867 = ("Score: " + $t5);
-                                                $t6 = $rc_2867;
+                                                const $rc_2854 = ("Score: " + $t5);
+                                                $t6 = $rc_2854;
                                               }
                                             }
                                             $eff = set_text_if_found("score", $t6);
@@ -14889,8 +14889,8 @@ function restore_from_request() {
                                                 $t8 = String($t7);
                                               }
                                               {
-                                                const $rc_2866 = ("Level: " + $t8);
-                                                $t9 = $rc_2866;
+                                                const $rc_2853 = ("Level: " + $t8);
+                                                $t9 = $rc_2853;
                                               }
                                             }
                                             $eff = set_text_if_found("level", $t9);
@@ -14903,12 +14903,12 @@ function restore_from_request() {
                                             {
                                               let $t10;
                                               {
-                                                const $rc_2865 = piece_to_string(next);
-                                                $t10 = $rc_2865;
+                                                const $rc_2852 = piece_to_string(next);
+                                                $t10 = $rc_2852;
                                               }
                                               {
-                                                const $rc_2864 = ("Next: " + $t10);
-                                                $t11 = $rc_2864;
+                                                const $rc_2851 = ("Next: " + $t10);
+                                                $t11 = $rc_2851;
                                               }
                                             }
                                             $eff = set_text_if_found("next", $t11);
@@ -15021,10 +15021,10 @@ function handle_key(ev) {
   {
     let key;
     {
-      const ev_i13741 = ev;
+      const ev_i13759 = ev;
       {
-        const $rc_2800_i13742 = dom_event_key$clo._0(dom_event_key$clo, ev);
-        key = $rc_2800_i13742;
+        const $rc_2787_i13760 = dom_event_key$clo._0(dom_event_key$clo, ev);
+        key = $rc_2787_i13760;
       }
     }
     {
@@ -15046,10 +15046,10 @@ function handle_key(ev) {
         }
         if ($t1 === true) {
           {
-            const ev_i13739 = ev;
+            const ev_i13757 = ev;
             {
-              const $rc_2801_i13740 = dom_prevent_default$clo._0(dom_prevent_default$clo, ev);
-              $eff = $rc_2801_i13740;
+              const $rc_2788_i13758 = dom_prevent_default$clo._0(dom_prevent_default$clo, ev);
+              $eff = $rc_2788_i13758;
             }
           }
         } else if ($t1 === false) {
@@ -15079,29 +15079,29 @@ function handle_key(ev) {
               {
                 const $t3 = march_int_ovf(-(1), 3);
                 {
-                  const $t7_i6189 = { $: "$Clo_$lam0_try_move$0_try_move", _0: $lam0_try_move$apply$0_try_move, _1: $t3, _2: 0 };
-                  return with_state($t7_i6189);
+                  const $t7_i6191 = { $: "$Clo_$lam0_try_move$0_try_move", _0: $lam0_try_move$apply$0_try_move, _1: $t3, _2: 0 };
+                  return with_state($t7_i6191);
                 }
               }
             } else if (k === "ArrowRight") {
               {
-                const $t7_i6192 = { $: "$Clo_$lam0_try_move$0_try_move", _0: $lam0_try_move$apply$0_try_move, _1: 1, _2: 0 };
-                return with_state($t7_i6192);
+                const $t7_i6194 = { $: "$Clo_$lam0_try_move$0_try_move", _0: $lam0_try_move$apply$0_try_move, _1: 1, _2: 0 };
+                return with_state($t7_i6194);
               }
             } else if (k === "ArrowDown") {
               {
-                const $t7_i6195 = { $: "$Clo_$lam0_try_move$0_try_move", _0: $lam0_try_move$apply$0_try_move, _1: 0, _2: 1 };
-                return with_state($t7_i6195);
+                const $t7_i6197 = { $: "$Clo_$lam0_try_move$0_try_move", _0: $lam0_try_move$apply$0_try_move, _1: 0, _2: 1 };
+                return with_state($t7_i6197);
               }
             } else if (k === "ArrowUp") {
               {
-                const $t4_i6196 = { $: "$Clo_$lam0_try_rotate$0_try_rotate", _0: $lam0_try_rotate$apply$0_try_rotate };
-                return with_state($t4_i6196);
+                const $t4_i6198 = { $: "$Clo_$lam0_try_rotate$0_try_rotate", _0: $lam0_try_rotate$apply$0_try_rotate };
+                return with_state($t4_i6198);
               }
             } else if (k === " ") {
               {
-                const $t2_i6197 = { $: "$Clo_$lam0_hard_drop$0_hard_drop", _0: $lam0_hard_drop$apply$0_hard_drop };
-                return with_state($t2_i6197);
+                const $t2_i6199 = { $: "$Clo_$lam0_hard_drop$0_hard_drop", _0: $lam0_hard_drop$apply$0_hard_drop };
+                return with_state($t2_i6199);
               }
             } else {
               return {  };
@@ -15132,21 +15132,21 @@ function main() {
           {
             let $eff;
             {
-              let $t2_i6206;
+              let $t2_i6208;
               {
-                const go_i14942 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
+                const go_i14960 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
                 {
-                  const $t5_i14944 = { $: "Nil" };
-                  $t2_i6206 = go$apply$0_List_range(go_i14942, 19, $t5_i14944);
+                  const $t5_i14962 = { $: "Nil" };
+                  $t2_i6208 = go$apply$0_List_range(go_i14960, 19, $t5_i14962);
                 }
               }
               {
-                const $t9_i6207 = { $: "$Clo_$lam0_build_board_dom$0_build_board_dom", _0: $lam0_build_board_dom$apply$0_build_board_dom, _1: board_el };
+                const $t9_i6209 = { $: "$Clo_$lam0_build_board_dom$0_build_board_dom", _0: $lam0_build_board_dom$apply$0_build_board_dom, _1: board_el };
                 {
-                  const f_i14938 = $t9_i6207;
+                  const f_i14956 = $t9_i6209;
                   {
-                    const go_i14939 = { $: "$Clo_go$0_List_each_List_Int_Fn_Int_T_", _0: go$apply$0_List_each_List_Int_Fn_Int_T_, _1: f_i14938 };
-                    $eff = go$apply$0_List_each_List_Int_Fn_Int_T_(go_i14939, $t2_i6206);
+                    const go_i14957 = { $: "$Clo_go$0_List_each_List_Int_Fn_Int_T_", _0: go$apply$0_List_each_List_Int_Fn_Int_T_, _1: f_i14956 };
+                    $eff = go$apply$0_List_each_List_Int_Fn_Int_T_(go_i14957, $t2_i6208);
                   }
                 }
               }
@@ -15166,35 +15166,35 @@ function main() {
           {
             let $eff;
             {
-              let level_i6201;
+              let level_i6203;
               {
-                let $t2_i6200;
+                let $t2_i6202;
                 {
-                  const $t1_i6199 = state_el();
-                  $t2_i6200 = get_int_attr($t1_i6199, "data-lines", 0);
+                  const $t1_i6201 = state_el();
+                  $t2_i6202 = get_int_attr($t1_i6201, "data-lines", 0);
                 }
-                level_i6201 = TetrisLogic$level_for_lines($t2_i6200);
+                level_i6203 = TetrisLogic$level_for_lines($t2_i6202);
               }
               {
-                let $t3_i6202;
+                let $t3_i6204;
                 {
-                  let $t2_i14935;
+                  let $t2_i14953;
                   {
-                    const $t1_i14934 = ((level_i6201 * 40) < 4611686018427387904 && (level_i6201 * 40) >= -4611686018427387904 ? (level_i6201 * 40) : march_int_ovf((level_i6201 * 40), 2));
-                    $t2_i14935 = ((500 - $t1_i14934) < 4611686018427387904 && (500 - $t1_i14934) >= -4611686018427387904 ? (500 - $t1_i14934) : march_int_ovf((500 - $t1_i14934), 1));
+                    const $t1_i14952 = ((level_i6203 * 40) < 4611686018427387904 && (level_i6203 * 40) >= -4611686018427387904 ? (level_i6203 * 40) : march_int_ovf((level_i6203 * 40), 2));
+                    $t2_i14953 = ((500 - $t1_i14952) < 4611686018427387904 && (500 - $t1_i14952) >= -4611686018427387904 ? (500 - $t1_i14952) : march_int_ovf((500 - $t1_i14952), 1));
                   }
                   {
-                    const $t1_i6060_i14936 = ($t2_i14935 > 100);
-                    if ($t1_i6060_i14936 === true) {
-                      $t3_i6202 = $t2_i14935;
+                    const $t1_i6062_i14954 = ($t2_i14953 > 100);
+                    if ($t1_i6062_i14954 === true) {
+                      $t3_i6204 = $t2_i14953;
                     } else {
-                      $t3_i6202 = 100;
+                      $t3_i6204 = 100;
                     }
                   }
                 }
                 {
-                  const $t4_i6203 = { $: "$Clo_$lam0_schedule_tick$0_schedule_tick", _0: $lam0_schedule_tick$apply$0_schedule_tick };
-                  $eff = Js$Dom$set_timeout($t3_i6202, $t4_i6203);
+                  const $t4_i6205 = { $: "$Clo_$lam0_schedule_tick$0_schedule_tick", _0: $lam0_schedule_tick$apply$0_schedule_tick };
+                  $eff = Js$Dom$set_timeout($t3_i6204, $t4_i6205);
                 }
               }
             }
@@ -15353,17 +15353,17 @@ function Array$from_list$List_Int(xs) {
   {
     let n;
     {
-      const go_i6524 = { $: "$Clo_go$0_Array_lst_len_List_Int", _0: go$apply$0_Array_lst_len_List_Int };
-      n = go$apply$0_Array_lst_len_List_Int(go_i6524, xs, 0);
+      const go_i6526 = { $: "$Clo_go$0_Array_lst_len_List_Int", _0: go$apply$0_Array_lst_len_List_Int };
+      n = go$apply$0_Array_lst_len_List_Int(go_i6526, xs, 0);
     }
     {
       const $t1 = (n === 0);
       if ($t1 === true) {
         {
-          const $t1_i6521 = { $: "TrieEmpty" };
+          const $t1_i6523 = { $: "TrieEmpty" };
           {
-            const $t2_i6522 = { $: "Nil" };
-            return { $: "PVec", _0: 0, _1: 0, _2: $t1_i6521, _3: $t2_i6522 };
+            const $t2_i6524 = { $: "Nil" };
+            return { $: "PVec", _0: 0, _1: 0, _2: $t1_i6523, _3: $t2_i6524 };
           }
         }
       } else {
@@ -15386,10 +15386,10 @@ function Array$from_list$List_Int(xs) {
             {
               const $t5 = ((n - tail_len) < 4611686018427387904 && (n - tail_len) >= -4611686018427387904 ? (n - tail_len) : march_int_ovf((n - tail_len), 1));
               {
-                const go_i6519 = { $: "$Clo_go$0_Array_lst_split_List_Int_Int", _0: go$apply$0_Array_lst_split_List_Int_Int };
+                const go_i6521 = { $: "$Clo_go$0_Array_lst_split_List_Int_Int", _0: go$apply$0_Array_lst_split_List_Int_Int };
                 {
-                  const $t11_i6520 = { $: "Nil" };
-                  $p22 = go$apply$0_Array_lst_split_List_Int_Int(go_i6519, xs, $t5, $t11_i6520);
+                  const $t11_i6522 = { $: "Nil" };
+                  $p22 = go$apply$0_Array_lst_split_List_Int_Int(go_i6521, xs, $t5, $t11_i6522);
                 }
               }
             }
@@ -15403,8 +15403,8 @@ function Array$from_list$List_Int(xs) {
                     {
                       const $t7 = { $: "TrieEmpty" };
                       {
-                        const $rc_3019 = { $: "PVec", _0: n, _1: 0, _2: $t7, _3: tail };
-                        return $rc_3019;
+                        const $rc_3006 = { $: "PVec", _0: n, _1: 0, _2: $t7, _3: tail };
+                        return $rc_3006;
                       }
                     }
                   } else {
@@ -15417,14 +15417,14 @@ function Array$from_list$List_Int(xs) {
                           {
                             let $t20;
                             {
-                              const wrap_i6513 = $t19;
+                              const wrap_i6515 = $t19;
                               {
-                                const chunk_i6514 = { $: "$Clo_chunk$0_Array_group32_List_Int_Fn_List_Int_TrieNode_Int", _0: chunk$apply$0_Array_group32_List_Int_Fn_List_Int_TrieNode_Int, _1: wrap_i6513 };
+                                const chunk_i6516 = { $: "$Clo_chunk$0_Array_group32_List_Int_Fn_List_Int_TrieNode_Int", _0: chunk$apply$0_Array_group32_List_Int_Fn_List_Int_TrieNode_Int, _1: wrap_i6515 };
                                 {
-                                  const $t17_i6515 = { $: "Nil" };
+                                  const $t17_i6517 = { $: "Nil" };
                                   {
-                                    const $t18_i6516 = { $: "Nil" };
-                                    $t20 = chunk$apply$0_Array_group32_List_Int_Fn_List_Int_TrieNode_Int(chunk_i6514, front, 0, $t17_i6515, $t18_i6516);
+                                    const $t18_i6518 = { $: "Nil" };
+                                    $t20 = chunk$apply$0_Array_group32_List_Int_Fn_List_Int_TrieNode_Int(chunk_i6516, front, 0, $t17_i6517, $t18_i6518);
                                   }
                                 }
                               }
@@ -15437,8 +15437,8 @@ function Array$from_list$List_Int(xs) {
                           {
                             const shift = $p21._1;
                             {
-                              const $rc_3015 = { $: "PVec", _0: n, _1: shift, _2: root, _3: tail };
-                              return $rc_3015;
+                              const $rc_3002 = { $: "PVec", _0: n, _1: shift, _2: root, _3: tail };
+                              return $rc_3002;
                             }
                           }
                         }
@@ -15529,8 +15529,8 @@ function Array$get$PVec_Int$Int(v, idx) {
                   {
                     let tail_len;
                     {
-                      const go_i6526 = { $: "$Clo_go$0_Array_lst_len_List_Int", _0: go$apply$0_Array_lst_len_List_Int };
-                      tail_len = go$apply$0_Array_lst_len_List_Int(go_i6526, tail, 0);
+                      const go_i6528 = { $: "$Clo_go$0_Array_lst_len_List_Int", _0: go$apply$0_Array_lst_len_List_Int };
+                      tail_len = go$apply$0_Array_lst_len_List_Int(go_i6528, tail, 0);
                     }
                     {
                       const tail_offset = ((n - tail_len) < 4611686018427387904 && (n - tail_len) >= -4611686018427387904 ? (n - tail_len) : march_int_ovf((n - tail_len), 1));
@@ -15540,8 +15540,8 @@ function Array$get$PVec_Int$Int(v, idx) {
                           {
                             const $t5 = ((idx - tail_offset) < 4611686018427387904 && (idx - tail_offset) >= -4611686018427387904 ? (idx - tail_offset) : march_int_ovf((idx - tail_offset), 1));
                             {
-                              const $rc_3020 = Array$lst_nth$List_Int$Int(tail, $t5);
-                              return $rc_3020;
+                              const $rc_3007 = Array$lst_nth$List_Int$Int(tail, $t5);
+                              return $rc_3007;
                             }
                           }
                         } else {
@@ -15636,8 +15636,8 @@ function Array$set$PVec_Int$Int$Int(v, idx, val) {
                   {
                     let tail_len;
                     {
-                      const go_i6539 = { $: "$Clo_go$0_Array_lst_len_List_Int", _0: go$apply$0_Array_lst_len_List_Int };
-                      tail_len = go$apply$0_Array_lst_len_List_Int(go_i6539, tail, 0);
+                      const go_i6541 = { $: "$Clo_go$0_Array_lst_len_List_Int", _0: go$apply$0_Array_lst_len_List_Int };
+                      tail_len = go$apply$0_Array_lst_len_List_Int(go_i6541, tail, 0);
                     }
                     {
                       const tail_offset = ((n - tail_len) < 4611686018427387904 && (n - tail_len) >= -4611686018427387904 ? (n - tail_len) : march_int_ovf((n - tail_len), 1));
@@ -15649,12 +15649,12 @@ function Array$set$PVec_Int$Int$Int(v, idx, val) {
                             {
                               let $t6;
                               {
-                                const rev_onto_i6535 = { $: "$Clo_rev_onto$0_Array_lst_set_List_Int_Int_Int", _0: rev_onto$apply$0_Array_lst_set_List_Int_Int_Int };
+                                const rev_onto_i6537 = { $: "$Clo_rev_onto$0_Array_lst_set_List_Int_Int_Int", _0: rev_onto$apply$0_Array_lst_set_List_Int_Int_Int };
                                 {
-                                  const go_i6536 = { $: "$Clo_go$1_Array_lst_set_List_Int_Int_Int", _0: go$apply$1_Array_lst_set_List_Int_Int_Int, _1: rev_onto_i6535, _2: val };
+                                  const go_i6538 = { $: "$Clo_go$1_Array_lst_set_List_Int_Int_Int", _0: go$apply$1_Array_lst_set_List_Int_Int_Int, _1: rev_onto_i6537, _2: val };
                                   {
-                                    const $t18_i6537 = { $: "Nil" };
-                                    $t6 = go$apply$1_Array_lst_set_List_Int_Int_Int(go_i6536, tail, $t5, $t18_i6537);
+                                    const $t18_i6539 = { $: "Nil" };
+                                    $t6 = go$apply$1_Array_lst_set_List_Int_Int_Int(go_i6538, tail, $t5, $t18_i6539);
                                   }
                                 }
                               }
@@ -15665,8 +15665,8 @@ function Array$set$PVec_Int$Int$Int(v, idx, val) {
                           {
                             let $t7;
                             {
-                              const $t1_i6531 = { $: "Nil" };
-                              $t7 = Array$trie_update_down$TrieNode_Int$Int$List_T_List_TrieNode_Int_Int$Int$Int(root, shift, $t1_i6531, idx, val);
+                              const $t1_i6533 = { $: "Nil" };
+                              $t7 = Array$trie_update_down$TrieNode_Int$Int$List_T_List_TrieNode_Int_Int$Int$Int(root, shift, $t1_i6533, idx, val);
                             }
                             return { $: "PVec", _0: n, _1: shift, _2: $t7, _3: tail };
                           }
@@ -16117,8 +16117,8 @@ function Array$trie_get$TrieNode_Int$Int$Int($tco_a0, $tco_a1, $tco_a2) {
           {
             const $t1 = ((idx | 0) === idx && (31 | 0) === 31 ? (idx & 31) : march_int_and(idx, 31));
             {
-              const $rc_3092 = Array$lst_nth$List_Int$Int(values, $t1);
-              return $rc_3092;
+              const $rc_3079 = Array$lst_nth$List_Int$Int(values, $t1);
+              return $rc_3079;
             }
           }
         }
@@ -16131,8 +16131,8 @@ function Array$trie_get$TrieNode_Int$Int$Int($tco_a0, $tco_a1, $tco_a2) {
           {
             let slot;
             {
-              const $t1_i8087 = ((idx | 0) === idx && shift >= 0 && shift < 32 ? (idx >> shift) : march_int_shr(idx, shift));
-              slot = (($t1_i8087 | 0) === $t1_i8087 && (31 | 0) === 31 ? ($t1_i8087 & 31) : march_int_and($t1_i8087, 31));
+              const $t1_i8089 = ((idx | 0) === idx && shift >= 0 && shift < 32 ? (idx >> shift) : march_int_shr(idx, shift));
+              slot = (($t1_i8089 | 0) === $t1_i8089 && (31 | 0) === 31 ? ($t1_i8089 & 31) : march_int_and($t1_i8089, 31));
             }
             {
               const $t2 = Array$lst_nth$List_TrieNode_Int$Int(children, slot);
@@ -16372,12 +16372,12 @@ function Array$trie_update_down$TrieNode_Int$Int$List_T_List_TrieNode_Int_Int$In
               {
                 let $t2;
                 {
-                  const rev_onto_i8153 = { $: "$Clo_rev_onto$0_Array_lst_set_List_Int_Int_Int", _0: rev_onto$apply$0_Array_lst_set_List_Int_Int_Int };
+                  const rev_onto_i8155 = { $: "$Clo_rev_onto$0_Array_lst_set_List_Int_Int_Int", _0: rev_onto$apply$0_Array_lst_set_List_Int_Int_Int };
                   {
-                    const go_i8154 = { $: "$Clo_go$1_Array_lst_set_List_Int_Int_Int", _0: go$apply$1_Array_lst_set_List_Int_Int_Int, _1: rev_onto_i8153, _2: val };
+                    const go_i8156 = { $: "$Clo_go$1_Array_lst_set_List_Int_Int_Int", _0: go$apply$1_Array_lst_set_List_Int_Int_Int, _1: rev_onto_i8155, _2: val };
                     {
-                      const $t18_i8155 = { $: "Nil" };
-                      $t2 = go$apply$1_Array_lst_set_List_Int_Int_Int(go_i8154, values, $t1, $t18_i8155);
+                      const $t18_i8157 = { $: "Nil" };
+                      $t2 = go$apply$1_Array_lst_set_List_Int_Int_Int(go_i8156, values, $t1, $t18_i8157);
                     }
                   }
                 }
@@ -16385,8 +16385,8 @@ function Array$trie_update_down$TrieNode_Int$Int$List_T_List_TrieNode_Int_Int$In
               }
             }
             {
-              const $rc_3143 = Array$trie_update_up$TrieNode_Int$List_T_List_TrieNode_Int_Int($t3, path);
-              return $rc_3143;
+              const $rc_3130 = Array$trie_update_up$TrieNode_Int$List_T_List_TrieNode_Int_Int($t3, path);
+              return $rc_3130;
             }
           }
         }
@@ -16399,8 +16399,8 @@ function Array$trie_update_down$TrieNode_Int$Int$List_T_List_TrieNode_Int_Int$In
           {
             let slot;
             {
-              const $t1_i8158 = ((idx | 0) === idx && s >= 0 && s < 32 ? (idx >> s) : march_int_shr(idx, s));
-              slot = (($t1_i8158 | 0) === $t1_i8158 && (31 | 0) === 31 ? ($t1_i8158 & 31) : march_int_and($t1_i8158, 31));
+              const $t1_i8160 = ((idx | 0) === idx && s >= 0 && s < 32 ? (idx >> s) : march_int_shr(idx, s));
+              slot = (($t1_i8160 | 0) === $t1_i8160 && (31 | 0) === 31 ? ($t1_i8160 & 31) : march_int_and($t1_i8160, 31));
             }
             {
               let child;
@@ -16577,12 +16577,12 @@ function Array$trie_update_up$TrieNode_Int$List_T_List_TrieNode_Int_Int($tco_a0,
                   {
                     let $t1;
                     {
-                      const rev_onto_i8227 = { $: "$Clo_rev_onto$0_Array_lst_replace_nth_List_TrieNode_Int_Int_TrieNode_Int", _0: rev_onto$apply$0_Array_lst_replace_nth_List_TrieNode_Int_Int_TrieNode_Int };
+                      const rev_onto_i8229 = { $: "$Clo_rev_onto$0_Array_lst_replace_nth_List_TrieNode_Int_Int_TrieNode_Int", _0: rev_onto$apply$0_Array_lst_replace_nth_List_TrieNode_Int_Int_TrieNode_Int };
                       {
-                        const go_i8228 = { $: "$Clo_go$1_Array_lst_replace_nth_List_TrieNode_Int_Int_TrieNode_Int", _0: go$apply$1_Array_lst_replace_nth_List_TrieNode_Int_Int_TrieNode_Int, _1: nd, _2: rev_onto_i8227 };
+                        const go_i8230 = { $: "$Clo_go$1_Array_lst_replace_nth_List_TrieNode_Int_Int_TrieNode_Int", _0: go$apply$1_Array_lst_replace_nth_List_TrieNode_Int_Int_TrieNode_Int, _1: nd, _2: rev_onto_i8229 };
                         {
-                          const $t14_i8229 = { $: "Nil" };
-                          $t1 = go$apply$1_Array_lst_replace_nth_List_TrieNode_Int_Int_TrieNode_Int(go_i8228, children, slot, $t14_i8229);
+                          const $t14_i8231 = { $: "Nil" };
+                          $t1 = go$apply$1_Array_lst_replace_nth_List_TrieNode_Int_Int_TrieNode_Int(go_i8230, children, slot, $t14_i8231);
                         }
                       }
                     }
@@ -16675,12 +16675,12 @@ function $jp7_Authority_parse_option$apply$0_Authority_parse_option($clo) {
                         {
                           let $t14;
                           {
-                            const $rc_3163 = march_string_join(ms, ",");
-                            $t14 = $rc_3163;
+                            const $rc_3150 = march_string_join(ms, ",");
+                            $t14 = $rc_3150;
                           }
                           {
-                            const $rc_3162 = ("methods=" + $t14);
-                            $t15 = $rc_3162;
+                            const $rc_3149 = ("methods=" + $t14);
+                            $t15 = $rc_3149;
                           }
                         }
                         {
@@ -16732,8 +16732,8 @@ function $jp7_Authority_method_words$apply$0_Authority_method_words($clo) {
                     {
                       let $t3;
                       {
-                        const $t1_i8248 = (m !== "");
-                        if ($t1_i8248 === true) {
+                        const $t1_i8250 = (m !== "");
+                        if ($t1_i8250 === true) {
                           $t3 = Authority$all_chars(m, "abcdefghijklmnopqrstuvwxyz_", 0);
                         } else {
                           $t3 = false;
@@ -16838,23 +16838,23 @@ function $lam0_TetrisLogic_collides$apply$0_TetrisLogic_collides($clo, c) {
                 {
                   let $t1;
                   {
-                    let $t5_i9148;
+                    let $t5_i9156;
                     {
-                      let $t3_i9146;
+                      let $t3_i9154;
                       {
-                        const $t1_i9144 = (x >= 0);
-                        if ($t1_i9144 === true) {
-                          $t3_i9146 = (x < 10);
+                        const $t1_i9152 = (x >= 0);
+                        if ($t1_i9152 === true) {
+                          $t3_i9154 = (x < 10);
                         } else {
-                          $t3_i9146 = false;
+                          $t3_i9154 = false;
                         }
                       }
                       {
-                        const $t4_i9147 = (y >= 0);
-                        $t5_i9148 = ($t3_i9146 && $t4_i9147);
+                        const $t4_i9155 = (y >= 0);
+                        $t5_i9156 = ($t3_i9154 && $t4_i9155);
                       }
                     }
-                    if ($t5_i9148 === true) {
+                    if ($t5_i9156 === true) {
                       $t1 = (y < 20);
                     } else {
                       $t1 = false;
@@ -16868,8 +16868,8 @@ function $lam0_TetrisLogic_collides$apply$0_TetrisLogic_collides($clo, c) {
                       {
                         let $t2;
                         {
-                          const $t2_i9141 = ((y * 10) < 4611686018427387904 && (y * 10) >= -4611686018427387904 ? (y * 10) : march_int_ovf((y * 10), 2));
-                          $t2 = (($t2_i9141 + x) < 4611686018427387904 && ($t2_i9141 + x) >= -4611686018427387904 ? ($t2_i9141 + x) : march_int_ovf(($t2_i9141 + x), 0));
+                          const $t2_i9149 = ((y * 10) < 4611686018427387904 && (y * 10) >= -4611686018427387904 ? (y * 10) : march_int_ovf((y * 10), 2));
+                          $t2 = (($t2_i9149 + x) < 4611686018427387904 && ($t2_i9149 + x) >= -4611686018427387904 ? ($t2_i9149 + x) : march_int_ovf(($t2_i9149 + x), 0));
                         }
                         $t3 = Array$get$PVec_Int$Int(board, $t2);
                       }
@@ -16909,23 +16909,23 @@ function $lam0_TetrisLogic_lock_piece$apply$0_TetrisLogic_lock_piece($clo, b, c)
                 {
                   let $t1;
                   {
-                    let $t5_i9160;
+                    let $t5_i9168;
                     {
-                      let $t3_i9158;
+                      let $t3_i9166;
                       {
-                        const $t1_i9156 = (x >= 0);
-                        if ($t1_i9156 === true) {
-                          $t3_i9158 = (x < 10);
+                        const $t1_i9164 = (x >= 0);
+                        if ($t1_i9164 === true) {
+                          $t3_i9166 = (x < 10);
                         } else {
-                          $t3_i9158 = false;
+                          $t3_i9166 = false;
                         }
                       }
                       {
-                        const $t4_i9159 = (y >= 0);
-                        $t5_i9160 = ($t3_i9158 && $t4_i9159);
+                        const $t4_i9167 = (y >= 0);
+                        $t5_i9168 = ($t3_i9166 && $t4_i9167);
                       }
                     }
-                    if ($t5_i9160 === true) {
+                    if ($t5_i9168 === true) {
                       $t1 = (y < 20);
                     } else {
                       $t1 = false;
@@ -16935,8 +16935,8 @@ function $lam0_TetrisLogic_lock_piece$apply$0_TetrisLogic_lock_piece($clo, b, c)
                     {
                       let $t2;
                       {
-                        const $t2_i9153 = ((y * 10) < 4611686018427387904 && (y * 10) >= -4611686018427387904 ? (y * 10) : march_int_ovf((y * 10), 2));
-                        $t2 = (($t2_i9153 + x) < 4611686018427387904 && ($t2_i9153 + x) >= -4611686018427387904 ? ($t2_i9153 + x) : march_int_ovf(($t2_i9153 + x), 0));
+                        const $t2_i9161 = ((y * 10) < 4611686018427387904 && (y * 10) >= -4611686018427387904 ? (y * 10) : march_int_ovf((y * 10), 2));
+                        $t2 = (($t2_i9161 + x) < 4611686018427387904 && ($t2_i9161 + x) >= -4611686018427387904 ? ($t2_i9161 + x) : march_int_ovf(($t2_i9161 + x), 0));
                       }
                       return Array$set$PVec_Int$Int$Int(b, $t2, color_idx);
                     }
@@ -16966,8 +16966,8 @@ function $lam0_TetrisLogic_row_full$apply$0_TetrisLogic_row_full($clo, x) {
         {
           let $t3;
           {
-            const $t2_i9165 = ((y * 10) < 4611686018427387904 && (y * 10) >= -4611686018427387904 ? (y * 10) : march_int_ovf((y * 10), 2));
-            $t3 = (($t2_i9165 + x) < 4611686018427387904 && ($t2_i9165 + x) >= -4611686018427387904 ? ($t2_i9165 + x) : march_int_ovf(($t2_i9165 + x), 0));
+            const $t2_i9173 = ((y * 10) < 4611686018427387904 && (y * 10) >= -4611686018427387904 ? (y * 10) : march_int_ovf((y * 10), 2));
+            $t3 = (($t2_i9173 + x) < 4611686018427387904 && ($t2_i9173 + x) >= -4611686018427387904 ? ($t2_i9173 + x) : march_int_ovf(($t2_i9173 + x), 0));
           }
           $t4 = Array$get$PVec_Int$Int(board, $t3);
         }
@@ -16986,8 +16986,8 @@ function $lam0_TetrisLogic_row_cells$apply$0_TetrisLogic_row_cells($clo, x) {
       {
         let $t3;
         {
-          const $t2_i9169 = ((y * 10) < 4611686018427387904 && (y * 10) >= -4611686018427387904 ? (y * 10) : march_int_ovf((y * 10), 2));
-          $t3 = (($t2_i9169 + x) < 4611686018427387904 && ($t2_i9169 + x) >= -4611686018427387904 ? ($t2_i9169 + x) : march_int_ovf(($t2_i9169 + x), 0));
+          const $t2_i9177 = ((y * 10) < 4611686018427387904 && (y * 10) >= -4611686018427387904 ? (y * 10) : march_int_ovf((y * 10), 2));
+          $t3 = (($t2_i9177 + x) < 4611686018427387904 && ($t2_i9177 + x) >= -4611686018427387904 ? ($t2_i9177 + x) : march_int_ovf(($t2_i9177 + x), 0));
         }
         return Array$get$PVec_Int$Int(board, $t3);
       }
@@ -17002,19 +17002,19 @@ function $lam0_TetrisLogic_clear_lines$apply$0_TetrisLogic_clear_lines($clo, y) 
     {
       let $t2;
       {
-        let $t2_i14766;
+        let $t2_i14784;
         {
-          const go_i6067_i14763 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
+          const go_i6069_i14781 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
           {
-            const $t5_i6069_i14765 = { $: "Nil" };
-            $t2_i14766 = go$apply$0_List_range(go_i6067_i14763, 9, $t5_i6069_i14765);
+            const $t5_i6071_i14783 = { $: "Nil" };
+            $t2_i14784 = go$apply$0_List_range(go_i6069_i14781, 9, $t5_i6071_i14783);
           }
         }
         {
-          const $t5_i14767 = { $: "$Clo_$lam0_TetrisLogic_row_full$0_TetrisLogic_row_full", _0: $lam0_TetrisLogic_row_full$apply$0_TetrisLogic_row_full, _1: board, _2: y };
+          const $t5_i14785 = { $: "$Clo_$lam0_TetrisLogic_row_full$0_TetrisLogic_row_full", _0: $lam0_TetrisLogic_row_full$apply$0_TetrisLogic_row_full, _1: board, _2: y };
           {
-            const $rc_2846_i14768 = List$all$List_Int$Fn_Int_Bool($t2_i14766, $t5_i14767);
-            $t2 = $rc_2846_i14768;
+            const $rc_2833_i14786 = List$all$List_Int$Fn_Int_Bool($t2_i14784, $t5_i14785);
+            $t2 = $rc_2833_i14786;
           }
         }
       }
@@ -17028,39 +17028,39 @@ function $lam1_TetrisLogic_clear_lines$apply$1_TetrisLogic_clear_lines($clo, y) 
   {
     const board = $clo._1;
     {
-      let $t2_i9173;
+      let $t2_i9181;
       {
-        const go_i14947 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
+        const go_i14965 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
         {
-          const $t5_i14949 = { $: "Nil" };
-          $t2_i9173 = go$apply$0_List_range(go_i14947, 9, $t5_i14949);
+          const $t5_i14967 = { $: "Nil" };
+          $t2_i9181 = go$apply$0_List_range(go_i14965, 9, $t5_i14967);
         }
       }
       {
-        const $t4_i9174 = { $: "$Clo_$lam0_TetrisLogic_row_cells$0_TetrisLogic_row_cells", _0: $lam0_TetrisLogic_row_cells$apply$0_TetrisLogic_row_cells, _1: board, _2: y };
+        const $t4_i9182 = { $: "$Clo_$lam0_TetrisLogic_row_cells$0_TetrisLogic_row_cells", _0: $lam0_TetrisLogic_row_cells$apply$0_TetrisLogic_row_cells, _1: board, _2: y };
         {
-          const xs_i15013 = $t2_i9173;
+          const xs_i15031 = $t2_i9181;
           {
-            const f_i15014 = $t4_i9174;
-            switch (xs_i15013.$) {
+            const f_i15032 = $t4_i9182;
+            switch (xs_i15031.$) {
               case "Nil": {
                 return { $: "Nil" };
                 break;
               }
               case "Cons": {
-                const $f3_i15015 = xs_i15013._0;
-                const $f4_i15016 = xs_i15013._1;
+                const $f3_i15033 = xs_i15031._0;
+                const $f4_i15034 = xs_i15031._1;
                 {
-                  const t_i15017 = $f4_i15016;
+                  const t_i15035 = $f4_i15034;
                   {
-                    const h_i15018 = $f3_i15015;
+                    const h_i15036 = $f3_i15033;
                     {
-                      let $t1_i15019;
-                      $t1_i15019 = f_i15014._0(f_i15014, h_i15018);
+                      let $t1_i15037;
+                      $t1_i15037 = f_i15032._0(f_i15032, h_i15036);
                       {
-                        const $trmc4_i15020 = { $: "Cons", _0: $t1_i15019, _1: null };
-                        List$map$dps$List_Int$Fn_Int_Int$List_Int(t_i15017, f_i15014, $trmc4_i15020);
-                        return $trmc4_i15020;
+                        const $trmc4_i15038 = { $: "Cons", _0: $t1_i15037, _1: null };
+                        List$map$dps$List_Int$Fn_Int_Int$List_Int(t_i15035, f_i15032, $trmc4_i15038);
+                        return $trmc4_i15038;
                       }
                     }
                   }
@@ -17088,12 +17088,12 @@ function $lam0_string_to_int_list$apply$0_string_to_int_list($clo, x) {
   {
     let $t2;
     {
-      const $rc_3738 = march_string_to_int(x);
-      $t2 = $rc_3738;
+      const $rc_3719 = march_string_to_int(x);
+      $t2 = $rc_3719;
     }
     {
-      const $rc_3737 = Option$unwrap_or$Option_Int$Int($t2, 0);
-      return $rc_3737;
+      const $rc_3718 = Option$unwrap_or$Option_Int$Int($t2, 0);
+      return $rc_3718;
     }
   }
 }
@@ -17105,20 +17105,20 @@ function $lam0_render_board$apply$0_render_board($clo, y) {
     {
       let $t4;
       {
-        const go_i9180 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
+        const go_i9188 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
         {
-          const $t5_i9182 = { $: "Nil" };
-          $t4 = go$apply$0_List_range(go_i9180, 9, $t5_i9182);
+          const $t5_i9190 = { $: "Nil" };
+          $t4 = go$apply$0_List_range(go_i9188, 9, $t5_i9190);
         }
       }
       {
         let $t11;
         $t11 = { $: "$Clo_$lam0__lam0_render_board$1_render_board", _0: $lam0__lam0_render_board$apply$1_render_board, _1: board, _2: y };
         {
-          const f_i9176 = $t11;
+          const f_i9184 = $t11;
           {
-            const go_i9177 = { $: "$Clo_go$0_List_each_List_Int_Fn_Int_T_", _0: go$apply$0_List_each_List_Int_Fn_Int_T_, _1: f_i9176 };
-            return go$apply$0_List_each_List_Int_Fn_Int_T_(go_i9177, $t4);
+            const go_i9185 = { $: "$Clo_go$0_List_each_List_Int_Fn_Int_T_", _0: go$apply$0_List_each_List_Int_Fn_Int_T_, _1: f_i9184 };
+            return go$apply$0_List_each_List_Int_Fn_Int_T_(go_i9185, $t4);
           }
         }
       }
@@ -17135,8 +17135,8 @@ function $lam0__lam0_render_board$apply$1_render_board($clo, x) {
       {
         let idx;
         {
-          const $t2_i9187 = ((y * 10) < 4611686018427387904 && (y * 10) >= -4611686018427387904 ? (y * 10) : march_int_ovf((y * 10), 2));
-          idx = (($t2_i9187 + x) < 4611686018427387904 && ($t2_i9187 + x) >= -4611686018427387904 ? ($t2_i9187 + x) : march_int_ovf(($t2_i9187 + x), 0));
+          const $t2_i9195 = ((y * 10) < 4611686018427387904 && (y * 10) >= -4611686018427387904 ? (y * 10) : march_int_ovf((y * 10), 2));
+          idx = (($t2_i9195 + x) < 4611686018427387904 && ($t2_i9195 + x) >= -4611686018427387904 ? ($t2_i9195 + x) : march_int_ovf(($t2_i9195 + x), 0));
         }
         {
           let v;
@@ -17148,8 +17148,8 @@ function $lam0__lam0_render_board$apply$1_render_board($clo, x) {
               {
                 const $t6 = String(y);
                 {
-                  const $rc_3739 = march_string_concat_n("cell-", $t5, "-", $t6);
-                  id = $rc_3739;
+                  const $rc_3720 = march_string_concat_n("cell-", $t5, "-", $t6);
+                  id = $rc_3720;
                 }
               }
             }
@@ -17262,8 +17262,8 @@ function $lam0_render_falling$apply$0_render_falling($clo, c) {
                         {
                           const $t9 = String(y);
                           {
-                            const $rc_3740 = march_string_concat_n("cell-", $t8, "-", $t9);
-                            id = $rc_3740;
+                            const $rc_3721 = march_string_concat_n("cell-", $t8, "-", $t9);
+                            id = $rc_3721;
                           }
                         }
                       }
@@ -17349,14 +17349,14 @@ function $lam0_tick$apply$0_tick($clo, board, piece, rot, x, y, next, score, lin
         {
           const $t3 = ((y + 1) < 4611686018427387904 && (y + 1) >= -4611686018427387904 ? (y + 1) : march_int_ovf((y + 1), 0));
           {
-            const $t8_i9192 = { $: "$Clo_$lam0_TetrisLogic_collides$0_TetrisLogic_collides", _0: $lam0_TetrisLogic_collides$apply$0_TetrisLogic_collides, _1: board, _2: x, _3: $t3 };
-            $t4 = List$any$List_T_Int_Int$Fn_T_Int_Int_Bool(cells, $t8_i9192);
+            const $t8_i9200 = { $: "$Clo_$lam0_TetrisLogic_collides$0_TetrisLogic_collides", _0: $lam0_TetrisLogic_collides$apply$0_TetrisLogic_collides, _1: board, _2: x, _3: $t3 };
+            $t4 = List$any$List_T_Int_Int$Fn_T_Int_Int_Bool(cells, $t8_i9200);
           }
         }
         if ($t4 === true) {
           {
-            const $rc_3741 = lock_and_advance(board, piece, rot, x, y, next, score, lines, rng);
-            return $rc_3741;
+            const $rc_3722 = lock_and_advance(board, piece, rot, x, y, next, score, lines, rng);
+            return $rc_3722;
           }
         } else if ($t4 === false) {
           {
@@ -17376,13 +17376,13 @@ function $lam0_schedule_tick$apply$0_schedule_tick($clo, _) {
   {
     let $eff;
     {
-      const $t1_i14770 = is_paused();
-      if ($t1_i14770 === true) {
+      const $t1_i14788 = is_paused();
+      if ($t1_i14788 === true) {
         $eff = {  };
-      } else if ($t1_i14770 === false) {
+      } else if ($t1_i14788 === false) {
         {
-          const $t6_i14771 = { $: "$Clo_$lam0_tick$0_tick", _0: $lam0_tick$apply$0_tick };
-          $eff = with_state($t6_i14771);
+          const $t6_i14789 = { $: "$Clo_$lam0_tick$0_tick", _0: $lam0_tick$apply$0_tick };
+          $eff = with_state($t6_i14789);
         }
       } else {
         throw march_panic_error("panic: ", "non-exhaustive pattern match");
@@ -17390,35 +17390,35 @@ function $lam0_schedule_tick$apply$0_schedule_tick($clo, _) {
     }
   }
   {
-    let level_i9195;
+    let level_i9203;
     {
-      let $t2_i9194;
+      let $t2_i9202;
       {
-        const $t1_i9193 = state_el();
-        $t2_i9194 = get_int_attr($t1_i9193, "data-lines", 0);
+        const $t1_i9201 = state_el();
+        $t2_i9202 = get_int_attr($t1_i9201, "data-lines", 0);
       }
-      level_i9195 = TetrisLogic$level_for_lines($t2_i9194);
+      level_i9203 = TetrisLogic$level_for_lines($t2_i9202);
     }
     {
-      let $t3_i9196;
+      let $t3_i9204;
       {
-        let $t2_i14952;
+        let $t2_i14970;
         {
-          const $t1_i14951 = ((level_i9195 * 40) < 4611686018427387904 && (level_i9195 * 40) >= -4611686018427387904 ? (level_i9195 * 40) : march_int_ovf((level_i9195 * 40), 2));
-          $t2_i14952 = ((500 - $t1_i14951) < 4611686018427387904 && (500 - $t1_i14951) >= -4611686018427387904 ? (500 - $t1_i14951) : march_int_ovf((500 - $t1_i14951), 1));
+          const $t1_i14969 = ((level_i9203 * 40) < 4611686018427387904 && (level_i9203 * 40) >= -4611686018427387904 ? (level_i9203 * 40) : march_int_ovf((level_i9203 * 40), 2));
+          $t2_i14970 = ((500 - $t1_i14969) < 4611686018427387904 && (500 - $t1_i14969) >= -4611686018427387904 ? (500 - $t1_i14969) : march_int_ovf((500 - $t1_i14969), 1));
         }
         {
-          const $t1_i6060_i14953 = ($t2_i14952 > 100);
-          if ($t1_i6060_i14953 === true) {
-            $t3_i9196 = $t2_i14952;
+          const $t1_i6062_i14971 = ($t2_i14970 > 100);
+          if ($t1_i6062_i14971 === true) {
+            $t3_i9204 = $t2_i14970;
           } else {
-            $t3_i9196 = 100;
+            $t3_i9204 = 100;
           }
         }
       }
       {
-        const $t4_i9197 = { $: "$Clo_$lam0_schedule_tick$0_schedule_tick", _0: $lam0_schedule_tick$apply$0_schedule_tick };
-        return Js$Dom$set_timeout($t3_i9196, $t4_i9197);
+        const $t4_i9205 = { $: "$Clo_$lam0_schedule_tick$0_schedule_tick", _0: $lam0_schedule_tick$apply$0_schedule_tick };
+        return Js$Dom$set_timeout($t3_i9204, $t4_i9205);
       }
     }
   }
@@ -17441,8 +17441,8 @@ function $lam0_try_move$apply$0_try_move($clo, board, piece, rot, x, y, next, sc
               {
                 const $t3 = ((y + dy) < 4611686018427387904 && (y + dy) >= -4611686018427387904 ? (y + dy) : march_int_ovf((y + dy), 0));
                 {
-                  const $t8_i9202 = { $: "$Clo_$lam0_TetrisLogic_collides$0_TetrisLogic_collides", _0: $lam0_TetrisLogic_collides$apply$0_TetrisLogic_collides, _1: board, _2: $t2, _3: $t3 };
-                  $t4 = List$any$List_T_Int_Int$Fn_T_Int_Int_Bool(cells, $t8_i9202);
+                  const $t8_i9210 = { $: "$Clo_$lam0_TetrisLogic_collides$0_TetrisLogic_collides", _0: $lam0_TetrisLogic_collides$apply$0_TetrisLogic_collides, _1: board, _2: $t2, _3: $t3 };
+                  $t4 = List$any$List_T_Int_Int$Fn_T_Int_Int_Bool(cells, $t8_i9210);
                 }
               }
             }
@@ -17481,8 +17481,8 @@ function $lam0_try_rotate$apply$0_try_rotate($clo, board, piece, rot, x, y, next
         {
           let $t3;
           {
-            const $t8_i9207 = { $: "$Clo_$lam0_TetrisLogic_collides$0_TetrisLogic_collides", _0: $lam0_TetrisLogic_collides$apply$0_TetrisLogic_collides, _1: board, _2: x, _3: y };
-            $t3 = List$any$List_T_Int_Int$Fn_T_Int_Int_Bool(cells, $t8_i9207);
+            const $t8_i9215 = { $: "$Clo_$lam0_TetrisLogic_collides$0_TetrisLogic_collides", _0: $lam0_TetrisLogic_collides$apply$0_TetrisLogic_collides, _1: board, _2: x, _3: y };
+            $t3 = List$any$List_T_Int_Int$Fn_T_Int_Int_Bool(cells, $t8_i9215);
           }
           if ($t3 === true) {
             return { _0: board, _1: piece, _2: rot, _3: x, _4: y, _5: next, _6: score, _7: lines, _8: rng, _9: false };
@@ -17507,8 +17507,8 @@ function $lam0_hard_drop$apply$0_hard_drop($clo, board, piece, rot, x, y, next, 
         let final_y;
         final_y = fall_from(board, cells, x, y);
         {
-          const $rc_3742 = lock_and_advance(board, piece, rot, x, final_y, next, score, lines, rng);
-          return $rc_3742;
+          const $rc_3723 = lock_and_advance(board, piece, rot, x, final_y, next, score, lines, rng);
+          return $rc_3723;
         }
       }
     }
@@ -17530,20 +17530,20 @@ function $lam0_build_board_dom$apply$0_build_board_dom($clo, y) {
         {
           let $t4;
           {
-            const go_i9213 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
+            const go_i9221 = { $: "$Clo_go$0_List_range", _0: go$apply$0_List_range, _1: 0 };
             {
-              const $t5_i9215 = { $: "Nil" };
-              $t4 = go$apply$0_List_range(go_i9213, 9, $t5_i9215);
+              const $t5_i9223 = { $: "Nil" };
+              $t4 = go$apply$0_List_range(go_i9221, 9, $t5_i9223);
             }
           }
           {
             let $t8;
             $t8 = { $: "$Clo_$lam0__lam0_build_board_dom$1_build_board_dom", _0: $lam0__lam0_build_board_dom$apply$1_build_board_dom, _1: row, _2: y };
             {
-              const f_i9209 = $t8;
+              const f_i9217 = $t8;
               {
-                const go_i9210 = { $: "$Clo_go$0_List_each_List_Int_Fn_Int_T_", _0: go$apply$0_List_each_List_Int_Fn_Int_T_, _1: f_i9209 };
-                $eff = go$apply$0_List_each_List_Int_Fn_Int_T_(go_i9210, $t4);
+                const go_i9218 = { $: "$Clo_go$0_List_each_List_Int_Fn_Int_T_", _0: go$apply$0_List_each_List_Int_Fn_Int_T_, _1: f_i9217 };
+                $eff = go$apply$0_List_each_List_Int_Fn_Int_T_(go_i9218, $t4);
               }
             }
           }
@@ -17575,8 +17575,8 @@ function $lam0__lam0_build_board_dom$apply$1_build_board_dom($clo, x) {
               {
                 const $t6 = String(y);
                 {
-                  const $rc_3743 = march_string_concat_n("cell-", $t5, "-", $t6);
-                  $t7 = $rc_3743;
+                  const $rc_3724 = march_string_concat_n("cell-", $t5, "-", $t6);
+                  $t7 = $rc_3724;
                 }
               }
             }
@@ -17648,14 +17648,14 @@ function up$apply$0_Array_from_list_List_Int($tco_a0, $tco_a1, $tco_a2) {
         {
           let parents;
           {
-            const wrap_i9351 = $t8;
+            const wrap_i9359 = $t8;
             {
-              const chunk_i9352 = { $: "$Clo_chunk$0_Array_group32_List_TrieNode_Int_Fn_List_TrieNode_Int_TrieNode_Int", _0: chunk$apply$0_Array_group32_List_TrieNode_Int_Fn_List_TrieNode_Int_TrieNode_Int, _1: wrap_i9351 };
+              const chunk_i9360 = { $: "$Clo_chunk$0_Array_group32_List_TrieNode_Int_Fn_List_TrieNode_Int_TrieNode_Int", _0: chunk$apply$0_Array_group32_List_TrieNode_Int_Fn_List_TrieNode_Int_TrieNode_Int, _1: wrap_i9359 };
               {
-                const $t17_i9353 = { $: "Nil" };
+                const $t17_i9361 = { $: "Nil" };
                 {
-                  const $t18_i9354 = { $: "Nil" };
-                  parents = chunk$apply$0_Array_group32_List_TrieNode_Int_Fn_List_TrieNode_Int_TrieNode_Int(chunk_i9352, nodes, 0, $t17_i9353, $t18_i9354);
+                  const $t18_i9362 = { $: "Nil" };
+                  parents = chunk$apply$0_Array_group32_List_TrieNode_Int_Fn_List_TrieNode_Int_TrieNode_Int(chunk_i9360, nodes, 0, $t17_i9361, $t18_i9362);
                 }
               }
             }
@@ -17665,8 +17665,8 @@ function up$apply$0_Array_from_list_List_Int($tco_a0, $tco_a1, $tco_a2) {
             {
               let $t9;
               {
-                const go_i9349 = { $: "$Clo_go$0_Array_lst_len_List_TrieNode_Int", _0: go$apply$0_Array_lst_len_List_TrieNode_Int };
-                $t9 = go$apply$0_Array_lst_len_List_TrieNode_Int(go_i9349, parents, 0);
+                const go_i9357 = { $: "$Clo_go$0_Array_lst_len_List_TrieNode_Int", _0: go$apply$0_Array_lst_len_List_TrieNode_Int };
+                $t9 = go$apply$0_Array_lst_len_List_TrieNode_Int(go_i9357, parents, 0);
               }
               $t10 = ($t9 === 1);
             }
@@ -17879,10 +17879,10 @@ function chunk$apply$0_Array_group32_List_TrieNode_Int_Fn_List_TrieNode_Int_Trie
             switch (cur.$) {
               case "Nil": {
                 {
-                  const go_i9434 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
+                  const go_i9442 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
                   {
-                    const $t6_i9435 = { $: "Nil" };
-                    return go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9434, out, $t6_i9435);
+                    const $t6_i9443 = { $: "Nil" };
+                    return go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9442, out, $t6_i9443);
                   }
                 }
                 break;
@@ -17893,10 +17893,10 @@ function chunk$apply$0_Array_group32_List_TrieNode_Int_Fn_List_TrieNode_Int_Trie
                   {
                     let $t1;
                     {
-                      const go_i9431 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
+                      const go_i9439 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
                       {
-                        const $t6_i9432 = { $: "Nil" };
-                        $t1 = go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9431, cur, $t6_i9432);
+                        const $t6_i9440 = { $: "Nil" };
+                        $t1 = go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9439, cur, $t6_i9440);
                       }
                     }
                     $t2 = wrap._0(wrap, $t1);
@@ -17904,10 +17904,10 @@ function chunk$apply$0_Array_group32_List_TrieNode_Int_Fn_List_TrieNode_Int_Trie
                   {
                     const $t3 = { $: "Cons", _0: $t2, _1: out };
                     {
-                      const go_i9428 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
+                      const go_i9436 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
                       {
-                        const $t6_i9429 = { $: "Nil" };
-                        return go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9428, $t3, $t6_i9429);
+                        const $t6_i9437 = { $: "Nil" };
+                        return go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9436, $t3, $t6_i9437);
                       }
                     }
                   }
@@ -17935,10 +17935,10 @@ function chunk$apply$0_Array_group32_List_TrieNode_Int_Fn_List_TrieNode_Int_Trie
                           {
                             let $t8;
                             {
-                              const go_i9437 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
+                              const go_i9445 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
                               {
-                                const $t6_i9438 = { $: "Nil" };
-                                $t8 = go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9437, $t7, $t6_i9438);
+                                const $t6_i9446 = { $: "Nil" };
+                                $t8 = go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9445, $t7, $t6_i9446);
                               }
                             }
                             $t9 = wrap._0(wrap, $t8);
@@ -18006,10 +18006,10 @@ function chunk$apply$0_Array_group32_List_Int_Fn_List_Int_TrieNode_Int($tco_a0, 
             switch (cur.$) {
               case "Nil": {
                 {
-                  const go_i9446 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
+                  const go_i9454 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
                   {
-                    const $t6_i9447 = { $: "Nil" };
-                    return go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9446, out, $t6_i9447);
+                    const $t6_i9455 = { $: "Nil" };
+                    return go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9454, out, $t6_i9455);
                   }
                 }
                 break;
@@ -18020,10 +18020,10 @@ function chunk$apply$0_Array_group32_List_Int_Fn_List_Int_TrieNode_Int($tco_a0, 
                   {
                     let $t1;
                     {
-                      const go_i9443 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
+                      const go_i9451 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
                       {
-                        const $t6_i9444 = { $: "Nil" };
-                        $t1 = go$apply$0_Array_lst_rev_List_Int(go_i9443, cur, $t6_i9444);
+                        const $t6_i9452 = { $: "Nil" };
+                        $t1 = go$apply$0_Array_lst_rev_List_Int(go_i9451, cur, $t6_i9452);
                       }
                     }
                     $t2 = wrap._0(wrap, $t1);
@@ -18031,10 +18031,10 @@ function chunk$apply$0_Array_group32_List_Int_Fn_List_Int_TrieNode_Int($tco_a0, 
                   {
                     const $t3 = { $: "Cons", _0: $t2, _1: out };
                     {
-                      const go_i9440 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
+                      const go_i9448 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
                       {
-                        const $t6_i9441 = { $: "Nil" };
-                        return go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9440, $t3, $t6_i9441);
+                        const $t6_i9449 = { $: "Nil" };
+                        return go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9448, $t3, $t6_i9449);
                       }
                     }
                   }
@@ -18062,10 +18062,10 @@ function chunk$apply$0_Array_group32_List_Int_Fn_List_Int_TrieNode_Int($tco_a0, 
                           {
                             let $t8;
                             {
-                              const go_i9449 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
+                              const go_i9457 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
                               {
-                                const $t6_i9450 = { $: "Nil" };
-                                $t8 = go$apply$0_Array_lst_rev_List_Int(go_i9449, $t7, $t6_i9450);
+                                const $t6_i9458 = { $: "Nil" };
+                                $t8 = go$apply$0_Array_lst_rev_List_Int(go_i9457, $t7, $t6_i9458);
                               }
                             }
                             $t9 = wrap._0(wrap, $t8);
@@ -18130,10 +18130,10 @@ function go$apply$0_Array_lst_split_List_Int_Int($tco_a0, $tco_a1, $tco_a2, $tco
           {
             let $t2;
             {
-              const go_i9455 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
+              const go_i9463 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
               {
-                const $t6_i9456 = { $: "Nil" };
-                $t2 = go$apply$0_Array_lst_rev_List_Int(go_i9455, acc, $t6_i9456);
+                const $t6_i9464 = { $: "Nil" };
+                $t2 = go$apply$0_Array_lst_rev_List_Int(go_i9463, acc, $t6_i9464);
               }
             }
             return { _0: $t2, _1: ys };
@@ -18144,10 +18144,10 @@ function go$apply$0_Array_lst_split_List_Int_Int($tco_a0, $tco_a1, $tco_a2, $tco
               {
                 let $t3;
                 {
-                  const go_i9452 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
+                  const go_i9460 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
                   {
-                    const $t6_i9453 = { $: "Nil" };
-                    $t3 = go$apply$0_Array_lst_rev_List_Int(go_i9452, acc, $t6_i9453);
+                    const $t6_i9461 = { $: "Nil" };
+                    $t3 = go$apply$0_Array_lst_rev_List_Int(go_i9460, acc, $t6_i9461);
                   }
                 }
                 {
@@ -18293,10 +18293,10 @@ function go$apply$1_Array_lst_set_List_Int_Int_Int($tco_a0, $tco_a1, $tco_a2, $t
               switch (xs.$) {
                 case "Nil": {
                   {
-                    const go_i9461 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
+                    const go_i9469 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
                     {
-                      const $t6_i9462 = { $: "Nil" };
-                      return go$apply$0_Array_lst_rev_List_Int(go_i9461, acc, $t6_i9462);
+                      const $t6_i9470 = { $: "Nil" };
+                      return go$apply$0_Array_lst_rev_List_Int(go_i9469, acc, $t6_i9470);
                     }
                   }
                   break;
@@ -18321,10 +18321,10 @@ function go$apply$1_Array_lst_set_List_Int_Int_Int($tco_a0, $tco_a1, $tco_a2, $t
               switch (xs.$) {
                 case "Nil": {
                   {
-                    const go_i9458 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
+                    const go_i9466 = { $: "$Clo_go$0_Array_lst_rev_List_Int", _0: go$apply$0_Array_lst_rev_List_Int };
                     {
-                      const $t6_i9459 = { $: "Nil" };
-                      return go$apply$0_Array_lst_rev_List_Int(go_i9458, acc, $t6_i9459);
+                      const $t6_i9467 = { $: "Nil" };
+                      return go$apply$0_Array_lst_rev_List_Int(go_i9466, acc, $t6_i9467);
                     }
                   }
                   break;
@@ -18650,10 +18650,10 @@ function go$apply$1_Array_lst_replace_nth_List_TrieNode_Int_Int_TrieNode_Int($tc
           switch (xs.$) {
             case "Nil": {
               {
-                const go_i9874 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
+                const go_i9882 = { $: "$Clo_go$0_Array_lst_rev_List_TrieNode_Int", _0: go$apply$0_Array_lst_rev_List_TrieNode_Int };
                 {
-                  const $t6_i9875 = { $: "Nil" };
-                  return go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9874, acc, $t6_i9875);
+                  const $t6_i9883 = { $: "Nil" };
+                  return go$apply$0_Array_lst_rev_List_TrieNode_Int(go_i9882, acc, $t6_i9883);
                 }
               }
               break;
