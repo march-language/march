@@ -122,6 +122,17 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A busy server's timer heap no longer grows with every timed wait that ends early.** The
+  scheduler's timer heap has no cancellation: a timed park that is woken before its deadline
+  leaves its entry behind until the deadline passes. Since HTTP handlers became green threads,
+  every request's timed waits (a pool checkout, a socket read) left one, so the heap held about
+  request rate x timeout entries. On macOS a 13k req/s database route grew the heap to 524,288
+  entries (24 MB) in 20 s, RSS climbed with it, and every timer push and pop paid O(log n) for the
+  dead entries under one global lock. When the heap fills, it now drops the entries whose proc
+  has since parked again, woken or died (the same test the timer service applies when it pops
+  one), and grows only if that frees less than a quarter of it; it also shrinks once mostly
+  empty. The same route now holds RSS flat at about 14 MB. `send_after` entries are untouched.
+
 - **`Random.int` no longer returns the same value for every call within a second.** It seeded
   from the Unix time in whole seconds; it now seeds from the seconds and the nanosecond part of
   the clock, avalanche-mixed so adjacent readings give unrelated values. Calls get different

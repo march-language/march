@@ -132,6 +132,38 @@ static void ghost_waiter_fn(void *arg) {
     atomic_store(&g_ghost_wait_ms, march_now_ms() - start);
 }
 
+/* Woken-early timed waits must not pile up in the timer heap.  Each round
+ * here is a recv_until with a 60 s deadline that a message ends at once,
+ * leaving its entry behind as a ghost.  The heap sweeps such entries when
+ * it fills instead of growing past them, so after 20,000 rounds it holds a
+ * bounded number, not one per round (as it did until 2026-12, when every
+ * HTTP handler's timed waits made this the steady state of a busy server:
+ * 524,288 entries, 24 MB, after 20 s of a 13k req/s DB route). */
+#define PINGPONG_ROUNDS 20000
+static march_proc *g_ping = NULL, *g_pong = NULL;
+static _Atomic int g_pingpong_done = 0;
+
+static void pong_fn(void *arg) {
+    (void)arg;
+    for (int i = 0; i < PINGPONG_ROUNDS; i++) {
+        void *m;
+        do m = march_sched_recv_until(march_now_ms() + 60000);
+        while (m == MARCH_RECV_NO_MSG);
+        march_sched_send(g_ping, (void *)(intptr_t)1);
+    }
+}
+
+static void ping_fn(void *arg) {
+    (void)arg;
+    for (int i = 0; i < PINGPONG_ROUNDS; i++) {
+        march_sched_send(g_pong, (void *)(intptr_t)1);
+        void *m;
+        do m = march_sched_recv_until(march_now_ms() + 60000);
+        while (m == MARCH_RECV_NO_MSG);
+    }
+    atomic_store(&g_pingpong_done, 1);
+}
+
 int main(void) {
     /* Watchdog: converts a reintroduced lost-wakeup hang into SIGALRM ->
      * nonzero exit (a normal test FAILURE) instead of wedging the caller
@@ -192,6 +224,18 @@ int main(void) {
     march_sched_run();
     int64_t ghost_wait = atomic_load(&g_ghost_wait_ms);
     assert(ghost_wait >= 0 && ghost_wait < 1000);
+
+    /* 6: ghosts from woken-early timed waits are swept, not accumulated. */
+    march_sched_init();
+    g_pong = march_sched_spawn(pong_fn, NULL);
+    g_ping = march_sched_spawn(ping_fn, NULL);
+    march_sched_request_shutdown();
+    march_sched_run();
+    assert(atomic_load(&g_pingpong_done) == 1);
+    int64_t pending = march_sched_stat(6);
+    printf("  timer heap after %d woken-early waits: %lld entries\n",
+           2 * PINGPONG_ROUNDS, (long long)pending);
+    assert(pending < 4096);
 
     printf("test_scheduler_timer: all passed\n");
     return 0;

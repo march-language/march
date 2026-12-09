@@ -4669,9 +4669,81 @@ int64_t march_now_ms(void) {
 /* Shared push: grow-if-full + sift-up, on an already-constructed entry.
  * timer_heap_push (WAKE) and timer_heap_push_send (SEND) below are thin
  * wrappers that build the entry and call this. */
+/* Restore the heap property over g_timer_heap[0..g_timer_len), bottom-up.
+ * Caller holds g_timer_mu. */
+static void timer_heap_rebuild(void) {
+    for (int start = g_timer_len / 2 - 1; start >= 0; start--) {
+        int i = start;
+        for (;;) {
+            int l = 2*i+1, r = 2*i+2, m = i;
+            if (l < g_timer_len && g_timer_heap[l].deadline_ms < g_timer_heap[m].deadline_ms) m = l;
+            if (r < g_timer_len && g_timer_heap[r].deadline_ms < g_timer_heap[m].deadline_ms) m = r;
+            if (m == i) break;
+            march_timer_ent t = g_timer_heap[m];
+            g_timer_heap[m] = g_timer_heap[i];
+            g_timer_heap[i] = t;
+            i = m;
+        }
+    }
+}
+
+/* Drop the WAKE entries that can no longer wake anyone: their proc is gone
+ * or has parked or woken since (park_gen moved on) -- the same test
+ * timer_service applies when it pops one.  SEND entries are kept: each owns
+ * a message that only timer_service may deliver or dispose of.
+ *
+ * The heap has no cancellation, so a timed park that wakes early leaves its
+ * entry behind until the deadline.  Once every HTTP handler became a green
+ * thread (2026-12), each request's timed waits (a pool checkout, a socket
+ * read) left one: the heap held request rate x timeout entries -- 524,288
+ * (24 MB) after 20 s of a 13k req/s DB route -- and every push and pop paid
+ * O(log n) for them under this one mutex.  Sweeping when the heap is full,
+ * instead of growing it, bounds it by the timed waits actually pending.
+ * Caller holds g_timer_mu; resolving pids needs a reclaim critical section
+ * (march_sched_find), the same nesting timer_service uses. */
+static void timer_heap_sweep_stale(void) {
+    int kept = 0;
+    march_reclaim_enter();
+    for (int i = 0; i < g_timer_len; i++) {
+        march_timer_ent *e = &g_timer_heap[i];
+        if (e->kind == MARCH_TIMER_WAKE) {
+            march_proc *tp = march_sched_find(e->pid);
+            if (!tp || atomic_load_explicit(&tp->park_gen, memory_order_relaxed) != e->gen)
+                continue;
+        }
+        g_timer_heap[kept++] = *e;
+    }
+    march_reclaim_exit();
+    if (kept != g_timer_len) {
+        g_timer_len = kept;
+        timer_heap_rebuild();
+    }
+}
+
+/* Give memory back once the heap is mostly empty (after a burst of timed
+ * waits has expired or been swept).  Caller holds g_timer_mu. */
+static void timer_heap_maybe_shrink(void) {
+    int cap = g_timer_cap;
+    while (cap > 1024 && g_timer_len < cap / 8) cap /= 2;
+    if (cap == g_timer_cap) return;
+    march_timer_ent *h = realloc(g_timer_heap, (size_t)cap * sizeof(march_timer_ent));
+    if (!h) return;                      /* keep the larger block */
+    g_timer_heap = h;
+    g_timer_cap  = cap;
+}
+
 static void timer_heap_push_ent(march_timer_ent ent) {
     pthread_mutex_lock(&g_timer_mu);
-    if (g_timer_len == g_timer_cap) {
+    int grow = g_timer_len == g_timer_cap;
+    /* Full: sweep the stale entries first, and grow only if that freed less
+     * than a quarter of the heap.  Each sweep is O(n) but frees at least n/4
+     * slots or doubles the heap, so pushes stay amortized O(log n). */
+    if (grow && g_timer_cap >= 256) {
+        timer_heap_sweep_stale();
+        grow = g_timer_len > g_timer_cap - g_timer_cap / 4;
+        if (!grow) timer_heap_maybe_shrink();
+    }
+    if (grow) {
         g_timer_cap = g_timer_cap ? g_timer_cap * 2 : 64;
         g_timer_heap = realloc(g_timer_heap,
                                (size_t)g_timer_cap * sizeof(march_timer_ent));
@@ -4755,6 +4827,7 @@ static void timer_service(int64_t now_ms) {
                 g_timer_heap[i] = t;
                 i = m;
             }
+            timer_heap_maybe_shrink();
             tp = march_sched_find(ent.pid);
             /* A reaped proc (NULL) is the stalest entry there is. */
             if (ent.kind == MARCH_TIMER_WAKE)
