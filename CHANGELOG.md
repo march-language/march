@@ -66,6 +66,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`Json.to_string` is faster.** Strings are quoted and escaped
+  by a new `json_quote_string` builtin in one C pass, where the March escaper made two calls
+  per byte, and an array or object is written as one list of pieces joined once instead of
+  a string per value concatenated into its parent. The output is byte-for-byte the same.
+  A Bastion route returning 100 three-field objects went from 93 to 82 µs of CPU per
+  request (11.9k → 13.6k req/s on an M-series Mac); the rest of its cost is building and
+  freeing the `JsonValue` tree and writing the response.
+
 - **Idle WebSockets cost about half the memory.** A parked green thread's resident cost is
   its stack, and three things inflated it. A green thread's context started its stack at
   `MARCH_STACK_INITIAL` (4 KiB) below the top of a committed page that is 16 KiB on Apple

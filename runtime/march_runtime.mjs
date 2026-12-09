@@ -263,6 +263,25 @@ export function march_string_trim(s) { return s.trim(); }
 export function march_string_trim_start(s) { return s.trimStart(); }
 export function march_string_trim_end(s) { return s.trimEnd(); }
 export function march_string_reverse(s) { return [...s].reverse().join(""); }
+/* Mirrors march_json_quote_string: quotes plus the escapes stdlib Json writes. */
+export function march_json_quote_string(s) {
+  let out = '"', start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 32 && c !== 34 && c !== 92) continue;
+    out += s.slice(start, i);
+    start = i + 1;
+    if (c === 34) out += '\\"';
+    else if (c === 92) out += '\\\\';
+    else if (c === 10) out += '\\n';
+    else if (c === 13) out += '\\r';
+    else if (c === 9) out += '\\t';
+    else if (c === 8) out += '\\b';
+    else if (c === 12) out += '\\f';
+    else out += '\\u00' + (c < 16 ? '0' : '1') + (c % 16).toString(16);
+  }
+  return out + s.slice(start) + '"';
+}
 
 export function march_string_chars(s) {
   let list = { $: "Nil" };

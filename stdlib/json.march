@@ -444,63 +444,6 @@ mod Json do
     else parse_pairs(s, i, Nil) end end
   end
 
-  -- ── Escaping (output side) ────────────────────────────────────────────────
-  --
-  -- Same slice-per-run discipline as scan_string, for the same reason: the
-  -- previous version split every emitted string into one heap string per
-  -- character.  A string needing no escapes is returned as-is, allocating
-  -- nothing at all.
-
-  pfn escape_of(c) do
-    if c == 34 do Some("\\\"")
-    else if c == 92 do Some("\\\\")
-    else if c == 10 do Some("\\n")
-    else if c == 13 do Some("\\r")
-    else if c == 9  do Some("\\t")
-    else if c == 8  do Some("\\b")
-    else if c == 12 do Some("\\f")
-    else if c < 32 do
-      let hex = "0123456789abcdef"
-      Some("\\u00" ++ string_slice(hex, c / 16, 1) ++ string_slice(hex, c % 16, 1))
-    else None end end end end end end end end
-  end
-
-  pfn escape_go(s, i, start, acc) do
-    let c = string_byte_at(s, i)
-    if c < 0 do
-      match acc do
-      Nil -> s
-      _ -> do
-        let acc2 =
-          if i > start do Cons(string_slice(s, start, i - start), acc)
-          else acc end
-        string_join(rev(acc2, Nil), "")
-      end
-      end
-    else
-      match escape_of(c) do
-      None -> escape_go(s, i + 1, start, acc)
-      Some(esc) -> do
-        let acc2 =
-          if i > start do Cons(string_slice(s, start, i - start), acc)
-          else acc end
-        escape_go(s, i + 1, i + 1, Cons(esc, acc2))
-      end
-      end
-    end
-  end
-
-  pfn escape_str(s) do
-    escape_go(s, 0, 0, Nil)
-  end
-
-  pfn map_list(xs, f, acc) do
-    match xs do
-    Nil -> rev(acc, Nil)
-    Cons(h, t) -> map_list(t, f, Cons(f(h), acc))
-    end
-  end
-
   -- ── Public API ────────────────────────────────────────────────────────────
 
   doc """
@@ -543,6 +486,22 @@ mod Json do
   """
   fn to_string(jv) do
     match jv do
+    Str(s) -> json_quote_string(s)
+    Array(_) -> string_join(rev(emit(jv, Nil), Nil), "")
+    Object(_) -> string_join(rev(emit(jv, Nil), Nil), "")
+    _ -> scalar_string(jv)
+    end
+  end
+
+  -- A container is written as one list of pieces joined once at the end,
+  -- not as a string per value concatenated into its parent's: the pieces are
+  -- literals and the scalars' own strings, so the only copy is the join.
+  -- emit(jv, acc) pushes jv's pieces onto acc, which holds every piece
+  -- written so far, the last one first.  Strings go through the
+  -- json_quote_string builtin, one C pass for the quotes and escapes.
+
+  pfn scalar_string(jv) do
+    match jv do
     Null -> "null"
     Bool(b) -> if b do "true" else "false" end
     Number(f) -> do
@@ -554,17 +513,47 @@ mod Json do
         else float_to_string(f) end
       else float_to_string(f) end
     end
-    Str(s) -> "\"" ++ escape_str(s) ++ "\""
+    Str(s) -> json_quote_string(s)
+    _ -> to_string(jv)
+    end
+  end
+
+  pfn emit(jv, acc) do
+    match jv do
+    Str(s) -> Cons(json_quote_string(s), acc)
     Array(xs) -> do
-      let strs = map_list(xs, fn x -> to_string(x), Nil)
-      "[" ++ string_join(strs, ",") ++ "]"
+      match xs do
+      Nil -> Cons("[]", acc)
+      Cons(h, t) -> Cons("]", emit_elems(t, emit(h, Cons("[", acc))))
+      end
     end
     Object(kvs) -> do
-      let strs = map_list(kvs, fn kv -> match kv do
-        (k, v) -> "\"" ++ escape_str(k) ++ "\":" ++ to_string(v)
-        end, Nil)
-      "{" ++ string_join(strs, ",") ++ "}"
+      match kvs do
+      Nil -> Cons("{}", acc)
+      Cons(kv, t) -> Cons("}", emit_fields(t, emit_field(kv, Cons("{", acc))))
+      end
     end
+    _ -> Cons(scalar_string(jv), acc)
+    end
+  end
+
+  pfn emit_elems(xs, acc) do
+    match xs do
+    Nil -> acc
+    Cons(h, t) -> emit_elems(t, emit(h, Cons(",", acc)))
+    end
+  end
+
+  pfn emit_field(kv, acc) do
+    match kv do
+    (k, v) -> emit(v, Cons(":", Cons(json_quote_string(k), acc)))
+    end
+  end
+
+  pfn emit_fields(kvs, acc) do
+    match kvs do
+    Nil -> acc
+    Cons(kv, t) -> emit_fields(t, emit_field(kv, Cons(",", acc)))
     end
   end
 

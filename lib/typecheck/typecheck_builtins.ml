@@ -1025,6 +1025,9 @@ let builtin_bindings : (string * scheme) list =
     ("string_from_chars",   Mono (TArrow (t_list t_string, t_string)));
     ("string_repeat",       Mono (TArrow (t_string, TArrow (t_int, t_string))));
     ("string_reverse",      Mono (TArrow (t_string, t_string)));
+    (* json_quote_string: the JSON string literal for a String -- the quotes
+       and the escapes Json.to_string writes, in one C pass (stdlib/json.march). *)
+    ("json_quote_string",   Mono (TArrow (t_string, t_string)));
     ("string_pad_left",     Mono (TArrow (t_string, TArrow (t_int, TArrow (t_string, t_string)))));
     ("string_pad_right",    Mono (TArrow (t_string, TArrow (t_int, TArrow (t_string, t_string)))));
     ("string_byte_length",  Mono (TArrow (t_string, t_int)));

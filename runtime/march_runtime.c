@@ -12491,6 +12491,69 @@ void *march_string_reverse(void *s) {
     return r;
 }
 
+/* json_quote_string(s): the JSON string literal for s -- '"', s with the
+ * escapes below, '"' -- in one counted allocation.  Json.to_string used to do
+ * this in March, two calls per byte (string_byte_at + escape_of) and a
+ * concat for the quotes: about 15% of the CPU of a 100-object response.
+ *
+ * Writes exactly what stdlib Json's escape_of did, and what the interpreter
+ * (eval_builtins.ml) and JS (march_runtime.mjs) versions write: \" \\ \n \r
+ * \t \b \f, any other byte below 0x20 as \u00XX in lowercase hex, every
+ * other byte (0x7f, UTF-8) as is.  json_esc_len[c] is the escape's length,
+ * 0 for a byte copied as is. */
+static const uint8_t json_esc_len[256] = {
+    6,6,6,6,6,6,6,6,2,2,2,6,2,2,6,6, 6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,
+    0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,2,0,0,0,
+};
+
+void *march_json_quote_string(void *s) {
+    march_string *ss = (march_string *)s;
+    const unsigned char *src = (const unsigned char *)ss->data;
+    int64_t n = ss->len, extra = 0;
+    for (int64_t i = 0; i < n; i++) {
+        uint8_t e = json_esc_len[src[i]];
+        if (e) extra += e - 1;
+    }
+    march_string *r = march_string_alloc(n + extra + 2);
+    char *out = r->data;
+    *out++ = '"';
+    if (extra == 0) {
+        memcpy(out, src, (size_t)n);
+        out += n;
+    } else {
+        static const char hex[] = "0123456789abcdef";
+        int64_t run = 0;   /* start of the bytes not yet copied */
+        for (int64_t i = 0; i < n; i++) {
+            unsigned char c = src[i];
+            if (!json_esc_len[c]) continue;
+            memcpy(out, src + run, (size_t)(i - run));
+            out += i - run;
+            run = i + 1;
+            *out++ = '\\';
+            switch (c) {
+            case '"':  *out++ = '"';  break;
+            case '\\': *out++ = '\\'; break;
+            case '\n': *out++ = 'n';  break;
+            case '\r': *out++ = 'r';  break;
+            case '\t': *out++ = 't';  break;
+            case '\b': *out++ = 'b';  break;
+            case '\f': *out++ = 'f';  break;
+            default:
+                *out++ = 'u'; *out++ = '0'; *out++ = '0';
+                *out++ = hex[c >> 4]; *out++ = hex[c & 15];
+                break;
+            }
+        }
+        memcpy(out, src + run, (size_t)(n - run));
+        out += n - run;
+    }
+    *out++ = '"';
+    *out = '\0';
+    str_stats_copied(n + 2);
+    return r;
+}
+
 void *march_string_pad_left(void *s, int64_t width, void *fill) {
     march_string *ss = (march_string *)s;
     march_string *sf = (march_string *)fill;

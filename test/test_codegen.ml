@@ -18753,6 +18753,38 @@ end
     ~expected:"Square 5\nDot\nSquare 5\nNode 2 1\nLeaf 0\n\"abc\""
     ()
 
+(** Json.to_string writes strings through the json_quote_string builtin and
+    containers as one join: the native runtime (march_json_quote_string), the
+    interpreter (eval_builtins.ml) and the expected text must agree on every
+    escape -- each control byte, quote, backslash, 0x7f, multi-byte UTF-8 --
+    and on nested and empty containers. *)
+let test_json_to_string_escapes_compiled () =
+  assert_compiled_interp_parity
+    ~name:"march_json_to_string_escapes"
+    ~src:{|mod Main do
+  needs IO.Console
+  pfn ctl(i, acc) do
+    if i < 0 do acc else ctl(i - 1, string_from_chars(Cons(byte_to_char(i), Nil)) ++ acc) end
+  end
+  fn main() do
+    println(Json.to_string(Json.Str(ctl(31, ""))))
+    println(Json.to_string(Json.Str("q\"b\\s/ é" ++ string_from_chars(Cons(byte_to_char(127), Nil)))))
+    println(Json.to_string(Json.Str("")))
+    println(Json.to_string(Json.Array([Json.Array([]), Json.Object([]), Json.Null, Json.Number(-1.5)])))
+    println(Json.to_string(Json.Object([("k\"ey", Json.Str("v\n")), ("", Json.Array([Json.Number(1.0), Json.Bool(true)])),
+      ("o", Json.Object([("a", Json.Object([("b", Json.Array([Json.Bool(false)]))]))]))])))
+  end
+end
+|}
+    ~expected:("\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r"
+               ^ "\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018"
+               ^ "\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\"\n"
+               ^ "\"q\\\"b\\\\s/ \xc3\xa9\x7f\"\n"
+               ^ "\"\"\n"
+               ^ "[[],{},null,-1.5]\n"
+               ^ "{\"k\\\"ey\":\"v\\n\",\"\":[1,true],\"o\":{\"a\":{\"b\":[false]}}}")
+    ()
+
 (** The shape the bug was found in: an actor's message constructor qualified
     by the actor's name, matched inside a `Some` arm. *)
 let test_qualified_actor_msg_pattern_in_some_arm_compiled () =
@@ -19063,6 +19095,7 @@ declare ptr  @march_string_trim_start(ptr %s)
 declare ptr  @march_string_trim_end(ptr %s)
 declare ptr  @march_string_repeat(ptr %s, i64 %n)
 declare ptr  @march_string_reverse(ptr %s)
+declare ptr  @march_json_quote_string(ptr %s)
 declare ptr  @march_string_pad_left(ptr %s, i64 %width, ptr %fill)
 declare ptr  @march_string_pad_right(ptr %s, i64 %width, ptr %fill)
 declare i64  @march_string_grapheme_count(ptr %s)
@@ -22804,6 +22837,10 @@ let codegen_suites =
             test_unit_tail_discard_runs_compiled;
           Alcotest.test_case "`()` tail after a LITERAL discard runs compiled (exit 0)" `Quick
             test_unit_tail_literal_discard_runs_compiled;
+        ] );
+      ( "json_encode_codegen", [
+          Alcotest.test_case "Json.to_string escapes and containers: compiled = interpreted" `Quick
+            test_json_to_string_escapes_compiled;
         ] );
       ( "derive_json_dispatch_codegen", [
           Alcotest.test_case "compiled single-derive bare from_json resolves" `Quick
