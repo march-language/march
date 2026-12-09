@@ -66,6 +66,18 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Idle WebSockets cost about half the memory.** A parked green thread's resident cost is
+  its stack, and three things inflated it. A green thread's context started its stack at
+  `MARCH_STACK_INITIAL` (4 KiB) below the top of a committed page that is 16 KiB on Apple
+  silicon, so 12 KiB sat unused above it and it faulted into a second page after 4 KiB; it
+  now gets the whole committed page. The `ws://` read path carried the 16 KiB ciphertext
+  buffer of the `wss://` path in its frame; that path is now a separate function. And a
+  stack never shrank: a proc about to park on a socket (`march_sched_wait_fd`) now gives
+  back the pages below the frames it is using (at most once a second, and again after each
+  minute it stays parked), and a dead proc's stack is discarded when it is retired rather
+  than when it is reused. Measured on macOS/arm64 with 1,000 idle echo WebSockets:
+  36 KB → 20 KB of footprint each, and 40 MB → 9 MB once they have all closed;
+  `test/test_ws_many.sh 8000` reports 34 → 18 KB/conn.
 - **Idle HTTP connections cost less memory.** The event-loop server's keep-alive
   connection now holds about 300 bytes of heap while idle, down from about 560: the
   slots for results parked behind a deferred write are allocated only while a write is

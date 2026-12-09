@@ -115,6 +115,36 @@ static void second_waiter(void *arg) {
     atomic_store(&g_second, r);
 }
 
+/* 9. A parked proc gives back the stack it no longer uses: it recurses
+ * ~256 KiB deep, returns, parks on a socket (stack_trim_idle), and is
+ * woken; its committed stack is then small again, and a second deep
+ * recursion still works (the stack grows back through the fault handler). */
+static _Atomic long g_trim_deep = -1, g_trim_parked = -1, g_trim_again = -1;
+static _Atomic int  g_trim_rc = -99;
+static long committed_now(void) {
+    march_proc *p = march_sched_current();
+    return (long)((char *)p->stack_mmap_base + p->stack_alloc - (char *)p->stack_base);
+}
+/* Called through a volatile pointer, every byte of its frame written:
+ * nothing the optimizer can flatten into a loop or shrink. */
+static int recurse(int n);
+static int (*volatile recurse_p)(int) = recurse;
+__attribute__((noinline)) static int recurse(int n) {
+    volatile char pad[1024];
+    for (int i = 0; i < (int)sizeof pad; i++) pad[i] = (char)n;
+    if (n == 0) return pad[0];
+    return recurse_p(n - 1) + pad[1023];
+}
+static void deep_then_park(void *arg) {
+    (void)arg;
+    (void)recurse_p(256);
+    atomic_store(&g_trim_deep, committed_now());
+    atomic_store(&g_trim_rc, march_sched_wait_fd(g_sv[0], 0, march_now_ms() + 5000));
+    atomic_store(&g_trim_parked, committed_now());
+    (void)recurse_p(256);
+    atomic_store(&g_trim_again, committed_now());
+}
+
 static void drain(int fd) {
     char buf[16];
     int fl = fcntl(fd, F_GETFL, 0);
@@ -329,6 +359,26 @@ int main(void) {
     rw_case(rw_reader, rw_writer, rw_readable_then_writable, 1);
     rw_case(rw_writer, rw_reader, rw_readable_then_writable, 1);
     rw_case(rw_reader, rw_writer, rw_writable_then_readable, 0);
+
+    /* 9 */
+    fresh_pair();
+    march_sched_init();
+    march_sched_spawn(deep_then_park, NULL);
+    march_sched_spawn(late_writer, NULL);
+    march_sched_request_shutdown();
+    march_sched_run();
+    assert(atomic_load(&g_trim_rc) == MARCH_FDWAIT_READY);
+    {
+        long page = sysconf(_SC_PAGESIZE);
+        long deep = atomic_load(&g_trim_deep), parked = atomic_load(&g_trim_parked),
+             again = atomic_load(&g_trim_again);
+        printf("  stack trim: %ld KiB deep, %ld KiB after parking, %ld KiB deep again\n",
+               deep / 1024, parked / 1024, again / 1024);
+        assert(deep >= 256 * 1024);
+        assert(parked <= 2 * page + 8192);   /* the frames in use, nothing below */
+        assert(again >= 256 * 1024);
+    }
+    drain(g_sv[0]); close(g_sv[0]); close(g_sv[1]);
 
     printf("test_scheduler_fdwait: all passed\n");
     /* 8 */

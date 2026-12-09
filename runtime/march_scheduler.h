@@ -290,6 +290,7 @@ typedef struct march_proc {
     void                      *stack_mmap_base; /* Base of full mmap reservation (permanent guard page here) */
     void                      *stack_base;      /* Current bottom of usable stack region (grows downward) */
     size_t                     stack_alloc;     /* Total mmap size: MARCH_STACK_MAX + one guard page */
+    int64_t                    stack_trim_ms;   /* Last stack_trim_idle (march_now_ms); 0 never */
     march_mbox_node           *mailbox;      /* Head of message queue (FIFO)             */
     march_mbox_node           *mbox_tail;    /* Tail of message queue (for O(1) enqueue) */
     march_mbox_node           *control_mailbox; /* Reserved control-plane queue. Never
