@@ -1157,7 +1157,7 @@ and emit_val_impl ctx expr =
       | n, _ when (match n with
           | "string_to_int" | "string_to_float" | "string_to_lowercase"
           | "string_to_uppercase" | "string_trim" | "string_trim_start"
-          | "string_trim_end" | "string_reverse" | "string_chars"
+          | "string_trim_end" | "string_reverse" | "json_quote_string" | "string_chars"
           | "string_from_chars" | "string_join" | "string_concat3"
           | "string_concat_n" | "string_contains"
           | "string_starts_with" | "string_ends_with" | "string_slice"

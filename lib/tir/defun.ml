@@ -59,7 +59,7 @@ let builtin_names : StringSet.t =
       "string_replace"; "string_replace_all";
       "string_to_lowercase"; "string_to_uppercase";
       "string_trim"; "string_trim_start"; "string_trim_end";
-      "string_repeat"; "string_reverse";
+      "string_repeat"; "string_reverse"; "json_quote_string";
       "string_pad_left"; "string_pad_right";
       "string_grapheme_count"; "string_index_of"; "string_index_of_from";
       "string_last_index_of";

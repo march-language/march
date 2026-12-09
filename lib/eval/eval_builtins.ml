@@ -1727,6 +1727,26 @@ let base_env : env =
           let n = String.length s in
           VString (String.init n (fun i -> s.[n - 1 - i]))
         | _ -> eval_error "string_reverse: expected string"))
+  (* Must write exactly what march_json_quote_string writes. *)
+  ; ("json_quote_string", VBuiltin ("json_quote_string", function
+        | [VString s] ->
+          let b = Buffer.create (String.length s + 2) in
+          Buffer.add_char b '"';
+          String.iter (fun c ->
+            match c with
+            | '"' -> Buffer.add_string b "\\\""
+            | '\\' -> Buffer.add_string b "\\\\"
+            | '\n' -> Buffer.add_string b "\\n"
+            | '\r' -> Buffer.add_string b "\\r"
+            | '\t' -> Buffer.add_string b "\\t"
+            | '\b' -> Buffer.add_string b "\\b"
+            | '\012' -> Buffer.add_string b "\\f"
+            | c when Char.code c < 32 ->
+              Buffer.add_string b (Printf.sprintf "\\u%04x" (Char.code c))
+            | c -> Buffer.add_char b c) s;
+          Buffer.add_char b '"';
+          VString (Buffer.contents b)
+        | _ -> eval_error "json_quote_string: expected string"))
   ; ("string_pad_left", VBuiltin ("string_pad_left", function
         | [VString s; VInt width; VString fill] when String.length fill = 1 ->
           let ls = String.length s in

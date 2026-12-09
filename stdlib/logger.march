@@ -179,6 +179,16 @@ mod Logger do
       None
   """
   fn level_from_string(s) do
+    -- The exact spellings level_to_string writes (every dispatched entry
+    -- comes back through here) skip the lowercasing allocation.
+    if s == "INFO" do Some(Info)
+    else if s == "DEBUG" do Some(Debug)
+    else if s == "WARN" do Some(Warn)
+    else if s == "ERROR" do Some(Error)
+    else level_from_string_ci(s) end end end end
+  end
+
+  pfn level_from_string_ci(s) do
     let lower = string_to_lowercase(s)
     if lower == "debug" do Some(Debug)
     else if lower == "info" do Some(Info)
@@ -704,21 +714,18 @@ mod Logger do
     else with_src ++ " " ++ fields_to_logfmt(fs) end
   end
 
-  pfn json_escape(s) do
-    let s1 = String.replace_all(s,  "\\", "\\\\")
-    let s2 = String.replace_all(s1, "\"", "\\\"")
-    let s3 = String.replace_all(s2, "\n", "\\n")
-    let s4 = String.replace_all(s3, "\r", "\\r")
-    String.replace_all(s4, "\t", "\\t")
-  end
+  -- json_quote_string (a builtin, one C pass) quotes and escapes a string
+  -- exactly as Json.to_string does, including every control byte: the old
+  -- five-pass replace_all escaper allocated a string per pass and wrote
+  -- \b, \f and the other control bytes raw, which is not valid JSON.
 
   pfn value_to_json(v) do
     match v do
-    LStr(s)   -> "\"" ++ json_escape(s) ++ "\""
+    LStr(s)   -> json_quote_string(s)
     LInt(n)   -> int_to_string(n)
     LFloat(x) -> float_to_string(x)
     LBool(b)  -> if b do "true" else "false" end
-    LAtom(a)  -> "\"" ++ json_escape(to_string(a)) ++ "\""
+    LAtom(a)  -> json_quote_string(to_string(a))
     LNull     -> "null"
     end
   end
@@ -778,18 +785,30 @@ mod Logger do
     go(unique, Nil, Nil)
   end
 
-  pfn json_obj_for_fields(fs) do
-    fn go(lst, acc) do
+  -- Pushes `{"k":v,...}` for fs onto acc (pieces in reverse order).
+  pfn push_json_obj(fs, acc) do
+    fn go(lst, first, acc) do
       match lst do
       Nil -> acc
       Cons(LogField(k, v), rest) -> do
-        let part = "\"" ++ json_escape(k) ++ "\":" ++ value_to_json(v)
-        let acc1 = if String.is_empty(acc) do part else acc ++ "," ++ part end
-        go(rest, acc1)
+        let sep = if first do "{" else "," end
+        go(rest, false, Cons(value_to_json(v), Cons(":", Cons(json_quote_string(k), Cons(sep, acc)))))
       end
       end
     end
-    "{" ++ go(fs, "") ++ "}"
+    match fs do
+    Nil -> Cons("{}", acc)
+    _ -> Cons("}", go(fs, true, acc))
+    end
+  end
+
+  pfn level_json(l) do
+    match l do
+    Debug -> "debug"
+    Info  -> "info"
+    Warn  -> "warn"
+    Error -> "error"
+    end
   end
 
   doc """
@@ -814,26 +833,40 @@ mod Logger do
   fn format_json(e : LogEntry) : String do
     let fs = entry_fields(e)
     let (special, attrs) = split_special(fs)
-    let header =
-      "{\"ts\":"     ++ int_to_string(entry_ts_ms(e)) ++
-      ",\"level\":\"" ++ String.to_lowercase(level_to_string(entry_level(e))) ++ "\"" ++
-      ",\"msg\":"    ++ value_to_json(LStr(entry_message(e)))
+    -- One list of pieces, last first, joined once: a line used to be built
+    -- by `++` a field at a time, a new string per step.
+    let header = Cons(value_to_json(LStr(entry_message(e))),
+                 Cons("\",\"msg\":",
+                 Cons(level_json(entry_level(e)),
+                 Cons(",\"level\":\"",
+                 Cons(int_to_string(entry_ts_ms(e)),
+                 Cons("{\"ts\":", Nil))))))
     let src = entry_source(e)
     let with_src = if String.is_empty(src) do header
-                   else header ++ ",\"src\":" ++ value_to_json(LStr(src)) end
+                   else Cons(json_quote_string(src), Cons(",\"src\":", header)) end
     -- Inline the trace context fields at the top level (not under attributes).
     fn inline_special(lst, acc) do
       match lst do
       Nil -> acc
       Cons(LogField(k, v), rest) ->
-        inline_special(rest, acc ++ ",\"" ++ json_escape(k) ++ "\":" ++ value_to_json(v))
+        inline_special(rest, Cons(value_to_json(v), Cons(":", Cons(json_quote_string(k), Cons(",", acc)))))
       end
     end
     let with_special = inline_special(special, with_src)
     let with_attrs =
       if is_nil(attrs) do with_special
-      else with_special ++ ",\"attributes\":" ++ json_obj_for_fields(attrs) end
-    with_attrs ++ "}"
+      else push_json_obj(attrs, Cons(",\"attributes\":", with_special)) end
+    string_join(rev_strings(Cons("}", with_attrs)), "")
+  end
+
+  pfn rev_strings(xs) do
+    fn go(lst, acc) do
+      match lst do
+      Nil -> acc
+      Cons(h, t) -> go(t, Cons(h, acc))
+      end
+    end
+    go(xs, Nil)
   end
 
   -- ── Built-in appenders ─────────────────────────────────────────────

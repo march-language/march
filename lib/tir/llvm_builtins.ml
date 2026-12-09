@@ -384,6 +384,8 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_string_repeat(ptr %s, i64 %n)" };
   { march_name = "string_reverse"; c_name = Some "march_string_reverse"; ret_ty = Some Tir.TString;
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_string_reverse(ptr %s)" };
+  { march_name = "json_quote_string"; c_name = Some "march_json_quote_string"; ret_ty = Some Tir.TString;
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_json_quote_string(ptr %s)" };
   { march_name = "string_pad_left"; c_name = Some "march_string_pad_left"; ret_ty = Some Tir.TString;
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_string_pad_left(ptr %s, i64 %width, ptr %fill)" };
   { march_name = "string_pad_right"; c_name = Some "march_string_pad_right"; ret_ty = Some Tir.TString;
@@ -1780,6 +1782,7 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PDeclare "march_string_trim_end";
   PDeclare "march_string_repeat";
   PDeclare "march_string_reverse";
+  PDeclare "march_json_quote_string";
   PDeclare "march_string_pad_left";
   PDeclare "march_string_pad_right";
   PDeclare "march_string_grapheme_count";
