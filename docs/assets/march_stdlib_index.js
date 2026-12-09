@@ -1068,6 +1068,7 @@ window.marchModuleIndex = {
    "unavailable": "it needs 63-bit integers (the browser REPL's Int is 32-bit)",
    "uses": [
     "Authority",
+    "Crypto",
     "IO",
     "List"
    ]
