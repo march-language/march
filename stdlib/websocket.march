@@ -97,7 +97,13 @@ mod WebSocket do
   end
 
   doc """
-  Send one frame (server to client, unmasked) on the socket. Returns `()`.
+  Send one frame (server to client, unmasked) on the socket. Returns `()`
+  once the frame has been written, parking the calling task while the
+  peer's receive window is full.
+
+  The frame joins the socket's send queue behind any frames `send_queued`
+  left there, so frames from `send_frame` and `send_queued` leave in the
+  order they were called.
 
   ## Examples
 
@@ -108,8 +114,50 @@ mod WebSocket do
     WsSocket(b) ->
       let v = handle_enter(b, 3)
       if v == -1 do () else
-        ws_send(v, frame)
+        ws_send(b, v, frame)
         handle_leave(b)
+      end
+    end
+  end
+
+  doc """
+  Queue one frame on the socket without ever parking the caller. Returns
+  `true` when the frame was queued (and possibly already written), `false`
+  when it was not: queuing it would put more than `MARCH_WS_SENDQ_MAX`
+  bytes (default 1 MiB) behind a peer that is not reading, or the socket is
+  closed. The caller decides what to do with a refused frame, typically
+  closing a peer that has fallen that far behind.
+
+  The frame's string is shared with the queue, not copied, so one frame
+  value broadcast to many sockets costs one string. Frames leave in call
+  order together with those from `send_frame`; a background task writes
+  what the socket could not take at once.
+
+  Two exceptions to "never parks":
+
+  - Over `wss://` this behaves like `send_frame`: it MAY PARK the caller
+    until the TLS session can take the frame, and the `MARCH_WS_SENDQ_MAX`
+    byte cap DOES NOT APPLY (it returns `false` only when the socket is
+    closed or the write fails). A slow TLS peer can therefore stall the
+    calling task; do not rely on `send_queued` to isolate a broadcaster
+    from slow `wss://` clients.
+  - On `ws://`, if the background writer task cannot be spawned (out of
+    memory), the caller writes the queue itself and may park until the
+    peer takes it.
+
+  ## Examples
+
+      if WebSocket.send_queued(socket, TextFrame(json)) do ()
+      else WebSocket.close(socket, 1008, "too slow") end
+  """
+  fn send_queued(socket : WsSocket, frame : WsFrame) : Bool do
+    match socket do
+    WsSocket(b) ->
+      let v = handle_enter(b, 3)
+      if v == -1 do false else
+        let ok = ws_send_queued(b, v, frame)
+        handle_leave(b)
+        ok
       end
     end
   end

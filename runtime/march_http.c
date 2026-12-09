@@ -61,6 +61,11 @@
 #include <limits.h>
 #include <time.h>
 #include <alloca.h>
+#if defined(__ARM_NEON)
+#  include <arm_neon.h>       /* ws_unmask */
+#elif defined(__SSE2__)
+#  include <emmintrin.h>      /* ws_unmask */
+#endif
 #if defined(__linux__)
 #  include <sys/sendfile.h>
 #endif
@@ -3330,11 +3335,23 @@ int64_t march_ws_sock_value(int fd, march_tls_session_t *s) {
     return s ? ((int64_t)fd | ((int64_t)mts_gen(s) << 32)) : (int64_t)fd;
 }
 
+typedef struct ws_sendq ws_sendq_t;
+static ws_sendq_t *ws_sendq_new(int fd, void *box);
+static void ws_sendq_teardown(ws_sendq_t *q, int drained);
+
+/* The send queue a WsSocket's handle box owns, or NULL (a wss:// socket,
+ * or a box that is not a WsSocket's). It lives in the box's spare word
+ * (MARCH_HANDLE_SPARE, march_runtime.h): aux stays 1, the borrowed mark
+ * Tls.handshake refuses. */
+#define WS_BOX_SENDQ(box) (*(ws_sendq_t **)&MARCH_HANDLE_SPARE(box))
+
 /* WsSocket(box): header(16) + one field, a TCP_BORROWED handle box over [v]
  * (stdlib/websocket.march: `opaque type WsSocket = WsSocket(Socket)`). The
- * box is never released onto the fd: the server closes the connection. */
+ * box is never released onto the fd: the server closes the connection.
+ * A plain ws:// box also owns the socket's send queue (ws_sendq_t). */
 void *march_ws_sock_new(int64_t v, void **box_out) {
     void *box = march_handle_new(MARCH_HANDLE_TCP_BORROWED, v, 1);  /* aux 1: borrowed (Socket.borrow) */
+    if (WS_GEN(v) == 0) WS_BOX_SENDQ(box) = ws_sendq_new(WS_FD(v), box);
     void *ws_sock = march_alloc(16 + 8);
     *(void **)((char *)ws_sock + 16) = box;   /* the WsSocket owns one reference */
     march_incrc(box);                         /* ... and the caller another */
@@ -3343,8 +3360,15 @@ void *march_ws_sock_new(int64_t v, void **box_out) {
 }
 
 void march_ws_sock_done(void *box) {
-    /* The caller closes (or tears down) the fd next: drain, as for a Conn. */
-    (void)march_handle_close_drain(box, MARCH_BORROWED_DRAIN_MS);
+    /* The caller closes (or tears down) the fd next: drain, as for a Conn.
+     * The drain wakes a flusher parked on the socket (shutdown + fd-wait
+     * cancel); it fails the queue and leaves. */
+    int drained = (int)march_handle_close_drain(box, MARCH_BORROWED_DRAIN_MS);
+    ws_sendq_t *q = WS_BOX_SENDQ(box);
+    if (q) {
+        if (drained) WS_BOX_SENDQ(box) = NULL;
+        ws_sendq_teardown(q, drained);
+    }
     march_decrc(box);
 }
 
@@ -3457,6 +3481,352 @@ static int ws_send_bufs(int64_t v, const void *a, size_t al, const void *b, size
     return rc;
 }
 
+/* ── Per-socket FIFO send queue (plain ws://) ─────────────────────────── */
+/*
+ * Every frame sent on a plain WebSocket goes through its socket's queue, a
+ * singly linked list of frames under one mutex, so frames leave in the
+ * order the calls appended them whichever call made them:
+ *
+ *   send_queued (march_ws_send_queued) never parks. It appends the frame,
+ *     holding a reference to the frame's String (no copy), and when no one
+ *     is flushing makes one non-blocking write pass. It refuses the frame
+ *     (returns 0, nothing queued) only when the bytes already queued plus
+ *     this frame would pass MARCH_WS_SENDQ_MAX (default 1 MiB) -- a peer
+ *     that stopped reading -- or the socket is closed.
+ *   send_frame (march_ws_send) appends too, then returns only once its own
+ *     frame is written (or the socket failed), parking meanwhile.
+ *
+ * One flusher at a time: [flushing] is owned by whoever writes. A caller
+ * that finds it clear takes it and writes what the socket accepts; if bytes
+ * remain it hands the role to a lazily spawned green "flusher" task, which
+ * parks on march_sched_wait_fd(fd, 1, 0) and drains the queue, clearing
+ * [flushing] when the queue is empty or the socket fails. A send_frame that
+ * finds a flusher at work waits for its frame (parked as a green thread,
+ * on [cv] as an OS thread); the flusher marks it done. The socket write
+ * itself is a non-blocking sendmsg made under the mutex (a whole batch of
+ * frames, header and payload iovecs, per call); no one parks holding it.
+ *
+ * Lifetime: the WsSocket's handle box owns the queue (WS_BOX_SENDQ) and a
+ * flusher task holds a reference of its own (refs), plus one to the box.
+ * The task enters the box like any use (march_handle_enter), so the
+ * server's close_drain waits for it -- and wakes it: the fd-wait cancel
+ * makes its wait fail, it fails the queue and leaves. A task that only
+ * starts after the close finds the box closed and fails the queue without
+ * touching the socket. march_ws_sock_done then drops every queued frame
+ * (decref'ing its string, waking any waiter) and the box's reference.
+ *
+ * wss:// sockets have no queue here: their frames go through
+ * mts_ws_send's ciphertext queue as before (ws_send_bufs), so TLS record
+ * order is unchanged, and send_queued there can park like send_frame.
+ */
+#define WS_SENDQ_IOV 64
+#define WS_SENDQ_DEFAULT_MAX ((size_t)1 << 20)
+
+typedef struct ws_sendq_waiter {
+    march_proc *proc;   /* green thread to wake, or NULL: an OS thread on cv */
+    int         done;   /* the frame was written (ok) or dropped (!ok) */
+    int         ok;
+} ws_sendq_waiter;
+
+typedef struct ws_sendq_item {
+    struct ws_sendq_item *next;
+    march_string    *s;        /* the payload, one reference; NULL: none */
+    size_t           off;      /* bytes of hdr + payload written so far */
+    uint8_t          hdr[10];
+    uint8_t          hdr_len;
+    ws_sendq_waiter *waiter;   /* a send_frame waiting for this frame */
+} ws_sendq_item;
+
+struct ws_sendq {
+    pthread_mutex_t mu;
+    pthread_cond_t  cv;            /* OS-thread waiters (send_frame off a green thread) */
+    _Atomic int     refs;          /* the box's one + one per flusher task */
+    int             fd;
+    void           *box;           /* the WsSocket's handle box (not a reference) */
+    ws_sendq_item  *head, *tail;
+    size_t          queued_bytes;  /* unwritten bytes of every queued frame */
+    int             flushing;      /* someone owns the write side */
+    int             closed;        /* torn down or failed: queue nothing more */
+};
+
+static size_t ws_sendq_max(void) {
+    static _Atomic size_t cached = 0;
+    size_t m = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (m) return m;
+    const char *e = getenv("MARCH_WS_SENDQ_MAX");
+    char *end = NULL;
+    long long x = e ? strtoll(e, &end, 10) : 0;
+    m = (e && end != e && x > 0) ? (size_t)x : WS_SENDQ_DEFAULT_MAX;
+    atomic_store_explicit(&cached, m, memory_order_relaxed);
+    return m;
+}
+
+static ws_sendq_t *ws_sendq_new(int fd, void *box) {
+    /* The handler thread got the fd back in blocking mode, and macOS does
+     * not honour MSG_DONTWAIT on a blocking socket's sendmsg: a full send
+     * buffer blocked the "non-blocking" write. Every read and write on a
+     * WsSocket already handles EAGAIN by parking (recv_exact,
+     * send2_parked, ws_sendq_drain), so the descriptor itself goes
+     * non-blocking -- before the allocation, so the fd mode is the same
+     * whether or not the queue exists (a failed calloc falls back to the
+     * direct, parking write path on the same non-blocking fd). */
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0 && !(fl & O_NONBLOCK)) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+#if !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
+    { int one = 1; (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
+#endif
+    ws_sendq_t *q = calloc(1, sizeof *q);
+    if (!q) return NULL;           /* no queue: sends write directly, as before */
+    pthread_mutex_init(&q->mu, NULL);
+    pthread_cond_init(&q->cv, NULL);
+    atomic_init(&q->refs, 1);
+    q->fd = fd;
+    q->box = box;
+    return q;
+}
+
+static void ws_sendq_unref(ws_sendq_t *q) {
+    if (atomic_fetch_sub_explicit(&q->refs, 1, memory_order_acq_rel) != 1) return;
+    pthread_cond_destroy(&q->cv);
+    pthread_mutex_destroy(&q->mu);
+    free(q);
+}
+
+static inline size_t ws_item_len(const ws_sendq_item *it) {
+    return (size_t)it->hdr_len + (it->s ? (size_t)it->s->len : 0);
+}
+
+/* A queue item for [frame] (a WsFrame, tag layout above march_ws_recv):
+ * the header, and the payload String with a reference of the item's own.
+ * NULL for an unknown tag or out of memory. */
+static ws_sendq_item *ws_item_new(void *frame) {
+    int32_t tag = *(int32_t *)((char *)frame + 8);
+    uint8_t opcode;
+    march_string *s = NULL;
+    switch (tag) {
+        case 0:  /* TextFrame(String) */
+        case 1:  /* BinaryFrame(String) */
+            opcode = tag == 0 ? 0x01 : 0x02;
+            s = *(march_string **)((char *)frame + 16);
+            march_incrc(s);
+            break;
+        case 2: opcode = 0x09; break;   /* Ping */
+        case 3: opcode = 0x0A; break;   /* Pong */
+        case 4: {                       /* Close(Int, String): status + reason */
+            opcode = 0x08;
+            int64_t code = *(int64_t *)((char *)frame + 16);
+            march_string *reason = *(march_string **)((char *)frame + 24);
+            size_t rl = reason ? (size_t)reason->len : 0;
+            s = (march_string *)march_string_alloc((int64_t)(2 + rl));
+            s->data[0] = (char)((code >> 8) & 0xFF);
+            s->data[1] = (char)(code & 0xFF);
+            if (rl) memcpy(s->data + 2, reason->data, rl);
+            break;
+        }
+        default:
+            return NULL;
+    }
+    ws_sendq_item *it = malloc(sizeof *it);
+    if (!it) { march_decrc(s); return NULL; }
+    it->next = NULL;
+    it->s = s;
+    it->off = 0;
+    it->waiter = NULL;
+    size_t n = s ? (size_t)s->len : 0;
+    it->hdr[0] = 0x80 | opcode;    /* FIN=1, RSV=0; server frames are unmasked */
+    if (n < 126) {
+        it->hdr[1] = (uint8_t)n;
+        it->hdr_len = 2;
+    } else if (n < 65536) {
+        it->hdr[1] = 126;
+        it->hdr[2] = (uint8_t)(n >> 8);
+        it->hdr[3] = (uint8_t)(n & 0xFF);
+        it->hdr_len = 4;
+    } else {
+        it->hdr[1] = 127;
+        for (int i = 0; i < 8; i++)
+            it->hdr[2 + i] = (uint8_t)(((uint64_t)n >> (56 - 8 * i)) & 0xFF);
+        it->hdr_len = 10;
+    }
+    return it;
+}
+
+/* Under q->mu (or before the item is shared): release the item, telling a
+ * waiting send_frame how its frame ended. */
+static void ws_item_done(ws_sendq_t *q, ws_sendq_item *it, int ok) {
+    march_decrc(it->s);
+    ws_sendq_waiter *w = it->waiter;
+    if (w) {
+        w->ok = ok;
+        w->done = 1;
+        if (w->proc) march_sched_wake(w->proc);   /* a permit if it has not parked yet */
+        else if (q) pthread_cond_broadcast(&q->cv);
+    }
+    free(it);
+}
+
+/* Under q->mu: drop every queued frame and refuse new ones. */
+static void ws_sendq_fail_locked(ws_sendq_t *q) {
+    q->closed = 1;
+    ws_sendq_item *it = q->head;
+    q->head = q->tail = NULL;
+    q->queued_bytes = 0;
+    while (it) {
+        ws_sendq_item *nx = it->next;
+        ws_item_done(q, it, 0);
+        it = nx;
+    }
+}
+
+/* Under q->mu: [n] bytes left the socket; retire the frames they finish. */
+static void ws_sendq_consume(ws_sendq_t *q, size_t n) {
+    while (n > 0 && q->head) {
+        ws_sendq_item *it = q->head;
+        size_t left = ws_item_len(it) - it->off;
+        if (n < left) {
+            it->off += n;
+            q->queued_bytes -= n;
+            return;
+        }
+        n -= left;
+        q->queued_bytes -= left;
+        q->head = it->next;
+        if (!q->head) q->tail = NULL;
+        ws_item_done(q, it, 1);
+    }
+}
+
+/* Under q->mu, by the owner of [flushing]: write what the socket takes
+ * without waiting. 1 when the queue is empty, 0 when the socket is full and
+ * bytes remain, -1 on a write error. Never parks. */
+static int ws_sendq_write(ws_sendq_t *q) {
+    int flags = MSG_DONTWAIT;
+#if defined(MSG_NOSIGNAL)
+    flags |= MSG_NOSIGNAL;
+#endif
+    for (;;) {
+        struct iovec iov[WS_SENDQ_IOV];
+        int cnt = 0;
+        size_t want = 0;
+        for (ws_sendq_item *it = q->head; it && cnt + 2 <= WS_SENDQ_IOV; it = it->next) {
+            size_t off = it->off;
+            if (off < it->hdr_len) {
+                iov[cnt].iov_base = it->hdr + off;
+                iov[cnt].iov_len = it->hdr_len - off;
+                want += iov[cnt].iov_len;
+                cnt++;
+                off = 0;
+            } else {
+                off -= it->hdr_len;
+            }
+            size_t plen = it->s ? (size_t)it->s->len : 0;
+            if (off < plen) {
+                iov[cnt].iov_base = it->s->data + off;
+                iov[cnt].iov_len = plen - off;
+                want += iov[cnt].iov_len;
+                cnt++;
+            }
+        }
+        if (cnt == 0) return 1;
+        struct msghdr mh;
+        memset(&mh, 0, sizeof mh);
+        mh.msg_iov = iov;
+        mh.msg_iovlen = cnt;
+        sigset_t saved;
+        march_block_preempt(&saved);
+        ssize_t n = sendmsg(q->fd, &mh, flags);
+        int e = n < 0 ? march_errno_now() : 0;
+        march_unblock_preempt(&saved);
+        if (n < 0) {
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) return 0;
+            return -1;
+        }
+        if (n == 0) return -1;
+        ws_sendq_consume(q, (size_t)n);
+        if ((size_t)n < want) return q->head ? 0 : 1;   /* the socket is full */
+    }
+}
+
+/* Under q->mu, by the owner of [flushing]: write, parking for the socket
+ * between passes (the mutex is released while parked), until the queue is
+ * empty (1, [flushing] cleared), the socket fails (-1, the queue failed and
+ * [flushing] cleared) or [mine] is done with frames still queued (0: the
+ * caller still owns [flushing] and must hand it on). */
+static int ws_sendq_drain(ws_sendq_t *q, ws_sendq_waiter *mine) {
+    for (;;) {
+        int r = q->closed ? -1 : ws_sendq_write(q);
+        if (r != 0) {
+            if (r < 0) ws_sendq_fail_locked(q);
+            q->flushing = 0;
+            return r;
+        }
+        if (mine && mine->done) return 0;
+        pthread_mutex_unlock(&q->mu);
+        int w = march_sched_wait_fd(q->fd, 1, 0);
+        pthread_mutex_lock(&q->mu);
+        if (w < 0) {
+            ws_sendq_fail_locked(q);
+            q->flushing = 0;
+            return -1;
+        }
+    }
+}
+
+/* The background flusher: owns [flushing] from its spawner. */
+static void ws_sendq_flusher(void *arg) {
+    ws_sendq_t *q = (ws_sendq_t *)arg;
+    void *box = q->box;
+    int64_t v = march_handle_enter(box, MARCH_HANDLE_TCP);
+    pthread_mutex_lock(&q->mu);
+    if (v == -1) {
+        /* Closed before this task ran: the socket may be gone, so fail the
+         * queue (waking any send_frame) without touching it. */
+        ws_sendq_fail_locked(q);
+        q->flushing = 0;
+    } else {
+        (void)ws_sendq_drain(q, NULL);
+    }
+    pthread_mutex_unlock(&q->mu);
+    if (v != -1) march_handle_leave(box);
+    march_decrc(box);
+    ws_sendq_unref(q);
+}
+
+/* Called without q->mu by the owner of [flushing] (inside a use of the box)
+ * when frames remain: pass the role to a flusher task. If no task can be
+ * spawned, drain here (parking) rather than strand the queue. */
+static void ws_sendq_hand_off(ws_sendq_t *q) {
+    atomic_fetch_add_explicit(&q->refs, 1, memory_order_relaxed);
+    march_incrc(q->box);
+    if (march_sched_spawn_daemon_unpinned(ws_sendq_flusher, q)) return;
+    march_decrc(q->box);
+    atomic_fetch_sub_explicit(&q->refs, 1, memory_order_relaxed);   /* the box still holds one */
+    pthread_mutex_lock(&q->mu);
+    (void)ws_sendq_drain(q, NULL);
+    pthread_mutex_unlock(&q->mu);
+}
+
+/* march_ws_sock_done, after the box's drain: drop what is still queued.
+ * When a use is stranded in flight ([drained] 0) it may still reach the
+ * queue, so the box's reference is kept (the queue leaks, never freed
+ * under a user). */
+static void ws_sendq_teardown(ws_sendq_t *q, int drained) {
+    pthread_mutex_lock(&q->mu);
+    ws_sendq_fail_locked(q);
+    pthread_mutex_unlock(&q->mu);
+    if (drained) ws_sendq_unref(q);
+}
+
+/* No queue (wss://, or none could be made): write the frame directly. */
+static int ws_item_send_direct(int64_t v, ws_sendq_item *it) {
+    const char *p = it->s ? it->s->data : NULL;
+    size_t pl = it->s ? (size_t)it->s->len : 0;
+    int rc = ws_send_bufs(v, it->hdr, it->hdr_len, p, pl);
+    ws_item_done(NULL, it, rc == 0);
+    return rc;
+}
+
 /* Close a wss:// connection handed to a WebSocket: no operation starts
  * after mts_ws_close; shutdown(2) wakes any that is waiting on the socket;
  * the fd is closed only once none is touching it (bounded wait, 5 s). The
@@ -3500,6 +3870,55 @@ void march_ws_send_101(int64_t v, const char *key, size_t key_len) {
         "Sec-WebSocket-Accept: %s\r\n\r\n",
         b64);
     if (n > 0) (void)ws_send_bufs(v, resp, (size_t)n, NULL, 0);
+}
+
+/* XOR [n] bytes at [p] with the repeating 4-byte client mask, in place:
+ * 64 then 16 bytes at a time with NEON (aarch64) or SSE2 (x86-64), then 8
+ * at a time (SWAR, also the whole loop elsewhere), then bytewise. 16 and 8
+ * are multiples of the key length, so each stage continues the key at
+ * offset i % 4. */
+static void ws_unmask(uint8_t *p, uint64_t n, const uint8_t mask[4]) {
+    uint8_t mb[16];
+    for (int k = 0; k < 16; k++) mb[k] = mask[k & 3];
+    uint64_t i = 0;
+#if defined(__ARM_NEON)
+    uint8x16_t m = vld1q_u8(mb);
+    for (; i + 64 <= n; i += 64) {
+        uint8x16_t a = vld1q_u8(p + i),      b = vld1q_u8(p + i + 16);
+        uint8x16_t c = vld1q_u8(p + i + 32), d = vld1q_u8(p + i + 48);
+        vst1q_u8(p + i,      veorq_u8(a, m));
+        vst1q_u8(p + i + 16, veorq_u8(b, m));
+        vst1q_u8(p + i + 32, veorq_u8(c, m));
+        vst1q_u8(p + i + 48, veorq_u8(d, m));
+    }
+    for (; i + 16 <= n; i += 16)
+        vst1q_u8(p + i, veorq_u8(vld1q_u8(p + i), m));
+#elif defined(__SSE2__)
+    __m128i m = _mm_loadu_si128((const __m128i *)mb);
+    for (; i + 64 <= n; i += 64) {
+        __m128i a = _mm_loadu_si128((const __m128i *)(p + i));
+        __m128i b = _mm_loadu_si128((const __m128i *)(p + i + 16));
+        __m128i c = _mm_loadu_si128((const __m128i *)(p + i + 32));
+        __m128i d = _mm_loadu_si128((const __m128i *)(p + i + 48));
+        _mm_storeu_si128((__m128i *)(p + i),      _mm_xor_si128(a, m));
+        _mm_storeu_si128((__m128i *)(p + i + 16), _mm_xor_si128(b, m));
+        _mm_storeu_si128((__m128i *)(p + i + 32), _mm_xor_si128(c, m));
+        _mm_storeu_si128((__m128i *)(p + i + 48), _mm_xor_si128(d, m));
+    }
+    for (; i + 16 <= n; i += 16)
+        _mm_storeu_si128((__m128i *)(p + i),
+                         _mm_xor_si128(_mm_loadu_si128((const __m128i *)(p + i)), m));
+#endif
+    uint64_t m8;
+    memcpy(&m8, mb, 8);
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        w ^= m8;
+        memcpy(p + i, &w, 8);
+    }
+    for (; i < n; i++)
+        p[i] ^= mask[i & 3];
 }
 
 /* WsFrame tag layout (matches March declaration order):
@@ -3566,23 +3985,7 @@ void *march_ws_recv(int64_t fd) {
             if (str) march_decrc(str);
             goto closed;
         }
-        if (masked) {
-            /* Unmask 8 bytes at a time; 8 is a multiple of the 4-byte key,
-             * so the tail continues the key at offset i % 4. */
-            uint64_t m8;
-            uint8_t m8b[8] = { mask[0], mask[1], mask[2], mask[3],
-                               mask[0], mask[1], mask[2], mask[3] };
-            memcpy(&m8, m8b, 8);
-            uint64_t i = 0;
-            for (; i + 8 <= payload_len; i += 8) {
-                uint64_t w;
-                memcpy(&w, dst + i, 8);
-                w ^= m8;
-                memcpy(dst + i, &w, 8);
-            }
-            for (; i < payload_len; i++)
-                dst[i] ^= mask[i % 4];
-        }
+        if (masked) ws_unmask(dst, payload_len, mask);
     }
     dst[payload_len] = '\0';
 
@@ -3652,83 +4055,86 @@ closed:
     }
 }
 
-/* Send a WebSocket frame to fd (server→client, unmasked). */
-void march_ws_send(int64_t fd, void *frame) {
+/* Send a WebSocket frame (server→client, unmasked) on the socket [box] /
+ * [v] names (WebSocket.send_frame, inside a use of the box). Returns once
+ * this frame is written or the socket failed; frames queued before it go
+ * out first. */
+void march_ws_send(void *box, int64_t v, void *frame) {
     if (!frame) return;
-    int64_t sock = fd;                  /* a WsSocket value: see WS_FD */
-
-    int32_t tag = *(int32_t *)((char *)frame + 8);
-
-    uint8_t opcode;
-    const uint8_t *payload = NULL;
-    size_t payload_len = 0;
-    uint8_t close_hdr[2] = {0, 0};
-
-    march_string *payload_str = NULL;
-
-    switch (tag) {
-        case 0:  /* TextFrame(String) */
-            opcode = 0x01;
-            payload_str = *(march_string **)((char *)frame + 16);
-            break;
-        case 1:  /* BinaryFrame(String) */
-            opcode = 0x02;
-            payload_str = *(march_string **)((char *)frame + 16);
-            break;
-        case 2:  /* Ping */
-            opcode = 0x09;
-            break;
-        case 3:  /* Pong */
-            opcode = 0x0A;
-            break;
-        case 4: {  /* Close(Int, String) */
-            opcode = 0x08;
-            int64_t code = *(int64_t *)((char *)frame + 16);
-            payload_str   = *(march_string **)((char *)frame + 24);
-            /* Build 2-byte close status + reason */
-            size_t reason_len = payload_str ? (size_t)payload_str->len : 0;
-            uint8_t *close_buf = alloca(2 + reason_len);
-            close_buf[0] = (uint8_t)((code >> 8) & 0xFF);
-            close_buf[1] = (uint8_t)(code & 0xFF);
-            if (reason_len > 0 && payload_str)
-                memcpy(close_buf + 2, payload_str->data, reason_len);
-            payload     = close_buf;
-            payload_len = 2 + reason_len;
-            payload_str = NULL;  /* already set payload directly */
-            break;
+    ws_sendq_item *it = ws_item_new(frame);
+    if (!it) return;
+    ws_sendq_t *q = box ? WS_BOX_SENDQ(box) : NULL;
+    if (!q) { (void)ws_item_send_direct(v, it); return; }
+    ws_sendq_waiter w = { march_sched_current(), 0, 0 };
+    it->waiter = &w;
+    pthread_mutex_lock(&q->mu);
+    if (q->closed) {
+        pthread_mutex_unlock(&q->mu);
+        it->waiter = NULL;
+        ws_item_done(NULL, it, 0);
+        return;
+    }
+    if (q->tail) q->tail->next = it; else q->head = it;
+    q->tail = it;
+    q->queued_bytes += ws_item_len(it);
+    if (!q->flushing) {
+        /* We write it ourselves: no one to wake when it is done (a wake
+         * would leave this green thread a stray permit). */
+        w.proc = NULL;
+        q->flushing = 1;
+        int r = ws_sendq_drain(q, &w);
+        pthread_mutex_unlock(&q->mu);
+        if (r == 0) ws_sendq_hand_off(q);   /* ours is out, others remain */
+        return;
+    }
+    /* A flusher is at work: it writes our frame in turn and marks it done. */
+    while (!w.done) {
+        if (w.proc) {
+            pthread_mutex_unlock(&q->mu);
+            march_sched_park_self();
+            pthread_mutex_lock(&q->mu);
+        } else {
+            pthread_cond_wait(&q->cv, &q->mu);
         }
-        default:
-            return;
     }
+    pthread_mutex_unlock(&q->mu);
+}
 
-    if (payload_str) {
-        payload     = (const uint8_t *)payload_str->data;
-        payload_len = (size_t)payload_str->len;
+/* Queue a WebSocket frame without parking (WebSocket.send_queued, inside a
+ * use of the box). 1 when the frame was queued (possibly already written);
+ * 0 when it was not: the queued bytes would pass MARCH_WS_SENDQ_MAX (a frame
+ * larger than the cap is still taken when the queue is empty, or it could
+ * never be sent), or the socket is closed or failed. */
+int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
+    if (!frame) return 0;
+    ws_sendq_t *q = box ? WS_BOX_SENDQ(box) : NULL;
+    ws_sendq_item *it = ws_item_new(frame);
+    if (!it) return 0;
+    if (!q) return ws_item_send_direct(v, it) == 0;
+    size_t n = ws_item_len(it);
+    pthread_mutex_lock(&q->mu);
+    if (q->closed || (q->queued_bytes > 0 && q->queued_bytes + n > ws_sendq_max())) {
+        pthread_mutex_unlock(&q->mu);
+        ws_item_done(NULL, it, 0);
+        return 0;
     }
-
-    /* Build frame header: FIN=1, RSV=0, opcode; MASK=0, payload_len */
-    uint8_t frame_hdr[10];
-    int hdr_len;
-    frame_hdr[0] = 0x80 | opcode;  /* FIN=1 */
-
-    if (payload_len < 126) {
-        frame_hdr[1] = (uint8_t)payload_len;
-        hdr_len = 2;
-    } else if (payload_len < 65536) {
-        frame_hdr[1] = 126;
-        frame_hdr[2] = (uint8_t)(payload_len >> 8);
-        frame_hdr[3] = (uint8_t)(payload_len & 0xFF);
-        hdr_len = 4;
-    } else {
-        frame_hdr[1] = 127;
-        for (int i = 0; i < 8; i++)
-            frame_hdr[2 + i] = (uint8_t)((payload_len >> (56 - 8*i)) & 0xFF);
-        hdr_len = 10;
+    if (q->tail) q->tail->next = it; else q->head = it;
+    q->tail = it;
+    q->queued_bytes += n;
+    int ok = 1, hand_off = 0;
+    if (!q->flushing) {
+        q->flushing = 1;
+        int r = ws_sendq_write(q);
+        if (r == 0) {
+            hand_off = 1;                   /* keep [flushing] for the task */
+        } else {
+            if (r < 0) { ws_sendq_fail_locked(q); ok = 0; }
+            q->flushing = 0;
+        }
     }
-
-    (void)ws_send_bufs(sock, frame_hdr, (size_t)hdr_len, payload, payload_len);
-
-    (void)close_hdr;
+    pthread_mutex_unlock(&q->mu);
+    if (hand_off) ws_sendq_hand_off(q);
+    return ok;
 }
 
 /* Select on WebSocket fd and optional actor notification pipe.

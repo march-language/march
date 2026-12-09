@@ -353,7 +353,7 @@ let task10_raw_builtins = [
     "tls_client_ctx"; "tls_server_ctx"; "tls_connect"; "tls_accept"; "tls_read";
     "tls_read_timeout"; "tls_write"; "tls_close"; "tls_ctx_free"; "tls_negotiated_alpn";
     "tls_peer_cn"; "tls_ctx_set_groups"; "tls_negotiated_group"; "tls_pq_available";
-    "ws_recv"; "ws_send"; "ws_select"; "http_server_spawn_n"; "http_server_wait";
+    "ws_recv"; "ws_send"; "ws_send_queued"; "ws_select"; "http_server_spawn_n"; "http_server_wait";
     "http_server_plain_listener"; "http_conn_is_tls"; "process_spawn_async";
     "process_read_line"; "process_write"; "process_kill_proc"; "process_wait_proc" ]
 
@@ -658,7 +658,7 @@ end|} call) in
       "tls_read_timeout"; "tls_write"; "tls_close"; "tls_ctx_free";
       "tls_negotiated_alpn"; "tls_peer_cn"; "tls_ctx_set_groups";
       "tls_negotiated_group"; "tls_pq_available";
-      "ws_recv"; "ws_send"; "ws_select";
+      "ws_recv"; "ws_send"; "ws_send_queued"; "ws_select";
       "http_server_spawn_n"; "http_server_wait"; "http_server_plain_listener";
       "http_server_listen"; "http_server_bind_host"; "http_conn_is_tls";
       "process_spawn_async"; "process_read_line"; "process_write";

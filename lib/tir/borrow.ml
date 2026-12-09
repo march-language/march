@@ -148,6 +148,12 @@ let extern_borrow_table : (string * bool list) list = [
   ("handle_detach",     [true]);
   ("handle_is_closed",  [true]);
   ("handle_aux",        [true]);
+  (* WebSocket sends read the socket's handle box (it owns the send queue)
+     and the frame: march_ws_send / march_ws_send_queued take their own
+     reference to the payload String for as long as it sits in the queue,
+     and to the box for a flusher task. *)
+  ("ws_send",           [true; false; true]);
+  ("ws_send_queued",    [true; false; true]);
   ("is_alive",          [true]);
   ("march_is_alive",    [true]);
   ("actor_is_draining", [true]);
