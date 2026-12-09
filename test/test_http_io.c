@@ -184,17 +184,63 @@ static void test_free_list_cap(void) {
     for (int i = 0; i < N; i++) conn_state_free(cs[i]);
     /* Only the first CONN_FREE_LIST_MAX freed were pooled (the rest went
      * back to malloc), and reuse is LIFO: the top of the list is the last
-     * one pooled, not the last one freed. Buffers carry over. */
+     * one pooled, not the last one freed. Pooled objects keep no buffers. */
     conn_state_t *a = conn_state_alloc();
     CHECK(a == cs[CONN_FREE_LIST_MAX - 1]);
     CHECK(conn_state_reserve_write(a) == 0);
-    struct iovec *w = a->wbuf;
     a->fd = 42;
     conn_state_free(a);
     conn_state_t *b = conn_state_alloc();
-    CHECK(b == a && b->wbuf == w && b->fd == 0);
-    CHECK(b->rbuf == NULL);               /* pooled objects keep no read buffer */
+    CHECK(b == a && b->fd == 0);
+    CHECK(b->rbuf == NULL && b->wbuf == NULL && b->scratch_snap == NULL);
+    CHECK(b->pending_release == NULL && b->pending_release_n == 0);
     conn_state_free(b);
+}
+
+/* A drained deferred write gives its block back: an idle keep-alive
+ * connection that was once slow to read holds no write state. */
+static void test_write_block_freed_on_drain(void) {
+    conn_state_t *c = conn_state_alloc();
+    CHECK(conn_state_reserve_write(c) == 0);
+    c->wbuf_count = 3;
+    c->wbuf_pos   = 1;
+    conn_state_write_drained(c);
+    CHECK(c->wbuf == NULL && c->scratch_snap == NULL);
+    CHECK(c->wbuf_count == 0 && c->wbuf_pos == 0);
+    conn_state_write_drained(c);          /* idempotent */
+    CHECK(conn_state_reserve_write(c) == 0 && c->wbuf != NULL);
+    conn_state_free(c);
+}
+
+/* Parked results live in the write block, at most EVLOOP_PIPELINE_BATCH. */
+static void test_park_pending_lazy(void) {
+    conn_state_t *c = conn_state_alloc();
+    CHECK(c->pending_release == NULL);
+    static int dummy[EVLOOP_PIPELINE_BATCH + 1];
+    CHECK(conn_state_park_pending(c, &dummy[0]) == -1);   /* no write block */
+    CHECK(conn_state_reserve_write(c) == 0);
+    for (int i = 0; i < EVLOOP_PIPELINE_BATCH; i++)
+        CHECK(conn_state_park_pending(c, &dummy[i]) == 0);
+    CHECK(c->pending_release != NULL && c->pending_release_n == EVLOOP_PIPELINE_BATCH);
+    CHECK(c->pending_release[3] == &dummy[3]);
+    CHECK(conn_state_park_pending(c, &dummy[EVLOOP_PIPELINE_BATCH]) == -1);
+    c->pending_release_n = 0;             /* as if released */
+    conn_state_write_drained(c);
+    CHECK(c->pending_release == NULL && c->wbuf == NULL);
+    conn_state_free(c);
+}
+
+/* Memory relief is rate-limited and safe to call at any time. */
+static void test_release_memory(void) {
+    march_http_maybe_release_memory();    /* below the threshold: nothing */
+    march_http_note_freed(8u << 20);
+    march_http_maybe_release_memory();    /* runs malloc's relief */
+    march_http_note_freed(8u << 20);
+    march_http_maybe_release_memory();    /* within the second: skipped */
+    char *p = malloc(1 << 20);            /* malloc still works afterwards */
+    CHECK(p != NULL);
+    memset(p, 1, 1 << 20);
+    free(p);
 }
 
 int main(void) {
@@ -202,6 +248,9 @@ int main(void) {
     test_read_buffer_lifecycle();
     test_write_block();
     test_free_list_cap();
+    test_write_block_freed_on_drain();
+    test_park_pending_lazy();
+    test_release_memory();
     if (failures) {
         fprintf(stderr, "test_http_io: %d failure(s)\n", failures);
         return 1;

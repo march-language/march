@@ -66,6 +66,20 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Idle HTTP connections cost less memory.** The event-loop server's keep-alive
+  connection now holds about 300 bytes of heap while idle, down from about 560: the
+  slots for results parked behind a deferred write are allocated only while a write is
+  deferred. A connection that once had to queue a response for a slow reader no longer
+  keeps its 24 KB write block for the rest of its keep-alive life; the block is freed
+  as soon as the write drains (measured: 25 KB → 0.6–0.9 KB per such connection).
+  Connection deadlines (idle, header, body, write, TLS handshake) now live in a
+  per-thread timing wheel instead of a binary heap, so entering a phase or resetting a
+  deadline is O(1) at any connection count; a deadline fires at most 32 ms late, never
+  early. When a loop thread is about to block after at least 1 MiB of connection memory
+  was freed (at most once a second), the server asks malloc to return empty pages to the
+  OS (`malloc_zone_pressure_relief` on macOS, `malloc_trim` on glibc) and each loop
+  thread collects its mimalloc heap, so resident memory falls back after a burst.
+
 - **Upgraded WebSockets run on green threads instead of one OS thread each.** A compiled
   server now holds well past the old macOS cap of 9187 concurrent WebSockets (12000 tested at
   35 KB RSS per connection, down from ~90-140 KB), pool-mode workers are no longer held for a

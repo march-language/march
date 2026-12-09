@@ -20,6 +20,16 @@
 #include <errno.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdatomic.h>
+#include <time.h>
+#if defined(__APPLE__)
+#  include <malloc/malloc.h>          /* malloc_zone_pressure_relief */
+#elif defined(__GLIBC__)
+#  include <malloc.h>                 /* malloc_trim */
+#endif
+#ifdef MARCH_USE_MIMALLOC
+#  include "third_party/mimalloc/include/mimalloc.h"   /* mi_collect */
+#endif
 
 /* ── O_NONBLOCK helper ────────────────────────────────────────────────── */
 
@@ -195,7 +205,10 @@ io_result_t march_tls_flush(conn_state_t *c, size_t *sent) {
     c->cout_pos = c->cout_len = 0;
     /* A connection that once sent a large response should not keep the
      * buffer while it idles. */
-    if (c->cout_cap > 256 * 1024) { free(c->cout); c->cout = NULL; c->cout_cap = 0; }
+    if (c->cout_cap > 256 * 1024) {
+        march_http_note_freed(c->cout_cap);
+        free(c->cout); c->cout = NULL; c->cout_cap = 0;
+    }
     return IO_COMPLETE;
 }
 
@@ -316,8 +329,9 @@ io_result_t march_send_nonblocking(conn_state_t *c) {
 /* ── Per-thread connection state pool ─────────────────────────────────── */
 
 /* A connection's resident cost is what it touches: the small conn_state_t,
- * the pages of rbuf that recv() fills, and the write block only once a write
- * is deferred.  Nothing here memsets a buffer.
+ * the pages of rbuf that recv() fills, the write block and the parked
+ * results only while a write is deferred.  Nothing here memsets a buffer,
+ * and an idle keep-alive connection holds nothing but its conn_state_t.
  *
  * Closed connections go back to the thread's free list, up to
  * CONN_FREE_LIST_MAX; past that their memory goes back to malloc.  Before the
@@ -328,29 +342,62 @@ io_result_t march_send_nonblocking(conn_state_t *c) {
 static _Thread_local conn_state_t *tl_free_list = NULL;
 static _Thread_local int           tl_free_n    = 0;
 
+#define CONN_WBUF_BYTES    ((size_t)CONN_BATCH_IOV_MAX * sizeof(struct iovec))
+#define CONN_PENDING_BYTES ((size_t)EVLOOP_PIPELINE_BATCH * sizeof(void *))
+#define CONN_WRITE_BLOCK_BYTES \
+    (CONN_WBUF_BYTES + CONN_PENDING_BYTES + MARCH_RESPONSE_SCRATCH_SIZE)
+
 int conn_state_reserve_write(conn_state_t *c) {
     if (c->wbuf) return 0;
-    /* One block: the iovec array, then the scratch snapshot.  Not zeroed —
-     * evloop_defer_write writes every entry it later reads. */
-    size_t iov_bytes = (size_t)CONN_BATCH_IOV_MAX * sizeof(struct iovec);
-    char *blk = (char *)malloc(iov_bytes + MARCH_RESPONSE_SCRATCH_SIZE);
+    /* One block: the iovec array, the parked-result slots, then the scratch
+     * snapshot.  Not zeroed — evloop_defer_write writes every entry it
+     * later reads, and pending_release_n says which slots are live. */
+    char *blk = (char *)malloc(CONN_WRITE_BLOCK_BYTES);
     if (!blk) return -1;
-    c->wbuf         = (struct iovec *)blk;
-    c->scratch_snap = blk + iov_bytes;
+    c->wbuf            = (struct iovec *)blk;
+    c->pending_release = (void **)(blk + CONN_WBUF_BYTES);
+    c->scratch_snap    = blk + CONN_WBUF_BYTES + CONN_PENDING_BYTES;
+    return 0;
+}
+
+void conn_state_write_drained(conn_state_t *c) {
+    c->wbuf_count = 0;
+    c->wbuf_pos   = 0;
+    c->scratch_snap_len = 0;
+    if (!c->wbuf) return;
+    /* The caller released the parked results first. */
+    c->pending_release_n = 0;
+    free(c->wbuf);                       /* the slots and snapshot live in it */
+    c->wbuf = NULL;
+    c->pending_release = NULL;
+    c->scratch_snap = NULL;
+    march_http_note_freed(CONN_WRITE_BLOCK_BYTES);
+}
+
+int conn_state_park_pending(conn_state_t *c, void *conn) {
+    if (!c->pending_release) return -1;  /* reserve_write first */
+    if (c->pending_release_n >= EVLOOP_PIPELINE_BATCH) return -1;
+    c->pending_release[c->pending_release_n++] = conn;
     return 0;
 }
 
 void conn_state_read_drained(conn_state_t *c) {
     if (c->rbuf_len != 0 || !c->rbuf) return;
+    if (c->rbuf_cap > CONN_READ_BUF_SIZE) march_http_note_freed(c->rbuf_cap);
     free(c->rbuf);
     c->rbuf = NULL;
     c->rbuf_cap = 0;
 }
 
-static void conn_state_release(conn_state_t *c) {
+/* Everything a conn_state_t owns besides itself (parked results are the
+ * event loop's to release first). */
+static void conn_state_drop_buffers(conn_state_t *c) {
+    if (c->rbuf_cap > CONN_READ_BUF_SIZE) march_http_note_freed(c->rbuf_cap);
     free(c->rbuf);
-    free(c->wbuf);                       /* scratch_snap lives in this block */
-    free(c);
+    c->rbuf = NULL;
+    c->rbuf_cap = 0;
+    c->rbuf_len = 0;
+    conn_state_write_drained(c);
 }
 
 conn_state_t *conn_state_alloc(void) {
@@ -358,28 +405,67 @@ conn_state_t *conn_state_alloc(void) {
     if (!c) return (conn_state_t *)calloc(1, sizeof(conn_state_t));
     tl_free_list = c->next_free;
     tl_free_n--;
-    /* Carry the write block across reuse — the memset below would
-     * otherwise drop the pointer and leak it. */
-    struct iovec *keep_wbuf = c->wbuf;
-    char         *keep_snap = c->scratch_snap;
-    memset(c, 0, sizeof(conn_state_t));
-    c->wbuf         = keep_wbuf;
-    c->scratch_snap = keep_snap;
+    memset(c, 0, sizeof(conn_state_t));  /* pooled objects own no buffers */
     return c;
 }
 
 void conn_state_free(conn_state_t *c) {
+    conn_state_drop_buffers(c);
     if (tl_free_n >= CONN_FREE_LIST_MAX) {
-        conn_state_release(c);
+        march_http_note_freed(sizeof(conn_state_t));
+        free(c);
         return;
     }
-    /* A pooled object keeps its write block (bounded by the cap) but never
-     * a read buffer: those come and go with the bytes (rbuf_reserve). */
-    free(c->rbuf);
-    c->rbuf = NULL;
-    c->rbuf_cap = 0;
-    c->rbuf_len = 0;
     c->next_free = tl_free_list;
     tl_free_list = c;
     tl_free_n++;
+}
+
+/* ── Returning freed memory to the OS ─────────────────────────────────── */
+
+/* Freed connection memory is process-wide (one malloc), so is the count. */
+#define MARCH_HTTP_RELIEF_BYTES   (1u << 20)   /* 1 MiB freed */
+#define MARCH_HTTP_RELIEF_GAP_MS  1000         /* at most once a second */
+
+static _Atomic size_t  g_http_freed_bytes;
+static _Atomic int64_t g_http_last_relief_ms;
+/* Bumped by each relief.  March objects (request and response strings)
+ * come from mimalloc, whose heaps are per thread: every loop thread
+ * collects its own once per relief (tl_relief_seen). */
+static _Atomic unsigned g_http_relief_epoch;
+static _Thread_local unsigned tl_relief_seen;
+
+void march_http_note_freed(size_t bytes) {
+    atomic_fetch_add_explicit(&g_http_freed_bytes, bytes, memory_order_relaxed);
+}
+
+static void collect_thread_heap(void) {
+    unsigned e = atomic_load_explicit(&g_http_relief_epoch, memory_order_relaxed);
+    if (e == tl_relief_seen) return;
+    tl_relief_seen = e;
+#ifdef MARCH_USE_MIMALLOC
+    mi_collect(true);
+#endif
+}
+
+void march_http_maybe_release_memory(void) {
+    collect_thread_heap();
+    if (atomic_load_explicit(&g_http_freed_bytes, memory_order_relaxed)
+            < MARCH_HTTP_RELIEF_BYTES)
+        return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t now  = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    int64_t last = atomic_load_explicit(&g_http_last_relief_ms, memory_order_relaxed);
+    if (now - last < MARCH_HTTP_RELIEF_GAP_MS) return;
+    /* One thread wins the second; the others go back to waiting. */
+    if (!atomic_compare_exchange_strong(&g_http_last_relief_ms, &last, now)) return;
+    atomic_store_explicit(&g_http_freed_bytes, 0, memory_order_relaxed);
+#if defined(__APPLE__)
+    malloc_zone_pressure_relief(NULL, 0);
+#elif defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+    atomic_fetch_add_explicit(&g_http_relief_epoch, 1, memory_order_relaxed);
+    collect_thread_heap();
 }
