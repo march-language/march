@@ -1,0 +1,13 @@
+exit: 1
+-- TYPE MISMATCH -- errors/callback_arity_mismatch_3.march
+
+`plus` takes 2 arguments, but the record field `step` is called with 1 argument. [callback_arity_mismatch]
+Every call applies `step` to one argument at a time (a curried function), and March has no partial application.
+Pass a curried function instead:
+    fn a -> fn b -> …
+
+14 |     bump({ c with step: plus })
+                             ^^^^
+
+
+

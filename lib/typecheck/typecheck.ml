@@ -3076,6 +3076,33 @@ let warn_if_deprecated env (name : Ast.name) sch =
    [infer_expr] on the way into the call. *)
 let stdlib_only_call_spans : (Ast.span, Ast.span) Hashtbl.t = Hashtbl.create 16
 
+(** Record-field call arity.  A function type `a -> b -> c` is the same type
+    whether the function takes two arguments or takes one and returns a
+    function (see [Typecheck_callarity]), so a record field declared
+    `run : String -> Int -> String` accepts both `fn (s, n) -> …` and
+    `fn s -> fn n -> …`.  At runtime they differ: `ops.run("x", 1)` applies
+    the stored closure to two arguments, and a one-parameter closure called
+    that way read garbage (native) or produced nothing (interpreted).
+
+    Which one a field holds is only visible at its call sites, so both sides
+    are recorded while checking and compared once the whole program has been
+    seen ([check_field_call_arities]).  A record type is identified by its
+    sorted field names.
+
+    [field_access_keys]: a field access's span -> (record key, field), for a
+    field read from a record value (not a module member).
+    [field_call_arities]: (record key, field) -> the argument count of each
+    call `r.field(args)` with at least one argument.
+    [field_fn_values]: a function stored in a field by a record literal or
+    update whose parameter count is known: (record key, field, what, count,
+    span). *)
+let field_access_keys : (Ast.span, string * string) Hashtbl.t = Hashtbl.create 64
+let field_call_arities : (string * string, int) Hashtbl.t = Hashtbl.create 64
+let field_fn_values : (string * string * string * int * Ast.span) list ref = ref []
+
+let record_key (flds : (string * 'a) list) : string =
+  String.concat "," (List.sort_uniq String.compare (List.map fst flds))
+
 let stdlib_only_fix name (name_span : Ast.span) env : Err.fix_kind option =
   let body = function Mono t | Poly (_, _, t) -> t in
   let rec arrows n t =
@@ -3179,6 +3206,29 @@ let set_vault_type_map (env : env) =
          | Some (original, op) when original = name -> Some op
          | _ -> None))
   end
+
+(** Record, for [check_field_call_arities], each field of a record literal
+    or update whose value is a function of known parameter count: a lambda,
+    or a named module function. *)
+let note_field_fn_values env (key : string) (flds : (string * Ast.expr) list) =
+  let rec strip = function Ast.EAnnot (e, _, _) -> strip e | e -> e in
+  List.iter (fun (fname, e) ->
+      let known =
+        match strip e with
+        | Ast.ELam (params, _, lsp) ->
+          Some ("This lambda", List.length params, lsp)
+        | Ast.EVar v ->
+          (match StrMap.find_opt v.txt env.fn_arities,
+                 StrMap.find_opt v.txt env.lambda_arities with
+           | Some (n, _), _ -> Some (Printf.sprintf "`%s`" v.txt, n, v.span)
+           | None, Some (n, _, _) ->
+             Some (Printf.sprintf "`%s` (a lambda)" v.txt, n, v.span)
+           | None, None -> None)
+        | _ -> None in
+      match known with
+      | Some (what, n, span) when n >= 1 ->
+        field_fn_values := (key, fname, what, n, span) :: !field_fn_values
+      | _ -> ()) flds
 
 let rec infer_expr env (e : Ast.expr) : ty =
   set_vault_type_map env;
@@ -4195,6 +4245,12 @@ let rec infer_expr env (e : Ast.expr) : ty =
       let call_need = suggest_type_at sp in
       let mark_callee = env.errors.Err.diagnostics in
       let f_ty = infer_expr env f in
+      (match f, args with
+       | Ast.EField (_, _, fsp), _ :: _ ->
+         (match Hashtbl.find_opt field_access_keys fsp with
+          | Some k -> Hashtbl.add field_call_arities k (List.length args)
+          | None -> ())
+       | _ -> ());
       (* An empty-parens call `f()` of a LOCAL value whose type is not yet
          known — typically an unannotated parameter, `fn apply(f) do f() end`
          — makes it a thunk `Unit -> r`.  A zero-parameter lambda infers to
@@ -4741,6 +4797,9 @@ let rec infer_expr env (e : Ast.expr) : ty =
     (* ── Record literals ──────────────────────────────────────────── *)
     | Ast.ERecord (flds, _) ->
       let fld_tys = List.map (fun (n, e) -> (n.Ast.txt, infer_expr env e)) flds in
+      note_field_fn_values env
+        (record_key fld_tys)
+        (List.map (fun ((n : Ast.name), e) -> (n.Ast.txt, e)) flds);
       TRecord (List.sort (fun (a, _) (b, _) -> String.compare a b) fld_tys)
 
     (* ── Record update: { base with f = e, … } ───────────────────── *)
@@ -4756,6 +4815,8 @@ let rec infer_expr env (e : Ast.expr) : ty =
       in
       (match expand_record env (repr base_ty) with
        | Some (TRecord all_flds) ->
+         note_field_fn_values env (record_key all_flds)
+           (List.map (fun ((n : Ast.name), e) -> (n.Ast.txt, e)) updates);
          List.iter (fun (fname, fsp, uty) ->
              match List.assoc_opt fname all_flds with
              | Some fty ->
@@ -4852,6 +4913,7 @@ let rec infer_expr env (e : Ast.expr) : ty =
        | Some (TRecord flds) ->
          (match List.assoc_opt name.txt flds with
           | Some t ->
+            Hashtbl.replace field_access_keys sp (record_key flds, name.txt);
             (* If the field type is linear/affine, accessing it consumes the
                field.  When the record is held in a named variable, a second
                access on the same variable is caught by [record_use].
@@ -13330,6 +13392,47 @@ let last_nonexhaustive_match_spans : Ast.span list ref = ref []
 let capture_escape_hook : (raise_on_failure:bool -> env -> Err.ctx -> Ast.decl list -> unit) ref =
   ref (fun ~raise_on_failure:_ _ _ _ -> ())
 
+(** Report each function stored in a record field (see [field_fn_values])
+    whose parameter count differs from the one argument count every call of
+    that field applies it with.  Fields called with mixed counts, or never
+    called, are not checked. *)
+let check_field_call_arities (errors : Err.ctx) =
+  let plural k = if k = 1 then "" else "s" in
+  List.iter (fun (key, fname, what, n, span) ->
+      match List.sort_uniq compare (Hashtbl.find_all field_call_arities (key, fname)) with
+      | [ m ] when m <> n ->
+        let vars = List.init m (fun i -> String.make 1 (Char.chr (97 + i mod 26))) in
+        let hint =
+          if m >= 2 then
+            Printf.sprintf
+              "March functions are not curried: `%s -> …` in the field's \
+               type is called as one function of %d arguments, not one \
+               argument at a time.\nPass a function of %d parameters:\n    \
+               fn (%s) -> …" (String.concat " -> " vars) m m
+              (String.concat ", " vars)
+          else if n >= 2 then
+            Printf.sprintf
+              "Every call applies `%s` to one argument at a time (a curried \
+               function), and March has no partial application.\nPass a \
+               curried function instead:\n    fn %s -> …" fname
+              (String.concat " -> fn "
+                 (List.init n (fun i -> String.make 1 (Char.chr (97 + i mod 26)))))
+          else
+            Printf.sprintf
+              "March functions are not curried: a function is always called \
+               with exactly its own number of arguments.\nPass a function \
+               of %d parameter%s." m (plural m) in
+        Err.report errors
+          { Err.severity = Err.Error; span;
+            message = Printf.sprintf
+                "%s takes %d argument%s, but the record field `%s` is called \
+                 with %d argument%s.\n%s"
+                what n (plural n) fname m (plural m) hint;
+            labels = []; notes = [];
+            code = Err.Code.callback_arity_mismatch; fix = None }
+      | _ -> ())
+    (List.rev !field_fn_values)
+
 let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =
   (* `from_json` return-type dispatch is recorded per call-site span by
@@ -13344,6 +13447,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      a span from an earlier check (an LSP re-check, a REPL fragment) must not
      feed a replacement for this one. *)
   Hashtbl.reset stdlib_only_call_spans;
+  Hashtbl.reset field_access_keys;
+  Hashtbl.reset field_call_arities;
+  field_fn_values := [];
   Hashtbl.reset cap_fn_leaves;
   Hashtbl.reset cap_module_let_names;
   Hashtbl.reset cap_block_tail_leaves;
@@ -13787,6 +13893,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
   (* Validate cap deterministic invariant if declared *)
   if final_env.deterministic_mod then
     check_deterministic_module errors final_env m.Ast.mod_decls;
+  (* A function stored in a record field with a different parameter count
+     than the field's call sites apply it with. *)
+  check_field_call_arities errors;
   (* Warn about any unused imports or aliases *)
   warn_unused_imports final_env;
   (* Two-state specs (lib/desugar/two_state.ml): `old(e)` only in a

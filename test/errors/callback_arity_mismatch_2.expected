@@ -1,0 +1,13 @@
+exit: 1
+-- TYPE MISMATCH -- errors/callback_arity_mismatch_2.march
+
+This lambda takes 1 argument, but the record field `run` is called with 2 arguments. [callback_arity_mismatch]
+March functions are not curried: `a -> b -> …` in the field's type is called as one function of 2 arguments, not one argument at a time.
+Pass a function of 2 parameters:
+    fn (a, b) -> …
+
+10 |     call({ run: fn s -> fn n -> s ++ int_to_string(n) })
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+
