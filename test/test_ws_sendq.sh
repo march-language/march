@@ -296,12 +296,23 @@ if [ $RC -ne 0 ]; then
   exit 1
 fi
 
+# Kill the server and wait until it no longer answers on $PORT, so the next
+# server (SO_REUSEPORT on Linux lets it bind early) never shares the port
+# with a dying one.
+stop_server() {
+  kill -9 "$SERVER_PID" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    curl -s -m 1 -o /dev/null "http://127.0.0.1:$PORT/" || return 0
+    sleep 0.1
+  done
+}
+
 # (e) MARCH_WS_SENDQ_MAX is parsed strictly: "1MiB" is not a number of
 #     bytes, so the cap stays the 1 MiB default (it used to read as 1 byte);
 #     "65536" is 64 KiB. /fill's count also includes what the kernel's
 #     socket buffers absorb (the same for both runs, but platform-dependent),
 #     so compare the two: 1 MiB - 64 KiB is 240 frames of 4 KiB.
-kill -9 "$SERVER_PID" 2>/dev/null || true
+stop_server
 FILL_DEFAULT=; FILL_64K=
 for val in 1MiB 65536; do
   MARCH_WS_SENDQ_MAX="$val" WSQ_PORT=$PORT "$BIN" >"$TMP/server-max.log" 2>&1 &
@@ -331,7 +342,7 @@ print(int(d["accepted"]))
 PY
 )
   set -e
-  kill -9 "$SERVER_PID" 2>/dev/null || true
+  stop_server
   echo "(e) MARCH_WS_SENDQ_MAX=$val: /fill accepted ${N:-?} 4 KiB frames"
   if [ -z "$N" ]; then
     echo "FAIL: (e) MARCH_WS_SENDQ_MAX=$val: /fill failed"; tail -20 "$TMP/server-max.log"; exit 1
