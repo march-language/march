@@ -19,6 +19,10 @@
 #       the server survives.
 #   (e) A close code computed at run time (the refinement cannot reject it):
 #       a reserved 1005 reaches the peer as 1011, an application 4000 as is.
+#   (f) WebSocket.close and abort with a 200-byte reason (a 2-byte UTF-8
+#       character across byte 123) and a run-time 1005: the Close payload
+#       is at most 125 bytes, the code 1011, the reason its first 122 bytes
+#       (cut before the character, never through it).
 #   (d) Afterwards 40 new /echo WebSockets (reusing the aborted descriptors'
 #       numbers) all echo: an abort's fd-wait cancel does not outlive its
 #       connection.
@@ -231,6 +235,27 @@ except Exception:
 if not alive:
     FAIL.append("(c) server died")
 print(f"(c) kept sockets won {sorted(set(map(str, kept)))}, closing sockets won {sorted(set(map(str, closed)))}; server alive: {alive}")
+
+# ── (f) Close frames stay within RFC 6455: payload <= 125, valid UTF-8 ──
+for path in ("/closelong", "/abortlong"):
+    s, r, i = open_ws()
+    d = kv(get(f"{path}?{i}"))
+    try:
+        op, p = r.frame()
+    except Exception as e:
+        op, p = None, repr(e).encode()
+    ok = op == 8 and len(p) <= 125
+    if ok:
+        code = struct.unpack(">H", p[:2])[0]
+        try:
+            reason = p[2:].decode("utf-8")
+        except UnicodeDecodeError:
+            reason = None
+        ok = code == 1011 and reason == "a" * 122
+    if not ok:
+        FAIL.append(f"(f) {path}: {d}, peer got opcode {op} payload {len(p)} bytes {p[:8]!r}..{p[-8:]!r}")
+    print(f"(f) {path}: {d}; Close payload {len(p)} bytes, ok: {ok}")
+    s.close()
 
 # ── (e) the runtime's close-code backstop ───────────────────────────────
 for path, want in (("/abort1005", (1011, "reserved")), ("/abort4000", (4000, "app"))):

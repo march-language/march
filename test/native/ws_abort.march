@@ -16,6 +16,11 @@
 --              HTTP: abort socket i with a code computed at run time (so the
 --              refinement cannot reject it): 1005 is reserved and must go out
 --              as 1011, 4000 unchanged.
+--   /closelong?i, /abortlong?i
+--              HTTP: WebSocket.close / abort socket i with a run-time 1005 and
+--              a 200-byte reason whose bytes 122-123 are one 2-byte UTF-8
+--              character: the Close must carry 1011 and only the first 122
+--              bytes (at most 125 in all, never half a character).
 --
 -- Not a self-checking fixture: it is a server, run by the shell test.
 
@@ -92,6 +97,11 @@ mod WsAbort do
     end
   end
 
+  -- 122 ASCII bytes, a 2-byte character across the 123-byte cut, 76 more.
+  fn long_reason() : String do
+    string_repeat("a", 122) ++ "é" ++ string_repeat("b", 76)
+  end
+
   fn race_spawn(s, k, acc) do
     if k >= 8 do acc
     else race_spawn(s, k + 1, Cons(Authority.must(Task.async(fn () -> WebSocket.abort(s, 1013, "race"))), acc))
@@ -123,6 +133,12 @@ mod WsAbort do
       with_sock(conn, fn s -> "first=" ++ b2s(WebSocket.abort(s, code_of("1005"), "reserved")))
     (:get, Cons("abort4000", Nil)) ->
       with_sock(conn, fn s -> "first=" ++ b2s(WebSocket.abort(s, code_of("4000"), "app")))
+    (:get, Cons("closelong", Nil)) ->
+      with_sock(conn, fn s ->
+        WebSocket.close(s, code_of("1005"), long_reason())
+        "len=" ++ int_to_string(string_byte_length(long_reason())))
+    (:get, Cons("abortlong", Nil)) ->
+      with_sock(conn, fn s -> "first=" ++ b2s(WebSocket.abort(s, code_of("1005"), long_reason())))
     (:get, Cons("race", Nil)) ->
       with_sock(conn, fn s -> "won=" ++ int_to_string(count_won(race_spawn(s, 0, Nil), 0)))
     (:get, Cons("ended", Nil)) -> do

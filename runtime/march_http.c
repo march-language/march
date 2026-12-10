@@ -3914,6 +3914,29 @@ static void ws_sendq_unref(ws_sendq_t *q) {
     free(q);
 }
 
+/* A close code an endpoint may send (RFC 6455 7.4): 1000-1003, 1007-1014,
+ * 3000-4999.  WebSocket.abort's and WebSocket.close's refinements already
+ * require one; this is the backstop for a value that reached the runtime
+ * anyway (1004/1005/1006/1015 are reserved and must never be sent): it
+ * becomes 1011, internal error. */
+static uint16_t ws_abort_close_code(int64_t code) {
+    if ((code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) ||
+        (code >= 3000 && code <= 4999))
+        return (uint16_t)code;
+    return 1011;
+}
+
+/* The bytes of [r] a Close frame carries: at most 123 (a control frame's
+ * payload is at most 125, two of them the code), cut before a UTF-8
+ * sequence rather than through it (the reason must be valid UTF-8). */
+static size_t ws_close_reason_len(const march_string *r) {
+    size_t n = r ? (size_t)r->len : 0;
+    if (n <= 123) return n;
+    n = 123;
+    while (n > 0 && ((uint8_t)r->data[n] & 0xC0) == 0x80) n--;   /* a continuation byte */
+    return n;
+}
+
 static inline size_t ws_item_len(const ws_sendq_item *it) {
     if (it->ct) return it->ct_len;
     return (size_t)it->hdr_len + (it->s ? (size_t)it->s->len : 0);
@@ -3937,9 +3960,9 @@ static ws_sendq_item *ws_item_new(void *frame) {
         case 3: opcode = 0x0A; break;   /* Pong */
         case 4: {                       /* Close(Int, String): status + reason */
             opcode = 0x08;
-            int64_t code = *(int64_t *)((char *)frame + 16);
+            uint16_t code = ws_abort_close_code(*(int64_t *)((char *)frame + 16));
             march_string *reason = *(march_string **)((char *)frame + 24);
-            size_t rl = reason ? (size_t)reason->len : 0;
+            size_t rl = ws_close_reason_len(reason);
             s = (march_string *)march_string_alloc((int64_t)(2 + rl));
             s->data[0] = (char)((code >> 8) & 0xFF);
             s->data[1] = (char)(code & 0xFF);
@@ -4578,18 +4601,6 @@ int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
  *      is shut down or cancelled.
  *   4. The use ends; the server's own teardown closes the descriptor when
  *      the handler returns, exactly as for any other close. */
-/* A close code an endpoint may send (RFC 6455 7.4): 1000-1003, 1007-1014,
- * 3000-4999.  WebSocket.abort's refinement already requires one; this is
- * the backstop for a value that reached the runtime anyway (1004/1005/1006/
- * 1015 are reserved and must never be sent): it becomes 1011, internal
- * error. */
-static uint16_t ws_abort_close_code(int64_t code) {
-    if ((code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) ||
-        (code >= 3000 && code <= 4999))
-        return (uint16_t)code;
-    return 1011;
-}
-
 int64_t march_ws_abort(void *box, int64_t code, void *reason) {
     if (!box || !march_handle_close_hold(box)) return 0;
     int64_t v = MARCH_HANDLE_RAW(box);
@@ -4603,8 +4614,7 @@ int64_t march_ws_abort(void *box, int64_t code, void *reason) {
         ws_sendq_fail_locked(q);
         if (!was_closed && (q->tls ? empty : !partial)) {
             march_string *r = (march_string *)reason;
-            size_t rl = r ? (size_t)r->len : 0;
-            if (rl > 123) rl = 123;                 /* control frame payload <= 125 */
+            size_t rl = ws_close_reason_len(r);     /* control frame payload <= 125 */
             uint8_t buf[2 + 2 + 123];
             uint16_t c = ws_abort_close_code(code);
             buf[0] = 0x88;                           /* FIN + Close */
