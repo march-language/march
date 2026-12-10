@@ -4079,11 +4079,10 @@ static int ws_sendq_write(ws_sendq_t *q) {
         memset(&mh, 0, sizeof mh);
         mh.msg_iov = iov;
         mh.msg_iovlen = cnt;
-        sigset_t saved;
-        march_block_preempt(&saved);
+        /* Unmasked: MSG_DONTWAIT on an O_NONBLOCK fd cannot block
+         * (march_preempt.h, "Exempt"). */
         ssize_t n = sendmsg(q->fd, &mh, flags);
         int e = n < 0 ? march_errno_now() : 0;
-        march_unblock_preempt(&saved);
         if (n < 0) {
             if (e == EINTR) continue;
             if (e == EAGAIN || e == EWOULDBLOCK) return 0;
@@ -4603,12 +4602,8 @@ int64_t march_ws_abort(void *box, int64_t code, void *reason) {
                 out = ct;
             }
             ssize_t w = -1;
-            if (outn > 0) {
-                sigset_t saved;
-                march_block_preempt(&saved);
-                w = send(fd, out, outn, flags);
-                march_unblock_preempt(&saved);
-            }
+            /* Unmasked: MSG_DONTWAIT cannot block (march_preempt.h, "Exempt"). */
+            if (outn > 0) w = send(fd, out, outn, flags);
             /* wss://: a Close record not written whole is a cut record;
              * march_ws_tls_teardown must send nothing after it. */
             if (q->tls && (w < 0 || (size_t)w != outn)) q->tls_dirty = 1;
