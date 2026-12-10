@@ -1998,7 +1998,7 @@ and call_named (s : st) (c : ctx) (n : Ast.name) (key : string) (args : Ast.expr
   (* An open or lookup may return a table populated elsewhere. A concrete
      element type does not determine the capture set of those values. *)
   (match key with
-   | "Vault.open" | "Vault.whereis" | "Vault.ns_get"
+   | "Vault.open" | "Vault.whereis" | "Vault.ns_get" | "Vault.reserved_open" | "Vault.reserved_whereis"
      when List.exists (fun (_, body) -> Typecheck_builtins.span_is_stdlib (span_of_expr body))
             (bodies_of s key) ->
      builtin_flows s c [] sp join

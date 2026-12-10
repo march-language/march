@@ -281,7 +281,21 @@ let test_vault_invariant () =
       "  fn lookup() do\n    let existing : Vault(String -> Unit) = Authority.must(Vault.open(\"capt_existing\"))\n    let found = Vault.get(existing, \"a\")\n    found\n  end"
   in
   Alcotest.(check bool) "a named open may return closures with unknown captures" true
-    (contains (let_ty lookup "found") "String -> () needs ?")
+    (contains (let_ty lookup "found") "String -> () needs ?");
+  (* The stdlib's own opens too.  User code may not name them (the report is
+     printed all the same), so the exit code is not checked. *)
+  List.iter
+    (fun (call, unwrap) ->
+       let _, out =
+         march ~flags:"--dump-captures"
+           (Printf.sprintf
+              "  fn lookup() do\n    let existing : Vault(String -> Unit) = %s\n    let found = Vault.get(existing, \"a\")\n    found\n  end\n  fn main() do () end"
+              (if unwrap then Printf.sprintf "Option.unwrap(Authority.must(%s(\"t\")))" call
+               else Printf.sprintf "Authority.must(%s(\"t\"))" call))
+       in
+       Alcotest.(check bool) (call ^ " may return closures with unknown captures") true
+         (contains (let_ty ("", String.split_on_char '\n' out) "found") "String -> () needs ?"))
+    [ ("Vault.reserved_open", false); ("Vault.reserved_whereis", true) ]
 
 let test_toplevel_restrict_not_narrowed () =
   (* Found by the soundness oracle (restrict_module_level_closure_captures_nothing):
