@@ -3567,7 +3567,10 @@ static void ws_keepalive_apply(int fd) {
  * The box also owns the socket's send queue (ws_sendq_t), ws:// and wss://
  * alike; a wss:// queue holds a reference to the TLS session [v] names
  * (none if the session is gone already: the queue then starts closed). */
+static void ws_box_spare_free(void *spare);
 void *march_ws_sock_new(int64_t v, void **box_out) {
+    /* Before any box holds a queue, so no destructor can miss it. */
+    march_handle_set_spare_free(ws_box_spare_free);
     void *box = march_handle_new(MARCH_HANDLE_TCP_BORROWED, v, 1);  /* aux 1: borrowed (Socket.borrow) */
     ws_keepalive_apply(WS_FD(v));   /* ws:// and wss://, every upgrade path */
     if (WS_GEN(v) == 0) {
@@ -3595,7 +3598,7 @@ void march_ws_sock_done(void *box) {
         /* Drained: nothing is in flight, so the box's reference goes now.
          * Not drained: a stranded use may still reach the queue through the
          * box, so the box keeps its reference and its destructor drops it
-         * (march_ws_box_spare_free) once the last box reference -- which
+         * (ws_box_spare_free) once the last box reference -- which
          * every use holds -- is gone. */
         if (drained) WS_BOX_SENDQ(box) = NULL;
         ws_sendq_teardown(q);
@@ -3791,7 +3794,7 @@ static int ws_send_bufs(int64_t v, const void *a, size_t al, const void *b, size
  * touching the socket. march_ws_sock_done then drops every queued frame
  * (decref'ing its string, waking any waiter) and the box's reference --
  * or, when its drain timed out (a use stranded in flight), leaves that
- * reference to the box's destructor (march_ws_box_spare_free).
+ * reference to the box's destructor (ws_box_spare_free).
  *
  * wss:// uses the same queue, with the same cap, flusher, waiters,
  * teardown and abort, but its items are TLS records, not header + payload:
@@ -4244,7 +4247,7 @@ static void ws_sendq_teardown(ws_sendq_t *q) {
  * own, or the entered stack's for a use a panic stranded). Drop the box's
  * queue reference; a flusher still running holds its own, so the queue is
  * freed by whichever of the two goes last. */
-void march_ws_box_spare_free(void *spare) {
+static void ws_box_spare_free(void *spare) {
     ws_sendq_unref((ws_sendq_t *)spare);
 }
 

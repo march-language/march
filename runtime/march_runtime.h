@@ -420,7 +420,7 @@ void march_clo_frame_enter(void *clo);
  *   [rc][tag=MARCH_HANDLE_TAG][pad=kind][raw@16][aux@24][state@32][spare@40]
  * spare (MARCH_HANDLE_SPARE) is zeroed by march_handle_new and otherwise
  * unused by march_handle.c, except that the destructor of a TCP_BORROWED box
- * whose spare is set hands it to march_ws_box_spare_free; a ws:// WsSocket's
+ * whose spare is set hands it to march_handle_set_spare_free's fn; a ws:// WsSocket's
  * TCP_BORROWED box keeps its send queue there (march_http.c, WS_BOX_SENDQ).
  * state (an _Atomic int64): bit 0 closed, bit 1 released, bits 2.. the
  * in-flight count.  A use brackets the raw descriptor with enter/leave; the
@@ -490,9 +490,9 @@ int64_t march_handle_kind(void *h);
 const char *march_handle_kind_name(int64_t kind);
 /* Releases the descriptor unless already released (march_run_resource_dtor). */
 void    march_handle_dtor(void *h);
-/* march_http.c: drop a TCP_BORROWED box's spare (its ws:// send queue
- * reference) when the box dies.  Weak in march_handle.c. */
-void    march_ws_box_spare_free(void *spare);
+/* Register what frees a TCP_BORROWED box's spare when the box dies
+ * (march_http.c: the box's reference to its WebSocket send queue). */
+void    march_handle_set_spare_free(void (*fn)(void *spare));
 /* Per-kind release for the kinds whose closer lives in an optional runtime
  * file (march_udp.c, march_tls.c register theirs from a constructor, so the
  * box itself stays a core file).  An unregistered UDP release is close(raw). */

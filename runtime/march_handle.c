@@ -59,8 +59,6 @@
 #pragma weak march_sched_park_self_until
 #pragma weak march_now_ms
 #pragma weak march_sched_auth_state
-/* march_http.c: a TCP_BORROWED box's spare (a ws:// send queue). */
-#pragma weak march_ws_box_spare_free
 
 /* The descriptor a box of [kind] owns and can cancel waits on, or -1. */
 static inline int64_t owned_fd(int64_t kind, int64_t raw, int64_t aux) {
@@ -94,6 +92,15 @@ static void (*_Atomic g_releasers[MARCH_HANDLE_MAX_KIND + 1])(int64_t raw, int64
 void march_handle_set_releaser(int64_t kind, void (*fn)(int64_t raw, int64_t aux)) {
     if (kind < 1 || kind > MARCH_HANDLE_MAX_KIND) return;
     atomic_store_explicit(&g_releasers[kind], fn, memory_order_release);
+}
+
+/* Frees a TCP_BORROWED box's spare. Registered by march_http.c rather than
+ * referenced as a weak symbol: harnesses link this file without march_http.c,
+ * and ld64 rejects an undefined symbol even under #pragma weak. */
+static void (*_Atomic g_spare_free)(void *spare);
+
+void march_handle_set_spare_free(void (*fn)(void *spare)) {
+    atomic_store_explicit(&g_spare_free, fn, memory_order_release);
 }
 
 static inline int32_t h_kind(void *h)        { return ((march_hdr *)h)->pad; }
@@ -520,7 +527,8 @@ void march_handle_dtor(void *h) {
     void *spare = MARCH_HANDLE_SPARE(h);
     if (spare && h_kind(h) == MARCH_HANDLE_TCP_BORROWED) {
         MARCH_HANDLE_SPARE(h) = NULL;
-        if (march_ws_box_spare_free) march_ws_box_spare_free(spare);
+        void (*spare_free)(void *) = atomic_load_explicit(&g_spare_free, memory_order_acquire);
+        if (spare_free) spare_free(spare);
     }
     _Atomic int64_t *st = h_state(h);
     int64_t s = atomic_load_explicit(st, memory_order_acquire);

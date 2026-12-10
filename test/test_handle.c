@@ -506,19 +506,19 @@ static void test_drain_timeout_cancel_forgotten_on_accept(void) {
     close(nv[1]);
 }
 
-/* ── a TCP_BORROWED box's spare goes to march_ws_box_spare_free ────────
+/* ── a TCP_BORROWED box's spare goes to the registered freer ───────────
  * (final review I3(a)): a ws:// box keeps its send queue in the spare, and
- * when a drain timed out the box keeps that reference until it dies.  This
- * strong definition overrides march_handle.c's weak reference (march_http.c,
- * which defines the real one, is not in this link). */
+ * when a drain timed out the box keeps that reference until it dies.
+ * march_http.c, which registers the real one, is not in this link. */
 static atomic_int g_spare_frees;
 static void *g_spare_last;
-void march_ws_box_spare_free(void *spare) {
+static void count_spare_free(void *spare) {
     atomic_fetch_add(&g_spare_frees, 1);
     g_spare_last = spare;
 }
 static void test_borrowed_spare_freed_by_dtor(void) {
     static int token_a, token_b;
+    march_handle_set_spare_free(count_spare_free);
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { perror("socketpair"); exit(2); }
     /* A stranded use: the drain times out, the spare stays, and the
