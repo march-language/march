@@ -942,6 +942,8 @@ native_ws_abort: coverage audit (user + stdlib): 392 enforced, 0 inert (warned),
 native_ws_abort: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ws_green_echo: coverage audit (user + stdlib): 392 enforced, 0 inert (warned), 0 unenforced
 native_ws_green_echo: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_ws_keepalive: coverage audit (user + stdlib): 392 enforced, 0 inert (warned), 0 unenforced
+native_ws_keepalive: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ws_sendq: coverage audit (user + stdlib): 392 enforced, 0 inert (warned), 0 unenforced
 native_ws_sendq: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_zero_arg_closure_default: coverage audit (user + stdlib): 392 enforced, 0 inert (warned), 0 unenforced
