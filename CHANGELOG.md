@@ -50,8 +50,10 @@ git log is authoritative for exact commits.
   returns `true` for the call that closed the socket and `false` if it was already closed,
   so a broadcaster can evict a peer that fell behind (`send_queued` returned `false`)
   exactly once, with no bookkeeping. Safe concurrently with the socket's own handler and
-  with the server's teardown (it holds a use of the socket handle, so the descriptor stays
-  valid until it is done). `code` is refined to the close codes an endpoint may send
+  with the server's teardown: it holds a use of the socket handle, which the teardown
+  waits for (up to 2 s) before closing the descriptor, and it shuts the socket down only
+  while the teardown has not started, so even an abort stalled past that wait never touches
+  a descriptor number the server has closed and reused. `code` is refined to the close codes an endpoint may send
   (RFC 6455 7.4: 1000-1003, 1007-1014, 3000-4999); the runtime sends 1011 for anything
   else that reaches it. Test: `test/test_ws_abort.sh`.
 - **`WebSocket.send_queued(socket, frame) : Bool` sends without ever parking the caller.**

@@ -3859,6 +3859,7 @@ struct ws_sendq {
     size_t          queued_bytes;  /* unwritten bytes of every queued frame */
     int             flushing;      /* someone owns the write side */
     int             closed;        /* torn down or failed: queue nothing more */
+    int             torn_down;     /* ws_sendq_teardown ran: the server may close fd */
     int             tls;           /* a wss:// queue */
     int             tls_dirty;     /* wss://: records were dropped or cut */
     march_tls_session_t *sess;     /* wss://: one session reference, until teardown */
@@ -4189,6 +4190,10 @@ static void ws_tls_burn_close_notify(march_tls_session_t *s) {
 static void ws_sendq_teardown(ws_sendq_t *q) {
     pthread_mutex_lock(&q->mu);
     ws_sendq_fail_locked(q);
+    /* Every caller closes the fd after this returns, so from here on the
+     * number may belong to another connection: march_ws_abort checks this
+     * under q->mu before it shuts the fd down or cancels its waits. */
+    q->torn_down = 1;
     /* wss://: the session reference goes now, drained or not (nothing
      * encrypts on a closed queue). If records were dropped or cut, burn the
      * close_notify here (encrypted, then discarded with any other pending
@@ -4564,9 +4569,13 @@ int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
  *      after which the peer could not decrypt the Close), encrypted under
  *      the queue mutex like any queued frame.  It is a best effort; a peer
  *      whose receive window is full does not get it.
- *   3. shutdown(SHUT_RDWR) + fd-wait cancel: a task parked in recv, select,
- *      or a flusher parked on writability wakes now (the same wake-up the
- *      drain uses).  The cancel is forgotten by the teardown's drain.
+ *   3. shutdown(SHUT_RDWR) + fd-wait cancel, still under the queue mutex
+ *      and only if the queue was not torn down yet: a task parked in recv,
+ *      select, or a flusher parked on writability wakes now (the same
+ *      wake-up the drain uses).  The cancel is forgotten by the teardown's
+ *      drain.  Torn down means the server's drain gave up waiting for this
+ *      call and the fd may be closed and its number reused: then nothing
+ *      is shut down or cancelled.
  *   4. The use ends; the server's own teardown closes the descriptor when
  *      the handler returns, exactly as for any other close. */
 /* A close code an endpoint may send (RFC 6455 7.4): 1000-1003, 1007-1014,
@@ -4630,9 +4639,20 @@ int64_t march_ws_abort(void *box, int64_t code, void *reason) {
             if (q->tls && (w < 0 || (size_t)w != outn)) q->tls_dirty = 1;
             free(ct);
         }
+        /* Still under q->mu, and only before the teardown: our held use
+         * normally keeps the descriptor open, but a drain that timed out on
+         * us (abort stalled past MARCH_BORROWED_DRAIN_MS) lets the server
+         * close it, and accept() may already have handed the number to an
+         * unrelated client. The teardown takes q->mu before that close, so
+         * here !torn_down means the fd is still this connection's. */
+        if (!q->torn_down && fd >= 0) {
+            (void)shutdown(fd, SHUT_RDWR);
+            march_handle_cancel_fd_waits(fd);
+        }
         pthread_mutex_unlock(&q->mu);
-    }
-    if (fd >= 0) {
+    } else if (fd >= 0) {
+        /* No queue (its allocation failed): nothing records the teardown,
+         * so this relies on the held use alone, as before. */
         (void)shutdown(fd, SHUT_RDWR);
         march_handle_cancel_fd_waits(fd);
     }
