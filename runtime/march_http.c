@@ -4124,6 +4124,19 @@ static void ws_sendq_hand_off(ws_sendq_t *q) {
  * When a use is stranded in flight ([drained] 0) it may still reach the
  * queue, so the box's reference is kept (the queue leaks, never freed
  * under a user). */
+/* Encrypt the session's close_notify and throw it away, with any other
+ * output it holds, so nothing more can be sent on it (the session lock is
+ * taken here). noinline, for its buffer: inlined, it would sit in
+ * march_ws_sock_done's frame while that parks in the box's drain. */
+__attribute__((noinline))
+static void ws_tls_burn_close_notify(march_tls_session_t *s) {
+    char junk[1024];
+    mts_lock(s);
+    mts_shutdown(s);
+    while (mts_take_out(s, junk, sizeof junk) > 0) { }
+    mts_unlock(s);
+}
+
 static void ws_sendq_teardown(ws_sendq_t *q, int drained) {
     pthread_mutex_lock(&q->mu);
     ws_sendq_fail_locked(q);
@@ -4133,13 +4146,7 @@ static void ws_sendq_teardown(ws_sendq_t *q, int drained) {
      * output) so march_ws_tls_teardown has nothing to send after them. */
     march_tls_session_t *s = q->sess;
     q->sess = NULL;
-    if (s && q->tls_dirty) {
-        char junk[4096];
-        mts_lock(s);
-        mts_shutdown(s);
-        while (mts_take_out(s, junk, sizeof junk) > 0) { }
-        mts_unlock(s);
-    }
+    if (s && q->tls_dirty) ws_tls_burn_close_notify(s);
     pthread_mutex_unlock(&q->mu);
     if (s) mts_free(s);
     if (drained) ws_sendq_unref(q);

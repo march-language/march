@@ -27,7 +27,7 @@
 # Needs python3 (ssl module) and the openssl CLI (a throwaway self-signed
 # certificate). Standalone (not a dune test), like test_ws_abort.sh:
 #   bash test/test_wss_sendq.sh
-#   WSQ_BIN=/path/to/prebuilt/server bash test/test_wss_sendq.sh   # e.g. a TSan build
+#   WSQ_BIN=/path/to/prebuilt/server WSQ_LOG=out.log bash test/test_wss_sendq.sh   # e.g. a TSan build
 #   WSQ_MODES="evloop" bash test/test_wss_sendq.sh                 # one mode
 set -e
 
@@ -46,6 +46,7 @@ ulimit -n 4096 2>/dev/null || true
 SERVER_PID=
 cleanup() {
   if [ -n "$SERVER_PID" ]; then kill -9 "$SERVER_PID" 2>/dev/null || true; fi
+  if [ -n "$WSQ_LOG" ]; then cat "$TMP"/server-*.log > "$WSQ_LOG" 2>/dev/null; fi   # sanitizer reports
   rm -rf "$TMP"
 }
 trap cleanup EXIT
