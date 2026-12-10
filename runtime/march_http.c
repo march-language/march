@@ -3440,7 +3440,8 @@ int64_t march_ws_sock_value(int fd, march_tls_session_t *s) {
 
 typedef struct ws_sendq ws_sendq_t;
 static ws_sendq_t *ws_sendq_new(int fd, void *box, int tls, march_tls_session_t *s);
-static void ws_sendq_teardown(ws_sendq_t *q, int drained);
+static void ws_sendq_teardown(ws_sendq_t *q);
+static void ws_sendq_unref(ws_sendq_t *q);
 
 /* The send queue a WsSocket's handle box owns, or NULL (a box that is not
  * a WsSocket's, or a queue that could not be allocated). It lives in the box's spare word
@@ -3589,8 +3590,14 @@ void march_ws_sock_done(void *box) {
     int drained = (int)march_handle_close_drain(box, MARCH_BORROWED_DRAIN_MS);
     ws_sendq_t *q = WS_BOX_SENDQ(box);
     if (q) {
+        /* Drained: nothing is in flight, so the box's reference goes now.
+         * Not drained: a stranded use may still reach the queue through the
+         * box, so the box keeps its reference and its destructor drops it
+         * (march_ws_box_spare_free) once the last box reference -- which
+         * every use holds -- is gone. */
         if (drained) WS_BOX_SENDQ(box) = NULL;
-        ws_sendq_teardown(q, drained);
+        ws_sendq_teardown(q);
+        if (drained) ws_sendq_unref(q);
     }
     march_decrc(box);
 }
@@ -3778,7 +3785,9 @@ static int ws_send_bufs(int64_t v, const void *a, size_t al, const void *b, size
  * makes its wait fail, it fails the queue and leaves. A task that only
  * starts after the close finds the box closed and fails the queue without
  * touching the socket. march_ws_sock_done then drops every queued frame
- * (decref'ing its string, waking any waiter) and the box's reference.
+ * (decref'ing its string, waking any waiter) and the box's reference --
+ * or, when its drain timed out (a use stranded in flight), leaves that
+ * reference to the box's destructor (march_ws_box_spare_free).
  *
  * wss:// uses the same queue, with the same cap, flusher, waiters,
  * teardown and abort, but its items are TLS records, not header + payload:
@@ -4171,10 +4180,9 @@ static void ws_tls_burn_close_notify(march_tls_session_t *s) {
 }
 
 /* march_ws_sock_done, after the box's drain: drop what is still queued.
- * When a use is stranded in flight ([drained] 0) it may still reach the
- * queue, so the box's reference is kept (the queue leaks, never freed
- * under a user). */
-static void ws_sendq_teardown(ws_sendq_t *q, int drained) {
+ * The box's reference is not dropped here (march_ws_sock_done drops it, or
+ * the box's destructor does when a use was stranded in flight). */
+static void ws_sendq_teardown(ws_sendq_t *q) {
     pthread_mutex_lock(&q->mu);
     ws_sendq_fail_locked(q);
     /* wss://: the session reference goes now, drained or not (nothing
@@ -4186,7 +4194,16 @@ static void ws_sendq_teardown(ws_sendq_t *q, int drained) {
     if (s && q->tls_dirty) ws_tls_burn_close_notify(s);
     pthread_mutex_unlock(&q->mu);
     if (s) mts_free(s);
-    if (drained) ws_sendq_unref(q);
+}
+
+/* march_handle_dtor, for a TCP_BORROWED box whose spare is still set: the
+ * box's last reference is gone, so no use can reach the queue through it
+ * any more (every use holds a box reference: the WsSocket's, a flusher's
+ * own, or the entered stack's for a use a panic stranded). Drop the box's
+ * queue reference; a flusher still running holds its own, so the queue is
+ * freed by whichever of the two goes last. */
+void march_ws_box_spare_free(void *spare) {
+    ws_sendq_unref((ws_sendq_t *)spare);
 }
 
 /* No queue (none could be made): write the frame directly on ws://. A

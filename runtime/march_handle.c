@@ -59,6 +59,8 @@
 #pragma weak march_sched_park_self_until
 #pragma weak march_now_ms
 #pragma weak march_sched_auth_state
+/* march_http.c: a TCP_BORROWED box's spare (a ws:// send queue). */
+#pragma weak march_ws_box_spare_free
 
 /* The descriptor a box of [kind] owns and can cancel waits on, or -1. */
 static inline int64_t owned_fd(int64_t kind, int64_t raw, int64_t aux) {
@@ -502,6 +504,13 @@ int64_t march_handle_kind(void *h) {
  * with a stranded in-flight count (a panic between enter and leave) is still
  * released: nobody is left to use the descriptor. */
 void march_handle_dtor(void *h) {
+    /* The spare's owner (march_http.c) keeps a reference there; drop it
+     * whether or not the descriptor was released already. */
+    void *spare = MARCH_HANDLE_SPARE(h);
+    if (spare && h_kind(h) == MARCH_HANDLE_TCP_BORROWED) {
+        MARCH_HANDLE_SPARE(h) = NULL;
+        if (march_ws_box_spare_free) march_ws_box_spare_free(spare);
+    }
     _Atomic int64_t *st = h_state(h);
     int64_t s = atomic_load_explicit(st, memory_order_acquire);
     for (;;) {
