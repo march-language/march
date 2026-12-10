@@ -1,0 +1,74 @@
+-- test/native/ws_keepalive.march
+--
+-- Server for test/test_ws_keepalive.sh: TCP keepalive on upgraded
+-- WebSockets (runtime/march_http.c, ws_keepalive_apply;
+-- MARCH_WS_KEEPALIVE_IDLE / _INTERVAL / _COUNT).
+--
+--   /ws        a WebSocket: registered under a new id i, which is sent as the
+--              first frame "id:<i>"; then the handler blocks in recv until a
+--              Close and records that it ended and the Close code it got (a
+--              peer the kernel gave up on reads as Close(1001)).
+--   /ended?i   HTTP: "ended=<0|1> code=<close code the handler's recv saw>".
+--   /ok        HTTP 200 "ok" (the server still serves).
+--
+-- Not a self-checking fixture: it is a server, run by the shell test.
+
+mod WsKeepalive do
+  needs IO.Console
+  needs IO.NetListen
+  needs IO.WebSocket
+  needs IO.Mut
+  needs IO.Process
+
+  fn ints() : Vault(Int) do
+    Authority.must(Vault.open("wsk_ints"))
+  end
+
+  @[diverges] fn wait_close(socket) : Int do
+    match WebSocket.recv(socket) do
+    Close(code, _) -> code
+    _ -> wait_close(socket)
+    end
+  end
+
+  fn on_ws(socket) do
+    let i = Vault.incr(ints(), "n", 1)
+    let k = int_to_string(i)
+    WebSocket.send_frame(socket, TextFrame("id:" ++ k))
+    let code = wait_close(socket)
+    Vault.set(ints(), "code:" ++ k, code)
+    Vault.set(ints(), "ended:" ++ k, 1)
+  end
+
+  fn router(conn) do
+    match (HttpServer.method(conn), HttpServer.path_info(conn)) do
+    (:get, Cons("ws", Nil)) -> WebSocket.upgrade(conn, fn s -> on_ws(s))
+    (:get, Cons("ended", Nil)) -> do
+      let k = HttpServer.query_string(conn)
+      conn |> HttpServer.text(200, "ended=" ++ int_to_string(Vault.get_or(ints(), "ended:" ++ k, 0))
+        ++ " code=" ++ int_to_string(Vault.get_or(ints(), "code:" ++ k, 0)))
+    end
+    (:get, Cons("ok", Nil)) -> conn |> HttpServer.text(200, "ok")
+    (:get, Nil) -> conn |> HttpServer.text(200, "ok")
+    _ -> conn |> HttpServer.text(404, "Not Found")
+    end
+  end
+
+  fn port() : Int do
+    match Authority.must(Process.env("WSK_PORT")) do
+    Some(s) ->
+      match string_to_int(s) do
+      Some(p) -> p
+      None -> 9896
+      end
+    None -> 9896
+    end
+  end
+
+  fn main() do
+    Authority.must(HttpServer.new(port())
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+
+end

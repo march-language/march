@@ -896,6 +896,19 @@ jobs:
           eval $(opam env)
           dune build @demo/demo
 
+      # WebSocket dead-peer detection (runtime TCP keepalive): drops a client's
+      # packets with `sudo iptables` and checks the handler's recv returns
+      # Close(1001), plus the IDLE=0 / invalid-value / OS-thread / plain-HTTP
+      # cases, read off `ss`. Needs Linux and root, so it is not in runtest
+      # (it skips without them; WSK_REQUIRE=1 makes that a failure here).
+      # Here because this job already has the compiler built; ~30 s.
+      - name: WebSocket keepalive (test/test_ws_keepalive.sh)
+        timeout-minutes: 5
+        run: |
+          eval $(opam env)
+          dune build bin/main.exe
+          WSK_REQUIRE=1 bash test/test_ws_keepalive.sh
+
   # AddressSanitizer sweep over three corpora on this runner.
   # sanitize.sh covers every specs/lang/golden/*.march; a curated by-name list of
   # test/native/*.march SIMD / NativeArray-narrow-width / array-backed-Bytes and
