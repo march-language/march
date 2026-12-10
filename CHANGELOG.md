@@ -229,6 +229,10 @@ git log is authoritative for exact commits.
   `main`'s grant reported a false chain through `show`. The Prelude no longer calls a name
   you may shadow, the check that rejects a shadowed name the Prelude does call now also
   looks inside its `impl` blocks, and your function keeps its own capability row.
+- **The compiled capability ceiling charges a function passed as a value.** A nested module
+  that handed a capability-bearing stdlib function out as a value (`apply1(File.read, p)`)
+  built under the ceiling, although the same call wrapped in a lambda was refused, and
+  `--check` refused it too. The module passing the function now answers for its authority.
 - **A `try_finally` re-raise can no longer swallow, or double, a crash report on another scheduler thread.** The "this re-raise was already reported" flag was process-wide, so a genuine unhandled panic on one thread could read the flag a re-raise on another had just set (its crash observers were never told), and that re-raise, finding the flag clear, could be reported a second time. The flag is now thread-local. Test: `test/native/diagnostics_reraise_concurrent.march`.
 - **`Logger.format_json` writes valid JSON for every string.** It escaped only `\\`, `"`,
   `\n`, `\r` and `\t`, so any other control byte (a BEL in a message, say) went out raw. It

@@ -1161,9 +1161,37 @@ let test_prelude_named_fn_still_charged_when_reached () =
   rejects_at_typecheck "a reached user `map` still reaches IO.FileRead"
     ~expect:"main \xe2\x86\x92 map" (prelude_name_src ~call:"map()")
 
+(* A stdlib function passed as a VALUE is charged to the module that passes
+   it, as a lambda wrapping the same call already was
+   (specs/progress/2026-11-17-ocap-tir-ceiling-misses-function-values.md). *)
+let test_stdlib_fn_value_charged () =
+  rejects_naming "a stdlib function passed as a value"
+    ~expect:"Module `Inner` uses `IO.FileRead` but does not declare `needs IO.FileRead`"
+    {|
+mod CeilValue do
+  needs IO.Console
+  needs IO.FileRead
+  mod Inner do
+    needs IO.Console
+    fn apply1(f : (String) -> a needs c, p : String) : a needs c do f(p) end
+    fn go() : () do
+      match Authority.must(apply1(File.read, "/etc/hosts")) do
+        Ok(_)  -> Authority.ignore(println("ok"))
+        Err(_) -> Authority.ignore(println("e"))
+      end
+    end
+  end
+  fn main() : () needs IO.Console, IO.FileRead do
+    Inner.go()
+  end
+end
+|}
+
 let tests =
   unit_tests
   @ [
+      Alcotest.test_case "stdlib function passed as a value is charged" `Slow
+        test_stdlib_fn_value_charged;
       Alcotest.test_case "Prelude-named user fn is not charged to println" `Slow
         test_prelude_named_fn_not_charged_to_println;
       Alcotest.test_case "Prelude-named user fn is still charged when reached" `Slow
