@@ -4256,13 +4256,23 @@ static int ws_item_send_direct(int64_t v, ws_sendq_item *it) {
  * muted the session (its stream was cut: nothing may follow). Runs after
  * march_ws_sock_done (see "WebSocket I/O over TLS"). The session is freed
  * when its last reference goes. A plain connection is just closed. */
+/* Wait about a millisecond: park a green thread (march_sleep_ms), sleep an
+ * OS thread. march_sleep_ms alone is no wait off the scheduler -- its park
+ * returns at once, so a MARCH_WS_OS_THREADS=1 handler spun a core for up
+ * to 5 s in the loop below. */
+static void ws_pause_1ms(void) {
+    if (march_sched_current()) { march_sleep_ms(1); return; }
+    struct timespec ts = { 0, 1000000 };
+    (void)nanosleep(&ts, NULL);
+}
+
 void march_ws_tls_teardown(int fd, march_tls_session_t *s) {
     if (s) {
         mts_registry_take(fd);
         mts_ws_close(s);
         if (mts_ws_fd_busy(s)) {
             shutdown(fd, SHUT_RDWR);
-            for (int i = 0; i < 5000 && mts_ws_fd_busy(s); i++) march_sleep_ms(1);
+            for (int i = 0; i < 5000 && mts_ws_fd_busy(s); i++) ws_pause_1ms();
         } else if (!mts_ws_muted(s)) {
             mts_shutdown(s);                    /* best-effort close_notify */
             char out[4096];
