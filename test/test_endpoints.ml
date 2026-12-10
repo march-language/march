@@ -1916,8 +1916,7 @@ let cli_role_grant_violation =
    where the callbacks sit now that the grant's parameters come before them:
    a walk that looked one place early would take `host` for `start` and find
    nothing.  `offer_work_` and `offer_work_hosted_`, which only a topology
-   app's generated `main` calls, are not walked:
-   specs/todos/2026-11-05-topology-role-grant-unenforced.md. *)
+   app's generated `main` calls, are pinned in test_topology_flag.ml. *)
 let cli_role_grant_cluster_fronts =
   Alcotest.test_case "CLI: the grant is checked at the cluster fronts, hosted ones included" `Slow
     (fun () ->
