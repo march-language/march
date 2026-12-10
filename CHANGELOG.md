@@ -111,6 +111,8 @@ git log is authoritative for exact commits.
   the dispatch type the type checker solved for the interface's type variable, and when
   that type is not known it counts every impl of the method in the package. A program
   that passed before may now get `dep_grant_exceeded`.
+  That includes a generic function only ever called on your own types: annotate its
+  parameter (`fn go(x : Mine)`), as the error's hint says.
 - **Fewer allocations per HTTP request.** The runtime builds each request's `Conn`
   with shared, never-freed `Nil`, `""` and `NoUpgrade` values and shares the strings for
   common header names (`Host`, `Accept`, …, exact spelling only), instead of allocating them

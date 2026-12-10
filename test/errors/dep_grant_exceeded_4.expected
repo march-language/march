@@ -7,7 +7,7 @@ exit: 1
                       ^^^^
 
     granted at forge.toml:3
-    hint: widen the grant in forge.toml, or stop calling `peek`
+    hint: the type `peek` is called on is not known here, so every impl of `peek` counts; annotate it if it is never one of `cpid`'s types, or widen the grant in forge.toml
     run `march --explain dep_grant_exceeded`
 
 

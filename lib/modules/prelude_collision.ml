@@ -173,19 +173,20 @@ and union_all (sets : StrSet.t list) : StrSet.t =
     to shadow" set — a strict subset of [prelude_decls]'s own names plus
     whatever builtins Prelude happens to call. *)
 let internally_referenced_names (prelude_decls : decl list) : StrSet.t =
-  let of_fn_bodies =
-    StrMap.fold
-      (fun _name (site, bodies) acc ->
-         let param_bound = StrSet.empty in
-         ignore site;
-         List.fold_left (fun acc body -> StrSet.union acc (free_names param_bound body))
-           acc bodies)
-      (top_level_fn_sites prelude_decls) StrSet.empty
-  in
-  (* An [impl] method body is Prelude's own code too: [impl Show(List)]
-     calling a bare [map] made a user's top-level [map] replace it there
-     (a compiled SIGSEGV; specs/progress/2026-11-21-cap-row-key-collides-
-     with-prelude-fn.md). *)
+  StrMap.fold
+    (fun _name (site, bodies) acc ->
+       let param_bound = StrSet.empty in
+       ignore site;
+       List.fold_left (fun acc body -> StrSet.union acc (free_names param_bound body))
+         acc bodies)
+    (top_level_fn_sites prelude_decls) StrSet.empty
+
+(** Names Prelude's own [impl] method bodies reference bare: [impl Show(List)]
+    calling a bare [map] made a user's top-level [map] replace it there
+    (a compiled SIGSEGV; specs/progress/2026-11-21-cap-row-key-collides-
+    with-prelude-fn.md).  Dangerous only for a Prelude FUNCTION: a builtin
+    an impl body calls is not replaced by a user's function of that name. *)
+let impl_referenced_names (prelude_decls : decl list) : StrSet.t =
   List.fold_left
     (fun acc d ->
        match d with
@@ -197,7 +198,7 @@ let internally_referenced_names (prelude_decls : decl list) : StrSet.t =
                 acc def.fn_clauses)
            acc impl.impl_methods
        | _ -> acc)
-    of_fn_bodies prelude_decls
+    StrSet.empty prelude_decls
 
 let report_collision errors ~name ~span ~reason =
   March_errors.Errors.error ~code:March_errors.Errors.Code.prelude_collision errors ~span
@@ -225,6 +226,7 @@ let check ~(prelude_decls : decl list) ~(ordinary_builtin_names : string list)
     ~(iface_method_arities : (string * int) list) ~(entry_decls : decl list)
     (errors : March_errors.Errors.ctx) : unit =
   let dangerous = internally_referenced_names prelude_decls in
+  let impl_dangerous = impl_referenced_names prelude_decls in
   let prelude_sites = top_level_fn_sites prelude_decls in
   let builtin_set =
     List.fold_left (fun s n -> StrSet.add n s) StrSet.empty ordinary_builtin_names in
@@ -232,7 +234,8 @@ let check ~(prelude_decls : decl list) ~(ordinary_builtin_names : string list)
     List.fold_left (fun m (n, a) -> StrMap.add n a m) StrMap.empty iface_method_arities in
   StrMap.iter
     (fun name (site, _bodies) ->
-       if StrMap.mem name prelude_sites && StrSet.mem name dangerous then
+       if StrMap.mem name prelude_sites
+          && (StrSet.mem name dangerous || StrSet.mem name impl_dangerous) then
          report_collision errors ~name ~span:site.fs_span
            ~reason:"a name the March standard library relies on internally"
        else if StrSet.mem name builtin_set && StrSet.mem name dangerous then

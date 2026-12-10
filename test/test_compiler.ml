@@ -167,6 +167,25 @@ let test_prelude_collision_scans_impl_bodies () =
   Alcotest.(check bool) "a name an impl body calls is a collision" true
     (March_errors.Errors.has_errors errors)
 
+(* A BUILTIN an impl body calls is not replaced there by a user's function of
+   that name, so the name is the user's to take. *)
+let test_prelude_collision_impl_builtin_is_free () =
+  let prelude = unwrap_decls {|mod Prelude do
+    impl Show(List(a)) when Show(a) do
+      fn show(xs) do string_join(xs, ", ") end
+    end
+  end|} in
+  let entry = unwrap_decls {|mod Shadow do
+    fn string_join(a, b, c) do a end
+    fn main() do () end
+  end|} in
+  let errors = March_errors.Errors.create () in
+  March_modules.Prelude_collision.check ~prelude_decls:prelude
+    ~ordinary_builtin_names:["string_join"] ~iface_method_arities:[("show", 1)]
+    ~entry_decls:entry errors;
+  Alcotest.(check bool) "a builtin only an impl body calls is not a collision" false
+    (March_errors.Errors.has_errors errors)
+
 let test_prelude_collision_names_the_colliding_identifier () =
   let prelude = unwrap_decls {|mod Prelude do
     fn print(x) do () end
@@ -20745,6 +20764,8 @@ let compiler_suites =
             test_prelude_collision_detects_shared_fn_name;
           Alcotest.test_case "prelude collision: impl bodies are scanned" `Quick
             test_prelude_collision_scans_impl_bodies;
+          Alcotest.test_case "prelude collision: a builtin an impl calls is free" `Quick
+            test_prelude_collision_impl_builtin_is_free;
           Alcotest.test_case "names the colliding identifier" `Quick
             test_prelude_collision_names_the_colliding_identifier;
           Alcotest.test_case "silent when no name is shared" `Quick

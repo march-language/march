@@ -645,7 +645,19 @@ let test_dispatch_type_from_interface () =
         (check_in ~libs:[ l; t ] d (app "announce_value"));
       expect_fail "second-position dispatch reaches the package impl" ~code:"dep_grant_exceeded"
         ~mentions:[ "`tag` in `impl Tag(Label)` needs `IO.Console`" ]
-        (check_in ~libs:[ l; t ] d (app "tag_second")))
+        (check_in ~libs:[ l; t ] d (app "tag_second"));
+      (* A call whose type is not known counts every impl, so it can refuse
+         a program that only uses its own; the hint is the way out. *)
+      expect_fail "a generic call only ever made on the app's type" ~code:"dep_grant_exceeded"
+        ~mentions:[ "type `announce` is called on is not known here"; "annotate" ]
+        (check_in ~libs:[ l; t ] d (app "generic_mine"));
+      expect_pass "the same call, annotated as the hint says"
+        (check_in ~libs:[ l; t ] d (app "generic_mine_annotated"));
+      let r = dep "render" in
+      let d = project ~grants:[ ("render", r, "()") ] () in
+      expect_fail "a generic call of a builtin-named method" ~code:"dep_grant_exceeded"
+        ~mentions:[ "`to_string` in `impl Render(Pane)` needs `IO.Console`" ]
+        (check_in ~libs:[ r ] d (app "render_generic")))
 
 (* Fix round 2: a call reaches a package's impl only when it is on the
    package's type.  The app's own interface whose method shares the name,

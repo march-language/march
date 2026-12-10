@@ -11674,12 +11674,10 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
        that holds the impls: no body, every edge into an impl), by method
        name.  The node is no use by itself.  A call of the method from
        outside the package is a use of ONE impl: the one for the type of the
-       call's first argument, as the type checker solved it.  When that type
-       is not known here (a type variable, a value use of the method) no
-       impl is counted: the run-time grant frame still holds the impl, which
-       keeps its frame unless proven (decision 7).  So an outside call of a
-       same-named method of another interface, or on another type, costs
-       the package nothing. *)
+       interface's type variable, as the type checker solved it.  When that
+       type is not known here (generic code) every impl counts.  An outside
+       call of a same-named method of another interface, or on another type,
+       costs the package nothing. *)
     let dispatch_nodes : (string, string * string) Hashtbl.t = Hashtbl.create 8 in
     let dispatch_keys : (string, unit) Hashtbl.t = Hashtbl.create 8 in
     List.iter (fun k ->
@@ -11696,6 +11694,8 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
       outside_keys;
     (* What the outside code wrote for a root, for the hint. *)
     let written : (string * Ast.span, string) Hashtbl.t = Hashtbl.create 8 in
+    (* The roots counted only because the use's type is not known. *)
+    let unknown_dispatch : (string * Ast.span, unit) Hashtbl.t = Hashtbl.create 8 in
     let short c = match String.rindex_opt c '.' with
       | Some i -> String.sub c (i + 1) (String.length c - i - 1) | None -> c in
     (* Each use of [w] in [owner]'s bodies, called or used as a value: the
@@ -11718,8 +11718,8 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
        type checker recorded at the use, whatever parameter it sits in, and
        for a value use too.  [`Other] when the use instantiated another
        interface's method of the same name (the app's own [Speak.announce]);
-       [`Any heads] when it instantiated no interface at all; [`Unknown] when the type is not a constructor (generic code) or
-       nothing was recorded. *)
+       [`Any heads] when it instantiated no interface at all; [`Unknown] when
+       the type is not a constructor (generic code) or nothing was recorded. *)
     let dispatch_head (sp : Ast.span) (iface : string) =
       match Hashtbl.find_opt env.inst_witnesses sp with
       | None -> `Unknown
@@ -11736,11 +11736,13 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                 | _ -> None)
               cs
           in
+          let rec strip t = match repr t with TLin (_, t) -> strip t | t -> t in
+          (* An impl is for a type with a name, so a function or tuple type
+             is no impl's; a type variable may be any of them. *)
           let heads () =
-            List.filter_map (fun t ->
-                let rec strip t = match repr t with TLin (_, t) -> strip t | t -> t in
-                match strip t with TCon (c, _) -> Some c | _ -> None)
-              tys
+            let ts = List.map strip tys in
+            if List.exists (function TVar _ -> true | _ -> false) ts then `Unknown
+            else `Any (List.filter_map (function TCon (c, _) -> Some c | _ -> None) ts)
           in
           match var_id with
           | None when List.exists (function CInterface _ -> true | _ -> false) cs -> `Other
@@ -11748,7 +11750,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
              something else (a builtin of the same name), which the run
              time may still dispatch to the interface.  Any of the
              instantiation's types may be the dispatch type. *)
-          | None -> `Any (heads ())
+          | None -> heads ()
           | Some None -> `Unknown
           | Some (Some id) ->
             let rec index i = function
@@ -11758,7 +11760,6 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
             match Option.bind (index 0 ids) (List.nth_opt tys) with
             | None -> `Unknown
             | Some t ->
-              let rec strip t = match repr t with TLin (_, t) -> strip t | t -> t in
               match strip t with
               | TCon (c, _) -> `Known c
               | _ -> `Unknown)
@@ -11820,8 +11821,9 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
             let nodes = List.filter (fun (_, p) -> pk <> Some p) nodes in
             (* Each use reaches the impl for its dispatch type.  When that
                type is not known (generic code), every package impl of the
-               method counts: sound, at the price of a false positive the
-               run-time frame would have refused anyway. *)
+               method counts.  That is sound, and it refuses a generic
+               function only ever called on other types, which would have run:
+               the hint says to annotate it. *)
             if nodes <> [] then
               List.iter (fun sp ->
                   List.iter (fun (d, p) ->
@@ -11830,7 +11832,9 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                           | Some (_, iface, Some ty) -> (
                             match dispatch_head sp iface with
                             | `Other -> ()
-                            | `Unknown -> push p t sp Ref_call w
+                            | `Unknown ->
+                              Hashtbl.replace unknown_dispatch (t, sp) ();
+                              push p t sp Ref_call w
                             | `Known c -> if impl_is_for t ty c then push p t sp Ref_call w
                             | `Any cs ->
                               if List.exists (impl_is_for t ty) cs then push p t sp Ref_call w)
@@ -11962,8 +11966,15 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
           [ "granted at " ^ at g;
             (match entry with
              | `Call (r, sp) ->
-               Printf.sprintf "hint: widen the grant in forge.toml, or stop calling `%s`"
-                 (match Hashtbl.find_opt written (r, sp) with Some w -> w | None -> shown r)
+               let w =
+                 match Hashtbl.find_opt written (r, sp) with Some w -> w | None -> shown r in
+               if Hashtbl.mem unknown_dispatch (r, sp) then
+                 Printf.sprintf
+                   "hint: the type `%s` is called on is not known here, so every impl of \
+                    `%s` counts; annotate it if it is never one of `%s`'s types, or widen \
+                    the grant in forge.toml" w w pkg
+               else
+                 Printf.sprintf "hint: widen the grant in forge.toml, or stop calling `%s`" w
              | `Binding q ->
                Printf.sprintf
                  "hint: widen the grant in forge.toml; `%s` is a module-level binding of \
