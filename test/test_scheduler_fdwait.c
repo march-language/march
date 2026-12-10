@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 #include <netdb.h>
 #include <stdlib.h>
+#include <errno.h>
 
 static int g_sv[2];
 static _Atomic int     g_result   = -99;
@@ -259,6 +260,23 @@ static void ponger(void *arg) {
     }
 }
 
+/* 10. march_sched_fdwait_cancel / _forget (final review I1): cancel is
+ * sticky until forgotten, wakes a parked waiter with ECANCELED, and is O(1)
+ * per fd (a per-fd flag table, not a scanned list). */
+static _Atomic int g_cx_rc    = -99;
+static _Atomic int g_cx_errno = 0;
+static void cancel_waiter(void *arg) {
+    (void)arg;
+    int r = march_sched_wait_fd(g_sv[0], 0, march_now_ms() + 5000);
+    atomic_store(&g_cx_errno, r == MARCH_FDWAIT_ERROR ? march_errno_now() : 0);
+    atomic_store(&g_cx_rc, r);
+}
+static void late_canceller(void *arg) {
+    (void)arg;
+    nap(60);
+    march_sched_fdwait_cancel(g_sv[0]);
+}
+
 int main(void) {
     alarm(30);
 
@@ -393,6 +411,53 @@ int main(void) {
            (long long)atomic_load(&g_pp_elapsed));
     assert(atomic_load(&g_pp_elapsed) < 100);
     close(g_pp[0]); close(g_pp[1]);
+
+    /* 10 */
+    fresh_pair();
+    /* Off the scheduler (the blocking path): set, test, forget. */
+    march_sched_fdwait_cancel(g_sv[0]);
+    march_sched_fdwait_cancel(g_sv[0]);              /* idempotent */
+    errno = 0;
+    assert(march_sched_wait_fd(g_sv[0], 0, march_now_ms() + 50) == MARCH_FDWAIT_ERROR);
+    assert(errno == ECANCELED);
+    assert(march_sched_wait_fd(g_sv[1], 0, march_now_ms() + 20) == MARCH_FDWAIT_TIMEOUT);
+    march_sched_fdwait_forget(g_sv[0]);
+    assert(march_sched_wait_fd(g_sv[0], 0, march_now_ms() + 20) == MARCH_FDWAIT_TIMEOUT);
+    march_sched_fdwait_forget(g_sv[0]);              /* forgetting twice is harmless */
+    /* A descriptor number far above the first chunk. */
+    march_sched_fdwait_cancel(300000);
+    errno = 0;
+    assert(march_sched_wait_fd(300000, 0, march_now_ms() + 50) == MARCH_FDWAIT_ERROR);
+    assert(errno == ECANCELED);
+    march_sched_fdwait_forget(300000);
+    /* A parked green waiter is woken by a cancel, with ECANCELED. */
+    march_sched_init();
+    march_sched_spawn(cancel_waiter, NULL);
+    march_sched_spawn(late_canceller, NULL);
+    march_sched_request_shutdown();
+    march_sched_run();
+    assert(atomic_load(&g_cx_rc) == MARCH_FDWAIT_ERROR);
+    assert(atomic_load(&g_cx_errno) == ECANCELED);
+    march_sched_fdwait_forget(g_sv[0]);
+    assert(march_sched_wait_fd(g_sv[0], 0, march_now_ms() + 20) == MARCH_FDWAIT_TIMEOUT);
+    close(g_sv[0]); close(g_sv[1]);
+    /* 50k cancels then 50k forgets (one broadcast's evictions).  The old
+     * scanned list took ~730 ms here on an Apple M-series laptop; the flag
+     * table takes ~1 ms.  The bound sits well over 100x the table's cost so
+     * a slow shared runner cannot flake it, and still under the list's. */
+    {
+        enum { NCX = 50000, BASE = 100000 };
+        int64_t t0 = march_now_ms();
+        for (int i = 0; i < NCX; i++) march_sched_fdwait_cancel(BASE + i);
+        for (int i = 0; i < NCX; i++) march_sched_fdwait_forget(BASE + i);
+        int64_t dt = march_now_ms() - t0;
+        printf("  fd-wait cancel: %d cancels + forgets in %lld ms\n", NCX, (long long)dt);
+        assert(dt < 250);
+        /* All forgotten: a wait on one of the numbers is not cancelled. */
+        errno = 0;
+        int r = march_sched_wait_fd(BASE + 7, 0, march_now_ms() + 20);
+        assert(!(r == MARCH_FDWAIT_ERROR && errno == ECANCELED));
+    }
 
     return 0;
 }

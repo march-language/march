@@ -119,8 +119,8 @@ void march_ws_wake_all(void) {
     pthread_mutex_lock(&g_ws_live_mu);
     /* shutdown(2) alone fires the fd's kqueue/epoll registration, so a
      * handler parked in march_sched_wait_fd wakes and its recv reads EOF.
-     * (Not march_sched_fdwait_cancel: its list is scanned linearly, and N
-     * entries would make this O(N^2).) */
+     * (Not march_sched_fdwait_cancel: its flag is sticky until a drain or
+     * accept forgets it, and wake_all closes nothing itself.) */
     for (ws_upgrade_arg_t *a = g_ws_live_head; a; a = a->live_next)
         (void)shutdown(a->fd, SHUT_RDWR);
     pthread_mutex_unlock(&g_ws_live_mu);
