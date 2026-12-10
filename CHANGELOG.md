@@ -98,6 +98,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **A dependency grant now judges every impl a call can reach.** A call of a granted
+  package's interface method from generic code (`fn go(x : a) : String when Announce(a)`),
+  a method passed as a value through a generic function, and a method whose dispatch type
+  is not its first parameter (`tag(1, label)`) reached the package's impl without
+  `--check` judging it; only the run-time grant frame stood behind it. The check now reads
+  the dispatch type the type checker solved for the interface's type variable, and when
+  that type is not known it counts every impl of the method in the package. A program
+  that passed before may now get `dep_grant_exceeded`.
 - **Fewer allocations per HTTP request.** The runtime builds each request's `Conn`
   with shared, never-freed `Nil`, `""` and `NoUpgrade` values and shares the strings for
   common header names (`Host`, `Accept`, …, exact spelling only), instead of allocating them
