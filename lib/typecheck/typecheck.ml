@@ -11930,9 +11930,10 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
         (* C code, package-wide (final review C1): every function of the
            package that reaches an `extern` (its own, or another package's
            or the stdlib's) needs `IO.Foreign` in the grant whether or not
-           the reach above sees it.  The reach under-approximates interface
-           dispatch (specs/todos/2026-11-23-grant-dispatch-type-first-arg-
-           only.md), and an extern refused at run time
+           the reach above sees it.  The reach counts every impl a use can
+           dispatch to (specs/progress/2026-11-23-grant-dispatch-type-first-
+           arg-only.md) but not C reached through another, ungranted
+           package's code, and an extern refused at run time
            ([Authority.foreign_guard]) is a panic, not a value, so what the
            package itself can reach is settled here; the run-time guard is
            the backstop for C reached through other code (an ungranted
