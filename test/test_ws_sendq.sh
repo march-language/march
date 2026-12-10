@@ -17,7 +17,9 @@
 #   (d) 8 tasks send to every socket at once (send_queued, some send_frame)
 #       while half the clients and the slow one disconnect under them: the
 #       server survives, and each surviving reader gets all 800 frames, each
-#       task's in that task's call order. Run it against a MARCH_SANITIZE=thread
+#       task's in that task's call order.
+#   (e) MARCH_WS_SENDQ_MAX is parsed strictly ("1MiB" means the default,
+#       "65536" means 64 KiB). Run it against a MARCH_SANITIZE=thread
 #       build (WSQ_BIN, WSQ_LOG) to race-check the queue.
 #
 # Standalone (not a dune test), like test_ws_disconnect.sh:
@@ -293,4 +295,52 @@ if [ $RC -ne 0 ]; then
   echo "--- server log ---"; tail -20 "$TMP/server.log"
   exit 1
 fi
+
+# (e) MARCH_WS_SENDQ_MAX is parsed strictly: "1MiB" is not a number of
+#     bytes, so the cap stays the 1 MiB default (it used to read as 1 byte);
+#     "65536" is 64 KiB. /fill's count also includes what the kernel's
+#     socket buffers absorb (the same for both runs, but platform-dependent),
+#     so compare the two: 1 MiB - 64 KiB is 240 frames of 4 KiB.
+kill -9 "$SERVER_PID" 2>/dev/null || true
+FILL_DEFAULT=; FILL_64K=
+for val in 1MiB 65536; do
+  MARCH_WS_SENDQ_MAX="$val" WSQ_PORT=$PORT "$BIN" >"$TMP/server-max.log" 2>&1 &
+  SERVER_PID=$!
+  disown "$SERVER_PID" 2>/dev/null || true
+  for _ in $(seq 1 40); do
+    if curl -s -m 2 -o /dev/null "http://127.0.0.1:$PORT/"; then break; fi
+    sleep 0.25
+  done
+  set +e
+  N=$(python3 - "$PORT" <<'PY'
+import base64, os, socket, sys, time, urllib.request
+port = int(sys.argv[1])
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+s.connect(("127.0.0.1", port))
+key = base64.b64encode(os.urandom(16)).decode()
+s.sendall((f"GET /slow HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+           f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+buf = b""
+while b"\r\n\r\n" not in buf:
+    buf += s.recv(4096)
+time.sleep(0.2)
+with urllib.request.urlopen(f"http://127.0.0.1:{port}/fill", timeout=30) as r:
+    d = dict(p.split("=", 1) for p in r.read().decode().split())
+print(int(d["accepted"]))
+PY
+)
+  set -e
+  kill -9 "$SERVER_PID" 2>/dev/null || true
+  echo "(e) MARCH_WS_SENDQ_MAX=$val: /fill accepted ${N:-?} 4 KiB frames"
+  if [ -z "$N" ]; then
+    echo "FAIL: (e) MARCH_WS_SENDQ_MAX=$val: /fill failed"; tail -20 "$TMP/server-max.log"; exit 1
+  fi
+  if [ "$val" = 1MiB ]; then FILL_DEFAULT=$N; else FILL_64K=$N; fi
+done
+DIFF=$(( FILL_DEFAULT - FILL_64K ))
+if [ "$DIFF" -lt 200 ] || [ "$DIFF" -gt 280 ]; then
+  echo "FAIL: (e) 1MiB accepted $DIFF frames more than 65536, want ~240 (1 MiB - 64 KiB)"; exit 1
+fi
+echo "(e) \"1MiB\" kept the 1 MiB default: $DIFF frames more than 65536 (want ~240)"
 echo "PASS: test_ws_sendq"

@@ -149,7 +149,9 @@ mod WebSocket do
   `true` when the frame was queued (and possibly already written), `false`
   when it was not: queuing it would put more than `MARCH_WS_SENDQ_MAX`
   bytes (default 1 MiB) behind a peer that is not reading, or the socket is
-  closed. The caller decides what to do with a refused frame, typically
+  closed. `MARCH_WS_SENDQ_MAX` is read once per process and must be a
+  positive whole number of bytes (`65536`, not `64k`); any other value means
+  the default. The caller decides what to do with a refused frame, typically
   closing a peer that has fallen that far behind.
 
   The frame's string is shared with the queue, not copied, so one frame

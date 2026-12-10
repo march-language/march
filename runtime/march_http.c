@@ -3865,14 +3865,24 @@ struct ws_sendq {
     march_tls_session_t *sess;     /* wss://: one session reference, until teardown */
 };
 
+/* MARCH_WS_SENDQ_MAX: the per-socket cap in bytes, read once. A positive
+ * whole number of bytes, nothing else: anything else ("1MiB", "64k", "",
+ * "0", "-1", an overflow) falls back to the default, 1 MiB, rather than
+ * being read as its leading digits ("1MiB" used to mean 1 byte). */
 static size_t ws_sendq_max(void) {
     static _Atomic size_t cached = 0;
     size_t m = atomic_load_explicit(&cached, memory_order_relaxed);
     if (m) return m;
     const char *e = getenv("MARCH_WS_SENDQ_MAX");
     char *end = NULL;
-    long long x = e ? strtoll(e, &end, 10) : 0;
-    m = (e && end != e && x > 0) ? (size_t)x : WS_SENDQ_DEFAULT_MAX;
+    long long x = 0;
+    int ok = 0;
+    if (e && *e) {
+        errno = 0;
+        x = strtoll(e, &end, 10);
+        ok = errno == 0 && end != e && *end == '\0' && x > 0;
+    }
+    m = ok ? (size_t)x : WS_SENDQ_DEFAULT_MAX;
     atomic_store_explicit(&cached, m, memory_order_relaxed);
     return m;
 }
