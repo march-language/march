@@ -19,6 +19,15 @@
 #   (5) Teardown with a full queue: a client that never read fills the queue
 #       (a flusher parked on the socket), then disconnects; the handler's
 #       recv returns within 2 s and the server goes on serving wss://.
+#   (6) Nothing after a cut: a client that never read fills the queue, then
+#       sends a Close (it can still write), so the handler returns and the
+#       server tears the socket down with records dropped or cut. The client
+#       then reads the raw TCP stream to its end and decrypts it: it must be
+#       a valid prefix of the TLS stream (frames, then at most a cut record).
+#       This catches a record sent after a gap at a record boundary (it
+#       fails to decrypt); bytes appended INSIDE a cut record (an alert
+#       after half a record) cannot be told apart on the wire, so that case
+#       is guarded by the runtime's mute flag, not by this test.
 #
 # Each server mode runs every case: the event loop and the thread pool, each
 # with green-thread handlers and with MARCH_WS_OS_THREADS=1 (OS-thread
@@ -301,6 +310,84 @@ if e5 is not True:
     FAIL.append(f"(5) echo after the teardown: {e5}")
 s.close()
 print(f"(5) fill {f}; handler recv returned {t and round(t, 3)} s after the close (code {code}); echo after: {e5}")
+
+# ── (6) no TLS bytes after a cut record ──────────────────────────────────
+raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+raw.settimeout(10)
+raw.connect(("127.0.0.1", port))
+inc, outg = ssl.MemoryBIO(), ssl.MemoryBIO()
+so = CTX.wrap_bio(inc, outg, server_hostname="localhost")
+def pump_out():
+    d = outg.read()
+    if d: raw.sendall(d)
+plain = bytearray()
+def pump_in(need):
+    """Read raw bytes until [need] plaintext bytes are buffered."""
+    while len(plain) < need:
+        try:
+            plain.extend(so.read(1 << 16)); continue
+        except ssl.SSLWantReadError:
+            pass
+        c = raw.recv(1 << 16)
+        if not c: raise EOFError("closed")
+        inc.write(c)
+while True:
+    try:
+        so.do_handshake(); break
+    except ssl.SSLWantReadError:
+        pump_out()
+        c = raw.recv(1 << 16)
+        if not c: raise SystemExit("(6) handshake: closed")
+        inc.write(c)
+pump_out()
+key = base64.b64encode(os.urandom(16)).decode()
+so.write((f"GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
+          f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+pump_out()
+while b"\r\n\r\n" not in plain:
+    pump_in(len(plain) + 1)
+head, _, rest = bytes(plain).partition(b"\r\n\r\n")
+plain[:] = rest
+pump_in(2)
+n = plain[1] & 0x7F
+pump_in(2 + n)
+i6 = bytes(plain[2:2 + n]).decode()[3:]
+del plain[:2 + n]
+try:
+    f6 = kv(get(f"/fill?{i6}", timeout=20))
+except Exception as e:
+    f6 = repr(e)
+so.write(masked(8, struct.pack(">H", 1000)))
+pump_out()
+t6, _ = wait_ended(i6, limit=2.0)
+got_raw, err6, eof6 = 0, None, False
+raw.settimeout(10)
+try:
+    while True:
+        c = raw.recv(1 << 16)
+        if not c:
+            eof6 = True; break
+        got_raw += len(c)
+        inc.write(c)
+        while True:
+            try:
+                plain.extend(so.read(1 << 16))
+            except ssl.SSLWantReadError:
+                break
+            if len(plain) > (1 << 20): del plain[:]
+except (ConnectionError, socket.timeout) as e:
+    eof6 = isinstance(e, ConnectionError)
+except ssl.SSLError as e:
+    err6 = repr(e)
+raw.close()
+if t6 is None:
+    FAIL.append(f"(6) the handler did not return within 2 s of the client's Close (fill {f6})")
+if err6:
+    FAIL.append(f"(6) the stream did not decrypt after the teardown: {err6} (bytes after a cut record?)")
+if not eof6 and not err6:
+    FAIL.append("(6) the stream did not end after the teardown")
+print(f"(6) fill {f6}; handler returned {t6 and round(t6, 3)} s after the Close; read {got_raw} raw bytes to the end; decrypt error: {err6}")
 
 try:
     alive = get("/") == "ok"

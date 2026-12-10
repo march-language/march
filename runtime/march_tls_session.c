@@ -24,6 +24,7 @@ struct march_tls_session {
     int   ws;            /* handed to a WebSocket handler */
     int   closed;        /* its server is closing it */
     int   fd_users;      /* WebSocket operations touching the fd right now */
+    int   muted;         /* nothing more may be sent: the stream was cut */
     char  err[256];
 };
 
@@ -223,6 +224,21 @@ void mts_ws_close(march_tls_session_t *s) {
     pthread_mutex_lock(&s->lock);
     s->closed = 1;
     pthread_mutex_unlock(&s->lock);
+}
+
+/* The WebSocket's send queue dropped or cut TLS records: the stream has a
+ * gap, so its server must send nothing more on it (no close_notify). */
+void mts_ws_mute(march_tls_session_t *s) {
+    pthread_mutex_lock(&s->lock);
+    s->muted = 1;
+    pthread_mutex_unlock(&s->lock);
+}
+
+int mts_ws_muted(march_tls_session_t *s) {
+    pthread_mutex_lock(&s->lock);
+    int m = s->muted;
+    pthread_mutex_unlock(&s->lock);
+    return m;
 }
 
 int mts_ws_fd_busy(march_tls_session_t *s) {

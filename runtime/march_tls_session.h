@@ -52,6 +52,8 @@ int  mts_ws_enter(march_tls_session_t *s);   /* 1: usable, now counted as touchi
 void mts_ws_leave(march_tls_session_t *s);
 void mts_ws_close(march_tls_session_t *s);   /* no WebSocket operation starts after this */
 int  mts_ws_fd_busy(march_tls_session_t *s);
+void mts_ws_mute(march_tls_session_t *s);    /* the stream was cut: send nothing more */
+int  mts_ws_muted(march_tls_session_t *s);
 
 void mts_lock(march_tls_session_t *s);
 void mts_unlock(march_tls_session_t *s);

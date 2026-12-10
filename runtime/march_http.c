@@ -2583,10 +2583,15 @@ static void *connection_thread(void *arg) {
                             }
                         } else if (ws_key) {
                             /* MARCH_WS_OS_THREADS=1: the handler runs right
-                               here, on this worker.  Back to blocking, with no
-                               receive timeout (the deadlines above are waits,
-                               not socket options): an idle WebSocket's reads
-                               block until the peer sends or closes. */
+                               here, on this worker.  Cleared to blocking here,
+                               but march_ws_sock_new (ws_sendq_new) makes the
+                               fd non-blocking again for ws:// and wss:// alike:
+                               reads and writes use MSG_DONTWAIT and wait in
+                               march_sched_wait_fd (a plain poll() off the
+                               scheduler), with no receive timeout (the
+                               deadlines above are waits, not socket options),
+                               so an idle WebSocket's reads wait until the peer
+                               sends or closes. */
                             int fl = fcntl(fd, F_GETFL, 0);
                             if (fl >= 0) fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
                             /* wss://: the WsSocket names its session (see
@@ -3395,14 +3400,27 @@ static int recv_exact(int fd, uint8_t *buf, size_t n) {
  * A WsSocket carries one Int. For a plain connection it is the fd; for a
  * wss:// connection it is fd | (session generation << 32), so a WebSocket
  * names its own TLS session and a reused fd number never finds another one
- * (march_ws_sock_value). Every operation on a wss:// socket takes a
- * reference to the session from the registry, checks it is still a live
- * WebSocket and counts itself as touching the fd (mts_ws_enter) for as long
- * as it does; the server closing the connection marks the session closed,
- * shuts the socket down and waits for those operations to finish before it
- * closes the fd (march_ws_tls_teardown). So a task that sends after its
- * handler returned gets an error, never a freed session or someone else's
- * connection.
+ * (march_ws_sock_value). Two kinds of operation touch a wss:// session:
+ *
+ *   - Reads (recv, select) and the 101 take a reference to the session from
+ *     the registry, check it is still a live WebSocket and count themselves
+ *     as touching the fd (ws_session_begin / mts_ws_enter) for as long as
+ *     they run; march_ws_tls_teardown marks the session closed, shuts the
+ *     socket down and waits for them before it closes the fd.
+ *   - Frame writes do not: send_frame, send_queued, the flusher and abort go
+ *     through the socket's send queue, which holds its own session reference
+ *     (q->sess). They are uses of the WsSocket's box, so march_ws_sock_done's
+ *     drain wakes them and waits for them, and every write happens under
+ *     q->mu while the queue is open; ws_sendq_teardown closes it under q->mu
+ *     (and releases q->sess) before march_ws_sock_done returns. A use
+ *     stranded past the drain's bound therefore never writes again.
+ *
+ * Invariant: on every upgrade path march_ws_sock_done runs before
+ * march_ws_tls_teardown (ws_handler_task, ws_handler_thread, and the pool
+ * worker's in-place upgrade; evloop_ws_handoff's spawn failure has no
+ * socket). That ordering is what keeps close_notify from interleaving with
+ * a queue write. So a task that sends after its handler returned gets an
+ * error, never a freed session or someone else's connection.
  *
  * Frames go through the socket's send queue, as on ws:// ("Per-socket
  * FIFO send queue" below): each is encrypted when it is queued, and the
@@ -3696,7 +3714,13 @@ static int ws_tls_send_all(int64_t v, const void *a, size_t al) {
     int ok = mts_write(s, a, al) == 0;
     size_t n = ok ? mts_out_len(s) : 0;
     char *buf = n ? malloc(n) : NULL;
-    if (n && !buf) ok = 0;
+    if (n && !buf) {
+        /* Out of memory: drop the encrypted 101 rather than leave it to
+         * precede the first queued frame. */
+        char junk[256];
+        while (mts_take_out(s, junk, sizeof junk) > 0) { }
+        ok = 0;
+    }
     if (buf) n = mts_take_out(s, buf, n);
     mts_unlock(s);
     int rc = !ok ? -1 : (n > 0 && ws_send_all_cb(WS_FD(v), buf, n) < 0) ? -1 : 0;
@@ -4120,14 +4144,13 @@ static void ws_sendq_hand_off(ws_sendq_t *q) {
     pthread_mutex_unlock(&q->mu);
 }
 
-/* march_ws_sock_done, after the box's drain: drop what is still queued.
- * When a use is stranded in flight ([drained] 0) it may still reach the
- * queue, so the box's reference is kept (the queue leaks, never freed
- * under a user). */
 /* Encrypt the session's close_notify and throw it away, with any other
- * output it holds, so nothing more can be sent on it (the session lock is
- * taken here). noinline, for its buffer: inlined, it would sit in
- * march_ws_sock_done's frame while that parks in the box's drain. */
+ * output it holds, and mute the session (mts_ws_mute), so nothing more is
+ * sent on it: march_ws_tls_teardown skips its shutdown-and-send step for a
+ * muted session (a second SSL_shutdown could queue an alert behind the cut
+ * record). The session lock is taken here. noinline, for its buffer:
+ * inlined, it would sit in march_ws_sock_done's frame while that parks in
+ * the box's drain. */
 __attribute__((noinline))
 static void ws_tls_burn_close_notify(march_tls_session_t *s) {
     char junk[1024];
@@ -4135,8 +4158,13 @@ static void ws_tls_burn_close_notify(march_tls_session_t *s) {
     mts_shutdown(s);
     while (mts_take_out(s, junk, sizeof junk) > 0) { }
     mts_unlock(s);
+    mts_ws_mute(s);                 /* locks internally: after mts_unlock */
 }
 
+/* march_ws_sock_done, after the box's drain: drop what is still queued.
+ * When a use is stranded in flight ([drained] 0) it may still reach the
+ * queue, so the box's reference is kept (the queue leaks, never freed
+ * under a user). */
 static void ws_sendq_teardown(ws_sendq_t *q, int drained) {
     pthread_mutex_lock(&q->mu);
     ws_sendq_fail_locked(q);
@@ -4165,9 +4193,11 @@ static int ws_item_send_direct(int64_t v, ws_sendq_item *it) {
 
 /* Close a wss:// connection handed to a WebSocket: no operation starts
  * after mts_ws_close; shutdown(2) wakes any that is waiting on the socket;
- * the fd is closed only once none is touching it (bounded wait, 5 s). The
- * session is freed when its last reference goes. A plain connection is
- * just closed. */
+ * the fd is closed only once none is touching it (bounded wait, 5 s). When
+ * nothing is, a best-effort close_notify goes out, unless the send queue
+ * muted the session (its stream was cut: nothing may follow). Runs after
+ * march_ws_sock_done (see "WebSocket I/O over TLS"). The session is freed
+ * when its last reference goes. A plain connection is just closed. */
 void march_ws_tls_teardown(int fd, march_tls_session_t *s) {
     if (s) {
         mts_registry_take(fd);
@@ -4175,7 +4205,7 @@ void march_ws_tls_teardown(int fd, march_tls_session_t *s) {
         if (mts_ws_fd_busy(s)) {
             shutdown(fd, SHUT_RDWR);
             for (int i = 0; i < 5000 && mts_ws_fd_busy(s); i++) march_sleep_ms(1);
-        } else {
+        } else if (!mts_ws_muted(s)) {
             mts_shutdown(s);                    /* best-effort close_notify */
             char out[4096];
             size_t n = mts_take_out(s, out, sizeof out);
