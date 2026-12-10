@@ -103,6 +103,8 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Vault table names starting with `__march.` are reserved for the standard library.** A
+  program that used such a name for its own table must rename it.
 - **Fewer allocations per HTTP request.** The runtime builds each request's `Conn`
   with shared, never-freed `Nil`, `""` and `NoUpgrade` values and shares the strings for
   common header names (`Host`, `Accept`, …, exact spelling only), instead of allocating them
@@ -226,6 +228,15 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **User code can no longer open the standard library's own Vault tables by name.** Code
+  holding `IO.Mut` could `Vault.open("node_queue_sinks")` (or any `net_kernel_*`,
+  `session_node_*`, `cluster_node_*` table) and read or replace a cluster node's internal
+  state. Those tables now live under the reserved prefix `__march.`; opening a `__march.`
+  name from user code returns `Err(CapError("IO.Mut", name, ByVaultType, "the name is
+  reserved for the standard library"))`, through `Vault.open`, `new`, `whereis`, the `ns_*`
+  helpers and `Config.new_store`, and a literal one is the compile-time error
+  `cap_reserved_name`. New: `NodeQueue.local_sinks()` counts this process's live local
+  (loopback) queues, and `SessionNode.offer_keys()` the entries its session offers hold.
 - **A `try_finally` re-raise can no longer swallow, or double, a crash report on another scheduler thread.** The "this re-raise was already reported" flag was process-wide, so a genuine unhandled panic on one thread could read the flag a re-raise on another had just set (its crash observers were never told), and that re-raise, finding the flag clear, could be reported a second time. The flag is now thread-local. Test: `test/native/diagnostics_reraise_concurrent.march`.
 - **`Logger.format_json` writes valid JSON for every string.** It escaped only `\\`, `"`,
   `\n`, `\r` and `\t`, so any other control byte (a BEL in a message, say) went out raw. It

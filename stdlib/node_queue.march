@@ -309,9 +309,9 @@ mod NodeQueue do
   pfn queued_key(w) : String do "q" ++ int_to_string(pid_to_int(w)) end
   pfn budget_key(w) : String do "b" ++ int_to_string(pid_to_int(w)) end
   pfn table() do
-    match Authority.must(Vault.whereis("node_queue")) do
+    match Authority.must(Vault.reserved_whereis("__march.node_queue")) do
       Some(t) -> t
-      None -> Authority.must(Vault.new("node_queue"))
+      None -> Authority.must(Vault.reserved_new("__march.node_queue"))
     end
   end
 
@@ -358,7 +358,7 @@ mod NodeQueue do
   -- A LOCAL queue (`start_local`) has an fd of -2 or below, naming its sink:
   -- the frame is handed to it in this writer's turn instead of written.
   -- (-1 is a closed connection, `close_fd_state`.)
-  pfn sinks() : Vault(Bytes -> Unit) do Authority.must(Vault.open("node_queue_sinks")) end
+  pfn sinks() : Vault(Bytes -> Unit) do Authority.must(Vault.reserved_open("__march.node_queue_sinks")) end
 
   -- A closed local queue's sink and budget entries go with it: a local id is
   -- never reused, so nothing else would ever drop them (a process that starts
@@ -368,6 +368,14 @@ mod NodeQueue do
     Vault.drop(table(), "b" ++ int_to_string(fd))
     Vault.drop(table(), "q" ++ int_to_string(fd))
   end
+
+  doc """
+  The number of live local queues in this process: one per in-process
+  (loopback) link a node holds. A diagnostic: a stopped node's local queues
+  are released by its writer, so after `ClusterNode.stop` the count drops
+  back once the writer has run.
+  """
+  fn local_sinks() : Int do List.length(Vault.keys(sinks())) end
 
   pfn write_frame(fd : Int, frame : Bytes) : Result((), ()) do
     if fd <= -2 do

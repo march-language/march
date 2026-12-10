@@ -204,6 +204,8 @@ mod ClusterApOfferRetire do
               Ok(_) -> "opened"
             end
             println("hosted re-offer: " ++ again)
+            -- Not zero here, so the zero at the end means something.
+            println("offer keys held while open: " ++ (if SessionNode.offer_keys() > 0 do "yes" else "no" end))
             retired("a refused hosted re-offer", held)
             SessionNode.close_offer(o)
             SessionNode.close_offer(o)
@@ -213,9 +215,7 @@ mod ClusterApOfferRetire do
 
         -- 5. Nothing left in the shared tables.
         sleep_ms(100)
-        let flags : Vault(Int) = Authority.must(Vault.open("session_ap_flags"))
-        let strs : Vault(String) = Authority.must(Vault.open("session_ap_strs"))
-        println("offer keys left: " ++ int_to_string(Vault.size(flags) + Vault.size(strs)))
+        println("offer keys left: " ++ int_to_string(SessionNode.offer_keys()))
         ClusterNode.stop(h)
     end
   end

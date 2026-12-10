@@ -1,0 +1,11 @@
+exit: 1
+-- CAPABILITY ---------- errors/cap_reserved_name_1.march
+
+`__march.` names are reserved for the standard library's own tables; choose another name. [cap_reserved_name]
+
+5 |     let sinks : Result(Vault(Int), CapError) = Vault.open("__march.node_queue_sinks")
+                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    run `march --explain cap_reserved_name`
+
+

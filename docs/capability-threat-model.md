@@ -238,9 +238,9 @@ The compile-time claim holds only if all of these are true:
   its code computes a path.)
   [Runtime scope limits]({{ site.baseurl }}/docs/capabilities/#run-time-authority)
 - **Named Vaults.** Opening by name checks `IO.Mut` and the table's registered
-  element type. Reserving the standard library's internal table names is still
-  planned. [Typed Vaults]({{ site.baseurl }}/docs/capabilities/#iomut-shared-mutable-state)
-  · [Reserved-name follow-up](https://github.com/march-language/march/blob/main/specs/todos/2026-11-13-reserved-stdlib-vault-names.md)
+  element type. Names starting with `__march.` are the standard library's own:
+  user code opening one is refused.
+  [Typed Vaults]({{ site.baseurl }}/docs/capabilities/#iomut-shared-mutable-state)
 
 ## Gates
 

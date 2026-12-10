@@ -768,24 +768,24 @@ mod Session do
   `drained <ep> waiting on role <role>`. A test asserts on the failure paths
   through it.
 
-      let lines = Authority.must(Vault.new("trace"))
+      let lines = Authority.must(Vault.reserved_new("__march.trace"))
       let t = Session.in_process_with(fn line -> Vault.set(lines, line, 1))
   """
   fn in_process_with(trace : String -> () needs c) : (InProcess needs (IO.Mut, c)) do
-    let tag = int_to_string(Vault.incr(Authority.must(Vault.open("session_in_process_ids")), "n", 1))
+    let tag = int_to_string(Vault.incr(Authority.must(Vault.reserved_open("__march.session_in_process_ids")), "n", 1))
     let st = {
-      handlers: Authority.must(Vault.new("session_in_process_handlers_" ++ tag)),
-      waiting: Authority.must(Vault.new("session_in_process_waiting_" ++ tag)),
-      cancel_hs: Authority.must(Vault.new("session_in_process_cancel_" ++ tag)),
-      crash_hs: Authority.must(Vault.new("session_in_process_crash_" ++ tag)),
-      drain_hs: Authority.must(Vault.new("session_in_process_drain_" ++ tag)),
-      boundary: Authority.must(Vault.new("session_in_process_boundary_" ++ tag)),
-      draining: Authority.must(Vault.new("session_in_process_draining_" ++ tag)),
-      undeliv: Authority.must(Vault.new("session_in_process_undeliv_" ++ tag)),
-      gone: Authority.must(Vault.new("session_in_process_gone_" ++ tag)),
-      meta: Authority.must(Vault.new("session_in_process_meta_" ++ tag)),
-      roles: Authority.must(Vault.new("session_in_process_roles_" ++ tag)),
-      queue: Authority.must(Vault.new("session_in_process_queue_" ++ tag)),
+      handlers: Authority.must(Vault.reserved_new("__march.session_in_process_handlers_" ++ tag)),
+      waiting: Authority.must(Vault.reserved_new("__march.session_in_process_waiting_" ++ tag)),
+      cancel_hs: Authority.must(Vault.reserved_new("__march.session_in_process_cancel_" ++ tag)),
+      crash_hs: Authority.must(Vault.reserved_new("__march.session_in_process_crash_" ++ tag)),
+      drain_hs: Authority.must(Vault.reserved_new("__march.session_in_process_drain_" ++ tag)),
+      boundary: Authority.must(Vault.reserved_new("__march.session_in_process_boundary_" ++ tag)),
+      draining: Authority.must(Vault.reserved_new("__march.session_in_process_draining_" ++ tag)),
+      undeliv: Authority.must(Vault.reserved_new("__march.session_in_process_undeliv_" ++ tag)),
+      gone: Authority.must(Vault.reserved_new("__march.session_in_process_gone_" ++ tag)),
+      meta: Authority.must(Vault.reserved_new("__march.session_in_process_meta_" ++ tag)),
+      roles: Authority.must(Vault.reserved_new("__march.session_in_process_roles_" ++ tag)),
+      queue: Authority.must(Vault.reserved_new("__march.session_in_process_queue_" ++ tag)),
       trace: trace
     }
     Vault.set(st.roles, "r", Nil)

@@ -4405,6 +4405,38 @@ let test_mut_lookup_scope () =
     (contains_substring out "cap_scope_violation"
      && contains_substring out {|IO.Mut("sessions")|})
 
+(* A literal `__march.` table name is the standard library's: refused at
+   compile time in user code (Vault.open, new, whereis and the ns_ helpers). *)
+let test_vault_reserved_literal_rejected () =
+  List.iter (fun call ->
+      let src = Printf.sprintf {|mod Reserved do
+  needs IO.Mut
+  fn f() : Bool do
+    match %s do
+      Ok(_) -> true
+      _ -> false
+    end
+  end
+end
+|} call in
+      let (rc, out) = name_scope_check src in
+      Alcotest.(check bool) (call ^ " is refused") true (rc <> 0);
+      if not (contains_substring out "[cap_reserved_name]") then
+        Alcotest.failf "%s: expected [cap_reserved_name] in:\n%s" call out)
+    [ {|Vault.whereis("__march.node_queue_sinks")|};
+      {|Vault.ns_get("__march.anything", "k")|} ];
+  let (rc, out) = name_scope_check {|mod Ordinary do
+  needs IO.Mut
+  fn f() : Bool do
+    match Vault.whereis("user.table") do
+      Ok(_) -> true
+      _ -> false
+    end
+  end
+end
+|} in
+  if rc <> 0 then Alcotest.failf "an ordinary name should pass:\n%s" out
+
 let test_name_scope_invalid () =
   (* Each case pins the REASON, so a rejection for the wrong cause (another
      validator firing, a parse error elsewhere) does not pass. *)
@@ -20949,6 +20981,7 @@ let compiler_suites =
           Alcotest.test_case "registry_scope_computed_fails_closed" `Quick test_registry_scope_computed_fails_closed;
           Alcotest.test_case "registry_listing_needs_unscoped" `Quick test_registry_listing_needs_unscoped;
           Alcotest.test_case "mut_lookup_scope" `Quick test_mut_lookup_scope;
+          Alcotest.test_case "vault_reserved_literal_rejected" `Quick test_vault_reserved_literal_rejected;
           Alcotest.test_case "name_scope_invalid" `Quick test_name_scope_invalid;
           Alcotest.test_case "name_scope_every_body" `Quick test_name_scope_every_body;
           Alcotest.test_case "name_scope_vault_ns" `Quick test_name_scope_vault_ns;

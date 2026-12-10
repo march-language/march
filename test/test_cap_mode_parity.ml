@@ -336,6 +336,29 @@ end
 |}
     body
 
+(* A `__march.` Vault table name is the standard library's own. *)
+let reserved_name name =
+  Printf.sprintf
+    {|mod Main do
+  needs IO.Mut
+  mod Store do
+    needs IO.Mut
+    fn open_it() : Result(Vault(Int), CapError) do Vault.open("%s") end
+  end
+  fn main() do () end
+end
+|}
+    name
+
+let reserved_name_repl name =
+  Printf.sprintf
+    {|mod Store do
+  needs IO.Mut
+  fn open_it() : Result(Vault(Int), CapError) do Vault.open("%s") end
+end
+|}
+    name
+
 let fixtures =
   [
     fx "scoped_escape" [ "capture_escape" ] (scoped_escape "h") ~repl:(scoped_escape_repl "h");
@@ -349,6 +372,9 @@ let fixtures =
       ~skip:mc_inner_unresolved;
     fx "ceiling_value_ok" [] (ceiling_value "IO.Console, IO.FileRead")
       ~skip:mc_inner_unresolved;
+    fx "reserved_name" [ "cap_reserved_name" ] (reserved_name "__march.node_queue_sinks")
+      ~repl:(reserved_name_repl "__march.node_queue_sinks");
+    fx "reserved_name_ok" [] (reserved_name "sinks") ~repl:(reserved_name_repl "sinks");
     fx "fn_bound" [ "cap_bound" ] (fn_bound "()") ~repl:(fn_bound_repl "()");
     fx "fn_bound_ok" [] (fn_bound "IO.Console") ~repl:(fn_bound_repl "IO.Console");
     fx "restrict_reach" [ "cap_restrict" ] (restrict_reach "()")

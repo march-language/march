@@ -89,8 +89,21 @@ mod Vault do
     typed_open(name, "")
   end
 
-  pfn acquire(name : String, stamp : String, mode : Int) : Result(Option(Vault(v)), CapError) do
+  -- Names under `__march.` are the standard library's own tables (the
+  -- cluster's control plane, sessions, net kernel): user code may not open
+  -- them by name, whatever its IO.Mut authority. The stdlib opens them
+  -- through the `reserved_*` entry points below. The check is on the name,
+  -- tested before a mock can namespace it, because nothing at run time tells
+  -- stdlib code from user code.
+  pfn refuse_reserved(name : String, reserved_ok : Bool) : Result((), CapError) do
+    if reserved_ok || not string_starts_with(name, "__march.") do Ok(())
+    else Err(CapError("IO.Mut", name, ByVaultType, "the name is reserved for the standard library"))
+    end
+  end
+
+  pfn acquire(name : String, stamp : String, mode : Int, reserved_ok : Bool) : Result(Option(Vault(v)), CapError) do
     let? _ = Authority.check("IO.Mut", name)
+    let? _ = refuse_reserved(name, reserved_ok)
     let? n = table_name(name)
     if stamp == "" && mode == 1 do
       Err(CapError("IO.Mut", name, ByVaultType, "the Vault element type must be known"))
@@ -102,8 +115,8 @@ mod Vault do
     end
   end
 
-  pfn create_table(name : String, stamp : String, mode : Int) : Result(Vault(v), CapError) do
-    let? t = acquire(name, stamp, mode)
+  pfn create_table(name : String, stamp : String, mode : Int, reserved_ok : Bool) : Result(Vault(v), CapError) do
+    let? t = acquire(name, stamp, mode, reserved_ok)
     match t do
     Some(table) -> Ok(table)
     None -> Err(CapError("IO.Mut", name, ByVaultType, "the named Vault was not created"))
@@ -112,14 +125,33 @@ mod Vault do
 
   @[stdlib_internal]
   fn typed_open(name : String, stamp : String) : Result(Vault(v), CapError) do
-    create_table(name, stamp, 1)
+    create_table(name, stamp, 1, false)
+  end
+
+  -- The standard library's own named tables (`__march.` names). The compiler
+  -- rewrites `reserved_new` / `reserved_open` / `reserved_whereis` to the
+  -- `reserved_typed_*` forms with the element-type stamp, as it rewrites
+  -- `new` / `open` / `whereis`.
+  @[stdlib_internal]
+  fn reserved_new(name : String) : Result(Vault(v), CapError) do
+    reserved_typed_open(name, "")
+  end
+
+  @[stdlib_internal]
+  fn reserved_open(name : String) : Result(Vault(v), CapError) do
+    reserved_typed_open(name, "")
+  end
+
+  @[stdlib_internal]
+  fn reserved_typed_open(name : String, stamp : String) : Result(Vault(v), CapError) do
+    create_table(name, stamp, 1, true)
   end
 
   -- A handle-only table has no name lookup, so its element type can stay
   -- generic. The supplied name is still checked against the IO.Mut scope.
   @[stdlib_internal]
   fn fresh_table(name : String) : Result(Vault(v), CapError) do
-    create_table(name, "", 2)
+    create_table(name, "", 2, true)
   end
 
   -- Every write below that can DISPLACE a value (an overwrite, a removal,
@@ -526,7 +558,17 @@ mod Vault do
 
   @[stdlib_internal]
   fn typed_whereis(name : String, stamp : String) : Result(Option(Vault(v)), CapError) do
-    acquire(name, stamp, 0)
+    acquire(name, stamp, 0, false)
+  end
+
+  @[stdlib_internal]
+  fn reserved_whereis(name : String) : Result(Option(Vault(v)), CapError) do
+    reserved_typed_whereis(name, "")
+  end
+
+  @[stdlib_internal]
+  fn reserved_typed_whereis(name : String, stamp : String) : Result(Option(Vault(v)), CapError) do
+    acquire(name, stamp, 0, true)
   end
 
   doc """
@@ -664,6 +706,7 @@ mod Vault do
   """
   fn ns_drop(ns : String, key) : Result((), CapError) do
     let? _ = Authority.check("IO.Mut", ns)
+    let? _ = refuse_reserved(ns, false)
     let? n = table_name(ns)
     vault_ns_drop(n, key)
     Ok(())
