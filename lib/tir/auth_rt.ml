@@ -863,6 +863,12 @@ let guard_externs (externs : Tir.extern_decl list) (fns : Tir.fn_def list) : Tir
     end
   end
 
+(* The module's externs by their March name (an extern read as a value). *)
+let externs_of (m : Tir.tir_module) : (string, Tir.extern_decl) Hashtbl.t =
+  let t = Hashtbl.create 16 in
+  List.iter (fun (ed : Tir.extern_decl) -> Hashtbl.replace t ed.Tir.ed_march_name ed) m.Tir.tm_externs;
+  t
+
 let grants (m : Tir.tir_module) ~(tbl : (string, Lower_state.fn_grant) Hashtbl.t)
   : Tir.tir_module * bool =
   if Hashtbl.length tbl = 0 then (m, false)
@@ -890,6 +896,7 @@ let grants (m : Tir.tir_module) ~(tbl : (string, Lower_state.fn_grant) Hashtbl.t
       else begin
         let defined : (string, Tir.fn_def) Hashtbl.t = Hashtbl.create 256 in
         List.iter (fun (f : Tir.fn_def) -> Hashtbl.replace defined f.Tir.fn_name f) m.Tir.tm_fns;
+        let externs = externs_of m in
         let reach = lazy (reaches_authority m) in
         let add (v : Tir.var) b = SSet.add v.Tir.v_name b in
         let actor_glue = actor_glue_of m in
@@ -911,7 +918,12 @@ let grants (m : Tir.tir_module) ~(tbl : (string, Lower_state.fn_grant) Hashtbl.t
                   | Some (ps, r) when List.length ps = List.length fd.Tir.fn_params -> Some (ps, r)
                   | _ -> Some (List.map (fun (p : Tir.var) -> p.Tir.v_ty) fd.Tir.fn_params,
                                fd.Tir.fn_ret_ty))
-            | None -> if is_op_builtin v.Tir.v_name then of_ty else None
+            | None -> (
+              (* An extern read as a value is C code the package hands out:
+                 framed like the package's own function, whatever its arity. *)
+              match Hashtbl.find_opt externs v.Tir.v_name with
+              | Some (ed : Tir.extern_decl) -> Some (ed.Tir.ed_params, ed.Tir.ed_ret)
+              | None -> if is_op_builtin v.Tir.v_name then of_ty else None)
         in
         let rewrite (f : Tir.fn_def) : Tir.fn_def =
           let host = f.Tir.fn_name in
@@ -1160,6 +1172,7 @@ let captures (m : Tir.tir_module) ~(has_frames : bool) ~(repl : bool) : Tir.tir_
   else begin
     let defined : (string, Tir.fn_def) Hashtbl.t = Hashtbl.create 256 in
     List.iter (fun (f : Tir.fn_def) -> Hashtbl.replace defined f.Tir.fn_name f) m.Tir.tm_fns;
+    let externs = externs_of m in
     let reach = reaches_authority m in
     (* An actor's glue fns that the runtime holds and calls itself (its
        dispatch, on_stop and inspect, stored by [A_spawn]; [A_spawn] itself,
@@ -1298,7 +1311,11 @@ let captures (m : Tir.tir_module) ~(has_frames : bool) ~(repl : bool) : Tir.tir_
               | Some (ps, r) when List.length ps = List.length fd.Tir.fn_params -> Some (ps, r)
               | _ -> Some (List.map (fun (p : Tir.var) -> p.Tir.v_ty) fd.Tir.fn_params,
                            fd.Tir.fn_ret_ty))
-        | None -> if is_op_builtin v.Tir.v_name then of_ty else None
+        | None -> (
+          (* Kept in step with [grants]' [named_value]. *)
+          match Hashtbl.find_opt externs v.Tir.v_name with
+          | Some (ed : Tir.extern_decl) -> Some (ed.Tir.ed_params, ed.Tir.ed_ret)
+          | None -> if is_op_builtin v.Tir.v_name then of_ty else None)
     in
     (* The eta lambda [fn (ps) -> v(ps)], captured. *)
     let eta ctx ~host (v : Tir.var) (ps, r) : Tir.expr =

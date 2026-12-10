@@ -1,0 +1,22 @@
+-- A granted package whose module-level code reads its own extern as a value
+-- and keeps its grant frame: `keep` calls the function it is given (a
+-- function value of untraceable origin), so the module-level code calling
+-- it is not proven. The extern value `labs` it hands out is the package's
+-- code, so it must run under the package's grant frame whoever calls it, as
+-- a module-level function value does. (A zero-parameter extern read as a
+-- value is typed as its result:
+-- specs/todos/2026-12-10-zero-arg-extern-value-typed-as-result.md.)
+mod Pidval do
+  needs IO.Foreign
+
+  extern "c" : Cap(IO.Foreign) do
+    fn labs(n : Int) : Int = "labs"
+  end
+
+  fn keep(f : Int -> Int needs c) : (Int -> Int needs c) needs c do
+    let _ = f(0)
+    f
+  end
+
+  let a = keep(labs)
+end

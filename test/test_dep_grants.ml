@@ -919,6 +919,27 @@ let test_module_level_values_under_grant () =
       Alcotest.(check string) "jit" want
         (run_interp ~jit:true ~libs:[ l ] d (app "module_value")))
 
+(* A granted package's module-level extern read as a value (`keep(labs)`)
+   is the package's code: it is eta-wrapped
+   into a grant lambda, as a module-level function value is, instead of
+   handing the caller the bare extern
+   (specs/todos/2026-11-24-grant-extern-guard-follow-ups.md, item 1). *)
+let test_module_extern_value_framed () =
+  with_reset (fun () ->
+      let v = dep "pidval" in
+      let d = project ~grants:[ ("pidval", v, "IO.Foreign") ] () in
+      let code, out =
+        build_in ~env:"MARCH_DUMP_TXT=tir-lower" ~target:`Native ~libs:[ v ] d
+          (app "extern_value") in
+      if code <> 0 then Alcotest.failf "build failed (exit %d):\n%s" code out;
+      (* `labs` handed to `keep` is the eta lambda the package's frame
+         wraps, not the bare extern. *)
+      if not (has_sub out "Pidval.keep$grant($grantlam0_Pidval_a$v)") then
+        Alcotest.failf "`labs` reaches `keep` bare, not as a grant lambda:\n%s" out;
+      Alcotest.(check string) "native" "3\nexit 0\n" (run_built ~target:`Native d);
+      Alcotest.(check string) "interp" "3\nexit 0\n"
+        (run_interp ~libs:[ v ] d (app "extern_value")))
+
 (* Fix round 1 (I2): a granted fn whose generic `show(x)` mono resolves
    to the app's impl keeps its frame under an unscoped grant, so the impl
    runs under the grant whether or not the grant is scoped (and as the
@@ -1422,6 +1443,8 @@ let tests =
           test_actor_handler_under_grant;
         Alcotest.test_case "module-level function values run under the grant" `Quick
           test_module_level_values_under_grant;
+        Alcotest.test_case "a module-level extern value is framed" `Quick
+          test_module_extern_value_framed;
         Alcotest.test_case "an app impl reached from generic package code keeps the frame"
           `Quick test_app_impl_from_generic_code;
         Alcotest.test_case "an app impl reached by interpolation keeps the frame" `Quick

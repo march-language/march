@@ -708,6 +708,13 @@ let capture_named_value (name : string) (v : value) : value =
      | Some g when named bname ->
        VBuiltin (bname, fun args -> !grant_enter_hook g (fun () -> f args))
      | _ -> v)
+  (* An extern read as a value by a granted package's module-level code
+     (`let a = labs`) is the package's C code: it runs under the grant,
+     as the compiled eta lambda does. *)
+  | VForeign (_, sym, _, _, _) when !module_init -> (
+    match !init_grant with
+    | Some g -> VBuiltin (sym, fun args -> !grant_enter_hook g (fun () -> !Eval_prim.apply_hook v args))
+    | None -> v)
   | _ -> v
 
 (** Set by [EApp] just before it evaluates an [EVar] callee, so the [EVar]

@@ -1,0 +1,7 @@
+mod Main do
+  needs IO.Console, IO.Foreign
+
+  fn main() do
+    println(int_to_string(Pidval.a(-3)))
+  end
+end
