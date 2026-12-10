@@ -1,0 +1,141 @@
+-- Crash-observer reports under concurrent panics (runtime/march_runtime.c,
+-- march_panic_reraise).  try_finally re-raises the panic it caught, and sets
+-- a flag so that re-raise is not reported a second time.  The flag is
+-- thread-local: were it process-wide, one scheduler thread's flag could be
+-- consumed by another thread's genuine crash (lost report) and leave the
+-- re-raise itself unsuppressed (duplicate report).
+--
+-- Many "Handled" actors repeatedly panic inside try_finally under a catcher
+-- that handles it (no report expected) while supervised "Crasher"
+-- children die unhandled (exactly one report each: 4 children x 100 rounds).  Run on several scheduler threads;
+-- the count must be exact.  Native only: it exercises the C runtime.
+mod Main do
+  needs IO
+  needs IO.Console
+  needs Actor.Introspect
+
+  type GetReq = GetReq
+
+  actor Tally do
+    state { n : Int }
+    init  { n: 0 }
+    on GetCount(reply_to) do
+      Actor.reply(reply_to, state.n)
+      state
+    end
+    on Report() do
+      { n: state.n + 1 }
+    end
+  end
+
+  fn raise_it() : Bool do
+    panic("handled boom")
+  end
+
+  fn churn(k : Int, caught : Int) : Int do
+    if k <= 0 do
+      caught
+    else
+      let r = __try_call(fn _ -> try_finally(fn _ -> raise_it(), fn _ -> ()))
+      match r do
+      Ok(_)  -> churn(k - 1, caught)
+      Err(_) -> churn(k - 1, caught + 1)
+      end
+    end
+  end
+
+  actor Handled do
+    state { done : Int }
+    init  { done: 0 }
+    on Go(k : Int) do
+      { done: churn(k, 0) }
+    end
+  end
+
+  -- A supervised child: only a supervised actor's crash is trapped, so
+  -- only it is reported without ending the process.
+  actor Crasher do
+    state { n : Int }
+    init  { n: 0 }
+    on Die() do
+      panic("unhandled boom")
+    end
+  end
+
+  actor Boss do
+    state { c0 : Int, c1 : Int, c2 : Int, c3 : Int }
+    init  { c0: 0, c1: 0, c2: 0, c3: 0 }
+    supervise do
+      strategy one_for_one
+      max_restarts 100000 within 60
+      backoff base 1 cap 2 jitter 0%
+      Crasher c0
+      Crasher c1
+      Crasher c2
+      Crasher c3
+    end
+  end
+
+  fn child(boss, field : String) : Int do
+    match get_actor_field(boss, field) do
+      None    -> -1
+      Some(n) -> n
+    end
+  end
+
+  -- Crash the child in [field] once and wait for its restart, which comes
+  -- after the report.
+  @[diverges]
+  fn crash_once(boss, field : String) do
+    let old = child(boss, field)
+    let _ = send(Authority.must(Actor.pid_from_int(old)), Die())
+    wait_restart(boss, field, old)
+  end
+
+  @[diverges]
+  fn wait_restart(boss, field : String, old : Int) do
+    if child(boss, field) != old do () else
+      sleep_ms(1)
+      wait_restart(boss, field, old)
+    end
+  end
+
+  @[diverges]
+  fn rounds(boss, k : Int) do
+    if k > 0 do
+      crash_once(boss, "c0")
+      crash_once(boss, "c1")
+      crash_once(boss, "c2")
+      crash_once(boss, "c3")
+      rounds(boss, k - 1)
+    else
+      ()
+    end
+  end
+
+  @[diverges]
+  fn start_handled(k : Int) do
+    if k > 0 do
+      let h = spawn(Handled)
+      let _ = send(h, Go(20000))
+      start_handled(k - 1)
+    else
+      ()
+    end
+  end
+
+  fn main() needs IO, Actor.Introspect do
+    let tally = spawn(Tally)
+    let _ = Diagnostics.observe_crashes(fn _ ->
+      let _ = send(tally, Report())
+      ())
+    let boss = spawn(Boss)
+    start_handled(32)
+    rounds(boss, 100)
+    run_until_idle()
+    match Actor.call(tally, GetReq, 5000) do
+    Ok(n)  -> println("reports: " ++ int_to_string(n))
+    Err(e) -> println("reports: unreadable: " ++ e)
+    end
+  end
+end

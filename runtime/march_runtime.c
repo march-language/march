@@ -2348,7 +2348,14 @@ static void crash_ring_push(int64_t pid, const char *type, int kind,
  * and DiagFrame are single-constructor types, tag 0, with raw Int fields,
  * like Logger's AppenderCall). */
 int march_panic_handled = 0;
-static int march_panic_reraise = 0;
+/* Thread-local, like march_panic_prefix: try_finally sets it and calls
+ * march_panic at once, which reads and clears it before anything can park
+ * (the prefix store and march_panic's start up to the read are plain loads
+ * and stores, with no reduction check), so the flag never changes OS thread
+ * between its set and its read.  Process-wide, one scheduler thread's
+ * re-raise flag could be consumed by another thread's genuine crash (its
+ * report lost) and leave the re-raise itself reported twice. */
+static _Thread_local int march_panic_reraise = 0;
 
 #define MARCH_DIAG_KIND_PANIC         0
 #define MARCH_DIAG_KIND_ACTOR_CRASHED 1
