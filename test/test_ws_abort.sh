@@ -23,8 +23,13 @@
 #       numbers) all echo: an abort's fd-wait cancel does not outlive its
 #       connection.
 #
+# Each server mode runs every case: the event loop and the thread pool, each
+# with green-thread handlers and with MARCH_WS_OS_THREADS=1 (OS-thread
+# handlers), as test_wss_sendq.sh does.
+#
 # Standalone (not a dune test), like test_ws_sendq.sh:
 #   bash test/test_ws_abort.sh
+#   WSA_MODES="evloop" bash test/test_ws_abort.sh                  # one mode
 #   WSA_BIN=/path/to/prebuilt/server bash test/test_ws_abort.sh   # e.g. a TSan build
 set -e
 
@@ -34,6 +39,7 @@ if [ ! -f "$MARCH_BIN" ]; then
   MARCH_BIN="$(which march 2>/dev/null || echo march)"
 fi
 PORT=${WSA_PORT:-9895}
+MODES=${WSA_MODES:-"evloop pool evloop-os pool-os"}
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/march_ws_abort.XXXXXX")"
 BIN="$TMP/ws_abort"
 ulimit -c 0 2>/dev/null || true
@@ -46,28 +52,37 @@ else
   "$MARCH_BIN" --compile "$HERE/native/ws_abort.march" -o "$BIN"
 fi
 
-echo "=== Starting server on :$PORT ==="
-WSA_PORT=$PORT "$BIN" >"$TMP/server.log" 2>&1 &
-SERVER_PID=$!
-disown "$SERVER_PID" 2>/dev/null || true
-
 cleanup() {
-  kill -9 "$SERVER_PID" 2>/dev/null || true
-  if [ -n "$WSA_LOG" ]; then cp "$TMP/server.log" "$WSA_LOG"; fi
+  if [ -n "$SERVER_PID" ]; then kill -9 "$SERVER_PID" 2>/dev/null || true; fi
+  if [ -n "$WSA_LOG" ]; then cat "$TMP"/server-*.log > "$WSA_LOG" 2>/dev/null; fi
   rm -rf "$TMP"
 }
 trap cleanup EXIT
 
-for _ in $(seq 1 40); do
-  if curl -s -m 2 -o /dev/null "http://127.0.0.1:$PORT/"; then break; fi
-  sleep 0.25
-done
+FAILED=0
+for mode in $MODES; do
+  case "$mode" in
+    evloop)    ENVS="MARCH_HTTP_EVLOOP=1" ;;
+    pool)      ENVS="MARCH_HTTP_EVLOOP=0" ;;
+    evloop-os) ENVS="MARCH_HTTP_EVLOOP=1 MARCH_WS_OS_THREADS=1" ;;
+    pool-os)   ENVS="MARCH_HTTP_EVLOOP=0 MARCH_WS_OS_THREADS=1" ;;
+    *) echo "unknown mode $mode"; exit 2 ;;
+  esac
+  echo "=== Mode $mode ($ENVS): starting server on :$PORT ==="
+  env $ENVS WSA_PORT=$PORT "$BIN" >"$TMP/server-$mode.log" 2>&1 &
+  SERVER_PID=$!
+  disown "$SERVER_PID" 2>/dev/null || true
 
-set +e
-python3 - "$PORT" <<'PY'
+  for _ in $(seq 1 40); do
+    if curl -s -m 2 -o /dev/null "http://127.0.0.1:$PORT/"; then break; fi
+    sleep 0.25
+  done
+
+  set +e
+  python3 - "$PORT" "$mode" <<'PY'
 import base64, os, socket, struct, sys, threading, time, urllib.request
 
-port = int(sys.argv[1])
+port, mode = int(sys.argv[1]), sys.argv[2]
 FAIL = []
 
 def connect(path, rcvbuf=None):
@@ -253,12 +268,19 @@ if ok != 40:
 print(f"(d) {ok}/40 new WebSockets echo after the aborts")
 
 if FAIL:
-    for f in FAIL: print("FAIL:", f)
+    for f in FAIL: print(f"FAIL [{mode}]:", f)
     sys.exit(1)
 PY
-rc=$?
-if [ $rc -ne 0 ]; then
-  echo "--- server log ---"; tail -20 "$TMP/server.log"
-  echo "FAIL: test_ws_abort"; exit 1
-fi
+  rc=$?
+  set -e
+  if [ $rc -ne 0 ]; then
+    echo "--- server log ($mode) ---"; tail -20 "$TMP/server-$mode.log"
+    FAILED=1
+  fi
+  kill -9 "$SERVER_PID" 2>/dev/null || true
+  SERVER_PID=
+  sleep 0.2
+done
+
+if [ $FAILED -ne 0 ]; then echo "FAIL: test_ws_abort"; exit 1; fi
 echo "PASS: test_ws_abort"
