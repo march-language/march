@@ -11,8 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct ws_chunk { struct ws_chunk *next; size_t len; char data[]; } ws_chunk;
-
 struct march_tls_session {
     SSL  *ssl;
     BIO  *rbio;          /* ciphertext in  (owned by ssl) */
@@ -26,8 +24,7 @@ struct march_tls_session {
     int   ws;            /* handed to a WebSocket handler */
     int   closed;        /* its server is closing it */
     int   fd_users;      /* WebSocket operations touching the fd right now */
-    int   draining;      /* one sender is sending the queue */
-    ws_chunk *q_head, *q_tail;
+    int   muted;         /* nothing more may be sent: the stream was cut */
     char  err[256];
 };
 
@@ -91,7 +88,6 @@ uint32_t mts_gen(const march_tls_session_t *s) { return s->gen; }
 void mts_free(march_tls_session_t *s) {
     if (!s || atomic_fetch_sub(&s->refs, 1) != 1) return;
     SSL_free(s->ssl);            /* frees both BIOs */
-    for (ws_chunk *c = s->q_head, *n; c; c = n) { n = c->next; free(c); }
     pthread_mutex_destroy(&s->lock);
     pthread_mutex_destroy(&s->send_lock);
     free(s);
@@ -199,7 +195,10 @@ void mts_send_unlock(march_tls_session_t *s) { pthread_mutex_unlock(&s->send_loc
  * session at once; [fd_users] counts the operations that are touching the
  * socket, so the server that closes the connection (mts_ws_close, then
  * shutdown(2), then waiting for mts_ws_fd_busy to clear) never closes an fd
- * that a send or recv is still using, and no operation starts after it. */
+ * that a send or recv is still using, and no operation starts after it.
+ * Frames are encrypted and sent by the socket's send queue
+ * (runtime/march_http.c, ws_sendq_t), which calls mts_lock / mts_write /
+ * mts_take_out itself, always while holding its own mutex first. */
 
 void mts_ws_begin(march_tls_session_t *s) {
     pthread_mutex_lock(&s->lock);
@@ -227,59 +226,24 @@ void mts_ws_close(march_tls_session_t *s) {
     pthread_mutex_unlock(&s->lock);
 }
 
+/* The WebSocket's send queue dropped or cut TLS records: the stream has a
+ * gap, so its server must send nothing more on it (no close_notify). */
+void mts_ws_mute(march_tls_session_t *s) {
+    pthread_mutex_lock(&s->lock);
+    s->muted = 1;
+    pthread_mutex_unlock(&s->lock);
+}
+
+int mts_ws_muted(march_tls_session_t *s) {
+    pthread_mutex_lock(&s->lock);
+    int m = s->muted;
+    pthread_mutex_unlock(&s->lock);
+    return m;
+}
+
 int mts_ws_fd_busy(march_tls_session_t *s) {
     pthread_mutex_lock(&s->lock);
     int busy = s->fd_users > 0;
     pthread_mutex_unlock(&s->lock);
     return busy;
 }
-
-/* Encrypt a then b and queue the ciphertext; if no other sender is
- * draining the queue, drain it here with [send_all], which may wait (park)
- * for the socket. No lock is held while it waits, so a parked sender never
- * blocks another thread on a mutex; senders that find a drain in progress
- * return at once and their frames go out in queue order. 0 ok, -1 when the
- * session is closed or a send failed. */
-int mts_ws_send(march_tls_session_t *s, const void *a, size_t al, const void *b, size_t bl,
-                int (*send_all)(int fd, const void *buf, size_t n), int fd) {
-    pthread_mutex_lock(&s->lock);
-    if (!s->ws || s->closed) { pthread_mutex_unlock(&s->lock); return -1; }
-    int ok = (al == 0 || mts_write(s, a, al) == 0) && (bl == 0 || mts_write(s, b, bl) == 0);
-    size_t n = ok ? mts_out_len(s) : 0;
-    if (n > 0) {
-        ws_chunk *c = malloc(sizeof *c + n);
-        if (!c) ok = 0;
-        else {
-            c->next = NULL;
-            c->len = mts_take_out(s, c->data, n);
-            if (s->q_tail) s->q_tail->next = c; else s->q_head = c;
-            s->q_tail = c;
-        }
-    }
-    if (!ok) { pthread_mutex_unlock(&s->lock); return -1; }
-    if (s->draining) { pthread_mutex_unlock(&s->lock); return 0; }
-    s->draining = 1;
-    s->fd_users++;
-    int rc = 0;
-    for (;;) {
-        ws_chunk *c = s->q_head;
-        if (!c || s->closed) break;
-        s->q_head = c->next;
-        if (!s->q_head) s->q_tail = NULL;
-        pthread_mutex_unlock(&s->lock);
-        int r = send_all(fd, c->data, c->len);
-        free(c);
-        pthread_mutex_lock(&s->lock);
-        if (r < 0) { rc = -1; break; }
-    }
-    if (rc < 0 || s->closed) {
-        for (ws_chunk *c = s->q_head, *nx; c; c = nx) { nx = c->next; free(c); }
-        s->q_head = s->q_tail = NULL;
-        if (s->closed) rc = -1;
-    }
-    s->draining = 0;
-    s->fd_users--;
-    pthread_mutex_unlock(&s->lock);
-    return rc;
-}
-

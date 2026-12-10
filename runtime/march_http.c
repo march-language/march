@@ -2238,8 +2238,9 @@ int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t f
  * single receive timeout cannot express a deadline that does not move. The
  * socket is O_NONBLOCK while it serves HTTP (MSG_DONTWAIT alone is not
  * enough: Darwin's sendmsg blocks on a blocking socket regardless, measured)
- * and is switched back to blocking before a WebSocket handler gets it, so
- * WebSocket reads block with no timeout.
+ * and stays non-blocking for the WebSocket (march_ws_sock_new's send queue
+ * sets O_NONBLOCK on every upgrade path), whose reads park in
+ * march_sched_wait_fd with no timeout.
  */
 
 /* 1 when fd is ready before deadline_ms (march_now_ms clock). */
@@ -2583,10 +2584,15 @@ static void *connection_thread(void *arg) {
                             }
                         } else if (ws_key) {
                             /* MARCH_WS_OS_THREADS=1: the handler runs right
-                               here, on this worker.  Back to blocking, with no
-                               receive timeout (the deadlines above are waits,
-                               not socket options): an idle WebSocket's reads
-                               block until the peer sends or closes. */
+                               here, on this worker.  Cleared to blocking here,
+                               but march_ws_sock_new (ws_sendq_new) makes the
+                               fd non-blocking again for ws:// and wss:// alike:
+                               reads and writes use MSG_DONTWAIT and wait in
+                               march_sched_wait_fd (a plain poll() off the
+                               scheduler), with no receive timeout (the
+                               deadlines above are waits, not socket options),
+                               so an idle WebSocket's reads wait until the peer
+                               sends or closes. */
                             int fl = fcntl(fd, F_GETFL, 0);
                             if (fl >= 0) fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
                             /* wss://: the WsSocket names its session (see
@@ -3395,20 +3401,35 @@ static int recv_exact(int fd, uint8_t *buf, size_t n) {
  * A WsSocket carries one Int. For a plain connection it is the fd; for a
  * wss:// connection it is fd | (session generation << 32), so a WebSocket
  * names its own TLS session and a reused fd number never finds another one
- * (march_ws_sock_value). Every operation on a wss:// socket takes a
- * reference to the session from the registry, checks it is still a live
- * WebSocket and counts itself as touching the fd (mts_ws_enter) for as long
- * as it does; the server closing the connection marks the session closed,
- * shuts the socket down and waits for those operations to finish before it
- * closes the fd (march_ws_tls_teardown). So a task that sends after its
- * handler returned gets an error, never a freed session or someone else's
- * connection.
+ * (march_ws_sock_value). Two kinds of operation touch a wss:// session:
  *
- * Sends queue their ciphertext and one sender at a time drains the queue,
- * holding no lock while it waits for the socket (mts_ws_send), so a parked
- * sender never blocks another thread on a mutex and frames keep their
- * order. Reads wait for the socket without any lock and feed/read under
- * the session lock.
+ *   - Reads (recv, select) and the 101 take a reference to the session from
+ *     the registry, check it is still a live WebSocket and count themselves
+ *     as touching the fd (ws_session_begin / mts_ws_enter) for as long as
+ *     they run; march_ws_tls_teardown marks the session closed and, only
+ *     when mts_ws_fd_busy says one is still running, shuts the socket down
+ *     and waits for them (bounded) before it closes the fd.
+ *   - Frame writes do not: send_frame, send_queued, the flusher and abort go
+ *     through the socket's send queue, which holds its own session reference
+ *     (q->sess). They are uses of the WsSocket's box, so march_ws_sock_done's
+ *     drain wakes them and waits for them, and every write happens under
+ *     q->mu while the queue is open; ws_sendq_teardown closes it under q->mu
+ *     (and releases q->sess) before march_ws_sock_done returns. A use
+ *     stranded past the drain's bound therefore never writes again.
+ *
+ * Invariant: on every upgrade path march_ws_sock_done runs before
+ * march_ws_tls_teardown (ws_handler_task, ws_handler_thread, and the pool
+ * worker's in-place upgrade; evloop_ws_handoff's spawn failure has no
+ * socket). That ordering is what keeps close_notify from interleaving with
+ * a queue write. So a task that sends after its handler returned gets an
+ * error, never a freed session or someone else's connection.
+ *
+ * Frames go through the socket's send queue, as on ws:// ("Per-socket
+ * FIFO send queue" below): each is encrypted when it is queued, and the
+ * queue holds its ciphertext. Reads wait for the socket without any lock
+ * and feed/read under the session lock only; the queue takes its mutex
+ * first and the session lock second, and the read path never takes the
+ * queue's mutex.
  */
 #define WS_FD(v)   ((int)((int64_t)(v) & 0xffffffff))
 #define WS_GEN(v)  ((uint32_t)(((uint64_t)(int64_t)(v)) >> 32))
@@ -3418,11 +3439,11 @@ int64_t march_ws_sock_value(int fd, march_tls_session_t *s) {
 }
 
 typedef struct ws_sendq ws_sendq_t;
-static ws_sendq_t *ws_sendq_new(int fd, void *box);
+static ws_sendq_t *ws_sendq_new(int fd, void *box, int tls, march_tls_session_t *s);
 static void ws_sendq_teardown(ws_sendq_t *q, int drained);
 
-/* The send queue a WsSocket's handle box owns, or NULL (a wss:// socket,
- * or a box that is not a WsSocket's). It lives in the box's spare word
+/* The send queue a WsSocket's handle box owns, or NULL (a box that is not
+ * a WsSocket's, or a queue that could not be allocated). It lives in the box's spare word
  * (MARCH_HANDLE_SPARE, march_runtime.h): aux stays 1, the borrowed mark
  * Tls.handshake refuses. */
 #define WS_BOX_SENDQ(box) (*(ws_sendq_t **)&MARCH_HANDLE_SPARE(box))
@@ -3540,11 +3561,20 @@ static void ws_keepalive_apply(int fd) {
 /* WsSocket(box): header(16) + one field, a TCP_BORROWED handle box over [v]
  * (stdlib/websocket.march: `opaque type WsSocket = WsSocket(Socket)`). The
  * box is never released onto the fd: the server closes the connection.
- * A plain ws:// box also owns the socket's send queue (ws_sendq_t). */
+ * The box also owns the socket's send queue (ws_sendq_t), ws:// and wss://
+ * alike; a wss:// queue holds a reference to the TLS session [v] names
+ * (none if the session is gone already: the queue then starts closed). */
 void *march_ws_sock_new(int64_t v, void **box_out) {
     void *box = march_handle_new(MARCH_HANDLE_TCP_BORROWED, v, 1);  /* aux 1: borrowed (Socket.borrow) */
     ws_keepalive_apply(WS_FD(v));   /* ws:// and wss://, every upgrade path */
-    if (WS_GEN(v) == 0) WS_BOX_SENDQ(box) = ws_sendq_new(WS_FD(v), box);
+    if (WS_GEN(v) == 0) {
+        WS_BOX_SENDQ(box) = ws_sendq_new(WS_FD(v), box, 0, NULL);
+    } else {
+        march_tls_session_t *s = mts_registry_acquire(WS_FD(v), WS_GEN(v));
+        ws_sendq_t *q = ws_sendq_new(WS_FD(v), box, 1, s);
+        if (!q && s) mts_free(s);
+        WS_BOX_SENDQ(box) = q;
+    }
     void *ws_sock = march_alloc(16 + 8);
     *(void **)((char *)ws_sock + 16) = box;   /* the WsSocket owns one reference */
     march_incrc(box);                         /* ... and the caller another */
@@ -3673,20 +3703,52 @@ static int send2_parked(int fd, const void *a, size_t al, const void *b, size_t 
     return 0;
 }
 
-/* Send a then b (either may be empty) as one unit. 0 ok, -1 on failure. */
-static int ws_send_bufs(int64_t v, const void *a, size_t al, const void *b, size_t bl) {
-    int fd = WS_FD(v);
-    if (WS_GEN(v) == 0) return send2_parked(fd, a, al, b, bl);
-    march_tls_session_t *s = mts_registry_acquire(fd, WS_GEN(v));
+/* wss:// only, for the 101 response: encrypt [a] and write all of it,
+ * parking for the socket. Called before march_ws_sock_new makes the
+ * socket's send queue, while nothing else can write to the connection (no
+ * WsSocket exists yet), and returns only once every byte is written (or
+ * the socket failed), so the queue's first write follows the whole 101.
+ * 0 ok, -1 on failure. */
+static int ws_tls_send_all(int64_t v, const void *a, size_t al) {
+    march_tls_session_t *s = ws_session_begin(v);
     if (!s) return -1;
-    int rc = mts_ws_send(s, a, al, b, bl, ws_send_all_cb, fd);
-    mts_free(s);
+    mts_lock(s);
+    int ok = mts_write(s, a, al) == 0;
+    size_t n = ok ? mts_out_len(s) : 0;
+    char *buf = n ? malloc(n) : NULL;
+    if (n && !buf) ok = 0;
+    if (!ok) {
+        /* A failed write or out of memory: drop whatever output the session
+         * holds (the encrypted 101, or a failed write's leftovers) rather
+         * than leave it to precede the first queued frame. */
+        char junk[256];
+        while (mts_take_out(s, junk, sizeof junk) > 0) { }
+    }
+    if (buf) n = mts_take_out(s, buf, n);
+    mts_unlock(s);
+    int rc = !ok ? -1 : (n > 0 && ws_send_all_cb(WS_FD(v), buf, n) < 0) ? -1 : 0;
+    /* Any failure leaves the stream short of a whole 101 (or cut inside
+     * it): nothing may follow at teardown (mts_ws_mute; locks internally,
+     * so after mts_unlock). */
+    if (rc < 0) mts_ws_mute(s);
+    free(buf);
+    ws_session_done(s);
     return rc;
 }
 
-/* ── Per-socket FIFO send queue (plain ws://) ─────────────────────────── */
+/* Send a then b (either may be empty) as one unit. 0 ok, -1 on failure.
+ * wss:// frames never come here (they go through the send queue); on
+ * wss:// only the 101 does, with b empty. */
+static int ws_send_bufs(int64_t v, const void *a, size_t al, const void *b, size_t bl) {
+    int fd = WS_FD(v);
+    if (WS_GEN(v) == 0) return send2_parked(fd, a, al, b, bl);
+    if (bl) return -1;
+    return ws_tls_send_all(v, a, al);
+}
+
+/* ── Per-socket FIFO send queue (ws:// and wss://) ────────────────────── */
 /*
- * Every frame sent on a plain WebSocket goes through its socket's queue, a
+ * Every frame sent on a WebSocket goes through its socket's queue, a
  * singly linked list of frames under one mutex, so frames leave in the
  * order the calls appended them whichever call made them:
  *
@@ -3718,9 +3780,40 @@ static int ws_send_bufs(int64_t v, const void *a, size_t al, const void *b, size
  * touching the socket. march_ws_sock_done then drops every queued frame
  * (decref'ing its string, waking any waiter) and the box's reference.
  *
- * wss:// sockets have no queue here: their frames go through
- * mts_ws_send's ciphertext queue as before (ws_send_bufs), so TLS record
- * order is unchanged, and send_queued there can park like send_frame.
+ * wss:// uses the same queue, with the same cap, flusher, waiters,
+ * teardown and abort, but its items are TLS records, not header + payload:
+ *
+ *   - A frame is encrypted as it is queued, under q->mu (ws_item_seal_locked):
+ *     mts_lock, mts_write of header and payload, then ALL the session's
+ *     pending output (including anything a read left there, such as a TLS
+ *     1.3 KeyUpdate reply) moves into the item, mts_unlock, append. As both
+ *     happen under q->mu, ciphertext order is queue order is wire order.
+ *     Lock order: q->mu, then the session lock; the read path
+ *     (ws_recv_exact_tls) takes only the session lock.
+ *   - The cap is checked before encrypting, on the frame's plaintext size,
+ *     with the ws:// rule: a TLS record can never be taken back. Queued
+ *     bytes count unwritten ciphertext (slightly more than the plaintext).
+ *   - A failed mts_write breaks the session: the queue fails.
+ *   - Queued records are only ever dropped when the connection ends
+ *     (failure, close, abort). The TLS stream then has a gap or a cut
+ *     record, so the queue marks itself [tls_dirty] and its teardown burns
+ *     the session's close_notify (mts_shutdown, output discarded) and mutes
+ *     the session (mts_ws_mute). The later march_ws_tls_teardown sends
+ *     nothing after a partly written record ONLY because it checks
+ *     mts_ws_muted and then skips its own shutdown-and-send (a second
+ *     SSL_shutdown could otherwise queue an alert behind the cut record).
+ *   - The queue holds a session reference (q->tls) from march_ws_sock_new
+ *     until its teardown, so an encryption never meets a freed session.
+ *
+ * The flusher and march_ws_tls_teardown: the flusher does not count itself
+ * as touching the fd (mts_ws_enter). It does not need to: it is a use of
+ * the box, so march_ws_sock_done's drain wakes it and waits for it to leave
+ * before ws_sendq_teardown runs, and march_ws_tls_teardown only runs after
+ * march_ws_sock_done on every upgrade path. A flusher stranded past the
+ * drain's bound still cannot write: every write happens under q->mu and
+ * only while the queue is open, and ws_sendq_teardown closes it under q->mu
+ * before march_ws_sock_done returns, so close_notify never interleaves with
+ * a queue write.
  */
 #define WS_SENDQ_IOV 64
 #define WS_SENDQ_DEFAULT_MAX ((size_t)1 << 20)
@@ -3734,9 +3827,12 @@ typedef struct ws_sendq_waiter {
 typedef struct ws_sendq_item {
     struct ws_sendq_item *next;
     march_string    *s;        /* the payload, one reference; NULL: none */
-    size_t           off;      /* bytes of hdr + payload written so far */
+    size_t           off;      /* bytes of hdr + payload (or of ct) written so far */
     uint8_t          hdr[10];
     uint8_t          hdr_len;
+    uint8_t         *ct;       /* wss://: the frame's TLS records (malloc'd), with
+                                  s NULL and hdr_len 0; NULL on ws:// */
+    size_t           ct_len;
     ws_sendq_waiter *waiter;   /* a send_frame waiting for this frame */
 } ws_sendq_item;
 
@@ -3750,6 +3846,9 @@ struct ws_sendq {
     size_t          queued_bytes;  /* unwritten bytes of every queued frame */
     int             flushing;      /* someone owns the write side */
     int             closed;        /* torn down or failed: queue nothing more */
+    int             tls;           /* a wss:// queue */
+    int             tls_dirty;     /* wss://: records were dropped or cut */
+    march_tls_session_t *sess;     /* wss://: one session reference, until teardown */
 };
 
 static size_t ws_sendq_max(void) {
@@ -3764,7 +3863,7 @@ static size_t ws_sendq_max(void) {
     return m;
 }
 
-static ws_sendq_t *ws_sendq_new(int fd, void *box) {
+static ws_sendq_t *ws_sendq_new(int fd, void *box, int tls, march_tls_session_t *s) {
     /* The handler thread got the fd back in blocking mode, and macOS does
      * not honour MSG_DONTWAIT on a blocking socket's sendmsg: a full send
      * buffer blocked the "non-blocking" write. Every read and write on a
@@ -3772,30 +3871,37 @@ static ws_sendq_t *ws_sendq_new(int fd, void *box) {
      * send2_parked, ws_sendq_drain), so the descriptor itself goes
      * non-blocking -- before the allocation, so the fd mode is the same
      * whether or not the queue exists (a failed calloc falls back to the
-     * direct, parking write path on the same non-blocking fd). */
+     * direct, parking write path on the same non-blocking fd on ws://; on
+     * wss:// the queue is the only frame write path, so sends are refused).
+     * [s]: a wss:// queue's session reference, now the queue's. */
     int fl = fcntl(fd, F_GETFL, 0);
     if (fl >= 0 && !(fl & O_NONBLOCK)) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 #if !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
     { int one = 1; (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
 #endif
     ws_sendq_t *q = calloc(1, sizeof *q);
-    if (!q) return NULL;           /* no queue: sends write directly, as before */
+    if (!q) return NULL;           /* no queue: see above (the caller keeps [s]) */
     pthread_mutex_init(&q->mu, NULL);
     pthread_cond_init(&q->cv, NULL);
     atomic_init(&q->refs, 1);
     q->fd = fd;
     q->box = box;
+    q->tls = tls;
+    q->sess = s;
+    if (tls && !s) q->closed = 1;  /* the session is gone: every send is refused */
     return q;
 }
 
 static void ws_sendq_unref(ws_sendq_t *q) {
     if (atomic_fetch_sub_explicit(&q->refs, 1, memory_order_acq_rel) != 1) return;
+    if (q->sess) mts_free(q->sess);   /* teardown normally released it */
     pthread_cond_destroy(&q->cv);
     pthread_mutex_destroy(&q->mu);
     free(q);
 }
 
 static inline size_t ws_item_len(const ws_sendq_item *it) {
+    if (it->ct) return it->ct_len;
     return (size_t)it->hdr_len + (it->s ? (size_t)it->s->len : 0);
 }
 
@@ -3834,6 +3940,8 @@ static ws_sendq_item *ws_item_new(void *frame) {
     it->next = NULL;
     it->s = s;
     it->off = 0;
+    it->ct = NULL;
+    it->ct_len = 0;
     it->waiter = NULL;
     size_t n = s ? (size_t)s->len : 0;
     it->hdr[0] = 0x80 | opcode;    /* FIN=1, RSV=0; server frames are unmasked */
@@ -3858,6 +3966,7 @@ static ws_sendq_item *ws_item_new(void *frame) {
  * waiting send_frame how its frame ended. */
 static void ws_item_done(ws_sendq_t *q, ws_sendq_item *it, int ok) {
     march_decrc(it->s);
+    free(it->ct);
     ws_sendq_waiter *w = it->waiter;
     if (w) {
         w->ok = ok;
@@ -3871,6 +3980,7 @@ static void ws_item_done(ws_sendq_t *q, ws_sendq_item *it, int ok) {
 /* Under q->mu: drop every queued frame and refuse new ones. */
 static void ws_sendq_fail_locked(ws_sendq_t *q) {
     q->closed = 1;
+    if (q->tls && q->head) q->tls_dirty = 1;   /* records dropped: a gap in the stream */
     ws_sendq_item *it = q->head;
     q->head = q->tail = NULL;
     q->queued_bytes = 0;
@@ -3879,6 +3989,31 @@ static void ws_sendq_fail_locked(ws_sendq_t *q) {
         ws_item_done(q, it, 0);
         it = nx;
     }
+}
+
+/* Under q->mu, wss:// queue open: replace [it]'s header and payload with
+ * the TLS records that carry them, plus whatever output the session
+ * already held (a read can leave some, e.g. a KeyUpdate reply), all of it
+ * in order. 0 ok; -1 when the session failed (or out of memory): the
+ * records it may have produced are lost, so the caller fails the queue,
+ * marks it dirty and refuses the frame. */
+static int ws_item_seal_locked(ws_sendq_t *q, ws_sendq_item *it) {
+    march_tls_session_t *s = q->sess;
+    size_t pl = it->s ? (size_t)it->s->len : 0;
+    mts_lock(s);
+    int ok = mts_write(s, it->hdr, it->hdr_len) == 0
+             && (pl == 0 || mts_write(s, it->s->data, pl) == 0);
+    size_t n = ok ? mts_out_len(s) : 0;
+    uint8_t *ct = n ? malloc(n) : NULL;
+    size_t got = ct ? mts_take_out(s, ct, n) : 0;
+    mts_unlock(s);
+    if (!ok || got == 0) { free(ct); return -1; }
+    march_decrc(it->s);
+    it->s = NULL;
+    it->hdr_len = 0;
+    it->ct = ct;
+    it->ct_len = got;
+    return 0;
 }
 
 /* Under q->mu: [n] bytes left the socket; retire the frames they finish. */
@@ -3913,6 +4048,15 @@ static int ws_sendq_write(ws_sendq_t *q) {
         size_t want = 0;
         for (ws_sendq_item *it = q->head; it && cnt + 2 <= WS_SENDQ_IOV; it = it->next) {
             size_t off = it->off;
+            if (it->ct) {                 /* wss://: TLS records */
+                if (off < it->ct_len) {
+                    iov[cnt].iov_base = it->ct + off;
+                    iov[cnt].iov_len = it->ct_len - off;
+                    want += iov[cnt].iov_len;
+                    cnt++;
+                }
+                continue;
+            }
             if (off < it->hdr_len) {
                 iov[cnt].iov_base = it->hdr + off;
                 iov[cnt].iov_len = it->hdr_len - off;
@@ -4010,6 +4154,23 @@ static void ws_sendq_hand_off(ws_sendq_t *q) {
     pthread_mutex_unlock(&q->mu);
 }
 
+/* Encrypt the session's close_notify and throw it away, with any other
+ * output it holds, and mute the session (mts_ws_mute), so nothing more is
+ * sent on it: march_ws_tls_teardown skips its shutdown-and-send step for a
+ * muted session (a second SSL_shutdown could queue an alert behind the cut
+ * record). The session lock is taken here. noinline, for its buffer:
+ * inlined, it would sit in march_ws_sock_done's frame while that parks in
+ * the box's drain. */
+__attribute__((noinline))
+static void ws_tls_burn_close_notify(march_tls_session_t *s) {
+    char junk[1024];
+    mts_lock(s);
+    mts_shutdown(s);
+    while (mts_take_out(s, junk, sizeof junk) > 0) { }
+    mts_unlock(s);
+    mts_ws_mute(s);                 /* locks internally: after mts_unlock */
+}
+
 /* march_ws_sock_done, after the box's drain: drop what is still queued.
  * When a use is stranded in flight ([drained] 0) it may still reach the
  * queue, so the box's reference is kept (the queue leaks, never freed
@@ -4017,12 +4178,22 @@ static void ws_sendq_hand_off(ws_sendq_t *q) {
 static void ws_sendq_teardown(ws_sendq_t *q, int drained) {
     pthread_mutex_lock(&q->mu);
     ws_sendq_fail_locked(q);
+    /* wss://: the session reference goes now, drained or not (nothing
+     * encrypts on a closed queue). If records were dropped or cut, burn the
+     * close_notify here (encrypted, then discarded with any other pending
+     * output) so march_ws_tls_teardown has nothing to send after them. */
+    march_tls_session_t *s = q->sess;
+    q->sess = NULL;
+    if (s && q->tls_dirty) ws_tls_burn_close_notify(s);
     pthread_mutex_unlock(&q->mu);
+    if (s) mts_free(s);
     if (drained) ws_sendq_unref(q);
 }
 
-/* No queue (wss://, or none could be made): write the frame directly. */
+/* No queue (none could be made): write the frame directly on ws://. A
+ * wss:// frame is refused: its only write path is the queue. */
 static int ws_item_send_direct(int64_t v, ws_sendq_item *it) {
+    if (WS_GEN(v) != 0) { ws_item_done(NULL, it, 0); return -1; }
     const char *p = it->s ? it->s->data : NULL;
     size_t pl = it->s ? (size_t)it->s->len : 0;
     int rc = ws_send_bufs(v, it->hdr, it->hdr_len, p, pl);
@@ -4032,9 +4203,11 @@ static int ws_item_send_direct(int64_t v, ws_sendq_item *it) {
 
 /* Close a wss:// connection handed to a WebSocket: no operation starts
  * after mts_ws_close; shutdown(2) wakes any that is waiting on the socket;
- * the fd is closed only once none is touching it (bounded wait, 5 s). The
- * session is freed when its last reference goes. A plain connection is
- * just closed. */
+ * the fd is closed only once none is touching it (bounded wait, 5 s). When
+ * nothing is, a best-effort close_notify goes out, unless the send queue
+ * muted the session (its stream was cut: nothing may follow). Runs after
+ * march_ws_sock_done (see "WebSocket I/O over TLS"). The session is freed
+ * when its last reference goes. A plain connection is just closed. */
 void march_ws_tls_teardown(int fd, march_tls_session_t *s) {
     if (s) {
         mts_registry_take(fd);
@@ -4042,7 +4215,7 @@ void march_ws_tls_teardown(int fd, march_tls_session_t *s) {
         if (mts_ws_fd_busy(s)) {
             shutdown(fd, SHUT_RDWR);
             for (int i = 0; i < 5000 && mts_ws_fd_busy(s); i++) march_sleep_ms(1);
-        } else {
+        } else if (!mts_ws_muted(s)) {
             mts_shutdown(s);                    /* best-effort close_notify */
             char out[4096];
             size_t n = mts_take_out(s, out, sizeof out);
@@ -4053,7 +4226,11 @@ void march_ws_tls_teardown(int fd, march_tls_session_t *s) {
     close(fd);
 }
 
-/* The 101 response for a WebSocket upgrade, sent on [v] (a WsSocket value). */
+/* The 101 response for a WebSocket upgrade, sent on [v] (a WsSocket value).
+ * Every upgrade path sends it before march_ws_sock_new makes the socket's
+ * send queue, and it returns only once the whole response is written (or
+ * the socket failed): on wss:// through ws_tls_send_all, so the queue's
+ * first TLS record always follows the complete 101. */
 void march_ws_send_101(int64_t v, const char *key, size_t key_len) {
     const char *magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     size_t magic_len = 36;
@@ -4271,7 +4448,8 @@ void march_ws_send(void *box, int64_t v, void *frame) {
     ws_sendq_waiter w = { march_sched_current(), 0, 0 };
     it->waiter = &w;
     pthread_mutex_lock(&q->mu);
-    if (q->closed) {
+    if (q->closed || (q->tls && ws_item_seal_locked(q, it) < 0)) {
+        if (!q->closed) { ws_sendq_fail_locked(q); q->tls_dirty = 1; }
         pthread_mutex_unlock(&q->mu);
         it->waiter = NULL;
         ws_item_done(NULL, it, 0);
@@ -4314,16 +4492,23 @@ int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
     ws_sendq_item *it = ws_item_new(frame);
     if (!it) return 0;
     if (!q) return ws_item_send_direct(v, it) == 0;
-    size_t n = ws_item_len(it);
+    size_t n = ws_item_len(it);   /* plaintext: the cap is checked before encrypting */
     pthread_mutex_lock(&q->mu);
     if (q->closed || (q->queued_bytes > 0 && q->queued_bytes + n > ws_sendq_max())) {
         pthread_mutex_unlock(&q->mu);
         ws_item_done(NULL, it, 0);
         return 0;
     }
+    if (q->tls && ws_item_seal_locked(q, it) < 0) {
+        ws_sendq_fail_locked(q);
+        q->tls_dirty = 1;
+        pthread_mutex_unlock(&q->mu);
+        ws_item_done(NULL, it, 0);
+        return 0;
+    }
     if (q->tail) q->tail->next = it; else q->head = it;
     q->tail = it;
-    q->queued_bytes += n;
+    q->queued_bytes += ws_item_len(it);
     int ok = 1, hand_off = 0;
     if (!q->flushing) {
         q->flushing = 1;
@@ -4350,13 +4535,15 @@ int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
  *      for us before the descriptor or the queue can go, and every later
  *      enter fails: recv/select/send_* on the socket return at once
  *      (Close(1001), Timeout, nothing sent, false).
- *   2. ws:// only: under the queue mutex (so no writer is mid-sendmsg) the
- *      queued frames are dropped (send_frame waiters wake with "not sent")
- *      and the queue refuses more.  Then ONE non-blocking write of
- *      Close(code, reason), unless the head frame was partly written: a
- *      Close after half a frame would corrupt the stream.  It is a best
- *      effort; a peer whose receive window is full does not get it.
- *      wss:// sends no Close frame (a TLS write can park).
+ *   2. Under the queue mutex (so no writer is mid-sendmsg) the queued
+ *      frames are dropped (send_frame waiters wake with "not sent") and the
+ *      queue refuses more.  Then ONE non-blocking write of Close(code,
+ *      reason): on ws:// unless the head frame was partly written (a Close
+ *      after half a frame would corrupt the stream); on wss:// only when the
+ *      queue was empty (any dropped record leaves a gap in the TLS stream,
+ *      after which the peer could not decrypt the Close), encrypted under
+ *      the queue mutex like any queued frame.  It is a best effort; a peer
+ *      whose receive window is full does not get it.
  *   3. shutdown(SHUT_RDWR) + fd-wait cancel: a task parked in recv, select,
  *      or a flusher parked on writability wakes now (the same wake-up the
  *      drain uses).  The cancel is forgotten by the teardown's drain.
@@ -4383,8 +4570,9 @@ int64_t march_ws_abort(void *box, int64_t code, void *reason) {
         pthread_mutex_lock(&q->mu);
         int was_closed = q->closed;
         int partial = q->head && q->head->off > 0;
+        int empty = q->head == NULL;
         ws_sendq_fail_locked(q);
-        if (!was_closed && !partial) {
+        if (!was_closed && (q->tls ? empty : !partial)) {
             march_string *r = (march_string *)reason;
             size_t rl = r ? (size_t)r->len : 0;
             if (rl > 123) rl = 123;                 /* control frame payload <= 125 */
@@ -4399,10 +4587,32 @@ int64_t march_ws_abort(void *box, int64_t code, void *reason) {
 #if defined(MSG_NOSIGNAL)
             flags |= MSG_NOSIGNAL;
 #endif
-            sigset_t saved;
-            march_block_preempt(&saved);
-            (void)send(fd, buf, 4 + rl, flags);
-            march_unblock_preempt(&saved);
+            const void *out = buf;
+            size_t outn = 4 + rl;
+            uint8_t *ct = NULL;
+            if (q->tls) {
+                /* Encrypt it like a queued frame (q->mu, then the session
+                 * lock), with any output the session already held first. */
+                march_tls_session_t *s = q->sess;
+                mts_lock(s);
+                int ok = mts_write(s, buf, outn) == 0;
+                size_t n = ok ? mts_out_len(s) : 0;
+                ct = n ? malloc(n) : NULL;
+                outn = ct ? mts_take_out(s, ct, n) : 0;
+                mts_unlock(s);
+                out = ct;
+            }
+            ssize_t w = -1;
+            if (outn > 0) {
+                sigset_t saved;
+                march_block_preempt(&saved);
+                w = send(fd, out, outn, flags);
+                march_unblock_preempt(&saved);
+            }
+            /* wss://: a Close record not written whole is a cut record;
+             * march_ws_tls_teardown must send nothing after it. */
+            if (q->tls && (w < 0 || (size_t)w != outn)) q->tls_dirty = 1;
+            free(ct);
         }
         pthread_mutex_unlock(&q->mu);
     }
