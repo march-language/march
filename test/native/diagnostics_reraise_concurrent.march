@@ -5,10 +5,18 @@
 -- consumed by another thread's genuine crash (lost report) and leave the
 -- re-raise itself unsuppressed (duplicate report).
 --
--- Many "Handled" actors repeatedly panic inside try_finally under a catcher
--- that handles it (no report expected) while supervised "Crasher"
--- children die unhandled (exactly one report each: 4 children x 100 rounds).  Run on several scheduler threads;
--- the count must be exact.  Native only: it exercises the C runtime.
+-- Two halves, both counted in one exact total:
+--   * "Handled" actors repeatedly panic inside try_finally under a catcher
+--     that handles it (no report expected).  A lost report shows as a short
+--     count.
+--   * Supervised "Crasher" children die unhandled, half of them plain
+--     (`Die`), half through a try_finally with NO enclosing catcher
+--     (`DieFinally`): the original panic is reported once and its re-raise
+--     must not be.  A re-raise reported again shows as an excess count (only
+--     here: under a handling catcher the flag does not matter).
+-- 4 children x 100 rounds = 400 crashes, one report each.  Run on several
+-- scheduler threads; the count must be exact.  Native only: it exercises the
+-- C runtime.
 mod Main do
   needs IO
   needs IO.Console
@@ -60,6 +68,10 @@ mod Main do
     on Die() do
       panic("unhandled boom")
     end
+    on DieFinally() do
+      let _ = try_finally(fn _ -> raise_it(), fn _ -> ())
+      state
+    end
   end
 
   actor Boss do
@@ -86,9 +98,10 @@ mod Main do
   -- Crash the child in [field] once and wait for its restart, which comes
   -- after the report.
   @[diverges]
-  fn crash_once(boss, field : String) do
+  fn crash_once(boss, field : String, finally : Bool) do
     let old = child(boss, field)
-    let _ = send(Authority.must(Actor.pid_from_int(old)), Die())
+    let pid = Authority.must(Actor.pid_from_int(old))
+    let _ = if finally do send(pid, DieFinally()) else send(pid, Die()) end
     wait_restart(boss, field, old)
   end
 
@@ -103,10 +116,10 @@ mod Main do
   @[diverges]
   fn rounds(boss, k : Int) do
     if k > 0 do
-      crash_once(boss, "c0")
-      crash_once(boss, "c1")
-      crash_once(boss, "c2")
-      crash_once(boss, "c3")
+      crash_once(boss, "c0", false)
+      crash_once(boss, "c1", true)
+      crash_once(boss, "c2", false)
+      crash_once(boss, "c3", true)
       rounds(boss, k - 1)
     else
       ()
