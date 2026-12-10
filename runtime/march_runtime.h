@@ -461,8 +461,9 @@ int64_t march_handle_close(void *h);
  * is woken first (shutdown + fd-wait cancel; the cancel is forgotten before
  * this returns, so a reused number does not inherit it).  1 when nothing is
  * in flight on return, 0 on timeout (a use is stranded, e.g. by a panic
- * between enter and leave; the cancel then stays until accept hands the
- * number to a new descriptor, march_handle_fd_accepted). */
+ * between enter and leave; the cancel then stays until the owner forgets it
+ * just before closing the descriptor, march_handle_fd_closing, or accept
+ * hands the number to a new descriptor, march_handle_fd_accepted). */
 int64_t march_handle_close_drain(void *h, int64_t timeout_ms);
 /* Set CLOSED without touching the descriptor and return holding an
  * in-flight use (1; end it with march_handle_close_release), or 0 when the
@@ -475,6 +476,10 @@ void    march_handle_cancel_fd_waits(int64_t fd);
 /* Call on every descriptor accept() returns: forgets a sticky fd-wait cancel
  * a timed-out drain left on the number (march_handle.c). */
 void    march_handle_fd_accepted(int64_t fd);
+/* Call just before close() on a descriptor a TCP_BORROWED box borrowed:
+ * forgets a sticky fd-wait cancel a timed-out drain left on it, so a socket()
+ * that reuses the number does not inherit it (march_handle.c). */
+void    march_handle_fd_closing(int64_t fd);
 /* Close WITHOUT releasing: ownership of raw moves to the caller (TCP -> TLS,
  * server conn -> WebSocket).  raw, or -1 if already closed. */
 int64_t march_handle_detach(void *h);

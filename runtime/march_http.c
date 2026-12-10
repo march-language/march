@@ -1908,7 +1908,9 @@ void *march_http_conn_sock(int fd) {
 #define MARCH_BORROWED_DRAIN_MS 2000
 void march_http_conn_sock_done(void *sock) {
     if (!sock) return;
-    (void)march_handle_close_drain(sock, MARCH_BORROWED_DRAIN_MS);
+    int drained = (int)march_handle_close_drain(sock, MARCH_BORROWED_DRAIN_MS);
+    /* Timed out: the sticky cancel stayed; the caller closes the fd next. */
+    if (!drained) march_handle_fd_closing((int64_t)(uint32_t)MARCH_HANDLE_RAW(sock));
     march_decrc(sock);
 }
 
@@ -3599,6 +3601,8 @@ void march_ws_sock_done(void *box) {
         ws_sendq_teardown(q);
         if (drained) ws_sendq_unref(q);
     }
+    /* Timed out: the sticky cancel stayed; the caller closes the fd next. */
+    if (!drained) march_handle_fd_closing((int64_t)(uint32_t)MARCH_HANDLE_RAW(box));
     march_decrc(box);
 }
 

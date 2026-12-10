@@ -462,6 +462,17 @@ void march_handle_fd_accepted(int64_t fd) {
     fd_forget_cancel(fd);
 }
 
+/* The owner of a borrowed descriptor is about to close() it, after a drain
+ * that may have timed out (keeping the sticky cancel).  Forget the cancel
+ * first: once closed, the number can come back from socket() as well as
+ * from accept() (a Depot reconnect, an outbound HTTP client), and that new
+ * descriptor would get ECANCELED on every wait.  A use still stranded past
+ * the drain loses the cancel's protection on the reused number; the drain's
+ * shutdown and its wake already ended every wait that use had parked. */
+void march_handle_fd_closing(int64_t fd) {
+    fd_forget_cancel(fd);
+}
+
 /* Hand the descriptor over (to a TLS box, or to code that keeps raw fds):
  * close the box without releasing.  Refused (-1, nothing changes) when the
  * box is closed; when it is a TCP_BORROWED box, whose descriptor is not the

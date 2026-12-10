@@ -552,6 +552,34 @@ static void test_borrowed_spare_freed_by_dtor(void) {
     close(sv[1]);
 }
 
+/* ── a timed-out drain's cancel is forgotten before the owner closes ───
+ * (final review I3(c)): the number can come back from socket() (a Depot
+ * reconnect), which never passes march_handle_fd_accepted. */
+static void test_drain_timeout_cancel_forgotten_on_close(void) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { perror("socketpair"); exit(2); }
+    int num = sv[0];
+    void *h = march_handle_new(MARCH_HANDLE_TCP_BORROWED, num, 1);
+    CHECK(march_handle_enter(h, MARCH_HANDLE_TCP) == num, "enter a use that will strand");
+    CHECK(march_handle_close_drain(h, 30) == 0, "the drain times out on it");
+    CHECK(march_sched_wait_fd(num, 0, mono_ms() + 30) == MARCH_FDWAIT_ERROR,
+          "the sticky cancel is on the number after the timed-out drain");
+    march_handle_fd_closing(num);
+    close(sv[0]);
+    close(sv[1]);
+    /* socket(), not accept(): the next descriptor gets the number. */
+    int nv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, nv) != 0) { perror("socketpair"); exit(2); }
+    if (nv[0] != num)
+        fprintf(stderr, "  (number %d not reused, got %d)\n", num, nv[0]);
+    CHECK(march_sched_wait_fd(nv[0], 0, mono_ms() + 30) == MARCH_FDWAIT_TIMEOUT,
+          "a socket() that reuses the number is not cancelled");
+    march_handle_leave(h);
+    march_decrc(h);
+    close(nv[0]);
+    close(nv[1]);
+}
+
 /* ── message copy shares the box ───────────────────────────────────────── */
 static void test_msg_copy_shares(void) {
     remove_counter();
@@ -685,6 +713,7 @@ int main(void) {
     test_unwind_leaves_abandoned_uses();
     test_drain_timeout_cancel_forgotten_on_accept();
     test_borrowed_spare_freed_by_dtor();
+    test_drain_timeout_cancel_forgotten_on_close();
     if (g_failed) {
         fprintf(stderr, "test_handle: %d of %d checks FAILED\n", g_failed, g_checks);
         return 1;
