@@ -20,7 +20,9 @@
 #       OS-thread upgrade path.
 #
 # Needs Linux (`ss`) and passwordless `sudo iptables`; anywhere else (macOS,
-# a dev box without root) it prints SKIP and exits 0. CI runs it on Ubuntu.
+# a dev box without root) it prints SKIP and exits 0. CI runs it on Ubuntu
+# with WSK_REQUIRE=1, which turns that SKIP into a failure, so a runner that
+# lost sudo or iptables cannot pass it silently.
 #
 # Standalone (not a dune test), like test_ws_abort.sh:
 #   bash test/test_ws_keepalive.sh
@@ -29,6 +31,10 @@ set -e
 
 if [ "$(uname -s)" != Linux ] || ! command -v ss >/dev/null 2>&1 \
    || ! sudo -n iptables -w -L -n >/dev/null 2>&1; then
+  if [ -n "$WSK_REQUIRE" ]; then
+    echo "FAIL: test_ws_keepalive needs Linux + sudo iptables (WSK_REQUIRE is set)"
+    exit 1
+  fi
   echo "SKIP: needs Linux + sudo iptables"
   exit 0
 fi

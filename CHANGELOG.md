@@ -21,6 +21,20 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **A WebSocket whose peer vanished is now closed: the runtime turns on TCP keepalive for
+  every upgraded socket.** A client that disappears without a FIN or RST (machine gone,
+  network dropped) used to leave the socket `ESTABLISHED` and its handler parked in `recv`
+  forever. Now the kernel probes a quiet socket, and when the probes go unanswered the
+  handler's `recv` returns `Close(1001, "going away")` and later sends fail. With the
+  defaults that takes about 90 s: `MARCH_WS_KEEPALIVE_IDLE` (seconds of silence before the
+  first probe, default 60), `MARCH_WS_KEEPALIVE_INTERVAL` (seconds between probes, default
+  10) and `MARCH_WS_KEEPALIVE_COUNT` (unanswered probes, default 3). On Linux,
+  `TCP_USER_TIMEOUT` is set to the same total, so a peer that dies with data still
+  unacknowledged is caught too. `MARCH_WS_KEEPALIVE_IDLE=0` turns it off; an invalid value
+  falls back to its default. The variables are read once per process. It applies to `ws://`
+  and `wss://`, on the green-thread and `MARCH_WS_OS_THREADS=1` paths, and adds no timer
+  and no per-frame work. Plain HTTP connections are unchanged. Test:
+  `test/test_ws_keepalive.sh` (Linux with `sudo iptables`; it skips elsewhere).
 - **`WebSocket.abort(socket, code, reason) : Bool` ends a connection now, from any task,
   without parking.** It drops the socket's queued frames (a `send_frame` waiting on them
   returns, unsent), makes one non-blocking attempt to send `Close(code, reason)` (skipped if

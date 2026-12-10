@@ -3,6 +3,24 @@
 -- WebSocket connections are upgraded from HTTP via WebSocket.upgrade(conn, handler).
 -- The handler is a function WsSocket -> Unit that uses tail recursion and
 -- pattern matching on received frames.
+--
+-- Dead peers: the runtime turns on TCP keepalive for every upgraded socket
+-- (ws:// and wss://), so a client that vanished without closing (machine
+-- gone, network dropped) is noticed by the kernel. Once its probes go
+-- unanswered, `recv` returns `Close(1001, "going away")` and sends fail, so
+-- the handler's Close arm runs and the connection is released. With the
+-- defaults that takes about 90 s. Three environment variables, read once per
+-- process, tune it:
+--   MARCH_WS_KEEPALIVE_IDLE      seconds of silence before the first probe
+--                                (default 60; 0 turns keepalive off)
+--   MARCH_WS_KEEPALIVE_INTERVAL  seconds between probes (default 10)
+--   MARCH_WS_KEEPALIVE_COUNT     unanswered probes before the peer counts as
+--                                dead (default 3)
+-- An invalid value falls back to its default. On Linux the runtime also sets
+-- TCP_USER_TIMEOUT to the same total, so a peer that dies while data to it
+-- is still unacknowledged is caught as well. This does not catch a client
+-- whose machine is up but whose app has hung: its kernel still answers the
+-- probes. Plain HTTP connections do not get keepalive.
 
 mod WebSocket do
 
