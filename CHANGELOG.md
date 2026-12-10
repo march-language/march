@@ -221,6 +221,8 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A function stored in a record field must take as many arguments as the field is called with.** A field typed `run : String -> Int -> String` accepted both `fn (s, n) -> …` and the curried `fn s -> fn n -> …`, because the two have the same type. But `ops.run("x", 1)` calls the stored closure with two arguments, so a curried one read garbage in native code (a segfault in a Bastion test stubbing Depot's `SqliteOps`) and printed nothing interpreted. The typechecker now records how each record field is called and rejects a lambda or named function of a different parameter count stored in it (by a record literal or `{ r with … }`), as `callback_arity_mismatch`, suggesting `fn (a, b) -> …` or, for a field applied one argument at a time, `fn a -> fn b -> …`. Fields called with mixed counts, or never called, are not checked. Tests: `test/errors/callback_arity_mismatch_2.march`, `_3.march`.
+
 - **`Logger.format_json` writes valid JSON for every string.** It escaped only `\\`, `"`,
   `\n`, `\r` and `\t`, so any other control byte (a BEL in a message, say) went out raw. It
   now escapes them the way `Json.to_string` does (`\b`, `\f`, `\u00XX`).

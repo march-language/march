@@ -1,0 +1,16 @@
+-- EXPECT-ERROR: the record field `step` is called with 1 argument
+mod Main do
+  type Counter = { start: Int, step: Int -> Int -> Int }
+
+  fn bump(c : Counter) : Int do
+    let add = c.step(c.start)
+    add(1)
+  end
+
+  fn plus(a : Int, b : Int) : Int do a + b end
+
+  fn main() : Int do
+    let c = { start: 1, step: fn a -> fn b -> a + b }
+    bump({ c with step: plus })
+  end
+end
