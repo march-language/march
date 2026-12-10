@@ -7,7 +7,7 @@
 18:6   lambda in `main`  needs IO.FileRead("/srv/data/")
          IO.FileRead("/srv/data/")  calls `File.read` (18:14)
 22:6   lambda in `main`  needs IO.Console
-         IO.Console  captures `outside` (22:14)
+         IO.Console  calls `outside` (22:14)
 16:8   let outside : a -> Result((), CapError) needs IO.Console
 17:8   let created : String -> Result(Result(String, FileError), CapError) needs IO.FileRead("/srv/data/")
 20:8   let returned : String -> Result(Result(String, FileError), CapError) needs IO.FileRead
