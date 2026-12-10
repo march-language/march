@@ -3427,12 +3427,100 @@ static void ws_sendq_teardown(ws_sendq_t *q, int drained);
  * Tls.handshake refuses. */
 #define WS_BOX_SENDQ(box) (*(ws_sendq_t **)&MARCH_HANDLE_SPARE(box))
 
+/* ── Dead-peer detection: TCP keepalive on upgraded WebSockets ──────────
+ *
+ * A WebSocket whose peer vanished (machine gone, network dropped, a FIN or
+ * RST lost) would otherwise stay ESTABLISHED forever, its handler parked in
+ * recv. The kernel's keepalive probes find it instead: once they go
+ * unanswered the socket gets an error (ETIMEDOUT), the parked reader wakes,
+ * the read fails, and recv returns Close(1001, "going away") as for any
+ * failed read; sends fail too. No timer of ours and nothing per frame: the
+ * options are set once, at upgrade.
+ *
+ *   MARCH_WS_KEEPALIVE_IDLE      seconds of silence before the first probe
+ *                                (default 60; 0 turns all of this off)
+ *   MARCH_WS_KEEPALIVE_INTERVAL  seconds between probes (default 10)
+ *   MARCH_WS_KEEPALIVE_COUNT     unanswered probes before the peer is dead
+ *                                (default 3)
+ *
+ * Read once per process. A value that is not a whole number, or is out of
+ * range (IDLE < 0, INTERVAL or COUNT <= 0), falls back to its default.
+ *
+ * Linux also gets TCP_USER_TIMEOUT = (idle + interval * count) * 1000 ms:
+ * keepalive probes only go out on an idle socket, so a peer that dies with
+ * our data unacknowledged would otherwise sit through the full
+ * retransmission backoff (~15 min); the user timeout bounds that by the same
+ * budget. It also takes over the keepalive verdict on Linux (dead once
+ * nothing was received for that long and a probe went unanswered), which is
+ * the same deadline. It is set only with SO_KEEPALIVE: alone it would still
+ * end slow but live peers' connections and nothing else would probe.
+ *
+ * Every option is behind #ifdef and a failed setsockopt is ignored:
+ * detection is best effort, and some platforms lack some options (macOS
+ * spells the idle time TCP_KEEPALIVE and has no TCP_USER_TIMEOUT).
+ *
+ * Applied in march_ws_sock_new, which every upgrade path goes through: the
+ * green-thread handler (ws_handler_body), the MARCH_WS_OS_THREADS=1 paths
+ * (ws_handler_body on its own thread, and the pool worker's in-place
+ * upgrade) and the one-connection-per-thread server; for ws:// and wss://
+ * alike, the TLS session running over the same TCP descriptor. Plain HTTP
+ * connections never get it. */
+#define WS_KA_DEFAULT_IDLE      60
+#define WS_KA_DEFAULT_INTERVAL  10
+#define WS_KA_DEFAULT_COUNT     3
+
+static int ws_ka_idle, ws_ka_interval, ws_ka_count;
+static pthread_once_t ws_ka_once = PTHREAD_ONCE_INIT;
+
+/* The whole number [name] holds, if it is in [min, INT_MAX]; else [dflt]. */
+static int ws_ka_env(const char *name, int dflt, long min) {
+    const char *e = getenv(name);
+    if (!e || !*e) return dflt;
+    char *end = NULL;
+    errno = 0;
+    long x = strtol(e, &end, 10);
+    if (errno || end == e || *end != '\0' || x < min || x > INT_MAX) return dflt;
+    return (int)x;
+}
+
+static void ws_ka_init(void) {
+    ws_ka_idle     = ws_ka_env("MARCH_WS_KEEPALIVE_IDLE",     WS_KA_DEFAULT_IDLE,     0);
+    ws_ka_interval = ws_ka_env("MARCH_WS_KEEPALIVE_INTERVAL", WS_KA_DEFAULT_INTERVAL, 1);
+    ws_ka_count    = ws_ka_env("MARCH_WS_KEEPALIVE_COUNT",    WS_KA_DEFAULT_COUNT,    1);
+}
+
+static void ws_keepalive_apply(int fd) {
+    pthread_once(&ws_ka_once, ws_ka_init);
+    if (ws_ka_idle == 0 || fd < 0) return;
+    int one = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one) != 0) return;
+#if defined(TCP_KEEPIDLE)
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &ws_ka_idle, sizeof ws_ka_idle);
+#elif defined(TCP_KEEPALIVE)
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &ws_ka_idle, sizeof ws_ka_idle);
+#endif
+#if defined(TCP_KEEPINTVL)
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &ws_ka_interval, sizeof ws_ka_interval);
+#endif
+#if defined(TCP_KEEPCNT)
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &ws_ka_count, sizeof ws_ka_count);
+#endif
+#if defined(TCP_USER_TIMEOUT)
+    {
+        long long ms = ((long long)ws_ka_idle + (long long)ws_ka_interval * ws_ka_count) * 1000;
+        unsigned int ut = ms > INT_MAX ? (unsigned int)INT_MAX : (unsigned int)ms;
+        (void)setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &ut, sizeof ut);
+    }
+#endif
+}
+
 /* WsSocket(box): header(16) + one field, a TCP_BORROWED handle box over [v]
  * (stdlib/websocket.march: `opaque type WsSocket = WsSocket(Socket)`). The
  * box is never released onto the fd: the server closes the connection.
  * A plain ws:// box also owns the socket's send queue (ws_sendq_t). */
 void *march_ws_sock_new(int64_t v, void **box_out) {
     void *box = march_handle_new(MARCH_HANDLE_TCP_BORROWED, v, 1);  /* aux 1: borrowed (Socket.borrow) */
+    ws_keepalive_apply(WS_FD(v));   /* ws:// and wss://, every upgrade path */
     if (WS_GEN(v) == 0) WS_BOX_SENDQ(box) = ws_sendq_new(WS_FD(v), box);
     void *ws_sock = march_alloc(16 + 8);
     *(void **)((char *)ws_sock + 16) = box;   /* the WsSocket owns one reference */
