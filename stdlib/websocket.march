@@ -27,6 +27,17 @@
 -- the variables if that matters. This does not catch a client
 -- whose machine is up but whose app has hung: its kernel still answers the
 -- probes. Plain HTTP connections do not get keepalive.
+--
+-- Scale: each handler runs on a green thread, so neither OS threads nor the
+-- pool's `max_conns` bound how many WebSockets a server holds; descriptors
+-- and memory do. On Linux each green thread's stack takes about two memory
+-- mappings, so for N WebSockets `vm.max_map_count` must be at least about
+-- 2 x N (1M sockets: `sudo sysctl -w vm.max_map_count=2200000`; the usual
+-- default of 65530 runs out near 30k). The send backlog is per socket:
+-- `MARCH_WS_SENDQ_MAX` (default 1 MiB) bounds each socket's queue, so lower
+-- it at large counts (for example 65536 at 1M sockets). A `ws://` backlog
+-- shares the frame strings of a broadcast; a `wss://` backlog is a private
+-- copy of the ciphertext for each socket.
 
 mod WebSocket do
 
@@ -124,6 +135,13 @@ mod WebSocket do
   Send one frame (server to client, unmasked) on the socket. Returns `()`
   once the frame has been written, parking the calling task while the
   peer's receive window is full.
+
+  Unlike `send_queued`, there is no cap: `MARCH_WS_SENDQ_MAX` does not apply,
+  and a peer that stops reading keeps the caller parked until it reads,
+  the connection fails, or the kernel gives up on it (TCP keepalive, and on
+  Linux `TCP_USER_TIMEOUT`: about 90 s by default, see the module header).
+  A broadcaster that must not be held up by one slow peer should use
+  `send_queued`.
 
   The frame joins the socket's send queue behind any frames `send_queued`
   left there, so frames from `send_frame` and `send_queued` leave in the
