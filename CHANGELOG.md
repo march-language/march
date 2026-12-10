@@ -234,18 +234,14 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
-- **A top-level function of yours named like a Prelude function (`map`) no longer breaks
-  the Prelude or its capability checks.** Compiled, `println` of a list called your `map`
-  from inside the Prelude's `impl Show(List)` and crashed with SIGSEGV. The capability
-  checks also merged the two functions, so a file-reading `map` made
-  `restrict IO.Console do println("x") end` fail with "`println` needs `IO.FileRead`", and
-  `main`'s grant reported a false chain through `show`. The Prelude no longer calls a name
-  you may shadow, the check that rejects a shadowed name the Prelude does call now also
-  looks inside its `impl` blocks, and your function keeps its own capability row.
-- **The compiled capability ceiling charges a function passed as a value.** A nested module
-  that handed a capability-bearing stdlib function out as a value (`apply1(File.read, p)`)
-  built under the ceiling, although the same call wrapped in a lambda was refused, and
-  `--check` refused it too. The module passing the function now answers for its authority.
+- **`Random.int` gives a fresh value on every call and allocates almost nothing.** It used to
+  seed a new generator from the clock on each call, so calls inside one clock tick returned
+  the same number, and each call cost about 32 allocations for the seeding and warm-up. It now
+  draws from a new `random_int(lo, hi)` builtin: `arc4random` on macOS, `getrandom` on Linux, a
+  self-seeded generator in the interpreter, and `Math.random` on the JS backend. Natively a call
+  costs 1 allocation (its `Ok`) and runs about 5x faster. `hi < lo` returns `lo`, where it used
+  to return a value outside the range. `Random.int` now checks `IO.Random` instead of
+  `IO.Clock`, so a caller must declare `needs IO.Random`.
 - **A function stored in a record field must take as many arguments as the field is called with.** A field typed `run : String -> Int -> String` accepted both `fn (s, n) -> …` and the curried `fn s -> fn n -> …`, because the two have the same type. But `ops.run("x", 1)` calls the stored closure with two arguments, so a curried one read garbage in native code (a segfault in a Bastion test stubbing Depot's `SqliteOps`) and printed nothing interpreted. The typechecker now records how each record field is called and rejects a lambda or named function of a different parameter count stored in it (by a record literal or `{ r with … }`), as `callback_arity_mismatch`, suggesting `fn (a, b) -> …` or, for a field applied one argument at a time, `fn a -> fn b -> …`. Fields called with mixed counts, or never called, are not checked. Tests: `test/errors/callback_arity_mismatch_2.march`, `_3.march`.
 
 - **`run_until_idle()` no longer returns while a supervisor's delayed restart is about to run.** The timer service pops a due wake entry under its lock and wakes the parked proc after releasing it. A whole idle scan could fit in that gap: it saw the proc waiting with no timer entry and no activity, and reported idle. Compiled programs then read a killed child's pid before the supervisor replaced it, which made cap_conformance `restrict_actor_restricted_for_life` and `grant_actor_restricted_for_life` fail a few runs in 1000 under load. A popped wake now counts as pending until the proc is woken.
@@ -417,6 +413,18 @@ git log is authoritative for exact commits.
   (`cap_ceiling`: a Markdown test was asked for `needs IO.NetListen` because the library also has
   a dev server). The module that makes the call is charged, as in a release build. A test that
   really performs IO still needs the line: a test file runs under its module's `needs`.
+- **A top-level function of yours named like a Prelude function (`map`) no longer breaks
+  the Prelude or its capability checks.** Compiled, `println` of a list called your `map`
+  from inside the Prelude's `impl Show(List)` and crashed with SIGSEGV. The capability
+  checks also merged the two functions, so a file-reading `map` made
+  `restrict IO.Console do println("x") end` fail with "`println` needs `IO.FileRead`", and
+  `main`'s grant reported a false chain through `show`. The Prelude no longer calls a name
+  you may shadow, the check that rejects a shadowed name the Prelude does call now also
+  looks inside its `impl` blocks, and your function keeps its own capability row.
+- **The compiled capability ceiling charges a function passed as a value.** A nested module
+  that handed a capability-bearing stdlib function out as a value (`apply1(File.read, p)`)
+  built under the ceiling, although the same call wrapped in a lambda was refused, and
+  `--check` refused it too. The module passing the function now answers for its authority.
 
 ## [0.9.0] - 2026-12-06
 

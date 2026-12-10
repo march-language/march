@@ -322,6 +322,7 @@ let builtin_names : StringSet.t =
       "stdlib_sha256"; "stdlib_sha512";
       "stdlib_base64_encode"; "stdlib_base64_decode";
       "stdlib_random_bytes";
+      "random_int";
       (* System introspection builtins — eval-only in interpreter; in compiled mode
          these map to C stub functions that return sensible defaults. *)
       "sys_uptime_ms"; "sys_heap_bytes"; "sys_word_size";

@@ -42,6 +42,9 @@
 #  define HAS_COMMON_CRYPTO 1
 #else
 #  include <sys/sysinfo.h>
+#  if defined(__linux__)
+#    include <sys/random.h>   /* getrandom, for march_random_int */
+#  endif
 #  define HAS_COMMON_CRYPTO 0
 #endif
 
@@ -777,6 +780,39 @@ void *march_random_bytes(int64_t n) {
     void *result = bytes_from_raw(buf, (size_t)n);
     free(buf);
     return result;
+}
+
+/* ── march_random_int ────────────────────────────────────────────────── */
+
+/* 64 random bits from the OS generator: arc4random on Darwin (userspace
+ * ChaCha20, no syscall), getrandom on Linux, /dev/urandom elsewhere.  Kept
+ * stateless on purpose: a per-thread generator would need TLS, which has a
+ * documented Darwin hazard here (see vault_stripe_of_self). */
+static uint64_t random_u64(void) {
+    uint64_t r = 0;
+#if defined(__APPLE__)
+    arc4random_buf(&r, sizeof r);
+#elif defined(__linux__)
+    if (getrandom(&r, sizeof r, 0) != (ssize_t)sizeof r)
+        platform_random_bytes((uint8_t *)&r, sizeof r);
+#else
+    platform_random_bytes((uint8_t *)&r, sizeof r);
+#endif
+    return r;
+}
+
+/* random_int(lo, hi): uniform in [lo, hi] (inclusive), no allocation.
+ * Rejection sampling removes modulo bias: draws below 2^64 mod n are
+ * retried, which happens with probability < n / 2^64.  hi < lo returns lo. */
+int64_t march_random_int(int64_t lo, int64_t hi) {
+    if (hi <= lo) return lo;
+    uint64_t span = (uint64_t)hi - (uint64_t)lo;   /* hi - lo, no overflow */
+    if (span == UINT64_MAX) return (int64_t)random_u64();
+    uint64_t n = span + 1;
+    uint64_t threshold = (0 - n) % n;              /* 2^64 mod n */
+    uint64_t r;
+    do { r = random_u64(); } while (r < threshold);
+    return (int64_t)((uint64_t)lo + r % n);
 }
 
 /* ── march_uuid_v4 ───────────────────────────────────────────────────── */

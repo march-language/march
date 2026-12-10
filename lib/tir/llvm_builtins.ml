@@ -511,6 +511,8 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_base64_decode(ptr %s)" };
   { march_name = "random_bytes"; c_name = Some "march_random_bytes"; ret_ty = Some (Tir.TCon ("Bytes", []));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_random_bytes(i64 %n)" };
+  { march_name = "random_int"; c_name = Some "march_random_int"; ret_ty = Some Tir.TInt;
+    in_is_builtin = true; declare_sig = Some "declare i64  @march_random_int(i64 %lo, i64 %hi)" };
   { march_name = "stdlib_random_bytes"; c_name = Some "march_random_bytes"; ret_ty = Some (Tir.TCon ("Bytes", []));
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_random_bytes(i64 %n)" };
   { march_name = "bytes_to_u8_arr"; c_name = None; ret_ty = Some (Tir.TCon ("NativeU8Arr", []));
@@ -1838,6 +1840,7 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PDeclare "march_base64_encode";
   PDeclare "march_base64_decode";
   PDeclare "march_random_bytes";
+  PDeclare "march_random_int";
   PDeclare "bytes_to_u8_arr";
   PDeclare "u8_arr_to_bytes";
   PComment "; Compression builtins (runtime/march_compress.c)";

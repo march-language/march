@@ -26,7 +26,7 @@ let impure_builtins = [
   "tcp_recv_chunk_timeout"; "tcp_set_recv_timeout"; "tcp_recv_timeout";
   "tls_connect"; "tls_read"; "tls_read_timeout"; "tls_write"; "tls_close";
   (* Randomness / non-determinism *)
-  "random_bytes"; "stdlib_random_bytes";
+  "random_bytes"; "stdlib_random_bytes"; "random_int";
   "uuid_v4";
   (* Time *)
   "unix_time"; "unix_time_ms"; "sys_uptime_ms";

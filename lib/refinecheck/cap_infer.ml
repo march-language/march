@@ -96,6 +96,7 @@ let cap_table : (string * string) list = [
   (* IO.Random *)
   ("random_bytes",          "IO.Random");
   ("stdlib_random_bytes",   "IO.Random");
+  ("random_int",            "IO.Random");
   ("uuid_v4",               "IO.Random");
   (* IO.Spawn *)
   ("task_spawn",            "IO.Spawn");
