@@ -14,8 +14,10 @@
 #   (e) On the same server, an HTTP keep-alive connection held open after a
 #       request shows no keepalive timer (plain HTTP is out of scope).
 #   (b) MARCH_WS_KEEPALIVE_IDLE=0: no keepalive timer on the WebSocket.
-#   (c) MARCH_WS_KEEPALIVE_IDLE=abc _INTERVAL=-5: the defaults apply, so the
-#       keepalive timer shows 50-60 s remaining (default idle 60 s).
+#   (c) MARCH_WS_KEEPALIVE_IDLE=abc _INTERVAL=-5, and on a second server the
+#       over-range IDLE=99999 _INTERVAL=40000 _COUNT=128 (limits 32767, 32767,
+#       127): the defaults apply, so the keepalive timer shows 50-60 s
+#       remaining (default idle 60 s), not the kernel's 7200 s.
 #   (d) MARCH_WS_OS_THREADS=1 with (a)'s settings: (a) again, on the
 #       OS-thread upgrade path.
 #
@@ -306,6 +308,9 @@ check b b
 
 start_server c MARCH_WS_KEEPALIVE_IDLE=abc MARCH_WS_KEEPALIVE_INTERVAL=-5
 check c c
+
+start_server c-range MARCH_WS_KEEPALIVE_IDLE=99999 MARCH_WS_KEEPALIVE_INTERVAL=40000 MARCH_WS_KEEPALIVE_COUNT=128
+check c-range c
 
 start_server d MARCH_WS_OS_THREADS=1 MARCH_WS_KEEPALIVE_IDLE=2 MARCH_WS_KEEPALIVE_INTERVAL=1 MARCH_WS_KEEPALIVE_COUNT=2
 check d d

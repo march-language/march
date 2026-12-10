@@ -16,9 +16,15 @@
 --   MARCH_WS_KEEPALIVE_INTERVAL  seconds between probes (default 10)
 --   MARCH_WS_KEEPALIVE_COUNT     unanswered probes before the peer counts as
 --                                dead (default 3)
--- An invalid value falls back to its default. On Linux the runtime also sets
+-- Valid ranges: IDLE 0..32767, INTERVAL 1..32767, COUNT 1..127 (Linux's
+-- limits, used on every platform); a value that is not a whole number or is
+-- out of range falls back to its default. On Linux the runtime also sets
 -- TCP_USER_TIMEOUT to the same total, so a peer that dies while data to it
--- is still unacknowledged is caught as well. This does not catch a client
+-- is still unacknowledged is caught as well. That has a cost on Linux: a
+-- peer that stops reading for longer than idle + interval x count (90 s by
+-- default), so its receive window stays full while we have data for it, may
+-- be closed too, like a dead peer, even though it answers every probe. Raise
+-- the variables if that matters. This does not catch a client
 -- whose machine is up but whose app has hung: its kernel still answers the
 -- probes. Plain HTTP connections do not get keepalive.
 

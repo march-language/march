@@ -3443,8 +3443,13 @@ static void ws_sendq_teardown(ws_sendq_t *q, int drained);
  *   MARCH_WS_KEEPALIVE_COUNT     unanswered probes before the peer is dead
  *                                (default 3)
  *
- * Read once per process. A value that is not a whole number, or is out of
- * range (IDLE < 0, INTERVAL or COUNT <= 0), falls back to its default.
+ * Read once per process. A value that is not a whole number, or is outside
+ * its range, falls back to its default. The ranges are Linux's own limits
+ * (TCP_KEEPIDLE / TCP_KEEPINTVL <= 32767, TCP_KEEPCNT <= 127), applied on
+ * every platform so a setting means the same everywhere: IDLE 0..32767 (0
+ * disables), INTERVAL 1..32767, COUNT 1..127. Without that, an over-range
+ * value would fail its setsockopt silently and leave the kernel's own idle
+ * time (7200 s) while TCP_USER_TIMEOUT followed the variable.
  *
  * Linux also gets TCP_USER_TIMEOUT = (idle + interval * count) * 1000 ms:
  * keepalive probes only go out on an idle socket, so a peer that dies with
@@ -3452,8 +3457,18 @@ static void ws_sendq_teardown(ws_sendq_t *q, int drained);
  * retransmission backoff (~15 min); the user timeout bounds that by the same
  * budget. It also takes over the keepalive verdict on Linux (dead once
  * nothing was received for that long and a probe went unanswered), which is
- * the same deadline. It is set only with SO_KEEPALIVE: alone it would still
- * end slow but live peers' connections and nothing else would probe.
+ * the same deadline. It is set only with SO_KEEPALIVE: alone, with nothing
+ * probing, it would only add the cost below.
+ *
+ * That cost: live peers are not all safe. When our send queue is blocked on
+ * a peer's zero receive window, Linux's zero-window probe timer
+ * (tcp_probe_timer, net/ipv4/tcp_timer.c) aborts the connection once
+ * TCP_USER_TIMEOUT has passed since the FIRST zero-window probe
+ * (icsk_probes_tstamp), which is cleared only when the window reopens
+ * (tcp_ack_probe), not when the peer ACKs a probe. So on Linux a peer that
+ * stops reading for longer than idle + interval * count (its receive window
+ * stays full) may be closed too, like a dead peer, although it answers
+ * every probe. Raise the variables if such peers must survive.
  *
  * Every option is behind #ifdef and a failed setsockopt is ignored:
  * detection is best effort, and some platforms lack some options (macOS
@@ -3472,21 +3487,27 @@ static void ws_sendq_teardown(ws_sendq_t *q, int drained);
 static int ws_ka_idle, ws_ka_interval, ws_ka_count;
 static pthread_once_t ws_ka_once = PTHREAD_ONCE_INIT;
 
-/* The whole number [name] holds, if it is in [min, INT_MAX]; else [dflt]. */
-static int ws_ka_env(const char *name, int dflt, long min) {
+/* Linux's limits (include/net/tcp.h MAX_TCP_KEEPIDLE, MAX_TCP_KEEPINTVL,
+ * MAX_TCP_KEEPCNT), used on every platform. */
+#define WS_KA_MAX_IDLE      32767
+#define WS_KA_MAX_INTERVAL  32767
+#define WS_KA_MAX_COUNT     127
+
+/* The whole number [name] holds, if it is in [min, max]; else [dflt]. */
+static int ws_ka_env(const char *name, int dflt, long min, long max) {
     const char *e = getenv(name);
     if (!e || !*e) return dflt;
     char *end = NULL;
     errno = 0;
     long x = strtol(e, &end, 10);
-    if (errno || end == e || *end != '\0' || x < min || x > INT_MAX) return dflt;
+    if (errno || end == e || *end != '\0' || x < min || x > max) return dflt;
     return (int)x;
 }
 
 static void ws_ka_init(void) {
-    ws_ka_idle     = ws_ka_env("MARCH_WS_KEEPALIVE_IDLE",     WS_KA_DEFAULT_IDLE,     0);
-    ws_ka_interval = ws_ka_env("MARCH_WS_KEEPALIVE_INTERVAL", WS_KA_DEFAULT_INTERVAL, 1);
-    ws_ka_count    = ws_ka_env("MARCH_WS_KEEPALIVE_COUNT",    WS_KA_DEFAULT_COUNT,    1);
+    ws_ka_idle     = ws_ka_env("MARCH_WS_KEEPALIVE_IDLE",     WS_KA_DEFAULT_IDLE,     0, WS_KA_MAX_IDLE);
+    ws_ka_interval = ws_ka_env("MARCH_WS_KEEPALIVE_INTERVAL", WS_KA_DEFAULT_INTERVAL, 1, WS_KA_MAX_INTERVAL);
+    ws_ka_count    = ws_ka_env("MARCH_WS_KEEPALIVE_COUNT",    WS_KA_DEFAULT_COUNT,    1, WS_KA_MAX_COUNT);
 }
 
 static void ws_keepalive_apply(int fd) {
@@ -3507,8 +3528,10 @@ static void ws_keepalive_apply(int fd) {
 #endif
 #if defined(TCP_USER_TIMEOUT)
     {
+        /* At most (32767 + 32767 * 127) * 1000 ~ 4.2e9: no overflow in
+         * long long, but past INT_MAX (the kernel takes an int >= 0). */
         long long ms = ((long long)ws_ka_idle + (long long)ws_ka_interval * ws_ka_count) * 1000;
-        unsigned int ut = ms > INT_MAX ? (unsigned int)INT_MAX : (unsigned int)ms;
+        int ut = ms > INT_MAX ? INT_MAX : (int)ms;
         (void)setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &ut, sizeof ut);
     }
 #endif

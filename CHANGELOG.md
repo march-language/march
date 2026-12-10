@@ -30,8 +30,14 @@ git log is authoritative for exact commits.
   first probe, default 60), `MARCH_WS_KEEPALIVE_INTERVAL` (seconds between probes, default
   10) and `MARCH_WS_KEEPALIVE_COUNT` (unanswered probes, default 3). On Linux,
   `TCP_USER_TIMEOUT` is set to the same total, so a peer that dies with data still
-  unacknowledged is caught too. `MARCH_WS_KEEPALIVE_IDLE=0` turns it off; an invalid value
-  falls back to its default. The variables are read once per process. It applies to `ws://`
+  unacknowledged is caught too. `MARCH_WS_KEEPALIVE_IDLE=0` turns it off. Valid ranges are
+  IDLE 0..32767, INTERVAL 1..32767 and COUNT 1..127 (Linux's limits, on every platform); a
+  value that is not a whole number or is out of range falls back to its default. The
+  variables are read once per process. **On Linux a peer that stops reading may be closed
+  too:** if our data is blocked on its full receive window for longer than idle + interval ×
+  count (90 s by default), the kernel resets the connection like a dead peer's, although
+  the peer answers every probe (the zero-window probe timer honours `TCP_USER_TIMEOUT` from
+  its first probe). Raise the variables if such peers must survive. It applies to `ws://`
   and `wss://`, on the green-thread and `MARCH_WS_OS_THREADS=1` paths, and adds no timer
   and no per-frame work. Plain HTTP connections are unchanged. Test:
   `test/test_ws_keepalive.sh` (Linux with `sudo iptables`; it skips elsewhere).
