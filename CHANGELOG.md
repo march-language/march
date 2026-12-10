@@ -44,8 +44,9 @@ git log is authoritative for exact commits.
 - **`WebSocket.abort(socket, code, reason) : Bool` ends a connection now, from any task,
   without parking.** It drops the socket's queued frames (a `send_frame` waiting on them
   returns, unsent), makes one non-blocking attempt to send `Close(code, reason)` (skipped if
-  a frame is half written, and over `wss://`), and shuts the socket down: a task blocked in
-  `recv` gets `Close(1001)` at once, `select` returns, and later sends are refused. It
+  a frame is half written, and over `wss://` unless the queue was empty), and shuts the
+  socket down: a task blocked in `recv` gets `Close(1001)` at once, `select` returns, and
+  later sends are refused. It
   returns `true` for the call that closed the socket and `false` if it was already closed,
   so a broadcaster can evict a peer that fell behind (`send_queued` returned `false`)
   exactly once, with no bookkeeping. Safe concurrently with the socket's own handler and
@@ -54,14 +55,18 @@ git log is authoritative for exact commits.
   (RFC 6455 7.4: 1000-1003, 1007-1014, 3000-4999); the runtime sends 1011 for anything
   else that reaches it. Test: `test/test_ws_abort.sh`.
 - **`WebSocket.send_queued(socket, frame) : Bool` sends without ever parking the caller.**
-  Each plain `ws://` socket has a FIFO send queue: `send_queued` appends the frame (sharing
+  Each WebSocket, `ws://` and `wss://`, has a FIFO send queue: `send_queued` appends the frame (sharing
   its string, no copy), writes what the socket takes at once, and leaves the rest to a
   background flusher task, so a broadcast to many sockets is never held up by one slow
   client. It returns `false` (frame not queued) once more than `MARCH_WS_SENDQ_MAX` bytes
   (default 1 MiB) would sit behind a peer that stopped reading, or the socket is closed.
   `send_frame` goes through the same queue and still returns once its frame is written,
-  so frames from both leave in call order. Incoming frames are unmasked 16 bytes at a time
-  (NEON / SSE2).
+  so frames from both leave in call order. Over `wss://` each frame is encrypted as it is
+  queued and the queue holds its TLS records, with the same cap (checked on the frame's
+  size before encryption), so slow-client eviction works there too; earlier, a `wss://`
+  `send_queued` could park the caller until the peer read everything and was never
+  refused. Incoming frames are unmasked 16 bytes at a time (NEON / SSE2). Tests:
+  `test/test_ws_sendq.sh`, `test/test_wss_sendq.sh`.
 
 - **The reload socket answers `SLOTS`; `forge hot-reload status` and `forge deploy --plan` show
   the dispatch table's fill, and a nearly full table plans a compaction.** `SLOTS` reports
@@ -241,6 +246,9 @@ git log is authoritative for exact commits.
   that handed a capability-bearing stdlib function out as a value (`apply1(File.read, p)`)
   built under the ceiling, although the same call wrapped in a lambda was refused, and
   `--check` refused it too. The module passing the function now answers for its authority.
+- **A function stored in a record field must take as many arguments as the field is called with.** A field typed `run : String -> Int -> String` accepted both `fn (s, n) -> …` and the curried `fn s -> fn n -> …`, because the two have the same type. But `ops.run("x", 1)` calls the stored closure with two arguments, so a curried one read garbage in native code (a segfault in a Bastion test stubbing Depot's `SqliteOps`) and printed nothing interpreted. The typechecker now records how each record field is called and rejects a lambda or named function of a different parameter count stored in it (by a record literal or `{ r with … }`), as `callback_arity_mismatch`, suggesting `fn (a, b) -> …` or, for a field applied one argument at a time, `fn a -> fn b -> …`. Fields called with mixed counts, or never called, are not checked. Tests: `test/errors/callback_arity_mismatch_2.march`, `_3.march`.
+
+- **`run_until_idle()` no longer returns while a supervisor's delayed restart is about to run.** The timer service pops a due wake entry under its lock and wakes the parked proc after releasing it. A whole idle scan could fit in that gap: it saw the proc waiting with no timer entry and no activity, and reported idle. Compiled programs then read a killed child's pid before the supervisor replaced it, which made cap_conformance `restrict_actor_restricted_for_life` and `grant_actor_restricted_for_life` fail a few runs in 1000 under load. A popped wake now counts as pending until the proc is woken.
 - **A `try_finally` re-raise can no longer swallow, or double, a crash report on another scheduler thread.** The "this re-raise was already reported" flag was process-wide, so a genuine unhandled panic on one thread could read the flag a re-raise on another had just set (its crash observers were never told), and that re-raise, finding the flag clear, could be reported a second time. The flag is now thread-local. Test: `test/native/diagnostics_reraise_concurrent.march`.
 - **`Logger.format_json` writes valid JSON for every string.** It escaped only `\\`, `"`,
   `\n`, `\r` and `\t`, so any other control byte (a BEL in a message, say) went out raw. It

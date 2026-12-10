@@ -48,8 +48,8 @@ typedef struct {
     void   (*ws_leave)(march_tls_session_t *);
     void   (*ws_close)(march_tls_session_t *);
     int    (*ws_fd_busy)(march_tls_session_t *);
-    int    (*ws_send)(march_tls_session_t *, const void *, size_t, const void *, size_t,
-                      int (*)(int, const void *, size_t), int);
+    void   (*ws_mute)(march_tls_session_t *);
+    int    (*ws_muted)(march_tls_session_t *);
 } march_tls_ops_t;
 
 /* Defined in march_https.c (always linked); set by march_https_tls.c. */
@@ -84,7 +84,8 @@ extern const march_tls_ops_t mts_real_ops;
 #define mts_ws_leave(...)       (g_march_tls_ops->ws_leave(__VA_ARGS__))
 #define mts_ws_close(...)       (g_march_tls_ops->ws_close(__VA_ARGS__))
 #define mts_ws_fd_busy(...)     (g_march_tls_ops->ws_fd_busy(__VA_ARGS__))
-#define mts_ws_send(...)        (g_march_tls_ops->ws_send(__VA_ARGS__))
+#define mts_ws_mute(...)        (g_march_tls_ops->ws_mute(__VA_ARGS__))
+#define mts_ws_muted(...)       (g_march_tls_ops->ws_muted(__VA_ARGS__))
 #endif
 
 #endif

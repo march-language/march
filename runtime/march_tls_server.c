@@ -366,5 +366,6 @@ const march_tls_ops_t mts_real_ops = {
     .ws_leave        = mts_ws_leave,
     .ws_close        = mts_ws_close,
     .ws_fd_busy      = mts_ws_fd_busy,
-    .ws_send         = mts_ws_send,
+    .ws_mute         = mts_ws_mute,
+    .ws_muted        = mts_ws_muted,
 };
