@@ -52,8 +52,6 @@ int  mts_ws_enter(march_tls_session_t *s);   /* 1: usable, now counted as touchi
 void mts_ws_leave(march_tls_session_t *s);
 void mts_ws_close(march_tls_session_t *s);   /* no WebSocket operation starts after this */
 int  mts_ws_fd_busy(march_tls_session_t *s);
-int  mts_ws_send(march_tls_session_t *s, const void *a, size_t al, const void *b, size_t bl,
-                 int (*send_all)(int fd, const void *buf, size_t n), int fd);
 
 void mts_lock(march_tls_session_t *s);
 void mts_unlock(march_tls_session_t *s);

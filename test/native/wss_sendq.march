@@ -15,9 +15,12 @@
 --              the slowest single call and the total time.
 --   /abort?i   HTTPS: abort socket i twice, then try send_queued; reports
 --              both results, the send result and how long the first took.
---   /order?i   HTTPS: 8 tasks at once each send 100 frames "T<k>:<r>:<pad>"
---              to socket i, even r with send_queued and odd r with
---              send_frame; reports how many send_queued calls were refused.
+--   /order     a WebSocket: 8 tasks and the handler itself (on its own OS
+--              thread under MARCH_WS_OS_THREADS=1, where a send_frame that
+--              finds a flusher at work waits on the queue's condition
+--              variable) each send 100 frames "T<k>:<r>:<pad>" at once, even
+--              r with send_queued and odd r with send_frame; then one frame
+--              "done:<n>", n the number of refused send_queued calls.
 --   /ended?i   HTTPS: "ended=<0|1> code=<close code the handler's recv saw>".
 --
 -- Not a self-checking fixture: it is a server, run by the shell test.
@@ -131,10 +134,13 @@ mod WssSendq do
     end
   end
 
-  fn order(s) : String do
-    let t0 = now()
-    let refused = sum_all(order_spawn(s, 0, Nil), 0)
-    "refused=" ++ int_to_string(refused) ++ " ms=" ++ int_to_string(now() - t0)
+  fn on_order(socket) do
+    let ts = order_spawn(socket, 0, Nil)
+    let mine = order_task(socket, 8, 0, 0)
+    let refused = sum_all(ts, mine)
+    WebSocket.send_frame(socket, TextFrame("done:" ++ int_to_string(refused)))
+    let _ = wait_close(socket)
+    ()
   end
 
   fn abort(s) : String do
@@ -159,7 +165,7 @@ mod WssSendq do
     (:get, Cons("echo", Nil)) -> WebSocket.upgrade(conn, fn s -> on_echo(s))
     (:get, Cons("fill", Nil)) -> with_sock(conn, fn s -> fill(s))
     (:get, Cons("abort", Nil)) -> with_sock(conn, fn s -> abort(s))
-    (:get, Cons("order", Nil)) -> with_sock(conn, fn s -> order(s))
+    (:get, Cons("order", Nil)) -> WebSocket.upgrade(conn, fn s -> on_order(s))
     (:get, Cons("ended", Nil)) -> do
       let k = HttpServer.query_string(conn)
       conn |> HttpServer.text(200, "ended=" ++ int_to_string(Vault.get_or(ints(), "ended:" ++ k, 0))

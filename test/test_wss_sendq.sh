@@ -8,13 +8,17 @@
 #       takes 50 ms or more for one call and is refused once the queue cap
 #       (MARCH_WS_SENDQ_MAX, default 1 MiB) is reached; abort then returns at
 #       once, the handler's recv returns within 1 s and the stream ends.
-#   (2) Order under many senders: 8 tasks call send_queued and send_frame at
-#       once on one socket; the client reads all 800 frames, each intact (a
-#       valid TLS stream) and in each task's call order, none refused.
+#   (2) Order under many senders: 8 tasks and the handler call send_queued
+#       and send_frame at once on one socket; the client reads all 900
+#       frames, each intact (a valid TLS stream) and in each sender's call
+#       order, none refused.
 #   (3) abort on an empty queue sends Close(code, reason) over wss://, then
 #       the stream ends.
 #   (4) Echo: text (small and 100 KB), Ping answered with Pong, and a Close
 #       answered with a Close, all through the queue.
+#   (5) Teardown with a full queue: a client that never read fills the queue
+#       (a flusher parked on the socket), then disconnects; the handler's
+#       recv returns within 2 s and the server goes on serving wss://.
 #
 # Each server mode runs every case: the event loop and the thread pool, each
 # with green-thread handlers and with MARCH_WS_OS_THREADS=1 (OS-thread
@@ -80,7 +84,7 @@ for mode in $MODES; do
 
   set +e
   python3 - "$PORT" "$mode" <<'PY'
-import base64, os, socket, ssl, struct, sys, threading, time, urllib.request
+import base64, os, socket, ssl, struct, sys, time, urllib.request
 
 port, mode = int(sys.argv[1]), sys.argv[2]
 FAIL = []
@@ -216,26 +220,20 @@ s.close()
 print(f"(3) abort {d}; handler recv returned {t and round(t, 3)} s later; peer got {close}; stream ended: {ended}")
 
 # ── (2) order under many senders ─────────────────────────────────────────
-s, r, i = open_ws()
+s, rest = connect("/order")
 s.settimeout(30)
-got, rerr = [], []
-def reader():
-    try:
-        while len(got) < 800:
-            op, p = r.frame()
-            got.append((op, p))
-    except Exception as e:
-        rerr.append(repr(e))
-th = threading.Thread(target=reader); th.start()
+r = Reader(s, rest)
+got, done, rerr = [], None, None
 try:
-    o = kv(get(f"/order?{i}", timeout=60))
+    while True:
+        op, p = r.frame()
+        if p.startswith(b"done:"):
+            done = p.decode(); break
+        got.append((op, p))
 except Exception as e:
-    o = {"error": repr(e)}
-th.join(60)
-if o.get("refused") != "0":
-    FAIL.append(f"(2) order: {o} (want refused=0)")
-if rerr:
-    FAIL.append(f"(2) reading the frames failed after {len(got)}: {rerr[0]}")
+    rerr = repr(e)
+if done != "done:0":
+    FAIL.append(f"(2) order: end frame {done!r} (want done:0, nothing refused); read error: {rerr}")
 nxt, bad = {}, []
 for op, p in got:
     try:
@@ -249,10 +247,14 @@ for op, p in got:
     if rr != nxt.get(k, 0):
         bad.append(f"T{k}: got {rr}, want {nxt.get(k, 0)}")
     nxt[k] = rr + 1
-if len(got) != 800 or bad or any(nxt.get(k) != 100 for k in range(8)):
-    FAIL.append(f"(2) {len(got)}/800 frames; per-task counts {nxt}; problems: {bad[:5]}")
+if len(got) != 900 or bad or any(nxt.get(k) != 100 for k in range(9)):
+    FAIL.append(f"(2) {len(got)}/900 frames; per-sender counts {nxt}; problems: {bad[:5]}")
+try:
+    s.sendall(masked(8, struct.pack(">H", 1000)))
+except Exception:
+    pass
 s.close()
-print(f"(2) order {o}; {len(got)}/800 frames read, {len(bad)} problems")
+print(f"(2) {done}; {len(got)}/900 frames read, {len(bad)} problems")
 
 # ── (4) echo, Ping/Pong and the Close reply ──────────────────────────────
 s, rest = connect("/echo")
@@ -276,6 +278,28 @@ if res != [True, True, True, True]:
     FAIL.append(f"(4) echo / big echo / pong / close reply: {res}")
 s.close()
 print(f"(4) echo / 100 KB echo / pong / close reply: {res}")
+
+# ── (5) teardown with a full queue and a parked flusher ──────────────────
+s, r, i = open_ws(rcvbuf=4096)
+try:
+    f = kv(get(f"/fill?{i}", timeout=20))
+except Exception as e:
+    f = repr(e)
+s.close()
+t, code = wait_ended(i, limit=2.0)
+if t is None:
+    FAIL.append(f"(5) the handler's recv did not return within 2 s of the client's close (fill {f})")
+s, rest = connect("/echo")
+s.settimeout(10)
+try:
+    s.sendall(masked(1, b"after"))
+    e5 = Reader(s, rest).frame() == (1, b"after")
+except Exception as e:
+    e5 = repr(e)
+if e5 is not True:
+    FAIL.append(f"(5) echo after the teardown: {e5}")
+s.close()
+print(f"(5) fill {f}; handler recv returned {t and round(t, 3)} s after the close (code {code}); echo after: {e5}")
 
 try:
     alive = get("/") == "ok"
