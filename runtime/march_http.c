@@ -4179,7 +4179,11 @@ void march_ws_tls_teardown(int fd, march_tls_session_t *s) {
     close(fd);
 }
 
-/* The 101 response for a WebSocket upgrade, sent on [v] (a WsSocket value). */
+/* The 101 response for a WebSocket upgrade, sent on [v] (a WsSocket value).
+ * Every upgrade path sends it before march_ws_sock_new makes the socket's
+ * send queue, and it returns only once the whole response is written (or
+ * the socket failed): on wss:// through ws_tls_send_all, so the queue's
+ * first TLS record always follows the complete 101. */
 void march_ws_send_101(int64_t v, const char *key, size_t key_len) {
     const char *magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     size_t magic_len = 36;
