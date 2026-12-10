@@ -157,17 +157,13 @@ mod WebSocket do
   order together with those from `send_frame`; a background task writes
   what the socket could not take at once.
 
-  Two exceptions to "never parks":
+  This holds for `ws://` and `wss://` alike: over `wss://` the frame is
+  encrypted as it is queued and the queue holds its TLS records, with the
+  same cap (counted on the frame's size before encryption).
 
-  - Over `wss://` this behaves like `send_frame`: it MAY PARK the caller
-    until the TLS session can take the frame, and the `MARCH_WS_SENDQ_MAX`
-    byte cap DOES NOT APPLY (it returns `false` only when the socket is
-    closed or the write fails). A slow TLS peer can therefore stall the
-    calling task; do not rely on `send_queued` to isolate a broadcaster
-    from slow `wss://` clients.
-  - On `ws://`, if the background writer task cannot be spawned (out of
-    memory), the caller writes the queue itself and may park until the
-    peer takes it.
+  One exception to "never parks": if the background writer task cannot be
+  spawned (out of memory), the caller writes the queue itself and may park
+  until the peer takes it.
 
   ## Examples
 
@@ -203,8 +199,10 @@ mod WebSocket do
   This is how a broadcaster drops a peer that has fallen too far behind
   (`send_queued` returned `false`): unlike `close`, which queues its Close
   frame behind everything the peer has not read and waits for it, `abort`
-  never parks the caller. Over `wss://` no Close frame is sent (a TLS write
-  could park); the connection is still shut down.
+  never parks the caller. Over `wss://` the Close frame is sent only when
+  the send queue was empty: a dropped TLS record would leave the peer
+  unable to read anything after it. Otherwise no Close frame is sent; the
+  connection is still shut down either way.
 
   `code` must be a close code an endpoint may send (RFC 6455 section 7.4):
   one of the registered codes 1000-1003 and 1007-1014, or an application
