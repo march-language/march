@@ -378,6 +378,8 @@ try:
             if len(plain) > (1 << 20): del plain[:]
 except (ConnectionError, socket.timeout) as e:
     eof6 = isinstance(e, ConnectionError)
+except ssl.SSLZeroReturnError:
+    eof6 = True                      # a clean close_notify: the queue was not dirty
 except ssl.SSLError as e:
     err6 = repr(e)
 raw.close()

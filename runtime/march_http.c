@@ -2238,8 +2238,9 @@ int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t f
  * single receive timeout cannot express a deadline that does not move. The
  * socket is O_NONBLOCK while it serves HTTP (MSG_DONTWAIT alone is not
  * enough: Darwin's sendmsg blocks on a blocking socket regardless, measured)
- * and is switched back to blocking before a WebSocket handler gets it, so
- * WebSocket reads block with no timeout.
+ * and stays non-blocking for the WebSocket (march_ws_sock_new's send queue
+ * sets O_NONBLOCK on every upgrade path), whose reads park in
+ * march_sched_wait_fd with no timeout.
  */
 
 /* 1 when fd is ready before deadline_ms (march_now_ms clock). */
@@ -3405,8 +3406,9 @@ static int recv_exact(int fd, uint8_t *buf, size_t n) {
  *   - Reads (recv, select) and the 101 take a reference to the session from
  *     the registry, check it is still a live WebSocket and count themselves
  *     as touching the fd (ws_session_begin / mts_ws_enter) for as long as
- *     they run; march_ws_tls_teardown marks the session closed, shuts the
- *     socket down and waits for them before it closes the fd.
+ *     they run; march_ws_tls_teardown marks the session closed and, only
+ *     when mts_ws_fd_busy says one is still running, shuts the socket down
+ *     and waits for them (bounded) before it closes the fd.
  *   - Frame writes do not: send_frame, send_queued, the flusher and abort go
  *     through the socket's send queue, which holds its own session reference
  *     (q->sess). They are uses of the WsSocket's box, so march_ws_sock_done's
@@ -3714,16 +3716,21 @@ static int ws_tls_send_all(int64_t v, const void *a, size_t al) {
     int ok = mts_write(s, a, al) == 0;
     size_t n = ok ? mts_out_len(s) : 0;
     char *buf = n ? malloc(n) : NULL;
-    if (n && !buf) {
-        /* Out of memory: drop the encrypted 101 rather than leave it to
-         * precede the first queued frame. */
+    if (n && !buf) ok = 0;
+    if (!ok) {
+        /* A failed write or out of memory: drop whatever output the session
+         * holds (the encrypted 101, or a failed write's leftovers) rather
+         * than leave it to precede the first queued frame. */
         char junk[256];
         while (mts_take_out(s, junk, sizeof junk) > 0) { }
-        ok = 0;
     }
     if (buf) n = mts_take_out(s, buf, n);
     mts_unlock(s);
     int rc = !ok ? -1 : (n > 0 && ws_send_all_cb(WS_FD(v), buf, n) < 0) ? -1 : 0;
+    /* Any failure leaves the stream short of a whole 101 (or cut inside
+     * it): nothing may follow at teardown (mts_ws_mute; locks internally,
+     * so after mts_unlock). */
+    if (rc < 0) mts_ws_mute(s);
     free(buf);
     ws_session_done(s);
     return rc;
@@ -3790,8 +3797,11 @@ static int ws_send_bufs(int64_t v, const void *a, size_t al, const void *b, size
  *   - Queued records are only ever dropped when the connection ends
  *     (failure, close, abort). The TLS stream then has a gap or a cut
  *     record, so the queue marks itself [tls_dirty] and its teardown burns
- *     the session's close_notify (mts_shutdown, output discarded): the later
- *     march_ws_tls_teardown sends nothing after a partly written record.
+ *     the session's close_notify (mts_shutdown, output discarded) and mutes
+ *     the session (mts_ws_mute). The later march_ws_tls_teardown sends
+ *     nothing after a partly written record ONLY because it checks
+ *     mts_ws_muted and then skips its own shutdown-and-send (a second
+ *     SSL_shutdown could otherwise queue an alert behind the cut record).
  *   - The queue holds a session reference (q->tls) from march_ws_sock_new
  *     until its teardown, so an encryption never meets a freed session.
  *
