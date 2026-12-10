@@ -373,7 +373,7 @@ let blocked_prefixes =
   ; "dir_"; "socket_"; "udp_"; "signal_"; "vault_"; "channel_" ]
 
 let blocked_exact =
-  [ "random_bytes"; "stdlib_random_bytes"; "unix_time"; "unix_time_ms"
+  [ "random_bytes"; "stdlib_random_bytes"; "random_int"; "unix_time"; "unix_time_ms"
   ; "sys_uptime_ms"; "send_checked"; "mint_cap" ]
 
 let blocked_name : string -> bool =

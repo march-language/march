@@ -221,6 +221,14 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Random.int` gives a fresh value on every call and allocates almost nothing.** It used to
+  seed a new generator from the clock on each call, so calls inside one clock tick returned
+  the same number, and each call cost about 32 allocations for the seeding and warm-up. It now
+  draws from a new `random_int(lo, hi)` builtin: `arc4random` on macOS, `getrandom` on Linux, a
+  self-seeded generator in the interpreter, and `Math.random` on the JS backend. Natively a call
+  costs 1 allocation (its `Ok`) and runs about 5x faster. `hi < lo` returns `lo`, where it used
+  to return a value outside the range. `Random.int` now checks `IO.Random` instead of
+  `IO.Clock`, so a caller must declare `needs IO.Random`.
 - **A `try_finally` re-raise can no longer swallow, or double, a crash report on another scheduler thread.** The "this re-raise was already reported" flag was process-wide, so a genuine unhandled panic on one thread could read the flag a re-raise on another had just set (its crash observers were never told), and that re-raise, finding the flag clear, could be reported a second time. The flag is now thread-local. Test: `test/native/diagnostics_reraise_concurrent.march`.
 - **`Logger.format_json` writes valid JSON for every string.** It escaped only `\\`, `"`,
   `\n`, `\r` and `\t`, so any other control byte (a BEL in a message, say) went out raw. It
