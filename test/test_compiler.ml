@@ -145,6 +145,28 @@ let test_prelude_collision_detects_shared_fn_name () =
   Alcotest.(check bool) "collision on `show` is reported" true
     (March_errors.Errors.has_errors errors)
 
+(* An [impl] method body is Prelude's own code: a name it calls bare is
+   dangerous to shadow exactly like one a top-level Prelude fn calls.
+   [impl Show(List)] once called bare [map], and a user's [map] then replaced
+   it there (a compiled SIGSEGV). *)
+let test_prelude_collision_scans_impl_bodies () =
+  let prelude = unwrap_decls {|mod Prelude do
+    fn walk(xs) do xs end
+    impl Show(List(a)) when Show(a) do
+      fn show(xs) do walk(xs) end
+    end
+  end|} in
+  let entry = unwrap_decls {|mod Shadow do
+    fn walk(xs) do 1 end
+    fn main() do () end
+  end|} in
+  let errors = March_errors.Errors.create () in
+  March_modules.Prelude_collision.check ~prelude_decls:prelude
+    ~ordinary_builtin_names:[] ~iface_method_arities:[("show", 1)]
+    ~entry_decls:entry errors;
+  Alcotest.(check bool) "a name an impl body calls is a collision" true
+    (March_errors.Errors.has_errors errors)
+
 let test_prelude_collision_names_the_colliding_identifier () =
   let prelude = unwrap_decls {|mod Prelude do
     fn print(x) do () end
@@ -4404,6 +4426,82 @@ let test_mut_lookup_scope () =
   Alcotest.(check bool) "as a scope violation naming the scope" true
     (contains_substring out "cap_scope_violation"
      && contains_substring out {|IO.Mut("sessions")|})
+
+(* A user top-level fn named like a Prelude fn must not share the Prelude
+   fn's capability row (specs/progress/2026-11-21-cap-row-key-collides-with-
+   prelude-fn.md). Prelude's [impl Show(List)] calls bare [map], and
+   [println] reaches [show], so a file-reading user [map] used to make
+   [println] need IO.FileRead. Run through the real compiler: the in-process
+   helpers load no Prelude and cannot reproduce it. *)
+let prelude_name_program ~rest =
+  Printf.sprintf {|mod Main do
+  needs IO.Console
+  needs IO.FileRead
+  fn map() : String needs IO.FileRead do
+    match File.read("/etc/hosts") do
+      Ok(_) -> "r"
+      Err(_) -> ""
+    end
+  end
+%s
+end
+|} rest
+
+let test_prelude_name_restrict_accepts () =
+  let (rc, out) = name_scope_check (prelude_name_program ~rest:{|
+  fn main() needs IO.Console, IO.FileRead do
+    restrict IO.Console do
+      println("x")
+    end
+  end|}) in
+  if rc <> 0 || contains_substring out "cap_restrict" then
+    Alcotest.failf "a user fn named `map` must not widen println's row:\n%s" out
+
+let test_prelude_name_fn_bound_accepts () =
+  let (rc, out) = name_scope_check (prelude_name_program ~rest:{|
+  fn say() : () needs IO.Console do
+    println("x")
+    ()
+  end
+  fn main() needs IO.Console, IO.FileRead do
+    say()
+  end|}) in
+  if rc <> 0 || contains_substring out "cap_bound" then
+    Alcotest.failf "a user fn named `map` must not widen a needs bound:\n%s" out
+
+(* A user [map] next to the Prelude's: the Prelude's [impl Show(List)] must
+   keep showing a list, compiled as well as interpreted (it used to call the
+   user's [map] compiled and crash with SIGSEGV). *)
+let test_user_map_keeps_prelude_show_list () =
+  if not (Sys.file_exists compiler_exe_for_cap_dedup) then
+    Alcotest.failf "compiler not found at %s" compiler_exe_for_cap_dedup;
+  let src = Filename.temp_file "user_map" ".march" in
+  let bin = Filename.temp_file "user_map" ".bin" in
+  let out = Filename.temp_file "user_map" ".out" in
+  let oc = open_out src in
+  output_string oc {|mod UserMap do
+  needs IO.Console
+  fn map() : String do "mine" end
+  fn main() : () do
+    println([1, 2])
+    println(map())
+    ()
+  end
+end
+|};
+  close_out oc;
+  let read f = let ic = open_in f in
+    let s = really_input_string ic (in_channel_length ic) in close_in ic; s in
+  let q = Filename.quote in
+  let rc_i = Sys.command (Printf.sprintf "%s %s > %s 2>&1"
+                           (q compiler_exe_for_cap_dedup) (q src) (q out)) in
+  let interp = read out in
+  let rc_c = Sys.command (Printf.sprintf "%s --compile -o %s %s > %s 2>&1 && %s > %s 2>&1"
+                           (q compiler_exe_for_cap_dedup) (q bin) (q src) (q out) (q bin) (q out)) in
+  let compiled = read out in
+  List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [ src; bin; out ];
+  Alcotest.(check (pair int string)) "interpreted" (0, "[1, 2]\nmine\n") (rc_i, interp);
+  Alcotest.(check (pair int string)) "compiled" (0, "[1, 2]\nmine\n") (rc_c, compiled)
 
 let test_name_scope_invalid () =
   (* Each case pins the REASON, so a rejection for the wrong cause (another
@@ -20645,6 +20743,8 @@ let compiler_suites =
         [
           Alcotest.test_case "detects a shared bare fn name" `Quick
             test_prelude_collision_detects_shared_fn_name;
+          Alcotest.test_case "prelude collision: impl bodies are scanned" `Quick
+            test_prelude_collision_scans_impl_bodies;
           Alcotest.test_case "names the colliding identifier" `Quick
             test_prelude_collision_names_the_colliding_identifier;
           Alcotest.test_case "silent when no name is shared" `Quick
@@ -20949,6 +21049,9 @@ let compiler_suites =
           Alcotest.test_case "registry_scope_computed_fails_closed" `Quick test_registry_scope_computed_fails_closed;
           Alcotest.test_case "registry_listing_needs_unscoped" `Quick test_registry_listing_needs_unscoped;
           Alcotest.test_case "mut_lookup_scope" `Quick test_mut_lookup_scope;
+          Alcotest.test_case "prelude-named user fn: restrict accepts" `Quick test_prelude_name_restrict_accepts;
+          Alcotest.test_case "prelude-named user fn: needs bound accepts" `Quick test_prelude_name_fn_bound_accepts;
+          Alcotest.test_case "user map keeps the Prelude's Show(List)" `Slow test_user_map_keeps_prelude_show_list;
           Alcotest.test_case "name_scope_invalid" `Quick test_name_scope_invalid;
           Alcotest.test_case "name_scope_every_body" `Quick test_name_scope_every_body;
           Alcotest.test_case "name_scope_vault_ns" `Quick test_name_scope_vault_ns;

@@ -58,10 +58,11 @@
     original collision bug and IS flagged. This is passed in via
     [iface_method_arities].
 
-    Only [DFn] is checked on the prelude/entry side. [DImpl] bodies (e.g.
-    [impl Show(Widget) do fn show(w) do ... end end]) are a DIFFERENT
-    declaration form entirely — mangled to a type-qualified name downstream
-    — and never reach this checker's decl lists as a bare top-level [DFn]. *)
+    Only [DFn] is checked on the ENTRY side: an entry [DImpl] method (e.g.
+    [impl Show(Widget) do fn show(w) do ... end end]) is mangled to a
+    type-qualified name downstream and never collides as a bare name. On the
+    PRELUDE side, [impl] method bodies are scanned for the names they call
+    bare, like top-level [DFn] bodies: they are Prelude's own code. *)
 
 open March_ast.Ast
 
@@ -172,13 +173,31 @@ and union_all (sets : StrSet.t list) : StrSet.t =
     to shadow" set — a strict subset of [prelude_decls]'s own names plus
     whatever builtins Prelude happens to call. *)
 let internally_referenced_names (prelude_decls : decl list) : StrSet.t =
-  StrMap.fold
-    (fun _name (site, bodies) acc ->
-       let param_bound = StrSet.empty in
-       ignore site;
-       List.fold_left (fun acc body -> StrSet.union acc (free_names param_bound body))
-         acc bodies)
-    (top_level_fn_sites prelude_decls) StrSet.empty
+  let of_fn_bodies =
+    StrMap.fold
+      (fun _name (site, bodies) acc ->
+         let param_bound = StrSet.empty in
+         ignore site;
+         List.fold_left (fun acc body -> StrSet.union acc (free_names param_bound body))
+           acc bodies)
+      (top_level_fn_sites prelude_decls) StrSet.empty
+  in
+  (* An [impl] method body is Prelude's own code too: [impl Show(List)]
+     calling a bare [map] made a user's top-level [map] replace it there
+     (a compiled SIGSEGV; specs/progress/2026-11-21-cap-row-key-collides-
+     with-prelude-fn.md). *)
+  List.fold_left
+    (fun acc d ->
+       match d with
+       | DImpl (impl, _) ->
+         List.fold_left
+           (fun acc ((_ : name), (def : fn_def)) ->
+              List.fold_left
+                (fun acc (c : fn_clause) -> StrSet.union acc (free_names StrSet.empty c.fc_body))
+                acc def.fn_clauses)
+           acc impl.impl_methods
+       | _ -> acc)
+    of_fn_bodies prelude_decls
 
 let report_collision errors ~name ~span ~reason =
   March_errors.Errors.error ~code:March_errors.Errors.Code.prelude_collision errors ~span

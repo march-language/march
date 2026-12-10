@@ -1112,6 +1112,38 @@ let check_module_needs (env : env) (mod_name : Ast.name)
          (March_caps.Cap_lattice.normalize (caps @ prior)));
     if span_is_stdlib sp then Hashtbl.replace env.stdlib_fns fn_qname ()
   in
+  (* A user's own top-level fn may share a bare name with a Prelude fn
+     (Prelude is unwrapped into the entry module, so both key to the bare
+     name).  The user's definition shadows the Prelude's for every call that
+     resolves to it, and Prelude's own code never calls a shadowable name
+     ([Prelude_collision] rejects the rest), so the two must not accumulate
+     into one row: the user's replaces the Prelude's, and a later Prelude
+     record of the same key is dropped.  Without this a file-reading user
+     [map] made [println] need IO.FileRead, and the user fn was marked
+     transparent to the ceiling (specs/progress/2026-11-21-cap-row-key-
+     collides-with-prelude-fn.md). *)
+  let entry_key_from_stdlib : (string, bool) Hashtbl.t = Hashtbl.create 16 in
+  let claim_entry_key (key : string) (sp : Ast.span) : bool =
+    if cap_qname_prefix <> "" then true
+    else if span_is_stdlib sp then begin
+      match Hashtbl.find_opt entry_key_from_stdlib key with
+      | Some false -> false
+      | _ -> Hashtbl.replace entry_key_from_stdlib key true; true
+    end else begin
+      (* The Prelude is usually checked in an earlier call, so its record is
+         known here only by its [stdlib_fns] mark. *)
+      if Hashtbl.mem env.stdlib_fns key
+         || Hashtbl.find_opt entry_key_from_stdlib key = Some true then begin
+        List.iter (fun t -> Hashtbl.remove t key)
+          [ env.cap_closures; env.own_cap_closures; env.body_cap_closures ];
+        Hashtbl.remove env.stdlib_fns key;
+        Hashtbl.remove env.fn_refs key;
+        Hashtbl.remove env.fn_row_bodies key
+      end;
+      Hashtbl.replace entry_key_from_stdlib key false;
+      true
+    end
+  in
   (* Reference edges for the per-function TRANSITIVE capability closure
      ([fn_transitive_capability_closures]). Purely additive bookkeeping — no
      Check 1/1b/1c/2/3/4/5/6 diagnostic reads [env.fn_refs].
@@ -1615,7 +1647,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
       (match Ast.scoped_params_of_attrs def.fn_attrs with
        | [] -> ()
        | is -> Hashtbl.replace env.scoped_params qname is);
-      record_fn_caps qname sig_caps;
+      if claim_entry_key qname sp then record_fn_caps qname sig_caps;
       (* Record which functions carry a concrete [Cap(P)] PARAMETER.  R1 stage
          C once made this a discharge point, checked once at the end of
          [check_module_core] by [check_fn_grants]; that check was REMOVED
@@ -1973,17 +2005,21 @@ let check_module_needs (env : env) (mod_name : Ast.name)
         in
         let closure_caps =
           own_caps @ List.concat_map (fun (bound, e) -> entry_caps_of_expr ~bound e) own_refs in
-        record_fn_caps qname closure_caps;
-        record_body_caps qname dfn_sp own_caps;
-        record_fn_refs qname own_refs;
+        if claim_entry_key qname dfn_sp then begin
+          record_fn_caps qname closure_caps;
+          record_body_caps qname dfn_sp own_caps;
+          record_fn_refs qname own_refs
+        end;
         record_restricts ~owner:qname own_refs;
         (match arity_mangled_base def.fn_name.txt with
          | None -> ()
          | Some base ->
            let base_qname = cap_qname base in
-           record_fn_caps base_qname closure_caps;
-           record_body_caps base_qname dfn_sp own_caps;
-           record_fn_refs base_qname own_refs);
+           if claim_entry_key base_qname dfn_sp then begin
+             record_fn_caps base_qname closure_caps;
+             record_body_caps base_qname dfn_sp own_caps;
+             record_fn_refs base_qname own_refs
+           end);
         List.concat per_clause
       | Ast.DLet (_vis, b, _) ->
         List.filter_map (fun (call_name, call_span) ->

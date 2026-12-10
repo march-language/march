@@ -1131,9 +1131,43 @@ mod YamlApp do
 end
 |}
 
+(* A user top-level fn named like a Prelude fn (here [map]) shares no
+   capability row with the Prelude's (specs/progress/2026-11-21-cap-row-key-
+   collides-with-prelude-fn.md).  Unreached, it must not be charged to
+   [println] through the Prelude's [impl Show(List)]; reached, it is still
+   charged to [main]'s grant like any other fn. *)
+let prelude_name_src ~call =
+  Printf.sprintf {|
+mod CeilPrelude do
+  needs IO.Console
+  fn map() : String do
+    match File.read("/etc/hosts") do
+      Ok(_) -> "r"
+      Err(_) -> ""
+    end
+  end
+  fn main() : () do
+    println(%s)
+    ()
+  end
+end
+|} call
+
+let test_prelude_named_fn_not_charged_to_println () =
+  accepts "an unreached user `map` is not charged to println"
+    (prelude_name_src ~call:{|"hi"|})
+
+let test_prelude_named_fn_still_charged_when_reached () =
+  rejects_at_typecheck "a reached user `map` still reaches IO.FileRead"
+    ~expect:"main \xe2\x86\x92 map" (prelude_name_src ~call:"map()")
+
 let tests =
   unit_tests
   @ [
+      Alcotest.test_case "Prelude-named user fn is not charged to println" `Slow
+        test_prelude_named_fn_not_charged_to_println;
+      Alcotest.test_case "Prelude-named user fn is still charged when reached" `Slow
+        test_prelude_named_fn_still_charged_when_reached;
       Alcotest.test_case "user module named like a stdlib module is not transparent" `Slow
         test_user_module_named_like_stdlib_is_not_transparent;
       Alcotest.test_case

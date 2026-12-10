@@ -23,3 +23,27 @@ would make a user function of the same name transparent to the `--check` ceiling
 tried on a build of `4744a0830`). The ceiling path through a nested module was not tried. The
 same bare-name match exists in lib/driver/cap_static.ml (`prelude_fns`); fix the three places
 together.
+
+## Resolved (2026-12-10)
+
+The row merge was the visible half of a real name collision: compiled, a user `map` replaced
+the Prelude's `map` inside `impl Show(List)`, and `println([1, 2])` crashed with SIGSEGV
+(interpreted it printed correctly). `Prelude_collision` scanned only top-level Prelude `DFn`
+bodies, so a name called only from a Prelude `impl` body was never flagged.
+
+- `stdlib/prelude.march`: `impl Show(List)` walks the list itself instead of calling bare
+  `map`, so `map` stays shadowable (the checker's documented promise).
+- `lib/modules/prelude_collision.ml`: `internally_referenced_names` also scans Prelude `impl`
+  method bodies.
+- `lib/typecheck/typecheck_caps.ml`: `claim_entry_key`. An entry-level user fn whose bare key
+  the Prelude already recorded (known by its `stdlib_fns` mark, since the Prelude is checked
+  in an earlier call) replaces the Prelude's row instead of merging into it, and is no longer
+  marked transparent. Chosen over re-keying every Prelude fn as `Prelude.f`, which would have
+  changed every chain the diagnostics print.
+- `lib/driver/cap_static.ml`: the compiled ceiling's see-through Prelude names exclude a user
+  entry fn of the same name (as `host_scope_findings` already did).
+
+Tests: `test/test_compiler.ml` "prelude-named user fn: restrict accepts" / "needs bound
+accepts", "user map keeps the Prelude's Show(List)", "prelude collision: impl bodies are
+scanned"; `test/test_cap_ceiling.ml` "Prelude-named user fn is not charged to println" / "is
+still charged when reached".

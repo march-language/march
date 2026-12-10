@@ -443,14 +443,18 @@ let cap_attribution (i : input) ~(pre_opt : March_tir.Tir.tir_module)
      which nested module called it, and that module's own `needs` could
      not satisfy the ceiling. *)
   let prelude_fns = Hashtbl.create 64 in
+  (* An entry-level user fn sharing a Prelude name ([map]) shadows it, so its
+     bare name must not be see-through (as [host_scope_findings] above). *)
+  let user_entry_fns = Hashtbl.create 16 in
   let walk_prelude decls =
     List.iter (fun (d : March_ast.Ast.decl) ->
         match d with
         | March_ast.Ast.DFn (fd, sp) ->
+          let name = fd.March_ast.Ast.fn_name.March_ast.Ast.txt in
           if List.mem sp.March_ast.Ast.file
                (stdlib_span_files stdlib_decls) then
-            Hashtbl.replace prelude_fns
-              fd.March_ast.Ast.fn_name.March_ast.Ast.txt ()
+            Hashtbl.replace prelude_fns name ()
+          else Hashtbl.replace user_entry_fns name ()
         | March_ast.Ast.DMod _ -> ()  (* prefixed; module transparency covers them *)
         | _ -> ()) decls
   in
@@ -462,7 +466,8 @@ let cap_attribution (i : input) ~(pre_opt : March_tir.Tir.tir_module)
          by the module predicate.  Matching the stem of a dotted name here
          would make a user function that merely SHARES a prelude name
          (`MyMod.println`) see-through. *)
-      not (String.contains n '.') && Hashtbl.mem prelude_fns (stem n))
+      not (String.contains n '.') && Hashtbl.mem prelude_fns (stem n)
+      && not (Hashtbl.mem user_entry_fns (stem n)))
     (March_tir.Dce.prune_unreachable
        ~extra_root:(is_user_tir_fn ~user_fns ~stdlib_mods)
        ~fail_open:false pre_opt_tir)
