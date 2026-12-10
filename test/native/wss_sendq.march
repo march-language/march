@@ -1,0 +1,187 @@
+-- test/native/wss_sendq.march
+--
+-- Server for test/test_wss_sendq.sh: wss:// (TLS) WebSockets going through
+-- the per-socket send queue (runtime/march_http.c, ws_sendq_t), the same one
+-- plain ws:// uses. HTTPS on WSQ_PORT with the certificate and key named by
+-- WSQ_CERT and WSQ_KEY.
+--
+--   /ws        a WebSocket: registered under a new id i, which is sent as the
+--              first frame "id:<i>"; then the handler blocks in recv until a
+--              Close and records when it ended and the Close code it got.
+--   /echo      a WebSocket that echoes text frames, answers Ping with Pong
+--              and a Close with a Close.
+--   /fill?i    HTTPS: send_queued 4 KB frames to socket i until one is
+--              refused (or 5000 were taken); reports how many were taken,
+--              the slowest single call and the total time.
+--   /abort?i   HTTPS: abort socket i twice, then try send_queued; reports
+--              both results, the send result and how long the first took.
+--   /order?i   HTTPS: 8 tasks at once each send 100 frames "T<k>:<r>:<pad>"
+--              to socket i, even r with send_queued and odd r with
+--              send_frame; reports how many send_queued calls were refused.
+--   /ended?i   HTTPS: "ended=<0|1> code=<close code the handler's recv saw>".
+--
+-- Not a self-checking fixture: it is a server, run by the shell test.
+
+mod WssSendq do
+  needs IO.Console
+  needs IO.NetListen
+  needs IO.WebSocket
+  needs IO.Mut
+  needs IO.Clock
+  needs IO.Process
+  needs IO.Spawn
+
+  fn socks() : Vault(WsSocket) do
+    Authority.must(Vault.open("wssq_socks"))
+  end
+
+  fn ints() : Vault(Int) do
+    Authority.must(Vault.open("wssq_ints"))
+  end
+
+  fn now() : Int do
+    Authority.must(System.now_ms())
+  end
+
+  fn env_str(name) : String do
+    match Authority.must(Process.env(name)) do
+    Some(s) -> s
+    None -> ""
+    end
+  end
+
+  @[diverges] fn wait_close(socket) : Int do
+    match WebSocket.recv(socket) do
+    Close(code, _) -> code
+    _ -> wait_close(socket)
+    end
+  end
+
+  fn on_ws(socket) do
+    let i = Vault.incr(ints(), "n", 1)
+    let k = int_to_string(i)
+    Vault.set(socks(), k, socket)
+    WebSocket.send_frame(socket, TextFrame("id:" ++ k))
+    let code = wait_close(socket)
+    Vault.set(ints(), "code:" ++ k, code)
+    Vault.set(ints(), "ended:" ++ k, 1)
+  end
+
+  @[diverges] fn on_echo(socket) do
+    match WebSocket.recv(socket) do
+    TextFrame(s) ->
+      WebSocket.send_frame(socket, TextFrame(s))
+      on_echo(socket)
+    Ping ->
+      WebSocket.send_frame(socket, Pong)
+      on_echo(socket)
+    Close(code, _) -> WebSocket.close(socket, code, "bye")
+    _ -> on_echo(socket)
+    end
+  end
+
+  fn b2s(b : Bool) : String do
+    if b do "true" else "false" end
+  end
+
+  -- send_queued until refused; (accepted, slowest call in ms).
+  fn fill_loop(s, frame, k, worst) do
+    if k >= 5000 do (k, worst)
+    else
+      let t0 = now()
+      let ok = WebSocket.send_queued(s, frame)
+      let d = now() - t0
+      let w = if d > worst do d else worst end
+      if ok do fill_loop(s, frame, k + 1, w) else (k, w) end
+    end
+  end
+
+  fn fill(s) : String do
+    let t0 = now()
+    let (k, worst) = fill_loop(s, TextFrame(string_repeat("y", 4096)), 0, 0)
+    "accepted=" ++ int_to_string(k) ++ " max_ms=" ++ int_to_string(worst)
+      ++ " ms=" ++ int_to_string(now() - t0)
+  end
+
+  fn order_task(s, k, r, refused) : Int do
+    if r >= 100 do refused
+    else
+      let pad = string_repeat(int_to_string((k + r) % 10), 200 + (r * 97 + k * 31) % 900)
+      let frame = TextFrame("T" ++ int_to_string(k) ++ ":" ++ int_to_string(r) ++ ":" ++ pad)
+      if r % 2 == 1 do
+        WebSocket.send_frame(s, frame)
+        order_task(s, k, r + 1, refused)
+      else
+        let ok = WebSocket.send_queued(s, frame)
+        order_task(s, k, r + 1, if ok do refused else refused + 1 end)
+      end
+    end
+  end
+
+  fn order_spawn(s, k, acc) do
+    if k >= 8 do acc
+    else order_spawn(s, k + 1, Cons(Authority.must(Task.async(fn () -> order_task(s, k, 0, 0))), acc))
+    end
+  end
+
+  fn sum_all(ts, n) : Int do
+    match ts do
+    Nil -> n
+    Cons(t, rest) -> sum_all(rest, n + Task.await_unwrap(t))
+    end
+  end
+
+  fn order(s) : String do
+    let t0 = now()
+    let refused = sum_all(order_spawn(s, 0, Nil), 0)
+    "refused=" ++ int_to_string(refused) ++ " ms=" ++ int_to_string(now() - t0)
+  end
+
+  fn abort(s) : String do
+    let t0 = now()
+    let first = WebSocket.abort(s, 1013, "send queue full")
+    let ms = now() - t0
+    let second = WebSocket.abort(s, 1013, "again")
+    let sent = WebSocket.send_queued(s, TextFrame("after"))
+    "first=" ++ b2s(first) ++ " second=" ++ b2s(second) ++ " sent=" ++ b2s(sent) ++ " ms=" ++ int_to_string(ms)
+  end
+
+  fn with_sock(conn, f) do
+    match Vault.get(socks(), HttpServer.query_string(conn)) do
+    Some(s) -> conn |> HttpServer.text(200, f(s))
+    None -> conn |> HttpServer.text(404, "no socket")
+    end
+  end
+
+  fn router(conn) do
+    match (HttpServer.method(conn), HttpServer.path_info(conn)) do
+    (:get, Cons("ws", Nil)) -> WebSocket.upgrade(conn, fn s -> on_ws(s))
+    (:get, Cons("echo", Nil)) -> WebSocket.upgrade(conn, fn s -> on_echo(s))
+    (:get, Cons("fill", Nil)) -> with_sock(conn, fn s -> fill(s))
+    (:get, Cons("abort", Nil)) -> with_sock(conn, fn s -> abort(s))
+    (:get, Cons("order", Nil)) -> with_sock(conn, fn s -> order(s))
+    (:get, Cons("ended", Nil)) -> do
+      let k = HttpServer.query_string(conn)
+      conn |> HttpServer.text(200, "ended=" ++ int_to_string(Vault.get_or(ints(), "ended:" ++ k, 0))
+        ++ " code=" ++ int_to_string(Vault.get_or(ints(), "code:" ++ k, 0)))
+    end
+    (:get, Nil) -> conn |> HttpServer.text(200, "ok")
+    _ -> conn |> HttpServer.text(404, "Not Found")
+    end
+  end
+
+  fn port() : Int do
+    match string_to_int(env_str("WSQ_PORT")) do
+    Some(p) -> p
+    None -> 9896
+    end
+  end
+
+  fn main() do
+    Authority.must(HttpServer.new(port())
+    |> HttpServer.tls(HttpServer.TlsFiles(env_str("WSQ_CERT"), env_str("WSQ_KEY")))
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+
+end
