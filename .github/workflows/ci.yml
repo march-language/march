@@ -909,6 +909,21 @@ jobs:
           dune build bin/main.exe
           WSK_REQUIRE=1 bash test/test_ws_keepalive.sh
 
+      # wss:// WebSockets through the per-socket send queue (the one ws://
+      # uses): send_queued to a TLS client that never reads never parks and
+      # is refused at the cap, frames from 9 concurrent senders arrive intact
+      # and in order, abort sends an encrypted Close on an empty queue, and a
+      # full queue tears down cleanly; in all four server modes (event loop /
+      # pool, green / OS-thread handlers). Needs python3 (ssl) and the openssl
+      # CLI, so not in runtest. Here because this job already has the
+      # compiler built; ~1.5 min.
+      - name: wss:// send queue (test/test_wss_sendq.sh)
+        timeout-minutes: 10
+        run: |
+          eval $(opam env)
+          dune build bin/main.exe
+          bash test/test_wss_sendq.sh
+
   # AddressSanitizer sweep over three corpora on this runner.
   # sanitize.sh covers every specs/lang/golden/*.march; a curated by-name list of
   # test/native/*.march SIMD / NativeArray-narrow-width / array-backed-Bytes and

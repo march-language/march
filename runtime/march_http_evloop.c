@@ -200,9 +200,12 @@ static void *ws_handler_thread(void *arg) {
      * atomic "local" refcounts so it doesn't race shared closures/constants. */
     march_rc_set_thread_concurrent(1);
 
-    /* Back to blocking, as this path always did.  Not required: WebSocket
-     * I/O sends and receives with MSG_DONTWAIT and waits in
-     * march_sched_wait_fd, which off the scheduler is a plain poll(). */
+    /* Cleared to blocking, as this path always did, but only until
+     * march_ws_sock_new: its send queue (ws_sendq_new) makes the fd
+     * non-blocking again, ws:// and wss:// alike (macOS ignores MSG_DONTWAIT
+     * on a blocking socket's sendmsg). WebSocket I/O sends and receives
+     * with MSG_DONTWAIT and waits in march_sched_wait_fd, which off the
+     * scheduler is a plain poll(). */
     int flags = fcntl(a->fd, F_GETFL, 0);
     if (flags >= 0) fcntl(a->fd, F_SETFL, flags & ~O_NONBLOCK);
 

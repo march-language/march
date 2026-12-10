@@ -44,8 +44,9 @@ git log is authoritative for exact commits.
 - **`WebSocket.abort(socket, code, reason) : Bool` ends a connection now, from any task,
   without parking.** It drops the socket's queued frames (a `send_frame` waiting on them
   returns, unsent), makes one non-blocking attempt to send `Close(code, reason)` (skipped if
-  a frame is half written, and over `wss://`), and shuts the socket down: a task blocked in
-  `recv` gets `Close(1001)` at once, `select` returns, and later sends are refused. It
+  a frame is half written, and over `wss://` unless the queue was empty), and shuts the
+  socket down: a task blocked in `recv` gets `Close(1001)` at once, `select` returns, and
+  later sends are refused. It
   returns `true` for the call that closed the socket and `false` if it was already closed,
   so a broadcaster can evict a peer that fell behind (`send_queued` returned `false`)
   exactly once, with no bookkeeping. Safe concurrently with the socket's own handler and
@@ -54,14 +55,18 @@ git log is authoritative for exact commits.
   (RFC 6455 7.4: 1000-1003, 1007-1014, 3000-4999); the runtime sends 1011 for anything
   else that reaches it. Test: `test/test_ws_abort.sh`.
 - **`WebSocket.send_queued(socket, frame) : Bool` sends without ever parking the caller.**
-  Each plain `ws://` socket has a FIFO send queue: `send_queued` appends the frame (sharing
+  Each WebSocket, `ws://` and `wss://`, has a FIFO send queue: `send_queued` appends the frame (sharing
   its string, no copy), writes what the socket takes at once, and leaves the rest to a
   background flusher task, so a broadcast to many sockets is never held up by one slow
   client. It returns `false` (frame not queued) once more than `MARCH_WS_SENDQ_MAX` bytes
   (default 1 MiB) would sit behind a peer that stopped reading, or the socket is closed.
   `send_frame` goes through the same queue and still returns once its frame is written,
-  so frames from both leave in call order. Incoming frames are unmasked 16 bytes at a time
-  (NEON / SSE2).
+  so frames from both leave in call order. Over `wss://` each frame is encrypted as it is
+  queued and the queue holds its TLS records, with the same cap (checked on the frame's
+  size before encryption), so slow-client eviction works there too; earlier, a `wss://`
+  `send_queued` could park the caller until the peer read everything and was never
+  refused. Incoming frames are unmasked 16 bytes at a time (NEON / SSE2). Tests:
+  `test/test_ws_sendq.sh`, `test/test_wss_sendq.sh`.
 
 - **The reload socket answers `SLOTS`; `forge hot-reload status` and `forge deploy --plan` show
   the dispatch table's fill, and a nearly full table plans a compaction.** `SLOTS` reports
