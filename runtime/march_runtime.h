@@ -1361,6 +1361,7 @@ void   *march_pbkdf2_sha256(void *pass, void *salt, int64_t iters, int64_t dklen
 void   *march_base64_encode(void *input);
 void   *march_base64_decode(void *str);
 void   *march_random_bytes(int64_t n);
+int64_t march_random_int(int64_t lo, int64_t hi);
 void   *march_uuid_v4(void);
 void   *march_uuid_v7(void);
 void   *march_uuid_v7_at(int64_t ts_ms);

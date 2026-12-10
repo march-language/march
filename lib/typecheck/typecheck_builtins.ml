@@ -334,6 +334,7 @@ let builtin_cap_table : (string * string) list = [
   (* IO.Random *)
   ("random_bytes",          "IO.Random");
   ("stdlib_random_bytes",   "IO.Random");
+  ("random_int",            "IO.Random");
   ("uuid_v4",               "IO.Random");
   (* IO.Signal *)
   ("signal_watch",          "IO.Signal");
@@ -1621,6 +1622,9 @@ let builtin_bindings : (string * scheme) list =
     ("base64_decode",   Mono (TArrow (t_string,
         TCon ("Result", [TCon ("Bytes", []); t_string]))));
     ("random_bytes",    Mono (TArrow (t_int, TCon ("Bytes", []))));
+    (* random_int(lo, hi): uniform in [lo, hi] from the OS generator, no
+       allocation.  Backs Random.int. *)
+    ("random_int",      Mono (TArrow (t_int, TArrow (t_int, t_int))));
     (* Bytes <-> NativeU8Arr bridge: pure data movement, not a capability. *)
     ("bytes_to_u8_arr", Mono (TArrow (TCon ("Bytes", []), TCon ("NativeU8Arr", []))));
     ("u8_arr_to_bytes", Mono (TArrow (TCon ("NativeU8Arr", []), TCon ("Bytes", []))));

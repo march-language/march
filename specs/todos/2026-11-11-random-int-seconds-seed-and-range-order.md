@@ -33,4 +33,8 @@ Actual (interpreted / compiled): interpreted and compiled agree: `true`, `12` (n
 
 Source: `int`, `range` in `stdlib/random.march`.
 
+Update 2026-12-10: the `Random.int` half is fixed. It draws from the `random_int` builtin (the OS
+generator natively, a self-seeded generator in the interpreter, `Math.random` on JS), so back-to-back
+calls differ and `hi < lo` returns `lo`. The `Random.range` half is still open.
+
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
