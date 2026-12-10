@@ -196,29 +196,40 @@ elif bytes_ok > CAP + FRAME + 4 * 1048576 + 262144:
                 f"kernel's maximum send buffer (4 MiB) + receive buffer")
 if int(fill["ms"]) >= 1000:
     FAIL.append(f"(b) filling the queue took {fill['ms']} ms: send_queued parked?")
-# Drain D bytes on the slow client, let the flusher refill the kernel, refill.
-D = 256 * 1024
+# Drain the slow client in 256 KiB steps until the queue takes frames again.
+# How much must be read first depends on the kernel: Linux reports the socket
+# writable only once about a third of its send buffer (autotuned up to
+# tcp_wmem max, 4 MiB) is free, so the flusher may not move a byte for the
+# first steps; macOS wakes it after the first. A cap that counts bytes ever
+# sent instead of bytes queued never takes a frame again, whatever is read.
+D, D_MAX = 256 * 1024, 8 * 1048576
 slow.settimeout(10)
 sr = Reader(slow, slow_rest)
 drained = 0
+refill = {"accepted": "0", "ms": "0"}
 try:
-    while drained < D:
-        op, p = sr.frame()
-        drained += len(p) + (4 if len(p) >= 126 else 2)
+    while drained < D_MAX:
+        goal = drained + D
+        while drained < goal:
+            op, p = sr.frame()
+            drained += len(p) + (4 if len(p) >= 126 else 2)
+        time.sleep(0.3)
+        refill = kv(get("/fill"))
+        if int(refill["accepted"]) > 0:
+            break
 except Exception as e:
     FAIL.append(f"(b) reading the slow socket: {e}")
-time.sleep(0.5)
-refill = kv(get("/fill"))
 print(f"(b) drained {drained} bytes, then /fill:", refill)
 re_bytes = int(refill["accepted"]) * FRAME
 if int(refill["accepted"]) == 0:
-    FAIL.append("(b) the socket still refused frames after its peer drained 256 KiB")
+    FAIL.append(f"(b) the socket still refused frames after its peer drained "
+                f"{drained // 1024} KiB")
 # Upper slack: the kernel's send buffer autotunes up as the peer reads
-# (observed +88..+200 KiB on macOS loopback); a cap that never refills would
-# give 0 and a missing cap 5000 frames, so the window still pins it.
-elif not (drained - 2 * FRAME <= re_bytes <= drained + 512 * 1024):
+# (observed +88..+200 KiB on macOS loopback); a cap that kept no count
+# would take 5000 frames, so this bound still pins it.
+elif re_bytes > drained + 512 * 1024:
     FAIL.append(f"(b) after draining {drained} bytes the queue took {re_bytes} bytes "
-                f"again (want about {drained}: the cap must track queued bytes)")
+                f"again (want at most about {drained}: the cap must track queued bytes)")
 if int(refill["ms"]) >= 1000:
     FAIL.append(f"(b) refilling took {refill['ms']} ms: send_queued parked?")
 if not any(f.startswith("(b)") for f in FAIL):
