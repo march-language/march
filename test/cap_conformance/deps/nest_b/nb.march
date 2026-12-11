@@ -1,0 +1,12 @@
+-- Nested grants: the package `nest_a`'s own forge.toml grants.  It judges a
+-- path computed at run time, so the nested grant's frame decides.
+mod Nb do
+  needs IO.FileRead
+
+  fn read_path(p : String) : String do
+    match Authority.check("IO.FileRead", p) do
+    Ok(_) -> "allowed " ++ p
+    Err(e) -> Authority.describe(e)
+    end
+  end
+end

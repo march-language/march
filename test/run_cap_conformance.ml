@@ -19,7 +19,14 @@
       [<package>\t<the copy's real path>\tforge.toml:<the DEP line's
       number>\t<scope text>]; [()] grants nothing. Every mode, the REPL
       included, runs with the same [MARCH_LIB_PATH] and [MARCH_DEP_GRANTS];
-      a fixture without DEP lines runs with both unset. Dependency sources
+      a fixture without DEP lines runs with both unset.
+    - [-- NESTED: <A package> <B package> <scope text>] (repeatable; nested
+      grants): A's own forge.toml grants B the scope text.  Both packages
+      are DEP lines (scope [none] for one the project does not grant).  The
+      runner writes A's forge.toml in A's copy, with B's entry on line 2,
+      and the grants file gets the nested line
+      [<B>\t<B's copy>\t<A's forge.toml>:2\t<scope text>\t<A>\t<A's copy>].
+      Dependency sources
       live under [test/cap_conformance/deps/], which the fixture scan
       (top-level [*.march] only) never mistakes for fixtures.
     A fixture without headers runs under its own request (`main`'s needs ∪
@@ -222,6 +229,24 @@ let setup_deps ~tmp ~src : string =
       List.filter_map (fun (line, pkg, at, text) ->
           Option.map (fun t -> Printf.sprintf "%s\t%s\tforge.toml:%d\t%s\n" pkg at line t) text)
         placed in
+    let at_of pkg =
+      match List.find_opt (fun (_, p, _, _) -> p = pkg) placed with
+      | Some (_, _, at, _) -> at
+      | None -> failwith ("-- NESTED: names a package with no -- DEP: line: " ^ pkg) in
+    let nested =
+      List.filter_map (fun (k, v) ->
+          if k <> "NESTED" then None
+          else
+            match String.split_on_char ' ' v with
+            | a :: b :: (_ :: _ as text) ->
+              let text = String.concat " " text in
+              let manifest = Filename.concat (at_of a) "forge.toml" in
+              write_file manifest
+                (Printf.sprintf "[deps]\n%s = { path = \"../%s\", grant = [%S] }\n" b b text);
+              Some (String.concat "\t" [ b; at_of b; manifest ^ ":2"; text; a; at_of a ] ^ "\n")
+            | _ -> failwith ("malformed -- NESTED: line (want <A> <B> <scope text>): " ^ v))
+        (headers src) in
+    let grants = grants @ nested in
     let grants_env =
       if grants = [] then "unset MARCH_DEP_GRANTS;"
       else begin

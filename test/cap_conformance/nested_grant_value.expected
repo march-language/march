@@ -1,0 +1,3 @@
+IO.FileRead("/etc/hosts") refused by the grant to package nest_b (granted by nest_a) (IO.FileRead("/srv"))
+allowed /etc/hosts
+exit 0

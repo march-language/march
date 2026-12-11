@@ -665,6 +665,51 @@ let layer_in_force (layer : value) : bool =
 (** [enter_grant_around], set once [apply] exists (below [framed_call]). *)
 let grant_enter_hook : (value -> (unit -> value) -> value) ref = ref (fun _ k -> k ())
 
+(** Nested grants: the named fns of every package a nested grant limits
+    (B of an edge A -> B), each with its package's library root.  Filled by
+    [granted_call] as the fns are bound, only when nested grants exist;
+    looked up physically.  Cleared by [eval_module_env]. *)
+let edge_callees : ((value list -> value) * string) list ref = ref []
+
+(** The frame of a nested grant ([grant_frame_named] on its label), set
+    below [grant_frame_of]. *)
+let edge_frame_hook : (March_caps.Dep_grants.edge -> env -> value) ref =
+  ref (fun _ _ -> VUnit)
+
+(** [v], read at [sp] (a call's callee or a value), as the compiled
+    [Auth_rt.edges] retargets the name there: when [orig] (the binding as
+    looked up) is a fn of package B and [sp] lies in the code of a package A
+    whose own forge.toml grants B, a copy of [v] that enters that grant
+    around each call.  Anything else, and everything without nested grants,
+    is [v] itself. *)
+let edge_read (env : env) (sp : span) (orig : value) (v : value) : value =
+  match !edge_callees with
+  | [] -> v
+  | owned ->
+    let owner_of_fn = function
+      | VBuiltin (_, f) -> List.assq_opt f owned
+      | VMultiarity ((_, VBuiltin (_, f)) :: _) -> List.assq_opt f owned
+      | _ -> None
+    in
+    match owner_of_fn orig with
+    | None -> v
+    | Some b_root -> (
+      match March_caps.Dep_grants.owner_of_file sp.file with
+      | Some a_root when a_root <> b_root -> (
+        match March_caps.Dep_grants.edge_of ~granter_root:a_root ~callee_root:b_root with
+        | None -> v
+        | Some e ->
+          let frame = lazy (!edge_frame_hook e env) in
+          let wrap = function
+            | VBuiltin (bn, f) ->
+              VBuiltin (bn, fun args -> !grant_enter_hook (Lazy.force frame) (fun () -> f args))
+            | other -> other
+          in
+          match v with
+          | VMultiarity arms -> VMultiarity (List.map (fun (n, a) -> (n, wrap a)) arms)
+          | _ -> wrap v)
+      | _ -> v)
+
 (** The authority a function value made here captures. *)
 let current_capture () : value option =
   if !module_init then !init_grant else Some !Eval_builtins.cap_slot
@@ -2291,10 +2336,13 @@ and eval_expr_inner (env : env) (e : expr) : value =
 
   | EVar n ->  (* E-Var — core-march.md §4.2 *)
     let v = lookup n.txt env in
-    if !callee_var then (callee_var := false; v)
+    if !callee_var then (callee_var := false; edge_read env n.span v v)
     else (match v with
         | VBuiltin _ -> (
-          let v' = capture_named_value n.txt v in
+          (* A nested grant's frame is entered inside the captured
+             authority, as the compiled edge wrapper is the value the
+             capture closes over. *)
+          let v' = capture_named_value n.txt (edge_read env n.span v v) in
           (* The capture oracle: a named function read as a value is a
              function value from here on. *)
           match !Eval_prim.capture_oracle, v' with
@@ -2304,6 +2352,7 @@ and eval_expr_inner (env : env) (e : expr) : value =
                 fun args ->
                   if o.co_enter n.span then Fun.protect ~finally:o.co_leave (fun () -> f args) else f args )
           | _ -> v')
+        | VMultiarity _ -> edge_read env n.span v v
         | _ -> v)
 
   | EHole (name, _) ->
@@ -4086,14 +4135,20 @@ let grant_frames : (string * string, value) Hashtbl.t = Hashtbl.create 4
 (** The grant frame of [g], built on first use with the March
     [Authority.grant_layer] (the layer the compiled wrapper builds) and
     [Authority.enter_grant]. *)
-let grant_frame_of (g : March_caps.Dep_grants.grant) (env : env) : value =
-  let key = (g.g_pkg, g.g_text) in
+let rec grant_frame_of (g : March_caps.Dep_grants.grant) (env : env) : value =
+  grant_frame_named g.g_pkg g.g_text env
+
+(** The grant frame labelled [label] (a package's name, or for a nested
+    grant ["<B> (granted by <A>)"], as the compiled layer is labelled) with
+    scope [text]. *)
+and grant_frame_named (label : string) (text : string) (env : env) : value =
+  let key = (label, text) in
   match Hashtbl.find_opt grant_frames key with
   | Some f -> f
   | None ->
     ensure_module_loaded "Authority";
     let layer =
-      apply (lookup "Authority.grant_layer" env) [ VString g.g_pkg; VString g.g_text ] in
+      apply (lookup "Authority.grant_layer" env) [ VString label; VString text ] in
     let f = VCon (grant_tag, [ layer; lookup "Authority.enter_grant" env ]) in
     Hashtbl.replace grant_frames key f;
     if Option.is_none !foreign_guard_fn then
@@ -4107,6 +4162,14 @@ let grant_frame_of_file (file : string) (env : env) : value option =
   match March_caps.Dep_grants.package_of_file file with
   | None -> None
   | Some g -> Some (grant_frame_of g env)
+
+let () =
+  edge_frame_hook :=
+    fun (e : March_caps.Dep_grants.edge) env ->
+      grant_frame_named
+        (Printf.sprintf "%s (granted by %s)" e.March_caps.Dep_grants.e_pkg
+           e.March_caps.Dep_grants.e_granter)
+        e.March_caps.Dep_grants.e_text env
 
 (** Run [k] inside the grant frame [frame]: the authority in force
     intersected with the grant ([Authority.enter_grant], which pushes the
@@ -4142,11 +4205,24 @@ let fn_file (def : fn_def) (dsp : span) : string =
     built at the first call, when [Authority] is surely loaded. *)
 let granted_call (file : string) (env_ref : env ref)
     (call : value list -> value) : value list -> value =
-  match March_caps.Dep_grants.package_of_file file with
-  | None -> call
-  | Some g ->
-    let frame = lazy (grant_frame_of g !env_ref) in
-    fun args -> enter_grant_around (Lazy.force frame) (fun () -> call args)
+  let f =
+    match March_caps.Dep_grants.package_of_file file with
+    | None -> call
+    | Some g ->
+      let frame = lazy (grant_frame_of g !env_ref) in
+      fun args -> enter_grant_around (Lazy.force frame) (fun () -> call args)
+  in
+  (* Nested grants: a fn of a package some nested grant limits is noted, so
+     [edge_read] can tell a read of it in the granting package's code. *)
+  (match March_caps.Dep_grants.edges () with
+   | [] -> ()
+   | es -> (
+     match March_caps.Dep_grants.owner_of_file file with
+     | Some r when List.exists (fun (e : March_caps.Dep_grants.edge) ->
+         e.March_caps.Dep_grants.e_root = r) es ->
+       edge_callees := (f, r) :: !edge_callees
+     | _ -> ()));
+  f
 
 (** Evaluate a granted package's module-level code ([k]: a top-level let's
     initialiser, decision 9) inside its grant frame, with [init_grant] set so
@@ -4906,6 +4982,7 @@ let eval_module_env ?launch (m : module_) : env =
   Hashtbl.clear actor_defs_tbl;
   actor_grants := [];
   Hashtbl.clear grant_frames;
+  edge_callees := [];
   foreign_guard_fn := None;
   init_grant := None;
   Hashtbl.clear actor_registry;

@@ -1495,6 +1495,55 @@ let repl_in ?(interp = false) ~libs d file : int * string =
   close_in ic;
   (code, s)
 
+(* [repl_in] with [input] on stdin (say "main()"). *)
+let repl_with_input ?(interp = false) ~libs d file input : string =
+  let inp = Filename.concat d "repl.in" in
+  write inp input;
+  let out = Filename.concat d "repl.out" in
+  let grants = Filename.concat d "dep-grants" in
+  let cmd =
+    Printf.sprintf "cd %s && %s HOME=%s MARCH_LIB_PATH=%s %s %s repl %s < %s > %s 2>&1"
+      (Filename.quote d) (if interp then "MARCH_REPL_INTERP=1" else "")
+      (Filename.quote (Lazy.force private_home))
+      (Filename.quote (String.concat ":" libs))
+      (if Sys.file_exists grants then "MARCH_DEP_GRANTS=" ^ Filename.quote grants else "")
+      (Filename.quote (main_exe ())) (Filename.quote file) (Filename.quote inp)
+      (Filename.quote out) in
+  ignore (Sys.command cmd);
+  let ic = open_in_bin out in
+  let s = really_input_string ic (in_channel_length ic) in
+  close_in ic;
+  s
+
+(* [lines] appear in [out] in this order. *)
+let expect_in_order what lines out =
+  ignore
+    (List.fold_left (fun from l ->
+         let n = String.length out and k = String.length l in
+         let rec find i =
+           if i + k > n then Alcotest.failf "%s: %S not found (in order) in:\n%s" what l out
+           else if String.sub out i k = l then i + k
+           else find (i + 1) in
+         find from)
+        0 lines)
+
+let test_edge_frame_interp () =
+  with_reset (fun () ->
+      let d = nested_runtime_project () in
+      Alcotest.(check string) "interp" nested_want
+        (run_interp ~libs:(nested_runtime_libs ()) d (app "nested_runtime")))
+
+let test_edge_frame_repl () =
+  with_reset (fun () ->
+      let d = nested_runtime_project () in
+      let want = List.filter (fun l -> l <> "" && l <> "exit 0")
+          (String.split_on_char '\n' nested_want) in
+      List.iter (fun interp ->
+          expect_in_order (if interp then "interp REPL" else "JIT REPL") want
+            (repl_with_input ~interp ~libs:(nested_runtime_libs ()) d (app "nested_runtime")
+               "main()\n"))
+        [ true; false ])
+
 let test_repl_refuses_bad_grants () =
   with_reset (fun () ->
       let expect what ~mentions (code, out) =
@@ -1701,6 +1750,9 @@ let tests =
           test_edge_frame_compiled;
         Alcotest.test_case "no nested grants: the pass is the identity" `Quick
           test_no_edges_identity;
+        Alcotest.test_case "a nested grant's frame, interpreter" `Quick test_edge_frame_interp;
+        Alcotest.test_case "a nested grant's frame, REPL (interp and JIT)" `Quick
+          test_edge_frame_repl;
         Alcotest.test_case "a scoped grant refuses at run time, native, JS, interp and --jit" `Quick
           test_scoped_refusal_runs;
         Alcotest.test_case "the proof bit is read by the checker's key" `Quick
