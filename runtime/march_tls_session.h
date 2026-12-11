@@ -7,8 +7,7 @@
  *
  * Functions never lock internally. A caller that shares a session between
  * threads (a WebSocket handler and a pushing task) wraps calls in
- * mts_lock/mts_unlock; mts_send_lock orders whole ciphertext sends so two
- * senders' records never interleave on the wire. No March heap is used.
+ * mts_lock/mts_unlock. No March heap is used.
  * Design: specs/2026-11-05-https-server-design.md. */
 #ifndef MARCH_TLS_SESSION_H
 #define MARCH_TLS_SESSION_H
@@ -57,7 +56,5 @@ int  mts_ws_muted(march_tls_session_t *s);
 
 void mts_lock(march_tls_session_t *s);
 void mts_unlock(march_tls_session_t *s);
-void mts_send_lock(march_tls_session_t *s);
-void mts_send_unlock(march_tls_session_t *s);
 
 #endif

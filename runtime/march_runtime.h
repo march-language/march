@@ -419,8 +419,9 @@ void march_clo_frame_enter(void *clo);
  * runtime form of File.Handle, File.Dir, Socket, Listener and Process.
  *   [rc][tag=MARCH_HANDLE_TAG][pad=kind][raw@16][aux@24][state@32][spare@40]
  * spare (MARCH_HANDLE_SPARE) is zeroed by march_handle_new and otherwise
- * unused by march_handle.c; a ws:// WsSocket's TCP_BORROWED box keeps its
- * send queue there (march_http.c, WS_BOX_SENDQ).
+ * unused by march_handle.c, except that the destructor of a TCP_BORROWED box
+ * whose spare is set hands it to march_handle_set_spare_free's fn; a ws:// WsSocket's
+ * TCP_BORROWED box keeps its send queue there (march_http.c, WS_BOX_SENDQ).
  * state (an _Atomic int64): bit 0 closed, bit 1 released, bits 2.. the
  * in-flight count.  A use brackets the raw descriptor with enter/leave; the
  * descriptor is released exactly once, by whichever of close, the last leave
@@ -460,8 +461,9 @@ int64_t march_handle_close(void *h);
  * is woken first (shutdown + fd-wait cancel; the cancel is forgotten before
  * this returns, so a reused number does not inherit it).  1 when nothing is
  * in flight on return, 0 on timeout (a use is stranded, e.g. by a panic
- * between enter and leave; the cancel then stays until accept hands the
- * number to a new descriptor, march_handle_fd_accepted). */
+ * between enter and leave; the cancel then stays until the owner forgets it
+ * just before closing the descriptor, march_handle_fd_closing, or accept
+ * hands the number to a new descriptor, march_handle_fd_accepted). */
 int64_t march_handle_close_drain(void *h, int64_t timeout_ms);
 /* Set CLOSED without touching the descriptor and return holding an
  * in-flight use (1; end it with march_handle_close_release), or 0 when the
@@ -474,6 +476,10 @@ void    march_handle_cancel_fd_waits(int64_t fd);
 /* Call on every descriptor accept() returns: forgets a sticky fd-wait cancel
  * a timed-out drain left on the number (march_handle.c). */
 void    march_handle_fd_accepted(int64_t fd);
+/* Call just before close() on a descriptor a TCP_BORROWED box borrowed:
+ * forgets a sticky fd-wait cancel a timed-out drain left on it, so a socket()
+ * that reuses the number does not inherit it (march_handle.c). */
+void    march_handle_fd_closing(int64_t fd);
 /* Close WITHOUT releasing: ownership of raw moves to the caller (TCP -> TLS,
  * server conn -> WebSocket).  raw, or -1 if already closed. */
 int64_t march_handle_detach(void *h);
@@ -484,6 +490,9 @@ int64_t march_handle_kind(void *h);
 const char *march_handle_kind_name(int64_t kind);
 /* Releases the descriptor unless already released (march_run_resource_dtor). */
 void    march_handle_dtor(void *h);
+/* Register what frees a TCP_BORROWED box's spare when the box dies
+ * (march_http.c: the box's reference to its WebSocket send queue). */
+void    march_handle_set_spare_free(void (*fn)(void *spare));
 /* Per-kind release for the kinds whose closer lives in an optional runtime
  * file (march_udp.c, march_tls.c register theirs from a constructor, so the
  * box itself stays a core file).  An unregistered UDP release is close(raw). */

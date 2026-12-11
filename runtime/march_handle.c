@@ -94,6 +94,15 @@ void march_handle_set_releaser(int64_t kind, void (*fn)(int64_t raw, int64_t aux
     atomic_store_explicit(&g_releasers[kind], fn, memory_order_release);
 }
 
+/* Frees a TCP_BORROWED box's spare. Registered by march_http.c rather than
+ * referenced as a weak symbol: harnesses link this file without march_http.c,
+ * and ld64 rejects an undefined symbol even under #pragma weak. */
+static void (*_Atomic g_spare_free)(void *spare);
+
+void march_handle_set_spare_free(void (*fn)(void *spare)) {
+    atomic_store_explicit(&g_spare_free, fn, memory_order_release);
+}
+
 static inline int32_t h_kind(void *h)        { return ((march_hdr *)h)->pad; }
 static inline int64_t h_raw(void *h)         { return *(int64_t *)((char *)h + 16); }
 static inline int64_t h_auxv(void *h)        { return *(int64_t *)((char *)h + 24); }
@@ -460,6 +469,17 @@ void march_handle_fd_accepted(int64_t fd) {
     fd_forget_cancel(fd);
 }
 
+/* The owner of a borrowed descriptor is about to close() it, after a drain
+ * that may have timed out (keeping the sticky cancel).  Forget the cancel
+ * first: once closed, the number can come back from socket() as well as
+ * from accept() (a Depot reconnect, an outbound HTTP client), and that new
+ * descriptor would get ECANCELED on every wait.  A use still stranded past
+ * the drain loses the cancel's protection on the reused number; the drain's
+ * shutdown and its wake already ended every wait that use had parked. */
+void march_handle_fd_closing(int64_t fd) {
+    fd_forget_cancel(fd);
+}
+
 /* Hand the descriptor over (to a TLS box, or to code that keeps raw fds):
  * close the box without releasing.  Refused (-1, nothing changes) when the
  * box is closed; when it is a TCP_BORROWED box, whose descriptor is not the
@@ -502,6 +522,14 @@ int64_t march_handle_kind(void *h) {
  * with a stranded in-flight count (a panic between enter and leave) is still
  * released: nobody is left to use the descriptor. */
 void march_handle_dtor(void *h) {
+    /* The spare's owner (march_http.c) keeps a reference there; drop it
+     * whether or not the descriptor was released already. */
+    void *spare = MARCH_HANDLE_SPARE(h);
+    if (spare && h_kind(h) == MARCH_HANDLE_TCP_BORROWED) {
+        MARCH_HANDLE_SPARE(h) = NULL;
+        void (*spare_free)(void *) = atomic_load_explicit(&g_spare_free, memory_order_acquire);
+        if (spare_free) spare_free(spare);
+    }
     _Atomic int64_t *st = h_state(h);
     int64_t s = atomic_load_explicit(st, memory_order_acquire);
     for (;;) {

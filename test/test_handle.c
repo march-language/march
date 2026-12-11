@@ -506,6 +506,80 @@ static void test_drain_timeout_cancel_forgotten_on_accept(void) {
     close(nv[1]);
 }
 
+/* ── a TCP_BORROWED box's spare goes to the registered freer ───────────
+ * (final review I3(a)): a ws:// box keeps its send queue in the spare, and
+ * when a drain timed out the box keeps that reference until it dies.
+ * march_http.c, which registers the real one, is not in this link. */
+static atomic_int g_spare_frees;
+static void *g_spare_last;
+static void count_spare_free(void *spare) {
+    atomic_fetch_add(&g_spare_frees, 1);
+    g_spare_last = spare;
+}
+static void test_borrowed_spare_freed_by_dtor(void) {
+    static int token_a, token_b;
+    march_handle_set_spare_free(count_spare_free);
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { perror("socketpair"); exit(2); }
+    /* A stranded use: the drain times out, the spare stays, and the
+     * destructor (the last reference) hands it over exactly once. */
+    atomic_store(&g_spare_frees, 0);
+    void *h = march_handle_new(MARCH_HANDLE_TCP_BORROWED, sv[0], 1);
+    MARCH_HANDLE_SPARE(h) = &token_a;
+    march_incrc(h);                                   /* the stranded use's own */
+    CHECK(march_handle_enter(h, MARCH_HANDLE_TCP) == sv[0], "enter a use that will strand");
+    CHECK(march_handle_close_drain(h, 30) == 0, "the drain times out on it");
+    march_decrc(h);                                   /* the owner lets go */
+    CHECK(atomic_load(&g_spare_frees) == 0, "the spare survives while a reference does");
+    march_handle_leave(h);
+    march_decrc(h);                                   /* the last reference */
+    CHECK(atomic_load(&g_spare_frees) == 1, "the destructor frees the spare once");
+    CHECK(g_spare_last == &token_a, "... the box's own spare");
+    /* Released already (drained), spare still set: still handed over. */
+    atomic_store(&g_spare_frees, 0);
+    void *h2 = march_handle_new(MARCH_HANDLE_TCP_BORROWED, sv[0], 1);
+    MARCH_HANDLE_SPARE(h2) = &token_b;
+    CHECK(march_handle_close_drain(h2, 30) == 1, "nothing in flight: drained");
+    march_decrc(h2);
+    CHECK(atomic_load(&g_spare_frees) == 1 && g_spare_last == &token_b,
+          "a released box's destructor still frees its spare");
+    /* Spare cleared by its owner (the drained path): nothing to free. */
+    atomic_store(&g_spare_frees, 0);
+    void *h3 = march_handle_new(MARCH_HANDLE_TCP_BORROWED, sv[0], 1);
+    march_decrc(h3);
+    CHECK(atomic_load(&g_spare_frees) == 0, "no spare, no call");
+    close(sv[0]);
+    close(sv[1]);
+}
+
+/* ── a timed-out drain's cancel is forgotten before the owner closes ───
+ * (final review I3(c)): the number can come back from socket() (a Depot
+ * reconnect), which never passes march_handle_fd_accepted. */
+static void test_drain_timeout_cancel_forgotten_on_close(void) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { perror("socketpair"); exit(2); }
+    int num = sv[0];
+    void *h = march_handle_new(MARCH_HANDLE_TCP_BORROWED, num, 1);
+    CHECK(march_handle_enter(h, MARCH_HANDLE_TCP) == num, "enter a use that will strand");
+    CHECK(march_handle_close_drain(h, 30) == 0, "the drain times out on it");
+    CHECK(march_sched_wait_fd(num, 0, mono_ms() + 30) == MARCH_FDWAIT_ERROR,
+          "the sticky cancel is on the number after the timed-out drain");
+    march_handle_fd_closing(num);
+    close(sv[0]);
+    close(sv[1]);
+    /* socket(), not accept(): the next descriptor gets the number. */
+    int nv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, nv) != 0) { perror("socketpair"); exit(2); }
+    if (nv[0] != num)
+        fprintf(stderr, "  (number %d not reused, got %d)\n", num, nv[0]);
+    CHECK(march_sched_wait_fd(nv[0], 0, mono_ms() + 30) == MARCH_FDWAIT_TIMEOUT,
+          "a socket() that reuses the number is not cancelled");
+    march_handle_leave(h);
+    march_decrc(h);
+    close(nv[0]);
+    close(nv[1]);
+}
+
 /* ── message copy shares the box ───────────────────────────────────────── */
 static void test_msg_copy_shares(void) {
     remove_counter();
@@ -638,6 +712,8 @@ int main(void) {
     test_to_string();
     test_unwind_leaves_abandoned_uses();
     test_drain_timeout_cancel_forgotten_on_accept();
+    test_borrowed_spare_freed_by_dtor();
+    test_drain_timeout_cancel_forgotten_on_close();
     if (g_failed) {
         fprintf(stderr, "test_handle: %d of %d checks FAILED\n", g_failed, g_checks);
         return 1;

@@ -50,8 +50,10 @@ git log is authoritative for exact commits.
   returns `true` for the call that closed the socket and `false` if it was already closed,
   so a broadcaster can evict a peer that fell behind (`send_queued` returned `false`)
   exactly once, with no bookkeeping. Safe concurrently with the socket's own handler and
-  with the server's teardown (it holds a use of the socket handle, so the descriptor stays
-  valid until it is done). `code` is refined to the close codes an endpoint may send
+  with the server's teardown: it holds a use of the socket handle, which the teardown
+  waits for (up to 2 s) before closing the descriptor, and it shuts the socket down only
+  while the teardown has not started, so even an abort stalled past that wait never touches
+  a descriptor number the server has closed and reused. `code` is refined to the close codes an endpoint may send
   (RFC 6455 7.4: 1000-1003, 1007-1014, 3000-4999); the runtime sends 1011 for anything
   else that reaches it. Test: `test/test_ws_abort.sh`.
 - **`WebSocket.send_queued(socket, frame) : Bool` sends without ever parking the caller.**
@@ -164,7 +166,15 @@ git log is authoritative for exact commits.
   WebSocket's lifetime, and a panic in a WebSocket handler closes that connection instead of
   exiting the process (the handler's code after the panic does not run, and nothing sees a
   Close frame, so cleanup a framework does when the handler returns is skipped).
-  `MARCH_WS_OS_THREADS=1` restores the OS-thread behaviour.
+  `MARCH_WS_OS_THREADS=1` restores the OS-thread behaviour. Because a WebSocket no
+  longer holds a pool worker, the pool's `max_conns` no longer bounds how many WebSockets
+  a server holds: only the descriptor limit and memory do. At large counts on Linux, each
+  green thread's stack takes about two memory mappings, so `vm.max_map_count` must be at
+  least about 2x the connection count (for 1M WebSockets, `sudo sysctl -w
+  vm.max_map_count=2200000`; the default 65530 stops near 30k). Size the per-socket send
+  backlog too: `MARCH_WS_SENDQ_MAX` (default 1 MiB) is a cap per socket, so lower it at
+  large counts (for example `65536` at 1M sockets); a `wss://` backlog is a private copy of
+  the ciphertext per socket, not a shared string.
 
 - **Green threads switch without system calls on aarch64 and x86_64 (macOS and Linux).** The
   scheduler's `swapcontext` is replaced by a small assembly switch that saves the callee-saved

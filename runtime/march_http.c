@@ -1908,7 +1908,9 @@ void *march_http_conn_sock(int fd) {
 #define MARCH_BORROWED_DRAIN_MS 2000
 void march_http_conn_sock_done(void *sock) {
     if (!sock) return;
-    (void)march_handle_close_drain(sock, MARCH_BORROWED_DRAIN_MS);
+    int drained = (int)march_handle_close_drain(sock, MARCH_BORROWED_DRAIN_MS);
+    /* Timed out: the sticky cancel stayed; the caller closes the fd next. */
+    if (!drained) march_handle_fd_closing((int64_t)(uint32_t)MARCH_HANDLE_RAW(sock));
     march_decrc(sock);
 }
 
@@ -3440,7 +3442,8 @@ int64_t march_ws_sock_value(int fd, march_tls_session_t *s) {
 
 typedef struct ws_sendq ws_sendq_t;
 static ws_sendq_t *ws_sendq_new(int fd, void *box, int tls, march_tls_session_t *s);
-static void ws_sendq_teardown(ws_sendq_t *q, int drained);
+static void ws_sendq_teardown(ws_sendq_t *q);
+static void ws_sendq_unref(ws_sendq_t *q);
 
 /* The send queue a WsSocket's handle box owns, or NULL (a box that is not
  * a WsSocket's, or a queue that could not be allocated). It lives in the box's spare word
@@ -3564,7 +3567,10 @@ static void ws_keepalive_apply(int fd) {
  * The box also owns the socket's send queue (ws_sendq_t), ws:// and wss://
  * alike; a wss:// queue holds a reference to the TLS session [v] names
  * (none if the session is gone already: the queue then starts closed). */
+static void ws_box_spare_free(void *spare);
 void *march_ws_sock_new(int64_t v, void **box_out) {
+    /* Before any box holds a queue, so no destructor can miss it. */
+    march_handle_set_spare_free(ws_box_spare_free);
     void *box = march_handle_new(MARCH_HANDLE_TCP_BORROWED, v, 1);  /* aux 1: borrowed (Socket.borrow) */
     ws_keepalive_apply(WS_FD(v));   /* ws:// and wss://, every upgrade path */
     if (WS_GEN(v) == 0) {
@@ -3589,9 +3595,17 @@ void march_ws_sock_done(void *box) {
     int drained = (int)march_handle_close_drain(box, MARCH_BORROWED_DRAIN_MS);
     ws_sendq_t *q = WS_BOX_SENDQ(box);
     if (q) {
+        /* Drained: nothing is in flight, so the box's reference goes now.
+         * Not drained: a stranded use may still reach the queue through the
+         * box, so the box keeps its reference and its destructor drops it
+         * (ws_box_spare_free) once the last box reference -- which
+         * every use holds -- is gone. */
         if (drained) WS_BOX_SENDQ(box) = NULL;
-        ws_sendq_teardown(q, drained);
+        ws_sendq_teardown(q);
+        if (drained) ws_sendq_unref(q);
     }
+    /* Timed out: the sticky cancel stayed; the caller closes the fd next. */
+    if (!drained) march_handle_fd_closing((int64_t)(uint32_t)MARCH_HANDLE_RAW(box));
     march_decrc(box);
 }
 
@@ -3778,7 +3792,9 @@ static int ws_send_bufs(int64_t v, const void *a, size_t al, const void *b, size
  * makes its wait fail, it fails the queue and leaves. A task that only
  * starts after the close finds the box closed and fails the queue without
  * touching the socket. march_ws_sock_done then drops every queued frame
- * (decref'ing its string, waking any waiter) and the box's reference.
+ * (decref'ing its string, waking any waiter) and the box's reference --
+ * or, when its drain timed out (a use stranded in flight), leaves that
+ * reference to the box's destructor (ws_box_spare_free).
  *
  * wss:// uses the same queue, with the same cap, flusher, waiters,
  * teardown and abort, but its items are TLS records, not header + payload:
@@ -3846,19 +3862,30 @@ struct ws_sendq {
     size_t          queued_bytes;  /* unwritten bytes of every queued frame */
     int             flushing;      /* someone owns the write side */
     int             closed;        /* torn down or failed: queue nothing more */
+    int             torn_down;     /* ws_sendq_teardown ran: the server may close fd */
     int             tls;           /* a wss:// queue */
     int             tls_dirty;     /* wss://: records were dropped or cut */
     march_tls_session_t *sess;     /* wss://: one session reference, until teardown */
 };
 
+/* MARCH_WS_SENDQ_MAX: the per-socket cap in bytes, read once. A positive
+ * whole number of bytes, nothing else: anything else ("1MiB", "64k", "",
+ * "0", "-1", an overflow) falls back to the default, 1 MiB, rather than
+ * being read as its leading digits ("1MiB" used to mean 1 byte). */
 static size_t ws_sendq_max(void) {
     static _Atomic size_t cached = 0;
     size_t m = atomic_load_explicit(&cached, memory_order_relaxed);
     if (m) return m;
     const char *e = getenv("MARCH_WS_SENDQ_MAX");
     char *end = NULL;
-    long long x = e ? strtoll(e, &end, 10) : 0;
-    m = (e && end != e && x > 0) ? (size_t)x : WS_SENDQ_DEFAULT_MAX;
+    long long x = 0;
+    int ok = 0;
+    if (e && *e) {
+        errno = 0;
+        x = strtoll(e, &end, 10);
+        ok = errno == 0 && end != e && *end == '\0' && x > 0;
+    }
+    m = ok ? (size_t)x : WS_SENDQ_DEFAULT_MAX;
     atomic_store_explicit(&cached, m, memory_order_relaxed);
     return m;
 }
@@ -3900,6 +3927,29 @@ static void ws_sendq_unref(ws_sendq_t *q) {
     free(q);
 }
 
+/* A close code an endpoint may send (RFC 6455 7.4): 1000-1003, 1007-1014,
+ * 3000-4999.  WebSocket.abort's and WebSocket.close's refinements already
+ * require one; this is the backstop for a value that reached the runtime
+ * anyway (1004/1005/1006/1015 are reserved and must never be sent): it
+ * becomes 1011, internal error. */
+static uint16_t ws_abort_close_code(int64_t code) {
+    if ((code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) ||
+        (code >= 3000 && code <= 4999))
+        return (uint16_t)code;
+    return 1011;
+}
+
+/* The bytes of [r] a Close frame carries: at most 123 (a control frame's
+ * payload is at most 125, two of them the code), cut before a UTF-8
+ * sequence rather than through it (the reason must be valid UTF-8). */
+static size_t ws_close_reason_len(const march_string *r) {
+    size_t n = r ? (size_t)r->len : 0;
+    if (n <= 123) return n;
+    n = 123;
+    while (n > 0 && ((uint8_t)r->data[n] & 0xC0) == 0x80) n--;   /* a continuation byte */
+    return n;
+}
+
 static inline size_t ws_item_len(const ws_sendq_item *it) {
     if (it->ct) return it->ct_len;
     return (size_t)it->hdr_len + (it->s ? (size_t)it->s->len : 0);
@@ -3923,9 +3973,9 @@ static ws_sendq_item *ws_item_new(void *frame) {
         case 3: opcode = 0x0A; break;   /* Pong */
         case 4: {                       /* Close(Int, String): status + reason */
             opcode = 0x08;
-            int64_t code = *(int64_t *)((char *)frame + 16);
+            uint16_t code = ws_abort_close_code(*(int64_t *)((char *)frame + 16));
             march_string *reason = *(march_string **)((char *)frame + 24);
-            size_t rl = reason ? (size_t)reason->len : 0;
+            size_t rl = ws_close_reason_len(reason);
             s = (march_string *)march_string_alloc((int64_t)(2 + rl));
             s->data[0] = (char)((code >> 8) & 0xFF);
             s->data[1] = (char)(code & 0xFF);
@@ -4079,11 +4129,10 @@ static int ws_sendq_write(ws_sendq_t *q) {
         memset(&mh, 0, sizeof mh);
         mh.msg_iov = iov;
         mh.msg_iovlen = cnt;
-        sigset_t saved;
-        march_block_preempt(&saved);
+        /* Unmasked: MSG_DONTWAIT on an O_NONBLOCK fd cannot block
+         * (march_preempt.h, "Exempt"). */
         ssize_t n = sendmsg(q->fd, &mh, flags);
         int e = n < 0 ? march_errno_now() : 0;
-        march_unblock_preempt(&saved);
         if (n < 0) {
             if (e == EINTR) continue;
             if (e == EAGAIN || e == EWOULDBLOCK) return 0;
@@ -4172,12 +4221,15 @@ static void ws_tls_burn_close_notify(march_tls_session_t *s) {
 }
 
 /* march_ws_sock_done, after the box's drain: drop what is still queued.
- * When a use is stranded in flight ([drained] 0) it may still reach the
- * queue, so the box's reference is kept (the queue leaks, never freed
- * under a user). */
-static void ws_sendq_teardown(ws_sendq_t *q, int drained) {
+ * The box's reference is not dropped here (march_ws_sock_done drops it, or
+ * the box's destructor does when a use was stranded in flight). */
+static void ws_sendq_teardown(ws_sendq_t *q) {
     pthread_mutex_lock(&q->mu);
     ws_sendq_fail_locked(q);
+    /* Every caller closes the fd after this returns, so from here on the
+     * number may belong to another connection: march_ws_abort checks this
+     * under q->mu before it shuts the fd down or cancels its waits. */
+    q->torn_down = 1;
     /* wss://: the session reference goes now, drained or not (nothing
      * encrypts on a closed queue). If records were dropped or cut, burn the
      * close_notify here (encrypted, then discarded with any other pending
@@ -4187,7 +4239,16 @@ static void ws_sendq_teardown(ws_sendq_t *q, int drained) {
     if (s && q->tls_dirty) ws_tls_burn_close_notify(s);
     pthread_mutex_unlock(&q->mu);
     if (s) mts_free(s);
-    if (drained) ws_sendq_unref(q);
+}
+
+/* march_handle_dtor, for a TCP_BORROWED box whose spare is still set: the
+ * box's last reference is gone, so no use can reach the queue through it
+ * any more (every use holds a box reference: the WsSocket's, a flusher's
+ * own, or the entered stack's for a use a panic stranded). Drop the box's
+ * queue reference; a flusher still running holds its own, so the queue is
+ * freed by whichever of the two goes last. */
+static void ws_box_spare_free(void *spare) {
+    ws_sendq_unref((ws_sendq_t *)spare);
 }
 
 /* No queue (none could be made): write the frame directly on ws://. A
@@ -4208,13 +4269,23 @@ static int ws_item_send_direct(int64_t v, ws_sendq_item *it) {
  * muted the session (its stream was cut: nothing may follow). Runs after
  * march_ws_sock_done (see "WebSocket I/O over TLS"). The session is freed
  * when its last reference goes. A plain connection is just closed. */
+/* Wait about a millisecond: park a green thread (march_sleep_ms), sleep an
+ * OS thread. march_sleep_ms alone is no wait off the scheduler -- its park
+ * returns at once, so a MARCH_WS_OS_THREADS=1 handler spun a core for up
+ * to 5 s in the loop below. */
+static void ws_pause_1ms(void) {
+    if (march_sched_current()) { march_sleep_ms(1); return; }
+    struct timespec ts = { 0, 1000000 };
+    (void)nanosleep(&ts, NULL);
+}
+
 void march_ws_tls_teardown(int fd, march_tls_session_t *s) {
     if (s) {
         mts_registry_take(fd);
         mts_ws_close(s);
         if (mts_ws_fd_busy(s)) {
             shutdown(fd, SHUT_RDWR);
-            for (int i = 0; i < 5000 && mts_ws_fd_busy(s); i++) march_sleep_ms(1);
+            for (int i = 0; i < 5000 && mts_ws_fd_busy(s); i++) ws_pause_1ms();
         } else if (!mts_ws_muted(s)) {
             mts_shutdown(s);                    /* best-effort close_notify */
             char out[4096];
@@ -4544,23 +4615,15 @@ int64_t march_ws_send_queued(void *box, int64_t v, void *frame) {
  *      after which the peer could not decrypt the Close), encrypted under
  *      the queue mutex like any queued frame.  It is a best effort; a peer
  *      whose receive window is full does not get it.
- *   3. shutdown(SHUT_RDWR) + fd-wait cancel: a task parked in recv, select,
- *      or a flusher parked on writability wakes now (the same wake-up the
- *      drain uses).  The cancel is forgotten by the teardown's drain.
+ *   3. shutdown(SHUT_RDWR) + fd-wait cancel, still under the queue mutex
+ *      and only if the queue was not torn down yet: a task parked in recv,
+ *      select, or a flusher parked on writability wakes now (the same
+ *      wake-up the drain uses).  The cancel is forgotten by the teardown's
+ *      drain.  Torn down means the server's drain gave up waiting for this
+ *      call and the fd may be closed and its number reused: then nothing
+ *      is shut down or cancelled.
  *   4. The use ends; the server's own teardown closes the descriptor when
  *      the handler returns, exactly as for any other close. */
-/* A close code an endpoint may send (RFC 6455 7.4): 1000-1003, 1007-1014,
- * 3000-4999.  WebSocket.abort's refinement already requires one; this is
- * the backstop for a value that reached the runtime anyway (1004/1005/1006/
- * 1015 are reserved and must never be sent): it becomes 1011, internal
- * error. */
-static uint16_t ws_abort_close_code(int64_t code) {
-    if ((code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) ||
-        (code >= 3000 && code <= 4999))
-        return (uint16_t)code;
-    return 1011;
-}
-
 int64_t march_ws_abort(void *box, int64_t code, void *reason) {
     if (!box || !march_handle_close_hold(box)) return 0;
     int64_t v = MARCH_HANDLE_RAW(box);
@@ -4574,8 +4637,7 @@ int64_t march_ws_abort(void *box, int64_t code, void *reason) {
         ws_sendq_fail_locked(q);
         if (!was_closed && (q->tls ? empty : !partial)) {
             march_string *r = (march_string *)reason;
-            size_t rl = r ? (size_t)r->len : 0;
-            if (rl > 123) rl = 123;                 /* control frame payload <= 125 */
+            size_t rl = ws_close_reason_len(r);     /* control frame payload <= 125 */
             uint8_t buf[2 + 2 + 123];
             uint16_t c = ws_abort_close_code(code);
             buf[0] = 0x88;                           /* FIN + Close */
@@ -4603,20 +4665,27 @@ int64_t march_ws_abort(void *box, int64_t code, void *reason) {
                 out = ct;
             }
             ssize_t w = -1;
-            if (outn > 0) {
-                sigset_t saved;
-                march_block_preempt(&saved);
-                w = send(fd, out, outn, flags);
-                march_unblock_preempt(&saved);
-            }
+            /* Unmasked: MSG_DONTWAIT cannot block (march_preempt.h, "Exempt"). */
+            if (outn > 0) w = send(fd, out, outn, flags);
             /* wss://: a Close record not written whole is a cut record;
              * march_ws_tls_teardown must send nothing after it. */
             if (q->tls && (w < 0 || (size_t)w != outn)) q->tls_dirty = 1;
             free(ct);
         }
+        /* Still under q->mu, and only before the teardown: our held use
+         * normally keeps the descriptor open, but a drain that timed out on
+         * us (abort stalled past MARCH_BORROWED_DRAIN_MS) lets the server
+         * close it, and accept() may already have handed the number to an
+         * unrelated client. The teardown takes q->mu before that close, so
+         * here !torn_down means the fd is still this connection's. */
+        if (!q->torn_down && fd >= 0) {
+            (void)shutdown(fd, SHUT_RDWR);
+            march_handle_cancel_fd_waits(fd);
+        }
         pthread_mutex_unlock(&q->mu);
-    }
-    if (fd >= 0) {
+    } else if (fd >= 0) {
+        /* No queue (its allocation failed): nothing records the teardown,
+         * so this relies on the held use alone, as before. */
         (void)shutdown(fd, SHUT_RDWR);
         march_handle_cancel_fd_waits(fd);
     }

@@ -382,7 +382,7 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ~variant ~slug ~evloop 
           broken, and both variants of this suite are testing one server";
 
   (* ── Request/response plumbing ──────────────────────────────────────── *)
-  let recv_more fd pending ~deadline =
+  let recv_chunk fd ~deadline =
     let remaining = deadline -. Unix.gettimeofday () in
     if remaining <= 0.0 then
       bail "timed out waiting for response bytes (server hung mid-response)";
@@ -398,7 +398,10 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ~variant ~slug ~evloop 
         bail "server closed the connection mid-response (no bytes left to \
               read but the response is incomplete) — a crashed or \
               prematurely-closing server, not a valid HTTP exchange"
-      else pending := !pending ^ Bytes.sub_string b 0 n
+      else Bytes.sub_string b 0 n
+  in
+  let recv_more fd pending ~deadline =
+    pending := !pending ^ recv_chunk fd ~deadline
   in
   (* Parses exactly ONE response out of [pending], leaving any surplus bytes
      behind so pipelined responses can be read one after another. *)
@@ -431,11 +434,18 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ~variant ~slug ~evloop 
          | None -> bail (Printf.sprintf "unparsable Content-Length:\n%S" head))
     in
     let body_start = hend + 4 in
-    let rec fill () =
-      if String.length !pending >= body_start + clen then ()
-      else (recv_more fd pending ~deadline; fill ())
-    in
-    fill ();
+    (* Into a Buffer, not [pending ^ chunk]: that copies the whole body on
+       every read, and reads can be small (8 KiB through a macOS socketpair),
+       so a 16 MiB body could outlast its deadline while still arriving. *)
+    let need = body_start + clen in
+    if String.length !pending < need then begin
+      let buf = Buffer.create need in
+      Buffer.add_string buf !pending;
+      while Buffer.length buf < need do
+        Buffer.add_string buf (recv_chunk fd ~deadline)
+      done;
+      pending := Buffer.contents buf
+    end;
     let body = String.sub !pending body_start clen in
     pending :=
       String.sub !pending (body_start + clen)
