@@ -278,7 +278,7 @@ static void shell_task(void *arg) {
         self->task_jmp = &jb;
         self->out_capture = &r->out;
     }
-    if (setjmp(jb) == 0) {
+    if (_setjmp(jb) == 0) {
         char *t;
         size_t n = 0;
         if (r->init) {

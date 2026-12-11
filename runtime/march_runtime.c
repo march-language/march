@@ -2745,7 +2745,7 @@ static void diag_dispatch(int kind, const char *msg, size_t msg_len,
         march_cap_mark_t auth_mark = march_cap_mark();
         jmp_buf jb;
         *jslot = &jb;
-        if (setjmp(jb) == 0) {
+        if (_setjmp(jb) == 0) {
             void *report = diag_crash_cell(kind, message, frames, pid, supervised, ctx,
                                            site, site_line > 0 ? site_line : 0);
             void *cb = cbs[k];
@@ -2954,7 +2954,7 @@ void march_panic(void *s) {
         march_panic_reraise = 0;
         jmp_buf **dj = diag_jmp_slot();
         march_catch *k = (march_catch *)*catch_slot();
-        if (*dj && !k && !march_test_in_test) longjmp(**dj, 1);
+        if (*dj && !k && !march_test_in_test) _longjmp(**dj, 1);
         if (!*dj && !reraise && !march_panic_handled
             && atomic_load_explicit(&g_diag_count, memory_order_relaxed) > 0
             && !catch_chain_handles()) {
@@ -2975,7 +2975,7 @@ void march_panic(void *s) {
             k->prefix = PANIC_PREFIX_GET();
             PANIC_PREFIX_SET(NULL);
             k->msg = march_string_lit(ms->data, ms->len);
-            longjmp(k->jb, 1);
+            _longjmp(k->jb, 1);
         }
     }
     /* In test mode, capture the message and longjmp back to the test runner
@@ -2987,7 +2987,7 @@ void march_panic(void *s) {
                   ? (int)ms->len : (int)sizeof(march_test_fail_buf) - 1;
         memcpy(march_test_fail_buf, ms->data, (size_t)len);
         march_test_fail_buf[len] = '\0';
-        longjmp(march_test_jmp_buf, 1);
+        _longjmp(march_test_jmp_buf, 1);
     }
     /* Compiled actor supervision: a panic inside a supervised child's
      * message handler longjmp's back into actor_green_thread instead of
@@ -3008,7 +3008,7 @@ void march_panic(void *s) {
         free(cur_proc->crash_message);
         cur_proc->crash_message = copy;
         cur_proc->crash_message_len = len;
-        longjmp(*cur_proc->crash_jmp, 1);
+        _longjmp(*cur_proc->crash_jmp, 1);
     }
     {
         /* The crash ring sees an unsupervised panic too, for the crash
@@ -3283,7 +3283,14 @@ static void march_test_signal_handler(int sig) {
         snprintf(march_test_fail_buf, sizeof(march_test_fail_buf),
                  "CRASH: %s — trapped by MARCH_TEST_TRAP_SIGNALS; "
                  "subsequent test results are advisory", nm);
-        longjmp(march_test_jmp_buf, 1);
+        /* _longjmp leaves the signal mask alone, and the kernel blocked [sig]
+         * for this handler: unblock it, or the next such fault would kill the
+         * process instead of reaching this handler. */
+        sigset_t m;
+        sigemptyset(&m);
+        sigaddset(&m, sig);
+        pthread_sigmask(SIG_UNBLOCK, &m, NULL);
+        _longjmp(march_test_jmp_buf, 1);
     }
     signal(sig, SIG_DFL);
     raise(sig);
@@ -3320,7 +3327,7 @@ void march_test_run(void (*fn)(void), const char *name, void (*setup)(void)) {
     void *frame_mark = march_frame_mark();
     march_cap_mark_t auth_mark = march_cap_mark();
     void *catch_mark = *catch_slot();
-    int jmp_rc = setjmp(march_test_jmp_buf);
+    int jmp_rc = _setjmp(march_test_jmp_buf);
     march_frame_unwind(frame_mark);
     march_cap_unwind(auth_mark);
     /* A trapped fault (march_test_signal_handler) jumps here past any
@@ -4081,7 +4088,7 @@ void *march_try_call(void *thunk) {
     int64_t ok_result = 0;
     int     panicked  = 0;
 
-    if (setjmp(k.jb) == 0) {
+    if (_setjmp(k.jb) == 0) {
         ok_result = apply(thunk, 1);   /* 1 = dummy Bool argument */
     } else {
         march_frame_unwind(frame_mark);
@@ -4162,7 +4169,7 @@ static int64_t march_repl_guarded(void *fptr, int kind) {
 
     volatile int panicked = 0;
     march_repl_guard_word = 0;
-    if (setjmp(k.jb) == 0) {
+    if (_setjmp(k.jb) == 0) {
         if (kind == 1) {
             double d = ((double (*)(void))fptr)();
             int64_t bits;
@@ -4231,7 +4238,7 @@ void *march_try_call_val(void *thunk) {
     int64_t ok_result = 0;
     int     panicked  = 0;
 
-    if (setjmp(k.jb) == 0) {
+    if (_setjmp(k.jb) == 0) {
         ok_result = apply(thunk, 1);   /* 1 = dummy Bool argument */
     } else {
         march_frame_unwind(frame_mark);
@@ -4307,7 +4314,7 @@ void *march_try_finally(void *action, void *cleanup) {
     int64_t result   = 0;
     int     panicked = 0;
 
-    if (setjmp(k.jb) == 0) {
+    if (_setjmp(k.jb) == 0) {
         result = apply_action(action, 1);   /* 1 = dummy Bool argument */
     } else {
         march_frame_unwind(frame_mark);
@@ -4330,7 +4337,7 @@ void *march_try_finally(void *action, void *cleanup) {
        cleanup is swallowed, not a crash. */
     march_catch kc;
     catch_push(&kc, 1);
-    if (setjmp(kc.jb) == 0) {
+    if (_setjmp(kc.jb) == 0) {
         (void)apply_cleanup(cleanup, 1);
     }
     catch_pop(&kc);
@@ -7006,7 +7013,7 @@ static int actor_run_on_stop(march_proc *self, void *actor, void *clo,
     jmp_buf on_stop_jmp;
     jmp_buf *saved_crash = self->crash_jmp;
     self->crash_jmp = &on_stop_jmp;
-    if (setjmp(on_stop_jmp) == 0) {
+    if (_setjmp(on_stop_jmp) == 0) {
         /* Same closure convention (and the same immortal static closure) as
          * the dispatch call in actor_green_thread: fn(closure, actor). */
         typedef void (*on_stop_fn_t)(void *, void *);
@@ -7098,7 +7105,7 @@ static void actor_green_thread(void *arg) {
      * made after setjmp (C17 7.13.2.1p3). */
     volatile int stopped_in_handler = 0;
     if (self) self->stop_jmp = &stop_jmp;
-    if (self && setjmp(stop_jmp) != 0) {
+    if (self && _setjmp(stop_jmp) != 0) {
         stopped_in_handler = 1;
         march_frame_unwind(frame_mark);
         march_cap_unwind(auth_mark);
@@ -7109,7 +7116,7 @@ static void actor_green_thread(void *arg) {
          * actor's panic keeps today's exit(1) behavior (see march_panic). */
         self->crash_jmp = &crash_jmp;
     }
-    if (has_supervisor && self && setjmp(crash_jmp) != 0) {
+    if (has_supervisor && self && _setjmp(crash_jmp) != 0) {
         /* march_panic longjmp'd here instead of exit(1)-ing the process.
          * do_actor_death mirrors what march_kill would have done, and
          * (since this actor has a supervisor) triggers a restart — kill/
@@ -7517,7 +7524,7 @@ void *march_actor_recv(void) {
     }
     if (msg != MARCH_RECV_NO_MSG) return msg;
     march_proc *p = march_sched_current();
-    if (p && p->stop_jmp) longjmp(*p->stop_jmp, 1);
+    if (p && p->stop_jmp) _longjmp(*p->stop_jmp, 1);
     /* A task stopped by a hard drain deadline completes its Task handle as
      * cancelled rather than just ending its green thread (follow-up 4). */
     march_sched_cancel_point();
@@ -9776,7 +9783,7 @@ static void march_thunk_trampoline(void *arg) {
         cancelled = 1;
     } else {
         if (self) self->task_jmp = &cancel_jmp;
-        if (setjmp(cancel_jmp) == 0) {
+        if (_setjmp(cancel_jmp) == 0) {
             result = apply(clo, (int64_t)0);
         } else {
             march_frame_unwind(frame_mark);
@@ -10874,7 +10881,7 @@ static void actor_answer_inspect(march_actor_meta *meta, march_proc *self,
     jmp_buf *saved_crash = self->crash_jmp;
     self->crash_jmp = &jb;
     void *result;
-    if (setjmp(jb) == 0) {
+    if (_setjmp(jb) == 0) {
         typedef void (*inspect_fn_t)(void *, void *);
         inspect_fn_t fn = *(inspect_fn_t *)((char *)clo + 16);
         march_incrc(clo);
@@ -11030,7 +11037,7 @@ static void actor_answer_migrate_check(march_actor_meta *meta, march_proc *self,
     jmp_buf *saved_crash = self->crash_jmp;
     self->crash_jmp = &jb;
     void *result;
-    if (setjmp(jb) == 0) {
+    if (_setjmp(jb) == 0) {
         march_incrc(state);
         void *verdict = check(state);
         result = mk_ok(verdict);

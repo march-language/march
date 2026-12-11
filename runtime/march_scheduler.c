@@ -4677,7 +4677,7 @@ void march_sched_cancel_point(void) {
     march_proc *p = tl_sched ? tl_sched->current : NULL;
     if (p && p->task_jmp
             && atomic_load_explicit(&p->cancel_requested, memory_order_acquire))
-        longjmp(*p->task_jmp, 1);
+        _longjmp(*p->task_jmp, 1);
 }
 
 int64_t march_sched_stop_epoch(uint32_t upto) {

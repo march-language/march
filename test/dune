@@ -684,6 +684,14 @@
  (name    runtest)
  (deps    (alias test_handle)))
 
+; ── The runtime jumps with _setjmp/_longjmp only: macOS's plain pair can
+; leave a thread wrongly marked as on its alternate signal stack, which later
+; kills the process (runtime/march_scheduler.h).
+(rule
+ (alias   runtest)
+ (deps    test_no_plain_setjmp.sh (glob_files ../runtime/*.c) (glob_files ../runtime/*.h))
+ (action  (run bash test_no_plain_setjmp.sh ../runtime)))
+
 ; ── Boxed-Float runtime API unit test (float-boxing design, stage 1) ──────
 ; march_alloc_float / march_unbox_float / march_poly_eq / march_poly_compare
 ; live in march_runtime.c (the god-object), so this harness links the same
