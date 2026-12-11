@@ -1,0 +1,15 @@
+-- The package `na`'s own forge.toml grants (a nested grant).
+mod Nb do
+  needs IO.FileRead, IO.Console
+
+  fn read_it() : Bool do
+    match File.exists("/etc/hosts") do
+    Ok(b) -> b
+    Err(_) -> false
+    end
+  end
+
+  fn say(msg : String) do
+    println(msg)
+  end
+end

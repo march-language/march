@@ -1,0 +1,7 @@
+-- Nested grants: a package whose only call into `Nb` is a method call;
+-- the impl it dispatches to (`Probe(Disk)`) reads a file.
+mod Np do
+  needs IO.FileRead
+
+  fn via_probe() : Bool do probe(Nb.disk()) end
+end

@@ -1,0 +1,14 @@
+exit: 1
+-- CAPABILITY ------------------------ deps/na/forge.toml
+
+`nb` is granted `IO.Console` by `na`, but `Nb.read_it` needs `IO.FileRead` (`Na.via_read → Nb.read_it`). [dep_grant_exceeded]
+
+2 | nb = { path = "../nb", grant = ["IO.Console"] }
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    granted at deps/na/forge.toml:2 (`na`'s forge.toml)
+    `Na.via_read` calls `Nb.read_it` at deps/na/na.march:6
+    hint: the grant is in `na`'s forge.toml, which this project does not edit: use a version of `nb` that needs no more, or a version of `na` that grants it
+    run `march --explain dep_grant_exceeded`
+
+

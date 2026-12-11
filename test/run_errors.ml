@@ -46,7 +46,11 @@
     the project's own library directory); [()] grants nothing.  Several DEP
     lines are allowed, in order; a [<dir>] inside an earlier DEP line's dir is
     not copied again but used in place inside that copy, so a library root
-    nested in another stays nested.  Dependency sources live under
+    nested in another stays nested.  A line
+    [-- NESTED: <A package> <B package> <scope text>] (both declared by DEP
+    lines) is a nested grant: A's own forge.toml, written as
+    [deps/<A>/forge.toml] with B's entry on line 2, grants B the scope text.
+    Dependency sources live under
     [test/errors/deps/], which the corpus scan (top-level [*.march] only)
     never mistakes for cases. *)
 
@@ -208,6 +212,33 @@ let setup_deps ~dir ~src =
              | None -> []
              | Some t -> [ Printf.sprintf "%s\t%s/%s\tforge.toml:%d\t%s" pkg real_dir at line t ])
            deps ats) in
+    let nested =
+      List.filter_map (fun l ->
+          let l = String.trim l in
+          let m = "-- NESTED:" in
+          let n = String.length m in
+          if String.length l >= n && String.sub l 0 n = m then
+            match String.split_on_char ' ' (String.trim (String.sub l n (String.length l - n))) with
+            | a :: b :: (_ :: _ as text) -> Some (a, b, String.concat " " text)
+            | _ -> failwith ("malformed -- NESTED: line: " ^ l)
+          else None)
+        (String.split_on_char '\n' src)
+    in
+    let at_of pkg =
+      match List.find_opt (fun ((_, p, _, _), _) -> p = pkg) (List.combine deps ats) with
+      | Some (_, at) -> at
+      | None -> failwith ("-- NESTED: names a package with no -- DEP: line: " ^ pkg)
+    in
+    let grants =
+      grants
+      @ List.map (fun (a, b, text) ->
+          let manifest = at_of a ^ "/forge.toml" in
+          write_file (Filename.concat dir manifest)
+            (Printf.sprintf "[deps]\n%s = { path = \"../%s\", grant = [%S] }\n" b b text);
+          String.concat "\t"
+            [ b; real_dir ^ "/" ^ at_of b; manifest ^ ":2"; text; a; real_dir ^ "/" ^ at_of a ])
+        nested
+    in
     let lib_path = String.concat ":" ats in
     let grants_env =
       if grants = [] then ""

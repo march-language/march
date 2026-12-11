@@ -1,0 +1,12 @@
+-- A dependency's own forge.toml grants its dependency less than its calls
+-- into it need (a nested grant): a build error at that forge.toml's line.
+-- DEP: na deps/dep_grant_exceeded_6/na none
+-- DEP: nb deps/dep_grant_exceeded_6/nb none
+-- NESTED: na nb IO.Console
+mod Main do
+  needs IO.Console, IO.FileRead
+
+  fn main() do
+    println(to_string(Na.via_read()))
+  end
+end

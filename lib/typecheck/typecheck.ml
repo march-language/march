@@ -11366,9 +11366,9 @@ let rec iter_expr (f : Ast.expr -> unit) (e : Ast.expr) : unit =
 let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
     ~(entry_mod : Ast.name) (env : env) : unit =
   let module G = March_caps.Dep_grants in
-  match G.active () with
-  | [] -> ()
-  | grants ->
+  match G.active (), G.edges () with
+  | [], [] -> ()
+  | grants, edge_list ->
     let entry_file = entry_mod.Ast.span.Ast.file in
     let at (g : G.grant) = Printf.sprintf "%s:%d" g.G.g_manifest g.G.g_line in
     (* The manifest line when the manifest can be shown, else the entry
@@ -12094,10 +12094,248 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
              && not unknown
           then Hashtbl.replace G.proven k ())
       rows;
+    (* ── Nested grants: one check per edge A -> B ──
+       A grant written in package A's own forge.toml for its dependency B
+       limits what A's calls into B (and B values taken in A) can reach.
+       The same reach as above, from the references whose owner is A's
+       code to keys that are B's; the app's own calls into B are no root. *)
+    if edge_list <> [] then begin
+      let edge_at (e : G.edge) = Printf.sprintf "%s:%d" e.G.e_manifest e.G.e_line in
+      let edge_span (e : G.edge) =
+        if Sys.file_exists e.G.e_manifest then
+          { Ast.file = e.G.e_manifest; start_line = e.G.e_line; start_col = 0;
+            end_line = e.G.e_line; end_col = 0 }
+        else entry_mod.Ast.span
+      in
+      let granted_by (e : G.edge) =
+        Printf.sprintf "granted at %s (`%s`'s forge.toml)" (edge_at e) e.G.e_granter
+      in
+      (* Files on both sides of a root a nested grant names. *)
+      let grant_conflict_files = List.map (fun (c : G.conflict) -> c.G.c_file) (G.conflicts ()) in
+      List.iter (fun (c : G.owner_conflict) ->
+          let roots = List.filter_map Fun.id [ c.G.o_logical; c.G.o_resolved ] in
+          if not (List.mem c.G.o_file grant_conflict_files) then
+            match
+              List.find_opt (fun (e : G.edge) ->
+                  List.mem e.G.e_root roots || List.mem e.G.e_granter_root roots)
+                edge_list
+            with
+            | None -> ()
+            | Some e ->
+              report ~code:Err.Code.dep_grant_invalid ~span:(edge_span e)
+                ~notes:[ granted_by e;
+                         "hint: a package's files must lie under its library root, not be \
+                          symlinks to code elsewhere" ]
+                (Printf.sprintf
+                   "`%s` is loaded from one package's library root but resolves to `%s`, \
+                    in another, so the nested grant to `%s` by `%s` cannot tell whose \
+                    code it is."
+                   c.G.o_file c.G.o_real e.G.e_pkg e.G.e_granter))
+        (G.owner_conflicts ());
+      (* Whose code a key is: the package root of its body's file (an impl
+         method, an inherited default), else of its module. *)
+      let root_of_prefix k =
+        let pre = March_caps.Cap_rows.ref_prefix ~scopes:env.fn_scopes k in
+        let rec up p =
+          if p = "" then None
+          else
+            match Hashtbl.find_opt env.edge_module_roots p with
+            | Some r -> Some r
+            | None -> (
+              match String.rindex_opt p '.' with
+              | Some i -> up (String.sub p 0 i)
+              | None -> None)
+        in
+        up (if pre = "" then "" else String.sub pre 0 (String.length pre - 1))
+      in
+      let body_root k =
+        if not (String.contains k '$') then None
+        else
+          match
+            List.sort_uniq String.compare
+              (List.map (fun (_, e) -> (span_of_expr e).Ast.file) (bodies_of k))
+          with
+          | [ f ] when f <> "" && f <> Ast.dummy_span.Ast.file -> G.owner_of_file f
+          | _ -> None
+      in
+      let root_of_key k =
+        match body_root k with Some r -> Some r | None -> root_of_prefix k
+      in
+      (* A body-less node whose every edge leads into one package is that
+         package's (as [node_pkg] above). *)
+      let node_root : (string, string) Hashtbl.t = Hashtbl.create 8 in
+      List.iter (fun k ->
+          if root_of_key k = None && not (Hashtbl.mem env.fn_row_bodies k) then
+            match List.filter_map (resolve k) (refs_of k) with
+            | [] -> ()
+            | t :: ts -> (
+              match root_of_key t with
+              | Some r when List.for_all (fun t' -> root_of_key t' = Some r) ts ->
+                Hashtbl.replace node_root k r
+              | _ -> ()))
+        outside_keys;
+      let root_of_key k =
+        match Hashtbl.find_opt node_root k with Some r -> Some r | None -> root_of_key k
+      in
+      let edge_kinds =
+        List.map (fun (e : G.edge) ->
+            let ks =
+              List.filter_map (fun (p, _) ->
+                  let c = cap_path_of_names p in
+                  match March_caps.Cap_lattice.suggest_cap c with
+                  | Some known ->
+                    report ~code:Err.Code.dep_grant_invalid ~span:(edge_span e)
+                      ~notes:[ granted_by e ]
+                      (Printf.sprintf
+                         "The grant to `%s` by `%s` (`%s`) is not valid: `%s` is not a known \
+                          capability (did you mean `%s`?)."
+                         e.G.e_pkg e.G.e_granter e.G.e_text c known);
+                    None
+                  | None -> Some c)
+                e.G.e_entries
+            in
+            (e.G.e_index, List.sort_uniq String.compare ks))
+          edge_list
+      in
+      (* B's dispatch nodes, by method name (as [dispatch_nodes] above). *)
+      let e_nodes : (string, string * string) Hashtbl.t = Hashtbl.create 8 in
+      let e_node_keys : (string, unit) Hashtbl.t = Hashtbl.create 8 in
+      List.iter (fun k ->
+          match root_of_key k with
+          | Some r when not (Hashtbl.mem env.fn_row_bodies k) ->
+            let targets = List.filter_map (resolve k) (refs_of k) in
+            if targets <> [] && List.for_all (fun t -> impl_of t <> None) targets then begin
+              Hashtbl.add e_nodes (short k) (k, r);
+              Hashtbl.replace e_node_keys k ()
+            end
+          | _ -> ())
+        outside_keys;
+      (* Each edge's roots: (B key, span, A caller). *)
+      let e_roots : (int, string * Ast.span * string) Hashtbl.t = Hashtbl.create 8 in
+      let e_written : (int * string * Ast.span, string) Hashtbl.t = Hashtbl.create 8 in
+      let e_unknown : (int * string * Ast.span, unit) Hashtbl.t = Hashtbl.create 8 in
+      List.iter (fun k ->
+          match root_of_key k with
+          | None -> ()
+          | Some ka ->
+            let es = List.filter (fun (e : G.edge) -> e.G.e_granter_root = ka) edge_list in
+            let edge_to rb = List.find_opt (fun (e : G.edge) -> e.G.e_root = rb) es in
+            let push (e : G.edge) r sp w =
+              Hashtbl.replace e_written (e.G.e_index, r, sp) w;
+              Hashtbl.add e_roots e.G.e_index (r, sp, k)
+            in
+            if es <> [] then
+              List.iter (fun w ->
+                  let resolved = resolve k w in
+                  (match resolved with
+                   | Some r when not (Hashtbl.mem e_node_keys r) -> (
+                     match Option.bind (root_of_key r) edge_to with
+                     | Some e ->
+                       let sp =
+                         match use_span k w with
+                         | Some (sp, _) -> sp
+                         | None -> Option.value ~default:Ast.dummy_span (site_of r)
+                       in
+                       push e r sp w
+                     | None -> ())
+                   | _ -> ());
+                  let nodes =
+                    match resolved with
+                    | Some r when Hashtbl.mem e_node_keys r ->
+                      List.filter (fun (d, _) -> d = r) (Hashtbl.find_all e_nodes (short r))
+                    | None when not (String.contains w '.') -> Hashtbl.find_all e_nodes w
+                    | _ -> []
+                  in
+                  let nodes =
+                    List.filter_map (fun (d, rb) -> Option.map (fun e -> (d, e)) (edge_to rb)) nodes
+                  in
+                  if nodes <> [] then
+                    List.iter (fun sp ->
+                        List.iter (fun (d, (e : G.edge)) ->
+                            List.iter (fun t ->
+                                match impl_of t with
+                                | Some (_, iface, Some ty) -> (
+                                  match dispatch_head sp iface with
+                                  | `Other -> ()
+                                  | `Unknown ->
+                                    Hashtbl.replace e_unknown (e.G.e_index, t, sp) ();
+                                    push e t sp w
+                                  | `Known c -> if impl_is_for t ty c then push e t sp w
+                                  | `Any cs -> if List.exists (impl_is_for t ty) cs then push e t sp w)
+                                | _ -> ())
+                              (List.filter_map (resolve d) (refs_of d)))
+                          nodes)
+                      (uses_of k w))
+                (refs_of k))
+        outside_keys;
+      List.iter (fun (e : G.edge) ->
+          let ks = List.assoc e.G.e_index edge_kinds in
+          let roots =
+            List.stable_sort (fun (_, a, _) (_, b, _) -> source_order a b)
+              (List.rev (Hashtbl.find_all e_roots e.G.e_index))
+          in
+          let seen = Hashtbl.create 4 in
+          List.iter (fun (r, sp, caller) ->
+              let reached, _ = full_reach r in
+              List.iter (fun (c, path) ->
+                  if outside ks c && not (Hashtbl.mem seen c) then begin
+                    Hashtbl.replace seen c ();
+                    let chain = [ shown caller; shown r ] @ List.map shown path in
+                    let holder = subject (match List.rev path with h :: _ -> h | [] -> r) in
+                    let w =
+                      match Hashtbl.find_opt e_written (e.G.e_index, r, sp) with
+                      | Some w -> w | None -> shown r
+                    in
+                    let where =
+                      if sp = Ast.dummy_span then []
+                      else [ Printf.sprintf "`%s` calls `%s` at %s:%d" (shown caller) w
+                               sp.Ast.file sp.Ast.start_line ]
+                    in
+                    let unknown_note =
+                      if Hashtbl.mem e_unknown (e.G.e_index, r, sp) then
+                        [ Printf.sprintf
+                            "the type `%s` is called on is not known there, so every impl \
+                             of `%s` in `%s` counts" w w e.G.e_pkg ]
+                      else []
+                    in
+                    report ~code:Err.Code.dep_grant_exceeded ~span:(edge_span e)
+                      ~notes:(granted_by e :: where @ unknown_note
+                              @ [ Printf.sprintf
+                                    "hint: the grant is in `%s`'s forge.toml, which this \
+                                     project does not edit: use a version of `%s` that \
+                                     needs no more, or a version of `%s` that grants it"
+                                    e.G.e_granter e.G.e_pkg e.G.e_granter ])
+                      (Printf.sprintf "`%s` is granted `%s` by `%s`, but %s needs `%s` (`%s`)."
+                         e.G.e_pkg e.G.e_text e.G.e_granter holder c (render_cap_chain chain))
+                  end)
+                (List.sort (fun (a, _) (b, _) -> String.compare a b) reached))
+            roots)
+        edge_list;
+      (* What an edge wrapper may be dropped for: B's keys proven within the
+         edge's grant, by the same rule as [G.proven]. *)
+      Hashtbl.iter (fun k (row : March_caps.Cap_rows.row) ->
+          match root_of_key k with
+          | None -> ()
+          | Some rb ->
+            List.iter (fun (e : G.edge) ->
+                if e.G.e_root = rb then begin
+                  let ks = List.assoc e.G.e_index edge_kinds in
+                  let reached, unknown = full_reach k in
+                  if not (List.exists (outside ks) row.March_caps.Cap_rows.caps)
+                     && not (List.exists (fun (c, _) -> outside ks c) reached)
+                     && not unknown
+                  then Hashtbl.replace G.edge_proven (e.G.e_index, k) ()
+                end)
+              edge_list)
+        rows
+    end;
     (* For the tests (and Task 4's reader): the proven keys, one per line. *)
-    if Sys.getenv_opt "MARCH_DUMP_DEP_PROVEN" = Some "1" then
+    if Sys.getenv_opt "MARCH_DUMP_DEP_PROVEN" = Some "1" then begin
       List.iter (fun k -> Printf.eprintf "dep-proven %s\n" k)
-        (List.sort compare (Hashtbl.fold (fun k () acc -> k :: acc) G.proven []))
+        (List.sort compare (Hashtbl.fold (fun k () acc -> k :: acc) G.proven []));
+      List.iter (fun (i, k) -> Printf.eprintf "edge-proven %d %s\n" i k)
+        (List.sort compare (Hashtbl.fold (fun ik () acc -> ik :: acc) G.edge_proven []))
+    end
 
 (* ── How a local name was bound, and the scope in effect where it was ────
    The runner's body argument is whatever VALUE flows into it, not the

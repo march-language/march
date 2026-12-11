@@ -348,6 +348,7 @@ type env = {
   grant_owners : (string, grant_owner) Hashtbl.t;
   grant_module_pkgs : (string, string) Hashtbl.t;
   grant_module_scopes : (string, string list * (string * string) list) Hashtbl.t;
+  edge_module_roots : (string, string) Hashtbl.t;
   local_mods : string list StrMap.t;
   offer_conts : (session_ty ref * (string * session_ty) list) list ref;
   offer_labels :

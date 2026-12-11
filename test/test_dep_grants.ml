@@ -542,7 +542,7 @@ let app name = Filename.concat (fixtures ()) ("apps/" ^ name ^ "/main.march")
 
 (* A project directory: a forge.toml whose line [n] grants each (package,
    dir, scope) of [grants] (n = 2, 3, ...), and the grants file. *)
-let project ?(grants = []) () =
+let project ?(grants = []) ?(edges = []) () =
   let d = tmpdir () in
   write (Filename.concat d "forge.toml")
     (String.concat "\n"
@@ -551,7 +551,21 @@ let project ?(grants = []) () =
   let lines =
     List.mapi (fun i (p, dir, sc) ->
         Printf.sprintf "%s\t%s\tforge.toml:%d\t%s" p dir (i + 2) sc) grants in
-  if lines <> [] then ignore (grants_file d lines);
+  (* Nested grants (b, b dir, a, a dir, scope): package a's own forge.toml,
+     written under [d]/a/, grants b at line i + 2. *)
+  let a_manifest = Filename.concat d "a/forge.toml" in
+  if edges <> [] then begin
+    mkdir_p (Filename.concat d "a");
+    write a_manifest
+      (String.concat "\n"
+         ("[deps]" :: List.map (fun (b, dir, _, _, sc) ->
+              Printf.sprintf "%s = { path = %S, grant = [%S] }" b dir sc) edges) ^ "\n")
+  end;
+  let elines =
+    List.mapi (fun i (b, bdir, a, adir, sc) ->
+        String.concat "\t"
+          [ b; bdir; Printf.sprintf "%s:%d" a_manifest (i + 2); sc; a; adir ]) edges in
+  if lines @ elines <> [] then ignore (grants_file d (lines @ elines));
   d
 
 let check_in ?(json = false) ?(env = "") ~libs d file : int * string =
@@ -781,6 +795,66 @@ let test_hint_as_written () =
 
 (* Decision 7's input for Task 4: within the grant -> proven; beyond it, or
    calling a function value of untraceable origin -> not. *)
+(* ── Nested grants: the compile-time check per edge (A -> B) ──────────────
+
+   `nest_a`'s own forge.toml grants `nest_b`.  Everything A's calls into B
+   reach must fit that grant; the app's own calls into B are not limited by
+   it. *)
+
+let nest_edge sc = ("nest_b", dep "nest_b", "nest_a", dep "nest_a", sc)
+let nest_libs () = [ dep "nest_a"; dep "nest_b" ]
+
+let test_edge_refuses_a_call () =
+  with_reset (fun () ->
+      let d = project ~edges:[ nest_edge "IO.Console" ] () in
+      expect_fail "A's call into B needs more than A's grant" ~code:"dep_grant_exceeded"
+        ~mentions:[ "`nest_b` is granted `IO.Console` by `nest_a`, but `Nb.read_it` needs \
+                     `IO.FileRead`";
+                    "Na.via_read \xe2\x86\x92 Nb.read_it";
+                    "a/forge.toml:2" ]
+        (check_in ~libs:(nest_libs ()) d (app "nested_via_read")))
+
+(* A's own functions are all checked, called by the app or not (as when A
+   is the project being built), so this uses `nest_c`, whose every call into
+   B fits its grant. *)
+let test_edge_allows_app_call () =
+  with_reset (fun () ->
+      let d =
+        project ~edges:[ ("nest_b", dep "nest_b", "nest_c", dep "nest_c", "IO.Console") ] ()
+      in
+      expect_pass "the app's own call into B, and A's call within its grant"
+        (check_in ~libs:[ dep "nest_c"; dep "nest_b" ] d (app "nested_direct")))
+
+(* Review Focus 3: the app grants B more than A does; A's call is held to
+   A's grant, and the refusal names A. *)
+let test_edge_and_app_grant () =
+  with_reset (fun () ->
+      let d =
+        project ~grants:[ ("nest_b", dep "nest_b", "IO.FileRead") ]
+          ~edges:[ nest_edge "IO.Console" ] ()
+      in
+      expect_fail "A's call, with the app granting B more" ~code:"dep_grant_exceeded"
+        ~mentions:[ "granted `IO.Console` by `nest_a`"; "`IO.FileRead`" ]
+        (check_in ~libs:(nest_libs ()) d (app "nested_via_read")))
+
+let test_edge_dispatch () =
+  with_reset (fun () ->
+      let d =
+        project ~edges:[ ("nest_b", dep "nest_b", "nest_p", dep "nest_p", "IO.Console") ] ()
+      in
+      expect_fail "A calls a method whose B impl reads a file" ~code:"dep_grant_exceeded"
+        ~mentions:[ "by `nest_p`"; "`probe` in `impl Probe(Disk)` needs `IO.FileRead`";
+                    "Np.via_probe" ]
+        (check_in ~libs:[ dep "nest_p"; dep "nest_b" ] d (app "nested_dispatch")))
+
+let test_edge_no_lines_no_check () =
+  with_reset (fun () ->
+      let d = project () in
+      List.iter (fun a ->
+          expect_pass ("no nested grant: " ^ a)
+            (check_in ~libs:(dep "nest_c" :: dep "nest_p" :: nest_libs ()) d (app a)))
+        [ "nested_via_read"; "nested_dispatch"; "nested_direct" ])
+
 let test_proven () =
   with_reset (fun () ->
       let m = dep "mixed" in
@@ -1553,6 +1627,11 @@ let tests =
         Alcotest.test_case "impls of a dep type" `Quick test_impl_of_dep_type;
         Alcotest.test_case "the impl a call reaches comes from the interface's type" `Quick test_dispatch_type_from_interface;
         Alcotest.test_case "proven" `Quick test_proven;
+        Alcotest.test_case "nested: A's call refused" `Quick test_edge_refuses_a_call;
+        Alcotest.test_case "nested: the app's call allowed" `Quick test_edge_allows_app_call;
+        Alcotest.test_case "nested: app grant and A's grant" `Quick test_edge_and_app_grant;
+        Alcotest.test_case "nested: dispatch" `Quick test_edge_dispatch;
+        Alcotest.test_case "nested: no lines, no check" `Quick test_edge_no_lines_no_check;
         Alcotest.test_case "Authority.check is never proven" `Quick test_authority_check_not_proven;
         Alcotest.test_case "every stdlib Authority.check names a literal kind" `Quick
           test_stdlib_checks_name_literal_kinds;

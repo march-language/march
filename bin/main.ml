@@ -227,13 +227,17 @@ let is_control_wiring_file f = f = March_tir.Hot_reload.control_wiring_file
     answered by [Typecheck_builtins.file_is_stdlib], the same predicate the
     stdlib-only builtin gate uses, so the gate and this filter cannot drift
     apart. *)
-(* A dependency grant's manifest (forge.toml): grant diagnostics
-   (dep_grant_invalid, a nested granted root) point at the grant's line
-   there, and must not be filtered out as someone else's file. *)
+(* A dependency grant's manifest (forge.toml), the root project's or, for a
+   nested grant, the granting package's: grant diagnostics
+   (dep_grant_invalid, a nested granted root, a broken nested grant) point
+   at the grant's line there, and must not be filtered out as someone
+   else's file. *)
 let is_grant_manifest f =
   f <> ""
-  && List.exists (fun (g : March_caps.Dep_grants.grant) -> g.March_caps.Dep_grants.g_manifest = f)
-       (March_caps.Dep_grants.active ())
+  && (List.exists (fun (g : March_caps.Dep_grants.grant) -> g.March_caps.Dep_grants.g_manifest = f)
+        (March_caps.Dep_grants.active ())
+      || List.exists (fun (e : March_caps.Dep_grants.edge) -> e.March_caps.Dep_grants.e_manifest = f)
+           (March_caps.Dep_grants.edges ()))
 
 let user_diag_file ~filename ~user_files f =
   f = filename

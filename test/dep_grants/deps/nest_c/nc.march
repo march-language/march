@@ -1,0 +1,7 @@
+-- Nested grants: a package whose own forge.toml grants `nest_b` the
+-- console, and whose every call into `Nb` fits that grant.
+mod Nc do
+  needs IO.Console
+
+  fn via_say() do Nb.say("from nc") end
+end

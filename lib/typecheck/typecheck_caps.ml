@@ -793,9 +793,15 @@ let check_module_needs (env : env) (mod_name : Ast.name)
         (March_caps.Dep_grants.package_of_file mod_name.Ast.span.Ast.file)
   in
   Option.iter (fun p -> Hashtbl.replace env.grant_module_pkgs cap_qname_prefix p) grant_pkg;
+  (* Nested grants: the package root of every module, so the check of an
+     edge A -> B can tell A's keys and B's apart. *)
+  let nested = March_caps.Dep_grants.edges () <> [] in
+  if nested && cap_qname_prefix <> "" then
+    Option.iter (fun r -> Hashtbl.replace env.edge_module_roots cap_qname_prefix r)
+      (March_caps.Dep_grants.owner_of_file mod_name.Ast.span.Ast.file);
   (* ... and, under grants, every module's imports and aliases: a call from
      outside a granted package may name its function through either. *)
-  if March_caps.Dep_grants.active () <> [] then begin
+  if March_caps.Dep_grants.active () <> [] || nested then begin
     let path ns = String.concat "." (List.map (fun (n : Ast.name) -> n.Ast.txt) ns) in
     let uses = List.filter_map (function
         | Ast.DUse (ud, _) -> Some (path ud.Ast.use_path) | _ -> None) decls in
