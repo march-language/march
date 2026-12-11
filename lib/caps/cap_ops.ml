@@ -78,6 +78,7 @@ let table : (string * cls) list = [
   ("random_bytes",           c ["Crypto.random_bytes"]);
   ("stdlib_random_bytes",    c ["Crypto.random_bytes"]);
   ("uuid_v4",                c ["UUID.v4"]);
+  ("random_int",             c ["Random.int"]);
   (* IO.Signal *)
   ("signal_watch",           c ["Signal.watch"]);
   ("signal_unwatch",         Use);

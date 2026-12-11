@@ -95,6 +95,7 @@ let table : (string * string) list = [
   ("march_uuid_v7",                "IO.Clock");
   (* IO.Random *)
   ("march_random_bytes",           "IO.Random");
+  ("march_random_int",             "IO.Random");
   ("march_uuid_v4",                "IO.Random");
   (* IO.Signal — special lowering, emitted directly *)
   ("march_signal_watch",           "IO.Signal");

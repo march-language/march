@@ -357,6 +357,10 @@ let html_escape_ctx_impl =
      | v -> VString (March_ctxesc.Escape.apply_id id (value_display v)))
   | _ -> eval_error "html_escape_ctx: expected (Int, value)"
 
+(* random_int's generator, self-seeded from the OS on first use. *)
+let random_int_state : Random.State.t Lazy.t =
+  lazy (Random.State.make_self_init ())
+
 let base_env : env =
   (* δ-rules — core-march.md §4.4. These bindings ARE the primitive operators;
      surface `a + b` etc. is ordinary application (EApp) of the VBuiltin bound
@@ -2803,6 +2807,24 @@ let base_env : env =
                 eval_error "random_bytes: cannot read /dev/urandom: %s" msg);
             march_bytes_of_string (Bytes.to_string buf)
         | _ -> eval_error "random_bytes(n: Int): Bytes"))
+    (* ---- random_int(lo, hi): uniform in [lo, hi], self-seeded once.
+       Backs Random.int (not for secrets: use random_bytes).  hi < lo
+       returns lo, as the native march_random_int does. *)
+  ; ("random_int", VBuiltin ("random_int", function
+        | [VInt lo; VInt hi] ->
+          let st = Lazy.force random_int_state in
+          if hi <= lo then VInt lo
+          else
+            let span = hi - lo in
+            if span > 0 && span < max_int then
+              VInt (lo + Random.State.full_int st (span + 1))
+            else
+              (* The span overflowed: draw whole Ints until one lands. *)
+              let rec draw () =
+                let x = Int64.to_int (Random.State.bits64 st) in
+                if x >= lo && x <= hi then x else draw () in
+              VInt (draw ())
+        | _ -> eval_error "random_int(lo: Int, hi: Int): Int"))
     (* ---- Bytes <-> NativeU8Arr bridge: an O(n) copy each way (the two
        layouts cannot be aliased — see runtime/march_extras.c). High bytes
        (0x80-0xFF) must land as 128-255, i.e. zero-extended, never negative. *)

@@ -908,6 +908,13 @@ export function march_unix_time_ms() {
   return Date.now();
 }
 
+/** Uniform Int in [lo, hi] (mirrors `random_int`; hi < lo gives lo).
+ *  Math.random is not a CSPRNG, matching Random.int's contract. */
+export function march_random_int(lo, hi) {
+  if (hi <= lo) return lo;
+  return lo + Math.floor(Math.random() * (hi - lo + 1));
+}
+
 /* ── List operations ───────────────────────────────────────────────── */
 
 export function march_list_append(list, elem) {
