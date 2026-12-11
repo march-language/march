@@ -252,6 +252,100 @@ let test_digest_tracks_contents () =
       G.set_active (ok (G.load ~flag:f3 ()));
       Alcotest.(check (option string)) "comment-only file" None (G.digest ()))
 
+(* ── Nested grants: edge lines (six fields) ───────────────────────────────
+
+   `<B name>\t<B root>\t<A manifest>:<line>\t<scope>\t<A name>\t<A root>`:
+   package A's own forge.toml grants its dependency B.  Packages are named by
+   their installed roots. *)
+
+let mentions s sub =
+  let n = String.length s and k = String.length sub in
+  let rec go i = i + k <= n && (String.sub s i k = sub || go (i + 1)) in
+  go 0
+
+let edge_line ~b ~broot ~man ~text ~a ~aroot =
+  String.concat "\t" [ b; broot; man; text; a; aroot ]
+
+let test_edge_line_parses () =
+  with_reset (fun () ->
+      let d = tmpdir () in
+      let ra = Filename.concat d "a" and rb = Filename.concat d "b"
+      and rc = Filename.concat d "c" in
+      List.iter mkdir_p [ ra; rb; rc ];
+      let f =
+        grants_file d
+          [ "a\t" ^ ra ^ "\tforge.toml:3\tIO.Console";
+            edge_line ~b:"b" ~broot:(rb ^ "/") ~man:"/a/forge.toml:6" ~text:"IO.FileRead"
+              ~a:"a" ~aroot:ra;
+            edge_line ~b:"c" ~broot:rc ~man:"/a/forge.toml:7" ~text:"IO.Console, IO.Clock"
+              ~a:"a" ~aroot:(ra ^ "/.") ]
+      in
+      let gs, es = ok (G.load_file ~flag:f ()) in
+      Alcotest.(check (list string)) "grants" [ "a" ] (List.map (fun g -> g.G.g_pkg) gs);
+      G.set_active ~edges:es gs;
+      match G.edges () with
+      | [ e0; e1 ] ->
+        Alcotest.(check int) "index 0" 0 e0.G.e_index;
+        Alcotest.(check int) "index 1" 1 e1.G.e_index;
+        Alcotest.(check string) "granter" "a" e0.G.e_granter;
+        Alcotest.(check string) "granter root" ra e0.G.e_granter_root;
+        Alcotest.(check string) "granter root realpath" ra e1.G.e_granter_root;
+        Alcotest.(check string) "pkg" "b" e0.G.e_pkg;
+        Alcotest.(check string) "root (no trailing slash)" rb e0.G.e_root;
+        Alcotest.(check string) "manifest" "/a/forge.toml" e0.G.e_manifest;
+        Alcotest.(check int) "line" 6 e0.G.e_line;
+        Alcotest.(check string) "text" "IO.FileRead" e0.G.e_text;
+        Alcotest.(check bool) "unscoped" false e0.G.e_scoped;
+        Alcotest.(check int) "entries" 2 (List.length e1.G.e_entries);
+        Alcotest.(check bool) "edge_of" true
+          (G.edge_of ~granter_root:ra ~callee_root:rc = Some e1);
+        Alcotest.(check bool) "no edge the other way" true
+          (G.edge_of ~granter_root:rc ~callee_root:ra = None);
+        let owner p = G.owner_of_file p in
+        let fb = Filename.concat rb "m.march" and fa = Filename.concat ra "m.march" in
+        write fb ""; write fa "";
+        Alcotest.(check (option string)) "owner of a b file" (Some rb) (owner fb);
+        Alcotest.(check (option string)) "owner of an a file" (Some ra) (owner fa);
+        Alcotest.(check (option string)) "owner of an app file" None
+          (owner (Filename.concat d "app.march"))
+      | es -> Alcotest.failf "expected two edges, got %d" (List.length es))
+
+let test_edge_line_errors () =
+  with_reset (fun () ->
+      let d = tmpdir () in
+      let ra = Filename.concat d "a" and rb = Filename.concat d "b" in
+      List.iter mkdir_p [ ra; rb ];
+      let good = edge_line ~b:"b" ~broot:rb ~man:"/a/forge.toml:6" ~text:"IO.Console" ~a:"a" ~aroot:ra in
+      let case name bad needle =
+        let f = grants_file d [ "# header"; good; bad ] in
+        match G.load_file ~flag:f () with
+        | Ok _ -> Alcotest.failf "%s: loaded" name
+        | Error (msg, l) ->
+          Alcotest.(check (option int)) (name ^ ": line") (Some 3) l;
+          if not (mentions msg needle) then
+            Alcotest.failf "%s: %S does not mention %S" name msg needle
+      in
+      case "five fields" (String.concat "\t" [ "b"; rb; "/a/forge.toml:6"; "IO.Console"; "a" ]) "six";
+      case "granter root missing"
+        (edge_line ~b:"b" ~broot:rb ~man:"/a/forge.toml:6" ~text:"IO.Console" ~a:"a"
+           ~aroot:(Filename.concat d "nope"))
+        "does not exist";
+      case "the same pair twice"
+        (edge_line ~b:"bee" ~broot:rb ~man:"/a/forge.toml:9" ~text:"IO.Clock" ~a:"a" ~aroot:ra)
+        "listed more than once")
+
+let test_four_field_unchanged () =
+  with_reset (fun () ->
+      let f = grants_file (tmpdir ()) [ "p\t/\tforge.toml:1\tIO.Console" ] in
+      let gs, es = ok (G.load_file ~flag:f ()) in
+      Alcotest.(check int) "no edges parsed" 0 (List.length es);
+      G.set_active ~edges:es gs;
+      Alcotest.(check int) "no edges" 0 (List.length (G.edges ()));
+      (* md5 of "p\t/\tforge.toml:1\tIO.Console\n", as digest_of computed it
+         before edge lines existed. *)
+      Alcotest.(check (option string)) "digest as before"
+        (Some "b9b73217f2a194f375ddd693a094bdcb") (G.digest ()))
+
 (* ── Task 2: the same module name in two packages (Q2) ───────────────────
 
    Under a grants file a module name must belong to one side: each granted
@@ -1432,7 +1526,10 @@ let tests =
         Alcotest.test_case "membership_symlink" `Quick test_membership_symlink;
         Alcotest.test_case "membership_symlink_escape" `Quick test_membership_symlink_escape;
         Alcotest.test_case "flag_overrides_env" `Quick test_flag_overrides_env;
-        Alcotest.test_case "digest_tracks_contents" `Quick test_digest_tracks_contents ] );
+        Alcotest.test_case "digest_tracks_contents" `Quick test_digest_tracks_contents;
+        Alcotest.test_case "edge_line_parses" `Quick test_edge_line_parses;
+        Alcotest.test_case "edge_line_errors" `Quick test_edge_line_errors;
+        Alcotest.test_case "four_field_unchanged" `Quick test_four_field_unchanged ] );
     ( "dep_module_conflict",
       [ Alcotest.test_case "app vs dep" `Quick test_conflict_app_vs_dep;
         Alcotest.test_case "dep vs dep" `Quick test_conflict_dep_vs_dep;

@@ -3135,8 +3135,8 @@ let set_grant_flag (scopes : string) : unit =
 
 let install_dep_grants ?flag () =
   let module G = March_caps.Dep_grants in
-  match G.load ?flag () with
-  | Ok gs -> G.set_active gs
+  match G.load_file ?flag () with
+  | Ok (gs, edges) -> G.set_active ~edges gs
   | Error (msg, line) ->
     let file =
       match flag with
