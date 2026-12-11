@@ -765,10 +765,23 @@ void *march_tcp_recv_chunk(int64_t fd_arg, int64_t max_bytes) {
      * getsockopt is skipped for an fd never given one (fd_rcvtimeo_deadline). */
     int64_t deadline = fd_rcvtimeo_deadline(fd);
     ssize_t n;
-    for (;;) {
-        int ready = march_sched_wait_fd(fd, 0, deadline);
-        if (ready == MARCH_FDWAIT_TIMEOUT) { free(buf); return make_err(MARCH_RECV_TIMEOUT_MSG); }
-        if (ready < 0) { free(buf); return make_err("recv failed"); }
+    /* Read first and wait only when there is nothing yet: a reply already
+     * buffered costs one recv, and one that is not (a database reply right
+     * after its query) costs a recv that says EAGAIN and a wait that skips
+     * its own readiness probe -- where waiting first paid a zero-timeout
+     * poll() on every read, a third of a /db request's scheduler time on
+     * macOS. */
+    if (march_sched_fdwait_cancelled(fd)) {
+        march_errno_set(ECANCELED);
+        free(buf);
+        return make_err("recv failed");
+    }
+    for (int first = 1;; first = 0) {
+        if (!first) {
+            int ready = march_sched_wait_fd_unready(fd, 0, deadline);
+            if (ready == MARCH_FDWAIT_TIMEOUT) { free(buf); return make_err(MARCH_RECV_TIMEOUT_MSG); }
+            if (ready < 0) { free(buf); return make_err("recv failed"); }
+        }
         /* The readiness was a hint and may be stale: MSG_DONTWAIT so the
          * syscall never holds the scheduler thread, and back to the wait on
          * EAGAIN.  No preempt mask: a MSG_DONTWAIT recv cannot block, so
@@ -810,11 +823,19 @@ void *march_tcp_recv_chunk_timeout(int64_t fd_arg, int64_t max_bytes, int64_t ti
     if (!buf) return make_err("OOM");
     int64_t deadline = timeout_ms > 0 ? march_now_ms() + timeout_ms : 0;
     ssize_t n;
-    for (;;) {
-        /* Unmasked: the wait parks this green thread (see march_sched_wait_fd). */
-        int ready = march_sched_wait_fd(fd, 0, deadline);
-        if (ready == MARCH_FDWAIT_TIMEOUT) { free(buf); return make_err(MARCH_RECV_TIMEOUT_MSG); }
-        if (ready < 0) { free(buf); return make_err("recv failed"); }
+    /* Read first, wait on EAGAIN: see march_tcp_recv_chunk. */
+    if (march_sched_fdwait_cancelled(fd)) {
+        march_errno_set(ECANCELED);
+        free(buf);
+        return make_err("recv failed");
+    }
+    for (int first = 1;; first = 0) {
+        if (!first) {
+            /* Unmasked: the wait parks this green thread (see march_sched_wait_fd). */
+            int ready = march_sched_wait_fd_unready(fd, 0, deadline);
+            if (ready == MARCH_FDWAIT_TIMEOUT) { free(buf); return make_err(MARCH_RECV_TIMEOUT_MSG); }
+            if (ready < 0) { free(buf); return make_err("recv failed"); }
+        }
         /* Readiness is a hint that may be stale: MSG_DONTWAIT, back to the
          * wait on EAGAIN, deadline still counting.  Unmasked: it cannot
          * block (march_preempt.h, "Exempt"). */

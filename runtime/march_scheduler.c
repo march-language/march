@@ -1106,6 +1106,61 @@ static void *stack_reuse(size_t *alloc_size, void **mmap_base_out) {
     return (char *)mem + MARCH_STACK_MAX;
 }
 
+/* ── Warm stacks: dead procs' stacks kept as they are ───────────────── *
+ *
+ * A host keeps its own dead procs' stacks and contexts (march_sched_host.
+ * cache), but only for procs that die on the host.  A hosted proc that
+ * parks is released to the schedulers and dies there -- every HTTP request
+ * that waits on a database socket -- so its stack went through
+ * stack_retire's overlay mmap and the next spawn's mprotect, and its context
+ * was freed and rebuilt: about a tenth of the scheduler thread's time
+ * under a /db load on macOS.  The warm list is the same cache, shared under
+ * g_stack_free_mu so any thread can put and any thread can take: the stack
+ * keeps its pages and protections (stack_base is its committed low end) and
+ * the context is rebuilt by makecontext at the next spawn, exactly as for a
+ * host-cached one.  Bounded like the host cache: at most STACK_WARM_MAX
+ * stacks of at most HOST_CACHE_COMMIT_MAX committed bytes each (2 MiB
+ * resident at most); anything else is retired as before.  The argument that
+ * nothing touches a dead proc's stack (stack_reuse, above) is the same. */
+#define STACK_WARM_MAX 32
+static struct {
+    void       *mmap_base;
+    char       *stack_base;
+    march_ctx  *ctx;
+} g_stack_warm[STACK_WARM_MAX];
+static int g_stack_warm_n = 0;          /* under g_stack_free_mu */
+
+static int stack_warm_put(void *mmap_base, char *stack_base, size_t alloc,
+                          march_ctx *ctx) {
+    char *top = (char *)mmap_base + alloc;
+    if (top - stack_base > HOST_CACHE_COMMIT_MAX) return 0;
+    int ok = 0;
+    pthread_mutex_lock(&g_stack_free_mu);
+    if (g_stack_warm_n < STACK_WARM_MAX) {
+        g_stack_warm[g_stack_warm_n].mmap_base  = mmap_base;
+        g_stack_warm[g_stack_warm_n].stack_base = stack_base;
+        g_stack_warm[g_stack_warm_n].ctx        = ctx;
+        g_stack_warm_n++;
+        ok = 1;
+    }
+    pthread_mutex_unlock(&g_stack_free_mu);
+    return ok;
+}
+
+static int stack_warm_take(void **mmap_base, char **stack_base, march_ctx **ctx) {
+    int ok = 0;
+    pthread_mutex_lock(&g_stack_free_mu);
+    if (g_stack_warm_n > 0) {
+        g_stack_warm_n--;
+        *mmap_base  = g_stack_warm[g_stack_warm_n].mmap_base;
+        *stack_base = g_stack_warm[g_stack_warm_n].stack_base;
+        *ctx        = g_stack_warm[g_stack_warm_n].ctx;
+        ok = 1;
+    }
+    pthread_mutex_unlock(&g_stack_free_mu);
+    return ok;
+}
+
 /* Return a dead proc's stack reservation to the free-list for reuse by a
  * future spawn. Never called under MARCH_ASAN_BUILD — see the call site. */
 static void stack_retire(void *mmap_base) {
@@ -2451,6 +2506,13 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
         p->stack_alloc     = MARCH_STACK_MAX + sched_page_size();
         cached_ctx         = host->cache[host->ncache].ctx;
     }
+    if (!p->stack_base) {
+        char *warm_base = NULL;
+        if (stack_warm_take(&p->stack_mmap_base, &warm_base, &cached_ctx)) {
+            p->stack_base  = warm_base;
+            p->stack_alloc = MARCH_STACK_MAX + sched_page_size();
+        }
+    }
     if (!p->stack_base)
         p->stack_base = stack_reuse(&p->stack_alloc, &p->stack_mmap_base);
 #endif
@@ -2960,6 +3022,21 @@ static void sched_reap_dead(march_proc *p) {
     /* A hosted proc's stack and context go back to its host, for the next
      * one (march_sched_host.cache); this runs on the host's thread. */
     if (p->host && p->stack_mmap_base && p->ctx && host_cache_put(p)) {
+        p->stack_mmap_base = NULL;
+        p->stack_base      = NULL;
+        p->ctx             = NULL;
+        atomic_fetch_add_explicit(
+            &march_stat_counters[MARCH_STAT_STACKS_RECYCLED], 1,
+            memory_order_relaxed);
+        atomic_fetch_add_explicit(
+            &march_stat_counters[MARCH_STAT_CTX_RELEASED], 1,
+            memory_order_relaxed);
+    }
+    /* Any other proc's (one released by its host, or never hosted) goes on
+     * the warm list when it fits there, as it is. */
+    if (p->stack_mmap_base && p->ctx
+        && stack_warm_put(p->stack_mmap_base, (char *)p->stack_base,
+                          p->stack_alloc, p->ctx)) {
         p->stack_mmap_base = NULL;
         p->stack_base      = NULL;
         p->ctx             = NULL;
@@ -5778,6 +5855,10 @@ static int fdwait_is_cancelled_locked(int fd) {
     return fdwait_is_cancelled(fd);
 }
 
+int march_sched_fdwait_cancelled(int fd) {
+    return fdwait_is_cancelled(fd);
+}
+
 void march_sched_fdwait_cancel(int fd) {
     if (fd < 0) return;
     pthread_mutex_lock(&g_fdwait_mu);
@@ -6070,8 +6151,20 @@ static int fdwait_blocking(int fd, int want_write, int64_t deadline_ms) {
 
 /* noinline: contains a swapcontext-capable call (march_sched_park_self_until);
  * see march_sched_yield's migration-barrier rationale. */
+static int sched_wait_fd(int fd, int want_write, int64_t deadline_ms, int probe);
+
 __attribute__((noinline))
 int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms) {
+    return sched_wait_fd(fd, want_write, deadline_ms, 1);
+}
+
+__attribute__((noinline))
+int march_sched_wait_fd_unready(int fd, int want_write, int64_t deadline_ms) {
+    return sched_wait_fd(fd, want_write, deadline_ms, 0);
+}
+
+__attribute__((noinline))
+static int sched_wait_fd(int fd, int want_write, int64_t deadline_ms, int probe) {
     march_proc *p = tl_sched ? tl_sched->current : NULL;
     if (!p || !atomic_load_explicit(&g_preempt_active, memory_order_acquire))
         return fdwait_blocking(fd, want_write, deadline_ms);
@@ -6080,8 +6173,9 @@ int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms) {
      * next message of a pipelined reply, room in the send buffer)?  Then one
      * zero-timeout poll() answers it, without registering and parking.  An
      * error or hangup counts as ready: the caller's syscall reports it.  A
-     * cancelled fd still goes through the check below. */
-    if (!fdwait_is_cancelled_locked(fd)) {
+     * cancelled fd still goes through the check below.  Skipped when the
+     * caller has just seen the fd not ready (march_sched_wait_fd_unready). */
+    if (probe && !fdwait_is_cancelled_locked(fd)) {
         struct pollfd q;
         q.fd = fd; q.events = want_write ? POLLOUT : POLLIN; q.revents = 0;
         if (poll(&q, 1, 0) > 0) return MARCH_FDWAIT_READY;
