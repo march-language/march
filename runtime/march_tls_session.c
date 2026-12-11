@@ -19,7 +19,6 @@ struct march_tls_session {
     _Atomic int refs;    /* the owner's + each in-flight registry lookup's */
     uint32_t gen;        /* unique per process, never 0 */
     pthread_mutex_t lock;
-    pthread_mutex_t send_lock;
     /* WebSocket state, under [lock] (see "WebSocket" below). */
     int   ws;            /* handed to a WebSocket handler */
     int   closed;        /* its server is closing it */
@@ -72,7 +71,6 @@ march_tls_session_t *mts_new_server(SSL_CTX *ctx) {
     SSL_set_bio(s->ssl, s->rbio, s->wbio);
     SSL_set_accept_state(s->ssl);
     pthread_mutex_init(&s->lock, NULL);
-    pthread_mutex_init(&s->send_lock, NULL);
     static _Atomic uint32_t next_gen;
     uint32_t g;
     do { g = atomic_fetch_add(&next_gen, 1) + 1; } while (g == 0);
@@ -89,7 +87,6 @@ void mts_free(march_tls_session_t *s) {
     if (!s || atomic_fetch_sub(&s->refs, 1) != 1) return;
     SSL_free(s->ssl);            /* frees both BIOs */
     pthread_mutex_destroy(&s->lock);
-    pthread_mutex_destroy(&s->send_lock);
     free(s);
 }
 
@@ -187,8 +184,6 @@ const char *mts_error(const march_tls_session_t *s) { return s->err; }
 
 void mts_lock(march_tls_session_t *s)        { pthread_mutex_lock(&s->lock); }
 void mts_unlock(march_tls_session_t *s)      { pthread_mutex_unlock(&s->lock); }
-void mts_send_lock(march_tls_session_t *s)   { pthread_mutex_lock(&s->send_lock); }
-void mts_send_unlock(march_tls_session_t *s) { pthread_mutex_unlock(&s->send_lock); }
 
 /* ── WebSocket ─────────────────────────────────────────────────────────── */
 /* These lock internally. A WebSocket handler and other tasks may use the

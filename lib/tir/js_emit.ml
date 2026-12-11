@@ -1246,6 +1246,10 @@ and emit_val_impl ctx expr =
       | "unix_time_ms", _ ->
         use_runtime ctx "march_unix_time_ms";
         emit ctx "march_unix_time_ms()"
+      | "random_int", [lo; hi] ->
+        use_runtime ctx "march_random_int";
+        emit ctx "march_random_int("; emit_atom ctx lo; emit ctx ", ";
+        emit_atom ctx hi; emit ctx ")"
       (* ocap phase 1 capability check point (runtime/march_runtime.mjs) *)
       | "cap_check_raw", [k; t] ->
         use_runtime ctx "march_cap_check_raw";
@@ -2239,6 +2243,7 @@ let emit_module ?(source_file="") ?(fn_lines=[]) ?(int_check=false) (m : Tir.tir
     (int_rt_builtins2 @ int_rt_builtins1);
   Hashtbl.replace ctx.runtime_uses "march_unix_time" ();
   Hashtbl.replace ctx.runtime_uses "march_unix_time_ms" ();
+  Hashtbl.replace ctx.runtime_uses "march_random_int" ();
   List.iter (fun n -> Hashtbl.replace ctx.runtime_uses n ())
     [ "march_float_round"; "march_float_to_int"; "march_float_truncate";
       "march_float_floor"; "march_float_ceil" ];
@@ -2268,6 +2273,7 @@ let emit_module ?(source_file="") ?(fn_lines=[]) ?(int_check=false) (m : Tir.tir
     wrapper "int_abs" "{ _0: ($_, a) => Math.abs(a) }" ^
     wrapper "unix_time" "{ _0: ($_) => march_unix_time() }" ^
     wrapper "unix_time_ms" "{ _0: ($_) => march_unix_time_ms() }" ^
+    wrapper "random_int" "{ _0: ($_, lo, hi) => march_random_int(lo, hi) }" ^
     String.concat "" (List.map (fun n ->
       wrapper n (Printf.sprintf "{ _0: ($_, a) => march_%s(a) }" n))
       [ "float_round"; "float_to_int"; "float_truncate"; "float_floor"; "float_ceil" ]) ^

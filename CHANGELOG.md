@@ -50,8 +50,10 @@ git log is authoritative for exact commits.
   returns `true` for the call that closed the socket and `false` if it was already closed,
   so a broadcaster can evict a peer that fell behind (`send_queued` returned `false`)
   exactly once, with no bookkeeping. Safe concurrently with the socket's own handler and
-  with the server's teardown (it holds a use of the socket handle, so the descriptor stays
-  valid until it is done). `code` is refined to the close codes an endpoint may send
+  with the server's teardown: it holds a use of the socket handle, which the teardown
+  waits for (up to 2 s) before closing the descriptor, and it shuts the socket down only
+  while the teardown has not started, so even an abort stalled past that wait never touches
+  a descriptor number the server has closed and reused. `code` is refined to the close codes an endpoint may send
   (RFC 6455 7.4: 1000-1003, 1007-1014, 3000-4999); the runtime sends 1011 for anything
   else that reaches it. Test: `test/test_ws_abort.sh`.
 - **`WebSocket.send_queued(socket, frame) : Bool` sends without ever parking the caller.**
@@ -103,12 +105,16 @@ git log is authoritative for exact commits.
 
 ### Changed
 
-- **`role R needs ...` is enforced for a role bound in a topology file.** A body named in
-  `[roles]` (`"Order.Stock" = { body = "Work.stock" }`) that reached a capability outside its
-  role's grant passed `--check`; only a body passed to a runner by hand was checked. It is now
-  `role_grant_exceeded`, reported at the body function, and `--dump-role-authority` and the
-  hot-deploy manifest list these roles. What the pool's `start` hook does still counts against
-  the pool. A role bound to an actor is not checked yet.
+- **A dependency grant now judges every impl a call can reach.** A call of a granted
+  package's interface method from generic code (`fn go(x : a) : String when Announce(a)`),
+  a method passed as a value through a generic function, and a method whose dispatch type
+  is not its first parameter (`tag(1, label)`) reached the package's impl without
+  `--check` judging it; only the run-time grant frame stood behind it. The check now reads
+  the dispatch type the type checker solved for the interface's type variable, and when
+  that type is not known it counts every impl of the method in the package. A program
+  that passed before may now get `dep_grant_exceeded`.
+  That includes a generic function only ever called on your own types: annotate its
+  parameter (`fn go(x : Mine)`), as the error's hint says.
 - **Fewer allocations per HTTP request.** The runtime builds each request's `Conn`
   with shared, never-freed `Nil`, `""` and `NoUpgrade` values and shares the strings for
   common header names (`Host`, `Accept`, …, exact spelling only), instead of allocating them
@@ -160,7 +166,15 @@ git log is authoritative for exact commits.
   WebSocket's lifetime, and a panic in a WebSocket handler closes that connection instead of
   exiting the process (the handler's code after the panic does not run, and nothing sees a
   Close frame, so cleanup a framework does when the handler returns is skipped).
-  `MARCH_WS_OS_THREADS=1` restores the OS-thread behaviour.
+  `MARCH_WS_OS_THREADS=1` restores the OS-thread behaviour. Because a WebSocket no
+  longer holds a pool worker, the pool's `max_conns` no longer bounds how many WebSockets
+  a server holds: only the descriptor limit and memory do. At large counts on Linux, each
+  green thread's stack takes about two memory mappings, so `vm.max_map_count` must be at
+  least about 2x the connection count (for 1M WebSockets, `sudo sysctl -w
+  vm.max_map_count=2200000`; the default 65530 stops near 30k). Size the per-socket send
+  backlog too: `MARCH_WS_SENDQ_MAX` (default 1 MiB) is a cap per socket, so lower it at
+  large counts (for example `65536` at 1M sockets); a `wss://` backlog is a private copy of
+  the ciphertext per socket, not a shared string.
 
 - **Green threads switch without system calls on aarch64 and x86_64 (macOS and Linux).** The
   scheduler's `swapcontext` is replaced by a small assembly switch that saves the callee-saved
@@ -222,6 +236,12 @@ git log is authoritative for exact commits.
   cells atomically, the groundwork for registering a new function's dispatch slot at deploy.
   Nodes need one restart on a base built by this toolchain before they accept its hot patches;
   forge's preflight refuses the deploy with that advice until then.
+- **`role R needs ...` is enforced for a role bound in a topology file.** A body named in
+  `[roles]` (`"Order.Stock" = { body = "Work.stock" }`) that reached a capability outside its
+  role's grant passed `--check`; only a body passed to a runner by hand was checked. It is now
+  `role_grant_exceeded`, reported at the body function, and `--dump-role-authority` and the
+  hot-deploy manifest list these roles. What the pool's `start` hook does still counts against
+  the pool. A role bound to an actor is not checked yet.
 
 ### Documentation
 
@@ -232,6 +252,17 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Random.int` gives a fresh value on every call and allocates almost nothing.** It used to
+  seed a new generator from the clock on each call, so calls inside one clock tick returned
+  the same number, and each call cost about 32 allocations for the seeding and warm-up. It now
+  draws from a new `random_int(lo, hi)` builtin: `arc4random` on macOS, `getrandom` on Linux, a
+  self-seeded generator in the interpreter, and `Math.random` on the JS backend. Natively a call
+  costs 1 allocation (its `Ok`) and runs about 5x faster. `hi < lo` returns `lo`, where it used
+  to return a value outside the range. `Random.int` now checks `IO.Random` instead of
+  `IO.Clock`, so a caller must declare `needs IO.Random`.
+- **A function stored in a record field must take as many arguments as the field is called with.** A field typed `run : String -> Int -> String` accepted both `fn (s, n) -> …` and the curried `fn s -> fn n -> …`, because the two have the same type. But `ops.run("x", 1)` calls the stored closure with two arguments, so a curried one read garbage in native code (a segfault in a Bastion test stubbing Depot's `SqliteOps`) and printed nothing interpreted. The typechecker now records how each record field is called and rejects a lambda or named function of a different parameter count stored in it (by a record literal or `{ r with … }`), as `callback_arity_mismatch`, suggesting `fn (a, b) -> …` or, for a field applied one argument at a time, `fn a -> fn b -> …`. Fields called with mixed counts, or never called, are not checked. Tests: `test/errors/callback_arity_mismatch_2.march`, `_3.march`.
+
+- **`run_until_idle()` no longer returns while a supervisor's delayed restart is about to run.** The timer service pops a due wake entry under its lock and wakes the parked proc after releasing it. A whole idle scan could fit in that gap: it saw the proc waiting with no timer entry and no activity, and reported idle. Compiled programs then read a killed child's pid before the supervisor replaced it, which made cap_conformance `restrict_actor_restricted_for_life` and `grant_actor_restricted_for_life` fail a few runs in 1000 under load. A popped wake now counts as pending until the proc is woken.
 - **A `try_finally` re-raise can no longer swallow, or double, a crash report on another scheduler thread.** The "this re-raise was already reported" flag was process-wide, so a genuine unhandled panic on one thread could read the flag a re-raise on another had just set (its crash observers were never told), and that re-raise, finding the flag clear, could be reported a second time. The flag is now thread-local. Test: `test/native/diagnostics_reraise_concurrent.march`.
 - **`Logger.format_json` writes valid JSON for every string.** It escaped only `\\`, `"`,
   `\n`, `\r` and `\t`, so any other control byte (a BEL in a message, say) went out raw. It
@@ -400,6 +431,18 @@ git log is authoritative for exact commits.
   (`cap_ceiling`: a Markdown test was asked for `needs IO.NetListen` because the library also has
   a dev server). The module that makes the call is charged, as in a release build. A test that
   really performs IO still needs the line: a test file runs under its module's `needs`.
+- **A top-level function of yours named like a Prelude function (`map`) no longer breaks
+  the Prelude or its capability checks.** Compiled, `println` of a list called your `map`
+  from inside the Prelude's `impl Show(List)` and crashed with SIGSEGV. The capability
+  checks also merged the two functions, so a file-reading `map` made
+  `restrict IO.Console do println("x") end` fail with "`println` needs `IO.FileRead`", and
+  `main`'s grant reported a false chain through `show`. The Prelude no longer calls a name
+  you may shadow, the check that rejects a shadowed name the Prelude does call now also
+  looks inside its `impl` blocks, and your function keeps its own capability row.
+- **The compiled capability ceiling charges a function passed as a value.** A nested module
+  that handed a capability-bearing stdlib function out as a value (`apply1(File.read, p)`)
+  built under the ceiling, although the same call wrapped in a lambda was refused, and
+  `--check` refused it too. The module passing the function now answers for its authority.
 
 ## [0.9.0] - 2026-12-06
 

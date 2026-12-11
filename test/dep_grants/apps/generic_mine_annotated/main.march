@@ -1,0 +1,15 @@
+mod Main do
+  needs IO.Console
+
+  type Mine = Mine(Int)
+  impl Announce(Mine) do
+    fn announce(_m) do "mine" end
+  end
+
+  -- The annotation the hint suggests.
+  fn go(x : Mine) do announce(x) end
+
+  fn main() do
+    println(go(Mine(1)))
+  end
+end

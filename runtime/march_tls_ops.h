@@ -37,8 +37,6 @@ typedef struct {
     void   (*free_)(march_tls_session_t *);
     void   (*lock)(march_tls_session_t *);
     void   (*unlock)(march_tls_session_t *);
-    void   (*send_lock)(march_tls_session_t *);
-    void   (*send_unlock)(march_tls_session_t *);
     uint64_t (*slot_generation)(void);
     int    (*poller_start)(int);
     void   (*retain)(march_tls_session_t *);
@@ -75,8 +73,6 @@ extern const march_tls_ops_t mts_real_ops;
 #define mts_free(...)           (g_march_tls_ops->free_(__VA_ARGS__))
 #define mts_lock(...)           (g_march_tls_ops->lock(__VA_ARGS__))
 #define mts_unlock(...)         (g_march_tls_ops->unlock(__VA_ARGS__))
-#define mts_send_lock(...)      (g_march_tls_ops->send_lock(__VA_ARGS__))
-#define mts_send_unlock(...)    (g_march_tls_ops->send_unlock(__VA_ARGS__))
 #define mts_retain(...)         (g_march_tls_ops->retain(__VA_ARGS__))
 #define mts_gen(...)            (g_march_tls_ops->gen(__VA_ARGS__))
 #define mts_ws_begin(...)       (g_march_tls_ops->ws_begin(__VA_ARGS__))

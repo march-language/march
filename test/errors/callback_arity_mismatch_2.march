@@ -1,0 +1,12 @@
+-- EXPECT-ERROR: the record field `run` is called with 2 arguments
+mod Main do
+  type Ops = { run: String -> Int -> String }
+
+  fn call(ops : Ops) : String do
+    ops.run("x", 1)
+  end
+
+  fn main() : String do
+    call({ run: fn s -> fn n -> s ++ int_to_string(n) })
+  end
+end

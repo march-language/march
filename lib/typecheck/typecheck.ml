@@ -3076,6 +3076,33 @@ let warn_if_deprecated env (name : Ast.name) sch =
    [infer_expr] on the way into the call. *)
 let stdlib_only_call_spans : (Ast.span, Ast.span) Hashtbl.t = Hashtbl.create 16
 
+(** Record-field call arity.  A function type `a -> b -> c` is the same type
+    whether the function takes two arguments or takes one and returns a
+    function (see [Typecheck_callarity]), so a record field declared
+    `run : String -> Int -> String` accepts both `fn (s, n) -> …` and
+    `fn s -> fn n -> …`.  At runtime they differ: `ops.run("x", 1)` applies
+    the stored closure to two arguments, and a one-parameter closure called
+    that way read garbage (native) or produced nothing (interpreted).
+
+    Which one a field holds is only visible at its call sites, so both sides
+    are recorded while checking and compared once the whole program has been
+    seen ([check_field_call_arities]).  A record type is identified by its
+    sorted field names.
+
+    [field_access_keys]: a field access's span -> (record key, field), for a
+    field read from a record value (not a module member).
+    [field_call_arities]: (record key, field) -> the argument count of each
+    call `r.field(args)` with at least one argument.
+    [field_fn_values]: a function stored in a field by a record literal or
+    update whose parameter count is known: (record key, field, what, count,
+    span). *)
+let field_access_keys : (Ast.span, string * string) Hashtbl.t = Hashtbl.create 64
+let field_call_arities : (string * string, int) Hashtbl.t = Hashtbl.create 64
+let field_fn_values : (string * string * string * int * Ast.span) list ref = ref []
+
+let record_key (flds : (string * 'a) list) : string =
+  String.concat "," (List.sort_uniq String.compare (List.map fst flds))
+
 let stdlib_only_fix name (name_span : Ast.span) env : Err.fix_kind option =
   let body = function Mono t | Poly (_, _, t) -> t in
   let rec arrows n t =
@@ -3179,6 +3206,29 @@ let set_vault_type_map (env : env) =
          | Some (original, op) when original = name -> Some op
          | _ -> None))
   end
+
+(** Record, for [check_field_call_arities], each field of a record literal
+    or update whose value is a function of known parameter count: a lambda,
+    or a named module function. *)
+let note_field_fn_values env (key : string) (flds : (string * Ast.expr) list) =
+  let rec strip = function Ast.EAnnot (e, _, _) -> strip e | e -> e in
+  List.iter (fun (fname, e) ->
+      let known =
+        match strip e with
+        | Ast.ELam (params, _, lsp) ->
+          Some ("This lambda", List.length params, lsp)
+        | Ast.EVar v ->
+          (match StrMap.find_opt v.txt env.fn_arities,
+                 StrMap.find_opt v.txt env.lambda_arities with
+           | Some (n, _), _ -> Some (Printf.sprintf "`%s`" v.txt, n, v.span)
+           | None, Some (n, _, _) ->
+             Some (Printf.sprintf "`%s` (a lambda)" v.txt, n, v.span)
+           | None, None -> None)
+        | _ -> None in
+      match known with
+      | Some (what, n, span) when n >= 1 ->
+        field_fn_values := (key, fname, what, n, span) :: !field_fn_values
+      | _ -> ()) flds
 
 let rec infer_expr env (e : Ast.expr) : ty =
   set_vault_type_map env;
@@ -4195,6 +4245,12 @@ let rec infer_expr env (e : Ast.expr) : ty =
       let call_need = suggest_type_at sp in
       let mark_callee = env.errors.Err.diagnostics in
       let f_ty = infer_expr env f in
+      (match f, args with
+       | Ast.EField (_, _, fsp), _ :: _ ->
+         (match Hashtbl.find_opt field_access_keys fsp with
+          | Some k -> Hashtbl.add field_call_arities k (List.length args)
+          | None -> ())
+       | _ -> ());
       (* An empty-parens call `f()` of a LOCAL value whose type is not yet
          known — typically an unannotated parameter, `fn apply(f) do f() end`
          — makes it a thunk `Unit -> r`.  A zero-parameter lambda infers to
@@ -4741,6 +4797,9 @@ let rec infer_expr env (e : Ast.expr) : ty =
     (* ── Record literals ──────────────────────────────────────────── *)
     | Ast.ERecord (flds, _) ->
       let fld_tys = List.map (fun (n, e) -> (n.Ast.txt, infer_expr env e)) flds in
+      note_field_fn_values env
+        (record_key fld_tys)
+        (List.map (fun ((n : Ast.name), e) -> (n.Ast.txt, e)) flds);
       TRecord (List.sort (fun (a, _) (b, _) -> String.compare a b) fld_tys)
 
     (* ── Record update: { base with f = e, … } ───────────────────── *)
@@ -4756,6 +4815,8 @@ let rec infer_expr env (e : Ast.expr) : ty =
       in
       (match expand_record env (repr base_ty) with
        | Some (TRecord all_flds) ->
+         note_field_fn_values env (record_key all_flds)
+           (List.map (fun ((n : Ast.name), e) -> (n.Ast.txt, e)) updates);
          List.iter (fun (fname, fsp, uty) ->
              match List.assoc_opt fname all_flds with
              | Some fty ->
@@ -4852,6 +4913,7 @@ let rec infer_expr env (e : Ast.expr) : ty =
        | Some (TRecord flds) ->
          (match List.assoc_opt name.txt flds with
           | Some t ->
+            Hashtbl.replace field_access_keys sp (record_key flds, name.txt);
             (* If the field type is linear/affine, accessing it consumes the
                field.  When the record is held in a named variable, a second
                access on the same variable is caught by [record_use].
@@ -11612,12 +11674,10 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
        that holds the impls: no body, every edge into an impl), by method
        name.  The node is no use by itself.  A call of the method from
        outside the package is a use of ONE impl: the one for the type of the
-       call's first argument, as the type checker solved it.  When that type
-       is not known here (a type variable, a value use of the method) no
-       impl is counted: the run-time grant frame still holds the impl, which
-       keeps its frame unless proven (decision 7).  So an outside call of a
-       same-named method of another interface, or on another type, costs
-       the package nothing. *)
+       interface's type variable, as the type checker solved it.  When that
+       type is not known here (generic code) every impl counts.  An outside
+       call of a same-named method of another interface, or on another type,
+       costs the package nothing. *)
     let dispatch_nodes : (string, string * string) Hashtbl.t = Hashtbl.create 8 in
     let dispatch_keys : (string, unit) Hashtbl.t = Hashtbl.create 8 in
     List.iter (fun k ->
@@ -11634,54 +11694,91 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
       outside_keys;
     (* What the outside code wrote for a root, for the hint. *)
     let written : (string * Ast.span, string) Hashtbl.t = Hashtbl.create 8 in
-    (* Each call of [w] in [owner]'s bodies: (the callee name's span, the
-       head type constructor of its first argument, when solved). *)
-    let typed_calls owner w : (Ast.span * string option) list =
+    (* The roots counted only because the use's type is not known. *)
+    let unknown_dispatch : (string * Ast.span, unit) Hashtbl.t = Hashtbl.create 8 in
+    let short c = match String.rindex_opt c '.' with
+      | Some i -> String.sub c (i + 1) (String.length c - i - 1) | None -> c in
+    (* Each use of [w] in [owner]'s bodies, called or used as a value: the
+       name's span. *)
+    let uses_of owner w : Ast.span list =
       let out = ref [] in
       List.iter (fun (_, e) ->
           iter_expr (fun (x : Ast.expr) ->
               match x with
-              | Ast.EApp (f, args, _) -> (
-                let name =
-                  match f with
-                  | Ast.EVar n -> Some (n.Ast.txt, n.Ast.span)
-                  | Ast.EField (Ast.EVar m, fn, _) | Ast.EField (Ast.ECon (m, [], _), fn, _) ->
-                    Some (m.Ast.txt ^ "." ^ fn.Ast.txt, fn.Ast.span)
-                  | _ -> None
-                in
-                match name with
-                | Some (n, nsp) when n = w ->
-                  let head =
-                    match args with
-                    | a0 :: _ -> (
-                      match Hashtbl.find_opt env.type_map (span_of_expr a0) with
-                      | Some t -> (
-                        let rec strip t = match repr t with TLin (_, t) -> strip t | t -> t in
-                        match strip t with
-                        | TCon (c, _) -> Some c
-                        | _ -> None)
-                      | None -> None)
-                    | [] -> None
-                  in
-                  out := (nsp, head) :: !out
-                | _ -> ())
+              | Ast.EVar n when n.Ast.txt = w -> out := n.Ast.span :: !out
+              | Ast.EField (Ast.EVar m, fn, _) | Ast.EField (Ast.ECon (m, [], _), fn, _)
+                when m.Ast.txt ^ "." ^ fn.Ast.txt = w -> out := fn.Ast.span :: !out
               | _ -> ())
             e)
         (bodies_of owner);
-      List.rev !out
+      List.sort_uniq compare !out
     in
-    (* (method, type) of every impl outside the packages: a package impl for
-       the same method and type name is then not told apart by the short
-       type name the impl keys carry, so it is not counted (under-
-       approximation, as above). *)
-    let outside_impls : (string * string, string) Hashtbl.t = Hashtbl.create 64 in
-    List.iter (fun k ->
-        match impl_of k with
-        | Some (m, _, Some ty) -> Hashtbl.add outside_impls (m, ty) k
-        | _ -> ())
-      (Hashtbl.fold (fun k _ acc -> k :: acc) rows []);
-    let short c = match String.rindex_opt c '.' with
-      | Some i -> String.sub c (i + 1) (String.length c - i - 1) | None -> c in
+    (* The type a use of interface [iface]'s method dispatches on: the
+       solved type of the interface's type variable in the instantiation the
+       type checker recorded at the use, whatever parameter it sits in, and
+       for a value use too.  [`Other] when the use instantiated another
+       interface's method of the same name (the app's own [Speak.announce]);
+       [`Any heads] when it instantiated no interface at all; [`Unknown] when
+       the type is not a constructor (generic code) or nothing was recorded. *)
+    let dispatch_head (sp : Ast.span) (iface : string) =
+      match Hashtbl.find_opt env.inst_witnesses sp with
+      | None -> `Unknown
+      | Some (ids, tys) -> (
+        match Hashtbl.find_opt env.scheme_witnesses ids with
+        | None -> `Unknown
+        | Some (cs, _) ->
+          let var_id =
+            List.find_map (function
+                | CInterface (n, t) when short n = iface -> (
+                  match repr t with
+                  | TVar { contents = Unbound (id, _) } -> Some (Some id)
+                  | _ -> Some None)
+                | _ -> None)
+              cs
+          in
+          let rec strip t = match repr t with TLin (_, t) -> strip t | t -> t in
+          (* An impl is for a type with a name, so a function or tuple type
+             is no impl's; a type variable may be any of them. *)
+          let heads () =
+            let ts = List.map strip tys in
+            if List.exists (function TVar _ -> true | _ -> false) ts then `Unknown
+            else `Any (List.filter_map (function TCon (c, _) -> Some c | _ -> None) ts)
+          in
+          match var_id with
+          | None when List.exists (function CInterface _ -> true | _ -> false) cs -> `Other
+          (* No interface at all: the type checker typed the name as
+             something else (a builtin of the same name), which the run
+             time may still dispatch to the interface.  Any of the
+             instantiation's types may be the dispatch type. *)
+          | None -> heads ()
+          | Some None -> `Unknown
+          | Some (Some id) ->
+            let rec index i = function
+              | [] -> None
+              | x :: rest -> if x = id then Some i else index (i + 1) rest
+            in
+            match Option.bind (index 0 ids) (List.nth_opt tys) with
+            | None -> `Unknown
+            | Some t ->
+              match strip t with
+              | TCon (c, _) -> `Known c
+              | _ -> `Unknown)
+    in
+    (* Whether impl [t] (for short type name [ty]) is the impl for the
+       solved type [c].  A type the impl's own module declares is matched by
+       its full path, so an outside type of the same short name is told
+       apart; an impl for a type declared elsewhere is matched by short name
+       (it may be the one, so it is counted: sound). *)
+    let impl_is_for (t : string) (ty : string) (c : string) =
+      let m = match String.index_opt t '$' with
+        | Some d -> (
+          let before = String.sub t 0 d in
+          match String.rindex_opt before '.' with Some i -> String.sub before 0 i | None -> "")
+        | None -> "" in
+      if m <> "" && String.contains c '.' && StrMap.mem (m ^ "." ^ ty) env.types
+      then c = m ^ "." ^ ty
+      else short c = ty
+    in
     List.iter (fun k ->
         let pk = pkg_of_key k in
         let push p r sp use w =
@@ -11722,23 +11819,29 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                | _ -> ())
              | _ -> ());
             let nodes = List.filter (fun (_, p) -> pk <> Some p) nodes in
+            (* Each use reaches the impl for its dispatch type.  When that
+               type is not known (generic code), every package impl of the
+               method counts.  That is sound, and it refuses a generic
+               function only ever called on other types, which would have run:
+               the hint says to annotate it. *)
             if nodes <> [] then
-              List.iter (fun (sp, head) ->
-                  match head with
-                  | None -> ()
-                  | Some c ->
-                    List.iter (fun (d, p) ->
-                        List.iter (fun t ->
-                            match impl_of t with
-                            | Some (m, _, Some ty)
-                              when (ty = c || ty = short c)
-                                   && not (List.exists (fun o -> pkg_of_key o <> Some p)
-                                             (Hashtbl.find_all outside_impls (m, ty))) ->
+              List.iter (fun sp ->
+                  List.iter (fun (d, p) ->
+                      List.iter (fun t ->
+                          match impl_of t with
+                          | Some (_, iface, Some ty) -> (
+                            match dispatch_head sp iface with
+                            | `Other -> ()
+                            | `Unknown ->
+                              Hashtbl.replace unknown_dispatch (t, sp) ();
                               push p t sp Ref_call w
-                            | _ -> ())
-                          (List.filter_map (resolve d) (refs_of d)))
-                      nodes)
-                (typed_calls k w))
+                            | `Known c -> if impl_is_for t ty c then push p t sp Ref_call w
+                            | `Any cs ->
+                              if List.exists (impl_is_for t ty) cs then push p t sp Ref_call w)
+                          | _ -> ())
+                        (List.filter_map (resolve d) (refs_of d)))
+                    nodes)
+                (uses_of k w))
           (refs_of k))
       outside_keys;
     let seed_unknown =
@@ -11863,8 +11966,15 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
           [ "granted at " ^ at g;
             (match entry with
              | `Call (r, sp) ->
-               Printf.sprintf "hint: widen the grant in forge.toml, or stop calling `%s`"
-                 (match Hashtbl.find_opt written (r, sp) with Some w -> w | None -> shown r)
+               let w =
+                 match Hashtbl.find_opt written (r, sp) with Some w -> w | None -> shown r in
+               if Hashtbl.mem unknown_dispatch (r, sp) then
+                 Printf.sprintf
+                   "hint: the type `%s` is called on is not known here, so every impl of \
+                    `%s` counts; annotate it if it is never one of `%s`'s types, or widen \
+                    the grant in forge.toml" w w pkg
+               else
+                 Printf.sprintf "hint: widen the grant in forge.toml, or stop calling `%s`" w
              | `Binding q ->
                Printf.sprintf
                  "hint: widen the grant in forge.toml; `%s` is a module-level binding of \
@@ -11893,9 +12003,10 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
         (* C code, package-wide (final review C1): every function of the
            package that reaches an `extern` (its own, or another package's
            or the stdlib's) needs `IO.Foreign` in the grant whether or not
-           the reach above sees it.  The reach under-approximates interface
-           dispatch (specs/todos/2026-11-23-grant-dispatch-type-first-arg-
-           only.md), and an extern refused at run time
+           the reach above sees it.  The reach counts every impl a use can
+           dispatch to (specs/progress/2026-11-23-grant-dispatch-type-first-
+           arg-only.md) but not C reached through another, ungranted
+           package's code, and an extern refused at run time
            ([Authority.foreign_guard]) is a panic, not a value, so what the
            package itself can reach is settled here; the run-time guard is
            the backstop for C reached through other code (an ungranted
@@ -13380,6 +13491,47 @@ let last_nonexhaustive_match_spans : Ast.span list ref = ref []
 let capture_escape_hook : (raise_on_failure:bool -> env -> Err.ctx -> Ast.decl list -> unit) ref =
   ref (fun ~raise_on_failure:_ _ _ _ -> ())
 
+(** Report each function stored in a record field (see [field_fn_values])
+    whose parameter count differs from the one argument count every call of
+    that field applies it with.  Fields called with mixed counts, or never
+    called, are not checked. *)
+let check_field_call_arities (errors : Err.ctx) =
+  let plural k = if k = 1 then "" else "s" in
+  List.iter (fun (key, fname, what, n, span) ->
+      match List.sort_uniq compare (Hashtbl.find_all field_call_arities (key, fname)) with
+      | [ m ] when m <> n ->
+        let vars = List.init m (fun i -> String.make 1 (Char.chr (97 + i mod 26))) in
+        let hint =
+          if m >= 2 then
+            Printf.sprintf
+              "March functions are not curried: `%s -> …` in the field's \
+               type is called as one function of %d arguments, not one \
+               argument at a time.\nPass a function of %d parameters:\n    \
+               fn (%s) -> …" (String.concat " -> " vars) m m
+              (String.concat ", " vars)
+          else if n >= 2 then
+            Printf.sprintf
+              "Every call applies `%s` to one argument at a time (a curried \
+               function), and March has no partial application.\nPass a \
+               curried function instead:\n    fn %s -> …" fname
+              (String.concat " -> fn "
+                 (List.init n (fun i -> String.make 1 (Char.chr (97 + i mod 26)))))
+          else
+            Printf.sprintf
+              "March functions are not curried: a function is always called \
+               with exactly its own number of arguments.\nPass a function \
+               of %d parameter%s." m (plural m) in
+        Err.report errors
+          { Err.severity = Err.Error; span;
+            message = Printf.sprintf
+                "%s takes %d argument%s, but the record field `%s` is called \
+                 with %d argument%s.\n%s"
+                what n (plural n) fname m (plural m) hint;
+            labels = []; notes = [];
+            code = Err.Code.callback_arity_mismatch; fix = None }
+      | _ -> ())
+    (List.rev !field_fn_values)
+
 let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =
   (* `from_json` return-type dispatch is recorded per call-site span by
@@ -13394,6 +13546,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      a span from an earlier check (an LSP re-check, a REPL fragment) must not
      feed a replacement for this one. *)
   Hashtbl.reset stdlib_only_call_spans;
+  Hashtbl.reset field_access_keys;
+  Hashtbl.reset field_call_arities;
+  field_fn_values := [];
   Hashtbl.reset cap_fn_leaves;
   Hashtbl.reset cap_module_let_names;
   Hashtbl.reset cap_block_tail_leaves;
@@ -13837,6 +13992,9 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
   (* Validate cap deterministic invariant if declared *)
   if final_env.deterministic_mod then
     check_deterministic_module errors final_env m.Ast.mod_decls;
+  (* A function stored in a record field with a different parameter count
+     than the field's call sites apply it with. *)
+  check_field_call_arities errors;
   (* Warn about any unused imports or aliases *)
   warn_unused_imports final_env;
   (* Two-state specs (lib/desugar/two_state.ml): `old(e)` only in a

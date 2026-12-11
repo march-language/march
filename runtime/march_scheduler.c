@@ -328,6 +328,12 @@ typedef struct {
 static pthread_mutex_t  g_timer_mu = PTHREAD_MUTEX_INITIALIZER;
 static march_timer_ent *g_timer_heap = NULL;
 static int              g_timer_len = 0, g_timer_cap = 0;
+/* Live WAKE entries timer_service has popped but whose proc it has not yet
+ * woken (and noted as activity).  Guarded by g_timer_mu.  While one is in
+ * flight its proc is WAITING with no heap entry, so march_sched_wait_idle
+ * counts this instead: without it, a whole wait_idle pass could fit between
+ * the pop and the wake and report idle with a restart about to run. */
+static int              g_timer_wakes_in_flight = 0;
 
 /* Registered by march_runtime.c (march_sched_set_timer_token_ops) so this
  * module can check/release a SEND entry's cancellation token without
@@ -3889,7 +3895,7 @@ void march_sched_wait_idle(void) {
              * waiting. */
             march_reclaim_enter();
             pthread_mutex_lock(&g_timer_mu);
-            int timers_pending = 0;
+            int timers_pending = g_timer_wakes_in_flight > 0;
             for (int ti = 0; ti < g_timer_len && !timers_pending; ti++) {
                 if (g_timer_heap[ti].kind != MARCH_TIMER_WAKE) continue;
                 march_proc *tp = march_sched_find(g_timer_heap[ti].pid);
@@ -4671,7 +4677,7 @@ void march_sched_cancel_point(void) {
     march_proc *p = tl_sched ? tl_sched->current : NULL;
     if (p && p->task_jmp
             && atomic_load_explicit(&p->cancel_requested, memory_order_acquire))
-        longjmp(*p->task_jmp, 1);
+        _longjmp(*p->task_jmp, 1);
 }
 
 int64_t march_sched_stop_epoch(uint32_t upto) {
@@ -5192,23 +5198,31 @@ static void timer_service(int64_t now_ms) {
             timer_heap_maybe_shrink();
             tp = march_sched_find(ent.pid);
             /* A reaped proc (NULL) is the stalest entry there is. */
-            if (ent.kind == MARCH_TIMER_WAKE)
+            if (ent.kind == MARCH_TIMER_WAKE) {
                 stale = !tp || (atomic_load_explicit(&tp->park_gen, memory_order_relaxed) != ent.gen);
+                if (!stale) g_timer_wakes_in_flight++;   /* see its comment */
+            }
         }
         pthread_mutex_unlock(&g_timer_mu);
         if (!have_ent) { march_reclaim_exit(); return; }
         if (ent.kind == MARCH_TIMER_WAKE) {
             if (!stale) {
                 march_sched_wake(tp);   /* outside the lock: wake can spin */
-                /* After the wake, as after a mailbox push: between the pop
-                 * above and this wake, tp is WAITING with no message and no
-                 * heap entry, so a march_sched_wait_idle scan in that window
-                 * finds nothing to wait for.  The bump makes that scan retry
-                 * (a supervisor's delayed restart, parked here, was missed
-                 * that way: cap_conformance grant_actor_restricted_for_life
-                 * read the old child after run_until_idle(), about 1 run in
-                 * 100 under load). */
+                /* The pop above left tp WAITING with no message and no heap
+                 * entry until this wake.  g_timer_wakes_in_flight covers that
+                 * window for march_sched_wait_idle; drop it only after the
+                 * wake and the activity bump, so a wait_idle that reads it
+                 * as 0 either sees tp runnable or sees the bump and retries.
+                 * (A bump alone was not enough: a whole scan could fit
+                 * between the pop and the wake.  A supervisor's delayed
+                 * restart, parked here, was missed that way:
+                 * cap_conformance *_actor_restricted_for_life read the old
+                 * child after run_until_idle(), a few runs in 1000 under
+                 * load.) */
                 sched_note_activity();
+                pthread_mutex_lock(&g_timer_mu);
+                g_timer_wakes_in_flight--;
+                pthread_mutex_unlock(&g_timer_mu);
             }
             march_reclaim_exit();
             continue;
@@ -5726,42 +5740,60 @@ static int fdwait_insert(fdwait_ent *e) {
     return 0;
 }
 
-/* Descriptors whose waits are cancelled (march_sched_fdwait_cancel), under
- * g_fdwait_mu.  Small: an entry lives from a handle's close until its last
- * in-flight use leaves.  g_fdwait_ncancelled is also read without the mutex,
- * as a cheap "is anything cancelled at all" test on the blocking path. */
-static int             *g_fdwait_cancelled     = NULL;
-static int              g_fdwait_cancelled_cap = 0;
+/* Descriptors whose waits are cancelled (march_sched_fdwait_cancel): one
+ * byte per descriptor number, set and cleared under g_fdwait_mu, read
+ * without it.  O(1) per set, test and forget -- not a list: abort evicting
+ * 50k sockets in one broadcast cancels 50k fds, and a list made that n^2
+ * compares under this one mutex while every healthy socket's park scanned
+ * all of it.  Two levels so a sparse high fd costs one chunk, not a table
+ * up to it: g_fdwait_cancel_chunk[fd >> 16] is NULL (nothing in that range
+ * was ever cancelled) or 64 KiB of flags, allocated on first use and never
+ * freed, so an unlocked reader never sees one go away.  g_fdwait_ncancelled
+ * counts the set flags; it is the cheap "is anything cancelled at all" test
+ * that keeps the common path off the table entirely. */
+#define FDWAIT_CANCEL_CHUNK_BITS 16
+#define FDWAIT_CANCEL_CHUNK      (1 << FDWAIT_CANCEL_CHUNK_BITS)
+#define FDWAIT_CANCEL_NCHUNKS    ((int)(((unsigned)INT_MAX >> FDWAIT_CANCEL_CHUNK_BITS) + 1))
+static _Atomic(_Atomic unsigned char *) g_fdwait_cancel_chunk[FDWAIT_CANCEL_NCHUNKS];
 static _Atomic int      g_fdwait_ncancelled    = 0;
 
-/* Under g_fdwait_mu. */
-static int fdwait_is_cancelled(int fd) {
-    int n = atomic_load_explicit(&g_fdwait_ncancelled, memory_order_relaxed);
-    for (int i = 0; i < n; i++) if (g_fdwait_cancelled[i] == fd) return 1;
-    return 0;
+/* The flag for [fd] (fd >= 0), or NULL when its chunk does not exist. */
+static inline _Atomic unsigned char *fdwait_cancel_slot(int fd) {
+    _Atomic unsigned char *c = atomic_load_explicit(
+        &g_fdwait_cancel_chunk[fd >> FDWAIT_CANCEL_CHUNK_BITS], memory_order_acquire);
+    return c ? &c[fd & (FDWAIT_CANCEL_CHUNK - 1)] : NULL;
 }
 
+/* Safe with or without g_fdwait_mu.  Under it, the answer is stable against
+ * a concurrent cancel (both run under the mutex), which is what the
+ * register-then-park paths rely on. */
+static int fdwait_is_cancelled(int fd) {
+    if (fd < 0 || atomic_load_explicit(&g_fdwait_ncancelled, memory_order_acquire) == 0) return 0;
+    _Atomic unsigned char *f = fdwait_cancel_slot(fd);
+    return f && atomic_load_explicit(f, memory_order_acquire) != 0;
+}
+
+/* The unlocked test (the name predates the table, when it took the mutex). */
 static int fdwait_is_cancelled_locked(int fd) {
-    if (atomic_load_explicit(&g_fdwait_ncancelled, memory_order_acquire) == 0) return 0;
-    pthread_mutex_lock(&g_fdwait_mu);
-    int c = fdwait_is_cancelled(fd);
-    pthread_mutex_unlock(&g_fdwait_mu);
-    return c;
+    return fdwait_is_cancelled(fd);
 }
 
 void march_sched_fdwait_cancel(int fd) {
     if (fd < 0) return;
     pthread_mutex_lock(&g_fdwait_mu);
-    if (!fdwait_is_cancelled(fd)) {
-        int n = atomic_load_explicit(&g_fdwait_ncancelled, memory_order_relaxed);
-        if (n == g_fdwait_cancelled_cap) {
-            int cap = g_fdwait_cancelled_cap ? g_fdwait_cancelled_cap * 2 : 16;
-            int *grown = realloc(g_fdwait_cancelled, (size_t)cap * sizeof(int));
-            if (grown) { g_fdwait_cancelled = grown; g_fdwait_cancelled_cap = cap; }
-        }
-        if (n < g_fdwait_cancelled_cap) {
-            g_fdwait_cancelled[n] = fd;
-            atomic_store_explicit(&g_fdwait_ncancelled, n + 1, memory_order_release);
+    _Atomic(_Atomic unsigned char *) *cp = &g_fdwait_cancel_chunk[fd >> FDWAIT_CANCEL_CHUNK_BITS];
+    _Atomic unsigned char *c = atomic_load_explicit(cp, memory_order_relaxed);
+    if (!c) {
+        /* Out of memory: the flag is not recorded (as the list's failed
+         * grow did); parked waiters below are still woken. */
+        c = (_Atomic unsigned char *)calloc(FDWAIT_CANCEL_CHUNK, 1);
+        if (c) atomic_store_explicit(cp, c, memory_order_release);
+    }
+    if (c) {
+        _Atomic unsigned char *f = &c[fd & (FDWAIT_CANCEL_CHUNK - 1)];
+        if (!atomic_load_explicit(f, memory_order_relaxed)) {
+            atomic_store_explicit(f, 1, memory_order_release);
+            atomic_fetch_add_explicit(&g_fdwait_ncancelled, 1, memory_order_release);
         }
     }
     /* Rule 1 above: wake under the mutex, so no entry can leave meanwhile. */
@@ -5775,14 +5807,12 @@ void march_sched_fdwait_cancel(int fd) {
 }
 
 void march_sched_fdwait_forget(int fd) {
-    if (fd < 0 || atomic_load_explicit(&g_fdwait_ncancelled, memory_order_acquire) == 0) return;
+    if (!fdwait_is_cancelled(fd)) return;   /* the common case: no mutex */
     pthread_mutex_lock(&g_fdwait_mu);
-    int n = atomic_load_explicit(&g_fdwait_ncancelled, memory_order_relaxed);
-    for (int i = 0; i < n; i++) {
-        if (g_fdwait_cancelled[i] != fd) continue;
-        g_fdwait_cancelled[i] = g_fdwait_cancelled[n - 1];
-        atomic_store_explicit(&g_fdwait_ncancelled, n - 1, memory_order_release);
-        break;
+    _Atomic unsigned char *f = fdwait_cancel_slot(fd);
+    if (f && atomic_load_explicit(f, memory_order_relaxed)) {
+        atomic_store_explicit(f, 0, memory_order_release);
+        atomic_fetch_sub_explicit(&g_fdwait_ncancelled, 1, memory_order_release);
     }
     pthread_mutex_unlock(&g_fdwait_mu);
 }

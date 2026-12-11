@@ -1,0 +1,11 @@
+mod Main do
+  needs IO.Console
+
+  -- The type checker takes `to_string` for the builtin, but compiled code
+  -- dispatches it to the package's method.
+  fn go(x) do to_string(x) end
+
+  fn main() do
+    println(go(Loud2.make()))
+  end
+end

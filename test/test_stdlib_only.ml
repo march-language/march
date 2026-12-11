@@ -371,7 +371,7 @@ let task8_raw_builtins = [
     "dir_mkdir"; "dir_mkdir_p"; "dir_rmdir"; "dir_rm_rf"; "dns_resolve";
     "process_env"; "process_set_env"; "process_cwd"; "process_argv"; "process_pid";
     "process_exit"; "process_spawn_sync"; "process_spawn_lines";
-    "unix_time"; "unix_time_ms"; "uuid_v7"; "random_bytes"; "stdlib_random_bytes"; "uuid_v4";
+    "unix_time"; "unix_time_ms"; "uuid_v7"; "random_bytes"; "stdlib_random_bytes"; "uuid_v4"; "random_int";
     "signal_watch"; "signal_raise_self";
     "task_spawn"; "task_spawn_link"; "task_spawn_steal"; "task_spawn_with_cancel";
     "vault_acquire_typed"; "vault_new"; "vault_whereis"; "vault_ns_set"; "vault_ns_get";
