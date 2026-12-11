@@ -92,25 +92,30 @@ mod Vault do
   -- Names under `__march.` are the standard library's own tables (the
   -- cluster's control plane, sessions, net kernel): user code may not open
   -- them by name, whatever its IO.Mut authority. The stdlib opens them
-  -- through the `reserved_*` entry points below. The check is on the name,
-  -- tested before a mock can namespace it, because nothing at run time tells
-  -- stdlib code from user code.
-  pfn refuse_reserved(name : String, reserved_ok : Bool) : Result((), CapError) do
-    if reserved_ok || not string_starts_with(name, "__march.") do Ok(())
-    else Err(CapError("IO.Mut", name, ByVaultType, "the name is reserved for the standard library"))
-    end
+  -- through the `reserved_*` entry points below. The check is on the name the
+  -- caller gave, not a mock's namespaced one, because nothing at run time
+  -- tells stdlib code from user code.
+  pfn refused_name(name : String, reserved_ok : Bool) : Bool do
+    if reserved_ok do false else string_starts_with(name, "__march.") end
+  end
+
+  pfn reserved_error(name : String) : CapError do
+    CapError("IO.Mut", name, ByVaultType, "the name is reserved for the standard library")
   end
 
   pfn acquire(name : String, stamp : String, mode : Int, reserved_ok : Bool) : Result(Option(Vault(v)), CapError) do
     let? _ = Authority.check("IO.Mut", name)
-    let? _ = refuse_reserved(name, reserved_ok)
     let? n = table_name(name)
-    if stamp == "" && mode == 1 do
-      Err(CapError("IO.Mut", name, ByVaultType, "the Vault element type must be known"))
+    if refused_name(name, reserved_ok) do
+      Err(reserved_error(name))
     else
-      match vault_acquire_typed(n, stamp, mode) do
-      Ok(t) -> Ok(t)
-      Err(reason) -> Err(CapError("IO.Mut", name, ByVaultType, reason))
+      if stamp == "" && mode == 1 do
+        Err(CapError("IO.Mut", name, ByVaultType, "the Vault element type must be known"))
+      else
+        match vault_acquire_typed(n, stamp, mode) do
+        Ok(t) -> Ok(t)
+        Err(reason) -> Err(CapError("IO.Mut", name, ByVaultType, reason))
+        end
       end
     end
   end
@@ -706,10 +711,13 @@ mod Vault do
   """
   fn ns_drop(ns : String, key) : Result((), CapError) do
     let? _ = Authority.check("IO.Mut", ns)
-    let? _ = refuse_reserved(ns, false)
     let? n = table_name(ns)
-    vault_ns_drop(n, key)
-    Ok(())
+    if refused_name(ns, false) do
+      Err(reserved_error(ns))
+    else
+      vault_ns_drop(n, key)
+      Ok(())
+    end
   end
 
   -- ── Mocks (ocap phase 7) ───────────────────────────────────────────────

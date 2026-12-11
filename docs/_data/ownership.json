@@ -37,9 +37,9 @@
     }
   },
   "generated": {
-    "commit": "6b6bdf608",
+    "commit": "049ed08b7",
     "compiler": "march 0.9.0",
-    "date": "2026-12-06",
+    "date": "2026-12-11",
     "inputs_sha256": "c84e1b87ff7057526da1657c37e3a1d3bd0a650b2050c2915b52e909364b4daf"
   },
   "linear": {
@@ -205,7 +205,7 @@
         "main": 1,
         "plumbing": 4,
         "tasks": 0,
-        "total": 82
+        "total": 83
       },
       "excerpt": "fn main() : Unit needs IO.Console, IO.Mut do\n  let t = build(4, 1)\n  let kept = Authority.must(Vault.new(\"trees\"))\n  Vault.set(kept, \"before\", t)\n  let t2 = inc_leaves(t)\n  println(int_to_string(sum_leaves(t2)))\n  ()\nend\n",
       "exit": 0,
