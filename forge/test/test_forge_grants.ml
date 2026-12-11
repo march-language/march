@@ -413,7 +413,7 @@ let test_collect_grants_and_nested () =
     "mod Alpha do\n  needs IO.FileRead\nend\n";
   write_file (Filename.concat dir "deps/beta/lib/beta.march")
     "mod Beta do\n  needs IO.Console\nend\n";
-  (* alpha's own manifest grants its dep beta: not applied (Q1). *)
+  (* alpha's own manifest grants its dep beta: written as a nested grant. *)
   write_file (Filename.concat dir "deps/alpha/forge.toml")
     "[package]\nname = \"alpha\"\ntype = \"lib\"\n\n[deps]\nbeta = { path = \"../beta\", grant = ['IO.Console'] }\n";
   write_file (Filename.concat dir "deps/beta/forge.toml")
@@ -428,14 +428,69 @@ let test_collect_grants_and_nested () =
     Alcotest.(check (option (list string))) "alpha's grant" (Some [ "IO.FileRead(\"/srv\")" ])
       a.Cmd_audit.dc_grant;
     Alcotest.(check (option (list string))) "beta has no grant from the app" None b.Cmd_audit.dc_grant;
-    Alcotest.(check (list (pair string (list string)))) "beta's nested grant"
-      [ ("alpha", [ "IO.Console" ]) ] b.Cmd_audit.dc_nested_grants;
+    Alcotest.(check (list (triple string (list string) bool))) "beta's nested grant"
+      [ ("alpha", [ "IO.Console" ], true) ] b.Cmd_audit.dc_nested_grants;
     let la = Cmd_audit.describe_dep a and lb = Cmd_audit.describe_dep b in
     Alcotest.(check bool) ("alpha shows its grant: " ^ la) true
       (contains la "grant: IO.FileRead(\"/srv\")");
     Alcotest.(check bool) ("beta shows no grant: " ^ lb) true (contains lb "no grant");
-    Alcotest.(check bool) ("beta's nested grant is not applied: " ^ lb) true
-      (contains lb "not applied" && contains lb "alpha")
+    Alcotest.(check bool) ("beta's nested grant is applied: " ^ lb) true
+      (contains lb "applied" && not (contains lb "not applied") && contains lb "alpha")
+
+(* Nested grants: alpha's own forge.toml grants its dep beta, so forge writes
+   a six-field line naming both by their installed library roots. *)
+let nested_fixture ?(beta_dep = "beta = { path = \"../beta\", grant = ['IO.Console'] }")
+    ?(app_extra = "") () =
+  let dir = fresh_dir () in
+  mkdir_p (Filename.concat dir "deps/alpha/lib");
+  mkdir_p (Filename.concat dir "deps/beta/lib");
+  write_file (Filename.concat dir "deps/alpha/lib/alpha.march") "mod Alpha do\nend\n";
+  write_file (Filename.concat dir "deps/beta/lib/beta.march") "mod Beta do\nend\n";
+  write_file (Filename.concat dir "deps/alpha/forge.toml")
+    ("[package]\nname = \"alpha\"\ntype = \"lib\"\n\n[deps]\n" ^ beta_dep ^ "\n");
+  write_file (Filename.concat dir "deps/beta/forge.toml")
+    "[package]\nname = \"beta\"\ntype = \"lib\"\n";
+  write_file (Filename.concat dir "forge.toml")
+    ("[package]\nname = \"app\"\n\n[deps]\nalpha = { path = \"deps/alpha\" }\n" ^ app_extra);
+  dir
+
+let test_build_writes_edge_line () =
+  let dir = nested_fixture () in
+  let file = grants_of_env (Cmd_build.lib_path_env (load dir)) in
+  let real p = Unix.realpath (Filename.concat dir p) in
+  Alcotest.(check (list string)) "one nested line"
+    [ String.concat "\t"
+        [ "beta"; real "deps/beta/lib"; real "deps/alpha" ^ "/forge.toml:6"; "IO.Console";
+          "alpha"; real "deps/alpha/lib" ] ]
+    (entry_lines file)
+
+let test_edge_callee_not_installed () =
+  let dir = nested_fixture ~beta_dep:"gamma = { path = \"../gamma\", grant = ['IO.Console'] }" () in
+  match Cmd_build.lib_path_env (load dir) with
+  | env -> Alcotest.failf "a nested grant for a missing dep was skipped: %s" env
+  | exception Cmd_build.Grant_error m ->
+    Alcotest.(check bool) ("names alpha's forge.toml:6, gamma, not installed: " ^ m) true
+      (contains m "alpha/forge.toml:6" && contains m "'gamma'" && contains m "not installed")
+
+(* Review Focus 1: the app and alpha both depend on a `beta`, at different
+   paths.  Only one install of a name is loaded (nearest wins), and alpha's
+   calls reach that one, so the nested line names the loaded install. *)
+let test_edge_two_installs_same_name () =
+  let dir =
+    nested_fixture ~app_extra:"beta = { path = \"vendor/beta\" }\n" ()
+  in
+  mkdir_p (Filename.concat dir "vendor/beta/lib");
+  write_file (Filename.concat dir "vendor/beta/lib/beta.march") "mod Beta do\nend\n";
+  write_file (Filename.concat dir "vendor/beta/forge.toml")
+    "[package]\nname = \"beta\"\ntype = \"lib\"\n";
+  let env = Cmd_build.lib_path_env (load dir) in
+  let real p = Unix.realpath (Filename.concat dir p) in
+  Alcotest.(check bool) "alpha's own beta is not loaded" false (contains env (real "deps/beta"));
+  match entry_lines (grants_of_env env) with
+  | [ l ] ->
+    Alcotest.(check bool) ("names the loaded beta: " ^ l) true
+      (String.starts_with ~prefix:("beta\t" ^ real "vendor/beta/lib" ^ "\t") l)
+  | ls -> Alcotest.failf "expected one line, got %d" (List.length ls)
 
 let () =
   Alcotest.run "forge-grants"
@@ -460,11 +515,15 @@ let () =
             test_duplicate_declaration_grants;
           Alcotest.test_case "forge test's env" `Quick test_test_env_carries_grants;
           Alcotest.test_case "check cache key hashes the file" `Quick
-            test_check_cache_key_hashes_grants ] );
+            test_check_cache_key_hashes_grants;
+          Alcotest.test_case "a nested grant is written" `Quick test_build_writes_edge_line;
+          Alcotest.test_case "a nested grant for a missing dep is an error" `Quick
+            test_edge_callee_not_installed;
+          Alcotest.test_case "two installs of one name" `Quick test_edge_two_installs_same_name ] );
       ( "audit",
         [ Alcotest.test_case "forge.caps.lock records the grant" `Quick test_baseline_records_grant;
           Alcotest.test_case "diff: widened grant escalates" `Quick test_diff_grants;
           Alcotest.test_case "a corrupt lock is fatal" `Quick test_corrupt_lock_is_fatal;
           Alcotest.test_case "the summary counts deps" `Quick test_escalation_summary;
-          Alcotest.test_case "collect: grant, no grant, not applied" `Quick
+          Alcotest.test_case "collect: grant, no grant, nested grant applied" `Quick
             test_collect_grants_and_nested ] ) ]

@@ -300,9 +300,9 @@ let lib_paths ?(release=false) proj =
    compiler as a file, [<project>/.forge/dep-grants], named by
    MARCH_DEP_GRANTS: one line per granted package,
    [<package>\t<lib root>\t<manifest>:<line>\t<scope text>] (format and
-   loader: lib/caps/dep_grants.ml), named by a digest of its text.  Only
-   the root project's grants are written (plan Q1); a grant in a
-   dependency's own forge.toml is shown by `forge audit` as not applied.
+   loader: lib/caps/dep_grants.ml), named by a digest of its text.  A grant
+   in a dependency's own forge.toml is written too, as a six-field nested
+   grant line ([nested_grant_lines]).
    With no grant in scope no file is written and the variable is not set,
    so a grant-free build's prefix and cache keys are exactly what they were
    before grants. *)
@@ -344,6 +344,57 @@ let real p = try Unix.realpath p with Unix.Unix_error _ -> p
 (* [dir] is [root] or under it. *)
 let within ~root dir =
   dir = root || String.starts_with ~prefix:(root ^ "/") dir
+
+(** The nested grants: for every package A in [scope]'s transitive closure
+    and every dep B that A's own forge.toml grants, one six-field line
+    [<B>\t<B root>\t<A manifest>:<line>\t<grant>\t<A>\t<A root>].  B's root
+    is the install the build loads under that name (nearest wins, as
+    {!collect_transitive_deps} decides): A's calls reach that one.  A or B
+    not installed, or not on [on_path], is a [Grant_error] at A's line. *)
+let nested_grant_lines ~coords ~root ~on_path scope : string list =
+  let closure = collect_transitive_deps ~coords (Hashtbl.create 16) (root, scope) in
+  let lib_root_of (decl_root, name, dep) =
+    Option.map (fun r -> real (abs_path r)) (dep_lib_root ~coords ~root:decl_root (name, dep))
+  in
+  List.concat_map (fun ((a_decl_root, a_name, a_dep) as a_entry) ->
+      match installed_dep_root ~coords ~root:a_decl_root (a_name, a_dep) with
+      | Some a_dir when Sys.file_exists (Filename.concat a_dir "forge.toml") -> (
+        match Project.load_from_dir a_dir with
+        | Error _ -> []
+        | Ok a_proj ->
+          (match Project.grant_conflict a_proj with
+           | Some msg -> raise (Grant_error (Filename.concat a_dir "" ^ msg))
+           | None -> ());
+          let a_manifest = Filename.concat (real (abs_path a_dir)) "forge.toml" in
+          List.filter_map (fun (b_name, _) ->
+              match Project.grant_of a_proj b_name with
+              | None -> None
+              | Some (grant, line) ->
+                let text = if grant = [] then "()" else String.concat ", " grant in
+                let fail why =
+                  raise (Grant_error (Printf.sprintf
+                    "%s:%d: '%s' grants its dependency '%s' `%s`, but %s, so the grant \
+                     cannot be applied"
+                    a_manifest line a_name b_name text why))
+                in
+                let placed what = function
+                  | None -> fail (what ^ " is not installed (run `forge deps`)")
+                  | Some r when not (List.exists (fun d -> within ~root:r d) on_path) ->
+                    fail (Printf.sprintf "the library root %s of %s is not on the \
+                                          MARCH_LIB_PATH this command uses" r what)
+                  | Some r -> r
+                in
+                let b_entry = List.find_opt (fun (_, n, _) -> n = b_name) closure in
+                let b_root =
+                  placed (Printf.sprintf "'%s'" b_name) (Option.bind b_entry lib_root_of)
+                in
+                let a_root = placed (Printf.sprintf "'%s'" a_name) (lib_root_of a_entry) in
+                Some (String.concat "\t"
+                        [ b_name; b_root; Printf.sprintf "%s:%d" a_manifest line; text;
+                          a_name; a_root ]))
+            a_proj.Project.deps)
+      | _ -> [])
+    closure
 
 (** The grants file's text for the deps of [scope] that the project grants
     and whose library root is on [lib_paths] (or contains a directory on
@@ -388,6 +439,7 @@ let dep_grants_text ~scope ~lib_paths proj : string option =
         end)
       scope
   in
+  let lines = lines @ nested_grant_lines ~coords ~root ~on_path scope in
   if lines = [] then None
   else
     Some

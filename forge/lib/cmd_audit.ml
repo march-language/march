@@ -165,10 +165,11 @@ type dep_caps = {
   (** The project's own forge.toml grant for this dependency (ocap phase 6),
       [None] for no grant.  The audit reports it beside the capabilities and
       forge.caps.lock records it. *)
-  dc_nested_grants : (string * string list) list;
+  dc_nested_grants : (string * string list * bool) list;
   (** Grants written for this dependency in OTHER packages' forge.toml
-      (package, grant).  Only the root project's grants apply (plan Q1), so
-      these are reported as not applied. *)
+      (granting package, grant, applied).  The build writes each as a nested
+      grant (it limits this dependency's code when the granting package
+      calls it), so it is applied whenever this dependency is installed. *)
 }
 
 (** What one audit run found. [deps] is every dependency whose set is known
@@ -363,7 +364,11 @@ let collect ?(inferred = false) ?only (proj : Project.project) : (collected, str
     Ok { deps =
            Hashtbl.fold (fun _ v acc -> v :: acc) tbl []
            |> List.map (fun d ->
-               { d with dc_nested_grants = List.sort compare (Hashtbl.find_all nested d.dc_name) })
+               { d with
+                 dc_nested_grants =
+                   Hashtbl.find_all nested d.dc_name
+                   |> List.map (fun (pkg, g) -> (pkg, g, d.dc_installed))
+                   |> List.sort compare })
            |> List.sort (fun a b -> compare a.dc_name b.dc_name);
          unanalyzable =
            Hashtbl.fold (fun n e acc -> (n, e) :: acc) failed []
@@ -675,7 +680,8 @@ let unanalyzable_hint =
 (** One dependency's report line: its capabilities, then its grant from
     the project's forge.toml ("no grant" when it has none, so an ungranted
     dependency is visible in review), then any grant another package's
-    forge.toml writes for it, marked not applied (plan Q1). *)
+    forge.toml writes for it, marked applied (written as a nested grant),
+    or not applied when the dependency is not installed. *)
 let describe_dep (d : dep_caps) : string =
   let caps =
     if not d.dc_installed then "not installed (run `forge deps`)"
@@ -687,8 +693,9 @@ let describe_dep (d : dep_caps) : string =
     | Some g -> "grant: " ^ grant_text g
   in
   let nested =
-    List.map (fun (pkg, g) ->
-        Printf.sprintf "; grant from %s's forge.toml not applied (%s)" pkg (grant_text g))
+    List.map (fun (pkg, g, applied) ->
+        Printf.sprintf "; grant from %s's forge.toml %s (%s)" pkg
+          (if applied then "applied" else "not applied: not installed") (grant_text g))
       d.dc_nested_grants
   in
   Printf.sprintf "  %s — %s — %s%s" d.dc_name caps grant (String.concat "" nested)
