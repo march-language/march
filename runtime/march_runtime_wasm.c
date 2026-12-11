@@ -186,6 +186,17 @@ void *march_string_lit_static(const char *s, int64_t len, void **cell) {
     return *cell;
 }
 
+/* See march_runtime.h.  Single-threaded and never releases the cached
+ * string, like march_string_lit_static above. */
+void *march_module_let_string(void **cell, void *(*init)(void)) {
+    if (*cell) return *cell;
+    *cell = init();
+#ifdef MARCH_WASM_TRACING_HEAP
+    march_wasm_heap_pin_literal(*cell);
+#endif
+    return *cell;
+}
+
 int64_t march_string_eq(void *a, void *b) {
     march_string *sa = (march_string *)a;
     march_string *sb = (march_string *)b;

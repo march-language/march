@@ -804,6 +804,19 @@ void *native_f32_arr_alloc_raw(int64_t len);
  * cell leaked one string per evaluation, so `let s = buf ++ "xyz"` inside a
  * loop grew RSS linearly with the iteration count. */
 void *march_string_lit_static(const char *utf8, int64_t len, void **cell);
+/* The value of a String-typed module-level `let`, computed once.  A module
+ * `let` compiles to a zero-argument function, and a reference to it is a
+ * global ADefRef, which carries no RC obligation (like a literal), so a
+ * fresh string returned per reference was never dropped: `let t = "a" ++
+ * "b" ++ "c"` leaked one string every time another module read `t`.  The
+ * codegen therefore emits the let's body as [init] and the let's own
+ * function as a call to this helper with a per-let static [cell]: the
+ * first call runs [init], makes the string immortal and caches it.  Only
+ * Strings: they have no fields, so making the one cell immortal makes the
+ * whole value immortal.  Thread-safe like march_string_lit_static; a
+ * thread that loses the race keeps its copy as an immortal leak (at most
+ * one per thread, once). */
+void *march_module_let_string(void **cell, void *(*init)(void));
 void *march_int_to_string(int64_t n);
 void *march_float_to_string(double f);
 void  march_print_int(int64_t n);
