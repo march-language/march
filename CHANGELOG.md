@@ -236,6 +236,12 @@ git log is authoritative for exact commits.
   cells atomically, the groundwork for registering a new function's dispatch slot at deploy.
   Nodes need one restart on a base built by this toolchain before they accept its hot patches;
   forge's preflight refuses the deploy with that advice until then.
+- **`role R needs ...` is enforced for a role bound in a topology file.** A body named in
+  `[roles]` (`"Order.Stock" = { body = "Work.stock" }`) that reached a capability outside its
+  role's grant passed `--check`; only a body passed to a runner by hand was checked. It is now
+  `role_grant_exceeded`, reported at the body function, and `--dump-role-authority` and the
+  hot-deploy manifest list these roles. What the pool's `start` hook does still counts against
+  the pool. A role bound to an actor is not checked yet.
 - **Vault table names starting with `__march.` are reserved for the standard library.** A
   program that used such a name for its own table must rename it.
 

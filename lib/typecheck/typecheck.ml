@@ -12227,7 +12227,7 @@ let role_front_of (name : string)
         if rl > 3 && String.sub r (rl - 3) 3 = "_or" then String.sub r 0 (rl - 3) else r
       in
       (* longer prefixes first *)
-      match strip "offer_hosted_" with
+      match List.find_map strip [ "offer_work_hosted_"; "offer_hosted_" ] with
       | Some r -> Some (proto, r, `Hosted 3)
       | None -> (
         match strip "cluster_hosted_" with
@@ -12236,7 +12236,7 @@ let role_front_of (name : string)
           match strip "host_" with
           | Some r -> Some (proto, strip_or r, `Hosted 4)
           | None -> (
-            match List.find_map strip [ "run_"; "cluster_"; "offer_"; "initiate_" ] with
+            match List.find_map strip [ "run_"; "cluster_"; "offer_work_"; "offer_"; "initiate_" ] with
             | Some r -> Some (proto, r, `Body)
             | None -> None)))
 
@@ -12337,6 +12337,20 @@ let call_site_args (env : env) ~(callee : string) (i : int) : (string * local_sc
     env.fn_row_bodies;
   List.rev !found
 
+(* The adapters [Desugar_topology] generates for a role bound in a topology
+   file (`__topology_entry_<hex>_open`, `_body`, ...).  Parameter 0 is the
+   pool's environment, what its start hook returned: the hook's authority is
+   the pool's, judged against the pool's caps, so a role's grant is not
+   charged with it.  A closure stored IN the environment is therefore not
+   held to the role's line either; its module's `needs` and the pool are its
+   bounds. *)
+let topology_adapter_prefix = "__topology_entry_"
+
+let is_topology_adapter (env : env) (key : string) : bool =
+  String.starts_with ~prefix:topology_adapter_prefix key
+  && List.exists (fun (_, b) -> (span_of_expr b).Ast.file = "<topology>")
+       (Option.value ~default:[] (Hashtbl.find_opt env.fn_row_bodies key))
+
 (* Resolve [e], as written in [owner] under [scope], to the values that can
    flow through it.  [depth] bounds the chase through parameters (a
    recursive function passing its own parameter along would otherwise loop). *)
@@ -12355,6 +12369,7 @@ let rec resolve_root_value (env : env) ~(depth : int) ~(owner : string) (scope :
     | Some (LAlias (rhs, sc)) -> resolve_root_value env ~depth ~owner sc rhs
     | Some LOpaque ->
       [ RVUnknown (Printf.sprintf "`%s` is bound by a pattern or received as a lambda argument" v.Ast.txt) ]
+    | Some (LParam 0) when is_topology_adapter env owner -> []
     | Some (LParam i) ->
       if depth = 0 then [ RVUnknown (Printf.sprintf "`%s` is passed through too many parameters to follow" v.Ast.txt) ]
       else (
@@ -12575,6 +12590,32 @@ let role_grant_help ~role ~proto ~(grant : string list) ~cap ~front:_ : string =
     "help: add `%s` to the grant in protocol `%s`: `role %s needs %s`. Or remove the use."
     cap proto role (String.concat ", " (grant @ [ cap ]))
 
+(* The function a topology file binds as a role's body, for a root in the
+   generated `main`: its name as written there, and its name's span in the
+   author's source.  The root is `fn (s, st) -> <adapter>_body(env, s, st)`,
+   and the adapter calls the function. *)
+let topology_body_of (env : env) (decls : Ast.decl list) (r : role_root) : (string * Ast.span) option =
+  let calls e = List.map fst (March_ast.Calls.names_and_name_spans e) in
+  let rec find path = function
+    | [] -> None
+    | Ast.DFn (def, _) :: _ when path = [ def.Ast.fn_name.Ast.txt ] -> Some def.Ast.fn_name.Ast.span
+    | Ast.DMod (m, _, ds, _) :: rest -> (
+      match path with
+      | h :: (_ :: _ as tl) when h = m.Ast.txt -> (
+        match find tl ds with Some sp -> Some sp | None -> find path rest)
+      | _ -> find path rest)
+    | _ :: rest -> find path rest
+  in
+  match r.rr_expr with
+  | Ast.ELam (_, b, _) when r.rr_what = "body" && is_topology_adapter env r.rr_owner ->
+    List.find_opt (is_topology_adapter env) (calls b)
+    |> Fun.flip Option.bind (fun adapter ->
+        Option.value ~default:[] (Hashtbl.find_opt env.fn_row_bodies adapter)
+        |> List.concat_map (fun (_, body) -> calls body)
+        |> List.find_map (fun n ->
+            Option.map (fun sp -> (n, sp)) (find (String.split_on_char '.' n) decls)))
+  | _ -> None
+
 let check_role_grants (env : env) (decls : Ast.decl list) : unit =
   if Hashtbl.length env.role_grants = 0 then ()
   else begin
@@ -12616,7 +12657,10 @@ let check_role_grants (env : env) (decls : Ast.decl list) : unit =
     begin
       let row_of k = Option.value ~default:March_caps.Cap_rows.empty_row (Hashtbl.find_opt rows k) in
       let caps_of k = (row_of k).caps in
-      let label (r : role_root) = Printf.sprintf "the %s passed to `%s`" r.rr_what r.rr_front in
+      let label (r : role_root) =
+        match topology_body_of env decls r with
+        | Some (fn, _) -> Printf.sprintf "its body `%s`" fn
+        | None -> Printf.sprintf "the %s passed to `%s`" r.rr_what r.rr_front in
       (* A chain element: a synthetic local-closure key reads as the local's
          name, a root key as the callback's role. *)
       let show_key k =
@@ -12656,7 +12700,11 @@ let check_role_grants (env : env) (decls : Ast.decl list) : unit =
                     | _, Some _ -> ""
                     | Some (_ :: _ as chain), None ->
                       Printf.sprintf " (reached from the %s: %s)" r.rr_what
-                        (render_cap_chain (r.rr_what :: List.map show_key chain))
+                        (render_cap_chain
+                           (r.rr_what
+                            :: List.filter_map
+                                 (fun h -> if is_topology_adapter env h then None else Some (show_key h))
+                                 chain))
                     | _ -> ""
                   in
                   (* §X7/§F1: with a trace inside the callback the error points
@@ -12693,7 +12741,9 @@ let check_role_grants (env : env) (decls : Ast.decl list) : unit =
                             r.rr_role (String.concat ", " r.rr_grant)
                             (role_grant_help ~role:r.rr_role ~proto:r.rr_proto ~grant:r.rr_grant ~cap:c ~front:r.rr_front) }
                   | None ->
-                  Err.error ~code:Err.Code.role_grant_exceeded env.errors ~span:r.rr_span
+                  let span =
+                    match topology_body_of env decls r with Some (_, sp) -> sp | None -> r.rr_span in
+                  Err.error ~code:Err.Code.role_grant_exceeded env.errors ~span
                     (Printf.sprintf
                        "Role `%s.%s` is granted %s (`role %s needs %s`), but %s reaches `%s`%s. \
                         A role's grant bounds everything its code reaches, as `main`'s grant bounds \

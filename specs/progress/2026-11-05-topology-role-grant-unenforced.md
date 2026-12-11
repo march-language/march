@@ -35,3 +35,21 @@ What a fix has to settle:
 
 Not a hidden write: the module must still declare `needs IO.FileWrite`, and the pool's
 derived capabilities include it. What goes unenforced is the per-role line.
+
+## Resolved (2026-12-10)
+
+- **Roots.** `role_front_of` recognises `offer_work_<R>` and `offer_work_hosted_<R>`.
+- **The pool's environment.** Most of the hook's reach was not a captured closure but a plain
+  reference: the chase through the adapter's parameter 0 reached `Topology.hook(...)`. The chase
+  now stops there (`is_topology_adapter`, `lib/typecheck/typecheck.ml`): the hook's authority is
+  the pool's. Cost: a closure the hook stores in the environment is not held to the role's line;
+  its module's `needs` and the pool bound it.
+- **The span.** The error is at the bound function's name in the author's source
+  (`topology_body_of`), so `user_diag` keeps it. Errors only: an unverifiable-grant warning in the
+  generated `main` is still hidden.
+- **Hot deploys.** `ROLE` manifest lines for topology roles are no longer empty;
+  `test/two_node/hcr_role_policy` passes unchanged.
+
+Tests: test_topology_flag ("a topology role's body is held to its grant", "a pool hook is not
+charged to the role", "--dump-role-authority reports a topology role"). Left open: a hosted
+role's actor handlers, `specs/todos/2026-12-10-topology-hosted-role-handlers-uncharged.md`.

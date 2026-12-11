@@ -339,11 +339,83 @@ let test_actor_kind_grant_beyond_written_caps () =
 
 let test_actor_kind_reach_beyond_written_caps () =
   let src =
-    Str.global_replace (Str.regexp_string "role Ledger needs IO.Console, Actor.Introspect") "role Ledger needs IO.Console"
+    (* No grant line: a role with one that lacks `Actor.Introspect` is
+       refused by its own grant first. *)
+    Str.global_replace (Str.regexp_string "    role Ledger needs IO.Console, Actor.Introspect\n") ""
       (introspect_src ())
   in
   expect_error (run ~src ~digest_text:(digest ~caps:{|["IO.Console"]|} ()) ())
     "pool \"back\": its body App.Back.serve_one reaches `Actor.Introspect`, beyond the pool's written caps [IO.Console]"
+
+(* `role R needs ...` bounds a body bound in the topology file, as it bounds
+   one passed to a runner front by hand.  The error is at the author's body
+   function, not in the generated `main`. *)
+let writing_body = {|
+    needs IO.FileWrite
+    fn serve_one(env : Env, s : Cap(Session.Live), st : Checkout_Ledger.Entry) : Checkout_Ledger.Yield do
+      let _ = File.write("/nonexistent/topology_role", "x")
+      Checkout_Ledger.recv_Order(s, st, fn (n, st1) ->
+        Checkout_Ledger.close(s, Checkout_Ledger.send_Receipt(s, st1, n * env.factor)))
+    end
+|}
+
+let test_role_grant_exceeded () =
+  let (rc, _, err) as r =
+    run ~src:(entry_src ~back:(hook ^ writing_body) ()) ~digest_text:(digest ()) () in
+  ignore rc;
+  expect_error r "[role_grant_exceeded]";
+  expect_error r "fn serve_one(env : Env";
+  expect_error r "IO.FileWrite";
+  List.iter (fun internal ->
+      if contains err internal then Alcotest.failf "the error names generated code (%s):\n%s" internal err)
+    [ "<topology>"; "__topology_entry_" ]
+
+(* What the pool's hook does is the pool's authority, not the role's: the
+   environment it builds reaches the role's body as a value. *)
+let test_hook_not_charged_to_role () =
+  let h = {|
+    needs IO.FileWrite
+    fn start(_node : Cap(ClusterNode.Live)) : Env do
+      let _ = File.write("/nonexistent/topology_hook", "x")
+      { factor: 10 }
+    end
+|} in
+  expect_ok (run ~src:(entry_src ~back:(h ^ serve_one) ()) ~digest_text:(digest ()) ())
+
+(* The recorded decision, with a closure: one the hook stores in the pool's
+   environment is the pool's too, even when the body calls it and its field's
+   type says what it needs.  The role's line does not bound it. *)
+let test_env_closure_not_charged_to_role () =
+  let body = {|
+    needs IO.FileWrite
+    type Pool = { factor : Int, w : String -> Int needs IO.FileWrite }
+    fn start(_node : Cap(ClusterNode.Live)) : (Pool needs IO.FileWrite) do
+      { factor: 10, w: fn p -> do
+          let _ = File.write(p, "x")
+          1
+        end }
+    end
+    fn serve_one(env : (Pool needs IO.FileWrite), s : Cap(Session.Live), st : Checkout_Ledger.Entry) : Checkout_Ledger.Yield do
+      let k = env.w("/nonexistent/topology_env")
+      Checkout_Ledger.recv_Order(s, st, fn (n, st1) ->
+        Checkout_Ledger.close(s, Checkout_Ledger.send_Receipt(s, st1, n * k)))
+    end
+|} in
+  let (_, out, err) as r =
+    run ~flags:"--dump-role-authority" ~src:(entry_src ~back:body ()) ~digest_text:(digest ()) () in
+  expect_ok r;
+  if not (contains out "role authority: Checkout.Ledger") then
+    Alcotest.failf "the role was not checked:\n%s\n%s" out err;
+  if contains out "reaches: IO.FileWrite" then
+    Alcotest.failf "the environment's closure is charged to the role:\n%s" out
+
+let test_role_authority_lists_topology_role () =
+  let (_, out, err) =
+    run ~flags:"--dump-role-authority" ~src:(entry_src ~back:(hook ^ writing_body) ())
+      ~digest_text:(digest ()) () in
+  if not (contains out "role authority: Checkout.Ledger") then
+    Alcotest.failf "no report for Checkout.Ledger:\n%s\n%s" out err;
+  if not (contains out "reaches: IO.FileWrite") then Alcotest.failf "wrong reach:\n%s" out
 
 let test_foreign_needs_isolation () =
   let src = Str.global_replace (Str.regexp_string "role Ledger needs IO.Console") "role Ledger needs IO.Foreign" ok_src in
@@ -515,6 +587,11 @@ let tests = [
   Alcotest.test_case "a hook that reaches beyond the written caps" `Quick test_reach_beyond_written_caps;
   Alcotest.test_case "IO.Foreign in a non-isolated pool, when opted in" `Quick test_foreign_needs_isolation;
   Alcotest.test_case "a hook asking for IO.Foreign in a non-isolated pool, when opted in" `Quick test_foreign_hook_needs_isolation;
+  Alcotest.test_case "a topology role's body is held to its grant" `Quick test_role_grant_exceeded;
+  Alcotest.test_case "a pool hook is not charged to the role" `Quick test_hook_not_charged_to_role;
+  Alcotest.test_case "a closure in the pool's environment is not charged to the role" `Quick
+    test_env_closure_not_charged_to_role;
+  Alcotest.test_case "--dump-role-authority reports a topology role" `Quick test_role_authority_lists_topology_role;
   Alcotest.test_case "a role granted Actor.Introspect: main requests it" `Quick test_actor_kind_role_grant_ok;
   Alcotest.test_case "an Actor.Introspect grant beyond the pool's written caps" `Quick test_actor_kind_grant_beyond_written_caps;
   Alcotest.test_case "a role that reaches Actor.Introspect beyond the written caps" `Quick test_actor_kind_reach_beyond_written_caps;

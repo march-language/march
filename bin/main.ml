@@ -214,8 +214,8 @@ let synthetic_file = "<none>"
     (specs/progress/2026-10-01-compiled-record-with-projection-sigsegv.md).
     Its ERRORS are shown now ([user_diag]); a warning or hint there asks for an
     edit the app's author cannot make.  The rest of the generated topology code
-    ("<topology>") stays filtered: its role-grant checks see the runtime's own
-    reach (a body through [Topology.hook]) and are not the author's to fix. *)
+    ("<topology>") stays filtered; a role-grant error about a body bound in the
+    topology file is reported at the author's function instead. *)
 let is_control_wiring_file f = f = March_tir.Hot_reload.control_wiring_file
 
 (** Whether a diagnostic at file [f] belongs to the user's program: the entry
