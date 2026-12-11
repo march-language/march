@@ -10,6 +10,16 @@
 #include <stdatomic.h>
 #include <ucontext.h>
 #include <pthread.h>
+/* The runtime jumps with _setjmp/_longjmp, never setjmp/longjmp.  On macOS the
+ * plain pair also saves and restores two pieces of OS-THREAD state, the signal
+ * mask and the "running on the alternate signal stack" flag.  A green thread
+ * can panic on a different OS thread from the one it called setjmp on, so
+ * neither is the jump's to restore.  And the saved flag can be garbage: libc
+ * does not check whether sigaltstack(2) filled it in.  A thread left flagged
+ * gets its signal frames on the green stack, and the first one that does not
+ * fit kills the process with SIGILL and no report
+ * (specs/progress/2026-12-10-setjmp-altstack-flag.md).
+ * test/test_no_plain_setjmp.sh enforces this. */
 #include <setjmp.h>
 
 #include "march_deque.h"
