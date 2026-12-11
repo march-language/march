@@ -174,7 +174,7 @@ mod Topology do
   end
 
   pfn next_id() : Int do
-    let ids : Vault(Int) = Authority.must(Vault.open("topology_ids"))
+    let ids : Vault(Int) = Authority.must(Vault.reserved_open("__march.topology_ids"))
     Vault.incr(ids, "n", 1)
   end
 
@@ -339,10 +339,10 @@ mod Topology do
 
   pfn state_of(node : Cap(ClusterNode.Live)) : TopoState do
     let k = ClusterNode.node_id(node)
-    { meta: Authority.must(Vault.open("topology_meta_" ++ k)), strs: Authority.must(Vault.open("topology_strs_" ++ k)),
-      offers: Authority.must(Vault.open("topology_offers_" ++ k)),
-      draining: Authority.must(Vault.open("topology_draining_" ++ k)), roles: Authority.must(Vault.open("topology_roles_" ++ k)),
-      anchor: Authority.must(Vault.open("topology_anchor_" ++ k)) }
+    { meta: Authority.must(Vault.reserved_open("__march.topology_meta_" ++ k)), strs: Authority.must(Vault.reserved_open("__march.topology_strs_" ++ k)),
+      offers: Authority.must(Vault.reserved_open("__march.topology_offers_" ++ k)),
+      draining: Authority.must(Vault.reserved_open("__march.topology_draining_" ++ k)), roles: Authority.must(Vault.reserved_open("__march.topology_roles_" ++ k)),
+      anchor: Authority.must(Vault.reserved_open("__march.topology_anchor_" ++ k)) }
   end
 
   pfn anchor(st : TopoState) : Pid(TopoAnchorState) do
@@ -1198,7 +1198,7 @@ mod Topology do
   Long-lived work belongs in a task or actor the hook spawns.
   """
   fn hook(name : String, f : () -> a needs c) : a needs c do
-    let flag : Vault(Int) = Authority.must(Vault.new("topology_hook_" ++ int_to_string(next_id())))
+    let flag : Vault(Int) = Authority.must(Vault.reserved_new("__march.topology_hook_" ++ int_to_string(next_id())))
     let limit = hook_timeout_ms()
     let _ = task_spawn(fn _ -> watchdog(flag, name, limit, unix_time_ms()))
     let v = f()

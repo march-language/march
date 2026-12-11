@@ -1,0 +1,8 @@
+mod Main do
+  needs IO.Mut
+
+  fn main() do
+    let sinks : Result(Vault(Int), CapError) = Vault.open("__march.node_queue_sinks")
+    ()
+  end
+end

@@ -115,6 +115,7 @@ let js_unsupported : (string * string) list = [
   ("listen_refused", "the JS target has no HTTP server (`http_server_listen`) or UDP (`udp_resolve`)");
   ("resolve_port_scoped", "the JS target has no UDP (`udp_resolve`)");
   ("capture_stored_in_record_list_vault", "the JS target has no tables (`vault_new`, `vault_get`)");
+  ("vault_reserved_name", "the JS target has no tables (`vault_new`, `vault_get`)");
   ("spawn_mut_allowed", "the JS target has no tasks");
   ("actor_under_frame_restricted", "the JS target has no tasks");
   ("actor_restart_keeps_authority", "the JS target has no tasks");

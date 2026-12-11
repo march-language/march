@@ -1014,19 +1014,19 @@ mod SessionNode do
     let ep = spawn(Endpoint)
     let tag = node_id ++ "." ++ int_to_string(my_role) ++ "." ++ int_to_string(pid_to_int(ep))
     let p = { my_role: my_role, node_id: node_id,
-      handlers: Authority.must(Vault.new("session_node_handlers_" ++ tag)),
-      waiting: Authority.must(Vault.new("session_node_waiting_" ++ tag)),
-      pending: Authority.must(Vault.new("session_node_pending_" ++ tag)),
-      meta: Authority.must(Vault.new("session_node_meta_" ++ tag)),
-      forward: Authority.must(Vault.new("session_node_forward_" ++ tag)),
-      why: Authority.must(Vault.new("session_node_why_" ++ tag)),
-      gone: Authority.must(Vault.new("session_node_gone_" ++ tag)),
-      cancel_hs: Authority.must(Vault.new("session_node_cancel_" ++ tag)),
-      crash_hs: Authority.must(Vault.new("session_node_crash_" ++ tag)),
-      forward_cancel: Authority.must(Vault.new("session_node_fwdcancel_" ++ tag)),
-      forward_crash: Authority.must(Vault.new("session_node_fwdcrash_" ++ tag)),
-      heard: Authority.must(Vault.new("session_node_heard_" ++ tag)),
-      drain_hs: Authority.must(Vault.new("session_node_drain_" ++ tag)),
+      handlers: Authority.must(Vault.reserved_new("__march.session_node_handlers_" ++ tag)),
+      waiting: Authority.must(Vault.reserved_new("__march.session_node_waiting_" ++ tag)),
+      pending: Authority.must(Vault.reserved_new("__march.session_node_pending_" ++ tag)),
+      meta: Authority.must(Vault.reserved_new("__march.session_node_meta_" ++ tag)),
+      forward: Authority.must(Vault.reserved_new("__march.session_node_forward_" ++ tag)),
+      why: Authority.must(Vault.reserved_new("__march.session_node_why_" ++ tag)),
+      gone: Authority.must(Vault.reserved_new("__march.session_node_gone_" ++ tag)),
+      cancel_hs: Authority.must(Vault.reserved_new("__march.session_node_cancel_" ++ tag)),
+      crash_hs: Authority.must(Vault.reserved_new("__march.session_node_crash_" ++ tag)),
+      forward_cancel: Authority.must(Vault.reserved_new("__march.session_node_fwdcancel_" ++ tag)),
+      forward_crash: Authority.must(Vault.reserved_new("__march.session_node_fwdcrash_" ++ tag)),
+      heard: Authority.must(Vault.reserved_new("__march.session_node_heard_" ++ tag)),
+      drain_hs: Authority.must(Vault.reserved_new("__march.session_node_drain_" ++ tag)),
       ep: ep, links: Nil, on_close: on_close }
     -- Present until the party's tables are closed (`close_party`): a task
     -- that outlives the session (a heartbeat) stops on its absence.
@@ -2569,7 +2569,7 @@ mod SessionNode do
   -- The process-wide counter a cluster party's seq key comes from
   -- (`ClusterNode.session_seq`): never reused, so a late DELIVERY_FAILED for
   -- an ended session's frame finds no handler rather than another session's.
-  pfn session_keys() : Vault(Int) do Authority.must(Vault.open("session_node_seq_keys")) end
+  pfn session_keys() : Vault(Int) do Authority.must(Vault.reserved_open("__march.session_node_seq_keys")) end
 
   -- A cluster party's end: its tables and its route's slot. Runs once the
   -- route is gone, so no frame reaches the slot after.
@@ -2686,7 +2686,7 @@ mod SessionNode do
   end
 
   pfn initiated_table(node : Cap(ClusterNode.Live)) : Vault(Int) do
-    Authority.must(Vault.open("session_node_initiated_" ++ ClusterNode.node_id(node)))
+    Authority.must(Vault.reserved_open("__march.session_node_initiated_" ++ ClusterNode.node_id(node)))
   end
 
   -- Run [f] (one session this node started) counted in `initiated`.
@@ -2747,7 +2747,7 @@ mod SessionNode do
       : Result(Session.Outcome, RunError) do
     let p0 = party(my_role, ClusterNode.node_id(node), on_close)
     Vault.set(p0.why, "sid", session)
-    let slot = Authority.must(Vault.new("session_node_slot_" ++ session ++ "." ++ int_to_string(pid_to_int(p0.ep))))
+    let slot = Authority.must(Vault.reserved_new("__march.session_node_slot_" ++ session ++ "." ++ int_to_string(pid_to_int(p0.ep))))
     let route_key = ClusterNode.route_session(node, pid_to_int(p0.ep), fn d -> cluster_frame(slot, p0, session, d))
     let me = role_name(session, my_role)
     let fp_ok = if fingerprint == "" do Ok(())
@@ -3302,6 +3302,18 @@ mod SessionNode do
     end
   end
 
+  doc """
+  How many entries this process's session offers hold in their shared
+  tables: above zero while an offer is open, and zero once every offer has
+  been closed and has retired. A diagnostic, for finding an offer that
+  leaves something behind.
+  """
+  fn offer_keys() : Int do
+    let flags : Vault(Int) = Authority.must(Vault.reserved_open("__march.session_ap_flags"))
+    let strs : Vault(String) = Authority.must(Vault.reserved_open("__march.session_ap_strs"))
+    Vault.size(flags) + Vault.size(strs)
+  end
+
   pfn open_offer(node : Cap(ClusterNode.Live), proto : String, fingerprint : String,
                  roles : List((String, Int)), compat : List((Int, List(String))), my_role : Int, capacity : Int,
                  start : String -> (Int -> Bool) -> Result(Session.Outcome, RunError)) : Result(Offer, RunError) do
@@ -3309,7 +3321,7 @@ mod SessionNode do
     let o = { node: node, proto: proto, fingerprint: fingerprint, roles: roles, compat: compat, my_role: my_role, capacity: capacity,
               name: ap_name(proto, my_role, fingerprint, ClusterNode.node_id(node)),
               id: int_to_string(pid_to_int(a)),
-              flags: Authority.must(Vault.new("session_ap_flags")), strs: Authority.must(Vault.new("session_ap_strs")),
+              flags: Authority.must(Vault.reserved_new("__march.session_ap_flags")), strs: Authority.must(Vault.reserved_new("__march.session_ap_strs")),
               start: start, worker: a }
     let key = ClusterNode.route_session(node, pid_to_int(a), fn d -> offer_frame(o, d))
     Vault.set(o.strs, "r" ++ o.id, key)
@@ -3363,7 +3375,7 @@ mod SessionNode do
   -- the reader before the unroute): a use-after-free in `Vault.set` that the
   -- ASan gate caught in cert_order. The keys go when the initiation ends
   -- (`forget_answers`); one a late Answer writes after that is never read.
-  pfn answers_table() : Vault(String) do Authority.must(Vault.open("session_ap_answers")) end
+  pfn answers_table() : Vault(String) do Authority.must(Vault.reserved_open("__march.session_ap_answers")) end
 
   pfn answer_key(sid : String, nid : String) : String do sid ++ "/" ++ nid end
 
@@ -3696,7 +3708,7 @@ mod SessionNode do
     let sid = ClusterNode.node_id(node) ++ "." ++ int_to_string(ClusterNode.creation(node)) ++ "." ++ int_to_string(n)
     let inbox = spawn(ApInbox)
     let answers = answers_table()
-    let budget = Authority.must(Vault.new("session_ap_budget_" ++ sid))
+    let budget = Authority.must(Vault.reserved_new("__march.session_ap_budget_" ++ sid))
     let t = connect_ms()
     Vault.set(budget, "left", if t > 0 do t else 3600000 end)
     let key = ClusterNode.route_session(node, pid_to_int(inbox), fn d -> inbox_frame(answers, sid, d))
