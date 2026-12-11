@@ -11674,12 +11674,10 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
        that holds the impls: no body, every edge into an impl), by method
        name.  The node is no use by itself.  A call of the method from
        outside the package is a use of ONE impl: the one for the type of the
-       call's first argument, as the type checker solved it.  When that type
-       is not known here (a type variable, a value use of the method) no
-       impl is counted: the run-time grant frame still holds the impl, which
-       keeps its frame unless proven (decision 7).  So an outside call of a
-       same-named method of another interface, or on another type, costs
-       the package nothing. *)
+       interface's type variable, as the type checker solved it.  When that
+       type is not known here (generic code) every impl counts.  An outside
+       call of a same-named method of another interface, or on another type,
+       costs the package nothing. *)
     let dispatch_nodes : (string, string * string) Hashtbl.t = Hashtbl.create 8 in
     let dispatch_keys : (string, unit) Hashtbl.t = Hashtbl.create 8 in
     List.iter (fun k ->
@@ -11696,54 +11694,91 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
       outside_keys;
     (* What the outside code wrote for a root, for the hint. *)
     let written : (string * Ast.span, string) Hashtbl.t = Hashtbl.create 8 in
-    (* Each call of [w] in [owner]'s bodies: (the callee name's span, the
-       head type constructor of its first argument, when solved). *)
-    let typed_calls owner w : (Ast.span * string option) list =
+    (* The roots counted only because the use's type is not known. *)
+    let unknown_dispatch : (string * Ast.span, unit) Hashtbl.t = Hashtbl.create 8 in
+    let short c = match String.rindex_opt c '.' with
+      | Some i -> String.sub c (i + 1) (String.length c - i - 1) | None -> c in
+    (* Each use of [w] in [owner]'s bodies, called or used as a value: the
+       name's span. *)
+    let uses_of owner w : Ast.span list =
       let out = ref [] in
       List.iter (fun (_, e) ->
           iter_expr (fun (x : Ast.expr) ->
               match x with
-              | Ast.EApp (f, args, _) -> (
-                let name =
-                  match f with
-                  | Ast.EVar n -> Some (n.Ast.txt, n.Ast.span)
-                  | Ast.EField (Ast.EVar m, fn, _) | Ast.EField (Ast.ECon (m, [], _), fn, _) ->
-                    Some (m.Ast.txt ^ "." ^ fn.Ast.txt, fn.Ast.span)
-                  | _ -> None
-                in
-                match name with
-                | Some (n, nsp) when n = w ->
-                  let head =
-                    match args with
-                    | a0 :: _ -> (
-                      match Hashtbl.find_opt env.type_map (span_of_expr a0) with
-                      | Some t -> (
-                        let rec strip t = match repr t with TLin (_, t) -> strip t | t -> t in
-                        match strip t with
-                        | TCon (c, _) -> Some c
-                        | _ -> None)
-                      | None -> None)
-                    | [] -> None
-                  in
-                  out := (nsp, head) :: !out
-                | _ -> ())
+              | Ast.EVar n when n.Ast.txt = w -> out := n.Ast.span :: !out
+              | Ast.EField (Ast.EVar m, fn, _) | Ast.EField (Ast.ECon (m, [], _), fn, _)
+                when m.Ast.txt ^ "." ^ fn.Ast.txt = w -> out := fn.Ast.span :: !out
               | _ -> ())
             e)
         (bodies_of owner);
-      List.rev !out
+      List.sort_uniq compare !out
     in
-    (* (method, type) of every impl outside the packages: a package impl for
-       the same method and type name is then not told apart by the short
-       type name the impl keys carry, so it is not counted (under-
-       approximation, as above). *)
-    let outside_impls : (string * string, string) Hashtbl.t = Hashtbl.create 64 in
-    List.iter (fun k ->
-        match impl_of k with
-        | Some (m, _, Some ty) -> Hashtbl.add outside_impls (m, ty) k
-        | _ -> ())
-      (Hashtbl.fold (fun k _ acc -> k :: acc) rows []);
-    let short c = match String.rindex_opt c '.' with
-      | Some i -> String.sub c (i + 1) (String.length c - i - 1) | None -> c in
+    (* The type a use of interface [iface]'s method dispatches on: the
+       solved type of the interface's type variable in the instantiation the
+       type checker recorded at the use, whatever parameter it sits in, and
+       for a value use too.  [`Other] when the use instantiated another
+       interface's method of the same name (the app's own [Speak.announce]);
+       [`Any heads] when it instantiated no interface at all; [`Unknown] when
+       the type is not a constructor (generic code) or nothing was recorded. *)
+    let dispatch_head (sp : Ast.span) (iface : string) =
+      match Hashtbl.find_opt env.inst_witnesses sp with
+      | None -> `Unknown
+      | Some (ids, tys) -> (
+        match Hashtbl.find_opt env.scheme_witnesses ids with
+        | None -> `Unknown
+        | Some (cs, _) ->
+          let var_id =
+            List.find_map (function
+                | CInterface (n, t) when short n = iface -> (
+                  match repr t with
+                  | TVar { contents = Unbound (id, _) } -> Some (Some id)
+                  | _ -> Some None)
+                | _ -> None)
+              cs
+          in
+          let rec strip t = match repr t with TLin (_, t) -> strip t | t -> t in
+          (* An impl is for a type with a name, so a function or tuple type
+             is no impl's; a type variable may be any of them. *)
+          let heads () =
+            let ts = List.map strip tys in
+            if List.exists (function TVar _ -> true | _ -> false) ts then `Unknown
+            else `Any (List.filter_map (function TCon (c, _) -> Some c | _ -> None) ts)
+          in
+          match var_id with
+          | None when List.exists (function CInterface _ -> true | _ -> false) cs -> `Other
+          (* No interface at all: the type checker typed the name as
+             something else (a builtin of the same name), which the run
+             time may still dispatch to the interface.  Any of the
+             instantiation's types may be the dispatch type. *)
+          | None -> heads ()
+          | Some None -> `Unknown
+          | Some (Some id) ->
+            let rec index i = function
+              | [] -> None
+              | x :: rest -> if x = id then Some i else index (i + 1) rest
+            in
+            match Option.bind (index 0 ids) (List.nth_opt tys) with
+            | None -> `Unknown
+            | Some t ->
+              match strip t with
+              | TCon (c, _) -> `Known c
+              | _ -> `Unknown)
+    in
+    (* Whether impl [t] (for short type name [ty]) is the impl for the
+       solved type [c].  A type the impl's own module declares is matched by
+       its full path, so an outside type of the same short name is told
+       apart; an impl for a type declared elsewhere is matched by short name
+       (it may be the one, so it is counted: sound). *)
+    let impl_is_for (t : string) (ty : string) (c : string) =
+      let m = match String.index_opt t '$' with
+        | Some d -> (
+          let before = String.sub t 0 d in
+          match String.rindex_opt before '.' with Some i -> String.sub before 0 i | None -> "")
+        | None -> "" in
+      if m <> "" && String.contains c '.' && StrMap.mem (m ^ "." ^ ty) env.types
+      then c = m ^ "." ^ ty
+      else short c = ty
+    in
     List.iter (fun k ->
         let pk = pkg_of_key k in
         let push p r sp use w =
@@ -11784,23 +11819,29 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                | _ -> ())
              | _ -> ());
             let nodes = List.filter (fun (_, p) -> pk <> Some p) nodes in
+            (* Each use reaches the impl for its dispatch type.  When that
+               type is not known (generic code), every package impl of the
+               method counts.  That is sound, and it refuses a generic
+               function only ever called on other types, which would have run:
+               the hint says to annotate it. *)
             if nodes <> [] then
-              List.iter (fun (sp, head) ->
-                  match head with
-                  | None -> ()
-                  | Some c ->
-                    List.iter (fun (d, p) ->
-                        List.iter (fun t ->
-                            match impl_of t with
-                            | Some (m, _, Some ty)
-                              when (ty = c || ty = short c)
-                                   && not (List.exists (fun o -> pkg_of_key o <> Some p)
-                                             (Hashtbl.find_all outside_impls (m, ty))) ->
+              List.iter (fun sp ->
+                  List.iter (fun (d, p) ->
+                      List.iter (fun t ->
+                          match impl_of t with
+                          | Some (_, iface, Some ty) -> (
+                            match dispatch_head sp iface with
+                            | `Other -> ()
+                            | `Unknown ->
+                              Hashtbl.replace unknown_dispatch (t, sp) ();
                               push p t sp Ref_call w
-                            | _ -> ())
-                          (List.filter_map (resolve d) (refs_of d)))
-                      nodes)
-                (typed_calls k w))
+                            | `Known c -> if impl_is_for t ty c then push p t sp Ref_call w
+                            | `Any cs ->
+                              if List.exists (impl_is_for t ty) cs then push p t sp Ref_call w)
+                          | _ -> ())
+                        (List.filter_map (resolve d) (refs_of d)))
+                    nodes)
+                (uses_of k w))
           (refs_of k))
       outside_keys;
     let seed_unknown =
@@ -11925,8 +11966,15 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
           [ "granted at " ^ at g;
             (match entry with
              | `Call (r, sp) ->
-               Printf.sprintf "hint: widen the grant in forge.toml, or stop calling `%s`"
-                 (match Hashtbl.find_opt written (r, sp) with Some w -> w | None -> shown r)
+               let w =
+                 match Hashtbl.find_opt written (r, sp) with Some w -> w | None -> shown r in
+               if Hashtbl.mem unknown_dispatch (r, sp) then
+                 Printf.sprintf
+                   "hint: the type `%s` is called on is not known here, so every impl of \
+                    `%s` counts; annotate it if it is never one of `%s`'s types, or widen \
+                    the grant in forge.toml" w w pkg
+               else
+                 Printf.sprintf "hint: widen the grant in forge.toml, or stop calling `%s`" w
              | `Binding q ->
                Printf.sprintf
                  "hint: widen the grant in forge.toml; `%s` is a module-level binding of \
@@ -11955,9 +12003,10 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
         (* C code, package-wide (final review C1): every function of the
            package that reaches an `extern` (its own, or another package's
            or the stdlib's) needs `IO.Foreign` in the grant whether or not
-           the reach above sees it.  The reach under-approximates interface
-           dispatch (specs/todos/2026-11-23-grant-dispatch-type-first-arg-
-           only.md), and an extern refused at run time
+           the reach above sees it.  The reach counts every impl a use can
+           dispatch to (specs/progress/2026-11-23-grant-dispatch-type-first-
+           arg-only.md) but not C reached through another, ungranted
+           package's code, and an extern refused at run time
            ([Authority.foreign_guard]) is a panic, not a value, so what the
            package itself can reach is settled here; the run-time guard is
            the backstop for C reached through other code (an ungranted

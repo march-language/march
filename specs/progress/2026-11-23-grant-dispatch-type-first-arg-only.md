@@ -44,3 +44,25 @@ What to do: take the dispatch position from the interface's declaration (the par
 type is the interface's type variable), key impls by the full type path, and count every
 impl of the method for a call whose dispatch type is not known (sound, at the price of
 false positives), so the static check is a guarantee rather than a best effort.
+
+## Resolved (2026-12-10)
+
+`check_dep_grants` no longer reads the first argument. For every use of a package's interface
+method outside the package (a call or a value use), it takes the instantiation the type checker
+recorded at the use (`env.inst_witnesses`), finds the scheme's `CInterface` constraint for the
+method's interface (`env.scheme_witnesses`), and reads the solved type in that variable's slot:
+- a type constructor: the impl for that type counts. An impl on a type its own module declares
+  is matched by full path (`Mod.T`); one on a type declared elsewhere by short name.
+- not a constructor (generic code) or nothing recorded: every impl of the method in the package
+  counts (sound; the run-time frame would refuse the same program).
+- the scheme constrains another interface (the app's own `Speak.announce`): not a use.
+- the scheme constrains no interface (`to_string` typed as the builtin, which the run time may
+  dispatch to the package's `Render` impl): the impl counts when any instantiated type is its type.
+
+The short-name `outside_impls` exclusion (an under-count) is gone. Run-time dispatch is
+unchanged.
+
+Tests: test_dep_grants "the impl a call reaches comes from the interface's type" (apps
+`generic_announce`, `announce_value`, `tag_second`; dep `tagger`). On main the annotated generic
+case (`fn go(x : a) : String when Announce(a)`), a two-type generic `go`, and a method value
+passed through a generic function all passed `--check`.

@@ -103,6 +103,16 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **A dependency grant now judges every impl a call can reach.** A call of a granted
+  package's interface method from generic code (`fn go(x : a) : String when Announce(a)`),
+  a method passed as a value through a generic function, and a method whose dispatch type
+  is not its first parameter (`tag(1, label)`) reached the package's impl without
+  `--check` judging it; only the run-time grant frame stood behind it. The check now reads
+  the dispatch type the type checker solved for the interface's type variable, and when
+  that type is not known it counts every impl of the method in the package. A program
+  that passed before may now get `dep_grant_exceeded`.
+  That includes a generic function only ever called on your own types: annotate its
+  parameter (`fn go(x : Mine)`), as the error's hint says.
 - **Fewer allocations per HTTP request.** The runtime builds each request's `Conn`
   with shared, never-freed `Nil`, `""` and `NoUpgrade` values and shares the strings for
   common header names (`Host`, `Accept`, …, exact spelling only), instead of allocating them
@@ -405,6 +415,18 @@ git log is authoritative for exact commits.
   (`cap_ceiling`: a Markdown test was asked for `needs IO.NetListen` because the library also has
   a dev server). The module that makes the call is charged, as in a release build. A test that
   really performs IO still needs the line: a test file runs under its module's `needs`.
+- **A top-level function of yours named like a Prelude function (`map`) no longer breaks
+  the Prelude or its capability checks.** Compiled, `println` of a list called your `map`
+  from inside the Prelude's `impl Show(List)` and crashed with SIGSEGV. The capability
+  checks also merged the two functions, so a file-reading `map` made
+  `restrict IO.Console do println("x") end` fail with "`println` needs `IO.FileRead`", and
+  `main`'s grant reported a false chain through `show`. The Prelude no longer calls a name
+  you may shadow, the check that rejects a shadowed name the Prelude does call now also
+  looks inside its `impl` blocks, and your function keeps its own capability row.
+- **The compiled capability ceiling charges a function passed as a value.** A nested module
+  that handed a capability-bearing stdlib function out as a value (`apply1(File.read, p)`)
+  built under the ceiling, although the same call wrapped in a lambda was refused, and
+  `--check` refused it too. The module passing the function now answers for its authority.
 
 ## [0.9.0] - 2026-12-06
 

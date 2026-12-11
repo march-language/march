@@ -70,27 +70,45 @@ let bind_vars bound (vs : Tir.var list) =
 let rec walk ~is_defined ~bound (caps, callees) (e : Tir.expr) =
   let walk_in bound acc e = walk ~is_defined ~bound acc e in
   let walk = walk_in bound in
-  let add_atoms caps atoms =
+  (* A function DEFINED in the module, named by an atom, is a function
+     passed as a VALUE ([apply1(File.read, p)]): whoever calls the value
+     later, the module passing it hands out that function's authority, so it
+     is an edge in the call graph like a direct call.  Without the edge a
+     stdlib function passed as a value escaped the compiled ceiling
+     (specs/progress/2026-11-17-ocap-tir-ceiling-misses-function-values.md). *)
+  let add_atoms (caps, callees) atoms =
     List.fold_left
-      (fun acc a ->
-         match atom_cap ~is_defined ~bound a with
-         | Some c -> SSet.add c acc
-         | None -> acc)
-      caps atoms
+      (fun (caps, callees) a ->
+         let caps =
+           match atom_cap ~is_defined ~bound a with
+           | Some c -> SSet.add c caps
+           | None -> caps
+         in
+         let callees =
+           match a with
+           | Tir.AVar v when is_defined v.Tir.v_name
+                          && not (SSet.mem v.Tir.v_name bound) ->
+             SSet.add v.Tir.v_name callees
+           | Tir.ADefRef d when is_defined d.Tir.did_name ->
+             SSet.add d.Tir.did_name callees
+           | _ -> callees
+         in
+         (caps, callees))
+      (caps, callees) atoms
   in
   match e with
   (* A call through a LOCAL (parameter, let, pattern variable, local fn) is a
      closure call, whatever its name: `fn go(file_read : Int -> Int)` calling
      `file_read(x)` reaches no builtin.  [bound] tracks those names. *)
   | Tir.EApp (v, args) when SSet.mem v.Tir.v_name bound ->
-    (add_atoms caps args, callees)
+    add_atoms (caps, callees) (args)
   | Tir.EApp (v, args) ->
     let n = v.Tir.v_name in
     let caps =
       if is_defined n then caps
       else match cap_of_call n with Some c -> SSet.add c caps | None -> caps
     in
-    (add_atoms caps args, SSet.add n callees)
+    add_atoms (caps, SSet.add n callees) args
   | Tir.ELet (v, rhs, body) ->
     walk_in (SSet.add v.Tir.v_name bound) (walk (caps, callees) rhs) body
   | Tir.ESeq (a, b) -> walk (walk (caps, callees) a) b
@@ -99,7 +117,7 @@ let rec walk ~is_defined ~bound (caps, callees) (e : Tir.expr) =
       List.fold_left
         (fun a (br : Tir.branch) ->
            walk_in (bind_vars bound br.Tir.br_vars) a br.Tir.br_body)
-        (add_atoms caps [ scrut ], callees) branches
+        (add_atoms (caps, callees) [ scrut ]) branches
     in
     (match default with Some d -> walk acc d | None -> acc)
   (* A lambda lifted into an inner fn_def is still the enclosing module's
@@ -119,25 +137,25 @@ let rec walk ~is_defined ~bound (caps, callees) (e : Tir.expr) =
   (* ECallPtr's CALLEE is not statically known — that is the residual gap the
      .mli documents — but its atoms are still scanned, so a builtin handed to
      it as an argument is attributed. *)
-  | Tir.ECallPtr (f, args) -> (add_atoms caps (f :: args), callees)
-  | Tir.EAtom a -> (add_atoms caps [ a ], callees)
-  | Tir.ETuple atoms -> (add_atoms caps atoms, callees)
-  | Tir.ERecord fields -> (add_atoms caps (List.map snd fields), callees)
-  | Tir.EField (a, _) -> (add_atoms caps [ a ], callees)
+  | Tir.ECallPtr (f, args) -> add_atoms (caps, callees) ((f :: args))
+  | Tir.EAtom a -> add_atoms (caps, callees) ([ a ])
+  | Tir.ETuple atoms -> add_atoms (caps, callees) (atoms)
+  | Tir.ERecord fields -> add_atoms (caps, callees) ((List.map snd fields))
+  | Tir.EField (a, _) -> add_atoms (caps, callees) ([ a ])
   | Tir.EUpdate (a, fields) ->
-    (add_atoms caps (a :: List.map snd fields), callees)
+    add_atoms (caps, callees) ((a :: List.map snd fields))
   | Tir.EAlloc (_, atoms) | Tir.EStackAlloc (_, atoms) ->
-    (add_atoms caps atoms, callees)
-  | Tir.EReuse (a, _, atoms) -> (add_atoms caps (a :: atoms), callees)
-  | Tir.EAllocHole (_, _, atoms, _) -> (add_atoms caps atoms, callees)
-  | Tir.ESetField (o, _, v) -> (add_atoms caps [ o; v ], callees)
+    add_atoms (caps, callees) (atoms)
+  | Tir.EReuse (a, _, atoms) -> add_atoms (caps, callees) ((a :: atoms))
+  | Tir.EAllocHole (_, _, atoms, _) -> add_atoms (caps, callees) (atoms)
+  | Tir.ESetField (o, _, v) -> add_atoms (caps, callees) ([ o; v ])
   (* RC ops and EFree only ever carry an already-bound local, never a
      top-level function name, but scanning them costs nothing and keeps this
      match exhaustive-by-construction rather than by a catch-all — the shape
      that has repeatedly hidden a missed case in this codebase's cap walks. *)
   | Tir.EFree a | Tir.EIncRC a | Tir.EDecRC a
   | Tir.EAtomicIncRC a | Tir.EAtomicDecRC a ->
-    (add_atoms caps [ a ], callees)
+    add_atoms (caps, callees) ([ a ])
 
 (* The module a TIR function belongs to.  See [attribute]'s comments. *)
 let owner_of ~(entry : string) (fn_name : string) : string =

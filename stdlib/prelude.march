@@ -332,8 +332,17 @@ mod Prelude do
   -- ---- Show impls for generic containers ----
 
   impl Show(List(a)) when Show(a) do
+    -- No bare `map` here: a user's own top-level `map` may shadow the
+    -- Prelude's, and a Prelude body calling it would then call the user's
+    -- (see lib/modules/prelude_collision.ml).
     fn show(xs) do
-      "[" ++ string_join(map(xs, fn x -> show(x)), ", ") ++ "]"
+      fn go(acc : List(String), rest) : List(String) do
+        match rest do
+        Nil        -> reverse(acc)
+        Cons(h, t) -> go(Cons(show(h), acc), t)
+        end
+      end
+      "[" ++ string_join(go(Nil, xs), ", ") ++ "]"
     end
   end
 
