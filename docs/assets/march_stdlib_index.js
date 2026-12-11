@@ -1070,7 +1070,8 @@ window.marchModuleIndex = {
     "Authority",
     "Crypto",
     "IO",
-    "List"
+    "List",
+    "Math"
    ]
   },
   "Range": {
