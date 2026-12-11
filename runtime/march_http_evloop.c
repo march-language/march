@@ -148,7 +148,7 @@ static void ws_run_closure(void *ws_closure, void *ws_sock) {
     jmp_buf jb;
     jmp_buf *saved_crash = self->crash_jmp;
     self->crash_jmp = &jb;
-    if (setjmp(jb) == 0) {
+    if (_setjmp(jb) == 0) {
         call_closure1(ws_closure, ws_sock);
     } else {
         march_frame_unwind(frame_mark);
