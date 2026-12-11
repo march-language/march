@@ -1161,6 +1161,164 @@ let grants (m : Tir.tir_module) ~(tbl : (string, Lower_state.fn_grant) Hashtbl.t
     end
   end
 
+(* ── Nested grants (edges) ───────────────────────────────────────────
+
+   A grant written in package A's own forge.toml for its dependency B (an
+   edge A -> B) limits B's code when A calls it.  Every call written in A's
+   code (its fns, the lambdas nested in them, and the bodies [frames],
+   [restricts] and [grants] split off them) of one of B's fns, and every B
+   fn taken there as a value, is retargeted to a per-edge wrapper that
+   enters the edge's layer around the call.  The wrapper is left out for a
+   callee the type checker proved within the edge's grant
+   ([Dep_grants.edge_proven]) unless the grant is scoped (a computed target
+   is judged at run time).  A call of an interface method that lowering left
+   unresolved names no fn of B and is left alone.  Identity (physically [m])
+   without nested grants. *)
+let edges (m : Tir.tir_module) : Tir.tir_module * bool =
+  let module G = March_caps.Dep_grants in
+  match G.edges () with
+  | [] -> (m, false)
+  | _ when Hashtbl.length Lower_state.fn_owner_tbl = 0 -> (m, false)
+  | edge_list ->
+    let owners = Lower_state.fn_owner_tbl in
+    let defined : (string, Tir.fn_def) Hashtbl.t = Hashtbl.create 256 in
+    List.iter (fun (f : Tir.fn_def) -> Hashtbl.replace defined f.Tir.fn_name f) m.Tir.tm_fns;
+    (* A fn's owner: its own, or that of the fn a pass split it off. *)
+    let split_suffixes =
+      [ Tir_names.grant_body_suffix; Tir_names.auth_body_suffix; Tir_names.restrict_body_suffix ] in
+    let rec owner_of n =
+      match Hashtbl.find_opt owners n with
+      | Some o -> Some o
+      | None ->
+        List.find_map (fun sfx ->
+            if String.ends_with ~suffix:sfx n && String.length n > String.length sfx then
+              owner_of (String.sub n 0 (String.length n - String.length sfx))
+            else None)
+          split_suffixes
+    in
+    (* (wrapper name, callee fn, edge), in first-use order. *)
+    let wrappers : (string * Tir.fn_def * G.edge) list ref = ref [] in
+    let wrapper_for (callee : Tir.fn_def) (e : G.edge) : string =
+      let name = Tir_names.edge_wrapper_name callee.Tir.fn_name e.G.e_index in
+      if not (List.exists (fun (n, _, _) -> n = name) !wrappers) then
+        wrappers := (name, callee, e) :: !wrappers;
+      name
+    in
+    let rewrite_fn (f : Tir.fn_def) : Tir.fn_def =
+      match owner_of f.Tir.fn_name with
+      | None -> f
+      | Some (a_root, _) ->
+        let es = List.filter (fun (e : G.edge) -> e.G.e_granter_root = a_root) edge_list in
+        if es = [] then f
+        else begin
+          let changed = ref false in
+          (* The wrapper [v] goes through, if it names a B fn A must not
+             reach unframed. *)
+          let target bound (v : Tir.var) : string option =
+            if SSet.mem v.Tir.v_name bound then None
+            else
+              match Hashtbl.find_opt defined v.Tir.v_name, owner_of v.Tir.v_name with
+              | Some callee, Some (b_root, key) when b_root <> a_root -> (
+                match List.find_opt (fun (e : G.edge) -> e.G.e_root = b_root) es with
+                | None -> None
+                | Some e ->
+                  let proven =
+                    match key with
+                    | Some k -> Hashtbl.mem G.edge_proven (e.G.e_index, k)
+                    | None -> false
+                  in
+                  if proven && not e.G.e_scoped then None
+                  else (changed := true; Some (wrapper_for callee e)))
+              | _ -> None
+          in
+          let var_ bound (v : Tir.var) =
+            match target bound v with Some n -> { v with Tir.v_name = n } | None -> v
+          in
+          let atom bound (a : Tir.atom) =
+            match a with Tir.AVar v -> Tir.AVar (var_ bound v) | _ -> a
+          in
+          let add (v : Tir.var) b = SSet.add v.Tir.v_name b in
+          let rec go bound (e : Tir.expr) : Tir.expr =
+            let atoms = List.map (atom bound) in
+            match e with
+            | Tir.EAtom a -> Tir.EAtom (atom bound a)
+            | Tir.EApp (fv, args) -> Tir.EApp (var_ bound fv, atoms args)
+            | Tir.ECallPtr (fv, args) -> Tir.ECallPtr (atom bound fv, atoms args)
+            | Tir.ETuple args -> Tir.ETuple (atoms args)
+            | Tir.ERecord fs -> Tir.ERecord (List.map (fun (k, a) -> (k, atom bound a)) fs)
+            | Tir.EUpdate (r, fs) ->
+              Tir.EUpdate (atom bound r, List.map (fun (k, a) -> (k, atom bound a)) fs)
+            | Tir.EAlloc (t, args) -> Tir.EAlloc (t, atoms args)
+            | Tir.EStackAlloc (t, args) -> Tir.EStackAlloc (t, atoms args)
+            | Tir.ELet (v, a, b) -> Tir.ELet (v, go bound a, go (add v bound) b)
+            | Tir.ESeq (a, b) -> Tir.ESeq (go bound a, go bound b)
+            | Tir.ELetRec (fns, b) ->
+              let bound =
+                List.fold_left (fun bd (fd : Tir.fn_def) -> SSet.add fd.Tir.fn_name bd) bound fns in
+              Tir.ELetRec
+                ( List.map
+                    (fun (fd : Tir.fn_def) ->
+                       { fd with
+                         Tir.fn_body = go (List.fold_right add fd.Tir.fn_params bound) fd.Tir.fn_body })
+                    fns,
+                  go bound b )
+            | Tir.ECase (sc, brs, d) ->
+              Tir.ECase
+                ( sc,
+                  List.map
+                    (fun (br : Tir.branch) ->
+                       { br with
+                         Tir.br_body = go (List.fold_right add br.Tir.br_vars bound) br.Tir.br_body })
+                    brs,
+                  Option.map (go bound) d )
+            | other -> other
+          in
+          let body = go (List.fold_right add f.Tir.fn_params SSet.empty) f.Tir.fn_body in
+          if !changed then { f with Tir.fn_body = body } else f
+        end
+    in
+    let fns = List.map rewrite_fn m.Tir.tm_fns in
+    if !wrappers = [] then (m, false)
+    else begin
+      let layer_ty = layer_ty m and auth_ty = auth_ref_ty in
+      let wrapper_fns =
+        List.rev_map
+          (fun (name, (callee : Tir.fn_def), (e : G.edge)) ->
+             let params =
+               List.mapi (fun i (p : Tir.var) -> var (Printf.sprintf "$edge_p%d" i) p.Tir.v_ty)
+                 callee.Tir.fn_params
+             in
+             Provenance.record name ~from:callee.Tir.fn_name
+               ~derived:(Provenance.Clone_of (callee.Tir.fn_name, "nested grant wrapper"))
+               ~pass:"auth_rt" ();
+             wrapper_of ~layer_ty ~auth_ty ~layer_name:(Tir_names.edge_layer_fn e.G.e_index)
+               ~enter_name:Tir_names.enter_grant_name ~body_name:callee.Tir.fn_name
+               { callee with Tir.fn_name = name; fn_params = params; fn_kind = Tir.FnNormal })
+          !wrappers
+      in
+      let layers =
+        List.sort_uniq compare (List.map (fun (_, _, (e : G.edge)) -> e.G.e_index) !wrappers) in
+      let layer_fns =
+        List.map
+          (fun i ->
+             let e = List.find (fun (e : G.edge) -> e.G.e_index = i) edge_list in
+             { Tir.fn_name = Tir_names.edge_layer_fn i;
+               fn_params = [];
+               fn_ret_ty = layer_ty;
+               fn_body =
+                 Tir.EApp
+                   ( var Tir_names.grant_layer_builtin_name
+                       (Tir.TFn ([ Tir.TString; Tir.TString ], layer_ty)),
+                     [ Tir.ALit
+                         (March_ast.Ast.LitString
+                            (Printf.sprintf "%s (granted by %s)" e.G.e_pkg e.G.e_granter));
+                       Tir.ALit (March_ast.Ast.LitString e.G.e_text) ] );
+               fn_kind = Tir.FnNormal })
+          layers
+      in
+      ({ m with Tir.tm_fns = fns @ wrapper_fns @ layer_fns }, true)
+    end
+
 (* ── Capture (Task 5) ─────────────────────────────────────────────────
 
    A function value runs under the authority it was made under, not the

@@ -872,6 +872,13 @@ let grant_body_suffix = "$grant"
 let enter_grant_name = "Authority.enter_grant"
 let grant_layer_builtin_name = "Authority.grant_layer"
 
+(** Nested grants ([Auth_rt.edges]): a call (or value use) written in
+    package A of package B's fn [f], under A's grant for B (edge [i]), goes
+    through [edge_wrapper_name f i], which enters the edge's layer, built
+    by the zero-arg [edge_layer_fn i] (an [is_auth_layer_fn]). *)
+let edge_wrapper_name (f : string) (i : int) : string = f ^ "$edge" ^ string_of_int i
+let edge_layer_fn (i : int) : string = "$edge" ^ string_of_int i ^ grant_body_suffix ^ auth_layer_suffix
+
 (** Under grants, every call (and value use) of an [extern] [e] goes through
     [e ^ foreign_guard_suffix], which calls [foreign_guard_name] (refused by
     a grant layer that does not admit [IO.Foreign]) and then [e]

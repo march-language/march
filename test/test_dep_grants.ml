@@ -1030,6 +1030,59 @@ let run_interp ?(jit = false) ~libs d file : string =
   close_in ic;
   s
 
+(* Nested grants at run time.  `nest_ra`'s own forge.toml grants `nest_rb`
+   `IO.FileRead("/srv")`, a scoped grant the checker never proves, and
+   `Rb.read_path` judges a path computed at run time, so the build passes
+   and the edge frame decides.  In order: A's call (refused), the app's own
+   call (allowed), an Rb value taken in A and called by the app (refused),
+   a lambda written in A and called by the app (refused: Review Focus 2),
+   an Rb value the app passes to A (allowed), B recursing 10_000 deep under
+   one frame (refused, and it completes: Review Focus 5), A's call inside
+   the scope (allowed). *)
+let nested_want =
+  let refused =
+    "IO.FileRead(\"/etc/hosts\") refused by the grant to package nest_rb (granted by \
+     nest_ra) (IO.FileRead(\"/srv\"))" in
+  String.concat "\n"
+    [ refused; "allowed /etc/hosts"; refused; refused; "allowed /etc/hosts"; refused;
+      "allowed /srv/x"; "exit 0"; "" ]
+
+let nested_runtime_project () =
+  project ~edges:[ ("nest_rb", dep "nest_rb", "nest_ra", dep "nest_ra", "IO.FileRead(\"/srv\")") ] ()
+
+let nested_runtime_libs () = [ dep "nest_ra"; dep "nest_rb" ]
+
+(* Without nested grants the pass hands back the module itself (so a build
+   with none emits exactly what it did before), with grants or without. *)
+let test_no_edges_identity () =
+  with_reset (fun () ->
+      let m =
+        { March_tir.Tir.tm_name = "Main"; tm_fns = []; tm_types = []; tm_externs = [];
+          tm_exports = []; tm_tests = []; tm_io_fns = [] } in
+      let check what =
+        let m', kept = March_tir.Auth_rt.edges m in
+        Alcotest.(check bool) (what ^ ": the same module") true (m' == m);
+        Alcotest.(check bool) (what ^ ": no frame") false kept
+      in
+      check "no grants";
+      let f = grants_file (tmpdir ()) [ "p\t/\tforge.toml:1\tIO.Console" ] in
+      G.set_active (ok (G.load ~flag:f ()));
+      check "grants, no nested grants")
+
+let test_edge_frame_compiled () =
+  with_reset (fun () ->
+      let d = nested_runtime_project () in
+      let libs = nested_runtime_libs () in
+      let targets = `Native :: (if Lazy.force have_node then [ `Js ] else []) in
+      List.iter (fun target ->
+          let what = match target with `Native -> "native" | `Js -> "js" in
+          let code, out = build_in ~target ~libs d (app "nested_runtime") in
+          if code <> 0 then Alcotest.failf "%s build failed (exit %d):\n%s" what code out;
+          Alcotest.(check string) what nested_want (run_built ~target d))
+        targets;
+      Alcotest.(check string) "jit" nested_want
+        (run_interp ~jit:true ~libs d (app "nested_runtime")))
+
 (* A scoped grant: the dependency computes a path outside it, and the
    compiled program (native, and JS under node) gets the grant's refusal. *)
 let test_scoped_refusal_runs () =
@@ -1644,7 +1697,11 @@ let tests =
         Alcotest.test_case "an inherited interface default is the package's" `Quick
           test_inherited_default_charged_to_package ] );
     ( "frames",
-      [ Alcotest.test_case "a scoped grant refuses at run time, native, JS, interp and --jit" `Quick
+      [ Alcotest.test_case "a nested grant's frame, native, JS and --jit" `Quick
+          test_edge_frame_compiled;
+        Alcotest.test_case "no nested grants: the pass is the identity" `Quick
+          test_no_edges_identity;
+        Alcotest.test_case "a scoped grant refuses at run time, native, JS, interp and --jit" `Quick
           test_scoped_refusal_runs;
         Alcotest.test_case "the proof bit is read by the checker's key" `Quick
           test_proof_bit_read;

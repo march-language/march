@@ -4924,6 +4924,7 @@ let compile filename =
          && Sys.getenv_opt "MARCH_ALIAS_AUDIT" = None
          && not (cap_mocking ())
          && March_caps.Dep_grants.active () = []
+         && March_caps.Dep_grants.edges () = []
          && not (net_scoped ())
       then
         Some { March_tir.Lower.lz_extra_roots = (fun () ->
@@ -5325,8 +5326,11 @@ let compile filename =
        the identity. *)
     let tir, grants_kept =
       March_tir.Auth_rt.grants tir ~tbl:March_tir.Lower.fn_grant_tbl in
+    (* Nested grants: a call written in a dependency of another dependency's
+       fn runs under the first one's grant for it; identity without them. *)
+    let tir, edges_kept = March_tir.Auth_rt.edges tir in
     (* A mock (ocap phase 7) is a layer too: closures made inside one keep it. *)
-    let has_frames = frames_kept || restricts_kept || grants_kept
+    let has_frames = frames_kept || restricts_kept || grants_kept || edges_kept
                      || !March_tir.Lower.mock_sites > 0 in
     let tir = March_tir.Auth_rt.captures tir ~has_frames ~repl:false in
     (* Ocap phase 4, Task 4b: a native binary judges capability operations

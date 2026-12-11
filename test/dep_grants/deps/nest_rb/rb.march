@@ -1,0 +1,18 @@
+-- Nested grants at run time: the package `nest_ra`'s own forge.toml grants
+-- (scoped, so a computed path is judged when it runs).  It asks the
+-- authority directly, as the conformance fixtures do, so every target (JS
+-- too) can run it.
+mod Rb do
+  needs IO.FileRead
+
+  fn read_path(p : String) : String do
+    match Authority.check("IO.FileRead", p) do
+    Ok(_) -> "allowed " ++ p
+    Err(e) -> Authority.describe(e)
+    end
+  end
+
+  fn count(n : Int, p : String) : String do
+    if n == 0 do read_path(p) else count(n - 1, p) end
+  end
+end
