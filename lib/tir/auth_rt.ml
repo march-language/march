@@ -1217,7 +1217,19 @@ let edges (m : Tir.tir_module) : Tir.tir_module * bool =
           let target bound (v : Tir.var) : string option =
             if SSet.mem v.Tir.v_name bound then None
             else
-              match Hashtbl.find_opt defined v.Tir.v_name, owner_of v.Tir.v_name with
+              (* A REPL fragment names fns an earlier fragment compiled: the
+                 wrapper is then built from the reference's own type. *)
+              let callee =
+                match Hashtbl.find_opt defined v.Tir.v_name, v.Tir.v_ty with
+                | Some f, _ -> Some f
+                | None, Tir.TFn (ps, r) ->
+                  Some { Tir.fn_name = v.Tir.v_name;
+                         fn_params = List.mapi (fun i t -> var (Printf.sprintf "$edge_a%d" i) t) ps;
+                         fn_ret_ty = r; fn_body = Tir.EAtom (Tir.ALit (March_ast.Ast.LitInt 0));
+                         fn_kind = Tir.FnNormal }
+                | None, _ -> None
+              in
+              match callee, owner_of v.Tir.v_name with
               | Some callee, Some (b_root, key) when b_root <> a_root -> (
                 match List.find_opt (fun (e : G.edge) -> e.G.e_root = b_root) es with
                 | None -> None
@@ -1291,9 +1303,34 @@ let edges (m : Tir.tir_module) : Tir.tir_module * bool =
              Provenance.record name ~from:callee.Tir.fn_name
                ~derived:(Provenance.Clone_of (callee.Tir.fn_name, "nested grant wrapper"))
                ~pass:"auth_rt" ();
-             wrapper_of ~layer_ty ~auth_ty ~layer_name:(Tir_names.edge_layer_fn e.G.e_index)
-               ~enter_name:Tir_names.enter_grant_name ~body_name:callee.Tir.fn_name
-               { callee with Tir.fn_name = name; fn_params = params; fn_kind = Tir.FnNormal })
+             let layer_name = Tir_names.edge_layer_fn e.G.e_index in
+             match callee.Tir.fn_params, callee.Tir.fn_ret_ty with
+             | [], (Tir.TFn (ps, r) as fty)
+               when Hashtbl.mem Lower_state._fn_typed_module_lets callee.Tir.fn_name ->
+               (* A function-typed module-level `let` of B, read in A: the
+                  closure it holds is made once, for every caller, so the
+                  wrapper hands A a closure that enters A's grant around
+                  each call of it. *)
+               let c = var "$edge_clo" fty in
+               let lname = Lower_state.fresh_nested_name ~host:name "edgelam" in
+               let lps = List.mapi (fun i t -> var (Printf.sprintf "$edge_l%d" i) t) ps in
+               let lam =
+                 { Tir.fn_name = lname; fn_params = lps; fn_ret_ty = r;
+                   fn_body =
+                     frame_around ~layer_ty ~auth_ty ~layer_name
+                       ~enter_name:Tir_names.enter_grant_name ~ret_ty:r
+                       (Tir.ECallPtr (Tir.AVar c, List.map (fun p -> Tir.AVar p) lps));
+                   fn_kind = Tir.FnLambda } in
+               { callee with
+                 Tir.fn_name = name; fn_kind = Tir.FnNormal;
+                 fn_body =
+                   Tir.ELet
+                     ( c, Tir.EApp (var callee.Tir.fn_name (Tir.TFn ([], fty)), []),
+                       Tir.ELetRec ([ lam ], Tir.EAtom (Tir.AVar (var lname fty)))) }
+             | _ ->
+               wrapper_of ~layer_ty ~auth_ty ~layer_name
+                 ~enter_name:Tir_names.enter_grant_name ~body_name:callee.Tir.fn_name
+                 { callee with Tir.fn_name = name; fn_params = params; fn_kind = Tir.FnNormal })
           !wrappers
       in
       let layers =

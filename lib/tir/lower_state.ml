@@ -252,6 +252,10 @@ let fn_grant_tbl : (string, fn_grant) Hashtbl.t = Hashtbl.create 8
     [lower_module], with [fn_grant_tbl]. *)
 let fn_owner_tbl : (string, string * string option) Hashtbl.t = Hashtbl.create 8
 
+(** The grants digest [fn_owner_tbl] was filled under ([Lower] resets the
+    table when it changes, not on every lowering). *)
+let fn_owner_digest : string option ref = ref None
+
 let note_fn_owner ~(final : string) ~(key : string option) ~(file : string) : unit =
   match March_caps.Dep_grants.edges () with
   | [] -> ()

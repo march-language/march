@@ -12214,6 +12214,9 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
       let e_roots : (int, string * Ast.span * string) Hashtbl.t = Hashtbl.create 8 in
       let e_written : (int * string * Ast.span, string) Hashtbl.t = Hashtbl.create 8 in
       let e_unknown : (int * string * Ast.span, unit) Hashtbl.t = Hashtbl.create 8 in
+      (* Roots A reaches only through interface dispatch: no edge wrapper is
+         on that path at run time, so a scoped grant cannot be held there. *)
+      let e_dispatched : (int * string * Ast.span, unit) Hashtbl.t = Hashtbl.create 8 in
       List.iter (fun k ->
           match root_of_key k with
           | None -> ()
@@ -12259,9 +12262,18 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                                   | `Other -> ()
                                   | `Unknown ->
                                     Hashtbl.replace e_unknown (e.G.e_index, t, sp) ();
+                                    Hashtbl.replace e_dispatched (e.G.e_index, t, sp) ();
                                     push e t sp w
-                                  | `Known c -> if impl_is_for t ty c then push e t sp w
-                                  | `Any cs -> if List.exists (impl_is_for t ty) cs then push e t sp w)
+                                  | `Known c ->
+                                    if impl_is_for t ty c then begin
+                                      Hashtbl.replace e_dispatched (e.G.e_index, t, sp) ();
+                                      push e t sp w
+                                    end
+                                  | `Any cs ->
+                                    if List.exists (impl_is_for t ty) cs then begin
+                                      Hashtbl.replace e_dispatched (e.G.e_index, t, sp) ();
+                                      push e t sp w
+                                    end)
                                 | _ -> ())
                               (List.filter_map (resolve d) (refs_of d)))
                           nodes)
@@ -12275,8 +12287,47 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
               (List.rev (Hashtbl.find_all e_roots e.G.e_index))
           in
           let seen = Hashtbl.create 4 in
+          (* The grant's kinds that carry a scope. *)
+          let scoped_ks =
+            List.filter_map (fun (p, sc) ->
+                match sc with Some _ -> Some (cap_path_of_names p) | None -> None)
+              e.G.e_entries
+          in
           List.iter (fun (r, sp, caller) ->
               let reached, _ = full_reach r in
+              if Hashtbl.mem e_dispatched (e.G.e_index, r, sp) then
+                List.iter (fun (c, path) ->
+                    if (not (outside ks c))
+                       && March_caps.Cap_lattice.is_authority c
+                       && List.exists (fun s -> cap_subsumes s c) scoped_ks
+                       && not (Hashtbl.mem seen ("scope:" ^ c)) then begin
+                      Hashtbl.replace seen ("scope:" ^ c) ();
+                      let chain = [ shown caller; shown r ] @ List.map shown path in
+                      let holder = subject (match List.rev path with h :: _ -> h | [] -> r) in
+                      let w =
+                        match Hashtbl.find_opt e_written (e.G.e_index, r, sp) with
+                        | Some w -> w | None -> shown r
+                      in
+                      report ~code:Err.Code.dep_grant_exceeded ~span:(edge_span e)
+                        ~notes:(granted_by e
+                                :: (if sp = Ast.dummy_span then []
+                                    else [ Printf.sprintf "`%s` calls `%s` at %s:%d"
+                                             (shown caller) w sp.Ast.file sp.Ast.start_line ])
+                                @ [ Printf.sprintf
+                                      "an interface method call is not wrapped in `%s`'s grant \
+                                       at run time, so its scope cannot be held there"
+                                      e.G.e_granter;
+                                    Printf.sprintf
+                                      "hint: the grant is in `%s`'s forge.toml: a version of \
+                                       `%s` that grants `%s` without a scope, or that calls \
+                                       `%s` directly, builds"
+                                      e.G.e_granter e.G.e_granter c e.G.e_pkg ])
+                        (Printf.sprintf
+                           "`%s` is granted `%s` by `%s`, but %s needs `%s` (`%s`), reached \
+                            through an interface method, where the scope cannot be enforced."
+                           e.G.e_pkg e.G.e_text e.G.e_granter holder c (render_cap_chain chain))
+                    end)
+                  (List.sort (fun (a, _) (b, _) -> String.compare a b) reached);
               List.iter (fun (c, path) ->
                   if outside ks c && not (Hashtbl.mem seen c) then begin
                     Hashtbl.replace seen c ();

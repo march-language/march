@@ -1,0 +1,24 @@
+-- DEP: nest_a deps/nest_a none
+-- DEP: nest_b deps/nest_b none
+-- NESTED: nest_a nest_b IO.FileRead("/srv")
+-- A function value held by a module-level `let` of nest_b is made once, for
+-- every caller.  Called from nest_a's code (or taken there and called by the
+-- app) it runs under nest_a's grant for nest_b; the app's own call of it does
+-- not.
+mod NestedGrantModuleLet do
+  needs IO.Console
+  needs IO.FileRead
+
+  fn via_a(p : String) : String do Na.via_let(p) end
+
+  fn from_a() do Na.let_val() end
+
+  fn mine(p : String) : String do Nb.reader(p) end
+
+  fn main() do
+    println(via_a("/etc/hosts"))
+    let f = from_a()
+    println(f("/etc/hosts"))
+    println(mine("/etc/hosts"))
+  end
+end

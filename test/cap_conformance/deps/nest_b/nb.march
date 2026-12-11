@@ -3,6 +3,9 @@
 mod Nb do
   needs IO.FileRead
 
+  -- A function value made once, at module level, for every caller.
+  let reader = fn p -> read_path(p)
+
   fn read_path(p : String) : String do
     match Authority.check("IO.FileRead", p) do
     Ok(_) -> "allowed " ++ p

@@ -847,6 +847,41 @@ let test_edge_dispatch () =
                     "Np.via_probe" ]
         (check_in ~libs:[ dep "nest_p"; dep "nest_b" ] d (app "nested_dispatch")))
 
+(* A's grant names one install of `Rb`; the app's own copy of the same module
+   elsewhere on the path would be first-file-wins, and A's calls could reach
+   the copy no grant names: both copies defined is dep_module_conflict. *)
+let test_edge_second_install_conflicts () =
+  with_reset (fun () ->
+      let copy = Filename.concat (tmpdir ()) "vendor_rb" in
+      mkdir_p copy;
+      let src = Filename.concat (dep "nest_rb") "rb.march" in
+      let ic = open_in_bin src in
+      let text = really_input_string ic (in_channel_length ic) in
+      close_in ic;
+      write (Filename.concat copy "rb.march") text;
+      let d =
+        project
+          ~edges:[ ("nest_rb", dep "nest_rb", "nest_ra", dep "nest_ra", "IO.FileRead(\"/srv\")") ]
+          ()
+      in
+      expect_fail "the app's own copy of the granted package" ~code:"dep_module_conflict"
+        ~mentions:[ "Module `Rb` is defined twice" ]
+        (check_in ~libs:[ dep "nest_ra"; copy; dep "nest_rb" ] d (app "nested_runtime")))
+
+(* A scoped nested grant cannot be held on B code A reaches only by interface
+   dispatch (no edge wrapper there at run time): a build error, though the
+   kind fits. *)
+let test_edge_dispatch_scoped () =
+  with_reset (fun () ->
+      let d =
+        project
+          ~edges:[ ("nest_b", dep "nest_b", "nest_p", dep "nest_p", "IO.FileRead(\"/srv\")") ]
+          ()
+      in
+      expect_fail "A dispatches to a B impl that reads a file, grant scoped" ~code:"dep_grant_exceeded"
+        ~mentions:[ "by `nest_p`"; "reached through an interface method"; "Np.via_probe" ]
+        (check_in ~libs:[ dep "nest_p"; dep "nest_b" ] d (app "nested_dispatch")))
+
 let test_edge_no_lines_no_check () =
   with_reset (fun () ->
       let d = project () in
@@ -1544,6 +1579,41 @@ let test_edge_frame_repl () =
                "main()\n"))
         [ true; false ])
 
+(* A call of A typed at the JIT REPL's prompt is its own fragment, lowered
+   after the one that compiled B's fn: it still goes through A's grant. *)
+let test_edge_repl_typed_line () =
+  with_reset (fun () ->
+      let d = nested_runtime_project () in
+      (* The REPL echoes a String escaped. *)
+      let refused p =
+        Printf.sprintf
+          "= \"IO.FileRead(\\\"%s\\\") refused by the grant to package nest_rb (granted by \
+           nest_ra) (IO.FileRead(\\\"/srv\\\"))\"" p in
+      let out =
+        repl_with_input ~libs:(nested_runtime_libs ()) d (app "nested_repl")
+          "Ra.reads(\"/etc/hosts\")\nRa.reads(\"/srv/x\")\nRb.read_path(\"/etc/hosts\")\n\
+           Ra.reads(\"/etc/passwd\")\n" in
+      expect_in_order "JIT REPL, typed lines"
+        [ refused "/etc/hosts"; "= \"allowed /srv/x\""; "= \"allowed /etc/hosts\"";
+          refused "/etc/passwd" ]
+        out)
+
+(* A REPL session whose only grants are nested runs the same static check as
+   `march --check`, and refuses to load an entry that breaks one. *)
+let test_repl_refuses_broken_edge () =
+  with_reset (fun () ->
+      let d =
+        project ~edges:[ ("nest_b", dep "nest_b", "nest_p", dep "nest_p", "IO.Console") ] ()
+      in
+      List.iter (fun interp ->
+          let what = if interp then "interp REPL" else "JIT REPL" in
+          let code, out = repl_in ~interp ~libs:[ dep "nest_p"; dep "nest_b" ] d
+              (app "nested_dispatch") in
+          if code = 0 then Alcotest.failf "%s: the REPL loaded the entry:\n%s" what out;
+          if not (has_sub out "[dep_grant_exceeded]") then
+            Alcotest.failf "%s: no dep_grant_exceeded:\n%s" what out)
+        [ false; true ])
+
 let test_repl_refuses_bad_grants () =
   with_reset (fun () ->
       let expect what ~mentions (code, out) =
@@ -1734,6 +1804,10 @@ let tests =
         Alcotest.test_case "nested: app grant and A's grant" `Quick test_edge_and_app_grant;
         Alcotest.test_case "nested: dispatch" `Quick test_edge_dispatch;
         Alcotest.test_case "nested: no lines, no check" `Quick test_edge_no_lines_no_check;
+        Alcotest.test_case "a nested grant: a second copy of the granted package" `Quick
+          test_edge_second_install_conflicts;
+        Alcotest.test_case "nested: dispatch under a scoped grant" `Quick
+          test_edge_dispatch_scoped;
         Alcotest.test_case "Authority.check is never proven" `Quick test_authority_check_not_proven;
         Alcotest.test_case "every stdlib Authority.check names a literal kind" `Quick
           test_stdlib_checks_name_literal_kinds;
@@ -1753,6 +1827,10 @@ let tests =
         Alcotest.test_case "a nested grant's frame, interpreter" `Quick test_edge_frame_interp;
         Alcotest.test_case "a nested grant's frame, REPL (interp and JIT)" `Quick
           test_edge_frame_repl;
+        Alcotest.test_case "a nested grant's frame, JIT REPL typed lines" `Quick
+          test_edge_repl_typed_line;
+        Alcotest.test_case "the REPL refuses an entry that breaks a nested grant" `Quick
+          test_repl_refuses_broken_edge;
         Alcotest.test_case "a scoped grant refuses at run time, native, JS, interp and --jit" `Quick
           test_scoped_refusal_runs;
         Alcotest.test_case "the proof bit is read by the checker's key" `Quick

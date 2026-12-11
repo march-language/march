@@ -8483,7 +8483,8 @@ let () =
        as `march --check` does, in a child, and refuse to load it when a
        grant diagnostic comes back.  No grants: nothing runs. *)
     (match preload_file with
-     | Some f when March_caps.Dep_grants.active () <> [] ->
+     | Some f when March_caps.Dep_grants.active () <> []
+                   || March_caps.Dep_grants.edges () <> [] ->
        let cmd =
          Printf.sprintf "%s%s --check %s 2>&1"
            (Filename.quote Sys.executable_name)

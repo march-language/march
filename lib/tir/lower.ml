@@ -459,7 +459,12 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
   Hashtbl.reset Lower_state._fn_typed_module_lets;
   Hashtbl.reset Lower_state.fn_needs_tbl;
   Hashtbl.reset Lower_state.fn_grant_tbl;
-  Hashtbl.reset Lower_state.fn_owner_tbl;
+  (* Kept across lowerings under the same grants: a REPL fragment calls fns
+     an earlier fragment lowered, whose owners it must still know. *)
+  if !Lower_state.fn_owner_digest <> March_caps.Dep_grants.digest () then begin
+    Hashtbl.reset Lower_state.fn_owner_tbl;
+    Lower_state.fn_owner_digest := March_caps.Dep_grants.digest ()
+  end;
   Lower_state.reset_restricts ();
   (* Entry-file top-level fns named like a builtin that has its own C symbol
      get a distinct TIR name (see [Lower_state._builtin_shadows]).  Only

@@ -671,6 +671,25 @@ let grant_enter_hook : (value -> (unit -> value) -> value) ref = ref (fun _ k ->
     looked up physically.  Cleared by [eval_module_env]. *)
 let edge_callees : ((value list -> value) * string) list ref = ref []
 
+(** Nested grants: the function values B's module-level `let`s hold (made
+    once, for every caller), with B's library root.  A read of one in A's
+    code gets A's grant around each call, as the compiled edge wrapper of a
+    function-typed module `let` does.  Cleared by [eval_module_env]. *)
+let edge_let_values : (value * string) list ref = ref []
+
+let note_edge_let (file : string) (v : value) : unit =
+  match v with
+  | VClosure _ | VBuiltin _ | VMultiarity _ -> (
+    match March_caps.Dep_grants.edges () with
+    | [] -> ()
+    | es -> (
+      match March_caps.Dep_grants.owner_of_file file with
+      | Some r when List.exists (fun (e : March_caps.Dep_grants.edge) ->
+          e.March_caps.Dep_grants.e_root = r) es ->
+        edge_let_values := (v, r) :: !edge_let_values
+      | _ -> ()))
+  | _ -> ()
+
 (** The frame of a nested grant ([grant_frame_named] on its label), set
     below [grant_frame_of]. *)
 let edge_frame_hook : (March_caps.Dep_grants.edge -> env -> value) ref =
@@ -683,19 +702,29 @@ let edge_frame_hook : (March_caps.Dep_grants.edge -> env -> value) ref =
     around each call.  Anything else, and everything without nested grants,
     is [v] itself. *)
 let edge_read (env : env) (sp : span) (orig : value) (v : value) : value =
-  match !edge_callees with
-  | [] -> v
-  | owned ->
-    let owner_of_fn = function
-      | VBuiltin (_, f) -> List.assq_opt f owned
-      | VMultiarity ((_, VBuiltin (_, f)) :: _) -> List.assq_opt f owned
-      | _ -> None
-    in
-    match owner_of_fn orig with
+  match !edge_callees, !edge_let_values with
+  | [], [] -> v
+  | owned, lets -> (
+    (* The read's own package first (memoised per file): only code of a
+       package that grants another pays the search below. *)
+    match March_caps.Dep_grants.owner_of_file sp.file with
     | None -> v
-    | Some b_root -> (
-      match March_caps.Dep_grants.owner_of_file sp.file with
-      | Some a_root when a_root <> b_root -> (
+    | Some a_root
+      when not (List.exists (fun (e : March_caps.Dep_grants.edge) ->
+          e.March_caps.Dep_grants.e_granter_root = a_root)
+          (March_caps.Dep_grants.edges ())) -> v
+    | Some a_root ->
+      let owner_of_fn o =
+        match List.assq_opt o lets with
+        | Some r -> Some r
+        | None -> (
+          match o with
+          | VBuiltin (_, f) -> List.assq_opt f owned
+          | VMultiarity ((_, VBuiltin (_, f)) :: _) -> List.assq_opt f owned
+          | _ -> None)
+      in
+      match owner_of_fn orig with
+      | Some b_root when b_root <> a_root -> (
         match March_caps.Dep_grants.edge_of ~granter_root:a_root ~callee_root:b_root with
         | None -> v
         | Some e ->
@@ -703,6 +732,9 @@ let edge_read (env : env) (sp : span) (orig : value) (v : value) : value =
           let wrap = function
             | VBuiltin (bn, f) ->
               VBuiltin (bn, fun args -> !grant_enter_hook (Lazy.force frame) (fun () -> f args))
+            | VClosure _ as c ->
+              VBuiltin ("<edge>", fun args ->
+                  !grant_enter_hook (Lazy.force frame) (fun () -> !Eval_prim.apply_hook c args))
             | other -> other
           in
           match v with
@@ -2352,7 +2384,7 @@ and eval_expr_inner (env : env) (e : expr) : value =
                 fun args ->
                   if o.co_enter n.span then Fun.protect ~finally:o.co_leave (fun () -> f args) else f args )
           | _ -> v')
-        | VMultiarity _ -> edge_read env n.span v v
+        | VMultiarity _ | VClosure _ -> edge_read env n.span v v
         | _ -> v)
 
   | EHole (name, _) ->
@@ -4314,6 +4346,7 @@ let rec eval_decl (env : env) (d : decl) : env =
     let v =
       with_module_grant sp.file env (fun () ->
           in_module_init (fun () -> eval_expr env b.bind_expr)) in
+    note_edge_let sp.file v;
     (match match_pattern v b.bind_pat with
      | Some bs -> bs @ env
      | None    -> eval_error "top-level let binding pattern failed")
@@ -4983,6 +5016,7 @@ let eval_module_env ?launch (m : module_) : env =
   actor_grants := [];
   Hashtbl.clear grant_frames;
   edge_callees := [];
+  edge_let_values := [];
   foreign_guard_fn := None;
   init_grant := None;
   Hashtbl.clear actor_registry;
@@ -5109,6 +5143,7 @@ let eval_module_env ?launch (m : module_) : env =
       let v =
         with_module_grant sp.file env (fun () ->
             in_module_init (fun () -> eval_expr env b.bind_expr)) in
+      note_edge_let sp.file v;
       let env' = match match_pattern v b.bind_pat with
         | Some bs -> bs @ env
         | None    -> eval_error "top-level let pattern failed"

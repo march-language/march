@@ -581,7 +581,10 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
   (* Dependency grants (see [error_code] above): which side each module name
      was first defined on.  Every [claim] is a no-op without grants. *)
   let grants = March_caps.Dep_grants.active () in
-  let grants_on = grants <> [] in
+  (* Nested grants bind by library root too, so a module name defined both in
+     a nested grant's package and elsewhere is the same conflict. *)
+  let edges = March_caps.Dep_grants.edges () in
+  let grants_on = grants <> [] || edges <> [] in
   let stdlib_root =
     lazy (Option.map realpath_or (March_modules.Module_registry.find_stdlib_dir ())) in
   let side_of file =
@@ -591,7 +594,19 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
     | _ ->
       (match March_caps.Dep_grants.package_of_file file with
        | Some g -> Side_pkg g.March_caps.Dep_grants.g_pkg
-       | None -> Side_none)
+       | None ->
+         (match March_caps.Dep_grants.owner_of_file file with
+          | None -> Side_none
+          | Some r ->
+            let name =
+              List.find_map (fun (e : March_caps.Dep_grants.edge) ->
+                  if e.March_caps.Dep_grants.e_root = r then Some e.March_caps.Dep_grants.e_pkg
+                  else if e.March_caps.Dep_grants.e_granter_root = r then
+                    Some e.March_caps.Dep_grants.e_granter
+                  else None)
+                edges
+            in
+            Side_pkg (Option.value ~default:r name)))
   in
   (* A stdlib file as `stdlib/<path>`, so a message does not depend on where
      the compiler is installed. *)

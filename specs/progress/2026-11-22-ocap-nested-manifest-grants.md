@@ -39,3 +39,10 @@ Design: `specs/2026-12-10-ocap-nested-grants-design.md`; plan:
 - Tests: `test/test_dep_grants.ml` (dep_grant_check 14-18, frames 0-3), conformance
   fixtures `nested_grant_edge` and `nested_grant_value` (five modes) via the runner's new
   `-- NESTED:` header.
+- Final review fixes: a scoped edge reached only through interface dispatch is
+  `dep_grant_exceeded` (no run-time wrapper on that path); a function value held by B's
+  module-level `let` and read in A is framed (compiled: the edge wrapper of the zero-arg let
+  fn returns a framed closure; interpreter: `Eval.edge_let_values`); the REPL runs the static
+  check when only nested grants exist; the resolver's one-module-name-one-side check runs
+  under nested grants; JIT REPL fragments keep fn owners across lowerings and build a
+  wrapper from the reference's type for a fn an earlier fragment compiled.

@@ -1330,7 +1330,11 @@ function of A (called by your program or not) against it: anything A's code reac
 needs more is `dep_grant_exceeded`, at A's manifest line ("`b` is granted
 `IO.FileRead("/srv")` by `a`, but ..."). Your program's own calls into B are not limited by
 A's grant, which you never agreed to. A function of B that A takes as a value, or calls from a
-lambda A makes, keeps A's grant wherever it is later called. A run-time refusal names both
+lambda A makes, keeps A's grant wherever it is later called, and so does a function value
+held by a module-level `let` of B that A reads. A call through an interface method gets no
+run-time wrapper, so where A's code reaches B's impls only that way, a grant with a scope
+(`IO.FileRead("/srv")`) cannot be held there: that is `dep_grant_exceeded` too, even when
+the capability's kind is granted. A run-time refusal names both
 packages: `refused by the grant to package b (granted by a) (...)`. When the root project
 grants B as well, both limits hold on A's calls. The grant applies to the copy of B the build
 loads; if A's manifest names a dependency that is not installed, forge stops with an error.
