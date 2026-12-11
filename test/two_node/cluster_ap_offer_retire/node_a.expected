@@ -7,6 +7,7 @@ after the session, actor alive: false
 procs retired after the session and its closed offer: true
 procs retired after 5 hosted offers opened and closed: true
 hosted re-offer: AlreadyOffered
+offer keys held while open: yes
 procs retired after a refused hosted re-offer: true
 procs retired after the hosted offer closed (twice): true
 offer keys left: 0

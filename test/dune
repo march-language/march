@@ -12403,11 +12403,16 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/native_arr_map_inline_capture.expected native_arr_map_inline_capture.out)))
 
+; Its own copy of the source: the compiler leaves its IR beside the source,
+; so the fusion-on compile above would overwrite the IR this check reads.
+(rule
+ (copy native/native_arr_map_inline_capture.march native_arr_map_inline_capture_nofusion.march))
+
 (rule
  (targets native_arr_map_inline_capture_llvm_check.out)
  (deps (file %{exe:../bin/main.exe})
        (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
-       (file native/native_arr_map_inline_capture.march)
+       (file native_arr_map_inline_capture_nofusion.march)
        (source_tree ../stdlib))
  (action
   (progn
@@ -12415,10 +12420,10 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
    ; which the sum-map peephole would otherwise fuse into one sum loop
    ; (that loop is checked by nativearr_fold_sum_fusion).
    (setenv MARCH_NO_NATIVEARR_FUSION 1
-    (run %{exe:../bin/main.exe} --emit-llvm native/native_arr_map_inline_capture.march))
+    (run %{exe:../bin/main.exe} --emit-llvm native_arr_map_inline_capture_nofusion.march))
    (with-stdout-to native_arr_map_inline_capture_llvm_check.out
     (run bash -c
-     "echo \"$(grep -c nmap_pre native/native_arr_map_inline_capture.ll) $(grep -c '= call ptr @native_int_arr_map(ptr\\|= call ptr @native_float_arr_map(ptr' native/native_arr_map_inline_capture.ll)\"")))))
+     "echo \"$(grep -c nmap_pre native_arr_map_inline_capture_nofusion.ll) $(grep -c '= call ptr @native_int_arr_map(ptr\\|= call ptr @native_float_arr_map(ptr' native_arr_map_inline_capture_nofusion.ll)\"")))))
 
 (rule
  (alias runtest)
@@ -12550,11 +12555,16 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/native_arr_narrow_inline.expected native_arr_narrow_inline.out)))
 
+; Its own copy of the source: the compiler leaves its IR beside the source,
+; so the fusion-on compile above would overwrite the IR this check reads.
+(rule
+ (copy native/native_arr_narrow_inline.march native_arr_narrow_inline_nofusion.march))
+
 (rule
  (targets native_arr_narrow_inline_llvm_check.out)
  (deps (file %{exe:../bin/main.exe})
        (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
-       (file native/native_arr_narrow_inline.march)
+       (file native_arr_narrow_inline_nofusion.march)
        (source_tree ../stdlib))
  (action
   (progn
@@ -12562,10 +12572,10 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
    ; which the sum-map peephole would otherwise fuse into one sum loop
    ; (that loop is checked by nativearr_fold_sum_fusion).
    (setenv MARCH_NO_NATIVEARR_FUSION 1
-    (run %{exe:../bin/main.exe} --emit-llvm native/native_arr_narrow_inline.march))
+    (run %{exe:../bin/main.exe} --emit-llvm native_arr_narrow_inline_nofusion.march))
    (with-stdout-to native_arr_narrow_inline_llvm_check.out
     (run bash -c
-     "echo \"$(grep -c nmap_pre native/native_arr_narrow_inline.ll) $(grep -c '= call ptr @native_f32_arr_map(ptr\\|= call ptr @native_u8_arr_map(ptr\\|= call ptr @native_i32_arr_map2(ptr' native/native_arr_narrow_inline.ll) $(grep -c '^define double @.*\\$mapfast\\$' native/native_arr_narrow_inline.ll) $(grep -c 'load float' native/native_arr_narrow_inline.ll)\"")))))
+     "echo \"$(grep -c nmap_pre native_arr_narrow_inline_nofusion.ll) $(grep -c '= call ptr @native_f32_arr_map(ptr\\|= call ptr @native_u8_arr_map(ptr\\|= call ptr @native_i32_arr_map2(ptr' native_arr_narrow_inline_nofusion.ll) $(grep -c '^define double @.*\\$mapfast\\$' native_arr_narrow_inline_nofusion.ll) $(grep -c 'load float' native_arr_narrow_inline_nofusion.ll)\"")))))
 
 (rule
  (alias runtest)

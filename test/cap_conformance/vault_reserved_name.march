@@ -1,0 +1,29 @@
+-- The standard library's own tables live under the `__march.` prefix, and
+-- user code may not open them by name: not through `Vault.open`, `new` or
+-- `whereis`, not through `Config.new_store`, and not through the `ns_*`
+-- helpers. Any other name opens as before.
+mod VaultReservedName do
+  needs IO.Console
+  needs IO.Mut
+
+  fn said(r : Result(a, CapError)) : String do
+    match r do
+    Ok(_) -> "opened"
+    Err(CapError(kind, target, _, why)) -> kind ++ " " ++ target ++ ": " ++ why
+    end
+  end
+
+  fn main() do
+    let sinks : Result(Vault(Int), CapError) = Vault.open("__march." ++ "node_queue_sinks")
+    println("open: " ++ said(sinks))
+    let made : Result(Vault(Int), CapError) = Vault.new("__march." ++ "x")
+    println("new: " ++ said(made))
+    let found : Result(Option(Vault(Int)), CapError) = Vault.whereis("__march." ++ "x")
+    println("whereis: " ++ said(found))
+    println("config_store_reserved_name: " ++ said(Config.new_store("__march." ++ "config")))
+    println("ns_set: " ++ said(Vault.ns_set("__march." ++ "x", "k", 1)))
+    println("ns_drop: " ++ said(Vault.ns_drop("__march." ++ "x", "k")))
+    let mine : Result(Vault(Int), CapError) = Vault.open("user.table")
+    println("user: " ++ said(mine))
+  end
+end

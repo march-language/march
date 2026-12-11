@@ -5,8 +5,9 @@
 type operation = Open | Whereis | Set | Get
 
 let operation = function
-  | "Vault.new" | "Vault.open" -> Some Open
-  | "Vault.whereis" -> Some Whereis
+  | "Vault.new" | "Vault.open"
+  | "Vault.reserved_new" | "Vault.reserved_open" -> Some Open
+  | "Vault.whereis" | "Vault.reserved_whereis" -> Some Whereis
   | "Vault.ns_set" -> Some Set
   | "Vault.ns_get" -> Some Get
   | _ -> None
@@ -17,7 +18,17 @@ let stamp : (string -> Ast.expr list -> Ast.span -> (operation * string) option)
 let resolve name args sp =
   match !stamp name args sp with
     | Some (op, stamp) ->
+       (* The standard library's own `__march.` tables go through the
+          [reserved_*] entry points, which skip the reserved-name refusal. *)
+       let reserved =
+         let short = match String.rindex_opt name '.' with
+           | Some i -> String.sub name (i + 1) (String.length name - i - 1)
+           | None -> name in
+         String.length short > 9 && String.sub short 0 9 = "reserved_"
+       in
        let target, arity = match op with
+         | Open when reserved -> "Vault.reserved_typed_open", 1
+         | Whereis when reserved -> "Vault.reserved_typed_whereis", 1
          | Open -> "Vault.typed_open", 1
          | Whereis -> "Vault.typed_whereis", 1
          | Set -> "Vault.typed_ns_set", 3

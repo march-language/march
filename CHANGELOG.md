@@ -242,6 +242,8 @@ git log is authoritative for exact commits.
   `role_grant_exceeded`, reported at the body function, and `--dump-role-authority` and the
   hot-deploy manifest list these roles. What the pool's `start` hook does still counts against
   the pool. A role bound to an actor is not checked yet.
+- **Vault table names starting with `__march.` are reserved for the standard library.** A
+  program that used such a name for its own table must rename it.
 
 ### Documentation
 
@@ -443,6 +445,15 @@ git log is authoritative for exact commits.
   that handed a capability-bearing stdlib function out as a value (`apply1(File.read, p)`)
   built under the ceiling, although the same call wrapped in a lambda was refused, and
   `--check` refused it too. The module passing the function now answers for its authority.
+- **User code can no longer open the standard library's own Vault tables by name.** Code
+  holding `IO.Mut` could `Vault.open("node_queue_sinks")` (or any `net_kernel_*`,
+  `session_node_*`, `cluster_node_*` table) and read or replace a cluster node's internal
+  state. Those tables now live under the reserved prefix `__march.`; opening a `__march.`
+  name from user code returns `Err(CapError("IO.Mut", name, ByVaultType, "the name is
+  reserved for the standard library"))`, through `Vault.open`, `new`, `whereis`, the `ns_*`
+  helpers and `Config.new_store`, and a literal one is the compile-time error
+  `cap_reserved_name`. New: `NodeQueue.local_sinks()` counts this process's live local
+  (loopback) queues, and `SessionNode.offer_keys()` the entries its session offers hold.
 
 ## [0.9.0] - 2026-12-06
 

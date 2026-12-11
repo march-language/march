@@ -248,9 +248,9 @@ mod NodeSend do
   -- name it). One table per node process; the seq space is the caller's.
 
   pfn pending() : Vault(Pid) do
-    match Authority.must(Vault.whereis("node_send_pending")) do
+    match Authority.must(Vault.reserved_whereis("__march.node_send_pending")) do
       Some(t) -> t
-      None -> Authority.must(Vault.new("node_send_pending"))
+      None -> Authority.must(Vault.reserved_new("__march.node_send_pending"))
     end
   end
 

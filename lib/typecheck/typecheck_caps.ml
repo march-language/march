@@ -651,6 +651,16 @@ let check_name_scopes (env : env) ~(nested : bool) (decls : Ast.decl list) : uni
             | _ -> ()
           end)
       name_scoped_kinds;
+  (* A literal `__march.` table name is the standard library's own (the
+     run-time refusal in [Vault.acquire] is the backstop for a computed one
+     or another spelling); refused whatever the module's IO.Mut scope. *)
+  List.iter (function
+      | NameLit (_, "IO.Mut", s, lsp)
+        when String.length s >= 8 && String.sub s 0 8 = "__march." && not (span_is_stdlib lsp) ->
+        Err.error ~code:Err.Code.cap_reserved_name env.errors ~span:lsp
+          "`__march.` names are reserved for the standard library's own tables; choose another name."
+      | _ -> ())
+    (List.fold_left (name_uses ~resolve:Fun.id) [] (module_own_exprs decls));
   let scopes_for cap : (string * March_caps.Name_scope.t list) option =
     Option.map (fun ss -> (show_name_scopes cap ss, ss)) (name_scopes_for declared cap)
   in

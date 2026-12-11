@@ -1,0 +1,8 @@
+open: IO.Mut __march.node_queue_sinks: the name is reserved for the standard library
+new: IO.Mut __march.x: the name is reserved for the standard library
+whereis: IO.Mut __march.x: the name is reserved for the standard library
+config_store_reserved_name: IO.Mut __march.config: the name is reserved for the standard library
+ns_set: IO.Mut __march.x: the name is reserved for the standard library
+ns_drop: IO.Mut __march.x: the name is reserved for the standard library
+user: opened
+exit 0
