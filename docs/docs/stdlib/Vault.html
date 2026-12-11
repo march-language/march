@@ -315,6 +315,11 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <a class="sl" href="Vault.html#fn-put"><span class="sb-kind" style="color:var(--fn)">F</span>put</a>
 <a class="sl" href="Vault.html#fn-put_new"><span class="sb-kind" style="color:var(--fn)">F</span>put_new</a>
 <a class="sl" href="Vault.html#fn-put_new_ttl"><span class="sb-kind" style="color:var(--fn)">F</span>put_new_ttl</a>
+<a class="sl" href="Vault.html#fn-reserved_new"><span class="sb-kind" style="color:var(--fn)">F</span>reserved_new</a>
+<a class="sl" href="Vault.html#fn-reserved_open"><span class="sb-kind" style="color:var(--fn)">F</span>reserved_open</a>
+<a class="sl" href="Vault.html#fn-reserved_typed_open"><span class="sb-kind" style="color:var(--fn)">F</span>reserved_typed_open</a>
+<a class="sl" href="Vault.html#fn-reserved_typed_whereis"><span class="sb-kind" style="color:var(--fn)">F</span>reserved_typed_whereis</a>
+<a class="sl" href="Vault.html#fn-reserved_whereis"><span class="sb-kind" style="color:var(--fn)">F</span>reserved_whereis</a>
 <a class="sl" href="Vault.html#fn-set"><span class="sb-kind" style="color:var(--fn)">F</span>set</a>
 <a class="sl" href="Vault.html#fn-set_ttl"><span class="sb-kind" style="color:var(--fn)">F</span>set_ttl</a>
 <a class="sl" href="Vault.html#fn-size"><span class="sb-kind" style="color:var(--fn)">F</span>size</a>
@@ -570,6 +575,11 @@ march&gt; <span class="tok-ty">Vault</span>.put_new_ttl(vj, <span class="tok-str
 march&gt; <span class="tok-kw">let</span> vj : <span class="tok-ty">Vault</span>(<span class="tok-ty">String</span>) = <span class="tok-ty">Authority</span>.must(<span class="tok-ty">Vault</span>.new(<span class="tok-str">&quot;doc_put_new_ttl&quot;</span>))
 march&gt; <span class="tok-ty">Vault</span>.put_new_ttl(vj, <span class="tok-str">&quot;job&quot;</span>, <span class="tok-str">&quot;worker2&quot;</span>, <span class="tok-num">60</span>)
 <span class="tok-kw">false</span></code></pre></div></div>
+<div class="item" id="fn-reserved_new"><div class="ih"><span class="badge bfn">fn</span><span class="name">reserved_new</span><span class="sig">reserved_new(name : String) : Result(Vault(v), <a href="Prelude.html#type-CapError">CapError</a>)</span><a class="anchor-link" href="#fn-reserved_new" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-reserved_open"><div class="ih"><span class="badge bfn">fn</span><span class="name">reserved_open</span><span class="sig">reserved_open(name : String) : Result(Vault(v), <a href="Prelude.html#type-CapError">CapError</a>)</span><a class="anchor-link" href="#fn-reserved_open" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-reserved_typed_open"><div class="ih"><span class="badge bfn">fn</span><span class="name">reserved_typed_open</span><span class="sig">reserved_typed_open(name : String, stamp : String) : Result(Vault(v), <a href="Prelude.html#type-CapError">CapError</a>)</span><a class="anchor-link" href="#fn-reserved_typed_open" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-reserved_typed_whereis"><div class="ih"><span class="badge bfn">fn</span><span class="name">reserved_typed_whereis</span><span class="sig">reserved_typed_whereis(name : String, stamp : String) : Result(Option(Vault(v)), <a href="Prelude.html#type-CapError">CapError</a>)</span><a class="anchor-link" href="#fn-reserved_typed_whereis" title="Link">#</a></div><div class="ib"></div></div>
+<div class="item" id="fn-reserved_whereis"><div class="ih"><span class="badge bfn">fn</span><span class="name">reserved_whereis</span><span class="sig">reserved_whereis(name : String) : Result(Option(Vault(v)), <a href="Prelude.html#type-CapError">CapError</a>)</span><a class="anchor-link" href="#fn-reserved_whereis" title="Link">#</a></div><div class="ib"></div></div>
 <div class="item" id="fn-set"><div class="ih"><span class="badge bfn">fn</span><span class="name">set</span><span class="sig">set(table, key, value)</span><a class="anchor-link" href="#fn-set" title="Link">#</a></div><div class="ib"><p>Insert or overwrite a key-value pair.  Removes any previous TTL.  Keys keep their kind, so an Int key and a String key that print alike are two entries (see the module header for the compiled-code caveats).</p><h3>Examples</h3><pre data-try="let vs : Vault(String) = Authority.must(Vault.new(&quot;doc_set&quot;))
 Vault.set(vs, 1, &quot;int key&quot;)
 let vs : Vault(String) = Authority.must(Vault.new(&quot;doc_set&quot;))
