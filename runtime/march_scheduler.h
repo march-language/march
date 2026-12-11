@@ -1236,6 +1236,12 @@ void march_sched_join_threads(pthread_t *threads, int n);
 
 int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms);
 
+/* march_sched_wait_fd for a caller whose non-blocking syscall on [fd] just
+ * failed with EAGAIN: the same wait without its opening zero-timeout poll(),
+ * which would only repeat that answer.  Data that lands in between is not
+ * missed: arming a ready fd fires at once. */
+int march_sched_wait_fd_eagain(int fd, int want_write, int64_t deadline_ms);
+
 /* Cancel every wait on [fd], now and until march_sched_fdwait_forget(fd).
  *
  * The handle box (march_handle.c) calls it when a Socket, Listener, Udp

@@ -1072,6 +1072,25 @@ typedef struct stack_free_node {
 static pthread_mutex_t  g_stack_free_mu = PTHREAD_MUTEX_INITIALIZER;
 static stack_free_node *g_stack_free = NULL;
 
+/* Warm stacks, under g_stack_free_mu: the last few dead procs' stacks with
+ * their pages still committed, handed to the next spawns as they are (same
+ * safety argument as above; march_sched_host.cache does the same for procs
+ * that die on their host).  Remapping a stack at every death and
+ * re-protecting it at the next spawn was about a tenth of a database
+ * request's CPU: a handler that parks leaves its host, so it dies on a
+ * scheduler and misses the host's cache.
+ *
+ * Bounded: at most STACK_WARM_MAX stacks, none grown past
+ * STACK_WARM_COMMIT_MAX, so at most 4 MiB stays resident (usually a page or
+ * two per stack).  Everything else goes to the free-list with its pages given back. */
+#define STACK_WARM_MAX        64
+#define STACK_WARM_COMMIT_MAX (64 * 1024)
+static struct {
+    void *mmap_base;
+    char *stack_base;   /* usable bottom, as far as it had grown */
+} g_stack_warm[STACK_WARM_MAX];
+static int g_stack_warm_n = 0;
+
 /* Pop a reservation off the free-list and re-arm it to the initial state
  * (guard page + PROT_NONE growable body + top MARCH_STACK_INITIAL
  * committed), exactly as stack_alloc_lazy would hand out a fresh one.
@@ -1081,6 +1100,15 @@ static stack_free_node *g_stack_free = NULL;
  * the free-list). */
 static void *stack_reuse(size_t *alloc_size, void **mmap_base_out) {
     pthread_mutex_lock(&g_stack_free_mu);
+    if (g_stack_warm_n > 0) {
+        g_stack_warm_n--;
+        void *mem  = g_stack_warm[g_stack_warm_n].mmap_base;
+        char *base = g_stack_warm[g_stack_warm_n].stack_base;
+        pthread_mutex_unlock(&g_stack_free_mu);
+        *alloc_size    = MARCH_STACK_MAX + sched_page_size();
+        *mmap_base_out = mem;
+        return base;
+    }
     stack_free_node *n = g_stack_free;
     if (n) g_stack_free = n->next;
     pthread_mutex_unlock(&g_stack_free_mu);
@@ -1106,9 +1134,23 @@ static void *stack_reuse(size_t *alloc_size, void **mmap_base_out) {
     return (char *)mem + MARCH_STACK_MAX;
 }
 
-/* Return a dead proc's stack reservation to the free-list for reuse by a
- * future spawn. Never called under MARCH_ASAN_BUILD — see the call site. */
-static void stack_retire(void *mmap_base) {
+/* Return a dead proc's stack reservation for reuse by a future spawn: kept
+ * warm if there is room, else to the free-list with its pages given back.
+ * [stack_base] is its usable bottom. Never called under MARCH_ASAN_BUILD —
+ * see the call site. */
+static void stack_retire(void *mmap_base, char *stack_base) {
+    char *top = (char *)mmap_base + MARCH_STACK_MAX + sched_page_size();
+    if (top - stack_base <= STACK_WARM_COMMIT_MAX) {
+        pthread_mutex_lock(&g_stack_free_mu);
+        int kept = g_stack_warm_n < STACK_WARM_MAX;
+        if (kept) {
+            g_stack_warm[g_stack_warm_n].mmap_base  = mmap_base;
+            g_stack_warm[g_stack_warm_n].stack_base = stack_base;
+            g_stack_warm_n++;
+        }
+        pthread_mutex_unlock(&g_stack_free_mu);
+        if (kept) return;
+    }
     /* Give the dead stack's pages back now, not when (if ever) a later
      * spawn reuses it: overlaying the reservation with fresh PROT_NONE
      * memory discards them (madvise MADV_FREE leaves them counted until
@@ -2468,10 +2510,9 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
      * reap (see the ctx field comment in march_scheduler.h). */
 #if MARCH_FAST_CTX
     {
-        /* The stack's top is fixed; stack_base is its committed low end. */
-        char *top = cached_ctx
-            ? (char *)p->stack_mmap_base + MARCH_STACK_MAX + MARCH_STACK_INITIAL
-            : (char *)p->stack_base + MARCH_STACK_INITIAL;
+        /* From the reservation, not stack_base: a recycled stack may come
+         * back already grown, with stack_base well below the start. */
+        char *top = (char *)p->stack_mmap_base + MARCH_STACK_MAX + MARCH_STACK_INITIAL;
         p->ctx = cached_ctx ? cached_ctx : (march_ctx *)malloc(sizeof(march_ctx));
         if (!p->ctx) {
             fputs("march_sched: out of memory (context alloc)\n", stderr);
@@ -2971,7 +3012,7 @@ static void sched_reap_dead(march_proc *p) {
             memory_order_relaxed);
     }
     if (p->stack_mmap_base) {
-        stack_retire(p->stack_mmap_base);
+        stack_retire(p->stack_mmap_base, (char *)p->stack_base);
         p->stack_mmap_base = NULL;
         p->stack_base      = NULL;
         atomic_fetch_add_explicit(
@@ -6052,10 +6093,11 @@ static int fdwait_blocking(int fd, int want_write, int64_t deadline_ms) {
     return rc == 0 ? MARCH_FDWAIT_TIMEOUT : MARCH_FDWAIT_READY;
 }
 
-/* noinline: contains a swapcontext-capable call (march_sched_park_self_until);
+/* march_sched_wait_fd; [probe] = 0 skips the opening poll (march_sched_wait_fd_eagain).
+ * noinline: contains a swapcontext-capable call (march_sched_park_self_until);
  * see march_sched_yield's migration-barrier rationale. */
 __attribute__((noinline))
-int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms) {
+static int wait_fd(int fd, int want_write, int64_t deadline_ms, int probe) {
     march_proc *p = tl_sched ? tl_sched->current : NULL;
     if (!p || !atomic_load_explicit(&g_preempt_active, memory_order_acquire))
         return fdwait_blocking(fd, want_write, deadline_ms);
@@ -6065,7 +6107,7 @@ int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms) {
      * zero-timeout poll() answers it, without registering and parking.  An
      * error or hangup counts as ready: the caller's syscall reports it.  A
      * cancelled fd still goes through the check below. */
-    if (!fdwait_is_cancelled_locked(fd)) {
+    if (probe && !fdwait_is_cancelled_locked(fd)) {
         struct pollfd q;
         q.fd = fd; q.events = want_write ? POLLOUT : POLLIN; q.revents = 0;
         if (poll(&q, 1, 0) > 0) return MARCH_FDWAIT_READY;
@@ -6120,6 +6162,16 @@ int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms) {
     pthread_mutex_unlock(&g_fdwait_mu);
     if (ent.cancelled) march_errno_set(ECANCELED);
     return result;
+}
+
+__attribute__((noinline))
+int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms) {
+    return wait_fd(fd, want_write, deadline_ms, 1);
+}
+
+__attribute__((noinline))
+int march_sched_wait_fd_eagain(int fd, int want_write, int64_t deadline_ms) {
+    return wait_fd(fd, want_write, deadline_ms, 0);
 }
 
 /* noinline is the point: see the declaration in march_scheduler.h. */

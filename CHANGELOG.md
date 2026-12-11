@@ -103,6 +103,12 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Waiting on a socket costs fewer system calls, and short-lived green threads reuse their
+  stacks.** `Socket.recv` reads before it waits, so it no longer asks the kernel twice whether
+  data has arrived. The last 64 stacks of finished green threads (at most 64 KiB each) stay
+  mapped for the next ones; a request handler that waited on a database used to remap its stack
+  every time. Those stacks keep up to 4 MiB resident, usually about 1 MiB.
+
 - **Fewer allocations per HTTP request.** The runtime builds each request's `Conn`
   with shared, never-freed `Nil`, `""` and `NoUpgrade` values and shares the strings for
   common header names (`Host`, `Accept`, …, exact spelling only), instead of allocating them

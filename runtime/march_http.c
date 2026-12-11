@@ -758,35 +758,33 @@ void *march_tcp_recv_chunk(int64_t fd_arg, int64_t max_bytes) {
     size_t sz = max_bytes < 65536 ? (size_t)max_bytes : 65536;
     char *buf = malloc(sz);
     if (!buf) return make_err("OOM");
-    /* Park until readable rather than block the scheduler thread in recv().
-     * An fd carrying SO_RCVTIMEO (tcp_set_recv_timeout) keeps that deadline:
-     * it is read back and applied to the wait, so the untimed recv still
-     * times out exactly as it did when the kernel enforced it.  The
-     * getsockopt is skipped for an fd never given one (fd_rcvtimeo_deadline). */
+    /* Read FIRST, park only on EAGAIN, as march_tcp_recv_exact does: bytes
+     * already there cost one syscall, and a wait after EAGAIN needs no
+     * poll() of its own (march_sched_wait_fd_eagain).  The wait parks this
+     * green thread rather than block the scheduler thread in recv(), and
+     * carries the deadline of an fd with SO_RCVTIMEO (tcp_set_recv_timeout),
+     * which MSG_DONTWAIT skips.  No preempt mask: a MSG_DONTWAIT recv cannot
+     * block (march_preempt.h, "Exempt"). */
     int64_t deadline = fd_rcvtimeo_deadline(fd);
     ssize_t n;
     for (;;) {
-        int ready = march_sched_wait_fd(fd, 0, deadline);
+        n = recv(fd, buf, sz, MSG_DONTWAIT);
+        if (n >= 0) break;
+        /* march_errno_now(), not a direct `errno`: an earlier wait may have
+         * parked, so on glibc the errno address clang computed before the
+         * park belongs to the scheduler thread this green thread left
+         * (march_scheduler.h).  A real error read back as EAGAIN/EINTR is a
+         * busy retry loop; a stale EAGAIN read as a real error is a spurious
+         * "recv failed". */
+        int recv_errno = march_errno_now();
+        if (recv_errno == EINTR) continue;   /* preemption signal — retry */
+        if (recv_errno != EAGAIN && recv_errno != EWOULDBLOCK) {
+            free(buf);
+            return make_err("recv failed");
+        }
+        int ready = march_sched_wait_fd_eagain(fd, 0, deadline);
         if (ready == MARCH_FDWAIT_TIMEOUT) { free(buf); return make_err(MARCH_RECV_TIMEOUT_MSG); }
         if (ready < 0) { free(buf); return make_err("recv failed"); }
-        /* The readiness was a hint and may be stale: MSG_DONTWAIT so the
-         * syscall never holds the scheduler thread, and back to the wait on
-         * EAGAIN.  No preempt mask: a MSG_DONTWAIT recv cannot block, so
-         * there is no SO_RCVTIMEO timer for SA_RESTART to reset (the
-         * deadline lives in the wait above); march_preempt.h, "Exempt". */
-        /* march_errno_now(), not a direct `errno`: the wait above parked, so
-         * on glibc the errno address clang computed before the park belongs
-         * to the scheduler thread this green thread left (march_scheduler.h).
-         * A real error read back as EAGAIN/EINTR is a busy retry loop; a
-         * stale EAGAIN read as a real error is a spurious "recv failed". */
-        int recv_errno;
-        do { n = recv(fd, buf, sz, MSG_DONTWAIT);
-             recv_errno = n < 0 ? march_errno_now() : 0;
-        } while (n < 0 && recv_errno == EINTR);
-        if (n >= 0) break;
-        if (recv_errno == EAGAIN || recv_errno == EWOULDBLOCK) continue;
-        free(buf);
-        return make_err("recv failed");
     }
     void *s = march_string_lit(buf, (int64_t)n);
     free(buf);
@@ -953,7 +951,7 @@ void *march_tcp_recv_exact(int64_t fd, int64_t n) {
     int need_wait = 0;
     while ((int64_t)received < n) {
         if (need_wait) {
-            int ready = march_sched_wait_fd((int)fd, 0, deadline);
+            int ready = march_sched_wait_fd_eagain((int)fd, 0, deadline);
             if (ready == MARCH_FDWAIT_TIMEOUT) {
                 free(buf);
                 return make_err("tcp_recv_exact: timed out");

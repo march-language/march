@@ -259,6 +259,37 @@ static void ponger(void *arg) {
     }
 }
 
+/* 10. A dead proc's stack goes to the next spawn as it was, still grown;
+ * one that grew past 64 KiB has its pages given back instead. */
+static long g_warm_next = -1, g_warm_after_deep = -1;
+static void grow_32k(void *arg)  { (void)arg; (void)recurse_p(32); }
+static void grow_256k(void *arg) { (void)arg; (void)recurse_p(256); }
+static void read_committed(void *arg) { *(long *)arg = committed_now(); }
+static void warm_driver(void *arg) {
+    (void)arg;
+    march_sched_spawn(grow_32k, NULL);                    nap(20);
+    march_sched_spawn(read_committed, &g_warm_next);      nap(20);
+    /* Takes the warm stack and outgrows it. */
+    march_sched_spawn(grow_256k, NULL);                   nap(20);
+    march_sched_spawn(read_committed, &g_warm_after_deep); nap(20);
+}
+
+/* 11. march_sched_wait_fd_eagain, no opening poll: woken by a later write,
+ * by data that was already there, and by its deadline. */
+static _Atomic int     g_ea_rc[3];
+static _Atomic int64_t g_ea_ms[3];
+static void eagain_waits(void *arg) {
+    (void)arg;
+    char c;
+    for (int i = 0; i < 3; i++) {
+        int64_t t0 = march_now_ms();
+        if (i == 1) (void)write(g_sv[1], "y", 1);
+        atomic_store(&g_ea_rc[i], march_sched_wait_fd_eagain(g_sv[0], 0, t0 + (i == 2 ? 120 : 5000)));
+        atomic_store(&g_ea_ms[i], march_now_ms() - t0);
+        if (i < 2) assert(recv(g_sv[0], &c, 1, 0) == 1);
+    }
+}
+
 int main(void) {
     alarm(30);
 
@@ -379,6 +410,31 @@ int main(void) {
         assert(again >= 256 * 1024);
     }
     drain(g_sv[0]); close(g_sv[0]); close(g_sv[1]);
+
+    /* 10 */
+    march_sched_init();
+    march_sched_spawn(warm_driver, NULL);
+    march_sched_request_shutdown();
+    march_sched_run();
+    printf("  warm stack: %ld KiB at the next spawn, %ld KiB after a deep one\n",
+           g_warm_next / 1024, g_warm_after_deep / 1024);
+    assert(g_warm_next >= 32 * 1024 && g_warm_next <= 64 * 1024);
+    assert(g_warm_after_deep > 0 && g_warm_after_deep <= 64 * 1024);
+
+    /* 11 */
+    fresh_pair();
+    march_sched_init();
+    march_sched_spawn(eagain_waits, NULL);
+    march_sched_spawn(late_writer, NULL);
+    march_sched_request_shutdown();
+    march_sched_run();
+    assert(atomic_load(&g_ea_rc[0]) == MARCH_FDWAIT_READY);
+    assert(atomic_load(&g_ea_ms[0]) >= 40 && atomic_load(&g_ea_ms[0]) < 2000);
+    assert(atomic_load(&g_ea_rc[1]) == MARCH_FDWAIT_READY);
+    assert(atomic_load(&g_ea_ms[1]) < 1000);
+    assert(atomic_load(&g_ea_rc[2]) == MARCH_FDWAIT_TIMEOUT);
+    assert(atomic_load(&g_ea_ms[2]) >= 100 && atomic_load(&g_ea_ms[2]) < 2000);
+    close(g_sv[0]); close(g_sv[1]);
 
     printf("test_scheduler_fdwait: all passed\n");
     /* 8 */
