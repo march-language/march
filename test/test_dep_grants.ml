@@ -625,6 +625,40 @@ let test_impl_of_dep_type () =
         (code, out);
       if has_sub out "$" then Alcotest.failf "a mangled impl name leaked:\n%s" out)
 
+(* The impl a call reaches is found from the interface's type, not the first
+   argument: a generic call (dispatch type unknown), a method used as a value,
+   and a method whose dispatch type is not its first parameter all reach the
+   package's printing impl (specs/progress/2026-11-23-grant-dispatch-type-
+   first-arg-only.md). *)
+let test_dispatch_type_from_interface () =
+  with_reset (fun () ->
+      let l = dep "loud" and t = dep "tagger" in
+      let d = project ~grants:[ ("loud", l, "()"); ("tagger", t, "()") ] () in
+      expect_fail "a generic call reaches the package impl" ~code:"dep_grant_exceeded"
+        ~mentions:[ "`announce` in `impl Announce(Box)` needs `IO.Console`" ]
+        (check_in ~libs:[ l; t ] d (app "generic_announce"));
+      expect_fail "an annotated generic call reaches the package impl" ~code:"dep_grant_exceeded"
+        ~mentions:[ "`announce` in `impl Announce(Box)` needs `IO.Console`" ]
+        (check_in ~libs:[ l; t ] d (app "generic_annotated"));
+      expect_fail "a method used as a value reaches the package impl" ~code:"dep_grant_exceeded"
+        ~mentions:[ "`announce` in `impl Announce(Box)` needs `IO.Console`" ]
+        (check_in ~libs:[ l; t ] d (app "announce_value"));
+      expect_fail "second-position dispatch reaches the package impl" ~code:"dep_grant_exceeded"
+        ~mentions:[ "`tag` in `impl Tag(Label)` needs `IO.Console`" ]
+        (check_in ~libs:[ l; t ] d (app "tag_second"));
+      (* A call whose type is not known counts every impl, so it can refuse
+         a program that only uses its own; the hint is the way out. *)
+      expect_fail "a generic call only ever made on the app's type" ~code:"dep_grant_exceeded"
+        ~mentions:[ "type `announce` is called on is not known here"; "annotate" ]
+        (check_in ~libs:[ l; t ] d (app "generic_mine"));
+      expect_pass "the same call, annotated as the hint says"
+        (check_in ~libs:[ l; t ] d (app "generic_mine_annotated"));
+      let r = dep "render" in
+      let d = project ~grants:[ ("render", r, "()") ] () in
+      expect_fail "a generic call of a builtin-named method" ~code:"dep_grant_exceeded"
+        ~mentions:[ "`to_string` in `impl Render(Pane)` needs `IO.Console`" ]
+        (check_in ~libs:[ r ] d (app "render_generic")))
+
 (* Fix round 2: a call reaches a package's impl only when it is on the
    package's type.  The app's own interface whose method shares the name,
    and a builtin-named call on an Int, cost the package nothing. *)
@@ -1420,6 +1454,7 @@ let tests =
         Alcotest.test_case "import and alias spellings" `Quick test_import_and_alias;
         Alcotest.test_case "a dep actor spawned" `Quick test_spawn_actor;
         Alcotest.test_case "impls of a dep type" `Quick test_impl_of_dep_type;
+        Alcotest.test_case "the impl a call reaches comes from the interface's type" `Quick test_dispatch_type_from_interface;
         Alcotest.test_case "proven" `Quick test_proven;
         Alcotest.test_case "Authority.check is never proven" `Quick test_authority_check_not_proven;
         Alcotest.test_case "every stdlib Authority.check names a literal kind" `Quick

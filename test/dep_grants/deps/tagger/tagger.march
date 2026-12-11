@@ -1,0 +1,19 @@
+-- An interface whose dispatch type is its SECOND parameter.
+mod Tagger do
+  needs IO.Console
+
+  type Label = Label(Int)
+
+  interface Tag(a) do
+    fn tag : Int -> a -> String
+  end
+
+  impl Tag(Label) do
+    fn tag(_n, _l) do
+      println("tagging")
+      "label"
+    end
+  end
+
+  fn make() do Label(1) end
+end

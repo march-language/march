@@ -1,0 +1,9 @@
+mod Main do
+  needs IO.Console
+
+  fn go(x : a) : String when Announce(a) do announce(x) end
+
+  fn main() do
+    println(go(Loud.make()))
+  end
+end

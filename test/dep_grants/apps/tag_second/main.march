@@ -1,0 +1,7 @@
+mod Main do
+  needs IO.Console
+
+  fn main() do
+    println(tag(1, Tagger.make()))
+  end
+end

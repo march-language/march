@@ -2288,6 +2288,32 @@ let cmp_span (a : Ast.span) (b : Ast.span) =
   compare (a.Ast.file, a.Ast.start_line, a.Ast.start_col, a.Ast.end_line, a.Ast.end_col)
     (b.Ast.file, b.Ast.start_line, b.Ast.start_col, b.Ast.end_line, b.Ast.end_col)
 
+(* Which of several reasons a report names.  A fixed order, not a table's,
+   which any edit to the stdlib changes by shifting the variable numbers: the
+   innermost reason (the last position) first, a call before a capture at one
+   position, then the variable made first. *)
+let by_reason ((u, e) : svar * edge) ((u', e') : svar * edge) : int =
+  let rank u e =
+    match e.ewhy with
+    | None -> (min_int, 0, "", u)
+    | Some r -> (-r.rspan.Ast.start_line, -r.rspan.Ast.start_col, r.why, u)
+  in
+  compare (rank u e) (rank u' e')
+
+(* The kept edges into each variable, in [by_reason] order. *)
+let predecessors (st : store) ~(keep : edge -> bool) : (svar, (svar * edge) list) Hashtbl.t =
+  let preds : (svar, (svar * edge) list) Hashtbl.t = Hashtbl.create 1024 in
+  Hashtbl.iter
+    (fun u es ->
+       List.iter
+         (fun e ->
+            if keep e then
+              Hashtbl.replace preds e.dst ((u, e) :: Option.value ~default:[] (Hashtbl.find_opt preds e.dst)))
+         es)
+    st.succ;
+  Hashtbl.filter_map_inplace (fun _ ps -> Some (List.stable_sort by_reason ps)) preds;
+  preds
+
 (* Every scoped handle that reaches an escape position.  [ground] is the
    solution over the grounding edges too: a handle given to a function is
    followed into that function's own body, so a store two calls away is seen. *)
@@ -2302,13 +2328,7 @@ let find_escapes (st : store) (ground : (svar, S.t) Hashtbl.t) : escape list =
     let user (sp : Ast.span) = sp <> Ast.dummy_span && not (Typecheck_builtins.span_is_stdlib sp) in
     (* Why a variable holds [name]: a breadth-first search back from it to a
        variable that has the name as a constant, collecting the reasons. *)
-    let preds : (svar, (svar * edge) list) Hashtbl.t = Hashtbl.create 1024 in
-    Hashtbl.iter
-      (fun u es ->
-         List.iter
-           (fun e -> Hashtbl.replace preds e.dst ((u, e) :: Option.value ~default:[] (Hashtbl.find_opt preds e.dst)))
-           es)
-      st.succ;
+    let preds = predecessors st ~keep:(fun _ -> true) in
     let holds name v = List.mem name (S.names (get v)) in
     let path (name : S.name) (target : svar) : (string * Ast.span) list =
       let seen = Hashtbl.create 32 in
@@ -2445,30 +2465,29 @@ let analyse ?unsound ?(all = false) ?(migrate = false) (env : env) (decls : Ast.
   in
   (* Predecessors over plain edges, for naming the variables a set depends
      on and for finding the reason of an element. *)
-  let preds : (svar, (svar * edge) list) Hashtbl.t = Hashtbl.create 1024 in
-  Hashtbl.iter
-    (fun u es ->
-       List.iter
-         (fun e ->
-            if not e.ground_only then
-              Hashtbl.replace preds e.dst ((u, e) :: Option.value ~default:[] (Hashtbl.find_opt preds e.dst)))
-         es)
-    st.succ;
+  let preds = predecessors st ~keep:(fun e -> not e.ground_only) in
   let back (v : svar) : (svar * reason option) list =
     (* every variable that reaches [v], with the reasoned edge nearest [v]
-       on the way *)
+       on the way: first those that flow in with no reason given, then those
+       behind each reasoned edge, in [predecessors]' order *)
     let seen = Hashtbl.create 16 in
     let out = ref [] in
+    let into x = Option.value ~default:[] (Hashtbl.find_opt preds x) in
+    let reasoned = ref [] in
     let rec go x (near : reason option) =
       if not (Hashtbl.mem seen x) then begin
         Hashtbl.replace seen x ();
         out := (x, near) :: !out;
         List.iter
-          (fun (u, e) -> go u (match near with Some _ -> near | None -> e.ewhy))
-          (Option.value ~default:[] (Hashtbl.find_opt preds x))
+          (fun ((u, e) as p) ->
+             match (near, e.ewhy) with
+             | None, Some _ -> reasoned := p :: !reasoned
+             | _ -> go u near)
+          (into x)
       end
     in
     go v None;
+    List.iter (fun (u, e) -> go u e.ewhy) (List.stable_sort by_reason (List.rev !reasoned));
     List.rev !out
   in
   (* Names for the variables a printed type is polymorphic in: a variable

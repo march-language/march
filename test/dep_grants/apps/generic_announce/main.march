@@ -1,0 +1,11 @@
+mod Main do
+  needs IO.Console
+
+  -- A generic call: the type of `x` is a type variable here, so the call's
+  -- dispatch type is not known at the call site.
+  fn go(x) do announce(x) end
+
+  fn main() do
+    println(go(Loud.make()))
+  end
+end

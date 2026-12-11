@@ -1,5 +1,5 @@
--- An `extern` in a granted dependency needs `IO.Foreign` in the grant even
--- where the app reaches it only through generic code the reach cannot follow.
+-- An `extern` in a granted dependency, reached only through the app's generic
+-- `gopeek`: the grant check follows the generic call to the package's impl.
 -- DEP: cpid deps/dep_grant_exceeded_4/cpid IO.Console
 mod Main do
   needs IO.Console, IO.Foreign

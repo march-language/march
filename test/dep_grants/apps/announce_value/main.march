@@ -1,0 +1,8 @@
+mod Main do
+  needs IO.Console
+
+  fn main() do
+    -- The method used as a value, not called.
+    println(List.map([Loud.make()], announce))
+  end
+end

@@ -217,29 +217,22 @@ mod Random do
   end
 
   doc """
-  Generate a random integer in [lo, hi] (inclusive), seeding a fresh Rng
-  from the current wall-clock time at sub-second resolution (the seconds
-  and the nanosecond part of `unix_time`, avalanche-mixed so adjacent
-  clock readings give unrelated values). Not reproducible. Two calls get
-  different seeds whenever the clock has ticked between them: about a
-  microsecond natively and in the interpreter, a millisecond on the JS
-  backend (`Date.now`). Calls closer together than that can still repeat
-  a value, so thread an Rng through `range` when you need a sequence of
-  values, and use `Crypto.random_bytes` for anything security-sensitive.
-  Same `lo <= hi` requirement as `range`.
+  Generate a random integer in [lo, hi] (inclusive) from the system's
+  random source: `arc4random` on macOS, `getrandom` on Linux, a self-seeded
+  generator in the interpreter, and `Math.random` on the JS backend. Every
+  call gets a fresh value, however close together the calls are, and
+  natively it allocates nothing beyond its `Ok`. Not reproducible: thread an
+  Rng through `range` when you need a repeatable sequence. Use
+  `Crypto.random_bytes` for anything security-sensitive. A `hi` below `lo`
+  returns `lo`.
 
   ## Examples
 
       let n = Authority.must(Random.int(1, 100))
   """
   fn int(lo : Int, hi : Int) : Result(Int, CapError) do
-    let? _ = Authority.check("IO.Clock", "")
-    let t = unix_time(())
-    let secs = float_to_int(t)
-    let nanos = float_to_int((t -. int_to_float(secs)) *. 1000000000.0)
-    let rng = seed_words(mask32(nanos), mask32(secs))
-    let (n, _) = range(rng, lo, hi)
-    Ok(n)
+    let? _ = Authority.check("IO.Random", "")
+    Ok(random_int(lo, hi))
   end
 
   -- ---- Collection operations ----
