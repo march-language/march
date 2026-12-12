@@ -2196,6 +2196,14 @@ let test_multiline_is_complete_open_block () =
   Alcotest.(check bool) "open block is not complete"
     false (March_repl.Multiline.is_complete "fn foo() do\n  x")
 
+(* `use Foo.*` ends in `*` but is a whole declaration: reading it as a
+   trailing multiplication made the REPL wait for, and swallow, the next line. *)
+let test_multiline_use_star_complete () =
+  Alcotest.(check bool) "use Foo.* is complete"
+    true (March_repl.Multiline.is_complete "use Foo.*");
+  Alcotest.(check bool) "a trailing * still continues"
+    false (March_repl.Multiline.is_complete "x *")
+
 (* --- complete tests --- *)
 
 let test_complete_command () =
@@ -21712,6 +21720,86 @@ let test_tir_verify_rc_leak_sweep () =
     (rc_leak_findings rc_leak_sweep_src
        [ "has"; "str_or"; "both"; "keeps_new"; "stmt_case"; "go"; "go$dps" ])
 
+(* An owned parameter handed over in one arm of a STATEMENT-position match
+   and only read in another (Session.ip_step's crash branch, the 2026-12-12
+   follow-up to the sweep): Perceus's parameter-drop pass forwarded past the
+   [ESeq] only what no arm took, so the reading arm never released it.
+   Native run-time guard: test/native/seq_case_param_drop_leak_probe.march. *)
+let rc_seq_case_src = {|mod SeqCase do
+  type S = { n : Int, trace : String -> (), hs : List(Int -> Int) }
+  pfn keep(s : S, k : Int) : Int do List.length(Cons(s, Nil)) + k end
+  pfn cancel(s : S, k : Int) : () do
+    let _ = keep(s, k)
+    ()
+  end
+  fn step(s : S, flag : Bool) : Bool do
+    match flag do
+      true ->
+        match s.hs do
+          Cons(h, _) ->
+            s.trace("x")
+            let _ = h(3)
+            ()
+          Nil -> cancel(s, 2)
+        end
+        true
+      false -> false
+    end
+  end
+  fn step2(s : S) : Bool do
+    match s.n > 0 do
+      true -> s.trace("y")
+      false -> cancel(s, 2)
+    end
+    true
+  end
+  fn main() : Int do
+    let s = { n: 1, trace: fn m -> (), hs: Cons(fn x -> x + 1, Nil) }
+    let a = if step(s, true) do 1 else 0 end
+    a + (if step2(s) do 1 else 0 end)
+  end
+end|}
+
+let test_tir_verify_rc_seq_case_param () =
+  Alcotest.(check (list string)) "no leak finding for a statement-position match" []
+    (rc_leak_findings rc_seq_case_src [ "step"; "step2" ])
+
+(* A record bound by a pattern and only read through its fields: the arm
+   owns it (taken over from a tuple or a constructor payload) but nothing
+   released it, one record per call (test/native/record_pattern{,_partial}'s
+   [width], [boxed], [wrapped], from the verifier's leak sweep, 2026-12-12). *)
+let rc_pattern_record_src = {|mod PatRec do
+  type Box  = Box({ rate : Float, code : Int })
+  type Wrap = W({ rate : Float, code : Int }) | Z
+  fn width(dims : { w : Int, h : Int }, scale : Int) : Int do
+    match (dims, scale) do
+      ({ w: w }, s) -> w * s
+    end
+  end
+  fn boxed(b : Box) : String do
+    match b do
+      Box({ rate: r }) -> float_to_string(r)
+    end
+  end
+  fn wrapped(w : Wrap) : String do
+    match w do
+      W({ rate: 1.5, code: c }) -> "exact " ++ int_to_string(c)
+      W({ rate: r, code: _ })   -> float_to_string(r)
+      Z                         -> "z"
+    end
+  end
+  fn main() : Int do
+    let a = width({ w: 2, h: 3 }, 4)
+    let b = boxed(Box({ rate: 1.0, code: 2 }))
+    let c = wrapped(W({ rate: 1.5, code: 2 }))
+    a + string_length(b) + string_length(c)
+  end
+end|}
+
+let test_tir_verify_rc_pattern_record () =
+  Alcotest.(check (list string)) "no leak finding for a pattern-bound record" []
+    (rc_leak_findings rc_pattern_record_src [ "width"; "boxed"; "wrapped" ])
+
 (* ── Dce.prune_unreachable ~roots (the remote shell's fragments) ─────────
 
    A REPL or shell fragment lowers together with the program it attaches to,
@@ -22143,6 +22231,8 @@ let codegen_suites =
           Alcotest.test_case "rc: perceus parent-released-before-field-use fixed" `Quick test_tir_verify_rc_perceus_bugs_fixed;
           Alcotest.test_case "rc: indirect $dps call borrows its destination" `Quick test_tir_verify_rc_indirect_dps_call;
           Alcotest.test_case "rc: leak sweep shapes are clean" `Quick test_tir_verify_rc_leak_sweep;
+          Alcotest.test_case "rc: statement-position match releases the param" `Quick test_tir_verify_rc_seq_case_param;
+          Alcotest.test_case "rc: a pattern-bound record read through fields is released" `Quick test_tir_verify_rc_pattern_record;
         ]);
       ( "vectorize_check", [
           Alcotest.test_case "module loads, misuse case reports one diagnostic" `Quick
@@ -22321,6 +22411,7 @@ let codegen_suites =
         Alcotest.test_case "starts with pipe" `Quick test_multiline_starts_with_pipe;
         Alcotest.test_case "is_complete simple" `Quick test_multiline_is_complete_simple;
         Alcotest.test_case "is_complete open block" `Quick test_multiline_is_complete_open_block;
+        Alcotest.test_case "use Foo.* is complete" `Quick test_multiline_use_star_complete;
       ];
       "repl_jit_cross_line", [
         Alcotest.test_case "W2.0 canary: setup_jit_runtime gate is live" `Quick test_setup_jit_runtime_gate_is_live;

@@ -121,7 +121,8 @@ let ends_with_continuation buf =
       (n >= 2 && l.[n-1] = '+' && l.[n-2] = '+')  (* ++ *)
       || (l.[n-1] = '+' && (n < 2 || l.[n-2] <> '+'))  (* + but not ++ *)
       || (l.[n-1] = '-' && (n < 2 || (l.[n-2] <> '-' && l.[n-2] <> '>')))  (* - but not -- or -> *)
-      || l.[n-1] = '*'
+      (* * but not the glob of `use Foo.*` *)
+      || (l.[n-1] = '*' && (n < 2 || l.[n-2] <> '.'))
       || (l.[n-1] = '/' && (n < 2 || l.[n-2] <> '/')) in  (* / but not // *)
     (* Trailing keyword: else (a right branch must follow).  `then` is not
        March syntax — submitting immediately surfaces the targeted error. *)

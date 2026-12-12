@@ -1,0 +1,4 @@
+with_retry(0): failed after 1 connection(s)
+with_retry(1): failed after 2 connection(s)
+with_retry(2): failed after 3 connection(s)
+with_retry(4): failed after 5 connection(s)

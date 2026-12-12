@@ -22,19 +22,25 @@ Logged 2026-10-08, from `specs/progress/2026-10-07-verify-rc-types-and-pass-bise
 
   What is left from the sweep:
   - 7 distributed-stdlib findings: `specs/todos/2026-10-12-distributed-stdlib-leaks-from-verifier-sweep.md`.
-  - **False positive, not fixed (verifier design):** `kfst`/`ksnd`
-    (`test/native/generic_fn_closure_unused_param_leak_probe.march`). An unused erased parameter
-    is borrowed by the `$clo_wrap` protocol (`Clo_flags`), but the verifier reads only the
-    borrow map. Fixing the underlying leak
-    (`specs/todos/2026-10-12-unused-owned-closure-param-leak.md`) via the borrow map would clear
-    this too.
-  - **Not triaged**, all leaks-on only: `addr` (`branch_alias_tail_drop`: an erased-type
-    parameter holding 2), `dup_pair` (`tuple_destructure_rc`), `width`
-    (`record_pattern_partial`), `boxed$own0`/`wrapped$own0` (`record_pattern`), `wild`
-    (`niche_aggregate_payload_leak_probe`), three `main` lambdas (`closure_bool_field`: owned
-    parameter `r`), and `LedgerActor_spawn`/`CounterActor_spawn` (`examples/lab_app`,
-    `examples/topology_app`: a borrowed `env` that ends holding 1). Each needs a `live_allocs()`
-    loop to tell a leak from a model gap.
+  - ~~**False positive, not fixed (verifier design):** `kfst`/`ksnd`
+    (`test/native/generic_fn_closure_unused_param_leak_probe.march`).~~ Gone 2026-12-12: an
+    unused parameter is now borrowed in the borrow map itself
+    (`specs/progress/2026-10-12-unused-owned-closure-param-leak.md`), which the verifier reads.
+  - Triaged 2026-12-12 (`live_allocs()` loops plus a leaks-on re-run, private `HOME`):
+    - **Real, fixed:** `width` (`record_pattern_partial`), `boxed$own0`/`wrapped$own0`
+      (`record_pattern`): a pattern-bound record read only through its fields was never
+      released, one record per call
+      (`specs/progress/2026-12-12-perceus-pattern-bound-record-drop.md`).
+    - **Model gap, not a leak:** `wild` (`niche_aggregate_payload_leak_probe`). The fixture
+      measures it flat at run time (`wild 20000., flat: true`); the verifier still reports `o`
+      on the `_` arm of the niche match.
+    - **No longer reported** (fixed in passing, not bisected): `addr`
+      (`branch_alias_tail_drop`), `dup_pair` (`tuple_destructure_rc`), the `main` lambdas
+      (`closure_bool_field`).
+    - **Open:** `LedgerActor_spawn`/`CounterActor_spawn` (`examples/lab_app`,
+      `examples/topology_app`). A single-file compile drops both at `tir-mono`, so a leaks-on
+      run of the entry file checks neither; they need the program built the way `forge` builds
+      it with its topology.
   - **Verifier miss:** a constructor arm with binders on a non-pointer `Atom` scrutinee reached
     codegen as an ICE (`specs/todos/2026-10-12-payload-atom-match-compiled-ice.md`). This is a
     check-4 rule.
