@@ -44,6 +44,16 @@ type t = {
   mutable next_slot : int;
   mutable handles : Jit.dl_handle list;      (* open dl handles *)
   compiled_fns : (string, unit) Hashtbl.t;  (* fns already compiled in prior fragments *)
+  (* Imports typed at the prompt (`use Foo.{f}`, `use Foo.*`): short name ->
+     qualified fn, seeded into each later fragment's lowering
+     ([Lower_state.repl_use_seed]); see [register_use]. *)
+  use_aliases : (string, string) Hashtbl.t;
+  (* Generic fns declared at the prompt, oldest first: a declaration alone
+     instantiates nothing, so there is no body to compile.  Each later
+     fragment carries them ([with_poly_decls]) and its lowering instantiates
+     them at the types that fragment uses; an instance compiled before is
+     reused by name ([partition_fns]). *)
+  mutable poly_decls : (string * March_ast.Ast.decl) list;
   (* `$clo_wrap` trampolines DEFINED by a prior fragment of this session that
      ACTUALLY COMPILED.  Sibling of [compiled_fns] in every respect, including
      its commit discipline (see [commit_wraps]): every fragment of one session
@@ -264,7 +274,7 @@ let create ~runtime_so ?(clang="clang") ?(extra_libs = []) () =
   let t = { runtime_so; clang; tmp_dir; undef_flag; rt_link;
     counter = 0; var_slots = []; next_slot = 0;
     handles = [rt_handle];
-    compiled_fns = Hashtbl.create 256;
+    compiled_fns = Hashtbl.create 256; use_aliases = Hashtbl.create 8; poly_decls = [];
     wrap_defined = Hashtbl.create 64;
     fn_fingerprints = Hashtbl.create 64;
     global_tir_tys = Hashtbl.create 16;
@@ -586,7 +596,7 @@ let verify_repl ?(repl_vars = []) stage tir =
       tir;
   tir
 
-let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(repl_vars : string list = []) ?(fragment = true) ?(launch = false) (m : March_ast.Ast.module_) =
+let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(repl_vars : string list = []) ?(fragment = true) ?(launch = false) ?use_aliases (m : March_ast.Ast.module_) =
   (* [~shadow_builtins:false]: fragments bind fns by bare name through closure
      slots, and [is_c_runtime_fn] already keeps a runtime-defined name out of
      a fragment; renaming here would desynchronise the two. *)
@@ -594,8 +604,13 @@ let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(re
     incr fragment_seq;
     March_tir.Lower_state.set_fragment_scope (Printf.sprintf "$repl%d." !fragment_seq)
   end;
+  (match use_aliases with
+   | Some t -> March_tir.Lower_state.repl_use_seed := t
+   | None -> ());
   let tir =
-    Fun.protect ~finally:(fun () -> March_tir.Lower_state.set_fragment_scope "")
+    Fun.protect ~finally:(fun () ->
+        March_tir.Lower_state.set_fragment_scope "";
+        March_tir.Lower_state.repl_use_seed := Hashtbl.create 0)
       (fun () -> March_tir.Lower.lower_module ~type_map ~stdlib_context ~shadow_builtins:false ~launch m) in
   (* Ocap phase 7: in a test build (`--jit --test`) every interceptable
      operation goes through its dispatch wrapper, as natively; the wrappers
@@ -1348,7 +1363,7 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
       refs = ref []; current_decl = ref "" } in
     (try
       let type_map = checked_type_map (March_typecheck.Typecheck.check_module_with_env env m) in
-      let tir = lower_module ~type_map ~stdlib_context:ctx.stdlib_decls m in
+      let tir = lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases m in
       register_type_defs ctx tir.March_tir.Tir.tm_types;
       ctx.loaded_tir_types <- ctx.loaded_tir_types @ tir.March_tir.Tir.tm_types;
       let (new_fns, extern_fns) = partition_fns ctx tir.March_tir.Tir.tm_fns in
@@ -1536,7 +1551,18 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
   let fptr = lookup_sym ctx handle entry in
   Jit.call_void_to_void fptr
 
+(** [m] with the session's generic prompt fns ([poly_decls]) in front, minus
+    any [m] declares itself. *)
+let with_poly_decls ctx (m : March_ast.Ast.module_) : March_ast.Ast.module_ =
+  let own = List.filter_map (function
+      | March_ast.Ast.DFn (d, _) -> Some d.March_ast.Ast.fn_name.March_ast.Ast.txt
+      | _ -> None) m.March_ast.Ast.mod_decls in
+  let carried =
+    List.filter_map (fun (n, d) -> if List.mem n own then None else Some d) ctx.poly_decls in
+  if carried = [] then m else { m with mod_decls = carried @ m.mod_decls }
+
 let run_expr ctx ~tc_env m =
+  let m = with_poly_decls ctx m in
   (* Typecheck and lower BEFORE advancing the counter so a failure leaves no gap. *)
   let repl_vars = List.map (fun (bare, _, _) -> bare) ctx.var_slots in
   let errors = March_errors.Errors.create () in
@@ -1551,7 +1577,7 @@ let run_expr ctx ~tc_env m =
     (fun () -> March_typecheck.Typecheck.check_module_with_env env m)) in
   let tir = time_phase "lower+mono+opt"
     (fun () -> with_prior_fns ctx (fun () ->
-         lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~repl_vars m)) in
+         lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases ~repl_vars m)) in
   register_type_defs ctx tir.March_tir.Tir.tm_types;
   record_atom_lits tir.March_tir.Tir.tm_fns;
   let main_fn = match List.find_opt (fun (f : March_tir.Tir.fn_def) ->
@@ -1688,6 +1714,8 @@ let run_expr ctx ~tc_env m =
 (** Distinguish fn vs let at the AST level, not TIR.
     [is_fn_decl] is true when the original REPL input was a DFn. *)
 let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
+  let declared = m in
+  let m = with_poly_decls ctx m in
   (* Typecheck and lower BEFORE advancing the counter — failures leave no gap. *)
   let repl_vars = List.map (fun (bare, _, _) -> bare) ctx.var_slots in
   let errors = March_errors.Errors.create () in
@@ -1702,7 +1730,7 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
   (* [with_prior_fns]: the TIR verifier (when on) must see the functions
      earlier fragments compiled, exactly as the emitter does. *)
   let tir = with_prior_fns ctx (fun () ->
-      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~repl_vars m) in
+      lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases ~repl_vars m) in
   register_type_defs ctx tir.March_tir.Tir.tm_types;
   let all_support_fns = List.filter (fun (f : March_tir.Tir.fn_def) ->
     f.fn_name <> "main") tir.March_tir.Tir.tm_fns in
@@ -1770,17 +1798,28 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
         not (is_redefinition && si.rs_bare = bind_name))
         (prev_slots_of ctx)
     in
+    let generic_decl =
+      match List.find_opt (fun (f : March_tir.Tir.fn_def) -> f.fn_name = emit_name) user_fns,
+            declared.March_ast.Ast.mod_decls with
+      | None, [ (March_ast.Ast.DFn _ as d) ] -> Some d
+      | _ -> None
+    in
+    match generic_decl with
+    | Some d ->
+      (* No body under the declared name: a generic fn, which a declaration
+         alone never instantiates.  Keep the declaration for later fragments
+         to instantiate ([with_poly_decls]) rather than bind another fn to
+         the name: the fragment also carries lifted stdlib lambdas, and
+         binding the first of them crashed the first call. *)
+      ctx.poly_decls <-
+        List.filter (fun (n, _) -> n <> bind_name) ctx.poly_decls @ [ (bind_name, d) ];
+      Hashtbl.replace ctx.fn_fingerprints bind_name fingerprint
+    | None ->
     let primary_fn =
       match List.find_opt (fun (f : March_tir.Tir.fn_def) ->
         f.fn_name = emit_name) user_fns with
       | Some f -> f
-      | None ->
-        (* No body under the declared name: a polymorphic fn the fragment
-           never instantiates (specs/todos/2026-11-11-repl-nested-fn-decl-jit-error-hd.md).
-           Fail rather than bind another fn to the name: the fragment also
-           carries lifted stdlib lambdas (the Authority policy's, since ocap
-           phase 4), and binding the first of them crashed the first call. *)
-        failwith (Printf.sprintf "no compiled body for `%s`" bind_name)
+      | None -> failwith (Printf.sprintf "no compiled body for `%s`" bind_name)
     in
     let helper_fns = List.filter
       (fun (f : March_tir.Tir.fn_def) -> f.fn_name <> primary_fn.fn_name)
@@ -1859,6 +1898,32 @@ let run_decl ?source ctx ~tc_env ~is_fn_decl ~bind_name m =
       List.filter (fun (b, _, _) -> b <> bind_name) ctx.var_slots;
     Hashtbl.replace ctx.global_tir_tys bind_name main_fn.fn_ret_ty
   end
+
+(** Record a `use` typed at the prompt, as [Lower]'s [DUse] case records one
+    in a whole program, against the functions this session has compiled: a
+    later fragment then lowers `twice` as `Foo.twice`.  The typechecker has
+    already accepted the import; a name no compiled fn carries is skipped. *)
+let register_use ctx (ud : March_ast.Ast.use_decl) =
+  let prefix =
+    String.concat "." (List.map (fun (n : March_ast.Ast.name) -> n.txt) ud.use_path) ^ "." in
+  let plen = String.length prefix in
+  let under_prefix keep =
+    Hashtbl.iter (fun fn_name () ->
+        if String.length fn_name > plen && String.sub fn_name 0 plen = prefix then begin
+          let short = String.sub fn_name plen (String.length fn_name - plen) in
+          if keep short then Hashtbl.replace ctx.use_aliases short fn_name
+        end) ctx.compiled_fns
+  in
+  match ud.use_sel with
+  | March_ast.Ast.UseSingle -> ()
+  | March_ast.Ast.UseAll -> under_prefix (fun _ -> true)
+  | March_ast.Ast.UseNames names ->
+    List.iter (fun (n : March_ast.Ast.name) ->
+        let q = prefix ^ n.txt in
+        if Hashtbl.mem ctx.compiled_fns q then Hashtbl.replace ctx.use_aliases n.txt q) names
+  | March_ast.Ast.UseExcept excluded ->
+    let excl = List.map (fun (n : March_ast.Ast.name) -> n.txt) excluded in
+    under_prefix (fun short -> not (List.mem short excl))
 
 (** Fix the session's collision set to the one the prelude's types give,
     which is the set the prelude .so was compiled with (see
@@ -2258,7 +2323,7 @@ let create_shell ?(clang = "clang") () =
   (try Unix.mkdir tmp_dir 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
   { runtime_so = ""; clang; tmp_dir; undef_flag = ""; rt_link = "";
     counter = 0; var_slots = []; next_slot = 0; handles = [];
-    compiled_fns = Hashtbl.create 1; wrap_defined = Hashtbl.create 1;
+    compiled_fns = Hashtbl.create 1; use_aliases = Hashtbl.create 1; poly_decls = []; wrap_defined = Hashtbl.create 1;
     fn_fingerprints = Hashtbl.create 1; global_tir_tys = Hashtbl.create 16;
     global_type_defs = Hashtbl.create 16; stdlib_decls = [];
     loaded_tir_types = []; orc = None; shell_prog = None }
