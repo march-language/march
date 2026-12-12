@@ -111,6 +111,15 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Remote actor messages are 2.5–3× faster.** `Node.send`, `Node.enqueue` and the
+  cluster node's data-connection reader now build and read ACTOR_MSG frames as `Bytes`
+  instead of a `List(Int)` per byte. Measured over loopback, message in to message out:
+  64 B 29 → 9 µs, 1 KiB 172 → 61 µs, 16 KiB 2.5 → 1.0 ms (`bench/node_send_frames.march`).
+  The bytes on the wire are unchanged, so nodes on either side of the upgrade talk to each
+  other. New `Bytes` forms beside the `List(Int)` ones: `Msgpack.int_bytes` / `str_bytes` /
+  `bin_header_bytes` / `array_header_bytes` and the readers `read_int` / `read_str` /
+  `read_bin` / `read_array_header`; `NetFrame.encode_bytes` and `body_length_at`;
+  `NodeSend.encode_msg_bytes` and `decode_msg_bytes`.
 - **A dependency grant now judges every impl a call can reach.** A call of a granted
   package's interface method from generic code (`fn go(x : a) : String when Announce(a)`),
   a method passed as a value through a generic function, and a method whose dispatch type
@@ -260,6 +269,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Bytes.from_list` is about 14× faster, and a value outside 0..255 now panics the same
+  way everywhere.** It is one native pass now (16 KiB: 661 → 46 µs compiled), which also
+  speeds up every remote actor message (`Node.payload` calls it). A value outside 0..255
+  used to raise an error in the interpreter, keep its low 8 bits when compiled and turn
+  into several bytes under `--target js`; all three now panic with
+  `Bytes.from_list: <value> is not a byte (0..255)`.
 - **forge stops when a dependency's grants can't be read.** If a dependency's own
   `forge.toml` could not be parsed, the grants it makes to its dependencies were dropped
   without a word, and its calls into them ran unlimited. That is now an error naming the

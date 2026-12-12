@@ -299,6 +299,36 @@ void *u8_arr_to_bytes(void *arr) {
     return bytes_wrap(s);
 }
 
+/* bytes_from_list(List(Int)) -> Bytes: the builtin behind Bytes.from_list.
+ * One pass to count, one to check and copy, straight into the String: the
+ * March version built a one-character String per byte and joined them
+ * (~39 ns a byte).  A value outside 0..255 panics naming Bytes.from_list,
+ * with the message the interpreter (eval_builtins.ml) and the JS runtime
+ * (march_runtime.mjs) give; specs/progress/2026-12-12-bytes-from-list-native.md.
+ * List Int elements are decoded as native_*_arr_from_list decodes them. */
+void march_panic_user(void *s);   /* march_runtime.c: a `panic(msg)` */
+
+void *march_bytes_from_list(void *lst) {
+    int64_t n = 0;
+    for (void *p = lst; p && ((march_hdr *)p)->tag == 1;
+         p = *(void **)((char *)p + 24)) n++;
+    march_string *s = march_string_alloc(n);
+    int64_t i = 0;
+    for (void *p = lst; p && ((march_hdr *)p)->tag == 1;
+         p = *(void **)((char *)p + 24)) {
+        int64_t raw = *(int64_t *)((char *)p + 16);
+        int64_t v = (raw & 1) ? (raw >> 1) : raw;
+        if (v < 0 || v > 255) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "Bytes.from_list: %lld is not a byte (0..255)", (long long)v);
+            march_panic_user(march_string_lit(msg, (int64_t)strlen(msg)));
+        }
+        s->data[i++] = (char)(uint8_t)v;
+    }
+    s->data[n] = '\0';
+    return bytes_wrap(s);
+}
+
 /* Extract bytes from a march_string.  Returns malloc'd buffer. */
 static uint8_t *string_to_raw(void *str, size_t *out_len) {
     march_string *ms = (march_string *)str;

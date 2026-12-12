@@ -2360,14 +2360,17 @@ mod ClusterNode do
   -- depends on).
   pfn read_data(node, h : CnHandle, creation : Int, l : CnLink, first : Option(List(Int)), buf : List(Int),
                 not_before : Int) : Int do
-    let on_frame = fn (tag, frame) -> data_frame(h, creation, l, tag, frame)
     match first do
-      Some(f) -> on_frame(PeerReader.tag_of(f), f)
+      Some(f) -> data_frame(h, creation, l, PeerReader.tag_of(f), f)
       None -> ()
     end
-    match read_link(l.dfd, buf, not_before, on_frame) do
+    -- The data connection carries the payload-sized frames, so it is read
+    -- as Bytes (`read_link_bytes`); the control connection stays on the
+    -- List(Int) reader its many small frame types are decoded from.
+    let on_frame = fn frame -> data_frame_bytes(h, creation, l, frame)
+    match read_link_bytes(l.dfd, Bytes.from_list(buf), not_before, on_frame) do
       Some((frame, rest)) ->
-        send(node, MoveReader(1, l, frame, rest))
+        send(node, MoveReader(1, l, Bytes.to_list(frame), Bytes.to_list(rest)))
         0
       None ->
         -- No session may link to this connection from here on: mark it
@@ -2393,29 +2396,40 @@ mod ClusterNode do
 
   pfn data_frame(h : CnHandle, creation : Int, l : CnLink, tag : Int, frame : List(Int)) : () do
     if tag == NodeSend.tag_actor_msg() do
-      match NodeSend.decode_msg(frame) do
-        Err(_) -> ()
-        Ok(d0) ->
-          -- The sender is the link's verified peer, never a claim in the frame.
-          let d = { d0 with from_node: l.node_id }
-          announce_consumed(h, l, List.length(frame) + 4)
-          -- The delivery's origin rides the mailbox node of whatever the
-          -- route sends (DD step-6 follow-up 1): an actor that later drops
-          -- the message (a hot deploy changed its message type) answers
-          -- DELIVERY_FAILED through `delivery_failed_watch`'s hook, on
-          -- this link's control writer. Set around the route only: the
-          -- route runs to completion in this task's turn.
-          delivery_origin_set(l.cw, d.seq)
-          let outcome = if d.to_creation != creation do
-            Err("stale creation " ++ int_to_string(d.to_creation) ++ ", node is at " ++ int_to_string(creation))
-          else deliver_local(h, d) end
-          delivery_origin_clear()
-          match outcome do
-            Ok(_) -> ()
-            Err(reason) -> discard(send(pid_of_int(l.cw), CtlWrite(NodeSend.encode_failed(d.seq, reason))))
-          end
-      end
+      data_delivery(h, creation, l, NodeSend.decode_msg(frame), List.length(frame))
     else ()
+    end
+  end
+
+  -- `data_frame` for a frame read as Bytes. `decode_msg_bytes` succeeds
+  -- exactly when the frame is an ACTOR_MSG `decode_msg` accepts, so no tag
+  -- check (and no second decode to find the tag) is needed.
+  pfn data_frame_bytes(h : CnHandle, creation : Int, l : CnLink, frame : Bytes) : () do
+    data_delivery(h, creation, l, NodeSend.decode_msg_bytes(frame), Bytes.length(frame))
+  end
+
+  pfn data_delivery(h : CnHandle, creation : Int, l : CnLink, decoded : Result(NodeSend.Delivery, String), frame_len : Int) : () do
+    match decoded do
+      Err(_) -> ()
+      Ok(d0) ->
+        -- The sender is the link's verified peer, never a claim in the frame.
+        let d = { d0 with from_node: l.node_id }
+        announce_consumed(h, l, frame_len + 4)
+        -- The delivery's origin rides the mailbox node of whatever the
+        -- route sends (DD step-6 follow-up 1): an actor that later drops
+        -- the message (a hot deploy changed its message type) answers
+        -- DELIVERY_FAILED through `delivery_failed_watch`'s hook, on
+        -- this link's control writer. Set around the route only: the
+        -- route runs to completion in this task's turn.
+        delivery_origin_set(l.cw, d.seq)
+        let outcome = if d.to_creation != creation do
+          Err("stale creation " ++ int_to_string(d.to_creation) ++ ", node is at " ++ int_to_string(creation))
+        else deliver_local(h, d) end
+        delivery_origin_clear()
+        match outcome do
+          Ok(_) -> ()
+          Err(reason) -> discard(send(pid_of_int(l.cw), CtlWrite(NodeSend.encode_failed(d.seq, reason))))
+        end
     end
   end
 
@@ -2462,6 +2476,22 @@ mod ClusterNode do
         else
           on_frame(PeerReader.tag_of(frame), frame)
           read_link(fd, rest, not_before, on_frame)
+        end
+    end
+  end
+
+  -- `read_link` reading Bytes frames (`NetKernel.recv_frame_bytes`), for
+  -- the data connection: [on_frame] gets the frame itself and finds its
+  -- type from it.
+  @[diverges] pfn read_link_bytes(fd : Int, buf : Bytes, not_before : Int, on_frame : Bytes -> ())
+      : Option((Bytes, Bytes)) do
+    match NetKernel.recv_frame_bytes(fd, buf) do
+      Err(_) -> None
+      Ok((frame, rest)) ->
+        if epoch_draining() && unix_time_ms() >= not_before do Some((frame, rest))
+        else
+          on_frame(frame)
+          read_link_bytes(fd, rest, not_before, on_frame)
         end
     end
   end

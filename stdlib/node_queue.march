@@ -529,7 +529,16 @@ mod NodeQueue do
 
   doc "`cast` with the message type's schema hash [schema] in the frame (build step 9; `\"\"` for none)."
   fn cast_schema(q, seq : Int, to : Pid, type_tag : String, schema : String, payload : List(Int), policy : Policy) : Result((), EnqueueError) do
-    enqueue(q, seq, Bytes.from_list(NetFrame.encode(NodeSend.encode_msg_schema(seq, to, type_tag, schema, payload))), policy)
+    cast_schema_bytes(q, seq, to, type_tag, schema, Bytes.from_list(payload), policy)
+  end
+
+  doc """
+  `cast_schema` with the payload as Bytes: the frame is built and framed
+  without passing through a `List(Int)` (`NodeSend.encode_msg_bytes`).
+  `Node.enqueue` comes through here.
+  """
+  fn cast_schema_bytes(q, seq : Int, to : Pid, type_tag : String, schema : String, payload : Bytes, policy : Policy) : Result((), EnqueueError) do
+    enqueue(q, seq, NetFrame.encode_bytes(NodeSend.encode_msg_bytes(seq, to, type_tag, schema, payload)), policy)
   end
 
   doc """

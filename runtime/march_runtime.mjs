@@ -1027,6 +1027,22 @@ export function march_u8_arr_to_bytes(a) {
   return { $: "Bytes", _0: march_bytes_to_string(a) };
 }
 
+/* List(Int) -> Bytes (Bytes.from_list): each element a byte 0..255, a panic
+ * naming Bytes.from_list otherwise, the message every engine gives. */
+export function march_bytes_from_list(lst) {
+  let n = 0;
+  for (let p = lst; p.$ === "Cons"; p = p._1) n++;
+  const b = new Uint8Array(n);
+  let i = 0;
+  for (let p = lst; p.$ === "Cons"; p = p._1) {
+    const v = p._0;
+    if (!(Number.isInteger(v) && v >= 0 && v <= 255))
+      throw march_panic_error("panic: ", `Bytes.from_list: ${v} is not a byte (0..255)`);
+    b[i++] = v;
+  }
+  return { $: "Bytes", _0: march_bytes_to_string(b) };
+}
+
 /* --js-int-check: [r] is the double result of [a op b]; throw when it is
  * outside the doubles' exact integer range, where it has silently rounded. */
 export function march_ck_int(r, a, op, b, loc) {
