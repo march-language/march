@@ -1,5 +1,9 @@
 mod TestNodeSend do
 
+  -- The list encoder the Bytes-path properties compare against is slow in
+  -- the interpreter: fewer, smaller cases keep the suite quick.
+  pfn cfg() : Check.CheckConfig do { Check.default_config() with num_runs: 25, max_size: 25 } end
+
   describe "NodeSend ACTOR_MSG frames" do
 
     test "round-trips seq, destination, type tag and payload" do
@@ -38,6 +42,70 @@ mod TestNodeSend do
       match NodeSend.decode_msg(Cons(9, Cons(9, Nil))) do
         Err(_) -> assert (true)
         Ok(_) -> assert (false)
+      end
+    end
+
+  end
+
+  -- The Bytes path must put exactly the old bytes on the wire (nodes on
+  -- either side of the change talk to each other) and read every frame the
+  -- old decoder reads, with the same answer.
+  describe "NodeSend ACTOR_MSG frames as Bytes" do
+
+    test "encode_msg_bytes writes the same bytes as encode_msg_schema" do
+      let ints = Gen.one_of([Gen.int(-40, 140), Gen.int(-70000, 70000), Gen.int(-3000000000, 5000000000)])
+      Check.all_with(Gen.tuple3(Gen.tuple3(ints, ints, ints), Gen.tuple2(Gen.string(), Gen.element(["", "9f86d081884c7d65"])),
+                           Gen.list(Gen.int(0, 255))), fn t ->
+        match t do
+        ((seq, lp, cr), (tag, schema), payload) ->
+          let to = GlobalPid.make("n", lp, cr)
+          NodeSend.encode_msg_bytes(seq, to, tag, schema, Bytes.from_list(payload))
+            == Bytes.from_list(NodeSend.encode_msg_schema(seq, to, tag, schema, payload))
+        end, cfg())
+    end
+
+    test "decode_msg_bytes agrees with decode_msg on encoded frames" do
+      let ints = Gen.one_of([Gen.int(-40, 140), Gen.int(-70000, 70000), Gen.int(-3000000000, 5000000000)])
+      Check.all_with(Gen.tuple3(Gen.tuple3(ints, ints, ints), Gen.tuple2(Gen.string(), Gen.element(["", "9f86d081884c7d65"])),
+                           Gen.list(Gen.int(0, 255))), fn t ->
+        match t do
+        ((seq, lp, cr), (tag, schema), payload) ->
+          let frame = NodeSend.encode_msg_schema(seq, GlobalPid.make("n", lp, cr), tag, schema, payload)
+          NodeSend.decode_msg_bytes(Bytes.from_list(frame)) == NodeSend.decode_msg(frame)
+        end, cfg())
+    end
+
+    test "long tags and payloads use the 16- and 32-bit length forms" do
+      let to = GlobalPid.make("n", 1, 1)
+      -- 16-bit forms: checked against the list encoder
+      let tag = string_repeat("T", 300)
+      let payload = List.map(List.range(0, 300), fn i -> i % 256)
+      let b = NodeSend.encode_msg_bytes(1, to, tag, "", Bytes.from_list(payload))
+      assert (b == Bytes.from_list(NodeSend.encode_msg(1, to, tag, payload)))
+      match NodeSend.decode_msg_bytes(b) do
+        Ok(d) ->
+          assert (d.type_tag == tag)
+          assert (d.payload == payload)
+        Err(_) -> assert (false)
+      end
+      -- 32-bit bin form (70000 bytes): after the 7-byte head, bin32 [198, 0, 1, 17, 112]
+      let big = Bytes.from_string(string_repeat("x", 70000))
+      let bb = NodeSend.encode_msg_bytes(1, to, "T", "", big)
+      assert (Bytes.to_list(Bytes.slice(bb, 7, 5)) == [198, 0, 1, 17, 112])
+      assert (Bytes.length(bb) == 12 + 70000)
+    end
+
+    test "frames off the fast path get decode_msg's answer" do
+      let to = GlobalPid.make("n", 1, 1)
+      let good = NodeSend.encode_msg(5, to, "T", [1, 2])
+      -- a 64-bit seq (uint64 encoding), still a valid ACTOR_MSG
+      let big = NodeSend.encode_msg(4611686018427387903, to, "T", [1, 2])
+      let cases = [big, NodeSend.encode_failed(5, "no"), [9, 9], Nil,
+                   List.append(good, [0]), List.take(good, List.length(good) - 1)]
+      List.map(cases, fn f -> assert (NodeSend.decode_msg_bytes(Bytes.from_list(f)) == NodeSend.decode_msg(f)))
+      match NodeSend.decode_msg_bytes(Bytes.from_list(big)) do
+        Ok(d) -> assert (d.seq == 4611686018427387903)
+        Err(_) -> assert (false)
       end
     end
 

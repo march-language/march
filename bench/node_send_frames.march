@@ -1,0 +1,145 @@
+-- bench/node_send_frames.march: the remote actor-message path, end to end
+-- over one loopback cluster connection (ClusterConn.connect_split /
+-- accept_split, sealed frames), run two ways in one binary:
+--
+--   list:  what Node.send and ClusterNode's data reader did before the
+--          Bytes path: the JSON text as a List(Int), msgpack-encoded as a
+--          list (NodeSend.encode_msg_schema), NetKernel.send_frame; read
+--          with PeerReader.serve, NodeSend.decode_msg.
+--   bytes: what they do now: NodeSend.encode_msg_bytes,
+--          NetKernel.send_frame_bytes; read with NetKernel.recv_frame_bytes,
+--          NodeSend.decode_msg_bytes.
+--
+-- Both end with Node.payload(d) (the JSON parse the receiving actor's codec
+-- starts from), so the line is message-in to message-out minus the actor
+-- dispatch. The received counts are exact; the ms and us/msg are timing.
+-- specs/progress/2026-12-12-node-send-bytes-path.md has the numbers this was
+-- written for. Compiled only:
+--   march --compile --opt 2 --stdlib-source bench/node_send_frames.march -o /tmp/nsf && /tmp/nsf
+mod NodeSendFramesBench do
+  needs IO
+  needs IO.Console
+  needs IO.Clock
+  needs IO.Mut
+  needs IO.NetConnect
+  needs IO.NetListen
+  needs IO.Random
+  needs IO.Spawn
+
+  pfn secret() : String do "bench-secret" end
+
+  pfn tag() : String do "Bench.Msg" end
+
+  -- A JSON string value of exactly [size] bytes.
+  pfn json_text(size : Int) : String do "\"" ++ string_repeat("x", size - 2) ++ "\"" end
+
+  pfn send_list(fd : Int, to, text : String, i : Int, n : Int) : () do
+    if i >= n do () else
+      let payload = Bytes.to_list(Bytes.from_string(text))
+      let _ = NetKernel.send_frame(fd, NodeSend.encode_msg_schema(i, to, tag(), "", payload))
+      send_list(fd, to, text, i + 1, n)
+    end
+  end
+
+  pfn send_bytes(fd : Int, to, text : String, i : Int, n : Int) : () do
+    if i >= n do () else
+      let _ = NetKernel.send_frame_bytes(fd, NodeSend.encode_msg_bytes(i, to, tag(), "", Bytes.from_string(text)))
+      send_bytes(fd, to, text, i + 1, n)
+    end
+  end
+
+  -- One delivery: count it and the bytes of its parsed payload.
+  pfn take(got, d : NodeSend.Delivery) : () do
+    match Node.payload(d) do
+      Ok(JsonValue.Str(s)) ->
+        let _ = Vault.incr(got, "bytes", string_byte_length(s) + 2)
+        ()
+      _ -> ()
+    end
+    let _ = Vault.incr(got, "n", 1)
+    ()
+  end
+
+  @[diverges] pfn read_bytes(fd : Int, buf : Bytes, got, n : Int) : () do
+    if Vault.get_or(got, "n", 0) >= n do () else
+      match NetKernel.recv_frame_bytes(fd, buf) do
+        Err(e) -> panic("recv: " ++ e)
+        Ok((frame, rest)) ->
+          match NodeSend.decode_msg_bytes(frame) do
+            Ok(d) -> take(got, d)
+            Err(e) -> panic("decode: " ++ e)
+          end
+          read_bytes(fd, rest, got, n)
+      end
+    end
+  end
+
+  pfn run(mode : String, size : Int, n : Int) : () do
+    let listen_fd = match tcp_listen(0) do
+      Ok(fd) -> fd
+      Err(e) -> panic("listen: " ++ e)
+    end
+    let port = match tcp_local_port(listen_fd) do
+      Ok(p) -> p
+      Err(e) -> panic("port: " ++ e)
+    end
+    let acc = task_spawn(fn _ ->
+      match ClusterConn.accept_split(PeerRegistry.empty(), listen_fd, NodeIdentity.make("b", "pk-b", 1), secret()) do
+        Ok((_r, p)) -> p
+        Err(e) -> panic("accept: " ++ e)
+      end)
+    let a = match ClusterConn.connect_split(PeerRegistry.empty(), "127.0.0.1", port, NodeIdentity.make("a", "pk-a", 1), secret()) do
+      Ok((_r, p)) -> p
+      Err(e) -> panic("connect: " ++ e)
+    end
+    let b = match task_await(acc) do
+      Ok(p) -> p
+      Err(e) -> panic("accept task: " ++ e)
+    end
+    let got = Authority.must(Vault.new("node_send_frames_" ++ mode ++ int_to_string(size)))
+    let to = GlobalPid.make("b", 7, 1)
+    let text = json_text(size)
+    let t0 = unix_time_ms()
+    let rfd = PeerRegistry.raw_data_fd(b)
+    let reader = if mode == "list" do
+      task_spawn(fn _ ->
+        PeerReader.serve(rfd, Nil, fn (t, f) -> do
+          if t == NodeSend.tag_actor_msg() do
+            match NodeSend.decode_msg(f) do
+              Ok(d) -> take(got, d)
+              Err(e) -> panic("decode: " ++ e)
+            end
+          else () end
+          Ok(Vault.get_or(got, "n", 0) < n)
+        end))
+    else
+      task_spawn(fn _ -> do
+        read_bytes(rfd, Bytes.empty(), got, n)
+        Ok(())
+      end)
+    end
+    let wfd = PeerRegistry.raw_data_fd(a)
+    if mode == "list" do send_list(wfd, to, text, 0, n) else send_bytes(wfd, to, text, 0, n) end
+    let _ = task_await(reader)
+    let ms = unix_time_ms() - t0
+    let per = if n > 0 do ms * 1000 / n else 0 end
+    let label = mode ++ " " ++ int_to_string(size) ++ " B"
+    println(label ++ ": received " ++ int_to_string(Vault.get_or(got, "n", 0))
+            ++ " messages, " ++ int_to_string(Vault.get_or(got, "bytes", 0)) ++ " bytes")
+    println(label ++ ": " ++ int_to_string(ms) ++ " ms, " ++ int_to_string(per) ++ " us/msg")
+    tcp_close(PeerRegistry.raw_fd(a))
+    tcp_close(PeerRegistry.raw_data_fd(a))
+    tcp_close(PeerRegistry.raw_fd(b))
+    tcp_close(PeerRegistry.raw_data_fd(b))
+    tcp_close(listen_fd)
+  end
+
+  fn main() needs IO do
+    List.map(["list", "bytes"], fn mode -> do
+      run(mode, 64, 5000)
+      run(mode, 1024, 2000)
+      run(mode, 16384, 300)
+    end)
+    ()
+  end
+end

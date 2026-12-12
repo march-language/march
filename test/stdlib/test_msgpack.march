@@ -528,4 +528,76 @@ mod TestMsgpack do
 
   end
 
+  -- ── Bytes writers and readers ─────────────────────────────────────────────
+
+  describe "Bytes writers and readers" do
+
+    test "int_bytes is encode(int(n)) as Bytes, in every int form" do
+      let ints = Gen.one_of([Gen.int(-200, 300), Gen.int(-70000, 70000), Gen.int(-3000000000, 5000000000),
+                             Gen.int(-4611686018427387903, 4611686018427387903)])
+      Check.all(ints, fn n -> Msgpack.int_bytes(n) == Bytes.from_list(Msgpack.encode(Msgpack.int(n))))
+    end
+
+    test "read_int reads back every int below the 64-bit forms" do
+      Check.all(Gen.one_of([Gen.int(-200, 300), Gen.int(-70000, 70000), Gen.int(-2147483648, 4294967295)]), fn n ->
+        let b = Msgpack.int_bytes(n)
+        Msgpack.read_int(b, 0) == Some((n, Bytes.length(b)))
+      )
+    end
+
+    test "read_int leaves the 64-bit forms to decode" do
+      assert (Msgpack.read_int(Msgpack.int_bytes(4294967296), 0) == None)
+      assert (Msgpack.read_int(Msgpack.int_bytes(-2147483649), 0) == None)
+    end
+
+    test "str_bytes and read_str round-trip fix, 8- and 16-bit lengths" do
+      List.map([0, 31, 32, 255, 256], fn n ->
+        let s = string_repeat("a", n)
+        let b = Msgpack.str_bytes(s)
+        assert (b == Bytes.from_list(Msgpack.encode(Msgpack.str(s))))
+        assert (Msgpack.read_str(b, 0) == Some((s, Bytes.length(b))))
+      )
+    end
+
+    test "str_bytes and read_str use the 32-bit length form past 65535" do
+      let s = string_repeat("a", 70000)
+      let b = Msgpack.str_bytes(s)
+      assert (Bytes.to_list(Bytes.slice(b, 0, 5)) == [219, 0, 1, 17, 112])
+      assert (Msgpack.read_str(b, 0) == Some((s, 70005)))
+    end
+
+    test "bin_header_bytes and read_bin round-trip 8- and 16-bit lengths" do
+      List.map([0, 255, 256], fn n ->
+        let raw = List.map(List.range(0, n), fn i -> i % 256)
+        let b = Bytes.concat(Msgpack.bin_header_bytes(n), Bytes.from_list(raw))
+        assert (b == Bytes.from_list(Msgpack.encode(Msgpack.bin(raw))))
+        assert (Msgpack.read_bin(b, 0) == Some((Bytes.from_list(raw), Bytes.length(b))))
+      )
+    end
+
+    test "bin_header_bytes and read_bin: 16-bit up to 65535, 32-bit from 65536" do
+      assert (Bytes.to_list(Msgpack.bin_header_bytes(65535)) == [197, 255, 255])
+      assert (Bytes.to_list(Msgpack.bin_header_bytes(65536)) == [198, 0, 1, 0, 0])
+      let raw = Bytes.from_string(string_repeat("z", 65536))
+      let b = Bytes.concat(Msgpack.bin_header_bytes(65536), raw)
+      assert (Msgpack.read_bin(b, 0) == Some((raw, 65541)))
+    end
+
+    test "array_header_bytes and read_array_header round-trip" do
+      List.map([0, 15, 16, 65535, 65536], fn n ->
+        let b = Msgpack.array_header_bytes(n)
+        assert (Msgpack.read_array_header(b, 0) == Some((n, Bytes.length(b))))
+      )
+    end
+
+    test "readers answer None on a cut-short value or the wrong type" do
+      assert (Msgpack.read_int(Bytes.from_list([205, 1]), 0) == None)
+      assert (Msgpack.read_str(Bytes.from_list([163, 104, 105]), 0) == None)
+      assert (Msgpack.read_bin(Bytes.from_list([162, 104, 105]), 0) == None)
+      assert (Msgpack.read_int(Bytes.from_list([162, 104, 105]), 0) == None)
+      assert (Msgpack.read_int(Bytes.empty(), 0) == None)
+    end
+
+  end
+
 end

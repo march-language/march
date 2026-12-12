@@ -646,4 +646,171 @@ mod Msgpack do
   """
   fn map(kvs : List((Value, Value))) : Value do Map(kvs) end
 
+  -- ── Bytes writers and readers ─────────────────────────────────────────────
+  --
+  -- `encode`/`decode` build a `List(Int)`, one cons cell per byte, which is
+  -- the right shape for small values and the wrong one for a large binary
+  -- payload: the cluster's ACTOR_MSG frame spent ~90% of its time turning
+  -- bytes into lists and back (specs/progress/2026-12-12-node-send-bytes-path.md).
+  -- These write one value straight to Bytes and read one value at a byte
+  -- offset of a Bytes, so a caller that knows its frame's shape can build
+  -- and parse it with one copy of the payload. They produce exactly the
+  -- bytes `encode` does.
+
+  pfn byte_str(n) do byte_to_char(lo8(n)) end
+
+  pfn byte_strs(bs, acc) do
+    match bs do
+    Nil -> rev(acc, Nil)
+    Cons(b, t) -> byte_strs(t, Cons(byte_str(b), acc))
+    end
+  end
+
+  -- A short list of byte ints (a header: at most 9) as a String.
+  pfn bytes_of_list(bs) do
+    match bs do
+    Cons(b, Nil) -> byte_str(b)
+    _ -> string_from_chars(byte_strs(bs, Nil))
+    end
+  end
+
+  doc """
+  The MessagePack encoding of the Int [n] as Bytes: the same bytes as
+  `encode(int(n))`.
+
+      Bytes.to_list(Msgpack.int_bytes(300))   -- [205, 1, 44]
+  """
+  fn int_bytes(n : Int) : Bytes do Bytes.from_string(bytes_of_list(encode_int(n))) end
+
+  doc """
+  The MessagePack encoding of the String [s] as Bytes (str header, then the
+  string's bytes, copied once): the same bytes as `encode(str(s))`.
+
+      Bytes.to_list(Msgpack.str_bytes("hi"))   -- [162, 104, 105]
+  """
+  fn str_bytes(s : String) : Bytes do
+    Bytes.from_string(bytes_of_list(encode_str_header(string_byte_length(s))) ++ s)
+  end
+
+  doc """
+  The MessagePack bin header for a binary value of [len] bytes. Followed
+  by those bytes it is the same as `encode(bin(...))`.
+
+      Bytes.to_list(Msgpack.bin_header_bytes(2))   -- [196, 2]
+  """
+  fn bin_header_bytes(len : Int) : Bytes do Bytes.from_string(bytes_of_list(encode_bin_header(len))) end
+
+  doc """
+  The MessagePack array header for an array of [len] elements. Followed by
+  the elements' encodings it is the same as `encode(array(...))`.
+
+      Bytes.to_list(Msgpack.array_header_bytes(3))   -- [147]
+  """
+  fn array_header_bytes(len : Int) : Bytes do Bytes.from_string(bytes_of_list(encode_array_header(len))) end
+
+  -- Big-endian unsigned integer of [n] bytes at [pos] of [s], or -1 when
+  -- [s] ends first (string_byte_at answers -1 past the end).
+  pfn be_at(s, pos, n, acc) do
+    if n <= 0 do acc
+    else
+      let b = string_byte_at(s, pos)
+      if b < 0 do -1 else be_at(s, pos + 1, n - 1, acc * 256 + b) end
+    end
+  end
+
+  doc """
+  Read one Int at byte [pos] of [b]: `Some((n, next))`, `next` the offset
+  just past it. `None` when the value there is not an Int, is cut short, or
+  is a 64-bit encoding (uint64/int64: use `decode` for those, which also
+  checks they fit March's 63-bit Int).
+
+      Msgpack.read_int(Bytes.from_list([205, 1, 44]), 0)   -- Some((300, 3))
+  """
+  fn read_int(b : Bytes, pos : Int) : Option((Int, Int)) do
+    let s = Bytes.to_string(b)
+    let t = string_byte_at(s, pos)
+    if t < 0 do None
+    else if t <= 127 do Some((t, pos + 1))
+    else if t >= 224 do Some((t - 256, pos + 1))
+    else if t == 204 || t == 208 do
+      let v = be_at(s, pos + 1, 1, 0)
+      if v < 0 do None
+      else if t == 208 && v >= 128 do Some((v - 256, pos + 2))
+      else Some((v, pos + 2)) end end
+    else if t == 205 || t == 209 do
+      let v = be_at(s, pos + 1, 2, 0)
+      if v < 0 do None
+      else if t == 209 && v >= 32768 do Some((v - 65536, pos + 3))
+      else Some((v, pos + 3)) end end
+    else if t == 206 || t == 210 do
+      let v = be_at(s, pos + 1, 4, 0)
+      if v < 0 do None
+      else if t == 210 && v >= 2147483648 do Some((v - 4294967296, pos + 5))
+      else Some((v, pos + 5)) end end
+    else None
+    end end end end end end
+  end
+
+  -- The length of a str/bin/array whose header is at [pos]: `Some((len,
+  -- body_start))`. [fix_lo]..[fix_hi] is the fix-form range (its length in
+  -- the low bits; fix_lo > fix_hi for none) and [w1], [w2], [w4] the type
+  -- bytes of the 1-, 2- and 4-byte length forms (-1 for none).
+  pfn read_len(s, pos, fix_lo, fix_hi, w1, w2, w4) do
+    let t = string_byte_at(s, pos)
+    if t < 0 do None
+    else if t >= fix_lo && t <= fix_hi do Some((t - fix_lo, pos + 1))
+    else
+      let w = if t == w1 do 1 else if t == w2 do 2 else if t == w4 do 4 else 0 end end end
+      if w == 0 do None
+      else
+        let n = be_at(s, pos + 1, w, 0)
+        if n < 0 do None else Some((n, pos + 1 + w)) end
+      end
+    end end
+  end
+
+  doc """
+  Read one String at byte [pos] of [b]: `Some((s, next))`. `None` when the
+  value there is not a str or is cut short.
+
+      Msgpack.read_str(Bytes.from_list([162, 104, 105]), 0)   -- Some(("hi", 3))
+  """
+  fn read_str(b : Bytes, pos : Int) : Option((String, Int)) do
+    let s = Bytes.to_string(b)
+    match read_len(s, pos, 160, 191, 217, 218, 219) do
+    None -> None
+    Some((len, at)) ->
+      if at + len > string_byte_length(s) do None
+      else Some((string_slice(s, at, len), at + len)) end
+    end
+  end
+
+  doc """
+  Read one binary value at byte [pos] of [b]: `Some((bytes, next))`, the
+  bytes copied once. `None` when the value there is not a bin or is cut
+  short.
+
+      Msgpack.read_bin(Bytes.from_list([196, 2, 7, 8]), 0)   -- Some((<2 bytes>, 4))
+  """
+  fn read_bin(b : Bytes, pos : Int) : Option((Bytes, Int)) do
+    let s = Bytes.to_string(b)
+    match read_len(s, pos, 1, 0, 196, 197, 198) do
+    None -> None
+    Some((len, at)) ->
+      if at + len > string_byte_length(s) do None
+      else Some((Bytes.slice(b, at, len), at + len)) end
+    end
+  end
+
+  doc """
+  Read an array header at byte [pos] of [b]: `Some((len, next))`, `next`
+  the offset of the first element. `None` when the value there is not an
+  array.
+
+      Msgpack.read_array_header(Bytes.from_list([147, 1, 2, 3]), 0)   -- Some((3, 1))
+  """
+  fn read_array_header(b : Bytes, pos : Int) : Option((Int, Int)) do
+    read_len(Bytes.to_string(b), pos, 144, 159, -1, 220, 221)
+  end
+
 end
