@@ -65,6 +65,7 @@
 #  define MARCH_FDWAIT_KQUEUE 1
 #elif defined(__linux__)
 #  include <sys/epoll.h>
+#  include <sys/eventfd.h>   /* the poke channel of a polling scheduler */
 #  define MARCH_FDWAIT_EPOLL 1
 #endif
 
@@ -486,9 +487,30 @@ static void idle_cv_init(void) {
 /* Called after a proc is pushed onto a shared run queue.  `all` wakes every
  * idle scheduler: a pinned proc can run only on scheduler 0, and a single
  * signal might go to another one. */
+/* A scheduler is in sched_io_poll_idle, asleep on the fdwait poll fd rather
+ * than on g_idle_cv (see "Schedulers poll for I/O" at fdwait_service_ex).
+ * At most one at a time; idle_wake pokes it through the poll fd. */
+static _Atomic int g_io_poll_owner = 0;
+static int  sched_polls_io(void);
+static void fdwait_poke(void);
+static int  sched_io_poll_idle(int sched_id);
+static void sched_io_poll_dispatch(void);
+static void sched_io_poll_busy(void);
+
+/* Wakes idle_wake leaves to the pushing scheduler itself: set while a
+ * scheduler that just polled delivers what it found (sched_io_poll_dispatch).
+ * It is about to look for work, so the first proc it wakes is its own to run;
+ * signalling another idle scheduler for it only made two threads race for one
+ * proc -- with 8 schedulers, ~10 us more CPU per /db request than the poller
+ * thread.  Further wakes in the same batch still get help. */
+static _Thread_local int tl_idle_wake_keep = 0;
+
 static void idle_wake(int all) {
+    if (!all && tl_idle_wake_keep > 0) { tl_idle_wake_keep--; return; }
     if (atomic_load_explicit(&g_idle_waiters, memory_order_seq_cst) == 0)
         return;
+    if (atomic_load_explicit(&g_io_poll_owner, memory_order_seq_cst))
+        fdwait_poke();
     pthread_once(&g_idle_cv_once, idle_cv_init);
     pthread_mutex_lock(&g_idle_mu);
     if (all) pthread_cond_broadcast(&g_idle_cv);
@@ -573,6 +595,7 @@ static void pin_runq_push(march_proc *p) {
  * shared run queue signals it (see idle_wake).  Returns at once if such a
  * push already happened. */
 static void idle_wait_1ms(int sched_id) {
+    if (sched_polls_io() && sched_io_poll_idle(sched_id)) return;
     pthread_once(&g_idle_cv_once, idle_cv_init);
     atomic_fetch_add_explicit(&g_idle_waiters, 1, memory_order_seq_cst);
     pthread_mutex_lock(&g_idle_mu);
@@ -3290,6 +3313,7 @@ static void sched_loop(march_scheduler *sched) {
         }
 
         if (p && !from_global) dbg_mark_dequeued(p, "local_pop_or_steal");
+        if (p && sched_polls_io()) sched_io_poll_busy();
 
         if (!p) {
             if (atomic_load_explicit(&g_live_procs, memory_order_acquire) <= 0
@@ -3317,6 +3341,7 @@ static void sched_loop(march_scheduler *sched) {
             march_reclaim_offline();
             idle_wait_1ms(sched->id);
             march_reclaim_online();
+            sched_io_poll_dispatch();
             uint64_t idle_t1 = march_mono_ns();
             atomic_store_explicit(&sched->idle_ns,
                 atomic_load_explicit(&sched->idle_ns, memory_order_relaxed)
@@ -5783,6 +5808,11 @@ typedef struct fdwait_ent {
 
 static pthread_mutex_t  g_fdwait_mu   = PTHREAD_MUTEX_INITIALIZER;
 static int              g_fdwait_fd   = -1;    /* kqueue()/epoll_create1(), lazily */
+#if defined(MARCH_FDWAIT_EPOLL)
+static int              g_fdwait_pokefd = -1;  /* eventfd in g_fdwait_fd: fdwait_poke */
+#endif
+/* kqueue's poke channel: an EVFILT_USER event in g_fdwait_fd. */
+#define FDWAIT_POKE_IDENT 0x4d415243u
 
 /* The waiters, under g_fdwait_mu: g_fdwait_tab[fd] lists the entries on fd
  * (usually one).  Indexed by fd, not one global list: with a parked green
@@ -5913,6 +5943,29 @@ static int fdwait_open(void) {
     return -1;
 #endif
     if (fd < 0) return -1;
+    /* The poke channel (fdwait_poke), registered before the fd is published:
+     * idle_wake can only poke a scheduler that is already polling it. */
+#if defined(MARCH_FDWAIT_KQUEUE)
+    {
+        struct kevent uev;
+        EV_SET(&uev, FDWAIT_POKE_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+        (void)kevent(fd, &uev, 1, NULL, 0, NULL);
+    }
+#elif defined(MARCH_FDWAIT_EPOLL)
+    {
+        int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (efd >= 0) {
+            struct epoll_event ev;
+            memset(&ev, 0, sizeof ev);
+            ev.events  = EPOLLIN;      /* level: stays ready until drained */
+            ev.data.fd = efd;
+            if (epoll_ctl(fd, EPOLL_CTL_ADD, efd, &ev) == 0)
+                g_fdwait_pokefd = efd;
+            else
+                close(efd);
+        }
+    }
+#endif
     __atomic_store_n(&g_fdwait_fd, fd, __ATOMIC_RELEASE);
     return 0;
 }
@@ -5977,68 +6030,238 @@ static void fdwait_remove(fdwait_ent *ent) {
 #endif
 }
 
-/* Drain whatever fired and wake its waiters (rule 1 above: the wake happens
- * under the mutex).  [block] = 0 never waits (the preempt daemon, every
- * quantum, as a backstop); [block] = 1 waits for the first event without a
- * timeout (the fdwait poller thread), then drains what else is there. */
+/* ── Collecting and delivering readiness ─────────────────────────────── */
+
+#define FDWAIT_BATCH 64
+
+/* One batch from the poll fd, waiting up to [timeout_ns] (-1: no limit, 0:
+ * not at all).  Socket events go to fds/writes (writes: 0 = readers, 1 =
+ * writers, -1 = everyone: an error or hangup is "ready" for anyone waiting on
+ * the fd, the syscall reports it); *poked is set if the poke channel fired.
+ * Returns the number of events read, poke included; 0 on a timeout or EINTR. */
+static int fdwait_collect(int pfd, int64_t timeout_ns, int *fds, int *writes,
+                          int *n_out, int *poked) {
+    int n = 0;
+    *poked = 0;
+#if defined(MARCH_FDWAIT_KQUEUE)
+    struct kevent evs[FDWAIT_BATCH];
+    struct timespec ts, *tsp = NULL;
+    if (timeout_ns >= 0) {
+        ts.tv_sec  = (time_t)(timeout_ns / 1000000000LL);
+        ts.tv_nsec = (long)(timeout_ns % 1000000000LL);
+        tsp = &ts;
+    }
+    int got = kevent(pfd, NULL, 0, evs, FDWAIT_BATCH, tsp);
+    if (got <= 0) { *n_out = 0; return 0; }
+    for (int i = 0; i < got; i++) {
+        if (evs[i].filter == EVFILT_USER) { *poked = 1; continue; }
+        fds[n] = (int)evs[i].ident;
+        writes[n] = evs[i].filter == EVFILT_WRITE;
+        n++;
+    }
+#elif defined(MARCH_FDWAIT_EPOLL)
+    struct epoll_event evs[FDWAIT_BATCH];
+    int ms = timeout_ns < 0 ? -1 : (int)((timeout_ns + 999999) / 1000000);
+    int got = epoll_wait(pfd, evs, FDWAIT_BATCH, ms);
+    if (got <= 0) { *n_out = 0; return 0; }
+    for (int i = 0; i < got; i++) {
+        if (evs[i].data.fd == g_fdwait_pokefd) { *poked = 1; continue; }
+        fds[n] = evs[i].data.fd;
+        uint32_t evb = evs[i].events;
+        int has_in = (evb & EPOLLIN) != 0, has_out = (evb & EPOLLOUT) != 0;
+        int err = (evb & (EPOLLERR | EPOLLHUP)) != 0;
+        writes[n] = (err || (has_in && has_out)) ? -1 : (has_out ? 1 : 0);
+        n++;
+    }
+#else
+    (void)pfd; (void)timeout_ns; (void)fds; (void)writes;
+    int got = 0;
+#endif
+    *n_out = n;
+    return got;
+}
+
+/* Wake the waiters of what fdwait_collect found (rule 1 above: the wake
+ * happens under the mutex). */
+static void fdwait_dispatch(const int *fds, const int *writes, int n) {
+    if (n <= 0) return;
+    pthread_mutex_lock(&g_fdwait_mu);
+    for (int i = 0; i < n; i++) {
+        for (fdwait_ent *e = fdwait_bucket(fds[i]); e; e = e->next) {
+            if (e->fd != fds[i] || e->done) continue;
+            if (writes[i] >= 0 && e->want_write != writes[i]) continue;
+            e->done = 1;
+            march_sched_wake(e->proc);
+        }
+#if defined(MARCH_FDWAIT_EPOLL)
+        /* One-shot disarmed the fd's WHOLE event set, so a waiter in the
+         * other direction that this event did not wake must be armed
+         * again (kqueue disarmed only the filter that fired). */
+        (void)fdwait_arm_fd(fds[i]);
+#endif
+    }
+    pthread_mutex_unlock(&g_fdwait_mu);
+}
+
+/* Drain whatever fired and wake its waiters.  [block] = 0 never waits (the
+ * preempt daemon, every quantum, as a backstop); [block] = 1 waits for the
+ * first event without a timeout (the fdwait poller thread), then drains what
+ * else is there. */
 static void fdwait_service_ex(int block) {
     /* Unlocked read (see fdwait_open): -1 until the first wait_fd. */
     const int pfd = __atomic_load_n(&g_fdwait_fd, __ATOMIC_ACQUIRE);
     if (pfd < 0) return;
     for (;;) {
-        int fds[64], writes[64], n = 0;
+        int fds[FDWAIT_BATCH], writes[FDWAIT_BATCH], n = 0, poked = 0;
+        int got;
+        do {
+            got = fdwait_collect(pfd, block ? -1 : 0, fds, writes, &n, &poked);
+        } while (block && got == 0);
+        block = 0;
 #if defined(MARCH_FDWAIT_KQUEUE)
-        struct kevent evs[64];
-        struct timespec zero = { 0, 0 };
-        int got = kevent(pfd, NULL, 0, evs, 64, block ? NULL : &zero);
-        block = 0;
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) return;
-        for (int i = 0; i < got; i++) {
-            fds[n] = (int)evs[i].ident;
-            writes[n] = evs[i].filter == EVFILT_WRITE;
-            n++;
-        }
-#elif defined(MARCH_FDWAIT_EPOLL)
-        struct epoll_event evs[64];
-        int got = epoll_wait(pfd, evs, 64, block ? -1 : 0);
-        block = 0;
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) return;
-        for (int i = 0; i < got; i++) {
-            fds[n] = evs[i].data.fd;
-            /* 0 = readers, 1 = writers, -1 = everyone: an error or hangup is
-             * "ready" for anyone waiting on the fd (the syscall reports it). */
-            uint32_t evb = evs[i].events;
-            int has_in = (evb & EPOLLIN) != 0, has_out = (evb & EPOLLOUT) != 0;
-            int err = (evb & (EPOLLERR | EPOLLHUP)) != 0;
-            writes[n] = (err || (has_in && has_out)) ? -1 : (has_out ? 1 : 0);
-            n++;
-        }
-#else
-        return;
+        /* A poke (EV_CLEAR) is consumed by whoever reads it.  It was meant
+         * for the polling scheduler: hand it back if one is polling now. */
+        if (poked && atomic_load_explicit(&g_io_poll_owner, memory_order_seq_cst))
+            fdwait_poke();
 #endif
-        pthread_mutex_lock(&g_fdwait_mu);
-        for (int i = 0; i < n; i++) {
-            for (fdwait_ent *e = fdwait_bucket(fds[i]); e; e = e->next) {
-                if (e->fd != fds[i] || e->done) continue;
-                if (writes[i] >= 0 && e->want_write != writes[i]) continue;
-                e->done = 1;
-                march_sched_wake(e->proc);
-            }
-#if defined(MARCH_FDWAIT_EPOLL)
-            /* One-shot disarmed the fd's WHOLE event set, so a waiter in the
-             * other direction that this event did not wake must be armed
-             * again (kqueue disarmed only the filter that fired). */
-            (void)fdwait_arm_fd(fds[i]);
-#endif
-        }
-        pthread_mutex_unlock(&g_fdwait_mu);
-        if (got < 64) return;
+        fdwait_dispatch(fds, writes, n);
+        if (got < FDWAIT_BATCH) return;
     }
 }
 
 static void fdwait_service(void) { fdwait_service_ex(0); }
+
+/* ── Schedulers poll for I/O ──────────────────────────────────────────
+ * A scheduler with nothing to run waits on the fdwait poll fd itself
+ * (sched_io_poll_idle) instead of on g_idle_cv, the way a BEAM scheduler
+ * checks I/O: a socket that becomes ready wakes the thread that will run
+ * its waiter.  With the separate poller thread (fdwait_poller_main), every
+ * readiness was a kevent/epoll_wait on that thread, then a run-queue push
+ * and a condition-variable wake of a scheduler -- two threads woken per
+ * database reply.  Under a Bastion /db load on macOS that hop was ~8 us of
+ * the ~95 us of CPU per request (the poller thread's own ~5 us, the rest in
+ * the wakes).
+ *
+ *   - One poller at a time (g_io_poll_owner): the others wait on g_idle_cv
+ *     as before, so one readiness never wakes every idle scheduler.
+ *   - A push to a shared run queue while a scheduler polls pokes it out
+ *     (idle_wake -> fdwait_poke: an EVFILT_USER trigger, or an eventfd
+ *     write on Linux), as the condition variable did.  The owner flag and
+ *     g_idle_waiters are set before the queues are re-checked, and the pusher
+ *     reads them after its push (seq_cst), so a push is never missed.
+ *   - A scheduler that is never idle still looks, without waiting, every
+ *     FDWAIT_BUSY_POLL_NS of dispatching (sched_io_poll_busy), and the
+ *     preempt daemon's zero-timeout drain stays as the backstop, once a
+ *     quantum.
+ *   - Events are collected while the scheduler is offline for reclamation
+ *     and delivered (sched_io_poll_dispatch) once it is back online.
+ *
+ * MARCH_SCHED_POLLS_IO=0 restores the poller thread. */
+#define FDWAIT_BUSY_POLL_NS 250000   /* 250 us */
+
+static int sched_polls_io(void) {
+    static _Atomic int cached = -1;
+    int c = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (c >= 0) return c;
+#if defined(MARCH_FDWAIT_KQUEUE) || defined(MARCH_FDWAIT_EPOLL)
+    const char *v = getenv("MARCH_SCHED_POLLS_IO");
+    c = !(v && strcmp(v, "0") == 0);
+#else
+    c = 0;
+#endif
+    atomic_store_explicit(&cached, c, memory_order_relaxed);
+    return c;
+}
+
+/* Wake the scheduler asleep in sched_io_poll_idle. */
+static void fdwait_poke(void) {
+    const int pfd = __atomic_load_n(&g_fdwait_fd, __ATOMIC_ACQUIRE);
+    if (pfd < 0) return;
+#if defined(MARCH_FDWAIT_KQUEUE)
+    struct kevent uev;
+    EV_SET(&uev, FDWAIT_POKE_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+    (void)kevent(pfd, &uev, 1, NULL, 0, NULL);
+#elif defined(MARCH_FDWAIT_EPOLL)
+    if (g_fdwait_pokefd >= 0) {
+        uint64_t one = 1;
+        ssize_t w = write(g_fdwait_pokefd, &one, sizeof one);
+        (void)w;   /* EAGAIN: the counter is full, so it is ready anyway */
+    }
+#endif
+}
+
+/* What the last idle poll collected, for sched_io_poll_dispatch. */
+static _Thread_local int tl_io_fds[FDWAIT_BATCH], tl_io_writes[FDWAIT_BATCH];
+static _Thread_local int tl_io_n = 0;
+static _Thread_local uint64_t tl_io_last_ns = 0;
+
+/* Wait up to 1 ms on the poll fd, as idle_wait_1ms waits on g_idle_cv.
+ * 0 (the caller waits on g_idle_cv instead) when there is no poll fd yet or
+ * another scheduler is polling. */
+static int sched_io_poll_idle(int sched_id) {
+    const int pfd = __atomic_load_n(&g_fdwait_fd, __ATOMIC_ACQUIRE);
+    if (pfd < 0) return 0;
+    int expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&g_io_poll_owner, &expected, 1,
+                                                 memory_order_seq_cst,
+                                                 memory_order_relaxed))
+        return 0;
+    atomic_fetch_add_explicit(&g_idle_waiters, 1, memory_order_seq_cst);
+    int pending =
+        atomic_load_explicit(&g_runq_head, memory_order_seq_cst) != NULL
+        || (sched_id == 0
+            && atomic_load_explicit(&g_pinq_head, memory_order_seq_cst) != NULL);
+    int n = 0, poked = 0;
+    if (!pending)
+        (void)fdwait_collect(pfd, 1000000, tl_io_fds, tl_io_writes, &n, &poked);
+    atomic_fetch_sub_explicit(&g_idle_waiters, 1, memory_order_seq_cst);
+    atomic_store_explicit(&g_io_poll_owner, 0, memory_order_seq_cst);
+#if defined(MARCH_FDWAIT_EPOLL)
+    if (poked && g_fdwait_pokefd >= 0) {
+        uint64_t v;
+        ssize_t r = read(g_fdwait_pokefd, &v, sizeof v);   /* level: drain it */
+        (void)r;
+    }
+#endif
+    tl_io_n = n;
+    return 1;
+}
+
+/* Deliver what sched_io_poll_idle collected; called back online. */
+static void sched_io_poll_dispatch(void) {
+    int n = tl_io_n;
+    if (n <= 0) return;
+    tl_io_n = 0;
+    tl_idle_wake_keep = 1;   /* the first one we wake, we run */
+    fdwait_dispatch(tl_io_fds, tl_io_writes, n);
+    tl_idle_wake_keep = 0;
+}
+
+/* A busy scheduler's look at the poll fd, without waiting, at most every
+ * FDWAIT_BUSY_POLL_NS: nobody else may be idle to poll. */
+static void sched_io_poll_busy(void) {
+    uint64_t now = march_mono_ns();
+    if (now - tl_io_last_ns < FDWAIT_BUSY_POLL_NS) return;
+    tl_io_last_ns = now;
+    const int pfd = __atomic_load_n(&g_fdwait_fd, __ATOMIC_ACQUIRE);
+    if (pfd < 0) return;
+    int expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&g_io_poll_owner, &expected, 1,
+                                                 memory_order_seq_cst,
+                                                 memory_order_relaxed))
+        return;   /* someone is polling already */
+    int fds[FDWAIT_BATCH], writes[FDWAIT_BATCH], n = 0, poked = 0;
+    (void)fdwait_collect(pfd, 0, fds, writes, &n, &poked);
+    atomic_store_explicit(&g_io_poll_owner, 0, memory_order_seq_cst);
+#if defined(MARCH_FDWAIT_EPOLL)
+    if (poked && g_fdwait_pokefd >= 0) {
+        uint64_t v;
+        ssize_t r = read(g_fdwait_pokefd, &v, sizeof v);
+        (void)r;
+    }
+#endif
+    fdwait_dispatch(fds, writes, n);
+}
 
 /* The fdwait poller: one detached thread, started with the poller fd, that
  * blocks on it and wakes a waiter the moment its fd fires.  Without it the
@@ -6095,6 +6318,14 @@ static void fdwait_poller_ensure(void) {
     if (atomic_load_explicit(&g_fdwait_poller_started, memory_order_acquire)) return;
     int expected = 0;
     if (!atomic_compare_exchange_strong(&g_fdwait_poller_started, &expected, 1)) return;
+    if (sched_polls_io()) {
+        /* No poller thread: the schedulers poll (see "Schedulers poll for
+         * I/O").  The poll fd must exist before the first registration. */
+        pthread_mutex_lock(&g_fdwait_mu);
+        (void)fdwait_open();
+        pthread_mutex_unlock(&g_fdwait_mu);
+        return;
+    }
     march_sched_run_on_sched_stack(fdwait_poller_spawn, NULL);
 }
 
