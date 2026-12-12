@@ -209,6 +209,7 @@ mod ClusterConn do
         let peer_id = a.identity
         let role1 = a.role
         if role1 != Handshake.role_control() do
+          tcp_close(cfd)
           Err("ClusterConn: expected the control connection first, got " ++ role1)
         else
           match take(listen_fd, my_id, auth, timeout_ms) do
@@ -219,6 +220,8 @@ mod ClusterConn do
               let peer_id2 = a2.identity
               let role2 = a2.role
               if role2 != Handshake.role_data() || peer_id2.node_id != peer_id.node_id do
+                tcp_close(cfd)
+                tcp_close(dfd)
                 Err("ClusterConn: expected " ++ peer_id.node_id ++ "'s data connection, got " ++ role2 ++ " from " ++ peer_id2.node_id)
               else
                 remember(a)

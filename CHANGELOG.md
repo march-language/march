@@ -260,6 +260,31 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A caught panic no longer leaks its message.** When `__try_call_val`, `__try_call` or
+  `try_finally` caught a panic whose message was built at run time
+  (`panic("boom " ++ int_to_string(i))`, `todo(...)`), or one of the runtime's own panics
+  (division by zero, an overflow, a failed vault operation), the compiled program kept the
+  message String forever: one object per caught panic, two through `try_finally`. Depot's
+  `Pool.with_conn` and `Transaction.run` catch every callback panic this way. Test:
+  `test/native/caught_panic_message_leak_probe.march`.
+- **A closure or generic argument a function ignores is no longer leaked.** Calling a named
+  function directly with a closure (or a value of a type variable) for a parameter its body
+  never uses kept one reference per call in compiled code (`pfn need(xs, keep : Int -> Bool)
+  do List.length(xs) end` leaked a closure per call). Test:
+  `test/native/unused_owned_param_direct_call_leak_probe.march`.
+- **`HttpClient.with_connection` honours the retry budget.** A reconnect used up two retries, so
+  `with_retry(c, 0, _)` still retried once and `with_retry(c, 6, _)` made 5 attempts where
+  `HttpClient.get` makes 7; it now makes `max_retries + 1` attempts. After a reconnect, a
+  later request on the same `do_request` opens its own connection instead of failing on the
+  closed one and spending a retry, and the replacement connection is closed after its request.
+  Test: `test/native/http_keepalive_retry_count.march`.
+- **`Tls.https_get` returns the whole response.** It read once, so a response longer than
+  one TLS record (16 KiB) came back truncated with `Ok`. It now reads until the server
+  closes the connection, up to 1 MiB (`TlsReadError` past that).
+- **`ClusterConn.accept_split_auth` closes the sockets it rejects.** When a peer's first
+  connection was not its control connection, or its second was not the same node's data
+  connection, the acceptor returned `Err` but kept one or two authenticated sockets open for
+  the life of the process. Test: `test/native/cluster_accept_split_mismatch_closes.march`.
 - **`Random.int` gives a fresh value on every call and allocates almost nothing.** It used to
   seed a new generator from the clock on each call, so calls inside one clock tick returned
   the same number, and each call cost about 32 allocations for the seeding and warm-up. It now

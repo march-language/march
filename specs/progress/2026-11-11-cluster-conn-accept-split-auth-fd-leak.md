@@ -86,3 +86,11 @@ Actual (interpreted / compiled): not run (the accept runs in a task) / case 0 re
 Source: `accept_split_auth`, stdlib/cluster_conn.march. The fix is a `tcp_close` of `cfd` (and `dfd`) on the two mismatch branches.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+`accept_split_auth` now closes `cfd` when the first connection is not the control role, and
+both `cfd` and `dfd` when the second is not the same node's data connection. The repro above
+became `test/native/cluster_accept_split_mismatch_closes.march` (on the current API: `main`
+with `needs IO`, compiled `--stdlib-source`); cases 1 and 2 read `timed out` before the fix and
+`connection closed` after.

@@ -1196,9 +1196,10 @@ static int64_t vault_now_ms(void) {
 }
 
 void march_panic(void *s);   /* march_runtime.c — also declared below for the record helpers */
+void march_panic_owned(void *s);   /* march_runtime.c: a fresh message the panic owns */
 
 static void vault_panic(const char *msg) {
-    march_panic(march_string_lit(msg, (int64_t)strlen(msg)));
+    march_panic_owned(march_string_lit(msg, (int64_t)strlen(msg)));
 }
 
 /* Same test as REC_PLAUSIBLE_HEAP (defined further down for the record

@@ -1,0 +1,7 @@
+0. second accept times out: accept -> Err
+   control socket reads: tcp_recv_exact: connection closed
+1. data role first: accept -> Err
+   socket reads: tcp_recv_exact: connection closed
+2. second is not data: accept -> Err
+   first socket reads: tcp_recv_exact: connection closed
+   second socket reads: tcp_recv_exact: connection closed

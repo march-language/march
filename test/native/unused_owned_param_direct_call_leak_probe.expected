@@ -1,0 +1,3 @@
+closure param, direct call: ok, no leak
+erased param, direct call: ok, no leak
+closure param, through a closure: ok, no leak

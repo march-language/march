@@ -40,7 +40,10 @@ in the excluded cluster / session / observe areas.
 ## Not bugs (not suppressed: no name narrow enough)
 
 - `try_call_err_message`: strings built by a thunk before it panics, and the
-  `unreachable` message, abandoned with the panicking frame.
+  `unreachable` message, abandoned with the panicking frame. (The message
+  itself, and any run-time-built `panic` / `todo` message, is released by the
+  catcher since 2026-12-12:
+  `specs/progress/2026-12-07-caught-panic-message-leaks.md`.)
 - `supervisor_init_arg_restart`: one init-argument string held by the respawn
   closure of a supervisor still alive at exit.
 - `actor_registry_retire`: `march_vault_keys` cells of a list `main` still
