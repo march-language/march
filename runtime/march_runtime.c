@@ -2152,13 +2152,14 @@ int64_t march_io_read_byte(void) {
 /* ── Integer math helpers ────────────────────────────────────────────────── */
 
 void march_panic(void *s);  /* defined below, under "Panic" */
+void march_panic_owned(void *s);  /* likewise: a fresh message the panic owns */
 
 /* Wraps modulo 2^64 (unsigned arithmetic: signed overflow is UB in C); the
  * compiled caller then reduces to March's 63-bit Int.  A negative exponent
  * panics with the interpreter's message. */
 int64_t march_int_pow(int64_t base, int64_t exp) {
     if (exp < 0) {
-        march_panic(march_string_lit("int_pow: negative exponent", 26));
+        march_panic_owned(march_string_lit("int_pow: negative exponent", 26));
         return 0;
     }
     uint64_t result = 1, b = (uint64_t)base;
@@ -2226,14 +2227,29 @@ static _Thread_local const char *march_panic_prefix = NULL;
 #define PANIC_PREFIX_SET(v) (march_panic_prefix = (v))
 #define PANIC_PREFIX_GET()  (march_panic_prefix)
 
+/* 1 when the message about to reach march_panic is a reference the panic
+ * owns: the argument of panic_ / todo_ (extern_owned_builtins in
+ * lib/tir/borrow.ml: the caller transfers it and, the call never returning,
+ * could not release it anyway) or unreachable_'s fresh string.  march_panic
+ * then releases it once it has no more use for it, on every path that
+ * unwinds instead of exiting.  Without this a caught panic whose message was
+ * built at run time (`panic("boom " ++ int_to_string(i))` under
+ * __try_call_val) leaked that String on every catch.  Every other caller of
+ * march_panic passes a string it still owns (or a literal) and leaves the
+ * flag clear.  Set immediately before march_panic and consumed by it, like
+ * the prefix.  march_panic_user sets it too (below). */
+static _Thread_local int march_panic_msg_owned = 0;
+
 void *march_panic_ext(void *s) {
     PANIC_PREFIX_SET("panic: ");
+    march_panic_msg_owned = 1;
     march_panic(s);
     return NULL;
 }
 
 void *march_todo_ext(void *s) {
     PANIC_PREFIX_SET("todo: ");
+    march_panic_msg_owned = 1;
     march_panic(s);
     return NULL;
 }
@@ -2242,6 +2258,17 @@ void *march_todo_ext(void *s) {
  * compiler's own assert / non-exhaustive panics. */
 void march_panic_user(void *s) {
     PANIC_PREFIX_SET("panic: ");
+    /* `panic` is unlisted in lib/tir/borrow.ml, so its argument is owned
+     * (the default for a builtin): the caller transfers a reference. */
+    march_panic_msg_owned = 1;
+    march_panic(s);
+}
+
+/* march_panic for a runtime panic whose message is a fresh string nothing
+ * else holds (march_string_lit of a C message): the panic owns it, so a
+ * catcher that handles the panic releases it (march_panic_msg_owned). */
+void march_panic_owned(void *s) {
+    march_panic_msg_owned = 1;
     march_panic(s);
 }
 
@@ -2249,7 +2276,7 @@ void march_panic_user(void *s) {
  * (eval_builtins.ml's unreachable_), with no further prefix. */
 void *march_unreachable_ext(void) {
     PANIC_PREFIX_SET(NULL);
-    march_panic(march_string_lit("unreachable: reached unreachable code", 37));
+    march_panic_owned(march_string_lit("unreachable: reached unreachable code", 37));
     return NULL;
 }
 
@@ -2956,6 +2983,10 @@ functions: ;
 
 void march_panic(void *s) {
     march_string *ms = (march_string *)s;
+    /* Whether this panic owns [ms] (see march_panic_msg_owned); consumed
+     * here so a later panic from another caller never inherits it. */
+    int msg_owned = march_panic_msg_owned;
+    march_panic_msg_owned = 0;
     void *report_file = NULL;
     int64_t report_line = 0, site_col = 0, site_end_col = 0;
     /* Diagnostics (see "Diagnostics: crash observers" above).  First: a
@@ -2994,7 +3025,9 @@ void march_panic(void *s) {
         if (k) {
             k->prefix = PANIC_PREFIX_GET();
             PANIC_PREFIX_SET(NULL);
-            k->msg = march_string_lit(ms->data, ms->len);
+            /* An owned message moves to the catcher, which releases it
+             * (march_caught_panic_message); a borrowed one is copied. */
+            k->msg = msg_owned ? (void *)ms : march_string_lit(ms->data, ms->len);
             _longjmp(k->jb, 1);
         }
     }
@@ -3007,6 +3040,7 @@ void march_panic(void *s) {
                   ? (int)ms->len : (int)sizeof(march_test_fail_buf) - 1;
         memcpy(march_test_fail_buf, ms->data, (size_t)len);
         march_test_fail_buf[len] = '\0';
+        if (msg_owned) march_decrc(ms);
         _longjmp(march_test_jmp_buf, 1);
     }
     /* Compiled actor supervision: a panic inside a supervised child's
@@ -3028,6 +3062,8 @@ void march_panic(void *s) {
         free(cur_proc->crash_message);
         cur_proc->crash_message = copy;
         cur_proc->crash_message_len = len;
+        /* The crash reason is the copy; an owned message is done with. */
+        if (msg_owned) march_decrc(ms);
         _longjmp(*cur_proc->crash_jmp, 1);
     }
     {
@@ -3071,7 +3107,7 @@ void march_panic(void *s) {
 static int64_t march_div_by_zero(const char *op) {
     char buf[64];
     int  n = snprintf(buf, sizeof buf, "%s: division by zero", op);
-    march_panic(march_string_lit(buf, (int64_t)n));
+    march_panic_owned(march_string_lit(buf, (int64_t)n));
     return 0; /* unreachable: march_panic does not return */
 }
 
@@ -3141,12 +3177,12 @@ int64_t march_checked_ifloormod(int64_t a, int64_t b) {
  * "%").  The oracle compares stdout via __try_call, so the text must match the
  * interpreter byte-for-byte. */
 int64_t march_checked_div_op(int64_t a, int64_t b) {
-    if (b == 0) { march_panic(march_string_lit("division by zero", 16)); return 0; }
+    if (b == 0) { march_panic_owned(march_string_lit("division by zero", 16)); return 0; }
     return a / b;
 }
 
 int64_t march_checked_mod_op(int64_t a, int64_t b) {
-    if (b == 0) { march_panic(march_string_lit("modulo by zero", 14)); return 0; }
+    if (b == 0) { march_panic_owned(march_string_lit("modulo by zero", 14)); return 0; }
     return a % b;
 }
 
@@ -3165,7 +3201,7 @@ void march_int_overflow(int64_t op, const char *file, int64_t line) {
     const char *m = (op >= 0 && op < 4) ? msgs[op] : msgs[0];
     if (file && line > 0)
         march_panic_site(march_string_lit(file, (int64_t)strlen(file)), line, -1, 0);
-    march_panic(march_string_lit(m, (int64_t)strlen(m)));
+    march_panic_owned(march_string_lit(m, (int64_t)strlen(m)));
     abort();  /* march_panic does not return */
 }
 
@@ -3176,7 +3212,7 @@ void march_int_overflow(int64_t op, const char *file, int64_t line) {
  * int_shr is arithmetic (sign-propagating) on both backends. */
 int64_t march_checked_shl(int64_t a, int64_t n) {
     if (n < 0 || n >= 63) {
-        march_panic(march_string_lit("int_shl: shift out of range", 27));
+        march_panic_owned(march_string_lit("int_shl: shift out of range", 27));
         return 0;
     }
     return (int64_t)((uint64_t)a << n);
@@ -3184,7 +3220,7 @@ int64_t march_checked_shl(int64_t a, int64_t n) {
 
 int64_t march_checked_shr(int64_t a, int64_t n) {
     if (n < 0 || n >= 63) {
-        march_panic(march_string_lit("int_shr: shift out of range", 27));
+        march_panic_owned(march_string_lit("int_shr: shift out of range", 27));
         return 0;
     }
     return a >> n;
@@ -4048,7 +4084,7 @@ void march_assert_fail(void *meta, void *left, void *right) {
     char *msg = tr_take(&b);
     void *s = march_string_lit(msg, (int64_t)strlen(msg));
     free(msg);
-    march_panic(s);
+    march_panic_owned(s);
 }
 
 /* ── __try_call (C: march_try_call) ─────────────────────────────────────── */
@@ -4373,7 +4409,7 @@ void *march_try_finally(void *action, void *cleanup) {
          * point it was raised (with its context and stack still there). */
         march_panic_reraise = 1;
         PANIC_PREFIX_SET(err_prefix);
-        march_panic(err_str);   /* does not return */
+        march_panic_owned(err_str);   /* does not return; a fresh copy */
     }
     return (void *)result;
 }
@@ -10020,7 +10056,7 @@ void *march_task_await_value(void *task_obj) {
     task_wait_done(task);
     /* unwrap of a cancelled task: as unwrapping any Err. */
     if (task[3] == MARCH_TASK_CANCELLED)
-        march_panic(march_string_lit("task cancelled", 14));
+        march_panic_owned(march_string_lit("task cancelled", 14));
     return (void *)(uintptr_t)task[3]; /* tagged result */
 }
 
@@ -11203,7 +11239,7 @@ static int64_t march_float_int_checked(double r, const char *op) {
     char m[64];
     snprintf(m, sizeof m, "%s: %s", op,
              r != r ? "cannot convert NaN to Int" : "value out of Int range");
-    march_panic(march_string_lit(m, (int64_t)strlen(m)));
+    march_panic_owned(march_string_lit(m, (int64_t)strlen(m)));
     abort();  /* march_panic does not return */
 }
 
@@ -11556,7 +11592,7 @@ int march_cap_set_launch_once(void *layers) {
 
 void march_cap_set_launch(void *layers) {
     if (march_cap_set_launch_once(layers))
-        march_panic(march_string_lit("cap_set_launch: the launch authority is already set", 51));
+        march_panic_owned(march_string_lit("cap_set_launch: the launch authority is already set", 51));
 }
 
 void *march_cap_save(void) {

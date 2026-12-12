@@ -1,0 +1,76 @@
+-- compile-flags: --stdlib-source (drives @[stdlib_internal] cluster plumbing; test/dune passes it, test_ir_verify.ml reads it)
+-- `ClusterConn.accept_split_auth` closes what it accepted when the peer's
+-- connections do not pair up: the first one announcing the data role, or the
+-- second one not being the same node's data connection. The dialling side
+-- probes its end: a closed peer reads as end-of-stream at once, a socket the
+-- acceptor still holds reads as a timeout.
+-- (specs/progress/2026-11-11-cluster-conn-accept-split-auth-fd-leak.md)
+mod ClusterAcceptSplitMismatchCloses do
+  needs IO
+  needs IO.Console
+  needs IO.NetConnect
+  needs IO.NetListen
+  needs IO.Spawn
+
+  pfn secret() do "test-cluster-secret" end
+  pfn id_a() do NodeIdentity.make("node-a", "pk-a", 1) end
+  pfn id_b() do NodeIdentity.make("node-b", "pk-b", 1) end
+
+  pfn dial(port : Int, role : String) : Int do
+    match tcp_connect("127.0.0.1", port) do
+      Err(e) -> panic("connect: " ++ e)
+      Ok(fd) ->
+        match NetKernel.handshake_auth(fd, id_a(), ClusterAuth.Secret(secret()), NetKernel.fresh_nonce(), role, "", 0) do
+          Ok(_) -> fd
+          Err(e) -> panic("client handshake: " ++ e)
+        end
+    end
+  end
+
+  pfn probe(fd : Int) : String do
+    let _ = tcp_set_recv_timeout(fd, 700)
+    let r = match tcp_recv_exact(fd, 1) do
+      Ok(_) -> "got data"
+      Err(e) -> e
+    end
+    tcp_close(fd)
+    r
+  end
+
+  pfn accept_result(t) : String do
+    match task_await(t) do
+      Ok(Ok(_)) -> "Ok"
+      Ok(Err(_)) -> "Err"
+      Err(_) -> "task failed"
+    end
+  end
+
+  fn main() needs IO do
+    let lfd = match tcp_listen(0) do
+      Ok(fd) -> fd
+      Err(e) -> panic("listen: " ++ e)
+    end
+    let port = match tcp_local_port(lfd) do
+      Ok(p) -> p
+      Err(e) -> panic("local_port: " ++ e)
+    end
+    -- control case: only the control connection arrives; the second accept
+    -- times out, and that path closes the first socket
+    let t0 = task_spawn(fn _ -> ClusterConn.accept_split_auth(PeerRegistry.empty(), lfd, id_b(), ClusterAuth.Secret(secret()), 500))
+    let c0 = dial(port, Handshake.role_control())
+    println("0. second accept times out: accept -> " ++ accept_result(t0))
+    println("   control socket reads: " ++ probe(c0))
+    -- the first connection announces the data role
+    let t1 = task_spawn(fn _ -> ClusterConn.accept_split_auth(PeerRegistry.empty(), lfd, id_b(), ClusterAuth.Secret(secret()), 2000))
+    let c1 = dial(port, Handshake.role_data())
+    println("1. data role first: accept -> " ++ accept_result(t1))
+    println("   socket reads: " ++ probe(c1))
+    -- control, then a second control connection instead of data
+    let t2 = task_spawn(fn _ -> ClusterConn.accept_split_auth(PeerRegistry.empty(), lfd, id_b(), ClusterAuth.Secret(secret()), 2000))
+    let c2 = dial(port, Handshake.role_control())
+    let d2 = dial(port, Handshake.role_control())
+    println("2. second is not data: accept -> " ++ accept_result(t2))
+    println("   first socket reads: " ++ probe(c2))
+    println("   second socket reads: " ++ probe(d2))
+  end
+end

@@ -31,9 +31,9 @@ fn $authlam0_main$apply$5_main($clo : Ptr(Unit), $auth_p11 : String) : () =
   let $auth_cap1 : CapAuthRef = $clo.$fv1 in
 dec_rc $clo;
 let $auth_saved12 : CapAuthRef = cap_enter($auth_cap1) in
-let $auth_result13 : () = let $rc_156 : () = say($auth_p11) in
+let $auth_result13 : () = let $rc_171 : () = say($auth_p11) in
 dec_rc $auth_p11;
-$rc_156 in
+$rc_171 in
 let $auth_unit14 : Unit = cap_restore($auth_saved12) in
 $auth_result13
 
@@ -113,12 +113,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_153 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_168 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_153 in
-let $rc_152 : '_ = ++("methods=", $t14) in
+$rc_168 in
+let $rc_167 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_152 in
+$rc_167 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -132,18 +132,18 @@ alloc Err($t23)
 
 ## $lam0__top$apply$0_main
 fn $lam0__top$apply$0_main($clo : Ptr(Unit), s : String) : () =
-  let $rc_154 : () = println(s) in
+  let $rc_169 : () = println(s) in
 dec_rc s;
-$rc_154
+$rc_169
 
 ## $lam0_main$apply$1_main
 fn $lam0_main$apply$1_main($clo : Ptr(Unit), s : String) : () =
   let $auth_cap1 : CapAuthRef = $clo.$fv1 in
 dec_rc $clo;
 let $auth_saved2 : CapAuthRef = cap_enter($auth_cap1) in
-let $auth_result3 : () = let $rc_155 : () = println(s) in
+let $auth_result3 : () = let $rc_170 : () = println(s) in
 dec_rc s;
-$rc_155 in
+$rc_170 in
 let $auth_unit4 : Unit = cap_restore($auth_saved2) in
 $auth_result3
 

@@ -574,9 +574,9 @@ mod Tls do
   a second request (a CR, LF, space, or a path byte outside RFC 3986 that was
   not percent-encoded) gives `TlsWriteError(reason)` before connecting.
 
-  The response is a single `read` of at most 1 MiB, so a response spanning
-  several TLS records may come back truncated; use `HttpTransport.request`
-  for a complete, parsed response. No read timeout is set.
+  The response is read until the server closes the connection, up to 1 MiB;
+  a longer one gives `TlsReadError("response exceeds 1048576 bytes")`. Use
+  `HttpTransport.request` for a parsed response. No read timeout is set.
 
   ## Examples
 
@@ -620,7 +620,7 @@ mod Tls do
           Ok(conn) ->
             let r = match write(conn, req) do
               Err(e) -> Err(e)
-              Ok(_) -> read(conn, 1048576)
+              Ok(_) -> read_to_close(conn, "", 1048576)
             end
             close(conn)
             r
@@ -628,6 +628,21 @@ mod Tls do
       end
       ctx_free(ctx)
       result
+    end
+  end
+
+  -- Read [conn] until the peer closes it (`read` gives ""), at most
+  -- [remaining] more bytes. One `read` returns at most one TLS record, so a
+  -- single read truncates any response that spans several.
+  pfn read_to_close(conn, received, remaining) do
+    if remaining <= 0 do
+      Err(TlsReadError("response exceeds 1048576 bytes"))
+    else
+      match read(conn, remaining) do
+      Err(e) -> Err(e)
+      Ok("") -> Ok(received)
+      Ok(chunk) -> read_to_close(conn, received ++ chunk, remaining - string_byte_length(chunk))
+      end
     end
   end
 
