@@ -4,6 +4,9 @@ page flat: true
 <ul title="r&lt;"><i>a&amp;</i><ul title="b"><i>c</i></ul></ul>
 <b><b>||
 big: 3505 bytes, ends ><td>299</td></table>
+<html><title>T&lt;</title><nav><li><a href="/">/</a></li><li class="on"><a href="/a">/a</a></li><li><a href="/b">/b</a></li></nav><main><ul><b>x</b><span class="tag">x</span><b>y</b><span class="tag">y</span></ul><p>T&lt;</p></main></html>
+lowered flat: true
+<html><title></title><nav><li><a href="/">/</a></li><li class="on"><a href="/a">/a</a></li><li><a href="/b">/b</a></li></nav><main><ul></ul><p>none</p></main></html>
 swapped:
   render a
   render b

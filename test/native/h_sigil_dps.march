@@ -128,6 +128,25 @@ mod Main do
     ~H"""<p>${b}${a}${loud("last")}</p>"""
   end
 
+  -- the shape `forge bastion.lower` emits: fragments let-bound before
+  -- their template, an if over templates, a let block, the layout as tail
+  pfn lowered(items : List(String), title : String) : IOList do
+    let f1 = do
+      let f2 = IOList.from_list(List.map(items, fn it -> do
+        let f3 = tag(it)
+        ~H"""<b>${it}</b>${f3}"""
+      end))
+      let f4 = if title == "" do
+        ~H"""<p>none</p>"""
+      else
+        let up = String.to_uppercase(title)
+        ~H"""<p>${up}</p>"""
+      end
+      ~H"""<ul>${f2}</ul>${f4}"""
+    end
+    layout(title, f1)
+  end
+
   pfn is_flat(x : IOList) : Bool do
     match x do
     Str(_) -> true
@@ -146,6 +165,10 @@ mod Main do
     let b = IOList.to_string(big(300))
     println("big: " ++ int_to_string(String.byte_size(b)) ++ " bytes, ends "
             ++ String.slice(b, String.byte_size(b) - 21, 21))
+    let lw = lowered(["x", "y"], "T<")
+    println(IOList.to_string(lw))
+    println("lowered flat: " ++ bool_to_string(is_flat(lw)))
+    println(IOList.to_string(lowered([], "")))
     println("swapped:")
     println(IOList.to_string(swapped()))
     println("mixed:")
