@@ -295,6 +295,13 @@ git log is authoritative for exact commits.
   connection was not its control connection, or its second was not the same node's data
   connection, the acceptor returned `Err` but kept one or two authenticated sockets open for
   the life of the process. Test: `test/native/cluster_accept_split_mismatch_closes.march`.
+- **`hash` works on `--target js`.** `hash` on an `Int`, `Float`, `String` or `Bool` had
+  no JavaScript implementation, so any program using `Hamt` or another `Hash`-keyed
+  structure failed to build for the browser. The JS target now runs the native algorithms
+  exactly and folds the 62-bit result into its exact Int range (bits 53 and up XORed into
+  the low 53). Native and interpreted hashes are unchanged; a JS hash equals them only
+  below 2^53, which matters only if a hash is stored or sent between engines.
+
 - **The `char_*` builtins read the first byte of their argument on every engine.** The
   interpreter used to stop with "expected single-char string" on an argument that was
   not exactly one byte (`"é"`, `"12"`, `""`) where compiled code answered, and

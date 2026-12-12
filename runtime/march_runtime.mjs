@@ -775,6 +775,57 @@ export function march_compare_float(x, y) {
   return x < y ? -1 : x > y ? 1 : 0;
 }
 
+/* ── hash on primitives ──────────────────────────────────────────────
+ * The C runtime's algorithms (march_hash_int: the splitmix64 finalizer;
+ * march_hash_float: the same over the IEEE bits; march_hash_string: FNV-1a
+ * 64 over the UTF-8 bytes), computed exactly in BigInt with the same 62-bit
+ * mask.  A 62-bit value is not a JS-target Int (exact only within
+ * ±(2^53 - 1)), so the result is then FOLDED: the bits above 53 are XORed
+ * into the low 53 and the rest dropped, giving a value in [0, 2^53 - 1].  A
+ * native hash below 2^53 comes out unchanged; any other JS hash differs from
+ * the native and interpreted one, which matters only when a hash is stored
+ * or sent between engines (owner decision 2026-11-23,
+ * specs/progress/2026-11-16-js-target-hash-builtins-missing.md). */
+const __HASH_MASK62 = (1n << 62n) - 1n;
+const __HASH_MASK53 = (1n << 53n) - 1n;
+const __HASH_MASK64 = (1n << 64n) - 1n;
+
+function __hash_fold(h) {
+  return Number((h ^ (h >> 53n)) & __HASH_MASK53);
+}
+
+function __hash_mix64(v) {
+  v = (v ^ (v >> 30n)) * 0xbf58476d1ce4e5b9n & __HASH_MASK64;
+  v = (v ^ (v >> 27n)) * 0x94d049bb133111ebn & __HASH_MASK64;
+  v = v ^ (v >> 31n);
+  return v & __HASH_MASK62;
+}
+
+export function march_hash_int(x) {
+  return __hash_fold(__hash_mix64(BigInt.asUintN(64, BigInt(x))));
+}
+
+const __hash_f64 = new DataView(new ArrayBuffer(8));
+export function march_hash_float(x) {
+  __hash_f64.setFloat64(0, x);
+  return __hash_fold(__hash_mix64(__hash_f64.getBigUint64(0)));
+}
+
+export function march_hash_string(s) {
+  let h = 14695981039346656037n;
+  const v = march_byte_view(s);
+  const n = v ? v.length : s.length;
+  for (let i = 0; i < n; i++) {
+    let b;
+    if (v) b = v[i];
+    else { const c = s.charCodeAt(i); b = c < 0x80 ? c : c - MARCH_RAW_BASE; }
+    h = ((h ^ BigInt(b)) * 1099511628211n) & __HASH_MASK64;
+  }
+  return __hash_fold(h & __HASH_MASK62);
+}
+
+export function march_hash_bool(b) { return b ? 1 : 0; }
+
 /** int_wrapping_add/sub/mul: modulo-2^63 arithmetic, for hashes and
  * checksums. Exact within ±(2^53 - 1); a wrapped result outside it throws a
  * RangeError like the other checked Int builtins. */

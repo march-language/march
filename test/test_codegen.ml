@@ -16265,6 +16265,40 @@ end
   check_three_engines ~name:"char_* first byte" ~what:"prints the first-byte table"
     (fun out -> String.trim out = expected) outs
 
+(** `hash` on the primitives pins its values: the interpreter and native
+    code print the C runtime's 62-bit hashes, and `--target js` (which had no
+    `march_hash_*` at all, so every `Hamt` failed to build) prints the same
+    hash folded into [0, 2^53 - 1] (bits 53 and up XORed into the low 53).
+    Small hashes (0, 1) are unchanged by the fold
+    (specs/progress/2026-11-16-js-target-hash-builtins-missing.md). *)
+let test_hash_primitives_pinned () =
+  let src =
+    "mod Main do\n\
+    \  needs IO.Console\n\
+    \  fn main() needs IO.Console do\n\
+    \    println(int_to_string(hash(7)))\n\
+    \    println(int_to_string(hash(0)))\n\
+    \    println(int_to_string(hash(-1)))\n\
+    \    println(int_to_string(hash(1.5)))\n\
+    \    println(int_to_string(hash(\"\")))\n\
+    \    println(int_to_string(hash(\"hello\")))\n\
+    \    println(int_to_string(hash(\"\xc3\xa9\")))\n\
+    \    println(int_to_string(hash(true)))\n\
+    \    println(int_to_string(hash(false)))\n\
+    \  end\n\
+     end\n" in
+  let native =
+    "1346066267577507604\n0\n3805636230021627259\n2822421971733460072\n\
+     860922984064492325\n2607821981565500683\n775207407765167617\n1\n0\nEXIT:0" in
+  let folded =
+    "3993578621099905\n0\n4598144520928477\n3168604999529809\n\
+     5239054864098170\n4741396945353770\n588271857442391\n1\n0\nEXIT:0" in
+  let (interp, compiled, js) = three_engine_outputs ~name:"march_hash_pinned" src in
+  check_three_engines ~name:"hash pinned" ~what:"prints the native hashes"
+    (fun out -> String.trim out = native) (interp, compiled, None);
+  check_three_engines ~name:"hash pinned" ~what:"prints the folded hashes"
+    (fun out -> String.trim out = folded) (folded, None, js)
+
 (** `--target js` runs the documented SUBSET of `Int` (owner decision
     2026-10-11, specs/progress/2026-09-30-js-backend-int-63-bit-semantics.md;
     specs/lang/type-system.md, "Int on the JavaScript target"): an `Int` is a
@@ -23299,6 +23333,8 @@ let codegen_suites =
             test_bytes_from_list_out_of_range_panics;
           Alcotest.test_case "char_* builtins read the first byte (interp, compiled, JS)" `Quick
             test_char_builtins_first_byte;
+          Alcotest.test_case "hash on primitives: native values, JS folded to 53 bits" `Quick
+            test_hash_primitives_pinned;
           Alcotest.test_case "--target js Float literals are native's double, bit for bit (#1169)" `Quick
             test_js_float_literal_bits;
           Alcotest.test_case "a NaN prints \"nan\" whatever its sign bit (interp = compiled)" `Quick
