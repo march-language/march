@@ -295,6 +295,12 @@ git log is authoritative for exact commits.
   connection was not its control connection, or its second was not the same node's data
   connection, the acceptor returned `Err` but kept one or two authenticated sockets open for
   the life of the process. Test: `test/native/cluster_accept_split_mismatch_closes.march`.
+- **A nested module's record no longer replaces the enclosing module's record of the same
+  name.** After `mod B do type Info = { s : String } end`, a bare `Info` in the enclosing
+  module meant B's record for the rest of that module, so its own `Info` values failed
+  with "expected `Info` but got `Info`". The enclosing module's `Info` keeps its name;
+  B's is `B.Info`.
+
 - **`on_stop` no longer runs in the interpreter when the stop interrupts a handler
   blocked in `receive()`**, matching compiled code, which never ran it there. Such a
   handler is abandoned where it stands and the actor dies Normal without `on_stop`: the
