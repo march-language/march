@@ -735,10 +735,11 @@ mod Http do
   `Unit` body and no headers.
 
   The URL is split into host, optional `:port`, path (default `"/"`) and the raw
-  query after `?`. Nothing is percent-decoded and nothing past the split is
-  validated: a `#fragment` stays part of the path or query, `user:pass@` is not
-  recognised, and an IPv6 literal (`[::1]`) is not supported. The port must be an
-  integer but is not range-checked.
+  query after `?`. The host ends at the first `/` or `?`, so `http://h?x=1` has
+  host `h`, path `/` and query `x=1`. A `#fragment` is dropped: it is never
+  sent to a server. Nothing is percent-decoded and nothing past the split is
+  validated: `user:pass@` is not recognised, and an IPv6 literal (`[::1]`) is
+  not supported. The port must be an integer but is not range-checked.
 
   Errors: `InvalidScheme` for any other scheme, `MissingHost` for an empty host,
   `InvalidPort` for a non-numeric port.
@@ -749,6 +750,8 @@ mod Http do
       "api.example.com"
       march> match Http.parse_url("https://api.example.com:8443/v1/users?page=2") do Ok(r) -> Http.query(r) == Some("page=2") | Err(_) -> false end
       true
+      march> match Http.parse_url("http://example.com?q=1#top") do Ok(r) -> (Http.host(r), Http.path(r), Http.query(r)) | Err(_) -> ("", "", None) end
+      ("example.com", "/", Some("q=1"))
       march> Http.parse_url("ftp://example.com") == Err(InvalidScheme("ftp://example.com"))
       true
   """
@@ -760,14 +763,29 @@ mod Http do
     else do
       let url_scheme = if has_https do SchemeHttps else SchemeHttp end
       let prefix_len = if has_https do 8 else 7 end
-      let rest = string_slice(url, prefix_len, string_byte_length(url) - prefix_len)
-      let path_idx = string_index_of(rest, "/")
-      let host_part = match path_idx do
+      let after_scheme = string_slice(url, prefix_len, string_byte_length(url) - prefix_len)
+      -- The fragment is never sent to the server: drop it first.
+      let rest = match string_index_of(after_scheme, "#") do
+        Some(i) -> string_slice(after_scheme, 0, i)
+        None -> after_scheme
+        end
+      -- The authority ends at the first `/` or `?` (RFC 3986 3.2), so a URL
+      -- with a query and no path, `http://h?x=1`, has host `h` and path `/`.
+      let auth_end = match (string_index_of(rest, "/"), string_index_of(rest, "?")) do
+        (Some(i), Some(j)) -> if i < j do Some(i) else Some(j) end
+        (Some(i), None) -> Some(i)
+        (None, Some(j)) -> Some(j)
+        (None, None) -> None
+        end
+      let host_part = match auth_end do
         Some(i) -> string_slice(rest, 0, i)
         None -> rest
         end
-      let path_and_query = match path_idx do
-        Some(i) -> string_slice(rest, i, string_byte_length(rest) - i)
+      let path_and_query = match auth_end do
+        Some(i) -> do
+          let tail = string_slice(rest, i, string_byte_length(rest) - i)
+          if string_starts_with(tail, "/") do tail else "/" ++ tail end
+        end
         None -> "/"
         end
       let query_idx = string_index_of(path_and_query, "?")

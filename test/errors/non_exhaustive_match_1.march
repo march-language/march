@@ -1,0 +1,20 @@
+-- HttpClient.TransportError mirrors HttpTransport.TransportError, and
+-- HttpClient.with_connection on an https:// URL answers
+-- HttpTransportError(SchemeNotSupported(..)). The mirror used to lack that
+-- constructor, so this match was accepted as total and panicked at run time.
+-- It must be reported as missing SchemeNotSupported.
+-- (specs/progress/2026-11-11-http-client-transport-error-mirror-missing-ctor.md)
+-- EXPECT-ERROR: missing case: SchemeNotSupported
+mod A do
+  fn name(e : HttpClient.TransportError) : String do
+    match e do
+      HttpClient.ConnectionRefused(m) -> "ConnectionRefused " ++ m
+      HttpClient.ConnTimeout(m) -> "ConnTimeout " ++ m
+      HttpClient.SendError(m) -> "SendError " ++ m
+      HttpClient.RecvError(m) -> "RecvError " ++ m
+      HttpClient.ConnParseError(m) -> "ConnParseError " ++ m
+      HttpClient.Closed -> "Closed"
+      HttpClient.Refused(m) -> "Refused " ++ m
+    end
+  end
+end
