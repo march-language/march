@@ -1864,6 +1864,7 @@ let stdlib_e_allowed = [
   ("session_node.march", "accept_all", "each round removes the accepted role from `expected`");
   ("session_node.march", "await_answer", "bounded by the `budget` Vault, lowered every poll");
   ("session_node.march", "fill_roles", "retries bounded by the `budget` Vault; otherwise recurses on the rest of `roles`");
+  ("tls.march", "read_to_close", "bounded by `remaining`, which every non-empty chunk lowers (as tls_recv_all)");
   ("topology.march", "drain_wait", "bounded by the `hard_ms` deadline, which exits the process");
   ("topology.march", "watchdog", "bounded by the `limit` deadline");
 ]

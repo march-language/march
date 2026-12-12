@@ -1570,6 +1570,7 @@ let infer_module ?(k_table : Kind.table option) (m : Tir.tir_module) : borrow_ma
   let init =
     List.fold_left (fun acc fn ->
       let n = List.length fn.Tir.fn_params in
+      let free = lazy (Dce.free_vars fn.Tir.fn_body) in
       let modes = Array.init n (fun i ->
         (* Param 0 of an apply function is [$clo], and it is OWNED by the
            callee per the closure-apply ABI — pinned here rather than left to
@@ -1626,6 +1627,20 @@ let infer_module ?(k_table : Kind.table option) (m : Tir.tir_module) : borrow_ma
              && Tir_names.is_actor_dispatch_fn fn.Tir.fn_name
              && String.equal (List.nth fn.Tir.fn_params i).Tir.v_name "$msg"
         then false
+        (* A parameter the body never mentions is borrowed, whatever its
+           type: the callee neither reads nor releases it, so the caller
+           keeps its reference and releases it as for any borrowed argument.
+           [Kind.borrowable_of] says owned for a closure ([TFn]) or an erased
+           ([TVar]) parameter, and outside an apply fn nothing drops an owned
+           parameter that has no use to hang the release on
+           ([Perceus.insert_dead_apply_param_drops] is apply-fn only), so a
+           direct call leaked the argument once per call
+           (specs/progress/2026-10-12-unused-owned-closure-param-leak.md).
+           The fixpoint never flips it back: with no use there is no owning
+           use.  [Clo_flags] reads this map, so a [$clo_wrap] trampoline
+           releases the argument after forwarding, as before. *)
+        else if not (Dce.StringSet.mem (List.nth fn.Tir.fn_params i).Tir.v_name
+                       (Lazy.force free)) then true
         else Kind.borrowable_of k_table (List.nth fn.Tir.fn_params i).Tir.v_ty
       ) in
       StringMap.add fn.Tir.fn_name modes acc

@@ -1,0 +1,70 @@
+-- `HttpClient.with_connection` makes `max_retries + 1` attempts when every
+-- attempt fails, as `HttpClient.get` does. Each reconnect used to take two
+-- from the budget (one in `transport_keepalive`, one in
+-- `reconnect_and_retry`) on a budget of `max_retries + 1`, so
+-- `with_retry(c, 0, _)` still retried once and `with_retry(c, 6, _)` made 5
+-- attempts. The server here accepts each connection and closes it without
+-- answering, and counts the connections.
+-- (specs/progress/2026-11-11-http-client-keepalive-retry-count-and-fd-leak.md)
+mod HttpKeepaliveRetryCount do
+  needs IO
+  needs IO.Console
+  needs IO.NetConnect
+  needs IO.NetListen
+  needs IO.Spawn
+
+  -- Accept and drop connections until none arrives for 500 ms.
+  pfn drop_all(l, n : Int) : Int do
+    match Socket.accept_timeout(l, 500) do
+      Ok(s) ->
+        let _ = Socket.close(s)
+        drop_all(l, n + 1)
+      Err(_) -> n
+    end
+  end
+
+  pfn attempts(l, port : Int, retries : Int) : String do
+    let t = match Task.async(fn -> drop_all(l, 0)) do
+      Ok(t) -> t
+      Err(_) -> panic("spawn")
+    end
+    let url = "http://127.0.0.1:" ++ int_to_string(port)
+    let client = HttpClient.with_retry(HttpClient.new_client(), retries, 0)
+    let r = HttpClient.with_connection(client, url, fn do_request ->
+      match Http.get(url ++ "/drop") do
+        Ok(req) ->
+          match do_request(Http.set_body(req, "")) do
+            Ok(_) -> "answered"
+            Err(_) -> "failed"
+          end
+        Err(_) -> "bad url"
+      end)
+    let outcome = match r do
+      Ok(s) -> s
+      Err(_) -> "no connection"
+    end
+    let n = match Task.await(t) do
+      Ok(k) -> k
+      Err(_) -> 0 - 1
+    end
+    "with_retry(" ++ int_to_string(retries) ++ "): " ++ outcome ++ " after "
+      ++ int_to_string(n) ++ " connection(s)"
+  end
+
+  fn main() needs IO do
+    match Socket.listen(0) do
+      Ok(Ok(l)) ->
+        let port = match Socket.local_port(l) do
+          Ok(p) -> p
+          Err(_) -> panic("local_port")
+        end
+        println(attempts(l, port, 0))
+        println(attempts(l, port, 1))
+        println(attempts(l, port, 2))
+        println(attempts(l, port, 4))
+        let _ = Socket.close_listener(l)
+        ()
+      _ -> panic("listen")
+    end
+  end
+end

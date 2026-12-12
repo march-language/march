@@ -10433,6 +10433,42 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/cluster_accept_silent_peer.expected native_cluster_accept_silent_peer.out)))
 
+; ── accept_split_auth closes both sockets when the connections do not pair up ──
+(rule
+ (targets native_cluster_accept_split_mismatch_closes native_cluster_accept_split_mismatch_closes.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/cluster_accept_split_mismatch_closes.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --stdlib-source -o native_cluster_accept_split_mismatch_closes
+        native/cluster_accept_split_mismatch_closes.march)
+   (with-stdout-to native_cluster_accept_split_mismatch_closes.out
+        (system "./native_cluster_accept_split_mismatch_closes")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/cluster_accept_split_mismatch_closes.expected native_cluster_accept_split_mismatch_closes.out)))
+
+; ── HttpClient.with_connection makes max_retries + 1 attempts ──
+(rule
+ (targets native_http_keepalive_retry_count native_http_keepalive_retry_count.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/http_keepalive_retry_count.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_http_keepalive_retry_count
+        native/http_keepalive_retry_count.march)
+   (with-stdout-to native_http_keepalive_retry_count.out
+        (system "./native_http_keepalive_retry_count")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/http_keepalive_retry_count.expected native_http_keepalive_retry_count.out)))
+
 ; ── A cross-node monitor end to end: MONITOR_REQ registers through
 ; dist_monitor_register, the death path fires MONITOR_FIRE, one Down ──
 (rule
@@ -11592,6 +11628,67 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/nested_float_pattern_leak_probe.expected native_nested_float_pattern_leak_probe.out)))
+
+; ── Leak guard: a caught panic released its message. march_panic copied a
+; run-time-built message for the catcher and nothing released the original
+; the panic owned (panic / todo arguments, the runtime's own fresh strings),
+; one String per catch (two through try_finally).
+(rule
+ (targets native_caught_panic_message_leak_probe native_caught_panic_message_leak_probe.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/caught_panic_message_leak_probe.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_caught_panic_message_leak_probe
+        native/caught_panic_message_leak_probe.march)
+   (with-stdout-to native_caught_panic_message_leak_probe.out
+        (system "./native_caught_panic_message_leak_probe")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/caught_panic_message_leak_probe.expected native_caught_panic_message_leak_probe.out)))
+
+; ── Leak guard: a named fn's parameter its body never mentions (a closure or
+; an erased value), called directly: owned and never dropped, it leaked once
+; per call. Borrow inference now marks it borrowed, so the caller releases it.
+(rule
+ (targets native_unused_owned_param_direct_call_leak_probe native_unused_owned_param_direct_call_leak_probe.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/unused_owned_param_direct_call_leak_probe.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_unused_owned_param_direct_call_leak_probe
+        native/unused_owned_param_direct_call_leak_probe.march)
+   (with-stdout-to native_unused_owned_param_direct_call_leak_probe.out
+        (system "./native_unused_owned_param_direct_call_leak_probe")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/unused_owned_param_direct_call_leak_probe.expected native_unused_owned_param_direct_call_leak_probe.out)))
+
+; ── Leak guard: an owned parameter handed over in one arm of a statement-
+; position match and only read in another was never released on the reading
+; arm (Perceus's parameter-drop pass did not push into an ESeq's first half).
+(rule
+ (targets native_seq_case_param_drop_leak_probe native_seq_case_param_drop_leak_probe.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/seq_case_param_drop_leak_probe.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_seq_case_param_drop_leak_probe
+        native/seq_case_param_drop_leak_probe.march)
+   (with-stdout-to native_seq_case_param_drop_leak_probe.out
+        (system "./native_seq_case_param_drop_leak_probe")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/seq_case_param_drop_leak_probe.expected native_seq_case_param_drop_leak_probe.out)))
 
 ; ── Leak guard: a generic NAMED fn called through a closure that ignores a
 ; parameter (`pfn ksnd(_p, x) do x end` as a Float -> Float -> Float, or over
