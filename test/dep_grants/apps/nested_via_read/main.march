@@ -1,0 +1,7 @@
+mod Main do
+  needs IO.Console, IO.FileRead
+
+  fn main() do
+    println(to_string(Na.via_read()))
+  end
+end

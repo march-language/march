@@ -1,0 +1,34 @@
+-- Nested grants: the package `nest_a`'s own forge.toml grants (an edge
+-- nest_a -> nest_b).  `read_it` reads a file, `say` prints, and `Disk`'s
+-- `Probe` impl reads a file, reached only through the method.
+mod Nb do
+  needs IO.FileRead, IO.Console
+
+  type Disk = Disk
+
+  interface Probe(a) do
+    fn probe : a -> Bool
+  end
+
+  impl Probe(Disk) do
+    fn probe(_d) do
+      match File.exists("/etc/hosts") do
+      Ok(b) -> b
+      Err(_) -> false
+      end
+    end
+  end
+
+  fn disk() do Disk end
+
+  fn read_it() : Bool do
+    match File.exists("/etc/hosts") do
+    Ok(b) -> b
+    Err(_) -> false
+    end
+  end
+
+  fn say(msg : String) do
+    println(msg)
+  end
+end

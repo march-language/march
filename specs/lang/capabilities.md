@@ -1322,9 +1322,22 @@ get no grant frame yet; they are pure today
 that dependency's grant while it is called from there, whether or not it has a grant of its
 own. If the project grants it too, both limits hold, and a refusal names the innermost one
 that refused. Called directly from the app, it is limited only by its own grant (if any).
-Only the root project's `forge.toml` grants: a `grant` written in a dependency's own
-manifest is not applied, and `forge audit` lists it as `not applied`
-(`specs/todos/2026-11-22-ocap-nested-manifest-grants.md`).
+
+**Nested grants.** A `grant` written in a dependency's own `forge.toml` applies too, to that
+dependency's calls only. If package A's manifest says `b = { ..., grant = ['IO.FileRead("/srv")'] }`,
+then code of B reached from A runs under A's grant to B, and the compiler checks every
+function of A (called by your program or not) against it: anything A's code reaches in B that
+needs more is `dep_grant_exceeded`, at A's manifest line ("`b` is granted
+`IO.FileRead("/srv")` by `a`, but ..."). Your program's own calls into B are not limited by
+A's grant, which you never agreed to. A function of B that A takes as a value, or calls from a
+lambda A makes, keeps A's grant wherever it is later called, and so does a function value
+held by a module-level `let` of B that A reads. A call through an interface method gets no
+run-time wrapper, so where A's code reaches B's impls only that way, a grant with a scope
+(`IO.FileRead("/srv")`) cannot be held there: that is `dep_grant_exceeded` too, even when
+the capability's kind is granted. A run-time refusal names both
+packages: `refused by the grant to package b (granted by a) (...)`. When the root project
+grants B as well, both limits hold on A's calls. The grant applies to the copy of B the build
+loads; if A's manifest names a dependency that is not installed, forge stops with an error.
 
 **Callbacks and returned values.** A function value the app passes into a granted
 dependency was made by the app, so it runs with the app's authority, as any function value
@@ -1360,14 +1373,19 @@ rebuilds what it affects.
 
 Without forge, pass the file yourself with `--dep-grants FILE` (or `MARCH_DEP_GRANTS=FILE`;
 the flag wins). It works for `march FILE`, `--check`, `--compile`, `--jit`, `march repl`,
-`march test` and `march dap`. The format is UTF-8 text, one package per line, four
-tab-separated fields; a line starting with `#` is a comment:
+`march test` and `march dap`. The format is UTF-8 text, one grant per line; a line starting
+with `#` is a comment. A root project grant has four tab-separated fields; a nested grant has
+six, the last two naming the granting package and its library root:
 
 ```
 <package>	<library root, absolute>	<manifest>:<line>	<scope text>
 reader	/home/me/app/deps/reader/lib	/home/me/app/forge.toml:11	IO.FileRead("/srv/data")
 pure	/home/me/pure/lib	/home/me/app/forge.toml:12	()
+<package>	<library root>	<manifest>:<line>	<scope text>	<granting package>	<its library root>
+b	/home/me/app/deps/b/lib	/home/me/app/deps/a/forge.toml:4	IO.FileRead("/srv")	a	/home/me/app/deps/a/lib
 ```
+
+A package may not grant itself, and one package may grant another at most once.
 
 The scope text is the grant's strings joined with `", "`, and `()` means `grant = []`. The
 library root must be one of the `MARCH_LIB_PATH` directories or a parent of some of them.

@@ -1,0 +1,9 @@
+-- Nested grants: the package whose own forge.toml grants `nest_b`.  Its
+-- calls into `Nb` run under that grant; the app's own calls do not.
+mod Na do
+  needs IO.FileRead, IO.Console
+
+  fn via_read() : Bool do Nb.read_it() end
+
+  fn via_say() do Nb.say("from na") end
+end

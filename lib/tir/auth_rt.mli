@@ -51,6 +51,15 @@ val restricts :
 val grants :
   Tir.tir_module -> tbl:(string, Lower_state.fn_grant) Hashtbl.t -> Tir.tir_module * bool
 
+(** [edges m]: nested grants.  A call written in package A of package B's
+    fn, or a B fn taken there as a value, goes through a per-edge wrapper
+    [Tir_names.edge_wrapper_name f i] that enters A's grant for B (layer
+    [Authority.grant_layer("<B> (granted by <A>)", text)]), unless the type
+    checker proved the callee within it and the grant is unscoped.  Runs
+    after [grants], before [captures]; the bool is whether it added a
+    frame.  Physically [m] without nested grants. *)
+val edges : Tir.tir_module -> Tir.tir_module * bool
+
 (** [captures m ~has_frames ~repl]: a function value runs under the
     authority it was made under, not its caller's (design §5).  Runs right
     after [grants], with [has_frames] true when [frames], [restricts] or

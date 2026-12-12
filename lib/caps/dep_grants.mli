@@ -29,6 +29,24 @@ type grant = {
   g_scoped : bool;  (** whether any entry carries a scope *)
 }
 
+(** A nested grant: package A's own [forge.toml] grants its dependency B.
+    A six-field line of the grants file,
+    {v <B name>\t<B root>\t<A manifest>:<line>\t<scope text>\t<A name>\t<A root> v}
+    Both roots are stored as real paths.  It limits B's code when called
+    from code written in A (an edge A -> B). *)
+type edge = {
+  e_index : int;  (** position among the file's edges, from 0 *)
+  e_granter : string;  (** A's name, as forge knows it *)
+  e_granter_root : string;  (** A's library root, real path *)
+  e_pkg : string;  (** B's name, as A's forge.toml writes it *)
+  e_root : string;  (** B's library root, as A resolves it, real path *)
+  e_manifest : string;  (** A's [forge.toml] *)
+  e_line : int;  (** 1-based line of B's entry in it *)
+  e_text : string;  (** canonical scope text, ["()"] for none *)
+  e_entries : (March_ast.Ast.name list * string option) list;
+  e_scoped : bool;
+}
+
 val env_var : string
 (** ["MARCH_DEP_GRANTS"]. *)
 
@@ -38,6 +56,11 @@ val load : ?flag:string -> unit -> (grant list, string * int option) result
     message and the 1-based line of the grants file it is about ([None] when
     the file itself cannot be read).  Does not change [active]. *)
 
+val load_file :
+  ?flag:string -> unit -> (grant list * edge list, string * int option) result
+(** As {!load}, with the nested grants (six-field lines) too.  The same
+    (A root, B root) listed twice is an error. *)
+
 val parse_scope_text :
   string -> ((March_ast.Ast.name list * string option) list, string) result
 (** Parse a grant's scope text with the real parser, as the body of
@@ -45,9 +68,36 @@ val parse_scope_text :
     `needs` line is accepted.  ["()"] is [Ok []].  The entries' scopes are
     not judged here: the type checker runs [validate_cap_scopes] on them. *)
 
-val set_active : grant list -> unit
-(** Install the grants for this compilation.  Clears the membership memo and
-    [proven]. *)
+val set_active : ?edges:edge list -> grant list -> unit
+(** Install the grants (and nested grants, default none) for this
+    compilation.  Clears the membership memos, [proven] and [edge_proven]. *)
+
+val edges : unit -> edge list
+(** The installed nested grants, in file order ([e_index] is the position). *)
+
+val edge_of : granter_root:string -> callee_root:string -> edge option
+(** The nested grant A (at [granter_root]) wrote for B (at [callee_root]). *)
+
+val owner_of_file : string -> string option
+(** The library root (real path) of the package containing [file], among
+    every granted root and both roots of every edge: the longest containing
+    root, decided by the same real-path / spelled-location agreement rule as
+    {!package_of_file}; a disagreement is recorded in {!owner_conflicts}.
+    Always [None] when no edges are active. *)
+
+type owner_conflict = {
+  o_file : string;
+  o_real : string;
+  o_logical : string option;  (** the root its spelled location is in *)
+  o_resolved : string option;  (** the root its real path is in *)
+}
+
+val owner_conflicts : unit -> owner_conflict list
+
+val edge_proven : (int * string, unit) Hashtbl.t
+(** (edge index, checker key) for every B function whose transitive
+    capabilities the type checker proved within the edge's grant (the same
+    rule as {!proven}).  An edge wrapper is left out for these. *)
 
 val active : unit -> grant list
 (** The installed grants; [[]] means no grants (every pass is the identity). *)
@@ -87,8 +137,9 @@ val conflicts : unit -> conflict list
     [dep_grant_invalid]. *)
 
 val digest : unit -> string option
-(** A hex digest of the active grants, for cache keys; [None] when no grants
-    are active. *)
+(** A hex digest of the active grants and edges, for cache keys; [None] when
+    there are neither.  With no edges it is the digest of the grants alone,
+    as before edges existed. *)
 
 val proven : (string, unit) Hashtbl.t
 (** Granted-package functions whose transitive capability row the type

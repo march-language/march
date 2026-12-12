@@ -1,0 +1,12 @@
+-- Nested grants: the package whose own forge.toml grants `nest_b`.
+mod Na do
+  needs IO.FileRead
+
+  fn reads(p : String) : String do Nb.read_path(p) end
+
+  fn taken() do Nb.read_path end
+
+  fn via_let(p : String) : String do Nb.reader(p) end
+
+  fn let_val() do Nb.reader end
+end

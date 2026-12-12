@@ -245,6 +245,25 @@ type fn_grant = {
     without a grants file.  Reset per [lower_module], with [fn_needs_tbl]. *)
 let fn_grant_tbl : (string, fn_grant) Hashtbl.t = Hashtbl.create 8
 
+(** Final TIR fn name -> (library root of the package it is written in,
+    the type checker's capability key), for [Auth_rt.edges] (nested
+    grants): every fn [note_fn_grant] sees whose file lies in a package a
+    grant or a nested grant names.  Empty without nested grants.  Reset per
+    [lower_module], with [fn_grant_tbl]. *)
+let fn_owner_tbl : (string, string * string option) Hashtbl.t = Hashtbl.create 8
+
+(** The grants digest [fn_owner_tbl] was filled under ([Lower] resets the
+    table when it changes, not on every lowering). *)
+let fn_owner_digest : string option ref = ref None
+
+let note_fn_owner ~(final : string) ~(key : string option) ~(file : string) : unit =
+  match March_caps.Dep_grants.edges () with
+  | [] -> ()
+  | _ -> (
+    match March_caps.Dep_grants.owner_of_file file with
+    | None -> ()
+    | Some root -> Hashtbl.replace fn_owner_tbl final (root, key))
+
 (** Record the TIR fn [final], defined in [file], under its package's grant
     when [file] lies in a granted package.  [key] is the type checker's
     capability key for it (the module path and the source name joined by
@@ -252,6 +271,7 @@ let fn_grant_tbl : (string, fn_grant) Hashtbl.t = Hashtbl.create 8
     checker keys no row for (actor glue), which is then never proven.
     Without a grants file this reads nothing. *)
 let note_fn_grant ~(final : string) ~(key : string option) ~(file : string) : unit =
+  note_fn_owner ~final ~key ~file;
   match March_caps.Dep_grants.active () with
   | [] -> ()
   | _ -> (

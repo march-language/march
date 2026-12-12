@@ -1,0 +1,21 @@
+-- DEP: nest_a deps/nest_a none
+-- DEP: nest_b deps/nest_b none
+-- NESTED: nest_a nest_b IO.FileRead("/srv")
+-- A nest_b function taken as a value in nest_a's code runs under nest_a's
+-- grant for nest_b wherever it is called: the app calling it is refused
+-- outside the scope.  The same function the app takes itself is not.
+mod NestedGrantValue do
+  needs IO.Console
+  needs IO.FileRead
+
+  fn from_a() do Na.taken() end
+
+  fn mine() do Nb.read_path end
+
+  fn main() do
+    let f = from_a()
+    println(f("/etc/hosts"))
+    let g = mine()
+    println(g("/etc/hosts"))
+  end
+end

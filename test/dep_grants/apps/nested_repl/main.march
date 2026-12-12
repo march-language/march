@@ -1,0 +1,14 @@
+-- Nested grants in the REPL: the helpers make the REPL load Ra and Rb; the
+-- test then types calls of Ra (whose own forge.toml grants Rb) at the prompt,
+-- each its own fragment, after the fragment that compiled Rb.
+mod Main do
+  needs IO.Console, IO.FileRead
+
+  fn from_b(p : String) : String do Rb.read_path(p) end
+
+  fn from_a(p : String) : String do Ra.reads(p) end
+
+  fn main() do
+    println(from_b("/etc/hosts"))
+  end
+end

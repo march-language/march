@@ -201,9 +201,10 @@ dependency asking for more:
 
 Grants are compared entry by entry, as text: replacing `IO.Network` with the
 narrower `IO.NetConnect("a.test")` is reported as a new entry, which errs toward
-review (`specs/todos/2026-11-23-forge-audit-grants-compared-as-text.md`). Only
-the root project's grants are applied; a grant written in a dependency's own
-`forge.toml` is listed as `grant from <pkg>'s forge.toml not applied`.
+review (`specs/todos/2026-11-23-forge-audit-grants-compared-as-text.md`). A
+grant written in a dependency's own `forge.toml` (a nested grant, which limits only
+that dependency's calls) is listed as `grant from <pkg>'s forge.toml applied (…)`,
+or `not applied: not installed` when the granted package is missing.
 
 ### `--inferred`: what the code uses, not what it declares
 

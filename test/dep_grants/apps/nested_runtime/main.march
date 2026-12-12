@@ -1,0 +1,15 @@
+mod Main do
+  needs IO.Console, IO.FileRead
+
+  fn main() do
+    println(Ra.reads("/etc/hosts"))
+    println(Rb.read_path("/etc/hosts"))
+    let f = Ra.taken()
+    println(f("/etc/hosts"))
+    let g = Ra.lam()
+    println(g("/etc/hosts"))
+    println(Ra.apply_f(Rb.read_path, "/etc/hosts"))
+    println(Ra.deep("/etc/hosts"))
+    println(Ra.reads("/srv/x"))
+  end
+end

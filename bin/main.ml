@@ -227,13 +227,17 @@ let is_control_wiring_file f = f = March_tir.Hot_reload.control_wiring_file
     answered by [Typecheck_builtins.file_is_stdlib], the same predicate the
     stdlib-only builtin gate uses, so the gate and this filter cannot drift
     apart. *)
-(* A dependency grant's manifest (forge.toml): grant diagnostics
-   (dep_grant_invalid, a nested granted root) point at the grant's line
-   there, and must not be filtered out as someone else's file. *)
+(* A dependency grant's manifest (forge.toml), the root project's or, for a
+   nested grant, the granting package's: grant diagnostics
+   (dep_grant_invalid, a nested granted root, a broken nested grant) point
+   at the grant's line there, and must not be filtered out as someone
+   else's file. *)
 let is_grant_manifest f =
   f <> ""
-  && List.exists (fun (g : March_caps.Dep_grants.grant) -> g.March_caps.Dep_grants.g_manifest = f)
-       (March_caps.Dep_grants.active ())
+  && (List.exists (fun (g : March_caps.Dep_grants.grant) -> g.March_caps.Dep_grants.g_manifest = f)
+        (March_caps.Dep_grants.active ())
+      || List.exists (fun (e : March_caps.Dep_grants.edge) -> e.March_caps.Dep_grants.e_manifest = f)
+           (March_caps.Dep_grants.edges ()))
 
 let user_diag_file ~filename ~user_files f =
   f = filename
@@ -3135,8 +3139,8 @@ let set_grant_flag (scopes : string) : unit =
 
 let install_dep_grants ?flag () =
   let module G = March_caps.Dep_grants in
-  match G.load ?flag () with
-  | Ok gs -> G.set_active gs
+  match G.load_file ?flag () with
+  | Ok (gs, edges) -> G.set_active ~edges gs
   | Error (msg, line) ->
     let file =
       match flag with
@@ -4920,6 +4924,7 @@ let compile filename =
          && Sys.getenv_opt "MARCH_ALIAS_AUDIT" = None
          && not (cap_mocking ())
          && March_caps.Dep_grants.active () = []
+         && March_caps.Dep_grants.edges () = []
          && not (net_scoped ())
       then
         Some { March_tir.Lower.lz_extra_roots = (fun () ->
@@ -5321,8 +5326,11 @@ let compile filename =
        the identity. *)
     let tir, grants_kept =
       March_tir.Auth_rt.grants tir ~tbl:March_tir.Lower.fn_grant_tbl in
+    (* Nested grants: a call written in a dependency of another dependency's
+       fn runs under the first one's grant for it; identity without them. *)
+    let tir, edges_kept = March_tir.Auth_rt.edges tir in
     (* A mock (ocap phase 7) is a layer too: closures made inside one keep it. *)
-    let has_frames = frames_kept || restricts_kept || grants_kept
+    let has_frames = frames_kept || restricts_kept || grants_kept || edges_kept
                      || !March_tir.Lower.mock_sites > 0 in
     let tir = March_tir.Auth_rt.captures tir ~has_frames ~repl:false in
     (* Ocap phase 4, Task 4b: a native binary judges capability operations
@@ -8475,7 +8483,8 @@ let () =
        as `march --check` does, in a child, and refuse to load it when a
        grant diagnostic comes back.  No grants: nothing runs. *)
     (match preload_file with
-     | Some f when March_caps.Dep_grants.active () <> [] ->
+     | Some f when March_caps.Dep_grants.active () <> []
+                   || March_caps.Dep_grants.edges () <> [] ->
        let cmd =
          Printf.sprintf "%s%s --check %s 2>&1"
            (Filename.quote Sys.executable_name)

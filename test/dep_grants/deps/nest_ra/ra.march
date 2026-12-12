@@ -1,0 +1,16 @@
+-- Nested grants at run time: the package whose own forge.toml grants
+-- `nest_rb`.  Its calls into `Rb`, `Rb` values taken here and lambdas
+-- written here run under that grant; a function the app passes in does not.
+mod Ra do
+  needs IO.FileRead
+
+  fn reads(p : String) : String do Rb.read_path(p) end
+
+  fn taken() do Rb.read_path end
+
+  fn lam() do fn p -> Rb.read_path(p) end
+
+  fn apply_f(f, p : String) : String do f(p) end
+
+  fn deep(p : String) : String do Rb.count(10000, p) end
+end

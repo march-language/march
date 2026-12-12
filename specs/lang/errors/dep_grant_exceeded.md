@@ -39,6 +39,18 @@ the dependency, the grant, the function, the capability it needs and the chain
 of calls, points at your call, and notes the `forge.toml` line the grant came
 from.
 
+## Nested grants
+
+A dependency's own `forge.toml` can grant its dependencies too. If package `a`'s
+manifest grants `b` only `IO.FileRead("/srv")`, every function of `a` (whether your
+program calls it or not) is checked against that grant, and code of `a` that reaches
+something in `b` needing more is this error, at `a`'s manifest line: "`b` is granted
+`IO.FileRead("/srv")` by `a`, but ...". Your program's own calls into `b` are not
+limited by `a`'s grant. A scoped grant is also this error when `a` reaches `b`'s code
+only through an interface method ("reached through an interface method, where the scope
+cannot be enforced"): such a call gets no run-time wrapper. The fix is in `a`'s
+`forge.toml`, or in `a`'s code; if `a` is not yours, report it to its author.
+
 ## The fix
 
 Widen the grant in `forge.toml` to name the capability (scoped as narrowly as you

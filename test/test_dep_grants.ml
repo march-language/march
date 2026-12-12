@@ -252,6 +252,100 @@ let test_digest_tracks_contents () =
       G.set_active (ok (G.load ~flag:f3 ()));
       Alcotest.(check (option string)) "comment-only file" None (G.digest ()))
 
+(* ── Nested grants: edge lines (six fields) ───────────────────────────────
+
+   `<B name>\t<B root>\t<A manifest>:<line>\t<scope>\t<A name>\t<A root>`:
+   package A's own forge.toml grants its dependency B.  Packages are named by
+   their installed roots. *)
+
+let mentions s sub =
+  let n = String.length s and k = String.length sub in
+  let rec go i = i + k <= n && (String.sub s i k = sub || go (i + 1)) in
+  go 0
+
+let edge_line ~b ~broot ~man ~text ~a ~aroot =
+  String.concat "\t" [ b; broot; man; text; a; aroot ]
+
+let test_edge_line_parses () =
+  with_reset (fun () ->
+      let d = tmpdir () in
+      let ra = Filename.concat d "a" and rb = Filename.concat d "b"
+      and rc = Filename.concat d "c" in
+      List.iter mkdir_p [ ra; rb; rc ];
+      let f =
+        grants_file d
+          [ "a\t" ^ ra ^ "\tforge.toml:3\tIO.Console";
+            edge_line ~b:"b" ~broot:(rb ^ "/") ~man:"/a/forge.toml:6" ~text:"IO.FileRead"
+              ~a:"a" ~aroot:ra;
+            edge_line ~b:"c" ~broot:rc ~man:"/a/forge.toml:7" ~text:"IO.Console, IO.Clock"
+              ~a:"a" ~aroot:(ra ^ "/.") ]
+      in
+      let gs, es = ok (G.load_file ~flag:f ()) in
+      Alcotest.(check (list string)) "grants" [ "a" ] (List.map (fun g -> g.G.g_pkg) gs);
+      G.set_active ~edges:es gs;
+      match G.edges () with
+      | [ e0; e1 ] ->
+        Alcotest.(check int) "index 0" 0 e0.G.e_index;
+        Alcotest.(check int) "index 1" 1 e1.G.e_index;
+        Alcotest.(check string) "granter" "a" e0.G.e_granter;
+        Alcotest.(check string) "granter root" ra e0.G.e_granter_root;
+        Alcotest.(check string) "granter root realpath" ra e1.G.e_granter_root;
+        Alcotest.(check string) "pkg" "b" e0.G.e_pkg;
+        Alcotest.(check string) "root (no trailing slash)" rb e0.G.e_root;
+        Alcotest.(check string) "manifest" "/a/forge.toml" e0.G.e_manifest;
+        Alcotest.(check int) "line" 6 e0.G.e_line;
+        Alcotest.(check string) "text" "IO.FileRead" e0.G.e_text;
+        Alcotest.(check bool) "unscoped" false e0.G.e_scoped;
+        Alcotest.(check int) "entries" 2 (List.length e1.G.e_entries);
+        Alcotest.(check bool) "edge_of" true
+          (G.edge_of ~granter_root:ra ~callee_root:rc = Some e1);
+        Alcotest.(check bool) "no edge the other way" true
+          (G.edge_of ~granter_root:rc ~callee_root:ra = None);
+        let owner p = G.owner_of_file p in
+        let fb = Filename.concat rb "m.march" and fa = Filename.concat ra "m.march" in
+        write fb ""; write fa "";
+        Alcotest.(check (option string)) "owner of a b file" (Some rb) (owner fb);
+        Alcotest.(check (option string)) "owner of an a file" (Some ra) (owner fa);
+        Alcotest.(check (option string)) "owner of an app file" None
+          (owner (Filename.concat d "app.march"))
+      | es -> Alcotest.failf "expected two edges, got %d" (List.length es))
+
+let test_edge_line_errors () =
+  with_reset (fun () ->
+      let d = tmpdir () in
+      let ra = Filename.concat d "a" and rb = Filename.concat d "b" in
+      List.iter mkdir_p [ ra; rb ];
+      let good = edge_line ~b:"b" ~broot:rb ~man:"/a/forge.toml:6" ~text:"IO.Console" ~a:"a" ~aroot:ra in
+      let case name bad needle =
+        let f = grants_file d [ "# header"; good; bad ] in
+        match G.load_file ~flag:f () with
+        | Ok _ -> Alcotest.failf "%s: loaded" name
+        | Error (msg, l) ->
+          Alcotest.(check (option int)) (name ^ ": line") (Some 3) l;
+          if not (mentions msg needle) then
+            Alcotest.failf "%s: %S does not mention %S" name msg needle
+      in
+      case "five fields" (String.concat "\t" [ "b"; rb; "/a/forge.toml:6"; "IO.Console"; "a" ]) "six";
+      case "granter root missing"
+        (edge_line ~b:"b" ~broot:rb ~man:"/a/forge.toml:6" ~text:"IO.Console" ~a:"a"
+           ~aroot:(Filename.concat d "nope"))
+        "does not exist";
+      case "the same pair twice"
+        (edge_line ~b:"bee" ~broot:rb ~man:"/a/forge.toml:9" ~text:"IO.Clock" ~a:"a" ~aroot:ra)
+        "listed more than once")
+
+let test_four_field_unchanged () =
+  with_reset (fun () ->
+      let f = grants_file (tmpdir ()) [ "p\t/\tforge.toml:1\tIO.Console" ] in
+      let gs, es = ok (G.load_file ~flag:f ()) in
+      Alcotest.(check int) "no edges parsed" 0 (List.length es);
+      G.set_active ~edges:es gs;
+      Alcotest.(check int) "no edges" 0 (List.length (G.edges ()));
+      (* md5 of "p\t/\tforge.toml:1\tIO.Console\n", as digest_of computed it
+         before edge lines existed. *)
+      Alcotest.(check (option string)) "digest as before"
+        (Some "b9b73217f2a194f375ddd693a094bdcb") (G.digest ()))
+
 (* ── Task 2: the same module name in two packages (Q2) ───────────────────
 
    Under a grants file a module name must belong to one side: each granted
@@ -448,7 +542,7 @@ let app name = Filename.concat (fixtures ()) ("apps/" ^ name ^ "/main.march")
 
 (* A project directory: a forge.toml whose line [n] grants each (package,
    dir, scope) of [grants] (n = 2, 3, ...), and the grants file. *)
-let project ?(grants = []) () =
+let project ?(grants = []) ?(edges = []) () =
   let d = tmpdir () in
   write (Filename.concat d "forge.toml")
     (String.concat "\n"
@@ -457,7 +551,21 @@ let project ?(grants = []) () =
   let lines =
     List.mapi (fun i (p, dir, sc) ->
         Printf.sprintf "%s\t%s\tforge.toml:%d\t%s" p dir (i + 2) sc) grants in
-  if lines <> [] then ignore (grants_file d lines);
+  (* Nested grants (b, b dir, a, a dir, scope): package a's own forge.toml,
+     written under [d]/a/, grants b at line i + 2. *)
+  let a_manifest = Filename.concat d "a/forge.toml" in
+  if edges <> [] then begin
+    mkdir_p (Filename.concat d "a");
+    write a_manifest
+      (String.concat "\n"
+         ("[deps]" :: List.map (fun (b, dir, _, _, sc) ->
+              Printf.sprintf "%s = { path = %S, grant = [%S] }" b dir sc) edges) ^ "\n")
+  end;
+  let elines =
+    List.mapi (fun i (b, bdir, a, adir, sc) ->
+        String.concat "\t"
+          [ b; bdir; Printf.sprintf "%s:%d" a_manifest (i + 2); sc; a; adir ]) edges in
+  if lines @ elines <> [] then ignore (grants_file d (lines @ elines));
   d
 
 let check_in ?(json = false) ?(env = "") ~libs d file : int * string =
@@ -687,6 +795,101 @@ let test_hint_as_written () =
 
 (* Decision 7's input for Task 4: within the grant -> proven; beyond it, or
    calling a function value of untraceable origin -> not. *)
+(* ── Nested grants: the compile-time check per edge (A -> B) ──────────────
+
+   `nest_a`'s own forge.toml grants `nest_b`.  Everything A's calls into B
+   reach must fit that grant; the app's own calls into B are not limited by
+   it. *)
+
+let nest_edge sc = ("nest_b", dep "nest_b", "nest_a", dep "nest_a", sc)
+let nest_libs () = [ dep "nest_a"; dep "nest_b" ]
+
+let test_edge_refuses_a_call () =
+  with_reset (fun () ->
+      let d = project ~edges:[ nest_edge "IO.Console" ] () in
+      expect_fail "A's call into B needs more than A's grant" ~code:"dep_grant_exceeded"
+        ~mentions:[ "`nest_b` is granted `IO.Console` by `nest_a`, but `Nb.read_it` needs \
+                     `IO.FileRead`";
+                    "Na.via_read \xe2\x86\x92 Nb.read_it";
+                    "a/forge.toml:2" ]
+        (check_in ~libs:(nest_libs ()) d (app "nested_via_read")))
+
+(* A's own functions are all checked, called by the app or not (as when A
+   is the project being built), so this uses `nest_c`, whose every call into
+   B fits its grant. *)
+let test_edge_allows_app_call () =
+  with_reset (fun () ->
+      let d =
+        project ~edges:[ ("nest_b", dep "nest_b", "nest_c", dep "nest_c", "IO.Console") ] ()
+      in
+      expect_pass "the app's own call into B, and A's call within its grant"
+        (check_in ~libs:[ dep "nest_c"; dep "nest_b" ] d (app "nested_direct")))
+
+(* Review Focus 3: the app grants B more than A does; A's call is held to
+   A's grant, and the refusal names A. *)
+let test_edge_and_app_grant () =
+  with_reset (fun () ->
+      let d =
+        project ~grants:[ ("nest_b", dep "nest_b", "IO.FileRead") ]
+          ~edges:[ nest_edge "IO.Console" ] ()
+      in
+      expect_fail "A's call, with the app granting B more" ~code:"dep_grant_exceeded"
+        ~mentions:[ "granted `IO.Console` by `nest_a`"; "`IO.FileRead`" ]
+        (check_in ~libs:(nest_libs ()) d (app "nested_via_read")))
+
+let test_edge_dispatch () =
+  with_reset (fun () ->
+      let d =
+        project ~edges:[ ("nest_b", dep "nest_b", "nest_p", dep "nest_p", "IO.Console") ] ()
+      in
+      expect_fail "A calls a method whose B impl reads a file" ~code:"dep_grant_exceeded"
+        ~mentions:[ "by `nest_p`"; "`probe` in `impl Probe(Disk)` needs `IO.FileRead`";
+                    "Np.via_probe" ]
+        (check_in ~libs:[ dep "nest_p"; dep "nest_b" ] d (app "nested_dispatch")))
+
+(* A's grant names one install of `Rb`; the app's own copy of the same module
+   elsewhere on the path would be first-file-wins, and A's calls could reach
+   the copy no grant names: both copies defined is dep_module_conflict. *)
+let test_edge_second_install_conflicts () =
+  with_reset (fun () ->
+      let copy = Filename.concat (tmpdir ()) "vendor_rb" in
+      mkdir_p copy;
+      let src = Filename.concat (dep "nest_rb") "rb.march" in
+      let ic = open_in_bin src in
+      let text = really_input_string ic (in_channel_length ic) in
+      close_in ic;
+      write (Filename.concat copy "rb.march") text;
+      let d =
+        project
+          ~edges:[ ("nest_rb", dep "nest_rb", "nest_ra", dep "nest_ra", "IO.FileRead(\"/srv\")") ]
+          ()
+      in
+      expect_fail "the app's own copy of the granted package" ~code:"dep_module_conflict"
+        ~mentions:[ "Module `Rb` is defined twice" ]
+        (check_in ~libs:[ dep "nest_ra"; copy; dep "nest_rb" ] d (app "nested_runtime")))
+
+(* A scoped nested grant cannot be held on B code A reaches only by interface
+   dispatch (no edge wrapper there at run time): a build error, though the
+   kind fits. *)
+let test_edge_dispatch_scoped () =
+  with_reset (fun () ->
+      let d =
+        project
+          ~edges:[ ("nest_b", dep "nest_b", "nest_p", dep "nest_p", "IO.FileRead(\"/srv\")") ]
+          ()
+      in
+      expect_fail "A dispatches to a B impl that reads a file, grant scoped" ~code:"dep_grant_exceeded"
+        ~mentions:[ "by `nest_p`"; "reached through an interface method"; "Np.via_probe" ]
+        (check_in ~libs:[ dep "nest_p"; dep "nest_b" ] d (app "nested_dispatch")))
+
+let test_edge_no_lines_no_check () =
+  with_reset (fun () ->
+      let d = project () in
+      List.iter (fun a ->
+          expect_pass ("no nested grant: " ^ a)
+            (check_in ~libs:(dep "nest_c" :: dep "nest_p" :: nest_libs ()) d (app a)))
+        [ "nested_via_read"; "nested_dispatch"; "nested_direct" ])
+
 let test_proven () =
   with_reset (fun () ->
       let m = dep "mixed" in
@@ -861,6 +1064,59 @@ let run_interp ?(jit = false) ~libs d file : string =
   let s = really_input_string ic (in_channel_length ic) in
   close_in ic;
   s
+
+(* Nested grants at run time.  `nest_ra`'s own forge.toml grants `nest_rb`
+   `IO.FileRead("/srv")`, a scoped grant the checker never proves, and
+   `Rb.read_path` judges a path computed at run time, so the build passes
+   and the edge frame decides.  In order: A's call (refused), the app's own
+   call (allowed), an Rb value taken in A and called by the app (refused),
+   a lambda written in A and called by the app (refused: Review Focus 2),
+   an Rb value the app passes to A (allowed), B recursing 10_000 deep under
+   one frame (refused, and it completes: Review Focus 5), A's call inside
+   the scope (allowed). *)
+let nested_want =
+  let refused =
+    "IO.FileRead(\"/etc/hosts\") refused by the grant to package nest_rb (granted by \
+     nest_ra) (IO.FileRead(\"/srv\"))" in
+  String.concat "\n"
+    [ refused; "allowed /etc/hosts"; refused; refused; "allowed /etc/hosts"; refused;
+      "allowed /srv/x"; "exit 0"; "" ]
+
+let nested_runtime_project () =
+  project ~edges:[ ("nest_rb", dep "nest_rb", "nest_ra", dep "nest_ra", "IO.FileRead(\"/srv\")") ] ()
+
+let nested_runtime_libs () = [ dep "nest_ra"; dep "nest_rb" ]
+
+(* Without nested grants the pass hands back the module itself (so a build
+   with none emits exactly what it did before), with grants or without. *)
+let test_no_edges_identity () =
+  with_reset (fun () ->
+      let m =
+        { March_tir.Tir.tm_name = "Main"; tm_fns = []; tm_types = []; tm_externs = [];
+          tm_exports = []; tm_tests = []; tm_io_fns = [] } in
+      let check what =
+        let m', kept = March_tir.Auth_rt.edges m in
+        Alcotest.(check bool) (what ^ ": the same module") true (m' == m);
+        Alcotest.(check bool) (what ^ ": no frame") false kept
+      in
+      check "no grants";
+      let f = grants_file (tmpdir ()) [ "p\t/\tforge.toml:1\tIO.Console" ] in
+      G.set_active (ok (G.load ~flag:f ()));
+      check "grants, no nested grants")
+
+let test_edge_frame_compiled () =
+  with_reset (fun () ->
+      let d = nested_runtime_project () in
+      let libs = nested_runtime_libs () in
+      let targets = `Native :: (if Lazy.force have_node then [ `Js ] else []) in
+      List.iter (fun target ->
+          let what = match target with `Native -> "native" | `Js -> "js" in
+          let code, out = build_in ~target ~libs d (app "nested_runtime") in
+          if code <> 0 then Alcotest.failf "%s build failed (exit %d):\n%s" what code out;
+          Alcotest.(check string) what nested_want (run_built ~target d))
+        targets;
+      Alcotest.(check string) "jit" nested_want
+        (run_interp ~jit:true ~libs d (app "nested_runtime")))
 
 (* A scoped grant: the dependency computes a path outside it, and the
    compiled program (native, and JS under node) gets the grant's refusal. *)
@@ -1274,6 +1530,90 @@ let repl_in ?(interp = false) ~libs d file : int * string =
   close_in ic;
   (code, s)
 
+(* [repl_in] with [input] on stdin (say "main()"). *)
+let repl_with_input ?(interp = false) ~libs d file input : string =
+  let inp = Filename.concat d "repl.in" in
+  write inp input;
+  let out = Filename.concat d "repl.out" in
+  let grants = Filename.concat d "dep-grants" in
+  let cmd =
+    Printf.sprintf "cd %s && %s HOME=%s MARCH_LIB_PATH=%s %s %s repl %s < %s > %s 2>&1"
+      (Filename.quote d) (if interp then "MARCH_REPL_INTERP=1" else "")
+      (Filename.quote (Lazy.force private_home))
+      (Filename.quote (String.concat ":" libs))
+      (if Sys.file_exists grants then "MARCH_DEP_GRANTS=" ^ Filename.quote grants else "")
+      (Filename.quote (main_exe ())) (Filename.quote file) (Filename.quote inp)
+      (Filename.quote out) in
+  ignore (Sys.command cmd);
+  let ic = open_in_bin out in
+  let s = really_input_string ic (in_channel_length ic) in
+  close_in ic;
+  s
+
+(* [lines] appear in [out] in this order. *)
+let expect_in_order what lines out =
+  ignore
+    (List.fold_left (fun from l ->
+         let n = String.length out and k = String.length l in
+         let rec find i =
+           if i + k > n then Alcotest.failf "%s: %S not found (in order) in:\n%s" what l out
+           else if String.sub out i k = l then i + k
+           else find (i + 1) in
+         find from)
+        0 lines)
+
+let test_edge_frame_interp () =
+  with_reset (fun () ->
+      let d = nested_runtime_project () in
+      Alcotest.(check string) "interp" nested_want
+        (run_interp ~libs:(nested_runtime_libs ()) d (app "nested_runtime")))
+
+let test_edge_frame_repl () =
+  with_reset (fun () ->
+      let d = nested_runtime_project () in
+      let want = List.filter (fun l -> l <> "" && l <> "exit 0")
+          (String.split_on_char '\n' nested_want) in
+      List.iter (fun interp ->
+          expect_in_order (if interp then "interp REPL" else "JIT REPL") want
+            (repl_with_input ~interp ~libs:(nested_runtime_libs ()) d (app "nested_runtime")
+               "main()\n"))
+        [ true; false ])
+
+(* A call of A typed at the JIT REPL's prompt is its own fragment, lowered
+   after the one that compiled B's fn: it still goes through A's grant. *)
+let test_edge_repl_typed_line () =
+  with_reset (fun () ->
+      let d = nested_runtime_project () in
+      (* The REPL echoes a String escaped. *)
+      let refused p =
+        Printf.sprintf
+          "= \"IO.FileRead(\\\"%s\\\") refused by the grant to package nest_rb (granted by \
+           nest_ra) (IO.FileRead(\\\"/srv\\\"))\"" p in
+      let out =
+        repl_with_input ~libs:(nested_runtime_libs ()) d (app "nested_repl")
+          "Ra.reads(\"/etc/hosts\")\nRa.reads(\"/srv/x\")\nRb.read_path(\"/etc/hosts\")\n\
+           Ra.reads(\"/etc/passwd\")\n" in
+      expect_in_order "JIT REPL, typed lines"
+        [ refused "/etc/hosts"; "= \"allowed /srv/x\""; "= \"allowed /etc/hosts\"";
+          refused "/etc/passwd" ]
+        out)
+
+(* A REPL session whose only grants are nested runs the same static check as
+   `march --check`, and refuses to load an entry that breaks one. *)
+let test_repl_refuses_broken_edge () =
+  with_reset (fun () ->
+      let d =
+        project ~edges:[ ("nest_b", dep "nest_b", "nest_p", dep "nest_p", "IO.Console") ] ()
+      in
+      List.iter (fun interp ->
+          let what = if interp then "interp REPL" else "JIT REPL" in
+          let code, out = repl_in ~interp ~libs:[ dep "nest_p"; dep "nest_b" ] d
+              (app "nested_dispatch") in
+          if code = 0 then Alcotest.failf "%s: the REPL loaded the entry:\n%s" what out;
+          if not (has_sub out "[dep_grant_exceeded]") then
+            Alcotest.failf "%s: no dep_grant_exceeded:\n%s" what out)
+        [ false; true ])
+
 let test_repl_refuses_bad_grants () =
   with_reset (fun () ->
       let expect what ~mentions (code, out) =
@@ -1432,7 +1772,10 @@ let tests =
         Alcotest.test_case "membership_symlink" `Quick test_membership_symlink;
         Alcotest.test_case "membership_symlink_escape" `Quick test_membership_symlink_escape;
         Alcotest.test_case "flag_overrides_env" `Quick test_flag_overrides_env;
-        Alcotest.test_case "digest_tracks_contents" `Quick test_digest_tracks_contents ] );
+        Alcotest.test_case "digest_tracks_contents" `Quick test_digest_tracks_contents;
+        Alcotest.test_case "edge_line_parses" `Quick test_edge_line_parses;
+        Alcotest.test_case "edge_line_errors" `Quick test_edge_line_errors;
+        Alcotest.test_case "four_field_unchanged" `Quick test_four_field_unchanged ] );
     ( "dep_module_conflict",
       [ Alcotest.test_case "app vs dep" `Quick test_conflict_app_vs_dep;
         Alcotest.test_case "dep vs dep" `Quick test_conflict_dep_vs_dep;
@@ -1456,6 +1799,15 @@ let tests =
         Alcotest.test_case "impls of a dep type" `Quick test_impl_of_dep_type;
         Alcotest.test_case "the impl a call reaches comes from the interface's type" `Quick test_dispatch_type_from_interface;
         Alcotest.test_case "proven" `Quick test_proven;
+        Alcotest.test_case "nested: A's call refused" `Quick test_edge_refuses_a_call;
+        Alcotest.test_case "nested: the app's call allowed" `Quick test_edge_allows_app_call;
+        Alcotest.test_case "nested: app grant and A's grant" `Quick test_edge_and_app_grant;
+        Alcotest.test_case "nested: dispatch" `Quick test_edge_dispatch;
+        Alcotest.test_case "nested: no lines, no check" `Quick test_edge_no_lines_no_check;
+        Alcotest.test_case "a nested grant: a second copy of the granted package" `Quick
+          test_edge_second_install_conflicts;
+        Alcotest.test_case "nested: dispatch under a scoped grant" `Quick
+          test_edge_dispatch_scoped;
         Alcotest.test_case "Authority.check is never proven" `Quick test_authority_check_not_proven;
         Alcotest.test_case "every stdlib Authority.check names a literal kind" `Quick
           test_stdlib_checks_name_literal_kinds;
@@ -1468,7 +1820,18 @@ let tests =
         Alcotest.test_case "an inherited interface default is the package's" `Quick
           test_inherited_default_charged_to_package ] );
     ( "frames",
-      [ Alcotest.test_case "a scoped grant refuses at run time, native, JS, interp and --jit" `Quick
+      [ Alcotest.test_case "a nested grant's frame, native, JS and --jit" `Quick
+          test_edge_frame_compiled;
+        Alcotest.test_case "no nested grants: the pass is the identity" `Quick
+          test_no_edges_identity;
+        Alcotest.test_case "a nested grant's frame, interpreter" `Quick test_edge_frame_interp;
+        Alcotest.test_case "a nested grant's frame, REPL (interp and JIT)" `Quick
+          test_edge_frame_repl;
+        Alcotest.test_case "a nested grant's frame, JIT REPL typed lines" `Quick
+          test_edge_repl_typed_line;
+        Alcotest.test_case "the REPL refuses an entry that breaks a nested grant" `Quick
+          test_repl_refuses_broken_edge;
+        Alcotest.test_case "a scoped grant refuses at run time, native, JS, interp and --jit" `Quick
           test_scoped_refusal_runs;
         Alcotest.test_case "the proof bit is read by the checker's key" `Quick
           test_proof_bit_read;

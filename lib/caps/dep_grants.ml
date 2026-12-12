@@ -14,6 +14,19 @@ type grant = {
   g_scoped : bool;
 }
 
+type edge = {
+  e_index : int;
+  e_granter : string;
+  e_granter_root : string;
+  e_pkg : string;
+  e_root : string;
+  e_manifest : string;
+  e_line : int;
+  e_text : string;
+  e_entries : (Ast.name list * string option) list;
+  e_scoped : bool;
+}
+
 let env_var = "MARCH_DEP_GRANTS"
 
 (* ── Scope text ─────────────────────────────────────────────────────────── *)
@@ -56,49 +69,33 @@ let read_file path =
 
 let is_space c = c = ' ' || c = '\t' || c = '\n' || c = '\r'
 
-(* One non-comment line of the grants file into a grant. *)
-let parse_line (line : string) : (grant, string) result =
-  let ( let* ) = Result.bind in
-  let* () =
-    if String.contains line '\r' then Error "a field contains a carriage return"
-    else Ok ()
-  in
-  let* pkg, root, man, text =
-    match String.split_on_char '\t' line with
-    | [ a; b; c; d ] -> Ok (a, b, c, d)
-    | fs when List.length fs < 4 ->
-      Error
-        (Printf.sprintf
-           "expected four tab-separated fields (package, library root, \
-            manifest:line, grant), found %d"
-           (List.length fs))
+let check_pkg_name pkg =
+  if pkg = "" then Error "the package name is empty"
+  else if String.exists is_space pkg then
+    Error (Printf.sprintf "the package name `%s` contains white space" pkg)
+  else Ok ()
+
+let check_root ~pkg root =
+  if root = "" || root.[0] <> '/' then
+    Error
+      (Printf.sprintf
+         "the library root `%s` of `%s` is not an absolute path" root pkg)
+  else
+    match Unix.realpath root with
+    | r when Sys.file_exists r && Sys.is_directory r -> Ok r
     | _ ->
       Error
-        "a field contains a tab: expected exactly four tab-separated fields \
-         (package, library root, manifest:line, grant)"
-  in
-  let* () =
-    if pkg = "" then Error "the package name is empty"
-    else if String.exists is_space pkg then
-      Error (Printf.sprintf "the package name `%s` contains white space" pkg)
-    else Ok ()
-  in
-  let* root =
-    if root = "" || root.[0] <> '/' then
+        (Printf.sprintf "the library root `%s` of `%s` is not a directory" root
+           pkg)
+    | exception Unix.Unix_error _ ->
       Error
-        (Printf.sprintf
-           "the library root `%s` of `%s` is not an absolute path" root pkg)
-    else
-      match Unix.realpath root with
-      | r when Sys.file_exists r && Sys.is_directory r -> Ok r
-      | _ ->
-        Error
-          (Printf.sprintf "the library root `%s` of `%s` is not a directory" root
-             pkg)
-      | exception Unix.Unix_error _ ->
-        Error
-          (Printf.sprintf "the library root `%s` of `%s` does not exist" root pkg)
-  in
+        (Printf.sprintf "the library root `%s` of `%s` does not exist" root pkg)
+
+(* The four fields every line starts with, into a grant. *)
+let parse_grant_fields pkg root man text : (grant, string) result =
+  let ( let* ) = Result.bind in
+  let* () = check_pkg_name pkg in
+  let* root = check_root ~pkg root in
   let* manifest, mline =
     let bad () =
       Error
@@ -136,20 +133,64 @@ let parse_line (line : string) : (grant, string) result =
       g_scoped = scoped;
     }
 
-let parse_file (path : string) : (grant list, string * int option) result =
+let fields_hint =
+  "four tab-separated fields (package, library root, manifest:line, grant), \
+   or six for a nested grant (the same four, then the granting package and \
+   its library root)"
+
+(* One non-comment line of the grants file: four fields are the root
+   project's grant, six are a nested grant (an edge, its index set later). *)
+let parse_line (line : string) : ([ `Grant of grant | `Edge of edge ], string) result =
+  let ( let* ) = Result.bind in
+  let* () =
+    if String.contains line '\r' then Error "a field contains a carriage return"
+    else Ok ()
+  in
+  match String.split_on_char '\t' line with
+  | [ a; b; c; d ] -> Result.map (fun g -> `Grant g) (parse_grant_fields a b c d)
+  | [ a; b; c; d; gname; groot ] ->
+    let* g = parse_grant_fields a b c d in
+    let* () = check_pkg_name gname in
+    let* groot = check_root ~pkg:gname groot in
+    if groot = g.g_root then
+      Error (Printf.sprintf "the package `%s` grants itself" gname)
+    else
+      Ok
+        (`Edge
+           { e_index = 0; e_granter = gname; e_granter_root = groot;
+             e_pkg = g.g_pkg; e_root = g.g_root; e_manifest = g.g_manifest;
+             e_line = g.g_line; e_text = g.g_text; e_entries = g.g_entries;
+             e_scoped = g.g_scoped })
+  | fs when List.length fs < 6 ->
+    Error (Printf.sprintf "expected %s, found %d" fields_hint (List.length fs))
+  | _ -> Error ("a field contains a tab: expected " ^ fields_hint)
+
+let parse_file (path : string) :
+    (grant list * edge list, string * int option) result =
   match read_file path with
   | exception Sys_error msg ->
     Error (Printf.sprintf "cannot read it (%s)" msg, None)
   | contents ->
     let lines = String.split_on_char '\n' contents in
-    let rec go lineno acc = function
-      | [] -> Ok (List.rev acc)
+    let rec go lineno acc eacc = function
+      | [] ->
+        Ok (List.rev acc, List.mapi (fun i e -> { e with e_index = i }) (List.rev eacc))
       | line :: rest ->
-        if String.trim line = "" || line.[0] = '#' then go (lineno + 1) acc rest
+        if String.trim line = "" || line.[0] = '#' then go (lineno + 1) acc eacc rest
         else (
           match parse_line line with
           | Error msg -> Error (msg, Some lineno)
-          | Ok g -> (
+          | Ok (`Edge e) ->
+            if List.exists (fun o -> o.e_granter_root = e.e_granter_root
+                                     && o.e_root = e.e_root) eacc
+            then
+              Error
+                ( Printf.sprintf
+                    "the grant to `%s` (%s) by `%s` (%s) is listed more than once"
+                    e.e_pkg e.e_root e.e_granter e.e_granter_root,
+                  Some lineno )
+            else go (lineno + 1) acc (e :: eacc) rest
+          | Ok (`Grant g) -> (
             match
               List.find_opt
                 (fun (o : grant) -> o.g_pkg = g.g_pkg || o.g_root = g.g_root)
@@ -165,11 +206,11 @@ let parse_file (path : string) : (grant list, string * int option) result =
                     "`%s` and `%s` have the same library root `%s`" o.g_pkg
                     g.g_pkg g.g_root,
                   Some lineno )
-            | None -> go (lineno + 1) (g :: acc) rest))
+            | None -> go (lineno + 1) (g :: acc) eacc rest))
     in
-    go 1 [] lines
+    go 1 [] [] lines
 
-let load ?flag () : (grant list, string * int option) result =
+let load_file ?flag () : (grant list * edge list, string * int option) result =
   let source =
     match flag with
     | Some f -> Some f
@@ -179,12 +220,28 @@ let load ?flag () : (grant list, string * int option) result =
       | Some f -> Some f)
   in
   match source with
-  | None -> Ok []
+  | None -> Ok ([], [])
   | Some path -> parse_file path
+
+let load ?flag () : (grant list, string * int option) result =
+  Result.map fst (load_file ?flag ())
 
 (* ── The active set ─────────────────────────────────────────────────────── *)
 
 let active_grants : grant list ref = ref []
+let active_edges : edge list ref = ref []
+let edge_proven : (int * string, unit) Hashtbl.t = Hashtbl.create 16
+let owner_memo : (string, string option) Hashtbl.t = Hashtbl.create 64
+
+type owner_conflict = {
+  o_file : string;
+  o_real : string;
+  o_logical : string option;
+  o_resolved : string option;
+}
+
+let owner_conflict_tbl : (string, owner_conflict) Hashtbl.t = Hashtbl.create 4
+
 let active_digest : string option ref = ref None
 let membership : (string, grant option) Hashtbl.t = Hashtbl.create 64
 let proven : (string, unit) Hashtbl.t = Hashtbl.create 64
@@ -202,9 +259,11 @@ type conflict = {
 
 let conflict_tbl : (string, conflict) Hashtbl.t = Hashtbl.create 4
 
-let digest_of (gs : grant list) : string option =
-  match gs with
-  | [] -> None
+(* A file of only four-field lines digests exactly as before edges existed;
+   edge lines are appended only when there are some. *)
+let digest_of (gs : grant list) (es : edge list) : string option =
+  match gs, es with
+  | [], [] -> None
   | _ ->
     let b = Buffer.create 256 in
     List.iter
@@ -213,17 +272,33 @@ let digest_of (gs : grant list) : string option =
            (Printf.sprintf "%s\t%s\t%s:%d\t%s\n" g.g_pkg g.g_root g.g_manifest
               g.g_line g.g_text))
       gs;
+    List.iter
+      (fun e ->
+         Buffer.add_string b
+           (Printf.sprintf "%s\t%s\t%s:%d\t%s\t%s\t%s\n" e.e_pkg e.e_root
+              e.e_manifest e.e_line e.e_text e.e_granter e.e_granter_root))
+      es;
     Some (Digest.to_hex (Digest.string (Buffer.contents b)))
 
-let set_active (gs : grant list) =
+let set_active ?(edges = []) (gs : grant list) =
   active_grants := gs;
-  active_digest := digest_of gs;
+  active_edges := edges;
+  active_digest := digest_of gs edges;
   Hashtbl.reset membership;
   Hashtbl.reset conflict_tbl;
+  Hashtbl.reset owner_memo;
+  Hashtbl.reset owner_conflict_tbl;
   lib_entries := None;
-  Hashtbl.reset proven
+  Hashtbl.reset proven;
+  Hashtbl.reset edge_proven
 
 let active () = !active_grants
+let edges () = !active_edges
+
+let edge_of ~granter_root ~callee_root =
+  List.find_opt
+    (fun e -> e.e_granter_root = granter_root && e.e_root = callee_root)
+    !active_edges
 let digest () = !active_digest
 
 (* [root] contains [path] (both real paths, no trailing slash except "/"). *)
@@ -296,6 +371,35 @@ let same a b =
    subdirectory) would otherwise run ungranted: such a file is recorded as
    a conflict (reported as [dep_grant_invalid]) and treated as the granted
    package's. *)
+(* The shared rule: [find] maps a real path to its package; the file's real
+   path and every spelled location must agree.  Returns the package (the
+   spelled one first when they disagree: fail closed) and, on disagreement,
+   (real path, spelled package, resolved package). *)
+let decide (type a) ~(find : string -> a option) ~(same : a option -> a option -> bool)
+    (file : string) : a option * (string * a option * a option) option =
+  let spelled = lexical_abs file in
+  let real = try Some (Unix.realpath file) with Unix.Unix_error _ -> None in
+  let logical =
+    List.filter_map (fun (d_sp, d_real) ->
+        if contains ~root:d_sp spelled then
+          let rest = String.sub spelled (String.length d_sp)
+              (String.length spelled - String.length d_sp) in
+          Some (find (if d_real = "/" then rest else d_real ^ rest))
+        else None)
+      (get_lib_entries ())
+  in
+  let resolved = Option.map find real in
+  let all = (match resolved with Some r -> [ r ] | None -> []) @ logical in
+  match all with
+  | [] -> (None, None)
+  | first :: rest ->
+    if List.for_all (same first) rest then (first, None)
+    else
+      let logical_pkg = List.find_map Fun.id logical in
+      let resolved_pkg = Option.join resolved in
+      ( (match logical_pkg with Some g -> Some g | None -> resolved_pkg),
+        Some (Option.value real ~default:spelled, logical_pkg, resolved_pkg) )
+
 let package_of_file (file : string) : grant option =
   match !active_grants with
   | [] -> None
@@ -303,36 +407,50 @@ let package_of_file (file : string) : grant option =
     match Hashtbl.find_opt membership file with
     | Some r -> r
     | None ->
-      let spelled = lexical_abs file in
-      let real = try Some (Unix.realpath file) with Unix.Unix_error _ -> None in
-      let logical =
-        List.filter_map (fun (d_sp, d_real) ->
-            if contains ~root:d_sp spelled then
-              let rest = String.sub spelled (String.length d_sp)
-                  (String.length spelled - String.length d_sp) in
-              Some (longest gs (if d_real = "/" then rest else d_real ^ rest))
-            else None)
-          (get_lib_entries ())
-      in
-      let resolved = Option.map (longest gs) real in
-      let all = (match resolved with Some r -> [ r ] | None -> []) @ logical in
-      let r =
-        match all with
-        | [] -> None
-        | first :: rest ->
-          if List.for_all (same first) rest then first
-          else begin
-            let logical_pkg = List.find_map Fun.id logical in
-            let resolved_pkg = Option.join resolved in
-            Hashtbl.replace conflict_tbl file
-              { c_file = file; c_real = Option.value real ~default:spelled;
-                c_logical = logical_pkg; c_resolved = resolved_pkg };
-            (* fail closed: some grant applies *)
-            match logical_pkg with Some g -> Some g | None -> resolved_pkg
-          end
-      in
+      let r, conflict = decide ~find:(longest gs) ~same file in
+      (match conflict with
+       | Some (c_real, c_logical, c_resolved) ->
+         Hashtbl.replace conflict_tbl file
+           { c_file = file; c_real; c_logical; c_resolved }
+       | None -> ());
       Hashtbl.replace membership file r;
       r)
+
+let owner_roots () =
+  List.sort_uniq String.compare
+    (List.map (fun g -> g.g_root) !active_grants
+     @ List.concat_map (fun e -> [ e.e_root; e.e_granter_root ]) !active_edges)
+
+let longest_root (roots : string list) (path : string) : string option =
+  List.fold_left
+    (fun best r ->
+       if contains ~root:r path then
+         match best with
+         | Some b when String.length b >= String.length r -> best
+         | _ -> Some r
+       else best)
+    None roots
+
+let owner_of_file (file : string) : string option =
+  match !active_edges with
+  | [] -> None
+  | _ -> (
+    match Hashtbl.find_opt owner_memo file with
+    | Some r -> r
+    | None ->
+      let roots = owner_roots () in
+      let r, conflict = decide ~find:(longest_root roots) ~same:( = ) file in
+      (match conflict with
+       | Some (o_real, o_logical, o_resolved) ->
+         Hashtbl.replace owner_conflict_tbl file
+           { o_file = file; o_real; o_logical; o_resolved }
+       | None -> ());
+      Hashtbl.replace owner_memo file r;
+      r)
+
+let owner_conflicts () =
+  Hashtbl.fold (fun _ c acc -> c :: acc) owner_conflict_tbl []
+  |> List.sort (fun a b -> compare a.o_file b.o_file)
 
 let impl_method_file ~(impl_file : string) (name_span : Ast.span) : string =
   let f = name_span.Ast.file in

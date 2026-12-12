@@ -21,6 +21,12 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **A grant in a dependency's own `forge.toml` now applies.** When package A's manifest
+  grants its dependency B a scope, A's calls into B run under it, and the compiler checks
+  every function of A against it (`dep_grant_exceeded` at A's manifest line). Your own
+  calls into B are not limited by A's grant. A B function A hands out as a value keeps the
+  grant. Enforced in compiled code, `--jit`, JavaScript, the interpreter and the REPL;
+  `forge audit` reports these grants as applied.
 - **A WebSocket whose peer vanished is now closed: the runtime turns on TCP keepalive for
   every upgraded socket.** A client that disappears without a FIN or RST (machine gone,
   network dropped) used to leave the socket `ESTABLISHED` and its handler parked in `recv`

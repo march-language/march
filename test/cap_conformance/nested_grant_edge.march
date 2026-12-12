@@ -1,0 +1,21 @@
+-- DEP: nest_a deps/nest_a none
+-- DEP: nest_b deps/nest_b none
+-- NESTED: nest_a nest_b IO.FileRead("/srv")
+-- A grant in a dependency's own forge.toml (nest_a grants its dependency
+-- nest_b `IO.FileRead("/srv")`) limits nest_b's code when nest_a calls it:
+-- nest_a's call with a path outside the scope is refused, inside it is
+-- allowed, and the app's own call of the same function is not limited.
+mod NestedGrantEdge do
+  needs IO.Console
+  needs IO.FileRead
+
+  fn via_a(p : String) : String do Na.reads(p) end
+
+  fn mine(p : String) : String do Nb.read_path(p) end
+
+  fn main() do
+    println(via_a("/etc/hosts"))
+    println(via_a("/srv/x"))
+    println(mine("/etc/hosts"))
+  end
+end

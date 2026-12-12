@@ -296,6 +296,10 @@ type env = {
   grant_owners : (string, grant_owner) Hashtbl.t;
   grant_module_pkgs : (string, string) Hashtbl.t;
   grant_module_scopes : (string, string list * (string * string) list) Hashtbl.t;
+  edge_module_roots : (string, string) Hashtbl.t;
+  (** Under nested grants: each module (capability-key prefix) to the
+      library root of the package its file lies in
+      ([Dep_grants.owner_of_file]).  Empty without nested grants. *)
   local_mods : string list StrMap.t;
   offer_conts :
     (Typecheck_types.session_ty ref *
@@ -334,6 +338,7 @@ val lookup_type : StrMap.key -> env -> int option
     name and its nominal identity; a user variant named like a base type is
     registered under its identity only, so the bare name stays the base
     type's. *)
+
 val add_decl_type : March_ast.Ast.name -> int -> int StrMap.t -> int StrMap.t
 (* Keys of [Typecheck_builtins.builtin_types], installed when that module
    loads; [canon_type_name] never rewrites one. *)
