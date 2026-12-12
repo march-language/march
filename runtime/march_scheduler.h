@@ -1245,6 +1245,16 @@ int march_sched_wait_fds(const int *fds, int n, int64_t deadline_ms);
 void march_sched_join_threads(pthread_t *threads, int n);
 
 int march_sched_wait_fd(int fd, int want_write, int64_t deadline_ms);
+/* march_sched_wait_fd for a caller that has just seen the fd NOT ready (a
+ * MSG_DONTWAIT recv that returned EAGAIN): the same wait without the
+ * zero-timeout poll() it starts with, which would only say "not ready"
+ * again.  That probe is a full syscall, and a database read (send the query,
+ * read the reply that cannot be there yet) used to pay it on every query. */
+int march_sched_wait_fd_unready(int fd, int want_write, int64_t deadline_ms);
+/* Whether waits on [fd] are cancelled (march_sched_fdwait_cancel): a caller
+ * that reads before it waits checks this first, so a cancelled fd fails with
+ * ECANCELED exactly as its wait would.  Lock-free. */
+int march_sched_fdwait_cancelled(int fd);
 
 /* Cancel every wait on [fd], now and until march_sched_fdwait_forget(fd).
  *
