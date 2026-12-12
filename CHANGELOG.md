@@ -260,6 +260,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **forge stops when a dependency's grants can't be read.** If a dependency's own
+  `forge.toml` could not be parsed, the grants it makes to its dependencies were dropped
+  without a word, and its calls into them ran unlimited. That is now an error naming the
+  manifest. A manifest that grants nothing is still tolerated as before.
 - **`Random.int` gives a fresh value on every call and allocates almost nothing.** It used to
   seed a new generator from the clock on each call, so calls inside one clock tick returned
   the same number, and each call cost about 32 allocations for the seeding and warm-up. It now
