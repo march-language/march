@@ -796,7 +796,16 @@ static ssize_t rl_write(int fd, const void *buf, size_t n) {
         g_vio->out[g_vio->out_len] = '\0';
         return (ssize_t)n;
     }
+    /* A client may hang up before its answer is written.  The write then
+     * fails with EPIPE, which the callers already tolerate; it must not also
+     * raise SIGPIPE, whose default action kills the node.  Linux suppresses it
+     * per call (MSG_NOSIGNAL); macOS/BSD per socket (SO_NOSIGPIPE, set at
+     * accept in reload_server_thread). */
+#ifdef MSG_NOSIGNAL
+    return send(fd, buf, n, MSG_NOSIGNAL);
+#else
     return write(fd, buf, n);
+#endif
 }
 
 /* Read a newline-terminated line into buf (NUL-terminated, newline stripped).
@@ -3573,6 +3582,9 @@ static void *reload_server_thread(void *arg) {
             perror("march_reload: accept");
             break;
         }
+#ifdef SO_NOSIGPIPE
+        { int one = 1; setsockopt(cli, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
+#endif
         if (!peer_uid_ok(cli)) { close(cli); continue; }
         handle_client(cli);
     }

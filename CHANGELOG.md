@@ -295,6 +295,12 @@ git log is authoritative for exact commits.
   connection was not its control connection, or its second was not the same node's data
   connection, the acceptor returned `Err` but kept one or two authenticated sockets open for
   the life of the process. Test: `test/native/cluster_accept_split_mismatch_closes.march`.
+- **A deploy client that hangs up mid-reply no longer kills the node.** The hot-reload
+  server wrote its answers without guarding SIGPIPE, so a client that closed its
+  connection with a request still queued (a probe that timed out, say) ended the whole
+  process silently. Its writes now fail with `EPIPE` instead (`MSG_NOSIGNAL` on Linux,
+  `SO_NOSIGPIPE` on macOS), as the HTTP, shell and observe listeners' already did.
+
 - **forge stops when a dependency's grants can't be read.** If a dependency's own
   `forge.toml` could not be parsed, the grants it makes to its dependencies were dropped
   without a word, and its calls into them ran unlimited. That is now an error naming the
