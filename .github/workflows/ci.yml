@@ -627,6 +627,21 @@ jobs:
           #   way: those two rows are the only new skips
           #   (167 proved / 47 skipped -> 186 proved / 49 skipped).
           #
+          #   RAISED 2026-12-12, 49 -> 81, deliberately: `Bytes.from_list`
+          #   now takes `List({Int | _ >= 0 && _ <= 255})` and is on the
+          #   contracted panic surface
+          #   (specs/progress/2026-11-11-bytes-from-list-out-of-range.md).
+          #   That raises 34 NEW precondition obligations at stdlib call
+          #   sites: 2 proved, 32 unreflectable-subject skips, because the
+          #   argument is a computed list whose element range the checker
+          #   cannot state (node_cert 9, net_kernel 7, session_node 4,
+          #   udp 3, cluster_node 2, net_frame 2, string 2, and one each in
+          #   cluster_auth, crypto, ml_dsa, node, node_queue, uuid). No
+          #   existing obligation moved: the per-reason breakdown differs
+          #   only in unreflectable-subject (3 -> 35), and proved rose
+          #   (227 -> 229). Such a call keeps its run-time range check.
+          #   Attributed with --refine-report-sites=all.
+          #
           #   Lower is better — this bound
           #   may only ever be revised DOWN. This is the check that is
           #   actually sensitive to the pass checking less than it used to:
@@ -646,7 +661,7 @@ jobs:
           #   guard_discharges.march, whose `user code` slice is 1 proved /
           #   0 violated / 0 skipped (measured 2026-07-29). Higher is better
           #   — this bound may only ever be revised UP.
-          baseline=49
+          baseline=81
           proved_floor=1
           floor_fixture=specs/lang/types/accept/t118_refine_length_guard_discharges.march
           dune build bin/main.exe

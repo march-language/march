@@ -60,3 +60,9 @@ Test: `test_bytes_from_list_out_of_range_panics` (`test/test_codegen.ml`) runs t
 on the interpreter, compiled and under node, and the literal program through the checker.
 Red before the fix (the interpreter printed `byte_to_char: 300 out of range`). The refine
 audit baselines gained the new enforced refinement (393 → 394 and so on).
+
+The contract raises 34 new precondition obligations at the stdlib's own `Bytes.from_list`
+call sites. 2 are proved; 32 are `unreflectable-subject` skips, because the argument is a
+computed list. The CI `conformance` ceiling on `stdlib/list.march`'s skips was raised
+from 49 to 81 for them, with the per-file attribution in `.github/workflows/ci.yml`. No
+other obligation moved, and those calls keep the run-time range check.
