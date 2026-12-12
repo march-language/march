@@ -40,7 +40,10 @@ in the excluded cluster / session / observe areas.
 ## Not bugs (not suppressed: no name narrow enough)
 
 - `try_call_err_message`: strings built by a thunk before it panics, and the
-  `unreachable` message, abandoned with the panicking frame.
+  `unreachable` message, abandoned with the panicking frame. (The message
+  itself, and any run-time-built `panic` / `todo` message, is released by the
+  catcher since 2026-12-12:
+  `specs/progress/2026-12-07-caught-panic-message-leaks.md`.)
 - `supervisor_init_arg_restart`: one init-argument string held by the respawn
   closure of a supervisor still alive at exit.
 - `actor_registry_retire`: `march_vault_keys` cells of a list `main` still
@@ -70,8 +73,7 @@ in the excluded cluster / session / observe areas.
 - **One-shot in `march_main`**: `bytes_u8_bridge`, `closure_param_shadows_import`,
   `erased_render_show`, `erased_type_id`, `h_escape_ctx_builtin`,
   `h_sigil_adt_interp`, `h_sigil_safe_collision`, `h_trusted_context`,
-  `html_safe_raw`, `record_pattern`, `record_pattern_partial`,
-  `sha256_hex_string`, `to_string_structural`, `typed_array_scalar_repr`,
+  `html_safe_raw`, `sha256_hex_string`, `to_string_structural`, `typed_array_scalar_repr`,
   `simd_to_string`, `qualified_type_name_render`, `let_tuple_destructure`,
   `float_consts_typed_array_slice`, `to_string_*`, `ffi_codec2`: a handful of
   objects allocated directly in `main` (a `NativeArray`, a `Bytes.from_hex`
@@ -79,6 +81,8 @@ in the excluded cluster / session / observe areas.
   one-shot (`closure_bool_field`, `tuple_destructure_rc`, and the `IO.warn`
   line) were per call in a loop, so each of these deserves a loop probe
   before it is written off.
+  `record_pattern` and `record_pattern_partial` were on this list too: per
+  call, fixed 2026-12-12 (`specs/progress/2026-12-12-perceus-pattern-bound-record-drop.md`).
 
 ## Excluded areas (not triaged here)
 

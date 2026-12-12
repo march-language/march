@@ -1848,7 +1848,19 @@ let rec insert_rc_expr (env : env) (e : Tir.expr) (live_after : live_set)
             e2'
         else
           e2'
-      else if is_aggregate_ty env v.Tir.v_ty
+      else if (is_aggregate_ty env v.Tir.v_ty
+               (* An ERASED (TVar) value whose every use in [e2] is a field
+                  read is a record at run time, owned here like any other,
+                  but [is_aggregate_ty] says no for a TVar, so nothing
+                  released it: a lambda left generic over a tuple of records
+                  ([fn c -> match c do (g, _, _) -> g.node_id == me end] in
+                  SessionNode.candidates) kept the record it took over from
+                  the tuple, once per call.  A dec of an erased value is
+                  generic (march_decrc checks the pointer), so the same
+                  scope-end drop applies. *)
+               || ((match v.Tir.v_ty with Tir.TVar _ -> true | _ -> false)
+                   && used_only_as_field_source ~releases_ok:false
+                        v.Tir.v_name e2))
               && v.Tir.v_lin = Tir.Unr
               && StringSet.mem v.Tir.v_name live_into_e2
               && not (StringSet.mem v.Tir.v_name live_after)
@@ -2195,6 +2207,35 @@ let rec insert_rc_expr (env : env) (e : Tir.expr) (live_after : live_set)
             else env.cons_live }
       in
       let (body', live_before_br) = insert_rc_expr env_for_br br.Tir.br_body la in
+      (* Scope-end drop for an OWNED pattern-bound aggregate the arm only reads
+         through fields.  The arm takes each field over (moved out of a unique
+         cell, dup'd from a shared one -- the premise of the dead-field EDecRC
+         below), but an aggregate (or an erased value, which a field read shows
+         is a record) has no release on its read path: the ELet scope-end drop
+         covers let-bound aggregates only, so [match (dims, scale) do ({ w: w
+         }, s) -> w * s end] and [match b do Box({ rate: r }) -> .. end] leaked
+         the record once per call (found by the TIR verifier's leak sweep:
+         [width], [boxed$own0], [wrapped$own0]).  Same ownership tests as the
+         dead-field drop, plus the ELet drop's: used, only as a field source,
+         not the arm's own result; [drop_agg_at_tails] places it per path. *)
+      let body' = List.fold_left (fun body_acc (v : Tir.var) ->
+          let is_erased = match v.Tir.v_ty with Tir.TVar _ -> true | _ -> false in
+          if (is_aggregate_ty env v.Tir.v_ty || is_erased)
+             && v.Tir.v_lin = Tir.Unr
+             && StringSet.mem v.Tir.v_name live_before_br
+             && not (StringSet.mem v.Tir.v_name la)
+             && not (scrutinee_borrowed && not scrutinee_deferred)
+             && not (StringSet.mem v.Tir.v_name env_for_br.borrowed_field_vars)
+             && not (StringSet.mem v.Tir.v_name env.closure_fvs)
+             && not (StringSet.mem v.Tir.v_name env.moved_vars)
+             && used_only_as_field_source ~releases_ok:false v.Tir.v_name br.Tir.br_body
+             && not (every_tail_is_var v.Tir.v_name body_acc) then
+            (match drop_agg_at_tails env v body_acc with
+             | Some dropped -> dropped
+             | None -> body_acc)
+          else body_acc)
+          body' br.Tir.br_vars
+      in
       (* Emit EDecRC for br_vars that are heap-typed but dead in this branch body.
          These fields were bound by the pattern but not used anywhere in the arm
          (e.g. [root] and [tail] in [PVec(n,_,_,_) -> n]).

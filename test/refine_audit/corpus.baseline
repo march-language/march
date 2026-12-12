@@ -116,6 +116,8 @@ native_cap_dictionary: coverage audit (user + stdlib): 393 enforced, 0 inert (wa
 native_cap_dictionary: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_cap_epoch_plane: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
 native_cap_epoch_plane: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_caught_panic_message_leak_probe: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
+native_caught_panic_message_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_cert_downgrade_after_restart: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
 native_cert_downgrade_after_restart: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_close_returns_ok_atom: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
@@ -136,6 +138,8 @@ native_closure_scalar_abi: coverage audit (user + stdlib): 393 enforced, 0 inert
 native_closure_scalar_abi: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_cluster_accept_silent_peer: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
 native_cluster_accept_silent_peer: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_cluster_accept_split_mismatch_closes: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
+native_cluster_accept_split_mismatch_closes: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_cluster_node_vaults_unnamed: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
 native_cluster_node_vaults_unnamed: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_colliding_type_drop: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
@@ -312,6 +316,8 @@ native_hot_reload_lambda_leak_probe: coverage audit (user + stdlib): 393 enforce
 native_hot_reload_lambda_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_html_safe_raw: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
 native_html_safe_raw: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_http_keepalive_retry_count: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
+native_http_keepalive_retry_count: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_http_text_leak_repro: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
 native_http_text_leak_repro: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_idle_worker_leak_probe: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
@@ -690,6 +696,8 @@ native_sched_stats: coverage audit (user + stdlib): 393 enforced, 0 inert (warne
 native_sched_stats: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_sched_stress: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
 native_sched_stress: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_seq_case_param_drop_leak_probe: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
+native_seq_case_param_drop_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_seq_constructor_leak_probe: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
 native_seq_constructor_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_session_node_fan_loopback: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
@@ -916,6 +924,8 @@ native_unit_callback_zero_arg: coverage audit (user + stdlib): 393 enforced, 0 i
 native_unit_callback_zero_arg: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_unit_to_string: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
 native_unit_to_string: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_unused_owned_param_direct_call_leak_probe: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
+native_unused_owned_param_direct_call_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_user_actor_named_like_stdlib: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
 native_user_actor_named_like_stdlib: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_user_fn_named_like_builtin: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced

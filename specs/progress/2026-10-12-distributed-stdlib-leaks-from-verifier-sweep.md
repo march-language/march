@@ -17,3 +17,21 @@ To triage one: `march query fn NAME <any program> --at tir-perceus` shows the bo
 `live_allocs()` loop around a non-distributed reduction of the same shape, compiled versus
 interpreted, tells a real leak from a model gap. The three fixed in this sweep were each
 reproduced that way, outside distributed code (`test/native/partial_release_aggregate_drop.march`).
+
+## Closed 2026-12-12
+
+Re-run with `MARCH_VERIFY_TIR_LEAKS=1 --verify-tir`, a private `HOME` per compile, on programs
+that actually reach each function. Since the sweep, mono prunes unreachable stdlib, so a
+hello-world reaches none of them; `march query fn NAME PROG --at tir-perceus` says which are
+present. The programs: `test/native/cert_downgrade_after_restart`, `session_party_released`,
+`topology_place`, `cluster_node_vaults_unnamed` (`--stdlib-source`), and
+`test/session/in_process`.
+
+| function | verdict |
+|---|---|
+| `ClusterNode.start_writers`, `ClusterNode.on_accepted`, `ClusterNode__CtlWriter_CtlWrite`, `Control.agent_apply_certs_recording` | present and no longer reported before this change (fixed in passing by later Perceus work; not bisected) |
+| `Session.ip_step` | **real leak, fixed**: `2026-12-12-perceus-seq-case-param-drop.md` |
+| the two `SessionNode.candidates` lambdas | **real leak, fixed**: `2026-12-12-perceus-erased-field-source-drop.md` |
+
+After both fixes, the five programs verify with zero findings, run with their expected output,
+and run clean under `MARCH_SANITIZE=1`.

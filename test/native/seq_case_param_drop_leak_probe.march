@@ -1,0 +1,87 @@
+-- Leak guard: an owned parameter handed over in one arm of a match in
+-- STATEMENT position (followed by more code) and only read in another arm.
+-- Perceus's parameter-drop pass forwarded past an `ESeq` only the
+-- parameters no path of the match took, so the reading arm never released
+-- its reference: one record (and the closures it holds) per call on that
+-- path. `Session.ip_step`'s crash branch had this shape (found by the TIR
+-- verifier's leak sweep). The same match in tail position was always fine.
+--
+-- `fresh` builds a new record per call, so a leaked reference shows as live
+-- objects. `shared` passes one record the caller keeps reading afterwards:
+-- the use-after-free witness against releasing a reference the arm does not
+-- own.
+--
+-- SIGNAL: live_allocs() deltas over 1,000 calls each; each must be under 5.
+mod SeqCaseParamDropLeakProbe do
+  needs IO.Console
+
+  type S = { n : Int, trace : String -> (), hs : List(Int -> Int) }
+
+  pfn keep(s : S, k : Int) : Int do List.length([s]) + k end
+
+  pfn cancel(s : S, k : Int) : () do
+    let _ = keep(s, k)
+    ()
+  end
+
+  -- The arm that only reads `s` (a field call, and a closure taken out of
+  -- another field) sits in a statement-position match.
+  pfn step(s : S, flag : Bool) : Bool do
+    match flag do
+      true ->
+        match s.hs do
+          Cons(h, _) ->
+            s.trace("x")
+            let _ = h(3)
+            ()
+          Nil -> cancel(s, 2)
+        end
+        true
+      false -> false
+    end
+  end
+
+  -- Without the nested field scrutinee.
+  pfn step2(s : S) : Bool do
+    match s.n > 0 do
+      true -> s.trace("y")
+      false -> cancel(s, 2)
+    end
+    true
+  end
+
+  pfn quiet(m : String) : () do
+    if m == "never" do
+      let _ = println(m)
+      ()
+    else () end
+  end
+
+  pfn fresh(n : Int) : S do
+    { n: n, trace: fn m -> quiet(m), hs: [fn x -> x + n] }
+  end
+
+  pfn run_fresh(n : Int, acc : Int) : Int do
+    if n <= 0 do acc
+    else run_fresh(n - 1, acc + (if step(fresh(n), true) do 1 else 0 end)
+                              + (if step2(fresh(n)) do 1 else 0 end)) end
+  end
+
+  pfn run_shared(s : S, n : Int, acc : Int) : Int do
+    if n <= 0 do acc
+    else run_shared(s, n - 1, acc + (if step(s, true) do 1 else 0 end)
+                                  + (if step2(s) do 1 else 0 end) + s.n - 7) end
+  end
+
+  fn main() needs IO.Console do
+    let _ = run_fresh(10, 0)
+    let b0 = live_allocs()
+    let a = run_fresh(1000, 0)
+    let left = live_allocs() - b0
+    println("fresh records: " ++ (if a == 2000 do "ok" else "WRONG " ++ int_to_string(a) end)
+      ++ (if left < 5 do ", no leak" else ", LEAK " ++ int_to_string(left) end))
+    let s = fresh(7)
+    let c = run_shared(s, 1000, 0)
+    println("shared record: " ++ (if c == 2000 && s.n == 7 do "ok" else "WRONG " ++ int_to_string(c) end))
+  end
+end

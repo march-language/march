@@ -87,12 +87,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_157 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_172 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_157 in
-let $rc_156 : '_ = ++("methods=", $t14) in
+$rc_172 in
+let $rc_171 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_156 in
+$rc_171 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -313,20 +313,20 @@ case rows of
 case $f14 of
   Row($f16) -> let rest : List(Row) = $f15 in
 let fp : List(Int) = $f16 in
-let $t11 : String = let $t10 : Int = let $rc_155 : Int = List.length$List_Int(fp) in
+let $t11 : String = let $t10 : Int = let $rc_170 : Int = List.length$List_Int(fp) in
 dec_rc fp;
-$rc_155 in
+$rc_170 in
 int_to_string($t10) in
-let $rc_154 : () = println($t11) in
+let $rc_169 : () = println($t11) in
 dec_rc $t11;
-$rc_154;
-let $t13 : String = let $t12 : Int = let $rc_153 : Int = List.length$List_Row(rest) in
+$rc_169;
+let $t13 : String = let $t12 : Int = let $rc_168 : Int = List.length$List_Row(rest) in
 dec_rc rest;
-$rc_153 in
+$rc_168 in
 int_to_string($t12) in
-let $rc_152 : () = println($t13) in
+let $rc_167 : () = println($t13) in
 dec_rc $t13;
-$rc_152
+$rc_167
   _ -> dec_rc $f14;
 dec_rc $f15;
 panic("non-exhaustive pattern match")

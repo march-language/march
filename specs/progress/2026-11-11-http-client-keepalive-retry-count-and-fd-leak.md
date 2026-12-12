@@ -179,3 +179,23 @@ while True:
     with lock: st["conns"] += 1
     threading.Thread(target=serve, args=(c,), daemon=True).start()
 ```
+
+## Fixed 2026-12-12
+
+1. **Retry count.** `reconnect_and_retry` no longer takes one from the budget (the failed
+   attempt in `transport_keepalive` already did), and `run_on_scoped` passes `max_retries`,
+   not `max_retries + 1`. Measured with the server above, attempts for n = 0, 1, 2, 3, 4, 6
+   are now 1, 2, 3, 4, 5, 7. Regression test: `test/native/http_keepalive_retry_count.march`
+   (a March task accepts and drops each connection and counts them; no Python server). Main
+   gives 2, 2, 3, 4 for n = 0, 1, 2, 4.
+2. **The reconnected socket.** By 2026-12 this was no longer a descriptor leak: since ocap
+   phase 2 a `Socket` is a handle box with a closed flag, released by its destructor when
+   dropped unclosed, and a use of a closed handle fails without touching the descriptor
+   number. The repro, ported to `Socket.connect` / `Socket.raw_fd`, left 0 descriptors open
+   on main. What remained was behavioural: after a reconnect, every later `do_request` went
+   to the closed original, failed, and spent a retry reconnecting (with the budget fixed and
+   `with_retry(c, 0, _)`, it would have failed outright). There is still no mutable slot to carry the new socket through the
+   `do_request` closure, so `run_on_scoped` now (a) sends on a fresh connection, without
+   spending a retry, when `s` is already closed, and (b) closes the replacement connection
+   after its request instead of leaving it to the destructor. Keep-alive reuse ends at the
+   first reconnect; each later request in that `with_connection` gets its own connection.
