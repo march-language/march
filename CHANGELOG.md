@@ -295,6 +295,10 @@ git log is authoritative for exact commits.
   connection was not its control connection, or its second was not the same node's data
   connection, the acceptor returned `Err` but kept one or two authenticated sockets open for
   the life of the process. Test: `test/native/cluster_accept_split_mismatch_closes.march`.
+- **`march repl FILE` can call the file's functions in the default (JIT) engine.**
+  A top-level function of the preloaded file was loaded by the interpreter only, so calling
+  it at the prompt failed with `Unknown_callee ... is not a function in scope`. Each one is
+  now compiled as a function typed at the prompt is.
 - **`Random.int` gives a fresh value on every call and allocates almost nothing.** It used to
   seed a new generator from the clock on each call, so calls inside one clock tick returned
   the same number, and each call cost about 32 allocations for the seeding and warm-up. It now

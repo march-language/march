@@ -733,6 +733,37 @@ let test_repl_preload_lib_path_interp () =
   if !n < 2 then
     Alcotest.failf "expected both inputs to answer %s, got:\n%s" needle out
 
+(* The same preload, through the default engine (the JIT).  A preloaded
+   file's top-level fns went to the interpreter only, so the first prompt
+   line calling one, even a one-line `twice`, was
+   `Llvm_calls.Unknown_callee` (specs/todos/2026-11-17-repl-jit-runs-no-
+   conformance-fixture.md, first item).  [main] is preloaded too and callable;
+   [go] reaches a MARCH_LIB_PATH module. *)
+let test_repl_preload_fns_jit () =
+  with_temp_dirs [ "march_repl_lib"; "march_repl_app" ] @@ fun dirs ->
+  let lib = List.nth dirs 0 and app = List.nth dirs 1 in
+  let write path s = let oc = open_out path in output_string oc s; close_out oc in
+  write (Filename.concat lib "libmod.march")
+    "mod Libmod do\n  fn hello() : String do \"hi from the lib path\" end\nend\n";
+  let entry = Filename.concat app "pre.march" in
+  write entry
+    "mod Pre do\n  needs IO.Console\n\n  fn twice(n : Int) : Int do n * 2 end\n\n  \
+     fn go() : String do Libmod.hello() end\n\n  \
+     fn main() do\n    println(int_to_string(twice(21)))\n  end\nend\n";
+  let (out, code) =
+    run_repl_session ~args:("repl " ^ Filename.quote entry)
+      ~env_prefix:("MARCH_LIB_PATH=" ^ Filename.quote lib)
+      [ "twice(3)"; "go()"; "main()" ] in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "expected %S in the JIT session, got:\n%s" needle out)
+    [ "= 6"; "= \"hi from the lib path\""; "42" ];
+  List.iter (fun needle ->
+      if contains ~needle out then
+        Alcotest.failf "unexpected %S in the JIT session:\n%s" needle out)
+    [ "Unknown_callee"; "not a function in scope"; "error" ]
+
 (* The REPL checks a loaded file's declarations one at a time, where the
    batch driver checks them as one module: a library module that calls one
    checked after it was "Unknown module", and an impl inside a module was
@@ -2121,6 +2152,8 @@ let () =
         test_repl_session_fn_redefinition_interp;
       Alcotest.test_case "a preloaded file reaches MARCH_LIB_PATH modules (interpreter)" `Quick
         test_repl_preload_lib_path_interp;
+      Alcotest.test_case "a preloaded file's fns are callable (JIT)" `Quick
+        test_repl_preload_fns_jit;
       Alcotest.test_case "a loaded file's modules load in dependency order, impls too (interpreter)"
         `Quick test_repl_preload_order_and_impls_interp;
       Alcotest.test_case "stdlib-only builtins rejected (interpreter)" `Quick
