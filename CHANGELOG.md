@@ -260,6 +260,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **The REPL's default (JIT) engine handles `use` and generic functions typed at the prompt.**
+  `use Foo.*` no longer swallows the next line, a name brought in by `use Foo.{f}` or
+  `use Foo.*` can be called on later lines, and a generic function such as
+  `fn idf(x) do x end` can be called at any type instead of failing with
+  `no compiled body`.
 - **forge stops when a dependency's grants can't be read.** If a dependency's own
   `forge.toml` could not be parsed, the grants it makes to its dependencies were dropped
   without a word, and its calls into them ran unlimited. That is now an error naming the

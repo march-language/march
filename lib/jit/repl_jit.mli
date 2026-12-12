@@ -93,6 +93,10 @@ val register_module_decl :
   March_ast.Ast.decl ->
   unit
 
+(** Record a `use` typed at the prompt so later fragments lower its names to
+    the qualified functions this session has compiled. *)
+val register_use : t -> March_ast.Ast.use_decl -> unit
+
 (** Whole-program JIT — the engine behind `march --jit file.march`.
 
     Lowers the user module (the stdlib prelude must already be in place via
