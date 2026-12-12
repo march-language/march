@@ -125,6 +125,8 @@ let all_stdlib_decls =
     "bigint.march";
     "decimal.march";
     "bytes.march";
+    (* HttpClient.step_basic_auth calls Base64.encode. *)
+    "base64.march";
     "msgpack.march";
     "toml.march";
     "xml.march";
