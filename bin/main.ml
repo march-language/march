@@ -5225,7 +5225,12 @@ let compile filename =
         Printf.eprintf "===== %s =====\n" label;
         List.iter (fun fn ->
           Printf.eprintf "%s\n\n" (March_tir.Pp.string_of_fn_def fn))
-          tir.March_tir.Tir.tm_fns
+          tir.March_tir.Tir.tm_fns;
+        (* Flush now: the C compiler and linker write their own warnings
+           straight to fd 2 later in the build, and an unflushed dump was
+           cut in two by them wherever the channel buffer happened to end
+           (test_dep_grants `frames` greps this dump for one call). *)
+        flush stderr
       | _ -> ()
     in
     (* Phase 1: AST after parse+desugar — user file only (no stdlib). *)
