@@ -16,8 +16,9 @@ mod HttpRedirectKeepsMethod do
   needs IO.NetListen
   needs IO.Spawn
 
-  -- Read until the end of the headers, then the Content-Length body.
-  pfn read_head(s : Socket, acc : String) : String do
+  -- Read until the end of the headers, then the Content-Length body. Both
+  -- stop on EOF, an error or a 5 s timeout, which no measure expresses.
+  @[diverges] pfn read_head(s : Socket, acc : String) : String do
     match string_index_of(acc, "\r\n\r\n") do
       Some(_) -> acc
       None ->
@@ -28,7 +29,7 @@ mod HttpRedirectKeepsMethod do
     end
   end
 
-  pfn read_body(s : Socket, have : Int, want : Int) : Int do
+  @[diverges] pfn read_body(s : Socket, have : Int, want : Int) : Int do
     if have >= want do have
     else
       match Socket.recv_timeout(s, 4096, 5000) do
