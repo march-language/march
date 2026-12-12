@@ -121,6 +121,7 @@ type actor_inst = {
   mutable ai_self_stop : float option option;
   (** [Some deadline] while a self-stopped actor works off its queue; see the
       .ml. *)
+  mutable ai_blocked : bool;
   mutable ai_supervisor : int option;
   mutable ai_restart_count : (float * int) list;
   mutable ai_epoch : int;

@@ -295,6 +295,13 @@ git log is authoritative for exact commits.
   connection was not its control connection, or its second was not the same node's data
   connection, the acceptor returned `Err` but kept one or two authenticated sockets open for
   the life of the process. Test: `test/native/cluster_accept_split_mismatch_closes.march`.
+- **The interpreter no longer hangs when an actor handler sends and then blocks in
+  `receive()`.** It retried a handler blocked in `receive()` from its start on every
+  scheduler pass, so the `send` before the `receive()` ran again each time and the
+  scheduler never went idle: `Actor.stop` on such an actor, and any later `Actor.call`,
+  never finished. A blocked handler is now retried only once a new message has arrived,
+  and the program prints what the compiled one prints.
+
 - **A self-recursive function that hands itself a field of a value it owns now runs in
   constant space.** In `let (a2, _) = step(a)` followed by `go(n - 1, a2)`, `go`'s
   parameter was inferred borrowed, so `go` had to release the tuple after its recursive
