@@ -1080,6 +1080,11 @@ typedef struct {
 typedef struct {
     vault_shard  shards[VAULT_WR_SHARDS];
     vault_node  *buckets[VAULT_BUCKETS];
+    /* Set (never cleared) once any entry is given an expiry.  Until then no
+     * entry can expire, so reads and writes skip the clock and the sweep:
+     * tables used as plain maps (Depot's pool slots, say) are touched on
+     * every request and never use a TTL. */
+    _Atomic int  ttl_used;
 } vault_data;
 
 /* Bury [v] in [sh]'s graveyard: the table's reference moves there instead of
@@ -1189,6 +1194,20 @@ static uint32_t vault_hash(const char *s) {
     return h % VAULT_BUCKETS;
 }
 
+static int64_t vault_now_ms(void);
+
+/* The time for expiry checks on [vd]: 0 while no entry has ever had an
+ * expiry, since every check is then [expires_ms == 0 || ...] and never looks
+ * at it.  A TTL set racing with this read can make one check treat a
+ * just-expired entry as live, the same as reading the clock a moment early. */
+static inline int64_t vault_ttl_now(vault_data *vd) {
+    return atomic_load_explicit(&vd->ttl_used, memory_order_relaxed) ? vault_now_ms() : 0;
+}
+static inline void vault_note_ttl(vault_data *vd) {
+    if (!atomic_load_explicit(&vd->ttl_used, memory_order_relaxed))
+        atomic_store_explicit(&vd->ttl_used, 1, memory_order_relaxed);
+}
+
 static int64_t vault_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -1248,6 +1267,43 @@ static int vault_plausible_heap(void *p) {
  * one ctor onto a single "#<tag:N>" bucket (a silent wrong-answer, which is
  * how this function's own history began), that case panics with an
  * actionable message. */
+static char *vault_key_cstr(void *key);
+
+/* Big enough for every Int/Float key and most String keys, which then cost
+ * no allocation: a lookup only needs the key for the length of the call. */
+#define VAULT_KEYBUF 128
+
+/* [vault_key_cstr] rendering into [sbuf] (VAULT_KEYBUF bytes) when it fits,
+ * else into malloc'd memory.  Release with [vault_key_free]; a key stored in
+ * a node must come from [vault_key_own]. */
+static char *vault_key_render(void *key, char *sbuf) {
+    if (((uintptr_t)key & 1u) != 0) {
+        snprintf(sbuf, VAULT_KEYBUF, "i:%lld", (long long)((intptr_t)key >> 1));
+        return sbuf;
+    }
+    if (vault_plausible_heap(key) && ((march_hdr *)key)->tag == MARCH_STRING_TAG) {
+        march_string *ms = (march_string *)key;
+        if ((size_t)ms->len < VAULT_KEYBUF) {
+            memcpy(sbuf, ms->data, (size_t)ms->len);
+            sbuf[ms->len] = '\0';
+            return sbuf;
+        }
+    }
+    if (vault_plausible_heap(key) && ((march_hdr *)key)->tag == MARCH_FLOAT_TAG) {
+        union { double d; uint64_t u; } bits;
+        bits.d = march_unbox_float(key);
+        snprintf(sbuf, VAULT_KEYBUF, "f:%llx", (unsigned long long)bits.u);
+        return sbuf;
+    }
+    return vault_key_cstr(key); /* long String, or the panics for bad keys */
+}
+static inline void vault_key_free(char *key, char *sbuf) {
+    if (key != sbuf) free(key);
+}
+static inline char *vault_key_own(char *key, char *sbuf) {
+    return key == sbuf ? strdup(key) : key;
+}
+
 static char *vault_key_cstr(void *key) {
     /* Tagged scalar: untag arithmetically (sign-preserving), render decimal. */
     if (((uintptr_t)key & 1u) != 0) {
@@ -1522,6 +1578,10 @@ static void vault_sweep_shard_locked(vault_data *vd, unsigned si, int64_t now) {
  * the sweep buried (the reap targets the same shard). */
 static void vault_unlock_after_write(vault_data *vd, uint32_t h) {
     vault_shard *sh = vault_shard_for(vd, h);
+    if (!atomic_load_explicit(&vd->ttl_used, memory_order_relaxed)) {
+        vault_wr_unlock(&sh->lock);
+        return;
+    }
     int64_t now = vault_now_ms();
     if (now >= sh->next_sweep_ms) {
         sh->next_sweep_ms = now + VAULT_SWEEP_INTERVAL_MS;
@@ -1563,9 +1623,10 @@ static void vault_evict_expired(vault_data *vd, uint32_t h, const char *key, int
 }
 
 static void * vault_set_in(vault_data *vd, void *key_val, void *value) {
-    char *key = vault_key_cstr(key_val);
+    char kbuf[VAULT_KEYBUF];
+    char *key = vault_key_render(key_val, kbuf);
     uint32_t h = vault_hash(key);
-    int64_t now = vault_now_ms();
+    int64_t now = vault_ttl_now(vd);
     vault_wr_lock(&vault_shard_for(vd, h)->lock);
     vault_node *n = vd->buckets[h];
     while (n) {
@@ -1578,7 +1639,7 @@ static void * vault_set_in(vault_data *vd, void *key_val, void *value) {
             n->expires_ms = 0;
             (void)now;
             vault_unlock_after_write(vd, h);
-            free(key);
+            vault_key_free(key, kbuf);
             return NULL; /* Unit */
         }
         n = n->next;
@@ -1586,7 +1647,7 @@ static void * vault_set_in(vault_data *vd, void *key_val, void *value) {
     /* Insert new */
     vault_node *nn = malloc(sizeof(vault_node));
     nn->ring = NULL;
-    nn->key        = key;
+    nn->key        = vault_key_own(key, kbuf);
     nn->expires_ms = 0;
     march_incrc(value);
     nn->value      = value;
@@ -1600,8 +1661,10 @@ static void * vault_set_in(vault_data *vd, void *key_val, void *value) {
 /* ── march_vault_set_ttl ─────────────────────────────────────────────── */
 
 static void * vault_set_ttl_in(vault_data *vd, void *key_val, void *value, int64_t ttl_secs) {
-    char *key = vault_key_cstr(key_val);
+    char kbuf[VAULT_KEYBUF];
+    char *key = vault_key_render(key_val, kbuf);
     uint32_t h = vault_hash(key);
+    vault_note_ttl(vd);
     int64_t expires = vault_now_ms() + ttl_secs * 1000LL;
     vault_wr_lock(&vault_shard_for(vd, h)->lock);
     vault_node *n = vd->buckets[h];
@@ -1613,14 +1676,14 @@ static void * vault_set_ttl_in(vault_data *vd, void *key_val, void *value, int64
             n->value      = value;
             n->expires_ms = expires;
             vault_unlock_after_write(vd, h);
-            free(key);
+            vault_key_free(key, kbuf);
             return NULL;
         }
         n = n->next;
     }
     vault_node *nn = malloc(sizeof(vault_node));
     nn->ring = NULL;
-    nn->key        = key;
+    nn->key        = vault_key_own(key, kbuf);
     nn->expires_ms = expires;
     march_incrc(value);
     nn->value      = value;
@@ -1637,9 +1700,11 @@ static void * vault_set_ttl_in(vault_data *vd, void *key_val, void *value, int64
  * check-and-insert happens under one lock, so concurrent callers racing on the
  * same key cannot both win. Returned as i64 (March Bool ABI). */
 static int64_t vault_put_new_in(vault_data *vd, void *key_val, void *value, int64_t ttl_secs) {
-    char *key = vault_key_cstr(key_val);
+    char kbuf[VAULT_KEYBUF];
+    char *key = vault_key_render(key_val, kbuf);
     uint32_t h = vault_hash(key);
-    int64_t now = vault_now_ms();
+    int64_t now = vault_ttl_now(vd);
+    if (ttl_secs > 0) { vault_note_ttl(vd); now = vault_now_ms(); }
     int64_t expires = (ttl_secs > 0) ? (now + ttl_secs * 1000LL) : 0;
     vault_wr_lock(&vault_shard_for(vd, h)->lock);
     vault_node *n = vd->buckets[h];
@@ -1648,7 +1713,7 @@ static int64_t vault_put_new_in(vault_data *vd, void *key_val, void *value, int6
             if (n->expires_ms == 0 || now <= n->expires_ms) {
                 /* live entry already present — do not overwrite */
                 vault_unlock_after_write(vd, h);
-                free(key);
+                vault_key_free(key, kbuf);
                 return 0;
             }
             /* expired entry — claim it in place */
@@ -1658,7 +1723,7 @@ static int64_t vault_put_new_in(vault_data *vd, void *key_val, void *value, int6
             n->value      = value;
             n->expires_ms = expires;
             vault_unlock_after_write(vd, h);
-            free(key);
+            vault_key_free(key, kbuf);
             return 1;
         }
         n = n->next;
@@ -1666,7 +1731,7 @@ static int64_t vault_put_new_in(vault_data *vd, void *key_val, void *value, int6
     /* absent — insert */
     vault_node *nn = malloc(sizeof(vault_node));
     nn->ring = NULL;
-    nn->key        = key;
+    nn->key        = vault_key_own(key, kbuf);
     nn->expires_ms = expires;
     march_incrc(value);
     nn->value      = value;
@@ -1684,9 +1749,10 @@ static int64_t vault_put_new_in(vault_data *vd, void *key_val, void *value, int6
  * stored int; a previously-stored heap value is released if overwritten. Any
  * existing TTL is preserved. Returned as i64 (March Int ABI). */
 static int64_t vault_incr_in(vault_data *vd, void *key_val, int64_t delta) {
-    char *key = vault_key_cstr(key_val);
+    char kbuf[VAULT_KEYBUF];
+    char *key = vault_key_render(key_val, kbuf);
     uint32_t h = vault_hash(key);
-    int64_t now = vault_now_ms();
+    int64_t now = vault_ttl_now(vd);
     vault_wr_lock(&vault_shard_for(vd, h)->lock);
     vault_node *n = vd->buckets[h];
     while (n) {
@@ -1700,7 +1766,7 @@ static int64_t vault_incr_in(vault_data *vd, void *key_val, int64_t delta) {
             n->value = (void *)(((uint64_t)nv << 1) | 1u);
             if (!live) n->expires_ms = 0;
             vault_unlock_after_write(vd, h);
-            free(key);
+            vault_key_free(key, kbuf);
             return nv;
         }
         n = n->next;
@@ -1709,7 +1775,7 @@ static int64_t vault_incr_in(vault_data *vd, void *key_val, int64_t delta) {
     int64_t nv = delta;
     vault_node *nn = malloc(sizeof(vault_node));
     nn->ring = NULL;
-    nn->key        = key;
+    nn->key        = vault_key_own(key, kbuf);
     nn->expires_ms = 0;
     nn->value      = (void *)(((uint64_t)nv << 1) | 1u);
     nn->next       = vd->buckets[h];
@@ -1762,9 +1828,10 @@ static vault_ring *vault_ring_new(void) {
 }
 
 static void * vault_push_capped_in(vault_data *vd, void *key_val, void *value, int64_t max_n) {
-    char *key = vault_key_cstr(key_val);
+    char kbuf[VAULT_KEYBUF];
+    char *key = vault_key_render(key_val, kbuf);
     uint32_t h = vault_hash(key);
-    int64_t now = vault_now_ms();
+    int64_t now = vault_ttl_now(vd);
     vault_shard *sh = vault_shard_for(vd, h);
     vault_wr_lock(&sh->lock);
 
@@ -1805,10 +1872,10 @@ static void * vault_push_capped_in(vault_data *vd, void *key_val, void *value, i
     if (match) {
         vault_ring_push(sh, match->ring, value, max_n);
         vault_unlock_after_write(vd, h);
-        free(key);
+        vault_key_free(key, kbuf);
     } else {
         vault_node *nn = malloc(sizeof(vault_node));
-        nn->key        = key; /* ownership transferred */
+        nn->key        = vault_key_own(key, kbuf); /* ownership transferred */
         nn->expires_ms = 0;
         nn->value      = march_alloc(16); /* Nil placeholder */
         nn->ring       = vault_ring_new();
@@ -1824,9 +1891,10 @@ static void * vault_push_capped_in(vault_data *vd, void *key_val, void *value, i
 /* ── march_vault_get ──────────────────────────────────────────────────── */
 
 static void * vault_get_in(vault_data *vd, void *key_val) {
-    char *key = vault_key_cstr(key_val);
+    char kbuf[VAULT_KEYBUF];
+    char *key = vault_key_render(key_val, kbuf);
     uint32_t h = vault_hash(key);
-    int64_t now = vault_now_ms();
+    int64_t now = vault_ttl_now(vd);
     /* Only this key's bucket is read, so only its shard needs locking. */
     unsigned stripe = vault_rd_lock(&vault_shard_for(vd, h)->lock);
     vault_node *n = vault_find(vd, key, now);
@@ -1852,14 +1920,15 @@ static void * vault_get_in(vault_data *vd, void *key_val) {
     /* A read lock can't unlink: retake the shard for writing to free an
      * expired entry this read found (the stdlib's get reaps after a miss). */
     if (expired) vault_evict_expired(vd, h, key, now);
-    free(key);
+    vault_key_free(key, kbuf);
     return result;
 }
 
 /* ── march_vault_drop ─────────────────────────────────────────────────── */
 
 static void * vault_drop_in(vault_data *vd, void *key_val) {
-    char *key = vault_key_cstr(key_val);
+    char kbuf[VAULT_KEYBUF];
+    char *key = vault_key_render(key_val, kbuf);
     uint32_t h = vault_hash(key);
     vault_wr_lock(&vault_shard_for(vd, h)->lock);
     vault_node **pp = &vd->buckets[h];
@@ -1877,7 +1946,7 @@ static void * vault_drop_in(vault_data *vd, void *key_val) {
         pp = &(*pp)->next;
     }
     vault_unlock_after_write(vd, h);
-    free(key);
+    vault_key_free(key, kbuf);
     return NULL;
 }
 
@@ -1974,9 +2043,10 @@ static void **vault_take_dead(vault_shard *sh, int64_t *n_out) {
  * the same key collects its own displaced value (and any other writer's to
  * that shard).  An empty graveyard costs one relaxed load and no lock. */
 static void * vault_reap_in(vault_data *vd, void *key_val) {
-    char *key = vault_key_cstr(key_val);
+    char kbuf[VAULT_KEYBUF];
+    char *key = vault_key_render(key_val, kbuf);
     uint32_t h = vault_hash(key);
-    free(key);
+    vault_key_free(key, kbuf);
     vault_shard *sh = vault_shard_for(vd, h);
     if (atomic_load_explicit(&sh->ndead, memory_order_relaxed) == 0)
         return march_alloc(16); /* Nil */
@@ -2189,9 +2259,10 @@ void * march_vault_reap(void *handle, void *key_val) {
 void march_vault_release_dead(void *handle, void *key_val) {
     unsigned st; vault_data *vd = vault_enter(handle, &st);
     if (vd == VAULT_CLOSED) { vault_leave(handle, st); return; }
-    char *key = vault_key_cstr(key_val);
+    char kbuf[VAULT_KEYBUF];
+    char *key = vault_key_render(key_val, kbuf);
     uint32_t h = vault_hash(key);
-    free(key);
+    vault_key_free(key, kbuf);
     vault_shard *sh = vault_shard_for(vd, h);
     if (atomic_load_explicit(&sh->ndead, memory_order_relaxed) != 0) {
         int64_t n;
