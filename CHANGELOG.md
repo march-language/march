@@ -267,6 +267,16 @@ git log is authoritative for exact commits.
   message String forever: one object per caught panic, two through `try_finally`. Depot's
   `Pool.with_conn` and `Transaction.run` catch every callback panic this way. Test:
   `test/native/caught_panic_message_leak_probe.march`.
+- **A record bound by a pattern and only read through its fields is no longer leaked.**
+  `match (dims, scale) do ({ w: w }, s) -> w * s end`, or `Box({ rate: r }) -> ...` over a
+  constructor wrapping a record, leaked the record once per call in compiled code.
+- **A record handed over in one arm of a statement `match` and only read in another is no
+  longer leaked.** When a `match` was followed by more code and one arm passed an owned
+  parameter on while another only read its fields, the reading arm never released it in
+  compiled code: one record, and everything it held, per call down that arm. This leaked in
+  the in-process session transport's crash branch (`Session.ip_step`). A value of an erased
+  generic type that was only read through its fields leaked the same way, once per
+  `SessionNode` offer candidate. Test: `test/native/seq_case_param_drop_leak_probe.march`.
 - **A closure or generic argument a function ignores is no longer leaked.** Calling a named
   function directly with a closure (or a value of a type variable) for a parameter its body
   never uses kept one reference per call in compiled code (`pfn need(xs, keep : Int -> Bool)

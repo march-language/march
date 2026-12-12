@@ -11670,6 +11670,26 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/unused_owned_param_direct_call_leak_probe.expected native_unused_owned_param_direct_call_leak_probe.out)))
 
+; ── Leak guard: an owned parameter handed over in one arm of a statement-
+; position match and only read in another was never released on the reading
+; arm (Perceus's parameter-drop pass did not push into an ESeq's first half).
+(rule
+ (targets native_seq_case_param_drop_leak_probe native_seq_case_param_drop_leak_probe.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/seq_case_param_drop_leak_probe.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_seq_case_param_drop_leak_probe
+        native/seq_case_param_drop_leak_probe.march)
+   (with-stdout-to native_seq_case_param_drop_leak_probe.out
+        (system "./native_seq_case_param_drop_leak_probe")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/seq_case_param_drop_leak_probe.expected native_seq_case_param_drop_leak_probe.out)))
+
 ; ── Leak guard: a generic NAMED fn called through a closure that ignores a
 ; parameter (`pfn ksnd(_p, x) do x end` as a Float -> Float -> Float, or over
 ; Strings): the erased parameter is owned but nothing dropped it, so its

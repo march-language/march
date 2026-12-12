@@ -707,6 +707,10 @@ let insert_owned_aggregate_param_drops (env : env) (borrowed : StringSet.t)
         then Some early else None
       | _ -> None
     in
+    (* The type a tail of [e1] in [ESeq (e1, _)] is rebound at: its value is
+       discarded, so it is erased, and never dup'd.  A name no other TVar
+       carries, so the dup check below can tell it apart. *)
+    let discarded_ty = Tir.TVar "$discarded" in
     let rec push ty live aliases (e : Tir.expr) : Tir.expr =
       match early_release live aliases e with
       | Some early ->
@@ -754,7 +758,29 @@ let insert_owned_aggregate_param_drops (env : env) (borrowed : StringSet.t)
       | Tir.ESeq ((Tir.EIncRC (Tir.AVar w) | Tir.EAtomicIncRC (Tir.AVar w)
                    as e1), e2) ->
         Tir.ESeq (e1, push_same live (StringSet.remove w.Tir.v_name aliases) e2)
-      | Tir.ESeq (e1, e2) -> Tir.ESeq (e1, push_same (not_taken_in e1 live) aliases e2)
+      | Tir.ESeq (e1, e2) ->
+        (* As for [ELet]: a candidate that [e1] consumes or releases on some
+           path, and that [e2] never names, is dropped inside [e1], on the
+           paths that did not take it.  Forwarding only [not_taken_in e1] to
+           [e2] stood the drop down on every path, so a statement-position
+           match that handed the candidate over in one arm and only read it
+           in another leaked it there ([match .. do Some(h) -> st.trace(..);
+           h(..) None -> ip_cancel(st, ..) end; true], Session.ip_step, found
+           by the TIR verifier's leak sweep).  [e1]'s value is discarded, so a
+           tail that still reads a candidate is rebound at [discarded_ty]. *)
+        let live_e2 = not_taken_in e1 live in
+        let push_set =
+          List.filter (fun p ->
+              not (List.memq p live_e2)
+              && not (Perceus_liveness.name_free_in p.Tir.v_name e2))
+            live in
+        if push_set <> []
+           && not (StringSet.exists
+                     (fun a -> Perceus_liveness.name_free_in a e2) aliases) then
+          Tir.ESeq (push discarded_ty push_set aliases e1,
+                    push_same live_e2 aliases e2)
+        else
+          Tir.ESeq (e1, push_same live_e2 aliases e2)
       | Tir.ECase (a, branches, default) ->
         let scrut_aliased = match a with
           | Tir.AVar w -> is_candidate_or_alias aliases w
@@ -795,7 +821,8 @@ let insert_owned_aggregate_param_drops (env : env) (borrowed : StringSet.t)
               (TVar) source is the one it cannot type, so dup here. *)
            let dup = match tail with
              | Tir.EField (Tir.AVar src, _)
-               when is_candidate_or_alias aliases src && needs_rc env ty ->
+               when is_candidate_or_alias aliases src && needs_rc env ty
+                    && ty <> discarded_ty ->
                (fun e -> Tir.ESeq (incrc_for env tmp (Tir.AVar tmp), e))
              | _ -> (fun e -> e) in
            Tir.ELet (tmp, tail, dup (drop_ops live (Tir.EAtom (Tir.AVar tmp))))
