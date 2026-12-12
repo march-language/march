@@ -19,6 +19,9 @@ type t =
   | Html_escape_ctx
   | Html_hole
   | Html_render
+  | Hb_new
+  | Hb_render
+  | Hb_finish
   | Iolist_to_string
   | Int_abs
   | Int_div

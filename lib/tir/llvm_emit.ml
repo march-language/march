@@ -1067,6 +1067,7 @@ let builtin_group : Builtin_name.t -> builtin_group = function
   | Builtin_name.Html_auto_escape | Builtin_name.Html_escape_ctx
   | Builtin_name.Html_hole
   | Builtin_name.Html_render
+  | Builtin_name.Hb_new | Builtin_name.Hb_render | Builtin_name.Hb_finish
   | Builtin_name.Iolist_to_string
   | Builtin_name.Record_from_list | Builtin_name.Record_get
   | Builtin_name.Record_has_key | Builtin_name.Record_put
@@ -1531,6 +1532,8 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
   (* ── ~H whole-template render: see Llvm_emit_html.emit_html_render ── *)
   | Tir.EApp (f, args) when Builtin_name.is Builtin_name.Html_render f.Tir.v_name ->
     Llvm_emit_html.emit_html_render ~emit_atom ctx args
+  | Tir.EApp (f, hb :: args) when Builtin_name.is Builtin_name.Hb_render f.Tir.v_name ->
+    Llvm_emit_html.emit_html_render ~hb ~emit_atom ctx args
 
   (* ── string_concat_n: the one variadic builtin ─────────────────────────
      March-level it takes n String arguments (Typecheck_builtins.variadic_

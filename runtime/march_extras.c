@@ -5047,6 +5047,125 @@ void *march_html_render(int64_t n, const int64_t *kinds, void *const *vals) {
     return res;
 }
 
+/* ── ~H render buffer (hb_new / hb_render / hb_finish) ─────────────────────
+ *
+ * Destination-passing rendering (Tir pass Html_dps): a function whose result
+ * is a ~H template gets an `f$hb(hb, ...)` variant that appends its output to
+ * a buffer instead of returning an IOList, and a partial called directly in a
+ * hole -- `${price(x)}`, or `IOList.from_list(List.map(xs, fn x -> card(x)))`
+ * -- appends straight into the caller's buffer.  A whole page then renders
+ * into ONE String with no IOList tree to build, walk and free (Askama's
+ * model).  The buffer is a march_string grown by doubling; hb_finish hands it
+ * over as the result's single leaf without copying (the bytes past [len] are
+ * slack the allocator frees with the string).
+ *
+ * The handle is passed as an Int (a plain C pointer, never a March value), so
+ * Perceus never counts it.  Every hb_new is matched by exactly one hb_finish
+ * in the code Html_dps generates. */
+typedef struct { march_string *s; int64_t cap; } march_hb;
+
+#define HB_INIT 256
+
+int64_t march_hb_new(void) {
+    march_hb *h = malloc(sizeof *h);
+    if (!h) { fputs("march: out of memory\n", stderr); exit(1); }
+    h->s = (march_string *)march_string_alloc(HB_INIT + HR_SLACK);
+    h->s->len = 0;
+    h->cap = HB_INIT;
+    return (int64_t)(intptr_t)h;
+}
+
+/* Room for [more] bytes past the current length, plus HR_SLACK. */
+static char *hb_reserve(march_hb *h, int64_t more) {
+    int64_t need = h->s->len + more;
+    if (need > h->cap) {
+        int64_t cap = h->cap * 2;
+        while (cap < need) cap *= 2;
+        march_string *g = (march_string *)march_string_alloc(cap + HR_SLACK);
+        memcpy(g->data, h->s->data, (size_t)h->s->len);
+        g->len = h->s->len;
+        march_decrc(h->s);
+        h->s = g;
+        h->cap = cap;
+    }
+    return h->s->data + h->s->len;
+}
+
+/* Append one ~H template's parts -- the same (kinds, vals) arrays
+ * march_html_render takes, every value BORROWED.  A nested IOList is copied
+ * in (its tree stays the caller's); everything else is escaped in place. */
+void march_hb_render(int64_t hbv, int64_t n, const int64_t *kinds, void *const *vals) {
+    march_hb *h = (march_hb *)(intptr_t)hbv;
+    for (int64_t i = 0; i < n; i++) {
+        int kind = (int)(kinds[i] >> 16);
+        int id = (int)(kinds[i] & 0x7FFF);
+        void *x = vals[i];
+        void *owned = NULL;
+        if (kind == HR_DYN) {
+            int64_t eid = kinds[i] & 0xFFFF;
+            if (eid == 0 && x && ((uintptr_t)x & 1u) == 0 && IS_HEAP_PTR(x)
+                && ((march_hdr *)x)->tag >= 0
+                && is_iolist_type_id(march_hdr_type_id(x))) {
+                kind = HR_IOLIST;
+            } else {
+                owned = x = march_html_escape_ctx_dyn(eid, x);
+                kind = HR_VERB;
+            }
+        }
+        if (kind == HR_IOLIST) {
+            if (!x) continue;
+            int64_t sz = iol_walk(x, NULL);
+            char *o = hb_reserve(h, sz);
+            iol_walk(x, o);
+            h->s->len += sz;
+            continue;
+        }
+        if (kind == HR_INT) {
+            int64_t sz = hr_dec_len((intptr_t)x);
+            char *o = hb_reserve(h, sz);
+            mh_i64_to_dec((intptr_t)x, o);
+            h->s->len += sz;
+            continue;
+        }
+        char sso[MARCH_SSO_MAX + 1];
+        const char *d = march_str_data(x, sso);
+        int64_t len = march_str_len(x);
+        int64_t sz = len;
+        int esc = kind == HR_STR && id != MARCH_ESC_NONE;
+        if (esc) {
+            if (id == MARCH_ESC_HTML || id == MARCH_ESC_ATTR)
+                sz += (int64_t)march_html_escape_extra(d, (size_t)len, id == MARCH_ESC_ATTR);
+            else
+                sz = (int64_t)march_ctx_escape(id, d, (size_t)len, NULL);
+        }
+        char *o = hb_reserve(h, sz);
+        if (esc) {
+            if (id == MARCH_ESC_HTML || id == MARCH_ESC_ATTR)
+                march_html_escape_write_n(o, (size_t)(sz + HR_SLACK), d, (size_t)len, id == MARCH_ESC_ATTR);
+            else
+                march_ctx_escape(id, d, (size_t)len, o);
+        } else {
+            hr_copy(o, d, (size_t)len);
+        }
+        h->s->len += sz;
+        if (owned) march_decrc(owned);
+    }
+}
+
+/* End the buffer: its bytes as one IOList leaf (Empty when nothing was
+ * written), and the handle freed.  The leaf is always a heap String, as
+ * march_html_render's are: not every C entry point accepts an inline
+ * (SSO) string. */
+void *march_hb_finish(int64_t hbv) {
+    march_hb *h = (march_hb *)(intptr_t)hbv;
+    march_string *s = h->s;
+    free(h);
+    int64_t len = s->len;
+    if (len == 0) { march_decrc(s); return hr_iolist_cell(0, NULL); }
+    s->data[len] = '\0';
+    return march_iolist_leaf(s);
+}
+
 /* ── Capability checks ─────────────────────────────────────────────────────
  *
  * march_cap_check_raw(kind, target) is the one run-time check point every

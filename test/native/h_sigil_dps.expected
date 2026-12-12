@@ -1,0 +1,16 @@
+<html><title>Shop &amp; co</title><nav><li><a href="/">/</a></li><li class="on"><a href="/a">/a</a></li><li><a href="/b">/b</a></li></nav><main><h1>Products</h1><article><a href="/p/1" title="P&lt;1&gt;&amp;&quot;q&quot;">P&lt;1&gt;&amp;&quot;q&quot;</a><span class="price">$1.37</span><div><span class="tag">t1</span><span class="tag">x</span></div><b>no</b></article><article><a href="/p/2" title="P&lt;2&gt;&amp;&quot;q&quot;">P&lt;2&gt;&amp;&quot;q&quot;</a><span class="price">$2.74</span><div><span class="tag">t2</span><span class="tag">x</span></div><b>yes</b></article><article><a href="/p/3" title="P&lt;3&gt;&amp;&quot;q&quot;">P&lt;3&gt;&amp;&quot;q&quot;</a><span class="price">$4.11</span><div><span class="tag">t0</span><span class="tag">x</span></div><b>no</b></article></main></html>
+page flat: true
+<table><td>1</td><td>2</td><td>3</td></table>
+<ul title="r&lt;"><i>a&amp;</i><ul title="b"><i>c</i></ul></ul>
+<b><b>||
+big: 3505 bytes, ends ><td>299</td></table>
+swapped:
+  render a
+  render b
+<p><em>b</em><em>a</em></p>
+mixed:
+  render first
+  between
+  render last
+<p><b>yes</b><em>first</em><em>last</em></p>
+rendered 1600000 bytes; leak-free: true
