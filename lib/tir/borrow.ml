@@ -1482,6 +1482,51 @@ let call_sccs (fns : Tir.fn_def list) : (string, int) Hashtbl.t =
       if not (Hashtbl.mem index fn.Tir.fn_name) then visit fn.Tir.fn_name) fns;
   comp
 
+(** Like [iter_calls], for the loop-carried rule's non-record arm: [k] gets
+    each direct call with the set of names bound, at that point, to a value
+    the enclosing function does not own -- one of its BORROWED parameters
+    ([derived] on entry), a field projected from one, or a variable a case
+    over one binds -- so passing it on releases nothing in the caller. *)
+let rec iter_calls_derived (derived : (string, unit) Hashtbl.t)
+    (k : (string, unit) Hashtbl.t -> Tir.var -> Tir.atom list -> unit)
+    (e : Tir.expr) : unit =
+  let is_derived = function
+    | Tir.AVar v -> Hashtbl.mem derived v.Tir.v_name
+    | _ -> false in
+  let under (bind : string list) (hide : string list) (body : Tir.expr) =
+    let saved = List.map (fun n -> (n, Hashtbl.mem derived n)) (bind @ hide) in
+    List.iter (Hashtbl.remove derived) hide;
+    List.iter (fun n -> Hashtbl.replace derived n ()) bind;
+    iter_calls_derived derived k body;
+    List.iter (fun (n, was) ->
+        if was then Hashtbl.replace derived n () else Hashtbl.remove derived n)
+      saved
+  in
+  match e with
+  | Tir.EApp (f, args) -> k derived f args
+  | Tir.ELet (v, e1, e2) ->
+    iter_calls_derived derived k e1;
+    let from_derived = match e1 with
+      | Tir.EField (a, _) | Tir.EAtom a -> is_derived a
+      | _ -> false in
+    if from_derived then under [v.Tir.v_name] [] e2
+    else under [] [v.Tir.v_name] e2
+  | Tir.ESeq (e1, e2) -> iter_calls_derived derived k e1; iter_calls_derived derived k e2
+  | Tir.ECase (scrut, branches, default) ->
+    let d = is_derived scrut in
+    List.iter (fun br ->
+        let vs = List.map (fun v -> v.Tir.v_name) br.Tir.br_vars in
+        if d then under vs [] br.Tir.br_body else under [] vs br.Tir.br_body)
+      branches;
+    Option.iter (iter_calls_derived derived k) default
+  | Tir.ELetRec (fns, body) ->
+    let names = List.map (fun fn -> fn.Tir.fn_name) fns in
+    List.iter (fun fn ->
+        under [] (names @ List.map (fun p -> p.Tir.v_name) fn.Tir.fn_params)
+          fn.Tir.fn_body) fns;
+    under [] names body
+  | _ -> ()
+
 (** The (function, parameter index) pairs the loop-carried rule makes owned
     under the current map [bm] -- see the section comment.  Only positions
     still borrowed are reported, so an empty answer means no change. *)
@@ -1514,6 +1559,43 @@ let loop_carried_flips (k_table : Kind.table) (sccs : (string, int) Hashtbl.t)
                       | _ -> false in
                     if not forwarded then
                       flips := (g.Tir.v_name, i) :: !flips
+                  | _ -> ())
+                args
+            | _ -> ())
+          f.Tir.fn_body;
+        (* Any other borrowable parameter (a native array, a list, a
+           string...): owned when a call in the cycle passes it a value [f]
+           OWNS -- a call's result, or a field of one.  Borrowed, [f] must
+           release that value after the call returns, so a self tail call is
+           no longer in tail position and every frame keeps its value alive
+           until the recursion unwinds
+           (specs/progress/2026-12-01-borrowed-projection-defeats-tail-call.md).
+           A value derived from [f]'s own borrowed parameters (a list walk's
+           tail) needs no release and keeps the parameter borrowed; so does
+           a literal. *)
+        let derived = Hashtbl.copy scope in
+        iter_calls_derived derived (fun derived g args ->
+            match Hashtbl.find_opt sccs g.Tir.v_name,
+                  Hashtbl.find_opt by_name g.Tir.v_name with
+            | Some cg, Some gdef when cg = cf ->
+              (* A TRMC destination-passing helper's last argument is the
+                 parent cell it writes through, never consumed
+                 ([Perceus_core.dps_consumed_args]): not a value to own. *)
+              let n_args = List.length args in
+              let dps =
+                let m = "$dps" and name = g.Tir.v_name in
+                let rec go i =
+                  i + String.length m <= String.length name
+                  && (String.sub name i (String.length m) = m || go (i + 1)) in
+                go 0 in
+              let is_dps_dest i = dps && i = n_args - 1 in
+              List.iteri (fun i a ->
+                  if is_dps_dest i then () else
+                  match List.nth_opt gdef.Tir.fn_params i, a with
+                  | Some p, Tir.AVar v when not (is_record p.Tir.v_ty)
+                                            && is_borrowed bm g.Tir.v_name i
+                                            && not (Hashtbl.mem derived v.Tir.v_name) ->
+                    flips := (g.Tir.v_name, i) :: !flips
                   | _ -> ())
                 args
             | _ -> ())

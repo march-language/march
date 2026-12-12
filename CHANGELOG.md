@@ -295,6 +295,15 @@ git log is authoritative for exact commits.
   connection was not its control connection, or its second was not the same node's data
   connection, the acceptor returned `Err` but kept one or two authenticated sockets open for
   the life of the process. Test: `test/native/cluster_accept_split_mismatch_closes.march`.
+- **A self-recursive function that hands itself a field of a value it owns now runs in
+  constant space.** In `let (a2, _) = step(a)` followed by `go(n - 1, a2)`, `go`'s
+  parameter was inferred borrowed, so `go` had to release the tuple after its recursive
+  call: the call left tail position and every frame kept its tuple and array alive
+  (168 MB for 10,000 steps of a 2,000-element `NativeFloatArr`; 4.5 MB now). Such a
+  parameter is now owned, so the tuple is released before the call, which stays a tail
+  call. A value derived from the function's own borrowed parameters (a list walk's tail)
+  keeps the parameter borrowed, and the benchmarks' code is unchanged. Compiled code only.
+
 - **`hash` works on `--target js`.** `hash` on an `Int`, `Float`, `String` or `Bool` had
   no JavaScript implementation, so any program using `Hamt` or another `Hash`-keyed
   structure failed to build for the browser. The JS target now runs the native algorithms

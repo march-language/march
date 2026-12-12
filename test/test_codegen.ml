@@ -1411,7 +1411,18 @@ let test_mutual_tco_self_tco_unaffected () =
     branch to mutual_loop, and every return of the combined function drains
     the list -- when the recursion's frames would have run the release.  So
     the group is flattened again, and the release is neither run early, nor
-    skipped, nor stranded in the dead continuation block. *)
+    skipped, nor stranded in the dead continuation block.
+
+    CHANGED 2026-12-12 (specs/progress/2026-12-01-borrowed-projection-defeats-tail-call.md):
+    there is no longer a release to defer.  Borrow inference now makes a
+    parameter OWNED when an in-SCC call hands it a value that is not derived
+    from a borrowed parameter (lib/tir/borrow.ml, loop_carried_flips), so
+    [consume_loop]'s [s] is owned, [prefix] is handed over rather than
+    released after the call, and the back edge carries no pending drop.  The
+    test now pins that: the group still flattens, nothing is pushed onto the
+    pending-drop list, and [s] is released inside the loop.  The no-leak
+    property itself is pinned by test/native/mutual_tco_forwarded_arg.march's
+    live-allocation check. *)
 let test_mutual_tco_borrowed_arg_decref_on_live_path () =
   let ir = emit_mutual_tco_ir {|mod Test do
   needs IO.Console
@@ -1440,41 +1451,28 @@ let test_mutual_tco_borrowed_arg_decref_on_live_path () =
     let stop = Str.search_forward (Str.regexp "\n}") ir start in
     String.sub ir start (stop - start)
   in
-  let push_re =
-    Str.regexp "call ptr @march_tco_defer_push(ptr [^,]*, ptr @march_decrc_local, ptr "
-  in
-  let push_at =
-    match Str.search_forward push_re mutco_ir 0 with
-    | i -> Some i
-    | exception Not_found -> None
-  in
   Alcotest.(check bool)
-    "mutual-tco borrowed-arg: `prefix`'s release is deferred onto the pending-drop list"
-    true (push_at <> None);
-  (match push_at with
-   | None -> ()
-   | Some p ->
-     (* Live path: no block label between the push and the back edge. *)
-     let q = Str.search_forward (Str.regexp_string "br label %mutual_loop") mutco_ir p in
-     let between = String.sub mutco_ir p (q - p) in
-     let has_label =
-       match Str.search_forward (Str.regexp "\n[A-Za-z_.$0-9]+:") between 0 with
-       | _ -> true
-       | exception Not_found -> false
-     in
-     Alcotest.(check bool)
-       "mutual-tco borrowed-arg: the push runs on the live back-edge path, not in a dead block"
-       false has_label);
+    "mutual-tco borrowed-arg: the back edge is emitted"
+    true (ir_contains mutco_ir "br label %mutual_loop");
   Alcotest.(check bool)
-    "mutual-tco borrowed-arg: the combined function drains the list before returning"
-    true (ir_contains mutco_ir "call void @march_tco_defer_drain(")
+    "mutual-tco borrowed-arg: `prefix` is handed over owned, so nothing is deferred"
+    false (ir_contains mutco_ir "call ptr @march_tco_defer_push(");
+  Alcotest.(check bool)
+    "mutual-tco borrowed-arg: the combined function releases a string inside the loop"
+    true (ir_contains mutco_ir "decrc")
 
 (** Self-TCO counterpart of the deferred release above (2026-09-26): the
     shape of test/native/tco_fresh_arg_decrc.march, where each iteration
     hands a FRESH owned string to the function's own borrowed parameter.
     eafbd71a stopped running its post-call release on the back edge (a
     use-after-free) by skipping it, so one string leaked per iteration.  The
-    back edge now defers it and the return drains it. *)
+    back edge now defers it and the return drains it.
+
+    CHANGED 2026-12-12: borrow inference now makes [s] OWNED, because the
+    self call hands it a value not derived from a borrowed parameter
+    (lib/tir/borrow.ml, loop_carried_flips).  The string is handed over, not
+    released after the call, so there is nothing to defer; [s] is released
+    in the loop body once String.split has read it. *)
 let test_tco_self_fresh_arg_release_deferred () =
   let ir = emit_tco_opt_ir {|mod Test do
   needs IO.Console
@@ -1494,10 +1492,15 @@ let test_tco_self_fresh_arg_release_deferred () =
   in
   Alcotest.(check bool) "self-tco fresh arg: str_to_int is a TCO loop" true
     (ir_contains fn_ir "br label %tco_loop");
-  Alcotest.(check bool) "self-tco fresh arg: the forwarded string's release is deferred" true
+  Alcotest.(check bool) "self-tco fresh arg: the forwarded string is handed over owned, so nothing is deferred" false
     (ir_contains fn_ir "call ptr @march_tco_defer_push(");
-  Alcotest.(check bool) "self-tco fresh arg: the return drains the pending-drop list" true
-    (ir_contains fn_ir "call void @march_tco_defer_drain(")
+  (* [s] is owned now: each iteration releases it right after String.split
+     reads it, on the live path, before the back edge. *)
+  let split_at = Str.search_forward (Str.regexp_string "@march_string_split(") fn_ir 0 in
+  let back_at = Str.search_forward (Str.regexp_string "br label %tco_loop") fn_ir split_at in
+  let between = String.sub fn_ir split_at (back_at - split_at) in
+  Alcotest.(check bool) "self-tco fresh arg: s is released after String.split, before the back edge" true
+    (ir_contains between "decrc")
 
 (** Companion to B7 above, written while the filter refused B7's shape (it
     now refuses only a forwarded-argument INCREMENT, which Perceus does not
