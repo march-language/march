@@ -16138,6 +16138,81 @@ let test_compiled_int_overflow_parity () =
                [true, true]"
     ()
 
+(** Run [src] on the interpreter, as a compiled binary and under node
+    (`--target js`), each run's stdout and stderr followed by "EXIT:<code>".
+    The compiled run is [None] when clang is absent and the JS run [None]
+    when node is (each a counted skip, printed). *)
+let three_engine_outputs ~name src =
+  let (project_root, main_exe, src_path, tmp) = write_march_source ~name src in
+  let interp = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1; echo EXIT:$?"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src_path)) in
+  let bin = Filename.concat tmp (name ^ "bin") in
+  let compiled =
+    match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+            ~main_exe ~bin ~src:src_path () with
+    | None -> None
+    | Some bin -> Some (read_cmd_output (Printf.sprintf "%s 2>&1; echo EXIT:$?" (Filename.quote bin))) in
+  let js =
+    if Sys.command "command -v node >/dev/null 2>&1" <> 0 then begin
+      print_endline ("  SKIP: node not on PATH (" ^ name ^ ")"); None
+    end else begin
+      let mjs = Filename.concat tmp (name ^ ".mjs") in
+      let (crc, cout) = run_capture (Printf.sprintf "cd %s && %s --target js -o %s %s 2>&1"
+          (Filename.quote project_root) (Filename.quote main_exe)
+          (Filename.quote mjs) (Filename.quote src_path)) in
+      if crc <> 0 then Alcotest.failf "%s: --target js compile failed (rc=%d):\n%s" name crc cout;
+      let (_, js_out) = run_capture (Printf.sprintf "node %s 2>&1; echo EXIT:$?" (Filename.quote mjs)) in
+      Some (String.trim js_out)
+    end in
+  (interp, compiled, js)
+
+(** Check [ok] on each engine's output from [three_engine_outputs]. *)
+let check_three_engines ~name ~what ok (interp, compiled, js) =
+  List.iter (fun (engine, out) ->
+      match out with
+      | None -> ()
+      | Some out ->
+        Alcotest.(check bool) (Printf.sprintf "%s: %s %s (got: %s)" name engine what out)
+          true (ok out))
+    [ ("interpreter", Some interp); ("compiled", compiled); ("JS", js) ]
+
+(** `Bytes.from_list` with an element outside 0..255 panics with one message
+    naming it on every engine
+    (specs/progress/2026-11-11-bytes-from-list-out-of-range.md).  It used to
+    raise `byte_to_char: 256 out of range` interpreted, keep the low 8 bits
+    compiled (`[0, 1, 255, 255, 65, 232]`) and, on JS, encode each bad value
+    as a multi-byte code point.  The values come out of `List.map`, which the
+    refinement checker cannot bound, so the run-time check is what fires; a
+    literal `256` is a compile error (the second program). *)
+let test_bytes_from_list_out_of_range_panics () =
+  let outs = three_engine_outputs ~name:"march_bytes_from_list_range"
+      "mod A do\n\
+      \  needs IO.Console\n\
+      \  fn main() needs IO.Console do\n\
+      \    println(to_string(Bytes.to_list(Bytes.from_list([0, 65, 255]))))\n\
+      \    let xs = List.map([1, 2, 3, -1], fn x -> x * 100)\n\
+      \    println(to_string(Bytes.to_list(Bytes.from_list(xs))))\n\
+      \    println(\"after\")\n\
+      \  end\n\
+       end\n" in
+  check_three_engines ~name:"Bytes.from_list range" ~what:"panics naming Bytes.from_list"
+    (fun out ->
+       ir_contains out "[0, 65, 255]"
+       && ir_contains out "Bytes.from_list: byte value 300 is outside 0..255"
+       && not (ir_contains out "after") && ir_contains out "EXIT:1")
+    outs;
+  let (project_root, main_exe, src_path, _) = write_march_source ~name:"march_bytes_from_list_literal"
+      "mod A do\n\
+      \  needs IO.Console\n\
+      \  fn main() needs IO.Console do\n\
+      \    println(to_string(Bytes.to_list(Bytes.from_list([256, 65]))))\n\
+      \  end\n\
+       end\n" in
+  let interp = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1; echo EXIT:$?"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src_path)) in
+  Alcotest.(check bool) ("a literal 256 is rejected before it runs (got: " ^ interp ^ ")") true
+    (ir_contains interp "refinement_violated" && ir_contains interp "EXIT:1")
+
 (** `--target js` runs the documented SUBSET of `Int` (owner decision
     2026-10-11, specs/progress/2026-09-30-js-backend-int-63-bit-semantics.md;
     specs/lang/type-system.md, "Int on the JavaScript target"): an `Int` is a
@@ -23168,6 +23243,8 @@ let codegen_suites =
             test_compiled_float_div_zero_literal;
           Alcotest.test_case "--target js Int is the documented 53-bit subset (interp parity in range)" `Quick
             test_js_int_subset_parity;
+          Alcotest.test_case "Bytes.from_list out of 0..255 panics alike (interp, compiled, JS)" `Quick
+            test_bytes_from_list_out_of_range_panics;
           Alcotest.test_case "--target js Float literals are native's double, bit for bit (#1169)" `Quick
             test_js_float_literal_bits;
           Alcotest.test_case "a NaN prints \"nan\" whatever its sign bit (interp = compiled)" `Quick

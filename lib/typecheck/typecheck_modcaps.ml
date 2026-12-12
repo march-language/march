@@ -92,6 +92,8 @@ let panic_surface_contracted : StringSet.t = StringSet.of_list [
      (specs/progress/2026-09-13-measure-over-scalar-ctor-field.md), so these
      three are proof-checked rather than banned by name. *)
   "Array.get"; "Array.set"; "Array.pop";
+  (* Each element in 0..255 (specs/progress/2026-11-11-bytes-from-list-out-of-range.md). *)
+  "Bytes.from_list";
 ]
 
 (** Set by a pipeline that ALSO runs [Panic_surface_by_proof] (lib/refinecheck)

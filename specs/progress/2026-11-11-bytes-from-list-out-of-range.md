@@ -39,3 +39,24 @@ Refine the parameter and keep a run-time panic.
   (`lib/typecheck/typecheck_modcaps.ml`) as a contracted panic.
 - Check the stdlib callers: each should prove the range or come from a source that already
   guarantees it (for example `Bytes.to_list`).
+
+## Fixed (2026-12-12)
+
+As decided: `Bytes.from_list(xs : List({Int | _ >= 0 && _ <= 255})) : Bytes`, and
+`from_list_go` panics with `Bytes.from_list: byte value N is outside 0..255` before calling
+`byte_to_char`, so the interpreter, compiled code and `--target js` stop alike.
+`Bytes.from_list` is in `panic_surface_contracted` (`lib/typecheck/typecheck_modcaps.ml`).
+
+A literal out-of-range element is `refinement_violated` at compile time on every engine.
+Values the checker cannot bound (`List.map(..., fn x -> x * 100)`) reach the run-time panic.
+
+The stdlib callers were left as they are: each passes the output of an encoder that
+produces bytes (`NetFrame.encode`, `NodeCert.to_bytes`, `Msgpack`, `be64`/`len4`, constant
+lists, `Bytes.to_list` round trips), none provably out of range, so none is rejected; outside
+`cap verified` the checker is silent on what it cannot prove. None is in a `cap no_panic`
+module.
+
+Test: `test_bytes_from_list_out_of_range_panics` (`test/test_codegen.ml`) runs the repro
+on the interpreter, compiled and under node, and the literal program through the checker.
+Red before the fix (the interpreter printed `byte_to_char: 300 out of range`). The refine
+audit baselines gained the new enforced refinement (393 → 394 and so on).

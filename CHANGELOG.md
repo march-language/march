@@ -295,6 +295,14 @@ git log is authoritative for exact commits.
   connection was not its control connection, or its second was not the same node's data
   connection, the acceptor returned `Err` but kept one or two authenticated sockets open for
   the life of the process. Test: `test/native/cluster_accept_split_mismatch_closes.march`.
+- **`Bytes.from_list` with a value outside 0..255 now panics the same way on every
+  engine.** It used to raise `byte_to_char: 256 out of range` when interpreted, keep the
+  low 8 bits when compiled, and write several bytes per bad value on `--target js`. Its
+  parameter is now `List({Int | _ >= 0 && _ <= 255})`, so a value the refinement checker
+  can see is out of range (a literal `300`) is a compile error, and anything else out of
+  range panics with `Bytes.from_list: byte value N is outside 0..255`. It is a contracted
+  panic: `cap no_panic` code may call it where the range is proved.
+
 - **A deploy client that hangs up mid-reply no longer kills the node.** The hot-reload
   server wrote its answers without guarding SIGPIPE, so a client that closed its
   connection with a request still queued (a probe that timed out, say) ended the whole
