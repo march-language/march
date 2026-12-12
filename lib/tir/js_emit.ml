@@ -1168,6 +1168,8 @@ and emit_val_impl ctx expr =
           | "string_last_index_of"
           | "char_from_int" | "byte_to_char" | "char_to_int"
           | "char_is_digit" | "char_is_alphanumeric" | "char_is_whitespace"
+          | "char_is_alpha" | "char_is_uppercase" | "char_is_lowercase"
+          | "char_to_uppercase" | "char_to_lowercase"
           | "list_append" | "list_concat"
           | "native_i32_arr_make" | "native_i32_arr_length"
           | "native_i32_arr_get" | "native_i32_arr_set"

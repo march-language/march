@@ -36,3 +36,28 @@ whether `\f` and `\v` count as whitespace (C says yes, the interpreter no).
 
 Order: fix 2026-11-11-bytes-from-list-out-of-range.md first, because natively `byte_to_char` is
 `march_char_from_int`.
+
+## Fixed (2026-12-12)
+
+First-byte semantics everywhere, with the C runtime as the reference:
+
+- Interpreter (`lib/eval/eval_builtins.ml`): each `char_*` reader takes any string and
+  looks at byte 0. Empty: predicates false, `char_to_int` 0, the case maps `""`.
+  Whitespace gained `\f` and `\v`, the C set (settled: yes).
+- JS (`runtime/march_runtime.mjs`): a `__march_first_byte` helper (the raw byte of a
+  byte-string unit, else the UTF-8 lead byte of the first code point) backs every reader;
+  `char_is_alpha`, `char_is_uppercase`, `char_is_lowercase`, `char_to_uppercase` and
+  `char_to_lowercase` were missing on the target and are now mapped in
+  `lib/tir/js_emit.ml`. The case maps return a one-byte string (`march_byte_to_char`).
+- JS `char_from_int` was `String.fromCodePoint(n)`; it is now the byte `n & 0xFF`, as the
+  interpreter and `march_char_from_int` already were (the stdlib's Msgpack and Http use it
+  as a byte constructor).
+
+Documented in `stdlib/char.march`'s header and `Char.is_whitespace`, and in the
+march-lang skill's builtin table.
+
+Test: `test_char_builtins_first_byte` (`test/test_codegen.ml`) prints a table over
+`"a"`, `"Z"`, `"5"`, `" "`, `"é"`, `"12"`, `"ab"`, `"Ab"`, `""`, `"\t"`, `"_"`, `\f`, `\v`
+and byte 200, plus `char_from_int(233)`, on the interpreter, compiled and under node, and
+requires all three to print the same table. Before: the interpreter stopped at `"é"` and
+the JS build failed (five builtins had no JS implementation).

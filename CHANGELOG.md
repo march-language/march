@@ -295,6 +295,18 @@ git log is authoritative for exact commits.
   connection was not its control connection, or its second was not the same node's data
   connection, the acceptor returned `Err` but kept one or two authenticated sockets open for
   the life of the process. Test: `test/native/cluster_accept_split_mismatch_closes.march`.
+- **The `char_*` builtins read the first byte of their argument on every engine.** The
+  interpreter used to stop with "expected single-char string" on an argument that was
+  not exactly one byte (`"é"`, `"12"`, `""`) where compiled code answered, and
+  `--target js` used code points and Unicode classes, so `char_to_int("é")` was 233
+  there and 195 natively. Now `char_to_int("é")` is 195, `char_is_digit("12")` is true,
+  `""` is in no class (`char_to_int("")` is 0, the case maps return `""`), and form feed
+  and vertical tab count as whitespace, everywhere. On `--target js`, `char_is_alpha`,
+  `char_is_uppercase`, `char_is_lowercase`, `char_to_uppercase` and `char_to_lowercase`
+  now exist, and `char_from_int(n)` builds the byte `n & 0xFF` as the other engines do
+  (it built the code point `n`, so Msgpack and HTTP percent-decoding read bytes above
+  127 differently there).
+
 - **`Bytes.from_list` with a value outside 0..255 now panics the same way on every
   engine.** It used to raise `byte_to_char: 256 out of range` when interpreted, keep the
   low 8 bits when compiled, and write several bytes per bad value on `--target js`. Its

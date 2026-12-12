@@ -16213,6 +16213,58 @@ let test_bytes_from_list_out_of_range_panics () =
   Alcotest.(check bool) ("a literal 256 is rejected before it runs (got: " ^ interp ^ ")") true
     (ir_contains interp "refinement_violated" && ir_contains interp "EXIT:1")
 
+(** The char_* readers look at the first byte of their argument on every
+    engine (owner decision 2026-11-23,
+    specs/progress/2026-11-11-char-builtins-multibyte-backend-divergence.md):
+    "é" is 195, "12" is a digit, "" is in no class and maps to 0 / "", and
+    whitespace includes \\f (12) and \\v (11).  The interpreter used to stop
+    on anything but exactly one byte, the JS runtime used code points and
+    Unicode classes and had no char_is_alpha / _uppercase / _lowercase /
+    char_to_uppercase / _lowercase at all, and JS char_from_int built a code
+    point (233 -> "é") where the others build the byte.  Columns: alpha,
+    digit, alnum, whitespace, upper, lower; char_to_int; the bytes of
+    char_to_uppercase and char_to_lowercase. *)
+let test_char_builtins_first_byte () =
+  let expected =
+    "tftfft 97 [65] [97]\n\
+     tftftf 90 [90] [122]\n\
+     fttfff 53 [53] [53]\n\
+     ffftff 32 [32] [32]\n\
+     ffffff 195 [195] [195]\n\
+     fttfff 49 [49] [49]\n\
+     tftfft 97 [65] [97]\n\
+     tftftf 65 [65] [97]\n\
+     ffffff 0 [] []\n\
+     ffftff 9 [9] [9]\n\
+     ffffff 95 [95] [95]\n\
+     ffftff 12 [12] [12]\n\
+     ffftff 11 [11] [11]\n\
+     ffffff 200 [200] [200]\n\
+     [233, 65]\n\
+     EXIT:0" in
+  let outs = three_engine_outputs ~name:"march_char_first_byte" "mod A do
+  needs IO.Console
+  pfn b(x : Bool) : String do if x do \"t\" else \"f\" end end
+  pfn row(s : String) : String do
+    b(char_is_alpha(s)) ++ b(char_is_digit(s)) ++ b(char_is_alphanumeric(s))
+      ++ b(char_is_whitespace(s)) ++ b(char_is_uppercase(s)) ++ b(char_is_lowercase(s))
+      ++ \" \" ++ int_to_string(char_to_int(s))
+      ++ \" \"
+      ++ to_string(Bytes.to_list(Bytes.from_string(char_to_uppercase(s))))
+      ++ \" \" ++ to_string(Bytes.to_list(Bytes.from_string(char_to_lowercase(s))))
+  end
+  fn main() needs IO.Console do
+    List.each([\"a\", \"Z\", \"5\", \" \", \"é\", \"12\", \"ab\", \"Ab\", \"\", \"\\t\", \"_\",
+               string_from_chars([byte_to_char(12)]), string_from_chars([byte_to_char(11)]),
+               string_from_chars([byte_to_char(200)])],
+      fn s -> println(row(s)))
+    println(to_string(Bytes.to_list(Bytes.from_string(char_from_int(233) ++ char_from_int(256 + 65)))))
+  end
+end
+" in
+  check_three_engines ~name:"char_* first byte" ~what:"prints the first-byte table"
+    (fun out -> String.trim out = expected) outs
+
 (** `--target js` runs the documented SUBSET of `Int` (owner decision
     2026-10-11, specs/progress/2026-09-30-js-backend-int-63-bit-semantics.md;
     specs/lang/type-system.md, "Int on the JavaScript target"): an `Int` is a
@@ -23245,6 +23297,8 @@ let codegen_suites =
             test_js_int_subset_parity;
           Alcotest.test_case "Bytes.from_list out of 0..255 panics alike (interp, compiled, JS)" `Quick
             test_bytes_from_list_out_of_range_panics;
+          Alcotest.test_case "char_* builtins read the first byte (interp, compiled, JS)" `Quick
+            test_char_builtins_first_byte;
           Alcotest.test_case "--target js Float literals are native's double, bit for bit (#1169)" `Quick
             test_js_float_literal_bits;
           Alcotest.test_case "a NaN prints \"nan\" whatever its sign bit (interp = compiled)" `Quick
