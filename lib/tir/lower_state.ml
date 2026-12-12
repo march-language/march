@@ -906,6 +906,13 @@ let ty_of_expr (env : env) (e : Ast.expr) : Tir.ty =
     documented per the plan's "accumulator/table-build semantics" rule. *)
 let _use_aliases : (string, string) Hashtbl.t ref = ref (Hashtbl.create 0)
 
+(** Imports that outlive one [lower_module] call: a `use` typed at the REPL
+    prompt applies to every later fragment, each lowered on its own, so the
+    REPL JIT puts the session's imports here for the duration of a fragment's
+    lowering ([Repl_jit.lower_module]) and [lower_module] starts
+    [_use_aliases] from a copy.  Empty everywhere else. *)
+let repl_use_seed : (string, string) Hashtbl.t ref = ref (Hashtbl.create 0)
+
 (** Protocol name → sorted, deduplicated role-name list.  Populated from
     [DProtocol] declarations during lowering (mirrors [protocol_roles_tbl] in
     the interpreter).  Consulted by the [MPST.new] lowering to pass the roles
