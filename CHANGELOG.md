@@ -272,6 +272,11 @@ git log is authoritative for exact commits.
 - **`Http.parse_url` ends the host at `?` and drops the fragment.** `http://h?x=1` had host
   `h?x=1` and no query (`http://h:80?x=1` was rejected as an invalid port); it now has host
   `h`, path `/` and query `x=1`. A `#fragment` is no longer kept in the host, path or query.
+- **The REPL's default (JIT) engine handles `use` and generic functions typed at the prompt.**
+  `use Foo.*` no longer swallows the next line, a name brought in by `use Foo.{f}` or
+  `use Foo.*` can be called on later lines, and a generic function such as
+  `fn idf(x) do x end` can be called at any type instead of failing with
+  `no compiled body`.
 - **A caught panic no longer leaks its message.** When `__try_call_val`, `__try_call` or
   `try_finally` caught a panic whose message was built at run time
   (`panic("boom " ++ int_to_string(i))`, `todo(...)`), or one of the runtime's own panics
