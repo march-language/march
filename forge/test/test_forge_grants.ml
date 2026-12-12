@@ -472,6 +472,26 @@ let test_edge_callee_not_installed () =
     Alcotest.(check bool) ("names alpha's forge.toml:6, gamma, not installed: " ^ m) true
       (contains m "alpha/forge.toml:6" && contains m "'gamma'" && contains m "not installed")
 
+(* alpha's forge.toml grants beta, but forge cannot read it (here an
+   unterminated inline table).  The grant used to be dropped without a word,
+   so alpha's calls into beta ran unlimited while the build went on. *)
+let test_edge_unreadable_manifest () =
+  let dir = nested_fixture ~beta_dep:"beta = { path = \"../beta\", grant = ['IO.Console']" () in
+  match Cmd_build.lib_path_env (load dir) with
+  | env -> Alcotest.failf "an unreadable manifest's grant was skipped: %s" env
+  | exception Cmd_build.Grant_error m ->
+    Alcotest.(check bool) ("names alpha's forge.toml and says it cannot be read: " ^ m) true
+      (contains m "alpha/forge.toml" && contains m "'alpha'" && contains m "could not be read")
+
+(* An unreadable dependency manifest that grants nothing is no grant error:
+   the build goes on as it did. *)
+let test_unreadable_manifest_without_grant () =
+  let dir = nested_fixture ~beta_dep:"beta = { path = \"../beta\"" () in
+  match Cmd_build.lib_path_env (load dir) with
+  | _ -> ()
+  | exception Cmd_build.Grant_error m ->
+    Alcotest.failf "a manifest that grants nothing was a grant error: %s" m
+
 (* Review Focus 1: the app and alpha both depend on a `beta`, at different
    paths.  Only one install of a name is loaded (nearest wins), and alpha's
    calls reach that one, so the nested line names the loaded install. *)
@@ -519,6 +539,10 @@ let () =
           Alcotest.test_case "a nested grant is written" `Quick test_build_writes_edge_line;
           Alcotest.test_case "a nested grant for a missing dep is an error" `Quick
             test_edge_callee_not_installed;
+          Alcotest.test_case "a nested grant in an unreadable manifest" `Quick
+            test_edge_unreadable_manifest;
+          Alcotest.test_case "an unreadable manifest that grants nothing" `Quick
+            test_unreadable_manifest_without_grant;
           Alcotest.test_case "two installs of one name" `Quick test_edge_two_installs_same_name ] );
       ( "audit",
         [ Alcotest.test_case "forge.caps.lock records the grant" `Quick test_baseline_records_grant;

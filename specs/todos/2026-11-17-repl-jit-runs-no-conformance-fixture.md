@@ -7,10 +7,9 @@ Logged 2026-11-17 by ocap phase 4, Task 7 (specs/plans/2026-11-15-ocap-p4-runtim
 default engine, the JIT, cannot run a single fixture, for reasons that predate ocap phase 4
 (each reproduced on main @ d06fb7f64 as well):
 
-- **A preloaded file's fns are not compiled.** `march repl file.march` loads its
-  declarations flat through `load_decls_list`, which registers only a `mod` with the JIT
-  (`register_module_decl`); a later prompt line calling one of its fns fails with
-  `Llvm_calls.Unknown_callee("`verdict` ... is not a function in scope")`.
+- ~~**A preloaded file's fns are not compiled.**~~ Fixed 2026-12-12: the preload compiles
+  each top-level fn into the JIT as a prompt `fn` is (`Repl.jit_register_fn`;
+  specs/progress/2026-12-12-repl-jit-preloaded-fns-compiled.md).
 - **A `mod` typed at the prompt is not compiled either.** The prompt's declaration path
   evaluates a `DMod` in the interpreter only; `Foo.twice(4)` then fails the same way.
   (`:load file` does register it, but wraps it in a module, so its fns are qualified and a
@@ -33,7 +32,7 @@ printf 'mod Foo do\n  fn twice(x : Int) : Int do x * 2 end\nend\nFoo.twice(4)\n'
 printf 'fn one() : Int do 1 end\nlet y = one()\ny\n' | march
 ```
 
-What to do: register a preloaded file's and a prompt `mod`'s fns with the JIT, instantiate
+What to do: register a prompt `mod`'s fns with the JIT, instantiate
 (or interpret) a polymorphic prompt fn, and make the JIT let path either work or fall back;
 then drop `MARCH_REPL_INTERP=1` from the conformance runner's `repl` mode, so the REPL's C
 launch (`launch_repl_authority`'s JIT half) and the JIT capture items of
