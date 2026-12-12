@@ -147,6 +147,10 @@ type shape =
     (* the let chain around the call (applied to its replacement), callee, args *)
   | Loop of (Tir.expr -> Tir.expr) * Tir.fn_def * Tir.atom
     (* the let chain before the map (lambda binding removed), lambda, list *)
+  | Inline of Tir.expr
+    (* any other expression whose tails all render: an if/case over
+       templates, or a let block ending in one (what `.march.html`
+       lowering emits for {#if} and slot fragments); rendered in place *)
 
 (* [rhs] = let-chain ending in [g(args)], g a rendering function. *)
 let rec direct_shape cands (rhs : Tir.expr) : ((Tir.expr -> Tir.expr) * Tir.var * Tir.atom list) option =
@@ -235,6 +239,11 @@ let impure_fns (m : Tir.tir_module) : Purity.StringSet.t =
 
 let pure ctx e = pure_with ctx.impure e
 
+(* Top-level names that are not shadowed by a local of the function being
+   transformed.  A parameter named like a top-level function (say `items`)
+   must still be captured. *)
+let globals ctx = Defun.StringSet.filter (fun n -> not (SS.mem n ctx.locals)) ctx.top_level
+
 (* [p]'s one use in [body] is a code-0 hole of the template [body] ends in,
    reached without a case (so the slot is rendered exactly once). *)
 let rec slot_hole_ok (p : string) (body : Tir.expr) : bool =
@@ -321,7 +330,9 @@ and render_into ctx hb path args =
                are: List.map itself only calls the lambda. *)
             let p = pure ctx (w unit_e) && pure ctx ld.Tir.fn_body in
             Some (i, Loop (w, ld, xs), p)
-          | None -> None
+          | None ->
+            if tails_render ctx.cands rhs then Some (i, Inline rhs, pure ctx rhs)
+            else None
   in
   (* Candidate holes, in template order: (hole position, path index, shape, pure). *)
   let cands = List.filter_map (fun (pos, (code, _, v)) ->
@@ -377,6 +388,7 @@ and render_into ctx hb path args =
         let s = match sh with
           | Direct (w, g, a) -> w (call_hb hb g a)
           | Loop (w, ld, xs) -> w (emit_loop ctx hb ld xs)
+          | Inline rhs -> fst (tr ctx hb [] rhs)
         in
         stmts := s :: !stmts) ps;
   flush ();
@@ -406,7 +418,8 @@ and slot_call ctx hb path (g : Tir.var) args : (Tir.expr * SS.t) option =
     let once n = Hashtbl.find_opt ctx.uses n = Some 1 && Hashtbl.find_opt ctx.binds n = Some 1 in
     let g_uses, _ = count_uses gd.Tir.fn_body in
     let spliceable rhs =
-      direct_shape ctx.cands rhs <> None || loop_shape ctx.cands rhs <> None in
+      direct_shape ctx.cands rhs <> None || loop_shape ctx.cands rhs <> None
+      || tails_render ctx.cands rhs in
     let is_template rhs =
       match rhs with Tir.EApp (f, _) when is_render f -> true | _ -> spliceable rhs in
     let slot = List.find_map (fun (i, ((p : Tir.var), a)) ->
@@ -455,7 +468,7 @@ and slot_call ctx hb path (g : Tir.var) args : (Tir.expr * SS.t) option =
             Tir.ELet (mk_var (var_of j) ty, rhs, build rest)
         in
         let slot_body = build lifted in
-        let fvs = Defun.free_vars_of_expr ctx.top_level slot_body []
+        let fvs = Defun.free_vars_of_expr (globals ctx) slot_body []
                   |> List.filter (fun (v : Tir.var) -> SS.mem v.Tir.v_name ctx.locals) in
         let sname = fresh (ctx.owner ^ "$slot") in
         let shb = mk_var "$hb" Tir.TInt in
@@ -494,7 +507,7 @@ and slot_call ctx hb path (g : Tir.var) args : (Tir.expr * SS.t) option =
                 | _ -> () *)
 and emit_loop ctx hb (ld : Tir.fn_def) (xs : Tir.atom) : Tir.expr =
   let name = fresh (ctx.owner ^ "$each") in
-  let fvs = Defun.free_vars_of_expr ctx.top_level ld.Tir.fn_body ld.Tir.fn_params
+  let fvs = Defun.free_vars_of_expr (globals ctx) ld.Tir.fn_body ld.Tir.fn_params
             |> List.filter (fun (v : Tir.var) -> SS.mem v.Tir.v_name ctx.locals) in
   let xs_ty = atom_ty xs in
   let elt_ty = match xs_ty with Tir.TCon ("List", [ t ]) -> t | _ -> Tir.TUnit in
