@@ -22,5 +22,6 @@ by mbox:
       20                                          waiting          0     <stk>          0       0  none       -                      -
 by stack, json:
 "attr":"stack"
-"pid":1,"value""pid":2,"value""pid":3,"value""pid":4,"value""pid":5,"value""pid":6,"value""pid":7,"value""pid":8,"value""pid":9,"value""pid":10,"value""pid":11,"value""pid":12,"value""pid":13,"value""pid":14,"value""pid":15,"value""pid":16,"value""pid":17,"value""pid":18,"value""pid":19,"value""pid":20,"value"
+values descending
+"pid":1"pid":2"pid":3"pid":4"pid":5"pid":6"pid":7"pid":8"pid":9"pid":10"pid":11"pid":12"pid":13"pid":14"pid":15"pid":16"pid":17"pid":18"pid":19"pid":20
 bogus sort exit=1

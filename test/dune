@@ -4040,7 +4040,11 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 ; columns (link, supervisor and its policy, the crashed slot's restart held and
 ; child crash on its supervisor) and the ranking, ties by pid.  The STACK column
 ; is masked (a page is 4 KiB on Linux, 16 KiB on macOS) and so is the header
-; (node name, rss).
+; (node name, rss).  `--sort stack` is checked by its values coming back in
+; descending order and by the set of pids, not by one fixed pid order: a
+; restarted child can be spawned on a dead proc's recycled stack, already
+; grown (march_scheduler.c, stack_warm_put), and on Linux's 4 KiB pages that
+; makes it rank above its siblings.
 (rule
  (targets native_forge_top.out)
  (deps (file %{exe:../bin/main.exe}) (file %{exe:../forge/bin/main.exe})
@@ -4051,7 +4055,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
   (progn
    (run %{exe:../bin/main.exe} --compile -o native_forge_top_node native/observe_snapshot.march)
    (with-stdout-to native_forge_top.out
-    (system "rm -f ft.sock ft.prog; MARCH_OBSERVE_SOCKET=ft.sock ./native_forge_top_node > ft.prog 2>&1 & prog=$!; for i in $(seq 1 300); do grep -q ready ft.prog 2>/dev/null && break; sleep 0.1; done; sleep 0.5; echo 'by mbox:'; %{exe:../forge/bin/main.exe} top --socket ft.sock --once --count 30 | tail -n +4 | sed -E 's/^(.{69}).{9}/\\1    <stk>/'; echo 'by stack, json:'; %{exe:../forge/bin/main.exe} top --socket ft.sock --sort stack --count 3 --json | grep -o '\"attr\":\"stack\"'; %{exe:../forge/bin/main.exe} top --socket ft.sock --sort stack --count 30 --json | grep -o '\"pid\":[0-9]*,\"value\"' | tr -d '\n'; echo; %{exe:../forge/bin/main.exe} top --socket ft.sock --sort bogus --once > /dev/null 2>&1; echo \"bogus sort exit=$?\"; kill $prog 2>/dev/null; wait $prog 2>/dev/null; rm -f ft.sock ft.prog; true")))))
+    (system "rm -f ft.sock ft.prog; MARCH_OBSERVE_SOCKET=ft.sock ./native_forge_top_node > ft.prog 2>&1 & prog=$!; for i in $(seq 1 300); do grep -q ready ft.prog 2>/dev/null && break; sleep 0.1; done; sleep 0.5; echo 'by mbox:'; %{exe:../forge/bin/main.exe} top --socket ft.sock --once --count 30 | tail -n +4 | sed -E 's/^(.{69}).{9}/\\1    <stk>/'; echo 'by stack, json:'; %{exe:../forge/bin/main.exe} top --socket ft.sock --sort stack --count 3 --json | grep -o '\"attr\":\"stack\"'; %{exe:../forge/bin/main.exe} top --socket ft.sock --sort stack --count 30 --json > ft.json; grep -o '\"value\":[0-9]*' ft.json | cut -d: -f2 > ft.vals; if test -s ft.vals && sort -n -r -c ft.vals 2>/dev/null; then echo 'values descending'; else echo 'values NOT descending'; fi; grep -o '\"pid\":[0-9]*' ft.json | sort -t: -k2 -n | tr -d '\n'; echo; rm -f ft.json ft.vals; %{exe:../forge/bin/main.exe} top --socket ft.sock --sort bogus --once > /dev/null 2>&1; echo \"bogus sort exit=$?\"; kill $prog 2>/dev/null; wait $prog 2>/dev/null; rm -f ft.sock ft.prog; true")))))
 
 (rule
  (alias runtest)
