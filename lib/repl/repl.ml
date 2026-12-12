@@ -591,6 +591,20 @@ let jit_register_mod jit_ctx ~tc_env (decl : March_ast.Ast.decl) =
      with exn -> Printf.eprintf "jit: module registration: %s\n%!" (Printexc.to_string exn))
   | _ -> ()
 
+(** Compile a top-level fn of a preloaded file into the JIT, as a fn typed
+    at the prompt is ([Repl_jit.run_decl]): the preload loads the file's
+    declarations flat, and only a `mod` was registered with the JIT, so a
+    prompt line calling one of the file's fns was an unknown callee.
+    [tc_env] is the environment from BEFORE the declaration. *)
+let jit_register_fn jit_ctx ~tc_env (decl : March_ast.Ast.decl) =
+  match jit_ctx, decl with
+  | Some jit, March_ast.Ast.DFn (def, _) ->
+    (try
+       March_jit.Repl_jit.run_decl jit ~tc_env ~is_fn_decl:true
+         ~bind_name:def.March_ast.Ast.fn_name.March_ast.Ast.txt (wrap_decl_as_module decl)
+     with exn -> Printf.eprintf "jit: fn registration: %s\n%!" (Printexc.to_string exn))
+  | _ -> ()
+
 (** Whether MARCH_REPL_INTERP asks for the interpreter: set to anything but
     empty, `0`, `false` or `no`.  It used to be any value at all, so
     `MARCH_REPL_INTERP=0` (how a Scroll notebook turns the interpreter off)
@@ -705,6 +719,8 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
              (try March_jit.Repl_jit.register_module_decl jit ~tc_env:input_tc decl
               with exn ->
                 Printf.eprintf "jit: module registration: %s\n%!" (Printexc.to_string exn))
+           | _, March_ast.Ast.DFn _ when not !actors_declared ->
+             jit_register_fn jit_ctx ~tc_env:input_tc decl
            | _ -> ())
         with exn ->
           Printf.eprintf "runtime error loading %s: %s\n%!" path (Printexc.to_string exn));
@@ -1616,6 +1632,8 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
            | Some jit, March_ast.Ast.DMod _ ->
              (try March_jit.Repl_jit.register_module_decl jit ~tc_env:input_tc decl
               with _ -> ())
+           | _, March_ast.Ast.DFn _ when not !actors_declared ->
+             jit_register_fn jit_ctx ~tc_env:input_tc decl
            | _ -> ())
         with _ -> ());
         None

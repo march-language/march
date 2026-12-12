@@ -264,6 +264,10 @@ git log is authoritative for exact commits.
   `forge.toml` could not be parsed, the grants it makes to its dependencies were dropped
   without a word, and its calls into them ran unlimited. That is now an error naming the
   manifest. A manifest that grants nothing is still tolerated as before.
+- **`march repl FILE` can call the file's functions in the default (JIT) engine.**
+  A top-level function of the preloaded file was loaded by the interpreter only, so calling
+  it at the prompt failed with `Unknown_callee ... is not a function in scope`. Each one is
+  now compiled as a function typed at the prompt is.
 - **`Random.int` gives a fresh value on every call and allocates almost nothing.** It used to
   seed a new generator from the clock on each call, so calls inside one clock tick returned
   the same number, and each call cost about 32 allocations for the seeding and warm-up. It now
