@@ -1,49 +1,20 @@
-/* Many readers of ONE key. This test guards against a catastrophic
- * regression (e.g. back to an exclusive lock) — it does NOT measure lock
- * quality, and its ratio must not be read as "how well does Vault's table
- * lock scale." See test_vault_distinct_keys_scale.c for that.
+/* Many readers of ONE key: guards against a catastrophic regression (back
+ * to an exclusive table lock).  It does not measure how well the lock
+ * scales; see test_vault_distinct_keys_scale.c for that.
  *
- * Why the same key can't approach 1x no matter how good the table lock is:
- * every march_vault_get call does march_incrc(n->value) on the *returned
- * value's own refcount field*. When every reader thread fetches the same
- * key, they all bump the SAME value's refcount — an atomic RMW on one
- * shared cache line, contended across cores independent of whatever guards
- * the table. Table-lock quality and refcount-bump contention are two
- * different costs; this test's shape conflates them, which is exactly why
- * its bound is loose and test_vault_distinct_keys_scale.c exists to isolate
- * the one this task is actually about.
+ * The stored value is an immediate Int, whose refcount bump is a no-op.
+ * With a heap value every reader bumps the SAME refcount, one contended
+ * cache line, and once a get stopped allocating its key and reading the
+ * clock that bump was most of four threads' time: concurrent reads cost
+ * nearly what serialized ones do, so no bound could tell a shared lock from
+ * an exclusive one.  With nothing else shared, four readers on a shared lock
+ * take about as long as one (~12ms here), and the same reads forced through
+ * one mutex take ~10x that (~130ms).
  *
- * Measured on this repo's 14-core dev box (READS=1,000,000/thread; box runs
- * other CPU-bound sessions concurrently, so treat absolute numbers as noisy
- * — see "bench load contamination" in project memory):
- *   - original exclusive pthread_mutex_t:            ~9.5x
- *   - pthread_rwlock_t (rejected, see march_extras.c): ~18x  (Darwin pathology)
- *   - single hand-rolled atomic reader count:          5.6x-7.0x
- *   - striped reader counters (shipped):               5.7x-6.5x  <- this test
- *   - striped, but each thread reads a DISTINCT key:    2.75x-3.11x (see the
- *     other test — this is what the striped lock actually buys)
- *   - diagnostic only, never shipped: same key with the march_incrc call
- *     temporarily removed from march_vault_get to isolate the refcount cost:
- *     ~1.5x-2.0x
- * The striped-lock same-key number (5.7x-6.5x) barely moved from the
- * single-counter number (5.6x-7.0x) *because the table lock was never the
- * bottleneck in this shape* — the distinct-key numbers above are the actual
- * before/after for the table lock itself.
- *
- * 9x is roughly the ORIGINAL mutex's ratio: the bar here is "never worse
- * than where we started," not "scales well" — that claim belongs to
- * test_vault_distinct_keys_scale.c.
- *
- * ROUND 3 — median-of-N, not a single sample: a single (solo, four-thread)
- * pair is vulnerable to a load spike on either side landing at exactly the
- * wrong moment — measured 2/40 spurious failures across two 20-run batches
- * of the sibling distinct-key test, both coinciding with `uptime` load
- * averages of ~19-20 on this 14-core box (other sessions benchmarking
- * concurrently). Loosening the bound to paper over that would hide a real
- * regression just as easily as a load spike, so instead both phases run
- * N=5 times and the assertion compares MEDIANS — immune to any single run
- * (in either the solo or four-thread phase) landing during a spike, without
- * touching the bound itself. */
+ * The bar is "well clear of serialized": four threads in under half the
+ * time of the serialized run, both measured here and now, so load slows
+ * both sides alike.  Median-of-N for each phase, so one run landing on a
+ * load spike (other sessions benchmarking on this box) can't decide it. */
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -74,16 +45,29 @@ static void *reader(void *arg) {
     return NULL;
 }
 
+/* The same reads with every get behind one process-wide mutex: what four
+ * readers would cost if Vault's table lock were exclusive. */
+static pthread_mutex_t g_serial = PTHREAD_MUTEX_INITIALIZER;
+static void *serial_reader(void *arg) {
+    (void)arg;
+    for (int i = 0; i < READS; i++) {
+        pthread_mutex_lock(&g_serial);
+        (void)march_vault_get(g_table, g_key);
+        pthread_mutex_unlock(&g_serial);
+    }
+    return NULL;
+}
+
 static int64_t run_solo(void) {
     int64_t t0 = now_ms();
     reader(NULL);
     return now_ms() - t0;
 }
 
-static int64_t run_four_threads(void) {
+static int64_t run_four(void *(*fn)(void *)) {
     pthread_t th[4];
     int64_t t0 = now_ms();
-    for (int i = 0; i < 4; i++) pthread_create(&th[i], NULL, reader, NULL);
+    for (int i = 0; i < 4; i++) pthread_create(&th[i], NULL, fn, NULL);
     for (int i = 0; i < 4; i++) pthread_join(th[i], NULL);
     return now_ms() - t0;
 }
@@ -109,11 +93,11 @@ static void print_samples(const char *label, int64_t *samples, int n) {
 int main(void) {
     g_table = march_vault_new(march_string_lit("bench", 5));
     g_key   = march_string_lit("k", 1);
-    march_vault_set(g_table, g_key, march_string_lit("v", 1));
+    march_vault_set(g_table, g_key, (void *)(intptr_t)((7 << 1) | 1)); /* immediate Int */
 
     int64_t solo_samples[NSAMPLES], four_samples[NSAMPLES];
     for (int i = 0; i < NSAMPLES; i++) solo_samples[i] = run_solo();
-    for (int i = 0; i < NSAMPLES; i++) four_samples[i] = run_four_threads();
+    for (int i = 0; i < NSAMPLES; i++) four_samples[i] = run_four(reader);
 
     /* median_of() sorts in place; keep unsorted copies for the failure
      * diagnostic printout below. */
@@ -123,16 +107,19 @@ int main(void) {
     int64_t solo_med = median_of(solo_sorted, NSAMPLES);
     int64_t four_med = median_of(four_sorted, NSAMPLES);
 
-    fprintf(stderr, "solo_median=%lldms four_median=%lldms\n",
-            (long long)solo_med, (long long)four_med);
+    int64_t ser_samples[NSAMPLES];
+    for (int i = 0; i < NSAMPLES; i++) ser_samples[i] = run_four(serial_reader);
+    int64_t ser_med = median_of(ser_samples, NSAMPLES);
+    fprintf(stderr, "solo_median=%lldms four_median=%lldms serialized_median=%lldms\n",
+            (long long)solo_med, (long long)four_med, (long long)ser_med);
     /* Guard against a zero-length solo run on a very fast box. */
     if (solo_med < 5) { printf("test_vault_concurrency: skipped (too fast to time)\n"); return 0; }
 
-    int ok = (four_med < solo_med * 9);
+    int ok = (four_med * 2 < ser_med);
     if (!ok) {
         fprintf(stderr, "test_vault_concurrency: FAILED — four_median (%lldms) "
-                "not < solo_median (%lldms) * 9\n",
-                (long long)four_med, (long long)solo_med);
+                "not under half of serialized_median (%lldms)\n",
+                (long long)four_med, (long long)ser_med);
         print_samples("solo", solo_samples, NSAMPLES);
         print_samples("four-threads", four_samples, NSAMPLES);
     }
