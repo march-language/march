@@ -1,0 +1,162 @@
+-- Serializers that wrote output their own (or any) reader cannot read back.
+-- One describe per todo closed by the 2026-12-12 serializer batch; each
+-- checks the written text and that the matching parser reads it back.
+
+mod TestSerializerEscaping do
+
+  pfn nan() do math_sqrt(0.0 -. 1.0) end
+  pfn inf() do float_infinity() end
+
+  -- A string with every byte the escapers used to miss.
+  pfn nasty() do
+    "q\"b\\n\nr\rt\tc" ++ char_from_int(1) ++ char_from_int(31) ++ "end"
+  end
+
+  -- Test.assert_eq is (expected, actual); these read better actual-first.
+  pfn check_eq(actual, expected, msg) do Test.assert_eq(expected, actual, msg) end
+
+  pfn json_ok(s) do
+    match Json.parse(s) do
+    Ok(_) -> true
+    Err(_) -> false
+    end
+  end
+
+  describe "Json.to_string non-finite floats" do
+    test "NaN and the infinities are written as null" do
+      check_eq(Json.to_string(Json.Number(nan())), "null", "nan")
+      check_eq(Json.to_string(Json.Array([Json.Number(inf()), Json.Number(0.0 -. inf())])),
+                     "[null,null]", "infinities")
+    end
+    test "the output parses" do
+      let jdoc = Json.Object([("x", Json.Number(nan())), ("y", Json.Number(1.5))])
+      check_eq(Json.parse(Json.to_string(jdoc)),
+                     Ok(Json.Object([("x", Json.Null), ("y", Json.Number(1.5))])), "round trip")
+    end
+  end
+
+  describe "Logger.format_json" do
+    test "non-finite floats are null and the line parses" do
+      let e = Logger.LogEntry(Logger.Info, "m", 0, "",
+                [Logger.LogField("x", Logger.f(nan())), Logger.LogField("y", Logger.f(inf())),
+                 Logger.LogField("z", Logger.f(0.0 -. inf()))])
+      let out = Logger.format_json(e)
+      check_eq(string_contains(out, "\"x\":null"), true, out)
+      check_eq(json_ok(out), true, out)
+    end
+    test "control bytes in the message are escaped" do
+      let e = Logger.LogEntry(Logger.Info, nasty(), 0, "", [])
+      check_eq(json_ok(Logger.format_json(e)), true, "control bytes")
+    end
+  end
+
+  describe "Logger.format_logfmt" do
+    test "backslashes, newlines and = are escaped or quoted; one line" do
+      let e = Logger.LogEntry(Logger.Info, "back\\slash end\\", 0, "",
+                [Logger.LogField("a", Logger.s("x\ny")), Logger.LogField("b", Logger.s("k=v")),
+                 Logger.LogField("c", Logger.s("tail\\")), Logger.LogField("d", Logger.s("q\"\\"))])
+      check_eq(Logger.format_logfmt(e),
+        "level=info ts=0 msg=\"back\\\\slash end\\\\\" a=\"x\\ny\" b=\"k=v\" c=\"tail\\\\\" d=\"q\\\"\\\\\"",
+        "escaped")
+    end
+    test "a newline in the message cannot start a second record" do
+      let e = Logger.LogEntry(Logger.Info, "line1\nlevel=error msg=forged", 0, "", [])
+      check_eq(string_contains(Logger.format_logfmt(e), "\n"), false, "single line")
+    end
+    test "plain values stay unquoted" do
+      let e = Logger.LogEntry(Logger.Warn, "slow query", 1000, "Db",
+                [Logger.LogField("user", Logger.s("ann smith")), Logger.LogField("ms", Logger.i(42)),
+                 Logger.LogField("k", Logger.s("plain"))])
+      check_eq(Logger.format_logfmt(e),
+        "level=warn ts=1000 msg=\"slow query\" src=Db user=\"ann smith\" ms=42 k=plain", "plain")
+    end
+  end
+
+  describe "JSON escaping outside Json" do
+    test "Channel.serialize escapes every control byte" do
+      let topic = "room:" ++ nasty()
+      let out = Channel.serialize(Channel.make_msg("0", "1", topic, "ev\n", "{}"))
+      match Json.parse(out) do
+      Ok(o) ->
+        check_eq(Json.get(o, "topic"), Some(Json.Str(topic)), "topic")
+        check_eq(Json.get(o, "event"), Some(Json.Str("ev\n")), "event")
+      Err(e) -> Test.fail("Channel.serialize wrote invalid JSON: " ++ to_string(e))
+      end
+    end
+    test "Channel reply and error frames escape their status and reason" do
+      check_eq(json_ok(Channel.serialize(Channel.reply_msg("0", "1", "t", "o\nk", "{}"))), true, "reply")
+      check_eq(json_ok(Channel.serialize(Channel.error_msg("0", "1", "t", nasty()))), true, "error")
+    end
+    test "Presence diffs escape the key" do
+      check_eq(json_ok(Presence.leave_diff_json(nasty(), "{}")), true, "leave")
+      check_eq(json_ok(Presence.join_diff_json(nasty(), "{}")), true, "join")
+    end
+  end
+
+  describe "Toml.to_string" do
+    test "strings are escaped" do
+      check_eq(Toml.to_string(Toml.TStr("a\"b\\c\nd")), "\"a\\\"b\\\\c\\nd\"", "escaped")
+    end
+    test "a written string parses back to itself" do
+      let check = fn s ->
+        check_eq(Toml.parse("k = " ++ Toml.to_string(Toml.TStr(s))),
+                       Ok(Toml.TTable([("k", Toml.TStr(s))])), s)
+      check("x\", evil = \"1")
+      check("a\\tb")
+      check("tab\there\r\n" ++ char_from_int(8) ++ char_from_int(12))
+      check("")
+    end
+  end
+
+  describe "Msgpack Bin" do
+    test "each value is written as one byte" do
+      check_eq(Msgpack.encode(Msgpack.bin([300, 0 - 1, 65])), [196, 3, 44, 255, 65], "masked")
+    end
+    test "in-range bytes are unchanged" do
+      check_eq(Msgpack.decode(Msgpack.encode(Msgpack.bin([0, 1, 255]))),
+                     Ok(Msgpack.Bin([0, 1, 255])), "round trip")
+    end
+  end
+
+  describe "Yaml.to_string round trips" do
+    test "a map inside a sequence" do
+      let v = Yaml.YSeq([Yaml.YMap([("a", Yaml.YInt(1)), ("b", Yaml.YInt(2))]),
+                         Yaml.YMap([("c", Yaml.YInt(3))])])
+      check_eq(Yaml.parse(Yaml.to_string(v)), Ok(v), Yaml.to_string(v))
+    end
+    test "a top-level sequence has no leading newline" do
+      check_eq(Yaml.to_string(Yaml.YSeq([Yaml.YInt(1), Yaml.YInt(2)])), "- 1\n- 2", "seq")
+    end
+    test "a sequence under a key, and the keys after it" do
+      let v = Yaml.YMap([("k", Yaml.YSeq([Yaml.YInt(1), Yaml.YInt(2)])), ("z", Yaml.YInt(3))])
+      check_eq(Yaml.parse(Yaml.to_string(v)), Ok(v), Yaml.to_string(v))
+      let v2 = Yaml.YMap([("o", Yaml.YMap([("k", Yaml.YSeq([Yaml.YInt(1), Yaml.YInt(2)]))]))])
+      check_eq(Yaml.parse(Yaml.to_string(v2)), Ok(v2), Yaml.to_string(v2))
+    end
+    test "nested sequences and maps of sequences" do
+      let v = Yaml.YMap([("m", Yaml.YSeq([Yaml.YMap([("xs", Yaml.YSeq([Yaml.YStr("a"), Yaml.YStr("b")])),
+                                                     ("n", Yaml.YNull)]),
+                                          Yaml.YSeq([Yaml.YInt(1), Yaml.YSeq([Yaml.YInt(2)])])])),
+                         ("e", Yaml.YSeq([])), ("f", Yaml.YMap([]))])
+      check_eq(Yaml.parse(Yaml.to_string(v)), Ok(v), Yaml.to_string(v))
+    end
+    test "strings the parser would read as another type are quoted" do
+      let words = ["Yes", "True", "No", "NULL", "Null", "FALSE", "TRUE", "yes", "on", "off",
+                   "~", "", "12", "1.5", "On", "Off"]
+      List.each(words, fn s ->
+        let v = Yaml.YMap([("k", Yaml.YStr(s))])
+        check_eq(Yaml.parse(Yaml.to_string(v)), Ok(v), s))
+    end
+    test "strings with newlines and other awkward bytes" do
+      let words = ["line1\nline2", "a\nb", "a\nb: 2", "cr\rhere", "tab\there", " lead", "trail ",
+                   "- dash", "-", "#hash", "'single", "&anchor", "*alias", "!tag", "|pipe",
+                   ">fold", "%pct", "@at", "`tick", "?q", "a: b", "q\"b\\c"]
+      List.each(words, fn s ->
+        let v = Yaml.YMap([("k", Yaml.YStr(s)), ("z", Yaml.YInt(1))])
+        check_eq(Yaml.parse(Yaml.to_string(v)), Ok(v), s))
+    end
+  end
+
+  fn main() do () end
+
+end

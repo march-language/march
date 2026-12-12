@@ -47,14 +47,10 @@ pfn html_escape(s) do
   let s = String.replace_all(s, "\"", "&quot;")
   s
 end
-pfn json_escape(s) do
-  let s = String.replace_all(s, "\\", "\\\\")
-  let s = String.replace_all(s, "\"", "\\\"")
-  let s = String.replace_all(s, "\n", "\\n")
-  let s = String.replace_all(s, "\r", "\\r")
-  let s = String.replace_all(s, "\t", "\\t")
-  s
-end
+-- The caller writes the quotes; Json.escape_string escapes `"`, the
+-- backslash and every control byte (this copy missed the ones below 0x20
+-- other than \n, \r and \t).
+pfn json_escape(s) do Json.escape_string(s) end
 
 -- ── Cell types ────────────────────────────────────────────────────────────────
 

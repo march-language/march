@@ -954,32 +954,36 @@ mod Yaml do
 
   -- ── Serialization ─────────────────────────────────────────────────────────
 
+  -- A string needs quotes when the parser would not read it back, bare, as
+  -- this same string: coerce_scalar would give it another type (every
+  -- spelling it knows: `Yes`, `NULL`, `~`, a number, ""), it holds a byte
+  -- that is structure in block or flow YAML, or it starts with an indicator
+  -- or ends with a space (plain scalars are trimmed).
   pfn needs_quoting(s) do
-    match s do
-    "" -> true
-    "true" -> true
-    "false" -> true
-    "null" -> true
-    "~" -> true
-    "yes" -> true
-    "no" -> true
-    "on" -> true
-    "off" -> true
-    _ ->
-      match string_to_int(s) do
-      Some(_) -> true
-      None ->
-        match string_to_float(s) do
-        Some(_) -> true
-        None ->
-          string_contains(s, ":") || string_contains(s, "#") ||
-          string_contains(s, "[") || string_contains(s, "]") ||
-          string_contains(s, "{") || string_contains(s, "}") ||
-          string_contains(s, ",") || string_contains(s, "\"") ||
-          string_contains(s, "\\")
-        end
-      end
+    match coerce_scalar(s) do
+    YStr(_) ->
+      string_contains(s, ":") || string_contains(s, "#") ||
+      string_contains(s, "[") || string_contains(s, "]") ||
+      string_contains(s, "{") || string_contains(s, "}") ||
+      string_contains(s, ",") || string_contains(s, "\"") ||
+      string_contains(s, "\\") || string_contains(s, "\n") ||
+      string_contains(s, "\r") || string_contains(s, "\t") ||
+      starts_with_indicator(s) || ends_with_space(s)
+    _ -> true
     end
+  end
+
+  -- Space, `-`, `?`, `'`, `&`, `*`, `!`, `|`, `>`, `%`, `@` and backtick each
+  -- begin something other than a plain scalar.
+  pfn starts_with_indicator(s) do
+    let c = string_byte_at(s, 0)
+    c == 32 || c == 45 || c == 63 || c == 39 || c == 38 || c == 42 ||
+    c == 33 || c == 124 || c == 62 || c == 37 || c == 64 || c == 96
+  end
+
+  pfn ends_with_space(s) do
+    let n = string_byte_length(s)
+    n > 0 && string_byte_at(s, n - 1) == 32
   end
 
   pfn yaml_str_escape(s) do
@@ -989,6 +993,7 @@ mod Yaml do
       "\\" -> "\\\\"
       "\"" -> "\\\""
       "\n" -> "\\n"
+      "\r" -> "\\r"
       "\t" -> "\\t"
       _    -> c
       end)
@@ -1001,40 +1006,59 @@ mod Yaml do
     end
   end
 
-  pfn value_to_yaml(v, indent) do
-    let pad = String.join(List.map(List.range(0, indent), fn _ -> "  "), "")
+  pfn yaml_pad(indent) do
+    String.join(List.map(List.range(0, indent), fn _ -> "  "), "")
+  end
+
+  -- A value written on its key's or dash's own line; None for a non-empty
+  -- sequence or map, which takes lines of its own.
+  pfn yaml_inline(v) do
     match v do
-    YNull -> "null"
-    YBool(true) -> "true"
-    YBool(false) -> "false"
-    YInt(n) -> int_to_string(n)
-    YFloat(f) -> float_to_string(f)
-    YStr(s) -> quote_str(s)
+    YNull -> Some("null")
+    YBool(true) -> Some("true")
+    YBool(false) -> Some("false")
+    YInt(n) -> Some(int_to_string(n))
+    YFloat(f) -> Some(float_to_string(f))
+    YStr(s) -> Some(quote_str(s))
+    YSeq(Nil) -> Some("[]")
+    YMap(Nil) -> Some("{}")
+    _ -> None
+    end
+  end
+
+  -- The lines of a non-empty sequence or map, each starting with indent's
+  -- pad. A nested block always goes one level deeper than its key or dash.
+  pfn yaml_block(v, indent) do
+    let pad = yaml_pad(indent)
+    match v do
     YSeq(xs) ->
-      match xs do
-      Nil -> "[]"
-      _ ->
-        let lines = List.map(xs, fn x -> pad ++ "- " ++ value_to_yaml(x, indent + 1))
-        "\n" ++ String.join(lines, "\n")
-      end
-    YMap(pairs) ->
-      match pairs do
-      Nil -> "{}"
-      _ ->
-        let lines = List.map(pairs, fn p ->
-          match p do
-          (k, val) ->
-            let kstr = quote_str(k)
-            match val do
-            YSeq(_) -> pad ++ kstr ++ ":" ++ value_to_yaml(val, indent)
-            YMap(_) ->
-              pad ++ kstr ++ ":\n" ++ value_to_yaml(val, indent + 1)
-            _ ->
-              pad ++ kstr ++ ": " ++ value_to_yaml(val, indent + 1)
+      List.flat_map(xs, fn x ->
+        match yaml_inline(x) do
+        Some(s) -> [pad ++ "- " ++ s]
+        None ->
+          match x do
+          YMap(_) ->
+            -- The map's first key goes on the dash's line. The dash and its
+            -- space are as wide as one level, so the other keys line up.
+            match yaml_block(x, indent + 1) do
+            Cons(first, rest) ->
+              let skip = string_byte_length(pad) + 2
+              Cons(pad ++ "- " ++ string_slice(first, skip, string_byte_length(first) - skip), rest)
+            Nil -> [pad ++ "- {}"]
             end
-          end)
-        String.join(lines, "\n")
-      end
+          _ -> Cons(pad ++ "-", yaml_block(x, indent + 1))
+          end
+        end)
+    YMap(pairs) ->
+      List.flat_map(pairs, fn p ->
+        match p do
+        (k, val) ->
+          match yaml_inline(val) do
+          Some(s) -> [pad ++ quote_str(k) ++ ": " ++ s]
+          None -> Cons(pad ++ quote_str(k) ++ ":", yaml_block(val, indent + 1))
+          end
+        end)
+    _ -> []
     end
   end
 
@@ -1043,11 +1067,11 @@ mod Yaml do
   nesting level, with no trailing newline. Strings that would otherwise
   re-parse as another type, or that contain flow/comment characters, are
   double-quoted and escaped; empty sequences and maps render as `[]` and
-  `{}`. Known limitations: a sequence nested under a key is emitted at
-  the key's own indentation, which `parse` does not read back; a YMap
-  inside a YSeq is misindented; a top-level YSeq starts with a newline;
-  and a string containing a newline but no other special character is
-  emitted unquoted.
+  `{}`. A nested sequence or map is indented one level under its key or
+  dash; a map inside a sequence starts on the dash's line. `parse` reads
+  the output back to the same value, except where a map key needs quotes
+  (`"true": 1`, a key holding `: `): `parse` does not read quoted block-map
+  keys yet.
 
   ## Examples
 
@@ -1057,7 +1081,10 @@ mod Yaml do
       "a:\n  b: 1\nk: \"true\""
   """
   fn to_string(v : YamlValue) : String do
-    value_to_yaml(v, 0)
+    match yaml_inline(v) do
+    Some(s) -> s
+    None -> String.join(yaml_block(v, 0), "\n")
+    end
   end
 
 end

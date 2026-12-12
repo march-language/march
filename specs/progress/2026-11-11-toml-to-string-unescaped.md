@@ -27,3 +27,11 @@ Expected: `k = "x\", evil = \"1"` that parses back to the same string
 Actual (interpreted / compiled): `k = "x", evil = "1"` then `Err(TomlError("unexpected ',' after value", 1, 7))` / same
 
 Source: `to_string` in stdlib/toml.march.
+
+## Fixed 2026-12-12
+
+`to_string` writes a `TStr` as a TOML basic string through `toml_quote`, which escapes exactly what the parser's
+`unescape_basic` decodes: `"`, `\\`, newline, CR, tab, backspace and form feed. Other control bytes stay raw:
+the parser passes `\u` through literally, so writing one would not read back. The doc string now says what the
+output is (the top level is still an inline table with bare keys, not a TOML document). Tests: `test/stdlib/test_serializer_escaping.march`,
+"Toml.to_string" (the todo's repro and four strings parsed back).
