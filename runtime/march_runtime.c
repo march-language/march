@@ -1427,6 +1427,26 @@ void *march_string_lit_static(const char *utf8, int64_t len, void **cell) {
     return winner;
 }
 
+/* See march_runtime.h.  The CAS loser cannot free its string: [init] may
+ * have returned a string that something else also holds (`let a = b`), and
+ * it is immortal by now in any case. */
+void *march_module_let_string(void **cell, void *(*init)(void)) {
+    _Atomic(void *) *slot = (_Atomic(void *) *)cell;
+    void *cached = atomic_load_explicit(slot, memory_order_acquire);
+    if (cached) return cached;
+    void *s = init();
+    if (!IS_HEAP_PTR(s)) return s;
+    if (march_rc_peek(s) < MARCH_RC_IMMORTAL) {
+        __atomic_store_n(&((march_hdr *)s)->rc, MARCH_RC_IMMORTAL, __ATOMIC_RELAXED);
+        if (gc_trace_on()) gc_emit("immortal", s, 0, MARCH_RC_IMMORTAL, MARCH_STRING_TAG);
+    }
+    void *winner = NULL;
+    if (atomic_compare_exchange_strong_explicit(
+            slot, &winner, s, memory_order_acq_rel, memory_order_acquire))
+        return s;
+    return winner;
+}
+
 /* Two digits per step from a 200-byte pair table, written straight into the
  * result.  Until 2026-12 this was snprintf("%lld"), which takes the locale
  * lock on every call -- 7% of a 50-row ~H page. */

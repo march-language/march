@@ -12722,6 +12722,62 @@ end
        grow with the iteration count)"
       "BOUNDED" run_out
 
+(* A String-typed module-level `let` whose value is built at run time must be
+   computed once, not once per reference.  A module `let` lowers to a
+   zero-arg fn and a reference to it is a global ADefRef with no RC
+   obligation, so before [Llvm_toplevel.memoized_module_let] every reference
+   called the fn, got a fresh string and never dropped it.  A 4-piece `++`
+   is the shape that allocates (it becomes string_concat_n, which is not
+   folded to one literal); Depot's `Encode.byte_table` leaked 1 KB per encoded
+   integer this way.  The `let` sits in a nested module because an entry
+   module's own top-level lets are folded into the fns that use them instead.
+
+   Non-vacuity: against the compiler without the memoization this prints
+   "LEAKED 20000" (one string per reference); with it, "BOUNDED". *)
+let test_module_let_string_no_leak_compiled () =
+  let (project_root, main_exe, src, tmp) = write_march_source ~name:"march_modletleak"
+    {|mod ModLetLeak do
+  needs IO.Console
+  needs Ffi
+  needs IO.Foreign
+  extern "m" : Cap(Ffi) do
+    fn live_allocs(): Int = "march_live_allocs"
+  end
+  mod Table do
+    let joined = "aaaaaaaaaaaaaaaa" ++ "bbbbbbbbbbbbbbbb" ++ "cccccccccccccccc" ++ "dddddddddddddddd"
+    fn pick(i : Int) : Int do string_byte_at(joined, i % 64) end
+  end
+  pfn pick_loop(i : Int, n : Int, acc : Int) : Int do
+    if i >= n do acc
+    else pick_loop(i + 1, n, acc + Table.pick(i))
+    end
+  end
+  fn main() : Unit needs IO.Console, IO.Foreign do
+    let warm = pick_loop(0, 100, 0)
+    let base = live_allocs()
+    let bulk = pick_loop(0, 20000, 0)
+    let grew = live_allocs() - base
+    if warm > 0 && bulk == 1969968 && grew <= 8 do
+      println("BOUNDED")
+    else
+      println("LEAKED " ++ int_to_string(grew) ++ " sum " ++ int_to_string(bulk))
+    end
+    ()
+  end
+end
+|}
+  in
+  let bin = Filename.concat tmp "modletleakbin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src () with
+  | None -> ()  (* legitimate, counted skip: no clang on PATH *)
+  | Some bin ->
+    let run_out = read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)) in
+    Alcotest.(check string)
+      "a String module-level let built with `++` is computed once, not once \
+       per reference (live-object count must not grow with the reference count)"
+      "BOUNDED" run_out
+
 (* The runtime-gauge half of the unboxed-aggregate story (the IR assertions
    live in the "unboxed_aggregates" group above): a vector-math loop over an
    inline aggregate must move march_live_allocs by ZERO.  Same shape as the
@@ -18975,6 +19031,7 @@ declare ptr  @march_io_read_line()
 declare i64  @march_io_read_byte()
 declare ptr  @march_string_lit(ptr %s, i64 %len)
 declare ptr  @march_string_lit_static(ptr %s, i64 %len, ptr %cell)
+declare ptr  @march_module_let_string(ptr %cell, ptr %init)
 declare ptr  @march_html_auto_escape(ptr %v)
 declare ptr  @march_html_escape_ctx(i64 %id, ptr %v)
 declare i32  @march_ctor_table_ensure(ptr %desc, ptr %cache)
@@ -22901,6 +22958,8 @@ let codegen_suites =
       ( "string_literal_codegen", [
           Alcotest.test_case "compiled string literal as `++` operand does not leak per evaluation" `Quick
             test_string_literal_operand_no_leak_compiled;
+          Alcotest.test_case "compiled String module-level let is computed once, not per reference" `Quick
+            test_module_let_string_no_leak_compiled;
           Alcotest.test_case "compiled static closure materialization does not leak per use" `Quick
             test_static_closure_materialization_no_leak_compiled;
           Alcotest.test_case "compiled capture-free lambda materialization does not leak per use" `Quick

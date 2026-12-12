@@ -647,10 +647,53 @@ let emit_fn_body ~emit_expr ctx (fn : Tir.fn_def) =
 
 (** Emit [fn]'s definition.  [hr_cur_fn] names it only while its own body is
     emitted, for the hot-reload self-call rule in [Llvm_emit_call]. *)
-let emit_fn ~emit_expr ctx (fn : Tir.fn_def) =
+let emit_fn_plain ~emit_expr ctx (fn : Tir.fn_def) =
   ctx.Llvm_ctx.hr_cur_fn <- fn.Tir.fn_name;
   Fun.protect ~finally:(fun () -> ctx.Llvm_ctx.hr_cur_fn <- "")
     (fun () -> emit_fn_body ~emit_expr ctx fn)
+
+(** A String-typed module-level `let` (lowered to a zero-arg fn, see
+    [Lower_state.note_module_let]) whose value is computed once.
+
+    A reference to a module `let` is a global ADefRef, which Perceus gives no
+    RC obligation (the same as a string literal, see
+    [Llvm_ctx.intern_string_site]): the caller never drops the value.  Each
+    reference used to call the zero-arg fn, so a `let` whose value is built at
+    run time (`let t = "a" ++ "b" ++ "c"`, a 3+-way concat that is not folded
+    to one literal) allocated a fresh string per reference and leaked it.
+    Depot's `Encode.byte_table` leaked 1 KB per encoded integer this way,
+    ~2.6 KB per query.
+
+    Instead the body is emitted as [<name>$init] and [<name>] returns the
+    string [march_module_let_string] caches, once, as an immortal cell.  That
+    is also the interpreter's semantics (a module `let` is evaluated once).
+    Only Strings: a String has no fields, so its one cell being immortal makes
+    the whole value immortal.  A compound value (a List, a record) would need
+    every cell made immortal before it could be shared between threads with
+    non-atomic RC on its fields, which needs its type's layout; those still
+    re-evaluate per reference.  Not in the REPL, whose fragments re-define
+    lets. *)
+let memoized_module_let ctx (fn : Tir.fn_def) : bool =
+  fn.Tir.fn_params = []
+  && fn.Tir.fn_ret_ty = Tir.TString
+  && not ctx.Llvm_ctx.repl
+  && Lower_state.is_module_init_fn fn.Tir.fn_name
+
+let emit_fn ~emit_expr ctx (fn : Tir.fn_def) =
+  if memoized_module_let ctx fn then begin
+    let init = { fn with Tir.fn_name = fn.Tir.fn_name ^ "$init" } in
+    emit_fn_plain ~emit_expr ctx init;
+    let name = Llvm_builtins.mangle_extern fn.Tir.fn_name in
+    let init_name = Llvm_builtins.mangle_extern init.Tir.fn_name in
+    let cell = Printf.sprintf "@%s$cell" name in
+    Buffer.add_string ctx.Llvm_ctx.preamble
+      (Printf.sprintf "%s = internal global ptr null\n" cell);
+    Buffer.add_string ctx.Llvm_ctx.buf
+      (Printf.sprintf
+         "\ndefine ptr @%s() {\nentry:\n  %%v = call ptr @march_module_let_string(ptr %s, ptr @%s)\n  ret ptr %%v\n}\n"
+         name cell init_name)
+  end else
+    emit_fn_plain ~emit_expr ctx fn
 
 let fn_declare_str (fn : Tir.fn_def) : string =
   let fn_llvm_name = Llvm_builtins.mangle_extern fn.Tir.fn_name in
