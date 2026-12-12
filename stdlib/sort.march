@@ -7,10 +7,12 @@
 -- The comparator is curried: write `fn a -> fn b -> a <= b`; an uncurried
 -- `fn (a, b) -> ...` fails at runtime with an arity mismatch.
 --
--- Stability caveat: the merge steps keep equal elements in input order only
--- for a non-strict (`<=`) cmp, insertion sort only for a strict (`<`) cmp, and
--- the comparison networks not reliably for either. Only mergesort_by (with
--- `<=`) and insertion_sort_by (with `<`) are stable.
+-- Stability: `sort`, `timsort_by`, `mergesort_by` and `insertion_sort_by` are
+-- stable for either comparator convention (`<` or `<=`): every merge and
+-- insertion step moves a later element ahead of an earlier one only when the
+-- later one is strictly before it (`cmp(later)(earlier)` and not the reverse),
+-- so equal elements keep their input order. The comparison networks
+-- (`sort_small_by` for n <= 8), `introsort_by` and `heapsort_by` are not stable.
 --
 -- Design choices documented per function:
 --   timsort_by  — exploits natural runs, best on nearly-sorted input
@@ -97,11 +99,19 @@ mod Sort do
     if cmp2(cmp, a, b) do (a, b) else (b, a) end
   end
 
+  -- `x` is strictly before `y`: cmp(x)(y) holds and cmp(y)(x) does not. The
+  -- same answer for `<` and `<=` comparators, so the stable steps below take
+  -- a later element ahead of an earlier one only on this, never on a tie.
+  pfn strictly_before(cmp : a -> a -> Bool, x : a, y : a) : Bool do
+    if cmp2(cmp, x, y) do !cmp2(cmp, y, x) else false end
+  end
+
   -- ---- Mergesort (used as fallback in sort_small_by and introsort) ----
 
   doc """
   Merges two sorted lists into one sorted list.
-  Stable: left-list elements are preferred on equal keys.
+  Stable for `<` and `<=` alike: a right-list element is taken first only
+  when it is strictly before the left one, so ties keep the left element first.
   """
   pfn merge_sorted(xs : List(a), ys : List(a), cmp : a -> a -> Bool) : List(a) do
     fn rev_onto(rev_pfx : List(a), tail : List(a)) : List(a) do
@@ -117,8 +127,8 @@ mod Sort do
         match r do
         Nil -> rev_onto(acc, l)
         Cons(y, yl) ->
-          if cmp2(cmp, x, y) do go(xl, r, Cons(x, acc))
-          else go(l, yl, Cons(y, acc)) end
+          if strictly_before(cmp, y, x) do go(l, yl, Cons(y, acc))
+          else go(xl, r, Cons(x, acc)) end
         end
       end
       end
@@ -128,9 +138,8 @@ mod Sort do
 
   doc """
   Bottom-up mergesort: starts from singleton runs and merges adjacent pairs
-  until one run remains. O(n log n). Stable when cmp is non-strict (`<=`):
-  on a tie the earlier element is taken first. With a strict `<` equal
-  elements come out reversed.
+  until one run remains. O(n log n). Stable with either a strict (`<`) or a
+  non-strict (`<=`) cmp: on a tie the earlier element is taken first.
   Used as the fallback for sort_small_by when n > 8 (and so by introsort for
   9..15-element slices).
 
@@ -344,7 +353,8 @@ mod Sort do
   -- ---- Insertion sort (used by Timsort and Introsort for small slices) ----
 
   doc """
-  Inserts element x into a sorted list at the correct position.
+  Inserts element x into a sorted list after every element it is not
+  strictly before, so an x that comes later in the input stays after its ties.
   Used by Timsort's run extension step.
   O(n) per insertion.
   """
@@ -352,7 +362,7 @@ mod Sort do
     match sorted do
     Nil -> Cons(x, Nil)
     Cons(h, t) -> do
-      if cmp2(cmp, x, h) do Cons(x, sorted)
+      if strictly_before(cmp, x, h) do Cons(x, sorted)
       else Cons(h, insert_sorted(x, t, cmp)) end
     end
     end
@@ -360,8 +370,8 @@ mod Sort do
 
   doc """
   Insertion sort, O(n²). Each element is inserted before the first element
-  `h` of the sorted prefix with `cmp(x)(h)`, so it is stable only for a
-  strict `<` cmp; with `<=` equal elements come out reversed.
+  of the sorted prefix that it is strictly before, so it is stable with
+  either a `<` or a `<=` cmp.
   Used by `sort` for 16..63 elements, where the quadratic cost is bounded.
 
   ## Examples
@@ -518,10 +528,8 @@ mod Sort do
   contains natural ascending runs (event logs, time-series, pre-sorted sublists).
   On fully random input, performance is similar to mergesort_by.
 
-  Not guaranteed stable: runs are extended with insertion (stable only for a
-  strict `<` cmp) and merged with merge steps (stable only for a non-strict
-  `<=` cmp). With `<=`, `[(1, "x"), (0, "a"), (1, "y")]` keyed on the first
-  component sorts to `[(0, "a"), (1, "y"), (1, "x")]`.
+  Stable with either a `<` or a `<=` cmp: runs are taken in input order,
+  extended by stable insertion and merged by stable merges, older run first.
 
   ## Examples
 
@@ -735,14 +743,14 @@ mod Sort do
   Canonical sort entrypoint.  Picks an algorithm appropriate for the
   input size:
 
-  - n <  16  → `sort_small_by` (specialised straight-line sort networks
-                for n <= 8, mergesort for 9..15)
   - n <  64  → `insertion_sort_by` (in-list, low overhead for small inputs)
-  - n >= 64  → `timsort_by` (stable, adapts to runs in real-world data)
+  - n >= 64  → `timsort_by` (adapts to runs in real-world data)
 
-  Use `introsort_by` directly when you need worst-case O(n log n) on
-  adversarial inputs; the default chooses adaptivity over the worst-case
-  bound. Stability is not guaranteed (see the module header).
+  Stable: equal elements keep their input order, whether cmp is `<` or
+  `<=`. (The comparison networks of `sort_small_by` are not stable, so
+  `sort` no longer uses them.) Use `introsort_by` directly when you need
+  worst-case O(n log n) on adversarial inputs and not stability; the
+  default chooses adaptivity over the worst-case bound.
 
   ## Examples
 
@@ -752,12 +760,13 @@ mod Sort do
       ["c", "b", "a"]
       march> Sort.sort([], fn a -> fn b -> a < b)
       []
+      march> Sort.sort([(1, "a"), (0, "b"), (1, "c"), (0, "d")], fn a -> fn b -> Tuple.first(a) <= Tuple.first(b))
+      [(0, "b"), (0, "d"), (1, "a"), (1, "c")]
   """
   fn sort(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
     let n = list_len(xs)
-    if n < 16 do sort_small_by(xs, cmp)
-    else if n < 64 do insertion_sort_by(xs, cmp)
-    else timsort_by(xs, cmp) end end
+    if n < 64 do insertion_sort_by(xs, cmp)
+    else timsort_by(xs, cmp) end
   end
 
 end

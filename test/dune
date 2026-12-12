@@ -13380,6 +13380,33 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/csv_niche_row.expected native_csv_niche_row.out)))
 
+; ── Regression: compiled Csv honours `:simple` mode (march_csv_open used to
+; drop its mode and always parse RFC 4180 quotes) — see
+; test/native/csv_simple_mode.march. Compile, run, diff. ──
+(rule
+ (targets native_csv_simple_mode native_csv_simple_mode.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file ../stdlib/csv.march) (file ../stdlib/file.march)
+       (file native/csv_simple_mode.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_csv_simple_mode
+        native/csv_simple_mode.march)
+   (with-stdout-to native_csv_simple_mode.out
+        (system "./native_csv_simple_mode")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/csv_simple_mode.expected native_csv_simple_mode.out)))
+
 ; ── Compiled to_string names the constructors of module-declared ADTs ───
 ; Every type declared inside a module (stdlib or user) printed `#<tag:N>`
 ; compiled while the interpreter printed the constructor: the kind table

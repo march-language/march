@@ -36,3 +36,8 @@ Actual (interpreted / compiled): third row `,,300`; key is `NullVal` (interprete
 Source: `apply_outer_join` in `stdlib/dataframe.march`. Coalescing the left and right key per row would fix it.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+Each key column of the result is now built by `outer_key_col`: per row pair, the left row's key, or the right row's
+key for a right-only row (`values_to_column`, so an Int key stays an Int column). Tests: `test/stdlib/test_text_data_fixes.march`, "DataFrame.outer_join keys".

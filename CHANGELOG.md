@@ -260,6 +260,25 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Enum.sort_by`, `Sort.sort`, `List.sort_by` and `DataFrame.sort_by` are stable.** Equal
+  elements keep their input order whether the comparator is `<` or `<=`. Before, which ties
+  were reordered depended on the list's length and the comparator. `Sort.sort` no longer uses
+  the (unstable) comparison networks for small lists. Test: `test/stdlib/test_text_data_fixes.march`.
+- **`Regex` fixes.** `case_insensitive` no longer turns `\D`, `\W`, `\S` into `\d`, `\w`, `\s`.
+  `replace_all` and `split` with a pattern that matches the empty string (`x*`) keep every
+  input character (`replace_all("x*", "-", "abc")` is `-a-b-c-`, not `----`). A `$` that is
+  not the pattern's last character makes the pattern invalid instead of silently ending it
+  there; write `\$` for a literal dollar sign.
+- **`Bytes.decode_base64` rejects input after a padded group** (`"TQ==TWFu"`) instead of
+  returning the first group and dropping the rest.
+- **`DataFrame` CSV and null fixes.** `from_csv_string` reads quoted cells (commas, newlines,
+  `""`), so it reads back what `to_csv_string` writes. An empty CSV cell, a JSON `null` and a
+  `NullVal` from `with_column`, `group_by` or a join stay null instead of becoming `0`, `0.0`,
+  `false` or `""`. `outer_join` keeps the key of a row found only in the right frame.
+- **Compiled `Csv` honours `:simple` mode.** A compiled program parsed RFC 4180 quotes even in
+  `:simple` mode, where `"` is an ordinary character; it now reads files as the interpreter
+  does. Test: `test/native/csv_simple_mode.march`.
+
 - **A caught panic no longer leaks its message.** When `__try_call_val`, `__try_call` or
   `try_finally` caught a panic whose message was built at run time
   (`panic("boom " ++ int_to_string(i))`, `todo(...)`), or one of the runtime's own panics

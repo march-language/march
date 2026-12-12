@@ -27,3 +27,10 @@ stripped).
 
 Fix sketch: pass `mode` through to `fh_open`'s rfc4180 flag (`:simple` -> 0); the row parser
 `csv_parse_row_fields` already takes the flag.
+
+## Fixed 2026-12-12
+
+`march_csv_open` compares its mode argument with the interned `:simple` atom (`march_atom_of_name("simple")`, the
+value compiled code passes for a nullary atom) and opens the handle with `rfc4180 = 0` for it, as the fix sketch said;
+the row parser already honoured the flag. Test: `test/native/csv_simple_mode.march` (both modes on one file with a
+quoted comma and doubled quotes), red on main's runtime and green here.

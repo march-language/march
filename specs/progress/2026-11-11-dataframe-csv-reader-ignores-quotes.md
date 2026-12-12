@@ -32,3 +32,10 @@ Actual (interpreted / compiled): 4 cells; name becomes `"Smith`, n becomes `John
 Source: `split_csv_line`, `from_csv_string` in `stdlib/dataframe.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+New `csv_scan` reads RFC 4180 quoting: a cell whose first non-blank character is `"` runs to the matching quote, may
+hold the delimiter and newlines, and `""` in it is one `"`. `split_csv_line` uses it for a line with a quote (a plain
+split otherwise, as before), and `from_csv_string` scans the whole text into records when it contains a quote, so a
+quoted newline stays in its cell. `from_csv_string(to_csv_string(df))` now returns the same cells. Tests: `test/stdlib/test_text_data_fixes.march`, "DataFrame CSV quoting".
