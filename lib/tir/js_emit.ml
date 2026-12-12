@@ -1175,7 +1175,7 @@ and emit_val_impl ctx expr =
           | "native_u8_arr_get" | "native_u8_arr_set"
           | "native_int_arr_make" | "native_int_arr_length"
           | "native_int_arr_get" | "native_int_arr_set"
-          | "u8_arr_to_bytes"
+          | "u8_arr_to_bytes" | "bytes_from_list"
           | "process_argv"
           | "list_stable_sort_by" | "list_sort_by_int_key"
           (* Int builtins with 63-bit semantics — checked implementations in

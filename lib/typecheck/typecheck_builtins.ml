@@ -1628,6 +1628,7 @@ let builtin_bindings : (string * scheme) list =
     (* Bytes <-> NativeU8Arr bridge: pure data movement, not a capability. *)
     ("bytes_to_u8_arr", Mono (TArrow (TCon ("Bytes", []), TCon ("NativeU8Arr", []))));
     ("u8_arr_to_bytes", Mono (TArrow (TCon ("NativeU8Arr", []), TCon ("Bytes", []))));
+    ("bytes_from_list", Mono (TArrow (t_list t_int, TCon ("Bytes", []))));
     (* stdlib_* variants — used by module wrappers that shadow the base names.
        stdlib_base64_encode accepts String only at the type-checker level;
        callers should convert Bytes to String with bytes_to_string first. *)

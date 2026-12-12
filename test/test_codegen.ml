@@ -16943,6 +16943,50 @@ let test_int_overflow_uncaught_panic () =
     -2^62).  The Math and Json rows are the stdlib callers that round-trip
     through Int: they must keep returning NaN, infinities and 1e20 as Floats
     rather than panic. *)
+(* Bytes.from_list is one native pass (march_bytes_from_list) and panics on a
+   value outside 0..255 with one message on every engine; before, the
+   interpreter raised a byte_to_char error, compiled code kept the low 8 bits
+   and JS wrote several bytes per bad value
+   (specs/progress/2026-12-12-bytes-from-list-native.md). *)
+let test_bytes_from_list_range () =
+  let name = "march_bytes_from_list_range" in
+  let src =
+    "mod BytesFromListRange do\n\
+    \  needs IO.Console\n\
+    \  fn show(r) : String do\n\
+    \    match r do\n\
+    \      Ok(v) -> int_to_string(v)\n\
+    \      Err(e) -> e\n\
+    \    end\n\
+    \  end\n\
+    \  fn main() needs IO.Console do\n\
+    \    println(to_string(Bytes.to_list(Bytes.from_list([72, 105, 0, 255]))))\n\
+    \    println(Bytes.to_string(Bytes.from_list([195, 169])))\n\
+    \    println(show(__try_call_val(fn _ -> Bytes.length(Bytes.from_list(Nil)))))\n\
+    \    println(show(__try_call_val(fn _ -> Bytes.length(Bytes.from_list([1, 2, 256])))))\n\
+    \    println(show(__try_call_val(fn _ -> Bytes.length(Bytes.from_list([0 - 1])))))\n\
+    \    println(show(__try_call_val(fn _ -> Bytes.length(Bytes.from_list([1000, 65])))))\n\
+    \  end\n\
+     end\n" in
+  let expected =
+    "[72, 105, 0, 255]\n\195\169\n0\n\
+     panic: Bytes.from_list: 256 is not a byte (0..255)\n\
+     panic: Bytes.from_list: -1 is not a byte (0..255)\n\
+     panic: Bytes.from_list: 1000 is not a byte (0..255)" in
+  assert_compiled_interp_parity ~name ~src ~expected ();
+  if Sys.command "command -v node >/dev/null 2>&1" <> 0 then
+    print_endline "  SKIP: node not on PATH (JS Bytes.from_list)"
+  else begin
+    let (project_root, main_exe, src_path, tmp) = write_march_source ~name:(name ^ "_js") src in
+    let mjs = Filename.concat tmp (name ^ ".mjs") in
+    let (crc, cout) = run_capture (Printf.sprintf "cd %s && %s --target js -o %s %s 2>&1"
+        (Filename.quote project_root) (Filename.quote main_exe)
+        (Filename.quote mjs) (Filename.quote src_path)) in
+    if crc <> 0 then Alcotest.failf "%s: --target js compile failed (rc=%d):\n%s" name crc cout;
+    let (_, js_out) = run_capture (Printf.sprintf "node %s 2>&1" (Filename.quote mjs)) in
+    Alcotest.(check string) (name ^ ": JS output") expected (String.trim js_out)
+  end
+
 let test_float_to_int_range_panics () =
   let name = "march_float_to_int_range" in
   let src =
@@ -19211,6 +19255,7 @@ declare ptr  @march_random_bytes(i64 %n)
 declare i64  @march_random_int(i64 %lo, i64 %hi)
 declare ptr  @bytes_to_u8_arr(ptr %b)
 declare ptr  @u8_arr_to_bytes(ptr %arr)
+declare ptr  @march_bytes_from_list(ptr %lst)
 ; Compression builtins (runtime/march_compress.c)
 declare ptr  @march_gzip_encode(ptr %b, i64 %level)
 declare ptr  @march_gzip_decode(ptr %b)
@@ -23082,6 +23127,8 @@ let codegen_suites =
             test_int_overflow_uncaught_panic;
           Alcotest.test_case "Float -> Int panics on NaN, infinities and out of range (#1230; interp, compiled, JS)" `Quick
             test_float_to_int_range_panics;
+          Alcotest.test_case "Bytes.from_list panics on a value outside 0..255 (interp, compiled, JS)" `Quick
+            test_bytes_from_list_range;
           Alcotest.test_case "Float division by zero stops on interp, compiled and JS (#1169)" `Quick
             test_compiled_float_div_zero_literal;
           Alcotest.test_case "--target js Int is the documented 53-bit subset (interp parity in range)" `Quick

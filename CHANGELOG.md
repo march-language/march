@@ -269,6 +269,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Bytes.from_list` is about 14× faster, and a value outside 0..255 now panics the same
+  way everywhere.** It is one native pass now (16 KiB: 661 → 46 µs compiled), which also
+  speeds up every remote actor message (`Node.payload` calls it). A value outside 0..255
+  used to raise an error in the interpreter, keep its low 8 bits when compiled and turn
+  into several bytes under `--target js`; all three now panic with
+  `Bytes.from_list: <value> is not a byte (0..255)`.
+
 - **`Random.int` gives a fresh value on every call and allocates almost nothing.** It used to
   seed a new generator from the clock on each call, so calls inside one clock tick returned
   the same number, and each call cost about 32 allocations for the seeding and warm-up. It now
