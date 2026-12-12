@@ -557,6 +557,16 @@ at 16 KiB is mostly `Delivery.payload` still being a `List(Int)`: the decoder's
 `Bytes.to_list` (~176 µs) and `Node.payload`'s `Bytes.from_list` (~650 µs).
 See specs/progress/2026-12-12-node-send-bytes-path.md.
 
+With the native `Bytes.from_list` on top (specs/progress/2026-12-12-bytes-from-list-native.md),
+same container, two runs. The `list` column speeds up too, since it calls
+`Bytes.from_list` as well; the first table's `list` column is the original path.
+
+| payload | list µs/msg | bytes µs/msg | bytes vs the original path |
+|---:|---:|---:|---:|
+| 64 B | 26 / 27 | 7 / 8 | ~4× |
+| 1 KiB | 126 / 133 | 26 / 30 | ~6× |
+| 16 KiB | 1683 / 1620 | 353 / 346 | ~7× |
+
 ## bench/tree_transform.march — FBIP tree rewrite (depth=20, ×100)
 
 **Command:** `make(20)` → `repeat(inc_leaves, 100)` → `sum_leaves`
