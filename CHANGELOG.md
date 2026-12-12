@@ -295,6 +295,10 @@ git log is authoritative for exact commits.
   connection was not its control connection, or its second was not the same node's data
   connection, the acceptor returned `Err` but kept one or two authenticated sockets open for
   the life of the process. Test: `test/native/cluster_accept_split_mismatch_closes.march`.
+- **forge stops when a dependency's grants can't be read.** If a dependency's own
+  `forge.toml` could not be parsed, the grants it makes to its dependencies were dropped
+  without a word, and its calls into them ran unlimited. That is now an error naming the
+  manifest. A manifest that grants nothing is still tolerated as before.
 - **`march repl FILE` can call the file's functions in the default (JIT) engine.**
   A top-level function of the preloaded file was loaded by the interpreter only, so calling
   it at the prompt failed with `Unknown_callee ... is not a function in scope`. Each one is

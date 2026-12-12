@@ -360,7 +360,27 @@ let nested_grant_lines ~coords ~root ~on_path scope : string list =
       match installed_dep_root ~coords ~root:a_decl_root (a_name, a_dep) with
       | Some a_dir when Sys.file_exists (Filename.concat a_dir "forge.toml") -> (
         match Project.load_from_dir a_dir with
-        | Error _ -> []
+        | Error err ->
+          (* A manifest forge cannot read is tolerated (the transitive scan
+             skips it too), unless it grants something: a grant that cannot
+             be read cannot be applied, and dropping it would run A's calls
+             into its dependency unlimited. *)
+          let manifest = Filename.concat (real (abs_path a_dir)) "forge.toml" in
+          let text =
+            try In_channel.with_open_bin manifest In_channel.input_all with Sys_error _ -> ""
+          in
+          let mentions_grant =
+            let n = String.length text in
+            let rec go i = i + 5 <= n && (String.sub text i 5 = "grant" || go (i + 1)) in
+            go 0
+          in
+          if mentions_grant then
+            raise (Grant_error (Printf.sprintf
+              "%s: the forge.toml of '%s' could not be read (%s), and it grants its \
+               dependencies something, so those grants cannot be applied; fix that \
+               manifest or use another version of '%s'"
+              manifest a_name err a_name))
+          else []
         | Ok a_proj ->
           (match Project.grant_conflict a_proj with
            | Some msg -> raise (Grant_error (Filename.concat a_dir "" ^ msg))
