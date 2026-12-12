@@ -28,3 +28,7 @@ Expected: every shrink candidate at every depth has length 3
 Actual (interpreted / compiled): `level 2: 372 candidates, of which length != 3: 38`, first five `[[], [38, 76], [0, 0, 76], [0, 19, 76], [0, 28, 76]]` / same
 
 Source: `list_fixed_tree` in stdlib/gen.march.
+
+## Fixed 2026-12-12
+
+`list_fixed_tree` recurses with itself (it called `list_tree_from_elems`, whose shrinks drop elements), so every shrink candidate of `list_of_size(n, …)` keeps length n at every depth. Test: test/stdlib/test_distributed_misc_fixes.march ("list_of_size shrinks keep the length, two levels down").

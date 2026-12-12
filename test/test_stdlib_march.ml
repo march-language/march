@@ -207,6 +207,10 @@ let all_stdlib_decls =
     "range.march";
     (* For test_duration.march; its one constructor, Duration, is unique. *)
     "duration.march";
+    (* For test_distributed_misc_fixes.march (Plot tick labels, Compress
+       Accept-Encoding). *)
+    "plot.march";
+    "compress.march";
     (* Loaded last: datetime.march's Date/Time/Tz constructors must not steal
        bare-name lookups from modules loaded before it. *)
     "datetime.march";
@@ -688,6 +692,8 @@ let () =
         `Quick (run_stdlib_test "test_peer_reader.march" "TestPeerReader");
       Alcotest.test_case "node_queue: CREDIT frames and the budget"
         `Quick (run_stdlib_test "test_node_queue.march" "TestNodeQueue");
+      Alcotest.test_case "crdt/consistent_hash/global_registry/datetime/decimal/gen/plot/compress fixes"
+        `Quick (run_stdlib_test "test_distributed_misc_fixes.march" "TestDistributedMiscFixes");
       Alcotest.test_case "session_node: the role runner's topology and address table"
         `Quick (run_stdlib_test "test_session_node.march" "TestSessionNode");
       Alcotest.test_case "topology: placement decisions over fake membership"

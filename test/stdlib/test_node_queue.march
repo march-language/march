@@ -25,14 +25,14 @@ mod TestNodeQueue do
   describe "NodeQueue budget" do
 
     test "drop_new refuses the frame that would exceed the budget, synchronously" do
-      let q = NodeQueue.start(-1, 100)
+      let q = NodeQueue.start(-1001, 100)
       assert (NodeQueue.enqueue(q, 1, frame40(), NodeQueue.DropNew) == Ok(()))
       assert (NodeQueue.enqueue(q, 2, frame40(), NodeQueue.DropNew) == Ok(()))
       assert (NodeQueue.enqueue(q, 3, frame40(), NodeQueue.DropNew) == Err(NodeQueue.Backpressure))
     end
 
     test "a refused frame is not charged to the budget" do
-      let q = NodeQueue.start(-2, 50)
+      let q = NodeQueue.start(-1002, 50)
       assert (NodeQueue.enqueue(q, 1, frame40(), NodeQueue.DropNew) == Ok(()))
       assert (NodeQueue.enqueue(q, 2, frame40(), NodeQueue.DropNew) == Err(NodeQueue.Backpressure))
       assert (NodeQueue.depth(q) == 40)
@@ -40,13 +40,13 @@ mod TestNodeQueue do
 
     -- It could never fit, so refusing it would refuse it forever.
     test "a frame larger than the whole budget is admitted into an empty queue, alone" do
-      let q = NodeQueue.start(-4, 30)
+      let q = NodeQueue.start(-1003, 30)
       assert (NodeQueue.enqueue(q, 1, frame40(), NodeQueue.DropNew) == Ok(()))
       assert (NodeQueue.enqueue(q, 2, frame40(), NodeQueue.DropNew) == Err(NodeQueue.Backpressure))
     end
 
     test "unbounded admits past the budget and charges every frame" do
-      let q = NodeQueue.start(-5, 50)
+      let q = NodeQueue.start(-1004, 50)
       assert (NodeQueue.enqueue(q, 1, frame40(), NodeQueue.Unbounded) == Ok(()))
       assert (NodeQueue.enqueue(q, 2, frame40(), NodeQueue.Unbounded) == Ok(()))
       assert (NodeQueue.enqueue(q, 3, frame40(), NodeQueue.Unbounded) == Ok(()))
@@ -54,7 +54,7 @@ mod TestNodeQueue do
     end
 
     test "drop_old admits the frame" do
-      let q = NodeQueue.start(-3, 50)
+      let q = NodeQueue.start(-1005, 50)
       assert (NodeQueue.enqueue(q, 1, frame40(), NodeQueue.DropOld) == Ok(()))
       assert (NodeQueue.enqueue(q, 2, frame40(), NodeQueue.DropOld) == Ok(()))
     end
@@ -63,16 +63,22 @@ mod TestNodeQueue do
 
   describe "NodeQueue.cast" do
 
+    -- A live connection that grants no credit: a local sink (every write
+    -- succeeds) restarted with a 10-byte budget. Frame 1 is written, frame 2
+    -- waits for credit that never comes, and frame 3 evicts it. (A dead fd
+    -- no longer works here: a dead connection queues and evicts nothing.)
     test "take_evicted reports what drop_old evicted (call routing to handler 0)" do
-      let q = NodeQueue.start(-1, 10)
+      let local = NodeQueue.start_local(fn _ -> ())
+      let q = match local do (_, id) -> NodeQueue.start(id, 10) end
       let _ = NodeQueue.enqueue(q, 1, Bytes.from_string("aaaaaaaa"), NodeQueue.DropNew)
       let _ = NodeQueue.enqueue(q, 2, Bytes.from_string("bbbbbbbb"), NodeQueue.DropOld)
-      assert (NodeQueue.take_evicted(q) == Cons(1, Nil))
+      let _ = NodeQueue.enqueue(q, 3, Bytes.from_string("cccccccc"), NodeQueue.DropOld)
+      assert (NodeQueue.take_evicted(q) == Cons(2, Nil))
       assert (NodeQueue.take_evicted(q) == Nil)
     end
 
     test "block_sender admits at once when the frame fits" do
-      let q = NodeQueue.start(-1, 10)
+      let q = NodeQueue.start(-1006, 10)
       match NodeQueue.enqueue(q, 1, Bytes.from_string("aaaa"), NodeQueue.BlockSender(100)) do
         Ok(_) -> assert (true)
         Err(_) -> assert (false)
@@ -80,20 +86,54 @@ mod TestNodeQueue do
       assert (NodeQueue.depth(q) == 4)
     end
 
-    -- fd -1: the writer's first write fails and marks the connection dead.
+    -- Each test starts its queue on its own unopened fd (-1001, -1002, ...):
+    -- the queue's counters live in a shared table keyed by fd, and a writer
+    -- from an earlier test can still run (and refund its bytes) during a
+    -- later one. Not -2, -3, ...: those are `start_local`'s ids.
+    -- An unopened fd: the writer's first write fails and marks the connection dead.
     -- A blocking send then must not wait for credit that can never come.
     test "block_sender on a dead connection is NoConnection at once, nothing queued" do
-      let q = NodeQueue.start(-1, 10)
+      let q = NodeQueue.start(-1007, 10)
       let _ = NodeQueue.enqueue(q, 1, Bytes.from_string("aaaaaaaa"), NodeQueue.DropNew)
       match NodeQueue.enqueue(q, 2, Bytes.from_string("bbbbbbbb"), NodeQueue.BlockSender(50)) do
         Err(NodeQueue.NoConnection) -> assert (true)
         _ -> assert (false)
       end
+      -- Frame 1's bytes were given back when the write failed.
+      assert (NodeQueue.depth(q) == 0)
+    end
+
+    -- An unopened fd again: the first write fails. From then on nothing is charged,
+    -- queued or evicted, and every policy refuses with NoConnection.
+    test "a dead connection gives its bytes back and refuses every policy" do
+      let q = NodeQueue.start(-1008, 100)
+      assert (NodeQueue.enqueue(q, 1, frame40(), NodeQueue.DropNew) == Ok(()))
+      -- take_evicted is an Actor.call: the writer runs its mailbox first.
+      assert (NodeQueue.take_evicted(q) == Nil)
+      assert (NodeQueue.depth(q) == 0)
+      assert (NodeQueue.enqueue(q, 2, frame40(), NodeQueue.DropNew) == Err(NodeQueue.NoConnection))
+      assert (NodeQueue.enqueue(q, 3, frame40(), NodeQueue.DropOld) == Err(NodeQueue.NoConnection))
+      assert (NodeQueue.enqueue(q, 4, frame40(), NodeQueue.Unbounded) == Err(NodeQueue.NoConnection))
+      assert (NodeQueue.take_evicted(q) == Nil)
+      assert (NodeQueue.depth(q) == 0)
+    end
+
+    test "close gives queued bytes back and later sends are NoConnection" do
+      let local = NodeQueue.start_local(fn _ -> ())
+      let q = match local do (_, id) -> NodeQueue.start(id, 10) end
+      let _ = NodeQueue.enqueue(q, 1, Bytes.from_string("aaaaaaaa"), NodeQueue.DropNew)
+      let _ = NodeQueue.enqueue(q, 2, Bytes.from_string("bbbbbbbb"), NodeQueue.Unbounded)
+      assert (NodeQueue.take_evicted(q) == Nil)
       assert (NodeQueue.depth(q) == 8)
+      NodeQueue.close(q)
+      assert (NodeQueue.take_evicted(q) == Nil)
+      assert (NodeQueue.depth(q) == 0)
+      assert (NodeQueue.enqueue(q, 3, Bytes.from_string("cc"), NodeQueue.Unbounded) == Err(NodeQueue.NoConnection))
+      assert (NodeQueue.depth(q) == 0)
     end
 
     test "an ACTOR_MSG is charged by its framed size" do
-      let q = NodeQueue.start(-4, 60)
+      let q = NodeQueue.start(-1009, 60)
       let to = GlobalPid.make("n", 1, 1)
       assert (NodeQueue.cast(q, 1, to, "T.M", Nil, NodeQueue.DropNew) == Ok(()))
       let framed = 4 + List.length(NodeSend.encode_msg(1, to, "T.M", Nil))

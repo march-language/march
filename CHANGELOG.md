@@ -260,6 +260,28 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **CRDTs converge.** `CRDT.ORSet` keeps tombstones, so a removed element no
+  longer comes back when merged with a replica that has not seen the remove
+  (a concurrent add still wins), and merging a set with itself no longer grows
+  its tag lists. `LWWRegister.merge` of two concurrent writes picks the same
+  value in either order. `ORSet.equal` and `PNCounter.equal` compare contents,
+  not just sizes and totals. `GCounter.add` ignores a negative amount.
+- **`ConsistentHash.get` wraps to the lowest position**, not the highest, for a
+  key past the last node; re-adding a node replaces its value instead of
+  duplicating its virtual nodes.
+- **`GlobalRegistry` resolves two registrations with equal clocks the same way
+  in either merge order** (it kept whichever arrived first, so replicas could
+  disagree forever).
+- **`NodeQueue` on a dead or closed connection** gives the queued bytes back
+  (`depth` drops to 0) and refuses later sends with `Err(NoConnection)` under
+  every policy; `DropOld` no longer evicts frames on a dead connection.
+  `NodeSend.cast_from`'s sender table is now bounded (the last 65536 seqs).
+- **`DateTime.day_of_week` is 0..6 for dates before 1970**; **`Decimal.round`
+  with negative places** keeps the magnitude (`round(1234.5, -2)` is `1200`);
+  **`Gen.list_of_size`** shrinks keep the requested length; **`Plot`** tick
+  labels keep their sign and round instead of truncating; **`Compress`**
+  `accept_encoding`/`best_encoding` are case-insensitive and read `q=0.000`
+  and `Q = 0` as refusals.
 - **A caught panic no longer leaks its message.** When `__try_call_val`, `__try_call` or
   `try_finally` caught a panic whose message was built at run time
   (`panic("boom " ++ int_to_string(i))`, `todo(...)`), or one of the runtime's own panics

@@ -32,3 +32,7 @@ Actual (interpreted / compiled): interpreted and compiled agree: `12.`, `-2`, `1
 Source: `round` and `to_string` in `stdlib/decimal.march`. One fix direction: refine `places` to `>= 0`, or normalise a negative scale to 0 before returning.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+`round` with negative `places` scales the rounded value back up and returns scale 0, so `round(1234.5, -2)` is `1200`, not `12`. Test: test/stdlib/test_distributed_misc_fixes.march ("Decimal.round with negative places keeps the magnitude").

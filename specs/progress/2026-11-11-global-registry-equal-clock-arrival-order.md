@@ -25,3 +25,7 @@ Actual (interpreted / compiled): `(n1, 42)` one way, `(n1, 41)` the other, `root
 Source: `wins`, `observe`, stdlib/global_registry.march.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+`wins` breaks an `Equal` clock with `tiebreak` instead of keeping the first arrival, and `tiebreak` on the same node and creation orders by pid (then presence), so both merge orders pick the same entry and the root hashes agree. Test: test/stdlib/test_distributed_misc_fixes.march ("equal clocks resolve the same way in either merge order").
