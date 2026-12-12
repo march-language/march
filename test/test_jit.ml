@@ -764,6 +764,41 @@ let test_repl_preload_fns_jit () =
         Alcotest.failf "unexpected %S in the JIT session:\n%s" needle out)
     [ "Unknown_callee"; "not a function in scope"; "error" ]
 
+(* Session lines typed at the JIT prompt: every [want] appears in the
+   output, and no error does. *)
+let check_jit_session ~what lines want =
+  let (out, code) = run_repl_session ~env_prefix:"" lines in
+  Alcotest.(check int) (what ^ ": REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "%s: expected %S in the JIT session, got:\n%s" what needle out)
+    want;
+  List.iter (fun needle ->
+      if contains ~needle out then
+        Alcotest.failf "%s: unexpected %S in the JIT session:\n%s" what needle out)
+    [ "Unknown_callee"; "not a function in scope"; "error"; "SYNTAX"; "no compiled body" ]
+
+let foo_mod = [ "mod Foo do"; "  fn twice(x : Int) : Int do x * 2 end"; "end" ]
+
+(* `use Foo.{twice}` at the prompt typechecked, but the JIT then lowered the
+   bare `twice` without the import: an unknown callee. *)
+let test_repl_use_names_jit () =
+  check_jit_session ~what:"use Foo.{twice}"
+    (foo_mod @ [ "use Foo.{twice}"; "twice(5)" ]) [ "= 10" ]
+
+(* `use Foo.*` ended in `*`, so the REPL read it as an unfinished
+   multiplication and swallowed the next line. *)
+let test_repl_use_all_jit () =
+  check_jit_session ~what:"use Foo.*"
+    (foo_mod @ [ "use Foo.*"; "twice(6)"; "40 + 2" ]) [ "= 12"; "= 42" ]
+
+(* A generic fn declared at the prompt had no compiled body: the JIT
+   compiles a fragment's fns only at the types that fragment uses, and a
+   declaration alone uses none. *)
+let test_repl_poly_fn_jit () =
+  check_jit_session ~what:"generic prompt fn"
+    [ "fn idf(x) do x end"; "idf(3)"; "idf(\"a\")" ] [ "= 3"; "= \"a\"" ]
+
 (* The REPL checks a loaded file's declarations one at a time, where the
    batch driver checks them as one module: a library module that calls one
    checked after it was "Unknown module", and an impl inside a module was
@@ -2154,6 +2189,9 @@ let () =
         test_repl_preload_lib_path_interp;
       Alcotest.test_case "a preloaded file's fns are callable (JIT)" `Quick
         test_repl_preload_fns_jit;
+        Alcotest.test_case "use Foo.{f} at the prompt (JIT)" `Quick test_repl_use_names_jit;
+        Alcotest.test_case "use Foo.* at the prompt (JIT)" `Quick test_repl_use_all_jit;
+        Alcotest.test_case "a generic fn at the prompt (JIT)" `Quick test_repl_poly_fn_jit;
       Alcotest.test_case "a loaded file's modules load in dependency order, impls too (interpreter)"
         `Quick test_repl_preload_order_and_impls_interp;
       Alcotest.test_case "stdlib-only builtins rejected (interpreter)" `Quick

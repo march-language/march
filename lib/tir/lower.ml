@@ -445,7 +445,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
               mod_prefix = ""; collision_set } in
   _iface_methods := Hashtbl.create 16;
   Hashtbl.reset Mono.stdlib_impl_syms;
-  _use_aliases := Hashtbl.create 16;
+  _use_aliases := Hashtbl.copy !Lower_state.repl_use_seed;
   _module_aliases := Hashtbl.create 16;
   _module_alias_snapshots := Hashtbl.create 16;
   Hashtbl.reset _alias_candidates;

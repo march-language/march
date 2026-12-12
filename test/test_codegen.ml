@@ -2196,6 +2196,14 @@ let test_multiline_is_complete_open_block () =
   Alcotest.(check bool) "open block is not complete"
     false (March_repl.Multiline.is_complete "fn foo() do\n  x")
 
+(* `use Foo.*` ends in `*` but is a whole declaration: reading it as a
+   trailing multiplication made the REPL wait for, and swallow, the next line. *)
+let test_multiline_use_star_complete () =
+  Alcotest.(check bool) "use Foo.* is complete"
+    true (March_repl.Multiline.is_complete "use Foo.*");
+  Alcotest.(check bool) "a trailing * still continues"
+    false (March_repl.Multiline.is_complete "x *")
+
 (* --- complete tests --- *)
 
 let test_complete_command () =
@@ -22276,6 +22284,7 @@ let codegen_suites =
         Alcotest.test_case "starts with pipe" `Quick test_multiline_starts_with_pipe;
         Alcotest.test_case "is_complete simple" `Quick test_multiline_is_complete_simple;
         Alcotest.test_case "is_complete open block" `Quick test_multiline_is_complete_open_block;
+        Alcotest.test_case "use Foo.* is complete" `Quick test_multiline_use_star_complete;
       ];
       "repl_jit_cross_line", [
         Alcotest.test_case "W2.0 canary: setup_jit_runtime gate is live" `Quick test_setup_jit_runtime_gate_is_live;
