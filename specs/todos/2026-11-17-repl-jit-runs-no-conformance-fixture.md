@@ -10,20 +10,34 @@ default engine, the JIT, cannot run a single fixture, for reasons that predate o
 - ~~**A preloaded file's fns are not compiled.**~~ Fixed 2026-12-12: the preload compiles
   each top-level fn into the JIT as a prompt `fn` is (`Repl.jit_register_fn`;
   specs/progress/2026-12-12-repl-jit-preloaded-fns-compiled.md).
-- **A `mod` typed at the prompt is not compiled either.** The prompt's declaration path
-  evaluates a `DMod` in the interpreter only; `Foo.twice(4)` then fails the same way.
-  (`:load file` does register it, but wraps it in a module, so its fns are qualified and a
-  frame's refusal names `G.in_srv`, not `in_srv`.)
-- **`use Mod.*` at the prompt** is read as incomplete input (it ends in `*`) and swallows
-  the next line; `use Mod.{f}` typechecks, but the JIT then cannot resolve `f`.
-- **A polymorphic fn declared at the prompt** is never instantiated, so the fragment has
-  no body for it (specs/todos/2026-11-11-repl-nested-fn-decl-jit-error-hd.md). On this
-  branch it crashed instead (the fragment also carries lifted Authority-policy lambdas,
-  and `run_decl` bound the first of them to the name); Task 7 made it a clean
-  `jit error: no compiled body for `f``.
-- **`let y = one()`, `one` a fn declared at the prompt**, fails: the JIT let path's error
-  is swallowed and the interpreter, which never saw `one`, reports
-  `runtime error: unbound variable: one`.
+- ~~**A `mod` typed at the prompt**~~ and ~~**`let y = one()`**~~ already worked on main
+  by 2026-12-12 (`Foo.twice(4)` gives `= 8`, `y` gives `= 1`).
+- ~~**`use Mod.*` / `use Mod.{f}` at the prompt**~~ and ~~**a polymorphic fn declared at the
+  prompt**~~: fixed 2026-12-12
+  (specs/progress/2026-12-12-repl-jit-prompt-use-and-generic-fns.md).
+
+**What still blocks dropping `MARCH_REPL_INTERP=1`** (measured 2026-12-12 by removing it
+from `test/run_cap_conformance.ml`): 28 fixtures fail in `repl` mode on the JIT, all in the
+capture/frame area of specs/todos/2026-11-16-ocap-p4-capture-gaps.md, none in the other
+modes.
+
+- **11 crash the REPL (exit 139):** capture_inside_called_outside, capture_named_fn_value,
+  capture_partial_application, capture_stored_in_record_list_vault, grant_task_inherits,
+  listen_refused, nested_grant_value, panic_caught_restores_authority,
+  restrict_closure_inside_called_outside, restrict_module_level_closure_captures_nothing,
+  restrict_panic_caught_restores.
+- **17 give wrong output**, mostly a function value judged under the frame it is called
+  in, not the one it was made in (capture_outside_called_inside: "handed in" is refused by
+  `run_inside`'s needs): capture_outside_called_inside, grant_callback_keeps_caller_authority,
+  grant_callback_reentry, grant_impl_dispatch, grant_module_level_closure,
+  grant_named_fn_value, grant_panic_caught_restores, nested_grant_module_let,
+  registry_fn_scope_refused, registry_refused, restrict_closure_outside_called_inside,
+  restrict_local_fn_brought_in, restrict_named_fn_value_inside, restrict_task_inherits,
+  restrict_unit_admits_nothing, task_inherits_capture, toplevel_closure_runs_under_caller.
+
+Known limit of the generic-fn fix: redefining a generic prompt fn keeps the instances
+already compiled for the old body (they are reused by name), so a type used before the
+redefinition still runs the old body.
 
 Repro (each `| march` reads stdin as a REPL session):
 
@@ -32,8 +46,6 @@ printf 'mod Foo do\n  fn twice(x : Int) : Int do x * 2 end\nend\nFoo.twice(4)\n'
 printf 'fn one() : Int do 1 end\nlet y = one()\ny\n' | march
 ```
 
-What to do: register a prompt `mod`'s fns with the JIT, instantiate
-(or interpret) a polymorphic prompt fn, and make the JIT let path either work or fall back;
-then drop `MARCH_REPL_INTERP=1` from the conformance runner's `repl` mode, so the REPL's C
+What to do: fix the 28 fixtures above, then drop `MARCH_REPL_INTERP=1` from the conformance runner's `repl` mode, so the REPL's C
 launch (`launch_repl_authority`'s JIT half) and the JIT capture items of
 specs/todos/2026-11-16-ocap-p4-capture-gaps.md are pinned too.
