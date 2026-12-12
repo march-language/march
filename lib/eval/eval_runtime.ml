@@ -1618,7 +1618,12 @@ and stop_actor (pid : int) (timeout_ms : int) : bool =
       true
     end else begin
       if timeout_ms <> 0 then drain ();
-      if not (past_deadline ()) then run_on_stop pid inst deadline;
+      (* A handler still blocked in `receive()` is abandoned by the stop, as
+         the compiled runtime's stop trap abandons it, and on_stop does not
+         run: the state that handler would have returned does not exist
+         (specs/lang/actors.md, "on_stop";
+         specs/progress/2026-11-24-on-stop-after-stop-in-nested-receive-diverges.md). *)
+      if not (past_deadline ()) && not inst.ai_blocked then run_on_stop pid inst deadline;
       crash_actor_with_reason pid "stopped" Normal;
       true
     end

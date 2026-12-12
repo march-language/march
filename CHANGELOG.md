@@ -295,6 +295,12 @@ git log is authoritative for exact commits.
   connection was not its control connection, or its second was not the same node's data
   connection, the acceptor returned `Err` but kept one or two authenticated sockets open for
   the life of the process. Test: `test/native/cluster_accept_split_mismatch_closes.march`.
+- **`on_stop` no longer runs in the interpreter when the stop interrupts a handler
+  blocked in `receive()`**, matching compiled code, which never ran it there. Such a
+  handler is abandoned where it stands and the actor dies Normal without `on_stop`: the
+  state that handler would have returned does not exist. Documented as rule 6 of
+  `on_stop` in the actors chapter.
+
 - **The interpreter no longer hangs when an actor handler sends and then blocks in
   `receive()`.** It retried a handler blocked in `receive()` from its start on every
   scheduler pass, so the `send` before the `receive()` ran again each time and the

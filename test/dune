@@ -7812,6 +7812,43 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action (diff native/actor_stop_send_then_receive.expected interp_actor_stop_send_then_receive.out)))
 
 (rule
+ (targets native_actor_stop_in_receive_skips_on_stop native_actor_stop_in_receive_skips_on_stop.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file native/actor_stop_in_receive_skips_on_stop.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_actor_stop_in_receive_skips_on_stop
+        native/actor_stop_in_receive_skips_on_stop.march)
+   (with-stdout-to native_actor_stop_in_receive_skips_on_stop.out
+        (system "./native_actor_stop_in_receive_skips_on_stop")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/actor_stop_in_receive_skips_on_stop.expected native_actor_stop_in_receive_skips_on_stop.out)))
+
+(rule
+ (targets interp_actor_stop_in_receive_skips_on_stop.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/actor_stop_in_receive_skips_on_stop.march))
+ (action
+  (with-stdout-to interp_actor_stop_in_receive_skips_on_stop.out
+    (run %{exe:../bin/main.exe} native/actor_stop_in_receive_skips_on_stop.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/actor_stop_in_receive_skips_on_stop.expected interp_actor_stop_in_receive_skips_on_stop.out)))
+
+(rule
  (targets native_actor_on_stop_panic native_actor_on_stop_panic.out native_actor_on_stop_panic.err)
  (deps (file %{exe:../bin/main.exe})
        (source_tree ../stdlib)

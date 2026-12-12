@@ -68,6 +68,8 @@ native_actor_state_released: coverage audit (user + stdlib): 394 enforced, 0 ine
 native_actor_state_released: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_actor_stop_drains_mailbox: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
 native_actor_stop_drains_mailbox: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_actor_stop_in_receive_skips_on_stop: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
+native_actor_stop_in_receive_skips_on_stop: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_actor_stop_send_then_receive: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
 native_actor_stop_send_then_receive: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_actor_stop_tree: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
