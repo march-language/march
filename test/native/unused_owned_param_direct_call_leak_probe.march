@@ -1,0 +1,64 @@
+-- Leak guard: a NAMED fn's parameter its body never mentions, called
+-- DIRECTLY. A closure (TFn) or erased (TVar) parameter is never borrowable,
+-- so it was owned, and outside a lambda's apply fn nothing drops an owned
+-- parameter that has no use: the caller handed over a reference and it
+-- leaked once per call (one closure per call in `need` below; found by the
+-- TIR verifier's leak sweep). Borrow inference now marks an unmentioned
+-- parameter borrowed, so the caller keeps and releases its own reference.
+--
+-- The closure is also stored in a list, so Escape cannot stack-promote it
+-- (which hid the leak in simpler programs), and it is CALLED after the
+-- direct call: the use-after-free witness. The `$clo_wrap` case passes the
+-- named fn itself as a closure, whose trampoline reads the same modes.
+--
+-- SIGNAL: live_allocs() deltas over 2,000 calls each; each must be under 5.
+mod UnusedOwnedParamDirectCallLeakProbe do
+  needs IO.Console
+
+  pfn need(xs : List(Int), _keep : Int -> Bool) : Int do List.length(xs) end
+
+  pfn ignore_generic(_v, n : Int) : Int do n + 1 end
+
+  pfn via_closure(f : List(Int) -> (Int -> Bool) -> Int, n : Int, acc : Int) : Int do
+    if n <= 0 do acc else
+      let k = n % 7
+      let g = fn y -> y > k
+      let l = [g]
+      let r = f([1, 2, 3], g)
+      via_closure(f, n - 1, acc + r + List.length(l) + (if g(10) do 1 else 0 end))
+    end
+  end
+
+  pfn direct(n : Int, acc : Int) : Int do
+    if n <= 0 do acc else
+      let k = n % 7
+      let f = fn y -> y > k
+      let l = [f]
+      let r = need([1, 2], f)
+      direct(n - 1, acc + r + List.length(l) + (if f(10) do 1 else 0 end))
+    end
+  end
+
+  pfn erased(n : Int, acc : Int) : Int do
+    if n <= 0 do acc else
+      let s = "kept-" ++ int_to_string(n)
+      let r = ignore_generic(s, n)
+      erased(n - 1, acc + r - n + string_length(s) - string_length(s))
+    end
+  end
+
+  pfn report(label : String, expect : Int, f) do
+    let _ = f(10)
+    let before = live_allocs()
+    let s = f(2000)
+    let left = live_allocs() - before
+    println(label ++ ": " ++ (if s == expect do "ok" else "WRONG " ++ int_to_string(s) end)
+      ++ (if left < 5 do ", no leak" else ", LEAK " ++ int_to_string(left) end))
+  end
+
+  fn main() needs IO.Console do
+    report("closure param, direct call", 2000 * 4, fn n -> direct(n, 0))
+    report("erased param, direct call", 2000, fn n -> erased(n, 0))
+    report("closure param, through a closure", 2000 * 5, fn n -> via_closure(need, n, 0))
+  end
+end

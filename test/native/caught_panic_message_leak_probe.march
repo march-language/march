@@ -1,0 +1,80 @@
+-- A panic whose message was built at run time leaked that String whenever a
+-- catcher handled the panic: march_panic copied the message for the catcher
+-- and nothing released the original, which the panic owned (`panic` /
+-- `todo` arguments are owned builtins; the runtime's own panics pass a fresh
+-- string). Depot's Pool.with_conn and Transaction.run catch every callback
+-- panic this way. Each line checks that 500 caught panics leave fewer than 5
+-- objects behind (RED before: one per catch, two through try_finally). The
+-- `shared` case panics with a String the caller still uses afterwards, the
+-- witness against releasing a reference the panic does not own.
+mod CaughtPanicMessageLeakProbe do
+  needs IO
+  needs IO.Console
+
+  pfn built(i : Int) : Int do
+    match __try_call_val(fn _ -> panic("boom " ++ int_to_string(i))) do
+      Ok(n) -> n
+      Err(_) -> 1
+    end
+  end
+
+  pfn built_todo(i : Int) : Int do
+    match __try_call_val(fn _ -> todo("later " ++ int_to_string(i))) do
+      Ok(n) -> n
+      Err(_) -> 1
+    end
+  end
+
+  pfn read_err(i : Int) : Int do
+    match __try_call_val(fn _ -> panic("boom " ++ int_to_string(i))) do
+      Ok(n) -> n
+      Err(m) -> if string_byte_length(m) > 0 do 1 else 0 end
+    end
+  end
+
+  pfn div_zero(i : Int) : Int do
+    match __try_call_val(fn _ -> 10 / (i - i)) do
+      Ok(n) -> n
+      Err(_) -> 1
+    end
+  end
+
+  pfn through_finally(i : Int) : Int do
+    match __try_call_val(fn _ -> try_finally(fn _ -> panic("in action " ++ int_to_string(i)), fn _ -> ())) do
+      Ok(n) -> n
+      Err(_) -> 1
+    end
+  end
+
+  pfn shared(i : Int) : Int do
+    let m = "kept " ++ int_to_string(i)
+    let r = __try_call_val(fn _ -> panic(m))
+    let ok = match r do
+      Ok(_) -> 0
+      Err(e) -> if e == "panic: " ++ m do 1 else 0 end
+    end
+    if m == "kept " ++ int_to_string(i) do ok else 0 end
+  end
+
+  pfn loop(n : Int, f, acc : Int) : Int do
+    if n <= 0 do acc else loop(n - 1, f, acc + f(n)) end
+  end
+
+  pfn check(label : String, f) do
+    let _ = loop(10, f, 0)
+    let before = live_allocs()
+    let s = loop(500, f, 0)
+    let left = live_allocs() - before
+    println(label ++ ": " ++ (if s == 500 do "ok" else "WRONG " ++ int_to_string(s) end)
+      ++ (if left < 5 do ", no leak" else ", LEAK " ++ int_to_string(left) end))
+  end
+
+  fn main() needs IO do
+    check("panic(built message)", fn i -> built(i))
+    check("todo(built message)", fn i -> built_todo(i))
+    check("Err message read", fn i -> read_err(i))
+    check("division by zero", fn i -> div_zero(i))
+    check("try_finally re-raise", fn i -> through_finally(i))
+    check("shared message", fn i -> shared(i))
+  end
+end
