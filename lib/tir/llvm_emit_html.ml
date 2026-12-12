@@ -327,7 +327,7 @@ let emit_html_hole_dynamic ~emit_atom ctx (idx : Tir.atom) (a : Tir.atom)
     and escaping decisions stay in one place, and the escaped String it
     returns is released after the call.  Every value is borrowed
     (Borrow.all_args_borrowed_builtins). *)
-let emit_html_render ~emit_atom ctx (args : Tir.atom list) : string * string =
+let emit_html_render ?hb ~emit_atom ctx (args : Tir.atom list) : string * string =
   let hr_lit = 1 lsl 16 and hr_iolist = 2 lsl 16 and hr_int = 3 lsl 16
   and hr_str = 4 lsl 16 and hr_verb = 5 lsl 16 and hr_dyn = 6 lsl 16 in
   let rec pairs = function
@@ -373,7 +373,17 @@ let emit_html_render ~emit_atom ctx (args : Tir.atom list) : string * string =
     emit ctx (Printf.sprintf "store i64 %d, ptr %s" kind kslot);
     emit ctx (Printf.sprintf "%s = getelementptr [%d x ptr], ptr %s, i64 0, i64 %d" vslot n vs i);
     emit ctx (Printf.sprintf "store ptr %s, ptr %s" v vslot)) ps;
-  let r = fresh ctx "hr" in
-  emit ctx (Printf.sprintf "%s = call ptr @march_html_render(i64 %d, ptr %s, ptr %s)" r n ks vs);
-  List.iter (fun s -> emit_decrc ctx s) !owned;
-  ("ptr", r)
+  match hb with
+  | None ->
+    let r = fresh ctx "hr" in
+    emit ctx (Printf.sprintf "%s = call ptr @march_html_render(i64 %d, ptr %s, ptr %s)" r n ks vs);
+    List.iter (fun s -> emit_decrc ctx s) !owned;
+    ("ptr", r)
+  | Some h ->
+    (* hb_render (Html_dps): append the same parts to the render buffer [h]
+       (an Int handle) instead of returning an IOList.  Value: Unit. *)
+    let (t, hv) = emit_atom ctx h in
+    let hi = coerce ctx t hv "i64" in
+    emit ctx (Printf.sprintf "call void @march_hb_render(i64 %s, i64 %d, ptr %s, ptr %s)" hi n ks vs);
+    List.iter (fun s -> emit_decrc ctx s) !owned;
+    ("i64", "0")

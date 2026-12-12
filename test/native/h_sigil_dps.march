@@ -1,0 +1,186 @@
+-- Html_dps (lib/tir/html_dps.ml): a function returning a `~H` template gets
+-- an `f$hb(hb, ...)` variant that appends to a render buffer, and a partial
+-- called in a hole -- directly, or through IOList.from_list(List.map(...)) --
+-- appends into its caller's buffer instead of returning an IOList.
+--
+-- Each leg prints its rendered text, so a wrong splice (a lost, duplicated
+-- or misplaced part, a bad escape, a dangling buffer) shows up as wrong
+-- output.  The other checks:
+--   order:  partials with an effect (println) run in source order even when
+--           the template uses them in another order; an effectful partial is
+--           only moved to its hole past pure work.
+--   flat:   a page made of partials comes back as ONE leaf (IOList.Str), so
+--           IOList.to_string shares it without copying.
+--   leaks:  live_allocs() over 2,000 renders stays far below one object per
+--           render.
+mod Main do
+  needs IO.Console
+
+  type Item = { id: Int, name: String, tags: List(String), ok: Bool }
+
+  pfn tag(t : String) : IOList do
+    ~H"""<span class="tag">${t}</span>"""
+  end
+
+  pfn badge(ok : Bool) : IOList do
+    if ok do ~H"""<b>yes</b>""" else ~H"""<b>no</b>""" end
+  end
+
+  pfn price(cents : Int) : IOList do
+    let c = cents % 100
+    let cs = if c < 10 do "0" ++ int_to_string(c) else int_to_string(c) end
+    let amount = "$" ++ int_to_string(cents / 100) ++ "." ++ cs
+    ~H"""<span class="price">${amount}</span>"""
+  end
+
+  pfn card(it : Item) : IOList do
+    let tags = IOList.from_list(List.map(it.tags, fn t -> tag(t)))
+    let href = "/p/" ++ int_to_string(it.id)
+    ~H"""<article><a href="${href}" title="${it.name}">${it.name}</a>${price(it.id * 137)}<div>${tags}</div>${badge(it.ok)}</article>"""
+  end
+
+  pfn nav_link(href : String, active : String) : IOList do
+    if href == active do ~H"""<li class="on"><a href="${href}">${href}</a></li>"""
+    else ~H"""<li><a href="${href}">${href}</a></li>""" end
+  end
+
+  -- a lambda capturing a local (`active`)
+  pfn nav(active : String) : IOList do
+    let links = IOList.from_list(List.map(["/", "/a", "/b"], fn h -> nav_link(h, active)))
+    ~H"""<nav>${links}</nav>"""
+  end
+
+  -- a slot: the body arrives as an IOList argument and is copied in
+  pfn layout(title : String, body : IOList) : IOList do
+    ~H"""<html><title>${title}</title>${nav("/a")}<main>${body}</main></html>"""
+  end
+
+  pfn items(n : Int, acc : List(Item)) : List(Item) do
+    if n == 0 do acc
+    else items(n - 1, Cons({ id: n, name: "P<" ++ int_to_string(n) ++ ">&\"q\"",
+                             tags: ["t" ++ int_to_string(n % 3), "x"], ok: n % 2 == 0 }, acc)) end
+  end
+
+  pfn page(xs : List(Item)) : IOList do
+    let cards = IOList.from_list(List.map(xs, fn it -> card(it)))
+    layout("Shop & co", ~H"""<h1>Products</h1>${cards}""")
+  end
+
+  -- nested lists: a lambda whose body maps again
+  pfn grid(rows : List(List(Int))) : IOList do
+    let rs = IOList.from_list(List.map(rows, fn r ->
+      IOList.from_list(List.map(r, fn c -> cell(c)))))
+    ~H"""<table>${rs}</table>"""
+  end
+
+  pfn cell(c : Int) : IOList do
+    ~H"""<td>${c}</td>"""
+  end
+
+  -- recursion through a hole
+  type Tree = Leaf(String) | Node(String, List(Tree))
+
+  pfn tree(t : Tree) : IOList do
+    match t do
+    Leaf(s) -> ~H"""<i>${s}</i>"""
+    Node(s, kids) ->
+      let ks = IOList.from_list(List.map(kids, fn k -> tree(k)))
+      ~H"""<ul title="${s}">${ks}</ul>"""
+    end
+  end
+
+  -- tiny and empty results (inline strings, Empty)
+  pfn tiny() : IOList do
+    ~H"""<b>"""
+  end
+
+  pfn nothing(b : Bool) : IOList do
+    if b do ~H"""""" else ~H"""""" end
+  end
+
+  pfn wraps_small() : IOList do
+    ~H"""${tiny()}${nothing(true)}${tiny()}"""
+  end
+
+  -- a big page: the buffer grows several times
+  pfn big(n : Int) : IOList do
+    let rows = IOList.from_list(List.map(List.range(0, n), fn i -> cell(i)))
+    ~H"""<table>${rows}</table>"""
+  end
+
+  -- effects: both partials print; the template uses them in swapped order
+  pfn loud(s : String) : IOList needs IO.Console do
+    println("  render " ++ s)
+    ~H"""<em>${s}</em>"""
+  end
+
+  pfn swapped() : IOList needs IO.Console do
+    let a = loud("a")
+    let b = loud("b")
+    ~H"""<p>${b}${a}</p>"""
+  end
+
+  -- an effectful partial bound before a pure one and an effect
+  pfn mixed() : IOList needs IO.Console do
+    let a = loud("first")
+    println("  between")
+    let b = badge(true)
+    ~H"""<p>${b}${a}${loud("last")}</p>"""
+  end
+
+  -- the shape `forge bastion.lower` emits: fragments let-bound before
+  -- their template, an if over templates, a let block, the layout as tail
+  pfn lowered(items : List(String), title : String) : IOList do
+    let f1 = do
+      let f2 = IOList.from_list(List.map(items, fn it -> do
+        let f3 = tag(it)
+        ~H"""<b>${it}</b>${f3}"""
+      end))
+      let f4 = if title == "" do
+        ~H"""<p>none</p>"""
+      else
+        let up = String.to_uppercase(title)
+        ~H"""<p>${up}</p>"""
+      end
+      ~H"""<ul>${f2}</ul>${f4}"""
+    end
+    layout(title, f1)
+  end
+
+  pfn is_flat(x : IOList) : Bool do
+    match x do
+    Str(_) -> true
+    _ -> false
+    end
+  end
+
+  fn main() do
+    let xs = items(3, [])
+    let p = page(xs)
+    println(IOList.to_string(page(xs)))
+    println("page flat: " ++ bool_to_string(is_flat(p)))
+    println(IOList.to_string(grid([[1, 2], [3]])))
+    println(IOList.to_string(tree(Node("r<", [Leaf("a&"), Node("b", [Leaf("c")])]))))
+    println(IOList.to_string(wraps_small()) ++ "|" ++ IOList.to_string(nothing(false)) ++ "|")
+    let b = IOList.to_string(big(300))
+    println("big: " ++ int_to_string(String.byte_size(b)) ++ " bytes, ends "
+            ++ String.slice(b, String.byte_size(b) - 21, 21))
+    let lw = lowered(["x", "y"], "T<")
+    println(IOList.to_string(lw))
+    println("lowered flat: " ++ bool_to_string(is_flat(lw)))
+    println(IOList.to_string(lowered([], "")))
+    println("swapped:")
+    println(IOList.to_string(swapped()))
+    println("mixed:")
+    println(IOList.to_string(mixed()))
+    let before = live_allocs()
+    let n = loop_pages(xs, 2000, 0)
+    let delta = live_allocs() - before
+    println("rendered " ++ int_to_string(n) ++ " bytes; leak-free: " ++ bool_to_string(delta < 100))
+  end
+
+  pfn loop_pages(xs : List(Item), k : Int, acc : Int) : Int do
+    if k == 0 do acc
+    else loop_pages(xs, k - 1, acc + String.byte_size(IOList.to_string(page(xs)))) end
+  end
+end

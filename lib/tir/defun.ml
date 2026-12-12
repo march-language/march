@@ -203,6 +203,7 @@ let builtin_names : StringSet.t =
       "html_escape_ctx";
       "html_hole";
       "html_render";
+      "hb_new"; "hb_render"; "hb_finish";
       "iolist_to_string";
       (* Show builtins *)
       "show"; "to_string";
