@@ -115,10 +115,32 @@ let locals_of (fn : Tir.fn_def) : SS.t =
 
 (* ── Which functions render ─────────────────────────────────────────────── *)
 
+(* [body] is a chain of lets and statements ending in [r], which it uses
+   only there: what a render bracketed by trailing work looks like, e.g.
+   Bastion's capability tracking around a closure body:
+     let r = card(it) in let _ = cap_restore(saved) in r *)
+let rec ends_in (r : string) (e : Tir.expr) : bool =
+  match e with
+  | Tir.EAtom (Tir.AVar v) -> v.Tir.v_name = r
+  | Tir.ELet (_, _, b) | Tir.ESeq (_, b) -> ends_in r b
+  | _ -> false
+
+let returns_after (r : Tir.var) (body : Tir.expr) : bool =
+  ends_in r.Tir.v_name body
+  && Hashtbl.find_opt (fst (count_uses body)) r.Tir.v_name = Some 1
+
+(* [body] with its final [r] replaced by unit. *)
+let rec drop_final (e : Tir.expr) : Tir.expr =
+  match e with
+  | Tir.ELet (x, a, b) -> Tir.ELet (x, a, drop_final b)
+  | Tir.ESeq (a, b) -> Tir.ESeq (a, drop_final b)
+  | _ -> unit_e
+
 (* Every tail of [e] is a template: an html_render, a call of a known
    rendering function, or a diverging panic. *)
 let rec tails_render (cands : SS.t) (e : Tir.expr) : bool =
   match e with
+  | Tir.ELet (r, a, b) when returns_after r b && tails_render cands a -> true
   | Tir.EApp (f, _) when is_render f -> true
   | Tir.EApp (f, _) when SS.mem f.Tir.v_name cands -> true
   | Tir.EApp (f, _) when f.Tir.v_name = "panic" -> true
@@ -221,6 +243,13 @@ let rec pure_with impure (e : Tir.expr) : bool =
   | Tir.ELetRec (fns, b) ->
     List.for_all (fun (fd : Tir.fn_def) -> pure_with impure fd.Tir.fn_body) fns
     && pure_with impure b
+  (* A tuple match is exhaustive with its one branch; the default the
+     compiler adds (`panic("non-exhaustive pattern match")`) never runs, so
+     it doesn't make the match effectful. *)
+  | Tir.ECase (_, [ br ], Some (Tir.EApp (p, _)))
+    when p.Tir.v_name = "panic"
+         && String.length br.Tir.br_tag >= 6 && String.sub br.Tir.br_tag 0 6 = "$Tuple" ->
+    pure_with impure br.Tir.br_body
   | Tir.ECase (_, brs, d) ->
     List.for_all (fun (br : Tir.branch) -> pure_with impure br.Tir.br_body) brs
     && (match d with Some e -> pure_with impure e | None -> true)
@@ -275,6 +304,10 @@ let rec seq = function
    the caller). *)
 let rec tr ctx (hb : Tir.var) (path : entry list) (e : Tir.expr) : Tir.expr * SS.t =
   match e with
+  | Tir.ELet (r, rhs, body) when returns_after r body && tails_render ctx.cands rhs ->
+    (* render, then the trailing work *)
+    let rhs', moved = tr ctx hb path rhs in
+    (Tir.ESeq (rhs', drop_final body), moved)
   | Tir.ELet (v, rhs, body) ->
     let body', moved = tr ctx hb (path @ [ { e_var = Some v.Tir.v_name; e_rhs = rhs } ]) body in
     if SS.mem v.Tir.v_name moved then (body', SS.remove v.Tir.v_name moved)

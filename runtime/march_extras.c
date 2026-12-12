@@ -4853,6 +4853,8 @@ void *march_iolist_to_string(void *iol) {
 #define HR_STR    4   /* String, escaped with the part's id */
 #define HR_VERB   5   /* String already escaped/trusted: copied as is */
 #define HR_DYN    6   /* erased value: decided by header type id at run time */
+#define HR_RAW    7   /* hb_render only: literal bytes (a C constant), length
+                         in bits 24.. of the kind word */
 
 static void *hr_iolist_cell(int32_t tag, void *field) {
     void *c = march_alloc(field ? 24 : 16);
@@ -4889,6 +4891,11 @@ static inline void hr_copy(char *o, const char *d, size_t n) {
         memcpy(o, &a, 4); memcpy(o + n - 4, &b, 4);
     } else if (n < 4) {
         for (size_t t = 0; t < n; t++) o[t] = d[t];
+    } else if (n <= 256) {
+        /* 16-byte moves, the last one overlapping: reads exactly [n]. */
+        size_t t = 0;
+        for (; t + 16 < n; t += 16) memcpy(o + t, d + t, 16);
+        memcpy(o + n - 16, d + n - 16, 16);
     } else {
         memcpy(o, d, n);
     }
@@ -5065,13 +5072,19 @@ void *march_html_render(int64_t n, const int64_t *kinds, void *const *vals) {
 typedef struct { march_string *s; int64_t cap; } march_hb;
 
 #define HB_INIT 256
+#define HB_HINT_MAX (64 * 1024)
+
+/* The size the last pages on this thread came to, decaying slowly, so a
+   page's buffer usually starts big enough and never regrows. */
+static __thread int64_t hb_hint = HB_INIT;
 
 int64_t march_hb_new(void) {
     march_hb *h = malloc(sizeof *h);
     if (!h) { fputs("march: out of memory\n", stderr); exit(1); }
-    h->s = (march_string *)march_string_alloc(HB_INIT + HR_SLACK);
+    int64_t cap = hb_hint;
+    h->s = (march_string *)march_string_alloc(cap + HR_SLACK);
     h->s->len = 0;
-    h->cap = HB_INIT;
+    h->cap = cap;
     return (int64_t)(intptr_t)h;
 }
 
@@ -5097,7 +5110,14 @@ static char *hb_reserve(march_hb *h, int64_t more) {
 void march_hb_render(int64_t hbv, int64_t n, const int64_t *kinds, void *const *vals) {
     march_hb *h = (march_hb *)(intptr_t)hbv;
     for (int64_t i = 0; i < n; i++) {
-        int kind = (int)(kinds[i] >> 16);
+        int kind = (int)((kinds[i] >> 16) & 0xFF);
+        if (kind == HR_RAW) {
+            int64_t len = kinds[i] >> 24;
+            char *o = hb_reserve(h, len);
+            hr_copy(o, (const char *)vals[i], (size_t)len);
+            h->s->len += len;
+            continue;
+        }
         int id = (int)(kinds[i] & 0x7FFF);
         void *x = vals[i];
         void *owned = NULL;
@@ -5132,6 +5152,19 @@ void march_hb_render(int64_t hbv, int64_t n, const int64_t *kinds, void *const *
         int64_t len = march_str_len(x);
         int64_t sz = len;
         int esc = kind == HR_STR && id != MARCH_ESC_NONE;
+        /* One pass for a short value in HTML, attribute or whole-URL
+           context: reserve the most escaping can produce (6 bytes for one,
+           `&quot;`) and write straight in, instead of measuring first. */
+        if (esc && len <= 1024
+            && (id == MARCH_ESC_HTML || id == MARCH_ESC_ATTR
+                || (id == MARCH_ESC_URL_WHOLE && march_url_whole_allowed(d, (size_t)len)))) {
+            int attr = id != MARCH_ESC_HTML;
+            int64_t most = len * 6;
+            char *o = hb_reserve(h, most);
+            h->s->len += (int64_t)march_html_escape_write_n(o, (size_t)most, d, (size_t)len, attr);
+            if (owned) march_decrc(owned);
+            continue;
+        }
         if (esc) {
             if (id == MARCH_ESC_HTML || id == MARCH_ESC_ATTR)
                 sz += (int64_t)march_html_escape_extra(d, (size_t)len, id == MARCH_ESC_ATTR);
@@ -5161,6 +5194,9 @@ void *march_hb_finish(int64_t hbv) {
     march_string *s = h->s;
     free(h);
     int64_t len = s->len;
+    int64_t decayed = hb_hint - hb_hint / 8;
+    int64_t want = len + len / 8 > decayed ? len + len / 8 : decayed;
+    hb_hint = want < HB_INIT ? HB_INIT : want > HB_HINT_MAX ? HB_HINT_MAX : want;
     if (len == 0) { march_decrc(s); return hr_iolist_cell(0, NULL); }
     s->data[len] = '\0';
     return march_iolist_leaf(s);

@@ -147,6 +147,44 @@ mod Main do
     layout(title, f1)
   end
 
+  -- a tuple match (the compiler adds an unreachable panic default) must not
+  -- make the layout impure, or its slot isn't spliced
+  pfn tlink(link : (String, String)) : IOList do
+    match link do
+    (href, label) -> ~H"""<a href="${href}">${label}</a>"""
+    end
+  end
+
+  pfn twrap(body : IOList) : IOList do
+    ~H"""<div>${tlink(("/", "home"))}${body}</div>"""
+  end
+
+  pfn links_page(ls : List((String, String))) : IOList do
+    let body = IOList.from_list(List.map(ls, fn l -> tlink(l)))
+    twrap(~H"""<ul>${body}</ul>""")
+  end
+
+  -- a render followed by trailing work (the shape of Bastion's capability
+  -- bracket around a closure body)
+  pfn bracketed(xs : List(String)) : IOList needs IO.Console do
+    let ys = IOList.from_list(List.map(xs, fn x -> do
+      let r = tag(x)
+      println("  after " ++ x)
+      r
+    end))
+    ~H"""<p>${ys}</p>"""
+  end
+
+  -- whole-URL holes: an unsafe scheme, quotes and &, and a value over the
+  -- one-pass limit
+  pfn url_leg(u : String) : IOList do
+    ~H"""<a href="${u}">x</a>"""
+  end
+
+  pfn long_text(n : Int, acc : String) : String do
+    if n == 0 do acc else long_text(n - 1, acc ++ "a<b&\"c") end
+  end
+
   pfn is_flat(x : IOList) : Bool do
     match x do
     Str(_) -> true
@@ -169,6 +207,17 @@ mod Main do
     println(IOList.to_string(lw))
     println("lowered flat: " ++ bool_to_string(is_flat(lw)))
     println(IOList.to_string(lowered([], "")))
+    let lp = links_page([("/x", "X & Y"), ("/y?a=1&b=2", "Y")])
+    println(IOList.to_string(lp))
+    println("links flat: " ++ bool_to_string(is_flat(lp)))
+    println("bracketed:")
+    println(IOList.to_string(bracketed(["a", "b"])))
+    println(IOList.to_string(url_leg("javascript:alert(1)")))
+    println(IOList.to_string(url_leg("/a?b=1&c=\"x\"'")))
+    let lu = IOList.to_string(url_leg("/" ++ long_text(300, "")))
+    println("long url: " ++ int_to_string(String.byte_size(lu)) ++ " bytes, ends " ++ String.slice(lu, String.byte_size(lu) - 30, 30))
+    let lt = IOList.to_string(tag(long_text(300, "")))
+    println("long text: " ++ int_to_string(String.byte_size(lt)) ++ " bytes")
     println("swapped:")
     println(IOList.to_string(swapped()))
     println("mixed:")

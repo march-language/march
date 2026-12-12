@@ -344,6 +344,12 @@ let emit_html_render ?hb ~emit_atom ctx (args : Tir.atom list) : string * string
   List.iteri (fun i (code, a) ->
     let as_ptr () = let (t, v) = emit_atom ctx a in coerce ctx t v "ptr" in
     let kind, v =
+      match a with
+      | Tir.ALit (March_ast.Ast.LitString lit) when code = -1 && hb <> None ->
+        (* hb_render takes a literal as its bytes and length (HR_RAW):
+           no string object to fetch for it *)
+        ((7 lsl 16) lor (String.length lit lsl 24), Llvm_ctx.intern_string ctx lit)
+      | _ ->
       if code = -1 then (hr_lit, as_ptr ())
       else if code = -2 then
         (match atom_tir_ty a with
