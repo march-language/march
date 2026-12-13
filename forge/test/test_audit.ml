@@ -172,6 +172,23 @@ let test_diff_unchanged_is_empty () =
   Alcotest.(check int) "no changes when the capability set matches" 0
     (List.length changes)
 
+let test_release_audit_keeps_evidence_separate () =
+  let body source cap =
+    Printf.sprintf
+      {|{"source":%S,"capabilities":[{"name":%S,"declared":true,"modules":["Fixture"],"inferred":true}]}|}
+      source cap |> Yojson.Safe.from_string
+  in
+  let changes = Cmd_audit_release.authority_changes
+      (body "scan" "IO.FileRead") (body "attested" "IO.FileSystem") in
+  let open Yojson.Safe.Util in
+  Alcotest.(check (list string)) "parent expands declared authority" ["IO.FileSystem"]
+    (member "declared" changes |> member "added" |> to_list |> List.map to_string);
+  Alcotest.(check bool) "publisher inference has no comparable baseline" true
+    (member "publisher_inferred" changes = `Null);
+  let unknown = Cmd_audit_release.authority_changes `Null (body "scan" "IO.FileSystem") in
+  Alcotest.(check bool) "missing evidence does not imply added authority" true
+    (member "declared" unknown = `Null)
+
 let () =
   Alcotest.run "forge-audit"
     [ ( "capability extraction",
@@ -183,6 +200,9 @@ let () =
             test_caps_of_dir_empty_without_needs;
           Alcotest.test_case "ignores an unparseable file" `Quick
             test_caps_of_dir_ignores_unparseable_file ] );
+      ( "published releases",
+        [ Alcotest.test_case "keeps evidence separate" `Quick
+            test_release_audit_keeps_evidence_separate ] );
       ( "baseline",
         [ Alcotest.test_case "round-trips" `Quick test_baseline_roundtrip;
           Alcotest.test_case "missing file reads empty" `Quick

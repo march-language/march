@@ -281,6 +281,28 @@ git log is authoritative for exact commits.
   parser knows were left unquoted and came back as booleans or null; a string holding a
   newline (or CR, or a leading indicator such as `- ` or `&`) was written bare; and a
   top-level sequence started with a newline. Test: `test/stdlib/test_serializer_escaping.march`.
+- **CRDTs converge.** `CRDT.ORSet` keeps tombstones, so a removed element no
+  longer comes back when merged with a replica that has not seen the remove
+  (a concurrent add still wins), and merging a set with itself no longer grows
+  its tag lists. `LWWRegister.merge` of two concurrent writes picks the same
+  value in either order. `ORSet.equal` and `PNCounter.equal` compare contents,
+  not just sizes and totals. `GCounter.add` ignores a negative amount.
+- **`ConsistentHash.get` wraps to the lowest position**, not the highest, for a
+  key past the last node; re-adding a node replaces its value instead of
+  duplicating its virtual nodes.
+- **`GlobalRegistry` resolves two registrations with equal clocks the same way
+  in either merge order** (it kept whichever arrived first, so replicas could
+  disagree forever).
+- **`NodeQueue` on a dead or closed connection** gives the queued bytes back
+  (`depth` drops to 0) and refuses later sends with `Err(NoConnection)` under
+  every policy; `DropOld` no longer evicts frames on a dead connection.
+  `NodeSend.cast_from`'s sender table is now bounded (the last 65536 seqs).
+- **`DateTime.day_of_week` is 0..6 for dates before 1970**; **`Decimal.round`
+  with negative places** keeps the magnitude (`round(1234.5, -2)` is `1200`);
+  **`Gen.list_of_size`** shrinks keep the requested length; **`Plot`** tick
+  labels keep their sign and round instead of truncating; **`Compress`**
+  `accept_encoding`/`best_encoding` are case-insensitive and read `q=0.000`
+  and `Q = 0` as refusals.
 - **The REPL's default (JIT) engine handles `use` and generic functions typed at the prompt.**
   `use Foo.*` no longer swallows the next line, a name brought in by `use Foo.{f}` or
   `use Foo.*` can be called on later lines, and a generic function such as

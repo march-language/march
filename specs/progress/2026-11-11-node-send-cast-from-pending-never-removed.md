@@ -62,3 +62,7 @@ Actual (interpreted / compiled): 50 entries after 50 successful casts, 100 after
 Source: `cast_from`, `on_failure`, stdlib/node_send.march.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+Recording seq s forgets seq `s - NodeSend.pending_window()` (65536), which bounds the table although delivered messages are never acknowledged; a cast that fails (never on the wire) forgets its own entry at once. Test: test/native/node_send_pending_bounded.march.

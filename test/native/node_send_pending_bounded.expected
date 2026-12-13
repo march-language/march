@@ -1,0 +1,12 @@
+cast 1: Ok
+cast 2: Ok
+cast 1 + window: Ok
+failure for 1 (out of the window): no sender
+failure for 2 (still in it):
+  delivered: 2 gone
+  sender found
+failure for 1 + window:
+  delivered: 65537 gone
+  sender found
+cast 9 on a closed fd: Err
+failure for 9: no sender

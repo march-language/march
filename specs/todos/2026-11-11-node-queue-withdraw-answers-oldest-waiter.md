@@ -94,3 +94,31 @@ Actual (interpreted / compiled): not applicable (the interpreter never parks a `
 Source: `withdraw` (and the `Wait` handler), stdlib/node_queue.march. The fix is to key the caller line the same way the frame line is keyed.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Triage 2026-12-12: not fixable in the stdlib alone
+
+Looked at with the stdlib distributed batch (the dead-connection accounting
+fix landed then) and left open. The writer cannot tell which blocked caller
+timed out:
+
+- `Actor.call` delivers only the reply ref to the handler. The sentinel's
+  constructor picks the handler, but its arguments are dropped (interpreter:
+  `actor_call` in `lib/eval/eval_builtins.ml` enqueues `VCon (call_prefix ^
+  hname, [VInt ref_id])`; the compiled runtime does the same). So `Wait`
+  cannot carry the caller's `key`, and the caller line is matched to the
+  frame line by COUNT, not identity.
+- Answering the caller at the withdrawn frame's index, or the newest caller,
+  or leaving the timed-out ref in line and answering the surplus later are all
+  wrong under some interleaving: each caller sends `Waiting` then calls
+  `Wait`, and two callers' messages can interleave
+  (`Waiting(A) Waiting(B) Wait(B) Wait(A)`), so frame order and caller order
+  can differ.
+
+A fix needs identity on the call side. Options:
+1. Let `Actor.call` pass a sentinel's fields to the handler after the reply
+   ref (`on Wait(reply_to, key : Int)`): touches the typechecker's handler
+   arity check, both actor_call implementations and the tag-index routing.
+2. Have the caller wait on something keyed it owns instead of `Actor.call`
+   (e.g. a per-key Vault slot the writer sets, polled with the caller's own
+   deadline). Stdlib-only, but trades the parked call for a poll.
+Option 1 is the cleaner one; it is a compiler change.

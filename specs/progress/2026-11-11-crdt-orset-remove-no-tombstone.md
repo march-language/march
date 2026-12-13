@@ -25,3 +25,7 @@ Actual (interpreted / compiled): second line prints `contains=true` (interpreted
 Source: `ORSet.remove` and `ORSet.merge` in `stdlib/crdt.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+ORSet keeps tombstones: `remove` moves the element's tags to a tombstone set, `merge` unions tombstones and filters live tags through them, and `add` never revives a tombstoned tag. Add still wins over a concurrent remove (a fresh tag is not tombstoned). Tombstones are never collected; documented. Test: test/stdlib/test_distributed_misc_fixes.march ("ORSet.remove survives a merge …").

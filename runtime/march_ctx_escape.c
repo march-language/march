@@ -292,6 +292,10 @@ static int url_scheme_is_allowed(const char *src, size_t len) {
     return 1;  /* no colon at all -- relative reference */
 }
 
+int march_url_whole_allowed(const char *src, size_t len) {
+    return url_scheme_is_allowed(src, len);
+}
+
 static void esc_url_whole(sink *s, const char *src, size_t len) {
     if (!url_scheme_is_allowed(src, len)) {
         put_str(s, MARCH_URL_UNSAFE_REPLACEMENT);
