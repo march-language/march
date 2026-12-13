@@ -1527,6 +1527,17 @@ let rec iter_calls_derived (derived : (string, unit) Hashtbl.t)
     under [] names body
   | _ -> ()
 
+(** Escape hatch: [MARCH_NO_OWNED_LOOP_ARGS=1] turns off the non-record half
+    of [loop_carried_flips] below (a parameter an in-cycle call hands an owned
+    value), for A/B runs and for the fixture that pins the TCO deferred-release
+    fallback (test/native/mutual_tco_deferred_drop.march), which this rule
+    otherwise makes unreachable.  Read once per process; part of the CAS key
+    (bin/main.ml). *)
+let owned_loop_args_env_disabled : bool Lazy.t =
+  lazy (match Sys.getenv_opt "MARCH_NO_OWNED_LOOP_ARGS" with
+      | Some ("1" | "true" | "yes") -> true
+      | _ -> false)
+
 (** The (function, parameter index) pairs the loop-carried rule makes owned
     under the current map [bm] -- see the section comment.  Only positions
     still borrowed are reported, so an empty answer means no change. *)
@@ -1573,6 +1584,7 @@ let loop_carried_flips (k_table : Kind.table) (sccs : (string, int) Hashtbl.t)
            A value derived from [f]'s own borrowed parameters (a list walk's
            tail) needs no release and keeps the parameter borrowed; so does
            a literal. *)
+        if not (Lazy.force owned_loop_args_env_disabled) then
         let derived = Hashtbl.copy scope in
         iter_calls_derived derived (fun derived g args ->
             match Hashtbl.find_opt sccs g.Tir.v_name,

@@ -74,3 +74,10 @@ parameter is released inside the loop. Both native fixtures still pass, includin
 live-allocation check, and the mutual shape runs 20M iterations at 4.4 MB peak RSS. The
 deferral code stays: it is the fallback for any in-cycle borrowed parameter that is still
 handed a fresh value.
+
+`test/native/mutual_tco_deferred_drop.march` pins that fallback. Its IR guard in
+`test/dune` requires the deferred pushes, which CI caught: the new rule made that
+fixture's `why` owned too. `MARCH_NO_OWNED_LOOP_ARGS=1` now turns the rule off. It is
+read once per process and tagged into the CAS key (`noownloop`), like
+`MARCH_NO_OWNED_CALLS`, and the fixture's two rules set it. The fixture's output is the
+same with the switch on or off.

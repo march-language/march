@@ -5390,6 +5390,11 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 ;; owned-call drop fusion hands `why` to an owned clone instead, so this
 ;; program would no longer reach the deferred-release path it pins. That
 ;; fusion path has its own fixture (owned_call_drop_fusion).
+;; Also with MARCH_NO_OWNED_LOOP_ARGS=1: borrow inference now makes a
+;; parameter an in-cycle call hands an owned value OWNED, so `why` is handed
+;; over and nothing is deferred (specs/progress/2026-12-01-borrowed-projection-
+;; defeats-tail-call.md; the default shape is pinned by test_codegen's
+;; mutual_tco_codegen group). The switch keeps this fallback path tested.
 (rule
  (targets native_mutual_tco_deferred_drop native_mutual_tco_deferred_drop.out)
  (deps (file %{exe:../bin/main.exe})
@@ -5399,8 +5404,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action
   (progn
    (setenv MARCH_NO_OWNED_CALLS 1
-    (run %{exe:../bin/main.exe} --compile -o native_mutual_tco_deferred_drop
-         native/mutual_tco_deferred_drop.march))
+    (setenv MARCH_NO_OWNED_LOOP_ARGS 1
+     (run %{exe:../bin/main.exe} --compile -o native_mutual_tco_deferred_drop
+         native/mutual_tco_deferred_drop.march)))
    (with-stdout-to native_mutual_tco_deferred_drop.out
         (system "./native_mutual_tco_deferred_drop")))))
 
@@ -5422,7 +5428,8 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action
   (progn
    (setenv MARCH_NO_OWNED_CALLS 1
-    (run %{exe:../bin/main.exe} --emit-llvm native/mutual_tco_deferred_drop.march))
+    (setenv MARCH_NO_OWNED_LOOP_ARGS 1
+     (run %{exe:../bin/main.exe} --emit-llvm native/mutual_tco_deferred_drop.march)))
    (with-stdout-to mutual_tco_deferred_drop_llvm_check.out
     (run bash -c
      "mutco=$(grep -c '^define .*@__mutco_' native/mutual_tco_deferred_drop.ll); \
