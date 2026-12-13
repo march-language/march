@@ -272,6 +272,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A tuple or record bound by `let` is checked when it is passed to a refined parameter.** `let q = (x, 0)` then `need(x, q)` was skipped as unverifiable, while `need(x, (x, 0))` was proved. The checker now reads `q` as the literal, so the call is proved, or reported when the value is wrong.
 - **The REPL reports a missing interface impl on the input that needs it.** `{a: 1} == {a: 1}` printed `= true`. The interpreter REPL then failed the next input with that error, and the native REPL never reported it. Both now print the error for the `==` line.
 - **A record that refers to itself now works beside another type of the same name.** In
   `mod T do type Node = { next : Option(Node), v : Int } end` with a different `Node` in the

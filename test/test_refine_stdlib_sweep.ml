@@ -320,7 +320,67 @@ let encoder_gaps =
         in
         expect out ~line:3 ~callee:"Box" "proved";
         expect out ~line:4 ~callee:"Box" "violated";
-        expect out ~line:5 ~callee:"Box" "proved") ]
+        expect out ~line:5 ~callee:"Box" "proved");
+    gated "a let-bound tuple or record literal is checked as the literal" (fun () ->
+        let out =
+          run
+            (m "G5"
+               "  fn fst(t : (Int, Int)) : Int do\n\
+               \    match t do\n\
+               \      (a, _) -> a\n\
+               \    end\n\
+               \  end\n\
+               \  fn need(x : Int, _p : {(Int, Int) | fst(_) == x}) : Int do x end\n\
+               \  fn ok(x : Int) : Int do\n\
+               \    let q = (x, 0)\n\
+               \    need(x, q)\n\
+               \  end\n\
+               \  fn bad(x : Int) : Int do\n\
+               \    let q = (x + 1, 0)\n\
+               \    need(x, q)\n\
+               \  end\n\
+               \  fn need2(x : Int, _p : {(Int, Int) | _ == (x, 0)}) : Int do x end\n\
+               \  fn ok2(x : Int) : Int do\n\
+               \    let q = (x, 0)\n\
+               \    need2(x, q)\n\
+               \  end\n\
+               \  type P = { a : Int, b : Int }\n\
+               \  fn geta(p : P) : Int do p.a end\n\
+               \  fn needr(x : Int, _p : {P | geta(_) == x}) : Int do x end\n\
+               \  fn okr(x : Int) : Int do\n\
+               \    let r = { a: x, b: 0 }\n\
+               \    needr(x, r)\n\
+               \  end\n\
+               \  fn badr(x : Int) : Int do\n\
+               \    let r = { a: x + 1, b: 0 }\n\
+               \    needr(x, r)\n\
+               \  end\n\
+               \  fn shadowed(x : Int) : Int do\n\
+               \    let q = (x, 0)\n\
+               \    let x = x + 1\n\
+               \    need(x, q)\n\
+               \  end\n\
+               \  fn in_lambda(x : Int) : Int do\n\
+               \    let q = (x, 0)\n\
+               \    let f = fn x -> need(x, q)\n\
+               \    f(x + 1)\n\
+               \  end\n\
+               \  fn rebound(x : Int) : Int do\n\
+               \    let q = (x, 0)\n\
+               \    let q = (x + 1, 0)\n\
+               \    need(x, q)\n\
+               \  end\n")
+        in
+        expect out ~line:10 ~callee:"need" "proved";
+        expect out ~line:14 ~callee:"need" "violated";
+        expect out ~line:19 ~callee:"need2" "proved";
+        expect out ~line:26 ~callee:"needr" "proved";
+        expect out ~line:30 ~callee:"needr" "violated";
+        (* A name inside the literal rebound before the call: the entry is
+           retired, so nothing is proved from the old value. *)
+        U.not_proved out ~line:35 ~callee:"need";
+        U.not_proved out ~line:39 ~callee:"need";
+        expect out ~line:45 ~callee:"need" "violated") ]
 
 (* `cap verified` stdlib modules (2026-11-07 pass): every module that declares it
    must check clean as its own entry, the way its `cap verified` claim was

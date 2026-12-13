@@ -2667,6 +2667,30 @@ let tuple_proj (i : int) (n : int) (call : A.expr) : A.expr =
   let lit k = A.ELit (A.LitInt k, A.dummy_span) in
   A.EApp (A.EVar { A.txt = "$tuple_proj"; A.span = A.dummy_span }, [ lit i; lit n; call ], A.dummy_span)
 
+(* A tuple or record literal built only from variables, literals and
+   arithmetic on them.  Bound by `let`, its value IS the literal: nothing in it
+   can run twice or differently, and [launder_shadow] retires the entry when
+   any name it mentions is rebound.  So an argument naming it can be checked
+   as the literal (`let q = (x, 0)` then `need(x, q)` is `need(x, (x, 0))`). *)
+let rec let_value_leaf (e : A.expr) : bool =
+  match e with
+  | A.EVar _ | A.ELit _ -> true
+  | A.EApp (A.EVar { A.txt = "+" | "-" | "*" | "negate"; _ }, xs, _) -> List.for_all let_value_leaf xs
+  | A.ETuple (xs, _) -> List.for_all let_value_leaf xs
+  | A.ERecord (fs, _) -> List.for_all (fun (_, x) -> let_value_leaf x) fs
+  | _ -> false
+
+let is_let_value (e : A.expr) : bool =
+  match e with A.ETuple _ | A.ERecord _ -> let_value_leaf e | _ -> false
+
+(* An argument that names a [let]-bound literal (above), read as that
+   literal; any other argument unchanged. *)
+let let_value_arg (lets : launder) (a : A.expr) : A.expr =
+  match a with
+  | A.EVar { A.txt = x; _ } -> (
+    match List.assoc_opt x lets with Some rhs when is_let_value rhs -> rhs | _ -> a)
+  | _ -> a
+
 (* Push the projections a destructuring pattern binds, [lets] already
    shadowed by [names] (every binder of the construct).  Only a flat tuple of
    variables and wildcards over a direct call qualifies, and only when the
@@ -5539,7 +5563,10 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
      | Some sg ->
        let cx = cx_of ~root errctx defs ctx path lets sc re cb ce in
        let mark = errctx.Err.diagnostics in
-       List.iter (fun rp -> check_call cx ~span:sp ~callee:fname sg args rp) sg.refined;
+       (* An argument naming a `let`-bound tuple or record literal is
+          checked as the literal ([let_value_arg]). *)
+       let call_args = List.map (let_value_arg lets) args in
+       List.iter (fun rp -> check_call cx ~span:sp ~callee:fname sg call_args rp) sg.refined;
        add_run_note ctx errctx mark ~span:sp ~fname args;
        add_total_twin_note ctx errctx mark ~span:sp ~fname args;
        check_pass_sites ~root errctx defs ctx path lets sc re cb ~span:sp ~callee_name:fname sg args;
@@ -5907,6 +5934,11 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
                    name (`let f = fn y -> y > 0` then `filter(ys, f)`); the
                    alias arm below copies it forward like an application. *)
                 | A.PatVar n, (A.ELam _ as rhs) -> (n.A.txt, rhs) :: lets
+                (* A tuple or record literal ([is_let_value]), so a call that
+                   passes the name is checked against the literal
+                   ([let_value_arg]).  Not when it reads the name it binds. *)
+                | A.PatVar n, rhs when is_let_value rhs && not (expr_mentions [ n.A.txt ] rhs) ->
+                  (n.A.txt, rhs) :: lets
                 (* A `let n = a` where `a` is ITSELF a laundered name copies the
                    underlying application forward under the new name, so the chain
                    extends to any depth without extra lookup machinery at use time.
