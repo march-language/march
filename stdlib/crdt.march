@@ -8,7 +8,8 @@
 --   CRDT.GCounter    -- grow-only counter
 --   CRDT.PNCounter   -- increment/decrement counter (two GCounters)
 --   CRDT.LWWRegister -- last-write-wins register (uses VectorClock)
---   CRDT.ORSet       -- observed-remove set (add/remove with UUID tags)
+--   CRDT.ORSet       -- observed-remove set (add/remove with UUID tags,
+--                       tombstones for removed tags)
 --
 -- All values are immutable; every operation returns a new CRDT.
 --
@@ -53,20 +54,24 @@ mod CRDT do
     end
 
     doc """
-    Add `n` to `actor_id`'s slot. `n` must be >= 0 for the counter to stay a
-    valid CRDT; a negative `n` is not checked and breaks the merge (the max
-    of the slots would discard the decrease).
+    Add `n` to `actor_id`'s slot. A grow-only counter cannot decrease, so a
+    negative `n` is ignored (the counter is returned unchanged); use a
+    `PNCounter` to count down.
 
     ## Examples
 
         march> CRDT.GCounter.entries(CRDT.GCounter.add(CRDT.GCounter.new(), "a", 5))
         [("a", 5)]
+        march> CRDT.GCounter.value(CRDT.GCounter.add(CRDT.GCounter.add(CRDT.GCounter.new(), "a", 5), "a", -3))
+        5
     """
     fn add(c : T, actor_id : String, n : Int) : T do
-      match c do
-      GCounter(m) ->
-        let v = Map.get_or(m, actor_id, 0, Map.str_cmp)
-        GCounter(Map.insert(m, actor_id, v + n, Map.str_cmp))
+      if n < 0 do c
+      else match c do
+        GCounter(m) ->
+          let v = Map.get_or(m, actor_id, 0, Map.str_cmp)
+          GCounter(Map.insert(m, actor_id, v + n, Map.str_cmp))
+        end
       end
     end
 
@@ -161,6 +166,13 @@ mod CRDT do
       Map.insert(m, actor_id, v + 1, Map.str_cmp)
     end
 
+    -- Same count for every actor in either map; an absent slot counts as 0.
+    pfn map_eq(ma : Map(String, Int), mb : Map(String, Int)) : Bool do
+      let both = List.append(Map.keys(ma), Map.keys(mb))
+      List.all(both, fn k ->
+        Map.get_or(ma, k, 0, Map.str_cmp) == Map.get_or(mb, k, 0, Map.str_cmp))
+    end
+
     pfn map_sum(m : Map(String, Int)) : Int do
       Map.fold(m, 0, fn (acc, _k, v) -> acc + v)
     end
@@ -241,22 +253,21 @@ mod CRDT do
     end
 
     doc """
-    True when both counters have the same TOTAL of increments and the same
-    total of decrements. This compares sums only, not per-actor state: two
-    replicas that each counted one increment for different actors are
-    `equal` although merging them gives 2.
+    True when both counters hold the same increment and decrement count for
+    every actor (an absent slot counts as 0). Two replicas that each counted
+    an increment for a different actor are not equal: merging them gives 2.
 
     ## Examples
 
         march> CRDT.PNCounter.equal(CRDT.PNCounter.new(), CRDT.PNCounter.increment(CRDT.PNCounter.new(), "a"))
         false
         march> CRDT.PNCounter.equal(CRDT.PNCounter.increment(CRDT.PNCounter.new(), "a"), CRDT.PNCounter.increment(CRDT.PNCounter.new(), "b"))
-        true
+        false
     """
     fn equal(a : T, b : T) : Bool do
       match (a, b) do
       (PNCounter(pa, na), PNCounter(pb, nb)) ->
-        map_sum(pa) == map_sum(pb) && map_sum(na) == map_sum(nb)
+        map_eq(pa, pb) && map_eq(na, nb)
       end
     end
 
@@ -264,9 +275,10 @@ mod CRDT do
 
   -- ── LWWRegister ───────────────────────────────────────────────────────────
   -- Last-write-wins register: each write carries a VectorClock timestamp.
-  -- merge keeps the causally later write; on concurrent (or equal) clocks it
-  -- keeps the left argument. No timestamp sum or tiebreak is consulted, so
-  -- merge is NOT commutative for concurrent writes.
+  -- merge keeps the write that is greatest in one total order: the clock's
+  -- sum first (so a causally later write always wins), then the clock's
+  -- entries, then the value's `to_string`. A max over a total order is
+  -- commutative, associative and idempotent, so replicas converge.
 
   mod LWWRegister do
 
@@ -331,44 +343,70 @@ mod CRDT do
       end
     end
 
-    doc """
-    Keep `b` when `a`'s clock happened before `b`'s; otherwise keep `a`. That
-    includes concurrent and equal clocks, so concurrent writes resolve to the
-    LEFT argument and `merge(a, b)` and `merge(b, a)` can differ.
+    -- The clock's nonzero entries, sorted by actor, as one string.
+    pfn clock_key(vc : VectorClock) : String do
+      let es = List.filter(VectorClock.entries(vc), fn e -> match e do (_, n) -> n > 0 end)
+      let sorted = List.sort_by(es, fn (p, q) -> match (p, q) do ((x, _), (y, _)) -> x < y end)
+      String.join(List.map(sorted, fn e -> match e do (k, n) -> k ++ ":" ++ int_to_string(n) end), ",")
+    end
 
-    ## Examples
-
-        march> CRDT.LWWRegister.get(CRDT.LWWRegister.merge(CRDT.LWWRegister.new("left", VectorClock.new()), CRDT.LWWRegister.new("right", VectorClock.new())))
-        "left"
-
-        let r0 = CRDT.LWWRegister.new("v0", VectorClock.new())
-        let r1 = CRDT.LWWRegister.set(r0, "v1", "n1")
-        CRDT.LWWRegister.get(CRDT.LWWRegister.merge(r0, r1))   -- "v1"
-    """
-    fn merge(a : T(x), b : T(x)) : T(x) do
+    -- Whether `a` is later than `b` in merge's total order: clock sum, then
+    -- clock entries, then the value's `to_string`.
+    pfn later(a : T(x), b : T(x)) : Bool do
       match (a, b) do
-      (LWWRegister(_, vca), LWWRegister(_, vcb)) ->
-        match VectorClock.compare(vca, vcb) do
-        VectorClock.Before -> b
-        _                  -> a
+      (LWWRegister(va, vca), LWWRegister(vb, vcb)) -> do
+        let sa = VectorClock.sum(vca)
+        let sb = VectorClock.sum(vcb)
+        if sa != sb do sa > sb
+        else do
+          let ka = clock_key(vca)
+          let kb = clock_key(vcb)
+          if ka != kb do ka > kb
+          else to_string(va) > to_string(vb) end
         end
+        end
+      end
       end
     end
 
     doc """
-    True when both registers carry equal clocks. Values are not compared, so
-    two registers created with different values at the same clock are equal.
+    The later of the two writes. A causally later write (a clock that
+    happened after the other) always wins. Concurrent writes, and writes at
+    equal clocks, are decided the same way on every replica: the larger clock
+    sum, then the larger clock entries, then the larger `to_string` of the
+    value. So `merge(a, b)` and `merge(b, a)` are the same register.
+
+    ## Examples
+
+        march> CRDT.LWWRegister.get(CRDT.LWWRegister.merge(CRDT.LWWRegister.new("left", VectorClock.new()), CRDT.LWWRegister.new("right", VectorClock.new())))
+        "right"
+        march> CRDT.LWWRegister.get(CRDT.LWWRegister.merge(CRDT.LWWRegister.new("right", VectorClock.new()), CRDT.LWWRegister.new("left", VectorClock.new())))
+        "right"
+
+        let r0 = CRDT.LWWRegister.new("v0", VectorClock.new())
+        let r1 = CRDT.LWWRegister.set(r0, "v1", "n1")
+        CRDT.LWWRegister.get(CRDT.LWWRegister.merge(r1, r0))   -- "v1"
+    """
+    fn merge(a : T(x), b : T(x)) : T(x) do
+      if later(b, a) do b else a end
+    end
+
+    doc """
+    True when both registers carry equal clocks and values with the same
+    `to_string`.
 
     ## Examples
 
         march> CRDT.LWWRegister.equal(CRDT.LWWRegister.new("left", VectorClock.new()), CRDT.LWWRegister.new("right", VectorClock.new()))
+        false
+        march> CRDT.LWWRegister.equal(CRDT.LWWRegister.new("x", VectorClock.new()), CRDT.LWWRegister.new("x", VectorClock.new()))
         true
     """
     fn equal(a : T(x), b : T(x)) : Bool do
       match (a, b) do
-      (LWWRegister(_, vca), LWWRegister(_, vcb)) ->
+      (LWWRegister(va, vca), LWWRegister(vb, vcb)) ->
         match VectorClock.compare(vca, vcb) do
-        VectorClock.Equal -> true
+        VectorClock.Equal -> to_string(va) == to_string(vb)
         _                 -> false
         end
       end
@@ -377,19 +415,24 @@ mod CRDT do
   end
 
   -- ── ORSet ─────────────────────────────────────────────────────────────────
-  -- Observed-remove set: add operations attach unique tags; remove clears those
-  -- tags. Elements with at least one surviving tag are in the set.
-  -- NOTE: remove deletes the element's entry outright (no tombstones), so a
-  -- merge with any replica that still holds the element brings it back with
-  -- all its old tags; removals do not survive merges, concurrent or not.
+  -- Observed-remove set: each add attaches a unique tag; remove moves the
+  -- tags it observed into a tombstone set. An element is in the set while it
+  -- has a tag that is not tombstoned. merge unions both the live tags and the
+  -- tombstones, so a remove survives a merge with a replica that still holds
+  -- the tags it observed, while an add the remover never saw (a new tag) is
+  -- kept: add wins over a concurrent remove.
+  --
+  -- Tombstones are never collected, so the state grows by one entry per
+  -- removed tag.
   --
   -- Elements are identified by a caller-supplied `to_key : a -> String`
   -- function (e.g. int_to_string, string_to_string, JSON serialisation).
 
   mod ORSet do
 
-    -- Internal: map from to_key(elem) to (elem, surviving_tags).
-    ptype T(a) = ORSet(Map(String, (a, List(String))))
+    -- Internal: map from to_key(elem) to (elem, live tags), and the set of
+    -- tombstoned tags (as map keys).
+    ptype T(a) = ORSet(Map(String, (a, List(String))), Map(String, Bool))
 
     doc """
     An empty set.
@@ -400,13 +443,28 @@ mod CRDT do
         []
     """
     fn new() : T(a) do
-      ORSet(Map.empty())
+      ORSet(Map.empty(), Map.empty())
+    end
+
+    -- `tags` without duplicates and without any tombstoned tag.
+    pfn live_tags(tags : List(String), dead : Map(String, Bool)) : List(String) do
+      fn go(ts : List(String), seen : Map(String, Bool), acc : List(String)) : List(String) do
+        match ts do
+        Nil -> List.reverse(acc)
+        Cons(t, rest) ->
+          if Map.contains_key(seen, t, Map.str_cmp) || Map.contains_key(dead, t, Map.str_cmp) do
+            go(rest, seen, acc)
+          else go(rest, Map.insert(seen, t, true, Map.str_cmp), Cons(t, acc)) end
+        end
+      end
+      go(tags, Map.empty(), Nil)
     end
 
     doc """
     Add `elem` under the key `to_key(elem)`, recording `tag` (which should be
     unique per add, e.g. `UUID.v4()`). Adding an element already present adds
-    another tag and replaces the stored element with `elem`.
+    another tag and replaces the stored element with `elem`. A tag that was
+    already removed is not revived.
 
     ## Examples
 
@@ -415,37 +473,48 @@ mod CRDT do
     """
     fn add(s : T(a), elem : a, to_key : a -> String needs c, tag : String) : T(a) needs c do
       match s do
-      ORSet(m) ->
+      ORSet(m, dead) ->
         let k = to_key(elem)
         let existing_tags = match Map.get(m, k, Map.str_cmp) do
           None         -> Nil
           Some((_, ts)) -> ts
           end
-        ORSet(Map.insert(m, k, (elem, Cons(tag, existing_tags)), Map.str_cmp))
+        let tags = live_tags(Cons(tag, existing_tags), dead)
+        if List.is_empty(tags) do s
+        else ORSet(Map.insert(m, k, (elem, tags), Map.str_cmp), dead) end
       end
     end
 
     doc """
-    Remove `elem` (by `to_key(elem)`) together with all its tags. Removing an
-    absent element is a no-op. The entry is dropped without a tombstone, so a
-    later `merge` with a replica that still has the element restores it.
-
-        let s = CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1")
-        CRDT.ORSet.size(CRDT.ORSet.remove(s, 1, int_to_string))   -- 0
+    Remove `elem` (by `to_key(elem)`): every tag it holds here is tombstoned.
+    Removing an absent element is a no-op. A later `merge` with a replica
+    that still has the element only restores it if that replica added it
+    with a tag this one never saw.
 
     ## Examples
 
+        march> CRDT.ORSet.size(CRDT.ORSet.remove(CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1"), 1, int_to_string))
+        0
         march> CRDT.ORSet.size(CRDT.ORSet.remove(CRDT.ORSet.new(), 1, int_to_string))
         0
     """
     fn remove(s : T(a), elem : a, to_key : a -> String needs c) : T(a) needs c do
       match s do
-      ORSet(m) -> ORSet(Map.remove(m, to_key(elem), Map.str_cmp))
+      ORSet(m, dead) -> do
+        let k = to_key(elem)
+        match Map.get(m, k, Map.str_cmp) do
+        None -> s
+        Some((_, ts)) -> do
+          let dead2 = List.fold_left(ts, dead, fn (d, t) -> Map.insert(d, t, true, Map.str_cmp))
+          ORSet(Map.remove(m, k, Map.str_cmp), dead2)
+        end
+        end
+      end
       end
     end
 
     doc """
-    True when `to_key(elem)` is present with at least one tag.
+    True when `to_key(elem)` is present with at least one live tag.
 
     ## Examples
 
@@ -457,7 +526,7 @@ mod CRDT do
     """
     fn contains(s : T(a), elem : a, to_key : a -> String needs c) : Bool needs c do
       match s do
-      ORSet(m) ->
+      ORSet(m, _) ->
         match Map.get(m, to_key(elem), Map.str_cmp) do
         None         -> false
         Some((_, ts)) -> not(List.is_empty(ts))
@@ -476,7 +545,7 @@ mod CRDT do
     """
     fn elements(s : T(a)) : List(a) do
       match s do
-      ORSet(m) ->
+      ORSet(m, _) ->
         List.filter_map(Map.to_list(m), fn pair ->
           match pair do
           (_, (elem, tags)) ->
@@ -487,54 +556,82 @@ mod CRDT do
       end
     end
 
-    pfn union_tags(va, vb) do
-      match (va, vb) do
-      ((elem, ta), (e2, tb)) -> (elem, List.append(ta, tb))
-      end
-    end
-
     doc """
-    Union of two sets: every key from either side, with the tag lists of a
-    key present in both appended (duplicates are kept, so tag lists grow on
-    repeated merges). On a shared key the element stored in `a` is kept.
+    Join of two replicas: the tombstones of both, and for every key the live
+    tags of both sides less those tombstones, without duplicates. A key left
+    with no live tag is dropped. On a key present in both, the element stored
+    in `a` is kept. Commutative on membership, associative and idempotent
+    (`merge(s, s)` is `s`).
 
     ## Examples
 
         march> CRDT.ORSet.size(CRDT.ORSet.merge(CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1"), CRDT.ORSet.add(CRDT.ORSet.new(), 2, int_to_string, "t2")))
         2
+
+        let a = CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1")
+        let removed = CRDT.ORSet.remove(a, 1, int_to_string)
+        CRDT.ORSet.size(CRDT.ORSet.merge(removed, a))   -- 0: the remove saw t1
     """
     fn merge(a : T(x), b : T(x)) : T(x) do
       match (a, b) do
-      (ORSet(ma), ORSet(mb)) ->
-        let merged = Map.merge_with(ma, mb, fn va -> fn vb -> union_tags(va, vb), Map.str_cmp)
-        ORSet(merged)
+      (ORSet(ma, da), ORSet(mb, db)) -> do
+        let dead = Map.merge_with(da, db, fn x -> fn _ -> x, Map.str_cmp)
+        let joined = Map.merge_with(ma, mb, fn va -> fn vb ->
+          match (va, vb) do
+          ((elem, ta), (_, tb)) -> (elem, List.append(ta, tb))
+          end, Map.str_cmp)
+        let live = List.fold_left(Map.to_list(joined), Map.empty(), fn (acc, pair) ->
+          match pair do
+          (k, (elem, tags)) -> do
+            let ts = live_tags(tags, dead)
+            if List.is_empty(ts) do acc else Map.insert(acc, k, (elem, ts), Map.str_cmp) end
+          end
+          end)
+        ORSet(live, dead)
+      end
       end
     end
 
+    -- Same strings, ignoring order and duplicates.
+    pfn same_tags(xs : List(String), ys : List(String)) : Bool do
+      List.all(xs, fn x -> List.any(ys, fn y -> y == x))
+        && List.all(ys, fn y -> List.any(xs, fn x -> x == y))
+    end
+
+    pfn same_keys(ma : Map(String, Bool), mb : Map(String, Bool)) : Bool do
+      List.all(Map.keys(ma), fn k -> Map.contains_key(mb, k, Map.str_cmp))
+        && List.all(Map.keys(mb), fn k -> Map.contains_key(ma, k, Map.str_cmp))
+    end
+
     doc """
-    True when both sets have the same NUMBER of elements. Only the sizes are
-    compared, not the elements themselves, so a set holding 1 and a set
-    holding 2 count as equal; compare `elements` yourself when membership
-    matters.
+    Structural equality: the same keys with the same live tags, and the same
+    tombstones. Two replicas that hold the same elements through different
+    adds are not equal (merging them changes both).
 
     ## Examples
 
         march> CRDT.ORSet.equal(CRDT.ORSet.new(), CRDT.ORSet.new())
         true
-        march> CRDT.ORSet.equal(CRDT.ORSet.new(), CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1"))
+        march> CRDT.ORSet.equal(CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1"), CRDT.ORSet.add(CRDT.ORSet.new(), 2, int_to_string, "t2"))
         false
     """
     fn equal(a : T(x), b : T(x)) : Bool do
       match (a, b) do
-      (ORSet(ma), ORSet(mb)) ->
-        let elems_a = elements(a)
-        let elems_b = elements(b)
-        List.length(elems_a) == List.length(elems_b)
+      (ORSet(ma, da), ORSet(mb, db)) -> do
+        let tags_of = fn (m, k) -> match Map.get(m, k, Map.str_cmp) do
+          None -> Nil
+          Some((_, ts)) -> ts
+          end
+        same_keys(da, db)
+          && List.all(Map.keys(ma), fn k -> Map.contains_key(mb, k, Map.str_cmp))
+          && List.all(Map.keys(mb), fn k ->
+               Map.contains_key(ma, k, Map.str_cmp) && same_tags(tags_of(ma, k), tags_of(mb, k)))
+      end
       end
     end
 
     doc """
-    Number of elements with at least one tag. O(n).
+    Number of elements with at least one live tag. O(n).
 
     ## Examples
 

@@ -560,6 +560,8 @@ native_node_send_failed_msg: coverage audit (user + stdlib): 393 enforced, 0 ine
 native_node_send_failed_msg: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_node_send_loopback: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
 native_node_send_loopback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_node_send_pending_bounded: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
+native_node_send_pending_bounded: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_node_send_typed_loopback: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced
 native_node_send_typed_loopback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_observe_counters: coverage audit (user + stdlib): 393 enforced, 0 inert (warned), 0 unenforced

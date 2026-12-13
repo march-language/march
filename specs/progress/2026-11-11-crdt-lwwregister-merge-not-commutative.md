@@ -23,3 +23,7 @@ Actual (interpreted / compiled): `from-n1` and `from-n2` (interpreted and compil
 Source: `LWWRegister.merge` in `stdlib/crdt.march`. A deterministic tiebreak (for example on the clock entries or a node id) would fix it.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+`merge` is a max over a total order consistent with causality: `VectorClock.sum` first, then a canonical clock key, then the value's `to_string`. A causally later write still wins; concurrent writes resolve the same way in either order. `equal` compares clock and value. Test: test/stdlib/test_distributed_misc_fixes.march ("LWWRegister.merge of concurrent writes is commutative").

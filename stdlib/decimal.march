@@ -260,7 +260,9 @@ mod Decimal do
   doc """
   Rounds a Decimal to `places` decimal places using half-up rounding
   (0.5 rounds away from zero). A Decimal whose scale is already
-  `places` or less is returned unchanged (it is not padded).
+  `places` or less is returned unchanged (it is not padded). A negative
+  `places` rounds to a power of ten (`-2` rounds to hundreds) and gives a
+  whole number with scale 0.
 
   ## Examples
 
@@ -272,6 +274,8 @@ mod Decimal do
       "2.34"
       march> Decimal.to_string(Decimal.round(Decimal.from_string("1.5"), 3))
       "1.5"
+      march> Decimal.to_string(Decimal.round(Decimal.from_string("1250.5"), -2))
+      "1300"
   """
   fn round(d : Decimal, places : Int) : Decimal do
     match d do
@@ -292,7 +296,12 @@ mod Decimal do
             if coef < 0 do quotient - 1
             else quotient + 1 end
           else quotient end
-        Decimal(rounded, places) end
+        -- A negative `places` rounds to tens, hundreds, ...: scale the
+        -- result back to an integer instead of keeping a negative scale,
+        -- which `to_string` cannot print.
+        if places < 0 do Decimal(rounded * pow10(0 - places), 0)
+        else Decimal(rounded, places) end
+      end
       end
     end
     end
