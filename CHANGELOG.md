@@ -272,6 +272,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Compiled `to_string` of a recursive record.** A record type that contains itself
+  (`type Node = { v : Float, kids : List(Node) }`, or through an `Option`) printed its inner
+  records as `#<tag:0>` from a compiled binary. It now prints them as the interpreter does.
 - **The TUI REPL reports a function it failed to compile.** It printed `val f = <fn>` and
   the failure only showed at the first call. It now prints the `jit error`, as the line REPL
   does, and leaves `f` undefined.
