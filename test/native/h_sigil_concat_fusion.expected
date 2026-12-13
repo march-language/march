@@ -1,0 +1,17 @@
+<p>A&amp;B &lt;&lt;script&gt;&gt; #42</p>
+<span title="&#96;q&#96; &quot;v&quot;w&#39; -7">x</span>
+<a href="/products/7?q=x&quot;y&lt;z">p</a>
+<a href="/products/-3?q=">p</a>
+<a href="about:invalid#zSoyz">j</a>
+<a href="about:invalid#zSoyz">o</a>
+<a href="jav/ok">o</a>
+<a href="https://example.com/9">h</a>
+<b>&lt;a&gt;[123456789]&amp;</b>
+<i>t&amp;!</i><i title="t&amp;!">t&amp;!</i>
+<span class="price">$0.00</span>
+<span class="price">$0.05</span>
+<span class="price">$19.99</span>
+<span class="price">$1234.56</span>
+effect before render
+<em>n=-12</em>
+<main><p>A&amp;B &lt;x&lt;y&gt; #3</p><span class="price">$12.05</span><a href="/products/1?q=a&amp;b">p</a><a href="/products/2?q=a&amp;b">p</a><a href="/products/3?q=a&amp;b">p</a></main>

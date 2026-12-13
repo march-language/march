@@ -299,6 +299,127 @@ let rec seq = function
   | [ s ] -> s
   | s :: rest -> Tir.ESeq (s, seq rest)
 
+(* ── Concatenations spliced into holes ─────────────────────────────────
+
+   A String hole whose value is a concatenation built on this path -- say
+   [let href = "/products/" ++ int_to_string(id)] used only in
+   [href="${href}"] -- is written piece by piece instead: the literals
+   escaped now and copied as template text, an [int_to_string(n)] as the
+   Int [n] (digits never need escaping), anything else as a String hole of
+   the same context.  The concatenation, its String and the
+   [int_to_string] Strings are never built.  Both are pure, so moving them
+   to the hole changes nothing observable; each piece's variable must be
+   bound once and used once, on this path (no case between).
+
+   Escaping in HTML text and attribute context works byte by byte, so
+   escaping the pieces is escaping their concatenation.  A whole-URL hole
+   (href, src) also checks the URL's scheme, which looks at the start of
+   the value; it is fused only when its first piece is a literal that
+   settles the check -- a relative reference like "/products/" -- and its
+   pieces are then escaped as attribute text, as an allowed URL is. *)
+
+let html_escape_lit ~attr (s : string) : string =
+  let b = Buffer.create (String.length s + 8) in
+  String.iter (function
+      | '&' -> Buffer.add_string b "&amp;"
+      | '<' -> Buffer.add_string b "&lt;"
+      | '>' -> Buffer.add_string b "&gt;"
+      | '"' -> Buffer.add_string b "&quot;"
+      | '\'' -> Buffer.add_string b "&#39;"
+      | '`' when attr -> Buffer.add_string b "&#96;"
+      | c -> Buffer.add_char b c) s;
+  Buffer.contents b
+
+(* Does the literal start of a URL settle url_scheme_is_allowed
+   (march_ctx_escape.c) as allowed, whatever follows it?  True when, before
+   any ':', it reaches a byte that ends a scheme (/ ? #) or one that can't
+   be in one. *)
+let url_prefix_allowed (s : string) : bool =
+  let n = String.length s in
+  let rec go i =
+    if i >= n then false
+    else
+      let c = s.[i] in
+      if Char.code c <= 0x20 || Char.code c = 0x7F then go (i + 1)
+      else if c = ':' then false
+      else if c = '/' || c = '?' || c = '#' then true
+      else if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+              || (c >= '0' && c <= '9') || c = '+' || c = '-' || c = '.'
+      then go (i + 1)
+      else true
+  in
+  go 0
+
+let is_concat (f : Tir.var) =
+  match f.Tir.v_name with
+  | "++" | "string_concat" | "string_concat3" | "string_concat_n" -> true
+  | _ -> false
+
+(* [e] is a chain of lets ending in a concatenation or [int_to_string]. *)
+let rec tails_concat = function
+  | Tir.ELet (_, _, b) -> tails_concat b
+  | Tir.EApp (f, _) -> is_concat f || f.Tir.v_name = "int_to_string"
+  | _ -> false
+
+let fuse_holes ctx idx arr ps =
+  let once n = Hashtbl.find_opt ctx.uses n = Some 1 && Hashtbl.find_opt ctx.binds n = Some 1 in
+  let rhs_of n =
+    if not (once n) then None
+    else Option.map (fun i -> arr.(i).e_rhs) (Hashtbl.find_opt idx n) in
+  (* The pieces of String atom [a], flattening nested concatenations, as
+     (`Lit s | `Int atom | `Str atom), with the variables whose lets they
+     replace. *)
+  let rec pieces (a : Tir.atom) : ([ `Lit of string | `Int of Tir.atom | `Str of Tir.atom ] list * string list) =
+    match a with
+    | Tir.ALit (March_ast.Ast.LitString s) -> ([ `Lit s ], [])
+    | Tir.AVar v when v.Tir.v_ty = Tir.TString ->
+      (match rhs_of v.Tir.v_name with
+       | Some (Tir.EApp (f, args)) when is_concat f
+                                     && List.for_all (fun a -> atom_ty a = Tir.TString) args ->
+         let parts = List.map pieces args in
+         (List.concat_map fst parts, v.Tir.v_name :: List.concat_map snd parts)
+       | Some (Tir.EApp (f, [ n ])) when f.Tir.v_name = "int_to_string" && atom_ty n = Tir.TInt ->
+         ([ `Int n ], [ v.Tir.v_name ])
+       | _ -> ([ `Str a ], []))
+    | _ -> ([ `Str a ], [])
+  in
+  let lit s = (-1, Tir.ALit (March_ast.Ast.LitInt (-1)), Tir.ALit (March_ast.Ast.LitString s)) in
+  let fused = ref SS.empty in
+  let expand (code, c, v) =
+    let whole = [ (code, c, v) ] in
+    match v with
+    | Tir.AVar x when x.Tir.v_ty = Tir.TString && (code = 0 || code = 1 || code = 3 || code = 6) ->
+      (match rhs_of x.Tir.v_name with
+       | Some (Tir.EApp (f, _)) when is_concat f ->
+         let ps, names = pieces v in
+         let code' =
+           match code, ps with
+           | 3, `Lit s :: _ when url_prefix_allowed s -> Some 1
+           | 3, _ -> None
+           | _ -> Some code in
+         (match code' with
+          | None -> whole
+          | Some k ->
+            fused := List.fold_left (fun s n -> SS.add n s) !fused names;
+            let kc = Tir.ALit (March_ast.Ast.LitInt k) in
+            List.map (function
+                | `Lit s ->
+                  lit (if k = 6 then s else html_escape_lit ~attr:(k = 1) s)
+                | `Int n -> (k, kc, n)
+                | `Str a -> (k, kc, a)) ps)
+       | _ -> whole)
+    | _ -> whole
+  in
+  let ps = List.concat_map expand ps in
+  (* Adjacent literals become one. *)
+  let rec merge = function
+    | (-1, _, Tir.ALit (March_ast.Ast.LitString a)) :: (-1, _, Tir.ALit (March_ast.Ast.LitString b)) :: rest ->
+      merge (lit (a ^ b) :: rest)
+    | p :: rest -> p :: merge rest
+    | [] -> []
+  in
+  ((if SS.is_empty !fused then ps else merge ps), !fused)
+
 (* [e] in hb form: its output appended to [hb], value Unit.  Returns the
    expression and the hole variables it spliced (their lets are dropped by
    the caller). *)
@@ -308,6 +429,14 @@ let rec tr ctx (hb : Tir.var) (path : entry list) (e : Tir.expr) : Tir.expr * SS
     (* render, then the trailing work *)
     let rhs', moved = tr ctx hb path rhs in
     (Tir.ESeq (rhs', drop_final body), moved)
+  | Tir.ELet (v, (Tir.ELet (y, a, b) as rhs), body)
+    when Hashtbl.find_opt ctx.binds y.Tir.v_name = Some 1 && tails_concat rhs ->
+    (* [let v = (let y = a in b) in body] is [let y = a in let v = b in
+       body] when [y] is bound nowhere else (so it can't capture a name in
+       [body]): the same evaluation order, with the concatenation [b] ends
+       in now visible on the path for a hole to splice.  Only for that
+       shape: partial calls and loops are matched with their lets. *)
+    tr ctx hb path (Tir.ELet (y, a, Tir.ELet (v, b, body)))
   | Tir.ELet (v, rhs, body) ->
     let body', moved = tr ctx hb (path @ [ { e_var = Some v.Tir.v_name; e_rhs = rhs } ]) body in
     if SS.mem v.Tir.v_name moved then (body', SS.remove v.Tir.v_name moved)
@@ -346,6 +475,8 @@ and render_into ctx hb path args =
   List.iteri (fun i en -> match en.e_var with
       | Some n -> Hashtbl.replace idx n i | None -> ()) path;
   let arr = Array.of_list path in
+  let ps, fused = fuse_holes ctx idx arr ps in
+  if not (SS.is_empty fused) then ctx.spliced := true;
   let shape_of n =
     match Hashtbl.find_opt idx n with
     | None -> None
@@ -425,7 +556,7 @@ and render_into ctx hb path args =
         in
         stmts := s :: !stmts) ps;
   flush ();
-  (seq (List.rev !stmts), names)
+  (seq (List.rev !stmts), SS.union names fused)
 
 (* A call [g(..., body, ...)] in a tail, where [body] is an IOList built
    on this path (a template, or a direct/loop partial) and used once, and
