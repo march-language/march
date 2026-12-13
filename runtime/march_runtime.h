@@ -184,6 +184,10 @@ void  march_tco_defer_drain(void *buf);
 void  march_print(void *s);
 void  march_println(void *s);
 void  march_print_stderr(void *s);
+/* Log output buffer (march_runtime.c): write pending log lines now; and
+ * clear the current green thread's "inside a log dispatch" mark. */
+void  march_logbuf_flush_all(void);
+void  march_log_depth_reset(void);
 void *march_io_read_line(void);
 int64_t march_io_read_byte(void);
 int64_t march_int_pow(int64_t base, int64_t exp);
