@@ -882,6 +882,20 @@ let test_edge_dispatch_scoped () =
         ~mentions:[ "by `nest_p`"; "reached through an interface method"; "Np.via_probe" ]
         (check_in ~libs:[ dep "nest_p"; dep "nest_b" ] d (app "nested_dispatch")))
 
+(* A module-level `let` of A that calls into B is A's code as much as a
+   function of A is.  A named one was already a root of the check; one that
+   binds no name (`let _ = Nb.read_it()`) recorded no key at all, so the
+   build passed and the call was refused only at run time. *)
+let test_edge_module_let () =
+  with_reset (fun () ->
+      let d =
+        project ~edges:[ ("nest_b", dep "nest_b", "nest_l", dep "nest_l", "IO.Console") ] ()
+      in
+      expect_fail "A's module-level let calls into B beyond A's grant" ~code:"dep_grant_exceeded"
+        ~mentions:[ "`nest_b` is granted `IO.Console` by `nest_l`, but `Nb.read_it` needs \
+                     `IO.FileRead`"; "nl.march:7" ]
+        (check_in ~libs:[ dep "nest_l"; dep "nest_b" ] d (app "nested_let")))
+
 let test_edge_no_lines_no_check () =
   with_reset (fun () ->
       let d = project () in
@@ -1808,6 +1822,7 @@ let tests =
           test_edge_second_install_conflicts;
         Alcotest.test_case "nested: dispatch under a scoped grant" `Quick
           test_edge_dispatch_scoped;
+        Alcotest.test_case "nested: a module-level let in A" `Quick test_edge_module_let;
         Alcotest.test_case "Authority.check is never proven" `Quick test_authority_check_not_proven;
         Alcotest.test_case "every stdlib Authority.check names a literal kind" `Quick
           test_stdlib_checks_name_literal_kinds;
