@@ -15,6 +15,38 @@ let test_eval_dotted_module () =
   let v = call_fn env "TestApp.Router.greet" [] in
   Alcotest.(check string) "dotted module fn result" "hello from router" (vstr v)
 
+(* A module-level `let` that calls a sibling `fn` of the same nested module.
+   Its body names `Cst.make`, and the module's qualified names are registered
+   only when the module body finishes, so it died "unbound variable:
+   Cst.make" (native and the type checker accepted it). *)
+let test_eval_module_let_calls_sibling_fn () =
+  let src = {|mod Main do
+    mod Cst do
+      fn make(n : Int) : Int do n + 1 end
+      let k = make(10)
+    end
+    fn get() do Cst.k end
+  end|} in
+  Alcotest.(check bool) "typechecks" false (has_errors (typecheck src));
+  let env = eval_module src in
+  Alcotest.(check int) "Cst.k = make(10)" 11 (vint (call_fn env "get" []))
+
+(* A module-level `let` that uses sibling `let`s. The type checker rejected
+   it with "Unknown module `Cst`" (the module is not registered while its own
+   body is checked). *)
+let test_eval_module_let_uses_sibling_lets () =
+  let src = {|mod Main do
+    mod Cst do
+      let inc = fn x -> x + 1
+      let compose = fn (f, g) -> fn x -> f(g(x))
+      let inc2 = compose(inc, inc)
+    end
+    fn get() do Cst.inc2(1) end
+  end|} in
+  Alcotest.(check bool) "typechecks" false (has_errors (typecheck src));
+  let env = eval_module src in
+  Alcotest.(check int) "Cst.inc2(1)" 3 (vint (call_fn env "get" []))
+
 let test_eval_literal () =
   let env = eval_module {|mod Test do
     fn answer() do 42 end
@@ -164,8 +196,10 @@ let test_eval_nested_module_forward_parent_fn () =
 
 (* The forwarding placeholder must not change module-level `let`
    initialisation order: a `let` that CALLS a fn declared after it still
-   fails at initialisation time, with the same message as before (inside a
-   nested module that is the unbound qualified name, also unchanged). *)
+   fails at initialisation time.  Inside a nested module the message used to
+   be the unbound qualified name; since a module's own qualified names resolve
+   during its initialisation (a `let` may call an EARLIER sibling), it is the
+   same "stub ... called before initialisation" as at the top level. *)
 let test_eval_let_calling_later_fn_still_fails () =
   Alcotest.check_raises "too-early call still raises"
     (March_eval.Eval.Eval_error "stub later called before initialisation")
@@ -175,7 +209,7 @@ let test_eval_let_calling_later_fn_still_fails () =
       fn main() do early end
     end|}));
   Alcotest.check_raises "too-early call inside a nested module still raises"
-    (March_eval.Eval.Eval_error "unbound variable: Outer.later")
+    (March_eval.Eval.Eval_error "stub later called before initialisation")
     (fun () -> ignore (eval_module {|mod Main do
       mod Outer do
         let early = later(1)
@@ -6163,6 +6197,8 @@ let eval_suites =
           Alcotest.test_case "grant_impl_dfn_path_eval" `Quick (with_reset test_grant_impl_dfn_path_eval);
           Alcotest.test_case "dotted module name"  `Quick (with_reset test_eval_dotted_module);
           Alcotest.test_case "literal"             `Quick test_eval_literal;
+          Alcotest.test_case "module let calls a sibling fn" `Quick test_eval_module_let_calls_sibling_fn;
+          Alcotest.test_case "module let uses sibling lets" `Quick test_eval_module_let_uses_sibling_lets;
           Alcotest.test_case "arithmetic"          `Quick test_eval_arithmetic;
           Alcotest.test_case "recursion"           `Quick test_eval_recursion;
           Alcotest.test_case "if expression"       `Quick test_eval_if;

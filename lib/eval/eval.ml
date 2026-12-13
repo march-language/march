@@ -2098,6 +2098,28 @@ let lookup name env =
        of load order — a closure captured in Alpha can call Beta.value even if
        Beta was evaluated after Alpha. *)
     if String.contains name '.' then
+      (* `Cst.make` written (or qualified by the desugarer) inside module
+         `Cst` while `Cst` is still being initialised: a module-level `let`
+         that calls a sibling.  The module's qualified names are registered
+         only when its body finishes, but the sibling is already bound bare
+         in [env].  Tried last, after every registry lookup. *)
+      let own_module_lookup () =
+        let path = List.rev !module_stack in
+        let rec suffixes = function [] -> [] | _ :: tl as l -> l :: suffixes tl in
+        let hit =
+          List.find_map (fun parts ->
+              let pre = String.concat "." parts ^ "." in
+              let pl = String.length pre in
+              if String.length name > pl && String.sub name 0 pl = pre then
+                let rest = String.sub name pl (String.length name - pl) in
+                if String.contains rest '.' then None else assoc_str rest env
+              else None)
+            (suffixes path)
+        in
+        match hit with
+        | Some v -> v
+        | None -> eval_error "unbound variable: %s" name
+      in
       (match Hashtbl.find_opt module_registry name with
        | Some v -> v
        | None ->
@@ -2114,7 +2136,7 @@ let lookup name env =
                when the impl was evaluated. *)
             let rec strip_lookup nm =
               match String.index_opt nm '.' with
-              | None -> eval_error "unbound variable: %s" name
+              | None -> own_module_lookup ()
               | Some i ->
                 let shorter = String.sub nm (i+1) (String.length nm - i - 1) in
                 match Hashtbl.find_opt module_registry shorter with

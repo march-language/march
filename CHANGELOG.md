@@ -273,6 +273,7 @@ git log is authoritative for exact commits.
 ### Fixed
 
 - **`march --jit` runs a program with a function named like an interface method.** A user `fn show(r : Result(a, String))` crashed the JIT with SIGSEGV, and a generic `fn show(x)` returned the wrong value. `--jit` now renames such functions as the native build does.
+- **A module-level `let` can use a sibling in the same module.** `let k = make(10)` beside `fn make` failed interpreted with "unbound variable: Cst.make", and `let inc2 = compose(inc, inc)` beside sibling `let`s was rejected with "Unknown module `Cst`".
 - **`Crypto.verify_password` accepts a stored hash whose digest is uppercase.** It compared the digest as lowercase hex, so a hash uppercased by another tool or a database collation never verified.
 - **`DateTime.parse` rejects input after the seconds field.** `"2024-01-15 10:30:45+05:00"` returned 10:30:45 UTC and dropped the offset; it is now an `Err`, like trailing input after a date.
 - **`DateTime.fixed_zone_hours` and `fixed_zone_hm` check the ±14 h range**, as `fixed_zone` does. `fixed_zone_hours(1000)` built `+1000:00`.

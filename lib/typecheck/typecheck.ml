@@ -3423,7 +3423,12 @@ let rec infer_expr env (e : Ast.expr) : ty =
              match split_qualified name.txt with
              | Some (q, member) when not (String.contains member '.') ->
                let prefix = q ^ "." in
-               not (StrMap.mem q env.types)
+               (* The module being checked is not registered yet: a sibling
+                  `let` named `Cst.inc` from inside `Cst` (module-level `let
+                  inc2 = compose(inc, inc)`) is not a misspelled module. *)
+               let cur = env.current_module in
+               not (cur = q || String.ends_with ~suffix:("." ^ q) cur)
+               && not (StrMap.mem q env.types)
                && not (StrMap.mem q env.records)
                && not (StrMap.mem q env.ty_aliases)
                && not (StrMap.mem q env.local_mods)
