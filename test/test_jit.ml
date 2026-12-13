@@ -1056,6 +1056,52 @@ let test_jit_file_atoms_clang () =
     check_jit_file_atoms ~label:"--jit atoms (clang backend)"
       (run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=clang" jit_file_atoms_src)
 
+(* A user fn named like an interface method (`show`) or a builtin (`not`).
+   --jit lowered the whole program the way it lowers a REPL fragment, without
+   renaming such fns, so the user's fn shared the method's TIR name and mono
+   sent the user's own `show(Ok(()))` to the `Show` impl for `Result`: a
+   SIGSEGV for `show(r : Result(a, String))`, and `1` instead of `mine` for a
+   generic `show`.  The stdlib's own `show`/`not` calls must still reach the
+   interface impl and the builtin. *)
+let jit_file_iface_name_src = {|
+mod J do
+  needs IO.Console
+  fn show(r : Result(a, String)) : String do
+    match r do
+    Ok(_) -> "allowed"
+    Err(e) -> e
+    end
+  end
+  fn not(b : Bool) : Bool do b end
+  fn main() do
+    println("own=" ++ show(Ok(())))
+    println("err=" ++ show(Err("no")))
+    println("list=" ++ to_string([Ok(1), Err("e")]))
+    println("not=" ++ to_string(not(true)))
+    println("none=" ++ to_string(Option.is_none(Some(1))))
+  end
+end
+|}
+
+let check_jit_file_iface_name ~label result =
+  check_jit_file ~label result
+    ["own=allowed"; "err=no"; "list=[Ok(1), Err(e)]"; "not=true"; "none=false"]
+
+let test_jit_file_iface_name_orc () =
+  if not (clang_available ()) then ()
+  else begin
+    let (out, code) =
+      run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=orc" jit_file_iface_name_src in
+    if contains ~needle:"libLLVM not found" out then ()
+    else check_jit_file_iface_name ~label:"--jit user show (ORC backend)" (out, code)
+  end
+
+let test_jit_file_iface_name_clang () =
+  if not (clang_available ()) then ()
+  else
+    check_jit_file_iface_name ~label:"--jit user show (clang backend)"
+      (run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=clang" jit_file_iface_name_src)
+
 (* An actor program must not be JIT-compiled yet: it falls back to the
    interpreter with a notice on stderr, and still produces the right answer.
    Pins BOTH halves — a silent fallback would be indistinguishable from
@@ -2263,6 +2309,10 @@ let () =
         test_jit_file_atoms_orc;
       Alcotest.test_case "march --jit names the program's atoms (clang JIT)" `Slow
         test_jit_file_atoms_clang;
+      Alcotest.test_case "march --jit runs a user fn named like an interface method (ORC JIT)" `Slow
+        test_jit_file_iface_name_orc;
+      Alcotest.test_case "march --jit runs a user fn named like an interface method (clang JIT)" `Slow
+        test_jit_file_iface_name_clang;
       Alcotest.test_case "march --jit falls back to the interpreter for actors"
         `Slow test_jit_file_actor_falls_back;
       Alcotest.test_case
