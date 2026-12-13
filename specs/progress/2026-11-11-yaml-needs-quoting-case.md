@@ -33,3 +33,14 @@ Expected: `k: "Yes"` and `Ok(YMap([("k", YStr("Yes"))]))`
 Actual (interpreted / compiled): `k: Yes  =>  Ok(YMap([("k", YBool(true))]))` / same
 
 Source: `needs_quoting` in stdlib/yaml.march.
+
+## Fixed 2026-12-12
+
+Fixed 2026-12-12 with the other three Yaml serializer todos by replacing the emitter (`value_to_yaml`) with
+`yaml_inline` / `yaml_block`: a nested sequence or map always goes one level under its key or dash, a map
+inside a sequence starts on the dash's line, and the top level has no leading newline. `needs_quoting` now
+asks `coerce_scalar` whether a bare string would come back as a string (so every spelling the parser knows is
+quoted), and also quotes a newline, CR, tab, a leading indicator (`-`, `?`, `'`, `&`, `*`, `!`, `|`, `>`,
+`%`, `@`, backtick, space) or a trailing space; `yaml_str_escape` gained `\r`. Tests: `test/stdlib/test_serializer_escaping.march`, "Yaml.to_string
+round trips". Not fixed: a map key that needs quotes still does not round trip, because `Yaml.parse` does not
+read quoted block-map keys (`specs/todos/2026-12-12-yaml-parse-quoted-block-keys.md`).

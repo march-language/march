@@ -16950,7 +16950,7 @@ let test_int_overflow_uncaught_panic () =
     edge rows are the largest in-range doubles each side (2^62 - 1024 and
     -2^62).  The Math and Json rows are the stdlib callers that round-trip
     through Int: they must keep returning NaN, infinities and 1e20 as Floats
-    rather than panic. *)
+    rather than panic (Json writes NaN as `null`, its JSON spelling). *)
 let test_float_to_int_range_panics () =
   let name = "march_float_to_int_range" in
   let src =
@@ -17022,7 +17022,7 @@ let test_float_to_int_range_panics () =
      float_floor: value out of Int range\n\
      3\n\
      1e+20\nnan\n-inf\n-2.\n\
-     1e+20\nnan\n42" in
+     1e+20\nnull\n42" in
   assert_compiled_interp_parity ~name ~src ~expected ();
   if Sys.command "command -v node >/dev/null 2>&1" <> 0 then
     print_endline "  SKIP: node not on PATH (JS Float -> Int range)"

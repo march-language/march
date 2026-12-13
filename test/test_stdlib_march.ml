@@ -601,6 +601,10 @@ let () =
       Alcotest.test_case "Regex, sort stability, Base64, DataFrame CSV/nulls/joins"
         `Quick (run_stdlib_test "test_text_data_fixes.march" "TestTextDataFixes");
     ]);
+    ("serializer escaping", [
+      Alcotest.test_case "Json, Logger, Channel, Presence, Toml, Msgpack, Yaml output reads back"
+        `Quick (run_stdlib_test "test_serializer_escaping.march" "TestSerializerEscaping");
+    ]);
     ("socket", [
       Alcotest.test_case "Socket module"
         `Quick (run_stdlib_test "test_socket.march" "TestSocket");

@@ -666,11 +666,28 @@ mod Logger do
     else body ++ " {" ++ fields_to_text(fs) ++ "}" end
   end
 
+  -- logfmt quoting: a backslash, `"`, newline, CR and tab are escaped, so a
+  -- value can neither close its quotes early nor start a second record.
+  pfn logfmt_quote(s) do
+    let s1 = String.replace_all(s, "\\", "\\\\")
+    let s2 = String.replace_all(s1, "\"", "\\\"")
+    let s3 = String.replace_all(s2, "\n", "\\n")
+    let s4 = String.replace_all(s3, "\r", "\\r")
+    "\"" ++ String.replace_all(s4, "\t", "\\t") ++ "\""
+  end
+
+  -- A value is written bare only when a reader would split it back out
+  -- unchanged: non-empty, and none of space, `=`, `"`, a backslash or a
+  -- control byte that logfmt_quote escapes.
+  pfn logfmt_needs_quotes(s) do
+    String.is_empty(s) || String.contains(s, " ") || String.contains(s, "=") ||
+    String.contains(s, "\"") || String.contains(s, "\\") ||
+    String.contains(s, "\n") || String.contains(s, "\r") || String.contains(s, "\t")
+  end
+
   pfn fields_to_logfmt(fs) do
     fn quote_if_needed(s) do
-      if String.contains(s, " ") || String.contains(s, "\"") do
-        "\"" ++ String.replace_all(s, "\"", "\\\"") ++ "\""
-      else s end
+      if logfmt_needs_quotes(s) do logfmt_quote(s) else s end
     end
     fn go(lst, acc) do
       match lst do
@@ -692,9 +709,11 @@ mod Logger do
   doc """
   logfmt-style formatter (Heroku / Grafana convention):
       level=info ts=1681400000000 msg="hello world" k=v
-  The message is always quoted (inner `"` escaped as `\"`); `src=` is
-  added when the source is non-empty; string field values are quoted only
-  when they contain a space or a `"`.
+  The message is always quoted; `src=` is added when the source is
+  non-empty; a string field value is quoted when it is empty or contains a
+  space, `=`, `"`, a backslash, a newline, a CR or a tab. Inside quotes a
+  backslash, `"`, newline, CR and tab are escaped (`\\`, `\"`, `\n`, `\r`,
+  `\t`), so every entry is one line.
 
   ## Examples
 
@@ -705,7 +724,7 @@ mod Logger do
     let header =
       "level=" ++ String.to_lowercase(level_to_string(entry_level(e))) ++
       " ts="    ++ int_to_string(entry_ts_ms(e)) ++
-      " msg="   ++ "\"" ++ String.replace_all(entry_message(e), "\"", "\\\"") ++ "\""
+      " msg="   ++ logfmt_quote(entry_message(e))
     let src = entry_source(e)
     let with_src = if String.is_empty(src) do header
                    else header ++ " src=" ++ src end
@@ -723,7 +742,7 @@ mod Logger do
     match v do
     LStr(s)   -> json_quote_string(s)
     LInt(n)   -> int_to_string(n)
-    LFloat(x) -> float_to_string(x)
+    LFloat(x) -> Json.number_to_string(x)
     LBool(b)  -> if b do "true" else "false" end
     LAtom(a)  -> json_quote_string(to_string(a))
     LNull     -> "null"
