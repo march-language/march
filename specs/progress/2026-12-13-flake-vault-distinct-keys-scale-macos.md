@@ -38,3 +38,14 @@ core is free for whatever else the machine runs, and skips with a message below 
 (fewer than 3 cores). The wall-clock assertion stays (`T * 0.9`); a fully serialised vault
 still reaches ratio T and fails it. On a loaded 4-core container: `T=3 ratio=2.03`, passed.
 The steward skill's flake table now says what each `@vault-scale` test asserts.
+
+## Third sighting, and rounds (2026-12-13)
+
+With a free core the 3-core macOS runner still failed once: `T=2 ratio=1.85` against `1.80`
+(PR #1503, commit 3fcda94), while `test_vault_write_scale` just before it counted no shared lock
+and printed a ratio of 4.33 at T=3: the runner itself is noisy. The reader stripe is picked by
+hashing `pthread_self()`, so which stripes the T threads share is random and there is no
+deterministic count to assert, as the write test does. The test now runs up to 3 measurement
+rounds and passes on the first whose medians meet the bound; the bound is unchanged. A real
+regression (5.6x-9.5x in the test's own history) fails every round. Checked: with the bound
+forced to 0.01 it fails all three rounds; unchanged, `T=3 ratio=1.12` passes.
