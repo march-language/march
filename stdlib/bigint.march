@@ -212,6 +212,34 @@ mod BigInt do
     (normalize(reverse(q_msb_first)), rem)
   end
 
+  -- Divide magnitude `a` by magnitude `b` (b non-zero, any number of limbs).
+  -- Returns (quotient, remainder), both normalized.  Schoolbook long
+  -- division: the dividend's limbs are taken most significant first, and
+  -- each quotient limb is the largest q in [0, base) with b * q <= the
+  -- running remainder, found by binary search (at most 14 single-limb
+  -- multiplications per limb).
+  pfn divmod_digits(a : List(Int), b : List(Int)) : (List(Int), List(Int)) do
+    fn find_q(cur : List(Int), lo : Int, hi : Int) : Int do
+      if lo >= hi do lo
+      else
+        let mid = (lo + hi + 1) / 2
+        if compare_digits(mul_digit(b, mid), cur) <= 0 do find_q(cur, mid, hi)
+        else find_q(cur, lo, mid - 1) end
+      end
+    end
+    fn go(xs : List(Int), rem : List(Int), acc : List(Int)) : (List(Int), List(Int)) do
+      match xs do
+      Nil -> (normalize(acc), rem)
+      Cons(x, rest) ->
+        let cur = normalize(Cons(x, rem))
+        let q = find_q(cur, 0, base() - 1)
+        let r = if q == 0 do cur else sub_digits(cur, mul_digit(b, q)) end
+        go(rest, r, Cons(q, acc))
+      end
+    end
+    go(reverse(a), Nil, Nil)
+  end
+
   -- ---- Length helper ----
 
   pfn length(xs : List(a)) : Int do
@@ -403,12 +431,7 @@ mod BigInt do
   doc """
   Divides a by b, truncating toward zero: `div(-17, 3) == -5`,
   `div(17, -3) == -5`, `div(-17, -3) == 5`. Panics if b is zero.
-
-  **Limitation:** only single-limb divisors (|b| < 10000, one base-10000
-  limb) are supported in the current implementation. Any larger divisor
-  panics with `BigInt.div: multi-limb divisor not yet supported` (a loud
-  failure, not a silent wrong result), so callers must guard against it
-  until long division lands. The dividend may be arbitrarily large.
+  Both a and b may be arbitrarily large.
 
   ## Examples
 
@@ -418,39 +441,36 @@ mod BigInt do
       "-5"
       march> BigInt.to_string(BigInt.div(BigInt.mul(BigInt.from_int(123456789), BigInt.from_int(987654321)), BigInt.from_int(9999)))
       "12194482559519"
+      march> BigInt.to_string(BigInt.div(BigInt.from_int(123456789012), BigInt.from_int(10000)))
+      "12345678"
   """
   fn div(a : BigInt, b : BigInt) : BigInt do
     match b do
     BigInt(_, Nil) -> panic("BigInt.div: division by zero")
-    BigInt(sb, db) -> do
+    BigInt(sb, db) ->
       match a do
-      BigInt(sa, da) -> do
-        -- Single-limb fast path: Knuth long division (TAOCP §4.3.1 Alg. D)
-        -- would be needed for the general case.  Not implemented yet.
-        match db do
-        Cons(d, Nil) -> do
-          let (q, _) = div_digit(da, d)
-          match q do
-          Nil -> BigInt(true, Nil)
-          _   -> BigInt(sa == sb, q)
+      BigInt(sa, da) ->
+        let q =
+          match db do
+          Cons(d, Nil) ->
+            let (q1, _) = div_digit(da, d)
+            q1
+          _ ->
+            let (qn, _) = divmod_digits(da, db)
+            qn
           end
-        end
-        _ ->
-          panic("BigInt.div: multi-limb divisor not yet supported (use |b| < 10^9)")
+        match q do
+        Nil -> BigInt(true, Nil)
+        _   -> BigInt(sa == sb, q)
         end
       end
-      end
-    end
     end
   end
 
   doc """
   Computes a mod b (truncated modulo: the result has the sign of a, or is
   zero). The identity `a == div(a, b) * b + mod_(a, b)` always holds.
-  Panics if b is zero.
-
-  **Limitation:** only single-limb divisors (|b| < 10000) are supported.
-  Any larger divisor panics with `BigInt.mod: multi-limb divisor not yet supported`.
+  Panics if b is zero. Both a and b may be arbitrarily large.
 
   ## Examples
 
@@ -460,25 +480,29 @@ mod BigInt do
       "-2"
       march> BigInt.to_string(BigInt.mod_(BigInt.from_int(17), BigInt.from_int(-3)))
       "2"
+      march> BigInt.to_string(BigInt.mod_(BigInt.from_int(123456789012), BigInt.from_int(123456)))
+      "48276"
   """
   fn mod_(a : BigInt, b : BigInt) : BigInt do
     match b do
     BigInt(_, Nil) -> panic("BigInt.mod: division by zero")
-    BigInt(sb, db) -> do
+    BigInt(_, db) ->
       match a do
-      BigInt(sa, da) -> do
-        match db do
-        Cons(d, Nil) -> do
-          let (_, r) = div_digit(da, d)
-          if r == 0 do BigInt(true, Nil)
-          else BigInt(sa, Cons(r, Nil)) end
-        end
-        _ ->
-          panic("BigInt.mod: multi-limb divisor not yet supported (use |b| < 10^9)")
+      BigInt(sa, da) ->
+        let r =
+          match db do
+          Cons(d, Nil) ->
+            let (_, r1) = div_digit(da, d)
+            if r1 == 0 do Nil else Cons(r1, Nil) end
+          _ ->
+            let (_, rn) = divmod_digits(da, db)
+            rn
+          end
+        match r do
+        Nil -> BigInt(true, Nil)
+        _   -> BigInt(sa, r)
         end
       end
-      end
-    end
     end
   end
 

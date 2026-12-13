@@ -25,3 +25,16 @@ Actual (interpreted / compiled): interpreted and compiled agree: `12346913`, the
 Source: `div`, `mod_` in `stdlib/bigint.march`. One fix direction: schoolbook long division over limbs; until then the message should say 10^4.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed (2026-12-13)
+
+`stdlib/bigint.march` has a private `divmod_digits(a, b)`: schoolbook long division over the
+base-10000 limbs, most significant first, each quotient limb found by binary search over
+`[0, 10000)` (`compare_digits(mul_digit(b, mid), cur)`). `div` and `mod_` use it for any
+divisor of two or more limbs and keep the single-limb `div_digit` fast path; the panic and
+the "Limitation" doc paragraphs are gone, and each doc has a multi-limb example.
+
+Checked against Python's integers on 67 cases (random dividends up to 40 digits, divisors up
+to 25 digits, both signs, plus edge cases such as `10^20 / 10^10` and `9999 / 10000`),
+interpreted and compiled. Tests: four new cases in `test/stdlib/test_bigint.march` (fail
+without the fix). Doctests: 46 run, 0 failed.

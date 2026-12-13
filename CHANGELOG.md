@@ -272,6 +272,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`BigInt.div` and `BigInt.mod_` accept any divisor.** A divisor of 10000 or more panicked
+  with "multi-limb divisor not yet supported" (and a message that named the wrong bound).
+  Both now do long division for divisors of any size.
 - **An entry-module `let` used only through another `let` compiles.** With
   `let names = …` and `let label = String.join(names, ",")`, a function that used only
   `label` failed with `clang failed`: `names` was not bound in it. A function now gets every
