@@ -4605,7 +4605,8 @@ by the parametricity checks. It must not be `@[trusted]`, `@[assume]` or an
 
 - The callee's declared return is a bare type variable `b`, and the annotated
   parameter's type is exactly `b`. The lambda must be written inline. A
-  `let`-bound lambda passed by name is not read.
+  `let`-bound lambda passed by name is not read as an invariant; its
+  annotation is checked at the pass site, as a named function's is.
 - The annotation refines the value itself, not a container's elements. An
   annotation on a list accumulator's elements stays as it was: not checked,
   not assumed.

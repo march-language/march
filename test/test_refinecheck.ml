@@ -16687,20 +16687,32 @@ let set_suite =
     (* ── Review fixes, 2026-09-14 ─────────────────────────────────────────── *)
     gated "REGRESSION: a record parameter beside a promise that does not load is not a definite violation" (fun () ->
         (* The record parameter turns on [check_post]'s "a SAT model is a
-           definite violation" fast path.  `f2`'s list promise does not
+           definite violation" fast path.  `f2`'s list promise did not
            translate (its `len` conjunct), so the model `elts(xs) = {}` is an
-           input the signature forbids: it used to be REPORTED.  `il` is the
-           same hole without sets (`len(xs)` unpinned), reported before set
-           refinements existed.  Both must now skip; `g2` (promise loads) must
-           still prove and `lb` (a literal that really lacks 1) must still be
-           reported, so the fast path is narrowed, not removed. *)
-        Alcotest.(check (triple int int int)) "ledger" (1, 1, 2)
+           input the signature forbids: it used to be REPORTED, then (the
+           fast path narrowed to a complete scope) skipped.  `il` is the
+           same hole without sets (`len(xs)` unpinned).  Since 2026-12-13 a
+           list parameter's `len` promise LOADS ([Refine_post.scope_facts]),
+           so both are proved, which is the truth; `g2` still proves and
+           `lb` (a literal that really lacks 1) is still reported.  The
+           fast-path rule itself is pinned by the promise that still does
+           not load, just below. *)
+        Alcotest.(check (triple int int int)) "ledger" (3, 1, 0)
           (ledger_counts3
              (m "  type Rec = { n : Int }\n\
                 \  fn f2(r : {v : Rec | v.n > 0}, xs : {List(Int) | len(_) > 0 && member(1, elts(_))}) : {List(Int) | member(1, elts(_))} do xs end\n\
                 \  fn il(r : {v : Rec | v.n > 0}, xs : {List(Int) | len(_) > 0}) : {Int | _ < len(xs)} do 0 end\n\
                 \  fn g2(r : {v : Rec | v.n > 0}, xs : {List(Int) | member(1, elts(_))}) : {List(Int) | member(1, elts(_))} do xs end\n\
                 \  fn lb(r : {v : Rec | v.n > 0}) : {List(Int) | member(1, elts(_))} do [3] end")));
+
+    gated "REGRESSION: a promise that still does not load keeps the model from being a definite violation" (fun () ->
+        (* `member(k, elts(_))` with a sibling `k`: a set measure beside a
+           free name drops whole ([scope_facts]), so the scope is incomplete
+           and `elts(xs) = {}` must not be reported. *)
+        Alcotest.(check (triple int int int)) "ledger" (0, 0, 1)
+          (ledger_counts3
+             (m "  type Rec = { n : Int }\n\
+                \  fn f3(r : {v : Rec | v.n > 0}, k : Int, xs : {List(Int) | member(k, elts(_))}) : {List(Int) | member(k, elts(_))} do xs end")));
 
     gated "REGRESSION: a parameter named `empty` is a variable; `empty` is the empty set only in a set position" (fun () ->
         (* With `empty` reserved outright, the guard `empty > 0` was dropped and
@@ -20691,9 +20703,13 @@ let fold_invariants_4_suite =
                  \  fn go(n : Int) : Int do\n\
                  \    let s = iter1(n, 1, fn (k : {Int | _ > 0}) -> k + 1)\n    need_pos(s)\n  end\n")));
 
-    case "a let-bound lambda is not read" (fun () ->
-        (* Only an inline lambda argument is the call's own.  Unchanged. *)
-        Alcotest.check t3 "s not proved" (0, 0, 1)
+    case "a let-bound lambda is not read as an invariant" (fun () ->
+        (* Only an inline lambda argument is the call's own, so `s` is not
+           proved.  Since 2026-12-13 a NAMED callable of several parameters
+           is obliged at the pass site as a named function is: the
+           annotation is reported there (one violation) instead of being
+           silently inert. *)
+        Alcotest.check t3 "s not proved; the pass of f is a violation" (0, 1, 1)
           (l3
              (go_ys
                 "    let f = fn (acc : {Int | _ > 0}, _x) -> acc + 1\n\
@@ -29416,7 +29432,12 @@ let gap_lend_conjuncts_suite =
             (m (dr ^ "  fn u1(xs : List(Int)) : Int do need_len_eq(xs, cp(xs)) end\n\
                      \  fn u2(xs : List(Int)) : Int do need_sub(xs, cp(xs)) end\n"))
         in
-        gap_not_proved "cp" (gap_at "cp" obs);
+        (* `cp`'s `Nil -> Nil` tail proves on its own since the arm's
+           `len(xs) == 0` reached the return check (2026-12-13); the `Cons`
+           tail does not, so the post as a whole is still unproved. *)
+        Alcotest.(check bool) "cp: has obligations" true (gap_at "cp" obs <> []);
+        Alcotest.(check bool) "cp: not every tail proved" false
+          (List.for_all (fun v -> v = ("proved", "")) (gap_at "cp" obs));
         gap_not_proved "need_len_eq" (gap_at "need_len_eq" obs);
         (* The whole post is unproved, so not even the true `elts` half is lent. *)
         gap_not_proved "need_sub" (gap_at "need_sub" obs));
