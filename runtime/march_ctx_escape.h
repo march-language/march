@@ -68,6 +68,11 @@
  * would be the wrong way to fail. */
 size_t march_ctx_escape(int escaper_id, const char *src, size_t len, char *out);
 
+/* Nonzero when a whole-URL hole's value may be used as is (escaped as an
+ * attribute): its scheme, if any, is on the allowlist.  MARCH_ESC_URL_WHOLE
+ * is exactly this check followed by the attribute escape. */
+int march_url_whole_allowed(const char *src, size_t len);
+
 /* The HTML and attribute escapers (ids MARCH_ESC_HTML / MARCH_ESC_ATTR), split
  * into their two passes so a caller can size a whole template before writing
  * it. [attr] is 0 for element content, 1 for an attribute value (which also

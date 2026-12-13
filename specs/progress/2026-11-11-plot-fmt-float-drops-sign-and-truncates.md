@@ -20,3 +20,7 @@ Actual (interpreted / compiled): labels `-1.0, 0.50, 0.0, 0.50, 1.0`, font-size 
 Source: `fmt_float` and `fmt_scaled` in `stdlib/plot.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+`fmt_float` rounds half away from zero before truncating, and `fmt_scaled` formats the magnitude and prefixes `-`, so `-0.5` prints `-0.50` (it printed `0.50`). Labels keep two fraction digits as before. Test: test/stdlib/test_distributed_misc_fixes.march ("tick labels keep their sign").

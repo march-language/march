@@ -1372,6 +1372,33 @@ let cap_cmd =
 (* ------------------------------------------------------------- forge audit *)
 
 let audit_cmd =
+  let release =
+    Arg.(value & opt (some string) None & info ["release"] ~docv:"PACKAGE@VERSION"
+           ~doc:"Inspect a published registry release.")
+  in
+  let against =
+    Arg.(value & opt (some string) None & info ["against"] ~docv:"VERSION"
+           ~doc:"Compare the release with another published version of the same package.")
+  in
+  let verify_download =
+    Arg.(value & flag & info ["verify-download"]
+           ~doc:"Check each downloaded release tarball against the registry SHA-256.")
+  in
+  let code_diff =
+    Arg.(value & flag & info ["code-diff"]
+           ~doc:"Include a plain unified source diff. Requires --against and verifies both downloads.")
+  in
+  let json =
+    Arg.(value & flag & info ["json"] ~doc:"Emit a machine-readable release audit.")
+  in
+  let registry =
+    Arg.(value & opt (some string) None & info ["registry"] ~docv:"URL"
+           ~doc:"Registry URL for release audits. Defaults to FORGE_REGISTRY or https://forgepm.org.")
+  in
+  let insecure =
+    Arg.(value & flag & info ["insecure"]
+           ~doc:"Allow an HTTP registry for a release audit.")
+  in
   let record =
     Arg.(value & flag &
          info ["record"]
@@ -1416,20 +1443,31 @@ let audit_cmd =
            ~doc:"With $(b,--laws): also list the small edits to each covered \
                  function's body that every law covering it still accepts.")
   in
-  let run r inferred allow_unanalyzable laws strength =
+  let run r inferred allow_unanalyzable laws strength release against verify_download code_diff json registry insecure =
     let result =
-      match Cmd_audit.laws_flags ~laws ~strength with
-      | Error e -> Error e
-      | Ok () ->
-        if laws then Cmd_audit.run_laws ~strength ()
-        else Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
+      match release with
+      | Some _ when r || inferred || allow_unanalyzable || laws || strength ->
+          Error "--release cannot be combined with local capability or law audit options"
+      | Some spec ->
+          let registry = Option.value ~default:(Registry_query.registry_base_url ()) registry in
+          Result.map (fun () -> 0)
+            (Cmd_audit_release.run ~spec ~against ~registry ~insecure ~verify_download ~with_diff:code_diff ~json)
+      | None when Option.is_some against || verify_download || code_diff || json
+                   || Option.is_some registry || insecure ->
+          Error "release audit options require --release PACKAGE@VERSION"
+      | None ->
+          match Cmd_audit.laws_flags ~laws ~strength with
+          | Error e -> Error e
+          | Ok () ->
+            if laws then Cmd_audit.run_laws ~strength ()
+            else Cmd_audit.run ~record_mode:r ~inferred ~allow_unanalyzable ()
     in
     match result with
     | Ok code -> exit code
     | Error m -> Printf.eprintf "error: %s\n%!" m; exit 1
   in
   Cmd.v (Cmd.info "audit"
-           ~doc:"Diff dependency capabilities against the recorded baseline"
+           ~doc:"Audit dependency capabilities or inspect a published release"
            ~man:[
              `S Manpage.s_description;
              `P "Every March package declares the capabilities it needs, and the \
@@ -1459,6 +1497,9 @@ let audit_cmd =
              `S "TYPICAL USE";
              `P "forge audit --record   # accept the current set, commit forge.caps.lock";
              `P "forge audit            # in CI: fail if a dependency gained authority";
+             `S "PUBLISHED RELEASES";
+             `P "forge audit --release example@1.2.0 --against 1.1.0 --code-diff";
+             `P "Release audits report declared and publisher-inferred authority, where available, and check changes in dependency requirements. They can run outside a project and never execute package code. Code diffs compare the verified published source archives.";
              `S "LAW COVERAGE";
              `P "$(b,forge audit --laws) lists, for each of the package's own \
                  source files, its pure functions by whether an admitted \
@@ -1466,7 +1507,8 @@ let audit_cmd =
                  worth writing laws for. $(b,--strength) adds, for each \
                  covered function, the body edits its laws still accept.";
            ])
-    Term.(const run $ record $ inferred $ allow_unanalyzable $ laws $ strength)
+    Term.(const run $ record $ inferred $ allow_unanalyzable $ laws $ strength
+          $ release $ against $ verify_download $ code_diff $ json $ registry $ insecure)
 
 (* --------------------------------------------------------- forge ffi -------- *)
 

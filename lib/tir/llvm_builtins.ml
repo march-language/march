@@ -188,6 +188,13 @@ let builtins : builtin list = [
     in_is_builtin = false; declare_sig = Some "declare ptr  @march_iolist_to_string(ptr %iol)" };
   { march_name = "html_render"; c_name = Some "march_html_render"; ret_ty = Some (Tir.TCon ("IOList", []));
     in_is_builtin = false; declare_sig = Some "declare ptr  @march_html_render(i64 %n, ptr %kinds, ptr %vals)" };
+  (* The ~H render buffer (Html_dps): a handle passed as an Int. *)
+  { march_name = "hb_new"; c_name = Some "march_hb_new"; ret_ty = Some Tir.TInt;
+    in_is_builtin = false; declare_sig = Some "declare i64  @march_hb_new()" };
+  { march_name = "hb_render"; c_name = Some "march_hb_render"; ret_ty = Some Tir.TUnit;
+    in_is_builtin = false; declare_sig = Some "declare void @march_hb_render(i64 %hb, i64 %n, ptr %kinds, ptr %vals)" };
+  { march_name = "hb_finish"; c_name = Some "march_hb_finish"; ret_ty = Some (Tir.TCon ("IOList", []));
+    in_is_builtin = false; declare_sig = Some "declare ptr  @march_hb_finish(i64 %hb)" };
   { march_name = "record_keys"; c_name = Some "march_record_keys"; ret_ty = Some (Tir.TCon ("List", [Tir.TString]));
     in_is_builtin = false; declare_sig = Some "declare ptr  @march_record_keys(ptr %rec)" };
   { march_name = "record_values"; c_name = Some "march_record_values"; ret_ty = Some (Tir.TCon ("List", [Tir.TVar "_"]));
@@ -1674,6 +1681,9 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PDeclare "march_html_escape_ctx_dyn";
   PDeclare "march_html_hole_dyn";
   PDeclare "march_html_render";
+  PDeclare "march_hb_new";
+  PDeclare "march_hb_render";
+  PDeclare "march_hb_finish";
   PDeclare "march_iolist_to_string";
   PDeclare "march_iolist_leaf";
   PDeclare "march_value_to_string_repr";

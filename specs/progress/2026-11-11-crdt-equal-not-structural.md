@@ -34,3 +34,7 @@ Actual (interpreted / compiled): `true` in both cases (interpreted).
 Source: `ORSet.equal` and `PNCounter.equal` in `stdlib/crdt.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+`ORSet.equal` compares tombstones, keys and each key's tag set; `PNCounter.equal` compares per-actor counts (an absent slot counts as 0). Tests: test/stdlib/test_distributed_misc_fixes.march ("ORSet.equal compares contents …", "PNCounter.equal compares per-actor counts").

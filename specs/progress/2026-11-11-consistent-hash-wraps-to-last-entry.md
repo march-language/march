@@ -35,3 +35,7 @@ Actual (interpreted / compiled): `Some(a)` (the highest position) / the same.
 Source: `successor`, stdlib/consistent_hash.march. The fix is to remember the head of the ring and return it when the walk falls off the end.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+`get` takes the first position at or above the key's hash and, past the highest, wraps to the FIRST (lowest) entry; `successor` is now just that search. Test: test/stdlib/test_distributed_misc_fixes.march ("a key past the highest position wraps to the lowest").

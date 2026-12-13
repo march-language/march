@@ -32,11 +32,11 @@ let read_whole path =
   with Sys_error _ -> ""
 
 (** Run [prog] with [args]/[env], killing its process group on [timeout]. *)
-let run_with_timeout ~timeout ~prog ~args ~env =
+let run_with_timeout ?(stdout = Unix.stdout) ~timeout ~prog ~args ~env () =
   let pid = Unix.fork () in
   if pid = 0 then begin
     (try ignore (Unix.setsid ()) with Unix.Unix_error _ -> ());
-    (try Unix.execve prog (Array.of_list (prog :: args)) env
+    (try Unix.dup2 stdout Unix.stdout; Unix.execve prog (Array.of_list (prog :: args)) env
      with _ -> exit 127)
   end;
   let deadline = Unix.gettimeofday () +. timeout in
@@ -69,7 +69,7 @@ let registry_remedy =
     to talk to the registry, so under offline mode reaching this point is
     already a bug, and refusing here keeps an offline `forge outdated` / `forge
     add` from spending minutes in a `march --compile` before failing. *)
-let compile_client () =
+let compile_client ?(quiet = false) () =
   match Net_gate.permit ~what:"query the package registry" ~remedy:registry_remedy with
   | Error e -> Error e
   | Ok () ->
@@ -94,28 +94,34 @@ let compile_client () =
       toolchain_pfx stdlib_pfx (Filename.quote march)
       (Filename.quote out) (Filename.quote tmp_src) in
   let env = Unix.environment () in
-  let res = run_with_timeout ~timeout:180.0 ~prog:"/bin/sh" ~args:["-c"; cmd] ~env in
+  let stdout = if quiet then Unix.stderr else Unix.stdout in
+  let res = run_with_timeout ~stdout ~timeout:180.0 ~prog:"/bin/sh" ~args:["-c"; cmd] ~env () in
   (try Sys.remove tmp_src with Sys_error _ -> ());
   match res with
   | `Exited 0 when Sys.file_exists out ->
     (try Unix.chmod out 0o755 with Unix.Unix_error _ -> ());
     Ok out
-  | `Timeout -> Error "registry client compilation timed out"
-  | _ -> Error "registry client failed to compile"
+  | failure ->
+    (try Sys.remove out with Sys_error _ -> ());
+    Error (if failure = `Timeout then "registry client compilation timed out"
+           else "registry client failed to compile")
 
 (** Fetch [url] to [out] by running the compiled client [binary]. *)
-let fetch ~binary ~url ~out =
+let fetch_with_stdout ~stdout ~binary ~url ~out =
   match Net_gate.permit ~what:("fetch " ^ url) ~remedy:registry_remedy with
   | Error e -> Error e
   | Ok () ->
   let env = Registry_client.fetch_env ~url ~out in
-  match run_with_timeout ~timeout:30.0 ~prog:binary ~args:[] ~env with
+  match run_with_timeout ~stdout ~timeout:30.0 ~prog:binary ~args:[] ~env () with
   | `Exited 0 -> Ok ()
   | `Exited 4 -> Error (Printf.sprintf "registry returned HTTP 4xx for %s" url)
   | `Exited 3 -> Error (Printf.sprintf "transport error fetching %s" url)
   | `Exited n -> Error (Printf.sprintf "fetch of %s failed (exit %d)" url n)
   | `Signaled n -> Error (Printf.sprintf "fetch of %s killed by signal %d" url n)
   | `Timeout -> Error (Printf.sprintf "fetch of %s timed out" url)
+
+let fetch ~binary ~url ~out =
+  fetch_with_stdout ~stdout:Unix.stdout ~binary ~url ~out
 
 (** Extract a top-level string value for [key] from flat registry JSON. *)
 let json_str_after body key =
