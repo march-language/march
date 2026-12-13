@@ -30,3 +30,13 @@ end
 
 Fix direction: close `needed` over the lets each needed initialiser mentions, keeping
 declaration order.
+
+## Fixed (2026-12-13)
+
+`Lower.lower_module` (`lib/tir/lower.ml`, the top-level let injection) now closes each
+function's `needed` lets over their initialisers: walking from the last let back, a let is
+folded in when the body names it OR the initialiser of a let already folded in names it.
+Declaration order is kept, and a function that names no let is unchanged. The repro prints
+`12` interpreted and compiled. Test: `string_literal_codegen` "compiled entry let reached
+through another let is bound" in `test/test_codegen.ml` (fails with `clang failed` without the
+fix). TIR snapshots unchanged.

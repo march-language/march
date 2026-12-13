@@ -272,6 +272,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **An entry-module `let` used only through another `let` compiles.** With
+  `let names = …` and `let label = String.join(names, ",")`, a function that used only
+  `label` failed with `clang failed`: `names` was not bound in it. A function now gets every
+  earlier `let` its lets' initialisers need.
 - **`march --jit` runs a program with a function named like an interface method.** A user `fn show(r : Result(a, String))` crashed the JIT with SIGSEGV, and a generic `fn show(x)` returned the wrong value. `--jit` now renames such functions as the native build does.
 - **A module-level `let` can use a sibling in the same module.** `let k = make(10)` beside `fn make` failed interpreted with "unbound variable: Cst.make", and `let inc2 = compose(inc, inc)` beside sibling `let`s was rejected with "Unknown module `Cst`".
 - **`Crypto.verify_password` accepts a stored hash whose digest is uppercase.** It compared the digest as lowercase hex, so a hash uppercased by another tool or a database collation never verified.
