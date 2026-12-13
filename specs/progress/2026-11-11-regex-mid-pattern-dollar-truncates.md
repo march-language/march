@@ -23,3 +23,10 @@ Expected: `false` for both (or a compile error for the second)
 Actual (interpreted / compiled): `true`, `false`, `Some(a)`, `true` / same
 
 Source: `parse_items` in stdlib/regex.march.
+
+## Fixed 2026-12-12
+
+`parse_items` takes `$` as the end anchor only when it is the pattern's last byte; anywhere else the pattern is
+invalid (`Err` naming `\\$` as the literal spelling), so `matches` returns `false`, `find` `None`, and `replace_all` /
+`split` leave the input alone, as for any invalid pattern. Nothing in the stdlib or the tests used a mid-pattern `$`.
+Tests: `test/stdlib/test_text_data_fixes.march`, "Regex `$` is an anchor only at the end".

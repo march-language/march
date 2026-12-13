@@ -30,3 +30,12 @@ Actual (interpreted / compiled): `IntVal(0)` (interpreted).
 Source: `builder_push_widen` in `stdlib/dataframe.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+The builders still store a placeholder for a null, but their callers now record which rows were null:
+`from_rows_widen` keeps one null flag list per column while it folds the rows, `values_to_column` computes it from its
+values, and `mask_nulls` turns a column with any null into its nullable variant (`NullableIntCol` and so on). So an
+empty CSV cell, a JSON `null`, and a `NullVal` from `with_column`, `group_by`, joins, `pivot` or `melt` read back as
+`NullVal`. Docs of `builder_push_widen`, `from_rows_widen`, `values_to_column`, `from_csv_string`, `from_json_string`,
+`with_column` and `inner_join` updated. Tests: `test/stdlib/test_text_data_fixes.march`, "DataFrame nulls".

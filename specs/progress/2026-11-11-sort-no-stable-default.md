@@ -27,3 +27,18 @@ Actual (interpreted / compiled): `Enum.sort_by` returns ties out of input order 
 Source: `sort`, `sort_small_by` (`cmp_swap` networks), `insert_sorted`, `merge_sorted`, `extend_run` in `stdlib/sort.march`. One fix direction: make every step take the left element on a tie under one documented comparator convention.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+Every merge and insertion step now moves a later element ahead of an earlier one only when it is strictly before it
+(`strictly_before`: `cmp(later)(earlier)` and not the reverse), which is the same test for `<` and `<=`. That makes
+`merge_sorted` (mergesort, timsort's merges), `insert_sorted` (insertion sort, timsort's run extension) and so
+`mergesort_by`, `insertion_sort_by`, `timsort_by` stable under either convention. `Sort.sort` (and `Enum.sort_by`) no
+longer uses the comparison networks, which cannot be stable: below 64 elements it is insertion sort, from 64 up timsort.
+`List.sort_by`'s merge got the same rule, which also makes `DataFrame.sort_by` (it sorts with a strict `< 0` comparator)
+keep tied rows in input order. `sort_small_by`, `introsort_by` and `heapsort_by` stay unstable and say so.
+
+A tie now costs two comparator calls instead of one. Compiled `--opt 2` benchmarks under load (5 interleaved runs,
+minimums): mergesort 36 vs 38 ms, timsort 37 vs 39, sort_small_batched 60 vs 62, sort_nearly_sorted 37 vs 37; the
+`List.sort_by` rows of `array_sort` within noise except all-equal input, 231 vs 250 ms. Checked over sizes 2 to 1000
+and both conventions: 0 unstable results, against 2,500 of 4,320 before. Tests: `test/stdlib/test_text_data_fixes.march`, "Sort stability".

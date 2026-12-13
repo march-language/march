@@ -675,15 +675,17 @@ mod Regex do
     else (QOne, i) end end end
   end
 
-  -- Parse all items from the pattern, stopping at end or '$'.
+  -- Parse all items from the pattern, stopping at end or a final '$'.
   -- Returns Ok((items, anchor_end, next_i)) or Err(message).
   pfn parse_items(pattern, i, acc) do
     let b = string_byte_at(pattern, i)
     if b < 0 do Ok((rev(acc, Nil), false, i))
     else if b == 36 do
-      -- '$' anchors the end.  A '$' in the middle of the pattern is
-      -- treated the same way (simplification): parsing simply stops here.
-      Ok((rev(acc, Nil), true, i + 1))
+      -- '$' anchors the end only as the pattern's last byte. Anywhere else
+      -- it is an error rather than an anchor that silently drops the rest
+      -- of the pattern; `\$` matches a literal dollar sign.
+      if string_byte_at(pattern, i + 1) < 0 do Ok((rev(acc, Nil), true, i + 1))
+      else Err("'$' is only an anchor at the end of the pattern; write \\$ for a literal '$'") end
     else do
       match parse_atom(pattern, i) do
       Err(e) -> Err(e)
@@ -735,11 +737,31 @@ mod Regex do
     { case_insensitive: false, multiline: false }
   end
 
+  -- Lowercase a pattern except for the class escapes `\D`, `\W`, `\S`,
+  -- whose case is their meaning (lowercasing would turn them into `\d`,
+  -- `\w`, `\s`). Every other byte, escaped or not, is folded.
+  pfn fold_pattern(pattern : String) : String do
+    let n = string_byte_length(pattern)
+    fn go(i, start, acc) do
+      if i >= n do
+        string_join(rev(Cons(string_to_lowercase(string_slice(pattern, start, n - start)), acc), Nil), "")
+      else if string_byte_at(pattern, i) == 92 && i + 1 < n do do
+        let e = string_byte_at(pattern, i + 1)
+        if e == 68 || e == 87 || e == 83 do
+          let folded = string_to_lowercase(string_slice(pattern, start, i - start))
+          go(i + 2, i + 2, Cons(string_slice(pattern, i, 2), Cons(folded, acc)))
+        else go(i + 2, start, acc) end
+      end
+      else go(i + 1, start, acc) end end
+    end
+    go(0, 0, Nil)
+  end
+
   -- Apply the case-insensitive transform to both pattern and input.
   -- ASCII-only fold: non-ASCII bytes pass through unchanged.
   pfn fold_case(opts : RegexOpts, pattern : String, string : String) : (String, String) do
     if opts.case_insensitive do
-      (string_to_lowercase(pattern), string_to_lowercase(string))
+      (fold_pattern(pattern), string_to_lowercase(string))
     else
       (pattern, string)
     end
@@ -764,9 +786,9 @@ mod Regex do
   doc """
   Like `matches`, but accepts a `RegexOpts` record for per-call flags.
 
-  `case_insensitive` lowercases the whole pattern and input (ASCII only)
-  before matching, so the uppercase escapes `\D`, `\W`, `\S` are folded to
-  `\d`, `\w`, `\s` and change meaning. `multiline` currently has no effect.
+  `case_insensitive` lowercases the pattern and input (ASCII only) before
+  matching; the negated class escapes `\D`, `\W`, `\S` keep their meaning.
+  `multiline` currently has no effect.
 
       march> Regex.matches_opts("HELLO", "hello world", { case_insensitive: true, multiline: false })
       true
@@ -946,8 +968,8 @@ mod Regex do
   Replace all non-overlapping matches of `pattern` in `string` with `replacement`.
   Returns the resulting string; `string` unchanged when nothing matches or
   the pattern is invalid. `replacement` is literal (no group references).
-  A pattern that matches the empty string (e.g. `x*`) skips one input byte
-  after each empty match, and that byte is dropped from the result.
+  A pattern that matches the empty string (e.g. `x*`) inserts `replacement`
+  at each empty match and keeps every input byte.
 
       march> Regex.replace_all("\\d", "X", "a1b2c3")
       "aXbXcX"
@@ -955,31 +977,31 @@ mod Regex do
       "a b c"
       march> Regex.replace_all("z", "X", "abc")
       "abc"
+      march> Regex.replace_all("x*", "-", "abc")
+      "-a-b-c-"
   """
   fn replace_all(pattern, replacement, string) do
     match compile(pattern) do
     Err(_) -> string
     Ok(rpat) -> do
       let slen = string_byte_length(string)
-      fn go(pos, acc_parts) do
-        if pos > slen do
-          let parts = rev(acc_parts, Nil)
-          string_join(parts, "")
-        else match find_match_linear(rpat, string, slen, pos) do
-          None -> do
-            let tail = string_slice(string, pos, slen - pos)
-            let parts = rev(Cons(tail, acc_parts), Nil)
-            string_join(parts, "")
-          end
-          Some((s, e)) -> do
-            let before = string_slice(string, pos, s - pos)
-            let next = if e > s do e else s + 1 end
-            go(next, Cons(replacement, Cons(before, acc_parts)))
-          end
-          end
+      -- `start` is where the next unreplaced segment begins, `search` where
+      -- to look for the next match. They differ only after an empty match,
+      -- which must not match again at the same place.
+      fn go(start, search, acc_parts) do
+        let found = if search > slen do None else find_match_linear(rpat, string, slen, search) end
+        match found do
+        None -> do
+          let tail = string_slice(string, start, slen - start)
+          string_join(rev(Cons(tail, acc_parts), Nil), "")
+        end
+        Some((s, e)) -> do
+          let before = string_slice(string, start, s - start)
+          go(e, next_search(string, slen, s, e), Cons(replacement, Cons(before, acc_parts)))
+        end
         end
       end
-      go(0, Nil)
+      go(0, 0, Nil)
     end
     end
   end
@@ -988,8 +1010,8 @@ mod Regex do
   Split `string` on matches of `pattern`.
   Returns the list of substrings between matches, including empty strings
   for adjacent or leading/trailing matches; `[string]` when nothing matches
-  or the pattern is invalid. As with `replace_all`, a pattern that matches
-  the empty string drops the byte after each empty match.
+  or the pattern is invalid. A pattern that matches the empty string splits
+  between every character, with an empty string at each end.
 
       march> Regex.split("\\s+", "hello   world  foo")
       ["hello", "world", "foo"]
@@ -999,30 +1021,45 @@ mod Regex do
       ["", "a", "", "b"]
       march> Regex.split(";", "abc")
       ["abc"]
+      march> Regex.split("x*", "abc")
+      ["", "a", "b", "c", ""]
   """
   fn split(pattern, string) do
     match compile(pattern) do
     Err(_) -> Cons(string, Nil)
     Ok(rpat) -> do
       let slen = string_byte_length(string)
-      fn go(pos, acc) do
-        if pos > slen do rev(acc, Nil)
-        else match find_match_linear(rpat, string, slen, pos) do
-          None -> do
-            let tail = string_slice(string, pos, slen - pos)
-            rev(Cons(tail, acc), Nil)
-          end
-          Some((s, e)) -> do
-            let segment = string_slice(string, pos, s - pos)
-            let next = if e > s do e else s + 1 end
-            go(next, Cons(segment, acc))
-          end
-          end
+      -- `start` and `search` as in `replace_all`.
+      fn go(start, search, acc) do
+        let found = if search > slen do None else find_match_linear(rpat, string, slen, search) end
+        match found do
+        None -> do
+          let tail = string_slice(string, start, slen - start)
+          rev(Cons(tail, acc), Nil)
+        end
+        Some((s, e)) -> do
+          let segment = string_slice(string, start, s - start)
+          go(e, next_search(string, slen, s, e), Cons(segment, acc))
+        end
         end
       end
-      go(0, Nil)
+      go(0, 0, Nil)
     end
     end
+  end
+
+  -- Where to look for the next match after the match `[s, e)`: its end, or,
+  -- after an empty match, one whole UTF-8 character further on, so the loop
+  -- advances without matching between the bytes of one character.
+  pfn next_search(string, slen, s, e) do
+    if e > s do e
+    else if s >= slen do slen + 1
+    else do
+      let b = string_byte_at(string, s)
+      let w = if b < 128 do 1 else if b < 224 do 2 else if b < 240 do 3 else 4 end end end
+      if s + w > slen do slen else s + w end
+    end
+    end end
   end
 
 end

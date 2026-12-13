@@ -405,6 +405,10 @@ mod Bytes do
       let v0 = b64_val(c0)
       let v1 = b64_val(c1)
       if v0 < 0 || v1 < 0 do Err("invalid base64 character")
+      else if (c2 == 61 || c3 == 61) && i + 4 < n do
+        -- A padded group ends the input: anything after it is an error, not
+        -- silently dropped.
+        Err("invalid base64: padding before the last group")
       else if c2 == 61 && c3 == 61 do
         Ok(Bytes(string_from_chars(rev(Cons(byte_to_char((v0 * 4 + v1 / 16) % 256), acc), Nil))))
       else if c3 == 61 do do
@@ -430,16 +434,15 @@ mod Bytes do
         end
         end
       end
-      end end end
+      end end end end
     end
     end
   end
 
   doc """
   Decode a padded standard Base64 string to Bytes. Returns `Err` if the
-  length is not a multiple of 4 or a character is outside the Base64
-  alphabet. Decoding stops at the first padded group, so anything after
-  it is ignored.
+  length is not a multiple of 4, a character is outside the Base64
+  alphabet, or a padded group (`=`) is followed by more input.
 
   ## Examples
 
@@ -449,6 +452,8 @@ mod Bytes do
       Err("invalid base64: length must be a multiple of 4")
       march> Bytes.decode_base64("T!Fu")
       Err("invalid base64 character")
+      march> Bytes.decode_base64("TQ==TWFu")
+      Err("invalid base64: padding before the last group")
   """
   fn decode_base64(s) do
     let n = string_byte_length(s)

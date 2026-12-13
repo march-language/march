@@ -781,9 +781,9 @@ mod List do
   Sorts by a comparator function: `cmp(a, b)` returns true when `a` may come
   before `b`. Uses bottom-up merge sort, O(n log n).
 
-  Stable only with a non-strict comparator (`<=`): on a tie the merge takes
-  the left element only when `cmp(left, right)` is true, so with a strict
-  `<` equal elements can come out reordered.
+  Stable with a strict (`<`) or a non-strict (`<=`) comparator: the merge
+  takes a right-hand element first only when it is strictly before the left
+  one, so equal elements keep their input order.
 
   ## Examples
 
@@ -797,6 +797,9 @@ mod List do
       [3, 2, 1]
 
       march> List.sort_by([(1, "a"), (0, "z"), (1, "b")], fn (p, q) -> Tuple.first(p) <= Tuple.first(q))
+      [(0, "z"), (1, "a"), (1, "b")]
+
+      march> List.sort_by([(1, "a"), (0, "z"), (1, "b")], fn (p, q) -> Tuple.first(p) < Tuple.first(q))
       [(0, "z"), (1, "a"), (1, "b")]
   """
   fn sort_by(xs : List(a), cmp : a -> a -> Bool needs c) : List(a) needs c do
@@ -814,8 +817,10 @@ mod List do
           match r do
           Nil -> rev_onto(acc, l)
           Cons(y, yl) ->
-            if cmp(x, y) do go(xl, r, Cons(x, acc))
-            else go(l, yl, Cons(y, acc)) end
+            -- Take the right element first only when it is strictly before
+            -- the left one, so ties keep input order for `<` and `<=`.
+            if cmp(y, x) && !cmp(x, y) do go(l, yl, Cons(y, acc))
+            else go(xl, r, Cons(x, acc)) end
           end
         end
         end
