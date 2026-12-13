@@ -20066,7 +20066,52 @@ let named_callback_preconds_suite =
            \  fn go(ys : List(Int)) : Int do foldl(ys, 0, add) end\n"
         in
         Alcotest.check ls "no obligation" [] (on "add" (m src));
-        Alcotest.(check bool) "cap verified accepts" false (has_refine_error_typed (mv src))) ]
+        Alcotest.(check bool) "cap verified accepts" false (has_refine_error_typed (mv src)));
+
+    (* A type-variable position may assume what every source of its variable
+       satisfies (2026-12-13, conformance t388): the fold's initial value and
+       the step's own proved return (an induction), or the agreed element
+       refinement. *)
+    gated "pass site: the accumulator position holds by induction from the base and the step" (fun () ->
+        let src =
+          "  fn keep(a : {Int | _ > 0}, _x : Int) : {Int | _ > 0} do a end\n\
+           \  fn go(ys : List(Int)) : Int do foldl(ys, 1, keep) end\n"
+        in
+        let vs = on "keep" (m src) in
+        Alcotest.(check bool) "keep proved" true (vs <> [] && List.for_all (( = ) "proved") vs);
+        Alcotest.(check bool) "cap verified accepts" false (has_refine_error_typed (mv src)));
+
+    gated "pass site: an element position holds from the list's element refinement" (fun () ->
+        let src =
+          "  fn g(_a : Int, x : {Int | _ > 0}) : {Int | _ > 0} do x end\n\
+           \  fn go(pos : List({Int | _ > 0})) : Int do foldl(pos, 1, g) end\n"
+        in
+        let vs = on "g" (m src) in
+        Alcotest.(check bool) "g proved" true (vs <> [] && List.for_all (( = ) "proved") vs));
+
+    gated "pass site: the induction needs the base" (fun () ->
+        let src =
+          "  fn keep(a : {Int | _ > 0}, _x : Int) : {Int | _ > 0} do a end\n\
+           \  fn go(ys : List(Int)) : Int do foldl(ys, 0, keep) end\n"
+        in
+        Alcotest.(check bool) "keep violated" true (List.mem "violated" (on "keep" (m src))));
+
+    gated "pass site: the induction needs the step to preserve the refinement" (fun () ->
+        let src =
+          "  fn drop1(a : {Int | _ > 0}, _x : Int) : Int do a - 1 end\n\
+           \  fn go(ys : List(Int)) : Int do foldl(ys, 1, drop1) end\n"
+        in
+        Alcotest.(check bool) "drop1 violated" true (List.mem "violated" (on "drop1" (m src))));
+
+    gated "pass site: a variable that also flows from a list's elements declines the induction" (fun () ->
+        (* `b` is fed by the initial value AND by `zs : List(b)`'s elements;
+           the base alone proves nothing about the elements. *)
+        let src =
+          "  fn keep(a : {Int | _ > 0}, _x : Int) : {Int | _ > 0} do a end\n\
+           \  fn foldz(zs : List(b), acc : b, f : b -> b -> b) : b do acc end\n\
+           \  fn go(ys : List(Int)) : Int do foldz(ys, 1, keep) end\n"
+        in
+        Alcotest.(check bool) "keep violated" true (List.mem "violated" (on "keep" (m src)))) ]
 
 (* ── Accumulator invariants, phase 2 (design
    specs/2026-10-18-fold-accumulator-invariants-design.md §8 phase 2) ─────

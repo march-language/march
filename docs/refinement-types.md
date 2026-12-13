@@ -6823,7 +6823,17 @@ edges:
   top-level or local `fn`, a `let`-bound lambda) is checked the same way
   since 2026-12-13, one parameter per domain of the expected `a -> b -> c`
   type: `List.fold_left(ys, 1, dec2)` with `dec2(a : {Int | _ > 100}, x : Int)`
-  is rejected at the pass of `dec2`. An inline lambda of two or more
+  is rejected at the pass of `dec2`. At a domain spelled as a type
+  variable `t`, the position may assume what every source of `t` gives: the
+  agreed element refinement of the lists `t` comes from
+  (`List.fold_left(pos, 1, g)` with `pos : List({Int | _ > 0})` meets
+  `g(acc, x : {Int | _ > 0})`), or the function's own refinement there when
+  every argument of type `t` meets it and the function's proved return keeps
+  it (an induction: `List.fold_left(ys, 1, keep)` with `keep(a : {Int | _ >
+  0}, x) : {Int | _ > 0}` is proved; with `0` as the initial value it is
+  rejected). Any other way `t` reaches the combinator (a `List(t)` argument
+  that is not an agreed element source, an `Option(t)`) assumes nothing.
+  An inline lambda of two or more
   parameters is not checked here: an annotated accumulator parameter is an
   invariant (see "Folds: an accumulator invariant") and an annotated element
   parameter is inert.

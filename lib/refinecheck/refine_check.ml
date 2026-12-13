@@ -578,8 +578,8 @@ let handler_resolution (e : A.expr) (c : string)
    is used as written; an unrefined one becomes `{base | true}` over the
    CALLABLE's own parameter base (the domain may be spelled as a type
    variable, as `List.map`'s is, and still promises nothing). *)
-let pass_site_obligation ?(inline_lambda = false) (callee_sg : fn_sig) (i : int) (gsg : fn_sig)
-    ~(span : A.span)
+let pass_site_obligation ?(inline_lambda = false) ?(dom_fact = fun (_ : int) -> None)
+    (callee_sg : fn_sig) (i : int) (gsg : fn_sig) ~(span : A.span)
   : (string * (string * A.expr * string option) option) list option =
   let n = List.length gsg.param_names in
   let true_over base = A.TyRefine (base, None, A.ELit (A.LitBool true, span)) in
@@ -612,7 +612,18 @@ let pass_site_obligation ?(inline_lambda = false) (callee_sg : fn_sig) (i : int)
                     | Some base -> true_over base
                     | None -> dom)
                in
-               (fresh_cb_arg_n k, refined_scope_ty (Some dom_ref)))
+               (* [dom_fact k]: what every value the callee can hand an
+                  unrefined (type-variable) position is known to satisfy
+                  ([pass_site_dom_fact]); it replaces `{base | true}`. *)
+               let entry =
+                 match dom with
+                 | A.TyRefine _ -> refined_scope_ty (Some dom_ref)
+                 | _ ->
+                   (match dom_fact k with
+                    | Some f -> Some f
+                    | None -> refined_scope_ty (Some dom_ref))
+               in
+               (fresh_cb_arg_n k, entry))
              ds
          in
          (* Every position the callable itself refines needs its symbolic
@@ -758,7 +769,8 @@ let add_run_note (ctx : rctx) (errctx : Err.ctx) (mark : Err.diagnostic list)
               if List.memq d reported && not (List.mem note d.Err.notes)
               then { d with Err.notes = note :: d.Err.notes } else d) errctx.Err.diagnostics
 
-let check_pass_sites ~root errctx defs (ctx : rctx) path lets sc re cb ~(span : A.span)
+let check_pass_sites ?(dom_fact = fun (_ : int) (_ : fn_sig) (_ : int) -> None)
+    ~root errctx defs (ctx : rctx) path lets sc re cb ~(span : A.span)
     ~(callee_name : string)
     (callee_sg : fn_sig) (args : A.expr list) : unit =
   List.iteri
@@ -769,8 +781,8 @@ let check_pass_sites ~root errctx defs (ctx : rctx) path lets sc re cb ~(span : 
        | None -> ()
        | Some (gname, gsg) ->
          (match
-            pass_site_obligation ~inline_lambda:(match a with A.ELam _ -> true | _ -> false) callee_sg i gsg
-              ~span:asp
+            pass_site_obligation ~inline_lambda:(match a with A.ELam _ -> true | _ -> false)
+              ~dom_fact:(dom_fact i gsg) callee_sg i gsg ~span:asp
           with
           | None -> ()
           | Some entries ->
@@ -2450,6 +2462,92 @@ let instantiate_abstract ?(stable : string -> bool = fun _ -> false)
    [fact], in the caller's scope?  One query in a scratch ledger, so nothing
    is recorded and no diagnostic escapes; any verdict but [Proved] is
    [false].  [instantiate_abstract]'s [~discharge]. *)
+(* What every value a generic callee can hand position [k] of the callable
+   it receives as argument [i] is known to satisfy, when that position's
+   expected domain is a type variable [t] (`fold_left`'s `b -> a -> b`).  A
+   generic function makes no value of [t] itself, so the values it hands
+   position [k] come from its other arguments typed exactly [t] or from the
+   callable's own results (an induction: what holds of the inputs and is
+   preserved by the step holds of every value).  Two answers:
+   - the agreed element refinement of [t] ([lambda_domain_facts]), as the
+     fold rule and an inline lambda already use it;
+   - the callable's OWN refinement [P] at [k] (closed: no other parameter),
+     when every argument of type [t] meets [P] and the arrow chain ends in
+     [t] only if the callable's proved return implies [P].  Any other
+     mention of [t] among the callee's parameters (`List(t)`, `Option(t)`,
+     an untyped parameter) declines.
+   Before (2026-12-13, the conformance fixture t388), the position was
+   `{base | true}`, and `fold_left(ys, 1, keep)` with `keep(a : {Int | _ >
+   0}, _x) : {Int | _ > 0}` was reported violated. *)
+let scratch_arg_ok (cx : call_ctx) ~(span : A.span) ~(callee : string)
+    (r : string * A.expr * string option) (e : A.expr) : bool =
+  let sg = elem_sig ~name:"$v" r in
+  let rp = List.hd sg.refined in
+  let out = ref None in
+  let saved_strict = !strict_verified and saved_hinted = !unverified_hinted in
+  Fun.protect
+    ~finally:(fun () ->
+      strict_verified := saved_strict;
+      unverified_hinted := saved_hinted)
+    (fun () ->
+      Obligation.with_scratch (fun () ->
+          strict_verified := false;
+          check_call { cx with errctx = Err.create () } ~span ~callee ~verdict_out:out sg [ e ] rp));
+  !out = Some Obligation.Proved
+
+let pass_site_dom_fact (cx : call_ctx) (ctx : rctx) defs (cb : cbenv) (ce : contenv) ~(span : A.span)
+    ~(callee : string) (sg : fn_sig) (args : A.expr list) (i : int) (gsg : fn_sig) (k : int)
+  : (string * A.expr * string option) option =
+  let rec mentions v (t : A.ty) =
+    match t with
+    | A.TyVar n -> n.A.txt = v
+    | A.TyCon (_, ts) | A.TyTuple ts -> List.exists (mentions v) ts
+    | A.TyArrow (a, b) -> mentions v a || mentions v b
+    | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> mentions v b
+    | _ -> true
+  in
+  match Option.join (List.nth_opt sg.param_tys i) with
+  | None -> None
+  | Some t ->
+    let doms, cod = arrow_chain t in
+    match Option.map strip_ty (List.nth_opt doms k) with
+    | Some (A.TyVar v) ->
+      let tv = v.A.txt in
+      (match List.assoc_opt k (lambda_domain_facts ctx defs cb ce callee sg args i) with
+       | Some q -> Some q
+       | None ->
+         match List.find_opt (fun (rp : rparam) -> rp.idx = k) gsg.refined with
+         | None -> None
+         | Some rp when classify_pred rp.binder [] rp.pred <> Closed -> None
+         | Some _ when List.length doms <> List.length gsg.param_names -> None
+         | Some rp ->
+           let goal = (rp.binder, rp.pred, rp.sort) in
+           let others_ok =
+             List.for_all
+               (fun (j, pt) ->
+                 if j = i then true
+                 else
+                   match pt, List.nth_opt args j with
+                   | Some pt, Some e ->
+                     (match strip_ty pt with
+                      | A.TyVar n when n.A.txt = tv -> scratch_arg_ok cx ~span ~callee goal e
+                      | pt -> not (mentions tv pt))
+                   | _ -> false)
+               (List.mapi (fun j pt -> (j, pt)) sg.param_tys)
+           in
+           let step_ok () =
+             match strip_ty cod with
+             | A.TyVar n when n.A.txt = tv ->
+               (match gsg.ret with
+                | Some (rb, rq) when classify_pred rb [] rq = Closed ->
+                  let cx' = { cx with sc = ("$r", (rb, rq, gsg.ret_sort)) :: scope_shadow cx.sc [ "$r" ] } in
+                  scratch_arg_ok cx' ~span ~callee goal (A.EVar { A.txt = "$r"; A.span = span })
+                | _ -> false)
+             | c -> not (mentions tv c)
+           in
+           if others_ok && step_ok () then Some goal else None)
+    | _ -> None
+
 let scratch_implies ~root defs (ctx : rctx) path lets sc re (cb : cbenv) ~(span : A.span)
     ~(callee : string) (sort : string option) ~(y : string) ~(fact : A.expr) (goal : A.expr) : bool =
   match goal with
@@ -5569,7 +5667,8 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
        List.iter (fun rp -> check_call cx ~span:sp ~callee:fname sg call_args rp) sg.refined;
        add_run_note ctx errctx mark ~span:sp ~fname args;
        add_total_twin_note ctx errctx mark ~span:sp ~fname args;
-       check_pass_sites ~root errctx defs ctx path lets sc re cb ~span:sp ~callee_name:fname sg args;
+       check_pass_sites ~dom_fact:(pass_site_dom_fact cx ctx defs cb ce ~span:sp ~callee:fname sg args)
+         ~root errctx defs ctx path lets sc re cb ~span:sp ~callee_name:fname sg args;
        check_arg_elements ~root errctx defs ctx path lets sc re cb ce ~span:sp ~callee:fname sg args;
        check_pass_site_elements ~root errctx defs ctx path lets sc re cb ce ~span:sp sg args
      (* TRULY unresolved — not a named function (refined or not: [Some None]

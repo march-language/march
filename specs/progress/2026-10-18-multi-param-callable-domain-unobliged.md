@@ -61,3 +61,21 @@ Corpus: `a02_multi_param_callable_domain` left `known-accepted.txt` and became
 The counterexample text names a later argument as "`dec2`'s argument 2 is `0`".
 
 Tests: group `named-callback-preconds`, the nine "pass site" cases.
+
+## Follow-up: type-variable positions assume what their sources give (2026-12-13)
+
+The first version made every type-variable position `{base | true}`, so the conformance
+fixture `specs/lang/types/accept/t388_refine_named_step_precondition_discharged.march` was
+rejected in CI: `List.fold_left(ys, 1, keep)` (`keep(a : {Int | _ > 0}, _x) : {Int | _ > 0}`)
+and `List.fold_left(pos, 1, g)` (`pos : List({Int | _ > 0})`, `g(_a, x : {Int | _ > 0})`).
+`pass_site_dom_fact` (`lib/refinecheck/refine_check.ml`) now gives such a position:
+
+- the agreed element refinement of its variable (`lambda_domain_facts`, as the fold rule
+  and inline lambdas use it); else
+- the callable's own closed refinement `P` there, when every callee argument typed exactly
+  `t` meets `P` (a scratch check), the arrow chain ends in `t` only if the callable's proved
+  return implies `P`, and `t` appears nowhere else among the callee's parameters.
+
+The reject twins t386 and t387 stay rejected. Tests in `named-callback-preconds`: both
+positive cases, the base `0` (violated), a step that does not keep `P` (violated), and a
+variable also fed by a `List(b)` argument (violated).

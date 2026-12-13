@@ -323,6 +323,10 @@ git log is authoritative for exact commits.
   the expected function type's domains imply the function's own parameter refinements.
   A program that passed such a function to a generic combinator is now rejected; refine the
   combinator's function-type parameter, or drop the refinement. Inline lambdas are unchanged.
+  At a type-variable domain the check assumes what every source of that variable gives:
+  the agreed element refinement (`List.fold_left(pos, 1, g)` with `pos : List({Int | _ > 0})`),
+  or, by induction, a refinement the initial value meets and the function's own proved
+  return keeps (`List.fold_left(ys, 1, keep)` with `keep(a : {Int | _ > 0}, x) : {Int | _ > 0}`).
 - **Refinements: a result contract proves by induction when an `if` comes before the `match`.**
   `if idx <= 0 do Cons(e, lst) else match lst do ... end end` with a set-measure contract was
   "solver-undecided", while the same function written `match` first proved. Both shapes now
