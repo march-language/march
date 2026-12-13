@@ -3566,6 +3566,43 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/h_sigil_dps.expected native_h_sigil_dps.out)))
 
+; ── Html_dps: a String hole built by concatenation is written piece by
+; piece (literals escaped at compile time, int_to_string(n) as the Int).
+; Both builds must print the same text: the pass on, and the pass off.
+(rule
+ (targets native_h_sigil_concat_fusion native_h_sigil_concat_fusion.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/h_sigil_concat_fusion.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_h_sigil_concat_fusion
+        native/h_sigil_concat_fusion.march)
+   (with-stdout-to native_h_sigil_concat_fusion.out
+        (system "./native_h_sigil_concat_fusion")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/h_sigil_concat_fusion.expected native_h_sigil_concat_fusion.out)))
+
+(rule
+ (targets native_h_sigil_concat_fusion_off native_h_sigil_concat_fusion_off.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/h_sigil_concat_fusion.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 --disable-pass html-dps
+        -o native_h_sigil_concat_fusion_off native/h_sigil_concat_fusion.march)
+   (with-stdout-to native_h_sigil_concat_fusion_off.out
+        (system "./native_h_sigil_concat_fusion_off")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/h_sigil_concat_fusion.expected native_h_sigil_concat_fusion_off.out)))
+
 ; ── A CSRF token injected into a ~H form (an injected fragment, code -2 of
 ; march_html_render) is a String. It was typed by span, where the type_map
 ; holds the template's IOList, so the token was linked in as an IOList node

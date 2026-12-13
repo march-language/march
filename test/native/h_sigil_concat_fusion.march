@@ -1,0 +1,100 @@
+-- Html_dps splices a String hole built by concatenation piece by piece:
+-- literals escaped at compile time, int_to_string(n) as the Int n, other
+-- pieces as Strings of the hole's context.  Every leg must print exactly
+-- what the pass-off build prints (native/h_sigil_concat_fusion.expected).
+
+mod HSigilConcatFusion do
+  needs IO.Console
+
+  -- Text context: a literal with characters that need escaping.
+  pfn text_leg(name : String, n : Int) : IOList do
+    let label = "A&B <" ++ name ++ "> #" ++ int_to_string(n)
+    ~H"""<p>${label}</p>"""
+  end
+
+  -- Attribute context: a backtick is escaped only in attributes.
+  pfn attr_leg(v : String) : IOList do
+    let title = "`q` \"" ++ v ++ "' " ++ int_to_string(0 - 7)
+    ~H"""<span title="${title}">x</span>"""
+  end
+
+  -- Whole-URL context, relative prefix: fused.
+  pfn url_rel(id : Int, q : String) : IOList do
+    let href = "/products/" ++ int_to_string(id) ++ "?q=" ++ q
+    ~H"""<a href="${href}">p</a>"""
+  end
+
+  -- Whole-URL context, a disallowed scheme: the hole must still be replaced.
+  pfn url_js(rest : String) : IOList do
+    let href = "javascript:" ++ rest
+    ~H"""<a href="${href}">j</a>"""
+  end
+
+  -- Whole-URL context, the prefix doesn't settle the scheme: not fused.
+  pfn url_open(rest : String) : IOList do
+    let href = "jav" ++ rest
+    ~H"""<a href="${href}">o</a>"""
+  end
+
+  -- Whole-URL context, an allowed absolute URL built from pieces.
+  pfn url_https(host : String, n : Int) : IOList do
+    let href = "https://" ++ host ++ "/" ++ int_to_string(n)
+    ~H"""<a href="${href}">h</a>"""
+  end
+
+  -- Nested concatenations, each used once.
+  pfn nested(a : String, n : Int) : IOList do
+    let inner = "[" ++ int_to_string(n) ++ "]"
+    let outer = a ++ inner ++ "&"
+    ~H"""<b>${outer}</b>"""
+  end
+
+  -- A concatenation used twice: left as one String.
+  pfn twice(a : String) : IOList do
+    let s = a ++ "!"
+    ~H"""<i>${s}</i><i title="${s}">${s}</i>"""
+  end
+
+  -- Price formatting, the benchmark's shape.
+  pfn price(cents : Int) : IOList do
+    let c = cents % 100
+    let cs = if c < 10 do "0" ++ int_to_string(c) else int_to_string(c) end
+    let amount = "$" ++ int_to_string(cents / 100) ++ "." ++ cs
+    ~H"""<span class="price">${amount}</span>"""
+  end
+
+  -- An effect between the concatenation and the template stays in order.
+  pfn effect_between(n : Int) : IOList do
+    let s = "n=" ++ int_to_string(n)
+    let _ = Authority.ignore(println("effect before render"))
+    ~H"""<em>${s}</em>"""
+  end
+
+  pfn page(items : List(Int)) : IOList do
+    let rows = IOList.from_list(List.map(items, fn i -> url_rel(i, "a&b")))
+    ~H"""<main>${text_leg("x<y", 3)}${price(1205)}${rows}</main>"""
+  end
+
+  pfn show(io : IOList) do
+    Authority.ignore(println(IOList.to_string(io)))
+  end
+
+  fn main() needs IO.Console do
+    show(text_leg("<script>", 42))
+    show(attr_leg("v\"w"))
+    show(url_rel(7, "x\"y<z"))
+    show(url_rel(0 - 3, ""))
+    show(url_js("alert(1)"))
+    show(url_open("ascript:alert(1)"))
+    show(url_open("/ok"))
+    show(url_https("example.com", 9))
+    show(nested("<a>", 123456789))
+    show(twice("t&"))
+    show(price(0))
+    show(price(5))
+    show(price(1999))
+    show(price(123456))
+    show(effect_between(-12))
+    show(page([1, 2, 3]))
+  end
+end
