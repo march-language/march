@@ -89,7 +89,38 @@
  * hosted CI runners included — instead of only on a big dev box. Below 2
  * cores a scaling assertion is meaningless (there's no room for the
  * "distinct" part of the test to show anything), so the test skips
- * outright rather than asserting anything. */
+ * outright rather than asserting anything.
+ *
+ * ROUND 6 (2026-12-13) — per-thread CPU time, not wall time.  Rounds 3-5
+ * fought one confound: a wall clock cannot tell a reader waiting on a LOCK
+ * from a reader waiting for a CORE.  The 3-core macOS CI runner kept
+ * measuring 3.2x-3.5x at T=3 (bound 2.7) on PRs that touched no runtime
+ * code: worse than full serialisation, so that was the runner's load, not
+ * the lock.  Each reader now times its own CLOCK_THREAD_CPUTIME_ID.  A
+ * descheduled thread accumulates no CPU time, so load drops out; the
+ * regressions this test guards still cost CPU, because a shared reader word
+ * bounces one cache line between cores on every read and a contended mutex
+ * traps into the kernel.
+ *
+ * The figure asserted is the FASTEST reader's CPU time in a parallel run
+ * (median over the runs) against the median solo CPU time.  Readers pick
+ * one of VAULT_RD_STRIPES = 16 stripes by hashing pthread_self(), so about a
+ * third of 4-thread runs put two readers on one stripe, and those two bounce
+ * its cache line exactly as the regression does: a MEAN over the threads
+ * reached 2.96x on the real lock.  The regressions slow EVERY reader; a
+ * stripe collision slows only the readers that share one.  The fastest
+ * reader fails only when no reader has a stripe of its own (about 1% of
+ * layouts).
+ *
+ * T is now always 4, whatever the core count (2+): CPU time does not care
+ * that 4 threads share 3 cores, and at T=2 a mutex regression cannot be
+ * told from the real lock at all.  Measured on the 14-core dev box, using
+ * the -DVAULT_SCALE_SIM_* builds below as the regressions:
+ *   - real striped lock, fastest reader, 60 runs:   0.96x-2.42x
+ *   - one shared reader word:   7.5x-9.2x quiet, 5.1x-8.8x under 28 busy loops
+ *   - one exclusive mutex:      8.3x-9.6x quiet, 8.6x-8.7x under 28 busy loops
+ * while the wall ratio of the real lock moved 1.2x -> 3.4x with load alone.
+ * BOUND = 4.0 sits between the two. */
 #include <assert.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -107,39 +138,83 @@ extern void *march_string_lit(const char *utf8, int64_t len);
 
 #define READS 1000000
 #define MAX_THREADS 4
-#define ROUNDS 3 /* measurement rounds; see ROUND 6 in main */
 #define NSAMPLES 5
 
-static int g_nthreads; /* T = min(MAX_THREADS, ncores), set in main() */
+#define BOUND 4.0 /* fastest reader's CPU / solo CPU; see ROUND 6 */
+
+static int g_nthreads; /* T = MAX_THREADS on any 2+ core box; see ROUND 6 */
 
 static void *g_table;
 static void *g_keys[MAX_THREADS];
 
-static int64_t now_ms(void) {
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+/* Simulated regressions, for proving the assertion still fails on what it
+ * guards (ROUND 6): build with -DVAULT_SCALE_SIM_SHARED_WORD (every reader
+ * RMWs one shared word, like round 1's single atomic reader count) or
+ * -DVAULT_SCALE_SIM_MUTEX (every read takes one exclusive mutex, like the
+ * original table lock).  Neither is defined in the dune rule. */
+#if defined(VAULT_SCALE_SIM_SHARED_WORD)
+#include <stdatomic.h>
+static _Atomic long g_sim_word;
+#elif defined(VAULT_SCALE_SIM_MUTEX)
+static pthread_mutex_t g_sim_mu = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
+static inline void get_one(void *key) {
+#if defined(VAULT_SCALE_SIM_SHARED_WORD)
+    atomic_fetch_add(&g_sim_word, 1);
+    (void)march_vault_get(g_table, key);
+    atomic_fetch_sub(&g_sim_word, 1);
+#elif defined(VAULT_SCALE_SIM_MUTEX)
+    pthread_mutex_lock(&g_sim_mu);
+    (void)march_vault_get(g_table, key);
+    pthread_mutex_unlock(&g_sim_mu);
+#else
+    (void)march_vault_get(g_table, key);
+#endif
 }
 
+static int64_t now_us(clockid_t clk) {
+    struct timespec ts; clock_gettime(clk, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+struct reader_arg { int idx; int64_t cpu_us; };
+
+/* Each reader times ITS OWN CPU time (CLOCK_THREAD_CPUTIME_ID), not the
+ * wall clock: see ROUND 6 in the header. */
 static void *reader(void *arg) {
-    int idx = *(int *)arg;
-    for (int i = 0; i < READS; i++) (void)march_vault_get(g_table, g_keys[idx]);
+    struct reader_arg *a = arg;
+    int64_t c0 = now_us(CLOCK_THREAD_CPUTIME_ID);
+    for (int i = 0; i < READS; i++) get_one(g_keys[a->idx]);
+    a->cpu_us = now_us(CLOCK_THREAD_CPUTIME_ID) - c0;
     return NULL;
 }
 
-static int idxs[MAX_THREADS];
-
+/* One solo run: the CPU time of READS reads with no other reader. */
 static int64_t run_solo(void) {
-    int64_t t0 = now_ms();
-    reader(&idxs[0]);
-    return now_ms() - t0;
+    struct reader_arg a = { 0, 0 };
+    reader(&a);
+    return a.cpu_us;
 }
 
-static int64_t run_parallel_threads(void) {
+/* One parallel run: T readers on distinct keys at once.  Returns the
+ * FASTEST reader's CPU time (each thread did READS reads, as solo did; see
+ * ROUND 6 for why the fastest), and the run's wall time through *wall_us
+ * for the diagnostic line only. */
+static int64_t run_parallel_threads(int64_t *wall_us) {
     pthread_t th[MAX_THREADS];
-    int64_t t0 = now_ms();
-    for (int i = 0; i < g_nthreads; i++) pthread_create(&th[i], NULL, reader, &idxs[i]);
+    struct reader_arg args[MAX_THREADS];
+    int64_t w0 = now_us(CLOCK_MONOTONIC);
+    for (int i = 0; i < g_nthreads; i++) {
+        args[i].idx = i; args[i].cpu_us = 0;
+        pthread_create(&th[i], NULL, reader, &args[i]);
+    }
     for (int i = 0; i < g_nthreads; i++) pthread_join(th[i], NULL);
-    return now_ms() - t0;
+    *wall_us = now_us(CLOCK_MONOTONIC) - w0;
+    int64_t min = args[0].cpu_us;
+    for (int i = 1; i < g_nthreads; i++)
+        if (args[i].cpu_us < min) min = args[i].cpu_us;
+    return min;
 }
 
 static int cmp_i64(const void *a, const void *b) {
@@ -153,29 +228,21 @@ static int64_t median_of(int64_t *samples, int n) {
 }
 
 static void print_samples(const char *label, int64_t *samples, int n) {
-    fprintf(stderr, "%s samples (ms):", label);
+    fprintf(stderr, "%s samples (us):", label);
     for (int i = 0; i < n; i++) fprintf(stderr, " %lld", (long long)samples[i]);
     fprintf(stderr, "\n");
 }
 
 int main(void) {
     long ncores = sysconf(_SC_NPROCESSORS_ONLN);
-    /* One core is left free (2026-12-13): with T == ncores any other load
-     * on the machine (the test harness, the OS) lands on a core a writer
-     * needs, and the ratio drifts to full serialisation with no lock shared.
-     * A 3-core macOS runner failed at ratio 2.71 against 2.70 while
-     * test_vault_write_scale, just before it, counted no shared lock.  So
-     * T = ncores - 1, and at least two writers are needed to measure
-     * scaling at all. */
-    long spare = ncores - 1;
-    if (spare < 2) {
-        printf("test_vault_distinct_keys_scale: skipped (ncores=%ld: a "
-                "parallel-scaling assertion needs two writers and a spare core)\n",
+    if (ncores < 2) {
+        printf("test_vault_distinct_keys_scale: skipped (ncores=%ld < 2 — a "
+                "parallel-scaling assertion is meaningless on one core)\n",
                 ncores);
         return 0;
     }
-    g_nthreads = (int)(spare < MAX_THREADS ? spare : MAX_THREADS);
-    double bound_factor = g_nthreads * 0.9;
+    g_nthreads = MAX_THREADS;
+    double bound = BOUND;
 
     g_table = march_vault_new(march_string_lit("bench-distinct", 14));
     char buf[16];
@@ -183,52 +250,40 @@ int main(void) {
         int len = snprintf(buf, sizeof buf, "k%d", i);
         g_keys[i] = march_string_lit(buf, (int64_t)len);
         march_vault_set(g_table, g_keys[i], march_string_lit("v", 1));
-        idxs[i] = i;
     }
 
-    /* ROUND 6 (2026-12-13) — up to ROUNDS measurement rounds, pass on the
-     * first whose medians meet the bound.  On a 3-core macOS runner a whole
-     * round can sit in a contention window (one sighting: T=2, ratio 1.85
-     * against 1.80, while test_vault_write_scale's lock probe, just before,
-     * counted no shared lock).  The stripe a reader takes hashes its
-     * pthread_self(), so which stripes T threads share is random and there is
-     * no deterministic count to assert instead.  A real regression (a shared
-     * reader word or a table lock: 5.6x-9.5x above) fails every round; load
-     * that comes and goes fails one. */
-    int ok = 0;
-    for (int round = 1; round <= ROUNDS && !ok; round++) {
-        int64_t solo_samples[NSAMPLES], four_samples[NSAMPLES];
-        for (int i = 0; i < NSAMPLES; i++) solo_samples[i] = run_solo();
-        for (int i = 0; i < NSAMPLES; i++) four_samples[i] = run_parallel_threads();
+    int64_t solo_samples[NSAMPLES], par_samples[NSAMPLES], wall_samples[NSAMPLES];
+    for (int i = 0; i < NSAMPLES; i++) solo_samples[i] = run_solo();
+    for (int i = 0; i < NSAMPLES; i++) par_samples[i] = run_parallel_threads(&wall_samples[i]);
 
-        /* median_of() sorts in place; keep unsorted copies for the failure
-         * diagnostic printout below. */
-        int64_t solo_sorted[NSAMPLES], four_sorted[NSAMPLES];
-        for (int i = 0; i < NSAMPLES; i++) solo_sorted[i] = solo_samples[i];
-        for (int i = 0; i < NSAMPLES; i++) four_sorted[i] = four_samples[i];
-        int64_t solo_med = median_of(solo_sorted, NSAMPLES);
-        int64_t four_med = median_of(four_sorted, NSAMPLES);
+    /* median_of() sorts in place; keep unsorted copies for the failure
+     * diagnostic printout below. */
+    int64_t solo_sorted[NSAMPLES], par_sorted[NSAMPLES], wall_sorted[NSAMPLES];
+    for (int i = 0; i < NSAMPLES; i++) solo_sorted[i] = solo_samples[i];
+    for (int i = 0; i < NSAMPLES; i++) par_sorted[i] = par_samples[i];
+    for (int i = 0; i < NSAMPLES; i++) wall_sorted[i] = wall_samples[i];
+    int64_t solo_med = median_of(solo_sorted, NSAMPLES);
+    int64_t par_med = median_of(par_sorted, NSAMPLES);
+    int64_t wall_med = median_of(wall_sorted, NSAMPLES);
 
-        fprintf(stderr, "round %d: ncores=%ld T=%d bound_factor=%.2f solo_median=%lldms "
-                "four_median=%lldms ratio=%.2f\n",
-                round, ncores, g_nthreads, bound_factor, (long long)solo_med,
-                (long long)four_med,
-                solo_med > 0 ? (double)four_med / (double)solo_med : 0.0);
-        /* Guard against a zero-length solo run on a very fast box. */
-        if (solo_med < 5) { printf("test_vault_distinct_keys_scale: skipped (too fast to time)\n"); return 0; }
+    double ratio = solo_med > 0 ? (double)par_med / (double)solo_med : 0.0;
+    fprintf(stderr, "ncores=%ld T=%d bound=%.2f solo_cpu_median=%lldus "
+            "fastest_thread_cpu_median=%lldus cpu_ratio=%.2f (wall, not asserted: "
+            "parallel_median=%lldus wall_ratio=%.2f)\n",
+            ncores, g_nthreads, bound, (long long)solo_med, (long long)par_med,
+            ratio, (long long)wall_med,
+            solo_med > 0 ? (double)wall_med / (double)solo_med : 0.0);
+    /* Guard against a zero-length solo run on a very fast box. */
+    if (solo_med < 5000) { printf("test_vault_distinct_keys_scale: skipped (too fast to time)\n"); return 0; }
 
-        ok = ((double)four_med < (double)solo_med * bound_factor);
-        if (!ok) {
-            fprintf(stderr, "round %d: four_median (%lldms) not < solo_median (%lldms) * %.2f "
-                    "(T=%d, ncores=%ld)\n",
-                    round, (long long)four_med, (long long)solo_med, bound_factor,
-                    g_nthreads, ncores);
-            print_samples("solo", solo_samples, NSAMPLES);
-            print_samples("parallel", four_samples, NSAMPLES);
-        }
+    int ok = ratio < bound;
+    if (!ok) {
+        fprintf(stderr, "test_vault_distinct_keys_scale: FAILED — fastest reader's CPU "
+                "median (%lldus) not < solo CPU median (%lldus) * %.2f (T=%d, ncores=%ld)\n",
+                (long long)par_med, (long long)solo_med, bound, g_nthreads, ncores);
+        print_samples("solo cpu", solo_samples, NSAMPLES);
+        print_samples("fastest-thread cpu", par_samples, NSAMPLES);
     }
-    if (!ok)
-        fprintf(stderr, "test_vault_distinct_keys_scale: FAILED in all %d rounds\n", ROUNDS);
     assert(ok);
     printf("test_vault_distinct_keys_scale: all passed\n");
     return 0;

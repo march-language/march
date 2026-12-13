@@ -799,16 +799,13 @@ jobs:
           dune build @grammar-check
 
       # Vault's striped reader-count lock (runtime/march_extras.c,
-      # vault_rwlock_t): T = min(4, ncores) threads reading DISTINCT keys
-      # should scale close to 1x wall-clock (measured ~2.0x median at T=4 on
-      # a loaded 14-core dev box; see test/test_vault_distinct_keys_scale.c's
-      # header for the full history). The test reads sysconf's online core
-      # count at runtime and adapts both its thread count and its bound
-      # (solo_median * (T * 0.9)) to it — hosted runners here have only 2-4
-      # cores, and a hard-coded 4-thread shape can't show speedup on that
-      # regardless of lock quality, so this is NOT a claim that these
-      # runners are "quiet" (that reasoning was wrong; the constraint is
-      # core count, not load). Still NOT part of `runtest` — it is a
+      # vault_rwlock_t): of 4 threads reading DISTINCT keys, the fastest
+      # must spend under 4x the CPU time of one solo reader (measured up to
+      # 2.4x; a shared reader word or a table mutex costs 5.1x-9.6x). It times each
+      # thread's own CPU time, not the wall clock, so a runner's core count
+      # and load do not move the ratio (ROUND 6 in
+      # test/test_vault_distinct_keys_scale.c's header has the history and
+      # the measurements). Still NOT part of `runtest` — it is a
       # parallel-scaling benchmark, not a unit test. Same "own alias, run
       # explicitly" shape as @types-check / @grammar-check above.
       - name: Vault distinct-key read-scaling benchmark (not part of runtest)

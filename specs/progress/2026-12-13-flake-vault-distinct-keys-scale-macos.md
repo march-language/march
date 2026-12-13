@@ -49,3 +49,10 @@ deterministic count to assert, as the write test does. The test now runs up to 3
 rounds and passes on the first whose medians meet the bound; the bound is unchanged. A real
 regression (5.6x-9.5x in the test's own history) fails every round. Checked: with the bound
 forced to 0.01 it fails all three rounds; unchanged, `T=3 ratio=1.12` passes.
+
+## Superseded (2026-12-13)
+
+`main` fixed the same flake differently and better (PR #1504,
+`specs/progress/2026-12-13-vault-distinct-keys-scale-cpu-time.md`): each reader times its own
+CPU time, so waiting for a core costs nothing. The spare-core and measurement-rounds changes
+above were dropped in favour of it when this branch merged `main`.
