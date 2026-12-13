@@ -2199,6 +2199,14 @@ let test_multiline_is_complete_open_block () =
   Alcotest.(check bool) "open block is not complete"
     false (March_repl.Multiline.is_complete "fn foo() do\n  x")
 
+(* `use Foo.*` ends in `*` but is a whole declaration: reading it as a
+   trailing multiplication made the REPL wait for, and swallow, the next line. *)
+let test_multiline_use_star_complete () =
+  Alcotest.(check bool) "use Foo.* is complete"
+    true (March_repl.Multiline.is_complete "use Foo.*");
+  Alcotest.(check bool) "a trailing * still continues"
+    false (March_repl.Multiline.is_complete "x *")
+
 (* --- complete tests --- *)
 
 let test_complete_command () =
@@ -19204,6 +19212,9 @@ declare ptr  @march_html_auto_escape_dyn(ptr %v)
 declare ptr  @march_html_escape_ctx_dyn(i64 %id, ptr %v)
 declare ptr  @march_html_hole_dyn(i64 %id, ptr %v)
 declare ptr  @march_html_render(i64 %n, ptr %kinds, ptr %vals)
+declare i64  @march_hb_new()
+declare void @march_hb_render(i64 %hb, i64 %n, ptr %kinds, ptr %vals)
+declare ptr  @march_hb_finish(i64 %hb)
 declare ptr  @march_iolist_to_string(ptr %iol)
 declare ptr  @march_iolist_leaf(ptr %s)
 declare ptr  @march_value_to_string_repr(ptr %v)
@@ -19904,7 +19915,7 @@ let test_builtin_group_total () =
   in
   Alcotest.(check int) "arith" 27 (count March_tir.Llvm_emit.Bg_arith);
   Alcotest.(check int) "task" 25 (count March_tir.Llvm_emit.Bg_task);
-  Alcotest.(check int) "record" 21 (count March_tir.Llvm_emit.Bg_record)
+  Alcotest.(check int) "record" 24 (count March_tir.Llvm_emit.Bg_record)
 
 let test_builtin_name_roundtrip () =
   List.iter
@@ -19917,7 +19928,7 @@ let test_builtin_name_roundtrip () =
         Alcotest.failf "builtin %S round-tripped to a different constructor" s
       | None -> Alcotest.failf "builtin %S has no of_string entry" s)
     March_tir.Builtin_name.all;
-  Alcotest.(check int) "constructor count" 74
+  Alcotest.(check int) "constructor count" 77
     (List.length March_tir.Builtin_name.all);
   (* Distinct names: two constructors mapping to one string would make the
      Hashtbl silently drop one direction of the round trip. *)
@@ -22522,6 +22533,7 @@ let codegen_suites =
         Alcotest.test_case "starts with pipe" `Quick test_multiline_starts_with_pipe;
         Alcotest.test_case "is_complete simple" `Quick test_multiline_is_complete_simple;
         Alcotest.test_case "is_complete open block" `Quick test_multiline_is_complete_open_block;
+        Alcotest.test_case "use Foo.* is complete" `Quick test_multiline_use_star_complete;
       ];
       "repl_jit_cross_line", [
         Alcotest.test_case "W2.0 canary: setup_jit_runtime gate is live" `Quick test_setup_jit_runtime_gate_is_live;

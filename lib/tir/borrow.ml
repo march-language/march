@@ -680,7 +680,7 @@ let extern_borrow_table : (string * bool list) list = [
     those arguments and emit no drop for them.  For [string_concat_n], whose C
     implementation borrows all its parts, that leaks every operand past the
     third. *)
-let all_args_borrowed_builtins = [ "string_concat_n"; "html_render" ]
+let all_args_borrowed_builtins = [ "string_concat_n"; "html_render"; "hb_render" ]
 
 let ends_with ~(suffix : string) (s : string) : bool =
   let sl = String.length suffix and n = String.length s in

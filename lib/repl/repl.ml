@@ -1196,8 +1196,9 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                  repl_check_caps ~stdlib_decls ~prior_mods:!accepted_mods
                    ~src:(Buffer.contents buf) input_ctx d';
                  let tc_ok = not (March_errors.Errors.has_errors input_ctx) in
-                 (if tc_ok then match d' with
-                    | March_ast.Ast.DMod _ -> accepted_mods := !accepted_mods @ [ d' ]
+                 (if tc_ok then match d', jit_ctx with
+                    | March_ast.Ast.DMod _, _ -> accepted_mods := !accepted_mods @ [ d' ]
+                    | March_ast.Ast.DUse (ud, _), Some jit -> March_jit.Repl_jit.register_use jit ud
                     | _ -> ());
                  report_no_alloc_unchecked input_ctx d';
                  (* In debug mode, skip typecheck gate — the eval env has
@@ -1814,8 +1815,9 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
       repl_check_caps ~stdlib_decls ~prior_mods:!accepted_mods
         ~src input_ctx d';
       let tc_ok = not (March_errors.Errors.has_errors input_ctx) in
-      (if tc_ok then match d' with
-         | March_ast.Ast.DMod _ -> accepted_mods := !accepted_mods @ [ d' ]
+      (if tc_ok then match d', jit_ctx with
+         | March_ast.Ast.DMod _, _ -> accepted_mods := !accepted_mods @ [ d' ]
+         | March_ast.Ast.DUse (ud, _), Some jit -> March_jit.Repl_jit.register_use jit ud
          | _ -> ());
       report_no_alloc_unchecked input_ctx d';
       if not is_debug then

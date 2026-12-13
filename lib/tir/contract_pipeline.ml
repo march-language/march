@@ -189,6 +189,12 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
     if stubs = [] then tir
     else { tir with Tir.tm_exports = tir.Tir.tm_exports @ stubs }
   in
+  (* ~H destination-passing rendering (lib/tir/html_dps.ml): native only
+     (Lower_state.html_render_native), after Mono so every type is concrete
+     and before Defun so a List.map lambda is still visible as a letrec. *)
+  let tir =
+    if opt && (not is_js) && Pass_switch.on "html-dps" then Html_dps.run tir else tir in
+  snap "tir-html-dps" tir;
   let tir = if opt && Pass_switch.on "fusion" then Fusion.run ~changed:(ref false) tir else tir in
   (* NativeArray map/map2 chain fusion (body substitution).  Native/wasm only:
      JS has no NativeArray codegen, so there is nothing to win there. *)
