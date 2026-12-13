@@ -533,6 +533,40 @@ frames as `Bytes` end to end would remove them. The two-node `stream` scenario
 showed no difference (median 1040 ms main vs 1041 ms 11a over five runs of the
 compiled node pair): its handful of messages is noise next to connection setup.
 
+## bench/node_send_frames.march — the remote actor-message path, List(Int) vs Bytes (2026-12-12)
+
+The whole path one remote actor message takes, minus the actor dispatch: encode
+the ACTOR_MSG, write it sealed, read it, decode it, `Node.payload` (JSON parse).
+It runs twice in one binary: `list` is the path before 2026-12-12
+(`encode_msg_schema` over a `List(Int)`, `send_frame`, `PeerReader.serve`,
+`decode_msg`), `bytes` the path `Node.send` / `Node.enqueue` and ClusterNode's
+data reader use since (`encode_msg_bytes`, `send_frame_bytes`, `recv_frame_bytes`,
+`decode_msg_bytes`). Wire bytes are identical. Covers Node/NodeSend/NodeQueue/
+NetKernel/NetFrame/Msgpack changes. Compiled `--opt 2 --stdlib-source`.
+
+2026-12-12, Linux x86-64 cloud container, one run:
+
+| payload | list µs/msg | bytes µs/msg | speed-up |
+|---:|---:|---:|---:|
+| 64 B | 29 | 9 | 3.2× |
+| 1 KiB | 172 | 61 | 2.8× |
+| 16 KiB | 2493 | 1010 | 2.5× |
+
+Building the frame is now under 1 µs at 16 KiB (it was ~1340 µs). What is left
+at 16 KiB is mostly `Delivery.payload` still being a `List(Int)`: the decoder's
+`Bytes.to_list` (~176 µs) and `Node.payload`'s `Bytes.from_list` (~650 µs).
+See specs/progress/2026-12-12-node-send-bytes-path.md.
+
+With the native `Bytes.from_list` on top (specs/progress/2026-12-12-bytes-from-list-native.md),
+same container, two runs. The `list` column speeds up too, since it calls
+`Bytes.from_list` as well; the first table's `list` column is the original path.
+
+| payload | list µs/msg | bytes µs/msg | bytes vs the original path |
+|---:|---:|---:|---:|
+| 64 B | 26 / 27 | 7 / 8 | ~4× |
+| 1 KiB | 126 / 133 | 26 / 30 | ~6× |
+| 16 KiB | 1683 / 1620 | 353 / 346 | ~7× |
+
 ## bench/tree_transform.march — FBIP tree rewrite (depth=20, ×100)
 
 **Command:** `make(20)` → `repeat(inc_leaves, 100)` → `sum_leaves`

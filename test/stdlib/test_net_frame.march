@@ -125,4 +125,20 @@ mod TestNetFrame do
 
   end
 
+  describe "NetFrame.encode_bytes / body_length_at" do
+
+    test "encode_bytes is encode on Bytes" do
+      Check.all(Gen.list(Gen.int(0, 255)), fn xs ->
+        NetFrame.encode_bytes(Bytes.from_list(xs)) == Bytes.from_list(NetFrame.encode(xs))
+      )
+    end
+
+    test "body_length_at reads the prefix at an offset, -1 when short" do
+      assert (NetFrame.body_length_at(Bytes.from_list([0, 0, 1, 2, 99]), 0) == 258)
+      assert (NetFrame.body_length_at(Bytes.from_list([7, 0, 0, 1, 2]), 1) == 258)
+      assert (NetFrame.body_length_at(Bytes.from_list([0, 0, 1]), 0) == -1)
+    end
+
+  end
+
 end

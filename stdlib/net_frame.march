@@ -71,6 +71,30 @@ mod NetFrame do
     end
   end
 
+  doc """
+  `encode` on Bytes: [payload] behind its 4-byte big-endian length, copied
+  once. The send path frames with this one.
+
+      Bytes.to_list(NetFrame.encode_bytes(Bytes.from_list([1, 2, 3])))   -- [0, 0, 0, 3, 1, 2, 3]
+  """
+  fn encode_bytes(payload : Bytes) : Bytes do
+    Bytes.concat(Bytes.from_list(len4(Bytes.length(payload))), payload)
+  end
+
+  doc """
+  The body length announced by the 4-byte big-endian prefix at byte [pos]
+  of [b], or -1 when fewer than four bytes are there.
+
+      NetFrame.body_length_at(Bytes.from_list([0, 0, 1, 2, 99]), 0)   -- 258
+  """
+  fn body_length_at(b : Bytes, pos : Int) : Int do
+    if Bytes.length(b) - pos < 4 do -1
+    else
+      Bytes.get(b, pos) * 16777216 + Bytes.get(b, pos + 1) * 65536
+        + Bytes.get(b, pos + 2) * 256 + Bytes.get(b, pos + 3)
+    end
+  end
+
   -- ── the per-frame MAC (distributed-deploys step 11a) ───────────────────────
   -- After a handshake that agreed a key (NetKernel.handshake_auth), every
   -- frame on the connection is SEALED: the body is

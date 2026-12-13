@@ -628,6 +628,8 @@ window.marchModuleIndex = {
    "file": "http_client.march",
    "unavailable": null,
    "uses": [
+    "Base64",
+    "Bytes",
     "Http",
     "HttpTransport",
     "Result",
@@ -816,7 +818,9 @@ window.marchModuleIndex = {
   "Msgpack": {
    "file": "msgpack.march",
    "unavailable": "it needs 63-bit integers (the browser REPL's Int is 32-bit)",
-   "uses": []
+   "uses": [
+    "Bytes"
+   ]
   },
   "NativeArray": {
    "file": "native_array.march",
@@ -914,6 +918,7 @@ window.marchModuleIndex = {
     "Msgpack",
     "NetFrame",
     "NetKernel",
+    "Node",
     "NodeSend",
     "PeerRegistry",
     "Vault"
@@ -939,6 +944,7 @@ window.marchModuleIndex = {
     "Msgpack",
     "NetKernel",
     "Node",
+    "NodeQueue",
     "SessionAP",
     "SessionNode",
     "String",
