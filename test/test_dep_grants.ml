@@ -568,7 +568,7 @@ let project ?(grants = []) ?(edges = []) () =
   if lines @ elines <> [] then ignore (grants_file d (lines @ elines));
   d
 
-let check_in ?(json = false) ?(env = "") ~libs d file : int * string =
+let check_in ?(json = false) ?(subcommand = false) ?(env = "") ~libs d file : int * string =
   let out = Filename.concat d "check.out" in
   let grants = Filename.concat d "dep-grants" in
   let cmd =
@@ -576,7 +576,8 @@ let check_in ?(json = false) ?(env = "") ~libs d file : int * string =
       (Filename.quote d) env (Filename.quote (Lazy.force private_home))
       (Filename.quote (String.concat ":" libs))
       (if Sys.file_exists grants then "MARCH_DEP_GRANTS=" ^ Filename.quote grants else "")
-      (Filename.quote (main_exe ())) (if json then "--check-json" else "--check")
+      (Filename.quote (main_exe ()))
+      (if subcommand then "check" else if json then "--check-json" else "--check")
       (Filename.quote file) (Filename.quote out) in
   let code = Sys.command cmd in
   let ic = open_in_bin out in
@@ -867,6 +868,32 @@ let test_edge_second_install_conflicts () =
       expect_fail "the app's own copy of the granted package" ~code:"dep_module_conflict"
         ~mentions:[ "Module `Rb` is defined twice" ]
         (check_in ~libs:[ dep "nest_ra"; copy; dep "nest_rb" ] d (app "nested_runtime")))
+
+(* `march check FILE` reports the same conflict (2026-12-13): it called
+   [resolve_imports] and dropped its errors, so it passed while `--check`
+   and a build failed, and the first copy silently won. *)
+let test_check_subcommand_reports_conflict () =
+  with_reset (fun () ->
+      let copy = Filename.concat (tmpdir ()) "vendor_rb" in
+      mkdir_p copy;
+      let src = Filename.concat (dep "nest_rb") "rb.march" in
+      let ic = open_in_bin src in
+      let text = really_input_string ic (in_channel_length ic) in
+      close_in ic;
+      write (Filename.concat copy "rb.march") text;
+      let d =
+        project
+          ~edges:[ ("nest_rb", dep "nest_rb", "nest_ra", dep "nest_ra", "IO.FileRead(\"/srv\")") ]
+          ()
+      in
+      let (code, out) =
+        check_in ~subcommand:true ~libs:[ dep "nest_ra"; copy; dep "nest_rb" ] d (app "nested_runtime") in
+      expect_fail "`march check` on the app's own copy of the granted package" ~code:"dep_module_conflict"
+        ~mentions:[ "Module `Rb` is defined twice" ] (code, out);
+      (* Each checked file's resolver walk finds it; it is reported once. *)
+      let n = List.length (String.split_on_char '\n' out
+                           |> List.filter (fun l -> has_sub l "Module `Rb` is defined twice")) in
+      Alcotest.(check int) "reported once" 1 n)
 
 (* A scoped nested grant cannot be held on B code A reaches only by interface
    dispatch (no edge wrapper there at run time): a build error, though the
@@ -1806,6 +1833,8 @@ let tests =
         Alcotest.test_case "nested: no lines, no check" `Quick test_edge_no_lines_no_check;
         Alcotest.test_case "a nested grant: a second copy of the granted package" `Quick
           test_edge_second_install_conflicts;
+        Alcotest.test_case "march check reports dep_module_conflict" `Quick
+          test_check_subcommand_reports_conflict;
         Alcotest.test_case "nested: dispatch under a scoped grant" `Quick
           test_edge_dispatch_scoped;
         Alcotest.test_case "Authority.check is never proven" `Quick test_authority_check_not_proven;

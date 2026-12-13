@@ -8004,6 +8004,11 @@ let run_check_cmd ?(emit_caps = false) files =
      user code too: diagnostics pointing into them must be fatal even though
      they were not listed on the command line. *)
   let import_user_files = ref [] in
+  (* The resolver's errors (an unresolved import; under dependency grants a
+     module defined on two sides, [dep_module_conflict]), from every file's
+     [resolve_imports] call.  Fatal, as in `march --check` and a build;
+     before 2026-12-13 they were dropped and the first module silently won. *)
+  let resolve_errors = ref [] in
   (* Parse and desugar each file; collect all declarations *)
   let all_decls = List.concat_map (fun filename ->
     let src =
@@ -8036,7 +8041,8 @@ let run_check_cmd ?(emit_caps = false) files =
      in
      walk "" desugared.March_ast.Ast.mod_decls;
      Hashtbl.replace file_modules filename !names);
-    let (_resolve_errors, extra_decls, user_files) = resolve_imports ~source_file:filename desugared in
+    let (file_resolve_errors, extra_decls, user_files) = resolve_imports ~source_file:filename desugared in
+    resolve_errors := !resolve_errors @ file_resolve_errors;
     import_user_files := user_files @ !import_user_files;
     (* [extra_decls] (this file's auto-discovered/imported modules) must stay
        FLAT top-level siblings of this file's own DMod, not merged into its
@@ -8171,6 +8177,13 @@ let run_check_cmd ?(emit_caps = false) files =
       label
       (March_errors.Errors.headline_with_code d)
   in
+  (* Each file's [resolve_imports] walks the whole search path, so one
+     conflict is found once per checked file: report it once.  A resolver
+     error is the build's, whichever file its span names. *)
+  let resolve_diags =
+    List.map March_resolver.Resolver.diagnostic_of_error
+      (List.sort_uniq compare !resolve_errors) in
+  let user_errors = resolve_diags @ user_errors in
   List.iter (print_diag "warning") user_warnings;
   List.iter (print_diag "error") user_errors;
   if user_errors <> [] then begin

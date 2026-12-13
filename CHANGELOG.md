@@ -272,6 +272,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march check` and the editor report import errors.** An unresolved import, and under a
+  dependency grants file a module defined twice (`dep_module_conflict`), failed
+  `march --check` and a build but passed `march check FILE` silently; the language server
+  showed nothing either. Both now report them, and `march-lsp` loads the grants file
+  `MARCH_DEP_GRANTS` names, as the compiler does.
 - **`BigInt.div` and `BigInt.mod_` accept any divisor.** A divisor of 10000 or more panicked
   with "multi-limb divisor not yet supported" (and a message that named the wrong bound).
   Both now do long division for divisors of any size.
