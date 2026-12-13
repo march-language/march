@@ -804,10 +804,14 @@
 ; 4-thread speedup regardless of lock quality); see the test's own header
 ; comment for the full reasoning and measured figures. Below 2 cores the
 ; test skips outright rather than asserting anything.
-; Run it deliberately, ideally on an otherwise-quiet box:
+; ROUND 6 (2026-12-13): wall time could not tell a reader waiting on a lock
+; from one waiting for a core, so the 3-core macOS runner failed it on PRs
+; that touched no runtime code. Each reader now times its own CPU time
+; (CLOCK_THREAD_CPUTIME_ID), T is always 4, and the fastest reader must stay
+; under a fixed 4.0x of solo CPU time; host load no longer moves the ratio. The test header has the
+; measurements, and the -DVAULT_SCALE_SIM_* builds that prove it still fails
+; on a shared reader word or a table mutex.
 ;   dune build @vault-scale
-; A failure here on a loaded box is expected and, by itself, is not evidence
-; of a regression — re-run on a quiet one before concluding anything.
 (rule
  (targets test_vault_distinct_keys_scale_runner)
  (deps    test_vault_distinct_keys_scale.c
