@@ -153,6 +153,84 @@ mod NodeSend do
     end
   end
 
+  doc """
+  `encode_msg_schema` built straight into Bytes: the same bytes, with the
+  [payload] copied once instead of passing through a `List(Int)` per byte.
+  The send path (`cast_schema_bytes`, `NodeQueue.cast_schema_bytes`) uses
+  this one.
+  """
+  fn encode_msg_bytes(seq : Int, to : Pid, type_tag : String, schema : String, payload : Bytes) : Bytes do
+    let n = if schema == "" do 6 else 7 end
+    let tail = if schema == "" do Nil else Cons(Bytes.to_string(Msgpack.str_bytes(schema)), Nil) end
+    Bytes.from_string(string_join(
+      Cons(Bytes.to_string(Msgpack.array_header_bytes(n)),
+      Cons(Bytes.to_string(Msgpack.int_bytes(tag_actor_msg())),
+      Cons(Bytes.to_string(Msgpack.int_bytes(seq)),
+      Cons(Bytes.to_string(Msgpack.int_bytes(to.local_pid)),
+      Cons(Bytes.to_string(Msgpack.int_bytes(to.creation)),
+      Cons(Bytes.to_string(Msgpack.str_bytes(type_tag)),
+      Cons(Bytes.to_string(Msgpack.bin_header_bytes(Bytes.length(payload))),
+      Cons(Bytes.to_string(payload), tail)))))))), ""))
+  end
+
+  -- The fast reading of an ACTOR_MSG: the expected shape in the usual
+  -- encodings, nothing after it. None for anything else, which
+  -- `decode_msg_bytes` then hands to `decode_msg`.
+  pfn read_msg(b : Bytes) : Option(Delivery) do
+    match Msgpack.read_array_header(b, 0) do
+    Some((n, p0)) ->
+      if n != 6 && n != 7 do None
+      else
+        match Msgpack.read_int(b, p0) do
+        Some((9, p1)) ->
+          match Msgpack.read_int(b, p1) do
+          Some((seq, p2)) ->
+            match Msgpack.read_int(b, p2) do
+            Some((lp, p3)) ->
+              match Msgpack.read_int(b, p3) do
+              Some((cr, p4)) ->
+                match Msgpack.read_str(b, p4) do
+                Some((tt, p5)) ->
+                  match Msgpack.read_bin(b, p5) do
+                  Some((pl, p6)) ->
+                    let sch = if n == 6 do Some(("", p6)) else Msgpack.read_str(b, p6) end
+                    match sch do
+                    Some((sh, end_at)) ->
+                      if end_at != Bytes.length(b) do None
+                      else Some({ seq: seq, to_local_pid: lp, to_creation: cr, type_tag: tt,
+                                  payload: Bytes.to_list(pl), schema: sh, from_node: "" }) end
+                    None -> None
+                    end
+                  None -> None
+                  end
+                None -> None
+                end
+              None -> None
+              end
+            None -> None
+            end
+          None -> None
+          end
+        _ -> None
+        end
+      end
+    None -> None
+    end
+  end
+
+  doc """
+  `decode_msg` on a frame payload held as Bytes, as the data connection's
+  reader receives it. A well-formed ACTOR_MSG is read in place; anything
+  else (another frame type, a 64-bit int, malformed bytes) goes through
+  `decode_msg`, so the answer and its error text are always `decode_msg`'s.
+  """
+  fn decode_msg_bytes(b : Bytes) : Result(Delivery, String) do
+    match read_msg(b) do
+    Some(d) -> Ok(d)
+    None -> decode_msg(Bytes.to_list(b))
+    end
+  end
+
   doc "A DELIVERY_FAILED frame payload (MessagePack, not yet length-framed) for message [seq], carrying [reason]."
   fn encode_failed(seq : Int, reason : String) : List(Int) do
     Msgpack.encode(Msgpack.array(
@@ -202,11 +280,20 @@ mod NodeSend do
   """
   @[stdlib_internal]
   fn cast_schema(fd : Int, seq : Int, to : Pid, type_tag : String, schema : String, payload : List(Int)) : Result((), SendError) do
+    cast_schema_bytes(fd, seq, to, type_tag, schema, Bytes.from_list(payload))
+  end
+
+  doc """
+  `cast_schema` with the payload as Bytes, framed without passing through a
+  `List(Int)` (`encode_msg_bytes`). `Node.send` comes through here.
+  """
+  @[stdlib_internal]
+  fn cast_schema_bytes(fd : Int, seq : Int, to : Pid, type_tag : String, schema : String, payload : Bytes) : Result((), SendError) do
     if is_session_tag(type_tag) == false && NetKernel.raw_allowed(fd) == false do
       NetKernel.note_raw_refused(fd)
       Err(Refused(seq, "not authorized: raw send of " ++ type_tag ++ " (certificate mode: both nodes' certificates need raw_send)"))
     else
-    match NetKernel.send_frame(fd, encode_msg_schema(seq, to, type_tag, schema, payload)) do
+    match NetKernel.send_frame_bytes(fd, encode_msg_bytes(seq, to, type_tag, schema, payload)) do
       Err(_) -> Err(NoConnection)
       Ok(_) ->
         -- A remote send never reaches march_sched_send, so count it on the

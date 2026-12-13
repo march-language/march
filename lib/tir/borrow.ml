@@ -562,6 +562,7 @@ let extern_borrow_table : (string * bool list) list = [
   ("native_f32_arr_from_list",    [true]);
   ("native_i32_arr_from_list",    [true]);
   ("native_u8_arr_from_list",     [true]);
+  ("bytes_from_list",             [true]);
   ("native_int_arr_min",          [true]);
   ("native_int_arr_max",          [true]);
   ("native_float_arr_min",        [true]);

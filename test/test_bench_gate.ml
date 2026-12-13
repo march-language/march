@@ -218,6 +218,10 @@ let gated : (string * string * compare_mode) list = [
   (* frame throughput over a loopback cluster connection (sealed frames since
      distributed-deploys step 11a); ephemeral port, so safe to run here. *)
   "cluster_frames",      "", IgnoreTiming;
+  (* the remote actor-message path (encode, sealed frame, read, decode,
+     Node.payload), the old List(Int) way and the Bytes way, over a loopback
+     cluster connection; ephemeral port. *)
+  "node_send_frames",    "", IgnoreTiming;
   (* datagram rate through stdlib Udp over loopback, ephemeral ports. The
      lockstep counts are exact; the flood lines are all measurement. *)
   "udp_flood",           "", IgnoreTiming;
@@ -257,6 +261,12 @@ let timing_value_anchors : (string * string list) list = [
   "cluster_frames", ["payload 64 B: received 5000 frames, 320000 bytes";
                      "payload 1024 B: received 2000 frames, 2048000 bytes";
                      "payload 16384 B: received 300 frames, 4915200 bytes"];
+  "node_send_frames", ["list 64 B: received 5000 messages, 320000 bytes";
+                       "list 1024 B: received 2000 messages, 2048000 bytes";
+                       "list 16384 B: received 300 messages, 4915200 bytes";
+                       "bytes 64 B: received 5000 messages, 320000 bytes";
+                       "bytes 1024 B: received 2000 messages, 2048000 bytes";
+                       "bytes 16384 B: received 300 messages, 4915200 bytes"];
   "rrb_bench",      ["seq_sum=500000500000"; "par_sum=500000500000"];
   "udp_flood",      ["lockstep 64 B x64: received 64000 datagrams, 4096000 bytes";
                      "lockstep 1200 B x64: received 32000 datagrams, 38400000 bytes"];
@@ -315,7 +325,7 @@ let read_file_opt path =
 (* Benches that drive the stdlib's @[stdlib_internal] cluster plumbing
    (NetKernel, PeerReader, ClusterConn) over raw descriptors, so they compile
    as stdlib sources (ocap phase 2, task 9). *)
-let stdlib_source_benches = [ "cluster_frames" ]
+let stdlib_source_benches = [ "cluster_frames"; "node_send_frames" ]
 
 (* Benches that compile against a dependency on MARCH_LIB_PATH under a
    dependency grant (ocap phase 6). Each entry names the dependency's

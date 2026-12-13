@@ -40,11 +40,20 @@ Refine the parameter and keep a run-time panic.
 - Check the stdlib callers: each should prove the range or come from a source that already
   guarantees it (for example `Bytes.to_list`).
 
+## Progress (2026-12-12)
+
+The run-time half is done: `Bytes.from_list` is the native builtin
+`bytes_from_list`, and every engine panics with
+`Bytes.from_list: <v> is not a byte (0..255)`
+(specs/progress/2026-12-12-bytes-from-list-native.md). The parameter refinement and the
+`panic_surface_contracted` entry were still open then; the next section closes them.
+
 ## Fixed (2026-12-12)
 
 As decided: `Bytes.from_list(xs : List({Int | _ >= 0 && _ <= 255})) : Bytes`, and
-`from_list_go` panics with `Bytes.from_list: byte value N is outside 0..255` before calling
-`byte_to_char`, so the interpreter, compiled code and `--target js` stop alike.
+the native builtin `bytes_from_list` panics with `Bytes.from_list: N is not a byte (0..255)`
+(specs/progress/2026-12-12-bytes-from-list-native.md), so the interpreter, compiled code and
+`--target js` stop alike.
 `Bytes.from_list` is in `panic_surface_contracted` (`lib/typecheck/typecheck_modcaps.ml`).
 
 A literal out-of-range element is `refinement_violated` at compile time on every engine.

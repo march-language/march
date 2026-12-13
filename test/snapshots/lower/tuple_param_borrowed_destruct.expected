@@ -3,7 +3,7 @@ type Bytes.Bytes = Bytes(String)
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
--- fns (138) --
+-- fns (137) --
 ## Bytes.b64_alphabet
 fn Bytes.b64_alphabet() : '_ =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -310,31 +310,7 @@ Bytes.from_hex_go(s, $t11, n, $t15)
 
 ## Bytes.from_list
 fn Bytes.from_list(xs : List(Int)) : Bytes =
-  let $t3 : '_ = let $t2 : '_ = let $t1 : '_ = alloc Nil() in
-Bytes.from_list_go(xs, $t1) in
-string_from_chars($t2) in
-alloc Bytes($t3)
-
-## Bytes.from_list_go
-fn Bytes.from_list_go(xs : List(Int), acc : '_) : '_ =
-  case xs of
-  Nil() -> let $t1 : '_ = alloc Nil() in
-Bytes.rev(acc, $t1)
-  Cons($f8, $f9) -> let rest : '_ = $f9 in
-let n : '_ = $f8 in
-let $t3 : '_ = let $t2 : '_ = <(n, 0) in
-case $t2 of
-  True() -> true
-  _ -> >(n, 255) in
-case $t3 of
-  True() -> __panic_site("stdlib/bytes.march", 56, 8, 89);
-let $t5 : '_ = let $t4 : '_ = int_to_string(n) in
-string_concat3("Bytes.from_list: byte value ", $t4, " is outside 0..255") in
-panic($t5)
-  _ -> let $t7 : '_ = let $t6 : '_ = byte_to_char(n) in
-alloc Cons($t6, acc) in
-Bytes.from_list_go(rest, $t7)
-  _ -> panic("non-exhaustive pattern match")
+  bytes_from_list(xs)
 
 ## Bytes.from_string
 fn Bytes.from_string(s : '_) : '_ =
@@ -351,7 +327,7 @@ fn Bytes.get(b : '_, i : '_) : '_ =
 let v : '_ = string_byte_at(s, i) in
 let $t1 : '_ = <(v, 0) in
 case $t1 of
-  True() -> __panic_site("stdlib/bytes.march", 188, 18, 57);
+  True() -> __panic_site("stdlib/bytes.march", 175, 18, 57);
 panic("Bytes.get: index out of bounds")
   _ -> v
   _ -> panic("non-exhaustive pattern match")

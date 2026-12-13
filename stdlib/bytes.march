@@ -45,25 +45,12 @@ mod Bytes do
 
   -- ---- Construction ----
 
-  -- The range check is here, not left to `byte_to_char`: natively that
-  -- builtin keeps the low 8 bits and on the JS target it encodes a code
-  -- point, so only this check makes every engine panic alike.
-  pfn from_list_go(xs : List(Int), acc) do
-    match xs do
-    Nil -> rev(acc, Nil)
-    Cons(n, rest) ->
-      if n < 0 || n > 255 do
-        panic("Bytes.from_list: byte value " ++ int_to_string(n) ++ " is outside 0..255")
-      else from_list_go(rest, Cons(byte_to_char(n), acc)) end
-    end
-  end
-
   doc """
-  Wrap a List(Int) of byte values (0-255) as Bytes. O(n).
+  Wrap a List(Int) of byte values (0-255) as Bytes. O(n), one native pass.
   Each element must be in 0..255. A call the refinement checker can show
   passes a value outside that range is a compile error; otherwise an
-  out-of-range value panics at run time, naming `Bytes.from_list`, on
-  every engine.
+  out-of-range value panics at run time, naming `Bytes.from_list` and the
+  value, the same way on every engine.
 
   ## Examples
 
@@ -73,7 +60,7 @@ mod Bytes do
       "Hi"
   """
   fn from_list(xs : List({Int | _ >= 0 && _ <= 255})) : Bytes do
-    Bytes(string_from_chars(from_list_go(xs, Nil)))
+    bytes_from_list(xs)
   end
 
   pfn to_list_go(s, i, acc) do
