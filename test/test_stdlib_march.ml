@@ -216,6 +216,12 @@ let all_stdlib_decls =
     (* Loaded last: datetime.march's Date/Time/Tz constructors must not steal
        bare-name lookups from modules loaded before it. *)
     "datetime.march";
+    (* For test_text_data_fixes.march (Enum.sort_by, DataFrame). Appended
+       after datetime for the same reason: their constructors (DataFrame's
+       Row, IntVal, Asc, ...) must not take over bare-name lookups that
+       the modules above already answer. *)
+    "enum.march";
+    "dataframe.march";
   ] in
   lazy (List.concat_map load_stdlib_decls files)
 
@@ -592,6 +598,10 @@ let () =
     ("yaml", [
       Alcotest.test_case "Yaml module"
         `Quick (run_stdlib_test "test_yaml.march" "TestYaml");
+    ]);
+    ("text and data fixes", [
+      Alcotest.test_case "Regex, sort stability, Base64, DataFrame CSV/nulls/joins"
+        `Quick (run_stdlib_test "test_text_data_fixes.march" "TestTextDataFixes");
     ]);
     ("serializer escaping", [
       Alcotest.test_case "Json, Logger, Channel, Presence, Toml, Msgpack, Yaml output reads back"
