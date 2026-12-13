@@ -263,6 +263,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Refinements: a list parameter's length promise now meets a `match` arm's length fact.**
+  With `xs : {List(Int) | len(_) == n}`, the call `need(n - 1, xt)` inside `Cons(_, xt) ->`
+  was "solver-undecided" although `len(xt) == n - 1` follows; it now proves, and the wrong
+  call `need(n, xt)` is reported as a violation with a counterexample. This unblocks
+  recursive functions over length-indexed lists (`Vec(a, n)`).
 - **Hot deploy: adding a function no longer marks unrelated functions as changed.** A
   function's reload hashes took in the typechecker's internal numbering of type variables
   and the source line of every `panic`, so one new function could make `forge deploy hot`

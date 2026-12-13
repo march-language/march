@@ -29393,6 +29393,62 @@ let gap_list_length_arg_suite =
              \  fn a(xs : List(Int)) : Int do need_nn(List.length(xs)) end\nend\n"
         in
         gap_not_proved "need_nn" (gap_at "need_nn" obs)) ]
+(* A list parameter's own length promise meets the length fact of a `match`
+   arm (specs/progress/2026-11-08-list-length-recursion-gap.md).  Inside
+   `Cons(_, xt) ->` on `xs : {List(Int) | len(_) == n}` the path holds
+   `len(xs) == len(xt) + 1`, but `xs` is no actual of `need(n - 1, xt)`, so
+   its promise `len(xs) == n` was never loaded and the call was undecided. *)
+let gap_list_length_param_suite =
+  let m body =
+    "mod LP do\n  fn need(m : Int, xs : {List(Int) | len(_) == m}) : Int do m end\n" ^ body ^ "end\n"
+  in
+  let arm ?(hyp = "len(_) == n") ?(pat = "Cons(_, xt)") call =
+    Printf.sprintf
+      "  fn f(n : Int, xs : {List(Int) | %s}) : Int do\n    match xs do\n    %s -> %s\n    _ -> 0\n    end\n  end\n"
+      hyp pat call
+  in
+  [ gated "the tail of a `len(_) == n` list has `n - 1` elements" (fun () ->
+        let obs = gap_run (m (arm "need(n - 1, xt)")) in
+        Alcotest.check gap_ps "need" gap_proved (gap_at "need" obs));
+    gated "two `Cons` deep: `n - 2`" (fun () ->
+        let obs = gap_run (m (arm ~pat:"Cons(_, Cons(_, r))" "need(n - 2, r)")) in
+        Alcotest.check gap_ps "need" gap_proved (gap_at "need" obs));
+    gated "REJECT: the tail does not have `n` elements" (fun () ->
+        let obs = gap_run (m (arm "need(n, xt)")) in
+        Alcotest.check gap_ps "need" [ ("violated", "") ] (gap_at "need" obs));
+    gated "control: `len(_) >= n` does not give the tail's exact length" (fun () ->
+        let obs = gap_run (m (arm ~hyp:"len(_) >= n" "need(n - 1, xt)")) in
+        gap_not_proved "need" (gap_at "need" obs));
+    gated "control: an unrefined list gives nothing" (fun () ->
+        let obs =
+          gap_run
+            (m "  fn f(n : Int, xs : List(Int)) : Int do\n    match xs do\n\
+                \    Cons(_, xt) -> need(n - 1, xt)\n    _ -> 0\n    end\n  end\n")
+        in
+        gap_not_proved "need" (gap_at "need" obs));
+    gated "control: the list rebound before the `match` retires its promise" (fun () ->
+        let obs =
+          gap_run
+            (m "  fn f(n : Int, xs : {List(Int) | len(_) == n}, ys : List(Int)) : Int do\n\
+                \    let xs = ys\n    match xs do\n\
+                \    Cons(_, xt) -> need(n - 1, xt)\n    _ -> 0\n    end\n  end\n")
+        in
+        gap_not_proved "need" (gap_at "need" obs));
+    gated "a recursive length-carrying function proves its own call" (fun () ->
+        (* The recursive call's precondition proves.  The return `_ == n` is
+           still undecided: the postcondition check does not carry `len`
+           through a list parameter's promise ([Refine_post.scope_facts]);
+           specs/todos/2026-12-13-refine-post-list-length-param-promise.md. *)
+        let obs =
+          gap_run
+            "mod LP do\n\
+             \  fn tail_len(n : Int, xs : {List(Int) | len(_) == n}) : {Int | _ == n} do\n\
+             \    match xs do\n    Nil -> 0\n    Cons(_, xt) -> 1 + tail_len(n - 1, xt)\n    end\n  end\nend\n"
+        in
+        Alcotest.(check bool) "the recursive call's precondition is proved" true
+          (List.mem ("proved", "") (gap_at "tail_len" obs));
+        Alcotest.(check bool) "nothing is violated" false
+          (List.exists (fun (v, _) -> v = "violated") (gap_at "tail_len" obs))) ]
 (* ── C1's let form (specs/progress/2026-10-26-refine-post-let-bound-call-tail.md) ──
    `let r = a(x)` ahead of a return tail binds `r` to a fresh value carrying
    `a`'s PROVED (or `@[assume]`d) return, so a tail `r`, `r + 1`, … uses it.
@@ -31464,6 +31520,7 @@ let () =
       ("gap-cons-len", gap_cons_len_suite);
       ("gap-lend-conjuncts", gap_lend_conjuncts_suite);
       ("gap-list-length-arg", gap_list_length_arg_suite);
+      ("gap-list-length-param", gap_list_length_param_suite);
       ("hashmap-filter", hashmap_filter_suite);
       ("map-flow", map_flow_suite);
       ("p1-record", p1_record_suite);

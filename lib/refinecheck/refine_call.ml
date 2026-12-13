@@ -3011,7 +3011,19 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
       else if m = "len" && caller_is_str name then
         Option.map (fun t -> Smt.App (strlen_fn, [ t ]))
           (reflect_str ("$caller$" ^ name) (A.EVar { A.txt = name; A.span }))
-      else measure_of_var m name
+      else begin
+        (* A measure over a caller NAME in a path condition: load that name's
+           own promise first, as every other reader of `m$name` does
+           ([cons_len_term], [set_of_call]'s [rm]).  Inside `Cons(_, xt) ->`
+           on a parameter `xs : {List(Int) | len(_) == n}` the path holds
+           `len(xs) == len(xt) + 1`; the goal of `need(n - 1, xt)` is over
+           `len$xt`, so `xs` is no actual and nothing else loaded
+           `len$xs == n`.  The narrowing then connected to nothing and the call
+           was solver-undecided (specs/progress/2026-11-08-list-length-recursion-gap.md). *)
+        if (not (is_recvar name)) && not (Hashtbl.mem str_names name) then
+          load_scope_measure_facts name;
+        measure_of_var m name
+      end
     in
     let path_resolve_tester ctor arg =
       (* A tag test on a LIST is a statement about its length, and saying it that
