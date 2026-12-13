@@ -40,4 +40,16 @@ describe "sha256 builtin" do
 
 end
 
+-- Crypto.verify_password compared the digest as lowercase hex, so a stored
+-- hash whose digest was uppercased never verified.
+describe "Crypto.verify_password digest case" do
+  test "an uppercase or mixed-case digest verifies" do
+    let salt = "pbkdf2:sha256:1000:30313233343536373839616263646566:"
+    assert Crypto.verify_password("hunter2", salt ++ "a63e13df90f6bf8b58982d6c4c9d72e6d70c00339db67406bee1e6c980d08768")
+    assert Crypto.verify_password("hunter2", salt ++ "A63E13DF90F6BF8B58982D6C4C9D72E6D70C00339DB67406BEE1E6C980D08768")
+    assert Crypto.verify_password("hunter2", salt ++ "A63e13df90f6bf8b58982d6c4c9d72e6d70c00339db67406bee1e6c980d08768")
+    assert (!Crypto.verify_password("hunter3", salt ++ "A63E13DF90F6BF8B58982D6C4C9D72E6D70C00339DB67406BEE1E6C980D08768"))
+  end
+end
+
 end

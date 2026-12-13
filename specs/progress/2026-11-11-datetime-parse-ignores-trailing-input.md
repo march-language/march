@@ -22,3 +22,7 @@ Expected: `Err(...)` for all three inputs
 Actual (interpreted / compiled): `Ok(DateTime(Date(2024, 1, 15), Time(10, 30, 45)))` twice, then `Err(expected ' ' or end after date)` / same
 
 Source: `parse` in stdlib/datetime.march.
+
+## Fixed (2026-12-13)
+
+`parse` now returns `Err("expected end after seconds, got: <rest>")` when anything follows the seconds field, the same as for a date-only string. Use `parse_offset` for a string with an offset. Test: `test/stdlib/test_datetime.march`, "parse rejects input after the seconds field".

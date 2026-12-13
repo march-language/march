@@ -23,3 +23,7 @@ Expected: `true`
 Actual (interpreted / compiled): `false` / same
 
 Source: `verify_password` in stdlib/crypto.march.
+
+## Fixed (2026-12-13)
+
+`verify_password` lowercases the stored digest before the constant-time compare (`bytes_to_hex` is lowercase), so an uppercase or mixed-case digest verifies. The doc string now shows it. Test: `test/stdlib/test_crypto_builtins.march`, "an uppercase or mixed-case digest verifies".

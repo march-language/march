@@ -272,6 +272,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Crypto.verify_password` accepts a stored hash whose digest is uppercase.** It compared the digest as lowercase hex, so a hash uppercased by another tool or a database collation never verified.
+- **`DateTime.parse` rejects input after the seconds field.** `"2024-01-15 10:30:45+05:00"` returned 10:30:45 UTC and dropped the offset; it is now an `Err`, like trailing input after a date.
+- **`DateTime.fixed_zone_hours` and `fixed_zone_hm` check the ±14 h range**, as `fixed_zone` does. `fixed_zone_hours(1000)` built `+1000:00`.
+- **`DateTime.parse_offset` keeps the sign of an offset under one hour.** `-00:30` came back as +00:30.
+- **`Random.range` with `hi < lo` panics with a message.** It divided by zero, or returned a value outside the interval.
+- **`ChannelServer.select_shard([])` panics with a message** instead of "modulo by zero".
 - **A tuple or record bound by `let` is checked when it is passed to a refined parameter.** `let q = (x, 0)` then `need(x, q)` was skipped as unverifiable, while `need(x, (x, 0))` was proved. The checker now reads `q` as the literal, so the call is proved, or reported when the value is wrong.
 - **The REPL reports a missing interface impl on the input that needs it.** `{a: 1} == {a: 1}` printed `= true`. The interpreter REPL then failed the next input with that error, and the native REPL never reported it. Both now print the error for the `==` line.
 - **A record that refers to itself now works beside another type of the same name.** In

@@ -38,3 +38,7 @@ generator natively, a self-seeded generator in the interpreter, `Math.random` on
 calls differ and `hi < lo` returns `lo`. The `Random.range` half is still open.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed (2026-12-13)
+
+The `Random.range` half: `hi` is refined `_ >= lo` (a literal `hi < lo` is a compile-time violation), and at run time `hi < lo` panics with `Random.range: hi <hi> is less than lo <lo>` instead of dividing by zero or returning a value outside the interval. The `Random.int` half was fixed 2026-12-10 (above). Test: `test/stdlib/test_random.march`, "range with hi < lo panics with a message".
