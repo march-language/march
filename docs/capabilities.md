@@ -1318,6 +1318,15 @@ the impl's own package's code. The methods of a `derive`d impl written in a gran
 get no grant frame yet; they are pure today
 (`specs/todos/2026-11-22-grant-untagged-package-code.md`).
 
+**Your impl, called from a granted package's code.** When a granted package's generic code
+calls an interface method that resolves to an impl written outside the package (its
+`fn describe(x) do "<" ++ show(x) ++ ">" end` reaching your app's `impl Show(Probe)`), your
+impl runs under the package's grant, like everything else the package's code calls. It is
+not treated as a callback: a function value you hand the package runs with your authority,
+but an impl is chosen by type, not passed in, so it gets no authority of its own. An impl
+that does more than the grant admits is refused there, on every backend. To give it your
+authority, pass it to the package as a function value instead.
+
 **Transitive dependencies.** A package that a granted dependency calls directly runs under
 that dependency's grant while it is called from there, whether or not it has a grant of its
 own. If the project grants it too, both limits hold, and a refusal names the innermost one
