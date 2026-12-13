@@ -272,6 +272,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`WorkDispatch` routing.** `pick_dispatch_target` now picks the fresh node with the most
+  spare capacity, not the better of the first and last; `pick_two` wraps a negative index
+  instead of returning `None`; and `dispatch_affine` runs the call locally after a
+  `DeadlineExceeded` instead of retrying a peer with an already-expired deadline.
 - **`Seq.each` takes a callback of any result type, and `Flow.run` works.** `Seq.each` used
   the callback's result as its accumulator, so the callback had to return an Atom; a
   `println` callback was a type error, and so was every call of `Flow.run`.

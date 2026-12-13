@@ -37,3 +37,19 @@ Actual (interpreted / compiled): `ccccc`, `pick_two(-1,1): None`, `pick_two(4,-2
 Source: `pick_dispatch_target`, `pick_two`, `dispatch`, `dispatch_affine`, stdlib/work_dispatch.march.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed (2026-12-13)
+
+1. `pick_dispatch_target` now returns the highest-scoring fresh load (the earliest on a tie),
+   so a better node in the middle of the list is chosen. It stays deterministic; the doc points
+   a caller who wants power-of-two-choices at `pick_two` with RNG-sampled indices.
+2. `pick_two` wraps a negative index from the end (`-1` is the last fresh load) instead of
+   returning `None`.
+3. `dispatch_affine` runs `invoke_local` after a `DeadlineExceeded` instead of re-dispatching
+   with the old `now_ms`: the timeout is spent, and a second remote call would get a deadline
+   already in the past. `NoConnection` still re-dispatches (it fails fast). The module has no
+   clock of its own, so a fresh `now_ms` is not available without an API change.
+
+Tests: `test/stdlib/test_work_dispatch.march` (best entry in the middle, tie order, negative
+indices). They fail on the old code (3 failures) and pass now. Item 3 has no test: it needs a
+live RPC connection.
