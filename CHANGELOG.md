@@ -272,6 +272,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A failed `forge deps` keeps `forge.lock`.** When one dependency failed to fetch (for
+  example, the registry was unreachable), `forge deps` still rewrote the lockfile from the
+  ones it had fetched, dropping the rest and the toolchain pin. It now leaves the lockfile
+  as it was and says so.
 - **`WorkDispatch` routing.** `pick_dispatch_target` now picks the fresh node with the most
   spare capacity, not the better of the first and last; `pick_two` wraps a negative index
   instead of returning `None`; and `dispatch_affine` runs the call locally after a
