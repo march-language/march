@@ -420,8 +420,13 @@ export function march_string_last_index_of(s, sub) {
 
 /* ── Char operations ───────────────────────────────────────────────── */
 
+/* A byte constructor, not a code point one: the single byte n & 0xFF, as
+ * the C runtime's march_char_from_int and the interpreter's char_from_int.
+ * It was String.fromCodePoint(n), so char_from_int(233) was "é" (two bytes)
+ * here and the byte 0xE9 natively, and Msgpack's and Http's byte walks
+ * decoded differently on this target. */
 export function march_char_from_int(n) {
-  return String.fromCodePoint(n);
+  return march_byte_to_char(n & 0xFF);
 }
 
 /* A Char holding one raw byte (Bytes.from_list, from_hex): bytes 0x80-0xFF
@@ -431,13 +436,61 @@ export function march_byte_to_char(n) {
   return n < 0x80 ? String.fromCharCode(n) : String.fromCharCode(MARCH_RAW_BASE + n);
 }
 
-export function march_char_to_int(c) {
-  return c.codePointAt(0);
+/* The char_* readers: first-byte semantics, as the C runtime's
+ * march_char_* and the interpreter's (specs/progress/2026-11-11-char-builtins-
+ * multibyte-backend-divergence.md).  Each reads the first byte of its argument
+ * (its UTF-8 encoding, or the raw byte of a byte string), whatever the
+ * string's length; the classes are ASCII; "" answers false / 0 / "".  These
+ * used codePointAt and Unicode regex classes, so "é" was 233 and "12" was not
+ * a digit, where native code said 195 and true. */
+function __march_first_byte(c) {
+  if (c.length === 0) return -1;
+  const u = c.charCodeAt(0);
+  if (u < 0x80) return u;
+  if (u >= MARCH_RAW_BASE && u <= MARCH_RAW_BASE + 0xFF) return u - MARCH_RAW_BASE;
+  /* The lead byte of the first code point's UTF-8 encoding. */
+  const cp = c.codePointAt(0);
+  return cp < 0x800 ? 0xC0 | (cp >> 6) : cp < 0x10000 ? 0xE0 | (cp >> 12) : 0xF0 | (cp >> 18);
 }
 
-export function march_char_is_digit(c) { return /^\d$/.test(c); }
-export function march_char_is_alphanumeric(c) { return /^\w$/.test(c); }
-export function march_char_is_whitespace(c) { return /^\s$/.test(c); }
+export function march_char_to_int(c) {
+  const b = __march_first_byte(c);
+  return b < 0 ? 0 : b;
+}
+
+export function march_char_is_digit(c) {
+  const b = __march_first_byte(c);
+  return b >= 0x30 && b <= 0x39;
+}
+export function march_char_is_uppercase(c) {
+  const b = __march_first_byte(c);
+  return b >= 0x41 && b <= 0x5A;
+}
+export function march_char_is_lowercase(c) {
+  const b = __march_first_byte(c);
+  return b >= 0x61 && b <= 0x7A;
+}
+export function march_char_is_alpha(c) {
+  return march_char_is_uppercase(c) || march_char_is_lowercase(c);
+}
+export function march_char_is_alphanumeric(c) {
+  return march_char_is_alpha(c) || march_char_is_digit(c);
+}
+export function march_char_is_whitespace(c) {
+  const b = __march_first_byte(c);
+  return b === 0x20 || (b >= 0x09 && b <= 0x0D);
+}
+/* A fresh one-byte string, as native: the first byte, ASCII-cased. */
+export function march_char_to_uppercase(c) {
+  const b = __march_first_byte(c);
+  if (b < 0) return "";
+  return march_byte_to_char(b >= 0x61 && b <= 0x7A ? b - 0x20 : b);
+}
+export function march_char_to_lowercase(c) {
+  const b = __march_first_byte(c);
+  if (b < 0) return "";
+  return march_byte_to_char(b >= 0x41 && b <= 0x5A ? b + 0x20 : b);
+}
 
 /* ── Int builtins (63-bit semantics, checked) ──────────────────────── */
 /*
@@ -721,6 +774,57 @@ export function march_compare_float(x, y) {
   if (xn || yn) return (yn ? 1 : 0) - (xn ? 1 : 0);
   return x < y ? -1 : x > y ? 1 : 0;
 }
+
+/* ── hash on primitives ──────────────────────────────────────────────
+ * The C runtime's algorithms (march_hash_int: the splitmix64 finalizer;
+ * march_hash_float: the same over the IEEE bits; march_hash_string: FNV-1a
+ * 64 over the UTF-8 bytes), computed exactly in BigInt with the same 62-bit
+ * mask.  A 62-bit value is not a JS-target Int (exact only within
+ * ±(2^53 - 1)), so the result is then FOLDED: the bits above 53 are XORed
+ * into the low 53 and the rest dropped, giving a value in [0, 2^53 - 1].  A
+ * native hash below 2^53 comes out unchanged; any other JS hash differs from
+ * the native and interpreted one, which matters only when a hash is stored
+ * or sent between engines (owner decision 2026-11-23,
+ * specs/progress/2026-11-16-js-target-hash-builtins-missing.md). */
+const __HASH_MASK62 = (1n << 62n) - 1n;
+const __HASH_MASK53 = (1n << 53n) - 1n;
+const __HASH_MASK64 = (1n << 64n) - 1n;
+
+function __hash_fold(h) {
+  return Number((h ^ (h >> 53n)) & __HASH_MASK53);
+}
+
+function __hash_mix64(v) {
+  v = (v ^ (v >> 30n)) * 0xbf58476d1ce4e5b9n & __HASH_MASK64;
+  v = (v ^ (v >> 27n)) * 0x94d049bb133111ebn & __HASH_MASK64;
+  v = v ^ (v >> 31n);
+  return v & __HASH_MASK62;
+}
+
+export function march_hash_int(x) {
+  return __hash_fold(__hash_mix64(BigInt.asUintN(64, BigInt(x))));
+}
+
+const __hash_f64 = new DataView(new ArrayBuffer(8));
+export function march_hash_float(x) {
+  __hash_f64.setFloat64(0, x);
+  return __hash_fold(__hash_mix64(__hash_f64.getBigUint64(0)));
+}
+
+export function march_hash_string(s) {
+  let h = 14695981039346656037n;
+  const v = march_byte_view(s);
+  const n = v ? v.length : s.length;
+  for (let i = 0; i < n; i++) {
+    let b;
+    if (v) b = v[i];
+    else { const c = s.charCodeAt(i); b = c < 0x80 ? c : c - MARCH_RAW_BASE; }
+    h = ((h ^ BigInt(b)) * 1099511628211n) & __HASH_MASK64;
+  }
+  return __hash_fold(h & __HASH_MASK62);
+}
+
+export function march_hash_bool(b) { return b ? 1 : 0; }
 
 /** int_wrapping_add/sub/mul: modulo-2^63 arithmetic, for hashes and
  * checksums. Exact within ±(2^53 - 1); a wrapped result outside it throws a
