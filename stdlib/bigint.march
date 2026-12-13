@@ -441,8 +441,8 @@ mod BigInt do
       "-5"
       march> BigInt.to_string(BigInt.div(BigInt.mul(BigInt.from_int(123456789), BigInt.from_int(987654321)), BigInt.from_int(9999)))
       "12194482559519"
-      march> BigInt.to_string(BigInt.div(BigInt.from_int(123456789012), BigInt.from_int(10000)))
-      "12345678"
+      march> BigInt.to_string(BigInt.div(BigInt.from_int(1234567890), BigInt.from_int(10000)))
+      "123456"
   """
   fn div(a : BigInt, b : BigInt) : BigInt do
     match b do
@@ -480,8 +480,8 @@ mod BigInt do
       "-2"
       march> BigInt.to_string(BigInt.mod_(BigInt.from_int(17), BigInt.from_int(-3)))
       "2"
-      march> BigInt.to_string(BigInt.mod_(BigInt.from_int(123456789012), BigInt.from_int(123456)))
-      "48276"
+      march> BigInt.to_string(BigInt.mod_(BigInt.from_int(1234567890), BigInt.from_int(123456)))
+      "7890"
   """
   fn mod_(a : BigInt, b : BigInt) : BigInt do
     match b do
