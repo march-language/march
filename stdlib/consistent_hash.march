@@ -42,17 +42,22 @@ mod ConsistentHash do
   doc """
   Add physical node `node` under `name`, inserting `replicas` virtual nodes at
   `Crypto.sha256(name ++ "#" ++ i)` for i in 0..replicas-1. Adding a name that
-  is already present replaces its entry in the name map but inserts a second
-  set of virtual nodes, which still point at the old value; `remove` the name
-  first to replace a node cleanly.
+  is already present replaces it: its old virtual nodes are removed first, so
+  every key it owned maps to the new value.
 
   ## Examples
 
       march> ConsistentHash.size(ConsistentHash.add(ConsistentHash.add(ConsistentHash.new(3), "n1", 1), "n2", 2))
       2
+      march> ConsistentHash.get(ConsistentHash.add(ConsistentHash.add(ConsistentHash.new(3), "n1", "old"), "n1", "new"), "user:42")
+      Some("new")
   """
   fn add(ring : HashRing(a), name : String, node : a) : HashRing(a) do
-    match ring do
+    let base = match ring do
+      HashRing(_, nodes, _) ->
+        if Map.contains_key(nodes, name, Map.str_cmp) do remove(ring, name) else ring end
+      end
+    match base do
     HashRing(lst, nodes, replicas) ->
       let new_nodes = Map.insert(nodes, name, node, Map.str_cmp)
       let new_lst = add_replicas(lst, name, node, replicas, 0)
@@ -100,7 +105,8 @@ mod ConsistentHash do
 
   doc """
   The node responsible for `key`: the first virtual node whose position (hex
-  SHA-256 string, compared lexicographically) is >= `Crypto.sha256(key)`.
+  SHA-256 string, compared lexicographically) is >= `Crypto.sha256(key)`,
+  wrapping around to the lowest position for a key past the highest one.
   Returns `None` only when the ring has no virtual nodes. With a single
   physical node every key maps to it.
 
@@ -115,21 +121,24 @@ mod ConsistentHash do
     match ring do
     HashRing(lst, _, _) ->
       let h = Crypto.sha256(key)
-      successor(lst, h)
+      match lst do
+      Nil -> None
+      -- No position at or past `h`: wrap around to the ring's first entry.
+      Cons((_, first), _) ->
+        match successor(lst, h) do
+        None -> Some(first)
+        found -> found
+        end
+      end
     end
   end
 
+  -- The node at the first position >= `target`, or None past the last one.
   pfn successor(lst : List((String, a)), target : String) : Option(a) do
     match lst do
     Nil -> None
     Cons((h, nd), rest) ->
-      if h >= target do Some(nd)
-      else
-        match successor(rest, target) do
-        Some(x) -> Some(x)
-        None    -> Some(nd)  -- wrap around: first element
-        end
-      end
+      if h >= target do Some(nd) else successor(rest, target) end
     end
   end
 

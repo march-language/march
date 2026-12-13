@@ -342,15 +342,34 @@ mod NodeSend do
   end
 
   doc """
+  How many seqs back `cast_from` remembers a sender: 65536. A delivered
+  message is never acknowledged, so nothing else would ever forget its
+  entry; recording seq `s` forgets seq `s - 65536` instead, which bounds
+  the table. A DELIVERY_FAILED that arrives more than this many sends
+  after its message finds no sender (`on_failure` returns `Err`).
+  """
+  fn pending_window() : Int do 65536 end
+
+  doc """
   `cast`, first recording [from] (the sending actor) under [seq] in this
   process's pending table, so a later DELIVERY_FAILED for [seq] reaches it
-  through `on_failure`. The record is kept even when the cast fails, and a
-  message that is delivered keeps its entry (only a failure removes it).
+  through `on_failure`. The entry for seq `seq - pending_window()` is
+  forgotten at the same time, so the table stays bounded although a
+  delivered message is never acknowledged. A cast that fails is not on the
+  wire and can draw no DELIVERY_FAILED, so its entry is forgotten at once.
   """
   @[stdlib_internal]
   fn cast_from(fd : Int, seq : Int, from, to : Pid, type_tag : String, payload : List(Int)) : Result((), SendError) do
-    Vault.set(pending(), int_to_string(seq), from)
-    cast(fd, seq, to, type_tag, payload)
+    let t = pending()
+    let key = int_to_string(seq)
+    Vault.set(t, key, from)
+    Vault.drop(t, int_to_string(seq - pending_window()))
+    match cast(fd, seq, to, type_tag, payload) do
+      Ok(r) -> Ok(r)
+      Err(e) ->
+        Vault.drop(t, key)
+        Err(e)
+    end
   end
 
   doc """

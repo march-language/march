@@ -275,6 +275,49 @@ git log is authoritative for exact commits.
   used to raise an error in the interpreter, keep its low 8 bits when compiled and turn
   into several bytes under `--target js`; all three now panic with
   `Bytes.from_list: <value> is not a byte (0..255)`.
+- **`Json.to_string` and `Logger.format_json` write NaN and the infinities as `null`.** They
+  wrote `nan`, `inf` and `-inf`, which are not JSON, so `Json.parse` (or any JSON reader)
+  rejected the whole document or log line. New `Json.number_to_string` gives a number's JSON
+  text, and `Json.escape_string` the body of a JSON string literal.
+- **`Channel`, `Presence` and the forge notebook server escape every control byte in the JSON
+  they write.** Their own escapers handled `\` and `"` (the notebook server also `\n`, `\r`,
+  `\t`), so a topic, event, status, reason or presence key holding a newline or another
+  control byte produced a frame that was not JSON. They now use `Json.escape_string`.
+- **`Logger.format_logfmt` escapes backslashes, newlines, CRs and tabs, and quotes a value
+  holding `=`.** A message or value ending in a backslash never closed its quotes, and a
+  newline split the entry into two lines, so logged input could forge a log line.
+- **`Toml.to_string` escapes strings.** A string holding `"`, a backslash or a newline was
+  written raw, so `"k = " ++ Toml.to_string(v)` did not parse back to `v`.
+- **`Msgpack.encode` writes each `Bin` element as a byte.** A value outside 0-255 went into
+  the encoded byte list as is; it is now written as its low 8 bits.
+- **`Yaml.to_string` output reads back with `Yaml.parse`.** A map inside a sequence was
+  misindented and lost every key after its first; a sequence under a key was not indented and
+  lost the key's value and every later key; `Yes`, `True`, `NULL` and the other spellings the
+  parser knows were left unquoted and came back as booleans or null; a string holding a
+  newline (or CR, or a leading indicator such as `- ` or `&`) was written bare; and a
+  top-level sequence started with a newline. Test: `test/stdlib/test_serializer_escaping.march`.
+- **CRDTs converge.** `CRDT.ORSet` keeps tombstones, so a removed element no
+  longer comes back when merged with a replica that has not seen the remove
+  (a concurrent add still wins), and merging a set with itself no longer grows
+  its tag lists. `LWWRegister.merge` of two concurrent writes picks the same
+  value in either order. `ORSet.equal` and `PNCounter.equal` compare contents,
+  not just sizes and totals. `GCounter.add` ignores a negative amount.
+- **`ConsistentHash.get` wraps to the lowest position**, not the highest, for a
+  key past the last node; re-adding a node replaces its value instead of
+  duplicating its virtual nodes.
+- **`GlobalRegistry` resolves two registrations with equal clocks the same way
+  in either merge order** (it kept whichever arrived first, so replicas could
+  disagree forever).
+- **`NodeQueue` on a dead or closed connection** gives the queued bytes back
+  (`depth` drops to 0) and refuses later sends with `Err(NoConnection)` under
+  every policy; `DropOld` no longer evicts frames on a dead connection.
+  `NodeSend.cast_from`'s sender table is now bounded (the last 65536 seqs).
+- **`DateTime.day_of_week` is 0..6 for dates before 1970**; **`Decimal.round`
+  with negative places** keeps the magnitude (`round(1234.5, -2)` is `1200`);
+  **`Gen.list_of_size`** shrinks keep the requested length; **`Plot`** tick
+  labels keep their sign and round instead of truncating; **`Compress`**
+  `accept_encoding`/`best_encoding` are case-insensitive and read `q=0.000`
+  and `Q = 0` as refusals.
 - **The REPL's default (JIT) engine handles `use` and generic functions typed at the prompt.**
   `use Foo.*` no longer swallows the next line, a name brought in by `use Foo.{f}` or
   `use Foo.*` can be called on later lines, and a generic function such as

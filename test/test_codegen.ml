@@ -16950,7 +16950,7 @@ let test_int_overflow_uncaught_panic () =
     edge rows are the largest in-range doubles each side (2^62 - 1024 and
     -2^62).  The Math and Json rows are the stdlib callers that round-trip
     through Int: they must keep returning NaN, infinities and 1e20 as Floats
-    rather than panic. *)
+    rather than panic (Json writes NaN as `null`, its JSON spelling). *)
 (* Bytes.from_list is one native pass (march_bytes_from_list) and panics on a
    value outside 0..255 with one message on every engine; before, the
    interpreter raised a byte_to_char error, compiled code kept the low 8 bits
@@ -17066,7 +17066,7 @@ let test_float_to_int_range_panics () =
      float_floor: value out of Int range\n\
      3\n\
      1e+20\nnan\n-inf\n-2.\n\
-     1e+20\nnan\n42" in
+     1e+20\nnull\n42" in
   assert_compiled_interp_parity ~name ~src ~expected ();
   if Sys.command "command -v node >/dev/null 2>&1" <> 0 then
     print_endline "  SKIP: node not on PATH (JS Float -> Int range)"
@@ -19092,6 +19092,9 @@ declare ptr  @march_html_auto_escape_dyn(ptr %v)
 declare ptr  @march_html_escape_ctx_dyn(i64 %id, ptr %v)
 declare ptr  @march_html_hole_dyn(i64 %id, ptr %v)
 declare ptr  @march_html_render(i64 %n, ptr %kinds, ptr %vals)
+declare i64  @march_hb_new()
+declare void @march_hb_render(i64 %hb, i64 %n, ptr %kinds, ptr %vals)
+declare ptr  @march_hb_finish(i64 %hb)
 declare ptr  @march_iolist_to_string(ptr %iol)
 declare ptr  @march_iolist_leaf(ptr %s)
 declare ptr  @march_value_to_string_repr(ptr %v)
@@ -19793,7 +19796,7 @@ let test_builtin_group_total () =
   in
   Alcotest.(check int) "arith" 27 (count March_tir.Llvm_emit.Bg_arith);
   Alcotest.(check int) "task" 25 (count March_tir.Llvm_emit.Bg_task);
-  Alcotest.(check int) "record" 21 (count March_tir.Llvm_emit.Bg_record)
+  Alcotest.(check int) "record" 24 (count March_tir.Llvm_emit.Bg_record)
 
 let test_builtin_name_roundtrip () =
   List.iter
@@ -19806,7 +19809,7 @@ let test_builtin_name_roundtrip () =
         Alcotest.failf "builtin %S round-tripped to a different constructor" s
       | None -> Alcotest.failf "builtin %S has no of_string entry" s)
     March_tir.Builtin_name.all;
-  Alcotest.(check int) "constructor count" 74
+  Alcotest.(check int) "constructor count" 77
     (List.length March_tir.Builtin_name.all);
   (* Distinct names: two constructors mapping to one string would make the
      Hashtbl silently drop one direction of the round trip. *)

@@ -156,8 +156,7 @@ mod NodeQueue do
     -- written, what was queued is let go, and every blocked caller is
     -- answered `false` now rather than at its timeout.
     on Close() do
-      let st = with_dead(state)
-      admit_waiting(rebuild(st, Deque.empty(), st.evicted, st.waiting, st.waiters))
+      admit_waiting(mark_dead(state))
     end
     -- `close`, and the writer also CLOSES the fd -- here, in mailbox order,
     -- so no queued write can land after the close (and so on a fd number the
@@ -165,8 +164,7 @@ mod NodeQueue do
     -- writer this way (`close_fd`). Appended last: the first two handlers'
     -- order is load-bearing.
     on CloseFd() do
-      let st = close_fd_state(state)
-      admit_waiting(rebuild(st, Deque.empty(), st.evicted, st.waiting, st.waiters))
+      admit_waiting(close_fd_state(mark_dead(state)))
     end
   end
 
@@ -205,6 +203,24 @@ mod NodeQueue do
     mk2(st.fd, st.granted, st.sent, st.pending, st.evicted, st.budget, true, st.waiting, st.waiters)
   end
 
+  -- The connection is gone: let go of every queued frame and give its bytes
+  -- back to the shared counter (they will never be written), and flag the
+  -- queue dead in the table so `enqueue` refuses at once with
+  -- `NoConnection` instead of charging bytes nobody will ever drain.
+  pfn mark_dead(st : WriterState) : WriterState do
+    let t = table()
+    let _ = Vault.incr(t, "q" ++ int_to_string(st.fd), 0 - queued_bytes(st.pending))
+    Vault.set(t, "d" ++ int_to_string(st.fd), 1)
+    with_dead(rebuild(st, Deque.empty(), st.evicted, st.waiting, st.waiters))
+  end
+
+  -- A frame the sender charged reached a writer that is already dead: give
+  -- its bytes back.
+  pfn refund(st : WriterState, frame : Bytes) : WriterState do
+    let _ = Vault.incr(table(), "q" ++ int_to_string(st.fd), 0 - Bytes.length(frame))
+    st
+  end
+
   pfn close_fd_state(st : WriterState) : WriterState do
     if st.fd >= 0 do tcp_close(st.fd)
     else if st.fd <= -2 do forget_local(st.fd)
@@ -220,18 +236,23 @@ mod NodeQueue do
     keep_lines(keep_dead(mk(fd, budget, st.sent, st.pending, st.evicted, budget), st.dead), st)
   end
 
-  -- A frame for a dead connection is let go: it can never be written, and
-  -- under `Unbounded` keeping it would grow the queue for nothing.
+  -- A frame for a dead connection is let go (and its bytes refunded): it can
+  -- never be written, and under `Unbounded` keeping it would grow the queue
+  -- for nothing.
   pfn admit(st : WriterState, seq : Int, frame : Bytes) : WriterState do
-    if st.dead do st
+    if st.dead do refund(st, frame)
     else
       admit_waiting(keep_lines(drain(keep_dead(mk(st.fd, st.granted, st.sent, Deque.push_back(st.pending, (seq, frame)), st.evicted, st.budget), st.dead)), st))
     end
   end
 
+  -- Like `admit`, a dead connection evicts nothing and queues nothing.
   pfn admit_evicting(st : WriterState, seq : Int, frame : Bytes) : WriterState do
-    let st2 = evict_until_fits(st, Bytes.length(frame))
-    admit_waiting(keep_lines(drain(keep_dead(mk(st2.fd, st2.granted, st2.sent, Deque.push_back(st2.pending, (seq, frame)), st2.evicted, st2.budget), st2.dead)), st))
+    if st.dead do refund(st, frame)
+    else
+      let st2 = evict_until_fits(st, Bytes.length(frame))
+      admit_waiting(keep_lines(drain(keep_dead(mk(st2.fd, st2.granted, st2.sent, Deque.push_back(st2.pending, (seq, frame)), st2.evicted, st2.budget), st2.dead)), st))
+    end
   end
 
   pfn grant(st : WriterState, consumed_total : Int) : WriterState do
@@ -367,6 +388,7 @@ mod NodeQueue do
     Vault.drop(sinks(), int_to_string(fd))
     Vault.drop(table(), "b" ++ int_to_string(fd))
     Vault.drop(table(), "q" ++ int_to_string(fd))
+    Vault.drop(table(), "d" ++ int_to_string(fd))
   end
 
   doc """
@@ -405,7 +427,7 @@ mod NodeQueue do
           let len = Bytes.length(frame)
           if may_write(st, len) do
             match write_frame(st.fd, frame) do
-              Err(_) -> with_dead(st)
+              Err(_) -> mark_dead(st)
               Ok(_) ->
                 let _ = Vault.incr(table(), "q" ++ int_to_string(st.fd), 0 - len)
                 match Deque.pop_front(st.pending) do
@@ -436,6 +458,7 @@ mod NodeQueue do
     let _ = send(w, Configure(fd, budget))
     Vault.set(table(), "b" ++ int_to_string(fd), budget)
     Vault.set(table(), "q" ++ int_to_string(fd), 0)
+    Vault.set(table(), "d" ++ int_to_string(fd), 0)
     (w, fd)
   end
 
@@ -468,8 +491,10 @@ mod NodeQueue do
   `take_evicted`); `Unbounded` admits it past the budget; `BlockSender(ms)`
   waits for room, then `Err(Backpressure)` on timeout (the frame is
   withdrawn) or `Err(NoConnection)` when the queue is closed meanwhile.
-  On a dead or closed connection a frame can still be admitted (`Ok`) but is
-  never written.
+  Once the writer knows the connection is dead or closed, every policy
+  returns `Err(NoConnection)` and nothing is charged; a frame sent before it
+  found out is admitted (`Ok`) but never written, and its bytes are given
+  back, so `depth` drops to 0.
 
       match NodeQueue.enqueue(q, 7, frame, NodeQueue.BlockSender(500)) do
         Ok(_) -> "queued"
@@ -482,6 +507,8 @@ mod NodeQueue do
       (w, fd) ->
         let len = Bytes.length(frame)
         let t = table()
+        if Vault.get_or(t, "d" ++ int_to_string(fd), 0) == 1 do Err(EnqueueError.NoConnection)
+        else
         let budget = Vault.get_or(t, "b" ++ int_to_string(fd), 0)
         let now = Vault.incr(t, "q" ++ int_to_string(fd), len)
         if fits(now - len, len, budget) do
@@ -512,6 +539,7 @@ mod NodeQueue do
                   Err(Backpressure)
               end
           end
+        end
         end
     end
   end

@@ -144,7 +144,7 @@ let pre_mono_stage stage =
    is covered without touching this. *)
 let post_defun_stage stage =
   String.starts_with ~prefix:"tir-" stage
-  && not (List.mem stage [ "tir-lower"; "tir-trmc"; "tir-mono"; "tir-fusion" ])
+  && not (List.mem stage [ "tir-lower"; "tir-trmc"; "tir-mono"; "tir-html-dps"; "tir-fusion" ])
 
 (* Callee names the emitter handles in a dedicated [emit_expr] arm BEFORE
    its general known-callee test ([Llvm_calls.is_known_callee]), and which

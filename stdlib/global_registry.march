@@ -6,9 +6,12 @@
 -- (tombstones merge by the same rule rather than vanishing). Per-name conflict
 -- resolution:
 --   * causally newer (VectorClock After)  -> the newer binding wins;
---   * causally older (Before) / Equal      -> keep the existing (idempotent);
---   * Concurrent (a genuine conflict)       -> a deterministic tiebreak on
---     (node_id, pid) so every replica converges to the same winner.
+--   * causally older (Before)               -> keep the existing;
+--   * Equal or Concurrent                   -> a deterministic tiebreak on
+--     (node_id, creation, pid, presence) so every replica converges to the
+--     same winner whatever order it saw the bindings in. (Equal clocks with
+--     different bindings happen when a node registers twice from the same
+--     base clock, e.g. after a restart that lost its registry.)
 -- That makes `merge` associative/commutative/idempotent — the CRDT join the
 -- generic gossip/anti-entropy loop uses (Merkle anti-entropy at this layer,
 -- since the registry can hold many names; see the design spec).
@@ -41,14 +44,19 @@ mod GlobalRegistry do
   doc "An empty registry: no bindings and no tombstones."
   fn empty() : Names do Names(Map.empty()) end
 
-  -- Concurrent-update tiebreak: a total, deterministic order on bindings so
-  -- replicas that saw the updates in different orders still converge. Higher
-  -- node_id wins; then higher creation; then higher pid (>= keeps it
-  -- idempotent on equals). Presence plays no part, so a stale tombstone from
-  -- a loser loses to the winner exactly as its binding did.
+  -- Tiebreak for Equal and Concurrent clocks: a total, deterministic order on
+  -- bindings so replicas that saw the updates in different orders still
+  -- converge. Higher node_id wins; then higher creation; then higher pid.
+  -- Presence only decides between two entries for the same holder (pid and
+  -- all), so a stale tombstone from a loser still loses to the winner
+  -- exactly as its binding did.
   pfn tiebreak(b : Entry, a : Entry) : Bool do
     if b.node_id == a.node_id do
-      if b.creation == a.creation do b.pid >= a.pid else b.creation > a.creation end
+      if b.creation == a.creation do
+        -- Last resort, for the same holder: a tombstone beats a present
+        -- binding; otherwise (the same entry) keep `b`, which is idempotent.
+        if b.pid == a.pid do (not(b.present) || a.present) else b.pid > a.pid end
+      else b.creation > a.creation end
     else
       b.node_id > a.node_id
     end
@@ -59,7 +67,7 @@ mod GlobalRegistry do
     match VectorClock.compare(b.clock, a.clock) do
       After      -> true
       Before     -> false
-      Equal      -> true
+      Equal      -> tiebreak(b, a)
       Concurrent -> tiebreak(b, a)
     end
   end
@@ -67,9 +75,9 @@ mod GlobalRegistry do
   doc """
   Fold one binding (present or tombstone) for [name] into the registry,
   keeping the winner: the causally newer clock wins, an older one is
-  ignored, an Equal clock replaces the stored entry, and Concurrent clocks
-  fall to a deterministic tiebreak (higher node_id, then higher creation,
-  then higher pid). Presence plays no part in the order. Two copies of the
+  ignored, and Equal or Concurrent clocks fall to a deterministic tiebreak
+  (higher node_id, then higher creation, then higher pid, then a tombstone
+  over a present binding), so the result does not depend on arrival order. Two copies of the
   same tombstone (Equal clocks) keep the earlier `retired_at` stamp, so a
   re-sent copy does not restart its expiry. An unknown name is simply added.
   """

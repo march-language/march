@@ -110,6 +110,9 @@ void   *march_html_hole_dyn(int64_t escaper_id, void *v);
 /* IOList.Str(s), taking ownership of [s] (march_extras.c). */
 void   *march_iolist_leaf(void *s);
 void   *march_html_render(int64_t n, const int64_t *kinds, void *const *vals);
+int64_t march_hb_new(void);
+void    march_hb_render(int64_t hb, int64_t n, const int64_t *kinds, void *const *vals);
+void   *march_hb_finish(int64_t hb);
 void   *march_iolist_to_string(void *iol);
 /* Installed by march_ctor_table_ensure: renders a heap cell by its header
  * type id, or returns NULL when the id is unknown/ambiguous.  NULL until a
