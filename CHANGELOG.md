@@ -278,6 +278,18 @@ git log is authoritative for exact commits.
 - **Compiled `Csv` honours `:simple` mode.** A compiled program parsed RFC 4180 quotes even in
   `:simple` mode, where `"` is an ordinary character; it now reads files as the interpreter
   does. Test: `test/native/csv_simple_mode.march`.
+- **`HttpClient.step_basic_auth` base64-encodes the credentials.** It sent
+  `Authorization: Basic user:pass` in plain text, which RFC 7617 servers reject; it now
+  sends `Basic ` plus the base64 of `user:pass`.
+- **`HttpClient` keeps the method and body on a 307 or 308 redirect.** Every redirect was
+  re-issued as a body-less GET, so a redirected POST or PUT reached its target as a GET.
+  301, 302 and 303 are still followed with a GET.
+- **`HttpClient.TransportError` has `SchemeNotSupported`.** `with_connection` on an
+  `https://` URL returns that error, but the type lacked it, so a match the checker
+  accepted as total panicked at run time. Such a match is now reported as non-exhaustive.
+- **`Http.parse_url` ends the host at `?` and drops the fragment.** `http://h?x=1` had host
+  `h?x=1` and no query (`http://h:80?x=1` was rejected as an invalid port); it now has host
+  `h`, path `/` and query `x=1`. A `#fragment` is no longer kept in the host, path or query.
 - **`Json.to_string` and `Logger.format_json` write NaN and the infinities as `null`.** They
   wrote `nan`, `inf` and `-inf`, which are not JSON, so `Json.parse` (or any JSON reader)
   rejected the whole document or log line. New `Json.number_to_string` gives a number's JSON

@@ -301,6 +301,45 @@ describe "Http URL parsing" do
     assert (Http.query(req) == Some("q=march&limit=10"))
   end
 
+  test "query with no path ends the host" do
+    let req = match Http.parse_url("http://h?x=1") do
+      Ok(r)  -> r
+      Err(_) -> panic("query with no path: expected Ok")
+    end
+    assert (Http.host(req) == "h")
+    assert (Http.path(req) == "/")
+    assert (Http.query(req) == Some("x=1"))
+  end
+
+  test "query with a port and no path" do
+    let req = match Http.parse_url("http://h:80?x=1") do
+      Ok(r)  -> r
+      Err(_) -> panic("query with port and no path: expected Ok")
+    end
+    assert (Http.host(req) == "h")
+    assert (Http.port(req) == Some(80))
+    assert (Http.query(req) == Some("x=1"))
+  end
+
+  test "fragment with no path ends the host" do
+    let req = match Http.parse_url("http://h#frag") do
+      Ok(r)  -> r
+      Err(_) -> panic("fragment with no path: expected Ok")
+    end
+    assert (Http.host(req) == "h")
+    assert (Http.path(req) == "/")
+    assert (Http.query(req) == None)
+  end
+
+  test "fragment is dropped from path and query" do
+    let req = match Http.parse_url("http://h/p?x=1#frag") do
+      Ok(r)  -> r
+      Err(_) -> panic("fragment after query: expected Ok")
+    end
+    assert (Http.path(req) == "/p")
+    assert (Http.query(req) == Some("x=1"))
+  end
+
   test "invalid scheme returns Err" do
     match Http.parse_url("ftp://example.com") do
     Err(_) -> ()

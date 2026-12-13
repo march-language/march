@@ -628,6 +628,8 @@ window.marchModuleIndex = {
    "file": "http_client.march",
    "unavailable": null,
    "uses": [
+    "Base64",
+    "Bytes",
     "Http",
     "HttpTransport",
     "Result",
