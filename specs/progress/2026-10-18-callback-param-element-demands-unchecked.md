@@ -29,3 +29,30 @@ end
 
 Pinned as wrongly accepted by `specs/lang/refine/reject/a01_callback_param_element_demand.march`, listed in
 `specs/lang/refine/known-accepted.txt` (2026-11-11). The fix removes that line.
+
+## Fixed 2026-12-13
+
+As the fix direction said: `callback_sig_of_ty` (`lib/refinecheck/refine_scope.ml`) now
+builds a signature when the domain has a refinement anywhere inside it
+(`ty_has_refinement dom`), not only at the top. The signature has `refined = []` and
+`param_tys = [ Some dom ]`, so the callback enters `cbenv` and the call's existing
+element check obliges the actual. Nothing else changed.
+
+Verdicts at `g(ys)` with `g : (List({Int | _ < 5})) -> Int`:
+
+| `ys` | verdict |
+|---|---|
+| `List({Int | _ < 60})` | violated ("an element of the container passed as `ys`…") |
+| `List({Int | _ < 3})` | proved |
+| `[1, 2, 9]` / `[1, 2, 3]` | violated / proved, per element |
+| `List(Int)` | skip (`unreflectable-subject`); an error under `cap verified` |
+| demand `_ < n`, `n` a parameter of the enclosing function | skip (stated, conservative) |
+
+The obligation's callee column is the actual's name (`ys`), as for a named callee with a
+variable actual. Passing such a callback on is unchanged (`callable_sig_of_actual` reads
+only signatures with a top-level refined parameter).
+
+Corpus: `a01_callback_param_element_demand` left `known-accepted.txt` and became
+`specs/lang/refine/reject/s09_callback_param_element_demand.march`; `KNOWN_ACCEPTED_MAX` is 1.
+
+Tests: group `callback-elements`, the six "a callback's element demand" cases.

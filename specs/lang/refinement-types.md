@@ -6763,6 +6763,12 @@ edges:
   exactly like a direct call to a function with a parameter that has that same
   refinement. So is a call through a **local alias** of a named function:
   `let g = takepos  g(-3)` is rejected when `takepos`'s parameter is refined.
+  A refinement on the *elements* of the parameter's domain is a demand too
+  (since 2026-12-13): with `g : (List({Int | _ < 5})) -> Int`, the call
+  `g(ys)` is checked as a call to a named function with that parameter type
+  is, so `ys : List({Int | _ < 60})` is a violation and an unrefined `ys` is a
+  recorded skip. A demand that names a parameter of the enclosing function
+  (`_ < n`) is a skip.
   Both are single-argument shapes only (a curried or tupled multi-argument
   callback type is out of scope, and fails typecheck on any call regardless).
   Checked since 2026-09-13, at the **pass site** (contravariant subtyping):

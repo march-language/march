@@ -37,7 +37,7 @@
 #   MARCH_BIN=/path/to/march MARCH_JOBS=4 specs/lang/refine/check_refine.sh
 #   REFINE_ONLY=k0,s03 specs/lang/refine/check_refine.sh   # by name prefix
 set -u
-KNOWN_ACCEPTED_MAX=2
+KNOWN_ACCEPTED_MAX=1
 MIN_FIXTURES=15
 
 here="$(cd "$(dirname "$0")" && pwd)"

@@ -274,6 +274,11 @@ git log is authoritative for exact commits.
   there; write `\$` for a literal dollar sign.
 - **`Bytes.decode_base64` rejects input after a padded group** (`"TQ==TWFu"`) instead of
   returning the first group and dropping the rest.
+- **Refinements: an element refinement in a callback parameter's domain is checked.** With
+  `g : (List({Int | _ < 5})) -> Int`, the call `g(ys)` filed no obligation at all, so
+  `ys : List({Int | _ < 60})` was accepted even under `cap verified`. It is now checked as a
+  call to a named function with that parameter type is: a violation here, and a recorded
+  skip (an error under `cap verified`) when `ys` carries no element refinement.
 - **Refinements: a named function of two or more parameters passed as a callback is checked.**
   `List.fold_left(ys, 1, dec2)` with `dec2(a : {Int | _ > 100}, x : Int)` filed no
   obligation, so `dec2`'s requirement was enforced nowhere, even under `cap verified`. The

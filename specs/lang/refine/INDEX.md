@@ -67,6 +67,7 @@ entry.
 | `s06_division_in_impl_method` | `cap no_panic` did not read `impl` method bodies |
 | `s07_caller_refinement_names_rebound` | a parameter's refinement naming `n` survived `let n = 0` |
 | `s08_multi_param_callable_domain` | a named function of two or more parameters passed as a callback had its preconditions obliged nowhere (accepted, not proved: it sat in the known-accepted list until 2026-12-13) |
+| `s09_callback_param_element_demand` | a callback parameter whose domain refines a container's elements (`g : (List({Int | _ < 5})) -> Int`) obliged nothing at `g(ys)` (accepted, not proved: known-accepted until 2026-12-13) |
 
 Most fixed false proofs are **not** here, because the fix made the site a recorded skip, and
 a skip does not pass this runner. Those are pinned under `cap verified`, where a skip is an
@@ -82,7 +83,6 @@ violated the run fails until its line is removed and `KNOWN_ACCEPTED_MAX` in
 
 | Fixture | Todo |
 |---|---|
-| `a01_callback_param_element_demand` | `specs/todos/2026-10-18-callback-param-element-demands-unchecked.md` |
 | `a03_session_payload` | `specs/todos/2026-11-11-session-payload-refinement-unchecked.md` |
 
 ## Not here: kinds with no "violated" verdict

@@ -17411,7 +17411,60 @@ let callback_elements_suite =
             (m (hof ^ "  fn raw(y : Int) : List(Int) do [y] end\n\
                       \  fn ok(x : Int) : Int do hof(x, raw) end\n"))
         in
-        Alcotest.(check (pair int bool)) "an unrefined named callable is a recorded skip" (0, true) (v, s >= 1)) ]
+        Alcotest.(check (pair int bool)) "an unrefined named callable is a recorded skip" (0, true) (v, s >= 1));
+
+    (* An element refinement in a callback parameter's DOMAIN is a demand on
+       the actual of every call through it
+       (specs/progress/2026-10-18-callback-param-element-demands-unchecked.md).
+       Before, such a parameter had no signature and `g(ys)` filed nothing. *)
+    gated "a callback's element demand: elements that may break it are a violation" (fun () ->
+        let src =
+          "mod H9 do\n  fn go(g : (List({Int | _ < 5})) -> Int, ys : List({Int | _ < 60})) : Int do\n\
+           \    g(ys)\n  end\nend\n"
+        in
+        Alcotest.(check (triple int int int)) "one violation" (0, 1, 0) (ledger3 src));
+
+    gated "a callback's element demand: elements that imply it prove" (fun () ->
+        let src =
+          "mod H9 do\n  fn go(g : (List({Int | _ < 5})) -> Int, ys : List({Int | _ < 3})) : Int do\n\
+           \    g(ys)\n  end\nend\n"
+        in
+        Alcotest.(check (triple int int int)) "one proof" (1, 0, 0) (ledger3 src));
+
+    gated "a callback's element demand: a literal is checked element by element" (fun () ->
+        let src v =
+          Printf.sprintf
+            "mod H9 do\n  fn go(g : (List({Int | _ < 5})) -> Int) : Int do g([1, 2, %d]) end\nend\n" v
+        in
+        let (_, v, _) = ledger3 (src 9) in
+        Alcotest.(check int) "9 breaks it" 1 v;
+        let (p, v, s) = ledger3 (src 3) in
+        Alcotest.(check (triple bool int int)) "3 does not" (true, 0, 0) (p >= 1, v, s));
+
+    gated "a callback's element demand: an unrefined list is a recorded skip, an error under cap verified" (fun () ->
+        let src cap =
+          "mod H9 do\n" ^ cap
+          ^ "  fn go(g : (List({Int | _ < 5})) -> Int, ys : List(Int)) : Int do\n    g(ys)\n  end\nend\n"
+        in
+        let (p, v, s) = ledger3 (src "") in
+        Alcotest.(check (triple int int bool)) "a skip" (0, 0, true) (p, v, s >= 1);
+        Alcotest.(check bool) "cap verified rejects" true (has_refine_error_typed (src "  cap verified\n")));
+
+    gated "a callback's element demand naming the enclosing function's parameter is a skip" (fun () ->
+        (* `_ < n`: the slot is in the caller's own namespace; conservative. *)
+        let src =
+          "mod H9 do\n  fn go(n : Int, g : (List({Int | _ < n})) -> Int, ys : List({Int | _ < 60})) : Int do\n\
+           \    g(ys)\n  end\nend\n"
+        in
+        let (p, v, s) = ledger3 src in
+        Alcotest.(check (triple int int bool)) "a skip" (0, 0, true) (p, v, s >= 1));
+
+    gated "control: a callback with an unrefined container domain files nothing" (fun () ->
+        let src =
+          "mod H9 do\n  fn go(g : (List(Int)) -> Int, ys : List({Int | _ < 60})) : Int do\n\
+           \    g(ys)\n  end\nend\n"
+        in
+        Alcotest.(check (triple int int int)) "nothing" (0, 0, 0) (ledger3 src)) ]
 
 (* ── Demand-driven instantiation: the `map` rule (2026-09-18 plan, Phase 3)
    The position a polymorphic call's result flows into demands an element

@@ -1257,12 +1257,20 @@ let callback_sig_of_ty (t : A.ty) : fn_sig option =
          ; ret_sort
          ; ret_ty = Some cod
          }
-     | None when ret <> None || (match cod with A.TyRefine _ -> false | _ -> ty_has_refinement cod) ->
+     | None
+       when ret <> None
+            || (match cod with A.TyRefine _ -> false | _ -> ty_has_refinement cod)
+            || ty_has_refinement dom ->
        (* An unrefined domain with a refined codomain still carries a
           contract: no call through it is obliged, but its RESULT is known.
           A refinement INSIDE the codomain (`Int -> List({Int | p})`) is an
           element contract on the result, read from [ret_ty] (2026-09-18
-          plan, Phase 2). *)
+          plan, Phase 2).  A refinement INSIDE the domain (`g : (List({Int |
+          _ < 5})) -> Int`, 2026-12-13) is an element demand on the actual:
+          [param_tys] carries it, and the call's element check
+          ([check_arg_elements]) obliges it as it does for a named callee.
+          Before, such a parameter had no signature at all and `g(ys)` filed
+          nothing. *)
        Some
          { param_names = [ callback_param_name ]
          ; param_str = [ false ]
