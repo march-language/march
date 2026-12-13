@@ -92,3 +92,22 @@ Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
 in input order for a strict comparator too (see specs/progress/2026-11-11-sort-no-stable-default.md). The tags in the
 second repro come out `z,a,b,c,d`. `from_rows` by position, negative `Lag`/`Lead` and mixed-type `compare_values`
 are still open.
+
+## Fixed (2026-12-13)
+
+The three open items, in `stdlib/dataframe.march`:
+
+1. `from_rows` and `from_rows_widen` match later rows to columns by field name (new
+   `align_row`). When a row's names already match in order, it is used as is, so frames
+   with duplicate column names keep their old behaviour. A row without one of the column
+   names is an `Err` naming it. Because `from_json_string` builds on `from_rows_widen`, JSON
+   objects with keys in another order now land in the right columns too.
+2. `window` with `Lag`/`Lead` and a negative `n` gives the fill value for any index outside
+   the frame, so `Lag(c, -1, f)` is `Lead(c, 1, f)` instead of a `List.nth` panic.
+3. `compare_values` orders a mixed-kind pair by kind: Null < Bool < number < String. It is
+   now antisymmetric (`compare_values(a, b) == -compare_values(b, a)`).
+
+Tests: 8 new cases in `test/stdlib/test_dataframe.march` (`from_rows`, `from_json_string`,
+`window Lag and Lead with a negative n`, `compare_values on mixed kinds`). All 8 fail on the
+old code. The repros give the same output compiled and interpreted. The refine-skip counts
+are unchanged.

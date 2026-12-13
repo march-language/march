@@ -272,6 +272,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`DataFrame` rough edges.** `from_rows`, `from_rows_widen` and `from_json_string` match
+  later rows to columns by name, not position, so fields in another order no longer land in
+  the wrong column. `window` with a negative `Lag`/`Lead` shift goes the other way instead of
+  panicking. `compare_values` orders mixed kinds (Null < Bool < number < String) instead of
+  returning 1 both ways.
 - **A failed `forge deps` keeps `forge.lock`.** When one dependency failed to fetch (for
   example, the registry was unreachable), `forge deps` still rewrote the lockfile from the
   ones it had fetched, dropping the rest and the toolchain pin. It now leaves the lockfile
