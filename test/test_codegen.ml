@@ -17590,6 +17590,34 @@ let test_compiled_nested_interface_dispatch_parity () =
     ~expected:"hi-nested"
     ()
 
+(** A recursive record whose short name another module also declares: the
+    self-reference keeps meaning its own record in the enclosing module, and
+    the backends see the bare name as before
+    (specs/progress/2026-11-30-recursive-record-field-loses-its-module.md). *)
+let test_compiled_recursive_record_same_name_parity () =
+  assert_compiled_interp_parity
+    ~name:"march_rec_record_same_name"
+    ~src:"mod RecSameName do\n\
+    \  needs IO.Console\n\
+         \  mod T do\n\
+         \    type Node = { next : Option(Node), v : Int }\n\
+         \    fn two() : Node do { next: Some({ next: None, v: 1 }), v: 2 } end\n\
+         \  end\n\
+         \  type Node = { name : String }\n\
+         \  fn v_of(n : T.Node) : Int do\n\
+         \    match n.next do\n\
+         \      Some(m) -> m.v * 10 + n.v\n\
+         \      None -> n.v\n\
+         \    end\n\
+         \  end\n\
+         \  fn main() needs IO.Console do\n\
+         \    let own : Node = { name: \"own\" }\n\
+         \    println(own.name ++ \" \" ++ int_to_string(v_of(T.two())))\n\
+         \  end\n\
+          end\n"
+    ~expected:"own 12"
+    ()
+
 (** MPST (multiparty session types), 3-role Relay — the FIRST MPST test that
     RUNS the compiled binary (the [test_session_compile_*] tests only grep IR,
     so they never caught this).
@@ -23441,6 +23469,8 @@ let codegen_suites =
             test_compiled_nested_interface_dispatch_parity;
           Alcotest.test_case "compiled MPST 3-role Relay parity (runs binary; layout+role-index fix)" `Quick
             test_compiled_mpst_relay_parity;
+          Alcotest.test_case "recursive record beside a same-named record (interp, compiled)" `Quick
+            test_compiled_recursive_record_same_name_parity;
           Alcotest.test_case "compiled MPST Relay distinct-payload parity (runs binary; role name->index)" `Quick
             test_compiled_mpst_relay_distinct_parity;
           Alcotest.test_case "compiled println(List(Int)) parity (Wave2 T1)" `Quick

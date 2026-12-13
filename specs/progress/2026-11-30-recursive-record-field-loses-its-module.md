@@ -84,3 +84,34 @@ resolved `ty`s with the parameters as placeholders), not through the scope's fla
 env map, or a field in the `env.records` value), and `canon_type_name` must leave home
 identities alone. Run `scripts/types-oracle.sh` around it; it touches every recursive
 record's inferred type.
+
+## Fixed (2026-12-13)
+
+Done as the investigation above proposed, with the identity computed by the existing
+nominal pass rather than a new env map.
+
+- `Typecheck_nominal.compute` also collects user record declarations. A record whose
+  short name is declared at two or more places of the program (records, variants or
+  aliases) gets a home identity, always entry-qualified so the flat namespace never
+  resolves it on its own: `Main.T.Node`, `Main.Kind`. Every written reference that
+  lexically means that record is recorded by span (`record_refs`), by the same rule
+  `resolve` uses for colliding variants. A program with no such record is unchanged.
+- `surface_ty`'s cut-off for a self-reference returns `TCon (identity, args)` instead of
+  `TCon (bare, args)`, and the first time it does, files how to expand it
+  (`record_home_defs`: the key its fields spell it by, its parameters, its field types
+  and the scope they resolve in).
+- `expand_record` expands an identity from that table, in that scope, whatever scope it
+  is called from. So `T.two().next` in `Main`, built inside `T`, still means `T.Node`.
+- `canon_type_name` leaves an identity alone. `display`, `refine_name` and `bare` map it
+  back to the short name, so messages print `Node` and TIR, mangling and the CAS see the
+  program as before. When two types would print alike (`Kind` the record against `Kind`
+  Geo's variant), the message prints the identity (`Test.Kind`); the narrowed "expected
+  ... but got ..." headline for a part of a literal now goes through the same
+  `qualify_if_alike`.
+
+The table is reset with the nominal tables at the start of each module check.
+
+Tests: `test/test_compiler.ml`, group `tag_and_typestate`: both programs above, a value
+built inside `T` read from `Main`, `Main`'s fields not leaking into `T.Node`, the foreign
+variant still rejected (and printed apart), and two same-named recursive records in
+sibling modules. `test/test_codegen.ml`: the first program interpreted and compiled.

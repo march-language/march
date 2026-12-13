@@ -2330,8 +2330,9 @@ let relocate_literal_mismatch env ~mark ~reason (e : Ast.expr) sp (expected : ty
            match diff_mismatch_message env ~provided:pty ~required:pexp with
            | Some (h, note) -> (h, notes @ [ note ])
            | None ->
-             (Printf.sprintf "expected %s but got %s."
-                (format_ty_for_error pexp) (format_ty_for_error pty),
+             (qualify_if_alike pexp pty (fun () ->
+                  Printf.sprintf "expected %s but got %s."
+                    (format_ty_for_error pexp) (format_ty_for_error pty)),
               notes @ List.filter (fun h -> not (List.mem h notes))
                         (common_mismatch_hint pty pexp)) in
          let d' = { d with Err.span = psp; message; notes = path_note :: notes; labels } in
@@ -13868,6 +13869,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
       | None -> ());
      fun short ->
        Typecheck_builtins.is_base_type_short_name short || Hashtbl.mem seeded short in
+   Hashtbl.reset record_home_defs;
    Typecheck_nominal.compute ~is_stdlib:Typecheck_builtins.span_is_stdlib ~base
      ~user_only:(seed_env <> None) m);
   (* Type-variable letters in messages are assigned on first print from a

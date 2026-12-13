@@ -272,6 +272,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A record that refers to itself now works beside another type of the same name.** In
+  `mod T do type Node = { next : Option(Node), v : Int } end` with a different `Node` in the
+  enclosing module, `n.next`'s value lost its fields there ("This record does not have a
+  field called `v`"); with a variant of the record's name in another module, the field was
+  "not a record". The self-reference now always means its own record.
+
 - **A refined protocol payload is now checked.** With `Client -> Server : {Int | _ > 0}`
   in a protocol, `Chan.send(c, 0)` is a refinement violation, like passing 0 to a function
   that needs a positive `Int`; a value received with `Chan.recv` carries the refinement as a
