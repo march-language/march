@@ -2043,9 +2043,207 @@ static int capture_output(const char *data, size_t n) {
     return 1;
 }
 
+/* ── Log output buffer ───────────────────────────────────────────────────
+ *
+ * A log line used to cost one write(2): the no-appender fallback fwrote each
+ * line to unbuffered stderr, and Logger.appender_stdout / appender_stderr
+ * println / IO.warn each entry.  A server logging every request paid ~4 us
+ * of kernel time per request for it (Bastion's Middleware.logger, macOS).
+ *
+ * Now log lines are appended to a buffer per fd (1, 2) and written together:
+ *   - by the flusher thread, about LOGBUF_DELAY_NS after the first line
+ *     lands in an empty buffer;
+ *   - at once, when a line would take the buffer past LOGBUF_CAP;
+ *   - before any other write to the same fd (println, print, print_int,
+ *     print_float, print_stderr), so log lines and ordinary output keep their
+ *     order;
+ *   - at exit (atexit), before an uncaught panic's report, before the test
+ *     runner's _exit, and before fork (pthread_atfork), so the child does not
+ *     write the parent's lines again.
+ * A log line counts as one while the current green thread is inside
+ * march_logger_dispatch (march_proc.log_depth, or log_depth_main off the
+ * scheduler): that is the default stderr line and every println / IO.warn an
+ * appender makes.  Lines still pending when the process is killed by a
+ * signal (SIGKILL, or a fault: the crash handlers cannot take a mutex) are
+ * lost: at most LOGBUF_DELAY_NS of output. */
+#define LOGBUF_CAP       (64 * 1024)
+#define LOGBUF_DELAY_NS  1000000L
+
+typedef struct {
+    pthread_mutex_t mu;
+    char           *buf;
+    size_t          len, cap;
+} march_logbuf;
+
+static march_logbuf logbufs[2] = {
+    { PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0 },   /* fd 1 */
+    { PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0 },   /* fd 2 */
+};
+static _Thread_local int log_depth_main;
+static pthread_mutex_t logbuf_flusher_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  logbuf_flusher_cv = PTHREAD_COND_INITIALIZER;
+static int             logbuf_flusher_started;
+static int             logbuf_flusher_pending;
+static pthread_once_t  logbuf_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t march_stdout_mu;   /* defined with march_println */
+
+static int *log_depth_slot(void) {
+    march_proc *p = march_sched_current();
+    return p ? &p->log_depth : &log_depth_main;
+}
+
+static void logbuf_write_fd(int fd, const char *p, size_t n) {
+    while (n > 0) {
+        ssize_t w = write(fd, p, n);
+        if (w < 0) { if (errno == EINTR) continue; return; }
+        p += w; n -= (size_t)w;
+    }
+}
+
+/* Caller holds b->mu.  fd 1 also takes march_stdout_mu, which march_println
+ * writes under: a println and a flush on two threads must not interleave
+ * inside one another (writev is not atomic across threads on darwin). */
+static void logbuf_flush_locked(int fd, march_logbuf *b) {
+    if (b->len == 0) return;
+    if (fd == 1) {
+        pthread_mutex_lock(&march_stdout_mu);
+        logbuf_write_fd(1, b->buf, b->len);
+        pthread_mutex_unlock(&march_stdout_mu);
+    } else {
+        /* stderr is unbuffered stdio; fwrite takes its lock, like
+         * march_print_stderr's fwrite. */
+        fwrite(b->buf, 1, b->len, stderr);
+    }
+    b->len = 0;
+}
+
+static void logbuf_flush(int fd) {
+    march_logbuf *b = &logbufs[fd - 1];
+    if (__atomic_load_n(&b->len, __ATOMIC_RELAXED) == 0) return;
+    pthread_mutex_lock(&b->mu);
+    logbuf_flush_locked(fd, b);
+    pthread_mutex_unlock(&b->mu);
+}
+
+void march_logbuf_flush_all(void) {
+    logbuf_flush(1);
+    logbuf_flush(2);
+}
+
+static void *logbuf_flusher_main(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&logbuf_flusher_mu);
+    for (;;) {
+        while (!logbuf_flusher_pending)
+            pthread_cond_wait(&logbuf_flusher_cv, &logbuf_flusher_mu);
+        logbuf_flusher_pending = 0;
+        pthread_mutex_unlock(&logbuf_flusher_mu);
+        struct timespec d = { 0, LOGBUF_DELAY_NS };
+        nanosleep(&d, NULL);
+        march_logbuf_flush_all();
+        pthread_mutex_lock(&logbuf_flusher_mu);
+    }
+    return NULL;
+}
+
+static void logbuf_atfork_prepare(void) {
+    pthread_mutex_lock(&logbufs[0].mu);
+    pthread_mutex_lock(&logbufs[1].mu);
+    logbuf_flush_locked(1, &logbufs[0]);
+    logbuf_flush_locked(2, &logbufs[1]);
+    pthread_mutex_lock(&logbuf_flusher_mu);
+}
+static void logbuf_atfork_parent(void) {
+    pthread_mutex_unlock(&logbuf_flusher_mu);
+    pthread_mutex_unlock(&logbufs[1].mu);
+    pthread_mutex_unlock(&logbufs[0].mu);
+}
+static void logbuf_atfork_child(void) {
+    /* The flusher thread does not exist in the child. */
+    logbuf_flusher_started = 0;
+    logbuf_flusher_pending = 0;
+    logbuf_atfork_parent();
+}
+
+static void logbuf_init_once(void) {
+    atexit(march_logbuf_flush_all);
+    pthread_atfork(logbuf_atfork_prepare, logbuf_atfork_parent, logbuf_atfork_child);
+}
+
+static void logbuf_kick_flusher(void) {
+    pthread_mutex_lock(&logbuf_flusher_mu);
+    if (!logbuf_flusher_started) {
+        pthread_t t;
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&a, 64 * 1024);
+        if (pthread_create(&t, &a, logbuf_flusher_main, NULL) == 0)
+            logbuf_flusher_started = 1;
+        pthread_attr_destroy(&a);
+        if (!logbuf_flusher_started) {
+            /* No thread: write now rather than hold lines indefinitely. */
+            pthread_mutex_unlock(&logbuf_flusher_mu);
+            march_logbuf_flush_all();
+            return;
+        }
+    }
+    logbuf_flusher_pending = 1;
+    pthread_cond_signal(&logbuf_flusher_cv);
+    pthread_mutex_unlock(&logbuf_flusher_mu);
+}
+
+/* Append [a] then [b] (either may be empty) to fd's log buffer. */
+static void logbuf_append(int fd, const char *a, size_t na, const char *b2, size_t nb) {
+    pthread_once(&logbuf_once, logbuf_init_once);
+    march_logbuf *b = &logbufs[fd - 1];
+    size_t n = na + nb;
+    pthread_mutex_lock(&b->mu);
+    if (b->len + n > LOGBUF_CAP) {
+        logbuf_flush_locked(fd, b);
+        if (n > LOGBUF_CAP) {
+            /* Bigger than the whole buffer: write it through, in order. */
+            if (fd == 1) pthread_mutex_lock(&march_stdout_mu);
+            logbuf_write_fd(fd, a, na);
+            logbuf_write_fd(fd, b2, nb);
+            if (fd == 1) pthread_mutex_unlock(&march_stdout_mu);
+            pthread_mutex_unlock(&b->mu);
+            return;
+        }
+    }
+    if (b->cap < b->len + n) {
+        size_t nc = b->cap ? b->cap : 4096;
+        while (nc < b->len + n) nc *= 2;
+        char *nb2 = realloc(b->buf, nc);
+        if (!nb2) {
+            logbuf_flush_locked(fd, b);
+            if (fd == 1) pthread_mutex_lock(&march_stdout_mu);
+            logbuf_write_fd(fd, a, na);
+            logbuf_write_fd(fd, b2, nb);
+            if (fd == 1) pthread_mutex_unlock(&march_stdout_mu);
+            pthread_mutex_unlock(&b->mu);
+            return;
+        }
+        b->buf = nb2;
+        b->cap = nc;
+    }
+    int was_empty = b->len == 0;
+    memcpy(b->buf + b->len, a, na);
+    memcpy(b->buf + b->len + na, b2, nb);
+    __atomic_store_n(&b->len, b->len + n, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&b->mu);
+    if (was_empty) logbuf_kick_flusher();
+}
+
+static int in_log_dispatch(void) { return *log_depth_slot() > 0; }
+
+/* march_panic: an appender that panics unwinds past its dispatch. */
+void march_log_depth_reset(void) { *log_depth_slot() = 0; }
+
 void march_print(void *s) {
     march_string *ms = (march_string *)s;
     if (capture_output(ms->data, (size_t)ms->len)) return;
+    logbuf_flush(1);
     write(1, ms->data, (size_t)ms->len);
 }
 
@@ -2056,13 +2254,13 @@ void march_print(void *s) {
 void march_print_int(int64_t n) {
     char buf[32];
     int len = snprintf(buf, sizeof(buf), "%lld", (long long)n);
-    if (len > 0 && !capture_output(buf, (size_t)len)) write(1, buf, (size_t)len);
+    if (len > 0 && !capture_output(buf, (size_t)len)) { logbuf_flush(1); write(1, buf, (size_t)len); }
 }
 
 void march_print_float(double f) {
     char buf[64];
     int len = march_format_float_ocaml(buf, f);
-    if (len > 0 && !capture_output(buf, (size_t)len)) write(1, buf, (size_t)len);
+    if (len > 0 && !capture_output(buf, (size_t)len)) { logbuf_flush(1); write(1, buf, (size_t)len); }
 }
 
 /* Serialises march_println against itself across OS threads.  See the comment
@@ -2099,6 +2297,8 @@ void march_println(void *s) {
      * keeping and because it keeps the critical section to one syscall.
      * (specs/progress/2026-08-21-println-writev-not-atomic-across-threads.md) */
     if (capture_output(ms->data, (size_t)ms->len)) { capture_output("\n", 1); return; }
+    if (in_log_dispatch()) { logbuf_append(1, ms->data, (size_t)ms->len, "\n", 1); return; }
+    logbuf_flush(1);
     struct iovec iov[2];
     iov[0].iov_base = ms->data;
     iov[0].iov_len  = (size_t)ms->len;
@@ -2115,6 +2315,8 @@ void march_println(void *s) {
  * newline this used to add doubled each of them in compiled programs. */
 void march_print_stderr(void *s) {
     march_string *ms = (march_string *)s;
+    if (in_log_dispatch()) { logbuf_append(2, ms->data, (size_t)ms->len, "", 0); return; }
+    logbuf_flush(2);
     fwrite(ms->data, 1, (size_t)ms->len, stderr);
 }
 
@@ -2983,6 +3185,7 @@ functions: ;
 
 void march_panic(void *s) {
     march_string *ms = (march_string *)s;
+    march_log_depth_reset();
     /* Whether this panic owns [ms] (see march_panic_msg_owned); consumed
      * here so a later panic from another caller never inherits it. */
     int msg_owned = march_panic_msg_owned;
@@ -3066,6 +3269,8 @@ void march_panic(void *s) {
         if (msg_owned) march_decrc(ms);
         _longjmp(*cur_proc->crash_jmp, 1);
     }
+    /* Uncaught: the log lines written before it come out before its report. */
+    march_logbuf_flush_all();
     {
         /* The crash ring sees an unsupervised panic too, for the crash
          * dump that runs at exit (R7 of the observe plan). */
@@ -3391,6 +3596,7 @@ void march_test_run(void (*fn)(void), const char *name, void (*setup)(void)) {
     *catch_slot() = catch_mark;
     if (jmp_rc == 0) {
         fn();
+        march_logbuf_flush_all();
         march_test_in_test = 0;
         march_panic_handled = 0;
         /* Test passed */
@@ -3402,6 +3608,7 @@ void march_test_run(void (*fn)(void), const char *name, void (*setup)(void)) {
             fflush(stdout);
         }
     } else {
+        march_logbuf_flush_all();
         march_test_in_test = 0;
         march_panic_handled = 0;
         /* Test failed (panic / assertion) */
@@ -3439,6 +3646,7 @@ int32_t march_test_report(void) {
     printf("Finished: %d test%s, %d failure%s\n",
            test_total,  test_total  == 1 ? "" : "s",
            test_failed, test_failed == 1 ? "" : "s");
+    march_logbuf_flush_all();
     fflush(stdout);
     fflush(stderr);
     /* Exit immediately with the test result.  A test may have spawned an actor,
@@ -18348,7 +18556,7 @@ static void logger_line_str(logger_line *b, void *s) {
 }
 
 static void logger_line_emit(logger_line *b) {
-    fwrite(b->p, 1, b->len, stderr);
+    logbuf_append(2, b->p, b->len, "", 0);
     if (b->p != b->inl) free(b->p);
 }
 
@@ -18636,10 +18844,15 @@ void *march_logger_dispatch(void *level_str, void *msg, void *module_name, void 
     struct timeval tv;
     gettimeofday(&tv, NULL);
     int64_t ts_ms = (int64_t)tv.tv_sec * 1000 + (int64_t)tv.tv_usec / 1000;
+    /* The appenders' println / IO.warn lines go to the log buffer.  Read the
+     * slot again afterwards: the green thread may have moved to another OS
+     * thread inside a callback, but march_proc.log_depth moves with it. */
+    ++*log_depth_slot();
     for (i = 0; i < n; i++) {
         void *entry = logger_appender_call(level_str, msg, ts_ms, module_name, fields);
         (void)call_closure_1(cbs[i], entry);   /* consumes cb ref and entry; Unit */
     }
+    --*log_depth_slot();
     free(cbs);
     return NULL;
 }

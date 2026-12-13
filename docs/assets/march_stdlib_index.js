@@ -157,6 +157,7 @@ window.marchModuleIndex = {
    "file": "channel.march",
    "unavailable": null,
    "uses": [
+    "Json",
     "PubSub"
    ]
   },
@@ -755,6 +756,7 @@ window.marchModuleIndex = {
     "Crypto",
     "File",
     "IO",
+    "Json",
     "Option",
     "String",
     "System"
@@ -1033,6 +1035,7 @@ window.marchModuleIndex = {
    "unavailable": null,
    "uses": [
     "Channel",
+    "Json",
     "Map"
    ]
   },

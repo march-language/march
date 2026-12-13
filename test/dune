@@ -5814,6 +5814,54 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action (diff native/logger_appenders_parity.stderr.expected
                native_logger_appenders_parity_interp.err)))
 
+; Log lines are buffered compiled (march_runtime.c, "Log output buffer"):
+; they must still come out in program order with println / IO.warn, on both
+; fds and past the buffer cap.  Both backends, one stdout and one stderr golden.
+(rule
+ (targets native_logger_buffered_order
+          native_logger_buffered_order.out
+          native_logger_buffered_order.err
+          native_logger_buffered_order_interp.out
+          native_logger_buffered_order_interp.err)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../runtime)
+       (file native/logger_buffered_order.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_RUNTIME_DIR ../runtime
+   (progn
+    (with-stdout-to native_logger_buffered_order_interp.out
+     (with-stderr-to native_logger_buffered_order_interp.err
+      (run %{exe:../bin/main.exe} native/logger_buffered_order.march)))
+    (run %{exe:../bin/main.exe} --compile -o native_logger_buffered_order
+         native/logger_buffered_order.march)
+    (with-stdout-to native_logger_buffered_order.out
+     (system "./native_logger_buffered_order 2> native_logger_buffered_order.err"))))))
+
+(rule
+ (alias runtest)
+ (deps native_logger_buffered_order.out native/logger_buffered_order.expected)
+ (action (diff native/logger_buffered_order.expected native_logger_buffered_order.out)))
+
+(rule
+ (alias runtest)
+ (deps native_logger_buffered_order_interp.out native/logger_buffered_order.expected)
+ (action (diff native/logger_buffered_order.expected
+               native_logger_buffered_order_interp.out)))
+
+(rule
+ (alias runtest)
+ (deps native_logger_buffered_order.err native/logger_buffered_order.stderr.expected)
+ (action (diff native/logger_buffered_order.stderr.expected
+               native_logger_buffered_order.err)))
+
+(rule
+ (alias runtest)
+ (deps native_logger_buffered_order_interp.err
+       native/logger_buffered_order.stderr.expected)
+ (action (diff native/logger_buffered_order.stderr.expected
+               native_logger_buffered_order_interp.err)))
+
 ; dns_resolve returned different lists interpreted and compiled (IPv4 with a
 ; duplicate per socket type vs IPv4+IPv6, deduplicated).  One contract now:
 ; IPv4 only, one entry per address (specs/progress/2026-09-25-dns-resolve-parity.md).
