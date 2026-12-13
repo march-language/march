@@ -51,3 +51,7 @@ Actual (interpreted / compiled): depth 40, 80, 80 (`Backpressure`), 120, 120, 12
 Source: `admit`, `admit_evicting`, `drain`, the `Close` and `CloseFd` handlers, stdlib/node_queue.march.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+When a write fails or the queue is closed, the writer gives the queued frames' bytes back to the shared counter and flags the queue dead in the table; `enqueue` then refuses every policy with `Err(NoConnection)` and charges nothing. A frame that reaches an already-dead writer (sent before it found out) is refunded, and `DropOld` neither queues nor evicts on a dead connection. Tests: test/stdlib/test_node_queue.march ("a dead connection gives its bytes back …", "close gives queued bytes back …"); two existing tests that relied on a dead fd keeping bytes now use a live local sink or expect depth 0.

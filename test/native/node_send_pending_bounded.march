@@ -1,0 +1,64 @@
+-- compile-flags: --stdlib-source (drives @[stdlib_internal] cluster plumbing; test/dune passes it, test_ir_verify.ml reads it)
+-- `NodeSend.cast_from`'s pending table stays bounded.
+--
+-- A delivered message is never acknowledged, so before the fix every
+-- successful cast left its sender in the table for good. Now recording seq s
+-- forgets seq s - pending_window(), and a cast that fails (never on the wire,
+-- so no DELIVERY_FAILED can follow) forgets its own entry at once. Both are
+-- observed through `on_failure`: a seq whose entry is gone finds no sender.
+-- The listener never accepts; the kernel's backlog takes the few small writes.
+-- Todo: specs/progress/2026-11-11-node-send-cast-from-pending-never-removed.md.
+mod NodeSendPendingBounded do
+  needs IO.Console
+  needs IO.Mut
+  needs IO.NetListen
+  needs IO.NetConnect
+
+  pfn to() do GlobalPid.make("node-b", 7, 1) end
+
+  pfn cast(fd : Int, seq : Int) : String do
+    match NodeSend.cast_from(fd, seq, GlobalPid.make("node-a", 100 + seq, 1), to(), "NodeSendPendingBounded.Msg", Nil) do
+      Ok(_) -> "Ok"
+      Err(_) -> "Err"
+    end
+  end
+
+  pfn fail(seq : Int) : String do
+    match NodeSend.on_failure(NodeSend.encode_failed(seq, "gone"), fn (_p, s, reason) ->
+            Authority.ignore(println("  delivered: " ++ int_to_string(s) ++ " " ++ reason))) do
+      Ok(_) -> "sender found"
+      Err(_) -> "no sender"
+    end
+  end
+
+  fn main() needs IO.Console, IO.NetConnect, IO.NetListen, IO.Mut do
+    let lfd = match tcp_listen(0) do
+      Ok(fd) -> fd
+      Err(e) -> panic("listen: " ++ e)
+    end
+    let port = match tcp_local_port(lfd) do
+      Ok(p) -> p
+      Err(e) -> panic("local_port: " ++ e)
+    end
+    let fd = match tcp_connect("127.0.0.1", port) do
+      Ok(fd) -> fd
+      Err(e) -> panic("connect: " ++ e)
+    end
+    -- NodeSend.pending_window(), as a literal so the fixture also builds
+    -- against a stdlib without it (the red run).
+    let w = 65536
+    println("cast 1: " ++ cast(fd, 1))
+    println("cast 2: " ++ cast(fd, 2))
+    println("cast 1 + window: " ++ cast(fd, 1 + w))
+    println("failure for 1 (out of the window): " ++ fail(1))
+    println("failure for 2 (still in it):")
+    println("  " ++ fail(2))
+    println("failure for 1 + window:")
+    println("  " ++ fail(1 + w))
+    -- An fd that is not open: the cast fails and keeps no entry.
+    println("cast 9 on a closed fd: " ++ cast(-7, 9))
+    println("failure for 9: " ++ fail(9))
+    tcp_close(fd)
+    tcp_close(lfd)
+  end
+end

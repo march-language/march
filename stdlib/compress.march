@@ -393,12 +393,42 @@ mod Compress do
 
   -- ── HTTP helpers ─────────────────────────────────────────────────────────
 
+  -- Whether one `;`-separated parameter is a zero quality value: the name
+  -- `q` in any case, then `=` (with optional blanks around it), then `0`,
+  -- optionally followed by `.` and only zeros (RFC 9110 qvalue).
+  pfn q_param_is_zero(p : String) : Bool do
+    let pt = string_trim(p)
+    let n = string_byte_length(pt)
+    let q = string_byte_at(pt, 0)
+    if n < 3 || (q != 113 && q != 81) do false
+    else do
+      let after = string_trim(string_slice(pt, 1, n - 1))
+      if string_byte_at(after, 0) != 61 do false
+      else do
+        let v = string_trim(string_slice(after, 1, string_byte_length(after) - 1))
+        let vn = string_byte_length(v)
+        fn zeros_from(i : Int) : Bool do
+          if i >= vn do true
+          else if string_byte_at(v, i) == 48 do zeros_from(i + 1)
+          else false end end
+        end
+        if vn == 0 || string_byte_at(v, 0) != 48 do false
+        else if vn == 1 do true
+        else if string_byte_at(v, 1) == 46 do zeros_from(2)
+        else false end end end
+      end
+      end
+    end
+    end
+  end
+
   doc """
   List the content-encoding tokens from an Accept-Encoding header value.
-  Strips quality parameters (`q=`) and excludes encodings with `q=0`,
-  `q=0.0` or `q=0.00` (which the client explicitly rejects). Tokens keep
-  header order and their original case; other q-values do not reorder
-  them. Empty entries are skipped, so an empty header gives `[]`.
+  Strips quality parameters (`q=`) and excludes encodings whose quality is
+  zero (`q=0`, `q=0.000`, `Q = 0.`, ...), which the client explicitly
+  rejects. Tokens keep header order and their original case; other
+  q-values do not reorder them. Empty entries are skipped, so an empty
+  header gives `[]`.
 
   ## Examples
 
@@ -410,6 +440,8 @@ mod Compress do
       ["zstd"]
       march> Compress.accept_encoding("")
       []
+      march> Compress.accept_encoding("gzip;q=0.000, br, identity; Q = 0")
+      ["br"]
   """
   fn accept_encoding(header_value : String) : List(String) do
     let parts = string_split(header_value, ",")
@@ -417,9 +449,7 @@ mod Compress do
       match params do
       Nil -> false
       Cons(p, rest) ->
-        let pt = string_trim(p)
-        if pt == "q=0" || pt == "q=0.0" || pt == "q=0.00" do true
-        else is_zero_q(rest) end
+        if q_param_is_zero(p) do true else is_zero_q(rest) end
       end
     end
     fn collect(xs, acc) do
@@ -451,9 +481,10 @@ mod Compress do
   doc """
   Choose the best compression encoding supported by the client, given the
   parsed Accept-Encoding tokens.  Prefers zstd > br > gzip in that order,
-  regardless of the order (or q-values) the client gave. Matching is exact
-  and case-sensitive; `deflate` and `*` are never chosen. Returns None if
-  no supported encoding was advertised.
+  regardless of the order (or q-values) the client gave. Matching ignores
+  case (content codings are case-insensitive), and the result is the
+  lowercase name; `deflate` and `*` are never chosen. Returns None if no
+  supported encoding was advertised.
 
   ## Examples
 
@@ -463,13 +494,15 @@ mod Compress do
       Some("zstd")
       march> Compress.best_encoding(["identity", "deflate"])
       None
+      march> Compress.best_encoding(["GZIP", "Br"])
+      Some("br")
   """
   fn best_encoding(tokens : List(String)) : Option(String) do
     fn has(tok) do
       fn go(xs) do
         match xs do
         Nil -> false
-        Cons(t, rest) -> if t == tok do true else go(rest) end
+        Cons(t, rest) -> if string_to_lowercase(t) == tok do true else go(rest) end
         end
       end
       go(tokens)

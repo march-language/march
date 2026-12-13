@@ -1,0 +1,146 @@
+-- Regressions for the 2026-12-12 stdlib batch: CRDT, ConsistentHash,
+-- GlobalRegistry, DateTime, Decimal, Gen, Plot and Compress. Each test
+-- failed on the stdlib before the fix (see the matching specs/progress file).
+mod TestDistributedMiscFixes do
+
+  pfn day(y : Int, m : Int, d : Int) : Int do
+    DateTime.day_of_week(DateTime.DateTime(DateTime.Date(y, m, d), DateTime.Time(0, 0, 0)))
+  end
+
+  -- A key whose ring hash is above every node's single vnode.
+  pfn key_above(i : Int, maxh : String) : String do
+    let k = "key" ++ int_to_string(i)
+    if Crypto.sha256(k) > maxh do k else key_above(i + 1, maxh) end
+  end
+
+  describe "CRDT" do
+
+    test "ORSet.equal compares contents, not just sizes" do
+      let a = CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1")
+      let b = CRDT.ORSet.add(CRDT.ORSet.new(), 2, int_to_string, "t2")
+      assert (CRDT.ORSet.equal(a, b) == false)
+      assert (CRDT.ORSet.equal(a, a))
+    end
+
+    test "PNCounter.equal compares per-actor counts" do
+      let pa = CRDT.PNCounter.increment(CRDT.PNCounter.new(), "a")
+      let pb = CRDT.PNCounter.increment(CRDT.PNCounter.new(), "b")
+      assert (CRDT.PNCounter.equal(pa, pb) == false)
+      assert (CRDT.PNCounter.equal(pa, CRDT.PNCounter.merge(pa, pa)))
+    end
+
+    test "LWWRegister.merge of concurrent writes is commutative" do
+      let r0 = CRDT.LWWRegister.new("v0", VectorClock.new())
+      let ra = CRDT.LWWRegister.set(r0, "from-n1", "n1")
+      let rb = CRDT.LWWRegister.set(r0, "from-n2", "n2")
+      assert (CRDT.LWWRegister.get(CRDT.LWWRegister.merge(ra, rb)) == CRDT.LWWRegister.get(CRDT.LWWRegister.merge(rb, ra)))
+      -- A causally later write still wins.
+      let later = CRDT.LWWRegister.set(ra, "later", "n1")
+      assert (CRDT.LWWRegister.get(CRDT.LWWRegister.merge(later, rb)) == "later")
+      assert (CRDT.LWWRegister.get(CRDT.LWWRegister.merge(rb, later)) == "later")
+    end
+
+    test "ORSet.remove survives a merge with the pre-remove replica" do
+      let a = CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1")
+      let removed = CRDT.ORSet.remove(a, 1, int_to_string)
+      assert (CRDT.ORSet.contains(CRDT.ORSet.merge(removed, a), 1, int_to_string) == false)
+      assert (CRDT.ORSet.contains(CRDT.ORSet.merge(a, removed), 1, int_to_string) == false)
+      -- Add wins over a concurrent remove: a fresh tag is not tombstoned.
+      let readd = CRDT.ORSet.add(a, 1, int_to_string, "t9")
+      assert (CRDT.ORSet.contains(CRDT.ORSet.merge(removed, readd), 1, int_to_string))
+    end
+
+    test "ORSet.merge is idempotent and keeps no duplicate tags" do
+      let a = CRDT.ORSet.add(CRDT.ORSet.new(), 1, int_to_string, "t1")
+      let m = CRDT.ORSet.merge(CRDT.ORSet.merge(a, a), a)
+      assert (CRDT.ORSet.equal(m, a))
+      assert (to_string(m) == to_string(CRDT.ORSet.merge(a, a)))
+    end
+
+    test "GCounter.add ignores a negative amount" do
+      let c = CRDT.GCounter.add(CRDT.GCounter.add(CRDT.GCounter.new(), "a", 5), "a", -3)
+      assert (CRDT.GCounter.value(c) == 5)
+    end
+
+  end
+
+  describe "ConsistentHash" do
+
+    test "a key past the highest position wraps to the lowest" do
+      let ha = Crypto.sha256("a#0")
+      let hb = Crypto.sha256("b#0")
+      let hc = Crypto.sha256("c#0")
+      let ring = ConsistentHash.add(ConsistentHash.add(ConsistentHash.add(ConsistentHash.new(1), "a", "a"), "b", "b"), "c", "c")
+      let lo = if ha < hb && ha < hc do "a" else if hb < hc do "b" else "c" end end
+      let maxh = if ha > hb && ha > hc do ha else if hb > hc do hb else hc end end
+      assert (ConsistentHash.get(ring, key_above(0, maxh)) == Some(lo))
+    end
+
+    test "re-adding a node replaces its value everywhere" do
+      let r = ConsistentHash.add(ConsistentHash.add(ConsistentHash.new(4), "n1", "old"), "n1", "new")
+      let olds = List.filter(List.map(List.range(0, 50), fn i -> ConsistentHash.get(r, "k" ++ int_to_string(i))), fn o -> o == Some("old"))
+      assert (olds == Nil)
+    end
+
+  end
+
+  describe "GlobalRegistry" do
+
+    test "equal clocks resolve the same way in either merge order" do
+      let clk = VectorClock.increment(VectorClock.new(), "n1")
+      let a = GlobalRegistry.register(GlobalRegistry.empty(), "db", "n1", 41, clk)
+      let b = GlobalRegistry.register(GlobalRegistry.empty(), "db", "n1", 42, clk)
+      assert (GlobalRegistry.lookup(GlobalRegistry.merge(a, b), "db") == GlobalRegistry.lookup(GlobalRegistry.merge(b, a), "db"))
+      assert (GlobalRegistry.root_hash(GlobalRegistry.merge(a, b)) == GlobalRegistry.root_hash(GlobalRegistry.merge(b, a)))
+    end
+
+  end
+
+  describe "DateTime and Decimal" do
+
+    test "day_of_week is in 0..6 before 1970" do
+      assert (day(1970, 1, 4) == 0)
+      assert (day(1970, 1, 3) == 6)
+      assert (day(1969, 12, 25) == 4)
+      assert (day(1900, 1, 1) == 1)
+    end
+
+    test "Decimal.round with negative places keeps the magnitude" do
+      let r = Decimal.round(Decimal.from_string("1234.5"), 0 - 2)
+      assert (Decimal.to_string(r) == "1200")
+      assert (Decimal.to_string(Decimal.add(r, Decimal.from_int(1))) == "1201")
+      assert (Decimal.to_string(Decimal.round(Decimal.from_string("-1250"), 0 - 2)) == "-1300")
+    end
+
+  end
+
+  describe "Gen" do
+
+    test "list_of_size shrinks keep the length, two levels down" do
+      let rng = { s0: 1, s1: 2, s2: 3, s3: 4 }
+      let (t, _) = Gen.run(Gen.list_of_size(3, Gen.int(0, 100)), rng, 10)
+      let kids = Gen.tree_children(t)
+      let grand = List.flat_map(kids, fn k -> Gen.tree_children(k))
+      assert (List.filter(List.map(kids, fn k -> List.length(Gen.tree_root(k))), fn n -> n != 3) == Nil)
+      assert (List.filter(List.map(grand, fn k -> List.length(Gen.tree_root(k))), fn n -> n != 3) == Nil)
+    end
+
+  end
+
+  describe "Plot and Compress" do
+
+    test "tick labels keep their sign" do
+      let svg = Plot.quick_scatter([0.0, 1.0], [-1.0, 1.0])
+      assert (String.contains(svg, ">-0.50<"))
+    end
+
+    test "accept_encoding is case-insensitive and reads every zero q-value" do
+      assert (Compress.best_encoding(Compress.accept_encoding("GZIP, Br")) == Some("br"))
+      assert (Compress.best_encoding(["Gzip"]) == Some("gzip"))
+      assert (Compress.accept_encoding("gzip;Q=0, br") == ["br"])
+      assert (Compress.accept_encoding("gzip;q=0.000, br, identity; Q = 0") == ["br"])
+    end
+
+  end
+
+end

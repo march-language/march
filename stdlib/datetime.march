@@ -290,8 +290,7 @@ mod DateTime do
   Return the day of the week for the date component of a DateTime.
   0 = Sunday, 1 = Monday, ..., 6 = Saturday.
   (January 1, 1970 was a Thursday = 4.) The time component is ignored.
-  Note: dates more than four days before 1970-01-01 currently return a
-  negative number (the remainder is not floored).
+  Dates before 1970 are handled too: the result is always 0..6.
 
   ## Examples
 
@@ -299,12 +298,15 @@ mod DateTime do
       4
       march> DateTime.day_of_week(DateTime(Date(2024, 1, 15), Time(18, 0, 0)))
       1
+      march> DateTime.day_of_week(DateTime(Date(1900, 1, 1), Time(0, 0, 0)))
+      1
   """
   fn day_of_week(dt) do
     match dt do
     DateTime(Date(y, m, d), _) -> do
       let days = date_to_days(y, m, d)
-      int_mod(days + 4, 7)
+      -- int_mod truncates toward zero, so floor it for days before 1970.
+      int_mod(int_mod(days + 4, 7) + 7, 7)
     end
     end
   end

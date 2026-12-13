@@ -478,19 +478,26 @@ mod Plot do
     -- float_to_string.
     let scaled_f = f *. 100.0
     if scaled_f > -4600000000000000000.0 && scaled_f < 4600000000000000000.0 do
-      fmt_scaled(float_to_int(scaled_f))
+      -- Round half away from zero (float_to_int truncates: 10.2 * 100 is
+      -- 1019.99..., which would print 10.19).
+      let rounded = if scaled_f < 0.0 do scaled_f -. 0.5 else scaled_f +. 0.5 end
+      fmt_scaled(float_to_int(rounded))
     else float_to_string(f) end
   end
 
   pfn fmt_scaled(scaled : Int) : String do
-    let whole = scaled / 100
-    let frac = scaled % 100
-    let frac_abs = if frac < 0 do 0 - frac else frac end
+    -- Format the magnitude and put the sign in front, so a value in (-1, 0)
+    -- keeps its minus sign (its whole part is 0).
+    let mag = if scaled < 0 do 0 - scaled else scaled end
+    let whole = mag / 100
+    let frac = mag % 100
     let frac_str =
-      if frac_abs < 10 do "0" ++ int_to_string(frac_abs)
-      else int_to_string(frac_abs) end
-    if frac_abs == 0 do int_to_string(whole) ++ ".0"
-    else int_to_string(whole) ++ "." ++ frac_str end
+      if frac < 10 do "0" ++ int_to_string(frac)
+      else int_to_string(frac) end
+    let digits =
+      if frac == 0 do int_to_string(whole) ++ ".0"
+      else int_to_string(whole) ++ "." ++ frac_str end
+    if scaled < 0 do "-" ++ digits else digits end
   end
 
   pfn svg_rect_el(x : Float, y : Float, w : Float, h : Float,
