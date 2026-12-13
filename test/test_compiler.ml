@@ -20584,6 +20584,7 @@ let compiler_suites =
       ("cap_sandbox_profile", Test_cap_sandbox_profile.tests);
       ("cap_sandbox_runtime", Test_cap_sandbox_runtime.tests);
       ("hcr_closure_codegen", Test_hcr_closure_codegen.tests);
+      ("hcr_hash_stability", Test_hcr_hash_stability.tests);
       ( "match_diagnostics",
         [
           Alcotest.test_case "or-pattern binding accepted" `Quick

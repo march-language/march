@@ -1747,6 +1747,13 @@ These are still open:
 - **Long-running frames retain old versions.** A `main` loop that never returns,
   or an escaping closure, can prevent version reclamation. Baseline main keeps its
   baseline routing epoch even when saved patches are restored on restart.
+- **A panic in a function that was not redeployed can report an old line number.** A
+  function's reload identity leaves out the line and column of its `panic`, `todo` and
+  `unreachable` calls, so adding a function above it does not make it a changed function
+  (before, every function below the edit that could panic was redeployed). The running
+  copy keeps the position it was built with, which is the function's line in the source it
+  was last deployed from. The file name and the message are always right; an edit to the
+  function itself redeploys it with the current line.
 - **Sandboxed reload writes need `IO.FileWrite`.** Without it, the compiler warns
   and the sandbox rejects artifact and persistence writes. Read-only observation
   remains available.

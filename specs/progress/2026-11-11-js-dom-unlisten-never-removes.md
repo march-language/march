@@ -23,3 +23,20 @@ Actual (node, JS runtime): `2`.
 Source: `march_dom_add_event_listener` / `march_dom_remove_event_listener` in `runtime/march_dom.mjs`. Keeping the wrapper in a WeakMap keyed by the closure would fix it.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-13
+
+`runtime/march_dom.mjs` now remembers the wrapper it registers: a `WeakMap` from element
+to a `WeakMap` from March closure to a `Map` from event name to wrapper.
+`march_dom_remove_event_listener` looks the wrapper up and passes that same function to
+`removeEventListener`. Both outer maps are weak, so a dropped element or closure frees its
+entries.
+
+One behaviour follows from it: `listen` with the same closure value on the same element
+and event twice now adds one listener, as `addEventListener` does with a repeated
+function. Before, each call made a fresh wrapper, so the handler ran twice. Two different
+closures are still two listeners. The doc strings of `Js.Dom.listen` and `Js.Dom.unlisten`
+say this.
+
+Test: `test/native/js_dom_unlisten.mjs` (node only, `EventTarget` as the element), wired in
+`test/dune`. It prints `2` on its second line without the fix.

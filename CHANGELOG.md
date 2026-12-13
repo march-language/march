@@ -21,6 +21,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Json.parse_members`** parses a JSON object and returns each member with the text its
+  value was written with, so one member can be passed on unchanged while the others are
+  decoded.
 - **A grant in a dependency's own `forge.toml` now applies.** When package A's manifest
   grants its dependency B a scope, A's calls into B run under it, and the compiler checks
   every function of A against it (`dep_grant_exceeded` at A's manifest line). Your own
@@ -260,6 +263,21 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Hot deploy: adding a function no longer marks unrelated functions as changed.** A
+  function's reload hashes took in the typechecker's internal numbering of type variables
+  and the source line of every `panic`, so one new function could make `forge deploy hot`
+  redeploy dozens of others (about 45 in one project) and push a small edit past the
+  256-function batch limit. Both are now left out of the hash. One effect: a function that
+  is not redeployed reports the line its `panic` had when it was last deployed
+  (`docs/hot-code-reload.md`, "Current limitations"). The first deploy built with this
+  compiler sees many hashes change once.
+- **`Channel.parse` reads any valid Phoenix frame.** It now uses the JSON parser, so a
+  field with an escaped quote survives `parse(serialize(m))`, `"join_ref":null` (sent on
+  heartbeats) is read as `""`, and whitespace or a different field order no longer gives
+  `None`. The payload is still returned as the text it was written with.
+- **`Js.Dom.unlisten` removes the listener.** It was a silent no-op, so handlers piled up.
+  As in the DOM, `Js.Dom.listen` with the same closure value on the same element and event
+  twice now adds one listener, not two.
 - **`Json.to_string` and `Logger.format_json` write NaN and the infinities as `null`.** They
   wrote `nan`, `inf` and `-inf`, which are not JSON, so `Json.parse` (or any JSON reader)
   rejected the whole document or log line. New `Json.number_to_string` gives a number's JSON

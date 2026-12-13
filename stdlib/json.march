@@ -472,6 +472,72 @@ mod Json do
     end
   end
 
+  -- Inner loop for parse_members: like parse_pairs, and each member also
+  -- keeps the bytes its value was written with.
+  pfn parse_member_pairs(s, i0, acc) do
+    let i = skip_ws(s, i0)
+    let q = string_byte_at(s, i)
+    if q < 0 do Err("unterminated object")
+    else if q == 34 do
+      match scan_string(s, i + 1, i + 1, Nil) do
+      Err(e) -> Err(e)
+      Ok((key, j)) -> do
+        let k = skip_ws(s, j)
+        let colon = string_byte_at(s, k)
+        if colon < 0 do Err("expected ':' after object key")
+        else if colon == 58 do
+          let v0 = skip_ws(s, k + 1)
+          match parse_value(s, v0) do
+          Err(e) -> Err(e)
+          Ok((v, m)) -> do
+            let raw = string_slice(s, v0, m - v0)
+            let p = skip_ws(s, m)
+            let sep = string_byte_at(s, p)
+            if sep < 0 do Err("unterminated object, expected ',' or '}'")
+            else if sep == 125 do Ok((rev(Cons((key, v, raw), acc), Nil), p + 1))
+            else if sep == 44 do parse_member_pairs(s, skip_ws(s, p + 1), Cons((key, v, raw), acc))
+            else Err("expected ',' or '}' in object, found: '" ++ char_at(s, p) ++ "'")
+            end end end
+          end
+          end
+        else Err("expected ':' after object key, found: '" ++ char_at(s, k) ++ "'")
+        end end
+      end
+      end
+    else Err("expected '\"' for object key, found: '" ++ char_at(s, i) ++ "'")
+    end end
+  end
+
+  doc """
+  Parse a JSON object and return its members in source order, each as
+  `(key, value, raw)`: `raw` is the text the value was written with, byte for
+  byte (surrounding whitespace removed). Use it to pass one member on
+  unchanged, with its number spelling and key order, while still decoding the
+  others. `Err(message)` on malformed JSON or when the input is not an object.
+
+      march> Json.parse_members("{\"a\": 1.50, \"b\": {\"k\" : null}}") == Ok([("a", Number(1.5), "1.50"), ("b", Object([("k", Null)]), "{\"k\" : null}")])
+      true
+      march> Json.parse_members("[1]")
+      Err("expected a JSON object")
+  """
+  fn parse_members(s : String) : Result(List((String, JsonValue, String)), String) do
+    let i = skip_ws(s, 0)
+    if string_byte_at(s, i) != 123 do Err("expected a JSON object")
+    else
+      let i1 = skip_ws(s, i + 1)
+      let r = if string_byte_at(s, i1) == 125 do Ok((Nil, i1 + 1))
+              else parse_member_pairs(s, i1, Nil) end
+      match r do
+      Err(e) -> Err(e)
+      Ok((ms, j0)) -> do
+        let j = skip_ws(s, j0)
+        if string_byte_at(s, j) < 0 do Ok(ms)
+        else Err("unexpected character after JSON value: '" ++ char_at(s, j) ++ "'") end
+      end
+      end
+    end
+  end
+
   doc """
   Convert a JsonValue to its JSON string representation.
 

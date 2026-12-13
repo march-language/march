@@ -2032,6 +2032,44 @@ let hr_abi_sigs ~(tir : March_tir.Tir.tir_module) ~(borrow_map : March_tir.Borro
   List.iter (fun (name, s) -> Hashtbl.replace type_sigs name s) !work_type_sigs;
   t
 
+(* Hot Code Reload: the type-signature hashes a hot-reload build publishes
+   and lists in its manifest, from [sigs] (per-fn [Hash.hash_fn_def] sig
+   hashes).  A signature can hold a residual type variable (a lifted lambda's
+   parameter, drop glue for [List('a)]), whose name is a typechecker fresh-var
+   id that moves when an unrelated function is added, so here each hash is
+   recomputed with the variables numbered by first appearance
+   ([Serialize.tvar_canon]).  A copy: [sigs] itself also feeds the RPC
+   registry, whose hashes two nodes must agree on whether or not either was
+   built with --hot-reload, so it keeps the raw form.  Without --hot-reload
+   this returns [sigs] unchanged. *)
+let hr_canon_type_sigs ~(pre_opt : March_tir.Tir.tir_module) (tir : March_tir.Tir.tir_module)
+    (sigs : (string, string) Hashtbl.t) : (string, string) Hashtbl.t =
+  if hr_config () = None then sigs
+  else begin
+    let fn_tbl = Hashtbl.create 1024 in
+    let add (fd : March_tir.Tir.fn_def) = Hashtbl.replace fn_tbl fd.March_tir.Tir.fn_name fd in
+    List.iter add pre_opt.March_tir.Tir.tm_fns;
+    List.iter add tir.March_tir.Tir.tm_fns;
+    let t = Hashtbl.copy sigs in
+    Hashtbl.iter (fun name _ ->
+        match Hashtbl.find_opt fn_tbl name with
+        | Some fd ->
+          Hashtbl.replace t name
+            (March_cas.Blake3.hash (March_cas.Serialize.serialize_fn_sig ~canon_tvars:true fd))
+        | None -> ())
+      sigs;
+    t
+  end
+
+(* [hr_abi_sigs] rewrites a work entry's type signature in the table it is
+   given, and emission reads work-entry signatures from the RPC table: carry
+   those rewrites over from the hot-reload copy ([hr_canon_type_sigs]). *)
+let hr_sync_work_sigs ~(from : (string, string) Hashtbl.t) (sigs : (string, string) Hashtbl.t) : unit =
+  if from != sigs then
+    Hashtbl.iter (fun name s ->
+        if March_tir.Hot_reload.is_work_entry name then Hashtbl.replace sigs name s)
+      from
+
 let hr_sig_table (abi : (string, string * string) Hashtbl.t) : (string, string) Hashtbl.t =
   let t = Hashtbl.create (Hashtbl.length abi) in
   Hashtbl.iter (fun n (h, _) -> Hashtbl.replace t n h) abi;
@@ -2086,30 +2124,26 @@ let hr_slot_hashes ~(cfg : March_tir.Hot_reload.config)
      every `$<stem><digits>` token in the pretty-printed text used to stand
      in for both; nothing counter-shaped is left for it to find. *)
   let canon (fd : March_tir.Tir.fn_def) =
-    (* One thing the serializer writes raw: a residual type variable's name
-       (`'_53109`), which is a typechecker fresh-var id and so depends on how
-       much was inferred before.  Rename them by first appearance in the
-       printed definition before serializing. *)
-    let tv_re = Str.regexp "'\\([A-Za-z_][A-Za-z_0-9]*\\)" in
-    let text = March_tir.Pp.string_of_fn_def fd in
-    let names =
-      let rec go pos acc =
-        match Str.search_forward tv_re text pos with
-        | i -> let n = Str.matched_group 1 text in
-          go (i + 1) (if List.mem n acc then acc else n :: acc)
-        | exception Not_found -> List.rev acc in
-      go 0 [] in
-    let subst = List.mapi (fun i n -> (n, March_tir.Tir.TVar (string_of_int i))) names in
-    let fd = if subst = [] then fd else
-        { fd with March_tir.Tir.fn_params = List.map (March_tir.Mono.subst_var subst) fd.March_tir.Tir.fn_params;
-                  fn_ret_ty = March_tir.Mono.subst_ty subst fd.March_tir.Tir.fn_ret_ty;
-                  fn_body = March_tir.Mono.subst_expr subst fd.March_tir.Tir.fn_body } in
-    (* Drop glue for a type with a residual variable is named by the
-       variable's position since 2026-10-11 ([__drop$List_V0], [Drop.mangle];
-       specs/progress/2026-10-07-drop-glue-name-carries-tvar-id.md), so its
-       old [V_<id>] renumbering is gone. *)
+    (* One thing the serializer would write raw: a residual type variable's
+       name (`'_53109`), which is a typechecker fresh-var id and so depends on
+       how much was inferred before.  [~canon_tvars] makes the serializer
+       number them by first appearance.  (Until 2026-12-13 the renaming was
+       computed from the pretty-printed definition, which does not show every
+       type the serializer writes, so some ids still reached the hash:
+       specs/progress/2026-12-07-hcr-impl-hash-churn-on-added-function.md.)
+       Drop glue for a type with a residual variable is named by the
+       variable's position ([__drop$List_V0], [Drop.mangle]), so it needs no
+       renaming here.
+
+       The other is a source position: `__panic_site(file, line, col, end)`
+       before each `panic`/`todo`/`unreachable`.  [~canon_sites] writes the
+       numbers as 0, so a function that only moved down its file because
+       something was added above it keeps its hash.  The cost: a function
+       that is not redeployed reports the line it had when it was last
+       built (docs/hot-code-reload.md, limitations). *)
     March_cas.Blake3.hash_string
-      (Bytes.to_string (March_cas.Serialize.serialize_fn_def fd)) in
+      (Bytes.to_string
+         (March_cas.Serialize.serialize_fn_def ~canon_tvars:true ~canon_sites:true fd)) in
   let own = Hashtbl.create 1024 in
   let own_of n fd =
     match Hashtbl.find_opt own n with
@@ -6518,10 +6552,12 @@ let compile filename =
          | Some cfg ->
            hr_slot_hashes ~cfg ~pre_opt:pre_opt_tir tir hr_impl_hashes;
            hr_store_sources ~cfg ~store ~decls:desugared.March_ast.Ast.mod_decls hr_impl_hashes);
+        let hr_type_sigs = hr_canon_type_sigs ~pre_opt:pre_opt_tir tir remote_sig_hashes in
         let hr_abi = hr_abi_sigs ~tir ~borrow_map:pipe.March_tir.Contract_pipeline.borrow_map
-            remote_sig_hashes in
+            hr_type_sigs in
+        hr_sync_work_sigs ~from:hr_type_sigs remote_sig_hashes;
         let hr_sig_hashes = hr_sig_table hr_abi in
-        let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi remote_sig_hashes in
+        let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi hr_type_sigs in
         let mod_hash = if !hot_reload_prefix = None then mod_hash else
           mod_hash ^ "|hcr-metadata:" ^ hcr_schemas ^ hcr_manifest "" in
         (* Post-TIR cache: same key construction as the source-level early
@@ -7570,10 +7606,12 @@ let compile filename =
         (match hr_config () with
          | None -> ()
          | Some cfg -> hr_slot_hashes ~cfg ~pre_opt:pre_opt_tir tir hr_impl_hashes);
+        let hr_type_sigs = hr_canon_type_sigs ~pre_opt:pre_opt_tir tir remote_sig_hashes2 in
         let hr_abi = hr_abi_sigs ~tir ~borrow_map:pipe.March_tir.Contract_pipeline.borrow_map
-                          remote_sig_hashes2 in
+                          hr_type_sigs in
+        hr_sync_work_sigs ~from:hr_type_sigs remote_sig_hashes2;
         let hr_sig_hashes = hr_sig_table hr_abi in
-        let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi remote_sig_hashes2 in
+        let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi hr_type_sigs in
         March_tir.Llvm_toplevel.rc_checks := sanitize_mode () <> None;
         let ir = March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
             ~k_table:pipe.March_tir.Contract_pipeline.k_table tir in
