@@ -272,6 +272,27 @@ git log is authoritative for exact commits.
 - **`Http.parse_url` ends the host at `?` and drops the fragment.** `http://h?x=1` had host
   `h?x=1` and no query (`http://h:80?x=1` was rejected as an invalid port); it now has host
   `h`, path `/` and query `x=1`. A `#fragment` is no longer kept in the host, path or query.
+- **`Json.to_string` and `Logger.format_json` write NaN and the infinities as `null`.** They
+  wrote `nan`, `inf` and `-inf`, which are not JSON, so `Json.parse` (or any JSON reader)
+  rejected the whole document or log line. New `Json.number_to_string` gives a number's JSON
+  text, and `Json.escape_string` the body of a JSON string literal.
+- **`Channel`, `Presence` and the forge notebook server escape every control byte in the JSON
+  they write.** Their own escapers handled `\` and `"` (the notebook server also `\n`, `\r`,
+  `\t`), so a topic, event, status, reason or presence key holding a newline or another
+  control byte produced a frame that was not JSON. They now use `Json.escape_string`.
+- **`Logger.format_logfmt` escapes backslashes, newlines, CRs and tabs, and quotes a value
+  holding `=`.** A message or value ending in a backslash never closed its quotes, and a
+  newline split the entry into two lines, so logged input could forge a log line.
+- **`Toml.to_string` escapes strings.** A string holding `"`, a backslash or a newline was
+  written raw, so `"k = " ++ Toml.to_string(v)` did not parse back to `v`.
+- **`Msgpack.encode` writes each `Bin` element as a byte.** A value outside 0-255 went into
+  the encoded byte list as is; it is now written as its low 8 bits.
+- **`Yaml.to_string` output reads back with `Yaml.parse`.** A map inside a sequence was
+  misindented and lost every key after its first; a sequence under a key was not indented and
+  lost the key's value and every later key; `Yes`, `True`, `NULL` and the other spellings the
+  parser knows were left unquoted and came back as booleans or null; a string holding a
+  newline (or CR, or a leading indicator such as `- ` or `&`) was written bare; and a
+  top-level sequence started with a newline. Test: `test/stdlib/test_serializer_escaping.march`.
 - **CRDTs converge.** `CRDT.ORSet` keeps tombstones, so a removed element no
   longer comes back when merged with a replica that has not seen the remove
   (a concurrent add still wins), and merging a set with itself no longer grows

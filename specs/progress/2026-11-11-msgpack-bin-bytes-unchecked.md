@@ -22,3 +22,9 @@ Expected: an error, or each value masked to a byte
 Actual (interpreted / compiled): `[196, 3, 300, -1, 65]` then `Ok(Bin([300, -1, 65]))` / same
 
 Source: `encode_val` (Bin arm) and `bin` in stdlib/msgpack.march.
+
+## Fixed 2026-12-12
+
+`encode` writes each `Bin` element as its low 8 bits (`bytes_of`, via the existing `lo8`): `300` is `44`, `-1`
+is `255`. Chosen over an error so `encode` keeps its type; it is what writing the value to a byte stream would
+do. `bin` still stores what it is given. Tests: `test/stdlib/test_serializer_escaping.march`, "Msgpack Bin".

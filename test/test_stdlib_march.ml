@@ -593,6 +593,10 @@ let () =
       Alcotest.test_case "Yaml module"
         `Quick (run_stdlib_test "test_yaml.march" "TestYaml");
     ]);
+    ("serializer escaping", [
+      Alcotest.test_case "Json, Logger, Channel, Presence, Toml, Msgpack, Yaml output reads back"
+        `Quick (run_stdlib_test "test_serializer_escaping.march" "TestSerializerEscaping");
+    ]);
     ("socket", [
       Alcotest.test_case "Socket module"
         `Quick (run_stdlib_test "test_socket.march" "TestSocket");

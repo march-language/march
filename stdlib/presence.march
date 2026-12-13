@@ -353,10 +353,9 @@ mod Presence do
       "]}}}")
   end
 
-  pfn json_escape_pr(s) do
-    let s1 = string_replace_all(s, "\\", "\\\\")
-    string_replace_all(s1, "\"", "\\\"")
-  end
+  -- The caller writes the quotes; Json.escape_string escapes `"`, the
+  -- backslash and every control byte.
+  pfn json_escape_pr(s) do Json.escape_string(s) end
 
   -- ── Runtime API stubs ──────────────────────────────────────────────────────
   -- These require a running Channel socket with a channel_pid.

@@ -100,6 +100,7 @@ window.marchModuleIndex = {
     "List",
     "Map",
     "Math",
+    "String",
     "UUID",
     "VectorClock"
    ]
@@ -111,6 +112,7 @@ window.marchModuleIndex = {
     "List",
     "Map",
     "Math",
+    "String",
     "UUID",
     "VectorClock"
    ]
@@ -122,6 +124,7 @@ window.marchModuleIndex = {
     "List",
     "Map",
     "Math",
+    "String",
     "UUID",
     "VectorClock"
    ]
@@ -133,6 +136,7 @@ window.marchModuleIndex = {
     "List",
     "Map",
     "Math",
+    "String",
     "UUID",
     "VectorClock"
    ]
@@ -144,6 +148,7 @@ window.marchModuleIndex = {
     "List",
     "Map",
     "Math",
+    "String",
     "UUID",
     "VectorClock"
    ]

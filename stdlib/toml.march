@@ -955,12 +955,28 @@ mod Toml do
     end
   end
 
+  -- A TOML basic string for `s`: `"`, the backslash, newline, CR, tab,
+  -- backspace and form feed escaped -- the escapes unescape_basic decodes.
+  -- Other control bytes are left as they are: the parser does not decode
+  -- `\u` escapes, so writing one would not read back as the same string.
+  pfn toml_quote(s) do
+    let s1 = String.replace_all(s, "\\", "\\\\")
+    let s2 = String.replace_all(s1, "\"", "\\\"")
+    let s3 = String.replace_all(s2, "\n", "\\n")
+    let s4 = String.replace_all(s3, "\r", "\\r")
+    let s5 = String.replace_all(s4, "\t", "\\t")
+    let s6 = String.replace_all(s5, "\x08", "\\b")
+    "\"" ++ String.replace_all(s6, "\x0c", "\\f") ++ "\""
+  end
+
   doc """
   Convert a TomlValue to a compact, single-line string representation:
   tables are rendered as inline tables `{ k = v, ... }` (including the
-  top-level document), arrays as `[a, b]`. Strings are wrapped in double
-  quotes WITHOUT escaping, and `TNull` renders as `null`, so the output is
-  meant for display and is not guaranteed to be valid TOML.
+  top-level document), arrays as `[a, b]`. Strings are written as TOML basic
+  strings, escaped, so `"k = " ++ Toml.to_string(v)` parses back to `v` for
+  a string, number or boolean. The whole output is not a TOML document: the
+  top level is an inline table, keys are written bare, and `TNull` renders
+  as `null`.
 
   ## Examples
 
@@ -971,7 +987,7 @@ mod Toml do
   """
   fn to_string(v : TomlValue) : String do
     match v do
-    TStr(s)      -> "\"" ++ s ++ "\""
+    TStr(s)      -> toml_quote(s)
     TInt(n)      -> int_to_string(n)
     TFloat(f)    -> float_to_string(f)
     TBool(true)  -> "true"
