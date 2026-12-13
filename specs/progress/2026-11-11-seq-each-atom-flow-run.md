@@ -24,3 +24,17 @@ Actual (interpreted / compiled): type errors at compile time, so the same on bot
 Source: `each` in `stdlib/seq.march`, `run` in `stdlib/flow.march`. One fix direction: have `each` discard `f(x)` and return the accumulator.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed (2026-12-13)
+
+`Seq.each` (`stdlib/seq.march`) now folds with `fn (acc, x) -> let _ = f(x); acc`, so `f`'s
+result is discarded instead of becoming the accumulator, and `f` may return any type.
+`Flow.run` (`stdlib/flow.march`) typechecks as written; its doc lost the workaround note and
+gained a doctest. The repro prints `a`, `b` and returns `:ok` from both calls, interpreted and
+compiled. Tests: `test/stdlib/test_seq.march` "each" (any result type; empty sequence) and
+`test/stdlib/test_flow.march` "run consumes the pipeline and returns :ok". Doctests for both
+modules: 58 run, 0 failed.
+
+Found on the way: `march test test/stdlib/test_seq.march` fails to typecheck through the CLI
+for an unrelated reason (a local `ptype Step` mirroring `Seq.Step`), on `main` too; filed as
+`specs/todos/2026-12-13-march-test-local-ptype-mirroring-stdlib-type.md`.

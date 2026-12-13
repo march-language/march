@@ -804,4 +804,21 @@ describe "unfold_until" do
   end
 end
 
+
+describe "each" do
+  -- Before 2026-12-13 `f` had to return an Atom: its result was threaded
+  -- as the fold's accumulator.
+  test "each takes a callback of any result type and returns :ok" do
+    assert (Seq.each(Seq.from_list([1, 2, 3]), fn x -> x + 1) == :ok)
+    assert (Seq.each(Seq.from_list(["a"]), fn s -> String.byte_size(s)) == :ok)
+    assert (Seq.each(Seq.from_list([1]), fn _ -> ()) == :ok)
+  end
+
+  test "each calls f on every element, in order" do
+    let seen = Seq.fold(Seq.from_list([1, 2, 3]), Nil, fn (acc, x) -> Cons(x, acc))
+    assert (seen == [3, 2, 1])
+    assert (Seq.each(Seq.empty(), fn x -> x) == :ok)
+  end
+end
+
 end

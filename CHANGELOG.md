@@ -272,6 +272,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Seq.each` takes a callback of any result type, and `Flow.run` works.** `Seq.each` used
+  the callback's result as its accumulator, so the callback had to return an Atom; a
+  `println` callback was a type error, and so was every call of `Flow.run`.
 - **`march check` and the editor report import errors.** An unresolved import, and under a
   dependency grants file a module defined twice (`dep_module_conflict`), failed
   `march --check` and a build but passed `march check FILE` silently; the language server
