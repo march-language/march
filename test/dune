@@ -5447,6 +5447,11 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 ;; owned-call drop fusion hands `why` to an owned clone instead, so this
 ;; program would no longer reach the deferred-release path it pins. That
 ;; fusion path has its own fixture (owned_call_drop_fusion).
+;; Also with MARCH_NO_OWNED_LOOP_ARGS=1: borrow inference now makes a
+;; parameter an in-cycle call hands an owned value OWNED, so `why` is handed
+;; over and nothing is deferred (specs/progress/2026-12-01-borrowed-projection-
+;; defeats-tail-call.md; the default shape is pinned by test_codegen's
+;; mutual_tco_codegen group). The switch keeps this fallback path tested.
 (rule
  (targets native_mutual_tco_deferred_drop native_mutual_tco_deferred_drop.out)
  (deps (file %{exe:../bin/main.exe})
@@ -5456,8 +5461,9 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action
   (progn
    (setenv MARCH_NO_OWNED_CALLS 1
-    (run %{exe:../bin/main.exe} --compile -o native_mutual_tco_deferred_drop
-         native/mutual_tco_deferred_drop.march))
+    (setenv MARCH_NO_OWNED_LOOP_ARGS 1
+     (run %{exe:../bin/main.exe} --compile -o native_mutual_tco_deferred_drop
+         native/mutual_tco_deferred_drop.march)))
    (with-stdout-to native_mutual_tco_deferred_drop.out
         (system "./native_mutual_tco_deferred_drop")))))
 
@@ -5479,7 +5485,8 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action
   (progn
    (setenv MARCH_NO_OWNED_CALLS 1
-    (run %{exe:../bin/main.exe} --emit-llvm native/mutual_tco_deferred_drop.march))
+    (setenv MARCH_NO_OWNED_LOOP_ARGS 1
+     (run %{exe:../bin/main.exe} --emit-llvm native/mutual_tco_deferred_drop.march)))
    (with-stdout-to mutual_tco_deferred_drop_llvm_check.out
     (run bash -c
      "mutco=$(grep -c '^define .*@__mutco_' native/mutual_tco_deferred_drop.ll); \
@@ -7878,6 +7885,80 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/actor_on_stop.expected interp_actor_on_stop.out)))
+
+(rule
+ (targets native_actor_stop_send_then_receive native_actor_stop_send_then_receive.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file native/actor_stop_send_then_receive.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_actor_stop_send_then_receive
+        native/actor_stop_send_then_receive.march)
+   (with-stdout-to native_actor_stop_send_then_receive.out
+        (system "./native_actor_stop_send_then_receive")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/actor_stop_send_then_receive.expected native_actor_stop_send_then_receive.out)))
+
+(rule
+ (targets interp_actor_stop_send_then_receive.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/actor_stop_send_then_receive.march))
+ (action
+  (with-stdout-to interp_actor_stop_send_then_receive.out
+    (run %{exe:../bin/main.exe} native/actor_stop_send_then_receive.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/actor_stop_send_then_receive.expected interp_actor_stop_send_then_receive.out)))
+
+(rule
+ (targets native_actor_stop_in_receive_skips_on_stop native_actor_stop_in_receive_skips_on_stop.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file native/actor_stop_in_receive_skips_on_stop.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_actor_stop_in_receive_skips_on_stop
+        native/actor_stop_in_receive_skips_on_stop.march)
+   (with-stdout-to native_actor_stop_in_receive_skips_on_stop.out
+        (system "./native_actor_stop_in_receive_skips_on_stop")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/actor_stop_in_receive_skips_on_stop.expected native_actor_stop_in_receive_skips_on_stop.out)))
+
+(rule
+ (targets interp_actor_stop_in_receive_skips_on_stop.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/actor_stop_in_receive_skips_on_stop.march))
+ (action
+  (with-stdout-to interp_actor_stop_in_receive_skips_on_stop.out
+    (run %{exe:../bin/main.exe} native/actor_stop_in_receive_skips_on_stop.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/actor_stop_in_receive_skips_on_stop.expected interp_actor_stop_in_receive_skips_on_stop.out)))
 
 (rule
  (targets native_actor_on_stop_panic native_actor_on_stop_panic.out native_actor_on_stop_panic.err)

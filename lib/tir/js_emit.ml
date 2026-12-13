@@ -1038,6 +1038,13 @@ and emit_val_impl ctx expr =
         use_runtime ctx "march_compare_float";
         emit ctx "march_compare_float("; emit_atom ctx a; emit ctx ", ";
         emit_atom ctx b; emit ctx ")"
+      (* `hash` on a primitive: the C runtime's algorithms computed in
+         BigInt, then folded into the exact JS Int range
+         (march_hash_int in march_runtime.mjs). *)
+      | ("march_hash_int" | "march_hash_float" | "march_hash_string"
+        | "march_hash_bool" as h), [a] ->
+        use_runtime ctx h;
+        emit ctx (h ^ "("); emit_atom ctx a; emit ctx ")"
       | "int_to_string",   [a] ->
         emit ctx "String("; emit_atom ctx a; emit ctx ")"
       | "bool_to_string",  [a] ->
@@ -1168,6 +1175,8 @@ and emit_val_impl ctx expr =
           | "string_last_index_of"
           | "char_from_int" | "byte_to_char" | "char_to_int"
           | "char_is_digit" | "char_is_alphanumeric" | "char_is_whitespace"
+          | "char_is_alpha" | "char_is_uppercase" | "char_is_lowercase"
+          | "char_to_uppercase" | "char_to_lowercase"
           | "list_append" | "list_concat"
           | "native_i32_arr_make" | "native_i32_arr_length"
           | "native_i32_arr_get" | "native_i32_arr_set"

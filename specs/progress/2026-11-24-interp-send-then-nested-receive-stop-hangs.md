@@ -68,3 +68,26 @@ What to do: find why the interpreter's nested `receive()` leaves the scheduler
 unable to deliver to the other actor after the stop (`lib/eval/`), fix it, and
 add the program above to `test/native` (interpreted and compiled, one expected
 file).
+
+## Fixed (2026-12-12)
+
+Cause: the interpreter runs a handler that calls `receive()` on an empty mailbox until
+the `receive()` raises `BlockedOnReceive`, then puts the triggering message back at the
+front and retries the WHOLE handler on the next scheduler pass. `run_scheduler` loops
+while a pass made progress. Here every retry sent another `Note` to `Log`, `Log` handled
+it (progress), and the next pass retried `Block` again: an endless loop inside the
+`Actor.stop`'s drain, then in `Actor.call`, then at exit.
+
+Fix (`lib/eval/eval.ml`, `lib/eval/eval_runtime.ml`): a new `ai_blocked` flag on the
+actor instance, set when a handler blocks and cleared when the scheduler next runs one.
+The scheduler skips a blocked actor until its mailbox holds more than the waiting
+message, so a blocked handler is retried only when a `receive()` could succeed.
+
+Still true (documented in the scheduler's comment): a retry re-runs the handler's effects
+before the `receive()`. With this fix that happens once per message that arrives while
+the handler waits, not once per pass; removing it needs a resumable handler (an OCaml 5
+effect for `receive`), which is a larger change.
+
+Test: `test/native/actor_stop_send_then_receive.march` (the todo's program), run compiled
+and interpreted against one `.expected` (`stop: true`, `log lines: 1`). Before the fix the
+interpreted run never exited.

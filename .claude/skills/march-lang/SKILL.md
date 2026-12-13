@@ -1012,6 +1012,7 @@ Directly callable without module qualification (built into the evaluator).
 | `char_is_whitespace(c)` / `char_is_uppercase` / `char_is_lowercase` | Category |
 | `char_to_uppercase(c)` / `char_to_lowercase` | Case |
 | `char_to_int(c)` / `char_from_int(n)` | Byte value (`char_from_int` is `n & 0xFF`, wraps; not a code point) |
+| | Every `char_*` reader looks at the FIRST BYTE only, on every engine: `char_to_int("é")` is 195, `char_is_digit("12")` is true, `""` is in no class (`char_to_int("")` is 0, the case maps return `""`). Whitespace includes `\f` and `\v`. |
 | `byte_to_char(b)` | Byte to char (same payload; errors outside 0–255 instead of wrapping) |
 
 ### List (primitive)

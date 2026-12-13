@@ -47,8 +47,10 @@ mod Bytes do
 
   doc """
   Wrap a List(Int) of byte values (0-255) as Bytes. O(n), one native pass.
-  Panics, naming `Bytes.from_list` and the value, on a value outside
-  0-255, the same way on every engine.
+  Each element must be in 0..255. A call the refinement checker can show
+  passes a value outside that range is a compile error; otherwise an
+  out-of-range value panics at run time, naming `Bytes.from_list` and the
+  value, the same way on every engine.
 
   ## Examples
 
@@ -57,7 +59,9 @@ mod Bytes do
       march> Bytes.to_string(Bytes.from_list([72, 105]))
       "Hi"
   """
-  fn from_list(xs) do bytes_from_list(xs) end
+  fn from_list(xs : List({Int | _ >= 0 && _ <= 255})) : Bytes do
+    bytes_from_list(xs)
+  end
 
   pfn to_list_go(s, i, acc) do
     if i < 0 do acc

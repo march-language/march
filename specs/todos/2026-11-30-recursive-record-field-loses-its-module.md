@@ -48,3 +48,39 @@ Where to look: the `expanding_records` arm of `surface_ty` in `lib/typecheck/typ
 returns `TCon (canon_name, args)`, and `expand_record` in the same file refuses a name that also
 names a variant. Records have no nominal identity (`lib/typecheck/typecheck_nominal.ml` covers
 variant types only), which a full fix probably needs.
+
+## Investigation (2026-12-12, not fixed)
+
+Both programs still fail on `1674c370a` (the nested-module record fix does not touch them).
+What the mechanism is, precisely:
+
+- When `surface_ty` expands a record and meets the record's own name again, it stops at
+  `TCon (canon_name, args)` (`typecheck_unify.ml`, the `expanding_records` arm).
+  `canon_name` is the BARE name: `canon_type_name` strips `T.` from `T.Node` because March
+  has one flat type namespace. The `TCon` therefore carries no record identity; whoever
+  later expands it (`expand_record`, on a field access or a `TCon`/`TRecord` unify) looks
+  the bare name up in THAT scope's `env.records`.
+- Program 1: in `Main`, `T.Node`'s self-reference becomes `TCon "Node"`, which `Main`'s
+  own `Node = { name }` answers. Returning the qualified `name.txt` (`T.Node`) from the
+  guard instead fixes this program alone, but not the general case: a value built inside
+  `T` (`T.leaf()`, `T.two()`) carries the self-reference expanded INSIDE `T`, where the
+  bare `Node` is right, so its exported type still holds `TCon "Node"`; `T.two().next`
+  then fails the same way in `Main`, and `TCon "T.Node"` vs `TCon "Node"` is a mismatch
+  (`unify`'s `TCon`/`TCon` arm compares names).
+- Program 2: `Main`'s own `Kind` record's self-reference is `TCon "Kind"`, the same
+  `TCon` `Geo`'s variant constructors carry (variants get a qualified nominal identity only
+  for builtin collisions, `Typecheck_nominal.decl_identity`). `expand_record` refuses a
+  name that is a variant, deliberately: dropping that guard for `own_records` would let
+  `Geo.Round` pass as the record (the bug `test_foreign_variant_value_not_local_record`
+  pins).
+
+What a fix needs: the self-reference must name the record unambiguously in every scope.
+The workable design found: give each record a home identity (its declaring module's path
+plus its name, e.g. `T.Node`, and a qualified identity for the entry module's own
+records), have the guard return `TCon (home, args)`, and have `expand_record` resolve a
+home identity through a table filled when the record is first expanded (its fields as
+resolved `ty`s with the parameters as placeholders), not through the scope's flat
+`env.records`. That needs the home path at each record's declaration and export (a new
+env map, or a field in the `env.records` value), and `canon_type_name` must leave home
+identities alone. Run `scripts/types-oracle.sh` around it; it touches every recursive
+record's inferred type.

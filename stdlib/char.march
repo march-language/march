@@ -5,9 +5,10 @@
 --
 -- March has no separate Char type or 'c' literal: a "char" here is a
 -- one-byte String such as "a". Every function taking a char except
--- `to_string` expects exactly one byte; the interpreter raises a runtime
--- error for an empty or longer string, while compiled code inspects only
--- the first byte.
+-- `to_string` reads only the first byte of its argument, on every engine:
+-- `Char.to_int("é")` is 195 (the first byte of its UTF-8 encoding),
+-- `Char.is_digit("12")` is true, and the empty string is not in any class
+-- (`Char.to_int("")` is 0).
 -- Classification is ASCII-only.
 --
 -- doc: try
@@ -89,8 +90,8 @@ mod Char do
   end
 
   doc """
-  Returns true if c is a space, tab, newline or carriage return. Other
-  control characters (form feed, vertical tab) are not whitespace here.
+  Returns true if c is a space, tab, newline, carriage return, form feed
+  or vertical tab (the C `isspace` set).
 
   ## Examples
 

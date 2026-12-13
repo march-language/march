@@ -91,6 +91,7 @@ let corpus = [
   "borrowed_scrutinee_field_read",   "borrowed_scrutinee_field_read.march";
   "nested_record_field_capture",     "nested_record_field_capture.march";
   "tuple_param_borrowed_destruct",   "tuple_param_borrowed_destruct.march";
+  "borrowed_projection_tail_call",   "borrowed_projection_tail_call.march";
   "record_field_tail_projection",    "record_field_tail_projection.march";
   "record_branch_field_result",      "record_branch_field_result.march";
   "tuple_destructure_moved_fields",  "tuple_destructure_moved_fields.march";

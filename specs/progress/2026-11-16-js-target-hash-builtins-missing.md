@@ -46,3 +46,23 @@ and an Int result outside that range throws (`__int_result` in `runtime/march_ru
    one is serialized).
 3. Make the JS target's Int a BigInt. That is a change to the whole target, not to this
    builtin.
+
+## Fixed (2026-12-12)
+
+Option 2 as decided. `runtime/march_runtime.mjs` gains `march_hash_int`,
+`march_hash_float`, `march_hash_string` and `march_hash_bool`: the splitmix64 finalizer,
+the same over the IEEE bits (`DataView.getBigUint64`), and FNV-1a 64 over the string's
+UTF-8 bytes (the byte view, so raw byte strings hash their bytes), each in BigInt with the
+62-bit mask, exactly as `runtime/march_runtime.c`. `lib/tir/js_emit.ml` maps the four
+names to them.
+
+The fold, chosen here: `(h ^ (h >> 53)) & (2^53 - 1)`, a value in [0, 2^53 - 1]. A native
+hash below 2^53 (`hash(false)`, `hash(true)`, `hash(0)`) is unchanged; others differ.
+Documented in `specs/lang/type-system.md` ("Int on the JavaScript target") and
+`specs/lang/interfaces.md` (`Hash`), regenerated into `docs/`.
+
+Test: `test_hash_primitives_pinned` (`test/test_codegen.ml`) pins nine hashes on the
+interpreter and compiled code and their folded values under node (the folded values
+checked independently in Python). Before the fix the JS build failed with "builtin
+`march_hash_int` has no JavaScript-target implementation". A 500-key `Hamt` with string
+keys now builds and runs the same on all three engines.

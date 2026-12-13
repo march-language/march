@@ -501,6 +501,10 @@ After `derive Eq for Point`, you can use `eq` on `Point` values.
   `hash(v)` agrees interpreted-vs-compiled for every value, safe to compare
   across backends. (Hash values are still not a stable serialization format
   across compiler versions, but within one version the two backends agree.)
+  `--target js` computes the same 62-bit hash and then folds it into the JS
+  Int range (see [Int on the JavaScript target](types.md#int-on-the-javascript-target)),
+  so a JS hash equals the native one only when that is below 2^53; compare
+  hashes across engines only if one engine is JS-free.
 
 ```march
 type User = { name : String, age : Int, role : String }

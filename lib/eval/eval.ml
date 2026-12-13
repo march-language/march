@@ -1035,7 +1035,7 @@ let restore_actors (snap : actor_state_snapshot) : unit =
                      ai_terminal_reason = s.ais_terminal_reason;
                      ai_monitors = [];
                      ai_mailbox  = Queue.create ();
-                     ai_draining = false; ai_self_stop = None;
+                     ai_draining = false; ai_self_stop = None; ai_blocked = false;
                      ai_supervisor = None;
                      ai_restart_count = [];
                      ai_epoch = 0;
@@ -2920,7 +2920,7 @@ and eval_expr_inner (env : env) (e : expr) : value =
                  ai_state = child_init_state; ai_alive = true;
                  ai_terminal_reason = Normal;
                  ai_monitors = []; ai_mailbox = Queue.create ();
-                 ai_draining = false; ai_self_stop = None;
+                 ai_draining = false; ai_self_stop = None; ai_blocked = false;
                  ai_supervisor = Some pid;
                  ai_restart_count = []; ai_epoch = 0;
                  ai_resources = [];
@@ -2957,7 +2957,7 @@ and eval_expr_inner (env : env) (e : expr) : value =
                     ai_state    = init_state; ai_alive = true;
                     ai_terminal_reason = Normal;
                     ai_monitors = []; ai_mailbox = Queue.create ();
-                    ai_draining = false; ai_self_stop = None;
+                    ai_draining = false; ai_self_stop = None; ai_blocked = false;
                     ai_supervisor = None; ai_restart_count = [];
                     ai_epoch = 0; ai_resources = [];
                     ai_linear_values = [];
@@ -3367,7 +3367,11 @@ let run_scheduler () = Eval_prim.with_shutdown_consumer @@ fun () ->
       | Some inst when not inst.ai_alive -> ()
       | Some inst when Queue.is_empty inst.ai_mailbox -> ()
       | Some _ when Hashtbl.mem busy_actors pid -> ()
+      (* Blocked in a receive() with nothing new behind the message whose
+         handler is waiting: a retry could only block again ([ai_blocked]). *)
+      | Some inst when inst.ai_blocked && Queue.length inst.ai_mailbox <= 1 -> ()
       | Some inst ->
+        inst.ai_blocked <- false;
         let msg = Queue.pop inst.ai_mailbox in
         (* Observe counters: one handler run, one message received (undone
            below if the handler blocks and the message goes back). *)
@@ -3486,6 +3490,7 @@ let run_scheduler () = Eval_prim.with_shutdown_consumer @@ fun () ->
                      handler body. *)
                   inst.ai_slices <- inst.ai_slices - 1;
                   inst.ai_msgs_in <- inst.ai_msgs_in - 1;
+                  inst.ai_blocked <- true;
                   let front_q = Queue.create () in
                   Queue.push msg front_q;
                   Queue.transfer inst.ai_mailbox front_q;
@@ -4077,7 +4082,7 @@ let spawn_from_spec (spec : value) : unit =
                 ai_state = init_state; ai_alive = true;
                 ai_terminal_reason = Normal;
                 ai_monitors = []; ai_mailbox = Queue.create ();
-                ai_draining = false; ai_self_stop = None;
+                ai_draining = false; ai_self_stop = None; ai_blocked = false;
                 ai_supervisor = None; ai_restart_count = []; ai_epoch = 0;
                 ai_resources = []; ai_linear_values = [];
                 ai_mbox_limit = 0; ai_mbox_policy = 0;

@@ -1,0 +1,52 @@
+-- A stop that interrupts a handler blocked in receive() does not run on_stop,
+-- on either engine: the state that handler would have returned does not exist.
+-- See specs/progress/2026-11-24-on-stop-after-stop-in-nested-receive-diverges.md.
+mod Main do
+  needs IO
+  needs IO.Console
+
+  type GetLog = GetLog
+  type LogState = { lines : List(String) }
+
+  actor Log do
+    state { lines : List(String) }
+    init  { lines: [] }
+    on Read(reply_to) do
+      Actor.reply(reply_to, List.reverse(state.lines))
+      state
+    end
+    on Note(s : String) do
+      { lines: Cons(s, state.lines) }
+    end
+  end
+
+  actor Waiter do
+    state { log : Option(Pid(LogState)) }
+    init  { log: None }
+    on UseLog(l : Pid(LogState)) do
+      { log: Some(l) }
+    end
+    on_stop do
+      match state.log do
+      Some(l) -> send(l, Note("on_stop ran"))
+      None -> None
+      end
+    end
+    on Block() do
+      let _m = receive()
+      state
+    end
+  end
+
+  fn main() do
+    let log = spawn(Log)
+    let w = spawn(Waiter)
+    send(w, UseLog(log))
+    send(w, Block())
+    println("stop: " ++ bool_to_string(Actor.stop(w, 2000)))
+    match Actor.call(log, GetLog, 2000) do
+    Ok(ls) -> println("log lines: " ++ int_to_string(List.length(ls)))
+    Err(e) -> println("log error: " ++ e)
+    end
+  end
+end

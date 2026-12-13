@@ -250,6 +250,33 @@ static void check_audit(const char *fn, const char *caps_json,
     if (g_failed) fprintf(stderr, "    audit line: %s", line);
 }
 
+/* A client that hangs up before its replies are written must not take the
+ * node down: the server's write then fails with EPIPE, and unguarded it also
+ * raised SIGPIPE, whose default action kills the whole process with nothing
+ * on stderr (specs/progress/2026-12-07-reload-server-sigpipe.md).  This
+ * process keeps SIGPIPE at its default, so a regression ends the run here. */
+static void test_client_hangup_mid_reply(void) {
+    signal(SIGPIPE, SIG_DFL);
+    for (int round = 0; round < 3; round++) {
+        int fd = connect_sock(SOCK_PATH);
+        CHECK(fd >= 0, "hangup: connect");
+        if (fd < 0) return;
+        for (int i = 0; i < 64; i++) send_line(fd, "PING");
+        close(fd);   /* before the server has answered */
+    }
+    /* Let the server work through the queued lines against closed peers. */
+    struct timespec ts = { 0, 200 * 1000 * 1000 };
+    nanosleep(&ts, NULL);
+    int fd = connect_sock(SOCK_PATH);
+    CHECK(fd >= 0, "hangup: server still accepts after clients hung up");
+    if (fd < 0) return;
+    send_line(fd, "PING");
+    char resp[64];
+    read_resp(fd, resp, sizeof(resp));
+    CHECK(strcmp(resp, "PONG") == 0, "hangup: server still answers after clients hung up");
+    close(fd);
+}
+
 /* DD step 12a: march_reload_request (the stdlib-only reload_request builtin)
  * runs the socket's own dispatch, so its answers match the socket's. */
 static void test_in_process_request(void) {
@@ -2761,6 +2788,7 @@ int main(int argc, char **argv) {
         test_schema_baseline();
         test_artifact_digest();
         test_in_process_request();
+        test_client_hangup_mid_reply();
         test_sequenced_releases();   /* it makes the server require releases */
         test_unbound_activate_after_release();
     } else {

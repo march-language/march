@@ -1538,6 +1538,7 @@ let mk_actor_inst name alive st = March_eval.Eval.{
   ai_mailbox       = Queue.create ();
   ai_draining    = false;
   ai_self_stop   = None;
+  ai_blocked     = false;
   ai_supervisor    = None;
   ai_restart_count = [];
   ai_epoch         = 0;

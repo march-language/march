@@ -1850,43 +1850,48 @@ let base_env : env =
         VString (to_hex h)
       | _ -> eval_error "iolist_hash_fnv1a: expected one argument"))
 
-    (* ---- Char primitives (chars represented as single-char strings) ---- *)
+    (* ---- Char primitives (chars represented as single-char strings) ----
+       First-byte semantics, as the C runtime's march_char_* and the JS
+       runtime's: each reads the first byte of its argument, whatever the
+       string's length, and the classes are ASCII.  The empty string answers
+       false / 0 / "".  Whitespace is space, \t, \n, \r, \f and \v.  These
+       used to stop on any argument that was not exactly one byte (an "é", a
+       "12", a "") where compiled code answered
+       (specs/progress/2026-11-11-char-builtins-multibyte-backend-divergence.md). *)
   ; ("char_is_alpha", VBuiltin ("char_is_alpha", function
-        | [VString c] when String.length c = 1 ->
-          let ch = c.[0] in VBool ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'))
-        | _ -> eval_error "char_is_alpha: expected single-char string"))
+        | [VString c] -> VBool (c <> "" && (let ch = c.[0] in (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')))
+        | _ -> eval_error "char_is_alpha: expected a string"))
   ; ("char_is_digit", VBuiltin ("char_is_digit", function
-        | [VString c] when String.length c = 1 ->
-          VBool (c.[0] >= '0' && c.[0] <= '9')
-        | _ -> eval_error "char_is_digit: expected single-char string"))
+        | [VString c] -> VBool (c <> "" && c.[0] >= '0' && c.[0] <= '9')
+        | _ -> eval_error "char_is_digit: expected a string"))
   ; ("char_is_alphanumeric", VBuiltin ("char_is_alphanumeric", function
-        | [VString c] when String.length c = 1 ->
-          let ch = c.[0] in
-          VBool ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
-        | _ -> eval_error "char_is_alphanumeric: expected single-char string"))
+        | [VString c] ->
+          VBool (c <> "" && (let ch = c.[0] in
+                             (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')))
+        | _ -> eval_error "char_is_alphanumeric: expected a string"))
   ; ("char_is_whitespace", VBuiltin ("char_is_whitespace", function
-        | [VString c] when String.length c = 1 ->
-          VBool (c.[0] = ' ' || c.[0] = '\t' || c.[0] = '\n' || c.[0] = '\r')
-        | _ -> eval_error "char_is_whitespace: expected single-char string"))
+        | [VString c] ->
+          VBool (c <> "" && (match c.[0] with
+              | ' ' | '\t' | '\n' | '\r' | '\012' | '\011' -> true
+              | _ -> false))
+        | _ -> eval_error "char_is_whitespace: expected a string"))
   ; ("char_is_uppercase", VBuiltin ("char_is_uppercase", function
-        | [VString c] when String.length c = 1 ->
-          VBool (c.[0] >= 'A' && c.[0] <= 'Z')
-        | _ -> eval_error "char_is_uppercase: expected single-char string"))
+        | [VString c] -> VBool (c <> "" && c.[0] >= 'A' && c.[0] <= 'Z')
+        | _ -> eval_error "char_is_uppercase: expected a string"))
   ; ("char_is_lowercase", VBuiltin ("char_is_lowercase", function
-        | [VString c] when String.length c = 1 ->
-          VBool (c.[0] >= 'a' && c.[0] <= 'z')
-        | _ -> eval_error "char_is_lowercase: expected single-char string"))
+        | [VString c] -> VBool (c <> "" && c.[0] >= 'a' && c.[0] <= 'z')
+        | _ -> eval_error "char_is_lowercase: expected a string"))
   ; ("char_to_uppercase", VBuiltin ("char_to_uppercase", function
-        | [VString c] when String.length c = 1 ->
-          VString (String.make 1 (Char.uppercase_ascii c.[0]))
-        | _ -> eval_error "char_to_uppercase: expected single-char string"))
+        | [VString c] ->
+          VString (if c = "" then "" else String.make 1 (Char.uppercase_ascii c.[0]))
+        | _ -> eval_error "char_to_uppercase: expected a string"))
   ; ("char_to_lowercase", VBuiltin ("char_to_lowercase", function
-        | [VString c] when String.length c = 1 ->
-          VString (String.make 1 (Char.lowercase_ascii c.[0]))
-        | _ -> eval_error "char_to_lowercase: expected single-char string"))
+        | [VString c] ->
+          VString (if c = "" then "" else String.make 1 (Char.lowercase_ascii c.[0]))
+        | _ -> eval_error "char_to_lowercase: expected a string"))
   ; ("char_to_int", VBuiltin ("char_to_int", function
-        | [VString c] when String.length c = 1 -> VInt (Char.code c.[0])
-        | _ -> eval_error "char_to_int: expected single-char string"))
+        | [VString c] -> VInt (if c = "" then 0 else Char.code c.[0])
+        | _ -> eval_error "char_to_int: expected a string"))
   (* Byte constructor, NOT a code-point constructor: the result is the single
      byte [n land 0xFF], which is exactly what march_char_from_int does in the
      C runtime ((char)(n & 0xFF)).  This used to clamp to ASCII and return the
