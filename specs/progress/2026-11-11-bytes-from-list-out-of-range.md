@@ -75,3 +75,7 @@ call sites. 2 are proved; 32 are `unreflectable-subject` skips, because the argu
 computed list. The CI `conformance` ceiling on `stdlib/list.march`'s skips was raised
 from 49 to 81 for them, with the per-file attribution in `.github/workflows/ci.yml`. No
 other obligation moved, and those calls keep the run-time range check.
+
+Merged with main after the native `bytes_from_list` change (PR #1491) landed there: that
+change added three more stdlib call sites that pass a computed list (`cluster_node`,
+`net_frame`, `node_send`), so the ceiling went from 81 to 84 for the same reason.

@@ -642,6 +642,14 @@ jobs:
           #   (227 -> 229). Such a call keeps its run-time range check.
           #   Attributed with --refine-report-sites=all.
           #
+          #   RAISED 2026-12-13, 81 -> 84, deliberately, for the same
+          #   contract: the native-`Bytes.from_list` change (PR #1491)
+          #   merged to main first and added three more stdlib call sites
+          #   that pass a computed list (one more each in cluster_node and
+          #   net_frame, one in the new node_send). They are the only new
+          #   skip rows (unreflectable-subject 35 -> 38); attributed the
+          #   same way.
+          #
           #   Lower is better — this bound
           #   may only ever be revised DOWN. This is the check that is
           #   actually sensitive to the pass checking less than it used to:
@@ -661,7 +669,7 @@ jobs:
           #   guard_discharges.march, whose `user code` slice is 1 proved /
           #   0 violated / 0 skipped (measured 2026-07-29). Higher is better
           #   — this bound may only ever be revised UP.
-          baseline=81
+          baseline=84
           proved_floor=1
           floor_fixture=specs/lang/types/accept/t118_refine_length_guard_discharges.march
           dune build bin/main.exe
