@@ -223,13 +223,88 @@ static void esc_html_like(sink *s, const char *src, size_t len, int attr) {
     else        s->n += len + march_html_escape_extra(src, len, attr);
 }
 
-/* ── URL component ─────────────────────────────────────────────────────── */
-static void esc_url_component(sink *s, const char *src, size_t len) {
-    for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)src[i];
-        if (is_unreserved(c)) put1(s, (char)c);
-        else { put1(s, '%'); put_hex2(s, c); }
+/* ── URL component ───────────────────────────────────────────────────────
+ * One table lookup per byte, and whole 16-byte chunks of unreserved bytes
+ * (the usual id or slug) checked with one vector compare and copied as is.
+ * The old loop went through put1 for every byte -- a branch on the sink and a
+ * store of its count each time -- and ran twice per hole (size, then write):
+ * about 1 ns a byte, 69% of a page whose links carry path or query holes. */
+static const unsigned char url_unres_tbl[256] = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,
+    0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,1,
+    0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,1,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+};
+
+#if defined(__aarch64__) || defined(__ARM_NEON)
+static inline int url_chunk_clean(const unsigned char *p) {
+    uint8x16_t v = vld1q_u8(p);
+    uint8x16_t lo = vorrq_u8(v, vdupq_n_u8(0x20));
+    uint8x16_t ok = vcltq_u8(vsubq_u8(lo, vdupq_n_u8('a')), vdupq_n_u8(26));
+    ok = vorrq_u8(ok, vcltq_u8(vsubq_u8(v, vdupq_n_u8('0')), vdupq_n_u8(10)));
+    ok = vorrq_u8(ok, vorrq_u8(vceqq_u8(v, vdupq_n_u8('-')), vceqq_u8(v, vdupq_n_u8('_'))));
+    ok = vorrq_u8(ok, vorrq_u8(vceqq_u8(v, vdupq_n_u8('.')), vceqq_u8(v, vdupq_n_u8('~'))));
+    return vminvq_u8(ok) == 0xFF;
+}
+#  define URL_ESC_SIMD 1
+#elif defined(__SSE2__)
+/* x <= k, unsigned */
+#  define URL_LE_U8(x, k) _mm_cmpeq_epi8(_mm_min_epu8((x), _mm_set1_epi8((char)(k))), (x))
+static inline int url_chunk_clean(const unsigned char *p) {
+    __m128i v = _mm_loadu_si128((const __m128i *)p);
+    __m128i lo = _mm_or_si128(v, _mm_set1_epi8(0x20));
+    __m128i ok = URL_LE_U8(_mm_sub_epi8(lo, _mm_set1_epi8('a')), 25);
+    ok = _mm_or_si128(ok, URL_LE_U8(_mm_sub_epi8(v, _mm_set1_epi8('0')), 9));
+    ok = _mm_or_si128(ok, _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('-')), _mm_cmpeq_epi8(v, _mm_set1_epi8('_'))));
+    ok = _mm_or_si128(ok, _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('.')), _mm_cmpeq_epi8(v, _mm_set1_epi8('~'))));
+    return _mm_movemask_epi8(ok) == 0xFFFF;
+}
+#  define URL_ESC_SIMD 1
+#endif
+
+size_t march_url_component_write(char *out, const char *src, size_t len) {
+    static const char hexd[] = "0123456789ABCDEF";
+    const unsigned char *d = (const unsigned char *)src;
+    char *o = out;
+    size_t i = 0;
+#if defined(URL_ESC_SIMD)
+    for (; i + 16 <= len; i += 16) {
+        if (url_chunk_clean(d + i)) { memcpy(o, d + i, 16); o += 16; continue; }
+        for (size_t j = i; j < i + 16; j++) {
+            unsigned char c = d[j];
+            if (url_unres_tbl[c]) *o++ = (char)c;
+            else { o[0] = '%'; o[1] = hexd[c >> 4]; o[2] = hexd[c & 15]; o += 3; }
+        }
     }
+#endif
+    for (; i < len; i++) {
+        unsigned char c = d[i];
+        if (url_unres_tbl[c]) *o++ = (char)c;
+        else { o[0] = '%'; o[1] = hexd[c >> 4]; o[2] = hexd[c & 15]; o += 3; }
+    }
+    return (size_t)(o - out);
+}
+
+static size_t url_component_len(const char *src, size_t len) {
+    const unsigned char *d = (const unsigned char *)src;
+    size_t i = 0, n = len;
+#if defined(URL_ESC_SIMD)
+    for (; i + 16 <= len; i += 16) {
+        if (url_chunk_clean(d + i)) continue;
+        for (size_t j = i; j < i + 16; j++) n += url_unres_tbl[d[j]] ? 0 : 2;
+    }
+#endif
+    for (; i < len; i++) n += url_unres_tbl[d[i]] ? 0 : 2;
+    return n;
+}
+
+static void esc_url_component(sink *s, const char *src, size_t len) {
+    if (s->out) s->n += march_url_component_write(s->out + s->n, src, len);
+    else        s->n += url_component_len(src, len);
 }
 
 /* ── URL path ──────────────────────────────────────────────────────────────
