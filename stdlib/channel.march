@@ -446,11 +446,9 @@ mod Channel do
   -- ── Wire serialization ─────────────────────────────────────────────────────
 
   -- Escape a string for embedding in JSON (handles " and \).
-  pfn json_escape(s) do
-    let s1 = string_replace_all(s, "\\", "\\\\")
-    let s2 = string_replace_all(s1, "\"", "\\\"")
-    s2
-  end
+  -- The caller writes the quotes; Json.escape_string escapes `"`, the
+  -- backslash and every control byte.
+  pfn json_escape(s) do Json.escape_string(s) end
 
   doc """
   Serialize a ChannelMsg to a JSON string conforming to the Phoenix channel wire

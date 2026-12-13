@@ -27,3 +27,9 @@ over a generator that produces non-finite floats would have found it.
 Found 2026-11-23 while reading the serializers for
 specs/plans/2026-11-23-pre-1.0-bug-first-plan.md (unit U11); confirmed by running the repro on
 a build of `4744a0830`.
+
+## Fixed 2026-12-12
+
+Policy: `null`, as most encoders write. `Json.scalar_string`'s number arm moved into `number_string`,
+which writes `null` when `f != f` (NaN) or `f -. f != 0.0` (an infinity), and is public as
+`Json.number_to_string`. Tests: `test/stdlib/test_serializer_escaping.march`, "Json.to_string non-finite floats".

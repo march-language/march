@@ -27,3 +27,8 @@ Expected: `"x":null` (or a quoted string) and a line that `Json.parse` accepts
 Actual (interpreted / compiled): `{"ts":0,"level":"info","msg":"m","attributes":{"x":nan,"y":inf,"z":-inf}}` then `Err(expected 'null' but found 'a')` / same
 
 Source: `value_to_json` and `json_escape` in stdlib/logger.march.
+
+## Fixed 2026-12-12
+
+`value_to_json` writes an `LFloat` with `Json.number_to_string`, so non-finite floats are `null`. Control
+bytes were already escaped (`json_quote_string`). Tests: `test/stdlib/test_serializer_escaping.march`, "Logger.format_json".

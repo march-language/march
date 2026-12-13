@@ -23,3 +23,14 @@ generator that includes control bytes keeps it fixed.
 
 Found 2026-11-23 while reading the serializers for
 specs/plans/2026-11-23-pre-1.0-bug-first-plan.md (unit U11).
+
+## Fixed 2026-12-12
+
+`Json.escape_string(s)` (new, public) returns `json_quote_string(s)` without its quotes. `Channel.json_escape`,
+`Presence.json_escape_pr` and the notebook server's `json_escape` now call it; `Logger` already used
+`json_quote_string` for its JSON output. `Logger` loads after `Json` (it now calls
+`Json.number_to_string`), so the load-order question in this todo is settled. The control-byte fix in
+`Json` itself landed earlier (`2026-11-11-json-control-bytes-raw.md`). Tests: `test/stdlib/test_serializer_escaping.march`, "JSON escaping
+outside Json" (a topic, event, status, reason and presence key with every escaped byte, read back with
+`Json.parse`). The notebook server is not wired into any build target; it was checked by wrapping it in a
+module and typechecking it against the new stdlib (no new diagnostics).

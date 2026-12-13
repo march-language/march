@@ -23,3 +23,10 @@ Expected: one line, with `\\`, `\n` written as escapes and `b="k=v"`
 Actual (interpreted / compiled): `level=info ts=0 msg="back\slash end\" a=x` + newline + `y b=k=v c=tail\ d="q\"\"` / same
 
 Source: `format_logfmt` and `fields_to_logfmt` (`quote_if_needed`) in stdlib/logger.march.
+
+## Fixed 2026-12-12
+
+New `logfmt_quote` escapes `\\`, `"`, newline, CR and tab, and is used for the message and for quoted
+field values. A value is quoted when it is empty or holds a space, `=`, `"`, a backslash, a newline, a CR or
+a tab (`logfmt_needs_quotes`). Tests: `test/stdlib/test_serializer_escaping.march`, "Logger.format_logfmt" (the todo's repro, a forged second
+record, and plain values staying bare).
