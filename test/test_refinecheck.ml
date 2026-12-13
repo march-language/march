@@ -19922,7 +19922,86 @@ let named_callback_preconds_suite =
     gated "a precondition the demand does not imply is still not met" (fun () ->
         (* D = `_ > 0` does not give `_ > 100`, even with the base `200`. *)
         Alcotest.check ls "skipped" [ "skipped:accumulator-step-unproved" ]
-          (on "need_pos" (m (dec2 ^ "  fn go(ys : List(Int)) : Int do need_pos(foldl(ys, 200, dec2)) end\n")))) ]
+          (on "need_pos" (m (dec2 ^ "  fn go(ys : List(Int)) : Int do need_pos(foldl(ys, 200, dec2)) end\n"))));
+
+    (* The pass site itself (specs/progress/2026-10-18-multi-param-callable-domain-unobliged.md):
+       a named function of two or more parameters is obliged against the
+       expected arrow chain, one symbolic argument per position, as a
+       one-parameter one already was.  Before, no obligation was filed and
+       `cap verified` accepted these. *)
+    gated "pass site: a two-parameter step's first parameter is obliged" (fun () ->
+        let src = dec2 ^ "  fn go(ys : List(Int)) : Int do foldl(ys, 1, dec2) end\n" in
+        Alcotest.(check bool) "dec2 violated" true (List.mem "violated" (on "dec2" (m src)));
+        Alcotest.(check bool) "cap verified rejects" true (has_refine_error_typed (mv src)));
+
+    gated "pass site: a two-parameter callable's second parameter is obliged" (fun () ->
+        let src =
+          g ^ "  fn ap2(x : a, y : a, f : a -> a -> Int) : Int do f(x, y) end\n\
+               \  fn go(n : Int) : Int do ap2(n, n, g) end\n"
+        in
+        Alcotest.(check bool) "g violated" true (List.mem "violated" (on "g" (m src))));
+
+    gated "pass site: a parameter refined by an earlier parameter is obliged" (fun () ->
+        let src =
+          "  fn rel(a : Int, b : {Int | _ > a}) : Int do b end\n\
+           \  fn ap2(x : a, y : a, f : a -> a -> Int) : Int do f(x, y) end\n\
+           \  fn go(n : Int) : Int do ap2(n, n, rel) end\n"
+        in
+        Alcotest.(check bool) "rel violated" true (List.mem "violated" (on "rel" (m src))));
+
+    gated "pass site control: refined expected domains discharge both parameters" (fun () ->
+        let src =
+          "  fn both(a : {Int | _ > 0}, b : {Int | _ > 0}) : Int do a + b end\n\
+           \  fn ap_pos(x : Int, f : {Int | _ > 0} -> {Int | _ > 0} -> Int) : Int do x end\n\
+           \  fn go(n : Int) : Int do ap_pos(n, both) end\n"
+        in
+        Alcotest.check ls "both parameters proved" [ "proved"; "proved" ] (on "both" (m src)));
+
+    gated "pass site control: the expected domain refines only the first position" (fun () ->
+        let src =
+          "  fn both(a : {Int | _ > 0}, b : {Int | _ > 0}) : Int do a + b end\n\
+           \  fn ap_one(x : Int, f : {Int | _ > 0} -> Int -> Int) : Int do x end\n\
+           \  fn go(n : Int) : Int do ap_one(n, both) end\n"
+        in
+        Alcotest.check ls "first proved, second violated" [ "proved"; "violated" ]
+          (List.sort compare (on "both" (m src))));
+
+    gated "pass site: an untyped second parameter does not hide the first's refinement" (fun () ->
+        let src =
+          "  fn dec3(a : {Int | _ > 100}, _x) : {Int | _ > 0} do a - 50 end\n\
+           \  fn go(ys : List(Int)) : Int do foldl(ys, 1, dec3) end\n"
+        in
+        Alcotest.(check bool) "dec3 violated" true (List.mem "violated" (on "dec3" (m src))));
+
+    gated "pass site: a local fn and a let-bound lambda of two parameters are obliged" (fun () ->
+        let src =
+          "  fn go(ys : List(Int)) : Int do\n\
+           \    fn step(acc : Int, x : {Int | _ > 0}) : Int do acc + x end\n\
+           \    foldl(ys, 1, step)\n  end\n\
+           \  fn go2(ys : List(Int)) : Int do\n\
+           \    let h = fn (acc : Int, x : {Int | _ > 0}) -> acc + x\n\
+           \    foldl(ys, 1, h)\n  end\n"
+        in
+        Alcotest.(check bool) "step violated" true (List.mem "violated" (on "step" (m src)));
+        Alcotest.(check bool) "h violated" true (List.mem "violated" (on "h" (m src))));
+
+    gated "pass site control: an inline lambda's annotated accumulator stays an invariant" (fun () ->
+        (* Both parameters typed: the fold rule ([annotated_acc_of]) owns
+           this, not the pass site. *)
+        let src =
+          "  fn go(" ^ pos ^ ") : Int do\n\
+           \    need_pos(foldl(pos, 1, fn (a : {Int | _ > 0}, x : Int) -> a + x))\n  end\n"
+        in
+        Alcotest.check ls "need_pos proved" [ "proved" ] (on "need_pos" (m src));
+        Alcotest.check ls "nothing filed on the lambda" [] (on "<lambda>" (m src)));
+
+    gated "pass site control: an unrefined two-parameter callable files nothing" (fun () ->
+        let src =
+          "  fn add(a : Int, b : Int) : Int do a + b end\n\
+           \  fn go(ys : List(Int)) : Int do foldl(ys, 0, add) end\n"
+        in
+        Alcotest.check ls "no obligation" [] (on "add" (m src));
+        Alcotest.(check bool) "cap verified accepts" false (has_refine_error_typed (mv src))) ]
 
 (* ── Accumulator invariants, phase 2 (design
    specs/2026-10-18-fold-accumulator-invariants-design.md §8 phase 2) ─────

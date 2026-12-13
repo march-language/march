@@ -274,6 +274,13 @@ git log is authoritative for exact commits.
   there; write `\$` for a literal dollar sign.
 - **`Bytes.decode_base64` rejects input after a padded group** (`"TQ==TWFu"`) instead of
   returning the first group and dropping the rest.
+- **Refinements: a named function of two or more parameters passed as a callback is checked.**
+  `List.fold_left(ys, 1, dec2)` with `dec2(a : {Int | _ > 100}, x : Int)` filed no
+  obligation, so `dec2`'s requirement was enforced nowhere, even under `cap verified`. The
+  pass is now checked as a one-parameter callable's already was: it is a violation unless
+  the expected function type's domains imply the function's own parameter refinements.
+  A program that passed such a function to a generic combinator is now rejected; refine the
+  combinator's function-type parameter, or drop the refinement. Inline lambdas are unchanged.
 - **Refinements: a result contract proves by induction when an `if` comes before the `match`.**
   `if idx <= 0 do Cons(e, lst) else match lst do ... end end` with a set-measure contract was
   "solver-undecided", while the same function written `match` first proved. Both shapes now

@@ -31,3 +31,33 @@ real findings, not regressions).
 
 Pinned as wrongly accepted by `specs/lang/refine/reject/a02_multi_param_callable_domain.march`, listed in
 `specs/lang/refine/known-accepted.txt` (2026-11-11). The fix removes that line.
+
+## Fixed 2026-12-13
+
+`pass_site_obligation` (`lib/refinecheck/refine_check.ml`) now covers a callable of n
+parameters passed where an arrow chain of at least n domains is expected. It returns one
+symbolic argument per position (`$cb_x`, `$cb_x2`, …), each carrying the expected domain's
+refinement or `true`, and `check_pass_sites` checks every refined parameter of the callable
+against them with one `check_call` (so a parameter refined by an earlier one, `b : {Int | _ >
+a}`, is read against the right argument). A position the callable neither types nor refines
+(`_x` with no annotation, at a type-variable domain) gets a name with no fact instead of
+blocking the whole obligation.
+
+Covered: top-level functions, local `fn`s and `let`-bound lambdas. Because the pass site
+now obliges them, a local of two parameters passed this way is no longer an "escape" and its
+body assumes its parameter refinements, as a one-parameter local already did.
+
+Not covered, on purpose: an INLINE lambda of two or more parameters. Its annotated
+accumulator is an invariant checked by the fold rule (`annotated_acc_of`), which requires
+that no pass site obliges the lambda; the first version of this fix broke
+`Enum.fold(pos, 1, fn (a : {Int | _ > 0}, x : Int) -> a + x)` (reported violated) and the
+`~inline_lambda` switch restores it.
+
+Stdlib: no stdlib function passes a refined multi-parameter named function, so the stdlib
+verdict totals did not move (210 proved, 158 trusted, 40 skipped on a one-file check).
+
+Corpus: `a02_multi_param_callable_domain` left `known-accepted.txt` and became
+`specs/lang/refine/reject/s08_multi_param_callable_domain.march`; `KNOWN_ACCEPTED_MAX` is 2.
+The counterexample text names a later argument as "`dec2`'s argument 2 is `0`".
+
+Tests: group `named-callback-preconds`, the nine "pass site" cases.

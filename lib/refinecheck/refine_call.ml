@@ -799,6 +799,11 @@ let example_of_model ~(callee : string) ~(subject : check_subject) (model : (str
       (fun (k, v) ->
         if k = "$cb_x" && subject = Callback_domain then
           Printf.sprintf "`%s` is given `%s`" callee (pretty_smt_value v)
+        (* A later parameter of a multi-parameter callable
+           ([Refine_check.fresh_cb_arg_n]): `$cb_x2` is the second. *)
+        else if subject = Callback_domain && String.length k > 5 && String.sub k 0 5 = "$cb_x"
+                && int_of_string_opt (String.sub k 5 (String.length k - 5)) <> None then
+          Printf.sprintf "`%s`'s argument %s is `%s`" callee (String.sub k 5 (String.length k - 5)) (pretty_smt_value v)
         (* An element obligation's subject ([Refine_check.check_elements]). *)
         else if k = "$elem" then Printf.sprintf "an element is `%s`" (pretty_smt_value v)
         else if plain k then Printf.sprintf "`%s` is `%s`" k (pretty_smt_value v)

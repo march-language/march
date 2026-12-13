@@ -194,8 +194,12 @@ let check_let_annotation ?ext ~root errctx defs (ctx : rctx) (path : (A.expr * b
    carrying the domain's refinement — [check_call] is reused unchanged, with
    [Callback_domain] selecting the wording.
 
-   Scope: the passed callable must have exactly ONE parameter (a tupled or
-   curried domain has no single [rparam] to state the goal against); anything
+   Scope: a callable of ONE parameter, or (since 2026-12-13) a NAMED callable
+   of several (a top-level or local `fn`, a `let`-bound lambda) passed where
+   a curried arrow chain of at least that many domains is expected: one
+   symbolic argument per position (`$cb_x`, `$cb_x2`, …).  An INLINE lambda
+   of several parameters is not: its annotated accumulator is the fold rule's
+   ([annotated_acc_of]).  Anything
    else is neither obliged nor assumed, which is what [pass_site_obligation]
    returning [None] means to BOTH its consumers — the check below, and
    [name_escapes] through [visit_local_fn]'s [pass_checked] — so a pass site
@@ -225,6 +229,9 @@ let callable_sig_of_actual (ctx : rctx) defs (cb : cbenv) (a : A.expr) : (string
   | _ -> None
 
 let fresh_cb_arg = "$cb_x"
+
+(* The symbolic argument at position [k] of a multi-parameter callable. *)
+let fresh_cb_arg_n (k : int) : string = if k = 0 then fresh_cb_arg else fresh_cb_arg ^ string_of_int (k + 1)
 
 (* The abstract refinements a call's callee declares (design 2026-09-20 §1),
    memoised per definition key for the module.  [] for anything that is not
@@ -509,29 +516,61 @@ let handler_resolution (e : A.expr) (c : string)
             !handler_sigs [] in
         if cands = [] then `None else `Unresolved cands
 
-(* The scope entry for the symbolic argument, when passing a callable with
+(* The scope entries for the symbolic arguments (one per parameter of the
+   callable, 2026-12-13; before, a callable of two or more parameters was
+   obliged nowhere), when passing a callable with
    signature [gsg] as argument [i] of a callee with signature [callee_sg] is a
    pass site this check covers; [None] otherwise.  A refined expected domain
    is used as written; an unrefined one becomes `{base | true}` over the
    CALLABLE's own parameter base (the domain may be spelled as a type
    variable, as `List.map`'s is, and still promises nothing). *)
-let pass_site_obligation (callee_sg : fn_sig) (i : int) (gsg : fn_sig) ~(span : A.span)
-  : (string * A.expr * string option) option =
-  if List.length gsg.param_names <> 1 then None
+let pass_site_obligation ?(inline_lambda = false) (callee_sg : fn_sig) (i : int) (gsg : fn_sig)
+    ~(span : A.span)
+  : (string * (string * A.expr * string option) option) list option =
+  let n = List.length gsg.param_names in
+  let true_over base = A.TyRefine (base, None, A.ELit (A.LitBool true, span)) in
+  (* The first [n] domains of the expected arrow chain (`a -> b -> c` is a
+     two-parameter callable's type); [None] when the chain is shorter. *)
+  let rec doms k (t : A.ty) acc =
+    if k = 0 then Some (List.rev acc)
+    else match t with A.TyArrow (d, c) -> doms (k - 1) c (d :: acc) | _ -> None
+  in
+  (* An INLINE lambda of two or more parameters is not obliged here: its
+     annotated accumulator is an invariant, checked by the fold rule
+     ([annotated_acc_of]), and its element parameter's annotation is inert. *)
+  if n < 1 || (inline_lambda && n > 1) then None
   else
     match List.nth_opt callee_sg.param_tys i with
-    | Some (Some (A.TyArrow (dom, _))) ->
-      let true_over base = A.TyRefine (base, None, A.ELit (A.LitBool true, span)) in
-      let dom_ref =
-        match dom with
-        | A.TyRefine _ -> dom
-        | _ ->
-          (match List.nth_opt gsg.param_tys 0 with
-           | Some (Some (A.TyRefine (base, _, _))) -> true_over base
-           | Some (Some base) -> true_over base
-           | _ -> dom)
-      in
-      refined_scope_ty (Some dom_ref)
+    | Some (Some (A.TyArrow _ as t)) ->
+      (match doms n t [] with
+       | None -> None
+       | Some ds ->
+         let own k = Option.join (List.nth_opt gsg.param_tys k) in
+         let entries =
+           List.mapi
+             (fun k dom ->
+               let dom_ref =
+                 match dom with
+                 | A.TyRefine _ -> dom
+                 | _ ->
+                   (match own k with
+                    | Some (A.TyRefine (base, _, _)) -> true_over base
+                    | Some base -> true_over base
+                    | None -> dom)
+               in
+               (fresh_cb_arg_n k, refined_scope_ty (Some dom_ref)))
+             ds
+         in
+         (* Every position the callable itself refines needs its symbolic
+            argument's entry; another position without one (an untyped
+            parameter at a type-variable domain) is a name nothing is known
+            about.  With one parameter, the entry is required as before. *)
+         let needed k =
+           n = 1 || (match own k with Some t -> ty_has_refinement t | None -> false)
+         in
+         if List.for_all Fun.id (List.mapi (fun k (_, e) -> e <> None || not (needed k)) entries)
+         then Some entries
+         else None)
     | _ -> None
 
 (* A recorded skip filed outside [check_call], for an obligation whose
@@ -675,14 +714,20 @@ let check_pass_sites ~root errctx defs (ctx : rctx) path lets sc re cb ~(span : 
       (match callable_sig_of_actual ctx defs cb a with
        | None -> ()
        | Some (gname, gsg) ->
-         (match pass_site_obligation callee_sg i gsg ~span:asp with
+         (match
+            pass_site_obligation ~inline_lambda:(match a with A.ELam _ -> true | _ -> false) callee_sg i gsg
+              ~span:asp
+          with
           | None -> ()
-          | Some r ->
-            let sc = (fresh_cb_arg, r) :: scope_shadow sc [ fresh_cb_arg ] in
+          | Some entries ->
+            let names = List.map fst entries in
+            let sc =
+              List.filter_map (fun (n, e) -> Option.map (fun e -> (n, e)) e) entries @ scope_shadow sc names
+            in
             let cx = { root; errctx; postcond = postcond_of ~cb ctx defs; path; lets; sc; re; binds = ctx.binds; demand = None } in
-            let x = A.EVar { A.txt = fresh_cb_arg; A.span = asp } in
+            let xs = List.map (fun n -> A.EVar { A.txt = n; A.span = asp }) names in
             List.iter
-              (fun rp -> check_call cx ~span:asp ~callee:gname ~subject:Callback_domain gsg [ x ] rp)
+              (fun rp -> check_call cx ~span:asp ~callee:gname ~subject:Callback_domain gsg xs rp)
               gsg.refined));
       (* CODOMAIN: covariance (P3 design §1c).  The callable's own return
          must satisfy the expected codomain refinement for every value it can
@@ -1679,7 +1724,7 @@ let annotated_acc_of (ctx : rctx) defs (cb : cbenv) ~(span : A.span) (g : string
                   | [ p ] ->
                     let obliged =
                       match callable_sig_of_actual ctx defs cb a with
-                      | Some (_, gsg) -> pass_site_obligation sg i gsg ~span <> None
+                      | Some (_, gsg) -> pass_site_obligation ~inline_lambda:true sg i gsg ~span <> None
                       | None -> false
                     in
                     (match refined_param_ty p.A.param_ty with
@@ -5495,7 +5540,7 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
           visit_lambda ~root errctx defs ctx path lets sc re cb ce ~assume:true ps' body
         | A.ELam (ps, body, _), Some csg
           when (match callable_sig_of_actual ctx defs cb a with
-                | Some (_, gsg) -> pass_site_obligation csg i gsg ~span:sp <> None
+                | Some (_, gsg) -> pass_site_obligation ~inline_lambda:true csg i gsg ~span:sp <> None
                 | None -> false) ->
           visit_lambda ~root errctx defs ctx path lets sc re cb ce ~assume:true ps body
         (* …and a lambda whose parameter the element rule gives a DOMAIN fact

@@ -4,5 +4,4 @@
 # KNOWN_ACCEPTED_MAX in check_refine.sh) and when the list grows past that
 # ceiling. Each line has an open todo, named in the fixture's header.
 a01_callback_param_element_demand.march
-a02_multi_param_callable_domain.march
 a03_session_payload.march

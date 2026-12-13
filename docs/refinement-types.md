@@ -6778,8 +6778,14 @@ edges:
   (`f : ({Int | _ >= 0}) -> Int`), which both discharges the pass and obliges
   the call inside. A domain spelled as a type variable (`List.map`'s) promises
   nothing either, so passing a refined function to a generic combinator is
-  rejected the same way. Scope: the passed callable must have exactly one
-  parameter; a multi-parameter callable is neither obliged nor assumed.
+  rejected the same way. A named callable of two or more parameters (a
+  top-level or local `fn`, a `let`-bound lambda) is checked the same way
+  since 2026-12-13, one parameter per domain of the expected `a -> b -> c`
+  type: `List.fold_left(ys, 1, dec2)` with `dec2(a : {Int | _ > 100}, x : Int)`
+  is rejected at the pass of `dec2`. An inline lambda of two or more
+  parameters is not checked here: an annotated accumulator parameter is an
+  invariant (see "Folds: an accumulator invariant") and an annotated element
+  parameter is inert.
   Still **not** checked:
   - inferring a higher-order function's own requirement from its body: the
     checker never looks inside `f` to derive what `f` needs, it only checks
