@@ -87,12 +87,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_199 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_200 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_199 in
-let $rc_198 : '_ = ++("methods=", $t14) in
+$rc_200 in
+let $rc_199 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_198 in
+$rc_199 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -203,18 +203,18 @@ fn Bytes.decode_base64(s : '_) : '_ =
   let n : '_ = string_byte_length(s) in
 let $t2 : '_ = let $t1 : '_ = inc_rc n;
 %(n, 4) in
-let $rc_22 : '_ = !=($t1, 0) in
+let $rc_23 : '_ = !=($t1, 0) in
 dec_rc $t1;
-$rc_22 in
+$rc_23 in
 case $t2 of
   True() -> dec_rc $t2;
 dec_rc n;
 alloc Err("invalid base64: length must be a multiple of 4")
   _ -> dec_rc $t2;
 let $t3 : '_ = alloc Nil() in
-let $rc_21 : '_ = Bytes.decode_base64_go(s, 0, n, $t3) in
+let $rc_22 : '_ = Bytes.decode_base64_go(s, 0, n, $t3) in
 dec_rc n;
-$rc_21
+$rc_22
 
 ## Bytes.decode_base64_go
 fn Bytes.decode_base64_go(s : '_, i : '_, n : '_, acc : '_) : '_ =
@@ -259,78 +259,103 @@ dec_rc c2;
 dec_rc acc;
 alloc Err("invalid base64 character")
   _ -> dec_rc $t10;
-let $t12 : '_ = let $t11 : '_ = ==(c2, 61) in
+let $t14 : '_ = let $t12 : '_ = let $t11 : '_ = ==(c2, 61) in
 case $t11 of
   True() -> dec_rc $t11;
-==(c3, 61)
+true
   _ -> dec_rc $t11;
-false in
+==(c3, 61) in
 case $t12 of
   True() -> dec_rc $t12;
+let $t13 : '_ = inc_rc i;
++(i, 4) in
+let $rc_21 : '_ = <($t13, n) in
+dec_rc $t13;
+$rc_21
+  _ -> dec_rc $t12;
+false in
+case $t14 of
+  True() -> dec_rc $t14;
+dec_rc v1;
+dec_rc v0;
 dec_rc i;
 dec_rc c3;
 dec_rc c2;
-let $t22 : '_ = let $t21 : '_ = let $t20 : '_ = let $t18 : '_ = let $t17 : '_ = let $t16 : '_ = let $t15 : '_ = let $t13 : '_ = *(v0, 4) in
-let $t14 : '_ = /(v1, 16) in
-+($t13, $t14) in
-%($t15, 256) in
-byte_to_char($t16) in
-alloc Cons($t17, acc) in
-let $t19 : '_ = alloc Nil() in
-Bytes.rev($t18, $t19) in
-let $rc_19 : '_ = string_from_chars($t20) in
-dec_rc $t20;
+dec_rc acc;
+alloc Err("invalid base64: padding before the last group")
+  _ -> dec_rc $t14;
+let $t16 : '_ = let $t15 : '_ = ==(c2, 61) in
+case $t15 of
+  True() -> dec_rc $t15;
+==(c3, 61)
+  _ -> dec_rc $t15;
+false in
+case $t16 of
+  True() -> dec_rc $t16;
+dec_rc i;
+dec_rc c3;
+dec_rc c2;
+let $t26 : '_ = let $t25 : '_ = let $t24 : '_ = let $t22 : '_ = let $t21 : '_ = let $t20 : '_ = let $t19 : '_ = let $t17 : '_ = *(v0, 4) in
+let $t18 : '_ = /(v1, 16) in
++($t17, $t18) in
+%($t19, 256) in
+byte_to_char($t20) in
+alloc Cons($t21, acc) in
+let $t23 : '_ = alloc Nil() in
+Bytes.rev($t22, $t23) in
+let $rc_19 : '_ = string_from_chars($t24) in
+dec_rc $t24;
 $rc_19 in
-alloc Bytes($t21) in
-alloc Ok($t22)
-  _ -> dec_rc $t12;
-let $t23 : '_ = ==(c3, 61) in
-case $t23 of
-  True() -> dec_rc $t23;
+alloc Bytes($t25) in
+alloc Ok($t26)
+  _ -> dec_rc $t16;
+let $t27 : '_ = ==(c3, 61) in
+case $t27 of
+  True() -> dec_rc $t27;
 dec_rc i;
 dec_rc c3;
 let v2 : '_ = Bytes.b64_val(c2) in
-let $t24 : '_ = <(v2, 0) in
-case $t24 of
-  True() -> dec_rc $t24;
+let $t28 : '_ = <(v2, 0) in
+case $t28 of
+  True() -> dec_rc $t28;
 dec_rc v2;
 dec_rc v1;
 dec_rc v0;
 dec_rc acc;
 alloc Err("invalid base64 character")
-  _ -> dec_rc $t24;
-let byte0 : '_ = let $t27 : '_ = let $t25 : '_ = *(v0, 4) in
-let $t26 : '_ = inc_rc v1;
+  _ -> dec_rc $t28;
+let byte0 : '_ = let $t31 : '_ = let $t29 : '_ = *(v0, 4) in
+let $t30 : '_ = inc_rc v1;
 /(v1, 16) in
-+($t25, $t26) in
-%($t27, 256) in
-let byte1 : '_ = let $t31 : '_ = let $t29 : '_ = let $t28 : '_ = %(v1, 16) in
-*($t28, 16) in
-let $t30 : '_ = /(v2, 4) in
 +($t29, $t30) in
 %($t31, 256) in
-let $t39 : '_ = let $t38 : '_ = let $t37 : '_ = let $t35 : '_ = let $t32 : '_ = byte_to_char(byte1) in
-let $t34 : '_ = let $t33 : '_ = byte_to_char(byte0) in
-alloc Cons($t33, acc) in
-alloc Cons($t32, $t34) in
-let $t36 : '_ = alloc Nil() in
-Bytes.rev($t35, $t36) in
-let $rc_20 : '_ = string_from_chars($t37) in
-dec_rc $t37;
+let byte1 : '_ = let $t35 : '_ = let $t33 : '_ = let $t32 : '_ = %(v1, 16) in
+*($t32, 16) in
+let $t34 : '_ = /(v2, 4) in
++($t33, $t34) in
+%($t35, 256) in
+let $t43 : '_ = let $t42 : '_ = let $t41 : '_ = let $t39 : '_ = let $t36 : '_ = byte_to_char(byte1) in
+let $t38 : '_ = let $t37 : '_ = byte_to_char(byte0) in
+alloc Cons($t37, acc) in
+alloc Cons($t36, $t38) in
+let $t40 : '_ = alloc Nil() in
+Bytes.rev($t39, $t40) in
+let $rc_20 : '_ = string_from_chars($t41) in
+dec_rc $t41;
 $rc_20 in
-alloc Bytes($t38) in
-alloc Ok($t39)
-  _ -> dec_rc $t23;
+alloc Bytes($t42) in
+alloc Ok($t43)
+  _ -> dec_rc $t27;
 let v2 : '_ = Bytes.b64_val(c2) in
 let v3 : '_ = Bytes.b64_val(c3) in
-let $t41 : '_ = let $t40 : '_ = <(v2, 0) in
-case $t40 of
-  True() -> dec_rc $t40;
+let $t45 : '_ = let $t44 : '_ = <(v2, 0) in
+case $t44 of
+  True() -> dec_rc $t44;
 true
-  _ -> dec_rc $t40;
+  _ -> dec_rc $t44;
 <(v3, 0) in
-case $t41 of
-  True() -> dec_rc $t41;
+case $t45 of
+  True() -> dec_rc $t45;
 dec_rc v3;
 dec_rc v2;
 dec_rc v1;
@@ -338,30 +363,30 @@ dec_rc v0;
 dec_rc i;
 dec_rc acc;
 alloc Err("invalid base64 character")
-  _ -> dec_rc $t41;
-let byte0 : '_ = let $t44 : '_ = let $t42 : '_ = *(v0, 4) in
-let $t43 : '_ = inc_rc v1;
+  _ -> dec_rc $t45;
+let byte0 : '_ = let $t48 : '_ = let $t46 : '_ = *(v0, 4) in
+let $t47 : '_ = inc_rc v1;
 /(v1, 16) in
-+($t42, $t43) in
-%($t44, 256) in
-let byte1 : '_ = let $t48 : '_ = let $t46 : '_ = let $t45 : '_ = %(v1, 16) in
-*($t45, 16) in
-let $t47 : '_ = inc_rc v2;
-/(v2, 4) in
 +($t46, $t47) in
 %($t48, 256) in
-let byte2 : '_ = let $t51 : '_ = let $t50 : '_ = let $t49 : '_ = %(v2, 4) in
-*($t49, 64) in
-+($t50, v3) in
-%($t51, 256) in
-let $t52 : '_ = +(i, 4) in
-let $t58 : '_ = let $t53 : '_ = byte_to_char(byte2) in
-let $t57 : '_ = let $t54 : '_ = byte_to_char(byte1) in
-let $t56 : '_ = let $t55 : '_ = byte_to_char(byte0) in
-alloc Cons($t55, acc) in
-alloc Cons($t54, $t56) in
-alloc Cons($t53, $t57) in
-Bytes.decode_base64_go(s, $t52, n, $t58)
+let byte1 : '_ = let $t52 : '_ = let $t50 : '_ = let $t49 : '_ = %(v1, 16) in
+*($t49, 16) in
+let $t51 : '_ = inc_rc v2;
+/(v2, 4) in
++($t50, $t51) in
+%($t52, 256) in
+let byte2 : '_ = let $t55 : '_ = let $t54 : '_ = let $t53 : '_ = %(v2, 4) in
+*($t53, 64) in
++($t54, v3) in
+%($t55, 256) in
+let $t56 : '_ = +(i, 4) in
+let $t62 : '_ = let $t57 : '_ = byte_to_char(byte2) in
+let $t61 : '_ = let $t58 : '_ = byte_to_char(byte1) in
+let $t60 : '_ = let $t59 : '_ = byte_to_char(byte0) in
+alloc Cons($t59, acc) in
+alloc Cons($t58, $t60) in
+alloc Cons($t57, $t61) in
+Bytes.decode_base64_go(s, $t56, n, $t62)
 
 ## Bytes.decode_utf8
 fn Bytes.decode_utf8(b : '_) : '_ =
@@ -786,7 +811,7 @@ List.max_onto(r, m)
 ## List.maximum_int
 fn List.maximum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1209, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1214, 18, 55);
 panic("List.maximum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -812,7 +837,7 @@ List.min_onto(r, m)
 ## List.minimum_int
 fn List.minimum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1186, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1191, 18, 55);
 panic("List.minimum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -953,9 +978,9 @@ fn String.decode_go(b : Bytes, n : Int, i : Int, acc : List(Int)) : List(Int) =
   let $t1 : '_ = >=(i, n) in
 case $t1 of
   True() -> dec_rc $t1;
-let $rc_191 : '_ = List.reverse$List_Int(acc) in
+let $rc_192 : '_ = List.reverse$List_Int(acc) in
 dec_rc acc;
-$rc_191
+$rc_192
   _ -> dec_rc $t1;
 let byte : '_ = Bytes.get(b, i) in
 let $t2 : '_ = <(byte, 128) in
@@ -969,9 +994,9 @@ let $t5 : '_ = <(byte, 224) in
 case $t5 of
   True() -> dec_rc $t5;
 let $t7 : '_ = let $t6 : '_ = +(i, 1) in
-let $rc_192 : '_ = <($t6, n) in
+let $rc_193 : '_ = <($t6, n) in
 dec_rc $t6;
-$rc_192 in
+$rc_193 in
 case $t7 of
   True() -> dec_rc $t7;
 let b2 : '_ = let $t8 : '_ = +(i, 1) in
@@ -992,9 +1017,9 @@ let $t17 : '_ = <(byte, 240) in
 case $t17 of
   True() -> dec_rc $t17;
 let $t19 : '_ = let $t18 : '_ = +(i, 2) in
-let $rc_193 : '_ = <($t18, n) in
+let $rc_194 : '_ = <($t18, n) in
 dec_rc $t18;
-$rc_193 in
+$rc_194 in
 case $t19 of
   True() -> dec_rc $t19;
 let b2 : '_ = let $t20 : '_ = +(i, 1) in
@@ -1017,9 +1042,9 @@ let $t32 : '_ = alloc Cons(byte, acc) in
 String.decode_go(b, n, $t31, $t32)
   _ -> dec_rc $t17;
 let $t34 : '_ = let $t33 : '_ = +(i, 3) in
-let $rc_194 : '_ = <($t33, n) in
+let $rc_195 : '_ = <($t33, n) in
 dec_rc $t33;
-$rc_194 in
+$rc_195 in
 case $t34 of
   True() -> dec_rc $t34;
 let b2 : '_ = let $t35 : '_ = +(i, 1) in
@@ -1121,16 +1146,16 @@ case $t4 of
 alloc None()
   _ -> dec_rc $t4;
 let $t7 : '_ = let $t6 : '_ = let $t5 : '_ = String.encode_cp(cp) in
-let $rc_23 : '_ = Bytes.from_list($t5) in
+let $rc_24 : '_ = Bytes.from_list($t5) in
 dec_rc $t5;
-$rc_23 in
+$rc_24 in
 Bytes.to_string($t6) in
 alloc Some($t7)
   _ -> dec_rc $t3;
 let $t10 : '_ = let $t9 : '_ = let $t8 : '_ = String.encode_cp(cp) in
-let $rc_24 : '_ = Bytes.from_list($t8) in
+let $rc_25 : '_ = Bytes.from_list($t8) in
 dec_rc $t8;
-$rc_24 in
+$rc_25 in
 Bytes.to_string($t9) in
 alloc Some($t10)
 
@@ -1215,9 +1240,9 @@ fn String.to_codepoints(s : String) : List(Int) =
   let b : '_ = Bytes.from_string(s) in
 let $t1 : '_ = Bytes.length(b) in
 let $t2 : '_ = alloc Nil() in
-let $rc_195 : '_ = String.decode_go(b, $t1, 0, $t2) in
+let $rc_196 : '_ = String.decode_go(b, $t1, 0, $t2) in
 dec_rc b;
-$rc_195
+$rc_196
 
 ## String.to_float
 fn String.to_float(s : '_) : '_ =
@@ -1287,9 +1312,9 @@ fn main() : () =
   let pair : (String, String) = ("hello", "world") in
 let $t2 : String = let $t1 : Int = process_pairs(pair, 3, 0) in
 int_to_string($t1) in
-let $rc_197 : () = println($t2) in
+let $rc_198 : () = println($t2) in
 dec_rc $t2;
-$rc_197
+$rc_198
 
 ## process_pairs
 fn process_pairs(pair : (String, String), n : Int, acc : Int) : Int =
@@ -1311,7 +1336,7 @@ let x : String = $f1 in
 x
   _ -> dec_rc pair;
 panic("non-exhaustive pattern match") in
-let $rc_196 : Int = String.byte_size(a) in
+let $rc_197 : Int = String.byte_size(a) in
 dec_rc a;
-$rc_196
+$rc_197
 

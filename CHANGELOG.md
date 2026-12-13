@@ -260,6 +260,45 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Enum.sort_by`, `Sort.sort`, `List.sort_by` and `DataFrame.sort_by` are stable.** Equal
+  elements keep their input order whether the comparator is `<` or `<=`. Before, which ties
+  were reordered depended on the list's length and the comparator. `Sort.sort` no longer uses
+  the (unstable) comparison networks for small lists. Test: `test/stdlib/test_text_data_fixes.march`.
+- **`Regex` fixes.** `case_insensitive` no longer turns `\D`, `\W`, `\S` into `\d`, `\w`, `\s`.
+  `replace_all` and `split` with a pattern that matches the empty string (`x*`) keep every
+  input character (`replace_all("x*", "-", "abc")` is `-a-b-c-`, not `----`). A `$` that is
+  not the pattern's last character makes the pattern invalid instead of silently ending it
+  there; write `\$` for a literal dollar sign.
+- **`Bytes.decode_base64` rejects input after a padded group** (`"TQ==TWFu"`) instead of
+  returning the first group and dropping the rest.
+- **`DataFrame` CSV and null fixes.** `from_csv_string` reads quoted cells (commas, newlines,
+  `""`), so it reads back what `to_csv_string` writes. An empty CSV cell, a JSON `null` and a
+  `NullVal` from `with_column`, `group_by` or a join stay null instead of becoming `0`, `0.0`,
+  `false` or `""`. `outer_join` keeps the key of a row found only in the right frame.
+- **Compiled `Csv` honours `:simple` mode.** A compiled program parsed RFC 4180 quotes even in
+  `:simple` mode, where `"` is an ordinary character; it now reads files as the interpreter
+  does. Test: `test/native/csv_simple_mode.march`.
+- **`Json.to_string` and `Logger.format_json` write NaN and the infinities as `null`.** They
+  wrote `nan`, `inf` and `-inf`, which are not JSON, so `Json.parse` (or any JSON reader)
+  rejected the whole document or log line. New `Json.number_to_string` gives a number's JSON
+  text, and `Json.escape_string` the body of a JSON string literal.
+- **`Channel`, `Presence` and the forge notebook server escape every control byte in the JSON
+  they write.** Their own escapers handled `\` and `"` (the notebook server also `\n`, `\r`,
+  `\t`), so a topic, event, status, reason or presence key holding a newline or another
+  control byte produced a frame that was not JSON. They now use `Json.escape_string`.
+- **`Logger.format_logfmt` escapes backslashes, newlines, CRs and tabs, and quotes a value
+  holding `=`.** A message or value ending in a backslash never closed its quotes, and a
+  newline split the entry into two lines, so logged input could forge a log line.
+- **`Toml.to_string` escapes strings.** A string holding `"`, a backslash or a newline was
+  written raw, so `"k = " ++ Toml.to_string(v)` did not parse back to `v`.
+- **`Msgpack.encode` writes each `Bin` element as a byte.** A value outside 0-255 went into
+  the encoded byte list as is; it is now written as its low 8 bits.
+- **`Yaml.to_string` output reads back with `Yaml.parse`.** A map inside a sequence was
+  misindented and lost every key after its first; a sequence under a key was not indented and
+  lost the key's value and every later key; `Yes`, `True`, `NULL` and the other spellings the
+  parser knows were left unquoted and came back as booleans or null; a string holding a
+  newline (or CR, or a leading indicator such as `- ` or `&`) was written bare; and a
+  top-level sequence started with a newline. Test: `test/stdlib/test_serializer_escaping.march`.
 - **CRDTs converge.** `CRDT.ORSet` keeps tombstones, so a removed element no
   longer comes back when merged with a replica that has not seen the remove
   (a concurrent add still wins), and merging a set with itself no longer grows

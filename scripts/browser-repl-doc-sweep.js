@@ -24,6 +24,7 @@ const EXPECTED_FAILURES = {
   // Modules that cannot run in a browser (scripts/gen-browser-stdlib.py UNAVAILABLE).
   'cluster.march: Cluster.from_env()': "Cluster isn't available in the browser REPL",
   'cluster.march: Cluster.from_list([("127.0.0.1", 29852), ("10.0.0.2", 29853)])': "Cluster isn't available in the browser REPL",
+  'dataframe.march: DataFrame.split_csv_line("1, \\"Smith, John\\" ,3", ",")': "DataFrame isn't available in the browser REPL",
   'dir.march: Dir.list("/this/path/does/not/exist")': "Dir isn't available in the browser REPL",
   'dir.march: Dir.list_full("/this/path/does/not/exist")': "Dir isn't available in the browser REPL",
   'dir.march: Dir.exists("/")': "Dir isn't available in the browser REPL",

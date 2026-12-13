@@ -14341,14 +14341,17 @@ static void *mk_err_csv_file_error(const char *path) {
 }
 
 void *march_csv_open(void *path_ptr, void *delim_ptr, void *mode_ptr) {
-    (void)mode_ptr; /* mode stored but we always use rfc4180 for now */
+    /* `mode` is a nullary atom, which compiled code passes as its interned
+     * value: `:simple` reads `"` as an ordinary character, as the
+     * interpreter's csv_open_impl does; anything else is RFC 4180. */
+    int rfc4180 = ((int64_t)(intptr_t)mode_ptr == march_atom_of_name("simple")) ? 0 : 1;
     march_string *ps = (march_string *)path_ptr;
     march_string *ds = (march_string *)delim_ptr;
     FILE *f = fopen(ps->data, "rb");
     if (!f) return mk_err_csv_file_error(ps->data);
     char delim = (ds->len > 0) ? ds->data[0] : ',';
     /* A table handle (see fh_open): FILE*, delimiter, rfc4180 mode. */
-    int64_t h = fh_open(f, delim, 1);
+    int64_t h = fh_open(f, delim, rfc4180);
     if (h == 0) { fclose(f); errno = EMFILE; return mk_err_csv_file_error(ps->data); }
     return mk_ok((void *)(intptr_t)h);
 }

@@ -43,7 +43,7 @@ fn List.chunks(xs : List('a), size : Int) : List(List('a)) =
 go in
 let $t4 : '_ = <=(size, 0) in
 case $t4 of
-  True() -> __panic_site("stdlib/list.march", 1035, 20, 63);
+  True() -> __panic_site("stdlib/list.march", 1040, 20, 63);
 panic("List.chunks: size must be positive")
   _ -> let $t5 : '_ = alloc Nil() in
 go(xs, $t5)
@@ -287,7 +287,7 @@ case $t1 of
 ## List.maximum_int
 fn List.maximum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1209, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1214, 18, 55);
 panic("List.maximum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -315,7 +315,7 @@ case $t1 of
 ## List.minimum_int
 fn List.minimum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1186, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1191, 18, 55);
 panic("List.minimum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -553,9 +553,9 @@ let sort_loop : (List(List('a))) -> List('a) = letrec [sort_loop] in
 sort_loop in
 let to_singletons : (List('a), List(List('a))) -> List(List('a)) = letrec [to_singletons] in
 to_singletons in
-let $t49 : '_ = let $t48 : '_ = alloc Nil() in
-to_singletons(xs, $t48) in
-sort_loop($t49)
+let $t51 : '_ = let $t50 : '_ = alloc Nil() in
+to_singletons(xs, $t50) in
+sort_loop($t51)
 
 ## List.spawn_allowed
 fn List.spawn_allowed() : Bool =
