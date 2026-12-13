@@ -134,6 +134,11 @@ let rec tails_bound (path : (A.expr * bool) list) (bound : string list) (e : A.e
              | Some f -> (f, false) :: path
              | None -> path
            in
+           let path =
+             match list_pattern_len_fact scrut br.A.branch_pat with
+             | Some f -> (f, false) :: path
+             | None -> path
+           in
            let p = match br.A.branch_guard with Some g -> (g, false) :: path | None -> path in
            tails_bound p (ns @ bound) br.A.branch_body)
          branches)
@@ -391,20 +396,44 @@ let scope_facts ?(env : (string * Smt.sort) list = []) (sc : scope)
            before — carrying `len` through a postcondition is still separate
            work, and adding only what set contracts need keeps every existing
            verdict where it was. *)
-        let rv _ = None in
+        (* …and, since 2026-12-13, for its LENGTH facts: `len(_)` is the Int
+           constant `len$name`, the symbol [check_post]'s [resolve_measure]
+           builds for `len(name)` in a path fact (`Nil ->` gives `len(xs) ==
+           0`) or in the return predicate.  A length predicate may name
+           sibling parameters (`len(_) == n`), declared as a scalar entry's
+           free names are.  A predicate mixing a set measure with a free name
+           (`member(k, elts(_))`) still drops whole: the name's sort would be
+           a guess against the set's element sort. *)
+        let free_used = ref false in
+        let rv n = if n = b || n = "_" || n = name then None else (free_used := true; free_const n) in
         let used = ref [] in
+        let len_used = ref false in
         let rm m n =
-          if is_builtin_set_measure m && (n = b || n = "_" || n = name) then begin
-            let c = set_const m name in
-            if not (List.mem c !used) then used := c :: !used;
-            Some (Smt.Const c)
-          end
+          if n = b || n = "_" || n = name then
+            if is_builtin_set_measure m then begin
+              let c = set_const m name in
+              if not (List.mem c !used) then used := c :: !used;
+              Some (Smt.Const c)
+            end
+            else if m = "len" then begin
+              len_used := true;
+              Some (Smt.Const ("len$" ^ name))
+            end
+            else None
           else None
         in
+        let saved_free = !free_decls in
         (match smt_of ~resolve_var:rv ~resolve_measure:rm q with
-         | Some qa ->
-           (List.map (fun c -> (c, Smt.SSet Smt.set_unknown_elem)) !used @ ds, qa :: asm, has_rec)
-         | None -> dropped := true; (ds, asm, has_rec))
+         | Some qa when not (!free_used && !used <> []) ->
+           let len_ds, len_asm =
+             if !len_used then
+               ([ ("len$" ^ name, Smt.SInt) ], [ Smt.Ge (Smt.Const ("len$" ^ name), Smt.IntLit 0) ])
+             else ([], [])
+           in
+           ( len_ds @ List.map (fun c -> (c, Smt.SSet Smt.set_unknown_elem)) !used @ ds,
+             (qa :: len_asm) @ asm,
+             has_rec )
+         | _ -> free_decls := saved_free; dropped := true; (ds, asm, has_rec))
       | Some sort_name ->
         let c = Smt.Const name in
         let ds = (name, adt_sort sort_name) :: ds in
@@ -2430,7 +2459,11 @@ let check_post_induction ~root (errctx : Err.ctx) ?(record = true) (fd : A.fn_de
             List.iter
               (fun (cond, negated) ->
                 let reflected =
-                  if is_pattern_fact cond then
+                  (* The arm's length fact is for the scalar return check;
+                     here the pattern equation and the measure's own axioms
+                     already say it. *)
+                  if is_len_pattern_fact cond then None
+                  else if is_pattern_fact cond then
                     (* A list-pattern fact is a predicate ([list_pattern_fact]). *)
                     smt_of ~resolve_var:rv_int ~resolve_measure:rm ~resolve_measure_app:rma cond
                   else reflect_int (abstract_calls cond)

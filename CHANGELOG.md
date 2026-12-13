@@ -267,6 +267,12 @@ git log is authoritative for exact commits.
   `if idx <= 0 do Cons(e, lst) else match lst do ... end end` with a set-measure contract was
   "solver-undecided", while the same function written `match` first proved. Both shapes now
   prove, and a wrong contract in either is still not proved.
+- **Refinements: a list parameter's length promise reaches the function's own result contract.**
+  `fn tail_len(n : Int, xs : {List(Int) | len(_) == n}) : {Int | _ == n}` (a `match` with
+  `Nil -> 0` and `Cons(_, xt) -> 1 + tail_len(n - 1, xt)`) was "solver-undecided"; it now
+  proves, and so does a hand-written length function against `{Int | _ == len(xs)}`. A
+  `Nil` arm that cannot be reached (`xs : {List(Int) | len(_) > 0}`) is no longer reported
+  as violating the result contract.
 - **Refinements: a list parameter's length promise now meets a `match` arm's length fact.**
   With `xs : {List(Int) | len(_) == n}`, the call `need(n - 1, xt)` inside `Cons(_, xt) ->`
   was "solver-undecided" although `len(xt) == n - 1` follows; it now proves, and the wrong

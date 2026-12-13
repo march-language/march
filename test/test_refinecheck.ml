@@ -29435,10 +29435,8 @@ let gap_list_length_param_suite =
         in
         gap_not_proved "need" (gap_at "need" obs));
     gated "a recursive length-carrying function proves its own call" (fun () ->
-        (* The recursive call's precondition proves.  The return `_ == n` is
-           still undecided: the postcondition check does not carry `len`
-           through a list parameter's promise ([Refine_post.scope_facts]);
-           specs/todos/2026-12-13-refine-post-list-length-param-promise.md. *)
+        (* The recursive call's precondition proves; the return `_ == n` is
+           [gap_list_length_post_suite]'s. *)
         let obs =
           gap_run
             "mod LP do\n\
@@ -29449,6 +29447,88 @@ let gap_list_length_param_suite =
           (List.mem ("proved", "") (gap_at "tail_len" obs));
         Alcotest.(check bool) "nothing is violated" false
           (List.exists (fun (v, _) -> v = "violated") (gap_at "tail_len" obs))) ]
+(* A list parameter's length promise reaches the function's own return
+   check (specs/progress/2026-12-13-refine-post-list-length-param-promise.md).
+   Two halves: [Refine_post.scope_facts] loads `len(_) == n` of a list
+   parameter over `len$xs`, and a `Nil ->` / `Cons(_, t) ->` arm of `match xs`
+   puts `len(xs) == 0` / `len(xs) == len(t) + 1` on the tail's path
+   ([Refine_scope.list_pattern_len_fact]). *)
+let gap_list_length_post_suite =
+  let m body = "mod LQ do\n" ^ body ^ "end\n" in
+  let tail_len ?(ret = "_ == n") ?(nil = "0") ?(step = "1") () =
+    Printf.sprintf
+      "  fn tail_len(n : Int, xs : {List(Int) | len(_) == n}) : {Int | %s} do\n    match xs do\n\
+       \    Nil -> %s\n    Cons(_, xt) -> %s + tail_len(n - 1, xt)\n    end\n  end\n"
+      ret nil step
+  in
+  let all_proved name vs =
+    Alcotest.(check bool) (name ^ ": has obligations") true (vs <> []);
+    Alcotest.(check bool) (name ^ ": every obligation proved") true (List.for_all (fun v -> v = ("proved", "")) vs)
+  in
+  let has_violation name vs =
+    Alcotest.(check bool) (name ^ ": a violation") true (List.exists (fun (v, _) -> v = "violated") vs)
+  in
+  let not_all_proved name vs =
+    Alcotest.(check bool) (name ^ ": has obligations") true (vs <> []);
+    Alcotest.(check bool) (name ^ ": not every obligation proved") false
+      (List.for_all (fun v -> v = ("proved", "")) vs)
+  in
+  let two_arm ?(params = "n : Int, xs : {List(Int) | len(_) == n}") ?(pre = "") ?(scrut = "xs") () =
+    Printf.sprintf
+      "  fn f(%s) : {Int | _ == n} do\n%s    match %s do\n    Nil -> 0\n    Cons(_, _) -> n\n    end\n  end\n"
+      params pre scrut
+  in
+  [ gated "a length-carrying recursion returns its length index" (fun () ->
+        all_proved "tail_len" (gap_at "tail_len" (gap_run (m (tail_len ())))));
+    gated "REJECT: returning `n + 1`" (fun () ->
+        has_violation "tail_len" (gap_at "tail_len" (gap_run (m (tail_len ~ret:"_ == n + 1" ())))));
+    gated "REJECT: a wrong `Nil` arm" (fun () ->
+        has_violation "tail_len" (gap_at "tail_len" (gap_run (m (tail_len ~nil:"1" ())))));
+    gated "REJECT: a wrong step" (fun () ->
+        has_violation "tail_len" (gap_at "tail_len" (gap_run (m (tail_len ~step:"2" ())))));
+    gated "a hand-written length function equals `len`" (fun () ->
+        let src =
+          m "  fn count(xs : List(Int)) : {Int | _ == len(xs)} do\n    match xs do\n    Nil -> 0\n\
+             \    Cons(_, t) -> 1 + count(t)\n    end\n  end\n"
+        in
+        all_proved "count" (gap_at "count" (gap_run src)));
+    gated "REJECT: a length function that forgets to count" (fun () ->
+        let src =
+          m "  fn count(xs : List(Int)) : {Int | _ == len(xs)} do\n    match xs do\n    Nil -> 0\n\
+             \    Cons(_, t) -> count(t)\n    end\n  end\n"
+        in
+        not_all_proved "count" (gap_at "count" (gap_run src)));
+    gated "an unreachable `Nil` arm of a non-empty list is not a violation" (fun () ->
+        let src =
+          m "  fn one(xs : {List(Int) | len(_) > 0}) : {Int | _ == 1} do\n    match xs do\n    Nil -> 0\n\
+             \    Cons(_, _) -> 1\n    end\n  end\n"
+        in
+        all_proved "one" (gap_at "one" (gap_run src)));
+    gated "the promise and the arm agree: `Nil -> 0` is `n`" (fun () ->
+        all_proved "f" (gap_at "f" (gap_run (m (two_arm ())))));
+    gated "control: `len(_) >= n` does not make `Nil -> 0` equal `n`" (fun () ->
+        not_all_proved "f"
+          (gap_at "f" (gap_run (m (two_arm ~params:"n : Int, xs : {List(Int) | len(_) >= n}" ())))));
+    gated "control: a match on another list says nothing about `xs`" (fun () ->
+        not_all_proved "f"
+          (gap_at "f"
+             (gap_run
+                (m (two_arm ~params:"n : Int, xs : {List(Int) | len(_) == n}, ys : List(Int)" ~scrut:"ys" ())))));
+    gated "control: the list rebound before the `match` is not the promised one" (fun () ->
+        not_all_proved "f"
+          (gap_at "f"
+             (gap_run
+                (m
+                   (two_arm ~params:"n : Int, xs : {List(Int) | len(_) == n}, ys : List(Int)"
+                      ~pre:"    let xs = ys\n" ())))));
+    gated "control: a pattern that rebinds the list is not the promised one" (fun () ->
+        let src =
+          m "  fn f(n : Int, xs : {List(Int) | len(_) == n}, o : Option(List(Int))) : {Int | _ == n} do\n\
+             \    match o do\n    Some(xs) ->\n      match xs do\n      Nil -> 0\n      Cons(_, _) -> n\n\
+             \      end\n    None -> n\n    end\n  end\n"
+        in
+        not_all_proved "f" (gap_at "f" (gap_run src))) ]
+
 (* ── C1's let form (specs/progress/2026-10-26-refine-post-let-bound-call-tail.md) ──
    `let r = a(x)` ahead of a return tail binds `r` to a fresh value carrying
    `a`'s PROVED (or `@[assume]`d) return, so a tail `r`, `r + 1`, … uses it.
@@ -31521,6 +31601,7 @@ let () =
       ("gap-lend-conjuncts", gap_lend_conjuncts_suite);
       ("gap-list-length-arg", gap_list_length_arg_suite);
       ("gap-list-length-param", gap_list_length_param_suite);
+      ("gap-list-length-post", gap_list_length_post_suite);
       ("hashmap-filter", hashmap_filter_suite);
       ("map-flow", map_flow_suite);
       ("p1-record", p1_record_suite);
