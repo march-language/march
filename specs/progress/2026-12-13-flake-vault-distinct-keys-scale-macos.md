@@ -25,3 +25,16 @@ The steward skill's flake table says a red `@vault-scale` "is real now"; that is
 count (the lock probe), keep the timing as printed information; or require `T < ncores`
 before asserting on time. Then correct the steward table. Until then: one re-run, and
 append the run URL here.
+
+## Second sighting (same day)
+
+PR #1503, commit 085269e, macOS `test (macos-26, all)`: `ncores=3 T=3 ratio=2.71` against
+the bound 2.70; `test_vault_write_scale` just before it again counted no shared lock (6.2%).
+
+## Fixed (2026-12-13)
+
+`test/test_vault_distinct_keys_scale.c` now runs `T = ncores - 1` writers (at most 4), so one
+core is free for whatever else the machine runs, and skips with a message below two writers
+(fewer than 3 cores). The wall-clock assertion stays (`T * 0.9`); a fully serialised vault
+still reaches ratio T and fails it. On a loaded 4-core container: `T=3 ratio=2.03`, passed.
+The steward skill's flake table now says what each `@vault-scale` test asserts.

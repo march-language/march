@@ -159,13 +159,21 @@ static void print_samples(const char *label, int64_t *samples, int n) {
 
 int main(void) {
     long ncores = sysconf(_SC_NPROCESSORS_ONLN);
-    if (ncores < 2) {
-        printf("test_vault_distinct_keys_scale: skipped (ncores=%ld < 2 — a "
-                "parallel-scaling assertion is meaningless on one core)\n",
+    /* One core is left free (2026-12-13): with T == ncores any other load
+     * on the machine (the test harness, the OS) lands on a core a writer
+     * needs, and the ratio drifts to full serialisation with no lock shared.
+     * A 3-core macOS runner failed at ratio 2.71 against 2.70 while
+     * test_vault_write_scale, just before it, counted no shared lock.  So
+     * T = ncores - 1, and at least two writers are needed to measure
+     * scaling at all. */
+    long spare = ncores - 1;
+    if (spare < 2) {
+        printf("test_vault_distinct_keys_scale: skipped (ncores=%ld: a "
+                "parallel-scaling assertion needs two writers and a spare core)\n",
                 ncores);
         return 0;
     }
-    g_nthreads = (int)(ncores < MAX_THREADS ? ncores : MAX_THREADS);
+    g_nthreads = (int)(spare < MAX_THREADS ? spare : MAX_THREADS);
     double bound_factor = g_nthreads * 0.9;
 
     g_table = march_vault_new(march_string_lit("bench-distinct", 14));
