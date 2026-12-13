@@ -9948,6 +9948,26 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/node_send_failed_msg.expected native_node_send_failed_msg.out)))
 
+; ── NodeSend.cast_from's pending table stays bounded ──
+; Recording seq s forgets seq s - pending_window(); a failed cast forgets its
+; own entry. Both seen through on_failure finding no sender.
+(rule
+ (targets native_node_send_pending_bounded native_node_send_pending_bounded.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/node_send_pending_bounded.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --stdlib-source -o native_node_send_pending_bounded
+        native/node_send_pending_bounded.march)
+   (with-stdout-to native_node_send_pending_bounded.out
+        (system "./native_node_send_pending_bounded")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/node_send_pending_bounded.expected native_node_send_pending_bounded.out)))
+
 ; ── The control/data split: a control frame is not stuck behind a 16 MiB data frame ──
 ; ClusterConn.connect_split / accept_split open two connections per peer,
 ; told apart by the hello's role; node-a reads both in two tasks and

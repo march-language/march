@@ -34,3 +34,7 @@ Actual (interpreted / compiled): `size=1 nodes=[new]`, but 180 of 200 keys route
 Source: `add`, `add_replicas`, `ring_insert`, stdlib/consistent_hash.march.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+`add` removes a node already on the ring before adding it again, so its vnodes are replaced, not duplicated. Test: test/stdlib/test_distributed_misc_fixes.march ("re-adding a node replaces its value everywhere").

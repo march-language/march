@@ -23,3 +23,7 @@ Expected: `0`, `6`, `4`, `1` (1900-01-01 was a Monday)
 Actual (interpreted / compiled): `0`, `-1`, `-3`, `-6` / same
 
 Source: `day_of_week` in stdlib/datetime.march.
+
+## Fixed 2026-12-12
+
+`day_of_week` normalises the modulus (`((days + 4) mod 7 + 7) mod 7`), so dates before 1970 land in 0..6. Test: test/stdlib/test_distributed_misc_fixes.march ("day_of_week is in 0..6 before 1970").

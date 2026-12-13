@@ -691,14 +691,16 @@ mod Gen do
   pfn list_fixed_tree(elems : List(GenTree(a))) : GenTree(List(a)) do
     GenTree(
       List.map(elems, tree_root),
-      Thunk(fn _ -> List.map(list_shrink_one(elems), list_tree_from_elems))
+      -- Recurse with this same tree (not `list`'s), so every shrink
+      -- candidate at every depth keeps the length.
+      Thunk(fn _ -> List.map(list_shrink_one(elems), list_fixed_tree))
     )
   end
 
   doc """
-  Generator for a list of exactly `n` elements (none when `n <= 0`). The
-  first level of shrink candidates keeps the length and shrinks one
-  element; deeper candidates use `list`'s shrinking and may be shorter.
+  Generator for a list of exactly `n` elements (none when `n <= 0`). Every
+  shrink candidate, at every depth, has exactly `n` elements: shrinking
+  shrinks one element at a time and never drops one.
 
   ## Examples
 

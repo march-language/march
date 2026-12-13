@@ -37,3 +37,7 @@ Actual (interpreted / compiled): value goes 5 to 2 and back to 5 after merge (in
 Source: `GCounter.add` and `ORSet.union_tags` in `stdlib/crdt.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+`GCounter.add` ignores a negative amount. ORSet's `merge` dedupes tags and drops tombstoned ones, so merging a replica with itself no longer grows its tag lists. Tests: test/stdlib/test_distributed_misc_fixes.march ("GCounter.add ignores a negative amount", "ORSet.merge is idempotent …").

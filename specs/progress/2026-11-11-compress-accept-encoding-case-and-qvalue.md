@@ -25,3 +25,7 @@ Expected: `[GZIP, Br]` (or lowercased), `Some(br)`, `Some(gzip)`, `[br]`, `[]`, 
 Actual (interpreted / compiled): `[GZIP, Br]`, `None`, `None`, `[gzip, br]`, `[gzip, br, identity]`, `Some(zstd)` / same
 
 Source: `accept_encoding` (`is_zero_q`) and `best_encoding` in stdlib/compress.march.
+
+## Fixed 2026-12-12
+
+`accept_encoding` reads a zero q-value in any spelling (`q`/`Q`, blanks around `=`, `0`, `0.`, `0.000`) through a new `q_param_is_zero`, and `best_encoding` compares tokens lowercased. Test: test/stdlib/test_distributed_misc_fixes.march ("accept_encoding is case-insensitive …").
