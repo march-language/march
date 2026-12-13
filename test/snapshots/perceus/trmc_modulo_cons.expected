@@ -121,7 +121,7 @@ List.max_onto(r, m)
 ## List.maximum_int
 fn List.maximum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1209, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1214, 18, 55);
 panic("List.maximum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -147,7 +147,7 @@ List.min_onto(r, m)
 ## List.minimum_int
 fn List.minimum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1186, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1191, 18, 55);
 panic("List.minimum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
