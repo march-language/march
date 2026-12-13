@@ -168,7 +168,7 @@ mod Random do
       let (die, rng2) = Random.range(rng, 1, 6)
       -- die is one of 1..6
   """
-  fn range(rng : Rng, lo : Int, hi : {Int | _ >= lo else "hi must be at least lo"}) : (Int, Rng) do
+  fn range(rng : Rng, lo : Int, hi : Int) : (Int, Rng) do
     -- `hi - lo` overflows when the span is 2^62 or more; the wrapped
     -- difference is then negative.
     let span = int_wrapping_sub(hi, lo)

@@ -41,4 +41,10 @@ Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
 
 ## Fixed (2026-12-13)
 
-The `Random.range` half: `hi` is refined `_ >= lo` (a literal `hi < lo` is a compile-time violation), and at run time `hi < lo` panics with `Random.range: hi <hi> is less than lo <lo>` instead of dividing by zero or returning a value outside the interval. The `Random.int` half was fixed 2026-12-10 (above). Test: `test/stdlib/test_random.march`, "range with hi < lo panics with a message".
+The `Random.range` half: at run time `hi < lo` panics with `Random.range: hi <hi> is less than lo <lo>` instead of dividing by zero or returning a value outside the interval. The `Random.int` half was fixed 2026-12-10 (above). Test: `test/stdlib/test_random.march`, "range with hi < lo panics with a message".
+
+No static refinement on `hi` (2026-12-13): a first version refined it `_ >= lo`, which filed
+nine new obligations at `Random.range`'s stdlib call sites (`random.march`, `gen.march`), six
+of them unprovable (computed bounds), and raised the conformance job's refine-skip count from
+84 to 90 over its ceiling. A `cap verified` module calling it with computed bounds would have
+stopped verifying too. The run-time panic is the fix.
