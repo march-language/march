@@ -234,11 +234,13 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <a class="sl" href="Json.html#fn-encode_number"><span class="sb-kind" style="color:var(--fn)">F</span>encode_number</a>
 <a class="sl" href="Json.html#fn-encode_object"><span class="sb-kind" style="color:var(--fn)">F</span>encode_object</a>
 <a class="sl" href="Json.html#fn-encode_string"><span class="sb-kind" style="color:var(--fn)">F</span>encode_string</a>
+<a class="sl" href="Json.html#fn-escape_string"><span class="sb-kind" style="color:var(--fn)">F</span>escape_string</a>
 <a class="sl" href="Json.html#fn-get"><span class="sb-kind" style="color:var(--fn)">F</span>get</a>
 <a class="sl" href="Json.html#fn-get_at"><span class="sb-kind" style="color:var(--fn)">F</span>get_at</a>
 <a class="sl" href="Json.html#fn-get_field"><span class="sb-kind" style="color:var(--fn)">F</span>get_field</a>
 <a class="sl" href="Json.html#fn-get_in"><span class="sb-kind" style="color:var(--fn)">F</span>get_in</a>
 <a class="sl" href="Json.html#fn-get_path"><span class="sb-kind" style="color:var(--fn)">F</span>get_path</a>
+<a class="sl" href="Json.html#fn-number_to_string"><span class="sb-kind" style="color:var(--fn)">F</span>number_to_string</a>
 <a class="sl" href="Json.html#fn-parse"><span class="sb-kind" style="color:var(--fn)">F</span>parse</a>
 <a class="sl" href="Json.html#fn-to_string"><span class="sb-kind" style="color:var(--fn)">F</span>to_string</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="JsonStream.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="JsonStream.html">JsonStream</a></div></div>
@@ -357,6 +359,8 @@ march&gt; <span class="tok-ty">Json</span>.get(<span class="tok-ty">Json</span>.
 <span class="tok-kw">true</span></code></pre></div></div>
 <div class="item" id="fn-encode_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">encode_string</span><span class="sig">encode_string(s) do Str(s) end</span><a class="anchor-link" href="#fn-encode_string" title="Link">#</a></div><div class="ib"><p>Construct a JSON string value. Escaping happens later, in <code>to_string</code>.</p><h3>Examples</h3><pre data-try="Json.to_string(Json.encode_string(&quot;a\&quot;b&quot;))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Json</span>.to_string(<span class="tok-ty">Json</span>.encode_string(<span class="tok-str">&quot;a\&quot;b&quot;</span>))
 <span class="tok-str">&quot;\&quot;a\\\&quot;b\&quot;&quot;</span></code></pre></div></div>
+<div class="item" id="fn-escape_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">escape_string</span><span class="sig">escape_string(s : String) : String</span><a class="anchor-link" href="#fn-escape_string" title="Link">#</a></div><div class="ib"><p>The body of a JSON string literal for <code>s</code>, without the surrounding quotes: <code>&quot;</code>, <code>\\</code> and every control byte escaped, as <code>to_string</code> writes them. For code that writes the quotes itself.</p><pre data-try="Json.escape_string(&quot;a\&quot;b\nc&quot;)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Json</span>.escape_string(<span class="tok-str">&quot;a\&quot;b\nc&quot;</span>)
+<span class="tok-str">&quot;a\\\&quot;b\\nc&quot;</span></code></pre></div></div>
 <div class="item" id="fn-get"><div class="ih"><span class="badge bfn">fn</span><span class="name">get</span><span class="sig">get(jv : <a href="#type-JsonValue">JsonValue</a>, key : String) : Option(<a href="#type-JsonValue">JsonValue</a>)</span><a class="anchor-link" href="#fn-get" title="Link">#</a></div><div class="ib"><p>Retrieve a field from a JSON Object by key. Returns Some(value) if found, or None otherwise. If jv is not an Object, returns None.</p><pre data-try="Json.get(Object([(&quot;x&quot;, Number(1.0))]), &quot;x&quot;) == Some(Number(1.0))
 Json.get(Null, &quot;x&quot;)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Json</span>.get(<span class="tok-ty">Object</span>([(<span class="tok-str">&quot;x&quot;</span>, <span class="tok-ty">Number</span>(<span class="tok-num">1.0</span>))]), <span class="tok-str">&quot;x&quot;</span>) == <span class="tok-ty">Some</span>(<span class="tok-ty">Number</span>(<span class="tok-num">1.0</span>))
 <span class="tok-kw">true</span>
@@ -395,6 +399,14 @@ march&gt; <span class="tok-ty">Json</span>.get_path(jv, [<span class="tok-ty">Js
 march&gt; <span class="tok-kw">let</span> jv = <span class="tok-ty">Json</span>.encode_object([(<span class="tok-str">&quot;items&quot;</span>, <span class="tok-ty">Json</span>.encode_array([<span class="tok-ty">Json</span>.encode_object([(<span class="tok-str">&quot;name&quot;</span>, <span class="tok-ty">Json</span>.encode_string(<span class="tok-str">&quot;pen&quot;</span>))])]))])
 march&gt; <span class="tok-ty">Json</span>.get_path(jv, []) == <span class="tok-ty">Some</span>(jv)
 <span class="tok-kw">true</span></code></pre></div></div>
+<div class="item" id="fn-number_to_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">number_to_string</span><span class="sig">number_to_string(f : Float) : String do number_string(f) end</span><a class="anchor-link" href="#fn-number_to_string" title="Link">#</a></div><div class="ib"><p>The JSON text of a number, as <code>to_string</code> writes it: an integral value without a fraction, and NaN or an infinity, which JSON cannot represent, as <code>null</code>.</p><pre data-try="Json.number_to_string(2.0)
+Json.number_to_string(0.5)
+Json.number_to_string(float_infinity())" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Json</span>.number_to_string(<span class="tok-num">2.0</span>)
+<span class="tok-str">&quot;2&quot;</span>
+march&gt; <span class="tok-ty">Json</span>.number_to_string(<span class="tok-num">0.5</span>)
+<span class="tok-str">&quot;0.5&quot;</span>
+march&gt; <span class="tok-ty">Json</span>.number_to_string(float_infinity())
+<span class="tok-str">&quot;null&quot;</span></code></pre></div></div>
 <div class="item" id="fn-parse"><div class="ih"><span class="badge bfn">fn</span><span class="name">parse</span><span class="sig">parse(s)</span><a class="anchor-link" href="#fn-parse" title="Link">#</a></div><div class="ib"><p>Parse a JSON string into a JsonValue. Returns Ok(value) on success, Err(message) on parse error.  A control character (below U+0020) written raw inside a string is an error; it must be escaped.</p><pre data-try="Json.parse(&quot;null&quot;)
 Json.parse(&quot;42&quot;) == Ok(Number(42.0))
 Json.parse(&quot;[1, 2, 3]&quot;) == Ok(Array([Number(1.0), Number(2.0), Number(3.0)]))
@@ -416,7 +428,7 @@ march&gt; <span class="tok-ty">Json</span>.to_string(<span class="tok-ty">Bool</
 march&gt; <span class="tok-ty">Json</span>.to_string(<span class="tok-ty">Number</span>(<span class="tok-num">3.14</span>))
 <span class="tok-str">&quot;3.14&quot;</span>
 march&gt; <span class="tok-ty">Json</span>.to_string(<span class="tok-ty">Str</span>(<span class="tok-str">&quot;hi&quot;</span>))
-<span class="tok-str">&quot;\&quot;hi\&quot;&quot;</span></code></pre></div></div><style>
+<span class="tok-str">&quot;\&quot;hi\&quot;&quot;</span></code></pre><p>NaN and the infinities have no JSON spelling and are written as <code>null</code>.</p></div></div><style>
 /* Try it */
 .try-btn{position:absolute;top:8px;right:70px;background:var(--card);color:var(--acc);border:1px solid var(--bdr);border-radius:5px;padding:3px 10px;font-size:11px;font-family:-apple-system,sans-serif;cursor:pointer;transition:all .15s;z-index:1}
 .try-btn:hover{color:var(--bright);border-color:var(--acc)}
