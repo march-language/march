@@ -799,6 +799,17 @@ let test_repl_poly_fn_jit () =
   check_jit_session ~what:"generic prompt fn"
     [ "fn idf(x) do x end"; "idf(3)"; "idf(\"a\")" ] [ "= 3"; "= \"a\"" ]
 
+(* specs/progress/2026-11-11-repl-nested-fn-decl-jit-error-hd.md: a fn
+   with a local helper `fn go`, declared at the prompt, failed with "jit
+   error: hd" and later "no compiled body". Fixed with the generic-fn case
+   above (an unannotated `len2` is generic). *)
+let test_repl_nested_local_fn_jit () =
+  check_jit_session ~what:"prompt fn with a local fn"
+    [ "fn len2(xs) do"; "  fn go(ys, acc) do"; "    match ys do";
+      "      Nil -> acc"; "      Cons(_, t) -> go(t, acc + 1)"; "    end";
+      "  end"; "  go(xs, 0)"; "end"; "len2([1, 2, 3])" ]
+    [ "val len2 = <fn>"; "= 3" ]
+
 (* The REPL checks a loaded file's declarations one at a time, where the
    batch driver checks them as one module: a library module that calls one
    checked after it was "Unknown module", and an impl inside a module was
@@ -2238,6 +2249,8 @@ let () =
         Alcotest.test_case "use Foo.{f} at the prompt (JIT)" `Quick test_repl_use_names_jit;
         Alcotest.test_case "use Foo.* at the prompt (JIT)" `Quick test_repl_use_all_jit;
         Alcotest.test_case "a generic fn at the prompt (JIT)" `Quick test_repl_poly_fn_jit;
+        Alcotest.test_case "a prompt fn with a local fn (JIT)" `Quick
+          test_repl_nested_local_fn_jit;
       Alcotest.test_case "a loaded file's modules load in dependency order, impls too (interpreter)"
         `Quick test_repl_preload_order_and_impls_interp;
       Alcotest.test_case "stdlib-only builtins rejected (interpreter)" `Quick

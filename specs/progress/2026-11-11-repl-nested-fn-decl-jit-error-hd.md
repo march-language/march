@@ -30,3 +30,14 @@ Update 2026-11-17 (ocap p4 Task 7): the message is now `jit error: no compiled b
 A polymorphic fn declared at the prompt hits the same path (no instantiated body); before the
 fix, on the ocap p4 branch, `run_decl` bound a lifted Authority-policy lambda to the name and the
 first call crashed (SIGSEGV).
+
+## Fixed (verified 2026-12-13)
+
+Already fixed on main by 015208f ("JIT runs prompt use imports and generic fns",
+specs/progress/2026-12-12-repl-jit-prompt-use-and-generic-fns.md): the unannotated `len2` is
+generic, and a generic fn declared at the prompt now keeps its declaration and is compiled at
+the types each later line uses. The repro prints `val len2 = <fn>` then `= 3`; an annotated
+`len3(xs : List(Int)) : Int` with the same local `go` works too.
+
+This commit adds the missing regression test: `test/test_jit.ml` "a prompt fn with a local fn
+(JIT)". It passes; it was not run against a compiler from before 015208f.
