@@ -87,3 +87,8 @@ Actual (interpreted / compiled): row 2 is `20,2`; ties come out `d,c,b,a`; `List
 Source: `from_rows`, `apply_sort`, `window`, `compare_values` in `stdlib/dataframe.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+**Update 2026-12-12:** the `sort_by` part is fixed: `apply_sort` sorts with `List.sort_by`, whose merge now keeps ties
+in input order for a strict comparator too (see specs/progress/2026-11-11-sort-no-stable-default.md). The tags in the
+second repro come out `z,a,b,c,d`. `from_rows` by position, negative `Lag`/`Lead` and mixed-type `compare_values`
+are still open.

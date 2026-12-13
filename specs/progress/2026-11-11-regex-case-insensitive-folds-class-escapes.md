@@ -25,3 +25,9 @@ Expected: `insensitive=false`, `insensitive=true`, `insensitive=false`, `insensi
 Actual (interpreted / compiled): `insensitive=true`, `insensitive=false`, `insensitive=true`, `insensitive=true` / same
 
 Source: `fold_case` in stdlib/regex.march.
+
+## Fixed 2026-12-12
+
+`fold_case` lowercases the pattern through `fold_pattern`, which leaves the two bytes of `\D`, `\W` and `\S` as written and
+folds everything else (other escapes included, so `\Q` still matches `q`). The `matches_opts` doc no longer warns about
+the inversion. Tests: `test/stdlib/test_text_data_fixes.march`, "Regex case_insensitive keeps \D, \W, \S" (the four repro cases and two controls).

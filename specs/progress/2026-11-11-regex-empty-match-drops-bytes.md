@@ -23,3 +23,11 @@ Expected: `-a-b-c-` and `[a, b, c]` (or any result that keeps `a`, `b`, `c`)
 Actual (interpreted / compiled): `----` and `[, , , ]` / same
 
 Source: `replace_all` and `split` (`go`) in stdlib/regex.march.
+
+## Fixed 2026-12-12
+
+`replace_all` and `split` keep two positions: where the next unreplaced segment starts and where to search next. After
+an empty match the segment start stays at the match, so the next byte becomes part of the following segment, and the
+search moves one whole UTF-8 character on (`next_search`), so an empty match never lands between the bytes of one
+character. Results now agree with Python's `re`: `replace_all("x*", "-", "abc")` is `-a-b-c-`, `split("x*", "abc")` is
+`["", "a", "b", "c", ""]`, `replace_all("\\d*", "#", "a1b")` is `#a##b#`. Doctests added. Tests: `test/stdlib/test_text_data_fixes.march`, "Regex empty matches keep the input".

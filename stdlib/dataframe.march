@@ -519,10 +519,12 @@ mod DataFrame do
   in a numeric builder stringifies the earlier values. A Bool after Int or
   Float widens to String; Int/Float after Bool converts the Bools to 1/0.
 
-  Nulls are not preserved once a type is known: a `NullVal` pushed into a
-  typed builder stores the type's default (`0`, `0.0`, `false`; a String
-  builder stores `""`), and nulls seen before the first typed value are
-  backfilled with that default.
+  The builder itself has no null flags: a `NullVal` pushed into a typed
+  builder stores the type's default (`0`, `0.0`, `false`; a String builder
+  stores `""`) as a placeholder, and nulls seen before the first typed
+  value are backfilled with it. The callers (`from_rows_widen`,
+  `values_to_column`) record which rows were null and mark them with
+  `mask_nulls`, so the placeholders never read back as values.
   """
   fn builder_push_widen(b : ColumnBuilder, val : Value) : ColumnBuilder do
     let name = builder_name(b)
@@ -583,6 +585,31 @@ mod DataFrame do
       end
       end
     end
+  end
+
+  doc "Whether `v` is `NullVal`."
+  fn value_is_null(v : Value) : Bool do
+    match v do
+    NullVal -> true
+    _ -> false
+    end
+  end
+
+  doc """
+  Make `col` nullable with `nulls` (one flag per row, in row order) as its
+  null mask, when any flag is set; otherwise return `col` unchanged. A
+  column that is already nullable is returned unchanged.
+  """
+  fn mask_nulls(col : Column, nulls : List(Bool)) : Column do
+    if List.any(nulls, fn b -> b) do
+      match col do
+      IntCol(name, data)   -> NullableIntCol(name, data, typed_array_from_list(nulls))
+      FloatCol(name, data) -> NullableFloatCol(name, data, typed_array_from_list(nulls))
+      StrCol(name, data)   -> NullableStrCol(name, data, typed_array_from_list(nulls))
+      BoolCol(name, data)  -> NullableBoolCol(name, data, typed_array_from_list(nulls))
+      _ -> col
+      end
+    else col end
   end
 
   doc """
@@ -742,10 +769,11 @@ mod DataFrame do
   Like `from_rows` (names from the first row, later rows matched by
   position, `Err` on a field-count mismatch) but with widening type
   inference via `builder_push_widen`: mixed Int/Float columns become Float,
-  anything mixed with a String becomes String. Nulls are NOT preserved: a
-  null in a typed column is stored as `0`, `0.0`, `false` or `""`, and only
-  a column that is null in every row stays null. Used by the CSV/JSON
-  readers, `group_by`, joins, `melt`, `pivot` and `summarize`.
+  anything mixed with a String becomes String. Nulls are preserved: a
+  column with a null in any row becomes the nullable column of its type
+  (`NullableIntCol` and so on), and a column that is null in every row is
+  an all-null `NullableStrCol`. Used by the CSV/JSON readers, `group_by`,
+  joins, `melt`, `pivot` and `summarize`.
   """
   fn from_rows_widen(rows : List(Row)) : Result(DataFrame, String) do
     match rows do
@@ -767,9 +795,11 @@ mod DataFrame do
       match push_first do
       Err(e) -> Err(e)
       Ok(builders_after_first) -> do
-        fn process_rows(remaining : List(Row), builders : List(ColumnBuilder)) : Result(List(Column), String) do
+        -- `masks` holds each column's null flags so far, newest first.
+        fn process_rows(remaining : List(Row), builders : List(ColumnBuilder), masks : List(List(Bool))) : Result(List(Column), String) do
           match remaining do
-          Nil -> Ok(List.map(builders, fn b -> builder_to_column(b)))
+          Nil -> Ok(List.map(List.zip(builders, masks), fn bm ->
+            match bm do (b, m) -> mask_nulls(builder_to_column(b), List.reverse(m)) end))
           Cons(Row(pairs), more) -> do
             let n_cols = List.length(builders)
             let n_vals = List.length(pairs)
@@ -781,12 +811,18 @@ mod DataFrame do
                 match pair do
                 (b, (_, val)) -> builder_push_widen(b, val)
                 end)
-              process_rows(more, new_builders)
+              let new_masks = List.map(List.zip(masks, pairs), fn pair ->
+                match pair do
+                (m, (_, val)) -> Cons(value_is_null(val), m)
+                end)
+              process_rows(more, new_builders, new_masks)
             end
           end
           end
         end
-        match process_rows(rest_rows, builders_after_first) do
+        let first_masks = List.map(first_pairs, fn pair ->
+          match pair do (_, val) -> Cons(value_is_null(val), Nil) end)
+        match process_rows(rest_rows, builders_after_first, first_masks) do
         Err(e) -> Err(e)
         Ok(cols) -> Ok(DataFrame(cols))
         end
@@ -1310,8 +1346,8 @@ mod DataFrame do
   Appends a node that computes a column row by row with a March closure
   over each `Row` and adds it at the END of the frame, replacing (and
   moving) any existing column of that name. The results are typed with
-  widening inference (`builder_push_widen`), so `NullVal` results do not
-  produce a nullable column. Slow path: materializes every row.
+  widening inference (`values_to_column`); `NullVal` results make the
+  column nullable. Slow path: materializes every row.
 
   ## Examples
 
@@ -1369,7 +1405,7 @@ mod DataFrame do
   Keys match with `values_equal`, so an Int key never matches a Float key.
   Output rows follow left-row order; several matches for one left row come
   in reverse right-row order. The result is rebuilt row by row with
-  widening inference, so nulls in nullable columns are not preserved, and
+  widening inference (nulls are kept), and
   a join with no matching rows yields a frame with no columns. `Err` at
   `collect` if a key column is missing on either side.
 
@@ -1969,8 +2005,8 @@ mod DataFrame do
 
   doc """
   Type a list of values as a column named `name` using widening inference
-  (`builder_push_widen`, so nulls become defaults unless every value is
-  null). An empty list gives an empty `StrCol`. Always `Ok`.
+  (`builder_push_widen`); a column with any `NullVal` is nullable, with
+  those rows null. An empty list gives an empty `StrCol`. Always `Ok`.
   """
   fn values_to_column(name : String, values : List(Value)) : Result(Column, String) do
     match values do
@@ -1978,7 +2014,7 @@ mod DataFrame do
     _ -> do
       let builder = List.fold_left(values, NullBuilder(name, 0), fn (b, v) ->
         builder_push_widen(b, v))
-      Ok(builder_to_column(builder))
+      Ok(mask_nulls(builder_to_column(builder), List.map(values, value_is_null)))
       end
     end
   end
@@ -2039,25 +2075,82 @@ mod DataFrame do
     CsvWriteOpts(",", "\"", true)
   end
 
+  -- Scan CSV text into records of cells. Cells are separated by `delim`
+  -- and, when `split_records`, records by `\n` (a `\r` before it is
+  -- trimmed). An unquoted cell is trimmed. A cell whose first non-blank
+  -- character is `"` is quoted: it runs to the matching `"`, may hold the
+  -- delimiter and newlines, and `""` inside it is one `"`; its content is
+  -- not trimmed, and anything between the closing quote and the next
+  -- delimiter is dropped. An unterminated quote runs to the end of input.
+  pfn csv_scan(s : String, delim : String, split_records : Bool) : List(List(String)) do
+    let n = string_byte_length(s)
+    let dl = string_byte_length(delim)
+    fn at_delim(p : Int) : Bool do
+      if dl > 0 && p + dl <= n do string_slice(s, p, dl) == delim else false end
+    end
+    fn at_newline(p : Int) : Bool do
+      if split_records do string_byte_at(s, p) == 10 else false end
+    end
+    fn skip_blank(p : Int) : Int do
+      let b = string_byte_at(s, p)
+      if b == 32 || b == 9 do skip_blank(p + 1) else p end
+    end
+    fn close_quote(p : Int) : Int do
+      if p >= n do n
+      else if string_byte_at(s, p) == 34 do
+        if string_byte_at(s, p + 1) == 34 do close_quote(p + 2) else p end
+      else close_quote(p + 1) end end
+    end
+    fn cell_end(p : Int) : Int do
+      if p >= n || at_delim(p) || at_newline(p) do p else cell_end(p + 1) end
+    end
+    fn field(p : Int, cells : List(String), records : List(List(String))) : List(List(String)) do
+      let q = skip_blank(p)
+      let quoted = q < n && string_byte_at(s, q) == 34
+      let c = if quoted do close_quote(q + 1) else q end
+      let e = if quoted do cell_end(if c + 1 > n do n else c + 1 end) else cell_end(p) end
+      let cell =
+        if quoted do string_replace_all(string_slice(s, q + 1, c - q - 1), "\"\"", "\"")
+        else string_trim(string_slice(s, p, e - p)) end
+      let row = Cons(cell, cells)
+      if e >= n do List.reverse(Cons(List.reverse(row), records))
+      else if at_delim(e) do field(e + dl, row, records)
+      else field(e + 1, Nil, Cons(List.reverse(row), records)) end end
+    end
+    field(0, Nil, Nil)
+  end
+
   doc """
-  Split a CSV line on `delim` and trim whitespace around each cell. Quotes
-  are NOT interpreted: a quoted field containing the delimiter is split,
-  and the quote characters are kept in the cell.
+  Split a CSV line on `delim` and trim whitespace around each cell. A cell
+  in double quotes may contain the delimiter; the quotes are removed and
+  `""` inside them reads as one `"` (the quoting `to_csv_string` writes).
+
+  ## Examples
+
+      march> DataFrame.split_csv_line("1, \"Smith, John\" ,3", ",")
+      ["1", "Smith, John", "3"]
   """
   fn split_csv_line(line : String, delim : String) : List(String) do
-    -- Simple split (no quote handling). Sufficient for unquoted CSV.
-    let raw = string_split(line, delim)
-    List.map(raw, fn cell -> string_trim(cell))
+    if string_contains(line, "\"") do
+      match csv_scan(line, delim, false) do
+      Cons(cells, _) -> cells
+      Nil -> Cons("", Nil)
+      end
+    else
+      -- No quotes: a plain split is the same answer, and faster.
+      List.map(string_split(line, delim), fn cell -> string_trim(cell))
+    end
   end
 
   doc """
   Parse a CSV string into a DataFrame. The first non-blank line is the
-  header; blank lines are skipped. Cells are split on commas and trimmed
-  (no quote handling, see `split_csv_line`), then typed per cell by
-  `parse_cell` and per column with widening (`from_rows_widen`): Int, then
-  Float, then String; `true`/`false` (any of three casings) are Bools.
-  Empty cells are not kept as nulls: they read back as `0`, `0.0`,
-  `false` or `""` unless the whole column is empty.
+  header; blank lines are skipped. Cells are split on commas and trimmed;
+  a cell in double quotes may hold commas, newlines and `""` for a quote,
+  so `from_csv_string` reads back what `to_csv_string` writes. Cells are
+  typed per cell by `parse_cell` and per column with widening
+  (`from_rows_widen`): Int, then Float, then String; `true`/`false` (any
+  of three casings) are Bools. An empty cell is a null: its column becomes
+  nullable and the cell reads back as `NullVal`.
 
   A row with more cells than the header is truncated to the header's
   width; a row with fewer cells is an `Err`. An input with no non-blank
@@ -2070,15 +2163,22 @@ mod DataFrame do
       --     FloatCol "score" [9.5, 7.0]
   """
   fn from_csv_string(s : String) : Result(DataFrame, String) do
-    -- Split by newline, filter blank lines.
-    let lines = List.filter(string_split(s, "\n"), fn line ->
-      !string_is_empty(string_trim(line)))
-    match lines do
+    -- Records of cells; blank lines (one empty unquoted cell) are skipped.
+    let records =
+      if string_contains(s, "\"") do
+        List.filter(csv_scan(s, ",", true), fn r ->
+          match r do
+          Cons(c, Nil) -> !string_is_empty(c)
+          _ -> true
+          end)
+      else
+        List.map(List.filter(string_split(s, "\n"), fn line ->
+          !string_is_empty(string_trim(line))), fn line -> split_csv_line(line, ","))
+      end
+    match records do
     Nil -> Ok(empty())
-    Cons(header_line, data_lines) -> do
-      let col_names = split_csv_line(header_line, ",")
-      let rows = List.map(data_lines, fn line -> do
-        let fields = split_csv_line(line, ",")
+    Cons(col_names, data_records) -> do
+      let rows = List.map(data_records, fn fields -> do
         let pairs = List.zip(col_names, fields)
         Row(List.map(pairs, fn pair ->
           match pair do
@@ -2118,8 +2218,7 @@ mod DataFrame do
   line, then one line per row, joined with `\n` (no trailing newline).
   Values are written with `value_to_string` (nulls as empty cells) and a
   cell containing a comma, a double quote or a newline is quoted with
-  inner quotes doubled. Note that `from_csv_string` does not undo that
-  quoting.
+  inner quotes doubled, which `from_csv_string` reads back.
 
   ## Examples
 
@@ -2195,7 +2294,7 @@ mod DataFrame do
   matched by POSITION (key order), not by key, and must have the same
   number of keys. Integral numbers become Int and others Float (widened
   per column), strings String, booleans Bool; nested arrays/objects are
-  stored as their JSON text. JSON `null`s are not preserved (see
+  stored as their JSON text. JSON `null`s are kept as nulls (see
   `from_rows_widen`). `Err` on invalid JSON, a non-array top level or a
   non-object element; `[]` gives the empty frame.
 
@@ -2898,8 +2997,12 @@ mod DataFrame do
         let right_only_names = List.filter(right_schema, fn name ->
           !List.any(on_cols, fn k -> k == name))
         let left_cols = match left do DataFrame(cs) -> cs end
+        -- A key column takes each row's key from whichever side has the
+        -- row, so a right-only row keeps its key instead of a null.
         let left_result_cols = List.map(left_cols, fn col ->
-          col_from_idx_opts(col, left_idx_opts))
+          if List.any(on_cols, fn k -> k == col_name(col)) do
+            outer_key_col(col, right, all_pairs, left_idx_opts)
+          else col_from_idx_opts(col, left_idx_opts) end)
         let right_cols = match right do DataFrame(cs) -> cs end
         let right_result_cols = List.filter_map(right_cols, fn col ->
           if List.any(right_only_names, fn n -> n == col_name(col)) do
@@ -2909,6 +3012,26 @@ mod DataFrame do
       end
       end
     end
+    end
+  end
+
+  -- The key column `col` of an outer join's result: per (left, right) row
+  -- pair, the left row's key, or the right row's key for a right-only row.
+  pfn outer_key_col(col : Column, right : DataFrame, pairs : List((Option(Int), Option(Int))), left_idx_opts : List(Option(Int))) : Column do
+    match (get_column(right, col_name(col)), pairs) do
+    (Ok(rcol), Cons(_, _)) -> do
+      let vals = List.map(pairs, fn p ->
+        match p do
+        (Some(i), _) -> col_value_at(col, i)
+        (None, Some(j)) -> col_value_at(rcol, j)
+        (None, None) -> NullVal
+        end)
+      match values_to_column(col_name(col), vals) do
+      Ok(c) -> c
+      Err(_) -> col_from_idx_opts(col, left_idx_opts)
+      end
+    end
+    _ -> col_from_idx_opts(col, left_idx_opts)
     end
   end
 

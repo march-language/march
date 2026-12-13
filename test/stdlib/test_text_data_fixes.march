@@ -1,0 +1,185 @@
+-- Regex, sorting, Base64 and DataFrame results that were wrong without any
+-- error. One describe per todo closed by the 2026-12-12 text/data batch.
+
+mod TestTextDataFixes do
+
+  -- Test.assert_eq is (expected, actual); these read better actual-first.
+  pfn check_eq(actual, expected, msg) do Test.assert_eq(expected, actual, msg) end
+
+  pfn key(p) do
+    match p do
+    (k, _) -> k
+    end
+  end
+
+  pfn ci() do { case_insensitive: true, multiline: false } end
+
+  -- Keys 0..4 from a small LCG, each tagged with its input index.
+  pfn tagged(n : Int, seed : Int) : List((Int, Int)) do
+    fn go(i : Int, s : Int, acc : List((Int, Int))) : List((Int, Int)) do
+      if i >= n do List.reverse(acc)
+      else do
+        let s2 = (s * 1103515245 + 12345) % 2147483648
+        go(i + 1, s2, Cons(((s2 / 65536) % 5, i), acc))
+      end
+      end
+    end
+    go(0, seed, Nil)
+  end
+
+  -- Sorted by key, and equal keys in input (tag) order.
+  pfn stable_sorted(xs : List((Int, Int))) : Bool do
+    match xs do
+    Cons((k1, i1), Cons((k2, i2), rest)) ->
+      if k1 < k2 || (k1 == k2 && i1 < i2) do stable_sorted(Cons((k2, i2), rest)) else false end
+    _ -> true
+    end
+  end
+
+  pfn all_stable(sort : List((Int, Int)) -> List((Int, Int))) : Bool do
+    List.all([2, 3, 5, 8, 9, 16, 20, 63, 64, 100, 300], fn n ->
+      List.all([1, 2, 3, 4, 5], fn seed -> stable_sorted(sort(tagged(n, seed)))))
+  end
+
+  pfn by_key_le() do fn a -> fn b -> key(a) <= key(b) end
+  pfn by_key_lt() do fn a -> fn b -> key(a) < key(b) end
+
+  pfn csv(r : Result(DataFrame.DataFrame, String)) : String do
+    match r do
+    Ok(df) -> DataFrame.to_csv_string(df)
+    Err(e) -> "Err: " ++ e
+    end
+  end
+
+  pfn cell(r : Result(DataFrame.DataFrame, String), col : String, i : Int) : String do
+    match r do
+    Ok(df) -> to_string(DataFrame.col_value_at_by_name(df, col, i))
+    Err(e) -> "Err: " ++ e
+    end
+  end
+
+  describe "Regex case_insensitive keeps \\D, \\W, \\S" do
+    test "negated class escapes mean the same with and without the flag" do
+      check_eq(Regex.matches_opts("^\\D$", "5", ci()), false, "\\D vs 5")
+      check_eq(Regex.matches_opts("^\\D$", "a", ci()), true, "\\D vs a")
+      check_eq(Regex.matches_opts("^\\W$", "a", ci()), false, "\\W vs a")
+      check_eq(Regex.matches_opts("^\\S$", " ", ci()), false, "\\S vs space")
+    end
+    test "letters, escaped or not, still fold" do
+      check_eq(Regex.matches_opts("^ABC\\d$", "abc1", ci()), true, "plain letters")
+      check_eq(Regex.matches_opts("^\\Q$", "q", ci()), true, "escaped letter")
+    end
+  end
+
+  describe "Regex empty matches keep the input" do
+    test "replace_all inserts at every empty match" do
+      check_eq(Regex.replace_all("x*", "-", "abc"), "-a-b-c-", "x*")
+      check_eq(Regex.replace_all("\\d*", "#", "a1b"), "#a##b#", "\\d*")
+      check_eq(Regex.replace_all("x*", "-", "aé"), "-a-é-", "multi-byte character is not split")
+    end
+    test "split keeps every character" do
+      check_eq(Regex.split("x*", "abc"), ["", "a", "b", "c", ""], "x*")
+      check_eq(Regex.split(",", "a,b,"), ["a", "b", ""], "non-empty pattern unchanged")
+    end
+  end
+
+  describe "Regex `$` is an anchor only at the end" do
+    test "a mid-pattern `$` is an invalid pattern, not a truncation" do
+      check_eq(Regex.matches("a$b", "a"), false, "a$b vs a")
+      check_eq(Regex.matches("a$b", "a$b"), false, "a$b vs a$b")
+      check_eq(Regex.find("a$bcd", "xa"), None, "find")
+      check_eq(Regex.matches("^\\d+$garbage(", "42"), false, "garbage tail")
+    end
+    test "a final `$` and an escaped `\\$` still work" do
+      check_eq(Regex.matches("^a$", "a"), true, "end anchor")
+      check_eq(Regex.matches("a\\$b", "a$b"), true, "literal dollar")
+    end
+  end
+
+  describe "Sort stability" do
+    test "Enum.sort_by is stable with <= and with <" do
+      check_eq(all_stable(fn xs -> Enum.sort_by(xs, by_key_le())), true, "<=")
+      check_eq(all_stable(fn xs -> Enum.sort_by(xs, by_key_lt())), true, "<")
+    end
+    test "Sort.timsort_by and Sort.mergesort_by are stable with <= and with <" do
+      check_eq(all_stable(fn xs -> Sort.timsort_by(xs, by_key_le())), true, "timsort <=")
+      check_eq(all_stable(fn xs -> Sort.timsort_by(xs, by_key_lt())), true, "timsort <")
+      check_eq(all_stable(fn xs -> Sort.mergesort_by(xs, by_key_lt())), true, "mergesort <")
+      check_eq(all_stable(fn xs -> Sort.insertion_sort_by(xs, by_key_le())), true, "insertion <=")
+    end
+    test "List.sort_by is stable with <" do
+      check_eq(all_stable(fn xs -> List.sort_by(xs, fn (a, b) -> key(a) < key(b))), true, "<")
+    end
+    test "the todo's example" do
+      let xs = [(1, "a"), (0, "b"), (1, "c"), (0, "d"), (1, "e")]
+      check_eq(Enum.sort_by(xs, fn a -> fn b -> key(a) <= key(b)),
+               [(0, "b"), (0, "d"), (1, "a"), (1, "c"), (1, "e")], "Enum.sort_by")
+    end
+  end
+
+  describe "Bytes.decode_base64 rejects data after padding" do
+    test "a padded group must be the last" do
+      check_eq(Result.is_err(Bytes.decode_base64("TQ==TWFu")), true, "valid group after padding")
+      check_eq(Result.is_err(Bytes.decode_base64("TQ==!!!!")), true, "garbage after padding")
+      check_eq(Result.is_err(Bytes.decode_base64("TWE=TWFu")), true, "one-pad group first")
+    end
+    test "a padded final group still decodes" do
+      check_eq(Result.map(Bytes.decode_base64("TWFuTQ=="), Bytes.to_string), Ok("ManM"), "TWFuTQ==")
+      check_eq(Result.map(Bytes.decode_base64("TWE="), Bytes.to_string), Ok("Ma"), "TWE=")
+    end
+  end
+
+  describe "DataFrame CSV quoting" do
+    test "split_csv_line keeps a quoted delimiter in its cell" do
+      check_eq(DataFrame.split_csv_line("1,\"Smith, John\",3", ","), ["1", "Smith, John", "3"], "cells")
+      check_eq(DataFrame.split_csv_line("1;\"a \"\"q\"\"\";3", ";"), ["1", "a \"q\"", "3"], "doubled quote")
+    end
+    test "from_csv_string reads what to_csv_string writes" do
+      let df = DataFrame.from_rows([
+        DataFrame.Row([("name", DataFrame.StrVal("Smith, \"J\"\nJohn")), ("n", DataFrame.IntVal(3))]),
+        DataFrame.Row([("name", DataFrame.StrVal("x")), ("n", DataFrame.IntVal(4))])
+      ])
+      let back = DataFrame.from_csv_string(csv(df))
+      check_eq(cell(back, "name", 0), "StrVal(\"Smith, \\\"J\\\"\\nJohn\")", "quoted cell")
+      check_eq(cell(back, "n", 0), "IntVal(3)", "column after it")
+      check_eq(cell(back, "name", 1), "StrVal(\"x\")", "next row")
+    end
+  end
+
+  describe "DataFrame nulls" do
+    test "an empty CSV cell reads back as a null, not 0" do
+      let r = DataFrame.from_csv_string("id,score\n1,5\n2,\n3,7")
+      check_eq(cell(r, "score", 1), "NullVal", "empty cell")
+      check_eq(cell(r, "score", 0), "IntVal(5)", "other rows keep their values")
+      check_eq(csv(r), "id,score\n1,5\n2,\n3,7", "round trip")
+    end
+  end
+
+  describe "DataFrame.outer_join keys" do
+    test "a right-only row keeps its key" do
+      let l = DataFrame.from_csv_string("k,lv\n1,10\n2,20")
+      let r = DataFrame.from_csv_string("k,rv\n2,200\n3,300")
+      match (l, r) do
+      (Ok(ld), Ok(rd)) -> do
+        let j = DataFrame.collect(DataFrame.outer_join(DataFrame.lazy(ld), rd, ["k"]))
+        check_eq(csv(j), "k,lv,rv\n1,10,\n2,20,200\n3,,300", "joined")
+        check_eq(cell(j, "k", 2), "IntVal(3)", "right-only key")
+      end
+      _ -> check_eq("setup failed", "", "setup")
+      end
+    end
+  end
+
+  describe "DataFrame.sort_by stability" do
+    test "tied rows keep their input order" do
+      let r = DataFrame.from_csv_string("k,tag\n1,a\n1,b\n1,c\n0,z\n1,d")
+      match r do
+      Ok(df) ->
+        check_eq(csv(DataFrame.collect(DataFrame.sort_by(DataFrame.lazy(df), [("k", DataFrame.Asc)]))),
+                 "k,tag\n0,z\n1,a\n1,b\n1,c\n1,d", "sorted")
+      Err(e) -> check_eq(e, "", "setup")
+      end
+    end
+  end
+
+end

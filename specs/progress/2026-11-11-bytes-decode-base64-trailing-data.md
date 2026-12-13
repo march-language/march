@@ -23,3 +23,9 @@ Actual (interpreted / compiled): interpreted and compiled agree: `Ok(M)` and `Ok
 Source: `decode_base64_go` in `stdlib/bytes.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed 2026-12-12
+
+A group with `=` padding is accepted only as the last group; one followed by more input is
+`Err("invalid base64: padding before the last group")`. Doc string and a doctest updated. Callers in the stdlib
+(`node_cert.march`) decode single PEM bodies, which end in their padded group. Tests: `test/stdlib/test_text_data_fixes.march`, "Bytes.decode_base64 rejects data after padding".
