@@ -272,6 +272,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A refined protocol payload is now checked.** With `Client -> Server : {Int | _ > 0}`
+  in a protocol, `Chan.send(c, 0)` is a refinement violation, like passing 0 to a function
+  that needs a positive `Int`; a value received with `Chan.recv` carries the refinement as a
+  fact. The same holds for `MPST.send` / `MPST.recv`. Before, the payload's refinement
+  obliged nobody and `cap verified` accepted the send.
+
 - **`Enum.sort_by`, `Sort.sort`, `List.sort_by` and `DataFrame.sort_by` are stable.** Equal
   elements keep their input order whether the comparator is `<` or `<=`. Before, which ties
   were reordered depended on the list's length and the comparator. `Sort.sort` no longer uses

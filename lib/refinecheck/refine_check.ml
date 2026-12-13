@@ -400,6 +400,60 @@ let receiver_type_of (a : A.expr) : string option =
                 | None -> n)
         | _ -> None))
 
+(* The refined payload type of a session channel's current step, as a
+   surface type: [`Send] for a channel at a send (`Client -> Server :
+   {Int | _ > 0}`, seen by the client), [`Recv] at a receive.  Read from the
+   type the typechecker recorded for [ch]; its projection keeps the payload's
+   refinement ([TRefine]).  [None] when no type was recorded, the channel is
+   at another step, or the payload is unrefined or has a base this cannot
+   spell back as a surface type. *)
+let chan_payload_ty (dir : [ `Send | `Recv ]) (ch : A.expr) (sp : A.span) : A.ty option =
+  let module T = March_typecheck.Typecheck in
+  let nm txt = { A.txt; span = sp } in
+  let rec aty (t : T.ty) : A.ty option =
+    match t with
+    | T.TVar { contents = T.Link t } -> aty t
+    | T.TCon (n, args) ->
+      let args' = List.filter_map aty args in
+      if List.length args' = List.length args then Some (A.TyCon (nm n, args')) else None
+    | T.TRefine (base, b, pred) ->
+      Option.map (fun base -> A.TyRefine (base, (if b = "_" then None else Some (nm b)), pred)) (aty base)
+    | _ -> None
+  in
+  match !call_type_map with
+  | None -> None
+  | Some tm ->
+    (match Hashtbl.find_opt tm (T.span_of_expr ch) with
+     | None -> None
+     | Some t ->
+       let chan = match T.repr t with T.TLin (_, t) -> T.repr t | t -> t in
+       (match chan with
+        | T.TChan r ->
+          (match dir, T.unfold_srec !r with
+           | `Send, (T.SSend ((T.TRefine _ as payload), _) | T.SMSend (_, (T.TRefine _ as payload), _))
+           | `Recv, (T.SRecv ((T.TRefine _ as payload), _) | T.SMRecv (_, (T.TRefine _ as payload), _)) ->
+             aty payload
+           | _ -> None)
+        | _ -> None))
+
+(* The signature a `Chan.send(ch, v)` (or `MPST.send(ep, Role, v)`) is
+   checked against when the channel's current step declares a refined
+   payload: a call whose LAST parameter is that payload type, so [check_call]
+   obliges [v] exactly as it obliges a function argument (the session twin of
+   an actor message's refined parameter, obliged where the message is
+   built).  [arity] is the call's argument count. *)
+let chan_send_sig ~(callee : string) ~(arity : int) (ch : A.expr) (sp : A.span) : fn_sig option =
+  match chan_payload_ty `Send ch sp with
+  | None -> None
+  | Some pty ->
+    let nm txt = { A.txt; span = sp } in
+    let p name ty = { A.param_name = nm name; param_ty = ty; param_lin = A.Unrestricted } in
+    let lead = List.init (arity - 1) (fun k -> p (Printf.sprintf "$arg%d" k) None) in
+    let fd = Refine_scope.local_fn_def (nm callee)
+        (lead @ [ p "$payload" (Some pty) ]) None (A.ETuple ([], sp)) sp in
+    let sg = Refine_scope.sig_of_fn fd in
+    if sg.refined = [] then None else Some sg
+
 (* An unresolved call whose bare name is an `impl` method: pick the impl for
    the first argument's type and check its contract; when that cannot be
    decided (no type recorded, a type variable, no or several impls for it)
@@ -5471,6 +5525,14 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
      | None -> ());
     let resolved = resolve_call_arity ctx defs fname (List.length args) in
     let callee =
+      match fname, args with
+      (* A send on a session channel whose current step declares a refined
+         payload: the payload is obliged like a call argument
+         ([chan_send_sig]). *)
+      | ("Chan.send", [ ch; _ ] | "MPST.send", [ ch; _; _ ])
+        when chan_send_sig ~callee:fname ~arity:(List.length args) ch sp <> None ->
+        chan_send_sig ~callee:fname ~arity:(List.length args) ch sp
+      | _ ->
       match resolved with Some (Some sg) -> Some sg | _ -> List.assoc_opt fname cb
     in
     (match callee with
@@ -5884,6 +5946,17 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
                       a contradiction that proves anything. *)
                    | Some (`Scalar ((_, q, _) as r)) when not (self_mentioning b.A.bind_pat q) ->
                      (n.A.txt, r) :: sc'
+                   | _ -> sc')
+                (* `let (v, c2) = Chan.recv(c)` (or `MPST.recv(ep, Role)`) at a step with a refined
+                   payload: `v` has that refinement (the sender was obliged
+                   to establish it at its `Chan.send`). *)
+                | A.PatTuple (A.PatVar v :: _, _),
+                  A.EApp (A.EVar { A.txt = "Chan.recv"; _ }, [ ch ], sp)
+                | A.PatTuple (A.PatVar v :: _, _),
+                  A.EApp (A.EVar { A.txt = "MPST.recv"; _ }, [ ch; _ ], sp) ->
+                  (match Refine_scope.refined_param_ty (chan_payload_ty `Recv ch sp) with
+                   | Some ((_, q, _) as r) when not (self_mentioning b.A.bind_pat q) ->
+                     (v.A.txt, r) :: sc'
                    | _ -> sc')
                 | _ -> sc')
              | _ -> sc

@@ -429,6 +429,40 @@ fn counted(ys : List(Int)) : Int do
 end
 ```
 
+### Refined session payloads
+
+A protocol step may refine its payload. The sender is obliged at the send, like a
+call argument, and the receiver gets the refinement as a fact about the value it
+binds. This holds for `Chan.send` / `Chan.recv` and for `MPST.send` / `MPST.recv`.
+It is the session twin of an actor message's refined parameter, which is obliged
+where the message is built.
+
+```march
+type Client = Client
+type Server = Server
+
+protocol Ping do
+  Client -> Server : {Int | _ > 0}
+end
+
+fn need_pos(k : {Int | _ > 0}) : Int do k end
+
+fn client(c : Chan(Client, Ping)) : Unit do
+  Chan.close(Chan.send(c, 0))      -- violation: `0 > 0` is never true
+end
+
+fn server(c : Chan(Server, Ping)) : Int do
+  let (v, c2) = Chan.recv(c)
+  Chan.close(c2)
+  need_pos(v)                      -- proved: the protocol promises `v > 0`
+end
+```
+
+The state comes from the channel's type, step by step, so a refinement on a later
+step is checked at the send that reaches it. Nothing checks a payload at run time:
+a peer outside the checked program is trusted (run-time monitors are a separate
+item, `specs/todos/2026-11-06-protocol-runtime-monitors.md`).
+
 ---
 
 ## How Checking Works: Definite Failure

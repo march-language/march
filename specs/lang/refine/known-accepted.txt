@@ -3,4 +3,3 @@
 # fails when a listed fixture starts being rejected (remove its line, lower
 # KNOWN_ACCEPTED_MAX in check_refine.sh) and when the list grows past that
 # ceiling. Each line has an open todo, named in the fixture's header.
-a03_session_payload.march

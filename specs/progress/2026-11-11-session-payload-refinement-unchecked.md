@@ -34,3 +34,31 @@ the checker, record a skip. The runtime half (a receiver that does not trust its
 Pinned as wrongly accepted by `specs/lang/refine/reject/a03_session_payload.march`, listed in
 `specs/lang/refine/known-accepted.txt`. Done when that fixture is reported violated and its
 line is removed.
+
+## Fixed (2026-12-13)
+
+The channel's state is read from the type the typechecker recorded for the channel
+expression, not tracked by the refinement checker itself. The typechecker's projection
+keeps a refined payload as `TRefine`, and each `Chan.send` / `Chan.recv` records the
+continuation state on its result, so every channel expression already carries the step it
+is at.
+
+- `Refine_check.chan_payload_ty` reads that type (`TChan` at `SSend` / `SRecv`, or the
+  multiparty `SMSend` / `SMRecv`) and spells a refined payload back as a surface type.
+- At `Chan.send(c, v)` and `MPST.send(ep, Role, v)`, `chan_send_sig` builds a signature
+  whose last parameter is that payload type, and the ordinary call check obliges `v`. A
+  payload the checker cannot bound is a skip with the usual reason, so `cap verified`
+  rejects it.
+- `let (v, c2) = Chan.recv(c)` (and `MPST.recv(ep, Role)`) adds `v`'s refinement to the
+  scope of refined locals.
+
+Where no type was recorded, or the payload is unrefined, nothing changes: no obligation,
+no fact. Nothing is checked at run time (that is
+`specs/todos/2026-11-06-protocol-runtime-monitors.md`).
+
+Tests: group `session-payload` in `test/test_refinecheck.ml` (8 cases: proved sends, a
+violated first and later step, an unconstrained payload, an unrefined protocol, the
+receive fact and its control, multiparty). The corpus fixture moved from
+`a03_session_payload` to `s10_session_payload`; `known-accepted.txt` is now empty and
+`KNOWN_ACCEPTED_MAX=0`. Reference: "Refined session payloads" in
+`specs/lang/refinement-types.md`.

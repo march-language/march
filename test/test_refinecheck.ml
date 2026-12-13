@@ -29682,6 +29682,75 @@ let gap_list_length_post_suite =
         in
         not_all_proved "f" (gap_at "f" (gap_run src))) ]
 
+(* A protocol step's refined payload type (specs/progress/2026-11-11-
+   session-payload-refinement-unchecked.md): `Chan.send` / `MPST.send` is
+   obliged like a call whose last parameter is the payload type, and the
+   value `Chan.recv` / `MPST.recv` binds carries the refinement as a fact.
+   The channel's state is the type the typechecker recorded for it. *)
+let session_payload_suite =
+  let m body =
+    "mod SP do\n  type Client = Client\n  type Server = Server\n  type Logger = Logger\n\
+     \  protocol Two do\n    Client -> Server : {Int | _ > 0}\n    Server -> Client : String\n\
+     \    Client -> Server : {Int | _ >= 10}\n  end\n\
+     \  protocol Plain do\n    Client -> Server : Int\n  end\n\
+     \  protocol Relay do\n    Client -> Server : {Int | _ > 0}\n    Server -> Logger : Int\n\
+     \    Logger -> Client : Int\n  end\n\
+     \  fn need_pos(k : {Int | _ > 0}) : Int do k end\n" ^ body ^ "end\n"
+  in
+  let client ?(first = "k") ?(second = "k * 4") () =
+    m (Printf.sprintf
+         "  fn client(c : Chan(Client, Two), k : {Int | _ > 3}) : Unit do\n\
+          \    let c2 = Chan.send(c, %s)\n    let (_s, c3) = Chan.recv(c2)\n\
+          \    let c4 = Chan.send(c3, %s)\n    Chan.close(c4)\n  end\n" first second)
+  in
+  let sends obs = gap_at "Chan.send" obs in
+  [ gated "sends that meet each step's payload are proved" (fun () ->
+        Alcotest.check gap_ps "Chan.send" [ ("proved", ""); ("proved", "") ] (sends (gap_run (client ()))));
+    gated "REJECT: the first step's payload" (fun () ->
+        Alcotest.check gap_ps "Chan.send" [ ("violated", ""); ("proved", "") ]
+          (sends (gap_run (client ~first:"0" ()))));
+    gated "REJECT: a later step's payload, read from the channel's state there" (fun () ->
+        Alcotest.check gap_ps "Chan.send" [ ("proved", ""); ("violated", "") ]
+          (sends (gap_run (client ~second:"9" ()))));
+    gated "an unconstrained payload is not proved" (fun () ->
+        let src =
+          m "  fn c(c : Chan(Client, Two), n : Int) : Unit do\n    let c2 = Chan.send(c, n)\n\
+             \    let (_s, c3) = Chan.recv(c2)\n    Chan.close(Chan.send(c3, 10))\n  end\n"
+        in
+        let vs = sends (gap_run src) in
+        Alcotest.(check bool) "the first send is not proved" false (List.nth vs 0 = ("proved", "")));
+    gated "control: an unrefined payload files nothing" (fun () ->
+        let src = m "  fn c(c : Chan(Client, Plain), n : Int) : Unit do\n    Chan.close(Chan.send(c, n))\n  end\n" in
+        Alcotest.check gap_ps "Chan.send" [] (sends (gap_run src)));
+    gated "a received payload carries its refinement" (fun () ->
+        let src =
+          m "  fn s(c : Chan(Server, Two)) : Int do\n    let (v, c2) = Chan.recv(c)\n\
+             \    let c3 = Chan.send(c2, \"x\")\n    let (_w, c4) = Chan.recv(c3)\n    Chan.close(c4)\n\
+             \    need_pos(v)\n  end\n"
+        in
+        Alcotest.check gap_ps "need_pos" gap_proved (gap_at "need_pos" (gap_run src)));
+    gated "control: an unrefined received payload gives nothing" (fun () ->
+        let src =
+          m "  fn s(c : Chan(Server, Plain)) : Int do\n    let (v, c2) = Chan.recv(c)\n\
+             \    Chan.close(c2)\n    need_pos(v)\n  end\n"
+        in
+        gap_not_proved "need_pos" (gap_at "need_pos" (gap_run src)));
+    gated "multiparty: MPST.send is obliged and MPST.recv gives the fact" (fun () ->
+        let src payload =
+          m (Printf.sprintf
+               "  fn r() : Int do\n    let (cc, lc, sc) = MPST.new(Relay)\n\
+                \    let cc2 = MPST.send(cc, Server, %s)\n    let (m1, sc2) = MPST.recv(sc, Client)\n\
+                \    let k = need_pos(m1)\n    let sc3 = MPST.send(sc2, Logger, m1)\n\
+                \    let (m2, lc2) = MPST.recv(lc, Server)\n    let lc3 = MPST.send(lc2, Client, m2)\n\
+                \    let (m3, cc3) = MPST.recv(cc2, Logger)\n\
+                \    MPST.close(cc3)\n    MPST.close(sc3)\n    MPST.close(lc3)\n    k + m3\n  end\n" payload)
+        in
+        let ok = gap_run (src "5") in
+        Alcotest.check gap_ps "MPST.send" gap_proved (gap_at "MPST.send" ok);
+        Alcotest.check gap_ps "need_pos" gap_proved (gap_at "need_pos" ok);
+        Alcotest.check gap_ps "MPST.send (bad)" [ ("violated", "") ] (gap_at "MPST.send" (gap_run (src "0")))) ]
+
+
 (* ── C1's let form (specs/progress/2026-10-26-refine-post-let-bound-call-tail.md) ──
    `let r = a(x)` ahead of a return tail binds `r` to a fresh value carrying
    `a`'s PROVED (or `@[assume]`d) return, so a tail `r`, `r + 1`, … uses it.
@@ -31755,6 +31824,7 @@ let () =
       ("gap-list-length-arg", gap_list_length_arg_suite);
       ("gap-list-length-param", gap_list_length_param_suite);
       ("gap-list-length-post", gap_list_length_post_suite);
+      ("session-payload", session_payload_suite);
       ("hashmap-filter", hashmap_filter_suite);
       ("map-flow", map_flow_suite);
       ("p1-record", p1_record_suite);
