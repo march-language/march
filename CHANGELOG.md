@@ -272,6 +272,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **The REPL reports a missing interface impl on the input that needs it.** `{a: 1} == {a: 1}` printed `= true`. The interpreter REPL then failed the next input with that error, and the native REPL never reported it. Both now print the error for the `==` line.
 - **A record that refers to itself now works beside another type of the same name.** In
   `mod T do type Node = { next : Option(Node), v : Int } end` with a different `Node` in the
   enclosing module, `n.next`'s value lost its fields there ("This record does not have a

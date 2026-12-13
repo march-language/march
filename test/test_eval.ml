@@ -1413,6 +1413,24 @@ let test_repl_error_recovery_type () =
     in
     Alcotest.fail ("unexpected: " ^ String.concat "; " (List.map describe results))
 
+(** A missing impl is reported on the input that needs it. [{a: 1} == {a: 1}]
+    needs [Eq] of an anonymous record, which no impl provides. The REPL used
+    to leave the constraint queued: the interpreter REPL reported it on the
+    NEXT input (so [let w = 5] failed and [w] was unbound), and the native
+    REPL never reported it. *)
+let test_repl_missing_impl_reported_on_its_own_input () =
+  let describe = function
+    | `DeclOk -> "DeclOk"
+    | `TypeError t -> "TypeError(" ^ t ^ ")"
+    | `Ok (v, t) -> "Ok(" ^ v ^ ", " ^ t ^ ")"
+    | `RuntimeError m -> "RuntimeError(" ^ m ^ ")"
+    | `ParseError -> "ParseError"
+  in
+  match repl_eval_exprs ["{a: 1} == {a: 1}"; "let w = 5"; "w"; "1 == 1"] with
+  | [`TypeError _; `DeclOk; `Ok ("5", "Int"); `Ok ("true", "Bool")] -> ()
+  | results ->
+    Alcotest.fail ("unexpected: " ^ String.concat "; " (List.map describe results))
+
 (** Error recovery: runtime error leaves env intact *)
 let test_repl_error_recovery_runtime () =
   match repl_eval_exprs ["let x = 42"; "1 / 0"; "x"] with
@@ -1463,7 +1481,7 @@ let test_repl_inspect_type_and_value () =
     let e' = March_desugar.Desugar.desugar_expr e in
     let input_ctx = March_errors.Errors.create () in
     let input_tc  = { !tc_env with errors = input_ctx } in
-    let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+    let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
     let ty_str    = March_typecheck.Typecheck.pp_ty
       (March_typecheck.Typecheck.repr inferred) in
     let v = March_eval.Eval.eval_expr !env e' in
@@ -6331,6 +6349,7 @@ let eval_suites =
         [
           Alcotest.test_case "error recovery: type"    `Quick test_repl_error_recovery_type;
           Alcotest.test_case "error recovery: runtime" `Quick test_repl_error_recovery_runtime;
+          Alcotest.test_case "missing impl reported on its own input" `Quick test_repl_missing_impl_reported_on_its_own_input;
           Alcotest.test_case "v magic var"             `Quick test_repl_v_magic_var;
           Alcotest.test_case "pretty: list"            `Quick test_repl_pretty_list;
           Alcotest.test_case "pretty: list truncation" `Quick test_repl_pretty_list_truncation;

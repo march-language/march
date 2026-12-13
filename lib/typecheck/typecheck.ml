@@ -7988,6 +7988,19 @@ let discharge_constraints env span =
     ) !(env.pending_constraints);
   env.pending_constraints := []
 
+(** Type one REPL expression and check the interface constraints it left
+    pending ([x == y] needs [Eq] of the operand type), so a missing impl is
+    reported on this input. [infer_expr] alone only queues them, and the
+    queue is shared by every later input: the interpreter REPL used to report
+    the error on the NEXT input (which then failed), and the native REPL
+    never reported it. A constraint still on a type variable stays
+    unchecked, as at a top-level [let]. *)
+let infer_repl_expr env (e : Ast.expr) : ty =
+  env.pending_constraints := [];
+  let t = infer_expr env e in
+  discharge_constraints env (span_of_expr e);
+  t
+
 (** Structural equality after repr — works for concrete types; may give
     false-positive wrong-type hints when two distinct unresolved TVars
     happen not to be linked yet (acceptable in actor handler context). *)

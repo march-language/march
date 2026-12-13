@@ -33,11 +33,9 @@ Items 1 (the `==` part), 3, 4, 5 and 6 were fixed 2026-11-18:
 6. ~~A panic ends the session~~: fixed 2026-11-18. scripts/check-stdlib-doctests.py
    still skips `** panic` examples; it could feed them now.
 
-Also seen while fixing these: the interpreter REPL (`MARCH_REPL_INTERP=1`) reports a
-deferred interface error on the input AFTER the one that caused it. Before the stdlib
-impls were registered, `Some(1) == Some(1)` printed `= true` and the next input,
-`let v = 5`, failed with "`Option(Int)` does not implement interface `Eq`". `{a: 1} ==
-{a: 1}` still shows it.
+~~Also seen while fixing these: the interpreter REPL (`MARCH_REPL_INTERP=1`) reports a
+deferred interface error on the input AFTER the one that caused it.~~ Fixed 2026-12-13:
+`specs/progress/2026-12-13-repl-missing-impl-reported-late.md`.
 
 Filed separately: `Err(:atom)` as a bare result segfaults the REPL (session task
 "Fix native REPL segfault on Err(:atom) value"); NativeArray i32 values print as
