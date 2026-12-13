@@ -1,4 +1,4 @@
-`[P2]` `HttpClient` follows 307 and 308 redirects with a body-less GET (2026-11-11)
+`[P2]` DONE 2026-12-12. `HttpClient` follows 307 and 308 redirects with a body-less GET (2026-11-11)
 
 `handle_redirects` re-issues every redirect as `GET` with an empty body, whatever the status. RFC 9110 says 307 and 308 must keep the method and body, so a redirected POST or PUT silently becomes a GET and the caller gets a 200. The doc string states this behaviour. (Compiled programs never follow a redirect at all, for a different reason: see todo-http-compiled-response-parse-status-and-headers.md.)
 
@@ -108,3 +108,15 @@ while True:
     with lock: st["conns"] += 1
     threading.Thread(target=serve, args=(c,), daemon=True).start()
 ```
+
+## Fixed (2026-12-12)
+
+`handle_redirects_scoped` keeps the request's method and body when the redirect status is
+307 or 308, for both an absolute and a relative `Location`; 301, 302 and 303 are still
+followed with a body-less GET. Because the redirected request keeps its method, a
+`methods(...)` capability scope now sees the real method of a 307/308 hop.
+Regression: `test/native/http_redirect_keeps_method.march` (compiled), an in-process server
+that logs each request: before the fix every redirect reached `/echo` as `GET bodylen=0`,
+after it POST and PUT arrive with `bodylen=5` while 302/303 stay GET. (Run interpreted,
+the fixture hangs in `Socket.accept_timeout` inside `Task.async`; it is compiled-only like
+the other `test/native` fixtures.)

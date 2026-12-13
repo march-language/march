@@ -630,6 +630,11 @@ typedef struct march_proc {
      * to a deque, the global runq or the pin queue, so it never migrates.
      * While queued there it is linked through `next`, like the global runq. */
     struct march_sched_host   *host;
+    /* Nonzero while this green thread is inside march_logger_dispatch's
+     * appender calls: its println / print_stderr lines go to the log buffer
+     * (march_runtime.c, "Log output buffer") instead of one write(2) each.
+     * march_panic clears it, so an appender that panics cannot leave it set. */
+    int                        log_depth;
 } march_proc;
 
 /* Bump a single-writer counter: relaxed load + store, the same instructions

@@ -1,0 +1,15 @@
+POST -> 307: 200 POST bodylen=5
+POST -> 308: 200 POST bodylen=5
+PUT  -> 307: 200 PUT bodylen=5
+POST -> 302: 200 GET bodylen=0
+POST -> 303: 200 GET bodylen=0
+server saw: POST /r307 bodylen=5
+server saw: POST /echo bodylen=5
+server saw: POST /r308 bodylen=5
+server saw: POST /echo bodylen=5
+server saw: PUT /r307 bodylen=5
+server saw: PUT /echo bodylen=5
+server saw: POST /r302 bodylen=5
+server saw: GET /echo bodylen=0
+server saw: POST /r303 bodylen=5
+server saw: GET /echo bodylen=0

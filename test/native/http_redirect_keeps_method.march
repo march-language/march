@@ -1,0 +1,146 @@
+-- `HttpClient` follows a 307 or 308 redirect with the original method and
+-- body (RFC 9110 15.4.8, 15.4.9). It used to re-issue every redirect as a
+-- body-less GET, so a redirected POST or PUT reached its target as
+-- `GET bodylen=0` and the caller saw a 200. 301, 302 and 303 are still
+-- followed with a body-less GET.
+--
+-- The server here answers one request per connection (`HttpTransport.request`
+-- sends `Connection: close`): `/rNNN` answers status NNN with
+-- `Location: /echo`, `/echo` answers `<METHOD> bodylen=<n>`. It logs every
+-- request it sees.
+-- (specs/progress/2026-11-11-http-client-redirect-307-308-become-get.md)
+mod HttpRedirectKeepsMethod do
+  needs IO
+  needs IO.Console
+  needs IO.NetConnect
+  needs IO.NetListen
+  needs IO.Spawn
+
+  -- Read until the end of the headers, then the Content-Length body. Both
+  -- stop on EOF, an error or a 5 s timeout, which no measure expresses.
+  @[diverges] pfn read_head(s : Socket, acc : String) : String do
+    match string_index_of(acc, "\r\n\r\n") do
+      Some(_) -> acc
+      None ->
+        match Socket.recv_timeout(s, 4096, 5000) do
+          Ok(d) -> if string_is_empty(d) do acc else read_head(s, acc ++ d) end
+          Err(_) -> acc
+        end
+    end
+  end
+
+  @[diverges] pfn read_body(s : Socket, have : Int, want : Int) : Int do
+    if have >= want do have
+    else
+      match Socket.recv_timeout(s, 4096, 5000) do
+        Ok(d) ->
+          if string_is_empty(d) do have
+          else read_body(s, have + string_byte_length(d), want)
+          end
+        Err(_) -> have
+      end
+    end
+  end
+
+  pfn content_length(head : String) : Int do
+    let lower = string_to_lowercase(head)
+    match string_index_of(lower, "content-length:") do
+      None -> 0
+      Some(i) ->
+        let from = i + 15
+        let tail = string_slice(lower, from, string_byte_length(lower) - from)
+        let line = match string_index_of(tail, "\r\n") do
+          Some(j) -> string_slice(tail, 0, j)
+          None -> tail
+        end
+        match string_to_int(string_trim(line)) do
+          Some(n) -> n
+          None -> 0
+        end
+    end
+  end
+
+  pfn answer(s : Socket, status : String, extra : String, body : String) : () do
+    let _ = Socket.write(s, "HTTP/1.1 " ++ status ++ "\r\nContent-Length: "
+      ++ int_to_string(string_byte_length(body)) ++ "\r\n" ++ extra
+      ++ "Connection: close\r\n\r\n" ++ body)
+    ()
+  end
+
+  -- Serve one request on `s` and return its log line.
+  pfn serve_one(s : Socket) : String do
+    let raw = read_head(s, "")
+    let head_end = match string_index_of(raw, "\r\n\r\n") do
+      Some(i) -> i
+      None -> string_byte_length(raw)
+    end
+    let head = string_slice(raw, 0, head_end)
+    let already = string_byte_length(raw) - head_end - 4
+    let n = read_body(s, if already < 0 do 0 else already end, content_length(head))
+    let request_line = match string_index_of(head, "\r\n") do
+      Some(i) -> string_slice(head, 0, i)
+      None -> head
+    end
+    let (meth, path) = match string_split(request_line, " ") do
+      Cons(m, Cons(p, _)) -> (m, p)
+      _ -> ("?", "?")
+    end
+    let what = meth ++ " bodylen=" ++ int_to_string(n)
+    if path == "/echo" do answer(s, "200 OK", "", what)
+    else if string_starts_with(path, "/r") do
+      let code = string_slice(path, 2, string_byte_length(path) - 2)
+      answer(s, code ++ " Redirect", "Location: /echo\r\n", "")
+    else answer(s, "404 Not Found", "", "nope")
+    end end
+    let _ = Socket.close(s)
+    meth ++ " " ++ path ++ " bodylen=" ++ int_to_string(n)
+  end
+
+  -- Serve `left` connections (or stop when none arrives for 5 s).
+  pfn serve(l, left : Int, log : List(String)) : List(String) do
+    if left <= 0 do List.reverse(log)
+    else
+      match Socket.accept_timeout(l, 5000) do
+        Ok(s) -> serve(l, left - 1, Cons(serve_one(s), log))
+        Err(_) -> List.reverse(log)
+      end
+    end
+  end
+
+  pfn show(r) : String do
+    match r do
+      Ok(resp) -> int_to_string(Http.response_status_code(resp)) ++ " " ++ to_string(Http.response_body(resp))
+      Err(e) -> "Err " ++ to_string(e)
+    end
+  end
+
+  fn main() needs IO do
+    match Socket.listen(0) do
+      Ok(Ok(l)) ->
+        let port = match Socket.local_port(l) do
+          Ok(p) -> p
+          Err(_) -> panic("local_port")
+        end
+        -- five redirected requests, two connections each
+        let t = match Task.async(fn -> serve(l, 10, Nil)) do
+          Ok(t) -> t
+          Err(_) -> panic("spawn")
+        end
+        let base = "http://127.0.0.1:" ++ int_to_string(port)
+        let client = HttpClient.with_redirects(HttpClient.new_client(), 3)
+        println("POST -> 307: " ++ show(HttpClient.post(client, base ++ "/r307", "hello")))
+        println("POST -> 308: " ++ show(HttpClient.post(client, base ++ "/r308", "hello")))
+        println("PUT  -> 307: " ++ show(HttpClient.put_request(client, base ++ "/r307", "hello")))
+        println("POST -> 302: " ++ show(HttpClient.post(client, base ++ "/r302", "hello")))
+        println("POST -> 303: " ++ show(HttpClient.post(client, base ++ "/r303", "hello")))
+        let log = match Task.await(t) do
+          Ok(log) -> List.map(log, fn line -> "server saw: " ++ line)
+          Err(_) -> ["server task failed"]
+        end
+        println(string_join(log, "\n"))
+        let _ = Socket.close_listener(l)
+        ()
+      _ -> panic("listen")
+    end
+  end
+end

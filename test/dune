@@ -3566,6 +3566,43 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/h_sigil_dps.expected native_h_sigil_dps.out)))
 
+; ── Html_dps: a String hole built by concatenation is written piece by
+; piece (literals escaped at compile time, int_to_string(n) as the Int).
+; Both builds must print the same text: the pass on, and the pass off.
+(rule
+ (targets native_h_sigil_concat_fusion native_h_sigil_concat_fusion.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/h_sigil_concat_fusion.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 -o native_h_sigil_concat_fusion
+        native/h_sigil_concat_fusion.march)
+   (with-stdout-to native_h_sigil_concat_fusion.out
+        (system "./native_h_sigil_concat_fusion")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/h_sigil_concat_fusion.expected native_h_sigil_concat_fusion.out)))
+
+(rule
+ (targets native_h_sigil_concat_fusion_off native_h_sigil_concat_fusion_off.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/h_sigil_concat_fusion.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --opt 2 --disable-pass html-dps
+        -o native_h_sigil_concat_fusion_off native/h_sigil_concat_fusion.march)
+   (with-stdout-to native_h_sigil_concat_fusion_off.out
+        (system "./native_h_sigil_concat_fusion_off")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/h_sigil_concat_fusion.expected native_h_sigil_concat_fusion_off.out)))
+
 ; ── A CSRF token injected into a ~H form (an injected fragment, code -2 of
 ; march_html_render) is a String. It was typed by span, where the type_map
 ; holds the template's IOList, so the token was linked in as an IOList node
@@ -5806,6 +5843,54 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
        native/logger_appenders_parity.stderr.expected)
  (action (diff native/logger_appenders_parity.stderr.expected
                native_logger_appenders_parity_interp.err)))
+
+; Log lines are buffered compiled (march_runtime.c, "Log output buffer"):
+; they must still come out in program order with println / IO.warn, on both
+; fds and past the buffer cap.  Both backends, one stdout and one stderr golden.
+(rule
+ (targets native_logger_buffered_order
+          native_logger_buffered_order.out
+          native_logger_buffered_order.err
+          native_logger_buffered_order_interp.out
+          native_logger_buffered_order_interp.err)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../runtime)
+       (file native/logger_buffered_order.march)
+       (source_tree ../stdlib))
+ (action
+  (setenv MARCH_RUNTIME_DIR ../runtime
+   (progn
+    (with-stdout-to native_logger_buffered_order_interp.out
+     (with-stderr-to native_logger_buffered_order_interp.err
+      (run %{exe:../bin/main.exe} native/logger_buffered_order.march)))
+    (run %{exe:../bin/main.exe} --compile -o native_logger_buffered_order
+         native/logger_buffered_order.march)
+    (with-stdout-to native_logger_buffered_order.out
+     (system "./native_logger_buffered_order 2> native_logger_buffered_order.err"))))))
+
+(rule
+ (alias runtest)
+ (deps native_logger_buffered_order.out native/logger_buffered_order.expected)
+ (action (diff native/logger_buffered_order.expected native_logger_buffered_order.out)))
+
+(rule
+ (alias runtest)
+ (deps native_logger_buffered_order_interp.out native/logger_buffered_order.expected)
+ (action (diff native/logger_buffered_order.expected
+               native_logger_buffered_order_interp.out)))
+
+(rule
+ (alias runtest)
+ (deps native_logger_buffered_order.err native/logger_buffered_order.stderr.expected)
+ (action (diff native/logger_buffered_order.stderr.expected
+               native_logger_buffered_order.err)))
+
+(rule
+ (alias runtest)
+ (deps native_logger_buffered_order_interp.err
+       native/logger_buffered_order.stderr.expected)
+ (action (diff native/logger_buffered_order.stderr.expected
+               native_logger_buffered_order_interp.err)))
 
 ; dns_resolve returned different lists interpreted and compiled (IPv4 with a
 ; duplicate per socket type vs IPv4+IPv6, deduplicated).  One contract now:
@@ -10416,6 +10501,25 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/tcp_client_nodelay.expected native_tcp_client_nodelay.out)))
+
+; ── HttpClient follows a 307/308 redirect with the original method and body;
+; 301/302/303 are still followed with a body-less GET ──
+(rule
+ (targets native_http_redirect_keeps_method native_http_redirect_keeps_method.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/http_redirect_keeps_method.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_http_redirect_keeps_method
+        native/http_redirect_keeps_method.march)
+   (with-stdout-to native_http_redirect_keeps_method.out
+        (system "./native_http_redirect_keeps_method")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/http_redirect_keeps_method.expected native_http_redirect_keeps_method.out)))
 
 ; ── tcp_connect resolves a hostname from green threads; the resolver helper
 ; thread is created on the scheduler's native stack, not the green one ──
