@@ -313,6 +313,15 @@ type actor_inst = {
       returned — the compiled runtime's behaviour, where a self-stop marks
       draining and the receive loop does the rest. The deadline is absolute
       Unix ms; [None] inside means no deadline. *)
+  mutable ai_blocked : bool;
+  (** The handler for the message at the FRONT of the mailbox called
+      `receive()` on an empty mailbox and was abandoned; the scheduler put
+      that message back and retries the handler from its start.  It retries
+      only once a message has arrived behind it: retrying on every pass
+      re-ran the handler's effects before the receive (a `send`) forever, so
+      the scheduler never went idle
+      (specs/progress/2026-11-24-interp-send-then-nested-receive-stop-hangs.md).
+      Cleared when a handler returns. *)
   mutable ai_supervisor : int option;        (** pid of supervising actor, if any *)
   mutable ai_restart_count : (float * int) list; (** (timestamp, count) restart history *)
   (* Phase 3: epoch-based capability tracking *)
@@ -1105,7 +1114,7 @@ let spawn_child_actor ?(crashed_pid : int option = None) ?(init_args : value lis
       ai_state = child_init_state; ai_alive = true;
       ai_terminal_reason = Normal;
       ai_monitors = []; ai_mailbox = Queue.create ();
-      ai_draining = false; ai_self_stop = None;
+      ai_draining = false; ai_self_stop = None; ai_blocked = false;
       ai_supervisor = Some supervisor_pid;
       ai_restart_count = []; ai_epoch = inherited_epoch;
       ai_resources = [];
@@ -1609,7 +1618,12 @@ and stop_actor (pid : int) (timeout_ms : int) : bool =
       true
     end else begin
       if timeout_ms <> 0 then drain ();
-      if not (past_deadline ()) then run_on_stop pid inst deadline;
+      (* A handler still blocked in `receive()` is abandoned by the stop, as
+         the compiled runtime's stop trap abandons it, and on_stop does not
+         run: the state that handler would have returned does not exist
+         (specs/lang/actors.md, "on_stop";
+         specs/progress/2026-11-24-on-stop-after-stop-in-nested-receive-diverges.md). *)
+      if not (past_deadline ()) && not inst.ai_blocked then run_on_stop pid inst deadline;
       crash_actor_with_reason pid "stopped" Normal;
       true
     end

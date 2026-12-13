@@ -433,6 +433,67 @@ git log is authoritative for exact commits.
   connection was not its control connection, or its second was not the same node's data
   connection, the acceptor returned `Err` but kept one or two authenticated sockets open for
   the life of the process. Test: `test/native/cluster_accept_split_mismatch_closes.march`.
+- **A nested module's record no longer replaces the enclosing module's record of the same
+  name.** After `mod B do type Info = { s : String } end`, a bare `Info` in the enclosing
+  module meant B's record for the rest of that module, so its own `Info` values failed
+  with "expected `Info` but got `Info`". The enclosing module's `Info` keeps its name;
+  B's is `B.Info`.
+
+- **`on_stop` no longer runs in the interpreter when the stop interrupts a handler
+  blocked in `receive()`**, matching compiled code, which never ran it there. Such a
+  handler is abandoned where it stands and the actor dies Normal without `on_stop`: the
+  state that handler would have returned does not exist. Documented as rule 6 of
+  `on_stop` in the actors chapter.
+
+- **The interpreter no longer hangs when an actor handler sends and then blocks in
+  `receive()`.** It retried a handler blocked in `receive()` from its start on every
+  scheduler pass, so the `send` before the `receive()` ran again each time and the
+  scheduler never went idle: `Actor.stop` on such an actor, and any later `Actor.call`,
+  never finished. A blocked handler is now retried only once a new message has arrived,
+  and the program prints what the compiled one prints.
+
+- **A self-recursive function that hands itself a field of a value it owns now runs in
+  constant space.** In `let (a2, _) = step(a)` followed by `go(n - 1, a2)`, `go`'s
+  parameter was inferred borrowed, so `go` had to release the tuple after its recursive
+  call: the call left tail position and every frame kept its tuple and array alive
+  (168 MB for 10,000 steps of a 2,000-element `NativeFloatArr`; 4.5 MB now). Such a
+  parameter is now owned, so the tuple is released before the call, which stays a tail
+  call. A value derived from the function's own borrowed parameters (a list walk's tail)
+  keeps the parameter borrowed, and the benchmarks' code is unchanged. Compiled code only.
+
+- **`hash` works on `--target js`.** `hash` on an `Int`, `Float`, `String` or `Bool` had
+  no JavaScript implementation, so any program using `Hamt` or another `Hash`-keyed
+  structure failed to build for the browser. The JS target now runs the native algorithms
+  exactly and folds the 62-bit result into its exact Int range (bits 53 and up XORed into
+  the low 53). Native and interpreted hashes are unchanged; a JS hash equals them only
+  below 2^53, which matters only if a hash is stored or sent between engines.
+
+- **The `char_*` builtins read the first byte of their argument on every engine.** The
+  interpreter used to stop with "expected single-char string" on an argument that was
+  not exactly one byte (`"é"`, `"12"`, `""`) where compiled code answered, and
+  `--target js` used code points and Unicode classes, so `char_to_int("é")` was 233
+  there and 195 natively. Now `char_to_int("é")` is 195, `char_is_digit("12")` is true,
+  `""` is in no class (`char_to_int("")` is 0, the case maps return `""`), and form feed
+  and vertical tab count as whitespace, everywhere. On `--target js`, `char_is_alpha`,
+  `char_is_uppercase`, `char_is_lowercase`, `char_to_uppercase` and `char_to_lowercase`
+  now exist, and `char_from_int(n)` builds the byte `n & 0xFF` as the other engines do
+  (it built the code point `n`, so Msgpack and HTTP percent-decoding read bytes above
+  127 differently there).
+
+- **`Bytes.from_list` with a value outside 0..255 now panics the same way on every
+  engine.** It used to raise `byte_to_char: 256 out of range` when interpreted, keep the
+  low 8 bits when compiled, and write several bytes per bad value on `--target js`. Its
+  parameter is now `List({Int | _ >= 0 && _ <= 255})`, so a value the refinement checker
+  can see is out of range (a literal `300`) is a compile error, and anything else out of
+  range panics with `Bytes.from_list: N is not a byte (0..255)`. It is a contracted
+  panic: `cap no_panic` code may call it where the range is proved.
+
+- **A deploy client that hangs up mid-reply no longer kills the node.** The hot-reload
+  server wrote its answers without guarding SIGPIPE, so a client that closed its
+  connection with a request still queued (a probe that timed out, say) ended the whole
+  process silently. Its writes now fail with `EPIPE` instead (`MSG_NOSIGNAL` on Linux,
+  `SO_NOSIGPIPE` on macOS), as the HTTP, shell and observe listeners' already did.
+
 - **forge stops when a dependency's grants can't be read.** If a dependency's own
   `forge.toml` could not be parsed, the grants it makes to its dependencies were dropped
   without a word, and its calls into them ran unlimited. That is now an error naming the

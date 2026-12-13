@@ -733,6 +733,12 @@ OTP's `terminate/2`:
    child spec's `shutdown` budget) covers the drain and `on_stop` together; if
    `on_stop` has not finished when it runs out, the actor is killed there. A stop
    whose deadline has already passed after the drain skips `on_stop` entirely.
+6. **It does not run when the stop interrupts a handler blocked in `receive()`.**
+   A handler waiting in a nested `receive()` when the actor is stopped is abandoned
+   where it stands, and the actor dies Normal without `on_stop`: the state that
+   handler would have returned does not exist, and the state it started from may
+   already have been taken apart by it. Write a handler that must clean up after a
+   stop so that it does not block in `receive()`, or do the cleanup before blocking.
 
 Both backends implement the same rules, and each is pinned compiled and interpreted by
 `test/native/actor_on_stop*.march`. Limits to know:

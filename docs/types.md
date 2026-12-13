@@ -210,6 +210,13 @@ from the 63-bit rules instead of wrapping:
   only the low 32 that JS's own `&`, `|` and `>>` see.
 - **`int_max_value()` and `int_min_value()` do not compile** for the JS
   target: ±2^62 has no exact JS number.
+- **`hash` is folded.** `hash` on an `Int`, `Float`, `String` or `Bool` runs
+  the native algorithm exactly (in `BigInt`), giving a 62-bit value that is
+  not a JS-target `Int`; the JS target then XORs bits 53 and up into the low
+  53 bits and keeps those, a value in [0, 2^53 - 1]. A hash below 2^53 is the
+  native one; any other differs. Within one JS program hashing is consistent,
+  so `Hamt` and every `Hash`-keyed structure work, but a hash stored or sent
+  by a JS program does not match the one a native program computes.
 
 Code that must agree with native builds keeps its `Int` values within
 ±(2^53 - 1) (stdlib `Random` uses a 32-bit core for this reason), or builds

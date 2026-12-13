@@ -1411,7 +1411,18 @@ let test_mutual_tco_self_tco_unaffected () =
     branch to mutual_loop, and every return of the combined function drains
     the list -- when the recursion's frames would have run the release.  So
     the group is flattened again, and the release is neither run early, nor
-    skipped, nor stranded in the dead continuation block. *)
+    skipped, nor stranded in the dead continuation block.
+
+    CHANGED 2026-12-12 (specs/progress/2026-12-01-borrowed-projection-defeats-tail-call.md):
+    there is no longer a release to defer.  Borrow inference now makes a
+    parameter OWNED when an in-SCC call hands it a value that is not derived
+    from a borrowed parameter (lib/tir/borrow.ml, loop_carried_flips), so
+    [consume_loop]'s [s] is owned, [prefix] is handed over rather than
+    released after the call, and the back edge carries no pending drop.  The
+    test now pins that: the group still flattens, nothing is pushed onto the
+    pending-drop list, and [s] is released inside the loop.  The no-leak
+    property itself is pinned by test/native/mutual_tco_forwarded_arg.march's
+    live-allocation check. *)
 let test_mutual_tco_borrowed_arg_decref_on_live_path () =
   let ir = emit_mutual_tco_ir {|mod Test do
   needs IO.Console
@@ -1440,41 +1451,28 @@ let test_mutual_tco_borrowed_arg_decref_on_live_path () =
     let stop = Str.search_forward (Str.regexp "\n}") ir start in
     String.sub ir start (stop - start)
   in
-  let push_re =
-    Str.regexp "call ptr @march_tco_defer_push(ptr [^,]*, ptr @march_decrc_local, ptr "
-  in
-  let push_at =
-    match Str.search_forward push_re mutco_ir 0 with
-    | i -> Some i
-    | exception Not_found -> None
-  in
   Alcotest.(check bool)
-    "mutual-tco borrowed-arg: `prefix`'s release is deferred onto the pending-drop list"
-    true (push_at <> None);
-  (match push_at with
-   | None -> ()
-   | Some p ->
-     (* Live path: no block label between the push and the back edge. *)
-     let q = Str.search_forward (Str.regexp_string "br label %mutual_loop") mutco_ir p in
-     let between = String.sub mutco_ir p (q - p) in
-     let has_label =
-       match Str.search_forward (Str.regexp "\n[A-Za-z_.$0-9]+:") between 0 with
-       | _ -> true
-       | exception Not_found -> false
-     in
-     Alcotest.(check bool)
-       "mutual-tco borrowed-arg: the push runs on the live back-edge path, not in a dead block"
-       false has_label);
+    "mutual-tco borrowed-arg: the back edge is emitted"
+    true (ir_contains mutco_ir "br label %mutual_loop");
   Alcotest.(check bool)
-    "mutual-tco borrowed-arg: the combined function drains the list before returning"
-    true (ir_contains mutco_ir "call void @march_tco_defer_drain(")
+    "mutual-tco borrowed-arg: `prefix` is handed over owned, so nothing is deferred"
+    false (ir_contains mutco_ir "call ptr @march_tco_defer_push(");
+  Alcotest.(check bool)
+    "mutual-tco borrowed-arg: the combined function releases a string inside the loop"
+    true (ir_contains mutco_ir "decrc")
 
 (** Self-TCO counterpart of the deferred release above (2026-09-26): the
     shape of test/native/tco_fresh_arg_decrc.march, where each iteration
     hands a FRESH owned string to the function's own borrowed parameter.
     eafbd71a stopped running its post-call release on the back edge (a
     use-after-free) by skipping it, so one string leaked per iteration.  The
-    back edge now defers it and the return drains it. *)
+    back edge now defers it and the return drains it.
+
+    CHANGED 2026-12-12: borrow inference now makes [s] OWNED, because the
+    self call hands it a value not derived from a borrowed parameter
+    (lib/tir/borrow.ml, loop_carried_flips).  The string is handed over, not
+    released after the call, so there is nothing to defer; [s] is released
+    in the loop body once String.split has read it. *)
 let test_tco_self_fresh_arg_release_deferred () =
   let ir = emit_tco_opt_ir {|mod Test do
   needs IO.Console
@@ -1494,10 +1492,15 @@ let test_tco_self_fresh_arg_release_deferred () =
   in
   Alcotest.(check bool) "self-tco fresh arg: str_to_int is a TCO loop" true
     (ir_contains fn_ir "br label %tco_loop");
-  Alcotest.(check bool) "self-tco fresh arg: the forwarded string's release is deferred" true
+  Alcotest.(check bool) "self-tco fresh arg: the forwarded string is handed over owned, so nothing is deferred" false
     (ir_contains fn_ir "call ptr @march_tco_defer_push(");
-  Alcotest.(check bool) "self-tco fresh arg: the return drains the pending-drop list" true
-    (ir_contains fn_ir "call void @march_tco_defer_drain(")
+  (* [s] is owned now: each iteration releases it right after String.split
+     reads it, on the live path, before the back edge. *)
+  let split_at = Str.search_forward (Str.regexp_string "@march_string_split(") fn_ir 0 in
+  let back_at = Str.search_forward (Str.regexp_string "br label %tco_loop") fn_ir split_at in
+  let between = String.sub fn_ir split_at (back_at - split_at) in
+  Alcotest.(check bool) "self-tco fresh arg: s is released after String.split, before the back edge" true
+    (ir_contains between "decrc")
 
 (** Companion to B7 above, written while the filter refused B7's shape (it
     now refuses only a forwarded-argument INCREMENT, which Perceus does not
@@ -16146,6 +16149,167 @@ let test_compiled_int_overflow_parity () =
                [true, true]"
     ()
 
+(** Run [src] on the interpreter, as a compiled binary and under node
+    (`--target js`), each run's stdout and stderr followed by "EXIT:<code>".
+    The compiled run is [None] when clang is absent and the JS run [None]
+    when node is (each a counted skip, printed). *)
+let three_engine_outputs ~name src =
+  let (project_root, main_exe, src_path, tmp) = write_march_source ~name src in
+  let interp = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1; echo EXIT:$?"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src_path)) in
+  let bin = Filename.concat tmp (name ^ "bin") in
+  let compiled =
+    match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+            ~main_exe ~bin ~src:src_path () with
+    | None -> None
+    | Some bin -> Some (read_cmd_output (Printf.sprintf "%s 2>&1; echo EXIT:$?" (Filename.quote bin))) in
+  let js =
+    if Sys.command "command -v node >/dev/null 2>&1" <> 0 then begin
+      print_endline ("  SKIP: node not on PATH (" ^ name ^ ")"); None
+    end else begin
+      let mjs = Filename.concat tmp (name ^ ".mjs") in
+      let (crc, cout) = run_capture (Printf.sprintf "cd %s && %s --target js -o %s %s 2>&1"
+          (Filename.quote project_root) (Filename.quote main_exe)
+          (Filename.quote mjs) (Filename.quote src_path)) in
+      if crc <> 0 then Alcotest.failf "%s: --target js compile failed (rc=%d):\n%s" name crc cout;
+      let (_, js_out) = run_capture (Printf.sprintf "node %s 2>&1; echo EXIT:$?" (Filename.quote mjs)) in
+      Some (String.trim js_out)
+    end in
+  (interp, compiled, js)
+
+(** Check [ok] on each engine's output from [three_engine_outputs]. *)
+let check_three_engines ~name ~what ok (interp, compiled, js) =
+  List.iter (fun (engine, out) ->
+      match out with
+      | None -> ()
+      | Some out ->
+        Alcotest.(check bool) (Printf.sprintf "%s: %s %s (got: %s)" name engine what out)
+          true (ok out))
+    [ ("interpreter", Some interp); ("compiled", compiled); ("JS", js) ]
+
+(** `Bytes.from_list` with an element outside 0..255 panics with one message
+    naming it on every engine
+    (specs/progress/2026-11-11-bytes-from-list-out-of-range.md).  It used to
+    raise `byte_to_char: 256 out of range` interpreted, keep the low 8 bits
+    compiled (`[0, 1, 255, 255, 65, 232]`) and, on JS, encode each bad value
+    as a multi-byte code point.  The values come out of `List.map`, which the
+    refinement checker cannot bound, so the run-time check is what fires; a
+    literal `256` is a compile error (the second program). *)
+let test_bytes_from_list_out_of_range_panics () =
+  let outs = three_engine_outputs ~name:"march_bytes_from_list_range"
+      "mod A do\n\
+      \  needs IO.Console\n\
+      \  fn main() needs IO.Console do\n\
+      \    println(to_string(Bytes.to_list(Bytes.from_list([0, 65, 255]))))\n\
+      \    let xs = List.map([1, 2, 3, -1], fn x -> x * 100)\n\
+      \    println(to_string(Bytes.to_list(Bytes.from_list(xs))))\n\
+      \    println(\"after\")\n\
+      \  end\n\
+       end\n" in
+  check_three_engines ~name:"Bytes.from_list range" ~what:"panics naming Bytes.from_list"
+    (fun out ->
+       ir_contains out "[0, 65, 255]"
+       && ir_contains out "Bytes.from_list: 300 is not a byte (0..255)"
+       && not (ir_contains out "after") && ir_contains out "EXIT:1")
+    outs;
+  let (project_root, main_exe, src_path, _) = write_march_source ~name:"march_bytes_from_list_literal"
+      "mod A do\n\
+      \  needs IO.Console\n\
+      \  fn main() needs IO.Console do\n\
+      \    println(to_string(Bytes.to_list(Bytes.from_list([256, 65]))))\n\
+      \  end\n\
+       end\n" in
+  let interp = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1; echo EXIT:$?"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src_path)) in
+  Alcotest.(check bool) ("a literal 256 is rejected before it runs (got: " ^ interp ^ ")") true
+    (ir_contains interp "refinement_violated" && ir_contains interp "EXIT:1")
+
+(** The char_* readers look at the first byte of their argument on every
+    engine (owner decision 2026-11-23,
+    specs/progress/2026-11-11-char-builtins-multibyte-backend-divergence.md):
+    "é" is 195, "12" is a digit, "" is in no class and maps to 0 / "", and
+    whitespace includes \\f (12) and \\v (11).  The interpreter used to stop
+    on anything but exactly one byte, the JS runtime used code points and
+    Unicode classes and had no char_is_alpha / _uppercase / _lowercase /
+    char_to_uppercase / _lowercase at all, and JS char_from_int built a code
+    point (233 -> "é") where the others build the byte.  Columns: alpha,
+    digit, alnum, whitespace, upper, lower; char_to_int; the bytes of
+    char_to_uppercase and char_to_lowercase. *)
+let test_char_builtins_first_byte () =
+  let expected =
+    "tftfft 97 [65] [97]\n\
+     tftftf 90 [90] [122]\n\
+     fttfff 53 [53] [53]\n\
+     ffftff 32 [32] [32]\n\
+     ffffff 195 [195] [195]\n\
+     fttfff 49 [49] [49]\n\
+     tftfft 97 [65] [97]\n\
+     tftftf 65 [65] [97]\n\
+     ffffff 0 [] []\n\
+     ffftff 9 [9] [9]\n\
+     ffffff 95 [95] [95]\n\
+     ffftff 12 [12] [12]\n\
+     ffftff 11 [11] [11]\n\
+     ffffff 200 [200] [200]\n\
+     [233, 65]\n\
+     EXIT:0" in
+  let outs = three_engine_outputs ~name:"march_char_first_byte" "mod A do
+  needs IO.Console
+  pfn b(x : Bool) : String do if x do \"t\" else \"f\" end end
+  pfn row(s : String) : String do
+    b(char_is_alpha(s)) ++ b(char_is_digit(s)) ++ b(char_is_alphanumeric(s))
+      ++ b(char_is_whitespace(s)) ++ b(char_is_uppercase(s)) ++ b(char_is_lowercase(s))
+      ++ \" \" ++ int_to_string(char_to_int(s))
+      ++ \" \"
+      ++ to_string(Bytes.to_list(Bytes.from_string(char_to_uppercase(s))))
+      ++ \" \" ++ to_string(Bytes.to_list(Bytes.from_string(char_to_lowercase(s))))
+  end
+  fn main() needs IO.Console do
+    List.each([\"a\", \"Z\", \"5\", \" \", \"é\", \"12\", \"ab\", \"Ab\", \"\", \"\\t\", \"_\",
+               string_from_chars([byte_to_char(12)]), string_from_chars([byte_to_char(11)]),
+               string_from_chars([byte_to_char(200)])],
+      fn s -> println(row(s)))
+    println(to_string(Bytes.to_list(Bytes.from_string(char_from_int(233) ++ char_from_int(256 + 65)))))
+  end
+end
+" in
+  check_three_engines ~name:"char_* first byte" ~what:"prints the first-byte table"
+    (fun out -> String.trim out = expected) outs
+
+(** `hash` on the primitives pins its values: the interpreter and native
+    code print the C runtime's 62-bit hashes, and `--target js` (which had no
+    `march_hash_*` at all, so every `Hamt` failed to build) prints the same
+    hash folded into [0, 2^53 - 1] (bits 53 and up XORed into the low 53).
+    Small hashes (0, 1) are unchanged by the fold
+    (specs/progress/2026-11-16-js-target-hash-builtins-missing.md). *)
+let test_hash_primitives_pinned () =
+  let src =
+    "mod Main do\n\
+    \  needs IO.Console\n\
+    \  fn main() needs IO.Console do\n\
+    \    println(int_to_string(hash(7)))\n\
+    \    println(int_to_string(hash(0)))\n\
+    \    println(int_to_string(hash(-1)))\n\
+    \    println(int_to_string(hash(1.5)))\n\
+    \    println(int_to_string(hash(\"\")))\n\
+    \    println(int_to_string(hash(\"hello\")))\n\
+    \    println(int_to_string(hash(\"\xc3\xa9\")))\n\
+    \    println(int_to_string(hash(true)))\n\
+    \    println(int_to_string(hash(false)))\n\
+    \  end\n\
+     end\n" in
+  let native =
+    "1346066267577507604\n0\n3805636230021627259\n2822421971733460072\n\
+     860922984064492325\n2607821981565500683\n775207407765167617\n1\n0\nEXIT:0" in
+  let folded =
+    "3993578621099905\n0\n4598144520928477\n3168604999529809\n\
+     5239054864098170\n4741396945353770\n588271857442391\n1\n0\nEXIT:0" in
+  let (interp, compiled, js) = three_engine_outputs ~name:"march_hash_pinned" src in
+  check_three_engines ~name:"hash pinned" ~what:"prints the native hashes"
+    (fun out -> String.trim out = native) (interp, compiled, None);
+  check_three_engines ~name:"hash pinned" ~what:"prints the folded hashes"
+    (fun out -> String.trim out = folded) (folded, None, js)
+
 (** `--target js` runs the documented SUBSET of `Int` (owner decision
     2026-10-11, specs/progress/2026-09-30-js-backend-int-63-bit-semantics.md;
     specs/lang/type-system.md, "Int on the JavaScript target"): an `Int` is a
@@ -16955,7 +17119,10 @@ let test_int_overflow_uncaught_panic () =
    value outside 0..255 with one message on every engine; before, the
    interpreter raised a byte_to_char error, compiled code kept the low 8 bits
    and JS wrote several bytes per bad value
-   (specs/progress/2026-12-12-bytes-from-list-native.md). *)
+   (specs/progress/2026-12-12-bytes-from-list-native.md).  The bad lists go
+   through `raw`, which hides the values from the refinement checker: a
+   literal out-of-range element is a compile error
+   (test_bytes_from_list_out_of_range_panics). *)
 let test_bytes_from_list_range () =
   let name = "march_bytes_from_list_range" in
   let src =
@@ -16967,13 +17134,14 @@ let test_bytes_from_list_range () =
     \      Err(e) -> e\n\
     \    end\n\
     \  end\n\
+    \  fn raw(xs : List(Int)) : List(Int) do xs end\n\
     \  fn main() needs IO.Console do\n\
     \    println(to_string(Bytes.to_list(Bytes.from_list([72, 105, 0, 255]))))\n\
     \    println(Bytes.to_string(Bytes.from_list([195, 169])))\n\
     \    println(show(__try_call_val(fn _ -> Bytes.length(Bytes.from_list(Nil)))))\n\
-    \    println(show(__try_call_val(fn _ -> Bytes.length(Bytes.from_list([1, 2, 256])))))\n\
-    \    println(show(__try_call_val(fn _ -> Bytes.length(Bytes.from_list([0 - 1])))))\n\
-    \    println(show(__try_call_val(fn _ -> Bytes.length(Bytes.from_list([1000, 65])))))\n\
+    \    println(show(__try_call_val(fn _ -> Bytes.length(Bytes.from_list(raw([1, 2, 256]))))))\n\
+    \    println(show(__try_call_val(fn _ -> Bytes.length(Bytes.from_list(raw([0 - 1]))))))\n\
+    \    println(show(__try_call_val(fn _ -> Bytes.length(Bytes.from_list(raw([1000, 65]))))))\n\
     \  end\n\
      end\n" in
   let expected =
@@ -23227,6 +23395,12 @@ let codegen_suites =
             test_compiled_float_div_zero_literal;
           Alcotest.test_case "--target js Int is the documented 53-bit subset (interp parity in range)" `Quick
             test_js_int_subset_parity;
+          Alcotest.test_case "Bytes.from_list out of 0..255 panics alike (interp, compiled, JS)" `Quick
+            test_bytes_from_list_out_of_range_panics;
+          Alcotest.test_case "char_* builtins read the first byte (interp, compiled, JS)" `Quick
+            test_char_builtins_first_byte;
+          Alcotest.test_case "hash on primitives: native values, JS folded to 53 bits" `Quick
+            test_hash_primitives_pinned;
           Alcotest.test_case "--target js Float literals are native's double, bit for bit (#1169)" `Quick
             test_js_float_literal_bits;
           Alcotest.test_case "a NaN prints \"nan\" whatever its sign bit (interp = compiled)" `Quick

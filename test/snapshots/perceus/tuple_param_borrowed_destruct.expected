@@ -578,7 +578,7 @@ alloc Cons($t14, acc) in
 Bytes.from_hex_go(s, $t11, n, $t15)
 
 ## Bytes.from_list
-fn Bytes.from_list(xs : '_) : '_ =
+fn Bytes.from_list(xs : List(Int)) : Bytes =
   bytes_from_list(xs)
 
 ## Bytes.from_string
@@ -598,7 +598,7 @@ let $t1 : '_ = <(v, 0) in
 case $t1 of
   True() -> dec_rc $t1;
 dec_rc v;
-__panic_site("stdlib/bytes.march", 171, 18, 57);
+__panic_site("stdlib/bytes.march", 175, 18, 57);
 panic("Bytes.get: index out of bounds")
   _ -> dec_rc $t1;
 v

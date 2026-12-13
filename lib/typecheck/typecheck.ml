@@ -9478,7 +9478,15 @@ let rec check_decl env (d : Ast.decl) : env =
                       if List.exists (fun c -> c.ci_type = ci.ci_type) acc then acc
                       else ci :: acc) new_cis old_cis in
                     Some merged) all_new env'.ctors);
-      records = StrMap.union (fun _k v _ -> Some v) new_records env'.records;
+      (* A bare name this scope owns ([own_records]: a record it declares,
+         or one an enclosing module declares and no nearer one redeclares)
+         keeps meaning that record: a nested module's public record of the
+         same name is reachable as `B.Info`, and used to replace the bare
+         `Info` for the rest of the enclosing module
+         (specs/progress/2026-11-30-nested-module-record-replaces-enclosing-record.md). *)
+      records = StrMap.union (fun k v old ->
+          if not (String.contains k '.') && List.mem k env.own_records then Some old
+          else Some v) new_records env'.records;
       qual_fn_names = StrMap.union (fun _k a _ -> Some a) new_fn_quals env'.qual_fn_names;
       qual_fn_arities = StrMap.union (fun _k a _ -> Some a) new_fn_arities env'.qual_fn_arities;
       param_call_arities =

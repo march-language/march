@@ -7690,6 +7690,33 @@ let test_record_field_sibling_not_captured () =
   Alcotest.(check bool) "a referrer's same-named type does not replace a sibling field type"
     false (has_errors ctx)
 
+(* A nested module's public record replaced the enclosing module's record of
+   the same bare name for the rest of the enclosing module: after `mod B`,
+   `A.mk`'s `{ info: { n: 5 } }` failed "expected `Info` but got `Info`".
+   B's record is still `B.Info`. *)
+let test_nested_record_does_not_replace_enclosing_record () =
+  let ctx = typecheck {|mod Test do
+    mod A do
+      type Info = { n : Int }
+      type Wrap = { info : Info }
+      mod B do
+        type Info = { s : String }
+        fn mk_b() : Info do { s: "b" } end
+      end
+      fn mk() : Wrap do
+        { info: { n: 5 } }
+      end
+      fn n_of(i : Info) : Int do i.n end
+      fn s_of(i : B.Info) : String do i.s end
+    end
+    fn f() : String do
+      let w = A.mk()
+      int_to_string(A.n_of(w.info)) ++ A.s_of(A.B.mk_b())
+    end
+  end|} in
+  Alcotest.(check bool) "an enclosing module's record keeps its bare name past a nested module"
+    false (has_errors ctx)
+
 (* A variant in one module hid a same-named record in another: the
    record-expansion guard ([name_is_variant]) saw the other module's
    constructors, so `let k : Kind = { label: .. }` failed with "expected `Kind`
@@ -21179,6 +21206,7 @@ let compiler_suites =
           Alcotest.test_case "always_linear: nested module after use"     `Quick test_always_linear_nested_module_after_use;
           Alcotest.test_case "always_linear: bare name does not infect"   `Quick test_always_linear_bare_name_does_not_infect;
           Alcotest.test_case "record field sibling type not captured (#1199)" `Quick test_record_field_sibling_not_captured;
+          Alcotest.test_case "nested module record keeps enclosing record's name" `Quick test_nested_record_does_not_replace_enclosing_record;
           Alcotest.test_case "local record not hidden by foreign variant" `Quick test_local_record_not_hidden_by_foreign_variant;
           Alcotest.test_case "foreign variant value is not the local record" `Quick test_foreign_variant_value_not_local_record;
           Alcotest.test_case "child module sees the enclosing record"      `Quick test_enclosing_record_not_hidden_in_child_module;
