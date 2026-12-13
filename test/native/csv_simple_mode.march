@@ -1,0 +1,22 @@
+-- Regression: compiled Csv ignored `:simple` mode. march_csv_open
+-- (runtime/march_runtime.c) discarded its mode argument and opened every
+-- handle in RFC 4180 mode, so a `"` in a `:simple` file was parsed as a
+-- quote when compiled but kept as an ordinary character interpreted
+-- (lib/eval/eval_net.ml csv_open_impl). Both modes must read the same file
+-- as the interpreter does.
+mod Test do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+
+  fn main() : Unit needs IO.Console, IO.FileRead, IO.FileWrite do
+    let path = "/tmp/march_native_csv_simple_mode.csv"
+    match Authority.must(File.write(path, "a,\"b,c\",d\nx,\"y \"\"z\"\"\",w\n")) do
+    Err(_) -> panic("write failed")
+    Ok(_) -> :ok
+    end
+    println("simple: " ++ to_string(Csv.read_all(path, ",", :simple)))
+    println("rfc4180: " ++ to_string(Csv.read_all(path, ",", :rfc4180)))
+    match Authority.must(File.delete(path)) do _ -> () end
+  end
+end

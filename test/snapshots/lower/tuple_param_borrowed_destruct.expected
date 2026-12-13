@@ -96,75 +96,85 @@ case $t9 of
   _ -> <(v1, 0) in
 case $t10 of
   True() -> alloc Err("invalid base64 character")
-  _ -> let $t12 : '_ = let $t11 : '_ = ==(c2, 61) in
+  _ -> let $t14 : '_ = let $t12 : '_ = let $t11 : '_ = ==(c2, 61) in
 case $t11 of
+  True() -> true
+  _ -> ==(c3, 61) in
+case $t12 of
+  True() -> let $t13 : '_ = +(i, 4) in
+<($t13, n)
+  _ -> false in
+case $t14 of
+  True() -> alloc Err("invalid base64: padding before the last group")
+  _ -> let $t16 : '_ = let $t15 : '_ = ==(c2, 61) in
+case $t15 of
   True() -> ==(c3, 61)
   _ -> false in
-case $t12 of
-  True() -> let $t22 : '_ = let $t21 : '_ = let $t20 : '_ = let $t18 : '_ = let $t17 : '_ = let $t16 : '_ = let $t15 : '_ = let $t13 : '_ = *(v0, 4) in
-let $t14 : '_ = /(v1, 16) in
-+($t13, $t14) in
-%($t15, 256) in
-byte_to_char($t16) in
-alloc Cons($t17, acc) in
-let $t19 : '_ = alloc Nil() in
-Bytes.rev($t18, $t19) in
-string_from_chars($t20) in
-alloc Bytes($t21) in
-alloc Ok($t22)
-  _ -> let $t23 : '_ = ==(c3, 61) in
-case $t23 of
+case $t16 of
+  True() -> let $t26 : '_ = let $t25 : '_ = let $t24 : '_ = let $t22 : '_ = let $t21 : '_ = let $t20 : '_ = let $t19 : '_ = let $t17 : '_ = *(v0, 4) in
+let $t18 : '_ = /(v1, 16) in
++($t17, $t18) in
+%($t19, 256) in
+byte_to_char($t20) in
+alloc Cons($t21, acc) in
+let $t23 : '_ = alloc Nil() in
+Bytes.rev($t22, $t23) in
+string_from_chars($t24) in
+alloc Bytes($t25) in
+alloc Ok($t26)
+  _ -> let $t27 : '_ = ==(c3, 61) in
+case $t27 of
   True() -> let v2 : '_ = Bytes.b64_val(c2) in
-let $t24 : '_ = <(v2, 0) in
-case $t24 of
+let $t28 : '_ = <(v2, 0) in
+case $t28 of
   True() -> alloc Err("invalid base64 character")
-  _ -> let byte0 : '_ = let $t27 : '_ = let $t25 : '_ = *(v0, 4) in
-let $t26 : '_ = /(v1, 16) in
-+($t25, $t26) in
-%($t27, 256) in
-let byte1 : '_ = let $t31 : '_ = let $t29 : '_ = let $t28 : '_ = %(v1, 16) in
-*($t28, 16) in
-let $t30 : '_ = /(v2, 4) in
+  _ -> let byte0 : '_ = let $t31 : '_ = let $t29 : '_ = *(v0, 4) in
+let $t30 : '_ = /(v1, 16) in
 +($t29, $t30) in
 %($t31, 256) in
-let $t39 : '_ = let $t38 : '_ = let $t37 : '_ = let $t35 : '_ = let $t32 : '_ = byte_to_char(byte1) in
-let $t34 : '_ = let $t33 : '_ = byte_to_char(byte0) in
-alloc Cons($t33, acc) in
-alloc Cons($t32, $t34) in
-let $t36 : '_ = alloc Nil() in
-Bytes.rev($t35, $t36) in
-string_from_chars($t37) in
-alloc Bytes($t38) in
-alloc Ok($t39)
+let byte1 : '_ = let $t35 : '_ = let $t33 : '_ = let $t32 : '_ = %(v1, 16) in
+*($t32, 16) in
+let $t34 : '_ = /(v2, 4) in
++($t33, $t34) in
+%($t35, 256) in
+let $t43 : '_ = let $t42 : '_ = let $t41 : '_ = let $t39 : '_ = let $t36 : '_ = byte_to_char(byte1) in
+let $t38 : '_ = let $t37 : '_ = byte_to_char(byte0) in
+alloc Cons($t37, acc) in
+alloc Cons($t36, $t38) in
+let $t40 : '_ = alloc Nil() in
+Bytes.rev($t39, $t40) in
+string_from_chars($t41) in
+alloc Bytes($t42) in
+alloc Ok($t43)
   _ -> let v2 : '_ = Bytes.b64_val(c2) in
 let v3 : '_ = Bytes.b64_val(c3) in
-let $t41 : '_ = let $t40 : '_ = <(v2, 0) in
-case $t40 of
+let $t45 : '_ = let $t44 : '_ = <(v2, 0) in
+case $t44 of
   True() -> true
   _ -> <(v3, 0) in
-case $t41 of
+case $t45 of
   True() -> alloc Err("invalid base64 character")
-  _ -> let byte0 : '_ = let $t44 : '_ = let $t42 : '_ = *(v0, 4) in
-let $t43 : '_ = /(v1, 16) in
-+($t42, $t43) in
-%($t44, 256) in
-let byte1 : '_ = let $t48 : '_ = let $t46 : '_ = let $t45 : '_ = %(v1, 16) in
-*($t45, 16) in
-let $t47 : '_ = /(v2, 4) in
+  _ -> let byte0 : '_ = let $t48 : '_ = let $t46 : '_ = *(v0, 4) in
+let $t47 : '_ = /(v1, 16) in
 +($t46, $t47) in
 %($t48, 256) in
-let byte2 : '_ = let $t51 : '_ = let $t50 : '_ = let $t49 : '_ = %(v2, 4) in
-*($t49, 64) in
-+($t50, v3) in
-%($t51, 256) in
-let $t52 : '_ = +(i, 4) in
-let $t58 : '_ = let $t53 : '_ = byte_to_char(byte2) in
-let $t57 : '_ = let $t54 : '_ = byte_to_char(byte1) in
-let $t56 : '_ = let $t55 : '_ = byte_to_char(byte0) in
-alloc Cons($t55, acc) in
-alloc Cons($t54, $t56) in
-alloc Cons($t53, $t57) in
-Bytes.decode_base64_go(s, $t52, n, $t58)
+let byte1 : '_ = let $t52 : '_ = let $t50 : '_ = let $t49 : '_ = %(v1, 16) in
+*($t49, 16) in
+let $t51 : '_ = /(v2, 4) in
++($t50, $t51) in
+%($t52, 256) in
+let byte2 : '_ = let $t55 : '_ = let $t54 : '_ = let $t53 : '_ = %(v2, 4) in
+*($t53, 64) in
++($t54, v3) in
+%($t55, 256) in
+let $t56 : '_ = +(i, 4) in
+let $t62 : '_ = let $t57 : '_ = byte_to_char(byte2) in
+let $t61 : '_ = let $t58 : '_ = byte_to_char(byte1) in
+let $t60 : '_ = let $t59 : '_ = byte_to_char(byte0) in
+alloc Cons($t59, acc) in
+alloc Cons($t58, $t60) in
+alloc Cons($t57, $t61) in
+Bytes.decode_base64_go(s, $t56, n, $t62)
 
 ## Bytes.decode_utf8
 fn Bytes.decode_utf8(b : '_) : '_ =
@@ -496,7 +506,7 @@ fn List.chunks(xs : List('a), size : Int) : List(List('a)) =
 go in
 let $t4 : '_ = <=(size, 0) in
 case $t4 of
-  True() -> __panic_site("stdlib/list.march", 1035, 20, 63);
+  True() -> __panic_site("stdlib/list.march", 1040, 20, 63);
 panic("List.chunks: size must be positive")
   _ -> let $t5 : '_ = alloc Nil() in
 go(xs, $t5)
@@ -740,7 +750,7 @@ case $t1 of
 ## List.maximum_int
 fn List.maximum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1209, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1214, 18, 55);
 panic("List.maximum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -768,7 +778,7 @@ case $t1 of
 ## List.minimum_int
 fn List.minimum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1186, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1191, 18, 55);
 panic("List.minimum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -1006,9 +1016,9 @@ let sort_loop : (List(List('a))) -> List('a) = letrec [sort_loop] in
 sort_loop in
 let to_singletons : (List('a), List(List('a))) -> List(List('a)) = letrec [to_singletons] in
 to_singletons in
-let $t49 : '_ = let $t48 : '_ = alloc Nil() in
-to_singletons(xs, $t48) in
-sort_loop($t49)
+let $t51 : '_ = let $t50 : '_ = alloc Nil() in
+to_singletons(xs, $t50) in
+sort_loop($t51)
 
 ## List.spawn_allowed
 fn List.spawn_allowed() : Bool =
