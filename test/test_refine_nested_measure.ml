@@ -78,6 +78,24 @@ let ins_at contract =
 |}
        contract)
 
+(* The same insert with the `if` AHEAD of the match (the shape the stdlib's
+   HAMT helpers are written in; todo 2026-11-08
+   refine-if-before-match-induction).  [early] is the `if` branch's value,
+   [nil] and [cons] the two arms'. *)
+let ins_if ?(early = "Cons(e, lst)") ?(nil = "Cons(e, Nil)") ?(cons = "Cons(h, ins_if(t, idx - 1, e))") contract =
+  hamt
+    (Printf.sprintf
+       {|
+  pfn ins_if(lst : List(SE(a)), idx : Int, e : SE(a)) : {List(SE(a)) | %s} do -- INS
+    if idx <= 0 do %s
+    else match lst do
+      Nil -> %s
+      Cons(h, t) -> %s
+      end end
+  end
+|}
+       contract early nil cons)
+
 let line_of src marker =
   let rec go i = function
     | [] -> Alcotest.failf "marker %s not in program" marker
@@ -431,6 +449,20 @@ let suite =
           (verdict (ins_at "ces(_) == union(ces(lst), ne(e))")));
     U.gated "REJECT: dropping the new node's elements is not proved" (fun () ->
         let v = verdict (ins_at "ces(_) == ces(lst)") in
+        if v = "proved" then Alcotest.fail "a false contract was proved");
+    U.gated "the insert proves with the if ahead of the match" (fun () ->
+        Alcotest.(check string) "verdict" "proved" (verdict ~callee:"ins_if" (ins_if "ces(_) == union(ces(lst), ne(e))")));
+    U.gated "REJECT: if ahead of the match, dropping the new node's elements" (fun () ->
+        let v = verdict ~callee:"ins_if" (ins_if "ces(_) == ces(lst)") in
+        if v = "proved" then Alcotest.fail "a false contract was proved");
+    U.gated "REJECT: if ahead of the match, a wrong if branch" (fun () ->
+        let v = verdict ~callee:"ins_if" (ins_if ~early:"lst" "ces(_) == union(ces(lst), ne(e))") in
+        if v = "proved" then Alcotest.fail "a false contract was proved");
+    U.gated "REJECT: if ahead of the match, a wrong Nil arm" (fun () ->
+        let v = verdict ~callee:"ins_if" (ins_if ~nil:"Nil" "ces(_) == union(ces(lst), ne(e))") in
+        if v = "proved" then Alcotest.fail "a false contract was proved");
+    U.gated "REJECT: if ahead of the match, a Cons arm that drops the head" (fun () ->
+        let v = verdict ~callee:"ins_if" (ins_if ~cons:"Cons(e, ins_if(t, idx - 1, e))" "ces(_) == union(ces(lst), ne(e))") in
         if v = "proved" then Alcotest.fail "a false contract was proved");
     U.gated "a collision bucket's elements are the list's elts" (fun () ->
         Alcotest.(check string) "verdict" "proved"

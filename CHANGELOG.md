@@ -263,6 +263,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Refinements: a result contract proves by induction when an `if` comes before the `match`.**
+  `if idx <= 0 do Cons(e, lst) else match lst do ... end end` with a set-measure contract was
+  "solver-undecided", while the same function written `match` first proved. Both shapes now
+  prove, and a wrong contract in either is still not proved.
 - **Refinements: a list parameter's length promise now meets a `match` arm's length fact.**
   With `xs : {List(Int) | len(_) == n}`, the call `need(n - 1, xt)` inside `Cons(_, xt) ->`
   was "solver-undecided" although `len(xt) == n - 1` follows; it now proves, and the wrong
