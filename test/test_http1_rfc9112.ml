@@ -16,9 +16,12 @@
     case like "Content-Length and Transfer-Encoding together" passes only if
     the server refuses it with 400, sends nothing else, and closes.
 
-    The suite runs against both server implementations (the thread pool and
-    the event loop: MARCH_HTTP_EVLOOP=0/1) through the harness in
-    [Test_http_native], compiled at [--opt 2].  All cases of one variant
+    The suite runs against both compiled server implementations (the thread
+    pool and the event loop: MARCH_HTTP_EVLOOP=0/1, compiled at [--opt 2])
+    and against the interpreter's server, a separate OCaml implementation
+    (lib/eval/eval_net.ml), through the harness in [Test_http_native].  The
+    interpreter answers one request per connection, so it skips the cases
+    marked [persistent].  All cases of one variant
     share one server process, and every failing case is reported, not just
     the first.
 
@@ -170,9 +173,12 @@ let expect ?closed ?check statuses = { statuses; closed; check }
    byte after it is ever read as another request. *)
 let refused = expect ~closed:true [ 400 ]
 
-type case = { section : string; name : string; req : string; exp : expect }
+(* [persistent]: the case needs a connection that stays open after a
+   response (keep-alive, pipelining).  The interpreter's server answers one
+   request per connection and closes, so it runs every other case. *)
+type case = { section : string; name : string; req : string; exp : expect; persistent : bool }
 
-let case section name req exp = { section; name; req; exp }
+let case ?(persistent = false) section name req exp = { section; name; req; exp; persistent }
 
 let get ?(host = "Host: x\r\n") ?(extra = "") path =
   Printf.sprintf "GET %s HTTP/1.1\r\n%s%s\r\n" path host extra
@@ -185,7 +191,7 @@ let body_is want = (fun rs ->
 
 let cases = [
   (* §2.2 Message Parsing *)
-  case "2.2" "empty lines before the request line are ignored"
+  case ~persistent:true "2.2" "empty lines before the request line are ignored"
     ("\r\n\r\n" ^ get "/") (expect [ 200 ]);
   case "2.2" "a bare CR inside a field value is refused"
     (get "/" ~extra:"X-A: a\rb\r\n") refused;
@@ -250,24 +256,24 @@ let cases = [
     "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 2, 2\r\n\r\nhi" refused;
   case "6.3" "an empty Content-Length is refused"
     "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length:\r\n\r\n" refused;
-  case "6.3" "a request with neither header has no body: what follows is the next request"
+  case ~persistent:true "6.3" "a request with neither header has no body: what follows is the next request"
     ("POST /echo HTTP/1.1\r\nHost: x\r\n\r\n" ^ get "/") (expect ~check:(body_is "") [ 200; 200 ]);
 
   (* §9 Connection Management *)
-  case "9.3" "HTTP/1.1 connections persist by default" (get "/") (expect ~closed:false [ 200 ]);
+  case ~persistent:true "9.3" "HTTP/1.1 connections persist by default" (get "/") (expect ~closed:false [ 200 ]);
   case "9.3" "HTTP/1.0 connections close by default" "GET / HTTP/1.0\r\n\r\n" (expect ~closed:true [ 200 ]);
-  case "9.3" "HTTP/1.0 with Connection: keep-alive persists"
+  case ~persistent:true "9.3" "HTTP/1.0 with Connection: keep-alive persists"
     "GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n" (expect ~closed:false [ 200 ]);
   case "9.6" "Connection: close closes after the response"
     (get "/" ~extra:"Connection: close\r\n") (expect ~closed:true [ 200 ]);
-  case "9.3.2" "pipelined requests are answered in order"
+  case ~persistent:true "9.3.2" "pipelined requests are answered in order"
     (get "/" ^ "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc" ^ get "/missing")
     (expect ~check:((fun rs ->
        match rs with
        | [ _; r; _ ] when r.body = "abc" -> None
        | _ -> Some "second response is not the echo of the second request"))
        [ 200; 200; 404 ]);
-  case "9.3.2" "an invalid request behind valid ones: they are served, it is refused, then close"
+  case ~persistent:true "9.3.2" "an invalid request behind valid ones: they are served, it is refused, then close"
     (get "/" ^ "GET / HTTP/1.1\r\nHost: x\r\nX-A : 1\r\n\r\n" ^ get "/")
     (expect ~closed:true [ 200; 400 ]);
 
@@ -311,8 +317,9 @@ let run_case (ctx : server_ctx) (c : case) : string option =
     Some (Printf.sprintf "§%s %s: %s\n    request:  %S\n    response: %S"
             c.section c.name (String.concat "; " problems) c.req shown)
 
-let run_suite ~variant ~slug ~evloop () =
-  with_compiled_server ~variant ~slug ~evloop ~server_src (fun ctx ->
+let run_suite ?(interpreted = false) ~variant ~slug ~evloop () =
+  with_compiled_server ~interpreted ~variant ~slug ~evloop ~server_src (fun ctx ->
+    let cases = if interpreted then List.filter (fun c -> not c.persistent) cases else cases in
     let failures = List.filter_map (run_case ctx) cases in
     (* The server must survive every case. *)
     (match ctx.child_status () with
@@ -329,5 +336,9 @@ let suites =
          (run_suite ~variant:"RFC 9112, thread pool" ~slug:"rfc9112pool" ~evloop:false);
        Alcotest.test_case "event-loop server (MARCH_HTTP_EVLOOP=1)" `Quick
          (run_suite ~variant:"RFC 9112, event loop" ~slug:"rfc9112evloop" ~evloop:true);
+       Alcotest.test_case
+         "interpreter's server (lib/eval/eval_net.ml), one request per connection" `Quick
+         (run_suite ~interpreted:true ~variant:"RFC 9112, interpreter"
+            ~slug:"rfc9112interp" ~evloop:false);
      ]);
   ]
