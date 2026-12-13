@@ -45,17 +45,10 @@ mod Bytes do
 
   -- ---- Construction ----
 
-  pfn from_list_go(xs, acc) do
-    match xs do
-    Nil -> rev(acc, Nil)
-    Cons(n, rest) -> from_list_go(rest, Cons(byte_to_char(n), acc))
-    end
-  end
-
   doc """
-  Wrap a List(Int) of byte values (0-255) as Bytes. O(n).
-  Values outside 0-255 are not supported: the native backends keep only
-  the low 8 bits, while the in-browser REPL raises an error.
+  Wrap a List(Int) of byte values (0-255) as Bytes. O(n), one native pass.
+  Panics, naming `Bytes.from_list` and the value, on a value outside
+  0-255, the same way on every engine.
 
   ## Examples
 
@@ -64,9 +57,7 @@ mod Bytes do
       march> Bytes.to_string(Bytes.from_list([72, 105]))
       "Hi"
   """
-  fn from_list(xs) do
-    Bytes(string_from_chars(from_list_go(xs, Nil)))
-  end
+  fn from_list(xs) do bytes_from_list(xs) end
 
   pfn to_list_go(s, i, acc) do
     if i < 0 do acc

@@ -64,6 +64,18 @@ mod NetKernel do
   end
 
   doc """
+  `send_frame` with the payload as Bytes: framed (or sealed) without
+  passing through a `List(Int)`.
+  """
+  @[stdlib_internal]
+  fn send_frame_bytes(fd : Int, payload : Bytes) : Result((), String) do
+    match Vault.get(mac_table(), fk(fd)) do
+      None -> write_bytes(fd, NetFrame.encode_bytes(payload))
+      Some(keys) -> write_bytes(fd, seal_next(fd, keys, payload))
+    end
+  end
+
+  doc """
   Write an already-framed (length-prefixed, unsealed) frame, sealing it
   first when [fd] is sealed: NodeQueue frames its messages when they are
   queued, before it knows when they will be written.
@@ -165,6 +177,51 @@ mod NetKernel do
           end
         end
     end
+  end
+
+  doc """
+  `recv_frame` with the frame and the leftover as Bytes: the payload is
+  never turned into a `List(Int)`. [buf] holds bytes already read past a
+  frame boundary (`Bytes.empty()` at first). The header and body are read
+  with exact reads, so once [buf] is used up the leftover is always empty.
+  Sealed frames are MAC-checked as in `recv_frame`. `Err` on a read
+  failure, including a connection closed mid-frame.
+  """
+  @[stdlib_internal]
+  @[diverges] fn recv_frame_bytes(fd : Int, buf : Bytes) : Result((Bytes, Bytes), String) do
+    match recv_frame_plain_bytes(fd, buf) do
+      Err(e) -> Err(e)
+      Ok((wire, rest)) ->
+        match Vault.get(mac_table(), fk(fd)) do
+          None -> Ok((wire, rest))
+          Some(keys) ->
+            match unseal_bytes(fd, keys, wire) do
+              Err(e) -> Err(e)
+              Ok(Some(payload)) -> Ok((payload, rest))
+              Ok(None) -> recv_frame_bytes(fd, rest)
+            end
+        end
+    end
+  end
+
+  pfn recv_frame_plain_bytes(fd : Int, buf : Bytes) : Result((Bytes, Bytes), String) do
+    let have = Bytes.length(buf)
+    let len = NetFrame.body_length_at(buf, 0)
+    if len < 0 do
+      match tcp_recv_exact(fd, 4 - have) do
+        Err(e) -> Err("net-kernel: " ++ e)
+        Ok(more) -> recv_frame_plain_bytes(fd, Bytes.concat(buf, more))
+      end
+    else if have - 4 >= len do
+      Ok((Bytes.slice(buf, 4, len), Bytes.slice(buf, 4 + len, have - 4 - len)))
+    else
+      match tcp_recv_exact(fd, len - (have - 4)) do
+        Err(e) -> Err("net-kernel: " ++ e)
+        Ok(body) ->
+          if have == 4 do Ok((body, Bytes.empty()))
+          else Ok((Bytes.concat(Bytes.slice(buf, 4, have - 4), body), Bytes.empty())) end
+      end
+    end end
   end
 
   -- `recv_frame` reads in chunks and returns the over-read as a leftover
@@ -427,6 +484,14 @@ mod NetKernel do
   -- or None when it failed (dropped and counted), or Err once the
   -- connection has failed too often.
   pfn unseal(fd : Int, keys : MacKeys, body : Bytes) : Result(Option(List(Int)), String) do
+    match unseal_bytes(fd, keys, body) do
+      Ok(Some(p)) -> Ok(Some(Bytes.to_list(p)))
+      Ok(None) -> Ok(None)
+      Err(e) -> Err(e)
+    end
+  end
+
+  pfn unseal_bytes(fd : Int, keys : MacKeys, body : Bytes) : Result(Option(Bytes), String) do
     let c = mac_counts()
     let ok = match NetFrame.open(keys.rx_key, body) do
       Err(_) -> None
@@ -436,7 +501,7 @@ mod NetKernel do
           Some((hi, mask)) ->
             Vault.set(c, "hi" ++ fk(fd), hi)
             Vault.set(c, "mask" ++ fk(fd), mask)
-            Some(Bytes.to_list(payload))
+            Some(payload)
         end
     end
     match ok do

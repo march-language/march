@@ -85,8 +85,8 @@ mod Node do
   """
   fn send_tagged(peer : Peer, to : Pid, type_tag : String, json) : Result(Int, SendError) do
     let seq = next_seq()
-    let payload = Bytes.to_list(Bytes.from_string(Json.to_string(json)))
-    match NodeSend.cast(wire_fd(peer), seq, to, type_tag, payload) do
+    let payload = Bytes.from_string(Json.to_string(json))
+    match NodeSend.cast_schema_bytes(wire_fd(peer), seq, to, type_tag, "", payload) do
       Ok(_) -> Ok(seq)
       Err(e) -> Err(e)
     end
@@ -100,8 +100,8 @@ mod Node do
   """
   fn send_tagged_schema(peer : Peer, to : Pid, type_tag : String, schema : String, json) : Result(Int, SendError) do
     let seq = next_seq()
-    let payload = Bytes.to_list(Bytes.from_string(Json.to_string(json)))
-    match NodeSend.cast_schema(wire_fd(peer), seq, to, type_tag, schema, payload) do
+    let payload = Bytes.from_string(Json.to_string(json))
+    match NodeSend.cast_schema_bytes(wire_fd(peer), seq, to, type_tag, schema, payload) do
       Ok(_) -> Ok(seq)
       Err(e) -> Err(e)
     end
@@ -138,8 +138,8 @@ mod Node do
   """
   fn enqueue_tagged(q, to : Pid, type_tag : String, json, policy : NodeQueue.Policy) : Result(Int, NodeQueue.EnqueueError) do
     let seq = next_seq()
-    let payload = Bytes.to_list(Bytes.from_string(Json.to_string(json)))
-    match NodeQueue.cast(q, seq, to, type_tag, payload, policy) do
+    let payload = Bytes.from_string(Json.to_string(json))
+    match NodeQueue.cast_schema_bytes(q, seq, to, type_tag, "", payload, policy) do
       Ok(_) ->
         -- Admitted to the queue: counted as sent, on the sender's msgs_out
         -- (the queue's writer goes straight to the socket, not via NodeSend).
@@ -152,8 +152,8 @@ mod Node do
   doc "`enqueue_tagged` with the message type's schema hash [schema] in the frame (what `enqueue` lowers to; `\"\"` sends none)."
   fn enqueue_tagged_schema(q, to : Pid, type_tag : String, schema : String, json, policy : NodeQueue.Policy) : Result(Int, NodeQueue.EnqueueError) do
     let seq = next_seq()
-    let payload = Bytes.to_list(Bytes.from_string(Json.to_string(json)))
-    match NodeQueue.cast_schema(q, seq, to, type_tag, schema, payload, policy) do
+    let payload = Bytes.from_string(Json.to_string(json))
+    match NodeQueue.cast_schema_bytes(q, seq, to, type_tag, schema, payload, policy) do
       Ok(_) ->
         -- Admitted to the queue: counted as sent, on the sender's msgs_out
         -- (the queue's writer goes straight to the socket, not via NodeSend).

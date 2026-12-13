@@ -1858,6 +1858,7 @@ let stdlib_e_allowed = [
   ("http_transport.march", "stream_fixed_body", "bounded by `remaining`, which every non-empty chunk lowers");
   ("http_transport.march", "tls_recv_all", "bounded by `remaining`, which every non-empty chunk lowers");
   ("net_kernel.march", "recv_frame_plain", "recurses only while fewer than 4 header bytes are buffered, adding one or more");
+  ("net_kernel.march", "recv_frame_plain_bytes", "recurses at most once: it reads exactly the missing header bytes, after which the length is known");
   ("net_kernel.march", "recv_exact_until", "bounded by `need` and by a deadline");
   ("node_queue.march", "admit_waiting", "drains a finite deque, one entry per round");
   ("node_queue.march", "drain", "drains a finite deque, one entry per round");

@@ -2835,6 +2835,22 @@ let base_env : env =
                        (fun i -> Char.code s.[i]))
            | Error e -> eval_error "bytes_to_u8_arr: %s" e)
         | _ -> eval_error "bytes_to_u8_arr(b: Bytes): NativeU8Arr"))
+  ; ("bytes_from_list", VBuiltin ("bytes_from_list", function
+        (* Bytes.from_list: one pass, a panic naming Bytes.from_list on a value
+           outside 0..255, the same message as march_bytes_from_list. *)
+        | [lst] ->
+          let buf = Buffer.create 64 in
+          let rec go = function
+            | VCon ("Nil", []) -> ()
+            | VCon ("Cons", [VInt v; t]) ->
+              if v < 0 || v > 255 then
+                eval_error "panic: Bytes.from_list: %d is not a byte (0..255)" v;
+              Buffer.add_char buf (Char.chr v); go t
+            | v -> eval_error "bytes_from_list: expected List(Int), got %s" (value_to_string v)
+          in
+          go lst;
+          march_bytes_of_string (Buffer.contents buf)
+        | _ -> eval_error "bytes_from_list(xs: List(Int)): Bytes"))
   ; ("u8_arr_to_bytes", VBuiltin ("u8_arr_to_bytes", function
         | [VNativeU8Arr a] ->
           let buf = Bytes.create (Array.length a) in
