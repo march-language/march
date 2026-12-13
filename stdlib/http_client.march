@@ -15,6 +15,9 @@
 mod HttpClient do
 
   -- TransportError mirrors HttpTransport.TransportError (no imports in March).
+  -- Keep the two constructor lists identical: HttpTransport's errors reach
+  -- callers through HttpTransportError, so a constructor missing here makes
+  -- a match the checker calls total panic at run time.
   type TransportError =
     ConnectionRefused(String)
     | ConnTimeout(String)
@@ -22,6 +25,7 @@ mod HttpClient do
     | RecvError(String)
     | ConnParseError(String)
     | Closed
+    | SchemeNotSupported(String)
     | Refused(String)
 
   type HttpError =
@@ -145,7 +149,8 @@ mod HttpClient do
 
   doc """
   Follow up to `max` redirects (0, the default, disables following).
-  Every redirect is re-issued as a body-less GET; exceeding the limit
+  A 307 or 308 is re-issued with the original method and body, any other
+  redirect as a body-less GET; exceeding the limit
   yields `TooManyRedirects(max)`.
 
   ## Examples
@@ -542,8 +547,9 @@ mod HttpClient do
   Follow redirects for `resp`, the answer to `req`. Returns `Ok(resp)`
   unchanged when `max == 0`, when `resp` is not a 3xx, or when it has no
   `Location` header; `Err(TooManyRedirects(count))` once `count >= max`.
-  Otherwise re-issues the request as a body-less GET (whatever the original
-  method and redirect code) over a new connection and recurses. An absolute
+  Otherwise re-issues the request over a new connection and recurses: a 307
+  or 308 keeps the original method and body (RFC 9110), any other redirect
+  code is followed with a body-less GET. An absolute
   `Location` that crosses origins drops credential headers; a relative one
   keeps all headers and replaces only the path.
 
@@ -570,6 +576,12 @@ mod HttpClient do
       match Http.get_header(resp, "location") do
       None -> Ok(resp)
       Some(location) -> do
+        -- 307 and 308 keep the method and body (RFC 9110 15.4.8, 15.4.9);
+        -- 301, 302 and 303 are followed with a body-less GET.
+        let code = Http.response_status_code(resp)
+        let keep = code == 307 || code == 308
+        let next_method = if keep do Http.method(req) else Get end
+        let next_body = if keep do Http.body(req) else "" end
         let redirect_req = match Http.parse_url(location) do
           Ok(parsed) -> do
             -- Parsed absolute URL: if the target crosses origins, drop
@@ -583,12 +595,12 @@ mod HttpClient do
               else
                 hc_strip_sensitive_headers(Http.headers(req))
               end
-            Request(Get, Http.scheme(parsed), Http.host(parsed), Http.port(parsed),
-                    Http.path(parsed), Http.query(parsed), safe_headers, "")
+            Request(next_method, Http.scheme(parsed), Http.host(parsed), Http.port(parsed),
+                    Http.path(parsed), Http.query(parsed), safe_headers, next_body)
           end
           Err(_) ->
             -- Relative Location: same origin, headers preserved.
-            Http.set_body(Http.set_method(Http.set_path(req, location), Get), "")
+            Http.set_body(Http.set_method(Http.set_path(req, location), next_method), next_body)
           end
         match hc_redirect_target(scope, req, redirect_req) do
         Err(e) -> Err(e)
@@ -940,21 +952,20 @@ mod HttpClient do
   end
 
   doc """
-  Returns a request step that sets `Authorization: Basic <user>:<pass>`.
-
-  Note: the credentials are sent as the literal `user:pass` text, NOT
-  base64-encoded as RFC 7617 requires, so most servers will reject them.
+  Returns a request step that sets `Authorization: Basic <credentials>`,
+  where `<credentials>` is `user:pass` base64-encoded (RFC 7617).
 
   ## Examples
 
       march> let req = Result.unwrap(Http.get("http://example.com/users?page=2"))
       march> let basic = HttpClient.step_basic_auth("ann", "pw")
       march> Result.map(basic(req), fn r -> Http.get_request_header(r, "Authorization"))
-      Ok(Some("Basic ann:pw"))
+      Ok(Some("Basic YW5uOnB3"))
   """
   fn step_basic_auth(user, pass) do
     fn step(req) do
-      Ok(Http.set_header(req, "Authorization", "Basic " ++ user ++ ":" ++ pass))
+      Ok(Http.set_header(req, "Authorization",
+        "Basic " ++ Base64.encode(Bytes.from_string(user ++ ":" ++ pass))))
     end
     step
   end

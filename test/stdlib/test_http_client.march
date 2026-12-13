@@ -98,14 +98,14 @@ describe "HttpClient built-in step helpers" do
     assert (Http.get_request_header(req2, "authorization") == Some("Bearer my-secret-token"))
   end
 
-  test "step_basic_auth adds Authorization header" do
+  test "step_basic_auth base64-encodes the credentials (RFC 7617)" do
     let req = make_bare_req()
     let step = HttpClient.step_basic_auth("user", "pass")
     let req2 = match step(req) do
       Ok(r)  -> r
       Err(_) -> panic("step_basic_auth: expected Ok")
     end
-    assert (Http.get_request_header(req2, "authorization") == Some("Basic user:pass"))
+    assert (Http.get_request_header(req2, "authorization") == Some("Basic dXNlcjpwYXNz"))
   end
 
   test "step_content_type adds Content-Type header" do
