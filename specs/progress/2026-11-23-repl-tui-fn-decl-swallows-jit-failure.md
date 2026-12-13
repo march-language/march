@@ -17,3 +17,19 @@ test sees the difference.
 Fix: factor the prompt-declaration dispatch into one function used by both loops (no behaviour
 change in the plain loop), so every later REPL fix is a single edit. This is step 2 of unit U8 in
 specs/plans/2026-11-23-pre-1.0-bug-first-plan.md.
+
+## Fixed (2026-12-13)
+
+Both prompt loops in lib/repl/repl.ml now compile a function declared at the prompt through
+one helper, `jit_prompt_fn_decl`. It does not catch the JIT's `Failure`, and it updates the
+type environment only after `run_decl` returns. So in the TUI, as in the line loop, a
+function the JIT could not compile is reported as `jit error: ...` and is not printed as
+`val f = <fn>` or added to the type environment.
+
+Checked: the line loop's behaviour is unchanged (`test/test_jit.ml` group `repl_session`,
+52 tests, pass). The TUI loop has no test harness (it needs a terminal), so its side is
+checked by reading only.
+
+Not done: only the function-declaration branch is shared. The `let` branch and the
+fallback branch are still two near-copies (unit U8 of
+specs/plans/2026-11-23-pre-1.0-bug-first-plan.md).

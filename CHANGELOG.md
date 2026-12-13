@@ -272,6 +272,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **The TUI REPL reports a function it failed to compile.** It printed `val f = <fn>` and
+  the failure only showed at the first call. It now prints the `jit error`, as the line REPL
+  does, and leaves `f` undefined.
 - **`DataFrame` rough edges.** `from_rows`, `from_rows_widen` and `from_json_string` match
   later rows to columns by name, not position, so fields in another order no longer land in
   the wrong column. `window` with a negative `Lag`/`Lead` shift goes the other way instead of
