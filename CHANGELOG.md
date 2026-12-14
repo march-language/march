@@ -269,6 +269,36 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A WebSocket frame header can no longer make the server allocate memory it was never
+  sent.** `WebSocket.recv` used to allocate the full size a frame's header claimed (up to
+  16 MiB) before reading any of the payload, so twenty connections that each sent only a
+  header made a compiled server allocate 320 MiB. A frame over 64 KiB now gets memory as its
+  bytes arrive. The interpreter, which had no size limit at all, now refuses frames over
+  16 MiB too. A control frame (Ping, Pong, Close) over 125 bytes or fragmented is refused, as
+  RFC 6455 requires. Test: `test/test_ws_frame_limits.sh`.
+- **A WebSocket frame that stops arriving partway no longer hangs its connection.** Once a
+  frame's first byte is in, `WebSocket.recv` gives up after `MARCH_WS_FRAME_TIMEOUT_MS`
+  (default 30000) without another byte and returns `Close(1001, "going away")`. A client
+  that sent half a frame used to hold the handler forever: `WebSocket.select`'s timeout
+  covers only the wait for a frame to begin. Compiled and interpreted.
+- **`println` and `print` no longer drop output when a write is interrupted or stdout is
+  non-blocking.** A compiled program wrote each line with one `write`/`writev` and ignored
+  how much it wrote, so a signal during shutdown, or a full non-blocking pipe, cut lines off
+  or lost them (65 of 400 lines arrived through a non-blocking pipe). They now finish every
+  write.
+- **Compiled `File.exists` is true for a directory.** It tested for a regular file only, so
+  `File.exists("/tmp")` was `Ok(false)` compiled and `Ok(true)` interpreted. Both now
+  answer true for any filesystem entry, as documented.
+- **A compiled `Float` division by zero panics instead of exiting the process.** It printed
+  its error and called `exit(1)`, so one `x / 0.0` ended a whole `march test` run (every
+  later test skipped) and bypassed actor supervision. It now panics like `Int` division,
+  with the same message. Dividing by zero still stops the program (it does not return
+  infinity).
+- **An extern that returns an `Int` outside 63 bits panics instead of wrapping.** A C
+  `int64_t` outside -2^62..2^62-1 has no March `Int`; it used to wrap silently to a wrong
+  value. Compiled and interpreted code now panic with ``extern `sym` returned <v>, outside
+  Int's range`` for every extern shape: plain, passed as a function value, `blocking`, and a
+  `raises` extern's `Ok` payload.
 - **A dependency's `let _ = ...` is checked against its grant at build time.** A
   module-level `let` that binds no name was skipped by the dependency-grant check, so a call it
   made beyond the package's grant was refused only when the program ran. The build now reports

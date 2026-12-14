@@ -401,7 +401,7 @@ let emit_generic_app ~emit_atom ctx (f : Tir.var) (args : Tir.atom list)
     if Hashtbl.mem ctx.raises_externs resolved_name then
       emit_raises_wrapper ctx ~fname ~ret_tir ~arg_pairs
     else if Hashtbl.mem ctx.blocking_externs resolved_name then
-      Llvm_calls.emit_blocking_call ctx ~fname ~ret_ty ~arg_pairs ~resolved_name
+      Llvm_calls.emit_blocking_call ~int_ret:(ret_tir = Tir.TInt) ctx ~fname ~ret_ty ~arg_pairs ~resolved_name
     else if (match ctx.hr_config with
              | None -> false
              | Some cfg ->
@@ -615,7 +615,7 @@ let emit_callptr_blocking ~emit_atom ctx (f : Tir.var) (args : Tir.atom list)
     let ret_tir = match Hashtbl.find_opt ctx.top_fn_ret_ty rn with
       | Some t -> t | None -> fn_ret_tir f.Tir.v_ty in
     let ret_ty = llvm_ret_ty ctx ret_tir in
-    Llvm_calls.emit_blocking_call ctx ~fname ~ret_ty ~arg_pairs
+    Llvm_calls.emit_blocking_call ~int_ret:(ret_tir = Tir.TInt) ctx ~fname ~ret_ty ~arg_pairs
       ~resolved_name:rn
 
 (** Body of the [ECallPtr]-to-an-unqualified-cross-module-function arm. *)

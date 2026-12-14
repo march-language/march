@@ -586,6 +586,14 @@ int64_t ffi_raise_parse(march_env *env, march_value s) {
     return 0;
 }
 
+/* `raises` with an Int Ok payload that can leave Int's 63-bit range: 2n, or
+ * raise on a negative n.  For the extern Int range check
+ * (Llvm_calls.emit_int_range_check, Eval.dynamic_ffi_call). */
+int64_t ffi_raise_dbl(march_env *env, int64_t n) {
+    if (n < 0) { march_raise(env, march_str_new((const uint8_t *)"negative", 8)); return 0; }
+    return (int64_t)((uint64_t)n * 2);
+}
+
 /* `raises` with a Float Ok payload: a / b, or raise on b == 0. The bare return
  * is a double; the wrapper boxes it into Ok via march_make_float. */
 double ffi_raise_fdiv(march_env *env, double a, double b) {

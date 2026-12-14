@@ -3425,7 +3425,35 @@ void march_ws_handshake(int64_t fd, void *key_string) {
  * parks (march_sched_wait_fd) only when it reports EAGAIN: a frame's bytes
  * usually arrive together, and parking up front cost one fdwait wake-up
  * (up to a scheduler tick) per call, several calls per frame. */
-static int recv_exact(int fd, uint8_t *buf, size_t n) {
+/* How long a WebSocket frame that has started arriving may go without a
+ * byte before the read gives up and reports the connection gone.  Without
+ * it a peer that sent half a frame and stopped held the reader (and its
+ * connection) for ever: WebSocket.select's timeout covers only the wait for
+ * a frame's first byte.  An idle limit, not a whole-frame one, so a large
+ * frame on a slow link still arrives.  MARCH_WS_FRAME_TIMEOUT_MS overrides
+ * it (read once). */
+#define WS_FRAME_IDLE_MS_DEFAULT 30000
+static int64_t ws_frame_idle_ms(void) {
+    static int64_t cached = -1;
+    int64_t v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (v >= 0) return v;
+    const char *e = getenv("MARCH_WS_FRAME_TIMEOUT_MS");
+    long long n = e ? atoll(e) : 0;
+    v = n > 0 ? (int64_t)n : WS_FRAME_IDLE_MS_DEFAULT;
+    __atomic_store_n(&cached, v, __ATOMIC_RELAXED);
+    return v;
+}
+
+/* The deadline for one wait inside a frame read: none while waiting for a
+ * frame's first byte (an idle connection between frames is normal), the
+ * idle limit from now once any byte of the frame has arrived. */
+static int64_t ws_wait_deadline(int started) {
+    return started ? march_now_ms() + ws_frame_idle_ms() : 0;
+}
+
+/* mid: this read continues a frame already started (its header has begun),
+ * so every wait is bounded by ws_frame_idle_ms. */
+static int recv_exact(int fd, uint8_t *buf, size_t n, int mid) {
     size_t got = 0;
     while (got < n) {
         /* Unmasked: MSG_DONTWAIT cannot block (march_preempt.h, "Exempt"). */
@@ -3438,7 +3466,8 @@ static int recv_exact(int fd, uint8_t *buf, size_t n) {
         int recv_errno = r < 0 ? march_errno_now() : 0;
         if (r < 0 && recv_errno == EINTR) continue;
         if (r < 0 && (recv_errno == EAGAIN || recv_errno == EWOULDBLOCK)) {
-            if (march_sched_wait_fd(fd, 0, 0) < 0) return -1;
+            /* <= 0: an error, or the mid-frame idle deadline passed. */
+            if (march_sched_wait_fd(fd, 0, ws_wait_deadline(mid || got > 0)) <= 0) return -1;
             continue;
         }
         if (r <= 0) return -1;
@@ -3678,7 +3707,7 @@ static void ws_session_done(march_tls_session_t *s) {
  * 16 KB of stack it never uses (a parked WebSocket's resident cost is its
  * stack depth). */
 __attribute__((noinline))
-static int ws_recv_exact_tls(int64_t v, uint8_t *buf, size_t n) {
+static int ws_recv_exact_tls(int64_t v, uint8_t *buf, size_t n, int mid) {
     march_tls_session_t *s = ws_session_begin(v);
     if (!s) return -1;
     int fd = WS_FD(v), rc = 0;
@@ -3697,8 +3726,9 @@ static int ws_recv_exact_tls(int64_t v, uint8_t *buf, size_t n) {
         int e = m < 0 ? march_errno_now() : 0;     /* may have parked before */
         if (m < 0 && e == EINTR) continue;
         if (m < 0 && (e == EAGAIN || e == EWOULDBLOCK)) {
-            /* Nothing buffered: park until readable, then retry. */
-            if (march_sched_wait_fd(fd, 0, 0) < 0) { rc = -1; break; }
+            /* Nothing buffered: park until readable (bounded once the
+             * frame has started, as in recv_exact), then retry. */
+            if (march_sched_wait_fd(fd, 0, ws_wait_deadline(mid || got > 0)) <= 0) { rc = -1; break; }
             continue;
         }
         if (m <= 0) { rc = -1; break; }
@@ -3711,9 +3741,38 @@ static int ws_recv_exact_tls(int64_t v, uint8_t *buf, size_t n) {
     return rc;
 }
 
-static int ws_recv_exact(int64_t v, uint8_t *buf, size_t n) {
-    if (WS_GEN(v) == 0) return recv_exact(WS_FD(v), buf, n);
-    return ws_recv_exact_tls(v, buf, n);
+static int ws_recv_exact(int64_t v, uint8_t *buf, size_t n, int mid) {
+    if (WS_GEN(v) == 0) return recv_exact(WS_FD(v), buf, n, mid);
+    return ws_recv_exact_tls(v, buf, n, mid);
+}
+
+/* Frames up to this size are read straight into a buffer of their full
+ * declared size.  A larger one grows its buffer as its bytes arrive
+ * (doubling, from this size), so the memory a frame holds is at most about
+ * twice what the peer has actually sent: a header that merely claims 16 MiB
+ * no longer makes the reader allocate 16 MiB. */
+#define WS_PREALLOC_MAX (64 * 1024)
+
+/* Read a len-byte payload (mid-frame) into a malloc'd buffer of len + 1
+ * bytes, grown as data arrives.  *out is always set (NULL or a buffer the
+ * caller frees, on failure too).  0 ok, -1 failure. */
+static int ws_recv_payload(int64_t sock, uint8_t **out, size_t len) {
+    size_t cap = len < WS_PREALLOC_MAX ? len : WS_PREALLOC_MAX;
+    uint8_t *buf = malloc(cap + 1);
+    *out = buf;
+    if (!buf) return -1;
+    size_t got = 0;
+    while (got < len) {
+        if (got == cap) {
+            size_t ncap = cap * 2 < len ? cap * 2 : len;
+            uint8_t *nb = realloc(buf, ncap + 1);
+            if (!nb) return -1;
+            buf = nb; *out = buf; cap = ncap;
+        }
+        if (ws_recv_exact(sock, buf + got, cap - got, 1) < 0) return -1;
+        got = cap;
+    }
+    return 0;
 }
 
 static int ws_send_all_cb(int fd, const void *buf, size_t n) {
@@ -4438,21 +4497,20 @@ void *march_ws_recv(int64_t fd) {
     uint8_t *payload = NULL;
 
     /* Read 2-byte frame header */
-    if (ws_recv_exact(sock, hdr2, 2) < 0)
+    if (ws_recv_exact(sock, hdr2, 2, 0) < 0)
         goto closed;
 
     int fin    = (hdr2[0] >> 7) & 1;
     int opcode = hdr2[0] & 0x0F;
     int masked = (hdr2[1] >> 7) & 1;
     uint64_t payload_len = hdr2[1] & 0x7F;
-    (void)fin;
 
     /* Extended payload length and masking key (clients always mask,
      * servers never do), read together in one call. */
     size_t ext_len = payload_len == 126 ? 2 : payload_len == 127 ? 8 : 0;
     size_t extra = ext_len + (masked ? 4 : 0);
     uint8_t ext[12];
-    if (extra > 0 && ws_recv_exact(sock, ext, extra) < 0) goto closed;
+    if (extra > 0 && ws_recv_exact(sock, ext, extra, 1) < 0) goto closed;
     if (ext_len == 2) {
         payload_len = ((uint64_t)ext[0] << 8) | ext[1];
     } else if (ext_len == 8) {
@@ -4464,29 +4522,35 @@ void *march_ws_recv(int64_t fd) {
     if (masked) memcpy(mask, ext + ext_len, 4);
 
     if (payload_len > 16 * 1024 * 1024) goto closed;  /* 16MB limit */
+    /* RFC 6455 5.5: a control frame (Close, Ping, Pong) carries at most 125
+     * bytes and is never fragmented. */
+    if (opcode >= 0x8 && (payload_len > 125 || !fin)) goto closed;
 
-    /* Text and binary payloads are read straight into the March string
-     * that carries them (no staging buffer, no second copy); other opcodes
-     * use a scratch buffer. */
+    /* A text or binary payload up to WS_PREALLOC_MAX is read straight into
+     * the March string that carries it (no staging buffer, no second copy).
+     * Anything larger, and every other opcode, is read by ws_recv_payload,
+     * whose buffer grows only as bytes arrive; a large text/binary payload
+     * is then copied into its string once. */
     march_string *str = NULL;
     uint8_t *dst;
-    if (opcode == 0x1 || opcode == 0x2) {
+    if ((opcode == 0x1 || opcode == 0x2) && payload_len <= WS_PREALLOC_MAX) {
         str = (march_string *)march_string_alloc((int64_t)payload_len);
         dst = (uint8_t *)str->data;
-    } else {
-        payload = malloc(payload_len + 1);
-        if (!payload) goto closed;
-        dst = payload;
-    }
-    if (payload_len > 0) {
-        if (ws_recv_exact(sock, dst, payload_len) < 0) {
-            /* `closed:` frees payload — jumping straight there avoids a
-               double-free (freeing here and again at the label). */
-            if (str) march_decrc(str);
+        if (payload_len > 0 && ws_recv_exact(sock, dst, payload_len, 1) < 0) {
+            march_decrc(str);
             goto closed;
         }
-        if (masked) ws_unmask(dst, payload_len, mask);
+    } else {
+        /* On failure `closed:` frees payload. */
+        if (ws_recv_payload(sock, &payload, payload_len) < 0) goto closed;
+        dst = payload;
+        if (opcode == 0x1 || opcode == 0x2) {
+            str = (march_string *)march_string_alloc((int64_t)payload_len);
+            memcpy(str->data, payload, payload_len);
+            dst = (uint8_t *)str->data;
+        }
     }
+    if (masked && payload_len > 0) ws_unmask(dst, payload_len, mask);
     dst[payload_len] = '\0';
 
     void *result = NULL;
