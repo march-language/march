@@ -983,6 +983,13 @@ let find_impl_for iface (v : value) (tname : string) =
      | Some q ->
        (match Hashtbl.find_opt impl_tbl (iface, q) with
         | Some f -> Some f
+        (* A colliding type's own Show/Eq/Ord/Hash impl always claims its
+           qualified slot (Eval, impl registration).  So when that slot is
+           empty and [q] is not the bare name, the bare slot holds ANOTHER
+           same-short-name type's impl: `JsonStream.Event` (no Eq) used to
+           run `SwimDriver.Event`'s derived eq and answer `false`.  No impl,
+           so `==` compares structurally. *)
+        | None when q <> tname -> None
         | None -> Hashtbl.find_opt impl_tbl (iface, tname))
      | None -> Hashtbl.find_opt impl_tbl (iface, tname))
   | _ -> Hashtbl.find_opt impl_tbl (iface, tname)

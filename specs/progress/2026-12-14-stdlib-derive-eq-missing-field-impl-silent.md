@@ -42,3 +42,20 @@ Tests:
   (panic) and passes now.
 - The gate passes on the current stdlib. With `derive Eq for Arg` removed, it fails with
   "<none> [missing_impl] `Arg` does not implement interface `Eq`."
+
+## Follow-up 2026-12-14: a same-short-name type borrowed another's Eq
+
+CI on 8d14434 (`test (macos-26, all)`) failed 5 `JsonStream` doctests that compare with `==`.
+`JsonStream.Event` and `SwimDriver.Event` share the short name `Event`; 5fb529f derived `Eq`
+for `SwimDriver.Event` only. A colliding type's own impl claims its qualified slot
+(`SwimDriver.Event`) and the shared bare slot (`Event`). `find_impl_for` looked up a
+`JsonStream.Event` value's qualified slot, found nothing, and fell back to the bare slot,
+running `SwimDriver.Event`'s `eq` (false). Doctests run without the type checker, which would
+have rejected `==` on a type with no `Eq`.
+
+Fix: when the value's qualified slot is empty and differs from the bare name, `find_impl_for`
+returns no impl (structural `==`) instead of the bare slot. `JsonStream.Event` and
+`JsonStreamError` also derive `Eq` now, so the doctests are well-typed. Test: `run_eval`
+`declarations` "interp colliding type: no borrowed Eq" (fails on the old lookup). `march test
+stdlib/test_actor.march`, which runs the stdlib doctests, passes all 2464 (5 failed before).
+The local check of 5fb529f missed this because the stdlib alcotest suites do not run doctests.

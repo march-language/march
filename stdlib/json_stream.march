@@ -37,12 +37,14 @@ mod JsonStream do
     | EvNumRaw(String)
     | EvBool(Bool)
     | EvNull
+  derive Eq for Event
 
   type JsonStreamError =
       EMalformed(String, Int)
     | EDepthLimit(Int)
     | ETokenLimit(Int)
     | ETruncated(Int)
+  derive Eq for JsonStreamError
 
   -- max_depth, max_token_bytes
   type JsonLimits = JsonLimits(Int, Int)

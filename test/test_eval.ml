@@ -2265,6 +2265,32 @@ let test_interp_shared_ctor_tag_eq_by_arity () =
   Alcotest.(check bool) "B equal" true (vb (call_fn env "b_same" []));
   Alcotest.(check bool) "B unequal" false (vb (call_fn env "b_diff" []))
 
+(** Two modules each declare a type named [Event]; only one derives [Eq].
+    A colliding type's own impl claims its qualified slot, and the bare
+    slot [Event] holds whichever registered last.  A value of the type
+    WITHOUT an impl used to fall back to that bare slot and run the other
+    type's [eq]: `JsonStream.Event` values compared `false` once
+    `SwimDriver.Event` derived [Eq].  No impl now, so [==] is structural.
+    (Evaluated without the type checker, as the doctest runner does.) *)
+let test_interp_colliding_type_no_impl_no_borrow () =
+  let src = {|mod Top4 do
+    mod CwA do
+      type Event = Tick(Int) | Tock
+      derive Eq for Event
+    end
+    mod CwB do
+      type Event = Num(Float) | Start
+    end
+    fn b_same() do CwB.Num(1.0) == CwB.Num(1.0) end
+    fn b_start() do CwB.Start == CwB.Start end
+    fn a_same() do CwA.Tick(2) == CwA.Tick(2) end
+  end|} in
+  let env = eval_module src in
+  let vb v = match v with March_eval.Eval.VBool b -> b | _ -> failwith "expected VBool" in
+  Alcotest.(check bool) "B Num equal" true (vb (call_fn env "b_same" []));
+  Alcotest.(check bool) "B Start equal" true (vb (call_fn env "b_start" []));
+  Alcotest.(check bool) "A still uses its own Eq" true (vb (call_fn env "a_same" []))
+
 let test_ambiguous_ctor_warns () =
   (* Two types both define Ok; using Ok bare should produce a warning *)
   let ctx = typecheck {|mod Test do
@@ -6387,6 +6413,7 @@ let eval_suites =
           Alcotest.test_case "unknown ctor suggests"  `Quick test_unknown_ctor_suggests_similar;
           Alcotest.test_case "ambiguous ctor warns"   `Quick test_ambiguous_ctor_warns;
           Alcotest.test_case "interp shared ctor tag: Eq by arity" `Quick test_interp_shared_ctor_tag_eq_by_arity;
+          Alcotest.test_case "interp colliding type: no borrowed Eq" `Quick test_interp_colliding_type_no_impl_no_borrow;
           Alcotest.test_case "unused var warns"        `Quick test_unused_var_warning;
           Alcotest.test_case "underscore no warn"      `Quick test_unused_var_underscore_ok;
           Alcotest.test_case "parse err type missing =" `Quick test_parse_error_type_missing_eq;

@@ -22,7 +22,8 @@ git log is authoritative for exact commits.
 ### Added
 
 - **More stdlib types support `==`.** `Json.JsonValue`, `GlobalPid.Pid`, `Config.Error`,
-  `Authority.CapEntry`, `AhoCorasick.Match`, `Merkle.MerkleTree`, `Trace.Limit` and the
+  `Authority.CapEntry`, `AhoCorasick.Match`, `Merkle.MerkleTree`, `Trace.Limit`,
+  `JsonStream.Event` and the
   cluster and node types (`ClusterNode.NodeEvent`, `NodeSend.Delivery`, `Handshake.Hello`, and
   others; 26 in all) now derive `Eq`, so they can be compared with `==` and inside
   `Option`/`Result`/`List`.
@@ -319,8 +320,9 @@ git log is authoritative for exact commits.
 - **`==` in the interpreter no longer runs another type's `Eq` when two types share a
   constructor name.** With `mod A do type T = Wrap(Int) end` and `mod B do type U =
   Wrap(Int, Int) end`, both deriving `Eq`, comparing `A.Wrap` values ran `B.U`'s `eq` and
-  panicked (or answered `false`). The value's arity now picks the type; compiled code was
-  not affected.
+  panicked (or answered `false`). The value's arity now picks the type. Likewise a type with
+  no `Eq` impl no longer borrows a same-named type's (`JsonStream.Event` compared `false` once
+  `SwimDriver.Event` derived `Eq`). Compiled code was not affected.
 - **`@[remote]` on an actor that also has an `@invariant` is kept.** Written after
   `@invariant(...)`, the `@[remote]` attribute was dropped by the parser, so the actor got no
   remote dispatch.
