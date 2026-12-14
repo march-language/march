@@ -2236,6 +2236,35 @@ let test_unknown_ctor_suggests_similar () =
   ) ctx.March_errors.Errors.diagnostics in
   Alcotest.(check bool) "error message suggests Some" true mention_some
 
+(** Two types in two modules that share a constructor tag (`Wrap`) with
+    different arities, each with a derived [Eq].  The interpreter resolved a
+    shared tag to whichever type registered last, so `==` on the other
+    type's value ran the wrong [eq]: a panic here, and in the stdlib a
+    silent `false` (`Authority.Arg`'s `Names` vs `GlobalRegistry.Names`,
+    specs/progress/2026-12-14-stdlib-derive-eq-missing-field-impl-silent.md).
+    The value's arity now picks the type. *)
+let test_interp_shared_ctor_tag_eq_by_arity () =
+  let src = {|mod Top3 do
+    mod SaA do
+      type T = Wrap(Int)
+      derive Eq for T
+    end
+    mod SaB do
+      type U = Wrap(Int, Int)
+      derive Eq for U
+    end
+    fn a_same() do SaA.Wrap(1) == SaA.Wrap(1) end
+    fn a_diff() do SaA.Wrap(1) == SaA.Wrap(2) end
+    fn b_same() do SaB.Wrap(1, 2) == SaB.Wrap(1, 2) end
+    fn b_diff() do SaB.Wrap(1, 2) == SaB.Wrap(1, 3) end
+  end|} in
+  let env = eval_module src in
+  let vb v = match v with March_eval.Eval.VBool b -> b | _ -> failwith "expected VBool" in
+  Alcotest.(check bool) "A equal" true (vb (call_fn env "a_same" []));
+  Alcotest.(check bool) "A unequal" false (vb (call_fn env "a_diff" []));
+  Alcotest.(check bool) "B equal" true (vb (call_fn env "b_same" []));
+  Alcotest.(check bool) "B unequal" false (vb (call_fn env "b_diff" []))
+
 let test_ambiguous_ctor_warns () =
   (* Two types both define Ok; using Ok bare should produce a warning *)
   let ctx = typecheck {|mod Test do
@@ -6357,6 +6386,7 @@ let eval_suites =
           Alcotest.test_case "missing required method"`Quick test_missing_required_method;
           Alcotest.test_case "unknown ctor suggests"  `Quick test_unknown_ctor_suggests_similar;
           Alcotest.test_case "ambiguous ctor warns"   `Quick test_ambiguous_ctor_warns;
+          Alcotest.test_case "interp shared ctor tag: Eq by arity" `Quick test_interp_shared_ctor_tag_eq_by_arity;
           Alcotest.test_case "unused var warns"        `Quick test_unused_var_warning;
           Alcotest.test_case "underscore no warn"      `Quick test_unused_var_underscore_ok;
           Alcotest.test_case "parse err type missing =" `Quick test_parse_error_type_missing_eq;

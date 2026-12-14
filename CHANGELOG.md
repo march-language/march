@@ -316,6 +316,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`==` in the interpreter no longer runs another type's `Eq` when two types share a
+  constructor name.** With `mod A do type T = Wrap(Int) end` and `mod B do type U =
+  Wrap(Int, Int) end`, both deriving `Eq`, comparing `A.Wrap` values ran `B.U`'s `eq` and
+  panicked (or answered `false`). The value's arity now picks the type; compiled code was
+  not affected.
 - **`@[remote]` on an actor that also has an `@invariant` is kept.** Written after
   `@invariant(...)`, the `@[remote]` attribute was dropped by the parser, so the actor got no
   remote dispatch.

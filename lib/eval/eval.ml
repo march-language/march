@@ -1463,6 +1463,9 @@ let register_type_ctors ?(decl_file = "") (name_txt : string) (variants : varian
          Hashtbl.replace ambiguous_ctor_tags v.var_name.txt ()
        | _ -> ());
       Hashtbl.replace ctor_type_tbl v.var_name.txt name_txt;
+      if not (List.mem (name_txt, List.length v.var_args)
+                (Hashtbl.find_all ctor_arity_tbl v.var_name.txt)) then
+        Hashtbl.add ctor_arity_tbl v.var_name.txt (name_txt, List.length v.var_args);
       Hashtbl.replace variant_ctor_names v.var_name.txt ();
       if is_colliding_type_name name_txt then begin
         let module_prefix = current_doc_prefix () in
@@ -3264,6 +3267,7 @@ let reset_scheduler_state () : unit =
   Hashtbl.reset ctor_type_tbl;
   Hashtbl.reset ctor_qualified_type_tbl;
   Hashtbl.reset ambiguous_ctor_tags;
+  Hashtbl.reset ctor_arity_tbl;
   Hashtbl.reset bare_slot_exact;
   Hashtbl.reset type_collision_set;
   Hashtbl.reset colliding_ctor_type_by_module;
@@ -5063,6 +5067,7 @@ let eval_module_env ?launch (m : module_) : env =
   Hashtbl.reset ctor_type_tbl;
   Hashtbl.reset ctor_qualified_type_tbl;
   Hashtbl.reset ambiguous_ctor_tags;
+  Hashtbl.reset ctor_arity_tbl;
   Hashtbl.reset bare_slot_exact;
   List.iter (fun (ctor, ty) -> Hashtbl.replace ctor_type_tbl ctor ty)
     [ "Ok", "Result"; "Err", "Result"

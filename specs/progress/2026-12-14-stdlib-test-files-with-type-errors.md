@@ -54,4 +54,4 @@ Found on the way: a `derive Eq` in a stdlib module whose field type has no `Eq` 
 reported when a program merely uses the module (the stdlib's own diagnostics are hidden),
 and at run time the interpreter's derived `==` then returned `false` for equal values
 (`CapEntry` before `Arg` derived `Eq`). Filed as
-`specs/todos/2026-12-14-stdlib-derive-eq-missing-field-impl-silent.md`.
+`specs/progress/2026-12-14-stdlib-derive-eq-missing-field-impl-silent.md`.

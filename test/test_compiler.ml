@@ -4290,6 +4290,43 @@ let unbounded src =
     Alcotest.fail "unbounded: no ` needs () do` to drop; the fixture changed shape";
   out
 
+(** The stdlib type-checks with no errors.  A program that only USES a
+    stdlib module never sees the stdlib's own diagnostics, so a stdlib mistake
+    shipped silently: `derive Eq for Authority.CapEntry` over a field type
+    with no `Eq` (specs/progress/2026-12-14-stdlib-derive-eq-missing-field-impl-silent.md).
+    Checking a stdlib file as the entry checks the whole stdlib; the entry's
+    own lint-level errors (e.g. `non_tail_recursion`, applied only to an
+    entry file) are not the stdlib's, so an error counts only when it is
+    located outside the entry.  A missing-impl error in derived code has no
+    file at all, and counts. *)
+let test_stdlib_has_no_type_errors () =
+  let exe = compiler_exe_for_cap_dedup in
+  if not (Sys.file_exists exe) then Alcotest.failf "compiler not found at %s" exe;
+  let entry = Filename.concat (Filename.dirname exe) "../stdlib/option.march" in
+  let out = Filename.temp_file "stdlib_check" ".json" in
+  let _rc =
+    Sys.command
+      (Printf.sprintf "%s --check-json %s > %s 2>/dev/null </dev/null"
+         (Filename.quote exe) (Filename.quote entry) (Filename.quote out)) in
+  let ic = open_in out in
+  let text = really_input_string ic (in_channel_length ic) in
+  close_in ic;
+  (try Sys.remove out with Sys_error _ -> ());
+  let errors =
+    String.split_on_char '\n' text
+    |> List.filter (fun l -> String.trim l <> "")
+    |> List.filter_map (fun l ->
+        let j = Yojson.Safe.from_string l in
+        let str k = match Yojson.Safe.Util.member k j with `String s -> s | _ -> "" in
+        let file = str "file" in
+        if str "severity" = "error"
+           && not (Filename.basename file = "option.march")
+        then Some (Printf.sprintf "%s [%s] %s" (if file = "" then "<no file>" else file)
+                     (str "code") (str "message"))
+        else None) in
+  if errors <> [] then
+    Alcotest.failf "the stdlib does not typecheck:\n%s" (String.concat "\n" errors)
+
 let test_handle_use_charges_nothing () =
   if not (Sys.file_exists compiler_exe_for_cap_dedup) then
     Alcotest.failf "compiler not found at %s" compiler_exe_for_cap_dedup;
@@ -21823,6 +21860,7 @@ let compiler_suites =
           Alcotest.test_case "Parse: one coded diagnostic per failure kind"  `Quick test_parse_diag_codes;
           Alcotest.test_case "D3: [slug] suffix, explain pointer, --explain pages" `Quick test_diag_code_suffix_and_explain;
           Alcotest.test_case "--check-json: labels and notes"                `Quick test_diagnostic_json_labels_notes;
+          Alcotest.test_case "the stdlib has no type errors"                 `Quick test_stdlib_has_no_type_errors;
           Alcotest.test_case "#7 if-then note mentions do/end"              `Quick test_parse_error_then_note_do_end;
           Alcotest.test_case "fix: if-then error names then as problem"     `Quick test_parse_error_then_says_then_not_else;
           Alcotest.test_case "fix: if-then primary message not about else"  `Quick test_parse_error_then_primary_message;
