@@ -986,7 +986,11 @@ Sizes now live only in `specs/2026-08-25-file-decomposition-analysis.md`.
    - `--emit-llvm`: Print LLVM IR
    - `--emit-core-ast`: Print the typechecked core AST as JSON
    - `-o file`: Output file
-   - `--opt <N>`: Optimization level passed to clang (0-3)
+   - `--opt <N>`: Optimization level passed to clang (0-3), for the program and the
+     runtime objects alike
+   - `--release`: compile the program at clang `-O2`. Without it (and without `--opt`)
+     `--compile` is a dev build: the program at `-O0`, the cached runtime objects at `-O2`
+     (`effective_opt` / `runtime_opt` in `bin/main.ml`)
    - `--fast-math`: Enable unsafe math optimizations
    - `--debug`: Enable debugging
    - `--debug-tui`: TUI debugger (REPL-based)

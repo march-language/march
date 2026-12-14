@@ -115,15 +115,16 @@ let invoke_compiled ?(verbose=false) ?(filter="") ?(seed="") ?(skip_properties=f
   let seed_env = if seed = "" then ""
                  else Printf.sprintf "MARCH_PROP_SEED=%s " (Filename.quote seed) in
   let skip_env = if skip_properties then "MARCH_SKIP_PROPERTIES=1 " else "" in
-  (* Tests use -O0 by default for fast compilation; --release enables -O2.
-     The CAS cache stores separate artifacts for each opt level. *)
-  let opt_flag = if release then "--opt 2" else "--opt 0" in
+  (* Tests are a dev build by default (the compiler's own default: the program
+     at -O0, the cached runtime at -O2; see Cmd_build.compile_flags); --release
+     enables -O2.  The CAS cache stores separate artifacts for each level. *)
+  let opt_flag = if release then " --opt 2" else "" in
   (* Build: compile test entry with --compile --test.  [ffi_flags] carries the
      [[ffi]] C sources / link flags (and any [[ffi.rust]] archive) so the test
      binary links the same native shims as `forge build` — without them the
      link fails on undefined FFI symbols. *)
   let build_cmd =
-    Printf.sprintf "%smarch --compile --test %s -o %s%s %s"
+    Printf.sprintf "%smarch --compile --test%s -o %s%s %s"
       lib_path_env opt_flag (Filename.quote output) ffi_flags (Filename.quote test_entry)
   in
   let build_rc = Sys.command build_cmd in

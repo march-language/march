@@ -35,7 +35,7 @@ let check_args (args : string list) : (unit, string) result =
     if List.exists (is_flag name) args then
       Some (Printf.sprintf "forge query: %s is set by %s" name hint)
     else None in
-  match clash "--opt" "--release (forge's build default is --opt 0)",
+  match clash "--opt" "--release (forge's build default is a dev build, -O0)",
         clash "--target" "forge query --target T" with
   | Some m, _ | None, Some m -> Error m
   | None, None -> Ok ()
