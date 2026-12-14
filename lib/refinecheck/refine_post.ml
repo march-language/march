@@ -636,6 +636,14 @@ let post_violation ~(fn_name : string option) ~(pred : string) (rest : string)
        prefix pred rest,
      [ Printf.sprintf "Every branch must produce a return value satisfying `%s`." pred ])
 
+(* Does the query apply a reflected logic symbol ([Reflect_state.is_instance])? *)
+let applies_reflected (vc : Smt.vc) : bool =
+  let rec walk (t : Smt.term) =
+    (match t with Smt.App (f, _) -> Reflect_state.is_instance f | _ -> false)
+    || List.exists walk (Smt.children t)
+  in
+  List.exists walk (vc.Smt.goal :: vc.Smt.assumptions)
+
 let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
     ?(scalar_env : (string * Smt.sort) list = [])
     ?(fn_name : string option = None) ?(emit = true) ?(record = true)
@@ -1379,6 +1387,14 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
            base ^ "\n"
            ^ query_instance_preamble ~declared:(str_pre ^ base) ~measures:!needs_axiom_preamble decls goal
                assumptions measure_instances
+         (* A plain scalar return whose stage-2 query applies a reflected
+            symbol (`{Int | _ == dbl(n)}`, the call only on the predicate
+            side): that symbol's `declare-fun`.  Without it
+            [Refine.well_formed] refused the query unsent and the contract
+            stayed a skip (2026-11-06 todo).  Every other scalar query keeps
+            its text. *)
+         else if applies_reflected vc then
+           query_instance_preamble ~declared:str_pre ~measures:false decls goal assumptions measure_instances
          else ""
        in
        let contains hay needle =

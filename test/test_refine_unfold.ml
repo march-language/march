@@ -1212,7 +1212,40 @@ end
 end
 |} in
         expect ~file:"m.march" out ~line:9 ~callee:"need0" "violated";
-        if not (has_code out "refinement_violated") then Alcotest.failf "the error must stay:\n%s" out) ]
+        if not (has_code out "refinement_violated") then Alcotest.failf "the error must stay:\n%s" out);
+    (* A reflected call only on the PREDICATE side of a scalar return: stage 2
+       translated it, but the scalar return's preamble never declared the
+       symbol, so the query was refused unsent and the contract stayed an
+       `unreflectable-predicate` skip (2026-11-06 todo). *)
+    gated "predicate-side call: a scalar return proves `_ == dbl(n)` from a body that never calls `dbl`" (fun () ->
+        let out = run {|mod Gap do
+  fn dbl(x : Int) : Int do x + x end
+  fn twice(n : Int) : {Int | _ == dbl(n)} do n + n end
+
+  fn use_it(n : Int) : {Int | _ == n + n} do twice(n) end
+
+  fn main() : Unit do
+    let _ = use_it(3)
+    ()
+  end
+end
+|} in
+        expect out ~line:3 ~callee:"twice" "proved" ~uses:"dbl";
+        expect out ~line:5 ~callee:"use_it" "proved");
+    gated "predicate-side call: `_ == dbl(n) + 1` over a body `n + n` is a violation" (fun () ->
+        let out = run {|mod Gap do
+  fn dbl(x : Int) : Int do x + x end
+  fn twice(n : Int) : {Int | _ == dbl(n) + 1} do n + n end
+
+  fn main() : Unit do
+    let _ = twice(3)
+    ()
+  end
+end
+|} in
+        expect out ~line:3 ~callee:"twice" "violated";
+        if not (has_code out "return_refinement_violated") then
+          Alcotest.failf "the violation must be reported:\n%s" out) ]
 
 (* `two_stage_identical` (§4.4, F9): stage 1 is today's query, byte for byte.
    Every query a reflection-off run sends to z3 is sent by a reflection-on run
