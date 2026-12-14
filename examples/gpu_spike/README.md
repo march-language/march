@@ -35,3 +35,21 @@ cd examples/gpu_spike/fixtures
 spirv-as --target-env vulkan1.1 vector_add.spvasm -o vector_add.spv
 spirv-val --target-env vulkan1.1 vector_add.spv
 ```
+
+## LLVM-generated shader probe
+
+`--llvm-probe` requires a hardware Metal adapter, `llc` with the LLVM SPIR-V
+backend, and SPIRV-Tools. It lowers the handwritten LLVM IR, validates Vulkan
+1.2 SPIR-V, and compares all 65 outputs with the same CPU reference. This
+isolates the toolchain and runtime before March kernel lowering is added.
+
+```sh
+LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/tmp/march-wgpu-native \
+  examples/gpu_spike/run.sh --llvm-probe
+```
+
+With LLVM 22.1.8, the logical Vulkan compute triple emits SPIR-V 1.4. Resource
+names must be distinct for each binding. In the tested wgpu-native release the
+SPIR-V reader rejects LLVM's optional `Aligned 4` operands on scalar loads and
+stores. The script removes those operands from this fixture and validates the
+result again before loading it through the normal shader validation path.

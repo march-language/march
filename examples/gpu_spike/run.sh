@@ -13,8 +13,10 @@ watchdog() {
 }
 
 require_metal=0
+llvm_probe=0
 case "${1:-}" in
     --require-metal) require_metal=1; shift ;;
+    --llvm-probe) require_metal=1; llvm_probe=1; shift ;;
     --check-watchdog)
         status=0
         watchdog 1 /bin/sleep 30 || status=$?
@@ -22,7 +24,7 @@ case "${1:-}" in
         exit ;;
 esac
 if [ "$#" -ne 0 ]; then
-    printf '%s\n' 'usage: run.sh [--require-metal | --check-watchdog]' >&2
+    printf '%s\n' 'usage: run.sh [--require-metal | --llvm-probe | --check-watchdog]' >&2
     exit 2
 fi
 
@@ -48,6 +50,21 @@ fi
 
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/march-gpu-spike.XXXXXXXX")
 trap 'rm -rf -- "$build_dir"' EXIT
+set -- "$example_dir/fixtures/vector_add.spv"
+if [ "$llvm_probe" -eq 1 ]; then
+    "${LLC:-llc}" -O2 -mtriple=spirv-unknown-vulkan-compute -filetype=obj \
+        "$example_dir/fixtures/vector_add_llvm.ll" -o "$build_dir/llvm.spv"
+    spirv-val --target-env vulkan1.2 "$build_dir/llvm.spv"
+    spirv-opt -O "$build_dir/llvm.spv" -o "$build_dir/optimized.spv"
+    spirv-dis "$build_dir/optimized.spv" -o "$build_dir/optimized.spvasm"
+    # The pinned Naga reader rejects Aligned operands on these scalar loads
+    # and stores. This fixture already uses the natural FP32 storage alignment.
+    sed -E '/Op(Load|Store) /s/ Aligned 4$//' "$build_dir/optimized.spvasm" > "$build_dir/metal.spvasm"
+    spirv-as --target-env vulkan1.2 "$build_dir/metal.spvasm" -o "$build_dir/metal.spv"
+    spirv-val --target-env vulkan1.2 "$build_dir/metal.spv"
+    set -- "$build_dir/metal.spv" --fixed-65
+fi
+
 "${MARCH_BIN:-march}" --compile -o "$build_dir/vector_add" \
     --ffi-c "$example_dir/vector_add.c" \
     --ffi-link "-I$(shell_quote "$wgpu_dir/include")" \
@@ -56,7 +73,7 @@ trap 'rm -rf -- "$build_dir"' EXIT
     "$example_dir/vector_add.march"
 
 status=0
-watchdog 60 "$build_dir/vector_add" "$example_dir/fixtures/vector_add.spv" || status=$?
+watchdog 60 "$build_dir/vector_add" "$@" || status=$?
 if [ "$status" -eq 77 ]; then
     skip 'no hardware Metal adapter found'
 fi

@@ -56,28 +56,35 @@ mod VectorAddSpike do
   end
 
   fn main() : Unit needs IO.Console, IO.FileRead, IO.Foreign, IO.Process do
-    let path =
+    let (path, fixed_65) =
       match Authority.must(System.argv()) do
-      Cons(_, Cons(shader_path, Nil)) -> shader_path
-      _ -> panic("usage: vector_add path/to/vector_add.spv")
+      Cons(_, Cons(shader_path, Nil)) -> (shader_path, false)
+      Cons(_, Cons(shader_path, Cons("--fixed-65", Nil))) -> (shader_path, true)
+      _ -> panic("usage: vector_add path/to/vector_add.spv [--fixed-65]")
       end
     let shader =
       match Authority.must(File.read(path)) do
       Ok(contents) -> contents
       Err(_) -> panic("could not read the SPIR-V fixture")
       end
-    let empty = NativeArray.make_f32(0, 0.0)
-    let one = NativeArray.make_f32(1, 1.0)
-    assert Result.map(vector_add(empty, one, shader), NativeArray.length_f32) == Err("length mismatch")
-    run_case(0, shader)
-    run_case(1, shader)
-    let invalid = vector_add(one, one, "invalid shader bytes")
-    assert Result.map(invalid, NativeArray.length_f32) == Err("invalid SPIR-V shader")
-    let truncated = vector_add(one, one, string_slice(shader, 0, 20))
-    assert Result.map(truncated, NativeArray.length_f32) == Err("could not create the vector-add pipeline")
-    run_case(65, shader)
-    run_case(1000000, shader)
-    run_case(1000003, shader)
+    if fixed_65 do
+      run_case(65, shader)
+    else
+      do
+        let empty = NativeArray.make_f32(0, 0.0)
+        let one = NativeArray.make_f32(1, 1.0)
+        assert Result.map(vector_add(empty, one, shader), NativeArray.length_f32) == Err("length mismatch")
+        run_case(0, shader)
+        run_case(1, shader)
+        let invalid = vector_add(one, one, "invalid shader bytes")
+        assert Result.map(invalid, NativeArray.length_f32) == Err("invalid SPIR-V shader")
+        let truncated = vector_add(one, one, string_slice(shader, 0, 20))
+        assert Result.map(truncated, NativeArray.length_f32) == Err("could not create the vector-add pipeline")
+        run_case(65, shader)
+        run_case(1000000, shader)
+        run_case(1000003, shader)
+      end
+    end
   end
 
 end
