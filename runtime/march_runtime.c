@@ -12832,6 +12832,239 @@ void *march_json_quote_string(void *s) {
     return r;
 }
 
+/* ── json_encode_value: Json.to_string in one C pass ─────────────────────────
+ *
+ * Json.to_string used to build a list of string pieces (one quoted string,
+ * one "," / ":" literal, one number string per value), reverse it and join it:
+ * a few allocations and refcount operations per value plus a second copy of
+ * every byte.  This walks the JsonValue once, writing into a per-thread
+ * scratch buffer, and makes ONE string of the exact size at the end.
+ *
+ * Layout it reads (stdlib/json.march `JsonValue`, tag at +8, field at +16):
+ *   0 Null | 1 Bool(i64 0/1) | 2 Number(raw double) | 3 Str(String)
+ *   4 Array(List(JsonValue)) | 5 Object(List((String, JsonValue)))
+ * List: 0 Nil | 1 Cons(head @+16, tail @+24).  Tuple: +16 key, +24 value.
+ * Nullary constructors are static heap objects, so every node is a pointer.
+ * THE TAGS MUST MATCH THE CONSTRUCTOR ORDER IN stdlib/json.march.
+ *
+ * Output is byte-identical to the March encoder: strings as
+ * march_json_quote_string writes them, numbers as Json.number_string does
+ * (an integral value in Int range as an Int, otherwise float_to_string,
+ * NaN and the infinities as null).
+ *
+ * The walk is iterative (an explicit stack), not recursive: it runs on green
+ * threads whose C stacks are small. */
+
+typedef struct { char *p; size_t len, cap; } jenc_buf;
+
+static _Thread_local jenc_buf jenc_tls;
+
+static inline void jenc_reserve(jenc_buf *b, size_t extra) {
+    if (b->len + extra <= b->cap) return;
+    size_t cap = b->cap ? b->cap : 4096;
+    while (cap < b->len + extra) cap *= 2;
+    char *np = (char *)realloc(b->p, cap);
+    if (!np) { fputs("march: out of memory (json encode)\n", stderr); exit(1); }
+    b->p = np; b->cap = cap;
+}
+
+static inline void jenc_put(jenc_buf *b, const char *s, size_t n) {
+    jenc_reserve(b, n);
+    memcpy(b->p + b->len, s, n);
+    b->len += n;
+}
+
+static inline void jenc_byte(jenc_buf *b, char c) {
+    jenc_reserve(b, 1);
+    b->p[b->len++] = c;
+}
+
+/* Write src[0..n) escaped (no quotes) to out; returns bytes written.  out
+ * must hold 6*n.  Clean 16-byte chunks are found with one vector compare and
+ * copied whole; only a chunk holding a byte to escape goes byte by byte. */
+static size_t json_escape_body(char *out, const unsigned char *src, size_t n) {
+    static const char hex[] = "0123456789abcdef";
+    char *o = out;
+    size_t i = 0;
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    const uint8x16_t k20 = vdupq_n_u8(0x20), kq = vdupq_n_u8('"'), kb = vdupq_n_u8('\\');
+    while (i + 16 <= n) {
+        uint8x16_t v = vld1q_u8(src + i);
+        uint8x16_t m = vorrq_u8(vcltq_u8(v, k20), vorrq_u8(vceqq_u8(v, kq), vceqq_u8(v, kb)));
+        if (vmaxvq_u8(m) == 0) { vst1q_u8((uint8_t *)o, v); o += 16; i += 16; continue; }
+        break;
+    }
+#elif defined(__SSE2__)
+    const __m128i k1f = _mm_set1_epi8(0x1f), kq = _mm_set1_epi8('"'), kb = _mm_set1_epi8('\\');
+    while (i + 16 <= n) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(src + i));
+        /* v <= 0x1f unsigned  <=>  max(v, 0x1f) == 0x1f */
+        __m128i ctrl = _mm_cmpeq_epi8(_mm_max_epu8(v, k1f), k1f);
+        __m128i m = _mm_or_si128(ctrl, _mm_or_si128(_mm_cmpeq_epi8(v, kq), _mm_cmpeq_epi8(v, kb)));
+        if (_mm_movemask_epi8(m) == 0) { _mm_storeu_si128((__m128i *)o, v); o += 16; i += 16; continue; }
+        break;
+    }
+#endif
+    for (; i < n; i++) {
+        unsigned char c = src[i];
+        if (!json_esc_len[c]) { *o++ = (char)c; continue; }
+        *o++ = '\\';
+        switch (c) {
+        case '"':  *o++ = '"';  break;
+        case '\\': *o++ = '\\'; break;
+        case '\n': *o++ = 'n';  break;
+        case '\r': *o++ = 'r';  break;
+        case '\t': *o++ = 't';  break;
+        case '\b': *o++ = 'b';  break;
+        case '\f': *o++ = 'f';  break;
+        default:
+            *o++ = 'u'; *o++ = '0'; *o++ = '0';
+            *o++ = hex[c >> 4]; *o++ = hex[c & 15];
+            break;
+        }
+#if defined(__aarch64__) || defined(__ARM_NEON) || defined(__SSE2__)
+        /* Back to whole chunks once the next 16 bytes are clean. */
+        if (((i + 1) & 15) == 0) {
+            while (i + 1 + 16 <= n) {
+                const unsigned char *s = src + i + 1;
+#  if defined(__aarch64__) || defined(__ARM_NEON)
+                uint8x16_t v = vld1q_u8(s);
+                uint8x16_t m = vorrq_u8(vcltq_u8(v, k20), vorrq_u8(vceqq_u8(v, kq), vceqq_u8(v, kb)));
+                if (vmaxvq_u8(m) != 0) break;
+                vst1q_u8((uint8_t *)o, v);
+#  else
+                __m128i v = _mm_loadu_si128((const __m128i *)s);
+                __m128i ctrl = _mm_cmpeq_epi8(_mm_max_epu8(v, k1f), k1f);
+                __m128i m = _mm_or_si128(ctrl, _mm_or_si128(_mm_cmpeq_epi8(v, kq), _mm_cmpeq_epi8(v, kb)));
+                if (_mm_movemask_epi8(m) != 0) break;
+                _mm_storeu_si128((__m128i *)o, v);
+#  endif
+                o += 16; i += 16;
+            }
+        }
+#endif
+    }
+    return (size_t)(o - out);
+}
+
+static inline void jenc_string(jenc_buf *b, const march_string *s) {
+    size_t n = (size_t)s->len;
+    jenc_reserve(b, 6 * n + 2);
+    char *o = b->p + b->len;
+    *o++ = '"';
+    o += json_escape_body(o, (const unsigned char *)s->data, n);
+    *o++ = '"';
+    b->len = (size_t)(o - b->p);
+}
+
+static void jenc_number(jenc_buf *b, double f) {
+    if (f > -4600000000000000000.0 && f < 4600000000000000000.0) {
+        int64_t fi = (int64_t)trunc(f);
+        if ((double)fi == f) {
+            uint64_t u = fi < 0 ? (uint64_t)0 - (uint64_t)fi : (uint64_t)fi;
+            char tmp[24];
+            char *e = tmp + sizeof tmp, *p = e;
+            while (u >= 100) {
+                unsigned r = (unsigned)(u % 100);
+                u /= 100;
+                p -= 2; memcpy(p, march_dec_pairs + 2 * r, 2);
+            }
+            if (u >= 10) { p -= 2; memcpy(p, march_dec_pairs + 2 * u, 2); }
+            else         { *--p = (char)('0' + u); }
+            if (fi < 0) *--p = '-';
+            jenc_put(b, p, (size_t)(e - p));
+            return;
+        }
+    } else if (!(f == f && f - f == 0.0)) {
+        jenc_put(b, "null", 4);
+        return;
+    }
+    char tmp[64];
+    int len = march_format_float_ocaml(tmp, f);
+    jenc_put(b, tmp, (size_t)len);
+}
+
+#define JV_TAG(p)    (*(const int32_t *)((const char *)(p) + 8))
+#define JV_F0(p)     (*(void *const *)((const char *)(p) + 16))
+#define JV_F1(p)     (*(void *const *)((const char *)(p) + 24))
+
+typedef struct { const void *cell; int is_obj; int first; } jenc_frame;
+
+/* Writes a scalar, or opens a container and pushes its frame. */
+static inline void jenc_value(jenc_buf *b, const void *v,
+                              jenc_frame **stk, size_t *sp, size_t *scap) {
+    switch (JV_TAG(v)) {
+    case 0: jenc_put(b, "null", 4); break;
+    case 1:
+        if (*(const int64_t *)((const char *)v + 16)) jenc_put(b, "true", 4);
+        else jenc_put(b, "false", 5);
+        break;
+    case 2: jenc_number(b, *(const double *)((const char *)v + 16)); break;
+    case 3: jenc_string(b, (const march_string *)JV_F0(v)); break;
+    case 4: case 5: {
+        int is_obj = JV_TAG(v) == 5;
+        jenc_byte(b, is_obj ? '{' : '[');
+        if (*sp == *scap) {
+            *scap *= 2;
+            jenc_frame *ns = (jenc_frame *)realloc(*stk, *scap * sizeof **stk);
+            if (!ns) { fputs("march: out of memory (json encode)\n", stderr); exit(1); }
+            *stk = ns;
+        }
+        (*stk)[(*sp)++] = (jenc_frame){ JV_F0(v), is_obj, 1 };
+        break;
+    }
+    default:
+        fprintf(stderr, "march: json_encode_value: not a JsonValue (tag %d)\n", JV_TAG(v));
+        exit(1);
+    }
+}
+
+void *march_json_encode_value(void *v) {
+    jenc_buf *b = &jenc_tls;
+    b->len = 0;
+    jenc_frame local[32];
+    jenc_frame *stk = local;
+    size_t sp = 0, scap = 32;
+    int heap_stk = 0;
+
+    jenc_value(b, v, &stk, &sp, &scap);
+    while (sp > 0) {
+        jenc_frame *f = &stk[sp - 1];
+        const void *cell = f->cell;
+        if (!cell || JV_TAG(cell) == 0) {
+            jenc_byte(b, f->is_obj ? '}' : ']');
+            sp--;
+            continue;
+        }
+        const void *head = JV_F0(cell);
+        f->cell = JV_F1(cell);
+        if (!f->first) jenc_byte(b, ',');
+        f->first = 0;
+        if (f->is_obj) {
+            jenc_string(b, (const march_string *)JV_F0(head));
+            jenc_byte(b, ':');
+            head = JV_F1(head);
+        }
+        if (stk == local && sp == scap) {
+            /* Leaving the on-stack array: move to the heap before growing. */
+            jenc_frame *hs = (jenc_frame *)malloc(scap * 2 * sizeof *hs);
+            if (!hs) { fputs("march: out of memory (json encode)\n", stderr); exit(1); }
+            memcpy(hs, local, sp * sizeof *hs);
+            stk = hs; scap *= 2; heap_stk = 1;
+        }
+        jenc_value(b, head, &stk, &sp, &scap);
+    }
+    if (heap_stk) free(stk);
+
+    march_string *r = march_string_alloc((int64_t)b->len);
+    memcpy(r->data, b->p, b->len);
+    r->data[b->len] = '\0';
+    str_stats_copied((int64_t)b->len);
+    /* Do not let one huge response pin a huge scratch buffer per thread. */
+    if (b->cap > (1u << 20)) { free(b->p); b->p = NULL; b->cap = 0; }
+    return r;
+}
+
 void *march_string_pad_left(void *s, int64_t width, void *fill) {
     march_string *ss = (march_string *)s;
     march_string *sf = (march_string *)fill;

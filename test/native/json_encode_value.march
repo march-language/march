@@ -1,0 +1,36 @@
+-- Json.to_string on containers goes through json_encode_value, one C walk
+-- (runtime/march_runtime.c).  .expected was written by the March encoder it
+-- replaced, so this pins the C walk byte-for-byte to it: empty and nested
+-- containers, every scalar, every control byte, `"` and `\` on both sides
+-- of a 16-byte (SIMD chunk) boundary, non-ASCII text, and 3000-deep nesting
+-- (the walk keeps its own stack; green-thread C stacks are small).
+mod JsonEncodeValue do
+  needs IO.Console
+
+  @[no_warn_recursion]
+  pfn nest(n : Int, v : JsonValue) : JsonValue do
+    if n <= 0 do v else nest(n - 1, Json.Array([v, Json.Object([("d", Json.Number(int_to_float(n)))])])) end
+  end
+
+  pfn ctrl(i : Int, acc : String) : String do
+    if i >= 32 do acc else ctrl(i + 1, acc ++ byte_to_char(i) ++ "x") end
+  end
+
+  fn main() do
+    let long = String.repeat("abcdefghijklmno", 7)
+    let cases = [
+      Json.Array([]), Json.Object([]), Json.Array([Json.Array([]), Json.Object([])]),
+      Json.Array([Json.Null, Json.Bool(true), Json.Bool(false)]),
+      Json.Array(List.map([0.0, -0.0, 1.0, -3.0, 1.5, 0.1, 1.0e-7, 1.0e20, -1.0e20,
+        4599999999999999000.0, 4.7e18, 123456789.125, float_nan(), float_infinity(), float_neg_infinity()], fn f -> Json.Number(f))),
+      Json.Array([Json.Str(""), Json.Str("\""), Json.Str("\\"), Json.Str("héllo ☃ 𝄞"),
+        Json.Str(ctrl(0, "")), Json.Str(long ++ "\"" ++ long), Json.Str(long ++ "\n"),
+        Json.Str(String.repeat("a", 15) ++ "\""), Json.Str(String.repeat("a", 16) ++ "\""),
+        Json.Str("\"" ++ String.repeat("b", 40) ++ "\\" ++ String.repeat("c", 33)),
+        Json.Str(String.repeat("\t", 40))]),
+      Json.Object([("k\"ey", Json.Str("v")), ("", Json.Null), ("nested", Json.Object([("a", Json.Array([Json.Number(1.0)]))]))]),
+      nest(3000, Json.Null)
+    ]
+    List.each(cases, fn c -> println(Json.to_string(c)))
+  end
+end
