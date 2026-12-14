@@ -24,6 +24,13 @@ git log is authoritative for exact commits.
 - **`Json.parse_members`** parses a JSON object and returns each member with the text its
   value was written with, so one member can be passed on unchanged while the others are
   decoded.
+- **The HTTP server reads chunked request bodies.** A request sent with
+  `Transfer-Encoding: chunked` reaches the handler with its body decoded, in compiled code
+  (thread pool and event loop) and in the interpreter. Chunk extensions are ignored and
+  trailer fields are dropped. Malformed framing gets a 400 and a closed connection, the
+  request size limit (413) covers chunked bodies, and a request pipelined after a chunked
+  one is served. A final coding other than `chunked` is refused with 400 (RFC 9112 §6.3), and
+  `gzip, chunked` still gets 501. Before, every `Transfer-Encoding` got 501.
 - **A grant in a dependency's own `forge.toml` now applies.** When package A's manifest
   grants its dependency B a scope, A's calls into B run under it, and the compiler checks
   every function of A against it (`dep_grant_exceeded` at A's manifest line). Your own
