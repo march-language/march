@@ -1188,6 +1188,15 @@ and emit_val_impl ctx expr =
           | "u8_arr_to_bytes" | "bytes_from_list"
           | "process_argv"
           | "list_stable_sort_by" | "list_sort_by_int_key"
+          (* Logger (stdlib/logger.march): march_runtime.mjs's "Logger" *)
+          | "logger_set_level" | "logger_get_level"
+          | "logger_set_module_level" | "logger_clear_module_level"
+          | "logger_module_level"
+          | "logger_add_field" | "logger_add_context" | "logger_clear_context"
+          | "logger_field_count" | "logger_pop_to_depth" | "logger_get_fields"
+          | "logger_register_appender" | "logger_remove_appender"
+          | "logger_clear_appenders" | "logger_appender_names"
+          | "logger_dispatch"
           (* Int builtins with 63-bit semantics — checked implementations in
              march_runtime.mjs (exact within ±2^53, throw beyond) *)
           | "int_and" | "int_or" | "int_xor" | "int_not"

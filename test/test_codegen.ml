@@ -16187,6 +16187,51 @@ let check_three_engines ~name ~what ok (interp, compiled, js) =
           true (ok out))
     [ ("interpreter", Some interp); ("compiled", compiled); ("JS", js) ]
 
+(** `Logger` on every engine (specs/progress/2026-12-14-js-logger-context-builtins-missing.md).
+    The JS target refused any program that logged: none of the sixteen
+    `logger_*` builtins had a JavaScript implementation, not even
+    `logger_dispatch` behind `Logger.info`.  The program covers the field stack
+    (`with_scope` pops back on exit, `with_fields` stays), the global and
+    per-module levels, and an appender.  Outputs are compared as SORTED lines:
+    the harness merges stdout and stderr, and the native logger buffers its
+    stderr lines until exit, so the order across the two streams differs by
+    engine (it does not within either stream). *)
+let test_logger_same_on_every_engine () =
+  let outs = three_engine_outputs ~name:"march_logger_engines"
+      "mod Lg do\n\
+      \  needs IO.Console\n\
+      \  fn main() needs IO.Console do\n\
+      \    let n = Logger.with_scope([Logger.LogField(\"req\", Logger.s(\"abc\"))], fn () ->\n\
+      \      Logger.info(\"inside\")\n\
+      \      Logger.field_count())\n\
+      \    let after_scope = Logger.field_count()\n\
+      \    Logger.with_fields([Logger.LogField(\"a\", Logger.i(1)), Logger.LogField(\"b\", Logger.b(true))])\n\
+      \    Logger.warn(\"fields\")\n\
+      \    Logger.debug(\"hidden\")\n\
+      \    Logger.set_level(Logger.Debug)\n\
+      \    Logger.debug(\"shown\")\n\
+      \    Logger.set_module_level(\"Net\", Logger.Error)\n\
+      \    Logger.log_in(\"Net\", Logger.Warn, \"net-warn-hidden\", [])\n\
+      \    Logger.log_in(\"Net\", Logger.Error, \"net-error\", [Logger.LogField(\"k\", Logger.i(7))])\n\
+      \    Logger.add_appender(Logger.Appender(\"mine\", fn e -> Authority.ignore(println(\"appender got \" ++ Logger.entry_message(e)))))\n\
+      \    Logger.info(\"to appender\")\n\
+      \    let names = List.length(Logger.list_appenders())\n\
+      \    Logger.remove_appender(\"mine\")\n\
+      \    println(to_string([n, after_scope, Logger.field_count(), names, List.length(Logger.list_appenders())]))\n\
+      \  end\n\
+       end\n" in
+  let expected =
+    "[INFO] inside {req=abc}\n\
+     [WARN] fields {b=true, a=1}\n\
+     [DEBUG] shown {b=true, a=1}\n\
+     [ERROR] net-error {k=7, b=true, a=1}\n\
+     appender got to appender\n\
+     [1, 0, 2, 1, 0]\n\
+     EXIT:0" in
+  let sorted_lines t = List.sort compare (String.split_on_char '\n' (String.trim t)) in
+  check_three_engines ~name:"Logger" ~what:"logs the same lines"
+    (fun out -> sorted_lines out = sorted_lines expected) outs
+
 (** `Bytes.from_list` with an element outside 0..255 panics with one message
     naming it on every engine
     (specs/progress/2026-11-11-bytes-from-list-out-of-range.md).  It used to
@@ -23838,6 +23883,8 @@ let codegen_suites =
             test_js_int_subset_parity;
           Alcotest.test_case "Bytes.from_list out of 0..255 panics alike (interp, compiled, JS)" `Quick
             test_bytes_from_list_out_of_range_panics;
+          Alcotest.test_case "Logger logs the same lines (interp, compiled, JS)" `Quick
+            test_logger_same_on_every_engine;
           Alcotest.test_case "char_* builtins read the first byte (interp, compiled, JS)" `Quick
             test_char_builtins_first_byte;
           Alcotest.test_case "hash on primitives: native values, JS folded to 53 bits" `Quick

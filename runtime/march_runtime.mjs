@@ -1799,3 +1799,94 @@ export function march_assert_fail(meta, l, r) {
   }
   throw new Error(msg);
 }
+
+/* ── Logger (stdlib/logger.march) ────────────────────────────────────
+ * The same model as the interpreter (lib/eval/eval_builtins.ml, "Logger
+ * builtins") and the C runtime (march_logger_*): a global level (Info = 1 by
+ * default), per-module level overrides, a field stack held newest-first
+ * (`with_scope` pushes, then pops back to its depth), and named appenders,
+ * newest registration first.  With no appender registered, `dispatch` writes
+ * `[LEVEL] msg {k=v, ...}` to stderr, byte for byte as the other two do.
+ * One JS thread, so no locking. */
+let march_logger_level_val = 1;
+const march_logger_mod_levels = new Map();
+let march_logger_fields = [];          // newest first: [{ $: "LogField", _0: k, _1: v }]
+let march_logger_appenders = [];       // newest first: [[name, closure]]
+
+export function march_logger_set_level(n) { march_logger_level_val = n; }
+export function march_logger_get_level() { return march_logger_level_val; }
+export function march_logger_set_module_level(m, n) { march_logger_mod_levels.set(m, n); }
+export function march_logger_clear_module_level(m) { march_logger_mod_levels.delete(m); }
+export function march_logger_module_level(m) {
+  const n = march_logger_mod_levels.get(m);
+  return n === undefined ? march_logger_level_val : n;
+}
+
+export function march_logger_add_field(k, v) {
+  march_logger_fields.unshift({ $: "LogField", _0: k, _1: v });
+}
+/** v1 shim: a String value, stored as LStr. */
+export function march_logger_add_context(k, v) {
+  march_logger_add_field(k, { $: "LStr", _0: v });
+}
+export function march_logger_clear_context() { march_logger_fields = []; }
+export function march_logger_field_count() { return march_logger_fields.length; }
+/** Truncate the stack to [depth] fields (with_scope's exit, normal or not). */
+export function march_logger_pop_to_depth(depth) {
+  if (depth < march_logger_fields.length)
+    march_logger_fields = march_logger_fields.slice(march_logger_fields.length - depth);
+}
+export function march_logger_get_fields() {
+  let r = { $: "Nil" };
+  for (let i = march_logger_fields.length - 1; i >= 0; i--)
+    r = { $: "Cons", _0: march_logger_fields[i], _1: r };
+  return r;
+}
+
+export function march_logger_register_appender(name, cb) {
+  march_logger_appenders = [[name, cb]].concat(march_logger_appenders.filter((e) => e[0] !== name));
+}
+export function march_logger_remove_appender(name) {
+  march_logger_appenders = march_logger_appenders.filter((e) => e[0] !== name);
+}
+export function march_logger_clear_appenders() { march_logger_appenders = []; }
+export function march_logger_appender_names() {
+  let r = { $: "Nil" };
+  for (let i = march_logger_appenders.length - 1; i >= 0; i--)
+    r = { $: "Cons", _0: march_logger_appenders[i][0], _1: r };
+  return r;
+}
+
+function march_log_value_text(v) {
+  switch (v && v.$) {
+    case "LStr": return v._0;
+    case "LInt": return String(v._0);
+    case "LFloat": return march_float_to_string(v._0);
+    case "LBool": return v._0 ? "true" : "false";
+    case "LAtom": return v._0;       // a JS atom value already carries its ':'
+    case "LNull": return "null";
+    default: return String(v);
+  }
+}
+
+/** dispatch(level, msg, source, fields): to every appender, or the stderr
+ *  fallback when there is none. */
+export function march_logger_dispatch(level, msg, source, fields) {
+  if (march_logger_appenders.length === 0) {
+    const parts = [];
+    for (let l = fields; l.$ === "Cons"; l = l._1)
+      parts.push(l._0._0 + "=" + march_log_value_text(l._0._1));
+    const line = "[" + level + "] " + msg + (parts.length ? " {" + parts.join(", ") + "}" : "") + "\n";
+    if (typeof process !== "undefined" && process.stderr && process.stderr.write) process.stderr.write(line);
+    else console.error(line.slice(0, -1));
+    return;
+  }
+  const entry = { $: "AppenderCall", _0: level, _1: msg, _2: Date.now(), _3: source, _4: fields };
+  for (const [name, cb] of march_logger_appenders.slice()) {
+    try { cb._0(cb, entry); }
+    catch (e) {
+      const t = "[logger] appender \"" + name + "\" failed: " + (e && e.message ? e.message : String(e)) + "\n";
+      if (typeof process !== "undefined" && process.stderr) process.stderr.write(t); else console.error(t);
+    }
+  }
+}
