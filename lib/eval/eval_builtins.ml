@@ -139,6 +139,82 @@ let march_float_of_string (s : string) : float option =
    here, so the frames a panic leaves on the March stack for a backtrace are
    dropped back to the mark taken on entry: kept, they surfaced in every later
    backtrace, the printed one and a Diagnostics crash report alike. *)
+(* A JSON number's text, byte-for-byte what march_json_number_text (runtime)
+   and march_json_number_string (JS) write: an integral value in Int range as
+   an Int, NaN/infinities as null, any other value as JavaScript's
+   Number.prototype.toString writes it -- the shortest decimal that reads
+   back as exactly [f], laid out with an exponent below 1e-6 and from 1e21.
+   The runtime gets the digits from Schubfach; here they come from the
+   fewest digits p whose correctly rounded form ("%.*e") reads back as [f].
+   That form is the closest p-digit decimal, so it is in [f]'s rounding
+   interval whenever any p-digit decimal is -- except at a power of two,
+   where the interval below [f] is half as wide as the one above, so the
+   decimal one unit away on the other side is tried as well. *)
+let json_shortest_digits (v : float) : int * int =
+  (* v finite, > 0: returns (digits, e) with v ~ digits * 10^e, no trailing zeros *)
+  let parse s =
+    let epos = String.index s 'e' in
+    let d = ref 0 in
+    for i = 0 to epos - 1 do
+      let c = s.[i] in
+      if c >= '0' && c <= '9' then d := !d * 10 + (Char.code c - 48)
+    done;
+    let ex = String.sub s (epos + 1) (String.length s - epos - 1) in
+    let ex = if ex.[0] = '+' then String.sub ex 1 (String.length ex - 1) else ex in
+    (!d, int_of_string ex) in
+  let rec strip d e = if d >= 10 && d mod 10 = 0 then strip (d / 10) (e + 1) else (d, e) in
+  let pow2 = fst (Float.frexp v) = 0.5 in
+  let rec go p =
+    let s = Printf.sprintf "%.*e" (p - 1) v in
+    let (d, ex) = parse s in
+    let e = ex - (p - 1) in
+    if float_of_string s = v then strip d e
+    else begin
+      let alt =
+        if pow2 then
+          let d2 = if float_of_string s > v then d - 1 else d + 1 in
+          if d2 > 0 && float_of_string (Printf.sprintf "%de%d" d2 e) = v then Some (strip d2 e)
+          else None
+        else None in
+      match alt with Some r -> r | None -> go (p + 1)
+    end in
+  go 1
+
+let json_format_float_js (f : float) : string =
+  if f = 0.0 then "0" else begin
+    let b = Buffer.create 32 in
+    let v = if f < 0.0 then (Buffer.add_char b '-'; -. f) else f in
+    let (digits, e) = json_shortest_digits v in
+    let d = string_of_int digits in
+    let k = String.length d in
+    let n = e + k in
+    if k <= n && n <= 21 then begin
+      Buffer.add_string b d; Buffer.add_string b (String.make (n - k) '0')
+    end else if 0 < n && n <= 21 then begin
+      Buffer.add_string b (String.sub d 0 n); Buffer.add_char b '.';
+      Buffer.add_string b (String.sub d n (k - n))
+    end else if -6 < n && n <= 0 then begin
+      Buffer.add_string b "0."; Buffer.add_string b (String.make (- n) '0');
+      Buffer.add_string b d
+    end else begin
+      let x = n - 1 in
+      Buffer.add_char b d.[0];
+      if k > 1 then (Buffer.add_char b '.'; Buffer.add_string b (String.sub d 1 (k - 1)));
+      Buffer.add_char b 'e';
+      Buffer.add_char b (if x < 0 then '-' else '+');
+      Buffer.add_string b (string_of_int (abs x))
+    end;
+    Buffer.contents b
+  end
+
+let json_number_text (f : float) : string =
+  (* integral |f| < 2^53: the exact digits are the shortest form *)
+  if f > -9007199254740992.0 && f < 9007199254740992.0
+     && Float.of_int (Float.to_int f) = f
+  then string_of_int (Float.to_int f)
+  else if Float.is_finite f then json_format_float_js f
+  else "null"
+
 let try_call_thunk (thunk : value) : value =
   let restore_stack = !Eval_prim.march_stack_mark () in
   let err s = restore_stack (); VCon ("Err", [VString s]) in
@@ -1751,6 +1827,57 @@ let base_env : env =
           Buffer.add_char b '"';
           VString (Buffer.contents b)
         | _ -> eval_error "json_quote_string: expected string"))
+  (* Must write exactly what march_json_encode_value (and stdlib Json's own
+     encoder) writes. *)
+  ; ("json_number_string", VBuiltin ("json_number_string", function
+        | [VFloat f] -> VString (json_number_text f)
+        | _ -> eval_error "json_number_string: expected a float"))
+  ; ("json_encode_value", VBuiltin ("json_encode_value", function
+        | [v] ->
+          let b = Buffer.create 256 in
+          let quote s =
+            Buffer.add_char b '"';
+            String.iter (fun c ->
+              match c with
+              | '"' -> Buffer.add_string b "\\\""
+              | '\\' -> Buffer.add_string b "\\\\"
+              | '\n' -> Buffer.add_string b "\\n"
+              | '\r' -> Buffer.add_string b "\\r"
+              | '\t' -> Buffer.add_string b "\\t"
+              | '\b' -> Buffer.add_string b "\\b"
+              | '\012' -> Buffer.add_string b "\\f"
+              | c when Char.code c < 32 ->
+                Buffer.add_string b (Printf.sprintf "\\u%04x" (Char.code c))
+              | c -> Buffer.add_char b c) s;
+            Buffer.add_char b '"' in
+          let base n = match String.rindex_opt n '.' with
+            | Some i -> String.sub n (i + 1) (String.length n - i - 1)
+            | None -> n in
+          let number f = Buffer.add_string b (json_number_text f) in
+          let rec list_iter f first = function
+            | VCon (n, [h; t]) when base n = "Cons" ->
+              if not first then Buffer.add_char b ',';
+              f h; list_iter f false t
+            | _ -> () in
+          let rec go v = match v with
+            | VCon (n, args) -> (match base n, args with
+              | "Null", [] -> Buffer.add_string b "null"
+              | "Bool", [VBool x] -> Buffer.add_string b (if x then "true" else "false")
+              | "Number", [VFloat f] -> number f
+              | "Str", [VString s] -> quote s
+              | "Array", [xs] ->
+                Buffer.add_char b '['; list_iter go true xs; Buffer.add_char b ']'
+              | "Object", [kvs] ->
+                Buffer.add_char b '{';
+                list_iter (function
+                  | VTuple [VString k; v] -> quote k; Buffer.add_char b ':'; go v
+                  | _ -> eval_error "json_encode_value: bad object field") true kvs;
+                Buffer.add_char b '}'
+              | _ -> eval_error "json_encode_value: expected a JsonValue")
+            | _ -> eval_error "json_encode_value: expected a JsonValue" in
+          go v;
+          VString (Buffer.contents b)
+        | _ -> eval_error "json_encode_value: expected one argument"))
   ; ("string_pad_left", VBuiltin ("string_pad_left", function
         | [VString s; VInt width; VString fill] when String.length fill = 1 ->
           let ls = String.length s in

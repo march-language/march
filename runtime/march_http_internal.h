@@ -21,13 +21,22 @@ typedef void *(*closure_fn_t)(void *clo, void *arg);
  * closures built at boot, and a closure runs the code of the epoch that
  * created it, so without this a hot deploy would never reach request
  * handling.  Each request is fresh work instead (march_work_fresh_enter):
- * boundary calls go to the newest version whose ABI matches. */
+ * boundary calls go to the newest version whose ABI matches.
+ *
+ * A handler that panics returns NULL: every caller answers that with a 500
+ * and closes the connection, and the server goes on serving.  Before, the
+ * panic exited the process, so one bad request took every connection down
+ * with it.  The panic is logged on stderr; what the handler had allocated
+ * leaks (march_call_catching). */
+void march_http_log_handler_panic(void *msg);
 static inline void *march_http_call_pipeline(closure_fn_t fn, void *pipeline,
                                              void *conn) {
     void *mark = march_frame_mark();
     int fresh = march_work_fresh_enter();
-    void *result = fn(pipeline, conn);
+    void *msg = NULL;
+    void *result = march_call_catching(fn, pipeline, conn, &msg);
     if (fresh) march_frame_unwind(mark);
+    if (msg) march_http_log_handler_panic(msg);
     return result;
 }
 
