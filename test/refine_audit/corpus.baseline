@@ -288,6 +288,8 @@ native_get_actor_field_direct: coverage audit (user + stdlib): 394 enforced, 0 i
 native_get_actor_field_direct: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_getaddrinfo_green_thread: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
 native_getaddrinfo_green_thread: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_gpu_cpu: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
+native_gpu_cpu: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_h_css_url_context: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
 native_h_css_url_context: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_h_escape_ctx_builtin: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
@@ -1080,6 +1082,8 @@ stdlib_global_pid: coverage audit (user + stdlib): 394 enforced, 0 inert (warned
 stdlib_global_pid: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 stdlib_global_registry: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
 stdlib_global_registry: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+stdlib_gpu: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
+stdlib_gpu: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 stdlib_hamt: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
 stdlib_hamt: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 stdlib_handle: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
