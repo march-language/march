@@ -489,18 +489,18 @@ mod Json do
   fn to_string(jv) do
     match jv do
     Str(s) -> json_quote_string(s)
-    Array(_) -> string_join(rev(emit(jv, Nil), Nil), "")
-    Object(_) -> string_join(rev(emit(jv, Nil), Nil), "")
+    Array(_) -> json_encode_value(jv)
+    Object(_) -> json_encode_value(jv)
     _ -> scalar_string(jv)
     end
   end
 
-  -- A container is written as one list of pieces joined once at the end,
-  -- not as a string per value concatenated into its parent's: the pieces are
-  -- literals and the scalars' own strings, so the only copy is the join.
-  -- emit(jv, acc) pushes jv's pieces onto acc, which holds every piece
-  -- written so far, the last one first.  Strings go through the
-  -- json_quote_string builtin, one C pass for the quotes and escapes.
+  -- A container is written by the json_encode_value builtin: one C walk of
+  -- the value into one buffer, made into one String at the end.  Before, it
+  -- was a list of pieces (a String per scalar, "," and ":" literals),
+  -- reversed and joined: a few allocations and refcount operations per
+  -- value and a second copy of every byte, ~4x the CPU.  json_encode_value
+  -- must write exactly what scalar_string writes for each scalar.
 
   pfn scalar_string(jv) do
     match jv do
@@ -512,29 +512,28 @@ mod Json do
     end
   end
 
-  -- JSON has no token for NaN or the infinities, so they are written as
-  -- `null` (what most encoders do; refusing would change to_string's type).
-  -- NaN fails `f == f`; an infinity minus itself is NaN, not 0.
-  pfn number_string(f) do
-    -- Guard before float_to_int, which panics on NaN, the infinities and
-    -- values outside Int's range (#1230); those print as floats.
-    if f > -4600000000000000000.0 && f < 4600000000000000000.0 do
-      let fi = float_to_int(f)
-      if int_to_float(fi) == f do int_to_string(fi)
-      else float_to_string(f) end
-    else if f == f && f -. f == 0.0 do float_to_string(f)
-    else "null" end end
-  end
+  -- A number's JSON text (json_number_string, one C call): an integral value
+  -- in Int range as an Int; any other finite value as JavaScript and
+  -- JSON.stringify write it, the shortest decimal that reads back as exactly
+  -- the same Float (0.1 + 0.2 is 0.30000000000000004, not 0.3), with an
+  -- exponent below 1e-6 and from 1e21; NaN and the infinities, which JSON
+  -- has no token for, as `null` (what most encoders do).
+  pfn number_string(f) do json_number_string(f) end
 
   doc """
   The JSON text of a number, as `to_string` writes it: an integral value
-  without a fraction, and NaN or an infinity, which JSON cannot represent,
-  as `null`.
+  without a fraction; any other value as JavaScript's `JSON.stringify`
+  writes it, the shortest decimal that reads back as exactly `f`; and NaN or
+  an infinity, which JSON cannot represent, as `null`.
 
       march> Json.number_to_string(2.0)
       "2"
       march> Json.number_to_string(0.5)
       "0.5"
+      march> Json.number_to_string(0.1 +. 0.2)
+      "0.30000000000000004"
+      march> Json.number_to_string(1.0e-7)
+      "1e-7"
       march> Json.number_to_string(float_infinity())
       "null"
   """
@@ -551,45 +550,6 @@ mod Json do
   fn escape_string(s : String) : String do
     let q = json_quote_string(s)
     string_slice(q, 1, string_byte_length(q) - 2)
-  end
-
-  pfn emit(jv, acc) do
-    match jv do
-    Str(s) -> Cons(json_quote_string(s), acc)
-    Array(xs) -> do
-      match xs do
-      Nil -> Cons("[]", acc)
-      Cons(h, t) -> Cons("]", emit_elems(t, emit(h, Cons("[", acc))))
-      end
-    end
-    Object(kvs) -> do
-      match kvs do
-      Nil -> Cons("{}", acc)
-      Cons(kv, t) -> Cons("}", emit_fields(t, emit_field(kv, Cons("{", acc))))
-      end
-    end
-    _ -> Cons(scalar_string(jv), acc)
-    end
-  end
-
-  pfn emit_elems(xs, acc) do
-    match xs do
-    Nil -> acc
-    Cons(h, t) -> emit_elems(t, emit(h, Cons(",", acc)))
-    end
-  end
-
-  pfn emit_field(kv, acc) do
-    match kv do
-    (k, v) -> emit(v, Cons(":", Cons(json_quote_string(k), acc)))
-    end
-  end
-
-  pfn emit_fields(kvs, acc) do
-    match kvs do
-    Nil -> acc
-    Cons(kv, t) -> emit_fields(t, emit_field(kv, Cons(",", acc)))
-    end
   end
 
   doc """

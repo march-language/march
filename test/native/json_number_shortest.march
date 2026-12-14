@@ -1,0 +1,68 @@
+-- Json numbers are written as JavaScript writes them: the shortest decimal
+-- that reads back as exactly the same Float (json_number_string; Schubfach
+-- digits + the ECMAScript layout in runtime/march_runtime.c).  Each line is
+-- a value's JSON text and whether Json.parse reads it back to the same
+-- Float.  Covers every power of two (where the rounding interval is
+-- lopsided), powers of ten, subnormals, the 1e-7 / 1e21 layout boundaries,
+-- the 2^53 integer boundary, NaN and the infinities, and seeded values.
+-- .expected is interpreter-produced and was checked against node's
+-- String(x) for every line.
+mod JsonNumberShortest do
+  needs IO.Console
+
+  pfn check(f : Float) : Unit do
+    let t = Json.to_string(Json.Number(f))
+    let rt = match Json.parse(t) do
+      Ok(Json.Number(g)) -> if g == f do "ok" else "MISMATCH" end
+      Ok(Json.Null) -> if f == f && f -. f == 0.0 do "MISMATCH" else "ok" end
+      _ -> "MISMATCH"
+      end
+    Authority.ignore(println(t ++ " " ++ rt))
+  end
+
+  @[no_warn_recursion]
+  pfn pows(f : Float, n : Int, m : Float) : Unit do
+    if n <= 0 do () else do
+      check(f)
+      pows(f *. m, n - 1, m)
+    end end
+  end
+
+  -- 10^k correctly rounded.  Not Math.pow: 10^23 lies exactly halfway
+  -- between two doubles, and glibc's pow rounds it up while macOS libm (and
+  -- strtod) round to even, so the inputs -- not the formatter -- would differ
+  -- by platform.
+  pfn pow10(k : Int) : Float do
+    match string_to_float("1e" ++ int_to_string(k)) do
+      Some(x) -> x
+      None -> 0.0
+    end
+  end
+
+  -- Park-Miller: products stay below 2^47, exact on every backend.
+  @[no_warn_recursion]
+  pfn seeded(s : Int, n : Int) : Unit do
+    if n <= 0 do () else do
+      let s2 = (s * 48271) % 2147483647
+      let b = int_to_float(s2) /. 2147483647.0
+      check(int_to_float(s2 % 10000000) /. 100.0)
+      check(b)
+      check(0.0 -. b *. pow10(s2 % 60 - 30))
+      check(b *. 1.0e300)
+      check(b *. 1.0e-300)
+      seeded(s2, n - 1)
+    end end
+  end
+
+  fn main() do
+    pows(5.0e-324, 2098, 2.0)
+    pows(1.0e-323, 632, 10.0)
+    List.each([0.0, -0.0, 0.1, 0.1 +. 0.2, 1.0 /. 3.0, 3.141592653589793, 1.0e21, 999999999999999900000.0,
+      1.0e20, 1.0e-6, 1.0e-7, 0.000001234, 1.234e-7, 123456789.123456, 1.0e15 +. 0.3, 4.7e18,
+      9007199254740991.0, 9007199254740992.0, 9007199254740993.0, -9007199254740994.0,
+      5.0e-324, 2.2250738585072014e-308, 2.225073858507201e-308, 1.7976931348623157e308,
+      float_nan(), float_infinity(), float_neg_infinity()], fn f -> check(f))
+    seeded(42, 300)
+    Authority.ignore(println(Json.to_string(Json.Array([Json.Number(0.1 +. 0.2), Json.Object([("x", Json.Number(1.0e-7))])]))))
+  end
+end
