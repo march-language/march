@@ -288,6 +288,37 @@ let bind_br_vars ctx scrut_name br_vars =
 let unbind_br_vars ctx binds =
   List.iter (fun (nm, prev) -> unbind_local ctx nm prev) (List.rev binds)
 
+(* Builtins with a closure-protocol const in the module preamble
+   ([builtin_wrappers] and [runtime_wrappers] in [emit_module]): referenced as
+   a VALUE they are emitted by name.  Any other builtin used as a value is
+   wrapped inline by [emit_builtin_value].  Keep in step with those two. *)
+let int_rt_builtins2 =   (* two-argument runtime-backed int builtins *)
+  [ "int_and"; "int_or"; "int_xor"; "int_shl"; "int_shr";
+    "int_mod"; "int_div"; "int_mod_euclid"; "int_div_euclid";
+    "int_mod_floor"; "int_div_floor";
+    "int_wrapping_add"; "int_wrapping_sub"; "int_wrapping_mul" ]
+let int_rt_builtins1 = [ "int_not"; "int_popcount" ]
+let wrapped_builtin_values =
+  [ "int_to_string"; "bool_to_string"; "int_to_float"; "string_is_empty";
+    "not_bool"; "negate_int"; "negate_float"; "float_abs";
+    "float_to_string"; "string_length"; "string_byte_length"; "int_abs";
+    "unix_time"; "unix_time_ms"; "random_int";
+    "float_round"; "float_to_int"; "float_truncate"; "float_floor"; "float_ceil";
+    "try_finally" ]
+  @ int_rt_builtins2 @ int_rt_builtins1
+
+(* Every name a program can call as a builtin: the typechecker's table, not
+   [Builtin_table] (the LLVM side's, which lacks e.g. the Simd builtins the
+   LLVM emitter handles by arm). *)
+let js_builtin_names : (string, unit) Hashtbl.t =
+  let h = Hashtbl.create 1024 in
+  List.iter (fun (n, _) -> Hashtbl.replace h n ())
+    March_typecheck.Typecheck_builtins.builtin_bindings;
+  h
+
+(* [emit_builtin_value ctx v]: set below [emit_val]; see its definition. *)
+let emit_builtin_value_ref : (ctx -> Tir.var -> unit) ref = ref (fun _ _ -> ())
+
 (* Standard atom emission: user-defined function names use their $clo wrapper
    so that ECallPtr dispatch (f._0(f, args)) works when they're first-class.
    Both AVar and ADefRef can hold a module-level function reference — check fn_names.
@@ -321,6 +352,17 @@ let emit_atom ctx = function
         else emit ctx (n ^ "()")
       | _ -> emit ctx (n ^ "$clo")
     end
+    (* A builtin used as a function VALUE (passed to a higher-order function,
+       bound by a `let`): with no preamble const it would be a bare name and a
+       ReferenceError at run time, so wrap it in a closure that makes the
+       direct call.  Not a local, parameter or local fn of that name. *)
+    else if (match v.Tir.v_ty with Tir.TFn _ -> true | _ -> false)
+         && not (Hashtbl.mem ctx.name_env v.Tir.v_name)
+         && not (Hashtbl.mem ctx.param_names v.Tir.v_name)
+         && not (Hashtbl.mem ctx.local_fns v.Tir.v_name)
+         && Hashtbl.mem js_builtin_names v.Tir.v_name
+         && not (List.mem v.Tir.v_name wrapped_builtin_values)
+    then !emit_builtin_value_ref ctx v
     (* Local binding: honour any active shadow-rename. *)
     else emit ctx (js_local ctx v.Tir.v_name)
   | Tir.ADefRef d ->
@@ -1940,6 +1982,28 @@ and emit_mutual_group ctx (group : Tir.fn_def list) =
 
 (* ── Structural equality ─────────────────────────────────────────── *)
 
+(** A builtin used as a function value: `{ _0: ($_, $bv0, ...) => <call> }`,
+    where <call> is exactly what a direct call of it emits, so every builtin
+    the direct-call path handles works as a value too, and one it cannot
+    handle is still recorded as unmapped and fails the compile (it used to be
+    a bare name and a ReferenceError at run time,
+    specs/progress/2026-12-14-js-builtin-closure-value-unmapped.md). *)
+let emit_builtin_value ctx (v : Tir.var) =
+  let arg_tys = match v.Tir.v_ty with Tir.TFn (ts, _) -> ts | _ -> [] in
+  let params =
+    List.mapi (fun i t ->
+        { Tir.v_name = Printf.sprintf "$bv%d" i; v_ty = t; v_lin = v.Tir.v_lin })
+      arg_tys in
+  let prevs = List.map (fun p -> (p.Tir.v_name, install_local ctx p.Tir.v_name p.Tir.v_name)) params in
+  emit ctx "{ _0: ($_";
+  List.iter (fun p -> emit ctx (", " ^ p.Tir.v_name)) params;
+  emit ctx ") => (";
+  emit_val ctx (Tir.EApp (v, List.map (fun p -> Tir.AVar p) params));
+  emit ctx ") }";
+  List.iter (fun (n, prev) -> unbind_local ctx n prev) prevs
+
+let () = emit_builtin_value_ref := emit_builtin_value
+
 (** Emit a per-type structural equality function __eq_TypeName(a, b). *)
 let emit_eq_fn ctx (td : Tir.type_def) =
   let emit_field_cmp fname fty =
@@ -2252,12 +2316,6 @@ let emit_module ?(source_file="") ?(fn_lines=[]) ?(int_check=false) (m : Tir.tir
   Hashtbl.replace ctx.runtime_uses "march_float_to_string" ();
   Hashtbl.replace ctx.runtime_uses "march_string_byte_length" ();
   Hashtbl.replace ctx.runtime_uses "march_int_ovf" ();   (* negate_int *)
-  let int_rt_builtins2 =   (* two-argument runtime-backed int builtins *)
-    [ "int_and"; "int_or"; "int_xor"; "int_shl"; "int_shr";
-      "int_mod"; "int_div"; "int_mod_euclid"; "int_div_euclid";
-      "int_mod_floor"; "int_div_floor";
-      "int_wrapping_add"; "int_wrapping_sub"; "int_wrapping_mul" ] in
-  let int_rt_builtins1 = [ "int_not"; "int_popcount" ] in
   List.iter (fun n -> Hashtbl.replace ctx.runtime_uses ("march_" ^ n) ())
     (int_rt_builtins2 @ int_rt_builtins1);
   Hashtbl.replace ctx.runtime_uses "march_unix_time" ();

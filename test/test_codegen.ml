@@ -16187,6 +16187,44 @@ let check_three_engines ~name ~what ok (interp, compiled, js) =
           true (ok out))
     [ ("interpreter", Some interp); ("compiled", compiled); ("JS", js) ]
 
+(** A builtin used as a function VALUE on the JS target
+    (specs/progress/2026-12-14-js-builtin-closure-value-unmapped.md).  It was
+    emitted as a bare name: the program compiled and died under node with
+    `ReferenceError: string_trim is not defined`.  It is now a closure making
+    the direct call, so it prints what the interpreter and native print; one
+    with no JS implementation (a Simd builtin) fails the compile instead. *)
+let test_js_builtin_as_value () =
+  let outs = three_engine_outputs ~name:"march_js_builtin_value"
+      "mod Bv do\n\
+      \  needs IO.Console\n\
+      \  fn ap(f, x) do f(x) end\n\
+      \  fn main() needs IO.Console do\n\
+      \    let t = string_trim\n\
+      \    println(\"[\" ++ ap(t, \"  hi \") ++ \"]\")\n\
+      \    println(String.join(List.map([\"ab\", \"cd\"], string_reverse), \",\"))\n\
+      \  end\n\
+       end\n" in
+  check_three_engines ~name:"builtin value" ~what:"calls the builtin"
+    (fun out -> String.trim out = "[hi]\nba,dc\nEXIT:0") outs;
+  if Sys.command "command -v node >/dev/null 2>&1" = 0 then begin
+    let (project_root, main_exe, src_path, tmp) = write_march_source ~name:"march_js_builtin_value_simd"
+        "mod Bv do\n\
+        \  needs IO.Console\n\
+        \  fn ap(f, x) do f(x) end\n\
+        \  fn main() needs IO.Console do\n\
+        \    let g = simd_i32x4_splat\n\
+        \    let _v = ap(g, 1)\n\
+        \    println(\"made\")\n\
+        \  end\n\
+         end\n" in
+    let mjs = Filename.concat tmp "simd.mjs" in
+    let (crc, cout) = run_capture (Printf.sprintf "cd %s && %s --target js -o %s %s 2>&1"
+        (Filename.quote project_root) (Filename.quote main_exe)
+        (Filename.quote mjs) (Filename.quote src_path)) in
+    Alcotest.(check bool) ("an unmapped builtin value fails the JS compile (got: " ^ cout ^ ")")
+      true (crc <> 0 && ir_contains cout "simd_i32x4_splat")
+  end
+
 (** `Logger` on every engine (specs/progress/2026-12-14-js-logger-context-builtins-missing.md).
     The JS target refused any program that logged: none of the sixteen
     `logger_*` builtins had a JavaScript implementation, not even
@@ -23885,6 +23923,8 @@ let codegen_suites =
             test_bytes_from_list_out_of_range_panics;
           Alcotest.test_case "Logger logs the same lines (interp, compiled, JS)" `Quick
             test_logger_same_on_every_engine;
+          Alcotest.test_case "a builtin used as a value works on JS (interp, compiled, JS)" `Quick
+            test_js_builtin_as_value;
           Alcotest.test_case "char_* builtins read the first byte (interp, compiled, JS)" `Quick
             test_char_builtins_first_byte;
           Alcotest.test_case "hash on primitives: native values, JS folded to 53 bits" `Quick
