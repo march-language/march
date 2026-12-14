@@ -345,6 +345,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **New `DistLink.find_by_target(tbl, node_id, pid)`.** `find_by_target_pid` ignores the
+  node, but pid numbers are per node, so with a pid 7 on two nodes it could return the wrong
+  monitor. The new lookup also compares the node. The module header no longer describes
+  `monitor`/`demonitor` functions that the module doesn't have.
 - **`Swim.end_period` no longer re-suspects a Dead member.** When an unacked probe's target
   was already Dead, it gossiped a Suspect for it and armed a suspect timer that later
   gossiped Dead again. A target that is already Suspect or Dead is now left alone, as
