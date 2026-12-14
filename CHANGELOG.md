@@ -114,6 +114,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`String.split(s, "")` splits into characters (code points), not bytes.** A multi-byte
+  character such as `é` or an emoji stays whole instead of being cut into invalid one-byte
+  strings. A byte that is not valid UTF-8 is a piece of its own. `String.fold_split` and
+  `String.fold_split_ranges` follow the same rule.
 - **Remote actor messages are 2.5–3× faster.** `Node.send`, `Node.enqueue` and the
   cluster node's data-connection reader now build and read ACTOR_MSG frames as `Bytes`
   instead of a `List(Int)` per byte. Measured over loopback, message in to message out:

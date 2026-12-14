@@ -91,6 +91,23 @@ describe "split" do
   test "split with no match returns single-element list" do
     assert (length(String.split("hello", ",")) == 1)
   end
+
+  -- An empty separator used to split into BYTES, cutting "é" into two
+  -- invalid one-byte strings. It splits into code points now
+  -- (specs/progress/2026-10-14-string-split-empty-separator-bytes.md).
+  test "empty separator splits into code points" do
+    assert (String.split("héllo", "") == ["h", "é", "l", "l", "o"])
+    assert (String.split("a€😀b", "") == ["a", "€", "😀", "b"])
+    assert (String.split("", "") == [])
+  end
+
+  test "empty separator: an invalid byte is a piece of its own" do
+    -- a, stray continuation 0x80, é (C3 A9), truncated E2 82, F5, b
+    let s = Bytes.to_string(Bytes.from_list([97, 128, 195, 169, 226, 130, 245, 98]))
+    let lens = List.map(String.split(s, ""), fn p -> String.byte_size(p))
+    assert (lens == [1, 1, 2, 1, 1, 1, 1])
+    assert (String.join(String.split(s, ""), "") == s)
+  end
 end
 
 describe "join" do
@@ -254,6 +271,8 @@ describe "fold_split / fold_split_ranges" do
     assert via_fold(",", ",") == ["", ""]
     assert via_fold("aaa", "aa") == ["", "a"]
     assert via_ranges("abc", "") == ["a", "b", "c"]
+    assert via_ranges("é😀x", "") == ["é", "😀", "x"]
+    assert via_fold("é😀x", "") == String.split("é😀x", "")
     -- split itself with a repeating multi-byte separator: the interpreter returned
     -- ["", ",,"] here (compiled code was right) until 2026-10-31.
     assert String.split(",,,,", ",,") == ["", "", ""]
