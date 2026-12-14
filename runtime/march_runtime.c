@@ -14054,6 +14054,96 @@ void *march_list_concat(void *lists) {
 
 /* ── File/Dir builtins ───────────────────────────────────────────────── */
 
+/* ── Path scopes hold at the system call ───────────────────────────────
+ * The stdlib checks a path with Authority.check and then calls one of the
+ * builtins below, which used to open the path by name: a symbolic link
+ * swapped in between the two calls took the operation out of the scope.
+ * march_authority.c installs march_auth_pin_hook (pin_path there).  Each path
+ * builtin resolves its target through mfp_open: as given (AT_FDCWD and the
+ * path, links followed as always) when no path scope is in force, else beneath
+ * the real parent directory, reached by a walk that follows no link
+ * (march_pin_parent), with O_NOFOLLOW / AT_SYMLINK_NOFOLLOW on the last
+ * component.  A link swapped in after the check then fails the operation
+ * with EACCES (PermissionDenied) instead of escaping.
+ * specs/progress/2026-12-13-ocap-path-scope-toctou-compiled.md. */
+#include "march_pin_walk.h"
+char *(*march_auth_pin_hook)(const char *kind, const char *path, int entry, int *refused) = NULL;
+
+typedef struct { int dirfd; const char *name; int nofollow; char *own; } mfp;
+#define MFP_FOLLOW 0   /* the last component followed: read, write, open, stat */
+#define MFP_ENTRY  1   /* the directory entry itself: delete, rename, rmdir */
+
+/* Under a path scope a link met on the way (ELOOP) is a refusal. */
+static int pin_errno(int e) { return e == ELOOP ? EACCES : e; }
+
+static int mfp_open(mfp *fp, const char *kind, const char *path, int entry) {
+    fp->dirfd = AT_FDCWD;
+    fp->name = path;
+    fp->nofollow = 0;
+    fp->own = NULL;
+    if (march_auth_pin_hook == NULL) return 0;
+    int refused = 0;
+    char *real = march_auth_pin_hook(kind, path, entry, &refused);
+    if (real == NULL) {
+        if (refused) { errno = EACCES; return -1; }
+        return 0;
+    }
+    const char *leaf = NULL;
+    int d = march_pin_parent(real, &leaf);
+    if (d < 0) { free(real); errno = pin_errno(-d); return -1; }
+    fp->dirfd = d;
+    fp->name = leaf;
+    fp->nofollow = 1;
+    fp->own = real;
+    return 0;
+}
+
+static void mfp_close(mfp *fp) {
+    int saved = errno;
+    if (fp->dirfd != AT_FDCWD) close(fp->dirfd);
+    free(fp->own);
+    fp->dirfd = AT_FDCWD;
+    fp->own = NULL;
+    errno = saved;
+}
+
+/* After a failed *at call on a pinned target: a link there is a refusal. */
+static void mfp_fail(const mfp *fp) { if (fp->nofollow) errno = pin_errno(errno); }
+static int mfp_atflags(const mfp *fp) { return fp->nofollow ? AT_SYMLINK_NOFOLLOW : 0; }
+
+/* open(2) of [path] for a [kind] operation, its last component followed.
+ * The fd, or -1 with errno set.  Exported for march_file_beneath.c. */
+int march_pin_openat(const char *kind, const char *path, int flags, int mode) {
+    mfp fp;
+    if (mfp_open(&fp, kind, path, MFP_FOLLOW) != 0) return -1;
+    int fd;
+    do { fd = openat(fp.dirfd, fp.name, flags | (fp.nofollow ? O_NOFOLLOW : 0), mode); }
+    while (fd < 0 && errno == EINTR);
+    if (fd < 0) mfp_fail(&fp);
+    mfp_close(&fp);
+    return fd;
+}
+
+/* fopen through march_pin_openat: "rb", "wb" or "ab". */
+static FILE *pin_fopen(const char *kind, const char *path, const char *how) {
+    int flags = how[0] == 'r' ? O_RDONLY
+              : (O_WRONLY | O_CREAT | (how[0] == 'a' ? O_APPEND : O_TRUNC));
+    int fd = march_pin_openat(kind, path, flags, 0666);
+    if (fd < 0) return NULL;
+    FILE *f = fdopen(fd, how);
+    if (!f) { int e = errno; close(fd); errno = e; }
+    return f;
+}
+
+static int pin_stat(const char *path, struct stat *st) {
+    mfp fp;
+    if (mfp_open(&fp, "IO.FileRead", path, MFP_FOLLOW) != 0) return -1;
+    int r = fstatat(fp.dirfd, fp.name, st, mfp_atflags(&fp));
+    if (r != 0) mfp_fail(&fp);
+    mfp_close(&fp);
+    return r;
+}
+
 /* Any filesystem entry, directories included, as File.exists documents and
  * as the interpreter's Sys.file_exists answers.  This used to test S_ISREG,
  * so a compiled File.exists("/tmp") was false where the interpreter said
@@ -14061,13 +14151,13 @@ void *march_list_concat(void *lists) {
 int64_t march_file_exists(void *s) {
     march_string *ss = (march_string *)s;
     struct stat st;
-    return stat(ss->data, &st) == 0 ? 1 : 0;
+    return pin_stat(ss->data, &st) == 0 ? 1 : 0;
 }
 
 int64_t march_dir_exists(void *s) {
     march_string *ss = (march_string *)s;
     struct stat st;
-    if (stat(ss->data, &st) != 0) return 0;
+    if (pin_stat(ss->data, &st) != 0) return 0;
     return S_ISDIR(st.st_mode) ? 1 : 0;
 }
 
@@ -14251,7 +14341,7 @@ static void *build_string_list(char **strs, int n) {
 
 void *march_file_read(void *path_ptr) {
     march_string *ps = (march_string *)path_ptr;
-    FILE *f = fopen(ps->data, "rb");
+    FILE *f = pin_fopen("IO.FileRead", ps->data, "rb");
     if (!f) return mk_err_errno_file_rw(ps->data);
     fseek(f, 0, SEEK_END);
     long len = ftell(f);
@@ -14327,20 +14417,20 @@ static int march_file_put(const char *path, const char *data, int64_t len,
            existing file.  If it vanished in between (or `path` is a dangling
            symlink, which O_EXCL refuses), fall back to a plain O_CREAT open
            and sync the directory anyway; an extra sync is only a cost. */
-        do { fd = open(path, flags | O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666); }
+        do { fd = march_pin_openat("IO.FileWrite", path, flags | O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666); }
         while (fd < 0 && errno == EINTR);
         if (fd >= 0) created = 1;
         else if (errno == EEXIST) {
-            do { fd = open(path, flags | O_WRONLY | O_CLOEXEC); }
+            do { fd = march_pin_openat("IO.FileWrite", path, flags | O_WRONLY | O_CLOEXEC, 0); }
             while (fd < 0 && errno == EINTR);
             if (fd < 0 && errno == ENOENT) {
-                do { fd = open(path, flags | O_WRONLY | O_CREAT | O_CLOEXEC, 0666); }
+                do { fd = march_pin_openat("IO.FileWrite", path, flags | O_WRONLY | O_CREAT | O_CLOEXEC, 0666); }
                 while (fd < 0 && errno == EINTR);
                 created = 1;
             }
         }
     } else {
-        do { fd = open(path, flags | O_WRONLY | O_CREAT | O_CLOEXEC, 0666); }
+        do { fd = march_pin_openat("IO.FileWrite", path, flags | O_WRONLY | O_CREAT | O_CLOEXEC, 0666); }
         while (fd < 0 && errno == EINTR);
     }
     if (fd < 0) return -1;
@@ -14398,16 +14488,34 @@ void *march_file_append_sync(void *path_ptr, void *data_ptr) {
 
 void *march_file_delete(void *path_ptr) {
     march_string *ps = (march_string *)path_ptr;
-    if (remove(ps->data) != 0) return mk_err_errno_file_rw(ps->data);
+    mfp fp;
+    if (mfp_open(&fp, "IO.FileWrite", ps->data, MFP_ENTRY) != 0)
+        return mk_err_errno_file_rw(ps->data);
+    int r;
+    if (!fp.nofollow) r = remove(ps->data);
+    else {
+        /* remove(3) beneath the pinned directory: unlink, or rmdir a directory. */
+        r = unlinkat(fp.dirfd, fp.name, 0);
+        if (r != 0 && (errno == EISDIR || errno == EPERM)) {
+            int e = errno;
+            struct stat st;
+            if (fstatat(fp.dirfd, fp.name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode))
+                r = unlinkat(fp.dirfd, fp.name, AT_REMOVEDIR);
+            else errno = e;
+        }
+        if (r != 0) mfp_fail(&fp);
+    }
+    mfp_close(&fp);
+    if (r != 0) return mk_err_errno_file_rw(ps->data);
     return mk_ok_unit();
 }
 
 void *march_file_copy(void *src_ptr, void *dst_ptr) {
     march_string *src = (march_string *)src_ptr;
     march_string *dst = (march_string *)dst_ptr;
-    FILE *in = fopen(src->data, "rb");
+    FILE *in = pin_fopen("IO.FileRead", src->data, "rb");
     if (!in) return mk_err_errno_io_path(src->data);
-    FILE *out = fopen(dst->data, "wb");
+    FILE *out = pin_fopen("IO.FileWrite", dst->data, "wb");
     /* fclose() may clobber errno, so classify before closing the source. */
     if (!out) { void *e = mk_err_errno_io_path(dst->data); fclose(in); return e; }
     char buf[8192];
@@ -14422,7 +14530,18 @@ void *march_file_copy(void *src_ptr, void *dst_ptr) {
 void *march_file_rename(void *src_ptr, void *dst_ptr) {
     march_string *src = (march_string *)src_ptr;
     march_string *dst = (march_string *)dst_ptr;
-    if (rename(src->data, dst->data) != 0) return mk_err_errno_io_path(src->data);
+    mfp s, d;
+    if (mfp_open(&s, "IO.FileWrite", src->data, MFP_ENTRY) != 0)
+        return mk_err_errno_io_path(src->data);
+    if (mfp_open(&d, "IO.FileWrite", dst->data, MFP_ENTRY) != 0) {
+        mfp_close(&s);
+        return mk_err_errno_io_path(src->data);
+    }
+    int r = renameat(s.dirfd, s.name, d.dirfd, d.name);
+    if (r != 0) mfp_fail(&s);
+    mfp_close(&d);
+    mfp_close(&s);
+    if (r != 0) return mk_err_errno_io_path(src->data);
     return mk_ok_unit();
 }
 
@@ -14430,7 +14549,7 @@ void *march_file_rename(void *src_ptr, void *dst_ptr) {
 void *march_file_stat(void *path_ptr) {
     march_string *ps = (march_string *)path_ptr;
     struct stat st;
-    if (stat(ps->data, &st) != 0) return mk_err_errno_stat(ps->data);
+    if (pin_stat(ps->data, &st) != 0) return mk_err_errno_stat(ps->data);
     int kind_tag = S_ISREG(st.st_mode) ? 0 :
                    S_ISDIR(st.st_mode) ? 1 :
                    S_ISLNK(st.st_mode) ? 2 : 3;
@@ -14556,7 +14675,7 @@ static void fh_close(void *handle_ptr) {
 
 void *march_file_open(void *path_ptr) {
     march_string *ps = (march_string *)path_ptr;
-    FILE *f = fopen(ps->data, "rb");
+    FILE *f = pin_fopen("IO.FileRead", ps->data, "rb");
     if (!f) return mk_err_errno_file(ps->data);
     int64_t h = fh_open(f, 0, 0);
     if (h == 0) { fclose(f); errno = EMFILE; return mk_err_errno_file(ps->data); }
@@ -14622,7 +14741,7 @@ void *march_file_read_chunk(void *handle_ptr, int64_t size) {
  * File.Handle box's FILE release (march_handle.c) close it. */
 void *march_file_open_write(void *path_ptr, int64_t mode) {
     march_string *ps = (march_string *)path_ptr;
-    FILE *f = fopen(ps->data, mode == 1 ? "ab" : "wb");
+    FILE *f = pin_fopen("IO.FileWrite", ps->data, mode == 1 ? "ab" : "wb");
     if (!f) return mk_err_errno_file_rw(ps->data);
     int64_t h = fh_open(f, 0, 0);
     if (h == 0) { fclose(f); errno = EMFILE; return mk_err_errno_file_rw(ps->data); }
@@ -14672,8 +14791,12 @@ void *march_file_flush(int64_t handle) {
 
 void *march_dir_list(void *path_ptr) {
     march_string *ps = (march_string *)path_ptr;
-    DIR *dir = opendir(ps->data);
-    if (!dir) return mk_err_errno_dir_list(ps->data);
+    int dfd = march_pin_openat("IO.FileRead", ps->data, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+    DIR *dir = dfd >= 0 ? fdopendir(dfd) : NULL;
+    if (!dir) {
+        if (dfd >= 0) { int e = errno; close(dfd); errno = e; }
+        return mk_err_errno_dir_list(ps->data);
+    }
     /* Collect entries into a dynamic array */
     char **names = NULL;
     int n = 0, cap = 0;
@@ -14720,42 +14843,71 @@ static int mkdir_p(const char *path) {
 
 void *march_dir_mkdir(void *path_ptr) {
     march_string *ps = (march_string *)path_ptr;
-    if (mkdir(ps->data, 0755) != 0 && errno != EEXIST) return mk_err_errno_io();
+    mfp fp;
+    if (mfp_open(&fp, "IO.FileWrite", ps->data, MFP_ENTRY) != 0) return mk_err_errno_io();
+    int r = mkdirat(fp.dirfd, fp.name, 0755);
+    if (r != 0) mfp_fail(&fp);
+    mfp_close(&fp);
+    if (r != 0 && errno != EEXIST) return mk_err_errno_io();
     return mk_ok_unit();
 }
 
 void *march_dir_mkdir_p(void *path_ptr) {
     march_string *ps = (march_string *)path_ptr;
+    if (march_auth_pin_hook != NULL) {
+        int refused = 0;
+        char *real = march_auth_pin_hook("IO.FileWrite", ps->data, 0, &refused);
+        if (real != NULL) {
+            int r = march_pin_mkdir_p(real, 0755);
+            free(real);
+            if (r < 0) { errno = pin_errno(-r); return mk_err_errno_io(); }
+            return mk_ok_unit();
+        }
+        if (refused) { errno = EACCES; return mk_err_errno_io(); }
+    }
     if (mkdir_p(ps->data) != 0 && errno != EEXIST) return mk_err_errno_io();
     return mk_ok_unit();
 }
 
 void *march_dir_rmdir(void *path_ptr) {
     march_string *ps = (march_string *)path_ptr;
-    if (rmdir(ps->data) != 0) return mk_err_errno_rmdir(ps->data);
+    mfp fp;
+    if (mfp_open(&fp, "IO.FileWrite", ps->data, MFP_ENTRY) != 0) return mk_err_errno_rmdir(ps->data);
+    int r = unlinkat(fp.dirfd, fp.name, AT_REMOVEDIR);
+    if (r != 0) mfp_fail(&fp);
+    mfp_close(&fp);
+    if (r != 0) return mk_err_errno_rmdir(ps->data);
     return mk_ok_unit();
 }
 
-static int rm_rf(const char *path) {
+/* Remove [name] beneath [at] (AT_FDCWD: a path) and everything under it,
+ * never following a symbolic link: a link is removed, not what it points at.
+ * Children are reached through the directory's fd, not by re-walking a path. */
+static int rm_rf_at(int at, const char *name) {
     struct stat st;
-    if (lstat(path, &st) != 0) return -1;
-    if (!S_ISDIR(st.st_mode)) return remove(path);
-    DIR *dir = opendir(path);
-    if (!dir) return -1;
+    if (fstatat(at, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return -1;
+    if (!S_ISDIR(st.st_mode)) return unlinkat(at, name, 0);
+    int fd = openat(at, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { int e = errno; close(fd); errno = e; return -1; }
     struct dirent *ent;
-    char buf[4096];
     while ((ent = readdir(dir)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-        snprintf(buf, sizeof(buf), "%s/%s", path, ent->d_name);
-        rm_rf(buf);
+        rm_rf_at(dirfd(dir), ent->d_name);
     }
     closedir(dir);
-    return rmdir(path);
+    return unlinkat(at, name, AT_REMOVEDIR);
 }
 
 void *march_dir_rm_rf(void *path_ptr) {
     march_string *ps = (march_string *)path_ptr;
-    if (rm_rf(ps->data) != 0) return mk_err_errno_io();
+    mfp fp;
+    if (mfp_open(&fp, "IO.FileWrite", ps->data, MFP_ENTRY) != 0) return mk_err_errno_io();
+    int r = rm_rf_at(fp.dirfd, fp.name);
+    if (r != 0) mfp_fail(&fp);
+    mfp_close(&fp);
+    if (r != 0) return mk_err_errno_io();
     return mk_ok_unit();
 }
 
@@ -15584,7 +15736,7 @@ void *march_csv_open(void *path_ptr, void *delim_ptr, void *mode_ptr) {
     int rfc4180 = ((int64_t)(intptr_t)mode_ptr == march_atom_of_name("simple")) ? 0 : 1;
     march_string *ps = (march_string *)path_ptr;
     march_string *ds = (march_string *)delim_ptr;
-    FILE *f = fopen(ps->data, "rb");
+    FILE *f = pin_fopen("IO.FileRead", ps->data, "rb");
     if (!f) return mk_err_csv_file_error(ps->data);
     char delim = (ds->len > 0) ? ds->data[0] : ',';
     /* A table handle (see fh_open): FILE*, delimiter, rfc4180 mode. */

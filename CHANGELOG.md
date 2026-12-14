@@ -432,6 +432,14 @@ git log is authoritative for exact commits.
   that needs a positive `Int`; a value received with `Chan.recv` carries the refinement as a
   fact. The same holds for `MPST.send` / `MPST.recv`. Before, the payload's refinement
   obliged nobody and `cap verified` accepted the send.
+- **A path scope now holds at the system call in compiled code (native and `--jit`).**
+  `File`/`Dir` operations checked a scoped path and then opened it by name, so a symbolic
+  link swapped in between (by another process or another green thread) led the operation out
+  of the scope. Under a path scope the operation now acts on the path the scope admitted,
+  reached without following any link, and a swapped link makes it fail with
+  `PermissionDenied`. Deleting, renaming or removing a link acts on the link itself, and its
+  directory must be inside the scope. Unscoped programs are unchanged. The interpreter and
+  `--target js` are not covered yet.
 - **`Json.parse` no longer crashes the process on deeply nested input.** The parser recursed
   once per level with no limit, so a document of about 10,000 `[` (10 KB, e.g. an HTTP request
   body) overflowed the stack and killed the whole program with SIGBUS. Arrays and objects may

@@ -1274,8 +1274,10 @@ let test_module_extern_value_framed () =
 (* Fix round 1 (I2): a granted fn whose generic `show(x)` mono resolves
    to the app's impl keeps its frame under an unscoped grant, so the impl
    runs under the grant whether or not the grant is scoped (and as the
-   always-framing interpreter will run it).  The design question is open:
-   specs/todos/2026-11-22-grant-app-impl-callback-authority.md. *)
+   always-framing interpreter will run it).  This is the intended rule (owner
+   ruling 2026-12-13): an impl is chosen by type, not handed in, so it runs
+   under the package's grant;
+   specs/progress/2026-12-13-grant-app-impl-runs-under-grant-ruling.md. *)
 let test_app_impl_from_generic_code () =
   with_reset (fun () ->
       let g = dep "genx" in
