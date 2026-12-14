@@ -345,6 +345,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- `march test`: a stdlib doctest no longer sees the test file's imports. A test file with `import Json` made the Simd doctest `to_string(Simd.make_i32x4(...))` reach `Json.to_string` and fail.
 - **`Json.parse` no longer crashes the process on deeply nested input.** The parser recursed
   once per level with no limit, so a document of about 10,000 `[` (10 KB, e.g. an HTTP request
   body) overflowed the stack and killed the whole program with SIGBUS. Arrays and objects may
