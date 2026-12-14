@@ -7,4 +7,5 @@
 #define march_http_parse_request_simd scalar_http_parse_request
 #define march_http_parse_pipelined    scalar_http_parse_pipelined
 #define march_http_simd_available     scalar_http_simd_available
+#define march_http_body_copy          scalar_http_body_copy
 #include "../runtime/march_http_parse_simd.c"
