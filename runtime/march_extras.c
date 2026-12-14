@@ -5195,6 +5195,18 @@ void march_hb_render(int64_t hbv, int64_t n, const int64_t *kinds, void *const *
             if (owned) march_decrc(owned);
             continue;
         }
+        /* The same for a URL query or path hole: reserve 3 bytes a byte and
+           percent-encode straight in.  A path value that starts with '.'
+           might be a dot segment (replaced, not encoded): left to the
+           general path below. */
+        if (esc && len <= 1024
+            && (id == MARCH_ESC_URL_COMPONENT
+                || (id == MARCH_ESC_URL_PATH && len > 0 && d[0] != '.'))) {
+            char *o = hb_reserve(h, len * 3);
+            h->s->len += (int64_t)march_url_component_write(o, d, (size_t)len);
+            if (owned) march_decrc(owned);
+            continue;
+        }
         if (esc) {
             if (id == MARCH_ESC_HTML || id == MARCH_ESC_ATTR)
                 sz += (int64_t)march_html_escape_extra(d, (size_t)len, id == MARCH_ESC_ATTR);
