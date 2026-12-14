@@ -57,6 +57,7 @@ mod Trace do
 
   -- How a session ends by itself. There is no other kind of limit.
   type Limit = MaxEvents(Int) | Rate(Int, Int)
+  derive Eq for Limit
 
   -- What an actor-event session records. `Sent`: `pid` sent a message to
   -- `peer` (recorded when it is handed to the mailbox, so a refusal follows as

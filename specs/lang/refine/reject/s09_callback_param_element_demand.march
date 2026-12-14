@@ -1,0 +1,11 @@
+-- EXPECT-VIOLATED: precondition ys
+-- EXPECT-ERROR: an element of the container passed as `ys`
+-- Fixed 2026-12-13 (specs/progress/2026-10-18-callback-param-element-demands-unchecked.md).
+-- `g` demands `_ < 5` of every element and `ys` may hold 59. No obligation was
+-- filed at `g(ys)`, so `cap verified` accepted the module.
+mod S09 do
+  cap verified
+  fn go(g : (List({Int | _ < 5})) -> Int, ys : List({Int | _ < 60})) : Int do
+    g(ys)
+  end
+end

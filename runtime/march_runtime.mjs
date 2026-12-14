@@ -420,7 +420,9 @@ export function march_string_from_codepoint(cp) {
 }
 
 export function march_string_split(s, sep) {
-  const parts = s.split(sep);
+  // An empty separator splits into code points (as the C and OCaml backends
+  // do), not UTF-16 units: `"é😀".split("")` would cut the emoji in two.
+  const parts = sep === "" ? Array.from(s) : s.split(sep);
   let list = { $: "Nil" };
   for (const p of parts.reverse()) list = { $: "Cons", _0: p, _1: list };
   return list;

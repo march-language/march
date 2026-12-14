@@ -84,6 +84,7 @@ mod Config do
   -- stored under the path; `KeyWrongType(path, expected, found)` means a value is
   -- stored there, but it was written through a key of another type.
   type Error = KeyMissing(String) | KeyWrongType(String, String, String)
+  derive Eq for Error
 
   -- ── Codecs ────────────────────────────────────────────────────────────────
 

@@ -226,6 +226,59 @@ describe "Channel.parse" do
     _    -> assert false
     end
   end
+
+  -- A quote or a control character in a field is escaped by serialize; parse
+  -- used to stop at the first `"` and hand back `room:\`.
+  test "round-trips fields that need escaping" do
+    let m = Channel.make_msg("0", "1", "room:\"x\"\n", "back\\slash", "{\"n\": 1.50}")
+    match Channel.parse(Channel.serialize(m)) do
+    Some(m2) ->
+      do
+        assert (Channel.msg_topic(m2) == "room:\"x\"\n")
+        assert (Channel.msg_event(m2) == "back\\slash")
+        assert (Channel.msg_payload(m2) == "{\"n\": 1.50}")
+      end
+    None -> assert false
+    end
+  end
+
+  -- Phoenix clients send join_ref:null on heartbeats.
+  test "reads a null join_ref as the empty string" do
+    match Channel.parse("{\"join_ref\":null,\"ref\":\"1\",\"topic\":\"phoenix\",\"event\":\"heartbeat\",\"payload\":{}}") do
+    Some(m) ->
+      do
+        assert (Channel.msg_join_ref(m) == "")
+        assert (Channel.msg_ref(m) == "1")
+        assert (Channel.msg_event(m) == "heartbeat")
+        assert (Channel.msg_payload(m) == "{}")
+      end
+    None -> assert false
+    end
+  end
+
+  test "accepts whitespace and any field order" do
+    match Channel.parse("{ \"payload\": [1, 2] , \"event\": \"e\", \"topic\": \"t\", \"ref\": \"2\", \"join_ref\": \"1\" }") do
+    Some(m) ->
+      do
+        assert (Channel.msg_join_ref(m) == "1")
+        assert (Channel.msg_ref(m) == "2")
+        assert (Channel.msg_topic(m) == "t")
+        assert (Channel.msg_payload(m) == "[1, 2]")
+      end
+    None -> assert false
+    end
+  end
+
+  test "returns None when topic is not a string or a field is missing" do
+    match Channel.parse("{\"join_ref\":\"0\",\"ref\":\"1\",\"topic\":3,\"event\":\"e\",\"payload\":{}}") do
+    None -> ()
+    _    -> assert false
+    end
+    match Channel.parse("{\"join_ref\":\"0\",\"ref\":\"1\",\"topic\":\"t\",\"event\":\"e\"}") do
+    None -> ()
+    _    -> assert false
+    end
+  end
 end
 
 -- ── Reply / error / close message helpers ──────────────────────────────────

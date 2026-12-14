@@ -153,17 +153,20 @@ mod String do
 
       march> String.split("a,b,c", ",")
       ["a", "b", "c"]
-      march> String.split("abc", "")  -- empty sep: one string per byte
+      march> String.split("abc", "")  -- empty sep: one string per character
       ["a", "b", "c"]
+      march> String.split("héllo", "")
+      ["h", "é", "l", "l", "o"]
       march> String.split("aXbXc", "X")
       ["a", "b", "c"]
 
   Adjacent separators produce empty strings in the result list.
 
-  An empty `sep` splits into single **bytes**, not characters: ASCII text comes
-  apart one character per string, but a multi-byte UTF-8 character is cut into
-  invalid pieces (`String.split("é", "")` gives two one-byte strings). To work
-  character by character, use `String.to_codepoints`.
+  An empty `sep` splits into code points: one string per UTF-8 character, so a
+  multi-byte character stays whole. A byte that is not part of a valid UTF-8
+  sequence becomes a one-byte string of its own. (Code points, not grapheme
+  clusters: an accented letter written as a letter plus a combining mark is
+  two pieces.) For the bytes, use `Bytes.from_string`.
 
   Cost: O(n) where n = byte_size(s).
   """
@@ -179,7 +182,7 @@ mod String do
       ["b", "", "a"]
 
   The fields are exactly `split`'s (an empty `s` is one empty field; adjacent separators
-  give empty fields; an empty `sep` gives one field per byte, and none for an empty `s`), but only one is alive at a time, so a
+  give empty fields; an empty `sep` gives one field per code point, and none for an empty `s`), but only one is alive at a time, so a
   large input never holds every field at once. Each field is still a fresh string; to
   allocate nothing at all, use `fold_split_ranges`.
 
@@ -200,13 +203,13 @@ mod String do
       1
 
   The ranges cover exactly `split`'s fields, in order (an empty `s` is one empty range; an
-  empty `sep` gives one range per byte).
+  empty `sep` gives one range per code point, an invalid byte being a range of its own).
 
   Cost: O(n) where n = byte_size(s); no allocation of its own.
   """
   fn fold_split_ranges(s : String, sep : String, acc : b, f : b -> Int -> Int -> b needs c) : b needs c do
     let n = string_byte_length(s)
-    if string_byte_length(sep) == 0 do fold_bytes_go(n, 0, acc, f)
+    if string_byte_length(sep) == 0 do fold_points_go(s, n, 0, acc, f)
     else fold_ranges_go(s, sep, string_byte_length(sep), n, 0, acc, f) end
   end
 
@@ -218,8 +221,35 @@ mod String do
     end
   end
 
-  pfn fold_bytes_go(n : Int, i : Int, acc : b, f : b -> Int -> Int -> b) : b do
-    if i >= n do acc else fold_bytes_go(n, i + 1, f(acc, i, 1), f) end
+  pfn fold_points_go(s : String, n : Int, i : Int, acc : b, f : b -> Int -> Int -> b) : b do
+    if i >= n do acc
+    else
+      let k = utf8_piece_len(s, n, i)
+      fold_points_go(s, n, i + k, f(acc, i, k), f)
+    end
+  end
+
+  -- Length of the UTF-8 piece at byte [i] of [s] (n bytes): a lead byte
+  -- (C2-DF, E0-EF, F0-F4) and its continuation bytes are one code point;
+  -- anything else is a one-byte piece. The rule `string_split(s, "")` uses
+  -- (march_utf8_piece_len in runtime/march_runtime.c).
+  pfn utf8_piece_len(s : String, n : Int, i : Int) : Int do
+    let b = string_byte_at(s, i)
+    let want = if b < 128 do 1
+      else if b >= 194 && b <= 223 do 2
+      else if b >= 224 && b <= 239 do 3
+      else if b >= 240 && b <= 244 do 4
+      else 1 end end end end
+    if i + want > n do 1
+    else if continuations_ok(s, i + 1, i + want) do want else 1 end end
+  end
+
+  pfn continuations_ok(s : String, j : Int, stop : Int) : Bool do
+    if j >= stop do true
+    else
+      let c = string_byte_at(s, j)
+      c >= 128 && c <= 191 && continuations_ok(s, j + 1, stop)
+    end
   end
 
   doc """

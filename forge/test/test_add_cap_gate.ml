@@ -433,6 +433,26 @@ let test_deps_without_baseline_is_a_plain_install () =
   Alcotest.(check bool) "no capability report" false (contains out "capabilities");
   Alcotest.(check bool) "forge.lock locks clock2" true (contains (lock f) "clock2")
 
+
+(* specs/progress/2026-12-02-forge-deps-failure-truncates-lockfile.md: a failed
+   `forge deps` used to rewrite forge.lock from the deps it DID fetch, dropping
+   the rest (and stamping the new manifest hash, so the next run saw no drift).
+   A failure must leave the lock byte-for-byte. *)
+let test_deps_failure_keeps_the_lock () =
+  let f = make_fixture ~app_deps:[ "clock" ] ~packages:[ ("clock", [ "IO.Clock" ]) ] in
+  deps f;
+  let lock0 = lock f in
+  Alcotest.(check bool) "first lock names clock" true (contains lock0 "clock");
+  let toml = Filename.concat f.app "forge.toml" in
+  write_file toml (read_file toml ^ "gone = { path = \"../gone\" }\n");
+  let r, out = in_fixture f (fun () -> capture Cmd_deps.run) in
+  (match r with
+   | Ok () -> Alcotest.failf "a missing path dep must fail:\n%s" out
+   | Error e ->
+     Alcotest.(check bool) "names the missing dep" true (contains e "gone");
+     Alcotest.(check bool) "says the lock was kept" true (contains e "forge.lock was left"));
+  Alcotest.(check string) "forge.lock unchanged" lock0 (lock f)
+
 let () =
   Alcotest.run "forge-add-capgate"
     [ ( "fixtures", [ Alcotest.test_case "fixtures parse and declare" `Quick test_fixtures_parse ] );
@@ -451,7 +471,9 @@ let () =
         [ Alcotest.test_case "hand edit is gated" `Quick test_deps_after_hand_edit_is_gated;
           Alcotest.test_case "restore is not gated" `Quick test_deps_restore_is_not_gated;
           Alcotest.test_case "no baseline: plain install" `Quick
-            test_deps_without_baseline_is_a_plain_install ] );
+            test_deps_without_baseline_is_a_plain_install;
+          Alcotest.test_case "a failure keeps forge.lock" `Quick
+            test_deps_failure_keeps_the_lock ] );
       ( "inferred",
         [ Alcotest.test_case "bounded to touched deps, cached" `Quick
             test_inferred_gate_is_bounded_and_cached;

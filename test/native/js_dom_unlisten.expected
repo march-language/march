@@ -1,0 +1,7 @@
+attached, one click: 1
+removed, one click: 1
+other event still attached: 2
+other element still attached: 3
+after no-op removals: 4
+attached twice, one click: 5
+removed again, one click: 5

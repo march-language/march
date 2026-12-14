@@ -2,9 +2,8 @@
 -- Run with: dune exec march -- test test/stdlib/test_seq.march
 
 mod TestSeq do
-
--- Step type mirrors Seq.Step so Continue/Halt constructors are in scope.
-ptype Step(a) = Continue(a) | Halt(a)
+  needs IO.FileRead
+  needs IO.FileWrite
 
 describe "from_list and to_list" do
 
@@ -426,15 +425,15 @@ end
 describe "fold_while" do
 
   test "fold_while sum always continuing" do
-    let result = Seq.fold_while(Seq.from_list([1, 2, 3, 4]), 0, fn (acc, x) -> Continue(acc + x))
+    let result = Seq.fold_while(Seq.from_list([1, 2, 3, 4]), 0, fn (acc, x) -> Seq.Continue(acc + x))
     assert (result == 10)
   end
 
   test "fold_while halts when threshold reached" do
     -- Sum until adding next element would exceed 5; halt returns acc (before adding)
     let result = Seq.fold_while(Seq.from_list([1, 2, 3, 4, 5]), 0, fn (acc, x) -> do
-      if acc + x > 5 do Halt(acc)
-      else Continue(acc + x) end
+      if acc + x > 5 do Seq.Halt(acc)
+      else Seq.Continue(acc + x) end
     end
     )
     assert (result == 3)
@@ -442,30 +441,32 @@ describe "fold_while" do
 
   test "fold_while halts on first element" do
     let result = Seq.fold_while(Seq.from_list([10, 20, 30]), 0, fn (acc, x) ->
-      Halt(acc + x)
+      Seq.Halt(acc + x)
     )
     assert (result == 10)
   end
 
   test "fold_while on empty returns start" do
-    let result = Seq.fold_while(Seq.empty(), 42, fn (acc, x) -> Continue(acc + x))
+    let result = Seq.fold_while(Seq.empty(), 42, fn (acc, x) -> Seq.Continue(acc + x))
     assert (result == 42)
   end
 
   test "fold_while halt captures accumulated value" do
     -- halt at x==3: sum is 1+2+3=6
     let result = Seq.fold_while(Seq.from_list([1, 2, 3, 4, 5]), 0, fn (acc, x) -> do
-      if x == 3 do Halt(acc + x)
-      else Continue(acc + x) end
+      if x == 3 do Seq.Halt(acc + x)
+      else Seq.Continue(acc + x) end
     end
     )
     assert (result == 6)
   end
 
   test "fold_while never halts equals fold" do
-    let s = Seq.from_list([1, 2, 3, 4, 5])
-    let via_fold = Seq.fold(s, 0, fn (acc, x) -> acc + x)
-    let via_fold_while = Seq.fold_while(s, 0, fn (acc, x) -> Continue(acc + x))
+    -- Two seqs, not one: a Seq holds its folder, whose type names the
+    -- accumulator, so one let-bound seq cannot be folded over both `Int`
+    -- and `Seq.Step(Int)`.
+    let via_fold = Seq.fold(Seq.from_list([1, 2, 3, 4, 5]), 0, fn (acc, x) -> acc + x)
+    let via_fold_while = Seq.fold_while(Seq.from_list([1, 2, 3, 4, 5]), 0, fn (acc, x) -> Seq.Continue(acc + x))
     assert (via_fold == via_fold_while)
   end
 
@@ -801,6 +802,23 @@ describe "unfold_until" do
   test "max=0 yields empty regardless of next" do
     let s = Seq.unfold_until(0, fn n -> Some((n, n + 1)), 0)
     assert (Seq.to_list(s) == [])
+  end
+end
+
+
+describe "each" do
+  -- Before 2026-12-13 `f` had to return an Atom: its result was threaded
+  -- as the fold's accumulator.
+  test "each takes a callback of any result type and returns :ok" do
+    assert (Seq.each(Seq.from_list([1, 2, 3]), fn x -> x + 1) == :ok)
+    assert (Seq.each(Seq.from_list(["a"]), fn s -> String.byte_size(s)) == :ok)
+    assert (Seq.each(Seq.from_list([1]), fn _ -> ()) == :ok)
+  end
+
+  test "each calls f on every element, in order" do
+    let seen = Seq.fold(Seq.from_list([1, 2, 3]), Nil, fn (acc, x) -> Cons(x, acc))
+    assert (seen == [3, 2, 1])
+    assert (Seq.each(Seq.empty(), fn x -> x) == :ok)
   end
 end
 
