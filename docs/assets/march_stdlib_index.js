@@ -545,7 +545,8 @@ window.marchModuleIndex = {
     "Check",
     "List",
     "Option",
-    "Random"
+    "Random",
+    "String"
    ]
   },
   "GlobalPid": {
