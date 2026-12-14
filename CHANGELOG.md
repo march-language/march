@@ -126,6 +126,14 @@ git log is authoritative for exact commits.
   has not been benchmarked on real hardware yet. Results are unchanged: the
   tests build the parser a second time with SIMD forced off and check that the two agree
   on 300,000 fuzzed requests and on every byte value at every offset of each field.
+- **`float_to_string` (and `print_float`, which shares its formatter) is about 2× faster
+  in compiled code, with unchanged output.** It still prints `%.12g`
+  (plus a `.` on a bare integer), but no longer calls `snprintf` for it: it rounds the
+  float's shortest round-trip digits to 12 and lays them out as `%g` does. That gives the
+  same text except within a hair of a 12-digit rounding midpoint, and there (and for
+  subnormals) it still uses `snprintf`; realistic values almost never are. ~200 → ~90 ns
+  per call (including the String), 65 vs 183 ns for the formatting alone; 16 million
+  values, midpoints included, compared byte-for-byte against `snprintf`.
 - **JSON numbers are exact, and written as JavaScript writes them.** `Json.to_string`
   wrote a non-integral number with `float_to_string`'s 12 significant digits, so it lost
   precision: `0.1 + 0.2` came out `0.3`, `3.141592653589793` as `3.14159265359` and
@@ -312,6 +320,16 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A request handler that panics no longer takes the compiled HTTP server down.** A
+  panic in the pipeline (`panic`, a failed match, division by zero, ...) exited the whole
+  process, dropping every other connection with it. The thread-pool and event-loop servers
+  now run each request under a catcher: the request gets `500 Internal Server Error`, its
+  connection is closed, a line `march: HTTP handler panicked (answered 500, connection
+  closed): <message>` goes to stderr, and the server goes on. Whatever the handler had
+  allocated before the panic leaks (about 0.5 KiB per panic in a load test of 8,700
+  panics). A stack overflow is a signal, not a panic, and still ends the process. The
+  interpreter's server already answered 500; its 500 now carries the same
+  `Internal Server Error` body and closes the connection.
 - **`Toml.parse` and `Yaml.parse` no longer crash the process on deeply nested input.** Both
   parsers recursed once per level with no limit, so 100,000 `[` (or TOML dotted-key segments, or
   YAML `{a: `) overflowed the stack and killed the whole program with SIGBUS. Every table, array,

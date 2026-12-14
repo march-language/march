@@ -1485,12 +1485,79 @@ void *march_int_to_string(int64_t n) {
  * (specs/lang/golden/g09_float_show.march) now pins the agreement.
  * Shared by march_float_to_string and march_print_float so the two cannot
  * drift. Writes into [buf] (64 bytes) and returns the length. */
+static void sf_shortest(double v, uint64_t *f, int *e);
+
+/* `%.12g` of a normal, nonzero, finite f without snprintf (~6x faster), or
+ * -1 to ask the caller for snprintf.  Writes at most 20 bytes.
+ *
+ * %.12g rounds f's EXACT binary value to 12 significant digits.  This rounds
+ * f's shortest round-trip decimal d (sf_shortest, at most 17 digits) instead.
+ * The two agree unless f and d fall on opposite sides of a 12-digit rounding
+ * midpoint.  d is within half an ulp of f, and for a normal double half an
+ * ulp is below 2^-53 * f < 1.12e-4 units of the 12th significant digit, so
+ * when d's digits past the 12th (as a 5-digit number T, d being at most 17
+ * digits) are more than 12 away from the midpoint 50000, f is on the same
+ * side as d.  Inside that band (about 1 value in 2000 with more than 12
+ * digits, none with 12 or fewer), and for subnormals, whose ulp is not
+ * small relative to their value, it returns -1.
+ *
+ * The layout is C's %g: scientific when the decimal exponent X is below -4
+ * or at least the precision (12), trailing zeros and a bare '.' dropped, and
+ * an exponent of at least two digits. */
+static int march_format_g12_fast(char *buf, double f) {
+    uint64_t bits;
+    memcpy(&bits, &f, 8);
+    int bq = (int)((bits >> 52) & 0x7ff);
+    char *o = buf;
+    if (bits >> 63) *o++ = '-';
+    if ((bits << 1) == 0) { *o++ = '0'; *o = '\0'; return (int)(o - buf); }   /* 0, -0 */
+    if (bq == 0 || bq == 0x7ff) return -1;          /* subnormal, inf/NaN */
+    uint64_t m;
+    int e;
+    sf_shortest(fabs(f), &m, &e);
+    char dig[20];
+    int n = 0;
+    { char rev[20]; int r = 0; do { rev[r++] = (char)('0' + m % 10); m /= 10; } while (m); while (r) dig[n++] = rev[--r]; }
+    int x = e + n - 1;                               /* decimal exponent of the first digit */
+    uint64_t head = 0;
+    for (int i = 0; i < 12; i++) head = head * 10 + (uint64_t)(i < n ? dig[i] - '0' : 0);
+    if (n > 12) {
+        int64_t t = 0;
+        for (int i = 12; i < 17; i++) t = t * 10 + (i < n ? dig[i] - '0' : 0);
+        if (t >= 50000 - 12 && t <= 50000 + 12) return -1;
+        if (t > 50000 && ++head == 1000000000000ULL) { head = 100000000000ULL; x++; }
+    }
+    int k = 12;                                      /* significant digits left */
+    while (k > 1 && head % 10 == 0) { head /= 10; k--; }
+    for (int i = k - 1; i >= 0; i--) { dig[i] = (char)('0' + head % 10); head /= 10; }
+    if (x < -4 || x >= 12) {
+        *o++ = dig[0];
+        if (k > 1) { *o++ = '.'; memcpy(o, dig + 1, (size_t)(k - 1)); o += k - 1; }
+        *o++ = 'e';
+        *o++ = x < 0 ? '-' : '+';
+        int ax = x < 0 ? -x : x;
+        if (ax >= 100) *o++ = (char)('0' + ax / 100);
+        *o++ = (char)('0' + ax / 10 % 10);
+        *o++ = (char)('0' + ax % 10);
+    } else if (x >= 0) {
+        for (int i = 0; i <= x; i++) *o++ = i < k ? dig[i] : '0';
+        if (k > x + 1) { *o++ = '.'; memcpy(o, dig + x + 1, (size_t)(k - x - 1)); o += k - x - 1; }
+    } else {
+        *o++ = '0'; *o++ = '.';
+        for (int i = -1; i > x; i--) *o++ = '0';
+        memcpy(o, dig, (size_t)k); o += k;
+    }
+    *o = '\0';
+    return (int)(o - buf);
+}
+
 static int march_format_float_ocaml(char *buf, double f) {
     /* NaN has no meaningful sign: glibc prints a sign-bit-set NaN (x86's
      * default NaN from inf - inf) as "-nan" and arm64's as "nan".  Print "nan"
      * everywhere, as the interpreter and the JS runtime do. */
     if (isnan(f)) { memcpy(buf, "nan", 4); return 3; }
-    int len = snprintf(buf, 64, "%.12g", f);
+    int len = march_format_g12_fast(buf, f);
+    if (len < 0) len = snprintf(buf, 64, "%.12g", f);
     if (len < 0) len = 0;
     if (len > 63) len = 63;
     int bare_int = 1;
@@ -4401,6 +4468,42 @@ void *march_try_call(void *thunk) {
         *field   = err_str;
     }
     return result;
+}
+
+/* ── march_call_catching: a runtime call site's own panic catcher ──────────
+ *
+ * Runs fn(clo, arg) under a catcher, as __try_call_val runs a thunk.  Returns
+ * fn's result, or NULL if it panicked, with *msg set to the panic message (a
+ * String the caller owns; NULL when it returned).  The catch is the handling:
+ * the panic is not reported as a crash and the process goes on.
+ *
+ * For the HTTP servers (march_http_call_pipeline): a handler that panics gets
+ * a 500 and its connection closed, instead of the panic exiting the process
+ * and dropping every other connection with it.
+ *
+ * What a panic leaves behind is what __try_call_val leaves: whatever the
+ * callee had allocated and not yet released leaks (the panic skips the drops
+ * that would have released it).  fn consumes clo's reference as usual, at its
+ * entry, so neither path releases it here.  A stack overflow is a signal, not
+ * a panic, and is not caught. */
+void *march_call_catching(void *(*fn)(void *, void *), void *clo, void *arg,
+                          void **msg) {
+    void *frame_mark = march_frame_mark();
+    march_cap_mark_t auth_mark = march_cap_mark();
+    march_catch k;
+    catch_push(&k, 1);
+    void *result = NULL;
+    int panicked = 0;
+    if (_setjmp(k.jb) == 0) {
+        result = fn(clo, arg);
+    } else {
+        march_frame_unwind(frame_mark);
+        march_cap_unwind(auth_mark);
+        panicked = 1;
+    }
+    catch_pop(&k);
+    *msg = panicked ? march_caught_panic_message(&k, "panicked") : NULL;
+    return panicked ? NULL : result;
 }
 
 /* Strong counterpart to dispatch-only harnesses' weak cleanup hook. */
