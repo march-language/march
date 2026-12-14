@@ -1,0 +1,105 @@
+mod AsyncBuffers do
+
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Foreign
+  needs IO.Process
+
+  import Kernel
+  import Metal
+
+  pfn lhs_at(i : Int, seed : Int) : Float do
+    int_to_float(i % 4096 - 2048 + seed)
+  end
+
+  pfn rhs_at(i : Int, seed : Int) : Float do
+    int_to_float(i % 257 - 128 - seed)
+  end
+
+  pfn fill(n : Int, i : Int, arr : NativeF32Arr, f : Int -> Float) : NativeF32Arr do
+    if i >= n do
+      arr
+    else
+      fill(n, i + 1, NativeArray.set_f32(arr, i, f(i)), f)
+    end
+  end
+
+  fn enqueue(device : Metal.Device, n : { Int | _ >= 0 }, seed : Int) : Metal.Flight do
+    let left = fill(n, 0, NativeArray.make_f32(n, 0.0), fn i -> lhs_at(i, seed))
+    let right = fill(n, 0, NativeArray.make_f32(n, 0.0), fn i -> rhs_at(i, seed))
+    let a = match Metal.upload(device, left) do
+    Ok(buffer) -> buffer
+    Err(message) -> panic(message)
+    end
+    let b = match Metal.upload(device, right) do
+    Ok(buffer) -> buffer
+    Err(message) -> do
+      Metal.discard(a)
+      panic(message)
+    end
+    end
+    match Metal.submit(device, a, b) do
+    Ok(flight) -> flight
+    Err(message) -> panic(message)
+    end
+  end
+
+  pfn first_mismatch(arr : NativeF32Arr, n : Int, i : Int, seed : Int) : Int do
+    if i >= n || NativeArray.get_f32(arr, i) != Kernel.mix(lhs_at(i, seed), rhs_at(i, seed)) do
+      i
+    else
+      first_mismatch(arr, n, i + 1, seed)
+    end
+  end
+
+  fn recover(flight : Metal.Flight, n : Int, seed : Int, name : String) : Unit do
+    let buffer = match Metal.await(flight) do
+    Ok(buffer) -> buffer
+    Err(message) -> panic(message)
+    end
+    let result = match Metal.readback(buffer) do
+    Ok(array) -> array
+    Err(message) -> panic(message)
+    end
+    assert NativeArray.length_f32(result) == n
+    let mismatch = first_mismatch(result, n, 0, seed)
+    if mismatch != n do
+      panic(name ++ " CPU/GPU mismatch at index " ++ int_to_string(mismatch))
+    else
+      Authority.ignore(println(name ++ " recovered once and matched CPU at length " ++ int_to_string(n)))
+    end
+  end
+
+  fn exercise(device : Metal.Device) : Unit do
+    let first = enqueue(device, 1000003, 17)
+    let second = enqueue(device, 65, 41)
+    assert Metal.outstanding(device) == 2
+    Authority.ignore(println("Host continued with two Metal submissions outstanding before the first await"))
+    recover(second, 65, 41, "Second submission")
+    assert Metal.outstanding(device) == 1
+    recover(first, 1000003, 17, "First submission")
+    assert Metal.outstanding(device) == 0
+    let abandoned = enqueue(device, 65, 73)
+    assert Metal.outstanding(device) == 1
+    Metal.cancel(abandoned)
+    assert Metal.outstanding(device) == 0
+    recover(enqueue(device, 1, 23), 1, 23, "Submission after cancellation")
+  end
+
+  fn main() : Unit needs IO.Console, IO.FileRead, IO.Foreign, IO.Process do
+    let path = match Authority.must(System.argv()) do
+    Cons(_, Cons(shader_path, Nil)) -> shader_path
+    _ -> panic("usage: async_buffers shader.spv")
+    end
+    let shader = match Authority.must(File.read(path)) do
+    Ok(contents) -> contents
+    Err(_) -> panic("could not read the SPIR-V fixture")
+    end
+    match Metal.open_device(shader) do
+    Ok(device) -> exercise(device)
+    Err("no hardware Metal adapter") -> Authority.ignore(System.exit(77))
+    Err(message) -> panic(message)
+    end
+  end
+
+end

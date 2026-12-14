@@ -15,10 +15,12 @@ watchdog() {
 require_metal=0
 llvm_probe=0
 march_kernel=0
+async_buffers=0
 case "${1:-}" in
     --require-metal) require_metal=1; shift ;;
     --llvm-probe) require_metal=1; llvm_probe=1; shift ;;
     --march-kernel) require_metal=1; march_kernel=1; shift ;;
+    --async-buffers) require_metal=1; async_buffers=1; shift ;;
     --check-watchdog)
         status=0
         watchdog 1 /bin/sleep 30 || status=$?
@@ -26,7 +28,7 @@ case "${1:-}" in
         exit ;;
 esac
 if [ "$#" -ne 0 ]; then
-    printf '%s\n' 'usage: run.sh [--require-metal | --llvm-probe | --march-kernel | --check-watchdog]' >&2
+    printf '%s\n' 'usage: run.sh [--require-metal | --llvm-probe | --march-kernel | --async-buffers | --check-watchdog]' >&2
     exit 2
 fi
 
@@ -52,6 +54,7 @@ fi
 
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/march-gpu-spike.XXXXXXXX")
 trap 'rm -rf -- "$build_dir"' EXIT
+source_file=vector_add.march
 set -- "$example_dir/fixtures/vector_add.spv"
 if [ "$llvm_probe" -eq 1 ]; then
     "${LLC:-llc}" -O2 -mtriple=spirv-unknown-vulkan-compute -filetype=obj \
@@ -68,20 +71,25 @@ if [ "$llvm_probe" -eq 1 ]; then
     spirv-as --target-env vulkan1.2 "$build_dir/metal.spvasm" -o "$build_dir/metal.spv"
     spirv-val --target-env vulkan1.2 "$build_dir/metal.spv"
     set -- "$build_dir/metal.spv" --fixed-65
-elif [ "$march_kernel" -eq 1 ]; then
+elif [ "$march_kernel" -eq 1 ] || [ "$async_buffers" -eq 1 ]; then
     "${MARCH_BIN:-march}" gpu "$example_dir/kernel.march" -o "$build_dir/march.spv"
-    set -- "$build_dir/march.spv" --march-kernel
+    if [ "$async_buffers" -eq 1 ]; then
+        source_file=async_buffers.march
+        set -- "$build_dir/march.spv"
+    else
+        set -- "$build_dir/march.spv" --march-kernel
+    fi
 fi
 
-"${MARCH_BIN:-march}" --compile -o "$build_dir/vector_add" \
+"${MARCH_BIN:-march}" --compile -o "$build_dir/spike" \
     --ffi-c "$example_dir/vector_add.c" \
     --ffi-link "-I$(shell_quote "$wgpu_dir/include")" \
     --ffi-link "$wgpu_dir/lib/libwgpu_native.dylib" \
     --ffi-link "-Xlinker -rpath -Xlinker $(shell_quote "$wgpu_dir/lib")" \
-    "$example_dir/vector_add.march"
+    "$example_dir/$source_file"
 
 status=0
-watchdog 60 "$build_dir/vector_add" "$@" || status=$?
+watchdog 60 "$build_dir/spike" "$@" || status=$?
 if [ "$status" -eq 77 ]; then
     skip 'no hardware Metal adapter found'
 fi
