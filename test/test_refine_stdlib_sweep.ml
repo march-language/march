@@ -413,3 +413,61 @@ let subjects =
         expect out ~line:8 ~callee:"need_b" "violated";
         expect out ~line:12 ~callee:"need_oeq" "violated";
         U.not_proved out ~line:15 ~callee:"need_b") ]
+
+(* A constructor passed to a call whose contract is relational in it, with an
+   `Int` field the induction path cannot translate (an inlined `let bm =
+   mix(0, h1)`): the callee's contract used to be dropped as a whole, so
+   `pair` was solver-undecided while the same field as a parameter proved
+   (todo 2026-11-08-refine-let-opaque-int-in-ctor-argument; `Set`'s
+   `wrap_pair` was the workaround).  [pair_bad] drops `n2` and must not
+   prove. *)
+let ctor_args =
+  [ gated "a constructor argument with an opaque `Int` field keeps the callee's contract" (fun () ->
+        let out = run {|mod TNode do
+  type Node(a) = NEmpty | NLeaf(Int, a) | NBranch(Int, List(Node(a)))
+
+  @[measure]
+  ghost pfn node_elts(n : Node(a)) : Set(a) do
+    match n do
+    NEmpty -> empty
+    NLeaf(_, x) -> singleton(x)
+    NBranch(_, cs) -> nodes_elts(cs)
+    end
+  end
+
+  @[measure]
+  ghost pfn nodes_elts(cs : List(Node(a))) : Set(a) do
+    match cs do
+    Nil -> empty
+    Cons(c, rest) -> union(node_elts(c), nodes_elts(rest))
+    end
+  end
+
+  pfn mix(a, b) do int_or(a, int_shl(1, b)) end
+
+  pfn wrap(nd : Node(a), slots : List(Int)) : {Node(a) | node_elts(_) == node_elts(nd)} do
+    match slots do
+    Nil -> nd
+    Cons(s, rest) -> wrap(NBranch(mix(0, s), Cons(nd, Nil)), rest)
+    end
+  end
+
+  pfn pair(h1 : Int, n1 : Node(a), n2 : Node(a), acc : List(Int)) : {Node(a) | node_elts(_) == union(node_elts(n1), node_elts(n2))} do
+    let bm = mix(0, h1)
+    wrap(NBranch(bm, Cons(n1, Cons(n2, Nil))), acc)
+  end
+
+  pfn pair_bad(h1 : Int, n1 : Node(a), n2 : Node(a), acc : List(Int)) : {Node(a) | node_elts(_) == union(node_elts(n1), node_elts(n2))} do
+    let bm = mix(0, h1)
+    wrap(NBranch(bm, Cons(n1, Nil)), acc)
+  end
+
+  fn main() : Unit do
+    let _ = pair(1, NLeaf(1, 1), NLeaf(2, 2), Nil)
+    let _ = pair_bad(1, NLeaf(1, 1), NLeaf(2, 2), Nil)
+    ()
+  end
+end
+|} in
+        expect out ~line:30 ~callee:"pair" "proved";
+        U.not_proved out ~line:35 ~callee:"pair_bad") ]

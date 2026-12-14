@@ -31405,7 +31405,8 @@ let () =
       ("nested-measure", Test_refine_nested_measure.suite);
       ("proof-hints", Test_refine_proof_hints.suite);
       ("reflect-stdlib-sweep", Test_refine_stdlib_sweep.tests @ Test_refine_stdlib_sweep.s2 @ Test_refine_stdlib_sweep.cap_verified @ Test_refine_stdlib_sweep.s3
-         @ Test_refine_stdlib_sweep.encoder_gaps @ Test_refine_stdlib_sweep.subjects);
+         @ Test_refine_stdlib_sweep.encoder_gaps @ Test_refine_stdlib_sweep.subjects
+         @ Test_refine_stdlib_sweep.ctor_args);
       ("pred-names", Test_refine_pred_names.suite);
       ("reflect-spec", Test_refine_spec.tests);
       ("reflect-overflow", Test_refine_overflow.tests);
