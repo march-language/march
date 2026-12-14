@@ -3793,17 +3793,23 @@ let base_env : env =
       | _ -> eval_error "http_server_listen(port, max_conns, idle_timeout, pipeline, release)"))
 
   (* ── HTTP server: fork-based N-request variant ───────────────────── *)
-  (* http_server_spawn_n(port, n, max_conns, idle_timeout, pipeline_fn)
+  (* http_server_spawn_n(port, n, max_conns, idle_timeout, pipeline_fn, release_fn)
+     release_fn is ignored here: the interpreter has no RC to drop.
      Forks a child process that handles exactly [n] requests then exits.
      Uses a pipe to signal readiness so the parent doesn't race the client.
      Returns VInt child_pid. *)
   ; ("http_server_spawn_n", VBuiltin ("http_server_spawn_n", function
-      | [VInt port; VInt n; VInt _max_conns; VInt _idle_timeout; pipeline_fn] ->
+      | [VInt port; VInt n; VInt _max_conns; VInt _idle_timeout; pipeline_fn; _release] ->
         let open Unix in
         let server_sock = socket PF_INET SOCK_STREAM 0 in
         setsockopt server_sock SO_REUSEADDR true;
-        bind server_sock (ADDR_INET (!http_bind_addr, port));
-        listen server_sock 128;
+        (* A port in use is -1, as in the compiled runtime, not an
+           uncaught Unix_error. *)
+        let bound =
+          (try bind server_sock (ADDR_INET (!http_bind_addr, port));
+               listen server_sock 128; true
+           with Unix_error _ -> (try close server_sock with _ -> ()); false) in
+        if not bound then VInt (-1) else begin
         let (read_fd, write_fd) = pipe () in
         (match fork () with
          | 0 ->
@@ -3831,7 +3837,8 @@ let base_env : env =
            (try ignore (read read_fd buf 0 1) with _ -> ());
            (try close read_fd with _ -> ());
            VInt child_pid)
-      | _ -> eval_error "http_server_spawn_n(port, n, max_conns, idle_timeout, pipeline)"))
+        end
+      | _ -> eval_error "http_server_spawn_n(port, n, max_conns, idle_timeout, pipeline, release)"))
 
   (* http_server_wait(pid) — waitpid for the spawned server child *)
   (* http_server_bind_host(host) — later listens bind to this IPv4 address *)

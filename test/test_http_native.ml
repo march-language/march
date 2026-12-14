@@ -1293,6 +1293,108 @@ let run_panic_e2e ?(interpreted = false) ~variant ~slug ~evloop () =
     | st -> bail (Printf.sprintf "server is NOT alive after the panics: it %s"
                     (describe_status st)))
 
+(* ── HttpServer.spawn_n: serve n requests, release each result, then exit ── *)
+
+(** The March program is the client here: it forks a [spawn_n] server for 8
+    requests, sends 8 GETs whose bodies are the child's [live_allocs()],
+    waits for the child, and prints "stopped".  Three todos in one test:
+    the child used to signal "ready" before binding, the compiled child never
+    stopped (so [wait_for] hung), and it passed no releaser, so every
+    request leaked its result (live allocations grew by 12 a request). *)
+let spawn_n_src = {|mod SpawnNE2e do
+  needs IO.Console, IO.NetListen, IO.NetConnect, IO.Process
+
+  fn body_of(r) do
+    match r do
+      Ok(resp) -> Http.response_body(resp)
+      Err(_) -> "error"
+    end
+  end
+
+  fn port_from_env() do
+    match Authority.must(Process.env("MARCH_TEST_HTTP_PORT")) do
+    Some(s) ->
+      match string_to_int(s) do
+      Some(n) -> n
+      None -> 18431
+      end
+    None -> 18431
+    end
+  end
+
+  fn ask(c, url, i, n) do
+    if i > n do ()
+    else
+      println("live " ++ body_of(HttpClient.get(c, url)))
+      ask(c, url, i + 1, n)
+    end
+  end
+
+  fn main() do
+    let port = port_from_env()
+    let server = HttpServer.new(port)
+      |> HttpServer.plug(fn conn -> HttpServer.text(conn, 200, int_to_string(live_allocs())))
+    match HttpServer.spawn_n(server, 8) do
+      Err(_) -> println("spawn_n refused")
+      Ok(h) ->
+        if h < 0 do println("spawn_n could not bind")
+        else
+          ask(HttpClient.new_client(), "http://127.0.0.1:" ++ int_to_string(port) ++ "/", 1, 8)
+          HttpServer.wait_for(h)
+          println("stopped")
+        end
+    end
+  end
+end
+|}
+
+let run_spawn_n_e2e ~variant ~slug ~evloop ?(interpreted = false) () =
+  let main_exe = find_main_exe () in
+  let root = march_project_root () in
+  let tmp = Filename.temp_file ("march_spawn_n_" ^ slug) "" in
+  Sys.remove tmp;
+  Unix.mkdir tmp 0o755;
+  let src = Filename.concat tmp "spawn_n.march" in
+  let oc = open_out src in
+  output_string oc spawn_n_src;
+  close_out oc;
+  let bin = Filename.concat tmp "spawn_n" in
+  let compiled =
+    if interpreted then Some main_exe
+    else compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s &&" (Filename.quote root))
+        ~extra_args:"--opt 2" ~main_exe ~bin ~src () in
+  match compiled with
+  | None -> ()
+  | Some exe ->
+    let out = Filename.concat tmp "out.txt" in
+    let port = pick_free_port () in
+    let argv = Array.append
+        [| "env"; (if evloop then "MARCH_HTTP_EVLOOP=1" else "MARCH_HTTP_EVLOOP=0");
+           Printf.sprintf "MARCH_TEST_HTTP_PORT=%d" port; exe |]
+        (if interpreted then [| src |] else [||]) in
+    let st = run_with_timeout ~timeout_secs:60.0 ~stdout_file:out argv in
+    let text = try In_channel.with_open_bin out In_channel.input_all with _ -> "" in
+    let fail msg = Alcotest.failf "[spawn_n: %s] %s\n--- output ---\n%s" variant msg text in
+    (match st with
+     | `Timeout -> fail "timed out: the spawn_n child did not stop after 8 requests"
+     | `Exited 0 -> ()
+     | `Exited rc -> fail (Printf.sprintf "exited with status %d" rc));
+    let lines = String.split_on_char '\n' (String.trim text) in
+    let lives = List.filter_map (fun l ->
+        match String.split_on_char ' ' l with
+        | [ "live"; n ] -> Some n | _ -> None) lines in
+    if List.length lives <> 8 then fail "expected 8 answered requests";
+    if List.nth lines (List.length lines - 1) <> "stopped" then
+      fail "expected \"stopped\" after wait_for";
+    (* The interpreter has no RC, so its live count means nothing. *)
+    if not interpreted then begin
+      let n i = int_of_string_opt (List.nth lives i) in
+      match n 1, n 7 with
+      | Some a, Some b when b <= a -> ()
+      | _ -> fail "live allocations grew between request 2 and request 8: \
+                   the handler results leak"
+    end
+
 let suites =
   [ ("http server (compiled, end-to-end)",
      [ Alcotest.test_case
@@ -1381,5 +1483,17 @@ let suites =
           is served, one byte more is refused)" `Quick
          (run_size_cap_e2e ~variant:"default cap, event loop" ~slug:"capDefEvloop"
             ~evloop:true ~cap:None ~effective:(32 * 1024 * 1024));
+       Alcotest.test_case
+         "thread-pool spawn_n: ready after bind, 8 requests with no leak, \
+          then the child exits (compiled --opt 2)" `Quick
+         (run_spawn_n_e2e ~variant:"spawn_n, thread pool" ~slug:"spawnnpool" ~evloop:false);
+       Alcotest.test_case
+         "event-loop spawn_n: ready after bind, 8 requests with no leak, \
+          then the child exits (compiled --opt 2)" `Quick
+         (run_spawn_n_e2e ~variant:"spawn_n, event loop" ~slug:"spawnnevloop" ~evloop:true);
+       Alcotest.test_case
+         "interpreter spawn_n: 8 requests, then the child exits" `Quick
+         (run_spawn_n_e2e ~interpreted:true ~variant:"spawn_n, interpreter"
+            ~slug:"spawnninterp" ~evloop:false);
      ]);
   ]

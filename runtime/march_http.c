@@ -1780,16 +1780,42 @@ typedef struct {
 /* See march_http_internal.h: the compiled `Conn -> Unit` deep drop the
  * stdlib hands to march_http_server_listen, applied to every handler result
  * once its response bytes are out of the iovecs. */
+extern _Atomic int g_http_shutdown;
 void *g_march_http_release_clo = NULL;
 
+/* spawn_n mode (march_http_server_spawn_n): the child stops after this many
+ * handled requests.  0 means no limit (every other server).  Every handler
+ * result in both server paths passes through march_http_release_conn once,
+ * after its response bytes are written, so that is where requests are
+ * counted. */
+static _Atomic int64_t g_spawn_n_served  = 0;
+static          int64_t g_spawn_n_target = 0;
+/* Write end of the spawn_n readiness pipe, or -1.  The child's listen
+ * writes one byte to it once the port is bound (march_http_signal_ready). */
+static          int     g_spawn_n_ready_wr = -1;
+
+void march_http_signal_ready(void) {
+    int fd = g_spawn_n_ready_wr;
+    if (fd < 0) return;
+    g_spawn_n_ready_wr = -1;
+    char ready = 1;
+    (void)write(fd, &ready, 1);
+    close(fd);
+}
+
 void march_http_release_conn(void *conn) {
+    if (!conn) return;
     void *clo = g_march_http_release_clo;
-    if (!clo || !conn) return;
-    closure_fn_t fn = *(closure_fn_t *)((char *)clo + 16);
-    /* The compiled apply-fn consumes one $clo reference per call (same
-     * contract as the pipeline closure above). */
-    march_incrc_local(clo);
-    (void)fn(clo, conn);
+    if (clo) {
+        closure_fn_t fn = *(closure_fn_t *)((char *)clo + 16);
+        /* The compiled apply-fn consumes one $clo reference per call (same
+         * contract as the pipeline closure above). */
+        march_incrc_local(clo);
+        (void)fn(clo, conn);
+    }
+    if (g_spawn_n_target > 0
+        && atomic_fetch_add(&g_spawn_n_served, 1) + 1 >= g_spawn_n_target)
+        atomic_store_explicit(&g_http_shutdown, 1, memory_order_relaxed);
 }
 
 /* An atom's i64 value — must match the compiler's Llvm_ctx.atom_hash (and
@@ -3181,6 +3207,7 @@ static void accept_loop(accept_ctx *c) {
             }
             fprintf(stderr, "march: https: certificate installed; HTTPS listening on port %lld\n",
                     (long long)c->port);
+            march_http_signal_ready();
         }
         fd_set rfds;
         FD_ZERO(&rfds);
@@ -3293,6 +3320,7 @@ void march_http_server_listen(int64_t port, int64_t max_conns,
                 (long long)port, strerror(errno));
         return;
     }
+    if (listen_fd >= 0) march_http_signal_ready();
 
     /* Handler execution model.
      *
@@ -3374,26 +3402,12 @@ void march_http_server_listen(int64_t port, int64_t max_conns,
 
 /* ── spawn_n / wait ──────────────────────────────────────────────────── */
 
-/* Counts requests handled by the child process (spawn_n mode). */
-static _Atomic int64_t g_spawn_n_served  = 0;
-static          int64_t g_spawn_n_target = 0;
-static          int     g_spawn_n_ready_wr = -1;  /* write end of readiness pipe */
-
-static void *spawn_n_server_thread(void *arg) {
-    (void)arg;
-    /* This runs in the child after fork — not a real thread, just reusing
-     * the function pointer to tally requests and exit after n. */
-    return NULL;
-}
-
-/* Per-request callback wrapper used in spawn_n mode:
- * we replace the pipeline fn pointer with a wrapper that decrements the
- * counter and shuts down after n requests.  We do this by intercepting
- * at the C level rather than March level. */
-
+/* Fork a child that serves exactly n requests on `port`, then exits.
+ * Returns the child's pid once the child has bound the port, or -1 if the
+ * fork failed or the child could not bind. */
 int64_t march_http_server_spawn_n(int64_t port, int64_t n,
                                    int64_t max_conns, int64_t idle_timeout,
-                                   void *pipeline) {
+                                   void *pipeline, void *release) {
     int pipefd[2];
     if (pipe(pipefd) != 0) {
         perror("march_http_server_spawn_n: pipe");
@@ -3411,34 +3425,29 @@ int64_t march_http_server_spawn_n(int64_t port, int64_t n,
     if (pid == 0) {
         /* ── child ── */
         close(pipefd[0]);
-        /* Signal readiness after binding */
-        /* We run listen with a SIGALRM after n requests trick:
-         * simplest approach — just run listen (blocks) and rely on
-         * the test killing the child, OR use alarm.
-         * For test harness correctness we use a request-count wrapper.
-         * For now: signal ready, then run the server. The test will
-         * kill the process after receiving the pipe byte. */
-        char ready = 1;
-        (void)write(pipefd[1], &ready, 1);
-        close(pipefd[1]);
-
-        g_spawn_n_target = n;
+        /* The ready byte goes out from inside the listen, once the port is
+         * bound (march_http_signal_ready); after n requests the release hook
+         * sets g_http_shutdown and the listen returns. */
+        g_spawn_n_ready_wr = pipefd[1];
+        g_spawn_n_target = n > 0 ? n : 0;
         atomic_store(&g_spawn_n_served, 0);
-
-        /* Run the blocking server — the parent will waitpid+SIGTERM when done.
-         * No releaser: this test-only path has no March-side drop closure, so
-         * it keeps the pre-release behaviour (one leaked result per request). */
-        march_http_server_listen(port, max_conns, idle_timeout, pipeline, NULL);
+        march_http_server_listen(port, max_conns, idle_timeout, pipeline, release);
         _exit(0);
     }
 
     /* ── parent ── */
     close(pipefd[1]);
-    /* Wait for ready byte before returning so caller can connect immediately. */
+    /* Wait for the ready byte so the caller can connect immediately.  EOF
+     * means the child exited without binding: reap it and report failure. */
     char buf[1];
-    (void)read(pipefd[0], buf, 1);
+    ssize_t got;
+    do { got = read(pipefd[0], buf, 1); } while (got < 0 && errno == EINTR);
     close(pipefd[0]);
-
+    if (got != 1) {
+        int status;
+        (void)waitpid(pid, &status, 0);
+        return -1;
+    }
     return (int64_t)pid;
 }
 

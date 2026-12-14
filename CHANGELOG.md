@@ -358,6 +358,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`HttpServer.spawn_n(server, n)` stops after `n` requests when compiled.** It used to serve forever, so `wait_for` hung. It also frees each request's result now (it leaked about 12 objects a request), and returns only once the child has bound the port; a child that cannot bind gives the handle `-1`.
 - **A hosting actor gives back its session's epoch hold when the session closes.** `SessionNode`'s `close` read the party's tables after marking the endpoint done, and the session runner could tear the party down in between; the release was then skipped, so the host stayed on its old code epoch after a hot deploy until the hard drain deadline. It now decides whether the endpoint is hosted first.
 - **`==` in the interpreter no longer runs another type's `Eq` when two types share a
   constructor name.** With `mod A do type T = Wrap(Int) end` and `mod B do type U =
