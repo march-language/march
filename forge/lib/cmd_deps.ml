@@ -840,11 +840,19 @@ let run () =
           match r with Ok e -> Some e | Error _ -> None) !results in
       let errors = git_errors @ (match !reg_error with Some e -> [e] | None -> []) in
       let entries = git_entries @ !reg_entries in
-      let mhash = Resolver_lockfile.compute_manifest_hash toml_content in
-      Resolver_lockfile.write ~toolchain:(Toolchain.resolve_version ())
-        lock_path entries ~manifest_hash:mhash;
-      if errors = [] then Ok ()
-      else Error (String.concat "\n" errors)
+      (* Write forge.lock only when every dependency resolved. A lock written
+         from a partial [entries] dropped every package that failed to fetch
+         (and, on a registry outage, every registry package), so one network
+         failure erased the pins a later run needs. On an error the old lock
+         stays byte-for-byte. *)
+      if errors = [] then begin
+        let mhash = Resolver_lockfile.compute_manifest_hash toml_content in
+        Resolver_lockfile.write ~toolchain:(Toolchain.resolve_version ())
+          lock_path entries ~manifest_hash:mhash;
+        Ok ()
+      end else
+        Error (String.concat "\n" errors
+               ^ "\nforge.lock was left as it was.")
     end
 
 (* ------------------------------------------------------------------ *)

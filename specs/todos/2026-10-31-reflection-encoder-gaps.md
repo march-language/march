@@ -28,7 +28,5 @@ refinement, a tuple literal argument and a reflected call in a tuple-typed recor
   `recenv` (about 80 sites, all compiler-checked).
 - **`uses:` when a stage-2 query assumed nothing.** `Reflect_stage` still lists the whole run's
   frontier for a proof whose query assumed no unfolding literal at all.
-- **A tuple or record bound by `let`, then passed.** `let q = (x, 0)` then `need(x, q)` is
-  `unreflectable-predicate` (`unconstrained-subject` for `_ == q`), and a record has the same
-  gap: the laundering channel (`lets` in `Refine_check.visit`) records only applications, so the
-  call never sees the value. The direct spelling `need(x, (x, 0))` proves.
+- ~~**A tuple or record bound by `let`, then passed.**~~ Closed 2026-12-13:
+  `specs/progress/2026-12-13-reflection-let-bound-literal-argument.md`.

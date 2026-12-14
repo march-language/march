@@ -4290,6 +4290,43 @@ let unbounded src =
     Alcotest.fail "unbounded: no ` needs () do` to drop; the fixture changed shape";
   out
 
+(** The stdlib type-checks with no errors.  A program that only USES a
+    stdlib module never sees the stdlib's own diagnostics, so a stdlib mistake
+    shipped silently: `derive Eq for Authority.CapEntry` over a field type
+    with no `Eq` (specs/progress/2026-12-14-stdlib-derive-eq-missing-field-impl-silent.md).
+    Checking a stdlib file as the entry checks the whole stdlib; the entry's
+    own lint-level errors (e.g. `non_tail_recursion`, applied only to an
+    entry file) are not the stdlib's, so an error counts only when it is
+    located outside the entry.  A missing-impl error in derived code has no
+    file at all, and counts. *)
+let test_stdlib_has_no_type_errors () =
+  let exe = compiler_exe_for_cap_dedup in
+  if not (Sys.file_exists exe) then Alcotest.failf "compiler not found at %s" exe;
+  let entry = Filename.concat (Filename.dirname exe) "../stdlib/option.march" in
+  let out = Filename.temp_file "stdlib_check" ".json" in
+  let _rc =
+    Sys.command
+      (Printf.sprintf "%s --check-json %s > %s 2>/dev/null </dev/null"
+         (Filename.quote exe) (Filename.quote entry) (Filename.quote out)) in
+  let ic = open_in out in
+  let text = really_input_string ic (in_channel_length ic) in
+  close_in ic;
+  (try Sys.remove out with Sys_error _ -> ());
+  let errors =
+    String.split_on_char '\n' text
+    |> List.filter (fun l -> String.trim l <> "")
+    |> List.filter_map (fun l ->
+        let j = Yojson.Safe.from_string l in
+        let str k = match Yojson.Safe.Util.member k j with `String s -> s | _ -> "" in
+        let file = str "file" in
+        if str "severity" = "error"
+           && not (Filename.basename file = "option.march")
+        then Some (Printf.sprintf "%s [%s] %s" (if file = "" then "<no file>" else file)
+                     (str "code") (str "message"))
+        else None) in
+  if errors <> [] then
+    Alcotest.failf "the stdlib does not typecheck:\n%s" (String.concat "\n" errors)
+
 let test_handle_use_charges_nothing () =
   if not (Sys.file_exists compiler_exe_for_cap_dedup) then
     Alcotest.failf "compiler not found at %s" compiler_exe_for_cap_dedup;
@@ -7776,6 +7813,106 @@ let test_foreign_variant_value_not_local_record () =
   end|}) in
   Alcotest.(check bool) "the other module's variant value is not this module's record"
     true (has_errors ctx)
+
+(* A record field that mentions the record's own type stops unfolding at a
+   nominal [TCon].  When the record's short name is declared more than once,
+   that [TCon] is the record's home identity, so the field means the same
+   record from every module
+   (specs/progress/2026-11-30-recursive-record-field-loses-its-module.md). *)
+let rec_node_mod = {|
+    mod T do
+      type Node = { next : Option(Node), v : Int }
+      fn leaf() : Node do { next: None, v: 3 } end
+      fn two() : Node do { next: Some({ next: None, v: 1 }), v: 2 } end
+    end
+    type Node = { name : String }|}
+
+let test_recursive_record_field_beside_same_named_record () =
+  let ctx = typecheck ({|mod Test do|} ^ rec_node_mod ^ {|
+    fn v_of(n : T.Node) : Int do
+      match n.next do
+        Some(m) -> m.v
+        None -> n.v
+      end
+    end
+    fn from_inside() : Int do
+      let t = T.two()
+      match t.next do
+        Some(m) -> m.v + v_of(t) + v_of(T.leaf())
+        None -> 0
+      end
+    end
+    fn own(n : Node) : String do n.name end
+  end|}) in
+  Alcotest.(check bool) "the self-reference means T.Node in the enclosing module" false (has_errors ctx)
+
+let test_recursive_record_field_keeps_its_fields () =
+  let ctx = typecheck ({|mod Test do|} ^ rec_node_mod ^ {|
+    fn bad(n : T.Node) : String do
+      match n.next do
+        Some(m) -> m.name
+        None -> ""
+      end
+    end
+  end|}) in
+  Alcotest.(check bool) "the enclosing module's Node fields are not T.Node's" true (has_errors ctx)
+
+let test_recursive_record_beside_foreign_variant () =
+  let ctx = typecheck {|mod Test do
+    mod Geo do
+      type Kind = Round | Square
+    end
+    type Kind = { label : String, up : Option(Kind) }
+    fn top(k : Kind) : String do
+      match k.up do
+        Some(p) -> p.label
+        None -> k.label
+      end
+    end
+    fn f() : String do top({ label: "a", up: Some({ label: "b", up: None }) }) end
+  end|} in
+  Alcotest.(check bool) "the self-reference is the record, not Geo's variant" false (has_errors ctx)
+
+let test_recursive_record_rejects_foreign_variant () =
+  let ctx = typecheck {|mod Test do
+    mod Geo do
+      type Kind = Round | Square
+    end
+    type Kind = { label : String, up : Option(Kind) }
+    fn f() : String do
+      let k : Kind = { label: "a", up: Some(Geo.Round) }
+      k.label
+    end
+  end|} in
+  Alcotest.(check bool) "Geo's variant is not the record" true (has_errors ctx);
+  let msgs = List.map (fun d -> d.March_errors.Errors.message) (March_errors.Errors.sorted ctx) in
+  Alcotest.(check bool) ("the two types print apart: " ^ String.concat " | " msgs) true
+    (List.exists (fun m ->
+         try ignore (Str.search_forward (Str.regexp_string "`Test.Kind`") m 0); true
+         with Not_found -> false) msgs)
+
+let test_two_same_named_recursive_records () =
+  let ctx = typecheck {|mod Test do
+    mod A do
+      type Tree = { kids : List(Tree), n : Int }
+      fn leaf(n : Int) : Tree do { kids: [], n: n } end
+      fn node(ks : List(Tree)) : Tree do { kids: ks, n: 0 } end
+    end
+    mod B do
+      type Tree = { kids : List(Tree), tag : String }
+    end
+    fn total(t : A.Tree) : Int do
+      List.fold_left(t.kids, t.n, fn (acc, k) -> acc + total(k))
+    end
+    fn first_tag(t : B.Tree) : String do
+      match t.kids do
+        Cons(k, _) -> k.tag
+        Nil -> t.tag
+      end
+    end
+    fn f() : Int do total(A.node([A.leaf(1), A.node([A.leaf(4)])])) end
+  end|} in
+  Alcotest.(check bool) "each Tree's kids are that Tree" false (has_errors ctx)
 
 (* An actor handler's parameters were bound with a plain `bind_var`, so they
    got none of the `always_linear` promotion a named function's parameters
@@ -14260,20 +14397,24 @@ let test_unrelated_needs_still_warns_with_stdlib_loaded () =
 let check_with_system_loaded mod_cap =
   (* system.march imports Process (for `ProcessResult`), so load both; both
      return Result(_, CapError) through Authority.check (ocap phase 1), so the
-     Prelude's CapError and stdlib/authority.march come too. *)
+     Prelude's CapError and stdlib/authority.march come too.  Authority's
+     types derive Eq over List fields, whose Eq impl is list.march's, so it
+     comes too (the full compiler always has it). *)
   with_stdlib_registered "prelude.march" @@ fun () ->
+  with_stdlib_registered "list.march" @@ fun () ->
   with_stdlib_registered "authority.march" @@ fun () ->
   with_stdlib_registered "process.march" @@ fun () ->
   with_stdlib_registered "system.march" (fun () ->
     let prelude = match load_stdlib_file_for_test "prelude.march" with
       | March_ast.Ast.DMod (_, _, inner, _) -> inner
       | d -> [ d ] in
+    let list = load_stdlib_file_for_test "list.march" in
     let auth = load_stdlib_file_for_test "authority.march" in
     let proc = load_stdlib_file_for_test "process.march" in
     let sys = load_stdlib_file_for_test "system.march" in
     let m = March_ast.Ast.{
       mod_name = { txt = "Main"; span = dummy_span };
-      mod_decls = prelude @ auth :: proc :: sys :: (parse_and_desugar (Printf.sprintf {|mod Main do
+      mod_decls = prelude @ list :: auth :: proc :: sys :: (parse_and_desugar (Printf.sprintf {|mod Main do
         mod Inner do
           %s
           fn wrapped() : Int do
@@ -20612,6 +20753,7 @@ let compiler_suites =
       ("cap_sandbox_profile", Test_cap_sandbox_profile.tests);
       ("cap_sandbox_runtime", Test_cap_sandbox_runtime.tests);
       ("hcr_closure_codegen", Test_hcr_closure_codegen.tests);
+      ("hcr_hash_stability", Test_hcr_hash_stability.tests);
       ( "match_diagnostics",
         [
           Alcotest.test_case "or-pattern binding accepted" `Quick
@@ -21209,6 +21351,11 @@ let compiler_suites =
           Alcotest.test_case "nested module record keeps enclosing record's name" `Quick test_nested_record_does_not_replace_enclosing_record;
           Alcotest.test_case "local record not hidden by foreign variant" `Quick test_local_record_not_hidden_by_foreign_variant;
           Alcotest.test_case "foreign variant value is not the local record" `Quick test_foreign_variant_value_not_local_record;
+          Alcotest.test_case "recursive record field beside a same-named record" `Quick test_recursive_record_field_beside_same_named_record;
+          Alcotest.test_case "recursive record field keeps its own fields" `Quick test_recursive_record_field_keeps_its_fields;
+          Alcotest.test_case "recursive record beside a foreign variant of its name" `Quick test_recursive_record_beside_foreign_variant;
+          Alcotest.test_case "recursive record field rejects the foreign variant" `Quick test_recursive_record_rejects_foreign_variant;
+          Alcotest.test_case "two same-named recursive records" `Quick test_two_same_named_recursive_records;
           Alcotest.test_case "child module sees the enclosing record"      `Quick test_enclosing_record_not_hidden_in_child_module;
           Alcotest.test_case "child variant shadows the enclosing record"  `Quick test_child_variant_still_shadows_enclosing_record;
           Alcotest.test_case "actor handler param: reused"                `Quick test_linear_actor_handler_param_reused;
@@ -21717,6 +21864,7 @@ let compiler_suites =
           Alcotest.test_case "Parse: one coded diagnostic per failure kind"  `Quick test_parse_diag_codes;
           Alcotest.test_case "D3: [slug] suffix, explain pointer, --explain pages" `Quick test_diag_code_suffix_and_explain;
           Alcotest.test_case "--check-json: labels and notes"                `Quick test_diagnostic_json_labels_notes;
+          Alcotest.test_case "the stdlib has no type errors"                 `Quick test_stdlib_has_no_type_errors;
           Alcotest.test_case "#7 if-then note mentions do/end"              `Quick test_parse_error_then_note_do_end;
           Alcotest.test_case "fix: if-then error names then as problem"     `Quick test_parse_error_then_says_then_not_else;
           Alcotest.test_case "fix: if-then primary message not about else"  `Quick test_parse_error_then_primary_message;

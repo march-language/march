@@ -280,7 +280,7 @@ let repl_type_of expr_src =
     let e' = March_desugar.Desugar.desugar_expr e in
     let input_ctx = March_errors.Errors.create () in
     let input_tc  = { !tc_env with errors = input_ctx } in
-    let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+    let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
     if March_errors.Errors.has_errors input_ctx then None
     else Some (March_typecheck.Typecheck.pp_ty
       (March_typecheck.Typecheck.repr inferred))
@@ -306,7 +306,7 @@ let repl_eval_exprs ?(stdlib_src="") exprs_src =
       let e' = March_desugar.Desugar.desugar_expr e in
       let input_ctx = March_errors.Errors.create () in
       let input_tc  = { !tc_env with errors = input_ctx } in
-      let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+      let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
       let ty_str    = March_typecheck.Typecheck.pp_ty
         (March_typecheck.Typecheck.repr inferred) in
       let tc_ok = not (March_errors.Errors.has_errors input_ctx) in

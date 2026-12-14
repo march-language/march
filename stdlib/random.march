@@ -159,8 +159,8 @@ mod Random do
   to the whole Int range. A span of at most 2^52 takes one `next_int` draw;
   a wider one draws 62 bits at a time and retries the draws that fall
   outside the span (each try succeeds with probability at least 1/2).
-  Requires `lo <= hi`: when `hi == lo - 1` the modulus is zero and it
-  panics (`int_mod: division by zero`); a smaller `hi` gives meaningless results.
+  Requires `lo <= hi`, and panics (`Random.range: hi ... is less than lo
+  ...`) when it does not hold.
   Returns `(value, new_rng)`.
 
   ## Examples
@@ -172,12 +172,14 @@ mod Random do
     -- `hi - lo` overflows when the span is 2^62 or more; the wrapped
     -- difference is then negative.
     let span = int_wrapping_sub(hi, lo)
-    if lo > hi || (span >= 0 && span < 1048576 * (65536 * 65536)) do
+    if lo > hi do
+      panic("Random.range: hi " ++ int_to_string(hi) ++ " is less than lo " ++ int_to_string(lo))
+    else if span >= 0 && span < 1048576 * (65536 * 65536) do
       let (raw, rng2) = next_int(rng)
       (lo + int_mod(raw, hi - lo + 1), rng2)
     else if span >= 0 do range_wide(rng, lo, span, smear_right(span))
     else range_full(rng, lo, hi)
-    end end
+    end end end
   end
 
   -- 62 uniform bits in [0, 2^62), plus one more bit (0 or 1), from two

@@ -46,8 +46,11 @@ mod Authority do
   -- built by hand (a `Paths` entry need not be normalized).
   type Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String))
            | HostAt(String, String, Bool, Int) | PathsAt(List(String))
+  derive Eq for Arg
   type CapEntry = CapEntry(String, Arg)
+  derive Eq for CapEntry
   type Layer = Layer(CapLimit, String, List(CapEntry))
+  derive Eq for Layer
 
   doc """
   A one-line description of a refusal: the refused operation written as a

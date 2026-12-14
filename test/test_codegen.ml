@@ -12789,6 +12789,37 @@ end
        per reference (live-object count must not grow with the reference count)"
       "BOUNDED" run_out
 
+(* An entry-module `let` reached only through another `let`: [Lower]
+   folds each top-level let into the fns that name it, and before
+   2026-12-13 it looked at the fn's body only, so `show_label` got
+   `let label = String.join(names, ",")` with no binding for `names` and
+   clang failed (`--verify-tir`: "variable `names` is not bound").  The
+   needed set is now closed over the folded initialisers. *)
+let test_entry_let_through_another_let_compiled () =
+  let (project_root, main_exe, src, tmp) = write_march_source ~name:"march_entrylet"
+    {|mod EntryLet do
+  needs IO.Console
+  fn mk(n : Int) : List(String) do
+    if n == 0 do Nil else Cons(int_to_string(n), mk(n - 1)) end
+  end
+  let names = List.map(mk(4), fn s -> s ++ "!")
+  let label = String.join(names, ",")
+  let unused = 5
+  fn show_label(n : Int) : Int do n + String.byte_size(label) end
+  fn main() needs IO.Console do
+    println(int_to_string(show_label(1)))
+  end
+end
+|}
+  in
+  let bin = Filename.concat tmp "entryletbin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src () with
+  | None -> ()  (* legitimate, counted skip: no clang on PATH *)
+  | Some bin ->
+    let run_out = read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)) in
+    Alcotest.(check string) "a let named only by another let is bound" "12" run_out
+
 (* The runtime-gauge half of the unboxed-aggregate story (the IR assertions
    live in the "unboxed_aggregates" group above): a vector-math loop over an
    inline aggregate must move march_live_allocs by ZERO.  Same shape as the
@@ -17789,6 +17820,34 @@ let test_compiled_nested_interface_dispatch_parity () =
          \  fn main() needs IO.Console do println(Bar.go()) end\n\
           end\n"
     ~expected:"hi-nested"
+    ()
+
+(** A recursive record whose short name another module also declares: the
+    self-reference keeps meaning its own record in the enclosing module, and
+    the backends see the bare name as before
+    (specs/progress/2026-11-30-recursive-record-field-loses-its-module.md). *)
+let test_compiled_recursive_record_same_name_parity () =
+  assert_compiled_interp_parity
+    ~name:"march_rec_record_same_name"
+    ~src:"mod RecSameName do\n\
+    \  needs IO.Console\n\
+         \  mod T do\n\
+         \    type Node = { next : Option(Node), v : Int }\n\
+         \    fn two() : Node do { next: Some({ next: None, v: 1 }), v: 2 } end\n\
+         \  end\n\
+         \  type Node = { name : String }\n\
+         \  fn v_of(n : T.Node) : Int do\n\
+         \    match n.next do\n\
+         \      Some(m) -> m.v * 10 + n.v\n\
+         \      None -> n.v\n\
+         \    end\n\
+         \  end\n\
+         \  fn main() needs IO.Console do\n\
+         \    let own : Node = { name: \"own\" }\n\
+         \    println(own.name ++ \" \" ++ int_to_string(v_of(T.two())))\n\
+         \  end\n\
+          end\n"
+    ~expected:"own 12"
     ()
 
 (** MPST (multiparty session types), 3-role Relay — the FIRST MPST test that
@@ -23698,6 +23757,8 @@ let codegen_suites =
             test_string_literal_operand_no_leak_compiled;
           Alcotest.test_case "compiled String module-level let is computed once, not per reference" `Quick
             test_module_let_string_no_leak_compiled;
+          Alcotest.test_case "compiled entry let reached through another let is bound" `Quick
+            test_entry_let_through_another_let_compiled;
           Alcotest.test_case "compiled static closure materialization does not leak per use" `Quick
             test_static_closure_materialization_no_leak_compiled;
           Alcotest.test_case "compiled capture-free lambda materialization does not leak per use" `Quick
@@ -23882,6 +23943,8 @@ let codegen_suites =
             test_compiled_nested_interface_dispatch_parity;
           Alcotest.test_case "compiled MPST 3-role Relay parity (runs binary; layout+role-index fix)" `Quick
             test_compiled_mpst_relay_parity;
+          Alcotest.test_case "recursive record beside a same-named record (interp, compiled)" `Quick
+            test_compiled_recursive_record_same_name_parity;
           Alcotest.test_case "compiled MPST Relay distinct-payload parity (runs binary; role name->index)" `Quick
             test_compiled_mpst_relay_distinct_parity;
           Alcotest.test_case "compiled println(List(Int)) parity (Wave2 T1)" `Quick

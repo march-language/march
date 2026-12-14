@@ -3,7 +3,7 @@ type Bytes.Bytes = Bytes(String)
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
--- fns (137) --
+-- fns (139) --
 ## Bytes.b64_alphabet
 fn Bytes.b64_alphabet() : '_ =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -1121,6 +1121,21 @@ fn String.concat(a : '_, b : '_) : '_ =
 fn String.contains(s : '_, substring : '_) : '_ =
   string_contains(s, substring)
 
+## String.continuations_ok
+fn String.continuations_ok(s : String, j : Int, stop : Int) : Bool =
+  let $t1 : '_ = >=(j, stop) in
+case $t1 of
+  True() -> true
+  _ -> let c : '_ = string_byte_at(s, j) in
+let $t3 : '_ = let $t2 : '_ = >=(c, 128) in
+case $t2 of
+  True() -> <=(c, 191)
+  _ -> false in
+case $t3 of
+  True() -> let $t4 : '_ = +(j, 1) in
+String.continuations_ok(s, $t4, stop)
+  _ -> false
+
 ## String.decode_go
 fn String.decode_go(b : Bytes, n : Int, i : Int, acc : List(Int)) : List(Int) =
   let $t1 : '_ = >=(i, n) in
@@ -1245,14 +1260,15 @@ alloc Cons($t22, $t34)
 fn String.ends_with(s : '_, suffix : '_) : '_ =
   string_ends_with(s, suffix)
 
-## String.fold_bytes_go
-fn String.fold_bytes_go(n : Int, i : Int, acc : 'b, f : ('b) -> (Int) -> (Int) -> 'b) : 'b =
+## String.fold_points_go
+fn String.fold_points_go(s : String, n : Int, i : Int, acc : 'b, f : ('b) -> (Int) -> (Int) -> 'b) : 'b =
   let $t1 : '_ = >=(i, n) in
 case $t1 of
   True() -> acc
-  _ -> let $t2 : '_ = +(i, 1) in
-let $t3 : '_ = f(acc, i, 1) in
-String.fold_bytes_go(n, $t2, $t3, f)
+  _ -> let k : '_ = String.utf8_piece_len(s, n, i) in
+let $t2 : '_ = +(i, k) in
+let $t3 : '_ = f(acc, i, k) in
+String.fold_points_go(s, n, $t2, $t3, f)
 
 ## String.fold_ranges_go
 fn String.fold_ranges_go(s : String, sep : String, m : Int, n : Int, start : Int, acc : 'b, f : ('b) -> (Int) -> (Int) -> 'b) : 'b =
@@ -1279,7 +1295,7 @@ fn String.fold_split_ranges(s : String, sep : String, acc : 'b, f : ('b) -> (Int
 let $t2 : '_ = let $t1 : '_ = string_byte_length(sep) in
 ==($t1, 0) in
 case $t2 of
-  True() -> String.fold_bytes_go(n, 0, acc, f)
+  True() -> String.fold_points_go(s, n, 0, acc, f)
   _ -> let $t3 : '_ = string_byte_length(sep) in
 String.fold_ranges_go(s, sep, $t3, n, 0, acc, f)
 
@@ -1427,6 +1443,42 @@ fn String.trim_end(s : '_) : '_ =
 ## String.trim_start
 fn String.trim_start(s : '_) : '_ =
   string_trim_start(s)
+
+## String.utf8_piece_len
+fn String.utf8_piece_len(s : String, n : Int, i : Int) : Int =
+  let b : '_ = string_byte_at(s, i) in
+let want : '_ = let $t1 : '_ = <(b, 128) in
+case $t1 of
+  True() -> 1
+  _ -> let $t3 : '_ = let $t2 : '_ = >=(b, 194) in
+case $t2 of
+  True() -> <=(b, 223)
+  _ -> false in
+case $t3 of
+  True() -> 2
+  _ -> let $t5 : '_ = let $t4 : '_ = >=(b, 224) in
+case $t4 of
+  True() -> <=(b, 239)
+  _ -> false in
+case $t5 of
+  True() -> 3
+  _ -> let $t7 : '_ = let $t6 : '_ = >=(b, 240) in
+case $t6 of
+  True() -> <=(b, 244)
+  _ -> false in
+case $t7 of
+  True() -> 4
+  _ -> 1 in
+let $t9 : '_ = let $t8 : '_ = +(i, want) in
+>($t8, n) in
+case $t9 of
+  True() -> 1
+  _ -> let $t12 : '_ = let $t10 : '_ = +(i, 1) in
+let $t11 : '_ = +(i, want) in
+String.continuations_ok(s, $t10, $t11) in
+case $t12 of
+  True() -> want
+  _ -> 1
 
 ## main
 fn main() : () =

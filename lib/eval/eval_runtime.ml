@@ -896,6 +896,39 @@ let arith_num iop fop name = VBuiltin (name, function
       VCon ("ScopeText", [VString (if x = "()" then y else if y = "()" then x else x ^ ", " ^ y)])
     | _ -> eval_error "builtin %s: expected two numbers of the same type" name)
 
+(** Bare constructor tags that two or more types declare (filled by
+    [register_type_ctors]); such a tag's [ctor_type_tbl] and
+    [ctor_qualified_type_tbl] entries are whichever type registered last, so
+    neither is trusted for it: see [ambiguous_ctor_type]. *)
+let ambiguous_ctor_tags : (string, unit) Hashtbl.t = Hashtbl.create 8
+
+(** Every (bare type name, arity) that declares a constructor tag, filled by
+    [register_type_ctors] ([Hashtbl.add]: one binding per declaring type). *)
+let ctor_arity_tbl : (string, string * int) Hashtbl.t = Hashtbl.create 64
+
+(** The builtin ADTs' constructors, pre-registered in [ctor_type_tbl] with no
+    arity: a user type that reuses one of these tags cannot be told apart
+    from the builtin by arity, so such a tag keeps the old lookup. *)
+let builtin_ctor_tags = [ "Ok"; "Err"; "Some"; "None"; "Cons"; "Nil" ]
+
+(** Which type an ambiguous tag's value belongs to.  Two types that share a
+    constructor tag (`GlobalRegistry.Names` and `Authority.Arg`'s `Names`)
+    used to resolve to whichever registered last, so `==` on one ran the
+    other's derived `eq` and answered `false`
+    (specs/progress/2026-12-14-stdlib-derive-eq-missing-field-impl-silent.md).
+    The value's arity narrows it: [`One t] when exactly one declaring type has
+    that arity, [`Many] when several do (no impl may be trusted), [`Unknown]
+    for a builtin tag (keep the old lookup). *)
+let ambiguous_ctor_type (tag : string) (arity : int) =
+  if List.mem tag builtin_ctor_tags then `Unknown
+  else
+    match Hashtbl.find_all ctor_arity_tbl tag
+          |> List.filter (fun (_, a) -> a = arity)
+          |> List.map fst |> List.sort_uniq String.compare with
+    | [ t ] -> `One t
+    | [] -> `Unknown
+    | _ -> `Many
+
 (** Look up the type name for a runtime value.
     Used by interface dispatch in [==], [eq], [compare], [show], [hash]. *)
 let type_name_of_value = function
@@ -903,6 +936,10 @@ let type_name_of_value = function
   | VFloat _  -> Some "Float"
   | VString _ -> Some "String"
   | VBool _   -> Some "Bool"
+  | VCon (tag, args) when Hashtbl.mem ambiguous_ctor_tags tag ->
+    (match ambiguous_ctor_type tag (List.length args) with
+     | `One t -> Some t
+     | `Many | `Unknown -> Hashtbl.find_opt ctor_type_tbl tag)
   | VCon (tag, _) -> Hashtbl.find_opt ctor_type_tbl tag
   | VRecord fields ->
     (* Look up record type by its field names *)
@@ -912,11 +949,6 @@ let type_name_of_value = function
   | _         -> None
 
 let ctor_qualified_type_tbl : (string, string) Hashtbl.t = Hashtbl.create 8
-
-(** Bare constructor tags that two or more types declare (filled by
-    [register_type_ctors]); such a tag's [ctor_qualified_type_tbl] entry is
-    whichever type registered last, so [find_impl_for] ignores it. *)
-let ambiguous_ctor_tags : (string, unit) Hashtbl.t = Hashtbl.create 8
 
 (** Like [type_name_of_value], but a colliding [VCon]'s type resolves to its
     declaring-module-qualified name (e.g. "NA.Thing") instead of the bare
@@ -938,11 +970,26 @@ let dispatch_type_name_of_value = function
     last-writer-wins key and a value of one ran the other's impl. *)
 let find_impl_for iface (v : value) (tname : string) =
   match v with
-  | VCon (tag, _) when not (Hashtbl.mem ambiguous_ctor_tags tag) ->
+  | VCon (tag, args) when Hashtbl.mem ambiguous_ctor_tags tag ->
+    (* [tname] came from [type_name_of_value], which narrowed the tag by
+       arity when it could.  When several declaring types share the arity,
+       no impl is the value's for sure: none is run, and `==` falls back to
+       structural equality instead of another type's `eq`. *)
+    (match ambiguous_ctor_type tag (List.length args) with
+     | `Many -> None
+     | `One _ | `Unknown -> Hashtbl.find_opt impl_tbl (iface, tname))
+  | VCon (tag, _) ->
     (match Hashtbl.find_opt ctor_qualified_type_tbl tag with
      | Some q ->
        (match Hashtbl.find_opt impl_tbl (iface, q) with
         | Some f -> Some f
+        (* A colliding type's own Show/Eq/Ord/Hash impl always claims its
+           qualified slot (Eval, impl registration).  So when that slot is
+           empty and [q] is not the bare name, the bare slot holds ANOTHER
+           same-short-name type's impl: `JsonStream.Event` (no Eq) used to
+           run `SwimDriver.Event`'s derived eq and answer `false`.  No impl,
+           so `==` compares structurally. *)
+        | None when q <> tname -> None
         | None -> Hashtbl.find_opt impl_tbl (iface, tname))
      | None -> Hashtbl.find_opt impl_tbl (iface, tname))
   | _ -> Hashtbl.find_opt impl_tbl (iface, tname)

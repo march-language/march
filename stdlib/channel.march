@@ -454,8 +454,8 @@ mod Channel do
   Serialize a ChannelMsg to a JSON string conforming to the Phoenix channel wire
   format:
     {"join_ref":"0","ref":"1","topic":"room:lobby","event":"new_msg","payload":{}}
-  The four string fields are escaped for `"` and backslash only (control
-  characters are not escaped); the payload is embedded verbatim and must
+  The four string fields are escaped as JSON strings (`"`, backslash and
+  every control character); the payload is embedded verbatim and must
   already be valid JSON.
 
   ## Examples
@@ -492,81 +492,75 @@ mod Channel do
 
   doc """
   Parse a JSON channel message string into a ChannelMsg.
-  Returns Some(msg) on success, None on parse failure.
-  Performs minimal parsing: extracts the five fields using string search,
-  not a JSON parser, so it only accepts the shape `serialize` produces:
-  - each string field must appear as `"key":"value"` with no space after the
-    colon; a `null` field (Phoenix sends `"join_ref":null`) or any spacing
-    gives `None`;
-  - a string value ends at the first `"`, so escaped quotes are not
-    supported and escapes are not decoded;
-  - the payload is everything after `"payload":` up to the end of the input,
-    minus one trailing `}`, so `payload` must be the last field.
+  Returns Some(msg) on success, None when the input is not a JSON object with
+  the five fields.
+
+  The input is read with the `Json` parser, so the fields may come in any
+  order, with any JSON whitespace, and string escapes are decoded:
+  `parse(serialize(m))` is `Some(m)` for every `m` whose payload is valid JSON.
+  - `topic` and `event` must be strings.
+  - `join_ref` and `ref` must be strings or `null`. Phoenix clients send
+    `"join_ref":null` outside a join and on heartbeats; `null` is read as `""`.
+  - `payload` is kept as the text it was written with, not re-encoded.
+  - An unknown extra field is ignored; a field given twice takes its first value.
 
   ## Examples
 
       march> Channel.parse("{\"join_ref\":\"0\",\"ref\":\"1\",\"topic\":\"room:lobby\",\"event\":\"new_msg\",\"payload\":{\"body\":\"hi\"}}")
       Some(ChannelMsg("0", "1", "room:lobby", "new_msg", "{\"body\":\"hi\"}"))
-      march> let cm = Channel.make_msg("0", "1", "room:lobby", "new_msg", "{}")
+      march> let cm = Channel.make_msg("0", "1", "room:\"x\"", "new_msg", "{}")
       march> Channel.parse(Channel.serialize(cm)) == Some(cm)
       true
+      march> Channel.parse("{\"join_ref\": null, \"ref\": \"1\", \"topic\": \"phoenix\", \"event\": \"heartbeat\", \"payload\": {}}")
+      Some(ChannelMsg("", "1", "phoenix", "heartbeat", "{}"))
       march> Channel.parse("{\"join_ref\": \"0\"}")
       None
   """
   fn parse(json_str) do
-    -- Helper: extract value between two delimiters after a key
-    let jr  = extract_json_string(json_str, "\"join_ref\"")
-    let ref = extract_json_string(json_str, "\"ref\"")
-    let top = extract_json_string(json_str, "\"topic\"")
-    let evt = extract_json_string(json_str, "\"event\"")
-    let pay = extract_json_payload(json_str, "\"payload\"")
-    match (jr, ref, top, evt, pay) do
-    (Some(j), Some(r), Some(t), Some(e), Some(p)) ->
-      Some(ChannelMsg(j, r, t, e, p))
+    match Json.parse_members(json_str) do
+    Err(_) -> None
+    Ok(ms) ->
+      match (ref_field(ms, "join_ref"), ref_field(ms, "ref"),
+             string_field(ms, "topic"), string_field(ms, "event"),
+             raw_field(ms, "payload")) do
+      (Some(j), Some(r), Some(t), Some(e), Some(p)) ->
+        Some(ChannelMsg(j, r, t, e, p))
+      _ -> None
+      end
+    end
+  end
+
+  -- The first member named `key`, as (decoded value, raw text).
+  pfn member(ms, key) do
+    match ms do
+    Nil -> None
+    Cons((k, v, raw), rest) ->
+      if k == key do Some((v, raw)) else member(rest, key) end
+    end
+  end
+
+  -- A member that must be a JSON string.
+  pfn string_field(ms, key) do
+    match member(ms, key) do
+    Some((Json.Str(s), _)) -> Some(s)
     _ -> None
     end
   end
 
-  -- Extract the string value associated with `key` in a flat JSON object.
-  -- Expects the pattern: "key":"value" (no nesting in the value).
-  pfn extract_json_string(json_str, key) do
-    let search = string_concat(key, ":\"")
-    match string_index_of(json_str, search) do
-    None -> None
-    Some(idx) ->
-      do
-        let start = idx + string_byte_length(search)
-        let rest  = string_slice(json_str, start, string_byte_length(json_str) - start)
-        match string_index_of(rest, "\"") do
-        None -> None
-        Some(end_idx) -> Some(string_slice(rest, 0, end_idx))
-        end
-      end
+  -- A ref member: a JSON string, or null (read as "").
+  pfn ref_field(ms, key) do
+    match member(ms, key) do
+    Some((Json.Str(s), _)) -> Some(s)
+    Some((Json.Null, _)) -> Some("")
+    _ -> None
     end
   end
 
-  -- Extract the payload portion (any JSON value) associated with "payload" key.
-  pfn extract_json_payload(json_str, key) do
-    let search = string_concat(key, ":")
-    match string_index_of(json_str, search) do
+  -- A member's value as the text it was written with.
+  pfn raw_field(ms, key) do
+    match member(ms, key) do
+    Some((_, raw)) -> Some(raw)
     None -> None
-    Some(idx) ->
-      do
-        let start = idx + string_byte_length(search)
-        -- Payload extends to the end of the object (drop trailing "}")
-        let rest  = string_slice(json_str, start, string_byte_length(json_str) - start)
-        let tlen  = string_byte_length(rest)
-        if tlen == 0 do None
-        else
-          -- Strip a trailing "}" if present
-          let last = string_slice(rest, tlen - 1, 1)
-          if last == "}" do
-            Some(string_slice(rest, 0, tlen - 1))
-          else
-            Some(rest)
-          end
-        end
-      end
     end
   end
 

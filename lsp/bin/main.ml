@@ -28,9 +28,24 @@ let run_server () =
       (Printexc.to_string exn) bt;
     exit 1
 
+(* Dependency grants, as the compiler driver loads them (`install_dep_grants`
+   in bin/main.ml): the file MARCH_DEP_GRANTS names, once, before anything is
+   analysed.  Without it no grant was ever active in the editor, so a module
+   defined on two sides ([dep_module_conflict]) could not be reported there.
+   An invalid file is logged and ignored: the server keeps running. *)
+let install_dep_grants () =
+  let module G = March_caps.Dep_grants in
+  match G.load_file () with
+  | Ok (gs, edges) -> G.set_active ~edges gs
+  | Error (msg, line) ->
+    Printf.eprintf "march-lsp: ignoring invalid dependency grants file%s: %s\n"
+      (match line with Some n -> " (line " ^ string_of_int n ^ ")" | None -> "")
+      msg
+
 let () =
   (* Without this, the backtrace printed on a fatal error is empty. *)
   Printexc.record_backtrace true;
+  install_dep_grants ();
   if Array.length Sys.argv > 1 && Sys.argv.(1) = "query" then
     (* Drop the program name so argv starts at the "query" subcommand,
        matching Query_cli.run_to_string's [subcommand; feature; file; ...]. *)

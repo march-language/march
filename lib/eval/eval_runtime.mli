@@ -66,6 +66,10 @@ val show_dispatch : value -> string
 val type_name_of_value : value -> string option
 val ctor_qualified_type_tbl : (string, string) Hashtbl.t
 val ambiguous_ctor_tags : (string, unit) Hashtbl.t
+
+(* (bare type name, arity) per constructor tag, one binding per declaring
+   type; [type_name_of_value] narrows an ambiguous tag by the value's arity. *)
+val ctor_arity_tbl : (string, string * int) Hashtbl.t
 val dispatch_type_name_of_value : value -> string option
 val find_impl_for : string -> value -> string -> value option
 val tuple_compare : value list -> value list -> int option

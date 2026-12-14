@@ -224,9 +224,10 @@ mod Flow do
   doc """
   Run the pipeline for side effects; discard all items and return `:ok`.
 
-  Note: this passes a `()`-returning callback to `Seq.each`, which the
-  typechecker currently rejects (it expects an Atom), so use `each` with an
-  `:ok`-returning callback instead.
+  ## Examples
+
+      march> Flow.range(1, 5) |> Flow.map(fn x -> x * 2) |> Flow.run
+      :ok
   """
   fn run(stage) do
     match stage do

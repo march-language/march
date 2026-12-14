@@ -291,7 +291,9 @@ mod ChannelServer do
   Select the shard pid for `topic` from a list of shard pids.
   Uses PubSub.topic_shard for consistent routing (the same topic always
   picks the same index for the same list length on the same platform).
-  Panics (division by zero) if `shards` is empty.
+  Panics if `shards` is empty (`ChannelServer.select_shard: no shards`):
+  a config from `ChannelSocket.make_config` has none until the server starts
+  them.
 
   ## Examples
 
@@ -300,8 +302,12 @@ mod ChannelServer do
   """
   fn select_shard(shards, topic) do
     let n   = shard_list_length(shards)
-    let idx = PubSub.topic_shard(topic, n)
-    shard_list_nth(shards, idx)
+    if n == 0 do
+      panic("ChannelServer.select_shard: no shards (topic " ++ topic ++ ")")
+    else do
+      let idx = PubSub.topic_shard(topic, n)
+      shard_list_nth(shards, idx)
+    end end
   end
 
   pfn shard_list_length(lst) do

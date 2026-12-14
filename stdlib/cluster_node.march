@@ -372,8 +372,10 @@ mod ClusterNode do
   -- ── what subscribers see ────────────────────────────────────────────────
 
   type NodeInfo = { node_id : String, name : String, addr : String, creation : Int, incarnation : Int }
+  derive Eq for NodeInfo
 
   type NodeEvent = NodeUp(NodeInfo) | NodeSuspect(NodeInfo) | NodeDead(NodeInfo, String) | NodeRejoined(NodeInfo)
+  derive Eq for NodeEvent
 
   -- What `on_security_event` subscribers see:
   --   HandshakeRejected(who, why)  a peer's handshake refused: `who` is the
@@ -444,6 +446,7 @@ mod ClusterNode do
   -- newest taken on this link, so one is good on this link once only.
   type CnLink = { node_id : String, gen : Int, cfd : Int, dfd : Int, dialer : String, cw : Int, creation : Int,
                   binding : Bytes, cu_sent : Int, cu_seen : Int }
+  derive Eq for CnLink
 
   -- A half-assembled inbound pair: the control and data connections of one
   -- peer arrive as two accepts, in either order (each is handshaked in its
@@ -480,8 +483,10 @@ mod ClusterNode do
   -- What a watcher of a name sees. `Lost` goes to watchers on the node that
   -- held the name when a binding made HERE is superseded by another holder's.
   type NameEvent = Bound(String, GlobalPid.Pid) | Unbound(String) | Lost(String, GlobalPid.Pid)
+  derive Eq for NameEvent
 
   type RegisterError = Taken(GlobalPid.Pid) | Stopped
+  derive Eq for RegisterError
 
   -- What the I/O layer must do after a core transition.
   type CnEffect =
@@ -494,6 +499,7 @@ mod ClusterNode do
     | Emit(NodeEvent)            -- tell every subscriber
     | Named(String, NameEvent)   -- tell every watcher of this name
     | Unwatch(Int)               -- stop the Down-watcher with this pid
+  derive Eq for CnEffect
 
   doc """
   The pure core's initial state for a node configured by [cfg]: a membership

@@ -44,8 +44,10 @@ mod NodeCert do
   type Signed = { cert : Cert, body : List(Int), signature : Bytes }
 
   type Revocation = { node : String, serial : String, issued_at : Int }
+  derive Eq for Revocation
 
   type SignedRevocation = { rev : Revocation, body : List(Int), signature : Bytes }
+  derive Eq for SignedRevocation
 
   -- What a node needs to take part in a cert-mode handshake: its own signed
   -- certificate, the ed25519 secret key the certificate names (64 bytes:

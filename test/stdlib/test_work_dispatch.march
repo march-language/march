@@ -51,6 +51,28 @@ mod TestWorkDispatch do
       end
     end
 
+    test "picks the best fresh entry even when it is in the middle" do
+      let now = 100000
+      let members = Cons(make_load("a", 4, 3900, now),
+                    Cons(make_load("b", 4, 0, now),
+                    Cons(make_load("c", 4, 3800, now), Nil)))
+      match WorkDispatch.pick_dispatch_target(members, ClusterLoad.spare_cpu_milli, now) do
+        None -> assert false
+        Some(w) -> assert (w.node_id == "b")
+      end
+    end
+
+    test "on a tie the earliest best entry wins" do
+      let now = 100000
+      let members = Cons(make_load("a", 4, 3000, now),
+                    Cons(make_load("b", 4, 1000, now),
+                    Cons(make_load("c", 4, 1000, now), Nil)))
+      match WorkDispatch.pick_dispatch_target(members, ClusterLoad.spare_cpu_milli, now) do
+        None -> assert false
+        Some(w) -> assert (w.node_id == "b")
+      end
+    end
+
   end
 
   describe "WorkDispatch.pick_two (index-based selection)" do
@@ -77,6 +99,26 @@ mod TestWorkDispatch do
       match result do
         None -> assert false
         Some(w) -> assert (w.node_id == "n1")
+      end
+    end
+
+    test "a negative index wraps from the end" do
+      let now = 100000
+      let members = Cons(make_load("a", 4, 3900, now),
+                    Cons(make_load("b", 4, 0, now),
+                    Cons(make_load("c", 4, 3800, now), Nil)))
+      -- -1 is "c", -2 is "b", 4 is "b" (4 mod 3 = 1)
+      match WorkDispatch.pick_two(members, 0 - 1, 0, ClusterLoad.spare_cpu_milli, now) do
+        None -> assert false
+        Some(w) -> assert (w.node_id == "c")
+      end
+      match WorkDispatch.pick_two(members, 4, 0 - 2, ClusterLoad.spare_cpu_milli, now) do
+        None -> assert false
+        Some(w) -> assert (w.node_id == "b")
+      end
+      match WorkDispatch.pick_two(members, 0 - 3, 0 - 3, ClusterLoad.spare_cpu_milli, now) do
+        None -> assert false
+        Some(w) -> assert (w.node_id == "a")
       end
     end
 

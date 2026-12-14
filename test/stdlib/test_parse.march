@@ -114,7 +114,8 @@ describe "Parse" do
     -- the real mistake is at 2, which is the classic bad combinator message.
     test "reports the alternative that got furthest, not the last one" do
       let deep    = Parser.and_then(Parser.lit("ab"), Parser.lit("cd"))
-      let shallow = Parser.lit("z")
+      -- `alt` takes two parsers of one type, so the shallow side is a pair too.
+      let shallow = Parser.and_then(Parser.lit("z"), Parser.lit("y"))
       match Parser.run(Parser.alt(deep, shallow), "abZZ") do
         Ok(_)  -> assert false
         Err(e) -> assert (e.pos == 2)
