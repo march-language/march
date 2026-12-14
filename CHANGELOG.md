@@ -112,10 +112,11 @@ git log is authoritative for exact commits.
 ### Changed
 
 - **The HTTP request parser now uses NEON on arm64**, which until now ran only the
-  scalar byte loop (x86-64 already had SSE4.2). It also finds and validates the request
-  target, each header name and each header value in one pass, instead of finding the
-  delimiter and then re-checking every byte. Parsing is 1.6–2.1× faster on Apple
-  silicon (a 1.1 KB browser request: 592 → 289 ns). Results are unchanged: the
+  scalar byte loop (x86-64 already had SSE4.2). On both, the parser now finds and
+  validates the request target, each header name and each header value in one vector
+  pass, instead of finding the delimiter and then re-checking every byte. Parsing is
+  1.6–2.1× faster on Apple silicon (a 1.1 KB browser request: 592 → 289 ns); x86-64
+  has not been benchmarked on real hardware yet. Results are unchanged: the
   tests build the parser a second time with SIMD forced off and check that the two agree
   on 300,000 fuzzed requests and on every byte value at every offset of each field.
 - **Pages with many dynamic links render about 2.6× faster.** A `~H` hole in a URL path or
