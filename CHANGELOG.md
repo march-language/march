@@ -126,6 +126,13 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`Json.to_string` is about 4× faster on arrays and objects.** A new
+  `json_encode_value` builtin walks the value once in C and writes one buffer, made into
+  one String at the end, instead of building a list of pieces (a String per value plus
+  the `,` and `:` literals), reversing it and joining it. Strings are scanned for bytes to
+  escape 16 at a time (NEON on arm64, SSE2 on x86-64). A 100-object, 31 KB response:
+  ~100 → ~23 µs. Output is byte-identical (`test/native/json_encode_value.march` pins it
+  to the old encoder) in compiled code, the interpreter and JavaScript.
 - **Pages with many dynamic links render about 2.6× faster.** A `~H` hole in a URL path or
   query (`href="/users/${id}"`, `?q=${term}`) was percent-encoded twice over, once to size
   the output and once to write it, a byte at a time. It is now one pass: a 256-entry table

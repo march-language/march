@@ -1035,6 +1035,11 @@ let builtin_bindings : (string * scheme) list =
        JsonValue is a stdlib type the checker does not know; only
        stdlib/json.march calls it, as List(JsonValue). *)
     ("json_parse_fast",     poly1 (fun a -> TArrow (t_string, TArrow (t_int, t_list a))));
+    (* json_encode_value: Json.to_string's text for a JsonValue, in one C pass
+       (runtime march_json_encode_value).  Typed ∀a. a -> String because
+       JsonValue is a stdlib type the checker does not know; only
+       stdlib/json.march calls it, always with a JsonValue. *)
+    ("json_encode_value",   poly1 (fun a -> TArrow (a, t_string)));
     ("string_pad_left",     Mono (TArrow (t_string, TArrow (t_int, TArrow (t_string, t_string)))));
     ("string_pad_right",    Mono (TArrow (t_string, TArrow (t_int, TArrow (t_string, t_string)))));
     ("string_byte_length",  Mono (TArrow (t_string, t_int)));

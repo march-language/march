@@ -289,6 +289,56 @@ export function march_json_quote_string(s) {
   return out + s.slice(start) + '"';
 }
 
+/* Mirrors march_json_encode_value: stdlib Json.to_string's text for a
+   JsonValue ({$: "Null"|"Bool"|"Number"|"Str"|"Array"|"Object", _0}), with
+   numbers written as Json.number_string writes them. */
+export function march_json_encode_value(v) {
+  const parts = [];
+  const base = (n) => { const i = n.lastIndexOf("."); return i < 0 ? n : n.slice(i + 1); };
+  const num = (f) => {
+    if (f > -4600000000000000000.0 && f < 4600000000000000000.0) {
+      const fi = Math.trunc(f);
+      if (fi === f) return String(fi === 0 ? 0 : fi);
+      return march_float_to_string(f);
+    }
+    return (f === f && f - f === 0.0) ? march_float_to_string(f) : "null";
+  };
+  const go = (x) => {
+    switch (base(x.$)) {
+      case "Null": parts.push("null"); break;
+      case "Bool": parts.push(x._0 ? "true" : "false"); break;
+      case "Number": parts.push(num(x._0)); break;
+      case "Str": parts.push(march_json_quote_string(x._0)); break;
+      case "Array": {
+        parts.push("[");
+        let first = true;
+        for (let p = x._0; p && p.$ === "Cons"; p = p._1) {
+          if (!first) parts.push(",");
+          first = false;
+          go(p._0);
+        }
+        parts.push("]");
+        break;
+      }
+      case "Object": {
+        parts.push("{");
+        let first = true;
+        for (let p = x._0; p && p.$ === "Cons"; p = p._1) {
+          if (!first) parts.push(",");
+          first = false;
+          parts.push(march_json_quote_string(p._0._0), ":");
+          go(p._0._1);
+        }
+        parts.push("}");
+        break;
+      }
+      default: throw new Error("json_encode_value: not a JsonValue");
+    }
+  };
+  go(v);
+  return parts.join("");
+}
+
 export function march_string_chars(s) {
   let list = { $: "Nil" };
   for (const c of [...s].reverse()) list = { $: "Cons", _0: c, _1: list };

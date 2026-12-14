@@ -1232,6 +1232,7 @@ void   *march_json_quote_string(void *s);
 /* Json.parse's fast path: [value] for a document the March parser accepts
  * with at most max_depth levels, [] otherwise (the March parser takes over). */
 void   *march_json_parse_fast(void *s, int64_t max_depth);
+void   *march_json_encode_value(void *v);
 void   *march_string_pad_left(void *s, int64_t width, void *fill);
 void   *march_string_pad_right(void *s, int64_t width, void *fill);
 int64_t march_string_grapheme_count(void *s);
