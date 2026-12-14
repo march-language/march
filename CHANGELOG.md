@@ -21,6 +21,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Math.infinity()`, `Math.neg_infinity()` and `Math.nan()`.** Float division by zero
+  stops the program in March, so `1.0 / 0.0` was never a way to get an infinity; these name
+  the IEEE 754 special values instead of `Math.sqrt(-1.0)` or `Math.log(0.0)`. Test for
+  them with `float_is_nan` and `float_is_infinite`.
 - **More stdlib types support `==`.** `Json.JsonValue`, `GlobalPid.Pid`, `Config.Error`,
   `Authority.CapEntry`, `AhoCorasick.Match`, `Merkle.MerkleTree`, `Trace.Limit`,
   `JsonStream.Event` and the
@@ -358,6 +362,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march --jit` runs a program that calls its own `extern` functions.** With
+  `--ffi-c`, the first call was an internal compiler error ("`id_raw` ... is not a function
+  in scope and not a runtime builtin"), and the C shim was never built or loaded; the same
+  file ran with `--compile` and in the interpreter.
 - **`==` in the interpreter no longer runs another type's `Eq` when two types share a
   constructor name.** With `mod A do type T = Wrap(Int) end` and `mod B do type U =
   Wrap(Int, Int) end`, both deriving `Eq`, comparing `A.Wrap` values ran `B.U`'s `eq` and
