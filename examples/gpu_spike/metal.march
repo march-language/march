@@ -6,11 +6,15 @@ mod Metal do
   needs IO.Foreign.Blocking
 
   resource RawDevice
+
   resource RawBuffer
+
   resource RawFlight
 
   opaque type Device = DeviceRep(RawDevice)
+
   always_linear opaque type Buffer = BufferRep(RawBuffer)
+
   always_linear opaque type Flight = FlightRep(RawFlight)
 
   extern "gpu_spike" : Cap(Ffi) do
@@ -33,31 +37,34 @@ mod Metal do
 
   fn upload(device : Device, values : NativeF32Arr) : Result(Buffer, String) do
     match device do
-    DeviceRep(handle) ->
+    DeviceRep(handle) -> do
       match raw_upload(handle, values) do
       Ok(buffer) -> Ok(BufferRep(buffer))
       Err(message) -> Err(message)
       end
     end
+    end
   end
 
   fn submit(device : Device, left : Buffer, right : Buffer) : Result(Flight, String) do
     match (device, left, right) do
-    (DeviceRep(handle), BufferRep(a), BufferRep(b)) ->
+    (DeviceRep(handle), BufferRep(a), BufferRep(b)) -> do
       match raw_submit(handle, a, b) do
       Ok(flight) -> Ok(FlightRep(flight))
       Err(message) -> Err(message)
       end
     end
+    end
   end
 
   fn await(flight : Flight) : Result(Buffer, String) do
     match flight do
-    FlightRep(handle) ->
+    FlightRep(handle) -> do
       match raw_await(handle) do
       Ok(buffer) -> Ok(BufferRep(buffer))
       Err(message) -> Err(message)
       end
+    end
     end
   end
 

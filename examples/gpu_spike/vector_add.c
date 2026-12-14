@@ -313,17 +313,27 @@ static bool valid_length(int64_t length) {
     return length >= 0 && (uint64_t)length <= UINT32_MAX && (uint64_t)length <= SIZE_MAX / sizeof(float);
 }
 
-static WGPUBuffer create_storage(WGPUDevice device, size_t size, const void *input) {
-    WGPUBuffer buffer = wgpuDeviceCreateBuffer(device, &(WGPUBufferDescriptor){
+/* Call under commands. Some wgpu errors produce an invalid buffer handle,
+ * so check the scope before attempting to get its mapped range. */
+static WGPUBuffer create_storage(struct metal_device *device, size_t size, const void *input) {
+    if (atomic_load(&device->lost)) return NULL;
+    WGPUDevice handle = device->handle;
+    push_error_scopes(handle);
+    WGPUBuffer buffer = wgpuDeviceCreateBuffer(handle, &(WGPUBufferDescriptor){
         .size = size,
         .usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc,
         .mappedAtCreation = input != NULL,
     });
+    if (!pop_error_scopes(handle) || atomic_load(&device->lost)) {
+        if (buffer) wgpuBufferRelease(buffer);
+        return NULL;
+    }
     if (!buffer || !input) return buffer;
     void *bytes = wgpuBufferGetMappedRange(buffer, 0, size);
     if (bytes) memcpy(bytes, input, size);
+    push_error_scopes(handle);
     wgpuBufferUnmap(buffer);
-    if (!bytes) {
+    if (!pop_error_scopes(handle) || !bytes || atomic_load(&device->lost)) {
         wgpuBufferRelease(buffer);
         return NULL;
     }
@@ -342,13 +352,11 @@ static struct metal_buffer *upload(struct metal_device *device, march_f32_slice 
     if (!buffer) { *error = "could not allocate buffer handle"; return NULL; }
 
     pthread_mutex_lock(&device->commands);
-    push_error_scopes(device->handle);
-    WGPUBuffer handle = create_storage(device->handle, size, length ? values.ptr : NULL);
-    bool valid = pop_error_scopes(device->handle);
+    WGPUBuffer handle = create_storage(device, size, length ? values.ptr : NULL);
     pthread_mutex_unlock(&device->commands);
 
     bool lost = atomic_load(&device->lost);
-    if (!valid || !handle || lost) {
+    if (!handle || lost) {
         if (handle) wgpuBufferRelease(handle);
         free(buffer);
         *error = lost ? "Metal device lost" : "GPU upload failed";
@@ -387,9 +395,9 @@ static struct metal_flight *submit(struct metal_device *device, struct metal_buf
 
     WGPUDevice handle = device->handle;
     pthread_mutex_lock(&device->commands);
+    WGPUBuffer result = create_storage(device, size, NULL);
+    WGPUBuffer extent = result ? create_storage(device, sizeof(length), &length) : NULL;
     push_error_scopes(handle);
-    WGPUBuffer result = create_storage(handle, size, NULL);
-    WGPUBuffer extent = create_storage(handle, sizeof(length), &length);
     WGPUBindGroupEntry entries[binding_count] = {
         { .binding = 0, .buffer = left->handle, .size = size },
         { .binding = 1, .buffer = right->handle, .size = size },
@@ -512,8 +520,12 @@ static march_value readback(struct metal_buffer *buffer) {
         }
     }
     if (staging) wgpuBufferRelease(staging);
+    if (atomic_load(&device->lost)) {
+        if (output) march_drop(output);
+        return gpu_error("Metal device lost");
+    }
     if (output) return march_ok(output);
-    return gpu_error(atomic_load(&device->lost) ? "Metal device lost" : error);
+    return gpu_error(error);
 }
 
 march_value march_gpu_metal_open(march_value shader) {

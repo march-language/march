@@ -81,3 +81,40 @@ March `Float` semantics with binary64 intermediates. The demo inputs and
 intermediates are exactly representable in both formats. A production GPU
 dispatch API and a numerical parity policy for general inputs remain future
 work.
+
+## Linear buffers and async completion
+
+```sh
+dune build bin/main.exe
+LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/tmp/march-wgpu-native \
+  MARCH_BIN="$PWD/_build/default/bin/main.exe" examples/gpu_spike/run.sh --async-buffers
+```
+
+An owning actor receives two pairs of host arrays. It uploads all four arrays,
+submits both jobs to one Metal queue, and observes two outstanding handles
+before its first wait. It awaits the second submission first, awaits the first,
+and reads back each result once. The caller checks every element against
+`Kernel.mix` at lengths 65 and 1,000,003. The outstanding count tracks unclaimed
+completions on the host. The queue controls GPU execution order.
+
+| Operation | Ownership |
+| --- | --- |
+| `upload(device, host)` | Borrows the host array for a copy into mapped GPU storage and returns an opaque linear `Buffer`. |
+| `submit(device, left, right)` | Consumes both buffers, including on validation failure, and immediately returns a linear `Flight` after enqueueing valid work. The queue retains resources needed by the dispatch. |
+| `await(flight)` | Claims the flight once and waits for its submission index on an FFI worker. Returns the output as a device `Buffer` without a host transfer. |
+| `readback(buffer)` | Consumes the buffer, copies device data to a staging buffer, then copies the mapped staging bytes directly into a new March array. |
+| `discard(buffer)` and `cancel(flight)` | Consume a buffer or abandon a completion. Submitted GPU commands can finish and release their queue-owned resources. |
+
+Device buffers can feed a second dispatch directly. Equal empty inputs produce
+an empty result. The driver also exercises cancellation, mismatched extents,
+cross-device rejection, GPU-only reuse, and a duplicate collection request.
+The ordinary test suite checks the public API with no Metal dependency. It
+rejects duplicate awaits, duplicate or reused input buffers, abandoned flights,
+readback before awaiting, and access to raw externs.
+
+The actor retains ownership if its caller's reply deadline expires. The demo
+uses a 55-second reply deadline and a 60-second process watchdog. Await has no
+separate per-flight deadline. Reported device loss consumes the claimed
+completion and releases its output. Fatal submit or poll failures from the
+pinned native library fail the smoke process. GPU resource handles stay within
+the demo's owning actor. Host arrays sent through its mailbox are copy-on-write.

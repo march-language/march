@@ -8974,6 +8974,13 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action
   (run sh %{dep:test_gpu_cli.sh} %{exe:../bin/main.exe} %{dep:../examples/gpu_spike/kernel.march})))
 
+(rule
+ (alias runtest)
+ (deps (source_tree ../stdlib) ../examples/gpu_spike/kernel.march)
+ (action
+  (run sh %{dep:test_gpu_linear.sh} %{exe:../bin/main.exe}
+   %{dep:../examples/gpu_spike/metal.march} %{dep:../examples/gpu_spike/async_buffers.march})))
+
 ; ── Regression: an extern called from / passed as a closure (compiled + interp)
 ; Defun captured the extern into the closure, so the IR called the March name
 ; (`@acc_push`) and clang failed; an extern passed as a value built its

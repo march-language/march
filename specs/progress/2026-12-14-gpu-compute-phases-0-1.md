@@ -9,7 +9,8 @@ Work is on `codex/gpu-compute`, based on March `b4ffc8380`. The [implementation 
 | Application, Phase 1B | The pinned `cube_forge` baseline built and ran headlessly. The unchanged application failed on the branch compiler before any GPU migration, reporting 203 errors. | A current-toolchain `cube_forge` revision is needed for the migration and timing comparison. |
 | Kernel checker, Phase 2 | Seven tests exercise accepted Float arithmetic and source-local rejections for heap values, closures, captures, non-Float signatures, and calls. The checker starts with unary and binary straight-line scalar functions. | Additional types, captures or uniforms, and post-lowering verification belong with the kernel ABI and code generation. |
 | March-to-SPIR-V, Phase 3 | `march gpu` compiled `Kernel.mix` from March source to validated SPIR-V. The Metal run used the same shader at 1, 65, and 1,000,003 elements and matched the CPU call to `Kernel.mix` at every element. | Production dispatch and numerical parity for general inputs. |
-| Phases 4–6 | Planned. | Device lifetimes and completion, GPU authority, and launch and index proofs. |
+| Buffers and completion, Phase 4 | The Metal demo queued two independent FP32 submissions before either wait, awaited in reverse order, and matched all 65 and 1,000,003 results to the CPU. March checks linear use of both device buffers and completion handles. The owning actor exchanges host arrays and commands. | Per-flight deadlines and recovery from fatal wgpu-native failures are outside the demo API. |
+| Phases 5–6 | Planned. | GPU authority and launch and index proofs. |
 
 The first `dune runtest` run found a separate interpreter harness load list. Commit `bb610ca80` registered `gpu.march` there, and the GPU interpreter cases passed on rerun. The typed CLI tests and the compiled golden test already passed through the normal stdlib manifest.
 
@@ -25,12 +26,14 @@ diff -u test/native/gpu_cpu.expected _build/default/test/gpu_cpu.out
 dune exec ./test/test_gpu_kernel.exe -- -e
 LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/path/to/wgpu examples/gpu_spike/run.sh --llvm-probe
 LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/path/to/wgpu examples/gpu_spike/run.sh --march-kernel
+LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/path/to/wgpu examples/gpu_spike/run.sh --async-buffers
 ```
 
 - The March smoke fixture passes a length-prefixed `String` to the private C call. The compiled `Bytes` value is an ADT wrapping a string, while the FFI helper expects the underlying string layout. `File.read` and `march_str_borrow` preserve the file’s byte length and embedded NULs. The C shim retains ownership through readback and frees its handles before the call returns.
 - The CPU API reuses packed native array operations. Both fold operations preserve the exact left-to-right evaluation order. A parallel tree operation would require a separate associativity contract.
 - LLVM 22.1.8 emits SPIR-V 1.4 for `spirv-unknown-vulkan-compute`. The result is validated for Vulkan 1.2 before and after normalization for the pinned wgpu reader. The normalizer drops optional `Aligned 4` operands on scalar loads and stores and marks the read-only bindings `NonWritable`. Distinct resource names preserve the bindings. [LLVM SPIR-V target guide](https://llvm.org/docs/SPIRVUsage.html).
 - The frontend and shader emitter share a restricted scalar representation. The shader's fourth binding holds the element count. GPU arithmetic uses binary32 while ordinary CPU calls use binary64. `Kernel.mix` uses exactly representable test data and operations so both modes produce identical output.
+- Phase 4 uses local `Metal.Buffer` and `Metal.Flight` types and a reusable pipeline on one device. Submission consumes both input buffers and completion transfers the output once. The separate readback uses one staging buffer and one copy into a new host array. [Ownership, verification, and deadlines](../../examples/gpu_spike/README.md#linear-buffers-and-async-completion).
 
 ## `cube_forge` baseline
 
