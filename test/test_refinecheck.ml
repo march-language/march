@@ -19362,10 +19362,14 @@ let post_inner_binders_suite =
            the inner `n`, inside the lambda too. *)
         Alcotest.check t3 "if n > 0 do ap(1, fn z -> n) else 1 end proves" (3, 0, 0)
           (l3 (q "if n > 0 do ap(1, fn z -> n) else 1 end"));
-        (* A lambda's own parameter named `n` is not renamed. *)
-        Alcotest.check t3 "ap(1, fn n -> n): not proved" (1, 0, 1) (l3 (q "ap(1, fn n -> n)"));
+        (* A lambda's own parameter named `n` is not renamed.  `ap(1, fn n -> n)`
+           is 1, which the reflected `ap` now proves (a scalar return reaches
+           reflection since 2026-12-14); its `ap(0, ...)` twin is 0, violated. *)
+        Alcotest.check t3 "ap(1, fn n -> n) proves" (2, 0, 0) (l3 (q "ap(1, fn n -> n)"));
+        Alcotest.check t3 "ap(0, fn n -> n): violated" (1, 1, 0) (l3 (q "ap(0, fn n -> n)"));
         Alcotest.check t3 "ap(5, fn n -> 1) proves" (2, 0, 0) (l3 (q "ap(5, fn n -> 1)"));
-        Alcotest.check t3 "ap(1, fn z -> z): not proved" (1, 0, 1) (l3 (q "ap(1, fn z -> z)"));
+        Alcotest.check t3 "ap(1, fn z -> z) proves" (2, 0, 0) (l3 (q "ap(1, fn z -> z)"));
+        Alcotest.check t3 "ap(0, fn z -> z): violated" (1, 1, 0) (l3 (q "ap(0, fn z -> z)"));
         (* An arm inside the lambda rebinding `n` again: its body's `n` is
            that arm's. *)
         Alcotest.check t3 "a match in the lambda rebinding n: not proved" (1, 0, 1)
@@ -22048,7 +22052,10 @@ let abstract_phase3_suite =
        it must not instantiate either. *)
     gated "r5: an unproved return instantiates nothing" (fun () ->
         Alcotest.check ps "uninstantiated" uninst
-          (sumpos "  fn helper(n : Int) : Bool do n > 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, is_pos)) end\n"));
+          (* `helper` returns `n >= 0`, so `is_pos`'s return really is unproved.
+             (With `n > 0` it now PROVES, by unfolding `helper` (2026-12-14),
+             and then instantiating is right.) *)
+          (sumpos "  fn helper(n : Int) : Bool do n >= 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, is_pos)) end\n"));
     gated "q04: a callback parameter passes its contract through" (fun () ->
         Alcotest.check ps "proved" proved
           (sumpos "  fn go(ys : List(Int), k : ({x : Int | true}) -> {Bool | _ == (x > 0)}) : Int do sum_pos(filt(ys, k)) end\n"));
@@ -22211,7 +22218,8 @@ let abstract_leftovers_a_suite =
              (fun (v, r, _) -> (v, r))
              (sum_pos_of
                 ("mod LB do\n" ^ ar2_filt
-               ^ "  fn helper(n : Int) : Bool do n > 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, fn y -> is_pos(y) && y < 100)) end\nend\n"))));
+               (* `n >= 0`: `is_pos`'s contract is really unproved (see r5). *)
+               ^ "  fn helper(n : Int) : Bool do n >= 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, fn y -> is_pos(y) && y < 100)) end\nend\n"))));
     gated "A14: a lambda parameter shadowing a predicate is the parameter" (fun () ->
         Alcotest.check ps "proved" proved (slugs (go "fn is_pos -> is_pos > 0")));
     gated "A15: a let-bound lambda shadows the top-level helper inside a body" (fun () ->
@@ -29284,7 +29292,12 @@ let gap_lend_conjuncts_suite =
             (m (dr ^ "  fn u1(xs : List(Int)) : Int do need_len_eq(xs, cp(xs)) end\n\
                      \  fn u2(xs : List(Int)) : Int do need_sub(xs, cp(xs)) end\n"))
         in
-        gap_not_proved "cp" (gap_at "cp" obs);
+        (* The `Nil -> Nil` tail does satisfy the post, and since a list arm
+           states `len` (2026-12-14) that tail is proved on its own; the
+           recursive tail is not, so the post as a whole is not. *)
+        let cps = gap_at "cp" obs in
+        Alcotest.(check bool) "cp: has obligations" true (cps <> []);
+        Alcotest.(check bool) "cp: not every tail proved" true (List.exists (fun v -> v <> ("proved", "")) cps);
         gap_not_proved "need_len_eq" (gap_at "need_len_eq" obs);
         (* The whole post is unproved, so not even the true `elts` half is lent. *)
         gap_not_proved "need_sub" (gap_at "need_sub" obs));

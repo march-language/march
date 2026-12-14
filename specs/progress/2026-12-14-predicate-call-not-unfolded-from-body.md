@@ -44,3 +44,28 @@ queries are unchanged (the `two_stage_identical` test still passes).
 Tests: `test/test_refine_unfold.ml` (group `reflect-unfold`), "predicate-side
 call: ..." x2: `twice` proved with `uses: dbl`, and `{Int | _ == dbl(n) + 1}`
 over `n + n` violated.
+
+## Follow-up: a specialised call's captures after renaming
+
+Letting a scalar return reach reflection exposed a false proof. In
+`fn q(n : {Int | _ > 0}, p) : {Int | _ > 0}` with the arm
+`Some(n) -> ap(1, fn z -> n)`, the post checker renames the inner `n` to
+`n$in`, but a specialised call (`ap` with its lambda) applied its symbol to
+the capture list recorded from the source (`Reflect_state.site_args`). That
+list still said `n`, which is the parameter, so `_ > 0` proved for a tail
+that can return -5.
+
+Fix (`lib/refinecheck/reflect_state.ml`, `lib/refinecheck/refine_reflect.ml`):
+`Reflect_state.site_args_of` rebuilds a specialised call's arguments from
+the call as the checker sees it, so a renamed capture stays renamed. A call
+whose lambdas no longer match the recorded shape gets no arguments, and every
+caller's arity check then declines it.
+
+Tests whose "not proved" only held because reflection never reached a scalar
+return were updated: `post-inner-binders` (`ap(1, fn n -> n)` and
+`ap(1, fn z -> z)` now prove, and new `ap(0, ...)` twins are violated);
+`abstract-phase3` r5 and `abstract-leftovers-a` A13 (their helper is now
+`n >= 0`, so `is_pos` really is unproved); `gap-lend-conjuncts` L3 control
+(the `Nil -> Nil` tail now proves on its own, while the recursive tail and
+the callers still don't). The refine audit baselines drop by one enforced
+contract, `Set.wrap_pair`, which this branch removed.
