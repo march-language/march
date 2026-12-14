@@ -114,6 +114,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`String.split(s, "")` splits into characters (code points), not bytes.** A multi-byte
+  character such as `é` or an emoji stays whole instead of being cut into invalid one-byte
+  strings. A byte that is not valid UTF-8 is a piece of its own. `String.fold_split` and
+  `String.fold_split_ranges` follow the same rule.
 - **Pages with many dynamic links render about 2.6× faster.** A `~H` hole in a URL path or
   query (`href="/users/${id}"`, `?q=${term}`) was percent-encoded twice over, once to size
   the output and once to write it, a byte at a time. It is now one pass: a 256-entry table
@@ -280,6 +284,19 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`@[remote]` on an actor that also has an `@invariant` is kept.** Written after
+  `@invariant(...)`, the `@[remote]` attribute was dropped by the parser, so the actor got no
+  remote dispatch.
+- **`march fmt` formats four more shapes it used to refuse.** Its output did not parse for a
+  two-argument `Bool[p]` callback with a `needs` set (`pred : k -> v -> Bool[p] needs c`, in
+  `stdlib/map.march`), a scoped capability inside a type (`needs IO.FileRead("/srv/")` lost its
+  quotes), an `app` with `on_start`/`on_stop` (printed after the body), and a constructor
+  pattern in `let` (`let (Pair(a, b)) = p` lost its parentheses). It now formats every
+  `.march` file in the repository that parses.
+- **`march fmt` keeps everything in an actor declaration.** It printed only `state`, `init`,
+  handlers and `on_stop`, so it refused (or, before the round-trip check, silently deleted) a
+  `supervise` block, `mailbox N policy`, `@invariant`, `@compat`, `@[remote]` and
+  `@[stdlib_internal]`, and an empty `state {}`. All of them now print.
 - **Compiled `to_string` of a recursive record.** A record type that contains itself
   (`type Node = { v : Float, kids : List(Node) }`, or through an `Option`) printed its inner
   records as `#<tag:0>` from a compiled binary. It now prints them as the interpreter does.

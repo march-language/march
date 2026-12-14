@@ -820,6 +820,9 @@ end
 fn long(a : Assoc(k, v), pred : ({x : k | true}) -> ({y : v | true}) -> {Bool | _ == r(x, y)}) : Int do
   0
 end
+fn keep_needs(a : Assoc(k, v), pred : k -> v -> Bool[s] needs c) : Assoc(k[s], v[s]) needs c do
+  a
+end
 end|} in
   check_parses "two-argument shorthand" src;
   check_idempotent "two-argument shorthand" src;
@@ -830,6 +833,9 @@ end|} in
   Alcotest.(check bool) "chain printed as shorthand" true (has "pred : k -> v -> Bool[p]");
   Alcotest.(check bool) "named domain keeps its binder" true (has "({ x : Int | x > 0 }) -> v -> Bool[q]");
   Alcotest.(check bool) "long form stays long" true (has "_ == r(x, y)");
+  (* `needs c` binds to the innermost arrow (Parser.attach_needs), which
+     used to hide the chain from the printer (stdlib/map.march). *)
+  Alcotest.(check bool) "chain with a needs set" true (has "pred : k -> v -> Bool[s] needs c");
   Alcotest.(check bool) "no synthetic binder leaks" false (has "$x")
 
 (* Author-written conjunct messages on a refinement (`p else "msg"`,
@@ -1018,7 +1024,59 @@ let sweep_shapes = [
   "nested as pattern",       in_fn "    match x do\n      (1 as a) as b -> a + b\n      _ -> 0\n    end";
   "interface requires",
   "mod X do\n  interface Greet(a) requires Speak(a) do\n    fn greet : a -> String\n  end\nend\n";
+  (* specs/todos/2026-12-05-formatter-remaining-round-trip-refusals.md: three
+     shapes whose output did not parse. *)
+  "scoped capability inside a type",
+  "mod X do\n  fn mk() : (String -> String needs IO.FileRead(\"/srv/\")) needs IO.FileRead(\"/srv/\") do\n    fn p -> p\n  end\nend\n";
+  "app hooks before the body",
+  "mod X do\n  app A do\n    on_start do\n      42\n    end\n\n    on_stop do\n      0\n    end\n\n    Supervisor.spec(:one_for_one, [])\n  end\nend\n";
+  "constructor pattern in let",
+  in_fn "    let (Pair(a, b)) = x\n    let? (Box(c)) = y\n    a + b + c";
 ]
+
+(** Every [actor_def] field, one actor each (specs/progress/2026-11-07-formatter-actor-decl-round-trip.md,
+    specs/progress/2026-11-13-formatter-drops-actor-attributes.md): the formatter used to print only
+    `state`, `init`, handlers and `on_stop`, so the rest was deleted, and an actor with an empty
+    state lost its required `state {}`. *)
+let actor_shapes = [
+  "actor empty state",
+  "mod X do\n  actor A do\n    state {}\n\n    init do\n      ()\n    end\n  end\nend\n";
+  "actor mailbox",
+  "mod X do\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n    mailbox 1000 drop_old\n\n    on Inc() do\n      { state with n: state.n + 1 }\n    end\n  end\nend\n";
+  "actor mailbox block_sender",
+  "mod X do\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n    mailbox 8 block_sender\n  end\nend\n";
+  "actor attributes",
+  "mod X do\n  @compat(forward)\n  @[remote]\n  @[stdlib_internal]\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n";
+  "actor invariant",
+  "mod X do\n  @invariant(n >= 0)\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n";
+  "actor invariant with remote",
+  "mod X do\n  @invariant(n >= 0)\n  @[remote]\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n";
+  "actor invariant with compat and internal",
+  "mod X do\n  @invariant(n >= 0)\n  @compat(any)\n  @[stdlib_internal]\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n";
+  "actor supervise",
+  "mod X do\n  actor Sup do\n    state { w : Pid(W), v : Pid(V) }\n\n    init do\n      { w: spawn(W), v: spawn(V) }\n    end\n\n    supervise do\n      strategy rest_for_one\n      max_restarts 3 within 60\n      W w\n      V v restart transient shutdown 2000\n    end\n  end\nend\n";
+  "actor supervise backoff, init args, every modifier",
+  "mod X do\n  actor Sup do\n    state { w : Pid(W), v : Pid(V), u : Pid(U) }\n\n    init(k : Int) do\n      { w: spawn(W, k), v: spawn(V), u: spawn(U) }\n    end\n\n    supervise do\n      strategy one_for_all\n      max_restarts 5 within 10\n      backoff base 50 cap 1000 jitter 0%\n      W w(k, 2) restart temporary shutdown brutal\n      V v shutdown infinity\n      U u\n    end\n\n    on Ping() do\n      state\n    end\n  end\nend\n";
+]
+
+(** The round trip compares two parses, so a field the PARSER drops passes it
+    on both sides.  `@invariant(...)` followed by `@[remote]` lost `remote`
+    in the parser; pin the parsed field itself. *)
+let test_actor_invariant_keeps_remote () =
+  let src = "mod X do\n  @invariant(n >= 0)\n  @[remote]\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n" in
+  let remote =
+    List.exists (function
+        | March_ast.Ast.DActor (_, _, a, _) -> a.March_ast.Ast.actor_remote && a.actor_invariant <> None
+        | March_ast.Ast.DMod (_, _, ds, _) ->
+          List.exists (function
+              | March_ast.Ast.DActor (_, _, a, _) ->
+                a.March_ast.Ast.actor_remote && a.actor_invariant <> None
+              | _ -> false) ds
+        | _ -> false)
+      (parse_module src).March_ast.Ast.mod_decls in
+  Alcotest.(check bool) "@invariant + @[remote] keeps remote" true remote;
+  Alcotest.(check bool) "and the formatter prints it" true
+    (contains_substring (fmt src) "@[remote]")
 
 let roundtrip_cases shapes =
   List.map (fun (label, src) ->
@@ -1066,6 +1124,9 @@ let () =
     "issue 1174 shapes", roundtrip_cases issue_1174_shapes;
     "issue 1175 shapes", roundtrip_cases issue_1175_shapes;
     "round-trip sweep shapes", roundtrip_cases sweep_shapes;
+    "actor round-trip", roundtrip_cases actor_shapes
+      @ [ Alcotest.test_case "@invariant keeps @[remote]" `Quick
+            test_actor_invariant_keeps_remote ];
     "round-trip safety", [
       test_case "semantic parens kept" `Quick test_semantic_parens_kept;
       test_case "checked format accepts and refuses" `Quick test_checked_format_accepts_and_refuses;
