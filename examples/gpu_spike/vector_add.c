@@ -8,7 +8,7 @@
 #include <string.h>
 #include <time.h>
 
-enum { workgroup_size = 64 };
+enum { workgroup_size = 64, output_binding = 2, extent_binding = 3, binding_count = 4 };
 
 struct completion {
     atomic_bool done;
@@ -81,7 +81,7 @@ march_value march_gpu_spike_vector_add(march_value a, march_value b, march_value
     march_f32_slice left = march_f32_arr_borrow(a);
     march_f32_slice right = march_f32_arr_borrow(b);
     if (left.len != right.len) return gpu_error("length mismatch");
-    if (left.len < 0 || (uint64_t)left.len > SIZE_MAX / sizeof(float)) {
+    if (left.len < 0 || (uint64_t)left.len > UINT32_MAX || (uint64_t)left.len > SIZE_MAX / sizeof(float)) {
         return gpu_error("vector is too large");
     }
     if (left.len == 0) {
@@ -106,6 +106,7 @@ march_value march_gpu_spike_vector_add(march_value a, march_value b, march_value
      * copied SPIR-V synchronously, before the aligned storage is released. */
     memcpy(words, code.ptr, code.len);
     size_t size = (size_t)left.len * sizeof(float);
+    uint32_t extent = (uint32_t)left.len;
     uint64_t groups = ((uint64_t)left.len + workgroup_size - 1) / workgroup_size;
     const char *error = NULL;
     march_value output = 0;
@@ -117,11 +118,12 @@ march_value march_gpu_spike_vector_add(march_value a, march_value b, march_value
     WGPUShaderModule module = NULL;
     WGPUComputePipeline pipeline = NULL;
     WGPUBindGroupLayout layout = NULL;
+    WGPUPipelineLayout pipeline_layout = NULL;
     WGPUBindGroup bindings = NULL;
     WGPUCommandEncoder encoder = NULL;
     WGPUComputePassEncoder pass = NULL;
     WGPUCommandBuffer commands = NULL;
-    WGPUBuffer buffers[3] = {NULL};
+    WGPUBuffer buffers[binding_count] = {NULL};
     WGPUBuffer staging = NULL;
     bool mapped = false;
 
@@ -180,6 +182,7 @@ march_value march_gpu_spike_vector_add(march_value a, march_value b, march_value
     WGPULimits limits = WGPU_LIMITS_INIT;
     if (wgpuDeviceGetLimits(device, &limits) != WGPUStatus_Success ||
         size > limits.maxBufferSize || size > limits.maxStorageBufferBindingSize ||
+        binding_count > limits.maxStorageBuffersPerShaderStage ||
         workgroup_size > limits.maxComputeInvocationsPerWorkgroup ||
         workgroup_size > limits.maxComputeWorkgroupSizeX || groups > limits.maxComputeWorkgroupsPerDimension) {
         error = "vector dispatch exceeds Metal device limits";
@@ -195,26 +198,45 @@ march_value march_gpu_spike_vector_add(march_value a, march_value b, march_value
 
     queue = wgpuDeviceGetQueue(device);
     wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
+    /* Keep one binding layout even if optimization removes an unused input. */
+    WGPUBindGroupLayoutEntry layout_entries[binding_count] = {0};
+    for (uint32_t i = 0; i < binding_count; i++) {
+        layout_entries[i] = (WGPUBindGroupLayoutEntry){
+            .binding = i,
+            .visibility = WGPUShaderStage_Compute,
+            .buffer.type = i == output_binding ? WGPUBufferBindingType_Storage : WGPUBufferBindingType_ReadOnlyStorage,
+        };
+    }
+    layout = wgpuDeviceCreateBindGroupLayout(device, &(WGPUBindGroupLayoutDescriptor){
+        .entryCount = binding_count, .entries = layout_entries,
+    });
+    pipeline_layout = wgpuDeviceCreatePipelineLayout(device, &(WGPUPipelineLayoutDescriptor){
+        .bindGroupLayoutCount = 1, .bindGroupLayouts = &layout,
+    });
     pipeline = wgpuDeviceCreateComputePipeline(device, &(WGPUComputePipelineDescriptor){
+        .layout = pipeline_layout,
         .compute = { .module = module, .entryPoint = { "main", 4 } },
     });
-    if (!validation_passed(device) || !pipeline) { error = "could not create the vector-add pipeline"; goto cleanup; }
+    if (!validation_passed(device) || !layout || !pipeline_layout || !pipeline) {
+        error = "could not create the vector-add pipeline";
+        goto cleanup;
+    }
 
     wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
-    WGPUBindGroupEntry entries[3] = {0};
-    for (size_t i = 0; i < 3; i++) {
-        WGPUBufferUsage usage = i == 2 ? WGPUBufferUsage_CopySrc : WGPUBufferUsage_CopyDst;
+    WGPUBindGroupEntry entries[binding_count] = {0};
+    for (uint32_t i = 0; i < binding_count; i++) {
+        WGPUBufferUsage usage = i == output_binding ? WGPUBufferUsage_CopySrc : WGPUBufferUsage_CopyDst;
+        size_t buffer_size = i == extent_binding ? sizeof(extent) : size;
         buffers[i] = wgpuDeviceCreateBuffer(device, &(WGPUBufferDescriptor){
-            .size = size, .usage = WGPUBufferUsage_Storage | usage,
+            .size = buffer_size, .usage = WGPUBufferUsage_Storage | usage,
         });
-        entries[i] = (WGPUBindGroupEntry){ .binding = (uint32_t)i, .buffer = buffers[i], .size = size };
+        entries[i] = (WGPUBindGroupEntry){ .binding = i, .buffer = buffers[i], .size = buffer_size };
     }
     staging = wgpuDeviceCreateBuffer(device, &(WGPUBufferDescriptor){
         .size = size, .usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead,
     });
-    layout = wgpuComputePipelineGetBindGroupLayout(pipeline, 0);
     bindings = wgpuDeviceCreateBindGroup(device, &(WGPUBindGroupDescriptor){
-        .layout = layout, .entryCount = 3, .entries = entries,
+        .layout = layout, .entryCount = binding_count, .entries = entries,
     });
     encoder = wgpuDeviceCreateCommandEncoder(device, NULL);
     pass = wgpuCommandEncoderBeginComputePass(encoder, NULL);
@@ -222,13 +244,14 @@ march_value march_gpu_spike_vector_add(march_value a, march_value b, march_value
     wgpuComputePassEncoderSetBindGroup(pass, 0, bindings, 0, NULL);
     wgpuComputePassEncoderDispatchWorkgroups(pass, (uint32_t)groups, 1, 1);
     wgpuComputePassEncoderEnd(pass);
-    wgpuCommandEncoderCopyBufferToBuffer(encoder, buffers[2], 0, staging, 0, size);
+    wgpuCommandEncoderCopyBufferToBuffer(encoder, buffers[output_binding], 0, staging, 0, size);
     commands = wgpuCommandEncoderFinish(encoder, NULL);
 
     /* Queue writes consume the borrowed input bytes before returning. March
      * retains both array arguments until this blocking extern completes. */
     wgpuQueueWriteBuffer(queue, buffers[0], 0, left.ptr, size);
     wgpuQueueWriteBuffer(queue, buffers[1], 0, right.ptr, size);
+    wgpuQueueWriteBuffer(queue, buffers[extent_binding], 0, &extent, sizeof(extent));
     wgpuQueueSubmit(queue, 1, &commands);
     if (!validation_passed(device)) { error = "vector-add dispatch failed validation"; goto cleanup; }
 
@@ -255,11 +278,12 @@ cleanup:
     if (pass) wgpuComputePassEncoderRelease(pass);
     if (encoder) wgpuCommandEncoderRelease(encoder);
     if (bindings) wgpuBindGroupRelease(bindings);
-    if (layout) wgpuBindGroupLayoutRelease(layout);
     if (pipeline) wgpuComputePipelineRelease(pipeline);
+    if (pipeline_layout) wgpuPipelineLayoutRelease(pipeline_layout);
+    if (layout) wgpuBindGroupLayoutRelease(layout);
     if (module) wgpuShaderModuleRelease(module);
     if (staging) wgpuBufferRelease(staging);
-    for (size_t i = 0; i < 3; i++) {
+    for (size_t i = 0; i < binding_count; i++) {
         if (buffers[i]) wgpuBufferRelease(buffers[i]);
     }
     if (queue) wgpuQueueRelease(queue);

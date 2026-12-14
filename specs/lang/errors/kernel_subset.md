@@ -24,5 +24,6 @@ end
 ```
 
 Pass a value as a kernel argument when the body needs it. An unannotated
-function can still use the full language. The attribute currently checks the
-source, and standard compilation executes the function on the CPU.
+function can still use the full language. `march gpu` compiles the annotated
+function to SPIR-V with FP32 arithmetic. An ordinary CPU call still uses
+March's binary64 `Float` arithmetic.

@@ -129,14 +129,19 @@ let emit_spirv ir output =
     (* The validated wgpu path does not read optional alignment operands on
        scalar loads and stores. The storage ABI already gives them alignment 4. *)
     let access = Str.regexp "Op\\(Load\\|Store\\) " in
+    let read_only_binding = Str.regexp "^[ \t]*OpDecorate \\([^ \t]+\\) Binding [013][ \t]*$" in
     let aligned = " Aligned 4" in
     let compatible line =
-      if String.ends_with ~suffix:aligned line &&
-         (try ignore (Str.search_forward access line 0); true with Not_found -> false)
-      then String.sub line 0 (String.length line - String.length aligned)
-      else line in
+      if Str.string_match read_only_binding line 0 then
+        (* LLVM decorates the buffer member. The pinned reader also needs the
+           variable decoration to match the declared read-only layout. *)
+        [line; "OpDecorate " ^ Str.matched_group 1 line ^ " NonWritable"]
+      else if String.ends_with ~suffix:aligned line &&
+              (try ignore (Str.search_forward access line 0); true with Not_found -> false)
+      then [String.sub line 0 (String.length line - String.length aligned)]
+      else [line] in
     let lines = In_channel.with_open_text assembly In_channel.input_lines in
-    write_file assembly (String.concat "\n" (List.map compatible lines) ^ "\n");
+    write_file assembly (String.concat "\n" (List.concat_map compatible lines) ^ "\n");
     run_tool "spirv-as" ["--target-env"; "vulkan1.2"; assembly; "-o"; output];
     run_tool "spirv-val" ["--target-env"; "vulkan1.2"; output])
 

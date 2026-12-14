@@ -51,5 +51,33 @@ LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/tmp/march-wgpu-native \
 With LLVM 22.1.8, the logical Vulkan compute triple emits SPIR-V 1.4. Resource
 names must be distinct for each binding. In the tested wgpu-native release the
 SPIR-V reader rejects LLVM's optional `Aligned 4` operands on scalar loads and
-stores. The script removes those operands from this fixture and validates the
-result again before loading it through the normal shader validation path.
+stores and needs `NonWritable` on the read-only bindings themselves. The script
+normalizes those instructions and validates the result before loading it.
+
+## Compile and run a March kernel
+
+`march gpu` parses one `@[kernel]` function and emits Vulkan SPIR-V. It accepts
+the straight-line `Float` subset documented by `march --explain kernel_subset`.
+Use `--emit-llvm` to inspect the scalar LLVM IR without calling the shader tools.
+SPIR-V emission uses LLVM `llc` and SPIRV-Tools through `PATH`. Set `LLC` to
+select a particular LLVM installation.
+
+```sh
+LLC=/opt/homebrew/opt/llvm/bin/llc march gpu examples/gpu_spike/kernel.march -o /tmp/kernel.spv
+spirv-val --target-env vulkan1.2 /tmp/kernel.spv
+LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/tmp/march-wgpu-native \
+  examples/gpu_spike/run.sh --march-kernel
+```
+
+The shader uses packed FP32 inputs at bindings 0 and 1, an FP32 output at
+binding 2, and a read-only `u32` element count at binding 3. A unary kernel
+uses only the first input. The adapter can reuse the same SPIR-V for different
+lengths because each invocation checks the supplied element count before
+accessing the arrays. The demo compares every result at lengths 1, 65, and
+1,000,003 against a CPU call to the same March function.
+
+Shader arithmetic uses binary32 operands and results. Ordinary CPU calls use
+March `Float` semantics with binary64 intermediates. The demo inputs and
+intermediates are exactly representable in both formats. A production GPU
+dispatch API and a numerical parity policy for general inputs remain future
+work.
