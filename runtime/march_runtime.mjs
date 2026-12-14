@@ -263,6 +263,12 @@ export function march_string_trim(s) { return s.trim(); }
 export function march_string_trim_start(s) { return s.trimStart(); }
 export function march_string_trim_end(s) { return s.trimEnd(); }
 export function march_string_reverse(s) { return [...s].reverse().join(""); }
+/* Json.parse's native fast path; the JS backend has none, so it always
+ * answers [] ("not taken") and stdlib Json's March parser does the work. */
+export function march_json_parse_fast(_s, _max_depth) {
+  return { $: "Nil" };
+}
+
 /* Mirrors march_json_quote_string: quotes plus the escapes stdlib Json writes. */
 export function march_json_quote_string(s) {
   let out = '"', start = 0;

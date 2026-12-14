@@ -1029,6 +1029,12 @@ let builtin_bindings : (string * scheme) list =
     (* json_quote_string: the JSON string literal for a String -- the quotes
        and the escapes Json.to_string writes, in one C pass (stdlib/json.march). *)
     ("json_quote_string",   Mono (TArrow (t_string, t_string)));
+    (* json_parse_fast(s, max_depth): [v] when s is one JSON document the
+       March parser accepts (at most max_depth levels), [] otherwise; the
+       runtime's march_json_parse_fast.  Typed ∀a. ... -> List(a) because
+       JsonValue is a stdlib type the checker does not know; only
+       stdlib/json.march calls it, as List(JsonValue). *)
+    ("json_parse_fast",     poly1 (fun a -> TArrow (t_string, TArrow (t_int, t_list a))));
     ("string_pad_left",     Mono (TArrow (t_string, TArrow (t_int, TArrow (t_string, t_string)))));
     ("string_pad_right",    Mono (TArrow (t_string, TArrow (t_int, TArrow (t_string, t_string)))));
     ("string_byte_length",  Mono (TArrow (t_string, t_int)));
