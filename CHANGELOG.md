@@ -327,7 +327,10 @@ git log is authoritative for exact commits.
   that needs a positive `Int`; a value received with `Chan.recv` carries the refinement as a
   fact. The same holds for `MPST.send` / `MPST.recv`. Before, the payload's refinement
   obliged nobody and `cap verified` accepted the send.
-
+- **A dependency's `let _ = ...` is checked against its grant at build time.** A
+  module-level `let` that binds no name was skipped by the dependency-grant check, so a call it
+  made beyond the package's grant was refused only when the program ran. The build now reports
+  it, naming the `let` by its line.
 - **`Enum.sort_by`, `Sort.sort`, `List.sort_by` and `DataFrame.sort_by` are stable.** Equal
   elements keep their input order whether the comparator is `<` or `<=`. Before, which ties
   were reordered depended on the list's length and the comparator. `Sort.sort` no longer uses

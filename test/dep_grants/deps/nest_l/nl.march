@@ -1,0 +1,10 @@
+-- Nested grants: a package whose forge.toml grants `nest_b` only the
+-- console, and whose module-level `let _ =` (it binds no name, and no
+-- function refers to it) calls into `Nb` for a file read.
+mod Nl do
+  needs IO.FileRead, IO.Console
+
+  let _ = Nb.read_it()
+
+  fn shown() : String do "nl" end
+end

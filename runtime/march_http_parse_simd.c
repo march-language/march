@@ -233,6 +233,68 @@ static inline int valid_method(const char *m, size_t len) {
     return 1;
 }
 
+/* Case-insensitive match of a header name against a lowercase literal. */
+static int name_is(const march_http_header_t *h, const char *lit, size_t n) {
+    if (h->name_len != n) return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = h->name[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != lit[i]) return 0;
+    }
+    return 1;
+}
+
+/* Message framing and Host, after the header section has parsed (RFC 9112
+ * §6.1, §6.3, §3.2).  Sets req->content_length.  A request whose length a
+ * proxy in front could read differently is refused, never guessed at:
+ * that is how one client's bytes get served as another client's request. */
+static int check_framing(march_http_request_t *req) {
+    const march_http_header_t *cl = NULL;
+    int has_te = 0, hosts = 0;
+    req->content_length = 0;
+    for (size_t i = 0; i < req->num_headers; i++) {
+        const march_http_header_t *h = &req->headers[i];
+        switch (h->name_len) {
+        case 4:
+            if (name_is(h, "host", 4)) hosts++;
+            break;
+        case 14:
+            if (name_is(h, "content-length", 14)) {
+                /* 1*DIGIT, and the same value every time it appears. */
+                if (h->value_len == 0 || h->value_len > 18) return MARCH_HTTP_PARSE_BAD;
+                for (size_t j = 0; j < h->value_len; j++)
+                    if (h->value[j] < '0' || h->value[j] > '9') return MARCH_HTTP_PARSE_BAD;
+                if (cl && (cl->value_len != h->value_len ||
+                           memcmp(cl->value, h->value, h->value_len) != 0))
+                    return MARCH_HTTP_PARSE_BAD;
+                cl = h;
+            }
+            break;
+        case 17:
+            if (name_is(h, "transfer-encoding", 17)) has_te = 1;
+            break;
+        default:
+            break;
+        }
+    }
+    /* RFC 9112 §3.2: an HTTP/1.1 request carries exactly one Host. */
+    if (req->minor_version == 1 && hosts != 1) return MARCH_HTTP_PARSE_BAD;
+    if (hosts > 1) return MARCH_HTTP_PARSE_BAD;
+    if (has_te) {
+        /* §6.3: both framings at once is a smuggling attempt; §6.1: HTTP/1.0
+         * has no transfer codings.  Otherwise the coding is one this server
+         * does not decode. */
+        if (cl || req->minor_version == 0) return MARCH_HTTP_PARSE_BAD;
+        return MARCH_HTTP_PARSE_UNSUPPORTED;
+    }
+    if (cl) {
+        size_t v = 0;
+        for (size_t j = 0; j < cl->value_len; j++) v = v * 10 + (size_t)(cl->value[j] - '0');
+        req->content_length = v;
+    }
+    return 0;
+}
+
 /* ── Core parser ─────────────────────────────────────────────────────── */
 
 int march_http_parse_request_simd(const char *buf, size_t len,
@@ -267,6 +329,11 @@ int march_http_parse_request_simd(const char *buf, size_t len,
     req->path     = p;
     req->path_len = (size_t)(sp - p);
     if (req->path_len == 0) return -1; /* empty path */
+    /* RFC 9112 §3.2: no whitespace or control characters in the target. */
+    for (size_t i = 0; i < req->path_len; i++) {
+        unsigned char c = (unsigned char)req->path[i];
+        if (c <= 0x20 || c == 0x7f) return -1;
+    }
 
     ADVANCE(req->path_len + 1); /* skip path + space */
 
@@ -313,6 +380,10 @@ int march_http_parse_request_simd(const char *buf, size_t len,
 
         hdr->name     = p;
         hdr->name_len = (size_t)(colon - p);
+        /* RFC 9112 §5.1: a name is 1*tchar, with no whitespace before the
+         * colon.  This also refuses obsolete line folding (a line that
+         * starts with whitespace, RFC 9112 §5.2). */
+        if (!march_http_name_ok(hdr->name, hdr->name_len)) return -1;
         ADVANCE(hdr->name_len + 1); /* skip name + ':' */
 
         /* Skip optional leading whitespace in value */
@@ -329,12 +400,18 @@ int march_http_parse_request_simd(const char *buf, size_t len,
 
         hdr->value     = p;
         hdr->value_len = (size_t)(val_end - p);
+        /* RFC 9110 §5.5: no control characters (a bare CR or LF included)
+         * in a value. */
+        if (!march_http_value_ok(hdr->value, hdr->value_len)) return -1;
         ADVANCE((size_t)(crlf - p) + 2); /* skip value + CRLF */
 
         req->num_headers++;
     }
 
     req->header_end = (size_t)(p - buf);
+
+    int framing = check_framing(req);
+    if (framing < 0) return framing;
 
 #undef REMAINING
 #undef ADVANCE
@@ -344,32 +421,6 @@ int march_http_parse_request_simd(const char *buf, size_t len,
 }
 
 /* ── Pipelined request parser ────────────────────────────────────────── */
-
-/* Content-Length of a parsed request, or 0 if the header is absent/invalid.
- * Header values are slices (not NUL-terminated), so parse digits directly. */
-static size_t simd_content_length(const march_http_request_t *req) {
-    for (size_t i = 0; i < req->num_headers; i++) {
-        const march_http_header_t *h = &req->headers[i];
-        if (h->name_len != 14) continue;
-        int match = 1;
-        for (size_t j = 0; j < 14; j++) {
-            char c = h->name[j];
-            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-            if (c != "content-length"[j]) { match = 0; break; }
-        }
-        if (!match) continue;
-        size_t j = 0;
-        while (j < h->value_len && (h->value[j] == ' ' || h->value[j] == '\t')) j++;
-        size_t v = 0;
-        for (; j < h->value_len; j++) {
-            char c = h->value[j];
-            if (c < '0' || c > '9') break;
-            v = v * 10 + (size_t)(c - '0');
-        }
-        return v;
-    }
-    return 0;
-}
 
 int march_http_parse_pipelined(const char *buf, size_t len,
                                 march_http_request_t *reqs, int max_reqs,
@@ -382,11 +433,23 @@ int march_http_parse_pipelined(const char *buf, size_t len,
         const char *cur = buf + *consumed;
         size_t remaining = len - *consumed;
 
-        int result = march_http_parse_request_simd(cur, remaining, req);
-        if (result <= 0) {
-            /* 0 = incomplete, -1 = error; stop pipeline parsing */
+        /* RFC 9112 §2.2: ignore empty lines before a request line (some
+         * clients send a CRLF after a POST body).  They are consumed with
+         * the request that follows them. */
+        size_t skip = 0;
+        while (remaining - skip >= 2 && cur[skip] == '\r' && cur[skip + 1] == '\n' && skip < 8)
+            skip += 2;
+        if (remaining - skip < 2 && remaining > skip && cur[skip] == '\r') break;
+        if (skip == remaining) break;   /* only empty lines so far */
+
+        int result = march_http_parse_request_simd(cur + skip, remaining - skip, req);
+        if (result < 0) {
+            /* Invalid: report it when it is at the front; behind valid
+             * requests, stop the batch here and report it next call. */
+            if (count == 0) return result;
             break;
         }
+        if (result == 0) break;   /* incomplete */
 
         /* [result] == header_end (bytes for request line + headers, relative
          * to cur).  Attach the body slice: Content-Length bytes following the
@@ -394,10 +457,10 @@ int march_http_parse_pipelined(const char *buf, size_t len,
          * request as incomplete and wait for more data — otherwise the body
          * bytes would be left in the buffer and mis-parsed as the next
          * request, desyncing keep-alive. */
-        size_t body_len = simd_content_length(req);
-        size_t total    = (size_t)result + body_len;
+        size_t body_len = req->content_length;
+        size_t total    = skip + (size_t)result + body_len;
         if (total > remaining) break;   /* body not fully received yet */
-        req->body     = body_len > 0 ? cur + (size_t)result : NULL;
+        req->body     = body_len > 0 ? cur + skip + (size_t)result : NULL;
         req->body_len = body_len;
 
         /* All req pointers already point into buf (cur is a slice of buf). */
