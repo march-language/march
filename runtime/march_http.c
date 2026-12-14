@@ -1269,6 +1269,17 @@ static void *tcp_connect_impl(void *host_ptr, int64_t port, int64_t timeout_ms) 
     return ok_obj;
 }
 
+/* The body of a request from march_http_parse_pipelined as a March String:
+ * a Content-Length body copied, a chunked body decoded. */
+static void *march_http_body_string(const march_http_request_t *req) {
+    if (!req->body_chunked)
+        return march_string_lit(req->body, (int64_t)req->body_len);
+    march_string *s = (march_string *)march_string_alloc((int64_t)req->body_len);
+    march_http_body_copy(req, s->data);
+    s->data[req->body_len] = '\0';
+    return s;
+}
+
 /* ── HTTP builtins ─────────────────────────────────────────────────────── */
 
 /* Parse raw HTTP request string.
@@ -1312,11 +1323,22 @@ void *march_http_parse_request(void *raw_string) {
         headers     = make_cons(hdr, headers);
     }
 
-    /* Body is everything after the header section */
-    const char *body_start = data + parsed.header_end;
-    size_t       body_len  = data_len > parsed.header_end
-                             ? data_len - parsed.header_end : 0;
-    void *body_str = march_string_lit(body_start, (int64_t)body_len);
+    /* Body is everything after the header section; a chunked body is
+     * decoded, and must be complete and well-formed. */
+    void *body_str;
+    if (parsed.body_chunked) {
+        march_http_request_t whole;
+        size_t consumed = 0;
+        int n = march_http_parse_pipelined(data, data_len, &whole, 1, &consumed);
+        if (n < 0) return make_err("malformed request");
+        if (n == 0) return make_err("incomplete request");
+        body_str = march_http_body_string(&whole);
+    } else {
+        const char *body_start = data + parsed.header_end;
+        size_t       body_len  = data_len > parsed.header_end
+                                 ? data_len - parsed.header_end : 0;
+        body_str = march_string_lit(body_start, (int64_t)body_len);
+    }
 
     void *tup = make_tuple4(method_str, path_str, headers, body_str);
     return make_ok(tup);
@@ -2160,13 +2182,11 @@ void *march_conn_from_parsed(const march_http_request_t *req,
         headers     = make_cons(make_header(hname, hval), headers);
     }
 
-    /* Request body — the Content-Length-bounded slice attached by
-     * march_http_parse_pipelined (NULL/0 when there is no body). */
+    /* Request body — the body march_http_parse_pipelined attached: the
+     * Content-Length bytes, or a chunked body decoded. */
     (void)buf;
     (void)buf_len;
-    void *req_body = (req->body && req->body_len > 0)
-        ? march_string_lit(req->body, (int64_t)req->body_len)
-        : CONN_EMPTY_STR;
+    void *req_body = req->body_len > 0 ? march_http_body_string(req) : CONN_EMPTY_STR;
 
     march_incrc(sock);                    /* the Conn's own reference */
     return make_conn(

@@ -21,6 +21,13 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **The HTTP server reads chunked request bodies.** A request sent with
+  `Transfer-Encoding: chunked` reaches the handler with its body decoded, in compiled code
+  (thread pool and event loop) and in the interpreter. Chunk extensions are ignored and
+  trailer fields are dropped. Malformed framing gets a 400 and a closed connection, the
+  request size limit (413) covers chunked bodies, and a request pipelined after a chunked
+  one is served. A final coding other than `chunked` is refused with 400 (RFC 9112 §6.3), and
+  `gzip, chunked` still gets 501. Before, every `Transfer-Encoding` got 501.
 - **A grant in a dependency's own `forge.toml` now applies.** When package A's manifest
   grants its dependency B a scope, A's calls into B run under it, and the compiler checks
   every function of A against it (`dep_grant_exceeded` at A's manifest line). Your own
@@ -111,6 +118,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Pages with many dynamic links render about 2.6× faster.** A `~H` hole in a URL path or
+  query (`href="/users/${id}"`, `?q=${term}`) was percent-encoded twice over, once to size
+  the output and once to write it, a byte at a time. It is now one pass: a 256-entry table
+  for the bytes to keep, with 16-byte runs of them checked by one vector compare (NEON on
+  arm64, SSE2 on x86-64) and copied whole. A 100-row list with 5 such links per row:
+  19.7 → 7.6 µs. Output is unchanged (`test/test_ctx_escape.c` checks the new encoder
+  against a byte-by-byte reference on every length around the chunk size, every byte
+  value and 200,000 seeded inputs).
 - **Remote actor messages are 2.5–3× faster.** `Node.send`, `Node.enqueue` and the
   cluster node's data-connection reader now build and read ACTOR_MSG frames as `Bytes`
   instead of a `List(Int)` per byte. Measured over loopback, message in to message out:
@@ -279,6 +294,12 @@ git log is authoritative for exact commits.
   panics). A stack overflow is a signal, not a panic, and still ends the process. The
   interpreter's server already answered 500; its 500 now carries the same
   `Internal Server Error` body and closes the connection.
+- **`Toml.parse` and `Yaml.parse` no longer crash the process on deeply nested input.** Both
+  parsers recursed once per level with no limit, so 100,000 `[` (or TOML dotted-key segments, or
+  YAML `{a: `) overflowed the stack and killed the whole program with SIGBUS. Every table, array,
+  mapping and sequence now counts toward a 512-level limit, the same as `Json.parse`, and deeper
+  input returns an error whose message is `nesting deeper than 512 levels`. In TOML the document's
+  own table and each dotted-key or table-header segment count, so `a = [1]` is two levels deep.
 - **A dependency's `let _ = ...` is checked against its grant at build time.** A
   module-level `let` that binds no name was skipped by the dependency-grant check, so a call it
   made beyond the package's grant was refused only when the program ran. The build now reports

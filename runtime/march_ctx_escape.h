@@ -72,6 +72,10 @@ size_t march_ctx_escape(int escaper_id, const char *src, size_t len, char *out);
  * attribute): its scheme, if any, is on the allowlist.  MARCH_ESC_URL_WHOLE
  * is exactly this check followed by the attribute escape. */
 int march_url_whole_allowed(const char *src, size_t len);
+/* Percent-encode src[0..len) as a URL component (RFC 3986 unreserved bytes
+ * kept, every other byte as %XX).  out must hold 3*len.  Returns bytes
+ * written. */
+size_t march_url_component_write(char *out, const char *src, size_t len);
 
 /* The HTML and attribute escapers (ids MARCH_ESC_HTML / MARCH_ESC_ATTR), split
  * into their two passes so a caller can size a whole template before writing

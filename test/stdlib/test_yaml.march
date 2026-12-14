@@ -358,6 +358,44 @@ mod TestYaml do
 
   end
 
+  -- ── Nesting limit ──────────────────────────────────────────────────────────
+  -- Flow collections and block indentation recursed once per level, so
+  -- deeply nested input overflowed a green thread's stack and killed the
+  -- process.  Every mapping and sequence counts, up to 512 levels.
+  pfn nest_msg(src) do
+    match Yaml.parse(src) do
+    Ok(_) -> panic("expected a nesting error")
+    Err(Yaml.YamlError(msg, _, _)) -> msg
+    end
+  end
+
+  pfn block_maps(i, n, acc) do
+    if i >= n do acc else block_maps(i + 1, n, acc ++ String.repeat(" ", i) ++ "k:\n") end
+  end
+
+  describe "Nesting limit" do
+
+    test "flow sequences up to the limit parse" do
+      let _ = parse_ok(String.repeat("[", 512) ++ String.repeat("]", 512))
+      Test.assert_eq(nest_msg(String.repeat("[", 513) ++ String.repeat("]", 513)), "nesting deeper than 512 levels", "513")
+      Test.assert_eq(nest_msg(String.repeat("[", 20000)), "nesting deeper than 512 levels", "unclosed")
+    end
+
+    test "flow mappings up to the limit parse" do
+      let _ = parse_ok(String.repeat("{a: ", 512) ++ "1" ++ String.repeat("}", 512))
+      Test.assert_eq(nest_msg(String.repeat("{a: ", 513) ++ "1" ++ String.repeat("}", 513)), "nesting deeper than 512 levels", "513")
+      Test.assert_eq(nest_msg(String.repeat("{a: ", 20000)), "nesting deeper than 512 levels", "unclosed")
+    end
+
+    test "block mappings and flow inside them count" do
+      let _ = parse_ok(block_maps(0, 512, ""))
+      Test.assert_eq(nest_msg(block_maps(0, 513, "")), "nesting deeper than 512 levels", "513 block maps")
+      Test.assert_eq(nest_msg("a:\n  b: " ++ String.repeat("[", 511) ++ String.repeat("]", 511)), "nesting deeper than 512 levels", "flow inside block")
+      Test.assert_eq(nest_msg("- " ++ String.repeat("[", 512)), "nesting deeper than 512 levels", "flow in a block sequence item")
+    end
+
+  end
+
   fn main() do () end
 
 end
