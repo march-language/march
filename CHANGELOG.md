@@ -269,6 +269,16 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A request handler that panics no longer takes the compiled HTTP server down.** A
+  panic in the pipeline (`panic`, a failed match, division by zero, ...) exited the whole
+  process, dropping every other connection with it. The thread-pool and event-loop servers
+  now run each request under a catcher: the request gets `500 Internal Server Error`, its
+  connection is closed, a line `march: HTTP handler panicked (answered 500, connection
+  closed): <message>` goes to stderr, and the server goes on. Whatever the handler had
+  allocated before the panic leaks (about 0.5 KiB per panic in a load test of 8,700
+  panics). A stack overflow is a signal, not a panic, and still ends the process. The
+  interpreter's server already answered 500; its 500 now carries the same
+  `Internal Server Error` body and closes the connection.
 - **A dependency's `let _ = ...` is checked against its grant at build time.** A
   module-level `let` that binds no name was skipped by the dependency-grant check, so a call it
   made beyond the package's grant was refused only when the program ran. The build now reports

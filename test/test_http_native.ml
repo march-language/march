@@ -1196,9 +1196,118 @@ let run_size_cap_e2e ~variant ~slug ~evloop ?(extra_env = [||]) ~cap ~effective 
     | st -> bail (Printf.sprintf "server is NOT alive after the size-cap exercise: it %s"
                     (describe_status st)))
 
+(* ── A handler that panics ───────────────────────────────────────────────
+   A panic in a request handler used to exit the whole compiled server (the
+   interpreter's server already answered 500): one bad request dropped every
+   other connection.  march_http_call_pipeline now runs the pipeline under a
+   catcher, so the request gets a 500, its connection is closed, and the
+   server goes on.  Each panic is logged on stderr. *)
+let panic_server_src = {|mod HttpPanicE2e do
+
+  needs IO.Process
+  needs IO.NetListen
+
+  fn router(conn) do
+    match HttpServer.path_info(conn) do
+    Cons("ping", Nil) -> conn |> HttpServer.text(200, "pong")
+    Cons("boom", Nil) -> do
+      let _ = panic("handler exploded")
+      conn |> HttpServer.text(200, "unreachable")
+    end
+    Cons("div", Nil) -> do
+      let z = String.byte_size(HttpServer.path(conn)) - 4
+      conn |> HttpServer.text(200, int_to_string(10 / z))
+    end
+    _ -> conn |> HttpServer.text(404, "Not Found")
+    end
+  end
+
+  fn port_from_env() do
+    match Authority.must(Process.env("MARCH_TEST_HTTP_PORT")) do
+    Some(s) ->
+      match string_to_int(s) do
+      Some(n) -> n
+      None -> 0
+      end
+    None -> 0
+    end
+  end
+
+  fn main() needs IO.NetListen, IO.Process do
+    let port = port_from_env()
+    if port == 0 do
+      Authority.ignore(Process.exit(2))
+    else
+      Authority.must(HttpServer.new(port)
+      |> HttpServer.plug(router)
+      |> HttpServer.listen())
+    end
+  end
+
+end
+|}
+
+let run_panic_e2e ?(interpreted = false) ~variant ~slug ~evloop () =
+  with_compiled_server ~interpreted ~variant ~slug ~evloop ~server_src:panic_server_src
+    (fun ctx ->
+    let { bail; connect_or_bail; send; read_response; check_response;
+          child_status; describe_status; _ } = ctx in
+    let timeout () = Unix.gettimeofday () +. 30.0 in
+    let request label path ~exp_status ~exp_body =
+      let fd = connect_or_bail label in
+      Fun.protect ~finally:(fun () -> try Unix.close fd with _ -> ()) (fun () ->
+        send fd (Printf.sprintf
+          "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" path);
+        let pending = ref "" in
+        check_response label ~exp_status ~exp_body
+          (read_response fd pending ~deadline:(timeout ())))
+    in
+    request "GET /ping before" "/ping" ~exp_status:200 ~exp_body:"pong";
+    for i = 1 to 20 do
+      let path = if i mod 2 = 0 then "/boom" else "/div" in
+      request (Printf.sprintf "panicking GET %s #%d" path i) path
+        ~exp_status:500 ~exp_body:"Internal Server Error";
+      (match child_status () with
+       | `Alive -> ()
+       | st -> bail (Printf.sprintf "server died on panicking request #%d (%s): it %s"
+                       i path (describe_status st)))
+    done;
+    (* A keep-alive connection whose second request panics: the first is
+       answered, the panic closes the connection.  (The interpreter's server
+       closes every connection after one response, so not there.) *)
+    if not interpreted then begin
+    let fd = connect_or_bail "keep-alive then panic" in
+    Fun.protect ~finally:(fun () -> try Unix.close fd with _ -> ()) (fun () ->
+      send fd "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+      let pending = ref "" in
+      check_response "keep-alive GET /ping" ~exp_status:200 ~exp_body:"pong"
+        (read_response fd pending ~deadline:(timeout ()));
+      send fd "GET /boom HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+      check_response "keep-alive GET /boom" ~exp_status:500
+        ~exp_body:"Internal Server Error"
+        (read_response fd pending ~deadline:(timeout ())))
+    end;
+    request "GET /ping after the panics" "/ping" ~exp_status:200 ~exp_body:"pong";
+    match child_status () with
+    | `Alive -> ()
+    | st -> bail (Printf.sprintf "server is NOT alive after the panics: it %s"
+                    (describe_status st)))
+
 let suites =
   [ ("http server (compiled, end-to-end)",
      [ Alcotest.test_case
+         "thread-pool server: a panicking handler gets a 500, the server \
+          goes on (compiled --opt 2)" `Quick
+         (run_panic_e2e ~variant:"panic, thread pool" ~slug:"panicpool" ~evloop:false);
+       Alcotest.test_case
+         "event-loop server: a panicking handler gets a 500, the server \
+          goes on (compiled --opt 2)" `Quick
+         (run_panic_e2e ~variant:"panic, event loop" ~slug:"panicevloop" ~evloop:true);
+       Alcotest.test_case
+         "interpreter server: a panicking handler gets a 500, the server goes on" `Quick
+         (run_panic_e2e ~interpreted:true ~variant:"panic, interpreter"
+            ~slug:"panicinterp" ~evloop:false);
+       Alcotest.test_case
          "thread-pool server: 65 requests, bodies, keep-alive, pipelining, \
           process alive (compiled --opt 2)" `Quick
          (run_http_e2e ~variant:"thread pool (default)" ~slug:"threadpool"
