@@ -1018,8 +1018,14 @@ that points at `/etc/passwd` is outside it, and so is a dangling link whose targ
 which is `/private/tmp`) admits what lies under its target. More than 40 links on one path
 is refused. A compiled program resolves each scope's own path once per thread and keeps
 the answer, so a scope names the directory its path reached when it was first used; the
-target is resolved on every check. The check and the operation are separate system calls, so a link swapped
-between them is not seen (`specs/todos/2026-12-02-ocap-path-scope-toctou.md`). Host scopes
+target is resolved on every check. In compiled code (native and `--jit`) a path scope also
+holds at the system call: the operation acts on the path the scope admitted, reached from the
+root without following any symbolic link, so a link swapped in after the check makes it fail
+with `PermissionDenied` instead of leading out of the scope. `File.delete`, `File.rename`,
+`Dir.rmdir` and `Dir.rm_rf` act on the directory entry itself: the directory holding it must be
+inside the scope, and a link there is removed, not what it points to. The interpreter and
+`--target js` still check and then open by name, so a link swapped between the two is not seen
+there yet (`specs/todos/2026-12-02-ocap-path-scope-toctou.md`). Host scopes
 compare the host (and port, and path prefix) a connection is opened to; name scopes the
 `Vault` or registry name.
 

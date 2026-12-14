@@ -998,6 +998,52 @@
  (deps    (file test_cap_lattice_runner))
  (action  (run ./test_cap_lattice_runner)))
 
+;; ── A path scope holds at the system call (ocap path-scope TOCTOU) ─────
+;; The File/Dir wrappers check a path, then a raw builtin opens it by name; a
+;; symbolic link swapped in between must not take the operation out of the
+;; scope. This harness installs a path-scoped launch layer, points a link
+;; inside the scope, retargets it outside (the race, played deterministically)
+;; and calls every raw path builtin: each must fail and touch nothing outside.
+;; Controls: unscoped, the link is still followed; a link inside the scope and
+;; a scope written through a link still work. Links the JIT runtime set (the
+;; `jit` column of runtime/sources.list): the builtins, march_authority.c's
+;; pin hook and march_file_beneath.c.
+(rule
+ (targets test_path_scope_race_runner)
+ (deps    test_path_scope_race.c
+          ../runtime/march_runtime.c ../runtime/march_scheduler.c ../runtime/march_reclaim.c
+          ../runtime/march_extras.c ../runtime/march_handle.c ../runtime/march_file_beneath.c
+          ../runtime/march_ctx_escape.c ../runtime/march_ffi.c
+          ../runtime/march_remote_registry.c ../runtime/march_monitor_registry.c
+          ../runtime/march_observe.c ../runtime/march_observe_snapshot.c
+          ../runtime/march_observe_debug.c ../runtime/march_sig.c ../runtime/march_authority.c
+          ../runtime/base64.c ../runtime/sha1.c ../runtime/march_dispatch.c
+          ../runtime/march_trace.c ../runtime/march_reload.c ../runtime/tweetnacl.c
+          ../runtime/march_nacl.c ../runtime/pqc.c ../runtime/march_pqc.c ../runtime/march_gc.c
+          ../runtime/march_heap.c ../runtime/march_message.c
+          (glob_files ../runtime/*.h))
+ (action  (run %{cc}
+               -std=gnu11 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -I../runtime
+               -o %{targets}
+               test_path_scope_race.c
+               ../runtime/march_runtime.c ../runtime/march_scheduler.c
+               ../runtime/march_reclaim.c ../runtime/march_extras.c ../runtime/march_handle.c
+               ../runtime/march_file_beneath.c ../runtime/march_ctx_escape.c
+               ../runtime/march_ffi.c ../runtime/march_remote_registry.c
+               ../runtime/march_monitor_registry.c ../runtime/march_observe.c
+               ../runtime/march_observe_snapshot.c ../runtime/march_observe_debug.c
+               ../runtime/march_sig.c ../runtime/march_authority.c ../runtime/base64.c
+               ../runtime/sha1.c ../runtime/march_dispatch.c ../runtime/march_trace.c
+               ../runtime/march_reload.c ../runtime/tweetnacl.c ../runtime/march_nacl.c
+               ../runtime/pqc.c ../runtime/march_pqc.c ../runtime/march_gc.c
+               ../runtime/march_heap.c ../runtime/march_message.c
+               -lpthread -lz -lm -ldl)))
+
+(rule
+ (alias   runtest)
+ (deps    (file test_path_scope_race_runner))
+ (action  (run ./test_path_scope_race_runner)))
+
 ; ── BLAKE3 cross-implementation agreement (Phase5C-C.2) ───────────────────
 ; The compiler's cap_root (Phase5C-A) is BLAKE3 via March_cas.Blake3 (OCaml
 ; FFI over libblake3, lib/cas/blake3_stubs.c). The reload server
