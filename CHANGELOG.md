@@ -345,6 +345,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Range.size`, `Range.contains` and `Range.is_empty` name a zero step.** A range record
+  with `step: 0` used to stop the program with a bare `division by zero` or `modulo by zero`;
+  it now panics with `Range.size: step must be non-zero` (and the same for the other two),
+  as `Range.to_list` and `Range.each` already did.
 - **`Json.parse` no longer crashes the process on deeply nested input.** The parser recursed
   once per level with no limit, so a document of about 10,000 `[` (10 KB, e.g. an HTTP request
   body) overflowed the stack and killed the whole program with SIGBUS. Arrays and objects may
