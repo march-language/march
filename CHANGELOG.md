@@ -128,6 +128,13 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **An idle March process now sleeps instead of waking every millisecond.** With no
+  green thread running, the schedulers and the preemption daemon used to wake about 1,000
+  times a second each (2-3% of a core per thread on a small VM). After about 50 ms of
+  idleness they now doze: the daemon until the next timer is due (at most 250 ms), the
+  schedulers until work arrives. Timers, `sleep_ms` and work stealing still wake on time.
+  On macOS the doze waits on a kqueue timer the kernel does not coalesce, since an ordinary
+  timed wait there can end up to 100 ms late.
 - **The HTTP request parser now uses NEON on arm64**, which until now ran only the
   scalar byte loop (x86-64 already had SSE4.2). On both, the parser now finds and
   validates the request target, each header name and each header value in one vector
