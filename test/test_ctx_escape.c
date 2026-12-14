@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 #include "march_ctx_escape.h"
 
@@ -48,6 +49,40 @@ static void expect_absent(int id, const char *src, const char *needle,
         failures++;
     }
     free(got);
+}
+
+/* The URL-component encoding, byte by byte: the reference the table + SIMD
+   version (march_url_component_write) must agree with on every input. */
+static size_t url_component_ref(char *out, const unsigned char *s, size_t n) {
+    static const char h[] = "0123456789ABCDEF";
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = s[i];
+        int keep = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~';
+        if (keep) out[k++] = (char)c;
+        else { out[k++] = '%'; out[k++] = h[c >> 4]; out[k++] = h[c & 15]; }
+    }
+    return k;
+}
+
+/* src[0..n) through the component escaper -- both of march_ctx_escape's
+   passes and march_url_component_write -- against url_component_ref. */
+static void expect_component_bytes(const unsigned char *src, size_t n, const char *what) {
+    checks++;
+    char *want = (char *)malloc(3 * n + 1), *a = (char *)malloc(3 * n + 1),
+         *b = (char *)malloc(3 * n + 1);
+    size_t wn = url_component_ref(want, src, n);
+    size_t sized = march_ctx_escape(MARCH_ESC_URL_COMPONENT, (const char *)src, n, NULL);
+    size_t an = march_ctx_escape(MARCH_ESC_URL_COMPONENT, (const char *)src, n, a);
+    size_t bn = march_url_component_write(b, (const char *)src, n);
+    if (sized != wn || an != wn || bn != wn || memcmp(a, want, wn) != 0
+        || memcmp(b, want, wn) != 0) {
+        printf("FAIL %s (length %zu): sized %zu, written %zu / %zu, want %zu\n",
+               what, n, sized, an, bn, wn);
+        failures++;
+    }
+    free(want); free(a); free(b);
 }
 
 int main(void) {
@@ -138,6 +173,45 @@ int main(void) {
     expect(MARCH_ESC_URL_COMPONENT, "a/b", "a%2Fb", "component encodes slash");
     expect(MARCH_ESC_URL_COMPONENT, "aZ0-_.~", "aZ0-_.~",
            "component leaves unreserved alone");
+
+    /* ── URL component: the one-pass table + SIMD version ──────────────────
+       Unreserved 16-byte chunks are checked with one vector compare and
+       copied whole; anything else goes byte by byte.  Every length around
+       the chunk size, a reserved byte at every position, every byte value,
+       and a seeded sweep, all against the byte-by-byte reference. */
+    {
+        unsigned char buf[300];
+        for (size_t n = 0; n <= 70; n++) {
+            for (size_t i = 0; i < n; i++)
+                buf[i] = (unsigned char)"abcXYZ019-_.~"[i % 13];
+            expect_component_bytes(buf, n, "component keeps an unreserved run");
+        }
+        for (size_t pos = 0; pos < 33; pos++) {
+            const unsigned char bad[] = { ' ', '/', '?', '#', '%', '&', 0x00, 0x7f, 0x80, 0xff, '`', '@' };
+            for (size_t j = 0; j < sizeof bad; j++) {
+                memset(buf, 'a', 33);
+                buf[pos] = bad[j];
+                expect_component_bytes(buf, 33, "component encodes a reserved byte at each position");
+            }
+        }
+        for (int c = 0; c < 256; c++) buf[c] = (unsigned char)c;
+        expect_component_bytes(buf, 256, "component encodes every byte value");
+        int before = failures;
+        uint64_t x = 0x9E3779B97F4A7C15ULL;
+        for (int it = 0; it < 200000; it++) {
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+            size_t n = (size_t)(x % 120);
+            int mode = (int)((x >> 8) % 3);
+            for (size_t i = 0; i < n; i++) {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                buf[i] = mode == 0 ? (unsigned char)x
+                       : mode == 1 ? (unsigned char)"abcdefghijklmnopqrstuvwxyz0123456789-_.~"[x % 40]
+                       : (unsigned char)"aZ9-_.~/ ?#%&\x01\xc3\xa9\xff"[x % 19];
+            }
+            expect_component_bytes(buf, n, "component agrees with the reference (seeded sweep)");
+            if (failures - before > 5) break;
+        }
+    }
 
     /* ── URL path: a component that refuses a dot segment ──────────────────
        `/users/${id}/edit` with id = `..` renders `/users/../edit`, which the
