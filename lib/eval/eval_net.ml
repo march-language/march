@@ -267,7 +267,7 @@ let http_trim_ows s =
   String.sub s !i (!j - !i)
 
 (** Why a request is refused: 400 Bad Request, or 501 Not Implemented for a
-    Transfer-Encoding (this server reads bodies by Content-Length only). *)
+    transfer coding besides chunked (this server decodes chunked only). *)
 type http_reject = Http_bad_request | Http_not_implemented
 
 let http_reject_response = function
@@ -276,12 +276,44 @@ let http_reject_response = function
   | Http_not_implemented ->
     "HTTP/1.1 501 Not Implemented\r\nContent-Length: 15\r\nConnection: close\r\n\r\nNot Implemented"
 
+(** How a request's body is delimited: a Content-Length (0 for none), or
+    the chunked transfer coding (RFC 9112 §7.1). *)
+type http_body_framing = Http_length of int | Http_chunked
+
+(** The transfer codings of a request, from every Transfer-Encoding value
+    in order as one comma-separated list.  Exactly "chunked" is decoded;
+    chunked behind other codings is not implemented (501, §6.1); a final
+    coding that is not chunked (§6.3), chunked twice (§7.1) or no coding at
+    all is refused.  As march_http_parse_simd.c's transfer_codings. *)
+let http_transfer_codings (values : string list) : (unit, http_reject) result =
+  let codings =
+    values
+    |> List.concat_map (String.split_on_char ',')
+    |> List.map http_trim_ows
+    |> List.filter (fun c -> c <> "")
+    |> List.map (fun c ->
+      let n = String.length c in
+      let rec stop i = if i < n && c.[i] <> ';' && c.[i] <> ' ' && c.[i] <> '\t'
+        then stop (i + 1) else i in
+      let e = stop 0 in
+      (String.sub c 0 e, e = n))
+  in
+  let is_chunked (name, bare) = bare && String.lowercase_ascii name = "chunked" in
+  if List.exists (fun (name, _) -> not (http_name_ok name)) codings then Error Http_bad_request
+  else
+    match List.rev codings with
+    | [] -> Error Http_bad_request
+    | last :: _ when not (is_chunked last) -> Error Http_bad_request
+    | _ when List.length (List.filter is_chunked codings) > 1 -> Error Http_bad_request
+    | [ _ ] -> Ok ()
+    | _ -> Error Http_not_implemented
+
 (** Validate a request head: its request line and header lines, each
     already split at CRLF with the CRLF removed (a line that still holds a
     CR or LF is refused as a control character).  Returns the method, the
-    target, the headers and the body length, or why it is refused. *)
+    target, the headers and how the body is framed, or why it is refused. *)
 let http_validate_head (req_line : string) (header_lines : string list)
-  : (string * string * (string * string) list * int, http_reject) result =
+  : (string * string * (string * string) list * http_body_framing, http_reject) result =
   let ( let* ) = Result.bind in
   let bad = Error Http_bad_request in
   (* §3: method SP request-target SP HTTP-version, exactly. *)
@@ -314,23 +346,110 @@ let http_validate_head (req_line : string) (header_lines : string list)
   let named n = List.filter (fun (k, _) -> String.lowercase_ascii k = n) headers in
   let hosts = List.length (named "host") in
   let cls = List.map snd (named "content-length") in
-  let has_te = named "transfer-encoding" <> [] in
+  let tes = List.map snd (named "transfer-encoding") in
   (* §3.2: an HTTP/1.1 request carries exactly one Host. *)
   if (minor = 1 && hosts <> 1) || hosts > 1 then bad
   (* §6.1/§6.3: Transfer-Encoding beside Content-Length, or on HTTP/1.0, is
-     refused; any other transfer coding is not one this server decodes. *)
-  else if has_te then
-    (if cls <> [] || minor = 0 then bad else Error Http_not_implemented)
+     refused; otherwise the codings must end in chunked. *)
+  else if tes <> [] then
+    (if cls <> [] || minor = 0 then bad
+     else
+       let* () = http_transfer_codings tes in
+       Ok (meth, target, headers, Http_chunked))
   else
     (* §6.3: Content-Length is 1*DIGIT, the same value every time. *)
     let digits v = v <> "" && String.length v <= 18
                    && String.for_all (fun c -> c >= '0' && c <= '9') v in
     match cls with
-    | [] -> Ok (meth, target, headers, 0)
+    | [] -> Ok (meth, target, headers, Http_length 0)
     | v :: more ->
       if digits v && List.for_all (String.equal v) more
-      then Ok (meth, target, headers, int_of_string v)
+      then Ok (meth, target, headers, Http_length (int_of_string v))
       else bad
+
+(** What a chunked body (RFC 9112 §7.1) at [pos] in [raw] holds so far. *)
+type http_chunked_state =
+  | Chunked_incomplete
+  | Chunked_bad
+  | Chunked_body of string * int   (** the decoded body, and where it ends *)
+
+(** Decode the chunked body that starts at [pos] in [raw]: chunk sizes in
+    hex (at most 16 digits), extensions skipped (checked for control
+    characters), trailer fields checked like header fields and dropped.
+    Every line ends at CRLF; a bare CR or LF is refused.  The same rules as
+    march_http_parse_simd.c's chunked_scan. *)
+let http_decode_chunked (raw : string) (pos : int) : http_chunked_state =
+  let len = String.length raw in
+  let exception Bad in
+  let exception Incomplete in
+  (* The CR of the line that starts at [p]. *)
+  let line_end p =
+    let rec go i =
+      if i >= len then raise Incomplete
+      else match raw.[i] with
+        | '\n' -> raise Bad
+        | '\r' ->
+          if i + 1 >= len then raise Incomplete
+          else if raw.[i + 1] <> '\n' then raise Bad
+          else i
+        | _ -> go (i + 1)
+    in
+    go p
+  in
+  let hex = function
+    | '0'..'9' as c -> Some (Char.code c - 48)
+    | 'a'..'f' as c -> Some (Char.code c - 87)
+    | 'A'..'F' as c -> Some (Char.code c - 55)
+    | _ -> None
+  in
+  let body = Buffer.create 256 in
+  let rec chunks p =
+    let cr = line_end p in
+    let rec size i acc digits =
+      if i < cr then
+        match hex raw.[i] with
+        | Some d ->
+          (* past 16 digits, or past what an OCaml int holds *)
+          if digits = 16 || acc > max_int lsr 4 then raise Bad;
+          size (i + 1) ((acc lsl 4) lor d) (digits + 1)
+        | None -> (i, acc, digits)
+      else (i, acc, digits)
+    in
+    let i, n, digits = size p 0 0 in
+    if digits = 0 then raise Bad;
+    if i < cr then begin
+      let j = ref i in
+      while !j < cr && (raw.[!j] = ' ' || raw.[!j] = '\t') do incr j done;
+      if !j = cr || raw.[!j] <> ';' then raise Bad;
+      if not (http_value_ok (String.sub raw !j (cr - !j))) then raise Bad
+    end;
+    let data = cr + 2 in
+    if n = 0 then trailers data
+    else if n > len - data then raise Incomplete
+    else begin
+      let after = data + n in
+      if after < len && raw.[after] <> '\r' then raise Bad;
+      if after + 1 < len && raw.[after + 1] <> '\n' then raise Bad;
+      if after + 2 > len then raise Incomplete;
+      Buffer.add_substring body raw data n;
+      chunks (after + 2)
+    end
+  and trailers p =
+    let cr = line_end p in
+    if cr = p then p + 2
+    else
+      let line = String.sub raw p (cr - p) in
+      match String.index_opt line ':' with
+      | None -> raise Bad
+      | Some c ->
+        let name = String.sub line 0 c in
+        let value = http_trim_ows (String.sub line (c + 1) (String.length line - c - 1)) in
+        if http_name_ok name && http_value_ok value then trailers (cr + 2) else raise Bad
+  in
+  match chunks pos with
+  | stop -> Chunked_body (Buffer.contents body, stop)
+  | exception Bad -> Chunked_bad
+  | exception Incomplete -> Chunked_incomplete
 
 (** Split [s] into lines at CRLF.  A bare CR or LF stays inside its line,
     where [http_validate_head] refuses it. *)
@@ -855,11 +974,29 @@ let handle_http_connection (sock : Unix.file_descr) (pipeline_fn : value) : unit
         | None -> Error Http_bad_request
         | Some lines -> http_validate_head req_line lines
       in
+      let head = match head with
+        | Ok (meth, full_path, headers_raw, Http_length n) ->
+          Ok (meth, full_path, headers_raw, if n > 0 then http_recv_exactly sock n else "")
+        | Ok (meth, full_path, headers_raw, Http_chunked) ->
+          (* Read until the chunked body is complete.  This server answers
+             one request per connection, so reading past it loses nothing. *)
+          let buf = Bytes.create 65536 in
+          let rec more acc =
+            match http_decode_chunked acc 0 with
+            | Chunked_body (body, _) -> Ok (meth, full_path, headers_raw, body)
+            | Chunked_bad -> Error Http_bad_request
+            | Chunked_incomplete ->
+              (match Unix.recv sock buf 0 (Bytes.length buf) [] with
+               | 0 -> Error Http_bad_request
+               | n -> more (acc ^ Bytes.sub_string buf 0 n)
+               | exception Unix.Unix_error _ -> Error Http_bad_request)
+          in
+          more ""
+        | Error why -> Error why
+      in
       match head with
       | Error why -> tcp_send_all sock (http_reject_response why)
-      | Ok (meth, full_path, headers_raw, content_length) ->
-      let body =
-        if content_length > 0 then http_recv_exactly sock content_length else "" in
+      | Ok (meth, full_path, headers_raw, body) ->
       (* 4. Build the Conn value *)
       let conn_sock = conn_socket sock in
       let conn_val = build_conn_value
@@ -1024,11 +1161,16 @@ let http_try_parse_request (raw : string) : http_parse_state =
      | req_line :: header_lines ->
        (match http_validate_head req_line header_lines with
         | Error why -> Http_refused why
-        | Ok (meth, full_path, headers_raw, content_length) ->
+        | Ok (meth, full_path, headers_raw, Http_length content_length) ->
           let available_body = String.length raw - header_end in
           if available_body < content_length then Http_incomplete
           else Http_request (meth, full_path, headers_raw,
-                             String.sub raw header_end content_length)))
+                             String.sub raw header_end content_length)
+        | Ok (meth, full_path, headers_raw, Http_chunked) ->
+          (match http_decode_chunked raw header_end with
+           | Chunked_incomplete -> Http_incomplete
+           | Chunked_bad -> Http_refused Http_bad_request
+           | Chunked_body (body, _) -> Http_request (meth, full_path, headers_raw, body))))
 
 (** What the event loop should do with a connection once its request has
     been run through the pipeline. *)
