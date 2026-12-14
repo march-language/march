@@ -63,6 +63,28 @@ const char march_http_413_response[] =
     "Request Too Large";
 const size_t march_http_413_response_len = sizeof march_http_413_response - 1;
 
+static const char http_400_response[] =
+    "HTTP/1.1 400 Bad Request\r\n"
+    "Content-Length: 11\r\n"
+    "Connection: close\r\n"
+    "\r\n"
+    "Bad Request";
+static const char http_501_response[] =
+    "HTTP/1.1 501 Not Implemented\r\n"
+    "Content-Length: 15\r\n"
+    "Connection: close\r\n"
+    "\r\n"
+    "Not Implemented";
+
+const char *march_http_reject_response(int parse_result, size_t *len) {
+    if (parse_result == MARCH_HTTP_PARSE_UNSUPPORTED) {
+        *len = sizeof http_501_response - 1;
+        return http_501_response;
+    }
+    *len = sizeof http_400_response - 1;
+    return http_400_response;
+}
+
 /* Content-Length of a parsed request, saturating instead of wrapping (the
  * parser's own reader wraps on a 20-digit value, which must not slip under
  * the cap); 0 when absent. */
@@ -123,7 +145,8 @@ static int rbuf_has_request(conn_state_t *c) {
     if (c->rbuf_len == 0) return 0;
     march_http_request_t probe;
     size_t consumed = 0;
-    return march_http_parse_pipelined(c->rbuf, c->rbuf_len, &probe, 1, &consumed) > 0;
+    /* A request that will be refused counts: it is answered right away. */
+    return march_http_parse_pipelined(c->rbuf, c->rbuf_len, &probe, 1, &consumed) != 0;
 }
 
 /* The TLS read edge: drain the socket into the session (edge-triggered:
@@ -270,8 +293,9 @@ io_result_t march_recv_nonblocking(conn_state_t *c) {
         march_http_request_t probe;
         size_t consumed = 0;
         if (march_http_parse_pipelined(c->rbuf, c->rbuf_len,
-                                       &probe, 1, &consumed) > 0) {
-            /* A short read emptied the socket; a full one may not have. */
+                                       &probe, 1, &consumed) != 0) {
+            /* A short read emptied the socket; a full one may not have.
+             * (An invalid request counts: it is answered and closed.) */
             c->read_more = ((size_t)n == room);
             return IO_COMPLETE;
         }
@@ -286,7 +310,7 @@ io_result_t march_recv_nonblocking(conn_state_t *c) {
         march_http_request_t probe;
         size_t consumed = 0;
         if (march_http_parse_pipelined(c->rbuf, c->rbuf_len,
-                                       &probe, 1, &consumed) > 0)
+                                       &probe, 1, &consumed) != 0)
             return IO_COMPLETE;
     }
     conn_state_read_drained(c);   /* a wakeup that brought nothing holds nothing */
