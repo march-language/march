@@ -1759,14 +1759,27 @@ and emit_decl ctx = function
     line ctx "end"
 
   | DActor (_vis, name, actor, _) ->
+    (* Every [actor_def] field prints in its surface syntax, in the order the
+       grammar takes it: `@invariant(...)`, then the attributes, then the
+       body's `state`, `init`, `mailbox`/`migrate` clauses, `supervise`
+       block, handlers and `on_stop`.  The visibility is not printed: the
+       parser makes every actor [Public].  (These used to be dropped:
+       specs/progress/2026-12-05-formatter-actor-decl-round-trip.md.) *)
+    Option.iter (fun inv ->
+      line ctx (Printf.sprintf "@invariant(%s)" (render ctx.indent lv_expr inv))
+    ) actor.actor_invariant;
+    if actor.actor_compat <> "full" then
+      line ctx (Printf.sprintf "@compat(%s)" actor.actor_compat);
+    if actor.actor_remote then line ctx "@[remote]";
+    if actor.actor_internal then line ctx "@[stdlib_internal]";
     line ctx (Printf.sprintf "actor %s do" name.txt);
     indented ctx (fun () ->
-      if actor.actor_state <> [] then begin
-        let fstrs = List.map (fun f ->
-            Printf.sprintf "%s%s : %s" (fmt_lin f.fld_lin) f.fld_name.txt (fmt_ty f.fld_ty)
-          ) actor.actor_state in
-        line ctx (Printf.sprintf "state { %s }" (String.concat ", " fstrs))
-      end;
+      (* `state { ... }` is required by the grammar, even when empty. *)
+      let fstrs = List.map (fun f ->
+          Printf.sprintf "%s%s : %s" (fmt_lin f.fld_lin) f.fld_name.txt (fmt_ty f.fld_ty)
+        ) actor.actor_state in
+      line ctx (if fstrs = [] then "state {}"
+                else Printf.sprintf "state { %s }" (String.concat ", " fstrs));
       nl ctx;
       (if actor.actor_init_params = [] then line ctx "init do"
        else
@@ -1774,9 +1787,48 @@ and emit_decl ctx = function
                      (String.concat ", " (List.map fmt_param actor.actor_init_params))));
       indented ctx (fun () -> emit_body ctx actor.actor_init);
       line ctx "end";
+      Option.iter (fun (limit, policy) ->
+        let p = match policy with
+          | 1 -> "drop_new" | 2 -> "drop_old" | 3 -> "block_sender"
+          | n -> invalid_arg (Printf.sprintf "format: mailbox policy %d" n) in
+        line ctx (Printf.sprintf "mailbox %d %s" limit p)
+      ) actor.actor_mailbox;
       Option.iter (fun ((old : name), body) ->
         line ctx (Printf.sprintf "migrate %s -> %s" old.txt (render ctx.indent lv_expr body))
       ) actor.actor_migrate;
+      Option.iter (fun (sc : supervise_config) ->
+        nl ctx;
+        line ctx "supervise do";
+        indented ctx (fun () ->
+          line ctx (Printf.sprintf "strategy %s"
+                      (match sc.sc_strategy with
+                       | OneForOne -> "one_for_one" | OneForAll -> "one_for_all"
+                       | RestForOne -> "rest_for_one"));
+          line ctx (Printf.sprintf "max_restarts %d within %d"
+                      sc.sc_max_restarts sc.sc_window_secs);
+          if sc.sc_backoff <> default_backoff then
+            line ctx (Printf.sprintf "backoff base %d cap %d jitter %d%%"
+                        sc.sc_backoff.bo_base_ms sc.sc_backoff.bo_cap_ms
+                        sc.sc_backoff.bo_jitter_pct);
+          List.iter (fun (f : supervise_field) ->
+            let args = match f.sf_init_args with
+              | [] -> ""
+              | es -> Printf.sprintf "(%s)"
+                        (String.concat ", " (List.map (render ctx.indent lv_expr) es)) in
+            let restart = match f.sf_restart with
+              | Permanent -> "" | Transient -> " restart transient"
+              | Temporary -> " restart temporary" in
+            let shutdown =
+              if f.sf_shutdown = default_shutdown then ""
+              else match f.sf_shutdown with
+                | ShutdownMs n -> Printf.sprintf " shutdown %d" n
+                | ShutdownInfinity -> " shutdown infinity"
+                | ShutdownBrutal -> " shutdown brutal" in
+            line ctx (Printf.sprintf "%s %s%s%s%s" (fmt_ty f.sf_ty) f.sf_name.txt
+                        args restart shutdown)
+          ) sc.sc_fields);
+        line ctx "end"
+      ) actor.actor_supervise;
       List.iter (fun h ->
         nl ctx;
         let ps = String.concat ", " (List.map fmt_param h.ah_params) in

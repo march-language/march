@@ -1020,6 +1020,29 @@ let sweep_shapes = [
   "mod X do\n  interface Greet(a) requires Speak(a) do\n    fn greet : a -> String\n  end\nend\n";
 ]
 
+(** Every [actor_def] field, one actor each (specs/progress/2026-11-07-formatter-actor-decl-round-trip.md,
+    specs/progress/2026-11-13-formatter-drops-actor-attributes.md): the formatter used to print only
+    `state`, `init`, handlers and `on_stop`, so the rest was deleted, and an actor with an empty
+    state lost its required `state {}`. *)
+let actor_shapes = [
+  "actor empty state",
+  "mod X do\n  actor A do\n    state {}\n\n    init do\n      ()\n    end\n  end\nend\n";
+  "actor mailbox",
+  "mod X do\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n    mailbox 1000 drop_old\n\n    on Inc() do\n      { state with n: state.n + 1 }\n    end\n  end\nend\n";
+  "actor mailbox block_sender",
+  "mod X do\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n    mailbox 8 block_sender\n  end\nend\n";
+  "actor attributes",
+  "mod X do\n  @compat(forward)\n  @[remote]\n  @[stdlib_internal]\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n";
+  "actor invariant",
+  "mod X do\n  @invariant(n >= 0)\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n";
+  "actor invariant with compat and internal",
+  "mod X do\n  @invariant(n >= 0)\n  @compat(any)\n  @[stdlib_internal]\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n";
+  "actor supervise",
+  "mod X do\n  actor Sup do\n    state { w : Pid(W), v : Pid(V) }\n\n    init do\n      { w: spawn(W), v: spawn(V) }\n    end\n\n    supervise do\n      strategy rest_for_one\n      max_restarts 3 within 60\n      W w\n      V v restart transient shutdown 2000\n    end\n  end\nend\n";
+  "actor supervise backoff, init args, every modifier",
+  "mod X do\n  actor Sup do\n    state { w : Pid(W), v : Pid(V), u : Pid(U) }\n\n    init(k : Int) do\n      { w: spawn(W, k), v: spawn(V), u: spawn(U) }\n    end\n\n    supervise do\n      strategy one_for_all\n      max_restarts 5 within 10\n      backoff base 50 cap 1000 jitter 0%\n      W w(k, 2) restart temporary shutdown brutal\n      V v shutdown infinity\n      U u\n    end\n\n    on Ping() do\n      state\n    end\n  end\nend\n";
+]
+
 let roundtrip_cases shapes =
   List.map (fun (label, src) ->
     Alcotest.test_case label `Quick (fun () -> check_roundtrip label src)) shapes
@@ -1066,6 +1089,7 @@ let () =
     "issue 1174 shapes", roundtrip_cases issue_1174_shapes;
     "issue 1175 shapes", roundtrip_cases issue_1175_shapes;
     "round-trip sweep shapes", roundtrip_cases sweep_shapes;
+    "actor round-trip", roundtrip_cases actor_shapes;
     "round-trip safety", [
       test_case "semantic parens kept" `Quick test_semantic_parens_kept;
       test_case "checked format accepts and refuses" `Quick test_checked_format_accepts_and_refuses;

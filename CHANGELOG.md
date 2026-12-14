@@ -276,6 +276,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march fmt` keeps everything in an actor declaration.** It printed only `state`, `init`,
+  handlers and `on_stop`, so it refused (or, before the round-trip check, silently deleted) a
+  `supervise` block, `mailbox N policy`, `@invariant`, `@compat`, `@[remote]` and
+  `@[stdlib_internal]`, and an empty `state {}`. All of them now print.
 - **Compiled `to_string` of a recursive record.** A record type that contains itself
   (`type Node = { v : Float, kids : List(Node) }`, or through an `Option`) printed its inner
   records as `#<tag:0>` from a compiled binary. It now prints them as the interpreter does.

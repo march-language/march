@@ -6,10 +6,19 @@ Formatting every `.march` file in the repository with `format_source_checked` re
 
 - 53 "parses to a different program", 35 of them under `test/native/`, 13 under
   `test/cap_conformance/`. Actor declarations are a known cause
-  (`specs/todos/2026-11-07-formatter-actor-decl-round-trip.md`,
-  `specs/todos/2026-11-13-formatter-drops-actor-attributes.md`).
+  (`specs/progress/2026-11-07-formatter-actor-decl-round-trip.md`,
+  `specs/progress/2026-11-13-formatter-drops-actor-attributes.md`).
 - 13 "does not parse", e.g. `stdlib/map.march` and `stdlib/hash_map.march`
   (`Unexpected character: $`), `forge/tasks/notebook.march`,
   `specs/lang/grammar/parse/p19_app_on_start_supervisor_spec.march`.
 
 Done when the sweep reports no refusal, or each remaining one has its own todo.
+
+## Update 2026-12-14
+
+After the actor fix, a sweep over all 2825 tracked `.march` files (copied, then `march fmt`)
+refuses 13, all "the formatted output does not parse": `stdlib/map.march` and
+`stdlib/hash_map.march` (`Unexpected character: $`), `forge/tasks/notebook.march`,
+`specs/lang/grammar/parse/p19_app_on_start_supervisor_spec.march`, and 9 under
+`test/cap_conformance/` (`capture_*`, `restrict_*`, `task_inherits_capture`). None is
+"parses to a different program" any more.
