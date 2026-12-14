@@ -118,6 +118,14 @@ git log is authoritative for exact commits.
   character such as `é` or an emoji stays whole instead of being cut into invalid one-byte
   strings. A byte that is not valid UTF-8 is a piece of its own. `String.fold_split` and
   `String.fold_split_ranges` follow the same rule.
+- **Pages with many dynamic links render about 2.6× faster.** A `~H` hole in a URL path or
+  query (`href="/users/${id}"`, `?q=${term}`) was percent-encoded twice over, once to size
+  the output and once to write it, a byte at a time. It is now one pass: a 256-entry table
+  for the bytes to keep, with 16-byte runs of them checked by one vector compare (NEON on
+  arm64, SSE2 on x86-64) and copied whole. A 100-row list with 5 such links per row:
+  19.7 → 7.6 µs. Output is unchanged (`test/test_ctx_escape.c` checks the new encoder
+  against a byte-by-byte reference on every length around the chunk size, every byte
+  value and 200,000 seeded inputs).
 - **Remote actor messages are 2.5–3× faster.** `Node.send`, `Node.enqueue` and the
   cluster node's data-connection reader now build and read ACTOR_MSG frames as `Bytes`
   instead of a `List(Int)` per byte. Measured over loopback, message in to message out:
@@ -335,7 +343,10 @@ git log is authoritative for exact commits.
   that needs a positive `Int`; a value received with `Chan.recv` carries the refinement as a
   fact. The same holds for `MPST.send` / `MPST.recv`. Before, the payload's refinement
   obliged nobody and `cap verified` accepted the send.
-
+- **A dependency's `let _ = ...` is checked against its grant at build time.** A
+  module-level `let` that binds no name was skipped by the dependency-grant check, so a call it
+  made beyond the package's grant was refused only when the program ran. The build now reports
+  it, naming the `let` by its line.
 - **`Enum.sort_by`, `Sort.sort`, `List.sort_by` and `DataFrame.sort_by` are stable.** Equal
   elements keep their input order whether the comparator is `<` or `<=`. Before, which ties
   were reordered depended on the list's length and the comparator. `Sort.sort` no longer uses

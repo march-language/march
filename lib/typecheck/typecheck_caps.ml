@@ -1524,7 +1524,14 @@ let check_module_needs (env : env) (mod_name : Ast.name)
                  go.go_ops <- go.go_ops @ [ (q, dsp) ])
                grant_pkg;
              record_expr_owner ~sp:dsp q [] [ b.Ast.bind_expr ])
-          (free_vars_pattern b.Ast.bind_pat)
+          (match free_vars_pattern b.Ast.bind_pat with
+           | [] ->
+             (* `let _ = e` (or `let () = e`) binds no name, but [e] still
+                runs at module start: key it by a name no source can write
+                (`let@<line>`), or nothing roots it and a granted package's
+                `let _ = B.f()` escaped the dependency-grant check. *)
+             [ Printf.sprintf "let@%d" dsp.Ast.start_line ]
+           | names -> names)
       (* An interface DEFAULT body is keyed by a mangled name for exactly the
          reason an impl method is, and the bare name is only a dispatch edge.
 

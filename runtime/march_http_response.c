@@ -17,6 +17,7 @@
  */
 
 #include "march_http_response.h"
+#include "march_http_parse_simd.h"
 
 #include <sys/uio.h>
 #include <unistd.h>
@@ -213,6 +214,11 @@ void march_response_set_status(march_response_t *resp, int status_code) {
 void march_response_add_header(march_response_t *resp,
                                 const char *name,  size_t name_len,
                                 const char *value, size_t value_len) {
+    /* A header whose name is not a token, or whose value holds a control
+     * character (CR or LF above all), is dropped: written out, it would end
+     * its line early and let whoever chose the value add headers of their
+     * own, or a whole second response. */
+    if (!march_http_field_ok(name, name_len, value, value_len)) return;
     push_iov(resp, name,      name_len);
     push_iov(resp, COLON_SP,  2);
     push_iov(resp, value,     value_len);
