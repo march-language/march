@@ -29,6 +29,7 @@ suite unsharded. Be most careful with macOS: 5 slots for the whole org.
 | [`sync-docs-search-index.yml`](sync-docs-search-index.yml) | push to `main` touching `docs/**` | Regenerates the committed Pagefind index (`docs/pagefind/`). |
 | [`deploy-pages.yml`](deploy-pages.yml) | push to `main` touching `docs/**` | Publishes the separately built site to `march-language.github.io`. |
 | [`march-lean-dispatch.yml`](march-lean-dispatch.yml) | push to `main` touching the type corpus/checker | Tells the independent Lean re-checker (`march-lean`) to re-run. |
+| [`sync-march-skills.yml`](sync-march-skills.yml) | push to `main` touching the six user-facing skills under `.claude/skills/`, `specs/{lang,impl,features}` or the sync scripts; manual | Copies those skills into the public plugin repo `march-language/march-skills` with `scripts/sync-march-skills.sh` (rebuilding the spec-search index from this commit) and pushes if anything but the index stamp changed. Needs the deploy-key secret `MARCH_SKILLS_DEPLOY_KEY`; fails loudly without it. |
 | [`cleanup-decision-graphs.yml`](cleanup-decision-graphs.yml) | PR closed | Deletes that PR's decision-graph PNGs. |
 
 Shared setup lives in two composite actions:

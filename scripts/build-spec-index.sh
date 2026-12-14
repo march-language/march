@@ -5,10 +5,13 @@
 # Run this after editing files in those directories, review the diff under
 # .claude/skills/spec-search/, commit, then re-copy that directory to
 # ~/.claude/skills/spec-search/ to make the change visible to Claude.
+#
+# SPEC_SEARCH_DIR=<dir> builds into <dir> (docs/ + spec-search.db) instead,
+# leaving this repo's copy alone; scripts/sync-march-skills.sh uses it.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SKILL_DIR="$REPO_ROOT/.claude/skills/spec-search"
+SKILL_DIR="${SPEC_SEARCH_DIR:-$REPO_ROOT/.claude/skills/spec-search}"
 DOCS_DIR="$SKILL_DIR/docs"
 
 for cmd in python3 sqlite3 git; do

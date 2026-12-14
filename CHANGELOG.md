@@ -262,6 +262,11 @@ git log is authoritative for exact commits.
 
 ### Documentation
 
+- **The March skills for Claude Code are installable as a plugin.** The user-facing skills
+  (`march-lang`, `march-test`, `march-docs`, `forge-search`, `forge-add`, `spec-search`) are
+  published at [march-language/march-skills](https://github.com/march-language/march-skills):
+  `/plugin marketplace add march-language/march-skills`, then `/plugin install march@march-skills`.
+  A workflow keeps that copy in step with this repo after each merge, spec-search index included.
 - **Hot code reload: new functions, and what still needs a restart.** `docs/hot-code-reload.md`
   gains "Functions new since the last restart" and "What still needs a restart", and its limitations
   list now covers private copies in earlier images, one-host pools, and `--no-new-slots` on the

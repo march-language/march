@@ -1,0 +1,90 @@
+name: Sync march-skills
+
+# march-language/march-skills is the public Claude Code plugin ("march") that
+# carries the user-facing skills from this repo's .claude/skills/ (march-lang,
+# march-test, march-docs, forge-search, forge-add, spec-search). This repo is
+# the source of truth; after each merge that touches those skills or the specs
+# spec-search indexes, this copies them over with scripts/sync-march-skills.sh
+# (which also rebuilds the spec-search index from this commit's specs) and
+# pushes the result there. A run that would only restamp the index or the
+# README's synced-from line pushes nothing.
+#
+# Pushing to another repository needs more than GITHUB_TOKEN: a deploy key with
+# write access on march-skills, its private half stored here as the secret
+# MARCH_SKILLS_DEPLOY_KEY. Setup (once, by a repo admin):
+#   ssh-keygen -t ed25519 -N '' -C march-skills-sync -f key
+#   gh repo deploy-key add key.pub -R march-language/march-skills --allow-write -t march-sync
+#   gh secret set MARCH_SKILLS_DEPLOY_KEY -R march-language/march < key
+#   rm key key.pub
+# A missing secret FAILS the job rather than skipping it: a sync that silently
+# never happens is how the copy goes stale.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.claude/skills/march-lang/**'
+      - '.claude/skills/march-test/**'
+      - '.claude/skills/march-docs/**'
+      - '.claude/skills/forge-search/**'
+      - '.claude/skills/forge-add/**'
+      - '.claude/skills/spec-search/**'
+      - 'specs/lang/**'
+      - 'specs/impl/**'
+      - 'specs/features/**'
+      - 'scripts/sync-march-skills.sh'
+      - 'scripts/build-spec-index.sh'
+      - 'scripts/spec_index_build.py'
+      - '.github/workflows/sync-march-skills.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-march-skills
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require the deploy key
+        env:
+          KEY: ${{ secrets.MARCH_SKILLS_DEPLOY_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::MARCH_SKILLS_DEPLOY_KEY is not set; march-language/march-skills was NOT synced to ${GITHUB_SHA} (setup: the comment at the top of this workflow)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          repository: march-language/march-skills
+          path: march-skills-checkout
+          ssh-key: ${{ secrets.MARCH_SKILLS_DEPLOY_KEY }}
+
+      - uses: ./.github/actions/apt-mirror-fallback
+
+      - name: Install sqlite3 (build-spec-index.sh)
+        run: command -v sqlite3 || (sudo apt-get update -q && sudo apt-get install -y -q sqlite3)
+
+      - name: Sync the skills
+        id: sync
+        run: |
+          out="$(scripts/sync-march-skills.sh march-skills-checkout)"
+          echo "$out"
+          echo "result=$(echo "$out" | tail -n1)" >>"$GITHUB_OUTPUT"
+
+      - name: Commit and push to march-skills
+        if: steps.sync.outputs.result == 'changed'
+        working-directory: march-skills-checkout
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A skills README.md
+          git commit -m "Sync skills from march-language/march@${GITHUB_SHA}"
+          git push origin HEAD:main
