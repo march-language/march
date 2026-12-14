@@ -21,6 +21,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Math.infinity()`, `Math.neg_infinity()` and `Math.nan()`.** Float division by zero
+  stops the program in March, so `1.0 / 0.0` was never a way to get an infinity; these name
+  the IEEE 754 special values instead of `Math.sqrt(-1.0)` or `Math.log(0.0)`. Test for
+  them with `float_is_nan` and `float_is_infinite`.
 - **`Json.parse` is about twice as fast.** A document the March parser would accept is now
   validated and built in one native C pass (`json_parse_fast`: a validation pass that
   allocates nothing, then a build pass, both iterative). For anything else, an error or
@@ -345,6 +349,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march --jit` runs a program that calls its own `extern` functions.** With
+  `--ffi-c`, the first call was an internal compiler error ("`id_raw` ... is not a function
+  in scope and not a runtime builtin"), and the C shim was never built or loaded; the same
+  file ran with `--compile` and in the interpreter.
 - **`Json.parse` no longer crashes the process on deeply nested input.** The parser recursed
   once per level with no limit, so a document of about 10,000 `[` (10 KB, e.g. an HTTP request
   body) overflowed the stack and killed the whole program with SIGBUS. Arrays and objects may

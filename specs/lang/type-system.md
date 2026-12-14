@@ -224,6 +224,17 @@ a native or wasm target. The decision to treat the JS target as a subset
 rather than emulate 63 bits with `BigInt` is recorded in
 `specs/progress/2026-09-30-js-backend-int-63-bit-semantics.md`.
 
+### Float division, infinity and NaN
+
+Float division by zero is a run-time error, as Int division is: `1.0 / 0.0`,
+`x /. 0.0` and `0.0 / 0.0` stop the program with "division by zero" in the
+interpreter, compiled code and on the JS target, instead of producing IEEE 754
+infinity or NaN. To get those values on purpose, use `Math.infinity()`,
+`Math.neg_infinity()` and `Math.nan()`; test for them with `float_is_nan` and
+`float_is_infinite`. Other operations still produce them the IEEE way:
+`Math.sqrt(-1.0)` is NaN and `Math.log(0.0)` is negative infinity. NaN is not
+equal to anything, itself included, so `x == x` is false for a NaN `x`.
+
 ### Converting a Float to an Int
 
 `float_to_int` and `float_truncate` round toward zero, `float_floor` down,

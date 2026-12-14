@@ -1501,8 +1501,13 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
       ~new_name:jit_main tir.March_tir.Tir.tm_fns in
   let (new_fns, extern_fns) = partition_fns ctx all_fns in
   let sw = fresh_wrap_state ctx in
+  (* [~ffi_externs], as the module-load path passes them: without the
+     program's own `extern` declarations its first call to one was an
+     Unknown_callee ICE (the FFI shim itself is already loaded by [create]). *)
   let ir = with_prior_fns ctx @@ fun () -> March_tir.Llvm_emit.emit_fns_fragment
-      ~types:all_types ~fns:new_fns ~extern_fns ~session_wraps:sw ~repl:true () in
+      ~types:all_types ~fns:new_fns ~extern_fns
+      ~ffi_externs:tir.March_tir.Tir.tm_externs
+      ~session_wraps:sw ~repl:true () in
   let mangled = March_tir.Llvm_emit.mangle_extern jit_main in
   (* No ctx here; the REPL never unboxes, so the empty table's spelling is
      exactly the REPL ctx's. *)
