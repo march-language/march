@@ -399,12 +399,18 @@ march&gt; <span class="tok-ty">Json</span>.get_path(jv, [<span class="tok-ty">Js
 march&gt; <span class="tok-kw">let</span> jv = <span class="tok-ty">Json</span>.encode_object([(<span class="tok-str">&quot;items&quot;</span>, <span class="tok-ty">Json</span>.encode_array([<span class="tok-ty">Json</span>.encode_object([(<span class="tok-str">&quot;name&quot;</span>, <span class="tok-ty">Json</span>.encode_string(<span class="tok-str">&quot;pen&quot;</span>))])]))])
 march&gt; <span class="tok-ty">Json</span>.get_path(jv, []) == <span class="tok-ty">Some</span>(jv)
 <span class="tok-kw">true</span></code></pre></div></div>
-<div class="item" id="fn-number_to_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">number_to_string</span><span class="sig">number_to_string(f : Float) : String do number_string(f) end</span><a class="anchor-link" href="#fn-number_to_string" title="Link">#</a></div><div class="ib"><p>The JSON text of a number, as <code>to_string</code> writes it: an integral value without a fraction, and NaN or an infinity, which JSON cannot represent, as <code>null</code>.</p><pre data-try="Json.number_to_string(2.0)
+<div class="item" id="fn-number_to_string"><div class="ih"><span class="badge bfn">fn</span><span class="name">number_to_string</span><span class="sig">number_to_string(f : Float) : String do number_string(f) end</span><a class="anchor-link" href="#fn-number_to_string" title="Link">#</a></div><div class="ib"><p>The JSON text of a number, as <code>to_string</code> writes it: an integral value without a fraction; any other value as JavaScript's <code>JSON.stringify</code> writes it, the shortest decimal that reads back as exactly <code>f</code>; and NaN or an infinity, which JSON cannot represent, as <code>null</code>.</p><pre data-try="Json.number_to_string(2.0)
 Json.number_to_string(0.5)
+Json.number_to_string(0.1 +. 0.2)
+Json.number_to_string(1.0e-7)
 Json.number_to_string(float_infinity())" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Json</span>.number_to_string(<span class="tok-num">2.0</span>)
 <span class="tok-str">&quot;2&quot;</span>
 march&gt; <span class="tok-ty">Json</span>.number_to_string(<span class="tok-num">0.5</span>)
 <span class="tok-str">&quot;0.5&quot;</span>
+march&gt; <span class="tok-ty">Json</span>.number_to_string(<span class="tok-num">0.1</span> +. <span class="tok-num">0.2</span>)
+<span class="tok-str">&quot;0.30000000000000004&quot;</span>
+march&gt; <span class="tok-ty">Json</span>.number_to_string(<span class="tok-num">1.0e</span>-<span class="tok-num">7</span>)
+<span class="tok-str">&quot;1e-7&quot;</span>
 march&gt; <span class="tok-ty">Json</span>.number_to_string(float_infinity())
 <span class="tok-str">&quot;null&quot;</span></code></pre></div></div>
 <div class="item" id="fn-parse"><div class="ih"><span class="badge bfn">fn</span><span class="name">parse</span><span class="sig">parse(s)</span><a class="anchor-link" href="#fn-parse" title="Link">#</a></div><div class="ib"><p>Parse a JSON string into a JsonValue. Returns Ok(value) on success, Err(message) on parse error.  A control character (below U+0020) written raw inside a string is an error; it must be escaped.</p><pre data-try="Json.parse(&quot;null&quot;)

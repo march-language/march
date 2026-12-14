@@ -1232,6 +1232,10 @@ void   *march_json_quote_string(void *s);
 /* Json.parse's fast path: [value] for a document the March parser accepts
  * with at most max_depth levels, [] otherwise (the March parser takes over). */
 void   *march_json_parse_fast(void *s, int64_t max_depth);
+/* fn(clo, arg) with a panic caught: its result, or NULL after a panic with
+ * *msg the message (a String the caller owns). */
+void   *march_call_catching(void *(*fn)(void *, void *), void *clo, void *arg,
+                            void **msg);
 void   *march_json_encode_value(void *v);
 void   *march_json_number_string(double f);
 void   *march_string_pad_left(void *s, int64_t width, void *fill);
