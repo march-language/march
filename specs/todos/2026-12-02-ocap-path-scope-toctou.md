@@ -1,5 +1,17 @@
 # ocap: a path scope's check and the operation are separate calls (TOCTOU) (2026-12-02)
 
+> **2026-12-13: compiled code done** (native and `--jit`):
+> `specs/progress/2026-12-13-ocap-path-scope-toctou-compiled.md`. Under a path scope each C path
+> builtin re-checks the real path and reaches it by a walk from `/` that follows no symbolic link
+> (`runtime/march_pin_walk.h`), not with `openat2`/`O_NOFOLLOW_ANY` as suggested below: the walk
+> works on every platform and kernel, and the real path has no link in it, so refusing all of
+> them refuses nothing admitted. **Still open: the interpreter (`lib/eval`) and `--target js`
+> (`runtime/march_runtime.mjs`).** The interpreter can include `runtime/march_pin_walk.h` from
+> its C stubs, as `eval_beneath_stubs.c` includes `march_file_beneath.c`; it needs the same
+> two-mode rule (follow the last component for read/write/open/stat; act on the entry for
+> delete/rename/rmdir/rm_rf). Pin it with a five-mode conformance case, or extend
+> `test/test_path_scope_race.c`'s scenario to the interpreter.
+
 Split from `specs/progress/2026-11-17-ocap-path-scope-realpath.md`, which made a run-time
 path scope compare the paths the filesystem reaches (symbolic links in the existing part of
 the target and of each scope resolved, `cap_realpath` / `canon` in

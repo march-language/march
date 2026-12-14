@@ -279,20 +279,29 @@ static void *beneath_err(int neg, const char *rel, size_t len, int mode) {
 /* dir_open(path) / dir_open_write(path) : Result(Int, FileError).  The same
  * open: a write-capable File.Dir differs only in its box's aux word, and the
  * two builtins exist so each is charged its own capability. */
-void *march_dir_open(void *path_ptr) {
+int march_pin_openat(const char *kind, const char *path, int flags, int mode);
+
+/* Under a path scope march_pin_openat opens the real path without following
+ * a link (march_runtime.c, mfp_open), so a link swapped in after the check
+ * cannot take the open out of the scope. */
+static void *dir_open_kind(void *path_ptr, const char *kind) {
     march_string *ps = (march_string *)path_ptr;
     /* An embedded NUL would truncate the path open() sees: NotFound, as the
      * interpreter's stub reports it. */
     if (memchr(ps->data, '\0', (size_t)ps->len) != NULL)
         return beneath_err(-ENOENT, ps->data, (size_t)ps->len, BENEATH_DIROPEN);
-    int fd = open(ps->data, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int fd = march_pin_openat(kind, ps->data, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
     if (fd < 0) return beneath_err(-errno, ps->data, (size_t)ps->len, BENEATH_DIROPEN);
     /* An Int in a Result payload is tagged (n<<1)|1 (see march_file_seek). */
     return march_file_ok((void *)(intptr_t)(((int64_t)fd << 1) | 1));
 }
 
+void *march_dir_open(void *path_ptr) {
+    return dir_open_kind(path_ptr, "IO.FileRead");
+}
+
 void *march_dir_open_write(void *path_ptr) {
-    return march_dir_open(path_ptr);
+    return dir_open_kind(path_ptr, "IO.FileWrite");
 }
 
 /* file_open_at(dirfd, rel, flags) : Result(Int, FileError).  flags 0 read,

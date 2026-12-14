@@ -1,3 +1,10 @@
+> **Closed 2026-12-13.** Both open bullets are what dependency grants do, as the note below
+> predicted: a `grant` in `forge.toml` is a per-dependency budget, and it limits every function
+> the package defines, so module B of a package reaching module A's `IO.FileRead` is checked
+> against the package's grant, not only A's own `needs`. Phase 6:
+> `specs/progress/2026-11-22-ocap-p6-grants.md`; nested grants: #1484. The text below is the
+> todo as it stood.
+
 # `--cap-strict` capability ceiling — remaining follow-ups
 
 > **Note 2026-11-22.** Object-capability phase 6 replaces this: dependency grants (design §10): a per-dependency `grant` in `forge.toml` is a limit around every function the dependency defines, which is both open bullets here. Phase 6 has not landed (`specs/todos/2026-11-22-ocap-phase-6-dependency-grants.md`). Do not fix this against the old mechanism; close it with that phase.

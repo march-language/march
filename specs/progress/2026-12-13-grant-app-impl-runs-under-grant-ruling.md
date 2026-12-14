@@ -1,3 +1,12 @@
+> **Decided 2026-12-13 by the owner: keep the package's grant.** An app impl reached from a
+> granted package's generic code runs under that package's grant, as it does today on every
+> backend. An impl is chosen by type, not handed in, so it is not a callback and gets no
+> authority of its own; to run app code with the app's authority, pass it as a function value.
+> No code change: `test_dep_grants` "an app impl reached from generic package code keeps the
+> frame" (and "... by interpolation ...") already pin it. The language reference now says so
+> (`specs/lang/capabilities.md`, "Your impl, called from a granted package's code"). The text
+> below is the todo as filed.
+
 # ocap p6: should an app impl called from a granted package run under the grant?
 
 Logged 2026-11-22 by ocap phase 6, Task 4 fix round 1 (review finding I2).

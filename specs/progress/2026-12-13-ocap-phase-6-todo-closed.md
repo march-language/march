@@ -1,3 +1,8 @@
+> **Closed 2026-12-13.** Phase 6 shipped on 2026-11-22: see
+> `specs/progress/2026-11-22-ocap-p6-grants.md` (plan `specs/plans/2026-11-22-ocap-p6-grants-plan.md`).
+> Nested grants, a dependency's own `grant` lines, followed in #1484. The text below is the
+> original todo, kept as filed.
+
 `[P2]` Object capabilities phase 6: dependency grants (2026-11-22)
 
 Filed by the 2026-11-22 todo sweep: phase 6 of `specs/2026-11-10-object-capability-design.md`
