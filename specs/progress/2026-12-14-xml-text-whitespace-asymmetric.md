@@ -21,3 +21,13 @@ Expected: `Text("  hi  ")` (preserve) or `Text("hi")` (trim)
 Actual (interpreted / compiled): `Text("hi  ")` / same
 
 Source: text-run scanning in `xml_loop` in stdlib/xml.march.
+
+
+## Fixed (2026-12-14)
+
+Chose "preserve" over "trim both sides": it is what XML means, and it keeps mixed content
+readable. The text branch of `xml_loop` in `stdlib/xml.march` now reads from `st`, the state
+before `skip_ws`, so the run keeps its leading whitespace. A whitespace-only run never reaches
+that branch (after `skip_ws` it is at `<`), so it is still dropped. The `parse` doc string says
+so. Tests in `test/stdlib/test_xml.march`: "a text run keeps whitespace on both sides" (fails on
+the old code) and "whitespace-only text between tags is still dropped".

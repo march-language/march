@@ -345,6 +345,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Xml.parse` keeps a text run's leading whitespace.** It used to strip the leading
+  whitespace of a text run and keep the trailing whitespace, so `<a>x <b>y</b> z</a>` lost the
+  space before `z`. Text is now kept exactly. Whitespace-only text between tags is still
+  dropped. Code that relied on the old trim may need a `String.trim`.
 - **`Sort.timsort_by` is fast on descending input again.** A strictly descending stretch is
   now read as one run and reversed, instead of being split into one-element runs and
   insertion-sorted. On a reversed 20,000-element list, compiled, this is about 4x faster.
