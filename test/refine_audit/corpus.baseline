@@ -410,6 +410,8 @@ native_js_unreached_c_extern: coverage audit (user + stdlib): 394 enforced, 0 in
 native_js_unreached_c_extern: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_json_encode_value: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
 native_json_encode_value: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_json_number_shortest: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
+native_json_number_shortest: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_known_call_generic_lambda_float: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced
 native_known_call_generic_lambda_float: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_lazy_lower_fn_needs: coverage audit (user + stdlib): 394 enforced, 0 inert (warned), 0 unenforced

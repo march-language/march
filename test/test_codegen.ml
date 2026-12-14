@@ -17234,7 +17234,7 @@ let test_float_to_int_range_panics () =
      float_floor: value out of Int range\n\
      3\n\
      1e+20\nnan\n-inf\n-2.\n\
-     1e+20\nnull\n42" in
+     100000000000000000000\nnull\n42" in
   assert_compiled_interp_parity ~name ~src ~expected ();
   if Sys.command "command -v node >/dev/null 2>&1" <> 0 then
     print_endline "  SKIP: node not on PATH (JS Float -> Int range)"
@@ -19437,6 +19437,7 @@ declare ptr  @march_string_repeat(ptr %s, i64 %n)
 declare ptr  @march_string_reverse(ptr %s)
 declare ptr  @march_json_quote_string(ptr %s)
 declare ptr  @march_json_encode_value(ptr %v)
+declare ptr  @march_json_number_string(double %f)
 declare ptr  @march_string_pad_left(ptr %s, i64 %width, ptr %fill)
 declare ptr  @march_string_pad_right(ptr %s, i64 %width, ptr %fill)
 declare i64  @march_string_grapheme_count(ptr %s)

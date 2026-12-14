@@ -283,20 +283,22 @@ export function march_json_quote_string(s) {
   return out + s.slice(start) + '"';
 }
 
+/* Mirrors march_json_number_string: an integral value in Int range as an
+   Int, NaN/infinities as null, any other value as Number.prototype.toString
+   writes it (the shortest decimal that reads back exactly) -- which String(f)
+   is, so the native and JS backends agree by construction. */
+export function march_json_number_string(f) {
+  if (f !== f || f - f !== 0) return "null";
+  return String(f);
+}
+
 /* Mirrors march_json_encode_value: stdlib Json.to_string's text for a
    JsonValue ({$: "Null"|"Bool"|"Number"|"Str"|"Array"|"Object", _0}), with
    numbers written as Json.number_string writes them. */
 export function march_json_encode_value(v) {
   const parts = [];
   const base = (n) => { const i = n.lastIndexOf("."); return i < 0 ? n : n.slice(i + 1); };
-  const num = (f) => {
-    if (f > -4600000000000000000.0 && f < 4600000000000000000.0) {
-      const fi = Math.trunc(f);
-      if (fi === f) return String(fi === 0 ? 0 : fi);
-      return march_float_to_string(f);
-    }
-    return (f === f && f - f === 0.0) ? march_float_to_string(f) : "null";
-  };
+  const num = march_json_number_string;
   const go = (x) => {
     switch (base(x.$)) {
       case "Null": parts.push("null"); break;
