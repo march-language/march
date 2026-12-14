@@ -39,6 +39,9 @@ new one refuses none.
 Tests: `test/test_fmt.ml` group "actor round-trip", 8 cases (one per field family). All 8 fail
 on the old formatter.
 
-Left alone: `@invariant(...)` followed by `@[remote]` loses `remote` in the parser itself
-(lib/parser/parser.mly, the `AT; INVARIANT; ...; attrs; actor_decl` rule sets compat and
-internal but not remote), so that combination cannot round-trip until the parser keeps it.
+Found on the way, and fixed in a follow-up commit: `@invariant(...)` followed by `@[remote]`
+lost `remote` in the parser itself (lib/parser/parser.mly, the `AT; INVARIANT; ...; attrs;
+actor_decl` rule set compat and internal but not remote), so such an actor got no remote
+dispatch. The rule now sets `actor_remote` too. The round trip cannot see this (both parses
+drop it), so `test/test_fmt.ml` "@invariant keeps @[remote]" checks the parsed field; it fails
+on the old parser. No syntax changed, so the tree-sitter grammar is unaffected.

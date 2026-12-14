@@ -284,6 +284,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`@[remote]` on an actor that also has an `@invariant` is kept.** Written after
+  `@invariant(...)`, the `@[remote]` attribute was dropped by the parser, so the actor got no
+  remote dispatch.
 - **`march fmt` keeps everything in an actor declaration.** It printed only `state`, `init`,
   handlers and `on_stop`, so it refused (or, before the round-trip check, silently deleted) a
   `supervise` block, `mailbox N policy`, `@invariant`, `@compat`, `@[remote]` and

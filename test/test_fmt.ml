@@ -1035,6 +1035,8 @@ let actor_shapes = [
   "mod X do\n  @compat(forward)\n  @[remote]\n  @[stdlib_internal]\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n";
   "actor invariant",
   "mod X do\n  @invariant(n >= 0)\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n";
+  "actor invariant with remote",
+  "mod X do\n  @invariant(n >= 0)\n  @[remote]\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n";
   "actor invariant with compat and internal",
   "mod X do\n  @invariant(n >= 0)\n  @compat(any)\n  @[stdlib_internal]\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n";
   "actor supervise",
@@ -1042,6 +1044,25 @@ let actor_shapes = [
   "actor supervise backoff, init args, every modifier",
   "mod X do\n  actor Sup do\n    state { w : Pid(W), v : Pid(V), u : Pid(U) }\n\n    init(k : Int) do\n      { w: spawn(W, k), v: spawn(V), u: spawn(U) }\n    end\n\n    supervise do\n      strategy one_for_all\n      max_restarts 5 within 10\n      backoff base 50 cap 1000 jitter 0%\n      W w(k, 2) restart temporary shutdown brutal\n      V v shutdown infinity\n      U u\n    end\n\n    on Ping() do\n      state\n    end\n  end\nend\n";
 ]
+
+(** The round trip compares two parses, so a field the PARSER drops passes it
+    on both sides.  `@invariant(...)` followed by `@[remote]` lost `remote`
+    in the parser; pin the parsed field itself. *)
+let test_actor_invariant_keeps_remote () =
+  let src = "mod X do\n  @invariant(n >= 0)\n  @[remote]\n  actor A do\n    state { n : Int }\n\n    init do\n      { n: 0 }\n    end\n  end\nend\n" in
+  let remote =
+    List.exists (function
+        | March_ast.Ast.DActor (_, _, a, _) -> a.March_ast.Ast.actor_remote && a.actor_invariant <> None
+        | March_ast.Ast.DMod (_, _, ds, _) ->
+          List.exists (function
+              | March_ast.Ast.DActor (_, _, a, _) ->
+                a.March_ast.Ast.actor_remote && a.actor_invariant <> None
+              | _ -> false) ds
+        | _ -> false)
+      (parse_module src).March_ast.Ast.mod_decls in
+  Alcotest.(check bool) "@invariant + @[remote] keeps remote" true remote;
+  Alcotest.(check bool) "and the formatter prints it" true
+    (contains_substring (fmt src) "@[remote]")
 
 let roundtrip_cases shapes =
   List.map (fun (label, src) ->
@@ -1089,7 +1110,9 @@ let () =
     "issue 1174 shapes", roundtrip_cases issue_1174_shapes;
     "issue 1175 shapes", roundtrip_cases issue_1175_shapes;
     "round-trip sweep shapes", roundtrip_cases sweep_shapes;
-    "actor round-trip", roundtrip_cases actor_shapes;
+    "actor round-trip", roundtrip_cases actor_shapes
+      @ [ Alcotest.test_case "@invariant keeps @[remote]" `Quick
+            test_actor_invariant_keeps_remote ];
     "round-trip safety", [
       test_case "semantic parens kept" `Quick test_semantic_parens_kept;
       test_case "checked format accepts and refuses" `Quick test_checked_format_accepts_and_refuses;
