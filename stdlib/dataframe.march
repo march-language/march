@@ -337,9 +337,28 @@ mod DataFrame do
   Three-way comparison used for sorting and ColExpr comparisons: -1, 0 or
   1. `NullVal` sorts before every other value. Int and Float compare
   numerically with each other; strings compare lexicographically; `false`
-  sorts before `true`. Any other mixed-type pair (e.g. Int vs String)
-  returns 1 in both directions, so it is not a consistent order.
+  sorts before `true`. Any other mixed-type pair is ordered by kind:
+  Null, then Bool, then numbers (Int and Float), then String. So the
+  result is a total order and `compare_values(a, b)` is always
+  `-compare_values(b, a)`.
   """
+  -- Mixed-kind order for compare_values: Null < Bool < number < String.
+  pfn value_kind_rank(v : Value) : Int do
+    match v do
+    NullVal -> 0
+    BoolVal(_) -> 1
+    IntVal(_) -> 2
+    FloatVal(_) -> 2
+    StrVal(_) -> 3
+    end
+  end
+
+  pfn kind_compare(a : Value, b : Value) : Int do
+    let ra = value_kind_rank(a)
+    let rb = value_kind_rank(b)
+    if ra < rb do -1 else if ra > rb do 1 else 0 end end
+  end
+
   fn compare_values(a : Value, b : Value) : Int do
     match a do
     NullVal -> do
@@ -356,8 +375,7 @@ mod DataFrame do
         let fx = int_to_float(x)
         if fx < y do -1 else if fx > y do 1 else 0 end end
       end
-      NullVal -> 1
-      _ -> 1
+      _ -> kind_compare(a, b)
       end
       end
     FloatVal(x) -> do
@@ -368,24 +386,21 @@ mod DataFrame do
         let fy = int_to_float(y)
         if x < fy do -1 else if x > fy do 1 else 0 end end
       end
-      NullVal -> 1
-      _ -> 1
+      _ -> kind_compare(a, b)
       end
       end
     StrVal(x) -> do
       match b do
       StrVal(y) ->
         if x < y do -1 else if x > y do 1 else 0 end end
-      NullVal -> 1
-      _ -> 1
+      _ -> kind_compare(a, b)
       end
       end
     BoolVal(x) -> do
       match b do
       BoolVal(y) ->
         if x == y do 0 else if !x do -1 else 1 end end
-      NullVal -> 1
-      _ -> 1
+      _ -> kind_compare(a, b)
       end
       end
     end
@@ -669,11 +684,38 @@ mod DataFrame do
     end
   end
 
+  -- [pairs] in the order of [names]: as given when the names already match
+  -- in order (the usual case, and the only way to keep duplicate names
+  -- apart), otherwise looked up by name. The caller has checked the counts.
+  pfn align_row(fname : String, names : List(String), pairs : List((String, Value))) : Result(List((String, Value)), String) do
+    if names_in_order(names, pairs) do Ok(pairs)
+    else lookup_fields(fname, names, pairs, Nil) end
+  end
+
+  pfn names_in_order(names : List(String), pairs : List((String, Value))) : Bool do
+    match (names, pairs) do
+    (Nil, Nil) -> true
+    (Cons(n, ns), Cons((k, _), ps)) -> n == k && names_in_order(ns, ps)
+    _ -> false
+    end
+  end
+
+  pfn lookup_fields(fname : String, names : List(String), pairs : List((String, Value)), acc : List((String, Value))) : Result(List((String, Value)), String) do
+    match names do
+    Nil -> Ok(List.reverse(acc))
+    Cons(n, rest) ->
+      match List.find(pairs, fn p -> match p do (k, _) -> k == n end) do
+      None -> Err(fname ++ ": row has no field '" ++ n ++ "'")
+      Some(p) -> lookup_fields(fname, rest, pairs, Cons(p, acc))
+      end
+    end
+  end
+
   doc """
   Constructs a DataFrame from a list of `Row` values. Column names and
-  types come from the first row; later rows are matched to columns by
-  POSITION, not by name (their field names are ignored), and must have the
-  same number of fields (else `Err`).
+  types come from the first row. Later rows are matched to columns by field
+  name, so their fields may come in any order; a row with a different
+  number of fields, or without one of the column names, is an `Err`.
 
   Type inference is strict: if a column starts as Int, every later value
   must also be `IntVal` (no Int-to-Float promotion). `NullVal` is rejected
@@ -699,6 +741,8 @@ mod DataFrame do
     match rows do
     Nil -> Ok(DataFrame(Nil))
     Cons(Row(first_pairs), rest_rows) -> do
+      let col_names = List.map(first_pairs, fn pair ->
+        match pair do (name, _) -> name end)
       -- Initialize one builder per column from the first row
       let init_builders = List.map(first_pairs, fn pair ->
         match pair do
@@ -733,7 +777,10 @@ mod DataFrame do
               Err("from_rows: row has " ++ int_to_string(n_vals)
                   ++ " values but schema has " ++ int_to_string(n_cols) ++ " columns")
             else
-              let zipped = List.zip(builders, pairs)
+              match align_row("from_rows", col_names, pairs) do
+              Err(e) -> Err(e)
+              Ok(aligned) -> do
+              let zipped = List.zip(builders, aligned)
               let updated =
                 List.fold_left(zipped, Ok(Nil), fn (acc, pair) ->
                   match acc do
@@ -751,6 +798,8 @@ mod DataFrame do
               Err(e) -> Err(e)
               Ok(new_builders) -> process_rows(more, new_builders)
               end
+              end
+              end
             end
           end
           end
@@ -766,8 +815,8 @@ mod DataFrame do
   end
 
   doc """
-  Like `from_rows` (names from the first row, later rows matched by
-  position, `Err` on a field-count mismatch) but with widening type
+  Like `from_rows` (names from the first row, later rows matched by field
+  name, `Err` on a field-count mismatch or a missing name) but with widening type
   inference via `builder_push_widen`: mixed Int/Float columns become Float,
   anything mixed with a String becomes String. Nulls are preserved: a
   column with a null in any row becomes the nullable column of its type
@@ -807,15 +856,20 @@ mod DataFrame do
               Err("from_rows_widen: row has " ++ int_to_string(n_vals)
                   ++ " values but schema has " ++ int_to_string(n_cols))
             else
-              let new_builders = List.map(List.zip(builders, pairs), fn pair ->
+              match align_row("from_rows_widen", col_names, pairs) do
+              Err(e) -> Err(e)
+              Ok(aligned) -> do
+              let new_builders = List.map(List.zip(builders, aligned), fn pair ->
                 match pair do
                 (b, (_, val)) -> builder_push_widen(b, val)
                 end)
-              let new_masks = List.map(List.zip(masks, pairs), fn pair ->
+              let new_masks = List.map(List.zip(masks, aligned), fn pair ->
                 match pair do
                 (m, (_, val)) -> Cons(value_is_null(val), m)
                 end)
               process_rows(more, new_builders, new_masks)
+              end
+              end
             end
           end
           end
@@ -2291,8 +2345,7 @@ mod DataFrame do
   doc """
   Parse a JSON array of objects into a DataFrame, one row per object.
   Column names and order come from the first object; later objects are
-  matched by POSITION (key order), not by key, and must have the same
-  number of keys. Integral numbers become Int and others Float (widened
+  matched by key (in any order) and must have the same keys. Integral numbers become Int and others Float (widened
   per column), strings String, booleans Bool; nested arrays/objects are
   stored as their JSON text. JSON `null`s are kept as nulls (see
   `from_rows_widen`). `Err` on invalid JSON, a non-array top level or a
@@ -3784,8 +3837,8 @@ mod DataFrame do
     missing or non-numeric (including nullable) column.
   - `Lag(c, n, fill)` / `Lead(c, n, fill)`: the value `n` rows before /
     after, or `fill` past the edge; typed with widening inference, so a
-    `fill` of another type widens the column. O(rows^2). Panics if `n` is
-    negative and the shifted row falls outside the frame.
+    `fill` of another type widens the column. O(rows^2). A negative `n`
+    shifts the other way (`Lag(c, -1, f)` is `Lead(c, 1, f)`).
 
   ## Examples
 
@@ -3929,7 +3982,7 @@ mod DataFrame do
           if i >= n do List.reverse(acc)
           else
             let idx = i - lag_n
-            let v = if idx < 0 do fill_val else List.nth(vals, idx) end
+            let v = if idx < 0 || idx >= n do fill_val else List.nth(vals, idx) end
             build_lag(i + 1, Cons(v, acc))
           end
         end
@@ -3949,7 +4002,7 @@ mod DataFrame do
           if i >= n do List.reverse(acc)
           else
             let idx = i + lead_n
-            let v = if idx >= n do fill_val else List.nth(vals, idx) end
+            let v = if idx < 0 || idx >= n do fill_val else List.nth(vals, idx) end
             build_lead(i + 1, Cons(v, acc))
           end
         end

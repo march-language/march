@@ -1018,8 +1018,14 @@ that points at `/etc/passwd` is outside it, and so is a dangling link whose targ
 which is `/private/tmp`) admits what lies under its target. More than 40 links on one path
 is refused. A compiled program resolves each scope's own path once per thread and keeps
 the answer, so a scope names the directory its path reached when it was first used; the
-target is resolved on every check. The check and the operation are separate system calls, so a link swapped
-between them is not seen (`specs/todos/2026-12-02-ocap-path-scope-toctou.md`). Host scopes
+target is resolved on every check. In compiled code (native and `--jit`) a path scope also
+holds at the system call: the operation acts on the path the scope admitted, reached from the
+root without following any symbolic link, so a link swapped in after the check makes it fail
+with `PermissionDenied` instead of leading out of the scope. `File.delete`, `File.rename`,
+`Dir.rmdir` and `Dir.rm_rf` act on the directory entry itself: the directory holding it must be
+inside the scope, and a link there is removed, not what it points to. The interpreter and
+`--target js` still check and then open by name, so a link swapped between the two is not seen
+there yet (`specs/todos/2026-12-02-ocap-path-scope-toctou.md`). Host scopes
 compare the host (and port, and path prefix) a connection is opened to; name scopes the
 `Vault` or registry name.
 
@@ -1317,6 +1323,15 @@ impl is written, and the compiler charges it to that package: an app's empty
 the impl's own package's code. The methods of a `derive`d impl written in a granted package
 get no grant frame yet; they are pure today
 (`specs/todos/2026-11-22-grant-untagged-package-code.md`).
+
+**Your impl, called from a granted package's code.** When a granted package's generic code
+calls an interface method that resolves to an impl written outside the package (its
+`fn describe(x) do "<" ++ show(x) ++ ">" end` reaching your app's `impl Show(Probe)`), your
+impl runs under the package's grant, like everything else the package's code calls. It is
+not treated as a callback: a function value you hand the package runs with your authority,
+but an impl is chosen by type, not passed in, so it gets no authority of its own. An impl
+that does more than the grant admits is refused there, on every backend. To give it your
+authority, pass it to the package as a function value instead.
 
 **Transitive dependencies.** A package that a granted dependency calls directly runs under
 that dependency's grant while it is called from there, whether or not it has a grant of its

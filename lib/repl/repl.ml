@@ -541,6 +541,24 @@ let load_in_dependency_order (decls : 'd list) (load : 'd -> (unit -> unit) opti
   in
   pass decls
 
+(** Compile a function declared at the prompt with the JIT, shared by the
+    line and TUI loops. Returns the bound name. A [Failure] from the JIT is
+    NOT caught: the caller reports it as a jit error, and [tc_env] is left
+    unchanged, so a function that failed to compile is neither printed as
+    defined nor known to the typechecker. (The TUI loop used to swallow the
+    failure and print [val f = <fn>];
+    specs/progress/2026-11-23-repl-tui-fn-decl-swallows-jit-failure.md.) *)
+let jit_prompt_fn_decl jit ~source ~tc_env ~tc_ok ~new_tc d' =
+  let bind_name = match d' with
+    | March_ast.Ast.DFn (def, _) -> def.fn_name.txt
+    | _ -> invalid_arg "jit_prompt_fn_decl: not a fn declaration"
+  in
+  let m = wrap_decl_as_module d' in
+  March_jit.Repl_jit.run_decl ~source jit ~tc_env:!tc_env ~is_fn_decl:true ~bind_name m;
+  if tc_ok then
+    tc_env := { new_tc with March_typecheck.Typecheck.errors = March_errors.Errors.create () };
+  bind_name
+
 (** The text the REPL shows for a binding the JIT compiled: the bound name
     compiled as an expression, which reads the binding's slot and formats it
     as any result is.  Reading the slot, not re-running the right-hand side,
@@ -1062,7 +1080,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                    let e' = March_desugar.Desugar.desugar_expr e in
                    let input_ctx = March_errors.Errors.create () in
                    let input_tc  = { !tc_env with errors = input_ctx } in
-                   let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+                   let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
                    let ty_str    = March_typecheck.Typecheck.pp_ty
                      (March_typecheck.Typecheck.repr inferred) in
                    if March_errors.Errors.has_errors input_ctx then
@@ -1093,7 +1111,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                    let e' = March_desugar.Desugar.desugar_expr e in
                    let input_ctx = March_errors.Errors.create () in
                    let input_tc  = { !tc_env with errors = input_ctx } in
-                   let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+                   let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
                    let ty_str    = March_typecheck.Typecheck.pp_ty
                      (March_typecheck.Typecheck.repr inferred) in
                    if March_errors.Errors.has_errors input_ctx then
@@ -1210,15 +1228,8 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                       (match jit_ctx with
                       | Some jit when (not !actors_declared)
                                     && (match d' with March_ast.Ast.DFn _ -> true | _ -> false) ->
-                        let bind_name = match d' with
-                          | March_ast.Ast.DFn (def, _) -> def.fn_name.txt
-                          | _ -> assert false
-                        in
-                        let m = wrap_decl_as_module d' in
-                        March_jit.Repl_jit.run_decl ~source:src
-                          jit ~tc_env:!tc_env ~is_fn_decl:true ~bind_name m;
-                        if tc_ok then
-                          tc_env := { new_tc with errors = March_errors.Errors.create () };
+                        let bind_name =
+                          jit_prompt_fn_decl jit ~source:src ~tc_env ~tc_ok ~new_tc d' in
                         if not scroll_mode then Printf.printf "val %s = <fn>\n%!" bind_name
                       | Some jit when (not !actors_declared)
                                     && (match d' with
@@ -1331,7 +1342,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                  let e' = March_desugar.Desugar.desugar_expr e in
                  let input_ctx = March_errors.Errors.create () in
                  let input_tc  = { !tc_env with errors = input_ctx } in
-                 let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+                 let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
                  let ty_str    = March_typecheck.Typecheck.pp_ty
                    (March_typecheck.Typecheck.repr inferred) in
                  let tc_ok = not (March_errors.Errors.has_errors input_ctx) in
@@ -1836,16 +1847,8 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
            (match jit_ctx with
            | Some jit when (not !actors_declared)
                         && (match d' with March_ast.Ast.DFn _ -> true | _ -> false) ->
-             let bind_name = match d' with
-               | March_ast.Ast.DFn (def, _) -> def.fn_name.txt
-               | _ -> assert false
-             in
-             let m = wrap_decl_as_module d' in
-             (try March_jit.Repl_jit.run_decl ~source:src
-                    jit ~tc_env:!tc_env ~is_fn_decl:true ~bind_name m
-              with Failure _ -> ());
-             if tc_ok then
-               tc_env := { new_tc with errors = March_errors.Errors.create () };
+             let bind_name =
+               jit_prompt_fn_decl jit ~source:src ~tc_env ~tc_ok ~new_tc d' in
              add_line Notty.A.empty (Printf.sprintf "val %s = <fn>" bind_name)
            | Some jit when (not !actors_declared)
                         && (match d' with
@@ -1950,7 +1953,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
       let e' = March_desugar.Desugar.desugar_expr e in
       let input_ctx = March_errors.Errors.create () in
       let input_tc  = { !tc_env with errors = input_ctx } in
-      let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+      let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
       let ty_str    = March_typecheck.Typecheck.pp_ty
         (March_typecheck.Typecheck.repr inferred) in
       let tc_ok = not (March_errors.Errors.has_errors input_ctx) in
@@ -2384,7 +2387,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
               let e' = March_desugar.Desugar.desugar_expr e in
               let input_ctx = March_errors.Errors.create () in
               let input_tc  = { !tc_env with errors = input_ctx } in
-              let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+              let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
               let ty_str    = March_typecheck.Typecheck.pp_ty
                 (March_typecheck.Typecheck.repr inferred) in
               if March_errors.Errors.has_errors input_ctx then
@@ -2459,7 +2462,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
               let e' = March_desugar.Desugar.desugar_expr e in
               let input_ctx = March_errors.Errors.create () in
               let input_tc  = { !tc_env with errors = input_ctx } in
-              let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+              let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
               let ty_str    = March_typecheck.Typecheck.pp_ty
                 (March_typecheck.Typecheck.repr inferred) in
               if March_errors.Errors.has_errors input_ctx then

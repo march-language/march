@@ -2342,8 +2342,9 @@ let relocate_literal_mismatch env ~mark ~reason (e : Ast.expr) sp (expected : ty
            match diff_mismatch_message env ~provided:pty ~required:pexp with
            | Some (h, note) -> (h, notes @ [ note ])
            | None ->
-             (Printf.sprintf "expected %s but got %s."
-                (format_ty_for_error pexp) (format_ty_for_error pty),
+             (qualify_if_alike pexp pty (fun () ->
+                  Printf.sprintf "expected %s but got %s."
+                    (format_ty_for_error pexp) (format_ty_for_error pty)),
               notes @ List.filter (fun h -> not (List.mem h notes))
                         (common_mismatch_hint pty pexp)) in
          let d' = { d with Err.span = psp; message; notes = path_note :: notes; labels } in
@@ -3445,7 +3446,12 @@ let rec infer_expr env (e : Ast.expr) : ty =
              match split_qualified name.txt with
              | Some (q, member) when not (String.contains member '.') ->
                let prefix = q ^ "." in
-               not (StrMap.mem q env.types)
+               (* The module being checked is not registered yet: a sibling
+                  `let` named `Cst.inc` from inside `Cst` (module-level `let
+                  inc2 = compose(inc, inc)`) is not a misspelled module. *)
+               let cur = env.current_module in
+               not (cur = q || String.ends_with ~suffix:("." ^ q) cur)
+               && not (StrMap.mem q env.types)
                && not (StrMap.mem q env.records)
                && not (StrMap.mem q env.ty_aliases)
                && not (StrMap.mem q env.local_mods)
@@ -8026,6 +8032,19 @@ let discharge_constraints env span =
                 (pp_ty ty)))
     ) !(env.pending_constraints);
   env.pending_constraints := []
+
+(** Type one REPL expression and check the interface constraints it left
+    pending ([x == y] needs [Eq] of the operand type), so a missing impl is
+    reported on this input. [infer_expr] alone only queues them, and the
+    queue is shared by every later input: the interpreter REPL used to report
+    the error on the NEXT input (which then failed), and the native REPL
+    never reported it. A constraint still on a type variable stays
+    unchecked, as at a top-level [let]. *)
+let infer_repl_expr env (e : Ast.expr) : ty =
+  env.pending_constraints := [];
+  let t = infer_expr env e in
+  discharge_constraints env (span_of_expr e);
+  t
 
 (** Structural equality after repr — works for concrete types; may give
     false-positive wrong-type hints when two distinct unresolved TVars
@@ -13915,6 +13934,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
       | None -> ());
      fun short ->
        Typecheck_builtins.is_base_type_short_name short || Hashtbl.mem seeded short in
+   Hashtbl.reset record_home_defs;
    Typecheck_nominal.compute ~is_stdlib:Typecheck_builtins.span_is_stdlib ~base
      ~user_only:(seed_env <> None) m);
   (* Type-variable letters in messages are assigned on first print from a

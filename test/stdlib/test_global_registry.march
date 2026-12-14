@@ -156,7 +156,7 @@ mod TestGlobalRegistry do
 
     test "unregister_own refuses another holder's binding" do
       let r = GlobalRegistry.register_at(GlobalRegistry.empty(), "ap", "n2", 1, 5, clk("n2", 1))
-      assert (GlobalRegistry.unregister_own(r, "ap", "n1", 1, 7, clk("n1", 1)) == None)
+      assert (Option.is_none(GlobalRegistry.unregister_own(r, "ap", "n1", 1, 7, clk("n1", 1))))
     end
 
     test "unregister_own tombstones our own binding" do

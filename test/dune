@@ -11,7 +11,7 @@
 (library
  (name march_test_compiler)
  (wrapped false)
- (modules test_compiler test_deprecated test_stdlib_only test_link_deps test_static_link test_hcr_stdlib_actors test_check_cas_cap_strict test_repl_cache test_tcenv_cli_cache test_cap_strip test_cap_symbols test_cap_ops test_cap_check_coverage test_cap_markers test_cap_package test_cap_scope test_host_scope test_cap_net_scope test_cap_fn_bounds test_cap_ceiling test_cap_mode_parity test_cap_unforgeable test_cap_dict test_endpoints test_cap_attrib_agreement test_cap_sandbox_profile test_cap_sandbox_runtime test_hcr_closure_codegen test_ctxesc test_prog_argv test_compile_ll_race test_post_tir_cache test_cas_report_bypass test_cas_b7 test_alloc_contract test_portable test_builtin_borrow_classification test_builtin_compiled_lowering test_topology_flag test_march_query test_shell_ident test_shell_line test_shell_triple test_lib_path_unit)
+ (modules test_compiler test_deprecated test_stdlib_only test_link_deps test_static_link test_hcr_stdlib_actors test_check_cas_cap_strict test_repl_cache test_tcenv_cli_cache test_cap_strip test_cap_symbols test_cap_ops test_cap_check_coverage test_cap_markers test_cap_package test_cap_scope test_host_scope test_cap_net_scope test_cap_fn_bounds test_cap_ceiling test_cap_mode_parity test_cap_unforgeable test_cap_dict test_endpoints test_cap_attrib_agreement test_cap_sandbox_profile test_cap_sandbox_runtime test_hcr_closure_codegen test_hcr_hash_stability test_ctxesc test_prog_argv test_compile_ll_race test_post_tir_cache test_cas_report_bypass test_cas_b7 test_alloc_contract test_portable test_builtin_borrow_classification test_builtin_compiled_lowering test_topology_flag test_march_query test_shell_ident test_shell_line test_shell_triple test_lib_path_unit)
  (libraries march_test_helpers march_lexer march_parser march_ast march_desugar march_typecheck march_refinecheck march_errors march_effects march_eval march_tir march_repl march_debug march_scheduler march_cas march_caps march_format march_ctxesc march_modules march_resolver march_forge march_lint march_jit yojson alcotest str unix threads.posix))
 
 (library
@@ -1017,6 +1017,52 @@
  (alias   runtest)
  (deps    (file test_cap_lattice_runner))
  (action  (run ./test_cap_lattice_runner)))
+
+;; ── A path scope holds at the system call (ocap path-scope TOCTOU) ─────
+;; The File/Dir wrappers check a path, then a raw builtin opens it by name; a
+;; symbolic link swapped in between must not take the operation out of the
+;; scope. This harness installs a path-scoped launch layer, points a link
+;; inside the scope, retargets it outside (the race, played deterministically)
+;; and calls every raw path builtin: each must fail and touch nothing outside.
+;; Controls: unscoped, the link is still followed; a link inside the scope and
+;; a scope written through a link still work. Links the JIT runtime set (the
+;; `jit` column of runtime/sources.list): the builtins, march_authority.c's
+;; pin hook and march_file_beneath.c.
+(rule
+ (targets test_path_scope_race_runner)
+ (deps    test_path_scope_race.c
+          ../runtime/march_runtime.c ../runtime/march_scheduler.c ../runtime/march_reclaim.c
+          ../runtime/march_extras.c ../runtime/march_handle.c ../runtime/march_file_beneath.c
+          ../runtime/march_ctx_escape.c ../runtime/march_ffi.c
+          ../runtime/march_remote_registry.c ../runtime/march_monitor_registry.c
+          ../runtime/march_observe.c ../runtime/march_observe_snapshot.c
+          ../runtime/march_observe_debug.c ../runtime/march_sig.c ../runtime/march_authority.c
+          ../runtime/base64.c ../runtime/sha1.c ../runtime/march_dispatch.c
+          ../runtime/march_trace.c ../runtime/march_reload.c ../runtime/tweetnacl.c
+          ../runtime/march_nacl.c ../runtime/pqc.c ../runtime/march_pqc.c ../runtime/march_gc.c
+          ../runtime/march_heap.c ../runtime/march_message.c
+          (glob_files ../runtime/*.h))
+ (action  (run %{cc}
+               -std=gnu11 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -I../runtime
+               -o %{targets}
+               test_path_scope_race.c
+               ../runtime/march_runtime.c ../runtime/march_scheduler.c
+               ../runtime/march_reclaim.c ../runtime/march_extras.c ../runtime/march_handle.c
+               ../runtime/march_file_beneath.c ../runtime/march_ctx_escape.c
+               ../runtime/march_ffi.c ../runtime/march_remote_registry.c
+               ../runtime/march_monitor_registry.c ../runtime/march_observe.c
+               ../runtime/march_observe_snapshot.c ../runtime/march_observe_debug.c
+               ../runtime/march_sig.c ../runtime/march_authority.c ../runtime/base64.c
+               ../runtime/sha1.c ../runtime/march_dispatch.c ../runtime/march_trace.c
+               ../runtime/march_reload.c ../runtime/tweetnacl.c ../runtime/march_nacl.c
+               ../runtime/pqc.c ../runtime/march_pqc.c ../runtime/march_gc.c
+               ../runtime/march_heap.c ../runtime/march_message.c
+               -lpthread -lz -lm -ldl)))
+
+(rule
+ (alias   runtest)
+ (deps    (file test_path_scope_race_runner))
+ (action  (run ./test_path_scope_race_runner)))
 
 ; ── BLAKE3 cross-implementation agreement (Phase5C-C.2) ───────────────────
 ; The compiler's cap_root (Phase5C-A) is BLAKE3 via March_cas.Blake3 (OCaml
@@ -16708,6 +16754,17 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest) (action (diff native/js_byte_view_cache.expected js_byte_view_cache.out)))
+
+; js_dom_unlisten — Js.Dom.unlisten removes the listener Js.Dom.listen added
+; (the runtime must hand removeEventListener the same wrapper function).
+(rule
+ (targets js_dom_unlisten.out)
+ (deps march_dom.mjs (file native/js_dom_unlisten.mjs))
+ (action (with-stdout-to js_dom_unlisten.out (run node native/js_dom_unlisten.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_dom_unlisten.expected js_dom_unlisten.out)))
 
 ; js_int_check — without --js-int-check, a product beyond 2^53 prints the rounded double (release output unchanged).
 (rule

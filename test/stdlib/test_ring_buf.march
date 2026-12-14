@@ -6,8 +6,13 @@ mod TestRingBuf do
   -- specs/plans/2026-09-25-send-data-race-freedom-plan.md. The compiled twin
   -- is test/native/ring_buf_ops.march; the two backends must agree.
 
+  -- Recursion, not List.fold_left: fold_left's accumulator is not marked
+  -- linear, so it cannot carry a RingBuf.
   pfn push_all(rb : RingBuf(Int), xs : List(Int)) : RingBuf(Int) do
-    List.fold_left(xs, rb, fn (acc, x) -> RingBuf.push(acc, x))
+    match xs do
+    Nil -> rb
+    Cons(x, rest) -> push_all(RingBuf.push(rb, x), rest)
+    end
   end
 
   describe "make / cap / is_empty" do
@@ -241,7 +246,7 @@ mod TestRingBuf do
   describe "ownership" do
 
     test "a buffer threaded through a fold never shares" do
-      let rb = List.fold_left([1, 2, 3, 4, 5], RingBuf.make(3), fn (acc, x) -> RingBuf.push(acc, x))
+      let rb = push_all(RingBuf.make(3), [1, 2, 3, 4, 5])
       assert (RingBuf.to_list(rb) == Cons(3, Cons(4, Cons(5, Nil))))
     end
 

@@ -1247,7 +1247,7 @@ let builtin_type_keys : (string, unit) Hashtbl.t = Hashtbl.create 64
      declaration may own): a user's `App.Socket` that is not a nominal
      identity names no type at all, rather than the handle box. *)
 let canon_type_name env name arity =
-  if Typecheck_nominal.is_identity name then name else
+  if Typecheck_nominal.is_identity name || Typecheck_nominal.is_record_identity name then name else
   if Hashtbl.mem builtin_type_keys name then name else
   match String.rindex_opt name '.' with
   | Some i ->

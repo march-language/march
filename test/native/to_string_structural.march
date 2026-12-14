@@ -9,6 +9,11 @@
 -- laid out sorted, and the interpreter prints a record in the order its
 -- literal was written, so the literals below are written sorted.
 --
+-- A RECURSIVE record reaches the call site unrolled one level, the recursion
+-- cut by a type variable, so it matched no declared row and its inner record
+-- printed as `#<tag:0>` (`{ kids: [#<tag:0>], v: 1. }`); it now matches the
+-- declaration (specs/progress/2026-11-07-native-to-string-recursive-record-tag.md).
+--
 -- Run interpreted AND compiled against the SAME .expected.
 mod Main do
   needs IO.Console
@@ -19,6 +24,8 @@ mod Main do
   type T = T((Int, String))
   type U = U((Bool, Float, Meters, MaybeName, ()))
   type Box(a) = Box(a)
+  type Node = { kids : List(Node), v : Float }
+  type Chain = { n : Int, next : Option(Chain) }
 
   fn main() : Unit needs IO.Console do
     -- undeclared records, top level
@@ -33,6 +40,9 @@ mod Main do
     println(to_string(Box(((1, 2), { a: true }))))
     -- a record in a field
     println(to_string(Box({ a: Meters(1) })))
+    -- recursive records
+    println(to_string({ kids: [{ kids: [], v: 2.0 }], v: 1.0 }))
+    println(to_string({ n: 1, next: Some({ n: 2, next: Some({ n: 3, next: None }) }) }))
     -- interpolation, inspect, ~H
     let r = { x: Box(Meters(1)), y: [true] }
     println("r=${r}")

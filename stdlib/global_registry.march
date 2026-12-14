@@ -37,6 +37,7 @@ mod GlobalRegistry do
   -- the merge order.
   type Entry = { node_id : String, pid : Int, clock : VectorClock, present : Bool, creation : Int,
                  registrant : String, retired_at : Int }
+  derive Eq for Entry
 
   -- name -> Entry.
   type Names = Names(Map(String, Entry))

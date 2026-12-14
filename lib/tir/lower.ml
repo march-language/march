@@ -1707,9 +1707,19 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
           let is_main = fn.fn_name = "main" ||
             (String.length fn.fn_name > 5 &&
              String.sub fn.fn_name (String.length fn.fn_name - 5) 5 = ".main") in
-          let needed = List.filter (fun (v, _) ->
-              is_main || fn_body_uses v.Tir.v_name fn.fn_body
-            ) lets in
+          (* Closed over the initialisers: a let the body names pulls in
+             every earlier let its initialiser names, transitively.  Walked
+             from the last let back, so each initialiser is seen before the
+             lets it may mention; declaration order is kept.  Before
+             (2026-12-13), `let label = String.join(names, ",")` was folded
+             into a function using only `label` without `names`. *)
+          let needed =
+            List.fold_left (fun acc ((v, _) as l) ->
+                if is_main
+                   || fn_body_uses v.Tir.v_name fn.fn_body
+                   || List.exists (fun (_, rhs) -> fn_body_uses v.Tir.v_name rhs) acc
+                then l :: acc else acc)
+              [] (List.rev lets) in
           match needed with
           | [] -> fn
           | _ ->

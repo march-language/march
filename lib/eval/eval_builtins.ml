@@ -1656,8 +1656,30 @@ let base_env : env =
   ; ("string_split", VBuiltin ("string_split", function
         | [VString s; VString sep] ->
           let parts =
-            if sep = "" then
-              List.init (String.length s) (fun i -> String.make 1 s.[i])
+            if sep = "" then begin
+              (* One string per UTF-8 code point; an invalid byte is its own
+                 piece.  The same rule as march_utf8_piece_len
+                 (runtime/march_runtime.c). *)
+              let n = String.length s in
+              let piece_len i =
+                let b = Char.code s.[i] in
+                let want =
+                  if b < 0x80 then 1
+                  else if b >= 0xC2 && b <= 0xDF then 2
+                  else if b >= 0xE0 && b <= 0xEF then 3
+                  else if b >= 0xF0 && b <= 0xF4 then 4 else 1 in
+                if i + want > n then 1
+                else
+                  let rec cont k =
+                    k >= want || (Char.code s.[i + k] land 0xC0 = 0x80 && cont (k + 1)) in
+                  if cont 1 then want else 1
+              in
+              let rec go i acc =
+                if i >= n then List.rev acc
+                else let k = piece_len i in go (i + k) (String.sub s i k :: acc)
+              in
+              go 0 []
+            end
             else begin
               let ls = String.length s and lsep = String.length sep in
               let result = ref [] and start = ref 0 in
@@ -4160,8 +4182,30 @@ let base_env : env =
   ; ("String.split", VBuiltin ("String.split", function
         | [VString s; VString sep] ->
           let parts =
-            if sep = "" then
-              List.init (String.length s) (fun i -> String.make 1 s.[i])
+            if sep = "" then begin
+              (* One string per UTF-8 code point; an invalid byte is its own
+                 piece.  The same rule as march_utf8_piece_len
+                 (runtime/march_runtime.c). *)
+              let n = String.length s in
+              let piece_len i =
+                let b = Char.code s.[i] in
+                let want =
+                  if b < 0x80 then 1
+                  else if b >= 0xC2 && b <= 0xDF then 2
+                  else if b >= 0xE0 && b <= 0xEF then 3
+                  else if b >= 0xF0 && b <= 0xF4 then 4 else 1 in
+                if i + want > n then 1
+                else
+                  let rec cont k =
+                    k >= want || (Char.code s.[i + k] land 0xC0 = 0x80 && cont (k + 1)) in
+                  if cont 1 then want else 1
+              in
+              let rec go i acc =
+                if i >= n then List.rev acc
+                else let k = piece_len i in go (i + k) (String.sub s i k :: acc)
+              in
+              go 0 []
+            end
             else begin
               let ls = String.length s and lsep = String.length sep in
               let result = ref [] and start = ref 0 in
