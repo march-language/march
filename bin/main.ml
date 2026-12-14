@@ -4205,7 +4205,12 @@ let compile filename =
           @ (match !protocol_baseline_tag with Some t -> ["pbase:" ^ t] | None -> [])
           @ Schema_migration.baseline_cas_tag ()
           @ List.map (fun (p, l) -> "pexpand:" ^ p ^ ":" ^ l)
-              (List.sort compare !March_desugar.Desugar_endpoints.expand_labels) in
+              (List.sort compare !March_desugar.Desugar_endpoints.expand_labels)
+          (* --disable-pass: a pass can decide a --check verdict (a capability
+             ceiling, a no_alloc contract), so a clean run with every pass on
+             must not answer a run with one off.  The compile key folds the
+             same tag in [codegen_cas_tags]. *)
+          @ (match March_tir.Pass_switch.cas_tag () with Some t -> [t] | None -> []) in
         let ch = March_cas.Cas.compilation_hash src_hash ~target:"check" ~flags in
         (match March_cas.Cas.lookup_artifact store ch with
          | Some _ -> exit 0

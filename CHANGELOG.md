@@ -345,6 +345,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march --check --disable-pass P` runs the check.** A clean `--check` of a file used to
+  answer a later `--check --disable-pass P` of the same file from the cache, so the second
+  run printed nothing and ran nothing. The disabled passes are now part of the `--check`
+  cache key, as they already were for `--compile`.
 - **`SwimDriver.dispatch` sends full-member gossip.** It sent a `Gossip` as the old tag-3
   frame, which drops the member's creation. The receiver rebuilt it at creation 0, so a
   Suspect or Dead about a restarted node was ignored. `dispatch` now writes the same
