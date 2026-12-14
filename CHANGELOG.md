@@ -345,6 +345,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- `march caps` counts capabilities a package reaches through stdlib wrappers: a helper that calls `Socket.connect` now reports `IO.NetConnect`. It used to under-report the record `forge audit` reads.
 - `MARCH_STRING_STATS=1` now counts string frees in compiled programs. It reported `frees 0`, so `peak_live_bytes` was really the total ever allocated (39.8 MB for `bench/string_split_fold`, now 0.8 MB).
 - A call of a standard-library-internal function now says where to go instead: `@[stdlib_internal("use the handle API in `Socket`")]` adds that hint to the "is internal to the standard library" error. The socket, HTTP server and cluster internals carry one.
 - **`scripts/affected.sh` maps the dispatch and hot-reload C tests.** A change to

@@ -33,3 +33,16 @@ closures charge a call of a gated row's entry point (`File.read`, `System.now_ms
 `march caps` sees them again (test/test_cap_package.ml uses `File.read`). Still open: the
 other wrappers, e.g. `Socket.connect` (an ungated phase-2 open) or any stdlib function
 that is not a `Cap_ops` entry point.
+
+
+## Fixed (2026-12-14)
+
+`march caps` unioned each own function's body builtins. It now also adds
+`Typecheck.fn_stdlib_mediated_caps`: the caps reached through the stdlib functions the
+function references, following stdlib-only edges. That walk is the one the `--check`
+stdlib-mediated ceiling already used (`stdlib_reach_fns`, factored out of
+`check_stdlib_mediated_ceiling`), so the two cannot disagree. It follows only real
+references: a package calling `List.map` and `String.split` still reports `[]`.
+
+Test: test_cap_package "stdlib wrapper caps are counted" (Socket.connect ->
+IO.NetConnect; a pure package -> `{"caps":[]}`).

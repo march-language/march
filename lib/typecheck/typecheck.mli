@@ -415,6 +415,11 @@ val declared_cap_scopes : env -> (string * string option) list
 val declared_net_scopes :
   env -> entry_module:string -> (string * March_caps.Host_scope.decl list) list
 val fn_own_capability_closures : env -> (string * string list) list
+
+(** Caps a function reaches through the stdlib functions it references
+    (`Socket.connect` charges [IO.NetConnect]), not counting its own body's
+    builtins.  `march caps` unions this with [fn_own_capability_closures]. *)
+val fn_stdlib_mediated_caps : env -> string -> string list
 val fn_transitive_capability_closures : env -> (string * string list) list
 val subst_svar : string -> session_ty -> session_ty -> session_ty
 val dual_session_ty : session_ty -> session_ty

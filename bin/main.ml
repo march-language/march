@@ -8227,9 +8227,15 @@ let run_check_cmd ?(emit_caps = false) files =
         | None -> Hashtbl.mem own_mods qname
         | Some i -> Hashtbl.mem own_mods (String.sub qname 0 i)
       in
+      (* A function's own builtins, plus what it reaches through the stdlib
+         functions it calls (`Socket.connect`, `File.read`): a package
+         reaches the network through the stdlib wrapper just as surely as
+         through the builtin, and this record feeds `forge audit`, where
+         under-reporting is the dangerous direction. *)
+      let mediated = March_typecheck.Typecheck.fn_stdlib_mediated_caps env in
       let caps =
         List.concat_map
-          (fun (qname, cs) -> if belongs qname then cs else [])
+          (fun (qname, cs) -> if belongs qname then cs @ mediated qname else [])
           (March_typecheck.Typecheck.fn_own_capability_closures env)
         |> List.sort_uniq String.compare
         |> March_caps.Cap_lattice.normalize

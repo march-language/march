@@ -13344,23 +13344,21 @@ let dump_cap_rows (env : env) : unit =
    `--compile` accepts.  It deliberately does NOT reproduce Cap_attrib's
    fail-closed [Unattributed] arm (indirect-call caps), which over-reports on
    closure-heavy code; `--compile` remains the complete check. *)
-let check_stdlib_mediated_ceiling (env : env) (errors : Err.ctx)
-    ~(entry_name : string) ~(entry_needs : string list)
-    ~(module_spans : (string * Ast.span) list) : unit =
-  (* [IO.Foreign]/[.Blocking] are emitted from the PRESENCE of an extern
-     block, not an attributed call site — Check 5 already errors on an
-     undeclared extern cap, and the `--compile` ceiling excludes them too. *)
-  let is_foreign_cap c = c = "IO.Foreign" || c = "IO.Foreign.Blocking" in
+(* [stdlib_reach_fns env] = [(is_stdlib, refs, stdlib_reach)] for one env.
+   [stdlib_reach q] is the caps reachable from a STDLIB function [q] through
+   stdlib-only edges — its own body builtins plus those of the stdlib helpers
+   it calls.  It stops at the first non-stdlib name (a user callee owns its
+   own caps; an indirect callback is not a static edge).  Memoized;
+   cycle-guarded.  Shared by the `--check` ceiling below and `march caps`
+   ([fn_stdlib_mediated_caps]), so the two cannot disagree on what a call
+   into the stdlib reaches. *)
+let stdlib_reach_fns (env : env) =
   let is_stdlib q = Hashtbl.mem env.stdlib_fns q in
   let body_caps q = Option.value ~default:[] (Hashtbl.find_opt env.body_cap_closures q) in
   let refs q =
     Option.value ~default:[] (Hashtbl.find_opt env.fn_refs q)
     |> List.filter_map (March_caps.Cap_rows.resolve_ref ~scopes:env.fn_scopes env.fn_refs q)
   in
-  (* Caps reachable from a STDLIB function through stdlib-only edges — its own
-     body builtins plus those of the stdlib helpers it calls.  Stops at the
-     first non-stdlib name (a user callee owns its own caps; an indirect
-     callback is not a static edge).  Memoized; cycle-guarded. *)
   let reach_memo : (string, string list) Hashtbl.t = Hashtbl.create 64 in
   let in_progress : (string, unit) Hashtbl.t = Hashtbl.create 16 in
   let rec stdlib_reach q =
@@ -13381,6 +13379,29 @@ let check_stdlib_mediated_ceiling (env : env) (errors : Err.ctx)
         r
       end
   in
+  (is_stdlib, refs, stdlib_reach)
+
+(* [fn_stdlib_mediated_caps env] maps a (user) function's capability key to
+   the caps it reaches through the stdlib functions it references: a call of
+   `Socket.connect` charges `IO.NetConnect` though the function calls no
+   capability builtin itself.  The function's OWN body caps are not included
+   (they are in [fn_own_capability_closures]).  `march caps` unions both. *)
+let fn_stdlib_mediated_caps (env : env) : string -> string list =
+  let (is_stdlib, refs, stdlib_reach) = stdlib_reach_fns env in
+  fun q ->
+    List.fold_left
+      (fun acc r -> if is_stdlib r then stdlib_reach r @ acc else acc)
+      [] (refs q)
+    |> March_caps.Cap_lattice.normalize
+
+let check_stdlib_mediated_ceiling (env : env) (errors : Err.ctx)
+    ~(entry_name : string) ~(entry_needs : string list)
+    ~(module_spans : (string * Ast.span) list) : unit =
+  (* [IO.Foreign]/[.Blocking] are emitted from the PRESENCE of an extern
+     block, not an attributed call site — Check 5 already errors on an
+     undeclared extern cap, and the `--compile` ceiling excludes them too. *)
+  let is_foreign_cap c = c = "IO.Foreign" || c = "IO.Foreign.Blocking" in
+  let (is_stdlib, refs, stdlib_reach) = stdlib_reach_fns env in
   (* Owner module of a qualified function name: its last-dot prefix, or the
      entry module for a bare name (the entry module's own functions are
      unprefixed, matching TIR's entry unwrap). *)
