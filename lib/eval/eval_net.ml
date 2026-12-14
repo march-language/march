@@ -209,26 +209,23 @@ let split_path_info path =
   |> List.filter (fun s -> s <> "")
   |> march_string_list
 
-(** Read exactly one HTTP header line (up to CRLF) from a Unix socket.
-    Returns the line without the trailing CR/LF. Raises End_of_file on close. *)
-let http_recv_line sock =
+(** Read one line up to LF, returning it without the LF but with any CR
+    before it (so a caller can tell CRLF from a bare LF). *)
+let http_recv_line_raw sock =
   let buf = Buffer.create 128 in
   let one = Bytes.create 1 in
   let stop = ref false in
   while not !stop do
     let n = Unix.recv sock one 0 1 [] in
-    if n = 0 then (stop := true)
+    if n = 0 then stop := true
     else begin
       let c = Bytes.get one 0 in
       if c = '\n' then stop := true
+      else if Buffer.length buf > 65536 then stop := true
       else Buffer.add_char buf c
     end
   done;
-  let s = Buffer.contents buf in
-  (* Strip trailing CR if present *)
-  if String.length s > 0 && s.[String.length s - 1] = '\r'
-  then String.sub s 0 (String.length s - 1)
-  else s
+  Buffer.contents buf
 
 (** Read exactly [n] bytes from a socket into a string. *)
 let http_recv_exactly sock n =
@@ -242,14 +239,110 @@ let http_recv_exactly sock n =
   done;
   Bytes.sub_string buf 0 !off
 
-(** Parse "Name: Value" header lines into an OCaml association list. *)
-let parse_header_line line =
-  match String.index_opt line ':' with
-  | None -> None
-  | Some i ->
-    let name  = String.sub line 0 i in
-    let value = String.trim (String.sub line (i + 1) (String.length line - i - 1)) in
-    Some (name, value)
+(* ── HTTP/1.1 request validation (RFC 9112) ──────────────────────────
+   The same rules as the compiled server's parser
+   (runtime/march_http_parse_simd.c); test/test_http1_rfc9112.ml holds
+   both servers to them. *)
+
+(** tchar (RFC 9110 §5.6.2): the characters of a field name or a method. *)
+let http_is_tchar = function
+  | 'a'..'z' | 'A'..'Z' | '0'..'9'
+  | '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_'
+  | '`' | '|' | '~' -> true
+  | _ -> false
+
+let http_name_ok s = s <> "" && String.for_all http_is_tchar s
+
+(** A field value (RFC 9110 §5.5): no control characters but HTAB, no DEL.
+    This is what keeps a bare CR or LF out of a value. *)
+let http_value_ok s =
+  String.for_all (fun c -> let k = Char.code c in (k >= 0x20 || c = '\t') && k <> 0x7f) s
+
+(** Trim only SP and HTAB (OWS), not the other whitespace String.trim drops. *)
+let http_trim_ows s =
+  let n = String.length s in
+  let i = ref 0 and j = ref n in
+  while !i < n && (s.[!i] = ' ' || s.[!i] = '\t') do incr i done;
+  while !j > !i && (s.[!j - 1] = ' ' || s.[!j - 1] = '\t') do decr j done;
+  String.sub s !i (!j - !i)
+
+(** Why a request is refused: 400 Bad Request, or 501 Not Implemented for a
+    Transfer-Encoding (this server reads bodies by Content-Length only). *)
+type http_reject = Http_bad_request | Http_not_implemented
+
+let http_reject_response = function
+  | Http_bad_request ->
+    "HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Request"
+  | Http_not_implemented ->
+    "HTTP/1.1 501 Not Implemented\r\nContent-Length: 15\r\nConnection: close\r\n\r\nNot Implemented"
+
+(** Validate a request head: its request line and header lines, each
+    already split at CRLF with the CRLF removed (a line that still holds a
+    CR or LF is refused as a control character).  Returns the method, the
+    target, the headers and the body length, or why it is refused. *)
+let http_validate_head (req_line : string) (header_lines : string list)
+  : (string * string * (string * string) list * int, http_reject) result =
+  let ( let* ) = Result.bind in
+  let bad = Error Http_bad_request in
+  (* §3: method SP request-target SP HTTP-version, exactly. *)
+  let* (meth, target, minor) =
+    match String.split_on_char ' ' req_line with
+    | [ m; t; v ] ->
+      let target_ok = t <> "" && String.for_all (fun c ->
+          let k = Char.code c in k > 0x20 && k <> 0x7f) t in
+      if not (http_name_ok m) || not target_ok then bad
+      else if v = "HTTP/1.1" then Ok (m, t, 1)
+      else if v = "HTTP/1.0" then Ok (m, t, 0)
+      else bad
+    | _ -> bad
+  in
+  (* §5.1: field-name ":" OWS field-value OWS; the name is a token, with no
+     whitespace before the colon (which also refuses obs-fold, §5.2). *)
+  let rec fields acc = function
+    | [] -> Ok (List.rev acc)
+    | line :: rest ->
+      (match String.index_opt line ':' with
+       | None -> bad
+       | Some i ->
+         let name = String.sub line 0 i in
+         let value = http_trim_ows (String.sub line (i + 1) (String.length line - i - 1)) in
+         if http_name_ok name && http_value_ok value
+         then fields ((name, value) :: acc) rest
+         else bad)
+  in
+  let* headers = fields [] header_lines in
+  let named n = List.filter (fun (k, _) -> String.lowercase_ascii k = n) headers in
+  let hosts = List.length (named "host") in
+  let cls = List.map snd (named "content-length") in
+  let has_te = named "transfer-encoding" <> [] in
+  (* §3.2: an HTTP/1.1 request carries exactly one Host. *)
+  if (minor = 1 && hosts <> 1) || hosts > 1 then bad
+  (* §6.1/§6.3: Transfer-Encoding beside Content-Length, or on HTTP/1.0, is
+     refused; any other transfer coding is not one this server decodes. *)
+  else if has_te then
+    (if cls <> [] || minor = 0 then bad else Error Http_not_implemented)
+  else
+    (* §6.3: Content-Length is 1*DIGIT, the same value every time. *)
+    let digits v = v <> "" && String.length v <= 18
+                   && String.for_all (fun c -> c >= '0' && c <= '9') v in
+    match cls with
+    | [] -> Ok (meth, target, headers, 0)
+    | v :: more ->
+      if digits v && List.for_all (String.equal v) more
+      then Ok (meth, target, headers, int_of_string v)
+      else bad
+
+(** Split [s] into lines at CRLF.  A bare CR or LF stays inside its line,
+    where [http_validate_head] refuses it. *)
+let http_split_crlf (s : string) : string list =
+  let n = String.length s in
+  let rec go start i acc =
+    if i + 1 >= n then List.rev (String.sub s start (n - start) :: acc)
+    else if s.[i] = '\r' && s.[i + 1] = '\n'
+    then go (i + 2) (i + 2) (String.sub s start (i - start) :: acc)
+    else go start (i + 1) acc
+  in
+  go 0 0 []
 
 (** A request's Socket (HttpServer.Conn field 0): a TCP_BORROWED box over
     [sock], which the server owns; closing the box never closes the fd.
@@ -320,7 +413,12 @@ let http_reason_phrase = function
 let rec march_headers_to_string = function
   | VCon ("Nil", []) -> ""
   | VCon ("Cons", [VCon ("Header", [VString n; VString v]); rest]) ->
-    n ^ ": " ^ v ^ "\r\n" ^ march_headers_to_string rest
+    (* A header whose name is not a token or whose value holds a control
+       character (CR or LF above all) is dropped: written out, it would end
+       its line early.  Same rule as march_response_add_header. *)
+    if http_name_ok n && http_value_ok v
+    then n ^ ": " ^ v ^ "\r\n" ^ march_headers_to_string rest
+    else march_headers_to_string rest
   | _ -> ""
 
 (* ── Cooperative blocking for WebSocket-owned sockets ───────────────── *)
@@ -729,40 +827,39 @@ let ws_send_frame (sock : Unix.file_descr) (frame : value) : unit =
     [pipeline_fn] is a March value (VClosure or VBuiltin) of type Conn → Conn. *)
 let handle_http_connection (sock : Unix.file_descr) (pipeline_fn : value) : unit =
   try
-    (* 1. Read the request line *)
-    let req_line = http_recv_line sock in
-    if req_line = "" then ()
-    else begin
-      let (meth, full_path) =
-        match String.split_on_char ' ' req_line with
-        | m :: fp :: _ -> (m, fp)
-        | _ -> ("GET", "/")
+    (* 1. Read the request head, line by line.  [http_recv_line] ends a
+       line at LF; a line that did not end in CRLF had a bare LF, which is
+       refused (it is how a header gets smuggled past a proxy). *)
+    let crlf_line () =
+      let l = http_recv_line_raw sock in
+      let n = String.length l in
+      if n > 0 && l.[n - 1] = '\r' then Some (String.sub l 0 (n - 1)) else None
+    in
+    (* RFC 9112 §2.2: ignore a few empty lines before the request line. *)
+    let rec request_line tries =
+      match crlf_line () with
+      | Some "" when tries > 0 -> request_line (tries - 1)
+      | r -> r
+    in
+    match request_line 4 with
+    | None | Some "" -> ()   (* closed before a request, or a bare LF *)
+    | Some req_line ->
+      let rec header_lines acc count =
+        if count > 100 then None
+        else match crlf_line () with
+          | None -> None
+          | Some "" -> Some (List.rev acc)
+          | Some l -> header_lines (l :: acc) (count + 1)
       in
-      (* 2. Read header lines until a blank line *)
-      let headers_raw = ref [] in
-      let stop = ref false in
-      while not !stop do
-        let line = http_recv_line sock in
-        if line = "" then stop := true
-        else
-          (match parse_header_line line with
-           | Some pair -> headers_raw := pair :: !headers_raw
-           | None -> ())
-      done;
-      let headers_raw = List.rev !headers_raw in
-      (* 3. Read body if Content-Length present (case-insensitive) *)
-      let content_length =
-        match List.find_opt
-                (fun (n, _) -> String.lowercase_ascii n = "content-length")
-                headers_raw
-        with
-        | Some (_, s) -> int_of_string_opt (String.trim s)
-        | None        -> None
+      let head = match header_lines [] 0 with
+        | None -> Error Http_bad_request
+        | Some lines -> http_validate_head req_line lines
       in
-      let body = match content_length with
-        | Some n when n > 0 -> http_recv_exactly sock n
-        | _ -> ""
-      in
+      match head with
+      | Error why -> tcp_send_all sock (http_reject_response why)
+      | Ok (meth, full_path, headers_raw, content_length) ->
+      let body =
+        if content_length > 0 then http_recv_exactly sock content_length else "" in
       (* 4. Build the Conn value *)
       let conn_sock = conn_socket sock in
       let conn_val = build_conn_value
@@ -810,14 +907,13 @@ let handle_http_connection (sock : Unix.file_descr) (pipeline_fn : value) : unit
          let reason     = http_reason_phrase effective_status in
          let header_str = march_headers_to_string resp_headers in
          let response   =
-           Printf.sprintf "HTTP/1.1 %d %s\r\n%sContent-Length: %d\r\n\r\n%s"
+           Printf.sprintf "HTTP/1.1 %d %s\r\n%sContent-Length: %d\r\nConnection: close\r\n\r\n%s"
              effective_status reason
              header_str
              (String.length resp_body)
              resp_body
          in
          tcp_send_all sock response)
-    end
   with
   | Eval_error msg ->
     (* Application-level runtime error — log it so it's visible in the server output. *)
@@ -887,49 +983,52 @@ let http_find_header_end (raw : string) : int option =
   | Some _ as r -> r
   | None -> go_lf 0
 
-(** Parse the accumulated header block (everything up to but not including
-    the blank-line terminator) into (method, full_path, headers_raw). *)
-let http_parse_request_head (head_block : string) : string * string * (string * string) list =
-  let lines = String.split_on_char '\n' head_block in
-  let lines = List.map (fun l ->
-      if String.length l > 0 && l.[String.length l - 1] = '\r'
-      then String.sub l 0 (String.length l - 1) else l)
-      lines
+(** Offset of the first [needle] in [hay], if any. *)
+let find_substring (hay : string) (needle : string) : int option =
+  let n = String.length hay and m = String.length needle in
+  let rec go i =
+    if i + m > n then None
+    else if String.sub hay i m = needle then Some i
+    else go (i + 1)
   in
-  match lines with
-  | [] -> ("GET", "/", [])
-  | req_line :: header_lines ->
-    let (meth, full_path) =
-      match String.split_on_char ' ' req_line with
-      | m :: fp :: _ -> (m, fp)
-      | _ -> ("GET", "/")
-    in
-    let headers_raw = List.filter_map parse_header_line header_lines in
-    (meth, full_path, headers_raw)
+  go 0
+
+(** What the bytes read so far hold. *)
+type http_parse_state =
+  | Http_incomplete
+  | Http_request of string * string * (string * string) list * string
+      (** method, target, headers, body *)
+  | Http_refused of http_reject
 
 (** Given the bytes read so far, determine whether a complete HTTP request
-    (headers + body, per Content-Length) is present. Returns
-    Some (meth, full_path, headers_raw, body) once complete. *)
-let http_try_parse_request (raw : string) :
-  (string * string * (string * string) list * string) option =
-  match http_find_header_end raw with
-  | None -> None
-  | Some header_end ->
-    let head_block = String.sub raw 0 header_end in
-    let (meth, full_path, headers_raw) = http_parse_request_head head_block in
-    let content_length =
-      match List.find_opt
-              (fun (n, _) -> String.lowercase_ascii n = "content-length")
-              headers_raw
-      with
-      | Some (_, s) -> (match int_of_string_opt (String.trim s) with
-          | Some n when n >= 0 -> n
-          | _ -> 0)
-      | None -> 0
-    in
-    let available_body = String.length raw - header_end in
-    if available_body < content_length then None  (* body not fully arrived yet *)
-    else Some (meth, full_path, headers_raw, String.sub raw header_end content_length)
+    (headers + body, per Content-Length) is present, or one that must be
+    refused (RFC 9112; see [http_validate_head]). *)
+let http_try_parse_request (raw : string) : http_parse_state =
+  (* RFC 9112 §2.2: skip a few empty lines before the request line. *)
+  let rec skip i n =
+    if n > 0 && i + 1 < String.length raw && raw.[i] = '\r' && raw.[i + 1] = '\n'
+    then skip (i + 2) (n - 1) else i in
+  let start = skip 0 4 in
+  let raw = if start = 0 then raw else String.sub raw start (String.length raw - start) in
+  match find_substring raw "\r\n\r\n" with
+  | None ->
+    (* A bare LF in the head never reaches CRLFCRLF; refuse it as soon as
+       the head would have ended at one, instead of waiting for a timeout. *)
+    (match http_find_header_end raw with
+     | Some _ -> Http_refused Http_bad_request
+     | None -> Http_incomplete)
+  | Some i ->
+    let header_end = i + 4 in
+    (match http_split_crlf (String.sub raw 0 i) with
+     | [] -> Http_refused Http_bad_request
+     | req_line :: header_lines ->
+       (match http_validate_head req_line header_lines with
+        | Error why -> Http_refused why
+        | Ok (meth, full_path, headers_raw, content_length) ->
+          let available_body = String.length raw - header_end in
+          if available_body < content_length then Http_incomplete
+          else Http_request (meth, full_path, headers_raw,
+                             String.sub raw header_end content_length)))
 
 (** What the event loop should do with a connection once its request has
     been run through the pipeline. *)
@@ -990,7 +1089,7 @@ let http_run_pipeline_and_respond
     let reason     = http_reason_phrase effective_status in
     let header_str = march_headers_to_string resp_headers in
     let response   =
-      Printf.sprintf "HTTP/1.1 %d %s\r\n%sContent-Length: %d\r\n\r\n%s"
+      Printf.sprintf "HTTP/1.1 %d %s\r\n%sContent-Length: %d\r\nConnection: close\r\n\r\n%s"
         effective_status reason
         header_str
         (String.length resp_body)
@@ -1078,8 +1177,12 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
     | `Read n ->
       Buffer.add_subbytes c.hc_in_buf chunk 0 n;
       (match http_try_parse_request (Buffer.contents c.hc_in_buf) with
-       | None -> ()  (* need more bytes; keep waiting on this socket *)
-       | Some (meth, full_path, headers_raw, body) ->
+       | Http_incomplete -> ()  (* need more bytes; keep waiting on this socket *)
+       | Http_refused why ->
+         c.hc_out_buf <- http_reject_response why;
+         c.hc_out_off <- 0;
+         c.hc_phase <- HCWriting
+       | Http_request (meth, full_path, headers_raw, body) ->
          (* Run the (in-memory, non-blocking) pipeline now. A WebSocket
             upgrade hands the socket to a cooperative fiber instead of
             queueing a response. *)

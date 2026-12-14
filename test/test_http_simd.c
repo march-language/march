@@ -250,11 +250,12 @@ static void test_header_whitespace(void) {
     const char *req_str =
         "GET / HTTP/1.1\r\n"
         "X-Custom:   hello world   \r\n"
+        "Host: x\r\n"
         "\r\n";
     march_http_request_t req;
     int r = march_http_parse_request_simd(req_str, strlen(req_str), &req);
     CHECK(r > 0);
-    CHECK(req.num_headers == 1);
+    CHECK(req.num_headers == 2);
     /* Leading whitespace trimmed */
     CHECK_STR_EQ(req.headers[0].value, req.headers[0].value_len,
                  "hello world");
@@ -263,7 +264,7 @@ static void test_header_whitespace(void) {
 /* 16. Large request with many headers */
 static void test_many_headers(void) {
     char buf[4096];
-    int pos = snprintf(buf, sizeof(buf), "GET / HTTP/1.1\r\n");
+    int pos = snprintf(buf, sizeof(buf), "GET / HTTP/1.1\r\nHost: x\r\n");
 
     for (int i = 0; i < 20; i++) {
         pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos,
@@ -274,7 +275,7 @@ static void test_many_headers(void) {
     march_http_request_t req;
     int r = march_http_parse_request_simd(buf, (size_t)pos, &req);
     CHECK(r > 0);
-    CHECK(req.num_headers == 20);
+    CHECK(req.num_headers == 21);
 }
 
 /* 17. SIMD availability report (informational, always passes) */

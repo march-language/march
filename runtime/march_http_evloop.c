@@ -781,6 +781,22 @@ static void reject_too_large(int evfd, conn_state_t *c) {
     close_conn(evfd, c);
 }
 
+/* The request at the front of rbuf failed to parse: answer 400 (or 501 for
+ * an unsupported Transfer-Encoding), best effort like reject_too_large, and
+ * close.  Nothing after it can be trusted to start a request. */
+static void reject_bad_request(int evfd, conn_state_t *c, int parse_result) {
+    size_t      len  = 0;
+    const char *resp = march_http_reject_response(parse_result, &len);
+    if (c->tls) {
+        struct iovec v = { (void *)resp, len };
+        if (march_tls_write_iov(c, &v, 1) == 0) (void)march_tls_flush(c, NULL);
+    } else {
+        (void)send(c->fd, resp, len, 0);
+        shutdown(c->fd, SHUT_WR);
+    }
+    close_conn(evfd, c);
+}
+
 /* Drop the first [k] bytes of c->rbuf (requests already served). */
 static void rbuf_consume(conn_state_t *c, size_t k) {
     if (k >= c->rbuf_len) { c->rbuf_len = 0; return; }
@@ -1250,7 +1266,8 @@ static void serve_buffered(int evfd, conn_state_t *c, int got_bytes) {
         int n = march_http_parse_pipelined(c->rbuf, c->rbuf_len,
                                             reqs, EVLOOP_PIPELINE_BATCH,
                                             &consumed);
-        if (n <= 0) break;
+        if (n < 0) { reject_bad_request(evfd, c, n); return; }
+        if (n == 0) break;
 
         evloop_job_t  local;
         evloop_job_t *j = &local;

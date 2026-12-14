@@ -1451,6 +1451,13 @@ void *march_http_serialize_response(int64_t status, void *headers, void *body) {
         /* Header = Header(name, value), tag=0, fields at 16/24 */
         march_string *hname = *(march_string **)((char *)hdr + 16);
         march_string *hval  = *(march_string **)((char *)hdr + 24);
+        /* Drop a header that would break its line (see
+         * march_response_add_header). */
+        if (!march_http_field_ok(hname->data, (size_t)hname->len,
+                                 hval->data, (size_t)hval->len)) {
+            cur = tail;
+            continue;
+        }
         APPEND_STR(hname->data, (size_t)hname->len);
         APPEND_CSTR(": ");
         APPEND_STR(hval->data, (size_t)hval->len);
@@ -1586,6 +1593,13 @@ int march_http_send_response(int fd, int64_t status, void *headers, void *body) 
         void *tail = *(void **)((char *)cur + 24);
         march_string *hname = *(march_string **)((char *)hdr + 16);
         march_string *hval  = *(march_string **)((char *)hdr + 24);
+        /* Drop a header that would break its line (see
+         * march_response_add_header). */
+        if (!march_http_field_ok(hname->data, (size_t)hname->len,
+                                 hval->data, (size_t)hval->len)) {
+            cur = tail;
+            continue;
+        }
 
         iov[i].iov_base = hname->data;       iov[i].iov_len = (size_t)hname->len; i++;
         iov[i].iov_base = (void *)COLON_SP;  iov[i].iov_len = 2;                  i++;
@@ -2408,6 +2422,15 @@ static void pconn_send_413(pconn_t *pc) {
     if (!pc->tls) shutdown(pc->fd, SHUT_WR);
 }
 
+/* Answer a request the parser refused with 400 (or 501), then stop. */
+static void pconn_send_reject(pconn_t *pc, int parse_result) {
+    size_t      len  = 0;
+    const char *resp = march_http_reject_response(parse_result, &len);
+    struct iovec v = { (void *)resp, len };
+    (void)pconn_writev(pc, &v, 1);
+    if (!pc->tls) shutdown(pc->fd, SHUT_WR);
+}
+
 /* Each connection worker: keep-alive loop with HTTP pipelining support.
  * Reads into a persistent buffer, parses up to PIPELINE_BATCH requests
  * per recv(), batches all response iovecs into a single writev() call,
@@ -2491,7 +2514,12 @@ static void *connection_thread(void *arg) {
             int n = march_http_parse_pipelined(buf, buf_len,
                                                 reqs, PIPELINE_BATCH,
                                                 &consumed);
-            if (n <= 0) break;  /* incomplete or empty — need more data */
+            if (n < 0) {        /* the request at the front is invalid */
+                pconn_send_reject(&pc, n);
+                running = 0;
+                break;
+            }
+            if (n == 0) break;  /* incomplete or empty — need more data */
 
             /* 2. Process all parsed requests, batching responses.
              *
@@ -4948,6 +4976,12 @@ void *march_http_serialize_request(void *method_ptr, void *host_ptr, void *path_
     for (void *cur = headers_ptr; cur && *(int32_t *)((char *)cur + 8) != 0;
          cur = *(void **)((char *)cur + 24)) {
         void *hdr = *(void **)((char *)cur + 16);
+        march_string *hn = *(march_string **)((char *)hdr + 16);
+        march_string *hv = *(march_string **)((char *)hdr + 24);
+        /* An outgoing request gets the same rule: a header that would
+         * break its line is dropped, not sent. */
+        if (!march_http_field_ok(hn->data, (size_t)hn->len, hv->data, (size_t)hv->len))
+            continue;
         REQ_APPEND_MS(*(march_string **)((char *)hdr + 16));
         REQ_APPEND_C(": ");
         REQ_APPEND_MS(*(march_string **)((char *)hdr + 24));
