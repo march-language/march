@@ -345,6 +345,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Yaml.parse` reads quoted mapping keys.** `Yaml.to_string` quotes a key such as `true`,
+  `12` or `a: b` (`"true": 1`), but `parse` read that line as a quoted string and dropped the
+  rest of the document. Quoted keys, single or double, now work in block mappings, including
+  as the first key of a sequence item.
 - **`Xml.parse` keeps a text run's leading whitespace.** It used to strip the leading
   whitespace of a text run and keep the trailing whitespace, so `<a>x <b>y</b> z</a>` lost the
   space before `z`. Text is now kept exactly. Whitespace-only text between tags is still
