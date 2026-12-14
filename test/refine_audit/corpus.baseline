@@ -722,6 +722,8 @@ native_seq_case_param_drop_leak_probe: coverage audit (user + stdlib): 395 enfor
 native_seq_case_param_drop_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_seq_constructor_leak_probe: coverage audit (user + stdlib): 395 enforced, 0 inert (warned), 0 unenforced
 native_seq_constructor_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_session_close_hold_released: coverage audit (user + stdlib): 395 enforced, 0 inert (warned), 0 unenforced
+native_session_close_hold_released: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_session_node_fan_loopback: coverage audit (user + stdlib): 395 enforced, 0 inert (warned), 0 unenforced
 native_session_node_fan_loopback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_session_party_released: coverage audit (user + stdlib): 395 enforced, 0 inert (warned), 0 unenforced
