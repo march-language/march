@@ -471,3 +471,60 @@ end
 |} in
         expect out ~line:30 ~callee:"pair" "proved";
         U.not_proved out ~line:35 ~callee:"pair_bad") ]
+
+(* A scalar return over a list `match` (todo
+   2026-10-18-refine-scalar-accumulator-recursion): the arm's pattern now
+   states `len` as well as `elts` (`Nil`: `len(xs) == 0`; `Cons(_, t)`:
+   `len(xs) == len(t) + 1`), so the self-call's induction hypothesis
+   `cnt(t) == len(t)` meets the goal.  `sum_nn`, the todo's first example,
+   already proved through the termination-certified hypothesis; it is pinned
+   here too.  [bad] must stay a violation. *)
+let acc_recursion =
+  [ gated "scalar self-call: `1 + cnt(t)` proves `_ == len(lst)`, an accumulator proves `len(lst) + acc`" (fun () ->
+        let out =
+          run
+            {|mod Acc do
+  fn sum_nn(xs : List({Int | _ >= 0}), acc : {Int | _ >= 0}) : {Int | _ >= 0} do
+    match xs do
+      Nil -> acc
+      Cons(h, t) -> sum_nn(t, acc + h)
+    end
+  end
+
+  fn cnt(lst : List(Int)) : {Int | _ == len(lst)} do
+    match lst do
+      Nil -> 0
+      Cons(_, t) -> 1 + cnt(t)
+    end
+  end
+
+  fn length_onto(lst : List(Int), acc : Int) : {Int | _ == len(lst) + acc} do
+    match lst do
+      Nil -> acc
+      Cons(_, t) -> length_onto(t, acc + 1)
+    end
+  end
+
+  fn bad(lst : List(Int)) : {Int | _ == len(lst)} do
+    match lst do
+      Nil -> 0
+      Cons(_, t) -> 2 + bad(t)
+    end
+  end
+
+  fn main() : Unit do
+    let _ = sum_nn(Nil, 0)
+    let _ = cnt(Nil)
+    let _ = length_onto(Nil, 0)
+    let _ = bad(Nil)
+    ()
+  end
+end
+|}
+        in
+        expect out ~line:2 ~callee:"sum_nn" "proved";
+        expect out ~line:9 ~callee:"cnt" "proved";
+        expect out ~line:16 ~callee:"length_onto" "proved";
+        expect out ~line:23 ~callee:"bad" "violated";
+        if not (U.has_code out "return_refinement_violated") then
+          Alcotest.failf "`bad` must be reported:\n%s" out) ]

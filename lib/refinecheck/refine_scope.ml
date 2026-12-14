@@ -1640,12 +1640,24 @@ let list_pattern_fact (scrut : A.expr) (pat : A.pattern) : A.expr option =
   let sp = { A.dummy_span with A.file = pattern_fact_file } in
   let v n = A.EVar { A.txt = n; A.span = sp } in
   let app f args = A.EApp (v f, args, sp) in
+  let lit n = A.ELit (A.LitInt n, sp) in
+  (* The arm's `len` too (2026-12-14): `Cons(_, t) -> 1 + cnt(t)` against
+     `_ == len(lst)` had the induction hypothesis `cnt(t) == len(t)` and
+     nothing linking `len(t)` to `len(lst)` (todo
+     2026-10-18-refine-scalar-accumulator-recursion). *)
+  let len_succ xs t = app "==" [ app "len" [ v xs ]; app "+" [ app "len" [ v t ]; lit 1 ] ] in
   match scrut, pat with
   | A.EVar { A.txt = xs; _ }, A.PatCon ({ A.txt = "Nil"; _ }, []) ->
-    Some (app "==" [ app "elts" [ v xs ]; v "empty" ])
+    Some (app "&&" [ app "==" [ app "elts" [ v xs ]; v "empty" ]; app "==" [ app "len" [ v xs ]; lit 0 ] ])
   | A.EVar { A.txt = xs; _ }, A.PatCon ({ A.txt = "Cons"; _ }, [ A.PatVar h; A.PatVar t ])
     when h.A.txt <> xs && t.A.txt <> xs ->
-    Some (app "==" [ app "elts" [ v xs ]; app "union" [ app "singleton" [ v h.A.txt ]; app "elts" [ v t.A.txt ] ] ])
+    Some
+      (app "&&"
+         [ app "==" [ app "elts" [ v xs ]; app "union" [ app "singleton" [ v h.A.txt ]; app "elts" [ v t.A.txt ] ] ];
+           len_succ xs t.A.txt ])
+  | A.EVar { A.txt = xs; _ }, A.PatCon ({ A.txt = "Cons"; _ }, [ A.PatWild _; A.PatVar t ])
+    when t.A.txt <> xs ->
+    Some (len_succ xs t.A.txt)
   | _ -> None
 
 (* =================================================================
