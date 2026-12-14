@@ -314,23 +314,48 @@ mod DateTime do
   doc """
   Format a DateTime as a string by replacing the specifiers
   `%Y` (4-digit year) and `%m %d %H %M %S` (2-digit, zero-padded).
-  Any other text, including `%%`, is copied through unchanged
-  (`%%` is not collapsed to `%`).
+  `%%` writes a literal `%`, so `%%Y` is the text `%Y`. Any other text,
+  including a `%` before another character, is copied through unchanged.
 
       march> DateTime.format(DateTime.from_timestamp(1700000000), "%Y-%m-%d %H:%M:%S")
       "2023-11-14 22:13:20"
       march> DateTime.format(DateTime(Date(2024, 1, 5), Time(9, 5, 0)), "%d/%m/%Y")
       "05/01/2024"
+      march> DateTime.format(DateTime(Date(2024, 1, 5), Time(9, 5, 0)), "100%% in %Y, not %%Y")
+      "100% in 2024, not %Y"
   """
   fn format(dt, fmt) do
     match dt do
     DateTime(Date(yr, mo, dy), Time(hr, mn, sc)) -> do
-      let s1 = string_replace_all(fmt, "%Y", pad_int(yr, 4))
-      let s2 = string_replace_all(s1, "%m", pad_int(mo, 2))
-      let s3 = string_replace_all(s2, "%d", pad_int(dy, 2))
-      let s4 = string_replace_all(s3, "%H", pad_int(hr, 2))
-      let s5 = string_replace_all(s4, "%M", pad_int(mn, 2))
-      string_replace_all(s5, "%S", pad_int(sc, 2))
+      -- One left-to-right scan. Replacing each specifier in its own pass
+      -- (as this did before) could not give `%%` a meaning: `%%Y` became
+      -- `%2024`, so the text `%Y` could not be written at all.
+      fn spec(after : String) : Option((String, Int)) do
+        if string_starts_with(after, "%") do Some(("%", 1))
+        else if string_starts_with(after, "Y") do Some((pad_int(yr, 4), 1))
+        else if string_starts_with(after, "m") do Some((pad_int(mo, 2), 1))
+        else if string_starts_with(after, "d") do Some((pad_int(dy, 2), 1))
+        else if string_starts_with(after, "H") do Some((pad_int(hr, 2), 1))
+        else if string_starts_with(after, "M") do Some((pad_int(mn, 2), 1))
+        else if string_starts_with(after, "S") do Some((pad_int(sc, 2), 1))
+        else None end end end end end end end
+      end
+      fn go(rest : String, acc : String) : String do
+        match string_index_of(rest, "%") do
+        None -> acc ++ rest
+        Some(j) -> do
+          let len = string_byte_length(rest)
+          let pre = string_slice(rest, 0, j)
+          let after = string_slice(rest, j + 1, len - j - 1)
+          match spec(after) do
+          Some((text, used)) ->
+            go(string_slice(after, used, string_byte_length(after) - used), acc ++ pre ++ text)
+          None -> go(after, acc ++ pre ++ "%")
+          end
+        end
+        end
+      end
+      go(fmt, "")
     end
     end
   end

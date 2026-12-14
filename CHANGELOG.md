@@ -345,6 +345,8 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`DateTime.format` reads `%%` as a literal `%`.** `%%` used to be copied through as
+  `%%`, and `%%Y` became `%2024`, so the text `%Y` could not be written at all.
 - **`Http.parse_url` refuses every negative port.** Only `:-1` was refused with
   `InvalidPort`; `:-5` came back as a request with port -5. Ports above 65535 are still not
   range-checked, as documented.
