@@ -345,6 +345,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`march --check-json` reports allocation-contract errors.** A `cap no_alloc` or
+  `@[no_alloc]` violation, which `--check` rejects, was missing from `--check-json`, so
+  `forge fix` and editors saw the program as clean. `--check-json` now prints those diagnostics.
 - **`march --check --disable-pass P` runs the check.** A clean `--check` of a file used to
   answer a later `--check --disable-pass P` of the same file from the cache, so the second
   run printed nothing and ran nothing. The disabled passes are now part of the `--check`

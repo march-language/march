@@ -4988,43 +4988,6 @@ let compile filename =
         | March_driver.Cap_static.Diag d -> Some d
         | March_driver.Cap_static.Bare _ -> None) (Lazy.force cap_findings) in
   let cap_rejected () = cap_findings_rejected (Lazy.force cap_findings) in
-  if !check_json then begin
-    (* The TIR-side capability checks too, on a front-end-clean program, so
-       `forge fix` and the editor see what --check rejects.  A finding with
-       no span has no JSON form: it goes to stderr as --check prints it. *)
-    let cap =
-      if has_user_errors || has_resolve_errors || has_desugar_errors then []
-      else begin
-        List.iter (function
-            | March_driver.Cap_static.Bare text -> prerr_string text
-            | March_driver.Cap_static.Diag _ -> ()) (Lazy.force cap_findings);
-        cap_diags ()
-      end in
-    (* The resolver's errors (an unresolved import, a dependency-grants
-       module conflict) were printed to stderr above; tooling sees them too. *)
-    let resolve_diags = List.map March_resolver.Resolver.diagnostic_of_error resolve_errors in
-    let all = resolve_diags @ diags @ cap in
-    let shown = match !check_json_files with
-      | [] -> Fix_verify.verify ~file:filename ~src ~verifiable:is_user_file all
-      | files -> Fix_verify.verify_files ~entry:filename ~files ~verifiable:is_user_file all in
-    List.iter (fun (d : March_errors.Errors.diagnostic) ->
-      if is_user_file d then
-        print_string (March_errors.Errors.render_diagnostic_json d ^ "\n")
-    ) shown;
-    (* A listed file this program did not load (not under the entry's
-       directory or MARCH_LIB_PATH) gets the single-file run it would have
-       had on its own. *)
-    (match !check_json_files with
-     | [] -> ()
-     | files ->
-       let loaded = List.map Fix_verify.realpath (filename :: user_files) in
-       List.iter (fun f ->
-           if not (List.mem (Fix_verify.realpath f) loaded) then
-             List.iter (fun l -> print_string (l ^ "\n"))
-               (Fix_verify.single_file_lines ~files f))
-         files);
-    exit 0
-  end;
   let frontend_rejected =
     has_user_errors || has_resolve_errors
     || has_desugar_errors
@@ -5048,6 +5011,46 @@ let compile filename =
     List.exists (fun (d : March_errors.Errors.diagnostic) ->
         d.severity = March_errors.Errors.Error) (Lazy.force contract_diags)
   in
+  if !check_json then begin
+    (* The TIR-side capability checks and the allocation contracts too, on
+       a front-end-clean program, so `forge fix` and the editor see what
+       --check rejects.  The contracts used to be left out: this exit came
+       before [contract_diags] was ever forced.  A capability finding with
+       no span has no JSON form: it goes to stderr as --check prints it. *)
+    let cap =
+      if has_user_errors || has_resolve_errors || has_desugar_errors then []
+      else begin
+        List.iter (function
+            | March_driver.Cap_static.Bare text -> prerr_string text
+            | March_driver.Cap_static.Diag _ -> ()) (Lazy.force cap_findings);
+        cap_diags ()
+      end in
+    (* The resolver's errors (an unresolved import, a dependency-grants
+       module conflict) were printed to stderr above; tooling sees them too. *)
+    let resolve_diags = List.map March_resolver.Resolver.diagnostic_of_error resolve_errors in
+    let contract = if frontend_rejected then [] else Lazy.force contract_diags in
+    let all = resolve_diags @ diags @ contract @ cap in
+    let shown = match !check_json_files with
+      | [] -> Fix_verify.verify ~file:filename ~src ~verifiable:is_user_file all
+      | files -> Fix_verify.verify_files ~entry:filename ~files ~verifiable:is_user_file all in
+    List.iter (fun (d : March_errors.Errors.diagnostic) ->
+      if is_user_file d then
+        print_string (March_errors.Errors.render_diagnostic_json d ^ "\n")
+    ) shown;
+    (* A listed file this program did not load (not under the entry's
+       directory or MARCH_LIB_PATH) gets the single-file run it would have
+       had on its own. *)
+    (match !check_json_files with
+     | [] -> ()
+     | files ->
+       let loaded = List.map Fix_verify.realpath (filename :: user_files) in
+       List.iter (fun f ->
+           if not (List.mem (Fix_verify.realpath f) loaded) then
+             List.iter (fun l -> print_string (l ^ "\n"))
+               (Fix_verify.single_file_lines ~files f))
+         files);
+    exit 0
+  end;
   (* --topology, after typechecking: each pool's derived caps and initiated
      roles (D22), and a written `caps` enforced against what the pool's hook
      and roles reach. Skipped when the program did not typecheck: the rows
