@@ -1430,4 +1430,114 @@ void *march_cap_rt_check_slow(void *kind, void *target, int64_t r) {
     return march_cap_rt_check_layers(kind, target, cur);
 }
 
+/* ── Pinned paths: a path scope holds at the system call ──────────────────
+ *
+ * Authority.check(kind, path) resolves the path and admits it; the stdlib's
+ * File/Dir wrapper then calls a raw builtin that opens the path BY NAME, in a
+ * second system call.  A symbolic link swapped in between (by another
+ * process, or another green thread) would take that open out of the scope.
+ * So each raw path builtin in march_runtime.c asks this hook first:
+ *
+ *   NULL, *refused == 0  no layer in force limits [kind] to paths, or a
+ *                        mock layer is in force: act on [path] as given
+ *                        (unscoped programs change in nothing);
+ *   a malloc'd path      the real path to act on: absolute, with no symbolic
+ *                        link in it.  The builtin reaches it by a walk that
+ *                        refuses every link (march_pin_parent), so a link
+ *                        swapped in after this answer fails the operation
+ *                        instead of escaping;
+ *   NULL, *refused == 1  the real path is outside the scopes now: a link
+ *                        changed since Authority.check admitted it.
+ *
+ * [entry] 0: the real path of [path], its last component followed (read,
+ * write, open, stat: what open(2) reaches).  1: the real path of its
+ * directory plus its last component as written (delete, rename, rmdir act
+ * on the directory entry, so deleting a link removes the link, as it does
+ * unscoped).  Either way the answer is re-checked against every layer in
+ * force; for an entry that is stricter than Authority.check (which follows
+ * the last link), and right: the entry itself must be in the scope.
+ * specs/progress/2026-12-13-ocap-path-scope-toctou-compiled.md. */
+extern char *(*march_auth_pin_hook)(const char *kind, const char *path, int entry, int *refused);
+
+/* A layer whose scopes admit [ch]'s kind with no path limit (Any). */
+static int layer_unscoped(void *scopes, const chain_t *ch) {
+    for (void *l = scopes; v_is_cons(l); l = V_FLD(l, 1)) {
+        void *s = V_FLD(l, 0);
+        if (chain_mem(ch, sv_m(V_FLD(s, 0))) && V_TAG(V_FLD(s, 1)) == 0) return 1;
+    }
+    return 0;
+}
+
+/* arg_admits on a path that is already real: no second canon, which would
+ * follow an entry's last component. */
+static int admits_real(arena *ar, void *scopes, const chain_t *ch, sv kind, sv real) {
+    for (void *l = scopes; v_is_cons(l); l = V_FLD(l, 1)) {
+        void *s = V_FLD(l, 0);
+        if (!chain_mem(ch, sv_m(V_FLD(s, 0)))) continue;
+        void *arg = V_FLD(s, 1);
+        int t = V_TAG(arg);
+        int ok = (t == 1 || t == 5) ? path_kind(kind) && any_within(ar, V_FLD(arg, 0), real)
+                                    : arg_admits(ar, arg, kind, real, sv_z("/"));
+        if (ok) return 1;
+    }
+    return 0;
+}
+
+static char *pin_path(const char *kind, const char *path, int entry, int *refused) {
+    *refused = 0;
+    void *cur = *march_sched_auth_slot();
+    if (cur == NULL) cur = atomic_load_explicit(&march_cap_launch, memory_order_acquire);
+    if (cur == NULL) return NULL;
+    arena ar; ar_init(&ar);
+    sv k = sv_z(kind);
+    chain_t ch;
+    kind_chain(k, &ch);
+    int scoped = 0;
+    for (void *l = cur; v_is_cons(l); l = V_FLD(l, 1)) {
+        void *limit = V_FLD(V_FLD(l, 0), 0);
+        /* ByMock (test builds): the mock decides; leave the path alone. */
+        if (IS_HEAP_PTR(limit) && V_TAG(limit) == 5) { ar_free(&ar); return NULL; }
+        if (!layer_unscoped(V_FLD(V_FLD(l, 0), 2), &ch)) scoped = 1;
+    }
+    if (!scoped) { ar_free(&ar); return NULL; }
+    sv t = sv_z(path);
+    sv abs = normalize(&ar, resolve(&ar, sv_abs(t) ? sv_z("/") : cwd_of(&ar), t));
+    sv real;
+    int64_t cut = entry ? sv_rfind(abs, '/') : -1;
+    if (cut >= 0 && abs.n > 1) {
+        sv dir = canon(&ar, cut == 0 ? sv_z("/") : sv_sub(abs, 0, cut));
+        sv leaf = sv_from(abs, cut + 1);
+        if (dir.n == 0) real = dir;   /* a link loop: no scope admits it */
+        else {
+            sbuf b = { 0 };
+            sb_add(&b, dir);
+            if (!(dir.n == 1 && dir.p[0] == '/')) sb_addc(&b, '/');
+            sb_add(&b, leaf);
+            real = sb_keep(&ar, &b);
+        }
+    } else {
+        real = canon(&ar, abs);
+    }
+    char *out = NULL;
+    if (real.n > 0) {
+        int ok = 1;
+        for (void *l = cur; v_is_cons(l) && ok; l = V_FLD(l, 1))
+            if (!admits_real(&ar, V_FLD(V_FLD(l, 0), 2), &ch, k, real)) ok = 0;
+        if (ok && (out = (char *)malloc((size_t)real.n + 1)) != NULL) {
+            memcpy(out, real.p, (size_t)real.n);
+            out[real.n] = '\0';
+        }
+    }
+    if (out == NULL) *refused = 1;
+    ar_free(&ar);
+    return out;
+}
+
+/* Installed when this file is linked, which every program that can be under
+ * a scope is (Authority.check's slow path lives here); a runtime linked
+ * without it has no layers to pin against. */
+__attribute__((constructor)) static void install_pin_hook(void) {
+    march_auth_pin_hook = pin_path;
+}
+
 #pragma clang attribute pop
