@@ -151,7 +151,8 @@ type server_ctx = {
   read_log        : unit -> string;   (* the server's stdout+stderr so far *)
 }
 
-let with_compiled_server ?(extra_env = [||]) ?ready_port ~variant ~slug ~evloop ~server_src (k : server_ctx -> unit) =
+let with_compiled_server ?(extra_env = [||]) ?ready_port ?(interpreted = false)
+    ~variant ~slug ~evloop ~server_src (k : server_ctx -> unit) =
   (* Without this, writing to a socket whose peer has just crashed kills THIS
      process with SIGPIPE — the test would die instead of reporting the dead
      server, which is the whole point of the exercise.  Ignoring it turns the
@@ -183,10 +184,16 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ~variant ~slug ~evloop 
     Printf.sprintf "cd %s && %s" (Filename.quote root)
       (if evloop then "MARCH_HTTP_EVLOOP=1 " else "")
   in
-  match compile_march_or_skip ~cmd_prefix ~extra_args:"--opt 2"
-          ~main_exe ~bin ~src () with
+  (* [interpreted]: run [src] under the interpreter (`march srv.march`), whose
+     HTTP server is a separate OCaml implementation (lib/eval/eval_net.ml).
+     Nothing is compiled, so there is nothing to skip. *)
+  let compiled =
+    if interpreted then Some main_exe
+    else compile_march_or_skip ~cmd_prefix ~extra_args:"--opt 2" ~main_exe ~bin ~src () in
+  match compiled with
   | None -> ()  (* legitimate, counted skip: no clang on PATH.  The ONLY skip. *)
   | Some bin ->
+  let argv = if interpreted then [| bin; src |] else [| bin |] in
 
   (* ── Server process lifecycle ───────────────────────────────────────── *)
   let child = ref None in                 (* Some pid while unreaped *)
@@ -275,7 +282,7 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ~variant ~slug ~evloop 
          ; (if evloop then "MARCH_HTTP_EVLOOP=1" else "MARCH_HTTP_EVLOOP=0") |]
       |> fun base -> Array.append base extra_env in
     let pid =
-      Unix.create_process_env bin [| bin |] env Unix.stdin log_fd log_fd in
+      Unix.create_process_env bin argv env Unix.stdin log_fd log_fd in
     Unix.close log_fd;
     child := Some pid;
     final_status := None
@@ -369,9 +376,11 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ~variant ~slug ~evloop 
     else if Unix.gettimeofday () >= banner_deadline then b
     else (Unix.sleepf 0.05; await_banner ())
   in
-  let banner = await_banner () in
+  let banner = if interpreted then "" else await_banner () in
   let saw_evloop = find_from banner "(event-loop)" 0 <> None in
   let saw_pool   = find_from banner want 0 <> None in
+  (* The interpreter's server is neither: it announces no implementation. *)
+  if not interpreted then begin
   if evloop && not saw_evloop then
     bail "asked for the EVENT LOOP but the server did not announce it — the \
           runtime implementation selector (march_http_evloop_enabled) is \
@@ -379,7 +388,8 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ~variant ~slug ~evloop 
   if (not evloop) && not saw_pool then
     bail "asked for the THREAD POOL but the server did not announce it — the \
           runtime implementation selector (march_http_evloop_enabled) is \
-          broken, and both variants of this suite are testing one server";
+          broken, and both variants of this suite are testing one server"
+  end;
 
   (* ── Request/response plumbing ──────────────────────────────────────── *)
   let recv_chunk fd ~deadline =

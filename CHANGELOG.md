@@ -21,6 +21,13 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **The HTTP server reads chunked request bodies.** A request sent with
+  `Transfer-Encoding: chunked` reaches the handler with its body decoded, in compiled code
+  (thread pool and event loop) and in the interpreter. Chunk extensions are ignored and
+  trailer fields are dropped. Malformed framing gets a 400 and a closed connection, the
+  request size limit (413) covers chunked bodies, and a request pipelined after a chunked
+  one is served. A final coding other than `chunked` is refused with 400 (RFC 9112 §6.3), and
+  `gzip, chunked` still gets 501. Before, every `Transfer-Encoding` got 501.
 - **A grant in a dependency's own `forge.toml` now applies.** When package A's manifest
   grants its dependency B a scope, A's calls into B run under it, and the compiler checks
   every function of A against it (`dep_grant_exceeded` at A's manifest line). Your own
@@ -118,7 +125,14 @@ git log is authoritative for exact commits.
   schedulers until work arrives. Timers, `sleep_ms` and work stealing still wake on time.
   On macOS the doze waits on a kqueue timer the kernel does not coalesce, since an ordinary
   timed wait there can end up to 100 ms late.
-
+- **Pages with many dynamic links render about 2.6× faster.** A `~H` hole in a URL path or
+  query (`href="/users/${id}"`, `?q=${term}`) was percent-encoded twice over, once to size
+  the output and once to write it, a byte at a time. It is now one pass: a 256-entry table
+  for the bytes to keep, with 16-byte runs of them checked by one vector compare (NEON on
+  arm64, SSE2 on x86-64) and copied whole. A 100-row list with 5 such links per row:
+  19.7 → 7.6 µs. Output is unchanged (`test/test_ctx_escape.c` checks the new encoder
+  against a byte-by-byte reference on every length around the chunk size, every byte
+  value and 200,000 seeded inputs).
 - **Remote actor messages are 2.5–3× faster.** `Node.send`, `Node.enqueue` and the
   cluster node's data-connection reader now build and read ACTOR_MSG frames as `Bytes`
   instead of a `List(Int)` per byte. Measured over loopback, message in to message out:
