@@ -4,6 +4,8 @@
 -- containers, every scalar, every control byte, `"` and `\` on both sides
 -- of a 16-byte (SIMD chunk) boundary, non-ASCII text, and 3000-deep nesting
 -- (the walk keeps its own stack; green-thread C stacks are small).
+-- The numbers line has since changed on purpose: numbers are written as
+-- JavaScript writes them (json_number_string; see json_number_shortest).
 mod JsonEncodeValue do
   needs IO.Console
 

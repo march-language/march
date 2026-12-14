@@ -118,6 +118,19 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **JSON numbers are exact, and written as JavaScript writes them.** `Json.to_string`
+  wrote a non-integral number with `float_to_string`'s 12 significant digits, so it lost
+  precision: `0.1 + 0.2` came out `0.3`, `3.141592653589793` as `3.14159265359` and
+  `1e15 + 0.3` as `1e+15`, and `Json.parse` of the text gave a different Float. Numbers are
+  now the shortest decimal that reads back as exactly the same Float, laid out as
+  `JSON.stringify` lays them out: `0.30000000000000004`, `1e-7` (was `1e-07`),
+  `100000000000000000000` (was `1e+20`) and `4700000000000000000` (was `4.7e+18`); integral
+  values below 2^53 and NaN / infinities (`null`) are unchanged. Compiled code, the
+  interpreter and JavaScript write the same text. The new `json_number_string` builtin does
+  it in ~40 ns per number (Schubfach digits), against ~146 ns for the old `%.12g`, so a
+  100-object response encodes in ~15 µs instead of ~23. `float_to_string` and `show` are
+  unchanged. Code that compares JSON text containing floats may need its expected strings
+  updated.
 - **`Json.to_string` is about 4× faster on arrays and objects.** A new
   `json_encode_value` builtin walks the value once in C and writes one buffer, made into
   one String at the end, instead of building a list of pieces (a String per value plus
