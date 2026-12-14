@@ -794,7 +794,7 @@ mod Gen do
 
   ## Examples
 
-      march> let (t_byte, _) = Gen.run(Gen.byte(), Random.seed(7), 10)
+      march> let (t_byte, _) = Gen.run(Gen.byte(), { s0: 7, s1: 2, s2: 3, s3: 4 }, 10)
       march> let b = Gen.tree_root(t_byte)
       march> b >= 0 && b <= 255
       true
@@ -810,7 +810,7 @@ mod Gen do
 
   ## Examples
 
-      march> let (t_bs, _) = Gen.run(Gen.bytes(), Random.seed(7), 0)
+      march> let (t_bs, _) = Gen.run(Gen.bytes(), { s0: 7, s1: 2, s2: 3, s3: 4 }, 0)
       march> Bytes.length(Gen.tree_root(t_bs))
       0
   """
@@ -851,7 +851,7 @@ mod Gen do
 
   ## Examples
 
-      march> let (t_cp, _) = Gen.run(Gen.unicode_char(), Random.seed(3), 10)
+      march> let (t_cp, _) = Gen.run(Gen.unicode_char(), { s0: 3, s1: 2, s2: 3, s3: 4 }, 10)
       march> Option.is_some(String.from_codepoint(Gen.tree_root(t_cp)))
       true
   """
@@ -893,7 +893,7 @@ mod Gen do
 
   ## Examples
 
-      march> let (t_us, _) = Gen.run(Gen.unicode_string(), Random.seed(5), 0)
+      march> let (t_us, _) = Gen.run(Gen.unicode_string(), { s0: 5, s1: 2, s2: 3, s3: 4 }, 0)
       march> Gen.tree_root(t_us)
       ""
   """
@@ -925,7 +925,7 @@ mod Gen do
 
   ## Examples
 
-      march> let (t_f, _) = Gen.run(Gen.float_special(), Random.seed(1), 10)
+      march> let (t_f, _) = Gen.run(Gen.float_special(), { s0: 1, s1: 2, s2: 3, s3: 4 }, 10)
       march> let f = Gen.tree_root(t_f)
       march> float_is_nan(f) || f == f
       true
