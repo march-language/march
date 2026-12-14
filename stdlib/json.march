@@ -532,7 +532,7 @@ mod Json do
         if colon < 0 do Err("expected ':' after object key")
         else if colon == 58 do
           let v0 = skip_ws(s, k + 1)
-          match parse_value(s, v0) do
+          match parse_value(s, v0, 1, default_max_depth()) do
           Err(e) -> Err(e)
           Ok((v, m)) -> do
             let raw = string_slice(s, v0, m - v0)
