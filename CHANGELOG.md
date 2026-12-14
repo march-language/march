@@ -118,6 +118,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`float_to_string` (and `print_float`, which shares its formatter) is about 2× faster
+  in compiled code, with unchanged output.** It still prints `%.12g`
+  (plus a `.` on a bare integer), but no longer calls `snprintf` for it: it rounds the
+  float's shortest round-trip digits to 12 and lays them out as `%g` does. That gives the
+  same text except within a hair of a 12-digit rounding midpoint, and there (and for
+  subnormals) it still uses `snprintf`; realistic values almost never are. ~200 → ~90 ns
+  per call (including the String), 65 vs 183 ns for the formatting alone; 16 million
+  values, midpoints included, compared byte-for-byte against `snprintf`.
 - **JSON numbers are exact, and written as JavaScript writes them.** `Json.to_string`
   wrote a non-integral number with `float_to_string`'s 12 significant digits, so it lost
   precision: `0.1 + 0.2` came out `0.3`, `3.141592653589793` as `3.14159265359` and
