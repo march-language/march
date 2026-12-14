@@ -27,6 +27,7 @@ static void migrate_msg_free(void *mm);
 #include <fcntl.h>
 #include <setjmp.h>
 #include <sys/uio.h>
+#include <poll.h>
 #include <sys/wait.h>
 #include <signal.h>
 #include <netdb.h>
@@ -1586,11 +1587,12 @@ void *march_float_to_string(double f) {
  *
  * NOTE: We check for exact 0.0 (bit-for-bit), matching OCaml's `b <> 0.0`
  * guard in eval.ml.  Subnormal divisors are allowed through intentionally. */
+void march_panic_owned(void *s);  /* defined below, under "Panic" */
 double march_checked_fdiv(double a, double b) {
-    if (b == 0.0) {
-        fputs("march: runtime error: division by zero\n", stderr);
-        exit(1);
-    }
+    /* A panic, like march_checked_div_op, not exit(1): exit took the whole
+     * process down, so a float division by zero inside a test failed the
+     * entire runner and inside a supervised actor skipped supervision. */
+    if (b == 0.0) { march_panic_owned(march_string_lit("division by zero", 16)); return 0.0; }
     return a / b;
 }
 
@@ -2159,12 +2161,39 @@ static int *log_depth_slot(void) {
     return p ? &p->log_depth : &log_depth_main;
 }
 
-static void logbuf_write_fd(int fd, const char *p, size_t n) {
-    while (n > 0) {
-        ssize_t w = write(fd, p, n);
-        if (w < 0) { if (errno == EINTR) continue; return; }
-        p += w; n -= (size_t)w;
+/* Write every byte of iov[0..cnt) to fd, or stop at a real error.  A single
+ * write/writev may be interrupted by a signal (EINTR, or a short count when
+ * some bytes were already copied) or, on an O_NONBLOCK stdout such as a pipe
+ * a parent set non-blocking, report EAGAIN; each of those used to drop the
+ * rest of the line, which truncated output during shutdown.  EAGAIN waits for
+ * POLLOUT and retries.  Consumes iov (advances base/len in place). */
+static void write_all_iov(int fd, struct iovec *iov, int cnt) {
+    while (cnt > 0) {
+        if (iov[0].iov_len == 0) { iov++; cnt--; continue; }
+        ssize_t w = writev(fd, iov, cnt);
+        if (w < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) {
+                struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+                if (poll(&pfd, 1, -1) < 0 && errno != EINTR) return;
+                continue;
+            }
+            return;
+        }
+        size_t done = (size_t)w;
+        while (cnt > 0 && done >= iov[0].iov_len) { done -= iov[0].iov_len; iov++; cnt--; }
+        if (cnt > 0) { iov[0].iov_base = (char *)iov[0].iov_base + done; iov[0].iov_len -= done; }
     }
+}
+
+static void write_all_fd(int fd, const char *p, size_t n) {
+    struct iovec iov = { .iov_base = (void *)p, .iov_len = n };
+    write_all_iov(fd, &iov, 1);
+}
+
+static void logbuf_write_fd(int fd, const char *p, size_t n) {
+    write_all_fd(fd, p, n);
 }
 
 /* Caller holds b->mu.  fd 1 also takes march_stdout_mu, which march_println
@@ -2311,7 +2340,7 @@ void march_print(void *s) {
     march_string *ms = (march_string *)s;
     if (capture_output(ms->data, (size_t)ms->len)) return;
     logbuf_flush(1);
-    write(1, ms->data, (size_t)ms->len);
+    write_all_fd(1, ms->data, (size_t)ms->len);
 }
 
 /* `print_int(n)` / `print_float(f)`: the interpreter writes `string_of_int n`
@@ -2321,13 +2350,13 @@ void march_print(void *s) {
 void march_print_int(int64_t n) {
     char buf[32];
     int len = snprintf(buf, sizeof(buf), "%lld", (long long)n);
-    if (len > 0 && !capture_output(buf, (size_t)len)) { logbuf_flush(1); write(1, buf, (size_t)len); }
+    if (len > 0 && !capture_output(buf, (size_t)len)) { logbuf_flush(1); write_all_fd(1, buf, (size_t)len); }
 }
 
 void march_print_float(double f) {
     char buf[64];
     int len = march_format_float_ocaml(buf, f);
-    if (len > 0 && !capture_output(buf, (size_t)len)) { logbuf_flush(1); write(1, buf, (size_t)len); }
+    if (len > 0 && !capture_output(buf, (size_t)len)) { logbuf_flush(1); write_all_fd(1, buf, (size_t)len); }
 }
 
 /* Serialises march_println against itself across OS threads.  See the comment
@@ -2371,10 +2400,12 @@ void march_println(void *s) {
     iov[0].iov_len  = (size_t)ms->len;
     iov[1].iov_base = (void *)"\n";
     iov[1].iov_len  = 1;
+    /* write_all_iov, not one writev: a signal landing mid-write (SIGTERM
+     * during shutdown, the preemption tick) could leave a short count and
+     * the rest of the line was dropped. */
     pthread_mutex_lock(&march_stdout_mu);
-    ssize_t rc = writev(1, iov, 2);
+    write_all_iov(1, iov, 2);
     pthread_mutex_unlock(&march_stdout_mu);
-    (void)rc;
 }
 
 /* Writes the String verbatim, NO newline, like the interpreter's print_stderr.
@@ -3448,6 +3479,19 @@ int64_t march_checked_ifloormod(int64_t a, int64_t b) {
  * no "int_div:" / "int_mod:" prefix (see eval.ml base_env entries for "/" and
  * "%").  The oracle compares stdout via __try_call, so the text must match the
  * interpreter byte-for-byte. */
+/* An extern returning Int handed back a C int64_t outside [-2^62, 2^62),
+ * which has no March Int (63 bits).  Called by the range-checking wrapper
+ * the compiler emits for such an extern (Llvm_toplevel.ffi_int_shim_wanted);
+ * the text matches the interpreter's (Eval.dynamic_ffi_call). */
+void march_ffi_int_range_panic(const char *sym, int64_t v) {
+    char buf[512];
+    int n = snprintf(buf, sizeof buf, "extern `%s` returned %lld, outside Int's range",
+                     sym, (long long)v);
+    if (n < 0) n = 0;
+    if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
+    march_panic_owned(march_string_lit(buf, n));
+}
+
 int64_t march_checked_div_op(int64_t a, int64_t b) {
     if (b == 0) { march_panic_owned(march_string_lit("division by zero", 16)); return 0; }
     return a / b;
@@ -13534,11 +13578,14 @@ void *march_list_concat(void *lists) {
 
 /* ── File/Dir builtins ───────────────────────────────────────────────── */
 
+/* Any filesystem entry, directories included, as File.exists documents and
+ * as the interpreter's Sys.file_exists answers.  This used to test S_ISREG,
+ * so a compiled File.exists("/tmp") was false where the interpreter said
+ * true.  Dir.exists is the directory-only test. */
 int64_t march_file_exists(void *s) {
     march_string *ss = (march_string *)s;
     struct stat st;
-    if (stat(ss->data, &st) != 0) return 0;
-    return S_ISREG(st.st_mode) ? 1 : 0;
+    return stat(ss->data, &st) == 0 ? 1 : 0;
 }
 
 int64_t march_dir_exists(void *s) {
@@ -14796,15 +14843,21 @@ void *march_process_read_line(void *lp_obj) {
     if (fp) s->rbusy++;
     pthread_mutex_unlock(&live_proc_mu);
     if (!fp) return make_none();
-    char buf[4096]; char *line = fgets(buf, sizeof(buf), fp);
+    /* getline, not a fixed buffer: fgets into 4096 bytes returned a longer
+     * line as several "lines", none marked as cut.  The interpreter's
+     * input_line reads whole lines too. */
+    char *line = NULL; size_t cap = 0;
+    ssize_t n = getline(&line, &cap, fp);
     pthread_mutex_lock(&live_proc_mu);
     s->rbusy--;
     live_proc_settle_locked(s);
     pthread_mutex_unlock(&live_proc_mu);
-    if (!line) return make_none();
-    size_t len = strlen(line);
+    if (n < 0) { free(line); return make_none(); }
+    size_t len = (size_t)n;
     if (len > 0 && line[len-1] == '\n') len--;  /* strip newline */
-    return make_some_ptr(march_string_lit(line, (int64_t)len));
+    void *r = make_some_ptr(march_string_lit(line, (int64_t)len));
+    free(line);
+    return r;
 }
 
 /* process_write(lp, data) → () — write raw bytes to the process's stdin */

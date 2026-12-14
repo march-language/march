@@ -959,6 +959,9 @@ jobs:
       #    descriptor per socket; the script raises its own soft limit to
       #    the hard one, raised here first so it is not the runner default.
       #  - test_ws_disconnect.sh: abrupt disconnects mid-frame.
+      #  - test_ws_frame_limits.sh: a frame header claiming 16 MiB allocates
+      #    nothing until the bytes arrive; a frame that stalls mid-way is
+      #    abandoned; an oversized control frame is refused.
       - name: ws:// send queue (test/test_ws_sendq.sh)
         timeout-minutes: 10
         run: |
@@ -989,6 +992,14 @@ jobs:
           eval $(opam env)
           dune build bin/main.exe
           bash test/test_ws_disconnect.sh
+
+      - name: ws:// frame size and stall limits (test/test_ws_frame_limits.sh)
+        timeout-minutes: 5
+        run: |
+          eval $(opam env)
+          dune build bin/main.exe
+          bash test/test_ws_frame_limits.sh
+          WS_INTERP=1 bash test/test_ws_frame_limits.sh
 
   # AddressSanitizer sweep over three corpora on this runner.
   # sanitize.sh covers every specs/lang/golden/*.march; a curated by-name list of
