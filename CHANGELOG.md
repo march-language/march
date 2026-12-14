@@ -358,6 +358,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A hosting actor gives back its session's epoch hold when the session closes.** `SessionNode`'s `close` read the party's tables after marking the endpoint done, and the session runner could tear the party down in between; the release was then skipped, so the host stayed on its old code epoch after a hot deploy until the hard drain deadline. It now decides whether the endpoint is hosted first.
 - **`==` in the interpreter no longer runs another type's `Eq` when two types share a
   constructor name.** With `mod A do type T = Wrap(Int) end` and `mod B do type U =
   Wrap(Int, Int) end`, both deriving `Eq`, comparing `A.Wrap` values ran `B.U`'s `eq` and

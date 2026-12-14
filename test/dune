@@ -10248,6 +10248,27 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/run_until_idle_ping_pong.expected native_run_until_idle_ping_pong.out)))
 
+; ── SessionNode close releases a hosted endpoint's epoch hold ──
+; `close` decides "hosted" before setting "done", so a party torn down right
+; after still gives the hold back (todo 2026-10-13-hosted-protocol-change-
+; holds-count-race). Compiled only: the interpreter has no epoch holds.
+(rule
+ (targets native_session_close_hold_released native_session_close_hold_released.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/session_close_hold_released.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_session_close_hold_released
+        native/session_close_hold_released.march)
+   (with-stdout-to native_session_close_hold_released.out
+        (system "./native_session_close_hold_released")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/session_close_hold_released.expected native_session_close_hold_released.out)))
+
 ; ── Process.spawn_async registry: no live-slot reuse, stale handles, threads ──
 (rule
  (targets native_live_process_registry native_live_process_registry.out)

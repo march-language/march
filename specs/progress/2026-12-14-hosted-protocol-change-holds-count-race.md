@@ -68,3 +68,17 @@ setting "done". The generated `cancel` path releases through
 regression test can force the order without timing, the way "SessionNode delivery:
 per-sender FIFO" does in `test/stdlib/test_session_node.march`: close the party's
 tables after "done" is visible and before the release, and assert the host's count.
+
+## Fixed (2026-12-14)
+
+`SessionNode.ops`' `close` (`stdlib/session_node.march`) now reads `forward` at
+its top, before `on_close` and before "done" is set, and releases the hold
+afterwards only if it was hosted. Nothing it does after "done" reads a party
+table any more, so a runner that tears the party down as soon as it sees
+"done" can no longer hide the hold.
+
+Test: `test/native/session_close_hold_released.march` (compiled only: the
+interpreter has no epoch holds). A hosting actor's party has an `on_close`
+that closes `forward`, which forces the bad order without timing. Before the
+fix it printed `holds after close: 1`; now `0`. The two-node scenario
+`hosted_protocol_change` was not rerun here (it needs the two-node harness).
