@@ -1,0 +1,83 @@
+mod VectorAddSpike do
+
+  needs Ffi
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Foreign
+  needs IO.Foreign.Blocking
+  needs IO.Process
+
+  extern "gpu_spike" : Cap(Ffi) do
+    blocking fn vector_add(a : NativeF32Arr, b : NativeF32Arr, shader : String) : Result(NativeF32Arr, String) = "march_gpu_spike_vector_add"
+  end
+
+  pfn lhs_at(i : Int) : Float do
+    int_to_float(i % 4096 - 2048)
+  end
+
+  pfn rhs_at(i : Int) : Float do
+    int_to_float(i % 257 - 128)
+  end
+
+  pfn fill(n : Int, i : Int, arr : NativeF32Arr, f : Int -> Float) : NativeF32Arr do
+    if i >= n do
+      arr
+    else
+      fill(n, i + 1, NativeArray.set_f32(arr, i, f(i)), f)
+    end
+  end
+
+  pfn first_mismatch(arr : NativeF32Arr, n : Int, i : Int) : Int do
+    if i >= n || NativeArray.get_f32(arr, i) != lhs_at(i) +. rhs_at(i) do
+      i
+    else
+      first_mismatch(arr, n, i + 1)
+    end
+  end
+
+  fn run_case(n : { Int | _ >= 0 }, shader : String) : Unit do
+    let a = fill(n, 0, NativeArray.make_f32(n, 0.0), lhs_at)
+    let b = fill(n, 0, NativeArray.make_f32(n, 0.0), rhs_at)
+    match vector_add(a, b, shader) do
+    Ok(out) -> do
+      assert NativeArray.length_f32(out) == n
+      let mismatch = first_mismatch(out, n, 0)
+      if mismatch != n do
+        panic("CPU/GPU mismatch at index " ++ int_to_string(mismatch))
+      else
+        Authority.ignore(
+          println("vector add matched CPU at length " ++ int_to_string(n))
+        )
+      end
+    end
+    Err("no hardware Metal adapter") -> Authority.ignore(System.exit(77))
+    Err(message) -> panic(message)
+    end
+  end
+
+  fn main() : Unit needs IO.Console, IO.FileRead, IO.Foreign, IO.Process do
+    let path =
+      match Authority.must(System.argv()) do
+      Cons(_, Cons(shader_path, Nil)) -> shader_path
+      _ -> panic("usage: vector_add path/to/vector_add.spv")
+      end
+    let shader =
+      match Authority.must(File.read(path)) do
+      Ok(contents) -> contents
+      Err(_) -> panic("could not read the SPIR-V fixture")
+      end
+    let empty = NativeArray.make_f32(0, 0.0)
+    let one = NativeArray.make_f32(1, 1.0)
+    assert Result.map(vector_add(empty, one, shader), NativeArray.length_f32) == Err("length mismatch")
+    run_case(0, shader)
+    run_case(1, shader)
+    let invalid = vector_add(one, one, "invalid shader bytes")
+    assert Result.map(invalid, NativeArray.length_f32) == Err("invalid SPIR-V shader")
+    let truncated = vector_add(one, one, string_slice(shader, 0, 20))
+    assert Result.map(truncated, NativeArray.length_f32) == Err("could not create the vector-add pipeline")
+    run_case(65, shader)
+    run_case(1000000, shader)
+    run_case(1000003, shader)
+  end
+
+end

@@ -1,0 +1,54 @@
+; Three tightly packed FP32 arrays. The dispatch rounds up to groups of 64,
+; so use the writable binding's logical length to guard the final group.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %global_id
+OpExecutionMode %main LocalSize 64 1 1
+OpDecorate %global_id BuiltIn GlobalInvocationId
+OpDecorate %array ArrayStride 4
+OpMemberDecorate %buffer 0 Offset 0
+OpDecorate %buffer Block
+OpDecorate %left DescriptorSet 0
+OpDecorate %left Binding 0
+OpDecorate %left NonWritable
+OpDecorate %right DescriptorSet 0
+OpDecorate %right Binding 1
+OpDecorate %right NonWritable
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 2
+%void = OpTypeVoid
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%uint3 = OpTypeVector %uint 3
+%array = OpTypeRuntimeArray %float
+%buffer = OpTypeStruct %array
+%input_ptr = OpTypePointer Input %uint3
+%buffer_ptr = OpTypePointer StorageBuffer %buffer
+%float_ptr = OpTypePointer StorageBuffer %float
+%main_type = OpTypeFunction %void
+%zero = OpConstant %uint 0
+%global_id = OpVariable %input_ptr Input
+%left = OpVariable %buffer_ptr StorageBuffer
+%right = OpVariable %buffer_ptr StorageBuffer
+%output = OpVariable %buffer_ptr StorageBuffer
+%main = OpFunction %void None %main_type
+%entry = OpLabel
+%xyz = OpLoad %uint3 %global_id
+%i = OpCompositeExtract %uint %xyz 0
+%length = OpArrayLength %uint %output 0
+%inside = OpULessThan %bool %i %length
+OpSelectionMerge %done None
+OpBranchConditional %inside %add %done
+%add = OpLabel
+%a_ptr = OpAccessChain %float_ptr %left %zero %i
+%b_ptr = OpAccessChain %float_ptr %right %zero %i
+%out_ptr = OpAccessChain %float_ptr %output %zero %i
+%a = OpLoad %float %a_ptr
+%b = OpLoad %float %b_ptr
+%sum = OpFAdd %float %a %b
+OpStore %out_ptr %sum
+OpBranch %done
+%done = OpLabel
+OpReturn
+OpFunctionEnd
