@@ -568,6 +568,46 @@ port = 9000
 
   end
 
+  -- ── Nesting limit ──────────────────────────────────────────────────────────
+  -- The parser recursed once per level of nesting (arrays, inline tables,
+  -- dotted-key segments), so deeply nested input overflowed a green thread's
+  -- stack and killed the process.  Every table and array counts, the
+  -- document's own table too, up to 512 levels; deeper is an error.
+  pfn nest_msg(src) do
+    match parse_err(src) do
+    Toml.TomlError(msg, _, _) -> msg
+    end
+  end
+
+  pfn arrays(n) do "a = " ++ String.repeat("[", n) ++ String.repeat("]", n) end
+  pfn inline(n) do "a = " ++ String.repeat("{b = ", n) ++ "1" ++ String.repeat("}", n) end
+  pfn dotted(n) do String.join(List.repeat("k", n), ".") end
+
+  describe "Nesting limit" do
+
+    test "arrays up to the limit parse" do
+      let _ = parse_ok(arrays(511))
+      Test.assert_eq(nest_msg(arrays(512)), "nesting deeper than 512 levels", "512 arrays under the root table")
+      Test.assert_eq(nest_msg("a = " ++ String.repeat("[", 20000)), "nesting deeper than 512 levels", "unclosed")
+    end
+
+    test "inline tables up to the limit parse" do
+      let _ = parse_ok(inline(511))
+      Test.assert_eq(nest_msg(inline(512)), "nesting deeper than 512 levels", "512 inline tables")
+    end
+
+    test "dotted keys and table headers count" do
+      let _ = parse_ok(dotted(512) ++ " = 1")
+      Test.assert_eq(nest_msg(dotted(513) ++ " = 1"), "nesting deeper than 512 levels", "513-segment key")
+      Test.assert_eq(nest_msg(dotted(20000) ++ " = 1"), "nesting deeper than 512 levels", "20,000-segment key")
+      let _ = parse_ok("[" ++ dotted(511) ++ "]\nx = 1")
+      Test.assert_eq(nest_msg("[" ++ dotted(512) ++ "]\nx = 1"), "nesting deeper than 512 levels", "header")
+      Test.assert_eq(nest_msg("[[" ++ dotted(20000) ++ "]]"), "nesting deeper than 512 levels", "array-of-tables header")
+      Test.assert_eq(nest_msg("[" ++ dotted(300) ++ "]\n" ++ dotted(300) ++ " = 1"), "nesting deeper than 512 levels", "header + key")
+    end
+
+  end
+
   fn main() do () end
 
 end

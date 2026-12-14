@@ -1334,8 +1334,11 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
              with
              | Eval_error msg ->
                Printf.eprintf "[http handler error] %s\n%!" msg;
+               (* The compiled servers' answer (march_http_call_pipeline):
+                  the same body, and the connection closed after it. *)
                HttpRespond
-                 "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
+                 "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\n\
+                  Connection: close\r\n\r\nInternal Server Error"
              | Unix.Unix_error _ -> HttpDrop
              | _ -> HttpDrop)
           with

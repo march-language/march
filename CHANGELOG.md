@@ -130,6 +130,26 @@ git log is authoritative for exact commits.
   character such as `é` or an emoji stays whole instead of being cut into invalid one-byte
   strings. A byte that is not valid UTF-8 is a piece of its own. `String.fold_split` and
   `String.fold_split_ranges` follow the same rule.
+- **JSON numbers are exact, and written as JavaScript writes them.** `Json.to_string`
+  wrote a non-integral number with `float_to_string`'s 12 significant digits, so it lost
+  precision: `0.1 + 0.2` came out `0.3`, `3.141592653589793` as `3.14159265359` and
+  `1e15 + 0.3` as `1e+15`, and `Json.parse` of the text gave a different Float. Numbers are
+  now the shortest decimal that reads back as exactly the same Float, laid out as
+  `JSON.stringify` lays them out: `0.30000000000000004`, `1e-7` (was `1e-07`),
+  `100000000000000000000` (was `1e+20`) and `4700000000000000000` (was `4.7e+18`); integral
+  values below 2^53 and NaN / infinities (`null`) are unchanged. Compiled code, the
+  interpreter and JavaScript write the same text. The new `json_number_string` builtin does
+  it in ~40 ns per number (Schubfach digits), against ~146 ns for the old `%.12g`, so a
+  100-object response encodes in ~15 µs instead of ~23. `float_to_string` and `show` are
+  unchanged. Code that compares JSON text containing floats may need its expected strings
+  updated.
+- **`Json.to_string` is about 4× faster on arrays and objects.** A new
+  `json_encode_value` builtin walks the value once in C and writes one buffer, made into
+  one String at the end, instead of building a list of pieces (a String per value plus
+  the `,` and `:` literals), reversing it and joining it. Strings are scanned for bytes to
+  escape 16 at a time (NEON on arm64, SSE2 on x86-64). A 100-object, 31 KB response:
+  ~100 → ~23 µs. Output is byte-identical (`test/native/json_encode_value.march` pins it
+  to the old encoder) in compiled code, the interpreter and JavaScript.
 - **Pages with many dynamic links render about 2.6× faster.** A `~H` hole in a URL path or
   query (`href="/users/${id}"`, `?q=${term}`) was percent-encoded twice over, once to size
   the output and once to write it, a byte at a time. It is now one pass: a 256-entry table
@@ -364,6 +384,22 @@ git log is authoritative for exact commits.
   that needs a positive `Int`; a value received with `Chan.recv` carries the refinement as a
   fact. The same holds for `MPST.send` / `MPST.recv`. Before, the payload's refinement
   obliged nobody and `cap verified` accepted the send.
+- **A request handler that panics no longer takes the compiled HTTP server down.** A
+  panic in the pipeline (`panic`, a failed match, division by zero, ...) exited the whole
+  process, dropping every other connection with it. The thread-pool and event-loop servers
+  now run each request under a catcher: the request gets `500 Internal Server Error`, its
+  connection is closed, a line `march: HTTP handler panicked (answered 500, connection
+  closed): <message>` goes to stderr, and the server goes on. Whatever the handler had
+  allocated before the panic leaks (about 0.5 KiB per panic in a load test of 8,700
+  panics). A stack overflow is a signal, not a panic, and still ends the process. The
+  interpreter's server already answered 500; its 500 now carries the same
+  `Internal Server Error` body and closes the connection.
+- **`Toml.parse` and `Yaml.parse` no longer crash the process on deeply nested input.** Both
+  parsers recursed once per level with no limit, so 100,000 `[` (or TOML dotted-key segments, or
+  YAML `{a: `) overflowed the stack and killed the whole program with SIGBUS. Every table, array,
+  mapping and sequence now counts toward a 512-level limit, the same as `Json.parse`, and deeper
+  input returns an error whose message is `nesting deeper than 512 levels`. In TOML the document's
+  own table and each dotted-key or table-header segment count, so `a = [1]` is two levels deep.
 - **A dependency's `let _ = ...` is checked against its grant at build time.** A
   module-level `let` that binds no name was skipped by the dependency-grant check, so a call it
   made beyond the package's grant was refused only when the program ran. The build now reports

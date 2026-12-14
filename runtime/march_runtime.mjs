@@ -283,6 +283,58 @@ export function march_json_quote_string(s) {
   return out + s.slice(start) + '"';
 }
 
+/* Mirrors march_json_number_string: an integral value in Int range as an
+   Int, NaN/infinities as null, any other value as Number.prototype.toString
+   writes it (the shortest decimal that reads back exactly) -- which String(f)
+   is, so the native and JS backends agree by construction. */
+export function march_json_number_string(f) {
+  if (f !== f || f - f !== 0) return "null";
+  return String(f);
+}
+
+/* Mirrors march_json_encode_value: stdlib Json.to_string's text for a
+   JsonValue ({$: "Null"|"Bool"|"Number"|"Str"|"Array"|"Object", _0}), with
+   numbers written as Json.number_string writes them. */
+export function march_json_encode_value(v) {
+  const parts = [];
+  const base = (n) => { const i = n.lastIndexOf("."); return i < 0 ? n : n.slice(i + 1); };
+  const num = march_json_number_string;
+  const go = (x) => {
+    switch (base(x.$)) {
+      case "Null": parts.push("null"); break;
+      case "Bool": parts.push(x._0 ? "true" : "false"); break;
+      case "Number": parts.push(num(x._0)); break;
+      case "Str": parts.push(march_json_quote_string(x._0)); break;
+      case "Array": {
+        parts.push("[");
+        let first = true;
+        for (let p = x._0; p && p.$ === "Cons"; p = p._1) {
+          if (!first) parts.push(",");
+          first = false;
+          go(p._0);
+        }
+        parts.push("]");
+        break;
+      }
+      case "Object": {
+        parts.push("{");
+        let first = true;
+        for (let p = x._0; p && p.$ === "Cons"; p = p._1) {
+          if (!first) parts.push(",");
+          first = false;
+          parts.push(march_json_quote_string(p._0._0), ":");
+          go(p._0._1);
+        }
+        parts.push("}");
+        break;
+      }
+      default: throw new Error("json_encode_value: not a JsonValue");
+    }
+  };
+  go(v);
+  return parts.join("");
+}
+
 export function march_string_chars(s) {
   let list = { $: "Nil" };
   for (const c of [...s].reverse()) list = { $: "Cons", _0: c, _1: list };
