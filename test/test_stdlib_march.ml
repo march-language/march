@@ -203,6 +203,7 @@ let all_stdlib_decls =
        no constructors, so it cannot steal a bare-name lookup. Loaded for
        test_native_array_send.march (Part C, Phase C1). *)
     "native_array.march";
+    "gpu.march";
     "task.march";
     "shell_render.march";
     (* For test_range.march; Range defines no constructors. *)
