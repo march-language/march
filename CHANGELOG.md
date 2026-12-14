@@ -111,6 +111,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **An idle March process now sleeps instead of waking every millisecond.** With no
+  green thread running, the schedulers and the preemption daemon used to wake about 1,000
+  times a second each (2-3% of a core per thread on a small VM). After about 50 ms of
+  idleness they now doze: the daemon until the next timer is due (at most 250 ms), the
+  schedulers until work arrives. Timers, `sleep_ms` and work stealing still wake on time.
+  On macOS the doze waits on a kqueue timer the kernel does not coalesce, since an ordinary
+  timed wait there can end up to 100 ms late.
+
 - **Remote actor messages are 2.5–3× faster.** `Node.send`, `Node.enqueue` and the
   cluster node's data-connection reader now build and read ACTOR_MSG frames as `Bytes`
   instead of a `List(Int)` per byte. Measured over loopback, message in to message out:

@@ -5309,7 +5309,18 @@ static void timer_heap_maybe_shrink(void) {
  *   - a timer is pushed with a deadline before the daemon's wake time
  *     (both read and written under g_timer_mu);
  *   - the daemon is stopped.
- * While it dozes g_coarse_ms is 0, so dispatch reads its own clock. */
+ * While it dozes g_coarse_ms is 0, so dispatch reads its own clock.
+ *
+ * On macOS the doze waits on a kqueue timer marked NOTE_CRITICAL, not on
+ * g_pd_cv.  The kernel coalesces an ordinary timed wait (a condition
+ * variable's, a nanosleep's) by a slack that grows with the wait and with
+ * how throttled the process is, up to 100 ms: a 1 ms tick barely felt it,
+ * but a doze to a timer's deadline did, and every sleep_ms woke that much
+ * late (CI, macos-26: a 20 ms park 104 ms late, a 1 s park 92 ms late, and a
+ * hot-reload test's 20 ms feeder loop too slow to finish in its window).
+ * A NOTE_CRITICAL timer is not coalesced.  A kick also triggers the
+ * kqueue's EVFILT_USER event (sticky until read), so a kick between the
+ * flag check and the wait still ends it. */
 #define PD_DOZE_AFTER_TICKS 50
 #define PD_DOZE_MAX_MS      250
 static pthread_mutex_t g_pd_mu      = PTHREAD_MUTEX_INITIALIZER;
@@ -5320,9 +5331,22 @@ static int             g_pd_kicked  = 0;           /* under g_pd_mu */
 static _Atomic int     g_pd_dozing  = 0;
 static _Atomic int64_t g_pd_wake_ms = 0;           /* written under g_timer_mu */
 
+#if defined(__APPLE__)
+#define PD_KICK_IDENT  0x4d504b49u   /* EVFILT_USER: a kick */
+#define PD_TIMER_IDENT 0x4d505449u   /* EVFILT_TIMER: the doze's end */
+static int g_pd_kq = -1;             /* -1: doze on g_pd_cv instead */
+#endif
+
 static void pd_cv_init(void) {
 #if defined(__APPLE__)
     pthread_cond_init(&g_pd_cv, NULL);
+    int kq = kqueue();
+    if (kq >= 0) {
+        struct kevent uev;
+        EV_SET(&uev, PD_KICK_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+        if (kevent(kq, &uev, 1, NULL, 0, NULL) == 0) g_pd_kq = kq;
+        else close(kq);
+    }
 #else
     pthread_condattr_t attr;
     pthread_condattr_init(&attr);
@@ -5339,6 +5363,13 @@ static void pd_kick(void) {
     g_pd_kicked = 1;
     pthread_cond_signal(&g_pd_cv);
     pthread_mutex_unlock(&g_pd_mu);
+#if defined(__APPLE__)
+    if (g_pd_kq >= 0) {
+        struct kevent uev;
+        EV_SET(&uev, PD_KICK_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+        (void)kevent(g_pd_kq, &uev, 1, NULL, 0, NULL);
+    }
+#endif
 }
 
 static void pd_kick_if_dozing(void) {
@@ -6885,8 +6916,39 @@ static void pd_doze(void) {
     pthread_mutex_unlock(&g_timer_mu);
 
     pthread_mutex_lock(&g_pd_mu);
-    if (!g_pd_kicked && wake > now && !any_sched_busy()
-            && atomic_load_explicit(&g_preempt_active, memory_order_acquire)) {
+    int may_wait = !g_pd_kicked && wake > now && !any_sched_busy()
+            && atomic_load_explicit(&g_preempt_active, memory_order_acquire);
+#if defined(__APPLE__)
+    if (g_pd_kq >= 0) {
+        /* Unlocked wait: a kick from here on is in the kqueue (see above). */
+        g_pd_kicked = 0;
+        pthread_mutex_unlock(&g_pd_mu);
+        if (may_wait) {
+            /* Milliseconds (the default unit), rounded up: [wake] is a
+             * march_now_ms value, reached at wake * 1e6 ns. */
+            int64_t ms = (wake * 1000000 - (int64_t)march_mono_ns() + 999999) / 1000000;
+            if (ms < 1) ms = 1;
+            struct kevent ch, evs[2];
+            EV_SET(&ch, PD_TIMER_IDENT, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
+                   NOTE_CRITICAL, ms, NULL);
+            int n = kevent(g_pd_kq, &ch, 1, evs, 2, NULL);
+            int fired = 0;
+            for (int i = 0; i < n; i++)
+                if (evs[i].filter == EVFILT_TIMER) fired = 1;
+            if (!fired) {   /* drop it, or it ends the next doze early */
+                EV_SET(&ch, PD_TIMER_IDENT, EVFILT_TIMER, EV_DELETE, 0, 0, NULL);
+                (void)kevent(g_pd_kq, &ch, 1, NULL, 0, NULL);
+            }
+            /* The kick that ended it, if one did, has been read. */
+            pthread_mutex_lock(&g_pd_mu);
+            g_pd_kicked = 0;
+            pthread_mutex_unlock(&g_pd_mu);
+        }
+        atomic_store_explicit(&g_pd_dozing, 0, memory_order_seq_cst);
+        return;
+    }
+#endif
+    if (may_wait) {
         struct timespec deadline;
         clock_gettime(g_pd_cv_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, &deadline);
         int64_t ms = wake - now;
