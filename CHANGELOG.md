@@ -345,6 +345,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`scripts/affected.sh` maps the dispatch and hot-reload C tests.** A change to
+  `runtime/march_dispatch.*`, `march_reload.*`, `march_hcr_identity.*` or their C tests used
+  to select every suite, including the hour-long refinecheck. It now selects the new
+  `@test/runtest-hcr-runtime` alias (and forge's tests, which use `hcr_stub.so`).
 - **`scripts/gc-trace-report.py` reports fewer false leaks.** A cell the runtime raised to the
   immortal reference count before any `immortal` event was traced is now counted as immortal,
   not live. A multi-threaded program's trace is out of order on disk, so when one thread freed
