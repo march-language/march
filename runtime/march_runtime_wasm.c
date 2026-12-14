@@ -934,6 +934,13 @@ void march_panic(void *s) {
     __builtin_trap();
 }
 
+/* The range-checking wrapper for an extern returning Int (see
+ * march_runtime.c): traps like march_panic. */
+void march_ffi_int_range_panic(const char *sym, int64_t v) {
+    (void)sym; (void)v;
+    __builtin_trap();
+}
+
 /* `panic(msg)` in user code: traps like march_panic. */
 void march_panic_user(void *s) {
     (void)s;

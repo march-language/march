@@ -1980,9 +1980,20 @@ let dynamic_ffi_call (lib : string) (sym : string)
       end else begin
         let raw = if nf = 0 then _ffi_dyncall_i fnptr gp_args ni
                   else _ffi_dyncall_fi fnptr gp_args ni fp_args nf in
+        (* An Int is 63 bits: a C int64_t outside [-2^62, 2^62) has no March
+           value, and Int64.to_int would silently wrap it.  Panic instead,
+           with the compiled wrapper's text (Llvm_toplevel.ffi_int_shim). *)
+        let check_int ty =
+          match ty with
+          | TyCon ({txt = "Int"; _}, [])
+            when Int64.compare raw (Int64.of_int min_int) < 0
+                 || Int64.compare raw (Int64.of_int max_int) > 0 ->
+            eval_error "extern `%s` returned %Ld, outside Int's range" sym raw
+          | _ -> ()
+        in
         let v =
           match env_ptr with
-          | None -> ffi_unmarshal_field ret_ty raw
+          | None -> check_int ret_ty; ffi_unmarshal_field ret_ty raw
           | Some p ->
             let v = if Ffi_marshal.env_raised p then
               let e_ty = (match ret_ty with TyCon({txt="Result";_},[_;e]) -> e | _ -> ret_ty) in
@@ -1990,6 +2001,7 @@ let dynamic_ffi_call (lib : string) (sym : string)
               VCon ("Err", [ev])
             else
               let ok_ty = (match ret_ty with TyCon({txt="Result";_},[a;_]) -> a | _ -> ret_ty) in
+              check_int ok_ty;
               VCon ("Ok", [ffi_unmarshal_field ok_ty raw]) in
             Ffi_marshal.free_env p;
             v

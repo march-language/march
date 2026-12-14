@@ -1,0 +1,64 @@
+-- float_to_string is %.12g plus a '.' on a bare integer.  Compiled code
+-- formats normal floats without snprintf (march_format_g12_fast in
+-- runtime/march_runtime.c): the shortest round-trip digits rounded to 12,
+-- falling back to snprintf near a 12-digit rounding midpoint.  .expected is
+-- the interpreter's (OCaml's own %.12g), so compiled output is pinned to it.
+-- Covers powers of two and ten, the %g layout switches (exponent -5/-4,
+-- 11/12), carries (999999999999.5), exact midpoints and their neighbours,
+-- zero, negatives, subnormals, the specials, and seeded values.
+mod FloatToStringG12 do
+  needs IO.Console
+
+  pfn show(f : Float) : Unit do
+    Authority.ignore(println(float_to_string(f)))
+  end
+
+  pfn show_s(s : String) : Unit do
+    match float_from_string(s) do
+    Some(f) -> Authority.ignore(println(s ++ " " ++ float_to_string(f)))
+    None -> Authority.ignore(println(s ++ " unparsed"))
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn pows(f : Float, n : Int, m : Float) : Unit do
+    if n <= 0 do () else do
+      show(f)
+      show(0.0 -. f *. 3.0)
+      pows(f *. m, n - 1, m)
+    end end
+  end
+
+  -- Park-Miller: products stay below 2^47, exact on every backend.
+  @[no_warn_recursion]
+  pfn seeded(s : Int, n : Int) : Unit do
+    if n <= 0 do () else do
+      let s2 = (s * 48271) % 2147483647
+      let b = int_to_float(s2) /. 2147483647.0
+      show(int_to_float(s2 % 10000000) /. 100.0)
+      show(b)
+      show(b *. 1.0e15)
+      show(b *. 1.0e-9)
+      show(int_to_float(s2 % 1000) *. 0.1)
+      seeded(s2, n - 1)
+    end end
+  end
+
+  fn main() do
+    pows(1.0, 1024, 2.0)
+    pows(1.0, 1074, 0.5)
+    pows(1.0e-310, 640, 10.0)
+    List.each(["0", "-0", "1", "-1", "0.1", "0.30000000000000004", "1e-5", "1e-4", "0.0001", "0.00009999999999995",
+      "123456789012", "999999999999", "999999999999.4", "999999999999.5", "999999999999.6", "1e12", "1234567890123",
+      "0.1234567890125", "0.12345678901250001", "0.12345678901249999", "1.0000000000005", "9.9999999999995",
+      "9.99999999999949", "9.99999999999951", "2.5e-6", "1.5e300", "1.7976931348623157e308", "2.2250738585072014e-308",
+      "2.225073858507201e-308", "5e-324", "4.9406564584124654e-324", "3.141592653589793", "2.718281828459045",
+      "1e21", "1e22", "123.456", "-0.000123456789012345",
+      "1e11", "-1e12", "123456789012.0", "1e20", "-1e20", "1e100", "0.0001234", "-1e-5", "1e-6",
+      "2.2250738585072009e-308", "-5e-324", "1e-310"], fn s -> show_s(s))
+    show(float_infinity())
+    show(float_neg_infinity())
+    show(float_nan())
+    seeded(42, 400)
+  end
+end

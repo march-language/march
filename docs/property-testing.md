@@ -55,6 +55,8 @@ combinators, then how shrinking works.
 | A check for one specific input | A `test` with `assert`; no generator needed |
 | A rule that holds for every input of a type | `Check.all(gen, fn x -> ...)` |
 | Numbers from a range | `Gen.int(lo, hi)`, `Gen.float(lo, hi)` |
+| NaN, infinities and other float edge values | `Gen.float_special()` |
+| Non-ASCII text or raw bytes | `Gen.unicode_string()`, `Gen.bytes()` |
 | Lists, options, tuples and strings | `Gen.list`, `Gen.option`, `Gen.tuple2`, `Gen.string` |
 | Values of your own type | `Gen.map` over a generator of its fields |
 | A second input that depends on the first | `Gen.bind` |
@@ -334,6 +336,9 @@ All `Check.all` calls return immediately without running.
 | `Gen.constant(x)` | Always `x` | No shrinking |
 | `Gen.element(xs)` | Uniform from list | First element |
 | `Gen.int_sized()` | Integer in `[0, size]` | 0 |
+| `Gen.float_special()` | NaN, ±infinity, `-0.0`, subnormals, ±max about a third of the time; otherwise a float in `[-1.0e6, 1.0e6)` | 0.0 |
+| `Gen.byte()` | Integer in `[0, 255]` | 0 |
+| `Gen.bytes()` | `Bytes` of any byte values, length `[0, size]` | Shorter, zero bytes |
 
 ### Strings and characters
 
@@ -344,6 +349,8 @@ All `Check.all` calls return immediately without running.
 | `Gen.string()` | ASCII string | Shorter, simpler chars |
 | `Gen.lowercase_string()` | Lowercase string | Shorter |
 | `Gen.string_of(char_gen)` | String from custom char generator | Shorter, simpler |
+| `Gen.unicode_char()` | A Unicode code point, never a surrogate; 1- to 4-byte UTF-8 and edge cases (NUL, BOM, combining mark, U+10FFFF) | `'a'` (97) |
+| `Gen.unicode_string()` | Valid UTF-8 string of `unicode_char`s | Shorter, ASCII |
 
 ### Collections
 

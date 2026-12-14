@@ -692,9 +692,15 @@ typedef struct march_scheduler {
     /* Idle time (R2, C12 of the observe plan): nanoseconds this scheduler
      * spent asleep on the idle path, and the monotonic time its loop
      * started.  Utilisation = 1 - Δidle_ns / Δwall.  Only the idle path is
-     * timed (two clock reads around the 1 ms sleep it already takes), so a
-     * busy scheduler pays nothing.  Owner writes, the observe thread reads. */
+     * timed (two clock reads around the wait it already takes), so a
+     * busy scheduler pays nothing.  Owner writes, the observe thread reads.
+     * A wait can last up to 250 ms when the scheduler dozes, so the start
+     * of the wait in progress (idle_since, 0 when not waiting) is published
+     * too and readers add it in; idle_seq is odd while the owner updates
+     * the pair, so a reader never counts one wait twice. */
     _Atomic uint64_t idle_ns;
+    _Atomic uint64_t idle_since;
+    _Atomic uint64_t idle_seq;
     _Atomic uint64_t started_ns;
     _Atomic int     preempt_tick; /* Set by the preemption daemon just before it
                                    * signals this thread; consumed by the

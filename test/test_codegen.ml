@@ -17280,6 +17280,207 @@ let test_float_to_int_range_panics () =
     Alcotest.(check string) (name ^ ": JS output") expected (String.trim js_out)
   end
 
+(** A compiled Float division by zero is a panic, like Int division, not
+    exit(1): under `--compile --test` the panicking test fails and the rest of
+    the run continues (exit(1) used to end the whole runner at that test). *)
+let test_compiled_float_div_zero_panics_one_test () =
+  let src =
+    "mod FdivTest do\n\
+    \  pfn div(a : Float, b : Float) : Float do a / b end\n\
+    \  describe \"fdiv\" do\n\
+    \    test \"zero divisor\" do\n\
+    \      assert div(1.0, 0.0) == 0.0\n\
+    \    end\n\
+    \    test \"after\" do\n\
+    \      assert div(1.0, 2.0) == 0.5\n\
+    \    end\n\
+    \  end\n\
+     end\n" in
+  let (project_root, main_exe, src_path, tmp) = write_march_source ~name:"fdiv_test" src in
+  let bin = Filename.concat tmp "fdiv_test_bin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~extra_args:"--test" ~main_exe ~bin ~src:src_path () with
+  | None -> ()
+  | Some bin ->
+    let out = read_cmd_output (Printf.sprintf "%s 2>&1; echo EXIT:$?" (Filename.quote bin)) in
+    Alcotest.(check bool) ("one test panics, the run finishes (got: " ^ out ^ ")") true
+      (ir_contains out "This test panicked: division by zero"
+       && ir_contains out "Finished: 2 tests, 1 failure")
+
+(** Process.os_pid returns the spawned child's pid (here checked against
+    the `$$` the child's shell prints), and Err(Closed) after wait_proc.
+    Process.read_line returns a line longer than 4096 bytes whole: the
+    compiled runtime read with fgets into a 4096-byte buffer and returned a
+    10000-byte line as three "lines" (the interpreter's input_line never
+    split).  Interpreter and compiled must print the same. *)
+let test_process_os_pid_and_long_line () =
+  let src =
+    "mod ProcPidLine do\n\
+    \  needs IO.Console\n\
+    \  needs IO.Process\n\
+    \  fn main() do\n\
+    \    let script = \"head -c 10000 /dev/zero | tr '\\\\000' x; echo; echo $$\"\n\
+    \    match Authority.must(Process.spawn_async(\"sh\", [\"-c\", script])) do\n\
+    \      Ok(p) ->\n\
+    \        let pid = Process.os_pid(p)\n\
+    \        match Process.read_line(p) do\n\
+    \          Ok(Some(l)) -> println(\"len \" ++ int_to_string(string_byte_length(l)))\n\
+    \          _ -> println(\"no line\")\n\
+    \        end\n\
+    \        match Process.read_line(p) do\n\
+    \          Ok(Some(l)) ->\n\
+    \            match (string_to_int(l), pid) do\n\
+    \              (Some(a), Ok(b)) -> println(if a == b do \"pid matches\" else \"pid \" ++ l ++ \" vs \" ++ int_to_string(b) end)\n\
+    \              _ -> println(\"bad pid \" ++ l)\n\
+    \            end\n\
+    \          _ -> println(\"no pid line\")\n\
+    \        end\n\
+    \        let _ = Process.wait_proc(p)\n\
+    \        println(to_string(Process.os_pid(p)))\n\
+    \      Err(e) -> println(to_string(e))\n\
+    \    end\n\
+    \  end\n\
+     end\n" in
+  let (project_root, main_exe, src_path, tmp) = write_march_source ~name:"proc_pid_line" src in
+  let expected = "len 10000\npid matches\nErr(Closed)" in
+  let interp = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src_path)) in
+  Alcotest.(check string) "interpreter" expected interp;
+  let bin = Filename.concat tmp "proc_pid_line_bin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src:src_path () with
+  | None -> ()
+  | Some bin ->
+    Alcotest.(check string) "compiled" expected
+      (read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)))
+
+(** A C int64_t returned as Int has 64 bits, an Int 63: a value outside
+    [-2^62, 2^62) used to wrap silently (compiled: the lazy int63
+    normalisation; interpreter: Int64.to_int).  Every extern shape now
+    panics with the same text, in both modes: a plain call (through the
+    range-checking wrapper, Llvm_toplevel.ffi_int_shim_wanted), the extern
+    passed as a function value, a `blocking` extern and a `raises` extern's
+    Ok payload (Llvm_calls.emit_int_range_check).  ffi_test_dbl and
+    ffi_raise_dbl double their argument (runtime/march_ffi.c). *)
+let test_extern_int_return_range () =
+  let prog ~name ~decl ~call =
+    Printf.sprintf
+      "mod %s do\n\
+      \  needs IO.Console\n\
+      \  needs Ffi\n\
+      \  needs IO.Foreign\n\
+      \  needs IO.Foreign.Blocking\n\
+      \  extern \"m\" : Cap(Ffi) do\n\
+      \    %s\n\
+      \  end\n\
+      \  pfn apply(f : Int -> Int, x : Int) : Int do f(x) end\n\
+      \  fn main() : Unit needs IO.Console, IO.Foreign do\n\
+      \    println(%s)\n\
+      \    println(\"unreachable\")\n\
+      \    ()\n\
+      \  end\n\
+       end\n" name decl call in
+  let plain = "fn dbl(n: Int): Int = \"ffi_test_dbl\"" in
+  let cases = [
+    ("ExtIntPlain", plain,
+     "int_to_string(dbl(21)) ++ \" \" ++ int_to_string(dbl(3000000000000000000))",
+     "ffi_test_dbl");
+    ("ExtIntValue", plain,
+     "int_to_string(apply(dbl, 21)) ++ \" \" ++ int_to_string(apply(dbl, 3000000000000000000))",
+     "ffi_test_dbl");
+    ("ExtIntBlocking", "blocking fn dbl(n: Int): Int = \"ffi_test_dbl\"",
+     "int_to_string(dbl(21)) ++ \" \" ++ int_to_string(dbl(3000000000000000000))",
+     "ffi_test_dbl");
+    ("ExtIntRaises", "raises fn dbl(n: Int): Result(Int, String) = \"ffi_raise_dbl\"",
+     "to_string(dbl(21)) ++ \" \" ++ to_string(dbl(3000000000000000000))",
+     "ffi_raise_dbl");
+  ] in
+  List.iter (fun (name, decl, call, sym) ->
+      let src = prog ~name ~decl ~call in
+      let (project_root, main_exe, src_path, tmp) =
+        write_march_source ~name:(String.lowercase_ascii name) src in
+      let msg = Printf.sprintf
+          "extern `%s` returned 6000000000000000000, outside Int's range" sym in
+      let ok out = ir_contains out msg && not (ir_contains out "unreachable") in
+      let interp = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1"
+          (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src_path)) in
+      Alcotest.(check bool) (name ^ " interpreter panics (got: " ^ interp ^ ")") true (ok interp);
+      let bin = Filename.concat tmp (name ^ "_bin") in
+      match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+              ~main_exe ~bin ~src:src_path () with
+      | None -> ()
+      | Some bin ->
+        let out = read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)) in
+        Alcotest.(check bool) (name ^ " compiled panics (got: " ^ out ^ ")") true (ok out))
+    cases
+
+(** println into a non-blocking stdout pipe nobody is draining yet: each
+    write past the pipe's buffer gets EAGAIN.  march_println ignored its
+    writev's result, so the line was dropped (65 of 400 lines arrived) and a
+    signal interrupting a write truncated a line the same way; it now
+    finishes every write (write_all_iov in runtime/march_runtime.c). *)
+let test_compiled_println_nonblocking_stdout () =
+  let src =
+    "mod PrintlnNb do\n\
+    \  needs IO.Console\n\
+    \  pfn go(i : Int, line : String) : () do\n\
+    \    if i == 0 do () else\n\
+    \      println(line)\n\
+    \      go(i - 1, line)\n\
+    \    end\n\
+    \  end\n\
+    \  fn main() do go(400, string_repeat(\"x\", 1000)) end\n\
+     end\n" in
+  let (project_root, main_exe, src_path, tmp) = write_march_source ~name:"println_nb" src in
+  let bin = Filename.concat tmp "println_nb_bin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src:src_path () with
+  | None -> ()
+  | Some bin ->
+    let (rd, wr) = Unix.pipe ~cloexec:true () in
+    Unix.set_nonblock wr;
+    let pid = Unix.create_process bin [| bin |] Unix.stdin wr Unix.stderr in
+    Unix.close wr;
+    Unix.sleepf 0.3;
+    let buf = Buffer.create 500_000 and chunk = Bytes.create 65536 in
+    let rec drain () =
+      match Unix.read rd chunk 0 65536 with
+      | 0 -> ()
+      | n -> Buffer.add_subbytes buf chunk 0 n; drain ()
+      | exception Unix.Unix_error (Unix.EINTR, _, _) -> drain ()
+    in
+    drain ();
+    Unix.close rd;
+    let (_, status) = Unix.waitpid [] pid in
+    Alcotest.(check bool) "exited 0" true (status = Unix.WEXITED 0);
+    Alcotest.(check int) "every byte of every line" (400 * 1001) (Buffer.length buf)
+
+(** Compiled File.exists answered only for regular files (S_ISREG), so a
+    directory read false where the interpreter, and the doc, say true. *)
+let test_compiled_file_exists_directory () =
+  let src =
+    "mod FileExistsDir do\n\
+    \  needs IO.Console\n\
+    \  needs IO.FileRead\n\
+    \  fn main() do\n\
+    \    println(to_string(File.exists(\".\")))\n\
+    \    println(to_string(File.exists(\"no-such-entry-here\")))\n\
+    \  end\n\
+     end\n" in
+  let (project_root, main_exe, src_path, tmp) = write_march_source ~name:"file_exists_dir" src in
+  let expected = "Ok(true)\nOk(false)" in
+  let interp = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1"
+      (Filename.quote tmp) (Filename.quote main_exe) (Filename.quote src_path)) in
+  Alcotest.(check string) "interpreter" expected interp;
+  let bin = Filename.concat tmp "file_exists_dir_bin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src:src_path () with
+  | None -> ()
+  | Some bin ->
+    let out = read_cmd_output (Printf.sprintf "cd %s && %s 2>&1"
+        (Filename.quote tmp) (Filename.quote bin)) in
+    Alcotest.(check string) "compiled" expected out
+
 (** Float division by 0.0 or -0.0 stops with "division by zero" on all three
     backends: the interpreter, a default (opt.fold on) native build, and
     --target js (specs/lang/core-march.md, δ-Div-0F).  opt.fold used to compute
@@ -17314,7 +17515,7 @@ let test_compiled_float_div_zero_literal () =
      | Some bin ->
        let run_out = read_cmd_output (Printf.sprintf "%s 2>&1; echo EXIT:$?" (Filename.quote bin)) in
        Alcotest.(check bool) (name ^ ": compiled (opt.fold on) stops (got: " ^ run_out ^ ")")
-         true (ok run_out && ir_contains run_out "runtime error: division by zero"));
+         true (ok run_out && ir_contains run_out "run-time error: division by zero"));
     if Sys.command "command -v node >/dev/null 2>&1" <> 0 then
       print_endline "  SKIP: node not on PATH (JS Float division by zero)"
     else begin
@@ -19120,6 +19321,167 @@ end
                ^ "{\"k\\\"ey\":\"v\\n\",\"\":[1,true],\"o\":{\"a\":{\"b\":[false]}}}")
     ()
 
+(** Json.parse takes a native fast path (march_json_parse_fast) that builds
+    the value in C when the input is a document the March parser accepts, and
+    answers "not taken" otherwise; the interpreter has no fast path, so this
+    compares the C parser with the March one.  The cases sit on every edge of
+    what the March parser accepts: whitespace, escapes, surrogate pairs, raw
+    control bytes, invalid UTF-8 passed through, number grammar, duplicate
+    keys, empty containers, trailing bytes.  Numbers are also compared bit for
+    bit with string_to_float, which is what the March parser uses. *)
+let test_json_parse_fast_path_compiled () =
+  assert_compiled_interp_parity
+    ~name:"march_json_parse_fast"
+    ~src:{|mod Main do
+  needs IO.Console
+  pfn show(r) : String do
+    match r do
+    Ok(v) -> "ok " ++ Json.to_string(v)
+    Err(e) -> "err " ++ e
+    end
+  end
+  pfn same(a : Float, b : Float) : Bool do
+    a == b && (a != 0.0 || float_to_string(a) == float_to_string(b))
+  end
+  pfn numbers_agree(texts, bad : Int) : Int do
+    match texts do
+    Nil -> bad
+    Cons(t, rest) -> do
+      let ok = match Json.parse(t) do
+        Ok(Json.Number(f)) -> same(f, unwrap_or(string_to_float(t), 0.5))
+        _ -> false
+        end
+      numbers_agree(rest, if ok do bad else bad + 1 end)
+    end
+    end
+  end
+  fn main() do
+    let docs = [
+      " \t\r\n[ 1 , -2.5e+3 , 0 , -0 , 1E2 , 0.5e-1 ] \n",
+      "{\"a\":1,\"a\":2,\"\":{},\"b\":[],\"c\":[[],{}]}",
+      "\"\\\" \\\\ \\/ \\b \\f \\n \\r \\t\"",
+      "\"\\u0041\\u00e9\\u20ac\\ud83d\\ude80\\u0000\"",
+      "\"café " ++ byte_to_char(255) ++ byte_to_char(254) ++ " raw\"",
+      "[true,false,null]",
+      "\"\\ud83d\"",
+      "\"\\ude80\"",
+      "\"\\ud83d\\u0041\"",
+      "\"\\u12G4\"",
+      "\"\\x\"",
+      "\"a" ++ byte_to_char(1) ++ "b\"",
+      "[01]",
+      "[1.]",
+      "[.5]",
+      "[+1]",
+      "[1e]",
+      "[-]",
+      "[1,]",
+      "{\"a\":1,}",
+      "{\"a\" 1}",
+      "{a:1}",
+      "[1] x",
+      "[1]]",
+      "nul",
+      "tru",
+      "",
+      "   ",
+      "[\"unterminated",
+      "{\"a\":[1,2,{\"b\":null}]}"
+    ]
+    let _ = List.map(docs, fn d -> println(show(Json.parse(d))))
+    let nums = ["0", "-0", "1", "-1", "0.1", "0.3", "1e22", "1e23", "1E-22", "123456789012345",
+                "1234567890123456", "12345678901234567890", "9007199254740993",
+                "2.2250738585072011e-308", "4.9e-324", "5e-325", "1.7976931348623157e308",
+                "1e309", "-1e309", "0.000000000000000000000000000001", "3.141592653589793238462643383279"]
+    println("number mismatches: " ++ int_to_string(numbers_agree(nums, 0)))
+  end
+end
+|}
+    ~expected:("ok [1,-2500,0,0,100,0.05]\n"
+               ^ "ok {\"a\":1,\"a\":2,\"\":{},\"b\":[],\"c\":[[],{}]}\n"
+               ^ "ok \"\\\" \\\\ / \\b \\f \\n \\r \\t\"\n"
+               ^ "ok \"A\xc3\xa9\xe2\x82\xac\xf0\x9f\x9a\x80\\u0000\"\n"
+               ^ "ok \"caf\xc3\xa9 \xff\xfe raw\"\n"
+               ^ "ok [true,false,null]\n"
+               ^ "err invalid \\u escape: unpaired high surrogate\n"
+               ^ "err invalid \\u escape: unpaired low surrogate\n"
+               ^ "err invalid \\u escape: high surrogate not followed by a low surrogate\n"
+               ^ "err invalid \\u escape: expected four hex digits\n"
+               ^ "err unknown escape sequence: \\x\n"
+               ^ "err unescaped control character in string literal (code 1)\n"
+               ^ "err invalid number: leading zeros are not allowed in 01\n"
+               ^ "err invalid number: 1.\n"
+               ^ "err unexpected character: '.'\n"
+               ^ "err unexpected character: '+'\n"
+               ^ "err invalid number: 1e\n"
+               ^ "err invalid number: -]\n"
+               ^ "err unexpected character: ']'\n"
+               ^ "err expected '\"' for object key, found: '}'\n"
+               ^ "err expected ':' after object key, found: '1'\n"
+               ^ "err expected '\"' for object key, found: 'a'\n"
+               ^ "err unexpected character after JSON value: 'x'\n"
+               ^ "err unexpected character after JSON value: ']'\n"
+               ^ "err unexpected end of input, expected: null\n"
+               ^ "err unexpected end of input, expected: true\n"
+               ^ "err unexpected end of input\n"
+               ^ "err unexpected end of input\n"
+               ^ "err unterminated string literal\n"
+               ^ "ok {\"a\":[1,2,{\"b\":null}]}\n"
+               ^ "number mismatches: 0")
+    ()
+
+(** Json.parse recursed once per level of nesting with no limit, so a
+    request body of 10,000 "[" overflowed a green thread's stack and killed
+    the whole process (SIGBUS in the guard page).  It now refuses nesting
+    deeper than 512 levels (JsonStream's default) with an Err, and
+    parse_with_max_depth takes another limit.  Compiled and interpreted
+    must agree, and neither may crash. *)
+let test_json_parse_depth_limit_compiled () =
+  assert_compiled_interp_parity
+    ~name:"march_json_parse_depth"
+    ~src:{|mod Main do
+  needs IO.Console
+  pfn arrays(n : Int) : String do String.repeat("[", n) ++ String.repeat("]", n) end
+  pfn objects(n : Int) : String do String.repeat("{\"a\":", n) ++ "1" ++ String.repeat("}", n) end
+  pfn mixed(n : Int) : String do String.repeat("[{\"k\":", n) ++ "0" ++ String.repeat("}]", n) end
+  pfn show(r) : String do
+    match r do
+    Ok(_) -> "ok"
+    Err(e) -> "err: " ++ e
+    end
+  end
+  fn main() do
+    println(show(Json.parse(arrays(512))))
+    println(show(Json.parse(arrays(513))))
+    println(show(Json.parse(objects(512))))
+    println(show(Json.parse(objects(513))))
+    println(show(Json.parse(mixed(256))))
+    println(show(Json.parse(mixed(257))))
+    println(show(Json.parse(String.repeat("[", 100000))))
+    println(show(Json.parse(String.repeat("{\"a\":", 100000))))
+    println(show(Json.parse("[1,[2,[3]],{\"a\":[]}]")))
+    println(show(Json.parse_with_max_depth(arrays(2000), 2000)))
+    println(show(Json.parse_with_max_depth(arrays(2001), 2000)))
+    println(show(Json.parse_with_max_depth("42", 0)))
+    println(show(Json.parse_with_max_depth("[]", 0)))
+  end
+end
+|}
+    ~expected:("ok\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "ok\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 2000 levels\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 0 levels")
+    ()
+
 (** Toml.parse and Yaml.parse recursed once per level of nesting with no
     limit, so 100,000 "[" (or dotted-key segments, or "{a: ") overflowed a
     green thread's stack and killed the process (SIGBUS in the guard page).
@@ -19495,6 +19857,7 @@ declare ptr  @march_string_trim_end(ptr %s)
 declare ptr  @march_string_repeat(ptr %s, i64 %n)
 declare ptr  @march_string_reverse(ptr %s)
 declare ptr  @march_json_quote_string(ptr %s)
+declare ptr  @march_json_parse_fast(ptr %s, i64 %max_depth)
 declare ptr  @march_json_encode_value(ptr %v)
 declare ptr  @march_json_number_string(double %f)
 declare ptr  @march_string_pad_left(ptr %s, i64 %width, ptr %fill)
@@ -23328,6 +23691,10 @@ let codegen_suites =
       ( "json_encode_codegen", [
           Alcotest.test_case "Json.to_string escapes and containers: compiled = interpreted" `Quick
             test_json_to_string_escapes_compiled;
+          Alcotest.test_case "Json.parse refuses nesting past its limit instead of overflowing the stack" `Quick
+            test_json_parse_depth_limit_compiled;
+          Alcotest.test_case "Json.parse native fast path = the March parser" `Quick
+            test_json_parse_fast_path_compiled;
           Alcotest.test_case "Toml/Yaml.parse refuse nesting past 512 levels instead of overflowing the stack" `Quick
             test_toml_yaml_parse_depth_limit_compiled;
         ] );
@@ -23518,6 +23885,16 @@ let codegen_suites =
             test_bytes_from_list_range;
           Alcotest.test_case "Float division by zero stops on interp, compiled and JS (#1169)" `Quick
             test_compiled_float_div_zero_literal;
+          Alcotest.test_case "compiled Float division by zero panics one test, not the runner" `Quick
+            test_compiled_float_div_zero_panics_one_test;
+          Alcotest.test_case "compiled File.exists is true for a directory, as interpreted" `Quick
+            test_compiled_file_exists_directory;
+          Alcotest.test_case "compiled println finishes its write on a non-blocking stdout" `Quick
+            test_compiled_println_nonblocking_stdout;
+          Alcotest.test_case "an extern's Int result outside 63 bits panics (plain, value, blocking, raises)" `Quick
+            test_extern_int_return_range;
+          Alcotest.test_case "Process.os_pid is the child's pid; read_line returns a 10000-byte line whole" `Quick
+            test_process_os_pid_and_long_line;
           Alcotest.test_case "--target js Int is the documented 53-bit subset (interp parity in range)" `Quick
             test_js_int_subset_parity;
           Alcotest.test_case "Bytes.from_list out of 0..255 panics alike (interp, compiled, JS)" `Quick
