@@ -30,3 +30,11 @@ Actual (interpreted / compiled): `[Gossip(.. status: Suspect ..)]`, timer `(n2, 
 Source: `end_period`, stdlib/swim.march.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+
+## Fixed (2026-12-14)
+
+`end_period` in `stdlib/swim.march` looks up the probe target first. When it is in the view and
+not Alive, it only clears the probe: no Suspect verdict, no timer, no `Gossip`. An unknown target
+is still added as Suspect, as before (documented). Test: "an unacked probe of a Dead member gossips
+nothing and arms no timer" in `test/stdlib/test_swim.march` (fails on the old code).

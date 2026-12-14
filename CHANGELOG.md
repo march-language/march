@@ -345,6 +345,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Swim.end_period` no longer re-suspects a Dead member.** When an unacked probe's target
+  was already Dead, it gossiped a Suspect for it and armed a suspect timer that later
+  gossiped Dead again. A target that is already Suspect or Dead is now left alone, as
+  `Swim.suspect_member` already did.
 - **`Plot.bar_series` and `Plot.quick_bar` draw their labels.** The label strings were
   ignored, and the x axis showed 0, 1, 2. Each bar's label is now drawn under it in place of
   the numeric ticks. `Plot.Series` has a new `categories : List(String)` field (`Nil` for a
