@@ -8,6 +8,18 @@ mod TestLinearMap do
     LinearMap.drain(m, 0, fn (acc, k, v) -> acc + v)
   end
 
+  -- Whether `m` disposes (is empty). A LinearMap has no `Eq` (it is linear
+  -- and holds its comparison function), so the result is matched, not
+  -- compared; a map handed back is drained so it is still consumed.
+  fn disposes(m) do
+    match LinearMap.dispose(m) do
+    Ok(_) -> true
+    Err(rest) ->
+      let _ = sum_drain(rest)
+      false
+    end
+  end
+
   fn put_all(m, kvs) do
     match kvs do
     Nil -> m
@@ -49,7 +61,7 @@ mod TestLinearMap do
       assert (again == None)
       let (n, m4) = LinearMap.size(m3)
       assert (n == 0)
-      assert (LinearMap.dispose(m4) == Ok(()))
+      assert disposes(m4)
     end
 
     test "take of an absent key leaves the map unchanged" do
@@ -82,7 +94,7 @@ mod TestLinearMap do
       assert (n == 1)
       let (again, m4) = LinearMap.take(m3, 3)
       assert (again == Some(31))
-      assert (LinearMap.dispose(m4) == Ok(()))
+      assert disposes(m4)
     end
 
     test "take_slot then vacate removes the key" do
@@ -91,7 +103,7 @@ mod TestLinearMap do
       let m2 = LinearMap.vacate(slot)
       let (n, m3) = LinearMap.size(m2)
       assert (n == 0)
-      assert (LinearMap.dispose(m3) == Ok(()))
+      assert disposes(m3)
     end
 
     test "take_slot of an absent key, then fill, adds it" do

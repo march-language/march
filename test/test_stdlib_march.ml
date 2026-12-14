@@ -251,17 +251,6 @@ let stdlib_types = lazy (
 (** Run a stdlib test file using the native test runner.
     [test_filename] is the basename of the file under test/stdlib/.
     Collects all [test "..."] blocks and runs them via [run_tests]. *)
-(* test/stdlib/typecheck-known-failures.txt: the files whose type errors
-   are known and not yet fixed.  Shrink-only: see [run_stdlib_test]. *)
-let typecheck_known_failures = lazy (
-  match find_file [ "test/stdlib/typecheck-known-failures.txt";
-                    "../../../test/stdlib/typecheck-known-failures.txt";
-                    "../../test/stdlib/typecheck-known-failures.txt" ] with
-  | None -> failwith "cannot locate test/stdlib/typecheck-known-failures.txt"
-  | Some p ->
-    read_file p |> String.split_on_char '\n' |> List.map String.trim
-    |> List.filter (fun l -> l <> "" && l.[0] <> '#'))
-
 let run_stdlib_test test_filename _mod_name () =
   March_eval.Eval.reset_scheduler_state ();
   let stdlib = Lazy.force all_stdlib_decls in
@@ -273,15 +262,16 @@ let run_stdlib_test test_filename _mod_name () =
   let (errs, _, _) =
     March_typecheck.Typecheck.check_module_core ~seed_env:(Lazy.force stdlib_types) m in
   let module E = March_errors.Errors in
+  (* Allowed for now: stdlib test files may call `@[stdlib_internal]`
+     functions (NodeQueue.start, PeerRegistry.make, ...) to test them
+     directly.  `march --check` still reports these; the decision on how a
+     stdlib test says it may is open in
+     specs/todos/2026-12-14-stdlib-tests-call-internals.md. *)
+  let allowed (d : E.diagnostic) = d.code = E.Code.stdlib_internal in
   let in_file (d : E.diagnostic) =
-    d.severity = E.Error && d.span.March_ast.Ast.file = path in
-  let known = List.mem test_filename (Lazy.force typecheck_known_failures) in
+    d.severity = E.Error && d.span.March_ast.Ast.file = path && not (allowed d) in
   (match List.filter in_file (E.sorted errs) with
-   | [] ->
-     if known then
-       Alcotest.failf "%s now typechecks: remove it from \
-                       test/stdlib/typecheck-known-failures.txt" test_filename
-   | _ when known -> ()
+   | [] -> ()
    | ds ->
      Alcotest.failf "%s does not typecheck:\n%s" test_filename
        (String.concat "\n"

@@ -35,6 +35,7 @@ mod Json do
     | Str(String)
     | Array(List(JsonValue))
     | Object(List((String, JsonValue)))
+  derive Eq for JsonValue
 
   -- One step of a JSONPath. Steps are stored OUTERMOST-FIRST, so a decoder
   -- descending into a field prepends -- see decode_error_under.

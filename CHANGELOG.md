@@ -21,6 +21,11 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **More stdlib types support `==`.** `Json.JsonValue`, `GlobalPid.Pid`, `Config.Error`,
+  `Authority.CapEntry`, `AhoCorasick.Match`, `Merkle.MerkleTree`, `Trace.Limit` and the
+  cluster and node types (`ClusterNode.NodeEvent`, `NodeSend.Delivery`, `Handshake.Hello`, and
+  others; 26 in all) now derive `Eq`, so they can be compared with `==` and inside
+  `Option`/`Result`/`List`.
 - **`Json.parse_members`** parses a JSON object and returns each member with the text its
   value was written with, so one member can be passed on unchanged while the others are
   decoded.

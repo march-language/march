@@ -187,8 +187,8 @@ describe "Config.codec (custom types)" do
 
   test "a custom codec round-trips and rejects other tags" do
     let k = Config.key(:cfg_codec_a, :limit, Config.codec("Limit", encode_limit, decode_limit))
-    Config.put(k, Limit(7))
-    assert (Config.get(k) == Some(Limit(7)))
+    Config.put(k, ConnLimit(7))
+    assert (Config.get(k) == Some(ConnLimit(7)))
     Config.put(Config.key(:cfg_codec_a, :limit, Config.string()), "seven")
     assert (Config.fetch(k) == Err(Config.KeyWrongType(":cfg_codec_a/:limit", "Limit", "String")))
   end
@@ -395,17 +395,19 @@ describe "Config.new_store" do
 
 end
 
-type Limit = Limit(Int)
+-- Not `Limit`: that constructor name is taken by `Dataframe.Plan`.
+type ConnLimit = ConnLimit(Int)
+derive Eq for ConnLimit
 
-fn encode_limit(l : Limit) : Config.Value do
+fn encode_limit(l : ConnLimit) : Config.Value do
   match l do
-    Limit(n) -> Config.CfgInt(n)
+    ConnLimit(n) -> Config.CfgInt(n)
   end
 end
 
-fn decode_limit(d : Config.Value) : Option(Limit) do
+fn decode_limit(d : Config.Value) : Option(ConnLimit) do
   match d do
-    Config.CfgInt(n) -> Some(Limit(n))
+    Config.CfgInt(n) -> Some(ConnLimit(n))
     _                -> None
   end
 end
