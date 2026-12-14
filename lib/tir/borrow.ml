@@ -237,6 +237,7 @@ let extern_borrow_table : (string * bool list) list = [
   ("march_string_trim_end",    [true]);
   ("march_string_reverse",     [true]);
   ("march_json_quote_string",  [true]);
+  ("march_json_encode_value",  [true]);
   (* ── 2-arg string × string ──────────────────────────────────────────────── *)
   ("march_string_contains",      [true; true]);
   ("march_cap_check_raw",        [true; true]);
@@ -466,6 +467,7 @@ let extern_borrow_table : (string * bool list) list = [
   ("string_trim_end",      [true]);
   ("string_reverse",       [true]);
   ("json_quote_string",    [true]);
+  ("json_encode_value",    [true]);
   ("string_contains",      [true; true]);
   ("cap_check_raw",        [true; true]);
   ("cap_set_launch",       [false]);

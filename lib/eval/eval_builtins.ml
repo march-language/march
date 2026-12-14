@@ -1751,6 +1751,59 @@ let base_env : env =
           Buffer.add_char b '"';
           VString (Buffer.contents b)
         | _ -> eval_error "json_quote_string: expected string"))
+  (* Must write exactly what march_json_encode_value (and stdlib Json's own
+     encoder) writes. *)
+  ; ("json_encode_value", VBuiltin ("json_encode_value", function
+        | [v] ->
+          let b = Buffer.create 256 in
+          let quote s =
+            Buffer.add_char b '"';
+            String.iter (fun c ->
+              match c with
+              | '"' -> Buffer.add_string b "\\\""
+              | '\\' -> Buffer.add_string b "\\\\"
+              | '\n' -> Buffer.add_string b "\\n"
+              | '\r' -> Buffer.add_string b "\\r"
+              | '\t' -> Buffer.add_string b "\\t"
+              | '\b' -> Buffer.add_string b "\\b"
+              | '\012' -> Buffer.add_string b "\\f"
+              | c when Char.code c < 32 ->
+                Buffer.add_string b (Printf.sprintf "\\u%04x" (Char.code c))
+              | c -> Buffer.add_char b c) s;
+            Buffer.add_char b '"' in
+          let base n = match String.rindex_opt n '.' with
+            | Some i -> String.sub n (i + 1) (String.length n - i - 1)
+            | None -> n in
+          let number f =
+            if f > -4600000000000000000.0 && f < 4600000000000000000.0
+               && Float.of_int (Float.to_int f) = f
+            then Buffer.add_string b (string_of_int (Float.to_int f))
+            else if Float.is_finite f then Buffer.add_string b (string_of_float f)
+            else Buffer.add_string b "null" in
+          let rec list_iter f first = function
+            | VCon (n, [h; t]) when base n = "Cons" ->
+              if not first then Buffer.add_char b ',';
+              f h; list_iter f false t
+            | _ -> () in
+          let rec go v = match v with
+            | VCon (n, args) -> (match base n, args with
+              | "Null", [] -> Buffer.add_string b "null"
+              | "Bool", [VBool x] -> Buffer.add_string b (if x then "true" else "false")
+              | "Number", [VFloat f] -> number f
+              | "Str", [VString s] -> quote s
+              | "Array", [xs] ->
+                Buffer.add_char b '['; list_iter go true xs; Buffer.add_char b ']'
+              | "Object", [kvs] ->
+                Buffer.add_char b '{';
+                list_iter (function
+                  | VTuple [VString k; v] -> quote k; Buffer.add_char b ':'; go v
+                  | _ -> eval_error "json_encode_value: bad object field") true kvs;
+                Buffer.add_char b '}'
+              | _ -> eval_error "json_encode_value: expected a JsonValue")
+            | _ -> eval_error "json_encode_value: expected a JsonValue" in
+          go v;
+          VString (Buffer.contents b)
+        | _ -> eval_error "json_encode_value: expected one argument"))
   ; ("string_pad_left", VBuiltin ("string_pad_left", function
         | [VString s; VInt width; VString fill] when String.length fill = 1 ->
           let ls = String.length s in

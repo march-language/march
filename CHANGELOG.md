@@ -21,6 +21,13 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **The HTTP server reads chunked request bodies.** A request sent with
+  `Transfer-Encoding: chunked` reaches the handler with its body decoded, in compiled code
+  (thread pool and event loop) and in the interpreter. Chunk extensions are ignored and
+  trailer fields are dropped. Malformed framing gets a 400 and a closed connection, the
+  request size limit (413) covers chunked bodies, and a request pipelined after a chunked
+  one is served. A final coding other than `chunked` is refused with 400 (RFC 9112 §6.3), and
+  `gzip, chunked` still gets 501. Before, every `Transfer-Encoding` got 501.
 - **A grant in a dependency's own `forge.toml` now applies.** When package A's manifest
   grants its dependency B a scope, A's calls into B run under it, and the compiler checks
   every function of A against it (`dep_grant_exceeded` at A's manifest line). Your own
@@ -119,6 +126,13 @@ git log is authoritative for exact commits.
   has not been benchmarked on real hardware yet. Results are unchanged: the
   tests build the parser a second time with SIMD forced off and check that the two agree
   on 300,000 fuzzed requests and on every byte value at every offset of each field.
+- **`Json.to_string` is about 4× faster on arrays and objects.** A new
+  `json_encode_value` builtin walks the value once in C and writes one buffer, made into
+  one String at the end, instead of building a list of pieces (a String per value plus
+  the `,` and `:` literals), reversing it and joining it. Strings are scanned for bytes to
+  escape 16 at a time (NEON on arm64, SSE2 on x86-64). A 100-object, 31 KB response:
+  ~100 → ~23 µs. Output is byte-identical (`test/native/json_encode_value.march` pins it
+  to the old encoder) in compiled code, the interpreter and JavaScript.
 - **Pages with many dynamic links render about 2.6× faster.** A `~H` hole in a URL path or
   query (`href="/users/${id}"`, `?q=${term}`) was percent-encoded twice over, once to size
   the output and once to write it, a byte at a time. It is now one pass: a 256-entry table
@@ -285,6 +299,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Toml.parse` and `Yaml.parse` no longer crash the process on deeply nested input.** Both
+  parsers recursed once per level with no limit, so 100,000 `[` (or TOML dotted-key segments, or
+  YAML `{a: `) overflowed the stack and killed the whole program with SIGBUS. Every table, array,
+  mapping and sequence now counts toward a 512-level limit, the same as `Json.parse`, and deeper
+  input returns an error whose message is `nesting deeper than 512 levels`. In TOML the document's
+  own table and each dotted-key or table-header segment count, so `a = [1]` is two levels deep.
 - **A dependency's `let _ = ...` is checked against its grant at build time.** A
   module-level `let` that binds no name was skipped by the dependency-grant check, so a call it
   made beyond the package's grant was refused only when the program ran. The build now reports
