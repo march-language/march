@@ -1109,10 +1109,15 @@ let handle_http_connection (sock : Unix.file_descr) (pipeline_fn : value) : unit
             (* WsSocket(box): a TCP_BORROWED handle over the fd, which this
                server owns and closes (stdlib/websocket.march). *)
             let fd_int = (Obj.magic sock : int) in
-            let ws_sock = VCon ("WsSocket",
-              [Eval_handle.make Eval_handle.kind_tcp_borrowed (VInt fd_int) (VInt 1)]) in
+            let box = Eval_handle.make Eval_handle.kind_tcp_borrowed (VInt fd_int) (VInt 1) in
+            let ws_sock = VCon ("WsSocket", [box]) in
             (try ignore (!apply_hook handler_fn [ws_sock])
-             with _ -> ()))
+             with _ -> ());
+            (* As march_ws_sock_done: once the handler is finished the box is
+               closed, so a task that kept the socket gets Close(1001) from
+               recv and a no-op from send_frame instead of reaching the fd
+               (whose number the next accept may reuse). *)
+            Eval_handle.close box)
        | _ ->
          (* Normal HTTP response *)
          let (status, resp_headers, resp_body) = extract_conn_response result_conn in
@@ -1349,9 +1354,12 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
   in
   (* Deep handler: persists across every [continue], so the fiber can park
      and resume any number of times over the connection's lifetime. *)
-  let ws_fiber_handler fd : (unit, unit) Effect.Deep.handler =
-    { Effect.Deep.retc = (fun () -> close_ws fd)
-    ; Effect.Deep.exnc = (fun _ -> close_ws fd)
+  (* [box] is the WsSocket's handle, closed when the fiber finishes (not
+     when match_with first returns after a suspension), as
+     march_ws_sock_done does in the compiled servers. *)
+  let ws_fiber_handler fd box : (unit, unit) Effect.Deep.handler =
+    { Effect.Deep.retc = (fun () -> Eval_handle.close box; close_ws fd)
+    ; Effect.Deep.exnc = (fun _ -> Eval_handle.close box; close_ws fd)
     ; Effect.Deep.effc =
         (fun (type a) (eff : a Effect.t) ->
            match eff with
@@ -1362,12 +1370,12 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
     }
   in
   let start_ws_fiber fd handler_fn =
-    let ws_sock = VCon ("WsSocket",
-      [Eval_handle.make Eval_handle.kind_tcp_borrowed (VInt (Obj.magic fd : int)) (VInt 1)]) in
+    let box = Eval_handle.make Eval_handle.kind_tcp_borrowed (VInt (Obj.magic fd : int)) (VInt 1) in
+    let ws_sock = VCon ("WsSocket", [box]) in
     Effect.Deep.match_with
       (fun () -> ignore (!apply_hook handler_fn [ws_sock]))
       ()
-      (ws_fiber_handler fd)
+      (ws_fiber_handler fd box)
   in
   let resume_ws fd =
     match Hashtbl.find_opt ws_parked fd with

@@ -1531,6 +1531,100 @@ let run_ws_fragment_e2e ?(interpreted = false) ~variant ~slug ~evloop () =
       send fd (ws_client_frame ~fin:true ~opcode:0x0 "stray");
       expect "continuation with no message open" "close:1002:unknown opcode"))
 
+(* ── A WebSocket kept past its handler is closed ─────────────────────────── *)
+
+let ws_kept_server_src = {|mod WsKeptE2e do
+  needs IO.Process
+  needs IO.NetListen
+  needs IO.WebSocket
+  needs IO.Mut
+
+  fn kept() do Authority.must(Vault.open("wskeep")) end
+
+  fn ws_keep(socket) do
+    Vault.set(kept(), "s", socket)
+  end
+
+  fn router(conn) do
+    match HttpServer.path_info(conn) do
+    Cons("ws", Nil) -> WebSocket.upgrade(conn, fn s -> ws_keep(s))
+    Cons("late", Nil) ->
+      match Vault.get(kept(), "s") do
+      Some(s) ->
+        WebSocket.send_frame(s, TextFrame("LATE"))
+        let r = match WebSocket.recv(s) do
+          Close(code, _) -> "recv:close:" ++ int_to_string(code)
+          _ -> "recv:other"
+        end
+        conn |> HttpServer.text(200, r)
+      None -> conn |> HttpServer.text(200, "none")
+      end
+    _ -> conn |> HttpServer.text(200, "pong")
+    end
+  end
+
+  fn port_from_env() do
+    match Authority.must(Process.env("MARCH_TEST_HTTP_PORT")) do
+    Some(s) ->
+      match string_to_int(s) do
+      Some(n) -> n
+      None -> 0
+      end
+    None -> 0
+    end
+  end
+
+  fn main() needs IO.NetListen, IO.Process, IO.WebSocket, IO.Mut do
+    let _t : Vault(WsSocket) = Authority.must(Vault.new("wskeep"))
+    Authority.must(HttpServer.new(port_from_env())
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+end
+|}
+
+(** The handler stores its WsSocket in a Vault and returns at once; a later
+    HTTP request takes it out, sends a frame on it and reads from it.  The
+    server must have closed the socket's box when the handler returned, so
+    the send is a no-op and the read is Close(1001).  The interpreter used
+    to leave the box open: its fd was closed and, reused by the later
+    request's own connection, the "LATE" frame went to that client in place
+    of its HTTP response (which never came). *)
+let run_ws_kept_e2e ?(interpreted = false) ~variant ~slug ~evloop () =
+  with_compiled_server ~interpreted ~variant ~slug ~evloop
+    ~server_src:ws_kept_server_src (fun ctx ->
+    let { bail; connect_or_bail; send; read_response; check_response; _ } = ctx in
+    let deadline () = Unix.gettimeofday () +. 30.0 in
+    let get label path ~exp_body =
+      let fd = connect_or_bail label in
+      Fun.protect ~finally:(fun () -> try Unix.close fd with _ -> ()) (fun () ->
+        send fd (Printf.sprintf
+          "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" path);
+        let pending = ref "" in
+        check_response label ~exp_status:200 ~exp_body
+          (read_response fd pending ~deadline:(deadline ())))
+    in
+    (* Let every earlier connection close first, so the WebSocket's fd is
+       the lowest free number and the /late connection gets it again. *)
+    get "GET / first" "/" ~exp_body:"pong";
+    Unix.sleepf 0.5;
+    let w = connect_or_bail "WebSocket upgrade" in
+    send w "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n\
+            Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+            Sec-WebSocket-Version: 13\r\n\r\n";
+    let buf = Bytes.create 256 in
+    (match Unix.select [ w ] [] [] 30.0 with
+     | [], _, _ -> bail "no answer to the upgrade"
+     | _ ->
+       let n = Unix.read w buf 0 256 in
+       if n < 12 || Bytes.sub_string buf 0 12 <> "HTTP/1.1 101" then
+         bail (Printf.sprintf "upgrade refused: %S" (Bytes.sub_string buf 0 n)));
+    Unix.sleepf 0.5;
+    Unix.close w;
+    Unix.sleepf 0.3;
+    get "GET /late (a send and a recv on the kept socket)" "/late"
+      ~exp_body:"recv:close:1001")
+
 let suites =
   [ ("http server (compiled, end-to-end)",
      [ Alcotest.test_case
@@ -1641,6 +1735,18 @@ let suites =
          "interpreter server: a fragmented WebSocket message arrives as one frame" `Quick
          (run_ws_fragment_e2e ~interpreted:true ~variant:"ws fragments, interpreter"
             ~slug:"wsfraginterp" ~evloop:false);
+       Alcotest.test_case
+         "thread-pool server: a WebSocket kept past its handler is closed \
+          (compiled --opt 2)" `Quick
+         (run_ws_kept_e2e ~variant:"ws kept, thread pool" ~slug:"wskeptpool" ~evloop:false);
+       Alcotest.test_case
+         "event-loop server: a WebSocket kept past its handler is closed \
+          (compiled --opt 2)" `Quick
+         (run_ws_kept_e2e ~variant:"ws kept, event loop" ~slug:"wskeptevloop" ~evloop:true);
+       Alcotest.test_case
+         "interpreter server: a WebSocket kept past its handler is closed" `Quick
+         (run_ws_kept_e2e ~interpreted:true ~variant:"ws kept, interpreter"
+            ~slug:"wskeptinterp" ~evloop:false);
        Alcotest.test_case
          "interpreter spawn_n: 8 requests, then the child exits" `Quick
          (run_spawn_n_e2e ~interpreted:true ~variant:"spawn_n, interpreter"
