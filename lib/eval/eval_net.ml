@@ -563,18 +563,39 @@ let rec march_headers_to_string = function
    to a blocking select, preserving the previous behavior exactly. *)
 type ws_wait_dir = Ws_wait_read | Ws_wait_write
 
+(* The payload of [Ws_block] is the fd, the direction and an absolute
+   deadline ([Unix.gettimeofday] seconds; 0. = none).  The effect returns
+   [false] when the deadline passed before the fd was ready. *)
 type _ Effect.t +=
-  Ws_block : (Unix.file_descr * ws_wait_dir) -> unit Effect.t
+  Ws_block : (Unix.file_descr * ws_wait_dir * float) -> bool Effect.t
+
+let ws_wait_until (sock : Unix.file_descr) (dir : ws_wait_dir) (deadline : float) : bool =
+  try Effect.perform (Ws_block (sock, dir, deadline))
+  with Effect.Unhandled _ ->
+    (* No event loop driving us: wait synchronously. *)
+    let timeout =
+      if deadline <= 0. then -1.0
+      else Float.max 0. (deadline -. Unix.gettimeofday ()) in
+    (try
+       let (r, w, _) = match dir with
+         | Ws_wait_read  -> Unix.select [sock] [] [] timeout
+         | Ws_wait_write -> Unix.select [] [sock] [] timeout in
+       r <> [] || w <> [] || deadline <= 0.
+     with Unix.Unix_error (Unix.EINTR, _, _) -> true | _ -> true)
 
 let ws_wait_ready (sock : Unix.file_descr) (dir : ws_wait_dir) : unit =
-  try Effect.perform (Ws_block (sock, dir))
-  with Effect.Unhandled _ ->
-    (* No event loop driving us: wait synchronously, as before. *)
-    (try
-       match dir with
-       | Ws_wait_read  -> ignore (Unix.select [sock] [] [] (-1.0))
-       | Ws_wait_write -> ignore (Unix.select [] [sock] [] (-1.0))
-     with _ -> ())
+  ignore (ws_wait_until sock dir 0.)
+
+(* How long a WebSocket frame that has started arriving may go without a
+   byte before recv gives up and reports Close(1001, "going away"); the
+   interpreter's twin of ws_frame_idle_ms in runtime/march_http.c, with the
+   same MARCH_WS_FRAME_TIMEOUT_MS override. *)
+let ws_frame_idle_s : float Lazy.t = lazy (
+  match Sys.getenv_opt "MARCH_WS_FRAME_TIMEOUT_MS" with
+  | Some v -> (match int_of_string_opt (String.trim v) with
+      | Some n when n > 0 -> float_of_int n /. 1000.
+      | _ -> 30.)
+  | None -> 30.)
 
 (** Send all bytes in [data] to [sock], ignoring short writes.
     On a non-blocking socket an EAGAIN is a "not yet", never an error:
@@ -819,8 +840,10 @@ let ws_accept_key (client_key : string) : string =
   base64_encode digest
 
 (** Read exactly [n] bytes from a socket into a Bytes buffer at [off].
-    Returns true on success, false if the connection closed early. *)
-let ws_recv_exact sock (buf : bytes) off n =
+    Returns true on success, false if the connection closed early or, once
+    the frame has started ([mid], or a byte of this read arrived), it went
+    [ws_frame_idle_s] without a byte. *)
+let ws_recv_exact ?(mid = true) sock (buf : bytes) off n =
   let got = ref 0 in
   let ok  = ref true in
   while !ok && !got < n do
@@ -834,7 +857,11 @@ let ws_recv_exact sock (buf : bytes) off n =
        with Unix.Unix_error
               ((Unix.EAGAIN | Unix.EWOULDBLOCK | Unix.EINTR), _, _) -> `Again)
     with
-    | `Again -> ws_wait_ready sock Ws_wait_read
+    | `Again ->
+      let deadline =
+        if mid || !got > 0 then Unix.gettimeofday () +. Lazy.force ws_frame_idle_s
+        else 0. in
+      if not (ws_wait_until sock Ws_wait_read deadline) then ok := false
     | `Got 0 -> ok := false
     | `Got r -> got := !got + r
   done;
@@ -846,10 +873,11 @@ let ws_recv_frame (sock : Unix.file_descr) : value =
   let close_gone = VCon ("Close", [VInt 1001; VString "going away"]) in
   try
     let hdr = Bytes.create 2 in
-    if not (ws_recv_exact sock hdr 0 2) then close_gone
+    if not (ws_recv_exact ~mid:false sock hdr 0 2) then close_gone
     else begin
       let b0 = Char.code (Bytes.get hdr 0) in
       let b1 = Char.code (Bytes.get hdr 1) in
+      let fin     = b0 land 0x80 <> 0 in
       let opcode  = b0 land 0x0F in
       let masked  = (b1 lsr 7) land 1 = 1 in
       let len7    = b1 land 0x7F in
@@ -869,12 +897,26 @@ let ws_recv_frame (sock : Unix.file_descr) : value =
           !v
         end
       in
+      (* The compiled reader's limits (march_ws_recv): 16 MiB per frame, and
+         a control frame carries at most 125 bytes, unfragmented (RFC 6455
+         5.5).  A negative length is an 8-byte length with its top bit set. *)
+      if payload_len < 0 || payload_len > 16 * 1024 * 1024 then raise Exit;
+      if opcode >= 0x8 && (payload_len > 125 || not fin) then raise Exit;
       let mask_key = Bytes.create 4 in
       if masked then
         (if not (ws_recv_exact sock mask_key 0 4) then raise Exit);
-      let payload = Bytes.create payload_len in
-      if payload_len > 0 then
-        (if not (ws_recv_exact sock payload 0 payload_len) then raise Exit);
+      (* Read in chunks into a growing buffer, so memory follows the bytes
+         that actually arrived rather than the length the header claims. *)
+      let acc = Buffer.create (min payload_len 65536) in
+      let chunk = Bytes.create (min payload_len 65536) in
+      let remaining = ref payload_len in
+      while !remaining > 0 do
+        let k = min !remaining (Bytes.length chunk) in
+        if not (ws_recv_exact sock chunk 0 k) then raise Exit;
+        Buffer.add_subbytes acc chunk 0 k;
+        remaining := !remaining - k
+      done;
+      let payload = Buffer.to_bytes acc in
       if masked then
         for i = 0 to payload_len - 1 do
           let m = Char.code (Bytes.get mask_key (i mod 4)) in
@@ -1264,7 +1306,7 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
      the (single) thread of control, exactly like an HTTP phase callback. *)
   let ws_parked :
     (Unix.file_descr,
-     (unit, unit) Effect.Deep.continuation * ws_wait_dir) Hashtbl.t =
+     (bool, unit) Effect.Deep.continuation * ws_wait_dir * float) Hashtbl.t =
     Hashtbl.create 8
   in
   let close_ws (fd : Unix.file_descr) =
@@ -1279,9 +1321,9 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
     ; Effect.Deep.effc =
         (fun (type a) (eff : a Effect.t) ->
            match eff with
-           | Ws_block (bfd, dir) ->
+           | Ws_block (bfd, dir, deadline) ->
              Some (fun (k : (a, unit) Effect.Deep.continuation) ->
-                 Hashtbl.replace ws_parked bfd (k, dir))
+                 Hashtbl.replace ws_parked bfd (k, dir, deadline))
            | _ -> None)
     }
   in
@@ -1296,11 +1338,22 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
   let resume_ws fd =
     match Hashtbl.find_opt ws_parked fd with
     | None -> ()
-    | Some (k, _dir) ->
+    | Some (k, _dir, _) ->
       (* Remove before resuming: the fiber will re-park itself (fresh
          continuation) if it blocks again. *)
       Hashtbl.remove ws_parked fd;
-      Effect.Deep.continue k ()
+      Effect.Deep.continue k true
+  in
+  (* Resume, with [false], every parked fiber whose deadline has passed
+     (a WebSocket frame that stalled mid-way). *)
+  let expire_ws () =
+    let now = Unix.gettimeofday () in
+    let expired = Hashtbl.fold (fun fd (_, _, dl) acc ->
+        if dl > 0. && dl <= now then fd :: acc else acc) ws_parked [] in
+    List.iter (fun fd ->
+        match Hashtbl.find_opt ws_parked fd with
+        | Some (k, _, _) -> Hashtbl.remove ws_parked fd; Effect.Deep.continue k false
+        | None -> ()) expired
   in
   (* Try to make forward progress reading a request on [c]. Called only
      after select reports the socket readable. *)
@@ -1334,8 +1387,11 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
              with
              | Eval_error msg ->
                Printf.eprintf "[http handler error] %s\n%!" msg;
+               (* The compiled servers' answer (march_http_call_pipeline):
+                  the same body, and the connection closed after it. *)
                HttpRespond
-                 "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
+                 "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\n\
+                  Connection: close\r\n\r\nInternal Server Error"
              | Unix.Unix_error _ -> HttpDrop
              | _ -> HttpDrop)
           with
@@ -1375,7 +1431,7 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
      while not !shutdown_requested do
        let read_fds =
          server_sock ::
-         Hashtbl.fold (fun fd (_, dir) acc ->
+         Hashtbl.fold (fun fd (_, dir, _) acc ->
              if dir = Ws_wait_read then fd :: acc else acc)
            ws_parked
            (Hashtbl.fold (fun _ c acc ->
@@ -1383,7 +1439,7 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
               conns [])
        in
        let write_fds =
-         Hashtbl.fold (fun fd (_, dir) acc ->
+         Hashtbl.fold (fun fd (_, dir, _) acc ->
              if dir = Ws_wait_write then fd :: acc else acc)
            ws_parked
            (Hashtbl.fold (fun _ c acc ->
@@ -1431,7 +1487,8 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
              | Some c when c.hc_phase = HCWriting -> advance_write c
              | Some _ -> ()
              | None -> resume_ws fd)
-           writable
+           writable;
+         expire_ws ()
        end
      done;
      Printf.eprintf "march: Shutting down...\n%!"

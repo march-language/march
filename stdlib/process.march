@@ -196,6 +196,28 @@ mod Process do
   end
 
   doc """
+  The child's operating-system process id: Ok(pid), or Err(Closed) after
+  wait_proc (a reaped child's pid may already belong to another process).
+  Use it to signal the child or to name it to another program;
+  `Process.pid()` is this process's own id.
+
+      match Authority.must(Process.spawn_async("sleep", ["5"])) do
+        Ok(p) ->
+          let pid = Process.os_pid(p)       -- Ok(the child's pid)
+          let _ = Process.kill(p)
+          let _ = Process.wait_proc(p)
+          pid
+        Err(e) -> Err(e)
+      end
+  """
+  fn os_pid(p : Process needs c) : Result(Int, ProcessError) do
+    with_live(p, fn lp ->
+      match lp do
+        LiveProcess(pid, _) -> Ok(pid)
+      end)
+  end
+
+  doc """
   Wait for the process to exit and return its exit code: Ok(code), or
   Err(Closed) when it was already waited on. Closes the process's streams
   and then the handle, so every later use of `p` is Err(Closed). Call it

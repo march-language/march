@@ -1624,12 +1624,27 @@ let fn_table_block (ir : string) (tir_name_of : string -> string option) : strin
 
 let fn_table_wanted = ref false
 
+(** An Int is 63 bits, a C [int64_t] 64: an extern that returns [Int] can
+    hand back a value with no March representation, which every later use
+    would silently wrap (the lazy int63 normalisation).  Such an extern's
+    calls go through a small wrapper, [ffi_int_shim_name], that panics
+    "extern `sym` returned v, outside Int's range" instead, as the
+    interpreter's [dynamic_ffi_call] does.  Not for [blocking] or [raises]
+    externs (their own call wrappers), nor for the runtime's own [march_*]
+    symbols, which a fixture may bind and which return in-range values. *)
+let ffi_int_shim_wanted (ed : Tir.extern_decl) =
+  ed.ed_ret = Tir.TInt && not ed.ed_blocking && not ed.ed_raises
+  && not (String.length ed.ed_c_name >= 6 && String.sub ed.ed_c_name 0 6 = "march_")
+
+let ffi_int_shim_name (ed : Tir.extern_decl) = ed.ed_c_name ^ "..march_i63"
+
 (** Map each user `extern` to its C symbol and signature in [ctx], so calls
     to it emit as direct C calls.  Shared by [emit_module] and the REPL's
     fragment emitter ([Llvm_repl.emit_fns_fragment]). *)
 let register_externs ctx (externs : Tir.extern_decl list) =
   List.iter (fun (ed : Tir.extern_decl) ->
-      Hashtbl.replace ctx.Llvm_ctx.extern_map ed.ed_march_name ed.ed_c_name;
+      Hashtbl.replace ctx.Llvm_ctx.extern_map ed.ed_march_name
+        (if ffi_int_shim_wanted ed then ffi_int_shim_name ed else ed.ed_c_name);
       if ed.ed_blocking then Hashtbl.replace ctx.Llvm_ctx.blocking_externs ed.ed_march_name ();
       if ed.ed_raises then Hashtbl.replace ctx.Llvm_ctx.raises_externs ed.ed_march_name ();
       Hashtbl.replace ctx.Llvm_ctx.top_fns ed.ed_march_name true;
@@ -1691,6 +1706,40 @@ let emit_extern_declares ?(target=Native) ctx out (externs : Tir.extern_decl lis
         (Printf.sprintf "declare %s @%s(%s)\n" ret_llty ed.ed_c_name params_str)
       end
     ) externs;
+  (* The range-checking wrappers ([ffi_int_shim_wanted]).  Internal, so each
+     module or REPL fragment that calls one carries its own copy, and
+     alwaysinline: the check is a shift pair and a compare at the call. Its
+     parameters take the types call sites pass (llvm_ty), and it calls the C
+     symbol with those, exactly as the direct call did. *)
+  (* Declared for any extern: the `blocking` and `raises` call wrappers
+     check an Int result inline (Llvm_calls.emit_int_range_check). *)
+  if externs <> [] && not (Hashtbl.mem preamble_declared "march_ffi_int_range_panic") then
+    Buffer.add_string out "declare void @march_ffi_int_range_panic(ptr, i64)\n";
+  List.iter (fun (ed : Tir.extern_decl) ->
+      if ffi_int_shim_wanted ed then begin
+        let tys = List.map (Llvm_ctx.llvm_ty ctx) ed.ed_params in
+        let formals = String.concat ", " (List.mapi (fun i t -> Printf.sprintf "%s %%a%d" t i) tys) in
+        let actuals = formals in
+        let sym = ed.ed_c_name in
+        let name_g = Printf.sprintf "@\"%s.name\"" (ffi_int_shim_name ed) in
+        Buffer.add_string out (Printf.sprintf
+          "%s = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n\
+           define internal i64 @%s(%s) alwaysinline {\n\
+           entry:\n\
+          \  %%r = call i64 @%s(%s)\n\
+          \  %%t = shl i64 %%r, 1\n\
+          \  %%n = ashr i64 %%t, 1\n\
+          \  %%ok = icmp eq i64 %%n, %%r\n\
+          \  br i1 %%ok, label %%good, label %%bad\n\
+           bad:\n\
+          \  call void @march_ffi_int_range_panic(ptr %s, i64 %%r)\n\
+          \  ret i64 0\n\
+           good:\n\
+          \  ret i64 %%r\n\
+           }\n"
+          name_g (String.length sym + 1) sym
+          (ffi_int_shim_name ed) formals sym actuals name_g)
+      end) externs;
   (* Blocking-dispatch helpers, if any extern is `blocking`. *)
   if List.exists (fun (ed : Tir.extern_decl) -> ed.ed_blocking) externs then
     Buffer.add_string out

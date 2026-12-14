@@ -18,6 +18,28 @@ let ok_payload_ty : Tir.ty -> Tir.ty = function
   | Tir.TCon ("Result", [t_ok; _]) -> t_ok
   | t -> t
 
+(** Panic unless [v], an i64 a C extern [sym] returned as an Int, is inside
+    Int's 63-bit range (see [Llvm_toplevel.ffi_int_shim_wanted], which does
+    the same for a plain extern through a wrapper function).  Leaves the
+    builder in the in-range block, whose label it returns (a phi after it
+    must name that block, not the one the check started in). *)
+let emit_int_range_check ctx ~sym (v : string) : string =
+  let t = Llvm_ctx.fresh ctx "i63t" in
+  Llvm_ctx.emit ctx (Printf.sprintf "%s = shl i64 %s, 1" t v);
+  let n = Llvm_ctx.fresh ctx "i63n" in
+  Llvm_ctx.emit ctx (Printf.sprintf "%s = ashr i64 %s, 1" n t);
+  let ok = Llvm_ctx.fresh ctx "i63ok" in
+  Llvm_ctx.emit ctx (Printf.sprintf "%s = icmp eq i64 %s, %s" ok n v);
+  let bad = Llvm_ctx.fresh_block ctx "i63_bad" in
+  let good = Llvm_ctx.fresh_block ctx "i63_good" in
+  Llvm_ctx.emit_term ctx (Printf.sprintf "br i1 %s, label %%%s, label %%%s" ok good bad);
+  Llvm_ctx.emit_label ctx bad;
+  let name = Llvm_ctx.intern_string ctx sym in
+  Llvm_ctx.emit ctx (Printf.sprintf "call void @march_ffi_int_range_panic(ptr %s, i64 %s)" name v);
+  Llvm_ctx.emit_term ctx (Printf.sprintf "br label %%%s" good);
+  Llvm_ctx.emit_label ctx good;
+  good
+
 (** Emit the call-site dispatch for a `blocking` extern.
 
     Marshals the args into a stack i64 array and runs the C call on a dedicated
@@ -33,7 +55,7 @@ let ok_payload_ty : Tir.ty -> Tir.ty = function
     deadlocks: runnable green threads (including the ones that would release
     the blocked callees) can never be dispatched.  The `raises` externs already
     have a matching dedicated [ECallPtr] arm for exactly the same reason. *)
-let emit_blocking_call ctx ~fname ~ret_ty ~arg_pairs ~resolved_name
+let emit_blocking_call ?(int_ret = false) ctx ~fname ~ret_ty ~arg_pairs ~resolved_name
     : string * string =
   let n   = List.length arg_pairs in
   let cap = if n = 0 then 1 else n in
@@ -61,6 +83,7 @@ let emit_blocking_call ctx ~fname ~ret_ty ~arg_pairs ~resolved_name
   let r = Llvm_ctx.fresh ctx "blkr" in
   Llvm_ctx.emit ctx (Printf.sprintf "%s = call %s @%s(ptr @%s, ptr %s, i32 %d)"
               r hret helper fname arr n);
+  if int_ret then ignore (emit_int_range_check ctx ~sym:fname r);
   (match ret_ty with
    | "void" -> ("i64", "0")
    | "ptr"  -> let p = Llvm_ctx.fresh ctx "blkp" in
@@ -114,6 +137,8 @@ let emit_raises_wrapper ctx ~fname ~ret_tir ~arg_pairs : string * string =
   Llvm_ctx.emit_term ctx (Printf.sprintf "br label %%%s" mrg_lbl);
   (* Ok: convert the bare payload to a march_value, then Ok(payload) *)
   Llvm_ctx.emit_label ctx ok_lbl;
+  let ok_pred =
+    if t_ok = Tir.TInt then emit_int_range_check ctx ~sym:fname payload else ok_lbl in
   let okval = (match t_ok with
     | Tir.TInt | Tir.TBool | Tir.TUnit ->
       (* tag a raw scalar into a march_value: (v << 1) | 1 -- a plain shl,
@@ -137,7 +162,7 @@ let emit_raises_wrapper ctx ~fname ~ret_tir ~arg_pairs : string * string =
   Llvm_ctx.emit_label ctx mrg_lbl;
   let result = Llvm_ctx.fresh ctx "raise_r" in
   Llvm_ctx.emit ctx (Printf.sprintf "%s = phi ptr [ %s, %%%s ], [ %s, %%%s ]"
-              result eres err_lbl ores ok_lbl);
+              result eres err_lbl ores ok_pred);
   ("ptr", result)
 
 (* Wave 2 Task 1 defense-in-depth: a bare (unqualified, unresolved) callee

@@ -21,6 +21,16 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **New `Gen` generators for property tests: `Gen.byte`, `Gen.bytes`, `Gen.unicode_char`,
+  `Gen.unicode_string` and `Gen.float_special`.** `unicode_char` gives any Unicode scalar
+  value (never a surrogate), weighted so 1-, 2-, 3- and 4-byte UTF-8 and edge cases such as
+  NUL, the BOM and U+10FFFF all come up; it shrinks toward `'a'`. `bytes` covers all 256
+  byte values, including ones that are not valid UTF-8. `float_special` produces NaN, both
+  infinities, `-0.0`, subnormals and the largest finite values about a third of the time,
+  and shrinks them to `0.0`.
+- **`Process.os_pid(p)` returns a spawned child's operating-system process id** (`Ok(pid)`,
+  or `Err(Closed)` after `wait_proc`). `Process.pid()` is still this process's own id. Before,
+  getting a child's pid took a shell wrapper that printed it.
 - **The HTTP server reads chunked request bodies.** A request sent with
   `Transfer-Encoding: chunked` reaches the handler with its body decoded, in compiled code
   (thread pool and event loop) and in the interpreter. Chunk extensions are ignored and
@@ -125,6 +135,22 @@ git log is authoritative for exact commits.
   schedulers until work arrives. Timers, `sleep_ms` and work stealing still wake on time.
   On macOS the doze waits on a kqueue timer the kernel does not coalesce, since an ordinary
   timed wait there can end up to 100 ms late.
+- **The HTTP request parser now uses NEON on arm64**, which until now ran only the
+  scalar byte loop (x86-64 already had SSE4.2). On both, the parser now finds and
+  validates the request target, each header name and each header value in one vector
+  pass, instead of finding the delimiter and then re-checking every byte. Parsing is
+  1.6–2.1× faster on Apple silicon (a 1.1 KB browser request: 592 → 289 ns); x86-64
+  has not been benchmarked on real hardware yet. Results are unchanged: the
+  tests build the parser a second time with SIMD forced off and check that the two agree
+  on 300,000 fuzzed requests and on every byte value at every offset of each field.
+- **`float_to_string` (and `print_float`, which shares its formatter) is about 2× faster
+  in compiled code, with unchanged output.** It still prints `%.12g`
+  (plus a `.` on a bare integer), but no longer calls `snprintf` for it: it rounds the
+  float's shortest round-trip digits to 12 and lays them out as `%g` does. That gives the
+  same text except within a hair of a 12-digit rounding midpoint, and there (and for
+  subnormals) it still uses `snprintf`; realistic values almost never are. ~200 → ~90 ns
+  per call (including the String), 65 vs 183 ns for the formatting alone; 16 million
+  values, midpoints included, compared byte-for-byte against `snprintf`.
 - **JSON numbers are exact, and written as JavaScript writes them.** `Json.to_string`
   wrote a non-integral number with `float_to_string`'s 12 significant digits, so it lost
   precision: `0.1 + 0.2` came out `0.3`, `3.141592653589793` as `3.14159265359` and
@@ -311,6 +337,49 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Compiled `Process.read_line` returns a long line whole.** It read into a fixed 4 KB
+  buffer, so a line over 4095 bytes came back as several lines, none marked as cut. Lines
+  of any length now come back intact, as they already did in the interpreter.
+- **A WebSocket frame header can no longer make the server allocate memory it was never
+  sent.** `WebSocket.recv` used to allocate the full size a frame's header claimed (up to
+  16 MiB) before reading any of the payload, so twenty connections that each sent only a
+  header made a compiled server allocate 320 MiB. A frame over 64 KiB now gets memory as its
+  bytes arrive. The interpreter, which had no size limit at all, now refuses frames over
+  16 MiB too. A control frame (Ping, Pong, Close) over 125 bytes or fragmented is refused, as
+  RFC 6455 requires. Test: `test/test_ws_frame_limits.sh`.
+- **A WebSocket frame that stops arriving partway no longer hangs its connection.** Once a
+  frame's first byte is in, `WebSocket.recv` gives up after `MARCH_WS_FRAME_TIMEOUT_MS`
+  (default 30000) without another byte and returns `Close(1001, "going away")`. A client
+  that sent half a frame used to hold the handler forever: `WebSocket.select`'s timeout
+  covers only the wait for a frame to begin. Compiled and interpreted.
+- **`println` and `print` no longer drop output when a write is interrupted or stdout is
+  non-blocking.** A compiled program wrote each line with one `write`/`writev` and ignored
+  how much it wrote, so a signal during shutdown, or a full non-blocking pipe, cut lines off
+  or lost them (65 of 400 lines arrived through a non-blocking pipe). They now finish every
+  write.
+- **Compiled `File.exists` is true for a directory.** It tested for a regular file only, so
+  `File.exists("/tmp")` was `Ok(false)` compiled and `Ok(true)` interpreted. Both now
+  answer true for any filesystem entry, as documented.
+- **A compiled `Float` division by zero panics instead of exiting the process.** It printed
+  its error and called `exit(1)`, so one `x / 0.0` ended a whole `march test` run (every
+  later test skipped) and bypassed actor supervision. It now panics like `Int` division,
+  with the same message. Dividing by zero still stops the program (it does not return
+  infinity).
+- **An extern that returns an `Int` outside 63 bits panics instead of wrapping.** A C
+  `int64_t` outside -2^62..2^62-1 has no March `Int`; it used to wrap silently to a wrong
+  value. Compiled and interpreted code now panic with ``extern `sym` returned <v>, outside
+  Int's range`` for every extern shape: plain, passed as a function value, `blocking`, and a
+  `raises` extern's `Ok` payload.
+- **A request handler that panics no longer takes the compiled HTTP server down.** A
+  panic in the pipeline (`panic`, a failed match, division by zero, ...) exited the whole
+  process, dropping every other connection with it. The thread-pool and event-loop servers
+  now run each request under a catcher: the request gets `500 Internal Server Error`, its
+  connection is closed, a line `march: HTTP handler panicked (answered 500, connection
+  closed): <message>` goes to stderr, and the server goes on. Whatever the handler had
+  allocated before the panic leaks (about 0.5 KiB per panic in a load test of 8,700
+  panics). A stack overflow is a signal, not a panic, and still ends the process. The
+  interpreter's server already answered 500; its 500 now carries the same
+  `Internal Server Error` body and closes the connection.
 - **`Toml.parse` and `Yaml.parse` no longer crash the process on deeply nested input.** Both
   parsers recursed once per level with no limit, so 100,000 `[` (or TOML dotted-key segments, or
   YAML `{a: `) overflowed the stack and killed the whole program with SIGBUS. Every table, array,
