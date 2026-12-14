@@ -345,6 +345,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Http.parse_url` refuses every negative port.** Only `:-1` was refused with
+  `InvalidPort`; `:-5` came back as a request with port -5. Ports above 65535 are still not
+  range-checked, as documented.
 - **`Range.size`, `Range.contains` and `Range.is_empty` name a zero step.** A range record
   with `step: 0` used to stop the program with a bare `division by zero` or `modulo by zero`;
   it now panics with `Range.size: step must be non-zero` (and the same for the other two),
