@@ -8378,6 +8378,8 @@ let () =
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
     run_fmt rest
   end;
+  if Array.length argv >= 2 && argv.(1) = "gpu" then
+    exit (Gpu.run (Array.sub argv 1 (Array.length argv - 1)));
   if Array.length argv >= 2 && argv.(1) = "check" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
     let flag, rest = peel_dep_grants rest in

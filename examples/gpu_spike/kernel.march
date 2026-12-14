@@ -1,0 +1,10 @@
+mod Kernel do
+
+  @[kernel]
+  fn mix(a : Float, b : Float) : Float do
+    let scaled = a *. 0.5
+    let mixed = scaled -. b
+    mixed +. 2.0
+  end
+
+end
