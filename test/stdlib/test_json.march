@@ -721,4 +721,42 @@ describe "Json" do
 
 end
 
+describe "Json.parse_members" do
+  test "keeps each value's source text" do
+    match Json.parse_members(" { \"a\" : 1.50 , \"b\": {\"k\" : null} } ") do
+    Ok(Cons((ka, va, ra), Cons((kb, _, rb), Nil))) ->
+      do
+        assert (ka == "a")
+        match va do
+        Json.Number(f) -> assert (f == 1.5)
+        _ -> assert false
+        end
+        assert (ra == "1.50")
+        assert (kb == "b")
+        assert (rb == "{\"k\" : null}")
+      end
+    _ -> assert false
+    end
+  end
+
+  test "empty object, non-object and malformed input" do
+    match Json.parse_members("{}") do
+    Ok(Nil) -> ()
+    _       -> assert false
+    end
+    match Json.parse_members("[1]") do
+    Err(e) -> assert (e == "expected a JSON object")
+    Ok(_)  -> assert false
+    end
+    match Json.parse_members("{\"a\":1} x") do
+    Err(_) -> ()
+    Ok(_)  -> assert false
+    end
+    match Json.parse_members("{\"a\":}") do
+    Err(_) -> ()
+    Ok(_)  -> assert false
+    end
+  end
+end
+
 end

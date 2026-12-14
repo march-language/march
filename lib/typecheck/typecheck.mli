@@ -405,6 +405,11 @@ type spat =
   | SPRec of (string * spat) list
 val unfold_srec : session_ty -> session_ty
 val infer_expr : env -> Ast.expr -> ty
+
+(** [infer_expr], then check the interface constraints the expression
+    left pending, reporting a missing impl into [env.errors]. Use it for a
+    whole REPL input. *)
+val infer_repl_expr : env -> Ast.expr -> ty
 val fn_transitive_capability_closures_tbl :
   env -> (string, string list) Hashtbl.t
 val check_module_needs :

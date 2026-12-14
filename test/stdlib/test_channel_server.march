@@ -138,6 +138,12 @@ describe "select_shard" do
     assert valid
   end
 
+  -- An empty list used to panic with "modulo by zero".
+  test "select_shard on an empty list panics with a message" do
+    assert (__try_call_val(fn _ -> ChannelServer.select_shard(Nil, "room:lobby"))
+            == Err("panic: ChannelServer.select_shard: no shards (topic room:lobby)"))
+  end
+
   test "same topic always goes to same shard" do
     let shards = Cons(10, Cons(11, Cons(12, Cons(13, Nil))))
     let a = ChannelServer.select_shard(shards, "room:42")

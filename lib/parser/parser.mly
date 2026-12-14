@@ -815,7 +815,11 @@ decl:
         ) "full" attrs in
       match d with
       | DActor (vis, name, adef, span) ->
+        (* The same attributes as the attribute-only rule above, `@[remote]`
+           included: this rule used to drop it, so `@invariant(...)
+           @[remote] actor` generated no remote dispatch. *)
         DActor (vis, name, { adef with actor_invariant = Some inv; actor_compat = compat;
+                                       actor_remote = List.mem "remote" attrs;
                                        actor_internal = List.mem "stdlib_internal" attrs }, span)
       | d -> d }
   | d = fn_decl        { d }

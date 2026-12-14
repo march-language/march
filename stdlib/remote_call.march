@@ -42,6 +42,7 @@ mod RemoteCall do
   -- is the caller's global Pid; `deadline` is an absolute time (ms) after which
   -- the caller stops waiting; `correlation` matches a reply to its request.
   type CallRequest = { fref : RemoteRef, args : List(Int), reply_to : Pid, deadline : Int, correlation : Int }
+  derive Eq for CallRequest
 
   type CallReply = { correlation : Int, result : ReplyResult }
   derive Eq for CallReply

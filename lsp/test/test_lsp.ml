@@ -537,6 +537,10 @@ let () =
       "transient lens names the form",         `Quick, test_transient_lens_names_the_form;
       "transient diagnostic at name span",     `Quick, test_transient_diagnostic_at_name_span;
     ];
+    "resolver errors", [
+      "unresolved import published",           `Quick, test_resolver_unresolved_import_shown;
+      "dep_module_conflict published",         `Quick, test_resolver_dep_module_conflict_shown;
+    ];
     "tier4: ~H interpolation intelligence", [
       "type/def/completion inside ${...}",                   `Quick, test_hover_in_h_interp;
       "(a) attr-value: url:String in href=${url}",           `Quick, test_h_interp_attr_value;

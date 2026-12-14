@@ -19,6 +19,7 @@ mod PeerRegistry do
   opaque type Fd = Fd(Int)
 
   type Peer = { node_id : String, identity : NodeIdentity.Identity, fd : Fd, data_fd : Fd }
+  derive Eq for Peer
 
   doc "A peer record for [node_id] over the control connection [fd] and data connection [data_fd] (`no_fd()` for none)."
   @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]

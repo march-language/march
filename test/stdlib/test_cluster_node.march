@@ -1,4 +1,6 @@
 mod TestClusterNode do
+  needs IO.Mut
+  needs IO.Process
 
   -- The pure core of the cluster node service (ClusterNode.core_*): every
   -- rule the actor relies on, without sockets.

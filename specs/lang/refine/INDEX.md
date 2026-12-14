@@ -66,6 +66,9 @@ entry.
 | `s05_let_annotation_unchecked` | a refined `let` annotation was assumed, never checked |
 | `s06_division_in_impl_method` | `cap no_panic` did not read `impl` method bodies |
 | `s07_caller_refinement_names_rebound` | a parameter's refinement naming `n` survived `let n = 0` |
+| `s08_multi_param_callable_domain` | a named function of two or more parameters passed as a callback had its preconditions obliged nowhere (accepted, not proved: it sat in the known-accepted list until 2026-12-13) |
+| `s09_callback_param_element_demand` | a callback parameter whose domain refines a container's elements (`g : (List({Int | _ < 5})) -> Int`) obliged nothing at `g(ys)` (accepted, not proved: known-accepted until 2026-12-13) |
+| `s10_session_payload` | a protocol step's refined payload type obliged nobody at `Chan.send` (accepted, not proved: known-accepted until 2026-12-13) |
 
 Most fixed false proofs are **not** here, because the fix made the site a recorded skip, and
 a skip does not pass this runner. Those are pinned under `cap verified`, where a skip is an
@@ -79,11 +82,7 @@ todo. A listed fixture passes only while it is still accepted; when a fix makes 
 violated the run fails until its line is removed and `KNOWN_ACCEPTED_MAX` in
 `check_refine.sh` is lowered. The list may only shrink.
 
-| Fixture | Todo |
-|---|---|
-| `a01_callback_param_element_demand` | `specs/todos/2026-10-18-callback-param-element-demands-unchecked.md` |
-| `a02_multi_param_callable_domain` | `specs/todos/2026-10-18-multi-param-callable-domain-unobliged.md` |
-| `a03_session_payload` | `specs/todos/2026-11-11-session-payload-refinement-unchecked.md` |
+The list is empty: its last fixture, `a03_session_payload`, became `s10` on 2026-12-13.
 
 ## Not here: kinds with no "violated" verdict
 
@@ -94,8 +93,6 @@ violated the run fails until its line is removed and `KNOWN_ACCEPTED_MAX` in
 - **Termination metric.** A recursive call that does not decrease its metric is a skip
   (`not-decreasing`) with a `termination_unproved` diagnostic, an error only under `cap
   total`. Pinned by `test/errors/termination_unproved_*`.
-- **Protocol (session) payload refinement.** No obligation exists at all, so it is in the
-  known-accepted list (`a03`). The actor-message form is `k08`.
 
 ## Adding a fixture
 

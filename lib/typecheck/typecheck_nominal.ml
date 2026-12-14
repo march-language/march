@@ -15,7 +15,10 @@
     the dotted path of nested modules from the entry module ([A], [A.Inner]).
     Only colliding VARIANT types change: a short name declared once has no
     entry here, so a program without a collision typechecks exactly as
-    before.  Records unify structurally and keep their bare name.  Stdlib
+    before.  Records unify structurally and keep their bare name, except
+    where a record refers to itself and its short name is declared more than
+    once: there the cut-off [TCon] is the record's home identity
+    ([record_refs]).  Stdlib
     declarations are not counted (they reach a check through the cached
     stdlib env, whose signatures are bare).
 
@@ -95,8 +98,32 @@ let qualified_display : bool ref = ref false
     check only. *)
 let base_shadow_tbl : (string, unit) Hashtbl.t = Hashtbl.create 16
 
+(** Home identities of RECORDS whose short name is declared at two or more
+    places of the checked program (any kind of type), keyed by the span of
+    each written reference that lexically means the record: [Main.Kind] for
+    the entry module's own record, [Main.T.Node] for one in module [T].
+    Records unify structurally, so the identity matters only where a record
+    refers to itself: [surface_ty] stops unfolding there at a nominal [TCon],
+    and that [TCon] must name the record from every scope, not the bare name
+    the flat namespace answers differently in another module
+    (specs/progress/2026-11-30-recursive-record-field-loses-its-module.md).
+    For the current check only. *)
+let record_refs : (A.span, string) Hashtbl.t = Hashtbl.create 16
+
+(** record identity -> short name, for printing ([display]).  For the current
+    check only; [short_tbl] has the same pairs for the backends. *)
+let record_short : (string, string) Hashtbl.t = Hashtbl.create 16
+
+(** The record identity the type name written at [n] means, if any. *)
+let record_ref (n : A.name) : string option =
+  if Hashtbl.length record_refs = 0 then None else Hashtbl.find_opt record_refs n.A.span
+
+let is_record_identity (s : string) : bool = Hashtbl.mem record_short s
+
 let reset () =
   Hashtbl.reset refs;
+  Hashtbl.reset record_refs;
+  Hashtbl.reset record_short;
   Hashtbl.reset base_shadow_tbl;
   Hashtbl.reset user_reserved_refs;
   current_entry := "";
@@ -105,6 +132,9 @@ let reset () =
 
 (** How the type-constructor name [s] is printed in a message. *)
 let display (s : string) : string =
+  match Hashtbl.find_opt record_short s with
+  | Some b when not !qualified_display -> b
+  | _ ->
   if !qualified_display || Hashtbl.length display_short = 0 then s
   else match Hashtbl.find_opt display_short s with Some b -> b | None -> s
 
@@ -114,12 +144,13 @@ let display (s : string) : string =
     an identity, so such an identity ([Main.Tree]) reads as its short name
     there, whatever [qualified_display] says.  Every other name is itself. *)
 let refine_name (s : string) : string =
+  match Hashtbl.find_opt record_short s with Some b -> b | None ->
   if Hashtbl.length display_short = 0 then s
   else match Hashtbl.find_opt display_short s with Some b -> b | None -> s
 
 (** True iff some identity prints shorter than it is spelled, so two distinct
     types can print alike. *)
-let has_short_display () : bool = Hashtbl.length display_short > 0
+let has_short_display () : bool = Hashtbl.length display_short > 0 || Hashtbl.length record_short > 0
 
 (** Run [f] with every identity printed in full ([Main.Color], never
     `Color`): for a message whose two types would otherwise print alike. *)
@@ -261,6 +292,7 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
      `--stdlib-source`, which must not own the handle type either. *)
   let user_decl (n : A.name) =
     n.A.span <> A.dummy_span && (not (is_stdlib n.A.span) || is_reserved n.A.txt) in
+  let record_decls : (string * string, unit) Hashtbl.t = Hashtbl.create 16 in
   let rec collect path (ds : A.decl list) =
     List.iter (function
         | A.DType (_, n, ps, A.TDVariant _, _)
@@ -270,9 +302,13 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
             let prev = Option.value ~default:[] (Hashtbl.find_opt variant_paths n.A.txt) in
             Hashtbl.replace variant_paths n.A.txt (path :: prev)
           end
-        | A.DType (_, n, _, _, _) | A.DAlwaysLinearType (_, n, _, _, _) ->
-          if not (Hashtbl.mem decls_at (path, n.A.txt)) then
-            Hashtbl.replace decls_at (path, n.A.txt) `Other
+        | A.DType (_, n, _, td, _) | A.DAlwaysLinearType (_, n, _, td, _) ->
+          if not (Hashtbl.mem decls_at (path, n.A.txt)) then begin
+            Hashtbl.replace decls_at (path, n.A.txt) `Other;
+            (match td with
+             | A.TDRecord _ when user_decl n -> Hashtbl.replace record_decls (path, n.A.txt) ()
+             | _ -> ())
+          end
         | A.DMod (n, _, inner, _) -> collect (join path n.A.txt) inner
         | A.DDescribe (_, inner, _) -> collect path inner
         | _ -> ()) ds
@@ -289,10 +325,25 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
   Hashtbl.iter (fun short paths ->
       if List.exists (fun p -> forced_at p short) paths then
         Hashtbl.replace colliding short ()) variant_paths;
-  if Hashtbl.length colliding = 0 then ()
+  (* A user record whose short name is declared more than once, of any kind
+     ([record_refs]). *)
+  let record_colliding = Hashtbl.create 8 in
+  Hashtbl.iter (fun (_, short) () ->
+      let n = Hashtbl.fold (fun (_, s) _ k -> if s = short then k + 1 else k) decls_at 0 in
+      if n >= 2 then Hashtbl.replace record_colliding short ()) record_decls;
+  if Hashtbl.length colliding = 0 && Hashtbl.length record_colliding = 0 then ()
   else begin
     let entry = m.A.mod_name.A.txt in
-    current_entry := entry;
+    if Hashtbl.length colliding > 0 then current_entry := entry;
+    (* A record's home identity: always entry-qualified, so it is never a
+       name the flat namespace resolves on its own. *)
+    let record_ident path short = join entry (join path short) in
+    Hashtbl.iter (fun (path, short) () ->
+        if Hashtbl.mem record_colliding short then begin
+          let id = record_ident path short in
+          Hashtbl.replace record_short id short;
+          Hashtbl.replace short_tbl id short
+        end) record_decls;
     (* The identity of [short] declared at [path].  A reserved name declared
        at the top level is qualified by the entry module, so it is never the
        bare builtin; elsewhere its path already qualifies it. *)
@@ -354,6 +405,43 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
         in
         go scopes
     in
+    (* The record identity [txt] means, by the same lexical rule as [resolve]:
+       the innermost enclosing module that declares a type of that short name,
+       when that declaration is a record whose name collides. *)
+    let resolve_record scopes (txt : string) : string option =
+      let short = short_of txt in
+      if not (Hashtbl.mem record_colliding short) then None
+      else
+        let at p = if Hashtbl.mem record_decls (p, short) then Some (record_ident p short) else None in
+        if not (String.contains txt '.') then
+          let rec go = function
+            | [] -> None
+            | p :: rest -> if Hashtbl.mem decls_at (p, short) then at p else go rest
+          in
+          go scopes
+        else
+          let prefix = String.sub txt 0 (String.length txt - String.length short - 1) in
+          let prefixes =
+            if prefix = entry then [ "" ]
+            else
+              let el = String.length entry in
+              if String.length prefix > el + 1
+                 && String.sub prefix 0 (el + 1) = entry ^ "."
+              then [ prefix; String.sub prefix (el + 1) (String.length prefix - el - 1) ]
+              else [ prefix ]
+          in
+          let rec go = function
+            | [] -> None
+            | p :: rest ->
+              let found =
+                List.find_map (fun pre ->
+                    let cand = if pre = "" then "" else join p pre in
+                    if Hashtbl.mem decls_at (cand, short) then at cand else None) prefixes
+              in
+              (match found with Some _ -> found | None -> go rest)
+          in
+          go scopes
+    in
     (* Whether [txt], a reserved name, means a NON-variant declaration
        (record, alias) of the program, by the same lexical rule as
        [resolve]. *)
@@ -402,7 +490,10 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
         | None ->
           if (is_reserved (short_of n.A.txt) || is_handle_wrapper (short_of n.A.txt))
              && resolves_to_other scopes n.A.txt then
-            Hashtbl.replace user_reserved_refs n.A.span ()
+            Hashtbl.replace user_reserved_refs n.A.span ();
+          (match resolve_record scopes n.A.txt with
+           | Some id -> Hashtbl.replace record_refs n.A.span id
+           | None -> ())
     in
     (* Pass 2: every written type, with its lexical scope. *)
     let rec ty sc (t : A.ty) =

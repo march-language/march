@@ -269,9 +269,10 @@ mod Js.Dom do
   doc """
   Attach `handler` to `el` for DOM event `event` (`addEventListener`), e.g.
   "click", "input", "keydown", "pointerdown". The handler receives the `Event`;
-  use `event_target`, `event_key`, `event_x`/`event_y` on it. Each call adds
-  another listener (attaching the same handler twice runs it twice), and there
-  is currently no way to detach one (see `unlisten`).
+  use `event_target`, `event_key`, `event_x`/`event_y` on it. As in the DOM,
+  attaching the same handler value to the same element and event a second time
+  adds nothing; two different closures are two listeners. Keep the handler in
+  a `let` if you want to detach it later with `unlisten`.
 
   ## Examples
 
@@ -280,7 +281,18 @@ mod Js.Dom do
   """
   fn listen(el, event, handler)        do dom_add_event_listener(el, event, handler) end
 
-  doc "Intended to remove a listener attached with `listen`, but currently does nothing: `listen` registers a fresh JS wrapper function around `handler`, and this call removes another fresh wrapper that was never registered, so the original listener stays attached. To stop reacting to an event, have the handler check a flag (e.g. a `data-*` attribute) instead."
+  doc """
+  Remove a listener attached with `listen` (`removeEventListener`). `handler`
+  must be the same closure value that was passed to `listen`: a second lambda
+  with the same text is a different closure and removes nothing. Removing a
+  handler that is not attached does nothing.
+
+  ## Examples
+
+      let on_key = fn ev -> Js.Dom.prevent_default(ev)
+      Js.Dom.listen(Js.Dom.body(), "keydown", on_key)
+      Js.Dom.unlisten(Js.Dom.body(), "keydown", on_key)
+  """
   fn unlisten(el, event, handler)      do dom_remove_event_listener(el, event, handler) end
 
   doc "Return the element the event was dispatched to (`event.target`). For a listener on a container this is the innermost element that was clicked, not necessarily the element `listen` was called on."

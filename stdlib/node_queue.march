@@ -60,6 +60,7 @@ mod NodeQueue do
   -- this node's or the peer's certificate lacks `raw_send`. A queue itself
   -- never returns it.
   type EnqueueError = Backpressure | NoConnection | NotAuthorized
+  derive Eq for EnqueueError
 
   -- ── wire ────────────────────────────────────────────────────────────────
   doc """

@@ -4,6 +4,24 @@
 mod TestDateTime do
   needs IO.Clock
 
+-- An Int the refinement checker cannot see through, so an out-of-range
+-- argument reaches the run-time check instead of a compile-time violation.
+-- The message of an `Err` (a `__try_call_val` panic, or a parse error), or
+-- "no panic" for an `Ok`.
+pfn panic_msg(r) do
+  match r do
+  Err(m) -> m
+  Ok(_)  -> "no panic"
+  end
+end
+
+pfn opaque_int(s : String) : Int do
+  match string_to_int(s) do
+  Some(n) -> n
+  None    -> 0
+  end
+end
+
 -- Helper: assert the offset parses and carries `want` seconds.
 pfn assert_offset_secs(s : String, want : Int) do
   match DateTime.parse_offset(s) do
@@ -304,6 +322,28 @@ describe "DateTime" do
       end
     end
 
+    -- Anything after the seconds field used to be dropped: an offset or a
+    -- fraction was silently lost.
+    test "parse rejects input after the seconds field" do
+      assert (panic_msg(DateTime.parse("2024-01-15 10:30:45xyz")) == "expected end after seconds, got: xyz")
+      assert (panic_msg(DateTime.parse("2024-01-15 10:30:45+05:00")) == "expected end after seconds, got: +05:00")
+      assert (panic_msg(DateTime.parse("2024-01-15 10:30:45.999")) == "expected end after seconds, got: .999")
+    end
+
+    -- fixed_zone_hours / fixed_zone_hm used to build any offset; they now
+    -- share fixed_zone's ±14 h range.
+    test "fixed_zone_hours and fixed_zone_hm check the ±14 h range" do
+      assert (DateTime.zone_offset_seconds(DateTime.fixed_zone_hours(14)) == 50400)
+      assert (DateTime.zone_offset_seconds(DateTime.fixed_zone_hours(-14)) == -50400)
+      assert (DateTime.zone_offset_seconds(DateTime.fixed_zone_hm(13, 59)) == 50340)
+      assert (panic_msg(__try_call_val(fn _ -> DateTime.fixed_zone_hours(opaque_int("15"))))
+              == ("panic: DateTime.fixed_zone_hours: offset out of range (±14h): 15"))
+      assert (panic_msg(__try_call_val(fn _ -> DateTime.fixed_zone_hours(opaque_int("-99"))))
+              == ("panic: DateTime.fixed_zone_hours: offset out of range (±14h): -99"))
+      assert (panic_msg(__try_call_val(fn _ -> DateTime.fixed_zone_hm(opaque_int("14"), 30)))
+              == ("panic: DateTime.fixed_zone_hm: offset out of range (±14h): 52200 seconds"))
+    end
+
   end
 
   describe "parse_offset" do
@@ -322,6 +362,13 @@ describe "DateTime" do
 
     test "Z parses as UTC" do
       assert_offset_secs("2026-01-02T03:04:05Z", 0)
+    end
+
+    -- The sign covers hours and minutes together: `-00:30` is -1800 s. It
+    -- went through fixed_zone_hm(0, 30), where the sign comes from the
+    -- hours, and came back as +1800.
+    test "negative offset under one hour keeps its sign" do
+      assert_offset_secs("2026-01-02T03:04:05-00:30", -1800)
     end
 
     test "boundary offset 23:59 parses" do

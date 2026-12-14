@@ -61,6 +61,7 @@ mod NodeSend do
     schema : String,
     from_node : String
   }
+  derive Eq for Delivery
 
   -- ── session traffic (distributed-deploys step 11b) ─────────────────────
   -- In certificate mode a raw ACTOR_MSG (Node.send, @[remote], any user

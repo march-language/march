@@ -21,6 +21,15 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **More stdlib types support `==`.** `Json.JsonValue`, `GlobalPid.Pid`, `Config.Error`,
+  `Authority.CapEntry`, `AhoCorasick.Match`, `Merkle.MerkleTree`, `Trace.Limit`,
+  `JsonStream.Event` and the
+  cluster and node types (`ClusterNode.NodeEvent`, `NodeSend.Delivery`, `Handshake.Hello`, and
+  others; 26 in all) now derive `Eq`, so they can be compared with `==` and inside
+  `Option`/`Result`/`List`.
+- **`Json.parse_members`** parses a JSON object and returns each member with the text its
+  value was written with, so one member can be passed on unchanged while the others are
+  decoded.
 - **`Json.parse` is about twice as fast.** A document the March parser would accept is now
   validated and built in one native C pass (`json_parse_fast`: a validation pass that
   allocates nothing, then a build pass, both iterative). For anything else, an error or
@@ -136,6 +145,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`String.split(s, "")` splits into characters (code points), not bytes.** A multi-byte
+  character such as `é` or an emoji stays whole instead of being cut into invalid one-byte
+  strings. A byte that is not valid UTF-8 is a piece of its own. `String.fold_split` and
+  `String.fold_split_ranges` follow the same rule.
 - **An idle March process now sleeps instead of waking every millisecond.** With no
   green thread running, the schedulers and the preemption daemon used to wake about 1,000
   times a second each (2-3% of a core per thread on a small VM). After about 50 ms of
@@ -415,6 +428,80 @@ git log is authoritative for exact commits.
   with `step: 0` used to stop the program with a bare `division by zero` or `modulo by zero`;
   it now panics with `Range.size: step must be non-zero` (and the same for the other two),
   as `Range.to_list` and `Range.each` already did.
+- **`==` in the interpreter no longer runs another type's `Eq` when two types share a
+  constructor name.** With `mod A do type T = Wrap(Int) end` and `mod B do type U =
+  Wrap(Int, Int) end`, both deriving `Eq`, comparing `A.Wrap` values ran `B.U`'s `eq` and
+  panicked (or answered `false`). The value's arity now picks the type. Likewise a type with
+  no `Eq` impl no longer borrows a same-named type's (`JsonStream.Event` compared `false` once
+  `SwimDriver.Event` derived `Eq`). Compiled code was not affected.
+- **`@[remote]` on an actor that also has an `@invariant` is kept.** Written after
+  `@invariant(...)`, the `@[remote]` attribute was dropped by the parser, so the actor got no
+  remote dispatch.
+- **`march fmt` formats four more shapes it used to refuse.** Its output did not parse for a
+  two-argument `Bool[p]` callback with a `needs` set (`pred : k -> v -> Bool[p] needs c`, in
+  `stdlib/map.march`), a scoped capability inside a type (`needs IO.FileRead("/srv/")` lost its
+  quotes), an `app` with `on_start`/`on_stop` (printed after the body), and a constructor
+  pattern in `let` (`let (Pair(a, b)) = p` lost its parentheses). It now formats every
+  `.march` file in the repository that parses.
+- **`march fmt` keeps everything in an actor declaration.** It printed only `state`, `init`,
+  handlers and `on_stop`, so it refused (or, before the round-trip check, silently deleted) a
+  `supervise` block, `mailbox N policy`, `@invariant`, `@compat`, `@[remote]` and
+  `@[stdlib_internal]`, and an empty `state {}`. All of them now print.
+- **Compiled `to_string` of a recursive record.** A record type that contains itself
+  (`type Node = { v : Float, kids : List(Node) }`, or through an `Option`) printed its inner
+  records as `#<tag:0>` from a compiled binary. It now prints them as the interpreter does.
+- **The TUI REPL reports a function it failed to compile.** It printed `val f = <fn>` and
+  the failure only showed at the first call. It now prints the `jit error`, as the line REPL
+  does, and leaves `f` undefined.
+- **`DataFrame` rough edges.** `from_rows`, `from_rows_widen` and `from_json_string` match
+  later rows to columns by name, not position, so fields in another order no longer land in
+  the wrong column. `window` with a negative `Lag`/`Lead` shift goes the other way instead of
+  panicking. `compare_values` orders mixed kinds (Null < Bool < number < String) instead of
+  returning 1 both ways.
+- **A failed `forge deps` keeps `forge.lock`.** When one dependency failed to fetch (for
+  example, the registry was unreachable), `forge deps` still rewrote the lockfile from the
+  ones it had fetched, dropping the rest and the toolchain pin. It now leaves the lockfile
+  as it was and says so.
+- **`WorkDispatch` routing.** `pick_dispatch_target` now picks the fresh node with the most
+  spare capacity, not the better of the first and last; `pick_two` wraps a negative index
+  instead of returning `None`; and `dispatch_affine` runs the call locally after a
+  `DeadlineExceeded` instead of retrying a peer with an already-expired deadline.
+- **`Seq.each` takes a callback of any result type, and `Flow.run` works.** `Seq.each` used
+  the callback's result as its accumulator, so the callback had to return an Atom; a
+  `println` callback was a type error, and so was every call of `Flow.run`.
+- **`march check` and the editor report import errors.** An unresolved import, and under a
+  dependency grants file a module defined twice (`dep_module_conflict`), failed
+  `march --check` and a build but passed `march check FILE` silently; the language server
+  showed nothing either. Both now report them, and `march-lsp` loads the grants file
+  `MARCH_DEP_GRANTS` names, as the compiler does.
+- **`BigInt.div` and `BigInt.mod_` accept any divisor.** A divisor of 10000 or more panicked
+  with "multi-limb divisor not yet supported" (and a message that named the wrong bound).
+  Both now do long division for divisors of any size.
+- **An entry-module `let` used only through another `let` compiles.** With
+  `let names = …` and `let label = String.join(names, ",")`, a function that used only
+  `label` failed with `clang failed`: `names` was not bound in it. A function now gets every
+  earlier `let` its lets' initialisers need.
+- **`march --jit` runs a program with a function named like an interface method.** A user `fn show(r : Result(a, String))` crashed the JIT with SIGSEGV, and a generic `fn show(x)` returned the wrong value. `--jit` now renames such functions as the native build does.
+- **A module-level `let` can use a sibling in the same module.** `let k = make(10)` beside `fn make` failed interpreted with "unbound variable: Cst.make", and `let inc2 = compose(inc, inc)` beside sibling `let`s was rejected with "Unknown module `Cst`".
+- **`Crypto.verify_password` accepts a stored hash whose digest is uppercase.** It compared the digest as lowercase hex, so a hash uppercased by another tool or a database collation never verified.
+- **`DateTime.parse` rejects input after the seconds field.** `"2024-01-15 10:30:45+05:00"` returned 10:30:45 UTC and dropped the offset; it is now an `Err`, like trailing input after a date.
+- **`DateTime.fixed_zone_hours` and `fixed_zone_hm` check the ±14 h range**, as `fixed_zone` does. `fixed_zone_hours(1000)` built `+1000:00`.
+- **`DateTime.parse_offset` keeps the sign of an offset under one hour.** `-00:30` came back as +00:30.
+- **`Random.range` with `hi < lo` panics with a message.** It divided by zero, or returned a value outside the interval.
+- **`ChannelServer.select_shard([])` panics with a message** instead of "modulo by zero".
+- **A tuple or record bound by `let` is checked when it is passed to a refined parameter.** `let q = (x, 0)` then `need(x, q)` was skipped as unverifiable, while `need(x, (x, 0))` was proved. The checker now reads `q` as the literal, so the call is proved, or reported when the value is wrong.
+- **The REPL reports a missing interface impl on the input that needs it.** `{a: 1} == {a: 1}` printed `= true`. The interpreter REPL then failed the next input with that error, and the native REPL never reported it. Both now print the error for the `==` line.
+- **A record that refers to itself now works beside another type of the same name.** In
+  `mod T do type Node = { next : Option(Node), v : Int } end` with a different `Node` in the
+  enclosing module, `n.next`'s value lost its fields there ("This record does not have a
+  field called `v`"); with a variant of the record's name in another module, the field was
+  "not a record". The self-reference now always means its own record.
+
+- **A refined protocol payload is now checked.** With `Client -> Server : {Int | _ > 0}`
+  in a protocol, `Chan.send(c, 0)` is a refinement violation, like passing 0 to a function
+  that needs a positive `Int`; a value received with `Chan.recv` carries the refinement as a
+  fact. The same holds for `MPST.send` / `MPST.recv`. Before, the payload's refinement
+  obliged nobody and `cap verified` accepted the send.
 - **A path scope now holds at the system call in compiled code (native and `--jit`).**
   `File`/`Dir` operations checked a scoped path and then opened it by name, so a symbolic
   link swapped in between (by another process or another green thread) led the operation out
@@ -499,6 +586,52 @@ git log is authoritative for exact commits.
   there; write `\$` for a literal dollar sign.
 - **`Bytes.decode_base64` rejects input after a padded group** (`"TQ==TWFu"`) instead of
   returning the first group and dropping the rest.
+- **Refinements: an element refinement in a callback parameter's domain is checked.** With
+  `g : (List({Int | _ < 5})) -> Int`, the call `g(ys)` filed no obligation at all, so
+  `ys : List({Int | _ < 60})` was accepted even under `cap verified`. It is now checked as a
+  call to a named function with that parameter type is: a violation here, and a recorded
+  skip (an error under `cap verified`) when `ys` carries no element refinement.
+- **Refinements: a named function of two or more parameters passed as a callback is checked.**
+  `List.fold_left(ys, 1, dec2)` with `dec2(a : {Int | _ > 100}, x : Int)` filed no
+  obligation, so `dec2`'s requirement was enforced nowhere, even under `cap verified`. The
+  pass is now checked as a one-parameter callable's already was: it is a violation unless
+  the expected function type's domains imply the function's own parameter refinements.
+  A program that passed such a function to a generic combinator is now rejected; refine the
+  combinator's function-type parameter, or drop the refinement. Inline lambdas are unchanged.
+  At a type-variable domain the check assumes what every source of that variable gives:
+  the agreed element refinement (`List.fold_left(pos, 1, g)` with `pos : List({Int | _ > 0})`),
+  or, by induction, a refinement the initial value meets and the function's own proved
+  return keeps (`List.fold_left(ys, 1, keep)` with `keep(a : {Int | _ > 0}, x) : {Int | _ > 0}`).
+- **Refinements: a result contract proves by induction when an `if` comes before the `match`.**
+  `if idx <= 0 do Cons(e, lst) else match lst do ... end end` with a set-measure contract was
+  "solver-undecided", while the same function written `match` first proved. Both shapes now
+  prove, and a wrong contract in either is still not proved.
+- **Refinements: a list parameter's length promise reaches the function's own result contract.**
+  `fn tail_len(n : Int, xs : {List(Int) | len(_) == n}) : {Int | _ == n}` (a `match` with
+  `Nil -> 0` and `Cons(_, xt) -> 1 + tail_len(n - 1, xt)`) was "solver-undecided"; it now
+  proves, and so does a hand-written length function against `{Int | _ == len(xs)}`. A
+  `Nil` arm that cannot be reached (`xs : {List(Int) | len(_) > 0}`) is no longer reported
+  as violating the result contract.
+- **Refinements: a list parameter's length promise now meets a `match` arm's length fact.**
+  With `xs : {List(Int) | len(_) == n}`, the call `need(n - 1, xt)` inside `Cons(_, xt) ->`
+  was "solver-undecided" although `len(xt) == n - 1` follows; it now proves, and the wrong
+  call `need(n, xt)` is reported as a violation with a counterexample. This unblocks
+  recursive functions over length-indexed lists (`Vec(a, n)`).
+- **Hot deploy: adding a function no longer marks unrelated functions as changed.** A
+  function's reload hashes took in the typechecker's internal numbering of type variables
+  and the source line of every `panic`, so one new function could make `forge deploy hot`
+  redeploy dozens of others (about 45 in one project) and push a small edit past the
+  256-function batch limit. Both are now left out of the hash. One effect: a function that
+  is not redeployed reports the line its `panic` had when it was last deployed
+  (`docs/hot-code-reload.md`, "Current limitations"). The first deploy built with this
+  compiler sees many hashes change once.
+- **`Channel.parse` reads any valid Phoenix frame.** It now uses the JSON parser, so a
+  field with an escaped quote survives `parse(serialize(m))`, `"join_ref":null` (sent on
+  heartbeats) is read as `""`, and whitespace or a different field order no longer gives
+  `None`. The payload is still returned as the text it was written with.
+- **`Js.Dom.unlisten` removes the listener.** It was a silent no-op, so handlers piled up.
+  As in the DOM, `Js.Dom.listen` with the same closure value on the same element and event
+  twice now adds one listener, not two.
 - **`DataFrame` CSV and null fixes.** `from_csv_string` reads quoted cells (commas, newlines,
   `""`), so it reads back what `to_csv_string` writes. An empty CSV cell, a JSON `null` and a
   `NullVal` from `with_column`, `group_by` or a join stay null instead of becoming `0`, `0.0`,

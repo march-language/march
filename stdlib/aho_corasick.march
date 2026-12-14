@@ -68,6 +68,7 @@ mod AhoCorasick do
   -- report a match, per the search-module discipline: allocate positions,
   -- not copies).
   type Match = { start : Int, stop : Int, pattern_index : Int, pattern : String }
+  derive Eq for Match
 
   -- ── Private helpers ──────────────────────────────────────────────────────
 
