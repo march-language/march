@@ -345,6 +345,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`ShellRender.string` and `ShellRender.raw` print the same "n more chars" on every backend.**
+  The cut counted codepoints, but the remainder came from `string_grapheme_count`, which
+  counts graphemes on the JavaScript target. For text with combining marks, flags or CRLF, JS
+  printed a different, smaller number. The remainder is now the number of codepoints cut off.
 - **New `DistLink.find_by_target(tbl, node_id, pid)`.** `find_by_target_pid` ignores the
   node, but pid numbers are per node, so with a pid 7 on two nodes it could return the wrong
   monitor. The new lookup also compares the node. The module header no longer describes
