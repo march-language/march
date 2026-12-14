@@ -345,6 +345,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- A call of a standard-library-internal function now says where to go instead: `@[stdlib_internal("use the handle API in `Socket`")]` adds that hint to the "is internal to the standard library" error. The socket, HTTP server and cluster internals carry one.
 - **`scripts/affected.sh` maps the dispatch and hot-reload C tests.** A change to
   `runtime/march_dispatch.*`, `march_reload.*`, `march_hcr_identity.*` or their C tests used
   to select every suite, including the hour-long refinecheck. It now selects the new

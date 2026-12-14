@@ -3026,8 +3026,19 @@ let cap_scrutinee env (scrut : Ast.expr) (scrut_ty : ty) (branches : Ast.branch 
 let import_blocked env (sp : Ast.span) k sch =
   not (span_may_name_internal sp)
   && (match Hashtbl.find_opt env.stdlib_internal_fns k with
-      | Some (_, isch) -> isch == sch
+      | Some (_, isch, _) -> isch == sch
       | None -> false)
+
+(* The message of the [stdlib_internal] gate for function [shown].  The
+   attribute's optional string, `@[stdlib_internal("use `ClusterNode`")]`,
+   says where user code should go instead; without one the message points
+   nowhere.  It used to say "use the handle API in `M`" for every module,
+   which is wrong for the cluster plumbing (`NetKernel`, `NodeSend`, ...),
+   whose public route is another module entirely. *)
+let stdlib_internal_fn_msg shown (hint : string option) =
+  match hint with
+  | Some h -> Printf.sprintf "`%s` is internal to the standard library; %s." shown h
+  | None -> Printf.sprintf "`%s` is internal to the standard library." shown
 
 (* `@[deprecated("message")]` (specs/lang/compatibility.md): a reference to
    a deprecated function from outside the module that declares it is a
@@ -3280,13 +3291,11 @@ let rec infer_expr env (e : Ast.expr) : ty =
       (if Hashtbl.length env.stdlib_internal_fns > 0
           && not (span_may_name_internal name.span) then
          match Hashtbl.find_opt env.stdlib_internal_fns name.txt with
-         | Some (md, isch)
+         | Some (_, isch, hint)
            when (match lookup_var name.txt env with
                  | Some sch -> sch == isch | None -> false) ->
            Err.error ~code:Err.Code.stdlib_internal env.errors ~span:name.span
-             (Printf.sprintf
-                "`%s` is internal to the standard library; use the handle API in `%s`."
-                name.txt md)
+             (stdlib_internal_fn_msg name.txt hint)
          | _ -> ());
       (match lookup_var name.txt env with
        | Some sch ->
@@ -9452,7 +9461,11 @@ let rec check_decl env (d : Ast.decl) : env =
           when List.mem "stdlib_internal" fd.Ast.fn_attrs && span_is_stdlib fsp ->
           let q = name.txt ^ "." ^ fd.Ast.fn_name.txt in
           (match List.assoc_opt q new_names with
-           | Some sch -> Hashtbl.replace env.stdlib_internal_fns q (name.txt, sch)
+           | Some sch ->
+             let hint = match List.assoc_opt "stdlib_internal" fd.Ast.fn_attr_args with
+               | Some [ Ast.ELit (Ast.LitString h, _) ] -> Some h
+               | _ -> None in
+             Hashtbl.replace env.stdlib_internal_fns q (name.txt, sch, hint)
            | None -> ())
         | _ -> ()) decls;
     List.iter (function
@@ -10017,11 +10030,9 @@ let rec check_decl env (d : Ast.decl) : env =
            match StrMap.find_opt (prefix ^ n.Ast.txt) env.vars with
            | Some sch when import_blocked env sp (prefix ^ n.Ast.txt) sch ->
              Err.error ~code:Err.Code.stdlib_internal env.errors ~span:n.Ast.span
-               (Printf.sprintf
-                  "`%s%s` is internal to the standard library; use the handle API in `%s`."
-                  prefix n.Ast.txt
+               (stdlib_internal_fn_msg (prefix ^ n.Ast.txt)
                   (match Hashtbl.find_opt env.stdlib_internal_fns (prefix ^ n.Ast.txt) with
-                   | Some (md, _) -> md | None -> mod_str));
+                   | Some (_, _, hint) -> hint | None -> None));
              env
            | Some sch ->
              (* Track for unused-import warning: warn if this specific name is unused. *)

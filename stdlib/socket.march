@@ -132,7 +132,7 @@ mod Socket do
   caller. Do not keep it, and call it only where one task owns `s` (as the
   control wiring does); otherwise hold a use with `with_raw`.
   """
-  @[stdlib_internal]
+  @[stdlib_internal("use the handle API in `Socket`")]
   fn raw_fd(s : Socket needs c) : Int do
     let fd = handle_enter(s, kind_tcp())
     if fd == -1 do -1 else
@@ -145,7 +145,7 @@ mod Socket do
   Wrap a descriptor this code owns as a `Socket`. The Socket now owns it:
   closing or dropping the Socket closes the descriptor.
   """
-  @[stdlib_internal]
+  @[stdlib_internal("use the handle API in `Socket`")]
   fn adopt(fd : Int) : Socket do
     let s : Socket = handle_new(kind_tcp(), fd, 0)
     s
@@ -157,7 +157,7 @@ mod Socket do
   never closes the descriptor. `Tls.connect` / `Tls.accept` refuse one
   (they would take the descriptor over).
   """
-  @[stdlib_internal]
+  @[stdlib_internal("use the handle API in `Socket`")]
   fn borrow(fd : Int) : Socket do
     -- aux 1 marks a borrowed box for the stdlib (Tls refuses one); the
     -- runtime's own borrowed boxes (march_ws_sock_new) carry it too.

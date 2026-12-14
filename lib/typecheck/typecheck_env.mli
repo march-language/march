@@ -275,7 +275,7 @@ type env = {
       module's span, message.  See the implementation's comment. *)
   stdlib_internal_actors : (string, string) Hashtbl.t;
   (** See typecheck_env.ml. *)
-  stdlib_internal_fns : (string, string * Typecheck_types.scheme) Hashtbl.t;
+  stdlib_internal_fns : (string, string * Typecheck_types.scheme * string option) Hashtbl.t;
   ceiling_extra_roots : (string, unit) Hashtbl.t;
   fn_scopes : (string, string) Hashtbl.t;
   fn_refs : (string, string list) Hashtbl.t;

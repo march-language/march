@@ -268,7 +268,7 @@ mod NodeSend do
 
       NodeSend.cast(fd, 1, to, "Chat.Msg", Bytes.to_list(Bytes.from_string("{}")))
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn cast(fd : Int, seq : Int, to : Pid, type_tag : String, payload : List(Int)) : Result((), SendError) do
     cast_schema(fd, seq, to, type_tag, "", payload)
   end
@@ -278,7 +278,7 @@ mod NodeSend do
   (`encode_msg_schema`; `""` for none). The raw-send check (step 11b) is
   here, so both spellings get it.
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn cast_schema(fd : Int, seq : Int, to : Pid, type_tag : String, schema : String, payload : List(Int)) : Result((), SendError) do
     cast_schema_bytes(fd, seq, to, type_tag, schema, Bytes.from_list(payload))
   end
@@ -287,7 +287,7 @@ mod NodeSend do
   `cast_schema` with the payload as Bytes, framed without passing through a
   `List(Int)` (`encode_msg_bytes`). `Node.send` comes through here.
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn cast_schema_bytes(fd : Int, seq : Int, to : Pid, type_tag : String, schema : String, payload : Bytes) : Result((), SendError) do
     if is_session_tag(type_tag) == false && NetKernel.raw_allowed(fd) == false do
       NetKernel.note_raw_refused(fd)
@@ -310,7 +310,7 @@ mod NodeSend do
   skipped and lost (they belong to another consumer of this connection).
   Blocks; `Err` on a read failure.
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   @[diverges] fn recv_failure(fd : Int, buf : List(Int)) : Result((Int, String), String) do
     match NetKernel.recv_frame(fd, buf) do
       Err(e) -> Err(e)
@@ -358,7 +358,7 @@ mod NodeSend do
   delivered message is never acknowledged. A cast that fails is not on the
   wire and can draw no DELIVERY_FAILED, so its entry is forgotten at once.
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn cast_from(fd : Int, seq : Int, from, to : Pid, type_tag : String, payload : List(Int)) : Result((), SendError) do
     let t = pending()
     let key = int_to_string(seq)
@@ -410,7 +410,7 @@ mod NodeSend do
       NodeSend.serve_one(fd, my_creation, fn d ->
         if Node.tag_is(d, "Chat.Msg") do Ok(()) else Err("no host for " ++ d.type_tag) end)
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn serve_one(fd : Int, my_creation : Int, dispatch : Delivery -> Result((), String) needs c) : Result((), String) needs c do
     serve_one_reply(fd, fd, my_creation, dispatch)
   end
@@ -421,7 +421,7 @@ mod NodeSend do
   the failure travels back on the control one. The raw-send check is made
   against [reply_fd].
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn serve_one_reply(fd : Int, reply_fd : Int, my_creation : Int, dispatch : Delivery -> Result((), String) needs c) : Result((), String) needs c do
     match NetKernel.recv_frame(fd, Nil) do
       Err(e) -> Err(e)
@@ -441,7 +441,7 @@ mod NodeSend do
   creation or dispatch `Err` is answered on [reply_fd] with DELIVERY_FAILED.
   `Err` only when writing that reply fails.
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn handle_frame(frame : List(Int), reply_fd : Int, my_creation : Int, dispatch : Delivery -> Result((), String) needs c) : Result((), String) needs c do
     match decode_msg(frame) do
       Err(_) -> Ok(())

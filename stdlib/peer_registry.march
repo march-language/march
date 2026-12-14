@@ -21,29 +21,29 @@ mod PeerRegistry do
   type Peer = { node_id : String, identity : NodeIdentity.Identity, fd : Fd, data_fd : Fd }
 
   doc "A peer record for [node_id] over the control connection [fd] and data connection [data_fd] (`no_fd()` for none)."
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn make(node_id : String, identity : NodeIdentity.Identity, fd : Int, data_fd : Int) : Peer do
     { node_id: node_id, identity: identity, fd: Fd(fd), data_fd: Fd(data_fd) }
   end
 
   doc "Wrap the descriptor [n] (`no_fd()` for none) as an `Fd`, for another stdlib record that holds one (`SessionNode.Link`)."
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn wrap_fd(n : Int) : Fd do Fd(n) end
 
   doc "The descriptor an `Fd` holds."
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn unwrap_fd(f : Fd) : Int do
     match f do Fd(n) -> n end
   end
 
   doc "The descriptor of [p]'s control connection."
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn raw_fd(p : Peer) : Int do
     match p.fd do Fd(n) -> n end
   end
 
   doc "The descriptor of [p]'s data connection, `no_fd()` when it has none."
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn raw_data_fd(p : Peer) : Int do
     match p.data_fd do Fd(n) -> n end
   end
@@ -51,7 +51,7 @@ mod PeerRegistry do
   doc """
   The sentinel fd (-1) meaning "no connection", used for `data_fd` until a peer's data connection is up.
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn no_fd() : Int do -1 end
 
   type Registry = Registry(Map(String, Peer))
@@ -76,7 +76,7 @@ mod PeerRegistry do
   [node_id], replacing any previous data fd. Returns `Err` if [node_id] is
   not registered.
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn add_data(reg : Registry, node_id : String, data_fd : Int) : Result(Registry, String) do
     match lookup(reg, node_id) do
       None -> Err("PeerRegistry: data connection for unknown peer " ++ node_id)

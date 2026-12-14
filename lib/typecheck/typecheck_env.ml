@@ -745,7 +745,7 @@ type env = {
       constructor of one of these types may be built only where
       [span_may_name_internal] holds, so user code can neither spawn the actor
       nor send it a message. *)
-  stdlib_internal_fns : (string, string * Typecheck_types.scheme) Hashtbl.t;
+  stdlib_internal_fns : (string, string * Typecheck_types.scheme * string option) Hashtbl.t;
   (** Qualified name ([Mod.f]) of every stdlib function carrying
       [@[stdlib_internal]], mapped to the module the error points users at and the scheme the export step
       bound to that name. The gate fires only for a name whose resolved scheme IS
