@@ -236,6 +236,65 @@ let discarded_ok_src =
   \  end\n\
    end\n"
 
+(* A cell the runtime raised to MARCH_RC_IMMORTAL before any `immortal`
+   event for it was traced used to be reported LIVE (and exit 1).  A
+   synthetic trace: one cell incremented to the immortal count with no
+   `immortal` event, one ordinary cell allocated and freed. *)
+let test_report_rc_immortal_is_not_live () =
+  let root = march_project_root () in
+  let dir = Filename.temp_file "march_gc_trace" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  let jsonl = Filename.concat dir "gc.jsonl" in
+  let oc = open_out jsonl in
+  List.iter (fun l -> output_string oc (l ^ "\n")) [
+    {|{"event":"alloc","addr":"0x10","size":16,"rc":1,"tag":0,"ts_ns":1}|};
+    {|{"event":"inc_ref","addr":"0x10","size":0,"rc":1099511627776,"tag":0,"ts_ns":2}|};
+    {|{"event":"alloc","addr":"0x20","size":16,"rc":1,"tag":0,"ts_ns":3}|};
+    {|{"event":"free","addr":"0x20","size":0,"rc":0,"tag":0,"ts_ns":4}|};
+  ];
+  close_out oc;
+  let report = Filename.concat root "scripts/gc-trace-report.py" in
+  let (rc, out) = run_capture (Printf.sprintf "python3 %s %s"
+      (Filename.quote report) (Filename.quote dir)) in
+  Alcotest.(check int) ("exit 0: nothing live\n" ^ out) 0 rc;
+  Alcotest.(check bool) ("counted as immortal\n" ^ out) true
+    (contains out "live at end: 0  immortal: 1")
+
+(* Each scheduler thread buffers its own events, so gc.jsonl is not in event
+   order.  Here 0x30 is freed on one thread and reused on another, and the
+   old generation's free is written after the new alloc: the old generation
+   used to show as live.  0x40 really leaks (two allocs, one free) and must
+   still be reported. *)
+let test_report_out_of_order_free_is_not_live () =
+  let root = march_project_root () in
+  let dir = Filename.temp_file "march_gc_trace" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  let write lines =
+    let oc = open_out (Filename.concat dir "gc.jsonl") in
+    List.iter (fun l -> output_string oc (l ^ "\n")) lines;
+    close_out oc in
+  let report () =
+    run_capture (Printf.sprintf "python3 %s %s"
+      (Filename.quote (Filename.concat root "scripts/gc-trace-report.py")) (Filename.quote dir)) in
+  write [
+    {|{"event":"alloc","addr":"0x30","size":16,"rc":1,"tag":0,"ts_ns":1}|};
+    {|{"event":"alloc","addr":"0x30","size":16,"rc":1,"tag":0,"ts_ns":3}|};
+    {|{"event":"free","addr":"0x30","size":0,"rc":0,"tag":0,"ts_ns":2}|};
+    {|{"event":"free","addr":"0x30","size":0,"rc":0,"tag":0,"ts_ns":4}|};
+  ];
+  let (rc, out) = report () in
+  Alcotest.(check int) ("exit 0: the reordered free is not a leak\n" ^ out) 0 rc;
+  write [
+    {|{"event":"alloc","addr":"0x40","size":16,"rc":1,"tag":0,"ts_ns":1}|};
+    {|{"event":"free","addr":"0x40","size":0,"rc":0,"tag":0,"ts_ns":2}|};
+    {|{"event":"alloc","addr":"0x40","size":16,"rc":1,"tag":0,"ts_ns":3}|};
+  ];
+  let (rc, out) = report () in
+  Alcotest.(check int) ("exit 1: a real leak is still reported\n" ^ out) 1 rc;
+  Alcotest.(check bool) ("one object live\n" ^ out) true (contains out "live at end: 1")
+
 let test_report_discarded_ok_is_released () =
   let main_exe = find_main_exe () in
   let project_root = march_project_root () in
@@ -256,6 +315,10 @@ let suites = [
   ( "rc_trace", [
       Alcotest.test_case "a discarded Ok(()) is released (match statement, let _ last)" `Slow
         test_report_discarded_ok_is_released;
+      Alcotest.test_case "report: a cell at the immortal count is not live" `Quick
+        test_report_rc_immortal_is_not_live;
+      Alcotest.test_case "report: a free written after the address's reuse is not a leak" `Quick
+        test_report_out_of_order_free_is_not_live;
       Alcotest.test_case "rewrite brackets every runtime call and merges the ctor table" `Quick
         test_rewrite_brackets_runtime_calls;
       Alcotest.test_case "rewrite is the identity without runtime calls" `Quick

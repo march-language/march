@@ -345,6 +345,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`scripts/gc-trace-report.py` reports fewer false leaks.** A cell the runtime raised to the
+  immortal reference count before any `immortal` event was traced is now counted as immortal,
+  not live. A multi-threaded program's trace is out of order on disk, so when one thread freed
+  an address and another reused it, the old object showed as live. An address that was freed as
+  many times as it was allocated is no longer reported. Real leaks still exit 1.
 - **`march --check-json` reports allocation-contract errors.** A `cap no_alloc` or
   `@[no_alloc]` violation, which `--check` rejects, was missing from `--check-json`, so
   `forge fix` and editors saw the program as clean. `--check-json` now prints those diagnostics.
