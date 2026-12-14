@@ -345,6 +345,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Plot.bar_series` and `Plot.quick_bar` draw their labels.** The label strings were
+  ignored, and the x axis showed 0, 1, 2. Each bar's label is now drawn under it in place of
+  the numeric ticks. `Plot.Series` has a new `categories : List(String)` field (`Nil` for a
+  numeric axis), so a `Series` record written out by hand needs `categories: Nil` added.
 - **New `Presence.untrack_with_state` and `Presence.leave_diff_after`.** `Presence.untrack`
   always broadcasts a leave, so a user who closed one of two devices was shown as gone to
   everyone. `untrack_with_state(pst, sock, key, pid, meta_json)` removes that connection from
