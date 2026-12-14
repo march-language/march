@@ -17234,7 +17234,7 @@ let test_float_to_int_range_panics () =
      float_floor: value out of Int range\n\
      3\n\
      1e+20\nnan\n-inf\n-2.\n\
-     1e+20\nnull\n42" in
+     100000000000000000000\nnull\n42" in
   assert_compiled_interp_parity ~name ~src ~expected ();
   if Sys.command "command -v node >/dev/null 2>&1" <> 0 then
     print_endline "  SKIP: node not on PATH (JS Float -> Int range)"

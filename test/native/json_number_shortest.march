@@ -28,6 +28,17 @@ mod JsonNumberShortest do
     end end
   end
 
+  -- 10^k correctly rounded.  Not Math.pow: 10^23 lies exactly halfway
+  -- between two doubles, and glibc's pow rounds it up while macOS libm (and
+  -- strtod) round to even, so the inputs -- not the formatter -- would differ
+  -- by platform.
+  pfn pow10(k : Int) : Float do
+    match string_to_float("1e" ++ int_to_string(k)) do
+      Some(x) -> x
+      None -> 0.0
+    end
+  end
+
   -- Park-Miller: products stay below 2^47, exact on every backend.
   @[no_warn_recursion]
   pfn seeded(s : Int, n : Int) : Unit do
@@ -36,7 +47,7 @@ mod JsonNumberShortest do
       let b = int_to_float(s2) /. 2147483647.0
       check(int_to_float(s2 % 10000000) /. 100.0)
       check(b)
-      check(0.0 -. b *. Math.pow(10.0, int_to_float(s2 % 60 - 30)))
+      check(0.0 -. b *. pow10(s2 % 60 - 30))
       check(b *. 1.0e300)
       check(b *. 1.0e-300)
       seeded(s2, n - 1)

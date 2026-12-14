@@ -49,7 +49,63 @@ typedef struct {
      * other fields, [body] points into the caller-owned input buffer. */
     const char *body;
     size_t      body_len;
+
+    /* The request's Content-Length (0 when absent), validated by
+     * march_http_parse_request_simd: digits only, and every Content-Length
+     * header carries the same value. */
+    size_t      content_length;
 } march_http_request_t;
+
+/* Negative results of the parsers below.  A request that fails to parse is
+ * answered and the connection closed: MARCH_HTTP_PARSE_BAD with 400 Bad
+ * Request, MARCH_HTTP_PARSE_UNSUPPORTED (a Transfer-Encoding this server
+ * does not decode) with 501 Not Implemented (RFC 9112 §6.1). */
+#define MARCH_HTTP_PARSE_BAD          (-1)
+#define MARCH_HTTP_PARSE_UNSUPPORTED  (-2)
+
+/* ── Field syntax (RFC 9110 §5.1, §5.5) ─────────────────────────────── */
+
+/* tchar: the characters of a field name (and of a method). */
+static inline int march_http_is_tchar(unsigned char c) {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+        return 1;
+    switch (c) {
+    case '!': case '#': case '$': case '%': case '&': case '\'': case '*':
+    case '+': case '-': case '.': case '^': case '_': case '`': case '|':
+    case '~':
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* A field name: 1*tchar. */
+static inline int march_http_name_ok(const char *s, size_t n) {
+    if (n == 0) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!march_http_is_tchar((unsigned char)s[i])) return 0;
+    return 1;
+}
+
+/* A field value: no control characters but HTAB, and no DEL.  This is what
+ * keeps a bare CR or LF out, so a value can never end its line early (on
+ * the way in, a smuggled header; on the way out, a split response).
+ * Branch-free so the compiler can vectorise it. */
+static inline int march_http_value_ok(const char *s, size_t n) {
+    unsigned bad = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        bad |= (unsigned)((c < 0x20) & (c != '\t'));
+        bad |= (unsigned)(c == 0x7f);
+    }
+    return bad == 0;
+}
+
+static inline int march_http_field_ok(const char *name, size_t name_len,
+                                      const char *value, size_t value_len) {
+    return march_http_name_ok(name, name_len) &&
+           march_http_value_ok(value, value_len);
+}
 
 /* ── Single-request API ──────────────────────────────────────────────── */
 
@@ -59,7 +115,12 @@ typedef struct {
  *   > 0   Number of bytes consumed (= req->header_end).  req is fully
  *          populated.  The body, if any, begins at buf + return_value.
  *   0     Incomplete request — need more data.  req is unmodified.
- *  -1     Parse error (malformed request line or headers).
+ *  -1     MARCH_HTTP_PARSE_BAD: malformed request line or headers, or
+ *          framing a server must reject (RFC 9112): a bad or conflicting
+ *          Content-Length, Transfer-Encoding beside Content-Length or on
+ *          HTTP/1.0, or an HTTP/1.1 request without exactly one Host.
+ *  -2     MARCH_HTTP_PARSE_UNSUPPORTED: a Transfer-Encoding (this server
+ *          reads request bodies by Content-Length only).
  *
  * On success, all string fields in req point into buf.  buf must remain
  * valid for as long as req is used. */
