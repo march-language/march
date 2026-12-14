@@ -345,6 +345,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- Refinement checking: a tuple or record literal bound by `let` and then passed to a refined parameter (`let q = (x, 0)` then `need(x, q)`) is now checked as that literal, as the direct `need(x, (x, 0))` already was. Before it was skipped.
 - Refinement checking: a function returning `Int` that recurses over a list now proves a `len`-based return type, e.g. `fn cnt(lst) : {Int | _ == len(lst)}` with `Cons(_, t) -> 1 + cnt(t)`, or an accumulator `{Int | _ == len(lst) + acc}`. Before, the `match` arm told the checker nothing about `len`, so these were `solver-undecided`.
 - Refinement checking: a constructor passed to a function whose contract is about that argument (`wrap(NBranch(bm, Cons(n1, Cons(n2, Nil))), acc)`) keeps the callee's contract when one of its `Int` fields comes from a `let` of an unchecked call. Before, the whole contract was dropped and the caller's postcondition was `solver-undecided`. `Set` no longer needs its `wrap_pair` helper for this.
 - Refinement checking: a call argument built with `!`, `&&` or `||`, or a constructor such as `Some(x)`, is now translated for the callee's precondition. `need_eq(x, Option.unwrap_or(Some(x), d))`, `need_b(Option.is_some(o), !Option.is_none(o))` and `need_oeq(Some(x), List.head_opt(Cons(x, xs)))` now prove; before they were skipped as `unreflectable-subject`, even when the same value bound by `let` proved.

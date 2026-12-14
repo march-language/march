@@ -528,3 +528,46 @@ end
         expect out ~line:23 ~callee:"bad" "violated";
         if not (U.has_code out "return_refinement_violated") then
           Alcotest.failf "`bad` must be reported:\n%s" out) ]
+
+(* A tuple or record literal bound by `let`, then passed (todo
+   2026-10-31-reflection-encoder-gaps, third bullet): checked as the literal,
+   as the direct spelling always was.  A rebinding of a name the literal
+   reads retires it, so [s] must not prove. *)
+let let_literals =
+  [ gated "a `let`-bound tuple or record literal passed to a refined parameter" (fun () ->
+        let out =
+          run
+            {|mod L do
+  type Pt = { px : Int, py : Int }
+  fn need(x : Int, q : {(Int, Int) | _ == (x, 0)}) : Int do 0 end
+  fn needp(x : Int, p : {Pt | _.px == x}) : Int do 0 end
+  fn a(x : Int) : Int do
+    let q = (x, 0)
+    need(x, q)
+  end
+  fn r(x : Int) : Int do
+    let p = { px: x, py: 2 }
+    needp(x, p)
+  end
+  fn c(x : Int) : Int do
+    let q = (x + 1, 0)
+    need(x, q)
+  end
+  fn s(x : Int) : Int do
+    let q = (x, 0)
+    let x = x + 1
+    need(x, q)
+  end
+  fn main() : Unit do
+    let _ = a(1)
+    let _ = r(1)
+    let _ = s(1)
+    ()
+  end
+end
+|}
+        in
+        expect out ~line:7 ~callee:"need" "proved";
+        expect out ~line:11 ~callee:"needp" "proved";
+        expect out ~line:15 ~callee:"need" "violated";
+        U.not_proved out ~line:20 ~callee:"need") ]

@@ -5800,6 +5800,13 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
                    name (`let f = fn y -> y > 0` then `filter(ys, f)`); the
                    alias arm below copies it forward like an application. *)
                 | A.PatVar n, (A.ELam _ as rhs) -> (n.A.txt, rhs) :: lets
+                (* A tuple or record literal (`let q = (x, 0)` then
+                   `need(x, q)`): the call reads the value through this
+                   entry as it reads a direct `need(x, (x, 0))` (todo
+                   2026-10-31-reflection-encoder-gaps).  Not when it reads
+                   the name it binds, as for an application above. *)
+                | A.PatVar n, ((A.ETuple _ | A.ERecord _) as rhs) when not (expr_mentions [ n.A.txt ] rhs) ->
+                  (n.A.txt, rhs) :: lets
                 (* A `let n = a` where `a` is ITSELF a laundered name copies the
                    underlying application forward under the new name, so the chain
                    extends to any depth without extra lookup machinery at use time.

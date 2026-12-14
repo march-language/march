@@ -821,6 +821,22 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
   (* Destructured to the names the body has always used: this is a signature
      change, not a rewrite of 1,361 lines. *)
   let { root; errctx; postcond; path; lets; sc; re; binds; demand = _ } = cx in
+  (* An argument that is a name bound by `let` to a tuple or record literal
+     (`let q = (x, 0)` then `need(x, q)`) is checked as that literal, as the
+     direct `need(x, (x, 0))` is.  [lets] retires the entry when the name or
+     anything its literal mentions is rebound, so the literal still means
+     what the name holds here (todo 2026-10-31-reflection-encoder-gaps). *)
+  let args =
+    List.map
+      (fun a ->
+        match a with
+        | A.EVar { A.txt = x; _ } -> (
+          match List.assoc_opt x lets with
+          | Some ((A.ETuple _ | A.ERecord _) as lit) when not (expr_mentions [ x ] lit) -> lit
+          | _ -> a)
+        | _ -> a)
+      args
+  in
   let quantified = March_ast.Bounded_pred.contains rp.pred
     || List.exists (fun (_, (_, q, _)) -> March_ast.Bounded_pred.contains q) sc
     || List.exists (fun (q, _) -> March_ast.Bounded_pred.contains q) path in
