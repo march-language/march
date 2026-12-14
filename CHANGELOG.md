@@ -345,6 +345,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- Refinement checking: a call argument built with `!`, `&&` or `||`, or a constructor such as `Some(x)`, is now translated for the callee's precondition. `need_eq(x, Option.unwrap_or(Some(x), d))`, `need_b(Option.is_some(o), !Option.is_none(o))` and `need_oeq(Some(x), List.head_opt(Cons(x, xs)))` now prove; before they were skipped as `unreflectable-subject`, even when the same value bound by `let` proved.
 - Refinement checking: a scalar return type that calls a reflected function only on the predicate side (`fn twice(n : Int) : {Int | _ == dbl(n)} do n + n end`) is now proved, and a wrong body is reported as a violation. Before, the contract was always skipped as `unreflectable-predicate`.
 - `march repl FILE`: an `impl` in FILE of an interface a library module declares (`MARCH_LIB_PATH`) loads, and its default methods run in the interpreter REPL. It was `unknown_interface`, and its methods unbound.
 - JS target: a builtin used as a function value (`List.map(xs, string_reverse)`, `let t = string_trim`) works instead of dying under node with `ReferenceError`. One with no JS implementation now fails the compile, as a direct call of it does.

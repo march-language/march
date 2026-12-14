@@ -366,3 +366,50 @@ let cap_verified =
             if (not clean) || bad_code then
               Alcotest.failf "stdlib/%s declares `cap verified` but does not check clean:\n%s" f out)
           (verified ())) ]
+
+(* Calls the subject translator used to refuse (todo
+   2026-11-04-stdlib-call-subjects-unreflectable): a direct call whose
+   argument is a constructor (`Option.unwrap_or(Some(x), d)`), a Bool
+   argument built with `!`/`&&`/`||`, and a constructor argument at a
+   datatype parameter.  Each proves by unfolding alone, so no lemma is
+   needed; the false variants must not prove. *)
+let subjects =
+  let prog body =
+    "mod U do\n"
+    ^ "  fn need_eq(a : Int, b : {Int | _ == a}) : Int do 0 end\n"
+    ^ "  fn need_b(a : Bool, b : {Bool | _ == a}) : Int do 0 end\n"
+    ^ "  fn need_oeq(a : Option(Int), b : {Option(Int) | _ == a}) : Int do 0 end\n"
+    ^ body ^ "end\n"
+  in
+  [ gated "subject: `Option.unwrap_or(Some(x), d)` as a direct argument" (fun () ->
+        let out = run (prog "  fn t(x : Int, d : Int) : Int do\n    need_eq(x, Option.unwrap_or(Some(x), d))\n  end\n") in
+        expect out ~line:6 ~callee:"need_eq" "proved" ~uses:"Option.unwrap_or");
+    gated "subject: `!b` over `Option.is_some` / `is_none`" (fun () ->
+        let out =
+          run (prog "  fn t(o : Option(Int)) : Int do\n    let a = Option.is_some(o)\n    let b = Option.is_none(o)\n    need_b(a, !b)\n  end\n")
+        in
+        expect out ~line:8 ~callee:"need_b" "proved" ~uses:"Option.is_none");
+    gated "subject: `!Result.is_err(r)` as a direct argument" (fun () ->
+        let out =
+          run (prog "  fn t(r : Result(Int, String)) : Int do\n    need_b(Result.is_ok(r), !Result.is_err(r))\n  end\n")
+        in
+        expect out ~line:6 ~callee:"need_b" "proved" ~uses:"Result.is_err");
+    gated "subject: `!b` over plain Bool parameters under a guard" (fun () ->
+        let out = run (prog "  fn t(a : Bool, b : Bool) : Int do\n    if a == !b do need_b(a, !b) else 0 end\n  end\n") in
+        expect out ~line:6 ~callee:"need_b" "proved");
+    gated "subject: `List.head_opt(Cons(x, xs))` meets `Some(x)`" (fun () ->
+        let out =
+          run (prog "  fn t(x : Int, xs : List(Int)) : Int do\n    let h = List.head_opt(Cons(x, xs))\n    need_oeq(Some(x), h)\n  end\n")
+        in
+        expect out ~line:7 ~callee:"need_oeq" "proved" ~uses:"List.head_opt");
+    gated "subject: the false variants do not prove" (fun () ->
+        let out =
+          run
+            (prog
+               "  fn t1(o : Option(Int)) : Int do\n    let a = Option.is_some(o)\n    let b = Option.is_none(o)\n    need_b(a, b)\n  end\n\
+               \  fn t2(x : Int, xs : List(Int)) : Int do\n    let h = List.head_opt(Cons(x, xs))\n    need_oeq(Some(x + 1), h)\n  end\n\
+               \  fn t3(a : Bool, b : Bool) : Int do\n    need_b(a, a && b)\n  end\n")
+        in
+        expect out ~line:8 ~callee:"need_b" "violated";
+        expect out ~line:12 ~callee:"need_oeq" "violated";
+        U.not_proved out ~line:15 ~callee:"need_b") ]
