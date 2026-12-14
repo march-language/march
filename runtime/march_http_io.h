@@ -267,5 +267,10 @@ int march_http_request_over_cap(const char *buf, size_t len, size_t max);
 extern const char   march_http_413_response[];
 extern const size_t march_http_413_response_len;
 
+/* The canned answer to a request the parser refused (a negative result of
+ * march_http_parse_pipelined): 400 Bad Request, or 501 Not Implemented for
+ * an unsupported Transfer-Encoding.  Both say `Connection: close`. */
+const char *march_http_reject_response(int parse_result, size_t *len);
+
 /* Set fd to O_NONBLOCK.  Returns 0 on success, -1 on error. */
 int march_set_nonblocking(int fd);
