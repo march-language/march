@@ -156,10 +156,6 @@ let repl_unsupported : (string * string) list = [
   ("on_stop_panic_in_frame", "actors: the REPL mode runs the fixtures that use no actors");
   ("grant_wider_launch_error",
    "the REPL requests the full authority (design §21), so no grant is wider than its request");
-  ("grant_default_method",
-   "the REPL's preload does not see an interface declared in a library module, so the \
-    fixture's impl of it is `unknown_interface` there \
-    (specs/todos/2026-11-23-repl-preload-lib-interface-impl.md)");
   ("frame_mutual_tail",
    "the REPL's preload checks each function alone, so two mutually recursive \
     functions are each `unbound_variable` there, capabilities or not \
