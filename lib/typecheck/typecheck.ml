@@ -3344,6 +3344,17 @@ let rec infer_expr env (e : Ast.expr) : ty =
                 | None -> false)
          then canon_builtin_sig env t
          else t
+       | None when (match own_module_fn env name.txt with
+           | Some bare -> lookup_var bare env <> None | None -> false) ->
+         (* `Parser.a` written by desugar for a bare call of this nested
+            module's own `a` (see [own_module_fn]).  A public fn is bound
+            under that key up front; a `pfn` is not, and the registry lookup
+            below would answer for a STDLIB module of the same name ("Module
+            `Parser` does not export `a`"). *)
+         let bare = Option.get (own_module_fn env name.txt) in
+         let sch = Option.get (lookup_var bare env) in
+         warn_if_deprecated env name sch;
+         instantiate ~use_span:name.span ~use_name:bare env.level env sch
        | None     ->
          (* Try qualified module resolution: "Mod.func" *)
          match resolve_qualified_var name.txt env with

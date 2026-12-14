@@ -86,10 +86,9 @@ are not affected.
   fix) and "arity: nested-module calls ok" (correct calls, shadowing by a
   parameter and a local, two modules deep).
 
-## Not fixed here
+## Related
 
-A nested user module named like a stdlib module (`mod Parser` inside
-`mod Main`) cannot call its own `pfn`s at all: a bare `a(x)` reports
-`Module Parser does not export a` (`[unknown_qualified_name]`, with
-suggestions from the stdlib's `Parser`). Its `fn`s, and the same module named
-`P`, check. The golden case uses `mod Reader` for that reason.
+A nested module named like a stdlib module (`mod Parser`) could not call its
+own `pfn`s; fixed separately, see
+[2026-12-14-nested-module-named-like-stdlib-pfn.md](2026-12-14-nested-module-named-like-stdlib-pfn.md).
+The golden case uses `mod Reader` because it was written before that fix.

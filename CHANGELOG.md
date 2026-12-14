@@ -352,6 +352,11 @@ git log is authoritative for exact commits.
   garbage arguments compiled), or the check reported unrelated type mismatches. It is now
   an `[arity_mismatch]` error ("Function `f` expects 4 arguments, but got 2."), as it
   already was at a file's top level.
+- **A nested module named like a stdlib module can call its own private functions.** Inside
+  `mod Parser do ... end` (nested in another module), calling one of its own `pfn`s reported
+  "Module `Parser` does not export `a`", because the name was looked up in the standard
+  library's `Parser`. It now resolves to the module's own function, as it already did for
+  public functions and for module names the stdlib does not use.
 - **`Json.parse` no longer crashes the process on deeply nested input.** The parser recursed
   once per level with no limit, so a document of about 10,000 `[` (10 KB, e.g. an HTTP request
   body) overflowed the stack and killed the whole program with SIGBUS. Arrays and objects may

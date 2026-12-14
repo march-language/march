@@ -1448,6 +1448,34 @@ let test_tc_arity_nested_module_calls_ok () =
   end|} in
   Alcotest.(check bool) "no error" false (has_errors ctx)
 
+(* A nested module named like a stdlib module (`Parser`) calling its own
+   `pfn`: desugar spells the call `Parser.a`, which is not bound for a `pfn`,
+   and the registry lookup answered for the STDLIB `Parser` -- "Module
+   `Parser` does not export `a`".  `map` is a name the stdlib `Parser` does
+   export.  specs/progress/2026-12-14-nested-module-named-like-stdlib-pfn.md *)
+let test_tc_nested_module_named_like_stdlib_calls_own_pfn () =
+  let ctx = typecheck {|mod Test do
+    mod Parser do
+      pfn a(x) do if x > 0 do b(x - 1) + 10 else 1 end end
+      pfn b(x) do a(x) end
+      pfn map(x) do x * 100 end
+      fn c(x) do b(x) + map(2) end
+    end
+    fn main() do Parser.c(3) end
+  end|} in
+  Alcotest.(check bool) "no error" false (has_errors ctx);
+  let bad = typecheck {|mod Test do
+    mod Parser do
+      pfn a(x, y) do x + y end
+      fn c(x) do a(x) end
+    end
+    fn main() do Parser.c(3) end
+  end|} in
+  Alcotest.(check bool) "under-application still reported" true
+    (List.exists (fun (d : March_errors.Errors.diagnostic) ->
+         contains "Function `a` expects 2 arguments, but got 1" d.message)
+        bad.March_errors.Errors.diagnostics)
+
 let test_tc_arity_qualified_nested () =
   let ctx = typecheck {|mod Test do
     mod A do
@@ -21016,6 +21044,7 @@ let compiler_suites =
           Alcotest.test_case "arity: nested qualified"             `Quick test_tc_arity_qualified_nested;
           Alcotest.test_case "arity: nested-module under-application" `Quick test_tc_arity_nested_module_under_application;
           Alcotest.test_case "arity: nested-module calls ok"       `Quick test_tc_arity_nested_module_calls_ok;
+          Alcotest.test_case "nested mod named like stdlib: own pfn" `Quick test_tc_nested_module_named_like_stdlib_calls_own_pfn;
           Alcotest.test_case "arity: qualified correct calls ok"   `Quick test_tc_arity_qualified_ok;
           Alcotest.test_case "root_cap() is rejected"              `Quick test_tc_root_cap_call_rejected;
           Alcotest.test_case "bare root_cap is rejected (R2)"       `Quick test_tc_root_cap_bare_rejected;
