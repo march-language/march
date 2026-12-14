@@ -12858,6 +12858,157 @@ void *march_json_quote_string(void *s) {
     return r;
 }
 
+/* ── Shortest round-trip double formatting (JSON numbers) ────────────────────
+ *
+ * march_format_double_js(buf, v) writes the text JavaScript's
+ * Number.prototype.toString (and so JSON.stringify) writes for a finite v:
+ * the SHORTEST decimal that reads back as exactly v, closest to v when
+ * several are that short, laid out by the ECMAScript rules (digits up to
+ * 1e21, "0.000001" down to 1e-6, "1e-7" / "1.5e+21" beyond).
+ *
+ * The digits come from Schubfach (R. Giulietti, "The Schubfach way to render
+ * doubles", 2020; the algorithm behind Java 19's Double.toString): one
+ * 128-bit multiply by a precomputed power of ten for each of the value and
+ * the two ends of its rounding interval, then a choice between at most four
+ * candidates.  schubfach_g[k - K_MIN] = floor(10^-k / 2^r) + 1 scaled into
+ * [2^125, 2^126), split into 63-bit halves; it was generated with exact
+ * rational arithmetic by scripts/gen_schubfach_table.py. */
+
+#include "march_schubfach_table.h"
+
+static inline int64_t sf_flog10pow2(int64_t q) { return (q * 661971961083LL) >> 41; }
+static inline int64_t sf_flog10threequarterspow2(int64_t q) {
+    return (q * 661971961083LL - 274743187321LL) >> 41;
+}
+static inline int64_t sf_flog2pow10(int64_t e) { return (e * 913124641741LL) >> 38; }
+
+static inline uint64_t sf_rop(uint64_t g1, uint64_t g0, uint64_t cp) {
+    const uint64_t MASK63 = 0x7fffffffffffffffULL;
+    uint64_t x1 = (uint64_t)(((unsigned __int128)g0 * cp) >> 64);
+    unsigned __int128 y = (unsigned __int128)g1 * cp;
+    uint64_t y0 = (uint64_t)y, y1 = (uint64_t)(y >> 64);
+    uint64_t z = (y0 >> 1) + x1;
+    uint64_t vbp = y1 + (z >> 63);
+    return vbp | (((z & MASK63) + MASK63) >> 63);
+}
+
+/* v = c * 2^q (c > 0).  Writes the decimal f * 10^e, f with no trailing
+ * zeros. */
+static void sf_to_decimal(int64_t q, uint64_t c, int dk, uint64_t *f_out, int *e_out) {
+    const uint64_t C_MIN = 1ULL << 52;
+    const int64_t Q_MIN = -1074;
+    uint64_t out = c & 1;
+    uint64_t cb = c << 2, cbr = cb + 2, cbl;
+    int64_t k;
+    if (c != C_MIN || q == Q_MIN) { cbl = cb - 2; k = sf_flog10pow2(q); }
+    else                          { cbl = cb - 1; k = sf_flog10threequarterspow2(q); }
+    int64_t h = q + sf_flog2pow10(-k) + 2;
+    const uint64_t *g = schubfach_g[k - SCHUBFACH_K_MIN];
+    uint64_t vb  = sf_rop(g[0], g[1], cb  << h);
+    uint64_t vbl = sf_rop(g[0], g[1], cbl << h);
+    uint64_t vbr = sf_rop(g[0], g[1], cbr << h);
+    uint64_t s = vb >> 2, f;
+    int e;
+    if (s >= 100) {
+        uint64_t sp10 = 10 * (s / 10), tp10 = sp10 + 10;
+        int upin = vbl + out <= sp10 << 2;
+        int wpin = (tp10 << 2) + out <= vbr;
+        if (upin != wpin) { f = upin ? sp10 : tp10; e = (int)k; goto done; }
+    }
+    {
+        uint64_t t = s + 1;
+        int uin = vbl + out <= s << 2;
+        int win = (t << 2) + out <= vbr;
+        if (uin != win) { f = uin ? s : t; e = (int)(k + dk); goto done; }
+        int64_t cmp = (int64_t)(vb - ((s + t) << 1));
+        f = (cmp < 0 || (cmp == 0 && (s & 1) == 0)) ? s : t;
+        e = (int)(k + dk);
+    }
+done:
+    while (f >= 10 && f % 10 == 0) { f /= 10; e++; }
+    *f_out = f; *e_out = e;
+}
+
+/* The shortest decimal of a finite v > 0 as f * 10^e. */
+static void sf_shortest(double v, uint64_t *f, int *e) {
+    uint64_t bits;
+    memcpy(&bits, &v, 8);
+    uint64_t t = bits & ((1ULL << 52) - 1);
+    int bq = (int)((bits >> 52) & 0x7ff);
+    if (bq != 0) {
+        int mq = 1075 - bq;              /* -Q_MIN + 1 - bq */
+        uint64_t c = (1ULL << 52) | t;
+        if (mq > 0 && mq < 53) {         /* an integer below 2^53: exact */
+            uint64_t fi = c >> mq;
+            if (fi << mq == c) {
+                int ee = 0;
+                while (fi >= 10 && fi % 10 == 0) { fi /= 10; ee++; }
+                *f = fi; *e = ee; return;
+            }
+        }
+        sf_to_decimal(-mq, c, 0, f, e);
+    } else {
+        /* Subnormal.  Schubfach (as Java uses it) only guarantees the
+         * shortest form among forms of two or more digits, and Java scales
+         * the tiniest subnormals up to get two (4.9e-324); JavaScript wants
+         * the true shortest (5e-324).  Subnormals are rare, so take the
+         * plain route: the fewest digits whose correctly rounded form reads
+         * back as v.  Their spacing is uniform, so the correctly rounded
+         * p-digit form is in the rounding interval whenever any p-digit
+         * form is. */
+        char tmp[40];
+        for (int p = 1; p <= 17; p++) {
+            snprintf(tmp, sizeof tmp, "%.*e", p - 1, v);
+            if (strtod(tmp, NULL) != v) continue;
+            uint64_t fi = 0;
+            const char *c = tmp;
+            for (; *c && *c != 'e'; c++) if (*c >= '0' && *c <= '9') fi = fi * 10 + (uint64_t)(*c - '0');
+            int ee = atoi(c + 1) - (p - 1);
+            while (fi >= 10 && fi % 10 == 0) { fi /= 10; ee++; }
+            *f = fi; *e = ee; return;
+        }
+        sf_to_decimal(-1074, t, 0, f, e);   /* unreachable: 17 digits always round-trip */
+    }
+}
+
+/* ECMAScript Number::toString(v) for finite v.  buf holds 32 bytes (the
+ * longest is "-1.2345678901234567e-308", 24). Returns the length. */
+static int march_format_double_js(char *buf, double v) {
+    char *o = buf;
+    if (v == 0) { *o++ = '0'; return 1; }          /* also -0 */
+    if (v < 0) { *o++ = '-'; v = -v; }
+    uint64_t f; int e;
+    sf_shortest(v, &f, &e);
+    char d[20];
+    int k = 0;
+    { char tmp[20]; int m = 0; while (f) { tmp[m++] = (char)('0' + f % 10); f /= 10; }
+      while (m) d[k++] = tmp[--m]; }
+    int n = e + k;                                  /* v = 0.d1d2..dk * 10^n */
+    if (k <= n && n <= 21) {
+        memcpy(o, d, (size_t)k); o += k;
+        memset(o, '0', (size_t)(n - k)); o += n - k;
+    } else if (0 < n && n <= 21) {
+        memcpy(o, d, (size_t)n); o += n;
+        *o++ = '.';
+        memcpy(o, d + n, (size_t)(k - n)); o += k - n;
+    } else if (-6 < n && n <= 0) {
+        *o++ = '0'; *o++ = '.';
+        memset(o, '0', (size_t)(-n)); o += -n;
+        memcpy(o, d, (size_t)k); o += k;
+    } else {
+        int x = n - 1;
+        *o++ = d[0];
+        if (k > 1) { *o++ = '.'; memcpy(o, d + 1, (size_t)(k - 1)); o += k - 1; }
+        *o++ = 'e';
+        *o++ = x < 0 ? '-' : '+';
+        if (x < 0) x = -x;
+        if (x >= 100) { *o++ = (char)('0' + x / 100); x %= 100; *o++ = (char)('0' + x / 10); *o++ = (char)('0' + x % 10); }
+        else if (x >= 10) { *o++ = (char)('0' + x / 10); *o++ = (char)('0' + x % 10); }
+        else *o++ = (char)('0' + x);
+    }
+    return (int)(o - buf);
+}
+
 /* ── json_encode_value: Json.to_string in one C pass ─────────────────────────
  *
  * Json.to_string used to build a list of string pieces (one quoted string,
@@ -12873,10 +13024,8 @@ void *march_json_quote_string(void *s) {
  * Nullary constructors are static heap objects, so every node is a pointer.
  * THE TAGS MUST MATCH THE CONSTRUCTOR ORDER IN stdlib/json.march.
  *
- * Output is byte-identical to the March encoder: strings as
- * march_json_quote_string writes them, numbers as Json.number_string does
- * (an integral value in Int range as an Int, otherwise float_to_string,
- * NaN and the infinities as null).
+ * Strings are written as march_json_quote_string writes them, numbers as
+ * march_json_number_text does (Json.number_string's builtin).
  *
  * The walk is iterative (an explicit stack), not recursive: it runs on green
  * threads whose C stacks are small. */
@@ -12983,8 +13132,14 @@ static inline void jenc_string(jenc_buf *b, const march_string *s) {
     b->len = (size_t)(o - b->p);
 }
 
-static void jenc_number(jenc_buf *b, double f) {
-    if (f > -4600000000000000000.0 && f < 4600000000000000000.0) {
+/* A JSON number's text: any finite f as JavaScript writes it (the shortest
+ * decimal that reads back as exactly f), NaN and the infinities -- which
+ * JSON cannot represent -- as null.  An integral |f| < 2^53 takes a direct
+ * path: its exact digits ARE its shortest form.  (Above 2^53 they are not:
+ * JavaScript writes 2^62 + 1024 as 4611686018427389000, not ...904.)
+ * Writes at most 32 bytes to buf; returns the length. */
+static int march_json_number_text(char *buf, double f) {
+    if (f > -9007199254740992.0 && f < 9007199254740992.0) {
         int64_t fi = (int64_t)trunc(f);
         if ((double)fi == f) {
             uint64_t u = fi < 0 ? (uint64_t)0 - (uint64_t)fi : (uint64_t)fi;
@@ -12998,17 +13153,26 @@ static void jenc_number(jenc_buf *b, double f) {
             if (u >= 10) { p -= 2; memcpy(p, march_dec_pairs + 2 * u, 2); }
             else         { *--p = (char)('0' + u); }
             if (fi < 0) *--p = '-';
-            jenc_put(b, p, (size_t)(e - p));
-            return;
+            memcpy(buf, p, (size_t)(e - p));
+            return (int)(e - p);
         }
-    } else if (!(f == f && f - f == 0.0)) {
-        jenc_put(b, "null", 4);
-        return;
     }
-    char tmp[64];
-    int len = march_format_float_ocaml(tmp, f);
-    jenc_put(b, tmp, (size_t)len);
+    if (!(f == f && f - f == 0.0)) { memcpy(buf, "null", 4); return 4; }
+    return march_format_double_js(buf, f);
 }
+
+/* json_number_string(f): Json.number_string's text for f, as a String. */
+void *march_json_number_string(double f) {
+    char buf[40];
+    int n = march_json_number_text(buf, f);
+    return march_string_lit(buf, n);
+}
+
+static void jenc_number(jenc_buf *b, double f) {
+    jenc_reserve(b, 40);
+    b->len += (size_t)march_json_number_text(b->p + b->len, f);
+}
+
 
 #define JV_TAG(p)    (*(const int32_t *)((const char *)(p) + 8))
 #define JV_F0(p)     (*(void *const *)((const char *)(p) + 16))
