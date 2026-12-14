@@ -358,6 +358,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A fragmented WebSocket message arrives whole.** `WebSocket.recv` used to return the first fragment and then `Close(1002, "unknown opcode")` for the next. It now joins a message sent as several frames (RFC 6455 continuation frames) into one `TextFrame` or `BinaryFrame`, compiled and interpreted.
 - **`HttpServer.spawn_n(server, n)` stops after `n` requests when compiled.** It used to serve forever, so `wait_for` hung. It also frees each request's result now (it leaked about 12 objects a request), and returns only once the child has bound the port; a child that cannot bind gives the handle `-1`.
 - **A hosting actor gives back its session's epoch hold when the session closes.** `SessionNode`'s `close` read the party's tables after marking the endpoint done, and the session runner could tear the party down in between; the release was then skipped, so the host stayed on its old code epoch after a hot deploy until the hard drain deadline. It now decides whether the endpoint is hosted first.
 - **`==` in the interpreter no longer runs another type's `Eq` when two types share a

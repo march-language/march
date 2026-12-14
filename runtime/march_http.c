@@ -4536,29 +4536,28 @@ static void ws_unmask(uint8_t *p, uint64_t n, const uint8_t mask[4]) {
  *   Close(Int, String)  → tag 4, field[0] = Int, field[1] = String ptr
  */
 
-void *march_ws_recv(int64_t fd) {
-    int64_t sock = fd;                  /* a WsSocket value: see WS_FD */
+/* Largest message march_ws_recv accepts, one frame or reassembled. */
+#define WS_MAX_MESSAGE (16 * 1024 * 1024)
+
+/* Read one frame header (and its masking key).  [mid] is ws_recv_exact's:
+ * 0 for the first frame of a read, 1 inside a message.  0 ok, -1 when the
+ * peer is gone or the header breaks a limit (16 MiB a frame; a control
+ * frame at most 125 bytes and never fragmented, RFC 6455 5.5). */
+static int ws_read_header(int64_t sock, int mid, int *fin, int *opcode,
+                          int *masked, uint64_t *len, uint8_t mask[4]) {
     uint8_t hdr2[2];
-    /* Declared before any `goto closed` so the cleanup free() at the label
-       never sees an uninitialized pointer — the header/length/mask read
-       failures below jump to `closed` before payload is otherwise set. */
-    uint8_t *payload = NULL;
-
-    /* Read 2-byte frame header */
-    if (ws_recv_exact(sock, hdr2, 2, 0) < 0)
-        goto closed;
-
-    int fin    = (hdr2[0] >> 7) & 1;
-    int opcode = hdr2[0] & 0x0F;
-    int masked = (hdr2[1] >> 7) & 1;
+    if (ws_recv_exact(sock, hdr2, 2, mid) < 0) return -1;
+    *fin    = (hdr2[0] >> 7) & 1;
+    *opcode = hdr2[0] & 0x0F;
+    *masked = (hdr2[1] >> 7) & 1;
     uint64_t payload_len = hdr2[1] & 0x7F;
 
     /* Extended payload length and masking key (clients always mask,
      * servers never do), read together in one call. */
     size_t ext_len = payload_len == 126 ? 2 : payload_len == 127 ? 8 : 0;
-    size_t extra = ext_len + (masked ? 4 : 0);
+    size_t extra = ext_len + (*masked ? 4 : 0);
     uint8_t ext[12];
-    if (extra > 0 && ws_recv_exact(sock, ext, extra, 1) < 0) goto closed;
+    if (extra > 0 && ws_recv_exact(sock, ext, extra, 1) < 0) return -1;
     if (ext_len == 2) {
         payload_len = ((uint64_t)ext[0] << 8) | ext[1];
     } else if (ext_len == 8) {
@@ -4566,13 +4565,109 @@ void *march_ws_recv(int64_t fd) {
         for (int i = 0; i < 8; i++)
             payload_len = (payload_len << 8) | ext[i];
     }
-    uint8_t mask[4] = {0, 0, 0, 0};
-    if (masked) memcpy(mask, ext + ext_len, 4);
+    memset(mask, 0, 4);
+    if (*masked) memcpy(mask, ext + ext_len, 4);
 
-    if (payload_len > 16 * 1024 * 1024) goto closed;  /* 16MB limit */
-    /* RFC 6455 5.5: a control frame (Close, Ping, Pong) carries at most 125
-     * bytes and is never fragmented. */
-    if (opcode >= 0x8 && (payload_len > 125 || !fin)) goto closed;
+    if (payload_len > WS_MAX_MESSAGE) return -1;
+    if (*opcode >= 0x8 && (payload_len > 125 || !*fin)) return -1;
+    *len = payload_len;
+    return 0;
+}
+
+static void *ws_close_frame(int64_t code, const char *reason) {
+    void *r = march_alloc(16 + 16);
+    *(int32_t *)((char *)r + 8) = 4;   /* tag = 4 (Close) */
+    *(int64_t *)((char *)r + 16) = code;
+    *(void **)((char *)r + 24) = march_string_lit(reason, (int64_t)strlen(reason));
+    return r;
+}
+
+/* The rest of a fragmented text or binary message (RFC 6455 5.4) whose
+ * first frame, [first_len] bytes with FIN clear, has just had its header
+ * read: read that payload, then continuation frames (opcode 0) until one
+ * has FIN set, and return the whole message as one TextFrame/BinaryFrame.
+ * A Ping or Pong between the fragments is read and dropped; a Close ends
+ * the read with that Close (the partial message is discarded). */
+static void *ws_recv_fragmented(int64_t sock, int opcode, uint64_t first_len,
+                                int masked, const uint8_t first_mask[4]) {
+    uint8_t *msg = NULL, *part = NULL;
+    uint64_t total = 0;
+    uint64_t len = first_len;
+    int fin = 0, op = opcode, m = masked;
+    uint8_t mask[4];
+    memcpy(mask, first_mask, 4);
+    void *result = NULL;
+    for (;;) {
+        if (ws_recv_payload(sock, &part, len) < 0) goto gone;
+        if (m && len > 0) ws_unmask(part, len, mask);
+        if (op == 0x8) {
+            int64_t code = 1000;
+            const char *reason = "";
+            size_t rlen = 0;
+            if (len >= 2) {
+                code = ((int64_t)part[0] << 8) | part[1];
+                reason = (char *)part + 2;
+                rlen = len - 2;
+            }
+            result = march_alloc(16 + 16);
+            *(int32_t *)((char *)result + 8) = 4;
+            *(int64_t *)((char *)result + 16) = code;
+            *(void **)((char *)result + 24) = march_string_lit(reason, (int64_t)rlen);
+            goto done;
+        }
+        if (op == 0x0 || op == opcode) {   /* the first frame, or a continuation */
+            if (total + len > WS_MAX_MESSAGE) {
+                result = ws_close_frame(1009, "message too big");
+                goto done;
+            }
+            uint8_t *nm = realloc(msg, total + len + 1);
+            if (!nm) goto gone;
+            msg = nm;
+            if (len > 0) memcpy(msg + total, part, len);
+            total += len;
+            if (fin) break;
+        }
+        /* op 0x9 / 0xA: a Ping or Pong between fragments, dropped. */
+        free(part); part = NULL;
+        if (ws_read_header(sock, 1, &fin, &op, &m, &len, mask) < 0) goto gone;
+        if (op != 0x0 && op < 0x8) {
+            result = ws_close_frame(1002, "expected a continuation frame");
+            goto done;
+        }
+    }
+    {
+        march_string *str = (march_string *)march_string_alloc((int64_t)total);
+        if (total > 0) memcpy(str->data, msg, total);
+        ((uint8_t *)str->data)[total] = '\0';
+        result = march_alloc(16 + 8);
+        *(int32_t *)((char *)result + 8) = opcode == 0x1 ? 0 : 1;  /* Text / Binary */
+        *(void **)((char *)result + 16) = str;
+    }
+done:
+    free(part);
+    free(msg);
+    return result;
+gone:
+    free(part);
+    free(msg);
+    return ws_close_frame(1001, "going away");
+}
+
+void *march_ws_recv(int64_t fd) {
+    int64_t sock = fd;                  /* a WsSocket value: see WS_FD */
+    /* Declared before any `goto closed` so the cleanup free() at the label
+       never sees an uninitialized pointer — the header/length/mask read
+       failures below jump to `closed` before payload is otherwise set. */
+    uint8_t *payload = NULL;
+
+    int fin, opcode, masked;
+    uint64_t payload_len;
+    uint8_t mask[4];
+    if (ws_read_header(sock, 0, &fin, &opcode, &masked, &payload_len, mask) < 0)
+        goto closed;
+
+    if ((opcode == 0x1 || opcode == 0x2) && !fin)
+        return ws_recv_fragmented(sock, opcode, payload_len, masked, mask);
 
     /* A text or binary payload up to WS_PREALLOC_MAX is read straight into
      * the March string that carries it (no staging buffer, no second copy).

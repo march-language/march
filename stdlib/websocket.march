@@ -106,8 +106,12 @@ mod WebSocket do
   it is bounded by `MARCH_WS_FRAME_TIMEOUT_MS` (default 30000; read once per
   process). Waiting for a frame to begin is not bounded (use `select` for
   that). Memory for a large frame grows as its bytes arrive, so a header
-  that only claims a size costs nothing. An unknown opcode (including
-  continuation frames of a fragmented message) yields
+  that only claims a size costs nothing. A fragmented text or binary message
+  (a first frame without FIN, then continuation frames) is returned whole,
+  as one `TextFrame` or `BinaryFrame`, up to 16 MiB in all (over that:
+  `Close(1009, "message too big")`). A Ping or Pong between its fragments is
+  dropped; a Close there is returned and the partial message discarded. An
+  unknown opcode, or a continuation frame with no message open, yields
   `Close(1002, "unknown opcode")`. Pings are not answered automatically.
 
   ## Examples

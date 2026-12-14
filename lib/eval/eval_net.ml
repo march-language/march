@@ -867,13 +867,13 @@ let ws_recv_exact ?(mid = true) sock (buf : bytes) off n =
   done;
   !ok
 
-(** Read and parse one WebSocket frame from [sock].
-    Returns a March WsFrame variant value. *)
-let ws_recv_frame (sock : Unix.file_descr) : value =
-  let close_gone = VCon ("Close", [VInt 1001; VString "going away"]) in
+(** Read one raw WebSocket frame from [sock]: [Some (fin, opcode, payload)]
+    with the payload unmasked, or [None] when the peer is gone or broke the
+    framing limits. *)
+let ws_recv_raw (sock : Unix.file_descr) : (bool * int * bytes) option =
   try
     let hdr = Bytes.create 2 in
-    if not (ws_recv_exact ~mid:false sock hdr 0 2) then close_gone
+    if not (ws_recv_exact ~mid:false sock hdr 0 2) then None
     else begin
       let b0 = Char.code (Bytes.get hdr 0) in
       let b1 = Char.code (Bytes.get hdr 1) in
@@ -922,6 +922,13 @@ let ws_recv_frame (sock : Unix.file_descr) : value =
           let m = Char.code (Bytes.get mask_key (i mod 4)) in
           Bytes.set payload i (Char.chr ((Char.code (Bytes.get payload i)) lxor m))
         done;
+      Some (fin, opcode, payload)
+    end
+  with _ -> None
+
+(** A WsFrame value for one whole message or control frame. *)
+let ws_frame_value (opcode : int) (payload : bytes) : value =
+      let payload_len = Bytes.length payload in
       let text = Bytes.to_string payload in
       match opcode with
       | 0x1 -> VCon ("TextFrame",   [VString text])
@@ -937,8 +944,35 @@ let ws_recv_frame (sock : Unix.file_descr) : value =
       | 0x9 -> VCon ("Ping", [])
       | 0xA -> VCon ("Pong", [])
       | _   -> VCon ("Close", [VInt 1002; VString "unknown opcode"])
-    end
-  with _ -> close_gone
+
+(** Read and parse one WebSocket message from [sock], as a March WsFrame.
+    A fragmented text or binary message (RFC 6455 5.4: a first frame with
+    FIN clear, then continuation frames, opcode 0) is reassembled, up to
+    16 MiB in all, the same as march_ws_recv.  A Ping or Pong between the
+    fragments is dropped; a Close ends the read with that Close. *)
+let ws_recv_frame (sock : Unix.file_descr) : value =
+  let close_gone = VCon ("Close", [VInt 1001; VString "going away"]) in
+  match ws_recv_raw sock with
+  | None -> close_gone
+  | Some (true, opcode, payload) -> ws_frame_value opcode payload
+  | Some (false, opcode, first) when opcode = 0x1 || opcode = 0x2 ->
+    let acc = Buffer.create (Bytes.length first * 2) in
+    Buffer.add_bytes acc first;
+    let rec more () =
+      match ws_recv_raw sock with
+      | None -> close_gone
+      | Some (fin, 0x0, part) ->
+        Buffer.add_bytes acc part;
+        if Buffer.length acc > 16 * 1024 * 1024 then
+          VCon ("Close", [VInt 1009; VString "message too big"])
+        else if fin then ws_frame_value opcode (Buffer.to_bytes acc)
+        else more ()
+      | Some (_, 0x8, p) -> ws_frame_value 0x8 p
+      | Some (_, (0x9 | 0xA), _) -> more ()
+      | Some _ -> VCon ("Close", [VInt 1002; VString "expected a continuation frame"])
+    in
+    more ()
+  | Some (_, opcode, payload) -> ws_frame_value opcode payload
 
 (** Write one WebSocket frame to [sock] (server→client, unmasked). *)
 let ws_send_frame (sock : Unix.file_descr) (frame : value) : unit =

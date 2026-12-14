@@ -1395,6 +1395,142 @@ let run_spawn_n_e2e ~variant ~slug ~evloop ?(interpreted = false) () =
                    the handler results leak"
     end
 
+(* ── WebSocket: a fragmented message is reassembled ─────────────────────── *)
+
+let ws_fragment_server_src = {|mod WsFragE2e do
+  needs IO.Process
+  needs IO.NetListen
+  needs IO.WebSocket
+
+  fn ws_loop(sock) do
+    match WebSocket.recv(sock) do
+    TextFrame(m) ->
+      WebSocket.send_frame(sock, TextFrame(m))
+      ws_loop(sock)
+    BinaryFrame(m) ->
+      WebSocket.send_frame(sock, TextFrame("binary:" ++ m))
+      ws_loop(sock)
+    Close(code, reason) ->
+      WebSocket.send_frame(sock, TextFrame("close:" ++ int_to_string(code) ++ ":" ++ reason))
+    _ -> ws_loop(sock)
+    end
+  end
+
+  fn router(conn) do
+    if HttpServer.path(conn) == "/ws" do
+      WebSocket.upgrade(conn, fn s -> ws_loop(s))
+    else
+      conn |> HttpServer.text(200, "pong")
+    end
+  end
+
+  fn port_from_env() do
+    match Authority.must(Process.env("MARCH_TEST_HTTP_PORT")) do
+    Some(s) ->
+      match string_to_int(s) do
+      Some(n) -> n
+      None -> 0
+      end
+    None -> 0
+    end
+  end
+
+  fn main() needs IO.NetListen, IO.Process, IO.WebSocket do
+    Authority.must(HttpServer.new(port_from_env())
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+end
+|}
+
+(** One client frame, masked with a non-zero key (as every client must). *)
+let ws_client_frame ~fin ~opcode payload =
+  let n = String.length payload in
+  assert (n < 126);
+  let mask = "\x37\xfa\x21\x3d" in
+  let b = Buffer.create (n + 6) in
+  Buffer.add_char b (Char.chr ((if fin then 0x80 else 0) lor opcode));
+  Buffer.add_char b (Char.chr (0x80 lor n));
+  Buffer.add_string b mask;
+  String.iteri (fun i c ->
+      Buffer.add_char b (Char.chr (Char.code c lxor Char.code mask.[i land 3]))) payload;
+  Buffer.contents b
+
+(** RFC 6455 5.4: a text message sent as three frames (FIN clear, then
+    continuation frames, opcode 0) with a Ping between them must reach the
+    handler as ONE TextFrame.  The reader used to treat opcode 0 as unknown
+    and answer Close(1002, "unknown opcode").  A binary message is checked
+    the same way, then a continuation with no message open is a 1002. *)
+let run_ws_fragment_e2e ?(interpreted = false) ~variant ~slug ~evloop () =
+  with_compiled_server ~interpreted ~variant ~slug ~evloop
+    ~server_src:ws_fragment_server_src (fun ctx ->
+    let { bail; connect_or_bail; send; _ } = ctx in
+    let fd = connect_or_bail "WebSocket upgrade" in
+    Fun.protect ~finally:(fun () -> try Unix.close fd with _ -> ()) (fun () ->
+      send fd "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n\
+               Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+               Sec-WebSocket-Version: 13\r\n\r\n";
+      let pending = Buffer.create 256 in
+      let deadline () = Unix.gettimeofday () +. 30.0 in
+      let fill dl =
+        let remaining = dl -. Unix.gettimeofday () in
+        if remaining <= 0.0 then bail "timed out waiting for the server";
+        match Unix.select [ fd ] [] [] remaining with
+        | [], _, _ -> bail "timed out waiting for the server"
+        | _ ->
+          let chunk = Bytes.create 4096 in
+          let n = try Unix.read fd chunk 0 4096 with _ -> 0 in
+          if n = 0 then bail
+              (Printf.sprintf "connection closed; got so far: %S" (Buffer.contents pending));
+          Buffer.add_subbytes pending chunk 0 n
+      in
+      let take k =
+        let s = Buffer.contents pending in
+        Buffer.clear pending;
+        Buffer.add_string pending (String.sub s k (String.length s - k));
+        String.sub s 0 k
+      in
+      (* the 101 response *)
+      let dl = deadline () in
+      let rec handshake () =
+        match find_from (Buffer.contents pending) "\r\n\r\n" 0 with
+        | Some i -> let h = take (i + 4) in
+          if String.length h < 12 || String.sub h 0 12 <> "HTTP/1.1 101" then
+            bail (Printf.sprintf "upgrade refused: %S" h)
+        | None -> fill dl; handshake ()
+      in
+      handshake ();
+      (* one unmasked server text frame *)
+      let read_text label =
+        let dl = deadline () in
+        while Buffer.length pending < 2 do fill dl done;
+        let h = Buffer.contents pending in
+        let n = Char.code h.[1] land 0x7F in
+        if n >= 126 then bail (label ^ ": reply longer than expected");
+        while Buffer.length pending < 2 + n do fill dl done;
+        let f = take (2 + n) in
+        if Char.code f.[0] <> 0x81 then
+          bail (Printf.sprintf "%s: expected a text frame, got header byte 0x%02x"
+                  label (Char.code f.[0]));
+        String.sub f 2 n
+      in
+      let expect label want =
+        let got = read_text label in
+        if got <> want then bail (Printf.sprintf "%s: echoed %S, expected %S" label got want)
+      in
+      send fd (ws_client_frame ~fin:false ~opcode:0x1 "hel"
+               ^ ws_client_frame ~fin:true ~opcode:0x9 "p"
+               ^ ws_client_frame ~fin:false ~opcode:0x0 "lo "
+               ^ ws_client_frame ~fin:true ~opcode:0x0 "world");
+      expect "fragmented text message" "hello world";
+      send fd (ws_client_frame ~fin:true ~opcode:0x1 "single");
+      expect "unfragmented text after it" "single";
+      send fd (ws_client_frame ~fin:false ~opcode:0x2 "ab"
+               ^ ws_client_frame ~fin:true ~opcode:0x0 "cd");
+      expect "fragmented binary message" "binary:abcd";
+      send fd (ws_client_frame ~fin:true ~opcode:0x0 "stray");
+      expect "continuation with no message open" "close:1002:unknown opcode"))
+
 let suites =
   [ ("http server (compiled, end-to-end)",
      [ Alcotest.test_case
@@ -1491,6 +1627,20 @@ let suites =
          "event-loop spawn_n: ready after bind, 8 requests with no leak, \
           then the child exits (compiled --opt 2)" `Quick
          (run_spawn_n_e2e ~variant:"spawn_n, event loop" ~slug:"spawnnevloop" ~evloop:true);
+       Alcotest.test_case
+         "thread-pool server: a fragmented WebSocket message arrives as one \
+          frame (compiled --opt 2)" `Quick
+         (run_ws_fragment_e2e ~variant:"ws fragments, thread pool" ~slug:"wsfragpool"
+            ~evloop:false);
+       Alcotest.test_case
+         "event-loop server: a fragmented WebSocket message arrives as one \
+          frame (compiled --opt 2)" `Quick
+         (run_ws_fragment_e2e ~variant:"ws fragments, event loop" ~slug:"wsfragevloop"
+            ~evloop:true);
+       Alcotest.test_case
+         "interpreter server: a fragmented WebSocket message arrives as one frame" `Quick
+         (run_ws_fragment_e2e ~interpreted:true ~variant:"ws fragments, interpreter"
+            ~slug:"wsfraginterp" ~evloop:false);
        Alcotest.test_case
          "interpreter spawn_n: 8 requests, then the child exits" `Quick
          (run_spawn_n_e2e ~interpreted:true ~variant:"spawn_n, interpreter"
