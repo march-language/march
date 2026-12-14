@@ -345,6 +345,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Sort.timsort_by` is fast on descending input again.** A strictly descending stretch is
+  now read as one run and reversed, instead of being split into one-element runs and
+  insertion-sorted. On a reversed 20,000-element list, compiled, this is about 4x faster.
+  Equal elements keep their order.
 - **`DateTime.format` reads `%%` as a literal `%`.** `%%` used to be copied through as
   `%%`, and `%%Y` became `%2024`, so the text `%Y` could not be written at all.
 - **`Http.parse_url` refuses every negative port.** Only `:-1` was refused with

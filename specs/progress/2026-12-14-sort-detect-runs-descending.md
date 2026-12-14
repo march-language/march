@@ -25,3 +25,14 @@ Actual (interpreted / compiled): descending 20000 elements takes about 12x the a
 Source: `detect_runs` (`scan_run`) in `stdlib/sort.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+
+## Fixed (2026-12-14)
+
+`detect_runs` in `stdlib/sort.march` now starts a descending run when the second element is
+strictly smaller than the first (`cmp(prev)(h)` false), and extends it while that holds.
+`scan_desc` conses each new element onto the front, so the run comes out ascending without a
+reversal. Only strict descent counts, so equal keys never swap and the sort stays stable.
+Compiled `--opt 2`, 100 sorts of a reversed 20,000-element list went from 10x the ascending time
+to 2.5x. Test: "descending runs: sorted, and equal keys keep their order" in
+`test/stdlib/test_sort.march`.
