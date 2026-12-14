@@ -36,3 +36,9 @@ reversal. Only strict descent counts, so equal keys never swap and the sort stay
 Compiled `--opt 2`, 100 sorts of a reversed 20,000-element list went from 10x the ascending time
 to 2.5x. Test: "descending runs: sorted, and equal keys keep their order" in
 `test/stdlib/test_sort.march`.
+
+Follow-up: the first version read `cmp(prev)(h)` false as descent. Under a strict comparator
+(`<`) that is also true for equal elements, so a run of ties was reversed and the sort stopped
+being stable ("Sort stability" in `test/stdlib/test_text_data_fixes.march` caught it). A
+descending run now needs `strictly_before(cmp, h, prev)`, the helper the stable merges already
+use. The test also sorts with a `<` comparator.

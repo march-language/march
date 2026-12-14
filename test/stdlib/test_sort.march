@@ -371,6 +371,9 @@ describe "timsort_by" do
     let key_le = fn a -> fn b -> match (a, b) do ((x, _), (y, _)) -> x <= y end
     let want = List.flat_map(List.range(1, 31), fn k -> [(k, 0), (k, 1)])
     assert (Sort.timsort_by(pairs, key_le) == want)
+    -- With a strict comparator, equal keys are not descending either.
+    let key_lt = fn a -> fn b -> match (a, b) do ((x, _), (y, _)) -> x < y end
+    assert (Sort.timsort_by(pairs, key_lt) == want)
   end
 end
 
