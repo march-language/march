@@ -345,6 +345,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A call with too few arguments inside a nested module is a compile-time error.** In
+  `mod Outer do mod Inner do ... end end`, calling a function of `Inner` from `Inner` with
+  fewer (or more) arguments than it declares typechecked as a partial application, which
+  March does not have: the program then failed at run time (`arity mismatch` interpreted,
+  garbage arguments compiled), or the check reported unrelated type mismatches. It is now
+  an `[arity_mismatch]` error ("Function `f` expects 4 arguments, but got 2."), as it
+  already was at a file's top level.
 - **`Json.parse` no longer crashes the process on deeply nested input.** The parser recursed
   once per level with no limit, so a document of about 10,000 `[` (10 KB, e.g. an HTTP request
   body) overflowed the stack and killed the whole program with SIGBUS. Arrays and objects may
