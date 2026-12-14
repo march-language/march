@@ -362,6 +362,26 @@
  (action  (setenv MARCH_NUM_SCHEDULERS ""
            (run ./test_scheduler_timer_runner))))
 
+; ── C scheduler idle-doze test ───────────────────────────────────────────
+; An idle process stops ticking every 1 ms, and timers, work stealing and
+; shutdown still happen on time (see "Dozing" in march_scheduler.c).
+(rule
+ (targets test_scheduler_idle_runner)
+ (deps    test_scheduler_idle.c
+          ../runtime/march_scheduler.c ../runtime/march_reclaim.c ../runtime/march_reclaim.h
+          ../runtime/march_scheduler.h
+          ../runtime/march_deque.h)
+ (action  (run %{cc} -std=gnu11 -Wall -Wextra -I../runtime
+               -DMARCH_NUM_SCHEDULERS=4
+               -o %{targets}
+               test_scheduler_idle.c ../runtime/march_scheduler.c ../runtime/march_reclaim.c
+               -lpthread)))
+(rule
+ (alias   runtest)
+ (deps    (file test_scheduler_idle_runner))
+ (action  (setenv MARCH_NUM_SCHEDULERS ""
+           (run ./test_scheduler_idle_runner))))
+
 ; ── C scheduler fd-wait test (march_sched_wait_fd) ──────────────────────
 ; Built at -DMARCH_NUM_SCHEDULERS=1 ON PURPOSE: every case has one green
 ; thread waiting on a socket another has yet to write, so with a single OS

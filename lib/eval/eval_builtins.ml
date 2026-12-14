@@ -1807,6 +1807,11 @@ let base_env : env =
           let n = String.length s in
           VString (String.init n (fun i -> s.[n - 1 - i]))
         | _ -> eval_error "string_reverse: expected string"))
+  (* Json.parse's native fast path; the interpreter has none, so it always
+     answers [] ("not taken") and stdlib Json's March parser does the work. *)
+  ; ("json_parse_fast", VBuiltin ("json_parse_fast", function
+        | [VString _; VInt _] -> VCon ("Nil", [])
+        | _ -> eval_error "json_parse_fast: expected a string and an int"))
   (* Must write exactly what march_json_quote_string writes. *)
   ; ("json_quote_string", VBuiltin ("json_quote_string", function
         | [VString s] ->

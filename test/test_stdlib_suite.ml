@@ -7164,6 +7164,28 @@ let test_json_parse_error () =
   end|} in
   Alcotest.(check bool) "parse invalid = Err" true (vbool (call_fn env "f" []))
 
+let test_json_parse_depth_limit () =
+  let env = eval_with_json {|mod Test do
+    pfn arrays(n) do String.repeat("[", n) ++ String.repeat("]", n) end
+    pfn show(r) do
+      match r do
+      Ok(_) -> "ok"
+      Err(e) -> e
+      end
+    end
+    fn at_limit() do show(Json.parse(arrays(512))) end
+    fn past_limit() do show(Json.parse(arrays(513))) end
+    fn unclosed() do show(Json.parse(String.repeat("[", 50000))) end
+    fn custom() do show(Json.parse_with_max_depth(arrays(3), 2)) end
+  end|} in
+  Alcotest.(check string) "512 levels parse" "ok" (vstr (call_fn env "at_limit" []));
+  Alcotest.(check string) "513 levels refused" "nesting deeper than 512 levels"
+    (vstr (call_fn env "past_limit" []));
+  Alcotest.(check string) "50,000 unclosed levels refused, not a stack overflow"
+    "nesting deeper than 512 levels" (vstr (call_fn env "unclosed" []));
+  Alcotest.(check string) "parse_with_max_depth" "nesting deeper than 2 levels"
+    (vstr (call_fn env "custom" []))
+
 let test_json_to_string_null () =
   let env = eval_with_json {|mod Test do
     fn f() do Json.to_string(Null) end
@@ -15518,6 +15540,7 @@ let stdlib_suites =
         Alcotest.test_case "parse nested"            `Quick test_json_parse_nested;
         Alcotest.test_case "parse whitespace"        `Quick test_json_parse_whitespace;
         Alcotest.test_case "parse error"             `Quick test_json_parse_error;
+        Alcotest.test_case "parse depth limit"       `Quick test_json_parse_depth_limit;
         Alcotest.test_case "to_string null"          `Quick test_json_to_string_null;
         Alcotest.test_case "to_string bool"          `Quick test_json_to_string_bool;
         Alcotest.test_case "to_string number int"    `Quick test_json_to_string_number_int;

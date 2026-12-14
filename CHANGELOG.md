@@ -21,6 +21,14 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Json.parse` is about twice as fast.** A document the March parser would accept is now
+  validated and built in one native C pass (`json_parse_fast`: a validation pass that
+  allocates nothing, then a build pass, both iterative). For anything else, an error or
+  nesting past the limit, it hands over to the March parser, which finds the same error and
+  words the same message, so `Err` messages are unchanged. Numbers are converted exactly as
+  `string_to_float` converts them. On 256 request bodies of 2-24 KiB, a parse (freeing the
+  value included) went from about 107 µs to 57 µs. The interpreter and the JavaScript
+  backend have no fast path and use the March parser as before.
 - **New `Gen` generators for property tests: `Gen.byte`, `Gen.bytes`, `Gen.unicode_char`,
   `Gen.unicode_string` and `Gen.float_special`.** `unicode_char` gives any Unicode scalar
   value (never a surrogate), weighted so 1-, 2-, 3- and 4-byte UTF-8 and edge cases such as
@@ -128,6 +136,13 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **An idle March process now sleeps instead of waking every millisecond.** With no
+  green thread running, the schedulers and the preemption daemon used to wake about 1,000
+  times a second each (2-3% of a core per thread on a small VM). After about 50 ms of
+  idleness they now doze: the daemon until the next timer is due (at most 250 ms), the
+  schedulers until work arrives. Timers, `sleep_ms` and work stealing still wake on time.
+  On macOS the doze waits on a kqueue timer the kernel does not coalesce, since an ordinary
+  timed wait there can end up to 100 ms late.
 - **The HTTP request parser now uses NEON on arm64**, which until now ran only the
   scalar byte loop (x86-64 already had SSE4.2). On both, the parser now finds and
   validates the request target, each header name and each header value in one vector
@@ -338,6 +353,12 @@ git log is authoritative for exact commits.
   `PermissionDenied`. Deleting, renaming or removing a link acts on the link itself, and its
   directory must be inside the scope. Unscoped programs are unchanged. The interpreter and
   `--target js` are not covered yet.
+- **`Json.parse` no longer crashes the process on deeply nested input.** The parser recursed
+  once per level with no limit, so a document of about 10,000 `[` (10 KB, e.g. an HTTP request
+  body) overflowed the stack and killed the whole program with SIGBUS. Arrays and objects may
+  now nest 512 levels deep, the same default as `JsonStream`; deeper input returns
+  `Err("nesting deeper than 512 levels")`. The new `Json.parse_with_max_depth(s, n)` takes
+  another limit.
 - **Compiled `Process.read_line` returns a long line whole.** It read into a fixed 4 KB
   buffer, so a line over 4095 bytes came back as several lines, none marked as cut. Lines
   of any length now come back intact, as they already did in the interpreter.
