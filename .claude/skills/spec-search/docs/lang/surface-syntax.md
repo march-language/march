@@ -510,8 +510,8 @@ Arms separated by newlines. Multi-statement arms need no wrapper:
 match result do
   Ok(v)  ->
     let s = to_string(v)
-    print(s)
-  Err(e) -> print(e)
+    println(s)
+  Err(e) -> println(e)
 end
 ```
 
@@ -578,9 +578,9 @@ Both branches can be multi-statement:
 ```march
 if x > 0 do
   let msg = "positive"
-  print(msg)
+  println(msg)
 else
-  print("non-positive")
+  println("non-positive")
 end
 ```
 
@@ -787,6 +787,9 @@ fn length(xs) do ... end
 
 @[decreases(len(xs) - i)]   -- a termination metric (refinement-types.md)
 fn scan(xs, i) do ... end
+
+@[deprecated("use `scan` instead")]   -- every use outside this module warns (compatibility.md)
+fn old_scan(xs) do ... end
 ```
 
 An attribute name the compiler does not know is warned about
@@ -941,6 +944,31 @@ be covered by the clause, and the clause by the module's `needs`. `needs ()` is 
 bound. On an interface method signature, after the type, it bounds every impl of that
 method instead. See [Capabilities]({{ site.baseurl }}/docs/capabilities/#per-function-bounds).
 
+```march
+let r = restrict IO.Console, IO.FileRead("/srv/") do   -- narrow one block
+  load(path)
+end
+let s = IO.Console + IO.FileRead("/srv/")             -- a Scope value; + is the union
+let? t = IO.FileRead(dir)                             -- computed: Result(Scope, ScopeError)
+restrict s, t do work() end
+```
+
+`restrict e1, ..., en do block end` runs the block, and everything it reaches, under the
+intersection of the current authority and the listed scopes; it is an expression whose value
+is the block's, and `restrict` is a reserved word. Each entry is a scope value or `()`. A scope
+expression (`IO.Console`, `IO.FileRead("/srv/")`) with only literal arguments has type `Scope`;
+one with a computed string argument has type `Result(Scope, ScopeError)`. See
+[Capabilities]({{ site.baseurl }}/docs/capabilities/#restrict).
+
+```march
+fn with_open(path : String, body : scoped File.Handle -> r) : Result(Result(r, FileError), CapError)
+```
+
+`scoped` before the parameter type of a callback says the function hands the callback a
+handle and closes it when the callback returns, so the handle may not leave the callback.
+It is written only there, on a function type that is a function's own parameter, and only
+before a type name; everywhere else `scoped` is an ordinary name.
+
 ---
 
 ## Actors
@@ -977,6 +1005,20 @@ actor Worker do
   init { n: 0 }
   mailbox 1000 drop_old
   on Work() do { n: state.n + 1 } end
+end
+```
+
+A migrate clause (after `init`, with or in either order around `mailbox`): the
+part of a hot deploy's state migration the compiler cannot guess. With a
+deployed build known it derives the whole `counter_migrate_state` from it;
+otherwise it does nothing (see the Hot Code Reload guide):
+
+```march
+actor Counter do
+  state { total : Int }
+  init { total: 0 }
+  migrate old -> { total: old.count }    -- the running state's `count` moves to `total`
+  on Inc() do { total: state.total + 1 } end
 end
 ```
 
@@ -1082,7 +1124,7 @@ Cancellation tokens:
 let tok = task_cancel_token_new()
 task_is_cancelled(tok)                          -- false
 
-let t = task_spawn_with_cancel(fn _ -> work(), tok)
+let t = Authority.must(Task.async_cancellable(fn () -> work(), tok))
 task_cancel(tok)                                -- mark cancelled
 Task.await(t)                                   -- Err("cancelled")
 
@@ -1117,7 +1159,8 @@ end
 -- label: `@[endpoints]` then names the message `Item` (`send_Item`,
 -- `recv_Item`) instead of `Msg_Prod_Cons_1`. A branch's head message is
 -- named by the branch label and takes no label of its own.
--- `role R needs IO.X, ...` grants the role's code those capabilities (see
+-- `role R needs IO.X, ...` grants the role's code those capabilities (IO
+-- kinds, or `Actor.Introspect` / `Actor.Debug`; see
 -- choreography.md, "Per-role grants"); it must come before the first
 -- message step, and `role` is a soft keyword, an identifier elsewhere.
 protocol Stream do
@@ -1171,7 +1214,21 @@ describe "arithmetic" do
     assert (2 * 3 == 6)
   end
 end
+
+-- mock: in a test build, an IO capability's operations go to a handler
+test "the clock is mocked" do
+  let t = mock IO.Clock with { unix_time_ms: Some(fn _ -> 1234) } do
+    System.now_ms()
+  end
+  assert (t == Ok(1234))
+end
 ```
+
+`mock SCOPE with HANDLER do block end` (a reserved word; test builds only) runs the block
+with the scope's operations handled by the record `HANDLER`, whose fields are the kind's
+operations (`march --emit-io-ops`); a literal names only the fields it overrides. Closures,
+tasks and actors made inside keep the mock. See
+[Capabilities]({{ site.baseurl }}/docs/capabilities/#mocking-an-io-capability-in-tests-mock).
 
 ---
 
@@ -1379,7 +1436,7 @@ end
 ### Reserved soft-keyword imbalance: bindable but not referenceable
 
 A handful of identifiers double as keywords elsewhere in the grammar
-(`init`, `loop`, `on`, `state`, `protocol`, `app`, `as`, `with`, `when`, `use`,
+(`init`, `state`, `protocol`, `app`, `as`, `with`, `when`, `use`,
 `in`, `for`) and are listed in the `soft_lower_name` production
 (`lib/parser/parser.mly`) so they can be used in *binding* positions:
 function params, patterns, and `let` bindings. They are **not** listed in
@@ -1406,6 +1463,27 @@ rule, so `let tag = 3` followed by `tag + 1` works end-to-end. The other
 soft keywords above have not received the same treatment; the imbalance is
 current behavior, not a stale finding.
 
+`on`, `loop`, `by` and `opaque` are full names everywhere except where written
+as a keyword (since 2026-11-16). The token filter
+(`lib/parser/token_filter.ml`) keeps each one a keyword only in its keyword
+position and hands the parser an ordinary identifier otherwise, so they work
+as parameters, pattern variables, `let` names, function names and in
+expressions:
+
+```march
+fn on_off(d : Int, on : Bool) : Int do if on do d else 0 end end   -- param + use
+pfn loop(n : Int) : Int do if n == 0 do 0 else loop(n - 1) end end  -- fn name
+let opaque = x * 2                                                   -- let + use
+match p do (bx, by) -> bx + by end                                   -- pattern var
+```
+
+The keyword positions: `on Msg(…)` (an actor handler), `loop do` /
+`loop label do` (a protocol loop), `choose by Chooser:` and
+`assert P by lemma(…)` / `assert P by do … end` (a proof hint is a lemma call or
+a `do` block, so `by(x)` is an ordinary call), and `opaque type` / `@[opaque]`.
+Directly after `if` or `match`, `loop do` and `by do` read the word as the
+condition or scrutinee.
+
 ---
 
 ## Complete Module Example
@@ -1427,7 +1505,7 @@ end
 fn main() do
   let shapes = [Circle(1.0), Rect(2.0, 3.0)]
   let areas  = shapes |> map(fn s -> area(s))
-  print(to_string(areas))
+  println(to_string(areas))
 end
 
 end

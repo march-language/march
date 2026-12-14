@@ -78,7 +78,7 @@ different hosts, or a deploy that rolls through a fleet.
 | Call a function on another node and get a typed reply | `RemoteCall` and `NodeRpc`, checked by `sig_hash` and `impl_hash` |
 | Run one protocol with roles on several nodes | A [choreography]({{ site.baseurl }}/docs/choreography/#running-over-a-cluster-node) over the node |
 | Limit what a node may do, not only who it is | Certificate mode: roles and the `raw_send` flag |
-| Test cluster reactions with no sockets | `ClusterNode.attach(io, ops)` with an `ops_stub` |
+| Test cluster reactions with no sockets | `Authority.must(ClusterNode.attach(ops))` with an `ops_stub` |
 
 Two things the cluster is not. A global name is not a lock: during a partition each
 side can register it, and one binding wins when the partition heals. And the links are
@@ -150,11 +150,11 @@ assemble by hand.
 -- MARCH_CLUSTER_SECRET=... MARCH_NODE_ADVERTISE=10.0.0.1:4001
 -- (or, instead of the secret, MARCH_NODE_CERT / MARCH_NODE_KEY /
 --  MARCH_CLUSTER_OPERATOR_PUBKEY: see "Authentication & Handshake")
--- inside `fn main(io : Cap(IO))`, in a module that declares `needs ClusterNode.Live`
+-- inside `fn main() needs IO`, in a module that declares `needs ClusterNode.Live`
 match ClusterNode.config_from_env() do
   Err(e) -> panic(e)
   Ok(cfg) ->
-    match ClusterNode.start(io, cfg) do
+    match ClusterNode.start(cfg) do
       Err(e) -> panic(e)
       Ok(node) ->
         let _ = ClusterNode.subscribe(node, fn ev -> println(ClusterNode.event_text(ev)))
@@ -224,17 +224,16 @@ whose binding lost gets `Lost(name, winner)` on its watchers. It should stop act
 holder and must not unregister (the name is not its own any more). Use a global name for
 discovery, where a brief duplicate is harmless, and never for mutual exclusion.
 
-**The node is a capability.** `start(io, cfg)` returns a `Cap(ClusterNode.Live)`, minted
-from the program's `Cap(IO)`: code that holds it can use the cluster, and code that does not
-cannot. A module whose signatures name it declares `needs ClusterNode.Live`, as for any
-capability. Like every proof capability, only `ClusterNode` can create one, so your own
-function cannot return a node it started. Start the node in `main` (or wherever you hold
-`Cap(IO)`) and pass the capability down; a helper that waits for peers takes it as a
-parameter:
+**The node is a capability.** `start(cfg)` returns a `Cap(ClusterNode.Live)`, a checked
+operation under `IO.Cluster`: code that holds the node can use the cluster, and code that
+does not cannot. A module whose signatures name it declares `needs ClusterNode.Live`, as
+for any capability. Like every proof capability, only `ClusterNode` can create one, so your
+own function cannot return a node it started. Start the node in `main` and pass the
+capability down; a helper that waits for peers takes it as a parameter:
 
 ```march
-fn main(io : Cap(IO)) do
-  let node = match ClusterNode.start(io, cfg) do
+fn main() needs IO do
+  let node = match ClusterNode.start(cfg) do
     Ok(n) -> n
     Err(e) -> panic(e)
   end
@@ -245,7 +244,7 @@ end
 
 **Testing without a network.** Every operation above goes through the capability's
 dictionary, a record of functions (`ClusterNode.ClusterOps`, one field per operation). `start`
-attaches the real one. A test attaches its own with `ClusterNode.attach(io, ops)`, and code
+attaches the real one. A test attaches its own with `Authority.must(ClusterNode.attach(ops))`, and code
 written against a real node then runs against it. `ClusterNode.ops_stub(node_id)` is a
 dictionary whose every operation panics with its own name; override the ones the code under
 test uses:
@@ -254,7 +253,7 @@ test uses:
 let ops = { ClusterNode.ops_stub("n0") with
   members: fn _ -> fake_members(fake),
   subscribe: fn f -> fake_subscribe(fake, f) }
-let node = ClusterNode.attach(io, ops)
+let node = Authority.must(ClusterNode.attach(ops))
 -- the test now calls the subscribers itself: NodeDead(info, "suspect timeout"), ...
 ```
 
@@ -262,11 +261,11 @@ A zero-argument operation takes `()`: `members: fn _ -> ...`. This is how member
 reactions are tested with no sockets: `test/session/cluster_placement.march` injects
 `NodeDead` into a placement that moves roles off dead nodes.
 
-**What a node may do with the root capability.** `start` and `attach` both take `Cap(IO)`,
-and the node keeps one power from it: `ClusterNode.with_session(node, ops, body)` runs
-`body` with the `Cap(Session.Live)` that `Session.attach(io, ops)` would give. The session
+**What a node may do for its holder.** A node keeps one power from being started or
+attached under `IO.Cluster`: `ClusterNode.with_session(node, ops, body)` runs
+`body` with the `Cap(Session.Live)` that `Authority.must(Session.attach(ops))` would give. The session
 runners use it, which is why the generated `<P>_Run` entry points over a cluster node take
-the node and not `Cap(IO)` (see [Choreography]({{ site.baseurl }}/docs/choreography/#running-a-role-every-entry-point)).
+the node (see [Choreography]({{ site.baseurl }}/docs/choreography/#running-a-role-every-entry-point)).
 The capability is handed to `body` and never returned: only `Session` may return a
 `Cap(Session.Live)`, and the node's dictionary holds a closure over `Session.attach`, which
 `attach` sets itself, over whatever the dictionary passed in holds, so a test dictionary
@@ -455,7 +454,10 @@ code.
 
 ### The handshake in code
 
-`ClusterNode` runs all of this itself. At the connection level:
+`ClusterNode` runs all of this itself. The functions in this subsection are the
+standard library's wire layer: they are `@[stdlib_internal]`, so a program's own
+modules cannot call them (`stdlib_internal`), and they take a raw descriptor, not a
+`Socket`. They are shown to explain what `ClusterNode` does. At the connection level:
 
 ```march
 -- Either mode: ClusterAuth.Secret(secret) or ClusterAuth.Certified(credentials)
@@ -544,7 +546,7 @@ loopback) are never raw sends.
 | `ClusterNode.send_msg` to a peer | `Err(NodeQueue.NotAuthorized)`, never queued |
 | `ClusterNode.queue_for(c, peer)` | `None` |
 | an inbound raw frame from a peer | dropped before any route, and answered `DELIVERY_FAILED` ("not authorized: ..."), so the sender's `on_delivery_failed` hears it |
-| `NodeSend.cast` / `Node.send` on a connection a program opened with `ClusterConn.connect_split_auth` | `Err(Refused(seq, "not authorized: ..."))`; an inbound raw frame is answered `DELIVERY_FAILED` |
+| `NodeSend.cast` / `Node.send` on a connection the standard library opened with `ClusterConn.connect_split_auth` (stdlib-internal) | `Err(Refused(seq, "not authorized: ..."))`; an inbound raw frame is answered `DELIVERY_FAILED` |
 | `NodeCall.call` (`RemoteCall`) on such a connection | `Err(Forbidden)`; the serving side answers `Forbidden` without dispatching |
 
 Every refusal is counted. `ClusterNode.raw_refused(c)` counts a node's own
@@ -764,6 +766,12 @@ exchange over TCP loopback, including all three failure replies.
 checks and generates both halves.
 
 **Sending.** `msg`'s type must `derive Json`; a missing codec is a compile error at the call.
+A message can never hold a resource handle (`File.Handle`, `File.Dir`, `Socket`, `Listener`,
+`Process`, `UdpSocket`, `TlsConn`, `TlsCtx`, `WsSocket`), at any depth: a handle names a
+descriptor of this node's process, so `derive Json` over one is refused at the `derive`, and
+a `Node.send`, `Node.enqueue` or `@[remote]` handler whose message type reaches one is an
+error naming the handle type (`handle_not_sendable`). Send what the other node needs instead:
+a path, an address, or the `GlobalPid` of an actor here that owns the resource.
 The wire tag is the type's declared name, minted by the compiler. It is module-qualified
 below the entry module (`Msgs.Ping` for `mod Msgs` inside the entry file), so the sender and
 the receiver agree when both programs declare the type in the same module path.
@@ -854,7 +862,7 @@ seven-element frame, so upgrade receivers before senders.
 
 ```march
 let p = SessionNode.open(conn, "node-a", false, fn ep -> ())
-let s = Session.attach(io, SessionNode.ops(p))
+let s = Authority.must(Session.attach(SessionNode.ops(p)))
 let _ = run_role(s, Stream_Prod.register(s, 0))
 SessionNode.serve(p)
 SessionNode.finish(p)
@@ -883,14 +891,14 @@ tells the transport which role each receive expects, so this needs nothing from 
 **The role runner.** `SessionNode.run` does all of the above from a role, its peer set and
 a role→address table, in the one order that cannot deadlock (connect to every lower role,
 ascending, then accept every higher one), and the generator emits its typed front,
-`<P>_Run.run_<Role>(io, node_id, secret, addrs, body)`, where `body` takes the session
+`<P>_Run.run_<Role>(node_id, secret, addrs, body)`, where `body` takes the session
 capability and the role's entry state — a body written for another role, or for another
 point of this one, is a type error. A node is then its role's line and a match on the
 result:
 
 ```march
-fn main(c : Cap(IO)) do
-  match Relay_Run.run_Server(c, "node-b", secret, Relay_Run.addrs_from_env(), fn (s, st) -> server(s, st)) do
+fn main() needs IO do
+  match Relay_Run.run_Server("node-b", secret, Relay_Run.addrs_from_env(), fn (s, st) -> server(s, st)) do
     Ok(_) -> ()
     Err(SessionNode.Cancelled(role, _)) -> ...   -- this role was waiting on a role that failed
     Err(SessionNode.Protocol(role, why)) -> ...  -- a peer sent what the protocol cannot receive
@@ -923,7 +931,7 @@ parked endpoint awaits, `(s, from, msg, ep)`, which is what its resume handler t
 
 ```march
 let pc = spawn(ConsActor)
-Stream_Run.host_Cons(c, "node-b", secret, Stream_Run.addrs_from_env(), pc,
+Stream_Run.host_Cons("node-b", secret, Stream_Run.addrs_from_env(), pc,
   fn s -> send(pc, StartC(s)),
   fn (s, from, msg, ep) -> send(pc, DeliverC(s, from, msg, ep)))
 ```
@@ -1078,7 +1086,7 @@ end
 
 ## Putting It Together
 
-> **This is a layered API-reference skeleton, not a runnable program.** It shows how the pieces connect (identity, listen/connect, handshake, then a `RemoteCall`) but elides two things you must supply for real: (1) the actual byte transport over the socket `fd`, and (2) concrete `sig_hash` / `impl_hash` values, which the compiler bakes into your binary for the specific functions you enroll. The send/recv framing is `NetFrame`'s job (length-prefixed frames); see the *Wiring up the transport* note after the skeleton for how to close the loop.
+> **This is a layered API-reference skeleton, not a runnable program.** It shows how the pieces connect (a node that listens and dials its seeds, then a `RemoteCall`) but elides two things you must supply for real: (1) the actual byte transport to the peer, and (2) concrete `sig_hash` / `impl_hash` values, which the compiler bakes into your binary for the specific functions you enroll. The send/recv framing is `NetFrame`'s job (length-prefixed frames); see the *Wiring up the transport* note after the skeleton for how to close the loop.
 
 A minimal two-node cluster:
 
@@ -1086,19 +1094,20 @@ A minimal two-node cluster:
 
 ```march
 mod NodeA do
-  fn main() do
-    let my_id = NodeIdentity.make("a@127.0.0.1", "node-a-pubkey", 1)
-    let secret = Crypto.random_hex(32)
-    let reg    = PeerRegistry.empty()
+  needs IO
+  needs IO.Console
 
-    match ClusterConn.listen(9000) do
-      Err(e) -> Env.exit(1)
-      Ok(listen_fd) ->
-        -- Accept one peer (in practice, loop in an actor)
-        match ClusterConn.accept_one(reg, listen_fd, my_id, secret) do
-          Ok(peer_id) -> run_rpc_loop(peer_id)
-          Err(e)      -> Env.exit(1)
-        end
+  fn main() needs IO do
+    -- A node listens on its port and dials its seeds; ClusterNode owns the sockets,
+    -- handshakes and registry (the raw descriptor plumbing under it is internal to the
+    -- standard library). No seeds: this node waits to be dialled.
+    let cfg = ClusterNode.config("a", 9000, "", Nil, "shared-secret", 1)
+    match ClusterNode.start(cfg) do
+      Err(e)   -> Authority.ignore(Process.exit(1))
+      Ok(node) ->
+        println("node " ++ ClusterNode.node_id(node) ++ " up")
+        -- In practice, serve RemoteCall requests from an actor.
+        ()
     end
   end
 end
@@ -1108,36 +1117,41 @@ end
 
 ```march
 mod NodeB do
-  fn main() do
-    let my_id = NodeIdentity.make("b@127.0.0.1", "node-b-pubkey", 1)
-    let secret = -- same secret as Node A
+  needs IO
+  needs IO.Console
 
-    -- NetKernel works on raw descriptors (the cluster stack is trusted).
-    match tcp_connect("127.0.0.1", 9000) do
-      Err(e) -> Env.exit(1)
-      Ok(fd) ->
-        let nonce = NetKernel.fresh_nonce()
-        match NetKernel.handshake(fd, my_id, secret, nonce) do
-          Err(e)       -> Env.exit(1)
-          Ok(peer_id)  ->
-            -- Now call Math.add on Node A
-            let fref = RemoteCall.remote_ref("Math", "add", sig_hash, impl_hash)
-            let args = Msgpack.encode(
-              Msgpack.array(Cons(Msgpack.int(2), Cons(Msgpack.int(3), Nil))))
-            let reply_pid = GlobalPid.make(my_id.node_id, 1, 1)
-            let req  = RemoteCall.request(fref, args, reply_pid, 5000, 1)
-            -- send RemoteCall.encode_request(req) over fd, read reply ...
-        end
+  fn main() needs IO do
+    let secret = "shared-secret"  -- same secret as Node A
+    -- Node A's address is a seed: B dials it and handshakes during `start`.
+    let cfg = ClusterNode.config("b", 9001, "", Cons("127.0.0.1:9000", Nil), secret, 1)
+    match ClusterNode.start(cfg) do
+      Err(e)   -> Authority.ignore(Process.exit(1))
+      Ok(node) ->
+        -- Peers appear in the membership once the handshake has completed.
+        let peers = ClusterNode.members(node)
+        -- Now call Math.add on Node A (the hashes come from the compiler; see below)
+        let sig_hash = "<sig-hash>"
+        let impl_hash = "<impl-hash>"
+        let fref = RemoteCall.remote_ref("Math", "add", sig_hash, impl_hash)
+        let args = Msgpack.encode(
+          Msgpack.array(Cons(Msgpack.int(2), Cons(Msgpack.int(3), Nil))))
+        let reply_pid = GlobalPid.make(ClusterNode.node_id(node), 1, 1)
+        let req  = RemoteCall.request(fref, args, reply_pid, 5000, 1)
+        -- send RemoteCall.encode_request(req) to node A, read the reply ...
+        println("members: " ++ int_to_string(List.length(peers)))
+        ()
     end
   end
 end
 ```
 
+---
+
 ### Wiring up the transport
 
 To turn the skeleton into a running program, close the two gaps the note above flagged:
 
-1. **Framing.** `RemoteCall.encode_request(req)` gives you a `List(Int)` of bytes. Wrap it in a length prefix with `NetFrame` and write it to the socket `fd`; on the other end, read a length-prefixed frame back and hand the bytes to `RemoteCall.decode_reply` (caller side) or `NodeRpc.handle_frame` (responder side). The accept/recv loop is the same shape as the `ClusterConn.listen` example in [The handshake in code](#the-handshake-in-code): receive a frame, dispatch, write the reply.
+1. **Framing.** `RemoteCall.encode_request(req)` gives you a `List(Int)` of bytes. Wrap it in a length prefix with `NetFrame` and write it to the peer's connection; on the other end, read a length-prefixed frame back and hand the bytes to `RemoteCall.decode_reply` (caller side) or `NodeRpc.handle_frame` (responder side). The accept/recv loop is the same shape as the handshake loop in [The handshake in code](#the-handshake-in-code): receive a frame, dispatch, write the reply.
 2. **Hashes.** `sig_hash` and `impl_hash` are produced by the compiler for the enrolled function (`Image.resize`, `Math.add`, …) and recorded in the binary; you reference the compiler-provided values rather than inventing them. A mismatch is caught *before* the remote body runs (`TypeMismatch` / `VersionSkew`), which is the whole point of the type-safe call path.
 
 For a complete, executing example, see the cluster integration tests under the project's `test/` tree (search with `forge search` for `ClusterConn`, `NodeRpc`, and `GlobalRegistry`), which exercise the full accept → handshake → enroll → call → reply loop end to end.

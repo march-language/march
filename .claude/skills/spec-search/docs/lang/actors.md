@@ -606,7 +606,7 @@ mod ActorDemo do
     end
   end
 
-  fn main(_c : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     let counter = spawn(Counter)
     let logger  = spawn(Logger)
 
@@ -733,6 +733,12 @@ OTP's `terminate/2`:
    child spec's `shutdown` budget) covers the drain and `on_stop` together; if
    `on_stop` has not finished when it runs out, the actor is killed there. A stop
    whose deadline has already passed after the drain skips `on_stop` entirely.
+6. **It does not run when the stop interrupts a handler blocked in `receive()`.**
+   A handler waiting in a nested `receive()` when the actor is stopped is abandoned
+   where it stands, and the actor dies Normal without `on_stop`: the state that
+   handler would have returned does not exist, and the state it started from may
+   already have been taken apart by it. Write a handler that must clean up after a
+   stop so that it does not block in `receive()`, or do the cleanup before blocking.
 
 Both backends implement the same rules, and each is pinned compiled and interpreted by
 `test/native/actor_on_stop*.march`. Limits to know:
@@ -823,37 +829,45 @@ mod Main do
     on Bump() do { n: state.n + 1 } end
   end
 
-  fn main(io : Cap(IO)) do
-    let c = Actor.introspect(io)
+  fn main() needs IO do
+    let c = Authority.must(Actor.introspect())
     let pid = spawn(Counter)
-    println("registered: " ++ bool_to_string(Actor.register(pid, "counter")))
-    println("names: " ++ int_to_string(List.length(Actor.registered(c))))
+    println("registered: " ++ bool_to_string(Authority.must(Actor.register(pid, "counter"))))
+    println("names: " ++ int_to_string(List.length(Authority.must(Actor.registered(c)))))
 
     -- Resolve the name once, then reuse the Pid for the whole burst.
     match Actor.whereis(c, "counter") do
-      None -> println("counter is unavailable right now — retry")
-      Some(here) ->
+      Err(e) -> println(Authority.describe(e))
+      Ok(None) -> println("counter is unavailable right now — retry")
+      Ok(Some(here)) ->
         let _ = send(here, Bump())
         let _ = send(here, Bump())
         println("sent")
     end
 
-    println("unregistered: " ++ bool_to_string(Actor.unregister("counter")))
+    println("unregistered: " ++ bool_to_string(Authority.must(Actor.unregister("counter"))))
   end
 end
 ```
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `Actor.register(pid, name)` | `Bool` | Bind `name` to `pid`. `false` if `pid` is already dead, or if `name` is currently held by a *live* actor. |
-| `Actor.unregister(name)` | `Bool` | Release the name. `false` if it was not registered. |
-| `Actor.whereis(c, name)` | `Option(Pid)` | The actor currently holding `name`. `c : Cap(Actor.Introspect)`. |
-| `Actor.registered(c)` | `List(String)` | Every name currently bound; order unspecified. |
+| `Actor.register(pid, name)` | `Result(Bool, CapError)` | Bind `name` to `pid`. `Ok(false)` if `pid` is already dead, or if `name` is currently held by a *live* actor. |
+| `Actor.unregister(name)` | `Result(Bool, CapError)` | Release the name. `Ok(false)` if it was not registered. |
+| `Actor.whereis(c, name)` | `Result(Option(Pid), CapError)` | The actor currently holding `name`. `c : Cap(Actor.Introspect)`. |
+| `Actor.registered(c)` | `Result(List(String), CapError)` | Every name currently bound; order unspecified. |
+
+Each is an `IO.Registry` operation, checked at run time like every capability operation:
+`Err(CapError(...))`, and the registry untouched, when the current authority does not admit
+the name (a launch grant without `IO.Registry`, or a name scope such as a function's
+`needs IO.Registry("logger")` that does not list it). `Actor.registered` names no one name,
+so only an unscoped `IO.Registry` admits it. See
+[IO.Registry](capabilities.md#ioregistry-naming-and-finding-actors).
 
 A name is released automatically when its actor dies, so a name never resolves to a dead
 Pid and you do not have to unregister from a crash path.
 
-`whereis` returns an `Option` because a name can be *momentarily* unresolvable. While a
+`whereis` returns an `Option` (inside its `Result`) because a name can be *momentarily* unresolvable. While a
 supervised child is being respawned (in particular while it waits out its restart backoff)
 the old actor is gone and its replacement does not exist yet. `None` there is the accurate
 signal that the service is mid-restart, not that the name was never registered; retry
@@ -880,7 +894,7 @@ A Pid is an unforgeable reference: code that was never handed one cannot message
 actor behind it. Four operations would break that, since each turns something anyone
 can write down (an integer, a name, nothing at all) into a Pid: `Actor.pid_from_int`,
 `Actor.whereis`, `Actor.list` and `Actor.registered`. They take a
-`Cap(Actor.Introspect)`, a proof capability that only `Actor.introspect(io : Cap(IO))`
+`Cap(Actor.Introspect)`, a proof capability that only `Authority.must(Actor.introspect())`
 mints. Mint it once in `main`, which holds the root capability, and forward it to the
 code that needs it:
 
@@ -891,13 +905,13 @@ mod Main do
 
   fn child_of(c : Cap(Actor.Introspect), sup, field : String) do
     match get_actor_field(sup, field) do
-      Some(n) -> Actor.pid_from_int(c, n)
-      None    -> Actor.pid_from_int(c, -1)
+      Some(n) -> Authority.must(Actor.pid_from_int(n))
+      None    -> Authority.must(Actor.pid_from_int(-1))
     end
   end
 
-  fn main(io : Cap(IO)) do
-    let c = Actor.introspect(io)
+  fn main() needs IO do
+    let c = Authority.must(Actor.introspect())
     let sup = spawn(Sup)
     send(child_of(c, sup, "worker"), Work())
   end
@@ -906,18 +920,22 @@ end
 
 A function that forwards the cap through its signature declares `needs Actor.Introspect`,
 as with any proof capability declared elsewhere. `Actor.register` and `Actor.unregister`
-stay unprivileged: registering a Pid you hold is not authority; resolving a name you were
-never handed is. The raw builtins behind these wrappers (`pid_of_int`,
-`actor_pid_indices`, `actor_whereis`, `actor_registered`) are internal to the standard
+need no proof cap. All four registry functions (`register`, `unregister`, `whereis`,
+`registered`) are charged the `IO.Registry` capability, a child of `IO`, so the module
+declares `needs IO.Registry` or, as in the examples above, `needs IO`. Without it the
+module is rejected with `cap_ceiling`, and `forge fix` adds the line. The raw builtins behind these wrappers (`pid_of_int`,
+`actor_pid_indices`, `actor_whereis`, `actor_registered`, and `actor_register` /
+`actor_unregister` behind the checked `Actor.register` / `Actor.unregister`) are internal to the standard
 library; a program that calls one is rejected at typecheck time with the wrapper to use:
 
 ```
-`pid_of_int` is internal to the standard library; use `Actor.pid_from_int(cap, n)` (see `Actor.introspect`)
+`pid_of_int` is internal to the standard library; use `Authority.must(Actor.pid_from_int(n))` (see `Actor.introspect`)
 ```
 
-Because `Actor.introspect` takes `Cap(IO)`, a role body or hook under a narrower grant
-(say `Cap(IO.NetConnect)`) cannot mint the cap itself; the composition root does, and
-hands it down. Cross-node references (`GlobalPid.make`, `GlobalRegistry.lookup`) are not
+Because `Actor.introspect()` is a checked operation under the kind `Actor.Introspect`,
+code running under an authority without it (a role granted only `IO.NetConnect`, or a
+`restrict` block that leaves it out) cannot mint the cap itself; `main` does, and hands it
+down. Cross-node references (`GlobalPid.make`, `GlobalRegistry.lookup`) are not
 covered: unforgeability is a process property first.
 
 ---
@@ -977,6 +995,12 @@ actor Worker do
   on Work() do ... end
 end
 ```
+
+An actor may also carry a `migrate old -> { ... }` clause in the same place,
+before or after `mailbox`: it says how a hot deploy moves data between state
+fields (`migrate old -> { total: old.count }` for a rename), and the compiler
+writes the rest of the migration. See
+[Moving data: the `migrate` clause]({{ site.baseurl }}/docs/hot-code-reload/#moving-data-the-migrate-clause).
 
 `mailbox N policy` takes the policy by name (`drop_new`, `drop_old` or
 `block_sender`) and lowers to `Actor.set_queue_limit(pid, N, policy)` right
@@ -1050,12 +1074,12 @@ questions and more.
 {: #reading-an-actors-state-actorinspect_state}
 
 `Actor.inspect_state(d, pid, timeout_ms)` asks a running actor for its state, like
-Erlang's `sys:get_state`. `d` is a `Cap(Actor.Debug)`, minted from `Cap(IO)` by
-`Actor.debug(io)`; it is a separate cap from `Actor.Introspect` because it reads the
+Erlang's `sys:get_state`. `d` is a `Cap(Actor.Debug)`, minted by the checked operation
+`Authority.must(Actor.debug())`; it is a separate cap from `Actor.Introspect` because it reads the
 actor's data, not just its counters.
 
 ```march
-let d = Actor.debug(io)
+let d = Authority.must(Actor.debug())
 match Actor.inspect_state(d, counter, 100) do
   Ok(s) -> println(s)            -- { count: 3, tags: [a, b], best: Some(3) }
   Err(InspectTimeout) -> println("busy")
@@ -1100,6 +1124,42 @@ let value = Task.await!(t)
 Tasks run on the same M:N green-thread pool as actors. Spawning 250,000+ tasks is routine; the scheduler distributes them across OS threads automatically.
 
 See the [Task module docs](/docs/stdlib/Task.html) for the full API including `Task.race`, `Task.any`, `Task.scope`, and `Task.all_settled`.
+
+### Checking a task without waiting
+
+`Task.poll(t)` (the builtin `task_poll`) asks whether a task has finished
+without waiting for it. It answers `None` while the task is still running and
+`Some(r)` once it has finished, where `r` is exactly what `Task.await(t)` would
+answer: `Ok(value)`, or `Err(reason)` for a cancelled task.
+
+```march
+-- Called once per frame: collect what is ready, keep the rest for next time.
+fn collect(pending) do
+  List.filter(pending, fn t ->
+    match Task.poll(t) do
+      None -> true                -- still running: check again next frame
+      Some(Ok(mesh)) ->           -- finished: use it, drop it from the list
+        let _ = upload(mesh)
+        false
+      Some(Err(_)) -> false       -- cancelled
+    end)
+end
+```
+
+- **It never waits** and never runs the task on the caller's thread. In
+  compiled code a poll of a running task is one atomic load and allocates
+  nothing, and it borrows the handle (no reference-count traffic), so a main
+  loop can poll hundreds of tasks every frame.
+- **A finished task can be read any number of times.** Polling again, or
+  calling `Task.await`, after a poll answered `Some` gives the same answer
+  again. The task keeps its result until its last handle is dropped; each
+  read hands back its own reference to the result.
+- **The interpreter runs a task to completion when it is spawned**, so there
+  `Task.poll` always answers `Some`. Only compiled code observes `None`.
+- **Dropping a handle is enough.** A task that is never awaited or polled
+  still runs to completion, and its Task cell and result are freed when the
+  task has finished and the last handle is gone; nothing needs to be awaited
+  to avoid a leak.
 
 To run a transformation over a whole collection in parallel without wiring up tasks by hand, use the data-parallel `List` operations (`pmap`, `pmap_n`, `pfilter`, `preduce`); see [Parallel Collections]({{ site.baseurl }}/docs/parallel-collections/).
 
@@ -1176,7 +1236,7 @@ compiled programs use `supervise`.
 
 Supervision observation is an exact match on both backends: the compiled supervisor runs
 each declared child's `init` at `spawn(Sup)`, and `get_actor_field(sup, …)` +
-`Actor.pid_from_int(c, …)` (the surface way to read a supervised child's pid out of the
+`Authority.must(Actor.pid_from_int(…))` (the surface way to read a supervised child's pid out of the
 supervisor state; `c` is the `Cap(Actor.Introspect)` minted by `Actor.introspect`)
 resolve correctly compiled (a real shape-registry lookup and a safe dead-actor fallback,
 respectively, in `runtime/march_extras.c`/`runtime/march_runtime.c`).
@@ -1207,12 +1267,13 @@ diverge or crash compiled (see [Interpreted vs compiled](#interpreted-vs-compile
 | `send_checked(cap, msg)` | `→ :ok \| :error` | both | Epoch-validated send; checks revocation, epoch match, and liveness (payload is checked for non-sendable types at construction, same rule as `send`) |
 | `revoke_cap(cap)` | `→ Atom` | both | Revoke a capability; a later `send_checked` on it returns `:error` |
 | `is_cap_valid(cap)` | `→ Bool` | both | Boolean form of the epoch/revocation/liveness check |
-| `Actor.pid_from_int(c, n)` | `→ Pid` | both | Convert Int to Pid; `c : Cap(Actor.Introspect)` from `Actor.introspect(io)` (an unknown index resolves to a safe already-dead sentinel; the raw `pid_of_int` builtin is stdlib-internal) |
+| `Authority.must(Actor.pid_from_int(n))` | `→ Pid` | both | Convert Int to Pid; `c : Cap(Actor.Introspect)` from `Authority.must(Actor.introspect())` (an unknown index resolves to a safe already-dead sentinel; the raw `pid_of_int` builtin is stdlib-internal) |
 | `pid_to_int(pid)` | `→ Int` | both | The inverse: a Pid's spawn index, the `N` in its `Pid(N)` display (what `GlobalPid.make` takes for a local actor) |
-| `Actor.inspect_state(d, pid, timeout_ms)` | `→ Result(String, InspectError)` | both | The actor's state as text; `d : Cap(Actor.Debug)` from `Actor.debug(io)`; see [Reading an actor's state](#reading-an-actors-state-actorinspect_state) |
+| `Actor.inspect_state(d, pid, timeout_ms)` | `→ Result(String, InspectError)` | both | The actor's state as text; `d : Cap(Actor.Debug)` from `Authority.must(Actor.debug())`; see [Reading an actor's state](#reading-an-actors-state-actorinspect_state) |
 | `get_actor_field(pid, name)` | `→ Option(a)` | both | Read an actor's state field via the runtime shape registry |
-| `task_spawn(fn)` | `→ Task(a)` | both | Spawn a green-thread task (use `Task.async` instead) |
+| `task_spawn(fn)` | `→ Task(a)` | both | Spawn a green-thread task. Stdlib-internal: a program calls `Task.async` (or `Task.async_steal`, `Task.async_cancellable`), which checks `IO.Spawn` first |
 | `task_await(t)` | `→ Result(a, String)` | both | Await a task (use `Task.await` instead) |
+| `task_poll(t)` | `→ Option(Result(a, String))` | both (the interpreter's tasks finish at spawn, so it never answers `None`) | Non-blocking await: `None` while the task runs, else `Some` of what `task_await` answers (use `Task.poll` instead); see [Checking a task without waiting](#checking-a-task-without-waiting) |
 | `Actor.set_queue_limit(pid, limit, policy)` | `→ ()` | both (policy `3` is compiled-only; interpreted treats it as unbounded) | Bound an actor's mailbox; see [Mailbox Limits and Backpressure](#mailbox-limits-and-backpressure) |
 | `Actor.send_after(pid, msg, delay_ms)` | `→ TimerRef` | both | Schedule `msg` for delivery to `pid` after `delay_ms`. Built on the same timer heap that backs `Actor.call`'s timeout and supervisor restart backoff. A pending timer does not keep `run_until_idle()` waiting. |
 | `Actor.cancel_timer(ref)` | `→ ()` | both | Cancel a pending `send_after` timer. Safe to call at any time, including after the timer already fired or was already cancelled (both are no-ops). |
