@@ -24,5 +24,5 @@ end
 ```
 
 Pass a value as a kernel argument when the body needs it. An unannotated
-function can still use the full language. The attribute currently validates the
-source; standard compilation still executes the function on the CPU.
+function can still use the full language. The attribute currently checks the
+source, and standard compilation executes the function on the CPU.

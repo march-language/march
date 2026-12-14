@@ -4,6 +4,8 @@
 
 Phase 0 is a standalone example with an opt-in hardware test. Phase 1 is a CPU-only stdlib module with no wgpu build or runtime dependency. The exit tests are independent. Later work adds a kernel compiler, device-resident buffers and completion, and GPU-specific authority before exposing hardware execution through the stdlib.
 
+See the [implementation checkpoints](../progress/2026-12-14-gpu-compute-phases-0-1.md) for verified runs and remaining work on `codex/gpu-compute`.
+
 ## Decisions and constraints
 
 - Start with `aarch64-apple-darwin` and a hardware Metal adapter. Use the existing FFI and `NativeF32Arr` ABI. Limit compiler edits to stdlib registration and test wiring. Keep existing public stdlib signatures, capability enforcement, and sandbox policies intact.
@@ -24,7 +26,7 @@ Phase 0 is a standalone example with an opt-in hardware test. Phase 1 is a CPU-o
 
 ## Phase 0. Standalone Metal vector-add spike
 
-Reuse the compiled FP32 borrowing and allocation boundary in the BLAS example. Expose one private `blocking fn vector_add(a : NativeF32Arr, b : NativeF32Arr, shader : Bytes) : Result(NativeF32Arr, String)` from the demo’s extern block. The C shim owns every wgpu handle within the call. Only March arrays, fixture bytes, and a result cross the boundary. Revisit March `resource` and `consume` when native handles need to outlive a call. [FFI ownership and blocking calls](../../docs/ffi.md#ownership-borrow-vs-consume).
+Reuse the compiled FP32 borrowing and allocation boundary in the BLAS example. Expose one private `blocking fn vector_add(a : NativeF32Arr, b : NativeF32Arr, shader : String) : Result(NativeF32Arr, String)` from the demo’s extern block. The length-prefixed string carries the fixture bytes without the `Bytes` ADT wrapper. The C shim owns every wgpu handle within the call. Revisit March `resource` and `consume` when native handles need to outlive a call. [FFI ownership and blocking calls](../../docs/ffi.md#ownership-borrow-vs-consume).
 
 - [ ] Pin `wgpu-native` `v29.0.1.1` and use the headers and library from `wgpu-macos-aarch64-release.zip`. Verify the archive SHA-256 `a5797a37b1adf720bcd5dcffb291edbbd5b7b14be0a3874c28e6393a655a7a3e`. `run.sh` accepts `WGPU_NATIVE_DIR` pointing to the extracted archive and `MARCH_BIN` defaulting to `march`. Build with the existing `--ffi-c` and `--ffi-link` flags, link to the supplied library with an explicit runtime search path, and run from any working directory. [Pinned upstream release assets](https://github.com/gfx-rs/wgpu-native/releases/expanded_assets/v29.0.1.1).
 - [ ] Assemble and validate `vector_add.spvasm` for Vulkan 1.1 using `spirv-as --target-env vulkan1.1` and `spirv-val --target-env vulkan1.1`. Record the tool version and exact commands in the README. The tools are only for regenerating the fixture. Use a 64-invocation workgroup, two read-only FP32 storage bindings, one writable FP32 storage binding, and a guard against invocations past the logical length. Load through the pinned release’s validated SPIR-V module path. [Pinned shader-module implementation](https://github.com/gfx-rs/wgpu-native/blob/v29.0.1.1/src/lib.rs#L2280-L2339).

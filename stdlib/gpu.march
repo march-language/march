@@ -49,7 +49,7 @@ mod Gpu do
 
   doc """
   Return the inclusive prefixes of a left fold from `initial`. The running
-  accumulator is a `Float`; each prefix is rounded to binary32 when stored.
+  accumulator is a `Float`. Each prefix is rounded to binary32 when stored.
   Empty input returns an empty array.
   """
   fn scan(input : NativeF32Arr, initial : Float, combine : Float -> Float -> Float) : NativeF32Arr do

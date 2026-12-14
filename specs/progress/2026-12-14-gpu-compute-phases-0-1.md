@@ -1,0 +1,42 @@
+# March GPU compute checkpoints
+
+Work is on `codex/gpu-compute`, based on March `b4ffc8380`. The [implementation plan](../plans/2026-12-14-gpu-compute-phases-0-1.md) covers the phase boundaries and exit criteria.
+
+| Checkpoint | Evidence | Remaining work |
+| --- | --- | --- |
+| Metal spike, Phase 0 | The standalone smoke test passed on an Apple M3 Max running macOS 26.6.1 with wgpu-native `v29.0.1.1`. Every output matched for lengths 0, 1, 65, 1,000,000, and 1,000,003. Length mismatch, malformed shaders, recovery, and the watchdog were exercised. | None for the hardware spike. |
+| CPU API, Phase 1A | The FP32 stdlib tests and compiled golden fixture passed. The API uses `NativeF32Arr`, a checked length error for `map2`, and a widened accumulator for ordered `reduce` and inclusive `scan`. | Full application A/B is a separate exit test. |
+| Application, Phase 1B | The pinned `cube_forge` baseline built and ran headlessly. The unchanged application failed on the branch compiler before any GPU migration, reporting 203 errors. | A current-toolchain `cube_forge` revision is needed for the migration and timing comparison. |
+| Kernel checker, Phase 2 | Seven tests exercise accepted Float arithmetic and source-local rejections for heap values, closures, captures, non-Float signatures, and calls. The checker starts with unary and binary straight-line scalar functions. | Additional types, captures or uniforms, and post-lowering verification belong with the kernel ABI and code generation. |
+| LLVM compatibility probe, Phase 3 | A handwritten LLVM fixture compiled to SPIR-V and matched all 65 CPU values on Metal. | Emitting SPIR-V from a March `@[kernel]` function and defining its numerical contract remain open. |
+| Phases 4–6 | Planned. | Device lifetimes and completion, GPU authority, and launch and index proofs. |
+
+The first `dune runtest` run found a separate interpreter harness load list. Commit `bb610ca80` registered `gpu.march` there, and the GPU interpreter cases passed on rerun. The typed CLI tests and the compiled golden test already passed through the normal stdlib manifest.
+
+## Commands and implementation decisions
+
+```sh
+WGPU_NATIVE_DIR=/path/to/wgpu examples/gpu_spike/run.sh --require-metal
+examples/gpu_spike/run.sh --check-watchdog
+spirv-val --target-env vulkan1.1 examples/gpu_spike/fixtures/vector_add.spv
+dune exec ./bin/main.exe -- test test/stdlib/test_gpu.march
+dune build test/gpu_cpu.out
+diff -u test/native/gpu_cpu.expected _build/default/test/gpu_cpu.out
+dune exec ./test/test_gpu_kernel.exe -- -e
+LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/path/to/wgpu examples/gpu_spike/run.sh --llvm-probe
+```
+
+- The March smoke fixture passes a length-prefixed `String` to the private C call. The compiled `Bytes` value is an ADT wrapping a string, while the FFI helper expects the underlying string layout. `File.read` and `march_str_borrow` preserve the file’s byte length and embedded NULs. The C shim retains ownership through readback and frees its handles before the call returns.
+- The CPU API reuses packed native array operations. Both fold operations preserve the exact left-to-right evaluation order. A parallel tree operation would require a separate associativity contract.
+- LLVM 22.1.8 emits SPIR-V 1.4 for `spirv-unknown-vulkan-compute`. Distinct resource names preserve the three storage bindings. The pinned wgpu reader rejects the optional `Aligned 4` operands on the emitted scalar loads and stores. The fixture normalization removes those operands and validates the result again. The probe uses Vulkan 1.2 validation. [LLVM SPIR-V target guide](https://llvm.org/docs/SPIRVUsage.html).
+
+## `cube_forge` baseline
+
+The application checkout was copied from `34d663c57d3fbbb084b78581108fe55b58096ccd` into a temporary directory. Its pinned compiler `watch-7eb8d76a` built the baseline with `forge build --release`. Running Forge with the branch compiler at the same pin surfaced existing incompatibilities, including operations that now return a capability `Result` and the retired `main(cap : Cap(IO))` signature.
+
+```sh
+CF_HEADLESS=1 CF_SEED=19 CF_AGE=50 CF_WORKERS=4 MARCH_NUM_SCHEDULERS=4 \
+  ./.march/build/release/cube_forge
+```
+
+On the pinned build, one headless run reported 459 ms for scalar terrain, 1,168 ms for its F32x4 terrain stage, and 225 ms for greedy meshing over a 12×12 chunk world. A four-second sample identified `Noise.value2`, voxel hashing, and indexed voxel accesses among the hot paths. `Myc.scale_go` is a pointwise FP32 fit, but its `bonuses` wrapper is reached only by terrain diagnostics in this revision and did not appear in the headless sample. The migrated application and before-and-after timings remain pending.
