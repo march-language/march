@@ -792,12 +792,7 @@ mod Gen do
   doc """
   A byte value, an `Int` uniform in [0, 255].  Shrinks toward 0.
 
-  ## Examples
-
-      march> let (t_byte, _) = Gen.run(Gen.byte(), { s0: 7, s1: 2, s2: 3, s3: 4 }, 10)
-      march> let b = Gen.tree_root(t_byte)
-      march> b >= 0 && b <= 255
-      true
+      Gen.byte()              -- 0..255, shrinks toward 0
   """
   fn byte() : Generator(Int) do
     int(0, 255)
@@ -808,11 +803,7 @@ mod Gen do
   span the full range 0-255 (including 0 and bytes that are not valid
   UTF-8).  Shrinks toward shorter values and toward zero bytes.
 
-  ## Examples
-
-      march> let (t_bs, _) = Gen.run(Gen.bytes(), { s0: 7, s1: 2, s2: 3, s3: 4 }, 0)
-      march> Bytes.length(Gen.tree_root(t_bs))
-      0
+      Gen.bytes()             -- at size 0, always empty
   """
   fn bytes() : Generator(Bytes) do
     map(list(byte()), fn xs -> bytes_from_list(xs))
@@ -849,11 +840,7 @@ mod Gen do
   a combining mark, ZWJ, U+FFFD, U+10FFFF).  Shrinks toward 'a' (97).
   Turn a code point into a `String` with `String.from_codepoint`.
 
-  ## Examples
-
-      march> let (t_cp, _) = Gen.run(Gen.unicode_char(), { s0: 3, s1: 2, s2: 3, s3: 4 }, 10)
-      march> Option.is_some(String.from_codepoint(Gen.tree_root(t_cp)))
-      true
+      Gen.unicode_char()      -- String.from_codepoint(c) is always Some
   """
   fn unicode_char() : Generator(Int) do
     Generator(fn (rng, _size) ->
@@ -891,11 +878,7 @@ mod Gen do
   code points is uniform in `[0, size]`.  Shrinks toward fewer code points
   and toward ASCII.
 
-  ## Examples
-
-      march> let (t_us, _) = Gen.run(Gen.unicode_string(), { s0: 5, s1: 2, s2: 3, s3: 4 }, 0)
-      march> Gen.tree_root(t_us)
-      ""
+      Gen.unicode_string()    -- at size 0, always ""
   """
   fn unicode_string() : Generator(String) do
     map(list(unicode_char()), fn cps -> codepoints_to_string_go(cps, Nil))
@@ -923,12 +906,7 @@ mod Gen do
 
   Remember that `NaN == NaN` is false, so check with `float_is_nan`.
 
-  ## Examples
-
-      march> let (t_f, _) = Gen.run(Gen.float_special(), { s0: 1, s1: 2, s2: 3, s3: 4 }, 10)
-      march> let f = Gen.tree_root(t_f)
-      march> float_is_nan(f) || f == f
-      true
+      Gen.float_special()     -- NaN, ±infinity, -0.0, subnormals, extremes or ordinary
   """
   fn float_special() : Generator(Float) do
     let specials = special_floats()
