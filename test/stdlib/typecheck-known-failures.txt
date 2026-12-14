@@ -1,0 +1,27 @@
+# Stdlib test files that `march --check` rejects today. test/test_stdlib_march.ml
+# fails any OTHER test/stdlib file with a type error, and fails a file listed here
+# that now typechecks (remove its line): this list may only shrink. A listed file
+# still runs its tests, as before. Open work:
+# specs/todos/2026-12-14-stdlib-test-files-with-type-errors.md
+test_aho_corasick.march
+test_authority.march
+test_cluster_node.march
+test_config.march
+test_control.march
+test_global_pid.march
+test_global_registry.march
+test_handshake.march
+test_json.march
+test_linear_map.march
+test_merkle.march
+test_net_kernel.march
+test_node.march
+test_node_cert.march
+test_node_queue.march
+test_node_rpc.march
+test_node_send.march
+test_peer_registry.march
+test_remote_call.march
+test_ring_buf.march
+test_swim_driver.march
+test_work_dispatch.march

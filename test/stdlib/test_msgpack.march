@@ -557,7 +557,7 @@ mod TestMsgpack do
     end
 
     test "str_bytes and read_str round-trip fix, 8- and 16-bit lengths" do
-      List.map([0, 31, 32, 255, 256], fn n ->
+      List.each([0, 31, 32, 255, 256], fn n ->
         let s = string_repeat("a", n)
         let b = Msgpack.str_bytes(s)
         assert (b == Bytes.from_list(Msgpack.encode(Msgpack.str(s))))
@@ -573,7 +573,7 @@ mod TestMsgpack do
     end
 
     test "bin_header_bytes and read_bin round-trip 8- and 16-bit lengths" do
-      List.map([0, 255, 256], fn n ->
+      List.each([0, 255, 256], fn n ->
         let raw = List.map(List.range(0, n), fn i -> i % 256)
         let b = Bytes.concat(Msgpack.bin_header_bytes(n), Bytes.from_list(raw))
         assert (b == Bytes.from_list(Msgpack.encode(Msgpack.bin(raw))))
@@ -590,7 +590,7 @@ mod TestMsgpack do
     end
 
     test "array_header_bytes and read_array_header round-trip" do
-      List.map([0, 15, 16, 65535, 65536], fn n ->
+      List.each([0, 15, 16, 65535, 65536], fn n ->
         let b = Msgpack.array_header_bytes(n)
         assert (Msgpack.read_array_header(b, 0) == Some((n, Bytes.length(b))))
       )
