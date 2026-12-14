@@ -111,6 +111,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Pages with many dynamic links render about 2.6× faster.** A `~H` hole in a URL path or
+  query (`href="/users/${id}"`, `?q=${term}`) was percent-encoded twice over, once to size
+  the output and once to write it, a byte at a time. It is now one pass: a 256-entry table
+  for the bytes to keep, with 16-byte runs of them checked by one vector compare (NEON on
+  arm64, SSE2 on x86-64) and copied whole. A 100-row list with 5 such links per row:
+  19.7 → 7.6 µs. Output is unchanged (`test/test_ctx_escape.c` checks the new encoder
+  against a byte-by-byte reference on every length around the chunk size, every byte
+  value and 200,000 seeded inputs).
 - **Remote actor messages are 2.5–3× faster.** `Node.send`, `Node.enqueue` and the
   cluster node's data-connection reader now build and read ACTOR_MSG frames as `Bytes`
   instead of a `List(Int)` per byte. Measured over loopback, message in to message out:
