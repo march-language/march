@@ -785,6 +785,170 @@ mod Gen do
     map(list(char_gen), chars_to_string)
   end
 
+  -- ================================================================
+  -- Bytes
+  -- ================================================================
+
+  doc """
+  A byte value, an `Int` uniform in [0, 255].  Shrinks toward 0.
+
+  ## Examples
+
+      march> let (t_byte, _) = Gen.run(Gen.byte(), Random.seed(7), 10)
+      march> let b = Gen.tree_root(t_byte)
+      march> b >= 0 && b <= 255
+      true
+  """
+  fn byte() : Generator(Int) do
+    int(0, 255)
+  end
+
+  doc """
+  A `Bytes` value whose length is uniform in `[0, size]` and whose bytes
+  span the full range 0-255 (including 0 and bytes that are not valid
+  UTF-8).  Shrinks toward shorter values and toward zero bytes.
+
+  ## Examples
+
+      march> let (t_bs, _) = Gen.run(Gen.bytes(), Random.seed(7), 0)
+      march> Bytes.length(Gen.tree_root(t_bs))
+      0
+  """
+  fn bytes() : Generator(Bytes) do
+    map(list(byte()), fn xs -> bytes_from_list(xs))
+  end
+
+  -- ================================================================
+  -- Unicode
+  -- ================================================================
+
+  -- Scalar values are generated as an index into [0, 1114111 - 2048], the
+  -- code points with the 2048 surrogates (U+D800-U+DFFF) cut out, so that
+  -- shrinking the index (toward 'a') can never land on a surrogate.
+  pfn cp_to_index(cp : Int) : Int do
+    if cp >= 57344 do cp - 2048 else cp end
+  end
+
+  pfn index_to_cp(i : Int) : Int do
+    if i >= 55296 do i + 2048 else i end
+  end
+
+  -- Code points where encoders and decoders tend to break: the edges of
+  -- each UTF-8 length class, NUL, DEL, the BOM, a combining mark, ZWJ,
+  -- the replacement character and the last scalar value.
+  pfn unicode_edge_cases() : List(Int) do
+    [0, 127, 128, 2047, 2048, 55295, 57344, 65279, 65533, 65535, 65536,
+     769, 8205, 1114111]
+  end
+
+  doc """
+  A Unicode scalar value (an `Int` code point, never a surrogate).
+  Weighted so that each UTF-8 length is common: printable ASCII, any
+  ASCII including control characters, 2-byte, 3-byte and 4-byte code
+  points, and a list of edge cases (length-class boundaries, NUL, the BOM,
+  a combining mark, ZWJ, U+FFFD, U+10FFFF).  Shrinks toward 'a' (97).
+  Turn a code point into a `String` with `String.from_codepoint`.
+
+  ## Examples
+
+      march> let (t_cp, _) = Gen.run(Gen.unicode_char(), Random.seed(3), 10)
+      march> Option.is_some(String.from_codepoint(Gen.tree_root(t_cp)))
+      true
+  """
+  fn unicode_char() : Generator(Int) do
+    Generator(fn (rng, _size) ->
+      let (bucket, r1) = Random.range(rng, 0, 9)
+      let (cp, r2) =
+        if bucket < 3 do Random.range(r1, 32, 126)
+        else if bucket == 3 do Random.range(r1, 0, 127)
+        else if bucket == 4 do Random.range(r1, 128, 2047)
+        else if bucket == 5 do
+          let (i, r) = Random.range(r1, 2048, 65535 - 2048)
+          (index_to_cp(i), r)
+        else if bucket == 6 do Random.range(r1, 65536, 1114111)
+        else
+          let edges = unicode_edge_cases()
+          let (k, r) = Random.range(r1, 0, List.length(edges) - 1)
+          (List.nth(edges, k), r)
+        end end end end end
+      (tree_map(int_tree_toward(97, cp_to_index(cp)), index_to_cp), r2)
+    )
+  end
+
+  pfn codepoints_to_string_go(cps : List(Int), acc : List(String)) : String do
+    match cps do
+    Nil -> String.join(List.reverse(acc), "")
+    Cons(cp, rest) ->
+      match String.from_codepoint(cp) do
+      Some(s) -> codepoints_to_string_go(rest, Cons(s, acc))
+      None -> codepoints_to_string_go(rest, acc)
+      end
+    end
+  end
+
+  doc """
+  A valid UTF-8 `String` of `unicode_char` code points; the number of
+  code points is uniform in `[0, size]`.  Shrinks toward fewer code points
+  and toward ASCII.
+
+  ## Examples
+
+      march> let (t_us, _) = Gen.run(Gen.unicode_string(), Random.seed(5), 0)
+      march> Gen.tree_root(t_us)
+      ""
+  """
+  fn unicode_string() : Generator(String) do
+    map(list(unicode_char()), fn cps -> codepoints_to_string_go(cps, Nil))
+  end
+
+  -- ================================================================
+  -- Special floats
+  -- ================================================================
+
+  -- NaN, both infinities, both zeros, the smallest subnormal, the smallest
+  -- normal, the largest finite magnitude, and epsilon.
+  pfn special_floats() : List(Float) do
+    [float_nan(), float_infinity(), float_neg_infinity(), 0.0, -1.0 *. 0.0,
+     4.9406564584124654e-324, 2.2250738585072014e-308,
+     1.7976931348623157e308, -1.7976931348623157e308, float_epsilon()]
+  end
+
+  doc """
+  A `Float` that is one of the IEEE 754 special or edge values about a
+  third of the time: NaN, positive and negative infinity, `0.0` and
+  `-0.0`, the smallest subnormal, the smallest normal, plus and minus the
+  largest finite value, and epsilon.  Otherwise it is uniform in
+  `[-1.0e6, 1.0e6)`.  A special value shrinks to `0.0`; an ordinary one
+  shrinks as `Gen.float` does.
+
+  Remember that `NaN == NaN` is false, so check with `float_is_nan`.
+
+  ## Examples
+
+      march> let (t_f, _) = Gen.run(Gen.float_special(), Random.seed(1), 10)
+      march> let f = Gen.tree_root(t_f)
+      march> float_is_nan(f) || f == f
+      true
+  """
+  fn float_special() : Generator(Float) do
+    let specials = special_floats()
+    let n = List.length(specials)
+    let ordinary = float(-1000000.0, 1000000.0)
+    Generator(fn (rng, size) ->
+      let (pick, r1) = Random.range(rng, 0, 2)
+      if pick == 0 do
+        let (k, r2) = Random.range(r1, 0, n - 1)
+        let v = List.nth(specials, k)
+        let t =
+          if k == 3 do tree_singleton(v)
+          else GenTree(v, Thunk(fn _ -> Cons(tree_singleton(0.0), Nil)))
+          end
+        (t, r2)
+      else run(ordinary, r1, size)
+      end
+    )
+  end
+
   doc """
   Access the current size hint inside a generator.  Use to build generators
   whose structure depends on the runner's size parameter (which grows from

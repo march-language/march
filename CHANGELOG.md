@@ -21,6 +21,13 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **New `Gen` generators for property tests: `Gen.byte`, `Gen.bytes`, `Gen.unicode_char`,
+  `Gen.unicode_string` and `Gen.float_special`.** `unicode_char` gives any Unicode scalar
+  value (never a surrogate), weighted so 1-, 2-, 3- and 4-byte UTF-8 and edge cases such as
+  NUL, the BOM and U+10FFFF all come up; it shrinks toward `'a'`. `bytes` covers all 256
+  byte values, including ones that are not valid UTF-8. `float_special` produces NaN, both
+  infinities, `-0.0`, subnormals and the largest finite values about a third of the time,
+  and shrinks them to `0.0`.
 - **`Process.os_pid(p)` returns a spawned child's operating-system process id** (`Ok(pid)`,
   or `Err(Closed)` after `wait_proc`). `Process.pid()` is still this process's own id. Before,
   getting a child's pid took a shell wrapper that printed it.
