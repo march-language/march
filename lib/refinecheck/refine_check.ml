@@ -9278,7 +9278,7 @@ let gate_elem_returns ~root defs (decls : A.decl list) : unit =
    so `@[decrease(n)]` would look like a metric that found nothing.  These are
    every `fn` attribute some pass reads (the name before a `:` payload). *)
 let known_fn_attributes =
-  [ "abstraction"; "assume"; "decreases"; "deprecated"; "diverges"; "ghost"; "lemma"; "measure"; "needs_var"; "net_dest"; "no_alloc"; "no_warn_race"; "no_warn_recursion"; "opaque"; "reflect"; "scoped_param"; "stdlib_internal"; "trusted";
+  [ "abstraction"; "assume"; "decreases"; "deprecated"; "diverges"; "ghost"; "kernel"; "lemma"; "measure"; "needs_var"; "net_dest"; "no_alloc"; "no_warn_race"; "no_warn_recursion"; "opaque"; "reflect"; "scoped_param"; "stdlib_internal"; "trusted";
     "trusted_linear"; "vectorize" ]
 
 (* Levenshtein distance, for the did-you-mean. *)
@@ -11223,7 +11223,7 @@ let bare_name (s : string) : string =
    [warn_unknown_attributes] does, which runs under the skip too).  Any other,
    an unknown one included, keeps the pass on. *)
 let inert_fn_attributes =
-  [ "deprecated"; "needs_var"; "net_dest"; "no_alloc"; "no_warn_race"; "no_warn_recursion"; "scoped_param";
+  [ "deprecated"; "kernel"; "needs_var"; "net_dest"; "no_alloc"; "no_warn_race"; "no_warn_recursion"; "scoped_param";
     "stdlib_internal"; "vectorize" ]
 
 let attr_name (a : string) = match String.index_opt a ':' with Some i -> String.sub a 0 i | None -> a

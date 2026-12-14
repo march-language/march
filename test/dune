@@ -8963,6 +8963,11 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps %{exe:../bin/main.exe} (source_tree ../stdlib) stdlib/test_gpu.march)
  (action (run %{exe:../bin/main.exe} test stdlib/test_gpu.march)))
 
+(test
+ (name test_gpu_kernel)
+ (modules test_gpu_kernel)
+ (libraries march_test_helpers march_errors alcotest))
+
 ; ── Regression: an extern called from / passed as a closure (compiled + interp)
 ; Defun captured the extern into the closure, so the IR called the March name
 ; (`@acc_push`) and clang failed; an extern passed as a value built its
