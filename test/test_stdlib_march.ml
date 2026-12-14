@@ -645,6 +645,10 @@ let () =
       Alcotest.test_case "native arrays are sendable copy-on-write values"
         `Quick (run_stdlib_test "test_native_array_send.march" "TestNativeArraySend");
     ]);
+    ("gpu", [
+      Alcotest.test_case "GPU CPU reference backend"
+        `Quick (run_stdlib_test "test_gpu.march" "TestGpu");
+    ]);
     ("net_frame", [
       Alcotest.test_case "NetFrame module"
         `Quick (run_stdlib_test "test_net_frame.march" "TestNetFrame");

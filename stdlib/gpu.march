@@ -1,0 +1,60 @@
+-- Experimental CPU reference operations over packed binary32 arrays.
+mod Gpu do
+
+  doc """
+  Apply `f` to each element in input order. The callback receives a widened
+  `Float`. Results are rounded to binary32 when stored.
+  """
+  fn map(input : NativeF32Arr, f : Float -> Float) : NativeF32Arr do
+    NativeArray.map_f32(input, f)
+  end
+
+  doc """
+  Apply `f(left[i], right[i])` to equal-length arrays. Results are rounded to
+  binary32 when stored. Unequal lengths return `Err("length mismatch")`.
+  """
+  fn map2(left : NativeF32Arr, right : NativeF32Arr, f : Float -> Float -> Float) : Result(NativeF32Arr, String) do
+    if NativeArray.length_f32(left) != NativeArray.length_f32(right) do
+      Err("length mismatch")
+    else
+      Ok(NativeArray.map2_f32(left, right, f))
+    end
+  end
+
+  doc """
+  Fold left from `initial`, using a widened `Float` accumulator. Empty input
+  returns `initial`.
+  """
+  fn reduce(input : NativeF32Arr, initial : Float, combine : Float -> Float -> Float) : Float do
+    NativeArray.fold_f32(input, initial, combine)
+  end
+
+  pfn scan_loop(input : NativeF32Arr, output : NativeF32Arr, i : Int, n : Int, acc : Float, combine : Float -> Float -> Float) : NativeF32Arr do
+    if i >= n do
+      output
+    else
+      do
+        let next = combine(acc, NativeArray.get_f32(input, i))
+        scan_loop(
+          input,
+          NativeArray.set_f32(output, i, next),
+          i + 1,
+          n,
+          next,
+          combine
+        )
+      end
+    end
+  end
+
+  doc """
+  Return the inclusive prefixes of a left fold from `initial`. The running
+  accumulator is a `Float`; each prefix is rounded to binary32 when stored.
+  Empty input returns an empty array.
+  """
+  fn scan(input : NativeF32Arr, initial : Float, combine : Float -> Float -> Float) : NativeF32Arr do
+    let n = NativeArray.length_f32(input)
+    scan_loop(input, NativeArray.make_f32(n, 0.0), 0, n, initial, combine)
+  end
+
+end

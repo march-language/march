@@ -8946,6 +8946,23 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/ffi_native_f32.expected native_ffi_native_f32.out)))
 
+(rule
+ (targets gpu_cpu gpu_cpu.out)
+ (deps (source_tree ../runtime) (source_tree ../stdlib) native/gpu_cpu.march)
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o gpu_cpu native/gpu_cpu.march)
+   (with-stdout-to gpu_cpu.out (system "./gpu_cpu")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/gpu_cpu.expected gpu_cpu.out)))
+
+(rule
+ (alias runtest)
+ (deps %{exe:../bin/main.exe} (source_tree ../stdlib) stdlib/test_gpu.march)
+ (action (run %{exe:../bin/main.exe} test stdlib/test_gpu.march)))
+
 ; ── Regression: an extern called from / passed as a closure (compiled + interp)
 ; Defun captured the extern into the closure, so the IR called the March name
 ; (`@acc_push`) and clang failed; an extern passed as a value built its

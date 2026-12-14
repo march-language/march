@@ -140,6 +140,7 @@ let stdlib_file_list = [
   "ml_dsa.march";
   "base64.march";
   "native_array.march";
+  "gpu.march";
   "simd.march";
   "task.march";
   "signal.march";
