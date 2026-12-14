@@ -24,3 +24,12 @@ Actual (interpreted / compiled): `[7, 7]`, count 2, still `[7]` after one unsubs
 Source: `subscribe_state` and `broadcast_to` in `stdlib/pubsub.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+
+## Fixed (2026-12-14)
+
+`subscribe_state` in `stdlib/pubsub.march` returns the state unchanged when
+`List.member(current, pid)`. The doc strings of `subscribe_state`, `get_subscribers` and
+`subscriber_count` no longer describe duplicates. `broadcast_to` still sends once per pid in the
+list it is given, as documented. Test: "subscribing the same pid twice keeps one entry" in
+`test/stdlib/test_pubsub.march`.

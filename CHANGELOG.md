@@ -345,6 +345,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`PubSub.subscribe_state` no longer adds a pid twice.** Subscribing a pid that is already
+  subscribed to the topic now changes nothing. Before, it added a second entry, so after a
+  rejoin each broadcast was delivered twice and it took two `unsubscribe_state` calls to remove
+  the pid.
 - **`Yaml.parse` reads quoted mapping keys.** `Yaml.to_string` quotes a key such as `true`,
   `12` or `a: b` (`"true": 1`), but `parse` read that line as a quoted string and dropped the
   rest of the document. Quoted keys, single or double, now work in block mappings, including
