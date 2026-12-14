@@ -44,11 +44,18 @@ typedef struct {
      * all headers + the final \r\n\r\n terminator. */
     size_t header_end;
 
-    /* Request body slice (Content-Length bytes following header_end), set by
-     * march_http_parse_pipelined.  NULL/0 when there is no body.  Like the
-     * other fields, [body] points into the caller-owned input buffer. */
+    /* Request body, set by march_http_parse_pipelined.  [body] points into
+     * the caller-owned input buffer at the first body byte; NULL/0 when
+     * there is no body.  [body_len] is the length of the body as the
+     * application sees it, [body_wire_len] the bytes it takes in the buffer.
+     * For a Content-Length body the two are equal and [body] is the body
+     * itself.  For a chunked body ([body_chunked] = 1) [body] still holds the
+     * chunk framing, extensions and trailers: read it with
+     * march_http_body_copy, never by slicing body/body_len. */
     const char *body;
     size_t      body_len;
+    size_t      body_wire_len;
+    int         body_chunked;   /* set by march_http_parse_request_simd */
 
     /* The request's Content-Length (0 when absent), validated by
      * march_http_parse_request_simd: digits only, and every Content-Length
@@ -58,8 +65,9 @@ typedef struct {
 
 /* Negative results of the parsers below.  A request that fails to parse is
  * answered and the connection closed: MARCH_HTTP_PARSE_BAD with 400 Bad
- * Request, MARCH_HTTP_PARSE_UNSUPPORTED (a Transfer-Encoding this server
- * does not decode) with 501 Not Implemented (RFC 9112 §6.1). */
+ * Request, MARCH_HTTP_PARSE_UNSUPPORTED (a transfer coding besides
+ * chunked, such as "gzip, chunked") with 501 Not Implemented (RFC 9112
+ * §6.1). */
 #define MARCH_HTTP_PARSE_BAD          (-1)
 #define MARCH_HTTP_PARSE_UNSUPPORTED  (-2)
 
@@ -118,9 +126,14 @@ static inline int march_http_field_ok(const char *name, size_t name_len,
  *  -1     MARCH_HTTP_PARSE_BAD: malformed request line or headers, or
  *          framing a server must reject (RFC 9112): a bad or conflicting
  *          Content-Length, Transfer-Encoding beside Content-Length or on
- *          HTTP/1.0, or an HTTP/1.1 request without exactly one Host.
- *  -2     MARCH_HTTP_PARSE_UNSUPPORTED: a Transfer-Encoding (this server
- *          reads request bodies by Content-Length only).
+ *          HTTP/1.0, a Transfer-Encoding whose final coding is not chunked
+ *          or that applies chunked twice, or an HTTP/1.1 request without
+ *          exactly one Host.
+ *  -2     MARCH_HTTP_PARSE_UNSUPPORTED: a transfer coding before chunked
+ *          (this server decodes chunked only).
+ *
+ * This parses the head only: a chunked body is validated by
+ * march_http_parse_pipelined.
  *
  * On success, all string fields in req point into buf.  buf must remain
  * valid for as long as req is used. */
@@ -152,3 +165,9 @@ int march_http_parse_pipelined(const char *buf, size_t len,
 /* Returns 1 if the compiled binary has the SSE4.2 SIMD fast path enabled,
  * 0 if running on scalar-only fallback.  Useful for benchmarks / logging. */
 int march_http_simd_available(void);
+
+/* Copy the body of a request returned by march_http_parse_pipelined into
+ * dst, which has room for req->body_len bytes: a Content-Length body as is,
+ * a chunked body decoded (the chunk data only, without sizes, extensions or
+ * trailers). */
+void march_http_body_copy(const march_http_request_t *req, char *dst);

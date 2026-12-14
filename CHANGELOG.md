@@ -21,6 +21,13 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **The HTTP server reads chunked request bodies.** A request sent with
+  `Transfer-Encoding: chunked` reaches the handler with its body decoded, in compiled code
+  (thread pool and event loop) and in the interpreter. Chunk extensions are ignored and
+  trailer fields are dropped. Malformed framing gets a 400 and a closed connection, the
+  request size limit (413) covers chunked bodies, and a request pipelined after a chunked
+  one is served. A final coding other than `chunked` is refused with 400 (RFC 9112 §6.3), and
+  `gzip, chunked` still gets 501. Before, every `Transfer-Encoding` got 501.
 - **A grant in a dependency's own `forge.toml` now applies.** When package A's manifest
   grants its dependency B a scope, A's calls into B run under it, and the compiler checks
   every function of A against it (`dep_grant_exceeded` at A's manifest line). Your own
@@ -297,6 +304,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Toml.parse` and `Yaml.parse` no longer crash the process on deeply nested input.** Both
+  parsers recursed once per level with no limit, so 100,000 `[` (or TOML dotted-key segments, or
+  YAML `{a: `) overflowed the stack and killed the whole program with SIGBUS. Every table, array,
+  mapping and sequence now counts toward a 512-level limit, the same as `Json.parse`, and deeper
+  input returns an error whose message is `nesting deeper than 512 levels`. In TOML the document's
+  own table and each dotted-key or table-header segment count, so `a = [1]` is two levels deep.
 - **A dependency's `let _ = ...` is checked against its grant at build time.** A
   module-level `let` that binds no name was skipped by the dependency-grant check, so a call it
   made beyond the package's grant was refused only when the program ran. The build now reports

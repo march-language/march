@@ -26,9 +26,9 @@
     the first.
 
     Sections not covered here: §4 (status line, server side only produces
-    it), §7.1 chunked request bodies (this server does not decode them and
-    answers 501, which is tested under §6.1), §8 (incomplete messages), §10
-    (message/http), §11 (TLS, see test_https_native.ml). *)
+    it), §7.2–§7.4 (transfer codings other than chunked, answered 501, which
+    is tested under §6.1), §8 (incomplete messages), §10 (message/http), §11
+    (TLS, see test_https_native.ml). *)
 
 open Test_http_native
 
@@ -183,6 +183,9 @@ let case ?(persistent = false) section name req exp = { section; name; req; exp;
 let get ?(host = "Host: x\r\n") ?(extra = "") path =
   Printf.sprintf "GET %s HTTP/1.1\r\n%s%s\r\n" path host extra
 
+let chunked body =
+  "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n" ^ body
+
 let body_is want = (fun rs ->
   match rs with
   | r :: _ when r.body = want -> None
@@ -231,12 +234,14 @@ let cases = [
   (* §6 Message Body *)
   case "6.1" "Transfer-Encoding on HTTP/1.0 is refused"
     "POST /echo HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n" refused;
-  case "6.1" "a Transfer-Encoding this server does not decode gets 501 and a close"
-    "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+  case "6.1" "a transfer coding this server does not decode gets 501 and a close"
+    "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip, chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
     (expect ~closed:true [ 501 ]);
-  case "6.1" "a chunked body is never read as a second request"
-    ("POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1e\r\n"
-     ^ get "/" ^ "\r\n0\r\n\r\n") (expect ~closed:true [ 501 ]);
+  case "6.3" "chunked that is not the final coding is refused"
+    "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked, gzip\r\n\r\n0\r\n\r\n" refused;
+  case "6.1" "a Transfer-Encoding value is case-insensitive"
+    "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+    (expect ~check:(body_is "hello") [ 200 ]);
   case "6.2" "Content-Length frames the body" "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello"
     (expect ~check:(body_is "hello") [ 200 ]);
   case "6.3" "Content-Length and Transfer-Encoding together are refused, nothing else served"
@@ -258,6 +263,32 @@ let cases = [
     "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length:\r\n\r\n" refused;
   case ~persistent:true "6.3" "a request with neither header has no body: what follows is the next request"
     ("POST /echo HTTP/1.1\r\nHost: x\r\n\r\n" ^ get "/") (expect ~check:(body_is "") [ 200; 200 ]);
+
+  (* §7.1 Chunked Transfer Coding *)
+  case "7.1" "a chunked body is decoded"
+    (chunked "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n") (expect ~check:(body_is "hello world") [ 200 ]);
+  case "7.1" "an empty chunked body"
+    (chunked "0\r\n\r\n") (expect ~check:(body_is "") [ 200 ]);
+  case "7.1.1" "chunk extensions are ignored"
+    (chunked "5;name=val;flag\r\nhello\r\n0;last\r\n\r\n") (expect ~check:(body_is "hello") [ 200 ]);
+  case "7.1.2" "trailer fields are read and dropped"
+    (chunked "5\r\nhello\r\n0\r\nX-Checksum: abc\r\n\r\n") (expect ~check:(body_is "hello") [ 200 ]);
+  case "7.1" "a chunk that holds a request is body, not a second request"
+    (chunked (Printf.sprintf "%x\r\n%s\r\n0\r\n\r\n" (String.length (get "/missing")) (get "/missing")))
+    (expect ~check:(body_is (get "/missing")) [ 200 ]);
+  case ~persistent:true "7.1" "the request after a chunked one is served"
+    (chunked "2\r\nhi\r\n0\r\n\r\n" ^ get "/missing")
+    (expect ~closed:false ~check:(body_is "hi") [ 200; 404 ]);
+  case "7.1" "a chunk size that is not hex is refused, nothing else served"
+    (chunked "zz\r\nhello\r\n0\r\n\r\n" ^ get "/") refused;
+  case "7.1" "chunk data longer than its size is refused, nothing else served"
+    (chunked "2\r\nhello\r\n0\r\n\r\n" ^ get "/") refused;
+  case "7.1" "a bare LF after a chunk size is refused"
+    (chunked "5\nhello\r\n0\r\n\r\n") refused;
+  case "7.1" "a chunk size past 64 bits is refused"
+    (chunked "10000000000000000\r\nhello\r\n0\r\n\r\n") refused;
+  case "7.1.2" "a malformed trailer field is refused"
+    (chunked "0\r\nnot a field\r\n\r\n") refused;
 
   (* §9 Connection Management *)
   case ~persistent:true "9.3" "HTTP/1.1 connections persist by default" (get "/") (expect ~closed:false [ 200 ]);
