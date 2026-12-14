@@ -1040,6 +1040,10 @@ let builtin_bindings : (string * scheme) list =
        JsonValue is a stdlib type the checker does not know; only
        stdlib/json.march calls it, always with a JsonValue. *)
     ("json_encode_value",   poly1 (fun a -> TArrow (a, t_string)));
+    (* json_number_string: a JSON number's text -- an integral Float in Int
+       range as an Int, any other finite one as JavaScript writes it (the
+       shortest decimal that reads back exactly), NaN/infinities as null. *)
+    ("json_number_string",  Mono (TArrow (t_float, t_string)));
     ("string_pad_left",     Mono (TArrow (t_string, TArrow (t_int, TArrow (t_string, t_string)))));
     ("string_pad_right",    Mono (TArrow (t_string, TArrow (t_int, TArrow (t_string, t_string)))));
     ("string_byte_length",  Mono (TArrow (t_string, t_int)));

@@ -556,29 +556,28 @@ mod Json do
     end
   end
 
-  -- JSON has no token for NaN or the infinities, so they are written as
-  -- `null` (what most encoders do; refusing would change to_string's type).
-  -- NaN fails `f == f`; an infinity minus itself is NaN, not 0.
-  pfn number_string(f) do
-    -- Guard before float_to_int, which panics on NaN, the infinities and
-    -- values outside Int's range (#1230); those print as floats.
-    if f > -4600000000000000000.0 && f < 4600000000000000000.0 do
-      let fi = float_to_int(f)
-      if int_to_float(fi) == f do int_to_string(fi)
-      else float_to_string(f) end
-    else if f == f && f -. f == 0.0 do float_to_string(f)
-    else "null" end end
-  end
+  -- A number's JSON text (json_number_string, one C call): an integral value
+  -- in Int range as an Int; any other finite value as JavaScript and
+  -- JSON.stringify write it, the shortest decimal that reads back as exactly
+  -- the same Float (0.1 + 0.2 is 0.30000000000000004, not 0.3), with an
+  -- exponent below 1e-6 and from 1e21; NaN and the infinities, which JSON
+  -- has no token for, as `null` (what most encoders do).
+  pfn number_string(f) do json_number_string(f) end
 
   doc """
   The JSON text of a number, as `to_string` writes it: an integral value
-  without a fraction, and NaN or an infinity, which JSON cannot represent,
-  as `null`.
+  without a fraction; any other value as JavaScript's `JSON.stringify`
+  writes it, the shortest decimal that reads back as exactly `f`; and NaN or
+  an infinity, which JSON cannot represent, as `null`.
 
       march> Json.number_to_string(2.0)
       "2"
       march> Json.number_to_string(0.5)
       "0.5"
+      march> Json.number_to_string(0.1 +. 0.2)
+      "0.30000000000000004"
+      march> Json.number_to_string(1.0e-7)
+      "1e-7"
       march> Json.number_to_string(float_infinity())
       "null"
   """
