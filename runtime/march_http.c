@@ -2197,6 +2197,25 @@ void *march_conn_from_parsed(const march_http_request_t *req,
     );
 }
 
+/* A request handler panicked (march_http_call_pipeline): say so on stderr,
+ * one write, and release the message. */
+void march_http_log_handler_panic(void *msg) {
+    march_string *m = (march_string *)msg;
+    static const char pre[] = "march: HTTP handler panicked (answered 500, connection closed): ";
+    size_t pl = sizeof pre - 1, ml = (size_t)m->len;
+    char stackbuf[512];
+    char *buf = pl + ml + 1 <= sizeof stackbuf ? stackbuf : (char *)malloc(pl + ml + 1);
+    if (buf) {
+        memcpy(buf, pre, pl);
+        memcpy(buf + pl, m->data, ml);
+        buf[pl + ml] = '\n';
+        ssize_t w = write(2, buf, pl + ml + 1);
+        (void)w;
+        if (buf != stackbuf) free(buf);
+    }
+    march_decrc(m);
+}
+
 /* Process a single parsed request through the March pipeline and send
  * the response.  Returns: 1 = keep going, 0 = close connection, -1 = error. */
 int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t fn,

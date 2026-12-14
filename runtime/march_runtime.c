@@ -4403,6 +4403,42 @@ void *march_try_call(void *thunk) {
     return result;
 }
 
+/* ── march_call_catching: a runtime call site's own panic catcher ──────────
+ *
+ * Runs fn(clo, arg) under a catcher, as __try_call_val runs a thunk.  Returns
+ * fn's result, or NULL if it panicked, with *msg set to the panic message (a
+ * String the caller owns; NULL when it returned).  The catch is the handling:
+ * the panic is not reported as a crash and the process goes on.
+ *
+ * For the HTTP servers (march_http_call_pipeline): a handler that panics gets
+ * a 500 and its connection closed, instead of the panic exiting the process
+ * and dropping every other connection with it.
+ *
+ * What a panic leaves behind is what __try_call_val leaves: whatever the
+ * callee had allocated and not yet released leaks (the panic skips the drops
+ * that would have released it).  fn consumes clo's reference as usual, at its
+ * entry, so neither path releases it here.  A stack overflow is a signal, not
+ * a panic, and is not caught. */
+void *march_call_catching(void *(*fn)(void *, void *), void *clo, void *arg,
+                          void **msg) {
+    void *frame_mark = march_frame_mark();
+    march_cap_mark_t auth_mark = march_cap_mark();
+    march_catch k;
+    catch_push(&k, 1);
+    void *result = NULL;
+    int panicked = 0;
+    if (_setjmp(k.jb) == 0) {
+        result = fn(clo, arg);
+    } else {
+        march_frame_unwind(frame_mark);
+        march_cap_unwind(auth_mark);
+        panicked = 1;
+    }
+    catch_pop(&k);
+    *msg = panicked ? march_caught_panic_message(&k, "panicked") : NULL;
+    return panicked ? NULL : result;
+}
+
 /* Strong counterpart to dispatch-only harnesses' weak cleanup hook. */
 void march_frame_drop_closure(void *closure) { march_clo_release(closure); }
 

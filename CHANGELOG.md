@@ -379,6 +379,16 @@ git log is authoritative for exact commits.
   that needs a positive `Int`; a value received with `Chan.recv` carries the refinement as a
   fact. The same holds for `MPST.send` / `MPST.recv`. Before, the payload's refinement
   obliged nobody and `cap verified` accepted the send.
+- **A request handler that panics no longer takes the compiled HTTP server down.** A
+  panic in the pipeline (`panic`, a failed match, division by zero, ...) exited the whole
+  process, dropping every other connection with it. The thread-pool and event-loop servers
+  now run each request under a catcher: the request gets `500 Internal Server Error`, its
+  connection is closed, a line `march: HTTP handler panicked (answered 500, connection
+  closed): <message>` goes to stderr, and the server goes on. Whatever the handler had
+  allocated before the panic leaks (about 0.5 KiB per panic in a load test of 8,700
+  panics). A stack overflow is a signal, not a panic, and still ends the process. The
+  interpreter's server already answered 500; its 500 now carries the same
+  `Internal Server Error` body and closes the connection.
 - **`Toml.parse` and `Yaml.parse` no longer crash the process on deeply nested input.** Both
   parsers recursed once per level with no limit, so 100,000 `[` (or TOML dotted-key segments, or
   YAML `{a: `) overflowed the stack and killed the whole program with SIGBUS. Every table, array,
