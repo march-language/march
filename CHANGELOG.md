@@ -111,6 +111,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The HTTP request parser now uses NEON on arm64**, which until now ran only the
+  scalar byte loop (x86-64 already had SSE4.2). It also finds and validates the request
+  target, each header name and each header value in one pass, instead of finding the
+  delimiter and then re-checking every byte. Parsing is 1.6–2.1× faster on Apple
+  silicon (a 1.1 KB browser request: 592 → 289 ns). Results are unchanged: the
+  tests build the parser a second time with SIMD forced off and check that the two agree
+  on 300,000 fuzzed requests and on every byte value at every offset of each field.
+
 - **Remote actor messages are 2.5–3× faster.** `Node.send`, `Node.enqueue` and the
   cluster node's data-connection reader now build and read ACTOR_MSG frames as `Bytes`
   instead of a `List(Int)` per byte. Measured over loopback, message in to message out:

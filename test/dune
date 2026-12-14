@@ -1360,13 +1360,16 @@
 
 ; ── SIMD HTTP parser tests ───────────────────────────────────────────────
 ; -msse4.2 is only passed on x86-64; the source guards SSE4.2 paths with
-; #if defined(__SSE4_2__) so the scalar fallback is used elsewhere.
+; #if defined(__SSE4_2__), and arm64 uses NEON with no flag.
+; test_http_simd_scalar.c is the same parser built with SIMD forced off;
+; the runner checks the two agree on fuzzed and per-byte inputs.
 (rule
  (targets test_http_simd_runner)
  (deps    test_http_simd.c
+          test_http_simd_scalar.c
           ../runtime/march_http_parse_simd.c
           ../runtime/march_http_parse_simd.h)
- (action  (system "case $(uname -m) in x86_64) F=-msse4.2 ;; *) F= ;; esac; %{cc} -std=gnu11 -Wall -Wextra -I../runtime $F -O2 -o %{targets} test_http_simd.c ../runtime/march_http_parse_simd.c")))
+ (action  (system "case $(uname -m) in x86_64) F=-msse4.2 ;; *) F= ;; esac; %{cc} -std=gnu11 -Wall -Wextra -I../runtime $F -O2 -o %{targets} test_http_simd.c test_http_simd_scalar.c ../runtime/march_http_parse_simd.c")))
 
 (rule
  (alias   runtest)

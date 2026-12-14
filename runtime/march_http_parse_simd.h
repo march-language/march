@@ -2,8 +2,8 @@
  *
  * Provides a standalone C API for parsing HTTP/1.x requests from a flat
  * buffer.  On x86-64 with SSE4.2 the fast path uses PCMPESTRI to scan
- * 16 bytes per cycle; on other architectures (e.g. ARM64) the scalar
- * fallback is used automatically.
+ * 16 bytes per cycle; on AArch64 it uses NEON compares, 16 bytes per
+ * iteration; elsewhere the scalar fallback is used automatically.
  *
  * The API is independent of the March runtime heap — callers receive
  * pointers into the *input buffer* (zero-copy) rather than march_string
@@ -149,6 +149,6 @@ int march_http_parse_pipelined(const char *buf, size_t len,
 
 /* ── Utility ─────────────────────────────────────────────────────────── */
 
-/* Returns 1 if the compiled binary has the SSE4.2 SIMD fast path enabled,
+/* Returns 1 if the compiled binary has a SIMD fast path (SSE4.2 or NEON),
  * 0 if running on scalar-only fallback.  Useful for benchmarks / logging. */
 int march_http_simd_available(void);
