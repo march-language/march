@@ -559,22 +559,18 @@ mod SwimDriver do
   doc """
   Execute one `Swim.Action` by writing the wire frame straight to the peer's
   fd from [peers]: a ping or ping-req to its one destination, a `Gossip` to
-  every registered peer as a legacy tag-3 frame (status and incarnation only;
-  the member's name, addr and creation are not sent). Destinations missing
+  every registered peer as a full-member MEMBER_GOSSIP frame (the same frame
+  `action_frames` builds, with name, addr and creation). Destinations missing
   from [peers] and send errors are silently ignored.
   """
   fn dispatch(action : Swim.Action, peers : PeerRegistry.Registry, my_id : String) : () do
-    match action do
-      SendPing(target_id) ->
-        send_to_peer(peers, target_id, encode_msg(SwimPing(my_id)))
-      SendPingReq(helper_id, target_id) ->
-        send_to_peer(peers, helper_id, encode_msg(SwimPingReq(my_id, target_id)))
-      Gossip(member) ->
-        let ps = PeerRegistry.peers(peers)
-        let encoded = encode_msg(SwimGossip(member.node_id, member.status, member.incarnation))
-        List.fold_left(ps, (), fn (_, p) ->
-          send_to_peer(peers, p.node_id, encoded))
-    end
+    -- The same frames as action_frames. A Gossip used to go out as the
+    -- legacy tag-3 frame, which drops creation: the receiver rebuilt the
+    -- member at creation 0, which ranks below any entry for a restarted
+    -- node, so a Suspect or Dead about it was ignored.
+    let ids = List.map(PeerRegistry.peers(peers), fn p -> p.node_id)
+    List.fold_left(action_frames(action, my_id, ids), (), fn (_, f) ->
+      match f do (dest, bytes) -> send_to_peer(peers, dest, bytes) end)
   end
 
   doc "Execute each action in order with `dispatch`."
@@ -583,16 +579,24 @@ mod SwimDriver do
       dispatch(action, peers, my_id))
   end
 
-  doc "Like `dispatch`, but a `Gossip` is sent as a tag-3 load frame that piggybacks [my_load]."
+  doc """
+  Like `dispatch`, but a `Gossip` also carries [my_load]: each peer gets the
+  full-member MEMBER_GOSSIP frame, then a tag-3 load frame with the load.
+  The load frame's own member fields have creation 0, so they rank below the
+  full frame and change nothing.
+  """
   fn dispatch_with_load(action : Swim.Action, peers : PeerRegistry.Registry,
                         my_id : String, my_load : NodeLoad) : () do
     match action do
       Gossip(member) ->
         let ps = PeerRegistry.peers(peers)
-        let encoded = encode_msg(SwimGossipLoad(member.node_id, member.status,
-                                                member.incarnation, my_load))
-        List.fold_left(ps, (), fn (_, p) ->
-          send_to_peer(peers, p.node_id, encoded))
+        let full = encode_member_gossip(member)
+        let load = encode_msg(SwimGossipLoad(member.node_id, member.status,
+                                             member.incarnation, my_load))
+        List.fold_left(ps, (), fn (_, p) -> do
+          let _ = send_to_peer(peers, p.node_id, full)
+          send_to_peer(peers, p.node_id, load)
+        end)
       _ -> dispatch(action, peers, my_id)
     end
   end

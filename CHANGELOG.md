@@ -345,6 +345,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`SwimDriver.dispatch` sends full-member gossip.** It sent a `Gossip` as the old tag-3
+  frame, which drops the member's creation. The receiver rebuilt it at creation 0, so a
+  Suspect or Dead about a restarted node was ignored. `dispatch` now writes the same
+  MEMBER_GOSSIP frames as `action_frames`. `dispatch_with_load` sends that frame and then the
+  load frame.
 - **`ShellRender.string` and `ShellRender.raw` print the same "n more chars" on every backend.**
   The cut counted codepoints, but the remainder came from `string_grapheme_count`, which
   counts graphemes on the JavaScript target. For text with combining marks, flags or CRLF, JS
