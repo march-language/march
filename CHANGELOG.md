@@ -345,6 +345,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **New `Presence.untrack_with_state` and `Presence.leave_diff_after`.** `Presence.untrack`
+  always broadcasts a leave, so a user who closed one of two devices was shown as gone to
+  everyone. `untrack_with_state(pst, sock, key, pid, meta_json)` removes that connection from
+  the state and announces the leave only when the user's last connection goes.
+  `leave_diff_after` is the pure decision it uses. `untrack` itself is unchanged.
 - **`PubSub.subscribe_state` no longer adds a pid twice.** Subscribing a pid that is already
   subscribed to the topic now changes nothing. Before, it added a second entry, so after a
   rejoin each broadcast was delivered twice and it took two `unsubscribe_state` calls to remove

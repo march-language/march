@@ -23,3 +23,16 @@ Actual (interpreted / compiled): `untrack` has no access to the state and always
 Source: `untrack` in `stdlib/presence.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+
+## Fixed (2026-12-14)
+
+`untrack` takes no PresenceState, so it cannot know whether the user has another connection.
+Rather than change its signature, `stdlib/presence.march` adds:
+- `leave_diff_after(pst, topic, key, meta_json)`: given the state after `untrack_state`,
+  `Some(leave diff)` when `connection_count` is 0, else `None`.
+- `untrack_with_state(pst, sock, key, pid, meta_json)`: `untrack_state`, then casts the diff
+  if there is one, and returns the new state.
+`untrack`'s doc string points to it. Tests: the "leave_diff_after" group in
+`test/stdlib/test_presence.march`, plus two doctests. The cast itself needs a live channel
+actor, so it is not tested, like `track` and `untrack`.
