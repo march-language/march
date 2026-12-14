@@ -555,18 +555,18 @@ mod Json do
   fn to_string(jv) do
     match jv do
     Str(s) -> json_quote_string(s)
-    Array(_) -> string_join(rev(emit(jv, Nil), Nil), "")
-    Object(_) -> string_join(rev(emit(jv, Nil), Nil), "")
+    Array(_) -> json_encode_value(jv)
+    Object(_) -> json_encode_value(jv)
     _ -> scalar_string(jv)
     end
   end
 
-  -- A container is written as one list of pieces joined once at the end,
-  -- not as a string per value concatenated into its parent's: the pieces are
-  -- literals and the scalars' own strings, so the only copy is the join.
-  -- emit(jv, acc) pushes jv's pieces onto acc, which holds every piece
-  -- written so far, the last one first.  Strings go through the
-  -- json_quote_string builtin, one C pass for the quotes and escapes.
+  -- A container is written by the json_encode_value builtin: one C walk of
+  -- the value into one buffer, made into one String at the end.  Before, it
+  -- was a list of pieces (a String per scalar, "," and ":" literals),
+  -- reversed and joined: a few allocations and refcount operations per
+  -- value and a second copy of every byte, ~4x the CPU.  json_encode_value
+  -- must write exactly what scalar_string writes for each scalar.
 
   pfn scalar_string(jv) do
     match jv do
@@ -617,45 +617,6 @@ mod Json do
   fn escape_string(s : String) : String do
     let q = json_quote_string(s)
     string_slice(q, 1, string_byte_length(q) - 2)
-  end
-
-  pfn emit(jv, acc) do
-    match jv do
-    Str(s) -> Cons(json_quote_string(s), acc)
-    Array(xs) -> do
-      match xs do
-      Nil -> Cons("[]", acc)
-      Cons(h, t) -> Cons("]", emit_elems(t, emit(h, Cons("[", acc))))
-      end
-    end
-    Object(kvs) -> do
-      match kvs do
-      Nil -> Cons("{}", acc)
-      Cons(kv, t) -> Cons("}", emit_fields(t, emit_field(kv, Cons("{", acc))))
-      end
-    end
-    _ -> Cons(scalar_string(jv), acc)
-    end
-  end
-
-  pfn emit_elems(xs, acc) do
-    match xs do
-    Nil -> acc
-    Cons(h, t) -> emit_elems(t, emit(h, Cons(",", acc)))
-    end
-  end
-
-  pfn emit_field(kv, acc) do
-    match kv do
-    (k, v) -> emit(v, Cons(":", Cons(json_quote_string(k), acc)))
-    end
-  end
-
-  pfn emit_fields(kvs, acc) do
-    match kvs do
-    Nil -> acc
-    Cons(kv, t) -> emit_fields(t, emit_field(kv, Cons(",", acc)))
-    end
   end
 
   doc """
