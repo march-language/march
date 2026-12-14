@@ -1406,13 +1406,16 @@
 
 ; ── SIMD HTTP parser tests ───────────────────────────────────────────────
 ; -msse4.2 is only passed on x86-64; the source guards SSE4.2 paths with
-; #if defined(__SSE4_2__) so the scalar fallback is used elsewhere.
+; #if defined(__SSE4_2__), and arm64 uses NEON with no flag.
+; test_http_simd_scalar.c is the same parser built with SIMD forced off;
+; the runner checks the two agree on fuzzed and per-byte inputs.
 (rule
  (targets test_http_simd_runner)
  (deps    test_http_simd.c
+          test_http_simd_scalar.c
           ../runtime/march_http_parse_simd.c
           ../runtime/march_http_parse_simd.h)
- (action  (system "case $(uname -m) in x86_64) F=-msse4.2 ;; *) F= ;; esac; %{cc} -std=gnu11 -Wall -Wextra -I../runtime $F -O2 -o %{targets} test_http_simd.c ../runtime/march_http_parse_simd.c")))
+ (action  (system "case $(uname -m) in x86_64) F=-msse4.2 ;; *) F= ;; esac; %{cc} -std=gnu11 -Wall -Wextra -I../runtime $F -O2 -o %{targets} test_http_simd.c test_http_simd_scalar.c ../runtime/march_http_parse_simd.c")))
 
 (rule
  (alias   runtest)
@@ -17184,3 +17187,24 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/json_number_shortest.expected json_number_shortest.out)))
+
+; float_to_string's snprintf-free fast path (march_format_g12_fast): .expected
+; is the interpreter's (OCaml's own %.12g), and compiled output must match it
+; byte-for-byte -- including values on and beside 12-digit rounding midpoints,
+; where the fast path hands back to snprintf.
+(rule
+ (targets float_to_string_g12 float_to_string_g12.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/float_to_string_g12.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o float_to_string_g12
+        native/float_to_string_g12.march)
+   (with-stdout-to float_to_string_g12.out
+        (system "./float_to_string_g12")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/float_to_string_g12.expected float_to_string_g12.out)))

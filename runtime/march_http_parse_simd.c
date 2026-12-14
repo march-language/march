@@ -4,7 +4,15 @@
  * delimiters (\r, \n, :, space).  Enabled at compile time when the
  * translation unit is built with -msse4.2 (or equivalent).
  *
- * Fallback: plain scalar byte-by-byte scan, always compiled in.
+ * AArch64: NEON compares 16 bytes per iteration against each delimiter
+ * (always on: NEON is part of the arm64 baseline).
+ *
+ * With either, the request target, header names and header values are
+ * found and validated in one pass (see "Combined find-and-validate").
+ *
+ * Fallback: plain scalar byte-by-byte scan, always compiled in.  Define
+ * MARCH_HTTP_FORCE_SCALAR to use it everywhere (the tests compile the
+ * parser a second time that way and compare the two).
  *
  * Technique adapted from picohttpparser (Kazuho Oku, MIT licence).
  * We implement the same SIMD ideas independently.
@@ -24,15 +32,24 @@
 
 /* ── SSE4.2 availability ─────────────────────────────────────────────── */
 
-#if defined(__SSE4_2__)
+#if defined(__SSE4_2__) && !defined(MARCH_HTTP_FORCE_SCALAR)
 #  include <nmmintrin.h>   /* _mm_cmpestri, _mm_loadu_si128, etc. */
 #  define HAVE_SSE42 1
 #else
 #  define HAVE_SSE42 0
 #endif
 
+/* NEON is part of the AArch64 baseline, so no compiler flag is needed. */
+#if !HAVE_SSE42 && defined(__aarch64__) && defined(__ARM_NEON) && \
+    !defined(MARCH_HTTP_FORCE_SCALAR)
+#  include <arm_neon.h>
+#  define HAVE_NEON 1
+#else
+#  define HAVE_NEON 0
+#endif
+
 int march_http_simd_available(void) {
-    return HAVE_SSE42;
+    return HAVE_SSE42 || HAVE_NEON;
 }
 
 /* ── Delimiter sets ──────────────────────────────────────────────────── */
@@ -46,6 +63,7 @@ int march_http_simd_available(void) {
 
 /* Find the next occurrence of ch in s[0..len).
  * Returns pointer to found char, or NULL if not found. */
+__attribute__((unused))
 static inline const char *scalar_find_ch(const char *s, size_t len, char ch) {
     for (size_t i = 0; i < len; i++) {
         if (s[i] == ch) return s + i;
@@ -55,6 +73,7 @@ static inline const char *scalar_find_ch(const char *s, size_t len, char ch) {
 
 /* Find the next occurrence of \r\n in s[0..len).
  * Returns pointer to the \r, or NULL if not found. */
+__attribute__((unused))
 static const char *scalar_find_crlf(const char *s, size_t len) {
     if (len < 2) return NULL;
     for (size_t i = 0; i + 1 < len; i++) {
@@ -64,12 +83,20 @@ static const char *scalar_find_crlf(const char *s, size_t len) {
 }
 
 /* Find the next ':' or '\r' in s[0..len), used for header name scanning. */
+__attribute__((unused))
 static const char *scalar_find_colon_or_cr(const char *s, size_t len) {
     for (size_t i = 0; i < len; i++) {
         if (s[i] == ':' || s[i] == '\r') return s + i;
     }
     return NULL;
 }
+
+/* tchar lookup by nibble: c is a tchar iff
+ * TCHAR_LO[c & 15] & TCHAR_HI[c >> 4] is non-zero. */
+__attribute__((unused, aligned(16)))
+static const uint8_t TCHAR_LO[16] = { 0xe8, 0xfc, 0xf8, 0xfc, 0xfc, 0xfc, 0xfc, 0xfc, 0xf8, 0xf8, 0xf4, 0x54, 0xd0, 0x54, 0xf4, 0x70 };
+__attribute__((unused, aligned(16)))
+static const uint8_t TCHAR_HI[16] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
 
 /* ── SIMD helpers (x86-64 SSE4.2 only) ──────────────────────────────── */
 
@@ -179,7 +206,181 @@ static const char *simd_find_colon_or_cr(const char *s, size_t len) {
     return NULL;
 }
 
+/* The same three find-and-validate scans as the NEON ones below (see the
+ * comment there).  SSE has no unsigned byte compare, so "c <= k" is
+ * min_epu8(c, k) == c; the tchar lookup uses PSHUFB (SSSE3, implied by
+ * SSE4.2). */
+
+__attribute__((target("sse4.2")))
+static const char *sse_find_non_tchar(const char *s, size_t len) {
+    const __m128i tlo  = _mm_load_si128((const __m128i *)TCHAR_LO);
+    const __m128i thi  = _mm_load_si128((const __m128i *)TCHAR_HI);
+    const __m128i low4 = _mm_set1_epi8(0x0f);
+    const __m128i zero = _mm_setzero_si128();
+    size_t i = 0;
+    while (i + 16 <= len) {
+        __m128i c  = _mm_loadu_si128((const __m128i *)(s + i));
+        __m128i lo = _mm_shuffle_epi8(tlo, _mm_and_si128(c, low4));
+        __m128i hi = _mm_shuffle_epi8(thi, _mm_and_si128(_mm_srli_epi16(c, 4), low4));
+        int bits = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(lo, hi), zero));
+        if (bits) return s + i + __builtin_ctz((unsigned)bits);
+        i += 16;
+    }
+    for (; i < len; i++)
+        if (!march_http_is_tchar((unsigned char)s[i])) return s + i;
+    return NULL;
+}
+
+__attribute__((target("sse4.2")))
+static const char *sse_find_value_end(const char *s, size_t len) {
+    const __m128i k1f = _mm_set1_epi8(0x1f), tab = _mm_set1_epi8('\t');
+    const __m128i del = _mm_set1_epi8(0x7f);
+    size_t i = 0;
+    while (i + 16 <= len) {
+        __m128i c   = _mm_loadu_si128((const __m128i *)(s + i));
+        __m128i ctl = _mm_cmpeq_epi8(_mm_min_epu8(c, k1f), c);       /* c < 0x20 */
+        ctl = _mm_andnot_si128(_mm_cmpeq_epi8(c, tab), ctl);        /* but not HTAB */
+        int bits = _mm_movemask_epi8(_mm_or_si128(ctl, _mm_cmpeq_epi8(c, del)));
+        if (bits) return s + i + __builtin_ctz((unsigned)bits);
+        i += 16;
+    }
+    for (; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if ((c < 0x20 && c != '\t') || c == 0x7f) return s + i;
+    }
+    return NULL;
+}
+
+__attribute__((target("sse4.2")))
+static const char *sse_find_target_end(const char *s, size_t len) {
+    const __m128i k20 = _mm_set1_epi8(0x20), del = _mm_set1_epi8(0x7f);
+    size_t i = 0;
+    while (i + 16 <= len) {
+        __m128i c  = _mm_loadu_si128((const __m128i *)(s + i));
+        __m128i le = _mm_cmpeq_epi8(_mm_min_epu8(c, k20), c);       /* c <= 0x20 */
+        int bits = _mm_movemask_epi8(_mm_or_si128(le, _mm_cmpeq_epi8(c, del)));
+        if (bits) return s + i + __builtin_ctz((unsigned)bits);
+        i += 16;
+    }
+    for (; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c <= 0x20 || c == 0x7f) return s + i;
+    }
+    return NULL;
+}
+
 #endif /* HAVE_SSE42 */
+
+/* ── SIMD helpers (AArch64 NEON) ─────────────────────────────────────── */
+
+#if HAVE_NEON
+
+/* NEON has no PCMPESTRI, so compare against each delimiter with CMEQ, OR
+ * the results, and narrow the 16-byte 0x00/0xFF mask to a 64-bit word
+ * with 4 bits per byte (SHRN #4).  The first match is ctz(bits) / 4. */
+static inline uint64_t neon_movemask4(uint8x16_t m) {
+    uint8x8_t n = vshrn_n_u16(vreinterpretq_u16_u8(m), 4);
+    return vget_lane_u64(vreinterpret_u64_u8(n), 0);
+}
+
+/* First byte equal to a or b in s[0..len), or NULL.  Pass a == b for a
+ * single delimiter. */
+static inline const char *neon_find2(const char *s, size_t len,
+                                     uint8_t a, uint8_t b) {
+    const uint8x16_t va = vdupq_n_u8(a);
+    const uint8x16_t vb = vdupq_n_u8(b);
+    size_t i = 0;
+    while (i + 16 <= len) {
+        uint8x16_t chunk = vld1q_u8((const uint8_t *)s + i);
+        uint8x16_t m = vorrq_u8(vceqq_u8(chunk, va), vceqq_u8(chunk, vb));
+        uint64_t bits = neon_movemask4(m);
+        if (bits) return s + i + ((size_t)__builtin_ctzll(bits) >> 2);
+        i += 16;
+    }
+    for (; i < len; i++) {
+        uint8_t c = (uint8_t)s[i];
+        if (c == a || c == b) return s + i;
+    }
+    return NULL;
+}
+
+/* The three byte classes the parser validates, each as "first byte of
+ * s[0..len) that ends a fast scan".  When that byte is the delimiter the
+ * parser expects, the field is both found and validated in one pass; any
+ * other byte sends the parser down the general path, which then decides
+ * between "incomplete" and "malformed" exactly as the scalar build does. */
+
+/* First byte that is not a tchar (march_http_is_tchar), or NULL. */
+static inline const char *neon_find_non_tchar(const char *s, size_t len) {
+    const uint8x16_t tlo = vld1q_u8(TCHAR_LO);
+    const uint8x16_t thi = vld1q_u8(TCHAR_HI);
+    const uint8x16_t low4 = vdupq_n_u8(0x0f);
+    size_t i = 0;
+    while (i + 16 <= len) {
+        uint8x16_t c = vld1q_u8((const uint8_t *)s + i);
+        uint8x16_t lo = vqtbl1q_u8(tlo, vandq_u8(c, low4));
+        uint8x16_t hi = vqtbl1q_u8(thi, vshrq_n_u8(c, 4));
+        uint64_t bits = neon_movemask4(vceqzq_u8(vandq_u8(lo, hi)));
+        if (bits) return s + i + ((size_t)__builtin_ctzll(bits) >> 2);
+        i += 16;
+    }
+    for (; i < len; i++)
+        if (!march_http_is_tchar((unsigned char)s[i])) return s + i;
+    return NULL;
+}
+
+/* First control byte other than HTAB, or DEL: what march_http_value_ok
+ * refuses, CR included.  NULL if none. */
+static inline const char *neon_find_value_end(const char *s, size_t len) {
+    const uint8x16_t sp = vdupq_n_u8(0x20), tab = vdupq_n_u8('\t');
+    const uint8x16_t del = vdupq_n_u8(0x7f);
+    size_t i = 0;
+    while (i + 16 <= len) {
+        uint8x16_t c = vld1q_u8((const uint8_t *)s + i);
+        uint8x16_t ctl = vbicq_u8(vcltq_u8(c, sp), vceqq_u8(c, tab));
+        uint64_t bits = neon_movemask4(vorrq_u8(ctl, vceqq_u8(c, del)));
+        if (bits) return s + i + ((size_t)__builtin_ctzll(bits) >> 2);
+        i += 16;
+    }
+    for (; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if ((c < 0x20 && c != '\t') || c == 0x7f) return s + i;
+    }
+    return NULL;
+}
+
+/* First byte <= 0x20 or DEL: what the request-target check refuses, SP
+ * included.  NULL if none. */
+static inline const char *neon_find_target_end(const char *s, size_t len) {
+    const uint8x16_t sp = vdupq_n_u8(0x20), del = vdupq_n_u8(0x7f);
+    size_t i = 0;
+    while (i + 16 <= len) {
+        uint8x16_t c = vld1q_u8((const uint8_t *)s + i);
+        uint64_t bits = neon_movemask4(vorrq_u8(vcleq_u8(c, sp), vceqq_u8(c, del)));
+        if (bits) return s + i + ((size_t)__builtin_ctzll(bits) >> 2);
+        i += 16;
+    }
+    for (; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c <= 0x20 || c == 0x7f) return s + i;
+    }
+    return NULL;
+}
+
+#endif /* HAVE_NEON */
+
+/* ── Combined find-and-validate scans ────────────────────────────────── */
+
+#define HAVE_FUSED_SCAN (HAVE_SSE42 || HAVE_NEON)
+#if HAVE_SSE42
+#  define fused_find_target_end sse_find_target_end
+#  define fused_find_non_tchar  sse_find_non_tchar
+#  define fused_find_value_end  sse_find_value_end
+#elif HAVE_NEON
+#  define fused_find_target_end neon_find_target_end
+#  define fused_find_non_tchar  neon_find_non_tchar
+#  define fused_find_value_end  neon_find_value_end
+#endif
 
 /* ── Unified dispatch wrappers ───────────────────────────────────────── */
 /* These call the SIMD version when available, scalar otherwise. */
@@ -187,6 +388,8 @@ static const char *simd_find_colon_or_cr(const char *s, size_t len) {
 static inline const char *find_space(const char *s, size_t len) {
 #if HAVE_SSE42
     return simd_find_space(s, len);
+#elif HAVE_NEON
+    return neon_find2(s, len, ' ', ' ');
 #else
     return scalar_find_ch(s, len, ' ');
 #endif
@@ -204,6 +407,17 @@ static inline const char *find_crlf(const char *s, size_t len) {
         /* Not a CRLF at this \r; skip and let scalar handle rest */
     }
     return NULL;
+#elif HAVE_NEON
+    /* Jump between CRs; a CR not followed by LF is skipped, matching
+     * scalar_find_crlf. */
+    const char *end = s + len;
+    while (s < end) {
+        const char *cr = neon_find2(s, (size_t)(end - s), '\r', '\r');
+        if (!cr) return NULL;
+        if (cr + 1 < end && cr[1] == '\n') return cr;
+        s = cr + 1;
+    }
+    return NULL;
 #else
     return scalar_find_crlf(s, len);
 #endif
@@ -212,6 +426,8 @@ static inline const char *find_crlf(const char *s, size_t len) {
 static inline const char *find_colon_or_cr(const char *s, size_t len) {
 #if HAVE_SSE42
     return simd_find_colon_or_cr(s, len);
+#elif HAVE_NEON
+    return neon_find2(s, len, ':', '\r');
 #else
     return scalar_find_colon_or_cr(s, len);
 #endif
@@ -373,14 +589,23 @@ int march_http_parse_request_simd(const char *buf, size_t len,
     ADVANCE(req->method_len + 1); /* skip method + space */
 
     /* Find end of path (next space) */
-    sp = find_space(p, REMAINING());
-    if (!sp) return 0; /* incomplete */
+    int path_checked = 0;
+#if HAVE_FUSED_SCAN
+    /* Find and validate in one pass: if the first byte the target may not
+     * contain is the SP, the target is valid as it stands. */
+    sp = fused_find_target_end(p, REMAINING());
+    path_checked = sp && *sp == ' ' && sp != p;
+#endif
+    if (!path_checked) {
+        sp = find_space(p, REMAINING());
+        if (!sp) return 0; /* incomplete */
+    }
 
     req->path     = p;
     req->path_len = (size_t)(sp - p);
     if (req->path_len == 0) return -1; /* empty path */
     /* RFC 9112 §3.2: no whitespace or control characters in the target. */
-    for (size_t i = 0; i < req->path_len; i++) {
+    for (size_t i = 0; !path_checked && i < req->path_len; i++) {
         unsigned char c = (unsigned char)req->path[i];
         if (c <= 0x20 || c == 0x7f) return -1;
     }
@@ -423,25 +648,45 @@ int march_http_parse_request_simd(const char *buf, size_t len,
         march_http_header_t *hdr = &req->headers[req->num_headers];
 
         /* Header name: up to ':' */
-        const char *colon = find_colon_or_cr(p, REMAINING());
-        if (!colon) return 0; /* incomplete */
-        if (*colon == '\r') return -1; /* no colon on this line */
-        if (colon == p) return -1; /* empty name */
+        const char *colon = NULL;
+        int name_checked = 0;
+#if HAVE_FUSED_SCAN
+        /* A name is all tchar, so if the first non-tchar is the colon the
+         * name is found and valid. */
+        colon = fused_find_non_tchar(p, REMAINING());
+        name_checked = colon && *colon == ':' && colon != p;
+#endif
+        if (!name_checked) {
+            colon = find_colon_or_cr(p, REMAINING());
+            if (!colon) return 0; /* incomplete */
+            if (*colon == '\r') return -1; /* no colon on this line */
+            if (colon == p) return -1; /* empty name */
+        }
 
         hdr->name     = p;
         hdr->name_len = (size_t)(colon - p);
         /* RFC 9112 §5.1: a name is 1*tchar, with no whitespace before the
          * colon.  This also refuses obsolete line folding (a line that
          * starts with whitespace, RFC 9112 §5.2). */
-        if (!march_http_name_ok(hdr->name, hdr->name_len)) return -1;
+        if (!name_checked && !march_http_name_ok(hdr->name, hdr->name_len)) return -1;
         ADVANCE(hdr->name_len + 1); /* skip name + ':' */
 
         /* Skip optional leading whitespace in value */
         while (REMAINING() > 0 && (*p == ' ' || *p == '\t')) ADVANCE(1);
 
         /* Header value: up to CRLF */
-        const char *crlf = find_crlf(p, REMAINING());
-        if (!crlf) return 0; /* incomplete */
+        const char *crlf = NULL;
+        int value_checked = 0;
+#if HAVE_FUSED_SCAN
+        /* CR is one of the bytes a value may not contain, so if the first
+         * such byte starts a CRLF, the value is found and valid. */
+        crlf = fused_find_value_end(p, REMAINING());
+        value_checked = crlf && *crlf == '\r' && end - crlf >= 2 && crlf[1] == '\n';
+#endif
+        if (!value_checked) {
+            crlf = find_crlf(p, REMAINING());
+            if (!crlf) return 0; /* incomplete */
+        }
 
         /* Trim trailing whitespace from value */
         const char *val_end = crlf;
@@ -452,7 +697,7 @@ int march_http_parse_request_simd(const char *buf, size_t len,
         hdr->value_len = (size_t)(val_end - p);
         /* RFC 9110 §5.5: no control characters (a bare CR or LF included)
          * in a value. */
-        if (!march_http_value_ok(hdr->value, hdr->value_len)) return -1;
+        if (!value_checked && !march_http_value_ok(hdr->value, hdr->value_len)) return -1;
         ADVANCE((size_t)(crlf - p) + 2); /* skip value + CRLF */
 
         req->num_headers++;

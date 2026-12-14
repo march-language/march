@@ -5,7 +5,9 @@
  *      test_http_simd.c ../runtime/march_http_parse_simd.c -o test_http_simd
  *   ./test_http_simd
  *
- * On ARM64 (no SSE4.2) drop -msse4.2; scalar fallback is used automatically.
+ * On ARM64 drop -msse4.2; the NEON path is used automatically.
+ * Also link test_http_simd_scalar.c (the parser with SIMD forced off),
+ * which the differential test compares against.
  */
 
 #include "march_http_parse_simd.h"
@@ -281,7 +283,7 @@ static void test_many_headers(void) {
 /* 17. SIMD availability report (informational, always passes) */
 static void test_simd_available(void) {
     int avail = march_http_simd_available();
-    printf("  [info] SSE4.2 SIMD fast path: %s\n",
+    printf("  [info] SIMD fast path (SSE4.2 / NEON): %s\n",
            avail ? "ENABLED" : "disabled (scalar fallback)");
     CHECK(1); /* always pass — just log */
 }
@@ -517,6 +519,171 @@ static void test_body_copy_content_length(void) {
 
 /* ── main ──────────────────────────────────────────────────────────────── */
 
+/* ── Differential test: SIMD scanners vs the scalar build ─────────────── */
+
+int scalar_http_parse_request(const char *buf, size_t len,
+                              march_http_request_t *req);
+int scalar_http_parse_pipelined(const char *buf, size_t len,
+                                march_http_request_t *reqs, int max_reqs,
+                                size_t *consumed);
+
+static uint64_t g_rng = 0x9E3779B97F4A7C15ull;
+static uint32_t rnd(void) {
+    g_rng ^= g_rng << 13; g_rng ^= g_rng >> 7; g_rng ^= g_rng << 17;
+    return (uint32_t)(g_rng >> 11);
+}
+
+/* Field offsets relative to buf, so two parses of the same buffer compare. */
+static int same_req(const char *buf, const march_http_request_t *a,
+                    const march_http_request_t *b) {
+#define OFF(p) ((p) ? (long)((p) - buf) : -1L)
+    if (OFF(a->method) != OFF(b->method) || a->method_len != b->method_len) return 0;
+    if (OFF(a->path) != OFF(b->path) || a->path_len != b->path_len) return 0;
+    if (a->minor_version != b->minor_version) return 0;
+    if (a->num_headers != b->num_headers || a->header_end != b->header_end) return 0;
+    if (a->content_length != b->content_length) return 0;
+    for (size_t i = 0; i < a->num_headers; i++) {
+        const march_http_header_t *x = &a->headers[i], *y = &b->headers[i];
+        if (OFF(x->name) != OFF(y->name) || x->name_len != y->name_len) return 0;
+        if (OFF(x->value) != OFF(y->value) || x->value_len != y->value_len) return 0;
+    }
+#undef OFF
+    return 1;
+}
+
+/* A run of n bytes from `filler`, with HTTP delimiters (and the odd lone
+ * CR or LF) sprinkled in at delim_pct percent, so that matches land at
+ * every position of a 16-byte chunk, in the tail, and across chunks. */
+static size_t put_run(char *p, size_t n, const char *filler, unsigned delim_pct) {
+    static const char delims[] = " :\r\n";
+    size_t fl = strlen(filler);
+    for (size_t i = 0; i < n; i++) {
+        if (delim_pct && rnd() % 100 < delim_pct) p[i] = delims[rnd() % 4];
+        else p[i] = filler[rnd() % fl];
+    }
+    return n;
+}
+
+#define TCHARS   "abcxyzABCXYZ0129-_.~!#$%&'*+^`|"
+#define PCHARS   "abcxyzABC/0129-_.~%=&;,?#@!"
+#define VCHARS   "abcxyzABC/0129-_.~%=&;,?#@!\t\x80\xff"
+
+/* Writes one request of at most ~4.5 KB into buf.  Most are valid (with
+ * a Host header, and sometimes a body); one in four has delimiters
+ * scattered through every field. */
+static size_t gen_request(char *buf) {
+    static const char *methods[] = { "GET", "POST", "DELETE", "OPTIONS", "x", "G3T", "" };
+    size_t n = 0;
+    unsigned pct = rnd() % 4 == 0 ? 1 + rnd() % 12 : 0;
+    n += (size_t)sprintf(buf + n, "%s /", methods[rnd() % 7]);
+    n += put_run(buf + n, rnd() % 70, PCHARS, pct);
+    char minor = rnd() % 8 ? '1' : '0';
+    n += (size_t)sprintf(buf + n, " HTTP/1.%c\r\n", minor);
+    int hdrs = (int)(rnd() % 20);
+    int host_at = rnd() % 10 ? (int)(rnd() % (unsigned)(hdrs + 1)) : -1;
+    size_t body = rnd() % 4 == 0 ? rnd() % 40 : 0;
+    for (int h = 0; h <= hdrs; h++) {
+        if (h == host_at) n += (size_t)sprintf(buf + n, "Host: example.com\r\n");
+        if (h == hdrs) break;
+        n += put_run(buf + n, 1 + rnd() % 24, TCHARS, pct / 2);
+        buf[n++] = ':';
+        for (size_t k = rnd() % 3; k > 0; k--) buf[n++] = rnd() % 2 ? ' ' : '\t';
+        n += put_run(buf + n, rnd() % 200, VCHARS, pct);
+        for (size_t k = rnd() % 2; k > 0; k--) buf[n++] = ' ';
+        buf[n++] = '\r'; buf[n++] = '\n';
+    }
+    if (body) n += (size_t)sprintf(buf + n, "Content-Length: %zu\r\n", body);
+    buf[n++] = '\r'; buf[n++] = '\n';
+    n += put_run(buf + n, body, VCHARS, 0);
+    return n;
+}
+
+static void test_simd_matches_scalar(void) {
+    enum { CAP = 16384, ROUNDS = 300000 };
+    static char storage[CAP + 64];
+    static char tmp[CAP];
+    long bad = 0, ok_full = 0, piped = 0;
+    for (int r = 0; r < ROUNDS; r++) {
+        size_t len = gen_request(tmp);
+        /* Sometimes append more requests to exercise pipelining. */
+        while (rnd() % 3 == 0 && len < 3000) len += gen_request(tmp + len);
+        /* Sometimes truncate, to hit the incomplete paths and short tails. */
+        if (rnd() % 3 == 0 && len > 0) len = rnd() % len;
+        /* Vary alignment so loads straddle cache lines and buffer ends. */
+        char *buf = storage + rnd() % 32;
+        memcpy(buf, tmp, len);
+
+        march_http_request_t a, b;
+        memset(&a, 0, sizeof a); memset(&b, 0, sizeof b);
+        int ra = march_http_parse_request_simd(buf, len, &a);
+        int rb = scalar_http_parse_request(buf, len, &b);
+        if (ra != rb || (ra > 0 && !same_req(buf, &a, &b))) {
+            if (bad++ < 5) fprintf(stderr, "  single-request mismatch, round %d (simd %d, scalar %d)\n", r, ra, rb);
+        }
+        if (ra > 0) ok_full++;
+
+        march_http_request_t pa[4], pb[4];
+        size_t ca = 0, cb = 0;
+        memset(pa, 0, sizeof pa); memset(pb, 0, sizeof pb);
+        int na = march_http_parse_pipelined(buf, len, pa, 4, &ca);
+        int nb = scalar_http_parse_pipelined(buf, len, pb, 4, &cb);
+        int same = na == nb && ca == cb;
+        for (int i = 0; same && i < na; i++)
+            same = same_req(buf, &pa[i], &pb[i]) && pa[i].body_len == pb[i].body_len;
+        if (na > 1) piped++;
+        if (!same && bad++ < 5)
+            fprintf(stderr, "  pipelined mismatch, round %d\n", r);
+    }
+    printf("  [info] differential: %d inputs, %ld parsed, %ld pipelined, %ld mismatches\n",
+           ROUNDS, ok_full, piped, bad);
+    CHECK(bad == 0);
+    /* The generator must reach the success paths, not just errors. */
+    CHECK(ok_full > ROUNDS / 4);
+    CHECK(piped > ROUNDS / 50);
+}
+
+/* Every byte value at every offset of a 40-byte path, header name and
+ * header value, so each byte is classified both inside a 16-byte SIMD
+ * chunk and in the scalar tail.  Each case is also cut short at every
+ * length, for the incomplete paths. */
+static void test_simd_byte_classes(void) {
+    long cases = 0, bad = 0;
+    char buf[256];
+    for (int field = 0; field < 3; field++) {
+        for (int pos = 0; pos < 40; pos++) {
+            for (int b = 0; b < 256; b++) {
+                char run[40];
+                memset(run, field == 1 ? 'n' : 'v', sizeof run);
+                run[pos] = (char)b;
+                static const char *pre[3] = {
+                    "GET /", "GET / HTTP/1.1\r\nHost: h\r\n",
+                    "GET / HTTP/1.1\r\nHost: h\r\nX: " };
+                static const char *post[3] = {
+                    " HTTP/1.1\r\nHost: h\r\n\r\n", ": v\r\n\r\n", "\r\n\r\n" };
+                int n = 0;
+                memcpy(buf + n, pre[field], strlen(pre[field]));   n += (int)strlen(pre[field]);
+                memcpy(buf + n, run, sizeof run);                  n += (int)sizeof run;
+                memcpy(buf + n, post[field], strlen(post[field])); n += (int)strlen(post[field]);
+                for (int cut = n; cut >= 0; cut -= (cut > n - 4 ? 1 : 7)) {
+                    march_http_request_t x, y;
+                    memset(&x, 0, sizeof x); memset(&y, 0, sizeof y);
+                    int rx = march_http_parse_request_simd(buf, (size_t)cut, &x);
+                    int ry = scalar_http_parse_request(buf, (size_t)cut, &y);
+                    cases++;
+                    if (rx != ry || (rx > 0 && !same_req(buf, &x, &y))) {
+                        if (bad++ < 5)
+                            fprintf(stderr, "  byte-class mismatch: field %d pos %d byte 0x%02x cut %d (simd %d, scalar %d)\n",
+                                    field, pos, b, cut, rx, ry);
+                    }
+                    if (cut == 0) break;
+                }
+            }
+        }
+    }
+    printf("  [info] byte classes: %ld cases, %ld mismatches\n", cases, bad);
+    CHECK(bad == 0);
+}
+
 int main(void) {
     printf("march_http_parse_simd tests\n");
     printf("============================\n");
@@ -538,6 +705,8 @@ int main(void) {
     test_header_whitespace();
     test_many_headers();
     test_simd_available();
+    test_simd_matches_scalar();
+    test_simd_byte_classes();
     test_pipelined_empty();
     test_header_limit();
     test_techempower_plaintext();
