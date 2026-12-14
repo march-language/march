@@ -360,11 +360,17 @@ let fmt_pred_ref : (expr -> string) ref =
    Returns the domains and `p`.  An unmarked codomain is a user's spelled-out
    long form and is printed as written: printed as the shorthand under an
    outer arrow (`Int -> ({x : a | true}) -> {Bool | _ == p(x)}`) it would
-   re-parse as a definer of two arguments. *)
-let definer_chain (t : ty) : (ty list * string) option =
-  let rec go doms t =
+   re-parse as a definer of two arguments.
+   A capability set on the definer binds to its innermost arrow
+   (Parser.attach_needs), so `k -> v -> Bool[p] needs c` is `k -> (v ->
+   Bool[p] needs c)`: the walk steps through that one [TyNeeds] and returns
+   the set, which prints after the shorthand and re-parses to the same tree. *)
+let definer_chain (t : ty) : (ty list * string * needs_elem list option) option =
+  let rec go ?needs doms t =
     match t with
-    | TyArrow (dom, cod) -> go (dom :: doms) cod
+    | TyNeeds ((TyArrow _ as a), es) when needs = None && doms <> [] -> go ~needs:es doms a
+    | TyArrow (dom, cod) when needs = None -> go (dom :: doms) cod
+    | TyArrow (dom, (TyRefine _ as cod)) -> go ?needs (dom :: doms) cod
     | TyRefine (TyCon ({ txt = "Bool"; _ }, []), m,
                 EApp (EVar { txt = "=="; _ }, [ EVar { txt = "_"; _ }; EApp (EVar p, args, _) ], _)) ->
       let doms = List.rev doms in
@@ -374,11 +380,25 @@ let definer_chain (t : ty) : (ty list * string) option =
       if doms <> [] && marked
          && List.length args = List.length doms
          && List.map binder doms = List.map arg args
-      then Some (doms, p.txt)
+      then Some (doms, p.txt, needs)
       else None
     | _ -> None
   in
   match t with TyArrow _ -> go [] t | _ -> None
+
+(* A capability set inside a type (`String -> String needs IO.FileRead("/srv/")`).
+   [Ast.show_needs] prints a scope's raw encoding (`IO.FileRead(/srv/)`),
+   which does not parse; a scope prints as the parser read it, the same way
+   [fmt_fn_needs] prints a function's own bound. *)
+let show_needs (es : needs_elem list) : string =
+  let elem = function
+    | NeedsVar n -> n.txt
+    | NeedsScope (path, scope) ->
+      March_ast.Cap_request.scoped_text ~quote:quote_string (path, scope)
+  in
+  match es with
+  | [ e ] -> elem e
+  | es -> "(" ^ String.concat ", " (List.map elem es) ^ ")"
 
 let rec right_needs (t : ty) : bool =
   match t with TyNeeds _ -> true | TyArrow (_, b) -> right_needs b | _ -> false
@@ -391,12 +411,13 @@ let rec fmt_ty = function
      shorthand back, which re-parses to the same tree, whereas the expanded
      form with `$x` cannot even be lexed. *)
   | TyArrow _ as t when definer_chain t <> None ->
-    let doms, p = Option.get (definer_chain t) in
+    let doms, p, needs = Option.get (definer_chain t) in
     let dom_s d = match d with
       | TyRefine (d, Some { txt; _ }, ELit (LitBool true, _))
         when String.length txt >= 2 && String.sub txt 0 2 = "$x" -> fmt_ty_atom d
       | d -> Printf.sprintf "(%s)" (fmt_ty d) in
-    Printf.sprintf "%s -> Bool[%s]" (String.concat " -> " (List.map dom_s doms)) p
+    Printf.sprintf "%s -> Bool[%s]%s" (String.concat " -> " (List.map dom_s doms)) p
+      (match needs with Some es -> " needs " ^ show_needs es | None -> "")
   | TyArrow (a, b)           -> Printf.sprintf "%s -> %s" (fmt_ty_atom a) (fmt_ty b)
   | TyTuple tys              -> Printf.sprintf "(%s)" (fmt_tys tys)
   | TyRecord flds            ->
@@ -457,6 +478,15 @@ let rec fmt_pat = function
   | PatOr (ps, _)               -> String.concat " | " (List.map fmt_pat ps)
 
 and fmt_pats ps = String.concat ", " (List.map fmt_pat ps)
+
+(* A `let` binds a [simple_pattern] (Parser): a name, `_`, a literal, a
+   record or a tuple.  Any other pattern was written in parentheses (`let
+   (Pair(a, b)) = p`) and keeps them; bare, it did not parse. *)
+let fmt_let_pat p =
+  match p with
+  | PatWild _ | PatVar _ | PatLit _ | PatRecord _ | PatTuple _ -> fmt_pat p
+  | _ -> "(" ^ fmt_pat p ^ ")"
+
 
 (* ------------------------------------------------------------------ *)
 (* Parameters                                                          *)
@@ -879,7 +909,7 @@ and emit_stmt ctx e =
       | Some t -> Printf.sprintf " : %s" (fmt_ty t)
     in
     (* `linear let x`, not `let linear x`, which does not parse. *)
-    let lhs = Printf.sprintf "%slet %s%s" (fmt_lin b.bind_lin) (fmt_pat b.bind_pat) ty in
+    let lhs = Printf.sprintf "%slet %s%s" (fmt_lin b.bind_lin) (fmt_let_pat b.bind_pat) ty in
     if is_stmt_form b.bind_expr then begin
       line ctx (lhs ^ " = do");
       indented ctx (fun () -> emit_body ctx b.bind_expr);
@@ -916,11 +946,11 @@ and emit_stmt ctx e =
     line ctx "end"
 
   | ELetQ (p, r, cont, _) ->
-    emit_bind_line ctx (Printf.sprintf "let? %s" (fmt_pat p)) r;
+    emit_bind_line ctx (Printf.sprintf "let? %s" (fmt_let_pat p)) r;
     emit_body ctx cont
 
   | ELetStar (p, r, cont, _) ->
-    emit_bind_line ctx (Printf.sprintf "let* %s" (fmt_pat p)) r;
+    emit_bind_line ctx (Printf.sprintf "let* %s" (fmt_let_pat p)) r;
     emit_body ctx cont
 
   | ESigil (name, content, _) when sigil_is_multiline content ->
@@ -1497,7 +1527,7 @@ and emit_decl ctx = function
 
   | DLet (_vis, b, _) ->
     let ty  = match b.bind_ty with None -> "" | Some t -> Printf.sprintf " : %s" (fmt_ty t) in
-    let lhs = Printf.sprintf "let %s%s%s" (fmt_lin b.bind_lin) (fmt_pat b.bind_pat) ty in
+    let lhs = Printf.sprintf "let %s%s%s" (fmt_lin b.bind_lin) (fmt_let_pat b.bind_pat) ty in
     if should_break (ctx.indent + 1) b.bind_expr then begin
       line ctx (lhs ^ " =");
       indented ctx (fun () -> emit_stmt ctx b.bind_expr)
@@ -1866,22 +1896,24 @@ and emit_decl ctx = function
 
   | DApp (app, _) ->
     line ctx (Printf.sprintf "app %s do" app.app_name.txt);
+    (* The grammar reads the hooks BEFORE the body (Parser app_decl):
+       printed after it, they did not parse. *)
     indented ctx (fun () ->
-      emit_body ctx app.app_body;
       (match app.app_on_start with
        | None -> ()
        | Some e ->
-         nl ctx;
          line ctx "on_start do";
          indented ctx (fun () -> emit_body ctx e);
-         line ctx "end");
+         line ctx "end";
+         nl ctx);
       (match app.app_on_stop with
        | None -> ()
        | Some e ->
-         nl ctx;
          line ctx "on_stop do";
          indented ctx (fun () -> emit_body ctx e);
-         line ctx "end")
+         line ctx "end";
+         nl ctx);
+      emit_body ctx app.app_body
     );
     line ctx "end"
 

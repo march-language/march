@@ -287,6 +287,12 @@ git log is authoritative for exact commits.
 - **`@[remote]` on an actor that also has an `@invariant` is kept.** Written after
   `@invariant(...)`, the `@[remote]` attribute was dropped by the parser, so the actor got no
   remote dispatch.
+- **`march fmt` formats four more shapes it used to refuse.** Its output did not parse for a
+  two-argument `Bool[p]` callback with a `needs` set (`pred : k -> v -> Bool[p] needs c`, in
+  `stdlib/map.march`), a scoped capability inside a type (`needs IO.FileRead("/srv/")` lost its
+  quotes), an `app` with `on_start`/`on_stop` (printed after the body), and a constructor
+  pattern in `let` (`let (Pair(a, b)) = p` lost its parentheses). It now formats every
+  `.march` file in the repository that parses.
 - **`march fmt` keeps everything in an actor declaration.** It printed only `state`, `init`,
   handlers and `on_stop`, so it refused (or, before the round-trip check, silently deleted) a
   `supervise` block, `mailbox N policy`, `@invariant`, `@compat`, `@[remote]` and

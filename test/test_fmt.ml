@@ -820,6 +820,9 @@ end
 fn long(a : Assoc(k, v), pred : ({x : k | true}) -> ({y : v | true}) -> {Bool | _ == r(x, y)}) : Int do
   0
 end
+fn keep_needs(a : Assoc(k, v), pred : k -> v -> Bool[s] needs c) : Assoc(k[s], v[s]) needs c do
+  a
+end
 end|} in
   check_parses "two-argument shorthand" src;
   check_idempotent "two-argument shorthand" src;
@@ -830,6 +833,9 @@ end|} in
   Alcotest.(check bool) "chain printed as shorthand" true (has "pred : k -> v -> Bool[p]");
   Alcotest.(check bool) "named domain keeps its binder" true (has "({ x : Int | x > 0 }) -> v -> Bool[q]");
   Alcotest.(check bool) "long form stays long" true (has "_ == r(x, y)");
+  (* `needs c` binds to the innermost arrow (Parser.attach_needs), which
+     used to hide the chain from the printer (stdlib/map.march). *)
+  Alcotest.(check bool) "chain with a needs set" true (has "pred : k -> v -> Bool[s] needs c");
   Alcotest.(check bool) "no synthetic binder leaks" false (has "$x")
 
 (* Author-written conjunct messages on a refinement (`p else "msg"`,
@@ -1018,6 +1024,14 @@ let sweep_shapes = [
   "nested as pattern",       in_fn "    match x do\n      (1 as a) as b -> a + b\n      _ -> 0\n    end";
   "interface requires",
   "mod X do\n  interface Greet(a) requires Speak(a) do\n    fn greet : a -> String\n  end\nend\n";
+  (* specs/todos/2026-12-05-formatter-remaining-round-trip-refusals.md: three
+     shapes whose output did not parse. *)
+  "scoped capability inside a type",
+  "mod X do\n  fn mk() : (String -> String needs IO.FileRead(\"/srv/\")) needs IO.FileRead(\"/srv/\") do\n    fn p -> p\n  end\nend\n";
+  "app hooks before the body",
+  "mod X do\n  app A do\n    on_start do\n      42\n    end\n\n    on_stop do\n      0\n    end\n\n    Supervisor.spec(:one_for_one, [])\n  end\nend\n";
+  "constructor pattern in let",
+  in_fn "    let (Pair(a, b)) = x\n    let? (Box(c)) = y\n    a + b + c";
 ]
 
 (** Every [actor_def] field, one actor each (specs/progress/2026-11-07-formatter-actor-decl-round-trip.md,
