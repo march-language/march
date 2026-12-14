@@ -1233,6 +1233,7 @@ void   *march_json_quote_string(void *s);
  * *msg the message (a String the caller owns). */
 void   *march_call_catching(void *(*fn)(void *, void *), void *clo, void *arg,
                             void **msg);
+void   *march_json_encode_value(void *v);
 void   *march_string_pad_left(void *s, int64_t width, void *fill);
 void   *march_string_pad_right(void *s, int64_t width, void *fill);
 int64_t march_string_grapheme_count(void *s);

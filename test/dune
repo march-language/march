@@ -17094,3 +17094,25 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/h_render_stress.expected native_h_render_stress.out)))
+
+; json_encode_value: Json.to_string's one-pass C walk.  .expected was
+; written by the March encoder the walk replaced (list of pieces, reversed
+; and joined), so this pins the two byte-for-byte: every scalar, every
+; control byte, escapes on both sides of a 16-byte SIMD chunk boundary,
+; non-ASCII text, and 3000-deep nesting.
+(rule
+ (targets json_encode_value json_encode_value.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/json_encode_value.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o json_encode_value
+        native/json_encode_value.march)
+   (with-stdout-to json_encode_value.out
+        (system "./json_encode_value")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/json_encode_value.expected json_encode_value.out)))
