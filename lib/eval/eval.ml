@@ -1463,6 +1463,9 @@ let register_type_ctors ?(decl_file = "") (name_txt : string) (variants : varian
          Hashtbl.replace ambiguous_ctor_tags v.var_name.txt ()
        | _ -> ());
       Hashtbl.replace ctor_type_tbl v.var_name.txt name_txt;
+      if not (List.mem (name_txt, List.length v.var_args)
+                (Hashtbl.find_all ctor_arity_tbl v.var_name.txt)) then
+        Hashtbl.add ctor_arity_tbl v.var_name.txt (name_txt, List.length v.var_args);
       Hashtbl.replace variant_ctor_names v.var_name.txt ();
       if is_colliding_type_name name_txt then begin
         let module_prefix = current_doc_prefix () in
@@ -2110,6 +2113,28 @@ let lookup name env =
        of load order — a closure captured in Alpha can call Beta.value even if
        Beta was evaluated after Alpha. *)
     if String.contains name '.' then
+      (* `Cst.make` written (or qualified by the desugarer) inside module
+         `Cst` while `Cst` is still being initialised: a module-level `let`
+         that calls a sibling.  The module's qualified names are registered
+         only when its body finishes, but the sibling is already bound bare
+         in [env].  Tried last, after every registry lookup. *)
+      let own_module_lookup () =
+        let path = List.rev !module_stack in
+        let rec suffixes = function [] -> [] | _ :: tl as l -> l :: suffixes tl in
+        let hit =
+          List.find_map (fun parts ->
+              let pre = String.concat "." parts ^ "." in
+              let pl = String.length pre in
+              if String.length name > pl && String.sub name 0 pl = pre then
+                let rest = String.sub name pl (String.length name - pl) in
+                if String.contains rest '.' then None else assoc_str rest env
+              else None)
+            (suffixes path)
+        in
+        match hit with
+        | Some v -> v
+        | None -> eval_error "unbound variable: %s" name
+      in
       (match Hashtbl.find_opt module_registry name with
        | Some v -> v
        | None ->
@@ -2126,7 +2151,7 @@ let lookup name env =
                when the impl was evaluated. *)
             let rec strip_lookup nm =
               match String.index_opt nm '.' with
-              | None -> eval_error "unbound variable: %s" name
+              | None -> own_module_lookup ()
               | Some i ->
                 let shorter = String.sub nm (i+1) (String.length nm - i - 1) in
                 match Hashtbl.find_opt module_registry shorter with
@@ -3254,6 +3279,7 @@ let reset_scheduler_state () : unit =
   Hashtbl.reset ctor_type_tbl;
   Hashtbl.reset ctor_qualified_type_tbl;
   Hashtbl.reset ambiguous_ctor_tags;
+  Hashtbl.reset ctor_arity_tbl;
   Hashtbl.reset bare_slot_exact;
   Hashtbl.reset type_collision_set;
   Hashtbl.reset colliding_ctor_type_by_module;
@@ -5053,6 +5079,7 @@ let eval_module_env ?launch (m : module_) : env =
   Hashtbl.reset ctor_type_tbl;
   Hashtbl.reset ctor_qualified_type_tbl;
   Hashtbl.reset ambiguous_ctor_tags;
+  Hashtbl.reset ctor_arity_tbl;
   Hashtbl.reset bare_slot_exact;
   List.iter (fun (ctor, ty) -> Hashtbl.replace ctor_type_tbl ctor ty)
     [ "Ok", "Result"; "Err", "Result"

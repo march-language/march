@@ -251,6 +251,46 @@ describe "BigInt" do
       assert BigInt.is_zero(BigInt.mod_(a, b))
     end
 
+    -- Multi-limb divisors (|b| >= 10000, two or more base-10000 limbs):
+    -- before 2026-12-13 any of these panicked "multi-limb divisor not yet
+    -- supported".  Expected values computed with Python's integers.
+    test "div and mod by a two-limb divisor" do
+      let a = BigInt.from_int(123456789012)
+      assert (BigInt.to_string(BigInt.div(a, BigInt.from_int(10000))) == "12345678")
+      assert (BigInt.to_string(BigInt.mod_(a, BigInt.from_int(10000))) == "9012")
+      assert (BigInt.to_string(BigInt.div(a, BigInt.from_int(123456))) == "1000006")
+      assert (BigInt.to_string(BigInt.mod_(a, BigInt.from_int(123456))) == "48276")
+    end
+
+    test "div and mod by a multi-limb divisor keep the truncation signs" do
+      let a = BigInt.from_int(0 - 123456789012)
+      let b = BigInt.from_int(123456)
+      assert (BigInt.to_string(BigInt.div(a, b)) == "-1000006")
+      assert (BigInt.to_string(BigInt.mod_(a, b)) == "-48276")
+      assert (BigInt.to_string(BigInt.div(BigInt.from_int(123456789012), BigInt.from_int(0 - 123456))) == "-1000006")
+      assert (BigInt.to_string(BigInt.mod_(BigInt.from_int(123456789012), BigInt.from_int(0 - 123456))) == "48276")
+    end
+
+    test "div by a larger multi-limb divisor is zero, mod is the dividend" do
+      let a = BigInt.from_int(99999999)
+      let b = BigInt.from_int(100000000)
+      assert BigInt.is_zero(BigInt.div(a, b))
+      assert (BigInt.to_string(BigInt.mod_(a, b)) == "99999999")
+      assert (BigInt.to_string(BigInt.div(b, b)) == "1")
+      assert BigInt.is_zero(BigInt.mod_(b, b))
+    end
+
+    test "div and mod: big by big satisfy a == q * b + r with |r| < |b|" do
+      let b = BigInt.mul(BigInt.from_int(123456789), BigInt.from_int(987654321))
+      let a = BigInt.add(BigInt.mul(BigInt.mul(b, b), BigInt.from_int(31337)), BigInt.from_int(4242))
+      let q = BigInt.div(a, b)
+      let r = BigInt.mod_(a, b)
+      assert (BigInt.to_string(BigInt.add(BigInt.mul(q, b), r)) == BigInt.to_string(a))
+      assert BigInt.lt(r, b)
+      assert (BigInt.to_string(r) == "4242")
+      assert (BigInt.to_string(q) == BigInt.to_string(BigInt.mul(b, BigInt.from_int(31337))))
+    end
+
   end
 
   describe "absolute value" do

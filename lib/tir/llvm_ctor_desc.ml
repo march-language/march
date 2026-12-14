@@ -245,16 +245,66 @@ and declared_record_id ctx (fs : (string * Tir.ty) list) : int option =
     |> List.map (fun (n, t) -> (n, norm t))
   in
   let want = key fs in
-  Hashtbl.fold (fun tname id acc ->
-      match acc with
-      | Some _ -> acc
-      | None ->
-        (match List.find_opt (function
-             | Tir.TDRecord (n, _) -> n = tname
-             | _ -> false) ctx.Llvm_ctx.type_defs with
-         | Some (Tir.TDRecord (_, fields)) when key fields = want -> Some id
-         | _ -> None))
-    ctx.Llvm_ctx.ctor_desc_ids None
+  let record_fields tname =
+    List.find_map (function
+        | Tir.TDRecord (n, fields) when n = tname -> Some fields
+        | _ -> None) ctx.Llvm_ctx.type_defs
+  in
+  let exact =
+    Hashtbl.fold (fun tname id acc ->
+        match acc with
+        | Some _ -> acc
+        | None ->
+          (match record_fields tname with
+           | Some fields when key fields = want -> Some id
+           | _ -> None))
+      ctx.Llvm_ctx.ctor_desc_ids None
+  in
+  match exact with
+  | Some _ -> exact
+  | None ->
+    (* A RECURSIVE record reaches a call site unrolled: lowering spells
+       `type Node = { v : Float, kids : List(Node) }` as
+       `{kids: List({kids: List(_), v: Float}), v: Float}`, the inner record
+       written out and the recursion cut by a type variable.  The exact key
+       misses it, and the structural row it fell back to printed the inner
+       record as `#<tag:0>`.  Match it instead: a nested record matches a
+       declared record name whose fields match it, and a type variable (the
+       cut) matches anything.  [seen] makes the walk finite on the declared
+       side.  Taken only when exactly one declared record matches, so a
+       wildcard never picks between two candidates. *)
+    let rec matches seen (d : Tir.ty) (w : Tir.ty) : bool =
+      match d, w with
+      | _, Tir.TVar _ -> true
+      | Tir.TCon (n, []), Tir.TRecord ws ->
+        (match record_fields n with
+         | Some dfs ->
+           List.mem n seen
+           || fields_match (n :: seen) (key dfs) (key ws)
+         | None -> false)
+      | Tir.TCon (a, xs), Tir.TCon (b, ys) ->
+        a = b && List.length xs = List.length ys
+        && List.for_all2 (matches seen) xs ys
+      | Tir.TTuple xs, Tir.TTuple ys ->
+        List.length xs = List.length ys && List.for_all2 (matches seen) xs ys
+      | Tir.TRecord xs, Tir.TRecord ys -> fields_match seen (key xs) (key ys)
+      | Tir.TFn (ps, r), Tir.TFn (qs, r') ->
+        List.length ps = List.length qs
+        && List.for_all2 (matches seen) ps qs && matches seen r r'
+      | Tir.TPtr a, Tir.TPtr b -> matches seen a b
+      | _ -> d = w
+    and fields_match seen dfs wfs =
+      List.length dfs = List.length wfs
+      && List.for_all2 (fun (dn, dt) (wn, wt) -> dn = wn && matches seen dt wt) dfs wfs
+    in
+    let hits =
+      Hashtbl.fold (fun tname id acc ->
+          match record_fields tname with
+          | Some fields when fields_match [ tname ] (key fields) want -> id :: acc
+          | _ -> acc)
+        ctx.Llvm_ctx.ctor_desc_ids []
+    in
+    (match hits with [ id ] -> Some id | _ -> None)
 
 (* A record literal whose shape matches no declared record (`{ a: 1, b: "x" }`
    with no `type R = { ... }`): describe the structural type itself.  The

@@ -1,7 +1,8 @@
 -- WorkDispatch: capacity-aware RPC routing (P4 L6).
 --
 -- Routes function calls to the cluster node with the most spare capacity
--- using the power-of-two-choices algorithm. Falls back to local execution
+-- (`pick_dispatch_target`, or power-of-two-choices over RNG-sampled
+-- indices with `pick_two`). Falls back to local execution
 -- when no peer is healthier by DISPATCH_THRESHOLD_MILLI (200 millis = 20%
 -- of a core) or when all load readings are stale.
 --
@@ -18,11 +19,11 @@ mod WorkDispatch do
 
   doc """
   Pick a dispatch target from [members]: keep the fresh loads (sampled at
-  most 10 s before [now_ms]), then return whichever of the FIRST and LAST
-  fresh entries scores higher under [scorer] (the first on a tie). Returns
-  `None` when fewer than 2 loads are fresh. The choice is deterministic: for
-  power-of-two-choices, pass a shuffled or randomly sampled [members] list
-  (the transport owns the RNG), or use `pick_two`.
+  most 10 s before [now_ms]) and return the one that scores highest under
+  [scorer] (the earliest on a tie). Returns `None` when fewer than 2 loads
+  are fresh. The choice is deterministic, so every caller with the same list
+  picks the same node; for power-of-two-choices, sample two indices from an
+  RNG and use `pick_two`.
   """
   fn pick_dispatch_target(
     members : List(NodeLoad),
@@ -31,26 +32,41 @@ mod WorkDispatch do
   ) : Option(NodeLoad) needs c do
     let fresh = List.filter(members, fn nl ->
       now_ms - nl.sampled_at <= load_stale_ms())
-    let n = List.length(fresh)
-    if n < 2 do
-      None
-    else
-      -- Pick two distinct indices without replacement using list indexing.
-      -- We use the first and last elements of the fresh list as a deterministic
-      -- "random" choice; real usage should pass a shuffled or randomly-sampled
-      -- slice (the transport layer owns the RNG).
-      let a = List.head(fresh)
-      let b = List.last(fresh)
-      if scorer(a) >= scorer(b) do Some(a) else Some(b) end
+    match fresh do
+      Cons(first, Cons(_, _)) -> Some(best_of(fresh, first, scorer(first), scorer))
+      _ -> None
     end
+  end
+
+  -- The highest-scoring entry of [xs], starting from [best] (score [best_score]);
+  -- a later entry wins only with a strictly higher score.
+  pfn best_of(
+    xs : List(NodeLoad),
+    best : NodeLoad,
+    best_score : Int,
+    scorer : NodeLoad -> Int needs c
+  ) : NodeLoad needs c do
+    match xs do
+      Nil -> best
+      Cons(x, rest) ->
+        let s = scorer(x)
+        if s > best_score do best_of(rest, x, s, scorer)
+        else best_of(rest, best, best_score, scorer) end
+    end
+  end
+
+  -- [idx] reduced into [0, n) for n > 0; a negative index wraps from the end.
+  pfn wrap_index(idx : Int, n : Int) : Int do
+    let r = idx - (idx / n) * n
+    if r < 0 do r + n else r end
   end
 
   doc """
   Like `pick_dispatch_target`, but compares the fresh loads at indices
-  [idx_a] and [idx_b] (taken modulo the number of fresh loads), for a caller
-  that has already sampled indices from an RNG. The two indices may name the
-  same entry. Returns `None` when fewer than 2 loads are fresh, or when an
-  index is negative (the remainder stays negative).
+  [idx_a] and [idx_b] (taken modulo the number of fresh loads; a negative
+  index counts from the end), for a caller that has already sampled indices
+  from an RNG. The two indices may name the same entry. Returns `None` when
+  fewer than 2 loads are fresh.
   """
   fn pick_two(
     members : List(NodeLoad),
@@ -65,8 +81,8 @@ mod WorkDispatch do
     if n < 2 do
       None
     else
-      let safe_a = idx_a - (idx_a / n) * n
-      let safe_b = idx_b - (idx_b / n) * n
+      let safe_a = wrap_index(idx_a, n)
+      let safe_b = wrap_index(idx_b, n)
       match List.nth_opt(fresh, safe_a) do
         None -> None
         Some(a) ->
@@ -138,7 +154,9 @@ mod WorkDispatch do
   in [ring] through `fd_for(owner_id)`, so the same key keeps hitting the same
   node. Falls back to load-aware `dispatch` (with the same [now_ms]) when the
   ring is empty, the owner has no connection, or the call fails with
-  `NoConnection` or `DeadlineExceeded`; any other result is returned as is.
+  `NoConnection`. A `DeadlineExceeded` runs [invoke_local] instead: the
+  timeout is spent, and [now_ms] is too old to give a second remote call a
+  fair deadline. Any other result is returned as is.
   Internal to the standard library, as `dispatch` is (a raw descriptor from [fd_for]).
   """
   @[stdlib_internal]
@@ -171,9 +189,7 @@ mod WorkDispatch do
               Err(NoConnection)     ->
                 dispatch(peers, now_ms, fn_ref, args, local_pid, timeout_ms,
                          local_spare, fn nl -> fd_for(nl.node_id), invoke_local)
-              Err(DeadlineExceeded) ->
-                dispatch(peers, now_ms, fn_ref, args, local_pid, timeout_ms,
-                         local_spare, fn nl -> fd_for(nl.node_id), invoke_local)
+              Err(DeadlineExceeded) -> invoke_local()
               other -> other
             end
         end

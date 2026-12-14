@@ -67,6 +67,50 @@ describe "from_rows" do
     end
   end
 
+  -- Later rows used to be matched by position, so a row with its fields in
+  -- another order landed in the wrong columns.
+  test "from_rows matches later rows by field name" do
+    let rows = [
+      Row([("a", IntVal(1)), ("b", IntVal(10))]),
+      Row([("b", IntVal(20)), ("a", IntVal(2))])
+    ]
+    match DataFrame.from_rows(rows) do
+    Err(_) -> assert false
+    Ok(df) -> do
+      assert (DataFrame.get_int_col(df, "a") == Ok([1, 2]))
+      assert (DataFrame.get_int_col(df, "b") == Ok([10, 20]))
+      end
+    end
+  end
+
+  test "from_rows errors on a row without a column's name" do
+    let rows = [
+      Row([("a", IntVal(1)), ("b", IntVal(10))]),
+      Row([("a", IntVal(2)), ("c", IntVal(20))])
+    ]
+    match DataFrame.from_rows(rows) do
+    Err(e) -> assert (String.contains(e, "'b'"))
+    Ok(_)  -> assert false
+    end
+  end
+
+  test "from_rows_widen matches later rows by field name" do
+    let rows = [
+      Row([("a", IntVal(1)), ("b", StrVal("x"))]),
+      Row([("b", StrVal("y")), ("a", FloatVal(2.5))])
+    ]
+    match DataFrame.from_rows_widen(rows) do
+    Err(_) -> assert false
+    Ok(df) -> do
+      assert (DataFrame.get_float_col(df, "a") == Ok([1.0, 2.5]))
+      match DataFrame.col_value_at_by_name(df, "b", 1) do
+      StrVal(v) -> assert (v == "y")
+      _ -> assert false
+      end
+      end
+    end
+  end
+
   test "from_rows errors on type mismatch" do
     let rows = [
       Row([("x", IntVal(1))]),
@@ -371,6 +415,16 @@ describe "from_json_string" do
     match DataFrame.from_json_string("[]") do
     Err(_) -> assert false
     Ok(df) -> assert (DataFrame.row_count(df) == 0)
+    end
+  end
+
+  test "later objects are matched by key" do
+    match DataFrame.from_json_string("[{\"a\":1,\"b\":2},{\"b\":20,\"a\":10}]") do
+    Err(_) -> assert false
+    Ok(df) -> do
+      assert (DataFrame.get_int_col(df, "a") == Ok([1, 10]))
+      assert (DataFrame.get_int_col(df, "b") == Ok([2, 20]))
+      end
     end
   end
 
@@ -865,6 +919,42 @@ describe "window Lag and Lead" do
       end
       end
     end
+  end
+end
+
+describe "window Lag and Lead with a negative n" do
+  -- A negative n used to panic in List.nth; it now shifts the other way.
+  test "Lag n=-1 is Lead n=1" do
+    let df = DataFrame.make_df([IntCol("x", native_int_arr_from_list([10, 20, 30]))])
+    match DataFrame.window(df, Lag("x", 0 - 1, IntVal(0)), "v") do
+    Err(_) -> assert false
+    Ok(df2) -> assert (DataFrame.get_int_col(df2, "v") == Ok([20, 30, 0]))
+    end
+  end
+
+  test "Lead n=-2 is Lag n=2" do
+    let df = DataFrame.make_df([IntCol("x", native_int_arr_from_list([10, 20, 30]))])
+    match DataFrame.window(df, Lead("x", 0 - 2, IntVal(0)), "v") do
+    Err(_) -> assert false
+    Ok(df2) -> assert (DataFrame.get_int_col(df2, "v") == Ok([0, 0, 10]))
+    end
+  end
+end
+
+describe "compare_values on mixed kinds" do
+  -- A mixed pair used to compare 1 both ways.
+  test "mixed pairs have opposite signs" do
+    let vs = [NullVal, BoolVal(true), IntVal(1), FloatVal(0.5), StrVal("x")]
+    List.each(vs, fn a ->
+      List.each(vs, fn b ->
+        assert (DataFrame.compare_values(a, b) == 0 - DataFrame.compare_values(b, a))))
+  end
+
+  test "kinds order Null < Bool < number < String" do
+    assert (DataFrame.compare_values(BoolVal(true), IntVal(0)) == 0 - 1)
+    assert (DataFrame.compare_values(IntVal(99), StrVal("a")) == 0 - 1)
+    assert (DataFrame.compare_values(StrVal("a"), FloatVal(1.0)) == 1)
+    assert (DataFrame.compare_values(NullVal, BoolVal(false)) == 0 - 1)
   end
 end
 

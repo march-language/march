@@ -194,8 +194,12 @@ let check_let_annotation ?ext ~root errctx defs (ctx : rctx) (path : (A.expr * b
    carrying the domain's refinement — [check_call] is reused unchanged, with
    [Callback_domain] selecting the wording.
 
-   Scope: the passed callable must have exactly ONE parameter (a tupled or
-   curried domain has no single [rparam] to state the goal against); anything
+   Scope: a callable of ONE parameter, or (since 2026-12-13) a NAMED callable
+   of several (a top-level or local `fn`, a `let`-bound lambda) passed where
+   a curried arrow chain of at least that many domains is expected: one
+   symbolic argument per position (`$cb_x`, `$cb_x2`, …).  An INLINE lambda
+   of several parameters is not: its annotated accumulator is the fold rule's
+   ([annotated_acc_of]).  Anything
    else is neither obliged nor assumed, which is what [pass_site_obligation]
    returning [None] means to BOTH its consumers — the check below, and
    [name_escapes] through [visit_local_fn]'s [pass_checked] — so a pass site
@@ -225,6 +229,9 @@ let callable_sig_of_actual (ctx : rctx) defs (cb : cbenv) (a : A.expr) : (string
   | _ -> None
 
 let fresh_cb_arg = "$cb_x"
+
+(* The symbolic argument at position [k] of a multi-parameter callable. *)
+let fresh_cb_arg_n (k : int) : string = if k = 0 then fresh_cb_arg else fresh_cb_arg ^ string_of_int (k + 1)
 
 (* The abstract refinements a call's callee declares (design 2026-09-20 §1),
    memoised per definition key for the module.  [] for anything that is not
@@ -393,6 +400,60 @@ let receiver_type_of (a : A.expr) : string option =
                 | None -> n)
         | _ -> None))
 
+(* The refined payload type of a session channel's current step, as a
+   surface type: [`Send] for a channel at a send (`Client -> Server :
+   {Int | _ > 0}`, seen by the client), [`Recv] at a receive.  Read from the
+   type the typechecker recorded for [ch]; its projection keeps the payload's
+   refinement ([TRefine]).  [None] when no type was recorded, the channel is
+   at another step, or the payload is unrefined or has a base this cannot
+   spell back as a surface type. *)
+let chan_payload_ty (dir : [ `Send | `Recv ]) (ch : A.expr) (sp : A.span) : A.ty option =
+  let module T = March_typecheck.Typecheck in
+  let nm txt = { A.txt; span = sp } in
+  let rec aty (t : T.ty) : A.ty option =
+    match t with
+    | T.TVar { contents = T.Link t } -> aty t
+    | T.TCon (n, args) ->
+      let args' = List.filter_map aty args in
+      if List.length args' = List.length args then Some (A.TyCon (nm n, args')) else None
+    | T.TRefine (base, b, pred) ->
+      Option.map (fun base -> A.TyRefine (base, (if b = "_" then None else Some (nm b)), pred)) (aty base)
+    | _ -> None
+  in
+  match !call_type_map with
+  | None -> None
+  | Some tm ->
+    (match Hashtbl.find_opt tm (T.span_of_expr ch) with
+     | None -> None
+     | Some t ->
+       let chan = match T.repr t with T.TLin (_, t) -> T.repr t | t -> t in
+       (match chan with
+        | T.TChan r ->
+          (match dir, T.unfold_srec !r with
+           | `Send, (T.SSend ((T.TRefine _ as payload), _) | T.SMSend (_, (T.TRefine _ as payload), _))
+           | `Recv, (T.SRecv ((T.TRefine _ as payload), _) | T.SMRecv (_, (T.TRefine _ as payload), _)) ->
+             aty payload
+           | _ -> None)
+        | _ -> None))
+
+(* The signature a `Chan.send(ch, v)` (or `MPST.send(ep, Role, v)`) is
+   checked against when the channel's current step declares a refined
+   payload: a call whose LAST parameter is that payload type, so [check_call]
+   obliges [v] exactly as it obliges a function argument (the session twin of
+   an actor message's refined parameter, obliged where the message is
+   built).  [arity] is the call's argument count. *)
+let chan_send_sig ~(callee : string) ~(arity : int) (ch : A.expr) (sp : A.span) : fn_sig option =
+  match chan_payload_ty `Send ch sp with
+  | None -> None
+  | Some pty ->
+    let nm txt = { A.txt; span = sp } in
+    let p name ty = { A.param_name = nm name; param_ty = ty; param_lin = A.Unrestricted } in
+    let lead = List.init (arity - 1) (fun k -> p (Printf.sprintf "$arg%d" k) None) in
+    let fd = Refine_scope.local_fn_def (nm callee)
+        (lead @ [ p "$payload" (Some pty) ]) None (A.ETuple ([], sp)) sp in
+    let sg = Refine_scope.sig_of_fn fd in
+    if sg.refined = [] then None else Some sg
+
 (* An unresolved call whose bare name is an `impl` method: pick the impl for
    the first argument's type and check its contract; when that cannot be
    decided (no type recorded, a type variable, no or several impls for it)
@@ -509,29 +570,72 @@ let handler_resolution (e : A.expr) (c : string)
             !handler_sigs [] in
         if cands = [] then `None else `Unresolved cands
 
-(* The scope entry for the symbolic argument, when passing a callable with
+(* The scope entries for the symbolic arguments (one per parameter of the
+   callable, 2026-12-13; before, a callable of two or more parameters was
+   obliged nowhere), when passing a callable with
    signature [gsg] as argument [i] of a callee with signature [callee_sg] is a
    pass site this check covers; [None] otherwise.  A refined expected domain
    is used as written; an unrefined one becomes `{base | true}` over the
    CALLABLE's own parameter base (the domain may be spelled as a type
    variable, as `List.map`'s is, and still promises nothing). *)
-let pass_site_obligation (callee_sg : fn_sig) (i : int) (gsg : fn_sig) ~(span : A.span)
-  : (string * A.expr * string option) option =
-  if List.length gsg.param_names <> 1 then None
+let pass_site_obligation ?(inline_lambda = false) ?(dom_fact = fun (_ : int) -> None)
+    (callee_sg : fn_sig) (i : int) (gsg : fn_sig) ~(span : A.span)
+  : (string * (string * A.expr * string option) option) list option =
+  let n = List.length gsg.param_names in
+  let true_over base = A.TyRefine (base, None, A.ELit (A.LitBool true, span)) in
+  (* The first [n] domains of the expected arrow chain (`a -> b -> c` is a
+     two-parameter callable's type); [None] when the chain is shorter. *)
+  let rec doms k (t : A.ty) acc =
+    if k = 0 then Some (List.rev acc)
+    else match t with A.TyArrow (d, c) -> doms (k - 1) c (d :: acc) | _ -> None
+  in
+  (* An INLINE lambda of two or more parameters is not obliged here: its
+     annotated accumulator is an invariant, checked by the fold rule
+     ([annotated_acc_of]), and its element parameter's annotation is inert. *)
+  if n < 1 || (inline_lambda && n > 1) then None
   else
     match List.nth_opt callee_sg.param_tys i with
-    | Some (Some (A.TyArrow (dom, _))) ->
-      let true_over base = A.TyRefine (base, None, A.ELit (A.LitBool true, span)) in
-      let dom_ref =
-        match dom with
-        | A.TyRefine _ -> dom
-        | _ ->
-          (match List.nth_opt gsg.param_tys 0 with
-           | Some (Some (A.TyRefine (base, _, _))) -> true_over base
-           | Some (Some base) -> true_over base
-           | _ -> dom)
-      in
-      refined_scope_ty (Some dom_ref)
+    | Some (Some (A.TyArrow _ as t)) ->
+      (match doms n t [] with
+       | None -> None
+       | Some ds ->
+         let own k = Option.join (List.nth_opt gsg.param_tys k) in
+         let entries =
+           List.mapi
+             (fun k dom ->
+               let dom_ref =
+                 match dom with
+                 | A.TyRefine _ -> dom
+                 | _ ->
+                   (match own k with
+                    | Some (A.TyRefine (base, _, _)) -> true_over base
+                    | Some base -> true_over base
+                    | None -> dom)
+               in
+               (* [dom_fact k]: what every value the callee can hand an
+                  unrefined (type-variable) position is known to satisfy
+                  ([pass_site_dom_fact]); it replaces `{base | true}`. *)
+               let entry =
+                 match dom with
+                 | A.TyRefine _ -> refined_scope_ty (Some dom_ref)
+                 | _ ->
+                   (match dom_fact k with
+                    | Some f -> Some f
+                    | None -> refined_scope_ty (Some dom_ref))
+               in
+               (fresh_cb_arg_n k, entry))
+             ds
+         in
+         (* Every position the callable itself refines needs its symbolic
+            argument's entry; another position without one (an untyped
+            parameter at a type-variable domain) is a name nothing is known
+            about.  With one parameter, the entry is required as before. *)
+         let needed k =
+           n = 1 || (match own k with Some t -> ty_has_refinement t | None -> false)
+         in
+         if List.for_all Fun.id (List.mapi (fun k (_, e) -> e <> None || not (needed k)) entries)
+         then Some entries
+         else None)
     | _ -> None
 
 (* A recorded skip filed outside [check_call], for an obligation whose
@@ -665,7 +769,8 @@ let add_run_note (ctx : rctx) (errctx : Err.ctx) (mark : Err.diagnostic list)
               if List.memq d reported && not (List.mem note d.Err.notes)
               then { d with Err.notes = note :: d.Err.notes } else d) errctx.Err.diagnostics
 
-let check_pass_sites ~root errctx defs (ctx : rctx) path lets sc re cb ~(span : A.span)
+let check_pass_sites ?(dom_fact = fun (_ : int) (_ : fn_sig) (_ : int) -> None)
+    ~root errctx defs (ctx : rctx) path lets sc re cb ~(span : A.span)
     ~(callee_name : string)
     (callee_sg : fn_sig) (args : A.expr list) : unit =
   List.iteri
@@ -675,14 +780,20 @@ let check_pass_sites ~root errctx defs (ctx : rctx) path lets sc re cb ~(span : 
       (match callable_sig_of_actual ctx defs cb a with
        | None -> ()
        | Some (gname, gsg) ->
-         (match pass_site_obligation callee_sg i gsg ~span:asp with
+         (match
+            pass_site_obligation ~inline_lambda:(match a with A.ELam _ -> true | _ -> false)
+              ~dom_fact:(dom_fact i gsg) callee_sg i gsg ~span:asp
+          with
           | None -> ()
-          | Some r ->
-            let sc = (fresh_cb_arg, r) :: scope_shadow sc [ fresh_cb_arg ] in
+          | Some entries ->
+            let names = List.map fst entries in
+            let sc =
+              List.filter_map (fun (n, e) -> Option.map (fun e -> (n, e)) e) entries @ scope_shadow sc names
+            in
             let cx = { root; errctx; postcond = postcond_of ~cb ctx defs; path; lets; sc; re; binds = ctx.binds; demand = None } in
-            let x = A.EVar { A.txt = fresh_cb_arg; A.span = asp } in
+            let xs = List.map (fun n -> A.EVar { A.txt = n; A.span = asp }) names in
             List.iter
-              (fun rp -> check_call cx ~span:asp ~callee:gname ~subject:Callback_domain gsg [ x ] rp)
+              (fun rp -> check_call cx ~span:asp ~callee:gname ~subject:Callback_domain gsg xs rp)
               gsg.refined));
       (* CODOMAIN: covariance (P3 design §1c).  The callable's own return
          must satisfy the expected codomain refinement for every value it can
@@ -1679,7 +1790,7 @@ let annotated_acc_of (ctx : rctx) defs (cb : cbenv) ~(span : A.span) (g : string
                   | [ p ] ->
                     let obliged =
                       match callable_sig_of_actual ctx defs cb a with
-                      | Some (_, gsg) -> pass_site_obligation sg i gsg ~span <> None
+                      | Some (_, gsg) -> pass_site_obligation ~inline_lambda:true sg i gsg ~span <> None
                       | None -> false
                     in
                     (match refined_param_ty p.A.param_ty with
@@ -2351,6 +2462,92 @@ let instantiate_abstract ?(stable : string -> bool = fun _ -> false)
    [fact], in the caller's scope?  One query in a scratch ledger, so nothing
    is recorded and no diagnostic escapes; any verdict but [Proved] is
    [false].  [instantiate_abstract]'s [~discharge]. *)
+(* What every value a generic callee can hand position [k] of the callable
+   it receives as argument [i] is known to satisfy, when that position's
+   expected domain is a type variable [t] (`fold_left`'s `b -> a -> b`).  A
+   generic function makes no value of [t] itself, so the values it hands
+   position [k] come from its other arguments typed exactly [t] or from the
+   callable's own results (an induction: what holds of the inputs and is
+   preserved by the step holds of every value).  Two answers:
+   - the agreed element refinement of [t] ([lambda_domain_facts]), as the
+     fold rule and an inline lambda already use it;
+   - the callable's OWN refinement [P] at [k] (closed: no other parameter),
+     when every argument of type [t] meets [P] and the arrow chain ends in
+     [t] only if the callable's proved return implies [P].  Any other
+     mention of [t] among the callee's parameters (`List(t)`, `Option(t)`,
+     an untyped parameter) declines.
+   Before (2026-12-13, the conformance fixture t388), the position was
+   `{base | true}`, and `fold_left(ys, 1, keep)` with `keep(a : {Int | _ >
+   0}, _x) : {Int | _ > 0}` was reported violated. *)
+let scratch_arg_ok (cx : call_ctx) ~(span : A.span) ~(callee : string)
+    (r : string * A.expr * string option) (e : A.expr) : bool =
+  let sg = elem_sig ~name:"$v" r in
+  let rp = List.hd sg.refined in
+  let out = ref None in
+  let saved_strict = !strict_verified and saved_hinted = !unverified_hinted in
+  Fun.protect
+    ~finally:(fun () ->
+      strict_verified := saved_strict;
+      unverified_hinted := saved_hinted)
+    (fun () ->
+      Obligation.with_scratch (fun () ->
+          strict_verified := false;
+          check_call { cx with errctx = Err.create () } ~span ~callee ~verdict_out:out sg [ e ] rp));
+  !out = Some Obligation.Proved
+
+let pass_site_dom_fact (cx : call_ctx) (ctx : rctx) defs (cb : cbenv) (ce : contenv) ~(span : A.span)
+    ~(callee : string) (sg : fn_sig) (args : A.expr list) (i : int) (gsg : fn_sig) (k : int)
+  : (string * A.expr * string option) option =
+  let rec mentions v (t : A.ty) =
+    match t with
+    | A.TyVar n -> n.A.txt = v
+    | A.TyCon (_, ts) | A.TyTuple ts -> List.exists (mentions v) ts
+    | A.TyArrow (a, b) -> mentions v a || mentions v b
+    | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> mentions v b
+    | _ -> true
+  in
+  match Option.join (List.nth_opt sg.param_tys i) with
+  | None -> None
+  | Some t ->
+    let doms, cod = arrow_chain t in
+    match Option.map strip_ty (List.nth_opt doms k) with
+    | Some (A.TyVar v) ->
+      let tv = v.A.txt in
+      (match List.assoc_opt k (lambda_domain_facts ctx defs cb ce callee sg args i) with
+       | Some q -> Some q
+       | None ->
+         match List.find_opt (fun (rp : rparam) -> rp.idx = k) gsg.refined with
+         | None -> None
+         | Some rp when classify_pred rp.binder [] rp.pred <> Closed -> None
+         | Some _ when List.length doms <> List.length gsg.param_names -> None
+         | Some rp ->
+           let goal = (rp.binder, rp.pred, rp.sort) in
+           let others_ok =
+             List.for_all
+               (fun (j, pt) ->
+                 if j = i then true
+                 else
+                   match pt, List.nth_opt args j with
+                   | Some pt, Some e ->
+                     (match strip_ty pt with
+                      | A.TyVar n when n.A.txt = tv -> scratch_arg_ok cx ~span ~callee goal e
+                      | pt -> not (mentions tv pt))
+                   | _ -> false)
+               (List.mapi (fun j pt -> (j, pt)) sg.param_tys)
+           in
+           let step_ok () =
+             match strip_ty cod with
+             | A.TyVar n when n.A.txt = tv ->
+               (match gsg.ret with
+                | Some (rb, rq) when classify_pred rb [] rq = Closed ->
+                  let cx' = { cx with sc = ("$r", (rb, rq, gsg.ret_sort)) :: scope_shadow cx.sc [ "$r" ] } in
+                  scratch_arg_ok cx' ~span ~callee goal (A.EVar { A.txt = "$r"; A.span = span })
+                | _ -> false)
+             | c -> not (mentions tv c)
+           in
+           if others_ok && step_ok () then Some goal else None)
+    | _ -> None
+
 let scratch_implies ~root defs (ctx : rctx) path lets sc re (cb : cbenv) ~(span : A.span)
     ~(callee : string) (sort : string option) ~(y : string) ~(fact : A.expr) (goal : A.expr) : bool =
   match goal with
@@ -2567,6 +2764,30 @@ let postcond_param ~(cb : cbenv) (ctx : rctx) defs (ce : contenv) :
 let tuple_proj (i : int) (n : int) (call : A.expr) : A.expr =
   let lit k = A.ELit (A.LitInt k, A.dummy_span) in
   A.EApp (A.EVar { A.txt = "$tuple_proj"; A.span = A.dummy_span }, [ lit i; lit n; call ], A.dummy_span)
+
+(* A tuple or record literal built only from variables, literals and
+   arithmetic on them.  Bound by `let`, its value IS the literal: nothing in it
+   can run twice or differently, and [launder_shadow] retires the entry when
+   any name it mentions is rebound.  So an argument naming it can be checked
+   as the literal (`let q = (x, 0)` then `need(x, q)` is `need(x, (x, 0))`). *)
+let rec let_value_leaf (e : A.expr) : bool =
+  match e with
+  | A.EVar _ | A.ELit _ -> true
+  | A.EApp (A.EVar { A.txt = "+" | "-" | "*" | "negate"; _ }, xs, _) -> List.for_all let_value_leaf xs
+  | A.ETuple (xs, _) -> List.for_all let_value_leaf xs
+  | A.ERecord (fs, _) -> List.for_all (fun (_, x) -> let_value_leaf x) fs
+  | _ -> false
+
+let is_let_value (e : A.expr) : bool =
+  match e with A.ETuple _ | A.ERecord _ -> let_value_leaf e | _ -> false
+
+(* An argument that names a [let]-bound literal (above), read as that
+   literal; any other argument unchanged. *)
+let let_value_arg (lets : launder) (a : A.expr) : A.expr =
+  match a with
+  | A.EVar { A.txt = x; _ } -> (
+    match List.assoc_opt x lets with Some rhs when is_let_value rhs -> rhs | _ -> a)
+  | _ -> a
 
 (* Push the projections a destructuring pattern binds, [lets] already
    shadowed by [names] (every binder of the construct).  Only a flat tuple of
@@ -5426,16 +5647,28 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
      | None -> ());
     let resolved = resolve_call_arity ctx defs fname (List.length args) in
     let callee =
+      match fname, args with
+      (* A send on a session channel whose current step declares a refined
+         payload: the payload is obliged like a call argument
+         ([chan_send_sig]). *)
+      | ("Chan.send", [ ch; _ ] | "MPST.send", [ ch; _; _ ])
+        when chan_send_sig ~callee:fname ~arity:(List.length args) ch sp <> None ->
+        chan_send_sig ~callee:fname ~arity:(List.length args) ch sp
+      | _ ->
       match resolved with Some (Some sg) -> Some sg | _ -> List.assoc_opt fname cb
     in
     (match callee with
      | Some sg ->
        let cx = cx_of ~root errctx defs ctx path lets sc re cb ce in
        let mark = errctx.Err.diagnostics in
-       List.iter (fun rp -> check_call cx ~span:sp ~callee:fname sg args rp) sg.refined;
+       (* An argument naming a `let`-bound tuple or record literal is
+          checked as the literal ([let_value_arg]). *)
+       let call_args = List.map (let_value_arg lets) args in
+       List.iter (fun rp -> check_call cx ~span:sp ~callee:fname sg call_args rp) sg.refined;
        add_run_note ctx errctx mark ~span:sp ~fname args;
        add_total_twin_note ctx errctx mark ~span:sp ~fname args;
-       check_pass_sites ~root errctx defs ctx path lets sc re cb ~span:sp ~callee_name:fname sg args;
+       check_pass_sites ~dom_fact:(pass_site_dom_fact cx ctx defs cb ce ~span:sp ~callee:fname sg args)
+         ~root errctx defs ctx path lets sc re cb ~span:sp ~callee_name:fname sg args;
        check_arg_elements ~root errctx defs ctx path lets sc re cb ce ~span:sp ~callee:fname sg args;
        check_pass_site_elements ~root errctx defs ctx path lets sc re cb ce ~span:sp sg args
      (* TRULY unresolved — not a named function (refined or not: [Some None]
@@ -5495,7 +5728,7 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
           visit_lambda ~root errctx defs ctx path lets sc re cb ce ~assume:true ps' body
         | A.ELam (ps, body, _), Some csg
           when (match callable_sig_of_actual ctx defs cb a with
-                | Some (_, gsg) -> pass_site_obligation csg i gsg ~span:sp <> None
+                | Some (_, gsg) -> pass_site_obligation ~inline_lambda:true csg i gsg ~span:sp <> None
                 | None -> false) ->
           visit_lambda ~root errctx defs ctx path lets sc re cb ce ~assume:true ps body
         (* …and a lambda whose parameter the element rule gives a DOMAIN fact
@@ -5800,12 +6033,10 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
                    name (`let f = fn y -> y > 0` then `filter(ys, f)`); the
                    alias arm below copies it forward like an application. *)
                 | A.PatVar n, (A.ELam _ as rhs) -> (n.A.txt, rhs) :: lets
-                (* A tuple or record literal (`let q = (x, 0)` then
-                   `need(x, q)`): the call reads the value through this
-                   entry as it reads a direct `need(x, (x, 0))` (todo
-                   2026-10-31-reflection-encoder-gaps).  Not when it reads
-                   the name it binds, as for an application above. *)
-                | A.PatVar n, ((A.ETuple _ | A.ERecord _) as rhs) when not (expr_mentions [ n.A.txt ] rhs) ->
+                (* A tuple or record literal ([is_let_value]), so a call that
+                   passes the name is checked against the literal
+                   ([let_value_arg]).  Not when it reads the name it binds. *)
+                | A.PatVar n, rhs when is_let_value rhs && not (expr_mentions [ n.A.txt ] rhs) ->
                   (n.A.txt, rhs) :: lets
                 (* A `let n = a` where `a` is ITSELF a laundered name copies the
                    underlying application forward under the new name, so the chain
@@ -5846,6 +6077,17 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
                       a contradiction that proves anything. *)
                    | Some (`Scalar ((_, q, _) as r)) when not (self_mentioning b.A.bind_pat q) ->
                      (n.A.txt, r) :: sc'
+                   | _ -> sc')
+                (* `let (v, c2) = Chan.recv(c)` (or `MPST.recv(ep, Role)`) at a step with a refined
+                   payload: `v` has that refinement (the sender was obliged
+                   to establish it at its `Chan.send`). *)
+                | A.PatTuple (A.PatVar v :: _, _),
+                  A.EApp (A.EVar { A.txt = "Chan.recv"; _ }, [ ch ], sp)
+                | A.PatTuple (A.PatVar v :: _, _),
+                  A.EApp (A.EVar { A.txt = "MPST.recv"; _ }, [ ch; _ ], sp) ->
+                  (match Refine_scope.refined_param_ty (chan_payload_ty `Recv ch sp) with
+                   | Some ((_, q, _) as r) when not (self_mentioning b.A.bind_pat q) ->
+                     (v.A.txt, r) :: sc'
                    | _ -> sc')
                 | _ -> sc')
              | _ -> sc

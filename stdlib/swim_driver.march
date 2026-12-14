@@ -54,6 +54,7 @@ mod SwimDriver do
     | GossipWithLoad(Member, NodeLoad)   -- gossip + piggybacked load sample
     | PeerDown(String)                   -- transport confirmed this peer is gone (definitive: Dead)
     | ConnLost(String)                   -- a connection to this peer closed (a hint: Suspect)
+  derive Eq for Event
 
   -- Wire messages.
   type WireMsg =
@@ -62,6 +63,7 @@ mod SwimDriver do
     | SwimPingReq(String, String)              -- requester_id, target_id
     | SwimGossip(String, MemberStatus, Int)    -- node_id, status, incarnation
     | SwimGossipLoad(String, MemberStatus, Int, NodeLoad)  -- with piggybacked load
+  derive Eq for WireMsg
 
   doc """
   A driver for node [me] wrapping a fresh `Swim.make(me, incarnation, members,

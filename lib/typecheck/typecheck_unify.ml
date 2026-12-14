@@ -1113,6 +1113,17 @@ let record_expandable env name =
    chain can pass through either. *)
 let expanding_records : StringSet.t ref = ref StringSet.empty
 
+(* How to expand a record's home identity ([Typecheck_nominal.record_ref]):
+   the key its own fields spell it by in [env] (what [expanding_records]
+   holds while they are expanded), its parameters, its field types and the
+   scope they resolve in.  Filled where [surface_ty] first stops unfolding the
+   record at its identity, read by [expand_record], so a field access or a
+   [TCon]/[TRecord] unify anywhere expands the record its declaration meant,
+   never what the bare name means where it happens to be used.  Cleared with
+   the nominal tables at the start of each module check. *)
+let record_home_defs : (string, string * string list * (string * Ast.ty) list * env) Hashtbl.t =
+  Hashtbl.create 8
+
 (* Transparent aliases currently being expanded on the current [surface_ty]
    call path, innermost first. Unlike a record, an alias has no nominal form to
    fall back on: `type A = A`, or a cycle `type A = B` / `type B = A`, names no
@@ -1348,8 +1359,18 @@ let rec surface_ty env ~(tvars : (string * ty) list ref) (s : Ast.ty) : ty =
             the plain nominal type instead of recursing forever; [unify]'s
             lazy TCon<->TRecord reconciliation (via [expand_record_ref])
             expands one level on demand wherever a field is actually used,
-            so this loses no precision the caller needed right now. *)
-         TCon (canon_name, args')
+            so this loses no precision the caller needed right now.
+
+            When the record's short name is declared more than once in the
+            program, the nominal type is its HOME identity, not the bare name:
+            the bare name means another type in another module, and the value
+            carrying this [TCon] travels there ([record_home_defs]). *)
+         (match Typecheck_nominal.record_ref name with
+          | Some id ->
+            if not (Hashtbl.mem record_home_defs id) then
+              Hashtbl.replace record_home_defs id (name.txt, params, field_decls, env);
+            TCon (id, args')
+          | None -> TCon (canon_name, args'))
        else begin
          let saved = !tvars in
          List.iter2 (fun pname arg -> tvars := (pname, arg) :: !tvars) params args';
@@ -1526,6 +1547,22 @@ let expand_record env ty =
      structurally and so never reach here as a [TCon]).  Expanding it into the
      record's fields let a variant value pass as the record. *)
   | TCon (name, _) when name_is_variant env name -> None
+  | TCon (name, args) when Hashtbl.mem record_home_defs name ->
+    (* A record's home identity: expanded in the scope its declaration was
+       expanded in, whatever [env] is. *)
+    let key, params, field_decls, fenv = Hashtbl.find record_home_defs name in
+    if List.length params <> List.length args then None
+    else if StringSet.mem key !expanding_records then Some (TCon (name, args))
+    else begin
+      let tvars = ref (List.combine params args) in
+      expanding_records := StringSet.add key !expanding_records;
+      let flds =
+        Fun.protect
+          ~finally:(fun () -> expanding_records := StringSet.remove key !expanding_records)
+          (fun () -> List.map (fun (fn, fty) -> (fn, surface_ty fenv ~tvars fty)) field_decls)
+      in
+      Some (TRecord (List.sort (fun (a, _) (b, _) -> String.compare a b) flds))
+    end
   | TCon (name, args) ->
     let record_info =
       match StrMap.find_opt name env.records with

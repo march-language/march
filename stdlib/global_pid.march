@@ -11,6 +11,7 @@
 mod GlobalPid do
 
   type Pid = { node_id : String, local_pid : Int, creation : Int }
+  derive Eq for Pid
 
   doc """
   A global pid for local pid [local_pid] on node [node_id] in that node's [creation].

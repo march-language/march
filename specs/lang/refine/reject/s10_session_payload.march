@@ -1,0 +1,18 @@
+-- EXPECT-VIOLATED: precondition Chan.send
+-- EXPECT-ERROR: refinement violation
+-- Fixed 2026-12-13 (specs/progress/2026-11-11-session-payload-refinement-unchecked.md).
+-- Kind: protocol payload refinement. The protocol's payload type is
+-- `{Int | _ > 0}` and the client sends 0. No obligation was filed at
+-- `Chan.send`; now the payload is obliged like a call argument.
+mod A03 do
+  cap verified
+  type Client = Client
+  type Server = Server
+  protocol Ping do
+    Client -> Server : {Int | _ > 0}
+  end
+  fn client(c : Chan(Client, Ping)) : Unit do
+    let c2 = Chan.send(c, 0)
+    Chan.close(c2)
+  end
+end

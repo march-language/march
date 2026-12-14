@@ -7,6 +7,8 @@ U((true, 2.5, Meters(3), NoName, ()))
 Box((false, -1.5, Meters(4), Named("q"), ()))
 Box(((1, 2), { a: true }))
 Box({ a: Meters(1) })
+{ kids: [{ kids: [], v: 2. }], v: 1. }
+{ n: 1, next: Some({ n: 2, next: Some({ n: 3, next: None }) }) }
 r={ x: Box(Meters(1)), y: [true] }
 { x: Box(Meters(1)), y: [true] }
 { a: "s" }

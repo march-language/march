@@ -16,6 +16,7 @@ mod Merkle do
 
   -- A node: MLeaf(sha256_hex, value) or MBranch(sha256_hex, left, right).
   type MerkleTree(a) = MLeaf(String, a) | MBranch(String, MerkleTree(a), MerkleTree(a))
+  derive Eq for MerkleTree
 
   doc """
   A single-leaf tree holding `x`, whose hash is `Crypto.sha256(to_bytes(x))`.

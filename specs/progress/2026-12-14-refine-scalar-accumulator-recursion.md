@@ -43,10 +43,12 @@ over `len`. The solver query had the hypothesis (`cnt$ret1 = len$t`) but
 nothing linking `len$t` to `len$lst`: a list `match` arm's pattern fact
 (`Refine_scope.list_pattern_fact`) stated only `elts`.
 
-Fix (`lib/refinecheck/refine_scope.ml`, `list_pattern_fact`): the arm's
-fact now also states `len`: `Nil` gives `len(xs) == 0`, `Cons(h, t)` gives
-`len(xs) == len(t) + 1` beside its `elts` fact, and `Cons(_, t)` (a
-wildcard head, which had no fact at all) gives the `len` one.
+Fix: `Refine_scope.list_pattern_len_fact` (landed on main 2026-12-13, from
+another branch): a `Nil` arm states `len(xs) == 0` and a `Cons(_, t)` arm
+`len(xs) == len(t) + 1`, unless the program declares its own `len` measure.
+This branch first added the same fact to `list_pattern_fact`; on merging main
+it took main's version, which also respects a user `len` measure, and keeps
+the tests below as the coverage for this todo.
 
 `List.length_onto` could now carry its `len` contract directly instead of
 the `len_length_onto` lemma; left as is.

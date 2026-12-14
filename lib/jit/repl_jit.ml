@@ -596,10 +596,15 @@ let verify_repl ?(repl_vars = []) stage tir =
       tir;
   tir
 
-let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(repl_vars : string list = []) ?(fragment = true) ?(launch = false) ?use_aliases (m : March_ast.Ast.module_) =
-  (* [~shadow_builtins:false]: fragments bind fns by bare name through closure
-     slots, and [is_c_runtime_fn] already keeps a runtime-defined name out of
-     a fragment; renaming here would desynchronise the two. *)
+let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(repl_vars : string list = []) ?(fragment = true) ?(launch = false) ?(shadow_builtins = false) ?use_aliases (m : March_ast.Ast.module_) =
+  (* [~shadow_builtins:false] by default: fragments bind fns by bare name
+     through closure slots, and [is_c_runtime_fn] already keeps a
+     runtime-defined name out of a fragment; renaming here would desynchronise
+     the two.  A whole program ([run_program]) passes [true], as the native
+     build does: nothing later binds its fns by bare name, and without the
+     rename a user fn named like an interface method (`show`) shares the
+     method's TIR name, so mono can send the user's own call to the
+     interface impl. *)
   if fragment then begin
     incr fragment_seq;
     March_tir.Lower_state.set_fragment_scope (Printf.sprintf "$repl%d." !fragment_seq)
@@ -611,7 +616,7 @@ let lower_module ~type_map ?(stdlib_context : March_ast.Ast.decl list = []) ?(re
     Fun.protect ~finally:(fun () ->
         March_tir.Lower_state.set_fragment_scope "";
         March_tir.Lower_state.repl_use_seed := Hashtbl.create 0)
-      (fun () -> March_tir.Lower.lower_module ~type_map ~stdlib_context ~shadow_builtins:false ~launch m) in
+      (fun () -> March_tir.Lower.lower_module ~type_map ~stdlib_context ~shadow_builtins ~launch m) in
   (* Ocap phase 7: in a test build (`--jit --test`) every interceptable
      operation goes through its dispatch wrapper, as natively; the wrappers
      themselves are compiled into the test build's prelude. *)
@@ -1444,7 +1449,7 @@ let run_program ctx ~tc_env (m : March_ast.Ast.module_) : unit =
     refs = ref []; current_decl = ref "" } in
   let type_map = checked_type_map (March_typecheck.Typecheck.check_module_with_env env m) in
   (* A whole program: its `main` launches the authority (ocap phase 4). *)
-  let tir = lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~launch:true m in
+  let tir = lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~launch:true ~shadow_builtins:true m in
   (* Prune functions unreachable from `main`, exactly as the ahead-of-time
      pipeline does immediately before LLVM emit (see [Dce.prune_unreachable]'s
      call in bin/main.ml).  This is a LINKABILITY requirement here, not an

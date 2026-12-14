@@ -7,6 +7,21 @@ mod TestRandom do
 
 -- ---- Helpers ----
 
+-- The panic message of a `__try_call_val` result, or "no panic".
+pfn panic_msg(r) do
+  match r do
+  Err(m) -> m
+  Ok(_)  -> "no panic"
+  end
+end
+
+pfn opaque_int(s : String) : Int do
+  match string_to_int(s) do
+  Some(n) -> n
+  None    -> 0
+  end
+end
+
 pfn approx_eq(a : Float, b : Float) : Bool do
   float_abs(a -. b) < 0.000000000001
 end
@@ -106,6 +121,17 @@ test "range returns value in [lo, hi]" do
   let vals = gen_ranges(Random.seed(123), 10, 20, 200, Nil)
   let all_valid = List.all(vals, fn v -> v >= 10 && v <= 20)
   assert all_valid
+end
+
+-- `hi < lo` used to divide by zero (hi == lo - 1) or return a value outside
+-- the interval; it is now a named panic.
+test "range with hi < lo panics with a message" do
+  let nine = opaque_int("9")
+  let five = opaque_int("5")
+  assert (panic_msg(__try_call_val(fn _ -> Random.range(Random.seed(7), 10, nine)))
+          == ("panic: Random.range: hi 9 is less than lo 10"))
+  assert (panic_msg(__try_call_val(fn _ -> Random.range(Random.seed(7), 10, five)))
+          == ("panic: Random.range: hi 5 is less than lo 10"))
 end
 
 test "range with lo == hi always returns lo" do

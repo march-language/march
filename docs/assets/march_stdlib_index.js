@@ -166,6 +166,7 @@ window.marchModuleIndex = {
    "unavailable": null,
    "uses": [
     "Channel",
+    "ChannelSocket",
     "PubSub"
    ]
   },

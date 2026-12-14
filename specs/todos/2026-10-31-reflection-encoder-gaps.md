@@ -18,9 +18,7 @@ reflected call by its site, and is pinned by the `pred-names` suite:
 (Parametric records reached through reflected functions and the `uses:` fallback are closed
 since `specs/progress/2026-11-08-reflection-encoder-gaps-records-uses.md`; a tuple return
 refinement, a tuple literal argument and a reflected call in a tuple-typed record field since
-`specs/progress/2026-11-30-reflection-encoder-gaps-tuple-returns-fields.md`; a tuple or record
-literal bound by `let`, then passed, since
-`specs/progress/2026-12-14-reflection-encoder-gaps-let-literals.md`.)
+`specs/progress/2026-11-30-reflection-encoder-gaps-tuple-returns-fields.md`.)
 
 - **A parametric record's field read directly in a predicate.** `p.fst` over `p : Pr(Int)` in a
   theorem or a callee refinement (`n : {Int | _ > p.fst}`) does not reflect: the record
@@ -30,3 +28,5 @@ literal bound by `let`, then passed, since
   `recenv` (about 80 sites, all compiler-checked).
 - **`uses:` when a stage-2 query assumed nothing.** `Reflect_stage` still lists the whole run's
   frontier for a proof whose query assumed no unfolding literal at all.
+- ~~**A tuple or record bound by `let`, then passed.**~~ Closed 2026-12-13:
+  `specs/progress/2026-12-13-reflection-let-bound-literal-argument.md`.

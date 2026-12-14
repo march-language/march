@@ -134,6 +134,11 @@ let rec tails_bound (path : (A.expr * bool) list) (bound : string list) (e : A.e
              | Some f -> (f, false) :: path
              | None -> path
            in
+           let path =
+             match list_pattern_len_fact scrut br.A.branch_pat with
+             | Some f -> (f, false) :: path
+             | None -> path
+           in
            let p = match br.A.branch_guard with Some g -> (g, false) :: path | None -> path in
            tails_bound p (ns @ bound) br.A.branch_body)
          branches)
@@ -391,20 +396,44 @@ let scope_facts ?(env : (string * Smt.sort) list = []) (sc : scope)
            before — carrying `len` through a postcondition is still separate
            work, and adding only what set contracts need keeps every existing
            verdict where it was. *)
-        let rv _ = None in
+        (* …and, since 2026-12-13, for its LENGTH facts: `len(_)` is the Int
+           constant `len$name`, the symbol [check_post]'s [resolve_measure]
+           builds for `len(name)` in a path fact (`Nil ->` gives `len(xs) ==
+           0`) or in the return predicate.  A length predicate may name
+           sibling parameters (`len(_) == n`), declared as a scalar entry's
+           free names are.  A predicate mixing a set measure with a free name
+           (`member(k, elts(_))`) still drops whole: the name's sort would be
+           a guess against the set's element sort. *)
+        let free_used = ref false in
+        let rv n = if n = b || n = "_" || n = name then None else (free_used := true; free_const n) in
         let used = ref [] in
+        let len_used = ref false in
         let rm m n =
-          if is_builtin_set_measure m && (n = b || n = "_" || n = name) then begin
-            let c = set_const m name in
-            if not (List.mem c !used) then used := c :: !used;
-            Some (Smt.Const c)
-          end
+          if n = b || n = "_" || n = name then
+            if is_builtin_set_measure m then begin
+              let c = set_const m name in
+              if not (List.mem c !used) then used := c :: !used;
+              Some (Smt.Const c)
+            end
+            else if m = "len" then begin
+              len_used := true;
+              Some (Smt.Const ("len$" ^ name))
+            end
+            else None
           else None
         in
+        let saved_free = !free_decls in
         (match smt_of ~resolve_var:rv ~resolve_measure:rm q with
-         | Some qa ->
-           (List.map (fun c -> (c, Smt.SSet Smt.set_unknown_elem)) !used @ ds, qa :: asm, has_rec)
-         | None -> dropped := true; (ds, asm, has_rec))
+         | Some qa when not (!free_used && !used <> []) ->
+           let len_ds, len_asm =
+             if !len_used then
+               ([ ("len$" ^ name, Smt.SInt) ], [ Smt.Ge (Smt.Const ("len$" ^ name), Smt.IntLit 0) ])
+             else ([], [])
+           in
+           ( len_ds @ List.map (fun c -> (c, Smt.SSet Smt.set_unknown_elem)) !used @ ds,
+             (qa :: len_asm) @ asm,
+             has_rec )
+         | _ -> free_decls := saved_free; dropped := true; (ds, asm, has_rec))
       | Some sort_name ->
         let c = Smt.Const name in
         let ds = (name, adt_sort sort_name) :: ds in
@@ -1676,6 +1705,35 @@ let induction_match_adt (c : A.fn_clause) (mparam : string) : string option =
     Some madt
   | _ -> None
 
+(* Shape 2 under leading `if`s.  [if_leaves]: a body as the leaves of its
+   leading `if` tree, each with the conditions reaching it, innermost first
+   (the order [tails_bound] builds a path in).  [induction_if_match]: the
+   body has at least one `if`, at least one leaf is a `match` on a parameter
+   Shape 2 accepts, and every such leaf matches on the SAME parameter (one
+   induction variable per obligation). *)
+let rec if_leaves (path : (A.expr * bool) list) (e : A.expr) : ((A.expr * bool) list * A.expr) list =
+  match e with
+  | A.EIf (c, t, el, _) -> if_leaves ((c, false) :: path) t @ if_leaves ((c, true) :: path) el
+  | A.EBlock ([ e ], _) -> if_leaves path e
+  | e -> [ (path, e) ]
+
+let induction_if_match (c : A.fn_clause) (params : string list) (body : A.expr) :
+    (string * string * ((A.expr * bool) list * A.expr) list) option =
+  match if_leaves [] body with
+  | [] | [ _ ] -> None
+  | leaves -> (
+    let matched =
+      List.filter_map
+        (function
+          | _, A.EMatch (A.EVar sv, _, _) when List.mem sv.A.txt params ->
+            Option.map (fun madt -> (sv.A.txt, madt)) (induction_match_adt c sv.A.txt)
+          | _ -> None)
+        leaves
+    in
+    match List.sort_uniq compare matched with
+    | [ (mparam, madt) ] -> Some (mparam, madt, leaves)
+    | _ -> None)
+
 (* ── `let` in induction bodies (plan step 4.1) ────────────────────────────
    Tier 2 reads a body as constructors, calls and a match, so a `let` hides
    its value: `let new_r = make_node(lr, k, r); make_node(ll, lk, new_r)`.
@@ -1891,7 +1949,7 @@ let post_induction_checks (fd : A.fn_def) : bool =
     | A.ECon _ -> true
     | A.EMatch (A.EVar sv, _, _) when List.mem sv.A.txt params ->
       induction_match_adt c sv.A.txt <> None
-    | _ -> false)
+    | body -> induction_if_match c params body <> None)
 
 (* Record one Tier 2 postcondition verdict, exactly as [check_post]'s [note]
    does for the direct path: `@[trusted]` accepts a skip, and `cap verified`
@@ -2452,7 +2510,11 @@ let check_post_induction ~root (errctx : Err.ctx) ?(record = true) (fd : A.fn_de
             List.iter
               (fun (cond, negated) ->
                 let reflected =
-                  if is_pattern_fact cond then
+                  (* The arm's length fact is for the scalar return check;
+                     here the pattern equation and the measure's own axioms
+                     already say it. *)
+                  if is_len_pattern_fact cond then None
+                  else if is_pattern_fact cond then
                     (* A list-pattern fact is a predicate ([list_pattern_fact]). *)
                     smt_of ~resolve_var:rv_int ~resolve_measure:rm ~resolve_measure_app:rma cond
                   else reflect_int (abstract_calls cond)
@@ -2567,6 +2629,168 @@ let check_post_induction ~root (errctx : Err.ctx) ?(record = true) (fd : A.fn_de
         record_tier2 ~record errctx fd pred v;
         ok
       in
+      (* ── Shape 2's engine ───────────────────────────────────────────────────
+         [leaves]: the clause body as the leaves of its leading `if` tree
+         ([if_leaves]), each with the conditions that reach it.  A leaf that
+         matches on [mparam] is checked arm by arm with its pattern equation;
+         any other leaf is checked as a catch-all arm.  ONE obligation. *)
+      let shape2 (mparam : string) (madt : string) (leaves : ((A.expr * bool) list * A.expr) list) : bool =
+        let mparam_idx =
+          let rec ix i = function
+            | [] -> -1
+            | x :: r -> if x = mparam then i else ix (i + 1) r
+          in
+          ix 0 params
+        in
+        (* Structurally smaller variables, computed over the WHOLE clause
+           body so a nested match contributes its components too. *)
+        let sset = structural_subvars ~params mparam (induction_body c.A.fc_body) in
+        let mctx = Some (mparam, madt, mparam_idx, sset) in
+        (* Every tail's verdict, for the ledger (plan step 2.4).  A tail or
+           branch no query could be built for is an unreflectable subject,
+           as in Shape 1. *)
+        let verdicts : Obligation.verdict list ref = ref [] in
+        let unbuilt () =
+          Obligation.Skipped
+            (Obligation.Unreflectable_subject (Printf.sprintf "the return expression of `%s`" self))
+        in
+        let proved_tail ~mctx ~pat t =
+          let v =
+            match check_tail ~mctx ~pat ~refute:record t with Some v -> v | None -> unbuilt ()
+          in
+          verdicts := v :: !verdicts;
+          v = Obligation.Proved
+        in
+        let reject () = verdicts := unbuilt () :: !verdicts; false in
+        (* A constructor pattern as the binders it introduces and one
+           equation per constructor in it, nested ones under fresh names
+           (plan step 4.3).  [None] for a sub-pattern this does not model
+           (a literal, a tuple). *)
+        let pat_ctr = ref 0 in
+        let rec flatten (var : string) (adt : string) (ctor : string) (subpats : A.pattern list)
+            : ((string * Smt.sort) list * (string * string * string * string list) list) option =
+          let fsorts = try Hashtbl.find ctor_field_sorts ctor with Not_found -> [] in
+          if List.length subpats <> List.length fsorts then None
+          else
+            let parts =
+              List.map2
+                (fun p fs ->
+                  match p with
+                  | A.PatVar n -> Some (n.A.txt, [ (n.A.txt, fs) ], [])
+                  | A.PatWild _ ->
+                    incr pat_ctr;
+                    let n = Printf.sprintf "$w%s%d" ctor !pat_ctr in
+                    Some (n, [ (n, fs) ], [])
+                  | A.PatCon (ct, sub) -> (
+                    match fs with
+                    | Smt.SData (sub_adt, _) when ctor_belongs ct.A.txt sub_adt -> (
+                      incr pat_ctr;
+                      let n = Printf.sprintf "$p%d" !pat_ctr in
+                      match flatten n sub_adt (ctor_k ct.A.txt sub_adt) sub with
+                      | Some (bs, eqs) -> Some (n, (n, fs) :: bs, eqs)
+                      | None -> None)
+                    | _ -> None)
+                  | _ -> None)
+                subpats fsorts
+            in
+            if List.exists Option.is_none parts then None
+            else
+              let parts = List.map Option.get parts in
+              let names = List.map (fun (n, _, _) -> n) parts in
+              Some
+                ( List.concat_map (fun (_, bs, _) -> bs) parts,
+                  (var, adt, ctor, names) :: List.concat_map (fun (_, _, eqs) -> eqs) parts )
+        in
+        let check_branch (lpath : (A.expr * bool) list) (br : A.branch) : bool =
+          let base_path =
+            match br.A.branch_guard with Some g -> (g, false) :: lpath | None -> lpath
+          in
+          (* Fold, not for_all: no short-circuit, so the VC cache is warmed
+             uniformly and the verdict is order-independent. *)
+          (* A tail under an inner binder that REBINDS a name this VC
+             already gives a meaning to (a parameter, or a binder of the
+             arm's own pattern, which the pattern EQUATION is about) is
+             not checked: its `t` is not the equation's `t`, and reading
+             it as one both refuted the true `copy2` contract and proved a
+             false one.  A skip, never a proof or a violation. *)
+          let check_tails ~pat body =
+            let outer =
+              params @ (match pat with Some (bs, _) -> List.map fst bs | None -> [])
+            in
+            let ts = tails_bound base_path [] body in
+            (ts <> [] || reject ())
+            && List.fold_left
+                 (fun acc (path, t, bound) ->
+                   (match
+                      List.find_opt (fun n -> List.mem n outer && expr_mentions [ n ] t) bound
+                    with
+                    | Some n ->
+                      verdicts :=
+                        Obligation.Skipped
+                          (Obligation.Unreflectable_subject
+                             (Printf.sprintf
+                                "the return expression of `%s` under an inner binding that \
+                                 rebinds `%s`"
+                                self n))
+                        :: !verdicts;
+                      false
+                    | None ->
+                      (* The tail mentions none of [outer]'s rebound
+                         names; its path may, about the inner binding. *)
+                      proved_tail ~mctx ~pat
+                        (rename_path (List.filter (fun n -> List.mem n outer) bound) path, t))
+                   && acc)
+                 true ts
+          in
+          match br.A.branch_pat with
+          | A.PatCon (ct, subpats) when ctor_belongs ct.A.txt madt -> (
+            match flatten mparam madt (ctor_k ct.A.txt madt) subpats with
+            | None -> reject ()
+            | Some (binder_sorts, equations) ->
+              (* A binder that reuses a parameter's name would be
+                 conflated with it (both reflect to `Const name`). *)
+              if List.exists (fun (n, _) -> List.mem n params) binder_sorts then reject ()
+              else check_tails ~pat:(Some (binder_sorts, equations)) br.A.branch_body)
+          (* A catch-all arm pins nothing about the scrutinee, so it is
+             checked with no pattern equation, which is weaker: whatever
+             it proves holds for every value that reaches it (plan step
+             4.3).  A variable pattern names the matched parameter. *)
+          | A.PatWild _ -> check_tails ~pat:None br.A.branch_body
+          | A.PatVar v -> (
+            match subst_let v.A.txt (A.EVar { A.txt = mparam; A.span = v.A.span }) br.A.branch_body with
+            | Some body -> check_tails ~pat:None body
+            | None -> reject ())
+          | _ -> reject ()
+        in
+        (* A leaf that is not the match (the `if` branch that returns
+           without looking at the parameter) is checked as a catch-all arm
+           is: under its `if` conditions, with no pattern equation. *)
+        let check_leaf (lpath, leaf) =
+          match leaf with
+          | A.EMatch (A.EVar sv, branches, _) when sv.A.txt = mparam ->
+            branches <> []
+            && List.fold_left (fun acc br -> check_branch lpath br && acc) true branches
+          | other ->
+            check_branch lpath
+              { A.branch_pat = A.PatWild dummy_span; branch_guard = None; branch_body = other }
+        in
+        let ok =
+          leaves <> [] && List.fold_left (fun acc lf -> check_leaf lf && acc) true leaves
+        in
+        if record then begin
+          let vs = List.rev !verdicts in
+          let v =
+            if ok then Obligation.Proved
+            else if List.mem Obligation.Violated vs then settle_refutation ()
+            else
+              match List.find_opt (fun v -> v <> Obligation.Proved) vs with
+              | Some v -> v
+              | None -> unbuilt ()
+          in
+          record_tier2 ~record errctx fd pred v
+        end;
+        ok
+      in
       (match induction_body c.A.fc_body with
       (* ── Shape 1: a constructor-literal body ───────────────────────────────
          The simplest possible case, and one that needs no induction at all:
@@ -2618,158 +2842,19 @@ let check_post_induction ~root (errctx : Err.ctx) ?(record = true) (fd : A.fn_de
         record_tier2 ~record errctx fd pred v;
         v = Obligation.Proved
       (* ── Shape 2: one clause whose whole body matches on a parameter ─────── *)
-      | A.EMatch (A.EVar sv, branches, _) as mbody when List.mem sv.A.txt params -> (
-        let mparam = sv.A.txt in
-        let mparam_idx =
-          let rec ix i = function
-            | [] -> -1
-            | x :: r -> if x = mparam then i else ix (i + 1) r
-          in
-          ix 0 params
-        in
-        match induction_match_adt c mparam with
+      | A.EMatch (A.EVar sv, _, _) as mbody when List.mem sv.A.txt params -> (
+        match induction_match_adt c sv.A.txt with
         | None -> shape3 mbody
-        | Some madt ->
-          begin
-            (* Structurally smaller variables, computed over the WHOLE clause
-               body so a nested match contributes its components too. *)
-            let sset = structural_subvars ~params mparam (induction_body c.A.fc_body) in
-            let mctx = Some (mparam, madt, mparam_idx, sset) in
-            (* Every tail's verdict, for the ledger (plan step 2.4).  A tail or
-               branch no query could be built for is an unreflectable subject,
-               as in Shape 1. *)
-            let verdicts : Obligation.verdict list ref = ref [] in
-            let unbuilt () =
-              Obligation.Skipped
-                (Obligation.Unreflectable_subject (Printf.sprintf "the return expression of `%s`" self))
-            in
-            let proved_tail ~mctx ~pat t =
-              let v =
-                match check_tail ~mctx ~pat ~refute:record t with Some v -> v | None -> unbuilt ()
-              in
-              verdicts := v :: !verdicts;
-              v = Obligation.Proved
-            in
-            let reject () = verdicts := unbuilt () :: !verdicts; false in
-            (* A constructor pattern as the binders it introduces and one
-               equation per constructor in it, nested ones under fresh names
-               (plan step 4.3).  [None] for a sub-pattern this does not model
-               (a literal, a tuple). *)
-            let pat_ctr = ref 0 in
-            let rec flatten (var : string) (adt : string) (ctor : string) (subpats : A.pattern list)
-                : ((string * Smt.sort) list * (string * string * string * string list) list) option =
-              let fsorts = try Hashtbl.find ctor_field_sorts ctor with Not_found -> [] in
-              if List.length subpats <> List.length fsorts then None
-              else
-                let parts =
-                  List.map2
-                    (fun p fs ->
-                      match p with
-                      | A.PatVar n -> Some (n.A.txt, [ (n.A.txt, fs) ], [])
-                      | A.PatWild _ ->
-                        incr pat_ctr;
-                        let n = Printf.sprintf "$w%s%d" ctor !pat_ctr in
-                        Some (n, [ (n, fs) ], [])
-                      | A.PatCon (ct, sub) -> (
-                        match fs with
-                        | Smt.SData (sub_adt, _) when ctor_belongs ct.A.txt sub_adt -> (
-                          incr pat_ctr;
-                          let n = Printf.sprintf "$p%d" !pat_ctr in
-                          match flatten n sub_adt (ctor_k ct.A.txt sub_adt) sub with
-                          | Some (bs, eqs) -> Some (n, (n, fs) :: bs, eqs)
-                          | None -> None)
-                        | _ -> None)
-                      | _ -> None)
-                    subpats fsorts
-                in
-                if List.exists Option.is_none parts then None
-                else
-                  let parts = List.map Option.get parts in
-                  let names = List.map (fun (n, _, _) -> n) parts in
-                  Some
-                    ( List.concat_map (fun (_, bs, _) -> bs) parts,
-                      (var, adt, ctor, names) :: List.concat_map (fun (_, _, eqs) -> eqs) parts )
-            in
-            let check_branch (br : A.branch) : bool =
-              let base_path =
-                match br.A.branch_guard with Some g -> [ (g, false) ] | None -> []
-              in
-              (* Fold, not for_all: no short-circuit, so the VC cache is warmed
-                 uniformly and the verdict is order-independent. *)
-              (* A tail under an inner binder that REBINDS a name this VC
-                 already gives a meaning to (a parameter, or a binder of the
-                 arm's own pattern, which the pattern EQUATION is about) is
-                 not checked: its `t` is not the equation's `t`, and reading
-                 it as one both refuted the true `copy2` contract and proved a
-                 false one.  A skip, never a proof or a violation. *)
-              let check_tails ~pat body =
-                let outer =
-                  params @ (match pat with Some (bs, _) -> List.map fst bs | None -> [])
-                in
-                let ts = tails_bound base_path [] body in
-                (ts <> [] || reject ())
-                && List.fold_left
-                     (fun acc (path, t, bound) ->
-                       (match
-                          List.find_opt (fun n -> List.mem n outer && expr_mentions [ n ] t) bound
-                        with
-                        | Some n ->
-                          verdicts :=
-                            Obligation.Skipped
-                              (Obligation.Unreflectable_subject
-                                 (Printf.sprintf
-                                    "the return expression of `%s` under an inner binding that \
-                                     rebinds `%s`"
-                                    self n))
-                            :: !verdicts;
-                          false
-                        | None ->
-                          (* The tail mentions none of [outer]'s rebound
-                             names; its path may, about the inner binding. *)
-                          proved_tail ~mctx ~pat
-                            (rename_path (List.filter (fun n -> List.mem n outer) bound) path, t))
-                       && acc)
-                     true ts
-              in
-              match br.A.branch_pat with
-              | A.PatCon (ct, subpats) when ctor_belongs ct.A.txt madt -> (
-                match flatten mparam madt (ctor_k ct.A.txt madt) subpats with
-                | None -> reject ()
-                | Some (binder_sorts, equations) ->
-                  (* A binder that reuses a parameter's name would be
-                     conflated with it (both reflect to `Const name`). *)
-                  if List.exists (fun (n, _) -> List.mem n params) binder_sorts then reject ()
-                  else check_tails ~pat:(Some (binder_sorts, equations)) br.A.branch_body)
-              (* A catch-all arm pins nothing about the scrutinee, so it is
-                 checked with no pattern equation, which is weaker: whatever
-                 it proves holds for every value that reaches it (plan step
-                 4.3).  A variable pattern names the matched parameter. *)
-              | A.PatWild _ -> check_tails ~pat:None br.A.branch_body
-              | A.PatVar v -> (
-                match subst_let v.A.txt (A.EVar { A.txt = mparam; A.span = v.A.span }) br.A.branch_body with
-                | Some body -> check_tails ~pat:None body
-                | None -> reject ())
-              | _ -> reject ()
-            in
-            let ok =
-              branches <> []
-              && List.fold_left (fun acc br -> check_branch br && acc) true branches
-            in
-            if record then begin
-              let vs = List.rev !verdicts in
-              let v =
-                if ok then Obligation.Proved
-                else if List.mem Obligation.Violated vs then settle_refutation ()
-                else
-                  match List.find_opt (fun v -> v <> Obligation.Proved) vs with
-                  | Some v -> v
-                  | None -> unbuilt ()
-              in
-              record_tier2 ~record errctx fd pred v
-            end;
-            ok
-          end)
-      | body -> shape3 body)
+        | Some madt -> shape2 sv.A.txt madt [ ([], mbody) ])
+      (* ── Shape 2 under `if`s: the match sits in a branch of a leading `if`
+         (`if depth >= 30 do Cons(e, lst) else match lst do ... end end`, the
+         HAMT collision-bucket insert).  The same induction; the `if`
+         conditions join each tail's path (todo 2026-11-08
+         refine-if-before-match-induction). *)
+      | body -> (
+        match induction_if_match c params body with
+        | Some (mparam, madt, leaves) -> shape2 mparam madt leaves
+        | None -> shape3 body))
 
 (* =================================================================
    §18 Function-level postcondition entry points and gating

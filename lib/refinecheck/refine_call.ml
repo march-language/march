@@ -799,6 +799,11 @@ let example_of_model ~(callee : string) ~(subject : check_subject) (model : (str
       (fun (k, v) ->
         if k = "$cb_x" && subject = Callback_domain then
           Printf.sprintf "`%s` is given `%s`" callee (pretty_smt_value v)
+        (* A later parameter of a multi-parameter callable
+           ([Refine_check.fresh_cb_arg_n]): `$cb_x2` is the second. *)
+        else if subject = Callback_domain && String.length k > 5 && String.sub k 0 5 = "$cb_x"
+                && int_of_string_opt (String.sub k 5 (String.length k - 5)) <> None then
+          Printf.sprintf "`%s`'s argument %s is `%s`" callee (String.sub k 5 (String.length k - 5)) (pretty_smt_value v)
         (* An element obligation's subject ([Refine_check.check_elements]). *)
         else if k = "$elem" then Printf.sprintf "an element is `%s`" (pretty_smt_value v)
         else if plain k then Printf.sprintf "`%s` is `%s`" k (pretty_smt_value v)
@@ -821,22 +826,6 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
   (* Destructured to the names the body has always used: this is a signature
      change, not a rewrite of 1,361 lines. *)
   let { root; errctx; postcond; path; lets; sc; re; binds; demand = _ } = cx in
-  (* An argument that is a name bound by `let` to a tuple or record literal
-     (`let q = (x, 0)` then `need(x, q)`) is checked as that literal, as the
-     direct `need(x, (x, 0))` is.  [lets] retires the entry when the name or
-     anything its literal mentions is rebound, so the literal still means
-     what the name holds here (todo 2026-10-31-reflection-encoder-gaps). *)
-  let args =
-    List.map
-      (fun a ->
-        match a with
-        | A.EVar { A.txt = x; _ } -> (
-          match List.assoc_opt x lets with
-          | Some ((A.ETuple _ | A.ERecord _) as lit) when not (expr_mentions [ x ] lit) -> lit
-          | _ -> a)
-        | _ -> a)
-      args
-  in
   let quantified = March_ast.Bounded_pred.contains rp.pred
     || List.exists (fun (_, (_, q, _)) -> March_ast.Bounded_pred.contains q) sc
     || List.exists (fun (q, _) -> March_ast.Bounded_pred.contains q) path in
@@ -3027,7 +3016,19 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
       else if m = "len" && caller_is_str name then
         Option.map (fun t -> Smt.App (strlen_fn, [ t ]))
           (reflect_str ("$caller$" ^ name) (A.EVar { A.txt = name; A.span }))
-      else measure_of_var m name
+      else begin
+        (* A measure over a caller NAME in a path condition: load that name's
+           own promise first, as every other reader of `m$name` does
+           ([cons_len_term], [set_of_call]'s [rm]).  Inside `Cons(_, xt) ->`
+           on a parameter `xs : {List(Int) | len(_) == n}` the path holds
+           `len(xs) == len(xt) + 1`; the goal of `need(n - 1, xt)` is over
+           `len$xt`, so `xs` is no actual and nothing else loaded
+           `len$xs == n`.  The narrowing then connected to nothing and the call
+           was solver-undecided (specs/progress/2026-11-08-list-length-recursion-gap.md). *)
+        if (not (is_recvar name)) && not (Hashtbl.mem str_names name) then
+          load_scope_measure_facts name;
+        measure_of_var m name
+      end
     in
     let path_resolve_tester ctor arg =
       (* A tag test on a LIST is a statement about its length, and saying it that

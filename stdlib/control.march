@@ -98,6 +98,7 @@ mod Control do
     certs : List(CtlCert), revokes : List(String),
     drain : Option(CtlDrain), signature : String
   }
+  derive Eq for CtlRelease
 
   doc """
   The `parent` of the first release of an environment.
@@ -1964,6 +1965,7 @@ mod Control do
   -- A chunk of an artifact: its offset, the bytes as hex, and whether it is
   -- the last.
   type CtlChunk = { offset : Int, data : String, last : Bool }
+  derive Eq for CtlChunk
 
   doc """
   Split [hex] (an artifact as hex) into chunks of [size] hex characters, offsets counted in

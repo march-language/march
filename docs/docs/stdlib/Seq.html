@@ -362,10 +362,7 @@ Seq.to_list(Seq.drop(Seq.from_list([1, 2, 3]), 5))" data-try-kind="transcript"><
 [<span class="tok-num">3</span>]
 march&gt; <span class="tok-ty">Seq</span>.to_list(<span class="tok-ty">Seq</span>.drop(<span class="tok-ty">Seq</span>.from_list([<span class="tok-num">1</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>]), <span class="tok-num">5</span>))
 []</code></pre></div></div>
-<div class="item" id="fn-each"><div class="ih"><span class="badge bfn">fn</span><span class="name">each</span><span class="sig">each(seq, f)</span><a class="anchor-link" href="#fn-each" title="Link">#</a></div><div class="ib"><p>Calls <code>f</code> on each element for its side effects and returns <code>:ok</code>. <code>f</code>'s result is discarded, but the current typing threads it as the accumulator, so <code>f</code> must return an Atom (e.g. <code>:ok</code>).</p><pre><code><span class="tok-ty">Seq</span>.each(<span class="tok-ty">Seq</span>.from_list([<span class="tok-str">&quot;a&quot;</span>, <span class="tok-str">&quot;b&quot;</span>]), <span class="tok-kw">fn</span> s -&gt; <span class="tok-kw">do</span>
-  println(s)
-  :ok
-<span class="tok-kw">end</span>)</code></pre></div></div>
+<div class="item" id="fn-each"><div class="ih"><span class="badge bfn">fn</span><span class="name">each</span><span class="sig">each(seq, f)</span><a class="anchor-link" href="#fn-each" title="Link">#</a></div><div class="ib"><p>Calls <code>f</code> on each element for its side effects and returns <code>:ok</code>. <code>f</code> may return anything; its result is discarded.</p><pre><code><span class="tok-ty">Seq</span>.each(<span class="tok-ty">Seq</span>.from_list([<span class="tok-str">&quot;a&quot;</span>, <span class="tok-str">&quot;b&quot;</span>]), <span class="tok-kw">fn</span> s -&gt; println(s))</code></pre></div></div>
 <div class="item" id="fn-empty"><div class="ih"><span class="badge bfn">fn</span><span class="name">empty</span><span class="sig">empty()</span><a class="anchor-link" href="#fn-empty" title="Link">#</a></div><div class="ib"><p>The empty seq: folding it returns the start accumulator unchanged.</p><h3>Examples</h3><pre data-try="Seq.to_list(Seq.empty())
 Seq.count(Seq.empty())" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Seq</span>.to_list(<span class="tok-ty">Seq</span>.empty())
 []
