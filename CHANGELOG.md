@@ -125,6 +125,13 @@ git log is authoritative for exact commits.
   schedulers until work arrives. Timers, `sleep_ms` and work stealing still wake on time.
   On macOS the doze waits on a kqueue timer the kernel does not coalesce, since an ordinary
   timed wait there can end up to 100 ms late.
+- **`Json.to_string` is about 4× faster on arrays and objects.** A new
+  `json_encode_value` builtin walks the value once in C and writes one buffer, made into
+  one String at the end, instead of building a list of pieces (a String per value plus
+  the `,` and `:` literals), reversing it and joining it. Strings are scanned for bytes to
+  escape 16 at a time (NEON on arm64, SSE2 on x86-64). A 100-object, 31 KB response:
+  ~100 → ~23 µs. Output is byte-identical (`test/native/json_encode_value.march` pins it
+  to the old encoder) in compiled code, the interpreter and JavaScript.
 - **Pages with many dynamic links render about 2.6× faster.** A `~H` hole in a URL path or
   query (`href="/users/${id}"`, `?q=${term}`) was percent-encoded twice over, once to size
   the output and once to write it, a byte at a time. It is now one pass: a 256-entry table
@@ -291,6 +298,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Toml.parse` and `Yaml.parse` no longer crash the process on deeply nested input.** Both
+  parsers recursed once per level with no limit, so 100,000 `[` (or TOML dotted-key segments, or
+  YAML `{a: `) overflowed the stack and killed the whole program with SIGBUS. Every table, array,
+  mapping and sequence now counts toward a 512-level limit, the same as `Json.parse`, and deeper
+  input returns an error whose message is `nesting deeper than 512 levels`. In TOML the document's
+  own table and each dotted-key or table-header segment count, so `a = [1]` is two levels deep.
 - **A dependency's `let _ = ...` is checked against its grant at build time.** A
   module-level `let` that binds no name was skipped by the dependency-grant check, so a call it
   made beyond the package's grant was refused only when the program ran. The build now reports

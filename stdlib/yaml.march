@@ -390,6 +390,24 @@ mod Yaml do
     end
   end
 
+  -- ── Nesting limit ─────────────────────────────────────────────────────────
+  --
+  -- Flow collections and indented blocks recurse once per level, so without a
+  -- limit a few thousand of them overflow a green thread's stack and take the
+  -- whole process down.  Every mapping and sequence counts, block or flow:
+  -- `a: [1]` is two levels deep.  512 matches Json.parse and
+  -- JsonStream.default_limits.
+  pfn max_depth() do 512 end
+
+  pfn too_deep(st) do
+    err(st, "nesting deeper than " ++ int_to_string(max_depth()) ++ " levels")
+  end
+
+  -- In the parse functions below, `d` is the number of mappings and
+  -- sequences open around the value being parsed; for parse_flow_seq,
+  -- parse_flow_map, parse_block_map and parse_block_seq it counts the
+  -- collection itself, since it is what their items sit in.
+
   pfn parse_flow_key(st) do
     let b = cur_byte(st)
     if b < 0 do err(st, "expected flow key")
@@ -402,18 +420,19 @@ mod Yaml do
     end
   end
 
-  pfn parse_flow_value(st) do
+  pfn parse_flow_value(st, d) do
     let b = cur_byte(st)
     if b < 0 do err(st, "expected flow value")
+    else if (b == 91 || b == 123) && d >= max_depth() do too_deep(st)
     else
       match b do
       91 ->
-        match parse_flow_seq(advance(st), []) do
+        match parse_flow_seq(advance(st), [], d + 1) do
         Err(e) -> Err(e)
         Ok((xs, st2)) -> Ok((YSeq(xs), st2))
         end
       123 ->
-        match parse_flow_map(advance(st), []) do
+        match parse_flow_map(advance(st), [], d + 1) do
         Err(e) -> Err(e)
         Ok((pairs, st2)) -> Ok((YMap(pairs), st2))
         end
@@ -432,19 +451,19 @@ mod Yaml do
         (s, st2) -> Ok((coerce_scalar(s), st2))
         end
       end
-    end
+    end end
   end
 
-  pfn parse_flow_seq(st, acc) do
+  pfn parse_flow_seq(st, acc, d) do
     let st1 = skip_ws(st)
     let b = cur_byte(st1)
     if b < 0 do err(st1, "unterminated flow sequence")
     else
       match b do
       93 -> Ok((List.reverse(acc), advance(st1)))
-      44 -> parse_flow_seq(advance(st1), acc)
+      44 -> parse_flow_seq(advance(st1), acc, d)
       _ ->
-        match parse_flow_value(st1) do
+        match parse_flow_value(st1, d) do
         Err(e) -> Err(e)
         Ok((v, st2)) ->
           let st3 = skip_inline_ws(st2)
@@ -452,7 +471,7 @@ mod Yaml do
           if b2 < 0 do err(st3, "unterminated flow sequence")
           else
             match b2 do
-            44 -> parse_flow_seq(advance(st3), Cons(v, acc))
+            44 -> parse_flow_seq(advance(st3), Cons(v, acc), d)
             93 -> Ok((List.reverse(Cons(v, acc)), advance(st3)))
             _  -> err(st3, "expected ',' or ']', got '" ++ char1_at(st3) ++ "'")
             end
@@ -462,14 +481,14 @@ mod Yaml do
     end
   end
 
-  pfn parse_flow_map(st, acc) do
+  pfn parse_flow_map(st, acc, d) do
     let st1 = skip_ws(st)
     let b = cur_byte(st1)
     if b < 0 do err(st1, "unterminated flow mapping")
     else
       match b do
       125 -> Ok((List.reverse(acc), advance(st1)))
-      44 -> parse_flow_map(advance(st1), acc)
+      44 -> parse_flow_map(advance(st1), acc, d)
       _ ->
         match parse_flow_key(st1) do
         Err(e) -> Err(e)
@@ -481,7 +500,7 @@ mod Yaml do
             match b3 do
             58 ->
               let st4 = skip_inline_ws(advance(st3))
-              match parse_flow_value(st4) do
+              match parse_flow_value(st4, d) do
               Err(e) -> Err(e)
               Ok((v, st5)) ->
                 let st6 = skip_inline_ws(st5)
@@ -489,7 +508,7 @@ mod Yaml do
                 if b6 < 0 do err(st6, "unterminated flow mapping")
                 else
                   match b6 do
-                  44  -> parse_flow_map(advance(st6), Cons((key, v), acc))
+                  44  -> parse_flow_map(advance(st6), Cons((key, v), acc), d)
                   125 -> Ok((List.reverse(Cons((key, v), acc)), advance(st6)))
                   _   -> err(st6, "expected ',' or '}', got '" ++ char1_at(st6) ++ "'")
                   end
@@ -505,20 +524,21 @@ mod Yaml do
 
   -- ── Inline value (after "key: ") ─────────────────────────────────────────
 
-  pfn parse_inline_value(st) do
+  pfn parse_inline_value(st, d) do
     let st1 = skip_inline_ws(st)
     let b = cur_byte(st1)
     if b < 0 do Ok((YNull, st1))
+    else if (b == 91 || b == 123) && d >= max_depth() do too_deep(st1)
     else
       match b do
       10 -> Ok((YNull, advance(st1)))
       91 ->
-        match parse_flow_seq(advance(st1), []) do
+        match parse_flow_seq(advance(st1), [], d + 1) do
         Err(e) -> Err(e)
         Ok((xs, st2)) -> Ok((YSeq(xs), skip_comment_if_any(st2)))
         end
       123 ->
-        match parse_flow_map(advance(st1), []) do
+        match parse_flow_map(advance(st1), [], d + 1) do
         Err(e) -> Err(e)
         Ok((pairs, st2)) -> Ok((YMap(pairs), skip_comment_if_any(st2)))
         end
@@ -537,7 +557,7 @@ mod Yaml do
         (s, st2) -> Ok((coerce_scalar(s), st2))
         end
       end
-    end
+    end end
   end
 
   -- ── Block key collection ──────────────────────────────────────────────────
@@ -593,7 +613,7 @@ mod Yaml do
   -- ── Block map: parse "key: value" pairs at a given indent column ──────────
   -- All recursive calls are tail calls.
 
-  pfn parse_block_map(st, map_col, acc) do
+  pfn parse_block_map(st, map_col, acc, d) do
     let st1 = skip_blank_lines(st)
     let col1 = st_col(st1)
     if at_end(st1) || col1 != map_col do
@@ -604,7 +624,7 @@ mod Yaml do
       else
         match b do
         35 ->
-          parse_block_map(skip_to_eol(st1), map_col, acc)
+          parse_block_map(skip_to_eol(st1), map_col, acc, d)
         45 ->
           -- Sequence item at same indent: end of mapping
           Ok((YMap(List.reverse(acc)), st1))
@@ -612,14 +632,14 @@ mod Yaml do
           match collect_key(st1) do
           (key, st2) ->
             if key == "" do
-              parse_block_map(skip_to_eol(st2), map_col, acc)
+              parse_block_map(skip_to_eol(st2), map_col, acc, d)
             else
               -- Consume ':'
               let st3 = advance(st2)
               let st4 = skip_inline_ws(st3)
               let b4 = cur_byte(st4)
               if b4 < 0 do
-                parse_block_map(st4, map_col, Cons((key, YNull), acc))
+                parse_block_map(st4, map_col, Cons((key, YNull), acc), d)
               else
                 match b4 do
                 10 ->
@@ -627,17 +647,17 @@ mod Yaml do
                   let st5 = skip_blank_lines(advance(st4))
                   let col5 = st_col(st5)
                   if col5 > map_col && not(at_end(st5)) do
-                    match parse_block(st5, col5) do
+                    match parse_block(st5, col5, d) do
                     Err(e) -> Err(e)
-                    Ok((v, st6)) -> parse_block_map(st6, map_col, Cons((key, v), acc))
+                    Ok((v, st6)) -> parse_block_map(st6, map_col, Cons((key, v), acc), d)
                     end
                   else
-                    parse_block_map(st5, map_col, Cons((key, YNull), acc))
+                    parse_block_map(st5, map_col, Cons((key, YNull), acc), d)
                   end
                 _ ->
-                  match parse_inline_value(st4) do
+                  match parse_inline_value(st4, d) do
                   Err(e) -> Err(e)
-                  Ok((v, st5)) -> parse_block_map(st5, map_col, Cons((key, v), acc))
+                  Ok((v, st5)) -> parse_block_map(st5, map_col, Cons((key, v), acc), d)
                   end
                 end
               end
@@ -650,7 +670,7 @@ mod Yaml do
 
   -- ── Block seq: parse "- item" entries at a given indent column ───────────
 
-  pfn parse_block_seq(st, seq_col, acc) do
+  pfn parse_block_seq(st, seq_col, acc, d) do
     let st1 = skip_blank_lines(st)
     let col1 = st_col(st1)
     if at_end(st1) || col1 != seq_col do
@@ -660,7 +680,7 @@ mod Yaml do
       if b < 0 do Ok((YSeq(List.reverse(acc)), st1))
       else
         match b do
-        35 -> parse_block_seq(skip_to_eol(st1), seq_col, acc)
+        35 -> parse_block_seq(skip_to_eol(st1), seq_col, acc, d)
         45 ->
           match st1 do
           (s1, i1, _, _) ->
@@ -669,34 +689,35 @@ mod Yaml do
               let st2 = skip_inline_ws(advance(st1))
               let b2 = cur_byte(st2)
               if b2 < 0 do
-                parse_block_seq(st2, seq_col, Cons(YNull, acc))
+                parse_block_seq(st2, seq_col, Cons(YNull, acc), d)
               else
                 match b2 do
                 10 ->
                   let st3 = skip_blank_lines(advance(st2))
                   let col3 = st_col(st3)
                   if col3 > seq_col && not(at_end(st3)) do
-                    match parse_block(st3, col3) do
+                    match parse_block(st3, col3, d) do
                     Err(e) -> Err(e)
-                    Ok((v, st4)) -> parse_block_seq(st4, seq_col, Cons(v, acc))
+                    Ok((v, st4)) -> parse_block_seq(st4, seq_col, Cons(v, acc), d)
                     end
                   else
-                    parse_block_seq(st3, seq_col, Cons(YNull, acc))
+                    parse_block_seq(st3, seq_col, Cons(YNull, acc), d)
                   end
                 _ ->
                   -- Inline item: might be a mapping
                   let item_col = st_col(st2)
-                  if peek_key_colon(st2) do
-                    match parse_block_map(st2, item_col, []) do
+                  if peek_key_colon(st2) && d >= max_depth() do too_deep(st2)
+                  else if peek_key_colon(st2) do
+                    match parse_block_map(st2, item_col, [], d + 1) do
                     Err(e) -> Err(e)
-                    Ok((v, st3)) -> parse_block_seq(st3, seq_col, Cons(v, acc))
+                    Ok((v, st3)) -> parse_block_seq(st3, seq_col, Cons(v, acc), d)
                     end
                   else
-                    match parse_inline_value(st2) do
+                    match parse_inline_value(st2, d) do
                     Err(e) -> Err(e)
-                    Ok((v, st3)) -> parse_block_seq(st3, seq_col, Cons(v, acc))
+                    Ok((v, st3)) -> parse_block_seq(st3, seq_col, Cons(v, acc), d)
                     end
-                  end
+                  end end
                 end
               end
             else
@@ -714,21 +735,27 @@ mod Yaml do
 
   -- ── Main block dispatcher ─────────────────────────────────────────────────
 
-  pfn parse_block(st, min_col) do
+  pfn parse_block(st, min_col, d) do
     let st1 = skip_blank_lines(st)
     let b = cur_byte(st1)
     if b < 0 do err(st1, "unexpected end of input")
     else
       match b do
       91 ->
-        match parse_flow_seq(advance(st1), []) do
+        if d >= max_depth() do too_deep(st1)
+        else
+        match parse_flow_seq(advance(st1), [], d + 1) do
         Err(e) -> Err(e)
         Ok((xs, st2)) -> Ok((YSeq(xs), skip_comment_if_any(st2)))
         end
+        end
       123 ->
-        match parse_flow_map(advance(st1), []) do
+        if d >= max_depth() do too_deep(st1)
+        else
+        match parse_flow_map(advance(st1), [], d + 1) do
         Err(e) -> Err(e)
         Ok((pairs, st2)) -> Ok((YMap(pairs), skip_comment_if_any(st2)))
+        end
         end
       34 ->
         match scan_dq_body(advance(st1)) do
@@ -745,23 +772,25 @@ mod Yaml do
         match st1 do
         (s1, i1, _, _) ->
           let next = string_byte_at(s1, i1 + 1)
-          if next == 32 || next == 9 || next == 10 do
-            parse_block_seq(st1, st_col(st1), [])
+          if (next == 32 || next == 9 || next == 10) && d >= max_depth() do too_deep(st1)
+          else if next == 32 || next == 9 || next == 10 do
+            parse_block_seq(st1, st_col(st1), [], d + 1)
           else
             match collect_to_eol(st1) do
             (s, st2) -> Ok((coerce_scalar(s), st2))
             end
-          end
+          end end
         end
       _ ->
         -- Plain scalar or block mapping
-        if peek_key_colon(st1) do
-          parse_block_map(st1, st_col(st1), [])
+        if peek_key_colon(st1) && d >= max_depth() do too_deep(st1)
+        else if peek_key_colon(st1) do
+          parse_block_map(st1, st_col(st1), [], d + 1)
         else
           match collect_to_eol(st1) do
           (s, st2) -> Ok((coerce_scalar(s), st2))
           end
-        end
+        end end
       end
     end
   end
@@ -800,7 +829,7 @@ mod Yaml do
     let st3 = skip_blank_lines(st2)
     if at_end(st3) do Err(YamlError("empty document", 1, 0))
     else
-      match parse_block(st3, st_col(st3)) do
+      match parse_block(st3, st_col(st3), 0) do
       Err(e) -> Err(e)
       Ok((v, _)) -> Ok(v)
       end
