@@ -14343,15 +14343,21 @@ void *march_process_read_line(void *lp_obj) {
     if (fp) s->rbusy++;
     pthread_mutex_unlock(&live_proc_mu);
     if (!fp) return make_none();
-    char buf[4096]; char *line = fgets(buf, sizeof(buf), fp);
+    /* getline, not a fixed buffer: fgets into 4096 bytes returned a longer
+     * line as several "lines", none marked as cut.  The interpreter's
+     * input_line reads whole lines too. */
+    char *line = NULL; size_t cap = 0;
+    ssize_t n = getline(&line, &cap, fp);
     pthread_mutex_lock(&live_proc_mu);
     s->rbusy--;
     live_proc_settle_locked(s);
     pthread_mutex_unlock(&live_proc_mu);
-    if (!line) return make_none();
-    size_t len = strlen(line);
+    if (n < 0) { free(line); return make_none(); }
+    size_t len = (size_t)n;
     if (len > 0 && line[len-1] == '\n') len--;  /* strip newline */
-    return make_some_ptr(march_string_lit(line, (int64_t)len));
+    void *r = make_some_ptr(march_string_lit(line, (int64_t)len));
+    free(line);
+    return r;
 }
 
 /* process_write(lp, data) → () — write raw bytes to the process's stdin */

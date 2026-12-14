@@ -21,6 +21,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Process.os_pid(p)` returns a spawned child's operating-system process id** (`Ok(pid)`,
+  or `Err(Closed)` after `wait_proc`). `Process.pid()` is still this process's own id. Before,
+  getting a child's pid took a shell wrapper that printed it.
 - **A grant in a dependency's own `forge.toml` now applies.** When package A's manifest
   grants its dependency B a scope, A's calls into B run under it, and the compiler checks
   every function of A against it (`dep_grant_exceeded` at A's manifest line). Your own
@@ -269,6 +272,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Compiled `Process.read_line` returns a long line whole.** It read into a fixed 4 KB
+  buffer, so a line over 4095 bytes came back as several lines, none marked as cut. Lines
+  of any length now come back intact, as they already did in the interpreter.
 - **A WebSocket frame header can no longer make the server allocate memory it was never
   sent.** `WebSocket.recv` used to allocate the full size a frame's header claimed (up to
   16 MiB) before reading any of the payload, so twenty connections that each sent only a

@@ -17276,6 +17276,53 @@ let test_compiled_float_div_zero_panics_one_test () =
       (ir_contains out "This test panicked: division by zero"
        && ir_contains out "Finished: 2 tests, 1 failure")
 
+(** Process.os_pid returns the spawned child's pid (here checked against
+    the `$$` the child's shell prints), and Err(Closed) after wait_proc.
+    Process.read_line returns a line longer than 4096 bytes whole: the
+    compiled runtime read with fgets into a 4096-byte buffer and returned a
+    10000-byte line as three "lines" (the interpreter's input_line never
+    split).  Interpreter and compiled must print the same. *)
+let test_process_os_pid_and_long_line () =
+  let src =
+    "mod ProcPidLine do\n\
+    \  needs IO.Console\n\
+    \  needs IO.Process\n\
+    \  fn main() do\n\
+    \    let script = \"head -c 10000 /dev/zero | tr '\\\\000' x; echo; echo $$\"\n\
+    \    match Authority.must(Process.spawn_async(\"sh\", [\"-c\", script])) do\n\
+    \      Ok(p) ->\n\
+    \        let pid = Process.os_pid(p)\n\
+    \        match Process.read_line(p) do\n\
+    \          Ok(Some(l)) -> println(\"len \" ++ int_to_string(string_byte_length(l)))\n\
+    \          _ -> println(\"no line\")\n\
+    \        end\n\
+    \        match Process.read_line(p) do\n\
+    \          Ok(Some(l)) ->\n\
+    \            match (string_to_int(l), pid) do\n\
+    \              (Some(a), Ok(b)) -> println(if a == b do \"pid matches\" else \"pid \" ++ l ++ \" vs \" ++ int_to_string(b) end)\n\
+    \              _ -> println(\"bad pid \" ++ l)\n\
+    \            end\n\
+    \          _ -> println(\"no pid line\")\n\
+    \        end\n\
+    \        let _ = Process.wait_proc(p)\n\
+    \        println(to_string(Process.os_pid(p)))\n\
+    \      Err(e) -> println(to_string(e))\n\
+    \    end\n\
+    \  end\n\
+     end\n" in
+  let (project_root, main_exe, src_path, tmp) = write_march_source ~name:"proc_pid_line" src in
+  let expected = "len 10000\npid matches\nErr(Closed)" in
+  let interp = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src_path)) in
+  Alcotest.(check string) "interpreter" expected interp;
+  let bin = Filename.concat tmp "proc_pid_line_bin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src:src_path () with
+  | None -> ()
+  | Some bin ->
+    Alcotest.(check string) "compiled" expected
+      (read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)))
+
 (** A C int64_t returned as Int has 64 bits, an Int 63: a value outside
     [-2^62, 2^62) used to wrap silently (compiled: the lazy int63
     normalisation; interpreter: Int64.to_int).  Every extern shape now
@@ -23555,6 +23602,8 @@ let codegen_suites =
             test_compiled_println_nonblocking_stdout;
           Alcotest.test_case "an extern's Int result outside 63 bits panics (plain, value, blocking, raises)" `Quick
             test_extern_int_return_range;
+          Alcotest.test_case "Process.os_pid is the child's pid; read_line returns a 10000-byte line whole" `Quick
+            test_process_os_pid_and_long_line;
           Alcotest.test_case "--target js Int is the documented 53-bit subset (interp parity in range)" `Quick
             test_js_int_subset_parity;
           Alcotest.test_case "Bytes.from_list out of 0..255 panics alike (interp, compiled, JS)" `Quick
