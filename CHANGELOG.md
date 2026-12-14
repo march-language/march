@@ -269,6 +269,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Toml.parse` and `Yaml.parse` no longer crash the process on deeply nested input.** Both
+  parsers recursed once per level with no limit, so 100,000 `[` (or TOML dotted-key segments, or
+  YAML `{a: `) overflowed the stack and killed the whole program with SIGBUS. Every table, array,
+  mapping and sequence now counts toward a 512-level limit, the same as `Json.parse`, and deeper
+  input returns an error whose message is `nesting deeper than 512 levels`. In TOML the document's
+  own table and each dotted-key or table-header segment count, so `a = [1]` is two levels deep.
 - **A dependency's `let _ = ...` is checked against its grant at build time.** A
   module-level `let` that binds no name was skipped by the dependency-grant check, so a call it
   made beyond the package's grant was refused only when the program ran. The build now reports
