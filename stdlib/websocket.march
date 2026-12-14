@@ -100,8 +100,14 @@ mod WebSocket do
   Receive the next frame, parking the calling task until one arrives.
   Returns `TextFrame(s)`, `BinaryFrame(s)`, `Ping`, `Pong` or
   `Close(code, reason)`. A read error or peer disconnect yields
-  `Close(1001, "going away")`; a frame over 16 MiB likewise; an unknown
-  opcode (including continuation frames of a fragmented message) yields
+  `Close(1001, "going away")`; so do a frame over 16 MiB, a control frame
+  (Ping, Pong, Close) over 125 bytes or fragmented, and a frame that stops
+  arriving partway: once a frame's first byte is in, each wait for more of
+  it is bounded by `MARCH_WS_FRAME_TIMEOUT_MS` (default 30000; read once per
+  process). Waiting for a frame to begin is not bounded (use `select` for
+  that). Memory for a large frame grows as its bytes arrive, so a header
+  that only claims a size costs nothing. An unknown opcode (including
+  continuation frames of a fragmented message) yields
   `Close(1002, "unknown opcode")`. Pings are not answered automatically.
 
   ## Examples

@@ -210,4 +210,127 @@ mod TestGen do
     assert (List.length(Gen.tree_root(t2)) == 5)
   end
 
+  -- ---- byte / bytes ----
+
+  test "byte stays in [0, 255] and shrinks toward 0" do
+    fn go(seed : Int, n : Int, ok : Bool) : Bool do
+      if n <= 0 do ok
+      else
+        let (t, _) = Gen.run(Gen.byte(), Random.seed(seed), 10)
+        let b = Gen.tree_root(t)
+        go(seed + 1, n - 1, ok && b >= 0 && b <= 255)
+      end
+    end
+    assert (go(0, 200, true))
+    let (t, _) = Gen.run(Gen.byte(), Random.seed(4), 10)
+    match Gen.tree_children(t) do
+      Cons(c, _) -> assert (Gen.tree_root(c) == 0)
+      Nil -> assert (Gen.tree_root(t) == 0)
+    end
+  end
+
+  test "bytes length is within [0, size] and covers high bytes" do
+    fn go(seed : Int, n : Int, ok : Bool, high : Bool) : (Bool, Bool) do
+      if n <= 0 do (ok, high)
+      else
+        let (t, _) = Gen.run(Gen.bytes(), Random.seed(seed), 20)
+        let bs = Gen.tree_root(t)
+        let has_high = List.any(Bytes.to_list(bs), fn b -> b >= 128)
+        go(seed + 1, n - 1, ok && Bytes.length(bs) <= 20, high || has_high)
+      end
+    end
+    let (ok, high) = go(0, 50, true, false)
+    assert (ok)
+    assert (high)
+  end
+
+  -- ---- unicode_char / unicode_string ----
+
+  test "unicode_char is never a surrogate and covers every UTF-8 length" do
+    fn utf8_len(cp : Int) : Int do
+      if cp < 128 do 1 else if cp < 2048 do 2 else if cp < 65536 do 3 else 4 end end end
+    end
+    fn go(seed : Int, n : Int, valid : Bool, seen : List(Int)) : (Bool, List(Int)) do
+      if n <= 0 do (valid, seen)
+      else
+        let (t, _) = Gen.run(Gen.unicode_char(), Random.seed(seed), 10)
+        let cp = Gen.tree_root(t)
+        let kids_valid = List.all(Gen.tree_children(t), fn c ->
+          Option.is_some(String.from_codepoint(Gen.tree_root(c))))
+        let v = Option.is_some(String.from_codepoint(cp)) && kids_valid
+        let l = utf8_len(cp)
+        let seen2 = if List.member(seen, l) do seen else Cons(l, seen) end
+        go(seed + 1, n - 1, valid && v, seen2)
+      end
+    end
+    let (valid, seen) = go(0, 300, true, Nil)
+    assert (valid)
+    assert (List.length(seen) == 4)
+  end
+
+  test "unicode_char shrinks toward a, skipping surrogates" do
+    -- U+E000 (57344) is just past the surrogates: its shrink candidates
+    -- toward 97 must all be valid scalar values.
+    fn find(seed : Int) : Gen.GenTree(Int) do
+      let (t, _) = Gen.run(Gen.unicode_char(), Random.seed(seed), 10)
+      if Gen.tree_root(t) == 57344 do t else find(seed + 1) end
+    end
+    let t = find(0)
+    let kids = Gen.tree_children(t)
+    assert (List.all(kids, fn c ->
+      let cp = Gen.tree_root(c)
+      cp < 55296 || cp > 57343))
+    match kids do
+      Cons(c, _) -> assert (Gen.tree_root(c) == 97)
+      Nil -> assert (false)
+    end
+  end
+
+  test "unicode_string is valid UTF-8 within the size bound" do
+    fn go(seed : Int, n : Int, ok : Bool, multi : Bool) : (Bool, Bool) do
+      if n <= 0 do (ok, multi)
+      else
+        let (t, _) = Gen.run(Gen.unicode_string(), Random.seed(seed), 15)
+        let s = Gen.tree_root(t)
+        let cps = String.to_codepoints(s)
+        let n_cp = List.length(cps)
+        let m = string_byte_length(s) > n_cp
+        go(seed + 1, n - 1, ok && n_cp <= 15 && String.codepoint_count(s) == n_cp, multi || m)
+      end
+    end
+    let (ok, multi) = go(0, 40, true, false)
+    assert (ok)
+    assert (multi)
+  end
+
+  -- ---- float_special ----
+
+  test "float_special yields NaN, both infinities and -0.0, and shrinks them to 0.0" do
+    fn go(seed : Int, n : Int, nan : Bool, inf : Bool, ninf : Bool, nzero : Bool, shrink_ok : Bool)
+        : (Bool, Bool, Bool, Bool, Bool) do
+      if n <= 0 do (nan && inf && ninf && nzero, shrink_ok, true, true, true)
+      else
+        let (t, _) = Gen.run(Gen.float_special(), Random.seed(seed), 10)
+        let f = Gen.tree_root(t)
+        let is_nan = float_is_nan(f)
+        let is_inf = float_is_infinite(f) && f > 0.0
+        let is_ninf = float_is_infinite(f) && f < 0.0
+        let is_nzero = f == 0.0 && string_starts_with(float_to_string(f), "-")
+        let s_ok =
+          if is_nan || is_inf || is_ninf do
+            match Gen.tree_children(t) do
+              Cons(c, _) -> Gen.tree_root(c) == 0.0
+              Nil -> false
+            end
+          else true
+          end
+        go(seed + 1, n - 1, nan || is_nan, inf || is_inf, ninf || is_ninf, nzero || is_nzero, shrink_ok && s_ok)
+      end
+    end
+    let (all_seen, shrink_ok, _, _, _) = go(0, 400, false, false, false, false, true)
+    assert (all_seen)
+    assert (shrink_ok)
+  end
+
+
 end

@@ -484,6 +484,56 @@ static void idle_cv_init(void) {
 #endif
 }
 
+/* ── Dozing ────────────────────────────────────────────────────────────
+ * An idle scheduler used to wake every 1 ms forever, and so did the
+ * preemption daemon: an idle March process woke ~1,000 times a second per
+ * thread (2-3% of a core each on a small VM, and no deep CPU sleep on a
+ * laptop).  Now a scheduler that has found nothing for SCHED_DOZE_AFTER
+ * waits in a row, while no scheduler is running a proc, waits up to
+ * SCHED_DOZE_MAX_NS instead.
+ *
+ * Why "while no scheduler is running a proc": a running proc can spawn or
+ * yield onto its own scheduler's local deque, which signals nobody; idle
+ * schedulers find that work only by waking and stealing.  With every
+ * scheduler idle, all new work arrives through a path that signals
+ * (global_runq_push / pin_runq_push from timers, I/O, other threads,
+ * shutdown), so a long wait loses nothing.  A scheduler that starts running
+ * a proc while others doze wakes them (sched_kick_dozers) so they go back to
+ * 1 ms waits and can steal.
+ *
+ * The decision is made after registering in g_idle_waiters and g_sched_dozers
+ * and re-checked under the wait's own lock (or on the sticky poll-fd poke),
+ * the same register-then-recheck shape as idle_wake: a dispatcher stores
+ * `busy` (seq_cst) and then reads g_sched_dozers (seq_cst), so one side
+ * always sees the other. */
+#define SCHED_DOZE_AFTER   50              /* empty 1 ms waits in a row */
+#define SCHED_DOZE_MAX_NS  250000000L      /* 250 ms */
+static _Atomic int g_sched_dozers = 0;
+static _Thread_local int tl_idle_streak = 0;
+static void pd_kick_if_dozing(void);   /* the preemption daemon's (below) */
+
+/* Is any scheduler running a proc right now? */
+static int any_sched_busy(void) {
+    for (int i = 0; i < g_num_scheds; i++)
+        if (atomic_load_explicit(&g_scheds[i].busy, memory_order_seq_cst))
+            return 1;
+    return 0;
+}
+
+/* Anything an idle scheduler must not sleep through: work on a shared run
+ * queue, or the end of the run.  Read after registering in g_idle_waiters;
+ * each writer stores (seq_cst) before calling idle_wake, so a waiter that
+ * registered too late for the wake sees the store here instead. */
+static _Atomic(march_proc *) g_pinq_head;   /* the pin queue's, below */
+static int idle_wait_pending(int sched_id) {
+    return atomic_load_explicit(&g_runq_head, memory_order_seq_cst) != NULL
+        || (sched_id == 0
+            && atomic_load_explicit(&g_pinq_head, memory_order_seq_cst) != NULL)
+        || atomic_load_explicit(&g_all_done, memory_order_seq_cst)
+        || (atomic_load_explicit(&g_sched_shutdown, memory_order_seq_cst)
+            && atomic_load_explicit(&g_live_procs, memory_order_seq_cst) <= 0);
+}
+
 /* Called after a proc is pushed onto a shared run queue.  `all` wakes every
  * idle scheduler: a pinned proc can run only on scheduler 0, and a single
  * signal might go to another one. */
@@ -493,7 +543,7 @@ static void idle_cv_init(void) {
 static _Atomic int g_io_poll_owner = 0;
 static int  sched_polls_io(void);
 static void fdwait_poke(void);
-static int  sched_io_poll_idle(int sched_id);
+static int  sched_io_poll_idle(int sched_id, int want_doze);
 static void sched_io_poll_dispatch(void);
 static void sched_io_poll_busy(void);
 
@@ -591,23 +641,24 @@ static void pin_runq_push(march_proc *p) {
     idle_wake(1);
 }
 
-/* Idle wait: up to 1 ms on g_idle_cv, returning early when a push to a
- * shared run queue signals it (see idle_wake).  Returns at once if such a
- * push already happened. */
-static void idle_wait_1ms(int sched_id) {
-    if (sched_polls_io() && sched_io_poll_idle(sched_id)) return;
+/* Idle wait: up to 1 ms on g_idle_cv (up to SCHED_DOZE_MAX_NS when
+ * `want_doze` and no scheduler is running a proc; see "Dozing"), returning
+ * early when a push to a shared run queue signals it (see idle_wake).
+ * Returns at once if such a push already happened. */
+static void idle_wait(int sched_id, int want_doze) {
+    if (sched_polls_io() && sched_io_poll_idle(sched_id, want_doze)) return;
     pthread_once(&g_idle_cv_once, idle_cv_init);
     atomic_fetch_add_explicit(&g_idle_waiters, 1, memory_order_seq_cst);
+    if (want_doze) atomic_fetch_add_explicit(&g_sched_dozers, 1, memory_order_seq_cst);
     pthread_mutex_lock(&g_idle_mu);
-    int pending =
-        atomic_load_explicit(&g_runq_head, memory_order_seq_cst) != NULL
-        || (sched_id == 0
-            && atomic_load_explicit(&g_pinq_head, memory_order_seq_cst) != NULL);
+    int pending = idle_wait_pending(sched_id);
     if (!pending) {
+        long wait_ns = (want_doze && !any_sched_busy()) ? SCHED_DOZE_MAX_NS : 1000000L;
         struct timespec deadline;
         clock_gettime(g_idle_cv_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME,
                       &deadline);
-        deadline.tv_nsec += 1000000;   /* 1 ms */
+        deadline.tv_sec  += wait_ns / 1000000000L;
+        deadline.tv_nsec += wait_ns % 1000000000L;
         if (deadline.tv_nsec >= 1000000000L) {
             deadline.tv_sec  += 1;
             deadline.tv_nsec -= 1000000000L;
@@ -615,7 +666,17 @@ static void idle_wait_1ms(int sched_id) {
         (void)pthread_cond_timedwait(&g_idle_cv, &g_idle_mu, &deadline);
     }
     pthread_mutex_unlock(&g_idle_mu);
+    if (want_doze) atomic_fetch_sub_explicit(&g_sched_dozers, 1, memory_order_seq_cst);
     atomic_fetch_sub_explicit(&g_idle_waiters, 1, memory_order_seq_cst);
+}
+
+/* A scheduler just started running a proc: wake any scheduler dozing on the
+ * assumption that none was (see "Dozing"), so it can steal again.  One
+ * seq_cst load when nobody dozes. */
+static inline void sched_kick_dozers(void) {
+    if (g_num_scheds > 1
+            && atomic_load_explicit(&g_sched_dozers, memory_order_seq_cst) > 0)
+        idle_wake(1);
 }
 
 static march_proc *pin_runq_pop(void) {
@@ -681,7 +742,32 @@ uint64_t march_mono_ns(void) {
 
 uint64_t march_sched_idle_ns(int sched_id) {
     if (sched_id < 0 || sched_id >= g_num_scheds) return 0;
-    return atomic_load_explicit(&g_scheds[sched_id].idle_ns, memory_order_relaxed);
+    march_scheduler *sc = &g_scheds[sched_id];
+    for (;;) {
+        uint64_t q0 = atomic_load_explicit(&sc->idle_seq, memory_order_seq_cst);
+        if (q0 & 1) continue;
+        uint64_t n = atomic_load_explicit(&sc->idle_ns, memory_order_seq_cst);
+        uint64_t since = atomic_load_explicit(&sc->idle_since, memory_order_seq_cst);
+        if (atomic_load_explicit(&sc->idle_seq, memory_order_seq_cst) != q0) continue;
+        if (since == 0) return n;
+        uint64_t now = march_mono_ns();
+        return now > since ? n + (now - since) : n;
+    }
+}
+
+/* Owner-side updates of the idle pair (see idle_since in march_scheduler.h). */
+static void sched_idle_begin(march_scheduler *sc, uint64_t t0) {
+    atomic_fetch_add_explicit(&sc->idle_seq, 1, memory_order_seq_cst);
+    atomic_store_explicit(&sc->idle_since, t0, memory_order_seq_cst);
+    atomic_fetch_add_explicit(&sc->idle_seq, 1, memory_order_seq_cst);
+}
+static void sched_idle_end(march_scheduler *sc, uint64_t t0, uint64_t t1) {
+    atomic_fetch_add_explicit(&sc->idle_seq, 1, memory_order_seq_cst);
+    atomic_store_explicit(&sc->idle_ns,
+        atomic_load_explicit(&sc->idle_ns, memory_order_relaxed) + (t1 - t0),
+        memory_order_seq_cst);
+    atomic_store_explicit(&sc->idle_since, 0, memory_order_seq_cst);
+    atomic_fetch_add_explicit(&sc->idle_seq, 1, memory_order_seq_cst);
 }
 
 uint64_t march_sched_started_ns(int sched_id) {
@@ -3314,11 +3400,13 @@ static void sched_loop(march_scheduler *sched) {
 
         if (p && !from_global) dbg_mark_dequeued(p, "local_pop_or_steal");
         if (p && sched_polls_io()) sched_io_poll_busy();
+        if (p) tl_idle_streak = 0;
 
         if (!p) {
             if (atomic_load_explicit(&g_live_procs, memory_order_acquire) <= 0
                     && atomic_load_explicit(&g_sched_shutdown, memory_order_acquire)) {
-                atomic_store_explicit(&g_all_done, 1, memory_order_release);
+                atomic_store_explicit(&g_all_done, 1, memory_order_seq_cst);
+                idle_wake(1);   /* the others may be dozing: let them exit too */
                 break;
             }
             /* Shutdown endgame: only daemon procs (actor recv loops) remain
@@ -3334,19 +3422,20 @@ static void sched_loop(march_scheduler *sched) {
             /* No runnable process: wait up to 1ms to avoid burning CPU at
              * idle (sched_yield() alone causes ~99% CPU on a waiting server),
              * or until another thread pushes work onto a shared run queue
-             * (idle_wait_1ms). */
+             * (idle_wait).  After SCHED_DOZE_AFTER empty waits in a row with
+             * no scheduler running anything, the wait may doze (see "Dozing"). */
             /* Offline while asleep, so an idle scheduler never holds back a
              * grace period; online (store + fence) before touching anything. */
             uint64_t idle_t0 = march_mono_ns();
+            sched_idle_begin(sched, idle_t0);
             march_reclaim_offline();
-            idle_wait_1ms(sched->id);
+            if (any_sched_busy()) tl_idle_streak = 0;
+            else if (tl_idle_streak < SCHED_DOZE_AFTER) tl_idle_streak++;
+            idle_wait(sched->id, tl_idle_streak >= SCHED_DOZE_AFTER);
             march_reclaim_online();
             sched_io_poll_dispatch();
             uint64_t idle_t1 = march_mono_ns();
-            atomic_store_explicit(&sched->idle_ns,
-                atomic_load_explicit(&sched->idle_ns, memory_order_relaxed)
-                    + (idle_t1 - idle_t0),
-                memory_order_relaxed);
+            sched_idle_end(sched, idle_t0, idle_t1);
             sched->now_ms = (int64_t)(idle_t1 / 1000000);   /* = march_now_ms() */
             continue;
         }
@@ -3427,7 +3516,11 @@ static void sched_loop(march_scheduler *sched) {
         dispatch_check_ctx(sched, p);
         MARCH_ASAN_SWITCH_TO_PROC(sched, p);
         MARCH_TSAN_SWITCH_TO_PROC(p);
-        atomic_store_explicit(&sched->busy, 1, memory_order_relaxed);
+        /* seq_cst: pairs with the dozers' register-then-recheck (see
+         * "Dozing" and preempt_daemon's doze). */
+        atomic_store_explicit(&sched->busy, 1, memory_order_seq_cst);
+        sched_kick_dozers();
+        pd_kick_if_dozing();
         march_ctx_swap(&sched->sched_ctx, p->ctx);
         atomic_store_explicit(&sched->busy, 0, memory_order_relaxed);
         MARCH_ASAN_SWITCH_DONE(sched);
@@ -3726,7 +3819,8 @@ void march_sched_host_close(march_sched_host *h) {
 }
 
 void march_sched_request_shutdown(void) {
-    atomic_store_explicit(&g_sched_shutdown, 1, memory_order_release);
+    atomic_store_explicit(&g_sched_shutdown, 1, memory_order_seq_cst);
+    idle_wake(1);   /* a dozing scheduler must see it now, not in 250 ms */
 }
 
 /* See the header for the contract. The release store pairs with the acquire
@@ -5202,6 +5296,87 @@ static void timer_heap_maybe_shrink(void) {
     g_timer_cap  = cap;
 }
 
+/* ── Preemption-daemon doze ──────────────────────────────────────────
+ * The daemon ticks every MARCH_QUANTUM_US while any scheduler runs a proc:
+ * it ends quanta (preemption), services timers and fd waits, refreshes
+ * g_coarse_ms and polls reclaim.  After PD_DOZE_AFTER_TICKS ticks in a row
+ * with no scheduler running anything there is no quantum to end, so it
+ * dozes until the earliest timer deadline (at most PD_DOZE_MAX_MS) instead
+ * of waking ~1,000 times a second (see "Dozing").  It is kicked awake when
+ *   - a scheduler starts running a proc (dispatch: busy=1 then
+ *     pd_kick_if_dozing, against pd_doze's dozing=1 then any_sched_busy,
+ *     both seq_cst, so one side sees the other);
+ *   - a timer is pushed with a deadline before the daemon's wake time
+ *     (both read and written under g_timer_mu);
+ *   - the daemon is stopped.
+ * While it dozes g_coarse_ms is 0, so dispatch reads its own clock.
+ *
+ * On macOS the doze waits on a kqueue timer marked NOTE_CRITICAL, not on
+ * g_pd_cv.  The kernel coalesces an ordinary timed wait (a condition
+ * variable's, a nanosleep's) by a slack that grows with the wait and with
+ * how throttled the process is, up to 100 ms: a 1 ms tick barely felt it,
+ * but a doze to a timer's deadline did, and every sleep_ms woke that much
+ * late (CI, macos-26: a 20 ms park 104 ms late, a 1 s park 92 ms late, and a
+ * hot-reload test's 20 ms feeder loop too slow to finish in its window).
+ * A NOTE_CRITICAL timer is not coalesced.  A kick also triggers the
+ * kqueue's EVFILT_USER event (sticky until read), so a kick between the
+ * flag check and the wait still ends it. */
+#define PD_DOZE_AFTER_TICKS 50
+#define PD_DOZE_MAX_MS      250
+static pthread_mutex_t g_pd_mu      = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_pd_cv;
+static pthread_once_t  g_pd_cv_once = PTHREAD_ONCE_INIT;
+static int             g_pd_cv_monotonic = 0;
+static int             g_pd_kicked  = 0;           /* under g_pd_mu */
+static _Atomic int     g_pd_dozing  = 0;
+static _Atomic int64_t g_pd_wake_ms = 0;           /* written under g_timer_mu */
+
+#if defined(__APPLE__)
+#define PD_KICK_IDENT  0x4d504b49u   /* EVFILT_USER: a kick */
+#define PD_TIMER_IDENT 0x4d505449u   /* EVFILT_TIMER: the doze's end */
+static int g_pd_kq = -1;             /* -1: doze on g_pd_cv instead */
+#endif
+
+static void pd_cv_init(void) {
+#if defined(__APPLE__)
+    pthread_cond_init(&g_pd_cv, NULL);
+    int kq = kqueue();
+    if (kq >= 0) {
+        struct kevent uev;
+        EV_SET(&uev, PD_KICK_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+        if (kevent(kq, &uev, 1, NULL, 0, NULL) == 0) g_pd_kq = kq;
+        else close(kq);
+    }
+#else
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0)
+        g_pd_cv_monotonic = 1;
+    pthread_cond_init(&g_pd_cv, &attr);
+    pthread_condattr_destroy(&attr);
+#endif
+}
+
+static void pd_kick(void) {
+    pthread_once(&g_pd_cv_once, pd_cv_init);
+    pthread_mutex_lock(&g_pd_mu);
+    g_pd_kicked = 1;
+    pthread_cond_signal(&g_pd_cv);
+    pthread_mutex_unlock(&g_pd_mu);
+#if defined(__APPLE__)
+    if (g_pd_kq >= 0) {
+        struct kevent uev;
+        EV_SET(&uev, PD_KICK_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+        (void)kevent(g_pd_kq, &uev, 1, NULL, 0, NULL);
+    }
+#endif
+}
+
+static void pd_kick_if_dozing(void) {
+    if (atomic_load_explicit(&g_pd_dozing, memory_order_seq_cst))
+        pd_kick();
+}
+
 static void timer_heap_push_ent(march_timer_ent ent) {
     pthread_mutex_lock(&g_timer_mu);
     int grow = g_timer_len == g_timer_cap;
@@ -5229,7 +5404,12 @@ static void timer_heap_push_ent(march_timer_ent ent) {
         g_timer_heap[i] = t;
         i = par;
     }
+    /* Read under g_timer_mu: the dozing daemon publishes its wake time in
+     * the same critical section in which it read the heap (pd_doze). */
+    int kick = atomic_load_explicit(&g_pd_dozing, memory_order_seq_cst)
+            && ent.deadline_ms < atomic_load_explicit(&g_pd_wake_ms, memory_order_relaxed);
     pthread_mutex_unlock(&g_timer_mu);
+    if (kick) pd_kick();
 }
 
 static void timer_heap_push(int64_t deadline_ms, march_proc *p, int64_t gen) {
@@ -6195,10 +6375,11 @@ static _Thread_local int tl_io_fds[FDWAIT_BATCH], tl_io_writes[FDWAIT_BATCH];
 static _Thread_local int tl_io_n = 0;
 static _Thread_local uint64_t tl_io_last_ns = 0;
 
-/* Wait up to 1 ms on the poll fd, as idle_wait_1ms waits on g_idle_cv.
- * 0 (the caller waits on g_idle_cv instead) when there is no poll fd yet or
- * another scheduler is polling. */
-static int sched_io_poll_idle(int sched_id) {
+/* Wait on the poll fd, as idle_wait waits on g_idle_cv: up to 1 ms, or up
+ * to SCHED_DOZE_MAX_NS when dozing.  0 (the caller waits on g_idle_cv
+ * instead) when there is no poll fd yet or another scheduler is polling.
+ * A kick reaches this wait through fdwait_poke, which is sticky. */
+static int sched_io_poll_idle(int sched_id, int want_doze) {
     const int pfd = __atomic_load_n(&g_fdwait_fd, __ATOMIC_ACQUIRE);
     if (pfd < 0) return 0;
     int expected = 0;
@@ -6207,13 +6388,14 @@ static int sched_io_poll_idle(int sched_id) {
                                                  memory_order_relaxed))
         return 0;
     atomic_fetch_add_explicit(&g_idle_waiters, 1, memory_order_seq_cst);
-    int pending =
-        atomic_load_explicit(&g_runq_head, memory_order_seq_cst) != NULL
-        || (sched_id == 0
-            && atomic_load_explicit(&g_pinq_head, memory_order_seq_cst) != NULL);
+    if (want_doze) atomic_fetch_add_explicit(&g_sched_dozers, 1, memory_order_seq_cst);
+    int pending = idle_wait_pending(sched_id);
     int n = 0, poked = 0;
-    if (!pending)
-        (void)fdwait_collect(pfd, 1000000, tl_io_fds, tl_io_writes, &n, &poked);
+    if (!pending) {
+        long wait_ns = (want_doze && !any_sched_busy()) ? SCHED_DOZE_MAX_NS : 1000000L;
+        (void)fdwait_collect(pfd, wait_ns, tl_io_fds, tl_io_writes, &n, &poked);
+    }
+    if (want_doze) atomic_fetch_sub_explicit(&g_sched_dozers, 1, memory_order_seq_cst);
     atomic_fetch_sub_explicit(&g_idle_waiters, 1, memory_order_seq_cst);
     atomic_store_explicit(&g_io_poll_owner, 0, memory_order_seq_cst);
 #if defined(MARCH_FDWAIT_EPOLL)
@@ -6719,15 +6901,85 @@ void march_sched_join_threads(pthread_t *threads, int n) {
     march_reclaim_block_end(switched);
 }
 
+/* Doze until the earliest timer deadline (at most PD_DOZE_MAX_MS) or a kick;
+ * see "Preemption-daemon doze". */
+static void pd_doze(void) {
+    pthread_once(&g_pd_cv_once, pd_cv_init);
+    atomic_store_explicit(&g_coarse_ms, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_pd_dozing, 1, memory_order_seq_cst);
+    int64_t now  = march_now_ms();
+    int64_t wake = now + PD_DOZE_MAX_MS;
+    pthread_mutex_lock(&g_timer_mu);
+    if (g_timer_len > 0 && g_timer_heap[0].deadline_ms < wake)
+        wake = g_timer_heap[0].deadline_ms;
+    atomic_store_explicit(&g_pd_wake_ms, wake, memory_order_relaxed);
+    pthread_mutex_unlock(&g_timer_mu);
+
+    pthread_mutex_lock(&g_pd_mu);
+    int may_wait = !g_pd_kicked && wake > now && !any_sched_busy()
+            && atomic_load_explicit(&g_preempt_active, memory_order_acquire);
+#if defined(__APPLE__)
+    if (g_pd_kq >= 0) {
+        /* Unlocked wait: a kick from here on is in the kqueue (see above). */
+        g_pd_kicked = 0;
+        pthread_mutex_unlock(&g_pd_mu);
+        if (may_wait) {
+            /* Milliseconds (the default unit), rounded up: [wake] is a
+             * march_now_ms value, reached at wake * 1e6 ns. */
+            int64_t ms = (wake * 1000000 - (int64_t)march_mono_ns() + 999999) / 1000000;
+            if (ms < 1) ms = 1;
+            struct kevent ch, evs[2];
+            EV_SET(&ch, PD_TIMER_IDENT, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
+                   NOTE_CRITICAL, ms, NULL);
+            int n = kevent(g_pd_kq, &ch, 1, evs, 2, NULL);
+            int fired = 0;
+            for (int i = 0; i < n; i++)
+                if (evs[i].filter == EVFILT_TIMER) fired = 1;
+            if (!fired) {   /* drop it, or it ends the next doze early */
+                EV_SET(&ch, PD_TIMER_IDENT, EVFILT_TIMER, EV_DELETE, 0, 0, NULL);
+                (void)kevent(g_pd_kq, &ch, 1, NULL, 0, NULL);
+            }
+            /* The kick that ended it, if one did, has been read. */
+            pthread_mutex_lock(&g_pd_mu);
+            g_pd_kicked = 0;
+            pthread_mutex_unlock(&g_pd_mu);
+        }
+        atomic_store_explicit(&g_pd_dozing, 0, memory_order_seq_cst);
+        return;
+    }
+#endif
+    if (may_wait) {
+        struct timespec deadline;
+        clock_gettime(g_pd_cv_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, &deadline);
+        int64_t ms = wake - now;
+        deadline.tv_sec  += ms / 1000;
+        deadline.tv_nsec += (long)(ms % 1000) * 1000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec  += 1;
+            deadline.tv_nsec -= 1000000000L;
+        }
+        int rc = 0;
+        while (!g_pd_kicked && rc != ETIMEDOUT)
+            rc = pthread_cond_timedwait(&g_pd_cv, &g_pd_mu, &deadline);
+    }
+    g_pd_kicked = 0;
+    pthread_mutex_unlock(&g_pd_mu);
+    atomic_store_explicit(&g_pd_dozing, 0, memory_order_seq_cst);
+}
+
 static void *preempt_daemon(void *arg) {
     (void)arg;
     const int signo = march_preempt_signal();
     struct timespec ts;
     ts.tv_sec  = 0;
     ts.tv_nsec = (long)MARCH_QUANTUM_US * 1000L;   /* µs → ns */
+    int idle_ticks = 0;   /* ticks in a row with no scheduler running a proc */
 
     while (atomic_load_explicit(&g_preempt_active, memory_order_acquire)) {
-        nanosleep(&ts, NULL);   /* sleeps until MARCH_QUANTUM_US has elapsed */
+        if (idle_ticks >= PD_DOZE_AFTER_TICKS)
+            pd_doze();
+        else
+            nanosleep(&ts, NULL);   /* sleeps until MARCH_QUANTUM_US has elapsed */
         atomic_store_explicit(&g_coarse_ms, march_now_ms(), memory_order_relaxed);
 
         if (!atomic_load_explicit(&g_preempt_active, memory_order_acquire))
@@ -6761,6 +7013,10 @@ static void *preempt_daemon(void *arg) {
          * only from the retire path, so a node that stops churning still
          * returns everything. */
         march_reclaim_poll();
+        /* The same test pd_doze makes, so it never returns at once while
+         * this counts the process as idle (which would spin). */
+        idle_ticks = any_sched_busy() ? 0
+                   : (idle_ticks < PD_DOZE_AFTER_TICKS ? idle_ticks + 1 : idle_ticks);
     }
     return NULL;
 }
@@ -6822,6 +7078,7 @@ void march_sched_preempt_stop(void) {
      * quantum.  Flagged, so the handler does not mistake it for a host's. */
     atomic_store_explicit(&g_daemon_wake, 1, memory_order_relaxed);
     pthread_kill(g_preempt_thread, march_preempt_signal());
+    pd_kick();   /* a dozing daemon waits on g_pd_cv, which no signal ends */
     pthread_join(g_preempt_thread, NULL);
     /* Give the signal back to whoever had it before preemption started.
      * The previous disposition is usually SIG_DFL, which for SIGUSR1
