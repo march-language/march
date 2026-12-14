@@ -19061,6 +19061,66 @@ end
                ^ "{\"k\\\"ey\":\"v\\n\",\"\":[1,true],\"o\":{\"a\":{\"b\":[false]}}}")
     ()
 
+(** Toml.parse and Yaml.parse recursed once per level of nesting with no
+    limit, so 100,000 "[" (or dotted-key segments, or "{a: ") overflowed a
+    green thread's stack and killed the process (SIGBUS in the guard page).
+    They now refuse nesting deeper than 512 levels with an Err, as Json.parse
+    does.  Compiled and interpreted must agree, and neither may crash. *)
+let test_toml_yaml_parse_depth_limit_compiled () =
+  assert_compiled_interp_parity
+    ~name:"march_toml_yaml_parse_depth"
+    ~src:{|mod Main do
+  needs IO.Console
+  pfn t(src : String) : String do
+    match Toml.parse(src) do
+    Ok(_) -> "ok"
+    Err(Toml.TomlError(m, _, _)) -> "err: " ++ m
+    end
+  end
+  pfn y(src : String) : String do
+    match Yaml.parse(src) do
+    Ok(_) -> "ok"
+    Err(Yaml.YamlError(m, _, _)) -> "err: " ++ m
+    end
+  end
+  pfn dotted(n : Int) : String do String.join(List.repeat("k", n), ".") end
+  pfn block_maps(i : Int, n : Int, acc : String) : String do
+    if i >= n do acc else block_maps(i + 1, n, acc ++ String.repeat(" ", i) ++ "k:\n") end
+  end
+  fn main() do
+    println(t("a = " ++ String.repeat("[", 511) ++ String.repeat("]", 511)))
+    println(t("a = " ++ String.repeat("[", 512) ++ String.repeat("]", 512)))
+    println(t("a = " ++ String.repeat("[", 100000)))
+    println(t("a = " ++ String.repeat("{b = ", 100000)))
+    println(t(dotted(512) ++ " = 1"))
+    println(t(dotted(100000) ++ " = 1"))
+    println(t("[" ++ dotted(100000) ++ "]"))
+    println(t("[[" ++ dotted(100000) ++ "]]"))
+    println(y(String.repeat("[", 512) ++ String.repeat("]", 512)))
+    println(y(String.repeat("[", 100000)))
+    println(y(String.repeat("{a: ", 100000)))
+    println(y("- " ++ String.repeat("[", 100000)))
+    println(y(block_maps(0, 512, "")))
+    println(y(block_maps(0, 513, "")))
+  end
+end
+|}
+    ~expected:("ok\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 512 levels")
+    ()
+
 (** The shape the bug was found in: an actor's message constructor qualified
     by the actor's name, matched inside a `Some` arm. *)
 let test_qualified_actor_msg_pattern_in_some_arm_compiled () =
@@ -23207,6 +23267,8 @@ let codegen_suites =
       ( "json_encode_codegen", [
           Alcotest.test_case "Json.to_string escapes and containers: compiled = interpreted" `Quick
             test_json_to_string_escapes_compiled;
+          Alcotest.test_case "Toml/Yaml.parse refuse nesting past 512 levels instead of overflowing the stack" `Quick
+            test_toml_yaml_parse_depth_limit_compiled;
         ] );
       ( "derive_json_dispatch_codegen", [
           Alcotest.test_case "compiled single-derive bare from_json resolves" `Quick
