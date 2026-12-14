@@ -10405,6 +10405,13 @@ let prebind_fn_scheme (def : Ast.fn_def) : scheme option =
   let tvars : (string * ty) list ref = ref [] in
   let rec conv (s : Ast.ty) : ty option =
     match s with
+    | Ast.TyCon (name, []) when name.txt = "Unit" ->
+      (* [surface_ty] reads the annotation `Unit` as the unit type [t_unit],
+         not a nominal `TCon "Unit"`; do the same, or a call checked before
+         the callee's own pass (an alias-qualified call into a module loaded
+         from the library path, say) gets a `Unit` result that does not
+         unify with `()`: "expected `()` but got `Unit`". *)
+      Some t_unit
     | Ast.TyCon (name, args) ->
       (* Decline to build a scheme from a QUALIFIED type name.  This prebind
          pass has no env, so it cannot reproduce [surface_ty]'s type resolution:
