@@ -19262,6 +19262,167 @@ end
                ^ "{\"k\\\"ey\":\"v\\n\",\"\":[1,true],\"o\":{\"a\":{\"b\":[false]}}}")
     ()
 
+(** Json.parse takes a native fast path (march_json_parse_fast) that builds
+    the value in C when the input is a document the March parser accepts, and
+    answers "not taken" otherwise; the interpreter has no fast path, so this
+    compares the C parser with the March one.  The cases sit on every edge of
+    what the March parser accepts: whitespace, escapes, surrogate pairs, raw
+    control bytes, invalid UTF-8 passed through, number grammar, duplicate
+    keys, empty containers, trailing bytes.  Numbers are also compared bit for
+    bit with string_to_float, which is what the March parser uses. *)
+let test_json_parse_fast_path_compiled () =
+  assert_compiled_interp_parity
+    ~name:"march_json_parse_fast"
+    ~src:{|mod Main do
+  needs IO.Console
+  pfn show(r) : String do
+    match r do
+    Ok(v) -> "ok " ++ Json.to_string(v)
+    Err(e) -> "err " ++ e
+    end
+  end
+  pfn same(a : Float, b : Float) : Bool do
+    a == b && (a != 0.0 || float_to_string(a) == float_to_string(b))
+  end
+  pfn numbers_agree(texts, bad : Int) : Int do
+    match texts do
+    Nil -> bad
+    Cons(t, rest) -> do
+      let ok = match Json.parse(t) do
+        Ok(Json.Number(f)) -> same(f, unwrap_or(string_to_float(t), 0.5))
+        _ -> false
+        end
+      numbers_agree(rest, if ok do bad else bad + 1 end)
+    end
+    end
+  end
+  fn main() do
+    let docs = [
+      " \t\r\n[ 1 , -2.5e+3 , 0 , -0 , 1E2 , 0.5e-1 ] \n",
+      "{\"a\":1,\"a\":2,\"\":{},\"b\":[],\"c\":[[],{}]}",
+      "\"\\\" \\\\ \\/ \\b \\f \\n \\r \\t\"",
+      "\"\\u0041\\u00e9\\u20ac\\ud83d\\ude80\\u0000\"",
+      "\"café " ++ byte_to_char(255) ++ byte_to_char(254) ++ " raw\"",
+      "[true,false,null]",
+      "\"\\ud83d\"",
+      "\"\\ude80\"",
+      "\"\\ud83d\\u0041\"",
+      "\"\\u12G4\"",
+      "\"\\x\"",
+      "\"a" ++ byte_to_char(1) ++ "b\"",
+      "[01]",
+      "[1.]",
+      "[.5]",
+      "[+1]",
+      "[1e]",
+      "[-]",
+      "[1,]",
+      "{\"a\":1,}",
+      "{\"a\" 1}",
+      "{a:1}",
+      "[1] x",
+      "[1]]",
+      "nul",
+      "tru",
+      "",
+      "   ",
+      "[\"unterminated",
+      "{\"a\":[1,2,{\"b\":null}]}"
+    ]
+    let _ = List.map(docs, fn d -> println(show(Json.parse(d))))
+    let nums = ["0", "-0", "1", "-1", "0.1", "0.3", "1e22", "1e23", "1E-22", "123456789012345",
+                "1234567890123456", "12345678901234567890", "9007199254740993",
+                "2.2250738585072011e-308", "4.9e-324", "5e-325", "1.7976931348623157e308",
+                "1e309", "-1e309", "0.000000000000000000000000000001", "3.141592653589793238462643383279"]
+    println("number mismatches: " ++ int_to_string(numbers_agree(nums, 0)))
+  end
+end
+|}
+    ~expected:("ok [1,-2500,0,0,100,0.05]\n"
+               ^ "ok {\"a\":1,\"a\":2,\"\":{},\"b\":[],\"c\":[[],{}]}\n"
+               ^ "ok \"\\\" \\\\ / \\b \\f \\n \\r \\t\"\n"
+               ^ "ok \"A\xc3\xa9\xe2\x82\xac\xf0\x9f\x9a\x80\\u0000\"\n"
+               ^ "ok \"caf\xc3\xa9 \xff\xfe raw\"\n"
+               ^ "ok [true,false,null]\n"
+               ^ "err invalid \\u escape: unpaired high surrogate\n"
+               ^ "err invalid \\u escape: unpaired low surrogate\n"
+               ^ "err invalid \\u escape: high surrogate not followed by a low surrogate\n"
+               ^ "err invalid \\u escape: expected four hex digits\n"
+               ^ "err unknown escape sequence: \\x\n"
+               ^ "err unescaped control character in string literal (code 1)\n"
+               ^ "err invalid number: leading zeros are not allowed in 01\n"
+               ^ "err invalid number: 1.\n"
+               ^ "err unexpected character: '.'\n"
+               ^ "err unexpected character: '+'\n"
+               ^ "err invalid number: 1e\n"
+               ^ "err invalid number: -]\n"
+               ^ "err unexpected character: ']'\n"
+               ^ "err expected '\"' for object key, found: '}'\n"
+               ^ "err expected ':' after object key, found: '1'\n"
+               ^ "err expected '\"' for object key, found: 'a'\n"
+               ^ "err unexpected character after JSON value: 'x'\n"
+               ^ "err unexpected character after JSON value: ']'\n"
+               ^ "err unexpected end of input, expected: null\n"
+               ^ "err unexpected end of input, expected: true\n"
+               ^ "err unexpected end of input\n"
+               ^ "err unexpected end of input\n"
+               ^ "err unterminated string literal\n"
+               ^ "ok {\"a\":[1,2,{\"b\":null}]}\n"
+               ^ "number mismatches: 0")
+    ()
+
+(** Json.parse recursed once per level of nesting with no limit, so a
+    request body of 10,000 "[" overflowed a green thread's stack and killed
+    the whole process (SIGBUS in the guard page).  It now refuses nesting
+    deeper than 512 levels (JsonStream's default) with an Err, and
+    parse_with_max_depth takes another limit.  Compiled and interpreted
+    must agree, and neither may crash. *)
+let test_json_parse_depth_limit_compiled () =
+  assert_compiled_interp_parity
+    ~name:"march_json_parse_depth"
+    ~src:{|mod Main do
+  needs IO.Console
+  pfn arrays(n : Int) : String do String.repeat("[", n) ++ String.repeat("]", n) end
+  pfn objects(n : Int) : String do String.repeat("{\"a\":", n) ++ "1" ++ String.repeat("}", n) end
+  pfn mixed(n : Int) : String do String.repeat("[{\"k\":", n) ++ "0" ++ String.repeat("}]", n) end
+  pfn show(r) : String do
+    match r do
+    Ok(_) -> "ok"
+    Err(e) -> "err: " ++ e
+    end
+  end
+  fn main() do
+    println(show(Json.parse(arrays(512))))
+    println(show(Json.parse(arrays(513))))
+    println(show(Json.parse(objects(512))))
+    println(show(Json.parse(objects(513))))
+    println(show(Json.parse(mixed(256))))
+    println(show(Json.parse(mixed(257))))
+    println(show(Json.parse(String.repeat("[", 100000))))
+    println(show(Json.parse(String.repeat("{\"a\":", 100000))))
+    println(show(Json.parse("[1,[2,[3]],{\"a\":[]}]")))
+    println(show(Json.parse_with_max_depth(arrays(2000), 2000)))
+    println(show(Json.parse_with_max_depth(arrays(2001), 2000)))
+    println(show(Json.parse_with_max_depth("42", 0)))
+    println(show(Json.parse_with_max_depth("[]", 0)))
+  end
+end
+|}
+    ~expected:("ok\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "ok\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 2000 levels\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 0 levels")
+    ()
+
 (** Toml.parse and Yaml.parse recursed once per level of nesting with no
     limit, so 100,000 "[" (or dotted-key segments, or "{a: ") overflowed a
     green thread's stack and killed the process (SIGBUS in the guard page).
@@ -19637,6 +19798,7 @@ declare ptr  @march_string_trim_end(ptr %s)
 declare ptr  @march_string_repeat(ptr %s, i64 %n)
 declare ptr  @march_string_reverse(ptr %s)
 declare ptr  @march_json_quote_string(ptr %s)
+declare ptr  @march_json_parse_fast(ptr %s, i64 %max_depth)
 declare ptr  @march_json_encode_value(ptr %v)
 declare ptr  @march_json_number_string(double %f)
 declare ptr  @march_string_pad_left(ptr %s, i64 %width, ptr %fill)
@@ -23470,6 +23632,10 @@ let codegen_suites =
       ( "json_encode_codegen", [
           Alcotest.test_case "Json.to_string escapes and containers: compiled = interpreted" `Quick
             test_json_to_string_escapes_compiled;
+          Alcotest.test_case "Json.parse refuses nesting past its limit instead of overflowing the stack" `Quick
+            test_json_parse_depth_limit_compiled;
+          Alcotest.test_case "Json.parse native fast path = the March parser" `Quick
+            test_json_parse_fast_path_compiled;
           Alcotest.test_case "Toml/Yaml.parse refuse nesting past 512 levels instead of overflowing the stack" `Quick
             test_toml_yaml_parse_depth_limit_compiled;
         ] );

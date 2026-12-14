@@ -12979,6 +12979,456 @@ void *march_json_quote_string(void *s) {
     return r;
 }
 
+/* ── json_parse_fast: Json.parse's native fast path ──────────────────────────
+ *
+ * json_parse_fast(s, max_depth) parses the whole of s as one JSON document
+ * and returns [value] (a one-element List), or [] for ANY input it does not
+ * accept: a syntax error, nesting deeper than max_depth, trailing bytes.
+ * stdlib Json.parse_with_max_depth then runs the March parser, which finds
+ * the same error and words the message.  So this only has to agree with the
+ * March parser on what it ACCEPTS and on the value built, never on errors.
+ * The interpreter and the JS backend always return [] (the March parser does
+ * all the work there); test_codegen compares the two.
+ *
+ * What it accepts is exactly the March parser's grammar (stdlib/json.march):
+ *   - whitespace is space, tab, LF, CR;
+ *   - numbers follow RFC 8259 (no leading zeros, no "+", no "1.", no ".5");
+ *   - a string byte below 0x20 must be escaped; escapes are \" \\ \/ \b \f
+ *     \n \r \t and \uXXXX, where a high surrogate must be followed by a
+ *     \uXXXX low surrogate and a lone low surrogate is refused; other bytes,
+ *     including invalid UTF-8, pass through unchanged;
+ *   - an object keeps every key in order, duplicates included;
+ *   - opening an array or object with max_depth already open is refused.
+ *
+ * Two passes over the bytes: json_validate allocates nothing and decides;
+ * json_build then cannot fail, so no half-built value ever has to be freed
+ * (march_decrc does not free a cell's children; compiled code does).  Both
+ * are iterative, with an explicit stack: they run on green threads whose
+ * stacks are small, and nesting depth is the caller's to choose.
+ *
+ * Layout written (stdlib/json.march `JsonValue`, tag at +8, field at +16):
+ *   0 Null | 1 Bool(i64 0/1) | 2 Number(raw double) | 3 Str(String)
+ *   4 Array(List(JsonValue)) | 5 Object(List((String, JsonValue)))
+ * the same one march_json_encode_value reads.  THE TAGS MUST MATCH THE
+ * CONSTRUCTOR ORDER IN stdlib/json.march. */
+
+static int32_t json_value_type_id(void) {
+    static int32_t id = 0;
+    return march_type_id_memo(&id, "Json.JsonValue");
+}
+
+static inline void *jp_cell(int32_t tag, int nfields) {
+    void *c = march_alloc(16 + 8 * (int64_t)nfields);
+    ((march_hdr *)c)->tag = tag;
+    ((march_hdr *)c)->pad = json_value_type_id();
+    return c;
+}
+
+static inline const unsigned char *jp_ws(const unsigned char *p, const unsigned char *e) {
+    while (p < e && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) p++;
+    return p;
+}
+
+static inline int jp_digit(unsigned char c) { return c >= '0' && c <= '9'; }
+
+static inline int jp_hex(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* The four hex digits at p, or -1. */
+static inline int jp_hex4(const unsigned char *p, const unsigned char *e) {
+    if (e - p < 4) return -1;
+    int a = jp_hex(p[0]), b = jp_hex(p[1]), c = jp_hex(p[2]), d = jp_hex(p[3]);
+    if ((a | b | c | d) < 0) return -1;
+    return (a << 12) | (b << 8) | (c << 4) | d;
+}
+
+/* First byte at or after p that is '"', '\\' or below 0x20 (or e). */
+static inline const unsigned char *jp_plain(const unsigned char *p, const unsigned char *e) {
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    const uint8x16_t k20 = vdupq_n_u8(0x20), kq = vdupq_n_u8('"'), kb = vdupq_n_u8('\\');
+    while (e - p >= 16) {
+        uint8x16_t v = vld1q_u8(p);
+        uint8x16_t m = vorrq_u8(vcltq_u8(v, k20), vorrq_u8(vceqq_u8(v, kq), vceqq_u8(v, kb)));
+        if (vmaxvq_u8(m) != 0) break;
+        p += 16;
+    }
+#elif defined(__SSE2__)
+    const __m128i k1f = _mm_set1_epi8(0x1f), kq = _mm_set1_epi8('"'), kb = _mm_set1_epi8('\\');
+    while (e - p >= 16) {
+        __m128i v = _mm_loadu_si128((const __m128i *)p);
+        __m128i ctrl = _mm_cmpeq_epi8(_mm_max_epu8(v, k1f), k1f);
+        __m128i m = _mm_or_si128(ctrl, _mm_or_si128(_mm_cmpeq_epi8(v, kq), _mm_cmpeq_epi8(v, kb)));
+        if (_mm_movemask_epi8(m) != 0) break;
+        p += 16;
+    }
+#endif
+    while (p < e && *p != '"' && *p != '\\' && *p >= 0x20) p++;
+    return p;
+}
+
+/* p is just after the opening quote.  Returns the byte after the closing
+ * quote, or NULL if the string is not one the March parser accepts.  *len
+ * gets the decoded length in bytes. */
+static const unsigned char *jp_check_string(const unsigned char *p, const unsigned char *e,
+                                            size_t *len) {
+    size_t n = 0;
+    for (;;) {
+        const unsigned char *q = jp_plain(p, e);
+        n += (size_t)(q - p);
+        p = q;
+        if (p >= e || *p < 0x20) return NULL;
+        if (*p == '"') { *len = n; return p + 1; }
+        /* a backslash */
+        if (e - p < 2) return NULL;
+        unsigned char c = p[1];
+        if (c == '"' || c == '\\' || c == '/' || c == 'b' || c == 'f'
+            || c == 'n' || c == 'r' || c == 't') { n += 1; p += 2; continue; }
+        if (c != 'u') return NULL;
+        int u = jp_hex4(p + 2, e);
+        if (u < 0) return NULL;
+        if (u >= 0xD800 && u <= 0xDBFF) {
+            if (e - p < 8 || p[6] != '\\' || p[7] != 'u') return NULL;
+            int lo = jp_hex4(p + 8, e);
+            if (lo < 0xDC00 || lo > 0xDFFF) return NULL;
+            n += 4; p += 12;
+        } else if (u >= 0xDC00 && u <= 0xDFFF) {
+            return NULL;
+        } else {
+            n += u < 0x80 ? 1 : u < 0x800 ? 2 : 3;
+            p += 6;
+        }
+    }
+}
+
+/* p is at '-' or a digit.  Returns the byte after the number, or NULL. */
+static const unsigned char *jp_check_number(const unsigned char *p, const unsigned char *e) {
+    if (*p == '-') p++;
+    if (p >= e) return NULL;
+    if (*p == '0') {
+        p++;
+        if (p < e && jp_digit(*p)) return NULL;
+    } else if (jp_digit(*p)) {
+        while (p < e && jp_digit(*p)) p++;
+    } else return NULL;
+    if (p < e && *p == '.') {
+        const unsigned char *d = ++p;
+        while (p < e && jp_digit(*p)) p++;
+        if (p == d) return NULL;
+    }
+    if (p < e && (*p == 'e' || *p == 'E')) {
+        p++;
+        if (p < e && (*p == '+' || *p == '-')) p++;
+        const unsigned char *d = p;
+        while (p < e && jp_digit(*p)) p++;
+        if (p == d) return NULL;
+    }
+    return p;
+}
+
+static inline int jp_lit(const unsigned char *p, const unsigned char *e, const char *lit, size_t n) {
+    return (size_t)(e - p) >= n && memcmp(p, lit, n) == 0;
+}
+
+/* A growable stack of bytes ('[' / '{') with a small inline start. */
+typedef struct { unsigned char *p; size_t n, cap; unsigned char local[64]; } jp_kinds;
+
+static inline void jp_kinds_push(jp_kinds *k, unsigned char c) {
+    if (k->n == k->cap) {
+        size_t cap = k->cap * 2;
+        unsigned char *np = k->p == k->local ? malloc(cap) : realloc(k->p, cap);
+        if (!np) { fputs("march: out of memory (json parse)\n", stderr); exit(1); }
+        if (k->p == k->local) memcpy(np, k->local, k->n);
+        k->p = np; k->cap = cap;
+    }
+    k->p[k->n++] = c;
+}
+
+/* The decoded length of every string (keys included), in document order:
+ * json_validate writes it, json_build reads it, so a string is checked once. */
+typedef struct { size_t *p; size_t n, cap, at; size_t local[64]; } jp_lens;
+
+static inline void jp_lens_push(jp_lens *l, size_t len) {
+    if (l->n == l->cap) {
+        size_t cap = l->cap * 2;
+        size_t *np = l->p == l->local ? malloc(cap * sizeof *np) : realloc(l->p, cap * sizeof *np);
+        if (!np) { fputs("march: out of memory (json parse)\n", stderr); exit(1); }
+        if (l->p == l->local) memcpy(np, l->local, l->n * sizeof *np);
+        l->p = np; l->cap = cap;
+    }
+    l->p[l->n++] = len;
+}
+
+/* Does s[0..n) hold exactly one JSON value the March parser accepts, with
+ * at most max_depth arrays and objects open at once?  Records each string's
+ * decoded length in *lens. */
+static int json_validate(const unsigned char *s, size_t n, int64_t max_depth, jp_lens *lens) {
+    const unsigned char *p = s, *e = s + n;
+    jp_kinds k;
+    k.p = k.local; k.n = 0; k.cap = sizeof k.local;
+    int ok = 0;
+    size_t len;
+    p = jp_ws(p, e);
+value:
+    if (p >= e) goto done;
+    switch (*p) {
+    case 'n': if (!jp_lit(p, e, "null", 4)) goto done; p += 4; break;
+    case 't': if (!jp_lit(p, e, "true", 4)) goto done; p += 4; break;
+    case 'f': if (!jp_lit(p, e, "false", 5)) goto done; p += 5; break;
+    case '"':
+        if (!(p = jp_check_string(p + 1, e, &len))) goto done;
+        jp_lens_push(lens, len);
+        break;
+    case '[':
+        if ((int64_t)k.n >= max_depth) goto done;
+        jp_kinds_push(&k, '[');
+        p = jp_ws(p + 1, e);
+        if (p < e && *p == ']') { p++; k.n--; break; }
+        goto value;
+    case '{':
+        if ((int64_t)k.n >= max_depth) goto done;
+        jp_kinds_push(&k, '{');
+        p = jp_ws(p + 1, e);
+        if (p < e && *p == '}') { p++; k.n--; break; }
+        goto key;
+    default:
+        if (*p == '-' || jp_digit(*p)) {
+            if (!(p = jp_check_number(p, e))) goto done;
+            break;
+        }
+        goto done;
+    }
+after:
+    p = jp_ws(p, e);
+    if (k.n == 0) { ok = p == e; goto done; }
+    if (p >= e) goto done;
+    if (*p == ',') {
+        p = jp_ws(p + 1, e);
+        if (k.p[k.n - 1] == '[') goto value;
+        goto key;
+    }
+    if (*p == (k.p[k.n - 1] == '[' ? ']' : '}')) { p++; k.n--; goto after; }
+    goto done;
+key:
+    if (p >= e || *p != '"') goto done;
+    if (!(p = jp_check_string(p + 1, e, &len))) goto done;
+    jp_lens_push(lens, len);
+    p = jp_ws(p, e);
+    if (p >= e || *p != ':') goto done;
+    p = jp_ws(p + 1, e);
+    goto value;
+done:
+    if (k.p != k.local) free(k.p);
+    return ok;
+}
+
+/* A string json_validate accepted: p is after the opening quote, len its
+ * decoded length.  Returns the String; *end gets the byte after the quote. */
+static void *jp_build_string(const unsigned char *p, const unsigned char *e, size_t len,
+                             const unsigned char **end) {
+    march_string *r = (march_string *)march_string_alloc((int64_t)len);
+    unsigned char *o = (unsigned char *)r->data;
+    for (;;) {
+        const unsigned char *q = jp_plain(p, e);
+        memcpy(o, p, (size_t)(q - p));
+        o += q - p;
+        p = q;
+        if (*p == '"') break;
+        unsigned char c = p[1];
+        if (c != 'u') {
+            switch (c) {
+            case 'b': *o++ = '\b'; break;
+            case 'f': *o++ = '\f'; break;
+            case 'n': *o++ = '\n'; break;
+            case 'r': *o++ = '\r'; break;
+            case 't': *o++ = '\t'; break;
+            default:  *o++ = c;    break;   /* " \ / */
+            }
+            p += 2;
+            continue;
+        }
+        unsigned cp = (unsigned)jp_hex4(p + 2, e);
+        p += 6;
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+            unsigned lo = (unsigned)jp_hex4(p + 2, e);
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+            p += 6;
+        }
+        if (cp < 0x80) *o++ = (unsigned char)cp;
+        else if (cp < 0x800) {
+            *o++ = (unsigned char)(0xC0 | (cp >> 6));
+            *o++ = (unsigned char)(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            *o++ = (unsigned char)(0xE0 | (cp >> 12));
+            *o++ = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+            *o++ = (unsigned char)(0x80 | (cp & 0x3F));
+        } else {
+            *o++ = (unsigned char)(0xF0 | (cp >> 18));
+            *o++ = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
+            *o++ = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+            *o++ = (unsigned char)(0x80 | (cp & 0x3F));
+        }
+    }
+    *o = '\0';
+    str_stats_copied((int64_t)len);
+    *end = p + 1;
+    return r;
+}
+
+static const double jp_pow10[23] = {
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
+
+/* The double for the validated number at p (*end gets the byte after it):
+ * what strtod gives, as Json's string_to_float does.  A number of at most 15 significant digits
+ * with a decimal exponent within +-22 is exact as m * 10^k or m / 10^k
+ * (both operands exact doubles, one correctly rounded operation); anything
+ * else goes to strtod. */
+static double jp_number(const unsigned char *p, const unsigned char *e,
+                        const unsigned char **end) {
+    const unsigned char *s = p;
+    int neg = 0;
+    if (*p == '-') { neg = 1; p++; }
+    uint64_t m = 0;
+    int sig = 0, exp10 = 0;
+    for (; p < e && jp_digit(*p); p++) {
+        if (m == 0 && *p == '0') continue;
+        if (sig < 19) { m = m * 10 + (uint64_t)(*p - '0'); sig++; } else { sig++; exp10++; }
+    }
+    if (p < e && *p == '.') {
+        for (p++; p < e && jp_digit(*p); p++) {
+            if (m == 0 && *p == '0') { exp10--; continue; }
+            if (sig < 19) { m = m * 10 + (uint64_t)(*p - '0'); sig++; exp10--; } else sig++;
+        }
+    }
+    if (p < e && (*p == 'e' || *p == 'E')) {
+        p++;
+        int eneg = 0;
+        if (*p == '+' || *p == '-') { eneg = *p == '-'; p++; }
+        int64_t ex = 0;
+        for (; p < e && jp_digit(*p); p++) { if (ex < 100000) ex = ex * 10 + (*p - '0'); }
+        exp10 += (int)(eneg ? -ex : ex);
+    }
+    const unsigned char *q = p;
+    *end = q;
+    if (m == 0) return neg ? -0.0 : 0.0;
+    if (sig <= 15 && exp10 >= -22 && exp10 <= 22) {
+        double d = (double)m;
+        d = exp10 < 0 ? d / jp_pow10[-exp10] : d * jp_pow10[exp10];
+        return neg ? -d : d;
+    }
+    char tmp[64];
+    size_t n = (size_t)(q - s);
+    char *buf = n < sizeof tmp ? tmp : (char *)malloc(n + 1);
+    if (!buf) { fputs("march: out of memory (json parse)\n", stderr); exit(1); }
+    memcpy(buf, s, n);
+    buf[n] = '\0';
+    double d = strtod(buf, NULL);
+    if (buf != tmp) free(buf);
+    return d;
+}
+
+typedef struct { void *head, *last, *key; int is_obj; } jp_frame;
+
+static inline void jp_set_tail(void *cons, void *tail) {
+    ((void **)((char *)cons + 16))[1] = tail;
+}
+
+/* Builds the value json_validate accepted; cannot fail. */
+static void *json_build(const unsigned char *s, size_t n, jp_lens *lens) {
+    const unsigned char *p = s, *e = s + n;
+    jp_frame local[16];
+    jp_frame *stk = local;
+    size_t sp = 0, cap = 16;
+    void *v = NULL;
+    p = jp_ws(p, e);
+    for (;;) {
+        /* Parse one value at p into v, or open a container. */
+        switch (*p) {
+        case 'n': v = jp_cell(0, 0); p += 4; break;
+        case 't': v = jp_cell(1, 1); *(int64_t *)((char *)v + 16) = 1; p += 4; break;
+        case 'f': v = jp_cell(1, 1); *(int64_t *)((char *)v + 16) = 0; p += 5; break;
+        case '"': {
+            void *str = jp_build_string(p + 1, e, lens->p[lens->at++], &p);
+            v = jp_cell(3, 1);
+            *(void **)((char *)v + 16) = str;
+            break;
+        }
+        case '[': case '{': {
+            int is_obj = *p == '{';
+            if (sp == cap) {
+                jp_frame *ns = (jp_frame *)malloc(cap * 2 * sizeof *ns);
+                if (!ns) { fputs("march: out of memory (json parse)\n", stderr); exit(1); }
+                memcpy(ns, stk, sp * sizeof *ns);
+                if (stk != local) free(stk);
+                stk = ns; cap *= 2;
+            }
+            stk[sp++] = (jp_frame){ NULL, NULL, NULL, is_obj };
+            p = jp_ws(p + 1, e);
+            if (*p == (is_obj ? '}' : ']')) { p++; v = NULL; goto close; }
+            if (is_obj) goto key;
+            continue;
+        }
+        default: {
+            v = jp_cell(2, 1);
+            *(double *)((char *)v + 16) = jp_number(p, e, &p);
+            break;
+        }
+        }
+    append:
+        if (sp == 0) break;
+        {
+            jp_frame *f = &stk[sp - 1];
+            void *elem = v;
+            if (f->is_obj) { elem = make_tuple2(f->key, v); f->key = NULL; }
+            void *cell = make_cons(elem, NULL);
+            if (f->last) jp_set_tail(f->last, cell); else f->head = cell;
+            f->last = cell;
+            p = jp_ws(p, e);
+            if (*p == ',') {
+                p = jp_ws(p + 1, e);
+                if (f->is_obj) goto key;
+                continue;
+            }
+            p++;   /* ']' or '}' */
+        }
+    close:
+        {
+            jp_frame *f = &stk[--sp];
+            void *list;
+            if (f->last) { jp_set_tail(f->last, make_nil()); list = f->head; }
+            else list = make_nil();
+            v = jp_cell(f->is_obj ? 5 : 4, 1);
+            *(void **)((char *)v + 16) = list;
+        }
+        goto append;
+    key:
+        {
+            stk[sp - 1].key = jp_build_string(p + 1, e, lens->p[lens->at++], &p);
+            p = jp_ws(p, e);
+            p = jp_ws(p + 1, e);   /* past ':' */
+        }
+    }
+    if (stk != local) free(stk);
+    return v;
+}
+
+void *march_json_parse_fast(void *s, int64_t max_depth) {
+    march_string *str = (march_string *)s;
+    const unsigned char *d = (const unsigned char *)str->data;
+    size_t n = (size_t)str->len;
+    jp_lens lens;
+    lens.p = lens.local; lens.n = 0; lens.at = 0; lens.cap = sizeof lens.local / sizeof lens.local[0];
+    void *r;
+    if (!json_validate(d, n, max_depth, &lens)) r = make_nil();
+    else r = make_cons(json_build(d, n, &lens), make_nil());
+    if (lens.p != lens.local) free(lens.p);
+    return r;
+}
+
 /* ── Shortest round-trip double formatting (JSON numbers) ────────────────────
  *
  * march_format_double_js(buf, v) writes the text JavaScript's

@@ -21,6 +21,14 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Json.parse` is about twice as fast.** A document the March parser would accept is now
+  validated and built in one native C pass (`json_parse_fast`: a validation pass that
+  allocates nothing, then a build pass, both iterative). For anything else, an error or
+  nesting past the limit, it hands over to the March parser, which finds the same error and
+  words the same message, so `Err` messages are unchanged. Numbers are converted exactly as
+  `string_to_float` converts them. On 256 request bodies of 2-24 KiB, a parse (freeing the
+  value included) went from about 107 µs to 57 µs. The interpreter and the JavaScript
+  backend have no fast path and use the March parser as before.
 - **New `Gen` generators for property tests: `Gen.byte`, `Gen.bytes`, `Gen.unicode_char`,
   `Gen.unicode_string` and `Gen.float_special`.** `unicode_char` gives any Unicode scalar
   value (never a surrogate), weighted so 1-, 2-, 3- and 4-byte UTF-8 and edge cases such as
@@ -337,6 +345,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Json.parse` no longer crashes the process on deeply nested input.** The parser recursed
+  once per level with no limit, so a document of about 10,000 `[` (10 KB, e.g. an HTTP request
+  body) overflowed the stack and killed the whole program with SIGBUS. Arrays and objects may
+  now nest 512 levels deep, the same default as `JsonStream`; deeper input returns
+  `Err("nesting deeper than 512 levels")`. The new `Json.parse_with_max_depth(s, n)` takes
+  another limit.
 - **Compiled `Process.read_line` returns a long line whole.** It read into a fixed 4 KB
   buffer, so a line over 4095 bytes came back as several lines, none marked as cut. Lines
   of any length now come back intact, as they already did in the interpreter.
