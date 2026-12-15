@@ -17473,6 +17473,41 @@ let test_extern_shared_c_symbol () =
     Alcotest.(check string) "compiled" expected
       (read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)))
 
+(** IO.read_line_opt returns Some("") for a blank line and None only at
+    end of input, where IO.read_line returns "" for both and a line-oriented
+    reader cannot tell when to stop.  Stdin here has blank lines, a CRLF
+    line and a last line with no newline; interpreter and compiled must
+    print the same. *)
+let test_io_read_line_opt_blank_vs_eof () =
+  let src =
+    "mod ReadLineOpt do\n\
+    \  needs IO.Console\n\
+    \  fn loop(n : Int) : Int do\n\
+    \    match Authority.must(IO.read_line_opt()) do\n\
+    \      Some(l) ->\n\
+    \        println(\"[\" ++ l ++ \"]\")\n\
+    \        loop(n + 1)\n\
+    \      None -> n\n\
+    \    end\n\
+    \  end\n\
+    \  fn main() do\n\
+    \    println(\"eof after \" ++ int_to_string(loop(0)))\n\
+    \  end\n\
+     end\n" in
+  let (project_root, main_exe, src_path, tmp) = write_march_source ~name:"read_line_opt" src in
+  let feed = "printf 'a\\n\\nb\\r\\n\\nlast' | " in
+  let expected = "[a]\n[]\n[b]\n[]\n[last]\neof after 5" in
+  let interp = read_cmd_output (Printf.sprintf "cd %s && %s%s %s 2>&1"
+      (Filename.quote project_root) feed (Filename.quote main_exe) (Filename.quote src_path)) in
+  Alcotest.(check string) "interpreter" expected interp;
+  let bin = Filename.concat tmp "read_line_opt_bin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src:src_path () with
+  | None -> ()
+  | Some bin ->
+    Alcotest.(check string) "compiled" expected
+      (read_cmd_output (Printf.sprintf "%s%s 2>&1" feed (Filename.quote bin)))
+
 (** A C int64_t returned as Int has 64 bits, an Int 63: a value outside
     [-2^62, 2^62) used to wrap silently (compiled: the lazy int63
     normalisation; interpreter: Int64.to_int).  Every extern shape now
@@ -20057,6 +20092,7 @@ declare void @march_print_stderr(ptr %s)
 declare void @march_print_int(i64 %n)
 declare void @march_print_float(double %f)
 declare ptr  @march_io_read_line()
+declare ptr  @march_io_read_line_opt()
 declare i64  @march_io_read_byte()
 declare ptr  @march_string_lit(ptr %s, i64 %len)
 declare ptr  @march_string_lit_static(ptr %s, i64 %len, ptr %cell)
@@ -24233,6 +24269,8 @@ let codegen_suites =
             test_extern_shared_c_symbol;
           Alcotest.test_case "Process.os_pid is the child's pid; read_line returns a 10000-byte line whole" `Quick
             test_process_os_pid_and_long_line;
+          Alcotest.test_case "IO.read_line_opt: Some(\"\") for a blank line, None at end of input" `Quick
+            test_io_read_line_opt_blank_vs_eof;
           Alcotest.test_case "--target js Int is the documented 53-bit subset (interp parity in range)" `Quick
             test_js_int_subset_parity;
           Alcotest.test_case "Bytes.from_list out of 0..255 panics alike (interp, compiled, JS)" `Quick

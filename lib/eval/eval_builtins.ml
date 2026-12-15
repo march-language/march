@@ -587,6 +587,12 @@ let base_env : env =
           (try VString (strip_trailing_cr (input_line stdin))
            with End_of_file -> VString "")
         | _ -> eval_error "io_read_line: expected unit"))
+    (* io_read_line_opt: None at end of input, Some("") for a blank line. *)
+  ; ("io_read_line_opt", VBuiltin ("io_read_line_opt", function
+        | [VUnit] | [] ->
+          (try VCon ("Some", [VString (strip_trailing_cr (input_line stdin))])
+           with End_of_file -> VCon ("None", []))
+        | _ -> eval_error "io_read_line_opt: expected unit"))
   ; ("read_byte", VBuiltin ("read_byte", function
         | [VUnit] | [] ->
           (try VInt (Char.code (input_char stdin))

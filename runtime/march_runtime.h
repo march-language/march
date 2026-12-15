@@ -193,6 +193,7 @@ void  march_print_stderr(void *s);
 void  march_logbuf_flush_all(void);
 void  march_log_depth_reset(void);
 void *march_io_read_line(void);
+void *march_io_read_line_opt(void);
 int64_t march_io_read_byte(void);
 int64_t march_int_pow(int64_t base, int64_t exp);
 void    march_int_overflow(int64_t op, const char *file, int64_t line)

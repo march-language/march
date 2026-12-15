@@ -22,7 +22,7 @@ let builtin_names : StringSet.t =
       "string_to_int"; "string_length"; "string_concat";
       "string_byte_length"; "string_byte_at"; "string_is_empty";
       "string_join"; "string_concat3"; "string_concat_n";
-      "read_line"; "io_read_line"; "read_byte"; "io_read_byte"; "not";
+      "read_line"; "io_read_line"; "io_read_line_opt"; "read_byte"; "io_read_byte"; "not";
       "panic";
       "head"; "tail"; "is_nil";
       "to_string"; "kill"; "is_alive";
