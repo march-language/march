@@ -1,0 +1,16 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/arity_mismatch_3.march
+
+Function `parse_value` expects 4 arguments, but got 2. [arity_mismatch]
+March has no partial application — a call must supply all arguments.
+
+23 |       match parse_value(s, i) do
+                 ^^^^^^^^^^^^^^^^^
+
+
+    defined here with 4 parameters:
+
+12 |     pfn parse_value(s, i, d, max) do
+             ^^^^^^^^^^^
+
+
