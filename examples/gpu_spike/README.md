@@ -148,8 +148,8 @@ LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/tmp/march-wgpu-native \
 buffer and workgroup limits. For a nonempty grid of whole 64-invocation groups,
 March proves that every `group * 64 + lane` is below the logical extent and
 fits in an unsigned 32-bit shader index. The native boundary checks the planned
-group count against the real buffers, and validates the exact shader's declared
-64×1×1 workgroup size before loading it.
+group count against the real buffers, and validates the declared 64×1×1
+workgroup size of both shader entry points before loading them.
 
 `march gpu --full-workgroups` emits the `march_full` entry point with only the
 input and output bindings. `Metal.open_with_exact` accepts a guarded shader and
@@ -165,7 +165,7 @@ LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/tmp/march-wgpu-native \
 
 The run disassembles both shaders, checks the guarded branch and its absence
 from the exact shader, and exercises both on Metal. It checks the exact grid
-at 1,000,000 elements, a guarded grid at 65, and refusal of an exact shader with
+at 1,000,000 elements, a guarded grid at 65, and refusal of either shader with
 a 32×1×1 workgroup.
 
 The launch contract covers the active extent with at most 63 extra lanes and

@@ -45,6 +45,13 @@ shell_quote() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
+wrong_workgroup() {
+    sed '/OpExecutionMode .* LocalSize /s/64 1 1/32 1 1/' "$1.spvasm" > "$2.spvasm"
+    grep -Fq 'LocalSize 32 1 1' "$2.spvasm"
+    spirv-as --target-env vulkan1.2 "$2.spvasm" -o "$2.spv"
+    spirv-val --target-env vulkan1.2 "$2.spv"
+}
+
 if [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
     skip 'Metal spike requires Apple Silicon macOS'
 fi
@@ -89,10 +96,8 @@ elif [ "$march_kernel" -eq 1 ] || [ "$async_buffers" -eq 1 ]; then
                 printf '%s\n' 'Exact shader retained a bounds check' >&2
                 exit 1
             fi
-            sed '/OpExecutionMode .* LocalSize /s/64 1 1/32 1 1/' "$build_dir/exact.spvasm" > "$build_dir/wrong-size.spvasm"
-            grep -Fq 'LocalSize 32 1 1' "$build_dir/wrong-size.spvasm"
-            spirv-as --target-env vulkan1.2 "$build_dir/wrong-size.spvasm" -o "$build_dir/wrong-size.spv"
-            spirv-val --target-env vulkan1.2 "$build_dir/wrong-size.spv"
+            wrong_workgroup "$build_dir/exact" "$build_dir/wrong-exact"
+            wrong_workgroup "$build_dir/guarded" "$build_dir/wrong-guarded"
             set -- "$@" "$build_dir/exact.spv"
         fi
     else
@@ -135,11 +140,19 @@ if [ "$verified_launch" -eq 1 ]; then
     if [ "$status" -eq 0 ]; then
         grep -Fq 'Metal exact grid: 1000000 elements, 15625 workgroups' "$build_dir/verified"
         grep -Fq 'Metal guarded grid: 65 elements, 2 workgroups' "$build_dir/verified"
-        if watchdog 60 "$build_dir/spike" "$1" "$build_dir/wrong-size.spv" > "$build_dir/invalid" 2>&1; then
+        if watchdog 60 "$build_dir/spike" "$1" "$build_dir/wrong-exact.spv" > "$build_dir/invalid" 2>&1; then
             printf '%s\n' 'The exact pipeline accepted a shader with the wrong workgroup size' >&2
             exit 1
         fi
         if ! grep -Fq 'exact shader must use march_full' "$build_dir/invalid"; then
+            cat "$build_dir/invalid" >&2
+            exit 1
+        fi
+        if watchdog 60 "$build_dir/spike" "$build_dir/wrong-guarded.spv" "$2" > "$build_dir/invalid" 2>&1; then
+            printf '%s\n' 'The guarded pipeline accepted a shader with the wrong workgroup size' >&2
+            exit 1
+        fi
+        if ! grep -Fq 'guarded shader must use main' "$build_dir/invalid"; then
             cat "$build_dir/invalid" >&2
             exit 1
         fi

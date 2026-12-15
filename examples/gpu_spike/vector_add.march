@@ -90,7 +90,7 @@ mod VectorAddSpike do
       let invalid = Metal.run_sync(one, one, "invalid shader bytes")
       assert Result.map(invalid, NativeArray.length_f32) == Err("invalid SPIR-V shader")
       let truncated = Metal.run_sync(one, one, string_slice(shader, 0, 20))
-      assert Result.map(truncated, NativeArray.length_f32) == Err("could not create the vector-add pipeline")
+      assert Result.map(truncated, NativeArray.length_f32) == Err("guarded shader must use main with a 64 by 1 by 1 workgroup")
       run_case(65, shader, add, "vector add")
       run_case(1000000, shader, add, "vector add")
       run_case(1000003, shader, add, "vector add")

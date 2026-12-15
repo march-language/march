@@ -180,20 +180,23 @@ static bool spirv_header(march_slice code) {
         code.len / sizeof(uint32_t) <= UINT32_MAX && memcmp(code.ptr, &magic, sizeof(magic)) == 0;
 }
 
+static const char guarded_entry[] = "main";
 static const char exact_entry[] = "march_full";
 
-/* Fixed SPIR-V execution mode for the entry point whose grid March proves.
+/* Fixed SPIR-V execution mode for the entry point the host dispatches.
  * A differently sized workgroup would invalidate the host proof. wgpu still
  * validates the module and the complete shader/pipeline interface. */
-static bool exact_workgroup(const uint32_t *words, size_t count) {
+static bool matches_workgroup(const uint32_t *words, size_t count, const char *name) {
     enum { op_entry_point = 15, op_execution_mode = 16, gl_compute = 5, local_size = 17 };
+    size_t name_bytes = strlen(name) + 1;
+    size_t name_words = (name_bytes + sizeof(uint32_t) - 1) / sizeof(uint32_t);
     uint32_t entry = 0;
     for (size_t i = 5; i < count;) {
         unsigned size = words[i] >> 16;
         unsigned opcode = words[i] & UINT16_MAX;
         if (size == 0 || size > count - i) return false;
-        if (opcode == op_entry_point && size >= 3 + (sizeof(exact_entry) + 3) / 4 &&
-            words[i + 1] == gl_compute && memcmp(words + i + 3, exact_entry, sizeof(exact_entry)) == 0) {
+        if (opcode == op_entry_point && size >= 3 + name_words &&
+            words[i + 1] == gl_compute && memcmp(words + i + 3, name, name_bytes) == 0) {
             entry = words[i + 2];
         } else if (opcode == op_execution_mode && size == 6 && entry && words[i + 1] == entry &&
                    words[i + 2] == local_size) {
@@ -211,9 +214,11 @@ static bool load_pipeline(WGPUDevice device, struct metal_pipeline *pipeline,
     if (!words) { *error = "could not allocate shader words"; return false; }
     memcpy(words, code.ptr, code.len);
     size_t count = code.len / sizeof(uint32_t);
-    if (exact && !exact_workgroup(words, count)) {
+    const char *entry = exact ? exact_entry : guarded_entry;
+    if (!matches_workgroup(words, count, entry)) {
         free(words);
-        *error = "exact shader must use march_full with a 64 by 1 by 1 workgroup";
+        *error = exact ? "exact shader must use march_full with a 64 by 1 by 1 workgroup"
+                       : "guarded shader must use main with a 64 by 1 by 1 workgroup";
         return false;
     }
 
@@ -248,11 +253,9 @@ static bool load_pipeline(WGPUDevice device, struct metal_pipeline *pipeline,
     WGPUPipelineLayout layout = wgpuDeviceCreatePipelineLayout(device, &(WGPUPipelineLayoutDescriptor){
         .bindGroupLayoutCount = 1, .bindGroupLayouts = &pipeline->layout,
     });
-    WGPUStringView entry = exact ? (WGPUStringView){ exact_entry, sizeof(exact_entry) - 1 }
-                                 : (WGPUStringView){ "main", 4 };
     pipeline->handle = wgpuDeviceCreateComputePipeline(device, &(WGPUComputePipelineDescriptor){
         .layout = layout,
-        .compute = { .module = module, .entryPoint = entry },
+        .compute = { .module = module, .entryPoint = { entry, strlen(entry) } },
     });
     bool valid = pop_error_scopes(device) && pipeline->layout && layout && pipeline->handle;
     if (layout) wgpuPipelineLayoutRelease(layout);
