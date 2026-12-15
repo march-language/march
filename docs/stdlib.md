@@ -84,6 +84,7 @@ Find your task in the left column; the middle column names the module that does 
 | Run work concurrently | `Task`, `actor`, `Flow` | [Concurrency](/docs/cookbook/concurrency/) |
 | Transform a big collection in parallel | `List.pmap` / `pmap_n` | none |
 | Process a large numeric array fast | `NativeArray`, `Simd` | [Numeric Data](/docs/cookbook/numeric-data/) |
+| Run a packed FP32 operation on the CPU or try a GPU kernel | `Gpu`, `march gpu` | [GPU Compute]({{ site.baseurl }}/docs/gpu/) |
 
 ---
 
