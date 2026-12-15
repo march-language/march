@@ -267,6 +267,8 @@ let scalar_builtins = [
      without this entry any function that drops an owned value fails. *)
   "march_decrc_freed"; "march_decrc_local_freed";
   "march_decrc_last"; "march_free_last";
+  (* A nested child's deep drop, run inline or queued ([Drop.nest_op]). *)
+  "march_drop_nested";
   "march_incrc"; "march_decrc"; "march_free";
   "native_int_arr_get"; "native_int_arr_length"; "native_int_arr_set"; "native_int_arr_sum";
   "native_int_arr_sort"; "native_float_arr_sort";

@@ -487,9 +487,10 @@ mod Toml do
 
   -- ── Nesting limit ─────────────────────────────────────────────────────────
   --
-  -- The parser recurses once per array, inline table and dotted-key segment,
-  -- so without a limit a few thousand of them overflow a green thread's stack
-  -- and take the whole process down.  Every table and array around a value
+  -- Arrays and inline tables are parsed with an explicit stack (below), but
+  -- dotted keys and table headers still recurse once per segment, and the
+  -- value is a tree the rest of the program walks and frees: the limit keeps
+  -- all of that bounded.  Every table and array around a value
   -- counts, the document's own table too: `a = [1]` is two levels deep.  512
   -- matches Json.parse and JsonStream.default_limits.
   pfn max_depth() do 512 end
@@ -499,20 +500,116 @@ mod Toml do
   end
 
   -- ── Parse value ───────────────────────────────────────────────────────────
+  --
+  -- Arrays and inline tables nest, but the parser does not recurse into them:
+  -- the ones still open are kept in a list (innermost first), and
+  -- parse_value_go, open_array, open_inline and close_value only tail-call
+  -- each other, so they compile to one loop.  Recursing once per level, a
+  -- debug build (--opt 0, larger frames) ran out of a green thread's stack
+  -- before reaching max_depth().
+
+  ptype TomlOpen = TomlOpenArray(List(TomlValue))
+                 | TomlOpenTable(List((String, TomlValue)), String)
 
   -- `d` is the number of tables and arrays open around the value.
   pfn parse_value(st, d) do
+    parse_value_go(st, Nil, d)
+  end
+
+  -- `d` counts every table and array around the value: those open in
+  -- `stack` and the ones the caller started with.
+  pfn parse_value_go(st, stack, d) do
     let st1 = skip_ws(st)
+    let b = cur_byte(st1)
+    if b == 91 do
+      if d >= max_depth() do too_deep(st1)
+      else open_array(advance(st1), Cons(TomlOpenArray(Nil), stack), d + 1) end
+    else if b == 123 do
+      if d >= max_depth() do too_deep(st1)
+      else open_inline(advance(st1), Cons(TomlOpenTable(Nil, ""), stack), d + 1) end
+    else
+      match parse_scalar(st1) do
+      Err(e) -> Err(e)
+      Ok((v, st2)) -> close_value(v, st2, stack, d)
+      end
+    end end
+  end
+
+  -- Just after `[` or `,` in the array at the head of `stack`.
+  pfn open_array(st, stack, d) do
+    let st1 = skip_ws_comments(st)
+    let b = cur_byte(st1)
+    if b < 0 do err(st1, "unterminated array")
+    else if b == 93 do
+      match stack do
+      Cons(TomlOpenArray(acc), rest) ->
+        close_value(TArray(List.reverse(acc)), advance(st1), rest, d - 1)
+      _ -> err(st1, "unterminated array")
+      end
+    else parse_value_go(st1, stack, d)
+    end end
+  end
+
+  -- Just after `{` or `,` in the inline table at the head of `stack`.
+  pfn open_inline(st, stack, d) do
+    let st1 = skip_ws(st)
+    let b = cur_byte(st1)
+    match stack do
+    Cons(TomlOpenTable(acc, _), rest) ->
+      if b < 0 do err(st1, "unterminated inline table")
+      else if b == 125 do
+        close_value(TTable(List.reverse(acc)), advance(st1), rest, d - 1)
+      else
+        match parse_key(st1) do
+        Err(e) -> Err(e)
+        Ok((key_parts, st2)) ->
+          match expect_char(skip_ws(st2), "=") do
+          Err(e) -> Err(e)
+          Ok(st4) ->
+            parse_value_go(skip_ws(st4),
+              Cons(TomlOpenTable(acc, String.join(key_parts, ".")), rest), d)
+          end
+        end
+      end end
+    _ -> err(st1, "unterminated inline table")
+    end
+  end
+
+  -- `v` has been parsed; add it to the array or table at the head of
+  -- `stack`, or return it when nothing is open.
+  pfn close_value(v, st, stack, d) do
+    match stack do
+    Nil -> Ok((v, st))
+    Cons(TomlOpenArray(acc), rest) ->
+      let st3 = skip_ws_comments(st)
+      let b2 = cur_byte(st3)
+      if b2 == 44 do open_array(advance(st3), Cons(TomlOpenArray(Cons(v, acc)), rest), d)
+      else if b2 == 93 do
+        close_value(TArray(List.reverse(Cons(v, acc))), advance(st3), rest, d - 1)
+      else err(st3, "expected ',' or ']' in array")
+      end end
+    Cons(TomlOpenTable(acc, k), rest) ->
+      let st6 = skip_ws(st)
+      let entry = (k, v)
+      let b2 = cur_byte(st6)
+      if b2 == 44 do
+        open_inline(advance(st6), Cons(TomlOpenTable(Cons(entry, acc), ""), rest), d)
+      else if b2 == 125 do
+        close_value(TTable(List.reverse(Cons(entry, acc))), advance(st6), rest, d - 1)
+      else err(st6, "expected ',' or '}' in inline table")
+      end end
+    end
+  end
+
+  -- A value that is not an array or inline table, at [st1] (whitespace
+  -- already skipped).
+  pfn parse_scalar(st1) do
     match st1 do
     (s, i1, _, _) ->
       let b = string_byte_at(s, i1)
       if b < 0 do err(st1, "expected value, got end of input")
       else if b == 34 do parse_basic_string(advance(st1))
       else if b == 39 do parse_literal_string(advance(st1))
-      else if b == 91 do
-        if d >= max_depth() do too_deep(st1) else parse_array(advance(st1), d + 1) end
-      else if b == 123 do
-        if d >= max_depth() do too_deep(st1) else parse_inline_table(advance(st1), d + 1) end
       else if b == 116 do
         let j = match_lit_go(s, i1, "true", 0)
         if j < 0 do err(st1, "expected 'true'")
@@ -549,73 +646,7 @@ mod Toml do
         end end
       else if is_digit_byte(b) do parse_number(st1, 1)
       else err(st1, "unexpected character '" ++ char1_at(st1) ++ "' in value")
-      end end end end end end end end end end end end
-    end
-  end
-
-  -- ── Parse array ───────────────────────────────────────────────────────────
-
-  pfn parse_array_items(st, acc, d) do
-    let st1 = skip_ws_comments(st)
-    let b = cur_byte(st1)
-    if b < 0 do err(st1, "unterminated array")
-    else if b == 93 do Ok((List.reverse(acc), advance(st1)))
-    else
-      match parse_value(st1, d) do
-      Err(e) -> Err(e)
-      Ok((v, st2)) ->
-        let st3 = skip_ws_comments(st2)
-        let b2 = cur_byte(st3)
-        if b2 == 44 do parse_array_items(advance(st3), Cons(v, acc), d)
-        else if b2 == 93 do Ok((List.reverse(Cons(v, acc)), advance(st3)))
-        else err(st3, "expected ',' or ']' in array")
-        end end
-      end
-    end end
-  end
-
-  pfn parse_array(st, d) do
-    match parse_array_items(st, Nil, d) do
-    Err(e) -> Err(e)
-    Ok((items, st2)) -> Ok((TArray(items), st2))
-    end
-  end
-
-  -- ── Parse inline table ────────────────────────────────────────────────────
-
-  pfn parse_inline_table_pairs(st, acc, d) do
-    let st1 = skip_ws(st)
-    let b = cur_byte(st1)
-    if b < 0 do err(st1, "unterminated inline table")
-    else if b == 125 do Ok((List.reverse(acc), advance(st1)))
-    else
-      match parse_key(st1) do
-      Err(e) -> Err(e)
-      Ok((key_parts, st2)) ->
-        let st3 = skip_ws(st2)
-        match expect_char(st3, "=") do
-        Err(e) -> Err(e)
-        Ok(st4) ->
-          match parse_value(skip_ws(st4), d) do
-          Err(e) -> Err(e)
-          Ok((v, st5)) ->
-            let st6 = skip_ws(st5)
-            let entry = (String.join(key_parts, "."), v)
-            let b2 = cur_byte(st6)
-            if b2 == 44 do parse_inline_table_pairs(advance(st6), Cons(entry, acc), d)
-            else if b2 == 125 do Ok((List.reverse(Cons(entry, acc)), advance(st6)))
-            else err(st6, "expected ',' or '}' in inline table")
-            end end
-          end
-        end
-      end
-    end end
-  end
-
-  pfn parse_inline_table(st, d) do
-    match parse_inline_table_pairs(st, Nil, d) do
-    Err(e) -> Err(e)
-    Ok((pairs, st2)) -> Ok((TTable(pairs), st2))
+      end end end end end end end end end end
     end
   end
 

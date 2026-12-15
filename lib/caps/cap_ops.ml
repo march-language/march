@@ -8,6 +8,8 @@ type cls =
 let c ?(gated = true) entry = Checked { entry; gated }
 
 let table : (string * cls) list = [
+  ("gpu_dispatch_check_raw", c ["Gpu.check_dispatch"]);
+  ("gpu_readback_check_raw", c ["Gpu.check_readback"]);
   (* IO.Console *)
   ("print",                  c ["IO.write"]);
   ("println",                c ["IO.puts"; "println"]);
@@ -130,6 +132,8 @@ let gated =
 let shadowed_by_stdlib = [ "println" ]
 
 let rename_differs = [
+  ("gpu_dispatch_check_raw", "the checked entry returns Result(Unit, CapError)");
+  ("gpu_readback_check_raw", "the checked entry returns Result(Unit, CapError)");
   ("print_stderr", "`IO.warn` adds a newline");
   ("task_spawn", "`Task.async` takes a zero-argument function");
   ("task_spawn_steal", "`Task.async_steal` takes a zero-argument function");

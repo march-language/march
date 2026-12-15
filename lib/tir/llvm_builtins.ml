@@ -1120,6 +1120,10 @@ let builtins : builtin list = [
   (* ocap phase 1 capability check point (runtime/march_extras.c). *)
   { march_name = "cap_check_raw"; c_name = Some "march_cap_check_raw"; ret_ty = Some Tir.TInt;
     in_is_builtin = true; declare_sig = Some "declare i64    @march_cap_check_raw(ptr %kind, ptr %target)" };
+  { march_name = "gpu_dispatch_check_raw"; c_name = Some "march_gpu_dispatch_check_raw"; ret_ty = Some Tir.TInt;
+    in_is_builtin = true; declare_sig = Some "declare i64    @march_gpu_dispatch_check_raw()" };
+  { march_name = "gpu_readback_check_raw"; c_name = Some "march_gpu_readback_check_raw"; ret_ty = Some Tir.TInt;
+    in_is_builtin = true; declare_sig = Some "declare i64    @march_gpu_readback_check_raw()" };
   (* ocap phase 4: the per-green-thread authority slot and the launch layers
      (runtime/march_runtime.c). A CapAuthRef is the slot's list pointer,
      NULL when empty. *)
@@ -1496,6 +1500,7 @@ let runtime_only_declares : (string * string) list = [
   ("march_decrc_freed", "declare i64  @march_decrc_freed(ptr %p)");
   ("march_decrc_last", "declare i64  @march_decrc_last(ptr %p)");
   ("march_free_last", "declare void @march_free_last(ptr %p)");
+  ("march_drop_nested", "declare void @march_drop_nested(ptr %p, ptr %drop)");
   ("march_incrc_local", "declare void @march_incrc_local(ptr %p)");
   ("march_decrc_local", "declare void @march_decrc_local(ptr %p)");
   ("march_decrc_local_freed", "declare i64  @march_decrc_local_freed(ptr %p)");
@@ -1642,6 +1647,7 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PDeclare "march_decrc_freed";
   PDeclare "march_decrc_last";
   PDeclare "march_free_last";
+  PDeclare "march_drop_nested";
   PDeclare "march_incrc_local";
   PDeclare "march_decrc_local";
   PDeclare "march_decrc_local_freed";
@@ -2198,6 +2204,8 @@ let native_net_io_items : preamble_item list = [   (* native-only: TCP/TLS/File/
   PDeclare "march_unix_time";
   PDeclare "march_unix_time_ms";
   PDeclare "march_cap_check_raw";
+  PDeclare "march_gpu_dispatch_check_raw";
+  PDeclare "march_gpu_readback_check_raw";
   PDeclare "march_cap_layers";
   PDeclare "march_cap_set_launch";
   PDeclare "march_cap_save";

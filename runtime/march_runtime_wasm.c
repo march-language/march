@@ -135,6 +135,8 @@ void march_incrc_local(void *p) { march_incrc(p); }
 void march_decrc_local(void *p) { march_decrc(p); }
 int64_t march_decrc_last(void *p) { return march_decrc_freed(p); }
 void    march_free_last(void *p) { (void)p; }
+void    march_drop_nested(void *child, void (*drop)(void *)) { drop(child); }
+void    march_drop_depth_reset(void) {}
 void  march_clo_param_own(void *p) { (void)p; }
 void  march_clo_release(void *p) { (void)p; }
 void  march_clo_register_drops(void **pairs, int64_t n) { (void)pairs; (void)n; }

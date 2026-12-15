@@ -344,6 +344,7 @@ let check_types ~report ~(k_table : Kind.table option) (m : Tir.tir_module) =
          element included; it is not a specialisation mono failed to finish. *)
       if fd.Tir.fn_kind = Tir.FnNormal
          && not (String.starts_with ~prefix:Tir_names.drop_fn_prefix fd.Tir.fn_name)
+         && not (String.starts_with ~prefix:Tir_names.drop_depth_fn_prefix fd.Tir.fn_name)
          && (List.exists (fun (v : Tir.var) -> has_named_tvar v.Tir.v_ty) fd.Tir.fn_params
              || has_named_tvar fd.Tir.fn_ret_ty) then
         report fd.Tir.fn_name

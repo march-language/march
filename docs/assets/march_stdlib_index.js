@@ -568,6 +568,15 @@ window.marchModuleIndex = {
     "VectorClock"
    ]
   },
+  "Gpu": {
+   "file": "gpu.march",
+   "unavailable": null,
+   "uses": [
+    "Authority",
+    "IO",
+    "NativeArray"
+   ]
+  },
   "Hamt": {
    "file": "hamt.march",
    "unavailable": null,

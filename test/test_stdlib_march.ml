@@ -203,6 +203,7 @@ let all_stdlib_decls =
        no constructors, so it cannot steal a bare-name lookup. Loaded for
        test_native_array_send.march (Part C, Phase C1). *)
     "native_array.march";
+    "gpu.march";
     "task.march";
     "shell_render.march";
     (* For test_range.march; Range defines no constructors. *)
@@ -665,6 +666,10 @@ let () =
     ("native_array_send", [
       Alcotest.test_case "native arrays are sendable copy-on-write values"
         `Quick (run_stdlib_test "test_native_array_send.march" "TestNativeArraySend");
+    ]);
+    ("gpu", [
+      Alcotest.test_case "GPU CPU reference backend"
+        `Quick (run_stdlib_test "test_gpu.march" "TestGpu");
     ]);
     ("net_frame", [
       Alcotest.test_case "NetFrame module"

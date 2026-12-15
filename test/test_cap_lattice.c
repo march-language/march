@@ -8,7 +8,7 @@
  * "cap lattice freshness" dune rule (test/dune) will catch it.
  *
  * Exhaustively checks march_cap_subsumes over every (a, b) pair drawn from
- * the full hierarchy (21 caps => 441 pairs) against the known-correct
+ * the full hierarchy against the known-correct
  * ancestor relationship, plus root/sibling/unrelated/FFI-not-in-table cases
  * and march_cap_normalize on representative inputs.
  */
@@ -56,6 +56,9 @@ static const expect_entry_t EXPECT[] = {
   { "IO.Cluster",           0 }, /* 21: child of IO (ocap p7) */
   { "Actor.Introspect",    -1 }, /* 22: root (ocap p7) */
   { "Actor.Debug",         -1 }, /* 23: root (ocap p7) */
+  { "IO.Gpu",               0 }, /* 24: child of IO */
+  { "IO.Gpu.Dispatch",     24 }, /* 25: child of IO.Gpu */
+  { "IO.Gpu.Readback",     24 }, /* 26: child of IO.Gpu */
 };
 #define N_EXPECT (int)(sizeof(EXPECT) / sizeof(EXPECT[0]))
 

@@ -35,8 +35,9 @@ seeds so the runner can check their output without a live service.
 The docs' Try it panel calls the entry point of a complete module and shows
 its printed output. Examples that need the native runtime use the native fence.
 
-The coverage pass added standalone programs to 58 more modules. There is now
-a standalone example for 139 of 141 source modules. `LazyNicheProbe` is a
+The coverage pass added standalone programs to 59 more modules, including the
+GPU CPU reference API. There is now a standalone example for 140 of 142 source
+modules. `LazyNicheProbe` is a
 compiler regression fixture. `NodeCall` is internal to the cluster transport,
 and examples use `ClusterNode` for the public API. The three JavaScript-target
 examples exercise DOM events, Canvas drawing and Web Audio.

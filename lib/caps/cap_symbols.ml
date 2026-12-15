@@ -26,6 +26,8 @@
    program already holds (march_tcp_send_all, march_tls_read, ...) is no
    capability witness, since the open that made the handle is one. *)
 let table : (string * string) list = [
+  ("march_gpu_dispatch_check_raw", "IO.Gpu.Dispatch");
+  ("march_gpu_readback_check_raw", "IO.Gpu.Readback");
   (* IO.Console *)
   ("march_println",                "IO.Console");
   ("march_print",                  "IO.Console");

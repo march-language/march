@@ -1,0 +1,101 @@
+mod VectorAddSpike do
+
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Foreign
+  needs IO.Foreign.Blocking
+  needs IO.Gpu.Dispatch
+  needs IO.Gpu.Readback
+  needs IO.Process
+
+  import Kernel
+  import Metal
+
+  type Smoke = VectorAdd | LlvmProbe | MarchKernel
+
+  pfn lhs_at(i : Int) : Float do
+    int_to_float(i % 4096 - 2048)
+  end
+
+  pfn rhs_at(i : Int) : Float do
+    int_to_float(i % 257 - 128)
+  end
+
+  pfn fill(n : Int, i : Int, arr : NativeF32Arr, f : Int -> Float) : NativeF32Arr do
+    if i >= n do
+      arr
+    else
+      fill(n, i + 1, NativeArray.set_f32(arr, i, f(i)), f)
+    end
+  end
+
+  pfn add(a : Float, b : Float) : Float do
+    a +. b
+  end
+
+  pfn first_mismatch(arr : NativeF32Arr, n : Int, i : Int, reference : Float -> Float -> Float) : Int do
+    if i >= n || NativeArray.get_f32(arr, i) != reference(lhs_at(i), rhs_at(i)) do
+      i
+    else
+      first_mismatch(arr, n, i + 1, reference)
+    end
+  end
+
+  fn run_case(n : { Int | _ >= 0 }, shader : String, reference : Float -> Float -> Float, name : String) : Unit do
+    let a = fill(n, 0, NativeArray.make_f32(n, 0.0), lhs_at)
+    let b = fill(n, 0, NativeArray.make_f32(n, 0.0), rhs_at)
+    match Metal.run_sync(a, b, shader) do
+    Ok(out) -> do
+      assert NativeArray.length_f32(out) == n
+      let mismatch = first_mismatch(out, n, 0, reference)
+      if mismatch != n do
+        panic("CPU/GPU mismatch at index " ++ int_to_string(mismatch))
+      else
+        Authority.ignore(
+          println(name ++ " matched CPU at length " ++ int_to_string(n))
+        )
+      end
+    end
+    Err("no hardware Metal adapter") -> Authority.ignore(System.exit(77))
+    Err(message) -> panic(message)
+    end
+  end
+
+  fn main() : Unit needs IO.Console, IO.FileRead, IO.Foreign, IO.Process, IO.Gpu.Dispatch, IO.Gpu.Readback do
+    let (path, smoke) =
+      match Authority.must(System.argv()) do
+      Cons(_, Cons(shader_path, Nil)) -> (shader_path, VectorAdd)
+      Cons(_, Cons(shader_path, Cons("--fixed-65", Nil))) -> (shader_path, LlvmProbe)
+      Cons(_, Cons(shader_path, Cons("--march-kernel", Nil))) -> (shader_path, MarchKernel)
+      _ -> panic("usage: vector_add shader.spv [--fixed-65 | --march-kernel]")
+      end
+    let shader =
+      match Authority.must(File.read(path)) do
+      Ok(contents) -> contents
+      Err(_) -> panic("could not read the SPIR-V fixture")
+      end
+    match smoke do
+    LlvmProbe -> run_case(65, shader, add, "vector add")
+    MarchKernel -> do
+      run_case(1, shader, Kernel.mix, "March kernel")
+      run_case(65, shader, Kernel.mix, "March kernel")
+      run_case(1000003, shader, Kernel.mix, "March kernel")
+    end
+    VectorAdd -> do
+      let empty = NativeArray.make_f32(0, 0.0)
+      let one = NativeArray.make_f32(1, 1.0)
+      assert Result.map(Metal.run_sync(empty, one, shader), NativeArray.length_f32) == Err("length mismatch")
+      run_case(0, shader, add, "vector add")
+      run_case(1, shader, add, "vector add")
+      let invalid = Metal.run_sync(one, one, "invalid shader bytes")
+      assert Result.map(invalid, NativeArray.length_f32) == Err("invalid SPIR-V shader")
+      let truncated = Metal.run_sync(one, one, string_slice(shader, 0, 20))
+      assert Result.map(truncated, NativeArray.length_f32) == Err("guarded shader must use main with a 64 by 1 by 1 workgroup")
+      run_case(65, shader, add, "vector add")
+      run_case(1000000, shader, add, "vector add")
+      run_case(1000003, shader, add, "vector add")
+    end
+    end
+  end
+
+end
