@@ -50,3 +50,8 @@ native programs with checked output.
 
 The TIR snapshots record the shifted panic locations in `List` and `Bytes`
 after the documentation additions.
+
+The refinement resolver prefers the stdlib entry file's own declarations when
+they share a name with the Prelude. This lets direct checks prove the
+`Option.unwrap_or` and `Result.unwrap_or` lemmas. The scoped assertion test
+checks the compiler's exit status and the individual proof results.

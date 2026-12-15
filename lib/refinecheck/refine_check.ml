@@ -10588,7 +10588,8 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   (* The termination graph, built at most once per module: for the measure
      gate below and for phase 2's metric plan (before the walk). *)
   let term =
-    lazy (Refine_term.analyze ?type_map ~file_mod:m.A.mod_name.A.txt m.A.mod_decls)
+    lazy (Refine_term.analyze ?type_map ~entry_file:m.A.mod_name.A.span.A.file
+            ~file_mod:m.A.mod_name.A.txt m.A.mod_decls)
   in
   warn_unknown_attributes errctx m.A.mod_decls;
   (* [check_module]'s whole-pass skip ([nothing_to_check]): the registration

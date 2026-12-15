@@ -7,7 +7,7 @@
    Every case drives the REAL compiler (`--check --refine-report-sites=all`)
    under one private HOME and a fresh project directory (so the VC cache in
    `.march/cas/vc` starts cold), and asserts the printed obligation rows or
-   diagnostics, never an exit code. *)
+   diagnostics. *)
 
 let z3_available () =
   match March_refine.Solver.create () with
@@ -32,29 +32,31 @@ let home =
      at_exit (fun () -> try remove_tree d with _ -> ());
      d)
 
-let run_in ?(env = "") ~dir args file =
+let run_in ?(env = "") ?(expect_success = false) ~dir args file =
   let out = Filename.temp_file "unfold" ".out" in
   let cmd =
     Printf.sprintf "cd %s && HOME=%s %s %s %s %s > %s 2>&1" (Filename.quote dir)
       (Filename.quote (Lazy.force home)) env (Filename.quote (exe ())) args (Filename.quote file)
       (Filename.quote out)
   in
-  ignore (Test_helpers.Sys.command cmd);
+  let status = Test_helpers.Sys.command cmd in
   let s = In_channel.with_open_bin out In_channel.input_all in
   Sys.remove out;
+  if expect_success && status <> 0 then
+    Alcotest.failf "March exited with status %d:\n%s" status s;
   s
 
 (* Check [src] in a fresh directory: stdout and stderr together.  The
    directory's verdict cache starts with the stdlib's own verdicts
    ([Test_helpers.seed_vc_cache]) and nothing else, so this program's
    obligations are still solved cold. *)
-let run ?(env = "") ?(args = "--check --refine-report-sites=all") src =
+let run ?(env = "") ?(args = "--check --refine-report-sites=all") ?(expect_success = false) src =
   let dir = Filename.temp_dir "unfold" "" in
   Test_helpers.seed_vc_cache dir;
   Fun.protect ~finally:(fun () -> try remove_tree dir with _ -> ()) (fun () ->
       let f = Filename.concat dir "m.march" in
       Out_channel.with_open_bin f (fun oc -> output_string oc src);
-      run_in ~env ~dir args "m.march")
+      run_in ~env ~expect_success ~dir args "m.march")
 
 (* Check [src] with library modules: each (file, text) is written to a lib/
    directory passed as MARCH_LIB_PATH. *)
