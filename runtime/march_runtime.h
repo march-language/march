@@ -138,6 +138,10 @@ int64_t march_decrc_freed(void *p);
  * caller reads what it needs and then calls march_free_last. */
 int64_t march_decrc_last(void *p);
 void    march_free_last(void *p);
+/* Release `child` with its synthesized deep-drop function, without growing
+ * the C stack once per level of nesting (see its definition). */
+void    march_drop_nested(void *child, void (*drop)(void *));
+void    march_drop_depth_reset(void);
 /* Release a closure value; when this frees it, first release its captures
    through the drop registered for its apply function (march_runtime.c). */
 void march_clo_release(void *p);

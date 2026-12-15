@@ -362,6 +362,29 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Json.parse` no longer crashes a debug build on deep invalid input.** For a document the
+  native fast path refuses, compiled code runs the March parser to word the error, and that
+  parser recursed once per level. Unoptimized frames are larger, so a debug build
+  (`--opt 0`, e.g. `forge build` without `--release`) on a green thread overflowed its stack
+  on an invalid body nested about 500 levels deep, under the 512 limit meant to stop exactly
+  that; one request could take a dev server down. The parser now keeps open arrays and
+  objects on an explicit stack, so it uses no stack per level in any build mode or backend.
+  `Err` messages are unchanged.
+- **Freeing a deeply nested value no longer overflows the stack.** A compiled drop function
+  released every child but the last with an ordinary call, so freeing a value nested through
+  such a child (a JSON document `[[[...]]]`, a tree's left subtree, a record holding a list of
+  its own type) took one C frame per level: about 5,000 levels crashed a debug build and
+  20,000 a release build, whatever built the value. Types whose drop can nest now get a
+  depth-taking drop (`__dropd$T`) that hands the rest of the value to a per-green-thread queue
+  in the runtime (`march_drop_nested`) past 128 levels. Lists, and every type whose only
+  self-reference is released last, are unchanged. Parsing and freeing a 13 KB JSON body costs
+  about 3% more.
+- **`Toml.parse` and `Yaml.parse` no longer overflow a debug build's stack below their
+  nesting limit.** TOML arrays and inline tables, and YAML flow and block collections, were
+  parsed by recursing once per level. With `--opt 0`'s larger frames a green thread ran out of
+  stack before the 512-level limit: TOML arrays crashed at 511 levels, YAML block mappings at
+  about 250. The open collections are now kept in a list, so parsing them uses no stack per
+  level in any build mode. Results and error messages are unchanged.
 - **The interpreter's HTTP server closes a WebSocket when its handler returns.** A task or a later request that kept the socket got through to the descriptor, and once the next connection reused that number its frames went to the wrong client. Now, as in compiled servers, a kept socket's `send_frame` does nothing and `recv` returns `Close(1001, "going away")`.
 - **A fragmented WebSocket message arrives whole.** `WebSocket.recv` used to return the first fragment and then `Close(1002, "unknown opcode")` for the next. It now joins a message sent as several frames (RFC 6455 continuation frames) into one `TextFrame` or `BinaryFrame`, compiled and interpreted.
 - **`HttpServer.spawn_n(server, n)` stops after `n` requests when compiled.** It used to serve forever, so `wait_for` hung. It also frees each request's result now (it leaked about 12 objects a request), and returns only once the child has bound the port; a child that cannot bind gives the handle `-1`.

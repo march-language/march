@@ -1379,6 +1379,21 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
   | Tir.EApp (f, args) when shadows_dispatched_builtin ctx f.Tir.v_name ->
     Llvm_emit_call.emit_generic_app ~emit_atom ctx f args
 
+  (* A nested child's deep drop ([Drop.nest_op]): the child and the
+     synthesized [__drop$T] that releases it, passed as a plain function
+     pointer.  Only [Drop] builds this call, and only inside a [__drop$]
+     function, with an [AVar] naming that function as the second argument;
+     it must not go through [emit_atom], which would wrap the function in a
+     closure. *)
+  | Tir.EApp (f, [child; Tir.AVar drop_fn])
+    when f.Tir.v_name = "march_drop_nested"
+         && Tir_names.is_drop_fn drop_fn.Tir.v_name ->
+    let (cty, cv) = emit_atom ctx child in
+    let cp = coerce ctx cty cv "ptr" in
+    emit ctx (Printf.sprintf "call void @march_drop_nested(ptr %s, ptr @%s)"
+                cp drop_fn.Tir.v_name);
+    ("ptr", "null")
+
   (* ── Arithmetic builtins ───────────────────────────────────────────── *)
   | Tir.EApp (f, [a; b]) when is_int_arith f.Tir.v_name ->
     (* Every operand is read normalised: the overflow check of `+ - *`

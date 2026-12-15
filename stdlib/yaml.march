@@ -392,9 +392,10 @@ mod Yaml do
 
   -- ── Nesting limit ─────────────────────────────────────────────────────────
   --
-  -- Flow collections and indented blocks recurse once per level, so without a
-  -- limit a few thousand of them overflow a green thread's stack and take the
-  -- whole process down.  Every mapping and sequence counts, block or flow:
+  -- Flow collections and indented blocks are parsed with an explicit stack
+  -- (below), but the value is still a tree: the limit keeps it to a depth
+  -- the rest of the program can walk and free.  Every mapping and sequence
+  -- counts, block or flow:
   -- `a: [1]` is two levels deep.  512 matches Json.parse and
   -- JsonStream.default_limits.
   pfn max_depth() do 512 end
@@ -405,8 +406,8 @@ mod Yaml do
 
   -- In the parse functions below, `d` is the number of mappings and
   -- sequences open around the value being parsed; for parse_flow_seq,
-  -- parse_flow_map, parse_block_map and parse_block_seq it counts the
-  -- collection itself, since it is what their items sit in.
+  -- parse_flow_map, block_map and block_seq it counts the collection
+  -- itself, since it is what their items sit in.
 
   pfn parse_flow_key(st) do
     let b = cur_byte(st)
@@ -420,105 +421,144 @@ mod Yaml do
     end
   end
 
+  -- Flow collections nest, but the parser does not recurse into them: the
+  -- ones still open are kept in a list (innermost first), and
+  -- flow_value_go, flow_open_seq, flow_open_map and flow_close only
+  -- tail-call each other, so they compile to one loop.  Recursing once per
+  -- level, a debug build (--opt 0, larger frames) ran out of a green
+  -- thread's stack before reaching max_depth().
+  ptype YamlOpen = YamlOpenSeq(List(YamlValue))
+                 | YamlOpenMap(List((String, YamlValue)), String)
+
   pfn parse_flow_value(st, d) do
+    flow_value_go(st, Nil, d)
+  end
+
+  -- `d` counts every collection around the value: those open in `stack`
+  -- and the ones the caller started with.
+  pfn flow_value_go(st, stack, d) do
     let b = cur_byte(st)
     if b < 0 do err(st, "expected flow value")
     else if (b == 91 || b == 123) && d >= max_depth() do too_deep(st)
     else
       match b do
-      91 ->
-        match parse_flow_seq(advance(st), [], d + 1) do
-        Err(e) -> Err(e)
-        Ok((xs, st2)) -> Ok((YSeq(xs), st2))
-        end
-      123 ->
-        match parse_flow_map(advance(st), [], d + 1) do
-        Err(e) -> Err(e)
-        Ok((pairs, st2)) -> Ok((YMap(pairs), st2))
-        end
+      91 -> flow_open_seq(advance(st), Cons(YamlOpenSeq(Nil), stack), d + 1)
+      123 -> flow_open_map(advance(st), Cons(YamlOpenMap(Nil, ""), stack), d + 1)
       34 ->
         match scan_dq_body(advance(st)) do
         Err(e) -> Err(e)
-        Ok((s, st2)) -> Ok((YStr(s), st2))
+        Ok((s, st2)) -> flow_close(YStr(s), st2, stack, d)
         end
       39 ->
         match scan_sq_body(advance(st)) do
         Err(e) -> Err(e)
-        Ok((s, st2)) -> Ok((YStr(s), st2))
+        Ok((s, st2)) -> flow_close(YStr(s), st2, stack, d)
         end
       _ ->
         match collect_flow_plain(st) do
-        (s, st2) -> Ok((coerce_scalar(s), st2))
+        (s, st2) -> flow_close(coerce_scalar(s), st2, stack, d)
         end
       end
     end end
   end
 
-  pfn parse_flow_seq(st, acc, d) do
+  -- Inside the flow sequence at the head of `stack`, before an item.
+  pfn flow_open_seq(st, stack, d) do
     let st1 = skip_ws(st)
     let b = cur_byte(st1)
     if b < 0 do err(st1, "unterminated flow sequence")
     else
       match b do
-      93 -> Ok((List.reverse(acc), advance(st1)))
-      44 -> parse_flow_seq(advance(st1), acc, d)
-      _ ->
-        match parse_flow_value(st1, d) do
-        Err(e) -> Err(e)
-        Ok((v, st2)) ->
-          let st3 = skip_inline_ws(st2)
-          let b2 = cur_byte(st3)
-          if b2 < 0 do err(st3, "unterminated flow sequence")
-          else
-            match b2 do
-            44 -> parse_flow_seq(advance(st3), Cons(v, acc), d)
-            93 -> Ok((List.reverse(Cons(v, acc)), advance(st3)))
-            _  -> err(st3, "expected ',' or ']', got '" ++ char1_at(st3) ++ "'")
+      93 ->
+        match stack do
+        Cons(YamlOpenSeq(acc), rest) ->
+          flow_close(YSeq(List.reverse(acc)), advance(st1), rest, d - 1)
+        _ -> err(st1, "unterminated flow sequence")
+        end
+      44 -> flow_open_seq(advance(st1), stack, d)
+      _ -> flow_value_go(st1, stack, d)
+      end
+    end
+  end
+
+  -- Inside the flow mapping at the head of `stack`, before a key.
+  pfn flow_open_map(st, stack, d) do
+    let st1 = skip_ws(st)
+    let b = cur_byte(st1)
+    match stack do
+    Cons(YamlOpenMap(acc, _), rest) ->
+      if b < 0 do err(st1, "unterminated flow mapping")
+      else
+        match b do
+        125 -> flow_close(YMap(List.reverse(acc)), advance(st1), rest, d - 1)
+        44 -> flow_open_map(advance(st1), stack, d)
+        _ ->
+          match parse_flow_key(st1) do
+          Err(e) -> Err(e)
+          Ok((key, st2)) ->
+            let st3 = skip_inline_ws(st2)
+            let b3 = cur_byte(st3)
+            if b3 < 0 do err(st3, "expected ':' after key")
+            else
+              match b3 do
+              58 ->
+                flow_value_go(skip_inline_ws(advance(st3)),
+                  Cons(YamlOpenMap(acc, key), rest), d)
+              _ -> err(st3, "expected ':' after key, got '" ++ char1_at(st3) ++ "'")
+              end
             end
           end
+        end
+      end
+    _ -> err(st1, "unterminated flow mapping")
+    end
+  end
+
+  -- `v` has been parsed; add it to the collection at the head of `stack`,
+  -- or return it when nothing is open.
+  pfn flow_close(v, st, stack, d) do
+    match stack do
+    Nil -> Ok((v, st))
+    Cons(YamlOpenSeq(acc), rest) ->
+      let st3 = skip_inline_ws(st)
+      let b2 = cur_byte(st3)
+      if b2 < 0 do err(st3, "unterminated flow sequence")
+      else
+        match b2 do
+        44 -> flow_open_seq(advance(st3), Cons(YamlOpenSeq(Cons(v, acc)), rest), d)
+        93 -> flow_close(YSeq(List.reverse(Cons(v, acc))), advance(st3), rest, d - 1)
+        _  -> err(st3, "expected ',' or ']', got '" ++ char1_at(st3) ++ "'")
+        end
+      end
+    Cons(YamlOpenMap(acc, key), rest) ->
+      let st6 = skip_inline_ws(st)
+      let b6 = cur_byte(st6)
+      if b6 < 0 do err(st6, "unterminated flow mapping")
+      else
+        match b6 do
+        44  -> flow_open_map(advance(st6), Cons(YamlOpenMap(Cons((key, v), acc), ""), rest), d)
+        125 -> flow_close(YMap(List.reverse(Cons((key, v), acc))), advance(st6), rest, d - 1)
+        _   -> err(st6, "expected ',' or '}', got '" ++ char1_at(st6) ++ "'")
         end
       end
     end
   end
 
+  -- The items of a flow sequence whose `[` has been read; `d` counts it.
+  pfn parse_flow_seq(st, acc, d) do
+    match flow_open_seq(st, Cons(YamlOpenSeq(acc), Nil), d) do
+    Err(e) -> Err(e)
+    Ok((YSeq(xs), st2)) -> Ok((xs, st2))
+    Ok((_, st2)) -> err(st2, "unterminated flow sequence")
+    end
+  end
+
+  -- The pairs of a flow mapping whose `{` has been read; `d` counts it.
   pfn parse_flow_map(st, acc, d) do
-    let st1 = skip_ws(st)
-    let b = cur_byte(st1)
-    if b < 0 do err(st1, "unterminated flow mapping")
-    else
-      match b do
-      125 -> Ok((List.reverse(acc), advance(st1)))
-      44 -> parse_flow_map(advance(st1), acc, d)
-      _ ->
-        match parse_flow_key(st1) do
-        Err(e) -> Err(e)
-        Ok((key, st2)) ->
-          let st3 = skip_inline_ws(st2)
-          let b3 = cur_byte(st3)
-          if b3 < 0 do err(st3, "expected ':' after key")
-          else
-            match b3 do
-            58 ->
-              let st4 = skip_inline_ws(advance(st3))
-              match parse_flow_value(st4, d) do
-              Err(e) -> Err(e)
-              Ok((v, st5)) ->
-                let st6 = skip_inline_ws(st5)
-                let b6 = cur_byte(st6)
-                if b6 < 0 do err(st6, "unterminated flow mapping")
-                else
-                  match b6 do
-                  44  -> parse_flow_map(advance(st6), Cons((key, v), acc), d)
-                  125 -> Ok((List.reverse(Cons((key, v), acc)), advance(st6)))
-                  _   -> err(st6, "expected ',' or '}', got '" ++ char1_at(st6) ++ "'")
-                  end
-                end
-              end
-            _ -> err(st3, "expected ':' after key, got '" ++ char1_at(st3) ++ "'")
-            end
-          end
-        end
-      end
+    match flow_open_map(st, Cons(YamlOpenMap(acc, ""), Nil), d) do
+    Err(e) -> Err(e)
+    Ok((YMap(pairs), st2)) -> Ok((pairs, st2))
+    Ok((_, st2)) -> err(st2, "unterminated flow mapping")
     end
   end
 
@@ -675,36 +715,47 @@ mod Yaml do
   end
 
   -- ── Block map: parse "key: value" pairs at a given indent column ──────────
-  -- All recursive calls are tail calls.
+  -- Block collections nest by indentation, but the parser does not recurse
+  -- into them: the ones still waiting for a value are kept in `stack`
+  -- (innermost first), and block_map, block_seq, block_go and block_close
+  -- only tail-call each other, so they compile to one loop.  Recursing once
+  -- per level, a debug build (--opt 0, larger frames) ran out of a green
+  -- thread's stack at about 250 levels of indentation.
+  --
+  -- `d` is the depth of the innermost open collection, as in the flow
+  -- parser.
 
-  pfn parse_block_map(st, map_col, acc, d) do
+  ptype YamlBlockOpen = YamlBlockMap(Int, List((String, YamlValue)), String)
+                      | YamlBlockSeq(Int, List(YamlValue))
+
+  pfn block_map(st, map_col, acc, stack, d) do
     let st1 = skip_blank_lines(st)
     let col1 = st_col(st1)
     if at_end(st1) || col1 != map_col do
-      Ok((YMap(List.reverse(acc)), st1))
+      block_close(YMap(List.reverse(acc)), st1, stack, d - 1)
     else
       let b = cur_byte(st1)
-      if b < 0 do Ok((YMap(List.reverse(acc)), st1))
+      if b < 0 do block_close(YMap(List.reverse(acc)), st1, stack, d - 1)
       else
         match b do
         35 ->
-          parse_block_map(skip_to_eol(st1), map_col, acc, d)
+          block_map(skip_to_eol(st1), map_col, acc, stack, d)
         45 ->
           -- Sequence item at same indent: end of mapping
-          Ok((YMap(List.reverse(acc)), st1))
+          block_close(YMap(List.reverse(acc)), st1, stack, d - 1)
         _ ->
           match read_block_key(st1) do
           Err(e) -> Err(e)
           Ok((key, st2, quoted)) ->
             if key == "" && not(quoted) do
-              parse_block_map(skip_to_eol(st2), map_col, acc, d)
+              block_map(skip_to_eol(st2), map_col, acc, stack, d)
             else
               -- Consume ':'
               let st3 = advance(st2)
               let st4 = skip_inline_ws(st3)
               let b4 = cur_byte(st4)
               if b4 < 0 do
-                parse_block_map(st4, map_col, Cons((key, YNull), acc), d)
+                block_map(st4, map_col, Cons((key, YNull), acc), stack, d)
               else
                 match b4 do
                 10 ->
@@ -712,17 +763,14 @@ mod Yaml do
                   let st5 = skip_blank_lines(advance(st4))
                   let col5 = st_col(st5)
                   if col5 > map_col && not(at_end(st5)) do
-                    match parse_block(st5, col5, d) do
-                    Err(e) -> Err(e)
-                    Ok((v, st6)) -> parse_block_map(st6, map_col, Cons((key, v), acc), d)
-                    end
+                    block_go(st5, Cons(YamlBlockMap(map_col, acc, key), stack), d)
                   else
-                    parse_block_map(st5, map_col, Cons((key, YNull), acc), d)
+                    block_map(st5, map_col, Cons((key, YNull), acc), stack, d)
                   end
                 _ ->
                   match parse_inline_value(st4, d) do
                   Err(e) -> Err(e)
-                  Ok((v, st5)) -> parse_block_map(st5, map_col, Cons((key, v), acc), d)
+                  Ok((v, st5)) -> block_map(st5, map_col, Cons((key, v), acc), stack, d)
                   end
                 end
               end
@@ -735,17 +783,17 @@ mod Yaml do
 
   -- ── Block seq: parse "- item" entries at a given indent column ───────────
 
-  pfn parse_block_seq(st, seq_col, acc, d) do
+  pfn block_seq(st, seq_col, acc, stack, d) do
     let st1 = skip_blank_lines(st)
     let col1 = st_col(st1)
     if at_end(st1) || col1 != seq_col do
-      Ok((YSeq(List.reverse(acc)), st1))
+      block_close(YSeq(List.reverse(acc)), st1, stack, d - 1)
     else
       let b = cur_byte(st1)
-      if b < 0 do Ok((YSeq(List.reverse(acc)), st1))
+      if b < 0 do block_close(YSeq(List.reverse(acc)), st1, stack, d - 1)
       else
         match b do
-        35 -> parse_block_seq(skip_to_eol(st1), seq_col, acc, d)
+        35 -> block_seq(skip_to_eol(st1), seq_col, acc, stack, d)
         45 ->
           match st1 do
           (s1, i1, _, _) ->
@@ -754,45 +802,39 @@ mod Yaml do
               let st2 = skip_inline_ws(advance(st1))
               let b2 = cur_byte(st2)
               if b2 < 0 do
-                parse_block_seq(st2, seq_col, Cons(YNull, acc), d)
+                block_seq(st2, seq_col, Cons(YNull, acc), stack, d)
               else
                 match b2 do
                 10 ->
                   let st3 = skip_blank_lines(advance(st2))
                   let col3 = st_col(st3)
                   if col3 > seq_col && not(at_end(st3)) do
-                    match parse_block(st3, col3, d) do
-                    Err(e) -> Err(e)
-                    Ok((v, st4)) -> parse_block_seq(st4, seq_col, Cons(v, acc), d)
-                    end
+                    block_go(st3, Cons(YamlBlockSeq(seq_col, acc), stack), d)
                   else
-                    parse_block_seq(st3, seq_col, Cons(YNull, acc), d)
+                    block_seq(st3, seq_col, Cons(YNull, acc), stack, d)
                   end
                 _ ->
                   -- Inline item: might be a mapping
                   let item_col = st_col(st2)
                   if peek_key_colon(st2) && d >= max_depth() do too_deep(st2)
                   else if peek_key_colon(st2) do
-                    match parse_block_map(st2, item_col, [], d + 1) do
-                    Err(e) -> Err(e)
-                    Ok((v, st3)) -> parse_block_seq(st3, seq_col, Cons(v, acc), d)
-                    end
+                    block_map(st2, item_col, Nil, Cons(YamlBlockSeq(seq_col, acc), stack), d + 1)
                   else
                     match parse_inline_value(st2, d) do
                     Err(e) -> Err(e)
-                    Ok((v, st3)) -> parse_block_seq(st3, seq_col, Cons(v, acc), d)
+                    Ok((v, st3)) -> block_seq(st3, seq_col, Cons(v, acc), stack, d)
                     end
                   end end
                 end
               end
             else
               -- not "- ": end of sequence
-              Ok((YSeq(List.reverse(acc)), st1))
+              block_close(YSeq(List.reverse(acc)), st1, stack, d - 1)
             end
           end
         _ ->
           -- Not a sequence entry: end of sequence
-          Ok((YSeq(List.reverse(acc)), st1))
+          block_close(YSeq(List.reverse(acc)), st1, stack, d - 1)
         end
       end
     end
@@ -800,12 +842,18 @@ mod Yaml do
 
   -- ── Main block dispatcher ─────────────────────────────────────────────────
 
-  pfn quoted_block_map(st, d) do
-    if d >= max_depth() do too_deep(st)
-    else parse_block_map(st, st_col(st), [], d + 1) end
+  pfn parse_block(st, d) do
+    block_go(st, Nil, d)
   end
 
-  pfn parse_block(st, min_col, d) do
+  -- A block mapping whose first key is quoted; opened like a plain-key one.
+  pfn quoted_block_map(st, stack, d) do
+    if d >= max_depth() do too_deep(st)
+    else block_map(st, st_col(st), Nil, stack, d + 1) end
+  end
+
+  -- A value at `st`; `stack` holds the collections waiting for it.
+  pfn block_go(st, stack, d) do
     let st1 = skip_blank_lines(st)
     let b = cur_byte(st1)
     if b < 0 do err(st1, "unexpected end of input")
@@ -816,7 +864,7 @@ mod Yaml do
         else
         match parse_flow_seq(advance(st1), [], d + 1) do
         Err(e) -> Err(e)
-        Ok((xs, st2)) -> Ok((YSeq(xs), skip_comment_if_any(st2)))
+        Ok((xs, st2)) -> block_close(YSeq(xs), skip_comment_if_any(st2), stack, d)
         end
         end
       123 ->
@@ -824,24 +872,25 @@ mod Yaml do
         else
         match parse_flow_map(advance(st1), [], d + 1) do
         Err(e) -> Err(e)
-        Ok((pairs, st2)) -> Ok((YMap(pairs), skip_comment_if_any(st2)))
+        Ok((pairs, st2)) -> block_close(YMap(pairs), skip_comment_if_any(st2), stack, d)
         end
         end
       34 ->
         -- A quoted mapping key (`"true": 1`) or a quoted scalar.
-        if peek_key_colon(st1) do quoted_block_map(st1, d)
+        if peek_key_colon(st1) do quoted_block_map(st1, stack, d)
         else
         match scan_dq_body(advance(st1)) do
         Err(e) -> Err(e)
-        Ok((s, st2)) -> Ok((YStr(s), skip_comment_if_any(st2)))
+        Ok((s, st2)) -> block_close(YStr(s), skip_comment_if_any(st2), stack, d)
         end
         end
       39 ->
-        if peek_key_colon(st1) do quoted_block_map(st1, d)
+        -- A quoted mapping key (`"true": 1`) or a quoted scalar.
+        if peek_key_colon(st1) do quoted_block_map(st1, stack, d)
         else
         match scan_sq_body(advance(st1)) do
         Err(e) -> Err(e)
-        Ok((s, st2)) -> Ok((YStr(s), skip_comment_if_any(st2)))
+        Ok((s, st2)) -> block_close(YStr(s), skip_comment_if_any(st2), stack, d)
         end
         end
       45 ->
@@ -851,10 +900,10 @@ mod Yaml do
           let next = string_byte_at(s1, i1 + 1)
           if (next == 32 || next == 9 || next == 10) && d >= max_depth() do too_deep(st1)
           else if next == 32 || next == 9 || next == 10 do
-            parse_block_seq(st1, st_col(st1), [], d + 1)
+            block_seq(st1, st_col(st1), Nil, stack, d + 1)
           else
             match collect_to_eol(st1) do
-            (s, st2) -> Ok((coerce_scalar(s), st2))
+            (s, st2) -> block_close(coerce_scalar(s), st2, stack, d)
             end
           end end
         end
@@ -862,13 +911,23 @@ mod Yaml do
         -- Plain scalar or block mapping
         if peek_key_colon(st1) && d >= max_depth() do too_deep(st1)
         else if peek_key_colon(st1) do
-          parse_block_map(st1, st_col(st1), [], d + 1)
+          block_map(st1, st_col(st1), Nil, stack, d + 1)
         else
           match collect_to_eol(st1) do
-          (s, st2) -> Ok((coerce_scalar(s), st2))
+          (s, st2) -> block_close(coerce_scalar(s), st2, stack, d)
           end
         end end
       end
+    end
+  end
+
+  -- `v` has been parsed; hand it to the collection waiting for it, or
+  -- return it when none is.
+  pfn block_close(v, st, stack, d) do
+    match stack do
+    Nil -> Ok((v, st))
+    Cons(YamlBlockMap(col, acc, key), rest) -> block_map(st, col, Cons((key, v), acc), rest, d)
+    Cons(YamlBlockSeq(col, acc), rest) -> block_seq(st, col, Cons(v, acc), rest, d)
     end
   end
 
@@ -906,7 +965,7 @@ mod Yaml do
     let st3 = skip_blank_lines(st2)
     if at_end(st3) do Err(YamlError("empty document", 1, 0))
     else
-      match parse_block(st3, st_col(st3), 0) do
+      match parse_block(st3, 0) do
       Err(e) -> Err(e)
       Ok((v, _)) -> Ok(v)
       end
