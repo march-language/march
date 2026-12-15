@@ -191,6 +191,10 @@ type env = {
      so a recursive type's own drop call resolves instead of recursing
      forever during synthesis. *)
   names         : (string, string) Hashtbl.t;
+  (* mangled type -> its depth-taking drop ([__dropd$T]), for each type that
+     needs one ([needs_depth]).  Registered with [names], before the
+     body is built. *)
+  dnames        : (string, string) Hashtbl.t;
   mutable fns   : Tir.fn_def list;
   mutable ctr   : int;
   (* Locals of the function being rewritten that are bound to the RESULT of a
@@ -584,6 +588,219 @@ let erased_payload (env : env) (ty : Tir.ty)
      | None -> None)
   | _ -> None
 
+(* The types a value of [ty] directly holds, by the same layout decisions
+   [drop_fn_for] makes (aggregate fields, a niche or newtype payload, a
+   variant's constructor fields).  Type variables hold nothing this pass
+   drops. *)
+let child_types (env : env) (ty : Tir.ty) : Tir.ty list =
+  let tys =
+    match aggregate_fields env.k_table ty with
+    | Some fields -> List.map snd fields
+    | None ->
+      match (if may_be_non_heap env ty then erased_payload env ty else None) with
+      | Some (`Niche (_, pty)) | Some (`Newtype pty) -> [pty]
+      | None ->
+        match droppable_ctors env ty with
+        | Some ctors -> List.concat_map snd ctors
+        | None -> []
+  in
+  List.filter (function Tir.TVar _ -> false | _ -> true) tys
+
+(* Can a value of [src] hold, at any depth, a value of the type keyed
+   [target] ([mangle])?  When the child a drop function releases can, the
+   child's drop can call back into the parent's, so nested VALUES nest those
+   calls: one C frame per level, a JSON document 5,000 arrays deep enough to
+   overflow a debug build's green-thread stack. *)
+let type_reaches (env : env) (src : Tir.ty) (target : string) : bool =
+  let seen = Hashtbl.create 8 in
+  let rec go ty =
+    let key = mangle ty in
+    if key = target then true
+    else if Hashtbl.mem seen key then false
+    else begin
+      Hashtbl.replace seen key ();
+      List.exists go (child_types env ty)
+    end
+  in
+  go src
+
+(* Can a value of [ty] hold, below it, another value of [ty]?  Those are the
+   types whose drop functions can nest calls once per level of the VALUE. *)
+let self_reaching (env : env) (ty : Tir.ty) : bool =
+  let key = mangle ty in
+  List.exists (fun c -> type_reaches env c key) (child_types env ty)
+
+(* For each shape [ty]'s drop function can take (each constructor, or the
+   one aggregate or payload), the types it releases, in the order the drop
+   function releases them: the same filters and order as
+   [build_aggregate_drop_fn] and [build_drop_fn] ([Ptr(Unit)] stands for a
+   boxed Float slot).  The last of each list is the tail call. *)
+let release_order (env : env) (ty : Tir.ty) : Tir.ty list list =
+  let rc t = Kind.needs_rc_of env.k_table t in
+  match aggregate_fields env.k_table ty with
+  | Some fields ->
+    [ List.concat (List.map (fun (_, fty) ->
+          if rc fty then [fty]
+          else if (match ty, fty with Tir.TTuple _, Tir.TFloat -> true | _ -> false)
+          then [Tir.TPtr Tir.TUnit]  (* [tuple_boxed_float] *)
+          else []) fields) ]
+  | None ->
+    match (if may_be_non_heap env ty then erased_payload env ty else None) with
+    | Some (`Niche (_, pty)) | Some (`Newtype pty) -> [ [pty] ]
+    | None ->
+      match droppable_ctors env ty with
+      | Some ctors ->
+        List.map (fun (cname, ftys) ->
+            List.filter rc ftys
+            @ List.map (fun _ -> Tir.TPtr Tir.TUnit)
+                (boxed_float_slots env ty cname ftys)) ctors
+      | None -> []
+
+(* Does freeing a [ty] nest calls, one per level of the value?  Only when a
+   drop function on [ty]'s cycle of types (every type [ty] can hold that can
+   hold [ty] again) releases a type on that cycle in some position other
+   than the last.  A list's cycle is its own tail, always released last, so
+   List(String) needs nothing; List(JsonValue) releases a JsonValue first,
+   and JsonValue -> List(JsonValue) -> JsonValue is a cycle.  The answer is
+   the same for every type on a cycle, so they all agree on whether to take
+   a depth. *)
+let needs_depth (env : env) (ty : Tir.ty) : bool =
+  let key = mangle ty in
+  if not (self_reaching env ty) then false
+  else begin
+    let seen = Hashtbl.create 8 in
+    let members = ref [] in
+    let rec collect t =
+      let k = mangle t in
+      if not (Hashtbl.mem seen k) then begin
+        Hashtbl.replace seen k ();
+        if k = key || type_reaches env t key then members := t :: !members;
+        List.iter collect (child_types env t)
+      end
+    in
+    collect ty;
+    let on_cycle t = mangle t = key || type_reaches env t key in
+    List.exists (fun m ->
+        List.exists (fun order ->
+            let rec non_last = function
+              | [] | [_] -> false
+              | t :: rest -> on_cycle t || non_last rest
+            in
+            non_last order)
+          (release_order env m))
+      !members
+  end
+
+(* How many nested child drops run as ordinary calls before the rest go
+   through [march_drop_nested].  Each level is a frame or two of a drop
+   function; 128 of them fit any green-thread stack in any build mode. *)
+let nest_depth_limit = 128
+
+(* Every op of a drop function but the last is an ordinary call; the last is
+   a tail call, which llvm_tco turns into a loop.  When a child's type leads
+   back to [parent]'s, its drop can call [parent]'s again, so nested values
+   would nest calls: one frame per level, a JSON document 5,000 arrays deep
+   enough to overflow a debug build's green-thread stack.
+
+   Such a parent's drop is [__dropd$P(x, d)] ([d] is [depth]), and its ops on
+   such a child become:
+
+   - not last: [if d < limit then __dropd$C(c, d + 1)
+                else march_drop_nested(c, __drop$C)], the runtime's queue
+     (runtime/march_runtime.c) taking over past the limit;
+   - last: [__dropd$C(c, d)], still a tail call, at the same depth.
+
+   Every other op is left alone: it cannot nest.  Walks into the niche and
+   newtype wrappers [drop_op] builds around a payload's drop. *)
+let rec nest_op (env : env) (parent : string) (depth : Tir.var) ~(last : bool)
+    (op : Tir.expr) : Tir.expr =
+  match op with
+  | Tir.EApp (f, [ (Tir.AVar child) ])
+    when Tir_names.is_drop_fn f.Tir.v_name
+         && Hashtbl.mem env.dnames (mangle child.Tir.v_ty)
+         && type_reaches env child.Tir.v_ty parent ->
+    let dfn = { Tir.v_name = Hashtbl.find env.dnames (mangle child.Tir.v_ty);
+                v_ty = Tir.TFn ([child.Tir.v_ty; Tir.TInt], Tir.TUnit);
+                v_lin = Tir.Unr } in
+    if last then Tir.EApp (dfn, [Tir.AVar child; Tir.AVar depth])
+    else begin
+      let int_op name ret =
+        { Tir.v_name = name; v_ty = Tir.TFn ([Tir.TInt; Tir.TInt], ret);
+          v_lin = Tir.Unr } in
+      let below = { Tir.v_name = fresh env "dnest"; v_ty = Tir.TBool; v_lin = Tir.Unr } in
+      let deeper = { Tir.v_name = fresh env "ddepth"; v_ty = Tir.TInt; v_lin = Tir.Unr } in
+      let nested =
+        { Tir.v_name = "march_drop_nested";
+          v_ty = Tir.TFn ([child.Tir.v_ty; f.Tir.v_ty], Tir.TUnit);
+          v_lin = Tir.Unr } in
+      Tir.ELet (below,
+        Tir.EApp (int_op "<" Tir.TBool,
+          [Tir.AVar depth; Tir.ALit (March_ast.Ast.LitInt nest_depth_limit)]),
+        Tir.ECase (Tir.AVar below,
+          [ { Tir.br_tag = "True"; br_vars = [];
+              br_body =
+                Tir.ELet (deeper,
+                  Tir.EApp (int_op "+" Tir.TInt,
+                    [Tir.AVar depth; Tir.ALit (March_ast.Ast.LitInt 1)]),
+                  Tir.EApp (dfn, [Tir.AVar child; Tir.AVar deeper])) } ],
+          Some (Tir.EApp (nested, [Tir.AVar child; Tir.AVar f]))))
+    end
+  | Tir.ECase (a, brs, d) ->
+    Tir.ECase (a,
+      List.map (fun br ->
+          { br with Tir.br_body = nest_op env parent depth ~last br.Tir.br_body }) brs,
+      Option.map (nest_op env parent depth ~last) d)
+  | Tir.ELet (v, rhs, body) -> Tir.ELet (v, rhs, nest_op env parent depth ~last body)
+  | _ -> op
+
+(* [ops] in order, through [nest_op].  [depth] is [None] for a type that
+   cannot hold itself: none of its children leads back to it, so there is
+   nothing to rewrite. *)
+let nest_ops (env : env) (parent_ty : Tir.ty) (depth : Tir.var option)
+    (ops : Tir.expr list) : Tir.expr list =
+  match depth with
+  | None -> ops
+  | Some d ->
+    let parent = mangle parent_ty in
+    let rec go = function
+      | [] -> []
+      | [last] -> [nest_op env parent d ~last:true last]
+      | op :: rest -> nest_op env parent d ~last:false op :: go rest
+    in
+    go ops
+
+(* The function(s) for [ty]'s drop, given its parameter [x], the depth
+   parameter [depth] when [ty] needs one, and the body.  Without
+   [depth]: [__drop$T(x) = body].  With it: [__dropd$T(x, depth) = body] and
+   [__drop$T(x) = __dropd$T(x, 0)], so every existing caller keeps calling
+   [__drop$T]. *)
+let finish_drop_fn (env : env) (fname : string) (ty : Tir.ty) (x : Tir.var)
+    (depth : Tir.var option) (body : Tir.expr) : Tir.fn_def list =
+  match depth with
+  | None ->
+    [ { Tir.fn_name = fname; fn_params = [x]; fn_ret_ty = Tir.TUnit;
+        fn_body = body; fn_kind = Tir.FnNormal } ]
+  | Some d ->
+    let dname = Hashtbl.find env.dnames (mangle ty) in
+    let x0 = { Tir.v_name = fresh env "dx"; v_ty = ty; v_lin = Tir.Unr } in
+    let dfn = { Tir.v_name = dname; v_ty = Tir.TFn ([ty; Tir.TInt], Tir.TUnit);
+                v_lin = Tir.Unr } in
+    [ { Tir.fn_name = dname; fn_params = [x; d]; fn_ret_ty = Tir.TUnit;
+        fn_body = body; fn_kind = Tir.FnNormal };
+      { Tir.fn_name = fname; fn_params = [x0]; fn_ret_ty = Tir.TUnit;
+        fn_body = Tir.EApp (dfn, [Tir.AVar x0; Tir.ALit (March_ast.Ast.LitInt 0)]);
+        fn_kind = Tir.FnNormal } ]
+
+(* Register [ty]'s depth-taking drop when it needs one, and return its
+   depth parameter.  Must run BEFORE the body is built: building it builds
+   the children's drops, and a child that leads back here looks this up. *)
+let depth_param (env : env) (ty : Tir.ty) : Tir.var option =
+  if needs_depth env ty then begin
+    let key = mangle ty in
+    Hashtbl.replace env.dnames key (Tir_names.drop_depth_fn_prefix ^ key);
+    Some { Tir.v_name = fresh env "ddepth"; v_ty = Tir.TInt; v_lin = Tir.Unr }
+  end else None
+
 (** The synthesized drop function for [ty], or [None] if a bare [EDecRC] on
     [ty] is already correct (no heap children to release). *)
 let rec drop_fn_for (env : env) (ty : Tir.ty) : string option =
@@ -614,8 +831,9 @@ let rec drop_fn_for (env : env) (ty : Tir.ty) : string option =
       end else begin
         let fname = Tir_names.drop_fn_prefix ^ key in
         Hashtbl.replace env.names key fname;
-        let fn = build_aggregate_drop_fn env fname ty fields in
-        env.fns <- fn :: env.fns;
+        let depth = depth_param env ty in
+        let fns = build_aggregate_drop_fn env fname ty depth fields in
+        env.fns <- fns @ env.fns;
         Some fname
       end
     | None ->
@@ -630,10 +848,14 @@ let rec drop_fn_for (env : env) (ty : Tir.ty) : string option =
          function so [rewrite_dec] can route the release through it. *)
       let fname = Tir_names.drop_fn_prefix ^ key in
       Hashtbl.replace env.names key fname;
+      let depth = depth_param env ty in
       let x = { Tir.v_name = fresh env "dx"; v_ty = ty; v_lin = Tir.Unr } in
-      let body = drop_op env x in
-      env.fns <- { Tir.fn_name = fname; fn_params = [x]; fn_ret_ty = Tir.TUnit;
-                   fn_body = body; fn_kind = Tir.FnNormal } :: env.fns;
+      let body =
+        match nest_ops env ty depth [drop_op env x] with
+        | [b] -> b
+        | _ -> assert false in
+      let fns = finish_drop_fn env fname ty x depth body in
+      env.fns <- fns @ env.fns;
       Some fname
     | None ->
     match droppable_ctors env ty with
@@ -652,6 +874,7 @@ let rec drop_fn_for (env : env) (ty : Tir.ty) : string option =
         (* Register before building the body: Cons's tail field is this very
            type, and its drop call must resolve to this name. *)
         Hashtbl.replace env.names key fname;
+        let depth = depth_param env ty in
         (* Bind the result FIRST.  [build_drop_fn] recurses into field types
            and appends THEIR drop functions to [env.fns]; writing
            [env.fns <- build_drop_fn … :: env.fns] would read [env.fns]
@@ -660,13 +883,13 @@ let rec drop_fn_for (env : env) (ty : Tir.ty) : string option =
            nested drop function — emitting calls to definitions that were
            never kept, which the linker catches as an undefined
            [___drop$Inner]. *)
-        let fn = build_drop_fn env fname ty ctors in
-        env.fns <- fn :: env.fns;
+        let fns = build_drop_fn env fname ty depth ctors in
+        env.fns <- fns @ env.fns;
         Some fname
       end
 
-and build_aggregate_drop_fn env fname ty (fields : (string * Tir.ty) list)
-  : Tir.fn_def =
+and build_aggregate_drop_fn env fname ty (depth : Tir.var option)
+    (fields : (string * Tir.ty) list) : Tir.fn_def list =
   (* The release comes FIRST and the field loads sit behind it, on the path
      where it was the last reference:
 
@@ -710,7 +933,7 @@ and build_aggregate_drop_fn env fname ty (fields : (string * Tir.ty) list)
              { Tir.v_name = fresh env "db"; v_ty = Tir.TPtr Tir.TUnit; v_lin = Tir.Unr }) ]
         else []) fields)
   in
-  let ops = List.map (fun (_, v) -> drop_op env v) binders in
+  let ops = nest_ops env ty depth (List.map (fun (_, v) -> drop_op env v) binders) in
   let rec chain = function
     | [] -> unit_expr
     | [last] -> last
@@ -736,13 +959,9 @@ and build_aggregate_drop_fn env fname ty (fields : (string * Tir.ty) list)
         [ { Tir.br_tag = "True"; br_vars = []; br_body = owned } ],
         Some unit_expr))
   in
-  { Tir.fn_name = fname;
-    fn_params = [x];
-    fn_ret_ty = Tir.TUnit;
-    fn_body = body;
-    fn_kind = Tir.FnNormal }
+  finish_drop_fn env fname ty x depth body
 
-and build_drop_fn env fname ty ctors : Tir.fn_def =
+and build_drop_fn env fname ty (depth : Tir.var option) ctors : Tir.fn_def list =
   let x = { Tir.v_name = fresh env "dx"; v_ty = ty; v_lin = Tir.Unr } in
   let unit_expr = Tir.ETuple [] in
   let branches =
@@ -766,6 +985,7 @@ and build_drop_fn env fname ty ctors : Tir.fn_def =
               else Some (drop_op env v))
             vars
           @ List.map (fun (_, b) -> Tir.EDecRC (Tir.AVar b)) boxes
+          |> nest_ops env ty depth
         in
         let body =
           match ops with
@@ -809,11 +1029,7 @@ and build_drop_fn env fname ty ctors : Tir.fn_def =
         { Tir.br_tag = cname; br_vars = vars; br_body = body })
       ctors
   in
-  { Tir.fn_name = fname;
-    fn_params = [x];
-    fn_ret_ty = Tir.TUnit;
-    fn_body = Tir.ECase (Tir.AVar x, branches, None);
-    fn_kind = Tir.FnNormal }
+  finish_drop_fn env fname ty x depth (Tir.ECase (Tir.AVar x, branches, None))
 
 (** The release of one owned child [v] of a dying cell.
 
@@ -1791,7 +2007,7 @@ let run ?(k_table : Kind.table option) ?(borrow_map : Borrow.borrow_map option)
   let k_table = match k_table with Some t -> t | None -> Kind.of_module m in
   let collision_set = Collision_set.compute m.Tir.tm_types in
   let env = { type_defs = m.Tir.tm_types; collision_set; k_table;
-              names = Hashtbl.create 32; fns = []; ctr = 0;
+              names = Hashtbl.create 32; dnames = Hashtbl.create 8; fns = []; ctr = 0;
               owned_locals = Hashtbl.create 64;
               clo_caps = Hashtbl.create 16;
               binder_tys = Hashtbl.create 16 } in

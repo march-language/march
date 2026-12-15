@@ -1324,6 +1324,80 @@ void march_free_last(void *p) {
     march_rc_last_atomic(p, 1);
 }
 
+/* ── Deep drop without deep recursion ────────────────────────────────────
+ *
+ * A synthesized deep-drop function (lib/tir/drop.ml, __drop$T) releases a
+ * dying cell's children by calling their drop functions.  The last of those
+ * calls is a tail call, compiled to a loop, so a list's spine costs no stack;
+ * every other one is an ordinary call.  When the child's type leads back to
+ * the parent's (JsonValue -> List(JsonValue) -> JsonValue, a tree's left
+ * subtree), each level of nesting in the VALUE was another frame: freeing a
+ * JSON document 5,000 arrays deep overflowed a debug build's green-thread
+ * stack (about 20,000 in a release build), however the value was made.
+ *
+ * For such a type Drop emits __dropd$T(x, depth), which passes depth + 1 to
+ * a nested child's __dropd$U and the same depth to its tail call, and
+ * __drop$T(x) = __dropd$T(x, 0).  Past a fixed depth (Drop's
+ * [nest_depth_limit]) it calls this function instead.  The first call on a
+ * green thread runs the child's drop from depth 0 and then drains whatever
+ * that queued; a call made while that is under way only queues.  So the
+ * stack holds at most twice that many nested drops, and the rest of the
+ * value waits on the heap.  Freeing order does not matter: everything queued
+ * is already unreachable.  Ordinary values never get here and pay only the
+ * depth argument.
+ *
+ * The state is per green thread: a drop function checks for a yield at
+ * entry, so a green thread can be switched out mid-drop and resumed on
+ * another OS thread.  Off any green thread it is thread-local. */
+typedef void (*march_drop_fn)(void *);
+typedef struct { void *p; march_drop_fn f; } march_drop_item;
+
+static _Thread_local int    drop_draining_main;
+static _Thread_local size_t drop_len_main, drop_cap_main;
+static _Thread_local void  *drop_q_main;
+
+void march_drop_nested(void *child, void (*drop)(void *)) {
+    march_proc *proc = march_sched_current();
+    int    *draining = proc ? &proc->drop_depth : &drop_draining_main;
+    size_t *len      = proc ? &proc->drop_len   : &drop_len_main;
+    size_t *cap      = proc ? &proc->drop_cap   : &drop_cap_main;
+    void  **q        = proc ? &proc->drop_q     : &drop_q_main;
+    if (*draining) {
+        if (*len == *cap) {
+            size_t ncap = *cap ? *cap * 2 : 256;
+            void *nq = realloc(*q, ncap * sizeof(march_drop_item));
+            if (!nq) {
+                fprintf(stderr, "march: out of memory queueing a nested drop\n");
+                march_abort(__func__);
+            }
+            *q = nq;
+            *cap = ncap;
+        }
+        ((march_drop_item *)*q)[(*len)++] = (march_drop_item){ child, drop };
+        return;
+    }
+    *draining = 1;
+    drop(child);
+    /* The green thread may have moved to another OS thread while drop() ran,
+     * but its state moved with it (it lives on the proc), so these pointers
+     * still name this green thread's queue. */
+    while (*len > 0) {
+        march_drop_item it = ((march_drop_item *)*q)[--(*len)];
+        it.f(it.p);
+    }
+    *draining = 0;
+}
+
+/* march_panic: a panic unwinds out of whatever was running, so a drain it
+ * interrupted would leave the flag set for good, and every later deep drop
+ * on this green thread would only queue.  (A drop function does not panic;
+ * this is the same guard log_depth has.)  Anything left queued is drained by
+ * the next deep drop. */
+void march_drop_depth_reset(void) {
+    march_proc *proc = march_sched_current();
+    if (proc) proc->drop_depth = 0; else drop_draining_main = 0;
+}
+
 /* ── IOList hash ─────────────────────────────────────────────────────── */
 
 /* IOList variant tags (must match iolist.march stdlib):
@@ -3284,6 +3358,7 @@ functions: ;
 void march_panic(void *s) {
     march_string *ms = (march_string *)s;
     march_log_depth_reset();
+    march_drop_depth_reset();
     /* Whether this panic owns [ms] (see march_panic_msg_owned); consumed
      * here so a later panic from another caller never inherits it. */
     int msg_owned = march_panic_msg_owned;
