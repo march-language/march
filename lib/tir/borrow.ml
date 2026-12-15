@@ -369,6 +369,7 @@ let extern_borrow_table : (string * bool list) list = [
     (* march_http_server_bind_host copies the host's bytes into a stack
        buffer for inet_pton and keeps nothing. *)
   ("http_server_bind_host", [true]);
+  ("http_send_early_hints", [true; true]);
   (* march_https.c copies or reads its path / PEM Strings (into C buffers or
      an OpenSSL context) and keeps nothing. *)
   ("http_server_tls_configure", [false; true; true; false; false]);

@@ -115,6 +115,7 @@ void *march_http_parse_request(void *raw_string);
  * Prefer march_http_send_response() for the server path — it uses writev()
  * to avoid the intermediate copy. */
 void *march_http_serialize_response(int64_t status, void *headers, void *body);
+void march_http_send_early_hints(void *socket, void *headers);
 
 /* Send an HTTP/1.1 response directly to client_fd using scatter-gather I/O.
  *
