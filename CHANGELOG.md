@@ -21,6 +21,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Math.infinity()`, `Math.neg_infinity()` and `Math.nan()`.** Float division by zero
+  stops the program in March, so `1.0 / 0.0` was never a way to get an infinity; these name
+  the IEEE 754 special values instead of `Math.sqrt(-1.0)` or `Math.log(0.0)`. Test for
+  them with `float_is_nan` and `float_is_infinite`.
 - **More stdlib types support `==`.** `Json.JsonValue`, `GlobalPid.Pid`, `Config.Error`,
   `Authority.CapEntry`, `AhoCorasick.Match`, `Merkle.MerkleTree`, `Trace.Limit`,
   `JsonStream.Event` and the
@@ -365,6 +369,10 @@ git log is authoritative for exact commits.
 - JS target: a builtin used as a function value (`List.map(xs, string_reverse)`, `let t = string_trim`) works instead of dying under node with `ReferenceError`. One with no JS implementation now fails the compile, as a direct call of it does.
 - JS target: `Logger` works. Any program that logged was refused ("builtin `logger_dispatch` has no JavaScript-target implementation"); the field stack (`with_scope`, `with_fields`, `field_count`), levels, per-module levels and appenders now run under node and print what the interpreter and native binaries print.
 - `march test`: a stdlib doctest no longer sees the test file's imports. A test file with `import Json` made the Simd doctest `to_string(Simd.make_i32x4(...))` reach `Json.to_string` and fail.
+- **`march --jit` runs a program that calls its own `extern` functions.** With
+  `--ffi-c`, the first call was an internal compiler error ("`id_raw` ... is not a function
+  in scope and not a runtime builtin"), and the C shim was never built or loaded; the same
+  file ran with `--compile` and in the interpreter.
 - **`==` in the interpreter no longer runs another type's `Eq` when two types share a
   constructor name.** With `mod A do type T = Wrap(Int) end` and `mod B do type U =
   Wrap(Int, Int) end`, both deriving `Eq`, comparing `A.Wrap` values ran `B.U`'s `eq` and
