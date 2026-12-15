@@ -365,6 +365,7 @@ let task9_raw_builtins = [ "http_server_listen"; "http_server_bind_host" ]
    less [Cap_ops.shadowed_by_stdlib] and the two actor rows above), appended
    to the shipped table in [Cap_ops] table order. *)
 let task8_raw_builtins = [
+    "gpu_dispatch_check_raw"; "gpu_readback_check_raw";
     "print"; "print_line"; "print_stderr"; "io_read_line"; "io_read_byte";
     "file_exists"; "file_read"; "file_stat"; "dir_exists"; "dir_list";
     "file_write"; "file_append"; "file_append_sync"; "file_delete"; "file_rename"; "file_copy";
