@@ -21,6 +21,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`Math.infinity()`, `Math.neg_infinity()` and `Math.nan()`.** Float division by zero
+  stops the program in March, so `1.0 / 0.0` was never a way to get an infinity; these name
+  the IEEE 754 special values instead of `Math.sqrt(-1.0)` or `Math.log(0.0)`. Test for
+  them with `float_is_nan` and `float_is_infinite`.
 - **More stdlib types support `==`.** `Json.JsonValue`, `GlobalPid.Pid`, `Config.Error`,
   `Authority.CapEntry`, `AhoCorasick.Match`, `Merkle.MerkleTree`, `Trace.Limit`,
   `JsonStream.Event` and the
@@ -370,6 +374,91 @@ git log is authoritative for exact commits.
   "Module `Parser` does not export `a`", because the name was looked up in the standard
   library's `Parser`. It now resolves to the module's own function, as it already did for
   public functions and for module names the stdlib does not use.
+- **The interpreter's HTTP server closes a WebSocket when its handler returns.** A task or a later request that kept the socket got through to the descriptor, and once the next connection reused that number its frames went to the wrong client. Now, as in compiled servers, a kept socket's `send_frame` does nothing and `recv` returns `Close(1001, "going away")`.
+- **A fragmented WebSocket message arrives whole.** `WebSocket.recv` used to return the first fragment and then `Close(1002, "unknown opcode")` for the next. It now joins a message sent as several frames (RFC 6455 continuation frames) into one `TextFrame` or `BinaryFrame`, compiled and interpreted.
+- **`HttpServer.spawn_n(server, n)` stops after `n` requests when compiled.** It used to serve forever, so `wait_for` hung. It also frees each request's result now (it leaked about 12 objects a request), and returns only once the child has bound the port; a child that cannot bind gives the handle `-1`.
+- **A hosting actor gives back its session's epoch hold when the session closes.** `SessionNode`'s `close` read the party's tables after marking the endpoint done, and the session runner could tear the party down in between; the release was then skipped, so the host stayed on its old code epoch after a hot deploy until the hard drain deadline. It now decides whether the endpoint is hosted first.
+- Refinement checking: a constructor passed to a function whose contract is about that argument (`wrap(NBranch(bm, Cons(n1, Cons(n2, Nil))), acc)`) keeps the callee's contract when one of its `Int` fields comes from a `let` of an unchecked call. Before, the whole contract was dropped and the caller's postcondition was `solver-undecided`. `Set` no longer needs its `wrap_pair` helper for this.
+- Refinement checking: a call argument built with `!`, `&&` or `||`, or a constructor such as `Some(x)`, is now translated for the callee's precondition. `need_eq(x, Option.unwrap_or(Some(x), d))`, `need_b(Option.is_some(o), !Option.is_none(o))` and `need_oeq(Some(x), List.head_opt(Cons(x, xs)))` now prove; before they were skipped as `unreflectable-subject`, even when the same value bound by `let` proved.
+- Refinement checking: a scalar return type that calls a reflected function only on the predicate side (`fn twice(n : Int) : {Int | _ == dbl(n)} do n + n end`) is now proved, and a wrong body is reported as a violation. Before, the contract was always skipped as `unreflectable-predicate`.
+- `march repl FILE`: an `impl` in FILE of an interface a library module declares (`MARCH_LIB_PATH`) loads, and its default methods run in the interpreter REPL. It was `unknown_interface`, and its methods unbound.
+- JS target: a builtin used as a function value (`List.map(xs, string_reverse)`, `let t = string_trim`) works instead of dying under node with `ReferenceError`. One with no JS implementation now fails the compile, as a direct call of it does.
+- JS target: `Logger` works. Any program that logged was refused ("builtin `logger_dispatch` has no JavaScript-target implementation"); the field stack (`with_scope`, `with_fields`, `field_count`), levels, per-module levels and appenders now run under node and print what the interpreter and native binaries print.
+- `march test`: a stdlib doctest no longer sees the test file's imports. A test file with `import Json` made the Simd doctest `to_string(Simd.make_i32x4(...))` reach `Json.to_string` and fail.
+- `march caps` counts capabilities a package reaches through stdlib wrappers: a helper that calls `Socket.connect` now reports `IO.NetConnect`. It used to under-report the record `forge audit` reads.
+- `MARCH_STRING_STATS=1` now counts string frees in compiled programs. It reported `frees 0`, so `peak_live_bytes` was really the total ever allocated (39.8 MB for `bench/string_split_fold`, now 0.8 MB).
+- A call of a standard-library-internal function now says where to go instead: `@[stdlib_internal("use the handle API in `Socket`")]` adds that hint to the "is internal to the standard library" error. The socket, HTTP server and cluster internals carry one.
+- **`scripts/affected.sh` maps the dispatch and hot-reload C tests.** A change to
+  `runtime/march_dispatch.*`, `march_reload.*`, `march_hcr_identity.*` or their C tests used
+  to select every suite, including the hour-long refinecheck. It now selects the new
+  `@test/runtest-hcr-runtime` alias (and forge's tests, which use `hcr_stub.so`).
+- **`scripts/gc-trace-report.py` reports fewer false leaks.** A cell the runtime raised to the
+  immortal reference count before any `immortal` event was traced is now counted as immortal,
+  not live. A multi-threaded program's trace is out of order on disk, so when one thread freed
+  an address and another reused it, the old object showed as live. An address that was freed as
+  many times as it was allocated is no longer reported. Real leaks still exit 1.
+- **`march --check-json` reports allocation-contract errors.** A `cap no_alloc` or
+  `@[no_alloc]` violation, which `--check` rejects, was missing from `--check-json`, so
+  `forge fix` and editors saw the program as clean. `--check-json` now prints those diagnostics.
+- **`march --check --disable-pass P` runs the check.** A clean `--check` of a file used to
+  answer a later `--check --disable-pass P` of the same file from the cache, so the second
+  run printed nothing and ran nothing. The disabled passes are now part of the `--check`
+  cache key, as they already were for `--compile`.
+- **`SwimDriver.dispatch` sends full-member gossip.** It sent a `Gossip` as the old tag-3
+  frame, which drops the member's creation. The receiver rebuilt it at creation 0, so a
+  Suspect or Dead about a restarted node was ignored. `dispatch` now writes the same
+  MEMBER_GOSSIP frames as `action_frames`. `dispatch_with_load` sends that frame and then the
+  load frame.
+- **`ShellRender.string` and `ShellRender.raw` print the same "n more chars" on every backend.**
+  The cut counted codepoints, but the remainder came from `string_grapheme_count`, which
+  counts graphemes on the JavaScript target. For text with combining marks, flags or CRLF, JS
+  printed a different, smaller number. The remainder is now the number of codepoints cut off.
+- **New `DistLink.find_by_target(tbl, node_id, pid)`.** `find_by_target_pid` ignores the
+  node, but pid numbers are per node, so with a pid 7 on two nodes it could return the wrong
+  monitor. The new lookup also compares the node. The module header no longer describes
+  `monitor`/`demonitor` functions that the module doesn't have.
+- **`Swim.end_period` no longer re-suspects a Dead member.** When an unacked probe's target
+  was already Dead, it gossiped a Suspect for it and armed a suspect timer that later
+  gossiped Dead again. A target that is already Suspect or Dead is now left alone, as
+  `Swim.suspect_member` already did.
+- **`Plot.bar_series` and `Plot.quick_bar` draw their labels.** The label strings were
+  ignored, and the x axis showed 0, 1, 2. Each bar's label is now drawn under it in place of
+  the numeric ticks. `Plot.Series` has a new `categories : List(String)` field (`Nil` for a
+  numeric axis), so a `Series` record written out by hand needs `categories: Nil` added.
+- **New `Presence.untrack_with_state` and `Presence.leave_diff_after`.** `Presence.untrack`
+  always broadcasts a leave, so a user who closed one of two devices was shown as gone to
+  everyone. `untrack_with_state(pst, sock, key, pid, meta_json)` removes that connection from
+  the state and announces the leave only when the user's last connection goes.
+  `leave_diff_after` is the pure decision it uses. `untrack` itself is unchanged.
+- **`PubSub.subscribe_state` no longer adds a pid twice.** Subscribing a pid that is already
+  subscribed to the topic now changes nothing. Before, it added a second entry, so after a
+  rejoin each broadcast was delivered twice and it took two `unsubscribe_state` calls to remove
+  the pid.
+- **`Yaml.parse` reads quoted mapping keys.** `Yaml.to_string` quotes a key such as `true`,
+  `12` or `a: b` (`"true": 1`), but `parse` read that line as a quoted string and dropped the
+  rest of the document. Quoted keys, single or double, now work in block mappings, including
+  as the first key of a sequence item.
+- **`Xml.parse` keeps a text run's leading whitespace.** It used to strip the leading
+  whitespace of a text run and keep the trailing whitespace, so `<a>x <b>y</b> z</a>` lost the
+  space before `z`. Text is now kept exactly. Whitespace-only text between tags is still
+  dropped. Code that relied on the old trim may need a `String.trim`.
+- **`Sort.timsort_by` is fast on descending input again.** A strictly descending stretch is
+  now read as one run and reversed, instead of being split into one-element runs and
+  insertion-sorted. On a reversed 20,000-element list, compiled, this is about 4x faster.
+  Equal elements keep their order.
+- **`DateTime.format` reads `%%` as a literal `%`.** `%%` used to be copied through as
+  `%%`, and `%%Y` became `%2024`, so the text `%Y` could not be written at all.
+- **`Http.parse_url` refuses every negative port.** Only `:-1` was refused with
+  `InvalidPort`; `:-5` came back as a request with port -5. Ports above 65535 are still not
+  range-checked, as documented.
+- **`Range.size`, `Range.contains` and `Range.is_empty` name a zero step.** A range record
+  with `step: 0` used to stop the program with a bare `division by zero` or `modulo by zero`;
+  it now panics with `Range.size: step must be non-zero` (and the same for the other two),
+  as `Range.to_list` and `Range.each` already did.
+- **`march --jit` runs a program that calls its own `extern` functions.** With
+  `--ffi-c`, the first call was an internal compiler error ("`id_raw` ... is not a function
+  in scope and not a runtime builtin"), and the C shim was never built or loaded; the same
+  file ran with `--compile` and in the interpreter.
 - **`==` in the interpreter no longer runs another type's `Eq` when two types share a
   constructor name.** With `mod A do type T = Wrap(Int) end` and `mod B do type U =
   Wrap(Int, Int) end`, both deriving `Eq`, comparing `A.Wrap` values ran `B.U`'s `eq` and

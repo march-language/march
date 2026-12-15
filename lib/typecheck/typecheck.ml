@@ -3039,8 +3039,19 @@ let cap_scrutinee env (scrut : Ast.expr) (scrut_ty : ty) (branches : Ast.branch 
 let import_blocked env (sp : Ast.span) k sch =
   not (span_may_name_internal sp)
   && (match Hashtbl.find_opt env.stdlib_internal_fns k with
-      | Some (_, isch) -> isch == sch
+      | Some (_, isch, _) -> isch == sch
       | None -> false)
+
+(* The message of the [stdlib_internal] gate for function [shown].  The
+   attribute's optional string, `@[stdlib_internal("use `ClusterNode`")]`,
+   says where user code should go instead; without one the message points
+   nowhere.  It used to say "use the handle API in `M`" for every module,
+   which is wrong for the cluster plumbing (`NetKernel`, `NodeSend`, ...),
+   whose public route is another module entirely. *)
+let stdlib_internal_fn_msg shown (hint : string option) =
+  match hint with
+  | Some h -> Printf.sprintf "`%s` is internal to the standard library; %s." shown h
+  | None -> Printf.sprintf "`%s` is internal to the standard library." shown
 
 (* `@[deprecated("message")]` (specs/lang/compatibility.md): a reference to
    a deprecated function from outside the module that declares it is a
@@ -3293,13 +3304,11 @@ let rec infer_expr env (e : Ast.expr) : ty =
       (if Hashtbl.length env.stdlib_internal_fns > 0
           && not (span_may_name_internal name.span) then
          match Hashtbl.find_opt env.stdlib_internal_fns name.txt with
-         | Some (md, isch)
+         | Some (_, isch, hint)
            when (match lookup_var name.txt env with
                  | Some sch -> sch == isch | None -> false) ->
            Err.error ~code:Err.Code.stdlib_internal env.errors ~span:name.span
-             (Printf.sprintf
-                "`%s` is internal to the standard library; use the handle API in `%s`."
-                name.txt md)
+             (stdlib_internal_fn_msg name.txt hint)
          | _ -> ());
       (match lookup_var name.txt env with
        | Some sch ->
@@ -9511,7 +9520,11 @@ let rec check_decl env (d : Ast.decl) : env =
           when List.mem "stdlib_internal" fd.Ast.fn_attrs && span_is_stdlib fsp ->
           let q = name.txt ^ "." ^ fd.Ast.fn_name.txt in
           (match List.assoc_opt q new_names with
-           | Some sch -> Hashtbl.replace env.stdlib_internal_fns q (name.txt, sch)
+           | Some sch ->
+             let hint = match List.assoc_opt "stdlib_internal" fd.Ast.fn_attr_args with
+               | Some [ Ast.ELit (Ast.LitString h, _) ] -> Some h
+               | _ -> None in
+             Hashtbl.replace env.stdlib_internal_fns q (name.txt, sch, hint)
            | None -> ())
         | _ -> ()) decls;
     List.iter (function
@@ -10076,11 +10089,9 @@ let rec check_decl env (d : Ast.decl) : env =
            match StrMap.find_opt (prefix ^ n.Ast.txt) env.vars with
            | Some sch when import_blocked env sp (prefix ^ n.Ast.txt) sch ->
              Err.error ~code:Err.Code.stdlib_internal env.errors ~span:n.Ast.span
-               (Printf.sprintf
-                  "`%s%s` is internal to the standard library; use the handle API in `%s`."
-                  prefix n.Ast.txt
+               (stdlib_internal_fn_msg (prefix ^ n.Ast.txt)
                   (match Hashtbl.find_opt env.stdlib_internal_fns (prefix ^ n.Ast.txt) with
-                   | Some (md, _) -> md | None -> mod_str));
+                   | Some (_, _, hint) -> hint | None -> None));
              env
            | Some sch ->
              (* Track for unused-import warning: warn if this specific name is unused. *)
@@ -13392,23 +13403,21 @@ let dump_cap_rows (env : env) : unit =
    `--compile` accepts.  It deliberately does NOT reproduce Cap_attrib's
    fail-closed [Unattributed] arm (indirect-call caps), which over-reports on
    closure-heavy code; `--compile` remains the complete check. *)
-let check_stdlib_mediated_ceiling (env : env) (errors : Err.ctx)
-    ~(entry_name : string) ~(entry_needs : string list)
-    ~(module_spans : (string * Ast.span) list) : unit =
-  (* [IO.Foreign]/[.Blocking] are emitted from the PRESENCE of an extern
-     block, not an attributed call site — Check 5 already errors on an
-     undeclared extern cap, and the `--compile` ceiling excludes them too. *)
-  let is_foreign_cap c = c = "IO.Foreign" || c = "IO.Foreign.Blocking" in
+(* [stdlib_reach_fns env] = [(is_stdlib, refs, stdlib_reach)] for one env.
+   [stdlib_reach q] is the caps reachable from a STDLIB function [q] through
+   stdlib-only edges — its own body builtins plus those of the stdlib helpers
+   it calls.  It stops at the first non-stdlib name (a user callee owns its
+   own caps; an indirect callback is not a static edge).  Memoized;
+   cycle-guarded.  Shared by the `--check` ceiling below and `march caps`
+   ([fn_stdlib_mediated_caps]), so the two cannot disagree on what a call
+   into the stdlib reaches. *)
+let stdlib_reach_fns (env : env) =
   let is_stdlib q = Hashtbl.mem env.stdlib_fns q in
   let body_caps q = Option.value ~default:[] (Hashtbl.find_opt env.body_cap_closures q) in
   let refs q =
     Option.value ~default:[] (Hashtbl.find_opt env.fn_refs q)
     |> List.filter_map (March_caps.Cap_rows.resolve_ref ~scopes:env.fn_scopes env.fn_refs q)
   in
-  (* Caps reachable from a STDLIB function through stdlib-only edges — its own
-     body builtins plus those of the stdlib helpers it calls.  Stops at the
-     first non-stdlib name (a user callee owns its own caps; an indirect
-     callback is not a static edge).  Memoized; cycle-guarded. *)
   let reach_memo : (string, string list) Hashtbl.t = Hashtbl.create 64 in
   let in_progress : (string, unit) Hashtbl.t = Hashtbl.create 16 in
   let rec stdlib_reach q =
@@ -13429,6 +13438,29 @@ let check_stdlib_mediated_ceiling (env : env) (errors : Err.ctx)
         r
       end
   in
+  (is_stdlib, refs, stdlib_reach)
+
+(* [fn_stdlib_mediated_caps env] maps a (user) function's capability key to
+   the caps it reaches through the stdlib functions it references: a call of
+   `Socket.connect` charges `IO.NetConnect` though the function calls no
+   capability builtin itself.  The function's OWN body caps are not included
+   (they are in [fn_own_capability_closures]).  `march caps` unions both. *)
+let fn_stdlib_mediated_caps (env : env) : string -> string list =
+  let (is_stdlib, refs, stdlib_reach) = stdlib_reach_fns env in
+  fun q ->
+    List.fold_left
+      (fun acc r -> if is_stdlib r then stdlib_reach r @ acc else acc)
+      [] (refs q)
+    |> March_caps.Cap_lattice.normalize
+
+let check_stdlib_mediated_ceiling (env : env) (errors : Err.ctx)
+    ~(entry_name : string) ~(entry_needs : string list)
+    ~(module_spans : (string * Ast.span) list) : unit =
+  (* [IO.Foreign]/[.Blocking] are emitted from the PRESENCE of an extern
+     block, not an attributed call site — Check 5 already errors on an
+     undeclared extern cap, and the `--compile` ceiling excludes them too. *)
+  let is_foreign_cap c = c = "IO.Foreign" || c = "IO.Foreign.Blocking" in
+  let (is_stdlib, refs, stdlib_reach) = stdlib_reach_fns env in
   (* Owner module of a qualified function name: its last-dot prefix, or the
      entry module for a bare name (the entry module's own functions are
      unprefixed, matching TIR's entry unwrap). *)

@@ -127,16 +127,38 @@ let user_scope eval_env tc_env result_h ~baseline_env =
     stdlib below, and for a module the REPL loads from a file once it has
     checked (a library module's `impl Show(T)`, say), so a later input can
     dispatch to it. *)
-let rec register_module_impls tc_env (decls : March_ast.Ast.decl list) =
+let rec register_module_impls ?(prefix = "") tc_env (decls : March_ast.Ast.decl list) =
   let open March_ast.Ast in
   List.fold_left (fun env d ->
     match d with
     | DMod (mname, _, inner, _) ->
+      let qprefix = if prefix = "" then mname.txt else prefix ^ "." ^ mname.txt in
       let env = List.fold_left (fun e d -> match d with
           | DImpl (idef, _) ->
             March_typecheck.Typecheck.register_impl_shape e idef ~decl_module:mname.txt
+          (* The module's interfaces, bare (`Greet`) and qualified, with their
+             methods, as [check_module]'s pre-pass binds them for a whole
+             program: [check_decl] of the [DMod] keeps them in the module's
+             inner env, so an `impl Greet(Mine)` in a file the REPL loads,
+             of an interface a MARCH_LIB_PATH module declares, was
+             `unknown_interface` (2026-11-23-repl-preload-lib-interface-impl). *)
+          | DInterface (idef, _) ->
+            let e = March_typecheck.Typecheck.prebind_interface_decl ~prefix:qprefix idef e in
+            (* [prebind_interface_decl] binds the methods only when the
+               qualified `Mod.Iface.method` is still unbound, and the [DMod]'s
+               [check_decl] has already exported it; so bind a missing bare
+               `method` from it here, as the whole-program pre-pass has. *)
+            let module SM = March_typecheck.Typecheck.StrMap in
+            List.fold_left (fun (e : March_typecheck.Typecheck.env) (m : method_decl) ->
+                let q = qprefix ^ "." ^ idef.iface_name.txt ^ "." ^ m.md_name.txt in
+                match SM.find_opt q e.vars with
+                | Some sch when not (SM.mem m.md_name.txt e.vars) ->
+                  { e with vars = SM.add m.md_name.txt sch e.vars }
+                | _ -> e)
+              e idef.iface_methods
           | _ -> e) env inner in
-      register_module_impls env (List.filter (function DMod _ -> true | _ -> false) inner)
+      register_module_impls ~prefix:qprefix env
+        (List.filter (function DMod _ -> true | _ -> false) inner)
     | _ -> env
   ) tc_env decls
 
@@ -522,6 +544,18 @@ let repl_check_caps ~stdlib_decls ~(prior_mods : March_ast.Ast.decl list) ~src
            end)
   | _ -> ()
 
+(* A loaded file and the modules its imports pulled in, linked as the batch
+   driver links a whole program ([Desugar.link_program]): an impl gets the
+   default methods of an interface another file declares.  Each side is linked
+   with the other as context, so neither's declarations are duplicated.
+   Without it an `impl Greet(Mine) do end` of a MARCH_LIB_PATH module's
+   interface had no `greet` at run time in either REPL mode. *)
+let link_loaded (desugared : March_ast.Ast.module_) (extra_decls : March_ast.Ast.decl list) =
+  let own = desugared.March_ast.Ast.mod_decls in
+  ({ desugared with March_ast.Ast.mod_decls =
+                      March_desugar.Desugar.link_program ~context:extra_decls own },
+   March_desugar.Desugar.link_program ~context:own extra_decls)
+
 (** Non-TUI fallback REPL. *)
 (* Load the declarations of a loaded file (its own and the modules its
    import resolution pulled in, library modules from MARCH_LIB_PATH among
@@ -775,7 +809,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
           Printf.eprintf "%s:%d: import error: %s\n%!"
             span.March_ast.Ast.file span.March_ast.Ast.start_line msg
         ) import_errs;
-        Some (desugared, extra_decls))
+        Some (link_loaded desugared extra_decls))
   in
 
   (* :load — wraps in a DMod so names are qualified (e.g. DbTest.main). *)
@@ -1676,7 +1710,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
       | Some desugared ->
         let (_, extra_decls, _) =
           March_resolver.Resolver.resolve_imports ~source_file:path desugared in
-        Some (desugared, extra_decls))
+        Some (link_loaded desugared extra_decls))
   in
 
   (* :load — wraps in DMod so names are qualified (e.g. DbTest.main). *)
@@ -2429,6 +2463,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
                | Some desugared ->
                  let (_, extra_decls, _) =
                    March_resolver.Resolver.resolve_imports ~source_file:path desugared in
+                 let (desugared, extra_decls) = link_loaded desugared extra_decls in
                  let file_mod =
                    March_ast.Ast.DMod (
                      desugared.March_ast.Ast.mod_name,

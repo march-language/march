@@ -360,6 +360,21 @@ describe "timsort_by" do
   test "reverse comparator" do
     assert (Sort.timsort_by([1, 3, 2, 5, 4], int_cmp_rev) == [5, 4, 3, 2, 1])
   end
+
+  -- A strictly descending stretch is now read as one run and reversed.
+  -- Equal keys must not count as descending, or their order would flip.
+  test "descending runs: sorted, and equal keys keep their order" do
+    let desc = List.reverse(List.range(0, 100))
+    assert (Sort.timsort_by(desc, int_cmp) == List.range(0, 100))
+    -- keys 30, 30, 29, 29, ..., 1, 1, each pair tagged first (0) then second (1)
+    let pairs = List.flat_map(List.reverse(List.range(1, 31)), fn k -> [(k, 0), (k, 1)])
+    let key_le = fn a -> fn b -> match (a, b) do ((x, _), (y, _)) -> x <= y end
+    let want = List.flat_map(List.range(1, 31), fn k -> [(k, 0), (k, 1)])
+    assert (Sort.timsort_by(pairs, key_le) == want)
+    -- With a strict comparator, equal keys are not descending either.
+    let key_lt = fn a -> fn b -> match (a, b) do ((x, _), (y, _)) -> x < y end
+    assert (Sort.timsort_by(pairs, key_lt) == want)
+  end
 end
 
 -- ── introsort_by ─────────────────────────────────────────────────────────────

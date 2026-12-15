@@ -96,7 +96,7 @@ wait. The formal typing rules for the core language are in
 | **Modules** | `opaque type` and `ptype` hide a type's representation outside its module; a type from another module is written `Http.Method`. | [Modules]({{ site.baseurl }}/docs/modules/) |
 | **Refinement types** | `{Int \| _ >= 0}` narrows a type to the values a predicate admits, checked by Z3 at compile time. | [Refinement Types]({{ site.baseurl }}/docs/refinement-types/) |
 | **Linear types** | `linear` and `affine` qualify a type so its values are used exactly once, or at most once. | [Linear Types]({{ site.baseurl }}/docs/linear-types/) |
-| **Capabilities** | `Cap(IO.Console)` is a type: `main`'s parameter of that type grants the program the console. Capabilities are declared, never inferred. | [Capabilities]({{ site.baseurl }}/docs/capabilities/) |
+| **Capabilities** | `needs IO.Console` on `main` asks for the console; each operation checks it. Capabilities are declared, never inferred, and a proof capability `Cap(X)` is a value only its module can mint. | [Capabilities]({{ site.baseurl }}/docs/capabilities/) |
 | **Memory model** | Static types let the compiler specialize generic code, compile lambdas to plain data, and skip write barriers. | [Memory Model]({{ site.baseurl }}/docs/memory-model/) |
 
 ---
@@ -210,6 +210,13 @@ from the 63-bit rules instead of wrapping:
   only the low 32 that JS's own `&`, `|` and `>>` see.
 - **`int_max_value()` and `int_min_value()` do not compile** for the JS
   target: ±2^62 has no exact JS number.
+- **`hash` is folded.** `hash` on an `Int`, `Float`, `String` or `Bool` runs
+  the native algorithm exactly (in `BigInt`), giving a 62-bit value that is
+  not a JS-target `Int`; the JS target then XORs bits 53 and up into the low
+  53 bits and keeps those, a value in [0, 2^53 - 1]. A hash below 2^53 is the
+  native one; any other differs. Within one JS program hashing is consistent,
+  so `Hamt` and every `Hash`-keyed structure work, but a hash stored or sent
+  by a JS program does not match the one a native program computes.
 
 Code that must agree with native builds keeps its `Int` values within
 ±(2^53 - 1) (stdlib `Random` uses a 32-bit core for this reason), or builds
@@ -384,7 +391,7 @@ Use the same lowercase letters in function signatures to refer to type parameter
 ```march
 fn identity(x : a) : a do x end
 
-fn map_option(opt : Option(a), f : a -> b) : Option(b) do
+fn map_option(opt : Option(a), f : a -> b needs c) : Option(b) needs c do
   match opt do
     None    -> None
     Some(x) -> Some(f(x))
@@ -713,11 +720,16 @@ Int -> Int -> Int    -- curried: takes Int, returns (Int -> Int)
 Higher-order functions:
 
 ```march
-fn apply(f : Int -> Int, x : Int) : Int do f(x) end
-fn compose(f : b -> c, g : a -> b) : a -> c do
+fn apply(f : Int -> Int needs c, x : Int) : Int needs c do f(x) end
+fn compose(f : b -> c needs c1, g : a -> b needs c2) : (a -> c needs (c1, c2)) do
   fn x -> f(g(x))
 end
 ```
+
+In a public signature a bare function type captures nothing, so a function that takes a
+callback names its capture set with a variable (`needs c`) and lists it in its own clause when
+it calls the callback. See "Writing capture sets in a public signature" in the capabilities
+reference.
 
 `Int -> Int -> Int` is also the type of a two-argument function
 `fn add(a : Int, b : Int)`: the type does not record how many arguments a

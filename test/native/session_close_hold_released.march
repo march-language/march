@@ -1,0 +1,48 @@
+-- A hosted endpoint's epoch hold, taken at `register` and given back at
+-- `close` (todo 2026-10-13-hosted-protocol-change-holds-count-race).
+-- `close` used to read the party's `forward` table AFTER setting "done",
+-- the moment the session runner may tear the party down (`close_party`
+-- closes `forward`, and a closed table reads empty). The release was then
+-- skipped and the host kept the hold for good, pinning its code epoch.
+-- Here the party's `on_close` closes `forward` first, which forces that
+-- order without timing: the hold must still be released.
+-- Compiled only: the interpreter has no hot reload, so no holds.
+mod SessionCloseHold do
+  needs IO.Console
+  needs IO.Spawn
+  needs IO.Process
+  needs IO.Mut
+
+  actor HoldProbe do
+    state { before : Int, after : Int }
+    init  { before: -1, after: -1 }
+    on Run(_x : Int) do
+      let p0 = SessionNode.party(2, "hold-test", fn _ -> ())
+      let fwd = p0.forward
+      let p = { p0 with on_close: fn _ -> Vault.close(fwd) }
+      Vault.set(p.forward, "f", fn (_from, _msg, _ep) -> ())
+      let o = SessionNode.ops(p)
+      let ep = o.register(0, 2)
+      let before = Session.epoch_holds_here()
+      o.close(ep)
+      let after = Session.epoch_holds_here()
+      kill(p.ep)
+      { before: before, after: after }
+    end
+  end
+
+  fn field(a, name : String) : Int do
+    match get_actor_field(a, name) do
+      Some(n) -> n
+      None -> -1
+    end
+  end
+
+  fn main() needs IO.Console, IO.Spawn, IO.Process, IO.Mut do
+    let h = spawn(HoldProbe)
+    send(h, Run(0))
+    run_until_idle()
+    println("holds after register: " ++ int_to_string(field(h, "before")))
+    println("holds after close: " ++ int_to_string(field(h, "after")))
+  end
+end

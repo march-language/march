@@ -1299,6 +1299,15 @@ mod SessionNode do
         ep
       end,
       close: fn ep -> do
+        -- Hosted or not, decided FIRST: once "done" is set below, the runner
+        -- may tear the party down (`close_party` closes `forward`, and a
+        -- closed table reads empty), so reading `forward` after it lost the
+        -- release and the host kept the hold for good (todo
+        -- 2026-10-13-hosted-protocol-change-holds-count-race).
+        let hosted = match Vault.get(forward, "f") do
+          None -> false
+          Some(_) -> true
+        end
         on_close(ep)
         Vault.set(meta, "closed", 1)
         -- Every peer's reader has to learn this endpoint is done. Queued
@@ -1312,10 +1321,7 @@ mod SessionNode do
         Vault.set(meta, "done", 1)
         -- Hosted: `finish` runs this in the host's turn; release its hold.
         -- (A cancelled hosted endpoint releases in the generated `cancel`.)
-        match Vault.get(forward, "f") do
-          None -> ()
-          Some(_) -> epoch_release()
-        end
+        if hosted do epoch_release() else () end
         ()
       end,
       fail: fn (ep, why) -> protocol_failed(party, ep, why),

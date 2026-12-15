@@ -607,6 +607,8 @@ mod Simd do
 
       march> Simd.make_i32x4(1, -2, 3, 2147483647) == Simd.make_i32x4(1, -2, 3, 2147483647)
       true
+      march> to_string(Simd.make_i32x4(1, 2, 3, 4))
+      "I32x4[1, 2, 3, 4]"
   """
   fn make_i32x4(v0 : Int, v1 : Int, v2 : Int, v3 : Int) do simd_i32x4_make(v0, v1, v2, v3) end
   doc """

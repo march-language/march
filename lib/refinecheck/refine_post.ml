@@ -665,6 +665,14 @@ let post_violation ~(fn_name : string option) ~(pred : string) (rest : string)
        prefix pred rest,
      [ Printf.sprintf "Every branch must produce a return value satisfying `%s`." pred ])
 
+(* Does the query apply a reflected logic symbol ([Reflect_state.is_instance])? *)
+let applies_reflected (vc : Smt.vc) : bool =
+  let rec walk (t : Smt.term) =
+    (match t with Smt.App (f, _) -> Reflect_state.is_instance f | _ -> false)
+    || List.exists walk (Smt.children t)
+  in
+  List.exists walk (vc.Smt.goal :: vc.Smt.assumptions)
+
 let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
     ?(scalar_env : (string * Smt.sort) list = [])
     ?(fn_name : string option = None) ?(emit = true) ?(record = true)
@@ -1408,6 +1416,14 @@ let check_post_stage ~root errctx ~span ?(record_sort : string option = None)
            base ^ "\n"
            ^ query_instance_preamble ~declared:(str_pre ^ base) ~measures:!needs_axiom_preamble decls goal
                assumptions measure_instances
+         (* A plain scalar return whose stage-2 query applies a reflected
+            symbol (`{Int | _ == dbl(n)}`, the call only on the predicate
+            side): that symbol's `declare-fun`.  Without it
+            [Refine.well_formed] refused the query unsent and the contract
+            stayed a skip (2026-11-06 todo).  Every other scalar query keeps
+            its text. *)
+         else if applies_reflected vc then
+           query_instance_preamble ~declared:str_pre ~measures:false decls goal assumptions measure_instances
          else ""
        in
        let contains hay needle =
@@ -2284,12 +2300,47 @@ let check_post_induction ~root (errctx : Err.ctx) ?(record = true) (fd : A.fn_de
                   let nm = Printf.sprintf "$t2call%d" !ctr in
                   Hashtbl.replace decls nm (adt_sort d);
                   let cst = Smt.Const nm in
-                  List.iter
-                    (fun conj ->
-                      match pred_term_as ~bnd:b ~adt:d cst conj with
-                      | Some t -> assume := t :: !assume
-                      | None -> ())
-                    (pred_conjuncts q);
+                  let first = List.map (pred_term_as ~bnd:b ~adt:d cst) (pred_conjuncts q) in
+                  (* A conjunct over a CONSTRUCTOR argument fails as a whole
+                     when one of its fields does not translate (an inlined
+                     `let bm = bitmap_set(..)`, a call with no contract).
+                     Retry with each constructor argument bound to a fresh
+                     name reflected through [reflect_dt], whose [reflect_at]
+                     makes such an Int field an unconstrained constant, as
+                     it does for a tail: weaker, never wrong (todo
+                     2026-11-08-refine-let-opaque-int-in-ctor-argument). *)
+                  let conjs =
+                    if List.for_all Option.is_some first then first
+                    else
+                      let named =
+                        List.map
+                          (fun a ->
+                            match a with
+                            | A.ECon (ct, _, _) -> (
+                              match sort_of_ctor ct.A.txt with
+                              | Some d' when tier2_adt d' -> (
+                                match reflect_dt d' a with
+                                | Some t ->
+                                  incr ctr;
+                                  let an = Printf.sprintf "$t2carg%d" !ctr in
+                                  Hashtbl.replace decls an (adt_sort d');
+                                  assume := Smt.Eq (Smt.Const an, t) :: !assume;
+                                  evar an
+                                | None -> a)
+                              | _ -> a)
+                            | _ -> a)
+                          args
+                      in
+                      if named = args then first
+                      else
+                        match call_post csp f named with
+                        | Some (b', q', _) when List.length (pred_conjuncts q') = List.length first ->
+                          List.map2
+                            (fun t1 conj -> match t1 with Some _ -> t1 | None -> pred_term_as ~bnd:b' ~adt:d cst conj)
+                            first (pred_conjuncts q')
+                        | _ -> first
+                  in
+                  List.iter (function Some t -> assume := t :: !assume | None -> ()) conjs;
                   Some cst)
               | _ -> None
             and reflect_int (e : A.expr) : Smt.term option =

@@ -136,13 +136,24 @@ mod Swim do
   its target is marked Suspect at its current incarnation (0 if unknown, which
   also adds it to the view), its suspect timer is armed for
   `now + suspect_timeout_ms`, and the Suspect is returned as one `Gossip`.
-  With no probe, or an acked one, returns `Nil` actions.
+  A target that is already Suspect or Dead is left as it is, with no action
+  and no new timer, as `suspect_member` does. With no probe, or an acked
+  one, returns `Nil` actions.
   """
   fn end_period(s : State, now : Int) : (State, List(Action)) do
     match s.probe do
       None -> (s, Nil)
       Some(p) ->
+        let not_alive = match Membership.get(s.members, p.target) do
+          Some(cur) -> cur.status != Alive
+          None -> false
+          end
         if p.acked do
+          ({ s with probe: None }, Nil)
+        else if not_alive do
+          -- Already Suspect (its timer is running) or Dead: gossiping a
+          -- Suspect for a Dead member, and arming a timer that later
+          -- re-gossips Dead, sent stale news around the cluster.
           ({ s with probe: None }, Nil)
         else
           let m = Membership.verdict(s.members, p.target, Suspect, incarnation_of(s, p.target))
@@ -152,7 +163,7 @@ mod Swim do
           let out = ({ s with probe: None, members: members2, suspect_deadlines: dl2 },
                      Cons(Gossip(m), Nil))
           out
-        end
+        end end
     end
   end
 

@@ -43,6 +43,16 @@ describe "to_list" do
     assert (__try_call_val(fn _ -> Range.to_list({start: 0, stop: 5, step: zero})) == Err(msg))
     assert (__try_call_val(fn _ -> Range.sum({start: 5, stop: 0, step: zero})) == Err(msg))
   end
+
+  -- size, contains and is_empty used to stop with a bare `division by zero`
+  -- or `modulo by zero`; they now name the problem too.
+  test "size, contains and is_empty name a zero step" do
+    let zero = opaque_int("0")
+    let r = {start: 5, stop: 0, step: zero}
+    assert (__try_call_val(fn _ -> Range.size(r)) == Err("panic: Range.size: step must be non-zero"))
+    assert (__try_call_val(fn _ -> Range.contains(r, 3)) == Err("panic: Range.contains: step must be non-zero"))
+    assert (__try_call_val(fn _ -> Range.is_empty(r)) == Err("panic: Range.is_empty: step must be non-zero"))
+  end
 end
 
 describe "each" do

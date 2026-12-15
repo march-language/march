@@ -620,7 +620,8 @@ decl_list_r:
    §2.1): a single bare identifier keeps today's `name:value` string, so
    `@[no_alloc(warn)]` and friends are unchanged; `decreases` always keeps
    its expressions (and the plain name `decreases`); `deprecated` keeps its
-   one string literal, the message, the same way; any other attribute with a
+   one string literal, the message, the same way, and so does
+   `stdlib_internal` when given one (its hint); any other attribute with a
    non-identifier payload is a parse error naming it. *)
 fn_attr:
   | AT; LBRACKET; name = LOWER_IDENT; RBRACKET
@@ -636,6 +637,11 @@ fn_attr:
           (match args with
            | [ ELit (LitString _, _) ] -> (name, args)
            | _ -> error_raise deprecated_form_msg deprecated_form_hint $startpos($1))
+        else if name = "stdlib_internal"
+             && (match args with [ ELit (LitString _, _) ] -> true | _ -> false) then
+          (* `@[stdlib_internal("use `ClusterNode`")]`: the optional string
+             says where user code should go instead (the gate's message). *)
+          (name, args)
         else
           match args with
           | [ EVar v ] when not (String.contains v.txt '.') -> (name ^ ":" ^ v.txt, [])

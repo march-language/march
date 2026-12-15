@@ -34,21 +34,21 @@ Pure data types with no I/O. All HTTP libraries depend on this.
 
 ### Layer 2: HttpTransport Module (`stdlib/http_transport.march`)
 
-Low-level TCP and HTTP/1.1 request-response handling. Does **not** close connections; caller manages fd lifetime.
+Low-level TCP and HTTP/1.1 request-response handling. Does **not** close connections; the caller manages the `Socket`'s lifetime.
 
 **Key Types** (lines 14-20):
 - `TransportError`: ConnectionRefused | ConnTimeout | SendError | RecvError | ConnParseError | Closed
 
 **Key Functions**:
-- `connect(req)` (line 26): Open TCP connection to request host:port, returns Ok(fd) or Err
-- `request_on(fd, req)` (line 43): Send request on existing fd, receive response (for keep-alive)
-- `stream_request_on(fd, req, on_chunk)` (line 74): Stream response body with callback
+- `connect(req)`: Open TCP connection to request host:port, returns `Ok(Socket)` or Err
+- `request_on(s, req)`: Send request on an open `Socket`, receive response (for keep-alive); `Err(Closed)` once it is closed
+- `stream_request_on(s, req, on_chunk)`: Stream response body with callback
 - `request(req)` (line 129): One-shot: connect, send, receive, close automatically
 - `simple_get(url)` (line 170): Convenience wrapper for GET requests
 
 **Connection Lifecycle**:
 - Single connection: `request()` opens, sends, receives, closes
-- Keep-alive: Caller opens with `connect()`, reuses fd with `request_on()`, closes manually with `tcp_close()`
+- Keep-alive: Caller opens with `connect()`, reuses the `Socket` with `request_on()`, closes it with `Socket.close()`
 - Streaming: Use `stream_request_on()` to process body chunks without buffering
 
 ### Layer 3: HttpClient Module (`stdlib/http_client.march`)
@@ -89,7 +89,7 @@ Request-response handler with Plug-style middleware pipeline.
 **Key Types** (lines 14-35):
 - `Upgrade`: NoUpgrade | WebSocketUpgrade(WsSocket -> Unit)
 - `Conn` (lines 21-35): 13-field request-response struct
-  - Fields 0-6: Request metadata (fd, method, path, path_info, query_string, headers, body)
+  - Fields 0-6: Request metadata (socket, method, path, path_info, query_string, headers, body); the socket is a `Socket` borrowed from the server (closed when the connection ends)
   - Fields 7-9: Response (status, headers, body)
   - Fields 10-12: Halted flag, assigns, upgrade
 
@@ -98,7 +98,8 @@ Request-response handler with Plug-style middleware pipeline.
 - `req_headers`, `req_body`: Raw request
 - `status`, `resp_headers`, `resp_body`: Response components
 - `halted`, `assigns`, `conn_upgrade`: Control flags
-- `fd`: Socket file descriptor
+- `fd`: the socket's descriptor, `@[stdlib_internal]`
+- `test_conn(method, path, headers, body)`: a request `Conn` over a closed socket, for handler unit tests
 
 **Conn Transforms** (lines 120-175):
 - `put_resp_header(conn, name, value)` (line 120): Add response header
@@ -112,6 +113,8 @@ Request-response handler with Plug-style middleware pipeline.
 - `new(port)` (line 196): Create server config
 - `plug(server, p)` (line 200): Add middleware plug
 - `max_connections(server, n)`, `idle_timeout(server, secs)` (lines 207-217): Configure
+- `max_request_bytes(server, n)`: the most one request (request line, headers and body)
+  may take, default 32 MiB; see "Request size limit" below
 - `listen(server)` (line 221): Start blocking server (calls `http_server_listen` builtin)
 
 ### HTTPS (`HttpServer.tls`)
@@ -122,14 +125,14 @@ Design: `specs/2026-11-05-https-server-design.md`; it needs a compiled build
 (the interpreter refuses an HTTPS `listen` with a message saying so).
 
 ```march
-HttpServer.new(443)
+Authority.must(HttpServer.new(443)
 |> HttpServer.tls(HttpServer.TlsFiles(
      "/etc/letsencrypt/live/example.com/fullchain.pem",
      "/etc/letsencrypt/live/example.com/privkey.pem"))
 |> HttpServer.plain_listener(80, [HttpAcme.webroot("/var/www/acme"),
                                   HttpServer.redirect_to_https(443)])
 |> HttpServer.plug(router)
-|> HttpServer.listen()
+|> HttpServer.listen())
 ```
 
 - **Certificate source**: `TlsFiles(cert_path, key_path)` (PEM files: the full
@@ -260,6 +263,50 @@ All heavy lifting is in C for performance. March code calls these builtins which
 - 400 "Bad Request", 401 "Unauthorized", 403 "Forbidden", 404 "Not Found", 405 "Method Not Allowed"
 - 500 "Internal Server Error", 101 "Switching Protocols"
 
+### Request size limit (`HttpServer.max_request_bytes`)
+
+Both server modes buffer a whole request before the plug pipeline runs, so
+the limit is enforced in the runtime, before any plug (authentication
+included) and on every route. `march_http_max_request()` (`runtime/march_https.c`)
+is the cap: `MARCH_HTTP_MAX_REQUEST_BYTES` when set to a positive integer (an
+operator override, read once), else `HttpServer.max_request_bytes` (builtin
+`http_server_set_max_request`, set by `listen`/`spawn_n` with the other
+options), else 32 MiB, the value both servers hard-coded before.
+
+- **Early refusal.** Once a request's headers are in, `march_http_request_over_cap`
+  (`runtime/march_http_io.c`) adds the header bytes to its `Content-Length`
+  (read saturating, so a 20-digit value cannot wrap under the cap); over the
+  cap, the server sends `413 Payload Too Large` with `Connection: close` and
+  closes without reading the body. An oversized upload therefore costs one
+  read's worth of buffer, not the cap.
+- **Bytes received.** A request with no `Content-Length` (or headers that never
+  end) is refused once it holds `cap` bytes and is still incomplete. The read
+  buffer never grows past the cap (64 KB initially, doubling).
+- **Memory held.** The event loop drops a grown read buffer when the request
+  is consumed and when a connection returns to the free list; the pool shrinks
+  its buffer back to 64 KB between requests. Before this, a pooled event-loop
+  connection kept its largest buffer for the life of the thread.
+- **Both modes and TLS**: the event loop used to close silently at the cap and
+  the pool sent no 413 over TLS; both now answer 413 on plain and TLS
+  connections. The interpreter's development server does not enforce it.
+- **Not done: a global byte budget.** A cap on bytes buffered across all
+  connections was considered and left out: per-request cap x connection limit
+  already bounds the total (`max_request_bytes` x `max_connections`), the
+  early refusal means only requests that fit the cap are ever buffered in
+  full, and a shared counter would need accounting at every buffer
+  grow/shrink/free in both servers plus a policy for which connection to
+  refuse when the budget is hit (a legitimate upload mid-body, or the next
+  one). An app that needs a tighter total bound lowers `max_connections`.
+- **Known limit**: closing a socket that still has unread body bytes makes the
+  kernel send RST, which can discard the 413 before the client reads it, so a
+  client that streams its body without waiting may see a reset instead. A
+  client that sends `Expect: 100-continue` (curl does for bodies over 1 MiB)
+  waits and gets the 413.
+
+Tests: `test/test_http_native.ml`, `run_size_cap_e2e` (both modes; at-cap
+request served, 413 from headers alone above it, unterminated headers at the
+cap, the env override, and the unchanged 32 MiB default).
+
 ### HTTP Server Accept Loop (`march_http_server_listen`)
 
 **Architecture**:
@@ -365,7 +412,7 @@ offset 16: char     data[len+1] // null-terminated
 ```
 
 **Conn** (120 bytes):
-- Field 0 (offset 16): int64_t fd
+- Field 0 (offset 16): pointer to the connection's `Socket` (a TCP_BORROWED handle box, one per connection: `march_http_conn_sock`)
 - Field 1-9 (offsets 24-88): pointers to Method/String/List/Int objects
 - Field 10-12 (offsets 96-112): pointers to Bool/List/Upgrade objects
 
@@ -468,9 +515,9 @@ Performance benchmarks under `bench/`:
 - Each request is independent
 
 **Keep-Alive Requests** (Layer 2: `HttpTransport.request_on`, Layer 3: `HttpClient.with_connection`):
-- Caller manages fd lifecycle
+- Caller manages the `Socket`'s lifecycle
 - Multiple requests on same connection
-- Caller responsible for closing with `tcp_close(fd)`
+- Caller responsible for closing with `Socket.close(s)`
 
 ### Server Connection Management
 

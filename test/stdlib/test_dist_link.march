@@ -128,6 +128,26 @@ mod TestDistLink do
       end
     end
 
+    -- find_by_target_pid ignores the node, so with a pid 7 on two nodes it
+    -- returned whichever came first.
+    test "find_by_target tells the same pid on two nodes apart" do
+      let tbl = DistLink.insert_monitor(
+        DistLink.insert_monitor(DistLink.empty_table(), mk_monitor(1, "node-a", 7)),
+        mk_monitor(2, "node-b", 7))
+      match DistLink.find_by_target(tbl, "node-b", 7) do
+        None -> assert false
+        Some(found) -> assert (found.target_node == "node-b")
+      end
+      match DistLink.find_by_target(tbl, "node-a", 7) do
+        None -> assert false
+        Some(found) -> assert (found.target_node == "node-a")
+      end
+      match DistLink.find_by_target(tbl, "node-c", 7) do
+        None -> assert true
+        Some(_) -> assert false
+      end
+    end
+
     test "find returns None for unknown target_pid" do
       match DistLink.find_by_target_pid(DistLink.empty_table(), 99) do
         None    -> assert true

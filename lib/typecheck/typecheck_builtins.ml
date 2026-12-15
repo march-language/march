@@ -1420,8 +1420,10 @@ let builtin_bindings : (string * scheme) list =
        result once its response bytes are written; its compiled body is the
        shape-aware drop (lib/tir/drop.ml) the runtime cannot do itself. *)
     ("http_server_listen",      poly1 (fun a -> TArrow (t_int, TArrow (t_int, TArrow (t_int, TArrow (TArrow (a, a), TArrow (TArrow (a, t_unit), t_unit)))))));
-    (* http_server_spawn_n(port, n, max_conns, idle_timeout, pipeline_fn) -> Int (pid) *)
-    ("http_server_spawn_n",     poly1 (fun a -> TArrow (t_int, TArrow (t_int, TArrow (t_int, TArrow (t_int, TArrow (TArrow (a, a), t_int)))))));
+    (* http_server_spawn_n(port, n, max_conns, idle_timeout, pipeline_fn, release_fn)
+       -> Int (pid, or -1 when the child could not bind).  release_fn is the
+       same per-result drop http_server_listen takes. *)
+    ("http_server_spawn_n",     poly1 (fun a -> TArrow (t_int, TArrow (t_int, TArrow (t_int, TArrow (t_int, TArrow (TArrow (a, a), TArrow (TArrow (a, t_unit), t_int))))))));
     ("http_server_wait",        Mono (TArrow (t_int, t_unit)));
     (* http_server_bind_host(host) -> Unit: the IPv4 address later listens bind to *)
     ("http_server_bind_host",   Mono (TArrow (t_string, t_unit)));
