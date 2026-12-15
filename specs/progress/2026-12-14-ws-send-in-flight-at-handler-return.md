@@ -18,3 +18,15 @@ plain fd, plus `march_sched_fdwait_cancel`). The wait must not block the schedul
 thread a parked green thread needs (park, or bound it). Test: a handler that spawns
 a task looping `send_frame` and returns at once, with a second connection opened
 right after; the second peer must never receive the first one's frames.
+
+## Already fixed (closed 2026-12-14)
+
+This landed on 2026-11-13 as part of the borrowed-box drain
+(`specs/progress/2026-11-13-borrowed-box-close-drains.md`): `march_ws_sock_done`
+calls `march_handle_close_drain(box, MARCH_BORROWED_DRAIN_MS)`, which closes
+the box, wakes a parked use (`shutdown` plus the fd-wait cancel) and waits,
+parked, for in-flight uses to leave before the server closes the fd. Its test
+is `test_close_drain_waits_for_in_flight` in `test/test_handle.c`. This file
+was left open by mistake; nothing changed in code to close it. The new
+`test/test_http_native.ml` "a WebSocket kept past its handler is closed" cases
+also cover the compiled servers from the outside.
