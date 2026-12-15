@@ -25,3 +25,10 @@ Actual (interpreted / compiled): `name-y` one way, `name-x` the other / the same
 Source: `supersedes`, `observe`, `merge`, stdlib/membership.march.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed (2026-12-15)
+
+`supersedes` now compares (creation, incarnation, severity, addr, name) lexicographically, with
+`>=` only on the final full tie, so the order is total and `merge` is a real join. The `observe`
+and `merge` docs say so. New test in `test/stdlib/test_membership.march` ("is commutative on an
+exact tie that differs only in name and addr"); it fails on the old `supersedes`.

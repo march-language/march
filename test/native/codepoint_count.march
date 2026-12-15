@@ -1,0 +1,22 @@
+-- string_grapheme_count counts codepoints on every backend: the interpreter,
+-- the native runtime and the JS runtime (which segmented grapheme clusters
+-- with Intl.Segmenter until 2026-12-15). Pinned natively and under --target js.
+mod CodepointCount do
+  needs IO.Console
+
+  fn main() do
+    let acute = match String.from_codepoint(769) do
+      Some(c) -> c
+      None -> ""
+    end
+    let flag = match (String.from_codepoint(127482), String.from_codepoint(127480)) do
+      (Some(a), Some(b)) -> a ++ b
+      _ -> ""
+    end
+    println(int_to_string(String.codepoint_count("e" ++ acute)))
+    println(int_to_string(String.codepoint_count("\r\n")))
+    println(int_to_string(String.codepoint_count(flag)))
+    println(int_to_string(String.grapheme_count("héllo")))
+    println(int_to_string(String.codepoint_count("")))
+  end
+end

@@ -23,3 +23,9 @@ Actual (interpreted / compiled): interpreted and compiled agree: `Ok(0.)` and `E
 Source: `variance_safe`, `std_dev_safe` in `stdlib/stats.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed (2026-12-15)
+
+Chose `Ok(0.0)` for both, so the `_safe` pair matches the unsafe `variance([x])` and
+`std_dev([x])`, which already return `0.0`. `std_dev_safe` drops its single-element `Err` arm;
+its doc and doctest now say `Ok(0.0)`. Interpreted and compiled both print `Ok(0.)` twice.

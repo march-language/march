@@ -24,3 +24,9 @@ Expected: `[INFO] m {status=:ok}`
 Actual (interpreted / compiled): `[INFO] m {status=::ok}` / same
 
 Source: `value_to_string_lit` in stdlib/logger.march.
+
+## Fixed (2026-12-15)
+
+`value_to_string_lit` now renders `LAtom(a)` as `to_string(a)`, which already carries the
+colon. Both `format_text` and `format_logfmt` print `status=:ok`, interpreted and compiled. A
+`format_text` doctest pins it.
