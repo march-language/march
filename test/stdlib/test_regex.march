@@ -158,6 +158,23 @@ describe "Regex" do
 
   end
 
+  describe "matches_opts multiline" do
+    test "^ and $ anchor to each line when multiline is on" do
+      let ml = { case_insensitive: false, multiline: true }
+      assert Regex.matches_opts("^b", "a\nb", ml)
+      assert Regex.matches_opts("a$", "a\nb", ml)
+      assert Regex.matches_opts("^a\nb$", "x\na\nb\ny", ml)
+      assert Regex.matches_opts("^$", "a\n\nb", ml)
+      assert (!Regex.matches_opts("^c", "a\nb", ml))
+      assert (!Regex.matches_opts("^$", "a\nb", ml))
+    end
+
+    test "^ and $ anchor to the whole string when multiline is off" do
+      assert (!Regex.matches_opts("^b", "a\nb", Regex.default_opts()))
+      assert (!Regex.matches_opts("a$", "a\nb", Regex.default_opts()))
+    end
+  end
+
   describe "find" do
 
     test "find single digit" do

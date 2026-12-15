@@ -15,7 +15,7 @@
 -- specs/progress/2026-09-18-cluster-node-service.md): a member also carries its
 -- human `name`, its advertised listen address `addr` ("host:port", "" when
 -- unknown) and its `creation` (bumped each time the node process restarts).
--- The merge order is lexicographic over (creation, incarnation, severity): a
+-- The merge order is lexicographic over (creation, incarnation, severity, addr, name): a
 -- restarted node outranks every verdict about its previous life, whatever
 -- that verdict's incarnation, and name/addr travel with the winning
 -- observation. Still a max, so still a join. The two-argument constructors
@@ -111,14 +111,19 @@ mod Membership do
   -- Does observation [b] win over [a] for the same node? Lexicographic max
   -- over (creation, incarnation, severity): a later creation wins outright;
   -- then higher incarnation; ties broken by the more-severe status
-  -- (Dead > Suspect > Alive). >= on a tie keeps the merge idempotent
-  -- (b == a still "wins", harmlessly).
+  -- (Dead > Suspect > Alive), then the larger addr, then the larger name,
+  -- so the order is total and merge commutes. >= on a full tie keeps the
+  -- merge idempotent (b == a still "wins", harmlessly).
   pfn supersedes(b : Member, a : Member) : Bool do
     if b.creation != a.creation do
       b.creation > a.creation
     else
       if b.incarnation == a.incarnation do
-        severity(b.status) >= severity(a.status)
+        let sb = severity(b.status)
+        let sa = severity(a.status)
+        if sb != sa do sb > sa
+        else if b.addr != a.addr do b.addr > a.addr
+        else b.name >= a.name end end
       else
         b.incarnation > a.incarnation
       end
@@ -128,8 +133,9 @@ mod Membership do
   doc """
   Fold one observation into the view, keeping the winner for its node id.
   The winner is the lexicographic max over (creation, incarnation, severity)
-  with Dead > Suspect > Alive; on a full tie [obs] replaces the stored entry
-  (so its name/addr win). An unknown node id is simply added.
+  with Dead > Suspect > Alive, then the larger `addr`, then the larger
+  `name` (string order). Two observations that agree on all of these are
+  the same member. An unknown node id is simply added.
 
   ## Examples
 
@@ -152,8 +158,7 @@ mod Membership do
   doc """
   CRDT join of two member views: every member of [b] is observed into [a].
   The result keeps, per node id, the winner under the `observe` order, so
-  merging is associative and idempotent and, up to the name/addr of exact
-  ties, commutative.
+  merging is associative, idempotent and commutative.
   """
   fn merge(a : Members, b : Members) : Members do
     match b do

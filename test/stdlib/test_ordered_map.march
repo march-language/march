@@ -19,6 +19,42 @@ mod TestOrderedMap do
 
 pfn icmp(a : Int, b : Int) : Int do a - b end
 
+pfn imax(a : Int, b : Int) : Int do if a > b do a else b end end
+
+-- (height, worst |height(l) - height(r)| of any node)
+@[no_warn_recursion]
+pfn shape(t) : (Int, Int) do
+  match t do
+  OrderedMap.Leaf -> (0, 0)
+  OrderedMap.Node(l, _, _, r, _) ->
+    let (hl, bl) = shape(l)
+    let (hr, br) = shape(r)
+    let d = if hl > hr do hl - hr else hr - hl end
+    let worst = imax(d, imax(bl, br))
+    (imax(hl, hr) + 1, worst)
+  end
+end
+
+pfn upto(i : Int, n : Int, acc : List((Int, Int))) : List((Int, Int)) do
+  if i > n do acc else upto(i + 1, n, Cons((i, i), acc)) end
+end
+
+describe "filter keeps the tree balanced" do
+  test "keeping a few keys from one side and many from the other" do
+    let m = OrderedMap.from_list(upto(1, 1023, Nil), icmp)
+    let f1 = OrderedMap.filter(m, fn (k, _v) -> k <= 3 || k > 512)
+    let (_, w1) = shape(f1.tree)
+    assert (w1 <= 1)
+    assert (OrderedMap.size(f1) == 514)
+    assert (OrderedMap.keys(OrderedMap.filter(m, fn (k, _v) -> k < 3 || k == 600)) == [1, 2, 600])
+    let f2 = OrderedMap.filter(m, fn (k, _v) -> k > 1000 || k % 64 == 0)
+    let (_, w2) = shape(f2.tree)
+    assert (w2 <= 1)
+    assert (OrderedMap.get(f2, 64) == Some(64))
+    assert (OrderedMap.get(f2, 65) == None)
+  end
+end
+
 describe "basic operations" do
   test "put, get, size, member, delete" do
     let m = OrderedMap.put(OrderedMap.put(OrderedMap.new(icmp), 2, "b"), 1, "a")

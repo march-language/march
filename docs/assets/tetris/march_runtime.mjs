@@ -179,9 +179,13 @@ export function march_string_byte_length(s) {
   return v ? v.length : s.length;
 }
 
-/** String grapheme count (user-visible characters) */
+/** String codepoint count. Despite the builtin's name this counts Unicode
+ *  codepoints, not grapheme clusters, as the interpreter and the native
+ *  runtime do (`String.codepoint_count` documents that meaning). */
 export function march_string_grapheme_count(s) {
-  return [...new Intl.Segmenter().segment(s)].length;
+  let n = 0;
+  for (const _ of s) n++;
+  return n;
 }
 
 /* ── String operations ─────────────────────────────────────────────── */

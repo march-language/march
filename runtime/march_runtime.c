@@ -2507,6 +2507,27 @@ void *march_io_read_line(void) {
     return r;
 }
 
+/* io_read_line_opt : Unit -> Option(String).  Option(String) is
+ * niche-encoded in compiled March (see march_file_read_line): the line itself
+ * is Some, NULL is None.  None means end of input (or a read error), so a
+ * blank line, Some(""), differs from EOF, which march_io_read_line cannot
+ * say. */
+void *march_io_read_line_opt(void) {
+    char *buf = NULL;
+    size_t cap = 0;
+    ssize_t n = getline(&buf, &cap, stdin);
+    if (n < 0) {
+        free(buf);
+        return NULL;
+    }
+    size_t len = (size_t)n;
+    if (len > 0 && buf[len-1] == '\n') { buf[--len] = '\0'; }
+    if (len > 0 && buf[len-1] == '\r') { buf[--len] = '\0'; }
+    void *r = march_string_lit(buf, (int64_t)len);
+    free(buf);
+    return r;
+}
+
 /* Reads directly off fd 0 via read(2), bypassing stdio's buffer -- unlike
  * march_io_read_line above, which reads through fgets/stdin's own buffer.
  * Do not interleave read_byte and read_line in the same compiled program:

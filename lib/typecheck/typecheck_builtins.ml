@@ -261,6 +261,7 @@ let builtin_cap_table : (string * string) list = [
   ("print_stderr",          "IO.Console");
   (* stdin reads: uncharged until ocap phase 1 (2026-11-10) *)
   ("io_read_line",          "IO.Console");
+  ("io_read_line_opt",      "IO.Console");
   ("io_read_byte",          "IO.Console");
   (* IO.FileRead *)
   ("file_exists",           "IO.FileRead");
@@ -756,6 +757,9 @@ let builtin_bindings : (string * scheme) list =
        fns would shadow the bare names. *)
     ("io_read_line",   Mono (TArrow (t_unit,   t_string)));
     ("io_read_byte",   Mono (TArrow (t_unit,   t_int)));
+    (* io_read_line_opt: None at end of input, so a blank line (Some(""))
+       and EOF differ, which io_read_line's "" for both cannot say. *)
+    ("io_read_line_opt", Mono (TArrow (t_unit, t_option t_string)));
     (* print_stderr: the String verbatim to stderr, NO newline appended
        (march_print_stderr and the interpreter agree; IO.warn adds its own). *)
     ("print_stderr",   Mono (TArrow (t_string, t_unit)));

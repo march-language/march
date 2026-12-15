@@ -82,6 +82,26 @@ describe "Decimal" do
       assert (Decimal.to_string(r) == "2.50")
     end
 
+    test "div and div_round give the same scale" do
+      let a = Decimal.from_string("1.00")
+      let three = Decimal.from_int(3)
+      assert (Decimal.scale(Decimal.div(a, three, 2)) == 2)
+      assert (Decimal.scale(Decimal.div_round(a, three, 2)) == 2)
+      assert (Decimal.to_string(Decimal.div(a, three, 2)) == "0.33")
+      -- a scale larger than the precision truncates
+      assert (Decimal.to_string(Decimal.div(Decimal.from_string("1.2345"), Decimal.from_int(1), 1)) == "1.2")
+      assert (Decimal.to_string(Decimal.div(Decimal.from_string("7.25"), Decimal.from_string("0.5"), 1)) == "14.5")
+    end
+
+    test "parse reports bad input" do
+      assert (Decimal.parse("12x") == None)
+      assert (Decimal.parse("") == None)
+      assert (Decimal.parse("1.2.3") == None)
+      assert (Decimal.parse("-") == None)
+      assert (Decimal.parse("+1.50") == Some(Decimal.from_string("1.50")))
+      assert (Decimal.parse("-.5") == Some(Decimal.from_string("-0.5")))
+    end
+
   end
 
   describe "rounding" do
