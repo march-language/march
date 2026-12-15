@@ -313,7 +313,7 @@ let http_transfer_codings (values : string list) : (unit, http_reject) result =
     CR or LF is refused as a control character).  Returns the method, the
     target, the headers and how the body is framed, or why it is refused. *)
 let http_validate_head (req_line : string) (header_lines : string list)
-  : (string * string * (string * string) list * http_body_framing, http_reject) result =
+  : (int * string * string * (string * string) list * http_body_framing, http_reject) result =
   let ( let* ) = Result.bind in
   let bad = Error Http_bad_request in
   (* §3: method SP request-target SP HTTP-version, exactly. *)
@@ -355,16 +355,16 @@ let http_validate_head (req_line : string) (header_lines : string list)
     (if cls <> [] || minor = 0 then bad
      else
        let* () = http_transfer_codings tes in
-       Ok (meth, target, headers, Http_chunked))
+       Ok (minor, meth, target, headers, Http_chunked))
   else
     (* §6.3: Content-Length is 1*DIGIT, the same value every time. *)
     let digits v = v <> "" && String.length v <= 18
                    && String.for_all (fun c -> c >= '0' && c <= '9') v in
     match cls with
-    | [] -> Ok (meth, target, headers, Http_length 0)
+    | [] -> Ok (minor, meth, target, headers, Http_length 0)
     | v :: more ->
       if digits v && List.for_all (String.equal v) more
-      then Ok (meth, target, headers, Http_length (int_of_string v))
+      then Ok (minor, meth, target, headers, Http_length (int_of_string v))
       else bad
 
 (** What a chunked body (RFC 9112 §7.1) at [pos] in [raw] holds so far. *)
@@ -529,16 +529,51 @@ let http_reason_phrase = function
   | n   -> string_of_int n
 
 (** Serialize a March List(Header) value to HTTP header lines. *)
-let rec march_headers_to_string = function
+let rec march_headers_to_string ?(early_hints = false) = function
   | VCon ("Nil", []) -> ""
   | VCon ("Cons", [VCon ("Header", [VString n; VString v]); rest]) ->
     (* A header whose name is not a token or whose value holds a control
        character (CR or LF above all) is dropped: written out, it would end
        its line early.  Same rule as march_response_add_header. *)
-    if http_name_ok n && http_value_ok v
-    then n ^ ": " ^ v ^ "\r\n" ^ march_headers_to_string rest
-    else march_headers_to_string rest
+    let framing_header = early_hints &&
+      List.mem (String.lowercase_ascii n) ["content-length"; "transfer-encoding"; "connection"] in
+    if http_name_ok n && http_value_ok v && not framing_header
+    then n ^ ": " ^ v ^ "\r\n" ^ march_headers_to_string ~early_hints rest
+    else march_headers_to_string ~early_hints rest
   | _ -> ""
+
+let http_hint_socket = Domain.DLS.new_key (fun () -> None)
+
+let http_apply_pipeline sock conn_sock minor pipeline conn =
+  let previous = Domain.DLS.get http_hint_socket in
+  Domain.DLS.set http_hint_socket (if minor = 1 then Some (conn_sock, sock) else None);
+  Fun.protect
+    ~finally:(fun () ->
+      Domain.DLS.set http_hint_socket previous;
+      Eval_handle.close conn_sock)
+    (fun () -> !apply_hook pipeline [conn])
+
+let http_send_early_hints conn_sock headers =
+  match Domain.DLS.get http_hint_socket with
+  | Some (active_sock, fd) when conn_sock == active_sock ->
+    let wire = "HTTP/1.1 103 Early Hints\r\n" ^
+               march_headers_to_string ~early_hints:true headers ^ "\r\n" in
+    (* The listener's socket is nonblocking. If backpressure prevents the
+       first write, skip the hint. Once any bytes are on the wire, close
+       the write side on failure so the final response cannot follow a
+       truncated header block. *)
+    let abandon () = try Unix.shutdown fd Unix.SHUTDOWN_SEND with Unix.Unix_error _ -> () in
+    let rec send off =
+      if off < String.length wire then
+        match Unix.send_substring fd wire off (String.length wire - off) [] with
+        | 0 -> abandon ()
+        | n -> send (off + n)
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> send off
+        | exception Unix.Unix_error ((Unix.EAGAIN | Unix.EWOULDBLOCK), _, _) when off = 0 -> ()
+        | exception Unix.Unix_error _ -> abandon ()
+    in
+    send 0
+  | _ -> ()
 
 (* ── Cooperative blocking for WebSocket-owned sockets ───────────────── *)
 (* A WebSocket connection's March handler (e.g. a `ws_loop` that calls
@@ -1051,15 +1086,15 @@ let handle_http_connection (sock : Unix.file_descr) (pipeline_fn : value) : unit
         | Some lines -> http_validate_head req_line lines
       in
       let head = match head with
-        | Ok (meth, full_path, headers_raw, Http_length n) ->
-          Ok (meth, full_path, headers_raw, if n > 0 then http_recv_exactly sock n else "")
-        | Ok (meth, full_path, headers_raw, Http_chunked) ->
+        | Ok (minor, meth, full_path, headers_raw, Http_length n) ->
+          Ok (minor, meth, full_path, headers_raw, if n > 0 then http_recv_exactly sock n else "")
+        | Ok (minor, meth, full_path, headers_raw, Http_chunked) ->
           (* Read until the chunked body is complete.  This server answers
              one request per connection, so reading past it loses nothing. *)
           let buf = Bytes.create 65536 in
           let rec more acc =
             match http_decode_chunked acc 0 with
-            | Chunked_body (body, _) -> Ok (meth, full_path, headers_raw, body)
+            | Chunked_body (body, _) -> Ok (minor, meth, full_path, headers_raw, body)
             | Chunked_bad -> Error Http_bad_request
             | Chunked_incomplete ->
               (match Unix.recv sock buf 0 (Bytes.length buf) [] with
@@ -1072,16 +1107,14 @@ let handle_http_connection (sock : Unix.file_descr) (pipeline_fn : value) : unit
       in
       match head with
       | Error why -> tcp_send_all sock (http_reject_response why)
-      | Ok (meth, full_path, headers_raw, body) ->
+      | Ok (minor, meth, full_path, headers_raw, body) ->
       (* 4. Build the Conn value *)
       let conn_sock = conn_socket sock in
       let conn_val = build_conn_value
           ~sock:conn_sock
           ~method_str:meth ~full_path ~headers_raw ~body () in
       (* 5. Call the pipeline closure *)
-      let result_conn =
-        Fun.protect ~finally:(fun () -> Eval_handle.close conn_sock)
-          (fun () -> !apply_hook pipeline_fn [conn_val]) in
+      let result_conn = http_apply_pipeline sock conn_sock minor pipeline_fn conn_val in
       (* 6. Check for WebSocket upgrade *)
       (match result_conn with
        | VCon ("Conn", [_fd; _meth; _path; _pi; _qs;
@@ -1214,7 +1247,7 @@ let find_substring (hay : string) (needle : string) : int option =
 (** What the bytes read so far hold. *)
 type http_parse_state =
   | Http_incomplete
-  | Http_request of string * string * (string * string) list * string
+  | Http_request of int * string * string * (string * string) list * string
       (** method, target, headers, body *)
   | Http_refused of http_reject
 
@@ -1242,16 +1275,16 @@ let http_try_parse_request (raw : string) : http_parse_state =
      | req_line :: header_lines ->
        (match http_validate_head req_line header_lines with
         | Error why -> Http_refused why
-        | Ok (meth, full_path, headers_raw, Http_length content_length) ->
+        | Ok (minor, meth, full_path, headers_raw, Http_length content_length) ->
           let available_body = String.length raw - header_end in
           if available_body < content_length then Http_incomplete
-          else Http_request (meth, full_path, headers_raw,
+          else Http_request (minor, meth, full_path, headers_raw,
                              String.sub raw header_end content_length)
-        | Ok (meth, full_path, headers_raw, Http_chunked) ->
+        | Ok (minor, meth, full_path, headers_raw, Http_chunked) ->
           (match http_decode_chunked raw header_end with
            | Chunked_incomplete -> Http_incomplete
            | Chunked_bad -> Http_refused Http_bad_request
-           | Chunked_body (body, _) -> Http_request (meth, full_path, headers_raw, body))))
+           | Chunked_body (body, _) -> Http_request (minor, meth, full_path, headers_raw, body))))
 
 (** What the event loop should do with a connection once its request has
     been run through the pipeline. *)
@@ -1261,8 +1294,7 @@ type http_outcome =
   | HttpDrop               (* nothing to send — close the connection *)
 
 (** Run the pipeline for a fully-received request and decide the outcome.
-    This is pure in-memory computation (no blocking I/O) apart from the WS
-    handshake write.
+    A handler can send interim headers with [http_send_early_hints].
 
     On a WebSocket upgrade the socket is NOT taken over here. The 101 is
     written and the handler closure is handed back to the event loop, which
@@ -1272,15 +1304,13 @@ type http_outcome =
     reporting EAGAIN in order to yield. *)
 let http_run_pipeline_and_respond
     (sock : Unix.file_descr) (pipeline_fn : value)
-    (meth : string) (full_path : string)
+    (minor : int) (meth : string) (full_path : string)
     (headers_raw : (string * string) list) (body : string) : http_outcome =
   let conn_sock = conn_socket sock in
   let conn_val = build_conn_value
       ~sock:conn_sock
       ~method_str:meth ~full_path ~headers_raw ~body () in
-  let result_conn =
-    Fun.protect ~finally:(fun () -> Eval_handle.close conn_sock)
-      (fun () -> !apply_hook pipeline_fn [conn_val]) in
+  let result_conn = http_apply_pipeline sock conn_sock minor pipeline_fn conn_val in
   match result_conn with
   | VCon ("Conn", [_fd; _meth; _path; _pi; _qs;
                    _rh; _rb; _status; _rhs; _rbody;
@@ -1419,13 +1449,13 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
          c.hc_out_buf <- http_reject_response why;
          c.hc_out_off <- 0;
          c.hc_phase <- HCWriting
-       | Http_request (meth, full_path, headers_raw, body) ->
+       | Http_request (minor, meth, full_path, headers_raw, body) ->
          (* Run the (in-memory, non-blocking) pipeline now. A WebSocket
             upgrade hands the socket to a cooperative fiber instead of
             queueing a response. *)
          (match
             (try http_run_pipeline_and_respond c.hc_sock pipeline_fn
-                   meth full_path headers_raw body
+                   minor meth full_path headers_raw body
              with
              | Eval_error msg ->
                Printf.eprintf "[http handler error] %s\n%!" msg;

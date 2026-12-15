@@ -367,6 +367,13 @@ type env = {
       capability as a plain string is disturbed.  [None] means unscoped.
       A capability declared twice contributes one entry per scope, so
       [needs IO.FileRead("/a"), IO.FileRead("/b")] permits both subtrees. *)
+  need_scope_stack : (string * string option) list list;
+  (** Each enclosing module's OWN [needs] declarations (with their scopes),
+      innermost first; the head is the current module's, so far.  A nested
+      module's name scope is judged against the nearest one that declares
+      the capability ([Typecheck_caps.check_name_scopes]); [mod_need_scopes]
+      flattens every level, so a grandchild could widen back past its
+      parent to the grandparent's scope. *)
   module_need_scopes : (string * (string * string option) list) list;
   (** [mod_need_scopes] of each checked sub-module, keyed exactly like
       [module_caps] (qualified and short name).  Read by host-scope checking
@@ -844,12 +851,13 @@ type env = {
       package.  Recorded by [check_module_needs]; a key belongs to the
       package of its longest dotted prefix found here.  Empty without a
       grants file. *)
-  grant_module_scopes : (string, string list * (string * string) list) Hashtbl.t;
-  (** Under a grants file: each module's (capability-key prefix, [""] for
-      the entry module) imported module paths and its aliases (short name,
-      module path), so [Typecheck.check_dep_grants] resolves a reference
-      spelled through an `import` or an `alias` to the package function it
-      names.  Empty without a grants file. *)
+  module_scopes : (string, string list * (string * string) list) Hashtbl.t;
+  (** Each module's (capability-key prefix, [""] for the entry module)
+      imported module paths and its aliases (short name, module path),
+      recorded by [check_module_needs] for every module.  The capability
+      rows ([Cap_rows.resolve_ref ~mods]) resolve a reference spelled
+      through an `import` or an `alias` with it, so a call written
+      `import Shout` then `log(..)` charges what `Shout.log` reaches. *)
   edge_module_roots : (string, string) Hashtbl.t;
   (** Under nested grants: each module (capability-key prefix) whose file
       lies in a package named by a grant or a nested grant, to that
@@ -897,7 +905,7 @@ let make_env errors type_map = {
   scheme_witnesses = Hashtbl.create 64;
   inst_witnesses = Hashtbl.create 256;
   interfaces = StrMap.empty; sigs = [];
-  mod_needs = []; mod_need_scopes = []; module_need_scopes = []; module_caps = []; protocols = StrMap.empty; impls = StrMap.empty;
+  mod_needs = []; mod_need_scopes = []; need_scope_stack = []; module_need_scopes = []; module_caps = []; protocols = StrMap.empty; impls = StrMap.empty;
   import_tracker = ref [];
   import_idx = make_import_index ();
   deferred_check4 = ref [];
@@ -965,7 +973,7 @@ let make_env errors type_map = {
   restrict_owners = Hashtbl.create 4;
   grant_owners = Hashtbl.create 1;
   grant_module_pkgs = Hashtbl.create 1;
-  grant_module_scopes = Hashtbl.create 1;
+  module_scopes = Hashtbl.create 16;
   edge_module_roots = Hashtbl.create 1;
   local_mods = StrMap.empty;
   offer_conts = ref [];
@@ -2498,6 +2506,7 @@ let stdlib_only_hand_written : (string * string) list =
       ("http_server_wait", "use `HttpServer.wait_for(handle)`");
       ("http_server_plain_listener", "use `HttpServer.plain_listener(server, port, plugs)`");
       ("http_conn_is_tls", "use `HttpServer.scheme(conn)`");
+      ("http_send_early_hints", "use `HttpServer.send_early_hints(conn, headers)`");
       ("process_spawn_async", "use `Process.spawn_async(command, args)`");
       ("process_read_line", "use `Process.read_line(p)` on a `Process`");
       ("process_write", "use `Process.write(p, data)` on a `Process`");

@@ -28,17 +28,19 @@ open Eval_types
 
 val run_http_event_loop : Unix.file_descr -> value -> unit
 val handle_http_connection : Unix.file_descr -> value -> unit
+val http_send_early_hints : value -> value -> unit
 
 type http_outcome =
   | HttpRespond of string
   | HttpWsUpgrade of value
   | HttpDrop
 
-(** [http_run_pipeline_and_respond sock handler meth path headers body] runs
+(** [http_run_pipeline_and_respond sock handler minor meth path headers body] runs
     the March-side handler pipeline for one already-parsed request. *)
 val http_run_pipeline_and_respond :
   Unix.file_descr ->
   value ->
+  int ->
   string ->
   string ->
   (string * string) list ->

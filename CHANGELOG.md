@@ -21,6 +21,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`HttpServer.send_early_hints(conn, headers)`** lets a handler opt in to sending
+  a header-only `103 Early Hints` response before it prepares the final HTTP/1.1 response.
+
 - **Runnable standard-library examples.** The module docs include complete
   programs for collections, protocols, IO and browser APIs. The doctest sweep
   runs the native programs and compiles the browser examples.
@@ -376,6 +379,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A function's `needs` bound sees calls written through `import` or `alias`.** After `import Shout`, `fn quiet() needs () do log("x") end` was accepted although `Shout.log` prints; so was `S.log("x")` after `alias Shout, as: S`. Both are now `cap_bound`, as `Shout.log("x")` already was, and the module ceiling, `restrict` reach and `main`'s grant check count such calls too.
+- **A nested module's name scope is judged against its nearest enclosing module.** `Outer` with `needs IO.Registry(prefix("w."))`, `Mid` with `prefix("w.x.")` and `In` with `prefix("w.")` was accepted, letting `In` register names outside `Mid`'s scope; it is now `cap_scope_violation`.
+- **`no_redirects(w)` no longer gets a quoting fix.** The `prefix(w)` → `prefix("w")` fix was offered for any option with a name argument; it is now offered only for `prefix`, and other options say they take no value.
 - **`Json.parse` no longer crashes a debug build on deep invalid input.** For a document the
   native fast path refuses, compiled code runs the March parser to word the error, and that
   parser recursed once per level. Unoptimized frames are larger, so a debug build
@@ -480,6 +486,10 @@ git log is authoritative for exact commits.
   with `step: 0` used to stop the program with a bare `division by zero` or `modulo by zero`;
   it now panics with `Range.size: step must be non-zero` (and the same for the other two),
   as `Range.to_list` and `Range.each` already did.
+- **Two `extern` functions bound to the same C symbol now compile.** Binding one C
+  function under two March names, or as both a plain and a `blocking` extern, declared the
+  symbol twice and the program failed to compile ("invalid redefinition of function"),
+  natively and under `--jit`. The interpreter already ran it.
 - **`march --jit` runs a program that calls its own `extern` functions.** With
   `--ffi-c`, the first call was an internal compiler error ("`id_raw` ... is not a function
   in scope and not a runtime builtin"), and the C shim was never built or loaded; the same

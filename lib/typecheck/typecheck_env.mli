@@ -196,6 +196,7 @@ type env = {
   sigs : (string * Typecheck_types.Ast.sig_def) list;
   mod_needs : string list;
   mod_need_scopes : (string * string option) list;
+  need_scope_stack : (string * string option) list list;
   module_need_scopes : (string * (string * string option) list) list;
   module_caps : (string * string list) list;
   protocols : proto_info StrMap.t;
@@ -295,7 +296,9 @@ type env = {
   restrict_owners : (string, restrict_owner) Hashtbl.t;
   grant_owners : (string, grant_owner) Hashtbl.t;
   grant_module_pkgs : (string, string) Hashtbl.t;
-  grant_module_scopes : (string, string list * (string * string) list) Hashtbl.t;
+  module_scopes : (string, string list * (string * string) list) Hashtbl.t;
+  (** Every module's imported module paths and aliases, by capability-key
+      prefix; the rows resolve `import`/`alias` spellings with it. *)
   edge_module_roots : (string, string) Hashtbl.t;
   (** Under nested grants: each module (capability-key prefix) to the
       library root of the package its file lies in

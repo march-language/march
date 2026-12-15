@@ -281,6 +281,7 @@ type env = {
   sigs : (string * Ast.sig_def) list;
   mod_needs : string list;
   mod_need_scopes : (string * string option) list;
+  need_scope_stack : (string * string option) list list;
   module_need_scopes : (string * (string * string option) list) list;
   module_caps : (string * string list) list;
   protocols : proto_info StrMap.t;
@@ -347,7 +348,7 @@ type env = {
   restrict_owners : (string, restrict_owner) Hashtbl.t;
   grant_owners : (string, grant_owner) Hashtbl.t;
   grant_module_pkgs : (string, string) Hashtbl.t;
-  grant_module_scopes : (string, string list * (string * string) list) Hashtbl.t;
+  module_scopes : (string, string list * (string * string) list) Hashtbl.t;
   edge_module_roots : (string, string) Hashtbl.t;
   local_mods : string list StrMap.t;
   offer_conts : (session_ty ref * (string * session_ty) list) list ref;

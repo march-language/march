@@ -268,7 +268,7 @@ let fn_capability_rows_tbl ?(with_rows = true) (env : env)
       t
     end
   in
-  March_caps.Cap_rows.solve ~with_rows ~scopes:env.fn_scopes ~own_caps:env.own_cap_closures
+  March_caps.Cap_rows.solve ~with_rows ~scopes:env.fn_scopes ~mods:env.module_scopes ~own_caps:env.own_cap_closures
     ~refs:env.fn_refs ~seeds ()
 
 let fn_transitive_capability_closures_tbl (env : env)
@@ -602,15 +602,20 @@ let rec module_own_exprs (decls : Ast.decl list) : Ast.expr list =
    Quiet when the module has no declaration covering the capability (the
    ceiling reports that) or any unscoped one (any name is in scope).
 
-   For a [nested] module, [env.mod_need_scopes] IS the enclosing modules'
-   declarations, and a nested module's name scope may not be wider than
-   theirs: otherwise `needs IO.Registry` in a nested module would undo the
-   parent's `needs IO.Registry("logger")`. *)
+   For a [nested] module, a name scope may not be wider than the NEAREST
+   enclosing module's that declares the capability ([env.need_scope_stack],
+   innermost first): otherwise `needs IO.Registry` in a nested module would
+   undo the parent's `needs IO.Registry("logger")`, and a grandchild could
+   widen back past its parent's narrower scope to the grandparent's.  Each
+   level was itself judged against the one above it, so the nearest is the
+   narrowest. *)
 let check_name_scopes (env : env) ~(nested : bool) (decls : Ast.decl list) : unit =
   let declared = declared_scopes_of decls in
   if nested then
     List.iter (fun cap ->
-        match name_scopes_for env.mod_need_scopes cap with
+        let nearest =
+          List.find_opt (List.exists (fun (d, _) -> cap_subsumes d cap)) env.need_scope_stack in
+        match Option.bind nearest (fun level -> name_scopes_for level cap) with
         | None -> ()
         | Some parent ->
           let merged =
@@ -799,9 +804,10 @@ let check_module_needs (env : env) (mod_name : Ast.name)
   if nested && cap_qname_prefix <> "" then
     Option.iter (fun r -> Hashtbl.replace env.edge_module_roots cap_qname_prefix r)
       (March_caps.Dep_grants.owner_of_file mod_name.Ast.span.Ast.file);
-  (* ... and, under grants, every module's imports and aliases: a call from
-     outside a granted package may name its function through either. *)
-  if March_caps.Dep_grants.active () <> [] || nested then begin
+  (* Every module's imports and aliases: a call may name a function through
+     either, and the capability rows resolve it with them
+     ([Cap_rows.resolve_ref ~mods]). *)
+  begin
     let path ns = String.concat "." (List.map (fun (n : Ast.name) -> n.Ast.txt) ns) in
     let uses = List.filter_map (function
         | Ast.DUse (ud, _) -> Some (path ud.Ast.use_path) | _ -> None) decls in
@@ -809,8 +815,8 @@ let check_module_needs (env : env) (mod_name : Ast.name)
         | Ast.DAlias (ad, _) -> Some (ad.Ast.alias_name.Ast.txt, path ad.Ast.alias_path)
         | _ -> None) decls in
     let u0, a0 =
-      Option.value ~default:([], []) (Hashtbl.find_opt env.grant_module_scopes cap_qname_prefix) in
-    Hashtbl.replace env.grant_module_scopes cap_qname_prefix (u0 @ uses, a0 @ aliases)
+      Option.value ~default:([], []) (Hashtbl.find_opt env.module_scopes cap_qname_prefix) in
+    Hashtbl.replace env.module_scopes cap_qname_prefix (u0 @ uses, a0 @ aliases)
   end;
   let declared_needs = List.concat_map (function
     | Ast.DNeeds (caps, _) -> List.map (fun (p, _) -> cap_path_of_names p) caps

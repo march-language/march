@@ -244,15 +244,74 @@ let ref_prefix ?scopes (owner : string) : string =
 (* Resolve reference [r] made from inside [owner] against the known
    functions: the owner's module prefix first (a bare reference from inside
    a nested module), then the raw name (an already-dotted reference, or an
-   entry-level bare one).  Shared by [solve] and [reaches_unknown] so the two
-   cannot resolve differently. *)
-let resolve_ref ?scopes (known : (string, 'a) Hashtbl.t) (owner : string) (r : string) : string option =
+   entry-level bare one), then, given [mods], through the `import`s and
+   `alias`es of the owner's module and its enclosing modules (`import Shout`
+   then `log(..)`; `alias Shout, as: S` then `S.log(..)`; `use A.B` then
+   `B.f(..)`).  A path is tried as written and qualified with the module
+   that writes it (an import of a sibling nested module).  Shared by
+   [solve], [reaches_unknown] and the typechecker's walks so they cannot
+   resolve differently. *)
+let rec resolve_ref ?scopes ?mods (known : (string, 'a) Hashtbl.t) (owner : string) (r : string)
+  : string option =
   let qualified = ref_prefix ?scopes owner ^ r in
   if Hashtbl.mem known qualified then Some qualified
   else if Hashtbl.mem known r then Some r
-  else None
+  else
+    match mods with
+    | None -> None
+    | Some (mods : (string, string list * (string * string) list) Hashtbl.t) ->
+      let known_k k = if Hashtbl.mem known k then Some k else None in
+      let first f xs =
+        List.fold_left (fun acc x -> match acc with Some _ -> acc | None -> f x) None xs in
+      let pre = ref_prefix ?scopes owner in
+      let rec enclosing p =
+        p :: (if p = "" then []
+              else match String.rindex_opt p '.' with
+                | Some i -> enclosing (String.sub p 0 i)
+                | None -> enclosing "")
+      in
+      let head, tail =
+        match String.index_opt r '.' with
+        | Some i -> (String.sub r 0 i, Some (String.sub r (i + 1) (String.length r - i - 1)))
+        | None -> (r, None)
+      in
+      let last p = match String.rindex_opt p '.' with
+        | Some i -> String.sub p (i + 1) (String.length p - i - 1) | None -> p in
+      (* A module path as module [m] writes it: as written, then relative to [m]. *)
+      let spellings m path = if m = "" then [ path ] else [ path; m ^ "." ^ path ] in
+      first (fun m ->
+          let uses, aliases = Option.value ~default:([], []) (Hashtbl.find_opt mods m) in
+          let by_alias =
+            first (fun (short, long) ->
+                if short <> head then None
+                else
+                  first (fun long ->
+                      match tail with
+                      | Some t -> (
+                        match known_k (long ^ "." ^ t) with
+                        | Some k -> Some k
+                        | None -> resolve_ref ?scopes known owner (long ^ "." ^ t))
+                      | None -> known_k long)
+                    (spellings m long))
+              aliases
+          in
+          match by_alias with
+          | Some k -> Some k
+          | None when m <> "" && Option.is_some (known_k (m ^ "." ^ r)) -> known_k (m ^ "." ^ r)
+          | None ->
+            first (fun i ->
+                first (fun i ->
+                    match known_k (i ^ "." ^ r) with
+                    | Some k -> Some k
+                    | None -> (
+                      match tail with
+                      | Some t when last i = head -> known_k (i ^ "." ^ t)
+                      | _ -> None))
+                  (spellings m i))
+              uses)
+        (enclosing (if pre = "" then "" else String.sub pre 0 (String.length pre - 1)))
 
-let reaches_unknown ?scopes ~(known : (string, 'a) Hashtbl.t)
+let reaches_unknown ?scopes ?mods ~(known : (string, 'a) Hashtbl.t)
     ~(refs : (string, string list) Hashtbl.t) ~(seed_unknown : string -> bool) (root : string) : bool =
   let visited = Hashtbl.create 64 in
   let rec go = function
@@ -262,13 +321,13 @@ let reaches_unknown ?scopes ~(known : (string, 'a) Hashtbl.t)
       Hashtbl.replace visited k ();
       seed_unknown k
       || go
-           (List.filter_map (resolve_ref ?scopes known k)
+           (List.filter_map (resolve_ref ?scopes ?mods known k)
               (Option.value ~default:[] (Hashtbl.find_opt refs k))
            @ rest)
   in
   go [ root ]
 
-let solve ?(with_rows = true) ?scopes ~(own_caps : (string, string list) Hashtbl.t)
+let solve ?(with_rows = true) ?scopes ?mods ~(own_caps : (string, string list) Hashtbl.t)
     ~(refs : (string, string list) Hashtbl.t)
     ~(seeds : (string, seed) Hashtbl.t) () : (string, row) Hashtbl.t =
   let caps : (string, string list) Hashtbl.t = Hashtbl.create 64 in
@@ -285,7 +344,7 @@ let solve ?(with_rows = true) ?scopes ~(own_caps : (string, string list) Hashtbl
      then the raw name (an already-dotted reference, or an entry-level bare
      one).  Membership in [caps] is the "is a known function" test because
      every recording site writes a caps entry, even an empty one. *)
-  let resolve = resolve_ref ?scopes caps in
+  let resolve = resolve_ref ?scopes ?mods caps in
   let changed = ref true in
   let add_deps key ps =
     let prior = Option.value ~default:[] (Hashtbl.find_opt deps key) in

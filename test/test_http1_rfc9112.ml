@@ -53,6 +53,21 @@ let server_src = {|mod HttpRfc9112 do
       |> HttpServer.put_resp_header("bad name", "c")
       |> HttpServer.put_resp_header("x-fine", "d")
       |> HttpServer.text(200, "split")
+    (:get, Cons("hints", Nil)) ->
+      let conn = conn
+        |> HttpServer.put_resp_header("x-final", "yes")
+        |> HttpServer.send_early_hints([
+          Header("Link", "</style.css>; rel=preload; as=style"),
+          Header("Content-Length", "7"),
+          Header("Transfer-Encoding", "chunked"),
+          Header("Connection", "close"),
+          Header("bad name", "ignored"),
+          Header("x-invalid", "line\nbreak")
+        ])
+      let _ = if HttpServer.query_string(conn) == "delay" do sleep_ms(1000) else () end
+      conn
+      |> HttpServer.send_early_hints([Header("Link", "</app.js>; rel=preload; as=script")])
+      |> HttpServer.text(200, "hinted")
     _ -> conn |> HttpServer.text(404, "Not Found")
     end
   end
@@ -205,6 +220,8 @@ let cases = [
 
   (* §2.3 HTTP Version *)
   case "2.3" "HTTP/1.0 is served" "GET / HTTP/1.0\r\n\r\n" (expect ~closed:true [ 200 ]);
+  case "2.3" "HTTP/1.0 skips early hints" "GET /hints HTTP/1.0\r\n\r\n"
+    (expect ~closed:true ~check:(body_is "hinted") [ 200 ]);
   case "2.3" "a version with leading zeros is refused" "GET / HTTP/01.1\r\nHost: x\r\n\r\n" refused;
   case "2.3" "the version is case-sensitive" "GET / http/1.1\r\nHost: x\r\n\r\n" refused;
   case "2.3" "an unknown minor version is refused" "GET / HTTP/1.9\r\nHost: x\r\n\r\n" refused;
@@ -323,6 +340,20 @@ let cases = [
          else None
        | _ -> Some "want exactly one response"))
        [ 200 ]);
+  case "RFC 8297" "only opted-in requests emit header-only 103s"
+    (get "/hints" ~extra:"Connection: close\r\n")
+    (expect ~closed:true ~check:(function
+       | [first; second; final]
+         when first.body = "" && second.body = ""
+           && first.headers = ["link", "</style.css>; rel=preload; as=style"]
+           && second.headers = ["link", "</app.js>; rel=preload; as=script"]
+           && header final "link" = None && header final "x-final" = Some "yes"
+           && final.body = "hinted" -> None
+       | _ -> Some "expected only hint headers on the 103s and separate final headers and body")
+       [ 103; 103; 200 ]);
+  case ~persistent:true "RFC 8297" "pipelined requests keep early hints in order"
+    (get "/" ^ get "/hints" ^ get "/" ~extra:"Connection: close\r\n")
+    (expect ~closed:true [ 200; 103; 103; 200; 200 ]);
 ]
 
 (* ── Runner ─────────────────────────────────────────────────────────────── *)
@@ -348,10 +379,27 @@ let run_case (ctx : server_ctx) (c : case) : string option =
     Some (Printf.sprintf "§%s %s: %s\n    request:  %S\n    response: %S"
             c.section c.name (String.concat "; " problems) c.req shown)
 
+let check_early_delivery (ctx : server_ctx) =
+  let fd = ctx.connect_or_bail "early hints timing" in
+  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+    ctx.send fd (get "/hints?delay" ~extra:"Connection: close\r\n");
+    let pending = ref "" in
+    let read () = ctx.read_response fd pending ~deadline:(Unix.gettimeofday () +. 5.) in
+    let status, body, head = read () in
+    ctx.check_response "first hint" ~exp_status:103 ~exp_body:"" (status, body, head);
+    if not (String.starts_with ~prefix:"http/1.1 103 early hints\r\n" head) then
+      ctx.bail ("wrong status line: " ^ head);
+    let readable, _, _ = Unix.select [fd] [] [] 0. in
+    if !pending <> "" || readable <> [] then
+      ctx.bail "the first 103 arrived with the responses generated after the handler slept";
+    ctx.check_response "second hint" ~exp_status:103 ~exp_body:"" (read ());
+    ctx.check_response "final response" ~exp_status:200 ~exp_body:"hinted" (read ()))
+
 let run_suite ?(interpreted = false) ~variant ~slug ~evloop () =
   with_compiled_server ~interpreted ~variant ~slug ~evloop ~server_src (fun ctx ->
     let cases = if interpreted then List.filter (fun c -> not c.persistent) cases else cases in
     let failures = List.filter_map (run_case ctx) cases in
+    check_early_delivery ctx;
     (* The server must survive every case. *)
     (match ctx.child_status () with
      | `Alive -> ()
