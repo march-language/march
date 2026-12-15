@@ -433,6 +433,12 @@ val proof_based_panic_surface : bool ref
 val panic_surface_suggestion : string -> string
 val check_no_panic_module : Err.ctx -> env -> Ast.decl list -> unit
 val check_decl : env -> Ast.decl -> env
+
+(** Bind an interface declared in module [prefix] under its qualified and bare
+    names, with its methods, as [check_module]'s pre-pass does (the REPL, which
+    checks one declaration at a time, uses it for a loaded module). *)
+val prebind_interface_decl : prefix:string -> Ast.interface_def -> env -> env
+
 val register_impl_shape : ?decl_module:string -> env -> Ast.impl_def -> env
 val render_cap_chain : string list -> string
 val last_nonexhaustive_match_spans : Ast.span list ref

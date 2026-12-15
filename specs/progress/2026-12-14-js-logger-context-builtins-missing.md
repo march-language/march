@@ -14,3 +14,23 @@ Fix: a field stack in runtime/march_runtime.mjs with the three builtins mapped i
 lib/tir/js_emit.ml (call arm, `runtime_uses`, the wrapper shim), and whatever
 `logger_get_fields` / the dispatch path needs for the fields to appear in output. Test: the
 with_scope repro from the progress file under `--target js` and node: `1` then `0`.
+
+
+## Fixed (2026-12-14)
+
+The todo named three builtins (`logger_add_field`, `logger_field_count`,
+`logger_pop_to_depth`), but none of the sixteen `logger_*` builtins
+`stdlib/logger.march` calls had a JS implementation, so even `Logger.info` was refused
+(`logger_dispatch`).
+
+Fix: a "Logger" section in `runtime/march_runtime.mjs` with all sixteen, ported from the
+interpreter's (`lib/eval/eval_builtins.ml`) and checked against the C runtime's: level
+Info by default, per-module overrides, a newest-first field stack, named appenders newest
+first, and with none registered `[LEVEL] msg {k=v, ...}` on stderr. `lib/tir/js_emit.ml`
+maps the names to `march_<name>`.
+
+Test: test_codegen "Logger logs the same lines (interp, compiled, JS)" runs one program
+on the three engines (with_scope then field_count `1` then `0`, with_fields, levels, a
+module level, an appender). Compared as sorted lines: the native logger buffers stderr
+until exit, so the order across stdout and stderr differs by engine. Checked by hand that
+each stream is byte-identical on all three.

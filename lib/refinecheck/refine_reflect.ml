@@ -2078,7 +2078,8 @@ let rec tr_val (c : tctx) (env : (string * Smt.term) list) (e : A.expr) : Smt.te
        recorded, captures included, translated in this scope. *)
     | _, _, Some (RT.S_unit _) when Hashtbl.mem RS.site_args sp -> (
       match RS.resolve_site sp with
-      | Some sym -> Smt.App (sym, List.map v (Hashtbl.find RS.site_args sp))
+      | Some sym ->
+        (match RS.args_at sp args with [] -> raise Decline | sargs -> Smt.App (sym, List.map v sargs))
       | None -> raise Decline)
     | _, _, _ ->
     match target with
@@ -2743,7 +2744,29 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
         Hashtbl.replace spec_meta sym (ss, caps)
       end;
       Hashtbl.replace RS.call_sym ss.ss_span sym;
-      Hashtbl.replace RS.site_args ss.ss_span args)
+      Hashtbl.replace RS.site_args ss.ss_span args;
+      (* The same arguments rebuilt from the call as the checker sees it: a
+         renamed inner binder inside a lambda is a renamed capture. *)
+      let nfn = List.length ss.ss_args in
+      Hashtbl.replace RS.site_args_of ss.ss_span (fun actual ->
+          if List.length actual <> nfn then None
+          else
+            let fa =
+              List.map
+                (fun (i, f) ->
+                  match f, List.nth actual i with
+                  | F_lambda _, A.ELam (ps, body, lsp) -> Some (i, F_lambda (ps, body, lsp))
+                  | F_named _, _ -> Some (i, f)
+                  | F_lambda _, _ -> None)
+                ss.ss_fn
+            in
+            if List.mem None fa then None
+            else
+              let caps' = captures (List.filter_map Fun.id fa) in
+              if List.length caps' <> List.length caps then None
+              else
+                let nonfn = List.filteri (fun i _ -> not (List.mem_assoc i ss.ss_fn)) actual in
+                Some (nonfn @ List.map snd caps')))
     spec_defs;
   (* Templates (§3.4, §3.6). *)
   Array.iter

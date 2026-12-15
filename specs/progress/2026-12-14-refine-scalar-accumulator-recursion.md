@@ -29,3 +29,30 @@ return refinement (the same induction Tier 2 runs for ADT returns), gated exactl
 `fn cnt(lst) : {Int | _ == len(lst)}` with `1 + cnt(t)`. The stdlib works around it with a
 `Unit` lemma (`len_length_onto`), which does get an induction hypothesis
 (`specs/progress/2026-11-06-stdlib-lemma-sweep-s2.md`, ruling 1).
+
+
+## Fixed (2026-12-14)
+
+Re-checked first: the todo's own example (`sum_nn`, a scalar accumulator
+with `{Int | _ >= 0}`) already proved, in both the tail-call and the
+`let r = …; r` forms, through the termination-certified induction hypothesis
+(`Refine_post.ih_at`) that landed after the todo was filed.
+
+What was still open is the 2026-11-06 addendum: `cnt` and `length_onto`
+over `len`. The solver query had the hypothesis (`cnt$ret1 = len$t`) but
+nothing linking `len$t` to `len$lst`: a list `match` arm's pattern fact
+(`Refine_scope.list_pattern_fact`) stated only `elts`.
+
+Fix: `Refine_scope.list_pattern_len_fact` (landed on main 2026-12-13, from
+another branch): a `Nil` arm states `len(xs) == 0` and a `Cons(_, t)` arm
+`len(xs) == len(t) + 1`, unless the program declares its own `len` measure.
+This branch first added the same fact to `list_pattern_fact`; on merging main
+it took main's version, which also respects a user `len` measure, and keeps
+the tests below as the coverage for this todo.
+
+`List.length_onto` could now carry its `len` contract directly instead of
+the `len_length_onto` lemma; left as is.
+
+Test: `test/test_refine_stdlib_sweep.ml` `acc_recursion` (group
+`reflect-stdlib-sweep`): `sum_nn`, `cnt` and `length_onto` prove; `bad`
+(`2 + bad(t)`) is still reported violated, with the witness `bad([0])`.
