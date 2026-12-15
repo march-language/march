@@ -1033,16 +1033,37 @@ let test_import_inside_package () =
         Alcotest.failf "Wrapper.bag (pure) not proven:\n%s" out)
 
 (* The app's own type named like the package's, with an impl of a method
-   named like the package's: the package impl is not counted. (The module
-   ceiling misreports this program independently of grants:
-   specs/todos/2026-11-22-cap-ceiling-same-type-name-impl-overattribution.md.) *)
+   named like the package's: the package impl is not counted, by the grant
+   check or by the module ceiling (which once charged `Main` with the
+   package's `IO.Console`:
+   specs/progress/2026-12-15-cap-ceiling-same-type-name-impl-overattribution.md). *)
 let test_same_type_name () =
   with_reset (fun () ->
       let l = dep "loud" in
       let d = project ~grants:[ ("loud", l, "()") ] () in
-      let _, out = check_in ~libs:[ l ] d (app "own_box") in
+      let code, out = check_in ~libs:[ l ] d (app "own_box") in
       if has_sub out "[dep_grant_" then
-        Alcotest.failf "a dep_grant diagnostic for the app's own Box:\n%s" out)
+        Alcotest.failf "a dep_grant diagnostic for the app's own Box:\n%s" out;
+      if has_sub out "cap_ceiling" then
+        Alcotest.failf "the module ceiling charges the package's impl to Main:\n%s" out;
+      expect_pass "the app's own Box" (code, out))
+
+(* With no grants file at all, the capability rows resolve a call spelled
+   through an `import` or an `alias` (`Cap_rows.resolve_ref ~mods`): a
+   `needs ()` bound sees what `Shout.log` reaches either way.  It used to
+   see nothing, and accepted both programs
+   (specs/progress/2026-12-15-cap-rows-miss-import-alias-refs.md). *)
+let test_bound_through_import_alias () =
+  with_reset (fun () ->
+      let l = dep "shout" in
+      List.iter (fun a ->
+          let d = project () in
+          let code, out = check_in ~libs:[ l ] d (app a) in
+          if code = 0 || not (has_sub out "[cap_bound]")
+             || not (has_sub out "reaches `IO.Console` (via Shout.log)") then
+            Alcotest.failf "%s: expected a cap_bound naming Shout.log, got exit %d:\n%s"
+              a code out)
+        [ "bound_import"; "bound_alias" ])
 
 (* ── Task 4: the native grant frames ([March_tir.Auth_rt.grants]) ────────
 
@@ -1861,6 +1882,8 @@ let tests =
         Alcotest.test_case "hint as written" `Quick test_hint_as_written;
         Alcotest.test_case "import inside a granted package" `Quick test_import_inside_package;
         Alcotest.test_case "same type name in the app" `Quick test_same_type_name;
+        Alcotest.test_case "a bound sees calls through import and alias" `Quick
+          test_bound_through_import_alias;
         Alcotest.test_case "an extern in a granted package needs IO.Foreign, reached or not"
           `Quick test_extern_needs_foreign_package_wide;
         Alcotest.test_case "an inherited interface default is the package's" `Quick

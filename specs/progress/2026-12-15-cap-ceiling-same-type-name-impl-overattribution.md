@@ -16,3 +16,13 @@ Fixture: `test/dep_grants/apps/own_box/main.march` with
 What to do: find where the TIR capability attribution (`lib/tir/cap_attrib.ml`)
 or the impl mangling it reads keys impls by short type name and method, and
 qualify it the way lowering does when a short type name is declared twice.
+
+## Closed (2026-12-15)
+
+Already fixed on `main`: `march --check` and `--compile` on the fixture (with
+`test/dep_grants/deps/loud` on `MARCH_LIB_PATH`) both pass with no `cap_ceiling`. The
+fixing commit was not identified; the likely one is the compiled ceiling's rework
+(`6365cce8c`, "the compiled ceiling charges a function passed as a value"). The
+`dep_grants` case "same type name in the app" (`test/test_dep_grants.ml`,
+`test_same_type_name`) now also asserts that the check passes with no `cap_ceiling`, so a
+return of the over-attribution fails there.

@@ -79,6 +79,7 @@ val merge_seed : seed -> seed -> seed
 
 val reaches_unknown :
   ?scopes:(string, string) Hashtbl.t ->
+  ?mods:(string, string list * (string * string) list) Hashtbl.t ->
   known:(string, 'a) Hashtbl.t ->
   refs:(string, string list) Hashtbl.t ->
   seed_unknown:(string -> bool) ->
@@ -126,14 +127,19 @@ val ref_prefix : ?scopes:(string, string) Hashtbl.t -> string -> string
     Shared by [solve] and [cap_reach_chain] so the two cannot drift. *)
 
 val resolve_ref :
-  ?scopes:(string, string) Hashtbl.t -> (string, 'a) Hashtbl.t -> string -> string -> string option
-(** [resolve_ref known owner r]: the key reference [r], made from inside
-    [owner], resolves to: the owner's module prefix first, then the raw
-    name; [None] when neither is in [known]. *)
+  ?scopes:(string, string) Hashtbl.t ->
+  ?mods:(string, string list * (string * string) list) Hashtbl.t ->
+  (string, 'a) Hashtbl.t -> string -> string -> string option
+(** [resolve_ref ?mods known owner r]: the key reference [r], made from
+    inside [owner], resolves to: the owner's module prefix first, then the
+    raw name, then (given [mods], each module's imported paths and aliases)
+    through the `import`s and `alias`es of [owner]'s module and its
+    enclosing modules; [None] when none is in [known]. *)
 
 val solve :
   ?with_rows:bool ->
   ?scopes:(string, string) Hashtbl.t ->
+  ?mods:(string, string list * (string * string) list) Hashtbl.t ->
   own_caps:(string, string list) Hashtbl.t ->
   refs:(string, string list) Hashtbl.t ->
   seeds:(string, seed) Hashtbl.t ->

@@ -1,0 +1,9 @@
+-- As bound_import, through an `alias`.
+mod Main do
+  needs IO.Console
+  alias Shout, as: S
+
+  fn quiet() needs () do S.log("x") end
+
+  fn main() do quiet() end
+end

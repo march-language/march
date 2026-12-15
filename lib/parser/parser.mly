@@ -1631,15 +1631,24 @@ scope_option:
     { if o <> "methods" then
         error_raise ~code:March_errors.Code.invalid_cap_scope
           ?fix:(match vs with
-                | [ v ] when o <> "name" ->
-                  (* `prefix(w)` -> `prefix("w")`: the one legal spelling. *)
+                | [ v ] when o = "prefix" ->
+                  (* `prefix(w)` -> `prefix("w")`: the one legal spelling.
+                     Only `prefix` takes a string: quoting the argument of
+                     another option (`no_redirects(w)`) would not make the
+                     scope valid, so no fix is offered there. *)
                   Some (replace_fix $loc(vs) ("\"" ^ v ^ "\""))
                 | _ -> None)
-          (Printf.sprintf "`%s(...)` takes a quoted string, not a name." o)
+          (if o = "prefix" || o = "name" then
+             Printf.sprintf "`%s(...)` takes a quoted string, not a name." o
+           else
+             Printf.sprintf "`%s(...)` is not a scope option that takes a value." o)
           (Some (if o = "name" then
                    "A further name is a further string: `needs IO.Mut(\"a\", \"b\")`."
+                 else if o = "prefix" then
+                   Printf.sprintf "Quote it: `prefix(\"%s\")`." (String.concat ", " vs)
                  else
-                   Printf.sprintf "Quote it: `%s(\"%s\")`." o (String.concat ", " vs)))
+                   "Only `prefix(\"...\")` takes a string and `methods(...)` takes \
+                    method names; `no_redirects` is written bare."))
           $startpos(o);
       o ^ "=" ^ String.concat "," vs }
   | o = LOWER_IDENT; LPAREN; s = STRING; RPAREN
