@@ -1,6 +1,6 @@
 # Typed `Actor.call`: reply channels with a type, call messages with a payload
 
-Status: design, waiting for review. Nothing is built.
+Status: design, decisions 1-5 made (2026-12-15, recorded under "Decisions"). Nothing is built.
 Todos: `specs/todos/2026-12-13-actor-call-message-payload.md` (payload),
 `specs/todos/2026-11-04-actor-call-reply-untyped.md` (reply typing, reply-covariance law).
 
@@ -68,17 +68,21 @@ end
 ```
 
 - A handler whose **first parameter is annotated `Reply(T)`** is a call handler.
-- The caller writes the handler's constructor **without** the reply channel: `Add(5)`, `Get`.
+- The caller writes the handler's constructor **without** the reply channel: `Add(5)`, and
+  `Get` or `Get()` for a call with no payload (both are accepted, as for every other
+  zero-argument message; the docs write `Get()`).
 - `Actor.call` returns `Result(T, String)`, `T` taken from the handler.
 - Routing is by the handler's own constructor. No sentinel type, no "declared first" rule.
+- **The reply channel is linear:** every path through the handler must reply, store the
+  channel, hand it to another actor, or abandon it explicitly. Forgetting to reply is a
+  compile error, not a timeout.
 
 ## Design
 
 ### Two builtin types
 
-- **`Reply(a)`**: the reply channel a call handler receives. Opaque; the only operations
-  are `Actor.reply` and `Actor.reply_retain` (today's `actor_reply_retain`, used by
-  `stdlib/node_queue.march` and `stdlib/session_node.march` to answer on a later turn).
+- **`Reply(a)`**: the reply channel a call handler receives. Opaque and `always_linear`
+  (see "The reply channel is linear").
 - **`Request(m, a)`**: a call message for an actor whose message type is `m`, expecting a
   reply of type `a`. Users never write it; it is what `Add(5)` has as its type.
 
@@ -98,10 +102,15 @@ annotation is `Reply(T)`:
 The builtins become:
 
 ```
-actor_call         : (Pid(s), Request(m, a), Int) -> Result(a, String)
-actor_reply        : (Reply(a), a) -> Unit
-actor_reply_retain : Reply(a) -> Reply(a)
+actor_call    : (Pid(s), Request(m, a), Int) -> Result(a, String)
+actor_reply   : (Reply(a), a) -> Unit          -- consumes the channel
+actor_abandon : Reply(a) -> Unit               -- consumes it; the caller gets Err
 ```
+
+with `Actor.reply`, `Actor.abandon` and `Actor.ack(r : Reply(Unit))` (= `reply(r, ())`) in
+`stdlib/actor.march`. `actor_reply_retain` is removed from the surface: storing the
+channel is a move, and the lowering takes the extra runtime reference when a channel is
+moved into state.
 
 What falls out, with no further rules:
 
@@ -129,18 +138,64 @@ constructor's actor fit this pid's state type?) applies to calls unchanged.
 **Inside the handler** the parameter list is checked as written: `reply_to : Reply(Int)`,
 then the payload. Only the caller-facing constructor drops the first parameter.
 
-### What `Reply` is not (in this design)
+### The reply channel is linear
 
-`Reply(a)` is **not linear** in this design. "Reply exactly once" is the right law and
-March has linear types (actor state may already own linear fields), so a linear `Reply`
-is plausible. It is left out here because it is a second, separable decision: it changes
-what every call handler must do on every path (including error paths), it interacts with
-`Actor.reply_retain` (which today takes a second runtime reference so a channel can be
-stored and answered on a later turn), and it can be added later without changing the
-syntax above. Until then the behaviour is today's: a handler that never replies makes the
-caller time out, and a reply to a call that has already returned is not delivered as the
-answer to a later call (replies carry a per-call correlation id,
-`march_actor_call_unwrap`). See open question 5.
+`Reply(a)` is an `always_linear` type, so the existing linearity checker applies with no
+new machinery: a handler's parameters are already tracked (`bind_lam_param` in the
+`DActor` arm of `lib/typecheck/typecheck.ml`), and actor state already owns linear fields
+for the turn (`specs/lang/linear-types.md`, "Linear Types and Actors").
+
+A call handler must consume `reply_to` exactly once on every path, by one of:
+
+| Use | Meaning |
+|---|---|
+| `Actor.reply(reply_to, v)` / `Actor.ack(reply_to)` | answer now |
+| `{ state with waiter: Some(reply_to) }` | keep it in a state field; answer on a later turn |
+| `send(other, Forwarded(reply_to, ...))` | hand the obligation to another actor (a send moves a linear value) |
+| `Actor.abandon(reply_to)` | decline; the caller's `Actor.call` returns `Err("abandoned")` at once |
+
+So these are compile errors, with the linearity checker's existing messages:
+
+```march
+on Get(reply_to : Reply(Int)) do
+  if state.ready do
+    Actor.reply(reply_to, state.count)
+    state
+  else
+    state                      -- error: the linear value `reply_to` was never used
+  end
+end
+
+on Get(reply_to : Reply(Int)) do
+  Actor.reply(reply_to, 1)
+  Actor.reply(reply_to, 2)     -- error: `reply_to` is used more than once here
+  state
+end
+```
+
+**Holding channels across turns.** One pending caller is a state field of type
+`Option(Reply(T))`. Many pending callers go in a `LinearMap(Int, Reply(T))` keyed by an
+arrival counter (`stdlib/linear_map.march`), since an ordinary `Map`, `List` or `Deque`
+may drop or copy what it holds and so cannot hold a linear value.
+
+This changes the two stdlib actors that hold channels today. Both keep them as closures
+(`fn ok -> Actor.reply(r, ok)`) in a `Deque` / `List`
+(`stdlib/node_queue.march` `Wait`, `stdlib/session_node.march` around line 772). A closure
+cannot capture a linear value, so both move to a `LinearMap`. `session_node` also
+deliberately drops an older waiter when a newer one arrives; that becomes an explicit
+`Actor.abandon` of the old one, and its caller learns immediately instead of timing out.
+These two are the first migration tests.
+
+**A channel that is dropped anyway.** The checker cannot cover a handler that panics while
+holding a channel, an actor that dies with channels in its state or mailbox, or untyped
+code. For those the runtime closes the gap: a reply-ref that is freed without having been
+replied to sends its caller an "abandoned" envelope, so the caller gets
+`Err("abandoned")` promptly instead of waiting out its timeout. Reply-refs are already
+reference-counted heap objects with their own tag (`MARCH_CALL_REPLY_TAG`), so this is a
+check on the free path of that one tag plus a "replied" bit. `Actor.abandon` is then just
+"drop it now". To confirm when building: that an actor's death releases its state and
+queued messages (so the hook fires), and that the tag check costs nothing measurable on
+the general free path. The interpreter does the same from its actor-death path.
 
 ### Representation and routing
 
@@ -175,21 +230,20 @@ Actor.call(pid, GetReq, 5000)             -- separate sentinel type, positional
 actor_call(pool, Checkout(0), 5000)       -- own constructor with a placeholder argument
 ```
 
-Proposed migration, in two steps:
+Migration, in three steps:
 
-1. **This change.** The typed form above is added. The untyped form keeps working through
-   `Actor.call_untyped(pid, sentinel, timeout)`, which is today's `Actor.call` under a new
-   name, with today's runtime path. A call site that passes a non-`Request` message to
-   `Actor.call` gets an error that names `Actor.call_untyped` and carries a machine fix, so
-   `forge fix` migrates a project mechanically. The stdlib and examples are migrated to the
-   typed form in the same PR; `test/native` keeps a few untyped fixtures to pin
-   `call_untyped`.
-2. **A later release.** `Actor.call_untyped` warns as deprecated, then is removed along
-   with `call_tags` and the positional routing.
-
-The alternative, keeping `Actor.call` untyped and naming the new one something else
-(`Actor.ask`), breaks nothing but leaves the good name on the unsafe form permanently.
-See open question 1.
+1. **This change.** `Actor.call` becomes the typed form. Today's behaviour moves to
+   `Actor.call_untyped(pid, sentinel, timeout)`, same runtime path. A call site that passes
+   a non-`Request` message to `Actor.call` gets an error that names `Actor.call_untyped`
+   and carries a machine fix, so `forge fix` migrates a project mechanically. The stdlib
+   and examples move to the typed form in the same PR; `test/native` keeps a few untyped
+   fixtures to pin `call_untyped`.
+2. **Next release.** An un-annotated reply parameter warns: "`reply_to` is used as a reply
+   channel; annotate it `Reply(T)`". The checker recognises one by use: a handler parameter
+   passed to `Actor.reply`, and it can print the `T` it inferred from the reply value, so
+   the warning carries a machine fix too. `Actor.call_untyped` warns as deprecated.
+3. **The release after.** The warning becomes an error; `Actor.call_untyped`, the
+   positional routing and `call_tags` are removed.
 
 ### Docs and diagnostics
 
@@ -216,35 +270,45 @@ Both are in `2026-11-04-actor-call-reply-untyped.md` and are **not** part of thi
 - Calls across nodes. `march_actor_call` resolves its target in the local actor table;
   this design does not change what a call to a remote pid does.
 - A typed error (`Result(a, CallError)` instead of `Result(a, String)`).
-- Linear reply channels (above).
 - The interpreter's timeout behaviour (it cannot preempt a running handler; documented).
 
 ## Build order
 
 Each step lands green on its own.
 
-1. **Types and constructor registration.** `Reply`, `Request`, `ci_reply`, the two
-   `check_send_target` errors, `call_untyped`. Typechecker tests and `test/errors/` cases.
-   At this point a typed call checks but would misroute, so the typed form is rejected
-   outside tests until step 2.
+1. **Types and constructor registration.** `Reply` (always-linear), `Request`, `ci_reply`,
+   the typed builtins, the two `check_send_target` errors, `call_untyped`. Typechecker
+   tests and `test/errors/` cases, including the linearity rejections above. A typed call
+   checks but would misroute, so the typed form is rejected outside tests until step 2.
 2. **Runtime and interpreter.** Field-0 reply slot in lowering, `march_actor_call`, the
-   interpreter's `actor_call`. `test/native` fixtures run interpreted and compiled: payload
-   delivered, call handler not first, zero-payload call, shared message, reply held across
-   turns, timeout.
-3. **Migrate** the stdlib, examples and docs; add the machine fix.
-4. Sanitizer pass over the new fixtures (the message is now reused instead of rebuilt, a
-   reference-counting change), and `bench/` actor benchmarks for a regression check.
+   interpreter's `actor_call`, the abandoned-on-drop hook and `Actor.abandon`.
+   `test/native` fixtures, interpreted and compiled: payload delivered, call handler not
+   first, zero-payload call in both spellings, shared message, channel held across turns,
+   forwarded to another actor, abandoned, handler panics while holding, timeout.
+3. **Migrate** `node_queue` and `session_node` to `LinearMap` first (they are the hard
+   cases), then the rest of the stdlib, the examples and the docs; add the machine fix.
+4. Sanitizer pass over the new fixtures (the message is reused instead of rebuilt, and
+   reply-refs gain a free-path hook: both are reference-counting changes), and the actor
+   benchmarks in `bench/` for a regression check.
+
+## Decisions
+
+Made 2026-12-15.
+
+1. **Name.** The typed form takes `Actor.call`; the old form becomes `Actor.call_untyped`.
+2. **Un-annotated reply parameters** eventually become an error asking for `Reply(T)`
+   (warning first; see Compatibility).
+3. **Zero-payload calls** accept both `Get` and `Get()`.
+4. **`Actor.ack(reply_to)`** is added for `Reply(Unit)`.
+5. **`Reply` is linear** from the start.
 
 ## Open questions
 
-1. **Name.** Take `Actor.call` for the typed form and rename the old one
-   (`call_untyped`), as proposed, or leave `Actor.call` alone and add the typed form under a
-   new name? The proposal breaks untyped call sites at compile time, with a machine fix.
-2. **Un-annotated reply parameters.** Should `on Get(reply_to)` with no annotation stay an
-   untyped handler forever, or eventually become an error asking for `Reply(T)`?
-3. **Zero-payload spelling.** `Actor.call(pid, Get, t)` (bare constructor, proposed) or
-   `Get()`?
-4. **Replying with nothing.** A call used only as a synchronisation point would be
-   `Reply(Unit)` and `Actor.reply(reply_to, ())`. Worth an `Actor.ack(reply_to)` helper?
-5. **Linear `Reply`.** Make the reply channel linear now (the handler must reply or store
-   it on every path), or ship non-linear and tighten later?
+1. **What the caller sees when a channel is dropped.** Proposed: `Err("abandoned")` for
+   both `Actor.abandon` and a channel freed unanswered (panic, actor death). Should a dead
+   target be distinguishable (`Err("actor died")`)? That needs the hook to know why the
+   channel was freed.
+2. **Many waiters.** `LinearMap(Int, Reply(T))` keyed by an arrival counter works with
+   what exists. Is a dedicated linear FIFO (`LinearQueue`) worth adding for this pattern?
+3. **`Actor.abandon` name**, and whether it should take a reason string that the caller
+   sees.
