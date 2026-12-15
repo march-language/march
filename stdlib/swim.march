@@ -15,6 +15,28 @@
 --   4. suspect timer expires       -> mark Dead + Gossip
 -- A node refutes a false suspicion by bumping its own incarnation and
 -- re-announcing Alive (incarnation-ordered CRDT merge in Membership).
+--
+-- Advance a probe through a successful acknowledgement using a simulated clock.
+--
+-- ```march native
+-- mod ExampleSwim do
+--   needs IO.Console
+--
+--   fn main() do
+--     let members = Membership.observe(Membership.empty(), Membership.alive("peer", 1))
+--     let initial = Swim.make("local", 1, members, Swim.config(100, 1000, 2))
+--     let (probing, _) = Swim.begin_period(initial, 0, "peer")
+--     let acknowledged = Swim.on_ack(probing, "peer")
+--     let (_, actions) = Swim.end_period(acknowledged, 150)
+--     println(int_to_string(List.length(actions)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 0
+-- ```
+
 mod Swim do
 
   -- Protocol tunables (durations in ms). suspect_timeout_ms must exceed the

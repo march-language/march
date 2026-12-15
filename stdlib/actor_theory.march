@@ -19,6 +19,28 @@
 --
 -- The names are prefixed (`ActorEnv`, `EnvMsg`, `QEnd`, ...): March has one
 -- global type namespace, so a stdlib type named like a user's would collide.
+--
+-- Select messages from one sender while preserving their order in the mailbox.
+--
+-- ```march native
+-- mod ExampleActorTheory do
+--   needs IO.Console
+--
+--   fn main() do
+--     let queue = Actor.Theory.QEnd
+--       |> Actor.Theory.qenq(Actor.Theory.EnvMsg(7, 10))
+--       |> Actor.Theory.qenq(Actor.Theory.EnvMsg(8, 20))
+--       |> Actor.Theory.qenq(Actor.Theory.EnvMsg(7, 30))
+--     let messages = Actor.Theory.payloads(Actor.Theory.from_sender(7, queue))
+--     println(String.join(List.map(messages, int_to_string), ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 10, 30
+-- ```
+
 mod Actor.Theory do
 
   -- What arrives in a mailbox: a message (sender, payload), a monitor's Down

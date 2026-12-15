@@ -36,6 +36,28 @@
 -- host:port, IO.NetListen on the port): the outer Err(CapError(...)) is a
 -- refused attempt, which opens no socket. Using a handle needs no authority.
 --   Socket.error_message(e)                : String
+--
+-- Handle a connection refused by the program's own capability scope.
+--
+-- ```march native
+-- mod ExampleSocket do
+--   needs IO.Console, IO.NetConnect
+--
+--   fn main() do
+--     let result = restrict IO.NetConnect("api.example.test") do
+--       Socket.connect("worker.example.test", 443)
+--     end
+--     match result do
+--       Err(_) -> println("connection outside scope")
+--       Ok(_) -> panic("connection should be refused")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- connection outside scope
+-- ```
 
 mod Socket do
   needs IO.NetConnect

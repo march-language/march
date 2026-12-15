@@ -8,6 +8,25 @@
 -- - fold_left is the primitive; fold_right recurses on the structure
 -- - sort uses merge sort
 --
+-- Split a queue of work into a batch and the remaining items.
+--
+-- ```march try
+-- mod ExampleList do
+--   needs IO.Console
+--
+--   fn main() do
+--     let (batch, later) = List.split_at(["draft", "review", "publish"], 2)
+--     println(String.join(batch, ", "))
+--     println(String.join(later, ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- draft, review
+-- publish
+-- ```
+--
 -- doc: try
 
 mod List do
@@ -22,7 +41,7 @@ mod List do
       march> List.empty()
       []
   """
-  fn empty() : List(a) do
+  fn empty() : {List(a) | len(_) == 0} do
     Nil
   end
 
@@ -36,7 +55,7 @@ mod List do
       march> List.singleton("hi")
       ["hi"]
   """
-  fn singleton(x : a) : List(a) do
+  fn singleton(x : a) : {List(a) | len(_) == 1} do
     Cons(x, Nil)
   end
 

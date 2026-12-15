@@ -4,6 +4,30 @@
 -- public key, and an incarnation counter that increments each time the node
 -- restarts (so peers can tell a fresh start from a stale one — SWIM-style).
 -- The identity is serialized with MessagePack and sent inside a NetFrame.
+--
+-- Round-trip a node identity and inspect its incarnation.
+--
+-- ```march native
+-- mod ExampleNodeIdentity do
+--   needs IO.Console
+--
+--   fn main() do
+--     let identity = NodeIdentity.make("worker-a", "example-key", 4)
+--     match NodeIdentity.decode(NodeIdentity.encode(identity)) do
+--       Ok(decoded) ->
+--         println(decoded.name)
+--         println(int_to_string(decoded.incarnation))
+--       Err(message) -> panic(message)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- worker-a
+-- 4
+-- ```
+
 mod NodeIdentity do
 
   type Identity = { name : String, node_id : String, incarnation : Int }

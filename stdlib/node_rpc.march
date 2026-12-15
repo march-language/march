@@ -13,6 +13,34 @@
 -- unit-testable and pins down exactly what that mechanism must provide:
 -- per target, its (sig_hash, impl_hash) and an `invoke : args-bytes -> result-bytes`
 -- stub (Err models a crash/exit inside the target body).
+--
+-- Check that a reply matches the request before reading its payload.
+--
+-- ```march native
+-- mod ExampleNodeRpc do
+--   needs IO.Console
+--
+--   fn main() do
+--     let reference = RemoteCall.remote_ref("Inventory", "count", "example-signature", "example-implementation")
+--     let sender = GlobalPid.make("caller", 5, 1)
+--     let request = RemoteCall.request(reference, [], sender, 1000, 42)
+--     let reply = RemoteCall.ok_reply(42, [7])
+--     if NodeRpc.matches(request, reply) do
+--       match NodeRpc.interpret(reply) do
+--         Ok(bytes) -> println(String.join(List.map(bytes, int_to_string), ", "))
+--         Err(error) -> panic(RemoteCall.error_message(error))
+--       end
+--     else
+--       panic("reply has a different correlation ID")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 7
+-- ```
+
 mod NodeRpc do
 
   -- A locally-enrolled remote target: CAS identity + marshalling invoker.

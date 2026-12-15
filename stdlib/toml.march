@@ -17,6 +17,27 @@
 --   Toml.get_table(v, key)    : Option(TomlValue)
 --   Toml.get_array(v, key)    : Option(List(TomlValue))
 --
+-- Read a typed value from a nested TOML table.
+--
+-- ```march try
+-- mod ExampleToml do
+--   needs IO.Console
+--
+--   fn main() do
+--     match Toml.parse("[server]\nport = 8080\n") do
+--       Ok(config) ->
+--         let port = Option.flat_map(Toml.get(config, "server"), fn table -> Toml.get_int(table, "port"))
+--         println(int_to_string(Option.unwrap_or(port, 4000)))
+--       Err(_) -> panic("invalid TOML")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 8080
+-- ```
+--
 -- doc: try
 
 mod Toml do

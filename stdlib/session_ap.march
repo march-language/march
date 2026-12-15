@@ -20,7 +20,24 @@
 -- mode only; a shared-secret node has no certificates and checks nothing
 -- (specs/lang/clustering.md, "Authorization").
 --
+-- Compose the name of an access-point permission for a role.
+--
+-- ```march native
+-- mod ExampleSessionAP do
+--   needs IO.Console
+--
+--   fn main() do
+--     println(SessionAP.permission("Checkout", "Buyer", SessionAP.initiate_mode()))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- Checkout.Buyer:initiate
+-- ```
+--
 -- doc: try
+
 mod SessionAP do
 
   doc """

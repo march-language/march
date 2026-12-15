@@ -12,6 +12,29 @@
 --   concat                  O(|d2|) amortised
 --   to_list / from_list     O(n)
 --
+-- Take one item from each end of a deque.
+--
+-- ```march try
+-- mod ExampleDeque do
+--   needs IO.Console
+--
+--   fn main() do
+--     let jobs = Deque.from_list(["first", "middle", "last"])
+--     let (front, remaining) = Deque.pop_front(jobs)
+--     let (remaining, back) = Deque.pop_back(remaining)
+--     println(Option.unwrap_or(front, "empty"))
+--     println(Option.unwrap_or(back, "empty"))
+--     println(String.join(Deque.to_list(remaining), ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- first
+-- last
+-- middle
+-- ```
+--
 -- doc: try
 
 mod Deque do

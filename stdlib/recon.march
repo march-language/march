@@ -22,7 +22,30 @@
 -- `format_top`, which renders rows you hand it, carries runnable ones. Every
 -- reader answers its empty value (Nil, None, zeros) when the query fails.
 --
+-- Format a synthetic actor backlog row and check the resulting table.
+--
+-- ```march native
+-- mod ExampleRecon do
+--   needs IO.Console
+--
+--   fn main() do
+--     let row = { pid: 12, type_name: "Worker", names: ["billing"], status: "running", value: 40,
+--       mbox: 40, stack_bytes: 8192, link: "supervised", parent: None, parent_type: "",
+--       spawned_by: None, children: 0, crashes: 1, child_crashes: 0, supervision: None }
+--     let table = Recon.format_top([row])
+--     println(to_string(String.contains(table, "billing")))
+--     println(int_to_string(List.length(String.split(table, "\n"))))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- 2
+-- ```
+--
 -- doc: try
+
 mod Recon do
   needs Actor.Introspect
   needs Actor.Debug

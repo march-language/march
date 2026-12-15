@@ -49,6 +49,26 @@
 -- once a second per part).  There is no background sweeper thread, so a table
 -- that is never written again keeps its expired entries until it is closed.
 --
+-- Increment a named counter and read it back from a typed table.
+--
+-- ```march native
+-- mod ExampleVault do
+--   needs IO.Mut, IO.Console
+--
+--   fn main() do
+--     let counters : Vault(Int) = Authority.must(Vault.new("example-counters"))
+--     Vault.put(counters, "jobs", 2)
+--     Vault.incr(counters, "jobs", 3)
+--     println(int_to_string(Vault.get_or(counters, "jobs", 0)))
+--     Vault.close(counters)
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 5
+-- ```
+--
 -- doc: try
 
 mod Vault do

@@ -24,6 +24,24 @@
 --   replace_all(pattern, replacement, string) -> String
 --   split(pattern, string)                    -> List(String)
 --
+-- Find which words match an anchored pattern.
+--
+-- ```march native
+-- mod ExampleRegex do
+--   needs IO.Console
+--
+--   fn main() do
+--     let names = ["item42", "item", "other42"]
+--     let numbered = List.filter(names, fn name -> Regex.matches("^item[0-9]+$", name))
+--     println(String.join(numbered, ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- item42
+-- ```
+--
 -- doc: try
 
 mod Regex do
@@ -728,7 +746,7 @@ mod Regex do
 
   ## Examples
 
-      march> Regex.default_opts() == { case_insensitive: false, multiline: false }
+      march> match Regex.default_opts() do { case_insensitive: false, multiline: false } -> true | _ -> false end
       true
       march> Regex.matches_opts("ABC", "abc", { Regex.default_opts() with case_insensitive: true })
       true

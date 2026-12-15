@@ -8,6 +8,24 @@
 -- module.  Fragments can be stored in Vault for fragment caching and
 -- re-embedded into parent templates via ~H sigils without double-escaping.
 --
+-- Render user-provided text inside an HTML element.
+--
+-- ```march try
+-- mod ExampleHtml do
+--   needs IO.Console
+--
+--   fn main() do
+--     let label = "Books & Maps"
+--     let markup = ~H"<h1>${label}</h1>"
+--     println(IOList.to_string(markup))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- <h1>Books &amp; Maps</h1>
+-- ```
+--
 -- doc: try
 
 mod Html do

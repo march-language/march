@@ -3,6 +3,27 @@
 -- All functions operate on (a, b) pairs.
 -- Use let-destructuring to access components.
 --
+-- Pair names with scores and display a small report.
+--
+-- ```march try
+-- mod ExampleTuple do
+--   needs IO.Console
+--
+--   fn main() do
+--     let rows = Tuple.zip(["Ada", "Lin"], [95, 88])
+--     let lines = List.map(rows, fn row ->
+--       let (name, score) = row
+--       name ++ "=" ++ int_to_string(score))
+--     println(String.join(lines, "\n"))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- Ada=95
+-- Lin=88
+-- ```
+--
 -- doc: try
 
 mod Tuple do
@@ -96,7 +117,7 @@ mod Tuple do
       march> Tuple.to_list((1, 2))
       [1, 2]
   """
-  fn to_list(t : (a, a)) : List(a) do
+  fn to_list(t : (a, a)) : {List(a) | len(_) == 2} do
     let (x, y) = t
     Cons(x, Cons(y, Nil))
   end

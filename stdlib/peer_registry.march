@@ -4,6 +4,26 @@
 -- with the socket fd of its connection. Re-registering the same NodeId
 -- replaces the prior entry (the newer connection wins) — so there is at most
 -- one live connection per peer, the invariant the L2 net-kernel maintains.
+--
+-- Check whether a peer has appeared in a fresh registry.
+--
+-- ```march native
+-- mod ExamplePeerRegistry do
+--   needs IO.Console
+--
+--   fn main() do
+--     let registry = PeerRegistry.empty()
+--     println(int_to_string(PeerRegistry.size(registry)))
+--     println(to_string(PeerRegistry.contains(registry, "worker-a")))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 0
+-- false
+-- ```
+
 mod PeerRegistry do
 
   -- `fd` is the CONTROL connection; `data_fd` the data one, -1 until it is

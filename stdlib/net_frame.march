@@ -8,6 +8,30 @@
 -- decode pulls one complete frame off the front of a (possibly partial) buffer,
 -- returning the payload and the unconsumed remainder; None means "need more
 -- bytes" (the header or body has not fully arrived yet).
+--
+-- Decode a complete frame and retain the bytes of a partial next header.
+--
+-- ```march native
+-- mod ExampleNetFrame do
+--   needs IO.Console
+--
+--   fn main() do
+--     let frame = NetFrame.encode([7, 8])
+--     match NetFrame.decode(List.append(frame, [0, 0])) do
+--       Some((payload, remaining)) ->
+--         println(int_to_string(List.length(payload)))
+--         println(int_to_string(List.length(remaining)))
+--       None -> panic("expected one complete frame")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 2
+-- 2
+-- ```
+
 mod NetFrame do
 
   pfn lo8(n : Int) : Int do int_and(n, 255) end
@@ -24,7 +48,8 @@ mod NetFrame do
   Prepend a 4-byte big-endian length header to [payload] (bytes 0..255).
   The length must be below 2^32; it is not checked.
 
-      NetFrame.encode([1, 2, 3])   -- [0, 0, 0, 3, 1, 2, 3]
+      march> NetFrame.encode([1, 2, 3])
+      [0, 0, 0, 3, 1, 2, 3]
   """
   fn encode(payload : List(Int)) : List(Int) do
     List.append(len4(List.length(payload)), payload)
@@ -34,7 +59,10 @@ mod NetFrame do
   The body length the first four bytes of [buf] announce (big-endian), or 0
   when [buf] has fewer than four bytes (the caller checks there are four).
 
-      NetFrame.body_length([0, 0, 1, 2, 99])   -- 258
+      march> NetFrame.body_length([0, 0, 1, 2, 99])
+      258
+      march> NetFrame.body_length([0, 0, 1])
+      0
   """
   fn body_length(buf : List(Int)) : Int do
     match List.take(buf, 4) do
@@ -50,8 +78,12 @@ mod NetFrame do
   frame; None when more bytes are needed (fewer than four, or a body still
   short). Linear in the buffer length.
 
-      NetFrame.decode([0, 0, 0, 2, 7, 8, 9])   -- Some(([7, 8], [9]))
-      NetFrame.decode([0, 0, 0, 2, 7])         -- None
+      march> NetFrame.decode([0, 0, 0, 2, 7, 8, 9]) == Some(([7, 8], [9]))
+      true
+      march> Option.is_none(NetFrame.decode([0, 0, 0, 2, 7]))
+      true
+      march> NetFrame.decode([0, 0, 0, 0]) == Some(([], []))
+      true
   """
   fn decode(buf : List(Int)) : Option((List(Int), List(Int))) do
     if List.length(buf) < 4 do

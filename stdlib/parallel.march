@@ -34,6 +34,24 @@
 --
 -- See docs/cookbook/parallel-data.md for full examples.
 --
+-- Transform a vector using two workers and print the results in input order.
+--
+-- ```march native
+-- mod ExampleParallel do
+--   needs IO.Console, IO.Spawn
+--
+--   fn main() do
+--     let input = RRB.from_list([3, 1, 4, 2])
+--     let squares = Parallel.pmap_n(input, fn n -> n * n, 2)
+--     println(String.join(List.map(RRB.to_list(squares), int_to_string), ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 9, 1, 16, 4
+-- ```
+--
 -- doc: try
 
 mod Parallel do

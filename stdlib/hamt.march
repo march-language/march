@@ -30,6 +30,24 @@
 -- whose hashes agree on them share a collision bucket and are told apart by
 -- eq_fn, whatever the higher bits are.
 --
+-- Use a hash trie with explicit hash and equality functions.
+--
+-- ```march native
+-- mod ExampleHamt do
+--   needs IO.Console
+--
+--   fn main() do
+--     let table = Hamt.insert(Hamt.empty(), "pear", 4, hash, fn (a, b) -> a == b)
+--     let value = Hamt.get(table, "pear", hash, fn (a, b) -> a == b)
+--     println(int_to_string(Option.unwrap_or(value, 0)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 4
+-- ```
+--
 -- doc: try
 
 mod Hamt do

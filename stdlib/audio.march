@@ -12,13 +12,29 @@
 -- Browsers block audio output until a user gesture occurs on the page --
 -- call `resume` from inside your first tap/click handler.
 --
--- Usage:
---   let actx = Js.Audio.create()
---   Js.Audio.resume(actx)                              -- call on first user gesture
---   Js.Audio.beep(actx, 900.0, 0.05, "square")          -- laser-ish blip
---   Js.Audio.sweep(actx, 400.0, 900.0, 0.12, "sine")    -- rising chime
---   Js.Audio.noise_burst(actx, 0.2, 900.0)              -- explosion-ish thud
---   Js.Audio.set_volume(actx, 0.0)                      -- mute
+-- Click the button to play a short tone. Save this program as `example.march`
+-- and run `march --target js -o example.mjs example.march`. In the same
+-- directory, serve an HTML page containing
+-- `<script type="module" src="./example.mjs"></script>`.
+--
+-- ```march js
+-- mod ExampleAudio do
+--   needs Ffi
+--   needs IO.Foreign
+--
+--   fn main() do
+--     let button = Js.Dom.create("button")
+--     let audio = Js.Audio.create()
+--     Js.Audio.set_volume(audio, 0.2)
+--     Js.Dom.set_text(button, "Play a tone")
+--     Js.Dom.listen(button, "click", fn _ -> do
+--       Js.Audio.resume(audio)
+--       Js.Audio.beep(audio, 440.0, 0.2, "sine")
+--     end)
+--     Js.Dom.append(Js.Dom.body(), button)
+--   end
+-- end
+-- ```
 
 mod Js.Audio do
   needs Ffi

@@ -36,6 +36,25 @@
 --   and sent back over the WebSocket.
 --
 -- See also: channel.march, channel_server.march, websocket.march.
+--
+-- Check whether a topic matches a configured channel route.
+--
+-- ```march native
+-- mod ExampleChannelSocket do
+--   needs IO.Console
+--
+--   fn main() do
+--     let routes = [Channel.channel_route("room:*", "RoomChannel")]
+--     println(to_string(ChannelSocket.has_route(routes, "room:lobby")))
+--     println(to_string(ChannelSocket.has_route(routes, "stats:daily")))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- false
+-- ```
 
 mod ChannelSocket do
 

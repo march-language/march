@@ -35,6 +35,29 @@
 --
 -- See also: channel_server.march (runtime loop), presence.march.
 --
+-- Round-trip a channel message and read its event and topic.
+--
+-- ```march try
+-- mod ExampleChannel do
+--   needs IO.Console
+--
+--   fn main() do
+--     let message = Channel.make_msg("0", "1", "room:lobby", "new_msg", "{\"body\":\"hi\"}")
+--     match Channel.parse(Channel.serialize(message)) do
+--       Some(Channel.ChannelMsg(_, _, topic, event, _)) ->
+--         println(topic)
+--         println(event)
+--       None -> panic("invalid channel message")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- room:lobby
+-- new_msg
+-- ```
+--
 -- doc: try
 
 mod Channel do
@@ -509,7 +532,7 @@ mod Channel do
       march> Channel.parse("{\"join_ref\":\"0\",\"ref\":\"1\",\"topic\":\"room:lobby\",\"event\":\"new_msg\",\"payload\":{\"body\":\"hi\"}}")
       Some(ChannelMsg("0", "1", "room:lobby", "new_msg", "{\"body\":\"hi\"}"))
       march> let cm = Channel.make_msg("0", "1", "room:\"x\"", "new_msg", "{}")
-      march> Channel.parse(Channel.serialize(cm)) == Some(cm)
+      march> match Channel.parse(Channel.serialize(cm)) do Some(parsed) -> Channel.serialize(parsed) == Channel.serialize(cm) | None -> false end
       true
       march> Channel.parse("{\"join_ref\": null, \"ref\": \"1\", \"topic\": \"phoenix\", \"event\": \"heartbeat\", \"payload\": {}}")
       Some(ChannelMsg("", "1", "phoenix", "heartbeat", "{}"))

@@ -12,6 +12,26 @@
 -- Use OrderedMap if you need sorted iteration, or Map for comparator-derived
 -- key equality (Map is also hash-ordered).
 --
+-- Count how often each fruit appears in a list.
+--
+-- ```march native
+-- mod ExampleHashMap do
+--   needs IO.Console
+--
+--   fn main() do
+--     let counts = List.fold_left(["pear", "apple", "pear"], HashMap.new(), fn (counts, fruit) ->
+--       HashMap.put(counts, fruit, HashMap.get_or(counts, fruit, 0) + 1))
+--     println(int_to_string(HashMap.get_or(counts, "pear", 0)))
+--     println(int_to_string(HashMap.get_or(counts, "plum", 0)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 2
+-- 0
+-- ```
+--
 -- doc: try
 
 mod HashMap do

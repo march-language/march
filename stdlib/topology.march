@@ -48,6 +48,28 @@
 -- reports what it applied and the offers it holds to MARCH_TOPOLOGY_STATUS
 -- (`forge topology status` reads it). The reconciler never opens or closes
 -- an offer itself.
+--
+-- Check which nodes are eligible for a role limited to a label.
+--
+-- ```march native
+-- mod ExampleTopology do
+--   needs IO.Console
+--
+--   fn main() do
+--     let placement = Topology.count_on("compute", 2)
+--     println(Topology.placement_text(placement))
+--     println(to_string(Topology.eligible_here(placement, ["compute", "east"])))
+--     println(to_string(Topology.eligible_here(placement, ["storage", "east"])))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- count 2 on compute
+-- true
+-- false
+-- ```
+
 mod Topology do
   needs IO
   needs IO.Mut

@@ -15,6 +15,30 @@
 -- That makes `merge` associative/commutative/idempotent — the CRDT join the
 -- generic gossip/anti-entropy loop uses (Merkle anti-entropy at this layer,
 -- since the registry can hold many names; see the design spec).
+--
+-- Merge a registration with its later removal.
+--
+-- ```march native
+-- mod ExampleGlobalRegistry do
+--   needs IO.Console
+--
+--   fn main() do
+--     let first = VectorClock.increment(VectorClock.new(), "worker")
+--     let names = GlobalRegistry.register(GlobalRegistry.empty(), "jobs", "worker", 7, first)
+--     let later = VectorClock.increment(first, "worker")
+--     let removed = GlobalRegistry.unregister(names, "jobs", later)
+--     let merged = GlobalRegistry.merge(names, removed)
+--     println(to_string(Option.is_some(GlobalRegistry.lookup(names, "jobs"))))
+--     println(to_string(Option.is_none(GlobalRegistry.lookup(merged, "jobs"))))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- true
+-- ```
+
 mod GlobalRegistry do
 
   -- A name binding. `present = false` is a tombstone left by `unregister`.

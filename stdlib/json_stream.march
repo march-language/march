@@ -10,6 +10,31 @@
 -- namespace is flat across modules, and Json.JsonValue already owns the
 -- natural names.  Do not rename until FQN type identity lands.
 --
+-- Sum numbers in a JSON array split across input chunks.
+--
+-- ```march try
+-- mod ExampleJsonStream do
+--   needs IO.Console
+--
+--   fn main() do
+--     let chunks = Seq.from_list(["[1", "0,20", ",30]"])
+--     let total = JsonStream.fold(chunks, 0, fn (sum, event) ->
+--       match event do
+--         JsonStream.EvNum(n) -> sum + float_to_int(n)
+--         _ -> sum
+--       end)
+--     match total do
+--       Ok(n) -> println(int_to_string(n))
+--       Err(error) -> panic(JsonStream.err_to_string(error))
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 60
+-- ```
+--
 -- doc: try
 
 mod JsonStream do

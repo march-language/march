@@ -10,6 +10,30 @@
 --   |> HttpServer.plug(logger)
 --   |> HttpServer.plug(router)
 --   |> HttpServer.listen())
+--
+-- Test a handler with an in-memory request.
+--
+-- ```march native
+-- mod ExampleHttpServer do
+--   needs IO
+--
+--   fn main() do
+--     let conn = HttpServer.test_conn(:get, "/health?full=1", [], "")
+--     let response = HttpServer.text(conn, 200, "ready")
+--     println(HttpServer.path(response))
+--     println(HttpServer.query_string(response))
+--     println(int_to_string(HttpServer.status(response)))
+--     println(HttpServer.resp_body(response))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- /health
+-- full=1
+-- 200
+-- ready
+-- ```
 
 mod HttpServer do
   -- This module's listen/spawn_n/wait_for functions call the http_server_listen /

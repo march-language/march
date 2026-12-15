@@ -37,6 +37,25 @@
 --   size                      O(n)
 --   Traversals (fold / keys)  O(n)
 --
+-- Look up a stored value and supply a default for a missing key.
+--
+-- ```march try
+-- mod ExampleMap do
+--   needs IO.Console
+--
+--   fn main() do
+--     let stock = Map.insert(Map.empty(), "notebooks", 3, Map.str_cmp)
+--     println(int_to_string(Map.get_or(stock, "notebooks", 0, Map.str_cmp)))
+--     println(int_to_string(Map.get_or(stock, "pencils", 0, Map.str_cmp)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 3
+-- 0
+-- ```
+--
 -- doc: try
 
 mod Map do

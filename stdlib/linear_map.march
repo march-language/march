@@ -50,6 +50,29 @@
 -- value cannot be linear), so the examples below build and consume each map
 -- inside one expression; `two(0)` stands for a fresh map {1: 10, 2: 20}.
 --
+-- Take a value out of a linear map and consume the remaining entries.
+--
+-- ```march native
+-- mod ExampleLinearMap do
+--   needs IO.Console
+--
+--   fn main() do
+--     let tasks = LinearMap.empty_string()
+--     let (_, tasks) = LinearMap.put(tasks, "A1", "review")
+--     let (_, tasks) = LinearMap.put(tasks, "B2", "publish")
+--     let (next, remaining) = LinearMap.take(tasks, "A1")
+--     println(Option.unwrap_or(next, "no task"))
+--     let labels = List.map(LinearMap.to_list(remaining), Tuple.second)
+--     println(String.join(labels, ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- review
+-- publish
+-- ```
+--
 -- doc: try
 
 mod LinearMap do

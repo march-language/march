@@ -21,6 +21,28 @@
 -- each_chunk close the handle on normal return; if `f` panics they do
 -- not close it there, and the descriptor is released only when the
 -- handle's last reference is dropped.
+--
+-- Stream lines from a new file and remove the file afterward. Run in a scratch directory.
+--
+-- ```march native
+-- mod ExampleFile do
+--   needs IO
+--
+--   fn main() do
+--     let path = "file-doc-example.txt"
+--     let? _ = Authority.must(File.write(path, "draft\nreview\n"))
+--     let? total = Authority.must(File.with_lines(path, fn lines ->
+--       Seq.fold(lines, 0, fn (count, _) -> count + 1)))
+--     let? _ = Authority.must(File.delete(path))
+--     println(int_to_string(total))
+--     Ok(())
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 2
+-- ```
 
 mod File do
   needs IO.FileRead

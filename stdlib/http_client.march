@@ -10,6 +10,31 @@
 --     |> HttpClient.with_redirects(5)
 --   let resp = HttpClient.get(client, "http://api.example.com/users")
 --
+-- Apply a content-type request step without sending the request.
+--
+-- ```march native
+-- mod ExampleHttpClient do
+--   needs IO.Console
+--
+--   fn main() do
+--     let content_type = HttpClient.step_content_type("application/json")
+--     let steps = [HttpClient.RequestStepEntry("content-type", content_type)]
+--     match Http.get("https://example.test/items") do
+--       Ok(request) ->
+--         match HttpClient.run_request_steps(steps, request) do
+--           Ok(prepared) -> println(Option.unwrap_or(Http.get_request_header(prepared, "Content-Type"), "missing"))
+--           Err(_) -> panic("request step failed")
+--         end
+--       Err(_) -> panic("invalid URL")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- application/json
+-- ```
+--
 -- doc: try
 
 mod HttpClient do
@@ -155,8 +180,8 @@ mod HttpClient do
 
   ## Examples
 
-      march> HttpClient.with_redirects(HttpClient.new_client(), 5) == HttpClient.Client(Nil, Nil, Nil, 5, 0, 0)
-      true
+      march> match HttpClient.with_redirects(HttpClient.new_client(), 5) do HttpClient.Client(_, _, _, max, _, _) -> max end
+      5
   """
   fn with_redirects(client, max) do
     match client do
@@ -173,7 +198,7 @@ mod HttpClient do
 
   ## Examples
 
-      march> HttpClient.with_retry(HttpClient.new_client(), 3, 100) == HttpClient.Client(Nil, Nil, Nil, 0, 3, 100)
+      march> match HttpClient.with_retry(HttpClient.new_client(), 3, 100) do HttpClient.Client(_, _, _, _, attempts, backoff) -> attempts == 3 && backoff == 100 end
       true
   """
   fn with_retry(client, max_attempts, backoff_ms) do

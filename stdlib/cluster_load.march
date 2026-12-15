@@ -16,6 +16,30 @@
 --       Some(node) -> -- route the expensive call to node.node_id
 --       None       -> -- cluster view empty; fall back to local
 --     end
+--
+-- Choose the candidate with the most free memory.
+--
+-- ```march native
+-- mod ExampleClusterLoad do
+--   needs IO.Console
+--
+--   fn main() do
+--     let small = { node_id: "small", cpu_count: 2, cpu_load_milli: 500,
+--                   mem_total_mb: 1024, mem_avail_mb: 128, sampled_at: 0 }
+--     let large = { node_id: "large", cpu_count: 4, cpu_load_milli: 1500,
+--                   mem_total_mb: 2048, mem_avail_mb: 512, sampled_at: 0 }
+--     match ClusterLoad.pick_by([small, large], ClusterLoad.spare_mem_mb) do
+--       Some(node) -> println(node.node_id)
+--       None -> panic("no candidate nodes")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- large
+-- ```
+
 mod ClusterLoad do
 
   type NodeLoad = {

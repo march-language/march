@@ -11,6 +11,23 @@
 -- Calendar arithmetic assumes the proleptic Gregorian calendar throughout.
 -- Day-of-week encoding: 0 = Sunday, 1 = Monday, ..., 6 = Saturday.
 --
+-- Display a fixed UTC timestamp in a fixed-offset time zone.
+--
+-- ```march try
+-- mod ExampleDatetime do
+--   needs IO.Console
+--
+--   fn main() do
+--     let local = DateTime.local_from_timestamp(0, DateTime.fixed_zone_hours(2))
+--     println(DateTime.local_format(local, "%Y-%m-%d %H:%M"))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 1970-01-01 02:00
+-- ```
+--
 -- doc: try
 
 mod DateTime do

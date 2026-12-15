@@ -3,14 +3,39 @@
 -- Representation: Queue(front, back)
 -- The sequence from front to back is: front ++ reverse(back)
 --
--- This gives amortised O(1) push and pop at both ends:
+-- Pushes take O(1). Pops take amortised O(1) when consuming from one end.
+-- Alternating ends can repeatedly reverse the remaining elements:
 --   push_front / push_back  O(1) worst case
---   pop_front / pop_back    O(1) amortised (O(n) worst case on rebalance)
---   peek_front / peek_back  O(1) amortised
+--   pop_front / pop_back    O(n) when reversing the opposite list
+--   peek_front / peek_back  O(n) when scanning the opposite list
 --   size                    O(n)
 --   to_list                 O(n)
 --
 -- Rebalancing: when the "consume" end is empty we reverse the other list.
+--
+-- Put an urgent job at the front, then take the next job.
+--
+-- ```march try
+-- mod ExampleQueue do
+--   needs IO.Console
+--
+--   fn main() do
+--     let jobs = Queue.from_list(["report", "backup"])
+--     let jobs = Queue.push_front(jobs, "restore")
+--     match Queue.pop_front(jobs) do
+--       Some((next, rest)) ->
+--         println(next)
+--         Authority.must(IO.puts(String.join(Queue.to_list(rest), ", ")))
+--       None -> ()
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- restore
+-- report, backup
+-- ```
 --
 -- doc: try
 
@@ -104,8 +129,9 @@ mod Queue do
 
   doc """
   Remove and return the front element.
-  Returns `Some((element, new_queue))` if non-empty, or `None` if empty. O(1) amortised:
-  when the front list is exhausted the back list is reversed once into the front.
+  Returns `Some((element, new_queue))` if non-empty, or `None` if empty.
+  When the front list is exhausted, reverses the back list in O(n). Repeated
+  pops from the front take amortised O(1) each.
 
   ## Examples
 
@@ -130,8 +156,9 @@ mod Queue do
 
   doc """
   Remove and return the back element.
-  Returns `Some((element, new_queue))` if non-empty, or `None` if empty. O(1) amortised:
-  when the back list is exhausted the front list is reversed once into the back.
+  Returns `Some((element, new_queue))` if non-empty, or `None` if empty.
+  When the back list is exhausted, reverses the front list in O(n). Repeated
+  pops from the back take amortised O(1) each.
 
   ## Examples
 
@@ -155,8 +182,8 @@ mod Queue do
   end
 
   doc """
-  Return the front element without removing it, or `None` if empty. O(1) amortised
-  (O(n) when the front list is empty; the reversal is not kept).
+  Return the front element without removing it, or `None` if empty.
+  O(1) when the front list has elements and O(n) when it must scan the back list.
 
   ## Examples
 
@@ -180,8 +207,8 @@ mod Queue do
   end
 
   doc """
-  Return the back element without removing it, or `None` if empty. O(1) amortised
-  (O(n) when the back list is empty; the reversal is not kept).
+  Return the back element without removing it, or `None` if empty.
+  O(1) when the back list has elements and O(n) when it must scan the front list.
 
   ## Examples
 

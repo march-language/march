@@ -26,6 +26,25 @@
 --     march> RRB.fold(s, 0, fn (acc, x) -> acc + x)
 --     9
 --
+-- Sum a slice of readings without copying the selected values.
+--
+-- ```march try
+-- mod ExampleRRB do
+--   needs IO.Console
+--
+--   fn main() do
+--     let readings = RRB.from_list([100, 2, 4, 8, 200])
+--     let window = RRB.slice(readings, 1, 4)
+--     let total = RRB.fold(window, 0, fn (sum, n) -> sum + n)
+--     println(int_to_string(total))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 14
+-- ```
+--
 -- doc: try
 
 mod RRB do

@@ -7,7 +7,28 @@
 -- originals (so a stale Pid from before a restart is detectably stale). It
 -- round-trips through MessagePack to ride inside a NetFrame.
 --
+-- Round-trip a process identifier through its wire representation.
+--
+-- ```march native
+-- mod ExampleGlobalPid do
+--   needs IO.Console
+--
+--   fn main() do
+--     let pid = GlobalPid.make("worker", 7, 2)
+--     match GlobalPid.decode(GlobalPid.encode(pid)) do
+--       Ok(decoded) -> println(to_string(GlobalPid.eq(pid, decoded)))
+--       Err(message) -> panic(message)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- ```
+--
 -- doc: try
+
 mod GlobalPid do
 
   type Pid = { node_id : String, local_pid : Int, creation : Int }
@@ -77,17 +98,38 @@ mod GlobalPid do
 
   ## Examples
 
-      GlobalPid.decode(GlobalPid.encode(GlobalPid.make("n1", 7, 1)))
-      -- Ok(GlobalPid.make("n1", 7, 1))
+      march> Result.is_ok(GlobalPid.decode(GlobalPid.encode(GlobalPid.make("n1", 7, 1))))
+      true
   """
   fn encode(p : Pid) : List(Int) do Msgpack.encode(to_value(p)) end
 
-  doc "Decode bytes produced by `encode`. Returns `Err` for invalid MessagePack (the decoder's message) or a malformed pid."
+  doc """
+  Decode bytes produced by `encode`. Invalid MessagePack returns the decoder's
+  error. A valid MessagePack value of the wrong shape returns a malformed-pid
+  error.
+
+  ## Examples
+
+      march> Result.is_err(GlobalPid.decode(Msgpack.encode(Msgpack.int(7))))
+      true
+  """
   fn decode(bytes : List(Int)) : Result(Pid, String) do
     match Msgpack.decode(bytes) do
       Err(e) -> Err(e)
       Ok(v)  -> of_value(v)
     end
+  end
+
+  doc "Process identity is symmetric, including the node's creation number."
+  @[lemma]
+  fn eq_symmetric(a : Pid, b : Pid) : {Unit | eq(a, b) == eq(b, a)} do
+    ()
+  end
+
+  doc "A process identifier compares equal to itself."
+  @[lemma]
+  fn eq_reflexive(p : Pid) : {Unit | eq(p, p)} do
+    ()
   end
 
 end

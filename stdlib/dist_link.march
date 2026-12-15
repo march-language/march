@@ -21,6 +21,30 @@
 --
 -- Down reason:
 --   Normal | Killed | Crash(String) | NodeDown
+--
+-- Round-trip a monitor notification before sending it over a link.
+--
+-- ```march native
+-- mod ExampleDistLink do
+--   needs IO.Console
+--
+--   fn main() do
+--     let frame = DistLink.encode_fire(42, DistLink.Crash("worker stopped"))
+--     match DistLink.decode_fire(frame) do
+--       Ok((pid, DistLink.Crash(message))) ->
+--         println(int_to_string(pid))
+--         println(message)
+--       _ -> panic("expected a crash notification")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 42
+-- worker stopped
+-- ```
+
 mod DistLink do
   needs IO.NetConnect   -- resend_pending writes MONITOR_FIRE frames
 

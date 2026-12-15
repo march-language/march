@@ -1,13 +1,30 @@
 -- Cluster: peer address discovery for distributed March applications.
 --
--- Parse `MARCH_CLUSTER_NODES=host:port,host:port,...` from the environment
--- into a `List(NodeAddr)`, then dial each node with `NodeRpc.connect`.
---
---     let addrs = Cluster.from_env()
---     let conns  = List.map(fn a -> NodeRpc.connect(a.host, a.port), addrs)
+-- Use `from_env` to read `MARCH_CLUSTER_NODES=host:port,host:port,...`
+-- into a `List(NodeAddr)`. Address discovery leaves connection setup to
+-- the caller.
 --
 -- Malformed entries (missing colon, non-numeric port) are silently skipped.
 -- For testing or hardcoded configs use `Cluster.from_list`.
+--
+-- Supply a fixed peer list for a local deployment.
+--
+-- ```march native
+-- mod ExampleCluster do
+--   needs IO.Console
+--
+--   fn main() do
+--     let peers = Cluster.from_list([("localhost", 7001), ("localhost", 7002)])
+--     let addresses = List.map(peers, fn p -> p.host ++ ":" ++ int_to_string(p.port))
+--     println(String.join(addresses, ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- localhost:7001, localhost:7002
+-- ```
+
 mod Cluster do
   -- What this module's doctests run under (`march test` launches each
   -- module's doctests under its own `needs` line).

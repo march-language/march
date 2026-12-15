@@ -37,6 +37,31 @@
 --
 -- Type annotations use bare names where a qualified path would not unify
 -- (the NodeCall convention).
+--
+-- Inspect the destination's local PID and sequence number of an encoded message.
+--
+-- ```march native
+-- mod ExampleNodeSend do
+--   needs IO.Console
+--
+--   fn main() do
+--     let target = GlobalPid.make("worker-a", 7, 2)
+--     let frame = NodeSend.encode_msg(12, target, "Jobs.Ready", Msgpack.encode(Msgpack.null()))
+--     match NodeSend.decode_msg(frame) do
+--       Ok(delivery) ->
+--         println(int_to_string(delivery.to_local_pid))
+--         println(int_to_string(delivery.seq))
+--       Err(message) -> panic(message)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 7
+-- 12
+-- ```
+
 mod NodeSend do
   needs IO.Mut
 

@@ -18,6 +18,24 @@
 -- NodeCall.call, monitors them via DistLink.encode_req frames, and processes
 -- Down messages to restart as needed.  The socket I/O and actor machinery are
 -- not eval-testable; only the pure restart-decision logic is tested here.
+--
+-- See which children a rest-for-one supervisor would restart.
+--
+-- ```march native
+-- mod ExampleDistSupervisor do
+--   needs IO.Console
+--
+--   fn main() do
+--     let affected = DistSupervisor.restart_indices(DistSupervisor.RestForOne, 1, 4)
+--     println(String.join(List.map(affected, int_to_string), ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 1, 2, 3
+-- ```
+
 mod DistSupervisor do
 
   type RestartStrategy = Permanent | Transient | Temporary

@@ -12,6 +12,30 @@
 -- ConsistentHash affinity: dispatch_affine routes by key hash for
 -- data-local work (same key always hits the same shard node unless it's down,
 -- in which case it falls back to load-aware dispatch).
+--
+-- Choose among fresh capacity samples and ignore the stale sample.
+--
+-- ```march native
+-- mod ExampleWorkDispatch do
+--   needs IO.Console
+--
+--   fn main() do
+--     let low = { node_id: "small", cpu_count: 2, cpu_load_milli: 0,
+--       mem_total_mb: 1024, mem_avail_mb: 128, sampled_at: 19900 }
+--     let high = { low with node_id: "large", mem_avail_mb: 512 }
+--     let stale = { low with node_id: "stale", mem_avail_mb: 900, sampled_at: 0 }
+--     match WorkDispatch.pick_dispatch_target([low, high, stale], ClusterLoad.spare_mem_mb, 20000) do
+--       Some(node) -> println(node.node_id)
+--       None -> panic("expected two fresh samples")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- large
+-- ```
+
 mod WorkDispatch do
 
   pfn load_stale_ms() : Int do 10000 end

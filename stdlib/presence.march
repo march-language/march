@@ -32,6 +32,28 @@
 -- Neither updates a PresenceState; the caller keeps that with
 -- track_state/untrack_state.
 --
+-- Track two connections for one user and remove one connection.
+--
+-- ```march native
+-- mod ExamplePresence do
+--   needs IO.Console
+--
+--   fn main() do
+--     let state = Presence.new_state()
+--     let state = Presence.track_state(state, "room:lobby", "ada", 7, "{}")
+--     let state = Presence.track_state(state, "room:lobby", "ada", 8, "{}")
+--     println(int_to_string(Presence.connection_count(state, "room:lobby", "ada")))
+--     let state = Presence.untrack_state(state, "room:lobby", "ada", 7)
+--     println(to_string(Presence.is_present(state, "room:lobby", "ada")))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 2
+-- true
+-- ```
+--
 -- doc: try
 
 mod Presence do

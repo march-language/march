@@ -17,6 +17,24 @@
 --   both return 3.  Prefer `codepoint_count`, whose name matches what it does.
 -- - Use `byte_size` for performance-critical paths.
 --
+-- Normalize user-entered tags and join them for display.
+--
+-- ```march try
+-- mod ExampleString do
+--   needs IO.Console
+--
+--   fn main() do
+--     let tags = List.map(String.split(" March, Tools ", ","), fn tag ->
+--       tag |> String.trim() |> String.to_lowercase())
+--     println(String.join(tags, ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- march, tools
+-- ```
+--
 -- doc: try
 
 mod String do

@@ -38,6 +38,28 @@
 --
 -- Design: specs/2026-10-06-linear-ringbuf-and-sendable-arrays-design.md.
 --
+-- Keep the latest three readings and consume the buffer when finished.
+--
+-- ```march native
+-- mod ExampleRingBuf do
+--   needs IO.Console
+--
+--   fn main() do
+--     let buffer = RingBuf.make(3)
+--     let buffer = RingBuf.push(buffer, 18)
+--     let buffer = RingBuf.push(buffer, 19)
+--     let buffer = RingBuf.push(buffer, 21)
+--     let buffer = RingBuf.push(buffer, 20)
+--     let readings = RingBuf.to_list(buffer)
+--     println(String.join(List.map(readings, int_to_string), ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 19, 21, 20
+-- ```
+--
 -- doc: try
 
 mod RingBuf do
@@ -50,10 +72,7 @@ mod RingBuf do
 
       march> RingBuf.drop(RingBuf.make(4))
       ()
-      march> let (c, rb) = RingBuf.cap(RingBuf.make(16))
-      march> RingBuf.drop(rb)
-      march> let (c, rb) = RingBuf.cap(RingBuf.make(16))
-      march> c
+      march> match RingBuf.cap(RingBuf.make(16)) do (c, rb) -> match RingBuf.drop(rb) do _ -> c end end
       16
   """
   fn make(cap : Int) : RingBuf(a) do
@@ -83,11 +102,8 @@ mod RingBuf do
 
   ## Examples
 
-      march> let (x, rb) = RingBuf.pop(RingBuf.make(4))
-      march> RingBuf.drop(rb)
-      march> let (x, rb) = RingBuf.pop(RingBuf.make(4))
-      march> x
-      None
+      march> match RingBuf.pop(RingBuf.make(4)) do (x, rb) -> match RingBuf.drop(rb) do _ -> Option.is_none(x) end end
+      true
   """
   fn pop(rb : RingBuf(a)) : (Option(a), RingBuf(a)) do
     ring_buf_pop(rb)
@@ -102,11 +118,8 @@ mod RingBuf do
 
   ## Examples
 
-      march> let (x, rb) = RingBuf.get(RingBuf.push(RingBuf.make(4), 7), 0)
-      march> RingBuf.drop(rb)
-      march> let (x, rb) = RingBuf.get(RingBuf.push(RingBuf.make(4), 7), 0)
-      march> x
-      Some(7)
+      march> match RingBuf.get(RingBuf.push(RingBuf.make(4), 7), 0) do (x, rb) -> match RingBuf.drop(rb) do _ -> Option.unwrap_or(x, 0) end end
+      7
   """
   fn get(rb : RingBuf(a), i : Int) : (Option(a), RingBuf(a)) do
     ring_buf_get(rb, i)
@@ -118,11 +131,8 @@ mod RingBuf do
 
   ## Examples
 
-      march> let (x, rb) = RingBuf.peek_oldest(RingBuf.make(4))
-      march> RingBuf.drop(rb)
-      march> let (x, rb) = RingBuf.peek_oldest(RingBuf.make(4))
-      march> x
-      None
+      march> match RingBuf.peek_oldest(RingBuf.make(4)) do (x, rb) -> match RingBuf.drop(rb) do _ -> Option.is_none(x) end end
+      true
   """
   fn peek_oldest(rb : RingBuf(a)) : (Option(a), RingBuf(a)) do
     ring_buf_peek_oldest(rb)
@@ -134,11 +144,8 @@ mod RingBuf do
 
   ## Examples
 
-      march> let (x, rb) = RingBuf.peek_newest(RingBuf.push(RingBuf.make(4), 9))
-      march> RingBuf.drop(rb)
-      march> let (x, rb) = RingBuf.peek_newest(RingBuf.push(RingBuf.make(4), 9))
-      march> x
-      Some(9)
+      march> match RingBuf.peek_newest(RingBuf.push(RingBuf.make(4), 9)) do (x, rb) -> match RingBuf.drop(rb) do _ -> Option.unwrap_or(x, 0) end end
+      9
   """
   fn peek_newest(rb : RingBuf(a)) : (Option(a), RingBuf(a)) do
     ring_buf_peek_newest(rb)
@@ -152,10 +159,7 @@ mod RingBuf do
 
   ## Examples
 
-      march> let (n, rb) = RingBuf.size(RingBuf.make(8))
-      march> RingBuf.drop(rb)
-      march> let (n, rb) = RingBuf.size(RingBuf.make(8))
-      march> n
+      march> match RingBuf.size(RingBuf.make(8)) do (n, rb) -> match RingBuf.drop(rb) do _ -> n end end
       0
   """
   fn size(rb : RingBuf(a)) : (Int, RingBuf(a)) do
@@ -168,10 +172,7 @@ mod RingBuf do
 
   ## Examples
 
-      march> let (c, rb) = RingBuf.cap(RingBuf.make(8))
-      march> RingBuf.drop(rb)
-      march> let (c, rb) = RingBuf.cap(RingBuf.make(8))
-      march> c
+      march> match RingBuf.cap(RingBuf.make(8)) do (c, rb) -> match RingBuf.drop(rb) do _ -> c end end
       8
   """
   fn cap(rb : RingBuf(a)) : (Int, RingBuf(a)) do
@@ -183,10 +184,7 @@ mod RingBuf do
 
   ## Examples
 
-      march> let (e, rb) = RingBuf.is_empty(RingBuf.make(4))
-      march> RingBuf.drop(rb)
-      march> let (e, rb) = RingBuf.is_empty(RingBuf.make(4))
-      march> e
+      march> match RingBuf.is_empty(RingBuf.make(4)) do (e, rb) -> match RingBuf.drop(rb) do _ -> e end end
       true
   """
   fn is_empty(rb : RingBuf(a)) : (Bool, RingBuf(a)) do
@@ -200,10 +198,7 @@ mod RingBuf do
 
   ## Examples
 
-      march> let (f, rb) = RingBuf.is_full(RingBuf.make(4))
-      march> RingBuf.drop(rb)
-      march> let (f, rb) = RingBuf.is_full(RingBuf.make(4))
-      march> f
+      march> match RingBuf.is_full(RingBuf.make(4)) do (f, rb) -> match RingBuf.drop(rb) do _ -> f end end
       false
   """
   fn is_full(rb : RingBuf(a)) : (Bool, RingBuf(a)) do
@@ -235,10 +230,7 @@ mod RingBuf do
 
   ## Examples
 
-      march> let (xs, rb) = RingBuf.snapshot(RingBuf.push(RingBuf.make(4), 1))
-      march> RingBuf.drop(rb)
-      march> let (xs, rb) = RingBuf.snapshot(RingBuf.push(RingBuf.make(4), 1))
-      march> xs
+      march> match RingBuf.snapshot(RingBuf.push(RingBuf.make(4), 1)) do (xs, rb) -> match RingBuf.drop(rb) do _ -> xs end end
       [1]
   """
   fn snapshot(rb : RingBuf(a)) : (List(a), RingBuf(a)) do

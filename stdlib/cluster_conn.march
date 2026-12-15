@@ -11,6 +11,24 @@
 -- PeerRegistry) over the available Socket.* / tcp_listen / tcp_accept APIs.
 -- (Type annotations are omitted so the qualified `PeerRegistry.Registry`/`Peer`
 -- type paths are resolved by inference against the bare definitions.)
+--
+-- Check whether the transport has a verified certificate for a peer.
+--
+-- ```march native
+-- mod ExampleClusterConn do
+--   needs IO.Mut, IO.Console
+--
+--   fn main() do
+--     let certificate = ClusterConn.peer_cert("unconnected-worker")
+--     println(to_string(Option.is_none(certificate)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- ```
+
 mod ClusterConn do
   needs IO.NetListen
 

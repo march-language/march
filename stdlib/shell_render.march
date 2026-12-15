@@ -15,6 +15,23 @@
 --   form.
 -- - A hand-written Show impl's string is cut at 16 KiB (`show_cut`).
 --
+-- Print a short preview of a list of readings.
+--
+-- ```march try
+-- mod ExampleShellRender do
+--   needs IO.Console
+--
+--   fn main() do
+--     let preview = ShellRender.list([21, 24, 18, 25, 19], 3, int_to_string)
+--     println(preview)
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- [21, 24, 18, … 2 more]
+-- ```
+--
 -- doc: try
 
 mod ShellRender do

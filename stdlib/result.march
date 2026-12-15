@@ -4,6 +4,27 @@
 -- operation that can reasonably fail. Panics are reserved for
 -- programmer errors (invariant violations).
 --
+-- Parse a list of values, then report the first bad input.
+--
+-- ```march try
+-- mod ExampleResult do
+--   needs IO.Console
+--
+--   fn main() do
+--     let values = List.map(["7", "nine", "42"], fn text ->
+--       Result.map_err(String.to_int(text), fn _ -> "expected an integer: " ++ text))
+--     match Result.collect(values) do
+--       Ok(ns) -> println(int_to_string(List.sum_int(ns)))
+--       Err(message) -> println(message)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- expected an integer: nine
+-- ```
+--
 -- doc: try
 
 mod Result do
@@ -249,6 +270,24 @@ mod Result do
     Ok(_)  -> ()
     Err(_) -> ()
     end
+  end
+
+  doc "Converting a successful result to an option preserves its value."
+  @[lemma]
+  fn to_option_ok(value : a) : {Unit | to_option(Ok(value)) == Some(value)} do
+    ()
+  end
+
+  doc "A successful result supplies its value even when a fallback is given."
+  @[lemma]
+  fn unwrap_or_ok(value : a, fallback : a) : {Unit | unwrap_or(Ok(value), fallback) == value} do
+    ()
+  end
+
+  doc "A failed result always selects the fallback value."
+  @[lemma]
+  fn unwrap_or_err(err : e, fallback : a) : {Unit | unwrap_or(Err(err), fallback) == fallback} do
+    ()
   end
 
 end

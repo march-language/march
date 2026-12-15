@@ -31809,6 +31809,7 @@ let () =
       ("reflect-stdlib-laws", Test_refine_stdlib_list.laws_pass_tests);
       ("reflect-stdlib-float-laws", Test_refine_stdlib_list.float_laws_tests);
       ("reflect-stdlib-wave2-laws", Test_refine_stdlib_list.wave2_laws_tests);
+      ("reflect-stdlib-contracts", Test_refine_stdlib_list.contracts_tests);
       ("reflect-infer-lemma", Test_refine_infer_lemma.tests);
       ("return-block-facts", Test_refine_return_facts.tests);
       ("law-coverage", Test_refine_law_coverage.tests);

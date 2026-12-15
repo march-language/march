@@ -77,6 +77,26 @@
 --   let arr2 = NativeArray.map_float(arr, fn x -> x *. 2.0)
 --   let s    = NativeArray.sum_float(arr2)
 --
+-- Replace one element and read both versions of the array.
+--
+-- ```march native
+-- mod ExampleNativeArray do
+--   needs IO
+--
+--   fn main() do
+--     let readings = NativeArray.from_list_int([4, 7, 9])
+--     let updated = NativeArray.set_int(readings, 1, 8)
+--     println(int_to_string(NativeArray.get_int(readings, 1)))
+--     println(int_to_string(NativeArray.get_int(updated, 1)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 7
+-- 8
+-- ```
+--
 -- doc: try
 
 mod NativeArray do

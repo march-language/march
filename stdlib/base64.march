@@ -9,6 +9,28 @@
 --
 -- All decode functions return Ok(Bytes) on success, Err(:invalid) on bad input.
 --
+-- Encode bytes for a URL and decode them back into text.
+--
+-- ```march try
+-- mod ExampleBase64 do
+--   needs IO.Console
+--
+--   fn main() do
+--     let token = Base64.url_encode(Bytes.from_string("March"))
+--     println(token)
+--     match Base64.url_decode(token) do
+--       Ok(bytes) -> println(Bytes.to_string(bytes))
+--       Err(_) -> panic("invalid Base64")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- TWFyY2g
+-- March
+-- ```
+--
 -- doc: try
 
 mod Base64 do

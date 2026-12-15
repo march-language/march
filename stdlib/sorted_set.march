@@ -12,6 +12,23 @@
 -- argument's own comparator for its own tree; the result of union,
 -- intersect and difference keeps `a`'s comparator.
 --
+-- Deduplicate tags and print them in comparator order.
+--
+-- ```march try
+-- mod ExampleSortedSet do
+--   needs IO.Console
+--
+--   fn main() do
+--     let tags = SortedSet.from_list(["review", "draft", "review", "accepted"], compare)
+--     println(String.join(SortedSet.to_list(tags), ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- accepted, draft, review
+-- ```
+--
 -- doc: try
 
 mod SortedSet do

@@ -15,6 +15,22 @@
 --
 -- All hex output is lowercase.
 --
+-- Compute a SHA-256 fingerprint for a known string.
+--
+-- ```march native
+-- mod ExampleCrypto do
+--   needs IO.Console
+--
+--   fn main() do
+--     println(Crypto.sha256("abc"))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+-- ```
+--
 -- doc: try
 
 mod Crypto do

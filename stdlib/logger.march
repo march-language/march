@@ -32,6 +32,29 @@
 -- helpers, value constructors, entry accessors and formatters are pure and
 -- carry REPL examples.
 --
+-- Check which log levels pass a warning threshold.
+--
+-- ```march try
+-- mod ExampleLogger do
+--   needs IO.Console
+--
+--   fn main() do
+--     let threshold = Logger.level_from_string("warn")
+--     match threshold do
+--       Some(level) ->
+--         println(to_string(Logger.level_enabled(Logger.Info, level)))
+--         println(to_string(Logger.level_enabled(Logger.Error, level)))
+--       None -> panic("invalid log level")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- false
+-- true
+-- ```
+--
 -- doc: try
 
 mod Logger do

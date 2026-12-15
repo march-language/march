@@ -12,6 +12,26 @@
 -- (More precisely: add/remove/get are linear in the total number of virtual
 -- nodes on the ring, nodes * replicas, since the ring is a plain list.)
 --
+-- Remove a server and route the next lookup to the remaining server.
+--
+-- ```march try
+-- mod ExampleConsistentHash do
+--   needs IO.Console
+--
+--   fn main() do
+--     let ring = ConsistentHash.new(32)
+--       |> ConsistentHash.add("worker-a", "a.internal")
+--       |> ConsistentHash.add("worker-b", "b.internal")
+--     let ring = ConsistentHash.remove(ring, "worker-b")
+--     println(Option.unwrap_or(ConsistentHash.get(ring, "customer-42"), "no server"))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- a.internal
+-- ```
+--
 -- doc: try
 
 mod ConsistentHash do
