@@ -362,6 +362,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Enum.flat_map` is linear in its output.** It appended each result onto the whole
+  accumulator, so 2,000 inputs took 9.3 s interpreted. It now builds the list reversed and
+  reverses once; 8,000 inputs take under 0.2 s.
 - **`Decimal.div` returns scale `precision`, like `div_round`, and `Decimal.parse` reports bad
   input.** `div(a, b, p)` returned scale `scale(a) + p` while `div_round(a, b, p)` returned `p`, so
   swapping one for the other changed the number of digits (`"1.00" / 3` at 2 gave `0.3333`; now
