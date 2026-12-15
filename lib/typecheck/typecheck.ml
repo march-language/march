@@ -9161,6 +9161,7 @@ let rec check_decl env (d : Ast.decl) : env =
           register_actor_ctors ~ci_module:name.txt e aname actor
         | _ -> e
       ) { scope_env with local_fns = StrMap.empty; current_module = name.txt;
+          need_scope_stack = [] :: env.need_scope_stack;
           own_records = own_records_in ~outer:env.own_records decls;
           cap_qual_prefix =
             (if env.cap_qual_prefix = "" then name.txt
@@ -10198,7 +10199,11 @@ let rec check_decl env (d : Ast.decl) : env =
     validate_cap_scopes env.errors ~sp caps;
     let paths = List.map fst scoped in
     { env with mod_needs = paths @ env.mod_needs;
-               mod_need_scopes = scoped @ env.mod_need_scopes }
+               mod_need_scopes = scoped @ env.mod_need_scopes;
+               need_scope_stack =
+                 (match env.need_scope_stack with
+                  | own :: outer -> (scoped @ own) :: outer
+                  | [] -> [ scoped ]) }
 
   | Ast.DProofCap (name, dict, sp) ->
     (* Register proof cap: full qualified path → declaring module name.
@@ -10640,7 +10645,13 @@ let cap_reach_chain ?own_caps ?fn_refs (env : env) ~(from : string) ~(cap : stri
              in
              if known r then Queue.push (r, path) queue;
              let q = prefix ^ r in
-             if q <> r && known q then Queue.push (q, path) queue)
+             if q <> r && known q then Queue.push (q, path) queue;
+             (* A name spelled through an `import` or an `alias`, resolved as
+                the rows resolve it ([Cap_rows.resolve_ref ~mods]). *)
+             if not (known r || known q) then
+               Option.iter (fun k -> Queue.push (k, path) queue)
+                 (March_caps.Cap_rows.resolve_ref ~scopes:env.fn_scopes ~mods:env.module_scopes
+                    fn_refs k r))
           (Option.value ~default:[] (Hashtbl.find_opt fn_refs k))
     end
   done;
@@ -10754,7 +10765,7 @@ let check_fn_bounds ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t) (env :
            Option.value ~default:March_caps.Cap_rows.empty_row (Hashtbl.find_opt rows qname)
          in
          let unknown =
-           March_caps.Cap_rows.reaches_unknown ~scopes:env.fn_scopes ~known:rows ~refs
+           March_caps.Cap_rows.reaches_unknown ~scopes:env.fn_scopes ~mods:env.module_scopes ~known:rows ~refs
              ~seed_unknown qname
          in
          Hashtbl.replace out qname { row with March_caps.Cap_rows.unknown })
@@ -11589,53 +11600,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
        then `S.log(..)`; `use A.B` then `B.f(..)`), the candidates Check 4
        tries for an import. *)
     let resolve owner w =
-      match March_caps.Cap_rows.resolve_ref ~scopes:env.fn_scopes rows owner w with
-      | Some r -> Some r
-      | None ->
-        let known k = if Hashtbl.mem rows k then Some k else None in
-        let pre = March_caps.Cap_rows.ref_prefix ~scopes:env.fn_scopes owner in
-        let rec scopes p =
-          p :: (if p = "" then []
-                else match String.rindex_opt p '.' with
-                  | Some i -> scopes (String.sub p 0 i)
-                  | None -> scopes "")
-        in
-        let head, tail =
-          match String.index_opt w '.' with
-          | Some i -> (String.sub w 0 i, Some (String.sub w (i + 1) (String.length w - i - 1)))
-          | None -> (w, None)
-        in
-        let last p = match String.rindex_opt p '.' with
-          | Some i -> String.sub p (i + 1) (String.length p - i - 1) | None -> p in
-        List.find_map (fun m ->
-            let uses, aliases =
-              Option.value ~default:([], []) (Hashtbl.find_opt env.grant_module_scopes m) in
-            let by_alias =
-              List.find_map (fun (short, long) ->
-                  if short <> head then None
-                  else match tail with
-                    | Some t -> (
-                      match known (long ^ "." ^ t) with
-                      | Some k -> Some k
-                      | None ->
-                        March_caps.Cap_rows.resolve_ref ~scopes:env.fn_scopes rows owner
-                          (long ^ "." ^ t))
-                    | None -> known long)
-                aliases
-            in
-            match by_alias with
-            | Some k -> Some k
-            | None when m <> "" && Option.is_some (known (m ^ "." ^ w)) -> known (m ^ "." ^ w)
-            | None ->
-              List.find_map (fun i ->
-                  match known (i ^ "." ^ w) with
-                  | Some k -> Some k
-                  | None -> (
-                    match tail with
-                    | Some t when last i = head -> known (i ^ "." ^ t)
-                    | _ -> None))
-                uses)
-          (scopes (if pre = "" then "" else String.sub pre 0 (String.length pre - 1)))
+      March_caps.Cap_rows.resolve_ref ~scopes:env.fn_scopes ~mods:env.module_scopes rows owner w
     in
     let refs_of k = Option.value ~default:[] (Hashtbl.find_opt env.fn_refs k) in
     let bodies_of k = Option.value ~default:[] (Hashtbl.find_opt env.fn_row_bodies k) in
@@ -11967,7 +11932,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
         | Some b -> b
         | None ->
           let b =
-            March_caps.Cap_rows.reaches_unknown ~scopes:env.fn_scopes ~known:rows
+            March_caps.Cap_rows.reaches_unknown ~scopes:env.fn_scopes ~mods:env.module_scopes ~known:rows
               ~refs:env.fn_refs ~seed_unknown q
           in
           Hashtbl.replace memo q b;
@@ -12927,7 +12892,7 @@ let solve_role_roots_full (env : env) : role_solve option =
              (resolve_root_value env ~depth:8 ~owner:r.rr_owner r.rr_scope r.rr_expr))
         keyed;
       let rows =
-        March_caps.Cap_rows.solve ~with_rows:true ~scopes:env.fn_scopes ~own_caps:own ~refs
+        March_caps.Cap_rows.solve ~with_rows:true ~scopes:env.fn_scopes ~mods:env.module_scopes ~own_caps:own ~refs
           ~seeds ()
       in
       Some
@@ -13420,7 +13385,7 @@ let stdlib_reach_fns (env : env) =
   let body_caps q = Option.value ~default:[] (Hashtbl.find_opt env.body_cap_closures q) in
   let refs q =
     Option.value ~default:[] (Hashtbl.find_opt env.fn_refs q)
-    |> List.filter_map (March_caps.Cap_rows.resolve_ref ~scopes:env.fn_scopes env.fn_refs q)
+    |> List.filter_map (March_caps.Cap_rows.resolve_ref ~scopes:env.fn_scopes ~mods:env.module_scopes env.fn_refs q)
   in
   let reach_memo : (string, string list) Hashtbl.t = Hashtbl.create 64 in
   let in_progress : (string, unit) Hashtbl.t = Hashtbl.create 16 in
