@@ -364,6 +364,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+`march --check` and `march test` accept the stdlib's own test files under `test/stdlib/` that call internal stdlib functions; a `test/stdlib/` directory anywhere else is still user code.
 Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no longer declares a slot; the runtime now agrees with forge, which already refused it.
 - **A call with too few arguments inside a nested module is a compile-time error.** In
   `mod Outer do mod Inner do ... end end`, calling a function of `Inner` from `Inner` with
