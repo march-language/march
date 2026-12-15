@@ -41,3 +41,8 @@ modules. `LazyNicheProbe` is a
 compiler regression fixture. `NodeCall` is internal to the cluster transport,
 and examples use `ClusterNode` for the public API. The three JavaScript-target
 examples exercise DOM events, Canvas drawing and Web Audio.
+
+The browser REPL's 32-bit integers limit which transcripts it can run.
+The pure `Gen` transcripts pass a small seed record directly. The random
+number, MessagePack, frame encoding, and global PID wire-format examples use
+native programs with checked output.

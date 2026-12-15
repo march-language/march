@@ -241,7 +241,7 @@ mod Gen do
 
   ## Examples
 
-      march> Gen.tree_root(Tuple.first(Gen.run(Gen.constant(42), Random.seed(1), 10)))
+      march> Gen.tree_root(Tuple.first(Gen.run(Gen.constant(42), { s0: 1, s1: 2, s2: 3, s3: 4 }, 10)))
       42
       march> match Tuple.second(Gen.run(Gen.constant(42), { s0: 1, s1: 2, s2: 3, s3: 4 }, 10)) do { s0: 1, s1: 2, s2: 3, s3: 4 } -> true | _ -> false end
       true
@@ -308,7 +308,7 @@ mod Gen do
 
   ## Examples
 
-      march> Gen.tree_root(Tuple.first(Gen.run(Gen.constant("hi"), Random.seed(1), 0)))
+      march> Gen.tree_root(Tuple.first(Gen.run(Gen.constant("hi"), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0)))
       "hi"
   """
   fn constant(x : a) : Generator(a) do
@@ -446,7 +446,7 @@ mod Gen do
 
   ## Examples
 
-      march> Gen.tree_root(Tuple.first(Gen.run(Gen.map(Gen.constant(3), fn n -> n * 2), Random.seed(1), 0)))
+      march> Gen.tree_root(Tuple.first(Gen.run(Gen.map(Gen.constant(3), fn n -> n * 2), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0)))
       6
   """
   fn map(g : Generator(a) needs c, f : a -> b needs c2) : (Generator(b) needs (c, c2)) do
@@ -464,7 +464,7 @@ mod Gen do
   ## Examples
 
       march> let g = Gen.bind(Gen.constant(3), fn n -> Gen.list_of_size(n, Gen.constant(0)))
-      march> Gen.tree_root(Tuple.first(Gen.run(g, Random.seed(1), 0)))
+      march> Gen.tree_root(Tuple.first(Gen.run(g, { s0: 1, s1: 2, s2: 3, s3: 4 }, 0)))
       [0, 0, 0]
   """
   fn bind(g : Generator(a) needs c, f : a -> Generator(b) needs c2) : (Generator(b) needs (c, c2)) do
@@ -503,7 +503,7 @@ mod Gen do
 
   ## Examples
 
-      march> Gen.tree_root(Tuple.first(Gen.run(Gen.filter(Gen.constant(4), fn n -> n > 0), Random.seed(1), 0)))
+      march> Gen.tree_root(Tuple.first(Gen.run(Gen.filter(Gen.constant(4), fn n -> n > 0), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0)))
       4
   """
   fn filter(g : Generator(a) needs c, pred : a -> Bool needs c2) : (Generator(a) needs (c, c2)) do
@@ -563,7 +563,7 @@ mod Gen do
 
   ## Examples
 
-      march> Gen.tree_root(Tuple.first(Gen.run(Gen.tuple2(Gen.constant(1), Gen.constant("a")), Random.seed(1), 0)))
+      march> Gen.tree_root(Tuple.first(Gen.run(Gen.tuple2(Gen.constant(1), Gen.constant("a")), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0)))
       (1, "a")
   """
   fn tuple2(ga : Generator(a) needs c, gb : Generator(b) needs c2) : (Generator((a, b)) needs (c, c2)) do
@@ -575,7 +575,7 @@ mod Gen do
 
   ## Examples
 
-      march> Gen.tree_root(Tuple.first(Gen.run(Gen.tuple3(Gen.constant(1), Gen.constant("a"), Gen.constant(true)), Random.seed(1), 0)))
+      march> Gen.tree_root(Tuple.first(Gen.run(Gen.tuple3(Gen.constant(1), Gen.constant("a"), Gen.constant(true)), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0)))
       (1, "a", true)
   """
   fn tuple3(ga : Generator(a) needs c2, gb : Generator(b) needs c3, gc : Generator(c) needs c4) : (Generator((a, b, c)) needs (c2, c3, c4)) do
@@ -706,7 +706,7 @@ mod Gen do
 
   ## Examples
 
-      march> Gen.tree_root(Tuple.first(Gen.run(Gen.list_of_size(3, Gen.constant(0)), Random.seed(1), 0)))
+      march> Gen.tree_root(Tuple.first(Gen.run(Gen.list_of_size(3, Gen.constant(0)), { s0: 1, s1: 2, s2: 3, s3: 4 }, 0)))
       [0, 0, 0]
   """
   fn list_of_size(n : Int, g : Generator(a) needs c) : (Generator(List(a)) needs c) do
@@ -944,7 +944,7 @@ mod Gen do
 
   ## Examples
 
-      march> Gen.tree_root(Tuple.first(Gen.run(Gen.sized(fn s -> Gen.constant(s * 2)), Random.seed(1), 21)))
+      march> Gen.tree_root(Tuple.first(Gen.run(Gen.sized(fn s -> Gen.constant(s * 2)), { s0: 1, s1: 2, s2: 3, s3: 4 }, 21)))
       42
   """
   fn sized(f : Int -> Generator(a) needs c) : (Generator(a) needs c) do

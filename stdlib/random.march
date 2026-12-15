@@ -153,11 +153,22 @@ mod Random do
 
   ## Examples
 
-      march> let (n, _) = Random.next_int(Random.seed(1))
-      march> n >= 0 && n < 4503599627370496
-      true
-      march> n == Tuple.first(Random.next_int(Random.seed(1)))
-      true
+  ```march native
+  mod ExampleRandomInteger do
+    needs IO.Console
+
+    fn main() do
+      let (n, _) = Random.next_int(Random.seed(1))
+      println(to_string(n >= 0 && n < 4503599627370496))
+      println(to_string(n == Tuple.first(Random.next_int(Random.seed(1)))))
+    end
+  end
+  ```
+
+  ```output
+  true
+  true
+  ```
   """
   fn next_int(rng : Rng) : (Int, Rng) do
     let (hi, rng2) = next_raw(rng)
@@ -171,9 +182,20 @@ mod Random do
 
   ## Examples
 
-      march> let (f, _) = Random.next_float(Random.seed(7))
-      march> f >= 0.0 && f < 1.0
-      true
+  ```march native
+  mod ExampleRandomFloat do
+    needs IO.Console
+
+    fn main() do
+      let (f, _) = Random.next_float(Random.seed(7))
+      println(to_string(f >= 0.0 && f < 1.0))
+    end
+  end
+  ```
+
+  ```output
+  true
+  ```
   """
   fn next_float(rng : Rng) : (Float, Rng) do
     let (bits, rng2) = next_int(rng)
@@ -191,11 +213,23 @@ mod Random do
 
   ## Examples
 
-      march> let (die, _) = Random.range(Random.seed(42), 1, 6)
-      march> die >= 1 && die <= 6
-      true
-      march> Tuple.first(Random.range(Random.seed(42), 6, 6))
-      6
+  ```march native
+  mod ExampleRandomRange do
+    needs IO.Console
+
+    fn main() do
+      let rng = Random.seed(42)
+      let (die, _) = Random.range(rng, 1, 6)
+      println(to_string(die >= 1 && die <= 6))
+      println(int_to_string(Tuple.first(Random.range(rng, 6, 6))))
+    end
+  end
+  ```
+
+  ```output
+  true
+  6
+  ```
   """
   fn range(rng : Rng, lo : Int, hi : Int) : (Int, Rng) do
     -- `hi - lo` overflows when the span is 2^62 or more; the wrapped

@@ -98,8 +98,20 @@ mod GlobalPid do
 
   ## Examples
 
-      march> Result.is_ok(GlobalPid.decode(GlobalPid.encode(GlobalPid.make("n1", 7, 1))))
-      true
+  ```march native
+  mod ExamplePidEncode do
+    needs IO.Console
+
+    fn main() do
+      let pid = GlobalPid.make("n1", 7, 1)
+      println(to_string(GlobalPid.decode(GlobalPid.encode(pid)) == Ok(pid)))
+    end
+  end
+  ```
+
+  ```output
+  true
+  ```
   """
   fn encode(p : Pid) : List(Int) do Msgpack.encode(to_value(p)) end
 
@@ -110,8 +122,20 @@ mod GlobalPid do
 
   ## Examples
 
-      march> Result.is_err(GlobalPid.decode(Msgpack.encode(Msgpack.int(7))))
-      true
+  ```march native
+  mod ExamplePidDecode do
+    needs IO.Console
+
+    fn main() do
+      let bytes = Msgpack.encode(Msgpack.int(7))
+      println(to_string(Result.is_err(GlobalPid.decode(bytes))))
+    end
+  end
+  ```
+
+  ```output
+  true
+  ```
   """
   fn decode(bytes : List(Int)) : Result(Pid, String) do
     match Msgpack.decode(bytes) do
