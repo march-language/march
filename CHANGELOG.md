@@ -21,6 +21,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`IO.read_line_opt()`.** Reads a line from stdin like `IO.read_line()`, but returns
+  `None` at end of input, so a blank line (`Some("")`) and end of input can be told apart.
+  `IO.read_line()` still returns `""` for both.
 - **`HttpServer.send_early_hints(conn, headers)`** lets a handler opt in to sending
   a header-only `103 Early Hints` response before it prepares the final HTTP/1.1 response.
 - **`Math.infinity()`, `Math.neg_infinity()` and `Math.nan()`.** Float division by zero

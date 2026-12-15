@@ -16,6 +16,7 @@ let table : (string * cls) list = [
   ("print_line",             c ["IO.puts"; "println"]);
   ("print_stderr",           c ["IO.warn"]);
   ("io_read_line",           c ["IO.read_line"; "IO.gets"]);
+  ("io_read_line_opt",       c ["IO.read_line_opt"]);
   ("io_read_byte",           c ["IO.read_byte"]);
   (* IO.FileRead / IO.FileWrite / IO.FileSystem: path conveniences *)
   ("file_exists",            c ["File.exists"]);

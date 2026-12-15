@@ -421,7 +421,8 @@ Enum.max_by(items, fn x -> x.score)   -- Option(a)
 IO.puts("Hello, World!")         -- print with newline
 IO.write("no newline")           -- print without newline
 IO.warn("warning message")       -- print to stderr
-IO.read_line()                   -- read a line from stdin -> String
+IO.read_line()                   -- read a line from stdin -> String ("" at EOF)
+IO.read_line_opt()               -- Some(line), or None at end of input
 IO.gets("> ")                    -- print prompt, read line
 IO.inspect(any_value)            -- pretty-prints and returns any_value unchanged (for piping)
 ```

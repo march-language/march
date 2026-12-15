@@ -13,7 +13,7 @@ let impure_builtins = [
   (* Console IO *)
   "print"; "println"; "print_line"; "march_print"; "march_println";
   "print_int"; "print_float"; "print_char";
-  "read_line"; "io_read_line"; "read_byte"; "io_read_byte"; "process_read_line";
+  "read_line"; "io_read_line"; "io_read_line_opt"; "read_byte"; "io_read_byte"; "process_read_line";
   (* File IO *)
   "file_read_line"; "file_open"; "file_close";
   "file_open_write"; "file_write_handle"; "file_seek"; "file_flush";
