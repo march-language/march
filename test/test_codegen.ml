@@ -14521,6 +14521,8 @@ let task_poll_neutral_src = {|mod TaskPollNeutral do
     let doomed = task_spawn(fn _ -> 7)
     let (r2, _n2) = poll_until(doomed, 0)
     println("before cancel: " ++ show_int(r2))
+    -- A cancel after the program saw the task complete does nothing
+    -- (specs/progress/2026-12-15-compiled-task-cancel-by-id-races-task-start.md).
     task_cancel_by_id(doomed)
     println("cancelled: " ++ show_poll(task_poll(doomed)))
     println("cancelled await: " ++ show_int(task_await(doomed)))
@@ -14562,7 +14564,7 @@ end
 let task_poll_neutral_expected =
   "finished: Ok(42)\nagain: Some(Ok(42))\nawait: Ok(42)\n\
    poll after await: Some(Ok(42))\nbefore cancel: Ok(7)\n\
-   cancelled: Some(Err)\ncancelled await: Err\n\
+   cancelled: Some(Ok(7))\ncancelled await: Ok(7)\n\
    float: 2.5 2.5 2.5\nstring: s5 s5\nmany: 201000"
 
 (* Compiled only: the task waits on a Vault gate main opens later, so main

@@ -662,9 +662,8 @@ static void march_run_resource_dtor_slow(void *p, int32_t tag) {
          * rather than this reading the result's header here (the history:
          * that read was a heap-use-after-free under the old hand-over rule,
          * ASAN, tcp_recv_eagain_after_park at 14 schedulers, 2026-10-12). A
-         * task cancelled after it finished has had task[3] overwritten with
-         * the cancelled sentinel (even), so its result is not released: a
-         * leak, never a double free. */
+         * task cancelled while it ran keeps its result here too (readers see
+         * the cancel bit in word 2), so it is released now. */
         if (((march_hdr *)p)->pad == MARCH_TASK_OWNS_RESULT) {
             int64_t slot = ((int64_t *)p)[3];
             if (slot & 1) march_decrc((void *)(intptr_t)(slot >> 1));
@@ -10094,8 +10093,13 @@ typedef struct {
  * The Task object layout (48 bytes):
  *   word 0 (offset  0): ref count  (i64)
  *   word 1 (offset  8): tag+pad    (i32+i32)
- *   word 2 (offset 16): the task proc's PID, tagged (pid << 1 | 1; 0 = not
- *                        recorded yet) (field 0, for cancel).  A PID, never
+ *   word 2 (offset 16): the task's state word (_Atomic int64_t; 0 = not
+ *                        started).  Bit 0 (TASK_ST_RECORDED): the proc's PID
+ *                        is in bits 3.., stored by the trampoline when it
+ *                        first runs.  Bit 1 (TASK_ST_CANCEL_REQ): a
+ *                        task_cancel_by_id landed before completion.  Bit 2
+ *                        (TASK_ST_COMPLETED): the trampoline has finished;
+ *                        from then on a cancel changes nothing.  A PID, never
  *                        the proc: the program holds a Task as long as it
  *                        likes, far past the proc's death, and a proc is
  *                        freed after its grace period.  Resolved by
@@ -10215,6 +10219,24 @@ static void task_wait_done(int64_t *task) {
 /* Tasks unwound by a hard drain deadline (march_sched_cancel_point). */
 static _Atomic int64_t g_tasks_cancelled = 0;
 #define MARCH_TASK_CANCELLED ((int64_t)0)
+/* Task word 2, the state word (see the layout comment above). */
+#define TASK_ST_RECORDED   ((int64_t)1)
+#define TASK_ST_CANCEL_REQ ((int64_t)2)
+#define TASK_ST_COMPLETED  ((int64_t)4)
+#define TASK_ST_PID_SHIFT  3
+static inline _Atomic int64_t *task_state(int64_t *task) {
+    return (_Atomic int64_t *)&task[2];
+}
+/* Whether a FINISHED task (done flag seen) completed as cancelled: unwound or
+ * never run (the sentinel in word 3), or cancelled while it ran (the result
+ * in word 3 stays the Task's, released with it; no reader sees it).  Final
+ * once the done flag is set: a cancel cannot set CANCEL_REQ after
+ * COMPLETED, and the trampoline sets COMPLETED before the done flag. */
+static inline int task_finished_cancelled(int64_t *task) {
+    return task[3] == MARCH_TASK_CANCELLED
+        || (atomic_load_explicit(task_state(task), memory_order_acquire)
+            & TASK_ST_CANCEL_REQ) != 0;
+}
 int64_t march_tasks_cancelled(void) {
     return atomic_load_explicit(&g_tasks_cancelled, memory_order_relaxed);
 }
@@ -10241,7 +10263,14 @@ static void march_thunk_trampoline(void *arg) {
      * AFTER march_sched_spawn returns — a work-stealing scheduler can run
      * (and complete) this proc before the spawner gets CPU back. */
     if (task) {
-        task[2] = (march_sched_current()->pid << 1) | 1;   /* tagged pid */
+        /* Record the pid and, in the same atomic step, see whether a cancel
+         * already landed (task_cancel_by_id before the task first ran): then
+         * the closure is never applied, as for a pre-cancelled token. */
+        int64_t st = atomic_fetch_or_explicit(
+            task_state(task),
+            ((int64_t)march_sched_current()->pid << TASK_ST_PID_SHIFT) | TASK_ST_RECORDED,
+            memory_order_acq_rel);
+        if (st & TASK_ST_CANCEL_REQ) precancelled = 1;
     }
     typedef void *(*apply_fn_t)(void *, int64_t);
     apply_fn_t apply = *(apply_fn_t *)((char *)clo + 16);
@@ -10301,6 +10330,12 @@ static void march_thunk_trampoline(void *arg) {
             if (IS_HEAP_PTR(result))
                 ((march_hdr *)task)->pad = MARCH_TASK_OWNS_RESULT;
         }
+        /* From here a cancel changes nothing.  A cancel that landed while the
+         * closure ran (it was not at a cancellation point) has set
+         * CANCEL_REQ: the result just stored stays the Task's (released with
+         * it) and every reader answers cancelled (task_finished_cancelled). */
+        atomic_fetch_or_explicit(task_state(task), TASK_ST_COMPLETED,
+                                 memory_order_acq_rel);
         /* SEQ_CST store + SEQ_CST load: this store(task[4])-then-load(task[5])
          * is one half of a Dekker / store-buffering pair with task_wait_done's
          * store(task[5])-then-load(task[4]) — see the long comment there.
@@ -10437,7 +10472,7 @@ void *march_task_spawn_thunk(void *clo_ptr) {
 static void *task_result_ok(int64_t *task) {
     int64_t slot = task[3];
     /* "cancelled": the interpreter's text (lib/eval/eval.ml task_await). */
-    if (slot == MARCH_TASK_CANCELLED) return mk_err_cstr("cancelled");
+    if (task_finished_cancelled(task)) return mk_err_cstr("cancelled");
     march_incrc((void *)(intptr_t)(slot >> 1));   /* no-op for a scalar */
     return mk_ok((void *)(uintptr_t)slot);
 }
@@ -10461,7 +10496,7 @@ void *march_task_await(void *task_obj) {
  * result (word 3), which the trampoline wrote before its release of word 4.
  * The Task is borrowed (lib/tir/borrow.ml), so polling every frame costs no
  * refcount traffic.  Once done the result word does not change (except to
- * the cancelled sentinel, see march_task_cancel_by_id), so repeated polls
+ * cancelled, see march_task_cancel_by_id), so repeated polls
  * and a later task_await answer the same thing; each Some answer is a fresh
  * Ok cell holding its own reference to the result, as each await's is. */
 void *march_task_poll(void *task_obj) {
@@ -10482,7 +10517,7 @@ void *march_task_await_value(void *task_obj) {
     int64_t *task = (int64_t *)task_obj;
     task_wait_done(task);
     /* unwrap of a cancelled task: as unwrapping any Err. */
-    if (task[3] == MARCH_TASK_CANCELLED)
+    if (task_finished_cancelled(task))
         march_panic_owned(march_string_lit("task cancelled", 14));
     return (void *)(uintptr_t)task[3]; /* tagged result */
 }
@@ -10527,27 +10562,33 @@ void *march_task_spawn_with_cancel_thunk(void *clo_ptr, void *tok_ptr) {
     return (void *)task;
 }
 
-/* Cancel the task identified by task_obj by marking its green thread DEAD.
- * This is a best-effort cooperative cancellation: if the thread is currently
- * running it will be stopped at the next yield point.
+/* Cancel a task.  Before it starts, or while it runs, the task completes as
+ * cancelled: march_task_await answers Err("cancelled").  A task that is not
+ * at a cancellation point runs to the end; its result stays the Task's and
+ * is released with it.  After it completed, a cancel does nothing.
+ * (specs/progress/2026-12-15-compiled-task-cancel-by-id-races-task-start.md)
  *
- * We write a cancellation sentinel into task[3] (the result field) BEFORE
- * setting PROC_DEAD.  Without this, march_task_await sees PROC_DEAD and reads
- * task[3] = null, boxing it as Ok(null_ptr) instead of signalling cancellation. */
+ * The decision is one CAS on the state word (word 2) against the
+ * trampoline's two fetch_or's: whichever of "cancel requested" and
+ * "completed" lands first wins.  This used to store the cancelled sentinel
+ * into the result word (word 3) instead, and returned without doing anything
+ * when the pid was not recorded yet: a task cancelled before it was
+ * dispatched ran and answered Ok, and one cancelled while running had the
+ * sentinel overwritten by its result. */
 void march_task_cancel_by_id(void *task_obj) {
     if (!task_obj) return;
     int64_t *task = (int64_t *)task_obj;
-    int64_t handle = task[2];
-    if (!(handle & 1)) return;           /* proc not recorded yet */
-    /* Store the cancelled sentinel before the status flip so the await side
-     * always sees it when it observes PROC_DEAD.  (Written whether or not
-     * the proc is still around, as it always was.)  The sentinel is 0, not
-     * an Err cell: march_task_await wraps task[3] in Ok and the compiled
-     * await normalises the payload as a tagged result, so a cell here was
-     * never an Err to March code. */
-    task[3] = MARCH_TASK_CANCELLED;
+    int64_t handle = atomic_load_explicit(task_state(task), memory_order_acquire);
+    for (;;) {
+        if (handle & (TASK_ST_COMPLETED | TASK_ST_CANCEL_REQ)) return;
+        if (atomic_compare_exchange_weak_explicit(
+                task_state(task), &handle, handle | TASK_ST_CANCEL_REQ,
+                memory_order_acq_rel, memory_order_acquire))
+            break;
+    }
+    if (!(handle & TASK_ST_RECORDED)) return;   /* not started yet */
     march_reclaim_enter();
-    march_proc *p = march_sched_find(handle >> 1);   /* NULL: already reaped */
+    march_proc *p = march_sched_find(handle >> TASK_ST_PID_SHIFT);   /* NULL: already reaped */
     if (p) {
         /* Only from RUNNABLE or RUNNING (compare-exchange, not a blind
          * store).  A blind DEAD landing between a park's PROC_PARKED store

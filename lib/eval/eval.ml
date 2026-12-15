@@ -86,6 +86,13 @@ type task_entry = {
   mutable te_result   : value option;
   te_thunk            : value;    (** The closure to execute *)
   mutable te_cancelled: bool;     (** True if the task was cancelled before await *)
+  mutable te_observed : bool;
+  (** True once an await or poll has answered the task's result.  The task ran
+      at spawn, but until then the program cannot tell that from a task still
+      running, so a cancel completes it as cancelled (as compiled code does
+      for a cancel before or during the run).  After, the program has seen it
+      complete, and a cancel does nothing, as compiled.
+      specs/progress/2026-12-15-compiled-task-cancel-by-id-races-task-start.md *)
 }
 
 let task_registry : (int, task_entry) Hashtbl.t = Hashtbl.create 16
@@ -3567,7 +3574,8 @@ let () = Eval_runtime.drain_hook := run_scheduler
 
 (** Internal helper: create a task entry for an already-completed result. *)
 let make_task_entry tid result thunk =
-  { te_id = tid; te_result = result; te_thunk = thunk; te_cancelled = false }
+  { te_id = tid; te_result = result; te_thunk = thunk; te_cancelled = false;
+    te_observed = false }
 
 (** Task builtins: spawn, await, await_unwrap, yield, and cancel tokens.
     Placed after [apply] because [task_spawn] calls [apply] to eagerly
@@ -3593,7 +3601,7 @@ let task_builtins : env =
            VCon ("Err", [VString "cancelled"])
          | Some entry ->
            (match entry.te_result with
-            | Some v -> VCon ("Ok", [v])
+            | Some v -> entry.te_observed <- true; VCon ("Ok", [v])
             | None -> VCon ("Err", [VString "task not completed"]))
          | None -> VCon ("Err", [VString (Printf.sprintf "unknown task %d" tid)]))
       | _ -> eval_error "task_await: expected 1 argument (a Task)"))
@@ -3607,7 +3615,9 @@ let task_builtins : env =
         (match Hashtbl.find_opt task_registry tid with
          | Some entry when entry.te_cancelled ->
            VCon ("Some", [VCon ("Err", [VString "cancelled"])])
-         | Some { te_result = Some v; _ } -> VCon ("Some", [VCon ("Ok", [v])])
+         | Some ({ te_result = Some v; _ } as entry) ->
+           entry.te_observed <- true;
+           VCon ("Some", [VCon ("Ok", [v])])
          | Some { te_result = None; _ } -> VCon ("None", [])
          | None -> VCon ("Some", [VCon ("Err", [VString (Printf.sprintf "unknown task %d" tid)])]))
       | _ -> eval_error "task_poll: expected 1 argument (a Task)"))
@@ -3619,7 +3629,7 @@ let task_builtins : env =
            eval_error "task_await!: task %d was cancelled" tid
          | Some entry ->
            (match entry.te_result with
-            | Some v -> v
+            | Some v -> entry.te_observed <- true; v
             | None -> eval_error "task_await!: task %d not completed" tid)
          | None -> eval_error "task_await!: unknown task %d" tid)
       | _ -> eval_error "task_await!: expected 1 argument (a Task)"))
@@ -3694,13 +3704,15 @@ let task_builtins : env =
         end
       | _ -> eval_error "task_spawn_with_cancel: expected (thunk, CancelToken)"))
 
-  (* Cancel a task by id (marks te_cancelled on the registry entry).
-     In Phase 1, the task already ran, so this only affects future awaits. *)
+  (* Cancel a task by id (marks te_cancelled on the registry entry).  The
+     task already ran (Phase 1), so this only affects later awaits, and only
+     while no await or poll has answered its result (te_observed): a cancel
+     after the program saw it complete does nothing, as compiled. *)
   ; ("task_cancel_by_id", VBuiltin ("task_cancel_by_id", function
       | [VTask tid] ->
         (match Hashtbl.find_opt task_registry tid with
-         | Some entry -> entry.te_cancelled <- true
-         | None -> ());
+         | Some entry when not entry.te_observed -> entry.te_cancelled <- true
+         | _ -> ());
         VUnit
       | _ -> eval_error "task_cancel_by_id: expected 1 argument (a Task)"))
 

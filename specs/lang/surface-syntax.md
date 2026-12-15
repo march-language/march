@@ -1128,7 +1128,10 @@ let t = Authority.must(Task.async_cancellable(fn () -> work(), tok))
 task_cancel(tok)                                -- mark cancelled
 Task.await(t)                                   -- Err("cancelled")
 
--- Cancel a running task by its handle
+-- Cancel a task by its handle: one that has not started, or is still
+-- running, completes as cancelled (Task.await(t) answers Err("cancelled");
+-- a task not at a cancellation point runs to the end and its result is
+-- dropped). A cancel after the task completed does nothing.
 task_cancel_by_id(t)
 ```
 
