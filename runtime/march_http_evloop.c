@@ -717,15 +717,8 @@ static void evloop_defer_write(int evfd, conn_state_t *c,
      * scratch_snap is MARCH_RESPONSE_SCRATCH_SIZE bytes — always fits. */
     if (scratch_used > 0) {
         assert(scratch_used <= MARCH_RESPONSE_SCRATCH_SIZE);
-        char *tls = march_response_tls_scratch();
-        memcpy(c->scratch_snap, tls, scratch_used);
+        march_http_snapshot_scratch(remaining, n_remaining, c->scratch_snap, scratch_used);
         c->scratch_snap_len = scratch_used;
-        /* Fix up iov_base pointers that point into tls_scratch. */
-        for (int j = 0; j < n_remaining; j++) {
-            char *base = (char *)remaining[j].iov_base;
-            if (base >= tls && base < tls + MARCH_RESPONSE_SCRATCH_SIZE)
-                remaining[j].iov_base = c->scratch_snap + (base - tls);
-        }
     }
 
     int copy = n_remaining < CONN_BATCH_IOV_MAX ? n_remaining : CONN_BATCH_IOV_MAX;
@@ -839,9 +832,9 @@ static void rbuf_consume(conn_state_t *c, size_t k) {
  * after their wait at one core per loop thread: on macOS, half the /db
  * throughput of handing them to the schedulers.
  *
- * The connection, its buffers, deadlines, writes and closing stay with the
- * loop code (on the loop's native stack, never on the handler's green
- * stack).  While a batch is suspended the connection is `busy`, untimed, and
+ * The loop owns the connection, including its final response writes.
+ * A handler that sends an early hint borrows the writer while it runs.
+ * While a batch is suspended the connection is `busy`, untimed, and
  * its events are only remembered (read_pending / close_pending) until the
  * results come back; one batch per connection is in flight at a time, so
  * responses still go out in request order.
@@ -859,10 +852,13 @@ typedef struct evloop_job {
     closure_fn_t       fn;
     int                n;        /* requests parsed */
     int                ran;      /* handlers run: results[0..ran) */
+    int                sent;     /* final responses flushed ahead of hints */
+    int                write_failed;
     size_t             served;   /* rbuf bytes of requests 0..ran-1 */
     _Atomic int        state;    /* JOB_RUNNING -> JOB_DONE, or -> JOB_ASYNC -> JOB_DONE */
     void              *conns[EVLOOP_PIPELINE_BATCH];
     int                keep_alives[EVLOOP_PIPELINE_BATCH];
+    int                http11[EVLOOP_PIPELINE_BATCH];
     void              *results[EVLOOP_PIPELINE_BATCH];
     size_t             req_end[EVLOOP_PIPELINE_BATCH];  /* where request i ends in rbuf */
 } evloop_job_t;
@@ -1006,6 +1002,26 @@ static int result_iov_bound(void *r) {
     return n < MARCH_RESPONSE_MAX_IOVEC ? n : MARCH_RESPONSE_MAX_IOVEC;
 }
 
+/* The connection is exclusively assigned to this job until it returns.
+ * Drain preceding responses before writing a hint for the current one. */
+static int evloop_flush_for_hints(void *arg) {
+    evloop_job_t *j = arg;
+    for (; j->sent < j->ran; j->sent++) {
+        char *conn = j->results[j->sent];
+        int64_t status = *(int64_t *)(conn + 72);
+        march_response_t resp;
+        march_response_init(&resp);
+        march_populate_response_ka(&resp, status ? status : 200,
+            *(void **)(conn + 80), *(void **)(conn + 88), j->keep_alives[j->sent]);
+        char scratch[MARCH_RESPONSE_SCRATCH_SIZE];
+        march_http_snapshot_scratch(resp.iov, resp.iov_count, scratch, resp.scratch_used);
+        if (march_http_write_iov(j->c->fd, j->c->tls, resp.iov, resp.iov_count) < 0)
+            return -1;
+        march_http_release_conn(conn);
+    }
+    return 0;
+}
+
 /* Run a batch's handlers, in order, stopping after a failed handler, a
  * WebSocket upgrade or a request that closes the connection (the requests
  * behind it get no response, as before).
@@ -1023,11 +1039,18 @@ static void evloop_run_handlers(evloop_job_t *j) {
         /* One fresh closure reference per call — the compiled apply-fn
          * consumes it (see march_process_one_request in march_http.c). */
         march_incrc_local(j->pipeline);
-        void *r = march_http_call_pipeline(j->fn, j->pipeline, j->conns[i]);
+        march_http_hints_t hints = {
+            .sock = j->c->sock, .fd = j->c->fd, .tls = j->c->tls,
+            .flush = evloop_flush_for_hints, .flush_arg = j
+        };
+        void *r = march_http_call_request(j->fn, j->pipeline, j->conns[i],
+                                          j->http11[i] ? &hints : NULL);
         j->conns[i] = NULL;                       /* consumed */
         j->results[i] = r;
         j->ran = i + 1;
         j->served = j->req_end[i];
+        if (hints.failed) { j->write_failed = 1; break; }
+        if (j->sent == i) iov = 0;
         if (!r || result_is_upgrade(r) || !j->keep_alives[i]) break;
         iov += result_iov_bound(r);
     }
@@ -1048,7 +1071,7 @@ static void evloop_settle_job(evloop_job_t *j) {
  * march_sched_host_spawn), queue it on the loop's done list and wake the
  * loop unless this IS the loop's thread (a proc resumed by
  * march_sched_host_run, whose caller drains the list next).  Released, this
- * may run on any scheduler thread.  Nothing here touches the connection. */
+ * may run on any scheduler thread. */
 static void evloop_job_main(void *arg) {
     evloop_job_t *j = (evloop_job_t *)arg;
     evloop_run_handlers(j);
@@ -1251,6 +1274,17 @@ static int respond_batch(int evfd, conn_state_t *c, void **results,
     return RB_CONTINUE;
 }
 
+static int respond_job(int evfd, evloop_job_t *j) {
+    if (j->c->close_pending || j->write_failed) {
+        for (int i = j->sent; i < j->ran; i++)
+            if (j->results[i]) march_http_release_conn(j->results[i]);
+        close_conn(evfd, j->c);
+        return RB_STOP;
+    }
+    return respond_batch(evfd, j->c, j->results + j->sent,
+                         j->keep_alives + j->sent, j->ran - j->sent);
+}
+
 /* Serve the complete requests in c->rbuf, batch by batch: each batch's
  * handlers run as a green thread hosted by this loop (or inline, see
  * evloop_inline_handlers).  A batch that parks leaves the connection busy
@@ -1278,6 +1312,7 @@ static void serve_buffered(int evfd, conn_state_t *c, int got_bytes) {
         }
         j->next = NULL; j->ctx = tl_evctx; j->c = c;
         j->pipeline = pipeline; j->fn = fn; j->n = n; j->ran = 0;
+        j->sent = 0; j->write_failed = 0;
         j->served = 0;
         atomic_init(&j->state, JOB_RUNNING);
 
@@ -1293,6 +1328,7 @@ static void serve_buffered(int evfd, conn_state_t *c, int got_bytes) {
         for (int i = 0; i < n; i++) {
             j->req_end[i]     = i + 1 < n ? (size_t)(reqs[i + 1].method - c->rbuf) : consumed;
             j->keep_alives[i] = march_detect_keep_alive_simd(&reqs[i]);
+            j->http11[i]      = reqs[i].minor_version;
             j->conns[i]       = march_conn_from_parsed(&reqs[i],
                                                         c->rbuf, c->rbuf_len,
                                                         c->sock);
@@ -1323,7 +1359,7 @@ static void serve_buffered(int evfd, conn_state_t *c, int got_bytes) {
         }
         evloop_settle_job(j);
 
-        if (respond_batch(evfd, c, j->results, j->keep_alives, j->ran) != RB_CONTINUE)
+        if (respond_job(evfd, j) != RB_CONTINUE)
             return;
     }
     /* A pipelined request left behind the ones just served may already show
@@ -1386,15 +1422,8 @@ static void evloop_finish_job(int evfd, evloop_job_t *j) {
     conn_state_t *c = j->c;
     c->busy = 0;
     evloop_settle_job(j);
-    if (c->close_pending) {
-        for (int i = 0; i < j->ran; i++)
-            if (j->results[i]) march_http_release_conn(j->results[i]);
-        free(j);
-        close_conn(evfd, c);
-        return;
-    }
     int stopping = j->ctx->stopping;
-    int st = respond_batch(evfd, c, j->results, j->keep_alives, j->ran);
+    int st = respond_job(evfd, j);
     free(j);
     if (st != RB_CONTINUE) return;
     if (stopping) { close_conn(evfd, c); return; }
@@ -1436,6 +1465,7 @@ static void evloop_close_event(int evfd, conn_state_t *c) {
 /* ── Handle a writable connection ─────────────────────────────────────── */
 
 static void handle_write(int evfd, conn_state_t *c) {
+    if (c->busy) return;  /* Its handler owns writes until the job returns. */
     if (c->tls) {
         size_t sent = 0;
         io_result_t f = march_tls_flush(c, &sent);

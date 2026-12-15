@@ -1419,7 +1419,8 @@ void *march_http_parse_request(void *raw_string) {
  *   Header = Header(name_str, value_str), single constructor (tag=0),
  *            fields at offsets 16 (name) and 24 (value).
  */
-void *march_http_serialize_response(int64_t status, void *headers, void *body) {
+static void *serialize_response(int64_t status, void *headers, void *body,
+                                int early_hints) {
     /* Determine reason phrase */
     const char *reason;
     switch (status) {
@@ -1436,6 +1437,7 @@ void *march_http_serialize_response(int64_t status, void *headers, void *body) {
         case 405: reason = "Method Not Allowed"; break;
         case 500: reason = "Internal Server Error"; break;
         case 101: reason = "Switching Protocols"; break;
+        case 103: reason = early_hints ? "Early Hints" : ""; break;
         default:  reason = ""; break;
     }
 
@@ -1476,7 +1478,11 @@ void *march_http_serialize_response(int64_t status, void *headers, void *body) {
         /* Drop a header that would break its line (see
          * march_response_add_header). */
         if (!march_http_field_ok(hname->data, (size_t)hname->len,
-                                 hval->data, (size_t)hval->len)) {
+                                 hval->data, (size_t)hval->len)
+            || (early_hints &&
+                ((hname->len == 14 && istrncmp(hname->data, "content-length", 14) == 0)
+                 || (hname->len == 17 && istrncmp(hname->data, "transfer-encoding", 17) == 0)
+                 || (hname->len == 10 && istrncmp(hname->data, "connection", 10) == 0)))) {
             cur = tail;
             continue;
         }
@@ -1488,10 +1494,12 @@ void *march_http_serialize_response(int64_t status, void *headers, void *body) {
     }
 
     /* Content-Length */
-    char cl_line[48];
-    int cl_len = snprintf(cl_line, sizeof(cl_line),
-                          "Content-Length: %lld\r\n", (long long)body_len);
-    APPEND_STR(cl_line, (size_t)cl_len);
+    if (!early_hints) {
+        char cl_line[48];
+        int cl_len = snprintf(cl_line, sizeof(cl_line),
+                              "Content-Length: %lld\r\n", (long long)body_len);
+        APPEND_STR(cl_line, (size_t)cl_len);
+    }
 
     /* Blank line */
     APPEND_CSTR("\r\n");
@@ -1506,6 +1514,10 @@ void *march_http_serialize_response(int64_t status, void *headers, void *body) {
     void *result = march_string_lit(buf, (int64_t)len);
     free(buf);
     return result;
+}
+
+void *march_http_serialize_response(int64_t status, void *headers, void *body) {
+    return serialize_response(status, headers, body, 0);
 }
 
 /* ── Zero-copy response sending with writev() ─────────────────────────── */
@@ -2242,6 +2254,34 @@ void march_http_log_handler_panic(void *msg) {
     march_decrc(m);
 }
 
+static _Thread_local march_http_hints_t *thread_http_hints;
+
+void *march_http_call_request(closure_fn_t fn, void *pipeline, void *conn,
+                              march_http_hints_t *hints) {
+    march_proc *proc = march_sched_current();
+    march_http_hints_t **slot = proc ? &proc->http_hints : &thread_http_hints;
+    march_http_hints_t *previous = *slot;
+    *slot = hints;
+    void *result = march_http_call_pipeline(fn, pipeline, conn);
+    *slot = previous;
+    return result;
+}
+
+void march_http_send_early_hints(void *sock, void *headers) {
+    march_proc *proc = march_sched_current();
+    march_http_hints_t *hints = proc ? proc->http_hints : thread_http_hints;
+    if (!hints || sock != hints->sock || hints->failed) return;
+
+    march_string *wire = serialize_response(103, headers, NULL, 1);
+    if (wire->len > 0) {
+        struct iovec iov = { wire->data, (size_t)wire->len };
+        if ((hints->flush && hints->flush(hints->flush_arg) < 0)
+            || march_http_write_iov(hints->fd, hints->tls, &iov, 1) < 0)
+            hints->failed = 1;
+    }
+    march_decrc(wire);
+}
+
 /* Process a single parsed request through the March pipeline and send
  * the response.  Returns: 1 = keep going, 0 = close connection, -1 = error. */
 int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t fn,
@@ -2259,7 +2299,13 @@ int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t f
      * connection lifetime, no per-request RC bump needed" comment here assumed
      * the opposite contract. */
     march_incrc_local(pipeline);
-    void *result_conn = march_http_call_pipeline(fn, pipeline, conn);
+    march_http_hints_t hints = { .sock = sock, .fd = fd };
+    void *result_conn = march_http_call_request(fn, pipeline, conn,
+                                               req->minor_version ? &hints : NULL);
+    if (hints.failed) {
+        if (result_conn) march_http_release_conn(result_conn);
+        return -1;
+    }
 
     if (!result_conn) {
         march_http_send_response(fd, 500, make_nil(),
@@ -2479,6 +2525,57 @@ static int pconn_writev(pconn_t *pc, struct iovec *iov, int iovcnt) {
     return tls_send_all(pc);
 }
 
+int march_http_write_iov(int fd, march_tls_session_t *tls,
+                         struct iovec *iov, int iovcnt) {
+    pconn_t conn = { fd, tls };
+    return pconn_writev(&conn, iov, iovcnt);
+}
+
+void march_http_snapshot_scratch(struct iovec *iov, int n, char *snapshot,
+                                 size_t used) {
+    char *scratch = march_response_tls_scratch();
+    memcpy(snapshot, scratch, used);
+    for (int i = 0; i < n; i++) {
+        uintptr_t offset = (uintptr_t)iov[i].iov_base - (uintptr_t)scratch;
+        if (offset < used) iov[i].iov_base = snapshot + offset;
+    }
+}
+
+static void response_cork(int fd, int value) {
+#if defined(__APPLE__) && defined(TCP_NOPUSH) && MARCH_HTTP_POOL_NOPUSH
+    setsockopt(fd, IPPROTO_TCP, TCP_NOPUSH, &value, sizeof(value));
+#elif defined(__linux__) && defined(TCP_CORK)
+    setsockopt(fd, IPPROTO_TCP, TCP_CORK, &value, sizeof(value));
+#else
+    (void)fd;
+    (void)value;
+#endif
+}
+
+typedef struct {
+    pconn_t *pc;
+    int *corked;
+    struct iovec *iov;
+    int *n;
+    march_response_t *response;
+    void **done_conns;
+    int *done_n;
+} pool_hints_batch_t;
+
+static int pool_flush_for_hints(void *arg) {
+    pool_hints_batch_t *b = arg;
+    if (*b->corked) {
+        response_cork(b->pc->fd, 0);
+        *b->corked = 0;
+    }
+    if (*b->n == 0) return 0;
+    int result = pconn_writev(b->pc, b->iov, *b->n);
+    *b->n = 0;
+    b->response->scratch_used = 0;
+    march_http_release_conns(b->done_conns, b->done_n);
+    return result;
+}
+
 /* Answer an oversized request with 413 (plain or TLS) and stop writing; the
  * caller closes without reading the rest of the body. */
 static void pconn_send_413(pconn_t *pc) {
@@ -2540,6 +2637,11 @@ static void *connection_thread(void *arg) {
     char        *clo = (char *)pipeline;
     closure_fn_t fn  = *(closure_fn_t *)(clo + 16);
 
+    /* The sequential server runs this worker on a green thread. Drain each
+     * final response before the next handler can park and resume on a
+     * different OS thread with a different response scratch buffer. */
+    const int request_batch = march_sched_current() ? 1 : PIPELINE_BATCH;
+
     /* Persistent per-connection read buffer.  Starts at CONN_BUF_SIZE and grows
        on demand (see the recv step below) up to max_req. */
     const size_t max_req = march_http_max_request();
@@ -2577,7 +2679,7 @@ static void *connection_thread(void *arg) {
             march_http_request_t reqs[PIPELINE_BATCH];
             size_t consumed = 0;
             int n = march_http_parse_pipelined(buf, buf_len,
-                                                reqs, PIPELINE_BATCH,
+                                                reqs, request_batch,
                                                 &consumed);
             if (n < 0) {        /* the request at the front is invalid */
                 pconn_send_reject(&pc, n);
@@ -2612,18 +2714,14 @@ static void *connection_thread(void *arg) {
                  * after the writev that drains them. */
                 void         *done_conns[PIPELINE_BATCH];
                 int           done_n  = 0;
-                const int     do_cork = (n > 1);
+                int           corked = (n > 1);
                 march_response_t bresp;
                 bresp.iov_count    = 0;
                 bresp.scratch_used = 0;
-
-#if defined(__APPLE__) && defined(TCP_NOPUSH) && MARCH_HTTP_POOL_NOPUSH
-                if (do_cork) { int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NOPUSH,
-                                          &one, sizeof(one)); }
-#elif defined(__linux__) && defined(TCP_CORK)
-                if (do_cork) { int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_CORK,
-                                          &one, sizeof(one)); }
-#endif
+                pool_hints_batch_t hints_batch = {
+                    &pc, &corked, batch_iov, &batch_n, &bresp, done_conns, &done_n
+                };
+                if (corked) response_cork(fd, 1);
 
                 for (int i = 0; i < n && running; i++) {
                     /* Once a stop is requested every response says `Connection: close`,
@@ -2637,7 +2735,18 @@ static void *connection_thread(void *arg) {
                     /* One fresh closure reference per call — the apply-fn
                      * consumes it (see march_process_one_request). */
                     march_incrc_local(pipeline);
-                    void *result_conn = march_http_call_pipeline(fn, pipeline, conn);
+                    march_http_hints_t hints = {
+                        .sock = sock, .fd = fd, .tls = pc.tls,
+                        .flush = pool_flush_for_hints, .flush_arg = &hints_batch
+                    };
+                    void *result_conn = march_http_call_request(fn, pipeline, conn,
+                        reqs[i].minor_version ? &hints : NULL);
+
+                    if (hints.failed) {
+                        if (result_conn) march_http_release_conn(result_conn);
+                        running = 0;
+                        break;
+                    }
 
                     if (!result_conn) {
                         if (batch_n > 0) {
@@ -2663,13 +2772,7 @@ static void *connection_thread(void *arg) {
                             pconn_writev(&pc, batch_iov, batch_n);
                             batch_n = 0;
                         }
-#if defined(__APPLE__) && defined(TCP_NOPUSH) && MARCH_HTTP_POOL_NOPUSH
-                        { int zero = 0; setsockopt(fd, IPPROTO_TCP, TCP_NOPUSH,
-                                                    &zero, sizeof(zero)); }
-#elif defined(__linux__) && defined(TCP_CORK)
-                        { int zero = 0; setsockopt(fd, IPPROTO_TCP, TCP_CORK,
-                                                    &zero, sizeof(zero)); }
-#endif
+                        if (corked) { response_cork(fd, 0); corked = 0; }
                         void *ws_closure =
                             *(void **)((char *)upgrade_val + 16);
                         void *ws_key =
@@ -2773,13 +2876,7 @@ static void *connection_thread(void *arg) {
                  * released it already, and the fd is the handler's now --
                  * it may have closed it, and the number may belong to
                  * another connection. */
-#if defined(__APPLE__) && defined(TCP_NOPUSH) && MARCH_HTTP_POOL_NOPUSH
-                if (do_cork && !ws_spawned) { int zero = 0; setsockopt(fd, IPPROTO_TCP, TCP_NOPUSH,
-                                            &zero, sizeof(zero)); }
-#elif defined(__linux__) && defined(TCP_CORK)
-                if (do_cork && !ws_spawned) { int zero = 0; setsockopt(fd, IPPROTO_TCP, TCP_CORK,
-                                            &zero, sizeof(zero)); }
-#endif
+                if (corked && !ws_spawned) response_cork(fd, 0);
             }
 
             /* 3. Shift unconsumed bytes to the front. */

@@ -597,6 +597,10 @@ let https_server_src = {|mod HttpsE2e do
     (:get, Cons("wslate", Nil)) -> WebSocket.upgrade(conn, fn s -> ws_late(s))
     (:get, Cons("wspush2", Nil)) -> WebSocket.upgrade(conn, fn s -> ws_push2(s))
     (:get, Cons("echo", Nil)) -> conn |> HttpServer.text(200, "echo:" ++ HttpServer.query_string(conn))
+    (:get, Cons("hints", Nil)) ->
+      conn
+      |> HttpServer.send_early_hints([Header("Link", "</style.css>; rel=preload; as=style")])
+      |> HttpServer.text(200, "hinted")
     (:get, Cons("scheme", Nil)) -> conn |> HttpServer.text(200, HttpServer.scheme(conn))
     (:get, Cons("big", Cons(n, Nil))) ->
       match string_to_int(n) do
@@ -645,6 +649,19 @@ let h_basic (h : https_env) =
   let fd = tls_connect_or_bail h.ctx ~ca:h.pki.ca () in
   one_shot h fd "https_basic" "/echo?x=1" ~status:200 ~body:"echo:x=1";
   tls_close fd
+
+let h_early_hints (h : https_env) =
+  let fd = tls_connect_or_bail h.ctx ~ca:h.pki.ca () in
+  Fun.protect ~finally:(fun () -> tls_close fd) (fun () ->
+    h.ctx.send fd (get_req "/echo?before" ^ get_req "/hints");
+    let pending = ref "" in
+    let read () = h.ctx.read_response fd pending ~deadline:(Unix.gettimeofday () +. 10.) in
+    h.ctx.check_response "earlier HTTPS response" ~exp_status:200 ~exp_body:"echo:before" (read ());
+    let status, body, head = read () in
+    h.ctx.check_response "HTTPS hint" ~exp_status:103 ~exp_body:"" (status, body, head);
+    Alcotest.(check string) "HTTPS hint headers"
+      "http/1.1 103 early hints\r\nlink: </style.css>; rel=preload; as=style" head;
+    h.ctx.check_response "final HTTPS response" ~exp_status:200 ~exp_body:"hinted" (read ()))
 
 let h_keepalive_65 (h : https_env) =
   let fd = tls_connect_or_bail h.ctx ~ca:h.pki.ca () in
@@ -975,6 +992,7 @@ let ws_lifetime_cases =
 
 let https_cases =
   [ ("https_basic", h_basic);
+    ("https_early_hints", h_early_hints);
     ("https_keepalive_65", h_keepalive_65);
     ("https_pipelined", h_pipelined);
     ("https_post_large", h_post_large);
