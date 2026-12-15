@@ -28,7 +28,7 @@ mod AsyncBuffers do
 
   type Inputs = Inputs(NativeF32Arr, NativeF32Arr)
 
-  type Batch = Batch(String, Inputs, Inputs)
+  type Batch = Batch(String, String, Inputs, Inputs)
 
   pfn inputs(n : { Int | _ >= 0 }, seed : Int) : Inputs do
     Inputs(
@@ -156,8 +156,8 @@ mod AsyncBuffers do
 
   fn exercise(batch : Batch) : Result((NativeF32Arr, NativeF32Arr), String) do
     match batch do
-    Batch(shader, larger, smaller) -> do
-      match Metal.open_device(shader) do
+    Batch(shader, exact_shader, larger, smaller) -> do
+      match Metal.open_with_exact(shader, exact_shader) do
       Err(message) -> Err(message)
       Ok(device) -> do
         let (a, b) = upload_pair(device, larger)
@@ -205,28 +205,32 @@ mod AsyncBuffers do
       { batch: None }
     end
 
-    on Stage(shader : String, first : Inputs, second : Inputs) do
-      { batch: Some(Batch(shader, first, second)) }
+    on Stage(shader : String, exact_shader : String, first : Inputs, second : Inputs) do
+      { batch: Some(Batch(shader, exact_shader, first, second)) }
+    end
+  end
+
+  fn read_shader(path : String) : String do
+    match Authority.must(File.read(path)) do
+    Ok(contents) -> contents
+    Err(_) -> panic("could not read the SPIR-V fixture")
     end
   end
 
   fn main() : Unit needs IO.Console, IO.FileRead, IO.Foreign, IO.Process, IO.Gpu.Dispatch, IO.Gpu.Readback do
-    let path =
+    let (path, exact_shader, first_length, first_inputs) =
       match Authority.must(System.argv()) do
-      Cons(_, Cons(shader_path, Nil)) -> shader_path
-      _ -> panic("usage: async_buffers shader.spv")
-      end
-    let shader =
-      match Authority.must(File.read(path)) do
-      Ok(contents) -> contents
-      Err(_) -> panic("could not read the SPIR-V fixture")
+      Cons(_, Cons(shader_path, Nil)) -> (shader_path, "", 1000003, inputs(1000003, 17))
+      Cons(_, Cons(shader_path, Cons(exact_path, Nil))) -> (shader_path, read_shader(exact_path), 1000000, inputs(1000000, 17))
+      _ -> panic("usage: async_buffers shader.spv [exact.spv]")
       end
     let owner = spawn(Owner)
-    let _ = send(owner, Owner.Stage(shader, inputs(1000003, 17), inputs(65, 41)))
+    let _ =
+      send(owner, Owner.Stage(read_shader(path), exact_shader, first_inputs, inputs(65, 41)))
     match Actor.call(owner, CollectReq, 55000) do
     Ok(Ok((first, second))) -> do
       verify(second, 65, 41, "Second submission")
-      verify(first, 1000003, 17, "First submission")
+      verify(first, first_length, 17, "First submission")
       match Actor.call(owner, CollectReq, 55000) do
       Ok(Err("no batch staged")) -> kill(owner)
       _ -> panic("owner made the batch available more than once")

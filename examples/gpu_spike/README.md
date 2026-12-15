@@ -132,8 +132,8 @@ has partial audit coverage, and `forge audit --inferred` reports the GPU
 permissions when a dependency starts using them. On Apple Silicon, both
 sandbox launchers grant the `IOGPUDeviceUserClient` class for a GPU policy.
 The OS gates device access as a whole, and March distinguishes dispatch from
-readback. On Linux, `forge cap run` controls `/dev/dri` visibility. The embedded
-Linux seccomp profile does not mediate device paths.
+readback. Linux device-path policy is provided by the external `forge cap run`
+launcher, which controls `/dev/dri` visibility.
 
 ```sh
 dune build bin/main.exe forge/bin/main.exe
@@ -141,3 +141,29 @@ LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/tmp/march-wgpu-native \
   MARCH_STDLIB="$PWD/stdlib" MARCH_BIN="$PWD/_build/default/bin/main.exe" \
   FORGE_BIN="$PWD/_build/default/forge/bin/main.exe" examples/gpu_spike/run.sh --gpu-authority
 ```
+
+## Verified launch grids
+
+`MetalLaunch.plan` checks the requested extent against the selected device's
+buffer and workgroup limits. For a nonempty grid of whole 64-invocation groups,
+March proves that every `group * 64 + lane` is below the logical extent and
+fits in an unsigned 32-bit shader index. The native boundary checks the planned
+group count against the real buffers, and validates the exact shader's declared
+64×1×1 workgroup size before loading it.
+
+`march gpu --full-workgroups` emits the `march_full` entry point with only the
+input and output bindings. `Metal.open_with_exact` accepts a guarded shader and
+an exact version compiled from the same kernel. It selects `march_full` for
+validated whole groups and uses the guarded shader for partial or empty grids.
+The guarded shader retains the runtime extent comparison.
+
+```sh
+LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/tmp/march-wgpu-native \
+  MARCH_STDLIB="$PWD/stdlib" MARCH_BIN="$PWD/_build/default/bin/main.exe" \
+  examples/gpu_spike/run.sh --verified-launch
+```
+
+The run disassembles both shaders, checks the guarded branch and its absence
+from the exact shader, and exercises both on Metal. It checks the exact grid
+at 1,000,000 elements, a guarded grid at 65, and refusal of an exact shader with
+a 32×1×1 workgroup.

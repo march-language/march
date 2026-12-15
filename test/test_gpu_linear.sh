@@ -4,11 +4,63 @@ set -eu
 march=$1
 metal=$2
 demo=$3
+launch=$4
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 "$march" check "$demo"
 cp "$metal" "$work/metal.march"
+cp "$launch" "$work/metal_launch.march"
+
+if ! "$march" --check --refine-report-sites=all "$launch" > "$work/proofs" 2>&1; then
+    tail -n 25 "$work/proofs" >&2
+    exit 1
+fi
+if ! awk -F '\t' '
+    $2 == "user" && $1 != "proved" { exit 1 }
+    $1 == "proved" && $2 == "user" && $4 == "postcondition" && $5 == "invocation_index" { bounds = 1 }
+    $1 == "proved" && $2 == "user" && $4 == "precondition" && $5 == "exact_grid" { grid++ }
+    END { if (!bounds || grid < 2) exit 1 }
+' "$work/proofs"; then
+    printf '%s\n' 'Expected verified index and exact-grid bounds' >&2
+    awk -F '\t' '$2 == "user"' "$work/proofs" >&2
+    exit 1
+fi
+
+cat > "$work/launch_cases.march" <<'MARCH'
+mod LaunchCases do
+  import MetalLaunch
+
+  fn expect_grid(n : Int, groups : Int, exact : Bool) : Unit do
+    match MetalLaunch.plan(n, 128, 2) do
+    Ok(launch) -> do
+      assert MetalLaunch.groups(launch) == groups
+      assert MetalLaunch.is_exact(launch) == exact
+    end
+    Err(message) -> panic(message)
+    end
+  end
+
+  fn expect_error(n : Int, elements : Int, groups : Int, expected : String) : Unit do
+    match MetalLaunch.plan(n, elements, groups) do
+    Ok(_) -> panic("accepted an invalid launch")
+    Err(message) -> assert message == expected
+    end
+  end
+
+  fn main() : Unit do
+    expect_grid(0, 0, false)
+    expect_grid(1, 1, false)
+    expect_grid(64, 1, true)
+    expect_grid(65, 2, false)
+    expect_grid(128, 2, true)
+    expect_error(65, 128, 1, "vector dispatch exceeds Metal device limits")
+    expect_error(65, 64, 4, "vector exceeds Metal device buffer limits")
+    expect_error(4294967296, 4294967296, 67108864, "vector exceeds Metal device buffer limits")
+  end
+end
+MARCH
+"$march" "$work/launch_cases.march"
 
 reject() {
     code=$1

@@ -64,29 +64,34 @@ let emit_scalar ir environment body =
   in
   emit environment body
 
-let emit_llvm (kernel : Kernel.t) =
+let emit_llvm ~full_workgroups (kernel : Kernel.t) =
   let inputs = List.mapi (fun binding _ ->
     { name = Printf.sprintf "input%d" binding; binding; element = Float32; writable = false })
     kernel.parameters in
   let output = { name = "output"; binding = 2; element = Float32; writable = true } in
   let extent = { name = "extent"; binding = 3; element = Uint32; writable = false } in
-  let storages = inputs @ [output; extent] in
+  let storages = inputs @ (if full_workgroups then [output] else [output; extent]) in
   let ir = Buffer.create 4096 in
   List.iter (fun storage ->
     Printf.bprintf ir "@%s_name = private constant [%d x i8] c\"%s\\00\"\n"
       storage.name (String.length storage.name + 1) storage.name) storages;
-  Buffer.add_string ir
-    "\ndefine void @main() \"hlsl.numthreads\"=\"64,1,1\" \"hlsl.shader\"=\"compute\" {\nentry:\n  %index = call i32 @llvm.spv.thread.id.i32(i32 0)\n";
-  let length = emit_load ir extent "0" in
+  let entry = if full_workgroups then "march_full" else "main" in
   Printf.bprintf ir
-    "  %%in_bounds = icmp ult i32 %%index, %s\n  br i1 %%in_bounds, label %%element, label %%exit\nelement:\n"
-    length;
+    "\ndefine void @%s() \"hlsl.numthreads\"=\"64,1,1\" \"hlsl.shader\"=\"compute\" {\nentry:\n  %%index = call i32 @llvm.spv.thread.id.i32(i32 0)\n"
+    entry;
+  if not full_workgroups then begin
+    let length = emit_load ir extent "0" in
+    Printf.bprintf ir
+      "  %%in_bounds = icmp ult i32 %%index, %s\n  br i1 %%in_bounds, label %%element, label %%exit\nelement:\n"
+      length
+  end;
   let environment = List.map2 (fun parameter input -> parameter, emit_load ir input "%index")
     kernel.parameters inputs in
   let result = emit_scalar ir environment kernel.body in
   let pointer = emit_pointer ir output "%index" in
   Printf.bprintf ir "  store float %s, ptr addrspace(11) %s, align 4\n" result pointer;
-  Buffer.add_string ir "  br label %exit\nexit:\n  ret void\n}\n\ndeclare i32 @llvm.spv.thread.id.i32(i32)\n";
+  if not full_workgroups then Buffer.add_string ir "  br label %exit\nexit:\n";
+  Buffer.add_string ir "  ret void\n}\n\ndeclare i32 @llvm.spv.thread.id.i32(i32)\n";
   storages |> List.map (fun buffer -> buffer.element, buffer.writable) |> List.sort_uniq compare
   |> List.iter (fun (element, writable) ->
     let ty = storage_type element writable in
@@ -146,12 +151,15 @@ let emit_spirv ir output =
     run_tool "spirv-val" ["--target-env"; "vulkan1.2"; output])
 
 let run arguments =
-  let usage = "Usage: march gpu [--emit-llvm] <file.march> -o <output>" in
+  let usage = "Usage: march gpu [--emit-llvm] [--full-workgroups] <file.march> -o <output>" in
   let inputs = ref [] in
   let output = ref "" in
   let llvm_only = ref false in
+  let full_workgroups = ref false in
   let options = Arg.align [
     "--emit-llvm", Arg.Set llvm_only, " Emit the shader's LLVM IR";
+    "--full-workgroups", Arg.Set full_workgroups,
+      " Emit march_full for exact multiples of 64, with no extent guard";
     "-o", Arg.Set_string output, "FILE Set the output file";
   ] in
   let source = ref "" and filename = ref "" in
@@ -174,7 +182,7 @@ let run arguments =
         | [] -> failwith "expected one @[kernel] function in the input file"
         | _ -> failwith "the input file contains multiple @[kernel] functions"
       in
-      let llvm = emit_llvm (Kernel.lower definition) in
+      let llvm = emit_llvm ~full_workgroups:!full_workgroups (Kernel.lower definition) in
       let tmp = Filename.temp_file ~temp_dir:(Filename.dirname !output) ".march-gpu-" ".tmp" in
       Fun.protect ~finally:(fun () -> if Sys.file_exists tmp then Sys.remove tmp) (fun () ->
         if !llvm_only then write_file tmp llvm else emit_spirv llvm tmp;

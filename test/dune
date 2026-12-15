@@ -8979,7 +8979,8 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps (source_tree ../stdlib) ../examples/gpu_spike/kernel.march)
  (action
   (run sh %{dep:test_gpu_linear.sh} %{exe:../bin/main.exe}
-   %{dep:../examples/gpu_spike/metal.march} %{dep:../examples/gpu_spike/async_buffers.march})))
+   %{dep:../examples/gpu_spike/metal.march} %{dep:../examples/gpu_spike/async_buffers.march}
+   %{dep:../examples/gpu_spike/metal_launch.march})))
 
 (rule
  (alias runtest)

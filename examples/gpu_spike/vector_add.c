@@ -79,6 +79,11 @@ static march_value gpu_error(const char *message) {
 }
 
 
+struct metal_pipeline {
+    WGPUBindGroupLayout layout;
+    WGPUComputePipeline handle;
+};
+
 struct metal_device {
     atomic_uint refs;
     atomic_uint outstanding;
@@ -87,8 +92,8 @@ struct metal_device {
     pthread_mutex_t commands;
     WGPUDevice handle;
     WGPUQueue queue;
-    WGPUBindGroupLayout layout;
-    WGPUComputePipeline pipeline;
+    struct metal_pipeline guarded;
+    struct metal_pipeline exact;
     WGPULimits limits;
 };
 
@@ -103,11 +108,16 @@ struct metal_flight {
     WGPUSubmissionIndex index;
 };
 
+static void release_pipeline(struct metal_pipeline *pipeline) {
+    if (pipeline->handle) wgpuComputePipelineRelease(pipeline->handle);
+    if (pipeline->layout) wgpuBindGroupLayoutRelease(pipeline->layout);
+}
+
 static void release_device(void *data) {
     struct metal_device *device = data;
     if (atomic_fetch_sub(&device->refs, 1) != 1) return;
-    if (device->pipeline) wgpuComputePipelineRelease(device->pipeline);
-    if (device->layout) wgpuBindGroupLayoutRelease(device->layout);
+    release_pipeline(&device->exact);
+    release_pipeline(&device->guarded);
     if (device->queue) wgpuQueueRelease(device->queue);
     if (device->handle) wgpuDeviceRelease(device->handle);
     pthread_mutex_destroy(&device->commands);
@@ -164,20 +174,100 @@ static bool pop_error_scopes(WGPUDevice device) {
     return valid && allocated;
 }
 
-static struct metal_device *open_device(march_slice code, const char **error) {
-    /* March byte slices need not be aligned. wgpu consumes the copied
-     * SPIR-V synchronously, before the aligned storage is released. */
-    const uint32_t spirv_magic = 0x07230203;
-    if (code.len < 5 * sizeof(uint32_t) || code.len % sizeof(uint32_t) != 0 ||
-        code.len / sizeof(uint32_t) > UINT32_MAX ||
-        memcmp(code.ptr, &spirv_magic, sizeof(spirv_magic)) != 0) {
+static bool spirv_header(march_slice code) {
+    const uint32_t magic = 0x07230203;
+    return code.len >= 5 * sizeof(uint32_t) && code.len % sizeof(uint32_t) == 0 &&
+        code.len / sizeof(uint32_t) <= UINT32_MAX && memcmp(code.ptr, &magic, sizeof(magic)) == 0;
+}
+
+static const char exact_entry[] = "march_full";
+
+/* Fixed SPIR-V execution mode for the entry point whose grid March proves.
+ * A differently sized workgroup would invalidate the host proof. wgpu still
+ * validates the module and the complete shader/pipeline interface. */
+static bool exact_workgroup(const uint32_t *words, size_t count) {
+    enum { op_entry_point = 15, op_execution_mode = 16, gl_compute = 5, local_size = 17 };
+    uint32_t entry = 0;
+    for (size_t i = 5; i < count;) {
+        unsigned size = words[i] >> 16;
+        unsigned opcode = words[i] & UINT16_MAX;
+        if (size == 0 || size > count - i) return false;
+        if (opcode == op_entry_point && size >= 3 + (sizeof(exact_entry) + 3) / 4 &&
+            words[i + 1] == gl_compute && memcmp(words + i + 3, exact_entry, sizeof(exact_entry)) == 0) {
+            entry = words[i + 2];
+        } else if (opcode == op_execution_mode && size == 6 && entry && words[i + 1] == entry &&
+                   words[i + 2] == local_size) {
+            return words[i + 3] == workgroup_size && words[i + 4] == 1 && words[i + 5] == 1;
+        }
+        i += size;
+    }
+    return false;
+}
+
+static bool load_pipeline(WGPUDevice device, struct metal_pipeline *pipeline,
+                          march_slice code, bool exact, const char **error) {
+    /* March byte slices need not be aligned. wgpu copies the shader before returning. */
+    uint32_t *words = malloc(code.len);
+    if (!words) { *error = "could not allocate shader words"; return false; }
+    memcpy(words, code.ptr, code.len);
+    size_t count = code.len / sizeof(uint32_t);
+    if (exact && !exact_workgroup(words, count)) {
+        free(words);
+        *error = "exact shader must use march_full with a 64 by 1 by 1 workgroup";
+        return false;
+    }
+
+    WGPUShaderSourceSPIRV source = WGPU_SHADER_SOURCE_SPIRV_INIT;
+    source.code = words;
+    source.codeSize = (uint32_t)count;
+    push_error_scopes(device);
+    WGPUShaderModule module = wgpuDeviceCreateShaderModule(device, &(WGPUShaderModuleDescriptor){
+        .nextInChain = &source.chain,
+    });
+    free(words);
+    if (!pop_error_scopes(device) || !module) {
+        if (module) wgpuShaderModuleRelease(module);
+        *error = "invalid SPIR-V shader";
+        return false;
+    }
+
+    /* Bind both input slots even if optimization removes an unused input. */
+    size_t entries = exact ? extent_binding : binding_count;
+    WGPUBindGroupLayoutEntry layout_entries[binding_count] = {0};
+    for (uint32_t i = 0; i < entries; i++) {
+        layout_entries[i] = (WGPUBindGroupLayoutEntry){
+            .binding = i,
+            .visibility = WGPUShaderStage_Compute,
+            .buffer.type = i == output_binding ? WGPUBufferBindingType_Storage : WGPUBufferBindingType_ReadOnlyStorage,
+        };
+    }
+    push_error_scopes(device);
+    pipeline->layout = wgpuDeviceCreateBindGroupLayout(device, &(WGPUBindGroupLayoutDescriptor){
+        .entryCount = entries, .entries = layout_entries,
+    });
+    WGPUPipelineLayout layout = wgpuDeviceCreatePipelineLayout(device, &(WGPUPipelineLayoutDescriptor){
+        .bindGroupLayoutCount = 1, .bindGroupLayouts = &pipeline->layout,
+    });
+    WGPUStringView entry = exact ? (WGPUStringView){ exact_entry, sizeof(exact_entry) - 1 }
+                                 : (WGPUStringView){ "main", 4 };
+    pipeline->handle = wgpuDeviceCreateComputePipeline(device, &(WGPUComputePipelineDescriptor){
+        .layout = layout,
+        .compute = { .module = module, .entryPoint = entry },
+    });
+    bool valid = pop_error_scopes(device) && pipeline->layout && layout && pipeline->handle;
+    if (layout) wgpuPipelineLayoutRelease(layout);
+    wgpuShaderModuleRelease(module);
+    if (!valid) *error = "could not create the vector-add pipeline";
+    return valid;
+}
+
+static struct metal_device *open_device(march_slice code, march_slice exact_code, const char **error) {
+    if (!spirv_header(code) || (exact_code.len && !spirv_header(exact_code))) {
         *error = "invalid SPIR-V shader";
         return NULL;
     }
-    uint32_t *words = malloc(code.len);
     struct metal_device *result = calloc(1, sizeof(*result));
-    if (!words || !result || pthread_mutex_init(&result->commands, NULL) != 0) {
-        free(words);
+    if (!result || pthread_mutex_init(&result->commands, NULL) != 0) {
         free(result);
         *error = "could not allocate Metal device";
         return NULL;
@@ -185,11 +275,7 @@ static struct metal_device *open_device(march_slice code, const char **error) {
     atomic_init(&result->refs, 1);
     atomic_init(&result->outstanding, 0);
     atomic_init(&result->lost, false);
-    memcpy(words, code.ptr, code.len);
-
     WGPUAdapter adapter = NULL;
-    WGPUShaderModule module = NULL;
-    WGPUPipelineLayout pipeline_layout = NULL;
     WGPUInstanceExtras extras = {
         .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras },
         .backends = WGPUInstanceBackend_Metal,
@@ -258,44 +344,14 @@ static struct metal_device *open_device(march_slice code, const char **error) {
         goto cleanup;
     }
 
-    WGPUShaderSourceSPIRV source = WGPU_SHADER_SOURCE_SPIRV_INIT;
-    source.code = words;
-    source.codeSize = (uint32_t)(code.len / sizeof(uint32_t));
-    push_error_scopes(device);
-    module = wgpuDeviceCreateShaderModule(device, &(WGPUShaderModuleDescriptor){ .nextInChain = &source.chain });
-    if (!pop_error_scopes(device) || !module) { *error = "invalid SPIR-V shader"; goto cleanup; }
-
     result->queue = wgpuDeviceGetQueue(device);
-    push_error_scopes(device);
-    /* Keep one binding layout even if optimization removes an unused input. */
-    WGPUBindGroupLayoutEntry layout_entries[binding_count] = {0};
-    for (uint32_t i = 0; i < binding_count; i++) {
-        layout_entries[i] = (WGPUBindGroupLayoutEntry){
-            .binding = i,
-            .visibility = WGPUShaderStage_Compute,
-            .buffer.type = i == output_binding ? WGPUBufferBindingType_Storage : WGPUBufferBindingType_ReadOnlyStorage,
-        };
-    }
-    result->layout = wgpuDeviceCreateBindGroupLayout(device, &(WGPUBindGroupLayoutDescriptor){
-        .entryCount = binding_count, .entries = layout_entries,
-    });
-    pipeline_layout = wgpuDeviceCreatePipelineLayout(device, &(WGPUPipelineLayoutDescriptor){
-        .bindGroupLayoutCount = 1, .bindGroupLayouts = &result->layout,
-    });
-    result->pipeline = wgpuDeviceCreateComputePipeline(device, &(WGPUComputePipelineDescriptor){
-        .layout = pipeline_layout,
-        .compute = { .module = module, .entryPoint = { "main", 4 } },
-    });
-    if (!pop_error_scopes(device) || !result->queue || !result->layout || !pipeline_layout || !result->pipeline) {
-        *error = "could not create the vector-add pipeline";
-    }
+    if (!result->queue) { *error = "could not get the Metal queue"; goto cleanup; }
+    if (!load_pipeline(device, &result->guarded, code, false, error)) goto cleanup;
+    if (exact_code.len) load_pipeline(device, &result->exact, exact_code, true, error);
 
 cleanup:
-    if (pipeline_layout) wgpuPipelineLayoutRelease(pipeline_layout);
-    if (module) wgpuShaderModuleRelease(module);
     if (adapter) wgpuAdapterRelease(adapter);
     if (instance) wgpuInstanceRelease(instance);
-    free(words);
     if (atomic_load(&result->lost)) *error = "Metal device lost";
     if (*error) {
         release_device(result);
@@ -369,8 +425,13 @@ static struct metal_buffer *upload(struct metal_device *device, march_f32_slice 
 
 /* The queue keeps the encoded resources alive after the caller releases
  * its handles. The returned Flight owns the only output reference March can take. */
+static uint32_t groups_for(uint32_t length) {
+    return (uint32_t)(((uint64_t)length + workgroup_size - 1) / workgroup_size);
+}
+
 static struct metal_flight *submit(struct metal_device *device, struct metal_buffer *left,
-                                    struct metal_buffer *right, const char **error) {
+                                    struct metal_buffer *right, int64_t planned_groups,
+                                    bool planned_exact, const char **error) {
     if (left->device != device || right->device != device) {
         *error = "buffer belongs to another Metal device";
         return NULL;
@@ -378,12 +439,17 @@ static struct metal_flight *submit(struct metal_device *device, struct metal_buf
     if (left->length != right->length) { *error = "length mismatch"; return NULL; }
     uint32_t length = left->length;
     size_t size = storage_size(length);
-    uint32_t groups = (uint32_t)(((uint64_t)length + workgroup_size - 1) / workgroup_size);
-    if (groups > device->limits.maxComputeWorkgroupsPerDimension) {
+    uint32_t groups = groups_for(length);
+    if (planned_groups != groups || groups > device->limits.maxComputeWorkgroupsPerDimension) {
         *error = "vector dispatch exceeds Metal device limits";
         return NULL;
     }
 
+    /* Check the March plan against the real buffers and queue limits at
+     * the FFI boundary. A padded grid always uses the guarded shader. */
+    bool exact = planned_exact && device->exact.handle && length && (uint64_t)groups * workgroup_size == length;
+    const struct metal_pipeline *pipeline = exact ? &device->exact : &device->guarded;
+    size_t entry_count = exact ? extent_binding : binding_count;
     struct metal_flight *flight = malloc(sizeof(*flight));
     struct metal_buffer *output = malloc(sizeof(*output));
     if (!flight || !output) {
@@ -396,7 +462,7 @@ static struct metal_flight *submit(struct metal_device *device, struct metal_buf
     WGPUDevice handle = device->handle;
     pthread_mutex_lock(&device->commands);
     WGPUBuffer result = create_storage(device, size, NULL);
-    WGPUBuffer extent = result ? create_storage(device, sizeof(length), &length) : NULL;
+    WGPUBuffer extent = result && !exact ? create_storage(device, sizeof(length), &length) : NULL;
     push_error_scopes(handle);
     WGPUBindGroupEntry entries[binding_count] = {
         { .binding = 0, .buffer = left->handle, .size = size },
@@ -408,15 +474,15 @@ static struct metal_flight *submit(struct metal_device *device, struct metal_buf
     WGPUCommandEncoder encoder = NULL;
     WGPUComputePassEncoder pass = NULL;
     WGPUCommandBuffer commands = NULL;
-    if (result && extent) {
+    if (result && (exact || extent)) {
         bindings = wgpuDeviceCreateBindGroup(handle, &(WGPUBindGroupDescriptor){
-            .layout = device->layout, .entryCount = binding_count, .entries = entries,
+            .layout = pipeline->layout, .entryCount = entry_count, .entries = entries,
         });
         encoder = wgpuDeviceCreateCommandEncoder(handle, NULL);
         if (bindings && encoder) {
             pass = wgpuCommandEncoderBeginComputePass(encoder, NULL);
             if (pass) {
-                wgpuComputePassEncoderSetPipeline(pass, device->pipeline);
+                wgpuComputePassEncoderSetPipeline(pass, pipeline->handle);
                 wgpuComputePassEncoderSetBindGroup(pass, 0, bindings, 0, NULL);
                 wgpuComputePassEncoderDispatchWorkgroups(pass, groups, 1, 1);
                 wgpuComputePassEncoderEnd(pass);
@@ -429,6 +495,10 @@ static struct metal_flight *submit(struct metal_device *device, struct metal_buf
         *error = "Metal device lost";
     } else if (valid && commands) {
         flight->index = wgpuQueueSubmitForIndex(device->queue, 1, &commands);
+        if (device->exact.handle) {
+            fprintf(stderr, "Metal %s grid: %u elements, %u workgroups\n",
+                    exact ? "exact" : "guarded", length, groups);
+        }
     } else {
         *error = "vector-add dispatch failed validation";
     }
@@ -528,11 +598,11 @@ static march_value readback(struct metal_buffer *buffer) {
     return gpu_error(error);
 }
 
-march_value march_gpu_metal_open(march_value shader) {
+march_value march_gpu_metal_open(march_value shader, march_value exact_shader) {
     pthread_once(&resource_types, register_resource_types);
     /* The private extern's length-prefixed String preserves embedded NULs. */
     const char *error = NULL;
-    struct metal_device *device = open_device(march_str_borrow(shader), &error);
+    struct metal_device *device = open_device(march_str_borrow(shader), march_str_borrow(exact_shader), &error);
     return device ? march_ok(march_resource_new(device_type, device)) : gpu_error(error);
 }
 
@@ -543,12 +613,26 @@ march_value march_gpu_metal_upload(march_value raw_device, march_value input) {
     return buffer ? march_ok(march_resource_new(buffer_type, buffer)) : gpu_error(error);
 }
 
-march_value march_gpu_metal_submit(march_value raw_device, march_value raw_left, march_value raw_right) {
+int64_t march_gpu_metal_max_elements(march_value raw_device) {
+    struct metal_device *device = march_resource_get(raw_device, device_type);
+    uint64_t max = device->limits.maxStorageBufferBindingSize;
+    if (device->limits.maxBufferSize < max) max = device->limits.maxBufferSize;
+    uint64_t elements = max / sizeof(float);
+    return (int64_t)(elements < UINT32_MAX ? elements : UINT32_MAX);
+}
+
+int64_t march_gpu_metal_max_groups(march_value raw_device) {
+    struct metal_device *device = march_resource_get(raw_device, device_type);
+    return device->limits.maxComputeWorkgroupsPerDimension;
+}
+
+march_value march_gpu_metal_submit(march_value raw_device, march_value raw_left, march_value raw_right,
+                                  int64_t groups, int64_t exact) {
     const char *error = NULL;
     struct metal_device *device = march_resource_get(raw_device, device_type);
     struct metal_buffer *left = march_resource_get(raw_left, buffer_type);
     struct metal_buffer *right = march_resource_get(raw_right, buffer_type);
-    struct metal_flight *flight = submit(device, left, right, &error);
+    struct metal_flight *flight = submit(device, left, right, groups, exact != 0, &error);
     march_drop(raw_left);
     march_drop(raw_right);
     return flight ? march_ok(march_resource_new(flight_type, flight)) : gpu_error(error);
@@ -596,11 +680,11 @@ march_value march_gpu_spike_vector_add(march_value a, march_value b, march_value
     }
 
     const char *error = NULL;
-    struct metal_device *device = open_device(march_str_borrow(shader), &error);
+    struct metal_device *device = open_device(march_str_borrow(shader), (march_slice){0}, &error);
     if (!device) return gpu_error(error);
     struct metal_buffer *input_a = upload(device, left, &error);
     struct metal_buffer *input_b = input_a ? upload(device, right, &error) : NULL;
-    struct metal_flight *flight = input_b ? submit(device, input_a, input_b, &error) : NULL;
+    struct metal_flight *flight = input_b ? submit(device, input_a, input_b, groups_for((uint32_t)left.len), false, &error) : NULL;
     if (input_a) release_buffer(input_a);
     if (input_b) release_buffer(input_b);
     struct metal_buffer *output = flight ? await(flight, &error) : NULL;

@@ -1,6 +1,8 @@
 -- Local executor for the FP32 kernel ABI used by the Metal example.
 mod Metal do
 
+  import MetalLaunch
+
   needs Ffi
   needs IO.Foreign
   needs IO.Foreign.Blocking
@@ -13,17 +15,19 @@ mod Metal do
 
   resource RawFlight
 
-  opaque type Device = DeviceRep(RawDevice)
+  opaque type Device = DeviceRep(RawDevice, Int, Int)
 
-  always_linear opaque type Buffer = BufferRep(RawBuffer)
+  always_linear opaque type Buffer = BufferRep(RawBuffer, Int)
 
-  always_linear opaque type Flight = FlightRep(RawFlight)
+  always_linear opaque type Flight = FlightRep(RawFlight, Int)
 
   extern "gpu_spike" : Cap(Ffi) do
     blocking fn raw_run_sync(a : NativeF32Arr, b : NativeF32Arr, shader : String) : Result(NativeF32Arr, String) = "march_gpu_spike_vector_add"
-    blocking fn raw_open(shader : String) : Result(RawDevice, String) = "march_gpu_metal_open"
+    blocking fn raw_open(shader : String, exact_shader : String) : Result(RawDevice, String) = "march_gpu_metal_open"
+    fn raw_max_elements(device : RawDevice) : Int = "march_gpu_metal_max_elements"
+    fn raw_max_groups(device : RawDevice) : Int = "march_gpu_metal_max_groups"
     blocking fn raw_upload(device : RawDevice, values : NativeF32Arr) : Result(RawBuffer, String) = "march_gpu_metal_upload"
-    blocking fn raw_submit(device : RawDevice, consume left : RawBuffer, consume right : RawBuffer) : Result(RawFlight, String) = "march_gpu_metal_submit"
+    blocking fn raw_submit(device : RawDevice, consume left : RawBuffer, consume right : RawBuffer, groups : Int, exact : Bool) : Result(RawFlight, String) = "march_gpu_metal_submit"
     blocking fn raw_await(consume flight : RawFlight) : Result(RawBuffer, String) = "march_gpu_metal_await"
     blocking fn raw_readback(consume buffer : RawBuffer) : Result(NativeF32Arr, String) = "march_gpu_metal_readback"
     blocking fn raw_discard(consume buffer : RawBuffer) : Unit = "march_gpu_metal_discard"
@@ -31,20 +35,24 @@ mod Metal do
     fn raw_outstanding(device : RawDevice) : Int = "march_gpu_metal_outstanding"
   end
 
-  fn open_device(shader : String) : Result(Device, String) do
+  fn open_with_exact(shader : String, exact_shader : String) : Result(Device, String) do
     let? _ = Result.map_err(Gpu.check_dispatch(), Authority.describe)
-    match raw_open(shader) do
-    Ok(device) -> Ok(DeviceRep(device))
+    match raw_open(shader, exact_shader) do
+    Ok(device) -> Ok(DeviceRep(device, raw_max_elements(device), raw_max_groups(device)))
     Err(message) -> Err(message)
     end
   end
 
+  fn open_device(shader : String) : Result(Device, String) do
+    open_with_exact(shader, "")
+  end
+
   fn upload(device : Device, values : NativeF32Arr) : Result(Buffer, String) do
     match device do
-    DeviceRep(handle) -> do
+    DeviceRep(handle, _, _) -> do
       let? _ = Result.map_err(Gpu.check_dispatch(), Authority.describe)
       match raw_upload(handle, values) do
-      Ok(buffer) -> Ok(BufferRep(buffer))
+      Ok(buffer) -> Ok(BufferRep(buffer, NativeArray.length_f32(values)))
       Err(message) -> Err(message)
       end
     end
@@ -53,10 +61,17 @@ mod Metal do
 
   fn submit(device : Device, left : Buffer, right : Buffer) : Result(Flight, String) do
     match (device, left, right) do
-    (DeviceRep(handle), BufferRep(a), BufferRep(b)) -> do
+    (DeviceRep(handle, max_elements, max_groups), BufferRep(a, n), BufferRep(b, _)) -> do
       let? _ = Result.map_err(Gpu.check_dispatch(), Authority.describe)
-      match raw_submit(handle, a, b) do
-      Ok(flight) -> Ok(FlightRep(flight))
+      let? launch = MetalLaunch.plan(n, max_elements, max_groups)
+      match raw_submit(
+        handle,
+        a,
+        b,
+        MetalLaunch.groups(launch),
+        MetalLaunch.is_exact(launch)
+      ) do
+      Ok(flight) -> Ok(FlightRep(flight, n))
       Err(message) -> Err(message)
       end
     end
@@ -65,10 +80,10 @@ mod Metal do
 
   fn await(flight : Flight) : Result(Buffer, String) do
     match flight do
-    FlightRep(handle) -> do
+    FlightRep(handle, n) -> do
       let? _ = Result.map_err(Gpu.check_dispatch(), Authority.describe)
       match raw_await(handle) do
-      Ok(buffer) -> Ok(BufferRep(buffer))
+      Ok(buffer) -> Ok(BufferRep(buffer, n))
       Err(message) -> Err(message)
       end
     end
@@ -77,7 +92,7 @@ mod Metal do
 
   fn readback(buffer : Buffer) : Result(NativeF32Arr, String) do
     match buffer do
-    BufferRep(handle) -> do
+    BufferRep(handle, _) -> do
       let? _ = Result.map_err(Gpu.check_readback(), Authority.describe)
       raw_readback(handle)
     end
@@ -92,20 +107,20 @@ mod Metal do
 
   fn discard(buffer : Buffer) : Unit do
     match buffer do
-    BufferRep(handle) -> raw_discard(handle)
+    BufferRep(handle, _) -> raw_discard(handle)
     end
   end
 
   fn cancel(flight : Flight) : Unit do
     match flight do
-    FlightRep(handle) -> raw_cancel(handle)
+    FlightRep(handle, _) -> raw_cancel(handle)
     end
   end
 
   -- Number of submitted handles whose results have not been claimed or cancelled.
   fn outstanding(device : Device) : Int do
     match device do
-    DeviceRep(handle) -> raw_outstanding(handle)
+    DeviceRep(handle, _, _) -> raw_outstanding(handle)
     end
   end
 

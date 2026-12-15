@@ -1,0 +1,51 @@
+mod MetalLaunch do
+
+  cap verified
+
+  type Mode = Guarded | Exact
+
+  opaque type Launch = LaunchRep(Mode, Int)
+
+  -- A GPU global invocation ID is 64 * workgroup ID + local ID.
+  pfn invocation_index(length : { Int | _ >= 64 && _ <= 4294967295 }, groups : { Int | _ >= 1 && _ * 64 == length }, group : { Int | _ >= 0 && _ < groups }, lane : { Int | _ >= 0 && _ < 64 }) : { Int | _ >= 0 && _ < length && _ <= 4294967295 } do
+    group * 64 + lane
+  end
+
+  pfn exact_grid(max_elements : Int, length : { Int | _ >= 64 && _ <= 4294967295 && _ <= max_elements }, max_groups : Int, groups : { Int | _ >= 1 && _ <= max_groups && _ * 64 == length }) : Launch do
+    let last = invocation_index(length, groups, groups - 1, 63)
+    LaunchRep(Exact, (last + 1) / 64)
+  end
+
+  fn plan(length : Int, max_elements : Int, max_groups : Int) : Result(Launch, String) do
+    if length < 0 || length > 4294967295 || length > max_elements do
+      Err("vector exceeds Metal device buffer limits")
+    else
+      do
+        let groups = (length + 63) / 64
+        if groups > max_groups do
+          Err("vector dispatch exceeds Metal device limits")
+        else
+          if length >= 64 && groups >= 1 && groups * 64 == length do
+            Ok(exact_grid(max_elements, length, max_groups, groups))
+          else
+            Ok(LaunchRep(Guarded, groups))
+          end
+        end
+      end
+    end
+  end
+
+  fn groups(launch : Launch) : Int do
+    match launch do
+    LaunchRep(_, groups) -> groups
+    end
+  end
+
+  fn is_exact(launch : Launch) : Bool do
+    match launch do
+    LaunchRep(Exact, _) -> true
+    LaunchRep(Guarded, _) -> false
+    end
+  end
+
+end

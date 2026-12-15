@@ -12,6 +12,14 @@ grep -Fq 'fsub float %v0, %input1_value' "$work/kernel.ll"
 grep -Fq 'fadd float %v1, 0x4000000000000000' "$work/kernel.ll"
 grep -Fq 'icmp ult i32 %index, %extent_value' "$work/kernel.ll"
 
+"$march" gpu --emit-llvm --full-workgroups "$kernel" -o "$work/exact.ll"
+grep -Fq 'define void @march_full()' "$work/exact.ll"
+grep -Fq 'store float %v2, ptr addrspace(11) %output_ptr' "$work/exact.ll"
+if grep -E 'icmp|br i1|extent_' "$work/exact.ll"; then
+    printf '%s\n' 'exact-grid kernel emitted an extent check' >&2
+    exit 1
+fi
+
 cat > "$work/unary.march" <<'EOF'
 mod Unary do
   @[kernel]

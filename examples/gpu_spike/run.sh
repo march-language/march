@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-watchdog() {
+watchdog() (
     status=0
     # The alarm survives exec, so the deadline kills the actual test process.
     /usr/bin/perl -e 'alarm shift; exec {$ARGV[0]} @ARGV or die "exec: $!\n"' -- "$@" || status=$?
@@ -10,19 +10,21 @@ watchdog() {
         return 124
     fi
     return "$status"
-}
+)
 
 require_metal=0
 llvm_probe=0
 march_kernel=0
 async_buffers=0
 gpu_authority=0
+verified_launch=0
 case "${1:-}" in
     --require-metal) require_metal=1; shift ;;
     --llvm-probe) require_metal=1; llvm_probe=1; shift ;;
     --march-kernel) require_metal=1; march_kernel=1; shift ;;
     --async-buffers) require_metal=1; async_buffers=1; shift ;;
     --gpu-authority) require_metal=1; async_buffers=1; gpu_authority=1; shift ;;
+    --verified-launch) require_metal=1; async_buffers=1; verified_launch=1; shift ;;
     --check-watchdog)
         status=0
         watchdog 1 /bin/sleep 30 || status=$?
@@ -30,7 +32,7 @@ case "${1:-}" in
         exit ;;
 esac
 if [ "$#" -ne 0 ]; then
-    printf '%s\n' 'usage: run.sh [--require-metal | --llvm-probe | --march-kernel | --async-buffers | --gpu-authority | --check-watchdog]' >&2
+    printf '%s\n' 'usage: run.sh [--require-metal | --llvm-probe | --march-kernel | --async-buffers | --gpu-authority | --verified-launch | --check-watchdog]' >&2
     exit 2
 fi
 
@@ -78,6 +80,21 @@ elif [ "$march_kernel" -eq 1 ] || [ "$async_buffers" -eq 1 ]; then
     if [ "$async_buffers" -eq 1 ]; then
         source_file=async_buffers.march
         set -- "$build_dir/march.spv"
+        if [ "$verified_launch" -eq 1 ]; then
+            "${MARCH_BIN:-march}" gpu --full-workgroups "$example_dir/kernel.march" -o "$build_dir/exact.spv"
+            spirv-dis "$build_dir/march.spv" -o "$build_dir/guarded.spvasm"
+            spirv-dis "$build_dir/exact.spv" -o "$build_dir/exact.spvasm"
+            grep -Fq OpBranchConditional "$build_dir/guarded.spvasm"
+            if grep -E 'OpBranchConditional|OpULessThan' "$build_dir/exact.spvasm"; then
+                printf '%s\n' 'Exact shader retained a bounds check' >&2
+                exit 1
+            fi
+            sed '/OpExecutionMode .* LocalSize /s/64 1 1/32 1 1/' "$build_dir/exact.spvasm" > "$build_dir/wrong-size.spvasm"
+            grep -Fq 'LocalSize 32 1 1' "$build_dir/wrong-size.spvasm"
+            spirv-as --target-env vulkan1.2 "$build_dir/wrong-size.spvasm" -o "$build_dir/wrong-size.spv"
+            spirv-val --target-env vulkan1.2 "$build_dir/wrong-size.spv"
+            set -- "$@" "$build_dir/exact.spv"
+        fi
     else
         set -- "$build_dir/march.spv" --march-kernel
     fi
@@ -112,7 +129,24 @@ if [ "$gpu_authority" -eq 1 ]; then
 fi
 
 status=0
-watchdog 60 "$build_dir/spike" "$@" || status=$?
+if [ "$verified_launch" -eq 1 ]; then
+    watchdog 60 "$build_dir/spike" "$@" > "$build_dir/verified" 2>&1 || status=$?
+    cat "$build_dir/verified"
+    if [ "$status" -eq 0 ]; then
+        grep -Fq 'Metal exact grid: 1000000 elements, 15625 workgroups' "$build_dir/verified"
+        grep -Fq 'Metal guarded grid: 65 elements, 2 workgroups' "$build_dir/verified"
+        if watchdog 60 "$build_dir/spike" "$1" "$build_dir/wrong-size.spv" > "$build_dir/invalid" 2>&1; then
+            printf '%s\n' 'The exact pipeline accepted a shader with the wrong workgroup size' >&2
+            exit 1
+        fi
+        if ! grep -Fq 'exact shader must use march_full' "$build_dir/invalid"; then
+            cat "$build_dir/invalid" >&2
+            exit 1
+        fi
+    fi
+else
+    watchdog 60 "$build_dir/spike" "$@" || status=$?
+fi
 if [ "$status" -eq 77 ]; then
     skip 'no hardware Metal adapter found'
 fi
