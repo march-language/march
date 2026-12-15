@@ -709,6 +709,38 @@ let with_temp_dirs (prefixes : string list) (k : string list -> unit) : unit =
    file sit in two unrelated temp dirs, so only MARCH_LIB_PATH can supply
    the module. *)
 
+(* `march repl FILE` with two functions that call each other: the preload
+   checked each declaration alone, so each was `unbound_variable` and neither
+   could be called. They are now loaded together as one module, imported, so
+   both answer unqualified and qualified, in both engines.
+   specs/progress/2026-12-15-repl-preload-mutual-recursion-unbound.md *)
+let test_repl_preload_mutual_recursion engine () =
+  with_temp_dirs [ "march_repl_mutual" ] @@ fun dirs ->
+  let dir = List.hd dirs in
+  let entry = Filename.concat dir "mr.march" in
+  let oc = open_out entry in
+  output_string oc
+    "mod MR do\n\
+    \  needs IO.Console\n\
+    \  fn ev(n : Int) : Bool do if n == 0 do true else od(n - 1) end end\n\
+    \  fn od(n : Int) : Bool do if n == 0 do false else ev(n - 1) end end\n\
+     end\n";
+  close_out oc;
+  let (out, code) =
+    run_repl_session ~args:("repl " ^ Filename.quote entry)
+      ~env_prefix:("MARCH_REPL_INTERP=" ^ engine)
+      [ "ev(10)"; "od(3)"; "MR.ev(3)" ] in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  if contains ~needle:"cannot find" out || contains ~needle:"Unknown_callee" out then
+    Alcotest.failf "the preloaded functions were not callable:\n%s" out;
+  let count needle =
+    let n = ref 0 and i = ref 0 and nl = String.length needle in
+    while !i + nl <= String.length out do
+      if String.sub out !i nl = needle then (incr n; i := !i + nl) else incr i
+    done; !n in
+  if count "= true" < 2 || count "= false" < 1 then
+    Alcotest.failf "expected ev(10) = true, od(3) = true, MR.ev(3) = false, got:\n%s" out
+
 let test_repl_preload_lib_path_interp () =
   with_temp_dirs [ "march_repl_lib"; "march_repl_app" ] @@ fun dirs ->
   let lib = List.nth dirs 0 and app = List.nth dirs 1 in
@@ -2393,6 +2425,10 @@ let () =
         test_repl_stdlib_int_result_jit;
       Alcotest.test_case "REPL: a registry-loaded module's function has its annotated type" `Slow
         test_repl_registry_fn_is_typed;
+      Alcotest.test_case "REPL FILE: mutually recursive functions load (JIT)" `Slow
+        (test_repl_preload_mutual_recursion "0");
+      Alcotest.test_case "REPL FILE: mutually recursive functions load (interpreter)" `Slow
+        (test_repl_preload_mutual_recursion "1");
       Alcotest.test_case "--check: an ill-typed call into a registry-loaded module is refused" `Quick
         test_check_registry_fn_is_typed;
       Alcotest.test_case "REPL fragments leak nothing per input (JIT)" `Slow

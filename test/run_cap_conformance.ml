@@ -157,9 +157,10 @@ let repl_unsupported : (string * string) list = [
   ("grant_wider_launch_error",
    "the REPL requests the full authority (design §21), so no grant is wider than its request");
   ("frame_mutual_tail",
-   "the REPL's preload checks each function alone, so two mutually recursive \
-    functions are each `unbound_variable` there, capabilities or not \
-    (specs/todos/2026-11-26-repl-preload-mutual-recursion-unbound.md)");
+   "the REPL loads mutually recursive functions as one module named after the \
+    file's, so a refusal names the frame `FrameMutualTail.pong` where a batch \
+    run, whose file module is the entry, says `pong`; the values agree \
+    (specs/progress/2026-12-15-repl-preload-mutual-recursion-unbound.md)");
 ]
 
 let have_node = lazy (Sys.command "command -v node >/dev/null 2>&1" = 0)
