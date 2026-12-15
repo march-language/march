@@ -334,6 +334,30 @@ mod HttpServer do
   end
 
   doc """
+  Send a `103 Early Hints` response immediately from an active HTTP/1.1
+  handler. Returns the same conn so the pipeline can continue and send
+  its final response. Call again to send additional hints.
+
+  The hints have their own headers. Malformed headers and the
+  `Content-Length`, `Transfer-Encoding`, and `Connection` fields are
+  dropped. The call is a no-op on HTTP/1.0, halted conns, and test conns.
+
+  ## Examples
+
+      conn
+      |> HttpServer.send_early_hints([Header("Link", "</style.css>; rel=preload; as=style")])
+      |> HttpServer.html(200, render_page())
+  """
+  fn send_early_hints(conn : Conn, headers : List(Header)) : Conn do
+    if halted(conn) do
+      conn
+    else
+      let _ = http_send_early_hints(socket(conn), headers)
+      conn
+    end
+  end
+
+  doc """
   Set the response status and body and mark the conn halted. This is the
   primary way to respond; later plugs in the pipeline are skipped. The
   response is written by the runtime after the pipeline returns.

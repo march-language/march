@@ -2498,6 +2498,7 @@ let stdlib_only_hand_written : (string * string) list =
       ("http_server_wait", "use `HttpServer.wait_for(handle)`");
       ("http_server_plain_listener", "use `HttpServer.plain_listener(server, port, plugs)`");
       ("http_conn_is_tls", "use `HttpServer.scheme(conn)`");
+      ("http_send_early_hints", "use `HttpServer.send_early_hints(conn, headers)`");
       ("process_spawn_async", "use `Process.spawn_async(command, args)`");
       ("process_read_line", "use `Process.read_line(p)` on a `Process`");
       ("process_write", "use `Process.write(p, data)` on a `Process`");

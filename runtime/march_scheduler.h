@@ -519,6 +519,9 @@ typedef struct march_proc {
      * march_runtime.c's "Catching a panic" has the protocol.  Lives on the
      * proc for the crash_jmp migration reason. */
     void                      *catch_top;
+    /* The active HTTP handler's response writer, scoped to this green thread
+     * so it follows the handler across a park or scheduler migration. */
+    struct march_http_hints   *http_hints;
     /* The source site of the panic call about to run (march_panic_site,
      * emitted by lowering right before a direct panic/todo/unreachable
      * call): a March String literal (never freed) and its line, 0 = none.

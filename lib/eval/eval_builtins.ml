@@ -3876,6 +3876,9 @@ let base_env : env =
   ; ("http_conn_is_tls", VBuiltin ("http_conn_is_tls", function
       | [VInt _] -> VBool false
       | _ -> eval_error "http_conn_is_tls(fd)"))
+  ; ("http_send_early_hints", VBuiltin ("http_send_early_hints", function
+      | [sock; headers] -> http_send_early_hints sock headers; VUnit
+      | _ -> eval_error "http_send_early_hints(socket, headers)"))
   ; ("http_server_wait", VBuiltin ("http_server_wait", function
       | [VInt pid] ->
         (try ignore (Unix.waitpid [] pid) with _ -> ());

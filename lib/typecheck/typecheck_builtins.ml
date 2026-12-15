@@ -1440,6 +1440,7 @@ let builtin_bindings : (string * scheme) list =
     ("http_server_plain_listener", poly1 (fun a -> TArrow (t_int, TArrow (TArrow (a, a), t_unit))));
     (* http_conn_is_tls(fd) -> Bool: the connection on fd runs over TLS *)
     ("http_conn_is_tls",          Mono (TArrow (t_int, t_bool)));
+    ("http_send_early_hints", Mono (TArrow (TCon ("Socket", []), TArrow (t_list (TCon ("Header", [])), t_unit))));
     (* WebSocket builtins — WsFrame and SelectResult declared in websocket.march *)
     ("ws_recv",   Mono (TArrow (t_int, TCon ("WsFrame", []))));
     (* ws_send(box, v, frame) / ws_send_queued(box, v, frame): [box] is the

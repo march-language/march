@@ -21,6 +21,8 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`HttpServer.send_early_hints(conn, headers)`** lets a handler opt in to sending
+  a header-only `103 Early Hints` response before it prepares the final HTTP/1.1 response.
 - **`Math.infinity()`, `Math.neg_infinity()` and `Math.nan()`.** Float division by zero
   stops the program in March, so `1.0 / 0.0` was never a way to get an infinity; these name
   the IEEE 754 special values instead of `Math.sqrt(-1.0)` or `Math.log(0.0)`. Test for

@@ -104,6 +104,8 @@ Request-response handler with Plug-style middleware pipeline.
 **Conn Transforms** (lines 120-175):
 - `put_resp_header(conn, name, value)` (line 120): Add response header
 - `assign(conn, key, value)` (line 127): Store user data in assigns
+- `send_early_hints(conn, headers)`: Opt in to an immediate HTTP/1.1 103 with
+  its own headers, then continue the pipeline to produce the final response
 - `send_resp(conn, status, body)` (line 136): Set response + mark halted
 - `halt(conn)` (line 144): Mark as halted (stops pipeline)
 - `text`, `json`, `html`, `redirect` (lines 153-175): Convenience response helpers
