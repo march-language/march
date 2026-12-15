@@ -20,8 +20,9 @@ The manifest records the checked proofs.
 
 ## Full sweep
 
-The corpus audit also measures the Prelude entry's own source. Its snapshot
-records the measured total of 12 enforced sites.
+The corpus audit measures six enforced sites in the Prelude entry. The sweep
+uses the compiler's executable-relative stdlib lookup so it can distinguish
+the entry from the loaded Prelude, even when the shell sets `MARCH_STDLIB`.
 
 The doctest runner now reports a failure when an example specifies a primitive
 value and the REPL produces no value. Corrected examples to match variants or
@@ -46,3 +47,6 @@ The browser REPL's 32-bit integers limit which transcripts it can run.
 The pure `Gen` transcripts pass a small seed record directly. The random
 number, MessagePack, frame encoding, and global PID wire-format examples use
 native programs with checked output.
+
+The TIR snapshots record the shifted panic locations in `List` and `Bytes`
+after the documentation additions.
