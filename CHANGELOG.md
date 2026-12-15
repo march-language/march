@@ -362,6 +362,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Membership.merge` is commutative on exact ties.** Two views holding the same node at the
+  same creation, incarnation and status but a different `name` or `addr` merged to different
+  results depending on order. The order now breaks such ties by the larger `addr`, then the larger
+  `name`, so `merge(a, b) == merge(b, a)`.
 - **`Stats.std_dev_safe([x])` is `Ok(0.0)`, like `variance_safe([x])`.** The two `_safe`
   functions disagreed on a one-element list (`Ok(0.0)` against `Err`). They now agree with each
   other and with the unsafe `variance`/`std_dev`, which return `0.0`. An empty list is still `Err`.
