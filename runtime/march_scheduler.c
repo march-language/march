@@ -2887,6 +2887,7 @@ static void proc_free(void *v) {
 #ifdef MARCH_TSAN_BUILD
     if (p->tsan_fiber) __tsan_destroy_fiber(p->tsan_fiber);
 #endif
+    free(p->drop_q);
     free(p);
     atomic_fetch_add_explicit(&march_stat_counters[MARCH_STAT_PROCS_FREED], 1,
                               memory_order_relaxed);
