@@ -25,13 +25,13 @@
     "probe": "mod Probe do\n  needs IO.FileWrite\n  needs IO.Clock\n  needs IO.Spawn\n"
   },
   "generated": {
-    "commit": "286531459",
-    "date": "2026-12-02",
+    "commit": "77411bbe",
+    "date": "2026-12-15",
     "inputs_sha256": "a58bdd0416fecd1f0f3c9f261e340effca63e0667f9bc844fdc8560941f46089"
   },
   "modules": {
     "classes": {
-      "inside": 18,
+      "inside": 19,
       "none": 115,
       "outside": 27
     },
@@ -760,6 +760,15 @@
       },
       {
         "cls": "inside",
+        "name": "Gpu",
+        "needs": [
+          "IO.Gpu.Dispatch",
+          "IO.Gpu.Readback"
+        ],
+        "own": false
+      },
+      {
+        "cls": "inside",
         "name": "IO",
         "needs": [
           "IO.Console"
@@ -1184,7 +1193,7 @@
         "own": true
       }
     ],
-    "total": 160
+    "total": 161
   },
   "pinned": {
     "node_refusal": "FAILED Server.handle: ERR cap_policy IO.FileWrite \u2014 deploy rejected by node capability policy",

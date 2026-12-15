@@ -1,0 +1,196 @@
+-- Local executor for the FP32 kernel ABI used by the Metal example.
+mod Metal do
+
+  import MetalLaunch
+
+  needs Ffi
+  needs IO.Foreign
+  needs IO.Foreign.Blocking
+  needs IO.Gpu.Dispatch
+  needs IO.Gpu.Readback
+  cap verified
+
+  resource RawDevice
+
+  resource RawBuffer
+
+  resource RawFlight
+
+  opaque type Device = DeviceRep(RawDevice, Int, Int)
+
+  always_linear opaque type Buffer = BufferRep(RawBuffer, Int)
+
+  always_linear opaque type Flight = FlightRep(RawFlight, Int)
+
+  extern "gpu_spike" : Cap(Ffi) do
+    blocking fn raw_run_sync(a : NativeF32Arr, b : NativeF32Arr, shader : String) : Result(NativeF32Arr, String) = "march_gpu_spike_vector_add"
+    blocking fn raw_open(shader : String, exact_shader : String) : Result(RawDevice, String) = "march_gpu_metal_open"
+    fn raw_max_elements(device : RawDevice) : Int = "march_gpu_metal_max_elements"
+    fn raw_max_groups(device : RawDevice) : Int = "march_gpu_metal_max_groups"
+    blocking fn raw_upload(device : RawDevice, values : NativeF32Arr) : Result(RawBuffer, String) = "march_gpu_metal_upload"
+    blocking fn raw_submit(device : RawDevice, consume left : RawBuffer, consume right : RawBuffer, groups : Int, exact : Bool) : Result(RawFlight, String) = "march_gpu_metal_submit"
+    blocking fn raw_await(consume flight : RawFlight) : Result(RawBuffer, String) = "march_gpu_metal_await"
+    blocking fn raw_readback(consume buffer : RawBuffer) : Result(NativeF32Arr, String) = "march_gpu_metal_readback"
+    blocking fn raw_discard(consume buffer : RawBuffer) : Unit = "march_gpu_metal_discard"
+    blocking fn raw_cancel(consume flight : RawFlight) : Unit = "march_gpu_metal_cancel"
+    fn raw_outstanding(device : RawDevice) : Int = "march_gpu_metal_outstanding"
+  end
+
+  pfn aligned_words(bytes : { Int | _ >= 20 && _ <= 17179869180 && _ % 4 == 0 }) : { Int | _ >= 5 && _ <= 4294967295 && _ * 4 == bytes } do
+    bytes / 4
+  end
+
+  doc """Validate the SPIR-V byte count and return the number of complete 32-bit words."""
+  fn shader_words(bytes : Int) : Result({ Int | _ >= 5 && _ <= 4294967295 && _ * 4 == bytes }, String) do
+    if bytes < 20 || bytes > 17179869180 do
+      Err("invalid SPIR-V shader")
+    else
+      if bytes % 4 == 0 do
+        Ok(aligned_words(bytes))
+      else
+        Err("invalid SPIR-V shader")
+      end
+    end
+  end
+
+  @[lemma]
+  fn shader_words_aligned(words : { Int | _ >= 5 && _ <= 4294967295 }) : { Unit | shader_words(words * 4) == Ok(words) } do
+    ()
+  end
+
+  type DeviceCount = { Int | _ >= 0 && _ <= 4294967295 }
+
+  pfn checked_device_count(n : Int) : DeviceCount do
+    assert n >= 0 && n <= 4294967295
+    n
+  end
+
+  doc """Report the maximum number of FP32 elements supported by the device."""
+  fn max_elements(device : Device) : DeviceCount do
+    let n =
+      match device do
+      DeviceRep(_, elements, _) -> elements
+      end
+    checked_device_count(n)
+  end
+
+  doc """Report the maximum number of workgroups in a dispatch."""
+  fn max_groups(device : Device) : DeviceCount do
+    let n =
+      match device do
+      DeviceRep(_, _, groups) -> groups
+      end
+    checked_device_count(n)
+  end
+
+  fn open_with_exact(shader : String, exact_shader : String) : Result(Device, String) do
+    let? _ = Result.map_err(Gpu.check_dispatch(), Authority.describe)
+    let? _ = shader_words(String.byte_size(shader))
+    let? _ =
+      if exact_shader == "" do
+        Ok(0)
+      else
+        shader_words(String.byte_size(exact_shader))
+      end
+    match raw_open(shader, exact_shader) do
+    Ok(device) -> Ok(DeviceRep(device, raw_max_elements(device), raw_max_groups(device)))
+    Err(message) -> Err(message)
+    end
+  end
+
+  fn open_device(shader : String) : Result(Device, String) do
+    open_with_exact(shader, "")
+  end
+
+  fn upload(device : Device, values : NativeF32Arr) : Result(Buffer, String) do
+    match device do
+    DeviceRep(handle, _, _) -> do
+      let? _ = Result.map_err(Gpu.check_dispatch(), Authority.describe)
+      match raw_upload(handle, values) do
+      Ok(buffer) -> Ok(BufferRep(buffer, checked_device_count(Gpu.element_count(values))))
+      Err(message) -> Err(message)
+      end
+    end
+    end
+  end
+
+  fn submit(device : Device, left : Buffer, right : Buffer) : Result(Flight, String) do
+    let elements = max_elements(device)
+    let groups = max_groups(device)
+    match (device, left, right) do
+    (DeviceRep(handle, _, _), BufferRep(a, n), BufferRep(b, _)) -> do
+      let? _ = Result.map_err(Gpu.check_dispatch(), Authority.describe)
+      let? launch = MetalLaunch.plan(n, elements, groups)
+      match raw_submit(
+        handle,
+        a,
+        b,
+        MetalLaunch.groups(launch),
+        MetalLaunch.is_exact(launch)
+      ) do
+      Ok(flight) -> Ok(FlightRep(flight, n))
+      Err(message) -> Err(message)
+      end
+    end
+    end
+  end
+
+  fn await(flight : Flight) : Result(Buffer, String) do
+    match flight do
+    FlightRep(handle, n) -> do
+      let? _ = Result.map_err(Gpu.check_dispatch(), Authority.describe)
+      match raw_await(handle) do
+      Ok(buffer) -> Ok(BufferRep(buffer, n))
+      Err(message) -> Err(message)
+      end
+    end
+    end
+  end
+
+  fn readback(buffer : Buffer) : Result(NativeF32Arr, String) do
+    match buffer do
+    BufferRep(handle, n) -> do
+      let? _ = Result.map_err(Gpu.check_readback(), Authority.describe)
+      match raw_readback(handle) do
+      Ok(values) -> do
+        if Gpu.same_extent(Gpu.element_count(values), n) do
+          Ok(values)
+        else
+          Err("GPU readback length differs from buffer extent")
+        end
+      end
+      Err(message) -> Err(message)
+      end
+    end
+    end
+  end
+
+  fn run_sync(a : NativeF32Arr, b : NativeF32Arr, shader : String) : Result(NativeF32Arr, String) do
+    let? _ = Result.map_err(Gpu.check_dispatch(), Authority.describe)
+    let? _ = Result.map_err(Gpu.check_readback(), Authority.describe)
+    raw_run_sync(a, b, shader)
+  end
+
+  fn discard(buffer : Buffer) : Unit do
+    match buffer do
+    BufferRep(handle, _) -> raw_discard(handle)
+    end
+  end
+
+  fn cancel(flight : Flight) : Unit do
+    match flight do
+    FlightRep(handle, _) -> raw_cancel(handle)
+    end
+  end
+
+  -- Number of submitted handles whose results have not been claimed or cancelled.
+  fn outstanding(device : Device) : { Int | _ >= 0 } do
+    let n =
+      match device do
+      DeviceRep(handle, _, _) -> raw_outstanding(handle)
+      end
+    assert n >= 0
+    n
+  end
+
+end

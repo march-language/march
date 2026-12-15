@@ -72,7 +72,6 @@ let has_prefix p s =
 let markers_of_symbols syms =
   List.filter_map
     (fun sym ->
-      let sym = strip_underscore sym in
       if has_prefix marker_prefix sym then
         Some
           (unmangle_cap
@@ -112,7 +111,6 @@ let split_on_double_underscore s =
 let pairs_of_symbols prefix syms =
   List.filter_map
     (fun sym ->
-      let sym = strip_underscore sym in
       if not (has_prefix prefix sym) then None
       else
         let rest =
@@ -222,16 +220,21 @@ let read path : (t, string) result =
                   match manifest_at data off with Ok j -> Some j | Error _ -> None)
               | _ -> None
             in
+            (* ELF already uses the emitted spelling, including the two
+               leading underscores on markers. Mach-O adds an ABI prefix. *)
             let syms = read_symbols path in
+            let syms =
+              if String.starts_with ~prefix:"\x7fELF" data then syms
+              else List.map strip_underscore syms
+            in
             let markers = markers_of_symbols syms in
             let attribution = attribution_of_symbols syms in
             let declarations = declarations_of_symbols syms in
             let rt_symbols =
               List.filter_map
                 (fun s ->
-                  let s' = strip_underscore s in
-                  match March_caps.Cap_symbols.cap_of_symbol s' with
-                  | Some _ -> Some s'
+                  match March_caps.Cap_symbols.cap_of_symbol s with
+                  | Some _ -> Some s
                   | None -> None)
                 syms
               |> List.sort_uniq String.compare

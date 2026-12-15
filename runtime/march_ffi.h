@@ -131,8 +131,9 @@ march_value march_err(march_value e);   /* Result Err   (tag 1) */
  * march_resource_get (type-checked). */
 typedef void (*march_destructor)(void *native_ptr);
 
-/* Register (or look up) a resource type by name; returns a stable type id.
- * Idempotent: the same name returns the same id (the first dtor wins). */
+/* Register (or look up) a resource type by name from any thread.
+ * The registry borrows the name for the life of the process. The same name
+ * returns the same id and the first registered destructor wins. */
 int32_t     march_resource_type(const char *name, march_destructor dtor);
 
 /* Wrap [native_ptr] as an owned (rc=1) March resource value of [type_id]. */

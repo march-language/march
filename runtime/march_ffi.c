@@ -221,24 +221,33 @@ march_value march_none_boxed(void) {
 static const char    *res_type_names[MARCH_FFI_MAX_RESOURCE_TYPES];
 static march_destructor res_type_dtors[MARCH_FFI_MAX_RESOURCE_TYPES];
 static int32_t          res_type_count = 0;
+static pthread_mutex_t  res_type_lock = PTHREAD_MUTEX_INITIALIZER;
 
 int32_t march_resource_type(const char *name, march_destructor dtor) {
-    for (int32_t i = 0; i < res_type_count; i++)
-        if (res_type_names[i] && strcmp(res_type_names[i], name) == 0)
+    pthread_mutex_lock(&res_type_lock);
+    for (int32_t i = 0; i < res_type_count; i++) {
+        if (res_type_names[i] && strcmp(res_type_names[i], name) == 0) {
+            pthread_mutex_unlock(&res_type_lock);
             return i;                         /* idempotent: first registration wins */
+        }
+    }
     if (res_type_count >= MARCH_FFI_MAX_RESOURCE_TYPES) march_fatal("too many FFI resource types");
     int32_t id = res_type_count++;
     res_type_names[id] = name;
     res_type_dtors[id] = dtor;
+    pthread_mutex_unlock(&res_type_lock);
     return id;
 }
 
 march_value march_resource_new(int32_t type_id, void *native_ptr) {
+    pthread_mutex_lock(&res_type_lock);
     if (type_id < 0 || type_id >= res_type_count) march_fatal("march_resource_new: bad type id");
+    march_destructor dtor = res_type_dtors[type_id];
+    pthread_mutex_unlock(&res_type_lock);
     void *p = march_alloc(40);                 /* 16 header + native_ptr + dtor + type_id */
     ((march_hdr *)p)->tag = MARCH_RESOURCE_TAG;
     *(void **)((char *)p + 16) = native_ptr;
-    *(march_destructor *)((char *)p + 24) = res_type_dtors[type_id];
+    *(march_destructor *)((char *)p + 24) = dtor;
     *(int64_t *)((char *)p + 32) = type_id;
     return march_from_ptr(p);
 }

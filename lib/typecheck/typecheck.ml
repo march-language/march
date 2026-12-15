@@ -6927,6 +6927,10 @@ let check_annotated_tyvar_fixings env (def : Ast.fn_def) fn_tvars =
     5. Leave level and generalize the function type.
     6. Return the scheme so the caller can update the env. *)
 let check_fn env (def : Ast.fn_def) fn_span : scheme =
+  Typecheck_kernel.check env.errors def ~resolves_float:(fun ty ->
+      match repr (surface_ty env ~tvars:(ref []) ty) with
+      | TCon ("Float", []) -> true
+      | _ -> false);
   (* [current_decl] is a single shared ref, not a stack — save/restore around
      the whole body so it never leaks into whatever gets checked next once
      this fn's body is done (nested fns, a later top-level decl, etc.). This

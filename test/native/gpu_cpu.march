@@ -1,0 +1,16 @@
+mod GpuCpuSmoke do
+
+  needs IO.Console
+
+  fn main() : Unit needs IO.Console do
+    let source = NativeArray.from_list_f32([16777216.0, 1.0, -16777216.0])
+    let add = fn (a, b) -> a +. b
+    assert NativeArray.to_list_f32(Gpu.map(source, fn x -> x *. 2.0)) == [33554432.0, 2.0, -33554432.0]
+    let doubled = Gpu.map2(source, source, add)
+    assert Result.map(doubled, NativeArray.to_list_f32) == Ok([33554432.0, 2.0, -33554432.0])
+    assert Gpu.reduce(source, 0.0, add) == 1.0
+    assert NativeArray.to_list_f32(Gpu.scan(source, 0.0, add)) == [16777216.0, 16777216.0, 1.0]
+    Authority.ignore(println("GPU CPU reference OK"))
+  end
+
+end

@@ -1,0 +1,104 @@
+-- Experimental CPU reference operations over packed binary32 arrays.
+mod Gpu do
+
+  needs IO.Gpu.Dispatch
+  needs IO.Gpu.Readback
+  cap verified
+
+  doc """Return the nonnegative element count of a packed binary32 array."""
+  fn element_count(input : NativeF32Arr) : { Int | _ >= 0 } do
+    let n = NativeArray.length_f32(input)
+    assert n >= 0
+    n
+  end
+
+  doc """Compare the element counts used by pointwise binary operations."""
+  fn same_extent(left : Int, right : Int) : { Bool | _ == (left == right) } do
+    left == right
+  end
+
+  @[lemma]
+  fn same_extent_symmetric(left : Int, right : Int) : { Unit | same_extent(left, right) == same_extent(right, left) } do
+    ()
+  end
+
+  @[lemma]
+  fn same_extent_transitive(a : Int, b : { Int | _ == a }, c : { Int | _ == b }) : { Unit | same_extent(a, c) } do
+    ()
+  end
+
+  doc """
+  Apply `f` to each element in input order. The callback receives a widened
+  `Float`. Results are rounded to binary32 when stored.
+  """
+  fn map(input : NativeF32Arr, f : Float -> Float) : NativeF32Arr do
+    NativeArray.map_f32(input, f)
+  end
+
+  doc """
+  Apply `f(left[i], right[i])` to equal-length arrays. Results are rounded to
+  binary32 when stored. Unequal lengths return `Err("length mismatch")`.
+  """
+  fn map2(left : NativeF32Arr, right : NativeF32Arr, f : Float -> Float -> Float) : Result(NativeF32Arr, { String | _ == "length mismatch" }) do
+    if same_extent(element_count(left), element_count(right)) do
+      Ok(NativeArray.map2_f32(left, right, f))
+    else
+      Err("length mismatch")
+    end
+  end
+
+  doc """
+  Fold left from `initial`, using a widened `Float` accumulator. Empty input
+  returns `initial`.
+  """
+  fn reduce(input : NativeF32Arr, initial : Float, combine : Float -> Float -> Float) : Float do
+    NativeArray.fold_f32(input, initial, combine)
+  end
+
+  pfn scan_loop(input : NativeF32Arr, output : NativeF32Arr, n : { Int | _ >= 0 }, i : { Int | _ >= 0 && _ <= n }, acc : Float, combine : Float -> Float -> Float) : NativeF32Arr do
+    if i >= n do
+      output
+    else
+      do
+        let next = combine(acc, NativeArray.get_f32(input, i))
+        scan_loop(
+          input,
+          NativeArray.set_f32(output, i, next),
+          n,
+          i + 1,
+          next,
+          combine
+        )
+      end
+    end
+  end
+
+  doc """
+  Return the inclusive prefixes of a left fold from `initial`. The running
+  accumulator is a `Float`. Each prefix is rounded to binary32 when stored.
+  Empty input returns an empty array.
+  """
+  fn scan(input : NativeF32Arr, initial : Float, combine : Float -> Float -> Float) : NativeF32Arr do
+    let n = element_count(input)
+    scan_loop(input, NativeArray.make_f32(n, 0.0), n, 0, initial, combine)
+  end
+
+  doc """Check GPU dispatch authority before opening a device, uploading or submitting work."""
+  fn check_dispatch() : Result(Unit, CapError) do
+    if gpu_dispatch_check_raw() == 0 do
+      Ok(())
+    else
+      Authority.check("IO.Gpu.Dispatch", "")
+    end
+  end
+
+  doc """Check GPU readback authority before transferring a device buffer to the host."""
+  fn check_readback() : Result(Unit, CapError) do
+    if gpu_readback_check_raw() == 0 do
+      Ok(())
+    else
+      Authority.check("IO.Gpu.Readback", "")
+    end
+  end
+
+end

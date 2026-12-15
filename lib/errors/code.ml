@@ -92,6 +92,7 @@ let invariant_not_deploy_checkable = "invariant_not_deploy_checkable"
 let io_not_allowed = "io_not_allowed"
 let island_missing_fn = "island_missing_fn"
 let json_derive_name_collision = "json_derive_name_collision"
+let kernel_subset = "kernel_subset"
 let ghost_in_runtime = "ghost_in_runtime"
 let ghost_misuse = "ghost_misuse"
 let lemma_argument_impure = "lemma_argument_impure"
@@ -337,6 +338,7 @@ let all = [
   io_not_allowed;
   island_missing_fn;
   json_derive_name_collision;
+  kernel_subset;
   ghost_in_runtime;
   ghost_misuse;
   lemma_argument_impure;
@@ -545,7 +547,7 @@ let category_table : (string * string list) list = [
     not_a_variant; record_update_non_record; sig_mismatch; type_arity;
     type_mismatch ];
   "TYPE", [
-    alias_kind_mismatch; invalid_type_bound; let_star_no_flat_map; let_star_unknown_type;
+    alias_kind_mismatch; invalid_type_bound; kernel_subset; let_star_no_flat_map; let_star_unknown_type;
     nonregular_type; recursive_type_alias; typed_hole; unsendable_type ];
   "INTERFACE", [
     json_derive_name_collision; missing_impl; missing_method;
