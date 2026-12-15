@@ -1023,6 +1023,52 @@ let test_jit_file_clang () =
       (run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=clang" jit_file_fib_src)
       ["checksum=6765"]
 
+(* A whole program's own `extern` fns under --jit.  [run_program] emitted
+   the program's fragment without its `extern` declarations, so the first
+   call was an internal compiler error (Unknown_callee "`id_raw` (called
+   from `march_jit_user_main_1`) ..."), while --compile and the
+   interpreter's --ffi-so ran the same file.  Found by an external field
+   report, 2026-12-13. *)
+let jit_file_extern_c = {|#include <stdint.h>
+int64_t jit_file_shim_id(int64_t x) { return x; }
+int64_t jit_file_shim_add(int64_t a, int64_t b) { return a + b; }
+|}
+
+let jit_file_extern_src = {|mod JitFileFfi do
+  needs IO.Console
+  needs IO.Foreign
+  needs Ffi
+
+  extern "jitshim" : Cap(Ffi) do
+    fn id_raw(x : Int) : Int = "jit_file_shim_id"
+    fn add_raw(a : Int, b : Int) : Int = "jit_file_shim_add"
+  end
+
+  fn main() : Unit needs IO.Console, IO.Foreign, Ffi do
+    println("id=" ++ int_to_string(id_raw(41)))
+    println("sum=" ++ int_to_string(add_raw(40, 2)))
+    ()
+  end
+end
+|}
+
+let test_jit_file_extern ~backend () =
+  if not (clang_available ()) then ()
+  else begin
+    let c = Filename.temp_file "jit_file_ffi" ".c" in
+    let oc = open_out c in
+    output_string oc jit_file_extern_c;
+    close_out oc;
+    let (out, code) =
+      run_jit_file ~env_prefix:("MARCH_JIT_BACKEND=" ^ backend)
+        ~extra_flags:("--ffi-c " ^ Filename.quote c) jit_file_extern_src in
+    (try Sys.remove c with _ -> ());
+    if backend = "orc" && contains ~needle:"libLLVM not found" out then ()
+    else
+      check_jit_file ~label:("--jit --ffi-c (" ^ backend ^ " backend)")
+        (out, code) ["id=41"; "sum=42"]
+  end
+
 (* `to_string` of the program's OWN atoms under --jit.  The call lands in
    the precompiled stdlib prelude's Show$Atom.show, whose generated atom
    table only knows the stdlib's atoms; until 2026-10-14 every program atom
@@ -2318,6 +2364,10 @@ let () =
         test_jit_file_orc;
       Alcotest.test_case "march --jit runs a whole program (clang JIT)" `Slow
         test_jit_file_clang;
+      Alcotest.test_case "a program's own extern fns (clang backend)" `Slow
+        (test_jit_file_extern ~backend:"clang");
+      Alcotest.test_case "a program's own extern fns (ORC backend)" `Slow
+        (test_jit_file_extern ~backend:"orc");
       Alcotest.test_case "march --jit names the program's atoms (ORC JIT)" `Slow
         test_jit_file_atoms_orc;
       Alcotest.test_case "march --jit names the program's atoms (clang JIT)" `Slow

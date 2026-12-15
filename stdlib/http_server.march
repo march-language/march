@@ -197,7 +197,7 @@ mod HttpServer do
   `test_conn`, or a conn kept after the server closed its socket (compiled:
   when the connection ends; interpreted: when its request is done).
   """
-  @[stdlib_internal]
+  @[stdlib_internal("use the handle API in `HttpServer`")]
   fn fd(conn) do
     Socket.raw_fd(socket(conn))
   end
@@ -910,7 +910,9 @@ mod HttpServer do
   Start the server in a forked subprocess that handles exactly `n` requests
   and then exits. Returns a handle (the child PID) for `wait_for`. A
   readiness pipe makes the call return only after the child has bound the
-  port, so the caller can connect immediately. Intended for tests. Checked
+  port, so the caller can connect immediately. If the child cannot bind
+  (the port is in use), the handle is `-1` and `wait_for(-1)` returns at
+  once. A request counts once its response is written. Intended for tests. Checked
   like `listen` (IO.NetListen on the port, then a `plain_listener` port): a
   refusal is `Err(CapError(...))` and forks nothing.
 
@@ -928,7 +930,7 @@ mod HttpServer do
       let? _ = Authority.check("IO.NetListen", int_to_string(port))
       let? _ = configure_runtime(o)
       let pipeline_fn = fn conn -> run_pipeline(conn, plugs)
-      Ok(http_server_spawn_n(port, n, mc, it, pipeline_fn))
+      Ok(http_server_spawn_n(port, n, mc, it, pipeline_fn, release_conn))
     end
     end
   end

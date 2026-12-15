@@ -41,6 +41,16 @@ describe "ShellRender" do
       assert ShellRender.raw("héllo world", 5) == "héllo… 6 more chars"
     end
 
+    -- The remainder used to be the grapheme count minus the limit: a
+    -- combining accent counted in the cut but not in the remainder on JS.
+    -- Both are codepoints now, on every backend.
+    test "the remainder counts the codepoints that were cut" do
+      let s = "éééé"
+      assert ShellRender.raw(s, 2) == "é… 6 more chars"
+      assert ShellRender.string(s, 2) == "\"é\"… 6 more chars"
+      assert ShellRender.string("a\r\nb\r\nc", 2) == "\"a\\r\"… 5 more chars"
+    end
+
     test "limit 0 keeps everything" do
       assert ShellRender.raw("abcdef", 0) == "abcdef"
     end

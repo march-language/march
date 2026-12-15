@@ -150,3 +150,11 @@ Next step if it recurs: the CI job's core capture (`scripts/ci-evidence.sh`, the
 
 Closing rule for a flake that cannot be reproduced: it closes after 10 clean CI runs of the
 test on the leg that saw it, with evidence capture on. Record the run ids in the progress file.
+
+## Not reproduced (2026-12-14)
+
+x86_64 Linux, 4 CPUs, `test/native/run_until_idle_ping_pong.march` compiled from
+main 1cc74c170, `MARCH_NUM_SCHEDULERS=14`: 3000 runs on an idle machine and 3000
+more while the refine audit baseline ran alongside (load above the CPU count),
+each with a 30 s timeout. 0 failures, 0 timeouts. Still a one-sighting flake;
+the next sighting needs its core and binary (`scripts/ci-evidence.sh`).

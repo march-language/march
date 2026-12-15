@@ -646,8 +646,72 @@ mod Yaml do
     end
   end
 
+  -- A quoted block key: `i` is at the opening quote (`q` is 34 or 39).
+  -- Returns the index just past the closing quote, or -1 when the quote does
+  -- not close on this line. In a double-quoted key a backslash escapes the next
+  -- byte; in a single-quoted one `''` is a literal quote.
+  pfn quoted_key_end_go(s, i, q) do
+    let c = string_byte_at(s, i)
+    if c < 0 || c == 10 do -1
+    else if c == 92 && q == 34 do quoted_key_end_go(s, i + 2, q)
+    else if c == q do
+      if q == 39 && string_byte_at(s, i + 1) == 39 do quoted_key_end_go(s, i + 2, q)
+      else i + 1 end
+    else quoted_key_end_go(s, i + 1, q) end end end
+  end
+
+  pfn skip_spaces_at(s, i) do
+    let c = string_byte_at(s, i)
+    if c == 32 || c == 9 do skip_spaces_at(s, i + 1) else i end
+  end
+
+  -- True when the line at `i` starts with a quoted scalar followed by `:` and
+  -- whitespace (or the end of the line): a quoted mapping key, as
+  -- `Yaml.to_string` writes for a key such as `true`, `12` or `a: b`.
+  pfn quoted_key_colon_at(s, i) do
+    let q = string_byte_at(s, i)
+    if q != 34 && q != 39 do false
+    else
+      let j = quoted_key_end_go(s, i + 1, q)
+      if j < 0 do false
+      else
+        let k = skip_spaces_at(s, j)
+        if string_byte_at(s, k) != 58 do false
+        else
+          let n = string_byte_at(s, k + 1)
+          n == 32 || n == 9 || n == 10 || n == 13 || n < 0
+        end
+      end
+    end
+  end
+
   pfn peek_key_colon(st) do
-    match st do (s, i, _, _) -> peek_key_colon_go(s, i) end
+    match st do
+    (s, i, _, _) ->
+      let q = string_byte_at(s, i)
+      if q == 34 || q == 39 do quoted_key_colon_at(s, i)
+      else peek_key_colon_go(s, i) end
+    end
+  end
+
+  -- Read a block-mapping key. Returns (key, state at the `:`, quoted).
+  -- A quoted key keeps its exact text, even `""` or text holding `: `.
+  pfn read_block_key(st) do
+    match st do
+    (s, i, _, _) ->
+      if quoted_key_colon_at(s, i) do
+        let body = if string_byte_at(s, i) == 34 do scan_dq_body(advance(st))
+                   else scan_sq_body(advance(st)) end
+        match body do
+        Err(e) -> Err(e)
+        Ok((key, st2)) -> Ok((key, skip_inline_ws(st2), true))
+        end
+      else
+        match collect_key(st) do
+        (key, st2) -> Ok((key, st2, false))
+        end
+      end
+    end
   end
 
   -- ── Block map: parse "key: value" pairs at a given indent column ──────────
@@ -680,9 +744,10 @@ mod Yaml do
           -- Sequence item at same indent: end of mapping
           block_close(YMap(List.reverse(acc)), st1, stack, d - 1)
         _ ->
-          match collect_key(st1) do
-          (key, st2) ->
-            if key == "" do
+          match read_block_key(st1) do
+          Err(e) -> Err(e)
+          Ok((key, st2, quoted)) ->
+            if key == "" && not(quoted) do
               block_map(skip_to_eol(st2), map_col, acc, stack, d)
             else
               -- Consume ':'
@@ -781,6 +846,12 @@ mod Yaml do
     block_go(st, Nil, d)
   end
 
+  -- A block mapping whose first key is quoted; opened like a plain-key one.
+  pfn quoted_block_map(st, stack, d) do
+    if d >= max_depth() do too_deep(st)
+    else block_map(st, st_col(st), Nil, stack, d + 1) end
+  end
+
   -- A value at `st`; `stack` holds the collections waiting for it.
   pfn block_go(st, stack, d) do
     let st1 = skip_blank_lines(st)
@@ -805,14 +876,22 @@ mod Yaml do
         end
         end
       34 ->
+        -- A quoted mapping key (`"true": 1`) or a quoted scalar.
+        if peek_key_colon(st1) do quoted_block_map(st1, stack, d)
+        else
         match scan_dq_body(advance(st1)) do
         Err(e) -> Err(e)
         Ok((s, st2)) -> block_close(YStr(s), skip_comment_if_any(st2), stack, d)
         end
+        end
       39 ->
+        -- A quoted mapping key (`"true": 1`) or a quoted scalar.
+        if peek_key_colon(st1) do quoted_block_map(st1, stack, d)
+        else
         match scan_sq_body(advance(st1)) do
         Err(e) -> Err(e)
         Ok((s, st2)) -> block_close(YStr(s), skip_comment_if_any(st2), stack, d)
+        end
         end
       45 ->
         -- Could be block sequence "- " or negative number

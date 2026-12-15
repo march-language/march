@@ -614,7 +614,11 @@ mod Xml do
       Nil ->
         err(st1, "text content before root element")
       Cons(XmlFrame(t, a, kids), rest) ->
-        match collect_text(st1) do
+        -- Read from `st`, before skip_ws: the run keeps its leading
+        -- whitespace as well as its trailing whitespace (it used to lose only
+        -- the leading part, so `x <b>y</b> z` lost the space before `z`). A
+        -- whitespace-only run never gets here: after skip_ws it is at `<`.
+        match collect_text(st) do
         Err(e) -> Err(e)
         Ok(p) ->
           match p do
@@ -639,8 +643,8 @@ mod Xml do
   beyond well-formedness. Entity references are decoded; comments, CDATA
   sections and processing instructions inside the root are kept as nodes;
   the XML declaration and DOCTYPE are skipped (the XmlDoc's declaration
-  field is always None). Whitespace-only text is dropped, and leading
-  whitespace of a text run is stripped (trailing whitespace is kept).
+  field is always None). Whitespace-only text between tags is dropped; any
+  other text run is kept exactly, with its leading and trailing whitespace.
 
   ## Examples
 

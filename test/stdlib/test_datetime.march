@@ -263,6 +263,14 @@ describe "DateTime" do
       assert (s == "1970-01-01 00:00:00")
     end
 
+    -- `%%` was copied through as `%%`, and `%%Y` became `%1970`.
+    test "%% writes a literal percent sign" do
+      let dt = DateTime.from_timestamp(0)
+      assert (DateTime.format(dt, "100%% in %Y") == "100% in 1970")
+      assert (DateTime.format(dt, "%%Y %%d") == "%Y %d")
+      assert (DateTime.format(dt, "%q and a trailing %") == "%q and a trailing %")
+    end
+
   end
 
   describe "parse" do

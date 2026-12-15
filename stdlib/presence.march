@@ -382,8 +382,9 @@ mod Presence do
   `ChannelBroadcast(topic, "presence_diff", leave_diff_json(key, meta_json))`
   to the socket's channel pid. It ALWAYS broadcasts the leave: it does not
   check whether this was the user's last connection, and it does not touch
-  any PresenceState (use `untrack_state` and `connection_count` for that).
-  Requires actor runtime.
+  any PresenceState. A server that keeps a PresenceState should call
+  `untrack_with_state` instead, which only announces the leave when the
+  user's last connection goes. Requires actor runtime.
 
       Presence.untrack(sock, "alice", "{\"device\":\"phone\"}")
   """
@@ -392,6 +393,48 @@ mod Presence do
     let pid   = Channel.socket_channel_pid(sock)
     actor_cast(pid, ChannelBroadcast(topic, "presence_diff",
                                      leave_diff_json(key, meta_json)))
+  end
+
+  doc """
+  The leave diff to broadcast after `key`'s connection was removed from
+  `pst` (the state AFTER `untrack_state`): `Some(leave_diff_json(key,
+  meta_json))` when `key` has no connection left on `topic`, `None` while
+  another of its connections is still tracked. A user with two devices who
+  closes one is still present, so no leave is sent.
+
+  ## Examples
+
+      march> let s = Presence.track_state(Presence.track_state(Presence.new_state(), "t", "alice", 7, "{}"), "t", "alice", 8, "{}")
+      march> Presence.leave_diff_after(Presence.untrack_state(s, "t", "alice", 7), "t", "alice", "{}")
+      None
+      march> Presence.leave_diff_after(Presence.new_state(), "t", "alice", "{}")
+      Some("{\"joins\":{},\"leaves\":{\"alice\":{\"metas\":[{}]}}}")
+  """
+  fn leave_diff_after(pst, topic, key, meta_json) do
+    if connection_count(pst, topic, key) > 0 do None
+    else Some(leave_diff_json(key, meta_json)) end
+  end
+
+  doc """
+  Untrack connection `pid` of `key` from the socket's topic, and broadcast
+  the leave only if it was the user's last connection (see
+  `leave_diff_after`). Returns the updated state. Use this instead of
+  `untrack` when the server keeps a PresenceState: `untrack` always
+  announces a leave, so a user who closes one of two devices is shown as
+  gone. Requires actor runtime.
+
+      let pst2 = Presence.untrack_with_state(pst, sock, "alice", my_pid, "{}")
+  """
+  fn untrack_with_state(pst, sock, key, pid, meta_json) do
+    let topic = Channel.socket_topic(sock)
+    let pst2 = untrack_state(pst, topic, key, pid)
+    match leave_diff_after(pst2, topic, key, meta_json) do
+    Some(diff) ->
+      let _ = actor_cast(Channel.socket_channel_pid(sock),
+                         ChannelBroadcast(topic, "presence_diff", diff))
+      pst2
+    None -> pst2
+    end
   end
 
 end

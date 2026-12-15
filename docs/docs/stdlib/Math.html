@@ -249,6 +249,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <a class="sl" href="Math.html#fn-exp"><span class="sb-kind" style="color:var(--fn)">F</span>exp</a>
 <a class="sl" href="Math.html#fn-exp2"><span class="sb-kind" style="color:var(--fn)">F</span>exp2</a>
 <a class="sl" href="Math.html#fn-floor"><span class="sb-kind" style="color:var(--fn)">F</span>floor</a>
+<a class="sl" href="Math.html#fn-infinity"><span class="sb-kind" style="color:var(--fn)">F</span>infinity</a>
 <a class="sl" href="Math.html#fn-lerp"><span class="sb-kind" style="color:var(--fn)">F</span>lerp</a>
 <a class="sl" href="Math.html#fn-log"><span class="sb-kind" style="color:var(--fn)">F</span>log</a>
 <a class="sl" href="Math.html#fn-log10"><span class="sb-kind" style="color:var(--fn)">F</span>log10</a>
@@ -262,6 +263,8 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <a class="sl" href="Math.html#fn-min_int"><span class="sb-kind" style="color:var(--fn)">F</span>min_int</a>
 <a class="sl" href="Math.html#fn-min_int_comm"><span class="sb-kind" style="color:var(--fn)">F</span>min_int_comm</a>
 <a class="sl" href="Math.html#fn-min_plus_max"><span class="sb-kind" style="color:var(--fn)">F</span>min_plus_max</a>
+<a class="sl" href="Math.html#fn-nan"><span class="sb-kind" style="color:var(--fn)">F</span>nan</a>
+<a class="sl" href="Math.html#fn-neg_infinity"><span class="sb-kind" style="color:var(--fn)">F</span>neg_infinity</a>
 <a class="sl" href="Math.html#fn-pi"><span class="sb-kind" style="color:var(--fn)">F</span>pi</a>
 <a class="sl" href="Math.html#fn-pow"><span class="sb-kind" style="color:var(--fn)">F</span>pow</a>
 <a class="sl" href="Math.html#fn-round"><span class="sb-kind" style="color:var(--fn)">F</span>round</a>
@@ -423,6 +426,11 @@ march&gt; <span class="tok-ty">Math</span>.exp2(-<span class="tok-num">1.0</span
 <span class="tok-kw">true</span>
 march&gt; (<span class="tok-ty">Math</span>.floor(-<span class="tok-num">2.3</span>)) == -<span class="tok-num">3.0</span>
 <span class="tok-kw">true</span></code></pre></div></div>
+<div class="item" id="fn-infinity"><div class="ih"><span class="badge bfn">fn</span><span class="name">infinity</span><span class="sig">infinity() : Float</span><a class="anchor-link" href="#fn-infinity" title="Link">#</a></div><div class="ib"><p>Positive infinity.  Float division by zero is a run-time error in March, not a way to make an infinity (<code>1.0 / 0.0</code> stops the program), so use this instead.</p><h3>Examples</h3><pre data-try="Math.infinity() &gt; 1.7976931348623157e308
+float_is_infinite(Math.infinity())" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Math</span>.infinity() &gt; <span class="tok-num">1.7976931348623157e308</span>
+<span class="tok-kw">true</span>
+march&gt; float_is_infinite(<span class="tok-ty">Math</span>.infinity())
+<span class="tok-kw">true</span></code></pre></div></div>
 <div class="item" id="fn-lerp"><div class="ih"><span class="badge bfn">fn</span><span class="name">lerp</span><span class="sig">lerp(a : Float, b : Float, t : Float) : Float</span><a class="anchor-link" href="#fn-lerp" title="Link">#</a></div><div class="ib"><p>Linear interpolation: lerp(a, b, t) = a + t*(b-a). Returns <code>a</code> when t=0, <code>b</code> when t=1. <code>t</code> is not clamped, so values outside [0, 1] extrapolate.</p><h3>Examples</h3><pre data-try="(Math.lerp(0.0, 10.0, 0.5)) == 5.0
 (Math.lerp(0.0, 10.0, 2.0)) == 20.0" data-try-kind="transcript"><code>march&gt; (<span class="tok-ty">Math</span>.lerp(<span class="tok-num">0.0</span>, <span class="tok-num">10.0</span>, <span class="tok-num">0.5</span>)) == <span class="tok-num">5.0</span>
 <span class="tok-kw">true</span>
@@ -449,6 +457,16 @@ march&gt; (<span class="tok-ty">Math</span>.lerp(<span class="tok-num">0.0</span
 <li><code>min_int(a, b) + max_int(a, b) == a + b</code> <span class="law-by">(lemma <code>min_plus_max</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
 <div class="item" id="fn-min_int_comm"><div class="ih"><span class="badge bfn">fn</span><span class="name">min_int_comm</span><span class="sig">min_int_comm(a : Int, b : Int) : {Unit | min_int(a, b) == min_int(b, a)} do () end</span><a class="anchor-link" href="#fn-min_int_comm" title="Link">#</a></div><div class="ib"><p><code>min_int</code> does not depend on the order of its arguments.</p></div></div>
 <div class="item" id="fn-min_plus_max"><div class="ih"><span class="badge bfn">fn</span><span class="name">min_plus_max</span><span class="sig">min_plus_max(a : Int, b : Int) : {Unit | min_int(a, b) + max_int(a, b) == a + b} do () end</span><a class="anchor-link" href="#fn-min_plus_max" title="Link">#</a></div><div class="ib"><p><code>min_int</code> and <code>max_int</code> together give back both arguments.</p></div></div>
+<div class="item" id="fn-nan"><div class="ih"><span class="badge bfn">fn</span><span class="name">nan</span><span class="sig">nan() : Float</span><a class="anchor-link" href="#fn-nan" title="Link">#</a></div><div class="ib"><p>A quiet NaN (&quot;not a number&quot;).  <code>0.0 / 0.0</code> is a run-time error in March, so use this instead.  NaN is not equal to anything, itself included: test for it with <code>float_is_nan</code>, never with <code>==</code>.</p><h3>Examples</h3><pre data-try="float_is_nan(Math.nan())
+Math.nan() == Math.nan()" data-try-kind="transcript"><code>march&gt; float_is_nan(<span class="tok-ty">Math</span>.nan())
+<span class="tok-kw">true</span>
+march&gt; <span class="tok-ty">Math</span>.nan() == <span class="tok-ty">Math</span>.nan()
+<span class="tok-kw">false</span></code></pre></div></div>
+<div class="item" id="fn-neg_infinity"><div class="ih"><span class="badge bfn">fn</span><span class="name">neg_infinity</span><span class="sig">neg_infinity() : Float</span><a class="anchor-link" href="#fn-neg_infinity" title="Link">#</a></div><div class="ib"><p>Negative infinity.</p><h3>Examples</h3><pre data-try="Math.neg_infinity() &lt; -1.7976931348623157e308
+Math.neg_infinity() == -1.0 *. Math.infinity()" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Math</span>.neg_infinity() &lt; -<span class="tok-num">1.7976931348623157e308</span>
+<span class="tok-kw">true</span>
+march&gt; <span class="tok-ty">Math</span>.neg_infinity() == -<span class="tok-num">1.0</span> *. <span class="tok-ty">Math</span>.infinity()
+<span class="tok-kw">true</span></code></pre></div></div>
 <div class="item" id="fn-pi"><div class="ih"><span class="badge bfn">fn</span><span class="name">pi</span><span class="sig">pi() : Float</span><a class="anchor-link" href="#fn-pi" title="Link">#</a></div><div class="ib"><p>The mathematical constant pi (3.14159...).</p><h3>Examples</h3><pre data-try="Math.pi() &gt; 3.14159 &amp;&amp; Math.pi() &lt; 3.1416" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Math</span>.pi() &gt; <span class="tok-num">3.14159</span> &amp;&amp; <span class="tok-ty">Math</span>.pi() &lt; <span class="tok-num">3.1416</span>
 <span class="tok-kw">true</span></code></pre></div></div>
 <div class="item" id="fn-pow"><div class="ih"><span class="badge bfn">fn</span><span class="name">pow</span><span class="sig">pow(base : Float, exp : Float) : Float</span><a class="anchor-link" href="#fn-pow" title="Link">#</a></div><div class="ib"><p>Raises <code>base</code> to the power <code>exp</code> (both Float), as C <code>pow</code>.</p><h3>Examples</h3><pre data-try="(Math.pow(2.0, 10.0)) == 1024.0

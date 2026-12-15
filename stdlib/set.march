@@ -237,10 +237,6 @@ mod Set do
     end
   end
 
-  pfn wrap_pair(bm : Int, first : SEntry(a), second : SEntry(a), slots : List(Int)) : {SEntry(a) | sentry_elts(_) == union(sentry_elts(first), sentry_elts(second))} do
-    wrap_slots(SBranch(bm, Cons(first, Cons(second, Nil))), slots)
-  end
-
   -- Hashes are 30 bits (`key_hash`), five per level, so two distinct hashes
   -- differ at some level below 6 and the `lvl > 6` arm is unreachable.
   -- Opaque: callers need only the contract, and a reflected body would wait
@@ -256,7 +252,8 @@ mod Set do
         branch_nodes(h1, n1, h2, n2, lvl + 1, Cons(s1, acc))
       else do
         let bm = bitmap_set(bitmap_set(0, s1), s2)
-        if s1 < s2 do wrap_pair(bm, n1, n2, acc) else wrap_pair(bm, n2, n1, acc) end
+        if s1 < s2 do wrap_slots(SBranch(bm, Cons(n1, Cons(n2, Nil))), acc)
+        else wrap_slots(SBranch(bm, Cons(n2, Cons(n1, Nil))), acc) end
       end end
     end end
   end

@@ -867,13 +867,13 @@ let ws_recv_exact ?(mid = true) sock (buf : bytes) off n =
   done;
   !ok
 
-(** Read and parse one WebSocket frame from [sock].
-    Returns a March WsFrame variant value. *)
-let ws_recv_frame (sock : Unix.file_descr) : value =
-  let close_gone = VCon ("Close", [VInt 1001; VString "going away"]) in
+(** Read one raw WebSocket frame from [sock]: [Some (fin, opcode, payload)]
+    with the payload unmasked, or [None] when the peer is gone or broke the
+    framing limits. *)
+let ws_recv_raw (sock : Unix.file_descr) : (bool * int * bytes) option =
   try
     let hdr = Bytes.create 2 in
-    if not (ws_recv_exact ~mid:false sock hdr 0 2) then close_gone
+    if not (ws_recv_exact ~mid:false sock hdr 0 2) then None
     else begin
       let b0 = Char.code (Bytes.get hdr 0) in
       let b1 = Char.code (Bytes.get hdr 1) in
@@ -922,6 +922,13 @@ let ws_recv_frame (sock : Unix.file_descr) : value =
           let m = Char.code (Bytes.get mask_key (i mod 4)) in
           Bytes.set payload i (Char.chr ((Char.code (Bytes.get payload i)) lxor m))
         done;
+      Some (fin, opcode, payload)
+    end
+  with _ -> None
+
+(** A WsFrame value for one whole message or control frame. *)
+let ws_frame_value (opcode : int) (payload : bytes) : value =
+      let payload_len = Bytes.length payload in
       let text = Bytes.to_string payload in
       match opcode with
       | 0x1 -> VCon ("TextFrame",   [VString text])
@@ -937,8 +944,35 @@ let ws_recv_frame (sock : Unix.file_descr) : value =
       | 0x9 -> VCon ("Ping", [])
       | 0xA -> VCon ("Pong", [])
       | _   -> VCon ("Close", [VInt 1002; VString "unknown opcode"])
-    end
-  with _ -> close_gone
+
+(** Read and parse one WebSocket message from [sock], as a March WsFrame.
+    A fragmented text or binary message (RFC 6455 5.4: a first frame with
+    FIN clear, then continuation frames, opcode 0) is reassembled, up to
+    16 MiB in all, the same as march_ws_recv.  A Ping or Pong between the
+    fragments is dropped; a Close ends the read with that Close. *)
+let ws_recv_frame (sock : Unix.file_descr) : value =
+  let close_gone = VCon ("Close", [VInt 1001; VString "going away"]) in
+  match ws_recv_raw sock with
+  | None -> close_gone
+  | Some (true, opcode, payload) -> ws_frame_value opcode payload
+  | Some (false, opcode, first) when opcode = 0x1 || opcode = 0x2 ->
+    let acc = Buffer.create (Bytes.length first * 2) in
+    Buffer.add_bytes acc first;
+    let rec more () =
+      match ws_recv_raw sock with
+      | None -> close_gone
+      | Some (fin, 0x0, part) ->
+        Buffer.add_bytes acc part;
+        if Buffer.length acc > 16 * 1024 * 1024 then
+          VCon ("Close", [VInt 1009; VString "message too big"])
+        else if fin then ws_frame_value opcode (Buffer.to_bytes acc)
+        else more ()
+      | Some (_, 0x8, p) -> ws_frame_value 0x8 p
+      | Some (_, (0x9 | 0xA), _) -> more ()
+      | Some _ -> VCon ("Close", [VInt 1002; VString "expected a continuation frame"])
+    in
+    more ()
+  | Some (_, opcode, payload) -> ws_frame_value opcode payload
 
 (** Write one WebSocket frame to [sock] (server→client, unmasked). *)
 let ws_send_frame (sock : Unix.file_descr) (frame : value) : unit =
@@ -1075,10 +1109,15 @@ let handle_http_connection (sock : Unix.file_descr) (pipeline_fn : value) : unit
             (* WsSocket(box): a TCP_BORROWED handle over the fd, which this
                server owns and closes (stdlib/websocket.march). *)
             let fd_int = (Obj.magic sock : int) in
-            let ws_sock = VCon ("WsSocket",
-              [Eval_handle.make Eval_handle.kind_tcp_borrowed (VInt fd_int) (VInt 1)]) in
+            let box = Eval_handle.make Eval_handle.kind_tcp_borrowed (VInt fd_int) (VInt 1) in
+            let ws_sock = VCon ("WsSocket", [box]) in
             (try ignore (!apply_hook handler_fn [ws_sock])
-             with _ -> ()))
+             with _ -> ());
+            (* As march_ws_sock_done: once the handler is finished the box is
+               closed, so a task that kept the socket gets Close(1001) from
+               recv and a no-op from send_frame instead of reaching the fd
+               (whose number the next accept may reuse). *)
+            Eval_handle.close box)
        | _ ->
          (* Normal HTTP response *)
          let (status, resp_headers, resp_body) = extract_conn_response result_conn in
@@ -1315,9 +1354,12 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
   in
   (* Deep handler: persists across every [continue], so the fiber can park
      and resume any number of times over the connection's lifetime. *)
-  let ws_fiber_handler fd : (unit, unit) Effect.Deep.handler =
-    { Effect.Deep.retc = (fun () -> close_ws fd)
-    ; Effect.Deep.exnc = (fun _ -> close_ws fd)
+  (* [box] is the WsSocket's handle, closed when the fiber finishes (not
+     when match_with first returns after a suspension), as
+     march_ws_sock_done does in the compiled servers. *)
+  let ws_fiber_handler fd box : (unit, unit) Effect.Deep.handler =
+    { Effect.Deep.retc = (fun () -> Eval_handle.close box; close_ws fd)
+    ; Effect.Deep.exnc = (fun _ -> Eval_handle.close box; close_ws fd)
     ; Effect.Deep.effc =
         (fun (type a) (eff : a Effect.t) ->
            match eff with
@@ -1328,12 +1370,12 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
     }
   in
   let start_ws_fiber fd handler_fn =
-    let ws_sock = VCon ("WsSocket",
-      [Eval_handle.make Eval_handle.kind_tcp_borrowed (VInt (Obj.magic fd : int)) (VInt 1)]) in
+    let box = Eval_handle.make Eval_handle.kind_tcp_borrowed (VInt (Obj.magic fd : int)) (VInt 1) in
+    let ws_sock = VCon ("WsSocket", [box]) in
     Effect.Deep.match_with
       (fun () -> ignore (!apply_hook handler_fn [ws_sock]))
       ()
-      (ws_fiber_handler fd)
+      (ws_fiber_handler fd box)
   in
   let resume_ws fd =
     match Hashtbl.find_opt ws_parked fd with

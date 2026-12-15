@@ -82,6 +82,25 @@ mod TestSwim do
       end
     end
 
+    -- It used to gossip Suspect for a Dead member and arm a timer that
+    -- re-gossiped Dead when it expired.
+    test "an unacked probe of a Dead member gossips nothing and arms no timer" do
+      let s = mk("self")
+      let dead = { s with members: Membership.observe(s.members, Membership.dead("a", 1)) }
+      match Swim.begin_period(dead, 0, "a") do
+        (s1, _) ->
+          match Swim.end_period(s1, 200) do
+            (s2, actions) ->
+              assert (actions == Nil)
+              assert (status_of(s2, "a") == Dead)
+              assert (Map.size(s2.suspect_deadlines) == 0)
+              match Swim.expire_suspects(s2, 5000) do
+                (_, later) -> assert (later == Nil)
+              end
+          end
+      end
+    end
+
   end
 
   describe "Swim.expire_suspects" do

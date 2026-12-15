@@ -5718,6 +5718,21 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
      function's doctests then run under the authority its own module
      declares (below), not under that launch. *)
   let env = eval_module_env ~launch:("IO", false) m in
+  (* The env a NESTED module's doctests run in (the stdlib's, a library's):
+     the same module evaluated without the entry module's top-level
+     `import`/`alias` lines.  An `import Json` at the top of a test file adds
+     bare `to_string`, `parse`, ... ahead of the prelude's; a Simd doctest
+     calling `to_string` then reached `Json.to_string` and overflowed the
+     stack.  A doctest documents its own module, so the test file's imports
+     must not change what its names mean.  Built only when there is such a
+     line; the entry module's own doctests keep [env]. *)
+  let is_top_use = function DUse _ | DAlias _ -> true | _ -> false in
+  let nested_env =
+    if List.exists is_top_use m.mod_decls then
+      lazy (eval_module_env ~launch:("IO", false)
+              { m with mod_decls = List.filter (fun d -> not (is_top_use d)) m.mod_decls })
+    else lazy env
+  in
   (* The layers a doctest of a function runs inside: its module's `needs`
      line, a [ByModNeeds] layer (a module with no `needs` line requests
      nothing), then the function's own `needs` clause, the frame a call of
@@ -5765,7 +5780,7 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
          | Some doc ->
            let qname = if prefix = "" then def.fn_name.txt
                        else prefix ^ "." ^ def.fn_name.txt in
-           [(qname, doc, layers_of mod_name mod_needs qname def)])
+           [(qname, doc, layers_of mod_name mod_needs qname def, prefix <> "")])
       | DMod (mname, _, inner, _) ->
         let new_prefix = if prefix = "" then mname.txt
                          else prefix ^ "." ^ mname.txt in
@@ -5775,12 +5790,12 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
   in
   let fn_docs = collect_docs "" m.mod_name.txt m.mod_decls in
   (* Expand docs into (test_name, example, layers) list *)
-  let tests : (string * March_doctest.Doctest.example * (unit -> value list)) list =
-    List.concat_map (fun (fname, doc, layers) ->
+  let tests : (string * March_doctest.Doctest.example * ((unit -> value list) * bool)) list =
+    List.concat_map (fun (fname, doc, layers, nested) ->
       let examples = March_doctest.Doctest.extract doc in
       List.mapi (fun i ex ->
         let name = Printf.sprintf "doctest %s (%d)" fname (i + 1) in
-        (name, ex, layers)
+        (name, ex, (layers, nested))
       ) examples
     ) fn_docs
   in
@@ -5811,7 +5826,8 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
   in
   let total    = List.length tests in
   let failures = ref [] in
-  List.iter (fun (name, ex, layers) ->
+  List.iter (fun (name, ex, (layers, nested)) ->
+    let env = if nested then Lazy.force nested_env else env in
     clear_march_stack ();
     let result =
       (try

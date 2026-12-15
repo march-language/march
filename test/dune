@@ -578,7 +578,7 @@
                ../runtime/march_remote_registry.c
                -lpthread -lz -lm)))
 (rule
- (alias   runtest)
+ (alias   runtest-hcr-runtime)
  (deps    (file test_hcr_migrate_order_runner))
  (action  (run ./test_hcr_migrate_order_runner)))
 
@@ -596,9 +596,17 @@
                -lpthread)))
 
 (rule
- (alias   runtest)
+ (alias   runtest-hcr-runtime)
  (deps    (file test_dispatch_runner))
  (action  (run ./test_dispatch_runner)))
+
+; The dispatch table and hot-reload runtime C tests (test_dispatch,
+; test_hcr_migrate_order and every test_reload_activate4 mode) run under one
+; alias, so scripts/affected.sh can run just them for a change to
+; runtime/march_dispatch.* or their sources; runtest runs them through it.
+(alias
+ (name runtest)
+ (deps (alias runtest-hcr-runtime)))
 
 ; ── Signal.watch registration-window unit test ───────────────────────────
 ; A delivery landing between publishing a watcher and clearing its pending flag
@@ -1177,7 +1185,7 @@
       ../runtime/march_remote_registry.c -lpthread -lm -lz")))
 
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps  (file test_reload_activate4_runner) (file reload_keys.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (run ./test_reload_activate4_runner reload_keys.txt)))
 
@@ -1203,7 +1211,7 @@
              -o hcr_evil.so hcr_stub_so.c ../runtime/march_hcr_identity.c")))
 
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps  (file test_reload_activate4_runner) (file reload_keys.txt) (file test_reload_policy.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (setenv MARCH_DEPLOY_POLICY test_reload_policy.txt
           (run ./test_reload_activate4_runner reload_keys.txt policy))))
@@ -1211,7 +1219,7 @@
 ; The same caps with no `serves` line: a hand-written policy bounds every
 ; role closure, including roles the node does not serve.
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps  (file test_reload_activate4_runner) (file reload_keys.txt) (file test_reload_policy_all.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (setenv MARCH_DEPLOY_POLICY test_reload_policy_all.txt
           (run ./test_reload_activate4_runner reload_keys.txt policy-all))))
@@ -1221,7 +1229,7 @@
 ; corrupt entry is skipped with an audit line; MARCH_HCR_NO_REPLAY and a
 ; different base build do not replay.  Each server lifetime is a forked child.
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps  (file test_reload_activate4_runner) (file reload_keys.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (run ./test_reload_activate4_runner reload_keys.txt restore)))
 
@@ -1230,18 +1238,18 @@
 ; registers it; SLOTS, listings, display epochs, limits, replay.  Each server
 ; lifetime is a forked child.
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps  (file test_reload_activate4_runner) (file reload_keys.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (run ./test_reload_activate4_runner reload_keys.txt new-slots)))
 
 ; Activated actor schemas follow the signed image and release across restart.
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps (file test_reload_activate4_runner) (file reload_keys.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (run ./test_reload_activate4_runner reload_keys.txt schemas-restore)))
 
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps (file test_reload_activate4_runner) (file reload_keys.txt))
  (action (run ./test_reload_activate4_runner reload_keys.txt schemas-large)))
 
@@ -10247,6 +10255,27 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/run_until_idle_ping_pong.expected native_run_until_idle_ping_pong.out)))
+
+; ── SessionNode close releases a hosted endpoint's epoch hold ──
+; `close` decides "hosted" before setting "done", so a party torn down right
+; after still gives the hold back (todo 2026-10-13-hosted-protocol-change-
+; holds-count-race). Compiled only: the interpreter has no epoch holds.
+(rule
+ (targets native_session_close_hold_released native_session_close_hold_released.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/session_close_hold_released.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_session_close_hold_released
+        native/session_close_hold_released.march)
+   (with-stdout-to native_session_close_hold_released.out
+        (system "./native_session_close_hold_released")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/session_close_hold_released.expected native_session_close_hold_released.out)))
 
 ; ── Process.spawn_async registry: no live-slot reuse, stale handles, threads ──
 (rule

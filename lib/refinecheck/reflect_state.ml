@@ -99,10 +99,24 @@ let fuel_for ~(display : string) (default : int) : int =
     arguments are not the symbol's.  Filled by [Refine_reflect.install]. *)
 let site_args : (March_ast.Ast.span, March_ast.Ast.expr list) Hashtbl.t = Hashtbl.create 16
 
+(** A specialised site -> how to rebuild its symbol's arguments from the
+    call's arguments AS THEY ARE NOW.  The post checker renames a tail's inner
+    binders apart (`Some(n) -> ap(1, fn z -> n)` reads `n$in`), but
+    [site_args] was recorded from the source, so its capture `n` named the
+    PARAMETER `n`, and a false `{Int | _ > 0}` proved (2026-12-14).  [None]
+    when the call no longer has the recorded shape: then nothing is applied. *)
+let site_args_of :
+    (March_ast.Ast.span, March_ast.Ast.expr list -> March_ast.Ast.expr list option) Hashtbl.t =
+  Hashtbl.create 16
+
 (** The arguments the symbol at [sp] is applied to: [args], the call's own,
-    unless the site is specialised. *)
+    unless the site is specialised.  A specialised call whose arguments no
+    longer have the recorded shape gets NO arguments: a symbol never has zero parameters, so every caller's arity
+    check declines it. *)
 let args_at (sp : March_ast.Ast.span) (args : March_ast.Ast.expr list) : March_ast.Ast.expr list =
-  match Hashtbl.find_opt site_args sp with Some a -> a | None -> args
+  match Hashtbl.find_opt site_args_of sp with
+  | Some f -> (match f args with Some a -> a | None -> [])
+  | None -> (match Hashtbl.find_opt site_args sp with Some a -> a | None -> args)
 
 (** Instance symbol -> (argument sorts, result sort), filled by
     [resolve_sorts] when it renames a base symbol to an instance; read by the
@@ -378,6 +392,7 @@ let reset () =
   Hashtbl.reset call_sym;
   Hashtbl.reset hidden_call_sym;
   Hashtbl.reset site_args;
+  Hashtbl.reset site_args_of;
   Hashtbl.reset instances;
   Hashtbl.reset literal_owner;
   ()
