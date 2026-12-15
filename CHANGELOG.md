@@ -362,6 +362,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`HttpClient.with_retry` now waits `backoff_ms` between retries.** The value was stored but
+  never used, so every retry ran at once. `run` (and every verb built on it) and `with_connection`
+  now sleep `backoff_ms` before each retry; 0 still retries at once. The public helpers
+  `transport_with_retry`, `transport_keepalive`, `reconnect_and_retry` and `run_on`, which take
+  no client, keep retrying at once.
 - **`Enum.flat_map` is linear in its output.** It appended each result onto the whole
   accumulator, so 2,000 inputs took 9.3 s interpreted. It now builds the list reversed and
   reverses once; 8,000 inputs take under 0.2 s.
