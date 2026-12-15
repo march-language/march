@@ -1686,9 +1686,14 @@ let emit_extern_declares ?(target=Native) ctx out (externs : Tir.extern_decl lis
               | None -> String.length rest in
             let sym = String.trim (String.sub rest 0 stop) in
             if sym <> "" then Hashtbl.replace preamble_declared sym ());
-  (* Emit user-defined extern function declarations *)
+  (* Emit user-defined extern function declarations.  Two externs may bind
+     the same C symbol (a plain and a `blocking` binding of one function, or
+     two March names for it): declare it once, the first binding's signature
+     winning as the preamble's does above, or the module fails to parse
+     ("invalid redefinition of function"). *)
   List.iter (fun (ed : Tir.extern_decl) ->
       if not (Hashtbl.mem preamble_declared ed.ed_c_name) then begin
+      Hashtbl.replace preamble_declared ed.ed_c_name ();
       (* A `raises` binding takes a hidden march_env* first param and returns the
          bare Ok payload (T of Result(T,E)); the call site wraps it into Ok/Err. *)
       let ret_llty =
@@ -1715,8 +1720,13 @@ let emit_extern_declares ?(target=Native) ctx out (externs : Tir.extern_decl lis
      check an Int result inline (Llvm_calls.emit_int_range_check). *)
   if externs <> [] && not (Hashtbl.mem preamble_declared "march_ffi_int_range_panic") then
     Buffer.add_string out "declare void @march_ffi_int_range_panic(ptr, i64)\n";
+  (* One wrapper per C symbol, for the same reason: its name is derived from
+     the symbol, so a second binding of it would define it twice. *)
+  let shims_defined : (string, unit) Hashtbl.t = Hashtbl.create 8 in
   List.iter (fun (ed : Tir.extern_decl) ->
-      if ffi_int_shim_wanted ed then begin
+      if ffi_int_shim_wanted ed
+         && not (Hashtbl.mem shims_defined (ffi_int_shim_name ed)) then begin
+      Hashtbl.replace shims_defined (ffi_int_shim_name ed) ();
         let tys = List.map (Llvm_ctx.llvm_ty ctx) ed.ed_params in
         let formals = String.concat ", " (List.mapi (fun i t -> Printf.sprintf "%s %%a%d" t i) tys) in
         let actuals = formals in

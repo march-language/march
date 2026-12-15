@@ -17437,6 +17437,42 @@ let test_process_os_pid_and_long_line () =
     Alcotest.(check string) "compiled" expected
       (read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)))
 
+(** Two externs binding one C symbol: two plain March names for it, and a
+    plain plus a `blocking` binding.  Each emitted its own `declare` (and,
+    for an Int result, its own range-checking wrapper), so the module failed
+    to parse with "invalid redefinition of function", compiled and under
+    --jit alike; the interpreter ran it.  Llvm_toplevel.emit_extern_declares
+    now emits each symbol once. *)
+let test_extern_shared_c_symbol () =
+  let src =
+    "mod ExtShared do\n\
+    \  needs IO.Console\n\
+    \  needs Ffi\n\
+    \  needs IO.Foreign\n\
+    \  needs IO.Foreign.Blocking\n\
+    \  extern \"m\" : Cap(Ffi) do\n\
+    \    fn dbl(n: Int): Int = \"ffi_test_dbl\"\n\
+    \    fn twice(n: Int): Int = \"ffi_test_dbl\"\n\
+    \    blocking fn dbl_b(n: Int): Int = \"ffi_test_dbl\"\n\
+    \  end\n\
+    \  fn main() : Unit needs IO.Console, IO.Foreign do\n\
+    \    println(int_to_string(dbl(21)) ++ \" \" ++ int_to_string(twice(5)) ++ \" \" ++ int_to_string(dbl_b(4)))\n\
+    \    ()\n\
+    \  end\n\
+     end\n" in
+  let (project_root, main_exe, src_path, tmp) = write_march_source ~name:"ext_shared" src in
+  let expected = "42 10 8" in
+  let interp = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>/dev/null"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src_path)) in
+  Alcotest.(check string) "interpreter" expected interp;
+  let bin = Filename.concat tmp "ext_shared_bin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src:src_path () with
+  | None -> ()
+  | Some bin ->
+    Alcotest.(check string) "compiled" expected
+      (read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)))
+
 (** A C int64_t returned as Int has 64 bits, an Int 63: a value outside
     [-2^62, 2^62) used to wrap silently (compiled: the lazy int63
     normalisation; interpreter: Int64.to_int).  Every extern shape now
@@ -24193,6 +24229,8 @@ let codegen_suites =
             test_compiled_println_nonblocking_stdout;
           Alcotest.test_case "an extern's Int result outside 63 bits panics (plain, value, blocking, raises)" `Quick
             test_extern_int_return_range;
+          Alcotest.test_case "two externs binding one C symbol compile (plain, plain, blocking)" `Quick
+            test_extern_shared_c_symbol;
           Alcotest.test_case "Process.os_pid is the child's pid; read_line returns a 10000-byte line whole" `Quick
             test_process_os_pid_and_long_line;
           Alcotest.test_case "--target js Int is the documented 53-bit subset (interp parity in range)" `Quick
