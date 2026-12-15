@@ -43,3 +43,17 @@ and a later use that fixes that type counts. When inference leaves the target un
 target is a primitive type, it is a type error. Delete the interpreter's guess from the JSON
 shape. Update `specs/lang` (regenerate `docs/`), move `t142` to the reject corpus if it no longer
 typechecks, and state the target types in `test/stdlib/test_derive_json_multi.march`.
+
+## Blocker found 2026-12-15
+
+The decision says an unresolved target is a type error. The stdlib has a
+generic call whose target is only fixed by each caller:
+`stdlib/json_stream.march` `typed_events` (behind `JsonStream.each_typed`)
+calls `from_json(v)` and passes the result to a callback, so at the call
+site the target is a type variable. The capability sweep that records the
+dispatch (`check_json_cap_sites`, `lib/typecheck/typecheck_caps.ml`) stays
+silent on an unsolved result on purpose, for this kind of helper. Making
+"unresolved" an error rejects that stdlib function. Needs a decision first:
+either a `from_json` inside a polymorphic function dispatches per
+instantiation (a mono-time rule), or `each_typed` takes the decoder as an
+argument, or generic helpers are exempt from the error.
