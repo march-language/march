@@ -2200,8 +2200,8 @@ static void ph_ns_main(void) {
     }
     /* A name outside the image's sigs table never registers. */
     {
-        static const char *const names[] = { "main", "undeclared_fn", "ghost_fn" };
-        for (int i = 0; i < 3; i++) {
+        static const char *const names[] = { "main", "undeclared_fn", "ghost_fn", "badsig_fn" };
+        for (int i = 0; i < 4; i++) {
             ns_activate7(fd, names[i], ART_CAS, good, 0, resp, sizeof(resp));
             snprintf(want, sizeof(want), "ERR unknown_name %s", names[i]);
             CHECK(strcmp(resp, want) == 0, "ACTIVATE7 of an undeclared name: unknown_name");

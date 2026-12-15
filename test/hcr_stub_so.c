@@ -55,8 +55,12 @@ const char __march_hcr_sigs[] =
     "test_fn_epoch 1111111111111111111111111111111111111111111111111111111111111111\n"
     "test_fn_digest 2222222222222222222222222222222222222222222222222222222222222222\n"
     "added_fn aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
-    HCR_LONG_NAME_STR " " HCR_LONG_SIG "\n";
+    HCR_LONG_NAME_STR " " HCR_LONG_SIG "\n"
+    "badsig_fn zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n";
 int64_t undeclared_fn(void) { return 9; }
+/* Exported and listed, but its "hash" is 64 characters that are not hex:
+ * the runtime must refuse it as forge's so_declared_slots (is_hex64) does. */
+int64_t badsig_fn(void) { return 10; }
 
 /* The runtime calls this once after registering a batch's new functions
  * (re-resolving the image's slot cells); the stub only counts the calls. */
