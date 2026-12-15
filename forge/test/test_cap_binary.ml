@@ -78,35 +78,52 @@ let test_manifest_truncated_length_is_not_fatal () =
         None t.Cap_binary.manifest);
   Sys.remove path
 
+let with_c_object write check =
+  let c_src = Filename.temp_file "capsyms" ".c" in
+  let obj = Filename.temp_file "capsyms" ".o" in
+  Fun.protect ~finally:(fun () -> Sys.remove c_src; Sys.remove obj) (fun () ->
+    Out_channel.with_open_text c_src write;
+    let rc =
+      Sys.command
+        (Printf.sprintf "clang -c %s -o %s" (Filename.quote c_src) (Filename.quote obj))
+    in
+    if rc <> 0 then Alcotest.fail "clang -c failed";
+    match Cap_binary.read obj with
+    | Error e -> Alcotest.fail e
+    | Ok t -> check t)
+
 let test_all_cap_symbols_classified_unstripped () =
-  (* Synthesize an object file that defines EVERY cap-bearing runtime symbol
-     — the shape of a binary linked without dead-strip.  The reader must
-     classify it Unstripped and must NOT report the full symbol set as
-     capabilities (the app-invariance failure, design §3). *)
-  let c_src = Filename.temp_file "allsyms" ".c" in
-  let oc = open_out c_src in
-  List.iter
-    (fun (sym, _) -> Printf.fprintf oc "void %s(void) {}\n" sym)
-    March_caps.Cap_symbols.table;
-  close_out oc;
-  let obj = Filename.temp_file "allsyms" ".o" in
-  let rc =
-    Sys.command
-      (Printf.sprintf "clang -c %s -o %s 2>/dev/null" (Filename.quote c_src)
-         (Filename.quote obj))
-  in
-  Sys.remove c_src;
-  if rc <> 0 then Alcotest.fail "clang -c failed";
-  (match Cap_binary.read obj with
-  | Error e -> Alcotest.fail e
-  | Ok t ->
+  (* Defining every cap-bearing runtime symbol models a binary linked without
+     dead-strip. That symbol set must never be reported as its capabilities. *)
+  with_c_object
+    (fun oc ->
+      List.iter
+        (fun (sym, _) -> Printf.fprintf oc "void %s(void) {}\n" sym)
+        March_caps.Cap_symbols.table)
+    (fun t ->
       Alcotest.(check bool) "classified Unstripped" true
         (t.Cap_binary.build = Cap_binary.Unstripped);
       Alcotest.(check bool)
         "caps are NOT the full lattice (only markers may contribute)" true
-        (List.length t.Cap_binary.caps
-        < List.length March_caps.Cap_symbols.all_caps));
-  Sys.remove obj
+        (List.length t.Cap_binary.caps < List.length March_caps.Cap_symbols.all_caps))
+
+let test_capability_markers_in_native_object () =
+  (* The native object is ELF on Linux and Mach-O on macOS. Its three marker
+     families have two underscores in C and the usual platform decoration. *)
+  with_c_object
+    (fun oc ->
+      output_string oc
+        "const char __march_cap_IO_Gpu_Dispatch = 1;\n\
+         const char __march_capfrom_IO_Gpu_Dispatch__GpuAudit = 1;\n\
+         const char __march_capdecl_IO_Gpu_Dispatch__GpuAudit = 1;\n\
+         void march_gpu_dispatch_check_raw(void) {}\n")
+    (fun t ->
+      let rows = [ ("IO.Gpu.Dispatch", "GpuAudit") ] in
+      Alcotest.(check (list string)) "flat marker" [ "IO.Gpu.Dispatch" ] t.Cap_binary.markers;
+      Alcotest.(check (list (pair string string))) "attribution" rows t.Cap_binary.attribution;
+      Alcotest.(check (list (pair string string))) "declared needs" rows t.Cap_binary.declarations;
+      Alcotest.(check (list string)) "runtime symbol" [ "march_gpu_dispatch_check_raw" ] t.Cap_binary.rt_symbols;
+      Alcotest.(check bool) "full coverage" true (t.Cap_binary.build = Cap_binary.Dead_stripped))
 
 (* Declared path scopes (Cap_binary.scope_decls), the manifest channel
    `forge cap run` narrows its sandbox from. *)
@@ -169,6 +186,8 @@ let tests =
       test_duplicate_manifest_is_an_error;
     Alcotest.test_case "all-cap-symbols binary is Unstripped, caps withheld"
       `Quick test_all_cap_symbols_classified_unstripped;
+    Alcotest.test_case "native object retains all capability marker families"
+      `Quick test_capability_markers_in_native_object;
     Alcotest.test_case "single manifest is extracted" `Quick
       test_single_manifest_is_returned;
     Alcotest.test_case "no channels -> Symbols_removed, no caps claimed" `Quick
