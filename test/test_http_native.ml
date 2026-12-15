@@ -432,6 +432,7 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ?(interpreted = false)
     let lower = String.lowercase_ascii head in
     let clen =
       match find_from lower "\r\ncontent-length:" 0 with
+      | None when status >= 100 && status < 200 -> 0
       | None ->
         bail (Printf.sprintf
           "response has no Content-Length header; this client cannot frame \

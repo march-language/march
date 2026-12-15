@@ -21,6 +21,8 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`HttpServer.send_early_hints(conn, headers)`** lets a handler opt in to sending
+  a header-only `103 Early Hints` response before it prepares the final HTTP/1.1 response.
 - **`Math.infinity()`, `Math.neg_infinity()` and `Math.nan()`.** Float division by zero
   stops the program in March, so `1.0 / 0.0` was never a way to get an infinity; these name
   the IEEE 754 special values instead of `Math.sqrt(-1.0)` or `Math.log(0.0)`. Test for
@@ -503,6 +505,10 @@ git log is authoritative for exact commits.
   with `step: 0` used to stop the program with a bare `division by zero` or `modulo by zero`;
   it now panics with `Range.size: step must be non-zero` (and the same for the other two),
   as `Range.to_list` and `Range.each` already did.
+- **Two `extern` functions bound to the same C symbol now compile.** Binding one C
+  function under two March names, or as both a plain and a `blocking` extern, declared the
+  symbol twice and the program failed to compile ("invalid redefinition of function"),
+  natively and under `--jit`. The interpreter already ran it.
 - **`march --jit` runs a program that calls its own `extern` functions.** With
   `--ffi-c`, the first call was an internal compiler error ("`id_raw` ... is not a function
   in scope and not a runtime builtin"), and the C shim was never built or loaded; the same

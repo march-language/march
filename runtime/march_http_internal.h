@@ -135,6 +135,25 @@ void march_http_conn_sock_handoff(void *sock);
  * march_ws_wake_all, for a stopping server, shuts down the socket of every
  * green handler still running so it returns. */
 typedef struct march_tls_session march_tls_session_t;
+
+/* A handler can write hints through this context while it owns the response
+ * slot. The flush callback drains any preceding pipelined responses first. */
+typedef struct march_http_hints {
+    void *sock;
+    int fd;
+    march_tls_session_t *tls;
+    int (*flush)(void *);
+    void *flush_arg;
+    int failed;
+} march_http_hints_t;
+
+void *march_http_call_request(closure_fn_t fn, void *pipeline, void *conn,
+                              march_http_hints_t *hints);
+int march_http_write_iov(int fd, march_tls_session_t *tls,
+                         struct iovec *iov, int n);
+void march_http_snapshot_scratch(struct iovec *iov, int n, char *snapshot,
+                                 size_t used);
+
 int  march_ws_os_threads(void);
 int  march_ws_spawn_handler(int fd, march_tls_session_t *tls, void *ws_closure,
                             char *key, size_t key_len);

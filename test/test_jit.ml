@@ -1069,6 +1069,77 @@ let test_jit_file_extern ~backend () =
         (out, code) ["id=41"; "sum=42"]
   end
 
+(* The other extern shapes under --jit, beside the plain calls above: an
+   extern passed as a function value, a `blocking` extern, a `raises` extern
+   (both its Ok and Err results), a libc symbol with no shim at all, a Float
+   extern, and the Int range check (a C int64_t outside Int's 63 bits stops
+   the program with the error compiled code and the interpreter give).
+   ffi_test_dbl / ffi_raise_dbl are the runtime's own test helpers
+   (runtime/march_ffi.c), so no --ffi-c shim is needed. *)
+let jit_file_extern_shapes_src = {|mod JitFileExternShapes do
+  needs IO.Console
+  needs IO.Foreign
+  needs IO.Foreign.Blocking
+  needs Ffi
+
+  extern "m" : Cap(Ffi) do
+    fn dbl(n : Int) : Int = "ffi_test_dbl"
+    blocking fn dbl_blocking(n : Int) : Int = "ffi_test_dbl"
+    raises fn dbl_raises(n : Int) : Result(Int, String) = "ffi_raise_dbl"
+    fn labs(n : Int) : Int = "labs"
+    fn fsqrt(x : Float) : Float = "sqrt"
+  end
+
+  pfn apply(f : Int -> Int, x : Int) : Int do f(x) end
+
+  fn main() : Unit needs IO.Console, IO.Foreign, Ffi do
+    println("value=" ++ int_to_string(apply(dbl, 21)))
+    println("blocking=" ++ int_to_string(dbl_blocking(21)))
+    println("raises=" ++ to_string(dbl_raises(21)) ++ " " ++ to_string(dbl_raises(-1)))
+    println("labs=" ++ int_to_string(labs(-5)))
+    println("sqrt=" ++ float_to_string(fsqrt(4.0)))
+    ()
+  end
+end
+|}
+
+let jit_file_extern_range_src = {|mod JitFileExternRange do
+  needs IO.Console
+  needs IO.Foreign
+  needs Ffi
+
+  extern "m" : Cap(Ffi) do
+    fn dbl(n : Int) : Int = "ffi_test_dbl"
+  end
+
+  fn main() : Unit needs IO.Console, IO.Foreign, Ffi do
+    println(int_to_string(dbl(3000000000000000000)))
+    println("unreachable")
+    ()
+  end
+end
+|}
+
+let test_jit_file_extern_shapes ~backend () =
+  if not (clang_available ()) then ()
+  else begin
+    let env_prefix = "MARCH_JIT_BACKEND=" ^ backend in
+    let (out, code) = run_jit_file ~env_prefix jit_file_extern_shapes_src in
+    if backend = "orc" && contains ~needle:"libLLVM not found" out then ()
+    else begin
+      let label = "--jit extern shapes (" ^ backend ^ " backend)" in
+      check_jit_file ~label (out, code)
+        ["value=42"; "blocking=42"; "raises=Ok(42) Err(negative)";
+         "labs=5"; "sqrt=2."];
+      let (out, code) = run_jit_file ~env_prefix jit_file_extern_range_src in
+      let msg = "extern `ffi_test_dbl` returned 6000000000000000000, outside Int's range" in
+      if code = 0 || not (contains ~needle:msg out)
+         || contains ~needle:"unreachable" out then
+        Alcotest.failf "%s: expected the Int range error, got (exit %d):\n%s"
+          label code out
+    end
+  end
+
 (* `to_string` of the program's OWN atoms under --jit.  The call lands in
    the precompiled stdlib prelude's Show$Atom.show, whose generated atom
    table only knows the stdlib's atoms; until 2026-10-14 every program atom
@@ -2368,6 +2439,10 @@ let () =
         (test_jit_file_extern ~backend:"clang");
       Alcotest.test_case "a program's own extern fns (ORC backend)" `Slow
         (test_jit_file_extern ~backend:"orc");
+      Alcotest.test_case "extern as value, blocking, raises, libc, Int range (clang backend)" `Slow
+        (test_jit_file_extern_shapes ~backend:"clang");
+      Alcotest.test_case "extern as value, blocking, raises, libc, Int range (ORC backend)" `Slow
+        (test_jit_file_extern_shapes ~backend:"orc");
       Alcotest.test_case "march --jit names the program's atoms (ORC JIT)" `Slow
         test_jit_file_atoms_orc;
       Alcotest.test_case "march --jit names the program's atoms (clang JIT)" `Slow
