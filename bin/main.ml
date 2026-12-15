@@ -8381,8 +8381,22 @@ let () =
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
     run_fmt rest
   end;
-  if Array.length argv >= 2 && argv.(1) = "gpu" then
-    exit (Gpu.run (Array.sub argv 1 (Array.length argv - 1)));
+  if Array.length argv >= 2 && argv.(1) = "gpu" then begin
+    let check ~filename parsed =
+      let errors = March_errors.Errors.create () in
+      let desugared = March_desugar.Desugar.desugar_module ~errors parsed in
+      let resolve_errors, imports, _ = resolve_imports ~source_file:filename desugared in
+      List.iter (fun e ->
+        March_errors.Errors.report errors (March_resolver.Resolver.diagnostic_of_error e))
+        resolve_errors;
+      let stdlib_decls = load_stdlib () in
+      March_typecheck.Typecheck.stdlib_source_files := stdlib_span_files stdlib_decls;
+      let desugared = { desugared with March_ast.Ast.mod_decls =
+        stdlib_decls @ March_desugar.Desugar.link_program (imports @ desugared.mod_decls) } in
+      fst (March_typecheck.Typecheck.check_module ~errors desugared)
+    in
+    exit (Gpu.run ~check (Array.sub argv 1 (Array.length argv - 1)))
+  end;
   if Array.length argv >= 2 && argv.(1) = "check" then begin
     let rest = Array.to_list (Array.sub argv 2 (Array.length argv - 2)) in
     let flag, rest = peel_dep_grants rest in

@@ -8970,7 +8970,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 
 (rule
  (alias runtest)
- (deps (source_tree ../runtime))
+ (deps (source_tree ../runtime) (source_tree ../stdlib))
  (action
   (run sh %{dep:test_gpu_cli.sh} %{exe:../bin/main.exe} %{dep:../examples/gpu_spike/kernel.march})))
 

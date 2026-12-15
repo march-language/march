@@ -65,6 +65,12 @@ end|});
     0.0
   end
 end|});
+      Alcotest.test_case "reject a shadowed Float type" `Quick
+        (check_kernel_error "built-in Float" 4 {|mod Kernels do
+  type Float = Box(Int)
+  @[kernel]
+  fn identity(x : Float) : Float do x end
+end|});
       Alcotest.test_case "reject external references" `Quick
         (check_kernel_error "outside the kernel" 5 {|mod Kernels do
   let offset = 1.0

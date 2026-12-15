@@ -150,7 +150,7 @@ let emit_spirv ir output =
     run_tool "spirv-as" ["--target-env"; "vulkan1.2"; assembly; "-o"; output];
     run_tool "spirv-val" ["--target-env"; "vulkan1.2"; output])
 
-let run arguments =
+let run ~check arguments =
   let usage = "Usage: march gpu [--emit-llvm] [--full-workgroups] <file.march> -o <output>" in
   let inputs = ref [] in
   let output = ref "" in
@@ -182,12 +182,16 @@ let run arguments =
         | [] -> failwith "expected one @[kernel] function in the input file"
         | _ -> failwith "the input file contains multiple @[kernel] functions"
       in
-      let llvm = emit_llvm ~full_workgroups:!full_workgroups (Kernel.lower definition) in
-      let tmp = Filename.temp_file ~temp_dir:(Filename.dirname !output) ".march-gpu-" ".tmp" in
-      Fun.protect ~finally:(fun () -> if Sys.file_exists tmp then Sys.remove tmp) (fun () ->
-        if !llvm_only then write_file tmp llvm else emit_spirv llvm tmp;
-        Sys.rename tmp !output);
-      0
+      let kernel = Kernel.lower definition in
+      let errors = check ~filename:input parsed in
+      if Err.has_errors errors then (show (List.rev errors.Err.diagnostics); 1)
+      else
+        let llvm = emit_llvm ~full_workgroups:!full_workgroups kernel in
+        let tmp = Filename.temp_file ~temp_dir:(Filename.dirname !output) ".march-gpu-" ".tmp" in
+        Fun.protect ~finally:(fun () -> if Sys.file_exists tmp then Sys.remove tmp) (fun () ->
+          if !llvm_only then write_file tmp llvm else emit_spirv llvm tmp;
+          Sys.rename tmp !output);
+        0
   with
   | Arg.Help message -> print_string message; 0
   | Arg.Bad message -> prerr_endline message; 2

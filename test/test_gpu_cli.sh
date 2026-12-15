@@ -50,3 +50,18 @@ fi
 grep -Fq '[kernel_subset]' "$work/error"
 grep -Fq 'calls are forbidden' "$work/error"
 grep -Fq 'fadd float %v1, 0x4000000000000000' "$work/kernel.ll"
+
+cat > "$work/shadowed.march" <<'EOF'
+mod Shadowed do
+  type Float = Box(Int)
+  @[kernel]
+  fn identity(x : Float) : Float do x end
+end
+EOF
+if "$march" gpu --emit-llvm "$work/shadowed.march" -o "$work/shadowed.ll" 2> "$work/error"; then
+    printf '%s\n' 'GPU compiler accepted a shadowed Float type' >&2
+    exit 1
+fi
+grep -Fq '[kernel_subset]' "$work/error"
+grep -Fq 'built-in Float' "$work/error"
+[ ! -e "$work/shadowed.ll" ]
