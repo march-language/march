@@ -31,3 +31,10 @@ Expected: `InvalidPort` for both negative ports
 Actual (interpreted / compiled): `http://h:-1/ -> InvalidPort(h:-1)`, `http://h:-5/ -> Ok port=Some(-5)` / same
 
 Source: `parse_url` (`url_port`) in stdlib/http.march.
+
+
+## Fixed (2026-12-14)
+
+`parse_url` maps a port that is not a number to `-1` and then refused only `Some(-1)`. It now
+refuses `Some(p) when p < 0`, so a written negative port gets `InvalidPort` too. Test: "every
+negative port is InvalidPort" in `test/stdlib/test_http.march` (fails on the old code).

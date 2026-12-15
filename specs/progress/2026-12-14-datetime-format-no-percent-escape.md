@@ -21,3 +21,11 @@ Expected: `100% on 2024` and `%Y %d`
 Actual (interpreted / compiled): `100%% on 2024` and `%2024 %05` / same
 
 Source: `format` in stdlib/datetime.march.
+
+
+## Fixed (2026-12-14)
+
+`format` was six `string_replace_all` passes, which cannot give `%%` a meaning. It is now one
+left-to-right scan: `%%` gives `%`, the six specifiers give their fields, and a `%` before any
+other character (or at the end) is copied through. The doc string has a new example. Test:
+"%% writes a literal percent sign" in `test/stdlib/test_datetime.march`.

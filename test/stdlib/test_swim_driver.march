@@ -353,6 +353,27 @@ mod TestSwimDriver do
       end
     end
 
+    -- dispatch now writes these frames. The legacy tag-3 frame it used to
+    -- write dropped creation, so a Suspect about a restarted node (creation
+    -- 5) arrived at creation 0 and lost to the receiver's Alive.
+    test "a gossiped Suspect about a restarted node wins at the receiver" do
+      let m = Membership.member("n2", "node-two", "10.0.0.2:9100", 5, Membership.Suspect, 7)
+      let view = Membership.observe(Membership.empty(),
+        Membership.member("n2", "node-two", "10.0.0.2:9100", 5, Membership.Alive, 7))
+      match SwimDriver.action_frames(Swim.Gossip(m), "a", Cons("b", Nil)) do
+        Cons((_, bytes), Nil) ->
+          match SwimDriver.decode_member_gossip(bytes) do
+            Ok(got) ->
+              match Membership.get(Membership.observe(view, got), "n2") do
+                Some(now) -> assert (now.status == Suspect && now.creation == 5)
+                None -> assert false
+              end
+            Err(_) -> assert false
+          end
+        _ -> assert false
+      end
+    end
+
   end
 
 end

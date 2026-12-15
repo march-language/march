@@ -30,3 +30,12 @@ Source: `find_by_target_pid` and the header comment, stdlib/dist_link.march.
 Related: specs/todos/2026-10-14-stdlib-doc-coverage-backlog.md lists `DistLink.monitor` as a nonexistent name referenced from dist_supervisor.march; it does not mention this header.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+
+## Fixed (2026-12-14)
+
+`stdlib/dist_link.march` adds `find_by_target`, which matches `target_pid` and `target_node`.
+`find_by_target_pid` stays, with a doc string that points to it. No stdlib code calls either yet.
+The header comment now lists what the module exports and says the net kernel drives the
+protocol. Test: "find_by_target tells the same pid on two nodes apart" in
+`test/stdlib/test_dist_link.march`.

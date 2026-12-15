@@ -61,8 +61,9 @@ let contains hay needle =
 (* The helper reaches a capability through a stdlib entry point
    (`File.read`): `march caps` reads each function's own capability closure,
    which charges a call of a gated builtin's entry point as it charges the
-   builtin (ocap phase 4, Task 8; other stdlib wrappers are still not
-   followed: specs/todos/2026-11-12-march-caps-misses-stdlib-mediated-caps.md).
+   builtin (ocap phase 4, Task 8).  Other stdlib wrappers, such as
+   `Socket.connect`, are followed too since 2026-12-14: see
+   [test_stdlib_wrapper_caps_counted] below.
    It used `tcp_connect` until ocap phase 2 Task 10 made the raw socket
    builtins stdlib-only, then `file_read` until phase 4 did the same for the
    raw capability operations. *)
@@ -108,6 +109,45 @@ let test_package_union_includes_sibling_caps () =
       Alcotest.(check bool) "entry's IO.Console is in the package set" true
         (contains out "IO.Console"))
 
+(* A call of an ordinary stdlib wrapper (not a gated entry point) still
+   reaches its capability: `Socket.connect` is how a package opens a socket.
+   `march caps` used to read only each function's own body builtins and
+   reported nothing here, under-reporting the record `forge audit` reads.
+   A package that calls only pure stdlib functions must still report none. *)
+let socket_helper_src =
+  {|
+mod PkgSock do
+  needs IO.NetConnect
+  fn probe(host : String) : Bool do
+    match Socket.connect(host, 80) do
+      Ok(_)  -> true
+      Err(_) -> false
+    end
+  end
+end
+|}
+
+let pure_src =
+  {|
+mod PkgPure do
+  fn inc_all(xs : List(Int)) : List(Int) do List.map(xs, fn x -> x + 1) end
+  fn fields(s : String) : List(String) do String.split(s, ",") end
+end
+|}
+
+let test_stdlib_wrapper_caps_counted () =
+  with_pkg [ ("pkg_sock.march", socket_helper_src) ] (fun dir paths ->
+      let rc, out, err = run_caps dir paths in
+      if rc <> 0 then Alcotest.failf "march caps failed (rc=%d):\n%s" rc err;
+      Alcotest.(check bool)
+        (Printf.sprintf "Socket.connect charges IO.NetConnect (got %s)" (String.trim out))
+        true (contains out "IO.NetConnect"));
+  with_pkg [ ("pkg_pure.march", pure_src) ] (fun dir paths ->
+      let rc, out, err = run_caps dir paths in
+      if rc <> 0 then Alcotest.failf "march caps failed (rc=%d):\n%s" rc err;
+      Alcotest.(check string) "a pure package reports no caps"
+        {|{"caps":[]}|} (String.trim out))
+
 let broken_src =
   {|
 mod PkgBroken do
@@ -135,6 +175,8 @@ let tests =
       test_package_union_includes_sibling_caps;
     Alcotest.test_case "unanalyzable package fails loudly" `Slow
       test_unanalyzable_package_fails_loudly;
+    Alcotest.test_case "stdlib wrapper caps are counted" `Slow
+      test_stdlib_wrapper_caps_counted;
   ]
 
 (* ── bare-constructor ambiguity within a package ───────────────────────

@@ -87,6 +87,15 @@ test "bar chart contains rects" do
   assert count_occurrences(svg, "<rect") >= 3
 end
 
+-- The label strings used to be ignored: the x axis showed 0, 1, 2.
+test "bar chart draws its category labels on the x axis" do
+  let svg = Plot.quick_bar(["apples", "pears", "a<b"], [3.0, 5.0, 1.0])
+  assert string_contains(svg, ">apples</text>")
+  assert string_contains(svg, ">pears</text>")
+  assert string_contains(svg, ">a&lt;b</text>")
+  assert not(string_contains(Plot.quick_line([0.0, 1.0], [2.0, 3.0]), "apples"))
+end
+
 -- ---- Legend ----
 
 test "with_legend shows series labels" do

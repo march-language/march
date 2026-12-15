@@ -17,3 +17,14 @@ check in `parse_block_seq`. Each needs to read a quoted key and then require `:`
 Found while fixing the Yaml serializer todos (`specs/progress/2026-11-11-yaml-*.md`); the
 round-trip test in `test/stdlib/test_serializer_escaping.march` leaves quoted keys out until this
 is fixed.
+
+
+## Fixed (2026-12-14)
+
+`stdlib/yaml.march`: `quoted_key_colon_at` checks for a quoted scalar on one line followed by `:`
+and whitespace. `peek_key_colon` uses it when the line starts with a quote, so `parse_block` (its
+`34`/`39` arms) and the inline-item check in `parse_block_seq` open a mapping. The new
+`read_block_key` reads the key with `scan_dq_body` / `scan_sq_body` in `parse_block_map`. A quoted
+empty key (`"": 1`) is kept, not skipped. A quoted scalar with no colon after it is still a
+scalar. Tests in `test/stdlib/test_serializer_escaping.march`: "keys that need quotes round trip"
+(fails on the old code) and "hand-written quoted keys".

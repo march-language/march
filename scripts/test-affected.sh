@@ -27,6 +27,11 @@ expect() {
 
 # Narrow plans.
 expect checks "scripts/test-ci-evidence.sh" -- scripts/ci-evidence.sh
+expect dune "@test/runtest-hcr-runtime" -- runtime/march_dispatch.c
+expect suites "codegen" -- runtime/march_dispatch.c
+expect suites "!ALL" -- test/test_dispatch.c test/test_hcr_migrate_order.c test/test_reload_activate4.c
+expect dune "@test/runtest-hcr-runtime" -- test/test_reload_activate4.c
+expect dune "@forge/test/runtest" -- test/hcr_stub_so.c
 expect checks "scripts/test-two-node.sh" -- scripts/two-node.sh
 expect checks "scripts/test-two-node.sh" -- scripts/test-two-node.sh
 expect checks "scripts/test-release-gate.sh" -- scripts/release-gate.sh

@@ -353,6 +353,21 @@ describe "Http URL parsing" do
     Ok(_)  -> assert false
     end
   end
+
+  -- Only `:-1` (the internal "not a number" marker) used to be refused;
+  -- `:-5` came back as a request with port -5.
+  test "every negative port is InvalidPort" do
+    fn bad_port(u : String) : String do
+      match Http.parse_url(u) do
+      Err(InvalidPort(p)) -> p
+      Err(_) -> "other error"
+      Ok(_) -> "accepted"
+      end
+    end
+    assert (bad_port("http://h:-1/") == "h:-1")
+    assert (bad_port("http://h:-5/") == "h:-5")
+    assert (bad_port("http://h:abc/") == "h:abc")
+  end
 end
 
 describe "Http convenience constructors" do

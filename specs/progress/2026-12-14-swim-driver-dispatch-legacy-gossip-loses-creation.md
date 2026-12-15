@@ -34,3 +34,16 @@ Source: `dispatch`, `dispatch_with_load`, `msg_to_event`, stdlib/swim_driver.mar
 Related: specs/todos/2026-09-18-cluster-node-service-follow-ups.md notes that `SwimDriver.dispatch` / `dispatch_all` still write a peer's fd directly and that only legacy fixtures use them. Retiring `dispatch` closes this too.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+
+## Fixed (2026-12-14)
+
+`dispatch` in `stdlib/swim_driver.march` is now a thin loop over `action_frames(action, my_id,
+peer ids)`, so the direct-fd path and the node service send identical frames.
+`dispatch_with_load` sends the full MEMBER_GOSSIP frame first and the tag-3 load frame after
+it. The load frame's member part is at creation 0 and ranks below the full one, so it changes
+nothing. `dispatch` writes to a peer's raw fd, which user code cannot forge (see
+`forged_peer_src` in `test/test_stdlib_only.ml`), so it is not driven end to end. The new test,
+"a gossiped Suspect about a restarted node wins at the receiver" in
+`test/stdlib/test_swim_driver.march`, checks that the frame `dispatch` now sends moves the
+receiver's view to Suspect at creation 5.

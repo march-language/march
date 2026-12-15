@@ -33,7 +33,11 @@ mod Plot do
     xs    : List(Float),
     ys    : List(Float),
     label : Option(String),
-    style : Style
+    style : Style,
+    -- Category names for the x positions 0, 1, 2, ... (bar_series); Nil
+    -- for a numeric x axis. When a plot has a series with categories, the
+    -- x axis is labelled with them instead of numbers.
+    categories : List(String)
   }
 
   type Axis = {
@@ -157,7 +161,8 @@ mod Plot do
       xs: xs,
       ys: ys,
       label: None,
-      style: default_style(0)
+      style: default_style(0),
+      categories: Nil
     }
   end
 
@@ -176,15 +181,16 @@ mod Plot do
       xs: xs,
       ys: ys,
       label: None,
-      style: default_style(0)
+      style: default_style(0),
+      categories: Nil
     }
   end
 
   doc """
   A bar series with one bar per value, placed at x = 0.0, 1.0, 2.0, ...
   (one position per element of `labels`). Bars rise from y = 0 (negative
-  values hang below it). Note: only the number of `labels` is used; the
-  label strings themselves are not rendered on the axis.
+  values hang below it). The labels are drawn under the bars, in place of
+  numeric x ticks.
 
   ## Examples
 
@@ -206,7 +212,8 @@ mod Plot do
       xs: make_indices(n - 1, Nil),
       ys: values,
       label: None,
-      style: default_style(0)
+      style: default_style(0),
+      categories: labels
     }
   end
 
@@ -245,10 +252,10 @@ mod Plot do
     let hi_opt = list_last_val(sorted)
     match lo_opt do
     None ->
-      { kind: Bar, xs: Nil, ys: Nil, label: None, style: default_style(0) }
+      { kind: Bar, xs: Nil, ys: Nil, label: None, style: default_style(0), categories: Nil }
     Some(lo_v) -> match hi_opt do
       None ->
-        { kind: Bar, xs: Nil, ys: Nil, label: None, style: default_style(0) }
+        { kind: Bar, xs: Nil, ys: Nil, label: None, style: default_style(0), categories: Nil }
       Some(hi_v) -> do
       let range = hi_v -. lo_v
       let bin_w = if range == 0.0 do 1.0 else range /. int_to_float(bins) end
@@ -285,7 +292,8 @@ mod Plot do
         xs: make_xs(bins - 1, Nil),
         ys: List.map(counts, fn c -> int_to_float(c)),
         label: None,
-        style: default_style(0)
+        style: default_style(0),
+        categories: Nil
       }
     end
     end
@@ -711,7 +719,7 @@ mod Plot do
 
   -- ---- Axis rendering ----
 
-  pfn render_x_axis(ticks : List(Float), sx : Float -> Float,
+  pfn render_x_axis(ticks : List(Float), tick_text : Float -> String, sx : Float -> Float,
                    y_bot : Float, lbl : Option(String), fs : Float) : List(String) do
     let first_x = Option.unwrap_or(List.head_opt(ticks), 0.0)
     let last_x  = Option.unwrap_or(list_last_f(ticks), 1.0)
@@ -719,7 +727,7 @@ mod Plot do
     let tick_parts = List.map(ticks, fn v -> do
       let px = sx(v)
       svg_line_el(px, y_bot, px, y_bot +. 5.0, "#333333", 1.5) ++
-      "\n" ++ svg_text_el(px, y_bot +. fs +. 5.0, fmt_float(v), fs *. 0.85, "middle")
+      "\n" ++ svg_text_el(px, y_bot +. fs +. 5.0, tick_text(v), fs *. 0.85, "middle")
       end)
     let lbl_parts = match lbl do
       None -> Nil
@@ -873,7 +881,20 @@ mod Plot do
     let sy = make_scale(y_lo, y_hi, py_hi, py_lo)
 
     -- ticks
-    let x_ticks = gen_ticks(x_lo, x_hi, p.x_axis.tick_count)
+    -- A plot with category names (a bar series) gets one x tick per
+    -- category, labelled with its name, instead of numeric ticks.
+    let cats = match List.find(p.series, fn s -> not(List.is_empty(s.categories))) do
+      Some(s) -> s.categories
+      None -> Nil
+      end
+    let x_ticks = match cats do
+      Nil -> gen_ticks(x_lo, x_hi, p.x_axis.tick_count)
+      _ -> List.map(List.range(0, List.length(cats)), fn i -> int_to_float(i))
+      end
+    let tick_text = fn v -> match cats do
+      Nil -> fmt_float(v)
+      _ -> Option.unwrap_or(List.nth_opt(cats, float_to_int(v)), fmt_float(v))
+      end
     let y_ticks = gen_ticks(y_lo, y_hi, p.y_axis.tick_count)
 
     -- background + border
@@ -885,7 +906,7 @@ mod Plot do
       else Nil end
 
     -- axes
-    let x_axis = render_x_axis(x_ticks, sx, py_hi, p.x_axis.label, fs)
+    let x_axis = render_x_axis(x_ticks, tick_text, sx, py_hi, p.x_axis.label, fs)
     let y_axis = render_y_axis(y_ticks, sy, px_lo, p.y_axis.label, fs,
                                (py_lo +. py_hi) /. 2.0)
 
@@ -963,7 +984,7 @@ mod Plot do
 
   doc """
   Shortcut: the SVG of a default plot with one bar series (see
-  `bar_series`; the labels are not drawn).
+  `bar_series`; the labels are drawn under the bars).
 
   ## Examples
 

@@ -83,9 +83,9 @@ mod PubSub do
   doc """
   Subscribe `pid` to `topic`.  Returns the updated state. The pid is
   prepended, so `get_subscribers` lists the newest subscriber first.
-  Subscribing a pid that is already subscribed adds a DUPLICATE entry:
-  nothing deduplicates at send time, so `broadcast_to` then delivers to it
-  twice, and it takes two `unsubscribe_state` calls to remove.
+  Subscribing a pid that is already subscribed to `topic` changes nothing,
+  so a rejoin after a reconnect still gets each broadcast once and one
+  `unsubscribe_state` removes it.
 
       let s = PubSub.subscribe_state(PubSub.new_state(), "room:lobby", 7)
       PubSub.get_subscribers(s, "room:lobby")   -- [7]
@@ -98,8 +98,10 @@ mod PubSub do
           Some(lst) -> lst
           None      -> Nil
         end
-        let updated = Cons(pid, current)
-        PubSubState(Map.insert(m, topic, updated, str_cmp))
+        -- Already subscribed: keep one entry. A second entry used to make
+        -- broadcast_to deliver twice and need two unsubscribes.
+        if List.member(current, pid) do ps
+        else PubSubState(Map.insert(m, topic, Cons(pid, current), str_cmp)) end
       end
     end
   end
@@ -137,7 +139,7 @@ mod PubSub do
   end
 
   doc """
-  The subscriber pids for `topic`, newest first (duplicates included).
+  The subscriber pids for `topic`, newest first. Each pid appears once.
   Empty list if none. Topics are matched exactly; patterns are not expanded.
 
   ## Examples
@@ -171,8 +173,7 @@ mod PubSub do
   end
 
   doc """
-  Number of subscription entries for `topic` (a pid subscribed twice counts
-  twice). O(n).
+  Number of pids subscribed to `topic`. O(n).
 
   ## Examples
 
