@@ -7688,6 +7688,10 @@ let compile filename =
        check_module_full call made at the top of this function, just re-run to
        produce the type_map that lowering needs. *)
     let runtime_so = ensure_runtime_so () in
+    (* Build the --ffi-c / --ffi-link shim .so, as the interpreter and the
+       REPL do: without it ffi_shim_so stayed None (only an explicit --ffi-so
+       set it) and a program's extern symbols were never loaded. *)
+    setup_interpreter_ffi ();
     let jit_ctx = March_jit.Repl_jit.create ~runtime_so
       ~extra_libs:(Option.to_list !March_eval.Eval.ffi_shim_so) () in
     (try

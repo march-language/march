@@ -46,6 +46,54 @@ mod Math do
     6.28318530717958647692
   end
 
+  -- ---- IEEE 754 special values ----
+
+  doc """
+  Positive infinity.  Float division by zero is a run-time error in March,
+  not a way to make an infinity (`1.0 / 0.0` stops the program), so use this
+  instead.
+
+  ## Examples
+
+      march> Math.infinity() > 1.7976931348623157e308
+      true
+      march> float_is_infinite(Math.infinity())
+      true
+  """
+  fn infinity() : Float do
+    float_infinity()
+  end
+
+  doc """
+  Negative infinity.
+
+  ## Examples
+
+      march> Math.neg_infinity() < -1.7976931348623157e308
+      true
+      march> Math.neg_infinity() == -1.0 *. Math.infinity()
+      true
+  """
+  fn neg_infinity() : Float do
+    float_neg_infinity()
+  end
+
+  doc """
+  A quiet NaN ("not a number").  `0.0 / 0.0` is a run-time error in March,
+  so use this instead.  NaN is not equal to anything, itself included: test
+  for it with `float_is_nan`, never with `==`.
+
+  ## Examples
+
+      march> float_is_nan(Math.nan())
+      true
+      march> Math.nan() == Math.nan()
+      false
+  """
+  fn nan() : Float do
+    float_nan()
+  end
+
   -- ---- Basic ----
 
   doc """
