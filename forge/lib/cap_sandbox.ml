@@ -315,16 +315,26 @@ let bwrap_args ?(binary = "") ?(scopes = []) ~caps () =
   let bind flag s =
     add (Printf.sprintf "%s %s %s" flag (Filename.quote s) (Filename.quote s))
   in
-  if !bind_reads then
-    Option.iter (List.iter (bind "--ro-bind-try")) read_scopes;
-  Option.iter (List.iter (bind "--bind-try")) write_scopes;
-  (* Even a broad filesystem grant must not reveal the GPU device nodes.
-     Apply the /dev mount after path grants so those grants cannot add them
-     back. GPU clients running in the restricted namespace need /dev/dri. *)
-  if not (reads && writes && write_scopes = None && gpu) then begin
+  let bind_scopes include_scope =
+    let bind_matching flag =
+      Option.iter (List.iter (fun s -> if include_scope s then bind flag s))
+    in
+    if !bind_reads then bind_matching "--ro-bind-try" read_scopes;
+    bind_matching "--bind-try" write_scopes
+  in
+  let replace_dev = not (reads && writes && write_scopes = None && gpu) in
+  let intersects_gpu s =
+    s = "/" || s = "/dev" || s = "/dev/dri" || String.starts_with ~prefix:"/dev/dri/" s
+  in
+  if replace_dev then begin
+    (* Mask scopes that would bring in GPU device nodes, then restore them
+       only for a GPU grant. Bind disjoint scopes afterwards so an explicit
+       grant such as /dev/shm/app survives the /dev mount. *)
+    bind_scopes intersects_gpu;
     add "--dev /dev";
     if gpu then add "--dev-bind-try /dev/dri /dev/dri"
   end;
+  bind_scopes (fun s -> not replace_dev || not (intersects_gpu s));
   (* Bind the target AFTER any tmpfs.  A tmpfs mounted over /tmp masks
      everything beneath it — including the binary itself when it lives
      there — so binding earlier makes the program unlaunchable

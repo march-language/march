@@ -329,6 +329,34 @@ let test_bwrap_read_scope () =
   Alcotest.(check bool) "FileSystem scope: root not bound" false
     (List.mem "--ro-bind / /" fs || List.mem "--dev-bind / /" fs)
 
+let test_bwrap_device_scopes () =
+  let shared = "/dev/shm/march-scope-test" in
+  let scopes =
+    List.map (fun path -> "IO.FileSystem", Some path)
+      [ "/dev"; "/dev/dri/renderD128"; shared ]
+  in
+  let bind flag path =
+    let path = Filename.quote (Cap_sandbox.resolve_scope path) in
+    Printf.sprintf "%s %s %s" flag path path
+  in
+  let check has_gpu =
+    let caps = if has_gpu then [ "IO.FileSystem"; "IO.Gpu" ] else [ "IO.FileSystem" ] in
+    let flags = Cap_sandbox.bwrap_args ~scopes ~caps () in
+    let dev = idx flags "--dev /dev" in
+    let gpu = idx flags "--dev-bind-try /dev/dri /dev/dri" in
+    List.iter (fun path ->
+      let ro = idx flags (bind "--ro-bind-try" path) and rw = idx flags (bind "--bind-try" path) in
+      Alcotest.(check bool) "GPU paths are masked by the /dev mount" true
+        (ro >= 0 && ro < rw && rw < dev))
+      [ "/dev"; "/dev/dri/renderD128" ];
+    let ro = idx flags (bind "--ro-bind-try" shared) and rw = idx flags (bind "--bind-try" shared) in
+    Alcotest.(check bool) "shared memory scope survives as writable" true (dev < ro && ro < rw);
+    Alcotest.(check bool) "DRI restored only with GPU authority" true
+      (if has_gpu then dev < gpu && gpu < ro else gpu < 0)
+  in
+  check false;
+  check true
+
 let test_scopes_never_widen () =
   (* A scope narrows a HELD class only: a withheld class stays withheld, and
      an unscoped grant (or no manifest at all) keeps the old flags exactly. *)
@@ -558,6 +586,7 @@ let tests =
     Alcotest.test_case "binary bound after tmpfs" `Quick test_binary_bound_after_tmpfs;
     Alcotest.test_case "bwrap write scope" `Quick test_bwrap_write_scope;
     Alcotest.test_case "bwrap read scope" `Quick test_bwrap_read_scope;
+    Alcotest.test_case "bwrap preserves non-GPU device scopes" `Quick test_bwrap_device_scopes;
     Alcotest.test_case "scopes never widen" `Quick test_scopes_never_widen;
     Alcotest.test_case "SBPL write scope" `Quick test_sbpl_write_scope;
     Alcotest.test_case "resolve_scope follows symlinks" `Quick
