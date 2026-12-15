@@ -14810,10 +14810,12 @@ let last_with_env_final : env ref = ref (make_env (Err.create ()) (Hashtbl.creat
 
 let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, ty) Hashtbl.t =
   record_names_load env.record_names_snapshot;   (* per-check, see [record_names_dump] *)
-  (* The REPL-JIT path does not go through [check_module_core], so reset the
-     same per-check tables here: answers from an earlier fragment describe
-     call sites that are no longer in scope. *)
-  March_ast.Json_dispatch.reset ();
+  (* The REPL-JIT path does not go through [check_module_core]: reset the
+     callee -> call span map behind the [stdlib_internal] fix here too, so a
+     span from an earlier fragment cannot feed this one's replacement.
+     [Json_dispatch] is deliberately NOT reset: it is read at run time
+     (eval's `from_json` dispatch), and a function an earlier fragment
+     defined can still run now. *)
   Hashtbl.reset stdlib_only_call_spans;
   let errors = env.errors in
   let type_map = env.type_map in

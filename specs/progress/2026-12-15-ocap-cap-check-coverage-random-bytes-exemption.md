@@ -28,5 +28,6 @@ the REPL-JIT path resets the span table.
   for each name (`println` resolves to the Prelude fn; the raw `random_bytes` is stdlib-only,
   and inside `crypto.march` the bare name is Crypto's own fn).
 - `lib/typecheck/typecheck.ml`: `check_module_with_env` (the REPL-JIT path) now resets
-  `Json_dispatch` and `stdlib_only_call_spans` at the start of each check, as
-  `check_module_core` does.
+  `stdlib_only_call_spans` at the start of each check, as `check_module_core` does.
+  `Json_dispatch` is left alone on this path: the interpreter reads it at run time, and a
+  function an earlier fragment defined can still run in a later one.
