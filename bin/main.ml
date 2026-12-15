@@ -4239,7 +4239,12 @@ let compile filename =
           @ (match !protocol_baseline_tag with Some t -> ["pbase:" ^ t] | None -> [])
           @ Schema_migration.baseline_cas_tag ()
           @ List.map (fun (p, l) -> "pexpand:" ^ p ^ ":" ^ l)
-              (List.sort compare !March_desugar.Desugar_endpoints.expand_labels) in
+              (List.sort compare !March_desugar.Desugar_endpoints.expand_labels)
+          (* --disable-pass: a pass can decide a --check verdict (a capability
+             ceiling, a no_alloc contract), so a clean run with every pass on
+             must not answer a run with one off.  The compile key folds the
+             same tag in [codegen_cas_tags]. *)
+          @ (match March_tir.Pass_switch.cas_tag () with Some t -> [t] | None -> []) in
         let ch = March_cas.Cas.compilation_hash src_hash ~target:"check" ~flags in
         (match March_cas.Cas.lookup_artifact store ch with
          | Some _ -> exit 0
@@ -5017,43 +5022,6 @@ let compile filename =
         | March_driver.Cap_static.Diag d -> Some d
         | March_driver.Cap_static.Bare _ -> None) (Lazy.force cap_findings) in
   let cap_rejected () = cap_findings_rejected (Lazy.force cap_findings) in
-  if !check_json then begin
-    (* The TIR-side capability checks too, on a front-end-clean program, so
-       `forge fix` and the editor see what --check rejects.  A finding with
-       no span has no JSON form: it goes to stderr as --check prints it. *)
-    let cap =
-      if has_user_errors || has_resolve_errors || has_desugar_errors then []
-      else begin
-        List.iter (function
-            | March_driver.Cap_static.Bare text -> prerr_string text
-            | March_driver.Cap_static.Diag _ -> ()) (Lazy.force cap_findings);
-        cap_diags ()
-      end in
-    (* The resolver's errors (an unresolved import, a dependency-grants
-       module conflict) were printed to stderr above; tooling sees them too. *)
-    let resolve_diags = List.map March_resolver.Resolver.diagnostic_of_error resolve_errors in
-    let all = resolve_diags @ diags @ cap in
-    let shown = match !check_json_files with
-      | [] -> Fix_verify.verify ~file:filename ~src ~verifiable:is_user_file all
-      | files -> Fix_verify.verify_files ~entry:filename ~files ~verifiable:is_user_file all in
-    List.iter (fun (d : March_errors.Errors.diagnostic) ->
-      if is_user_file d then
-        print_string (March_errors.Errors.render_diagnostic_json d ^ "\n")
-    ) shown;
-    (* A listed file this program did not load (not under the entry's
-       directory or MARCH_LIB_PATH) gets the single-file run it would have
-       had on its own. *)
-    (match !check_json_files with
-     | [] -> ()
-     | files ->
-       let loaded = List.map Fix_verify.realpath (filename :: user_files) in
-       List.iter (fun f ->
-           if not (List.mem (Fix_verify.realpath f) loaded) then
-             List.iter (fun l -> print_string (l ^ "\n"))
-               (Fix_verify.single_file_lines ~files f))
-         files);
-    exit 0
-  end;
   let frontend_rejected =
     has_user_errors || has_resolve_errors
     || has_desugar_errors
@@ -5077,6 +5045,46 @@ let compile filename =
     List.exists (fun (d : March_errors.Errors.diagnostic) ->
         d.severity = March_errors.Errors.Error) (Lazy.force contract_diags)
   in
+  if !check_json then begin
+    (* The TIR-side capability checks and the allocation contracts too, on
+       a front-end-clean program, so `forge fix` and the editor see what
+       --check rejects.  The contracts used to be left out: this exit came
+       before [contract_diags] was ever forced.  A capability finding with
+       no span has no JSON form: it goes to stderr as --check prints it. *)
+    let cap =
+      if has_user_errors || has_resolve_errors || has_desugar_errors then []
+      else begin
+        List.iter (function
+            | March_driver.Cap_static.Bare text -> prerr_string text
+            | March_driver.Cap_static.Diag _ -> ()) (Lazy.force cap_findings);
+        cap_diags ()
+      end in
+    (* The resolver's errors (an unresolved import, a dependency-grants
+       module conflict) were printed to stderr above; tooling sees them too. *)
+    let resolve_diags = List.map March_resolver.Resolver.diagnostic_of_error resolve_errors in
+    let contract = if frontend_rejected then [] else Lazy.force contract_diags in
+    let all = resolve_diags @ diags @ contract @ cap in
+    let shown = match !check_json_files with
+      | [] -> Fix_verify.verify ~file:filename ~src ~verifiable:is_user_file all
+      | files -> Fix_verify.verify_files ~entry:filename ~files ~verifiable:is_user_file all in
+    List.iter (fun (d : March_errors.Errors.diagnostic) ->
+      if is_user_file d then
+        print_string (March_errors.Errors.render_diagnostic_json d ^ "\n")
+    ) shown;
+    (* A listed file this program did not load (not under the entry's
+       directory or MARCH_LIB_PATH) gets the single-file run it would have
+       had on its own. *)
+    (match !check_json_files with
+     | [] -> ()
+     | files ->
+       let loaded = List.map Fix_verify.realpath (filename :: user_files) in
+       List.iter (fun f ->
+           if not (List.mem (Fix_verify.realpath f) loaded) then
+             List.iter (fun l -> print_string (l ^ "\n"))
+               (Fix_verify.single_file_lines ~files f))
+         files);
+    exit 0
+  end;
   (* --topology, after typechecking: each pool's derived caps and initiated
      roles (D22), and a written `caps` enforced against what the pool's hook
      and roles reach. Skipped when the program did not typecheck: the rows
@@ -7680,6 +7688,10 @@ let compile filename =
        check_module_full call made at the top of this function, just re-run to
        produce the type_map that lowering needs. *)
     let runtime_so = ensure_runtime_so () in
+    (* Build the --ffi-c / --ffi-link shim .so, as the interpreter and the
+       REPL do: without it ffi_shim_so stayed None (only an explicit --ffi-so
+       set it) and a program's extern symbols were never loaded. *)
+    setup_interpreter_ffi ();
     let jit_ctx = March_jit.Repl_jit.create ~runtime_so
       ~extra_libs:(Option.to_list !March_eval.Eval.ffi_shim_so) () in
     (try
@@ -8270,9 +8282,15 @@ let run_check_cmd ?(emit_caps = false) files =
         | None -> Hashtbl.mem own_mods qname
         | Some i -> Hashtbl.mem own_mods (String.sub qname 0 i)
       in
+      (* A function's own builtins, plus what it reaches through the stdlib
+         functions it calls (`Socket.connect`, `File.read`): a package
+         reaches the network through the stdlib wrapper just as surely as
+         through the builtin, and this record feeds `forge audit`, where
+         under-reporting is the dangerous direction. *)
+      let mediated = March_typecheck.Typecheck.fn_stdlib_mediated_caps env in
       let caps =
         List.concat_map
-          (fun (qname, cs) -> if belongs qname then cs else [])
+          (fun (qname, cs) -> if belongs qname then cs @ mediated qname else [])
           (March_typecheck.Typecheck.fn_own_capability_closures env)
         |> List.sort_uniq String.compare
         |> March_caps.Cap_lattice.normalize

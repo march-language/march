@@ -2838,6 +2838,61 @@ negative zero, which is just as bad a divisor as a positive one. Under `fp.eq`,
 `-0.0 == 0.0` is true (so a negative-zero argument **is** reported) and `NaN`
 equals no value, itself included.
 
+### NaN, infinities and finite values: `is_nan`, `is_infinite`, `is_finite`
+
+Three predicate words test a Float's IEEE class, the way `len` measures a list:
+
+| Word | Holds when |
+|---|---|
+| `is_nan(x)` | `x` is NaN |
+| `is_infinite(x)` | `x` is `+inf` or `-inf` |
+| `is_finite(x)` | `x` is neither NaN nor an infinity |
+
+```march
+fn need_num(x : {Float | !is_nan(_)}) : Float do x end
+fn need_fin(x : {Float | is_finite(_)}) : Float do x end
+
+fn ok(y : {Float | _ >= 0.0 && _ <= 10.0}) : Float do need_fin(y) end   -- proved: a bounded value is finite
+```
+
+The program builtins `float_is_nan(x)` and `float_is_infinite(x)` mean the same thing in a
+predicate and in a function body, so a function that guards on them reflects (see
+[Float operations in a function body](#float-operations-in-a-function-body)).
+
+Most laws about Floats need one of these as a hypothesis. `min(a, b) <= a` is false when `a`
+is NaN, because every comparison with NaN is false; with `a : {Float | !is_nan(_)}` it holds.
+The standard library states its own this way: `Math.min_float`, `Math.max_float` and
+`Math.clamp_float` carry return types that hold unless an argument is NaN, and `Math` has
+proved lemmas such as `abs_nonneg` (`is_nan(x) || abs(x) >= 0.0`) and `sqrt_neg_nan`.
+
+### Float operations in a function body
+
+A reflected function's Float operations mean exactly what the running program computes:
+`+.`, `-.`, `*.` and `/.` are IEEE-754 binary64 with round-to-nearest-even, unary minus is
+negation, and `<`, `<=`, `>`, `>=` are IEEE comparisons, false whenever either side is NaN.
+The compiled code, the interpreter and the JavaScript target all compute these the same way,
+and the compiler emits no fast-math flags on them, so a proof about the definition is a proof
+about the program. So a lemma can prove facts that depend on a Float operation's value:
+
+```march
+fn min_f(a : Float, b : Float) : Float do if a < b do a else b end end
+fn twice(f : Float) : Float do f +. f end
+
+@[lemma]
+fn min_le(a : {Float | !is_nan(_)}, b : {Float | !is_nan(_)})
+  : {Unit | min_f(a, b) <= a && min_f(a, b) <= b} do () end        -- proved
+
+@[lemma]
+fn twice_small(f : {Float | _ >= 0.0 && _ <= 0.25}) : {Unit | twice(f) <= 0.5} do () end   -- proved
+```
+
+Before 2026-11-15 these operations were opaque symbols, and neither lemma could be proved.
+`==` and `!=` between Floats in a function body are still the opaque program equality, so a
+theorem that turns on whether two computed Floats are equal does not prove; compare with
+`<=` both ways instead. A query that expands Float operations is bit-precise and costs the
+solver more than integer reasoning does, so it gets the main resource limit, not the smaller
+one other function-body expansions get.
+
 ### What Float refinements do *not* do
 
 - **Arithmetic in a predicate is skipped, not guessed.** `{Float | _ +. 1.0 >
@@ -2850,9 +2905,9 @@ equals no value, itself included.
   lemmas carry it through (`unf(mkf(x)) == x`), but a record literal holding a
   float is not built in a call-site query: the field stays an unknown value
   there, so only the record's other fields are checked.
-- **No special values.** There is no `is_nan` or `is_finite` vocabulary, so a
-  predicate cannot mention them. NaN is nevertheless modelled correctly inside
-  the solver, which is what keeps the encoding from reporting correct code.
+- **NaN is reported only when it is certain.** A theorem false only at NaN (`abs(x) >= 0.0`
+  for an unrestricted `x`) is reported not proved rather than false: the checker reports a
+  violation only for a counterexample it can confirm. Add `!is_nan(_)` to the parameter.
 - **A literal with no exact plain-decimal form is skipped.** SMT-LIB decimals
   admit neither exponent notation nor infinities, so a magnitude that cannot be
   written out exactly is not reflected at all.
@@ -3516,7 +3571,7 @@ function's own element return (the same induction rule as
 [Tier 2](#limitations)). Together these prove a hand-written refined `map`:
 
 ```march
-fn map_pos(xs : List(Int), g : (Int) -> {Int | _ > 0}) : List({Int | _ > 0}) do
+fn map_pos(xs : List(Int), g : (Int) -> {Int | _ > 0} needs c) : List({Int | _ > 0}) needs c do
   match xs do
     Nil -> Nil
     Cons(h, t) -> Cons(g(h), map_pos(t, g))   -- proved
@@ -3555,7 +3610,7 @@ records no obligation.
 says so:
 
 ```march
-fn filter(xs : List(a), pred : a -> Bool[p]) : {List(a[p]) | subset(elts(_), elts(xs))}
+fn filter(xs : List(a), pred : a -> Bool[p] needs c) : {List(a[p]) | subset(elts(_), elts(xs))} needs c
 ```
 
 `p` is an *abstract refinement*. The signature uses it twice:
@@ -3628,7 +3683,7 @@ fact is proved, not assumed.
 ending in `Bool[p]`, and put `a[p]` in an element slot of the return:
 
 ```march
-fn keep_if(xs : List(a), pred : a -> Bool[p]) : List(a[p]) do … end
+fn keep_if(xs : List(a), pred : a -> Bool[p] needs c) : List(a[p]) needs c do … end
 ```
 
 The body must prove that return like any other element contract. A body that
@@ -3643,7 +3698,7 @@ obligation.
 checked as if the parameter's elements carried the passed predicate:
 
 ```march
-fn need(xs : List(a[p]), keep : a -> Bool[p]) : Int do … end
+fn need(xs : List(a[p]), keep : a -> Bool[p] needs c) : Int needs c do … end
 
 need(pos, fn y -> y > 0)      -- proved, when pos : List({Int | _ > 0})
 need([1, 2], fn y -> y > 0)   -- proved
@@ -3668,7 +3723,7 @@ At a call, the checker reads the slot with `p` replaced by the passed
 predicate:
 
 ```march
-fn rej(xs : List(a), pred : a -> Bool[p]) : List({a | !p(_)}) do
+fn rej(xs : List(a), pred : a -> Bool[p] needs c) : List({a | !p(_)}) needs c do
   match xs do
   Nil -> Nil
   Cons(h, t) -> if pred(h) do rej(t, pred) else Cons(h, rej(t, pred)) end
@@ -3855,7 +3910,7 @@ Each proves its own contract on the definition side. None is assumed.
 one element slot per component:
 
 ```march
-fn partition(xs : List(a), pred : a -> Bool[p]) : (List(a[p]), List({a | !p(_)}))
+fn partition(xs : List(a), pred : a -> Bool[p] needs c) : (List(a[p]), List({a | !p(_)})) needs c
 
 let (pos, neg) = List.partition(ys, fn y -> y > 0)
 sum_pos(pos)                                  -- proved: `y > 0`
@@ -3924,7 +3979,7 @@ shorthand marks every slot that `p` relates, in slot order:
 ```march
 type Assoc(k, v) = ANil | ACons(k, v, Assoc(k, v))
 
-fn filt(a : Assoc(k, v), keep : k -> v -> Bool[p]) : Assoc(k[p], v[p]) do
+fn filt(a : Assoc(k, v), keep : k -> v -> Bool[p] needs c) : Assoc(k[p], v[p]) needs c do
   match a do
     ANil -> ANil
     ACons(k, v, t) -> if keep(k, v) do ACons(k, v, filt(t, keep)) else filt(t, keep) end
@@ -3970,7 +4025,7 @@ the relation it produces with the demand. A demand about one slot is met by
 mod Filt do
   type Assoc(k, v) = ANil | ACons(k, v, Assoc(k, v))
 
-  fn filt(a : Assoc(k, v), keep : k -> v -> Bool[p]) : Assoc(k[p], v[p]) do
+  fn filt(a : Assoc(k, v), keep : k -> v -> Bool[p] needs c) : Assoc(k[p], v[p]) needs c do
     match a do
       ANil -> ANil
       ACons(k, v, t) -> if keep(k, v) do ACons(k, v, filt(t, keep)) else filt(t, keep) end
@@ -4057,7 +4112,7 @@ relation constant still binds it. Passing one that always returns `false` is a
 violation for any non-empty argument:
 
 ```march
-fn need(a : Assoc({x : k | true}, {y : v | p(x, y)}), keep : k -> v -> Bool[p]) : Int do … end
+fn need(a : Assoc({x : k | true}, {y : v | p(x, y)}), keep : k -> v -> Bool[p] needs c) : Int needs c do … end
 
 need(ACons(1, 2, ANil), fn (k, v) -> v > k)       -- proved
 need(ACons(1, 2, ANil), fn (_k, _v) -> false)     -- violation: the entry (1, 2)
@@ -4119,8 +4174,8 @@ on a key and a value together:
 
 ```march
 @[assume]
-fn filter(m : Map(k, v), pred : k -> v -> Bool[p], cmp : k -> k -> Bool)
-    : {Map(k[p], v[p]) | subset(keys(_), keys(m))} do … end
+fn filter(m : Map(k, v), pred : k -> v -> Bool[p] needs c, cmp : k -> k -> Bool needs c2)
+    : {Map(k[p], v[p]) | subset(keys(_), keys(m))} needs c, c2 do … end
 ```
 
 ```march
@@ -4170,7 +4225,7 @@ no key-set contract:
 
 ```march
 @[assume]
-fn filter(m : HashMap(k, v), pred : k -> v -> Bool[p]) : HashMap(k[p], v[p]) do … end
+fn filter(m : HashMap(k, v), pred : k -> v -> Bool[p] needs c) : HashMap(k[p], v[p]) needs c do … end
 ```
 
 Its property test is in `test/stdlib/test_hash_map.march`. `OrderedMap.filter`
@@ -4314,7 +4369,7 @@ A demand on the result of a fold is read as the invariant its accumulator
 keeps. Look at `List.fold_left`'s signature:
 
 ```march
-fn fold_left(xs : List(a), acc : b, f : b -> a -> b) : b
+fn fold_left(xs : List(a), acc : b, f : b -> a -> b needs c) : b needs c
 ```
 
 It is generic in `b`. So every `b` it returns is either the initial value or
@@ -4803,7 +4858,7 @@ mod UpDoc do
 
   fn f(n : {Int | is_prime(_)}) : Int do n end
 
-  fn main(_cap_console : Cap(IO.Console)) : () do
+  fn main() : () needs IO.Console do
     println(f(7))
   end
 end
@@ -5288,7 +5343,7 @@ note: did you mean `@[decreases]`?
 ```
 
 The function attributes are `@[abstraction]`, `@[assume]`, `@[decreases]`, `@[diverges]`,
-`@[measure]`, `@[no_alloc]`, `@[no_warn_recursion]`, `@[trusted]`,
+`@[measure]`, `@[no_alloc]`, `@[no_warn_race]`, `@[no_warn_recursion]`, `@[trusted]`,
 `@[trusted_linear]` and `@[vectorize]`.
 
 ### Functions meant to run for ever: `@[diverges]`
@@ -5299,12 +5354,12 @@ waits for the next frame, a ticker that runs until the program stops. Mark one
 
 ```march
 @[diverges]
-fn accept_loop(listen_fd : Int) : Int do
-  match tcp_accept(listen_fd) do
+fn accept_loop(listener : Listener) : Int do
+  match Socket.accept(listener) do
     Err(_) -> 0
-    Ok(fd) ->
-      handle(fd)
-      accept_loop(listen_fd)
+    Ok(conn) ->
+      handle(conn)
+      accept_loop(listener)
   end
 end
 ```
@@ -6529,7 +6584,7 @@ mod NonlinearDivisor do
     if d == 0 do 0 else 10 / d end
   end
 
-  fn main(_cap : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     println(int_to_string(scale(2) + guarded(5)))
   end
 end
@@ -6566,7 +6621,7 @@ mod ImplDiv do
     end
   end
 
-  fn main(_cap : Cap(IO.Console)) do
+  fn main() needs IO.Console do
     println(int_to_string(run(Box(2))))
   end
 end
@@ -6948,10 +7003,9 @@ edges:
   functions and lemmas carry it through; at a call site a record literal's
   float field is an unknown value, so the record's other fields are still
   checked but nothing is concluded about the float.
-- **There is no special-value vocabulary.** No `is_nan`, no `is_finite`. You
-  cannot write a predicate expressing "not NaN"; see
-  [Float Refinements](#float-refinements) for why NaN nevertheless never causes
-  a false report.
+- **Float special values have their own words.** `is_nan`, `is_infinite` and
+  `is_finite` (since 2026-11-15); see
+  [NaN, infinities and finite values](#nan-infinities-and-finite-values-is_nan-is_infinite-is_finite).
 - **An AXIOMATISED measure applied to the refined value itself is now
   enforced against the actual argument** (fixed 2026-07-29; this bullet
   previously documented the opposite as a limitation, and that limitation was a

@@ -896,7 +896,9 @@ end|} in
    stdlib owns. Each source below is one `mod`; they are parsed under their own
    file name and nested into one entry module, the way the driver nests the
    stdlib's modules beside the user's. *)
-let internal_message = "`Inner.raw` is internal to the standard library; use the handle API in `Inner`."
+(* With no hint the message points nowhere: it used to say "use the handle
+   API in `Inner`" for every module, wrong for the cluster plumbing. *)
+let internal_message = "`Inner.raw` is internal to the standard library."
 
 let inner_src = {|mod Inner do
   @[stdlib_internal]
@@ -926,6 +928,20 @@ let test_internal_fn_call_refused () =
   fn go() : Int do Inner.raw(3) end
 end|} in
   Alcotest.(check bool) "a user call is refused" true (has_error_with ctx internal_message)
+
+(* `@[stdlib_internal("...")]`: the string is the message's pointer. *)
+let test_internal_fn_hint_in_message () =
+  let hinted = {|mod Inner do
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
+  fn raw(fd : Int) : Int do fd end
+end|} in
+  let ctx = with_gate ~stdlib_files:[ "inner.march"; "other.march" ] (fun () ->
+      typecheck_files [ ("inner.march", hinted); ("app.march", {|mod App do
+  fn go() : Int do Inner.raw(3) end
+end|}) ]) in
+  Alcotest.(check bool) "the hint is the message's pointer" true
+    (has_error_with ctx
+       "`Inner.raw` is internal to the standard library; a program reaches the cluster through `ClusterNode`.")
 
 let test_internal_fn_value_refused () =
   let ctx = internal_ctx {|mod App do
@@ -982,7 +998,7 @@ let test_internal_use_names_refused () =
   fn go() : Int do raw(3) end
 end|} in
   Alcotest.(check bool) "explicit import is stdlib_internal" true
-    (has_error_with ctx "`Inner.raw` is internal to the standard library; use the handle API in `Inner`.")
+    (has_error_with ctx "`Inner.raw` is internal to the standard library.")
 
 let test_internal_use_except_refused () =
   let ctx = internal_ctx2 {|mod App do
@@ -1268,6 +1284,7 @@ let tests =
          test_raw_capability_builtins_gated;
        Alcotest.test_case "internal_fn_call_refused" `Quick test_internal_fn_call_refused;
        Alcotest.test_case "internal_fn_value_refused" `Quick test_internal_fn_value_refused;
+       Alcotest.test_case "internal_fn_hint_in_message" `Quick test_internal_fn_hint_in_message;
        Alcotest.test_case "internal_fn_stdlib_ok" `Quick test_internal_fn_stdlib_ok;
        Alcotest.test_case "internal_fn_user_shadow_ok" `Quick test_internal_fn_user_shadow_ok;
        Alcotest.test_case "internal_use_all_refused" `Quick test_internal_use_all_refused;
