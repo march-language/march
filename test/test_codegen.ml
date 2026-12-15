@@ -15391,19 +15391,14 @@ let test_payload_atom_compiled () =
                            the interpreter" opt)
           (payload_atom_expected ^ "\nEXIT:0") run_out)
     [0; 2];
-  (* --target js: the match half of the program (the JS case chain compared a
-     payload atom's object with `===` and matched nothing).  JS has no atom
-     `show` yet and compares payload atoms by identity
-     (specs/todos/2026-11-17-js-payload-atom-show-and-eq.md), so the
-     to_string lines are left out. *)
+  (* --target js: the whole program, matches, `show` and `==` (the JS case
+     chain once compared a payload atom's object with `===` and matched
+     nothing; JS then had no atom `show` and compared payload atoms by
+     identity: specs/progress/2026-12-15-js-payload-atom-show-and-eq.md). *)
   if Sys.command "command -v node >/dev/null 2>&1" <> 0 then
-    print_endline "  SKIP: node not on PATH (JS payload-atom match)"
+    print_endline "  SKIP: node not on PATH (JS payload atoms)"
   else begin
-    let keep l = not (ir_contains l "println(to_string(") in
-    let js_src = String.concat "\n" (List.filter keep (String.split_on_char '\n' payload_atom_src)) in
-    let js_expected =
-      String.concat "\n"
-        (List.filteri (fun i _ -> i < 11) (String.split_on_char '\n' payload_atom_expected)) in
+    let js_src = payload_atom_src and js_expected = payload_atom_expected in
     let (project_root, main_exe, src, tmp) =
       write_march_source ~name:"march_payload_atom_js" js_src in
     let mjs = Filename.concat tmp "payload_atom.mjs" in
@@ -15413,7 +15408,7 @@ let test_payload_atom_compiled () =
     if crc <> 0 then Alcotest.failf "payload atoms: --target js compile failed (rc=%d):\n%s" crc cout;
     let (_, js_out) = run_capture (Printf.sprintf "node %s 2>&1; echo EXIT:$?"
         (Filename.quote mjs)) in
-    Alcotest.(check string) "--target js: payload atoms match like the interpreter"
+    Alcotest.(check string) "--target js: payload atoms match, show and compare like the interpreter"
       (js_expected ^ "\nEXIT:0\n") js_out
   end
 

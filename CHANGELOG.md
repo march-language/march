@@ -364,6 +364,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **JS target:** `to_string` of an atom now compiles and prints like the interpreter (`:ok`, `a(1, "x")`), and `==` on payload atoms compares them by value (`:a(1) == :a(1)` was `false`).
 - **`--jit` and the REPL:** the cached stdlib prelude is now keyed on the runtime library it links against. After a runtime-only change, a warm cache used to load the old prelude next to the new runtime, so two copies of the runtime state ran in one process.
 - **REPL:** `march repl FILE` now loads functions that call each other. Before, each was checked alone and reported unbound, so neither could be called. They load together as one module, imported, in both the JIT and the interpreter.
 - **A function's `needs` bound sees calls written through `import` or `alias`.** After `import Shout`, `fn quiet() needs () do log("x") end` was accepted although `Shout.log` prints; so was `S.log("x")` after `alias Shout, as: S`. Both are now `cap_bound`, as `Shout.log("x")` already was, and the module ceiling, `restrict` reach and `main`'s grant check count such calls too.
