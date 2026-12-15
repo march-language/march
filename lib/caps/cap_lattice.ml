@@ -33,6 +33,9 @@ let hierarchy : (string * string option) list = [
   ("IO.WebSocket",       Some "IO.NetConnect");
   ("IO.Foreign",         Some "IO");
   ("IO.Foreign.Blocking", Some "IO.Foreign");
+  ("IO.Gpu",             Some "IO");
+  ("IO.Gpu.Dispatch",    Some "IO.Gpu");
+  ("IO.Gpu.Readback",    Some "IO.Gpu");
   (* Naming and finding actors by name (ocap phase 2, spec §6): finding an
      actor by name gains a capability from a string, and registering a name
      can impersonate one. *)
@@ -199,6 +202,9 @@ let words : (string * (string * string)) list = [
   ("IO.WebSocket",        ("WebSocket",        "opens a WebSocket"));
   ("IO.Foreign",          ("foreign-code",     "calls foreign code"));
   ("IO.Foreign.Blocking", ("blocking foreign-code", "calls blocking foreign code"));
+  ("IO.Gpu",              ("GPU",              "uses a GPU"));
+  ("IO.Gpu.Dispatch",     ("GPU dispatch",     "submits GPU work"));
+  ("IO.Gpu.Readback",     ("GPU readback",     "reads GPU results"));
   ("IO.Registry",         ("registry",         "names an actor"));
   ("IO.Cluster",          ("cluster",          "joins a cluster or a session"));
   ("Actor.Introspect",    ("actor-introspection", "inspects other actors"));

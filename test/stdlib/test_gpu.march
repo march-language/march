@@ -1,0 +1,63 @@
+mod TestGpu do
+
+  needs IO.Clock
+  needs IO.Process
+
+  pfn subtract(a : Float, b : Float) : Float do
+    a -. b
+  end
+
+  pfn add(a : Float, b : Float) : Float do
+    a +. b
+  end
+
+  pfn prefixes(xs : List(Float), acc : Float) : List(Float) do
+    match xs do
+    Nil -> []
+    Cons(x, tail) -> do
+      let next = subtract(acc, x)
+      Cons(next, prefixes(tail, next))
+    end
+    end
+  end
+
+  pfn agrees_with_lists(xs : List(Float)) : Bool do
+    let arr = NativeArray.from_list_f32(xs)
+    let ones = NativeArray.make_f32(NativeArray.length_f32(arr), 1.0)
+    let mapped = List.map(xs, fn x -> x *. 2.0)
+    let zipped = List.map(xs, fn x -> x -. 1.0)
+    NativeArray.to_list_f32(Gpu.map(arr, fn x -> x *. 2.0)) == mapped && Result.map(Gpu.map2(arr, ones, subtract), NativeArray.to_list_f32) == Ok(zipped) && Gpu.reduce(arr, 10.0, subtract) == List.fold_left(xs, 10.0, subtract) && NativeArray.to_list_f32(Gpu.scan(arr, 10.0, subtract)) == prefixes(xs, 10.0)
+  end
+
+  describe "GPU CPU reference backend" do
+    test "empty, singleton, and SIMD boundary lengths match scalar code" do
+      assert List.all([0, 1, 3, 4, 5, 65], fn n -> agrees_with_lists(List.take(List.repeat(3.0, 65), n)))
+    end
+    test "map2 checks lengths and preserves argument order" do
+      let empty = NativeArray.from_list_f32([])
+      let one = NativeArray.from_list_f32([1.0])
+      let left = NativeArray.from_list_f32([8.0, 5.0])
+      let right = NativeArray.from_list_f32([1.0, 3.0])
+      assert Result.map(Gpu.map2(empty, one, subtract), NativeArray.length_f32) == Err("length mismatch")
+      assert Result.map(Gpu.map2(left, one, subtract), NativeArray.length_f32) == Err("length mismatch")
+      assert Result.map(Gpu.map2(left, right, subtract), NativeArray.to_list_f32) == Ok([7.0, 2.0])
+    end
+    test "reduce and scan use a seeded left fold" do
+      let arr = NativeArray.from_list_f32([3.0, 1.0, 2.0])
+      assert Gpu.reduce(arr, 10.0, subtract) == 4.0
+      assert NativeArray.to_list_f32(Gpu.scan(arr, 10.0, subtract)) == [7.0, 6.0, 4.0]
+    end
+    test "scan stores rounded values and retains a widened accumulator" do
+      let arr = NativeArray.from_list_f32([16777216.0, 1.0, -16777216.0])
+      assert Gpu.reduce(arr, 0.0, add) == 1.0
+      assert NativeArray.to_list_f32(Gpu.scan(arr, 0.0, add)) == [16777216.0, 16777216.0, 1.0]
+    end
+    test "all operations match scalar code for generated exact FP32 inputs" do
+      Check.all(
+        Gen.list(Gen.int(-512, 512)),
+        fn xs -> agrees_with_lists(List.map(xs, int_to_float))
+      )
+    end
+  end
+
+end

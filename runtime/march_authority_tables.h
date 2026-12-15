@@ -36,10 +36,13 @@ march_auth_parent_table[] = {
   { "IO.WebSocket", 12, "IO.NetConnect", 13 },
   { "IO.Foreign", 10, "IO", 2 },
   { "IO.Foreign.Blocking", 19, "IO.Foreign", 10 },
+  { "IO.Gpu", 6, "IO", 2 },
+  { "IO.Gpu.Dispatch", 15, "IO.Gpu", 6 },
+  { "IO.Gpu.Readback", 15, "IO.Gpu", 6 },
   { "IO.Registry", 11, "IO", 2 },
   { "IO.Cluster", 10, "IO", 2 },
 };
-#define MARCH_AUTH_N_PARENTS 21
+#define MARCH_AUTH_N_PARENTS 24
 
 /* Capabilities that take a path scope (Cap_scope.is_scopable, not host or name). */
 static const struct { const char *kind; int len; } march_auth_path_kinds[] = {

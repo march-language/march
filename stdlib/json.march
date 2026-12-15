@@ -348,77 +348,109 @@ mod Json do
     end
   end
 
-  -- Nesting limit.  The parser recurses once per level, so without one a
-  -- body of a few thousand "[" overflows a green thread's stack and takes
-  -- the whole process down; a limit turns that into an Err.  512 is
-  -- JsonStream's default (JsonStream.default_limits).
+  -- Nesting limit.  512 is JsonStream's default (JsonStream.default_limits).
+  -- The parser below keeps open arrays and objects on an explicit stack, so
+  -- nesting costs heap rather than call stack; the limit bounds that, and
+  -- keeps what callers that walk the result recursively must handle.
   pfn default_max_depth() do 512 end
 
   pfn too_deep(max) do
     Err("nesting deeper than " ++ int_to_string(max) ++ " levels")
   end
 
-  -- Parse a JSON value.  Returns Ok((JsonValue, next byte index)).  `d` is
-  -- the number of arrays and objects open around it, `max` the limit.
-  pfn parse_value(s, i0, d, max) do
+  -- An array or object still open around the value being parsed: the
+  -- elements (or pairs) read so far, newest first, and for an object the key
+  -- the value will go under.
+  ptype JsonFrame = OpenArray(List(JsonValue)) | OpenObject(List((String, JsonValue)), String)
+
+  -- The parser is three functions that only tail-call each other, so the
+  -- compiler turns them into one loop (mutual TCO) whatever the
+  -- optimization level: a debug build parses 512 levels on the same stack
+  -- as a release build.  `stack` holds the open containers, innermost first;
+  -- `d` is how many there are, `max` the limit.
+
+  -- Parse a value starting at or after i0, then hand it to `close_value`.
+  pfn parse_value(s, i0, stack, d, max) do
     let i = skip_ws(s, i0)
     let c = string_byte_at(s, i)
     if c < 0 do Err("unexpected end of input")
     else if c == 110 do
       match match_lit(s, i, "null") do
       Err(e) -> Err(e)
-      Ok(j) -> Ok((Null, j))
+      Ok(j) -> close_value(s, Null, j, stack, d, max)
       end
     else if c == 116 do
       match match_lit(s, i, "true") do
       Err(e) -> Err(e)
-      Ok(j) -> Ok((Bool(true), j))
+      Ok(j) -> close_value(s, Bool(true), j, stack, d, max)
       end
     else if c == 102 do
       match match_lit(s, i, "false") do
       Err(e) -> Err(e)
-      Ok(j) -> Ok((Bool(false), j))
+      Ok(j) -> close_value(s, Bool(false), j, stack, d, max)
       end
     else if c == 34 do
       match scan_string(s, i + 1, i + 1, Nil) do
       Err(e) -> Err(e)
-      Ok((str, j)) -> Ok((Str(str), j))
+      Ok((str, j)) -> close_value(s, Str(str), j, stack, d, max)
       end
     else if c == 91 do
-      if d >= max do too_deep(max) else parse_array(s, skip_ws(s, i + 1), d + 1, max) end
+      if d >= max do too_deep(max)
+      else
+        let k = skip_ws(s, i + 1)
+        let c2 = string_byte_at(s, k)
+        if c2 < 0 do Err("unterminated array")
+        else if c2 == 93 do close_value(s, Array(Nil), k + 1, stack, d, max)
+        else parse_value(s, k, Cons(OpenArray(Nil), stack), d + 1, max) end end
+      end
     else if c == 123 do
-      if d >= max do too_deep(max) else parse_object(s, skip_ws(s, i + 1), d + 1, max) end
-    else if (c >= 48 && c <= 57) || c == 45 do parse_number(s, i)
+      if d >= max do too_deep(max)
+      else
+        let k = skip_ws(s, i + 1)
+        let c2 = string_byte_at(s, k)
+        if c2 < 0 do Err("unterminated object")
+        else if c2 == 125 do close_value(s, Object(Nil), k + 1, stack, d, max)
+        else parse_pair(s, k, Nil, stack, d + 1, max) end end
+      end
+    else if (c >= 48 && c <= 57) || c == 45 do
+      match parse_number(s, i) do
+      Err(e) -> Err(e)
+      Ok((v, j)) -> close_value(s, v, j, stack, d, max)
+      end
     else Err("unexpected character: '" ++ char_at(s, i) ++ "'")
     end end end end end end end end
   end
 
-  -- Inner loop for parse_array.
-  pfn parse_array_elements(s, i, acc, d, max) do
-    match parse_value(s, i, d, max) do
-    Err(e) -> Err(e)
-    Ok((v, j)) -> do
+  -- `v` is complete and ends before j: add it to the innermost open
+  -- container and read what follows (',' or the closing bracket), or, with
+  -- nothing open, return it.
+  pfn close_value(s, v, j, stack, d, max) do
+    match stack do
+    Nil -> Ok((v, j))
+    Cons(OpenArray(acc), rest) -> do
       let k = skip_ws(s, j)
       let sep = string_byte_at(s, k)
       if sep < 0 do Err("unterminated array, expected ',' or ']'")
-      else if sep == 93 do Ok((Array(rev(Cons(v, acc), Nil)), k + 1))
-      else if sep == 44 do parse_array_elements(s, skip_ws(s, k + 1), Cons(v, acc), d, max)
+      else if sep == 93 do close_value(s, Array(rev(Cons(v, acc), Nil)), k + 1, rest, d - 1, max)
+      else if sep == 44 do parse_value(s, skip_ws(s, k + 1), Cons(OpenArray(Cons(v, acc)), rest), d, max)
       else Err("expected ',' or ']' in array, found: '" ++ char_at(s, k) ++ "'")
+      end end end
+    end
+    Cons(OpenObject(acc, key), rest) -> do
+      let p = skip_ws(s, j)
+      let sep = string_byte_at(s, p)
+      if sep < 0 do Err("unterminated object, expected ',' or '}'")
+      else if sep == 125 do close_value(s, Object(rev(Cons((key, v), acc), Nil)), p + 1, rest, d - 1, max)
+      else if sep == 44 do parse_pair(s, skip_ws(s, p + 1), Cons((key, v), acc), rest, d, max)
+      else Err("expected ',' or '}' in object, found: '" ++ char_at(s, p) ++ "'")
       end end end
     end
     end
   end
 
-  -- Parse a JSON array (`i` is just AFTER the '[').
-  pfn parse_array(s, i, d, max) do
-    let c = string_byte_at(s, i)
-    if c < 0 do Err("unterminated array")
-    else if c == 93 do Ok((Array(Nil), i + 1))
-    else parse_array_elements(s, i, Nil, d, max) end end
-  end
-
-  -- Inner loop for parse_object.
-  pfn parse_pairs(s, i0, acc, d, max) do
+  -- Read an object's next `"key":`, then its value.  `acc` holds the pairs
+  -- read so far; the object itself is already counted in `d`.
+  pfn parse_pair(s, i0, acc, stack, d, max) do
     let i = skip_ws(s, i0)
     let q = string_byte_at(s, i)
     if q < 0 do Err("unterminated object")
@@ -429,33 +461,13 @@ mod Json do
         let k = skip_ws(s, j)
         let colon = string_byte_at(s, k)
         if colon < 0 do Err("expected ':' after object key")
-        else if colon == 58 do
-          match parse_value(s, skip_ws(s, k + 1), d, max) do
-          Err(e) -> Err(e)
-          Ok((v, m)) -> do
-            let p = skip_ws(s, m)
-            let sep = string_byte_at(s, p)
-            if sep < 0 do Err("unterminated object, expected ',' or '}'")
-            else if sep == 125 do Ok((Object(rev(Cons((key, v), acc), Nil)), p + 1))
-            else if sep == 44 do parse_pairs(s, skip_ws(s, p + 1), Cons((key, v), acc), d, max)
-            else Err("expected ',' or '}' in object, found: '" ++ char_at(s, p) ++ "'")
-            end end end
-          end
-          end
+        else if colon == 58 do parse_value(s, skip_ws(s, k + 1), Cons(OpenObject(acc, key), stack), d, max)
         else Err("expected ':' after object key, found: '" ++ char_at(s, k) ++ "'")
         end end
       end
       end
     else Err("expected '\"' for object key, found: '" ++ char_at(s, i) ++ "'")
     end end
-  end
-
-  -- Parse a JSON object (`i` is just AFTER the '{').
-  pfn parse_object(s, i, d, max) do
-    let c = string_byte_at(s, i)
-    if c < 0 do Err("unterminated object")
-    else if c == 125 do Ok((Object(Nil), i + 1))
-    else parse_pairs(s, i, Nil, d, max) end end
   end
 
   -- ── Public API ────────────────────────────────────────────────────────────
@@ -487,8 +499,9 @@ mod Json do
   doc """
   Like `parse`, with at most `max_depth` levels of arrays and objects
   instead of 512.  `[]` is one level, `[[]]` two, and a bare scalar none.
-  The parser recurses once per level: a limit in the thousands is still
-  safe on a green thread's stack, one past about 5,000 may not be.
+  Parsing and freeing the value use no stack per level, in any build mode.
+  What a large limit still risks is your own code: a function that walks
+  the value recursively takes stack per level.
 
       march> Json.parse_with_max_depth("[[1]]", 2) == Ok(Array([Array([Number(1.0)])]))
       true
@@ -507,7 +520,7 @@ mod Json do
   end
 
   pfn parse_slow(s, max_depth) do
-    match parse_value(s, 0, 0, max_depth) do
+    match parse_value(s, 0, Nil, 0, max_depth) do
     Err(e) -> Err(e)
     Ok((v, i)) -> do
       let j = skip_ws(s, i)
@@ -532,7 +545,7 @@ mod Json do
         if colon < 0 do Err("expected ':' after object key")
         else if colon == 58 do
           let v0 = skip_ws(s, k + 1)
-          match parse_value(s, v0, 1, default_max_depth()) do
+          match parse_value(s, v0, Nil, 1, default_max_depth()) do
           Err(e) -> Err(e)
           Ok((v, m)) -> do
             let raw = string_slice(s, v0, m - v0)

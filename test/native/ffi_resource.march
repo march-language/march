@@ -9,6 +9,7 @@ mod Test do
   resource Acc
   extern "rt" : Cap(Ffi) do
     fn live_allocs(): Int = "march_live_allocs"
+    fn registry_check(): Int = "ffi_resource_registry_check"
     fn acc_new(): Acc = "ffi_acc_new"
     fn acc_push(a: Acc, n: Int): Int = "ffi_acc_push"
     fn finish(consume a: Acc): Int = "ffi_acc_finish"
@@ -28,6 +29,7 @@ mod Test do
     end
   end
   fn main() : Unit needs IO.Console, IO.Foreign do
+    assert registry_check() == 1
     println(int_to_string(one()))          -- correctness: 42
     churn(50)
     let base = live_allocs()

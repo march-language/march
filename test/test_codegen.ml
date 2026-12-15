@@ -19565,6 +19565,149 @@ end
                ^ "err: nesting deeper than 0 levels")
     ()
 
+(** Json.parse's March parser, which compiled code uses for any document the
+    native fast path refuses, recursed once per level.  Unoptimized frames
+    are larger, so a debug build (--opt 0) on a green thread overflowed the
+    stack on an invalid document about 500 levels deep, under the 512 limit
+    meant to prevent exactly that.  The parser now keeps open arrays and
+    objects on an explicit stack.  Parsed in a task, at --opt 0, compiled and
+    interpreted must agree and neither may crash; the raised-limit cases show
+    that depth no longer costs stack at all. *)
+let test_json_parse_depth_debug_build_compiled () =
+  assert_compiled_interp_parity
+    ~name:"march_json_parse_depth_O0"
+    ~extra_args:"--opt 0"
+    ~src:{|mod Main do
+  needs IO.Console
+  needs IO.Spawn
+  pfn show(r) : String do
+    match r do
+    Ok(_) -> "ok"
+    Err(e) -> "err: " ++ e
+    end
+  end
+  pfn run() : String do
+    let cases = [
+      Json.parse(String.repeat("[", 511) ++ "x"),
+      Json.parse(String.repeat("[", 512) ++ String.repeat("]", 511) ++ "x"),
+      Json.parse(String.repeat("{\"a\":", 511) ++ "x"),
+      Json.parse(String.repeat("{\"a\":", 512) ++ "1" ++ String.repeat("}", 511)),
+      Json.parse(String.repeat("[{\"k\":", 256) ++ "1"),
+      Json.parse(String.repeat("[", 512) ++ String.repeat("]", 512)),
+      Json.parse(String.repeat("[", 513) ++ String.repeat("]", 513)),
+      Json.parse("[1, {\"a\": [true, null, \"s\"]}, []]  "),
+      Json.parse_with_max_depth(String.repeat("[", 10000) ++ "x", 10000),
+      Json.parse_with_max_depth(String.repeat("{\"a\":", 10000) ++ "1", 10000)
+    ]
+    String.join(List.map(cases, fn r -> show(r)), "\n")
+  end
+  fn main() do
+    let t = Authority.must(Task.async(fn () -> run()))
+    println(Task.await_unwrap(t))
+  end
+end
+|}
+    ~expected:("err: unexpected character: 'x'\n"
+               ^ "err: expected ',' or ']' in array, found: 'x'\n"
+               ^ "err: unexpected character: 'x'\n"
+               ^ "err: unterminated object, expected ',' or '}'\n"
+               ^ "err: unterminated object, expected ',' or '}'\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "ok\n"
+               ^ "err: unexpected character: 'x'\n"
+               ^ "err: unterminated object, expected ',' or '}'")
+    ()
+
+(** A synthesized deep-drop function released every child but the last with
+    an ordinary call, so freeing a value nested through such a child
+    (Array([Array([...])]), a tree's left subtree, a record holding a list of
+    its own type) took one C frame per level: 5,000 levels overflowed a debug
+    build's green-thread stack, about 20,000 a release build's, whatever
+    built the value.  A type that can hold itself now gets a depth-taking
+    drop that hands off to the runtime's queue past 128 levels.  Built and
+    freed in a task at --opt 0; the last case frees a container while the
+    deep value it shares is still read afterwards (the shared path, which
+    must free nothing below it). *)
+let test_deep_value_drop_compiled () =
+  assert_compiled_interp_parity
+    ~name:"march_deep_value_drop_O0"
+    ~extra_args:"--opt 0"
+    ~src:{|mod Main do
+  needs IO.Console
+  needs IO.Spawn
+  type BTree = BLeaf | BNode(BTree, String, BTree)
+  type Dir = Dir({ name : String, kids : List(Dir) })
+  pfn nest(i : Int, acc : JsonValue) : JsonValue do
+    if i == 0 do acc else nest(i - 1, Json.Array([acc])) end
+  end
+  pfn nest_obj(i : Int, acc : JsonValue) : JsonValue do
+    if i == 0 do acc else nest_obj(i - 1, Json.Object([("k", acc)])) end
+  end
+  pfn left_spine(i : Int, acc : BTree) : BTree do
+    if i == 0 do acc else left_spine(i - 1, BNode(acc, int_to_string(i), BLeaf)) end
+  end
+  pfn dirs(i : Int, acc : Dir) : Dir do
+    if i == 0 do acc else dirs(i - 1, Dir({ name: int_to_string(i), kids: [acc] })) end
+  end
+  pfn depth_of(v : JsonValue, d : Int) : Int do
+    match v do
+    Json.Array(Cons(x, _)) -> depth_of(x, d + 1)
+    _ -> d
+    end
+  end
+  pfn is_array(v : JsonValue) : Bool do
+    match v do
+    Json.Array(_) -> true
+    _ -> false
+    end
+  end
+  pfn is_object(v : JsonValue) : Bool do
+    match v do
+    Json.Object(_) -> true
+    _ -> false
+    end
+  end
+  pfn is_node(t : BTree) : Bool do
+    match t do
+    BNode(_, _, _) -> true
+    BLeaf -> false
+    end
+  end
+  pfn dir_name(d : Dir) : String do
+    match d do
+    Dir(r) -> r.name
+    end
+  end
+  pfn shared(n : Int) : Int do
+    let a = nest(n, Json.Null)
+    let pair = [a, a]
+    let k = List.length(pair)
+    k + depth_of(a, 0)
+  end
+  pfn run() : String do
+    let n = 100000
+    String.join([
+      "arrays " ++ bool_to_string(is_array(nest(n, Json.Null))),
+      "objects " ++ bool_to_string(is_object(nest_obj(n, Json.Null))),
+      "tree " ++ bool_to_string(is_node(left_spine(n, BLeaf))),
+      "dirs " ++ dir_name(dirs(n, Dir({ name: "root", kids: [] }))),
+      "shared " ++ int_to_string(shared(n))
+    ], "\n")
+  end
+  fn main() do
+    let t = Authority.must(Task.async(fn () -> run()))
+    println(Task.await_unwrap(t))
+  end
+end
+|}
+    ~expected:("arrays true\n"
+               ^ "objects true\n"
+               ^ "tree true\n"
+               ^ "dirs 1\n"
+               ^ "shared 100002")
+    ()
+
 (** Toml.parse and Yaml.parse recursed once per level of nesting with no
     limit, so 100,000 "[" (or dotted-key segments, or "{a: ") overflowed a
     green thread's stack and killed the process (SIGBUS in the guard page).
@@ -19623,6 +19766,71 @@ end
                ^ "err: nesting deeper than 512 levels\n"
                ^ "ok\n"
                ^ "err: nesting deeper than 512 levels")
+    ()
+
+(** The deepest documents Toml.parse and Yaml.parse accept, in a debug build
+    (--opt 0, larger frames) and on a green thread.  Arrays and inline tables
+    in TOML, and flow and block collections in YAML, recursed once per level,
+    so a debug build overflowed its stack below the 512 limit (TOML arrays at
+    511, YAML block mappings at about 250).  They now keep the open
+    collections in a list.  Valid and invalid input at the limit, block
+    sequences and mappings mixed. *)
+let test_toml_yaml_parse_depth_debug_build_compiled () =
+  assert_compiled_interp_parity
+    ~name:"march_toml_yaml_parse_depth_O0"
+    ~extra_args:"--opt 0"
+    ~src:{|mod Main do
+  needs IO.Console
+  needs IO.Spawn
+  pfn t(src : String) : String do
+    match Toml.parse(src) do
+    Ok(_) -> "ok"
+    Err(Toml.TomlError(m, _, _)) -> "err: " ++ m
+    end
+  end
+  pfn y(src : String) : String do
+    match Yaml.parse(src) do
+    Ok(_) -> "ok"
+    Err(Yaml.YamlError(m, _, _)) -> "err: " ++ m
+    end
+  end
+  pfn block_maps(i : Int, n : Int, acc : String) : String do
+    if i >= n do acc ++ String.repeat(" ", i) ++ "k: 1\n"
+    else block_maps(i + 1, n, acc ++ String.repeat(" ", i) ++ "k:\n") end
+  end
+  pfn mixed(i : Int, n : Int, acc : String) : String do
+    if i >= n do acc ++ String.repeat(" ", 2 * i) ++ "- x\n"
+    else if i % 2 == 0 do mixed(i + 1, n, acc ++ String.repeat(" ", 2 * i) ++ "- k:\n")
+    else mixed(i + 1, n, acc ++ String.repeat(" ", 2 * i) ++ "  j:\n") end end
+  end
+  pfn run() : String do
+    String.join([
+      t("a = " ++ String.repeat("[", 511) ++ "x"),
+      t("a = " ++ String.repeat("[", 511) ++ String.repeat("]", 511)),
+      t("a = " ++ String.repeat("{b = ", 511) ++ "1" ++ String.repeat("}", 511)),
+      y("a: " ++ String.repeat("[", 511) ++ String.repeat("]", 511)),
+      y("a: " ++ String.repeat("[", 511) ++ "}"),
+      y("a: " ++ String.repeat("{b: ", 511) ++ "1" ++ String.repeat("}", 511)),
+      y(block_maps(0, 511, "")),
+      y(block_maps(0, 512, "")),
+      y(mixed(0, 300, ""))
+    ], "\n")
+  end
+  fn main() do
+    let task = Authority.must(Task.async(fn () -> run()))
+    println(Task.await_unwrap(task))
+  end
+end
+|}
+    ~expected:("err: unexpected character 'x' in value\n"
+               ^ "ok\n"
+               ^ "ok\n"
+               ^ "ok\n"
+               ^ "err: expected ',' or ']', got '}'\n"
+               ^ "ok\n"
+               ^ "ok\n"
+               ^ "err: nesting deeper than 512 levels\n"
+               ^ "ok")
     ()
 
 (** The shape the bug was found in: an actor's message constructor qualified
@@ -19777,6 +19985,7 @@ declare void @march_decrc(ptr %p)
 declare i64  @march_decrc_freed(ptr %p)
 declare i64  @march_decrc_last(ptr %p)
 declare void @march_free_last(ptr %p)
+declare void @march_drop_nested(ptr %p, ptr %drop)
 declare void @march_incrc_local(ptr %p)
 declare void @march_decrc_local(ptr %p)
 declare i64  @march_decrc_local_freed(ptr %p)
@@ -20331,6 +20540,8 @@ declare ptr    @ring_buf_drop(ptr %rb)
 declare double @march_unix_time()
 declare i64    @march_unix_time_ms()
 declare i64    @march_cap_check_raw(ptr %kind, ptr %target)
+declare i64    @march_gpu_dispatch_check_raw()
+declare i64    @march_gpu_readback_check_raw()
 declare ptr    @march_cap_layers()
 declare void   @march_cap_set_launch(ptr %layers)
 declare ptr    @march_cap_save()
@@ -23776,10 +23987,16 @@ let codegen_suites =
             test_json_to_string_escapes_compiled;
           Alcotest.test_case "Json.parse refuses nesting past its limit instead of overflowing the stack" `Quick
             test_json_parse_depth_limit_compiled;
+          Alcotest.test_case "Json.parse at its depth limit in a debug build, on a green thread" `Quick
+            test_json_parse_depth_debug_build_compiled;
           Alcotest.test_case "Json.parse native fast path = the March parser" `Quick
             test_json_parse_fast_path_compiled;
+          Alcotest.test_case "freeing a deeply nested value uses bounded stack (debug build, green thread)" `Quick
+            test_deep_value_drop_compiled;
           Alcotest.test_case "Toml/Yaml.parse refuse nesting past 512 levels instead of overflowing the stack" `Quick
             test_toml_yaml_parse_depth_limit_compiled;
+          Alcotest.test_case "Toml/Yaml.parse at their depth limit in a debug build, on a green thread" `Quick
+            test_toml_yaml_parse_depth_debug_build_compiled;
         ] );
       ( "derive_json_dispatch_codegen", [
           Alcotest.test_case "compiled single-derive bare from_json resolves" `Quick

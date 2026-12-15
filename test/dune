@@ -8927,11 +8927,11 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
        (file ../runtime/march_deque.h)
        (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
        (file ../runtime/base64.c) (file ../runtime/sha1.c)
-       (file native/ffi_resource.march))
+       (file native/ffi_resource.march) (file native/ffi_resource_registry.c))
  (action
   (progn
    (run %{exe:../bin/main.exe} --compile -o native_ffi_resource
-        native/ffi_resource.march)
+        --ffi-c native/ffi_resource_registry.c native/ffi_resource.march)
    (with-stdout-to native_ffi_resource.out
         (system "./native_ffi_resource")))))
 
@@ -8953,6 +8953,49 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/ffi_native_f32.expected native_ffi_native_f32.out)))
+
+(rule
+ (targets gpu_cpu gpu_cpu.out)
+ (deps (source_tree ../runtime) (source_tree ../stdlib) native/gpu_cpu.march)
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o gpu_cpu native/gpu_cpu.march)
+   (with-stdout-to gpu_cpu.out (system "./gpu_cpu")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/gpu_cpu.expected gpu_cpu.out)))
+
+(rule
+ (alias runtest)
+ (deps %{exe:../bin/main.exe} (source_tree ../stdlib) stdlib/test_gpu.march)
+ (action (run %{exe:../bin/main.exe} test stdlib/test_gpu.march)))
+
+(test
+ (name test_gpu_kernel)
+ (modules test_gpu_kernel)
+ (libraries march_test_helpers march_errors alcotest))
+
+(rule
+ (alias runtest)
+ (deps (source_tree ../runtime) (source_tree ../stdlib))
+ (action
+  (run sh %{dep:test_gpu_cli.sh} %{exe:../bin/main.exe} %{dep:../examples/gpu_spike/kernel.march})))
+
+(rule
+ (alias runtest)
+ (deps (source_tree ../stdlib) ../examples/gpu_spike/kernel.march)
+ (action
+  (run sh %{dep:test_gpu_linear.sh} %{exe:../bin/main.exe}
+   %{dep:../examples/gpu_spike/metal.march} %{dep:../examples/gpu_spike/async_buffers.march}
+   %{dep:../examples/gpu_spike/metal_launch.march})))
+
+(rule
+ (alias runtest)
+ (deps (source_tree ../stdlib) (source_tree ../runtime))
+ (action
+  (setenv MARCH_STDLIB %{workspace_root}/stdlib
+   (run sh %{dep:test_gpu_authority.sh} %{exe:../bin/main.exe} %{exe:../forge/bin/main.exe}))))
 
 ; ── Regression: an extern called from / passed as a closure (compiled + interp)
 ; Defun captured the extern into the closure, so the IR called the March name

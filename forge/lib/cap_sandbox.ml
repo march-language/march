@@ -54,6 +54,9 @@ let supported = backend <> Unavailable
 
 let enforceability_bwrap cap = (
       match cap with
+      | "IO.Gpu" -> Enforced
+      | "IO.Gpu.Dispatch" | "IO.Gpu.Readback" ->
+          Advisory "the device namespace gates GPU access as a whole; March checks each operation"
       | "IO.FileWrite" | "IO.FileSystem" -> Enforced
       | "IO.Network" | "IO.NetConnect" | "IO.NetConnect.TLS" | "IO.WebSocket"
       | "IO.Database" ->
@@ -86,6 +89,9 @@ let enforceability_bwrap cap = (
 
 let enforceability_sbpl cap =
   match cap with
+  | "IO.Gpu" -> Enforced
+  | "IO.Gpu.Dispatch" | "IO.Gpu.Readback" ->
+    Advisory "Seatbelt gates Metal device access as a whole; March checks each operation"
   | "IO.FileWrite" | "IO.FileSystem" -> Enforced
   | "IO.Network" | "IO.NetConnect" | "IO.NetListen" | "IO.NetConnect.TLS"
   | "IO.WebSocket" | "IO.Database" ->
@@ -134,6 +140,10 @@ let holds_under caps klass =
        || March_caps.Cap_lattice.cap_subsumes c klass)
     caps
 
+(* Sufficient for compute on the tested Apple Silicon Metal adapter.
+   Keep this client out of the baseline even for binaries that use FFI. *)
+let metal_user_client = "IOGPUDeviceUserClient"
+
 (* Runtime baseline: the minimum a March process needs to reach main under
    (deny default).  Characterized empirically -- an earlier attempt failed
    because it lacked mach*, sysctl-read and ipc-posix-shm, not because
@@ -149,8 +159,7 @@ let sbpl_baseline =
    (allow sysctl-read)\n\
    (allow mach*)\n\
    (allow signal)\n\
-   (allow ipc-posix-shm)\n\
-   (allow iokit-open)\n"
+   (allow ipc-posix-shm)\n"
 
 (* ── declared path scopes ─────────────────────────────────────────── *)
 
@@ -206,6 +215,9 @@ let profile_for ?(scopes = []) ~caps ~binary () =
      the classes it knew to name. *)
   Buffer.add_string b "(deny default)\n";
   Buffer.add_string b sbpl_baseline;
+  if holds_under caps "IO.Gpu" then
+    Buffer.add_string b
+      (Printf.sprintf "(allow iokit-open (iokit-user-client-class %S))\n" metal_user_client);
   (* The target must be readable to be mapped; covered by the baseline's
      file-read*, but stated explicitly so tightening reads later cannot
      silently make the binary unlaunchable. *)
@@ -256,6 +268,7 @@ let bwrap_args ?(binary = "") ?(scopes = []) ~caps () =
   let add x = a := x :: !a in
   let reads = holds_under caps "IO.FileRead" in
   let writes = holds_under caps "IO.FileWrite" in
+  let gpu = holds_under caps "IO.Gpu" in
   (* Declared path scopes (the binary's manifest).  Only a HELD class is
      narrowed; a withheld class stays withheld whatever the manifest says. *)
   let read_scopes = if reads then class_scopes ~scopes "IO.FileRead" else None in
@@ -271,7 +284,6 @@ let bwrap_args ?(binary = "") ?(scopes = []) ~caps () =
     List.iter
       (fun p -> add (Printf.sprintf "--ro-bind-try %s %s" p p))
       loader_paths;
-    add "--dev /dev";
     add "--proc /proc";
     add "--tmpfs /tmp";
     uses_tmpfs := true
@@ -282,7 +294,6 @@ let bwrap_args ?(binary = "") ?(scopes = []) ~caps () =
        capability and not incidental breakage. *)
     add "--ro-bind / /";
     add "--tmpfs /tmp";
-    add "--dev /dev";
     add "--proc /proc";
     uses_tmpfs := true
   in
@@ -304,9 +315,26 @@ let bwrap_args ?(binary = "") ?(scopes = []) ~caps () =
   let bind flag s =
     add (Printf.sprintf "%s %s %s" flag (Filename.quote s) (Filename.quote s))
   in
-  if !bind_reads then
-    Option.iter (List.iter (bind "--ro-bind-try")) read_scopes;
-  Option.iter (List.iter (bind "--bind-try")) write_scopes;
+  let bind_scopes include_scope =
+    let bind_matching flag =
+      Option.iter (List.iter (fun s -> if include_scope s then bind flag s))
+    in
+    if !bind_reads then bind_matching "--ro-bind-try" read_scopes;
+    bind_matching "--bind-try" write_scopes
+  in
+  let replace_dev = not (reads && writes && write_scopes = None && gpu) in
+  let intersects_gpu s =
+    s = "/" || s = "/dev" || s = "/dev/dri" || String.starts_with ~prefix:"/dev/dri/" s
+  in
+  if replace_dev then begin
+    (* Mask scopes that would bring in GPU device nodes, then restore them
+       only for a GPU grant. Bind disjoint scopes afterwards so an explicit
+       grant such as /dev/shm/app survives the /dev mount. *)
+    bind_scopes intersects_gpu;
+    add "--dev /dev";
+    if gpu then add "--dev-bind-try /dev/dri /dev/dri"
+  end;
+  bind_scopes (fun s -> not replace_dev || not (intersects_gpu s));
   (* Bind the target AFTER any tmpfs.  A tmpfs mounted over /tmp masks
      everything beneath it — including the binary itself when it lives
      there — so binding earlier makes the program unlaunchable

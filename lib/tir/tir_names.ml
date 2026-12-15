@@ -1012,6 +1012,14 @@ let record_drop_fn_name (fields : (string * Tir.ty) list) : string =
   let sorted = List.sort (fun (a, _) (b, _) -> String.compare a b) fields in
   drop_fn_prefix ^ drop_type_key (Tir.TRecord sorted)
 
+(** Name prefix of the depth-taking variant [Drop] synthesizes beside
+    [__drop$T] for a type whose drop can nest ([__dropd$T(x, depth)]; see
+    [Drop.nest_ops]).  Deliberately NOT matched by [is_drop_fn]: only
+    synthesized drop functions call it, and the passes that ask
+    [is_drop_fn] look at cleanup ops in ordinary functions, which call
+    [__drop$T]. *)
+let drop_depth_fn_prefix = "__dropd$"
+
 (** True if [name] is a synthesized deep-drop function.
 
     These calls REPLACE a bare [EDecRC] and are, like it, evaluated purely for

@@ -1,0 +1,245 @@
+mod AsyncBuffers do
+
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Foreign
+  needs IO.Gpu.Dispatch
+  needs IO.Gpu.Readback
+  needs IO.Process
+
+  import Kernel
+  import Metal
+
+  pfn lhs_at(i : Int, seed : Int) : Float do
+    int_to_float(i % 4096 - 2048 + seed)
+  end
+
+  pfn rhs_at(i : Int, seed : Int) : Float do
+    int_to_float(i % 257 - 128 - seed)
+  end
+
+  pfn fill(n : Int, i : Int, arr : NativeF32Arr, f : Int -> Float) : NativeF32Arr do
+    if i >= n do
+      arr
+    else
+      fill(n, i + 1, NativeArray.set_f32(arr, i, f(i)), f)
+    end
+  end
+
+  type Inputs = Inputs(NativeF32Arr, NativeF32Arr)
+
+  type Batch = Batch(String, String, Inputs, Inputs)
+
+  pfn inputs(n : { Int | _ >= 0 }, seed : Int) : Inputs do
+    Inputs(
+      fill(n, 0, NativeArray.make_f32(n, 0.0), fn i -> lhs_at(i, seed)),
+      fill(n, 0, NativeArray.make_f32(n, 0.0), fn i -> rhs_at(i, seed))
+    )
+  end
+
+  fn upload_pair(device : Metal.Device, inputs : Inputs) : (Metal.Buffer, Metal.Buffer) do
+    match inputs do
+    Inputs(left, right) -> do
+      let a =
+        match Metal.upload(device, left) do
+        Ok(buffer) -> buffer
+        Err(message) -> panic(message)
+        end
+      let b =
+        match Metal.upload(device, right) do
+        Ok(buffer) -> buffer
+        Err(message) -> do
+          Metal.discard(a)
+          panic(message)
+        end
+        end
+      (a, b)
+    end
+    end
+  end
+
+  fn enqueue(device : Metal.Device, a : Metal.Buffer, b : Metal.Buffer) : Metal.Flight do
+    match Metal.submit(device, a, b) do
+    Ok(flight) -> flight
+    Err(message) -> panic(message)
+    end
+  end
+
+  fn completed(flight : Metal.Flight) : Metal.Buffer do
+    match Metal.await(flight) do
+    Ok(buffer) -> buffer
+    Err(message) -> panic(message)
+    end
+  end
+
+  fn download(buffer : Metal.Buffer) : NativeF32Arr do
+    match Metal.readback(buffer) do
+    Ok(array) -> array
+    Err(message) -> panic(message)
+    end
+  end
+
+  pfn first_mismatch(arr : NativeF32Arr, n : Int, i : Int, seed : Int) : Int do
+    if i >= n || NativeArray.get_f32(arr, i) != Kernel.mix(lhs_at(i, seed), rhs_at(i, seed)) do
+      i
+    else
+      first_mismatch(arr, n, i + 1, seed)
+    end
+  end
+
+  fn verify(result : NativeF32Arr, n : Int, seed : Int, name : String) : Unit do
+    assert NativeArray.length_f32(result) == n
+    let mismatch = first_mismatch(result, n, 0, seed)
+    if mismatch != n do
+      panic(name ++ " CPU/GPU mismatch at index " ++ int_to_string(mismatch))
+    else
+      Authority.ignore(
+        println(
+          name ++
+          " recovered once and matched CPU at length " ++
+          int_to_string(n)
+        )
+      )
+    end
+  end
+
+  fn extra_cases(device : Metal.Device, shader : String) : Unit do
+    let (left, right) = upload_pair(device, inputs(65, 73))
+    let abandoned = enqueue(device, left, right)
+    assert Metal.outstanding(device) == 1
+    Metal.cancel(abandoned)
+    assert Metal.outstanding(device) == 0
+
+    let (empty_a, empty_b) = upload_pair(device, inputs(0, 0))
+    let (one_a, one_b) = upload_pair(device, inputs(1, 23))
+    match Metal.submit(device, empty_a, one_a) do
+    Ok(unexpected) -> do
+      Metal.cancel(unexpected)
+      panic("accepted mismatched lengths")
+    end
+    Err(message) -> assert message == "length mismatch"
+    end
+    Metal.discard(empty_b)
+
+    let other =
+      match Metal.open_device(shader) do
+      Ok(value) -> value
+      Err(message) -> panic(message)
+      end
+    let (foreign_a, foreign_b) = upload_pair(other, inputs(1, 23))
+    match Metal.submit(device, foreign_a, one_b) do
+    Ok(unexpected) -> do
+      Metal.cancel(unexpected)
+      panic("accepted a buffer from another device")
+    end
+    Err(message) -> assert message == "buffer belongs to another Metal device"
+    end
+    Metal.discard(foreign_b)
+
+    let (a, b) = upload_pair(device, inputs(0, 0))
+    assert NativeArray.length_f32(download(completed(enqueue(device, a, b)))) == 0
+
+    let (x, y) = upload_pair(device, inputs(1, 23))
+    let (u, v) = upload_pair(device, inputs(1, 41))
+    let intermediate = completed(enqueue(device, x, y))
+    let final = download(completed(enqueue(device, intermediate, v)))
+    Metal.discard(u)
+    assert NativeArray.length_f32(final) == 1
+    assert NativeArray.get_f32(final, 0) == Kernel.mix(Kernel.mix(lhs_at(0, 23), rhs_at(0, 23)), rhs_at(0, 41))
+    assert Metal.outstanding(device) == 0
+    Authority.ignore(
+      println(
+        "Cancellation, empty and mismatched buffers, device ownership, and device-only reuse passed"
+      )
+    )
+  end
+
+  fn exercise(batch : Batch) : Result((NativeF32Arr, NativeF32Arr), String) do
+    match batch do
+    Batch(shader, exact_shader, larger, smaller) -> do
+      match Metal.open_with_exact(shader, exact_shader) do
+      Err(message) -> Err(message)
+      Ok(device) -> do
+        let (a, b) = upload_pair(device, larger)
+        let (c, d) = upload_pair(device, smaller)
+        let first = enqueue(device, a, b)
+        let second = enqueue(device, c, d)
+        assert Metal.outstanding(device) == 2
+        Authority.ignore(
+          println(
+            "Host continued with two Metal submissions outstanding before the first await"
+          )
+        )
+        let second_output = completed(second)
+        assert Metal.outstanding(device) == 1
+        let first_output = completed(first)
+        assert Metal.outstanding(device) == 0
+        let smaller_result = download(second_output)
+        let larger_result = download(first_output)
+        extra_cases(device, shader)
+        Ok((larger_result, smaller_result))
+      end
+      end
+    end
+    end
+  end
+
+  -- The owner receives host arrays and sends host arrays back. GPU resources
+  -- live in its handler, including both Flight values while the host runs.
+  type CollectReq = CollectReq
+
+  actor Owner do
+    state { batch : Option(Batch) }
+
+    init do
+      { batch: None }
+    end
+
+    on Collect(reply_to) do
+      let result =
+        match state.batch do
+        Some(batch) -> exercise(batch)
+        None -> Err("no batch staged")
+        end
+      Actor.reply(reply_to, result)
+      { batch: None }
+    end
+
+    on Stage(shader : String, exact_shader : String, first : Inputs, second : Inputs) do
+      { batch: Some(Batch(shader, exact_shader, first, second)) }
+    end
+  end
+
+  fn read_shader(path : String) : String do
+    match Authority.must(File.read(path)) do
+    Ok(contents) -> contents
+    Err(_) -> panic("could not read the SPIR-V fixture")
+    end
+  end
+
+  fn main() : Unit needs IO.Console, IO.FileRead, IO.Foreign, IO.Process, IO.Gpu.Dispatch, IO.Gpu.Readback do
+    let (path, exact_shader, first_length, first_inputs) =
+      match Authority.must(System.argv()) do
+      Cons(_, Cons(shader_path, Nil)) -> (shader_path, "", 1000003, inputs(1000003, 17))
+      Cons(_, Cons(shader_path, Cons(exact_path, Nil))) -> (shader_path, read_shader(exact_path), 1000000, inputs(1000000, 17))
+      _ -> panic("usage: async_buffers shader.spv [exact.spv]")
+      end
+    let owner = spawn(Owner)
+    let _ =
+      send(owner, Owner.Stage(read_shader(path), exact_shader, first_inputs, inputs(65, 41)))
+    match Actor.call(owner, CollectReq, 55000) do
+    Ok(Ok((first, second))) -> do
+      verify(second, 65, 41, "Second submission")
+      verify(first, first_length, 17, "First submission")
+      match Actor.call(owner, CollectReq, 55000) do
+      Ok(Err("no batch staged")) -> kill(owner)
+      _ -> panic("owner made the batch available more than once")
+      end
+    end
+    Ok(Err("no hardware Metal adapter")) -> Authority.ignore(System.exit(77))
+    Ok(Err(message)) -> panic(message)
+    Err(message) -> panic(message)
+    end
+  end
+
+end

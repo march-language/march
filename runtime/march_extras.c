@@ -5274,3 +5274,13 @@ int64_t march_cap_check_raw(void *kind, void *target) {
         return 1;
     return *march_sched_auth_slot() != NULL ? 1 : 0;
 }
+
+/* Distinct entry points let the audit attribute each native GPU operation
+ * to its caller. The wrapper checks the corresponding kind on the slow path. */
+int64_t march_gpu_dispatch_check_raw(void) {
+    return march_cap_check_raw(NULL, NULL);
+}
+
+int64_t march_gpu_readback_check_raw(void) {
+    return march_cap_check_raw(NULL, NULL);
+}

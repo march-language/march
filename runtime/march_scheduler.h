@@ -635,6 +635,15 @@ typedef struct march_proc {
      * (march_runtime.c, "Log output buffer") instead of one write(2) each.
      * march_panic clears it, so an appender that panics cannot leave it set. */
     int                        log_depth;
+    /* march_drop_nested's state for this green thread (march_runtime.c,
+     * "Deep drop without deep recursion"): drop_depth is nonzero while a
+     * deep drop drains, and drop_q holds the children queued meanwhile.  The
+     * queue is empty whenever drop_depth is 0; its buffer is kept for reuse
+     * and freed with the proc. */
+    int                        drop_depth;
+    size_t                     drop_len;
+    size_t                     drop_cap;
+    void                      *drop_q;
 } march_proc;
 
 /* Bump a single-writer counter: relaxed load + store, the same instructions
