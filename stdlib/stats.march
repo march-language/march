@@ -744,7 +744,7 @@ mod Stats do
 
   doc """
   Sample variance, returning `Err` on an empty list. A single element
-  gives `Ok(0.0)` (unlike `std_dev_safe`).
+  gives `Ok(0.0)`, as does `std_dev_safe`.
 
   ## Examples
 
@@ -761,19 +761,19 @@ mod Stats do
   end
 
   doc """
-  Sample standard deviation, returning `Err` on an empty or single-element list.
+  Sample standard deviation, returning `Err` on an empty list. A single
+  element gives `Ok(0.0)`, the square root of `variance_safe([x])`.
 
   ## Examples
 
       march> (Stats.std_dev_safe([1.0, 3.0, 5.0])) == Ok(2.0)
       true
-      march> Stats.std_dev_safe([5.0])
-      Err("Stats.std_dev_safe: need at least 2 elements")
+      march> (Stats.std_dev_safe([5.0])) == Ok(0.0)
+      true
   """
   fn std_dev_safe(xs : List(Float)) : Result(Float, String) do
     match xs do
     Nil -> Err("Stats.std_dev_safe: empty list")
-    Cons(_, Nil) -> Err("Stats.std_dev_safe: need at least 2 elements")
     _ -> Ok(std_dev(xs))
     end
   end

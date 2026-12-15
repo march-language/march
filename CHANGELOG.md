@@ -362,6 +362,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Stats.std_dev_safe([x])` is `Ok(0.0)`, like `variance_safe([x])`.** The two `_safe`
+  functions disagreed on a one-element list (`Ok(0.0)` against `Err`). They now agree with each
+  other and with the unsafe `variance`/`std_dev`, which return `0.0`. An empty list is still `Err`.
+- **`Logger.format_text` and `format_logfmt` print an atom field once-coloned.** An atom field
+  came out as `status=::ok`, because the formatter added a colon that `to_string` of an atom
+  already prints. It is now `status=:ok`, matching `format_json`.
 - **A function's `needs` bound sees calls written through `import` or `alias`.** After `import Shout`, `fn quiet() needs () do log("x") end` was accepted although `Shout.log` prints; so was `S.log("x")` after `alias Shout, as: S`. Both are now `cap_bound`, as `Shout.log("x")` already was, and the module ceiling, `restrict` reach and `main`'s grant check count such calls too.
 - **A nested module's name scope is judged against its nearest enclosing module.** `Outer` with `needs IO.Registry(prefix("w."))`, `Mid` with `prefix("w.x.")` and `In` with `prefix("w.")` was accepted, letting `In` register names outside `Mid`'s scope; it is now `cap_scope_violation`.
 - **`no_redirects(w)` no longer gets a quoting fix.** The `prefix(w)` → `prefix("w")` fix was offered for any option with a name argument; it is now offered only for `prefix`, and other options say they take no value.
