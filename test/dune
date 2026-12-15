@@ -6540,6 +6540,32 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/let_shadow_rebind.expected native_let_shadow_rebind.out)))
 
+; ── string_grapheme_count counts codepoints on every backend ──
+; Native half; the js_codepoint_count rules below are the JS half. The JS
+; runtime segmented grapheme clusters until 2026-12-15.
+(rule
+ (targets native_codepoint_count native_codepoint_count.out)
+ (deps (file %{exe:../bin/main.exe})
+       (file ../runtime/march_runtime.c) (file ../runtime/march_runtime.h)
+       (file ../runtime/march_scheduler.c) (file ../runtime/march_reclaim.c) (file ../runtime/march_reclaim.h) (file ../runtime/march_scheduler.h)
+       (file ../runtime/march_heap.c) (file ../runtime/march_heap.h)
+       (file ../runtime/march_gc.c) (file ../runtime/march_gc.h)
+       (file ../runtime/march_message.c) (file ../runtime/march_message.h)
+       (file ../runtime/march_deque.h)
+       (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
+       (file ../runtime/base64.c) (file ../runtime/sha1.c)
+       (file native/codepoint_count.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_codepoint_count
+        native/codepoint_count.march)
+   (with-stdout-to native_codepoint_count.out
+        (system "./native_codepoint_count")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/codepoint_count.expected native_codepoint_count.out)))
+
 ; ── Regression: zero-arg closure param in a default-arg fn freed too early ──
 ; A module-nested fn with default-arg params AND a trailing zero-arg closure
 ; param desugars (general match-merge path) into a tuple build + destructure.
@@ -9388,6 +9414,23 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest) (action (diff native/let_shadow_rebind.expected js_let_shadow_rebind.out)))
+
+; JS half of native_codepoint_count.
+(rule
+ (targets js_codepoint_count.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/codepoint_count.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_codepoint_count.mjs native/codepoint_count.march)))
+
+(rule
+ (targets js_codepoint_count.out)
+ (deps js_codepoint_count.mjs march_runtime.mjs)
+ (action (with-stdout-to js_codepoint_count.out (run node js_codepoint_count.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/codepoint_count.expected js_codepoint_count.out)))
 
 (rule
  (targets js_newtype_counter.mjs)

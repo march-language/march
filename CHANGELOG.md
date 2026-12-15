@@ -362,6 +362,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`String.codepoint_count` gives the same answer on the JS target.** The JS runtime counted
+  grapheme clusters (`"e"` plus a combining accent was 1) while the interpreter and native code
+  counted codepoints (2), which is what `codepoint_count` and its legacy alias `grapheme_count`
+  document. JS now counts codepoints too.
 - **`Regex.matches_opts` honours `multiline`.** The option was accepted and ignored, so `^`
   and `$` always anchored to the whole string. With `multiline: true`, `^` now also matches
   right after a newline and `$` right before one.
