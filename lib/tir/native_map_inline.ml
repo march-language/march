@@ -637,6 +637,55 @@ let rec rewrite_expr (apply_fns : (string, Tir.fn_def) Hashtbl.t)
   | Tir.ESeq (e1, e2) -> Tir.ESeq (rewrite_expr e1, rewrite_expr e2)
   | other -> other
 
+module Closures = Map.Make (String)
+
+(* The single-use rewrite above can discard a closure allocation or its
+   aliases. When an extent check consumes the callback in one arm and drops
+   it in the other (as in Gpu.map2), keep those bindings and specialize the
+   call in place. The unboxed loop consumes the reference for a capturing
+   callback. A capture-free callback can be released once before entering
+   the same null-closure loop used by the single-use rewrite. *)
+let rewrite_retained_f32_map2 apply_fns extra_fns =
+  let rec go known = function
+    | Tir.ELet (v, rhs, body) ->
+      let rhs = go known rhs in
+      let closure = match rhs with
+        | Tir.EAlloc (Tir.TCon (name, []), Tir.AVar apply :: captures)
+        | Tir.EStackAlloc (Tir.TCon (name, []), Tir.AVar apply :: captures)
+          when Tir_names.is_clo_struct name && Hashtbl.mem apply_fns apply.Tir.v_name ->
+          Some (apply, captures <> [])
+        | Tir.EAtom (Tir.AVar alias) -> Closures.find_opt alias.Tir.v_name known
+        | _ -> None
+      in
+      let known = Closures.update v.Tir.v_name (fun _ -> closure) known in
+      Tir.ELet (v, rhs, go known body)
+    | Tir.ECase (value, branches, default) ->
+      let branch (br : Tir.branch) =
+        let known = List.fold_left (fun env v -> Closures.remove v.Tir.v_name env)
+            known br.Tir.br_vars in
+        { br with Tir.br_body = go known br.Tir.br_body }
+      in
+      Tir.ECase (value, List.map branch branches, Option.map (go known) default)
+    | Tir.ESeq (first, second) -> Tir.ESeq (go known first, go known second)
+    | Tir.EApp (callee, [left; right; Tir.AVar closure as callback]) as call
+      when callee.Tir.v_name = "native_f32_arr_map2" ->
+      (match Closures.find_opt closure.Tir.v_name known with
+       | None -> call
+       | Some (apply, captures) ->
+         match try_unboxed_variant apply_fns extra_fns callee.Tir.v_name apply with
+         | None -> call
+         | Some unboxed ->
+           let callee = { callee with Tir.v_name = inline_name_of ~unboxed:true callee.Tir.v_name } in
+           let args = [left; right; Tir.AVar unboxed] in
+           let fn = Hashtbl.find apply_fns apply.Tir.v_name in
+           match fn.Tir.fn_params with
+           | clo :: _ when not captures && count_uses clo.Tir.v_name fn.Tir.fn_body = 0 ->
+             Tir.ESeq (Tir.EDecRC callback, Tir.EApp (callee, args))
+           | _ -> Tir.EApp (callee, args @ [callback]))
+    | other -> other
+  in
+  go Closures.empty
+
 (* ── Sum-map peephole (2026-10-06, phase C of
    specs/plans/2026-09-28-nativearray-fusion-plan.md) ──────────────────────
 
@@ -807,6 +856,7 @@ let run ?(sum_map = true) (m : Tir.tir_module) : Tir.tir_module =
   let extra_fns = ref [] in
   let new_fns = List.map (fun fn ->
       let body = rewrite_expr apply_fns extra_fns fn.Tir.fn_body in
+      let body = rewrite_retained_f32_map2 apply_fns extra_fns body in
       let body = if sum_map then fuse_sum_map body else body in
       { fn with Tir.fn_body = body }) m.Tir.tm_fns in
   { m with Tir.tm_fns = new_fns @ !extra_fns }
