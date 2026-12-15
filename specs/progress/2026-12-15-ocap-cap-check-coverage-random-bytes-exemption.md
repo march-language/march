@@ -16,3 +16,17 @@ is covered holds only for the interpreter REPL.
 
 Done when the exemption is scoped to `crypto.march`, the doc comment is corrected, and
 the REPL-JIT path resets the span table.
+
+## Fixed 2026-12-15
+
+- `test/test_cap_check_coverage.ml`: a new top-level `exempt_in file name` exempts `println`
+  in every stdlib file but `random_bytes` only in `crypto.march`; a bare `random_bytes` in any
+  other file is now audited like any checked builtin. The test fails if
+  `Io_ops_gen.shadowed_by_stdlib` gains a name `exempt_in` does not handle, and
+  "detects an unchecked call" checks the scoping (`string.march` is not exempt).
+- `lib/typecheck/io_ops_gen.ml`: the `shadowed_by_stdlib` comment now gives the right reason
+  for each name (`println` resolves to the Prelude fn; the raw `random_bytes` is stdlib-only,
+  and inside `crypto.march` the bare name is Crypto's own fn).
+- `lib/typecheck/typecheck.ml`: `check_module_with_env` (the REPL-JIT path) now resets
+  `Json_dispatch` and `stdlib_only_call_spans` at the start of each check, as
+  `check_module_core` does.
