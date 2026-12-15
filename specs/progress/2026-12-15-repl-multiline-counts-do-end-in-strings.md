@@ -25,3 +25,11 @@ Actual (REPL): no value is printed for any line; the session ends at EOF still i
 Interpreted / compiled: not applicable (REPL input handling only).
 
 Source: `count_token` / `do_end_depth` in lib/repl/multiline.ml. Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Closed (2026-12-15): already fixed on main
+
+`do_end_depth` now counts only code: `code_only` blanks `--` comments and string literals
+(triple-quoted ones too) before counting. Both repros print `= "a do b"`, `= 2` and `= 2`, `= 4`
+on 96629dd13. Pinned by `test_multiline_depth_ignores_comments_and_strings` in
+`test/test_codegen.ml` ("do in a comment", "do and end in strings", "do in a triple-quoted
+string").

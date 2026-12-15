@@ -1820,7 +1820,9 @@ let test_repl_registry_fn_is_typed () =
     let (out, code) = run_repl_session ~env_prefix:""
         [ "LazyNicheProbe.first_or([7, 8], 3)";
           {|LazyNicheProbe.first_or(true, "x")|};
-          "1 + 1" ] in
+          "1 + 1";
+          (* binding the result used to be "unbound variable" at run time *)
+          "let n = LazyNicheProbe.first_or([7, 8], 3)" ] in
     Alcotest.(check int)
       (Printf.sprintf "REPL exit code (output: %s)" out) 0 code;
     List.iter (fun (needle, what) ->
@@ -1828,7 +1830,8 @@ let test_repl_registry_fn_is_typed () =
         Alcotest.failf "expected %s (%s) in session output, got:\n%s" needle what out)
       [ "= 7\n", "first_or's Int result, untagged";
         "expected `List(Int)` but got `Bool`", "the ill-typed call is a type error";
-        "= 2\n", "the session goes on after the type error" ]
+        "= 2\n", "the session goes on after the type error";
+        "val n = 7", "a let of the call binds its result" ]
   end
 
 (* The same in a batch check: `march --check` refuses the ill-typed call. *)
