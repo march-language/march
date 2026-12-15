@@ -1,0 +1,36 @@
+-- A private, unannotated function of a NESTED module called with fewer
+-- arguments than it declares, as a `match` scrutinee, from a sibling in the
+-- same module.  Desugar spells that bare call `Reader.parse_value`; the
+-- arity check used to miss that spelling and type it as a partial
+-- application.  The shape of the stdlib/json.march merge break
+-- (#1503 + #1518).
+-- EXPECT-ERROR: Function `parse_value` expects 4 arguments, but got 2.
+mod Main do
+  needs IO.Console
+
+  mod Reader do
+    pfn parse_value(s, i, d, max) do
+      if d >= max do Err("too deep")
+      else if i >= string_length(s) do Err("end of input")
+      else parse_list(s, i + 1, d + 1, max) end end
+    end
+
+    pfn parse_list(s, i, d, max) do
+      if i > 3 do Ok((d, i)) else parse_value(s, i, d, max) end
+    end
+
+    fn parse_member(s, i) do
+      match parse_value(s, i) do
+        Err(e) -> Err(e)
+        Ok((v, j)) -> Ok(v + j)
+      end
+    end
+  end
+
+  fn main() needs IO.Console do
+    match Reader.parse_member("[[1]]", 0) do
+      Ok(n) -> println(int_to_string(n))
+      Err(e) -> println(e)
+    end
+  end
+end

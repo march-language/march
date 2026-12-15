@@ -649,7 +649,7 @@ mod Logger do
     LInt(n)   -> int_to_string(n)
     LFloat(x) -> float_to_string(x)
     LBool(b)  -> if b do "true" else "false" end
-    LAtom(a)  -> ":" ++ to_string(a)
+    LAtom(a)  -> to_string(a)
     LNull     -> "null"
     end
   end
@@ -681,6 +681,8 @@ mod Logger do
       "[INFO] login ok {user=ann, n=3}"
       march> Logger.format_text(Logger.LogEntry(Logger.Error, "boom", 0, "", []))
       "[ERROR] boom"
+      march> Logger.format_text(Logger.LogEntry(Logger.Info, "m", 0, "", [Logger.LogField("status", Logger.a(:ok))]))
+      "[INFO] m {status=:ok}"
   """
   fn format_text(e : LogEntry) : String do
     let fs = entry_fields(e)

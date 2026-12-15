@@ -1217,7 +1217,7 @@ let event_builtins =
     "tcp_accept"; "tcp_accept_timeout"; "tcp_recv_all"; "tcp_recv_chunk"; "tcp_recv_chunk_timeout";
     "tcp_recv_chunked_frame"; "tcp_recv_exact"; "tcp_recv_http"; "tcp_recv_http_headers";
     "tcp_recv_timeout"; "tls_accept"; "tls_read"; "tls_read_timeout"; "ws_recv"; "ws_select";
-    "file_read"; "file_read_line"; "file_read_chunk"; "csv_next_row"; "io_read_byte"; "io_read_line";
+    "file_read"; "file_read_line"; "file_read_chunk"; "csv_next_row"; "io_read_byte"; "io_read_line"; "io_read_line_opt";
     "process_read_line"; "process_wait_proc"; "http_server_wait"; "unix_time"; "unix_time_ms";
     "sys_uptime_ms"; "vault_get"; "vault_ns_get"; "vault_put_new"; "mailbox_size"; "mailbox_backlog" ]
 

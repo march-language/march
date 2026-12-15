@@ -309,8 +309,8 @@ mod Regex do
     end
   end
 
-  pfn nfa_loop(items, m, s, slen, pos, active, astart, aend) do
-    if accepts_here(active, m, pos, slen, aend) do
+  pfn nfa_loop(items, m, s, slen, pos, active, astart, aend, ml) do
+    if accepts_here(active, m, s, pos, slen, aend, ml) do
       true
     else
       if pos >= slen do
@@ -318,18 +318,19 @@ mod Regex do
       else
         let c = string_byte_at(s, pos)
         let stepped = step_states(items, m, active, c, Nil)
-        let seeded = if astart do stepped else set_add(stepped, 0) end
+        -- `^` allows a start at 0 only, or (multiline) after each newline.
+        let seeded = if astart && !(ml && c == 10) do stepped else set_add(stepped, 0) end
         nfa_loop(items, m, s, slen, pos + 1,
-                 eclose(items, m, seeded, Nil), astart, aend)
+                 eclose(items, m, seeded, Nil), astart, aend, ml)
       end
     end
   end
 
-  pfn accepts_here(active, m, pos, slen, aend) do
+  pfn accepts_here(active, m, s, pos, slen, aend, ml) do
     if !list_contains_int(active, m) do
       false
     else
-      if aend do pos == slen else true end
+      if aend do pos == slen || (ml && string_byte_at(s, pos) == 10) else true end
     end
   end
 
@@ -494,13 +495,19 @@ mod Regex do
       false
   """
   fn matches_linear(pattern : String, s : String) : Bool do
+    matches_linear_ml(pattern, s, false)
+  end
+
+  -- `matches_linear`; with `ml` (multiline) `^` also matches right after a
+  -- `\n` and `$` right before one.
+  pfn matches_linear_ml(pattern : String, s : String, ml : Bool) : Bool do
     match compile(pattern) do
     Err(_) -> false
     Ok(RegexPattern(astart, items0, aend)) -> do
       let items = expand_plus(items0, Nil)
       let m = list_len(items, 0)
       nfa_loop(items, m, s, string_byte_length(s), 0,
-               eclose(items, m, Cons(0, Nil), Nil), astart, aend)
+               eclose(items, m, Cons(0, Nil), Nil), astart, aend, ml)
     end
     end
   end
@@ -735,9 +742,9 @@ mod Regex do
   --
   -- - case_insensitive: when true, ASCII letters in both the pattern
   --   and the input are folded to lowercase before matching.
-  -- - multiline: reserved for future use.  Currently `^` always matches
-  --   string start and `$` always matches string end; line-aware
-  --   behaviour is not yet implemented.
+  -- - multiline: when true, `^` also matches right after a newline and
+  --   `$` right before one, so they anchor to each line. Only
+  --   `matches_opts` takes options.
   type RegexOpts = { case_insensitive : Bool, multiline : Bool }
 
   doc """
@@ -806,10 +813,15 @@ mod Regex do
 
   `case_insensitive` lowercases the pattern and input (ASCII only) before
   matching; the negated class escapes `\D`, `\W`, `\S` keep their meaning.
-  `multiline` currently has no effect.
+  `multiline` lets `^` match right after a newline and `$` right before
+  one, so they anchor to any line, not only the whole string.
 
       march> Regex.matches_opts("HELLO", "hello world", { case_insensitive: true, multiline: false })
       true
+      march> Regex.matches_opts("^b$", "a\nb\nc", { case_insensitive: false, multiline: true })
+      true
+      march> Regex.matches_opts("^b$", "a\nb\nc", Regex.default_opts())
+      false
   """
   fn matches_opts(pattern, string, opts) do
     -- Routed through the NFA simulation, not the backtracking matcher: a
@@ -818,7 +830,7 @@ mod Regex do
     -- pre-transform on the pattern and subject, so the option flags compose
     -- with either engine unchanged.
     let (p, s) = fold_case(opts, pattern, string)
-    matches_linear(p, s)
+    matches_linear_ml(p, s, opts.multiline)
   end
 
   doc """

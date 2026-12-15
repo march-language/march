@@ -193,8 +193,8 @@ mod HttpClient do
   doc """
   Retry a failed transport call up to `max_attempts` extra times
   (0 disables). Only transport errors are retried, not HTTP error statuses.
-  `backoff_ms` is stored but `run` currently retries immediately without
-  sleeping.
+  `run` and `with_connection` wait `backoff_ms` milliseconds before each
+  retry (0 retries at once).
 
   ## Examples
 
@@ -333,11 +333,22 @@ mod HttpClient do
   error. Returns the last error if every attempt fails.
   """
   fn transport_with_retry(req, retries_left) do
+    transport_with_backoff(req, retries_left, 0)
+  end
+
+  -- Wait `backoff_ms` before a retry; 0 or less does not sleep.
+  pfn backoff_sleep(backoff_ms : Int) : Unit do
+    if backoff_ms > 0 do sleep_ms(backoff_ms) else () end
+  end
+
+  -- `transport_with_retry`, waiting `backoff_ms` before each retry.
+  pfn transport_with_backoff(req, retries_left, backoff_ms) do
     match HttpTransport.request(req) do
     Ok(resp) -> Ok(resp)
     Err(e) -> do
       if retries_left > 0 do
-        transport_with_retry(req, retries_left - 1)
+        backoff_sleep(backoff_ms)
+        transport_with_backoff(req, retries_left - 1, backoff_ms)
       else
         Err(e)
       end
@@ -351,9 +362,13 @@ mod HttpClient do
   attempt). Returns the connect error if that fails.
   """
   fn reconnect_and_retry(req, retries_left) do
+    reconnect_backoff(req, retries_left, 0)
+  end
+
+  pfn reconnect_backoff(req, retries_left, backoff_ms) do
     match HttpTransport.connect(req) do
     Err(ce) -> Err(ce)
-    Ok(new_s) -> transport_keepalive(new_s, req, retries_left)
+    Ok(new_s) -> keepalive_backoff(new_s, req, retries_left, backoff_ms)
     end
   end
 
@@ -367,12 +382,18 @@ mod HttpClient do
   caller owns it.
   """
   fn transport_keepalive(s : Socket needs c, req, retries_left) do
+    keepalive_backoff(s, req, retries_left, 0)
+  end
+
+  -- `transport_keepalive`, waiting `backoff_ms` before each reconnect.
+  pfn keepalive_backoff(s : Socket needs c, req, retries_left, backoff_ms) do
     match HttpTransport.request_on(s, req) do
     Ok(resp) -> Ok((s, resp))
     Err(_) -> do
       let _ = Socket.close(s)
       if retries_left > 0 do
-        reconnect_and_retry(req, retries_left - 1)
+        backoff_sleep(backoff_ms)
+        reconnect_backoff(req, retries_left - 1, backoff_ms)
       else
         Err(Closed)
       end
@@ -659,10 +680,10 @@ mod HttpClient do
   of the error steps.
   """
   fn run_on(s : Socket needs c, req_steps, resp_steps, err_steps, max_redir, max_retries, req) do
-    run_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, req, "")
+    run_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, 0, req, "")
   end
 
-  pfn run_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, req, scope) do
+  pfn run_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, backoff_ms, req, scope) do
     match run_request_steps(req_steps, req) do
     Err(e) -> run_error_steps(err_steps, req, e)
     Ok(transformed_req) ->
@@ -671,8 +692,8 @@ mod HttpClient do
       Ok(_) -> do
       -- A connection an earlier request had to replace is closed: open a
       -- fresh one for this request instead of spending a retry on it.
-      let sent = if handle_is_closed(s) do reconnect_and_retry(transformed_req, max_retries)
-                 else transport_keepalive(s, transformed_req, max_retries) end
+      let sent = if handle_is_closed(s) do reconnect_backoff(transformed_req, max_retries, backoff_ms)
+                 else keepalive_backoff(s, transformed_req, max_retries, backoff_ms) end
       match sent do
       Err(transport_err) ->
         run_error_steps(err_steps, transformed_req, HttpTransportError(transport_err))
@@ -699,8 +720,8 @@ mod HttpClient do
 
   1. Run request steps left-to-right; the first `Err` short-circuits.
   2. Send with `HttpTransport.request` (a new connection per attempt),
-     retrying up to `max_retries` extra times on transport errors
-     (the configured backoff is currently not applied between attempts).
+     retrying up to `max_retries` extra times on transport errors and
+     waiting the configured `backoff_ms` before each retry.
   3. Follow redirects if `with_redirects` set a non-zero limit.
   4. Run response steps left-to-right.
   5. Any `Err` from steps 1-4 is fed to the error steps in order; the first
@@ -719,14 +740,14 @@ mod HttpClient do
 
   pfn run_scoped(client, req, scope) do
     match client do
-    Client(req_steps, resp_steps, err_steps, max_redir, max_retries, _) -> do
+    Client(req_steps, resp_steps, err_steps, max_redir, max_retries, backoff_ms) -> do
       match run_request_steps(req_steps, req) do
       Err(e) -> run_error_steps(err_steps, req, e)
       Ok(transformed_req) ->
         match hc_check_request(scope, transformed_req) do
         Err(e) -> Err(e)
         Ok(_) ->
-        match transport_with_retry(transformed_req, max_retries) do
+        match transport_with_backoff(transformed_req, max_retries, backoff_ms) do
         Err(transport_err) ->
           run_error_steps(err_steps, transformed_req, HttpTransportError(transport_err))
         Ok(resp) ->
@@ -782,9 +803,9 @@ mod HttpClient do
       Err(e) -> Err(HttpTransportError(e))
       Ok(s) -> do
         match client do
-        Client(req_steps, resp_steps, err_steps, max_redir, max_retries, _) -> do
+        Client(req_steps, resp_steps, err_steps, max_redir, max_retries, backoff_ms) -> do
           fn do_request(req) do
-            run_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, req, scope)
+            run_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, backoff_ms, req, scope)
           end
           let result = callback(do_request)
           let _ = Socket.close(s)

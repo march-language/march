@@ -21,6 +21,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`IO.read_line_opt()`.** Reads a line from stdin like `IO.read_line()`, but returns
+  `None` at end of input, so a blank line (`Some("")`) and end of input can be told apart.
+  `IO.read_line()` still returns `""` for both.
 - **`HttpServer.send_early_hints(conn, headers)`** lets a handler opt in to sending
   a header-only `103 Early Hints` response before it prepares the final HTTP/1.1 response.
 
@@ -379,6 +382,52 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`String.codepoint_count` gives the same answer on the JS target.** The JS runtime counted
+  grapheme clusters (`"e"` plus a combining accent was 1) while the interpreter and native code
+  counted codepoints (2), which is what `codepoint_count` and its legacy alias `grapheme_count`
+  document. JS now counts codepoints too.
+- **`Regex.matches_opts` honours `multiline`.** The option was accepted and ignored, so `^`
+  and `$` always anchored to the whole string. With `multiline: true`, `^` now also matches
+  right after a newline and `$` right before one.
+- **`OrderedMap.filter` keeps the AVL balance.** It joined the two filtered subtrees with a
+  single rotation, which only repairs a height difference of 2, so a filter that kept a few keys
+  on one side and many on the other could leave the tree far out of balance (lookups stayed
+  correct, but the O(log n) depth bound was lost). It now uses a real AVL join.
+- **`HttpClient.with_retry` now waits `backoff_ms` between retries.** The value was stored but
+  never used, so every retry ran at once. `run` (and every verb built on it) and `with_connection`
+  now sleep `backoff_ms` before each retry; 0 still retries at once. The public helpers
+  `transport_with_retry`, `transport_keepalive`, `reconnect_and_retry` and `run_on`, which take
+  no client, keep retrying at once.
+- **`Enum.flat_map` is linear in its output.** It appended each result onto the whole
+  accumulator, so 2,000 inputs took 9.3 s interpreted. It now builds the list reversed and
+  reverses once; 8,000 inputs take under 0.2 s.
+- **`Decimal.div` returns scale `precision`, like `div_round`, and `Decimal.parse` reports bad
+  input.** `div(a, b, p)` returned scale `scale(a) + p` while `div_round(a, b, p)` returned `p`, so
+  swapping one for the other changed the number of digits (`"1.00" / 3` at 2 gave `0.3333`; now
+  `0.33`). New `Decimal.parse(s) : Option(Decimal)` returns `None` for `"12x"`, `""` or `"1.2.3"`,
+  where `from_string` gives a silent zero.
+- **`Membership.merge` is commutative on exact ties.** Two views holding the same node at the
+  same creation, incarnation and status but a different `name` or `addr` merged to different
+  results depending on order. The order now breaks such ties by the larger `addr`, then the larger
+  `name`, so `merge(a, b) == merge(b, a)`.
+- **`Stats.std_dev_safe([x])` is `Ok(0.0)`, like `variance_safe([x])`.** The two `_safe`
+  functions disagreed on a one-element list (`Ok(0.0)` against `Err`). They now agree with each
+  other and with the unsafe `variance`/`std_dev`, which return `0.0`. An empty list is still `Err`.
+- **`Logger.format_text` and `format_logfmt` print an atom field once-coloned.** An atom field
+  came out as `status=::ok`, because the formatter added a colon that `to_string` of an atom
+  already prints. It is now `status=:ok`, matching `format_json`.
+- **A call with too few arguments inside a nested module is a compile-time error.** In
+  `mod Outer do mod Inner do ... end end`, calling a function of `Inner` from `Inner` with
+  fewer (or more) arguments than it declares typechecked as a partial application, which
+  March does not have: the program then failed at run time (`arity mismatch` interpreted,
+  garbage arguments compiled), or the check reported unrelated type mismatches. It is now
+  an `[arity_mismatch]` error ("Function `f` expects 4 arguments, but got 2."), as it
+  already was at a file's top level.
+- **A nested module named like a stdlib module can call its own private functions.** Inside
+  `mod Parser do ... end` (nested in another module), calling one of its own `pfn`s reported
+  "Module `Parser` does not export `a`", because the name was looked up in the standard
+  library's `Parser`. It now resolves to the module's own function, as it already did for
+  public functions and for module names the stdlib does not use.
 - **A function's `needs` bound sees calls written through `import` or `alias`.** After `import Shout`, `fn quiet() needs () do log("x") end` was accepted although `Shout.log` prints; so was `S.log("x")` after `alias Shout, as: S`. Both are now `cap_bound`, as `Shout.log("x")` already was, and the module ceiling, `restrict` reach and `main`'s grant check count such calls too.
 - **A nested module's name scope is judged against its nearest enclosing module.** `Outer` with `needs IO.Registry(prefix("w."))`, `Mid` with `prefix("w.x.")` and `In` with `prefix("w.")` was accepted, letting `In` register names outside `Mid`'s scope; it is now `cap_scope_violation`.
 - **`no_redirects(w)` no longer gets a quoting fix.** The `prefix(w)` → `prefix("w")` fix was offered for any option with a name argument; it is now offered only for `prefix`, and other options say they take no value.

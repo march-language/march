@@ -24,3 +24,10 @@ Actual (interpreted / compiled): interpreted n = 250 / 500 / 1000 / 2000 inputs 
 Source: `flat_map` (`go`, `append_list`) in `stdlib/enum.march`. One fix direction: accumulate reversed and reverse once.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed (2026-12-15)
+
+`go` now pushes each `f(h)` onto a reversed accumulator (`push_rev`) and reverses once at the
+end, so the cost is O(output). `f` is still called left to right. 8,000 inputs producing 16,000
+elements take under 200 ms interpreted and compiled. Order tests added to
+`test/stdlib/test_enum.march`.

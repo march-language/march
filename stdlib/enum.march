@@ -81,26 +81,18 @@ mod Enum do
       []
   """
   fn flat_map(xs : List(a), f : a -> List(b) needs c) : List(b) needs c do
-    -- append_list: append ys onto xs (xs ++ ys). O(|xs|).
-    fn append_list(left : List(b), right : List(b)) : List(b) do
-      fn rev_onto(rev_xs, ys) do
-        match rev_xs do
-        Nil -> ys
-        Cons(h, t) -> rev_onto(t, Cons(h, ys))
-        end
+    -- Push each f(h) onto a reversed accumulator, then reverse once:
+    -- O(output) in all. f is still called left to right.
+    fn push_rev(ys : List(b), racc : List(b)) : List(b) do
+      match ys do
+      Nil -> racc
+      Cons(y, t) -> push_rev(t, Cons(y, racc))
       end
-      fn rev_left(xs, acc) do
-        match xs do
-        Nil -> acc
-        Cons(h, t) -> rev_left(t, Cons(h, acc))
-        end
-      end
-      rev_onto(rev_left(left, Nil), right)
     end
-    fn go(lst : List(a), acc : List(b)) : List(b) do
+    fn go(lst : List(a), racc : List(b)) : List(b) do
       match lst do
-      Nil        -> acc
-      Cons(h, t) -> go(t, append_list(acc, f(h)))
+      Nil        -> push_rev(racc, Nil)
+      Cons(h, t) -> go(t, push_rev(f(h), racc))
       end
     end
     go(xs, Nil)

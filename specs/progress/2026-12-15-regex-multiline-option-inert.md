@@ -23,3 +23,13 @@ Expected: `true`, `true`, `false`
 Actual (interpreted / compiled): `false`, `false`, `false` / same
 
 Source: `RegexOpts`, `matches_opts` in stdlib/regex.march.
+
+## Fixed (2026-12-15)
+
+Implemented rather than removed. The linear NFA engine (`nfa_loop`) gained an `ml` flag: with
+`^`, a new start state is also seeded after each `\n` byte, and with `$` a match is also
+accepted before a `\n` (`accepts_here`). `matches_opts` passes `opts.multiline` through a new
+private `matches_linear_ml`; `matches_linear` passes `false`, so nothing else changes. The repro
+now prints `true`, `true`, `false`, interpreted and compiled. Tests in
+`test/stdlib/test_regex.march` ("matches_opts multiline") and doctests on `matches_opts`. Only
+`matches_opts` takes options; the find/replace/split family has no `_opts` variant.

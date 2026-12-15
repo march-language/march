@@ -206,20 +206,42 @@ mod OrderedMap do
     end
   end
 
+  -- AVL join: every key of l < k < every key of r, any heights. Walks down
+  -- the taller side's inner spine to a subtree of about the other's height,
+  -- joins there, and rebalances on the way up (one rotation per level
+  -- suffices, as for insert). O(|height(l) - height(r)| + 1).
+  pfn tree_join(l : Tree(k, v), k : k, v : v, r : Tree(k, v)) : Tree(k, v) do
+    let hl = height(l)
+    let hr = height(r)
+    if hl > hr + 1 do
+      match l do
+      Node(ll, lk, lv, lr, _) -> balance(make_node(ll, lk, lv, tree_join(lr, k, v, r)))
+      Leaf -> make_node(l, k, v, r)
+      end
+    else if hr > hl + 1 do
+      match r do
+      Node(rl, rk, rv, rr, _) -> balance(make_node(tree_join(l, k, v, rl), rk, rv, rr))
+      Leaf -> make_node(l, k, v, r)
+      end
+    else make_node(l, k, v, r) end end
+  end
+
+  -- Join two trees with every key of l < every key of r.
+  pfn tree_concat(l : Tree(k, v), r : Tree(k, v)) : Tree(k, v) do
+    match tree_min(r) do
+    None -> l
+    Some((rk, rv)) -> tree_join(l, rk, rv, tree_delete_min(r))
+    end
+  end
+
   pfn tree_filter(t : Tree(k, v), cmp : k -> k -> Int, f : k -> v -> Bool) : Tree(k, v) do
     match t do
     Leaf -> Leaf
     Node(l, k, v, r, _) ->
       let l2 = tree_filter(l, cmp, f)
       let r2 = tree_filter(r, cmp, f)
-      if f(k, v) do
-        balance(make_node(l2, k, v, r2))
-      else
-        match tree_min(r2) do
-        None -> l2
-        Some((rk, rv)) -> balance(make_node(l2, rk, rv, tree_delete_min(r2)))
-        end
-      end
+      if f(k, v) do tree_join(l2, k, v, r2)
+      else tree_concat(l2, r2) end
     end
   end
 

@@ -26,3 +26,15 @@ Actual (interpreted / compiled): interpreted and compiled agree: `0.3333`, `0.33
 Source: `div`, `div_round`, `from_string` in `stdlib/decimal.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed (2026-12-15)
+
+- `div(a, b, p)` now returns scale `p`: the coefficient is `ca * 10^(p + sb - sa) / cb`, and a
+  negative shift scales `cb` up instead, so a dividend with more digits than `p` truncates.
+  `div_round` (`round(div(a, b, p + 1), p)`) is unchanged and still gives scale `p`.
+  Behaviour change: callers that relied on `scale(a) + p` get fewer digits. The only in-repo
+  caller is the Decimal test (`10 / 4` at 2, scale 0, unchanged).
+- New `parse(s) : Option(Decimal)`: an optional sign, digits, at most one `.`, at least one
+  digit. `from_string` keeps its silent zero and its doc points at `parse`.
+- Tests in `test/stdlib/test_decimal.march`; doctests on both. Interpreted and compiled agree.
+- The `refinement_unverified` hint on `div_round`'s call to `div` was there before this change.

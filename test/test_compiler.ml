@@ -1368,6 +1368,114 @@ let test_tc_arity_qualified_under_application () =
     (List.exists (fun (d : March_errors.Errors.diagnostic) ->
          contains "`M.add` expects 2 arguments, but got 1" d.message) ctx.diagnostics)
 
+(* A bare call of a sibling fn inside a NESTED module reaches the typechecker
+   as `Reader.parse_value` (desugar's [qualify_level] qualifies it), a key the
+   arity check did not look up.  The under-application was typed as a partial
+   application: accepted when nothing used the result, or reported later as a
+   confusing arrow-type mismatch when a `match` on `Ok`/`Err` did.  The shape
+   of the stdlib/json.march merge break: private, unannotated, in a recursive
+   group, called as a match scrutinee, with the callee defined before or after
+   the caller.  specs/progress/2026-12-14-nested-module-under-application.md *)
+let test_tc_arity_nested_module_under_application () =
+  let names_arity ctx =
+    List.exists (fun (d : March_errors.Errors.diagnostic) ->
+        contains "Function `parse_value` expects 4 arguments, but got 2" d.message)
+      ctx.March_errors.Errors.diagnostics in
+  let defined_before = typecheck {|mod Test do
+    mod Reader do
+      pfn parse_value(s, i, d, max) do
+        if d >= max do Err("too deep") else parse_list(s, i + 1, d + 1, max) end
+      end
+      pfn parse_list(s, i, d, max) do
+        if i > 3 do Ok((d, i)) else parse_value(s, i, d, max) end
+      end
+      fn parse_member(s, i) do
+        match parse_value(s, i) do
+          Err(e) -> Err(e)
+          Ok((v, j)) -> Ok(v + j)
+        end
+      end
+    end
+    fn main() do Reader.parse_member("x", 0) end
+  end|} in
+  Alcotest.(check bool) "callee before caller: arity error" true (names_arity defined_before);
+  let defined_after = typecheck {|mod Test do
+    mod Reader do
+      fn parse_member(s, i) do
+        match parse_value(s, i) do
+          Err(e) -> Err(e)
+          Ok((v, j)) -> Ok(v + j)
+        end
+      end
+      pfn parse_value(s, i, d, max) do
+        if d >= max do Err("too deep") else Ok((d, i)) end
+      end
+    end
+    fn main() do Reader.parse_member("x", 0) end
+  end|} in
+  Alcotest.(check bool) "callee after caller: arity error" true (names_arity defined_after);
+  (* Nothing constrains the result: this one used to typecheck outright. *)
+  let discarded = typecheck {|mod Test do
+    mod Reader do
+      pfn parse_value(s, i, d, max) do if d >= max do Err("e") else Ok((s, i)) end end
+      fn go(s) do
+        let _ = parse_value(s, 1)
+        0
+      end
+    end
+    fn main() do Reader.go("x") end
+  end|} in
+  Alcotest.(check bool) "discarded result: arity error" true (names_arity discarded)
+
+let test_tc_arity_nested_module_calls_ok () =
+  (* Correct calls, a parameter and a local that shadow the module fn's name,
+     and a call two modules deep are all left alone. *)
+  let ctx = typecheck {|mod Test do
+    mod A do
+      fn pv(a, b) do a + b end
+      fn by_param(pv) do pv(1) end
+      fn by_local() do
+        let pv = fn x -> x
+        pv(1)
+      end
+      fn full() do pv(1, 2) end
+      mod C do
+        pfn h(a, b, c) do a + b + c end
+        fn go() do h(1, 2, 3) end
+      end
+    end
+    fn main() do A.by_param(fn x -> x) + A.by_local() + A.full() + A.C.go() end
+  end|} in
+  Alcotest.(check bool) "no error" false (has_errors ctx)
+
+(* A nested module named like a stdlib module (`Parser`) calling its own
+   `pfn`: desugar spells the call `Parser.a`, which is not bound for a `pfn`,
+   and the registry lookup answered for the STDLIB `Parser` -- "Module
+   `Parser` does not export `a`".  `map` is a name the stdlib `Parser` does
+   export.  specs/progress/2026-12-14-nested-module-named-like-stdlib-pfn.md *)
+let test_tc_nested_module_named_like_stdlib_calls_own_pfn () =
+  let ctx = typecheck {|mod Test do
+    mod Parser do
+      pfn a(x) do if x > 0 do b(x - 1) + 10 else 1 end end
+      pfn b(x) do a(x) end
+      pfn map(x) do x * 100 end
+      fn c(x) do b(x) + map(2) end
+    end
+    fn main() do Parser.c(3) end
+  end|} in
+  Alcotest.(check bool) "no error" false (has_errors ctx);
+  let bad = typecheck {|mod Test do
+    mod Parser do
+      pfn a(x, y) do x + y end
+      fn c(x) do a(x) end
+    end
+    fn main() do Parser.c(3) end
+  end|} in
+  Alcotest.(check bool) "under-application still reported" true
+    (List.exists (fun (d : March_errors.Errors.diagnostic) ->
+         contains "Function `a` expects 2 arguments, but got 1" d.message)
+        bad.March_errors.Errors.diagnostics)
+
 let test_tc_arity_qualified_nested () =
   let ctx = typecheck {|mod Test do
     mod A do
@@ -21123,6 +21231,9 @@ let compiler_suites =
           Alcotest.test_case "arity: fn returning fn is ok"        `Quick test_tc_arity_fn_returning_fn_ok;
           Alcotest.test_case "arity: qualified under-application"  `Quick test_tc_arity_qualified_under_application;
           Alcotest.test_case "arity: nested qualified"             `Quick test_tc_arity_qualified_nested;
+          Alcotest.test_case "arity: nested-module under-application" `Quick test_tc_arity_nested_module_under_application;
+          Alcotest.test_case "arity: nested-module calls ok"       `Quick test_tc_arity_nested_module_calls_ok;
+          Alcotest.test_case "nested mod named like stdlib: own pfn" `Quick test_tc_nested_module_named_like_stdlib_calls_own_pfn;
           Alcotest.test_case "arity: qualified correct calls ok"   `Quick test_tc_arity_qualified_ok;
           Alcotest.test_case "root_cap() is rejected"              `Quick test_tc_root_cap_call_rejected;
           Alcotest.test_case "bare root_cap is rejected (R2)"       `Quick test_tc_root_cap_bare_rejected;

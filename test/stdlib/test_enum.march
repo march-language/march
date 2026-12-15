@@ -37,6 +37,16 @@ describe "Enum" do
       assert (head(result) == 1)
     end
 
+    test "flat_map keeps order across and inside results" do
+      let result = Enum.flat_map([1, 2, 3], fn x -> [x, x * 10, x * 100])
+      assert (result == [1, 10, 100, 2, 20, 200, 3, 30, 300])
+    end
+
+    test "flat_map with empty results in between" do
+      let result = Enum.flat_map([1, 2, 3, 4], fn x -> if x % 2 == 0 do [] else [x, x] end)
+      assert (result == [1, 1, 3, 3])
+    end
+
     test "flat_map empty" do
       let result = Enum.flat_map(Nil, fn (x : Int) -> Cons(x, Nil))
       assert (length(result) == 0)
