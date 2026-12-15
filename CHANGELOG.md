@@ -362,6 +362,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Regex.matches_opts` honours `multiline`.** The option was accepted and ignored, so `^`
+  and `$` always anchored to the whole string. With `multiline: true`, `^` now also matches
+  right after a newline and `$` right before one.
 - **`OrderedMap.filter` keeps the AVL balance.** It joined the two filtered subtrees with a
   single rotation, which only repairs a height difference of 2, so a filter that kept a few keys
   on one side and many on the other could leave the tree far out of balance (lookups stayed
