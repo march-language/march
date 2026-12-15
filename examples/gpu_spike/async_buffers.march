@@ -3,6 +3,8 @@ mod AsyncBuffers do
   needs IO.Console
   needs IO.FileRead
   needs IO.Foreign
+  needs IO.Gpu.Dispatch
+  needs IO.Gpu.Readback
   needs IO.Process
 
   import Kernel
@@ -208,7 +210,7 @@ mod AsyncBuffers do
     end
   end
 
-  fn main() : Unit needs IO.Console, IO.FileRead, IO.Foreign, IO.Process do
+  fn main() : Unit needs IO.Console, IO.FileRead, IO.Foreign, IO.Process, IO.Gpu.Dispatch, IO.Gpu.Readback do
     let path =
       match Authority.must(System.argv()) do
       Cons(_, Cons(shader_path, Nil)) -> shader_path

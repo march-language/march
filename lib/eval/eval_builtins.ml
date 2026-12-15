@@ -3223,6 +3223,12 @@ let base_env : env =
              1: Authority.check walks the layers. *)
           VInt (if cap_is_empty (cap_layers_now ()) then 0 else 1)
         | _ -> eval_error "cap_check_raw: expected (String, String)"))
+  ; ("gpu_dispatch_check_raw", VBuiltin ("gpu_dispatch_check_raw", function
+        | [] | [VUnit] -> VInt (if cap_is_empty (cap_layers_now ()) then 0 else 1)
+        | _ -> eval_error "gpu_dispatch_check_raw: takes no arguments"))
+  ; ("gpu_readback_check_raw", VBuiltin ("gpu_readback_check_raw", function
+        | [] | [VUnit] -> VInt (if cap_is_empty (cap_layers_now ()) then 0 else 1)
+        | _ -> eval_error "gpu_readback_check_raw: takes no arguments"))
   ; ("cap_layers", VBuiltin ("cap_layers", function
         | args when args = [] || args = [VUnit] -> cap_layers_now ()
         | _ -> eval_error "cap_layers: takes no arguments"))

@@ -152,13 +152,13 @@ let test_baselines_agree () =
     in
     let embedded_clauses = clauses_of (embedded_profile ()) in
     (* Two empty lists agree too — a broken [clauses_of] must fail here, not
-       certify.  9 = version + deny + 7 baseline clauses, the floor both
+       certify.  8 = version + deny + 6 baseline clauses, the floor both
        builders emit (forge's 8th, process-exec, is filtered above). *)
     Alcotest.(check bool)
       (Printf.sprintf "clause parse is non-trivial (%d clauses)"
          (List.length embedded_clauses))
       true
-      (List.length embedded_clauses >= 9);
+      (List.length embedded_clauses >= 8);
     Alcotest.(check (list string))
       "the embedded --cap-sandbox profile and forge's profile_for emit the \
        same clause set for the same capability set"
@@ -385,6 +385,29 @@ let test_netlisten_split () =
   check_net_split ~name:"NetListen" ~caps:[ "IO.Console"; "IO.NetListen" ]
     ~src:net_listen_src ~outbound:false ~listen:true
 
+let test_gpu_device_rule () =
+  if not is_macos then Alcotest.skip ()
+  else begin
+    let clause = {|(allow iokit-open (iokit-user-client-class "IOGPUDeviceUserClient"))|} in
+    let gpu_clauses caps =
+      clauses_of (March_forge.Cap_sandbox.profile_for ~caps ~binary:"/tmp/probe" ())
+    in
+    Alcotest.(check bool) "foreign code alone cannot open the Metal client"
+      false (List.mem clause (gpu_clauses ["IO.Foreign"]));
+    Alcotest.(check bool) "the launch policy admits the Metal client for GPU dispatch"
+      true (List.mem clause (gpu_clauses ["IO.Gpu.Dispatch"]));
+    let src = {|
+mod SbxGpu do
+  needs IO.Gpu.Dispatch
+  fn main() : Unit needs IO.Gpu.Dispatch do
+    Authority.ignore(Gpu.check_dispatch())
+  end
+end
+|} in
+    Alcotest.(check bool) "the embedded sandbox admits the same Metal client"
+      true (List.mem clause (profile_of src))
+  end
+
 let tests =
   [ Alcotest.test_case "sbpl NetConnect grants outbound only (both builders)" `Slow
       test_netconnect_split;
@@ -394,6 +417,8 @@ let tests =
       test_baselines_agree;
     Alcotest.test_case "sbpl conditional grants agree" `Slow
       test_conditional_grants_agree;
+    Alcotest.test_case "sbpl GPU grant opens only the Metal client" `Slow
+      test_gpu_device_rule;
     Alcotest.test_case "module-level let widens the profile" `Slow
       test_module_level_let_widens_profile;
     Alcotest.test_case "nested module widens the profile" `Slow

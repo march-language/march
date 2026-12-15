@@ -10,7 +10,8 @@ Work is on `codex/gpu-compute`, based on March `b4ffc8380`. The [implementation 
 | Kernel checker, Phase 2 | Seven tests exercise accepted Float arithmetic and source-local rejections for heap values, closures, captures, non-Float signatures, and calls. The checker starts with unary and binary straight-line scalar functions. | Additional types, captures or uniforms, and post-lowering verification belong with the kernel ABI and code generation. |
 | March-to-SPIR-V, Phase 3 | `march gpu` compiled `Kernel.mix` from March source to validated SPIR-V. The Metal run used the same shader at 1, 65, and 1,000,003 elements and matched the CPU call to `Kernel.mix` at every element. | Production dispatch and numerical parity for general inputs. |
 | Buffers and completion, Phase 4 | The Metal demo queued two independent FP32 submissions before either wait, awaited in reverse order, and matched all 65 and 1,000,003 results to the CPU. March checks linear use of both device buffers and completion handles. The owning actor exchanges host arrays and commands. | Per-flight deadlines and recovery from fatal wgpu-native failures are outside the demo API. |
-| Phases 5–6 | Planned. | GPU authority and launch and index proofs. |
+| GPU authority, Phase 5 | March checks dispatch and readback separately. Binary inspection attributes the checks to the owning Metal module, and dependency audit detects added GPU permissions. The Apple Silicon sandbox test allows Metal with the GPU grant and blocks it without one. | Linux Vulkan execution and device-path enforcement in the embedded Linux sandbox are outside the Metal slice. |
+| Refinements, Phase 6 | Planned. | Launch and index proofs. |
 
 The first `dune runtest` run found a separate interpreter harness load list. Commit `bb610ca80` registered `gpu.march` there, and the GPU interpreter cases passed on rerun. The typed CLI tests and the compiled golden test already passed through the normal stdlib manifest.
 

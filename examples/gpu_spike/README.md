@@ -118,3 +118,26 @@ separate per-flight deadline. Reported device loss consumes the claimed
 completion and releases its output. Fatal submit or poll failures from the
 pinned native library fail the smoke process. GPU resource handles stay within
 the demo's owning actor. Host arrays sent through its mailbox are copy-on-write.
+
+## GPU authority
+
+Opening a device, uploading, submitting, and awaiting require
+`IO.Gpu.Dispatch`. Copying a result into a host array requires
+`IO.Gpu.Readback`. `IO.Gpu` grants both. The backend checks authority before
+entering its blocking FFI calls. Cancelling and discarding release owned
+resources. The CPU combinators require neither GPU capability.
+
+`forge cap inspect` attributes the two GPU capabilities to `Metal`. FFI still
+has partial audit coverage, and `forge audit --inferred` reports the GPU
+permissions when a dependency starts using them. On Apple Silicon, both
+sandbox launchers grant the `IOGPUDeviceUserClient` class for a GPU policy.
+The OS gates device access as a whole, and March distinguishes dispatch from
+readback. On Linux, `forge cap run` controls `/dev/dri` visibility. The embedded
+Linux seccomp profile does not mediate device paths.
+
+```sh
+dune build bin/main.exe forge/bin/main.exe
+LLC=/opt/homebrew/opt/llvm/bin/llc WGPU_NATIVE_DIR=/tmp/march-wgpu-native \
+  MARCH_STDLIB="$PWD/stdlib" MARCH_BIN="$PWD/_build/default/bin/main.exe" \
+  FORGE_BIN="$PWD/_build/default/forge/bin/main.exe" examples/gpu_spike/run.sh --gpu-authority
+```

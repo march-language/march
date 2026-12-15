@@ -6977,7 +6977,10 @@ let compile filename =
                    (literal \\\"/dev/stdout\\\") (literal \\\"/dev/stderr\\\") \
                    (literal \\\"/dev/tty\\\"))";
                 Buffer.add_string b "(allow sysctl-read)(allow mach*)(allow signal)";
-                Buffer.add_string b "(allow ipc-posix-shm)(allow iokit-open)";
+                Buffer.add_string b "(allow ipc-posix-shm)";
+                if holds "IO.Gpu" then
+                  Printf.bprintf b "(allow iokit-open (iokit-user-client-class \\\"%s\\\"))"
+                    March_forge.Cap_sandbox.metal_user_client;
                 (* Scoped filesystem grants.
                    WRITE only, and that asymmetry is measured, not assumed:
 

@@ -22,6 +22,9 @@ val enforceability : string -> enforcement
 val advisory_caps : string list
 (** Capabilities this platform cannot enforce, for reporting. *)
 
+val metal_user_client : string
+(** IOKit user-client class used by the Apple Silicon Metal compute backend. *)
+
 val profile_for :
   ?scopes:(string * string option) list -> caps:string list -> binary:string ->
   unit -> string

@@ -1,19 +1,17 @@
 mod VectorAddSpike do
 
-  needs Ffi
   needs IO.Console
   needs IO.FileRead
   needs IO.Foreign
   needs IO.Foreign.Blocking
+  needs IO.Gpu.Dispatch
+  needs IO.Gpu.Readback
   needs IO.Process
 
   import Kernel
+  import Metal
 
   type Smoke = VectorAdd | LlvmProbe | MarchKernel
-
-  extern "gpu_spike" : Cap(Ffi) do
-    blocking fn vector_add(a : NativeF32Arr, b : NativeF32Arr, shader : String) : Result(NativeF32Arr, String) = "march_gpu_spike_vector_add"
-  end
 
   pfn lhs_at(i : Int) : Float do
     int_to_float(i % 4096 - 2048)
@@ -46,7 +44,7 @@ mod VectorAddSpike do
   fn run_case(n : { Int | _ >= 0 }, shader : String, reference : Float -> Float -> Float, name : String) : Unit do
     let a = fill(n, 0, NativeArray.make_f32(n, 0.0), lhs_at)
     let b = fill(n, 0, NativeArray.make_f32(n, 0.0), rhs_at)
-    match vector_add(a, b, shader) do
+    match Metal.run_sync(a, b, shader) do
     Ok(out) -> do
       assert NativeArray.length_f32(out) == n
       let mismatch = first_mismatch(out, n, 0, reference)
@@ -63,7 +61,7 @@ mod VectorAddSpike do
     end
   end
 
-  fn main() : Unit needs IO.Console, IO.FileRead, IO.Foreign, IO.Process do
+  fn main() : Unit needs IO.Console, IO.FileRead, IO.Foreign, IO.Process, IO.Gpu.Dispatch, IO.Gpu.Readback do
     let (path, smoke) =
       match Authority.must(System.argv()) do
       Cons(_, Cons(shader_path, Nil)) -> (shader_path, VectorAdd)
@@ -86,12 +84,12 @@ mod VectorAddSpike do
     VectorAdd -> do
       let empty = NativeArray.make_f32(0, 0.0)
       let one = NativeArray.make_f32(1, 1.0)
-      assert Result.map(vector_add(empty, one, shader), NativeArray.length_f32) == Err("length mismatch")
+      assert Result.map(Metal.run_sync(empty, one, shader), NativeArray.length_f32) == Err("length mismatch")
       run_case(0, shader, add, "vector add")
       run_case(1, shader, add, "vector add")
-      let invalid = vector_add(one, one, "invalid shader bytes")
+      let invalid = Metal.run_sync(one, one, "invalid shader bytes")
       assert Result.map(invalid, NativeArray.length_f32) == Err("invalid SPIR-V shader")
-      let truncated = vector_add(one, one, string_slice(shader, 0, 20))
+      let truncated = Metal.run_sync(one, one, string_slice(shader, 0, 20))
       assert Result.map(truncated, NativeArray.length_f32) == Err("could not create the vector-add pipeline")
       run_case(65, shader, add, "vector add")
       run_case(1000000, shader, add, "vector add")

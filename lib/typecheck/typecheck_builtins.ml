@@ -245,6 +245,8 @@ let note_stdlib_decls (decls : Ast.decl list) : unit =
 (** Maps builtin function names to the IO capability they require.
     Used by the body-scanning pass (Phase 2) to detect missing [needs] declarations. *)
 let builtin_cap_table : (string * string) list = [
+  ("gpu_dispatch_check_raw", "IO.Gpu.Dispatch");
+  ("gpu_readback_check_raw", "IO.Gpu.Readback");
   (* ocap phase 2 (Task 10): only OPENS are charged. An operation on a handle
      the caller already holds (a File.Handle, File.Dir, Socket, Listener,
      Udp.UdpSocket, Tls.TlsConn/TlsCtx, WebSocket.WsSocket or Process) needs no
@@ -907,6 +909,8 @@ let builtin_bindings : (string * scheme) list =
        (runtime/march_extras.c). Stdlib-only; user code calls Authority.check.
        Not capability operations themselves, so not in builtin_cap_table. *)
     ("cap_check_raw",   Mono (TArrow (t_string, TArrow (t_string, t_int))));
+    ("gpu_dispatch_check_raw", Mono (TArrow (t_unit, t_int)));
+    ("gpu_readback_check_raw", Mono (TArrow (t_unit, t_int)));
     (* ocap phase 4: the per-green-thread authority slot and the launch
        layers (runtime/march_runtime.c; stdlib/authority.march declares
        Layer). A CapAuthRef is a saved slot value: an erased pointer to the
@@ -2222,8 +2226,7 @@ let builtin_types : (string * int) list =
     ("Tagged", 2);
     (* Alloc and Panic — future capability roots excluded from realtime contexts *)
     ("Alloc", 0); ("Panic", 0);
-    (* Capability token types — used as arguments to Cap(X).
-       Mirrors the full 21-entry hierarchy in lib/caps/cap_lattice.ml. *)
+    (* Capability token types — used as arguments to Cap(X). *)
     ("IO",            0); ("IO.Console",    0); ("IO.FileSystem", 0);
     ("IO.FileRead",   0); ("IO.FileWrite",  0); ("IO.Network",    0);
     ("IO.NetConnect", 0); ("IO.NetListen",  0); ("IO.Process",    0);
@@ -2231,6 +2234,7 @@ let builtin_types : (string * int) list =
     ("IO.Signal",     0);
     ("IO.Spawn",      0); ("IO.Mut",        0); ("IO.Telemetry",  0);
     ("IO.Foreign",    0); ("IO.Foreign.Blocking", 0); ("IO.NetConnect.TLS", 0);
+    ("IO.Gpu", 0); ("IO.Gpu.Dispatch", 0); ("IO.Gpu.Readback", 0);
     ("IO.WebSocket",  0); ("IO.Registry",   0);
     (* RingBuf — mutable fixed-capacity circular buffer (non-sendable) *)
     ("RingBuf",       1);

@@ -1,6 +1,9 @@
 -- Experimental CPU reference operations over packed binary32 arrays.
 mod Gpu do
 
+  needs IO.Gpu.Dispatch
+  needs IO.Gpu.Readback
+
   doc """
   Apply `f` to each element in input order. The callback receives a widened
   `Float`. Results are rounded to binary32 when stored.
@@ -55,6 +58,24 @@ mod Gpu do
   fn scan(input : NativeF32Arr, initial : Float, combine : Float -> Float -> Float) : NativeF32Arr do
     let n = NativeArray.length_f32(input)
     scan_loop(input, NativeArray.make_f32(n, 0.0), 0, n, initial, combine)
+  end
+
+  doc """Check GPU dispatch authority before opening a device, uploading or submitting work."""
+  fn check_dispatch() : Result(Unit, CapError) do
+    if gpu_dispatch_check_raw() == 0 do
+      Ok(())
+    else
+      Authority.check("IO.Gpu.Dispatch", "")
+    end
+  end
+
+  doc """Check GPU readback authority before transferring a device buffer to the host."""
+  fn check_readback() : Result(Unit, CapError) do
+    if gpu_readback_check_raw() == 0 do
+      Ok(())
+    else
+      Authority.check("IO.Gpu.Readback", "")
+    end
   end
 
 end

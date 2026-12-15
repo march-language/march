@@ -16,11 +16,13 @@ require_metal=0
 llvm_probe=0
 march_kernel=0
 async_buffers=0
+gpu_authority=0
 case "${1:-}" in
     --require-metal) require_metal=1; shift ;;
     --llvm-probe) require_metal=1; llvm_probe=1; shift ;;
     --march-kernel) require_metal=1; march_kernel=1; shift ;;
     --async-buffers) require_metal=1; async_buffers=1; shift ;;
+    --gpu-authority) require_metal=1; async_buffers=1; gpu_authority=1; shift ;;
     --check-watchdog)
         status=0
         watchdog 1 /bin/sleep 30 || status=$?
@@ -28,7 +30,7 @@ case "${1:-}" in
         exit ;;
 esac
 if [ "$#" -ne 0 ]; then
-    printf '%s\n' 'usage: run.sh [--require-metal | --llvm-probe | --march-kernel | --async-buffers | --check-watchdog]' >&2
+    printf '%s\n' 'usage: run.sh [--require-metal | --llvm-probe | --march-kernel | --async-buffers | --gpu-authority | --check-watchdog]' >&2
     exit 2
 fi
 
@@ -87,6 +89,27 @@ fi
     --ffi-link "$wgpu_dir/lib/libwgpu_native.dylib" \
     --ffi-link "-Xlinker -rpath -Xlinker $(shell_quote "$wgpu_dir/lib")" \
     "$example_dir/$source_file"
+
+if [ "$gpu_authority" -eq 1 ]; then
+    forge=${FORGE_BIN:-forge}
+    caps=IO.Console,IO.FileRead,IO.Process,IO.Foreign
+    "$forge" cap inspect --strict --allow-foreign --allow-only="$caps,IO.Gpu" "$build_dir/spike"
+    watchdog 60 env -u MARCH_GRANT "$forge" cap run --allow-only="$caps,IO.Gpu" "$build_dir/spike" -- "$@"
+    if watchdog 60 env -u MARCH_GRANT "$forge" cap run --allow-only="$caps" "$build_dir/spike" -- "$@" \
+        > "$build_dir/denied" 2>&1; then
+        printf '%s\n' 'Metal ran without the sandbox GPU grant' >&2
+        exit 1
+    fi
+    cat "$build_dir/denied"
+    grep -Fq 'process exited 77' "$build_dir/denied"
+    if MARCH_GRANT="$caps" watchdog 60 "$build_dir/spike" "$@" > "$build_dir/refused" 2>&1; then
+        printf '%s\n' 'Metal ran without the March GPU grant' >&2
+        exit 1
+    fi
+    grep -Fq 'IO.Gpu.Dispatch refused by the launch grant' "$build_dir/refused"
+    printf '%s\n' 'GPU audit, sandbox allow/deny, and March launch refusal passed'
+    exit 0
+fi
 
 status=0
 watchdog 60 "$build_dir/spike" "$@" || status=$?
