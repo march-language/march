@@ -2505,9 +2505,9 @@ let keep_os_sensitive ~groups suites =
 
    [seed_vc_cache dir] writes the stdlib's verdicts into [dir]'s cache before
    the test runs.  They are computed once per process by the compiler under
-   test (a `--check` of an empty module in a private directory and HOME), so
-   a seeded run reaches the same verdicts as a cold one: the key is the query
-   text, and z3 under a step limit is deterministic.  The test's own
+   test (`--check --refine-report` on an empty module in a private directory
+   and HOME).  A seeded run reaches the same verdicts as a cold one: the key
+   is the query text, and z3 under a step limit is deterministic.  The test's own
    obligations still start cold.  Tests ABOUT the cache (warm vs cold runs,
    what gets stored) must not seed; they build their own directories.
 
@@ -2556,11 +2556,12 @@ let vc_seed_files () =
         Unix.mkdir home 0o755;
         Out_channel.with_open_bin (Filename.concat dir "seed.march") (fun oc ->
           output_string oc "mod VcSeed do\n  fn main() : Int do 0 end\nend\n");
-        (* The query and rlimit logs are per-test env vars: a test that set
+        (* The report forces the full stdlib walk even for an empty module.
+           The query and rlimit logs are per-test env vars: a test that set
            one with putenv must not receive the seed's queries. *)
         ignore (Sys.command (Printf.sprintf
           "cd %s && env -u MARCH_REFINE_Z3_LOG -u MARCH_REFINE_RLIMIT_LOG -u MARCH_REFINE_Z3_ERRORS \
-           HOME=%s %s --check seed.march > /dev/null 2>&1"
+           HOME=%s %s --check --refine-report seed.march > /dev/null 2>&1"
           (Filename.quote dir) (Filename.quote home) (Filename.quote exe)));
         read_tree (List.fold_left Filename.concat dir [ ".march"; "cas"; "vc" ])
       end

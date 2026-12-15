@@ -391,7 +391,7 @@ end
         Alcotest.(check (list string)) "ledger unchanged" (strip without) (strip with_);
         (* and R2 still sees the metric certificate *)
         expect with_ "cnt" ~verdict:"reflected" ~detail:"guard: n >= 0");
-    gated "one pass: the stdlib forces no late-certificate re-check; a user metric does" (fun () ->
+    gated "the reflection report reuses a checked metric certificate" (fun () ->
         (* The stdlib is checked with every program, so a stdlib function
            whose metric certificate is decided late (R2) re-runs the check of
            every program: CI's test jobs doubled when Set's branch_nodes did
@@ -400,9 +400,10 @@ end
         let trivial = run ~env:"MARCH_REFLECT_DEBUG=1" ~args:"--check" "mod Tv do\n  fn one() : Int do 1 end\nend\n" in
         Alcotest.(check (list string)) "no re-check for a trivial program" [] (rechecks trivial);
         let cnt =
-          run ~env:"MARCH_REFLECT_DEBUG=1" ~args:"--check"
+          run ~env:"MARCH_REFLECT_DEBUG=1"
             "mod Lc do\n  @[decreases(n)]\n  fn cnt(n : {Int | _ >= 0}) : Int do\n    if n == 0 do 0 else cnt(n - 1) + 1 end\n  end\nend\n"
         in
+        reflected cnt "cnt";
         match rechecks cnt with
         | [ l ] when contains l "m.march:3:" -> ()
         | ls -> Alcotest.failf "expected one re-check naming m.march:3, got:\n%s" (String.concat "\n" ls));
@@ -475,7 +476,16 @@ end
         (* =all: the same skip line, byte for byte, plus the proved one. *)
         Alcotest.(check bool) "=all keeps the skip line" true (List.mem (List.hd (user bare)) (user all));
         Alcotest.(check bool) "=all adds the proved site" true
-          (List.exists (fun l -> String.sub l 0 12 = "proved\tuser\t" && contains l "\tprecondition\tpos\t_ > 0") (user all)))
+          (List.exists (fun l -> String.sub l 0 12 = "proved\tuser\t" && contains l "\tprecondition\tpos\t_ > 0") (user all)));
+    gated "a fix recheck emits diagnostics without replaying reflection reports" (fun () ->
+        let out = run ~env:"MARCH_FIX_VERIFY=0"
+          ~args:"--check --check-json --reflect-report --refine-report-sites=all --law-coverage-json --fix-verify-source m.march"
+          "mod Fx do\n  fn f(x : Int) : Int do 0 end\nend\n" in
+        Alcotest.(check bool) "unused parameter diagnostic" true (contains out {|"code":"unused_binding"|});
+        let reports = List.filter (fun l ->
+          List.exists (fun prefix -> String.starts_with ~prefix l)
+            [ "reflect report:"; {|{"kind":"law-coverage"|} ] || contains l "\tstdlib\t") (lines out) in
+        Alcotest.(check (list string)) "no reports in fix verification" [] reports)
   ]
 
 (* ── The §0 probes, pinned (accept side) ───────────────────────────────────

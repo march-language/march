@@ -154,6 +154,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Faster reflection reports and native checks of library files.** Reflection reports
+  reuse termination certificates from refinement checking when possible. Capability-only
+  file checks start from the library's own functions and lower the standard-library
+  bodies those functions reach.
 - **`String.split(s, "")` splits into characters (code points), not bytes.** A multi-byte
   character such as `é` or an emoji stays whole instead of being cut into invalid one-byte
   strings. A byte that is not valid UTF-8 is a piece of its own. `String.fold_split` and

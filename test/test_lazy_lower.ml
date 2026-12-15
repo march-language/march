@@ -169,6 +169,37 @@ let test_rootless_lowers_everything () =
           Alcotest.(check string) fd.fn_name (text eager fd.fn_name) (text lz fd.fn_name))
         lz.tm_fns)
 
+let test_library_check_roots () =
+  with_program ~std:[ lib_a ]
+    ~entry:{|mod T do
+  mod Nested do
+    fn helper(x : Int) : Int do LzA.used(x) end
+  end
+end|} (fun p ->
+      let (_, type_map) = March_typecheck.Typecheck.check_module p in
+      let library_root n = n = "Nested.helper" in
+      let make_check ?lazy_bodies () =
+        match Contract_pipeline.shared_check ~type_map ?lazy_bodies ~library_root
+                ~opt:true ~full:false p with
+        | None -> Alcotest.fail "expected shared check"
+        | Some check -> check in
+      let snapshot checked =
+        match Lazy.force checked.Contract_pipeline.sc_pre_opt with
+        | Ok m -> m
+        | Error e -> Alcotest.fail (Printexc.to_string e) in
+      let lazy_bodies = { Lower.lz_extra_roots = (fun () -> []) } in
+      let checked = make_check ~lazy_bodies () in
+      (match Lazy.force checked.sc_lowered with
+       | Error e -> Alcotest.fail (Printexc.to_string e)
+       | Ok (m, _) ->
+         Alcotest.(check bool) "unused body is deferred" true (is_stub m "LzA.unused"));
+      let actual = snapshot checked in
+      Alcotest.check strs "only the library root and its dependencies survive"
+        [ "LzA.helper"; "LzA.used"; "Nested.helper" ] (List.sort String.compare (names actual));
+      Alcotest.check strs "eager lowering gives the same snapshot"
+        (List.map Pp.string_of_fn_def actual.tm_fns)
+        (List.map Pp.string_of_fn_def (snapshot (make_check ())).tm_fns))
+
 let test_body_sees_aliases_as_declared () =
   (* [LzL.go] calls the prelude's [rev] by its bare name.  The entry's
      [import U] (whose [rev] differs) is processed after every stdlib module;
@@ -220,6 +251,7 @@ let suites =
          test_reached_lowered_unreached_stubbed;
        Alcotest.test_case "extra roots are lowered" `Quick test_extra_roots_lowered;
        Alcotest.test_case "no root: every body lowered" `Quick test_rootless_lowers_everything;
+       Alcotest.test_case "library check roots before Mono" `Quick test_library_check_roots;
        Alcotest.test_case "aliases as of the declaration" `Quick
          test_body_sees_aliases_as_declared;
        Alcotest.test_case "enclosing-module scope reinstated" `Quick

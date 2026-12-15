@@ -43,16 +43,20 @@ val lower_module :
   ?shadow_builtins:bool ->
   ?resumable:bool ->
   ?launch:bool ->
-  ?lazy_bodies:lazy_bodies -> Ast.module_ -> Tir.tir_module
+  ?lazy_bodies:lazy_bodies ->
+  ?library_root:(string -> bool) -> Ast.module_ -> Tir.tir_module
 (** [lazy_bodies] (default: none, eager): lower a stdlib module fn's body only
     when [Dce_pre_mono.walk] reaches it from the pre-mono prune's roots plus
     [lz_extra_roots ()] (asked once Pass 2 is done), and leave the others as
     stubs ([Tir_names.unlowered_marker]) that the prune removes.  The emitted
     program is the same as eager lowering's.  Only for a pipeline that runs
     the prune on this module with nothing in between that could reach a stub:
-    the native compile passes it (bin/main.ml), and every other caller lowers
-    eagerly.  Ignored with [test_mode], [hot_reload], [resumable] or a
-    [stdlib_context].
+    the native compile and file checks pass it (bin/main.ml). Ignored with
+    [test_mode], [hot_reload], [resumable] or a [stdlib_context].
+
+    [library_root] supplies fallback roots for lazy lowering if there is
+    no entry point or other ordinary DCE root. The caller must pass the
+    same roots to the pre-mono prune.
 
     [launch] (default [false]): the module is a program, so its entry calls
     [Authority.launch_init] with `main`'s request first (ocap phase 4): at

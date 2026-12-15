@@ -108,6 +108,10 @@ val rctx0 : rctx
     and a default-argument function's parameter still reports a possibly
     false [Enforced], exactly as before this parameter existed.
 
+    [?reflect_certs] receives the termination certificates for the reflection
+    report when the module walk can decide them. A [None] result asks the
+    caller to run the report's scratch check with every metric demanded.
+
     [?skip_stdlib_bodies], when given, names the files whose diagnostics the
     caller never shows (the stdlib's, the entry file excluded).  The final
     walk then leaves out the bodies wholly inside those files, where that
@@ -132,6 +136,7 @@ val check_module :
   ?audit:((Refine_audit.site * Refine_audit.disposition) list -> unit) ->
   ?pre_desugar_decls:A.decl list ->
   ?type_map:(A.span, March_typecheck.Typecheck.ty) Hashtbl.t ->
+  ?reflect_certs:(A.span, string) Hashtbl.t option ref ->
   ?skip_stdlib_bodies:(string -> bool) ->
   Err.ctx ->
   A.module_ ->
