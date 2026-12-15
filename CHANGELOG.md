@@ -362,6 +362,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Decimal.div` returns scale `precision`, like `div_round`, and `Decimal.parse` reports bad
+  input.** `div(a, b, p)` returned scale `scale(a) + p` while `div_round(a, b, p)` returned `p`, so
+  swapping one for the other changed the number of digits (`"1.00" / 3` at 2 gave `0.3333`; now
+  `0.33`). New `Decimal.parse(s) : Option(Decimal)` returns `None` for `"12x"`, `""` or `"1.2.3"`,
+  where `from_string` gives a silent zero.
 - **`Membership.merge` is commutative on exact ties.** Two views holding the same node at the
   same creation, incarnation and status but a different `name` or `addr` merged to different
   results depending on order. The order now breaks such ties by the larger `addr`, then the larger
