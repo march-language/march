@@ -3,6 +3,29 @@ mod Gpu do
 
   needs IO.Gpu.Dispatch
   needs IO.Gpu.Readback
+  cap verified
+
+  doc """Return the nonnegative element count of a packed binary32 array."""
+  fn element_count(input : NativeF32Arr) : { Int | _ >= 0 } do
+    let n = NativeArray.length_f32(input)
+    assert n >= 0
+    n
+  end
+
+  doc """Compare the element counts used by pointwise binary operations."""
+  fn same_extent(left : Int, right : Int) : { Bool | _ == (left == right) } do
+    left == right
+  end
+
+  @[lemma]
+  fn same_extent_symmetric(left : Int, right : Int) : { Unit | same_extent(left, right) == same_extent(right, left) } do
+    ()
+  end
+
+  @[lemma]
+  fn same_extent_transitive(a : Int, b : { Int | _ == a }, c : { Int | _ == b }) : { Unit | same_extent(a, c) } do
+    ()
+  end
 
   doc """
   Apply `f` to each element in input order. The callback receives a widened
@@ -16,11 +39,11 @@ mod Gpu do
   Apply `f(left[i], right[i])` to equal-length arrays. Results are rounded to
   binary32 when stored. Unequal lengths return `Err("length mismatch")`.
   """
-  fn map2(left : NativeF32Arr, right : NativeF32Arr, f : Float -> Float -> Float) : Result(NativeF32Arr, String) do
-    if NativeArray.length_f32(left) != NativeArray.length_f32(right) do
-      Err("length mismatch")
-    else
+  fn map2(left : NativeF32Arr, right : NativeF32Arr, f : Float -> Float -> Float) : Result(NativeF32Arr, { String | _ == "length mismatch" }) do
+    if same_extent(element_count(left), element_count(right)) do
       Ok(NativeArray.map2_f32(left, right, f))
+    else
+      Err("length mismatch")
     end
   end
 
@@ -32,7 +55,7 @@ mod Gpu do
     NativeArray.fold_f32(input, initial, combine)
   end
 
-  pfn scan_loop(input : NativeF32Arr, output : NativeF32Arr, i : Int, n : Int, acc : Float, combine : Float -> Float -> Float) : NativeF32Arr do
+  pfn scan_loop(input : NativeF32Arr, output : NativeF32Arr, n : { Int | _ >= 0 }, i : { Int | _ >= 0 && _ <= n }, acc : Float, combine : Float -> Float -> Float) : NativeF32Arr do
     if i >= n do
       output
     else
@@ -41,8 +64,8 @@ mod Gpu do
         scan_loop(
           input,
           NativeArray.set_f32(output, i, next),
-          i + 1,
           n,
+          i + 1,
           next,
           combine
         )
@@ -56,8 +79,8 @@ mod Gpu do
   Empty input returns an empty array.
   """
   fn scan(input : NativeF32Arr, initial : Float, combine : Float -> Float -> Float) : NativeF32Arr do
-    let n = NativeArray.length_f32(input)
-    scan_loop(input, NativeArray.make_f32(n, 0.0), 0, n, initial, combine)
+    let n = element_count(input)
+    scan_loop(input, NativeArray.make_f32(n, 0.0), n, 0, initial, combine)
   end
 
   doc """Check GPU dispatch authority before opening a device, uploading or submitting work."""
