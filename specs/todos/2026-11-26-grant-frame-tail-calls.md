@@ -14,3 +14,12 @@ overflows compiled at `--opt 0` and under node). Raise it to 10,000 when this is
 Fix sketch: the same shape as `hop_tail_calls`, testing the grant's layer instead
 (`Authority.frame_in_force` on `grant_layer_fn_of p`), for a tail call to a kept P
 function from code already under that grant.
+
+## Note (2026-12-15)
+
+The fix sketch alone would not lift `grant_callback_reentry` to 10,000: there each re-entry
+into `gate` comes from the app's callback, which runs under the app's captured authority, not
+under the grant, so a "grant already in force" test is false at that call and the wrapper is
+still entered. The sketch helps only a tail call to a kept P function from code already under
+P's grant (P code whose own wrapper was dropped, or a function frame's body inside P). Pin
+that shape with its own deep-recursion fixture when this is done.

@@ -40,3 +40,16 @@ can run under a wider caller authority than it was made under.
 - **Interpreter: a `use`/alias spelling read as a value.** `capture_named_value` wraps
   a named fn only when the variable's text is the fn's name (or ends in `.NAME`), so a
   fn read through an alias runs under its caller's authority.
+
+## Re-checked 2026-12-15
+
+The two interpreter items no longer show a gap from user code:
+
+- **Default-argument fn read as a value**: the checker refuses it (`unbound_variable` for a
+  top-level one, `unknown_qualified_name` for `Mod.f`), so no program reaches the
+  `VMultiarity` path with one.
+- **An alias spelling read as a value**: `run(L.peek)` after `alias Lim, as: L`, and `run(peek)`
+  after `import Lim`, print `refused` (the scope holds) both interpreted and compiled, for a
+  `peek` with `needs IO.FileRead("/srv/")` called on `/etc/hosts`.
+
+The REPL JIT items and the self-recursive-lambda and top-level-let items were not re-checked.

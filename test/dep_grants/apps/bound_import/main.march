@@ -1,0 +1,10 @@
+-- A function bounded by `needs ()` that reaches a printing package function
+-- through an `import`: the bound still sees what `Shout.log` reaches.
+mod Main do
+  needs IO.Console
+  import Shout
+
+  fn quiet() needs () do log("x") end
+
+  fn main() do quiet() end
+end

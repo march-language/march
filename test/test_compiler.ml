@@ -4619,7 +4619,19 @@ let test_name_scope_invalid () =
       ("an identifier-valued name option", {|needs IO.Mut("a", name(b))|},
        "takes a quoted string, not a name");
       ("a string-valued methods option", {|needs IO.NetConnect("h", methods("get"))|},
-       "takes HTTP method names") ]
+       "takes HTTP method names");
+      ("an identifier-valued flag", {|needs IO.NetConnect("h", no_redirects(w))|},
+       "is not a scope option that takes a value") ];
+  (* The quoting fix is offered for `prefix(w)` only: quoting the argument of
+     another option would not make the scope valid. *)
+  let fix_of needs =
+    snd (name_scope_check ~flags:"--check-json"
+           (Printf.sprintf "mod Bad do\n  %s\n  fn f() do 1 end\nend\n" needs)) in
+  if not (contains_substring (fix_of {|needs IO.Registry(prefix(w))|}) {|prefix(\"w\")|}) then
+    Alcotest.fail "prefix(w): the quoting fix is missing";
+  let j = fix_of {|needs IO.NetConnect("h", no_redirects(w))|} in
+  if contains_substring j {|no_redirects(\"w\")|} then
+    Alcotest.failf "no_redirects(w): a quoting fix is offered:\n%s" j
 
 (* Fix round 1 (review I1-I3, M4): the places a name call used to slip past
    the scope. Each is a reject case naming the out-of-scope name, and where a
@@ -4751,6 +4763,41 @@ end
     end
   end
   fn f() do Actor.unregister("logger") end
+end
+|};
+  (* A grandchild is judged against its NEAREST enclosing scope, not the
+     union of all of them: `In` may not widen back past `Mid`'s narrower
+     prefix to `Outer`'s. *)
+  let (rc, out) = name_scope_check
+      {|mod Outer do
+  needs IO.Registry(prefix("w."))
+  mod Mid do
+    needs IO.Registry(prefix("w.x."))
+    mod In do
+      needs IO.Registry(prefix("w."))
+      fn go() do
+        Actor.unregister("w.y")
+      end
+    end
+  end
+end
+|} in
+  Alcotest.(check bool) "a grandchild widening past its parent is refused" true (rc <> 0);
+  if not (contains_substring out
+            "wider than the enclosing module's `IO.Registry(prefix(\"w.x.\"))`.") then
+    Alcotest.failf "expected the parent's scope alone in the message:\n%s" out;
+  accepted "a grandchild within its parent's scope"
+    {|mod Outer do
+  needs IO.Registry(prefix("w."))
+  mod Mid do
+    needs IO.Registry(prefix("w.x."))
+    mod In do
+      needs IO.Registry(prefix("w.x.y."))
+      fn go() do
+        Actor.unregister("w.x.y.1")
+      end
+    end
+  end
 end
 |}
 

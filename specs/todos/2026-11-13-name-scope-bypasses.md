@@ -50,13 +50,8 @@ scoped one, the scoped module's call is not judged. Phase 4 closes this.
 
 ## Also open (Task 12 re-review)
 
-- **Grandchild widening.** Nested modules are checked against the union of all
-  ancestors' scopes, so `Outer prefix("w.")` > `Mid prefix("w.x.")` > `In prefix("w.")`
-  is accepted: `In` widens back past `Mid`. A nested module's scope should be
-  judged against its nearest enclosing declaration of the same capability.
-- **Over-eager machine fix.** The `prefix(w)` → `prefix("w")` fix is also offered
-  for other identifier-valued options such as `no_redirects(w)`, where quoting does
-  not make the scope valid. Offer it only for `prefix(...)`.
+Both items fixed on 2026-12-15 (`specs/progress/2026-12-15-name-scope-grandchild-and-prefix-fix.md`):
+grandchild widening and the over-eager `prefix` quoting fix.
 
 ## Note, 2026-11-17 (ocap phase 4 landed)
 
