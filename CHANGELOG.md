@@ -362,6 +362,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`OrderedMap.filter` keeps the AVL balance.** It joined the two filtered subtrees with a
+  single rotation, which only repairs a height difference of 2, so a filter that kept a few keys
+  on one side and many on the other could leave the tree far out of balance (lookups stayed
+  correct, but the O(log n) depth bound was lost). It now uses a real AVL join.
 - **`HttpClient.with_retry` now waits `backoff_ms` between retries.** The value was stored but
   never used, so every retry ran at once. `run` (and every verb built on it) and `with_connection`
   now sleep `backoff_ms` before each retry; 0 still retries at once. The public helpers
