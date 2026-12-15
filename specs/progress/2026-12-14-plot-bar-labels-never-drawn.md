@@ -27,3 +27,13 @@ Actual (interpreted / compiled): both `false` (interpreted).
 Source: `bar_series`, `render_x_axis` in `stdlib/plot.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+
+## Fixed (2026-12-14)
+
+`Series` in `stdlib/plot.march` gains `categories : List(String)`. Every factory sets it to
+`Nil`, except `bar_series`, which stores its labels there. `to_svg` takes the categories of the
+first series that has any. When there are some, the x ticks are 0..n-1, labelled with the names
+through a new `tick_text` argument of `render_x_axis` (escaped by `svg_text_el`). Test: "bar
+chart draws its category labels on the x axis" in `test/stdlib/test_plot.march` (run by the dune
+rule, `march test stdlib/test_plot.march`).

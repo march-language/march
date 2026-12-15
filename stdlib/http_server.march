@@ -197,7 +197,7 @@ mod HttpServer do
   `test_conn`, or a conn kept after the server closed its socket (compiled:
   when the connection ends; interpreted: when its request is done).
   """
-  @[stdlib_internal]
+  @[stdlib_internal("use the handle API in `HttpServer`")]
   fn fd(conn) do
     Socket.raw_fd(socket(conn))
   end

@@ -310,6 +310,28 @@ let test_entry_path_in_key () =
     (contains out_b (Filename.concat b "m.march")
      && not (contains out_b (Filename.concat a "m.march")))
 
+(* A clean `--check` stored its result under a key that did not include
+   `--disable-pass`, so a later check of the same source with a pass
+   disabled was answered from it and printed nothing at all
+   (specs/progress/2026-12-14-check-source-cache-ignores-disable-pass.md). *)
+let test_check_key_has_disabled_passes () =
+  require_compiler ();
+  with_scratch @@ fun dir ->
+  write_file (Filename.concat dir "m.march") "mod M do\n  fn main() do () end\nend\n";
+  let home = Filename.concat dir "home" in
+  let check extra log =
+    let cmd = Printf.sprintf "cd %s && env HOME=%s %s --check %s m.march > %s 2>&1"
+        (Filename.quote dir) (Filename.quote home) (Filename.quote compiler_exe)
+        extra (Filename.quote log) in
+    let rc = Sys.command cmd in
+    let out = read_file log in
+    if rc <> 0 then Alcotest.failf "check failed (rc=%d):\n%s" rc out;
+    out in
+  let _ = check "" (Filename.concat dir "plain.log") in
+  let off = check "--disable-pass lazy-lower --timings" (Filename.concat dir "off.log") in
+  Alcotest.(check bool) ("the run with a pass disabled typechecked again\n" ^ off) true
+    (contains off "infer")
+
 let tests =
   [ Alcotest.test_case "Stage 0: the host library probe is part of the CAS key" `Slow
       test_libprobe_in_cas_key;
@@ -323,4 +345,6 @@ let tests =
       test_depend_mode_unrelated_sibling;
     Alcotest.test_case "B7.2: a new sibling that becomes imported is not a stale hit" `Slow
       test_depend_mode_new_sibling_imported;
+    Alcotest.test_case "--check keys on --disable-pass" `Slow
+      test_check_key_has_disabled_passes;
   ]

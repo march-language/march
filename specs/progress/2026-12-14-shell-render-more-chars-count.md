@@ -32,3 +32,15 @@ Expected: the same output on every backend, with a remainder that matches what w
 Actual (interpreted / compiled): `é… 6 more chars` (interpreted and compiled); `é… 2 more chars` under `--target js` with node
 
 Source: `string`, `raw` in stdlib/shell_render.march; `march_string_grapheme_count` in runtime/march_runtime.c; `string_grapheme_count` in lib/eval/eval_builtins.ml.
+
+
+## Fixed (2026-12-14)
+
+`stdlib/shell_render.march` adds `cp_count`, which counts the non-continuation bytes from the
+cut to the end, and uses it for `more` in `string` and `raw`. The doc string no longer warns
+about the disagreement. Checked by hand: the todo's repro (combining accents, three flags,
+CRLF) prints identical lines interpreted and under `--target js` with node, e.g. `é… 6 more
+chars` in both. The test file cannot be built for JS (it uses `native_int_arr_*`), so the new
+test, "the remainder counts the codepoints that were cut" in
+`test/stdlib/test_shell_render.march`, pins the native output. The builtin's own backend
+difference is now `specs/todos/2026-12-14-string-grapheme-count-differs-by-backend.md`.

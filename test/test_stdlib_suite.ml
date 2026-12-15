@@ -12745,6 +12745,38 @@ let test_string_stats_histogram_exact () =
        Alcotest.(check bool) "peak_live_bytes is positive" true
          (get "peak_live_bytes" > 0))
 
+(* Frees must be counted on every free path, or peak_live_bytes is really
+   "total bytes ever allocated".  Compiled code mostly frees through the
+   non-atomic march_decrc_local / inline-RC tails, which used to skip the
+   tally: frees read 0 and peak_live_bytes grew with the loop count
+   (39.8 MB for bench/string_split_fold, which holds one field at a time).
+   Here 1000 strings of 1000 bytes are each dropped before the next is made,
+   so the peak is a few KB, far under the 1 MB allocated in total. *)
+let test_string_stats_frees_counted () =
+  with_compiled_program ~tag:"march_strfree"
+    ~env_prefix:"MARCH_STRING_STATS=1 "
+    ~src_text:
+      "mod StrFree do\n\
+    \  needs IO.Console\n\
+      \  pfn go(i : Int, n : Int, acc : Int) : Int do\n\
+      \    if i >= n do acc\n\
+      \    else\n\
+      \      let s = String.repeat(\"abcdefghij\", 100)\n\
+      \      go(i + 1, n, acc + String.byte_size(s))\n\
+      \    end\n\
+      \  end\n\
+      \  fn main() needs IO.Console do\n\
+      \    println(to_string(go(0, 1000, 0)))\n\
+      \  end\n\
+       end\n"
+    (fun err_file ->
+       let get k = string_stat_of ~stderr_file:err_file k in
+       let frees = get "frees" and peak = get "peak_live_bytes" in
+       Alcotest.(check bool)
+         (Printf.sprintf "frees >= 1000 (got %d)" frees) true (frees >= 1000);
+       Alcotest.(check bool)
+         (Printf.sprintf "peak_live_bytes < 100_000 (got %d)" peak) true (peak < 100_000))
+
 (* Bytes-copied is the counter that discriminates "borrowed views would help"
    from "allocation volume is the problem" — the two have different fixes, and
    wall time alone cannot tell them apart.  100 slices of 1000 bytes must
@@ -16004,6 +16036,8 @@ let stdlib_suites =
           test_sanitize_modes_do_not_share_cas_artifact;
         Alcotest.test_case "string stats: size histogram is exact" `Slow
           test_string_stats_histogram_exact;
+        Alcotest.test_case "string stats: frees counted on every free path" `Slow
+          test_string_stats_frees_counted;
         Alcotest.test_case "string stats: off unless MARCH_STRING_STATS is set" `Slow
           test_string_stats_off_by_default;
         Alcotest.test_case "string stats: bytes copied are tallied" `Slow

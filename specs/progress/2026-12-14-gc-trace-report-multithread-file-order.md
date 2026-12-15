@@ -23,3 +23,15 @@ That per-address balance still leaves about 1 unbalanced authority-touched addre
 held by the last killed actor's meta or proc, which are reclaimed lazily (deferred
 `march_reclaim_retire` and the reap) after main returns. It does not grow with the cycle
 count. The candidates were not traced one by one, so this is a guess.
+
+## Fixed (2026-12-14)
+
+Took the second option: a per-address balance. After the fold, `settle_balanced` in
+`scripts/gc-trace-report.py` counts the `alloc` and `free` lines of each address. When an address
+has at least one free and as many frees as allocs, none of its cells is live, whatever the line
+order, so any generation still marked live is settled (a `settled` step in its history). An
+address with more allocs than frees, or never freed, keeps its live objects, so a real leak is
+still reported. Test: "report: a free written after the address's reuse is not a leak" in
+`test/test_rc_trace.ml` (fails on the old script; it also pins that a real leak still exits 1).
+The unexplained ~1 unbalanced address per 10,000 cycles in `test_spawn_cycles_no_leak` is
+separate, and was not looked at.

@@ -31,3 +31,11 @@ Actual (interpreted / compiled): interpreted and compiled agree: `Range.size` st
 Source: `size`, `contains`, `is_empty` in `stdlib/range.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+
+## Fixed (2026-12-14)
+
+`size`, `contains` and `is_empty` in `stdlib/range.march` now check `r.step == 0` first and
+panic with a named message, matching `to_list` and `each`. They keep the plain record type:
+a `v.step != 0` precondition would put a new obligation on every caller. Test: "size, contains
+and is_empty name a zero step" in `test/stdlib/test_range.march`.

@@ -672,20 +672,25 @@ static void march_run_resource_dtor_slow(void *p, int32_t tag) {
     }
 }
 
-static inline void march_run_resource_dtor(void *p) {
-    int32_t tag = ((march_hdr *)p)->tag;
-    if (__builtin_expect(tag < 0, 0)) march_run_resource_dtor_slow(p, tag);
-}
-
-/* The string-stats tally plus the destructor check, for the last-reference
- * tails below: both concern negative-tag cells only, so one inlined test
- * covers them. */
+/* The string-stats tally plus the destructor check, for every path that
+ * frees a cell: both concern negative-tag cells only, so one inlined test
+ * covers them.  The tally lives HERE, not at each free site, because the free
+ * sites are many (march_decrc, its _freed / _local / _local_freed siblings,
+ * the inline-RC tails, march_free) and the local ones used to skip it: a
+ * compiled program reported "frees 0" under MARCH_STRING_STATS=1. */
 __attribute__((noinline, cold))
 static void march_rc_last_special(void *p, int32_t tag) {
     if (tag == MARCH_STRING_TAG && str_stats_on())
         str_stats_free(((march_string *)p)->len);
     march_run_resource_dtor_slow(p, tag);
 }
+
+/* Call on every free, just before the cell's memory is released. */
+static inline void march_run_resource_dtor(void *p) {
+    int32_t tag = ((march_hdr *)p)->tag;
+    if (__builtin_expect(tag < 0, 0)) march_rc_last_special(p, tag);
+}
+
 
 /* NOT zeroing (march_obj_malloc, 2026-10-02 -- was calloc).  The header is
  * written here; the payload is whatever the allocator's previous tenant left
@@ -803,10 +808,7 @@ void march_decrc(void *p) {
     if (gc_trace_on())
         gc_emit(prev == 1 ? "free" : "dec_ref", p, 0, prev - 1, tag);
     if (prev == 1) {
-        /* Read ->len while the object is still alive. */
-        if (tag == MARCH_STRING_TAG && str_stats_on())
-            str_stats_free(((march_string *)p)->len);
-        march_run_resource_dtor(p);
+        march_run_resource_dtor(p);  /* also tallies string stats */
         MARCH_FREE_BUMP();
         free(p);
     } else if (prev < 1) {
@@ -953,10 +955,6 @@ int64_t march_decrc_freed(void *p) {
     if (gc_trace_on())
         gc_emit(prev <= 1 ? "free" : "dec_ref", p, 0, prev - 1, tag);
     if (prev == 1) {
-        /* Sibling of march_decrc's free path — must tally too, or frees are
-         * undercounted and peak_live_bytes is inflated. */
-        if (tag == MARCH_STRING_TAG && str_stats_on())
-            str_stats_free(((march_string *)p)->len);
         march_run_resource_dtor(p); MARCH_FREE_BUMP(); free(p); return 1;
     }
     if (prev < 1) {
@@ -1238,9 +1236,8 @@ static void march_rc_last_underflow(void *p, int64_t prev, int local) {
 /* The out-of-line remainder of a last-reference free: a negative-tag cell
  * (string stats, resource / task destructor), or a thread's first gauge bump. */
 __attribute__((noinline, cold))
-static void march_rc_last_free_slow(void *p, int32_t tag, int stats) {
-    if (stats) march_rc_last_special(p, tag);
-    else march_run_resource_dtor(p);
+static void march_rc_last_free_slow(void *p, int32_t tag) {
+    if (tag < 0) march_rc_last_special(p, tag);
     MARCH_FREE_BUMP();
     free(p);
 }
@@ -1253,7 +1250,7 @@ void march_rc_last_atomic(void *p, int64_t prev) {
     if (__builtin_expect(prev != 1, 0)) march_rc_last_underflow(p, prev, 0);
     int32_t tag = ((march_hdr *)p)->tag;
     march_live_slot *s = march_live_self_fast();
-    if (__builtin_expect(tag < 0 || s == NULL, 0)) { march_rc_last_free_slow(p, tag, 1); return; }
+    if (__builtin_expect(tag < 0 || s == NULL, 0)) { march_rc_last_free_slow(p, tag); return; }
     march_live_add(s, -1);
     free(p);
 }
@@ -1262,7 +1259,7 @@ void march_rc_last_local(void *p, int64_t prev) {
     if (__builtin_expect(prev != 1, 0)) march_rc_last_underflow(p, prev, 1);
     int32_t tag = ((march_hdr *)p)->tag;
     march_live_slot *s = march_live_self_fast();
-    if (__builtin_expect(tag < 0 || s == NULL, 0)) { march_rc_last_free_slow(p, tag, 0); return; }
+    if (__builtin_expect(tag < 0 || s == NULL, 0)) { march_rc_last_free_slow(p, tag); return; }
     march_live_add(s, -1);
     free(p);
 }

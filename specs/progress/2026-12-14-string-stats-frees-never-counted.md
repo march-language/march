@@ -12,3 +12,18 @@ As a result `peak_live_bytes` is really total string bytes allocated, and it rep
 Fix: call the string-stats free hook from wherever a `march_string` is actually freed (or count
 string frees by type tag in the generic free), then check `frees` and `peak_live_bytes` against
 the two benchmarks above.
+
+
+## Fixed (2026-12-14)
+
+Cause: the tally sat at two free sites (`march_decrc`, `march_decrc_freed`) and in the
+atomic inline-RC tail, while compiled code mostly frees through `march_decrc_local`,
+`march_decrc_local_freed` and `march_rc_last_local`, which skipped it.
+
+Fix: the tally moved into `march_run_resource_dtor`, the negative-tag hook every free
+path already calls just before `free`, and the per-site copies are gone, so a new free
+path cannot miss it. The hook stays one predictable branch for non-string cells.
+
+Measured (`--opt 2`): `bench/string_split_fold` frees 0 -> 9000065, peak_live_bytes
+39800170 -> 800091. Test: test_stdlib_suite "string stats: frees counted on every free
+path" (1000 short-lived 1000-byte strings: frees >= 1000, peak < 100 KB).

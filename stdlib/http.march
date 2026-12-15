@@ -815,7 +815,9 @@ mod Http do
       if string_is_empty(url_host) do
         Err(MissingHost)
       else match url_port do
-        Some(-1) -> Err(InvalidPort(host_part))
+        -- A port that is not a number (mapped to -1 above) or is negative.
+        -- Only `-1` was refused before, so `:-5` came back as a request.
+        Some(p) when p < 0 -> Err(InvalidPort(host_part))
         _ -> Ok(Request(Get, url_scheme, url_host, url_port, url_path, url_query, Nil, ()))
         end end end
     end

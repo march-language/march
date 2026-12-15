@@ -1,24 +1,26 @@
 -- DistLink: cross-node process monitors and bidirectional links (P5c).
 --
--- Monitor protocol (two-step):
---   1. Local: call monitor(target_pid, timeout_ms) → sends MONITOR_REQ to
---      the node that hosts target_pid, returns Ok(MonitorRef).
---   2. Remote node: receives MONITOR_REQ, calls march_dist_monitor_register
---      in its C runtime.  On actor exit it sends MONITOR_FIRE back.
---   3. Local net-kernel loop: receives MONITOR_FIRE, delivers
---      Down(ref, pid, reason) to the watcher's mailbox.
+-- This module is the data side of the monitor protocol: the pending-monitor
+-- table (`empty_table`, `make_monitor`, `insert_monitor`, `remove_monitor`,
+-- `find_by_target`, `monitors_on_node`), the frame codecs,
+-- and `resend_pending`. It has no `monitor`/`demonitor` calls of its own;
+-- the node's net kernel drives the protocol:
+--   1. The watching node records a PendingMonitor and sends MONITOR_REQ to
+--      the node that hosts the target pid.
+--   2. That node calls march_dist_monitor_register in its C runtime. On
+--      actor exit it sends MONITOR_FIRE back.
+--   3. The watching node looks the monitor up by (node, pid) with
+--      `find_by_target` and delivers Down(ref, pid, reason) to the watcher.
 --
 -- Node-down: when the peer connection drops (PeerDown from SwimDriver), the
--- DistLink actor sweeps its pending_monitors table and fires Down(NodeDown)
--- locally to all watchers of targets on that node.
+-- pending table is swept with `monitors_on_node` and Down(NodeDown) is
+-- fired locally to all watchers of targets on that node.
 --
--- Links build on monitors: both sides call monitor on each other.  A Down
--- message triggers EXIT propagation in the linked process (unless trapping).
+-- Links build on monitors: both sides monitor each other. A Down message
+-- triggers EXIT propagation in the linked process (unless trapping).
 --
 -- Down reason:
 --   Normal | Killed | Crash(String) | NodeDown
---
--- MonitorRef is an opaque integer; demonitor(ref) cancels the monitor.
 mod DistLink do
   needs IO.NetConnect   -- resend_pending writes MONITOR_FIRE frames
 
@@ -180,10 +182,29 @@ mod DistLink do
   end
 
   doc """
-  The first monitor whose `target_pid` is [target_pid], or `None`. O(n) scan.
-  When several monitors (several watchers, or the same pid number on
-  different nodes) match, which one is returned is unspecified: the target
-  node is not compared.
+  The first monitor of pid [target_pid] on node [node_id], or `None`. O(n)
+  scan. Pid numbers are per node, so a MONITOR_FIRE from a node must be
+  looked up with that node's id: two nodes can both host a pid 7. When
+  several watchers monitor the same target, which one is returned is
+  unspecified.
+  """
+  fn find_by_target(tbl : MonitorTable, node_id : String, target_pid : Int) : Option(PendingMonitor) do
+    match tbl do
+      MonitorTable(mp) ->
+        let matches = List.filter_map(Map.entries(mp), fn pair ->
+          match pair do
+            (_, m) ->
+              if m.target_pid == target_pid && m.target_node == node_id do Some(m) else None end
+          end)
+        List.head_opt(matches)
+    end
+  end
+
+  doc """
+  The first monitor whose `target_pid` is [target_pid] on ANY node, or
+  `None`. O(n) scan. The node is not compared, so with the same pid number
+  on two nodes it can return the wrong monitor: use `find_by_target`, which
+  takes the node id.
   """
   fn find_by_target_pid(tbl : MonitorTable, target_pid : Int) : Option(PendingMonitor) do
     match tbl do

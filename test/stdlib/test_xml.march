@@ -121,6 +121,20 @@ mod TestXml do
       end
     end
 
+    -- A text run used to lose its leading whitespace and keep its trailing
+    -- whitespace, so `x <b>y</b> z` lost the space before `z`.
+    test "a text run keeps whitespace on both sides" do
+      let r = Xml.root(parse_ok("<a>x <b>y</b> z</a>"))
+      Test.assert_eq(Xml.text(r), Some("x  z"), "mixed content")
+      let r2 = Xml.root(parse_ok("<a>  hi  <b/>  there  </a>"))
+      Test.assert_eq(Xml.text(r2), Some("  hi    there  "), "padded runs")
+    end
+
+    test "whitespace-only text between tags is still dropped" do
+      let r = Xml.root(parse_ok("<a>\n  <b/>\n  <c/>\n</a>"))
+      Test.assert_eq(Xml.text(r), None, "no text")
+    end
+
   end
 
   -- ── Children / elements ───────────────────────────────────────────────────

@@ -196,4 +196,22 @@ describe "leave_diff_json" do
   end
 end
 
+-- untrack always announced a leave, so a user who closed one of two
+-- devices was shown as gone. leave_diff_after decides from the state.
+describe "leave_diff_after" do
+  test "no leave while another connection is tracked" do
+    let s1 = Presence.track_state(Presence.new_state(), "room:lobby", "alice", 7, "{}")
+    let s2 = Presence.track_state(s1, "room:lobby", "alice", 8, "{}")
+    let after_one = Presence.untrack_state(s2, "room:lobby", "alice", 7)
+    assert (Presence.leave_diff_after(after_one, "room:lobby", "alice", "{}") == None)
+  end
+
+  test "a leave once the last connection goes" do
+    let s1 = Presence.track_state(Presence.new_state(), "room:lobby", "alice", 7, "{}")
+    let s2 = Presence.track_state(s1, "room:lobby", "alice", 8, "{}")
+    let gone = Presence.untrack_state(Presence.untrack_state(s2, "room:lobby", "alice", 7), "room:lobby", "alice", 8)
+    assert (Presence.leave_diff_after(gone, "room:lobby", "alice", "{}") == Some(Presence.leave_diff_json("alice", "{}")))
+  end
+end
+
 end
