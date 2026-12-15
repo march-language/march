@@ -364,6 +364,18 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A call with too few arguments inside a nested module is a compile-time error.** In
+  `mod Outer do mod Inner do ... end end`, calling a function of `Inner` from `Inner` with
+  fewer (or more) arguments than it declares typechecked as a partial application, which
+  March does not have: the program then failed at run time (`arity mismatch` interpreted,
+  garbage arguments compiled), or the check reported unrelated type mismatches. It is now
+  an `[arity_mismatch]` error ("Function `f` expects 4 arguments, but got 2."), as it
+  already was at a file's top level.
+- **A nested module named like a stdlib module can call its own private functions.** Inside
+  `mod Parser do ... end` (nested in another module), calling one of its own `pfn`s reported
+  "Module `Parser` does not export `a`", because the name was looked up in the standard
+  library's `Parser`. It now resolves to the module's own function, as it already did for
+  public functions and for module names the stdlib does not use.
 - **A function's `needs` bound sees calls written through `import` or `alias`.** After `import Shout`, `fn quiet() needs () do log("x") end` was accepted although `Shout.log` prints; so was `S.log("x")` after `alias Shout, as: S`. Both are now `cap_bound`, as `Shout.log("x")` already was, and the module ceiling, `restrict` reach and `main`'s grant check count such calls too.
 - **A nested module's name scope is judged against its nearest enclosing module.** `Outer` with `needs IO.Registry(prefix("w."))`, `Mid` with `prefix("w.x.")` and `In` with `prefix("w.")` was accepted, letting `In` register names outside `Mid`'s scope; it is now `cap_scope_violation`.
 - **`no_redirects(w)` no longer gets a quoting fix.** The `prefix(w)` → `prefix("w")` fix was offered for any option with a name argument; it is now offered only for `prefix`, and other options say they take no value.

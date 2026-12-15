@@ -1635,6 +1635,18 @@ let check_wildcard_let_discard env (pat : Ast.pattern) rhs_expr rhs_ty =
      | None -> ())
   | _ -> ()
 
+(** [Some f] when [name] is ["<cap_qual_prefix>.f"] for a fn [f] declared in
+    the module being checked: the spelling desugar's [qualify_level] gives a
+    bare intra-module call inside a nested module. *)
+let own_module_fn env (name : string) : string option =
+  let prefix = env.cap_qual_prefix ^ "." in
+  if env.cap_qual_prefix <> "" && String.starts_with ~prefix name then
+    let bare = String.sub name (String.length prefix)
+        (String.length name - String.length prefix) in
+    if bare <> "" && not (String.contains bare '.') && StrMap.mem bare env.local_fns
+    then Some bare else None
+  else None
+
 (** The callback call-arity check (see [Typecheck_callarity]): in a call of a
     known function [f], an argument that is a function of KNOWN arity — a
     module fn named by value, a let-bound lambda, or a lambda literal — must
@@ -3342,6 +3354,17 @@ let rec infer_expr env (e : Ast.expr) : ty =
                 | None -> false)
          then canon_builtin_sig env t
          else t
+       | None when (match own_module_fn env name.txt with
+           | Some bare -> lookup_var bare env <> None | None -> false) ->
+         (* `Parser.a` written by desugar for a bare call of this nested
+            module's own `a` (see [own_module_fn]).  A public fn is bound
+            under that key up front; a `pfn` is not, and the registry lookup
+            below would answer for a STDLIB module of the same name ("Module
+            `Parser` does not export `a`"). *)
+         let bare = Option.get (own_module_fn env name.txt) in
+         let sch = Option.get (lookup_var bare env) in
+         warn_if_deprecated env name sch;
+         instantiate ~use_span:name.span ~use_name:bare env.level env sch
        | None     ->
          (* Try qualified module resolution: "Mod.func" *)
          match resolve_qualified_var name.txt env with
@@ -4316,6 +4339,23 @@ let rec infer_expr env (e : Ast.expr) : ty =
              let related =
                if def_span.Ast.file = name.span.Ast.file then Some def_span else None in
              if n_args <> arity && count_arrows f_ty >= arity then Some (name, arity, n_args, related)
+             else None
+           | None when (match own_module_fn env name.txt with
+               | Some bare -> StrMap.mem bare env.fn_arities | None -> false) ->
+             (* A bare call of a sibling fn inside a NESTED module: desugar's
+                [qualify_level] rewrote `pv(s, 1)` to `B.pv(s, 1)` (its prefix
+                is this module's [cap_qual_prefix]).  That key is in neither
+                table: [fn_arities] is keyed bare, and [qual_fn_arities] only
+                gets this module's fns at its export step, after its body is
+                checked (a `pfn`, never).  So an under-application here was
+                typed as a partial application and accepted, or failed later
+                with a confusing arrow-type mismatch.  Report it under the
+                name the user wrote. *)
+             let bare = Option.get (own_module_fn env name.txt) in
+             let (arity, def_span) = StrMap.find bare env.fn_arities in
+             let n_args = List.length args in
+             if n_args <> arity && count_arrows f_ty >= arity then
+               Some ({ name with txt = bare }, arity, n_args, Some def_span)
              else None
            | None ->
              (* The same rule for a BUILTIN, under-application only: its scheme
