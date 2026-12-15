@@ -8919,11 +8919,11 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
        (file ../runtime/march_deque.h)
        (file ../runtime/march_extras.c) (file ../runtime/march_ctx_escape.c) (file ../runtime/march_compress.c)
        (file ../runtime/base64.c) (file ../runtime/sha1.c)
-       (file native/ffi_resource.march))
+       (file native/ffi_resource.march) (file native/ffi_resource_registry.c))
  (action
   (progn
    (run %{exe:../bin/main.exe} --compile -o native_ffi_resource
-        native/ffi_resource.march)
+        --ffi-c native/ffi_resource_registry.c native/ffi_resource.march)
    (with-stdout-to native_ffi_resource.out
         (system "./native_ffi_resource")))))
 
