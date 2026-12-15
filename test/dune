@@ -1599,7 +1599,9 @@
  ; The session tests spawn the real compiler binary and need the staged
  ; stdlib + runtime trees next to it (same dep shape as the bench_gate rule).
  ; MARCH_BIN serves the check_session and redefinition harnesses.
- (deps %{exe:../bin/main.exe} (source_tree ../runtime) (source_tree ../stdlib))
+ (deps %{exe:../bin/main.exe} (source_tree ../runtime) (source_tree ../stdlib)
+       native/shadowed_negate_not.march native/shadowed_negate_not.expected
+       native/shadowed_builtin_cross_module.march native/shadowed_builtin_cross_module.expected)
  (action (setenv HOME %{project_root}/_build/jit_home
           (setenv MARCH_BIN %{exe:../bin/main.exe} (run %{test})))))
 

@@ -1023,6 +1023,25 @@ let test_jit_file_clang () =
       (run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=clang" jit_file_fib_src)
       ["checksum=6765"]
 
+(* An entry fn named like a builtin under --jit (todo 2026-11-16, fixed by
+   fea29eaf4's ~shadow_builtins:true in [run_program]). The two test/native
+   shadow fixtures must print their goldens: before, --jit kept the bare
+   TIR name, so the builtin ran instead of the user's fn. *)
+let test_jit_file_shadowed_builtin fixture () =
+  if not (clang_available ()) then ()
+  else begin
+    let dir = Filename.concat (Filename.dirname Sys.executable_name) "native" in
+    let read p =
+      let ic = open_in_bin p in
+      let s = really_input_string ic (in_channel_length ic) in
+      close_in ic; s in
+    let src = read (Filename.concat dir (fixture ^ ".march")) in
+    let want = read (Filename.concat dir (fixture ^ ".expected")) in
+    let (out, code) = run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=clang" src in
+    Alcotest.(check int) (fixture ^ " --jit exit code") 0 code;
+    Alcotest.(check string) (fixture ^ " --jit output equals its golden") want out
+  end
+
 (* A whole program's own `extern` fns under --jit.  [run_program] emitted
    the program's fragment without its `extern` declarations, so the first
    call was an internal compiler error (Unknown_callee "`id_raw` (called
@@ -2435,6 +2454,10 @@ let () =
         test_jit_file_orc;
       Alcotest.test_case "march --jit runs a whole program (clang JIT)" `Slow
         test_jit_file_clang;
+      Alcotest.test_case "entry fn named like a builtin (shadowed_negate_not)" `Slow
+        (test_jit_file_shadowed_builtin "shadowed_negate_not");
+      Alcotest.test_case "entry fn named like a builtin (cross-module)" `Slow
+        (test_jit_file_shadowed_builtin "shadowed_builtin_cross_module");
       Alcotest.test_case "a program's own extern fns (clang backend)" `Slow
         (test_jit_file_extern ~backend:"clang");
       Alcotest.test_case "a program's own extern fns (ORC backend)" `Slow
