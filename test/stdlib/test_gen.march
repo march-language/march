@@ -19,6 +19,29 @@ mod TestGen do
     assert (List.length(Gen.tree_children(t2)) == List.length(Gen.tree_children(t)))
   end
 
+  -- ---- frequency: shrinks toward its first alternative ----
+
+  pfn first_seed_picking(g, want : Int, seed : Int) do
+    if seed > 200 do panic("no seed picks the second alternative")
+    else
+      let (t, _) = Gen.run(g, Random.seed(seed), 10)
+      if Gen.tree_root(t) == want do t else first_seed_picking(g, want, seed + 1) end
+    end
+  end
+
+  test "frequency shrinks a pick of a later alternative toward the first" do
+    let g = Gen.frequency([(1, Gen.constant(1)), (3, Gen.constant(2))])
+    let t = first_seed_picking(g, 2, 0)
+    let kid_roots = List.map(Gen.tree_children(t), fn k -> Gen.tree_root(k))
+    assert (List.member(kid_roots, 1))
+  end
+
+  test "frequency skips a zero-weight first alternative" do
+    let g = Gen.frequency([(0, Gen.constant(0)), (1, Gen.constant(1))])
+    let (t, _) = Gen.run(g, Random.seed(3), 10)
+    assert (Gen.tree_root(t) == 1)
+  end
+
   -- ---- Int generator: correctness and determinism ----
 
   test "int generator produces values in range" do

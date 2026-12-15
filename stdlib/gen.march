@@ -527,23 +527,33 @@ mod Gen do
   doc """
   Weighted choice among `(weight, gen)` pairs: `gen` is picked with
   probability proportional to `weight`.  Weights must be non-negative
-  and at least one must be positive.  Like `one_of`, shrinking stays
-  within the chosen generator.
+  and at least one must be positive.  The pick is an index draw, so a
+  failing case shrinks toward the first alternative with a positive
+  weight (like `one_of`), then within the chosen generator.
 
       Gen.frequency([(9, Gen.int(0, 10)), (1, Gen.constant(-1))])
   """
   fn frequency(pairs : {List((Int, Generator(a))) | len(_) > 0}) : Generator(a) do
-    let float_pairs = List.map(pairs, fn p ->
-      match p do (w, g) -> (g, int_to_float(w)) end)
-    -- The checker does not know `List.map` preserves length, so restate the
-    -- non-empty fact on the mapped list itself; the `Nil` arm is unreachable
-    -- given `pairs`' declared `len(_) > 0`.
-    match float_pairs do
-    Nil -> panic("Gen.frequency: empty list")
-    _ -> Generator(fn (rng, size) ->
-      let (picked, rng2) = Random.choice_weighted(rng, float_pairs)
-      run(picked, rng2, size)
-    )
+    let total = List.fold_left(pairs, 0, fn (acc, p) ->
+      match p do
+      (w, _) ->
+        if w < 0 do panic("Gen.frequency: negative weight")
+        else acc + w end
+      end)
+    if total <= 0 do panic("Gen.frequency: weights sum to zero")
+    else
+      -- One draw in [0, total): weight w covers w consecutive values, so
+      -- the pick is proportional to the weights, and the draw shrinks to
+      -- 0, the first alternative with a positive weight.
+      bind(int(0, total - 1), fn k -> frequency_pick(pairs, k))
+    end
+  end
+
+  pfn frequency_pick(pairs : List((Int, Generator(a))), k : Int) : Generator(a) do
+    match pairs do
+    Nil -> panic("Gen.frequency: draw past the total weight")
+    Cons((w, g), rest) ->
+      if k < w do g else frequency_pick(rest, k - w) end
     end
   end
 
