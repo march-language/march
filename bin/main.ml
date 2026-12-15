@@ -2032,6 +2032,44 @@ let hr_abi_sigs ~(tir : March_tir.Tir.tir_module) ~(borrow_map : March_tir.Borro
   List.iter (fun (name, s) -> Hashtbl.replace type_sigs name s) !work_type_sigs;
   t
 
+(* Hot Code Reload: the type-signature hashes a hot-reload build publishes
+   and lists in its manifest, from [sigs] (per-fn [Hash.hash_fn_def] sig
+   hashes).  A signature can hold a residual type variable (a lifted lambda's
+   parameter, drop glue for [List('a)]), whose name is a typechecker fresh-var
+   id that moves when an unrelated function is added, so here each hash is
+   recomputed with the variables numbered by first appearance
+   ([Serialize.tvar_canon]).  A copy: [sigs] itself also feeds the RPC
+   registry, whose hashes two nodes must agree on whether or not either was
+   built with --hot-reload, so it keeps the raw form.  Without --hot-reload
+   this returns [sigs] unchanged. *)
+let hr_canon_type_sigs ~(pre_opt : March_tir.Tir.tir_module) (tir : March_tir.Tir.tir_module)
+    (sigs : (string, string) Hashtbl.t) : (string, string) Hashtbl.t =
+  if hr_config () = None then sigs
+  else begin
+    let fn_tbl = Hashtbl.create 1024 in
+    let add (fd : March_tir.Tir.fn_def) = Hashtbl.replace fn_tbl fd.March_tir.Tir.fn_name fd in
+    List.iter add pre_opt.March_tir.Tir.tm_fns;
+    List.iter add tir.March_tir.Tir.tm_fns;
+    let t = Hashtbl.copy sigs in
+    Hashtbl.iter (fun name _ ->
+        match Hashtbl.find_opt fn_tbl name with
+        | Some fd ->
+          Hashtbl.replace t name
+            (March_cas.Blake3.hash (March_cas.Serialize.serialize_fn_sig ~canon_tvars:true fd))
+        | None -> ())
+      sigs;
+    t
+  end
+
+(* [hr_abi_sigs] rewrites a work entry's type signature in the table it is
+   given, and emission reads work-entry signatures from the RPC table: carry
+   those rewrites over from the hot-reload copy ([hr_canon_type_sigs]). *)
+let hr_sync_work_sigs ~(from : (string, string) Hashtbl.t) (sigs : (string, string) Hashtbl.t) : unit =
+  if from != sigs then
+    Hashtbl.iter (fun name s ->
+        if March_tir.Hot_reload.is_work_entry name then Hashtbl.replace sigs name s)
+      from
+
 let hr_sig_table (abi : (string, string * string) Hashtbl.t) : (string, string) Hashtbl.t =
   let t = Hashtbl.create (Hashtbl.length abi) in
   Hashtbl.iter (fun n (h, _) -> Hashtbl.replace t n h) abi;
@@ -2086,30 +2124,26 @@ let hr_slot_hashes ~(cfg : March_tir.Hot_reload.config)
      every `$<stem><digits>` token in the pretty-printed text used to stand
      in for both; nothing counter-shaped is left for it to find. *)
   let canon (fd : March_tir.Tir.fn_def) =
-    (* One thing the serializer writes raw: a residual type variable's name
-       (`'_53109`), which is a typechecker fresh-var id and so depends on how
-       much was inferred before.  Rename them by first appearance in the
-       printed definition before serializing. *)
-    let tv_re = Str.regexp "'\\([A-Za-z_][A-Za-z_0-9]*\\)" in
-    let text = March_tir.Pp.string_of_fn_def fd in
-    let names =
-      let rec go pos acc =
-        match Str.search_forward tv_re text pos with
-        | i -> let n = Str.matched_group 1 text in
-          go (i + 1) (if List.mem n acc then acc else n :: acc)
-        | exception Not_found -> List.rev acc in
-      go 0 [] in
-    let subst = List.mapi (fun i n -> (n, March_tir.Tir.TVar (string_of_int i))) names in
-    let fd = if subst = [] then fd else
-        { fd with March_tir.Tir.fn_params = List.map (March_tir.Mono.subst_var subst) fd.March_tir.Tir.fn_params;
-                  fn_ret_ty = March_tir.Mono.subst_ty subst fd.March_tir.Tir.fn_ret_ty;
-                  fn_body = March_tir.Mono.subst_expr subst fd.March_tir.Tir.fn_body } in
-    (* Drop glue for a type with a residual variable is named by the
-       variable's position since 2026-10-11 ([__drop$List_V0], [Drop.mangle];
-       specs/progress/2026-10-07-drop-glue-name-carries-tvar-id.md), so its
-       old [V_<id>] renumbering is gone. *)
+    (* One thing the serializer would write raw: a residual type variable's
+       name (`'_53109`), which is a typechecker fresh-var id and so depends on
+       how much was inferred before.  [~canon_tvars] makes the serializer
+       number them by first appearance.  (Until 2026-12-13 the renaming was
+       computed from the pretty-printed definition, which does not show every
+       type the serializer writes, so some ids still reached the hash:
+       specs/progress/2026-12-07-hcr-impl-hash-churn-on-added-function.md.)
+       Drop glue for a type with a residual variable is named by the
+       variable's position ([__drop$List_V0], [Drop.mangle]), so it needs no
+       renaming here.
+
+       The other is a source position: `__panic_site(file, line, col, end)`
+       before each `panic`/`todo`/`unreachable`.  [~canon_sites] writes the
+       numbers as 0, so a function that only moved down its file because
+       something was added above it keeps its hash.  The cost: a function
+       that is not redeployed reports the line it had when it was last
+       built (docs/hot-code-reload.md, limitations). *)
     March_cas.Blake3.hash_string
-      (Bytes.to_string (March_cas.Serialize.serialize_fn_def fd)) in
+      (Bytes.to_string
+         (March_cas.Serialize.serialize_fn_def ~canon_tvars:true ~canon_sites:true fd)) in
   let own = Hashtbl.create 1024 in
   let own_of n fd =
     match Hashtbl.find_opt own n with
@@ -4205,7 +4239,12 @@ let compile filename =
           @ (match !protocol_baseline_tag with Some t -> ["pbase:" ^ t] | None -> [])
           @ Schema_migration.baseline_cas_tag ()
           @ List.map (fun (p, l) -> "pexpand:" ^ p ^ ":" ^ l)
-              (List.sort compare !March_desugar.Desugar_endpoints.expand_labels) in
+              (List.sort compare !March_desugar.Desugar_endpoints.expand_labels)
+          (* --disable-pass: a pass can decide a --check verdict (a capability
+             ceiling, a no_alloc contract), so a clean run with every pass on
+             must not answer a run with one off.  The compile key folds the
+             same tag in [codegen_cas_tags]. *)
+          @ (match March_tir.Pass_switch.cas_tag () with Some t -> [t] | None -> []) in
         let ch = March_cas.Cas.compilation_hash src_hash ~target:"check" ~flags in
         (match March_cas.Cas.lookup_artifact store ch with
          | Some _ -> exit 0
@@ -4983,43 +5022,6 @@ let compile filename =
         | March_driver.Cap_static.Diag d -> Some d
         | March_driver.Cap_static.Bare _ -> None) (Lazy.force cap_findings) in
   let cap_rejected () = cap_findings_rejected (Lazy.force cap_findings) in
-  if !check_json then begin
-    (* The TIR-side capability checks too, on a front-end-clean program, so
-       `forge fix` and the editor see what --check rejects.  A finding with
-       no span has no JSON form: it goes to stderr as --check prints it. *)
-    let cap =
-      if has_user_errors || has_resolve_errors || has_desugar_errors then []
-      else begin
-        List.iter (function
-            | March_driver.Cap_static.Bare text -> prerr_string text
-            | March_driver.Cap_static.Diag _ -> ()) (Lazy.force cap_findings);
-        cap_diags ()
-      end in
-    (* The resolver's errors (an unresolved import, a dependency-grants
-       module conflict) were printed to stderr above; tooling sees them too. *)
-    let resolve_diags = List.map March_resolver.Resolver.diagnostic_of_error resolve_errors in
-    let all = resolve_diags @ diags @ cap in
-    let shown = match !check_json_files with
-      | [] -> Fix_verify.verify ~file:filename ~src ~verifiable:is_user_file all
-      | files -> Fix_verify.verify_files ~entry:filename ~files ~verifiable:is_user_file all in
-    List.iter (fun (d : March_errors.Errors.diagnostic) ->
-      if is_user_file d then
-        print_string (March_errors.Errors.render_diagnostic_json d ^ "\n")
-    ) shown;
-    (* A listed file this program did not load (not under the entry's
-       directory or MARCH_LIB_PATH) gets the single-file run it would have
-       had on its own. *)
-    (match !check_json_files with
-     | [] -> ()
-     | files ->
-       let loaded = List.map Fix_verify.realpath (filename :: user_files) in
-       List.iter (fun f ->
-           if not (List.mem (Fix_verify.realpath f) loaded) then
-             List.iter (fun l -> print_string (l ^ "\n"))
-               (Fix_verify.single_file_lines ~files f))
-         files);
-    exit 0
-  end;
   let frontend_rejected =
     has_user_errors || has_resolve_errors
     || has_desugar_errors
@@ -5043,6 +5045,46 @@ let compile filename =
     List.exists (fun (d : March_errors.Errors.diagnostic) ->
         d.severity = March_errors.Errors.Error) (Lazy.force contract_diags)
   in
+  if !check_json then begin
+    (* The TIR-side capability checks and the allocation contracts too, on
+       a front-end-clean program, so `forge fix` and the editor see what
+       --check rejects.  The contracts used to be left out: this exit came
+       before [contract_diags] was ever forced.  A capability finding with
+       no span has no JSON form: it goes to stderr as --check prints it. *)
+    let cap =
+      if has_user_errors || has_resolve_errors || has_desugar_errors then []
+      else begin
+        List.iter (function
+            | March_driver.Cap_static.Bare text -> prerr_string text
+            | March_driver.Cap_static.Diag _ -> ()) (Lazy.force cap_findings);
+        cap_diags ()
+      end in
+    (* The resolver's errors (an unresolved import, a dependency-grants
+       module conflict) were printed to stderr above; tooling sees them too. *)
+    let resolve_diags = List.map March_resolver.Resolver.diagnostic_of_error resolve_errors in
+    let contract = if frontend_rejected then [] else Lazy.force contract_diags in
+    let all = resolve_diags @ diags @ contract @ cap in
+    let shown = match !check_json_files with
+      | [] -> Fix_verify.verify ~file:filename ~src ~verifiable:is_user_file all
+      | files -> Fix_verify.verify_files ~entry:filename ~files ~verifiable:is_user_file all in
+    List.iter (fun (d : March_errors.Errors.diagnostic) ->
+      if is_user_file d then
+        print_string (March_errors.Errors.render_diagnostic_json d ^ "\n")
+    ) shown;
+    (* A listed file this program did not load (not under the entry's
+       directory or MARCH_LIB_PATH) gets the single-file run it would have
+       had on its own. *)
+    (match !check_json_files with
+     | [] -> ()
+     | files ->
+       let loaded = List.map Fix_verify.realpath (filename :: user_files) in
+       List.iter (fun f ->
+           if not (List.mem (Fix_verify.realpath f) loaded) then
+             List.iter (fun l -> print_string (l ^ "\n"))
+               (Fix_verify.single_file_lines ~files f))
+         files);
+    exit 0
+  end;
   (* --topology, after typechecking: each pool's derived caps and initiated
      roles (D22), and a written `caps` enforced against what the pool's hook
      and roles reach. Skipped when the program did not typecheck: the rows
@@ -6521,10 +6563,12 @@ let compile filename =
          | Some cfg ->
            hr_slot_hashes ~cfg ~pre_opt:pre_opt_tir tir hr_impl_hashes;
            hr_store_sources ~cfg ~store ~decls:desugared.March_ast.Ast.mod_decls hr_impl_hashes);
+        let hr_type_sigs = hr_canon_type_sigs ~pre_opt:pre_opt_tir tir remote_sig_hashes in
         let hr_abi = hr_abi_sigs ~tir ~borrow_map:pipe.March_tir.Contract_pipeline.borrow_map
-            remote_sig_hashes in
+            hr_type_sigs in
+        hr_sync_work_sigs ~from:hr_type_sigs remote_sig_hashes;
         let hr_sig_hashes = hr_sig_table hr_abi in
-        let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi remote_sig_hashes in
+        let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi hr_type_sigs in
         let mod_hash = if !hot_reload_prefix = None then mod_hash else
           mod_hash ^ "|hcr-metadata:" ^ hcr_schemas ^ hcr_manifest "" in
         (* Post-TIR cache: same key construction as the source-level early
@@ -7576,10 +7620,12 @@ let compile filename =
         (match hr_config () with
          | None -> ()
          | Some cfg -> hr_slot_hashes ~cfg ~pre_opt:pre_opt_tir tir hr_impl_hashes);
+        let hr_type_sigs = hr_canon_type_sigs ~pre_opt:pre_opt_tir tir remote_sig_hashes2 in
         let hr_abi = hr_abi_sigs ~tir ~borrow_map:pipe.March_tir.Contract_pipeline.borrow_map
-                          remote_sig_hashes2 in
+                          hr_type_sigs in
+        hr_sync_work_sigs ~from:hr_type_sigs remote_sig_hashes2;
         let hr_sig_hashes = hr_sig_table hr_abi in
-        let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi remote_sig_hashes2 in
+        let hcr_manifest = make_hcr_manifest hr_impl_hashes hr_abi hr_type_sigs in
         March_tir.Llvm_toplevel.rc_checks := sanitize_mode () <> None;
         let ir = March_tir.Llvm_emit.emit_module ~fast_math:!fast_math ~pmap_threshold:!pmap_threshold ~target ~hot_reload:(hr_config ()) ~impl_hashes:hr_impl_hashes ~remote_impl_hashes:rpc_impl_hashes ~remote_sig_hashes:remote_sig_hashes2 ~hr_sig_hashes ~emit_main:(not !compile_so) ~cap_attrib ~cap_decls ?cap_manifest
             ~k_table:pipe.March_tir.Contract_pipeline.k_table tir in
@@ -7645,6 +7691,10 @@ let compile filename =
        check_module_full call made at the top of this function, just re-run to
        produce the type_map that lowering needs. *)
     let runtime_so = ensure_runtime_so () in
+    (* Build the --ffi-c / --ffi-link shim .so, as the interpreter and the
+       REPL do: without it ffi_shim_so stayed None (only an explicit --ffi-so
+       set it) and a program's extern symbols were never loaded. *)
+    setup_interpreter_ffi ();
     let jit_ctx = March_jit.Repl_jit.create ~runtime_so
       ~extra_libs:(Option.to_list !March_eval.Eval.ffi_shim_so) () in
     (try
@@ -7969,6 +8019,11 @@ let run_check_cmd ?(emit_caps = false) files =
      user code too: diagnostics pointing into them must be fatal even though
      they were not listed on the command line. *)
   let import_user_files = ref [] in
+  (* The resolver's errors (an unresolved import; under dependency grants a
+     module defined on two sides, [dep_module_conflict]), from every file's
+     [resolve_imports] call.  Fatal, as in `march --check` and a build;
+     before 2026-12-13 they were dropped and the first module silently won. *)
+  let resolve_errors = ref [] in
   (* Parse and desugar each file; collect all declarations *)
   let all_decls = List.concat_map (fun filename ->
     let src =
@@ -8001,7 +8056,8 @@ let run_check_cmd ?(emit_caps = false) files =
      in
      walk "" desugared.March_ast.Ast.mod_decls;
      Hashtbl.replace file_modules filename !names);
-    let (_resolve_errors, extra_decls, user_files) = resolve_imports ~source_file:filename desugared in
+    let (file_resolve_errors, extra_decls, user_files) = resolve_imports ~source_file:filename desugared in
+    resolve_errors := !resolve_errors @ file_resolve_errors;
     import_user_files := user_files @ !import_user_files;
     (* [extra_decls] (this file's auto-discovered/imported modules) must stay
        FLAT top-level siblings of this file's own DMod, not merged into its
@@ -8136,6 +8192,13 @@ let run_check_cmd ?(emit_caps = false) files =
       label
       (March_errors.Errors.headline_with_code d)
   in
+  (* Each file's [resolve_imports] walks the whole search path, so one
+     conflict is found once per checked file: report it once.  A resolver
+     error is the build's, whichever file its span names. *)
+  let resolve_diags =
+    List.map March_resolver.Resolver.diagnostic_of_error
+      (List.sort_uniq compare !resolve_errors) in
+  let user_errors = resolve_diags @ user_errors in
   List.iter (print_diag "warning") user_warnings;
   List.iter (print_diag "error") user_errors;
   if user_errors <> [] then begin
@@ -8222,9 +8285,15 @@ let run_check_cmd ?(emit_caps = false) files =
         | None -> Hashtbl.mem own_mods qname
         | Some i -> Hashtbl.mem own_mods (String.sub qname 0 i)
       in
+      (* A function's own builtins, plus what it reaches through the stdlib
+         functions it calls (`Socket.connect`, `File.read`): a package
+         reaches the network through the stdlib wrapper just as surely as
+         through the builtin, and this record feeds `forge audit`, where
+         under-reporting is the dangerous direction. *)
+      let mediated = March_typecheck.Typecheck.fn_stdlib_mediated_caps env in
       let caps =
         List.concat_map
-          (fun (qname, cs) -> if belongs qname then cs else [])
+          (fun (qname, cs) -> if belongs qname then cs @ mediated qname else [])
           (March_typecheck.Typecheck.fn_own_capability_closures env)
         |> List.sort_uniq String.compare
         |> March_caps.Cap_lattice.normalize

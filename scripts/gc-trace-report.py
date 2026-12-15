@@ -47,6 +47,11 @@ TAG_NAMES = {
 }
 
 
+# runtime/march_runtime.h: MARCH_RC_IMMORTAL.  A count at or above it is an
+# immortal cell, whether or not an `immortal` event for it was traced.
+RC_IMMORTAL = 1 << 40
+
+
 def tag_name(tag):
     if tag in TAG_NAMES:
         return TAG_NAMES[tag]
@@ -149,7 +154,37 @@ def fold(lines):
             o.rc = rc
             if rc < 0:
                 o.negative = True
+            # The runtime can raise a cell to the immortal count before any
+            # `immortal` event for it is traced; it was reported as live.
+            if rc >= RC_IMMORTAL:
+                o.immortal = True
+    settle_balanced(objs)
     return objs, bad
+
+
+def settle_balanced(objs):
+    """Clear phantom live objects left by out-of-order events.
+
+    Each scheduler thread buffers its own events, so gc.jsonl is not in event
+    order: when an address is freed on one thread and reused on another, the
+    old generation's late `free` can land after the new `alloc`, and the old
+    generation shows as live although nothing leaked.  Counting is order-free:
+    an address with at least one `free` and as many frees as allocs has no
+    live cell, whatever the order of its lines.  An address never freed keeps
+    its live objects, so a real leak (allocs > frees) is still reported."""
+    allocs = defaultdict(int)
+    frees = defaultdict(int)
+    for o in objs:
+        for (kind, _site, _rc, _ts) in o.events:
+            if kind == "alloc":
+                allocs[o.addr] += 1
+            elif kind == "free":
+                frees[o.addr] += 1
+    for o in objs:
+        a = o.addr
+        if not o.freed and not o.immortal and frees[a] > 0 and frees[a] >= allocs[a]:
+            o.freed = True
+            o.events.append(("settled", -1, o.rc, 0))
 
 
 def site_label(sites, sid):
@@ -244,6 +279,8 @@ def main():
         per = defaultdict(lambda: [0, 0, 0, 0])   # alloc, inc, dec, free
         for o in objs:
             for (kind, sid, _rc, _ts) in o.events:
+                if kind == "settled":
+                    continue
                 row = per[sid]
                 if kind == "alloc":
                     row[0] += 1

@@ -320,7 +320,67 @@ let encoder_gaps =
         in
         expect out ~line:3 ~callee:"Box" "proved";
         expect out ~line:4 ~callee:"Box" "violated";
-        expect out ~line:5 ~callee:"Box" "proved") ]
+        expect out ~line:5 ~callee:"Box" "proved");
+    gated "a let-bound tuple or record literal is checked as the literal" (fun () ->
+        let out =
+          run
+            (m "G5"
+               "  fn fst(t : (Int, Int)) : Int do\n\
+               \    match t do\n\
+               \      (a, _) -> a\n\
+               \    end\n\
+               \  end\n\
+               \  fn need(x : Int, _p : {(Int, Int) | fst(_) == x}) : Int do x end\n\
+               \  fn ok(x : Int) : Int do\n\
+               \    let q = (x, 0)\n\
+               \    need(x, q)\n\
+               \  end\n\
+               \  fn bad(x : Int) : Int do\n\
+               \    let q = (x + 1, 0)\n\
+               \    need(x, q)\n\
+               \  end\n\
+               \  fn need2(x : Int, _p : {(Int, Int) | _ == (x, 0)}) : Int do x end\n\
+               \  fn ok2(x : Int) : Int do\n\
+               \    let q = (x, 0)\n\
+               \    need2(x, q)\n\
+               \  end\n\
+               \  type P = { a : Int, b : Int }\n\
+               \  fn geta(p : P) : Int do p.a end\n\
+               \  fn needr(x : Int, _p : {P | geta(_) == x}) : Int do x end\n\
+               \  fn okr(x : Int) : Int do\n\
+               \    let r = { a: x, b: 0 }\n\
+               \    needr(x, r)\n\
+               \  end\n\
+               \  fn badr(x : Int) : Int do\n\
+               \    let r = { a: x + 1, b: 0 }\n\
+               \    needr(x, r)\n\
+               \  end\n\
+               \  fn shadowed(x : Int) : Int do\n\
+               \    let q = (x, 0)\n\
+               \    let x = x + 1\n\
+               \    need(x, q)\n\
+               \  end\n\
+               \  fn in_lambda(x : Int) : Int do\n\
+               \    let q = (x, 0)\n\
+               \    let f = fn x -> need(x, q)\n\
+               \    f(x + 1)\n\
+               \  end\n\
+               \  fn rebound(x : Int) : Int do\n\
+               \    let q = (x, 0)\n\
+               \    let q = (x + 1, 0)\n\
+               \    need(x, q)\n\
+               \  end\n")
+        in
+        expect out ~line:10 ~callee:"need" "proved";
+        expect out ~line:14 ~callee:"need" "violated";
+        expect out ~line:19 ~callee:"need2" "proved";
+        expect out ~line:26 ~callee:"needr" "proved";
+        expect out ~line:30 ~callee:"needr" "violated";
+        (* A name inside the literal rebound before the call: the entry is
+           retired, so nothing is proved from the old value. *)
+        U.not_proved out ~line:35 ~callee:"need";
+        U.not_proved out ~line:39 ~callee:"need";
+        expect out ~line:45 ~callee:"need" "violated") ]
 
 (* `cap verified` stdlib modules (2026-11-07 pass): every module that declares it
    must check clean as its own entry, the way its `cap verified` claim was
@@ -366,3 +426,208 @@ let cap_verified =
             if (not clean) || bad_code then
               Alcotest.failf "stdlib/%s declares `cap verified` but does not check clean:\n%s" f out)
           (verified ())) ]
+
+(* Calls the subject translator used to refuse (todo
+   2026-11-04-stdlib-call-subjects-unreflectable): a direct call whose
+   argument is a constructor (`Option.unwrap_or(Some(x), d)`), a Bool
+   argument built with `!`/`&&`/`||`, and a constructor argument at a
+   datatype parameter.  Each proves by unfolding alone, so no lemma is
+   needed; the false variants must not prove. *)
+let subjects =
+  let prog body =
+    "mod U do\n"
+    ^ "  fn need_eq(a : Int, b : {Int | _ == a}) : Int do 0 end\n"
+    ^ "  fn need_b(a : Bool, b : {Bool | _ == a}) : Int do 0 end\n"
+    ^ "  fn need_oeq(a : Option(Int), b : {Option(Int) | _ == a}) : Int do 0 end\n"
+    ^ body ^ "end\n"
+  in
+  [ gated "subject: `Option.unwrap_or(Some(x), d)` as a direct argument" (fun () ->
+        let out = run (prog "  fn t(x : Int, d : Int) : Int do\n    need_eq(x, Option.unwrap_or(Some(x), d))\n  end\n") in
+        expect out ~line:6 ~callee:"need_eq" "proved" ~uses:"Option.unwrap_or");
+    gated "subject: `!b` over `Option.is_some` / `is_none`" (fun () ->
+        let out =
+          run (prog "  fn t(o : Option(Int)) : Int do\n    let a = Option.is_some(o)\n    let b = Option.is_none(o)\n    need_b(a, !b)\n  end\n")
+        in
+        expect out ~line:8 ~callee:"need_b" "proved" ~uses:"Option.is_none");
+    gated "subject: `!Result.is_err(r)` as a direct argument" (fun () ->
+        let out =
+          run (prog "  fn t(r : Result(Int, String)) : Int do\n    need_b(Result.is_ok(r), !Result.is_err(r))\n  end\n")
+        in
+        expect out ~line:6 ~callee:"need_b" "proved" ~uses:"Result.is_err");
+    gated "subject: `!b` over plain Bool parameters under a guard" (fun () ->
+        let out = run (prog "  fn t(a : Bool, b : Bool) : Int do\n    if a == !b do need_b(a, !b) else 0 end\n  end\n") in
+        expect out ~line:6 ~callee:"need_b" "proved");
+    gated "subject: `List.head_opt(Cons(x, xs))` meets `Some(x)`" (fun () ->
+        let out =
+          run (prog "  fn t(x : Int, xs : List(Int)) : Int do\n    let h = List.head_opt(Cons(x, xs))\n    need_oeq(Some(x), h)\n  end\n")
+        in
+        expect out ~line:7 ~callee:"need_oeq" "proved" ~uses:"List.head_opt");
+    gated "subject: the false variants do not prove" (fun () ->
+        let out =
+          run
+            (prog
+               "  fn t1(o : Option(Int)) : Int do\n    let a = Option.is_some(o)\n    let b = Option.is_none(o)\n    need_b(a, b)\n  end\n\
+               \  fn t2(x : Int, xs : List(Int)) : Int do\n    let h = List.head_opt(Cons(x, xs))\n    need_oeq(Some(x + 1), h)\n  end\n\
+               \  fn t3(a : Bool, b : Bool) : Int do\n    need_b(a, a && b)\n  end\n")
+        in
+        expect out ~line:8 ~callee:"need_b" "violated";
+        expect out ~line:12 ~callee:"need_oeq" "violated";
+        U.not_proved out ~line:15 ~callee:"need_b") ]
+
+(* A constructor passed to a call whose contract is relational in it, with an
+   `Int` field the induction path cannot translate (an inlined `let bm =
+   mix(0, h1)`): the callee's contract used to be dropped as a whole, so
+   `pair` was solver-undecided while the same field as a parameter proved
+   (todo 2026-11-08-refine-let-opaque-int-in-ctor-argument; `Set`'s
+   `wrap_pair` was the workaround).  [pair_bad] drops `n2` and must not
+   prove. *)
+let ctor_args =
+  [ gated "a constructor argument with an opaque `Int` field keeps the callee's contract" (fun () ->
+        let out = run {|mod TNode do
+  type Node(a) = NEmpty | NLeaf(Int, a) | NBranch(Int, List(Node(a)))
+
+  @[measure]
+  ghost pfn node_elts(n : Node(a)) : Set(a) do
+    match n do
+    NEmpty -> empty
+    NLeaf(_, x) -> singleton(x)
+    NBranch(_, cs) -> nodes_elts(cs)
+    end
+  end
+
+  @[measure]
+  ghost pfn nodes_elts(cs : List(Node(a))) : Set(a) do
+    match cs do
+    Nil -> empty
+    Cons(c, rest) -> union(node_elts(c), nodes_elts(rest))
+    end
+  end
+
+  pfn mix(a, b) do int_or(a, int_shl(1, b)) end
+
+  pfn wrap(nd : Node(a), slots : List(Int)) : {Node(a) | node_elts(_) == node_elts(nd)} do
+    match slots do
+    Nil -> nd
+    Cons(s, rest) -> wrap(NBranch(mix(0, s), Cons(nd, Nil)), rest)
+    end
+  end
+
+  pfn pair(h1 : Int, n1 : Node(a), n2 : Node(a), acc : List(Int)) : {Node(a) | node_elts(_) == union(node_elts(n1), node_elts(n2))} do
+    let bm = mix(0, h1)
+    wrap(NBranch(bm, Cons(n1, Cons(n2, Nil))), acc)
+  end
+
+  pfn pair_bad(h1 : Int, n1 : Node(a), n2 : Node(a), acc : List(Int)) : {Node(a) | node_elts(_) == union(node_elts(n1), node_elts(n2))} do
+    let bm = mix(0, h1)
+    wrap(NBranch(bm, Cons(n1, Nil)), acc)
+  end
+
+  fn main() : Unit do
+    let _ = pair(1, NLeaf(1, 1), NLeaf(2, 2), Nil)
+    let _ = pair_bad(1, NLeaf(1, 1), NLeaf(2, 2), Nil)
+    ()
+  end
+end
+|} in
+        expect out ~line:30 ~callee:"pair" "proved";
+        U.not_proved out ~line:35 ~callee:"pair_bad") ]
+
+(* A scalar return over a list `match` (todo
+   2026-10-18-refine-scalar-accumulator-recursion): the arm's pattern now
+   states `len` as well as `elts` (`Nil`: `len(xs) == 0`; `Cons(_, t)`:
+   `len(xs) == len(t) + 1`), so the self-call's induction hypothesis
+   `cnt(t) == len(t)` meets the goal.  `sum_nn`, the todo's first example,
+   already proved through the termination-certified hypothesis; it is pinned
+   here too.  [bad] must stay a violation. *)
+let acc_recursion =
+  [ gated "scalar self-call: `1 + cnt(t)` proves `_ == len(lst)`, an accumulator proves `len(lst) + acc`" (fun () ->
+        let out =
+          run
+            {|mod Acc do
+  fn sum_nn(xs : List({Int | _ >= 0}), acc : {Int | _ >= 0}) : {Int | _ >= 0} do
+    match xs do
+      Nil -> acc
+      Cons(h, t) -> sum_nn(t, acc + h)
+    end
+  end
+
+  fn cnt(lst : List(Int)) : {Int | _ == len(lst)} do
+    match lst do
+      Nil -> 0
+      Cons(_, t) -> 1 + cnt(t)
+    end
+  end
+
+  fn length_onto(lst : List(Int), acc : Int) : {Int | _ == len(lst) + acc} do
+    match lst do
+      Nil -> acc
+      Cons(_, t) -> length_onto(t, acc + 1)
+    end
+  end
+
+  fn bad(lst : List(Int)) : {Int | _ == len(lst)} do
+    match lst do
+      Nil -> 0
+      Cons(_, t) -> 2 + bad(t)
+    end
+  end
+
+  fn main() : Unit do
+    let _ = sum_nn(Nil, 0)
+    let _ = cnt(Nil)
+    let _ = length_onto(Nil, 0)
+    let _ = bad(Nil)
+    ()
+  end
+end
+|}
+        in
+        expect out ~line:2 ~callee:"sum_nn" "proved";
+        expect out ~line:9 ~callee:"cnt" "proved";
+        expect out ~line:16 ~callee:"length_onto" "proved";
+        expect out ~line:23 ~callee:"bad" "violated";
+        if not (U.has_code out "return_refinement_violated") then
+          Alcotest.failf "`bad` must be reported:\n%s" out) ]
+
+(* A tuple or record literal bound by `let`, then passed (todo
+   2026-10-31-reflection-encoder-gaps, third bullet): checked as the literal,
+   as the direct spelling always was.  A rebinding of a name the literal
+   reads retires it, so [s] must not prove. *)
+let let_literals =
+  [ gated "a `let`-bound tuple or record literal passed to a refined parameter" (fun () ->
+        let out =
+          run
+            {|mod L do
+  type Pt = { px : Int, py : Int }
+  fn need(x : Int, q : {(Int, Int) | _ == (x, 0)}) : Int do 0 end
+  fn needp(x : Int, p : {Pt | _.px == x}) : Int do 0 end
+  fn a(x : Int) : Int do
+    let q = (x, 0)
+    need(x, q)
+  end
+  fn r(x : Int) : Int do
+    let p = { px: x, py: 2 }
+    needp(x, p)
+  end
+  fn c(x : Int) : Int do
+    let q = (x + 1, 0)
+    need(x, q)
+  end
+  fn s(x : Int) : Int do
+    let q = (x, 0)
+    let x = x + 1
+    need(x, q)
+  end
+  fn main() : Unit do
+    let _ = a(1)
+    let _ = r(1)
+    let _ = s(1)
+    ()
+  end
+end
+|}
+        in
+        expect out ~line:7 ~callee:"need" "proved";
+        expect out ~line:11 ~callee:"needp" "proved";
+        expect out ~line:15 ~callee:"need" "violated";
+        U.not_proved out ~line:20 ~callee:"need") ]

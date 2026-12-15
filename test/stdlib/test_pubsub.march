@@ -49,6 +49,17 @@ describe "subscribe_state" do
     assert (PubSub.subscriber_count(s2, "room:c") == 0)
   end
 
+  -- A second subscribe used to add a second entry: broadcasts went out
+  -- twice and it took two unsubscribes to remove the pid.
+  test "subscribing the same pid twice keeps one entry" do
+    let s1 = PubSub.subscribe_state(PubSub.new_state(), "room:lobby", 7)
+    let s2 = PubSub.subscribe_state(s1, "room:lobby", 7)
+    assert (PubSub.get_subscribers(s2, "room:lobby") == [7])
+    assert (PubSub.subscriber_count(s2, "room:lobby") == 1)
+    let s3 = PubSub.unsubscribe_state(s2, "room:lobby", 7)
+    assert (not(PubSub.has_subscribers(s3, "room:lobby")))
+  end
+
   test "subscribe_state is pure — original state unchanged" do
     let s  = PubSub.new_state()
     let _  = PubSub.subscribe_state(s, "room:lobby", 101)

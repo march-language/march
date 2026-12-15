@@ -672,20 +672,25 @@ static void march_run_resource_dtor_slow(void *p, int32_t tag) {
     }
 }
 
-static inline void march_run_resource_dtor(void *p) {
-    int32_t tag = ((march_hdr *)p)->tag;
-    if (__builtin_expect(tag < 0, 0)) march_run_resource_dtor_slow(p, tag);
-}
-
-/* The string-stats tally plus the destructor check, for the last-reference
- * tails below: both concern negative-tag cells only, so one inlined test
- * covers them. */
+/* The string-stats tally plus the destructor check, for every path that
+ * frees a cell: both concern negative-tag cells only, so one inlined test
+ * covers them.  The tally lives HERE, not at each free site, because the free
+ * sites are many (march_decrc, its _freed / _local / _local_freed siblings,
+ * the inline-RC tails, march_free) and the local ones used to skip it: a
+ * compiled program reported "frees 0" under MARCH_STRING_STATS=1. */
 __attribute__((noinline, cold))
 static void march_rc_last_special(void *p, int32_t tag) {
     if (tag == MARCH_STRING_TAG && str_stats_on())
         str_stats_free(((march_string *)p)->len);
     march_run_resource_dtor_slow(p, tag);
 }
+
+/* Call on every free, just before the cell's memory is released. */
+static inline void march_run_resource_dtor(void *p) {
+    int32_t tag = ((march_hdr *)p)->tag;
+    if (__builtin_expect(tag < 0, 0)) march_rc_last_special(p, tag);
+}
+
 
 /* NOT zeroing (march_obj_malloc, 2026-10-02 -- was calloc).  The header is
  * written here; the payload is whatever the allocator's previous tenant left
@@ -803,10 +808,7 @@ void march_decrc(void *p) {
     if (gc_trace_on())
         gc_emit(prev == 1 ? "free" : "dec_ref", p, 0, prev - 1, tag);
     if (prev == 1) {
-        /* Read ->len while the object is still alive. */
-        if (tag == MARCH_STRING_TAG && str_stats_on())
-            str_stats_free(((march_string *)p)->len);
-        march_run_resource_dtor(p);
+        march_run_resource_dtor(p);  /* also tallies string stats */
         MARCH_FREE_BUMP();
         free(p);
     } else if (prev < 1) {
@@ -953,10 +955,6 @@ int64_t march_decrc_freed(void *p) {
     if (gc_trace_on())
         gc_emit(prev <= 1 ? "free" : "dec_ref", p, 0, prev - 1, tag);
     if (prev == 1) {
-        /* Sibling of march_decrc's free path — must tally too, or frees are
-         * undercounted and peak_live_bytes is inflated. */
-        if (tag == MARCH_STRING_TAG && str_stats_on())
-            str_stats_free(((march_string *)p)->len);
         march_run_resource_dtor(p); MARCH_FREE_BUMP(); free(p); return 1;
     }
     if (prev < 1) {
@@ -1238,9 +1236,8 @@ static void march_rc_last_underflow(void *p, int64_t prev, int local) {
 /* The out-of-line remainder of a last-reference free: a negative-tag cell
  * (string stats, resource / task destructor), or a thread's first gauge bump. */
 __attribute__((noinline, cold))
-static void march_rc_last_free_slow(void *p, int32_t tag, int stats) {
-    if (stats) march_rc_last_special(p, tag);
-    else march_run_resource_dtor(p);
+static void march_rc_last_free_slow(void *p, int32_t tag) {
+    if (tag < 0) march_rc_last_special(p, tag);
     MARCH_FREE_BUMP();
     free(p);
 }
@@ -1253,7 +1250,7 @@ void march_rc_last_atomic(void *p, int64_t prev) {
     if (__builtin_expect(prev != 1, 0)) march_rc_last_underflow(p, prev, 0);
     int32_t tag = ((march_hdr *)p)->tag;
     march_live_slot *s = march_live_self_fast();
-    if (__builtin_expect(tag < 0 || s == NULL, 0)) { march_rc_last_free_slow(p, tag, 1); return; }
+    if (__builtin_expect(tag < 0 || s == NULL, 0)) { march_rc_last_free_slow(p, tag); return; }
     march_live_add(s, -1);
     free(p);
 }
@@ -1262,7 +1259,7 @@ void march_rc_last_local(void *p, int64_t prev) {
     if (__builtin_expect(prev != 1, 0)) march_rc_last_underflow(p, prev, 1);
     int32_t tag = ((march_hdr *)p)->tag;
     march_live_slot *s = march_live_self_fast();
-    if (__builtin_expect(tag < 0 || s == NULL, 0)) { march_rc_last_free_slow(p, tag, 0); return; }
+    if (__builtin_expect(tag < 0 || s == NULL, 0)) { march_rc_last_free_slow(p, tag); return; }
     march_live_add(s, -1);
     free(p);
 }
@@ -12663,16 +12660,42 @@ void *march_string_from_codepoint(int64_t cp) {
     return make_some_ptr(march_string_lit(buf, n));
 }
 
+/* Length of the UTF-8 piece at d[0..n): a lead byte (C2-DF, E0-EF, F0-F4)
+ * followed by its continuation bytes (80-BF) is one code point; anything
+ * else (a stray continuation byte, C0/C1/F5-FF, a truncated sequence) is a
+ * one-byte piece of its own.  `string_split(s, "")` splits by it; the
+ * interpreter (eval_builtins.ml, utf8_piece_len) and the March-level
+ * `String.fold_split_ranges` use the same rule. */
+static int64_t march_utf8_piece_len(const unsigned char *d, int64_t n) {
+    unsigned char b = d[0];
+    int64_t want = b < 0x80 ? 1
+                 : (b >= 0xC2 && b <= 0xDF) ? 2
+                 : (b >= 0xE0 && b <= 0xEF) ? 3
+                 : (b >= 0xF0 && b <= 0xF4) ? 4 : 1;
+    if (want > n) return 1;
+    for (int64_t k = 1; k < want; k++)
+        if ((d[k] & 0xC0) != 0x80) return 1;
+    return want;
+}
+
 void *march_string_split(void *s, void *sep) {
     march_string *ss = (march_string *)s;
     march_string *sp = (march_string *)sep;
     if (sp->len == 0) {
-        /* Split into individual characters. */
-        void *list = make_nil();
-        for (int64_t i = ss->len - 1; i >= 0; i--) {
-            void *ch = march_string_lit(ss->data + i, 1);
-            list = make_cons(ch, list);
+        /* One string per UTF-8 code point (an invalid byte is its own
+         * piece), so a multi-byte character is never cut into invalid
+         * one-byte strings.  Forward walk into an array, then cons up. */
+        const unsigned char *d = (const unsigned char *)ss->data;
+        int64_t cap = ss->len > 0 ? ss->len : 1, count = 0, i = 0;
+        void **parts = malloc(sizeof(void *) * (size_t)cap);
+        while (i < ss->len) {
+            int64_t k = march_utf8_piece_len(d + i, ss->len - i);
+            parts[count++] = march_string_lit(ss->data + i, k);
+            i += k;
         }
+        void *list = make_nil();
+        for (int64_t j = count - 1; j >= 0; j--) list = make_cons(parts[j], list);
+        free(parts);
         return list;
     }
     /* Collect parts in forward order using a temporary array. */

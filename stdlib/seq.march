@@ -374,20 +374,17 @@ mod Seq do
 
   doc """
   Calls `f` on each element for its side effects and returns `:ok`.
-  `f`'s result is discarded, but the current typing threads it as the
-  accumulator, so `f` must return an Atom (e.g. `:ok`).
+  `f` may return anything; its result is discarded.
 
-      Seq.each(Seq.from_list(["a", "b"]), fn s -> do
-        println(s)
-        :ok
-      end)
+      Seq.each(Seq.from_list(["a", "b"]), fn s -> println(s))
   """
   fn each(seq, f) do
     match seq do
-    Seq(folder) -> do
-      folder(:ok, fn(ig, x) -> f(x))
+    Seq(folder) ->
+      folder(:ok, fn (acc, x) ->
+        let _ = f(x)
+        acc)
       :ok
-    end
     end
   end
 

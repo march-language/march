@@ -155,6 +155,22 @@ mod TestSerializerEscaping do
         let v = Yaml.YMap([("k", Yaml.YStr(s)), ("z", Yaml.YInt(1))])
         check_eq(Yaml.parse(Yaml.to_string(v)), Ok(v), s))
     end
+    -- to_string quotes such keys; parse used to read the first line as a
+    -- quoted scalar and drop the rest of the document.
+    test "keys that need quotes round trip" do
+      let keys = ["true", "12", "a: b", "a\nb", "", "~", "- dash", "#hash", "'single",
+                  "q\"b\\c", " lead", "plain"]
+      List.each(keys, fn k ->
+        let v = Yaml.YMap([(k, Yaml.YInt(1)), ("z", Yaml.YMap([(k, Yaml.YStr(k))]))])
+        check_eq(Yaml.parse(Yaml.to_string(v)), Ok(v), k))
+      let s = Yaml.YSeq([Yaml.YMap([("true", Yaml.YInt(1)), ("x", Yaml.YInt(2))])])
+      check_eq(Yaml.parse(Yaml.to_string(s)), Ok(s), "in a sequence")
+    end
+    test "hand-written quoted keys" do
+      check_eq(Yaml.parse("'it''s': 1\n\"a:b\" : 2"),
+               Ok(Yaml.YMap([("it's", Yaml.YInt(1)), ("a:b", Yaml.YInt(2))])), "sq and dq")
+      check_eq(Yaml.parse("\"just a string\""), Ok(Yaml.YStr("just a string")), "scalar")
+    end
   end
 
   fn main() do () end

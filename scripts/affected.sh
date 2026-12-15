@@ -145,6 +145,20 @@ classify() {
       add SUITES codegen stdlib compiler test_jit test_reports cap_conformance authority; add DUNE @test/runtest-run_snapshots
       add ORACLES ir; add CHECKS "scripts/determinism-oracle.sh"
       reason "$f" "codegen, stdlib, compiler, jit, test_reports, snapshots; ir + determinism oracles" ;;
+    runtime/march_dispatch.*|runtime/march_reload.*|runtime/march_hcr_identity.*)
+      # The C tests of the dispatch table and hot reload, plus everything any
+      # runtime file selects (the runtime/* rule below, repeated).
+      add DUNE @test/runtest-hcr-runtime @forge/test/runtest
+      add SUITES codegen stdlib test_jit test_reports cap_conformance authority
+      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh
+      note "runtime HCR: the two-node hcr_deploy / hot_new_slot scenarios not run (scripts/two-node.sh)"
+      reason "$f" "@test/runtest-hcr-runtime, forge tests (test_deploy_plan uses hcr_stub.so), runtime suites" ;;
+    test/test_dispatch.c|test/test_hcr_migrate_order.c|test/test_reload_activate4.c|test/reload_keys.txt)
+      add DUNE @test/runtest-hcr-runtime; reason "$f" "@test/runtest-hcr-runtime" ;;
+    test/hcr_stub_so.c|test/hcr_stub_long_name.h)
+      # hcr_stub.so is also a dependency of forge's test_deploy_plan.
+      add DUNE @test/runtest-hcr-runtime @forge/test/runtest
+      reason "$f" "@test/runtest-hcr-runtime, forge tests" ;;
     runtime/*)
       add SUITES codegen stdlib test_jit test_reports cap_conformance authority
       add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh

@@ -104,14 +104,13 @@ mod Msgpack do
 
   -- Convert a String to a list of byte ints (byte-level, preserves UTF-8).
   pfn str_to_bytes(s) do
-    let chars = string_split(s, "")
-    fn go(cs, acc) do
-      match cs do
-      Nil -> rev(acc, Nil)
-      Cons(c, rest) -> go(rest, Cons(char_to_int(c), acc))
-      end
+    -- Byte by byte with string_byte_at: `string_split(s, "")` splits into
+    -- code points, so a multi-byte character would be one piece here.
+    fn go(i, acc) do
+      if i < 0 do acc
+      else go(i - 1, Cons(string_byte_at(s, i), acc)) end
     end
-    go(chars, Nil)
+    go(string_byte_length(s) - 1, Nil)
   end
 
   -- Convert a list of byte ints back to a String.

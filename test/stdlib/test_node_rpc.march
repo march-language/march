@@ -84,7 +84,7 @@ mod TestNodeRpc do
     test "interpret maps Returned to Ok and Failed to Err" do
       let payload = Msgpack.encode(Msgpack.int(5))
       assert (NodeRpc.interpret(RemoteCall.ok_reply(9, payload)) == Ok(payload))
-      assert (NodeRpc.interpret(RemoteCall.err_reply(9, NoConnection)) == Err(NoConnection))
+      assert (NodeRpc.interpret(RemoteCall.err_reply(9, NoConnection)) == Err(RemoteCall.NoConnection))
     end
 
     test "matches a reply to its request by correlation" do

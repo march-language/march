@@ -141,16 +141,20 @@ plus five auxiliary string/comment sub-lexers).
   ordinary `LOWER_IDENT`/`UPPER_IDENT` space entirely at the lexer level;
   some of these keywords are later **demoted back to ordinary identifiers**
   in specific contexts by `token_filter` (§3.1); the lexer itself does no
-  such demotion.
+  such demotion. `on`, `loop`, `by` and `opaque` are demoted everywhere
+  except their keyword position (see surface-syntax.md, "Reserved
+  soft-keyword imbalance").
 - **Literals.**
   - `INT`, `digit+` (`lexer.mll:106–119`); parsed with `int_of_string_opt`
     and raises a positioned `ParseError` (not an uncaught exception) if the
     literal exceeds a 63-bit OCaml `int` (`lexer.mll:110–119`), which is
     also March's runtime `Int` range on every backend (see
     [type-system.md, "Int width and overflow"](type-system.md#int-width-and-overflow)).
-  - `FLOAT`, `digit+ '.' digit+` (`lexer.mll:105`); note this requires at
-    least one digit on both sides of `.`, matched *before* the bare `INT`
-    rule so `1.5` lexes as one `FLOAT` token, not `INT DOT INT`.
+  - `FLOAT`, `digit+ '.' digit+ (['e' 'E'] ['+' '-']? digit+)?`
+    (`lexer.mll`); note this requires at least one digit on both sides of
+    `.` (`1e5` is not a float literal; write `1.0e5`), matched *before* the
+    bare `INT` rule so `1.5` lexes as one `FLOAT` token, not `INT DOT INT`.
+    The exponent is optional: `1.0e-12`, `2.5E3`, `1.0e+2`.
   - `STRING`, `'"' … '"'` (`lexer.mll:121`, sub-lexer `read_string` at
     `lexer.mll:204–227`) and triple-quoted `"""…"""` (`lexer.mll:120`,
     sub-lexer `read_triple_string` at `lexer.mll:231–241`), both supporting
@@ -669,11 +673,13 @@ expr ::= expr_pipe
        | "with" with_binding ("," with_binding)* "do" block_body "end"
        | "with" with_binding ("," with_binding)* "do" block_body
              "else" arm_sep? branch (arm_sep branch)* "end"
+       | "restrict" expr ("," expr)* "do" block_body "end"
+       | "mock" expr ("," expr)* "with" expr "do" block_body "end"
 ```
 
 (`parser.mly:1052–1109`.) These alternatives are **not** part of the
 operator precedence ladder, they're keyword-led forms distinguishable by
-their leading token (`ASSERT`/`FN`/`IF`/`MATCH`/`WITH`), so there is no
+their leading token (`ASSERT`/`FN`/`IF`/`MATCH`/`WITH`/`RESTRICT`/`MOCK`), so there is no
 shift/reduce ambiguity between them and `expr_pipe`; menhir picks the
 alternative with the first token that matches. Two of note:
 
@@ -697,6 +703,25 @@ alternative with the first token that matches. Two of note:
   constraints (it cannot be the last expression in a block) is §5.4,
   not this section; it is noted here only to distinguish it from
   `with`, which *is* an `expr`-level production.
+- **`restrict e1, ..., en do … end`** (`parser.mly`, the `RESTRICT`
+  alternatives of `expr` and of the lambda-body expression rule) builds
+  `ERestrict (entries, body, span)`. `restrict` is a reserved lexer keyword
+  (`lexer.mll`, keyword table), not a soft one, so it is no longer usable
+  as an identifier (`SessionTheory.restrict` became `restrict_role` for
+  this reason). Each entry is an ordinary `expr`; whether an entry is a
+  *literal* scope (a capability-path constructor such as
+  `IO.FileRead("/srv/")` with only literal arguments, a `+` chain of those,
+  or `()`) or a *computed* one is decided by the type checker
+  (`March_caps.Scope_expr.classify`), not the parser. A capability-path
+  constructor in expression position is a scope expression, whose
+  arguments follow the `needs_decl` scope grammar (§9.6). Semantics:
+  [Capabilities, `restrict`](capabilities.md#restrict).
+- **`mock e1, ..., en with h do … end`** (`parser.mly`, the `MOCK`
+  alternatives beside `RESTRICT`) builds `EMock (entries, handler, body,
+  span)`. `mock` is a reserved lexer keyword (ocap phase 7). The entries are
+  parsed like `restrict`'s; the type checker requires them to be literal
+  scopes of one capability kind, and the whole form to be in a test build.
+  Semantics: [Capabilities, mocking an IO capability in tests](capabilities.md#mocking-an-io-capability-in-tests-mock).
 
 ### 4.2 `expr_pipe`: pipe, loosest-binding, left-associative
 
@@ -726,8 +751,8 @@ expr_and ::= expr_and "&&" expr_cmp
 
 (`parser.mly:1127–1133`.) Both left-recursive/left-associative, both
 desugared immediately into ordinary calls (`EApp (EVar "||"/"&&", …)`,
-**not** special AST nodes), so short-circuit evaluation, if any, is a
-property of how `eval`/codegen treat the `||`/`&&` builtins, not of the
+**not** special AST nodes), so their short-circuit evaluation
+(core-march.md §4.4.1) is applied by `eval` and TIR lowering, not by the
 parse tree shape. `&&` binds tighter than `||` (it sits one level below in
 the stratification, mirroring the conventional arithmetic-like precedence
 of the two connectives), and both bind looser than comparisons: confirmed
@@ -1552,15 +1577,38 @@ ty_atom    ::= INT
              | upper_name
              | "linear" ty_atom
              | "affine" ty_atom
+             | "scoped" ty_atom                                 (* a callback's handle parameter; see below *)
              | "(" ")"
              | "(" ty ")"
+             | "(" ty needs_set ")"                            (* a value's own capture set; see below *)
              | "(" ty "," separated_nonempty_list(",", ty) ")"
              | "{" ty_app "|" expr "}"                          (* refinement, no binder *)
              | "{" lower_name ":" ty "|" expr "}"                (* refinement, with binder *)
              | "{" separated_nonempty_list(",", ty_record_field) "}"
 
-ty_record_field ::= lower_name ":" ty
+ty_record_field ::= lower_name ":" ty_needs
+
+ty_needs   ::= ty | ty needs_set                               (* a parameter's or a field's type *)
+needs_set  ::= "needs" "(" ")"
+             | "needs" needs_elem
+             | "needs" "(" separated_nonempty_list(",", needs_elem) ")"
+needs_elem ::= lower_name | scoped_cap_path
 ```
+
+A **capture set** (ocap phase 8c) is written with `needs` on a parameter's type
+(`f : a -> b needs c`), on a declared type's field or constructor argument, and inside
+parentheses (`: (Client needs IO.Console)`, the only way to put one on a result type: a
+bare `needs` after a function's result type is its clause). It binds to the nearest arrow.
+One element is bare and several are parenthesised, so a set never runs into the commas of
+the list it sits in. A function's clause takes capture variables as well
+(`needs c`, `needs (), c`): they ride in the attribute `needs_var:<name>` and set no
+run-time limit.
+
+`scoped` is a soft keyword: the token filter promotes the identifier `scoped` to the
+marker only when an upper-case name follows it on the same line, so it stays an ordinary
+name everywhere else. The marker is well-formed only as the parameter of an arrow that is
+the type of a function's own parameter (`body : scoped File.Handle -> r`); desugaring
+removes it there, and one written anywhere else is the `scoped_misplaced` error.
 
 (`parser.mly:910–958`.) Four strata, tightest-to-loosest read bottom-up
 exactly as printed (`ty_atom` binds tightest, `ty`'s bare arrow is loosest):
@@ -2164,9 +2212,13 @@ source wins, but no construct below is left as a shape-only sketch.
 actor_decl ::= "actor" upper_name "do"
                  "state" "{" field ("," field)* "}"
                  "init" expr
+                 actor_clause*
                  supervise_block?
                  actor_handler*
                "end"
+
+actor_clause ::= "mailbox" INT lower_name               (* at most once *)
+               | "migrate" soft_lower_name "->" expr    (* at most once *)
 
 actor_handler ::= "on" upper_name "(" param,* ")" ("ensures" expr)? "do" block_body "end"
 ```
@@ -2189,7 +2241,15 @@ end` message handlers, each pattern-matching on one message constructor
 via `param,*`'s reuse of `soft_lower_name` for parameter names, so a
 handler parameter may legally be named `state`, `on`, `loop`, etc. (the
 same soft-keyword set patterns/`let`-bindings elsewhere in the grammar
-already draw from). `actor_decl` also has its own missing-`do` error
+already draw from). Between `init` and the
+`supervise` block come the `actor_clause`s (p48): a `mailbox N policy` bound
+and a `migrate old -> { … }` clause (the non-mechanical part of a hot deploy's
+state migration, see the Hot Code Reload guide), in either order, each at most
+once (a second is `An actor can declare only one ... clause`). `mailbox` and
+`migrate` are contextual words, not keywords, so both rules start with
+`lower_name` and share one `list(actor_clause)`: two `option(...)`s in a row
+would be an LR(1) conflict on that word, and the token after it (`INT` or a
+name) tells them apart. `actor_decl` also has its own missing-`do` error
 alternative (`parser.mly:491–495`): `` I was expecting `do` after the
 actor name here: ``.
 

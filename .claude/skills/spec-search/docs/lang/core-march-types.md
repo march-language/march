@@ -276,8 +276,11 @@ Each rule cites the `typecheck.ml` arm it is transcribed from.
           Γ, x:σ ⊢ (rest of block) ⇒ τ₂
           ────────────────────────────────────────────────
           Γ ⊢ EBlock(ELet(x = e₁) :: rest) ⇒ τ₂
-          -- generalization is gated on a SIMPLE-VARIABLE pattern, NOT on e₁ being
-          --   a syntactic value: March has NO value restriction (see §4 finding 1).
+          -- generalization is gated on a SIMPLE-VARIABLE pattern, and (since
+          --   2026-12-01) on a value restriction for data: when e₁ is not a
+          --   syntactic value (`is_syntactic_value`) and τ₁ is neither an arrow
+          --   nor a bare variable, τ₁'s vars are demoted to level L first, so
+          --   they are not quantified (see §4 finding 1).
           -- ⚠ KNOWN TYPING DIVERGENCE — a `let`'s OWN type annotation
           --   (`let x : T = e₁`, parsed into `Ast.bind_ty`) is never consulted
           --   by this arm: `grep -c bind_ty lib/typecheck/typecheck.ml` = 0.
@@ -849,14 +852,14 @@ via ordinary T-App per-argument checking, §2); verified live for `1 || 2`:
 two separate diagnostics, one per argument.
 
 **Cross-reference to the operational side:** `core-march.md` §4.4.1
-documents `&&`/`||` as **strict, not short-circuiting** at the value level
-(both operands are always evaluated); that is a RUNTIME/evaluation fact
-about `δ-And`/`δ-Or`, orthogonal to this section: on the TYPE side `&&`/`||`
-are simply fixed `Bool → Bool → Bool` functions like any other binary
-builtin, and no part of their strict evaluation order affects how they
+documents `&&`/`||` as **short-circuiting** (the right operand is
+evaluated only when the left one does not decide the result); that is a
+RUNTIME/evaluation fact, orthogonal to this section: on the TYPE side
+`&&`/`||` are simply fixed `Bool → Bool → Bool` functions like any other
+binary builtin, and their evaluation order does not affect how they
 are typed (both operands are ⇐-checked against `Bool` via ordinary left-to-
-right T-App argument checking, §2, exactly as strictness evaluates them
-left-to-right at runtime; the two properties happen to agree in direction
+right T-App argument checking, §2, and the evaluator also runs the left
+operand first; the two properties happen to agree in direction
 but are independently-stated facts, one operational and one static).
 
 ### 2.1c Conditionals without a scrutinee: `ECond` (`match do c -> b … end`)
@@ -2092,8 +2095,18 @@ not just un-flagged at check time but truly accepted end-to-end.
 > `` expected `A.Foo` but got `B.Foo` `` (`reject/t458`, which is the old
 > `accept/t35`; `reject/t457` is the unqualified form). Unchanged: records
 > still share one global name (`reject/t318` still guards their Json
-> collision), and a user type named like a built-in or stdlib type still
-> collides with it (P1 todo `typecheck-conflates-same-short-named-types`).
+> collision).
+> **And for a user type named like a built-in or stdlib type, 2026-11-11:** a
+> user VARIANT whose short name is a type of the base environment
+> (`CancelToken`, `Option`, …) or a variant the stdlib declares (`Level` of
+> `Logger`) gets its own identity too, entry-qualified at the top level
+> (`Main.CancelToken`); the base type keeps the bare name. A bare name
+> written in the user's file means the user's declaration; a reference in a
+> stdlib file never does. Such an identity prints as its short name, and in
+> full only where the two would print alike (`` expected `CancelToken` but
+> got `Main.CancelToken` ``). `reject/t460`–`t462`, `accept/t463`. Still one
+> name: two stdlib types of one short name, and a type declared in the REPL
+> (a fragment is checked one declaration at a time).
 
 **This is documented here as ONE intentional design point, not logged as a
 bug:** March has no per-module type namespace; a module boundary partitions
@@ -3179,6 +3192,20 @@ always picks the first-listed branch (`:ok`).
 
 ### 2.8 Capabilities and effects: the IO permission lattice, `needs`, and `Cap(X)` signature enforcement
 
+> **Object-capability phase 7b (2026-11) retired `Cap(IO.X)` values.** The rules in this
+> section that type, thread or narrow an IO capability *value* (`Cap(IO.X)` parameters and
+> signatures, `cap_narrow`, `root_cap`, the `mint_cap(c)` form, §2.8.3–§2.8.10 where they
+> involve those values) describe the language before that phase, and their corpus witnesses
+> now draw the retirement diagnostics: a `Cap(IO.X)` type is `cap_param_retired`,
+> `cap_narrow` is `cap_narrow_retired`, `root_cap` is `root_cap_reference`, and
+> `fn main(c : Cap(IO.X))`, the request form deprecated in 0.8 (`deprecated_main_cap`), is
+> `main_signature` since the release after it. The builtins `cap_narrow` and `root_cap`, and
+> the checks below that typed them (§2.8.8's narrowing, `(Cap-NoNarrowForge)`, `cap_widen`),
+> were removed with that form. Authority is the current authority: `main`'s `needs` clause asks
+> for it and each operation checks it (see [Capabilities]({{ site.baseurl }}/docs/capabilities/)).
+> The `needs` manifest, the lattice, subsumption, the behavioral caps (§2.8.11) and proof
+> capabilities (§2.8.13, minted with `mint_cap()`) are unchanged.
+
 March's capability system is a **compile-time-only, static** discipline: a
 `Cap(X)` value proves the holder is authorized to perform IO in the family
 named by `X`, but the proof is **runtime-erased**: `Cap(X)` values compile to
@@ -3230,9 +3257,15 @@ IO                        (root)
 ├── IO.Spawn
 ├── IO.Mut
 ├── IO.Telemetry
-└── IO.Foreign
-    └── IO.Foreign.Blocking
+├── IO.Foreign
+│   └── IO.Foreign.Blocking
+└── IO.Registry
 ```
+
+(Since ocap phase 2 the tree also holds `IO.Signal`, `IO.WebSocket` and
+`IO.Registry`, naming and finding actors by name; `lib/caps/cap_lattice.ml` is
+the authority. The counts below describe the 18-entry tree as it stood when
+this section was written.)
 
 All 18 entries share the single root `IO`: this is one tree, not a forest,
 despite the surface impression that `IO.Console`/`IO.Process`/`IO.Clock`/
@@ -4936,10 +4969,16 @@ real, logged, open gaps against the current implementation (findings 15 and
 Type System"); the rest are faithful-but-surprising facts about the existing
 typechecker that this document exists to pin down, not bugs:
 
-1. **No value restriction.** `generalize` runs whenever the `let` binds a simple
-   `PatVar`, regardless of whether the RHS is a syntactic value (`infer_block`
-   :4318–4324). March relies on its purity/level discipline rather than the
-   ML value restriction. (`t03_let_poly` is the witness.)
+1. **A value restriction for data only.** `generalize` runs whenever the `let`
+   binds a simple `PatVar`, except that a RHS which is not a syntactic value
+   (literal, variable, lambda, or a constructor/tuple/record/atom/annotation over
+   values) and whose type is not a function or a bare variable keeps its type
+   variables monomorphic (`infer_block`, added 2026-12-01). Before that March had
+   no value restriction, and `let xs = List.map(r, fn _ -> None)` compiled to a
+   list whose `None`s used another payload type's representation than its uses
+   read (`specs/progress/2026-12-01-generalized-call-let-none-segfault.md`).
+   Function-typed results still generalize, and a lambda RHS always does
+   (`t03_let_poly` is the witness).
 2. **`+`/`==` are interface-constrained polymorphic**, resolved as ordinary
    variables, not monomorphic, not parser-overloaded (§2.1).
 3. **No partial application.** A call site must saturate the function (`reject/t03`

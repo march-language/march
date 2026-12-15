@@ -799,6 +799,17 @@ let test_repl_poly_fn_jit () =
   check_jit_session ~what:"generic prompt fn"
     [ "fn idf(x) do x end"; "idf(3)"; "idf(\"a\")" ] [ "= 3"; "= \"a\"" ]
 
+(* specs/progress/2026-11-11-repl-nested-fn-decl-jit-error-hd.md: a fn
+   with a local helper `fn go`, declared at the prompt, failed with "jit
+   error: hd" and later "no compiled body". Fixed with the generic-fn case
+   above (an unannotated `len2` is generic). *)
+let test_repl_nested_local_fn_jit () =
+  check_jit_session ~what:"prompt fn with a local fn"
+    [ "fn len2(xs) do"; "  fn go(ys, acc) do"; "    match ys do";
+      "      Nil -> acc"; "      Cons(_, t) -> go(t, acc + 1)"; "    end";
+      "  end"; "  go(xs, 0)"; "end"; "len2([1, 2, 3])" ]
+    [ "val len2 = <fn>"; "= 3" ]
+
 (* The REPL checks a loaded file's declarations one at a time, where the
    batch driver checks them as one module: a library module that calls one
    checked after it was "Unknown module", and an impl inside a module was
@@ -1012,6 +1023,52 @@ let test_jit_file_clang () =
       (run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=clang" jit_file_fib_src)
       ["checksum=6765"]
 
+(* A whole program's own `extern` fns under --jit.  [run_program] emitted
+   the program's fragment without its `extern` declarations, so the first
+   call was an internal compiler error (Unknown_callee "`id_raw` (called
+   from `march_jit_user_main_1`) ..."), while --compile and the
+   interpreter's --ffi-so ran the same file.  Found by an external field
+   report, 2026-12-13. *)
+let jit_file_extern_c = {|#include <stdint.h>
+int64_t jit_file_shim_id(int64_t x) { return x; }
+int64_t jit_file_shim_add(int64_t a, int64_t b) { return a + b; }
+|}
+
+let jit_file_extern_src = {|mod JitFileFfi do
+  needs IO.Console
+  needs IO.Foreign
+  needs Ffi
+
+  extern "jitshim" : Cap(Ffi) do
+    fn id_raw(x : Int) : Int = "jit_file_shim_id"
+    fn add_raw(a : Int, b : Int) : Int = "jit_file_shim_add"
+  end
+
+  fn main() : Unit needs IO.Console, IO.Foreign, Ffi do
+    println("id=" ++ int_to_string(id_raw(41)))
+    println("sum=" ++ int_to_string(add_raw(40, 2)))
+    ()
+  end
+end
+|}
+
+let test_jit_file_extern ~backend () =
+  if not (clang_available ()) then ()
+  else begin
+    let c = Filename.temp_file "jit_file_ffi" ".c" in
+    let oc = open_out c in
+    output_string oc jit_file_extern_c;
+    close_out oc;
+    let (out, code) =
+      run_jit_file ~env_prefix:("MARCH_JIT_BACKEND=" ^ backend)
+        ~extra_flags:("--ffi-c " ^ Filename.quote c) jit_file_extern_src in
+    (try Sys.remove c with _ -> ());
+    if backend = "orc" && contains ~needle:"libLLVM not found" out then ()
+    else
+      check_jit_file ~label:("--jit --ffi-c (" ^ backend ^ " backend)")
+        (out, code) ["id=41"; "sum=42"]
+  end
+
 (* `to_string` of the program's OWN atoms under --jit.  The call lands in
    the precompiled stdlib prelude's Show$Atom.show, whose generated atom
    table only knows the stdlib's atoms; until 2026-10-14 every program atom
@@ -1055,6 +1112,52 @@ let test_jit_file_atoms_clang () =
   else
     check_jit_file_atoms ~label:"--jit atoms (clang backend)"
       (run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=clang" jit_file_atoms_src)
+
+(* A user fn named like an interface method (`show`) or a builtin (`not`).
+   --jit lowered the whole program the way it lowers a REPL fragment, without
+   renaming such fns, so the user's fn shared the method's TIR name and mono
+   sent the user's own `show(Ok(()))` to the `Show` impl for `Result`: a
+   SIGSEGV for `show(r : Result(a, String))`, and `1` instead of `mine` for a
+   generic `show`.  The stdlib's own `show`/`not` calls must still reach the
+   interface impl and the builtin. *)
+let jit_file_iface_name_src = {|
+mod J do
+  needs IO.Console
+  fn show(r : Result(a, String)) : String do
+    match r do
+    Ok(_) -> "allowed"
+    Err(e) -> e
+    end
+  end
+  fn not(b : Bool) : Bool do b end
+  fn main() do
+    println("own=" ++ show(Ok(())))
+    println("err=" ++ show(Err("no")))
+    println("list=" ++ to_string([Ok(1), Err("e")]))
+    println("not=" ++ to_string(not(true)))
+    println("none=" ++ to_string(Option.is_none(Some(1))))
+  end
+end
+|}
+
+let check_jit_file_iface_name ~label result =
+  check_jit_file ~label result
+    ["own=allowed"; "err=no"; "list=[Ok(1), Err(e)]"; "not=true"; "none=false"]
+
+let test_jit_file_iface_name_orc () =
+  if not (clang_available ()) then ()
+  else begin
+    let (out, code) =
+      run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=orc" jit_file_iface_name_src in
+    if contains ~needle:"libLLVM not found" out then ()
+    else check_jit_file_iface_name ~label:"--jit user show (ORC backend)" (out, code)
+  end
+
+let test_jit_file_iface_name_clang () =
+  if not (clang_available ()) then ()
+  else
+    check_jit_file_iface_name ~label:"--jit user show (clang backend)"
+      (run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=clang" jit_file_iface_name_src)
 
 (* An actor program must not be JIT-compiled yet: it falls back to the
    interpreter with a notice on stderr, and still produces the right answer.
@@ -2192,6 +2295,8 @@ let () =
         Alcotest.test_case "use Foo.{f} at the prompt (JIT)" `Quick test_repl_use_names_jit;
         Alcotest.test_case "use Foo.* at the prompt (JIT)" `Quick test_repl_use_all_jit;
         Alcotest.test_case "a generic fn at the prompt (JIT)" `Quick test_repl_poly_fn_jit;
+        Alcotest.test_case "a prompt fn with a local fn (JIT)" `Quick
+          test_repl_nested_local_fn_jit;
       Alcotest.test_case "a loaded file's modules load in dependency order, impls too (interpreter)"
         `Quick test_repl_preload_order_and_impls_interp;
       Alcotest.test_case "stdlib-only builtins rejected (interpreter)" `Quick
@@ -2259,10 +2364,18 @@ let () =
         test_jit_file_orc;
       Alcotest.test_case "march --jit runs a whole program (clang JIT)" `Slow
         test_jit_file_clang;
+      Alcotest.test_case "a program's own extern fns (clang backend)" `Slow
+        (test_jit_file_extern ~backend:"clang");
+      Alcotest.test_case "a program's own extern fns (ORC backend)" `Slow
+        (test_jit_file_extern ~backend:"orc");
       Alcotest.test_case "march --jit names the program's atoms (ORC JIT)" `Slow
         test_jit_file_atoms_orc;
       Alcotest.test_case "march --jit names the program's atoms (clang JIT)" `Slow
         test_jit_file_atoms_clang;
+      Alcotest.test_case "march --jit runs a user fn named like an interface method (ORC JIT)" `Slow
+        test_jit_file_iface_name_orc;
+      Alcotest.test_case "march --jit runs a user fn named like an interface method (clang JIT)" `Slow
+        test_jit_file_iface_name_clang;
       Alcotest.test_case "march --jit falls back to the interpreter for actors"
         `Slow test_jit_file_actor_falls_back;
       Alcotest.test_case

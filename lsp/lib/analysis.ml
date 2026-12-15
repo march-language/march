@@ -2605,7 +2605,7 @@ let analyse ~filename ~src : t =
       | None      -> []
       | Some root -> Forge_config.project_lib_paths root
     in
-    let (_resolve_errors, extra_decls, _user_files) =
+    let (resolve_errors, extra_decls, _user_files) =
       March_resolver.Resolver.resolve_imports
         ~extra_lib_paths:forge_lib_paths
         ~source_file:filename
@@ -2661,6 +2661,25 @@ let analyse ~filename ~src : t =
     (* Merge desugar diagnostics into the typecheck context so they surface
        through the same diag_to_lsp path (user-file filter, span ordering). *)
     List.iter (Err.report errors) (Err.sorted desugar_errors);
+    (* The resolver's errors (an unresolved import, [dep_module_conflict]),
+       as `march --check` reports them; before 2026-12-13 they were dropped.
+       One whose span is in another file (a dependency's copy of a module)
+       is anchored on this file's module name, with its own place as a
+       note, or the user-file filter would hide it. *)
+    List.iter (fun e ->
+        let d = March_resolver.Resolver.diagnostic_of_error e in
+        let d =
+          if d.Err.span.Ast.file = filename then d
+          else
+            { d with
+              Err.span = desugared.Ast.mod_name.Ast.span
+            ; Err.notes =
+                Printf.sprintf "at %s:%d:%d" d.Err.span.Ast.file d.Err.span.Ast.start_line
+                  d.Err.span.Ast.start_col
+                :: d.Err.notes }
+        in
+        Err.report errors d)
+      resolve_errors;
     (* Parity with the compiler's own prelude-collision check (bin/main.ml /
        lib/modules/prelude_collision.ml) — otherwise the editor shows no
        diagnostic at all for a top-level fn the compiler now hard-rejects.

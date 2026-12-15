@@ -12789,6 +12789,37 @@ end
        per reference (live-object count must not grow with the reference count)"
       "BOUNDED" run_out
 
+(* An entry-module `let` reached only through another `let`: [Lower]
+   folds each top-level let into the fns that name it, and before
+   2026-12-13 it looked at the fn's body only, so `show_label` got
+   `let label = String.join(names, ",")` with no binding for `names` and
+   clang failed (`--verify-tir`: "variable `names` is not bound").  The
+   needed set is now closed over the folded initialisers. *)
+let test_entry_let_through_another_let_compiled () =
+  let (project_root, main_exe, src, tmp) = write_march_source ~name:"march_entrylet"
+    {|mod EntryLet do
+  needs IO.Console
+  fn mk(n : Int) : List(String) do
+    if n == 0 do Nil else Cons(int_to_string(n), mk(n - 1)) end
+  end
+  let names = List.map(mk(4), fn s -> s ++ "!")
+  let label = String.join(names, ",")
+  let unused = 5
+  fn show_label(n : Int) : Int do n + String.byte_size(label) end
+  fn main() needs IO.Console do
+    println(int_to_string(show_label(1)))
+  end
+end
+|}
+  in
+  let bin = Filename.concat tmp "entryletbin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src () with
+  | None -> ()  (* legitimate, counted skip: no clang on PATH *)
+  | Some bin ->
+    let run_out = read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)) in
+    Alcotest.(check string) "a let named only by another let is bound" "12" run_out
+
 (* The runtime-gauge half of the unboxed-aggregate story (the IR assertions
    live in the "unboxed_aggregates" group above): a vector-math loop over an
    inline aggregate must move march_live_allocs by ZERO.  Same shape as the
@@ -16187,6 +16218,89 @@ let check_three_engines ~name ~what ok (interp, compiled, js) =
           true (ok out))
     [ ("interpreter", Some interp); ("compiled", compiled); ("JS", js) ]
 
+(** A builtin used as a function VALUE on the JS target
+    (specs/progress/2026-12-14-js-builtin-closure-value-unmapped.md).  It was
+    emitted as a bare name: the program compiled and died under node with
+    `ReferenceError: string_trim is not defined`.  It is now a closure making
+    the direct call, so it prints what the interpreter and native print; one
+    with no JS implementation (a Simd builtin) fails the compile instead. *)
+let test_js_builtin_as_value () =
+  let outs = three_engine_outputs ~name:"march_js_builtin_value"
+      "mod Bv do\n\
+      \  needs IO.Console\n\
+      \  fn ap(f, x) do f(x) end\n\
+      \  fn main() needs IO.Console do\n\
+      \    let t = string_trim\n\
+      \    println(\"[\" ++ ap(t, \"  hi \") ++ \"]\")\n\
+      \    println(String.join(List.map([\"ab\", \"cd\"], string_reverse), \",\"))\n\
+      \  end\n\
+       end\n" in
+  check_three_engines ~name:"builtin value" ~what:"calls the builtin"
+    (fun out -> String.trim out = "[hi]\nba,dc\nEXIT:0") outs;
+  if Sys.command "command -v node >/dev/null 2>&1" = 0 then begin
+    let (project_root, main_exe, src_path, tmp) = write_march_source ~name:"march_js_builtin_value_simd"
+        "mod Bv do\n\
+        \  needs IO.Console\n\
+        \  fn ap(f, x) do f(x) end\n\
+        \  fn main() needs IO.Console do\n\
+        \    let g = simd_i32x4_splat\n\
+        \    let _v = ap(g, 1)\n\
+        \    println(\"made\")\n\
+        \  end\n\
+         end\n" in
+    let mjs = Filename.concat tmp "simd.mjs" in
+    let (crc, cout) = run_capture (Printf.sprintf "cd %s && %s --target js -o %s %s 2>&1"
+        (Filename.quote project_root) (Filename.quote main_exe)
+        (Filename.quote mjs) (Filename.quote src_path)) in
+    Alcotest.(check bool) ("an unmapped builtin value fails the JS compile (got: " ^ cout ^ ")")
+      true (crc <> 0 && ir_contains cout "simd_i32x4_splat")
+  end
+
+(** `Logger` on every engine (specs/progress/2026-12-14-js-logger-context-builtins-missing.md).
+    The JS target refused any program that logged: none of the sixteen
+    `logger_*` builtins had a JavaScript implementation, not even
+    `logger_dispatch` behind `Logger.info`.  The program covers the field stack
+    (`with_scope` pops back on exit, `with_fields` stays), the global and
+    per-module levels, and an appender.  Outputs are compared as SORTED lines:
+    the harness merges stdout and stderr, and the native logger buffers its
+    stderr lines until exit, so the order across the two streams differs by
+    engine (it does not within either stream). *)
+let test_logger_same_on_every_engine () =
+  let outs = three_engine_outputs ~name:"march_logger_engines"
+      "mod Lg do\n\
+      \  needs IO.Console\n\
+      \  fn main() needs IO.Console do\n\
+      \    let n = Logger.with_scope([Logger.LogField(\"req\", Logger.s(\"abc\"))], fn () ->\n\
+      \      Logger.info(\"inside\")\n\
+      \      Logger.field_count())\n\
+      \    let after_scope = Logger.field_count()\n\
+      \    Logger.with_fields([Logger.LogField(\"a\", Logger.i(1)), Logger.LogField(\"b\", Logger.b(true))])\n\
+      \    Logger.warn(\"fields\")\n\
+      \    Logger.debug(\"hidden\")\n\
+      \    Logger.set_level(Logger.Debug)\n\
+      \    Logger.debug(\"shown\")\n\
+      \    Logger.set_module_level(\"Net\", Logger.Error)\n\
+      \    Logger.log_in(\"Net\", Logger.Warn, \"net-warn-hidden\", [])\n\
+      \    Logger.log_in(\"Net\", Logger.Error, \"net-error\", [Logger.LogField(\"k\", Logger.i(7))])\n\
+      \    Logger.add_appender(Logger.Appender(\"mine\", fn e -> Authority.ignore(println(\"appender got \" ++ Logger.entry_message(e)))))\n\
+      \    Logger.info(\"to appender\")\n\
+      \    let names = List.length(Logger.list_appenders())\n\
+      \    Logger.remove_appender(\"mine\")\n\
+      \    println(to_string([n, after_scope, Logger.field_count(), names, List.length(Logger.list_appenders())]))\n\
+      \  end\n\
+       end\n" in
+  let expected =
+    "[INFO] inside {req=abc}\n\
+     [WARN] fields {b=true, a=1}\n\
+     [DEBUG] shown {b=true, a=1}\n\
+     [ERROR] net-error {k=7, b=true, a=1}\n\
+     appender got to appender\n\
+     [1, 0, 2, 1, 0]\n\
+     EXIT:0" in
+  let sorted_lines t = List.sort compare (String.split_on_char '\n' (String.trim t)) in
+  check_three_engines ~name:"Logger" ~what:"logs the same lines"
+    (fun out -> sorted_lines out = sorted_lines expected) outs
+
 (** `Bytes.from_list` with an element outside 0..255 panics with one message
     naming it on every engine
     (specs/progress/2026-11-11-bytes-from-list-out-of-range.md).  It used to
@@ -17789,6 +17903,34 @@ let test_compiled_nested_interface_dispatch_parity () =
          \  fn main() needs IO.Console do println(Bar.go()) end\n\
           end\n"
     ~expected:"hi-nested"
+    ()
+
+(** A recursive record whose short name another module also declares: the
+    self-reference keeps meaning its own record in the enclosing module, and
+    the backends see the bare name as before
+    (specs/progress/2026-11-30-recursive-record-field-loses-its-module.md). *)
+let test_compiled_recursive_record_same_name_parity () =
+  assert_compiled_interp_parity
+    ~name:"march_rec_record_same_name"
+    ~src:"mod RecSameName do\n\
+    \  needs IO.Console\n\
+         \  mod T do\n\
+         \    type Node = { next : Option(Node), v : Int }\n\
+         \    fn two() : Node do { next: Some({ next: None, v: 1 }), v: 2 } end\n\
+         \  end\n\
+         \  type Node = { name : String }\n\
+         \  fn v_of(n : T.Node) : Int do\n\
+         \    match n.next do\n\
+         \      Some(m) -> m.v * 10 + n.v\n\
+         \      None -> n.v\n\
+         \    end\n\
+         \  end\n\
+         \  fn main() needs IO.Console do\n\
+         \    let own : Node = { name: \"own\" }\n\
+         \    println(own.name ++ \" \" ++ int_to_string(v_of(T.two())))\n\
+         \  end\n\
+          end\n"
+    ~expected:"own 12"
     ()
 
 (** MPST (multiparty session types), 3-role Relay — the FIRST MPST test that
@@ -20000,7 +20142,7 @@ declare ptr  @march_tcp_peer_addr(i64 %fd)
 declare ptr  @march_http_parse_request(ptr %raw)
 declare ptr  @march_http_serialize_response(i64 %status, ptr %headers, ptr %body)
 declare void @march_http_server_listen(i64 %port, i64 %max_conns, i64 %idle_timeout, ptr %pipeline, ptr %release)
-declare i64  @march_http_server_spawn_n(i64 %port, i64 %n, i64 %max_conns, i64 %idle_timeout, ptr %pipeline)
+declare i64  @march_http_server_spawn_n(i64 %port, i64 %n, i64 %max_conns, i64 %idle_timeout, ptr %pipeline, ptr %release)
 declare void @march_http_server_wait(i64 %handle)
 declare void @march_http_server_bind_host(ptr %host)
 declare ptr  @march_http_server_tls_configure(i64 %kind, ptr %a, ptr %b, i64 %poll_secs, i64 %wait_for_cert)
@@ -23700,6 +23842,8 @@ let codegen_suites =
             test_string_literal_operand_no_leak_compiled;
           Alcotest.test_case "compiled String module-level let is computed once, not per reference" `Quick
             test_module_let_string_no_leak_compiled;
+          Alcotest.test_case "compiled entry let reached through another let is bound" `Quick
+            test_entry_let_through_another_let_compiled;
           Alcotest.test_case "compiled static closure materialization does not leak per use" `Quick
             test_static_closure_materialization_no_leak_compiled;
           Alcotest.test_case "compiled capture-free lambda materialization does not leak per use" `Quick
@@ -23840,6 +23984,10 @@ let codegen_suites =
             test_js_int_subset_parity;
           Alcotest.test_case "Bytes.from_list out of 0..255 panics alike (interp, compiled, JS)" `Quick
             test_bytes_from_list_out_of_range_panics;
+          Alcotest.test_case "Logger logs the same lines (interp, compiled, JS)" `Quick
+            test_logger_same_on_every_engine;
+          Alcotest.test_case "a builtin used as a value works on JS (interp, compiled, JS)" `Quick
+            test_js_builtin_as_value;
           Alcotest.test_case "char_* builtins read the first byte (interp, compiled, JS)" `Quick
             test_char_builtins_first_byte;
           Alcotest.test_case "hash on primitives: native values, JS folded to 53 bits" `Quick
@@ -23884,6 +24032,8 @@ let codegen_suites =
             test_compiled_nested_interface_dispatch_parity;
           Alcotest.test_case "compiled MPST 3-role Relay parity (runs binary; layout+role-index fix)" `Quick
             test_compiled_mpst_relay_parity;
+          Alcotest.test_case "recursive record beside a same-named record (interp, compiled)" `Quick
+            test_compiled_recursive_record_same_name_parity;
           Alcotest.test_case "compiled MPST Relay distinct-payload parity (runs binary; role name->index)" `Quick
             test_compiled_mpst_relay_distinct_parity;
           Alcotest.test_case "compiled println(List(Int)) parity (Wave2 T1)" `Quick

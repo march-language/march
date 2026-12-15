@@ -51,10 +51,12 @@ static inline void *march_http_call_pipeline(closure_fn_t fn, void *pipeline,
  * completed writev, or when a deferred write drains/the connection closes.
  * Before this, every request leaked the result record and its strings
  * (~0.5 KiB; forgepm at 800 req/s grew 400 MB/min).  NULL = no releaser
- * (the http_server_spawn_n test path), which restores the old leak rather
- * than crashing. */
+ * (no caller passes NULL any more), which restores the old leak rather
+ * than crashing.  spawn_n passes the releaser too, since 2026-12-14. */
 extern void *g_march_http_release_clo;
 void march_http_release_conn(void *conn);
+/* spawn_n: tell the parent the port is bound (no-op outside spawn_n). */
+void march_http_signal_ready(void);
 static inline void march_http_release_conns(void **conns, int *n) {
     for (int i = 0; i < *n; i++) march_http_release_conn(conns[i]);
     *n = 0;

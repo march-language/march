@@ -314,23 +314,48 @@ mod DateTime do
   doc """
   Format a DateTime as a string by replacing the specifiers
   `%Y` (4-digit year) and `%m %d %H %M %S` (2-digit, zero-padded).
-  Any other text, including `%%`, is copied through unchanged
-  (`%%` is not collapsed to `%`).
+  `%%` writes a literal `%`, so `%%Y` is the text `%Y`. Any other text,
+  including a `%` before another character, is copied through unchanged.
 
       march> DateTime.format(DateTime.from_timestamp(1700000000), "%Y-%m-%d %H:%M:%S")
       "2023-11-14 22:13:20"
       march> DateTime.format(DateTime(Date(2024, 1, 5), Time(9, 5, 0)), "%d/%m/%Y")
       "05/01/2024"
+      march> DateTime.format(DateTime(Date(2024, 1, 5), Time(9, 5, 0)), "100%% in %Y, not %%Y")
+      "100% in 2024, not %Y"
   """
   fn format(dt, fmt) do
     match dt do
     DateTime(Date(yr, mo, dy), Time(hr, mn, sc)) -> do
-      let s1 = string_replace_all(fmt, "%Y", pad_int(yr, 4))
-      let s2 = string_replace_all(s1, "%m", pad_int(mo, 2))
-      let s3 = string_replace_all(s2, "%d", pad_int(dy, 2))
-      let s4 = string_replace_all(s3, "%H", pad_int(hr, 2))
-      let s5 = string_replace_all(s4, "%M", pad_int(mn, 2))
-      string_replace_all(s5, "%S", pad_int(sc, 2))
+      -- One left-to-right scan. Replacing each specifier in its own pass
+      -- (as this did before) could not give `%%` a meaning: `%%Y` became
+      -- `%2024`, so the text `%Y` could not be written at all.
+      fn spec(after : String) : Option((String, Int)) do
+        if string_starts_with(after, "%") do Some(("%", 1))
+        else if string_starts_with(after, "Y") do Some((pad_int(yr, 4), 1))
+        else if string_starts_with(after, "m") do Some((pad_int(mo, 2), 1))
+        else if string_starts_with(after, "d") do Some((pad_int(dy, 2), 1))
+        else if string_starts_with(after, "H") do Some((pad_int(hr, 2), 1))
+        else if string_starts_with(after, "M") do Some((pad_int(mn, 2), 1))
+        else if string_starts_with(after, "S") do Some((pad_int(sc, 2), 1))
+        else None end end end end end end end
+      end
+      fn go(rest : String, acc : String) : String do
+        match string_index_of(rest, "%") do
+        None -> acc ++ rest
+        Some(j) -> do
+          let len = string_byte_length(rest)
+          let pre = string_slice(rest, 0, j)
+          let after = string_slice(rest, j + 1, len - j - 1)
+          match spec(after) do
+          Some((text, used)) ->
+            go(string_slice(after, used, string_byte_length(after) - used), acc ++ pre ++ text)
+          None -> go(after, acc ++ pre ++ "%")
+          end
+        end
+        end
+      end
+      go(fmt, "")
     end
     end
   end
@@ -345,8 +370,8 @@ mod DateTime do
   represents UTC.  For ISO 8601 strings with an explicit offset
   (`Z`, `+HH:MM`, `-HHMM`, …) use `parse_offset` to get a
   `LocalDateTime` whose zone is recovered from the suffix.
-  Anything after the seconds field is currently ignored, so
-  `"2024-01-15 10:30:45xyz"` parses as `10:30:45`.
+  Anything after the seconds field is an error, as after a date-only
+  string: a fraction or an offset is not dropped silently.
 
   ## Examples
 
@@ -358,6 +383,8 @@ mod DateTime do
       Err("invalid day 30 for 2024-02")
       march> DateTime.parse("2024-01-15T10:30:45")
       Err("expected ' ' or end after date")
+      march> DateTime.parse("2024-01-15 10:30:45+05:00")
+      Err("expected end after seconds, got: +05:00")
   """
   fn parse(s) do
     let len = string_byte_length(s)
@@ -398,8 +425,12 @@ mod DateTime do
                           Some(r10) ->
                             match parse_digits(r10, 2) do
                             None -> Err("expected 2-digit second")
-                            Some((sc, _)) ->
-                              validate_datetime(y, m, d, h, mi, sc)
+                            Some((sc, rest)) ->
+                              if string_is_empty(rest) do
+                                validate_datetime(y, m, d, h, mi, sc)
+                              else
+                                Err("expected end after seconds, got: " ++ rest)
+                              end
                             end
                           end
                         end
@@ -469,8 +500,8 @@ mod DateTime do
   doc """
   Convenience constructor: fixed offset in whole hours.  The name is
   auto-derived in ISO 8601 form (e.g. `"+05:00"`, `"-08:00"`, `"Z"`).
-  For custom labels use `fixed_zone(name, seconds)`.  Unlike
-  `fixed_zone`, the ±14 h range is not checked.
+  For custom labels use `fixed_zone(name, seconds)`.  Like
+  `fixed_zone`, it panics when the offset is outside ±14 h.
 
   ## Examples
 
@@ -479,10 +510,15 @@ mod DateTime do
       march> DateTime.fixed_zone_hours(0)
       Tz("Z", 0)
   """
-  fn fixed_zone_hours(hours : Int) : Tz do
-    let secs = hours * 3600
-    let z = Tz("", secs)
-    Tz(format_offset(z), secs)
+  fn fixed_zone_hours(hours : {Int | _ >= -14 else "offset must be at least -14 hours" && _ <= 14 else "offset must be at most +14 hours"}) : Tz do
+    if hours > 14 || hours < -14 do
+      panic("DateTime.fixed_zone_hours: offset out of range (±14h): "
+            ++ int_to_string(hours))
+    else do
+      let secs = hours * 3600
+      let z = Tz("", secs)
+      Tz(format_offset(z), secs)
+    end end
   end
 
   doc """
@@ -492,7 +528,7 @@ mod DateTime do
   positive, sign comes from `hours`).  Name is auto-derived.  Because
   the sign comes from `hours`, a negative offset under one hour (such as
   -00:30) cannot be built here; use `fixed_zone` for that.  Panics if
-  `minutes` is outside [0, 60).
+  `minutes` is outside [0, 60), or if the offset is outside ±14 h.
 
   ## Examples
 
@@ -507,8 +543,13 @@ mod DateTime do
     else do
       let sign = if hours < 0 do -1 else 1 end
       let secs = sign * (int_abs(hours) * 3600 + minutes * 60)
-      let z = Tz("", secs)
-      Tz(format_offset(z), secs)
+      if secs > 50400 || secs < -50400 do
+        panic("DateTime.fixed_zone_hm: offset out of range (±14h): "
+              ++ int_to_string(secs) ++ " seconds")
+      else do
+        let z = Tz("", secs)
+        Tz(format_offset(z), secs)
+      end end
     end end
   end
 
@@ -729,12 +770,19 @@ mod DateTime do
     end
   end
 
+  -- A zone named after its offset, with no range check (callers check).
+  pfn zone_of_seconds(secs : Int) : Tz do
+    Tz(format_offset(Tz("", secs)), secs)
+  end
+
   -- Parse an offset suffix from position 0 of `s`.  Accepts `Z`, `+HH:MM`,
   -- `-HH:MM`, `+HHMM`, `-HHMM`.  Returns `Some((tz, rest))` on success.
   -- An out-of-range offset (hour outside [0, 24), minute outside [0, 60))
   -- is a parse failure, not a panic: `parse_digits` admits 00-99, but
-  -- `fixed_zone_hm` requires `minutes` in [0, 60), so the range check has to
-  -- happen here.  The hour bound follows RFC 3339's `time-hour` (00-23).
+  -- the zone is built from signed seconds, so the range check has to
+  -- happen here.  The hour bound follows RFC 3339's `time-hour` (00-23):
+  -- wider than `fixed_zone`'s ±14 h, which this parser keeps accepting.
+  -- The sign applies to hours and minutes together, so `-00:30` is -1800.
   pfn parse_offset_suffix(s : String) : Option((Tz, String)) do
     let len = string_byte_length(s)
     if len == 0 do None
@@ -759,7 +807,7 @@ mod DateTime do
             None -> None
             Some((m, r3)) ->
               if h >= 0 && h < 24 && m >= 0 && m < 60 do
-                Some((fixed_zone_hm(sign * h, m), r3))
+                Some((zone_of_seconds(sign * (h * 3600 + m * 60)), r3))
               else None end
             end
           end

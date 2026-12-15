@@ -108,6 +108,35 @@ let buf_string buf (s : string) =
 
 (* ── Recursive serializers ──────────────────────────────────────────────── *)
 
+(* Type-variable canonicalisation, for [serialize_fn_def]/[serialize_fn_sig]
+   with [~canon_tvars:true].  A residual type variable's name is a typechecker
+   fresh-variable id (`_53109`), so it depends on how much was inferred before
+   the function: adding one unrelated function renumbers it.  While this is
+   [Some seen], [write_ty] writes each variable as its order of first
+   appearance in the bytes being written instead of its name, so two
+   definitions that differ only in those ids serialize the same.  Every type
+   the serializer writes goes through [write_ty], so no variable escapes it
+   (a renaming computed from the pretty-printed text missed the types the
+   printer does not show). *)
+let tvar_canon : (string, int) Hashtbl.t option ref = ref None
+
+(* Source-position canonicalisation, for [serialize_fn_def ~canon_sites:true].
+   Lowering puts `__panic_site(file, line, col, end_col)` before each
+   `panic`/`todo`/`unreachable`, so every function with one changes when a
+   line is added anywhere above it.  While this is set, the three numbers are
+   written as 0 (the file name stays).  Hot-reload identities use it: a
+   function that only moved in its file is not a changed function. *)
+let site_canon : bool ref = ref false
+
+let with_canon ~(tvars : bool) ~(sites : bool) (f : unit -> 'a) : 'a =
+  if not tvars && not sites then f ()
+  else begin
+    let saved_tv = !tvar_canon and saved_site = !site_canon in
+    if tvars then tvar_canon := Some (Hashtbl.create 8);
+    if sites then site_canon := true;
+    Fun.protect ~finally:(fun () -> tvar_canon := saved_tv; site_canon := saved_site) f
+  end
+
 let rec write_ty buf (ty : ty) =
   match ty with
   | TInt    -> buf_u8 buf 0x01
@@ -140,7 +169,15 @@ let rec write_ty buf (ty : ty) =
     write_ty buf inner
   | TVar name ->
     buf_u8 buf 0x0b;
-    buf_string buf name
+    buf_string buf (match !tvar_canon with
+      | None -> name
+      | Some seen ->
+        (match Hashtbl.find_opt seen name with
+         | Some i -> string_of_int i
+         | None ->
+           let i = Hashtbl.length seen in
+           Hashtbl.replace seen name i;
+           string_of_int i))
 
 let write_linearity buf = function
   | Lin -> buf_u8 buf 0x60
@@ -215,6 +252,13 @@ let rec write_expr buf (next : int ref) (scope : (string * int) list) (e : expr)
        monomorphized function → free name (stable across binaries). *)
     write_var_use buf scope fn_var;
     buf_u32_le buf (List.length args);
+    (* [site_canon]: a panic site's line and columns are written as 0. *)
+    let args =
+      if !site_canon && String.equal fn_var.v_name "__panic_site" then
+        List.map (function
+            | ALit (March_ast.Ast.LitInt _) -> ALit (March_ast.Ast.LitInt 0)
+            | a -> a) args
+      else args in
     List.iter (write_atom buf scope) args
   | ECallPtr (fn_atom, args) ->
     buf_u8 buf 0x42;
@@ -376,8 +420,10 @@ let to_bytes f x =
 let serialize_ty       (ty : ty)        : bytes = to_bytes write_ty ty
 let serialize_atom     (a : atom)       : bytes =
   to_bytes (fun buf a -> write_atom buf [] a) a
-let serialize_fn_def   (fd : fn_def)    : bytes = to_bytes write_fn_def fd
-let serialize_fn_sig   (fd : fn_def)    : bytes = to_bytes write_fn_sig fd
+let serialize_fn_def ?(canon_tvars = false) ?(canon_sites = false) (fd : fn_def) : bytes =
+  with_canon ~tvars:canon_tvars ~sites:canon_sites (fun () -> to_bytes write_fn_def fd)
+let serialize_fn_sig ?(canon_tvars = false) (fd : fn_def) : bytes =
+  with_canon ~tvars:canon_tvars ~sites:false (fun () -> to_bytes write_fn_sig fd)
 
 let serialize_type_def (td : type_def) : bytes =
   let buf = Buffer.create 64 in

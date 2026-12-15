@@ -245,7 +245,7 @@ mod TestControl do
   -- A node's certificate state for `agent_apply_certs`: the serial it
   -- presents and the revocations it knows, in [v]. `replace` checks the
   -- operator's signature and the name, as `ClusterNode.replace_cert` does.
-  fn sim_cert_ops(v : Vault(String), name : String) : Control.CertOps do
+  fn sim_cert_ops(v : Vault(String), name : String) : (Control.CertOps needs IO.Mut) do
     { name: name, deploy_key: NodeCert.public_key(deploy_sk()),
       serial: fn -> Vault.get_or(v, "serial", "r1-old"),
       replace: fn text ->

@@ -16687,20 +16687,32 @@ let set_suite =
     (* ── Review fixes, 2026-09-14 ─────────────────────────────────────────── *)
     gated "REGRESSION: a record parameter beside a promise that does not load is not a definite violation" (fun () ->
         (* The record parameter turns on [check_post]'s "a SAT model is a
-           definite violation" fast path.  `f2`'s list promise does not
+           definite violation" fast path.  `f2`'s list promise did not
            translate (its `len` conjunct), so the model `elts(xs) = {}` is an
-           input the signature forbids: it used to be REPORTED.  `il` is the
-           same hole without sets (`len(xs)` unpinned), reported before set
-           refinements existed.  Both must now skip; `g2` (promise loads) must
-           still prove and `lb` (a literal that really lacks 1) must still be
-           reported, so the fast path is narrowed, not removed. *)
-        Alcotest.(check (triple int int int)) "ledger" (1, 1, 2)
+           input the signature forbids: it used to be REPORTED, then (the
+           fast path narrowed to a complete scope) skipped.  `il` is the
+           same hole without sets (`len(xs)` unpinned).  Since 2026-12-13 a
+           list parameter's `len` promise LOADS ([Refine_post.scope_facts]),
+           so both are proved, which is the truth; `g2` still proves and
+           `lb` (a literal that really lacks 1) is still reported.  The
+           fast-path rule itself is pinned by the promise that still does
+           not load, just below. *)
+        Alcotest.(check (triple int int int)) "ledger" (3, 1, 0)
           (ledger_counts3
              (m "  type Rec = { n : Int }\n\
                 \  fn f2(r : {v : Rec | v.n > 0}, xs : {List(Int) | len(_) > 0 && member(1, elts(_))}) : {List(Int) | member(1, elts(_))} do xs end\n\
                 \  fn il(r : {v : Rec | v.n > 0}, xs : {List(Int) | len(_) > 0}) : {Int | _ < len(xs)} do 0 end\n\
                 \  fn g2(r : {v : Rec | v.n > 0}, xs : {List(Int) | member(1, elts(_))}) : {List(Int) | member(1, elts(_))} do xs end\n\
                 \  fn lb(r : {v : Rec | v.n > 0}) : {List(Int) | member(1, elts(_))} do [3] end")));
+
+    gated "REGRESSION: a promise that still does not load keeps the model from being a definite violation" (fun () ->
+        (* `member(k, elts(_))` with a sibling `k`: a set measure beside a
+           free name drops whole ([scope_facts]), so the scope is incomplete
+           and `elts(xs) = {}` must not be reported. *)
+        Alcotest.(check (triple int int int)) "ledger" (0, 0, 1)
+          (ledger_counts3
+             (m "  type Rec = { n : Int }\n\
+                \  fn f3(r : {v : Rec | v.n > 0}, k : Int, xs : {List(Int) | member(k, elts(_))}) : {List(Int) | member(k, elts(_))} do xs end")));
 
     gated "REGRESSION: a parameter named `empty` is a variable; `empty` is the empty set only in a set position" (fun () ->
         (* With `empty` reserved outright, the guard `empty > 0` was dropped and
@@ -17411,7 +17423,60 @@ let callback_elements_suite =
             (m (hof ^ "  fn raw(y : Int) : List(Int) do [y] end\n\
                       \  fn ok(x : Int) : Int do hof(x, raw) end\n"))
         in
-        Alcotest.(check (pair int bool)) "an unrefined named callable is a recorded skip" (0, true) (v, s >= 1)) ]
+        Alcotest.(check (pair int bool)) "an unrefined named callable is a recorded skip" (0, true) (v, s >= 1));
+
+    (* An element refinement in a callback parameter's DOMAIN is a demand on
+       the actual of every call through it
+       (specs/progress/2026-10-18-callback-param-element-demands-unchecked.md).
+       Before, such a parameter had no signature and `g(ys)` filed nothing. *)
+    gated "a callback's element demand: elements that may break it are a violation" (fun () ->
+        let src =
+          "mod H9 do\n  fn go(g : (List({Int | _ < 5})) -> Int, ys : List({Int | _ < 60})) : Int do\n\
+           \    g(ys)\n  end\nend\n"
+        in
+        Alcotest.(check (triple int int int)) "one violation" (0, 1, 0) (ledger3 src));
+
+    gated "a callback's element demand: elements that imply it prove" (fun () ->
+        let src =
+          "mod H9 do\n  fn go(g : (List({Int | _ < 5})) -> Int, ys : List({Int | _ < 3})) : Int do\n\
+           \    g(ys)\n  end\nend\n"
+        in
+        Alcotest.(check (triple int int int)) "one proof" (1, 0, 0) (ledger3 src));
+
+    gated "a callback's element demand: a literal is checked element by element" (fun () ->
+        let src v =
+          Printf.sprintf
+            "mod H9 do\n  fn go(g : (List({Int | _ < 5})) -> Int) : Int do g([1, 2, %d]) end\nend\n" v
+        in
+        let (_, v, _) = ledger3 (src 9) in
+        Alcotest.(check int) "9 breaks it" 1 v;
+        let (p, v, s) = ledger3 (src 3) in
+        Alcotest.(check (triple bool int int)) "3 does not" (true, 0, 0) (p >= 1, v, s));
+
+    gated "a callback's element demand: an unrefined list is a recorded skip, an error under cap verified" (fun () ->
+        let src cap =
+          "mod H9 do\n" ^ cap
+          ^ "  fn go(g : (List({Int | _ < 5})) -> Int, ys : List(Int)) : Int do\n    g(ys)\n  end\nend\n"
+        in
+        let (p, v, s) = ledger3 (src "") in
+        Alcotest.(check (triple int int bool)) "a skip" (0, 0, true) (p, v, s >= 1);
+        Alcotest.(check bool) "cap verified rejects" true (has_refine_error_typed (src "  cap verified\n")));
+
+    gated "a callback's element demand naming the enclosing function's parameter is a skip" (fun () ->
+        (* `_ < n`: the slot is in the caller's own namespace; conservative. *)
+        let src =
+          "mod H9 do\n  fn go(n : Int, g : (List({Int | _ < n})) -> Int, ys : List({Int | _ < 60})) : Int do\n\
+           \    g(ys)\n  end\nend\n"
+        in
+        let (p, v, s) = ledger3 src in
+        Alcotest.(check (triple int int bool)) "a skip" (0, 0, true) (p, v, s >= 1));
+
+    gated "control: a callback with an unrefined container domain files nothing" (fun () ->
+        let src =
+          "mod H9 do\n  fn go(g : (List(Int)) -> Int, ys : List({Int | _ < 60})) : Int do\n\
+           \    g(ys)\n  end\nend\n"
+        in
+        Alcotest.(check (triple int int int)) "nothing" (0, 0, 0) (ledger3 src)) ]
 
 (* ── Demand-driven instantiation: the `map` rule (2026-09-18 plan, Phase 3)
    The position a polymorphic call's result flows into demands an element
@@ -19362,10 +19427,14 @@ let post_inner_binders_suite =
            the inner `n`, inside the lambda too. *)
         Alcotest.check t3 "if n > 0 do ap(1, fn z -> n) else 1 end proves" (3, 0, 0)
           (l3 (q "if n > 0 do ap(1, fn z -> n) else 1 end"));
-        (* A lambda's own parameter named `n` is not renamed. *)
-        Alcotest.check t3 "ap(1, fn n -> n): not proved" (1, 0, 1) (l3 (q "ap(1, fn n -> n)"));
+        (* A lambda's own parameter named `n` is not renamed.  `ap(1, fn n -> n)`
+           is 1, which the reflected `ap` now proves (a scalar return reaches
+           reflection since 2026-12-14); its `ap(0, ...)` twin is 0, violated. *)
+        Alcotest.check t3 "ap(1, fn n -> n) proves" (2, 0, 0) (l3 (q "ap(1, fn n -> n)"));
+        Alcotest.check t3 "ap(0, fn n -> n): violated" (1, 1, 0) (l3 (q "ap(0, fn n -> n)"));
         Alcotest.check t3 "ap(5, fn n -> 1) proves" (2, 0, 0) (l3 (q "ap(5, fn n -> 1)"));
-        Alcotest.check t3 "ap(1, fn z -> z): not proved" (1, 0, 1) (l3 (q "ap(1, fn z -> z)"));
+        Alcotest.check t3 "ap(1, fn z -> z) proves" (2, 0, 0) (l3 (q "ap(1, fn z -> z)"));
+        Alcotest.check t3 "ap(0, fn z -> z): violated" (1, 1, 0) (l3 (q "ap(0, fn z -> z)"));
         (* An arm inside the lambda rebinding `n` again: its body's `n` is
            that arm's. *)
         Alcotest.check t3 "a match in the lambda rebinding n: not proved" (1, 0, 1)
@@ -19922,7 +19991,131 @@ let named_callback_preconds_suite =
     gated "a precondition the demand does not imply is still not met" (fun () ->
         (* D = `_ > 0` does not give `_ > 100`, even with the base `200`. *)
         Alcotest.check ls "skipped" [ "skipped:accumulator-step-unproved" ]
-          (on "need_pos" (m (dec2 ^ "  fn go(ys : List(Int)) : Int do need_pos(foldl(ys, 200, dec2)) end\n")))) ]
+          (on "need_pos" (m (dec2 ^ "  fn go(ys : List(Int)) : Int do need_pos(foldl(ys, 200, dec2)) end\n"))));
+
+    (* The pass site itself (specs/progress/2026-10-18-multi-param-callable-domain-unobliged.md):
+       a named function of two or more parameters is obliged against the
+       expected arrow chain, one symbolic argument per position, as a
+       one-parameter one already was.  Before, no obligation was filed and
+       `cap verified` accepted these. *)
+    gated "pass site: a two-parameter step's first parameter is obliged" (fun () ->
+        let src = dec2 ^ "  fn go(ys : List(Int)) : Int do foldl(ys, 1, dec2) end\n" in
+        Alcotest.(check bool) "dec2 violated" true (List.mem "violated" (on "dec2" (m src)));
+        Alcotest.(check bool) "cap verified rejects" true (has_refine_error_typed (mv src)));
+
+    gated "pass site: a two-parameter callable's second parameter is obliged" (fun () ->
+        let src =
+          g ^ "  fn ap2(x : a, y : a, f : a -> a -> Int) : Int do f(x, y) end\n\
+               \  fn go(n : Int) : Int do ap2(n, n, g) end\n"
+        in
+        Alcotest.(check bool) "g violated" true (List.mem "violated" (on "g" (m src))));
+
+    gated "pass site: a parameter refined by an earlier parameter is obliged" (fun () ->
+        let src =
+          "  fn rel(a : Int, b : {Int | _ > a}) : Int do b end\n\
+           \  fn ap2(x : a, y : a, f : a -> a -> Int) : Int do f(x, y) end\n\
+           \  fn go(n : Int) : Int do ap2(n, n, rel) end\n"
+        in
+        Alcotest.(check bool) "rel violated" true (List.mem "violated" (on "rel" (m src))));
+
+    gated "pass site control: refined expected domains discharge both parameters" (fun () ->
+        let src =
+          "  fn both(a : {Int | _ > 0}, b : {Int | _ > 0}) : Int do a + b end\n\
+           \  fn ap_pos(x : Int, f : {Int | _ > 0} -> {Int | _ > 0} -> Int) : Int do x end\n\
+           \  fn go(n : Int) : Int do ap_pos(n, both) end\n"
+        in
+        Alcotest.check ls "both parameters proved" [ "proved"; "proved" ] (on "both" (m src)));
+
+    gated "pass site control: the expected domain refines only the first position" (fun () ->
+        let src =
+          "  fn both(a : {Int | _ > 0}, b : {Int | _ > 0}) : Int do a + b end\n\
+           \  fn ap_one(x : Int, f : {Int | _ > 0} -> Int -> Int) : Int do x end\n\
+           \  fn go(n : Int) : Int do ap_one(n, both) end\n"
+        in
+        Alcotest.check ls "first proved, second violated" [ "proved"; "violated" ]
+          (List.sort compare (on "both" (m src))));
+
+    gated "pass site: an untyped second parameter does not hide the first's refinement" (fun () ->
+        let src =
+          "  fn dec3(a : {Int | _ > 100}, _x) : {Int | _ > 0} do a - 50 end\n\
+           \  fn go(ys : List(Int)) : Int do foldl(ys, 1, dec3) end\n"
+        in
+        Alcotest.(check bool) "dec3 violated" true (List.mem "violated" (on "dec3" (m src))));
+
+    gated "pass site: a local fn and a let-bound lambda of two parameters are obliged" (fun () ->
+        let src =
+          "  fn go(ys : List(Int)) : Int do\n\
+           \    fn step(acc : Int, x : {Int | _ > 0}) : Int do acc + x end\n\
+           \    foldl(ys, 1, step)\n  end\n\
+           \  fn go2(ys : List(Int)) : Int do\n\
+           \    let h = fn (acc : Int, x : {Int | _ > 0}) -> acc + x\n\
+           \    foldl(ys, 1, h)\n  end\n"
+        in
+        Alcotest.(check bool) "step violated" true (List.mem "violated" (on "step" (m src)));
+        Alcotest.(check bool) "h violated" true (List.mem "violated" (on "h" (m src))));
+
+    gated "pass site control: an inline lambda's annotated accumulator stays an invariant" (fun () ->
+        (* Both parameters typed: the fold rule ([annotated_acc_of]) owns
+           this, not the pass site. *)
+        let src =
+          "  fn go(" ^ pos ^ ") : Int do\n\
+           \    need_pos(foldl(pos, 1, fn (a : {Int | _ > 0}, x : Int) -> a + x))\n  end\n"
+        in
+        Alcotest.check ls "need_pos proved" [ "proved" ] (on "need_pos" (m src));
+        Alcotest.check ls "nothing filed on the lambda" [] (on "<lambda>" (m src)));
+
+    gated "pass site control: an unrefined two-parameter callable files nothing" (fun () ->
+        let src =
+          "  fn add(a : Int, b : Int) : Int do a + b end\n\
+           \  fn go(ys : List(Int)) : Int do foldl(ys, 0, add) end\n"
+        in
+        Alcotest.check ls "no obligation" [] (on "add" (m src));
+        Alcotest.(check bool) "cap verified accepts" false (has_refine_error_typed (mv src)));
+
+    (* A type-variable position may assume what every source of its variable
+       satisfies (2026-12-13, conformance t388): the fold's initial value and
+       the step's own proved return (an induction), or the agreed element
+       refinement. *)
+    gated "pass site: the accumulator position holds by induction from the base and the step" (fun () ->
+        let src =
+          "  fn keep(a : {Int | _ > 0}, _x : Int) : {Int | _ > 0} do a end\n\
+           \  fn go(ys : List(Int)) : Int do foldl(ys, 1, keep) end\n"
+        in
+        let vs = on "keep" (m src) in
+        Alcotest.(check bool) "keep proved" true (vs <> [] && List.for_all (( = ) "proved") vs);
+        Alcotest.(check bool) "cap verified accepts" false (has_refine_error_typed (mv src)));
+
+    gated "pass site: an element position holds from the list's element refinement" (fun () ->
+        let src =
+          "  fn g(_a : Int, x : {Int | _ > 0}) : {Int | _ > 0} do x end\n\
+           \  fn go(pos : List({Int | _ > 0})) : Int do foldl(pos, 1, g) end\n"
+        in
+        let vs = on "g" (m src) in
+        Alcotest.(check bool) "g proved" true (vs <> [] && List.for_all (( = ) "proved") vs));
+
+    gated "pass site: the induction needs the base" (fun () ->
+        let src =
+          "  fn keep(a : {Int | _ > 0}, _x : Int) : {Int | _ > 0} do a end\n\
+           \  fn go(ys : List(Int)) : Int do foldl(ys, 0, keep) end\n"
+        in
+        Alcotest.(check bool) "keep violated" true (List.mem "violated" (on "keep" (m src))));
+
+    gated "pass site: the induction needs the step to preserve the refinement" (fun () ->
+        let src =
+          "  fn drop1(a : {Int | _ > 0}, _x : Int) : Int do a - 1 end\n\
+           \  fn go(ys : List(Int)) : Int do foldl(ys, 1, drop1) end\n"
+        in
+        Alcotest.(check bool) "drop1 violated" true (List.mem "violated" (on "drop1" (m src))));
+
+    gated "pass site: a variable that also flows from a list's elements declines the induction" (fun () ->
+        (* `b` is fed by the initial value AND by `zs : List(b)`'s elements;
+           the base alone proves nothing about the elements. *)
+        let src =
+          "  fn keep(a : {Int | _ > 0}, _x : Int) : {Int | _ > 0} do a end\n\
+           \  fn foldz(zs : List(b), acc : b, f : b -> b -> b) : b do acc end\n\
+           \  fn go(ys : List(Int)) : Int do foldz(ys, 1, keep) end\n"
+        in
+        Alcotest.(check bool) "keep violated" true (List.mem "violated" (on "keep" (m src)))) ]
 
 (* ── Accumulator invariants, phase 2 (design
    specs/2026-10-18-fold-accumulator-invariants-design.md §8 phase 2) ─────
@@ -20559,9 +20752,13 @@ let fold_invariants_4_suite =
                  \  fn go(n : Int) : Int do\n\
                  \    let s = iter1(n, 1, fn (k : {Int | _ > 0}) -> k + 1)\n    need_pos(s)\n  end\n")));
 
-    case "a let-bound lambda is not read" (fun () ->
-        (* Only an inline lambda argument is the call's own.  Unchanged. *)
-        Alcotest.check t3 "s not proved" (0, 0, 1)
+    case "a let-bound lambda is not read as an invariant" (fun () ->
+        (* Only an inline lambda argument is the call's own, so `s` is not
+           proved.  Since 2026-12-13 a NAMED callable of several parameters
+           is obliged at the pass site as a named function is: the
+           annotation is reported there (one violation) instead of being
+           silently inert. *)
+        Alcotest.check t3 "s not proved; the pass of f is a violation" (0, 1, 1)
           (l3
              (go_ys
                 "    let f = fn (acc : {Int | _ > 0}, _x) -> acc + 1\n\
@@ -22048,7 +22245,10 @@ let abstract_phase3_suite =
        it must not instantiate either. *)
     gated "r5: an unproved return instantiates nothing" (fun () ->
         Alcotest.check ps "uninstantiated" uninst
-          (sumpos "  fn helper(n : Int) : Bool do n > 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, is_pos)) end\n"));
+          (* `helper` returns `n >= 0`, so `is_pos`'s return really is unproved.
+             (With `n > 0` it now PROVES, by unfolding `helper` (2026-12-14),
+             and then instantiating is right.) *)
+          (sumpos "  fn helper(n : Int) : Bool do n >= 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, is_pos)) end\n"));
     gated "q04: a callback parameter passes its contract through" (fun () ->
         Alcotest.check ps "proved" proved
           (sumpos "  fn go(ys : List(Int), k : ({x : Int | true}) -> {Bool | _ == (x > 0)}) : Int do sum_pos(filt(ys, k)) end\n"));
@@ -22211,7 +22411,8 @@ let abstract_leftovers_a_suite =
              (fun (v, r, _) -> (v, r))
              (sum_pos_of
                 ("mod LB do\n" ^ ar2_filt
-               ^ "  fn helper(n : Int) : Bool do n > 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, fn y -> is_pos(y) && y < 100)) end\nend\n"))));
+               (* `n >= 0`: `is_pos`'s contract is really unproved (see r5). *)
+               ^ "  fn helper(n : Int) : Bool do n >= 0 end\n  fn is_pos(n : Int) : {Bool | _ == (n > 0)} do helper(n) end\n  fn go(ys : List(Int)) : Int do sum_pos(filt(ys, fn y -> is_pos(y) && y < 100)) end\nend\n"))));
     gated "A14: a lambda parameter shadowing a predicate is the parameter" (fun () ->
         Alcotest.check ps "proved" proved (slugs (go "fn is_pos -> is_pos > 0")));
     gated "A15: a let-bound lambda shadows the top-level helper inside a body" (fun () ->
@@ -29284,7 +29485,12 @@ let gap_lend_conjuncts_suite =
             (m (dr ^ "  fn u1(xs : List(Int)) : Int do need_len_eq(xs, cp(xs)) end\n\
                      \  fn u2(xs : List(Int)) : Int do need_sub(xs, cp(xs)) end\n"))
         in
-        gap_not_proved "cp" (gap_at "cp" obs);
+        (* `cp`'s `Nil -> Nil` tail proves on its own since the arm's
+           `len(xs) == 0` reached the return check (2026-12-13); the `Cons`
+           tail does not, so the post as a whole is still unproved. *)
+        Alcotest.(check bool) "cp: has obligations" true (gap_at "cp" obs <> []);
+        Alcotest.(check bool) "cp: not every tail proved" false
+          (List.for_all (fun v -> v = ("proved", "")) (gap_at "cp" obs));
         gap_not_proved "need_len_eq" (gap_at "need_len_eq" obs);
         (* The whole post is unproved, so not even the true `elts` half is lent. *)
         gap_not_proved "need_sub" (gap_at "need_sub" obs));
@@ -29393,6 +29599,211 @@ let gap_list_length_arg_suite =
              \  fn a(xs : List(Int)) : Int do need_nn(List.length(xs)) end\nend\n"
         in
         gap_not_proved "need_nn" (gap_at "need_nn" obs)) ]
+(* A list parameter's own length promise meets the length fact of a `match`
+   arm (specs/progress/2026-11-08-list-length-recursion-gap.md).  Inside
+   `Cons(_, xt) ->` on `xs : {List(Int) | len(_) == n}` the path holds
+   `len(xs) == len(xt) + 1`, but `xs` is no actual of `need(n - 1, xt)`, so
+   its promise `len(xs) == n` was never loaded and the call was undecided. *)
+let gap_list_length_param_suite =
+  let m body =
+    "mod LP do\n  fn need(m : Int, xs : {List(Int) | len(_) == m}) : Int do m end\n" ^ body ^ "end\n"
+  in
+  let arm ?(hyp = "len(_) == n") ?(pat = "Cons(_, xt)") call =
+    Printf.sprintf
+      "  fn f(n : Int, xs : {List(Int) | %s}) : Int do\n    match xs do\n    %s -> %s\n    _ -> 0\n    end\n  end\n"
+      hyp pat call
+  in
+  [ gated "the tail of a `len(_) == n` list has `n - 1` elements" (fun () ->
+        let obs = gap_run (m (arm "need(n - 1, xt)")) in
+        Alcotest.check gap_ps "need" gap_proved (gap_at "need" obs));
+    gated "two `Cons` deep: `n - 2`" (fun () ->
+        let obs = gap_run (m (arm ~pat:"Cons(_, Cons(_, r))" "need(n - 2, r)")) in
+        Alcotest.check gap_ps "need" gap_proved (gap_at "need" obs));
+    gated "REJECT: the tail does not have `n` elements" (fun () ->
+        let obs = gap_run (m (arm "need(n, xt)")) in
+        Alcotest.check gap_ps "need" [ ("violated", "") ] (gap_at "need" obs));
+    gated "control: `len(_) >= n` does not give the tail's exact length" (fun () ->
+        let obs = gap_run (m (arm ~hyp:"len(_) >= n" "need(n - 1, xt)")) in
+        gap_not_proved "need" (gap_at "need" obs));
+    gated "control: an unrefined list gives nothing" (fun () ->
+        let obs =
+          gap_run
+            (m "  fn f(n : Int, xs : List(Int)) : Int do\n    match xs do\n\
+                \    Cons(_, xt) -> need(n - 1, xt)\n    _ -> 0\n    end\n  end\n")
+        in
+        gap_not_proved "need" (gap_at "need" obs));
+    gated "control: the list rebound before the `match` retires its promise" (fun () ->
+        let obs =
+          gap_run
+            (m "  fn f(n : Int, xs : {List(Int) | len(_) == n}, ys : List(Int)) : Int do\n\
+                \    let xs = ys\n    match xs do\n\
+                \    Cons(_, xt) -> need(n - 1, xt)\n    _ -> 0\n    end\n  end\n")
+        in
+        gap_not_proved "need" (gap_at "need" obs));
+    gated "a recursive length-carrying function proves its own call" (fun () ->
+        (* The recursive call's precondition proves; the return `_ == n` is
+           [gap_list_length_post_suite]'s. *)
+        let obs =
+          gap_run
+            "mod LP do\n\
+             \  fn tail_len(n : Int, xs : {List(Int) | len(_) == n}) : {Int | _ == n} do\n\
+             \    match xs do\n    Nil -> 0\n    Cons(_, xt) -> 1 + tail_len(n - 1, xt)\n    end\n  end\nend\n"
+        in
+        Alcotest.(check bool) "the recursive call's precondition is proved" true
+          (List.mem ("proved", "") (gap_at "tail_len" obs));
+        Alcotest.(check bool) "nothing is violated" false
+          (List.exists (fun (v, _) -> v = "violated") (gap_at "tail_len" obs))) ]
+(* A list parameter's length promise reaches the function's own return
+   check (specs/progress/2026-12-13-refine-post-list-length-param-promise.md).
+   Two halves: [Refine_post.scope_facts] loads `len(_) == n` of a list
+   parameter over `len$xs`, and a `Nil ->` / `Cons(_, t) ->` arm of `match xs`
+   puts `len(xs) == 0` / `len(xs) == len(t) + 1` on the tail's path
+   ([Refine_scope.list_pattern_len_fact]). *)
+let gap_list_length_post_suite =
+  let m body = "mod LQ do\n" ^ body ^ "end\n" in
+  let tail_len ?(ret = "_ == n") ?(nil = "0") ?(step = "1") () =
+    Printf.sprintf
+      "  fn tail_len(n : Int, xs : {List(Int) | len(_) == n}) : {Int | %s} do\n    match xs do\n\
+       \    Nil -> %s\n    Cons(_, xt) -> %s + tail_len(n - 1, xt)\n    end\n  end\n"
+      ret nil step
+  in
+  let all_proved name vs =
+    Alcotest.(check bool) (name ^ ": has obligations") true (vs <> []);
+    Alcotest.(check bool) (name ^ ": every obligation proved") true (List.for_all (fun v -> v = ("proved", "")) vs)
+  in
+  let has_violation name vs =
+    Alcotest.(check bool) (name ^ ": a violation") true (List.exists (fun (v, _) -> v = "violated") vs)
+  in
+  let not_all_proved name vs =
+    Alcotest.(check bool) (name ^ ": has obligations") true (vs <> []);
+    Alcotest.(check bool) (name ^ ": not every obligation proved") false
+      (List.for_all (fun v -> v = ("proved", "")) vs)
+  in
+  let two_arm ?(params = "n : Int, xs : {List(Int) | len(_) == n}") ?(pre = "") ?(scrut = "xs") () =
+    Printf.sprintf
+      "  fn f(%s) : {Int | _ == n} do\n%s    match %s do\n    Nil -> 0\n    Cons(_, _) -> n\n    end\n  end\n"
+      params pre scrut
+  in
+  [ gated "a length-carrying recursion returns its length index" (fun () ->
+        all_proved "tail_len" (gap_at "tail_len" (gap_run (m (tail_len ())))));
+    gated "REJECT: returning `n + 1`" (fun () ->
+        has_violation "tail_len" (gap_at "tail_len" (gap_run (m (tail_len ~ret:"_ == n + 1" ())))));
+    gated "REJECT: a wrong `Nil` arm" (fun () ->
+        has_violation "tail_len" (gap_at "tail_len" (gap_run (m (tail_len ~nil:"1" ())))));
+    gated "REJECT: a wrong step" (fun () ->
+        has_violation "tail_len" (gap_at "tail_len" (gap_run (m (tail_len ~step:"2" ())))));
+    gated "a hand-written length function equals `len`" (fun () ->
+        let src =
+          m "  fn count(xs : List(Int)) : {Int | _ == len(xs)} do\n    match xs do\n    Nil -> 0\n\
+             \    Cons(_, t) -> 1 + count(t)\n    end\n  end\n"
+        in
+        all_proved "count" (gap_at "count" (gap_run src)));
+    gated "REJECT: a length function that forgets to count" (fun () ->
+        let src =
+          m "  fn count(xs : List(Int)) : {Int | _ == len(xs)} do\n    match xs do\n    Nil -> 0\n\
+             \    Cons(_, t) -> count(t)\n    end\n  end\n"
+        in
+        not_all_proved "count" (gap_at "count" (gap_run src)));
+    gated "an unreachable `Nil` arm of a non-empty list is not a violation" (fun () ->
+        let src =
+          m "  fn one(xs : {List(Int) | len(_) > 0}) : {Int | _ == 1} do\n    match xs do\n    Nil -> 0\n\
+             \    Cons(_, _) -> 1\n    end\n  end\n"
+        in
+        all_proved "one" (gap_at "one" (gap_run src)));
+    gated "the promise and the arm agree: `Nil -> 0` is `n`" (fun () ->
+        all_proved "f" (gap_at "f" (gap_run (m (two_arm ())))));
+    gated "control: `len(_) >= n` does not make `Nil -> 0` equal `n`" (fun () ->
+        not_all_proved "f"
+          (gap_at "f" (gap_run (m (two_arm ~params:"n : Int, xs : {List(Int) | len(_) >= n}" ())))));
+    gated "control: a match on another list says nothing about `xs`" (fun () ->
+        not_all_proved "f"
+          (gap_at "f"
+             (gap_run
+                (m (two_arm ~params:"n : Int, xs : {List(Int) | len(_) == n}, ys : List(Int)" ~scrut:"ys" ())))));
+    gated "control: the list rebound before the `match` is not the promised one" (fun () ->
+        not_all_proved "f"
+          (gap_at "f"
+             (gap_run
+                (m
+                   (two_arm ~params:"n : Int, xs : {List(Int) | len(_) == n}, ys : List(Int)"
+                      ~pre:"    let xs = ys\n" ())))));
+    gated "control: a pattern that rebinds the list is not the promised one" (fun () ->
+        let src =
+          m "  fn f(n : Int, xs : {List(Int) | len(_) == n}, o : Option(List(Int))) : {Int | _ == n} do\n\
+             \    match o do\n    Some(xs) ->\n      match xs do\n      Nil -> 0\n      Cons(_, _) -> n\n\
+             \      end\n    None -> n\n    end\n  end\n"
+        in
+        not_all_proved "f" (gap_at "f" (gap_run src))) ]
+
+(* A protocol step's refined payload type (specs/progress/2026-11-11-
+   session-payload-refinement-unchecked.md): `Chan.send` / `MPST.send` is
+   obliged like a call whose last parameter is the payload type, and the
+   value `Chan.recv` / `MPST.recv` binds carries the refinement as a fact.
+   The channel's state is the type the typechecker recorded for it. *)
+let session_payload_suite =
+  let m body =
+    "mod SP do\n  type Client = Client\n  type Server = Server\n  type Logger = Logger\n\
+     \  protocol Two do\n    Client -> Server : {Int | _ > 0}\n    Server -> Client : String\n\
+     \    Client -> Server : {Int | _ >= 10}\n  end\n\
+     \  protocol Plain do\n    Client -> Server : Int\n  end\n\
+     \  protocol Relay do\n    Client -> Server : {Int | _ > 0}\n    Server -> Logger : Int\n\
+     \    Logger -> Client : Int\n  end\n\
+     \  fn need_pos(k : {Int | _ > 0}) : Int do k end\n" ^ body ^ "end\n"
+  in
+  let client ?(first = "k") ?(second = "k * 4") () =
+    m (Printf.sprintf
+         "  fn client(c : Chan(Client, Two), k : {Int | _ > 3}) : Unit do\n\
+          \    let c2 = Chan.send(c, %s)\n    let (_s, c3) = Chan.recv(c2)\n\
+          \    let c4 = Chan.send(c3, %s)\n    Chan.close(c4)\n  end\n" first second)
+  in
+  let sends obs = gap_at "Chan.send" obs in
+  [ gated "sends that meet each step's payload are proved" (fun () ->
+        Alcotest.check gap_ps "Chan.send" [ ("proved", ""); ("proved", "") ] (sends (gap_run (client ()))));
+    gated "REJECT: the first step's payload" (fun () ->
+        Alcotest.check gap_ps "Chan.send" [ ("violated", ""); ("proved", "") ]
+          (sends (gap_run (client ~first:"0" ()))));
+    gated "REJECT: a later step's payload, read from the channel's state there" (fun () ->
+        Alcotest.check gap_ps "Chan.send" [ ("proved", ""); ("violated", "") ]
+          (sends (gap_run (client ~second:"9" ()))));
+    gated "an unconstrained payload is not proved" (fun () ->
+        let src =
+          m "  fn c(c : Chan(Client, Two), n : Int) : Unit do\n    let c2 = Chan.send(c, n)\n\
+             \    let (_s, c3) = Chan.recv(c2)\n    Chan.close(Chan.send(c3, 10))\n  end\n"
+        in
+        let vs = sends (gap_run src) in
+        Alcotest.(check bool) "the first send is not proved" false (List.nth vs 0 = ("proved", "")));
+    gated "control: an unrefined payload files nothing" (fun () ->
+        let src = m "  fn c(c : Chan(Client, Plain), n : Int) : Unit do\n    Chan.close(Chan.send(c, n))\n  end\n" in
+        Alcotest.check gap_ps "Chan.send" [] (sends (gap_run src)));
+    gated "a received payload carries its refinement" (fun () ->
+        let src =
+          m "  fn s(c : Chan(Server, Two)) : Int do\n    let (v, c2) = Chan.recv(c)\n\
+             \    let c3 = Chan.send(c2, \"x\")\n    let (_w, c4) = Chan.recv(c3)\n    Chan.close(c4)\n\
+             \    need_pos(v)\n  end\n"
+        in
+        Alcotest.check gap_ps "need_pos" gap_proved (gap_at "need_pos" (gap_run src)));
+    gated "control: an unrefined received payload gives nothing" (fun () ->
+        let src =
+          m "  fn s(c : Chan(Server, Plain)) : Int do\n    let (v, c2) = Chan.recv(c)\n\
+             \    Chan.close(c2)\n    need_pos(v)\n  end\n"
+        in
+        gap_not_proved "need_pos" (gap_at "need_pos" (gap_run src)));
+    gated "multiparty: MPST.send is obliged and MPST.recv gives the fact" (fun () ->
+        let src payload =
+          m (Printf.sprintf
+               "  fn r() : Int do\n    let (cc, lc, sc) = MPST.new(Relay)\n\
+                \    let cc2 = MPST.send(cc, Server, %s)\n    let (m1, sc2) = MPST.recv(sc, Client)\n\
+                \    let k = need_pos(m1)\n    let sc3 = MPST.send(sc2, Logger, m1)\n\
+                \    let (m2, lc2) = MPST.recv(lc, Server)\n    let lc3 = MPST.send(lc2, Client, m2)\n\
+                \    let (m3, cc3) = MPST.recv(cc2, Logger)\n\
+                \    MPST.close(cc3)\n    MPST.close(sc3)\n    MPST.close(lc3)\n    k + m3\n  end\n" payload)
+        in
+        let ok = gap_run (src "5") in
+        Alcotest.check gap_ps "MPST.send" gap_proved (gap_at "MPST.send" ok);
+        Alcotest.check gap_ps "need_pos" gap_proved (gap_at "need_pos" ok);
+        Alcotest.check gap_ps "MPST.send (bad)" [ ("violated", "") ] (gap_at "MPST.send" (gap_run (src "0")))) ]
+
+
 (* ── C1's let form (specs/progress/2026-10-26-refine-post-let-bound-call-tail.md) ──
    `let r = a(x)` ahead of a return tail binds `r` to a fresh value carrying
    `a`'s PROVED (or `@[assume]`d) return, so a tail `r`, `r + 1`, … uses it.
@@ -31405,7 +31816,10 @@ let () =
       ("nested-measure", Test_refine_nested_measure.suite);
       ("proof-hints", Test_refine_proof_hints.suite);
       ("reflect-stdlib-sweep", Test_refine_stdlib_sweep.tests @ Test_refine_stdlib_sweep.s2 @ Test_refine_stdlib_sweep.cap_verified @ Test_refine_stdlib_sweep.s3
-         @ Test_refine_stdlib_sweep.encoder_gaps);
+         @ Test_refine_stdlib_sweep.encoder_gaps @ Test_refine_stdlib_sweep.subjects
+         @ Test_refine_stdlib_sweep.ctor_args
+         @ Test_refine_stdlib_sweep.acc_recursion
+         @ Test_refine_stdlib_sweep.let_literals);
       ("pred-names", Test_refine_pred_names.suite);
       ("reflect-spec", Test_refine_spec.tests);
       ("reflect-overflow", Test_refine_overflow.tests);
@@ -31464,6 +31878,9 @@ let () =
       ("gap-cons-len", gap_cons_len_suite);
       ("gap-lend-conjuncts", gap_lend_conjuncts_suite);
       ("gap-list-length-arg", gap_list_length_arg_suite);
+      ("gap-list-length-param", gap_list_length_param_suite);
+      ("gap-list-length-post", gap_list_length_post_suite);
+      ("session-payload", session_payload_suite);
       ("hashmap-filter", hashmap_filter_suite);
       ("map-flow", map_flow_suite);
       ("p1-record", p1_record_suite);

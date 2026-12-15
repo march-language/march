@@ -67,6 +67,15 @@ mod ShellRender do
 
   -- The byte offset just past the first [n] codepoints of [s] from byte [i]
   -- (the byte length when [s] has no more than that).
+  -- The number of codepoints in [s] from byte [i] to the end: the bytes
+  -- that are not UTF-8 continuation bytes (0x80-0xBF).
+  pfn cp_count(s, i, acc) do
+    let c = string_byte_at(s, i)
+    if c < 0 do acc
+    else if c >= 128 && c < 192 do cp_count(s, i + 1, acc)
+    else cp_count(s, i + 1, acc + 1) end end
+  end
+
   pfn cp_offset(s, i, n) do
     let c = string_byte_at(s, i)
     if c < 0 do i
@@ -94,9 +103,9 @@ mod ShellRender do
 
   doc """
   `s` quoted (see `quote`), cut after `limit` codepoints with `… n more
-  chars`.  `limit <= 0` keeps all of it.  The cut counts codepoints but
-  `n` is computed from the grapheme count, so the two can disagree for
-  text with combining marks.
+  chars`, where `n` is the number of codepoints cut off.  `limit <= 0`
+  keeps all of it.  Both counts are codepoints, so every backend prints the
+  same text.
 
   ## Examples
 
@@ -110,7 +119,9 @@ mod ShellRender do
     let cut = if limit > 0 do cp_offset(s, 0, limit) else len end
     if cut >= len do quote(s)
     else
-      let more = string_grapheme_count(s) - limit
+      -- Count what was cut, in codepoints like the cut itself: the
+      -- grapheme count differed by backend (JS segments real graphemes).
+      let more = cp_count(s, cut, 0)
       "\"" ++ escape_go(s, 0, cut, 0, Nil) ++ "\"… " ++ int_to_string(more) ++ " more chars"
     end
   end
@@ -133,7 +144,9 @@ mod ShellRender do
     let cut = if limit > 0 do cp_offset(s, 0, limit) else len end
     if cut >= len do s
     else
-      let more = string_grapheme_count(s) - limit
+      -- Count what was cut, in codepoints like the cut itself: the
+      -- grapheme count differed by backend (JS segments real graphemes).
+      let more = cp_count(s, cut, 0)
       string_slice(s, 0, cut) ++ "… " ++ int_to_string(more) ++ " more chars"
     end
   end

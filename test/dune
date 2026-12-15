@@ -11,7 +11,7 @@
 (library
  (name march_test_compiler)
  (wrapped false)
- (modules test_compiler test_deprecated test_stdlib_only test_link_deps test_static_link test_hcr_stdlib_actors test_check_cas_cap_strict test_repl_cache test_tcenv_cli_cache test_cap_strip test_cap_symbols test_cap_ops test_cap_check_coverage test_cap_markers test_cap_package test_cap_scope test_host_scope test_cap_net_scope test_cap_fn_bounds test_cap_ceiling test_cap_mode_parity test_cap_unforgeable test_cap_dict test_endpoints test_cap_attrib_agreement test_cap_sandbox_profile test_cap_sandbox_runtime test_hcr_closure_codegen test_ctxesc test_prog_argv test_compile_ll_race test_post_tir_cache test_cas_report_bypass test_cas_b7 test_alloc_contract test_portable test_builtin_borrow_classification test_builtin_compiled_lowering test_topology_flag test_march_query test_shell_ident test_shell_line test_shell_triple test_lib_path_unit)
+ (modules test_compiler test_deprecated test_stdlib_only test_link_deps test_static_link test_hcr_stdlib_actors test_check_cas_cap_strict test_repl_cache test_tcenv_cli_cache test_cap_strip test_cap_symbols test_cap_ops test_cap_check_coverage test_cap_markers test_cap_package test_cap_scope test_host_scope test_cap_net_scope test_cap_fn_bounds test_cap_ceiling test_cap_mode_parity test_cap_unforgeable test_cap_dict test_endpoints test_cap_attrib_agreement test_cap_sandbox_profile test_cap_sandbox_runtime test_hcr_closure_codegen test_hcr_hash_stability test_ctxesc test_prog_argv test_compile_ll_race test_post_tir_cache test_cas_report_bypass test_cas_b7 test_alloc_contract test_portable test_builtin_borrow_classification test_builtin_compiled_lowering test_topology_flag test_march_query test_shell_ident test_shell_line test_shell_triple test_lib_path_unit)
  (libraries march_test_helpers march_lexer march_parser march_ast march_desugar march_typecheck march_refinecheck march_errors march_effects march_eval march_tir march_repl march_debug march_scheduler march_cas march_caps march_format march_ctxesc march_modules march_resolver march_forge march_lint march_jit yojson alcotest str unix threads.posix))
 
 (library
@@ -578,7 +578,7 @@
                ../runtime/march_remote_registry.c
                -lpthread -lz -lm)))
 (rule
- (alias   runtest)
+ (alias   runtest-hcr-runtime)
  (deps    (file test_hcr_migrate_order_runner))
  (action  (run ./test_hcr_migrate_order_runner)))
 
@@ -596,9 +596,17 @@
                -lpthread)))
 
 (rule
- (alias   runtest)
+ (alias   runtest-hcr-runtime)
  (deps    (file test_dispatch_runner))
  (action  (run ./test_dispatch_runner)))
+
+; The dispatch table and hot-reload runtime C tests (test_dispatch,
+; test_hcr_migrate_order and every test_reload_activate4 mode) run under one
+; alias, so scripts/affected.sh can run just them for a change to
+; runtime/march_dispatch.* or their sources; runtest runs them through it.
+(alias
+ (name runtest)
+ (deps (alias runtest-hcr-runtime)))
 
 ; ── Signal.watch registration-window unit test ───────────────────────────
 ; A delivery landing between publishing a watcher and clearing its pending flag
@@ -1177,7 +1185,7 @@
       ../runtime/march_remote_registry.c -lpthread -lm -lz")))
 
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps  (file test_reload_activate4_runner) (file reload_keys.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (run ./test_reload_activate4_runner reload_keys.txt)))
 
@@ -1203,7 +1211,7 @@
              -o hcr_evil.so hcr_stub_so.c ../runtime/march_hcr_identity.c")))
 
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps  (file test_reload_activate4_runner) (file reload_keys.txt) (file test_reload_policy.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (setenv MARCH_DEPLOY_POLICY test_reload_policy.txt
           (run ./test_reload_activate4_runner reload_keys.txt policy))))
@@ -1211,7 +1219,7 @@
 ; The same caps with no `serves` line: a hand-written policy bounds every
 ; role closure, including roles the node does not serve.
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps  (file test_reload_activate4_runner) (file reload_keys.txt) (file test_reload_policy_all.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (setenv MARCH_DEPLOY_POLICY test_reload_policy_all.txt
           (run ./test_reload_activate4_runner reload_keys.txt policy-all))))
@@ -1221,7 +1229,7 @@
 ; corrupt entry is skipped with an audit line; MARCH_HCR_NO_REPLAY and a
 ; different base build do not replay.  Each server lifetime is a forked child.
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps  (file test_reload_activate4_runner) (file reload_keys.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (run ./test_reload_activate4_runner reload_keys.txt restore)))
 
@@ -1230,18 +1238,18 @@
 ; registers it; SLOTS, listings, display epochs, limits, replay.  Each server
 ; lifetime is a forked child.
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps  (file test_reload_activate4_runner) (file reload_keys.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (run ./test_reload_activate4_runner reload_keys.txt new-slots)))
 
 ; Activated actor schemas follow the signed image and release across restart.
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps (file test_reload_activate4_runner) (file reload_keys.txt) (file hcr_stub.so) (file hcr_evil.so))
  (action (run ./test_reload_activate4_runner reload_keys.txt schemas-restore)))
 
 (rule
- (alias runtest)
+ (alias runtest-hcr-runtime)
  (deps (file test_reload_activate4_runner) (file reload_keys.txt))
  (action (run ./test_reload_activate4_runner reload_keys.txt schemas-large)))
 
@@ -10291,6 +10299,27 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/run_until_idle_ping_pong.expected native_run_until_idle_ping_pong.out)))
 
+; ── SessionNode close releases a hosted endpoint's epoch hold ──
+; `close` decides "hosted" before setting "done", so a party torn down right
+; after still gives the hold back (todo 2026-10-13-hosted-protocol-change-
+; holds-count-race). Compiled only: the interpreter has no epoch holds.
+(rule
+ (targets native_session_close_hold_released native_session_close_hold_released.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/session_close_hold_released.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_session_close_hold_released
+        native/session_close_hold_released.march)
+   (with-stdout-to native_session_close_hold_released.out
+        (system "./native_session_close_hold_released")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/session_close_hold_released.expected native_session_close_hold_released.out)))
+
 ; ── Process.spawn_async registry: no live-slot reuse, stale handles, threads ──
 (rule
  (targets native_live_process_registry native_live_process_registry.out)
@@ -16797,6 +16826,17 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest) (action (diff native/js_byte_view_cache.expected js_byte_view_cache.out)))
+
+; js_dom_unlisten — Js.Dom.unlisten removes the listener Js.Dom.listen added
+; (the runtime must hand removeEventListener the same wrapper function).
+(rule
+ (targets js_dom_unlisten.out)
+ (deps march_dom.mjs (file native/js_dom_unlisten.mjs))
+ (action (with-stdout-to js_dom_unlisten.out (run node native/js_dom_unlisten.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/js_dom_unlisten.expected js_dom_unlisten.out)))
 
 ; js_int_check — without --js-int-check, a product beyond 2^53 prints the rounded double (release output unchanged).
 (rule

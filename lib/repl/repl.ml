@@ -127,16 +127,38 @@ let user_scope eval_env tc_env result_h ~baseline_env =
     stdlib below, and for a module the REPL loads from a file once it has
     checked (a library module's `impl Show(T)`, say), so a later input can
     dispatch to it. *)
-let rec register_module_impls tc_env (decls : March_ast.Ast.decl list) =
+let rec register_module_impls ?(prefix = "") tc_env (decls : March_ast.Ast.decl list) =
   let open March_ast.Ast in
   List.fold_left (fun env d ->
     match d with
     | DMod (mname, _, inner, _) ->
+      let qprefix = if prefix = "" then mname.txt else prefix ^ "." ^ mname.txt in
       let env = List.fold_left (fun e d -> match d with
           | DImpl (idef, _) ->
             March_typecheck.Typecheck.register_impl_shape e idef ~decl_module:mname.txt
+          (* The module's interfaces, bare (`Greet`) and qualified, with their
+             methods, as [check_module]'s pre-pass binds them for a whole
+             program: [check_decl] of the [DMod] keeps them in the module's
+             inner env, so an `impl Greet(Mine)` in a file the REPL loads,
+             of an interface a MARCH_LIB_PATH module declares, was
+             `unknown_interface` (2026-11-23-repl-preload-lib-interface-impl). *)
+          | DInterface (idef, _) ->
+            let e = March_typecheck.Typecheck.prebind_interface_decl ~prefix:qprefix idef e in
+            (* [prebind_interface_decl] binds the methods only when the
+               qualified `Mod.Iface.method` is still unbound, and the [DMod]'s
+               [check_decl] has already exported it; so bind a missing bare
+               `method` from it here, as the whole-program pre-pass has. *)
+            let module SM = March_typecheck.Typecheck.StrMap in
+            List.fold_left (fun (e : March_typecheck.Typecheck.env) (m : method_decl) ->
+                let q = qprefix ^ "." ^ idef.iface_name.txt ^ "." ^ m.md_name.txt in
+                match SM.find_opt q e.vars with
+                | Some sch when not (SM.mem m.md_name.txt e.vars) ->
+                  { e with vars = SM.add m.md_name.txt sch e.vars }
+                | _ -> e)
+              e idef.iface_methods
           | _ -> e) env inner in
-      register_module_impls env (List.filter (function DMod _ -> true | _ -> false) inner)
+      register_module_impls ~prefix:qprefix env
+        (List.filter (function DMod _ -> true | _ -> false) inner)
     | _ -> env
   ) tc_env decls
 
@@ -522,6 +544,18 @@ let repl_check_caps ~stdlib_decls ~(prior_mods : March_ast.Ast.decl list) ~src
            end)
   | _ -> ()
 
+(* A loaded file and the modules its imports pulled in, linked as the batch
+   driver links a whole program ([Desugar.link_program]): an impl gets the
+   default methods of an interface another file declares.  Each side is linked
+   with the other as context, so neither's declarations are duplicated.
+   Without it an `impl Greet(Mine) do end` of a MARCH_LIB_PATH module's
+   interface had no `greet` at run time in either REPL mode. *)
+let link_loaded (desugared : March_ast.Ast.module_) (extra_decls : March_ast.Ast.decl list) =
+  let own = desugared.March_ast.Ast.mod_decls in
+  ({ desugared with March_ast.Ast.mod_decls =
+                      March_desugar.Desugar.link_program ~context:extra_decls own },
+   March_desugar.Desugar.link_program ~context:own extra_decls)
+
 (** Non-TUI fallback REPL. *)
 (* Load the declarations of a loaded file (its own and the modules its
    import resolution pulled in, library modules from MARCH_LIB_PATH among
@@ -540,6 +574,24 @@ let load_in_dependency_order (decls : 'd list) (load : 'd -> (unit -> unit) opti
     else List.iter (fun (_, report) -> report ()) failed
   in
   pass decls
+
+(** Compile a function declared at the prompt with the JIT, shared by the
+    line and TUI loops. Returns the bound name. A [Failure] from the JIT is
+    NOT caught: the caller reports it as a jit error, and [tc_env] is left
+    unchanged, so a function that failed to compile is neither printed as
+    defined nor known to the typechecker. (The TUI loop used to swallow the
+    failure and print [val f = <fn>];
+    specs/progress/2026-11-23-repl-tui-fn-decl-swallows-jit-failure.md.) *)
+let jit_prompt_fn_decl jit ~source ~tc_env ~tc_ok ~new_tc d' =
+  let bind_name = match d' with
+    | March_ast.Ast.DFn (def, _) -> def.fn_name.txt
+    | _ -> invalid_arg "jit_prompt_fn_decl: not a fn declaration"
+  in
+  let m = wrap_decl_as_module d' in
+  March_jit.Repl_jit.run_decl ~source jit ~tc_env:!tc_env ~is_fn_decl:true ~bind_name m;
+  if tc_ok then
+    tc_env := { new_tc with March_typecheck.Typecheck.errors = March_errors.Errors.create () };
+  bind_name
 
 (** The text the REPL shows for a binding the JIT compiled: the bound name
     compiled as an expression, which reads the binding's slot and formats it
@@ -757,7 +809,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
           Printf.eprintf "%s:%d: import error: %s\n%!"
             span.March_ast.Ast.file span.March_ast.Ast.start_line msg
         ) import_errs;
-        Some (desugared, extra_decls))
+        Some (link_loaded desugared extra_decls))
   in
 
   (* :load — wraps in a DMod so names are qualified (e.g. DbTest.main). *)
@@ -1062,7 +1114,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                    let e' = March_desugar.Desugar.desugar_expr e in
                    let input_ctx = March_errors.Errors.create () in
                    let input_tc  = { !tc_env with errors = input_ctx } in
-                   let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+                   let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
                    let ty_str    = March_typecheck.Typecheck.pp_ty
                      (March_typecheck.Typecheck.repr inferred) in
                    if March_errors.Errors.has_errors input_ctx then
@@ -1093,7 +1145,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                    let e' = March_desugar.Desugar.desugar_expr e in
                    let input_ctx = March_errors.Errors.create () in
                    let input_tc  = { !tc_env with errors = input_ctx } in
-                   let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+                   let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
                    let ty_str    = March_typecheck.Typecheck.pp_ty
                      (March_typecheck.Typecheck.repr inferred) in
                    if March_errors.Errors.has_errors input_ctx then
@@ -1210,15 +1262,8 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                       (match jit_ctx with
                       | Some jit when (not !actors_declared)
                                     && (match d' with March_ast.Ast.DFn _ -> true | _ -> false) ->
-                        let bind_name = match d' with
-                          | March_ast.Ast.DFn (def, _) -> def.fn_name.txt
-                          | _ -> assert false
-                        in
-                        let m = wrap_decl_as_module d' in
-                        March_jit.Repl_jit.run_decl ~source:src
-                          jit ~tc_env:!tc_env ~is_fn_decl:true ~bind_name m;
-                        if tc_ok then
-                          tc_env := { new_tc with errors = March_errors.Errors.create () };
+                        let bind_name =
+                          jit_prompt_fn_decl jit ~source:src ~tc_env ~tc_ok ~new_tc d' in
                         if not scroll_mode then Printf.printf "val %s = <fn>\n%!" bind_name
                       | Some jit when (not !actors_declared)
                                     && (match d' with
@@ -1331,7 +1376,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                  let e' = March_desugar.Desugar.desugar_expr e in
                  let input_ctx = March_errors.Errors.create () in
                  let input_tc  = { !tc_env with errors = input_ctx } in
-                 let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+                 let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
                  let ty_str    = March_typecheck.Typecheck.pp_ty
                    (March_typecheck.Typecheck.repr inferred) in
                  let tc_ok = not (March_errors.Errors.has_errors input_ctx) in
@@ -1665,7 +1710,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
       | Some desugared ->
         let (_, extra_decls, _) =
           March_resolver.Resolver.resolve_imports ~source_file:path desugared in
-        Some (desugared, extra_decls))
+        Some (link_loaded desugared extra_decls))
   in
 
   (* :load — wraps in DMod so names are qualified (e.g. DbTest.main). *)
@@ -1836,16 +1881,8 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
            (match jit_ctx with
            | Some jit when (not !actors_declared)
                         && (match d' with March_ast.Ast.DFn _ -> true | _ -> false) ->
-             let bind_name = match d' with
-               | March_ast.Ast.DFn (def, _) -> def.fn_name.txt
-               | _ -> assert false
-             in
-             let m = wrap_decl_as_module d' in
-             (try March_jit.Repl_jit.run_decl ~source:src
-                    jit ~tc_env:!tc_env ~is_fn_decl:true ~bind_name m
-              with Failure _ -> ());
-             if tc_ok then
-               tc_env := { new_tc with errors = March_errors.Errors.create () };
+             let bind_name =
+               jit_prompt_fn_decl jit ~source:src ~tc_env ~tc_ok ~new_tc d' in
              add_line Notty.A.empty (Printf.sprintf "val %s = <fn>" bind_name)
            | Some jit when (not !actors_declared)
                         && (match d' with
@@ -1950,7 +1987,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
       let e' = March_desugar.Desugar.desugar_expr e in
       let input_ctx = March_errors.Errors.create () in
       let input_tc  = { !tc_env with errors = input_ctx } in
-      let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+      let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
       let ty_str    = March_typecheck.Typecheck.pp_ty
         (March_typecheck.Typecheck.repr inferred) in
       let tc_ok = not (March_errors.Errors.has_errors input_ctx) in
@@ -2384,7 +2421,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
               let e' = March_desugar.Desugar.desugar_expr e in
               let input_ctx = March_errors.Errors.create () in
               let input_tc  = { !tc_env with errors = input_ctx } in
-              let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+              let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
               let ty_str    = March_typecheck.Typecheck.pp_ty
                 (March_typecheck.Typecheck.repr inferred) in
               if March_errors.Errors.has_errors input_ctx then
@@ -2426,6 +2463,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
                | Some desugared ->
                  let (_, extra_decls, _) =
                    March_resolver.Resolver.resolve_imports ~source_file:path desugared in
+                 let (desugared, extra_decls) = link_loaded desugared extra_decls in
                  let file_mod =
                    March_ast.Ast.DMod (
                      desugared.March_ast.Ast.mod_name,
@@ -2459,7 +2497,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
               let e' = March_desugar.Desugar.desugar_expr e in
               let input_ctx = March_errors.Errors.create () in
               let input_tc  = { !tc_env with errors = input_ctx } in
-              let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+              let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
               let ty_str    = March_typecheck.Typecheck.pp_ty
                 (March_typecheck.Typecheck.repr inferred) in
               if March_errors.Errors.has_errors input_ctx then

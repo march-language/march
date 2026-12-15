@@ -755,6 +755,23 @@ let rec reflect_scalar
         with
         | Some (ta, da, aa), Some (tb, db, ab) -> Some (Smt.Mul (ta, tb), da @ db, aa @ ab)
         | _ -> plain actual))
+  (* Boolean connectives over reflectable operands, at [SBool]: `need_b(a, !b)`
+     (`!b` is `not(b)`).  The named-call arm below sent them to [plain], whose
+     variable resolver is None, so any operand naming a variable made the
+     whole argument unreflectable (todo 2026-11-04-stdlib-call-subjects-
+     unreflectable). *)
+  | A.EApp (A.EVar { A.txt = "not"; _ }, [ a ], _) when sort = Smt.SBool ->
+    (match reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ~sort sc a with
+     | Some (t, d, asm) -> Some (Smt.Not t, d, asm)
+     | None -> plain actual)
+  | A.EApp (A.EVar { A.txt = ("&&" | "||") as op; _ }, [ a; b ], _) when sort = Smt.SBool ->
+    (match
+       reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ~sort sc a,
+       reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ~sort sc b
+     with
+     | Some (ta, da, aa), Some (tb, db, ab) ->
+       Some ((if op = "&&" then Smt.And (ta, tb) else Smt.Or (ta, tb)), da @ db, aa @ ab)
+     | _ -> plain actual)
   (* `List.length(e)` as an ACTUAL (gap L4): the `len` measure alias a guard
      already gets ([measure_alias]), applied at an argument, so
      `need_nn(List.length(xs))` reflects to `len$xs` — the symbol a guard on
@@ -865,6 +882,39 @@ let rec reflect_scalar
      has no variable resolver, so before this arm any literal naming a
      variable was unreflectable (todo 2026-10-31-reflection-encoder-gaps,
      the tuple return). *)
+  (* A constructor at its datatype sort (`Some(x)` for an `Option(Int)`
+     parameter, or as the argument of a reflected call in stage 2): the
+     constructor over its fields, each reflected at its field sort
+     instantiated at [sort]'s arguments, so the caller's `x` is kept.  [plain]
+     has no variable resolver, so a constructor naming a variable was
+     unreflectable, while the same value bound by `let` proved. *)
+  | A.ECon ({ A.txt = c; _ }, cargs, _) when (match sort with
+        | Smt.SData (adt, _) -> ctor_of_adt adt c <> None | _ -> false) -> (
+    match sort with
+    | Smt.SData (adt, targs) ->
+      let k = Option.get (ctor_of_adt adt c) in
+      let poly = try Hashtbl.find ctor_field_sorts_poly k with Not_found -> [] in
+      let sorts =
+        if targs = [] then (try Hashtbl.find ctor_field_sorts k with Not_found -> [])
+        else List.map (Smt.instantiate targs) poly
+      in
+      if List.length sorts <> List.length cargs then plain actual
+      else
+        let parts =
+          List.map2
+            (fun a s ->
+              reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field
+                ?foreign_len ~sort:s sc a)
+            cargs sorts
+        in
+        if List.exists Option.is_none parts then plain actual
+        else
+          let parts = List.map Option.get parts in
+          Some
+            ( Smt.Ctor (k, sort, List.map (fun (t, _, _) -> t) parts),
+              List.concat_map (fun (_, d, _) -> d) parts,
+              List.concat_map (fun (_, _, a) -> a) parts )
+    | _ -> plain actual)
   | A.ETuple ((_ :: _ :: _ as xs), _) -> (
     let n = List.length xs in
     match sort with

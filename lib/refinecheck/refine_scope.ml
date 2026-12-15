@@ -1257,12 +1257,25 @@ let callback_sig_of_ty (t : A.ty) : fn_sig option =
          ; ret_sort
          ; ret_ty = Some cod
          }
-     | None when ret <> None || (match cod with A.TyRefine _ -> false | _ -> ty_has_refinement cod) ->
+     | None
+       when ret <> None
+            || (match cod with A.TyRefine _ -> false | _ -> ty_has_refinement cod)
+            || (match unlinear dom with
+                | A.TyCon (_, (_ :: _ as args)) -> List.exists ty_has_refinement args
+                | _ -> false) ->
        (* An unrefined domain with a refined codomain still carries a
           contract: no call through it is obliged, but its RESULT is known.
           A refinement INSIDE the codomain (`Int -> List({Int | p})`) is an
           element contract on the result, read from [ret_ty] (2026-09-18
-          plan, Phase 2). *)
+          plan, Phase 2).  A refinement INSIDE the domain (`g : (List({Int |
+          _ < 5})) -> Int`, 2026-12-13) is an element demand on the actual:
+          a refinement inside a type constructor's argument only; a TUPLED
+          domain (`({Int | _ > 0}, Int) -> Int`) is still not modelled and
+          gets no signature.
+          [param_tys] carries it, and the call's element check
+          ([check_arg_elements]) obliges it as it does for a named callee.
+          Before, such a parameter had no signature at all and `g(ys)` filed
+          nothing. *)
        Some
          { param_names = [ callback_param_name ]
          ; param_str = [ false ]
@@ -1633,8 +1646,18 @@ let path_shadow (path : (A.expr * bool) list) (names : string list) : (A.expr * 
    it off, since `union` in a guard is the user's function. *)
 let pattern_fact_file = "<pattern-fact>"
 
+(* The LENGTH fact of the same arm ([list_pattern_len_fact]) carries its own
+   tag, so a reader that already knows the arm's shape from a pattern
+   equation (Tier 2's [check_tail]) can leave it out. *)
+let pattern_len_fact_file = "<pattern-fact-len>"
+
+let is_len_pattern_fact (e : A.expr) : bool =
+  match e with A.EApp (_, _, sp) -> sp.A.file = pattern_len_fact_file | _ -> false
+
 let is_pattern_fact (e : A.expr) : bool =
-  match e with A.EApp (_, _, sp) -> sp.A.file = pattern_fact_file | _ -> false
+  match e with
+  | A.EApp (_, _, sp) -> sp.A.file = pattern_fact_file || sp.A.file = pattern_len_fact_file
+  | _ -> false
 
 let list_pattern_fact (scrut : A.expr) (pat : A.pattern) : A.expr option =
   let sp = { A.dummy_span with A.file = pattern_fact_file } in
@@ -1647,6 +1670,30 @@ let list_pattern_fact (scrut : A.expr) (pat : A.pattern) : A.expr option =
     when h.A.txt <> xs && t.A.txt <> xs ->
     Some (app "==" [ app "elts" [ v xs ]; app "union" [ app "singleton" [ v h.A.txt ]; app "elts" [ v t.A.txt ] ] ])
   | _ -> None
+
+(* Reaching `Nil ->` of `match xs` also means `len(xs) == 0`, `Cons(_, t) ->`
+   means `len(xs) == len(t) + 1`, and any other `Cons` arm `len(xs) > 0`
+   (2026-12-13).  The return check needs it to connect a parameter's length
+   promise (`xs : {List(Int) | len(_) == n}`) to the arm: `Nil -> 0` against
+   `{Int | _ == n}`.  Not when the program declares its own `len` measure:
+   that one is defined by its clauses, not by this rule. *)
+let list_pattern_len_fact (scrut : A.expr) (pat : A.pattern) : A.expr option =
+  if is_axiom_measure "len" then None
+  else
+    let sp = { A.dummy_span with A.file = pattern_len_fact_file } in
+    let v n = A.EVar { A.txt = n; A.span = sp } in
+    let app f args = A.EApp (v f, args, sp) in
+    let int n = A.ELit (A.LitInt n, sp) in
+    match scrut, pat with
+    | A.EVar { A.txt = xs; _ }, A.PatCon ({ A.txt = "Nil"; _ }, []) ->
+      Some (app "==" [ app "len" [ v xs ]; int 0 ])
+    | A.EVar { A.txt = xs; _ }, A.PatCon ({ A.txt = "Cons"; _ }, [ h; A.PatVar t ])
+      when t.A.txt <> xs && not (List.mem xs (pat_binders h)) && not (List.mem t.A.txt (pat_binders h)) ->
+      Some (app "==" [ app "len" [ v xs ]; app "+" [ app "len" [ v t.A.txt ]; int 1 ] ])
+    | A.EVar { A.txt = xs; _ }, A.PatCon ({ A.txt = "Cons"; _ }, [ h; tl ])
+      when not (List.mem xs (pat_binders h @ pat_binders tl)) ->
+      Some (app ">" [ app "len" [ v xs ]; int 0 ])
+    | _ -> None
 
 (* =================================================================
    §10 The other fact channels: path, launder, recenv, cbenv

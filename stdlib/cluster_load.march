@@ -27,6 +27,7 @@ mod ClusterLoad do
     sampled_at : Int        -- unix_time_ms when the sample was taken (a load received
                             -- through SwimDriver: when it arrived, on the receiver's clock)
   }
+  derive Eq for NodeLoad
 
   doc "Sample the local node's current CPU/memory headroom at [now_ms]."
   fn local(node_id : String, now_ms : Int) : NodeLoad do

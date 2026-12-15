@@ -13,6 +13,12 @@ Source: `select`, stdlib/websocket.march; `march_ws_recv`, `march_ws_select`, ru
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
 
+## Item 2 fixed (2026-12-14)
+
+Fragmented messages are reassembled; see
+`specs/progress/2026-12-14-websocket-fragmented-messages.md`. Item 1 (`ActorMsg`) is what is
+left here.
+
 ## Decision (2026-11-23, owner)
 
 Remove `ActorMsg` from `SelectResult`. It is breaking, so it ships with the handle and server

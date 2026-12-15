@@ -95,15 +95,45 @@ export function march_dom_set_value(el, val) { el.value = val; }
 // ── Events ────────────────────────────────────────────────────────────────────
 // March closures use the protocol: handler._0(handler, arg1, arg2, ...)
 
+// removeEventListener only removes the exact function that was added, so the
+// wrapper around a March closure is remembered: closure -> Map(event name
+// -> wrapper) per element. Both maps are weak, so a dropped element or closure
+// frees its entries. Adding the same closure twice for one event is a no-op in
+// the DOM too (addEventListener ignores a duplicate function), which is why one
+// wrapper per (element, event, closure) is enough.
+const dom_listeners = new WeakMap();
+
+function dom_listener_table(el, handler, create) {
+  let by_handler = dom_listeners.get(el);
+  if (!by_handler) {
+    if (!create) return undefined;
+    by_handler = new WeakMap();
+    dom_listeners.set(el, by_handler);
+  }
+  let by_event = by_handler.get(handler);
+  if (!by_event && create) {
+    by_event = new Map();
+    by_handler.set(handler, by_event);
+  }
+  return by_event;
+}
+
 export function march_dom_add_event_listener(el, event_name, handler) {
-  el.addEventListener(event_name, (e) => { handler._0(handler, e); });
+  const by_event = dom_listener_table(el, handler, true);
+  let wrapper = by_event.get(event_name);
+  if (!wrapper) {
+    wrapper = (e) => { handler._0(handler, e); };
+    by_event.set(event_name, wrapper);
+  }
+  el.addEventListener(event_name, wrapper);
 }
 
 export function march_dom_remove_event_listener(el, event_name, handler) {
-  // Note: removeEventListener requires the exact same function reference.
-  // This wrapper creates a new function each time, so it cannot remove by value.
-  // For removable listeners, store the handler reference at the March level.
-  el.removeEventListener(event_name, (e) => { handler._0(handler, e); });
+  const by_event = dom_listener_table(el, handler, false);
+  const wrapper = by_event && by_event.get(event_name);
+  if (!wrapper) return;
+  el.removeEventListener(event_name, wrapper);
+  by_event.delete(event_name);
 }
 
 // ── Event properties ──────────────────────────────────────────────────────────

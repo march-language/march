@@ -256,7 +256,28 @@ let run_stdlib_test test_filename _mod_name () =
   March_eval.Eval.reset_scheduler_state ();
   let stdlib = Lazy.force all_stdlib_decls in
   let m = parse_test_file test_filename in
-  ignore (March_typecheck.Typecheck.check_module_core ~seed_env:(Lazy.force stdlib_types) m);
+  let path = find_test_file test_filename in
+  (* The type checker's verdict counts: it used to be thrown away
+     ([ignore]), so a test file `march test` rejects still ran here and
+     passed (specs/progress/2026-12-14-stdlib-march-suite-ignored-type-errors.md). *)
+  let (errs, _, _) =
+    March_typecheck.Typecheck.check_module_core ~seed_env:(Lazy.force stdlib_types) m in
+  let module E = March_errors.Errors in
+  (* Allowed for now: stdlib test files may call `@[stdlib_internal]`
+     functions (NodeQueue.start, PeerRegistry.make, ...) to test them
+     directly.  `march --check` still reports these; the decision on how a
+     stdlib test says it may is open in
+     specs/todos/2026-12-14-stdlib-tests-call-internals.md. *)
+  let allowed (d : E.diagnostic) = d.code = E.Code.stdlib_internal in
+  let in_file (d : E.diagnostic) =
+    d.severity = E.Error && d.span.March_ast.Ast.file = path && not (allowed d) in
+  (match List.filter in_file (E.sorted errs) with
+   | [] -> ()
+   | ds ->
+     Alcotest.failf "%s does not typecheck:\n%s" test_filename
+       (String.concat "\n"
+          (List.map (fun (d : E.diagnostic) ->
+               Printf.sprintf "  line %d: %s" d.span.March_ast.Ast.start_line d.message) ds)));
   (* Prepend stdlib so user code can reference Http.*, Test.*, etc. *)
   let m' = { m with March_ast.Ast.mod_decls = stdlib @ m.March_ast.Ast.mod_decls } in
   let (total, n_failed, _) =

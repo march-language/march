@@ -1781,6 +1781,9 @@ void march_evloop_server_listen(int port, void *pipeline) {
     }
 
     fprintf(stderr, "march: %d event-loop threads running\n", started);
+    /* Every listener is bound by now (evloop_spawn_all binds before it
+     * starts each thread). */
+    march_http_signal_ready();
 
     /* Wait for all threads to exit (on shutdown signal), parked: a plain
      * pthread_join here held this scheduler thread for the life of the

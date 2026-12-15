@@ -388,7 +388,7 @@ Hashtbl mapping expression span → inferred type. Used by lowering to produce c
 
 ### Data Structures
 
-- `_lower_counter` (line 20): Fresh name generation
+- `_fn_counter` / `_module_counter` (`lib/tir/lower_state.ml`): fresh names for temporaries, numbered per top-level function (`$t7`) or, outside any function body, per module (`$top_t7`)
 - `_type_map_ref` (line 101): Typecheck type_map option (set at module entry)
 - `_use_aliases` (line 121): Maps unqualified → qualified names
 - `_iface_methods` (line 133): Maps method names → (type, impl_fn) lists
@@ -1038,7 +1038,7 @@ clang-subprocess-plus-`dlopen` backend, and any unrecognized value also selects
 clang. Details in `specs/features/repl.md`.
 
 **Stdlib typecheck cache.** The "File compilation" step above no longer
-re-typechecks the 139 stdlib modules on every invocation: `get_stdlib_tc_env`
+re-typechecks the 141 stdlib modules on every invocation: `get_stdlib_tc_env`
 seeds the check from a cache under `~/.cache/march/`, keyed by the compiler
 binary's own content hash plus a hash of the stdlib sources. A file that shadows
 a stdlib module bypasses the cache entirely and takes the from-scratch combined

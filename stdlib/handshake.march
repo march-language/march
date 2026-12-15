@@ -26,9 +26,11 @@ mod Handshake do
   -- seventh element, ["cert1", Bin(cert), Bin(eph)]; a shared-secret hello
   -- never has it and is byte-identical to a pre-11a node's.
   type HelloCert = { cert : List(Int), eph : List(Int) }
+  derive Eq for HelloCert
 
   type Hello = { identity : NodeIdentity.Identity, nonce : String, role : String, addr : String,
                  cert : Option(HelloCert) }
+  derive Eq for Hello
 
   doc "The role of a control connection (SWIM, registry sync, monitors, CREDIT, DELIVERY_FAILED): \"control\"."
   fn role_control() : String do "control" end

@@ -1,0 +1,1 @@
+{"severity":"error","file":"errors/no_alloc_1.march","start_line":14,"start_col":5,"end_line":14,"end_col":14,"message":"`make_pair` is in `cap no_alloc` module `NoAllocPair` but allocates.\n  In `make_pair`: a tuple is allocated here.","code":"no_alloc","fix":null,"labels":[],"notes":[],"category":"CONTRACT"}

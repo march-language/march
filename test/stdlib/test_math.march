@@ -22,6 +22,37 @@ describe "constants" do
   end
 end
 
+-- Float division by zero is a run-time error, so these are the way to get
+-- the IEEE 754 special values (an external field report, 2026-12-13, used
+-- Math.sqrt(-1.0) and Math.log(0.0) for want of them).
+describe "infinity and nan" do
+  test "infinity is above the largest finite Float" do
+    assert Math.infinity() > 1.7976931348623157e308
+    assert float_is_infinite(Math.infinity())
+  end
+
+  test "neg_infinity is below the most negative finite Float" do
+    assert Math.neg_infinity() < -1.7976931348623157e308
+    assert float_is_infinite(Math.neg_infinity())
+    assert Math.neg_infinity() == -1.0 *. Math.infinity()
+  end
+
+  test "infinity absorbs finite addition" do
+    assert Math.infinity() + 1.0 == Math.infinity()
+  end
+
+  test "nan is NaN and equal to nothing, itself included" do
+    assert float_is_nan(Math.nan())
+    assert !float_is_infinite(Math.nan())
+    assert !(Math.nan() == Math.nan())
+  end
+
+  test "the finite largest Float is neither" do
+    assert !float_is_nan(1.7976931348623157e308)
+    assert !float_is_infinite(1.7976931348623157e308)
+  end
+end
+
 describe "abs" do
   test "abs of positive float is unchanged" do
     assert approx_eq(Math.abs(3.5), 3.5)

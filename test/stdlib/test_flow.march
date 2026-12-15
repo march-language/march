@@ -213,6 +213,12 @@ describe "Flow" do
       assert (Flow.count(s) == 3)
     end
 
+    -- Before 2026-12-13 every call of Flow.run was a type error: it passed a
+    -- ()-returning callback to Seq.each, which demanded an Atom.
+    test "run consumes the pipeline and returns :ok" do
+      assert (Flow.run(Flow.map(Flow.range(1, 5), fn x -> x * 2)) == :ok)
+    end
+
   end
 
   describe "map then filter" do

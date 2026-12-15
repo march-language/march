@@ -38,7 +38,7 @@ mod NodeCall do
         Err(e) -> Err(RemoteCall.error_message(e))
       end
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn call(fd : Int, fref : RemoteRef, args : List(Int),
           my_pid : Pid, deadline_ms : Int, correlation : Int,
           now_ms : Int) : Result(List(Int), CallError) do
@@ -93,7 +93,7 @@ mod NodeCall do
   counted and answered `Forbidden`. Returns `Err` with the message on a read
   or write failure.
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   fn serve_one(targets : Targets needs c, fd : Int) : Result((), String) needs c do
     match NetKernel.recv_frame(fd, Nil) do
       Err(e) -> Err(e)
@@ -131,7 +131,7 @@ mod NodeCall do
 
       NodeCall.serve_loop(NodeRpc.empty(), fd)
   """
-  @[stdlib_internal]
+  @[stdlib_internal("a program reaches the cluster through `ClusterNode`")]
   @[diverges] fn serve_loop(targets : Targets needs c, fd : Int) : () needs c do
     match serve_one(targets, fd) do
       Err(_) -> ()

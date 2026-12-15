@@ -15,6 +15,38 @@ let test_eval_dotted_module () =
   let v = call_fn env "TestApp.Router.greet" [] in
   Alcotest.(check string) "dotted module fn result" "hello from router" (vstr v)
 
+(* A module-level `let` that calls a sibling `fn` of the same nested module.
+   Its body names `Cst.make`, and the module's qualified names are registered
+   only when the module body finishes, so it died "unbound variable:
+   Cst.make" (native and the type checker accepted it). *)
+let test_eval_module_let_calls_sibling_fn () =
+  let src = {|mod Main do
+    mod Cst do
+      fn make(n : Int) : Int do n + 1 end
+      let k = make(10)
+    end
+    fn get() do Cst.k end
+  end|} in
+  Alcotest.(check bool) "typechecks" false (has_errors (typecheck src));
+  let env = eval_module src in
+  Alcotest.(check int) "Cst.k = make(10)" 11 (vint (call_fn env "get" []))
+
+(* A module-level `let` that uses sibling `let`s. The type checker rejected
+   it with "Unknown module `Cst`" (the module is not registered while its own
+   body is checked). *)
+let test_eval_module_let_uses_sibling_lets () =
+  let src = {|mod Main do
+    mod Cst do
+      let inc = fn x -> x + 1
+      let compose = fn (f, g) -> fn x -> f(g(x))
+      let inc2 = compose(inc, inc)
+    end
+    fn get() do Cst.inc2(1) end
+  end|} in
+  Alcotest.(check bool) "typechecks" false (has_errors (typecheck src));
+  let env = eval_module src in
+  Alcotest.(check int) "Cst.inc2(1)" 3 (vint (call_fn env "get" []))
+
 let test_eval_literal () =
   let env = eval_module {|mod Test do
     fn answer() do 42 end
@@ -164,8 +196,10 @@ let test_eval_nested_module_forward_parent_fn () =
 
 (* The forwarding placeholder must not change module-level `let`
    initialisation order: a `let` that CALLS a fn declared after it still
-   fails at initialisation time, with the same message as before (inside a
-   nested module that is the unbound qualified name, also unchanged). *)
+   fails at initialisation time.  Inside a nested module the message used to
+   be the unbound qualified name; since a module's own qualified names resolve
+   during its initialisation (a `let` may call an EARLIER sibling), it is the
+   same "stub ... called before initialisation" as at the top level. *)
 let test_eval_let_calling_later_fn_still_fails () =
   Alcotest.check_raises "too-early call still raises"
     (March_eval.Eval.Eval_error "stub later called before initialisation")
@@ -175,7 +209,7 @@ let test_eval_let_calling_later_fn_still_fails () =
       fn main() do early end
     end|}));
   Alcotest.check_raises "too-early call inside a nested module still raises"
-    (March_eval.Eval.Eval_error "unbound variable: Outer.later")
+    (March_eval.Eval.Eval_error "stub later called before initialisation")
     (fun () -> ignore (eval_module {|mod Main do
       mod Outer do
         let early = later(1)
@@ -1413,6 +1447,24 @@ let test_repl_error_recovery_type () =
     in
     Alcotest.fail ("unexpected: " ^ String.concat "; " (List.map describe results))
 
+(** A missing impl is reported on the input that needs it. [{a: 1} == {a: 1}]
+    needs [Eq] of an anonymous record, which no impl provides. The REPL used
+    to leave the constraint queued: the interpreter REPL reported it on the
+    NEXT input (so [let w = 5] failed and [w] was unbound), and the native
+    REPL never reported it. *)
+let test_repl_missing_impl_reported_on_its_own_input () =
+  let describe = function
+    | `DeclOk -> "DeclOk"
+    | `TypeError t -> "TypeError(" ^ t ^ ")"
+    | `Ok (v, t) -> "Ok(" ^ v ^ ", " ^ t ^ ")"
+    | `RuntimeError m -> "RuntimeError(" ^ m ^ ")"
+    | `ParseError -> "ParseError"
+  in
+  match repl_eval_exprs ["{a: 1} == {a: 1}"; "let w = 5"; "w"; "1 == 1"] with
+  | [`TypeError _; `DeclOk; `Ok ("5", "Int"); `Ok ("true", "Bool")] -> ()
+  | results ->
+    Alcotest.fail ("unexpected: " ^ String.concat "; " (List.map describe results))
+
 (** Error recovery: runtime error leaves env intact *)
 let test_repl_error_recovery_runtime () =
   match repl_eval_exprs ["let x = 42"; "1 / 0"; "x"] with
@@ -1463,7 +1515,7 @@ let test_repl_inspect_type_and_value () =
     let e' = March_desugar.Desugar.desugar_expr e in
     let input_ctx = March_errors.Errors.create () in
     let input_tc  = { !tc_env with errors = input_ctx } in
-    let inferred  = March_typecheck.Typecheck.infer_expr input_tc e' in
+    let inferred  = March_typecheck.Typecheck.infer_repl_expr input_tc e' in
     let ty_str    = March_typecheck.Typecheck.pp_ty
       (March_typecheck.Typecheck.repr inferred) in
     let v = March_eval.Eval.eval_expr !env e' in
@@ -2183,6 +2235,61 @@ let test_unknown_ctor_suggests_similar () =
     in scan 0
   ) ctx.March_errors.Errors.diagnostics in
   Alcotest.(check bool) "error message suggests Some" true mention_some
+
+(** Two types in two modules that share a constructor tag (`Wrap`) with
+    different arities, each with a derived [Eq].  The interpreter resolved a
+    shared tag to whichever type registered last, so `==` on the other
+    type's value ran the wrong [eq]: a panic here, and in the stdlib a
+    silent `false` (`Authority.Arg`'s `Names` vs `GlobalRegistry.Names`,
+    specs/progress/2026-12-14-stdlib-derive-eq-missing-field-impl-silent.md).
+    The value's arity now picks the type. *)
+let test_interp_shared_ctor_tag_eq_by_arity () =
+  let src = {|mod Top3 do
+    mod SaA do
+      type T = Wrap(Int)
+      derive Eq for T
+    end
+    mod SaB do
+      type U = Wrap(Int, Int)
+      derive Eq for U
+    end
+    fn a_same() do SaA.Wrap(1) == SaA.Wrap(1) end
+    fn a_diff() do SaA.Wrap(1) == SaA.Wrap(2) end
+    fn b_same() do SaB.Wrap(1, 2) == SaB.Wrap(1, 2) end
+    fn b_diff() do SaB.Wrap(1, 2) == SaB.Wrap(1, 3) end
+  end|} in
+  let env = eval_module src in
+  let vb v = match v with March_eval.Eval.VBool b -> b | _ -> failwith "expected VBool" in
+  Alcotest.(check bool) "A equal" true (vb (call_fn env "a_same" []));
+  Alcotest.(check bool) "A unequal" false (vb (call_fn env "a_diff" []));
+  Alcotest.(check bool) "B equal" true (vb (call_fn env "b_same" []));
+  Alcotest.(check bool) "B unequal" false (vb (call_fn env "b_diff" []))
+
+(** Two modules each declare a type named [Event]; only one derives [Eq].
+    A colliding type's own impl claims its qualified slot, and the bare
+    slot [Event] holds whichever registered last.  A value of the type
+    WITHOUT an impl used to fall back to that bare slot and run the other
+    type's [eq]: `JsonStream.Event` values compared `false` once
+    `SwimDriver.Event` derived [Eq].  No impl now, so [==] is structural.
+    (Evaluated without the type checker, as the doctest runner does.) *)
+let test_interp_colliding_type_no_impl_no_borrow () =
+  let src = {|mod Top4 do
+    mod CwA do
+      type Event = Tick(Int) | Tock
+      derive Eq for Event
+    end
+    mod CwB do
+      type Event = Num(Float) | Start
+    end
+    fn b_same() do CwB.Num(1.0) == CwB.Num(1.0) end
+    fn b_start() do CwB.Start == CwB.Start end
+    fn a_same() do CwA.Tick(2) == CwA.Tick(2) end
+  end|} in
+  let env = eval_module src in
+  let vb v = match v with March_eval.Eval.VBool b -> b | _ -> failwith "expected VBool" in
+  Alcotest.(check bool) "B Num equal" true (vb (call_fn env "b_same" []));
+  Alcotest.(check bool) "B Start equal" true (vb (call_fn env "b_start" []));
+  Alcotest.(check bool) "A still uses its own Eq" true (vb (call_fn env "a_same" []))
 
 let test_ambiguous_ctor_warns () =
   (* Two types both define Ok; using Ok bare should produce a warning *)
@@ -6145,6 +6252,8 @@ let eval_suites =
           Alcotest.test_case "grant_impl_dfn_path_eval" `Quick (with_reset test_grant_impl_dfn_path_eval);
           Alcotest.test_case "dotted module name"  `Quick (with_reset test_eval_dotted_module);
           Alcotest.test_case "literal"             `Quick test_eval_literal;
+          Alcotest.test_case "module let calls a sibling fn" `Quick test_eval_module_let_calls_sibling_fn;
+          Alcotest.test_case "module let uses sibling lets" `Quick test_eval_module_let_uses_sibling_lets;
           Alcotest.test_case "arithmetic"          `Quick test_eval_arithmetic;
           Alcotest.test_case "recursion"           `Quick test_eval_recursion;
           Alcotest.test_case "if expression"       `Quick test_eval_if;
@@ -6303,6 +6412,8 @@ let eval_suites =
           Alcotest.test_case "missing required method"`Quick test_missing_required_method;
           Alcotest.test_case "unknown ctor suggests"  `Quick test_unknown_ctor_suggests_similar;
           Alcotest.test_case "ambiguous ctor warns"   `Quick test_ambiguous_ctor_warns;
+          Alcotest.test_case "interp shared ctor tag: Eq by arity" `Quick test_interp_shared_ctor_tag_eq_by_arity;
+          Alcotest.test_case "interp colliding type: no borrowed Eq" `Quick test_interp_colliding_type_no_impl_no_borrow;
           Alcotest.test_case "unused var warns"        `Quick test_unused_var_warning;
           Alcotest.test_case "underscore no warn"      `Quick test_unused_var_underscore_ok;
           Alcotest.test_case "parse err type missing =" `Quick test_parse_error_type_missing_eq;
@@ -6331,6 +6442,7 @@ let eval_suites =
         [
           Alcotest.test_case "error recovery: type"    `Quick test_repl_error_recovery_type;
           Alcotest.test_case "error recovery: runtime" `Quick test_repl_error_recovery_runtime;
+          Alcotest.test_case "missing impl reported on its own input" `Quick test_repl_missing_impl_reported_on_its_own_input;
           Alcotest.test_case "v magic var"             `Quick test_repl_v_magic_var;
           Alcotest.test_case "pretty: list"            `Quick test_repl_pretty_list;
           Alcotest.test_case "pretty: list truncation" `Quick test_repl_pretty_list_truncation;

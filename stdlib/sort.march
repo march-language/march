@@ -414,13 +414,29 @@ mod Sort do
   end
 
   doc """
-  Scans the list into natural runs (maximal ascending sequences, where each
-  next element `h` satisfies `cmp(prev)(h)`). Descending runs are NOT
-  detected or reversed: they split into one-element runs. Each run is
-  extended to MIN_RUN=16 if shorter.
+  Scans the list into natural runs: maximal ascending sequences, where each
+  next element `h` satisfies `cmp(prev)(h)`, and maximal strictly descending
+  sequences (each `h` strictly before `prev`: `cmp(h)(prev)` and not
+  `cmp(prev)(h)`), which are reversed as they are read. Only a strictly
+  descending run is reversed, so equal elements keep their order and the
+  sort stays stable with `<=` and with `<`. Each run is extended to
+  MIN_RUN=16 if shorter.
   Returns a list of (run, length) pairs in input order.
   """
   pfn detect_runs(xs : List(a), cmp : a -> a -> Bool) : List((List(a), Int)) do
+    -- Only strict descent (`strictly_before`) starts or extends a descending
+    -- run. `not cmp(prev)(h)` alone holds for equal elements under a strict
+    -- comparator (`<`), and reversing equal elements breaks stability.
+    -- A strictly descending run. `run` holds it smallest-first, because each
+    -- new (smaller) element goes on the front, so it needs no reversal.
+    fn scan_desc(lst : List(a), run : List(a), run_len : Int) : (List(a), Int, List(a)) do
+      match (lst, run) do
+      (Cons(h, t), Cons(prev, _)) ->
+        if strictly_before(cmp, h, prev) do scan_desc(t, Cons(h, run), run_len + 1)
+        else (run, run_len, lst) end
+      _ -> (run, run_len, lst)
+      end
+    end
     fn scan_run(lst : List(a), run : List(a), run_len : Int) : (List(a), Int, List(a)) do
       match lst do
       Nil -> (reverse_list(run), run_len, Nil)
@@ -431,10 +447,15 @@ mod Sort do
           if cmp2(cmp, prev, h) do
             -- ascending: add to run
             scan_run(t, Cons(h, run), run_len + 1)
+          else if run_len == 1 && strictly_before(cmp, h, prev) do
+            -- The second element is strictly smaller: a descending run.
+            -- Before, it split into one-element runs, so reversed input
+            -- lost the O(n) best case.
+            scan_desc(t, Cons(h, run), 2)
           else
             -- end of ascending run; h starts next run
             (reverse_list(run), run_len, lst)
-          end
+          end end
         end
       end
       end
