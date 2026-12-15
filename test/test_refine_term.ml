@@ -1853,8 +1853,8 @@ let stdlib_e_allowed = [
   ("file.march", "with_chunks/do_chunks", "as with_lines/do_lines");
   ("seq.march", "from_file_lines/do_lines", "as File.with_lines/do_lines; from_file_lines returns the Seq unrun");
   ("seq.march", "from_file_chunks/do_chunks", "as from_file_lines/do_lines");
-  ("http_client.march", "reconnect_and_retry", "bounded retry: `retries_left` falls every round trip");
-  ("http_client.march", "transport_keepalive", "the other half of reconnect_and_retry's cycle");
+  ("http_client.march", "reconnect_backoff", "bounded retry: `retries_left` falls every round trip");
+  ("http_client.march", "keepalive_backoff", "the other half of reconnect_backoff's cycle");
   ("http_transport.march", "stream_fixed_body", "bounded by `remaining`, which every non-empty chunk lowers");
   ("http_transport.march", "tls_recv_all", "bounded by `remaining`, which every non-empty chunk lowers");
   ("net_kernel.march", "recv_frame_plain", "recurses only while fewer than 4 header bytes are buffered, adding one or more");
