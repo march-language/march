@@ -364,6 +364,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge` cluster releases:** the "not registered" note no longer lists thousands of stdlib functions on the control-plane path. Without a prior manifest it counts only functions that could have a slot, and it prints at most 20 names plus a count of the rest.
 - **Hot reload:** adding a line above a `restrict` block no longer changes the hot-reload hash of its function, so `forge deploy hot` no longer redeploys a function that only moved.
 - **Tasks (compiled):** `task_cancel_by_id` on a task that has not started yet, or is still running, now completes it as cancelled (`Task.await` answers `Err("cancelled")`); before, the task ran and answered `Ok`. A cancel after the task completed now does nothing, in compiled code and the interpreter (it used to turn a finished `Ok` into `Err`).
 - **JS target:** `to_string` of an atom now compiles and prints like the interpreter (`:ok`, `a(1, "x")`), and `==` on payload atoms compares them by value (`:a(1) == :a(1)` was `false`).
