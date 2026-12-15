@@ -907,10 +907,6 @@ let emit_native_map_inline_loop ctx ~width ~unboxed ~arr_atom ~apply_name ~clo_r
   Llvm_emit_nmap.emit_native_map_inline_loop ~emit_atom ctx ~width ~unboxed
     ~arr_atom ~apply_name ~clo_reg
 
-let emit_native_map2_inline_loop ctx ~width ~unboxed ~arr1_atom ~arr2_atom ~apply_name ~clo_reg =
-  Llvm_emit_nmap.emit_native_map2_inline_loop ~emit_atom ctx ~width ~unboxed
-    ~arr1_atom ~arr2_atom ~apply_name ~clo_reg
-
 let decode_nfold_inline_call = Llvm_emit_nmap.decode_nfold_inline_call
 
 let emit_native_fold_inline_loop ctx ~width ~unboxed ~acc_atom ~arr_atom ~apply_name ~clo_reg =
@@ -2328,7 +2324,7 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
      guard matches any name [Native_map_inline.inline_name_of] can produce;
      anything else falls through to the general EApp arm below. *)
   | Tir.EApp (f, [arr_atom; Tir.AVar apply_v])
-    when (match decode_nmap_inline_call f.Tir.v_name with Some (_, false, _) -> true | _ -> false) ->
+    when (match decode_nmap_inline_call f.Tir.v_name with Some (_, Map, _) -> true | _ -> false) ->
     let (width, _, unboxed) = Option.get (decode_nmap_inline_call f.Tir.v_name) in
     let apply_name = llvm_name (mangle_extern apply_v.Tir.v_name) in
     emit_native_map_inline_loop ctx ~width ~unboxed ~arr_atom ~apply_name ~clo_reg:"null"
@@ -2348,32 +2344,35 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
      one hoisted load of `f` plus a per-element fadd, same vectorization
      story as Phase 2's non-capturing case. *)
   | Tir.EApp (f, [arr_atom; Tir.AVar apply_v; clo_atom])
-    when (match decode_nmap_inline_call f.Tir.v_name with Some (_, false, _) -> true | _ -> false) ->
+    when (match decode_nmap_inline_call f.Tir.v_name with Some (_, Map, _) -> true | _ -> false) ->
     let (width, _, unboxed) = Option.get (decode_nmap_inline_call f.Tir.v_name) in
     let apply_name = llvm_name (mangle_extern apply_v.Tir.v_name) in
     let (clo_ty0, clo_v0) = emit_atom ctx clo_atom in
     let clo_reg = coerce ctx clo_ty0 clo_v0 "ptr" in
     emit_native_map_inline_loop ctx ~width ~unboxed ~arr_atom ~apply_name ~clo_reg
 
-  (* ── Native array map2 inline loop, non-capturing closure ────────────
-     [Native_map_inline]'s two-array counterpart of the non-capturing arm
-     above — same rewrite, same reasoning, just [__native_*_map2_inline]
-     names and two leading array atoms instead of one. See
-     [emit_native_map2_inline_loop]. *)
-  | Tir.EApp (f, [arr1_atom; arr2_atom; Tir.AVar apply_v])
-    when (match decode_nmap_inline_call f.Tir.v_name with Some (_, true, _) -> true | _ -> false) ->
-    let (width, _, unboxed) = Option.get (decode_nmap_inline_call f.Tir.v_name) in
+  (* ── Native array map2 inline loop ────────────────────────────────── *)
+  | Tir.EApp (f, arr1_atom :: arr2_atom :: Tir.AVar apply_v :: rest)
+    when (match decode_nmap_inline_call f.Tir.v_name with
+      | Some (_, (Map2 | Map2_known_length), _) -> true | _ -> false) ->
+    let width, kind, unboxed = Option.get (decode_nmap_inline_call f.Tir.v_name) in
+    let closure, known_length =
+      match kind, rest with
+      | Map2, [] -> None, None
+      | Map2, [closure] -> Some closure, None
+      | Map2_known_length, [length] -> None, Some length
+      | Map2_known_length, [closure; length] -> Some closure, Some length
+      | _ -> failwith ("unexpected arguments to " ^ f.Tir.v_name)
+    in
+    let clo_reg = match closure with
+      | None -> "null"
+      | Some atom ->
+        let ty, value = emit_atom ctx atom in
+        coerce ctx ty value "ptr"
+    in
     let apply_name = llvm_name (mangle_extern apply_v.Tir.v_name) in
-    emit_native_map2_inline_loop ctx ~width ~unboxed ~arr1_atom ~arr2_atom ~apply_name ~clo_reg:"null"
-
-  (* ── Native array map2 inline loop, capturing closure ──────────────── *)
-  | Tir.EApp (f, [arr1_atom; arr2_atom; Tir.AVar apply_v; clo_atom])
-    when (match decode_nmap_inline_call f.Tir.v_name with Some (_, true, _) -> true | _ -> false) ->
-    let (width, _, unboxed) = Option.get (decode_nmap_inline_call f.Tir.v_name) in
-    let apply_name = llvm_name (mangle_extern apply_v.Tir.v_name) in
-    let (clo_ty0, clo_v0) = emit_atom ctx clo_atom in
-    let clo_reg = coerce ctx clo_ty0 clo_v0 "ptr" in
-    emit_native_map2_inline_loop ctx ~width ~unboxed ~arr1_atom ~arr2_atom ~apply_name ~clo_reg
+    Llvm_emit_nmap.emit_native_map2_inline_loop ~emit_atom ctx ~width ~unboxed
+      ~arr1_atom ~arr2_atom ~apply_name ~clo_reg ~known_length
 
   (* ── Native array sum-map inline loop (2026-10-06) ───────────────────
      [Native_map_inline]'s sum-map peephole fuses [sum(map(a, f))] /

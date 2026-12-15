@@ -849,6 +849,52 @@ let rec fuse_sum_map (e : Tir.expr) : Tir.expr =
   | Tir.ESeq (e1, e2) -> Tir.ESeq (fuse_sum_map e1, fuse_sum_map e2)
   | other -> other
 
+(* Match the two length reads and the equality test emitted by Gpu.map2.
+   The true arm can pass the already-checked length to the unboxed loop
+   for those same arrays. Drop a known length at any shadowing binder. *)
+let reuse_f32_map2_length expr =
+  let open Tir in
+  let hide v known =
+    List.filter (fun (left, right, len) ->
+        v.v_name <> left && v.v_name <> right && v.v_name <> len.v_name) known
+  in
+  let rec go known = function
+    | ELet (left_len, (EApp (left_length, [AVar left]) as read_left),
+        ELet (right_len, (EApp (right_length, [AVar right]) as read_right),
+          ELet (test, (EApp (eq, [AVar a; AVar b]) as compare),
+            ECase (AVar cond, [{ br_tag; br_vars = []; br_body } as yes], no))))
+      when left_length.v_name = "native_f32_arr_length"
+        && right_length.v_name = "native_f32_arr_length"
+        && eq.v_name = "==" && a.v_name = left_len.v_name && b.v_name = right_len.v_name
+        && test.v_name = cond.v_name && test.v_ty = TBool
+        && br_tag = Tir_names.synthetic_true_tag
+        && left_len.v_name <> right_len.v_name && left_len.v_name <> test.v_name
+        && not (List.exists (fun v -> v.v_name = left.v_name || v.v_name = right.v_name)
+                  [left_len; right_len; test]) ->
+      let guard_known = List.fold_right hide [left_len; right_len; test] known in
+      let yes = { yes with br_body = go ((left.v_name, right.v_name, left_len) :: guard_known) br_body } in
+      ELet (left_len, read_left,
+        ELet (right_len, read_right,
+          ELet (test, compare, ECase (AVar cond, [yes], Option.map (go guard_known) no))))
+    | ELet (v, rhs, body) ->
+      ELet (v, go known rhs, go (hide v known) body)
+    | ECase (value, branches, default) ->
+      let branch br =
+        { br with br_body = go (List.fold_right hide br.br_vars known) br.br_body }
+      in
+      ECase (value, List.map branch branches, Option.map (go known) default)
+    | ESeq (first, second) -> ESeq (go known first, go known second)
+    | EApp (callee, (AVar left :: AVar right :: _ as args)) as call
+      when callee.v_name = inline_name_of ~unboxed:true "native_f32_arr_map2" ->
+      (match List.find_opt (fun (a, b, _) ->
+           (a = left.v_name && b = right.v_name) || (a = right.v_name && b = left.v_name)) known with
+       | Some (_, _, len) ->
+         EApp ({ callee with v_name = Tir_names.f32_map2_known_length }, args @ [AVar len])
+       | None -> call)
+    | other -> other
+  in
+  go [] expr
+
 (** [~sum_map:false] ([MARCH_NO_NATIVEARR_FUSION=1], via [Contract_pipeline])
     skips the sum-map peephole; the map/map2/fold inline loops are unaffected. *)
 let run ?(sum_map = true) (m : Tir.tir_module) : Tir.tir_module =
@@ -858,5 +904,6 @@ let run ?(sum_map = true) (m : Tir.tir_module) : Tir.tir_module =
       let body = rewrite_expr apply_fns extra_fns fn.Tir.fn_body in
       let body = rewrite_retained_f32_map2 apply_fns extra_fns body in
       let body = if sum_map then fuse_sum_map body else body in
+      let body = reuse_f32_map2_length body in
       { fn with Tir.fn_body = body }) m.Tir.tm_fns in
   { m with Tir.tm_fns = new_fns @ !extra_fns }
