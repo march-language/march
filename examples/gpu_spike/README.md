@@ -167,3 +167,12 @@ The run disassembles both shaders, checks the guarded branch and its absence
 from the exact shader, and exercises both on Metal. It checks the exact grid
 at 1,000,000 elements, a guarded grid at 65, and refusal of an exact shader with
 a 32×1×1 workgroup.
+
+The launch contract covers the active extent with at most 63 extra lanes and
+requires both device limits to hold. The lemmas prove the workgroup count for
+empty input, full groups, and a partial final group. Metal checks SPIR-V word
+counts and reports bounded device limits. Upload checks the cached buffer extent and
+readback checks the completed array against it. March verifies the numeric
+contracts under `cap verified`.
+The native boundary validates shader contents and GPU handles, and March's
+linear types enforce single consumption of buffer and completion handles.

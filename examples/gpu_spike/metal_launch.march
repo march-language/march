@@ -2,50 +2,80 @@ mod MetalLaunch do
 
   cap verified
 
-  type Mode = Guarded | Exact
+  opaque type Launch = GuardedGrid(Int) | ExactGrid(Int)
 
-  opaque type Launch = LaunchRep(Mode, Int)
+  @[measure]
+  pfn workgroup_count(launch : Launch) : Int do
+    match launch do
+    GuardedGrid(n) -> n
+    ExactGrid(n) -> n
+    end
+  end
+
+  @[measure]
+  pfn exact_flag(launch : Launch) : Int do
+    match launch do
+    GuardedGrid(_) -> 0
+    ExactGrid(_) -> 1
+    end
+  end
+
+  doc """Return the number of 64-lane workgroups needed to cover the extent."""
+  fn required_groups(length : { Int | _ >= 0 && _ <= 4294967295 }) : { Int | _ >= 0 && _ * 64 >= length && _ * 64 <= length + 63 } do
+    (length + 63) / 64
+  end
 
   -- A GPU global invocation ID is 64 * workgroup ID + local ID.
-  pfn invocation_index(length : { Int | _ >= 64 && _ <= 4294967295 }, groups : { Int | _ >= 1 && _ * 64 == length }, group : { Int | _ >= 0 && _ < groups }, lane : { Int | _ >= 0 && _ < 64 }) : { Int | _ >= 0 && _ < length && _ <= 4294967295 } do
+  pfn invocation_index(length : { Int | _ >= 64 && _ <= 4294967295 }, groups : { Int | _ >= 1 && _ * 64 == length }, group : { Int | _ >= 0 && _ < groups }, lane : { Int | _ >= 0 && _ < 64 }) : { Int | _ >= 0 && _ < length && _ <= 4294967295 && _ == group * 64 + lane } do
     group * 64 + lane
   end
 
-  pfn exact_grid(max_elements : Int, length : { Int | _ >= 64 && _ <= 4294967295 && _ <= max_elements }, max_groups : Int, groups : { Int | _ >= 1 && _ <= max_groups && _ * 64 == length }) : Launch do
-    let last = invocation_index(length, groups, groups - 1, 63)
-    LaunchRep(Exact, (last + 1) / 64)
+  pfn exact_grid(max_elements : Int, length : { Int | _ >= 64 && _ <= 4294967295 && _ <= max_elements }, max_groups : Int, groups : { Int | _ >= 1 && _ <= max_groups && _ * 64 == length }) : { l : Launch | workgroup_count(l) == groups && exact_flag(l) == 1 } do
+    let _ = invocation_index(length, groups, groups - 1, 63)
+    ExactGrid(groups)
   end
 
-  fn plan(length : Int, max_elements : Int, max_groups : Int) : Result(Launch, String) do
+  doc """Plan the smallest grid covering the requested extent within both device limits."""
+  fn plan(length : Int, max_elements : Int, max_groups : Int) : Result({ l : Launch | length >= 0 && length <= 4294967295 && length <= max_elements && workgroup_count(l) >= 0 && workgroup_count(l) <= max_groups && length <= workgroup_count(l) * 64 && workgroup_count(l) * 64 <= length + 63 && (exact_flag(l) == 1) == (length > 0 && workgroup_count(l) * 64 == length) }, String) do
     if length < 0 || length > 4294967295 || length > max_elements do
       Err("vector exceeds Metal device buffer limits")
     else
       do
-        let groups = (length + 63) / 64
+        let groups = required_groups(length)
         if groups > max_groups do
           Err("vector dispatch exceeds Metal device limits")
         else
           if length >= 64 && groups >= 1 && groups * 64 == length do
             Ok(exact_grid(max_elements, length, max_groups, groups))
           else
-            Ok(LaunchRep(Guarded, groups))
+            Ok(GuardedGrid(groups))
           end
         end
       end
     end
   end
 
-  fn groups(launch : Launch) : Int do
-    match launch do
-    LaunchRep(_, groups) -> groups
-    end
+  fn groups(launch : Launch) : { Int | _ == workgroup_count(launch) } do
+    workgroup_count(launch)
   end
 
-  fn is_exact(launch : Launch) : Bool do
-    match launch do
-    LaunchRep(Exact, _) -> true
-    LaunchRep(Guarded, _) -> false
-    end
+  fn is_exact(launch : Launch) : { Bool | _ == (exact_flag(launch) == 1) } do
+    exact_flag(launch) == 1
+  end
+
+  @[lemma]
+  fn empty_grid() : { Unit | required_groups(0) == 0 } do
+    ()
+  end
+
+  @[lemma]
+  fn full_grid(n : { Int | _ >= 1 && _ * 64 <= 4294967295 }) : { Unit | required_groups(n * 64) == n } do
+    ()
+  end
+
+  @[lemma]
+  fn partial_grid(n : { Int | _ >= 0 }, tail : { Int | _ >= 1 && _ < 64 && n * 64 + _ <= 4294967295 }) : { Unit | required_groups(n * 64 + tail) == n + 1 } do
+    ()
   end
 
 end

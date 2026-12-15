@@ -8,6 +8,7 @@ mod Metal do
   needs IO.Foreign.Blocking
   needs IO.Gpu.Dispatch
   needs IO.Gpu.Readback
+  cap verified
 
   resource RawDevice
 
@@ -35,8 +36,62 @@ mod Metal do
     fn raw_outstanding(device : RawDevice) : Int = "march_gpu_metal_outstanding"
   end
 
+  pfn aligned_words(bytes : { Int | _ >= 20 && _ <= 17179869180 && _ % 4 == 0 }) : { Int | _ >= 5 && _ <= 4294967295 && _ * 4 == bytes } do
+    bytes / 4
+  end
+
+  doc """Validate the SPIR-V byte count and return the number of complete 32-bit words."""
+  fn shader_words(bytes : Int) : Result({ Int | _ >= 5 && _ <= 4294967295 && _ * 4 == bytes }, String) do
+    if bytes < 20 || bytes > 17179869180 do
+      Err("invalid SPIR-V shader")
+    else
+      if bytes % 4 == 0 do
+        Ok(aligned_words(bytes))
+      else
+        Err("invalid SPIR-V shader")
+      end
+    end
+  end
+
+  @[lemma]
+  fn shader_words_aligned(words : { Int | _ >= 5 && _ <= 4294967295 }) : { Unit | shader_words(words * 4) == Ok(words) } do
+    ()
+  end
+
+  type DeviceCount = { Int | _ >= 0 && _ <= 4294967295 }
+
+  pfn checked_device_count(n : Int) : DeviceCount do
+    assert n >= 0 && n <= 4294967295
+    n
+  end
+
+  doc """Report the maximum number of FP32 elements supported by the device."""
+  fn max_elements(device : Device) : DeviceCount do
+    let n =
+      match device do
+      DeviceRep(_, elements, _) -> elements
+      end
+    checked_device_count(n)
+  end
+
+  doc """Report the maximum number of workgroups in a dispatch."""
+  fn max_groups(device : Device) : DeviceCount do
+    let n =
+      match device do
+      DeviceRep(_, _, groups) -> groups
+      end
+    checked_device_count(n)
+  end
+
   fn open_with_exact(shader : String, exact_shader : String) : Result(Device, String) do
     let? _ = Result.map_err(Gpu.check_dispatch(), Authority.describe)
+    let? _ = shader_words(String.byte_size(shader))
+    let? _ =
+      if exact_shader == "" do
+        Ok(0)
+      else
+        shader_words(String.byte_size(exact_shader))
+      end
     match raw_open(shader, exact_shader) do
     Ok(device) -> Ok(DeviceRep(device, raw_max_elements(device), raw_max_groups(device)))
     Err(message) -> Err(message)
@@ -52,7 +107,7 @@ mod Metal do
     DeviceRep(handle, _, _) -> do
       let? _ = Result.map_err(Gpu.check_dispatch(), Authority.describe)
       match raw_upload(handle, values) do
-      Ok(buffer) -> Ok(BufferRep(buffer, NativeArray.length_f32(values)))
+      Ok(buffer) -> Ok(BufferRep(buffer, checked_device_count(Gpu.element_count(values))))
       Err(message) -> Err(message)
       end
     end
@@ -60,10 +115,12 @@ mod Metal do
   end
 
   fn submit(device : Device, left : Buffer, right : Buffer) : Result(Flight, String) do
+    let elements = max_elements(device)
+    let groups = max_groups(device)
     match (device, left, right) do
-    (DeviceRep(handle, max_elements, max_groups), BufferRep(a, n), BufferRep(b, _)) -> do
+    (DeviceRep(handle, _, _), BufferRep(a, n), BufferRep(b, _)) -> do
       let? _ = Result.map_err(Gpu.check_dispatch(), Authority.describe)
-      let? launch = MetalLaunch.plan(n, max_elements, max_groups)
+      let? launch = MetalLaunch.plan(n, elements, groups)
       match raw_submit(
         handle,
         a,
@@ -92,9 +149,18 @@ mod Metal do
 
   fn readback(buffer : Buffer) : Result(NativeF32Arr, String) do
     match buffer do
-    BufferRep(handle, _) -> do
+    BufferRep(handle, n) -> do
       let? _ = Result.map_err(Gpu.check_readback(), Authority.describe)
-      raw_readback(handle)
+      match raw_readback(handle) do
+      Ok(values) -> do
+        if Gpu.same_extent(Gpu.element_count(values), n) do
+          Ok(values)
+        else
+          Err("GPU readback length differs from buffer extent")
+        end
+      end
+      Err(message) -> Err(message)
+      end
     end
     end
   end
@@ -118,10 +184,13 @@ mod Metal do
   end
 
   -- Number of submitted handles whose results have not been claimed or cancelled.
-  fn outstanding(device : Device) : Int do
-    match device do
-    DeviceRep(handle, _, _) -> raw_outstanding(handle)
-    end
+  fn outstanding(device : Device) : { Int | _ >= 0 } do
+    let n =
+      match device do
+      DeviceRep(handle, _, _) -> raw_outstanding(handle)
+      end
+    assert n >= 0
+    n
   end
 
 end

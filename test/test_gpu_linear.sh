@@ -8,24 +8,50 @@ launch=$4
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
-"$march" check "$demo"
 cp "$metal" "$work/metal.march"
 cp "$launch" "$work/metal_launch.march"
 
-if ! "$march" --check --refine-report-sites=all "$launch" > "$work/proofs" 2>&1; then
+if ! "$march" --check --refine-report-sites=all "$demo" > "$work/proofs" 2>&1; then
     tail -n 25 "$work/proofs" >&2
     exit 1
 fi
 if ! awk -F '\t' '
     $2 == "user" && $1 != "proved" { exit 1 }
-    $1 == "proved" && $2 == "user" && $4 == "postcondition" && $5 == "invocation_index" { bounds = 1 }
-    $1 == "proved" && $2 == "user" && $4 == "precondition" && $5 == "exact_grid" { grid++ }
-    END { if (!bounds || grid < 2) exit 1 }
+    $1 == "proved" && $2 == "user" {
+        if ($4 == "postcondition") posts[$5]++
+        if ($4 == "precondition") pres[$5]++
+    }
+    END {
+        if (!posts["invocation_index"] || pres["exact_grid"] < 2 ||
+            !pres["return of plan"] || !posts["groups"] || !posts["is_exact"] ||
+            !posts["empty_grid"] || !posts["full_grid"] || !posts["partial_grid"] ||
+            !pres["return of shader_words"] || !posts["shader_words_aligned"] ||
+            !posts["checked_device_count"] || !posts["max_elements"] ||
+            !posts["max_groups"] || !posts["outstanding"])
+            exit 1
+    }
 ' "$work/proofs"; then
-    printf '%s\n' 'Expected verified index and exact-grid bounds' >&2
+    printf '%s\n' 'Expected verified Metal launch, shader, and device contracts' >&2
     awk -F '\t' '$2 == "user"' "$work/proofs" >&2
     exit 1
 fi
+
+cat > "$work/device_contracts.march" <<'MARCH'
+mod DeviceContracts do
+  import Metal
+  needs IO.Foreign
+  cap verified
+
+  pfn count(n : { Int | _ >= 0 && _ <= 4294967295 }) : Int do
+    n
+  end
+
+  fn limits(device : Metal.Device) : (Int, Int) do
+    (count(Metal.max_elements(device)), count(Metal.max_groups(device)))
+  end
+end
+MARCH
+"$march" check "$work/device_contracts.march"
 
 cat > "$work/launch_cases.march" <<'MARCH'
 mod LaunchCases do
