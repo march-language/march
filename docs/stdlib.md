@@ -84,6 +84,7 @@ Find your task in the left column; the middle column names the module that does 
 | Run work concurrently | `Task`, `actor`, `Flow` | [Concurrency](/docs/cookbook/concurrency/) |
 | Transform a big collection in parallel | `List.pmap` / `pmap_n` | none |
 | Process a large numeric array fast | `NativeArray`, `Simd` | [Numeric Data](/docs/cookbook/numeric-data/) |
+| Run a packed FP32 operation on the CPU or try a GPU kernel | `Gpu`, `march gpu` | [GPU Compute]({{ site.baseurl }}/docs/gpu/) |
 
 ---
 
@@ -420,7 +421,8 @@ Enum.max_by(items, fn x -> x.score)   -- Option(a)
 IO.puts("Hello, World!")         -- print with newline
 IO.write("no newline")           -- print without newline
 IO.warn("warning message")       -- print to stderr
-IO.read_line()                   -- read a line from stdin -> String
+IO.read_line()                   -- read a line from stdin -> String ("" at EOF)
+IO.read_line_opt()               -- Some(line), or None at end of input
 IO.gets("> ")                    -- print prompt, read line
 IO.inspect(any_value)            -- pretty-prints and returns any_value unchanged (for piping)
 ```

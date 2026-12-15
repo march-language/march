@@ -171,6 +171,9 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_io_read_line()" };
   { march_name = "read_line"; c_name = Some "march_io_read_line"; ret_ty = Some Tir.TString;
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_io_read_line()" };
+  { march_name = "io_read_line_opt"; c_name = Some "march_io_read_line_opt";
+    ret_ty = Some (Tir.TCon ("Option", [Tir.TString]));
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_io_read_line_opt()" };
   { march_name = "io_read_byte"; c_name = Some "march_io_read_byte"; ret_ty = Some Tir.TInt;
     in_is_builtin = true; declare_sig = Some "declare i64  @march_io_read_byte()" };
   { march_name = "read_byte"; c_name = Some "march_io_read_byte"; ret_ty = Some Tir.TInt;
@@ -1685,6 +1688,7 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PDeclare "march_print_int";
   PDeclare "march_print_float";
   PDeclare "march_io_read_line";
+  PDeclare "march_io_read_line_opt";
   PDeclare "march_io_read_byte";
   PDeclare "march_string_lit";
   PDeclare "march_string_lit_static";

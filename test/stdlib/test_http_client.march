@@ -1,10 +1,15 @@
 -- test/stdlib/test_http_client.march
 -- Tests for the HttpClient stdlib module.
 -- Covers client construction, step registration, pipeline config,
--- and built-in step helpers (no actual network calls).
+-- and built-in step helpers. The retry-backoff test connects to a refused
+-- local port; nothing else touches the network.
 -- Run with: dune exec march -- test test/stdlib/test_http_client.march
 
 mod TestHttpClient do
+
+  needs IO.NetConnect
+  needs IO.NetListen
+  needs IO.Clock
 
 -- Local mirror of HttpClient.ErrorRecovery (private type).
 ptype ErrorRecovery = Recover(a) | Fail(b)
@@ -74,6 +79,28 @@ describe "HttpClient pipeline config" do
   test "with_retry does not add steps" do
     let client = HttpClient.new_client() |> HttpClient.with_retry(3, 1000)
     assert (is_nil(HttpClient.list_steps(client)))
+  end
+
+  test "with_retry waits backoff_ms before each retry" do
+    -- a port that was just closed refuses at once
+    let port = match Authority.must(Socket.listen(0)) do
+      Err(e) -> panic("listen: " ++ Socket.error_message(e))
+      Ok(l) ->
+        let p = match Socket.local_port(l) do
+          Ok(p) -> p
+          Err(e) -> panic("local_port: " ++ Socket.error_message(e))
+        end
+        let _ = Socket.close_listener(l)
+        p
+    end
+    let url = "http://127.0.0.1:" ++ int_to_string(port) ++ "/"
+    let client = HttpClient.new_client() |> HttpClient.with_retry(2, 150)
+    let t0 = Authority.must(System.now_ms())
+    let r = HttpClient.get(client, url)
+    let waited = Authority.must(System.now_ms()) - t0
+    assert (Result.is_err(r))
+    -- 2 retries x 150 ms
+    assert (waited >= 300)
   end
 end
 

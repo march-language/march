@@ -54,3 +54,12 @@ Actual (interpreted / compiled): interpreted and compiled agree: keeping `k <= 3
 Source: `tree_filter` in `stdlib/ordered_map.march`. One fix direction: join the filtered subtrees with a height-aware join, or rebuild from the filtered sorted list.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Fixed (2026-12-15)
+
+New private `tree_join(l, k, v, r)` walks down the taller side's inner spine until the heights
+are within 1, joins there and rebalances on the way up; `tree_concat(l, r)` joins through the
+minimum of `r`. `tree_filter` uses them in place of `balance(make_node(...))`. `f` is still
+called on the left subtree, then the right, then the node. The repro now reports a worst
+imbalance of 1 for every filter, interpreted and compiled. New test "filter keeps the tree
+balanced" in `test/stdlib/test_ordered_map.march` walks the tree; it fails on the old code.
