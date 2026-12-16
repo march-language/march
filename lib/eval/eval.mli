@@ -351,6 +351,11 @@ val lookup : string -> env -> value
 val apply : value -> value list -> value
 val eval_expr : env -> March_ast.Ast.expr -> value
 val reset_scheduler_state : unit -> unit
+
+(** The interpreter's memo of literal `restrict` layers: its size, and the
+    size at which it is emptied (a test lowers it). *)
+val restrict_layers_count : unit -> int
+val restrict_layers_cap : int ref
 val run_scheduler : unit -> unit
 val task_builtins : env
 val eval_with_reduction_tracking : value -> value * int
@@ -401,6 +406,7 @@ val run_doctests :
   ?verbose:bool ->
   ?quiet:bool ->
   ?filter:string ->
+  ?keep_file:(string -> bool) ->
   parse_expr:(string -> March_ast.Ast.expr) ->
   March_ast.Ast.module_ -> int * int * (string * string) list
 

@@ -35,12 +35,6 @@ let fx ?(lib = []) ?repl ?(skip = []) ?(warn_only = false) name expect src =
    entry point (no grant to hold it to). *)
 let no_entry = [ ("march_check", "march check has no entry point, so no grant") ]
 
-(* Pre-existing bugs of `march check`'s synthetic wrapping, filed
-   2026-11-10, not this phase's. *)
-
-let mc_inner_unresolved =
-  [ ("march_check", "march check: `Unknown module Inner` on a twice-nested call: specs/todos/2026-11-10-march-check-nested-module-resolution.md") ]
-
 (* ── Fixtures: one reject and its accept twin per check ─────────────────── *)
 
 let ceiling_stdlib needs =
@@ -368,10 +362,8 @@ let fixtures =
       ~repl:(ceiling_stdlib_repl "IO.Console");
     fx "ceiling_stdlib_ok" [] (ceiling_stdlib "IO.Console, IO.FileRead")
       ~repl:(ceiling_stdlib_repl "IO.Console, IO.FileRead");
-    fx "ceiling_value" [ "cap_ceiling" ] (ceiling_value "IO.Console")
-      ~skip:mc_inner_unresolved;
-    fx "ceiling_value_ok" [] (ceiling_value "IO.Console, IO.FileRead")
-      ~skip:mc_inner_unresolved;
+    fx "ceiling_value" [ "cap_ceiling" ] (ceiling_value "IO.Console");
+    fx "ceiling_value_ok" [] (ceiling_value "IO.Console, IO.FileRead");
     fx "reserved_name" [ "cap_reserved_name" ] (reserved_name "__march.node_queue_sinks")
       ~repl:(reserved_name_repl "__march.node_queue_sinks");
     fx "reserved_name_ok" [] (reserved_name "sinks") ~repl:(reserved_name_repl "sinks");

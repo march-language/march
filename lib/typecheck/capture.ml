@@ -656,9 +656,9 @@ let lit_string (e : Ast.expr) : (string * bool) option =
   | _ -> None
 
 (* The scoped element a call's literal target gives, if any: (kind, scope). *)
-let literal_scope (name : string) (args : Ast.expr list) : S.scope option =
+let literal_scope (env : Typecheck_env.env) (name : string) (args : Ast.expr list) : S.scope option =
   let arg i = Option.bind (List.nth_opt args i) lit_string in
-  match List.assoc_opt name Scoped_literal_check.url_entry_points with
+  match Scoped_literal_check.url_arg env name with
   | Some i -> (
     match arg i with
     | Some (url, prefix) -> (
@@ -1891,7 +1891,7 @@ and scoped_label (s : st) (c : ctx) (args : Ast.expr list) (k : int) : string =
 and call_named (s : st) (c : ctx) (n : Ast.name) (key : string) (args : Ast.expr list) (ats : T.t list)
     (sp : Ast.span) : T.t =
   let why = { why = Printf.sprintf "calls `%s`" n.Ast.txt; rspan = sp } in
-  let lit = literal_scope n.Ast.txt args in
+  let lit = literal_scope s.env n.Ast.txt args in
   let nargs = List.length ats in
   let result_ty = ty_at s sp in
   let join = if plain_at s sp then T.Plain else of_span s sp in
@@ -2098,7 +2098,7 @@ and call_builtin (s : st) (c : ctx) (n : Ast.name) (args : Ast.expr list) (ats :
   (match List.assoc_opt n.Ast.txt Typecheck_builtins.builtin_cap_table with
    | Some kind ->
      let own = S.of_scopes [ { S.kind; arg = None } ] in
-     add_const s.store ~why c.own (scope_own own (literal_scope n.Ast.txt args))
+     add_const s.store ~why c.own (scope_own own (literal_scope s.env n.Ast.txt args))
    | None -> ());
   if List.mem n.Ast.txt dispatching_builtins then
     add_unknown s.store c.valv ~cause:"a builtin that runs callbacks registered elsewhere" sp;

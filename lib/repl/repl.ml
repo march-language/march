@@ -405,7 +405,7 @@ let wrap_let_as_module (b : March_ast.Ast.binding) =
 
 (* The REPL's request: every capability kind (ocap phase 7 added the two
    outside IO, Actor.Introspect and Actor.Debug). *)
-let repl_request = "IO, Actor.Introspect, Actor.Debug"
+let repl_request = March_ast.Cap_request.repl_request
 
 (** The REPL's launch (ocap phase 4, design §21): the full authority of the
     person at the terminal, the request ["IO, Actor.Introspect, Actor.Debug"]
@@ -707,6 +707,12 @@ let interp_requested () =
      | "" | "0" | "false" | "no" -> false
      | _ -> true)
 
+(** Asked before `:load FILE` / `:reload` loads a file: [Error text] refuses
+    the load and [text] is shown.  The driver installs the dependency-grant
+    check `march repl FILE` runs on its entry (bin/main.ml); the default
+    accepts everything. *)
+let load_check : (string -> (unit, string) result) ref = ref (fun _ -> Ok ())
+
 let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx=(None : March_jit.Repl_jit.t option)) ?(preload_file=None) () =
   let use_jit = jit_ctx <> None && not (interp_requested ()) in
   let jit_ctx = if use_jit then jit_ctx else None in
@@ -807,7 +813,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
              module-qualified names (Counter.create etc.) in later fragments.
              Uses input_tc (the env before the DMod) to avoid double-definition. *)
           (match jit_ctx, decl with
-           | Some jit, March_ast.Ast.DMod _ ->
+           | Some jit, (March_ast.Ast.DMod _ | March_ast.Ast.DInterface _ | March_ast.Ast.DImpl _) ->
              (try March_jit.Repl_jit.register_module_decl jit ~tc_env:input_tc decl
               with exn ->
                 Printf.eprintf "jit: module registration: %s\n%!" (Printexc.to_string exn))
@@ -857,6 +863,9 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
 
   (* :load — wraps in a DMod so names are qualified (e.g. DbTest.main). *)
   let do_load_file path =
+    match !load_check path with
+    | Error msg -> Printf.eprintf "%s\n%!" msg
+    | Ok () ->
     match parse_file path with
     | None -> ()
     | Some (desugared, extra_decls) ->
@@ -1726,7 +1735,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
           tc_env := register_module_impls
               { new_tc with errors = March_errors.Errors.create () } [ decl ];
           (match jit_ctx, decl with
-           | Some jit, March_ast.Ast.DMod _ ->
+           | Some jit, (March_ast.Ast.DMod _ | March_ast.Ast.DInterface _ | March_ast.Ast.DImpl _) ->
              (try March_jit.Repl_jit.register_module_decl jit ~tc_env:input_tc decl
               with _ -> ())
            | _, March_ast.Ast.DFn _ when not !actors_declared ->
@@ -1766,6 +1775,10 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
 
   (* :load — wraps in DMod so names are qualified (e.g. DbTest.main). *)
   let do_load_file path =
+    match !load_check path with
+    | Error msg ->
+      List.iter (fun l -> add_line Notty.A.(fg red) l) (String.split_on_char '\n' msg)
+    | Ok () ->
     match tui_parse_file path with
     | None -> ()
     | Some (desugared, extra_decls) ->

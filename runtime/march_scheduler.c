@@ -289,7 +289,6 @@ static march_scheduler  g_scheds[MARCH_MAX_SCHEDULERS + 1];
  * daemon runs; dispatch then falls back to the scheduler's own now_ms. */
 static _Atomic int64_t g_coarse_ms __attribute__((aligned(64)));
 static int              g_num_scheds = 0;
-static _Atomic int64_t  g_next_pid   = 0;
 static _Atomic int      g_all_done       = 0;
 static _Atomic int64_t  g_live_procs     = 0;
 static _Atomic int      g_sched_shutdown = 0;
@@ -701,29 +700,50 @@ static inline int proc_is_pinned(const march_proc *p) {
     return p->pinned && g_num_scheds > 1;
 }
 
-/* Cross-file stat counters (indices 3-5 bumped from march_runtime.c /
- * later scheduler features). Exposed raw so new counters don't need new
- * symbols. See MARCH_STAT_* in march_scheduler.h. */
-_Atomic int64_t march_stat_counters[16];
+/* Cross-file stat counters (march_stat_bump, MARCH_STAT_* in
+ * march_scheduler.h): one block per thread, summed by the reader.  More
+ * threads than blocks share some, so the bump is still an atomic add, just
+ * one that rarely leaves the core. */
+#define STAT_SHARDS 64
+static struct {
+    _Atomic int64_t v[16];
+} __attribute__((aligned(128))) g_stat[STAT_SHARDS];
+static _Atomic int       g_stat_next_shard = 0;
+static _Thread_local int tl_stat_shard = 0;   /* 1-based; 0 = not chosen yet */
+
+/* noinline: touches TLS, and callers may switch threads around it. */
+__attribute__((noinline))
+void march_stat_bump(int which) {
+    int i = tl_stat_shard;
+    if (i == 0) {
+        i = 1 + (int)((unsigned)atomic_fetch_add_explicit(
+                          &g_stat_next_shard, 1, memory_order_relaxed) % STAT_SHARDS);
+        tl_stat_shard = i;
+    }
+    atomic_fetch_add_explicit(&g_stat[i - 1].v[which], 1, memory_order_relaxed);
+}
+
+static int64_t stat_sum(int which) {
+    int64_t n = 0;
+    for (int i = 0; i < STAT_SHARDS; i++)
+        n += atomic_load_explicit(&g_stat[i].v[which], memory_order_relaxed);
+    return n;
+}
+
+static int64_t hosts_live_credit(void);
 
 int64_t march_sched_stat(int64_t which) {
     switch (which) {
-    case 0: return atomic_load_explicit(&g_live_procs, memory_order_relaxed);
-    case 1: return atomic_load_explicit(&g_next_pid,   memory_order_relaxed);
+    case 0: return atomic_load_explicit(&g_live_procs, memory_order_relaxed)
+                 - hosts_live_credit();
+    case 1: return stat_sum(MARCH_STAT_PROCS_SPAWNED);
     case 2: return atomic_load_explicit(&g_runq_len,   memory_order_relaxed);
     case 3: case 4: case 5: case 7: case 8: case 10:
-        return atomic_load_explicit(&march_stat_counters[which],
-                                    memory_order_relaxed);
+        return stat_sum(which);
     case 9:
-        return atomic_load_explicit(&march_stat_counters[MARCH_STAT_PROCS_RETIRED],
-                                    memory_order_relaxed)
-             - atomic_load_explicit(&march_stat_counters[MARCH_STAT_PROCS_FREED],
-                                    memory_order_relaxed);
+        return stat_sum(MARCH_STAT_PROCS_RETIRED) - stat_sum(MARCH_STAT_PROCS_FREED);
     case 11:
-        return atomic_load_explicit(&march_stat_counters[MARCH_STAT_METAS_RETIRED],
-                                    memory_order_relaxed)
-             - atomic_load_explicit(&march_stat_counters[MARCH_STAT_METAS_FREED],
-                                    memory_order_relaxed);
+        return stat_sum(MARCH_STAT_METAS_RETIRED) - stat_sum(MARCH_STAT_METAS_FREED);
     case 6: {
         pthread_mutex_lock(&g_timer_mu);
         int64_t n = g_timer_len;
@@ -801,6 +821,16 @@ int64_t march_sched_thread_stat(int sched_id, int which) {
 static _Thread_local march_scheduler *tl_sched = NULL;
 
 /* ── Loop hosts (see march_sched_host_new in march_scheduler.h) ──────── */
+/* Where the next pids come from: the unused tail of one pid registry chunk
+ * (see "Process registry" below). */
+typedef struct {
+    struct march_reg_chunk *chunk;   /* NULL: take a new one */
+    int                     used;    /* slots handed out */
+} reg_source;
+
+uint32_t march_epoch_current(void);          /* march_dispatch.c (weak fallbacks below) */
+void     march_epoch_unpin(uint32_t e);
+
 struct march_sched_host {
     /* tl_sched while one of this host's procs runs; its sched_ctx is where
      * they switch back to.  Its deque is never used. */
@@ -824,6 +854,23 @@ struct march_sched_host {
      * a hosted spawn's cost on macOS (mprotect, madvise, and getcontext's
      * sigaltstack/getrlimit/sigprocmask calls).  Not under ASAN, which
      * never recycles stacks either (see sched_spawn_common). */
+    /* ── Host credit ──
+     * A host spawns and reaps a proc per unit of work, on one thread.  Each
+     * spawn counts the proc in g_live_procs and g_live_nondaemon and pins the
+     * code epoch, and each reap undoes all three: shared words that every
+     * host in the process wrote on every HTTP request.  So a reap on the host
+     * KEEPS them, up to a limit, and the next spawn takes them over.
+     *
+     * The shared counts can only read high by this, never low, which is the
+     * safe direction for both uses: shutdown waits for zero, and
+     * march_sched_host_close gives the rest back; an epoch is retired at
+     * zero pins, and march_epoch_advance calls march_sched_hosts_drop_pins
+     * so no host holds on to an old one. */
+#define HOST_CREDIT_MAX       64
+    _Atomic int64_t   live_credit;  /* owner writes; march_sched_stat reads */
+    _Atomic uint64_t  pin_credit;   /* epoch << 32 | pins; see host_pin_put */
+    march_sched_host *next_host;    /* g_hosts */
+    reg_source        reg;          /* this host's pids (registry_add) */
 #define HOST_CACHE_MAX        32
 #define HOST_CACHE_COMMIT_MAX (64 * 1024)  /* grown deeper: give it back */
     int               ncache;
@@ -833,6 +880,84 @@ struct march_sched_host {
         march_ctx  *ctx;
     } cache[HOST_CACHE_MAX];
 };
+
+static _Atomic(march_sched_host *) g_hosts = NULL;   /* push-only: never freed */
+
+static int64_t hosts_live_credit(void) {
+    int64_t n = 0;
+    for (march_sched_host *h = atomic_load_explicit(&g_hosts, memory_order_acquire);
+         h; h = h->next_host)
+        n += atomic_load_explicit(&h->live_credit, memory_order_relaxed);
+    return n;
+}
+
+/* Count a new proc of [h], or of no host, as live (hosted ones are never
+ * daemons). */
+static void live_add(march_sched_host *h, int is_daemon) {
+    int64_t k = h ? atomic_load_explicit(&h->live_credit, memory_order_relaxed) : 0;
+    if (k > 0) {
+        atomic_store_explicit(&h->live_credit, k - 1, memory_order_relaxed);
+        return;
+    }
+    atomic_fetch_add_explicit(&g_live_procs, 1, memory_order_relaxed);
+    if (!is_daemon)
+        atomic_fetch_add_explicit(&g_live_nondaemon, 1, memory_order_relaxed);
+}
+
+/* Undo live_add at the reap; [h] is the host reaping it on its own thread. */
+static void live_sub(march_sched_host *h, int is_daemon) {
+    int64_t k = h ? atomic_load_explicit(&h->live_credit, memory_order_relaxed) : 0;
+    if (h && !h->closed && k < HOST_CREDIT_MAX) {
+        atomic_store_explicit(&h->live_credit, k + 1, memory_order_relaxed);
+        return;
+    }
+    atomic_fetch_sub_explicit(&g_live_procs, 1, memory_order_release);
+    if (!is_daemon)
+        atomic_fetch_sub_explicit(&g_live_nondaemon, 1, memory_order_release);
+}
+
+/* Return every pin [h] is keeping.  Any thread. */
+static void host_pins_drop(march_sched_host *h) {
+    uint64_t w = atomic_exchange_explicit(&h->pin_credit, 0, memory_order_seq_cst);
+    for (uint32_t n = (uint32_t)w; n > 0; n--) march_epoch_unpin((uint32_t)(w >> 32));
+}
+
+void march_sched_hosts_drop_pins(void) {
+    atomic_thread_fence(memory_order_seq_cst);   /* pairs with host_pin_put */
+    for (march_sched_host *h = atomic_load_explicit(&g_hosts, memory_order_acquire);
+         h; h = h->next_host)
+        host_pins_drop(h);
+}
+
+/* A pin on the current epoch that [h] was keeping, or 0.  Host's thread. */
+static uint32_t host_pin_take(march_sched_host *h) {
+    uint64_t w = atomic_load_explicit(&h->pin_credit, memory_order_acquire);
+    while ((uint32_t)w > 0 && (uint32_t)(w >> 32) == march_epoch_current())
+        if (atomic_compare_exchange_weak_explicit(&h->pin_credit, &w, w - 1,
+                memory_order_seq_cst, memory_order_acquire))
+            return (uint32_t)(w >> 32);
+    return 0;
+}
+
+/* Keep a dead proc's pin on [e] for the next spawn; 0 if the caller must
+ * unpin it.  Only the current epoch is kept.  An advance may land between
+ * that check and the store: we store the credit, then read the epoch again;
+ * march_epoch_advance stores the epoch, then takes every host's credit.  One
+ * of the two sees the other, so an old pin is never left behind. */
+static int host_pin_put(march_sched_host *h, uint32_t e) {
+    if (h->closed || e != march_epoch_current()) return 0;
+    uint64_t w = atomic_load_explicit(&h->pin_credit, memory_order_relaxed);
+    do {
+        if ((uint32_t)w >= HOST_CREDIT_MAX
+                || ((uint32_t)w > 0 && (uint32_t)(w >> 32) != e))
+            return 0;
+    } while (!atomic_compare_exchange_weak_explicit(&h->pin_credit, &w,
+                 ((uint64_t)e << 32) | ((uint32_t)w + 1),
+                 memory_order_seq_cst, memory_order_relaxed));
+    atomic_thread_fence(memory_order_seq_cst);
+    if (march_epoch_current() != e) host_pins_drop(h);
+    return 1;
+}
 
 /* Put [p] on its host's run queue.  The only enqueue a hosted proc ever
  * gets: it is never in a deque, the global runq or the pin queue, so it is
@@ -958,16 +1083,21 @@ static size_t sched_page_size(void) {
 
 /* ── Process registry (for march_sched_find) ──────────────────────────── */
 
-/* pid -> proc, for every proc not yet reaped.  Pids come from g_next_pid and
- * are never reused, so the key space grows with every spawn while the live
+/* pid -> proc, for every proc not yet reaped.  Pids come from a reg_source
+ * (below) and are never reused, so the key space grows with every spawn while the live
  * set stays small (a server spawns a task per pooled query).
  *
  * Two levels: a directory of chunk pointers, and chunks of MARCH_REG_CHUNK
- * slots allocated on the first registration in their pid range.  A chunk is
- * retired once it is empty AND every pid in it has been handed out (so no
- * later spawn lands there; a late registration into a retired chunk's range
- * just allocates a new one).  Memory is O(live chunks) plus a directory of
- * one pointer per MARCH_REG_CHUNK pids ever spawned.
+ * slots.  A chunk is owned by the reg_source handing out its pids; it is
+ * retired once that source has handed out the last one AND every proc in it
+ * is gone, which is when its [live] count reaches zero.  Memory is O(live
+ * chunks) plus a directory of one pointer per chunk ever handed out.
+ *
+ * There is one source for ordinary spawns, under g_registry_mu, and one per
+ * loop host, used by the host's thread alone.  A host spawns a proc per HTTP
+ * batch, so with one shared source every request on every core took the mutex
+ * to register and again to unregister; with its own chunk a host takes it
+ * once per MARCH_REG_CHUNK procs.
  *
  * Until 2026-12-07 this was one flat slots[pid] array that doubled with the
  * highest pid and leaked every superseded array: about 16 bytes of RSS per
@@ -984,10 +1114,11 @@ static size_t sched_page_size(void) {
  * enter one; it runs only on MARCH_DEBUG's way to _exit, the same accepted
  * cost as reading procs there.
  *
- * Writers (registry_add/remove, and the re-init) hold g_registry_mu, and so
- * do the locked walkers (march_sched_wait_idle, wake_idle_daemons,
- * march_sched_stop_epoch): a chunk is unlinked under the mutex, so a locked
- * walker never sees one that is being retired. */
+ * g_registry_mu guards the directory (growing it, linking and unlinking a
+ * chunk) and the shared source.  Slots are written without it.  The walkers
+ * (march_sched_wait_idle, wake_idle_daemons, march_sched_stop_epoch) hold it
+ * so no chunk is unlinked under them, AND stay inside a reclaim critical
+ * section, which is what keeps a proc they have loaded from being freed. */
 #define MARCH_REG_SHIFT   9
 #define MARCH_REG_CHUNK   ((int64_t)1 << MARCH_REG_SHIFT)   /* 512 pids, 4 KB */
 #define MARCH_REG_MASK    (MARCH_REG_CHUNK - 1)
@@ -995,10 +1126,11 @@ static size_t sched_page_size(void) {
  * initial capacity. */
 #define MARCH_REG_INITIAL_CHUNKS 128
 
-typedef struct {
-    int64_t      live;   /* registered procs in this chunk; under g_registry_mu */
+typedef struct march_reg_chunk {
+    int64_t          index;  /* this chunk's place in the directory */
+    _Atomic int64_t  live;   /* registered procs, +1 while a source uses it */
     /* Atomic: march_sched_find reads a slot with no lock while the reaper
-     * NULLs it under g_registry_mu (ThreadSanitizer found the plain-load race
+     * NULLs it (ThreadSanitizer found the plain-load race
      * on the kill-then-respawn fixture).  Publication is release (add) /
      * acquire (find); NULLing is release, and is sequenced before the reap's
      * march_reclaim_retire, which is what makes a NULL-or-live result safe
@@ -1012,14 +1144,12 @@ typedef struct {
 } march_registry;
 
 static _Atomic(march_registry *) g_registry = NULL;
-static int64_t     g_proc_count = 0;   /* under g_registry_mu */
+static int64_t     g_reg_next_chunk = 0;   /* under g_registry_mu */
 
-/* Guards registry growth/slot-writes against the walk-vs-free race:
- * sched_loop removes a DEAD proc from the registry (under this mutex)
- * strictly BEFORE freeing it, so a LOCKED walker either sees the slot
- * populated with a not-yet-freed proc or sees NULL — never a dangling
- * pointer.  See the discipline note above for the unlocked readers. */
+/* Guards the directory and the shared source; see the discipline note above. */
 static pthread_mutex_t g_registry_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static reg_source g_reg_source;   /* ordinary spawns; under g_registry_mu */
 
 static march_registry *registry_alloc(int64_t nchunks) {
     march_registry *r = (march_registry *)calloc(
@@ -1040,11 +1170,14 @@ static inline march_reg_chunk *registry_chunk(march_registry *r, int64_t pid,
     return atomic_load_explicit(&r->chunks[ci], mo);
 }
 
-static void registry_add(march_proc *p) {
+/* Link a fresh chunk into the directory for [src].  Under g_registry_mu;
+ * returns a superseded directory for the caller to retire after unlocking (a
+ * retire may poll, and a poll runs free functions that must not run under our
+ * lock). */
+static march_registry *reg_source_refill(reg_source *src) {
     march_registry *old_dir = NULL;
-    pthread_mutex_lock(&g_registry_mu);
     march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
-    int64_t ci = p->pid >> MARCH_REG_SHIFT;
+    int64_t ci = g_reg_next_chunk++;
     if (!r || ci >= r->nchunks) {
         int64_t old_n = r ? r->nchunks : 0;
         int64_t new_n = old_n * 2;
@@ -1056,49 +1189,64 @@ static void registry_add(march_proc *p) {
                 atomic_load_explicit(&r->chunks[i], memory_order_relaxed),
                 memory_order_relaxed);
         atomic_store_explicit(&g_registry, nr, memory_order_release);
-        old_dir = r;   /* an unlocked reader may still hold it: retire below */
+        old_dir = r;   /* an unlocked reader may still hold it: retire it */
         r = nr;
     }
+    /* Non-NULL only after a re-init, which empties chunks in place. */
     march_reg_chunk *c = atomic_load_explicit(&r->chunks[ci], memory_order_relaxed);
-    if (!c) {
+    int fresh = c == NULL;
+    if (fresh) {
         c = (march_reg_chunk *)calloc(1, sizeof *c);
         if (!c) {
             fputs("march_sched: out of memory (registry chunk)\n", stderr);
             march_abort(__func__);
         }
-        atomic_store_explicit(&r->chunks[ci], c, memory_order_release);
+        c->index = ci;
     }
-    atomic_store_explicit(&c->slots[p->pid & MARCH_REG_MASK], p, memory_order_release);
-    c->live++;
-    g_proc_count++;
+    atomic_store_explicit(&c->live, 1, memory_order_relaxed);   /* the source's */
+    if (fresh) atomic_store_explicit(&r->chunks[ci], c, memory_order_release);
+    src->chunk = c;
+    src->used  = 0;
+    return old_dir;
+}
+
+/* Drop one count of [c]; the last one unlinks and retires it. */
+static void reg_chunk_put(march_reg_chunk *c) {
+    if (atomic_fetch_sub_explicit(&c->live, 1, memory_order_acq_rel) != 1) return;
+    pthread_mutex_lock(&g_registry_mu);
+    march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
+    atomic_store_explicit(&r->chunks[c->index], NULL, memory_order_release);
     pthread_mutex_unlock(&g_registry_mu);
-    /* Outside the mutex: a retire may poll, and a poll runs free functions
-     * (proc_free) that must not run under our lock. */
+    march_reclaim_retire(c, free);
+}
+
+/* Give [p] the next pid of [own] (a host's source, used by this thread only),
+ * or of the shared source when [own] is NULL, and publish it. */
+static void registry_add(march_proc *p, reg_source *own) {
+    reg_source     *src     = own ? own : &g_reg_source;
+    march_registry *old_dir = NULL;
+    if (!own || !src->chunk) {
+        pthread_mutex_lock(&g_registry_mu);
+        if (!src->chunk) old_dir = reg_source_refill(src);
+        if (own) pthread_mutex_unlock(&g_registry_mu);
+    }
+    march_reg_chunk *c = src->chunk;
+    int i = src->used++;
+    p->pid       = (c->index << MARCH_REG_SHIFT) + i;
+    p->reg_chunk = c;
+    /* The last slot: the proc takes over the source's count. */
+    if (src->used == MARCH_REG_CHUNK) src->chunk = NULL;
+    else atomic_fetch_add_explicit(&c->live, 1, memory_order_relaxed);
+    atomic_store_explicit(&c->slots[i], p, memory_order_release);
+    if (!own) pthread_mutex_unlock(&g_registry_mu);
     if (old_dir) march_reclaim_retire(old_dir, free);
 }
 
 static void registry_remove(march_proc *p) {
-    march_reg_chunk *dead = NULL;
-    pthread_mutex_lock(&g_registry_mu);
-    march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
-    march_reg_chunk *c = registry_chunk(r, p->pid, memory_order_relaxed);
-    if (c) {
-        atomic_store_explicit(&c->slots[p->pid & MARCH_REG_MASK], NULL,
-                              memory_order_release);
-        /* Retire the chunk once it is empty and its whole pid range has been
-         * handed out.  The second test keeps the newest chunk, where serial
-         * spawn-and-exit (a task per request) would otherwise free and
-         * reallocate it on every proc. */
-        int64_t ci = p->pid >> MARCH_REG_SHIFT;
-        int64_t next = atomic_load_explicit(&g_next_pid, memory_order_relaxed);
-        if (--c->live == 0 && (ci + 1) * MARCH_REG_CHUNK <= next) {
-            atomic_store_explicit(&r->chunks[ci], NULL, memory_order_release);
-            dead = c;
-        }
-    }
-    g_proc_count--;
-    pthread_mutex_unlock(&g_registry_mu);
-    if (dead) march_reclaim_retire(dead, free);
+    march_reg_chunk *c = (march_reg_chunk *)p->reg_chunk;
+    atomic_store_explicit(&c->slots[p->pid & MARCH_REG_MASK], NULL,
+                          memory_order_release);
+    reg_chunk_put(c);
 }
 
 /* ── Stack allocation helpers (Phase 4: lazy virtual-memory growth) ───── */
@@ -1602,8 +1750,7 @@ fatal:
          * mid-read: accepted for a MARCH_DEBUG-only diagnostic printed on
          * the way to _exit. */
         march_registry *reg = atomic_load_explicit(&g_registry, memory_order_acquire);
-        int64_t hi_pid = atomic_load_explicit(&g_next_pid, memory_order_acquire);
-        for (int64_t i = 0; reg && i < hi_pid; i++) {
+        for (int64_t i = 0; reg && i < reg->nchunks * MARCH_REG_CHUNK; i++) {
             march_reg_chunk *rc = registry_chunk(reg, i, memory_order_acquire);
             if (!rc) { i |= MARCH_REG_MASK; continue; }   /* skip the whole chunk */
             march_proc *q = atomic_load_explicit(&rc->slots[i & MARCH_REG_MASK],
@@ -1924,6 +2071,20 @@ static _Atomic uint64_t g_sched_activity = 0;
 
 static inline void sched_note_activity(void) {
     atomic_fetch_add_explicit(&g_sched_activity, 1, memory_order_seq_cst);
+}
+
+/* Green threads inside march_sched_wait_idle: the counter's only readers. */
+static _Atomic int g_idle_scanners = 0;
+
+/* A hosted proc was just registered.  As sched_note_activity, but free of
+ * shared writes while nobody scans (a host spawns a proc per HTTP batch).
+ * The fences pair with march_sched_wait_idle's: it counts itself, then reads
+ * the slots; we filled a slot, then read the count.  Either we see it and
+ * bump, or its scan sees our proc. */
+static inline void sched_note_hosted_spawn(void) {
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&g_idle_scanners, memory_order_relaxed) != 0)
+        sched_note_activity();
 }
 
 static void mbox_push_node(march_proc *p, march_mbox_node *node,
@@ -2337,7 +2498,9 @@ void march_sched_init(void) {
     /* Cache the OS page size for use in the async-signal-safe SIGSEGV handler. */
     (void)sched_page_size();
 
-    atomic_store_explicit(&g_next_pid, 0, memory_order_relaxed);
+    for (int i = 0; i < STAT_SHARDS; i++)
+        atomic_store_explicit(&g_stat[i].v[MARCH_STAT_PROCS_SPAWNED], 0,
+                              memory_order_relaxed);
     atomic_store_explicit(&g_all_done,       0, memory_order_relaxed);
     atomic_store_explicit(&g_live_procs,     0, memory_order_relaxed);
     atomic_store_explicit(&g_live_nondaemon, 0, memory_order_relaxed);
@@ -2353,9 +2516,8 @@ void march_sched_init(void) {
      * time in the same process) keeps the directory and its chunks rather
      * than freeing them: an unlocked reader (march_sched_find, the
      * MARCH_DEBUG walker) may still hold a pointer.  Zeroing every slot and
-     * live count is enough to make every pid look unregistered again; a
-     * chunk left this way is retired by the first registry_remove that
-     * empties it again, or stays (bounded by the previous run). */
+     * live count is enough to make every pid look unregistered again;
+     * reg_source_refill takes such a chunk over when its turn comes. */
     {
         march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
         for (int64_t ci = 0; r && ci < r->nchunks; ci++) {
@@ -2363,10 +2525,11 @@ void march_sched_init(void) {
             if (!c) continue;
             for (int64_t j = 0; j < MARCH_REG_CHUNK; j++)
                 atomic_store_explicit(&c->slots[j], NULL, memory_order_relaxed);
-            c->live = 0;
+            atomic_store_explicit(&c->live, 0, memory_order_relaxed);
         }
+        g_reg_next_chunk = 0;
+        g_reg_source     = (reg_source){ 0 };
     }
-    g_proc_count = 0;
     g_timer_len = 0;   /* keep the heap allocation; the mutex is static */
 
     /* g_stack_free (Task 12) is deliberately NOT reset here. Its entries are
@@ -2566,7 +2729,6 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
         return NULL;
     }
 
-    p->pid        = atomic_fetch_add_explicit(&g_next_pid, 1, memory_order_relaxed);
     p->is_daemon  = is_daemon;
     p->pinned     = pinned;
     p->host       = host;
@@ -2629,8 +2791,7 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
         p->stack_base = stack_alloc_lazy(&p->stack_alloc, &p->stack_mmap_base);
     if (!p->stack_base) {
         fputs("march_sched: failed to allocate process stack\n", stderr);
-        atomic_fetch_add_explicit(&march_stat_counters[MARCH_STAT_STACK_FAIL],
-                                   1, memory_order_relaxed);
+        march_stat_bump(MARCH_STAT_STACK_FAIL);
         free(p);
         return NULL;
     }
@@ -2646,8 +2807,7 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
         p->ctx = cached_ctx ? cached_ctx : (march_ctx *)malloc(sizeof(march_ctx));
         if (!p->ctx) {
             fputs("march_sched: out of memory (context alloc)\n", stderr);
-            atomic_fetch_add_explicit(&march_stat_counters[MARCH_STAT_STACK_FAIL],
-                                       1, memory_order_relaxed);
+            march_stat_bump(MARCH_STAT_STACK_FAIL);
             munmap(p->stack_mmap_base, p->stack_alloc);
             free(p);
             return NULL;
@@ -2675,8 +2835,7 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
         if (!p->ctx || getcontext(p->ctx) != 0) {
             fputs(p->ctx ? "march_sched: getcontext failed\n"
                          : "march_sched: out of memory (context alloc)\n", stderr);
-            atomic_fetch_add_explicit(&march_stat_counters[MARCH_STAT_STACK_FAIL],
-                                       1, memory_order_relaxed);
+            march_stat_bump(MARCH_STAT_STACK_FAIL);
             free(p->ctx);
             munmap(p->stack_mmap_base, p->stack_alloc);
             free(p);
@@ -2722,7 +2881,14 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
             fputs("march: baseline entry epoch unavailable after replay\n", stderr);
             abort();
         }
-    } else entry_epoch = follow_current == 1 ? 0u : spawn_code_epoch(follow_current == 0);
+    } else if (follow_current == 1) {
+        entry_epoch = 0u;
+    } else {
+        /* A host spawns from its loop, outside any green thread, so its proc
+         * has no parent epoch to inherit: it enters the current one. */
+        entry_epoch = host ? host_pin_take(host) : 0u;
+        if (!entry_epoch) entry_epoch = spawn_code_epoch(follow_current == 0);
+    }
     atomic_init(&p->code_epoch, entry_epoch);
     /* ocap phase 4: the child starts under its spawner's authority (design
      * §7: a worker spawned under a limit is limited for life).  Its own
@@ -2744,11 +2910,11 @@ static march_proc *sched_spawn_common(void (*fn)(void *), void *arg,
             atomic_store_explicit(&p->epoch_holds, 1, memory_order_relaxed);
     }
 
-    registry_add(p);
-    atomic_fetch_add_explicit(&g_live_procs, 1, memory_order_relaxed);
-    sched_note_activity();   /* a scan already past p's slot would miss it */
-    if (!is_daemon)
-        atomic_fetch_add_explicit(&g_live_nondaemon, 1, memory_order_relaxed);
+    registry_add(p, host ? &host->reg : NULL);
+    march_stat_bump(MARCH_STAT_PROCS_SPAWNED);
+    live_add(host, is_daemon);
+    /* a scan already past p's slot would miss it */
+    if (host) sched_note_hosted_spawn(); else sched_note_activity();
 
     /* Push to the local deque if called from a scheduler thread (owner push,
      * Chase-Lev-legal).  From non-scheduler threads (e.g. the main OS
@@ -2831,6 +2997,7 @@ march_proc *march_sched_spawn_daemon_unpinned(void (*fn)(void *), void *arg) {
  * Returns the number of procs woken. */
 static int wake_idle_daemons(void) {
     int woken = 0;
+    march_reclaim_enter();
     pthread_mutex_lock(&g_registry_mu);
     march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
     for (int64_t i = 0; r && i < r->nchunks * MARCH_REG_CHUNK; i++) {
@@ -2846,6 +3013,7 @@ static int wake_idle_daemons(void) {
         }
     }
     pthread_mutex_unlock(&g_registry_mu);
+    march_reclaim_exit();
     return woken;
 }
 
@@ -2889,8 +3057,7 @@ static void proc_free(void *v) {
 #endif
     free(p->drop_q);
     free(p);
-    atomic_fetch_add_explicit(&march_stat_counters[MARCH_STAT_PROCS_FREED], 1,
-                              memory_order_relaxed);
+    march_stat_bump(MARCH_STAT_PROCS_FREED);
 }
 
 /* Dispatch-time check of the context about to be resumed.
@@ -3026,12 +3193,10 @@ static void sched_reap_dead(march_proc *p) {
     {
         uint32_t ce = atomic_load_explicit(&p->code_epoch,
                                            memory_order_relaxed);
-        if (ce) march_epoch_unpin(ce);
+        if (ce && !(p->host && host_pin_put(p->host, ce))) march_epoch_unpin(ce);
     }
     march_hcr_prune_migration_pins();
-    atomic_fetch_sub_explicit(&g_live_procs, 1, memory_order_release);
-    if (!p->is_daemon)
-        atomic_fetch_sub_explicit(&g_live_nondaemon, 1, memory_order_release);
+    live_sub(p->host, p->is_daemon);
     /* Task 8: wake any senders parked under MARCH_MBOX_BLOCK
      * waiting for THIS proc's mailbox to drain below low-water --
      * it never will now, since p just died. Unconditional (not
@@ -3135,12 +3300,8 @@ static void sched_reap_dead(march_proc *p) {
         p->stack_mmap_base = NULL;
         p->stack_base      = NULL;
         p->ctx             = NULL;
-        atomic_fetch_add_explicit(
-            &march_stat_counters[MARCH_STAT_STACKS_RECYCLED], 1,
-            memory_order_relaxed);
-        atomic_fetch_add_explicit(
-            &march_stat_counters[MARCH_STAT_CTX_RELEASED], 1,
-            memory_order_relaxed);
+        march_stat_bump(MARCH_STAT_STACKS_RECYCLED);
+        march_stat_bump(MARCH_STAT_CTX_RELEASED);
     }
     /* Any other proc's (one released by its host, or never hosted) goes on
      * the warm list when it fits there, as it is. */
@@ -3150,20 +3311,14 @@ static void sched_reap_dead(march_proc *p) {
         p->stack_mmap_base = NULL;
         p->stack_base      = NULL;
         p->ctx             = NULL;
-        atomic_fetch_add_explicit(
-            &march_stat_counters[MARCH_STAT_STACKS_RECYCLED], 1,
-            memory_order_relaxed);
-        atomic_fetch_add_explicit(
-            &march_stat_counters[MARCH_STAT_CTX_RELEASED], 1,
-            memory_order_relaxed);
+        march_stat_bump(MARCH_STAT_STACKS_RECYCLED);
+        march_stat_bump(MARCH_STAT_CTX_RELEASED);
     }
     if (p->stack_mmap_base) {
         stack_retire(p->stack_mmap_base);
         p->stack_mmap_base = NULL;
         p->stack_base      = NULL;
-        atomic_fetch_add_explicit(
-            &march_stat_counters[MARCH_STAT_STACKS_RECYCLED], 1,
-            memory_order_relaxed);
+        march_stat_bump(MARCH_STAT_STACKS_RECYCLED);
     }
 #endif
     /* The execution context goes with the stack, by the same
@@ -3189,9 +3344,7 @@ static void sched_reap_dead(march_proc *p) {
     if (p->ctx) {
         free(p->ctx);
         p->ctx = NULL;
-        atomic_fetch_add_explicit(
-            &march_stat_counters[MARCH_STAT_CTX_RELEASED], 1,
-            memory_order_relaxed);
+        march_stat_bump(MARCH_STAT_CTX_RELEASED);
     }
     /* Retire the struct itself.  It is unreachable to NEW readers:
      * registry_remove ran above, the actor's own thread unpublished
@@ -3206,9 +3359,7 @@ static void sched_reap_dead(march_proc *p) {
      * The history the comment below records is why this cannot be a
      * plain free(p): it was one, and a stale cross-thread reader
      * corrupted the heap. */
-    atomic_fetch_add_explicit(
-        &march_stat_counters[MARCH_STAT_PROCS_RETIRED], 1,
-        memory_order_relaxed);
+    march_stat_bump(MARCH_STAT_PROCS_RETIRED);
     march_reclaim_retire(p, proc_free);
     /* Why not free(p) here (historical, 2026-08; what march_reclaim
      * replaced):
@@ -3668,6 +3819,9 @@ march_sched_host *march_sched_host_new(void (*notify)(void *), void *notify_arg)
      * walk (owner_sched->id) tells a loop host from a scheduler. */
     h->sched.id = MARCH_MAX_SCHEDULERS + 1
                 + atomic_fetch_add_explicit(&g_next_host_id, 1, memory_order_relaxed);
+    h->next_host = atomic_load_explicit(&g_hosts, memory_order_relaxed);
+    while (!atomic_compare_exchange_weak_explicit(&g_hosts, &h->next_host, h,
+               memory_order_release, memory_order_relaxed)) {}
     return h;
 }
 
@@ -3817,6 +3971,18 @@ void march_sched_host_close(march_sched_host *h) {
     pthread_mutex_lock(&h->mu);
     h->closed = 1;
     pthread_mutex_unlock(&h->mu);
+    host_pins_drop(h);
+    if (h->reg.chunk) {
+        march_reg_chunk *c = h->reg.chunk;
+        h->reg.chunk = NULL;
+        reg_chunk_put(c);
+    }
+    /* Last: a shutdown may be waiting for these to reach zero. */
+    int64_t k = atomic_exchange_explicit(&h->live_credit, 0, memory_order_relaxed);
+    if (k > 0) {
+        atomic_fetch_sub_explicit(&g_live_procs, k, memory_order_release);
+        atomic_fetch_sub_explicit(&g_live_nondaemon, k, memory_order_release);
+    }
 }
 
 void march_sched_request_shutdown(void) {
@@ -4011,12 +4177,18 @@ void march_sched_wait_idle(void) {
      * that miscompilation caused the multi-scheduler stack corruption). */
     march_proc *self = tl_sched->current;
     int64_t spins = 0;   /* a local (stack, not TLS) — migration-safe */
+    /* See sched_note_hosted_spawn.  A cancel that unwinds out of the yield
+     * below leaves it counted: hosted spawns then bump the activity counter
+     * for good, which is correct, only slower. */
+    atomic_fetch_add_explicit(&g_idle_scanners, 1, memory_order_seq_cst);
+    atomic_thread_fence(memory_order_seq_cst);
     for (;;) {
         /* Give every other runnable proc a turn before checking. */
         march_sched_yield();
         uint64_t activity0 =
             atomic_load_explicit(&g_sched_activity, memory_order_seq_cst);
         int busy = 0;
+        march_reclaim_enter();
         pthread_mutex_lock(&g_registry_mu);
         march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
         for (int64_t i = 0; r && i < r->nchunks * MARCH_REG_CHUNK && !busy; i++) {
@@ -4036,6 +4208,7 @@ void march_sched_wait_idle(void) {
             }
         }
         pthread_mutex_unlock(&g_registry_mu);
+        march_reclaim_exit();
         if (!busy) {
             /* Task 16: a proc parked on a real timer (march_sched_park_self_
              * until — e.g. the supervisor's delayed-restart green thread)
@@ -4110,8 +4283,10 @@ void march_sched_wait_idle(void) {
              * g_sched_activity. */
             if (!timers_pending
                 && atomic_load_explicit(&g_sched_activity, memory_order_seq_cst)
-                   == activity0)
+                   == activity0) {
+                atomic_fetch_sub_explicit(&g_idle_scanners, 1, memory_order_relaxed);
                 return;
+            }
         }
         /* Still busy after yielding: the procs we wait on are runnable only on
          * other (possibly CPU-starved) scheduler threads, or are PARKED/WAITING
@@ -4217,7 +4392,7 @@ void *march_self(void) {
 }
 
 int64_t march_sched_total_spawned(void) {
-    return atomic_load_explicit(&g_next_pid, memory_order_relaxed);
+    return stat_sum(MARCH_STAT_PROCS_SPAWNED);
 }
 
 /* Bytes the pid registry holds now (directory + live chunks), for leak
@@ -4544,15 +4719,13 @@ int march_sched_send(march_proc *target, void *msg) {
                 if (__builtin_expect(atomic_load_explicit(&g_introspect_armed,
                                                           memory_order_relaxed) != 0, 0))
                     march_trace_ev_dropped(sender, target, -2, msg, 2 /* full */);
-                atomic_fetch_add_explicit(&march_stat_counters[MARCH_STAT_MSGS_DROPPED],
-                                          1, memory_order_relaxed);
+                march_stat_bump(MARCH_STAT_MSGS_DROPPED);
                 march_mbox_dispose(msg);          /* disposed via the registered dtor (see march_sched_set_msg_dtor's contract) */
                 free(node);
                 return MARCH_SEND_DROPPED;
             case MARCH_MBOX_DROP_OLD: {
                 evicted_old = mbox_pop_user(target); /* evict oldest user message */
-                atomic_fetch_add_explicit(&march_stat_counters[MARCH_STAT_MSGS_DROPPED],
-                                          1, memory_order_relaxed);
+                march_stat_bump(MARCH_STAT_MSGS_DROPPED);
                 /* `old` is fully unlinked by mbox_pop, so holding it outside
                  * the lock is safe -- but it MUST be disposed outside the
                  * lock, not here: march_mbox_dispose can re-enter this
@@ -4879,6 +5052,7 @@ void march_sched_cancel_point(void) {
 
 int64_t march_sched_stop_epoch(uint32_t upto) {
     int64_t n = 0;
+    march_reclaim_enter();
     pthread_mutex_lock(&g_registry_mu);
     march_registry *r = atomic_load_explicit(&g_registry, memory_order_relaxed);
     for (int64_t i = 0; r && i < r->nchunks * MARCH_REG_CHUNK; i++) {
@@ -4898,6 +5072,7 @@ int64_t march_sched_stop_epoch(uint32_t upto) {
         n++;
     }
     pthread_mutex_unlock(&g_registry_mu);
+    march_reclaim_exit();
     /* Make every running green thread reach a compiled yield point now, so a
      * task computing without yielding meets its cancellation promptly. */
     if (n > 0) MARCH_PREEMPT_REQUEST_SET(1);

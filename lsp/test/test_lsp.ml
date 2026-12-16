@@ -516,6 +516,7 @@ let () =
       "run_tir_pass: stdlib-mediated ceiling",  `Quick, test_tir_pass_reports_stdlib_mediated_ceiling;
       "run_tir_pass: host scope",                `Quick, test_tir_pass_reports_host_scope;
       "run_tir_pass: ceiling not duplicated",    `Quick, test_tir_pass_does_not_duplicate_ceiling;
+      "edit-time module-end capability checks",  `Quick, test_edit_time_module_end_cap_checks;
       "consumed hint on an owning call",        `Quick, test_consume_hint_on_owning_call;
       "no consumed hint on a scalar arg",       `Quick, test_no_consume_hint_on_scalar_arg;
       "no consumed hint on a temporary",        `Quick, test_no_consume_hint_on_temporary_arg;

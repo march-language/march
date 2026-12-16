@@ -166,6 +166,12 @@ git log is authoritative for exact commits.
 ### Changed
 
 - **`ChannelSocket.route_msg` is pure and takes three arguments.** `route_msg(active, msg, routes)` returns `(active, replies)`, the messages to send back to the client, and sends nothing itself; it was `route_msg(active, msg, routes, cfg, transport_pid)`, returned only the registry and cast its replies to `transport_pid`. A `phx_join` no longer registers the transport pid as the topic's channel.
+- **The HTTP server scales better across cores.** Requests on different cores used to
+  write the same counters: reference counts of the handler pipeline and its route table,
+  the process registry's lock, memory-reclamation and code-version bookkeeping. They no
+  longer do. For a small routed `GET` on 8 cores, CPU time per request fell from about
+  15 to 7.5 microseconds; on one core it is unchanged. The pipeline passed to
+  `HttpServer.listen` is now kept until the process exits.
 - **Faster reflection reports and native checks of library files.** Reflection reports
   reuse termination certificates from refinement checking when possible. Capability-only
   file checks start from the library's own functions and lower the standard-library
@@ -392,6 +398,10 @@ git log is authoritative for exact commits.
 - **Lemmas:** two `let` quirks in lemma bodies. A `let` in one `match` arm that reuses the name of another arm's pattern variable no longer makes a recursive lemma `invalid_lemma` (L4). An `assert` that names a `let` bound to a constructor value (`let a = AMsg(f, t)`) now proves like the same assert with the constructor written inline.
 - **Termination checking:** a top-level function that shares its name with an interface method the stdlib calls (a user `fn show(s : Set(Int))` that calls `to_string`) is no longer reported as a recursive unit. The call graph resolved the stdlib's own bare `show(h)` to the user's function.
 - **Refinements:** a `@[measure]` that returns `Set(String)` and collects a `String` constructor field is now usable in contracts. Its element sort was the opaque `Elem` while the field is a String, so the measure got no axioms; and a constructor argument with a String field (`Ent("a", Done)`) did not reflect at a call site. `member("a", names(Ent("a", Done)))` now proves, and the same call with `"b"` is reported as violated.
+- **`derive Json` and `derive Hash`:** a function of yours named `float_to_int`, `int_wrapping_add` or `int_wrapping_mul` is no longer called by the derived code (a decoded `Int` field came back as that function's result, and record hashes used it to mix).
+- **JS target:** `to_string` of a value whose type has two or more parameters prints a whole-number Float field as a Float (`Pair(1, 2.)`), as native does; it printed `Pair(1, 2)`.
+- **Interfaces (compiled):** a default method whose body is not a plain lambda (a `match` or `if` that picks one) no longer crashes when called. Such a body now runs on each call, compiled and interpreted; the interpreter used to run it once.
+- **REPL:** in `march repl FILE` (the JIT), calling an interface method whose `impl` is in FILE now works. It failed with `Llvm_calls.Unknown_callee`; the interpreter REPL was already right.
 - **`forge` cluster releases:** the "not registered" note no longer lists thousands of stdlib functions on the control-plane path. Without a prior manifest it counts only functions that could have a slot, and it prints at most 20 names plus a count of the rest.
 - **Hot reload:** adding a line above a `restrict` block no longer changes the hot-reload hash of its function, so `forge deploy hot` no longer redeploys a function that only moved.
 - **Tasks (compiled):** `task_cancel_by_id` on a task that has not started yet, or is still running, now completes it as cancelled (`Task.await` answers `Err("cancelled")`); before, the task ran and answered `Ok`. A cancel after the task completed now does nothing, in compiled code and the interpreter (it used to turn a finished `Ok` into `Err`).
@@ -1137,6 +1147,56 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   helpers and `Config.new_store`, and a literal one is the compile-time error
   `cap_reserved_name`. New: `NodeQueue.local_sinks()` counts this process's live local
   (loopback) queues, and `SessionNode.offer_keys()` the entries its session offers hold.
+- **`@[deprecated("...")]` on an `actor` is now a parse error.** It was accepted and
+  dropped, so no use of the actor ever warned. The attribute marks functions only (as the
+  errors for a `type` and a `mod` already said); the hint says what to do instead.
+- **A literal URL outside a scoped dependency grant is reported at compile time through every
+  `@[net_dest]` entry point.** The check knew its entry points from a hand-kept list that
+  missed `HttpTransport.simple_get_scoped`, so such a call was refused only at run time. The
+  list is now read from the `@[net_dest(url)]` attribute (`dep_grant_scope`).
+- **`cap_restrict` errors point at the reference that is the problem.** When a `restrict`
+  block called a local `fn go` and later the top-level `go`, the caret was on the local call; a
+  function used as a value was reported at the `restrict` keyword. Both now point at the
+  reference itself. The `let?` hint for a computed scope prints a non-ASCII string as written,
+  not as byte escapes.
+- **The interpreter's memo of `restrict` layers is bounded**, so a long REPL session that keeps
+  defining functions with `restrict` blocks no longer grows it for the life of the process.
+- **The in-browser March launches with an authority.** The "Try it" REPL never set a launch
+  authority, so a `main` with a scoped request (`needs IO.Mut("allowed")`) was not held to it.
+  The session now launches as the terminal REPL does, and a `main` that declares `needs` runs
+  under its own request.
+- **A host-scoped module may use a socket it was handed.** `Socket.write(s, ...)` and
+  `Tls.connect(s, ...)` in a module with `needs IO.NetConnect("host")` were refused with
+  `cap_host_unproven`, though a `Socket` can only come from a checked open. Opening a
+  connection is judged as before.
+- **Interpreted and compiled runs agree on the frame of a function named `main`.** The
+  interpreter ignored the `needs` clause of every `main`; only the entry `main`'s clause is the
+  launch request. A scoped clause on another module's `main` is now enforced in both.
+- **Interpreter-mode `forge test` no longer runs the stdlib's doctests in every test file.**
+  `march test` (and `MARCH_TEST_INTERPRETER=1 forge test`, `forge test --coverage`) ran the
+  stdlib's roughly 2,400 doctests once per project test file, in that file's scope, so a test
+  file that declared its own `identity` or `filter` failed doctests it did not write. A project's
+  test file now runs its own tests and the doctests of the project's code. The stdlib's doctests
+  still run from the stdlib's own test files.
+- **`forge audit` compares dependency grants as scopes, not as text.** Replacing a grant entry
+  with a narrower one (`IO.Network` with `IO.NetConnect("a.test")`, a directory with one inside
+  it) was reported as "its grant now ALSO allows" and failed the audit, as did reordered scope
+  options or a path written with a trailing `/`. An entry is now new only when no recorded
+  entry contains it.
+- **`march dap` reads `MARCH_LIB_PATH` and `MARCH_DEP_GRANTS` from the launch configuration's
+  `env`.** The debug adapter took the dependency grants only from the server's own environment
+  and loaded no library-path modules, so a program that calls a dependency could not be
+  debugged. Each launch now loads the modules on the library path and installs that launch's
+  grants.
+- **REPL: `:load FILE` runs the dependency-grant checks.** `march repl FILE` checked its entry
+  against the dependency grants before loading it, but a file loaded later with `:load` or
+  `:reload` skipped the check (a violation was still refused at run time). Under grants, `:load`
+  now refuses a file with a `[dep_grant_…]` or `[dep_module_conflict]` diagnostic, in the JIT and
+  the interpreter REPL, and the session continues.
+- **Editor: capability errors on `main`'s grant and on a function's `needs` bound now show while
+  you type.** The language server's edit-time check skipped the checks `march --check` runs at
+  the end of a module, so `cap_grant`, `cap_grant_exceeded` and `cap_bound` appeared only on the
+  command line.
 
 ## [0.9.0] - 2026-12-06
 

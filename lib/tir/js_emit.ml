@@ -386,9 +386,9 @@ let emit_atom ctx = function
     quoted and escaped.  This is what the `to_string` builtin reaches on JS:
     mono routes a value with no `Show` impl (a plain record, a variant with no
     derive) to it.  JS values carry no Int/Float distinction, so the type is
-    read statically; a field typed by a type variable the declaration does not
-    let us resolve (more than one parameter) is classified at run time by
-    march_show_dyn, which prints a whole-number Float as an Int. *)
+    read statically; a field whose type is still a type variable after the
+    declaration's parameters are replaced by the arguments is classified at
+    run time by march_show_dyn, which prints a whole-number Float as an Int. *)
 let rec show_expr ctx (ty : Tir.ty) (v : string) : string =
   match ty with
   | Tir.TInt | Tir.TCon ("Int", []) -> Printf.sprintf "String(%s)" v
@@ -440,8 +440,10 @@ and find_type_def ctx name =
 
 (* The printer function for one instantiation [name(args)], generated once
    into [show_buf].  Field types mention the declaration's parameters as
-   TVars; with exactly one parameter and one argument the substitution is
-   unambiguous, otherwise those fields stay TVar (march_show_dyn). *)
+   TVars.  They are replaced by the arguments, matched by the declared
+   parameter order ([Lower_types.type_params]); without that record, only
+   the one-parameter case is unambiguous and other fields stay TVar
+   (march_show_dyn). *)
 and show_fn ctx ty name args td =
   let key = Pp.string_of_ty ty in
   match Hashtbl.find_opt ctx.show_fns key with
@@ -460,8 +462,20 @@ and show_fn ctx ty name args td =
       | Tir.TFn (ps, r) -> List.fold_left tvars acc (ps @ [r])
       | Tir.TPtr t -> tvars acc t
       | _ -> acc in
-    let subst = match List.fold_left tvars [] field_tys, args with
-      | [a], [t] -> (fun x -> if x = a then Some t else None)
+    (* The declaration's own parameter list, when lowering recorded it
+       ([Lower_types.type_params]) and it matches the arguments: the
+       substitution is then exact for any number of parameters. *)
+    let declared_params =
+      let td_name = match td with
+        | Tir.TDVariant (n, _) | Tir.TDRecord (n, _) | Tir.TDClosure (n, _) -> n in
+      match Hashtbl.find_opt Lower_types.type_params td_name with
+      | Some ps when ps <> [] && List.length ps = List.length args -> Some ps
+      | _ -> None in
+    let subst = match declared_params, List.fold_left tvars [] field_tys, args with
+      | Some ps, _, _ ->
+        let pairs = List.combine ps args in
+        (fun x -> List.assoc_opt x pairs)
+      | None, [a], [t] -> (fun x -> if x = a then Some t else None)
       | _ -> (fun _ -> None) in
     let rec sub = function
       | Tir.TVar a as t -> (match subst a with Some t' -> t' | None -> t)

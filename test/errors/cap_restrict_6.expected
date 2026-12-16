@@ -1,0 +1,12 @@
+exit: 1
+-- CAPABILITY --------------- errors/cap_restrict_6.march
+
+`go` needs `IO.FileRead`, which the restrict at cap_restrict_6.march:12 does not allow. [cap_restrict]
+help: add `IO.FileRead` to the restrict, or move the call out of the block.
+
+21 |       let _ = go()
+                   ^^
+
+    run `march --explain cap_restrict`
+
+

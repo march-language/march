@@ -1365,22 +1365,30 @@ let test_lifecycle_under_grant () =
 
 (* Fix round 1 (C1): an interface default method's body is evaluated when
    the package loads; that is the package's module-level code, so it runs
-   under the grant.  Interp only: natively this program crashes (SIGSEGV or SIGBUS)
-   with or without grants (specs/todos/2026-11-23-interface-eager-default-sigbus.md). *)
+   under the grant.  Native too: a default whose body is not a plain lambda used to
+   compile to a zero-parameter function that callers passed the receiver to, a
+   SIGSEGV or SIGBUS with or without grants
+   (specs/progress/2026-12-16-interface-eager-default-sigbus.md). *)
 let test_eager_default_under_grant () =
   with_reset (fun () ->
       let e = dep "eager" in
+      let native what want d =
+        let code, out = build_in ~target:`Native ~libs:[ e ] d (app "eager_default") in
+        if code <> 0 then Alcotest.failf "%s: native build failed (exit %d):\n%s" what code out;
+        Alcotest.(check string) (what ^ ", native") want (run_built ~target:`Native d) in
       let d0 = project () in
       Alcotest.(check string) "no grant" "default body: eager:allowed\nexit 0\n"
         (run_interp ~libs:[ e ] d0 (app "eager_default"));
+      native "no grant" "default body: eager:allowed\nexit 0\n" d0;
       let d = project ~grants:[ ("eager", e, "IO.FileRead(\"/srv/data\")") ] () in
       Alcotest.(check string) "granted" "default body: eager:refused\nexit 0\n"
-        (run_interp ~libs:[ e ] d (app "eager_default")))
+        (run_interp ~libs:[ e ] d (app "eager_default"));
+      native "granted" "default body: eager:refused\nexit 0\n" d)
 
 (* Fix round 1 (I1): the app's own actor named like the package's
    `Lifecycle.W` is the app's code: its handler keeps the app's authority.
    Interp only: natively the two actor names collide when clang compiles the IR with or
-   without grants (same todo). *)
+   without grants (specs/todos/2026-11-23-interface-eager-default-sigbus.md). *)
 let test_actor_name_clash () =
   with_reset (fun () ->
       let l = dep "lifecycle" in
@@ -1678,6 +1686,42 @@ let test_repl_refuses_broken_edge () =
             Alcotest.failf "%s: no dep_grant_exceeded:\n%s" what out)
         [ false; true ])
 
+(* `:load FILE` in a session runs the same static check as `march repl FILE`
+   runs on its entry, in both REPL modes: the file that breaks a nested grant
+   is not loaded (no "loaded" line, the diagnostic is shown), and the session
+   goes on to the next line.  Before the fix `:load` loaded it unchecked. *)
+let test_repl_load_command_checked () =
+  with_reset (fun () ->
+      let d =
+        project ~edges:[ ("nest_b", dep "nest_b", "nest_p", dep "nest_p", "IO.Console") ] ()
+      in
+      let file = app "nested_dispatch" in
+      let inp = Filename.concat d "repl.in" in
+      write inp (Printf.sprintf ":load %s\n1 + 41\n" file);
+      let out_file = Filename.concat d "repl.out" in
+      List.iter (fun interp ->
+          let what = if interp then "interp REPL" else "JIT REPL" in
+          let cmd =
+            Printf.sprintf "cd %s && %s HOME=%s MARCH_LIB_PATH=%s MARCH_DEP_GRANTS=%s %s repl < %s > %s 2>&1"
+              (Filename.quote d) (if interp then "MARCH_REPL_INTERP=1" else "")
+              (Filename.quote (Lazy.force private_home))
+              (Filename.quote (String.concat ":" [ dep "nest_p"; dep "nest_b" ]))
+              (Filename.quote (Filename.concat d "dep-grants"))
+              (Filename.quote (main_exe ())) (Filename.quote inp) (Filename.quote out_file) in
+          ignore (Sys.command cmd);
+          let ic = open_in_bin out_file in
+          let out = really_input_string ic (in_channel_length ic) in
+          close_in ic;
+          if has_sub out ("loaded " ^ file) then
+            Alcotest.failf "%s: `:load` loaded the file:\n%s" what out;
+          if not (has_sub out "[dep_grant_exceeded]") then
+            Alcotest.failf "%s: no dep_grant_exceeded:\n%s" what out;
+          if not (has_sub out "not loading") then
+            Alcotest.failf "%s: no refusal line:\n%s" what out;
+          if not (has_sub out "= 42") then
+            Alcotest.failf "%s: the session did not go on after the refusal:\n%s" what out)
+        [ false; true ])
+
 let test_repl_refuses_bad_grants () =
   with_reset (fun () ->
       let expect what ~mentions (code, out) =
@@ -1900,6 +1944,8 @@ let tests =
           test_edge_repl_typed_line;
         Alcotest.test_case "the REPL refuses an entry that breaks a nested grant" `Quick
           test_repl_refuses_broken_edge;
+        Alcotest.test_case "`:load` in a REPL session runs the grant checks" `Quick
+          test_repl_load_command_checked;
         Alcotest.test_case "a scoped grant refuses at run time, native, JS, interp and --jit" `Quick
           test_scoped_refusal_runs;
         Alcotest.test_case "the proof bit is read by the checker's key" `Quick
