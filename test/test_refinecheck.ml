@@ -13742,6 +13742,42 @@ let check_inert_warned name src =
       let _, d = classify_only_site src in
       Alcotest.(check string) "disposition" "Inert_warned" (disposition_tag d))
 
+(* A lemma whose theorem calls another module (todo
+   2026-11-15-refine-checker-gaps-from-stdlib-laws, item 6).  Before
+   desugaring the qualified call is a field access on a module name, which
+   [pred_str] rendered `<predicate>`; the desugared copy reads
+   `Option.is_some(…)`, so the audit found no occurrence with the same text
+   and reported the proved lemma as an unenforced refinement. *)
+let audit_qualified_suite =
+  let src =
+    {|mod M do
+        fn cdiv(a : Int, b : Int) : Option(Int) do
+          if b == 0 do None else Some(a / b) end
+        end
+        @[lemma]
+        fn cdiv_is_some(a : Int, b : Int) : {Unit | Option.is_some(cdiv(a, b)) == (b != 0)} do () end
+      end|}
+  in
+  [ Alcotest.test_case "a qualified call in a theorem reads the same before and after desugaring" `Quick (fun () ->
+        let raw = parse src in
+        let m = March_desugar.Desugar.desugar_module raw in
+        let ctx = March_errors.Errors.create () in
+        March_refinecheck.Refine_check.check_module ctx m;
+        let pre = RAudit.sites raw.March_ast.Ast.mod_decls and post = RAudit.sites m.March_ast.Ast.mod_decls in
+        Alcotest.(check int) "one site before desugaring" 1 (List.length pre);
+        Alcotest.(check int) "no site dropped" 0 (List.length (RAudit.desugar_dropped ~pre ~post)));
+    Alcotest.test_case "pred_str: an undesugared qualified call keeps its name" `Quick (fun () ->
+        let sp = March_ast.Ast.dummy_span in
+        let n txt = { March_ast.Ast.txt; span = sp } in
+        let call =
+          March_ast.Ast.EApp
+            ( March_ast.Ast.EField
+                (March_ast.Ast.EField (March_ast.Ast.ECon (n "A", [], sp), n "B", sp), n "f", sp),
+              [ March_ast.Ast.EVar (n "x") ],
+              sp )
+        in
+        Alcotest.(check string) "text" "A.B.f(x)" (March_refinecheck.Refine_scope.pred_str call)) ]
+
 let audit_classify_suite =
   [ (* Review fix (2026-09-14): the audit follows [check_fn_post_verdict]'s
        routing.  A List return whose predicate has no `elts`/`keys` goes to
@@ -31746,7 +31782,7 @@ let () =
       ("nonlinear-mul", nonlinear_suite);
       ("audit-sites", audit_sites_suite @ audit_stacked_refinement_suite @ audit_arrow_signature_suite);
       ("audit-classify",
-        audit_classify_suite @ audit_classify_reason_suite @ audit_classify_fixloop1_suite);
+        audit_classify_suite @ audit_qualified_suite @ audit_classify_reason_suite @ audit_classify_fixloop1_suite);
       ("audit-flag", audit_flag_suite);
       ("report-sites", report_sites_suite);
       ("builtin-contract", builtin_contract_suite);

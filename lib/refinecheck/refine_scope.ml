@@ -697,6 +697,14 @@ let rec pred_precedence = function
   | A.EField _ -> 8
   | _ -> 9
 
+(* `M.N.f` as the parser leaves a qualified name: field accesses on a
+   nullary constructor that names the module. *)
+let rec qualified_head (e : A.expr) : string option =
+  match e with
+  | A.ECon ({ A.txt = m; _ }, [], _) -> Some m
+  | A.EField (inner, { A.txt = f; _ }, _) -> Option.map (fun p -> p ^ "." ^ f) (qualified_head inner)
+  | _ -> None
+
 let rec pred_str (e : A.expr) : string = pred_str_prec 0 e
 and pred_str_prec context (e : A.expr) : string =
   let precedence = if March_ast.Bounded_pred.view e <> None then 0 else pred_precedence e in
@@ -760,6 +768,15 @@ and pred_str_prec context (e : A.expr) : string =
     when f <> ""
          && (match f.[0] with 'a' .. 'z' | 'A' .. 'Z' | '_' -> true | _ -> false) ->
     law_method_display f ^ "(" ^ String.concat ", " (List.map pred_str args) ^ ")"
+  (* A module-qualified call in an UNDESUGARED predicate: `Option.is_some(x)`
+     is still `EApp (EField (ECon "Option", "is_some"), …)` there, and reads
+     back as the desugared copy does (`EVar "Option.is_some"`, the arm
+     above).  The coverage audit matches the two texts; rendering this one
+     `<predicate>` made every lemma whose theorem calls another module an
+     "unenforced" refinement (todo
+     2026-11-15-refine-checker-gaps-from-stdlib-laws, item 6). *)
+  | A.EApp ((A.EField _ as head), args, _) when qualified_head head <> None ->
+    Option.get (qualified_head head) ^ "(" ^ String.concat ", " (List.map pred_str args) ^ ")"
   | A.ETuple ([], _) -> "()"
   | A.ETuple (xs, _) -> "(" ^ String.concat ", " (List.map pred_str xs) ^ ")"
   (* A record literal, as written (field order kept). *)

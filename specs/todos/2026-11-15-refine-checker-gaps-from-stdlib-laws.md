@@ -23,12 +23,9 @@ fact is simple; none makes it wrong, so they are P3.
 5. **`if` inside a predicate is `unreflectable-predicate`**:
    `{Unit | len(to_list(opt)) == (if is_some(opt) do 1 else 0 end)}`.
 
-6. **A lemma whose theorem calls another module is an unenforced refinement to the coverage
-   audit.** `Math.checked_div_is_some : {Unit | Option.is_some(checked_div(a, b)) == (b != 0)}`
-   is proved, but `--refine-audit` reports "declared here, but no occurrence with the same
-   enclosing name and predicate text survives desugaring" (the qualified call prints as
-   `<predicate>`), so `audit-baseline`'s `corpus_unenforced_ceiling = 0` fails. Six such laws
-   were dropped from the laws pass for this alone.
+6. (Fixed 2026-12-16, `specs/progress/2026-12-16-refine-audit-qualified-call-in-theorem.md`:
+   a lemma whose theorem calls another module is no longer an unenforced refinement to the
+   coverage audit. The six laws dropped for it have not been put back.)
 7. **A tag test on a reflected call's result is `unreflectable-subject` inside a lemma**:
    `{Unit | is_Some(checked_div(a, b)) == (b != 0)}` and `is_None(Range.first(r))` do not
    prove, while the same fact through `Option.is_some(...)` does.
