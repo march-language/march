@@ -15259,7 +15259,7 @@ let builtin_shadow_nested_result_src = {|mod Main do
 end
 |}
 
-let builtin_shadow_nested_result_expected = "Won(3)\nOk(1)\nErr(no)"
+let builtin_shadow_nested_result_expected = "Won(3)\nOk(1)\nErr(\"no\")"
 
 let builtin_shadow_option_src = {|mod Main do
   needs IO.Console
@@ -18143,7 +18143,7 @@ let test_compiled_println_string_list_parity () =
          \    println([\"a\", \"b\"])\n\
          \  end\n\
           end\n"
-    ~expected:"[a, b]"
+    ~expected:"[\"a\", \"b\"]"
     ()
 
 (** Variant 3: List(Option(Int)) — pre-fix symptom was SIGSEGV/SIGBUS
@@ -18869,7 +18869,7 @@ let test_user_generic_show_vs_show_iface_compiled () =
   end
 end
 |}
-    ~expected:"pos\nOk(pos)"
+    ~expected:"pos\nOk(\"pos\")"
     ()
 
 (** The converse: an annotated user `show` of the very type `println`'s
@@ -18893,7 +18893,7 @@ let test_user_typed_show_does_not_capture_println_compiled () =
   end
 end
 |}
-    ~expected:"pos\nOk(pos)\nOk(pos)"
+    ~expected:"pos\nOk(\"pos\")\nOk(\"pos\")"
     ()
 
 (** A user `show` of a type with its own `Show` impl: `println` uses the impl. *)
