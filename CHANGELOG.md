@@ -165,6 +165,12 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The HTTP server scales better across cores.** Requests on different cores used to
+  write the same counters: reference counts of the handler pipeline and its route table,
+  the process registry's lock, memory-reclamation and code-version bookkeeping. They no
+  longer do. For a small routed `GET` on 8 cores, CPU time per request fell from about
+  15 to 7.5 microseconds; on one core it is unchanged. The pipeline passed to
+  `HttpServer.listen` is now kept until the process exits.
 - **Faster reflection reports and native checks of library files.** Reflection reports
   reuse termination certificates from refinement checking when possible. Capability-only
   file checks start from the library's own functions and lower the standard-library
