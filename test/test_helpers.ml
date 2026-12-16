@@ -2480,17 +2480,36 @@ let run_vectorize_check src =
    test/native's compile-and-run fixtures, which run unfiltered, are where
    macOS has actually caught bugs Linux missed.
 
-   A name that matches no group is an error rather than a no-op, so a renamed
-   group fails here instead of silently leaving macOS. *)
-let keep_os_sensitive ~groups suites =
+   [~cases] lists [(group, case names)] for a group that mixes the two: only
+   those cases of it stay.
+
+   A name that matches no group or case is an error rather than a no-op, so a
+   rename fails here instead of silently leaving macOS. *)
+let keep_os_sensitive ?(cases = []) ~groups suites =
   if Stdlib.Sys.getenv_opt "MARCH_CI_SKIP_OS_INDEPENDENT" <> Some "1" then suites
   else begin
     let present = List.map fst suites in
-    (match List.filter (fun g -> not (List.mem g present)) groups with
+    (match
+       List.filter (fun g -> not (List.mem g present)) (groups @ List.map fst cases)
+     with
      | [] -> ()
      | missing ->
        failwith ("keep_os_sensitive: no such group: " ^ String.concat ", " missing));
-    List.filter (fun (name, _) -> List.mem name groups) suites
+    List.iter (fun (g, keep) ->
+      let names = List.map (fun (n, _, _) -> n) (List.assoc g suites) in
+      match List.filter (fun n -> not (List.mem n names)) keep with
+      | [] -> ()
+      | missing ->
+        failwith (Printf.sprintf "keep_os_sensitive: no such case in %s: %s" g
+                    (String.concat ", " missing)))
+      cases;
+    List.filter_map (fun (name, tests) ->
+      if List.mem name groups then Some (name, tests)
+      else
+        Option.map
+          (fun keep -> (name, List.filter (fun (n, _, _) -> List.mem n keep) tests))
+          (List.assoc_opt name cases))
+      suites
   end
 
 (* ── Stdlib verdict seed for fresh test projects ──────────────────────────
@@ -2672,6 +2691,12 @@ let seed_tcenv_cache home =
    matches no group is still an error, like [keep_os_sensitive]'s, so a
    rename shows up at once.
 
+   [?alone] names groups that must not run beside another group of this
+   suite: timing-sensitive ones (a server that must answer within a deadline)
+   and ones that already fan out by themselves ([parallel_slow]).  They run
+   one at a time after every other group has finished, as one process ran
+   them.  A name that matches no group is an error.
+
    Each child's output is printed whole when it finishes, under a
    `==> group` header, then one summary line: groups, tests run, wall time,
    the slowest groups, and every group that failed.  Exit status 1 if any
@@ -2702,10 +2727,14 @@ let tests_run_of output =
   in
   last 0 None
 
-let run_groups ?(first = []) name (groups : (string * unit Alcotest.test_case list) list) =
+let run_groups ?(first = []) ?(alone = []) name
+    (groups : (string * unit Alcotest.test_case list) list) =
   (match List.filter (fun g -> not (List.mem_assoc g groups)) first with
    | [] -> ()
    | missing -> failwith ("run_groups ~first: no such group: " ^ String.concat ", " missing));
+  (match List.filter (fun g -> not (List.mem_assoc g groups)) alone with
+   | [] -> ()
+   | missing -> failwith ("run_groups ~alone: no such group: " ^ String.concat ", " missing));
   match Stdlib.Sys.getenv_opt "MARCH_TEST_GROUP" with
   | Some g when g <> "" -> (
     match List.filter (fun (n, _) -> n = g) groups with
@@ -2752,18 +2781,22 @@ let run_groups ?(first = []) name (groups : (string * unit Alcotest.test_case li
         (pid, (g, out, Unix.gettimeofday ()))
       in
       let running = Hashtbl.create procs in
-      let queue = ref names and finished = ref 0 in
+      let alone_queue, queue = List.partition (fun n -> List.mem n alone) names in
+      let alone_queue = ref alone_queue and queue = ref queue and finished = ref 0 in
       let failed = ref [] and tests = ref 0 and times = ref [] in
       let rec wait () =
         try Unix.wait () with Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
       in
-      while !queue <> [] || Hashtbl.length running > 0 do
-        while !queue <> [] && Hashtbl.length running < procs do
-          let g = List.hd !queue in
-          queue := List.tl !queue;
-          let pid, info = start g in
-          Hashtbl.replace running pid info
-        done;
+      let launch q =
+        let g = List.hd !q in
+        q := List.tl !q;
+        let pid, info = start g in
+        Hashtbl.replace running pid info
+      in
+      while !queue <> [] || !alone_queue <> [] || Hashtbl.length running > 0 do
+        while !queue <> [] && Hashtbl.length running < procs do launch queue done;
+        (* Nothing running here means [queue] is empty too: only [alone] left. *)
+        if Hashtbl.length running = 0 then launch alone_queue;
         let pid, status = wait () in
         match Hashtbl.find_opt running pid with
         | None -> ()
