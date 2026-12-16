@@ -804,3 +804,16 @@ let deprecation_of_fn (fd : fn_def) : string option =
   match List.assoc_opt "deprecated" fd.fn_attr_args with
   | Some [ ELit (LitString msg, _) ] -> Some msg
   | _ -> None
+
+(** Builtins that generated code (a `derive`d `Hash` or `Json` body) calls
+    under a spelling no program can declare or shadow: the lexer has no
+    identifier starting with `$`.  A derived body used to call the bare name,
+    so a user's own `fn float_to_int` captured the call.  Each engine binds
+    the alias to the builtin itself: the typechecker's base env, the
+    interpreter's builtin tail, and lowering (which emits the bare builtin
+    name before any user fn can shadow it).
+    specs/progress/2026-12-16-derived-impl-bare-builtin-calls-capturable.md *)
+let unshadowable_builtins : (string * string) list =
+  [ ("$int_wrapping_add", "int_wrapping_add");
+    ("$int_wrapping_mul", "int_wrapping_mul");
+    ("$float_to_int", "float_to_int") ]

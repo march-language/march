@@ -5,8 +5,9 @@
     re-ran the whole-module typechecker over [stdlib @ deps @ user] on every
     edit. Here the invariant prefix is checked once into a base [env], and
     only the user file's decls are layered on top per edit (via
-    [Tc.check_module_with_env_full], the same incremental path the REPL JIT
-    uses). Keyed by the CAS compiler-identity discipline so a rebuilt compiler
+    [Tc.check_module_full ~seed_env], the seeded whole-module check
+    `march --check` uses; resolved dependencies are layered with
+    [Tc.check_module_with_env_full]). Keyed by the CAS compiler-identity discipline so a rebuilt compiler
     busts the cache. *)
 
 module Tc = March_typecheck.Typecheck
@@ -39,9 +40,9 @@ let base_env () : Tc.env =
 (* Derive a per-analysis env: reuse the (immutable StrMap) stdlib bindings but
    give fresh mutable state so layering user decls cannot mutate the shared
    base. [type_map] is COPIED so stdlib span->type entries survive for
-   cross-stdlib hover. Mutable fields per typecheck.ml:359-391:
-   errors, type_map, pending_constraints, decl_sites, import_tracker, refs,
-   current_decl.
+   cross-stdlib hover. The fields are declared in
+   lib/typecheck/typecheck_env.ml ([type env]): every [Hashtbl.t] and [ref]
+   there is reset or copied below.
    Every mutable [Tc.env] field MUST be listed here — this is a process-
    lifetime LSP server, so any field left off this list quietly accumulates
    forever across every keystroke's re-analysis instead of being scoped to
@@ -58,7 +59,51 @@ let derive (base : Tc.env) : Tc.env =
     decl_sites    = Hashtbl.create 16;
     import_tracker      = ref [];
     refs                = ref [];
-    current_decl        = ref "" }
+    current_decl        = ref "";
+    (* Every other table and ref, copied with the base's contents.  The
+       capability tables among them ([cap_closures], [fn_refs],
+       [fn_bound_points], [fn_grant_points], ...) are keyed by function
+       name and read by the module-end capability checks: shared with the
+       cached base, one analysis's `main` (its closure, its grant) was
+       still there for the next file's, which then reported
+       [cap_grant] on a program with no IO at all. *)
+    vault_calls = Hashtbl.copy base.Tc.vault_calls;
+    scheme_witnesses = Hashtbl.copy base.Tc.scheme_witnesses;
+    inst_witnesses = Hashtbl.copy base.Tc.inst_witnesses;
+    pat_spans = Hashtbl.copy base.Tc.pat_spans;
+    linear_ok_ids = Hashtbl.copy base.Tc.linear_ok_ids;
+    linear_generic_uses = Hashtbl.copy base.Tc.linear_generic_uses;
+    actor_init_sigs = Hashtbl.copy base.Tc.actor_init_sigs;
+    actor_names = Hashtbl.copy base.Tc.actor_names;
+    cap_closures = Hashtbl.copy base.Tc.cap_closures;
+    own_cap_closures = Hashtbl.copy base.Tc.own_cap_closures;
+    body_cap_closures = Hashtbl.copy base.Tc.body_cap_closures;
+    stdlib_fns = Hashtbl.copy base.Tc.stdlib_fns;
+    stdlib_internal_actors = Hashtbl.copy base.Tc.stdlib_internal_actors;
+    stdlib_internal_fns = Hashtbl.copy base.Tc.stdlib_internal_fns;
+    ceiling_extra_roots = Hashtbl.copy base.Tc.ceiling_extra_roots;
+    fn_scopes = Hashtbl.copy base.Tc.fn_scopes;
+    fn_refs = Hashtbl.copy base.Tc.fn_refs;
+    role_grants = Hashtbl.copy base.Tc.role_grants;
+    fn_grant_points = Hashtbl.copy base.Tc.fn_grant_points;
+    scoped_params = Hashtbl.copy base.Tc.scoped_params;
+    fn_bound_points = Hashtbl.copy base.Tc.fn_bound_points;
+    restrict_owners = Hashtbl.copy base.Tc.restrict_owners;
+    grant_owners = Hashtbl.copy base.Tc.grant_owners;
+    grant_module_pkgs = Hashtbl.copy base.Tc.grant_module_pkgs;
+    module_scopes = Hashtbl.copy base.Tc.module_scopes;
+    edge_module_roots = Hashtbl.copy base.Tc.edge_module_roots;
+    deferred_unused_needs = ref !(base.Tc.deferred_unused_needs);
+    nonexhaustive_match_spans = ref !(base.Tc.nonexhaustive_match_spans);
+    cap_dict_decl_sites = ref !(base.Tc.cap_dict_decl_sites);
+    cap_impl_sites = ref !(base.Tc.cap_impl_sites);
+    cap_dict_sites = ref !(base.Tc.cap_dict_sites);
+    mint_cap_sites = ref !(base.Tc.mint_cap_sites);
+    node_send_sites = ref !(base.Tc.node_send_sites);
+    json_codecs = ref !(base.Tc.json_codecs);
+    json_cap_sites = ref !(base.Tc.json_cap_sites);
+    deprecated_fns = ref !(base.Tc.deprecated_fns);
+    offer_conts = ref !(base.Tc.offer_conts) }
 
 (* ── stdlib + deps env ───────────────────────────────────────────────────── *)
 

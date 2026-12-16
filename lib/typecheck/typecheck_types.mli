@@ -168,4 +168,5 @@ val span_of_expr : Ast.expr -> Ast.span
 type provided = { p_span : Ast.span; p_name : string option; p_ty : ty }
 val provided_of_expr : Ast.expr -> ty -> provided
 val free_vars_expr : string list -> Ast.expr -> string list
+val free_var_sites : string list -> Ast.expr -> (string * Ast.span * bool) list
 val free_vars_pattern : Ast.pattern -> string list

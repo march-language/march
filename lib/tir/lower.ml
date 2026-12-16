@@ -881,9 +881,14 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
           let lower_bodies =
             lower_bodies
             || (lower_generic && mod_prefix = ""
-                && (match idef.impl_ty with
+                && ((match idef.impl_ty with
                     | Ast.TyTuple _ | Ast.TyCon (_, _ :: _) -> true
-                    | _ -> false))
+                    | _ -> false)
+                    (* An impl from a file the REPL preloaded is in the
+                       context but in no prelude: no earlier fragment
+                       compiled it, so its body is lowered for this
+                       fragment's call site too. *)
+                    || not (March_typecheck.Typecheck_builtins.span_is_stdlib impl_sp)))
           in
           let iface_self_call_names =
             if is_builtin_dispatched_iface then []
