@@ -427,6 +427,26 @@ let check_module_session ~label (out, code) =
   if not (contains ~needle:"Util.show 7" out) then
     Alcotest.failf "%s: expected the module's own show, got:\n%s" label out
 
+(* specs/progress/2026-12-16-repl-module-call-unknown-callee.md: the same,
+   for a prompt module with `needs` lines whose fn calls a capability
+   operation (`File.read`). *)
+let test_repl_typed_module_needs_clang () =
+  if clang_available () then begin
+    let (out, code) = run_repl_session ~env_prefix:"MARCH_REPL_INTERP=0"
+        [ "mod Dep do"; "  needs IO.Console"; "  needs IO.FileRead";
+          "  fn slurp(p : String) : String do";
+          "    match File.read(p) do";
+          "      Ok(Ok(s)) -> s";
+          "      _ -> \"none\"";
+          "    end";
+          "  end";
+          "end";
+          "Dep.slurp(\"/nonexistent-march-repl-probe\")" ] in
+    Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+    if contains ~needle:"Unknown_callee" out || not (contains ~needle:"= \"none\"" out) then
+      Alcotest.failf "expected Dep.slurp to answer \"none\", got:\n%s" out
+  end
+
 let test_repl_typed_module_clang () =
   if clang_available () then
     check_module_session ~label:"clang backend" (run_repl_session ~env_prefix:"" module_session)
@@ -2401,6 +2421,8 @@ let () =
         test_repl_let_once_interp;
       Alcotest.test_case "module typed at the prompt is callable (clang JIT)" `Slow
         test_repl_typed_module_clang;
+      Alcotest.test_case "prompt module with needs and a capability call (clang JIT)" `Slow
+        test_repl_typed_module_needs_clang;
       Alcotest.test_case "module typed at the prompt is callable (ORC JIT)" `Slow
         test_repl_typed_module_orc;
       Alcotest.test_case "module typed at the prompt is callable (interpreter)" `Quick
