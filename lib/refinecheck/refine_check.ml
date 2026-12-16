@@ -6083,6 +6083,16 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
                        && Sys.getenv_opt "MARCH_REFLECT_PERTURB" <> Some "let-self-ref" ->
                   lets
                 | A.PatVar n, (A.EApp _ as rhs) -> (n.A.txt, rhs) :: lets
+                (* A constructor value, `let a = AMsg(f, t)`: stage 2 reads
+                   the entry as `a == AMsg(f, t)` ([Refine_call.check_call]),
+                   as it reads a reflected call's.  Without it an `assert`
+                   naming `a` was `reflect-fuel` while the same assert with
+                   the constructor written inline proved (todo
+                   2026-11-06-lemma-checker-let-quirks).  No other consumer
+                   of [lets] reads a constructor entry. *)
+                | A.PatVar n, (A.ECon _ as rhs)
+                  when Refine_scope.let_ctor_value rhs && not (expr_mentions [ n.A.txt ] rhs) ->
+                  (n.A.txt, rhs) :: lets
                 (* `let (yes, no) = g(…)`: each component, as a projection of
                    the call (leftovers design 2026-10-18 §5.4). *)
                 | A.PatTuple _, _ -> push_tuple_projs lets ~names b.A.bind_pat b.A.bind_expr
