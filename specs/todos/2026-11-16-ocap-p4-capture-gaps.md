@@ -53,3 +53,21 @@ The two interpreter items no longer show a gap from user code:
   `peek` with `needs IO.FileRead("/srv/")` called on `/etc/hosts`.
 
 The REPL JIT items and the self-recursive-lambda and top-level-let items were not re-checked.
+
+## Re-checked 2026-12-16
+
+- **Precompiled stdlib (REPL JIT):** still open. By reading, `--jit` whole-program runs share the
+  prelude and have the same gap.
+- **Earlier fragments' fns:** still open (reproduced: a lambda in a framed preloaded fn that calls
+  a preloaded fn runs wider on the JIT). "Whose fragments register no closure drops" is half
+  stale: expression and let fragments register since 50ed77460; fn-decl, module and prelude
+  fragments do not.
+- **Self-recursive lambda in a case branch:** did not reproduce. `--rc-trace` at `--opt 0` and `2`
+  shows nothing from the host fn live after 21 and 42 creations; `MARCH_VERIFY_TIR_LEAKS=1` is
+  silent. Add the program as an rc-trace regression test and drop the item.
+- **Top-level lets:** real, but compiled is *narrower* than the interpreter, not wider: with
+  `let reader = mk()`, `reader` inside a framed fn is allowed interpreted and refused compiled and
+  under `--jit`. The initialiser's side effects also run once per using fn (`init runs` printed
+  twice), which is not recorded anywhere.
+
+Plan: specs/plans/2026-12-16-large-unblocked-bugs-plan.md, sections 5 and 6.
