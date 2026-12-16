@@ -1170,6 +1170,31 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
 - **Interpreted and compiled runs agree on the frame of a function named `main`.** The
   interpreter ignored the `needs` clause of every `main`; only the entry `main`'s clause is the
   launch request. A scoped clause on another module's `main` is now enforced in both.
+- **Interpreter-mode `forge test` no longer runs the stdlib's doctests in every test file.**
+  `march test` (and `MARCH_TEST_INTERPRETER=1 forge test`, `forge test --coverage`) ran the
+  stdlib's roughly 2,400 doctests once per project test file, in that file's scope, so a test
+  file that declared its own `identity` or `filter` failed doctests it did not write. A project's
+  test file now runs its own tests and the doctests of the project's code. The stdlib's doctests
+  still run from the stdlib's own test files.
+- **`forge audit` compares dependency grants as scopes, not as text.** Replacing a grant entry
+  with a narrower one (`IO.Network` with `IO.NetConnect("a.test")`, a directory with one inside
+  it) was reported as "its grant now ALSO allows" and failed the audit, as did reordered scope
+  options or a path written with a trailing `/`. An entry is now new only when no recorded
+  entry contains it.
+- **`march dap` reads `MARCH_LIB_PATH` and `MARCH_DEP_GRANTS` from the launch configuration's
+  `env`.** The debug adapter took the dependency grants only from the server's own environment
+  and loaded no library-path modules, so a program that calls a dependency could not be
+  debugged. Each launch now loads the modules on the library path and installs that launch's
+  grants.
+- **REPL: `:load FILE` runs the dependency-grant checks.** `march repl FILE` checked its entry
+  against the dependency grants before loading it, but a file loaded later with `:load` or
+  `:reload` skipped the check (a violation was still refused at run time). Under grants, `:load`
+  now refuses a file with a `[dep_grant_…]` or `[dep_module_conflict]` diagnostic, in the JIT and
+  the interpreter REPL, and the session continues.
+- **Editor: capability errors on `main`'s grant and on a function's `needs` bound now show while
+  you type.** The language server's edit-time check skipped the checks `march --check` runs at
+  the end of a module, so `cap_grant`, `cap_grant_exceeded` and `cap_bound` appeared only on the
+  command line.
 
 ## [0.9.0] - 2026-12-06
 

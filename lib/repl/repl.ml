@@ -707,6 +707,12 @@ let interp_requested () =
      | "" | "0" | "false" | "no" -> false
      | _ -> true)
 
+(** Asked before `:load FILE` / `:reload` loads a file: [Error text] refuses
+    the load and [text] is shown.  The driver installs the dependency-grant
+    check `march repl FILE` runs on its entry (bin/main.ml); the default
+    accepts everything. *)
+let load_check : (string -> (unit, string) result) ref = ref (fun _ -> Ok ())
+
 let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx=(None : March_jit.Repl_jit.t option)) ?(preload_file=None) () =
   let use_jit = jit_ctx <> None && not (interp_requested ()) in
   let jit_ctx = if use_jit then jit_ctx else None in
@@ -857,6 +863,9 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
 
   (* :load — wraps in a DMod so names are qualified (e.g. DbTest.main). *)
   let do_load_file path =
+    match !load_check path with
+    | Error msg -> Printf.eprintf "%s\n%!" msg
+    | Ok () ->
     match parse_file path with
     | None -> ()
     | Some (desugared, extra_decls) ->
@@ -1766,6 +1775,10 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
 
   (* :load — wraps in DMod so names are qualified (e.g. DbTest.main). *)
   let do_load_file path =
+    match !load_check path with
+    | Error msg ->
+      List.iter (fun l -> add_line Notty.A.(fg red) l) (String.split_on_char '\n' msg)
+    | Ok () ->
     match tui_parse_file path with
     | None -> ()
     | Some (desugared, extra_decls) ->

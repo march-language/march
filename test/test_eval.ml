@@ -5768,28 +5768,99 @@ end|} in
   Alcotest.(check bool) "raw per-file hit count exceeds the walked total (the old bug)" true
     (count_unique_hits expr_hits ~file > total_e)
 
-(* `march test a.march b.march` runs the stdlib's doctests once per file in
-   one process.  Named Vaults are process-global in the interpreter, so
-   without a runtime reset per file the second file's `Vault.incr` doctests
-   saw the first file's counters (march_doc's CI: 63 failures). *)
+(* `march test a.march b.march` runs both files in one process.  Named Vaults
+   are process-global in the interpreter, so without a runtime reset per file
+   the second file's `Vault.incr` doctests saw the first file's counters
+   (march_doc's CI: 63 failures).  Each file carries the doctests itself: a
+   project's test run no longer includes the stdlib's (next test). *)
 let test_march_test_fresh_runtime_per_file () =
   let dir = Filename.temp_dir "march_test_reset" "" in
   List.iter
     (fun m ->
       Out_channel.with_open_bin (Filename.concat dir ("test_" ^ m ^ ".march")) (fun oc ->
           Printf.fprintf oc
-            "mod T%s do\n  describe \"t\" do\n    test \"one\" do\n      assert (1 == 1)\n    end\n  end\nend\n" m))
+            {|mod T%s do
+  needs IO
+  doc """
+  Counts in a named Vault.
+
+      march> let vi : Vault(Int) = Authority.must(Vault.new("doc_incr"))
+      march> Vault.incr(vi, "hits", 1)
+      1
+      march> let vi : Vault(Int) = Authority.must(Vault.new("doc_incr"))
+      march> Vault.incr(vi, "hits", 5)
+      6
+  """
+  fn vbump() : Int do 0 end
+  describe "t" do
+    test "one" do
+      assert (1 == 1)
+    end
+  end
+end
+|} m))
     [ "A"; "B" ];
   let out = Filename.concat dir "out.txt" in
   let code =
     Test_helpers.Sys.command
-      (Printf.sprintf "cd %s && HOME=%s %s test --filter=Vault.incr test_A.march test_B.march > %s 2>&1"
+      (Printf.sprintf "cd %s && HOME=%s %s test --filter=vbump test_A.march test_B.march > %s 2>&1"
          (Filename.quote dir) (Filename.quote dir) (Filename.quote (Test_helpers.find_main_exe ()))
          (Filename.quote out))
   in
   let text = In_channel.with_open_bin out In_channel.input_all in
-  if code <> 0 || not (Test_helpers.contains "6 tests passed" text) then
+  if code <> 0 || not (Test_helpers.contains "4 tests passed" text) then
     Alcotest.failf "both files' Vault.incr doctests must pass (exit %d):\n%s" code text
+
+(* `march test` on a project's test file runs the file's own tests and
+   doctests, not the stdlib's (about 2,400, once per file, in the file's
+   scope).  This file declares a 3-argument `identity`; the prelude's
+   `doctest identity (1)` calls it with one argument, so with the stdlib's
+   doctests included the run failed with "arity mismatch". *)
+let test_march_test_skips_stdlib_doctests () =
+  let dir = Filename.temp_dir "march_test_own_doctests" "" in
+  Out_channel.with_open_bin (Filename.concat dir "test_own.march") (fun oc ->
+      output_string oc
+        {|mod TOwn do
+  doc """
+  The first of three.
+
+      march> identity(1, 2, 3)
+      1
+  """
+  fn identity(a, b, c) do a end
+  describe "t" do
+    test "one" do
+      assert (identity(1, 2, 3) == 1)
+    end
+  end
+end
+|});
+  let out = Filename.concat dir "out.txt" in
+  let code =
+    Test_helpers.Sys.command
+      (Printf.sprintf "cd %s && HOME=%s %s test test_own.march > %s 2>&1"
+         (Filename.quote dir) (Filename.quote dir) (Filename.quote (Test_helpers.find_main_exe ()))
+         (Filename.quote out))
+  in
+  let text = In_channel.with_open_bin out In_channel.input_all in
+  if code <> 0 || not (Test_helpers.contains "2 tests passed" text) then
+    Alcotest.failf "one test and one own doctest must run, and pass (exit %d):\n%s" code text
+
+(* The stdlib's doctests still run from the stdlib's own test files
+   (test/stdlib/ beside the stdlib). *)
+let test_march_test_stdlib_test_keeps_stdlib_doctests () =
+  let root = Test_helpers.march_project_root () in
+  let dir = Filename.temp_dir "march_test_stdlib_doctests" "" in
+  let out = Filename.concat dir "out.txt" in
+  let code =
+    Test_helpers.Sys.command
+      (Printf.sprintf "cd %s && HOME=%s %s test --verbose --filter=List.singleton test/stdlib/test_array.march > %s 2>&1"
+         (Filename.quote root) (Filename.quote dir) (Filename.quote (Test_helpers.find_main_exe ()))
+         (Filename.quote out))
+  in
+  let text = In_channel.with_open_bin out In_channel.input_all in
+  if code <> 0 || not (Test_helpers.contains "doctest List.singleton (1)" text) then
+    Alcotest.failf "a stdlib test file must still run the stdlib's doctests (exit %d):\n%s" code text
 
 (* ocap: a doctest runs under the authority its module declares (its
    `needs` line), narrowed by its function's `needs` clause, not under the
@@ -6232,6 +6303,8 @@ let eval_suites =
           Alcotest.test_case "process_wait_race" `Quick test_process_wait_race ] );
       ( "march_test_cli", [
           Alcotest.test_case "fresh runtime per test file" `Quick test_march_test_fresh_runtime_per_file;
+          Alcotest.test_case "project test file skips stdlib doctests" `Quick test_march_test_skips_stdlib_doctests;
+          Alcotest.test_case "stdlib test file keeps stdlib doctests" `Quick test_march_test_stdlib_test_keeps_stdlib_doctests;
           Alcotest.test_case "doctests run under their module's needs" `Quick test_doctests_run_under_module_needs;
           Alcotest.test_case "default method of an impl in another file" `Quick test_default_method_across_files ] );
       ( "env_lookup", [

@@ -47,7 +47,7 @@ type t = {
   m : Mutex.t;                        (* guards state + pause fields *)
   cond : Condition.t;
   ctx : Eval.debug_ctx;
-  make_program : string -> (unit -> unit);
+  make_program : env:(string * string) list -> string -> (unit -> unit);
   baseline : (string, unit) Hashtbl.t; (* builtin names hidden from Locals *)
 
   mutable seq : int;
@@ -56,6 +56,8 @@ type t = {
   mutable pause_loc : (string * int) option;  (* file, line at pause *)
   mutable program_path : string option;
   mutable stop_on_entry : bool;
+  mutable launch_env : (string * string) list;
+      (** the launch request's [env] object: string-valued entries, in order *)
   mutable launch_seen : bool;
   mutable config_done : bool;
   mutable entry_reported : bool;
@@ -213,7 +215,7 @@ let start_worker t =
   | Some path ->
     Mutex.lock t.m; t.state <- RRunning; Mutex.unlock t.m;
     t.ctx.Eval.dc_step <- (if t.stop_on_entry then Eval.Pause else Eval.Run);
-    let prog = t.make_program path in
+    let prog = t.make_program ~env:t.launch_env path in
     let body () =
       (try prog ()
        with e -> send_output t ~category:"stderr" (Printexc.to_string e ^ "\n"));
@@ -256,6 +258,14 @@ let handle_request t (msg : Yojson.Safe.t) =
   | "launch" ->
     let path = to_str_opt (member "program" args) in
     t.program_path <- path;
+    (* The launch configuration's `env`: the debugged program runs inside
+       this server, so the factory applies what it understands of it
+       (MARCH_DEP_GRANTS, MARCH_LIB_PATH) before it builds the program. *)
+    t.launch_env <-
+      (match member "env" args with
+       | `Assoc kvs ->
+         List.filter_map (fun (k, v) -> match v with `String s -> Some (k, s) | _ -> None) kvs
+       | _ -> []);
     t.stop_on_entry <- to_bool (member "stopOnEntry" args);
     t.launch_seen <- true;
     respond ();
@@ -393,6 +403,7 @@ let create ~ic ~oc ~make_program : t =
     pause_loc = None;
     program_path = None;
     stop_on_entry = false;
+    launch_env = [];
     launch_seen = false;
     config_done = false;
     entry_reported = false;

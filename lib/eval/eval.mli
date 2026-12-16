@@ -406,6 +406,7 @@ val run_doctests :
   ?verbose:bool ->
   ?quiet:bool ->
   ?filter:string ->
+  ?keep_file:(string -> bool) ->
   parse_expr:(string -> March_ast.Ast.expr) ->
   March_ast.Ast.module_ -> int * int * (string * string) list
 

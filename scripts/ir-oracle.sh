@@ -59,6 +59,17 @@ mkdir -p "$HOME/.cache"
 export MARCH_STDLIB="${MARCH_STDLIB:-$ROOT/stdlib}"
 export EXE WORK
 
+# A fixture that is stdlib plumbing says so in a header line within its first
+# five lines (`-- compile-flags: --stdlib-source`); without the flag it is
+# refused as `stdlib_internal` and the oracle would record only that refusal.
+# Same rule as header_compile_flags in test/test_ir_verify.ml.
+header_flags() {
+  if head -5 "$1" | grep -qE '^-- compile-flags: --stdlib-source( |$)'; then
+    echo --stdlib-source
+  fi
+}
+export -f header_flags
+
 emit_one() {
   f="$1"
   base="$(basename "$f" .march)"
@@ -70,7 +81,7 @@ emit_one() {
   # as given (panic locations, string literals and their lengths), so an
   # absolute one would make every hash depend on where <dir> is, and a baseline
   # recorded in one directory could never be checked from another.
-  if (cd "$WORK" && "$EXE" --emit-llvm "$tag.march") >"$WORK/$tag.log" 2>&1 && [ -f "$WORK/$tag.ll" ]; then
+  if (cd "$WORK" && "$EXE" --emit-llvm $(header_flags "$f") "$tag.march") >"$WORK/$tag.log" 2>&1 && [ -f "$WORK/$tag.ll" ]; then
     printf '%s  %s\n' "$(shasum -a 256 <"$WORK/$tag.ll" | cut -d' ' -f1)" "$tag" > "$WORK/parts/$tag"
   else
     # A fixture that does not compile is EXPECTED for some corpus entries
