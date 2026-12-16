@@ -1142,6 +1142,11 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   it) was reported as "its grant now ALSO allows" and failed the audit, as did reordered scope
   options or a path written with a trailing `/`. An entry is now new only when no recorded
   entry contains it.
+- **`march dap` reads `MARCH_LIB_PATH` and `MARCH_DEP_GRANTS` from the launch configuration's
+  `env`.** The debug adapter took the dependency grants only from the server's own environment
+  and loaded no library-path modules, so a program that calls a dependency could not be
+  debugged. Each launch now loads the modules on the library path and installs that launch's
+  grants.
 
 ## [0.9.0] - 2026-12-06
 

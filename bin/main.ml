@@ -8668,10 +8668,42 @@ let () =
       peel_dep_grants (Array.to_list (Array.sub argv 2 (Array.length argv - 2))) in
     install_dep_grants ?flag:dep_grants_flag ();
 
-    (* Build a runnable for a source path: parse → desugar → prepend stdlib →
-       run_module (the same shape as the interpreter run path). The session
-       installs the debug context; this thunk must not install its own. *)
-    let make_program path () =
+    (* A launch configuration's `env` reaches the server as the `launch`
+       request's arguments, not as this process's environment.  The program
+       runs in this process, so the two variables that decide what is loaded
+       and under which grants are applied here, per launch: MARCH_LIB_PATH
+       (the dependencies' modules) and MARCH_DEP_GRANTS (reinstalled with
+       [Dep_grants.set_active]; `--dep-grants FILE` on the server's command
+       line still wins).  A bad grants file fails the launch (the message
+       reaches the editor as stderr output), it does not end the server. *)
+    let apply_launch_env env =
+      List.iter (fun (k, v) ->
+          if k = "MARCH_LIB_PATH" || k = March_caps.Dep_grants.env_var then Unix.putenv k v)
+        env;
+      if List.exists (fun (k, _) -> k = "MARCH_LIB_PATH" || k = March_caps.Dep_grants.env_var) env
+      then begin
+        let module G = March_caps.Dep_grants in
+        match G.load_file ?flag:dep_grants_flag () with
+        | Ok (gs, edges) -> G.set_active ~edges gs
+        | Error (msg, line) ->
+          let file =
+            match dep_grants_flag with
+            | Some f -> f
+            | None -> Option.value (Sys.getenv_opt G.env_var) ~default:""
+          in
+          failwith
+            (Printf.sprintf "march: invalid dependency grants file %s%s: %s" file
+               (match line with Some n -> ":" ^ string_of_int n | None -> "")
+               msg)
+      end
+    in
+
+    (* Build a runnable for a source path: parse → desugar → load the modules
+       on the library path → prepend stdlib → run_module (the same shape as
+       the interpreter run path). The session installs the debug context;
+       this thunk must not install its own. *)
+    let make_program ~env path () =
+      apply_launch_env env;
       let src =
         let ic = open_in path in
         let n = in_channel_length ic in
@@ -8684,6 +8716,24 @@ let () =
       let module_ast =
         March_parser.Parse.module_of_lexbuf lexbuf in
       let desugared = March_desugar.Desugar.desugar_module module_ast in
+      (* The modules beside the program and on MARCH_LIB_PATH, as a run
+         loads them: a dependency's code is on the debugged program's path. *)
+      let desugared =
+        let (resolve_errors, extra_decls, _user_files) =
+          resolve_imports ~source_file:path desugared in
+        (match resolve_errors with
+         | [] -> ()
+         | e :: _ ->
+           failwith
+             (March_errors.Errors.headline_with_code
+                (March_resolver.Resolver.diagnostic_of_error e)));
+        if extra_decls = [] then desugared
+        else
+          { desugared with
+            March_ast.Ast.mod_decls =
+              March_desugar.Desugar.link_program
+                (extra_decls @ desugared.March_ast.Ast.mod_decls) }
+      in
       let stdlib_decls = load_stdlib () in
       (* No typecheck here, so erase straight after desugaring (§4.5). *)
       let desugared =
