@@ -1840,6 +1840,21 @@ let let_equality_rhs (e : A.expr) : bool =
    OUTER list while the obligation is about the new one). *)
 type launder = (string * A.expr) list
 
+(* A constructor value a `let` may record in [launder] for stage 2: a
+   constructor over variables, Int and Bool literals and such constructors.
+   Anything else (a call, arithmetic, a string) is left out, so the fact
+   `n == rhs` always translates or is not offered at all. *)
+let rec let_ctor_value (e : A.expr) : bool =
+  match e with
+  | A.ECon (_, args, _) ->
+    List.for_all
+      (function
+        | A.EVar _ | A.ELit ((A.LitInt _ | A.LitBool _), _) -> true
+        | A.ECon _ as c -> let_ctor_value c
+        | _ -> false)
+      args
+  | _ -> false
+
 let launder_shadow (lets : launder) (names : string list) : launder =
   if names = [] then lets
   else

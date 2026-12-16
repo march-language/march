@@ -2201,3 +2201,73 @@ end
 |} in
         U.expect out ~line:5 ~callee:"assert" "proved";
         U.not_proved out ~line:6 ~callee:"assert") ]
+
+(* Two `let` quirks in lemma bodies (todo 2026-11-06-lemma-checker-let-quirks).
+
+   1. A `let` in one arm that reuses the spelling of another arm's pattern
+      variable made the lemma `invalid_lemma` (L4): the structural certificate
+      trusts a component by NAME over the whole body, so a second binder of
+      `k` anywhere distrusted the `GMsg(_, k) -> lemma(k)` arm's `k`.
+   2. An `assert` naming a `let` bound to a constructor value was
+      `reflect-fuel`; the same assert with the constructor inline proved. *)
+let let_quirks_src =
+  {|mod Q do
+  type G = GMsg(Int, G) | GChoice(G, G) | GEnd
+  fn size(g : G) : Int do
+    match g do
+      GMsg(_, k) -> 1 + size(k)
+      GChoice(a, b) -> 1 + size(a) + size(b)
+      GEnd -> 0
+    end
+  end
+  fn pick(a : G, b : G) : G do GChoice(a, b) end
+  type Act = AMsg(Int, Int) | ATau
+  type Acts = ACons(Act, Acts) | ANil
+  type Lst = LCons(Int, Lst) | LNil
+  fn tr(l : Lst, f : Int) : Acts do
+    match l do
+      LNil -> ANil
+      LCons(t, k) -> ACons(AMsg(f, t), tr(k, f))
+    end
+  end
+|}
+
+let let_quirks =
+  [ gated "let_quirks: a `let` reusing another arm's pattern variable keeps the lemma valid" (fun () ->
+        let out =
+          run
+            (let_quirks_src
+           ^ "  @[lemma]\n  fn size_nonneg(g : G) : {Unit | size(g) >= 0} do\n    match g do\n      GMsg(f, k) -> size_nonneg(k)\n      GChoice(a, b) ->\n        let k = pick(a, b)\n        size_nonneg(a)\n        size_nonneg(b)\n      GEnd -> ()\n    end\n  end\nend\n")
+        in
+        expect_admitted out "size_nonneg");
+    gated "let_quirks_red: recursing on the `let`-bound name is still L4" (fun () ->
+        (* [bad]: the other arm's `k` is the let's, not a component.
+           [bad3]: the arm's own component `k` is rebound before the call. *)
+        let out =
+          run
+            (let_quirks_src
+           ^ "  @[lemma]\n  fn bad(g : G) : {Unit | size(g) >= 0} do\n    match g do\n      GMsg(f, k) -> bad(k)\n      GChoice(a, b) ->\n        let k = pick(a, b)\n        bad(k)\n      GEnd -> ()\n    end\n  end\n  @[lemma]\n  fn bad3(g : G) : {Unit | size(g) >= 0} do\n    match g do\n      GMsg(f, k) ->\n        let k = GMsg(0, g)\n        bad3(k)\n      GChoice(a, b) -> ()\n      GEnd -> ()\n    end\n  end\nend\n")
+        in
+        List.iter
+          (fun name ->
+            if not (invalid_lemma out ~name ~rule:"L4") then Alcotest.failf "%s must be invalid (L4):\n%s" name out)
+          [ "bad"; "bad3" ]);
+    gated "let_quirks: an assert through a `let` bound to a constructor proves" (fun () ->
+        let out =
+          run
+            (let_quirks_src
+           ^ "  @[lemma]\n  fn via_let(t : Int, k : Lst, f : Int) : {Unit | tr(LCons(t, k), f) == ACons(AMsg(f, t), tr(k, f))} do\n    let a = AMsg(f, t)\n    assert tr(LCons(t, k), f) == ACons(a, tr(k, f))\n    ()\n  end\nend\n")
+        in
+        expect_admitted out "via_let";
+        if not (List.exists (fun l -> String.starts_with ~prefix:"proved\tuser\t" l && contains l "\tassertion\t") (lines out))
+        then Alcotest.failf "the assert through `a` is not proved:\n%s" out);
+    gated "let_quirks_red: a wrong constructor in the `let` proves nothing" (fun () ->
+        let out =
+          run
+            (let_quirks_src
+           ^ "  @[lemma]\n  fn via_let_bad(t : Int, k : Lst, f : Int) : {Unit | tr(LCons(t, k), f) == ACons(AMsg(t, f), tr(k, f))} do\n    let a = AMsg(t, f)\n    assert tr(LCons(t, k), f) == ACons(a, tr(k, f))\n    ()\n  end\nend\n")
+        in
+        if not (unproved out "via_let_bad" || refuted out "via_let_bad") then
+          Alcotest.failf "via_let_bad is false:\n%s" out;
+        if List.exists (fun l -> String.starts_with ~prefix:"proved\tuser\t" l && contains l "\tassertion\t") (lines out)
+        then Alcotest.failf "the false assert is proved:\n%s" out) ]

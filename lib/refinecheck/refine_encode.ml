@@ -5218,6 +5218,107 @@ let structural_subvars ?(params : string list = []) (param : string) (body : A.e
   in
   fix []
 
+(* The scope-aware companion of [structural_subvars]: the bare-variable CALL
+   ARGUMENTS in [body] (the [A.name] of each `EVar`, compared physically)
+   whose referent, by lexical scoping, is a strict pattern component of
+   [param]'s entry value.
+
+   [structural_subvars] trusts a NAME, so it must distrust any name that is
+   also bound non-structurally somewhere, even in another arm where the two
+   bindings never meet: a `let k = pick(a, b)` in the `GChoice` arm made the
+   `GMsg(_, k) -> lemma(k)` arm's `k` untrusted, and the lemma `invalid_lemma`
+   (L4) (todo 2026-11-06-lemma-checker-let-quirks).  This pass tracks what
+   each name denotes where it is used instead: a binder is a component when
+   it is bound by a constructor sub-pattern of a `match` on [param] (while
+   [param] still holds its entry value) or on another component; every other
+   binder of the forms [structural_subvars] knows (`let`, local `fn`, lambda,
+   `let?`/`let*`, any other pattern) rebinds its name to a non-component.
+   The same binder forms as [structural_subvars], so it knows no fewer
+   rebindings than that function counts.
+
+   An argument seen as a component in one context and as anything else in
+   another (a subtree the AST shares) is not returned. *)
+let structural_arg_occurrences (param : string) (body : A.expr) : A.name list =
+  let rec pat_vars = function
+    | A.PatVar n -> [ n.A.txt ]
+    | A.PatCon (_, ps) | A.PatAtom (_, ps, _) | A.PatTuple (ps, _) -> List.concat_map pat_vars ps
+    | A.PatAs (p, n, _) -> n.A.txt :: pat_vars p
+    | A.PatRecord (fs, _) -> List.concat_map (fun (_, p) -> pat_vars p) fs
+    | A.PatOr (ps, _) -> List.concat_map pat_vars ps
+    | A.PatWild _ | A.PatLit _ -> []
+  in
+  let yes = ref [] and no = ref [] in
+  (* env: name -> is it a component (or, for [param], the entry value)?
+     Innermost binding first. *)
+  let bind v names env = List.map (fun n -> (n, v)) names @ env in
+  let is_struct env x = List.assoc_opt x env = Some true in
+  let pnames ps = List.map (fun (p : A.param) -> p.A.param_name.A.txt) ps in
+  let rec go env (e : A.expr) =
+    (match e with
+     | A.EApp (_, args, _) ->
+       List.iter
+         (function
+           | A.EVar v ->
+             if v.A.txt <> param && is_struct env v.A.txt then yes := v :: !yes else no := v :: !no
+           | _ -> ())
+         args
+     | _ -> ());
+    match e with
+    | A.EBlock (es, _) ->
+      ignore
+        (List.fold_left
+           (fun env ex ->
+             match ex with
+             | A.ELet (b, _) ->
+               go env b.A.bind_expr;
+               bind false (pat_vars b.A.bind_pat) env
+             | A.ELetFn (n, ps, _, fb, _) ->
+               go (bind false (n.A.txt :: pnames ps) env) fb;
+               bind false [ n.A.txt ] env
+             | ex ->
+               go env ex;
+               env)
+           env es)
+    | A.ELetFn (n, ps, _, fb, _) -> go (bind false (n.A.txt :: pnames ps) env) fb
+    | A.EMatch (sc, brs, _) ->
+      go env sc;
+      List.iter
+        (fun (br : A.branch) ->
+          (* The components this arm's pattern takes out of a structural
+             scrutinee: the variables under a constructor pattern, for a
+             variable scrutinee or position by position for a tuple of them. *)
+          let comps =
+            match sc, br.A.branch_pat with
+            | A.EVar s, A.PatCon (_, pats) when is_struct env s.A.txt -> List.concat_map pat_vars pats
+            | A.ETuple (cs, _), A.PatTuple (pats, _) when List.length pats = List.length cs ->
+              List.concat
+                (List.map2
+                   (fun (c : A.expr) (p : A.pattern) ->
+                     match c, p with
+                     | A.EVar s, A.PatCon (_, sub) when is_struct env s.A.txt -> List.concat_map pat_vars sub
+                     | _ -> [])
+                   cs pats)
+            | _ -> []
+          in
+          let all = pat_vars br.A.branch_pat in
+          (* A name the pattern binds twice (an or-pattern, or a repeated
+             spelling) is a component only if it is nothing else. *)
+          let others = List.filter (fun v -> not (List.mem v comps)) all in
+          let count v l = List.length (List.filter (( = ) v) l) in
+          let comps = List.filter (fun v -> count v all = count v comps) comps in
+          let env = bind true comps (bind false (others @ all) env) in
+          Option.iter (go env) br.A.branch_guard;
+          go env br.A.branch_body)
+        brs
+    | A.ELam (ps, lb, _) -> go (bind false (pnames ps) env) lb
+    | A.ELetQ (p, r, c, _) | A.ELetStar (p, r, c, _) ->
+      go env r;
+      go (bind false (pat_vars p) env) c
+    | e -> List.iter (go env) (children e)
+  in
+  go [ (param, true) ] body;
+  List.filter (fun n -> not (List.memq n !no)) !yes
+
 (* Every name a function binds: its parameters, and every `let` / `let fn` /
    `let?` / `let*` / lambda / match binder anywhere in its bodies (a union
    over all clauses; over-approximation is the safe direction for

@@ -1461,11 +1461,26 @@ let certify g ~(nonpos_call : int -> bool) (scc : int list) : cert =
        intra-SCC edge f -> g passes, at g's position, a variable in
        [structural_subvars] of f's own position.  Bare variables only: no
        arithmetic, no nullary constructor, no [List.nth] (§3.3). *)
+    (* …or, where the by-name set distrusts the spelling because another
+       scope binds it too, the scope-aware answer for this very occurrence
+       ([Refine_encode.structural_arg_occurrences]). *)
+    let occ_memo = ref [] in
+    let occs (o : owner) (i : int) : A.name list =
+      match List.nth_opt o.o_params i with
+      | Some (Some p) -> (
+        match List.find_opt (fun ((b, j), _) -> b == o.o_body && j = i) !occ_memo with
+        | Some (_, l) -> l
+        | None ->
+          let l = Refine_encode.structural_arg_occurrences p o.o_body in
+          occ_memo := ((o.o_body, i), l) :: !occ_memo;
+          l)
+      | _ -> []
+    in
     let edge_ok pos e =
       match List.nth_opt e.e_args (pos e.e_dst) with
       | Some (A.EVar v) -> (
         match sub e.e_owner (pos e.e_src) with
-        | Some set -> Hashtbl.mem set v.A.txt
+        | Some set -> Hashtbl.mem set v.A.txt || List.memq v (occs e.e_owner (pos e.e_src))
         | None -> false)
       | _ -> false
     in

@@ -3215,6 +3215,12 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
                   Some
                     ( A.EApp (A.EVar { A.txt = "=="; A.span = fsp }, [ A.EVar { A.txt = k; A.span = fsp }; rhs ], fsp),
                       false )
+              (* A constructor value, `let a = AMsg(f, t)`: `a == AMsg(f, t)`
+                 ([Refine_scope.let_ctor_value]; recorded by [visit]). *)
+              | A.ECon (_, _, csp) when !Reflect_state.arm_on && let_ctor_value rhs ->
+                Some
+                  ( A.EApp (A.EVar { A.txt = "=="; A.span = csp }, [ A.EVar { A.txt = k; A.span = csp }; rhs ], csp),
+                    false )
               | _ -> None)
             lets
         in

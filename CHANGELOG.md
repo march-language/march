@@ -386,6 +386,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Lemmas:** two `let` quirks in lemma bodies. A `let` in one `match` arm that reuses the name of another arm's pattern variable no longer makes a recursive lemma `invalid_lemma` (L4). An `assert` that names a `let` bound to a constructor value (`let a = AMsg(f, t)`) now proves like the same assert with the constructor written inline.
 - **Termination checking:** a top-level function that shares its name with an interface method the stdlib calls (a user `fn show(s : Set(Int))` that calls `to_string`) is no longer reported as a recursive unit. The call graph resolved the stdlib's own bare `show(h)` to the user's function.
 - **Refinements:** a `@[measure]` that returns `Set(String)` and collects a `String` constructor field is now usable in contracts. Its element sort was the opaque `Elem` while the field is a String, so the measure got no axioms; and a constructor argument with a String field (`Ent("a", Done)`) did not reflect at a call site. `member("a", names(Ent("a", Done)))` now proves, and the same call with `"b"` is reported as violated.
 - **`forge` cluster releases:** the "not registered" note no longer lists thousands of stdlib functions on the control-plane path. Without a prior manifest it counts only functions that could have a slot, and it prints at most 20 names plus a count of the rest.
