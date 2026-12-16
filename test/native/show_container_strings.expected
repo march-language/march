@@ -1,0 +1,46 @@
+a
+a
+a
+a
+a
+["a", "b"]
+Some("a")
+Ok("a")
+Err("bad")
+("a", 1)
+("a", "b", 3)
+("a", "b", "c", "d")
+("a", 2, "c", 4, "e")
+["a"]
+Some("a")
+["a"]
+x: ["a"] Some("b") ("t", 1) c
+[Some("a")]
+Some(["a"])
+[("a", ["b"])]
+Ok(("a", Some("b")))
+[[["deep"]]]
+(1, ("a", ("b", 2)))
+["a"]
+Some("a")
+("a", 1)
+["a"]
+("a", ["b"])
+["", "q\"q", "b\\s", "n\nl", "t\tb", "r\rr", "é ünï"]
+W("q\"q\n")
+{ n: 1, s: "q\"q\n" }
+[1, 2]
+[:ok]
+("a", :ok, 1.5, true, ())
+[<c>]
+Some(<c>)
+None
+[]
+W("a")
+Box("a")
+[W("a")]
+{ n: 1, s: "a" }
+Node(Leaf, "a", Leaf)
+[Node(Leaf, "a", Leaf)]
+["a!", "b!"]
+["a", "b"]

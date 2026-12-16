@@ -1352,6 +1352,10 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = None };
   { march_name = "to_string"; c_name = Some "march_value_to_string"; ret_ty = Some Tir.TString;
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_value_to_string(ptr %v)" };
+  (* The prelude container Show impls' element printer.  llvm_emit.ml has a
+     dedicated arm: only an element whose static type is String calls this. *)
+  { march_name = "__show_elem"; c_name = Some "march_show_elem"; ret_ty = Some Tir.TString;
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_show_elem(ptr %x, ptr %shown)" };
   (* Handle-box primitives (ocap phase 2, Task 2; runtime/march_handle.c).
      Stdlib-only; the box is the caller's handle type ([TPtr] here: the
      result is always the box pointer). Close and is_closed return the C
@@ -1707,6 +1711,7 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PDeclare "march_iolist_to_string";
   PDeclare "march_iolist_leaf";
   PDeclare "march_value_to_string_repr";
+  PDeclare "march_show_elem";
   PDeclare "march_record_shape_intern";
   PDeclare "march_record_set_shape";
   PDeclare "march_record_keys";

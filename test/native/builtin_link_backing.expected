@@ -6,7 +6,7 @@ true
 true
 [97, 233, 8364, 119070]
 []
-Some(A)
-Some(𝄞)
+Some("A")
+Some("𝄞")
 None
 None

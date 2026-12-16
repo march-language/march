@@ -314,6 +314,8 @@ let extern_borrow_table : (string * bool list) list = [
   ("string_length",        [true]);
   ("compare_string",       [true; true]);   (* march_compare_string only reads *)
   ("to_string",            [true]);
+  (* Reads both; the emitter's arm (llvm_emit.ml) returns an owned String. *)
+  ("__show_elem",          [true; true]);
   ("string_eq",            [true; true]);
   ("string_concat",        [true; true]);
   ("++",                   [true; true]);

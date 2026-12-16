@@ -1030,6 +1030,13 @@ let base_env : env =
   ; ("to_string", VBuiltin ("to_string", function
         | [v] -> VString (show_dispatch v)
         | _ -> eval_error "to_string: expected one argument"))
+    (* A container element's printed form: a String is quoted and escaped
+       (the repr form records and constructors already use), every other
+       value keeps its own `show`.  See typecheck_builtins.ml. *)
+  ; ("__show_elem", VBuiltin ("__show_elem", function
+        | [VString _; (VString _ as shown)] -> VString (value_to_string shown)
+        | [_; (VString _ as shown)] -> shown
+        | _ -> eval_error "__show_elem: expected a value and its shown String"))
 
     (* ---- Record introspection builtins ---- *)
 

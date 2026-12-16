@@ -750,6 +750,8 @@ native_shell_node: coverage audit (user + stdlib): 415 enforced, 0 inert (warned
 native_shell_node: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_shell_node_skew: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_shell_node_skew: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_show_container_strings: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_show_container_strings: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_show_list_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_show_list_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_signal_term_suppress: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
