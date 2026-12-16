@@ -1106,6 +1106,16 @@ jobs:
           bash test/test_ws_frame_limits.sh
           WS_INTERP=1 bash test/test_ws_frame_limits.sh
 
+      # ChannelSocket.plug_for on a compiled server: no client frame (a
+      # heartbeat, a join, an event or a disconnect after a join) takes the
+      # server down, and each gets its phx_reply. Fixed port 9898.
+      - name: ChannelSocket client frames (test/test_channel_socket.sh)
+        timeout-minutes: 5
+        run: |
+          eval $(opam env)
+          dune build bin/main.exe
+          bash test/test_channel_socket.sh
+
       - name: Cancel the rest of this run (pull request, first failure)
         if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
         uses: ./.github/actions/first-failure

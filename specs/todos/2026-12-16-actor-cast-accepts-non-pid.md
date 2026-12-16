@@ -20,5 +20,5 @@ Type the first argument `Pid(a)` (or make `actor_cast` stdlib-only), and move th
 to the existing convention for a stored Int pid: `send(pid_of_int(n), Msg)` with actor-declared
 messages (`stdlib/cluster_node.march:1783-1792`); `pid_of_int` on an unknown index resolves to a
 safe dead sentinel. That is PR 5 of section 4 in
-specs/plans/2026-12-16-large-unblocked-bugs-plan.md. The remotely reachable case is
-2026-12-16-channel-socket-client-frame-kills-compiled-server.md.
+specs/plans/2026-12-16-large-unblocked-bugs-plan.md. The remotely reachable case is fixed:
+specs/progress/2026-12-16-channel-socket-client-frame-kills-compiled-server.md.
