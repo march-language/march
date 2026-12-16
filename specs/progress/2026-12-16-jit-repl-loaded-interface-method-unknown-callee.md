@@ -27,3 +27,27 @@ An impl that writes the method itself (no default) fails the same way. The inter
 `default hi`. Likely cause: `load_decls_list` registers a loaded file's `DFn`s and `DMod`s
 with the JIT (`jit_register_fn`, `Repl_jit.register_module_decl`) but not its `DImpl`s, so
 the dispatch name `hi` has no JIT definition.
+
+## Fixed 2026-12-16
+
+Two things were missing, not one.
+
+1. The preload (`load_one_decl` in `lib/repl/repl.ml`, both the plain and the TUI loop) now
+   hands a file's `DInterface` and `DImpl` to `Repl_jit.register_module_decl`, which adds them
+   to the session's lowering context. That alone turned `Unknown_callee` into
+   `Ambiguous_iface_call` for `Hi$Mine.hi`.
+2. An impl in the lowering context is taken as already compiled (its body is not lowered),
+   which is true of the stdlib prelude only. And an impl method cannot be compiled ahead of
+   its callers: it lowers with a type-variable parameter, and Mono emits it only as the
+   specialisation a call site asks for. So `collect_iface_impls` (`lib/tir/lower.ml`) now
+   lowers the body of a top-level context impl whose span is not in the stdlib, as it already
+   did for the prelude's generic impls. The fragment that calls the method compiles the
+   specialisation; later fragments find it as a prior function.
+
+Test: "a preloaded file's interface methods are callable (JIT)" in `test/test_jit.ml` (a
+default method, a written one, a Float result, a call to another fn of the file). It fails
+without the fix.
+
+Still open, filed as `specs/todos/2026-12-16-jit-repl-impl-in-module-or-at-prompt.md`: an
+impl inside a module (`:load FILE`, which wraps the file in a `mod`) and an impl typed at
+the prompt.

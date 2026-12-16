@@ -816,6 +816,62 @@ let test_repl_preload_fns_jit () =
         Alcotest.failf "unexpected %S in the JIT session:\n%s" needle out)
     [ "Unknown_callee"; "not a function in scope"; "error" ]
 
+(* An interface and its impls in a preloaded file: the preload registered
+   the file's fns and modules with the JIT but not its impls, so a prompt
+   line calling a method was `Llvm_calls.Unknown_callee`.  A default method,
+   a written one, a Float result and a call to a fn of the file.
+   specs/progress/2026-12-16-jit-repl-loaded-interface-method-unknown-callee.md *)
+let test_repl_preload_impl_jit () =
+  with_temp_dirs [ "march_repl_impl" ] @@ fun dirs ->
+  let entry = Filename.concat (List.hd dirs) "same.march" in
+  let oc = open_out entry in
+  output_string oc
+    "mod Same do\n\
+    \  needs IO.Console\n\
+    \  interface Hi(a) do\n\
+    \    fn hi : a -> String do\n\
+    \      fn _x -> \"default hi\"\n\
+    \    end\n\
+    \    fn area : a -> Float\n\
+    \  end\n\
+    \  type Mine = Mine(Int)\n\
+    \  type Sq = Sq(Float, Int)\n\
+    \  fn helper(n : Int) : Int do n * 3 end\n\
+    \  impl Hi(Mine) do\n\
+    \    fn area(m) do\n\
+    \      match m do\n\
+    \        Mine(n) -> int_to_float(helper(n)) *. 1.5 +. 0.25\n\
+    \      end\n\
+    \    end\n\
+    \  end\n\
+    \  impl Hi(Sq) do\n\
+    \    fn hi(s) do\n\
+    \      match s do\n\
+    \        Sq(f, n) -> \"sq \" ++ float_to_string(f *. 2.0) ++ \" \" ++ int_to_string(n + 1)\n\
+    \      end\n\
+    \    end\n\
+    \    fn area(s) do\n\
+    \      match s do\n\
+    \        Sq(f, _) -> f *. f\n\
+    \      end\n\
+    \    end\n\
+    \  end\n\
+    \  fn main() do println(hi(Mine(1))) end\n\
+     end\n";
+  close_out oc;
+  let (out, code) =
+    run_repl_session ~args:("repl " ^ Filename.quote entry) ~env_prefix:"MARCH_REPL_INTERP=0"
+      [ "hi(Mine(1))"; "area(Mine(2))"; "hi(Sq(1.25, 4))"; "area(Sq(1.5, 0))"; "hi(Mine(7))" ] in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "expected %S in the JIT session, got:\n%s" needle out)
+    [ "= \"default hi\""; "= 9.25"; "= \"sq 2.5 5\""; "= 2.25" ];
+  List.iter (fun needle ->
+      if contains ~needle out then
+        Alcotest.failf "unexpected %S in the JIT session:\n%s" needle out)
+    [ "Unknown_callee"; "Ambiguous_iface_call"; "not a function in scope"; "error" ]
+
 (* Session lines typed at the JIT prompt: every [want] appears in the
    output, and no error does. *)
 let check_jit_session ~what lines want =
@@ -2439,6 +2495,8 @@ let () =
         test_repl_preload_lib_path_interp;
       Alcotest.test_case "a preloaded file's fns are callable (JIT)" `Quick
         test_repl_preload_fns_jit;
+      Alcotest.test_case "a preloaded file's interface methods are callable (JIT)" `Slow
+        test_repl_preload_impl_jit;
         Alcotest.test_case "use Foo.{f} at the prompt (JIT)" `Quick test_repl_use_names_jit;
         Alcotest.test_case "use Foo.* at the prompt (JIT)" `Quick test_repl_use_all_jit;
         Alcotest.test_case "a generic fn at the prompt (JIT)" `Quick test_repl_poly_fn_jit;

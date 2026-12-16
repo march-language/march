@@ -807,7 +807,7 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
              module-qualified names (Counter.create etc.) in later fragments.
              Uses input_tc (the env before the DMod) to avoid double-definition. *)
           (match jit_ctx, decl with
-           | Some jit, March_ast.Ast.DMod _ ->
+           | Some jit, (March_ast.Ast.DMod _ | March_ast.Ast.DInterface _ | March_ast.Ast.DImpl _) ->
              (try March_jit.Repl_jit.register_module_decl jit ~tc_env:input_tc decl
               with exn ->
                 Printf.eprintf "jit: module registration: %s\n%!" (Printexc.to_string exn))
@@ -1726,7 +1726,7 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
           tc_env := register_module_impls
               { new_tc with errors = March_errors.Errors.create () } [ decl ];
           (match jit_ctx, decl with
-           | Some jit, March_ast.Ast.DMod _ ->
+           | Some jit, (March_ast.Ast.DMod _ | March_ast.Ast.DInterface _ | March_ast.Ast.DImpl _) ->
              (try March_jit.Repl_jit.register_module_decl jit ~tc_env:input_tc decl
               with _ -> ())
            | _, March_ast.Ast.DFn _ when not !actors_declared ->
