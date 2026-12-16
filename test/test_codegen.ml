@@ -11236,8 +11236,8 @@ let test_precancelled_spawn_await_compiled () =
   let (project_root, main_exe, src, tmp) =
     write_march_source ~name:"precancel" precancelled_spawn_src in
   let expected =
-    "Err(cancelled)\nErr(cancelled)\nSome(Err(cancelled))\n\
-     Err(cancelled)\nlate ok\ncaptured" in
+    "Err(\"cancelled\")\nErr(\"cancelled\")\nSome(Err(\"cancelled\"))\n\
+     Err(\"cancelled\")\nlate ok\ncaptured" in
   let interp_out = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1"
     (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src)) in
   Alcotest.(check string) "interpreted" expected interp_out;
@@ -15109,7 +15109,7 @@ end
 |}
 
 let iface_method_as_value_expected =
-  "[(1, a), (2, b), (3, c)]\n[(x, 2), (y, 1)]\n1\nSome(seven)\ntrue"
+  "[(1, \"a\"), (2, \"b\"), (3, \"c\")]\n[(\"x\", 2), (\"y\", 1)]\n1\nSome(\"seven\")\ntrue"
 
 let test_iface_method_as_value_compiled () =
   let (project_root, main_exe, src, tmp) =
@@ -20108,6 +20108,7 @@ declare ptr  @march_hb_finish(i64 %hb)
 declare ptr  @march_iolist_to_string(ptr %iol)
 declare ptr  @march_iolist_leaf(ptr %s)
 declare ptr  @march_value_to_string_repr(ptr %v)
+declare ptr  @march_show_elem(ptr %x, ptr %shown)
 declare i32  @march_record_shape_intern(ptr %desc)
 declare void @march_record_set_shape(ptr %rec, ptr %desc, ptr %cache)
 declare ptr  @march_record_keys(ptr %rec)

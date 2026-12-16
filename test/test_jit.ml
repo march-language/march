@@ -2230,7 +2230,7 @@ let test_jit_file_to_string_generic () =
     if contains ~needle:"libLLVM not found" out then ()
     else
       check_jit_file ~label:"--jit to_string of generic containers" (out, code)
-        [ "[3.5, 1.25, 2.]"; "[1, 2, 3]"; "[a, b]"; "Some(7)"; "Err(no)";
+        [ "[3.5, 1.25, 2.]"; "[1, 2, 3]"; "[\"a\", \"b\"]"; "Some(7)"; "Err(\"no\")";
           "(1, 2.5)"; "[[1, 2], [3]]"; "[Some(1), None]" ]
   end
 
