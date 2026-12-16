@@ -82,11 +82,11 @@ mod HttpClient do
 
   -- Connection: what the `with_connection` callback holds. The socket that
   -- is current, the client whose pipeline each request runs through, and the
-  -- host scope of the module that opened it ("" = none). It is opaque, and
-  -- every public function takes it as `affine`: `request_on` uses the value
-  -- up and returns the one to use next, which holds a different socket after
-  -- a reconnect.
-  opaque type Connection = Connection(Socket, Client, String)
+  -- host scope of the module that opened it ("" = none). It is opaque and
+  -- `always_affine`: every binding of a Connection, in any module, may be
+  -- used at most once. `request_on` uses the value up and returns the one to
+  -- use next, which holds a different socket after a reconnect.
+  always_affine opaque type Connection = Connection(Socket, Client, String)
 
   -- -----------------------------------------------------------------------
   -- Client construction
@@ -880,7 +880,8 @@ mod HttpClient do
     conn_request(conn, req)
   end
 
-  -- `conn` is an ordinary value in here, so its parts can be read freely.
+  -- Matching on `conn` is its one use; the parts it yields are ordinary
+  -- values.
   pfn conn_request(conn : Connection, req) do
     match conn do
     Connection(s, client, scope) ->

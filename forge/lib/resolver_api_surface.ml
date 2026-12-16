@@ -206,8 +206,8 @@ and extract_one surf (d : Ast.decl) =
   | Ast.DType (Ast.Private, _, _, _, _) -> surf
   | Ast.DType (Ast.Public, name, params, tdef, _) ->
     public_type surf name params tdef
-  | Ast.DAlwaysLinearType (Ast.Private, _, _, _, _) -> surf
-  | Ast.DAlwaysLinearType (Ast.Public, name, params, tdef, _) ->
+  | Ast.DAlwaysLinearType (_, Ast.Private, _, _, _, _) -> surf
+  | Ast.DAlwaysLinearType (_, Ast.Public, name, params, tdef, _) ->
     public_type surf name params tdef
   | Ast.DMod (_, _, inner, _) ->
     extract_decls inner surf

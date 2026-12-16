@@ -65,9 +65,10 @@ Two gaps in affinity tracking were found here, filed, and fixed on the same bran
   now `linear_generic_param`, so the connection cannot leave the callback through its
   result. That is most of what `scoped` would have added.
 
-What is left is by design and filed for a decision
-(`specs/todos/2026-12-16-affine-is-per-binding-not-per-type.md`): a function that takes a
-plain `HttpClient.Connection` parameter receives an ordinary value and may copy it.
+One more hole was closed after that with a new declaration, `always_affine type`
+(`specs/progress/2026-12-16-affine-is-per-binding-not-per-type.md`): `Connection` is now an
+`always_affine opaque type`, so a function that takes a plain `HttpClient.Connection`
+parameter gets an affine parameter and cannot copy it.
 
 A copied `conn` is safe at run time. If its socket is still open the request goes out on
 it; if it was closed, `request_on` opens a new connection for that request. The worst case

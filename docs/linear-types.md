@@ -250,9 +250,10 @@ One limit: the mark belongs to the binding, not to the type. A function whose
 parameter is written with the plain type (`fn two(c : Conn)`) receives an
 ordinary value, so `affine` guards against reusing a value by accident, not
 against code written to copy it. A type whose every value must be guarded
-should be `always_linear` (below). A value of a scalar type (`Int`, `String`,
-...) and a value whose type is still a type variable do not keep the mark when
-moved.
+should be declared `always_affine` or `always_linear` (below); the standard
+library's `HttpClient.Connection` is `always_affine`. A value of a scalar type
+(`Int`, `String`, ...) and a value whose type is still a type variable do not
+keep the mark when moved.
 
 ---
 
@@ -315,6 +316,41 @@ fn main() : () do
   ()    -- error: The linear value `t` was never used.
 end
 ```
+
+### always_affine Types
+
+`always_affine type` is the affine twin: every binding of the type is tracked
+as affine, in every module, with no `affine` qualifier at any use site. A
+value may be dropped, but not used twice, and a function that takes one as a
+plain parameter gets an affine parameter:
+
+```march
+always_affine type Ticket = Ticket(Int)
+
+fn spend(t : Ticket) : Int do
+  match t do Ticket(n) -> n end     -- matching is the one use of t
+end
+
+fn two(t : Ticket) : (Ticket, Ticket) do
+  (t, t)    -- error: The affine value `t` is used more than once here.
+end
+
+fn main() : Int do
+  let t = Ticket(1)
+  let _unused = Ticket(2)           -- fine: an affine value may be dropped
+  spend(t)
+end
+```
+
+Use it for a value that goes stale when it is used, where dropping it is
+harmless: `HttpClient.Connection` is an `always_affine opaque type`, because
+each request returns the connection to use next. Everything else on this page
+that holds for an affine value holds for one of these types: a tuple, list or
+variant holding it is affine, and it cannot be passed to a function that is
+generic in it (`linear_generic_param`). `always_affine opaque type` keeps the
+constructors private, as `always_linear opaque type` does. Corpus witnesses:
+`accept/t466`; goldens `test/errors/linear_used_twice_36`, `_37`,
+`linear_generic_param_12`.
 
 See `surface-syntax.md`'s always_linear/`tag` section for the full typestate
 pattern, and `core-march-types.md` §2.9.1 for the promotion rule. Three

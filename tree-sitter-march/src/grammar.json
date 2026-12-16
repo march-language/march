@@ -2877,8 +2877,17 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "STRING",
-              "value": "always_linear"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "always_linear"
+                },
+                {
+                  "type": "STRING",
+                  "value": "always_affine"
+                }
+              ]
             },
             {
               "type": "BLANK"

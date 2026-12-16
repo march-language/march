@@ -126,7 +126,7 @@ let rec has_global_effect_decl decls =
 let rec provided_anchor_names decls =
   List.concat_map (function
     | March_ast.Ast.DType (_, tn, _, td, _)
-    | March_ast.Ast.DAlwaysLinearType (_, tn, _, td, _) ->
+    | March_ast.Ast.DAlwaysLinearType (_, _, tn, _, td, _) ->
       tn.March_ast.Ast.txt ::
       (match td with
        | March_ast.Ast.TDVariant variants ->

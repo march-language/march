@@ -1650,6 +1650,8 @@ let rec field_linearity env fty =
   | TLin (lin, _) when lin <> Ast.Unrestricted -> Some lin
   | TCon (name, _) when resolves_always_linear name env -> Some Ast.Linear
   | TTuple _ | TCon _ when contains_linear ~records:false env fty -> Some Ast.Linear
+  (* An `always_affine` type is affine wherever it is stored. *)
+  | TCon (name, _) when resolves_always_affine name env -> Some Ast.Affine
   | _ -> None
 
 (** A type that is linear or holds a linear value by ownership: a tuple
@@ -1686,6 +1688,7 @@ let rec contains_affine env t =
   | TLin (Ast.Affine, inner) ->
     (match repr inner with TChan _ -> false | _ -> true)
   | TLin (_, inner) -> contains_affine env inner
+  | TCon (name, _) when resolves_always_affine name env -> true
   | TTuple ts -> List.exists (contains_affine env) ts
   | TCon (n, args) when n = "List" || name_is_variant env n ->
     List.exists (contains_affine env) args

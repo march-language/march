@@ -105,7 +105,7 @@ let classify (d : Ast.decl) =
   | Ast.DFn (def, _) -> `Leaf ("f", def.fn_name.txt)
   | Ast.DLet (_, b, _) ->
     `Leaf ("l", match b.bind_pat with Ast.PatVar n -> n.txt | _ -> "")
-  | Ast.DType (_, n, _, _, _) | Ast.DAlwaysLinearType (_, n, _, _, _) -> `Leaf ("t", n.txt)
+  | Ast.DType (_, n, _, _, _) | Ast.DAlwaysLinearType (_, _, n, _, _, _) -> `Leaf ("t", n.txt)
   | Ast.DActor (_, n, _, _) -> `Leaf ("a", n.txt)
   | Ast.DInterface (i, _) -> `Leaf ("i", i.iface_name.txt)
   | Ast.DImpl (i, _) -> `Leaf ("impl", i.impl_iface.txt)

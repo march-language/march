@@ -1375,6 +1375,22 @@ let resolves_always_linear name env =
   then List.mem (env.current_module ^ "." ^ name) env.always_linear_types
   else List.mem name env.always_linear_types
 
+(** `always_affine type T` is registered in the SAME list as its linear twin,
+    under this key, so every path that fills or carries
+    [env.always_linear_types] (the pre-pass, the declaration arm, nested and
+    imported modules, a cached environment) covers it with no second
+    registry to keep in step.  [resolves_always_linear] never sees these
+    keys: a type name cannot contain `:`. *)
+let always_affine_key name = "affine:" ^ name
+
+(** [resolves_always_linear] for a type declared `always_affine type`: every
+    binding of it is affine.  Same local-shadow rule. *)
+let resolves_always_affine name env =
+  if env.current_module <> ""
+     && StrMap.mem (env.current_module ^ "." ^ name) env.types
+  then List.mem (always_affine_key (env.current_module ^ "." ^ name)) env.always_linear_types
+  else List.mem (always_affine_key name) env.always_linear_types
+
 (** Resolve a bare constructor name to a candidate [ctor_info].  When several
     candidates share the bare name (e.g. two DIFFERENT modules each declaring
     their own `Shared`, kept distinct by [add_ctor] since Task 1 of the FQN
@@ -1645,9 +1661,9 @@ let bare_ctors_of_type (ctors : ctor_info list StrMap.t) (type_name : string)
 let own_records_in ~(outer : string list) (decls : Ast.decl list) : string list =
   let records, others = List.fold_left (fun (records, others) -> function
       | Ast.DType (_, n, _, Ast.TDRecord _, _)
-      | Ast.DAlwaysLinearType (_, n, _, Ast.TDRecord _, _) ->
+      | Ast.DAlwaysLinearType (_, _, n, _, Ast.TDRecord _, _) ->
         (n.txt :: records, others)
-      | Ast.DType (_, n, _, _, _) | Ast.DAlwaysLinearType (_, n, _, _, _) ->
+      | Ast.DType (_, n, _, _, _) | Ast.DAlwaysLinearType (_, _, n, _, _, _) ->
         (records, n.txt :: others)
       | _ -> (records, others)) ([], []) decls
   in

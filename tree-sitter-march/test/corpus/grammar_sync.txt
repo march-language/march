@@ -879,3 +879,39 @@ end
                   object: (identifier)
                   field: (identifier))
                 right: (integer)))))))))
+
+================================================================================
+Declarations: always_affine type (variant, opaque, record)
+================================================================================
+
+mod M do
+  always_affine type Conn = Conn(Int)
+  always_affine opaque type Tok = Tok(String)
+  always_affine type R = { v : Int }
+end
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_def
+    (module_path
+      (type_identifier))
+    (type_def
+      (type_identifier)
+      (variant
+        (type_identifier)
+        (type_constructor
+          (type_constructor))))
+    (type_def
+      (type_identifier)
+      (variant
+        (type_identifier)
+        (type_constructor
+          (type_constructor))))
+    (type_def
+      (type_identifier)
+      (record_type
+        (record_type_field
+          (identifier)
+          (type_constructor
+            (type_constructor)))))))

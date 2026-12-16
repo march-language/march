@@ -75,5 +75,5 @@ Tests: `test/errors/linear_used_twice_34` (this program), `linear_used_twice_35`
 tuple result); both printed no diagnostic before the fix.
 
 What is still open is a different thing, filed as
-`specs/todos/2026-12-16-affine-is-per-binding-not-per-type.md`: a function whose parameter
+`specs/progress/2026-12-16-affine-is-per-binding-not-per-type.md` (since closed with `always_affine type`): a function whose parameter
 has the plain type takes the value over and may copy it.

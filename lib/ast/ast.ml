@@ -275,10 +275,14 @@ type decl =
   | DOpts of string list * span
   (** Module-level capability directives: [`"no_panic"`] from `cap no_panic`.
       The list allows multiple future directives; Phase 3c only uses `"no_panic"`. *)
-  | DAlwaysLinearType of visibility * name * name list * type_def * span
+  | DAlwaysLinearType of linearity * visibility * name * name list * type_def * span
   (** Always-linear type definition: [always_linear type Handle(r, s) = Handle(r)]
       Identical to DType at the value level, but every binding of this type is
-      automatically tracked as linear by the typechecker — no per-site [linear] annotation needed. *)
+      automatically tracked as linear by the typechecker — no per-site [linear] annotation needed.
+      The first field is [Linear] for `always_linear type` and [Affine] for its
+      twin `always_affine type`, whose every binding is tracked as affine (may
+      be dropped, may not be used twice).  Only the typechecker and the
+      formatter read it; everything else treats both as a type declaration. *)
   | DTransitions of name * transition list * span
   (** Compiler-enforced state-machine transitions for an always-linear handle type.
       [transitions Handle do R: S1 -> S2 via fn_name ... end]

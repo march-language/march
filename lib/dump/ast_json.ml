@@ -773,15 +773,19 @@ let rec decl_to_json (d : decl) : string =
       ("opts", Dump.json_list (List.map Dump.json_string opts));
       ("span", span_to_json span);
     ]
-  | DAlwaysLinearType (vis, n, params, def, span) ->
-    Dump.json_obj [
+  | DAlwaysLinearType (lin, vis, n, params, def, span) ->
+    Dump.json_obj ((* `always_affine type`: the same node, marked.  An
+                      `always_linear` one dumps exactly as before. *)
+                   (match lin with
+                    | Affine -> [ ("affine", "true") ]
+                    | _ -> []) @ [
       ("kind", Dump.json_string "DAlwaysLinearType");
       ("vis", visibility_to_json vis);
       ("name", name_to_json n);
       ("params", Dump.json_list (List.map name_to_json params));
       ("def", type_def_to_json def);
       ("span", span_to_json span);
-    ]
+    ])
   | DTransitions (n, transitions, span) ->
     Dump.json_obj [
       ("kind", Dump.json_string "DTransitions");
