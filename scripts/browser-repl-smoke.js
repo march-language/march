@@ -75,6 +75,16 @@ const CASES = [
   // the `Cap(IO)` parameter form is deprecated) runs as natively.
   { input: "fn main() needs IO do println(\"capped main\") end",
     output: "capped main\n", error: null },
+  // A `main` with a scoped request runs under that request, as `march file.march`
+  // launches it (the browser never launched before, so nothing was refused): a
+  // name outside the scope is refused by the launch grant.
+  { input: "fn main() needs IO.Console, IO.Mut(\"allowed\") do\n  let v : Result(Vault(Int), CapError) = Vault.new(\"other\")\n  match v do Ok(_) -> println(\"made\") | Err(e) -> println(Authority.describe(e)) end\nend",
+    output: "IO.Mut(\"other\") refused by the launch grant (IO.Console, IO.Mut(\"allowed\"))\n", error: null },
+  // The session's own launch (every kind, unscoped) is back after that `main`.
+  { input: "let after_main : Result(Vault(Int), CapError) = Vault.new(\"other\")",
+    output: "", error: null },
+  { input: "Result.is_ok(after_main)",
+    output: "true\n", error: null },
   { input: "let = 1",
     output: "", error: "unexpected equals sign — did you mean: let name = expr\nlet = 1\n    ^" },
   { input: "List.head([])",

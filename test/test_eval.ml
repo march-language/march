@@ -5928,6 +5928,62 @@ let test_restrict_union_eval () =
 end|} in
   Alcotest.(check string) "union" "IO.Console, IO.Clock" (vstr (call_fn env "run" []))
 
+(* The layer memo is bounded: more distinct literal sites than the cap, each
+   entered, and the table never holds more than the cap; a site entered again
+   after its entry was dropped still refuses. *)
+let test_restrict_layer_memo_bounded () =
+  let cap = !March_eval.Eval.restrict_layers_cap in
+  March_eval.Eval.restrict_layers_cap := 4;
+  Fun.protect ~finally:(fun () -> March_eval.Eval.restrict_layers_cap := cap) (fun () ->
+      let sites =
+        String.concat "\n"
+          (List.init 10 (fun i ->
+               Printf.sprintf
+                 "    let r%d = restrict IO.FileRead(\"/srv/%d/\") do probe(\"IO.FileRead\", \"/etc/x\") end"
+                 i i))
+      in
+      let env =
+        restrict_env
+          (restrict_probe_src
+             ("  fn run() do\n" ^ sites ^ "\n    r0 ++ r9\n  end"))
+      in
+      let first = vstr (call_fn env "run" []) in
+      Alcotest.(check bool) "at most the cap after ten sites" true
+        (March_eval.Eval.restrict_layers_count () <= 4);
+      let again = vstr (call_fn env "run" []) in
+      Alcotest.(check string) "the same refusals on re-entry" first again;
+      Alcotest.(check bool) "still at most the cap" true
+        (March_eval.Eval.restrict_layers_count () <= 4);
+      Alcotest.(check bool) ("refused: " ^ first) true
+        (String.length first > 0 && not (String.equal first "okok")))
+
+(* Only the ENTRY `main` is unframed (its clause is the launch request).  A
+   fn named `main` in another module is framed like any fn, as compiled code
+   frames it; the interpreter used to skip every fn named `main`.  `Zed.main`
+   is the entry here (the last nested `main`), so `Lib.main` is not. *)
+let test_non_entry_main_is_framed () =
+  let env = restrict_env {|mod Test do
+  needs IO.FileRead
+  mod Lib do
+    needs IO.FileRead
+    fn main() : String needs IO.FileRead("/srv/") do
+      match Authority.check("IO.FileRead", "/etc/x") do
+      Ok(_) -> "ok"
+      Err(e) -> Authority.describe(e)
+      end
+    end
+  end
+  mod Zed do
+    fn main() : Int do 0 end
+  end
+  fn run() : String do Lib.main() end
+end|} in
+  let got = vstr (call_fn env "run" []) in
+  let sub = "refused by" in
+  let n = String.length sub and m = String.length got in
+  let rec has i = i + n <= m && (String.sub got i n = sub || has (i + 1)) in
+  Alcotest.(check bool) ("Lib.main runs in its own frame: " ^ got) true (has 0)
+
 let test_restrict_restores_after_eval () =
   let env = restrict_env (restrict_probe_src {|  fn run() do
     let a = restrict IO.FileRead("/srv/") do probe("IO.FileRead", "/etc/x") end
@@ -6242,6 +6298,8 @@ let eval_suites =
         [
           Alcotest.test_case "restrict refuses computed target" `Quick (with_reset test_restrict_refuses_computed_target_eval);
           Alcotest.test_case "restrict union"      `Quick (with_reset test_restrict_union_eval);
+          Alcotest.test_case "non-entry main is framed" `Quick (with_reset test_non_entry_main_is_framed);
+          Alcotest.test_case "restrict layer memo is bounded" `Quick (with_reset test_restrict_layer_memo_bounded);
           Alcotest.test_case "restrict restores after" `Quick (with_reset test_restrict_restores_after_eval);
           Alcotest.test_case "grant_refuses_computed_eval" `Quick (with_reset test_grant_refuses_computed_eval);
           Alcotest.test_case "grant_callback_eval" `Quick (with_reset test_grant_callback_eval);

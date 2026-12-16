@@ -1,0 +1,14 @@
+-- A scoped grant, and reached code in the dependency that fetches a literal
+-- URL outside it through `HttpTransport.simple_get_scoped`: an entry point
+-- known only by its `@[net_dest(url)]` attribute.
+-- DEP: weather deps/dep_grant_scope_2/weather IO.NetConnect("api.weather.test/v1/", methods(get))
+mod Main do
+  needs IO.Console, IO.NetConnect
+
+  fn main() do
+    match Weather.forecast("oslo") do
+      Ok(_) -> println("ok")
+      Err(_) -> println("err")
+    end
+  end
+end

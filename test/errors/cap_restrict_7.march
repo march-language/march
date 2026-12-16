@@ -1,0 +1,25 @@
+mod Main do
+  needs IO.Console
+  needs IO.FileRead
+
+  fn slurp(p : String) do
+    File.read(p)
+  end
+
+  -- A function of this module used as a value in the block: the caret goes
+  -- on the reference, not on the `restrict` keyword.
+  fn reader() do
+    restrict IO.Console do
+      println("picking a reader")
+      slurp
+    end
+  end
+
+  fn main() do
+    let r = reader()
+    match r("/etc/hosts") do
+    Ok(_) -> println("read")
+    Err(_) -> println("refused")
+    end
+  end
+end

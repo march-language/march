@@ -560,8 +560,26 @@ let ffi_resource_tbl : (string, unit) Hashtbl.t = Hashtbl.create 16
     Reset at the start of each [eval_module_env] run. *)
 let module_registry : (string, value) Hashtbl.t = Hashtbl.create 64
 
-(** Layers of literal [restrict] sites, built once per site (ocap phase 5). *)
+(** The qualified name of the program's entry `main` ([main], [App.main]):
+    [March_ast.Cap_request.entry_main] of the module being run, set by
+    [eval_module_env].  [None] outside a program run (the REPL, a unit test
+    evaluating declarations one by one), where the entry is a bare [main]. *)
+let entry_main_name : string option ref = ref None
+
+(** Is the fn with this module-qualified name the entry `main`?  The rule
+    compiled code applies ([Tir_names.entry_main_of_names]): only the entry's
+    `needs` clause is a launch request rather than a frame. *)
+let is_entry_main (qname : string) : bool =
+  qname = Option.value !entry_main_name ~default:"main"
+
+(** Layers of literal [restrict] sites, built once per site (ocap phase 5).
+    A memo only: a layer is a pure function of its key, so dropping an entry
+    costs one rebuild.  It is emptied at each [eval_module_env] run and when
+    it reaches [restrict_layers_cap] entries, so a long REPL session that
+    keeps defining functions with restricts cannot grow it without bound. *)
 let restrict_layers : (string * int * int * string, value) Hashtbl.t = Hashtbl.create 16
+let restrict_layers_cap : int ref = ref 1024
+let restrict_layers_count () : int = Hashtbl.length restrict_layers
 
 (** Callback set by the driver (main.ml / REPL) to load a stdlib module
     on demand.  When set, [ensure_module_loaded] calls this to parse,
@@ -2800,7 +2818,11 @@ and eval_expr_inner (env : env) (e : expr) : value =
         let key = (sp.file, sp.start_line, sp.start_col, text) in
         (match Hashtbl.find_opt restrict_layers key with
          | Some l -> l
-         | None -> let l = mk text in Hashtbl.replace restrict_layers key l; l)
+         | None ->
+           let l = mk text in
+           if Hashtbl.length restrict_layers >= !restrict_layers_cap then
+             Hashtbl.reset restrict_layers;
+           Hashtbl.replace restrict_layers key l; l)
       | None ->
         let entries = List.filter (function ETuple ([], _) -> false | _ -> true) es in
         let scopes = List.map (eval_expr env) entries in
@@ -4192,13 +4214,15 @@ let forward_stub (scope_ref : (string * value) list ref) (name : string) : value
     ([Authority.frame_layer]); entering is [Authority.enter_fn]; leaving
     restores the slot even when the body raises.  When this definition's
     layer is already on top (a self call) nothing is entered, so the call
-    stays a tail call.  [main] gets no frame: its clause is the launch
-    request.  The frame reports the fn's module-qualified source name, the
+    stays a tail call.  The entry [main] gets no frame: its clause is the
+    launch request.  Any other fn named `main` (a nested module's, when it
+    is not the entry) is framed like every fn, as compiled code frames it
+    ([is_entry_main]).  The frame reports the fn's module-qualified source name, the
     name the compiled frame uses ([Lower_state.fn_needs]). *)
 let framed_call (def : fn_def) (defn_prefix : string) (env_ref : env ref)
     (call : value list -> value) : value list -> value =
   match def.fn_needs with
-  | Some (entries, _) when def.fn_name.txt <> "main" ->
+  | Some (entries, _) when not (is_entry_main (defn_prefix ^ def.fn_name.txt)) ->
     let text, _ = March_ast.Cap_request.request_of_entries entries in
     let name = defn_prefix ^ def.fn_name.txt in
     let layer = lazy (apply (lookup "Authority.frame_layer" !env_ref)
@@ -5067,6 +5091,9 @@ let eval_module_env ?launch (m : module_) : env =
   closure_prefix_override := None;
   module_stack := [];
   Hashtbl.clear module_registry;
+  Hashtbl.reset restrict_layers;
+  entry_main_name :=
+    Option.map (fun (name, _, _) -> name) (March_ast.Cap_request.entry_main m);
   Hashtbl.clear actor_defs_tbl;
   actor_grants := [];
   Hashtbl.clear grant_frames;

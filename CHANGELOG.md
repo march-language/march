@@ -1135,6 +1135,31 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   helpers and `Config.new_store`, and a literal one is the compile-time error
   `cap_reserved_name`. New: `NodeQueue.local_sinks()` counts this process's live local
   (loopback) queues, and `SessionNode.offer_keys()` the entries its session offers hold.
+- **`@[deprecated("...")]` on an `actor` is now a parse error.** It was accepted and
+  dropped, so no use of the actor ever warned. The attribute marks functions only (as the
+  errors for a `type` and a `mod` already said); the hint says what to do instead.
+- **A literal URL outside a scoped dependency grant is reported at compile time through every
+  `@[net_dest]` entry point.** The check knew its entry points from a hand-kept list that
+  missed `HttpTransport.simple_get_scoped`, so such a call was refused only at run time. The
+  list is now read from the `@[net_dest(url)]` attribute (`dep_grant_scope`).
+- **`cap_restrict` errors point at the reference that is the problem.** When a `restrict`
+  block called a local `fn go` and later the top-level `go`, the caret was on the local call; a
+  function used as a value was reported at the `restrict` keyword. Both now point at the
+  reference itself. The `let?` hint for a computed scope prints a non-ASCII string as written,
+  not as byte escapes.
+- **The interpreter's memo of `restrict` layers is bounded**, so a long REPL session that keeps
+  defining functions with `restrict` blocks no longer grows it for the life of the process.
+- **The in-browser March launches with an authority.** The "Try it" REPL never set a launch
+  authority, so a `main` with a scoped request (`needs IO.Mut("allowed")`) was not held to it.
+  The session now launches as the terminal REPL does, and a `main` that declares `needs` runs
+  under its own request.
+- **A host-scoped module may use a socket it was handed.** `Socket.write(s, ...)` and
+  `Tls.connect(s, ...)` in a module with `needs IO.NetConnect("host")` were refused with
+  `cap_host_unproven`, though a `Socket` can only come from a checked open. Opening a
+  connection is judged as before.
+- **Interpreted and compiled runs agree on the frame of a function named `main`.** The
+  interpreter ignored the `needs` clause of every `main`; only the entry `main`'s clause is the
+  launch request. A scoped clause on another module's `main` is now enforced in both.
 
 ## [0.9.0] - 2026-12-06
 

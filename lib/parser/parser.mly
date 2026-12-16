@@ -789,6 +789,11 @@ decl:
     { let attrs = List.map fst attrs in if List.exists (fun a -> a = "no_alloc"
                         || (String.length a > 9 && String.sub a 0 9 = "no_alloc:")) attrs then
         error_raise "`@[no_alloc]` only applies to `fn` and `pfn` declarations, not to actors." None $startpos(attrs);
+      (* `@[deprecated("...")]` marks functions only.  It used to be accepted
+         here and dropped, so a use of the actor warned about nothing. *)
+      if List.mem "deprecated" attrs then
+        error_raise "`@[deprecated(\"...\")]` goes before a `fn` or `pfn`; an actor does not take it."
+          (attr_not_on_decl_hint "an actor") $startpos(attrs);
       let compat = List.fold_left (fun acc a ->
           let n = String.length a in
           if n > 7 && String.sub a 0 7 = "compat:" then String.sub a 7 (n - 7) else acc
@@ -809,6 +814,11 @@ decl:
     { let attrs = List.map fst attrs in if List.exists (fun a -> a = "no_alloc"
                         || (String.length a > 9 && String.sub a 0 9 = "no_alloc:")) attrs then
         error_raise "`@[no_alloc]` only applies to `fn` and `pfn` declarations, not to actors." None $startpos(attrs);
+      (* `@[deprecated("...")]` marks functions only.  It used to be accepted
+         here and dropped, so a use of the actor warned about nothing. *)
+      if List.mem "deprecated" attrs then
+        error_raise "`@[deprecated(\"...\")]` goes before a `fn` or `pfn`; an actor does not take it."
+          (attr_not_on_decl_hint "an actor") $startpos(attrs);
       let compat = List.fold_left (fun acc a ->
           let n = String.length a in
           if n > 7 && String.sub a 0 7 = "compat:" then String.sub a 7 (n - 7) else acc

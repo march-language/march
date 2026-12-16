@@ -59,7 +59,8 @@ let net_dest_attr (attrs : string list) : string option =
 
 let method_of (name : string) : string option =
   match name with
-  | "HttpTransport.simple_get" | "HttpClient.get" | "HttpClient.stream_get" -> Some "get"
+  | "HttpTransport.simple_get" | "HttpTransport.simple_get_scoped"
+  | "HttpClient.get" | "HttpClient.stream_get" -> Some "get"
   | "HttpClient.post" -> Some "post"
   | "HttpClient.put_request" -> Some "put"
   | "HttpClient.delete" -> Some "delete"
