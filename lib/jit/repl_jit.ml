@@ -27,7 +27,7 @@ let is_macos () =
   Sys.file_exists "/System/Library/CoreServices/SystemVersion.plist"
 
 type t = {
-  runtime_so   : string [@warning "-69"];
+  runtime_so   : string;
   clang        : string;
   tmp_dir      : string;
   undef_flag   : string;  (* "-undefined dynamic_lookup" on macOS, "" elsewhere *)
@@ -2006,9 +2006,20 @@ let precompile_stdlib ctx
        let st = Unix.stat Sys.executable_name in
        Printf.sprintf "%d:%.0f" st.Unix.st_size st.Unix.st_mtime
      with _ -> "unknown") in
+  (* And on the runtime .so the prelude links against.  Its file name carries
+     the runtime sources' hash ([Toolchain.ensure_runtime_so] names it
+     libmarch_runtime_<hash16>.so).  On macOS the prelude .so records that
+     path, so after a runtime-only edit (compiler binary unchanged) a prelude
+     keyed without it bound its runtime calls to the OLD runtime .so, loaded
+     next to the new one: two copies of every runtime global and
+     thread-local in one process (the authority slot was the one seen).
+     specs/progress/2026-12-15-jit-prelude-cache-ignores-runtime-so.md *)
+  let runtime_id = Filename.basename ctx.runtime_so in
   let short_hash =
     String.sub
-      (Digest.to_hex (Digest.string (content_hash ^ "|" ^ compiler_id))) 0 16 in
+      (Digest.to_hex
+         (Digest.string (content_hash ^ "|" ^ compiler_id ^ "|" ^ runtime_id)))
+      0 16 in
   (* The `ty1` generation tag marks "this cache entry has a .types companion".
      [compiler_id] above already makes a pre-change compiler's blobs
      unreachable to this one (any rebuild moves the executable's size/mtime),

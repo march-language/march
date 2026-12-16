@@ -3,12 +3,15 @@
    (specs/progress/2026-12-07-hcr-impl-hash-churn-on-added-function.md):
    - a residual type variable's typechecker id (`'_64419`), in the signature
      of a lifted lambda or of drop glue and in types the printer does not show;
-   - the source line of a `panic`, through `__panic_site(file, line, ...)`.
+   - the source line of a `panic`, through `__panic_site(file, line, ...)`;
+   - the source line of a `restrict`, in its layer fn's "file:line"
+     (specs/progress/2026-12-15-hcr-restrict-layer-line-in-hash.md).
    Each spurious change made `forge deploy hot` activate code that did not
    change. *)
 
 let base = {|mod HashStable do
   needs IO.Console
+  needs IO.FileRead
 
   pfn empty_pairs() do
     Nil
@@ -40,8 +43,22 @@ let base = {|mod HashStable do
     List.length(List.map(Nil, fn x -> x))
   end
 
-  fn main() needs IO.Console do
-    println(int_to_string(nothing() + pick(Some(1), 2) + boom(1) + ids()))
+  fn check_read(p : String) : Result((), CapError) do
+    Authority.check("IO.FileRead", p)
+  end
+
+  fn scoped() : Int do
+    let probe = restrict IO.FileRead("/srv/") do
+      fn p -> check_read(p)
+    end
+    match probe("/srv/a") do
+      Ok(_) -> 1
+      Err(_) -> 0
+    end
+  end
+
+  fn main() needs IO.Console, IO.FileRead do
+    println(int_to_string(nothing() + pick(Some(1), 2) + boom(1) + ids() + scoped()))
   end
 end
 |}
@@ -117,7 +134,8 @@ let test_added_function_moves_no_hash () =
       (* The fixture must hold what the test is about. *)
       List.iter (fun n ->
           if not (Hashtbl.mem b n) then Alcotest.failf "the base manifest has no line for %s" n)
-        [ "boom"; "count"; "ids"; "$lam0_count$apply$0_count"; "__drop$List_V0" ];
+        [ "boom"; "count"; "ids"; "$lam0_count$apply$0_count"; "__drop$List_V0";
+          "scoped"; "scoped$restrict0$auth_layer" ];
       let moved = Hashtbl.fold (fun n rest acc ->
           match Hashtbl.find_opt a n with
           | Some rest' when String.equal rest rest' -> acc

@@ -16,3 +16,15 @@ The repl_jit comment says renaming would desynchronise the fragments' closure-sl
 bare name and `is_c_runtime_fn`; the fix has to rename in both places, or route `--jit`
 file runs (not REPL fragments) through the renaming lowering. Found 2026-11-16 on
 claude/ocap-p4-runtime-636cb3; pre-existing (independent of that branch's change).
+
+## Closed 2026-12-15: already fixed on main
+
+Fixed by fea29eaf4 ("fix(jit): rename a user fn named like an interface method in a --jit
+run"): `run_program` in `lib/jit/repl_jit.ml` lowers a whole program with
+`~shadow_builtins:true`, so `--jit` file runs get the same renaming as the native and JS
+pipelines. REPL fragments still lower with `~shadow_builtins:false`, as the todo allowed.
+
+Nothing ran these fixtures under `--jit`, so two `jit_file` cases in `test/test_jit.ml` now run
+`test/native/shadowed_negate_not.march` and `shadowed_builtin_cross_module.march` with `--jit`
+and require their `.expected` goldens. With `run_program` set back to `~shadow_builtins:false`,
+both fail.

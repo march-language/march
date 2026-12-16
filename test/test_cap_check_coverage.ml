@@ -145,19 +145,27 @@ let code_text (lines : string array) (sp : March_ast.Ast.span) : string =
   done;
   Buffer.contents buf
 
+(* A call spelled like a builtin the stdlib shadows reaches the stdlib
+   function, which checks: `println` (the Prelude's) in every file, but
+   `random_bytes` only inside crypto.march, where the bare name is Crypto's
+   own fn. Anywhere else a bare `random_bytes` is the raw builtin and must
+   check like any other. *)
+let exempt_in f n =
+  n = "println" || (n = "random_bytes" && f = "crypto.march")
+
 let offenders () : (string * string) list =
   let dir = stdlib_dir () in
   let files =
     Sys.readdir dir |> Array.to_list
     |> List.filter (fun f -> Filename.check_suffix f ".march" && f <> "authority.march")
     |> List.sort compare in
-  (* A call spelled like a builtin the stdlib shadows (`println` is the
-     Prelude's, `random_bytes` Crypto's inside Crypto) reaches the stdlib
-     function, which checks. *)
-  let shadowed = March_typecheck.Io_ops_gen.shadowed_by_stdlib in
-  let checked = List.filter_map (function
-      | (n, Ops.Checked _) when not (List.mem n shadowed) -> Some n | _ -> None) Ops.table in
+  List.iter (fun n ->
+      if not (exempt_in "crypto.march" n) then
+        Alcotest.failf "shadowed_by_stdlib lists %s, which exempt_in does not know" n)
+    March_typecheck.Io_ops_gen.shadowed_by_stdlib;
   List.concat_map (fun f ->
+      let checked = List.filter_map (function
+          | (n, Ops.Checked _) when not (exempt_in f n) -> Some n | _ -> None) Ops.table in
       let path = Filename.concat dir f in
       let lines = read_lines path in
       let m =
@@ -199,7 +207,12 @@ let test_detects_an_unchecked_call () =
   Alcotest.(check bool) "a definition is not a call" false
     (calls_name "  fn random_bytes(n) do\n" "random_bytes");
   Alcotest.(check bool) "a call after a definition is" true
-    (calls_name "  pfn f(n) do\n    random_bytes(n)\n" "random_bytes")
+    (calls_name "  pfn f(n) do\n    random_bytes(n)\n" "random_bytes");
+  Alcotest.(check bool) "random_bytes is exempt inside crypto.march" true
+    (exempt_in "crypto.march" "random_bytes");
+  Alcotest.(check bool) "but not in any other stdlib file" false
+    (exempt_in "string.march" "random_bytes");
+  Alcotest.(check bool) "println is exempt everywhere" true (exempt_in "string.march" "println")
 
 let tests =
   [

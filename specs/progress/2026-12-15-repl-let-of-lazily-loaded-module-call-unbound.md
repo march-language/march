@@ -17,3 +17,9 @@ definitions are not present, while the expression path loads them.
 so a user meets this only by calling it. Fix where the REPL evaluates a `let`: load the
 module the way the expression path does. Test: the session above in `test/test_jit.ml`,
 expecting `val n = 7`.
+
+## Closed (2026-12-15): already fixed on main
+
+On 96629dd13, `let n = LazyNicheProbe.first_or([7, 8], 3)` at the prompt prints `val n = 7`.
+The session is now pinned: `test_repl_registry_fn_is_typed` in `test/test_jit.ml` also sends
+the `let` and expects `val n = 7`.

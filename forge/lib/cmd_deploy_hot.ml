@@ -351,8 +351,16 @@ let activation_set ~(new_slots : bool) ~(declared : string -> bool) ~(registered
   Option.iter (fun p -> List.iter (fun f -> Hashtbl.replace prior_hash f.fn_name f.fn_impl_hash) p.functions) prior;
   let changed_since_prior f =
     match Hashtbl.find_opt prior_hash f.fn_name with Some h -> h <> f.fn_impl_hash | None -> true in
+  (* With no [prior] (the recorder path reads what runs from VERSIONS, which
+     has no per-function hashes) every function counts as changed, and the
+     list was every function without a slot: ~9,000 stdlib internals that
+     can never have one.  Then only the manifest's [# slots] names count:
+     those are the ones a node could have had a slot for.
+     specs/progress/2026-12-15-cluster-release-not-registered-noise.md *)
   let unreachable =
-    List.filter (fun f -> not (reg f.fn_name) && changed_since_prior f) m.functions in
+    List.filter (fun f ->
+        not (reg f.fn_name) && changed_since_prior f
+        && (prior <> None || Hashtbl.mem slot_set f.fn_name)) m.functions in
   (* The carriers of what is registered now (whatever changed), then those of
      what ships inside its callers (what changed); the walk stops at a slot
      registered now too, which is in the batch. *)
@@ -380,6 +388,23 @@ let activation_set ~(new_slots : bool) ~(declared : string -> bool) ~(registered
     |> List.sort_uniq compare
   in
   { changed; registered_now; carriers; unreachable }
+
+(** The NOTE lines for functions a deploy does not register: a header, then
+    at most [limit] names, then how many more. *)
+let not_registered_note ?(limit = 20) ~(new_slots : bool) ~(why : string)
+    (names : string list) : string list =
+  match names with
+  | [] -> []
+  | _ ->
+    let n = List.length names in
+    let header =
+      if new_slots then
+        Printf.sprintf "NOTE: %d function(s) have no slot on the node and are not registered; \
+                        they ship inside their callers:" n
+      else Printf.sprintf "NOTE: %d function(s) are new; they ship inside their callers (%s):" n why in
+    let shown = List.filteri (fun i _ -> i < limit) names in
+    (header :: List.map (fun x -> "  " ^ x) shown)
+    @ (if n > limit then [ Printf.sprintf "  ... and %d more" (n - limit) ] else [])
 
 (** The distinct functions [a] activates. *)
 let activation_names (a : activation) : string list =
@@ -1928,16 +1953,9 @@ let rec run ?(tunnel = true) ~ssh_host ~remote_socket ~signing_pubkey ~sk ~manif
       if act.registered_now <> [] then
         Printf.printf "registering %d new function(s): %s\n%!" (List.length act.registered_now)
           (String.concat ", " !registering);
-      let not_registered = act.unreachable in
-      if not_registered <> [] then begin
-        if new_slots then
-          Printf.printf "NOTE: %d function(s) have no slot on the node and are not registered; \
-                         they ship inside their callers:\n" (List.length not_registered)
-        else
-          Printf.printf "NOTE: %d function(s) are new; they ship inside their callers (%s):\n"
-            (List.length not_registered) carrier_path_why;
-        List.iter (fun fm -> Printf.printf "  %s\n" fm.fn_name) not_registered
-      end;
+      List.iter print_endline
+        (not_registered_note ~new_slots ~why:carrier_path_why
+           (List.map (fun fm -> fm.fn_name) act.unreachable));
       let changed_slots = act.changed in
       let registered_now = act.registered_now in
       (* Callers that carry a function the server has no slot for (see
@@ -1954,7 +1972,7 @@ let rec run ?(tunnel = true) ~ssh_host ~remote_socket ~signing_pubkey ~sk ~manif
       let born fm = List.memq fm registered_now in
 
       if to_activate = [] then begin
-        if not_registered <> [] then
+        if act.unreachable <> [] then
           Printf.printf "No hot-deployable changes detected (the new functions have no running caller to carry them; a restart delivers them).\n%!"
         else
           Printf.printf "No changes detected — server is already up to date.\n%!";

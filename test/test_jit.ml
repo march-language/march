@@ -709,6 +709,38 @@ let with_temp_dirs (prefixes : string list) (k : string list -> unit) : unit =
    file sit in two unrelated temp dirs, so only MARCH_LIB_PATH can supply
    the module. *)
 
+(* `march repl FILE` with two functions that call each other: the preload
+   checked each declaration alone, so each was `unbound_variable` and neither
+   could be called. They are now loaded together as one module, imported, so
+   both answer unqualified and qualified, in both engines.
+   specs/progress/2026-12-15-repl-preload-mutual-recursion-unbound.md *)
+let test_repl_preload_mutual_recursion engine () =
+  with_temp_dirs [ "march_repl_mutual" ] @@ fun dirs ->
+  let dir = List.hd dirs in
+  let entry = Filename.concat dir "mr.march" in
+  let oc = open_out entry in
+  output_string oc
+    "mod MR do\n\
+    \  needs IO.Console\n\
+    \  fn ev(n : Int) : Bool do if n == 0 do true else od(n - 1) end end\n\
+    \  fn od(n : Int) : Bool do if n == 0 do false else ev(n - 1) end end\n\
+     end\n";
+  close_out oc;
+  let (out, code) =
+    run_repl_session ~args:("repl " ^ Filename.quote entry)
+      ~env_prefix:("MARCH_REPL_INTERP=" ^ engine)
+      [ "ev(10)"; "od(3)"; "MR.ev(3)" ] in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  if contains ~needle:"cannot find" out || contains ~needle:"Unknown_callee" out then
+    Alcotest.failf "the preloaded functions were not callable:\n%s" out;
+  let count needle =
+    let n = ref 0 and i = ref 0 and nl = String.length needle in
+    while !i + nl <= String.length out do
+      if String.sub out !i nl = needle then (incr n; i := !i + nl) else incr i
+    done; !n in
+  if count "= true" < 2 || count "= false" < 1 then
+    Alcotest.failf "expected ev(10) = true, od(3) = true, MR.ev(3) = false, got:\n%s" out
+
 let test_repl_preload_lib_path_interp () =
   with_temp_dirs [ "march_repl_lib"; "march_repl_app" ] @@ fun dirs ->
   let lib = List.nth dirs 0 and app = List.nth dirs 1 in
@@ -1022,6 +1054,25 @@ let test_jit_file_clang () =
     check_jit_file ~label:"--jit (clang backend)"
       (run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=clang" jit_file_fib_src)
       ["checksum=6765"]
+
+(* An entry fn named like a builtin under --jit (todo 2026-11-16, fixed by
+   fea29eaf4's ~shadow_builtins:true in [run_program]). The two test/native
+   shadow fixtures must print their goldens: before, --jit kept the bare
+   TIR name, so the builtin ran instead of the user's fn. *)
+let test_jit_file_shadowed_builtin fixture () =
+  if not (clang_available ()) then ()
+  else begin
+    let dir = Filename.concat (Filename.dirname Sys.executable_name) "native" in
+    let read p =
+      let ic = open_in_bin p in
+      let s = really_input_string ic (in_channel_length ic) in
+      close_in ic; s in
+    let src = read (Filename.concat dir (fixture ^ ".march")) in
+    let want = read (Filename.concat dir (fixture ^ ".expected")) in
+    let (out, code) = run_jit_file ~env_prefix:"MARCH_JIT_BACKEND=clang" src in
+    Alcotest.(check int) (fixture ^ " --jit exit code") 0 code;
+    Alcotest.(check string) (fixture ^ " --jit output equals its golden") want out
+  end
 
 (* A whole program's own `extern` fns under --jit.  [run_program] emitted
    the program's fragment without its `extern` declarations, so the first
@@ -1820,7 +1871,9 @@ let test_repl_registry_fn_is_typed () =
     let (out, code) = run_repl_session ~env_prefix:""
         [ "LazyNicheProbe.first_or([7, 8], 3)";
           {|LazyNicheProbe.first_or(true, "x")|};
-          "1 + 1" ] in
+          "1 + 1";
+          (* binding the result used to be "unbound variable" at run time *)
+          "let n = LazyNicheProbe.first_or([7, 8], 3)" ] in
     Alcotest.(check int)
       (Printf.sprintf "REPL exit code (output: %s)" out) 0 code;
     List.iter (fun (needle, what) ->
@@ -1828,7 +1881,8 @@ let test_repl_registry_fn_is_typed () =
         Alcotest.failf "expected %s (%s) in session output, got:\n%s" needle what out)
       [ "= 7\n", "first_or's Int result, untagged";
         "expected `List(Int)` but got `Bool`", "the ill-typed call is a type error";
-        "= 2\n", "the session goes on after the type error" ]
+        "= 2\n", "the session goes on after the type error";
+        "val n = 7", "a let of the call binds its result" ]
   end
 
 (* The same in a batch check: `march --check` refuses the ill-typed call. *)
@@ -2390,6 +2444,10 @@ let () =
         test_repl_stdlib_int_result_jit;
       Alcotest.test_case "REPL: a registry-loaded module's function has its annotated type" `Slow
         test_repl_registry_fn_is_typed;
+      Alcotest.test_case "REPL FILE: mutually recursive functions load (JIT)" `Slow
+        (test_repl_preload_mutual_recursion "0");
+      Alcotest.test_case "REPL FILE: mutually recursive functions load (interpreter)" `Slow
+        (test_repl_preload_mutual_recursion "1");
       Alcotest.test_case "--check: an ill-typed call into a registry-loaded module is refused" `Quick
         test_check_registry_fn_is_typed;
       Alcotest.test_case "REPL fragments leak nothing per input (JIT)" `Slow
@@ -2435,6 +2493,10 @@ let () =
         test_jit_file_orc;
       Alcotest.test_case "march --jit runs a whole program (clang JIT)" `Slow
         test_jit_file_clang;
+      Alcotest.test_case "entry fn named like a builtin (shadowed_negate_not)" `Slow
+        (test_jit_file_shadowed_builtin "shadowed_negate_not");
+      Alcotest.test_case "entry fn named like a builtin (cross-module)" `Slow
+        (test_jit_file_shadowed_builtin "shadowed_builtin_cross_module");
       Alcotest.test_case "a program's own extern fns (clang backend)" `Slow
         (test_jit_file_extern ~backend:"clang");
       Alcotest.test_case "a program's own extern fns (ORC backend)" `Slow

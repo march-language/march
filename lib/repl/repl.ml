@@ -566,14 +566,52 @@ let link_loaded (desugared : March_ast.Ast.module_) (extra_decls : March_ast.Ast
    others, as long as a pass loads at least one more; what still fails then
    reports its diagnostics, in the file's order.  [load d] loads [d] and
    returns [None], or returns [Some report] without changing any state. *)
-let load_in_dependency_order (decls : 'd list) (load : 'd -> (unit -> unit) option) : unit =
-  let rec pass pending =
+let load_in_dependency_order ?(on_stall : ('d list -> 'd list option) option)
+    (decls : 'd list) (load : 'd -> (unit -> unit) option) : unit =
+  let rec pass ~stall_ok pending =
     let failed = List.filter_map (fun d -> Option.map (fun r -> (d, r)) (load d)) pending in
     if failed = [] then ()
-    else if List.length failed < List.length pending then pass (List.map fst failed)
-    else List.iter (fun (_, report) -> report ()) failed
+    else if List.length failed < List.length pending then pass ~stall_ok (List.map fst failed)
+    else
+      (* No progress. [on_stall] may load some of the stuck declarations
+         another way (mutually recursive functions, which no one-at-a-time
+         order can check) and hand back the rest for one more round. *)
+      match (if stall_ok then on_stall else None) with
+      | Some f ->
+        (match f (List.map fst failed) with
+         | Some rest -> pass ~stall_ok:false rest
+         | None -> List.iter (fun (_, report) -> report ()) failed)
+      | None -> List.iter (fun (_, report) -> report ()) failed
   in
-  pass decls
+  pass ~stall_ok:true decls
+
+(** The [on_stall] fallback for a preloaded file: functions that are still
+    unresolved after every one-at-a-time round (they call each other) are
+    loaded together as one module named after the file's module, then that
+    module is imported, so they are callable unqualified, as if loaded flat.
+    The module carries the file's `needs` ([file_decls]), which the
+    functions' own bounds must lie within.
+    [load_now] loads one declaration and returns its failure report, if any.
+    Returns the other stuck declarations for one more round, or [None] when
+    there is no function to group. *)
+let preload_group_stalled_fns ~mod_name ~file_decls ~load_now (stuck : March_ast.Ast.decl list) =
+  let fns, rest = List.partition (function March_ast.Ast.DFn _ -> true | _ -> false) stuck in
+  if fns = [] then None
+  else begin
+    let sp = March_ast.Ast.dummy_span in
+    let name = { March_ast.Ast.txt = mod_name; span = sp } in
+    (* The file's `needs` go with the functions: a module's functions may
+       only need what the module declares. *)
+    let needs = List.filter (function March_ast.Ast.DNeeds _ -> true | _ -> false) file_decls in
+    let group = March_ast.Ast.DMod (name, March_ast.Ast.Public, needs @ fns, sp) in
+    (match load_now group with
+     | Some report -> report ()
+     | None ->
+       let open_it = March_ast.Ast.DUse
+           ({ March_ast.Ast.use_path = [ name ]; use_sel = March_ast.Ast.UseAll }, sp) in
+       (match load_now open_it with Some report -> report () | None -> ()));
+    Some rest
+  end
 
 (** Compile a function declared at the prompt with the JIT, shared by the
     line and TUI loops. Returns the bound name. A [Failure] from the JIT is
@@ -750,8 +788,10 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
   in
 
   (* Load a file path into env/tc_env, printing any errors to stderr. *)
-  let load_decls_list path all_decls =
-    load_in_dependency_order all_decls (fun decl ->
+  let rec load_decls_list ?on_stall path all_decls =
+    load_in_dependency_order ?on_stall:(Option.map (fun f -> f (load_one_decl path)) on_stall)
+      all_decls (load_one_decl path)
+  and load_one_decl path decl =
       let input_ctx = March_errors.Errors.create () in
       let input_tc  = { !tc_env with errors = input_ctx } in
       let new_tc    = March_typecheck.Typecheck.check_decl input_tc decl in
@@ -773,11 +813,14 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
                 Printf.eprintf "jit: module registration: %s\n%!" (Printexc.to_string exn))
            | _, March_ast.Ast.DFn _ when not !actors_declared ->
              jit_register_fn jit_ctx ~tc_env:input_tc decl
+           (* An import in the file maps its short names for later
+              fragments, as one typed at the prompt does. *)
+           | Some jit, March_ast.Ast.DUse (ud, _) -> March_jit.Repl_jit.register_use jit ud
            | _ -> ())
         with exn ->
           Printf.eprintf "runtime error loading %s: %s\n%!" path (Printexc.to_string exn));
         None
-      end)
+      end
   in
 
   let parse_file path =
@@ -835,7 +878,12 @@ let run_simple ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_
     match parse_file path with
     | None -> ()
     | Some (desugared, extra_decls) ->
-      load_decls_list path (extra_decls @ desugared.March_ast.Ast.mod_decls);
+      let mod_name = desugared.March_ast.Ast.mod_name.March_ast.Ast.txt in
+      load_decls_list
+        ~on_stall:(fun load_now ->
+            preload_group_stalled_fns ~mod_name
+              ~file_decls:desugared.March_ast.Ast.mod_decls ~load_now)
+        path (extra_decls @ desugared.March_ast.Ast.mod_decls);
       Printf.printf "loaded %s\n%!" path;
       loaded_file := Some path
   in
@@ -1657,8 +1705,11 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
     ) (String.split_on_char '\n' s)
   in
 
-  let tui_load_decls_list path all_decls =
-    load_in_dependency_order all_decls (fun decl ->
+  let rec tui_load_decls_list ?on_stall path all_decls =
+    load_in_dependency_order ?on_stall:(Option.map (fun f -> f tui_load_one_decl) on_stall)
+      all_decls tui_load_one_decl;
+    ignore path
+  and tui_load_one_decl decl =
       let input_ctx = March_errors.Errors.create () in
       let input_tc  = { !tc_env with errors = input_ctx } in
       let new_tc    = March_typecheck.Typecheck.check_decl input_tc decl in
@@ -1680,11 +1731,11 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
               with _ -> ())
            | _, March_ast.Ast.DFn _ when not !actors_declared ->
              jit_register_fn jit_ctx ~tc_env:input_tc decl
+           | Some jit, March_ast.Ast.DUse (ud, _) -> March_jit.Repl_jit.register_use jit ud
            | _ -> ())
         with _ -> ());
         None
-      end);
-    ignore path
+      end
   in
 
   let tui_parse_file path =
@@ -1735,7 +1786,12 @@ let run_tui ?(stdlib_decls=[]) ?(debug_hooks=None) ?(initial_env=None) ?(jit_ctx
     match tui_parse_file path with
     | None -> ()
     | Some (desugared, extra_decls) ->
-      tui_load_decls_list path (extra_decls @ desugared.March_ast.Ast.mod_decls);
+      let mod_name = desugared.March_ast.Ast.mod_name.March_ast.Ast.txt in
+      tui_load_decls_list
+        ~on_stall:(fun load_now ->
+            preload_group_stalled_fns ~mod_name
+              ~file_decls:desugared.March_ast.Ast.mod_decls ~load_now)
+        path (extra_decls @ desugared.March_ast.Ast.mod_decls);
       add_line Notty.A.(fg green) (Printf.sprintf "loaded %s" path);
       loaded_file := Some path
   in

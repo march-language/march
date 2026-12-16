@@ -128,6 +128,31 @@ let tvar_canon : (string, int) Hashtbl.t option ref = ref None
    function that only moved in its file is not a changed function. *)
 let site_canon : bool ref = ref false
 
+(* Set while [site_canon] serializes a `restrict` layer fn
+   ([<host>$restrict<N>$auth_layer], Lower_state.fresh_restrict_layer_name).
+   Its body is `Authority.restrict_layer("<file>:<line>", text)`, inlined by
+   the time hashes are taken, so the position is a plain string literal, not
+   an argument [__panic_site]-style matching can find.  The layer fn is
+   compiler-made and that literal is its only "<file>:<digits>" one (the
+   scope text is `Cap("…")`-shaped), so there the digits are written as 0.
+   specs/progress/2026-12-15-hcr-restrict-layer-line-in-hash.md *)
+let restrict_site_canon : bool ref = ref false
+
+let is_restrict_layer_fn (name : string) : bool =
+  let suf = March_tir.Tir_names.auth_layer_suffix in
+  let n = String.length name and k = String.length suf in
+  n > k && String.sub name (n - k) k = suf
+  && (let rec has i = i + 9 <= n && (String.sub name i 9 = "$restrict" || has (i + 1)) in has 0)
+
+(* "<file>:<line>" with the line written as 0; anything else unchanged. *)
+let canon_where (s : string) : string =
+  match String.rindex_opt s ':' with
+  | Some i when i + 1 < String.length s
+             && String.for_all (fun c -> c >= '0' && c <= '9')
+                  (String.sub s (i + 1) (String.length s - i - 1)) ->
+    String.sub s 0 i ^ ":0"
+  | _ -> s
+
 let with_canon ~(tvars : bool) ~(sites : bool) (f : unit -> 'a) : 'a =
   if not tvars && not sites then f ()
   else begin
@@ -223,7 +248,7 @@ let write_literal buf (lit : March_ast.Ast.literal) =
     buf_u8 buf (if b then 0x01 else 0x00)
   | LitString s ->
     buf_u8 buf 0x33;
-    buf_string buf s
+    buf_string buf (if !restrict_site_canon then canon_where s else s)
   | LitAtom s ->
     buf_u8 buf 0x35;
     buf_string buf s
@@ -421,7 +446,11 @@ let serialize_ty       (ty : ty)        : bytes = to_bytes write_ty ty
 let serialize_atom     (a : atom)       : bytes =
   to_bytes (fun buf a -> write_atom buf [] a) a
 let serialize_fn_def ?(canon_tvars = false) ?(canon_sites = false) (fd : fn_def) : bytes =
-  with_canon ~tvars:canon_tvars ~sites:canon_sites (fun () -> to_bytes write_fn_def fd)
+  with_canon ~tvars:canon_tvars ~sites:canon_sites (fun () ->
+      let saved = !restrict_site_canon in
+      restrict_site_canon := canon_sites && is_restrict_layer_fn fd.fn_name;
+      Fun.protect ~finally:(fun () -> restrict_site_canon := saved)
+        (fun () -> to_bytes write_fn_def fd))
 let serialize_fn_sig ?(canon_tvars = false) (fd : fn_def) : bytes =
   with_canon ~tvars:canon_tvars ~sites:false (fun () -> to_bytes write_fn_sig fd)
 

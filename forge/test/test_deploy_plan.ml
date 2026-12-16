@@ -316,6 +316,28 @@ let test_not_a_slot_never_registered () =
   Alcotest.check strings "nothing registered" [] (names a.registered_now);
   Alcotest.check strings "unreachable" [ "may_choose_later" ] (names a.unreachable)
 
+(* The recorder path has no prior manifest.  Then every function counted as
+   changed and the NOTE listed each one without a slot (~9,100 stdlib
+   internals in a real release); only the [# slots] names count now.
+   specs/progress/2026-12-15-cluster-release-not-registered-noise.md *)
+let test_no_prior_unreachable_is_slots_only () =
+  let a = activation ~new_slots:false (shop_v2 "m2") in
+  Alcotest.check strings "no prior: only a [# slots] name" [ "may_choose_later" ] (names a.unreachable);
+  let a = activation ~new_slots:false ~prior:(shop_v2 "m1") (shop_v2 "m2") in
+  Alcotest.check strings "with a prior: what changed" [ "may_choose_later" ] (names a.unreachable)
+
+let test_not_registered_note_is_capped () =
+  let ns = List.init 25 (fun i -> Printf.sprintf "f%d" i) in
+  let lines = Cmd_deploy_hot.not_registered_note ~new_slots:true ~why:"" ns in
+  Alcotest.(check int) "header, 20 names, the rest counted" 22 (List.length lines);
+  Alcotest.(check string) "the count line" "  ... and 5 more" (List.nth lines 21);
+  Alcotest.(check bool) "the header has the full count" true
+    (String.starts_with ~prefix:"NOTE: 25 function(s)" (List.hd lines));
+  Alcotest.(check int) "a short list in full" 4
+    (List.length (Cmd_deploy_hot.not_registered_note ~new_slots:false ~why:"x" [ "a"; "b"; "c" ]));
+  Alcotest.(check int) "nothing to say" 0
+    (List.length (Cmd_deploy_hot.not_registered_note ~new_slots:true ~why:"" []))
+
 let test_undeclared_not_registered () =
   let a = activation ~declared:(fun n -> n <> "may_choose_later") ~prior:(shop_v2 "m1") (shop_v2 "m2") in
   Alcotest.check strings "nothing registered" [] (names a.registered_now);
@@ -1176,6 +1198,8 @@ let () =
         Alcotest.test_case "once registered it is an ordinary slot" `Quick test_registered_is_ordinary;
         Alcotest.test_case "--no-new-slots is today's behaviour" `Quick test_no_new_slots_is_today;
         Alcotest.test_case "a function that is not a slot is never registered" `Quick test_not_a_slot_never_registered;
+        Alcotest.test_case "no prior manifest: only slot names are unreachable" `Quick test_no_prior_unreachable_is_slots_only;
+        Alcotest.test_case "the not-registered note is capped" `Quick test_not_registered_note_is_capped;
         Alcotest.test_case "a slot the image does not declare is not registered" `Quick test_undeclared_not_registered;
         Alcotest.test_case "no ACTIVATE7, no registration" `Quick test_no_activate7_no_registration;
         Alcotest.test_case "so_declared_slots reads the stub's table" `Quick test_so_declared_slots;

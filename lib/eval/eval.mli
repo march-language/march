@@ -228,6 +228,7 @@ type task_entry = {
   mutable te_result : value option;
   te_thunk : value;
   mutable te_cancelled : bool;
+  mutable te_observed : bool;
 }
 val doc_registry : (string, string) Hashtbl.t
 val module_registry : (string, value) Hashtbl.t

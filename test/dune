@@ -1599,7 +1599,9 @@
  ; The session tests spawn the real compiler binary and need the staged
  ; stdlib + runtime trees next to it (same dep shape as the bench_gate rule).
  ; MARCH_BIN serves the check_session and redefinition harnesses.
- (deps %{exe:../bin/main.exe} (source_tree ../runtime) (source_tree ../stdlib))
+ (deps %{exe:../bin/main.exe} (source_tree ../runtime) (source_tree ../stdlib)
+       native/shadowed_negate_not.march native/shadowed_negate_not.expected
+       native/shadowed_builtin_cross_module.march native/shadowed_builtin_cross_module.expected)
  (action (setenv HOME %{project_root}/_build/jit_home
           (setenv MARCH_BIN %{exe:../bin/main.exe} (run %{test})))))
 
@@ -15342,6 +15344,25 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (deps %{exe:../bin/main.exe} (source_tree ../stdlib) (file stdlib/test_task.march))
  (action (run %{exe:../bin/main.exe} test stdlib/test_task.march)))
+
+; The same file compiled: a task cancelled before it starts, or while it runs,
+; must complete as cancelled there too (specs/progress/
+; 2026-12-15-compiled-task-cancel-by-id-races-task-start.md).  Before that fix
+; 7 of its cases failed compiled while passing interpreted.
+(rule
+ (targets stdlib_test_task_bin)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file stdlib/test_task.march)
+       (source_tree ../stdlib))
+ (action
+  (run %{exe:../bin/main.exe} --compile --test -o stdlib_test_task_bin
+       stdlib/test_task.march)))
+
+(rule
+ (alias runtest)
+ (deps stdlib_test_task_bin)
+ (action (run ./stdlib_test_task_bin)))
 
 ; ── test_properties.march: wired separately, own alias, run NIGHTLY ──────
 ; Passes (240/240): 76 Check.all property runs (100 samples each) generating

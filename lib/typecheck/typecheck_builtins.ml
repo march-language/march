@@ -148,6 +148,49 @@ let file_is_stdlib (f : string) : bool =
 let span_is_stdlib (sp : Ast.span) : bool =
   file_is_stdlib sp.Ast.file
 
+(** Whether [f] is one of the stdlib's own test files: under [test/stdlib/]
+    next to a registered stdlib root (the source tree's [stdlib/], or the
+    staged copy under [_build]). These test internal functions directly
+    ([NodeQueue.start], [PeerRegistry.make], ...), so they may name
+    [@[stdlib_internal]] functions; nothing else is relaxed. An installed
+    compiler's stdlib has no such sibling, and a user who can write next to
+    the stdlib can already edit the stdlib itself. *)
+let stdlib_test_memo : (string list * string, bool) Hashtbl.t = Hashtbl.create 16
+
+let file_is_stdlib_test (f : string) : bool =
+  match !stdlib_roots with
+  | [] -> false
+  | roots ->
+    let key = (roots, f) in
+    (match Hashtbl.find_opt stdlib_test_memo key with
+     | Some b -> b
+     | None ->
+       let b =
+         f <> "" && f <> Ast.dummy_span.Ast.file
+         && (match realpath_opt f with
+             | None -> false
+             | Some r ->
+               let under d =
+                 match realpath_opt d with
+                 | None -> false
+                 | Some d ->
+                   let n = String.length d in
+                   String.length r > n && String.sub r 0 n = d && r.[n] = '/' in
+               List.exists (fun root ->
+                   let parent = Filename.dirname root in
+                   under (Filename.concat parent "test/stdlib")
+                   (* A dune build's staged stdlib, <repo>/_build/default/stdlib:
+                      the test files are read from the source tree. *)
+                   || (Filename.basename parent = "default"
+                       && Filename.basename (Filename.dirname parent) = "_build"
+                       && under (Filename.concat
+                                   (Filename.dirname (Filename.dirname parent))
+                                   "test/stdlib")))
+                 roots)
+       in
+       Hashtbl.replace stdlib_test_memo key b;
+       b)
+
 (** The file tag of the control plane's generated wiring, the one generated
     file that drives the stdlib's raw-fd cluster plumbing ([ClusterNode.handshake],
     [NetKernel.send_frame], ...). It must equal [Hot_reload.control_wiring_file]
@@ -168,6 +211,7 @@ let cap_dispatch_file = "<cap-dispatch>"
 let span_may_name_internal (sp : Ast.span) : bool =
   span_is_stdlib sp || String.equal sp.Ast.file control_wiring_file
   || String.equal sp.Ast.file cap_dispatch_file
+  || file_is_stdlib_test sp.Ast.file
 
 (** Builtins only the standard library may reference, each with the
     suggestion the error gives user code instead (e.g.

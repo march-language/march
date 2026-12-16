@@ -757,6 +757,15 @@ export function march_show_dyn(v) {
   return "{ " + keys.map((k) => k + ": " + march_show_dyn(v[k])).join(", ") + " }";
 }
 
+/* `to_string` of an Atom.  A nullary atom is the string ":name" and prints as
+ * itself; a payload atom is { $: "name", _0: ... } and prints `name(p, ...)`
+ * with its payloads in repr form, as the interpreter does.  A payload that is
+ * itself a nullary atom prints quoted: at run time it is a JS string and
+ * cannot be told from a String. */
+export function march_atom_to_string(v) {
+  return typeof v === "string" ? v : march_show_dyn(v);
+}
+
 /* A top-level String is the identity, as march_value_to_string's. */
 export function march_to_string_dyn(v) {
   return typeof v === "string" ? v : march_show_dyn(v);
