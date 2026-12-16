@@ -68,3 +68,24 @@ path with every listed file loaded. The first keeps forge build's semantics, whi
 ones users see. Fix verification (`Fix_verify.verify_files`) then patches files in that one
 program (the `--fix-verify-overlay` mechanism already exists) instead of a per-file entry.
 Not done before 0.9.0: it is a restructuring of the check driver, not a quick fix.
+
+## Re-checked 2026-12-16
+
+Causes 2, 3 and 4 confirmed by running on e591fe34f. Corrections and additions:
+
+- **Missing above: `march check` runs no refinement passes.** Filed as
+  2026-12-16-march-check-runs-no-refinement-checks.md. It also drops hints, fixes, cascade
+  suppression and desugar errors, and stops at the first file that does not parse.
+- **Cause 2:** under dependency grants `march check` now reports `dep_module_conflict`
+  (1d33ddf17); without grants it is still silent. `--check-json` has the same hole: the resolver
+  records a dropped duplicate's file as loaded, so neither command checks it.
+- **Cause 2, the two codes:** both `cap_bound` and `cap_grant_exceeded` are typecheck checks; the
+  difference is a nested against a top-level `main`.
+- **Cause 4:** capture analysis is typecheck-side, gated on any error in the whole program.
+- **Cause 1:** `forge fix` uses the same file list, so it skips `test_*.march` too.
+- **The nested-module `capture_unlisted_call` case** still does not reproduce; an unrelated error
+  hiding capture findings program-wide (cause 4) is the likely explanation.
+- **"The overlay mechanism already exists"** holds only for resolver reads; listed files are read
+  by another function.
+
+Eight ordered PRs: specs/plans/2026-12-16-large-unblocked-bugs-plan.md, section 9.
