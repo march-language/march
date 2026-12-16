@@ -1681,6 +1681,16 @@ only `name` (omitting `greeting`), and `println(int_to_string(greeting(Cat("Tom"
 both typechecks (`--check` exit 0) and RUNS to print `42`: the default,
 not a value from the impl (which never defined `greeting` at all).
 
+**A default body that is not a plain lambda (2026-12-16).** A lambda default
+(`fn self -> 42`) is flattened: its parameters become the synthesized
+method's own. A default of arrow type whose body is some other expression (a
+`match` or `if` that picks a lambda) used to keep the zero-parameter clause,
+which crashed compiled (callers pass the receiver to a zero-parameter
+function). `inject_defaults` now gives the synthesized method the method's
+parameters and applies the body's value to them, so the body runs on EACH
+call, in every backend. The arity is that of the lambda the body ends in,
+else the number of arrows in the method's type.
+
 **Corpus:**
 
 - `accept/t23_interface_impl_basic`: a minimal `interface Speak(a) do fn

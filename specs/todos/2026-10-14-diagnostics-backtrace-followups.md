@@ -31,10 +31,34 @@ a compiler-emitted function table (no dladdr, so Linux too).
    trampoline catches only cancellation, `march_proc.task_jmp`). Defining task
    failure (a crash trap that completes the `Task` with an error) is the
    prerequisite for reporting it.
-6. **Global test-trap state.** `march_test_in_test` / `march_test_jmp_buf` (and
-   now `march_panic_handled`) are process globals, so a `try_finally` or
-   `__try_call` on one scheduler thread can catch a panic raised on another.
-   Pre-existing; the crash observers inherit it. Move them onto `march_proc`.
+6. **Global test-trap state.** Re-checked 2026-12-16 on `e591fe34`: half done, the rest needs
+   a decision.
+   - *Done already:* `try_finally`, `__try_call` and `__try_call_val` no longer use the
+     harness's globals. Each pushes a `march_catch` on a chain that is per green thread
+     (`march_proc.catch_top`, else a thread-local; see "Catching a panic" in
+     `runtime/march_runtime.c`), and `march_panic_reraise` is thread-local. So a catcher on one
+     scheduler thread can no longer catch a panic raised on another, which was this item's
+     stated bug. `test/native/diagnostics_reraise_concurrent.march` runs catchers and re-raises on several
+     scheduler threads at once.
+   - *Still process-global:* `march_test_in_test`, `march_test_jmp_buf`, `march_test_fail_buf`
+     and `march_panic_handled`, now used only by the `--test` harness (`march_test_run`), the
+     crash-observer dispatch and `MARCH_TEST_TRAP_SIGNALS`. The hazard left: while a compiled
+     test runs, a panic on ANOTHER scheduler thread (an actor or task the test spawned), with
+     no catcher of its own, takes the `if (march_test_in_test)` branch of `march_panic` and
+     `_longjmp`s to the runner's `jmp_buf` from the wrong OS thread (undefined behaviour). The
+     signal trap already refuses that case (`pthread_equal` with the runner's thread);
+     `march_panic` does not. `march_panic_handled` is only read, so there it just hides such a
+     crash from observers during a test.
+   - *Why it was not changed:* moving the fields onto `march_proc` is mechanical, but then a
+     panic in a proc the test spawned no longer reaches the test at all, and what it should do
+     is a design choice: fail the running test (needs a hand-off from the panicking proc to the
+     runner, which may be blocked in `Task.await` or a receive), or behave as outside a test
+     (an unsupervised actor panic exits the process: item 5 and the actor divergence below).
+     A guard like the signal trap's (skip the harness `longjmp` when not on the runner's OS
+     thread and fall through to the crash-trap / exit path) removes the undefined behaviour
+     but turns such a test into a process exit, and no deterministic test for it exists: which
+     scheduler thread runs the spawned proc is not controlled. Not reproduced here; found by
+     reading the code.
 7. **wasm backend.** The `diag_*` builtins exist in the native runtime, the
    interpreter and the JS target (done: `progress/2026-11-07-diag-builtins-js.md`),
    not in the wasm runtime (`runtime/march_runtime_wasm.c`).

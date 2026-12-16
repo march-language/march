@@ -450,7 +450,7 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
          | [] -> ELit (LitInt 0, dummy_span)
          | fields ->
            (* Combine field hashes: fold over fields, mixing with prime.
-              Modulo 2^63 (int_wrapping_add/mul): a field hash may be any Int,
+              Modulo 2^63 ($int_wrapping_add/mul, [Ast.unshadowable_builtins]): a field hash may be any Int,
               and `*`/`+` panic on overflow. *)
            let hash_field fld =
              (* Use the polymorphic hash for each field's value.
@@ -465,8 +465,8 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
             | [f] -> hash_field f
             | f :: rest ->
               List.fold_left (fun acc fld ->
-                  EApp (EVar (mk_name "int_wrapping_add"),
-                        [EApp (EVar (mk_name "int_wrapping_mul"), [acc; ELit (LitInt 31, dummy_span)], dummy_span);
+                  EApp (EVar (mk_name "$int_wrapping_add"),
+                        [EApp (EVar (mk_name "$int_wrapping_mul"), [acc; ELit (LitInt 31, dummy_span)], dummy_span);
                          hash_field fld],
                         dummy_span)
                 ) (hash_field f) rest))
@@ -806,7 +806,7 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
         scalar_case "Str" "expected String" (fun e -> e)
       | TyCon ({txt = "Int"; _}, []) ->
         scalar_case "Number" "expected Int"
-          (fun e -> EApp (EVar (mk_name "float_to_int"), [e], sp))
+          (fun e -> EApp (EVar (mk_name "$float_to_int"), [e], sp))
       | TyCon ({txt = "Float"; _}, []) ->
         scalar_case "Number" "expected Float" (fun e -> e)
       | TyCon ({txt = "Bool"; _}, []) ->
@@ -1126,7 +1126,7 @@ let derive_impl ?(local_types = []) (errors : Err.ctx) (type_name : name) (sp : 
             scalar_case "EvStr" "expected String" (fun e -> e)
           | TyCon ({txt = "Int"; _}, []) ->
             scalar_case "EvNum" "expected Int"
-              (fun e -> EApp (EVar (mk_name "float_to_int"), [e], sp))
+              (fun e -> EApp (EVar (mk_name "$float_to_int"), [e], sp))
           | TyCon ({txt = "Float"; _}, []) ->
             scalar_case "EvNum" "expected Float" (fun e -> e)
           | TyCon ({txt = "Bool"; _}, []) ->

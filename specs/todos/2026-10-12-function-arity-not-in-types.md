@@ -49,3 +49,35 @@ TIR step removes heuristics. The interim trap can carry the arity in LLVM prefix
 fn, leaving the closure layout and the hot-reload ABI alone; it will not cover closures the C
 runtime calls with a fixed count. The progress note's "663 builtin signatures" is now 742 `TArrow`
 occurrences.
+
+## Findings 2026-12-16 (the interim trap was looked at and not done)
+
+The interim trap needs the callee's arity at the call, and today nothing at run time has it.
+What was checked, so the next attempt does not repeat it:
+
+- **The call site cannot tell from types which calls are at risk.** `emit_callptr_closure`
+  (`lib/tir/llvm_emit_call.ml`) already calls a variable typed `TFn([a], TFn([b], R))` with two
+  arguments ("defun flattens curried apply functions but keeps the original curried type on the
+  variable"), so both a one-argument and a many-argument call can be wrong. A check has to be
+  on every indirect call.
+- **The closure header has no free word.** The pad word (offset 12) is taken on a closure: a
+  closure that captured authority has tag `MARCH_CLOSURE_TAG` and its pad is the creation epoch
+  (`march_clo_capture_epoch`, `runtime/march_runtime.c`), and for other cells the pad is a record
+  shape id (positive) or a boxed-ADT type id (negative). An arity stamp there would cover only
+  closures without a captured authority.
+- **A new closure field is the "closure ABI change that reaches HCR"** the owner decided
+  against.
+- **A side table keyed by the apply function's address** (registered at start-up, like
+  `march_clo_register_drops`) costs a hash lookup on every indirect call, `List.fold`'s callback
+  included.
+- **LLVM prefix data looks like the right mechanism**: `define ... prefix i64 <magic | arity>`
+  on every closure apply function and `$clo_wrap` trampoline, and one load and compare of the
+  eight bytes before the loaded function pointer at each indirect call, trapping through a cold
+  `noreturn` runtime function that prints the interpreter's
+  `arity mismatch: expected N args, got M`. A magic in the high bits keeps a C function used as
+  a closure body (the runtime builds a few) from being misread. It leaves the closure layout
+  alone. Open points that made it too much for a release-day change: it changes the IR of
+  every function that is or calls a closure (so every hot-reload implementation hash, and the
+  IR oracle goes red everywhere, by intent); WebAssembly function pointers are table indices,
+  so the check must be off there; it was not measured on `bench/list_ops.march`; and it could
+  not be tried on macOS arm64 from the Linux session that looked at it.

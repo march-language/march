@@ -5165,7 +5165,20 @@ let rec infer_expr env (e : Ast.expr) : ty =
                   in
                   match e with
                   | Ast.EVar n -> Some n.Ast.txt
-                  | Ast.ELit (Ast.LitString str, _) -> Some (Printf.sprintf "%S" str)
+                  | Ast.ELit (Ast.LitString str, _) ->
+                    (* As March source, not OCaml's `%S`: that prints every
+                       non-ASCII byte as a decimal escape. *)
+                    let b = Buffer.create (String.length str + 2) in
+                    Buffer.add_char b '"';
+                    String.iter (function
+                        | '"' -> Buffer.add_string b "\\\""
+                        | '\\' -> Buffer.add_string b "\\\\"
+                        | '\n' -> Buffer.add_string b "\\n"
+                        | '\t' -> Buffer.add_string b "\\t"
+                        | '\r' -> Buffer.add_string b "\\r"
+                        | c -> Buffer.add_char b c) str;
+                    Buffer.add_char b '"';
+                    Some (Buffer.contents b)
                   | Ast.ECon (c, [], _) -> Some c.Ast.txt
                   | Ast.ECon (c, xs, _) -> Option.map (Printf.sprintf "%s(%s)" c.Ast.txt) (args xs)
                   | Ast.EApp (Ast.EVar f, xs, _)
@@ -11965,7 +11978,8 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
        start excluded), and whether the reach is unknown. *)
     let builtin_names = Hashtbl.create 512 in
     List.iter (fun (n, _) -> Hashtbl.replace builtin_names n ())
-      (Typecheck_builtins.builtin_bindings @ Typecheck_builtins.builtin_interface_bindings);
+      (Typecheck_builtins.builtin_bindings @ Typecheck_builtins.builtin_interface_bindings
+       @ Typecheck_builtins.unshadowable_builtin_bindings);
     let stdlib_unknown =
       let memo = Hashtbl.create 64 in
       fun q ->
@@ -12154,7 +12168,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                 if not (Hashtbl.mem scanned k) && not (Hashtbl.mem env.stdlib_fns k) then begin
                   Hashtbl.replace scanned k ();
                   let path = if k = r then [] else path @ [ k ] in
-                  Scoped_literal_check.check ~entries
+                  Scoped_literal_check.check ~url_arg:(Scoped_literal_check.url_arg env) ~entries
                     ~report:(fun (f : Scoped_literal_check.finding) ->
                         if not (Hashtbl.mem reported (f.fn, f.target)) then begin
                           Hashtbl.replace reported (f.fn, f.target) ();
