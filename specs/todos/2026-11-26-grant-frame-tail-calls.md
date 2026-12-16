@@ -23,3 +23,17 @@ under the grant, so a "grant already in force" test is false at that call and th
 still entered. The sketch helps only a tail call to a kept P function from code already under
 P's grant (P code whose own wrapper was dropped, or a function frame's body inside P). Pin
 that shape with its own deep-recursion fixture when this is done.
+
+## Measured 2026-12-16
+
+"Raise it to 10,000" is unreachable, and for a reason beyond the note above: the captured lambda's
+own `cap_restore` breaks the tail call with no grant involved, and node overflows the *ungranted*
+`grant_callback_reentry` at 3,000. Leave that fixture at 1,000.
+
+The real defect is the sketch's shape. A framed `ping`/`pong` inside a granted package runs 100,000
+deep ungranted and overflows granted at 10,000 (`--opt 0`, node) and 100,000 (default opt);
+interpreted is fine. `hop_tail_calls` skips by grant-table membership (every function of a granted
+package), not by whether a wrapper is kept. Fix: a second hop pass at the end of `grants`, with a
+100,000-deep fixture. After it, a compiled refusal can name a different function than the
+interpreter (`pong` against `ping`); that divergence already exists ungranted. Plan:
+specs/plans/2026-12-16-large-unblocked-bugs-plan.md, section 7.
