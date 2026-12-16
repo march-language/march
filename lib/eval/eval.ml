@@ -5720,11 +5720,15 @@ let run_tests ?(verbose=false) ?(quiet=false) ?(dot_stream=false) ?(filter="") ?
       Dot mode  — one '.' per pass, 'F' per fail, 'E' per error
       Quiet     — no output; caller handles reporting. *)
 let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
+    ?(keep_file : string -> bool = fun _ -> true)
     ~(parse_expr : string -> expr)
     (m : module_) : int * int * (string * string) list =
   (* Build the module environment.  Doctests belong to every documented
-     function in the merged module (the stdlib's included), not to the test
-     file.  One launch, as the REPL's: the full authority, narrowed by
+     function in the merged module whose source file [keep_file] accepts, not
+     only to the test file.  The driver passes a [keep_file] that drops the
+     stdlib's functions for a project's test file: a project's test run is
+     about the project, and a stdlib doctest evaluated beside a test file's
+     own `fn identity(a, b, c)` fails for no fault of either.  One launch, as the REPL's: the full authority, narrowed by
      MARCH_GRANT / --grant (ocap phase 4); a fresh launch also drops the
      test file's own authority, which [run_tests] set in this process.  Each
      function's doctests then run under the authority its own module
@@ -5789,6 +5793,7 @@ let run_doctests ?(verbose=false) ?(quiet=false) ?(filter="")
       | DFn (def, _) ->
         (match def.fn_doc with
          | None -> []
+         | Some _ when not (keep_file def.fn_name.span.file) -> []
          | Some doc ->
            let qname = if prefix = "" then def.fn_name.txt
                        else prefix ^ "." ^ def.fn_name.txt in

@@ -1131,6 +1131,12 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   helpers and `Config.new_store`, and a literal one is the compile-time error
   `cap_reserved_name`. New: `NodeQueue.local_sinks()` counts this process's live local
   (loopback) queues, and `SessionNode.offer_keys()` the entries its session offers hold.
+- **Interpreter-mode `forge test` no longer runs the stdlib's doctests in every test file.**
+  `march test` (and `MARCH_TEST_INTERPRETER=1 forge test`, `forge test --coverage`) ran the
+  stdlib's roughly 2,400 doctests once per project test file, in that file's scope, so a test
+  file that declared its own `identity` or `filter` failed doctests it did not write. A project's
+  test file now runs its own tests and the doctests of the project's code. The stdlib's doctests
+  still run from the stdlib's own test files.
 
 ## [0.9.0] - 2026-12-06
 

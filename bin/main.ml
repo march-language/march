@@ -3550,11 +3550,22 @@ let run_test_cmd args =
           { test_tc_env with errors = March_errors.Errors.create () } expr);
       March_desugar.Lemma_erase.erase_expr lemma_env expr
     in
+    (* Whose doctests run.  A project's test file runs the doctests of the
+       project's own code (the file itself, its lib/, its dependencies), not
+       the stdlib's ~2,400: those ran once per test file, in the file's
+       scope.  The stdlib's doctests still run from the stdlib's own files:
+       a test file under test/stdlib/ beside the stdlib, or a stdlib file. *)
+    let keep_file =
+      let module B = March_typecheck.Typecheck_builtins in
+      if B.file_is_stdlib filename || B.file_is_stdlib_test filename
+      then fun _ -> true
+      else fun f -> not (B.file_is_stdlib f)
+    in
     let (dt_total, dt_failed, dt_failures) =
       if !verbose then
-        March_eval.Eval.run_doctests ~verbose:true ~filter:!filter ~parse_expr desugared
+        March_eval.Eval.run_doctests ~verbose:true ~filter:!filter ~keep_file ~parse_expr desugared
       else
-        March_eval.Eval.run_doctests ~quiet:true ~filter:!filter ~parse_expr desugared
+        March_eval.Eval.run_doctests ~quiet:true ~filter:!filter ~keep_file ~parse_expr desugared
     in
     total_tests  := !total_tests + dt_total;
     total_failed := !total_failed + dt_failed;
