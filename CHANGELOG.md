@@ -1152,6 +1152,10 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   `:reload` skipped the check (a violation was still refused at run time). Under grants, `:load`
   now refuses a file with a `[dep_grant_…]` or `[dep_module_conflict]` diagnostic, in the JIT and
   the interpreter REPL, and the session continues.
+- **Editor: capability errors on `main`'s grant and on a function's `needs` bound now show while
+  you type.** The language server's edit-time check skipped the checks `march --check` runs at
+  the end of a module, so `cap_grant`, `cap_grant_exceeded` and `cap_bound` appeared only on the
+  command line.
 
 ## [0.9.0] - 2026-12-06
 
