@@ -1843,7 +1843,7 @@ let check_module_needs (env : env) (mod_name : Ast.name)
        `needs IO.Console` typechecked clean with `--cap-strict`.  See
        reject/t148-t150. *)
     | Ast.DType (_, _, _, td, sp)
-    | Ast.DAlwaysLinearType (_, _, _, td, sp) ->
+    | Ast.DAlwaysLinearType (_, _, _, _, td, sp) ->
       List.map (fun cap -> (cap, "", sp)) (March_caps.Cap_surface_ty.caps_in_type_def td)
 
     (* ── Everything below names no capability position ──────────────────

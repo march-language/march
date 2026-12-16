@@ -234,7 +234,7 @@ let collect_json_decoder_aliases collision_set decls : unit =
 let rec collect_type_names ~prefix acc decls =
   List.fold_left (fun acc d -> match d with
       | Ast.DType (_, name, _, _, _)
-      | Ast.DAlwaysLinearType (_, name, _, _, _) ->
+      | Ast.DAlwaysLinearType (_, _, name, _, _, _) ->
         let tname = match Lower_types.shadowing_tir_name name with
           | Some id -> id | None -> prefix ^ name.txt in
         Tir.TDVariant (tname, []) :: acc
@@ -1132,7 +1132,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
           fns := fn :: !fns
         end
       | Ast.DType (_, name, params, td, _)
-      | Ast.DAlwaysLinearType (_, name, params, td, _) ->
+      | Ast.DAlwaysLinearType (_, _, name, params, td, _) ->
         let name = match Lower_types.shadowing_tir_name name with
           | Some id -> { name with txt = id } | None -> name in
         (match Lower_decls.lower_type_def name params td with
@@ -1322,7 +1322,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                 seed_if (not mod_is_stdlib) fn.fn_name;
                 fns := fn :: !fns
               | Ast.DType (_, tname, params, td, _)
-              | Ast.DAlwaysLinearType (_, tname, params, td, _) ->
+              | Ast.DAlwaysLinearType (_, _, tname, params, td, _) ->
                 let qtname = match Lower_types.shadowing_tir_name tname with
                   | Some id -> { tname with txt = id }
                   | None -> { tname with txt = prefix ^ tname.txt } in

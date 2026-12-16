@@ -21,6 +21,13 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`always_affine type`.** The affine twin of `always_linear type`: every binding of the
+  type, in every module, may be used at most once and may be dropped, with no `affine`
+  qualifier at any use site. `always_affine opaque type` keeps the constructors private.
+  `HttpClient.Connection` is now declared this way, so a function that takes a plain
+  `HttpClient.Connection` parameter can no longer copy it (`linear_used_twice`).
+  `always_affine` is a new keyword and can no longer be used as a name.
+
 - **`IO.read_line_opt()`.** Reads a line from stdin like `IO.read_line()`, but returns
   `None` at end of input, so a blank line (`Some("")`) and end of input can be told apart.
   `IO.read_line()` still returns `""` for both.

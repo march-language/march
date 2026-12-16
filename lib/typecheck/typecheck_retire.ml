@@ -290,7 +290,7 @@ let check_module ?(wrapped = false) ~(iter_expr : (Ast.expr -> unit) -> Ast.expr
            c.Ast.fc_params
        | [] -> ())
     | Ast.DLet (_, b, _) -> Option.iter note b.Ast.bind_ty
-    | Ast.DType (_, _, _, td, _) | Ast.DAlwaysLinearType (_, _, _, td, _) -> (
+    | Ast.DType (_, _, _, td, _) | Ast.DAlwaysLinearType (_, _, _, _, td, _) -> (
       match td with
       | Ast.TDAlias (t, ps) -> note t; List.iter (fun (_, t) -> note t) ps
       | Ast.TDVariant vs -> List.iter (fun (v : Ast.variant) -> List.iter note v.Ast.var_args) vs

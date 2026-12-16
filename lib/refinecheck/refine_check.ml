@@ -11605,7 +11605,7 @@ let nothing_to_check ~(is_user : string -> bool) (decls : A.decl list) : string 
     | A.DLet (_, _, sp) | A.DType (_, _, _, _, sp) | A.DActor (_, _, _, sp) | A.DProtocol (_, _, sp)
     | A.DMod (_, _, _, sp) | A.DSig (_, _, sp) | A.DInterface (_, sp) | A.DImpl (_, sp) | A.DExtern (_, sp)
     | A.DUse (_, sp) | A.DAlias (_, sp) | A.DNeeds (_, sp) | A.DProofCap (_, _, sp) | A.DOpts (_, sp)
-    | A.DAlwaysLinearType (_, _, _, _, sp) | A.DTransitions (_, _, sp) | A.DApp (_, sp) | A.DDeriving (_, _, sp)
+    | A.DAlwaysLinearType (_, _, _, _, _, sp) | A.DTransitions (_, _, sp) | A.DApp (_, sp) | A.DDeriving (_, _, sp)
     | A.DSatisfy (_, _, sp) | A.DTest (_, sp) | A.DDescribe (_, _, sp) | A.DSetup (_, sp) | A.DSetupAll (_, sp) ->
       Some sp.A.file
   in
@@ -11652,7 +11652,7 @@ let nothing_to_check ~(is_user : string -> bool) (decls : A.decl list) : string 
             (fun (h : A.actor_handler) ->
               if refined || h.A.ah_ensures <> None || List.exists param_refined h.A.ah_params then add h.A.ah_msg.A.txt)
             (A.actor_body_handlers ad)
-        | A.DType (_, n, _, td, _) | A.DAlwaysLinearType (_, n, _, td, _) -> (
+        | A.DType (_, n, _, td, _) | A.DAlwaysLinearType (_, _, n, _, td, _) -> (
           match td with
           | A.TDAlias (t, vps) -> if ty_refined t || vps <> [] then add n.A.txt
           | A.TDVariant vs ->
@@ -11732,7 +11732,7 @@ let nothing_to_check ~(is_user : string -> bool) (decls : A.decl list) : string 
           | d when not (user_decl d) -> ()
           | A.DFn (fd, _) -> fn fd
           | A.DLet (_, b, _) -> Option.iter ty b.A.bind_ty; expr b.A.bind_expr
-          | A.DType (_, _, _, td, _) | A.DAlwaysLinearType (_, _, _, td, _) -> (
+          | A.DType (_, _, _, td, _) | A.DAlwaysLinearType (_, _, _, _, td, _) -> (
             match td with
             | A.TDAlias (t, vps) -> ty t; if vps <> [] then fail "a value-indexed alias"
             | A.TDVariant vs -> List.iter (fun (v : A.variant) -> List.iter ty v.A.var_args) vs

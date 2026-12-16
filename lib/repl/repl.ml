@@ -178,7 +178,7 @@ let preregister_stdlib_types tc_env (stdlib_decls : March_ast.Ast.decl list) =
       | DMod (_, _, inner, _) -> add_from env inner
       | DTransitions _ -> env
       | DType (_, name, params, TDVariant variants, _)
-      | DAlwaysLinearType (_, name, params, TDVariant variants, _) ->
+      | DAlwaysLinearType (_, _, name, params, TDVariant variants, _) ->
         let arity      = List.length params in
         let param_names = List.map (fun (p : name) -> p.txt) params in
         let env1 = { env with types = StrMap.add name.txt arity env.types } in
@@ -189,7 +189,7 @@ let preregister_stdlib_types tc_env (stdlib_decls : March_ast.Ast.decl list) =
           { e with ctors = March_typecheck.Typecheck.add_ctor v.var_name.txt ci e.ctors }
         ) env1 variants
       | DType (_, name, params, _, _)
-      | DAlwaysLinearType (_, name, params, _, _) ->
+      | DAlwaysLinearType (_, _, name, params, _, _) ->
         let arity = List.length params in
         { env with types = StrMap.add name.txt arity env.types }
       | _ -> env

@@ -1,0 +1,17 @@
+exit: 1
+-- LINEARITY ---------- errors/linear_used_twice_37.march
+
+The affine value `t` is used more than once here. [linear_used_twice]
+Affine values may be used at most once.
+
+17 |     spend(t) + spend(t) + unused(Ticket(2))
+                          ^
+
+
+    `t` was already consumed here:
+
+17 |     spend(t) + spend(t) + unused(Ticket(2))
+               ^
+    run `march --explain linear_used_twice`
+
+

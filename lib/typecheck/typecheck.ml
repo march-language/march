@@ -592,7 +592,7 @@ let moved_ty env (e : Ast.expr) t =
     | TLin _ | TChan _ | TVar _ | TError | TArrow _ -> t
     | TTuple [] -> t
     | TCon (("Int" | "Float" | "Bool" | "String" | "Atom" | "Char" | "Byte"), []) -> t
-    | rt when holds_linear env rt -> t
+    | rt when held_lin env rt <> Ast.Unrestricted -> t
     | _ ->
       (match rebound_binding_lin env e with
        | Ast.Linear -> TLin (Ast.Linear, t)
@@ -8163,7 +8163,7 @@ let validate_island_protocol (env : env) (mod_name : Ast.name) (decls : Ast.decl
      flagged as an incomplete island. *)
   let has_type n =
     List.exists (function
-      | Ast.DType (_, tn, _, _, _) | Ast.DAlwaysLinearType (_, tn, _, _, _) -> tn.Ast.txt = n
+      | Ast.DType (_, tn, _, _, _) | Ast.DAlwaysLinearType (_, _, tn, _, _, _) -> tn.Ast.txt = n
       | _ -> false) decls
   in
   let has_fn n =
@@ -9218,7 +9218,7 @@ let rec check_decl env (d : Ast.decl) : env =
         | Ast.DLet _ -> None
         | Ast.DType (Ast.Public, n, _, _, _) -> Some n.txt
         | Ast.DType _ -> None
-        | Ast.DAlwaysLinearType (Ast.Public, n, _, _, _) -> Some n.txt
+        | Ast.DAlwaysLinearType (_, Ast.Public, n, _, _, _) -> Some n.txt
         | Ast.DAlwaysLinearType _ -> None
         | Ast.DActor (Ast.Public, n, _, _) -> Some n.txt
         | Ast.DActor _ -> None
@@ -9376,7 +9376,7 @@ let rec check_decl env (d : Ast.decl) : env =
     let shadows_base_bare k =
       StrMap.mem k env.types
       && List.exists (function
-          | Ast.DType (_, n, _, _, _) | Ast.DAlwaysLinearType (_, n, _, _, _) ->
+          | Ast.DType (_, n, _, _, _) | Ast.DAlwaysLinearType (_, _, n, _, _, _) ->
             n.Ast.txt = k
             && Typecheck_nominal.shadows_base (Typecheck_nominal.decl_identity n)
           | _ -> false) decls in
@@ -9408,7 +9408,7 @@ let rec check_decl env (d : Ast.decl) : env =
        the built-in's `Down` under `UserValues.Down`. *)
     let own_identity : (string, string) Hashtbl.t = Hashtbl.create 8 in
     List.iter (function
-        | Ast.DType (_, n, _, _, _) | Ast.DAlwaysLinearType (_, n, _, _, _) ->
+        | Ast.DType (_, n, _, _, _) | Ast.DAlwaysLinearType (_, _, n, _, _, _) ->
           let id = Typecheck_nominal.decl_identity n in
           if id <> n.Ast.txt then Hashtbl.replace own_identity n.Ast.txt id
         | _ -> ()) decls;
@@ -10270,7 +10270,7 @@ let rec check_decl env (d : Ast.decl) : env =
          | Some d -> (full_path, d.Ast.txt) :: env.cap_dicts);
       types = StrMap.add full_path 0 env.types }
 
-  | Ast.DAlwaysLinearType (vis, name, params, typedef, sp) ->
+  | Ast.DAlwaysLinearType (lin, vis, name, params, typedef, sp) ->
     (* Process the type definition exactly like DType (registers constructors, records, etc.),
        then register both the bare name and the qualified name in always_linear_types.
        TCon internals use the bare name (e.g. "Handle"), while type annotations after module
@@ -10284,6 +10284,10 @@ let rec check_decl env (d : Ast.decl) : env =
     let env1 = check_decl env (Ast.DType (vis, name, params, typedef, sp)) in
     let names = if bare_name = qual_name then [bare_name]
                 else [bare_name; qual_name] in
+    (* `always_affine type`: the same registry, under [always_affine_key]. *)
+    let names = match lin with
+      | Ast.Affine -> List.map always_affine_key names
+      | _ -> names in
     { env1 with always_linear_types = names @ env1.always_linear_types }
 
   | Ast.DApp _ ->
@@ -13658,7 +13662,7 @@ let check_nonregular_types (errors : Err.ctx) (decls : Ast.decl list) : unit =
     List.iter (fun (d : Ast.decl) ->
         match d with
         | Ast.DType (_, name, params, td, _)
-        | Ast.DAlwaysLinearType (_, name, params, td, _) ->
+        | Ast.DAlwaysLinearType (_, _, name, params, td, _) ->
           let fields = match td with
             | Ast.TDVariant vs -> List.concat_map (fun (v : Ast.variant) -> v.var_args) vs
             | Ast.TDRecord fs -> List.map (fun (f : Ast.field) -> f.fld_ty) fs
@@ -13736,10 +13740,13 @@ let rec always_linear_names ~(modname : string) (decls : Ast.decl list) : string
   List.concat_map
     (fun (d : Ast.decl) ->
        match d with
-       | Ast.DAlwaysLinearType (_, name, _, _, _) ->
+       | Ast.DAlwaysLinearType (lin, _, name, _, _, _) ->
          let bare = name.Ast.txt in
          let qual = if modname = "" then bare else modname ^ "." ^ bare in
-         if bare = qual then [ bare ] else [ bare; qual ]
+         let names = if bare = qual then [ bare ] else [ bare; qual ] in
+         (match lin with
+          | Ast.Affine -> List.map always_affine_key names
+          | _ -> names)
        | Ast.DMod (mname, _, inner, _) ->
          always_linear_names ~modname:mname.Ast.txt inner
        | _ -> [])
@@ -14035,7 +14042,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
             in
             bind_var qname sch e
         | Ast.DType (vis, name, params, typedef, _)
-        | Ast.DAlwaysLinearType (vis, name, params, typedef, _) when vis = Ast.Public ->
+        | Ast.DAlwaysLinearType (_, vis, name, params, typedef, _) when vis = Ast.Public ->
           let qname = prefix ^ "." ^ name.txt in
           let e1 =
             let e = if StrMap.mem qname e.types then e
@@ -14188,7 +14195,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
             | _ -> e
           ) env inner_decls
       | Ast.DType (_, name, params, typedef, _)
-      | Ast.DAlwaysLinearType (_, name, params, typedef, _) ->
+      | Ast.DAlwaysLinearType (_, _, name, params, typedef, _) ->
         let env1 = { env with types = add_decl_type name (List.length params) env.types } in
         (match typedef with
          | Ast.TDVariant variants ->
@@ -14877,7 +14884,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
           if StrMap.mem qname e.vars then e
           else bind_var qname (Mono (fresh_var 0)) e
         | Ast.DType (vis, name, params, typedef, _)
-        | Ast.DAlwaysLinearType (vis, name, params, typedef, _) when vis = Ast.Public ->
+        | Ast.DAlwaysLinearType (_, vis, name, params, typedef, _) when vis = Ast.Public ->
           let qname = prefix ^ "." ^ name.txt in
           let e1 =
             let e = if StrMap.mem qname e.types then e
@@ -15015,7 +15022,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
             | _ -> e
           ) env inner_decls
       | Ast.DType (_, name, params, typedef, _)
-      | Ast.DAlwaysLinearType (_, name, params, typedef, _) ->
+      | Ast.DAlwaysLinearType (_, _, name, params, typedef, _) ->
         let env1 = { env with types = add_decl_type name (List.length params) env.types } in
         (match typedef with
          | Ast.TDVariant variants ->

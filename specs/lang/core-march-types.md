@@ -4641,7 +4641,19 @@ Together: `let p = (c, 1)` binds an affine `p`; `with_conn(fn c -> c)` and
 `dup(c)` are `linear_generic_param`. Witnesses: `accept/t465`; goldens
 `test/errors/linear_used_twice_34`/`_35`, `linear_generic_param_10`/`_11`.
 (T-LinCoerce) is unchanged, so a parameter written with the plain type still
-takes the value over (`specs/todos/2026-12-16-affine-is-per-binding-not-per-type.md`).
+takes a value over when the qualifier was written at a binding site.
+
+**(T-AlwaysAff)** (2026-12-16,
+`specs/progress/2026-12-16-affine-is-per-binding-not-per-type.md`): `always_affine
+type T` is the affine twin of (T-AlwaysLin). The declaration is the same AST
+node (`DAlwaysLinearType`, first field `Affine`), and the type's names go into
+the same registry, `env.always_linear_types`, under `always_affine_key`, so the
+pre-pass, nested modules and imports cover it without a second registry.
+`resolves_always_affine` feeds `contains_affine`, so a binding of type `T`, or of
+a type holding a `T`, is `Affine` at every binding site (`held_lin`), a
+parameter written `c : T` included: (T-LinCoerce) has nothing to strip, because
+the linearity is in the type's name. Witnesses: `accept/t466`; goldens
+`test/errors/linear_used_twice_36`/`_37`, `linear_generic_param_12`.
 
 #### 2.9.5 Known gaps (all logged in `specs/todos/`)
 
