@@ -10,6 +10,32 @@
 -- Phase 4 : GroupBy + aggregation (uses Stats module)
 -- Phase 5 : inner_join, left_join, right_join, outer_join
 -- Phase 6 : describe, value_counts, col_z_score, col_normalize
+--
+-- Build a two-column table from rows and inspect its schema.
+--
+-- ```march native
+-- mod ExampleDataframe do
+--   needs IO.Console
+--
+--   fn main() do
+--     let rows = [
+--       Row([("name", StrVal("Ada")), ("score", IntVal(9))]),
+--       Row([("name", StrVal("Lin")), ("score", IntVal(7))])
+--     ]
+--     match DataFrame.from_rows(rows) do
+--       Ok(table) ->
+--         println(String.join(DataFrame.schema(table), ", "))
+--         println(int_to_string(DataFrame.row_count(table)))
+--       Err(message) -> panic(message)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- name, score
+-- 2
+-- ```
 
 mod DataFrame do
 

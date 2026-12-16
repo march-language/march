@@ -13,6 +13,26 @@
 --     march> Seq.to_list(Seq.map(evens, fn x -> x * 10))
 --     [20, 40, 60]
 --
+-- Consume just the first three items of a transformed sequence.
+--
+-- ```march try
+-- mod ExampleSeq do
+--   needs IO.Console
+--
+--   fn main() do
+--     let items = Seq.from_list([2, 4, 6, 8])
+--       |> Seq.map(fn n -> n * n)
+--       |> Seq.take(3)
+--       |> Seq.to_list()
+--     println(String.join(List.map(items, int_to_string), ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 4, 16, 36
+-- ```
+--
 -- doc: try
 
 mod Seq do

@@ -1337,6 +1337,27 @@ let name_clashes =
         in
         if not (unproved out "unwrap_big" || refuted out "unwrap_big") then
           Alcotest.failf "unwrap(x) > x + 1 is false:\n%s" out);
+    gated "clash_fn_stdlib_entry: a lemma uses the entry's own unwrap_or" (fun () ->
+        let out =
+          run ~args:"--check --stdlib-source --refine-report-sites=all"
+            {|mod Defaults do
+  fn unwrap_or(opt : Option(Int), fallback : Int) : Int do
+    match opt do
+      Some(value) -> value
+      None -> fallback + 1
+    end
+  end
+
+  @[lemma]
+  fn own_default() : {Unit | unwrap_or(None, 0) == 1} do () end
+
+  @[lemma]
+  fn prelude_default() : {Unit | unwrap_or(None, 0) == 0} do () end
+end
+|}
+        in
+        expect_admitted out "own_default";
+        U.expect out ~line:13 ~callee:"prelude_default" "violated");
     gated "clash_ctor: a user `Reply` resolves by the parameter's datatype" (fun () ->
         let out =
           run (clash_mod (clash_msg ^ "  @[lemma]\n  fn tag_reply(c : Int, v : Int) : {Unit | tag(Reply(c, v)) == 1} do () end\n"))
@@ -1871,7 +1892,7 @@ let derived_eq =
 
 let scoped_asserts =
   [ gated "assert by: proves and exports its goal" (fun () ->
-        let out = run {|mod N do
+        let out = run ~expect_success:true {|mod N do
   fn positive(x : {Int | _ > 0}) : Int do x end
   fn consume(x : {Int | _ > 0}) : Int do
     assert x > 0 by do () end
@@ -1879,8 +1900,8 @@ let scoped_asserts =
   end
 end
 |} in
-        if contains out "error" || not (contains out "proved\tuser") then
-          Alcotest.failf "scoped assertion should prove:\n%s" out);
+        U.expect out ~line:4 ~callee:"assert" "proved";
+        U.expect out ~line:5 ~callee:"positive" "proved");
     gated "assert by: false goal never escapes" (fun () ->
         let out = run {|mod N do
   fn positive(x : {Int | _ > 0}) : Int do x end

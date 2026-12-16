@@ -24,6 +24,7 @@
     this._input    = document.getElementById(cfg.inputId);
     this._loadEl   = document.getElementById(cfg.loadingId);
     this._cls      = cfg.cls;
+    this._runDocPrograms = cfg.wrapId === "try-panel";
 
     this._loaded   = false;
     this._loading  = false;
@@ -438,8 +439,17 @@
     return inputs.length ? inputs : [code];
   };
 
-  // Evaluate code as if the reader had typed it (used by "Try it" buttons).
-  MarchRepl.prototype.run = function (code) { this._run(code); };
+  // The API docs send complete programs through run(). The REPL defines a
+  // module without calling its entry point, so call main for these examples.
+  MarchRepl.prototype.run = function (code) {
+    if (this._runDocPrograms) {
+      var mod = code.match(/^\s*mod\s+([A-Z]\w*(?:\.[A-Z]\w*)*)\s+do\b/);
+      if (mod && /^[ \t]*fn\s+main\(\s*\)/m.test(code) && /\bend\s*$/.test(code)) {
+        code += "\nlet _ = " + mod[1] + ".main()";
+      }
+    }
+    this._run(code);
+  };
 
   // Submit whatever is currently in the textarea. A pasted doc transcript runs
   // one prompt line at a time (see splitTranscript).

@@ -35,6 +35,27 @@
 --                of its other messages meanwhile). The queue then grows while the
 --                peer is slow; its owner bounds that by closing the queue
 --                (`close`) when it gives the peer up.
+--
+-- Encode and inspect a writer credit update without opening a connection.
+--
+-- ```march native
+-- mod ExampleNodeQueue do
+--   needs IO.Console
+--
+--   fn main() do
+--     let credit = NodeQueue.encode_credit(4096)
+--     match NodeQueue.decode_credit(credit) do
+--       Ok(consumed) -> println(int_to_string(consumed))
+--       Err(message) -> panic(message)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 4096
+-- ```
+
 mod NodeQueue do
   needs IO.Mut
   needs IO.NetConnect

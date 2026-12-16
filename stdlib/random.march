@@ -20,6 +20,28 @@
 --
 -- All functions are pure: they take an Rng and return (value, new_Rng).
 -- No global mutable state.
+--
+-- Reproduce the same draw by starting from the same seed.
+--
+-- ```march native
+-- mod ExampleRandom do
+--   needs IO.Console
+--
+--   fn main() do
+--     let rng = Random.seed(42)
+--     let (first, next) = Random.range(rng, 1, 6)
+--     let (repeated, _) = Random.range(Random.seed(42), 1, 6)
+--     let (second, _) = Random.range(next, 1, 6)
+--     println(to_string(first == repeated))
+--     println(to_string(second >= 1 && second <= 6))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- true
+-- ```
 
 mod Random do
   needs IO.Random
@@ -131,8 +153,22 @@ mod Random do
 
   ## Examples
 
-      let (n, rng2) = Random.next_int(Random.seed(1))
-      -- 0 <= n < 2^52; repeating with seed 1 gives the same n
+  ```march native
+  mod ExampleRandomInteger do
+    needs IO.Console
+
+    fn main() do
+      let (n, _) = Random.next_int(Random.seed(1))
+      println(to_string(n >= 0 && n < 4503599627370496))
+      println(to_string(n == Tuple.first(Random.next_int(Random.seed(1)))))
+    end
+  end
+  ```
+
+  ```output
+  true
+  true
+  ```
   """
   fn next_int(rng : Rng) : (Int, Rng) do
     let (hi, rng2) = next_raw(rng)
@@ -146,8 +182,20 @@ mod Random do
 
   ## Examples
 
-      let (f, rng2) = Random.next_float(Random.seed(7))
-      -- 0.0 <= f < 1.0
+  ```march native
+  mod ExampleRandomFloat do
+    needs IO.Console
+
+    fn main() do
+      let (f, _) = Random.next_float(Random.seed(7))
+      println(to_string(f >= 0.0 && f < 1.0))
+    end
+  end
+  ```
+
+  ```output
+  true
+  ```
   """
   fn next_float(rng : Rng) : (Float, Rng) do
     let (bits, rng2) = next_int(rng)
@@ -165,8 +213,23 @@ mod Random do
 
   ## Examples
 
-      let (die, rng2) = Random.range(rng, 1, 6)
-      -- die is one of 1..6
+  ```march native
+  mod ExampleRandomRange do
+    needs IO.Console
+
+    fn main() do
+      let rng = Random.seed(42)
+      let (die, _) = Random.range(rng, 1, 6)
+      println(to_string(die >= 1 && die <= 6))
+      println(int_to_string(Tuple.first(Random.range(rng, 6, 6))))
+    end
+  end
+  ```
+
+  ```output
+  true
+  6
+  ```
   """
   fn range(rng : Rng, lo : Int, hi : Int) : (Int, Rng) do
     -- `hi - lo` overflows when the span is 2^62 or more; the wrapped

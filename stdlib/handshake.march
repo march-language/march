@@ -6,6 +6,31 @@
 -- so only holders of the cluster secret join, and a proof can't be replayed
 -- for a different nonce. This module is the pure protocol logic; the socket
 -- I/O (framing via NetFrame, send/recv) lives in the net-kernel on top.
+--
+-- Encode and decode a control-channel announcement without a connection.
+--
+-- ```march native
+-- mod ExampleHandshake do
+--   needs IO.Console
+--
+--   fn main() do
+--     let identity = NodeIdentity.make("worker", "example-key", 3)
+--     let hello = Handshake.make_hello_addr(identity, "example-nonce", Handshake.role_control(), "127.0.0.1:9123")
+--     match Handshake.decode_hello(Handshake.encode_hello(hello)) do
+--       Ok(decoded) ->
+--         println(decoded.identity.name)
+--         println(decoded.addr)
+--       Err(message) -> panic(message)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- worker
+-- 127.0.0.1:9123
+-- ```
+
 mod Handshake do
 
   -- `role` names the connection this hello opens: "control" (SWIM, registry

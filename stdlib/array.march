@@ -14,6 +14,26 @@
 --   length            O(1)
 --   from_list / fold  O(n)
 --
+-- Update one element of a persistent vector and read both versions.
+--
+-- ```march try
+-- mod ExampleArray do
+--   needs IO.Console
+--
+--   fn main() do
+--     let original = Array.from_list([5, 7, 9])
+--     let updated = Array.set(original, 1, 8)
+--     println(int_to_string(Array.get(original, 1)))
+--     println(int_to_string(Array.get(updated, 1)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 7
+-- 8
+-- ```
+--
 -- doc: try
 
 mod Array do

@@ -17,6 +17,28 @@
 -- role that takes no part in the body does next.  `stop` is `GEnd`.  A
 -- choice's branches each carry the rest of the protocol (the steps after the
 -- choice are appended to every branch).
+--
+-- Project a simple send onto the two roles.
+--
+-- ```march native
+-- mod ExampleSessionTheory do
+--   needs IO.Console
+--
+--   fn main() do
+--     let message = Session.Theory.GMsg(1, 2, 7, Session.Theory.GEnd)
+--     let sender = Session.Theory.project(message, 1, true)
+--     let receiver = Session.Theory.project(message, 2, true)
+--     println(to_string(sender == Session.Theory.LSend(2, 7, Session.Theory.LEnd)))
+--     println(to_string(receiver == Session.Theory.LRecv(1, 7, Session.Theory.LEnd)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- true
+-- ```
+
 mod Session.Theory do
 
   -- A global protocol over role, label and payload ids.

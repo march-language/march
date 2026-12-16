@@ -47,7 +47,32 @@
 -- emitted JavaScript, not March functions and lines.  After the observers
 -- run, the error goes on to Node (or the browser) as before.
 --
+-- Attach a job identifier to a scoped diagnostic context.
+--
+-- ```march native
+-- mod ExampleDiagnostics do
+--   needs IO.Console
+--
+--   fn main() do
+--     let fields = Diagnostics.with_context([("job", Diagnostics.DInt(7))], fn ->
+--       Diagnostics.current_context())
+--     let job = match fields do
+--       [("job", Diagnostics.DInt(n))] -> n
+--       _ -> panic("missing job identifier")
+--     end
+--     println(int_to_string(job))
+--     println(int_to_string(List.length(Diagnostics.current_context())))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 7
+-- 0
+-- ```
+--
 -- doc: try
+
 mod Diagnostics do
 
   type CrashKind = Panic | ActorCrashed | TaskFailed

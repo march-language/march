@@ -13,6 +13,27 @@
 --
 -- All values are immutable; every operation returns a new CRDT.
 --
+-- Merge independent counts and replay one update without counting it twice.
+--
+-- ```march try
+-- mod ExampleCRDT do
+--   needs IO.Console
+--
+--   fn main() do
+--     let start = CRDT.GCounter.new()
+--     let left = CRDT.GCounter.add(start, "west", 3)
+--     let right = CRDT.GCounter.add(start, "east", 5)
+--     let merged = CRDT.GCounter.merge(left, right)
+--     let replayed = CRDT.GCounter.merge(merged, right)
+--     println(int_to_string(CRDT.GCounter.value(replayed)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 8
+-- ```
+--
 -- doc: try
 
 mod CRDT do

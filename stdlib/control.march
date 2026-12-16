@@ -43,7 +43,29 @@
 -- examples build one small release (`rel`, in `parse`) and a simulated node and
 -- follow it through the executor; later examples reuse earlier bindings.
 --
+-- Parse a rollout timing value before using it in a gate.
+--
+-- ```march native
+-- mod ExampleControl do
+--   needs IO.Console
+--
+--   fn main() do
+--     match Control.parse_duration("2s") do
+--       Ok(ms) -> println(int_to_string(ms))
+--       Err(message) -> panic(message)
+--     end
+--     println(to_string(Result.is_err(Control.parse_duration("soon"))))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 2000
+-- true
+-- ```
+--
 -- doc: try
+
 mod Control do
   -- What this module's doctests run under (`march test` launches each
   -- module's doctests under its own `needs` line).

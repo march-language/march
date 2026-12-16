@@ -18,6 +18,28 @@
 --   Yaml.get_bool(v, key)    : Option(Bool)
 --   Yaml.get_seq(v)          : Option(List(YamlValue))
 --
+-- Read a service name and a port from a YAML document.
+--
+-- ```march try
+-- mod ExampleYaml do
+--   needs IO.Console
+--
+--   fn main() do
+--     match Yaml.parse("name: workers\nport: 9000\n") do
+--       Ok(config) ->
+--         let name = Option.unwrap_or(Yaml.get_str(config, "name"), "default")
+--         let port = Option.unwrap_or(Yaml.get_int(config, "port"), 8080)
+--         println(name ++ " listens on " ++ int_to_string(port))
+--       Err(_) -> panic("invalid YAML")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- workers listens on 9000
+-- ```
+--
 -- doc: try
 
 mod Yaml do

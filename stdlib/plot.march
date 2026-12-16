@@ -9,6 +9,24 @@
 --     |> Plot.set_title("My Chart")
 --     |> Plot.to_svg
 --
+-- Render a small line chart to an SVG string.
+--
+-- ```march try
+-- mod ExamplePlot do
+--   needs IO.Console
+--
+--   fn main() do
+--     let series = Plot.line_series([0.0, 1.0, 2.0], [1.0, 2.0, 4.0])
+--     let chart = Plot.add_series(Plot.new(), series)
+--     println(to_string(String.starts_with(Plot.to_svg(chart), "<svg")))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- ```
+--
 -- doc: try
 
 mod Plot do

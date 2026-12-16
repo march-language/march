@@ -14,6 +14,25 @@
 -- The nil UUID ("00000000-0000-0000-0000-000000000000") is the all-zeros UUID.
 -- version/1 returns 0 for the nil UUID.
 --
+-- Parse and normalize the text representation of a version 4 UUID.
+--
+-- ```march try
+-- mod ExampleUuid do
+--   needs IO.Console
+--
+--   fn main() do
+--     match UUID.parse("9CEDA933-A24A-4A74-ABE1-B9B87FEF192C") do
+--       Ok(id) -> println(UUID.to_string(id))
+--       Err(_) -> panic("invalid UUID")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 9ceda933-a24a-4a74-abe1-b9b87fef192c
+-- ```
+--
 -- doc: try
 
 mod UUID do
@@ -241,7 +260,7 @@ mod UUID do
 
       march> Result.map(UUID.parse("F47AC10B-58CC-4372-A567-0E02B2C3D479"), UUID.to_string)
       Ok("f47ac10b-58cc-4372-a567-0e02b2c3d479")
-      march> UUID.parse("not-a-uuid") == Err(:invalid)
+      march> match UUID.parse("not-a-uuid") do Err(:invalid) -> true | _ -> false end
       true
   """
   fn parse(s) do

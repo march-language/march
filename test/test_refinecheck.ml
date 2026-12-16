@@ -14265,9 +14265,7 @@ let write_march_fixture (src_text : string) : string =
   src
 
 (* Runs the real compiler on the file at [path] with [args] and an optional
-   extra environment ([env], as VAR=value pairs prepended to the command --
-   used only to point [MARCH_STDLIB] at a throwaway directory for the
-   stdlib-slice test below, never to change what a normal invocation sees).
+   extra environment ([env], as VAR=value pairs prepended to the command).
    Never through a pipe (see feedback_march_compile_pipe_hang.md in memory):
    stdout and stderr are each redirected to their own temp file and read
    back separately, exactly like [check_no_prelude_collision]'s sibling
@@ -14909,7 +14907,12 @@ let audit_tag_of (path : string) : string =
 let audit_coverage_lines_for ~home ~cwd (path : string) : string list =
   Test_helpers.Sys.command (Printf.sprintf "rm -rf %s"
                  (Filename.quote (Filename.concat cwd ".march/cas/artifacts-v2"))) |> ignore;
-  let _, _, err = run_march_on_env ~cwd [ ("HOME", home) ] [ "--check"; "--refine-audit" ] path in
+  (* Use the compiler's executable-relative stdlib lookup for both local
+     and Dune runs. If MARCH_STDLIB points at the source tree, the loaded
+     Prelude and the entry under audit are tagged with the same path.
+     The audit would then count both copies as user code. *)
+  let env = [ ("HOME", home); ("MARCH_STDLIB", "") ] in
+  let _, _, err = run_march_on_env ~cwd env [ "--check"; "--refine-audit" ] path in
   let tag = audit_tag_of path in
   nonempty_lines err
   |> List.filter (fun l -> String.length l >= 14 && String.sub l 0 14 = "coverage audit")
@@ -31809,6 +31812,7 @@ let () =
       ("reflect-stdlib-laws", Test_refine_stdlib_list.laws_pass_tests);
       ("reflect-stdlib-float-laws", Test_refine_stdlib_list.float_laws_tests);
       ("reflect-stdlib-wave2-laws", Test_refine_stdlib_list.wave2_laws_tests);
+      ("reflect-stdlib-contracts", Test_refine_stdlib_list.contracts_tests);
       ("reflect-infer-lemma", Test_refine_infer_lemma.tests);
       ("return-block-facts", Test_refine_return_facts.tests);
       ("law-coverage", Test_refine_law_coverage.tests);

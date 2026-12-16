@@ -39,6 +39,35 @@
 -- name), and decode with `Node.payload(d)` pinned to `T` by the result type --
 -- `from_json` dispatch is the typechecker's already.
 -- Design: specs/progress/2026-09-14-remote-send-to-a-global-pid.md.
+--
+-- Decode an actor message payload and check its message tag.
+--
+-- ```march native
+-- mod ExampleNode do
+--   needs IO.Console
+--
+--   fn main() do
+--     let recipient = GlobalPid.make("worker", 7, 1)
+--     let json = Json.encode_string("ready")
+--     let frame = NodeSend.encode_msg(1, recipient, "Worker.Status", Bytes.to_list(Bytes.from_string(Json.to_string(json))))
+--     match NodeSend.decode_msg(frame) do
+--       Ok(delivery) ->
+--         println(to_string(Node.tag_is(delivery, "Worker.Status")))
+--         match Node.payload(delivery) do
+--           Ok(value) -> println(Json.to_string(value))
+--           Err(message) -> panic(message)
+--         end
+--       Err(message) -> panic(message)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- "ready"
+-- ```
+
 mod Node do
   needs IO.Mut
   needs IO.NetConnect

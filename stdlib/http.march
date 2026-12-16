@@ -4,6 +4,29 @@
 -- data types and functions for building and inspecting HTTP requests
 -- and responses. Libraries that work with HTTP types depend on this alone.
 --
+-- Construct a request and inspect it without sending it.
+--
+-- ```march try
+-- mod ExampleHttp do
+--   needs IO.Console
+--
+--   fn main() do
+--     match Http.get("https://example.com/items?limit=2") do
+--       Ok(request) ->
+--         let request = Http.set_header(request, "Accept", "application/json")
+--         println(Http.path(request))
+--         println(Option.unwrap_or(Http.get_request_header(request, "accept"), "missing"))
+--       Err(_) -> panic("invalid URL")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- /items
+-- application/json
+-- ```
+--
 -- doc: try
 
 mod Http do
@@ -248,7 +271,7 @@ mod Http do
   end
 
   doc """
-  True for client-error `4xx` statuses (caller's fault).
+  True for `4xx` statuses, the HTTP client-error class.
 
   ## Examples
 
@@ -263,7 +286,7 @@ mod Http do
   end
 
   doc """
-  True for server-error `5xx` statuses (server's fault).
+  True for `5xx` statuses, the HTTP server-error class.
 
   ## Examples
 
@@ -275,6 +298,12 @@ mod Http do
   fn is_server_error(s : Status) : Bool do
     let c = status_code(s)
     c >= 500 && c < 600
+  end
+
+  doc "A response cannot be both a success and a client or server error."
+  @[lemma]
+  fn success_excludes_error(s : Status) : {Unit | !is_success(s) || (!is_client_error(s) && !is_server_error(s))} do
+    ()
   end
 
   -- Request accessors
@@ -301,7 +330,7 @@ mod Http do
       march> let req = Result.unwrap(Http.get("http://example.com:8080/a/b?x=1"))
       march> Http.scheme(req)
       SchemeHttp
-      march> match Http.get("https://example.com/") do Ok(r) -> Http.scheme(r) == SchemeHttps | Err(_) -> false end
+      march> match Http.get("https://example.com/") do Ok(r) -> match Http.scheme(r) do SchemeHttps -> true | SchemeHttp -> false end | Err(_) -> false end
       true
   """
   fn scheme(req : Request(b)) : Scheme do
@@ -752,8 +781,8 @@ mod Http do
       true
       march> match Http.parse_url("http://example.com?q=1#top") do Ok(r) -> (Http.host(r), Http.path(r), Http.query(r)) | Err(_) -> ("", "", None) end
       ("example.com", "/", Some("q=1"))
-      march> Http.parse_url("ftp://example.com") == Err(InvalidScheme("ftp://example.com"))
-      true
+      march> match Http.parse_url("ftp://example.com") do Err(InvalidScheme(url)) -> url | _ -> "" end
+      "ftp://example.com"
   """
   fn parse_url(url : String) : Result(Request(Unit), UrlError) do
     let has_https = string_starts_with(url, "https://")
@@ -832,8 +861,8 @@ mod Http do
 
       march> match Http.get("http://example.com/x") do Ok(r) -> Http.method_to_string(Http.method(r)) | Err(_) -> "" end
       "GET"
-      march> Http.get("example.com") == Err(InvalidScheme("example.com"))
-      true
+      march> match Http.get("example.com") do Err(InvalidScheme(url)) -> url | _ -> "" end
+      "example.com"
   """
   fn get(url : String) : Result(Request(Unit), UrlError) do
     parse_url(url)
@@ -893,8 +922,8 @@ mod Http do
 
       march> match Http.delete("http://example.com/items/1") do Ok(r) -> Http.method_to_string(Http.method(r)) | Err(_) -> "" end
       "DELETE"
-      march> Http.delete("http://example.com:x/") == Err(InvalidPort("example.com:x"))
-      true
+      march> match Http.delete("http://example.com:x/") do Err(InvalidPort(host_port)) -> host_port | _ -> "" end
+      "example.com:x"
   """
   fn delete(url : String) : Result(Request(Unit), UrlError) do
     match parse_url(url) do

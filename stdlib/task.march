@@ -26,6 +26,24 @@
 -- Use await_ms/await_many_ms for explicit timeout variants.
 -- Use async_stream_n for a concurrency-capped parallel map.
 --
+-- Start two independent computations and join their results.
+--
+-- ```march native
+-- mod ExampleTask do
+--   needs IO
+--
+--   fn main() do
+--     let left = Authority.must(Task.async(fn -> 6 * 7))
+--     let right = Authority.must(Task.async(fn -> 8 + 2))
+--     println(int_to_string(Task.await_unwrap(left) + Task.await_unwrap(right)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 52
+-- ```
+--
 -- doc: try
 
 mod Task do

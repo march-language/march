@@ -33,7 +33,26 @@
 -- as an opaque value. Use extract_* for one lane, `==` (impl Eq compares lane
 -- values with Int/Float `==`), or to_string (impl Show, e.g. "I32x4[1, 2, 3, 4]").
 --
+-- Multiply four lanes and extract one result.
+--
+-- ```march native
+-- mod ExampleSimd do
+--   needs IO.Console
+--
+--   fn main() do
+--     let values = Simd.make_f32x4(1.0, 2.0, 3.0, 4.0)
+--     let scaled = Simd.mul_f32x4(values, Simd.splat_f32x4(2.5))
+--     println(String.from_float(Simd.extract_f32x4(scaled, 2)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 7.5
+-- ```
+--
 -- doc: try
+
 mod Simd do
 
   -- ── F32x4 ──────────────────────────────────────────────

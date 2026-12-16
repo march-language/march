@@ -24,6 +24,27 @@
 --   encode_array(List(JsonValue))      -> JsonValue
 --   encode_object(List((String, JsonValue))) -> JsonValue
 --
+-- Read a nested field and serialize the selected value.
+--
+-- ```march try
+-- mod ExampleJson do
+--   needs IO.Console
+--
+--   fn main() do
+--     let? doc_value = Json.parse("{\"user\":{\"name\":\"Ada\"}}")
+--     match Json.get_in(doc_value, ["user", "name"]) do
+--       Some(name) -> println(Json.to_string(name))
+--       None -> panic("missing user.name")
+--     end
+--     Ok(())
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- "Ada"
+-- ```
+--
 -- doc: try
 
 mod Json do

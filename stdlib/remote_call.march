@@ -16,6 +16,27 @@
 -- codecs for request/reply, framable inside a NetFrame), the error taxonomy, and
 -- the admission decision. The enroll/stub/registry runtime mechanism (the actual
 -- function-by-identity dispatch) and the socket transport are separate layers.
+--
+-- Round-trip a reply and read its correlation ID.
+--
+-- ```march native
+-- mod ExampleRemoteCall do
+--   needs IO.Console
+--
+--   fn main() do
+--     let reply = RemoteCall.ok_reply(42, Msgpack.encode(Msgpack.int(7)))
+--     match RemoteCall.decode_reply(RemoteCall.encode_reply(reply)) do
+--       Ok(decoded) -> println(int_to_string(decoded.correlation))
+--       Err(message) -> panic(message)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 42
+-- ```
+
 mod RemoteCall do
 
   -- A compile-time-stamped reference to an enrolled remote target. sig_hash pins

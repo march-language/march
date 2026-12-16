@@ -2,6 +2,30 @@
 -- All operations return Result(value, FileError) except `exists` which returns Bool.
 -- rm_rf does not follow symlinks; symlink entries are removed, targets left intact.
 -- rm_rf refuses to operate on "/" or "" (returns Err).
+--
+-- Create and remove a directory tree. Run in a scratch directory.
+--
+-- ```march native
+-- mod ExampleDir do
+--   needs IO
+--
+--   fn main() do
+--     let? _ = Authority.must(Dir.mkdir_p("dir-doc-example/nested"))
+--     let entries = Authority.must(Dir.list("dir-doc-example"))
+--     let? _ = Authority.must(Dir.rmdir("dir-doc-example/nested"))
+--     let? _ = Authority.must(Dir.rmdir("dir-doc-example"))
+--     match entries do
+--       Ok(names) -> println(String.join(names, ", "))
+--       Err(_) -> panic("could not list directory")
+--     end
+--     Ok(())
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- nested
+-- ```
 
 mod Dir do
   needs IO.FileRead

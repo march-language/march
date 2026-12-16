@@ -33,6 +33,27 @@
 --   peer_loads tracks the last NodeLoad heard from each live peer, stamped
 --   with its receipt time on this node's clock (never the sender's).
 --   dispatch_all_with_load embeds the local NodeLoad in outgoing Gossip frames.
+--
+-- Round-trip an acknowledgement through the membership wire codec.
+--
+-- ```march native
+-- mod ExampleSwimDriver do
+--   needs IO.Console
+--
+--   fn main() do
+--     let message = SwimDriver.SwimPingAck("worker")
+--     match SwimDriver.decode_msg(SwimDriver.encode_msg(message)) do
+--       Ok(SwimDriver.SwimPingAck(sender)) -> println(sender)
+--       _ -> panic("expected a probe acknowledgement")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- worker
+-- ```
+
 mod SwimDriver do
 
   pfn load_stale_ms() : Int do 10000 end

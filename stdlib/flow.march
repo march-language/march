@@ -30,6 +30,25 @@
 -- Stages are lazy: nothing runs until a consumer (collect, reduce, count,
 -- find, ...) is applied, and each consumer re-runs the whole pipeline.
 --
+-- Filter a sequence of readings and reduce it to one total.
+--
+-- ```march try
+-- mod ExampleFlow do
+--   needs IO.Console
+--
+--   fn main() do
+--     let total = Flow.from_list([4, 0, 2, 0, 1])
+--       |> Flow.filter(fn n -> n > 0)
+--       |> Flow.reduce(0, fn (sum, n) -> sum + n)
+--     println(int_to_string(total))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 7
+-- ```
+--
 -- doc: try
 
 mod Flow do

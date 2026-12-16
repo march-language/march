@@ -1,8 +1,9 @@
 -- Process module: OS process interaction.
 --
 -- run/2 runs a command and waits for it to finish, returning the exit code
--- and captured stdout.  run_stream/2 returns a Seq(String) of output lines
--- for pipeline-style processing without buffering the whole output.
+-- and captured stdout and stderr. `run_stream` also waits for the command,
+-- collects its stdout in full, and exposes those lines as a `Seq(String)`.
+-- Use `spawn_async` and `read_line` to consume output while a child is running.
 --
 -- The command is looked up in PATH.  A command that cannot be executed (not
 -- found, not executable) is an Err from the spawning call itself
@@ -32,6 +33,28 @@
 -- sent SIGTERM and then SIGKILL, so it is not left running. A child that has
 -- not exited by the release is reaped at the next spawn or release, so it
 -- does not linger as a zombie either.
+--
+-- Run a command with literal arguments and capture its output.
+--
+-- ```march native
+-- mod ExampleProcess do
+--   needs IO
+--
+--   fn main() do
+--     match Authority.must(Process.run("printf", ["%s", "March"])) do
+--       Ok(child) ->
+--         println(int_to_string(Process.exit_code(child)))
+--         println(Process.stdout(child))
+--       Err(message) -> panic(message)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 0
+-- March
+-- ```
 
 mod Process do
 

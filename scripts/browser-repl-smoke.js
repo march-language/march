@@ -173,8 +173,19 @@ const TRANSCRIPT_CASES = [
   // A single line is unchanged too.
   { paste: "1 + 1", inputs: ["1 + 1"], outputs: ["2\n"] },
 ];
+const DOC_PROGRAM = 'mod Example do\n  needs IO.Console\n  fn main() do Authority.must(IO.puts("hello")) end\nend';
+const DOC_PROGRAM_CASES = [
+  { panel: "try-panel", src: DOC_PROGRAM, output: "hello\n" },
+  { panel: "try-panel", src: DOC_PROGRAM + "\nlet _ = Example.main()", output: "hello\n" },
+  { panel: "try-panel", src: "mod Helpers do\n  fn answer() do 42 end\nend", output: "" },
+  { panel: "playground", src: DOC_PROGRAM, output: "" },
+];
 {
-  const replCtx = { window: null };
+  const replCtx = {
+    window: null,
+    document: { getElementById: () => ({ addEventListener() {} }) },
+    addEventListener() {},
+  };
   replCtx.window = replCtx;
   vm.createContext(replCtx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'docs', 'assets', 'march-repl.js'), 'utf8'),
@@ -192,6 +203,15 @@ const TRANSCRIPT_CASES = [
       check(`transcript ${JSON.stringify(input)}.output`, c.outputs[i], r.output);
       check(`transcript ${JSON.stringify(input)}.error`, null, r.error);
     });
+  }
+  for (const c of DOC_PROGRAM_CASES) {
+    repl.reset();
+    const panel = new replCtx.MarchRepl({ wrapId: c.panel });
+    let result;
+    panel._run = code => { result = repl.run(code); };
+    panel.run(c.src);
+    check(`${c.panel} program output`, c.output, result && result.output);
+    check(`${c.panel} program error`, null, result && result.error);
   }
 }
 
@@ -313,5 +333,5 @@ for (const [label, runner] of [['compiled', compileAndRun], ['REPL', replRun]]) 
 
 if (!print) {
   if (failures) { console.error(`browser-repl-smoke: ${failures} failure(s)`); process.exit(1); }
-  console.log(`browser-repl-smoke: ${CASES.length + TRANSCRIPT_CASES.length + 1 + checkCases + lemmaCases} cases passed (${assets})`);
+  console.log(`browser-repl-smoke: ${CASES.length + TRANSCRIPT_CASES.length + DOC_PROGRAM_CASES.length + 1 + checkCases + lemmaCases} cases passed (${assets})`);
 }

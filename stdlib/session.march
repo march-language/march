@@ -3,6 +3,25 @@
 -- deterministic in-process transport for tests. See the comment block below
 -- for the transport dictionary's contract.
 --
+-- Run an in-process transport and check that its delivery queue starts empty.
+--
+-- ```march native
+-- mod ExampleSession do
+--   needs IO
+--
+--   fn main() do
+--     let transport = Session.in_process()
+--     let empty = Option.is_none(transport.take(()))
+--     transport.close(())
+--     println(to_string(empty))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- ```
+--
 -- doc: try
 
 mod Session do

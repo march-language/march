@@ -38,15 +38,17 @@ with its reason printed, when:
   * the expected output is a `** panic ...` line (a panic ends a native REPL
     session, so these are not even fed);
   * the expected value spans more than one line;
-  * no value came back (for `==`: the expected value is not a March expression
-    with equality, e.g. `<fn>` or an opaque value).
-Everything else is RUN and must match.
+  * the equality probe produced no value, for example when the expected value
+    is `<fn>` or has no Eq implementation.
+A missing primitive result is a failure, as is an output mismatch.
 
-Whole-program examples: a ```march try fence (the docs' opt-in for a complete
-program) is interpreted with the native compiler and must exit 0; when it is
-followed by an ```output fence, its standard output must equal that block. A
-program without `mod` is wrapped in `mod DocExample do needs IO ... end`, the
-way the in-browser REPL accepts top-level declarations.
+Whole-program examples: a ```march try or ```march native fence is interpreted
+with the native compiler and must exit 0. Use `native` for programs that require
+the local runtime, so the docs do not offer a browser Run button. When followed
+by an ```output fence, stdout must match that block. A program without `mod`
+is wrapped in `mod DocExample do needs IO ... end`, the way the in-browser REPL
+accepts top-level declarations. A ```march js fence builds with `--target js`.
+These examples need a browser to run and describe the expected page behavior.
 
 Usage:
   MARCH_BIN=./_build/default/bin/main.exe python3 scripts/check-stdlib-doctests.py --check [stdlib/foo.march ...]
@@ -59,6 +61,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 # Modules whose `## Examples` are pure, single-value REPL transcripts. Everything
 # else is extracted but every doctest is skipped-loud: their examples do IO
@@ -66,7 +69,7 @@ import time
 # value in a bare REPL.
 PURE_MODULES = {
     "list", "option", "string", "path", "base64",
-    "hash_map", "ring_buf", "rrb_vec", "http",
+    "hash_map", "ring_buf", "rrb_vec", "http", "msgpack", "net_frame", "random",
 }
 
 REPL_VALUE_RE = re.compile(r"march\((\d+)\)>\s*=\s*(.*)$")
@@ -173,14 +176,15 @@ def _dedent(lines):
 
 
 def extract_programs(src):
-    """Yield (lineno, code, expected_output|None) for each ```march try fence."""
+    """Yield (lineno, code, expected_output, target) for each runnable March fence."""
     lines = src.split("\n")
     i = 0
     while i < len(lines):
         m = FENCE_RE.match(lines[i])
-        if not (m and m.group(1) == "march" and m.group(2) == "try"):
+        if not (m and m.group(1) == "march" and m.group(2) in ("try", "native", "js")):
             i += 1
             continue
+        target = "js" if m.group(2) == "js" else "native"
         start = i + 1
         body = []
         i += 1
@@ -203,11 +207,11 @@ def extract_programs(src):
                     j += 1
                 want = _dedent(out)
                 i = j + 1
-        yield (start, _dedent(body), want)
+        yield (start, _dedent(body), want, target)
 
 
-def run_program(bin_path, code, want):
-    """Interpret one example program natively; None if it passes, else a message."""
+def run_program(bin_path, code, want, target):
+    """Run a native example or compile a browser example."""
     import tempfile
     if not re.search(r"^\s*mod\s", code, re.M):
         code = ("mod DocExample do\n  needs IO\n\n"
@@ -215,18 +219,23 @@ def run_program(bin_path, code, want):
                 + "end\n")
     with tempfile.TemporaryDirectory() as d:
         src = os.path.join(d, "doc_example.march")
+        output = os.path.join(d, "doc_example.mjs")
         with open(src, "w", encoding="utf-8") as f:
             f.write(code)
-        proc = subprocess.run([os.path.abspath(bin_path), src], cwd=d,
+        cmd = [os.path.abspath(bin_path)]
+        if target == "js":
+            cmd += ["--target", "js", "-o", output]
+        proc = subprocess.run([*cmd, src], cwd=d,
                               capture_output=True, text=True, timeout=180,
                               env={**os.environ, "HOME": d})
-    # An error's rendered header is `-- <CATEGORY> --…` (`-- TYPE MISMATCH`,
-    # `-- ERROR` for an uncategorised code); a warning's or hint's title
-    # starts `WARNING` / `HINT`.
-    if proc.returncode != 0 or re.search(r"^-- (?!WARNING|HINT)[A-Z][A-Z :]* --",
-                                         proc.stdout + proc.stderr, re.M):
-        detail = (proc.stdout + proc.stderr).strip().splitlines()
-        return f"exited {proc.returncode}: " + " | ".join(detail[:6])
+        # Error diagnostics have a category header, including when the
+        # compiler exits successfully. Warnings and hints are permitted.
+        if proc.returncode != 0 or re.search(r"^-- (?!WARNING|HINT)[A-Z][A-Z :]* --",
+                                             proc.stdout + proc.stderr, re.M):
+            detail = (proc.stdout + proc.stderr).strip().splitlines()
+            return f"exited {proc.returncode}: " + " | ".join(detail[:6])
+        if target == "js":
+            return None if os.path.isfile(output) else "compiler produced no JavaScript output"
     if want is not None and proc.stdout.strip() != want.strip():
         return f"output differs\n        expected: {want.strip()!r}\n        actual:   {proc.stdout.strip()!r}"
     return None
@@ -280,7 +289,7 @@ def main():
     failures = []
     skips = []
 
-    programs_run = 0
+    programs = []
     for path in files:
         stem = module_stem(path)
         with open(path, encoding="utf-8") as f:
@@ -316,35 +325,51 @@ def main():
                 failures.append(f"  FAIL {path}: stdlib prelude did not load: {err}")
             for (idx, kind, lineno, expr, expected, expr_index) in checks:
                 actual = values.get(idx)
-                if actual is None:
+                if actual is None and kind == "eq":
                     total_skip += 1
-                    why = ("REPL produced no value" if kind == "text" else
-                           "`==` produced no value (the expected value is not a March "
-                           "expression with equality)")
-                    skips.append(f"  SKIP {path}:{lineno}  {expr!r} — {why}")
+                    skips.append(f"  SKIP {path}:{lineno}  {expr!r} — `==` produced no value "
+                                 "(the expected value is not a March expression with equality)")
                     continue
                 total_run += 1
                 ok = actual == expected if kind == "text" else actual == "true"
                 if not ok:
-                    shown = actual if kind == "text" else values.get(expr_index, "(no value)")
+                    shown_index = idx if kind == "text" else expr_index
+                    shown = values.get(shown_index, "(no value)")
                     failures.append(
                         f"  FAIL {path}:{lineno}  {expr}\n"
                         f"        expected: {expected!r}\n"
                         f"        actual:   {shown!r}")
-        for (lineno, code, want) in extract_programs(src):
-            programs_run += 1
-            err = run_program(bin_path, code, want)
-            if err:
-                failures.append(f"  FAIL {path}:{lineno}  ```march try program\n        {err}")
+        programs.extend((path, lineno, code, want, target)
+                        for lineno, code, want, target in extract_programs(src))
+
+    def check_program(program):
+        path, lineno, code, want, target = program
+        try:
+            error = run_program(bin_path, code, want, target)
+        except subprocess.TimeoutExpired as exc:
+            error = f"timed out after {exc.timeout}s"
+        if error:
+            return f"  FAIL {path}:{lineno}  runnable March program\n        {error}"
+        return None
+
+    # Each program has its own cwd and HOME. Run a few in parallel to keep
+    # the growing set of examples within the conformance job's time budget.
+    start = time.monotonic()
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        failures.extend(error for error in workers.map(check_program, programs) if error)
+    if programs:
+        js_count = sum(program[-1] == "js" for program in programs)
+        print(f"  Ran {len(programs) - js_count} native example programs and compiled "
+              f"{js_count} browser examples in {time.monotonic() - start:.1f}s")
 
     for s in skips:
         print(s)
-    print(f"\nstdlib doctests: {total_run} run, {total_skip} skipped, {programs_run} programs, "
+    print(f"\nstdlib doctests: {total_run} run, {total_skip} skipped, {len(programs)} programs, "
           f"{len(failures)} failed")
     if failures:
         print("\n".join(failures))
         return 1
-    if total_run == 0 and programs_run == 0:
+    if total_run == 0 and not programs:
         print("error: no doctests were actually run — the extractor matched nothing", file=sys.stderr)
         return 2
     return 0

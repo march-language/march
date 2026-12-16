@@ -26,6 +26,17 @@ git log is authoritative for exact commits.
   `IO.read_line()` still returns `""` for both.
 - **`HttpServer.send_early_hints(conn, headers)`** lets a handler opt in to sending
   a header-only `103 Early Hints` response before it prepares the final HTTP/1.1 response.
+
+- **Runnable standard-library examples.** The module docs include complete
+  programs for collections, protocols, IO and browser APIs. The doctest sweep
+  runs the native programs and compiles the browser examples.
+
+- **More standard-library guarantees.** Range constructors expose their exact bounds
+  and step to the refinement checker. List, Option and Tuple constructors expose
+  result lengths or length bounds. New verified lemmas cover Option and Result
+  fallbacks, conversion of successful results to options, HTTP status classes and global
+  process identity.
+
 - **`Math.infinity()`, `Math.neg_infinity()` and `Math.nan()`.** Float division by zero
   stops the program in March, so `1.0 / 0.0` was never a way to get an infinity; these name
   the IEEE 754 special values instead of `Math.sqrt(-1.0)` or `Math.log(0.0)`. Test for
@@ -363,6 +374,10 @@ git log is authoritative for exact commits.
   program that used such a name for its own table must rename it.
 
 ### Documentation
+
+- Added runnable standard-library examples with checked output, including collection
+  pipelines, file and CSV processing, HTTP handler tests, deterministic random draws,
+  streaming JSON, property testing, and linear collections.
 
 - **Hot code reload: new functions, and what still needs a restart.** `docs/hot-code-reload.md`
   gains "Functions new since the last restart" and "What still needs a restart", and its limitations

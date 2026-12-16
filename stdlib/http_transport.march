@@ -13,6 +13,25 @@
 -- context, so accepting an HTTPS request there could leak a request in
 -- plaintext.
 --
+-- Report a malformed URL before opening a connection.
+--
+-- ```march native
+-- mod ExampleHttpTransport do
+--   needs IO
+--
+--   fn main() do
+--     match HttpTransport.simple_get("https://") do
+--       Err(HttpTransport.ConnParseError(message)) -> println(message)
+--       _ -> panic("expected a missing host error")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- missing host
+-- ```
+--
 -- doc: try
 
 mod HttpTransport do

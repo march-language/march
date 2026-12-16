@@ -23,6 +23,23 @@
 --
 -- Until then, every function here takes and returns List(a).
 --
+-- Find the first reading above a threshold.
+--
+-- ```march try
+-- mod ExampleIterable do
+--   needs IO.Console
+--
+--   fn main() do
+--     let reading = Iterable.find([18, 19, 26, 23], fn n -> n >= 25)
+--     println(int_to_string(Option.unwrap_or(reading, 0)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 26
+-- ```
+--
 -- doc: try
 
 mod Iterable do

@@ -1,6 +1,25 @@
 -- Path module: pure path manipulation (no I/O).
 -- All operations are pure string functions.
 --
+-- Resolve lexical path components and extract the filename.
+--
+-- ```march try
+-- mod ExamplePath do
+--   needs IO.Console
+--
+--   fn main() do
+--     let path = Path.normalize(Path.join("/srv/app", "cache/../config.toml"))
+--     println(path)
+--     println(Path.basename(path))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- /srv/app/config.toml
+-- config.toml
+-- ```
+--
 -- doc: try
 
 mod Path do

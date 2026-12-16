@@ -15,6 +15,25 @@
 -- Design: all sorting uses List.sort_by with Float comparison.
 -- Variance uses Welford's online algorithm for numerical stability.
 --
+-- Compare a mean with a median when a sample has an outlier.
+--
+-- ```march try
+-- mod ExampleStats do
+--   needs IO.Console
+--
+--   fn main() do
+--     let readings = [2.0, 3.0, 4.5, 5.0, 18.0]
+--     println(String.from_float(Stats.mean(readings)))
+--     println(String.from_float(Stats.median(readings)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 6.5
+-- 4.5
+-- ```
+--
 -- doc: try
 
 mod Stats do

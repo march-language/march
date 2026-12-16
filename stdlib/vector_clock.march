@@ -7,6 +7,28 @@
 --
 -- Clocks are immutable values; every update returns a new clock.
 --
+-- Compare independent updates and then merge their histories.
+--
+-- ```march try
+-- mod ExampleVectorClock do
+--   needs IO.Console
+--
+--   fn main() do
+--     let start = VectorClock.new()
+--     let left = VectorClock.increment(start, "left")
+--     let right = VectorClock.increment(start, "right")
+--     let merged = VectorClock.merge(left, right)
+--     println(to_string(VectorClock.concurrent(left, right)))
+--     println(to_string(VectorClock.happens_before(left, merged)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- true
+-- ```
+--
 -- doc: try
 
 mod VectorClock do

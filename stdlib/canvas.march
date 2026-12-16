@@ -8,17 +8,30 @@
 -- ignored by the browser. Requires --target js; the native compiler and REPL
 -- have no implementation of these externs.
 --
--- Usage:
---   match Js.Dom.find("game-canvas") do
---     None    -> ()
---     Some(node) ->
---       match Js.Canvas.get_context(node) do
---         None      -> ()
---         Some(ctx) ->
---           Js.Canvas.set_fill_style(ctx, "#e74c3c")
---           Js.Canvas.fill_rect(ctx, 10.0, 10.0, 80.0, 40.0)
---       end
+-- Draw a blue rectangle on a new canvas. Save this program as `example.march`
+-- and run `march --target js -o example.mjs example.march`. In the same
+-- directory, serve an HTML page containing
+-- `<script type="module" src="./example.mjs"></script>`.
+--
+-- ```march js
+-- mod ExampleCanvas do
+--   needs Ffi
+--   needs IO.Foreign
+--
+--   fn main() do
+--     let canvas = Js.Dom.create("canvas")
+--     Js.Dom.set_attr(canvas, "width", "100")
+--     Js.Dom.set_attr(canvas, "height", "60")
+--     Js.Dom.append(Js.Dom.body(), canvas)
+--     match Js.Canvas.get_context(canvas) do
+--       None -> ()
+--       Some(ctx) ->
+--         Js.Canvas.set_fill_style(ctx, "#2563eb")
+--         Js.Canvas.fill_rect(ctx, 10.0, 10.0, 80.0, 40.0)
+--     end
 --   end
+-- end
+-- ```
 
 mod Js.Canvas do
   needs Ffi

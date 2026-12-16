@@ -18,6 +18,26 @@
 -- Use to_list then sort externally if sorted order is needed.
 -- For a set kept in sorted order, see SortedSet.
 --
+-- Find the tags common to two articles. Sort before displaying them.
+--
+-- ```march try
+-- mod ExampleSet do
+--   needs IO.Console
+--
+--   fn main() do
+--     let left = Set.from_list(["march", "news", "tools"], Map.str_cmp)
+--     let right = Set.from_list(["march", "tools", "examples"], Map.str_cmp)
+--     let shared = Set.intersection(left, right, Map.str_cmp)
+--     let tags = List.sort_by(Set.to_list(shared), fn (a, b) -> a <= b)
+--     println(String.join(tags, ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- march, tools
+-- ```
+--
 -- doc: try
 
 mod Set do

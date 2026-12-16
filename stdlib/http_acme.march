@@ -5,6 +5,37 @@
 -- every module-level `needs` HttpServer has, so the file-reading plug cannot
 -- live there without changing what every importer must declare.
 -- HttpServer.acme_responder serves challenges from memory and needs nothing.
+--
+-- Test the HTTP-01 webroot handler with an in-memory request. Run in a scratch directory.
+--
+-- ```march native
+-- mod ExampleHttpAcme do
+--   needs IO
+--
+--   fn main() do
+--     let dir = "acme-example"
+--     let challenges = dir ++ "/.well-known/acme-challenge"
+--     let path = challenges ++ "/example_token"
+--     let? _ = Authority.must(Dir.mkdir_p(challenges))
+--     let? _ = Authority.must(File.write(path, "example_token.thumbprint"))
+--     let request = HttpServer.test_conn(:get, "/.well-known/acme-challenge/example_token", [], "")
+--     let serve = HttpAcme.webroot(dir)
+--     let response = serve(request)
+--     let? _ = Authority.must(File.delete(path))
+--     let? _ = Authority.must(Dir.rmdir(challenges))
+--     let? _ = Authority.must(Dir.rmdir(dir ++ "/.well-known"))
+--     let? _ = Authority.must(Dir.rmdir(dir))
+--     println(int_to_string(HttpServer.status(response)))
+--     println(HttpServer.resp_body(response))
+--     Ok(())
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 200
+-- example_token.thumbprint
+-- ```
 
 mod HttpAcme do
   needs IO.FileRead

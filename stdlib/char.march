@@ -11,6 +11,25 @@
 -- (`Char.to_int("")` is 0).
 -- Classification is ASCII-only.
 --
+-- Read two hexadecimal digits and combine them into one byte.
+--
+-- ```march try
+-- mod ExampleChar do
+--   needs IO.Console
+--
+--   fn main() do
+--     match (Char.hex_digit_value_opt("2"), Char.hex_digit_value_opt("A")) do
+--       (Some(high), Some(low)) -> println(int_to_string(high * 16 + low))
+--       _ -> panic("expected two hexadecimal digits")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 42
+-- ```
+--
 -- doc: try
 
 mod Char do

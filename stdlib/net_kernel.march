@@ -19,6 +19,32 @@
 --   0x07 MONITOR_REQ        [tag=7, watcher_node:Str, watcher_pid:Int, target_pid:Int]
 --   0x08 MONITOR_FIRE       [tag=8, target_pid:Int, reason_tag:Int, reason_msg:Str]
 --     reason_tag: 0=Normal, 1=Killed, 2=Crash, 3=NodeDown
+--
+-- Frame a MessagePack payload and read the payload back from the wire representation.
+--
+-- ```march native
+-- mod ExampleNetKernel do
+--   needs IO.Console
+--
+--   fn main() do
+--     let payload = Msgpack.encode(Msgpack.str("ready"))
+--     let wire = NetKernel.to_wire(payload)
+--     match NetFrame.decode(NetKernel.str_to_bytes(wire)) do
+--       Some((body, _)) ->
+--         match Msgpack.decode(body) do
+--           Ok(Msgpack.Str(message)) -> println(message)
+--           _ -> panic("expected a text payload")
+--         end
+--       None -> panic("incomplete frame")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- ready
+-- ```
+
 mod NetKernel do
 
   -- ── byte bridge: List(Int) bytes <-> Socket String ─────────────────────────

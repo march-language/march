@@ -24,6 +24,28 @@
 --   let s2 = PubSub.unsubscribe_state(s1, "room:lobby", my_pid)
 --   let subs2 = PubSub.get_subscribers(s2, "room:lobby")  -- []
 --
+-- Maintain a subscription view and count the remaining subscribers.
+--
+-- ```march try
+-- mod ExamplePubSub do
+--   needs IO.Console
+--
+--   fn main() do
+--     let view = PubSub.new_state()
+--     let view = PubSub.subscribe_state(view, "jobs:ready", 11)
+--     let view = PubSub.subscribe_state(view, "jobs:ready", 27)
+--     println(int_to_string(PubSub.subscriber_count(view, "jobs:ready")))
+--     let view = PubSub.unsubscribe_state(view, "jobs:ready", 11)
+--     println(int_to_string(PubSub.subscriber_count(view, "jobs:ready")))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 2
+-- 1
+-- ```
+--
 -- doc: try
 
 mod PubSub do

@@ -5,8 +5,8 @@
 -- so the merge rule is: higher incarnation wins; at the same incarnation the
 -- more-severe status wins (Dead > Suspect > Alive). That order makes `merge`
 -- a lexicographic max over (incarnation, severity) — associative, commutative,
--- and idempotent — so gossiped member views converge regardless of order
--- (the anti-entropy CRDT join for the small member set; no Merkle needed).
+-- and idempotent for the status and incarnation fields. On a tie in all
+-- ordering fields, the last observation supplies the name and address.
 --
 -- This is the pure membership state + merge + transitions; the SWIM probe loop
 -- (direct/indirect ping, suspicion timers) drives it from the runtime layer.
@@ -21,6 +21,27 @@
 -- observation. Still a max, so still a join. The two-argument constructors
 -- (`alive(id, inc)` ...) build creation 0 / name = id / addr "" -- the shape
 -- every pre-service caller and the legacy tag-3 gossip frame produce.
+--
+-- Merge a suspicion with a newer announcement from the same node.
+--
+-- ```march native
+-- mod ExampleMembership do
+--   needs IO.Console
+--
+--   fn main() do
+--     let initial = Membership.empty()
+--     let suspected = Membership.observe(initial, Membership.suspect("worker", 3))
+--     let refuted = Membership.observe(initial, Membership.alive("worker", 4))
+--     let merged = Membership.merge(suspected, refuted)
+--     println(int_to_string(List.length(Membership.alive_members(merged))))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 1
+-- ```
+
 mod Membership do
 
   type MemberStatus = Alive | Suspect | Dead

@@ -15,6 +15,28 @@
 -- run-time authority, `restrict` and dependency grants.
 --
 -- This module performs no operation of its own and has no `needs` line.
+--
+-- Check whether a proposed file permission covers two sample paths.
+--
+-- ```march native
+-- mod ExampleAuthority do
+--   needs IO.Console
+--
+--   fn main() do
+--     match Authority.parse("IO.FileRead(\"/srv/reports/\")") do
+--       Ok(scope) ->
+--         println(to_string(Authority.admits(scope, "IO.FileRead", "/srv/reports/today.txt", "/")))
+--         println(to_string(Authority.admits(scope, "IO.FileRead", "/srv/private/today.txt", "/")))
+--       Err(message) -> panic(message)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- false
+-- ```
 
 mod Authority do
   -- What this module's doctests run under (`march test` launches each

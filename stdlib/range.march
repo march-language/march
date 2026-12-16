@@ -8,6 +8,23 @@
 -- refined as `{v : IntRange | v.step != 0}` and panics on a zero step,
 -- which would otherwise never advance.
 --
+-- Generate a countdown with an exclusive stop.
+--
+-- ```march try
+-- mod ExampleRange do
+--   needs IO.Console
+--
+--   fn main() do
+--     let countdown = Range.to_list(Range.new_step(5, 0, -2))
+--     println(String.join(List.map(countdown, int_to_string), ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 5, 3, 1
+-- ```
+--
 -- doc: try
 
 mod Range do
@@ -30,7 +47,7 @@ mod Range do
       march> Range.to_list(Range.new(3, 3))
       []
   """
-  fn new(start : Int, stop : Int) : {v : IntRange | v.step != 0} do
+  fn new(start : Int, stop : Int) : {v : IntRange | v.start == start && v.stop == stop && v.step == 1} do
     {start: start, stop: stop, step: 1}
   end
 
@@ -48,10 +65,11 @@ mod Range do
       march> Range.to_list(Range.new_step(0, 5, -1))
       []
   """
-  fn new_step(start : Int, stop : Int, step : {Int | _ != 0}) : {v : IntRange | v.step != 0} do
+  fn new_step(start : Int, stop : Int, step : {Int | _ != 0})
+    : {v : IntRange | v.step != 0 && v.start == start && v.stop == stop && v.step == step} do
     -- The guard is a statement, not an `if` around the result: the checker
     -- cannot prove a return contract through a `panic` arm, and this way
-    -- `v.step != 0` is proved from the precondition, so a caller's
+    -- the step equality is proved from the returned record, so a caller's
     -- `to_list(new_step(…))` is proved too.
     let _ = if step == 0 do panic("Range.new_step: step must be non-zero") else () end
     {start: start, stop: stop, step: step}

@@ -5,6 +5,24 @@
 -- Every helper returns normally (with `()` or the unwrapped value) when
 -- the assertion holds and panics with a message naming `msg` when not.
 --
+-- Assert that a result contains the expected parsed value.
+--
+-- ```march try
+-- mod ExampleTest do
+--   needs IO.Console
+--
+--   fn main() do
+--     let number = Test.assert_ok(String.to_int("42"), "expected an integer")
+--     Test.assert_eq_int(42, number, "parsed value")
+--     println("assertions passed")
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- assertions passed
+-- ```
+--
 -- doc: try
 
 mod Test do

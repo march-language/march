@@ -3,6 +3,25 @@
 -- All functions are pure. The type Option(a) is a builtin
 -- with constructors Some and None.
 --
+-- Pick a display name for an optional setting.
+--
+-- ```march try
+-- mod ExampleOption do
+--   needs IO.Console
+--
+--   fn main() do
+--     let name = Option.map(Some("ada"), String.to_uppercase)
+--     println(Option.unwrap_or(name, "GUEST"))
+--     println(Option.unwrap_or(None, "GUEST"))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- ADA
+-- GUEST
+-- ```
+--
 -- doc: try
 
 mod Option do
@@ -223,7 +242,8 @@ mod Option do
   end
 
   doc """
-  Converts Option(a) to a List: Some(x) becomes [x], None becomes [].
+  Converts an option to a singleton list for `Some(x)` or an empty list for
+  `None`. The result has at most one element.
 
   ## Examples
 
@@ -232,7 +252,7 @@ mod Option do
       march> Option.to_list(None)
       []
   """
-  fn to_list(opt : Option(a)) : List(a) do
+  fn to_list(opt : Option(a)) : {List(a) | len(_) <= 1} do
     match opt do
     Some(x) -> Cons(x, Nil)
     None    -> Nil
@@ -289,6 +309,18 @@ mod Option do
     None    -> ()
     Some(_) -> ()
     end
+  end
+
+  doc "The fallback is selected when the option is empty."
+  @[lemma]
+  fn unwrap_or_none(fallback : a) : {Unit | unwrap_or(None, fallback) == fallback} do
+    ()
+  end
+
+  doc "The present value takes precedence over the fallback."
+  @[lemma]
+  fn unwrap_or_some(value : a, fallback : a) : {Unit | unwrap_or(Some(value), fallback) == value} do
+    ()
   end
 
 end

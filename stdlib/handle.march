@@ -1,3 +1,34 @@
+-- Handle represents a runtime resource whose type tracks its current state.
+-- The resource and state parameters are compile-time tags. The stored integer
+-- is the runtime token. Bindings are always linear, so an API can consume a
+-- handle in one state and return a handle tagged with the next state.
+--
+-- Model a resource transition with phantom state types and consume the final handle.
+--
+-- ```march native
+-- mod ExampleHandle do
+--   needs IO.Console
+--
+--   type ExampleResource = ExampleResource
+--   type Open = Open
+--   type Closed = Closed
+--
+--   fn main() do
+--     let open_handle : Handle(ExampleResource, Open) = Handle.Handle(42)
+--     let closed_handle : Handle(ExampleResource, Closed) = match open_handle do
+--       Handle.Handle(token) -> Handle.Handle(token)
+--     end
+--     match closed_handle do
+--       Handle.Handle(token) -> println(int_to_string(token))
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 42
+-- ```
+
 mod Handle do
 
   -- A typestate handle: R is the resource tag (phantom), S is the state tag (phantom).

@@ -871,6 +871,7 @@ let print_termination_report ~filename ~user_files ~type_map (m : March_ast.Ast.
   in
   let t =
     March_refinecheck.Refine_term.analyze ~type_map
+      ~entry_file:m.March_ast.Ast.mod_name.March_ast.Ast.span.March_ast.Ast.file
       ~file_mod:m.March_ast.Ast.mod_name.March_ast.Ast.txt m.March_ast.Ast.mod_decls
   in
   List.iter prerr_endline (March_refinecheck.Refine_term.report_lines ~is_user:is_user_span t)
@@ -1039,6 +1040,7 @@ let reflect_rows ~type_map ~certs ~(recheck : unit -> unit)
   let module RE = March_refinecheck.Refine_encode in
   let t =
     March_refinecheck.Refine_term.analyze ~type_map
+      ~entry_file:m.March_ast.Ast.mod_name.March_ast.Ast.span.March_ast.Ast.file
       ~file_mod:m.March_ast.Ast.mod_name.March_ast.Ast.txt m.March_ast.Ast.mod_decls
   in
   let ne = Hashtbl.create 64 in

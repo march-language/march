@@ -51,7 +51,28 @@
 -- runnable examples. Everything that talks to the tracer needs a
 -- `--hot-reload` build and the debug cap, so its examples are plain code.
 --
+-- Build a trace filter for an actor and a function without starting a trace.
+--
+-- ```march native
+-- mod ExampleTrace do
+--   needs IO.Console
+--
+--   fn main() do
+--     let options = Trace.actors([Trace.Received], [7])
+--       |> Trace.with_calls(["Worker.handle"])
+--     println(String.join(options.fns, ", "))
+--     println(String.join(List.map(options.pids, int_to_string), ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- Worker.handle
+-- 7
+-- ```
+--
 -- doc: try
+
 mod Trace do
   needs Actor.Debug
 

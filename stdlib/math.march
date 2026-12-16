@@ -4,6 +4,23 @@
 -- the math_* builtins which wrap libm.
 -- Pure functions (min, max, clamp, lerp) are implemented in March.
 --
+-- Clamp a normalized position and interpolate across a span.
+--
+-- ```march try
+-- mod ExampleMath do
+--   needs IO.Console
+--
+--   fn main() do
+--     let progress = Math.clamp_float(0.375, 0.0, 1.0)
+--     println(String.from_float(Math.lerp(0.0, 100.0, progress)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 37.5
+-- ```
+--
 -- doc: try
 
 mod Math do

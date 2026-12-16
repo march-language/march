@@ -12,6 +12,24 @@
 -- The key invariant: IOList is *lazy*.  Use it as an accumulator and only
 -- call `to_string` or write to IO at the very end.
 --
+-- Compose a text fragment before flattening it into a string.
+--
+-- ```march try
+-- mod ExampleIolist do
+--   needs IO.Console
+--
+--   fn main() do
+--     let fragment = IOList.from_strings(["Ada", ", ", "Lin"])
+--     let message = IOList.prepend("Reviewers: ", fragment)
+--     println(IOList.to_string(message))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- Reviewers: Ada, Lin
+-- ```
+--
 -- doc: try
 
 mod IOList do

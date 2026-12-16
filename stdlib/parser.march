@@ -37,6 +37,29 @@
 -- Still to come: an OCaml-side renderer into lib/errors so library and
 -- compiler diagnostics are indistinguishable.
 --
+-- Parse a comma-separated list of identifiers and reject trailing input.
+--
+-- ```march try
+-- mod ExampleParser do
+--   needs IO.Console
+--
+--   fn main() do
+--     let word = Parser.take_while1("lowercase letter", fn byte -> byte >= 97 && byte <= 122)
+--     let words = Parser.sep_by1(word, Parser.lit(","))
+--     match Parser.run_all(words, "red,green,blue") do
+--       Ok(values) -> println(String.join(values, " / "))
+--       Err(error) -> panic(Parser.render("red,green,blue", error))
+--     end
+--     println(to_string(Result.is_err(Parser.run_all(words, "red,green!"))))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- red / green / blue
+-- true
+-- ```
+--
 -- doc: try
 
 mod Parser do

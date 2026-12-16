@@ -46,6 +46,26 @@
 --       state
 --   end
 --
+-- Exercise a shard's subscription handlers with in-memory state.
+--
+-- ```march native
+-- mod ExampleChannelServer do
+--   needs IO.Console
+--
+--   fn main() do
+--     let state = ChannelServer.shard_handle_subscribe(PubSub.new_state(), "room:lobby", 7)
+--     println(to_string(PubSub.has_subscribers(state, "room:lobby")))
+--     let state = ChannelServer.shard_handle_unsubscribe(state, "room:lobby", 7)
+--     println(to_string(PubSub.has_subscribers(state, "room:lobby")))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- false
+-- ```
+--
 -- doc: try
 
 mod ChannelServer do

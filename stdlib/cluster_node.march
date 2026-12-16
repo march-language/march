@@ -58,6 +58,26 @@
 -- The node is a capability: `start(io, cfg)` returns a `Cap(ClusterNode.Live)`
 -- whose dictionary (`ClusterOps`) every public operation calls through, and a test
 -- can `attach(io, ops)` its own (D35; see "the capability" below).
+--
+-- Build a node configuration and inspect its default advertised address.
+--
+-- ```march native
+-- mod ExampleClusterNode do
+--   needs IO
+--
+--   fn main() do
+--     let config = ClusterNode.config("worker", 9123, "", ["127.0.0.1:9124"], "example-secret", 1)
+--     println(config.advertise)
+--     println(String.join(config.seeds, ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 127.0.0.1:9123
+-- 127.0.0.1:9124
+-- ```
+
 mod ClusterNode do
   needs IO
   needs IO.NetListen
