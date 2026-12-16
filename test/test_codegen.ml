@@ -16811,7 +16811,9 @@ end
   end
 
 (** The JS gaps that kept test bodies native-only
-    (specs/progress/2026-11-07-js-test-runner-gaps.md): `to_string` on a value
+    (specs/progress/2026-11-07-js-test-runner-gaps.md; the multi-parameter
+    types, whose whole-number Float fields printed as Ints on JS,
+    specs/progress/2026-12-16-js-to-string-multi-param-float.md): `to_string` on a value
     with no `Show` impl (a record, a variant) had no JS mapping and failed the
     build; `__try_call` (Check.try_prop) and `process_env` were unmapped, so no
     `Check.all` property built; `process_cwd` / `process_pid` were unmapped,
@@ -16829,6 +16831,8 @@ let test_js_test_runner_gaps () =
 
   type Shape = Dot | Box(Float, String)
   type Pt = { x : Int, label : String }
+  type Pair(a, b) = Pair(a, b)
+  type Duo(a, b) = { left : a, right : b }
 
   pfn show_r(r : Result(Bool, String)) : String do
     match r do
@@ -16846,6 +16850,10 @@ let test_js_test_runner_gaps () =
     println(to_string(p))
     println(to_string(Box(2.0, "s")))
     println(to_string({ b: [Dot, Box(0.5, "")], a: (1, true, ()) }))
+    println(to_string(Pair(1, 2.0)))
+    println(to_string(Pair(3.0, Pair("s", 4.0))))
+    let d : Duo(Float, Int) = { left: 5.0, right: 6 }
+    println(to_string(d))
     ()
   end
 
@@ -16889,6 +16897,7 @@ end
     Alcotest.(check bool) (name ^ ": native passes (got: " ^ native_out ^ ")") true
       (ir_contains native_out "Finished: 3 tests, 0 failures"
        && ir_contains native_out "{ label: \"q\\\"t\\n\", x: -3 }"
+       && ir_contains native_out "Pair(1, 2.)"
        && ir_contains native_out "Err(modulo by zero)"
        && ir_contains native_out "Err(panic: boom)");
     Alcotest.(check string) (name ^ ": the JS run prints what the native test binary prints")
