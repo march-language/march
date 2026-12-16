@@ -15779,6 +15779,21 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/session_party_released.expected native_session_party_released.out)))
 
+; The same binary with registry tombstones expiring at once: then nothing is
+; kept per session by design, and the sessions must leave nothing. Pins the
+; `GlobalPid.Pid` that used to stay, one per session (2026-10-07 todo, gone by
+; 2026-12-16). A third output line appears only under this setting.
+(rule
+ (targets native_session_party_released_expired.out)
+ (deps native_session_party_released)
+ (action
+  (with-stdout-to native_session_party_released_expired.out
+       (system "MARCH_REGISTRY_TOMBSTONE_GRACE_MS=1 ./native_session_party_released"))))
+
+(rule
+ (alias runtest)
+ (action (diff native/session_party_released_expired.expected native_session_party_released_expired.out)))
+
 ; ── An aggregate returned on one path is released on the paths that only read
 ; it (2026-10-07). RED before: 201 objects left over 100 calls of each shape.
 (rule
