@@ -23,3 +23,18 @@ running `--jit` against a warm `~/.cache/march` is not.
 
 Fix: put the runtime .so's hash (the one `ensure_runtime_so` returns) into the prelude's
 cache key.
+
+## Fixed 2026-12-15
+
+`precompile_stdlib` (`lib/jit/repl_jit.ml`) now adds the runtime .so's file
+name (`libmarch_runtime_<hash16>.so`, which carries the runtime sources'
+hash) to the prelude cache key, next to the stdlib content hash and the
+compiler's size and mtime. A runtime-only edit therefore builds a new
+prelude linked against the new runtime .so.
+
+Checked by hand with a private `HOME`: `--jit` against the staged runtime,
+then against a copy with one added comment line (`MARCH_RUNTIME_DIR`). The
+second run built a new runtime .so and a prelude under a new key
+(`..._699fc39b6c2f0b4e`) next to the first (`..._537fbb36ecf4bf02`); before
+the change it reused the first. No automated test: proving it needs two
+full prelude builds (minutes each).

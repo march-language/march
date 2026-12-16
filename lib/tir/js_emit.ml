@@ -940,8 +940,12 @@ and emit_val_impl ctx expr =
        (ADT/tuple/record, or an erased TVar) JS `===` is reference equality and
        gives wrong answers (e.g. `x == Some(Ctor)` was always false). Route those
        through march_deep_eq, mirroring native's ensure_adt_eq_fn / march_poly_eq. *)
+    (* Not Atom: a payload atom (`:a(1)`) is a JS object, so `===` compared
+       two equal ones by identity and said false.  march_deep_eq is `===` on a
+       nullary atom (a string) and structural on a payload one, as native's
+       march_atom_eq. *)
     let is_prim_eq_ty = function
-      | Tir.TBool | Tir.TInt | Tir.TFloat | Tir.TString | Tir.TCon ("Atom", []) -> true
+      | Tir.TBool | Tir.TInt | Tir.TFloat | Tir.TString -> true
       | _ -> false in
     begin match inline_binop name with
     | Some op when List.length args = 2 ->
@@ -1091,6 +1095,13 @@ and emit_val_impl ctx expr =
         emit ctx "String("; emit_atom ctx a; emit ctx ")"
       | "bool_to_string",  [a] ->
         emit ctx "String("; emit_atom ctx a; emit ctx ")"
+      (* `to_string` of an Atom (Show$Atom.show's body): a nullary atom is
+         the JS string ":name" and prints as itself; a payload atom
+         ({ $: "name", _0: ... }) prints `name(p, ...)` with its payloads in
+         repr form, as the interpreter and native's march_atom_to_string. *)
+      | "atom_to_string", [a] ->
+        use_runtime ctx "march_atom_to_string";
+        emit ctx "march_atom_to_string("; emit_atom ctx a; emit ctx ")"
       | "float_to_string", [a] ->
         use_runtime ctx "march_float_to_string";
         emit ctx "march_float_to_string("; emit_atom ctx a; emit ctx ")"

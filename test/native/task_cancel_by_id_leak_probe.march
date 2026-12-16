@@ -9,7 +9,9 @@
 -- proc_reclaim_kill_respawn). It is now borrowed, and the caller releases it.
 --
 -- The `again` leg cancels a Task that is still used afterwards (awaited a
--- second time), the double-free witness for the borrow.
+-- second time), the double-free witness for the borrow. The cancel comes
+-- after the Task completed, so it does nothing and the second await answers
+-- the same Ok value (`again` counts each result twice).
 --
 -- SIGNAL: live_allocs() deltas over 1,000 iterations; each must be 0.
 -- Each reading waits for live_allocs() to stop moving: a finished task's
