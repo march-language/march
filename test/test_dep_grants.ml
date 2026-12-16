@@ -1678,6 +1678,42 @@ let test_repl_refuses_broken_edge () =
             Alcotest.failf "%s: no dep_grant_exceeded:\n%s" what out)
         [ false; true ])
 
+(* `:load FILE` in a session runs the same static check as `march repl FILE`
+   runs on its entry, in both REPL modes: the file that breaks a nested grant
+   is not loaded (no "loaded" line, the diagnostic is shown), and the session
+   goes on to the next line.  Before the fix `:load` loaded it unchecked. *)
+let test_repl_load_command_checked () =
+  with_reset (fun () ->
+      let d =
+        project ~edges:[ ("nest_b", dep "nest_b", "nest_p", dep "nest_p", "IO.Console") ] ()
+      in
+      let file = app "nested_dispatch" in
+      let inp = Filename.concat d "repl.in" in
+      write inp (Printf.sprintf ":load %s\n1 + 41\n" file);
+      let out_file = Filename.concat d "repl.out" in
+      List.iter (fun interp ->
+          let what = if interp then "interp REPL" else "JIT REPL" in
+          let cmd =
+            Printf.sprintf "cd %s && %s HOME=%s MARCH_LIB_PATH=%s MARCH_DEP_GRANTS=%s %s repl < %s > %s 2>&1"
+              (Filename.quote d) (if interp then "MARCH_REPL_INTERP=1" else "")
+              (Filename.quote (Lazy.force private_home))
+              (Filename.quote (String.concat ":" [ dep "nest_p"; dep "nest_b" ]))
+              (Filename.quote (Filename.concat d "dep-grants"))
+              (Filename.quote (main_exe ())) (Filename.quote inp) (Filename.quote out_file) in
+          ignore (Sys.command cmd);
+          let ic = open_in_bin out_file in
+          let out = really_input_string ic (in_channel_length ic) in
+          close_in ic;
+          if has_sub out ("loaded " ^ file) then
+            Alcotest.failf "%s: `:load` loaded the file:\n%s" what out;
+          if not (has_sub out "[dep_grant_exceeded]") then
+            Alcotest.failf "%s: no dep_grant_exceeded:\n%s" what out;
+          if not (has_sub out "not loading") then
+            Alcotest.failf "%s: no refusal line:\n%s" what out;
+          if not (has_sub out "= 42") then
+            Alcotest.failf "%s: the session did not go on after the refusal:\n%s" what out)
+        [ false; true ])
+
 let test_repl_refuses_bad_grants () =
   with_reset (fun () ->
       let expect what ~mentions (code, out) =
@@ -1900,6 +1936,8 @@ let tests =
           test_edge_repl_typed_line;
         Alcotest.test_case "the REPL refuses an entry that breaks a nested grant" `Quick
           test_repl_refuses_broken_edge;
+        Alcotest.test_case "`:load` in a REPL session runs the grant checks" `Quick
+          test_repl_load_command_checked;
         Alcotest.test_case "a scoped grant refuses at run time, native, JS, interp and --jit" `Quick
           test_scoped_refusal_runs;
         Alcotest.test_case "the proof bit is read by the checker's key" `Quick

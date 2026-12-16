@@ -1147,6 +1147,11 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   and loaded no library-path modules, so a program that calls a dependency could not be
   debugged. Each launch now loads the modules on the library path and installs that launch's
   grants.
+- **REPL: `:load FILE` runs the dependency-grant checks.** `march repl FILE` checked its entry
+  against the dependency grants before loading it, but a file loaded later with `:load` or
+  `:reload` skipped the check (a violation was still refused at run time). Under grants, `:load`
+  now refuses a file with a `[dep_grant_…]` or `[dep_module_conflict]` diagnostic, in the JIT and
+  the interpreter REPL, and the session continues.
 
 ## [0.9.0] - 2026-12-06
 

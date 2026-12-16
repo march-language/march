@@ -8618,32 +8618,50 @@ let () =
        would never run on its entry.  Under grants, check the entry exactly
        as `march --check` does, in a child, and refuse to load it when a
        grant diagnostic comes back.  No grants: nothing runs. *)
+    let grant_check (f : string) : (unit, string * string) result =
+      if March_caps.Dep_grants.active () = [] && March_caps.Dep_grants.edges () = []
+      then Ok ()
+      else begin
+        let cmd =
+          Printf.sprintf "%s%s --check %s 2>&1"
+            (Filename.quote Sys.executable_name)
+            (match dep_grants_flag with
+             | Some g -> " --dep-grants " ^ Filename.quote g
+             | None -> "")
+            (Filename.quote f)
+        in
+        let ic = Unix.open_process_in cmd in
+        let out = In_channel.input_all ic in
+        let status = Unix.close_process_in ic in
+        (* Fail closed: a child that crashed, was killed, or failed with no
+           diagnostic never finished the grant checks.  An entry with
+           ordinary errors (exit 1 with rendered diagnostics) still loads:
+           the REPL reports those itself, as it does without grants. *)
+        match March_caps.Dep_grants.preload_check_verdict status out with
+        | March_caps.Dep_grants.Load -> Ok ()
+        | March_caps.Dep_grants.Refuse why -> Error (out, why)
+      end
+    in
+    let refusal f (out, why) =
+      Printf.sprintf "march repl: not loading %s: %s%s" f why
+        (if out = "" then "" else " (see above)")
+    in
     (match preload_file with
-     | Some f when March_caps.Dep_grants.active () <> []
-                   || March_caps.Dep_grants.edges () <> [] ->
-       let cmd =
-         Printf.sprintf "%s%s --check %s 2>&1"
-           (Filename.quote Sys.executable_name)
-           (match dep_grants_flag with
-            | Some g -> " --dep-grants " ^ Filename.quote g
-            | None -> "")
-           (Filename.quote f)
-       in
-       let ic = Unix.open_process_in cmd in
-       let out = In_channel.input_all ic in
-       let status = Unix.close_process_in ic in
-       (* Fail closed: a child that crashed, was killed, or failed with no
-          diagnostic never finished the grant checks.  An entry with
-          ordinary errors (exit 1 with rendered diagnostics) still loads:
-          the REPL reports those itself, as it does without grants. *)
-       (match March_caps.Dep_grants.preload_check_verdict status out with
-        | March_caps.Dep_grants.Load -> ()
-        | March_caps.Dep_grants.Refuse why ->
+     | Some f ->
+       (match grant_check f with
+        | Ok () -> ()
+        | Error ((out, _) as r) ->
           prerr_string out;
-          Printf.eprintf "march repl: not loading %s: %s%s\n%!" f why
-            (if out = "" then "" else " (see above)");
+          prerr_endline (refusal f r);
           exit 1)
-     | _ -> ());
+     | None -> ());
+    (* A file loaded later with `:load` (or `:reload`) gets the same check,
+       in both REPL modes; a refused file is not loaded and the session
+       goes on. *)
+    March_repl.Repl.load_check := (fun f ->
+        match grant_check f with
+        | Ok () -> Ok ()
+        | Error ((out, _) as r) -> Error (out ^ refusal f r));
     setup_interpreter_ffi ();
     let runtime_so = ensure_runtime_so () in
     let jit_ctx = March_jit.Repl_jit.create ~runtime_so
