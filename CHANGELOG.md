@@ -165,6 +165,19 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Breaking: `HttpClient.with_connection` hands its callback a connection, not a
+  `do_request` function.** Send a request with `HttpClient.request_on(conn, req)`, which
+  returns `(conn, result)`: the connection to use for the next request, and the result.
+  The connection is affine, so using an old `conn` again is a compile error
+  (`linear_used_twice`); dropping it, for example on a `let?` early return, is fine. This
+  fixes keep-alive after a failed request: the connection a retry opened is now reused by
+  the requests after it (three requests after one dropped connection cost two connections,
+  not four). To migrate, replace `fn do_request -> ... do_request(req) ...` with
+  `fn conn -> let (conn, r) = HttpClient.request_on(conn, req) ...`, rebinding `conn` at
+  each request. `HttpClient.close(conn)` is new and optional: it closes the connection at
+  a known point (a connection opened by a retry is otherwise closed when its `conn` is
+  dropped, which the interpreter does at a later garbage collection).
+
 - **Faster reflection reports and native checks of library files.** Reflection reports
   reuse termination certificates from refinement checking when possible. Capability-only
   file checks start from the library's own functions and lower the standard-library

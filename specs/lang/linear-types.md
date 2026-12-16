@@ -196,6 +196,27 @@ Affine values may be used at most once.
 (Verified live; corpus witnesses `accept/t66` (affine drop accepted) and
 `reject/t64` (affine double-use rejected).)
 
+The standard library uses this for a keep-alive HTTP connection.
+`HttpClient.with_connection` hands its callback an affine `conn`, and
+`HttpClient.request_on(conn, req)` uses it up and returns the connection to use
+next, which holds a different socket after a reconnect:
+
+```march
+HttpClient.with_connection(client, "http://api.example.com", fn conn ->
+  let (conn, r1) = HttpClient.request_on(conn, users_req)
+  let (conn, r2) = HttpClient.request_on(conn, posts_req)
+  (r1, r2))
+```
+
+Sending a second request on the first `conn` is rejected (`linear_used_twice`;
+golden `test/errors/linear_used_twice_33`), and a `let?` that returns early
+just drops it.
+
+Two gaps to know about, both tracked in `specs/todos/`: an affine value put
+into a tuple (or another data value) is no longer tracked, so destructuring
+that tuple twice gives two usable copies; and an affine value returned through
+a type variable (`with_conn(fn c -> c)`) comes back untracked.
+
 ---
 
 ## Linear Record Fields

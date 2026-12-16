@@ -34,7 +34,7 @@
  ; and which CI's `test` job therefore executes on both macOS and Linux.
  ; Its predecessor, test/test_http_native.sh, was wired into nothing at all,
  ; which is how a total outage of the compiled HTTP server went unnoticed.
- (modules test_stdlib_suite test_http_native test_http1_rfc9112 test_https_native test_socket_timeout test_tls_groups test_tls_sigpipe)
+ (modules test_stdlib_suite test_http_native test_http1_rfc9112 test_https_native test_socket_timeout test_http_keepalive_reuse test_tls_groups test_tls_sigpipe)
  (libraries march_test_helpers march_lexer march_parser march_ast march_desugar march_typecheck march_errors march_effects march_eval march_tir march_repl march_debug march_scheduler march_cas march_caps march_modules march_resolver march_forge march_lint alcotest str unix threads.posix))
 
 (library
@@ -10897,6 +10897,25 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/http_keepalive_retry_count.expected native_http_keepalive_retry_count.out)))
+
+; ── HttpClient.request_on keeps the connection a retry opened: three
+; requests after a dropped first connection cost two connections ──
+(rule
+ (targets native_http_keepalive_reconnect_reuse native_http_keepalive_reconnect_reuse.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/http_keepalive_reconnect_reuse.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_http_keepalive_reconnect_reuse
+        native/http_keepalive_reconnect_reuse.march)
+   (with-stdout-to native_http_keepalive_reconnect_reuse.out
+        (system "./native_http_keepalive_reconnect_reuse")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/http_keepalive_reconnect_reuse.expected native_http_keepalive_reconnect_reuse.out)))
 
 ; ── A cross-node monitor end to end: MONITOR_REQ registers through
 ; dist_monitor_register, the death path fires MONITOR_FIRE, one Down ──

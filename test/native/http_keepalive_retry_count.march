@@ -30,10 +30,11 @@ mod HttpKeepaliveRetryCount do
     end
     let url = "http://127.0.0.1:" ++ int_to_string(port)
     let client = HttpClient.with_retry(HttpClient.new_client(), retries, 0)
-    let r = HttpClient.with_connection(client, url, fn do_request ->
+    let r = HttpClient.with_connection(client, url, fn conn ->
       match Http.get(url ++ "/drop") do
         Ok(req) ->
-          match do_request(Http.set_body(req, "")) do
+          let (_, r) = HttpClient.request_on(conn, Http.set_body(req, ""))
+          match r do
             Ok(_) -> "answered"
             Err(_) -> "failed"
           end

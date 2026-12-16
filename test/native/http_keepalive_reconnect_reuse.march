@@ -1,0 +1,147 @@
+-- Inside `HttpClient.with_connection`, a request that fails reconnects, and
+-- the requests after it reuse that new connection. It used to be dropped
+-- after the one request it served: the callback held a `do_request` closure
+-- over the first (now closed) socket, so every later request opened its own
+-- connection. Three requests cost four connections; they must cost two.
+-- `request_on` now returns the connection to use next.
+--
+-- The server here closes the first connection it accepts without answering,
+-- then serves keep-alive requests on each later connection until the client
+-- closes it, and counts the connections it accepted.
+--
+-- Interpreted, `Task.async` runs its function to the end before it returns
+-- (lib/eval/eval.ml, `task_spawn`), so the server here would stop before the
+-- client starts: this fixture is compiled only. The interpreter runs the same
+-- client against a server thread in test/test_http_keepalive_reuse.ml.
+-- (specs/progress/2026-12-16-with-connection-affine-connection.md)
+mod HttpKeepaliveReconnectReuse do
+  needs IO
+  needs IO.Console
+  needs IO.NetConnect
+  needs IO.NetListen
+  needs IO.Spawn
+
+  -- A connection opened in a scoped module keeps that scope: a request on
+  -- it that the scope does not admit is refused before anything is sent.
+  mod Scoped do
+    needs IO.NetConnect(methods(get))
+
+    fn probe(url : String) : String do
+      let r = HttpClient.with_connection(HttpClient.new_client(), url, fn conn ->
+        match Http.get(url ++ "/four") do
+          Ok(req) ->
+            let post = Http.set_body(Http.set_method(req, Post), "x")
+            let (conn, r) = HttpClient.request_on(conn, post)
+            HttpClient.close(conn)
+            match r do
+              Err(MethodRefused(_)) -> "POST refused"
+              Err(_) -> "failed"
+              Ok(_) -> "answered"
+            end
+          Err(_) -> "bad url"
+        end)
+      match r do
+        Ok(s) -> s
+        Err(_) -> "no connection"
+      end
+    end
+  end
+
+  -- Read until the end of the headers. Stops on EOF, an error or a 2 s
+  -- timeout, which no measure expresses. The requests here have no body.
+  @[diverges] pfn read_head(s : Socket, acc : String) : String do
+    match string_index_of(acc, "\r\n\r\n") do
+      Some(_) -> acc
+      None ->
+        match Socket.recv_timeout(s, 4096, 2000) do
+          Ok(d) -> if string_is_empty(d) do acc else read_head(s, acc ++ d) end
+          Err(_) -> acc
+        end
+    end
+  end
+
+  -- Answer requests on `s` until the client closes it (or goes quiet).
+  @[diverges] pfn serve_keepalive(s : Socket) : () do
+    let head = read_head(s, "")
+    match string_index_of(head, "\r\n\r\n") do
+      None ->
+        let _ = Socket.close(s)
+        ()
+      Some(_) ->
+        let path = match string_split(head, " ") do
+          Cons(_, Cons(p, _)) -> p
+          _ -> "?"
+        end
+        let _ = Socket.write(s, "HTTP/1.1 200 OK\r\nContent-Length: "
+          ++ int_to_string(string_byte_length(path))
+          ++ "\r\nConnection: keep-alive\r\n\r\n" ++ path)
+        serve_keepalive(s)
+    end
+  end
+
+  -- Drop connection number 1, serve the rest; stop when none arrives for
+  -- 500 ms. Returns how many connections were accepted.
+  @[diverges] pfn serve(l, n : Int) : Int do
+    match Socket.accept_timeout(l, 500) do
+      Ok(s) ->
+        if n == 0 do
+          let _ = Socket.close(s)
+          serve(l, 1)
+        else
+          serve_keepalive(s)
+          serve(l, n + 1)
+        end
+      Err(_) -> n
+    end
+  end
+
+  pfn show(r) : String do
+    match r do
+      Ok(resp) -> int_to_string(Http.response_status_code(resp)) ++ " " ++ to_string(Http.response_body(resp))
+      Err(_) -> "failed"
+    end
+  end
+
+  pfn get(url : String, path : String) do
+    match Http.get(url ++ path) do
+      Ok(req) -> Http.set_body(req, "")
+      Err(_) -> panic("bad url")
+    end
+  end
+
+  fn main() needs IO do
+    match Socket.listen(0) do
+      Ok(Ok(l)) ->
+        let port = match Socket.local_port(l) do
+          Ok(p) -> p
+          Err(_) -> panic("local_port")
+        end
+        let t = match Task.async(fn -> serve(l, 0)) do
+          Ok(t) -> t
+          Err(_) -> panic("spawn")
+        end
+        let url = "http://127.0.0.1:" ++ int_to_string(port)
+        let client = HttpClient.with_retry(HttpClient.new_client(), 1, 0)
+        let r = HttpClient.with_connection(client, url, fn conn ->
+          let (conn, r1) = HttpClient.request_on(conn, get(url, "/one"))
+          let (conn, r2) = HttpClient.request_on(conn, get(url, "/two"))
+          let (conn, r3) = HttpClient.request_on(conn, get(url, "/three"))
+          HttpClient.close(conn)
+          [show(r1), show(r2), show(r3)])
+        match r do
+          Ok(lines) -> println(string_join(lines, "\n"))
+          Err(_) -> println("no connection")
+        end
+        let n = match Task.await(t) do
+          Ok(k) -> k
+          Err(_) -> 0 - 1
+        end
+        println("3 requests, " ++ int_to_string(n) ++ " connection(s)")
+        -- The listener is still open, so this connects (nobody accepts it).
+        println("module scoped to GET: " ++ Scoped.probe(url))
+        let _ = Socket.close_listener(l)
+        ()
+      _ -> panic("listen")
+    end
+  end
+end
