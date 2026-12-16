@@ -1767,6 +1767,25 @@ let scalar_fields =
         in
         if not (row "proved" "4" && row "violated" "5") then
           Alcotest.failf "expected proved at line 4 and violated at line 5:\n%s" out);
+    gated "scalar_fields_set_measure: a Set(String) measure over a String field" (fun () ->
+        (* todo 2026-11-09-refine-set-string-measure: the measure's element
+           sort was the opaque `Elem` while the field it collects is `$Str`,
+           so its axiom was refused; and a constructor actual with a String
+           field (`Ent("a", Done)`) did not reflect at the call site. *)
+        let out =
+          run
+            "mod SM do\n  type Ent = Ent(String, Ent) | Done\n  @[measure]\n  fn names(e : Ent) : Set(String) do\n    match e do\n      Ent(s, rest) -> union(singleton(s), names(rest))\n      Done -> empty\n    end\n  end\n  fn add(s : String, e : Ent) : {Ent | member(s, names(_))} do Ent(s, e) end\n  fn need(e : {Ent | member(\"a\", names(_))}) : Int do 0 end\n  fn go() : Int do need(Ent(\"a\", Done)) end\n  fn nested(s : String) : Int do need(Ent(s, Ent(\"a\", Done))) end\n  fn bad() : Int do need(Ent(\"b\", Done)) end\n  fn unknown(s : String) : Int do need(Ent(s, Done)) end\nend\n"
+        in
+        let row v line kind =
+          List.exists
+            (fun l -> String.starts_with ~prefix:(v ^ "\tuser\tm.march:" ^ line ^ ":") l && contains l ("\t" ^ kind ^ "\t"))
+            (lines out)
+        in
+        if not (row "proved" "10" "postcondition" && row "proved" "12" "precondition" && row "proved" "13" "precondition") then
+          Alcotest.failf "expected lines 10, 12 and 13 proved:\n%s" out;
+        if not (row "violated" "14" "precondition") then Alcotest.failf "expected line 14 violated:\n%s" out;
+        if row "proved" "15" "precondition" || row "violated" "15" "precondition" then
+          Alcotest.failf "line 15 is neither provable nor a violation:\n%s" out);
     gated "scalar_fields_order: no query declares a String-field datatype before `$Str`" (fun () ->
         (* A datatype with a String field names `$Str`; a query that declares
            it before `(declare-sort $Str 0)` is rejected by z3 (16 such

@@ -322,11 +322,14 @@ let rec wellsorted (is_str : string -> bool) (t : Smt.term) : bool =
   | Smt.App (f, _) when is_abs_sym f -> true
   | Smt.App (f, args) when reflected_sig f <> None && List.length args = List.length (fst (Option.get (reflected_sig f))) ->
     List.for_all2 (fun p a -> if str_sorted p then str_term is_str a else int_side a) (fst (Option.get (reflected_sig f))) args
-  | Smt.App (_, args) -> List.for_all int_side args
+  (* A constructor argument (a measure over `Ent("a", Done)`) is a datatype
+     term, never a string itself; its `Str` fields are the [Ctor] arm's to
+     check, so one carrying a String payload is not an "int side" failure. *)
+  | Smt.App (_, args) -> List.for_all (fun a -> match a with Smt.Ctor _ -> w a | _ -> int_side a) args
   (* A constructor field may be a `Str` constant (a `String` payload) as
      readily as an Int term; each argument is checked on its own. *)
   | Smt.Ctor (_, _, args) ->
-    List.for_all (fun a -> match a with Smt.Const c when is_str c -> true | _ -> int_side a) args
+    List.for_all (fun a -> match a with Smt.Const c when is_str c -> true | Smt.Ctor _ -> w a | _ -> int_side a) args
   (* `((_ is Ctor) x)` is a Bool over a datatype subject.  It is well-sorted
      exactly when its subject is a datatype term, i.e. does not drag a `Str`
      constant in — which cannot happen, but is checked rather than assumed. *)
@@ -1364,10 +1367,10 @@ let set_ctor_fields (adt : string) (ctor : string) (poly : Smt.sort list) : unit
    the measure was axiomatised: a call-site resolver must declare `m$x` at a
    set sort for such a measure even under `--no-measure-axioms`, or the symbol
    lands at `Int` and every set predicate over it is a sort conflict.
-   `Int` and `Bool` elements are concrete, matching the sorts
-   [smt_sort_of_field] gives an `Int`/`Bool` constructor field; everything
-   else — including `String` and a type parameter, whose constructor fields
-   are the opaque `Elem` — is `Elem`.  (A measure whose declared element sort
+   `Int`, `Bool` and `String` elements are concrete, matching the sorts
+   [smt_sort_of_field] gives an `Int`/`Bool`/`String` constructor field
+   (`String` is [str_sort]); everything else — a type parameter, whose
+   constructor fields are the opaque `Elem` — is `Elem`.  (A measure whose declared element sort
    still disagrees with a payload field it collects, `fv : Expr(Int) ->
    Set(Int)` over `Var(a)`, is refused an axiom by [arm_axiom]'s sort check.) *)
 
@@ -1376,6 +1379,7 @@ let set_ret_elem (fd : A.fn_def) : Smt.sort option =
     | A.TyRefine (b, _, _) | A.TyLinear (_, b) -> go b
     | A.TyCon ({ A.txt = "Set"; _ }, [ A.TyCon ({ A.txt = "Int"; _ }, []) ]) -> Some Smt.SInt
     | A.TyCon ({ A.txt = "Set"; _ }, [ A.TyCon ({ A.txt = "Bool"; _ }, []) ]) -> Some Smt.SBool
+    | A.TyCon ({ A.txt = "Set"; _ }, [ A.TyCon ({ A.txt = "String"; _ }, []) ]) -> Some (Smt.sdata str_sort)
     | A.TyCon ({ A.txt = "Set"; _ }, [ _ ]) -> Some (Smt.sdata "Elem")
     | _ -> None
   in
