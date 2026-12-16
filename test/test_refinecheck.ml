@@ -25699,7 +25699,9 @@ let infer_vocab_suite =
             match IV.candidate_of_text t with
             | Some c -> Alcotest.(check string) ("round trip " ^ t) t (March_refinecheck.Refine_scope.pred_str (c.PI.c_pred March_ast.Ast.dummy_span))
             | None -> Alcotest.failf "%S does not parse" t)
-          [ "_ < n"; "_ >= 0 && _ < len(xs)"; "_ != 0" ])
+          (* The last three pin right-nested grouping (todo 2026-10-27-termination-metric-gaps:
+             `n - (0 - 1)` once printed as `n - 0 - 1`). *)
+          [ "_ < n"; "_ >= 0 && _ < len(xs)"; "_ != 0"; "_ - (0 - 1) > n"; "_ - 0 - 1 > n"; "n - (_ + 1) >= 0" ])
     ;
     gated "oracle: R1 proposes i : {Int | _ < n}" (fun () ->
         with_infer_fixture
