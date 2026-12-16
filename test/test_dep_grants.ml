@@ -1365,22 +1365,30 @@ let test_lifecycle_under_grant () =
 
 (* Fix round 1 (C1): an interface default method's body is evaluated when
    the package loads; that is the package's module-level code, so it runs
-   under the grant.  Interp only: natively this program crashes (SIGSEGV or SIGBUS)
-   with or without grants (specs/todos/2026-11-23-interface-eager-default-sigbus.md). *)
+   under the grant.  Native too: a default whose body is not a plain lambda used to
+   compile to a zero-parameter function that callers passed the receiver to, a
+   SIGSEGV or SIGBUS with or without grants
+   (specs/progress/2026-12-16-interface-eager-default-sigbus.md). *)
 let test_eager_default_under_grant () =
   with_reset (fun () ->
       let e = dep "eager" in
+      let native what want d =
+        let code, out = build_in ~target:`Native ~libs:[ e ] d (app "eager_default") in
+        if code <> 0 then Alcotest.failf "%s: native build failed (exit %d):\n%s" what code out;
+        Alcotest.(check string) (what ^ ", native") want (run_built ~target:`Native d) in
       let d0 = project () in
       Alcotest.(check string) "no grant" "default body: eager:allowed\nexit 0\n"
         (run_interp ~libs:[ e ] d0 (app "eager_default"));
+      native "no grant" "default body: eager:allowed\nexit 0\n" d0;
       let d = project ~grants:[ ("eager", e, "IO.FileRead(\"/srv/data\")") ] () in
       Alcotest.(check string) "granted" "default body: eager:refused\nexit 0\n"
-        (run_interp ~libs:[ e ] d (app "eager_default")))
+        (run_interp ~libs:[ e ] d (app "eager_default"));
+      native "granted" "default body: eager:refused\nexit 0\n" d)
 
 (* Fix round 1 (I1): the app's own actor named like the package's
    `Lifecycle.W` is the app's code: its handler keeps the app's authority.
    Interp only: natively the two actor names collide when clang compiles the IR with or
-   without grants (same todo). *)
+   without grants (specs/todos/2026-11-23-interface-eager-default-sigbus.md). *)
 let test_actor_name_clash () =
   with_reset (fun () ->
       let l = dep "lifecycle" in
