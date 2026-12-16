@@ -14,3 +14,20 @@ What to do: parse both grants (`Dep_grants.parse_scope_text`) and compare them a
 using the scope-containment test the compiler uses for `needs` (`Cap_scope.within`,
 `Host_scope`, `Name_scope`): an entry is new only when no recorded entry contains it. Keep
 the text form in `forge.caps.lock`.
+
+## Fixed (2026-12-16)
+
+`Cmd_audit.diff_grants` asks `grant_entry_covered` whether an entry is new: it is not when the
+other side writes it, or when every scope it names is covered by a scope of some entry there.
+Entries are parsed with `Dep_grants.parse_scope_text` and compared with
+`Capture_set.scope_covers`, the containment test the capture pass uses for `needs` (the
+capability lattice, then `Cap_scope.scope_subsumes`, the host-pattern cover or
+`Name_scope.subsumes` on the scope argument). An entry that does not parse is compared as text,
+so it still errs toward review. `forge.caps.lock` keeps the text form.
+
+Now: `IO.Network` to `IO.NetConnect("a.test")` reports only "its grant no longer allows:
+IO.Network" and exits 0; a trailing `/` or reordered `methods(...)`/`no_redirects` options is no
+change. The reverse direction, a parent directory and another host still escalate.
+
+Test: `forge/test/test_forge_grants.ml`, "diff: widened grant escalates" (new cases; fails
+without the fix).

@@ -1137,6 +1137,11 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   file that declared its own `identity` or `filter` failed doctests it did not write. A project's
   test file now runs its own tests and the doctests of the project's code. The stdlib's doctests
   still run from the stdlib's own test files.
+- **`forge audit` compares dependency grants as scopes, not as text.** Replacing a grant entry
+  with a narrower one (`IO.Network` with `IO.NetConnect("a.test")`, a directory with one inside
+  it) was reported as "its grant now ALSO allows" and failed the audit, as did reordered scope
+  options or a path written with a trailing `/`. An entry is now new only when no recorded
+  entry contains it.
 
 ## [0.9.0] - 2026-12-06
 
