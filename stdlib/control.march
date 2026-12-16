@@ -1403,6 +1403,9 @@ mod Control do
   flight. A failure this leader already knows of for the node is kept even if
   the report omits it, so a halt cannot be lost to a report sent before the
   failure; so is the node's `detail` when the report has none (a poll's).
+  The failure is dropped once the node reports none while holding a release
+  newer than the failed one (`rep.seq` above the failure's `seq`): such a
+  report cannot predate the failure, and the node has since succeeded.
 
   ## Examples
 
@@ -1415,7 +1418,11 @@ mod Control do
     let prior = obs_of(l.obs, rep.node)
     let merged0 = match (report_failure(rep), prior) do
       (None, Some(o)) -> match report_failure(o.report) do
-        Some(f) -> with_failure(rep, f)
+        -- A node that holds a release newer than the failed one and reports
+        -- no failure has carried out an order of that newer release (the
+        -- agent forgets a failure when a later order succeeds): the report
+        -- is newer than the failure, not older.
+        Some(f) -> if rep.seq > f.seq do rep else with_failure(rep, f) end
         None -> rep
       end
       _ -> rep

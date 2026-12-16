@@ -542,6 +542,22 @@ mod TestControl do
       assert (List.all(l3.obs, fn o -> o.report.detail == "newer"))
     end
 
+    test "a known failure outlives a report sent before it, but not the node's success in a later release" do
+      let n = head(cluster())
+      let l1 = Control.leader_report(fresh_leader(), { report(n) with seq: 42 }, 0)
+      let l2 = Control.leader_result(l1, { seq: 42, step: 1, node: n.name, ok: false, detail: "ERR refused" }, 500)
+      -- A report of the same release without the failure (sent before it): kept.
+      let l3 = Control.leader_report(l2, { report(n) with seq: 42 }, 1000)
+      assert (List.all(l3.obs, fn o -> o.report.failed_seq == 42 && o.report.failed_why == "ERR refused"))
+      -- The node now holds a later release and reports no failure: an order of
+      -- that release succeeded there, so the old failure is gone from STATUS.
+      let l4 = Control.leader_report(l3, { report(n) with seq: 43 }, 2000)
+      assert (List.all(l4.obs, fn o -> o.report.failed_seq == 0 && o.report.failed_why == ""))
+      -- A failure the node itself still reports is shown whatever its release.
+      let l5 = Control.leader_report(l4, { report(n) with seq: 43, failed_seq: 42, failed_step: 1, failed_why: "ERR refused" }, 3000)
+      assert (List.all(l5.obs, fn o -> o.report.failed_seq == 42))
+    end
+
     test "a new leader resumes mid-rollout from observation alone; no step twice, none skipped" do
       let (_, ns, now) = until_step2(fresh_leader(), cluster(), 0, 50)
       assert (applied(ns, "r2") == [2])

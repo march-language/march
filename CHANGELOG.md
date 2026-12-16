@@ -1132,6 +1132,11 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   `cap_reserved_name`. New: `NodeQueue.local_sinks()` counts this process's live local
   (loopback) queues, and `SessionNode.offer_keys()` the entries its session offers hold.
 
+- **Control-plane `STATUS` no longer shows a failure a node has recovered from.** The
+  leader kept a node's failed step from an earlier, halted release even after a later
+  release succeeded on that node. It now drops it once the node reports no failure while
+  holding a newer release.
+
 ## [0.9.0] - 2026-12-06
 
 ### Added
