@@ -170,6 +170,13 @@ val eval_actor_init_state : env ref -> March_ast.Ast.actor_def -> string -> valu
 val spawn_child_actor :
   ?crashed_pid:int option -> ?init_args:value list option -> string -> int -> int
 
+val start_supervised_children : int -> unit
+(** [start_supervised_children pid] spawns the children of [pid]'s
+    `supervise` block and puts their pids in its state; nothing for an actor
+    without one. [spawn_child_actor] calls it, so a child that is itself a
+    supervisor has its children, at any depth and after every restart. Call
+    it after registering a supervised actor by hand. *)
+
 (** [crash_actor pid reason] tears the actor down and runs whatever
     supervision applies — restart strategy, monitor DOWN messages, resource
     release — in the order the OTP semantics require. Prefer these over the

@@ -4622,6 +4622,24 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff cap_mock/cap_mock_supervised_nested.expected cap_mock_supervised_nested.out)))
 
+; The same fixture under the interpreter, same four lines. Until 2026-12-16
+; the interpreter printed NOTHING here: a supervisor that is itself a child
+; (Mid) got its `init` state but its `supervise` block never ran, so it had no
+; Leaf and `l` stayed 0, on the first spawn and on every restart
+; (Eval_runtime.start_supervised_children).
+(rule
+ (targets cap_mock_supervised_nested_interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file cap_mock/cap_mock_supervised_nested.march))
+ (action
+  (with-stdout-to cap_mock_supervised_nested_interp.out
+   (run %{exe:../bin/main.exe} --test cap_mock/cap_mock_supervised_nested.march))))
+
+(rule
+ (alias runtest)
+ (action (diff cap_mock/cap_mock_supervised_nested.expected cap_mock_supervised_nested_interp.out)))
+
 ; ── Capability mocking as a user writes it: inside a `test` block ─────────
 ; Companion to cap_mock_io above, which drives `main` and diffs stdout. This
 ; one uses the real API surface -- a `test` block, `root_cap` attenuated to the

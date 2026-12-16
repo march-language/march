@@ -1350,6 +1350,61 @@ let test_supervision_one_for_one_restart () =
     (match Hashtbl.find_opt March_eval.Eval.actor_registry w2_pid with
      | Some i -> i.March_eval.Eval.ai_alive | None -> false)
 
+(** A supervisor that is itself a supervised child starts its own children,
+    on its first spawn and again when it is restarted. It used to get its
+    `init` state only: `leaf` stayed 0 and no Leaf existed. *)
+let test_supervision_nested_supervisor_starts_children () =
+  let _env = eval_module {|mod Test do
+    actor Leaf do
+      state { n : Int }
+      init { n: 0 }
+      on Inc() do { n: state.n + 1 } end
+    end
+
+    actor Mid do
+      state { leaf : Int }
+      init { leaf: 0 }
+      supervise do
+        strategy one_for_one
+        max_restarts 3 within 5
+        Leaf leaf
+      end
+    end
+
+    actor Top do
+      state { mid : Int }
+      init { mid: 0 }
+      supervise do
+        strategy one_for_one
+        max_restarts 3 within 5
+        Mid mid
+      end
+    end
+
+    fn main() do
+      spawn(Top)
+    end
+  end|} in
+  let alive pid =
+    match Hashtbl.find_opt March_eval.Eval.actor_registry pid with
+    | Some i -> i.March_eval.Eval.ai_alive | None -> false in
+  let named pid =
+    match Hashtbl.find_opt March_eval.Eval.actor_registry pid with
+    | Some i -> i.March_eval.Eval.ai_name | None -> "" in
+  let top_pid = match call_fn _env "main" [] with
+    | March_eval.Eval.VPid p -> p | _ -> -1 in
+  let mid1 = get_supervisor_child_pid top_pid "mid" in
+  let leaf1 = get_supervisor_child_pid mid1 "leaf" in
+  Alcotest.(check string) "Mid's child is a Leaf" "Leaf" (named leaf1);
+  Alcotest.(check bool) "the Leaf is alive" true (alive leaf1);
+  Alcotest.(check bool) "the Leaf is not Top or Mid" true (leaf1 <> top_pid && leaf1 <> mid1);
+  March_eval.Eval.crash_actor mid1 "test kill";
+  let mid2 = get_supervisor_child_pid top_pid "mid" in
+  Alcotest.(check bool) "Mid was replaced" true (mid2 <> mid1 && alive mid2);
+  let leaf2 = get_supervisor_child_pid mid2 "leaf" in
+  Alcotest.(check string) "the new Mid's child is a Leaf" "Leaf" (named leaf2);
+  Alcotest.(check bool) "the new Mid has a new, live Leaf" true (leaf2 <> leaf1 && alive leaf2)
+
 (** Phase 2: max_restarts escalation — after hitting the limit, the supervisor
     itself should crash. *)
 let test_supervision_max_restarts_escalation () =
@@ -14975,6 +15030,7 @@ let stdlib_suites =
       ]);
       ("supervision phase2", [
         Alcotest.test_case "one_for_one restart"          `Quick (with_reset test_supervision_one_for_one_restart);
+        Alcotest.test_case "nested supervisor starts its children" `Quick (with_reset test_supervision_nested_supervisor_starts_children);
         Alcotest.test_case "max_restarts escalation"      `Quick (with_reset test_supervision_max_restarts_escalation);
         Alcotest.test_case "one_for_all"                  `Quick (with_reset test_supervision_one_for_all);
         Alcotest.test_case "rest_for_one"                 `Quick (with_reset test_supervision_rest_for_one);

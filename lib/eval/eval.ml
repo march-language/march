@@ -2972,6 +2972,8 @@ and eval_expr_inner (env : env) (e : expr) : value =
                  ai_mbox_limit = 0; ai_mbox_policy = 0;
                  ai_slices = 0; ai_msgs_in = 0; ai_msgs_out = 0 } in
                Hashtbl.add actor_registry child_pid child_inst;
+               (* A child that is itself a supervisor starts its own children. *)
+               Eval_runtime.start_supervised_children child_pid;
                (sf.sf_name.txt, child_pid)
            ) sup_cfg.sc_fields in
            (* Build init state: start from declared init, then overlay child pids *)
@@ -4138,6 +4140,7 @@ let spawn_from_spec (spec : value) : unit =
                 ai_mbox_limit = 0; ai_mbox_policy = 0;
                  ai_slices = 0; ai_msgs_in = 0; ai_msgs_out = 0 } in
               Hashtbl.add actor_registry pid inst;
+              Eval_runtime.start_supervised_children pid;
               app_spawn_order := !app_spawn_order @ [pid];
               (* Register named children in the process registry *)
               (match List.assoc_opt "name" child_fields with

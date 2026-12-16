@@ -1142,6 +1142,11 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   capability error. All fixed; `examples/intro_notebook.mnb` renders with every cell
   evaluated, and a test runs it.
 
+- **A nested supervisor starts its children under the interpreter.** With `Top` supervising
+  `Mid` supervising `Leaf`, `march run` and `march test` created `Mid` without its `Leaf`
+  (the child field kept its `init` value), on the first spawn and on every restart of `Mid`.
+  Compiled programs were not affected.
+
 ## [0.9.0] - 2026-12-06
 
 ### Added
