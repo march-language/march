@@ -696,6 +696,31 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
         | _ -> None)
       | None -> None
   in
+  (* The other direction: a prepended stdlib file never sees a user file's
+     declarations.  An entry file's top-level functions sit at the top level,
+     where a stdlib module's bare name is looked up last, so `List`'s
+     `impl Show`, calling `show(h)` on an element, got an edge to a user's
+     top-level `fn show` and made it a recursive unit (todo
+     2026-10-28-termination-diverges-gaps).  A key that only user files
+     declare is hidden from a stdlib body; one that a single stdlib file also
+     declares means that declaration. *)
+  let is_lib f = March_typecheck.Typecheck_builtins.file_is_stdlib f && entry_file <> Some f in
+  let in_lib () = !cur_file <> "" && is_lib !cur_file in
+  let lib_decl key =
+    if not (in_lib ()) then None
+    else
+      match Hashtbl.find_opt reg_ids key with
+      | Some ids when List.exists (fun (file, _) -> not (is_lib file)) ids -> (
+        match List.filter (fun (file, _) -> is_lib file) ids with [ (_, id) ] -> Some id | _ -> None)
+      | _ -> None
+  in
+  let hidden_from_lib key =
+    in_lib ()
+    && (match Hashtbl.find_opt reg_ids key with
+        | Some (_ :: _ as ids) -> List.for_all (fun (file, _) -> not (is_lib file)) ids
+        | _ -> false)
+  in
+  let prefer_decl key = match own_file_decl key with Some id -> Some id | None -> lib_decl key in
   let candidates path =
     (* "A.B." -> ["A.B."; "A."; ""] *)
     let segs = String.split_on_char '.' path |> List.filter (( <> ) "") in
@@ -716,7 +741,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     | A.UseExcept ns -> not (List.exists (fun (m : A.name) -> m.A.txt = n) ns)
     | A.UseSingle -> false
   in
-  let lookup ?(track = false) ?(prefer = fun _ -> None) tbl n =
+  let lookup ?(track = false) ?(prefer = fun _ -> None) ?(hide = fun _ -> false) tbl n =
     if track then begin
       (* An alias whose name is also a module visible here: which one a
          dotted name means is the typechecker's call, not ours. *)
@@ -739,7 +764,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     match
       List.find_map
         (fun p ->
-          match Hashtbl.find_opt tbl (p ^ n) with
+          match (if hide (p ^ n) then None else Hashtbl.find_opt tbl (p ^ n)) with
           (* A bare name only: a dotted one (`List.append` under a nested
              `mod List`) is resolved differently by the two backends, so it
              stays ambiguous (review C-A). *)
@@ -825,9 +850,10 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     | None when !set_measure && List.mem n set_measure_vocab -> T_trusted
     | None -> (
       let found =
-        match lookup ~track:true ~prefer:own_file_decl globals n with
+        match lookup ~track:true ~prefer:prefer_decl ~hide:hidden_from_lib globals n with
         | Some id -> Some id
-        | None when arity >= 0 -> lookup ~track:true ~prefer:own_file_decl globals (Printf.sprintf "%s$%d" n arity)
+        | None when arity >= 0 ->
+          lookup ~track:true ~prefer:prefer_decl ~hide:hidden_from_lib globals (Printf.sprintf "%s$%d" n arity)
         | None -> None
       in
       match found with
@@ -1435,11 +1461,26 @@ let certify g ~(nonpos_call : int -> bool) (scc : int list) : cert =
        intra-SCC edge f -> g passes, at g's position, a variable in
        [structural_subvars] of f's own position.  Bare variables only: no
        arithmetic, no nullary constructor, no [List.nth] (§3.3). *)
+    (* …or, where the by-name set distrusts the spelling because another
+       scope binds it too, the scope-aware answer for this very occurrence
+       ([Refine_encode.structural_arg_occurrences]). *)
+    let occ_memo = ref [] in
+    let occs (o : owner) (i : int) : A.name list =
+      match List.nth_opt o.o_params i with
+      | Some (Some p) -> (
+        match List.find_opt (fun ((b, j), _) -> b == o.o_body && j = i) !occ_memo with
+        | Some (_, l) -> l
+        | None ->
+          let l = Refine_encode.structural_arg_occurrences p o.o_body in
+          occ_memo := ((o.o_body, i), l) :: !occ_memo;
+          l)
+      | _ -> []
+    in
     let edge_ok pos e =
       match List.nth_opt e.e_args (pos e.e_dst) with
       | Some (A.EVar v) -> (
         match sub e.e_owner (pos e.e_src) with
-        | Some set -> Hashtbl.mem set v.A.txt
+        | Some set -> Hashtbl.mem set v.A.txt || List.memq v (occs e.e_owner (pos e.e_src))
         | None -> false)
       | _ -> false
     in

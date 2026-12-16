@@ -632,6 +632,10 @@ let rec reflect_scalar
        literal's count, `len$t + 1` for `Cons(h, t)`), for `List.length(e)` in
        actual position — see that arm below.  Unset: no such reflection. *)
     ?(foreign_len : (A.expr -> Smt.term option) option)
+    (* The caller's constant for a String literal (its `$strN`, declared and
+       constrained by the caller), for a literal met at the String sort: a
+       constructor field, `Ent("a", Done)`.  Unset: no such reflection. *)
+    ?(foreign_str_lit : (string -> Smt.term option) option)
     ?(sort : Smt.sort = Smt.SInt) (sc : scope) (actual : A.expr)
   : (Smt.term * (string * Smt.sort) list * Smt.term list) option =
   let foreign_var = Option.value foreign_var ~default:(fun _ -> None) in
@@ -719,9 +723,9 @@ let rec reflect_scalar
      `float-sort-gate`). *)
   | A.EApp (A.EVar { A.txt = ("+" | "-") as op; _ }, [ a; b ], _) when sort = Smt.SInt ->
     (match
-       reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ~sort sc
+       reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ?foreign_str_lit ~sort sc
          a,
-       reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ~sort sc
+       reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ?foreign_str_lit ~sort sc
          b
      with
      | Some (ta, da, aa), Some (tb, db, ab) ->
@@ -732,7 +736,7 @@ let rec reflect_scalar
     (match a, b with
      | A.ELit (A.LitInt k, _), e | e, A.ELit (A.LitInt k, _) ->
        (match
-          reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len
+          reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ?foreign_str_lit
             ~sort sc e
         with
         | Some (te, de, ae) -> Some (Smt.MulLit (k, te), de, ae)
@@ -748,9 +752,9 @@ let rec reflect_scalar
         reported. *)
      | _ ->
        (match
-          reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len
+          reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ?foreign_str_lit
             ~sort sc a,
-          reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len
+          reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ?foreign_str_lit
             ~sort sc b
         with
         | Some (ta, da, aa), Some (tb, db, ab) -> Some (Smt.Mul (ta, tb), da @ db, aa @ ab)
@@ -761,13 +765,13 @@ let rec reflect_scalar
      whole argument unreflectable (todo 2026-11-04-stdlib-call-subjects-
      unreflectable). *)
   | A.EApp (A.EVar { A.txt = "not"; _ }, [ a ], _) when sort = Smt.SBool ->
-    (match reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ~sort sc a with
+    (match reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ?foreign_str_lit ~sort sc a with
      | Some (t, d, asm) -> Some (Smt.Not t, d, asm)
      | None -> plain actual)
   | A.EApp (A.EVar { A.txt = ("&&" | "||") as op; _ }, [ a; b ], _) when sort = Smt.SBool ->
     (match
-       reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ~sort sc a,
-       reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ~sort sc b
+       reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ?foreign_str_lit ~sort sc a,
+       reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ?foreign_str_lit ~sort sc b
      with
      | Some (ta, da, aa), Some (tb, db, ab) ->
        Some ((if op = "&&" then Smt.And (ta, tb) else Smt.Or (ta, tb)), da @ db, aa @ ab)
@@ -808,7 +812,7 @@ let rec reflect_scalar
             match a with
             | A.EVar { A.txt = x; _ } when not (List.mem_assoc x sc) -> Some (Smt.Const x, [ (x, elemize p) ], [])
             | _ ->
-              reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len
+              reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field ?foreign_len ?foreign_str_lit
                 ~sort:(elemize p) sc a)
           cargs fs.Reflect_state.fs_params
       in
@@ -888,6 +892,10 @@ let rec reflect_scalar
      instantiated at [sort]'s arguments, so the caller's `x` is kept.  [plain]
      has no variable resolver, so a constructor naming a variable was
      unreflectable, while the same value bound by `let` proved. *)
+  | A.ELit (A.LitString lit, _) when sort = Smt.sdata str_sort -> (
+    match Option.bind foreign_str_lit (fun f -> f lit) with
+    | Some t -> Some (t, [], [])
+    | None -> plain actual)
   | A.ECon ({ A.txt = c; _ }, cargs, _) when (match sort with
         | Smt.SData (adt, _) -> ctor_of_adt adt c <> None | _ -> false) -> (
     match sort with
@@ -904,7 +912,7 @@ let rec reflect_scalar
           List.map2
             (fun a s ->
               reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field
-                ?foreign_len ~sort:s sc a)
+                ?foreign_len ?foreign_str_lit ~sort:s sc a)
             cargs sorts
         in
         if List.exists Option.is_none parts then plain actual
@@ -928,7 +936,7 @@ let rec reflect_scalar
           (fun a s ->
             match
               reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call ~foreign_field
-                ?foreign_len ~sort:s sc a
+                ?foreign_len ?foreign_str_lit ~sort:s sc a
             with
             | Some p -> p
             | None ->
