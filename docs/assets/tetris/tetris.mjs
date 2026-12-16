@@ -6712,7 +6712,7 @@ function Authority$launch_init(request, scoped) {
               const $f22 = $t3._0;
               {
                 const e = $f22;
-                march_panic_site("stdlib/authority.march", 215, 16, 76);
+                march_panic_site("stdlib/authority.march", 237, 16, 76);
                 {
                   let $t4;
                   {
@@ -14550,7 +14550,7 @@ function restart() {
                         const $f4_i15836 = r_i15833._0;
                         {
                           const e_i15837 = $f4_i15836;
-                          march_panic_site("stdlib/authority.march", 105, 14, 58);
+                          march_panic_site("stdlib/authority.march", 127, 14, 58);
                           {
                             let $t2_i15840;
                             {
@@ -15614,7 +15614,7 @@ function Array$get$PVec_Int$Int(v, idx) {
                   }
                 }
                 if ($t3 === true) {
-                  march_panic_site("stdlib/array.march", 432, 32, 70);
+                  march_panic_site("stdlib/array.march", 452, 32, 70);
                   return (() => { throw march_panic_error("panic: ", "Array.get: index out of range"); })();
                 } else {
                   {
@@ -15721,7 +15721,7 @@ function Array$set$PVec_Int$Int$Int(v, idx, val) {
                   }
                 }
                 if ($t3 === true) {
-                  march_panic_site("stdlib/array.march", 463, 32, 70);
+                  march_panic_site("stdlib/array.march", 483, 32, 70);
                   return (() => { throw march_panic_error("panic: ", "Array.set: index out of range"); })();
                 } else {
                   {
@@ -15819,7 +15819,7 @@ function List$nth$List_Piece$Int($tco_a0, $tco_a1) {
     const n = $tco_a1;
     switch (xs.$) {
       case "Nil": {
-        march_panic_site("stdlib/list.march", 227, 18, 56);
+        march_panic_site("stdlib/list.march", 246, 18, 56);
         return (() => { throw march_panic_error("panic: ", "List.nth: index out of bounds"); })();
         break;
       }
@@ -16150,7 +16150,7 @@ function Array$lst_nth$List_Int$Int($tco_a0, $tco_a1) {
     const n = $tco_a1;
     switch (lst.$) {
       case "Nil": {
-        march_panic_site("stdlib/array.march", 53, 11, 46);
+        march_panic_site("stdlib/array.march", 73, 11, 46);
         return (() => { throw march_panic_error("panic: ", "Array: index out of bounds"); })();
         break;
       }
@@ -16197,7 +16197,7 @@ function Array$trie_get$TrieNode_Int$Int$Int($tco_a0, $tco_a1, $tco_a2) {
     const shift = $tco_a2;
     switch (node.$) {
       case "TrieEmpty": {
-        march_panic_site("stdlib/array.march", 167, 17, 49);
+        march_panic_site("stdlib/array.march", 187, 17, 49);
         return (() => { throw march_panic_error("panic: ", "Array.get: missing node"); })();
         break;
       }
@@ -16400,7 +16400,7 @@ function Array$lst_nth$List_TrieNode_Int$Int($tco_a0, $tco_a1) {
     const n = $tco_a1;
     switch (lst.$) {
       case "Nil": {
-        march_panic_site("stdlib/array.march", 53, 11, 46);
+        march_panic_site("stdlib/array.march", 73, 11, 46);
         return (() => { throw march_panic_error("panic: ", "Array: index out of bounds"); })();
         break;
       }
@@ -16448,7 +16448,7 @@ function Array$trie_update_down$TrieNode_Int$Int$List_T_List_TrieNode_Int_Int$In
     const val = $tco_a4;
     switch (n.$) {
       case "TrieEmpty": {
-        march_panic_site("stdlib/array.march", 196, 17, 49);
+        march_panic_site("stdlib/array.march", 216, 17, 49);
         return (() => { throw march_panic_error("panic: ", "Array.set: missing node"); })();
         break;
       }

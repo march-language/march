@@ -547,14 +547,35 @@ window.marchModuleIndex = {
     "List",
     "Option",
     "Random",
-    "String"
+    "String",
+    "Tuple"
    ]
   },
   "GlobalPid": {
    "file": "global_pid.march",
    "unavailable": null,
    "uses": [
-    "Msgpack"
+    "IO",
+    "Msgpack",
+    "Result"
+   ]
+  },
+  "GlobalPid.ExamplePidDecode": {
+   "file": "global_pid.march",
+   "unavailable": null,
+   "uses": [
+    "IO",
+    "Msgpack",
+    "Result"
+   ]
+  },
+  "GlobalPid.ExamplePidEncode": {
+   "file": "global_pid.march",
+   "unavailable": null,
+   "uses": [
+    "IO",
+    "Msgpack",
+    "Result"
    ]
   },
   "GlobalRegistry": {
@@ -830,7 +851,36 @@ window.marchModuleIndex = {
    "file": "msgpack.march",
    "unavailable": "it needs 63-bit integers (the browser REPL's Int is 32-bit)",
    "uses": [
-    "Bytes"
+    "Bytes",
+    "IO",
+    "Result"
+   ]
+  },
+  "Msgpack.ExampleMsgpackDecode": {
+   "file": "msgpack.march",
+   "unavailable": null,
+   "uses": [
+    "Bytes",
+    "IO",
+    "Result"
+   ]
+  },
+  "Msgpack.ExampleMsgpackStream": {
+   "file": "msgpack.march",
+   "unavailable": null,
+   "uses": [
+    "Bytes",
+    "IO",
+    "Result"
+   ]
+  },
+  "Msgpack.ExampleMsgpackStrings": {
+   "file": "msgpack.march",
+   "unavailable": null,
+   "uses": [
+    "Bytes",
+    "IO",
+    "Result"
    ]
   },
   "NativeArray": {
@@ -843,7 +893,39 @@ window.marchModuleIndex = {
    "unavailable": "it needs 63-bit integers (the browser REPL's Int is 32-bit)",
    "uses": [
     "Bytes",
-    "List"
+    "IO",
+    "List",
+    "Option"
+   ]
+  },
+  "NetFrame.ExampleFrameDecode": {
+   "file": "net_frame.march",
+   "unavailable": null,
+   "uses": [
+    "Bytes",
+    "IO",
+    "List",
+    "Option"
+   ]
+  },
+  "NetFrame.ExampleFrameEncode": {
+   "file": "net_frame.march",
+   "unavailable": null,
+   "uses": [
+    "Bytes",
+    "IO",
+    "List",
+    "Option"
+   ]
+  },
+  "NetFrame.ExampleFrameLength": {
+   "file": "net_frame.march",
+   "unavailable": null,
+   "uses": [
+    "Bytes",
+    "IO",
+    "List",
+    "Option"
    ]
   },
   "NetKernel": {
@@ -1097,7 +1179,44 @@ window.marchModuleIndex = {
     "Crypto",
     "IO",
     "List",
-    "Math"
+    "Math",
+    "Tuple"
+   ]
+  },
+  "Random.ExampleRandomFloat": {
+   "file": "random.march",
+   "unavailable": null,
+   "uses": [
+    "Authority",
+    "Crypto",
+    "IO",
+    "List",
+    "Math",
+    "Tuple"
+   ]
+  },
+  "Random.ExampleRandomInteger": {
+   "file": "random.march",
+   "unavailable": null,
+   "uses": [
+    "Authority",
+    "Crypto",
+    "IO",
+    "List",
+    "Math",
+    "Tuple"
+   ]
+  },
+  "Random.ExampleRandomRange": {
+   "file": "random.march",
+   "unavailable": null,
+   "uses": [
+    "Authority",
+    "Crypto",
+    "IO",
+    "List",
+    "Math",
+    "Tuple"
    ]
   },
   "Range": {
@@ -1142,7 +1261,9 @@ window.marchModuleIndex = {
   "RingBuf": {
    "file": "ring_buf.march",
    "unavailable": null,
-   "uses": []
+   "uses": [
+    "Option"
+   ]
   },
   "Scheduler": {
    "file": "scheduler.march",
@@ -1255,6 +1376,7 @@ window.marchModuleIndex = {
    "unavailable": null,
    "uses": [
     "IOList",
+    "Option",
     "Toml",
     "Xml",
     "Yaml"
