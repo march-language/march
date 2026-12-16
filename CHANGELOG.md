@@ -165,6 +165,7 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`ChannelSocket.route_msg` is pure and takes three arguments.** `route_msg(active, msg, routes)` returns `(active, replies)`, the messages to send back to the client, and sends nothing itself; it was `route_msg(active, msg, routes, cfg, transport_pid)`, returned only the registry and cast its replies to `transport_pid`. A `phx_join` no longer registers the transport pid as the topic's channel.
 - **Faster reflection reports and native checks of library files.** Reflection reports
   reuse termination certificates from refinement checking when possible. Capability-only
   file checks start from the library's own functions and lower the standard-library
@@ -386,6 +387,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A Phoenix heartbeat, a `phx_join`, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`. No channel process is started yet, so every `phx_join` is answered with an error reply.
 - **`forge` cluster releases:** the "not registered" note no longer lists thousands of stdlib functions on the control-plane path. Without a prior manifest it counts only functions that could have a slot, and it prints at most 20 names plus a count of the rest.
 - **Hot reload:** adding a line above a `restrict` block no longer changes the hot-reload hash of its function, so `forge deploy hot` no longer redeploys a function that only moved.
 - **Tasks (compiled):** `task_cancel_by_id` on a task that has not started yet, or is still running, now completes it as cancelled (`Task.await` answers `Err("cancelled")`); before, the task ran and answered `Ok`. A cancel after the task completed now does nothing, in compiled code and the interpreter (it used to turn a finished `Ok` into `Err`).
