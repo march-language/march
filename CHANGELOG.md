@@ -1131,6 +1131,9 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   helpers and `Config.new_store`, and a literal one is the compile-time error
   `cap_reserved_name`. New: `NodeQueue.local_sinks()` counts this process's live local
   (loopback) queues, and `SessionNode.offer_keys()` the entries its session offers hold.
+- **`@[deprecated("...")]` on an `actor` is now a parse error.** It was accepted and
+  dropped, so no use of the actor ever warned. The attribute marks functions only (as the
+  errors for a `type` and a `mod` already said); the hint says what to do instead.
 
 ## [0.9.0] - 2026-12-06
 
