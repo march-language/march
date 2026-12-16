@@ -29,11 +29,9 @@ fact is simple; none makes it wrong, so they are P3.
 7. **A tag test on a reflected call's result is `unreflectable-subject` inside a lemma**:
    `{Unit | is_Some(checked_div(a, b)) == (b != 0)}` and `is_None(Range.first(r))` do not
    prove, while the same fact through `Option.is_some(...)` does.
-8. **`unwrap_or(opt, d) == d` over a generic element type is unchecked** (`unwrap_or` "is not a
-   measure or known predicate") in the `reflect-stdlib-sweep` check of `stdlib/option.march` and
-   `stdlib/result.march`, although a single-file `--check` of the same file reported the lemma
-   proved; the same law over `Option(Int)` in user code proves. That disagreement between the
-   two runs is itself worth a look.
+8. (Already fixed, `specs/progress/2026-12-16-stdlib-sweep-unwrap-or-laws.md`: the
+   `unwrap_or` laws of `Option` and `Result` are proved when the module is checked as its
+   own entry.)
 
 9. **A return contract whose return expression is a builtin call is `unreflectable-subject`.**
    `fn abs(x : Float) : {Float | is_nan(x) || _ >= 0.0} do float_abs(x) end` and the same for
