@@ -29,6 +29,10 @@ groups or cases. Everything still runs on Linux.
   `adversarial-regressions` (already parallel inside), one at a time after the rest,
   as before. The Linux `rest` shard already set 2, so `run_stdlib` fans out there too.
 
+- `run_groups` ends with every group's time and repeats the output of failed groups.
+  dune cuts the middle out of a long action output, which hid a `resolver` failure on
+  this PR's own run (`specs/todos/2026-12-16-flake-resolver-group-linux-compiler-shard.md`).
+
 Not measured: the time saved. `run_stdlib` was not timed per group locally; the
 job's log now prints each group's time. If one of the `alone` groups dominates,
 that is the next thing to look at.

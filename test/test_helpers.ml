@@ -2698,8 +2698,12 @@ let seed_tcenv_cache home =
    them.  A name that matches no group is an error.
 
    Each child's output is printed whole when it finishes, under a
-   `==> group` header, then one summary line: groups, tests run, wall time,
-   the slowest groups, and every group that failed.  Exit status 1 if any
+   `==> group` header, then a summary: groups, tests run, wall time, every
+   group's time (slowest first), and the groups that failed, each with the end
+   of its output again.  The repeat is not redundant: dune cuts the middle out
+   of a long action output ("TRUNCATED BY DUNE"), and for a suite this size
+   that is most of the groups, so only what comes last is sure to reach a CI
+   log.  Exit status 1 if any
    child exited non-zero, was killed, or printed no alcotest summary.
 
    Only plain runs fan out: an argument other than -e/-q/-c (and their long
@@ -2816,14 +2820,13 @@ let run_groups ?(first = []) ?(alone = []) name
           in
           Option.iter (fun n -> tests := !tests + n) run;
           times := (g, secs) :: !times;
-          Option.iter (fun why -> failed := (g, why) :: !failed) verdict;
+          Option.iter (fun why -> failed := (g, why, text) :: !failed) verdict;
           Printf.printf "==> [%d/%d] %s (%.1fs%s)\n%s%s%!" !finished total g secs
             (match verdict with None -> "" | Some why -> ", FAILED: " ^ why)
             text (if text = "" || String.ends_with ~suffix:"\n" text then "" else "\n")
       done;
       let slowest =
         List.sort (fun (_, a) (_, b) -> compare b a) !times
-        |> List.filteri (fun i _ -> i < 8)
         |> List.map (fun (g, s) -> Printf.sprintf "%s %.0fs" g s)
       in
       Printf.printf "\n%s: %d groups in %d processes, %d tests run, %.1fs wall.\nslowest: %s\n"
@@ -2831,8 +2834,16 @@ let run_groups ?(first = []) ?(alone = []) name
       (match List.rev !failed with
        | [] -> Printf.printf "All %d groups passed.\n%!" total
        | fs ->
-         Printf.printf "%d of %d groups FAILED:\n%s\n%!" (List.length fs) total
-           (String.concat "\n" (List.map (fun (g, why) -> Printf.sprintf "  %s (%s)" g why) fs)));
+         (* Few and short enough to stay inside the part dune keeps. *)
+         let tail_of text =
+           let n = String.length text and keep = 12_000 in
+           if n <= keep then text else "[...]" ^ String.sub text (n - keep) keep
+         in
+         List.iteri (fun i (g, why, text) ->
+           if i < 3 then Printf.printf "\n--- %s (%s), end of its output:\n%s\n" g why (tail_of text))
+           fs;
+         Printf.printf "\n%d of %d groups FAILED:\n%s\n%!" (List.length fs) total
+           (String.concat "\n" (List.map (fun (g, why, _) -> Printf.sprintf "  %s (%s)" g why) fs)));
       exit (if !failed = [] then 0 else 1)
     end
 
