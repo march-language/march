@@ -13742,6 +13742,42 @@ let check_inert_warned name src =
       let _, d = classify_only_site src in
       Alcotest.(check string) "disposition" "Inert_warned" (disposition_tag d))
 
+(* A lemma whose theorem calls another module (todo
+   2026-11-15-refine-checker-gaps-from-stdlib-laws, item 6).  Before
+   desugaring the qualified call is a field access on a module name, which
+   [pred_str] rendered `<predicate>`; the desugared copy reads
+   `Option.is_some(…)`, so the audit found no occurrence with the same text
+   and reported the proved lemma as an unenforced refinement. *)
+let audit_qualified_suite =
+  let src =
+    {|mod M do
+        fn cdiv(a : Int, b : Int) : Option(Int) do
+          if b == 0 do None else Some(a / b) end
+        end
+        @[lemma]
+        fn cdiv_is_some(a : Int, b : Int) : {Unit | Option.is_some(cdiv(a, b)) == (b != 0)} do () end
+      end|}
+  in
+  [ Alcotest.test_case "a qualified call in a theorem reads the same before and after desugaring" `Quick (fun () ->
+        let raw = parse src in
+        let m = March_desugar.Desugar.desugar_module raw in
+        let ctx = March_errors.Errors.create () in
+        March_refinecheck.Refine_check.check_module ctx m;
+        let pre = RAudit.sites raw.March_ast.Ast.mod_decls and post = RAudit.sites m.March_ast.Ast.mod_decls in
+        Alcotest.(check int) "one site before desugaring" 1 (List.length pre);
+        Alcotest.(check int) "no site dropped" 0 (List.length (RAudit.desugar_dropped ~pre ~post)));
+    Alcotest.test_case "pred_str: an undesugared qualified call keeps its name" `Quick (fun () ->
+        let sp = March_ast.Ast.dummy_span in
+        let n txt = { March_ast.Ast.txt; span = sp } in
+        let call =
+          March_ast.Ast.EApp
+            ( March_ast.Ast.EField
+                (March_ast.Ast.EField (March_ast.Ast.ECon (n "A", [], sp), n "B", sp), n "f", sp),
+              [ March_ast.Ast.EVar (n "x") ],
+              sp )
+        in
+        Alcotest.(check string) "text" "A.B.f(x)" (March_refinecheck.Refine_scope.pred_str call)) ]
+
 let audit_classify_suite =
   [ (* Review fix (2026-09-14): the audit follows [check_fn_post_verdict]'s
        routing.  A List return whose predicate has no `elts`/`keys` goes to
@@ -17350,22 +17386,34 @@ let callback_elements_suite =
     gated "a component name rebound by a later match is not the component" (fun () ->
         (* `t` from `Cons(h, t)` on `xs` is structural; the `t` bound by the
            inner `match zs` is zs's tail and must not inherit that trust, nor
-           may a parameter spelled like a component.  Found in review. *)
-        let (_, v, s) =
-          ledger3
-            (m "  fn h(xs : List(Int), zs : List(Int)) : List({Int | _ > 0}) do\n\
-                \    match xs do\n\
-                \      Cons(_, t) ->\n\
-                \        match zs do\n\
-                \          Cons(_, t) -> h(t, t)\n\
-                \          Nil -> Nil\n\
-                \        end\n\
-                \      Nil -> Nil\n\
-                \    end\n\
-                \  end\n")
+           may a parameter spelled like a component.  Found in review.
+
+           The call is `h(t, zs)`: `t` at `xs`'s position is not a component
+           of `xs`, and `zs` is passed whole, so nothing falls (the function
+           loops on a non-empty `zs`).  Until 2026-12-16 this case called
+           `h(t, t)`, which DOES descend, on `zs`: the scope-aware
+           certificate ([Refine_encode.structural_arg_occurrences]) sees that
+           the inner `t` is `zs`'s own component, so that call is certified
+           and its element return proved; the case below pins it. *)
+        let h rec_args =
+          m ("  fn h(xs : List(Int), zs : List(Int)) : List({Int | _ > 0}) do\n\
+              \    match xs do\n\
+              \      Cons(_, t) ->\n\
+              \        match zs do\n\
+              \          Cons(_, t) -> h(" ^ rec_args ^ ")\n\
+              \          Nil -> Nil\n\
+              \        end\n\
+              \      Nil -> Nil\n\
+              \    end\n\
+              \  end\n")
         in
+        let (_, v, s) = ledger3 (h "t, zs") in
         Alcotest.(check int) "nothing violated" 0 v;
-        Alcotest.(check bool) "the self-call through a rebound name is skipped" true (s >= 1));
+        Alcotest.(check bool) "the self-call through a rebound name is skipped" true (s >= 1);
+        let (p, v, s) = ledger3 (h "t, t") in
+        Alcotest.(check int) "h(t, t): nothing violated" 0 v;
+        Alcotest.(check int) "h(t, t): descends on zs, nothing skipped" 0 s;
+        Alcotest.(check bool) "h(t, t): the element return is proved" true (p >= 1));
 
     gated "a lambda violating a declared codomain is reported with a witness (row k)" (fun () ->
         let apply =
@@ -25699,7 +25747,9 @@ let infer_vocab_suite =
             match IV.candidate_of_text t with
             | Some c -> Alcotest.(check string) ("round trip " ^ t) t (March_refinecheck.Refine_scope.pred_str (c.PI.c_pred March_ast.Ast.dummy_span))
             | None -> Alcotest.failf "%S does not parse" t)
-          [ "_ < n"; "_ >= 0 && _ < len(xs)"; "_ != 0" ])
+          (* The last three pin right-nested grouping (todo 2026-10-27-termination-metric-gaps:
+             `n - (0 - 1)` once printed as `n - 0 - 1`). *)
+          [ "_ < n"; "_ >= 0 && _ < len(xs)"; "_ != 0"; "_ - (0 - 1) > n"; "_ - 0 - 1 > n"; "n - (_ + 1) >= 0" ])
     ;
     gated "oracle: R1 proposes i : {Int | _ < n}" (fun () ->
         with_infer_fixture
@@ -31744,7 +31794,7 @@ let () =
       ("nonlinear-mul", nonlinear_suite);
       ("audit-sites", audit_sites_suite @ audit_stacked_refinement_suite @ audit_arrow_signature_suite);
       ("audit-classify",
-        audit_classify_suite @ audit_classify_reason_suite @ audit_classify_fixloop1_suite);
+        audit_classify_suite @ audit_qualified_suite @ audit_classify_reason_suite @ audit_classify_fixloop1_suite);
       ("audit-flag", audit_flag_suite);
       ("report-sites", report_sites_suite);
       ("builtin-contract", builtin_contract_suite);
@@ -31802,7 +31852,7 @@ let () =
       ("caller-sorts", caller_sorts_suite);
       ("array-contract-followups", array_followups_suite);
       ("wrapper-contracts", wrapper_contracts_suite);
-      ("termination-report", Test_refine_term.report_suite);
+      ("termination-report", Test_refine_term.report_suite @ Test_refine_term.stdlib_scope_suite);
       ("reflect-report", Test_refine_reflect.suite @ Test_refine_reflect.fixture_suite);
       ("reflect-unfold", Test_refine_unfold.suite @ Test_refine_unfold.soundness @ Test_refine_unfold.review @ Test_refine_unfold.review2 @ Test_refine_unfold.review3 @ Test_refine_unfold.identical);
       ("reflect-1b", Test_refine_reflect1b.gaps @ Test_refine_reflect1b.d17 @ Test_refine_reflect1b.hcr @ Test_refine_reflect1b.uses_query_frontier);
@@ -31831,7 +31881,7 @@ let () =
       ("aliases", Test_refine_alias.tests);
       ("two-state", Test_refine_two_state.tests);
       ("ghost", Test_refine_ghost.tests);
-      ("reflect-lemma", Test_refine_lemma.scoped_asserts @ Test_refine_lemma.scoped_hint_bindings @ Test_refine_lemma.scoped_directives @ Test_refine_lemma.rules @ Test_refine_lemma.posts @ Test_refine_lemma.calls @ Test_refine_lemma.l4 @ Test_refine_lemma.erase @ Test_refine_lemma.drop_unreferenced_cases @ Test_refine_lemma.lemma_tests @ Test_refine_lemma.iface_laws @ Test_refine_lemma.hypotheses @ Test_refine_lemma.lemma_positions @ Test_refine_lemma.name_clashes @ Test_refine_lemma.let_match @ Test_refine_lemma.div_nonliteral @ Test_refine_lemma.lemma_test_len @ Test_refine_lemma.metric_cert @ Test_refine_lemma.match_value @ Test_refine_lemma.div_solver @ Test_refine_lemma.guard_call @ Test_refine_lemma.float_body @ Test_refine_lemma.float_ieee @ Test_refine_lemma.string_body @ Test_refine_lemma.record_body @ Test_refine_lemma.scalar_fields @ Test_refine_lemma.tuple_body @ Test_refine_lemma.derived_eq);
+      ("reflect-lemma", Test_refine_lemma.scoped_asserts @ Test_refine_lemma.scoped_hint_bindings @ Test_refine_lemma.scoped_directives @ Test_refine_lemma.rules @ Test_refine_lemma.posts @ Test_refine_lemma.calls @ Test_refine_lemma.l4 @ Test_refine_lemma.erase @ Test_refine_lemma.drop_unreferenced_cases @ Test_refine_lemma.lemma_tests @ Test_refine_lemma.iface_laws @ Test_refine_lemma.hypotheses @ Test_refine_lemma.lemma_positions @ Test_refine_lemma.name_clashes @ Test_refine_lemma.let_match @ Test_refine_lemma.div_nonliteral @ Test_refine_lemma.lemma_test_len @ Test_refine_lemma.metric_cert @ Test_refine_lemma.match_value @ Test_refine_lemma.div_solver @ Test_refine_lemma.guard_call @ Test_refine_lemma.float_body @ Test_refine_lemma.float_ieee @ Test_refine_lemma.string_body @ Test_refine_lemma.record_body @ Test_refine_lemma.scalar_fields @ Test_refine_lemma.tuple_body @ Test_refine_lemma.derived_eq @ Test_refine_lemma.let_quirks);
       ("reflect-ctor", Test_refine_reflect1b.ctor_registry @ Test_refine_reflect1b.ctor_review @ Test_refine_reflect1b.ctor_review2 @ Test_refine_reflect1b.ctor_review3 @ Test_refine_reflect1b.ctor_review4 @ Test_refine_reflect1b.ctor_review5 @ Test_refine_reflect1b.builtin_names_cover_signatures);
       ("termination-structural", Test_refine_term.structural_suite);
       ("termination-metric", Test_refine_term.metric_suite);
