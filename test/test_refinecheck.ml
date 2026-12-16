@@ -31804,7 +31804,7 @@ let () =
       ("caller-sorts", caller_sorts_suite);
       ("array-contract-followups", array_followups_suite);
       ("wrapper-contracts", wrapper_contracts_suite);
-      ("termination-report", Test_refine_term.report_suite);
+      ("termination-report", Test_refine_term.report_suite @ Test_refine_term.stdlib_scope_suite);
       ("reflect-report", Test_refine_reflect.suite @ Test_refine_reflect.fixture_suite);
       ("reflect-unfold", Test_refine_unfold.suite @ Test_refine_unfold.soundness @ Test_refine_unfold.review @ Test_refine_unfold.review2 @ Test_refine_unfold.review3 @ Test_refine_unfold.identical);
       ("reflect-1b", Test_refine_reflect1b.gaps @ Test_refine_reflect1b.d17 @ Test_refine_reflect1b.hcr @ Test_refine_reflect1b.uses_query_frontier);

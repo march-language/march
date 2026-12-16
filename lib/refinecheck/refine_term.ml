@@ -696,6 +696,31 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
         | _ -> None)
       | None -> None
   in
+  (* The other direction: a prepended stdlib file never sees a user file's
+     declarations.  An entry file's top-level functions sit at the top level,
+     where a stdlib module's bare name is looked up last, so `List`'s
+     `impl Show`, calling `show(h)` on an element, got an edge to a user's
+     top-level `fn show` and made it a recursive unit (todo
+     2026-10-28-termination-diverges-gaps).  A key that only user files
+     declare is hidden from a stdlib body; one that a single stdlib file also
+     declares means that declaration. *)
+  let is_lib f = March_typecheck.Typecheck_builtins.file_is_stdlib f && entry_file <> Some f in
+  let in_lib () = !cur_file <> "" && is_lib !cur_file in
+  let lib_decl key =
+    if not (in_lib ()) then None
+    else
+      match Hashtbl.find_opt reg_ids key with
+      | Some ids when List.exists (fun (file, _) -> not (is_lib file)) ids -> (
+        match List.filter (fun (file, _) -> is_lib file) ids with [ (_, id) ] -> Some id | _ -> None)
+      | _ -> None
+  in
+  let hidden_from_lib key =
+    in_lib ()
+    && (match Hashtbl.find_opt reg_ids key with
+        | Some (_ :: _ as ids) -> List.for_all (fun (file, _) -> not (is_lib file)) ids
+        | _ -> false)
+  in
+  let prefer_decl key = match own_file_decl key with Some id -> Some id | None -> lib_decl key in
   let candidates path =
     (* "A.B." -> ["A.B."; "A."; ""] *)
     let segs = String.split_on_char '.' path |> List.filter (( <> ) "") in
@@ -716,7 +741,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     | A.UseExcept ns -> not (List.exists (fun (m : A.name) -> m.A.txt = n) ns)
     | A.UseSingle -> false
   in
-  let lookup ?(track = false) ?(prefer = fun _ -> None) tbl n =
+  let lookup ?(track = false) ?(prefer = fun _ -> None) ?(hide = fun _ -> false) tbl n =
     if track then begin
       (* An alias whose name is also a module visible here: which one a
          dotted name means is the typechecker's call, not ours. *)
@@ -739,7 +764,7 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     match
       List.find_map
         (fun p ->
-          match Hashtbl.find_opt tbl (p ^ n) with
+          match (if hide (p ^ n) then None else Hashtbl.find_opt tbl (p ^ n)) with
           (* A bare name only: a dotted one (`List.append` under a nested
              `mod List`) is resolved differently by the two backends, so it
              stays ambiguous (review C-A). *)
@@ -825,9 +850,10 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     | None when !set_measure && List.mem n set_measure_vocab -> T_trusted
     | None -> (
       let found =
-        match lookup ~track:true ~prefer:own_file_decl globals n with
+        match lookup ~track:true ~prefer:prefer_decl ~hide:hidden_from_lib globals n with
         | Some id -> Some id
-        | None when arity >= 0 -> lookup ~track:true ~prefer:own_file_decl globals (Printf.sprintf "%s$%d" n arity)
+        | None when arity >= 0 ->
+          lookup ~track:true ~prefer:prefer_decl ~hide:hidden_from_lib globals (Printf.sprintf "%s$%d" n arity)
         | None -> None
       in
       match found with
