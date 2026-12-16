@@ -8993,6 +8993,20 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action (diff native/gpu_cpu.expected gpu_cpu.out)))
 
 (rule
+ (targets gpu_cpu_llvm_check.out)
+ (deps (source_tree ../stdlib) native/gpu_cpu.march)
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --verify-tir --emit-llvm native/gpu_cpu.march)
+   (with-stdout-to gpu_cpu_llvm_check.out
+    (bash "grep 'nmap2_z.*call double .*mapfast' native/gpu_cpu.ll && test \"$(grep -c 'call void @native_arr_map2_check_len(' native/gpu_cpu.ll)\" -eq 1 && ! grep '= call ptr @native_f32_arr_map2(' native/gpu_cpu.ll")))))
+
+(rule
+ (alias runtest)
+ (deps gpu_cpu_llvm_check.out)
+ (action (bash "test \"$(wc -l < gpu_cpu_llvm_check.out)\" -eq 4")))
+
+(rule
  (alias runtest)
  (deps %{exe:../bin/main.exe} (source_tree ../stdlib) stdlib/test_gpu.march)
  (action (run %{exe:../bin/main.exe} test stdlib/test_gpu.march)))

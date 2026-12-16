@@ -8,6 +8,15 @@ mod GpuCpuSmoke do
     assert NativeArray.to_list_f32(Gpu.map(source, fn x -> x *. 2.0)) == [33554432.0, 2.0, -33554432.0]
     let doubled = Gpu.map2(source, source, add)
     assert Result.map(doubled, NativeArray.to_list_f32) == Ok([33554432.0, 2.0, -33554432.0])
+    let ones = NativeArray.make_f32(3, 1.0)
+    let offset = NativeArray.get_f32(source, 1)
+    let with_offset = Gpu.map2(source, ones, fn (a, b) -> (a *. 0.0) +. b +. offset)
+    assert Result.map(with_offset, NativeArray.to_list_f32) == Ok([2.0, 2.0, 2.0])
+    let unmatched = Gpu.map2(source, NativeArray.make_f32(2, 0.0),
+      fn (a, b) -> if a == b do 0.0 else panic("unexpected callback") end)
+    assert Result.map(unmatched, NativeArray.to_list_f32) == Err("length mismatch")
+    let direct = NativeArray.map2_f32(source, ones, fn (a, b) -> a *. b)
+    assert NativeArray.to_list_f32(direct) == [16777216.0, 1.0, -16777216.0]
     assert Gpu.reduce(source, 0.0, add) == 1.0
     assert NativeArray.to_list_f32(Gpu.scan(source, 0.0, add)) == [16777216.0, 16777216.0, 1.0]
     Authority.ignore(println("GPU CPU reference OK"))

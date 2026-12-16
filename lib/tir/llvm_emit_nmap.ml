@@ -131,6 +131,8 @@ let decode_nmap_inline_name (name : string) : (string * bool * bool) option =
     else if has_suffix "_map_inline" rest then Some (strip_suffix "_map_inline" rest, false, unboxed)
     else None
 
+type nmap_kind = Map | Map2 | Map2_known_length
+
 (** Combines [decode_nmap_inline_name] (name-SHAPE recognition) with
     [nmap_width_of_prefix] (prefix-is-a-known-width lookup) into one total
     function: [None] unless BOTH the name shape matches AND the decoded
@@ -139,13 +141,16 @@ let decode_nmap_inline_name (name : string) : (string * bool * bool) option =
     name that merely LOOKS like a synthetic inline name but carries an
     unrecognized width prefix falls through to the general EApp arm instead
     of reaching [nmap_width_of_prefix] partial-match failure. *)
-let decode_nmap_inline_call (name : string) : (nmap_width * bool * bool) option =
-  match decode_nmap_inline_name name with
-  | None -> None
-  | Some (prefix, is_map2, unboxed) ->
-    (match nmap_width_of_prefix prefix with
-     | None -> None
-     | Some width -> Some (width, is_map2, unboxed))
+let decode_nmap_inline_call (name : string) : (nmap_width * nmap_kind * bool) option =
+  if name = Tir_names.f32_map2_known_length then
+    Option.map (fun width -> (width, Map2_known_length, true))
+      (nmap_width_of_prefix "native_f32_arr")
+  else
+    match decode_nmap_inline_name name with
+    | None -> None
+    | Some (prefix, is_map2, unboxed) ->
+      let kind = if is_map2 then Map2 else Map in
+      Option.map (fun width -> (width, kind, unboxed)) (nmap_width_of_prefix prefix)
 
 (** P10 Phase 2/2c — shared codegen for the NativeArray map inline loop.
     Emits: length -> uninitialized alloc -> for-loop (load elem, tag/box to
@@ -316,10 +321,11 @@ let emit_native_map_inline_loop
     never goes through those functions at all — see
     [native_arr_map2_check_len] (runtime/march_runtime.c). It's emitted once
     in the preheader (not per-iteration), so it costs nothing in the hot
-    loop and doesn't touch anything the vectorizer looks at. *)
+    loop and doesn't touch anything the vectorizer looks at. If a preceding
+    guard already compared the lengths, [known_length] supplies its result. *)
 let emit_native_map2_inline_loop
     ~(emit_atom : Llvm_ctx.ctx -> Tir.atom -> string * string)
-    ctx ~(width : nmap_width) ~unboxed ~arr1_atom ~arr2_atom ~apply_name ~clo_reg
+    ctx ~(width : nmap_width) ~unboxed ~arr1_atom ~arr2_atom ~apply_name ~clo_reg ~known_length
     : string * string =
   let is_float = width.nw_boundary_float in
   let boundary_ty = if is_float then "double" else "i64" in
@@ -334,11 +340,19 @@ let emit_native_map2_inline_loop
   let arr1_v = coerce ctx arr1_ty0 arr1_v0 "ptr" in
   let (arr2_ty0, arr2_v0) = emit_atom ctx arr2_atom in
   let arr2_v = coerce ctx arr2_ty0 arr2_v0 "ptr" in
-  let len1 = fresh ctx "nmap2_len1" in
-  emit ctx (Printf.sprintf "%s = call i64 @%s(ptr %s)" len1 len_fn arr1_v);
-  let len2 = fresh ctx "nmap2_len2" in
-  emit ctx (Printf.sprintf "%s = call i64 @%s(ptr %s)" len2 len_fn arr2_v);
-  emit ctx (Printf.sprintf "call void @native_arr_map2_check_len(i64 %s, i64 %s)" len1 len2);
+  let len1 =
+    match known_length with
+    | Some length ->
+      let ty, value = emit_atom ctx length in
+      coerce ctx ty value "i64"
+    | None ->
+      let len1 = fresh ctx "nmap2_len1" in
+      emit ctx (Printf.sprintf "%s = call i64 @%s(ptr %s)" len1 len_fn arr1_v);
+      let len2 = fresh ctx "nmap2_len2" in
+      emit ctx (Printf.sprintf "%s = call i64 @%s(ptr %s)" len2 len_fn arr2_v);
+      emit ctx (Printf.sprintf "call void @native_arr_map2_check_len(i64 %s, i64 %s)" len1 len2);
+      len1
+  in
   let new_arr = fresh ctx "nmap2_out" in
   emit ctx (Printf.sprintf "%s = call ptr @%s(i64 %s)" new_arr alloc_fn len1);
   (* Float, non-unboxed only: reuse two wire-argument boxes (one per source

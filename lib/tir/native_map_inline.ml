@@ -637,6 +637,55 @@ let rec rewrite_expr (apply_fns : (string, Tir.fn_def) Hashtbl.t)
   | Tir.ESeq (e1, e2) -> Tir.ESeq (rewrite_expr e1, rewrite_expr e2)
   | other -> other
 
+module Closures = Map.Make (String)
+
+(* The single-use rewrite above can discard a closure allocation or its
+   aliases. When an extent check consumes the callback in one arm and drops
+   it in the other (as in Gpu.map2), keep those bindings and specialize the
+   call in place. The unboxed loop consumes the reference for a capturing
+   callback. A capture-free callback can be released once before entering
+   the same null-closure loop used by the single-use rewrite. *)
+let rewrite_retained_f32_map2 apply_fns extra_fns =
+  let rec go known = function
+    | Tir.ELet (v, rhs, body) ->
+      let rhs = go known rhs in
+      let closure = match rhs with
+        | Tir.EAlloc (Tir.TCon (name, []), Tir.AVar apply :: captures)
+        | Tir.EStackAlloc (Tir.TCon (name, []), Tir.AVar apply :: captures)
+          when Tir_names.is_clo_struct name && Hashtbl.mem apply_fns apply.Tir.v_name ->
+          Some (apply, captures <> [])
+        | Tir.EAtom (Tir.AVar alias) -> Closures.find_opt alias.Tir.v_name known
+        | _ -> None
+      in
+      let known = Closures.update v.Tir.v_name (fun _ -> closure) known in
+      Tir.ELet (v, rhs, go known body)
+    | Tir.ECase (value, branches, default) ->
+      let branch (br : Tir.branch) =
+        let known = List.fold_left (fun env v -> Closures.remove v.Tir.v_name env)
+            known br.Tir.br_vars in
+        { br with Tir.br_body = go known br.Tir.br_body }
+      in
+      Tir.ECase (value, List.map branch branches, Option.map (go known) default)
+    | Tir.ESeq (first, second) -> Tir.ESeq (go known first, go known second)
+    | Tir.EApp (callee, [left; right; Tir.AVar closure as callback]) as call
+      when callee.Tir.v_name = "native_f32_arr_map2" ->
+      (match Closures.find_opt closure.Tir.v_name known with
+       | None -> call
+       | Some (apply, captures) ->
+         match try_unboxed_variant apply_fns extra_fns callee.Tir.v_name apply with
+         | None -> call
+         | Some unboxed ->
+           let callee = { callee with Tir.v_name = inline_name_of ~unboxed:true callee.Tir.v_name } in
+           let args = [left; right; Tir.AVar unboxed] in
+           let fn = Hashtbl.find apply_fns apply.Tir.v_name in
+           match fn.Tir.fn_params with
+           | clo :: _ when not captures && count_uses clo.Tir.v_name fn.Tir.fn_body = 0 ->
+             Tir.ESeq (Tir.EDecRC callback, Tir.EApp (callee, args))
+           | _ -> Tir.EApp (callee, args @ [callback]))
+    | other -> other
+  in
+  go Closures.empty
+
 (* ── Sum-map peephole (2026-10-06, phase C of
    specs/plans/2026-09-28-nativearray-fusion-plan.md) ──────────────────────
 
@@ -800,6 +849,52 @@ let rec fuse_sum_map (e : Tir.expr) : Tir.expr =
   | Tir.ESeq (e1, e2) -> Tir.ESeq (fuse_sum_map e1, fuse_sum_map e2)
   | other -> other
 
+(* Match the two length reads and the equality test emitted by Gpu.map2.
+   The true arm can pass the already-checked length to the unboxed loop
+   for those same arrays. Drop a known length at any shadowing binder. *)
+let reuse_f32_map2_length expr =
+  let open Tir in
+  let hide v known =
+    List.filter (fun (left, right, len) ->
+        v.v_name <> left && v.v_name <> right && v.v_name <> len.v_name) known
+  in
+  let rec go known = function
+    | ELet (left_len, (EApp (left_length, [AVar left]) as read_left),
+        ELet (right_len, (EApp (right_length, [AVar right]) as read_right),
+          ELet (test, (EApp (eq, [AVar a; AVar b]) as compare),
+            ECase (AVar cond, [{ br_tag; br_vars = []; br_body } as yes], no))))
+      when left_length.v_name = "native_f32_arr_length"
+        && right_length.v_name = "native_f32_arr_length"
+        && eq.v_name = "==" && a.v_name = left_len.v_name && b.v_name = right_len.v_name
+        && test.v_name = cond.v_name && test.v_ty = TBool
+        && br_tag = Tir_names.synthetic_true_tag
+        && left_len.v_name <> right_len.v_name && left_len.v_name <> test.v_name
+        && not (List.exists (fun v -> v.v_name = left.v_name || v.v_name = right.v_name)
+                  [left_len; right_len; test]) ->
+      let guard_known = List.fold_right hide [left_len; right_len; test] known in
+      let yes = { yes with br_body = go ((left.v_name, right.v_name, left_len) :: guard_known) br_body } in
+      ELet (left_len, read_left,
+        ELet (right_len, read_right,
+          ELet (test, compare, ECase (AVar cond, [yes], Option.map (go guard_known) no))))
+    | ELet (v, rhs, body) ->
+      ELet (v, go known rhs, go (hide v known) body)
+    | ECase (value, branches, default) ->
+      let branch br =
+        { br with br_body = go (List.fold_right hide br.br_vars known) br.br_body }
+      in
+      ECase (value, List.map branch branches, Option.map (go known) default)
+    | ESeq (first, second) -> ESeq (go known first, go known second)
+    | EApp (callee, (AVar left :: AVar right :: _ as args)) as call
+      when callee.v_name = inline_name_of ~unboxed:true "native_f32_arr_map2" ->
+      (match List.find_opt (fun (a, b, _) ->
+           (a = left.v_name && b = right.v_name) || (a = right.v_name && b = left.v_name)) known with
+       | Some (_, _, len) ->
+         EApp ({ callee with v_name = Tir_names.f32_map2_known_length }, args @ [AVar len])
+       | None -> call)
+    | other -> other
+  in
+  go [] expr
+
 (** [~sum_map:false] ([MARCH_NO_NATIVEARR_FUSION=1], via [Contract_pipeline])
     skips the sum-map peephole; the map/map2/fold inline loops are unaffected. *)
 let run ?(sum_map = true) (m : Tir.tir_module) : Tir.tir_module =
@@ -807,6 +902,8 @@ let run ?(sum_map = true) (m : Tir.tir_module) : Tir.tir_module =
   let extra_fns = ref [] in
   let new_fns = List.map (fun fn ->
       let body = rewrite_expr apply_fns extra_fns fn.Tir.fn_body in
+      let body = rewrite_retained_f32_map2 apply_fns extra_fns body in
       let body = if sum_map then fuse_sum_map body else body in
+      let body = reuse_f32_map2_length body in
       { fn with Tir.fn_body = body }) m.Tir.tm_fns in
   { m with Tir.tm_fns = new_fns @ !extra_fns }

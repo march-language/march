@@ -4,9 +4,11 @@
     Opaque: [Llvm_emit]'s four driving arms only pass it through. *)
 type nmap_width
 
+type nmap_kind = Map | Map2 | Map2_known_length
+
 (** Decode a synthetic `__native_<w>_map[2]_inline` name into
-    (width, is_map2, unboxed).  [None] for any other name. *)
-val decode_nmap_inline_call : string -> (nmap_width * bool * bool) option
+    (width, kind, unboxed). [None] for any other name. *)
+val decode_nmap_inline_call : string -> (nmap_width * nmap_kind * bool) option
 
 (** Emit the one-array inline map loop. *)
 val emit_native_map_inline_loop :
@@ -27,7 +29,8 @@ val emit_native_map2_inline_loop :
   arr1_atom:Tir.atom ->
   arr2_atom:Tir.atom ->
   apply_name:string ->
-  clo_reg:string -> string * string
+  clo_reg:string ->
+  known_length:Tir.atom option -> string * string
 
 
 (** Decode a [__native_<w>_arr_fold_inline(_unboxed)] name into its width and

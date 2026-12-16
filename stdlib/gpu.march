@@ -63,7 +63,9 @@ mod Gpu do
   binary32 when stored. Unequal lengths return `Err("length mismatch")`.
   """
   fn map2(left : NativeF32Arr, right : NativeF32Arr, f : Float -> Float -> Float) : Result(NativeF32Arr, { String | _ == "length mismatch" }) do
-    if same_extent(element_count(left), element_count(right)) do
+    let left_count = NativeArray.length_f32(left)
+    let right_count = NativeArray.length_f32(right)
+    if left_count == right_count do
       Ok(NativeArray.map2_f32(left, right, f))
     else
       Err("length mismatch")
