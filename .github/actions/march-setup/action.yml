@@ -66,7 +66,10 @@ runs:
     # inside alpine:3.21 with the release build's recipe, so the refinement
     # suites and the agreement job test the z3 users run, not a glibc build of
     # it.  A cold build takes ~15 min on a 4-vCPU runner (once per key); the
-    # callers' setup-step timeouts allow for it.
+    # callers' setup-step timeouts allow for it.  On a cache hit the step must
+    # not start Docker at all: `docker run alpine:3.21` pulls from Docker Hub
+    # even when install-z3.sh would then do nothing, and a Docker Hub refusal
+    # (rate limit, bad runner credentials) then fails every Linux job.
     - name: Restore the pinned z3
       id: z3-cache
       uses: actions/cache/restore@v6
@@ -78,7 +81,9 @@ runs:
       shell: bash
       run: |
         mkdir -p "$HOME/.cache/march-z3"
-        if [ "$RUNNER_OS" = Linux ]; then
+        if [ -x "$HOME/.cache/march-z3/z3" ]; then
+          : # cache hit: no build, and no Docker Hub pull of alpine
+        elif [ "$RUNNER_OS" = Linux ]; then
           docker run --rm -v "$PWD:/work:ro" -v "$HOME/.cache/march-z3:/out" -w /work alpine:3.21 \
             sh -euc 'apk add --no-cache bash build-base cmake python3 curl >/dev/null && bash scripts/install-z3.sh /out --static'
         else
