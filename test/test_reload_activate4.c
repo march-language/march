@@ -2200,14 +2200,28 @@ static void ph_ns_main(void) {
     }
     /* A name outside the image's sigs table never registers. */
     {
-        static const char *const names[] = { "main", "undeclared_fn", "ghost_fn", "badsig_fn" };
-        for (int i = 0; i < 4; i++) {
+        static const char *const names[] = { "main", "undeclared_fn", "ghost_fn" };
+        for (int i = 0; i < 3; i++) {
             ns_activate7(fd, names[i], ART_CAS, good, 0, resp, sizeof(resp));
             snprintf(want, sizeof(want), "ERR unknown_name %s", names[i]);
             CHECK(strcmp(resp, want) == 0, "ACTIVATE7 of an undeclared name: unknown_name");
             if (strcmp(resp, want) != 0) fprintf(stderr, "    %s got: %s\n", names[i], resp);
         }
         CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 0, "SLOTS added:0 after undeclared names");
+    }
+    /* A sigs line whose hash is not 64 hex digits declares nothing: hcr_evil.so
+     * lists badsig_fn with a "zzz..." hash (forge's so_declared_slots refuses
+     * such a table outright; the runtime must not register the name). */
+    {
+        char evil[65];
+        file_digest("hcr_evil.so", evil);
+        put_file(fd, EVIL_CAS, "hcr_evil.so", evil, resp, sizeof(resp));
+        CHECK(strncmp(resp, "OK ", 3) == 0, "the image with a non-hex sig line uploads");
+        ns_activate7(fd, "badsig_fn", EVIL_CAS, evil, 0, resp, sizeof(resp));
+        CHECK(strcmp(resp, "ERR unknown_name badsig_fn") == 0,
+              "ACTIVATE7 of a name whose sig hash is not hex: unknown_name");
+        if (strcmp(resp, "ERR unknown_name badsig_fn") != 0) fprintf(stderr, "    badsig_fn got: %s\n", resp);
+        CHECK(ns_slots(fd, "added", resp, sizeof(resp)) == 0, "SLOTS added:0 after a non-hex sig");
     }
     /* Born-unit refusals, before anything changes. */
     {

@@ -22,3 +22,8 @@ Don't raise the limits. Fix by running less, or by making the work cheaper:
 
 Done when neither job has timed out on main for two weeks, judged from the job's step durations,
 not from one green run.
+
+## 2026-12-16 sighting
+
+`test (ubuntu-24.04, refinecheck)` timed out at 75 minutes on PR #1537 (run on head 6fea121c6,
+job 152919209530), with no test failure before it. The PR does not touch `lib/refinecheck/`.
