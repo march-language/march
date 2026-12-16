@@ -325,24 +325,7 @@ void *march_bool_to_string(int64_t b) {
 
 /* ── String search/manipulation stubs ───────────────────────────────── */
 
-void *march_string_to_int(void *s) {
-    march_string *str = (march_string *)s;
-    int64_t result = 0;
-    int neg = 0;
-    int64_t i = 0;
-    if (str->length > 0 && str->data[0] == '-') { neg = 1; i = 1; }
-    for (; i < str->length; i++) {
-        char c = str->data[i];
-        if (c < '0' || c > '9') break;
-        result = result * 10 + (c - '0');
-    }
-    if (neg) result = -result;
-    /* Return Some(result) — allocate a variant with tag 1 (Some) */
-    void *box = march_alloc(24);  /* header(16) + 1 field(8) */
-    *(int32_t *)((char *)box + 8) = 1;  /* tag = Some */
-    *(int64_t *)((char *)box + 16) = result;
-    return box;
-}
+/* march_string_to_int is with the other option-returning builtins below. */
 
 /* Boxed List has a tag at byte 8 and fields at bytes 16 and 24. */
 typedef struct wasm_string_list {
@@ -443,40 +426,532 @@ void *march_string_slice(void *s, int64_t start, int64_t len) {
     return result;
 }
 
-void *march_string_split(void *s, void *sep) { (void)s; (void)sep; return march_alloc(24); /* Nil */ }
-void *march_string_split_first(void *s, void *sep) { (void)sep; return s; }
-void *march_string_replace(void *s, void *old, void *new_) { (void)old; (void)new_; return s; }
-void *march_string_replace_all(void *s, void *old, void *new_) { (void)old; (void)new_; return s; }
-void *march_string_to_lowercase(void *s) { return s; }
-void *march_string_to_uppercase(void *s) { return s; }
-void *march_string_trim(void *s) { return s; }
-void *march_string_trim_start(void *s) { return s; }
-void *march_string_trim_end(void *s) { return s; }
-void *march_string_repeat(void *s, int64_t n) { (void)n; return s; }
-void *march_string_reverse(void *s) { return s; }
-void *march_string_pad_left(void *s, int64_t w, void *f) { (void)w; (void)f; return s; }
-void *march_string_pad_right(void *s, int64_t w, void *f) { (void)w; (void)f; return s; }
-int64_t march_string_grapheme_count(void *s) { return ((march_string *)s)->length; }
-void *march_string_index_of(void *s, void *sub) {
+/* ── String builtins that return new strings, lists or options ─────────────
+ *
+ * Each matches the function of the same name in march_runtime.c: the same
+ * result for the same bytes.  Until 2026-12-16 these were stubs (split gave an
+ * empty list, trim/replace/case/pad/repeat/reverse gave their input back,
+ * to_float and last_index_of gave None), so a browser program that parsed
+ * text computed wrong results without any error.
+ *
+ * Results use the representations compiled code reads, on every target:
+ *   Option(Int)             None = null, Some(n) = the tagged word (n << 1) | 1
+ *   Option(String / tuple)  None = null, Some(p) = p itself
+ *   Option(Float)           a cell: tag 0 = None, tag 1 = Some(boxed Float)
+ * A wasm32 pointer is 32 bits wide, so the tagged word holds 31 bits: an
+ * index or integer outside [-2^30, 2^30) cannot be returned as Some and is
+ * None here (string_to_int), where the native runtime has 63 bits.
+ *
+ * A result never points into its argument's bytes: with the tracing heap
+ * (MARCH_WASM_TRACING_HEAP) a string's bytes are their own allocation. */
+
+static void *wasm_nil(void);
+static void *wasm_cons(void *head, void *tail);
+void *march_alloc_float(double v);
+
+/* A new string holding a copy of [len] bytes at [src]. */
+static void *wasm_str_new(const char *src, int64_t len) {
+    if (len <= 0) return march_string_lit("", 0);
+    char *data = (char *)march_alloc(len + 1);
+    memcpy(data, src, (size_t)len);
+    data[len] = '\0';
+    return march_string_lit(data, len);
+}
+
+/* A new string of [len] bytes for the caller to fill; [*out] is its buffer. */
+static void *wasm_str_buf(int64_t len, char **out) {
+    if (len < 0 || len >= INT64_MAX - 8 || (uint64_t)len > SIZE_MAX - 16) __builtin_trap();
+    char *data = (char *)march_alloc(len + 1);
+    data[len] = '\0';
+    *out = data;
+    return march_string_lit(data, len);
+}
+
+static int wasm_bytes_eq(const char *a, const char *b, int64_t n) {
+    for (int64_t i = 0; i < n; i++) if (a[i] != b[i]) return 0;
+    return 1;
+}
+
+/* Byte offset of the first [needle] in [hay] at or after [from], or -1.
+ * [nlen] must be positive. */
+static int64_t wasm_find(const char *hay, int64_t hlen, const char *needle,
+                         int64_t nlen, int64_t from) {
+    for (int64_t i = from; i + nlen <= hlen; i++)
+        if (hay[i] == needle[0] && wasm_bytes_eq(hay + i, needle, nlen)) return i;
+    return -1;
+}
+
+/* Some(n) as the tagged word, or None when n does not fit a wasm32 one. */
+static void *wasm_some_int(int64_t n) {
+#if UINTPTR_MAX == UINT32_MAX
+    if (n < -(INT64_C(1) << 30) || n >= (INT64_C(1) << 30)) return (void *)0;
+#else
+    if (n < -(INT64_C(1) << 62) || n >= (INT64_C(1) << 62)) return (void *)0;
+#endif
+    return (void *)(uintptr_t)(((uint64_t)n << 1) | 1);
+}
+
+/* Returns Option(Int).  What strtoll(base 10) reads with the whole string
+ * consumed: leading whitespace, one optional sign, then digits only. */
+void *march_string_to_int(void *s) {
     march_string *str = (march_string *)s;
-    march_string *sub_s = (march_string *)sub;
-    if (!str || !sub_s || sub_s->length == 0) return march_alloc(24); /* None */
-    for (int64_t i = 0; i <= str->length - sub_s->length; i++) {
-        int match = 1;
-        for (int64_t j = 0; j < sub_s->length; j++) {
-            if (str->data[i + j] != sub_s->data[j]) { match = 0; break; }
+    const char *p = str->data, *e = str->data + str->length;
+    while (p < e && (*p == ' ' || (*p >= '\t' && *p <= '\r'))) p++;
+    int neg = 0;
+    if (p < e && (*p == '+' || *p == '-')) { neg = *p == '-'; p++; }
+    if (p == e) return (void *)0;
+    uint64_t acc = 0;
+    for (; p < e; p++) {
+        if (*p < '0' || *p > '9') return (void *)0;
+        /* Past 2^62 the value is out of range on every target. */
+        if (acc > (UINT64_C(1) << 62)) return (void *)0;
+        acc = acc * 10 + (uint64_t)(*p - '0');
+    }
+    if (acc > (UINT64_C(1) << 62)) return (void *)0;
+    return wasm_some_int(neg ? -(int64_t)acc : (int64_t)acc);
+}
+
+/* Length of the UTF-8 piece at d[0..n): see march_utf8_piece_len in
+ * march_runtime.c.  An invalid byte is a piece of its own. */
+static int64_t wasm_utf8_piece_len(const unsigned char *d, int64_t n) {
+    unsigned char b = d[0];
+    int64_t want = b < 0x80 ? 1
+                 : (b >= 0xC2 && b <= 0xDF) ? 2
+                 : (b >= 0xE0 && b <= 0xEF) ? 3
+                 : (b >= 0xF0 && b <= 0xF4) ? 4 : 1;
+    if (want > n) return 1;
+    for (int64_t k = 1; k < want; k++)
+        if ((d[k] & 0xC0) != 0x80) return 1;
+    return want;
+}
+
+/* The list is built front to back: each new cell is hung on the one before
+ * it, and the last gets Nil.  No scratch array, which this runtime could not
+ * give back. */
+typedef struct { void *first; void *last; } wasm_list_builder;
+
+static void wasm_list_push(wasm_list_builder *b, void *head) {
+    void *cell = wasm_cons(head, (void *)0);
+    if (b->last) *(void **)((char *)b->last + 24) = cell; else b->first = cell;
+    b->last = cell;
+}
+
+static void *wasm_list_finish(wasm_list_builder *b) {
+    void *nil = wasm_nil();
+    if (!b->last) return nil;
+    *(void **)((char *)b->last + 24) = nil;
+    return b->first;
+}
+
+/* Returns List(String).  An empty separator splits into UTF-8 code points;
+ * adjacent separators give empty fields; the result is never empty except
+ * for ("", ""). */
+void *march_string_split(void *s, void *sep) {
+    march_string *ss = (march_string *)s;
+    march_string *sp = (march_string *)sep;
+    wasm_list_builder b = { 0, 0 };
+    if (sp->length == 0) {
+        const unsigned char *d = (const unsigned char *)ss->data;
+        for (int64_t i = 0; i < ss->length; ) {
+            int64_t k = wasm_utf8_piece_len(d + i, ss->length - i);
+            wasm_list_push(&b, wasm_str_new(ss->data + i, k));
+            i += k;
         }
-        if (match) {
-            void *box = march_alloc(24);
-            *(int32_t *)((char *)box + 8) = 1;  /* tag = Some */
-            *(int64_t *)((char *)box + 16) = i;
-            return box;
+        return wasm_list_finish(&b);
+    }
+    int64_t start = 0;
+    for (;;) {
+        int64_t at = wasm_find(ss->data, ss->length, sp->data, sp->length, start);
+        if (at < 0) break;
+        wasm_list_push(&b, wasm_str_new(ss->data + start, at - start));
+        start = at + sp->length;
+    }
+    wasm_list_push(&b, wasm_str_new(ss->data + start, ss->length - start));
+    return wasm_list_finish(&b);
+}
+
+/* Returns Option((String, String)): the text before and after the first
+ * separator.  None when there is none, or when the separator is empty. */
+void *march_string_split_first(void *s, void *sep) {
+    march_string *ss = (march_string *)s;
+    march_string *sp = (march_string *)sep;
+    if (sp->length == 0) return (void *)0;
+    int64_t at = wasm_find(ss->data, ss->length, sp->data, sp->length, 0);
+    if (at < 0) return (void *)0;
+    char *tup = march_alloc(32);            /* tag 0, two fields */
+    *(void **)(tup + 16) = wasm_str_new(ss->data, at);
+    *(void **)(tup + 24) = wasm_str_new(ss->data + at + sp->length,
+                                         ss->length - at - sp->length);
+    return tup;
+}
+
+/* Replace the first [old] (count 1) or every one (count -1).  An empty [old]
+ * replaces nothing. */
+static void *wasm_replace(march_string *ss, march_string *so, march_string *sn, int all) {
+    if (so->length == 0) return wasm_str_new(ss->data, ss->length);
+    int64_t hits = 0;
+    for (int64_t i = 0; ; ) {
+        int64_t at = wasm_find(ss->data, ss->length, so->data, so->length, i);
+        if (at < 0) break;
+        hits++;
+        if (!all) break;
+        i = at + so->length;
+    }
+    if (hits == 0) return wasm_str_new(ss->data, ss->length);
+    int64_t grown, total;
+    if (__builtin_mul_overflow(hits, sn->length - so->length, &grown) ||
+        __builtin_add_overflow(ss->length, grown, &total)) __builtin_trap();
+    char *out;
+    void *r = wasm_str_buf(total, &out);
+    int64_t i = 0;
+    while (hits-- > 0) {
+        int64_t at = wasm_find(ss->data, ss->length, so->data, so->length, i);
+        memcpy(out, ss->data + i, (size_t)(at - i));
+        out += at - i;
+        memcpy(out, sn->data, (size_t)sn->length);
+        out += sn->length;
+        i = at + so->length;
+    }
+    memcpy(out, ss->data + i, (size_t)(ss->length - i));
+    return r;
+}
+
+void *march_string_replace(void *s, void *old, void *new_) {
+    return wasm_replace(s, old, new_, 0);
+}
+
+void *march_string_replace_all(void *s, void *old, void *new_) {
+    return wasm_replace(s, old, new_, 1);
+}
+
+/* ASCII only, as natively: a byte of a multi-byte character is left alone. */
+static void *wasm_map_case(march_string *ss, unsigned char first, int delta) {
+    if (ss->length == 0) return march_string_lit("", 0);
+    char *out;
+    void *r = wasm_str_buf(ss->length, &out);
+    for (int64_t i = 0; i < ss->length; i++) {
+        unsigned char u = (unsigned char)ss->data[i];
+        out[i] = (char)((unsigned char)(u - first) < 26u ? (unsigned char)(u + delta) : u);
+    }
+    return r;
+}
+
+void *march_string_to_lowercase(void *s) { return wasm_map_case(s, 'A', 32); }
+void *march_string_to_uppercase(void *s) { return wasm_map_case(s, 'a', -32); }
+
+static int wasm_is_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+static void *wasm_trim(march_string *ss, int front, int back) {
+    int64_t start = 0, end = ss->length;
+    if (front) while (start < end && wasm_is_ws(ss->data[start])) start++;
+    if (back) while (end > start && wasm_is_ws(ss->data[end - 1])) end--;
+    return wasm_str_new(ss->data + start, end - start);
+}
+
+void *march_string_trim(void *s) { return wasm_trim(s, 1, 1); }
+void *march_string_trim_start(void *s) { return wasm_trim(s, 1, 0); }
+void *march_string_trim_end(void *s) { return wasm_trim(s, 0, 1); }
+
+void *march_string_repeat(void *s, int64_t n) {
+    march_string *ss = (march_string *)s;
+    if (n <= 0 || ss->length == 0) return march_string_lit("", 0);
+    int64_t total;
+    if (__builtin_mul_overflow(ss->length, n, &total)) __builtin_trap();
+    char *out;
+    void *r = wasm_str_buf(total, &out);
+    for (int64_t i = 0; i < n; i++) memcpy(out + i * ss->length, ss->data, (size_t)ss->length);
+    return r;
+}
+
+/* Byte order reversed, as natively (not code points). */
+void *march_string_reverse(void *s) {
+    march_string *ss = (march_string *)s;
+    if (ss->length == 0) return march_string_lit("", 0);
+    char *out;
+    void *r = wasm_str_buf(ss->length, &out);
+    for (int64_t i = 0; i < ss->length; i++) out[i] = ss->data[ss->length - 1 - i];
+    return r;
+}
+
+/* Pad to [width] BYTES with the first byte of [fill] (a space if it is empty). */
+static void *wasm_pad(march_string *ss, int64_t width, march_string *sf, int left) {
+    if (ss->length >= width) return wasm_str_new(ss->data, ss->length);
+    int64_t pad = width - ss->length;
+    char fc = sf->length > 0 ? sf->data[0] : ' ';
+    char *out;
+    void *r = wasm_str_buf(width, &out);
+    char *text = left ? out + pad : out;
+    char *fill = left ? out : out + ss->length;
+    memcpy(text, ss->data, (size_t)ss->length);
+    for (int64_t i = 0; i < pad; i++) fill[i] = fc;
+    return r;
+}
+
+void *march_string_pad_left(void *s, int64_t w, void *f) { return wasm_pad(s, w, f, 1); }
+void *march_string_pad_right(void *s, int64_t w, void *f) { return wasm_pad(s, w, f, 0); }
+
+/* Code points: every byte that is not a UTF-8 continuation byte. */
+int64_t march_string_grapheme_count(void *s) {
+    march_string *ss = (march_string *)s;
+    int64_t count = 0;
+    for (int64_t i = 0; i < ss->length; i++)
+        if ((ss->data[i] & 0xC0) != 0x80) count++;
+    return count;
+}
+
+/* Returns Option(Int): the byte offset of the first [sub]; an empty [sub] is
+ * found at 0. */
+void *march_string_index_of(void *s, void *sub) {
+    march_string *ss = (march_string *)s;
+    march_string *su = (march_string *)sub;
+    if (su->length == 0) return wasm_some_int(0);
+    int64_t at = wasm_find(ss->data, ss->length, su->data, su->length, 0);
+    return at < 0 ? (void *)0 : wasm_some_int(at);
+}
+
+/* Returns Option(Int): the byte offset of the last [sub]; an empty [sub] is
+ * found at the end. */
+void *march_string_last_index_of(void *s, void *sub) {
+    march_string *ss = (march_string *)s;
+    march_string *su = (march_string *)sub;
+    if (su->length == 0) return wasm_some_int(ss->length);
+    for (int64_t i = ss->length - su->length; i >= 0; i--)
+        if (wasm_bytes_eq(ss->data + i, su->data, su->length)) return wasm_some_int(i);
+    return (void *)0;
+}
+
+/* ── string_to_float ────────────────────────────────────────────────────────
+ *
+ * The native runtime checks the grammar (march_float_syntax_ok) and lets
+ * strtod compute the value.  There is no strtod here, so the value is
+ * computed below, correctly rounded (to nearest, ties to even, gradual
+ * underflow) as strtod rounds it: the digits become one big integer, a
+ * decimal exponent is applied exactly (a multiplication, or a floor division
+ * that remembers whether anything was cut off), and the top 53 bits are
+ * rounded once. */
+
+static int wasm_ascii_ieq(const char *p, const char *word, int64_t n) {
+    for (int64_t i = 0; i < n; i++) {
+        unsigned char u = (unsigned char)p[i];
+        if ((char)((unsigned char)(u - 'A') < 26u ? u + 32 : u) != word[i]) return 0;
+    }
+    return 1;
+}
+
+/* A copy of march_float_syntax_ok (march_runtime.c): the grammar of #1178. */
+static int wasm_float_syntax_ok(const char *p, int64_t n) {
+    const char *e = p + n;
+    while (p < e && (*p == ' ' || (*p >= '\t' && *p <= '\r'))) p++;
+    if (p < e && (*p == '+' || *p == '-')) p++;
+    if (p == e) return 0;
+    if (*p == 'i' || *p == 'I') {
+        int64_t r = e - p;
+        if (r == 3) return wasm_ascii_ieq(p, "inf", 3);
+        if (r == 8) return wasm_ascii_ieq(p, "infinity", 8);
+        return 0;
+    }
+    if (*p == 'n' || *p == 'N') {
+        if (e - p < 3 || !wasm_ascii_ieq(p, "nan", 3)) return 0;
+        p += 3;
+        if (p == e) return 1;
+        if (*p++ != '(') return 0;
+        while (p < e && ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'z')
+                         || (*p >= 'A' && *p <= 'Z') || *p == '_')) p++;
+        return p + 1 == e && *p == ')';
+    }
+    int hex = 0;
+    if (e - p >= 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { hex = 1; p += 2; }
+#define WASM_FLT_DIGIT(c) (((c) >= '0' && (c) <= '9') || \
+    (hex && (((c) >= 'a' && (c) <= 'f') || ((c) >= 'A' && (c) <= 'F'))))
+    int digits = 0;
+    while (p < e && WASM_FLT_DIGIT(*p)) { p++; digits++; }
+    if (p < e && *p == '.') {
+        p++;
+        while (p < e && WASM_FLT_DIGIT(*p)) { p++; digits++; }
+    }
+#undef WASM_FLT_DIGIT
+    if (digits == 0) return 0;
+    if (p < e && (hex ? (*p == 'p' || *p == 'P') : (*p == 'e' || *p == 'E'))) {
+        p++;
+        if (p < e && (*p == '+' || *p == '-')) p++;
+        int ed = 0;
+        while (p < e && *p >= '0' && *p <= '9') { p++; ed++; }
+        if (ed == 0) return 0;
+    }
+    return p == e;
+}
+
+/* An unsigned integer of up to WASM_BIG_LIMBS 32-bit limbs, least significant
+ * first.  800 digits times 10^400, or shifted left for a division by 5^1200,
+ * stays under 5,600 bits. */
+#define WASM_BIG_LIMBS 192
+#define WASM_FLT_MAX_DIGITS 800
+typedef struct { uint32_t limb[WASM_BIG_LIMBS]; int n; } wasm_big;
+
+static void wasm_big_mul_add(wasm_big *b, uint32_t mul, uint32_t add) {
+    uint64_t carry = add;
+    for (int i = 0; i < b->n; i++) {
+        uint64_t v = (uint64_t)b->limb[i] * mul + carry;
+        b->limb[i] = (uint32_t)v;
+        carry = v >> 32;
+    }
+    if (carry) {
+        if (b->n == WASM_BIG_LIMBS) __builtin_trap();
+        b->limb[b->n++] = (uint32_t)carry;
+    }
+}
+
+/* b = floor(b / div); returns the remainder. */
+static uint32_t wasm_big_div(wasm_big *b, uint32_t div) {
+    uint64_t rem = 0;
+    for (int i = b->n - 1; i >= 0; i--) {
+        uint64_t v = (rem << 32) | b->limb[i];
+        b->limb[i] = (uint32_t)(v / div);
+        rem = v % div;
+    }
+    while (b->n > 0 && b->limb[b->n - 1] == 0) b->n--;
+    return (uint32_t)rem;
+}
+
+static void wasm_big_shl_limbs(wasm_big *b, int limbs) {
+    if (b->n == 0 || limbs == 0) return;
+    if (b->n + limbs > WASM_BIG_LIMBS) __builtin_trap();
+    for (int i = b->n - 1; i >= 0; i--) b->limb[i + limbs] = b->limb[i];
+    for (int i = 0; i < limbs; i++) b->limb[i] = 0;
+    b->n += limbs;
+}
+
+static int64_t wasm_big_bits(const wasm_big *b) {
+    if (b->n == 0) return 0;
+    return (int64_t)(b->n - 1) * 32 + (32 - __builtin_clz(b->limb[b->n - 1]));
+}
+
+static int wasm_big_bit(const wasm_big *b, int64_t i) {
+    return i >= 0 && i < (int64_t)b->n * 32 ? (int)((b->limb[i >> 5] >> (i & 31)) & 1) : 0;
+}
+
+static double wasm_pow2(int64_t k) {          /* 2^k, k in [-1022, 1023] */
+    uint64_t bits = (uint64_t)(k + 1023) << 52;
+    double d;
+    memcpy(&d, &bits, 8);
+    return d;
+}
+
+/* (b + a fraction in [0,1) that is nonzero iff [sticky]) * 2^[exp2], rounded
+ * to the nearest double, ties to even. */
+static double wasm_big_to_double(const wasm_big *b, int64_t exp2, int sticky) {
+    int64_t bl = wasm_big_bits(b);
+    if (bl == 0) return 0.0;
+    int64_t top = bl + exp2;                  /* the value lies in [2^(top-1), 2^top) */
+    if (top > 1024) return __builtin_inf();
+    int64_t keep = top + 1074 < 53 ? top + 1074 : 53;   /* fewer bits once subnormal */
+    if (keep < 0) return 0.0;
+    int64_t shift = bl - keep;
+    uint64_t q = 0;
+    if (shift <= 0) {
+        for (int64_t i = bl - 1; i >= 0; i--) q = (q << 1) | (uint64_t)wasm_big_bit(b, i);
+        shift = 0;
+    } else {
+        for (int64_t i = bl - 1; i >= shift; i--) q = (q << 1) | (uint64_t)wasm_big_bit(b, i);
+        int below = sticky;
+        for (int64_t i = shift - 2; i >= 0 && !below; i--) below = wasm_big_bit(b, i);
+        if (wasm_big_bit(b, shift - 1) && (below || (q & 1))) q++;
+    }
+    /* q has at most 54 bits, so the conversion is exact; the product is a
+     * representable double (or overflows to infinity, as it should), and
+     * scaling in two halves keeps each power of two a normal double. */
+    int64_t k = exp2 + shift;
+    int64_t k1 = k / 2;
+    return (double)q * wasm_pow2(k1) * wasm_pow2(k - k1);
+}
+
+/* The value of a string wasm_float_syntax_ok accepted. */
+static double wasm_float_value(const char *p, const char *e) {
+    while (*p == ' ' || (*p >= '\t' && *p <= '\r')) p++;
+    int neg = 0;
+    if (*p == '+' || *p == '-') { neg = *p == '-'; p++; }
+    double v;
+    if (*p == 'i' || *p == 'I') {
+        v = __builtin_inf();
+    } else if (*p == 'n' || *p == 'N') {
+        v = __builtin_nan("");
+    } else {
+        int hex = e - p >= 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X');
+        if (hex) p += 2;
+        uint32_t base = hex ? 16 : 10;
+        static wasm_big big;                  /* single-threaded; too large for the stack */
+        big.n = 0;
+        int kept = 0, sticky = 0, seen_point = 0;
+        int64_t scale = 0;                    /* power of the base to apply to the kept digits */
+        for (; p < e; p++) {
+            char c = *p;
+            int d;
+            if (c == '.') { seen_point = 1; continue; }
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (hex && c >= 'a' && c <= 'f') d = c - 'a' + 10;
+            else if (hex && c >= 'A' && c <= 'F') d = c - 'A' + 10;
+            else break;
+            if (kept == 0 && d == 0) { if (seen_point) scale--; continue; }
+            if (kept < WASM_FLT_MAX_DIGITS) {
+                wasm_big_mul_add(&big, base, (uint32_t)d);
+                kept++;
+                if (seen_point) scale--;
+            } else {
+                if (d) sticky = 1;            /* a digit past the limit only breaks a tie */
+                if (!seen_point) scale++;
+            }
+        }
+        int64_t ex = 0;
+        if (p < e) {                          /* e / E / p / P, then a signed decimal number */
+            p++;
+            int eneg = 0;
+            if (*p == '+' || *p == '-') { eneg = *p == '-'; p++; }
+            for (; p < e; p++) if (ex < 100000) ex = ex * 10 + (*p - '0');
+            if (eneg) ex = -ex;
+        }
+        if (big.n == 0) {
+            v = 0.0;
+        } else if (hex) {
+            v = wasm_big_to_double(&big, scale * 4 + ex, sticky);
+        } else {
+            int64_t e10 = scale + ex;
+            if (kept + e10 > 310) {
+                v = __builtin_inf();
+            } else if (kept + e10 < -330) {
+                v = 0.0;
+            } else if (e10 >= 0) {
+                for (; e10 >= 9; e10 -= 9) wasm_big_mul_add(&big, 1000000000u, 0);
+                for (; e10 > 0; e10--) wasm_big_mul_add(&big, 10, 0);
+                v = wasm_big_to_double(&big, 0, sticky);
+            } else {
+                /* digits / 10^k = floor((digits << s) / 5^k) * 2^(-s-k), with s
+                 * large enough to leave 70 bits or more.  Floor divisions nest
+                 * exactly; a nonzero remainder anywhere is the sticky bit. */
+                int64_t k = -e10;
+                int64_t want = (k * 2330) / 1000 + 72 - wasm_big_bits(&big);
+                int limbs = want > 0 ? (int)((want + 31) / 32) : 0;
+                wasm_big_shl_limbs(&big, limbs);
+                int64_t left = k;
+                for (; left >= 13; left -= 13) if (wasm_big_div(&big, 1220703125u)) sticky = 1;
+                for (; left > 0; left--) if (wasm_big_div(&big, 5)) sticky = 1;
+                v = wasm_big_to_double(&big, -(int64_t)limbs * 32 - k, sticky);
+            }
         }
     }
-    return march_alloc(24); /* None */
+    return neg ? -v : v;
 }
-void *march_string_last_index_of(void *s, void *sub) { (void)s; (void)sub; return march_alloc(24); /* None */ }
-void *march_string_to_float(void *s) { (void)s; return march_alloc(24); /* None */ }
+
+/* Returns Option(Float), which stays a cell: tag 0 is None, tag 1 is Some
+ * with a boxed Float in its field (see march_string_to_float in
+ * march_runtime.c for why the field is a box, not the raw double). */
+void *march_string_to_float(void *s) {
+    march_string *str = (march_string *)s;
+    char *cell = march_alloc(24);                       /* None: tag stays 0 */
+    if (!wasm_float_syntax_ok(str->data, str->length)) return cell;
+    *(int32_t *)(cell + 8) = 1;
+    *(void **)(cell + 16) = march_alloc_float(wasm_float_value(str->data, str->data + str->length));
+    return cell;
+}
 
 /* ── IOList flattening for island WASM boundary ─────────────────────── */
 

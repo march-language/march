@@ -1147,6 +1147,15 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   (the child field kept its `init` value), on the first spawn and on every restart of `Mid`.
   Compiled programs were not affected.
 
+- **Browser (wasm32) programs can split, trim and parse strings.** The wasm32 runtime's
+  `String.split`, `split_first`, `replace`, `replace_all`, `trim`, case conversion,
+  `repeat`, `reverse`, padding, `last_index_of` and `to_float` were stubs that returned an
+  empty list, the input or `None`, so a program that parsed text computed wrong results
+  without an error. They now match the native runtime. `String.index_of` and `to_int`
+  were wrong there too (a miss came back as `Some`, `"12abc"` parsed as 12) and are
+  fixed. One limit remains on wasm32: an `Int` inside `Some` keeps 31 bits, so
+  `String.to_int` fails for a value outside `[-2^30, 2^30)`.
+
 ## [0.9.0] - 2026-12-06
 
 ### Added

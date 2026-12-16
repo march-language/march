@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Requires Node and a wasm32-capable Clang. Set MARCH_WASM_CLANG to choose Clang.
+# With a built compiler (MARCH_BIN, default _build/default/bin/main.exe) it also
+# compiles one string-parsing March program natively and for wasm32 and requires
+# the same result from both; without one that part is skipped, and says so.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -84,7 +87,17 @@ numeric_exports=(
 build numeric -DMARCH_WASM_HOST_MATH "$scratch/numeric_probe.c" "${numeric_exports[@]}"
 build numeric-rc -DMARCH_WASM_HOST_MATH -DMARCH_WASM_ARRAY_RC "$scratch/numeric_probe.c" "${numeric_exports[@]}"
 
-node - "$scratch" <<'JS'
+# String builtins that build strings, lists and options. They were stubs
+# (specs/progress/2026-12-16-wasm-runtime-string-builtins.md).
+string_exports=(-Wl,--export=march_alloc,--export=march_unbox_float)
+for fn in split split_first replace replace_all to_lowercase to_uppercase trim trim_start \
+          trim_end repeat reverse pad_left pad_right grapheme_count index_of last_index_of \
+          to_int to_float; do
+    string_exports+=("-Wl,--export=march_string_$fn")
+done
+build strings "${string_exports[@]}"
+
+node - "$scratch" "$PWD/runtime/march_runtime.mjs" <<'JS'
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const root = process.argv[2];
@@ -196,5 +209,334 @@ for (const variant of ['numeric', 'numeric-rc']) {
   assert.equal(numeric.march_math_log(2.5), Math.log(2.5));
   assert.throws(() => numeric.march_panic_user(0), WebAssembly.RuntimeError);
 }
-console.log('wasm32 array ownership, host trigonometry, checked arithmetic and numeric support passed');
+
+// ── String builtins ────────────────────────────────────────────────────────
+// Expected values are what march_runtime.c gives for the same bytes.
+const S = instanceFor('strings');
+const enc = new TextEncoder();
+function bytesOf(v) { return typeof v === 'string' ? enc.encode(v) : Uint8Array.from(v); }
+// A march_string: header, length (i64) at 16, data pointer at 24.
+function str(v) {
+  const bytes = bytesOf(v);
+  const data = S.march_alloc(BigInt(bytes.length + 1));
+  const head = S.march_alloc(32n);
+  new Uint8Array(S.memory.buffer).set(bytes, data);
+  new Uint8Array(S.memory.buffer)[data + bytes.length] = 0;
+  const view = new DataView(S.memory.buffer);
+  view.setBigInt64(head + 16, BigInt(bytes.length), true);
+  view.setUint32(head + 24, data, true);
+  return head;
+}
+function bytesAt(ptr) {
+  const view = new DataView(S.memory.buffer);
+  const len = Number(view.getBigInt64(ptr + 16, true));
+  const data = view.getUint32(ptr + 24, true);
+  return Array.from(new Uint8Array(S.memory.buffer, data, len));
+}
+function text(ptr) { return Buffer.from(bytesAt(ptr)).toString('latin1'); }
+function latin1(v) { return Buffer.from(bytesOf(v)).toString('latin1'); }
+function list(ptr) {
+  const view = new DataView(S.memory.buffer);
+  const out = [];
+  while (view.getInt32(ptr + 8, true) === 1) {
+    out.push(text(view.getUint32(ptr + 16, true)));
+    ptr = view.getUint32(ptr + 24, true);
+  }
+  assert.equal(view.getInt32(ptr + 8, true), 0, 'a list ends in Nil');
+  return out;
+}
+// Option(Int) as compiled code reads it: null is None, an odd word is Some(word >> 1).
+function optInt(word) {
+  if (word === 0) return null;
+  assert.equal(word & 1, 1, 'Some(Int) is a tagged word, not a pointer');
+  return word >> 1;
+}
+
+for (const [s, sep, want] of [
+  ['12:34:-5', ':', ['12', '34', '-5']],
+  ['a,b,,c,', ',', ['a', 'b', '', 'c', '']],
+  [',a', ',', ['', 'a']],
+  ['abc', ',', ['abc']],
+  ['', ',', ['']],
+  ['a--b---c', '--', ['a', 'b', '-c']],
+  ['aaa', 'aa', ['', 'a']],
+  ['ab', 'abc', ['ab']],
+  ['', '', []],
+  ['añ€😀b', '', ['a', 'ñ', '€', '😀', 'b']],
+  [[0x61, 0xC3, 0x62, 0x80, 0xE2, 0x82], '', [[0x61], [0xC3], [0x62], [0x80], [0xE2], [0x82]]],
+]) {
+  assert.deepEqual(list(S.march_string_split(str(s), str(sep))), want.map(latin1),
+                   `split ${JSON.stringify(s)} by ${JSON.stringify(sep)}`);
+}
+
+for (const [s, sep, want] of [
+  ['12:34:5', ':', ['12', '34:5']],
+  ['key = value', ' = ', ['key', 'value']],
+  [':x', ':', ['', 'x']],
+  ['x:', ':', ['x', '']],
+  ['abc', ':', null],
+  ['abc', '', null],
+  ['', ':', null],
+]) {
+  const got = S.march_string_split_first(str(s), str(sep));
+  if (want === null) { assert.equal(got, 0, `split_first ${s}`); continue; }
+  const view = new DataView(S.memory.buffer);
+  assert.deepEqual([text(view.getUint32(got + 16, true)), text(view.getUint32(got + 24, true))], want,
+                   `split_first ${s}`);
+}
+
+for (const [fn, s, a, b, want] of [
+  ['replace', 'a-b-c', '-', '+', 'a+b-c'],
+  ['replace', 'abc', 'x', 'y', 'abc'],
+  ['replace', 'abc', '', 'y', 'abc'],
+  ['replace', 'abc', 'abc', '', ''],
+  ['replace_all', 'a-b-c', '-', '+', 'a+b+c'],
+  ['replace_all', 'a-b-c', '-', '', 'abc'],
+  ['replace_all', 'aaaa', 'aa', 'b', 'bb'],
+  ['replace_all', 'aaa', 'aa', 'bcd', 'bcda'],
+  ['replace_all', 'abc', '', 'y', 'abc'],
+  ['replace_all', '', 'a', 'b', ''],
+  ['replace_all', 'x.y.z', '.', '::', 'x::y::z'],
+]) {
+  assert.equal(text(S[`march_string_${fn}`](str(s), str(a), str(b))), want, `${fn} ${s}`);
+}
+
+for (const [fn, s, want] of [
+  ['to_lowercase', 'Hello, WORLD z@[`{', 'hello, world z@[`{'],
+  ['to_uppercase', 'Hello, world z@[`{', 'HELLO, WORLD Z@[`{'],
+  ['to_lowercase', 'ÀÉ', 'ÀÉ'],
+  ['to_uppercase', 'àé', 'àé'],
+  ['to_uppercase', '', ''],
+  ['trim', ' \t\r\n x y \n', 'x y'],
+  ['trim', '   ', ''],
+  ['trim', '', ''],
+  ['trim', '\vx\f', '\vx\f'],
+  ['trim_start', '  x  ', 'x  '],
+  ['trim_end', '  x  ', '  x'],
+  ['reverse', 'abc', 'cba'],
+  ['reverse', '', ''],
+]) {
+  assert.equal(text(S[`march_string_${fn}`](str(s))), latin1(want), `${fn} ${JSON.stringify(s)}`);
+}
+// A result is a copy: the argument is not changed, and not returned.
+const original = str('  MiXed  ');
+for (const fn of ['to_lowercase', 'to_uppercase', 'trim', 'reverse']) {
+  assert.notEqual(S[`march_string_${fn}`](original), original, fn);
+  assert.equal(text(original), '  MiXed  ', fn);
+}
+
+for (const [s, n, want] of [['ab', 3n, 'ababab'], ['ab', 1n, 'ab'], ['ab', 0n, ''], ['ab', -2n, ''], ['', 5n, '']]) {
+  assert.equal(text(S.march_string_repeat(str(s), n)), want, `repeat ${s} ${n}`);
+}
+assert.throws(() => S.march_string_repeat(str('abcdefgh'), 1n << 61n), WebAssembly.RuntimeError);
+
+for (const [fn, s, w, fill, want] of [
+  ['pad_left', '7', 3n, '0', '007'],
+  ['pad_left', '1234', 3n, '0', '1234'],
+  ['pad_left', 'x', 4n, '', '   x'],
+  ['pad_left', 'x', 3n, 'ab', 'aax'],
+  ['pad_left', 'x', -1n, '0', 'x'],
+  ['pad_right', '7', 3n, '.', '7..'],
+  ['pad_right', '', 2n, '-', '--'],
+  ['pad_right', 'abc', 3n, '-', 'abc'],
+]) {
+  assert.equal(text(S[`march_string_${fn}`](str(s), w, str(fill))), want, `${fn} ${s}`);
+}
+
+assert.equal(S.march_string_grapheme_count(str('añ€😀')), 4n);
+assert.equal(S.march_string_grapheme_count(str('')), 0n);
+
+for (const [fn, s, sub, want] of [
+  ['index_of', 'a:b:c', ':', 1],
+  ['index_of', 'a:b:c', 'c', 4],
+  ['index_of', 'abc', 'abc', 0],
+  ['index_of', 'abc', 'x', null],
+  ['index_of', 'ab', 'abc', null],
+  ['index_of', 'abc', '', 0],
+  ['index_of', '', '', 0],
+  ['last_index_of', 'a:b:c', ':', 3],
+  ['last_index_of', 'a:b:c', 'a', 0],
+  ['last_index_of', 'aaa', 'aa', 1],
+  ['last_index_of', 'abc', 'x', null],
+  ['last_index_of', 'ab', 'abc', null],
+  ['last_index_of', 'abc', '', 3],
+]) {
+  assert.equal(optInt(S[`march_string_${fn}`](str(s), str(sub))), want, `${fn} ${s} ${sub}`);
+}
+
+for (const [s, want] of [
+  ['0', 0], ['42', 42], ['-42', -42], ['+7', 7], ['  12', 12], ['\t\n3', 3], ['007', 7],
+  ['1073741823', 1073741823], ['-1073741824', -1073741824],
+  ['', null], ['-', null], ['+', null], ['12 ', null], ['1 2', null], ['12a', null],
+  ['a12', null], ['1.5', null], ['--1', null], ['0x10', null], ['1e3', null],
+  // Out of March's Int range on every target.
+  ['4611686018427387904', null], ['99999999999999999999999999', null],
+  // In range natively, but past the 31 bits a wasm32 Some(Int) word holds: None, not a wrong number.
+  ['1073741824', null], ['-1073741825', null], ['4611686018427387903', null],
+]) {
+  assert.equal(optInt(S.march_string_to_int(str(s))), want, `to_int ${JSON.stringify(s)}`);
+}
+
+// string_to_float: the JS runtime's function is the reference for which strings
+// are accepted and for the value (test/native/string_to_float_grammar.march pins
+// it to the native runtime); both must give the same bits.
+function toFloat(s) {
+  const cell = S.march_string_to_float(str(s));
+  const view = new DataView(S.memory.buffer);
+  if (view.getInt32(cell + 8, true) === 0) return null;
+  return S.march_unbox_float(view.getUint32(cell + 16, true));
+}
+(async () => {
+  const reference = (await import(process.argv[3])).march_string_to_float;
+  const cases = [
+    '0', '-0', '0.0', '.5', '5.', '1.5', '-2.25', '+3.75', ' \t1e3', '1E3', '1e+3', '1e-3',
+    '0.1', '0.2', '0.3', '3.141592653589793', '2.718281828459045', '123456789012345678',
+    '9007199254740992', '9007199254740993', '9007199254740994', '9007199254740995',
+    '1e22', '1e23', '8.5e22', '1e-22', '1e-23', '123456789e-30', '0.000001', '1e15', '1e16',
+    '1.7976931348623157e308', '1.7976931348623158e308', '1.7976931348623159e308', '1e309', '1e400',
+    '2.2250738585072014e-308', '2.2250738585072011e-308', '2.2250738585072009e-308',
+    '4.9406564584124654e-324', '5e-324', '3e-324', '2.4703282292062327e-324',
+    '2.4703282292062328e-324', '2.47032822920623272e-324', '1e-324', '1e-400', '0e999999999', '1e99999999999',
+    '0.' + '0'.repeat(400) + '1', '1' + '0'.repeat(400), '1' + '0'.repeat(300) + '.5',
+    '9'.repeat(900), '0.' + '9'.repeat(900), '1.' + '0'.repeat(850) + '1',
+    '9007199254740993.' + '0'.repeat(820) + '1', '4503599627370496.5', '4503599627370497.5',
+    '4503599627370496.5' + '0'.repeat(800) + '1',
+    'inf', 'INF', '-inf', 'Infinity', '-iNfInItY', 'nan', 'NaN', '-nan', 'nan(1)', 'nan(abc_9)', 'nan()',
+    '0x1p0', '0x1.8p1', '0X.8P-1', '0x10', '0xA.8', '-0x1p-1074', '0x1p-1075', '0x1.0000000000001p-1075',
+    '0x1.fffffffffffffp1023', '0x1.fffffffffffff8p1023', '0x1p1024', '0x1.00000000000008p0',
+    '0x1.00000000000018p0', '0x1.000000000000080000001p0', '0x0p0', '0x.0p5', '0x' + 'f'.repeat(900),
+    // Rejected.
+    '', ' ', '+', '-', '.', 'e5', '1e', '1e+', '1.5 ', '1.5x', '1,5', '1_000', '--1', '1.2.3', 'in', 'infin',
+    'infinityx', 'na', 'nan(', 'nan(1 )', 'nan)', '0x', '0x.', '0xp1', '0x1p', '0b1', '1f', 'true',
+  ];
+  // Random decimals, biased to the hard regions: 17 digits and more, exponents
+  // near both ends of the range.
+  let seed = 0x9e3779b9;
+  const rand = (n) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n; };
+  for (let i = 0; i < 4000; i++) {
+    let digits = '';
+    for (let n = 1 + rand(i % 3 === 0 ? 40 : 19); n > 0; n--) digits += String(rand(10));
+    const point = rand(digits.length + 1);
+    const body = rand(3) === 0 ? digits : digits.slice(0, point) + '.' + digits.slice(point);
+    const exp = i % 4 === 0 ? -290 - rand(60) : i % 4 === 1 ? 270 + rand(45) : rand(61) - 30;
+    cases.push((rand(2) ? '-' : '') + body + (rand(4) === 0 ? '' : 'e' + exp));
+  }
+  let accepted = 0;
+  for (const s of cases) {
+    const want = reference(s);
+    const got = toFloat(s);
+    const shown = s.length > 60 ? `${s.slice(0, 60)}… (${s.length} bytes)` : JSON.stringify(s);
+    if (want.$ === 'None') { assert.equal(got, null, `to_float rejects ${shown}`); continue; }
+    accepted++;
+    assert.notEqual(got, null, `to_float accepts ${shown}`);
+    if (Number.isNaN(want._0)) assert.ok(Number.isNaN(got), `to_float ${shown}`);
+    else assert.ok(Object.is(got, want._0), `to_float ${shown}: got ${got}, want ${want._0}`);
+  }
+  assert.ok(accepted > 4000);
+  console.log('wasm32 array ownership, host trigonometry, checked arithmetic, numeric support and string builtins passed');
+})().catch((err) => { console.error(err); process.exit(1); });
 JS
+
+# ── A compiled program: the same answer natively and on wasm32 ─────────────
+# The runtime cases above call the builtins directly. This checks that compiled
+# code reads what they return (lists, tuples, the option forms): the program
+# folds every result into one number through a C function, natively and in the
+# browser build.
+march=${MARCH_BIN:-$PWD/_build/default/bin/main.exe}
+if [ ! -x "$march" ]; then
+    echo "skipped: no compiler at $march, so the native-vs-wasm32 program was not run"
+    exit 0
+fi
+export MARCH_RUNTIME_DIR="$PWD/runtime" MARCH_STDLIB="$PWD/stdlib" HOME="$scratch/home"
+mkdir -p "$scratch/home" "$scratch/program"
+cd "$scratch/program"
+cat > strings.march <<'MARCH'
+mod WasmStrings do
+  needs Ffi
+  needs IO.Foreign
+
+  extern "bridge" : Cap(Ffi) do
+    fn record(x : Int) : Unit = "wasm_strings_record"
+  end
+
+  pfn num(s : String) : Int do
+    match string_to_int(string_trim(s)) do
+      Some(n) -> n
+      None -> 0 - 1000000
+    end
+  end
+
+  pfn fold(xs : List(String), acc : Int) : Int do
+    match xs do
+      Nil -> acc
+      Cons(x, rest) -> fold(rest, acc * 31 + num(x))
+    end
+  end
+
+  pfn at(o : Option(Int)) : Int do
+    match o do
+      Some(i) -> i
+      None -> 0 - 1
+    end
+  end
+
+  fn main() : Unit needs IO.Foreign do
+    record(fold(string_split(" 12 :34: -5", ":"), 7))
+    record(fold(string_split("1,x,,3", ","), 1))
+    record(List.length(string_split("añ€b", "")))
+    record(match string_split_first("width=1024", "=") do
+      Some((k, v)) -> string_byte_length(k) * 100000 + num(v)
+      None -> 0 - 1
+    end)
+    record(match string_split_first("no separator", "=") do
+      Some(_) -> 1
+      None -> 0
+    end)
+    record(match string_to_float(string_pad_right("2.5e", 5, "3")) do
+      Some(f) -> float_to_int(f *. 2.0)
+      None -> 0 - 1
+    end)
+    record(match string_to_float("2.5 ") do
+      Some(_) -> 1
+      None -> 0
+    end)
+    let shout = string_replace_all(string_to_uppercase("a-b-c"), "-", "::")
+    record(string_byte_length(shout) + at(string_index_of(shout, "B")) * 10 + at(string_last_index_of(shout, "::")) * 100)
+    record(if shout == "A::B::C" do 1 else 0 end)
+    record(if string_reverse(string_repeat(string_to_lowercase("Ab"), 2)) == "baba" do 1 else 0 end)
+    record(at(string_index_of(shout, "z")) + at(string_to_int("12a")))
+    record(if string_replace(string_pad_left(string_trim_start("  7 "), 4, "0"), " ", "!") == "007!" do 1 else 0 end)
+    record(if string_trim_end("x \n") == "x" do 1 else 0 end)
+  end
+end
+MARCH
+cat > bridge.c <<'C'
+#include <stdint.h>
+static uint64_t result = 17;
+static void mix(int64_t x) { result = result * 1000003u + (uint64_t)x; }
+#ifdef __wasm__
+void wasm_strings_record(int64_t x) { mix(x); }
+__attribute__((export_name("result")))
+int64_t browser_result(void) { return (int64_t)result; }
+#else
+#include <inttypes.h>
+#include <stdio.h>
+void wasm_strings_record(int64_t x) { mix(x); printf("%" PRId64 " -> %" PRId64 "\n", x, (int64_t)result); }
+#endif
+C
+"$march" --compile --ffi-c bridge.c strings.march -o strings_native > compile.log 2>&1 \
+    || { cat compile.log; exit 1; }
+"$march" --compile --target wasm32-unknown-unknown --opt 2 --ffi-c bridge.c strings.march \
+    -o strings.wasm > compile.log 2>&1 || { cat compile.log; exit 1; }
+native=$(./strings_native | tail -1 | sed 's/.* -> //')
+browser=$(node -e '
+const fs = require("node:fs");
+const { exports } = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("strings.wasm")));
+exports._start();
+console.log(String(exports.result()));')
+if [ -z "$native" ] || [ "$native" != "$browser" ]; then
+    echo "a string-parsing program gives $native natively and $browser on wasm32" >&2
+    ./strings_native >&2
+    exit 1
+fi
+echo "a compiled string-parsing program gives the same result natively and on wasm32"
