@@ -1134,6 +1134,10 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
 - **`@[deprecated("...")]` on an `actor` is now a parse error.** It was accepted and
   dropped, so no use of the actor ever warned. The attribute marks functions only (as the
   errors for a `type` and a `mod` already said); the hint says what to do instead.
+- **A literal URL outside a scoped dependency grant is reported at compile time through every
+  `@[net_dest]` entry point.** The check knew its entry points from a hand-kept list that
+  missed `HttpTransport.simple_get_scoped`, so such a call was refused only at run time. The
+  list is now read from the `@[net_dest(url)]` attribute (`dep_grant_scope`).
 
 ## [0.9.0] - 2026-12-06
 

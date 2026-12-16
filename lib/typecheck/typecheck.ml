@@ -12113,7 +12113,7 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
                 if not (Hashtbl.mem scanned k) && not (Hashtbl.mem env.stdlib_fns k) then begin
                   Hashtbl.replace scanned k ();
                   let path = if k = r then [] else path @ [ k ] in
-                  Scoped_literal_check.check ~entries
+                  Scoped_literal_check.check ~url_arg:(Scoped_literal_check.url_arg env) ~entries
                     ~report:(fun (f : Scoped_literal_check.finding) ->
                         if not (Hashtbl.mem reported (f.fn, f.target)) then begin
                           Hashtbl.replace reported (f.fn, f.target) ();

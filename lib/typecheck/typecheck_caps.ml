@@ -2039,6 +2039,16 @@ let check_module_needs (env : env) (mod_name : Ast.name)
           record_body_caps qname dfn_sp own_caps;
           record_fn_refs qname own_refs
         end;
+        (* `@[net_dest(p)]`: remember which argument is the URL, for the
+           literal-target checks ([Scoped_literal_check.url_arg]). *)
+        (match March_caps.Net_dest.net_dest_attr def.fn_attrs, def.fn_clauses with
+         | Some p, c :: _ ->
+           List.iteri (fun i n -> if n = p then Hashtbl.replace env.net_dest_params qname i)
+             (List.map (function
+                  | Ast.FPNamed prm | Ast.FPDefault (prm, _) -> prm.Ast.param_name.txt
+                  | Ast.FPPat (Ast.PatVar n) -> n.txt
+                  | Ast.FPPat _ -> "") c.Ast.fc_params)
+         | _ -> ());
         record_restricts ~owner:qname own_refs;
         (match arity_mangled_base def.fn_name.txt with
          | None -> ()
