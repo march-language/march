@@ -16033,7 +16033,7 @@ let test_compiled_string_codepoint_builtin_parity () =
          \    println(string_from_codepoint(55296))\n\
          \  end\n\
           end\n"
-    ~expected:"[97, 233, 8364, 119070]\n[]\nSome(A)\nSome(𝄞)\nNone\nNone"
+    ~expected:"[97, 233, 8364, 119070]\n[]\nSome(\"A\")\nSome(\"𝄞\")\nNone\nNone"
     ()
 
 (** unix_time_ms: same defect, but a wall clock has no reproducible output, so
