@@ -103,11 +103,13 @@ let test_query_prefix_unproven () =
   rejects "prefix ending at ?" ~code:"cap_host_unproven"
     (program (fn_go (simple_get {|"https://example.com?" ++ p|})))
 
-(* An operation on a socket the module was handed: the handle's host is not
-   visible here. (Since ocap phase 2 the raw tcp_* / tls_* builtins are
-   stdlib-only, so the fixtures go through Socket / Tls.) *)
-let test_handle_unproven () =
-  rejects "socket operation" ~code:"cap_host_unproven"
+(* An operation on a socket the module was handed is not a connection: the
+   handle is opaque and the raw tcp_* / tls_* builtins are stdlib-only (ocap
+   phase 2), so it came from a checked open made under the opener's
+   authority.  These two were `cap_host_unproven` false positives
+   (specs/progress/2026-12-16-host-scope-handed-socket.md). *)
+let test_handle_ok () =
+  accepts "socket operation"
     (program
        (fn_go {|p|} ^ {|
     fn send(s : Socket, p : String) : String do
@@ -117,8 +119,8 @@ let test_handle_unproven () =
       end
     end|}))
 
-let test_tls_connect_unproven () =
-  rejects "Tls.connect with an SNI name" ~code:"cap_host_unproven"
+let test_tls_connect_ok () =
+  accepts "Tls.connect on a handed socket"
     (program
        (fn_go {|p|} ^ {|
     fn dial(s : Socket, ctx : Tls.TlsCtx) : String do
@@ -127,6 +129,21 @@ let test_tls_connect_unproven () =
         Err(_) -> "err"
       end
     end|}))
+
+(* Opening the connection is still judged: a scoped module that dials
+   another host itself, then writes, is refused for the dial. *)
+let test_handle_own_dial_rejected () =
+  rejects "dial another host, then write" ~code:"cap_host_unproven" ~mentions:[ "`Socket.connect`" ]
+    (program
+       (fn_go
+          {|match Socket.connect("other.test", 80) do
+        Ok(Ok(s)) ->
+          match Socket.write(s, p) do
+            Ok(_) -> "ok"
+            Err(_) -> "err"
+          end
+        _ -> "err"
+      end|}))
 
 let c_module body =
   Printf.sprintf "\n  mod C do\n    needs IO.NetConnect\n%s\n  end\n" body
@@ -709,8 +726,9 @@ let tests =
     Alcotest.test_case "parameter unproven" `Slow test_param_unproven;
     Alcotest.test_case "prefix needs a slash" `Slow test_prefix_needs_slash;
     Alcotest.test_case "query prefix unproven" `Slow test_query_prefix_unproven;
-    Alcotest.test_case "handle unproven" `Slow test_handle_unproven;
-    Alcotest.test_case "tls_connect unproven" `Slow test_tls_connect_unproven;
+    Alcotest.test_case "handed socket ok" `Slow test_handle_ok;
+    Alcotest.test_case "own dial still judged" `Slow test_handle_own_dial_rejected;
+    Alcotest.test_case "tls_connect on a handed socket ok" `Slow test_tls_connect_ok;
     Alcotest.test_case "through unannotated unproven" `Slow test_through_unannotated_unproven;
     Alcotest.test_case "through annotated" `Slow test_through_annotated;
     Alcotest.test_case "lying annotation rejected" `Slow test_lying_annotation_rejected;
