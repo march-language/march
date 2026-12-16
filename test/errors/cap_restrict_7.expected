@@ -1,0 +1,12 @@
+exit: 1
+-- CAPABILITY --------------- errors/cap_restrict_7.march
+
+`slurp` needs `IO.FileRead`, which the restrict at cap_restrict_7.march:12 does not allow. [cap_restrict]
+help: add `IO.FileRead` to the restrict, or use `slurp` as a value outside the block.
+
+14 |       slurp
+           ^^^^^
+
+    run `march --explain cap_restrict`
+
+

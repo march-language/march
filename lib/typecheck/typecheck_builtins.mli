@@ -126,6 +126,10 @@ val same_package_namespace : string -> string -> bool
 
 val locally_declared_names_of : Ast.decl list -> (string, unit) Hashtbl.t
 val builtin_interface_bindings : (string * scheme) list
+
+(** [March_ast.Ast.unshadowable_builtins] with each alias's scheme (the
+    builtin's own): the `$`-prefixed spellings generated code calls. *)
+val unshadowable_builtin_bindings : (string * scheme) list
 val builtin_bindings : (string * scheme) list
 
 (** Variadic builtins: [(name, arg_ty, ret_ty, min_arity)].  Consulted by

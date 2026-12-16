@@ -480,8 +480,17 @@ let check_registry_drift () =
 (* Test cases                                                          *)
 (* ------------------------------------------------------------------ *)
 
+(* Under MARCH_CI_SKIP_OS_INDEPENDENT=1 (CI's macOS job) only these files run:
+   sockets, TLS, DNS, HTTP, child processes, the environment, the filesystem
+   and OpenSSL-backed crypto.  The rest is March library code run by the
+   interpreter.  See [Test_helpers.keep_os_sensitive]. *)
+let os_sensitive =
+  [ "registry"; "http_transport"; "http_client"; "http_server"; "websocket"; "tls";
+    "channel_socket"; "socket"; "dns"; "cluster_node"; "process"; "env"; "file_handle";
+    "file_dir"; "random"; "crypto_builtins"; "pqc" ]
+
 let () =
-  Alcotest.run "stdlib_march" [
+  Alcotest.run "stdlib_march" @@ Test_helpers.keep_os_sensitive ~groups:os_sensitive [
     ("registry", [
       Alcotest.test_case
         "every test/stdlib/test_*.march file is registered or documented as deferred"

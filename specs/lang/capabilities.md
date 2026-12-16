@@ -780,9 +780,11 @@ fails the build. The check is fail-closed:
 - A literal URL, or a literal prefix that ends its host with `/`
   (`"https://api.stripe.com/" ++ path`), is checked against the scope. Without the `/`
   the rest could extend the host (`".evil.test/"`), so it is refused.
-- A URL from a parameter, a computed string, an operation on a socket the module was
-  handed (`Socket.write(s, ...)`, `Tls.connect`), or a call the compiler cannot follow is
+- A URL from a parameter, a computed string, or a call the compiler cannot follow is
   refused (`cap_host_unproven`).
+- An operation on a connection the module was handed (`Socket.write(s, ...)`,
+  `Tls.connect(s, ...)`) is not a new connection and is allowed: the handle can only come
+  from a checked open, made under the authority of the code that opened it.
 - The method comes from the call: `HttpClient.get`, `HttpTransport.simple_get` are GET,
   `HttpClient.post` POST, `put_request` PUT, `delete` DELETE. A plain `Socket.connect`
   shows no method, so it is allowed only to a host declared without `methods(...)`.

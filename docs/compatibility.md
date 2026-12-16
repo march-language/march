@@ -154,7 +154,7 @@ end
    (2.0). A deprecated part of the **experimental** tier may be removed in any later minor
    release, but not in the same release that deprecates it.
 
-**Not built yet:** the attribute marks functions only. A type or a module cannot carry it
+**Not built yet:** the attribute marks functions only. A type, a module or an actor cannot carry it
 (the parser rejects it there), so deprecating one is announced in the CHANGELOG and the
 upgrading guide for that release, and by deprecating its functions. `forge fix` does not
 rewrite a deprecated call to its replacement, and the generated API reference does not show

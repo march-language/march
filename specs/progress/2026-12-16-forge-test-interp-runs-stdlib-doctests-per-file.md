@@ -36,3 +36,23 @@ depot's CI moved to the compiled suite (depot#7) to stay green on v0.7.0.
 No: interpreter-mode `forge test` runs only the project's own tests and doctests. Filter
 `collect_docs` in `lib/eval/eval.ml` (`run_doctests`) by whether the declaration's file belongs
 to the project.
+
+## Fixed (2026-12-16)
+
+`Eval.run_doctests` takes a `keep_file` predicate and `collect_docs` drops a documented
+function whose source file it rejects. `march test` (`bin/main.ml`) passes "not a stdlib file"
+(`Typecheck_builtins.file_is_stdlib`) for a project's test file, so the run has the file's own
+tests and the doctests of the project's code: the test file, and the modules loaded from the
+source directory and `MARCH_LIB_PATH` (the project's `lib/`, and its dependencies, which the
+loader cannot tell apart from it). A file with one test and one doctest of its own
+`identity(a, b, c)` ran 2486 tests with 2 failures before; it runs 2 now.
+
+The stdlib's doctests still run from the stdlib's own files: when the test file is under
+`test/stdlib/` beside the stdlib (`file_is_stdlib_test`) or is a stdlib file, every doctest is
+kept. CI's REPL-based check (`scripts/check-stdlib-doctests.py`) does not go through this path
+and is unchanged.
+
+Tests (`test/test_eval.ml`, group `march_test_cli`): "project test file skips stdlib doctests"
+(fails without the fix with "arity mismatch: expected 3 args, got 1"), "stdlib test file keeps
+stdlib doctests", and "fresh runtime per test file", which now carries its `Vault.incr`
+doctests in the two test files instead of borrowing the stdlib's.
