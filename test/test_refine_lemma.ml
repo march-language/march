@@ -1786,6 +1786,31 @@ let scalar_fields =
         if not (row "violated" "14" "precondition") then Alcotest.failf "expected line 14 violated:\n%s" out;
         if row "proved" "15" "precondition" || row "violated" "15" "precondition" then
           Alcotest.failf "line 15 is neither provable nor a violation:\n%s" out);
+    gated "underscore_binder: no query declares a constant named `_`" (fun () ->
+        (* todo 2026-11-09-refine-probe-declares-underscore-constant: the
+           validity/violation pair of queries over `{T | P(_)}` declared the
+           binder verbatim, `(declare-const _ M_List)`, which z3 rejects; it
+           then answered `sat` for the rest, whatever the predicate.  It no
+           longer reproduces (the binder reflects as `$self`); this pins it.  A tautology and a falsehood make the
+           verdicts visible: with every query `sat` neither would be decided. *)
+        let dir = Filename.temp_dir "underscore_binder" "" in
+        Fun.protect ~finally:(fun () -> ignore (Sys.command ("rm -rf " ^ Filename.quote dir))) (fun () ->
+            Out_channel.with_open_bin (Filename.concat dir "m.march") (fun oc ->
+                output_string oc
+                  "mod T do\n  fn mk(x : Int) : {List(Int) | elts(_) != empty} do Cons(x, Nil) end\n  fn taut(xs : {List(Int) | elts(_) == elts(_)}) : Int do 0 end\n  fn never(xs : {List(Int) | elts(_) != elts(_)}) : Int do 0 end\n  fn need(xs : {List(Int) | elts(_) != empty}) : Int do 0 end\n  fn a() : Int do need(mk(1)) end\n  fn b() : Int do taut(Nil) end\n  fn c() : Int do never(Nil) end\n  fn d(s : Set(Int)) : Int do need(Set.to_list(Set.insert(s, 1))) end\nend\n");
+            let lg = Filename.concat dir "z3.log" in
+            let out = U.run_in ~env:("MARCH_REFINE_Z3_LOG=" ^ Filename.quote lg) ~dir "--check --refine-report-sites=all" "m.march" in
+            let row v line =
+              List.exists
+                (fun l -> String.starts_with ~prefix:(v ^ "\tuser\tm.march:" ^ line ^ ":") l && contains l "\tprecondition\t")
+                (lines out)
+            in
+            if not (row "proved" "6" && row "proved" "7" && row "violated" "8") then
+              Alcotest.failf "expected lines 6 and 7 proved and line 8 violated:\n%s" out;
+            let log = In_channel.with_open_bin lg In_channel.input_all in
+            if contains log "(declare-const _ " then Alcotest.fail "a query declares a constant named `_`";
+            if not (contains log "verdict: ") then Alcotest.fail "the z3 log holds no query";
+            if contains log "verdict: rejected" then Alcotest.fail "z3 rejected a query"));
     gated "scalar_fields_order: no query declares a String-field datatype before `$Str`" (fun () ->
         (* A datatype with a String field names `$Str`; a query that declares
            it before `(declare-sort $Str 0)` is rejected by z3 (16 such
