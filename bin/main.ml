@@ -3550,11 +3550,22 @@ let run_test_cmd args =
           { test_tc_env with errors = March_errors.Errors.create () } expr);
       March_desugar.Lemma_erase.erase_expr lemma_env expr
     in
+    (* Whose doctests run.  A project's test file runs the doctests of the
+       project's own code (the file itself, its lib/, its dependencies), not
+       the stdlib's ~2,400: those ran once per test file, in the file's
+       scope.  The stdlib's doctests still run from the stdlib's own files:
+       a test file under test/stdlib/ beside the stdlib, or a stdlib file. *)
+    let keep_file =
+      let module B = March_typecheck.Typecheck_builtins in
+      if B.file_is_stdlib filename || B.file_is_stdlib_test filename
+      then fun _ -> true
+      else fun f -> not (B.file_is_stdlib f)
+    in
     let (dt_total, dt_failed, dt_failures) =
       if !verbose then
-        March_eval.Eval.run_doctests ~verbose:true ~filter:!filter ~parse_expr desugared
+        March_eval.Eval.run_doctests ~verbose:true ~filter:!filter ~keep_file ~parse_expr desugared
       else
-        March_eval.Eval.run_doctests ~quiet:true ~filter:!filter ~parse_expr desugared
+        March_eval.Eval.run_doctests ~quiet:true ~filter:!filter ~keep_file ~parse_expr desugared
     in
     total_tests  := !total_tests + dt_total;
     total_failed := !total_failed + dt_failed;
@@ -8607,32 +8618,50 @@ let () =
        would never run on its entry.  Under grants, check the entry exactly
        as `march --check` does, in a child, and refuse to load it when a
        grant diagnostic comes back.  No grants: nothing runs. *)
+    let grant_check (f : string) : (unit, string * string) result =
+      if March_caps.Dep_grants.active () = [] && March_caps.Dep_grants.edges () = []
+      then Ok ()
+      else begin
+        let cmd =
+          Printf.sprintf "%s%s --check %s 2>&1"
+            (Filename.quote Sys.executable_name)
+            (match dep_grants_flag with
+             | Some g -> " --dep-grants " ^ Filename.quote g
+             | None -> "")
+            (Filename.quote f)
+        in
+        let ic = Unix.open_process_in cmd in
+        let out = In_channel.input_all ic in
+        let status = Unix.close_process_in ic in
+        (* Fail closed: a child that crashed, was killed, or failed with no
+           diagnostic never finished the grant checks.  An entry with
+           ordinary errors (exit 1 with rendered diagnostics) still loads:
+           the REPL reports those itself, as it does without grants. *)
+        match March_caps.Dep_grants.preload_check_verdict status out with
+        | March_caps.Dep_grants.Load -> Ok ()
+        | March_caps.Dep_grants.Refuse why -> Error (out, why)
+      end
+    in
+    let refusal f (out, why) =
+      Printf.sprintf "march repl: not loading %s: %s%s" f why
+        (if out = "" then "" else " (see above)")
+    in
     (match preload_file with
-     | Some f when March_caps.Dep_grants.active () <> []
-                   || March_caps.Dep_grants.edges () <> [] ->
-       let cmd =
-         Printf.sprintf "%s%s --check %s 2>&1"
-           (Filename.quote Sys.executable_name)
-           (match dep_grants_flag with
-            | Some g -> " --dep-grants " ^ Filename.quote g
-            | None -> "")
-           (Filename.quote f)
-       in
-       let ic = Unix.open_process_in cmd in
-       let out = In_channel.input_all ic in
-       let status = Unix.close_process_in ic in
-       (* Fail closed: a child that crashed, was killed, or failed with no
-          diagnostic never finished the grant checks.  An entry with
-          ordinary errors (exit 1 with rendered diagnostics) still loads:
-          the REPL reports those itself, as it does without grants. *)
-       (match March_caps.Dep_grants.preload_check_verdict status out with
-        | March_caps.Dep_grants.Load -> ()
-        | March_caps.Dep_grants.Refuse why ->
+     | Some f ->
+       (match grant_check f with
+        | Ok () -> ()
+        | Error ((out, _) as r) ->
           prerr_string out;
-          Printf.eprintf "march repl: not loading %s: %s%s\n%!" f why
-            (if out = "" then "" else " (see above)");
+          prerr_endline (refusal f r);
           exit 1)
-     | _ -> ());
+     | None -> ());
+    (* A file loaded later with `:load` (or `:reload`) gets the same check,
+       in both REPL modes; a refused file is not loaded and the session
+       goes on. *)
+    March_repl.Repl.load_check := (fun f ->
+        match grant_check f with
+        | Ok () -> Ok ()
+        | Error ((out, _) as r) -> Error (out ^ refusal f r));
     setup_interpreter_ffi ();
     let runtime_so = ensure_runtime_so () in
     let jit_ctx = March_jit.Repl_jit.create ~runtime_so
@@ -8657,10 +8686,42 @@ let () =
       peel_dep_grants (Array.to_list (Array.sub argv 2 (Array.length argv - 2))) in
     install_dep_grants ?flag:dep_grants_flag ();
 
-    (* Build a runnable for a source path: parse → desugar → prepend stdlib →
-       run_module (the same shape as the interpreter run path). The session
-       installs the debug context; this thunk must not install its own. *)
-    let make_program path () =
+    (* A launch configuration's `env` reaches the server as the `launch`
+       request's arguments, not as this process's environment.  The program
+       runs in this process, so the two variables that decide what is loaded
+       and under which grants are applied here, per launch: MARCH_LIB_PATH
+       (the dependencies' modules) and MARCH_DEP_GRANTS (reinstalled with
+       [Dep_grants.set_active]; `--dep-grants FILE` on the server's command
+       line still wins).  A bad grants file fails the launch (the message
+       reaches the editor as stderr output), it does not end the server. *)
+    let apply_launch_env env =
+      List.iter (fun (k, v) ->
+          if k = "MARCH_LIB_PATH" || k = March_caps.Dep_grants.env_var then Unix.putenv k v)
+        env;
+      if List.exists (fun (k, _) -> k = "MARCH_LIB_PATH" || k = March_caps.Dep_grants.env_var) env
+      then begin
+        let module G = March_caps.Dep_grants in
+        match G.load_file ?flag:dep_grants_flag () with
+        | Ok (gs, edges) -> G.set_active ~edges gs
+        | Error (msg, line) ->
+          let file =
+            match dep_grants_flag with
+            | Some f -> f
+            | None -> Option.value (Sys.getenv_opt G.env_var) ~default:""
+          in
+          failwith
+            (Printf.sprintf "march: invalid dependency grants file %s%s: %s" file
+               (match line with Some n -> ":" ^ string_of_int n | None -> "")
+               msg)
+      end
+    in
+
+    (* Build a runnable for a source path: parse → desugar → load the modules
+       on the library path → prepend stdlib → run_module (the same shape as
+       the interpreter run path). The session installs the debug context;
+       this thunk must not install its own. *)
+    let make_program ~env path () =
+      apply_launch_env env;
       let src =
         let ic = open_in path in
         let n = in_channel_length ic in
@@ -8673,6 +8734,24 @@ let () =
       let module_ast =
         March_parser.Parse.module_of_lexbuf lexbuf in
       let desugared = March_desugar.Desugar.desugar_module module_ast in
+      (* The modules beside the program and on MARCH_LIB_PATH, as a run
+         loads them: a dependency's code is on the debugged program's path. *)
+      let desugared =
+        let (resolve_errors, extra_decls, _user_files) =
+          resolve_imports ~source_file:path desugared in
+        (match resolve_errors with
+         | [] -> ()
+         | e :: _ ->
+           failwith
+             (March_errors.Errors.headline_with_code
+                (March_resolver.Resolver.diagnostic_of_error e)));
+        if extra_decls = [] then desugared
+        else
+          { desugared with
+            March_ast.Ast.mod_decls =
+              March_desugar.Desugar.link_program
+                (extra_decls @ desugared.March_ast.Ast.mod_decls) }
+      in
       let stdlib_decls = load_stdlib () in
       (* No typecheck here, so erase straight after desugaring (§4.5). *)
       let desugared =

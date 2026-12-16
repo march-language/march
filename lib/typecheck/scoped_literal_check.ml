@@ -33,13 +33,12 @@ type finding = {
 }
 
 (* The network entry points that take a destination URL, and the argument it
-   sits at: the stdlib functions marked `@[net_dest(url)]`
-   (stdlib/http_client.march, stdlib/http_transport.march). *)
-let url_entry_points : (string * int) list = [
-  ("HttpClient.get", 1); ("HttpClient.post", 1); ("HttpClient.put_request", 1);
-  ("HttpClient.delete", 1); ("HttpClient.with_connection", 1);
-  ("HttpClient.stream_get", 1); ("HttpTransport.simple_get", 0);
-]
+   sits at: the functions marked `@[net_dest(url)]`
+   (stdlib/http_client.march, stdlib/http_transport.march, and a program's
+   own).  Read from the attribute ([env.net_dest_params]), so a newly marked
+   entry point is covered without a line here. *)
+let url_arg (env : Typecheck_env.env) (name : string) : int option =
+  Hashtbl.find_opt env.Typecheck_env.net_dest_params name
 
 let callee_name (f : Ast.expr) : string option =
   match f with
@@ -50,13 +49,13 @@ let callee_name (f : Ast.expr) : string option =
 
 (* (entry point, literal, whether it is only a prefix, its span), in source
    order. *)
-let literal_urls (e : Ast.expr) : (string * string * bool * Ast.span) list =
+let literal_urls ~(url_arg : string -> int option) (e : Ast.expr) : (string * string * bool * Ast.span) list =
   let acc = ref [] in
   let rec go (e : Ast.expr) =
     (match e with
      | Ast.EApp (f, args, _) -> (
        match Option.bind (callee_name f) (fun n ->
-           Option.map (fun i -> (n, i)) (List.assoc_opt n url_entry_points)) with
+           Option.map (fun i -> (n, i)) (url_arg n)) with
        | Some (n, i) -> (
          match List.nth_opt args i with
          | Some (Ast.ELit (Ast.LitString s, sp)) -> acc := (n, s, false, sp) :: !acc
@@ -125,7 +124,7 @@ let host_violation (entries : (string * string option) list) (entry : string)
 (** Every definite violation in [fns] (each a key and its bodies), against
     [entries] ((capability, scope) pairs), in the order the functions are
     given and, within one, in source order. *)
-let find ~(entries : (string * string option) list)
+let find ~(url_arg : string -> int option) ~(entries : (string * string option) list)
     (fns : (string * Ast.expr list) list) : finding list =
   List.concat_map (fun (fn, bodies) ->
       List.concat_map (fun body ->
@@ -134,7 +133,7 @@ let find ~(entries : (string * string option) list)
                 if host_violation entries entry url ~prefix then
                   Some { fn; cap = "IO.NetConnect"; target = url; what = Host; span }
                 else None)
-              (literal_urls body)
+              (literal_urls ~url_arg body)
           in
           let paths =
             List.filter_map (fun (builtin, path, span) ->
@@ -174,6 +173,6 @@ let describe (f : finding) : string =
 
 (** Run [find] and hand each finding to [report], which words and files it
     under the caller's code. *)
-let check ~(entries : (string * string option) list) ~(report : finding -> unit)
-    (fns : (string * Ast.expr list) list) : unit =
-  List.iter report (find ~entries fns)
+let check ~(url_arg : string -> int option) ~(entries : (string * string option) list)
+    ~(report : finding -> unit) (fns : (string * Ast.expr list) list) : unit =
+  List.iter report (find ~url_arg ~entries fns)

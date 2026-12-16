@@ -30,6 +30,14 @@ module Typecheck = March_typecheck.Typecheck
     generic record named by a [TCon] (`Cell(String)`). *)
 let record_type_params : (string, string list) Hashtbl.t = Hashtbl.create 16
 
+(** Every declared type's parameters, in order (variants as well as
+    records), keyed by the TIR type name.  [Tir.TDVariant] / [TDRecord] do
+    not record them, and the JS target's structural printer
+    ([Js_emit.show_fn]) needs the order to substitute a type's arguments
+    into its fields when there are two or more: a JS number cannot say
+    whether it was an Int or a Float, so `Pair(1, 2.0)` printed `Pair(1, 2)`. *)
+let type_params : (string, string list) Hashtbl.t = Hashtbl.create 64
+
 (** Default type used when no annotation is available. A placeholder
     that will be resolved during monomorphization. *)
 let unknown_ty = Tir.TVar "_"

@@ -6822,4 +6822,4 @@ let base_env : env =
   base_env
   @ List.filter_map (fun (q, bare) ->
         Option.map (fun v -> (q, v)) (List.assoc_opt bare base_env))
-      qualified_iface_methods
+      (qualified_iface_methods @ March_ast.Ast.unshadowable_builtins)

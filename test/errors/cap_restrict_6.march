@@ -1,0 +1,25 @@
+mod Main do
+  needs IO.Console
+  needs IO.FileRead
+
+  fn go() do
+    File.read("/etc/hosts")
+  end
+
+  -- The block calls a local `fn go` first and the top-level `go` after it.
+  -- The caret belongs on the second call: the first is not the culprit.
+  fn main() do
+    restrict IO.Console do
+      let a =
+        if true do
+          fn go() do 1 end
+          go()
+        else
+          0
+        end
+      println(int_to_string(a))
+      let _ = go()
+      println("done")
+    end
+  end
+end

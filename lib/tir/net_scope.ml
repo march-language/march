@@ -384,6 +384,23 @@ let check ~(scopes : (string * H.decl list) list) ~(transparent : string -> bool
         List.exists (fun s -> (not (is_defined s.callee)) && outbound_builtin s.callee) i.sites
         || List.exists (fun n -> (not (is_defined n)) && outbound_builtin n) i.fn_values)
   in
+  (* Reaches an operation that OPENS or addresses a connection, as opposed to
+     one that only acts on an already-open handle.  A stdlib function outside
+     this set touches the network only through a `Socket` / `Tls.TlsConn` /
+     ... it is handed.  Those types are opaque and the raw descriptor builtins
+     are stdlib-only (ocap phase 2b Task 10), so the handle came from a
+     checked open, made under the authority of whoever opened it: using it
+     connects nowhere new, and the caller needs no destination evidence. *)
+  let connecting_builtin n =
+    match D.builtin_dest n with
+    | Some (D.Url _ | D.Host _ | D.Unknown) -> true
+    | Some (D.Handle | D.Inbound | D.Neutral) | None -> false
+  in
+  let reaches_connect =
+    fixpoint infos ~is_defined ~seed:(fun i ->
+        List.exists (fun s -> (not (is_defined s.callee)) && connecting_builtin s.callee) i.sites
+        || List.exists (fun n -> (not (is_defined n)) && connecting_builtin n) i.fn_values)
+  in
   let reaches_redirect =
     fixpoint infos ~is_defined ~seed:(fun i ->
         List.exists (fun s -> D.redirect_capable s.callee) i.sites)
@@ -437,6 +454,9 @@ let check ~(scopes : (string * H.decl list) list) ~(transparent : string -> bool
         | Some k ->
           if forwards k then None
           else Some (url_evidence ~meths:(entry_meths c) ~callee:c (nth_value s.args k))
+        | None when not (Hashtbl.mem reaches_connect c) ->
+          (* Only acts on a handle it is given: see [reaches_connect]. *)
+          None
         | None ->
           Some
             (Opaque
