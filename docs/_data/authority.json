@@ -25,14 +25,14 @@
     "probe": "mod Probe do\n  needs IO.FileWrite\n  needs IO.Clock\n  needs IO.Spawn\n"
   },
   "generated": {
-    "commit": "77411bbe",
-    "date": "2026-12-15",
+    "commit": "f1c563060",
+    "date": "2026-12-16",
     "inputs_sha256": "a58bdd0416fecd1f0f3c9f261e340effca63e0667f9bc844fdc8560941f46089"
   },
   "modules": {
     "classes": {
-      "inside": 19,
-      "none": 115,
+      "inside": 20,
+      "none": 114,
       "outside": 27
     },
     "list": [
@@ -428,12 +428,6 @@
       },
       {
         "cls": "none",
-        "name": "NetKernel",
-        "needs": [],
-        "own": false
-      },
-      {
-        "cls": "none",
         "name": "NodeCall",
         "needs": [],
         "own": false
@@ -788,6 +782,14 @@
         "name": "MlKem",
         "needs": [
           "IO.Random"
+        ],
+        "own": false
+      },
+      {
+        "cls": "inside",
+        "name": "NetKernel",
+        "needs": [
+          "IO.Clock"
         ],
         "own": false
       },
