@@ -1137,6 +1137,11 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   release succeeded on that node. It now drops it once the node reports no failure while
   holding a newer release.
 
+- **`forge notebook FILE` renders a notebook again.** The command read the file name as an
+  unknown subcommand, the renderer no longer typechecked, and a cell that printed was a
+  capability error. All fixed; `examples/intro_notebook.mnb` renders with every cell
+  evaluated, and a test runs it.
+
 ## [0.9.0] - 2026-12-06
 
 ### Added

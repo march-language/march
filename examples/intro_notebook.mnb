@@ -29,7 +29,7 @@ println(to_string(doubled))
 ```
 
 ```march
-let total = List.fold_left(0, nums, fn (acc, n) -> acc + n)
+let total = List.fold_left(nums, 0, fn (acc, n) -> acc + n)
 println(to_string(total))
 ```
 
@@ -49,7 +49,7 @@ end
 
 fn sum_of_squares(lst) do
   let mapped = List.map(lst, fn n -> square(n))
-  List.fold_left(0, mapped, fn (acc, n) -> acc + n)
+  List.fold_left(mapped, 0, fn (acc, n) -> acc + n)
 end
 ```
 

@@ -69,6 +69,26 @@
     (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
      (run %{exe:test_entry_rule.exe}))))))
 
+; test_notebook_render.ml: `forge notebook FILE` renders examples/intro_notebook.mnb
+; with every cell evaluated. It runs the real forge, which runs the real march
+; twice (the renderer, then the generated cell program; both interpreted, so no
+; runtime tree), so it takes the hermetic shape above.
+(executable
+ (name test_notebook_render)
+ (modules test_notebook_render)
+ (libraries alcotest unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))   ; see "CI sharding" in test/dune
+ (deps (source_tree %{workspace_root}/stdlib) %{workspace_root}/examples/intro_notebook.mnb)
+ (action
+  (setenv MARCH_TEST_BIN %{bin:march}
+   (setenv FORGE_TEST_BIN %{bin:forge}
+    (setenv MARCH_TEST_STDLIB_DIR %{workspace_root}/stdlib
+     (setenv MARCH_TEST_NOTEBOOK %{workspace_root}/examples/intro_notebook.mnb
+      (run %{exe:test_notebook_render.exe})))))))
+
 ; test_procs.ml: Procs (process supervision). Its main case runs three copies
 ; of a natively compiled March program, so it takes the same hermetic shape as
 ; test_entry_rule above.
