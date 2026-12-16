@@ -244,6 +244,12 @@ let parse_test_file filename =
 let stdlib_types = lazy (
   let decls = Lazy.force all_stdlib_decls in
   March_typecheck.Typecheck_builtins.note_stdlib_decls decls;
+  (* Register the stdlib root as the driver does ([Toolchain]), so the type
+     checker knows the test/stdlib/ files beside it may name internals. *)
+  March_typecheck.Typecheck_builtins.stdlib_realpath :=
+    (fun f -> try Some (Unix.realpath f) with _ -> None);
+  March_typecheck.Typecheck_builtins.note_stdlib_root
+    (Filename.dirname (find_stdlib_file "prelude.march"));
   let open March_ast.Ast in
   let m = { mod_name = { txt = "Stdlib"; span = dummy_span }; mod_decls = decls } in
   let (_, _, env) = March_typecheck.Typecheck.check_module_core m in
@@ -263,14 +269,12 @@ let run_stdlib_test test_filename _mod_name () =
   let (errs, _, _) =
     March_typecheck.Typecheck.check_module_core ~seed_env:(Lazy.force stdlib_types) m in
   let module E = March_errors.Errors in
-  (* Allowed for now: stdlib test files may call `@[stdlib_internal]`
-     functions (NodeQueue.start, PeerRegistry.make, ...) to test them
-     directly.  `march --check` still reports these; the decision on how a
-     stdlib test says it may is open in
-     specs/todos/2026-12-14-stdlib-tests-call-internals.md. *)
-  let allowed (d : E.diagnostic) = d.code = E.Code.stdlib_internal in
+  (* Stdlib test files may call `@[stdlib_internal]` functions
+     (NodeQueue.start, PeerRegistry.make, ...): the type checker allows it
+     for files under test/stdlib/ next to the stdlib
+     ([Typecheck_builtins.file_is_stdlib_test]), so no code is exempted here. *)
   let in_file (d : E.diagnostic) =
-    d.severity = E.Error && d.span.March_ast.Ast.file = path && not (allowed d) in
+    d.severity = E.Error && d.span.March_ast.Ast.file = path in
   (match List.filter in_file (E.sorted errs) with
    | [] -> ()
    | ds ->

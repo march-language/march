@@ -1094,6 +1094,12 @@ static int patch_sig_hash(void *handle, const char *name, char out[65]) {
         const char *eol = strchr(p, '\n');
         size_t len = eol ? (size_t)(eol - p) : strlen(p);
         if (len == nl + 1 + 64 && strncmp(p, name, nl) == 0 && p[nl] == ' ') {
+            /* 64 lowercase hex digits, as forge's so_declared_slots (is_hex64)
+             * requires: a line that is not is no declaration. */
+            for (size_t k = nl + 1; k < len; k++) {
+                char c = p[k];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+            }
             memcpy(out, p + nl + 1, 64);
             out[64] = '\0';
             return 1;

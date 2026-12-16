@@ -55,8 +55,19 @@ const char __march_hcr_sigs[] =
     "test_fn_epoch 1111111111111111111111111111111111111111111111111111111111111111\n"
     "test_fn_digest 2222222222222222222222222222222222222222222222222222222222222222\n"
     "added_fn aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
-    HCR_LONG_NAME_STR " " HCR_LONG_SIG "\n";
+    HCR_LONG_NAME_STR " " HCR_LONG_SIG "\n"
+#ifdef HCR_STUB_EVIL
+    /* Only in hcr_evil.so: a line whose "hash" is 64 characters that are not
+     * hex. The runtime must not take it as a declaration. (hcr_stub.so stays
+     * a clean table: forge's so_declared_slots reads it, and refuses a whole
+     * table with such a line.) */
+    "badsig_fn zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n"
+#endif
+    ;
 int64_t undeclared_fn(void) { return 9; }
+#ifdef HCR_STUB_EVIL
+int64_t badsig_fn(void) { return 10; }
+#endif
 
 /* The runtime calls this once after registering a batch's new functions
  * (re-resolving the image's slot cells); the stub only counts the calls. */

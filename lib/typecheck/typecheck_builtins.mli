@@ -85,8 +85,14 @@ val control_wiring_file : string
     wrappers (ocap phase 7), which may name the stdlib-only mock registry. *)
 val cap_dispatch_file : string
 
-(** [span_is_stdlib], or the generated control wiring: who may name a
-    [@[stdlib_internal]] function or a [stdlib_only] builtin. *)
+(** Whether a file is one of the stdlib's own tests: under [test/stdlib/]
+    beside a registered stdlib root (for a dune-staged
+    [<repo>/_build/default/stdlib], the source tree's [test/stdlib/]). *)
+val file_is_stdlib_test : string -> bool
+
+(** [span_is_stdlib], the generated control wiring, or a stdlib test file
+    ([file_is_stdlib_test]): who may name a [@[stdlib_internal]] function or
+    a [stdlib_only] builtin. *)
 val span_may_name_internal : Ast.span -> bool
 
 (** Builtins only the standard library may reference, with the suggestion

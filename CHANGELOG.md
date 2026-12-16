@@ -386,6 +386,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+`Gen.frequency` now shrinks a failing case toward its first alternative with a positive weight, like `Gen.one_of`. Values drawn for a given seed change.
+`march --check` and `march test` accept the stdlib's own test files under `test/stdlib/` that call internal stdlib functions; a `test/stdlib/` directory anywhere else is still user code.
+Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no longer declares a slot; the runtime now agrees with forge, which already refused it.
 - **`String.codepoint_count` gives the same answer on the JS target.** The JS runtime counted
   grapheme clusters (`"e"` plus a combining accent was 1) while the interpreter and native code
   counted codepoints (2), which is what `codepoint_count` and its legacy alias `grapheme_count`

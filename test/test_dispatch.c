@@ -1145,7 +1145,11 @@ static void test_first_version_reclaim(void) {
     uint32_t s = born_slot_setup(&i1, &i2);
     CHECK(march_epoch_reserve(3) == 0, "epoch 3 pinned");
     int i3 = march_dispatch_stage(s, FN3, H1, S1, MARCH_NATIVE, 6);
-    CHECK(i3 >= 0 && i3 != i1, "FN3 does not reuse FN1's index");
+    /* The ring has MARCH_MAX_LIVE_VERSIONS (3) entries and a free one is
+     * always picked before a reclaim, so FN3 takes the third, free index
+     * whatever the pin does. The pin is tested by FN4 below, whose stage
+     * finds the ring full; the unpinned control shows that check can fail. */
+    CHECK(i3 >= 0 && i3 != i1 && i3 != i2, "FN3 takes the free third index");
     march_dispatch_commit(s, (uint32_t)i3);
     advance_to(6);   /* epoch 5 loses its role pin: FN2 becomes reclaimable */
     int i4 = march_dispatch_stage(s, FN4, H2, S1, MARCH_NATIVE, 7);
@@ -1160,6 +1164,25 @@ static void test_first_version_reclaim(void) {
     march_dispatch_shutdown();
     march_epoch_reset_for_test();
     if (g_failed == 0) printf("PASS: test_first_version_reclaim\n");
+}
+
+/* The control for test_first_version_reclaim: the same steps with no epoch
+ * pinned below 5. FN1 then has the lowest epoch of the reclaimable versions,
+ * so FN4 takes ITS index. The pinned test's "FN4 reclaims FN2's index" passes
+ * only because epoch 3's pin keeps FN1. */
+static void test_first_version_reclaim_unpinned_control(void) {
+    int i1, i2;
+    uint32_t s = born_slot_setup(&i1, &i2);
+    int i3 = march_dispatch_stage(s, FN3, H1, S1, MARCH_NATIVE, 6);
+    CHECK(i3 >= 0 && i3 != i1 && i3 != i2, "FN3 takes the free third index");
+    march_dispatch_commit(s, (uint32_t)i3);
+    advance_to(6);
+    int i4 = march_dispatch_stage(s, FN4, H2, S1, MARCH_NATIVE, 7);
+    CHECK(i4 == i1, "with no older epoch pinned, FN4 reclaims FN1's index");
+    march_dispatch_commit(s, (uint32_t)i4);
+    march_dispatch_shutdown();
+    march_epoch_reset_for_test();
+    if (g_failed == 0) printf("PASS: test_first_version_reclaim_unpinned_control\n");
 }
 
 static void test_display_epoch(void) {
@@ -1227,6 +1250,7 @@ int main(void) {
     test_register_name_ignores_grown_ids();
     test_first_version_serves_older_epochs();
     test_first_version_reclaim();
+    test_first_version_reclaim_unpinned_control();
     test_display_epoch();
     test_trace_hit_born_epoch();
     test_mapped_images();

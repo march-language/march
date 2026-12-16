@@ -106,7 +106,11 @@ let ops_of_cap (cap : string) : string list =
   |> List.sort_uniq String.compare
 
 (** Builtins that a stdlib March function shadows, so the table's type is NOT
-    the operation a user's call resolves to.  Cross-checked against the stdlib
+    the operation a user's call reaches.  [println]: a user's call resolves to
+    the Prelude's polymorphic fn.  [random_bytes]: the raw builtin is
+    stdlib-only (a user call is a [stdlib_internal] error), so users reach it
+    only through [Crypto.random_bytes]; inside `stdlib/crypto.march` the bare
+    name is Crypto's own fn.  Cross-checked against the stdlib
     sources by a test rather than trusted, because this list is exactly the
     kind of hand-maintained set that drifts.
 
