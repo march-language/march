@@ -30,6 +30,30 @@
 --   128..143 = fixmap              144..159 = fixarray
 --   160..191 = fixstr              0..127 = pos fixint
 --   224..255 = neg fixint
+--
+-- Encode two values, then decode them from a single buffer.
+--
+-- ```march native
+-- mod ExampleMsgpack do
+--   needs IO.Console
+--
+--   fn main() do
+--     let first = Msgpack.encode(Msgpack.int(42))
+--     let second = Msgpack.encode(Msgpack.str("hi"))
+--     match Msgpack.decode_all(List.append(first, second)) do
+--       Ok([Msgpack.Int(n), Msgpack.Str(message)]) ->
+--         println(int_to_string(n))
+--         println(message)
+--       _ -> panic("expected an integer followed by a string")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 42
+-- hi
+-- ```
 
 mod Msgpack do
 
@@ -551,8 +575,22 @@ mod Msgpack do
       Msgpack.encode(Msgpack.int(42))       -- [42]
       Msgpack.encode(Msgpack.int(-1))       -- [255]
       Msgpack.encode(Msgpack.int(300))      -- [205, 1, 44]
-      Msgpack.encode(Msgpack.str("hi"))     -- [162, 104, 105]
-      Msgpack.encode(Msgpack.str("é"))      -- [162, 195, 169]
+
+  ```march native
+  mod ExampleMsgpackStrings do
+    needs IO.Console
+
+    fn main() do
+      println(to_string(Msgpack.encode(Msgpack.str("hi"))))
+      println(to_string(Msgpack.encode(Msgpack.str("é"))))
+    end
+  end
+  ```
+
+  ```output
+  [162, 104, 105]
+  [162, 195, 169]
+  ```
   """
   fn encode(v : Value) : List(Int) do
     encode_val(v)
@@ -565,13 +603,25 @@ mod Msgpack do
   outside March's 63-bit `Int` range. Every input produced by `encode`
   round-trips.
 
-      Msgpack.decode([192])                -- Ok(Null)
-      Msgpack.decode([42])                 -- Ok(Int(42))
-      Msgpack.decode([195])                -- Ok(Bool(true))
-      Msgpack.decode([205, 1, 44])         -- Ok(Int(300))
-      Msgpack.decode([])                   -- Err("unexpected end of input")
-      Msgpack.decode([42, 1])              -- Err("trailing bytes after value")
-      Msgpack.decode([202, 0, 0, 0, 0])    -- Err("float32 is not supported")
+  ```march native
+  mod ExampleMsgpackDecode do
+    needs IO.Console
+
+    fn main() do
+      println(to_string(Msgpack.decode([205, 1, 44]) == Ok(Msgpack.int(300))))
+      println(to_string(Msgpack.decode([42, 1]) == Err("trailing bytes after value")))
+      println(to_string(Msgpack.decode([]) == Err("unexpected end of input")))
+      println(to_string(Msgpack.decode([202, 0, 0, 0, 0]) == Err("float32 is not supported")))
+    end
+  end
+  ```
+
+  ```output
+  true
+  true
+  true
+  true
+  ```
   """
   fn decode(bs : List(Int)) : Result(Value, String) do
     match decode_one(bs) do
@@ -592,8 +642,22 @@ mod Msgpack do
   Returns `Ok([])` on empty input, or the first error (a truncated final
   value is an error, not a partial result). Useful for framing protocols.
 
-      Msgpack.decode_all([195, 42, 194])
-      -- Ok([Bool(true), Int(42), Bool(false)])
+  ```march native
+  mod ExampleMsgpackStream do
+    needs IO.Console
+
+    fn main() do
+      let values = [Msgpack.bool(true), Msgpack.int(42), Msgpack.bool(false)]
+      println(to_string(Msgpack.decode_all([195, 42, 194]) == Ok(values)))
+      println(to_string(Result.is_err(Msgpack.decode_all([42, 205, 1]))))
+    end
+  end
+  ```
+
+  ```output
+  true
+  true
+  ```
   """
   fn decode_all(bs : List(Int)) : Result(List(Value), String) do
     decode_all_loop(bs, Nil)

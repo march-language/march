@@ -161,6 +161,47 @@ let wave2_laws_tests =
 let manifest_path () =
   Filename.concat (Filename.dirname (U.exe ())) "../stdlib/lemmas.verified"
 
+let contracts_tests =
+  [ gated "range constructors preserve bounds and supply the chosen step" (fun () ->
+        let out =
+          run
+            {|mod U do
+  cap verified
+  fn unit_step(r : {v : Range.IntRange | v.start == 3 && v.stop == 9 && v.step == 1}) : Int do r.start end
+  fn explicit_step(r : {v : Range.IntRange | v.step == 2}) : Int do r.start end
+  fn default() : Int do unit_step(Range.new(3, 9)) end
+  fn stride() : Int do explicit_step(Range.new_step(3, 9, 2)) end
+end
+|}
+        in
+        expect out ~line:5 ~callee:"unit_step" "proved";
+        expect out ~line:6 ~callee:"explicit_step" "proved");
+    gated "collection constructors expose their lengths to callers" (fun () ->
+        let out =
+          run
+            {|mod U do
+  cap verified
+  fn two(xs : {List(Int) | len(_) == 2}) : Int do List.length(xs) end
+  fn at_most_one(xs : {List(Int) | len(_) <= 1}) : Int do List.length(xs) end
+  fn pair() : Int do two(Tuple.to_list((3, 4))) end
+  fn option(o : Option(Int)) : Int do at_most_one(Option.to_list(o)) end
+  fn singleton(n : Int) : Int do List.head(List.singleton(n)) end
+end
+|}
+        in
+        expect out ~line:5 ~callee:"two" "proved";
+        expect out ~line:6 ~callee:"at_most_one" "proved";
+        expect out ~line:7 ~callee:"List.head" "proved");
+    gated "range constructors reject a zero step" (fun () ->
+        let out =
+          run
+            {|mod U do
+  fn bad_range() do Range.new_step(3, 9, 0) end
+end
+|}
+        in
+        expect out ~line:2 ~callee:"Range.new_step" "violated") ]
+
 let tests =
   [ gated "std_len_append: List.len_append gives the caller len(append) (without it: a skip)" (fun () ->
         let body call =

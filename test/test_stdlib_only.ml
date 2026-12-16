@@ -282,6 +282,33 @@ let test_stdlib_root_provenance () =
           Alcotest.(check bool) "a bare stdlib-manifest basename is user code" true
             (has_error_with bare_ctx message)))
 
+(* The stdlib's own test files (test/stdlib/ beside a stdlib root, or the
+   source tree's test/stdlib/ for a dune-staged <repo>/_build/default/stdlib)
+   may name internals; a test/stdlib/ anywhere else may not. *)
+let test_stdlib_test_files_may_name_internals () =
+  let base = Filename.temp_file "stdlib_test_rule" "" in
+  Sys.remove base;
+  let mk d = ignore (Sys.command ("mkdir -p " ^ Filename.quote d)) in
+  let touch p = write_file p "mod T do end\n" in
+  Fun.protect ~finally:(fun () -> ignore (Sys.command ("rm -rf " ^ Filename.quote base)))
+    (fun () ->
+       let j = Filename.concat base in
+       List.iter mk [ j "repo/stdlib"; j "repo/test/stdlib"; j "repo/_build/default/stdlib";
+                      j "elsewhere/test/stdlib"; j "repo/test/other" ];
+       List.iter touch [ j "repo/test/stdlib/t.march"; j "elsewhere/test/stdlib/t.march";
+                         j "repo/test/other/t.march" ];
+       let ok root f = with_stdlib_root root (fun () -> TB.file_is_stdlib_test f) in
+       Alcotest.(check bool) "test/stdlib beside the root" true
+         (ok (j "repo/stdlib") (j "repo/test/stdlib/t.march"));
+       Alcotest.(check bool) "the source tree's test/stdlib for a staged stdlib" true
+         (ok (j "repo/_build/default/stdlib") (j "repo/test/stdlib/t.march"));
+       Alcotest.(check bool) "a test/stdlib elsewhere is user code" false
+         (ok (j "repo/stdlib") (j "elsewhere/test/stdlib/t.march"));
+       Alcotest.(check bool) "another test dir is user code" false
+         (ok (j "repo/stdlib") (j "repo/test/other/t.march"));
+       Alcotest.(check bool) "a relative spelling that does not exist is user code" false
+         (ok (j "repo/stdlib") "test/stdlib/t.march"))
+
 (* The driver end to end: a user file named `json.march` calling `pid_of_int`
    exits 1 with the gate's error, interpreted or `--check`ed; the same file
    under `--stdlib-source` is accepted (the CI ratchet's spelling). *)
@@ -1300,6 +1327,8 @@ let tests =
        Alcotest.test_case "cluster records and actors unforgeable" `Quick
          test_cluster_records_unforgeable;
        Alcotest.test_case "control wiring may name internals" `Quick test_control_wiring_may_name_internal;
+       Alcotest.test_case "stdlib test files may name internals" `Quick
+         test_stdlib_test_files_may_name_internals;
        Alcotest.test_case "adversarial sweep: every name, every spelling, same text" `Quick
          test_adversarial_sweep;
        Alcotest.test_case "sweep negative control: rebound names are silent" `Quick

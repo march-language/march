@@ -21,6 +21,24 @@
 --
 -- See specs/2026-03-19-sorting-and-enum-design.md for algorithm detail.
 --
+-- Sort tasks by priority while preserving input order for ties.
+--
+-- ```march try
+-- mod ExampleSort do
+--   needs IO.Console
+--
+--   fn main() do
+--     let tasks = [(2, "archive"), (1, "review"), (1, "approve")]
+--     let ordered = Sort.mergesort_by(tasks, fn a -> fn b -> Tuple.first(a) <= Tuple.first(b))
+--     println(String.join(List.map(ordered, Tuple.second), ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- review, approve, archive
+-- ```
+--
 -- doc: try
 
 mod Sort do

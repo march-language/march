@@ -36,6 +36,26 @@
 -- simply excluded from the automaton — no error, no match ever produced for
 -- it.
 --
+-- Build a keyword matcher once and reuse it across messages.
+--
+-- ```march try
+-- mod ExampleAhoCorasick do
+--   needs IO.Console
+--
+--   fn main() do
+--     let keywords = AhoCorasick.build(["urgent", "failed"])
+--     let messages = ["cache ready", "job failed", "urgent review"]
+--     let alerts = List.filter(messages, fn message -> AhoCorasick.matches(keywords, message))
+--     println(String.join(alerts, "\n"))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- job failed
+-- urgent review
+-- ```
+--
 -- doc: try
 
 mod AhoCorasick do

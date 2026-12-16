@@ -17,6 +17,26 @@
 -- certificate mode by an X25519 agreement between ephemeral keys each side
 -- sent in its (signed) hello, and in shared-secret mode by the secret.
 --
+-- Check a proof against the challenge it was issued for.
+--
+-- ```march native
+-- mod ExampleClusterAuth do
+--   needs IO.Console
+--
+--   fn main() do
+--     let secret = "example-secret"
+--     let proof = ClusterAuth.prove(secret, "challenge-1")
+--     println(to_string(ClusterAuth.verify(secret, "challenge-1", proof)))
+--     println(to_string(ClusterAuth.verify(secret, "challenge-2", proof)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- false
+-- ```
+
 mod ClusterAuth do
 
   type Auth = Secret(String) | Certified(NodeCert.Credentials)

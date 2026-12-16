@@ -1599,7 +1599,9 @@
  ; The session tests spawn the real compiler binary and need the staged
  ; stdlib + runtime trees next to it (same dep shape as the bench_gate rule).
  ; MARCH_BIN serves the check_session and redefinition harnesses.
- (deps %{exe:../bin/main.exe} (source_tree ../runtime) (source_tree ../stdlib))
+ (deps %{exe:../bin/main.exe} (source_tree ../runtime) (source_tree ../stdlib)
+       native/shadowed_negate_not.march native/shadowed_negate_not.expected
+       native/shadowed_builtin_cross_module.march native/shadowed_builtin_cross_module.expected)
  (action (setenv HOME %{project_root}/_build/jit_home
           (setenv MARCH_BIN %{exe:../bin/main.exe} (run %{test})))))
 
@@ -8991,6 +8993,20 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/gpu_cpu.expected gpu_cpu.out)))
+
+(rule
+ (targets gpu_cpu_llvm_check.out)
+ (deps (source_tree ../stdlib) native/gpu_cpu.march)
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --verify-tir --emit-llvm native/gpu_cpu.march)
+   (with-stdout-to gpu_cpu_llvm_check.out
+    (bash "grep 'nmap2_z.*call double .*mapfast' native/gpu_cpu.ll && test \"$(grep -c 'call void @native_arr_map2_check_len(' native/gpu_cpu.ll)\" -eq 1 && ! grep '= call ptr @native_f32_arr_map2(' native/gpu_cpu.ll")))))
+
+(rule
+ (alias runtest)
+ (deps gpu_cpu_llvm_check.out)
+ (action (bash "test \"$(wc -l < gpu_cpu_llvm_check.out)\" -eq 4")))
 
 (rule
  (alias runtest)

@@ -15,6 +15,23 @@
 -- Duration.format/1 handles negatives by prepending "-" (the smallest Int
 -- included: its magnitude is formatted without negating it).
 --
+-- Add a delay to a timeout and format the total.
+--
+-- ```march try
+-- mod ExampleDuration do
+--   needs IO.Console
+--
+--   fn main() do
+--     let limit = Duration.add(Duration.minutes(1), Duration.seconds(30))
+--     println(Duration.format(limit))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 1 minute, 30 seconds
+-- ```
+--
 -- doc: try
 
 mod Duration do
@@ -77,8 +94,8 @@ mod Duration do
 
   ## Examples
 
-      march> Duration.minutes(90) == Duration.add(Duration.hours(1), Duration.minutes(30))
-      true
+      march> Duration.compare(Duration.minutes(90), Duration.add(Duration.hours(1), Duration.minutes(30)))
+      0
   """
   fn minutes(n) do Duration(n * 60000) end
 
@@ -107,8 +124,8 @@ mod Duration do
 
   ## Examples
 
-      march> Duration.weeks(1) == Duration.days(7)
-      true
+      march> Duration.compare(Duration.weeks(1), Duration.days(7))
+      0
   """
   fn weeks(n) do Duration(n * 604800000) end
 
@@ -169,8 +186,8 @@ mod Duration do
 
       march> Duration.multiply(Duration.seconds(10), 6)
       Duration(60000)
-      march> Duration.multiply(Duration.hours(1), 24) == Duration.days(1)
-      true
+      march> Duration.compare(Duration.multiply(Duration.hours(1), 24), Duration.days(1))
+      0
   """
   fn multiply(d, factor) do
     match d do Duration(ms) -> Duration(ms * factor) end

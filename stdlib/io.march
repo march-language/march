@@ -20,6 +20,23 @@
 --   let x = IO.inspect(some_value) -- pretty-print and return value
 --   let line = IO.gets("Name: ")   -- print prompt then read line
 --
+-- Write a pair of fragments followed by a line ending.
+--
+-- ```march native
+-- mod ExampleIo do
+--   needs IO.Console
+--
+--   fn main() do
+--     Authority.must(IO.write("ready"))
+--     Authority.must(IO.puts(" to work"))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- ready to work
+-- ```
+--
 -- doc: try
 
 mod IO do

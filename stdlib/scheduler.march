@@ -8,7 +8,26 @@
 -- Every value is an instantaneous reading of the running program, so the
 -- examples below compare readings rather than pinning them.
 --
+-- Read the scheduler counters and check their basic bounds.
+--
+-- ```march native
+-- mod ExampleScheduler do
+--   needs IO.Console
+--
+--   fn main() do
+--     let live = Scheduler.live_procs()
+--     let spawned = Scheduler.total_spawned()
+--     println(to_string(live >= 0 && spawned >= live))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- ```
+--
 -- doc: try
+
 mod Scheduler do
 
   doc """

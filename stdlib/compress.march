@@ -23,6 +23,23 @@
 -- available in the in-browser REPL (only the pure HTTP helpers are), so
 -- codec examples below are plain code blocks.
 --
+-- Select a response encoding while respecting a client's explicit rejection.
+--
+-- ```march try
+-- mod ExampleCompress do
+--   needs IO.Console
+--
+--   fn main() do
+--     let accepted = Compress.accept_encoding("gzip, br, zstd;q=0")
+--     println(Option.unwrap_or(Compress.best_encoding(accepted), "identity"))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- br
+-- ```
+--
 -- doc: try
 
 mod Compress do

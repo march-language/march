@@ -26,6 +26,26 @@
 -- name an actor's constructors, so the caller's `on_frame(tag, frame)`
 -- decides what each tag means on this connection. Returning `Err` stops the
 -- loop (the reason is returned); returning `Ok(false)` stops it cleanly.
+--
+-- Read the dispatch tag from a payload and recognize an untagged value.
+--
+-- ```march native
+-- mod ExamplePeerReader do
+--   needs IO.Console
+--
+--   fn main() do
+--     let tagged = Msgpack.encode(Msgpack.array([Msgpack.int(7), Msgpack.str("ready")]))
+--     println(int_to_string(PeerReader.tag_of(tagged)))
+--     println(to_string(PeerReader.tag_of(Msgpack.encode(Msgpack.str("ready"))) == PeerReader.untagged()))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 7
+-- true
+-- ```
+
 mod PeerReader do
 
   doc "The tag (-1) reported for a frame that is not a MessagePack array whose first element is an Int: an RPC request, or garbage."

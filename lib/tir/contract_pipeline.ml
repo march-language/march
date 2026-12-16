@@ -233,7 +233,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
              || Hashtbl.mem wanted (Tir_names.strip_specialization_suffix n)
              || Alloc_contract.has_noalloc_policy fn
           then Some n else None) tir.Tir.tm_fns in
-      (* [dce_fail_open:false] (the LSP's analysis): a program whose roots
+      (* [dce_fail_open:false] for analysis: a program whose roots
          are all gone, e.g. a file whose only function is polymorphic and
          uncalled so Mono dropped it, reaches nothing.  Failing open there
          would carry the whole prepended stdlib through every pass below. *)
@@ -473,15 +473,21 @@ exception Stop_at_pre_opt
     ([Lower.lower_module ~lazy_bodies]).  The caller passes it only where
     [run]'s pre-mono prune runs (opt, native, no hot reload), so both
     consumers read TIR taken after the prune has removed the unreached
-    stubs.  Never with an obligation: that case does not share. *)
-let shared_check ?type_map ?lazy_bodies ?(stamp_tir = fun _ _ -> ()) ~opt ~full
+    stubs.  Never with an obligation: that case does not share.
+
+    [?library_root] is the capability ceiling's fallback root predicate.
+    When only the ceiling needs TIR, use these roots for the demand walk
+    and both prunes so a library check keeps the functions it will inspect. *)
+let shared_check ?type_map ?lazy_bodies ?library_root ?(stamp_tir = fun _ _ -> ()) ~opt ~full
     (m : March_ast.Ast.module_) : shared_check option =
   let decls = Alloc_contract.collect m in
   if List.exists Alloc_contract.is_obligation decls then None
   else begin
+    let library_root =
+      if not full && opt && Pass_switch.on "dce-pre-mono" then library_root else None in
     let sc_lowered = lazy (
       try
-        let tir = Lower.lower_module ?type_map ?lazy_bodies m in
+        let tir = Lower.lower_module ?type_map ?lazy_bodies ?library_root m in
         stamp_tir "check-lower" tir;
         Ok (tir, Lower.get_iface_methods ())
       with (Out_of_memory | Stack_overflow) as e -> raise e | e -> Error e) in
@@ -491,11 +497,16 @@ let shared_check ?type_map ?lazy_bodies ?(stamp_tir = fun _ _ -> ()) ~opt ~full
       | Error e -> Error e
       | Ok (tir, iface_methods) ->
         try
+          let extra_roots = match library_root with
+            | Some extra_root when Dce.root_names ~fail_open:false tir = [] ->
+              Dce.root_names ~extra_root ~fail_open:false tir
+            | _ -> [] in
           let before_opt t =
             pre_opt := Some t;
             stamp_tir "check-pre-opt" t;
             if not full then raise Stop_at_pre_opt in
-          Ok (run ~iface_methods ~decls ~opt ~before_opt tir)
+          Ok (run ~iface_methods ~decls ~opt ~before_opt ~extra_roots
+                ~dce_fail_open:(extra_roots = []) tir)
         with (Out_of_memory | Stack_overflow) as e -> raise e | e -> Error e) in
     let sc_pre_opt = lazy (
       match Lazy.force sc_final, !pre_opt with

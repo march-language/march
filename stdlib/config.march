@@ -48,6 +48,27 @@
 --   Config.store_put(store, port, 4000)
 --   Config.store_get(store, port)
 --
+-- Read a typed setting with a default and then set an override.
+--
+-- ```march native
+-- mod ExampleConfig do
+--   needs IO.Console, IO.Mut
+--
+--   fn main() do
+--     let store = Authority.must(Config.new_store("settings-example"))
+--     let port = Config.key_in(:example, :server, :port, Config.int())
+--     println(int_to_string(Option.unwrap_or(Config.store_get(store, port), 4000)))
+--     Config.store_put(store, port, 8080)
+--     println(int_to_string(Option.unwrap_or(Config.store_get(store, port), 4000)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 4000
+-- 8080
+-- ```
+--
 -- doc: try
 
 mod Config do

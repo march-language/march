@@ -7,6 +7,33 @@
 --
 -- Backed by the vendored mldsa-native (runtime/pqc.c, runtime/third_party/),
 -- portable C, the same code on the compiled and interpreted backends.
+--
+-- Sign and verify a message using a fixed test seed.
+--
+-- ```march native
+-- mod ExampleMlDsa do
+--   needs IO.Console
+--
+--   fn main() do
+--     let seed = Bytes.from_string(String.repeat("x", 32))
+--     let message = Bytes.from_string("example message")
+--     match MlDsa.keypair_from_seed(seed) do
+--       Ok(keys) ->
+--         match MlDsa.sign_deterministic(keys.secret_key, message) do
+--           Ok(signature) ->
+--             println(to_string(MlDsa.verify(keys.public_key, message, signature)))
+--           Err(error) -> panic(error)
+--         end
+--       Err(error) -> panic(error)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- ```
+
 mod MlDsa do
   needs IO.Random
 

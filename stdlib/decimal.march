@@ -17,6 +17,24 @@
 --   impl Ord(Decimal)  — compare/2
 --   impl Show(Decimal) — show/1
 --
+-- Add decimal amounts and print their exact total.
+--
+-- ```march try
+-- mod ExampleDecimal do
+--   needs IO.Console
+--
+--   fn main() do
+--     let subtotal = Decimal.from_string("19.95")
+--     let shipping = Decimal.from_string("2.50")
+--     println(Decimal.to_string(Decimal.add(subtotal, shipping)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 22.45
+-- ```
+--
 -- doc: try
 
 mod Decimal do

@@ -8,6 +8,23 @@
 -- `restrict` enters, so a value that was not validated cannot narrow wrongly.
 --
 -- This module has no `needs` line.
+--
+-- Combine two capability scopes and display the resulting scope.
+--
+-- ```march native
+-- mod ExampleScope do
+--   needs IO.Console
+--
+--   fn main() do
+--     let scope = IO.Console + IO.FileRead("/srv/reports/")
+--     println(Scope.to_string(scope))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- IO.Console, IO.FileRead("/srv/reports/")
+-- ```
 
 mod Scope do
 

@@ -12,6 +12,25 @@
 -- The map itself is a record holding the comparator and the tree root.
 -- Type: {cmp: (k,k)->Int, tree: Tree(k,v)}
 --
+-- Display labels sorted by priority key.
+--
+-- ```march try
+-- mod ExampleOrderedMap do
+--   needs IO.Console
+--
+--   fn main() do
+--     let jobs = OrderedMap.new(compare)
+--     let jobs = OrderedMap.put(jobs, 20, "archive")
+--     let jobs = OrderedMap.put(jobs, 10, "review")
+--     println(String.join(OrderedMap.values(jobs), ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- review, archive
+-- ```
+--
 -- doc: try
 
 mod OrderedMap do

@@ -32,7 +32,27 @@
 -- revoking one certificate (serial != "") or every certificate of a node
 -- (serial == ""). Revocations are gossiped between nodes (ClusterNode).
 --
+-- Build a node identity URI and recover its node name.
+--
+-- ```march native
+-- mod ExampleNodeCert do
+--   needs IO.Console
+--
+--   fn main() do
+--     let uri = NodeCert.node_uri("example.test", "workers", "worker-a")
+--     println(uri)
+--     println(NodeCert.node_name(uri))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- spiffe://example.test/pool/workers/node/worker-a
+-- worker-a
+-- ```
+--
 -- doc: try
+
 mod NodeCert do
 
   type Cert = { node : String, roles : List(String), flags : List(String), not_after : Int,

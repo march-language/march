@@ -790,6 +790,9 @@ let is_migrate_fn_for ~(actor : string) (fn_name : string) : bool =
     NOT used for literal `true`/`false` patterns — see [bool_lit_tag]. *)
 let synthetic_true_tag = "True"
 
+(* Emitted only on the equal-length arm of a native FP32 length guard. *)
+let f32_map2_known_length = "__native_f32_arr_map2_inline_unboxed_known_length"
+
 (** The capitalized "false" branch tag, used only where fusion.ml
     generates an explicit two-arm (True/False) ECase with no wildcard
     default. NOT used for literal `true`/`false` patterns — see

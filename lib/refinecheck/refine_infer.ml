@@ -219,7 +219,8 @@ let infer_decreases ~root ~(is_target : A.span -> bool) ~(is_user : A.span -> bo
         RC.check_module ~root ~stdlib_files ?type_map (March_errors.Errors.create ())
           { m with A.mod_decls = decls })
   in
-  let t = RT.analyze ?type_map ~file_mod:m.A.mod_name.A.txt decls in
+  let t = RT.analyze ?type_map ~entry_file:m.A.mod_name.A.span.A.file
+      ~file_mod:m.A.mod_name.A.txt decls in
   let g = t.RT.graph in
   (* Nothing to search (no target cycle a metric could certify): no check. *)
   let searchable (u : RT.unit_) =

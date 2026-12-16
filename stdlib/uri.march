@@ -15,6 +15,23 @@
 -- encode_query / decode_query work with List((String, String)) association
 -- lists (not Map) so this module has no stdlib dependencies.
 --
+-- Build a query string from raw parameter values.
+--
+-- ```march try
+-- mod ExampleUri do
+--   needs IO.Console
+--
+--   fn main() do
+--     let query = Uri.encode_query([("q", "March language"), ("limit", "10")])
+--     println("/search?" ++ query)
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- /search?q=March%20language&limit=10
+-- ```
+--
 -- doc: try
 
 mod Uri do

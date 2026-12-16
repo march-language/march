@@ -5111,6 +5111,54 @@ let term_sites : (A.span, Refine_term.metric_site) Hashtbl.t ref = ref (Hashtbl.
 
 let term_verdicts : (A.span, Obligation.verdict list) Hashtbl.t = Hashtbl.create 16
 
+type report_metrics = {
+  sites : (A.span, Refine_term.metric_site) Hashtbl.t;
+  mutable needs_recheck : bool;
+}
+
+let report_metrics : report_metrics option ref = ref None
+
+let check_report_metric report (cx : call_ctx) ~span ~callee (site : Refine_term.metric_site) =
+  let module RS = Reflect_state in
+  let module Solver = March_refine.Solver in
+  let save cell = let value = !cell in fun () -> cell := value in
+  (* Use the facts at this call, but keep the probe's ledger, fresh names and
+     solver health separate from the program's checks. Stage 2 can change the
+     reflection frontier, so leave metrics that need it to the report recheck. *)
+  if !RS.arm_on then begin
+    report.needs_recheck <- true;
+    None
+  end else begin
+    let restore = Reflect_stage.snapshot () in
+    let restore_state =
+      [ save RS.frontier_seen; save RS.links; save scope_fact_dropped;
+        save Refine.shared_solver; save Refine.solver_failure; save Refine.queried;
+        save Refine.consecutive_hangs; save Refine.queries_asked; save Refine.queries_unanswered;
+        save Refine.last_core; save Refine.last_assumed;
+        save Solver.malformed_count; save Solver.malformed_messages ]
+    in
+    let uses = Hashtbl.copy Obligation.uses_tbl in
+    let unanswered = !Refine.queries_unanswered and malformed = !Solver.malformed_count in
+    let out = ref None in
+    Refine.shared_solver := None;
+    RS.frontier_seen := false;
+    Fun.protect ~finally:(fun () ->
+      Refine.shutdown ();
+      List.iter (fun f -> f ()) restore_state;
+      restore ();
+      Hashtbl.reset Obligation.uses_tbl;
+      Hashtbl.iter (Hashtbl.replace Obligation.uses_tbl) uses)
+      (fun () ->
+        Obligation.with_scratch (fun () ->
+          check_call_stage { cx with errctx = Err.create () } ~span ~callee
+            ~subject:Decreases ~kind:Obligation.Termination ~verdict_out:out
+            site.Refine_term.ms_sig site.Refine_term.ms_args site.Refine_term.ms_rp);
+        if (!RS.frontier_seen && (!Reflect_stage.disable_stage1 || !out <> Some Obligation.Proved))
+           || !Refine.queries_unanswered <> unanswered || !Solver.malformed_count <> malformed
+        then report.needs_recheck <- true;
+        !out)
+  end
+
 (* Termination phase 3, rule (a): the call spans whose induction hypothesis
    is under consideration ([ih_watch]), and those the scratch walk of
    [ih_prepare] actually reached ([ih_reached]).  A call the walk never
@@ -5633,17 +5681,26 @@ and visit_inner ~root errctx defs (ctx : rctx) (path : (A.expr * bool) list)
           end))
   | A.EApp (A.EVar { A.txt = fname; _ }, args, sp) ->
     if Hashtbl.mem ih_watch sp then Hashtbl.replace ih_reached sp ();
-    (match Hashtbl.find_opt !term_sites sp with
+    let metric_verdict = match Hashtbl.find_opt !term_sites sp with
      | Some site ->
        let cx = cx_of ~root errctx defs ctx path lets sc re cb ce in
        let out = ref None in
        check_call cx ~span:sp ~callee:fname ~subject:Decreases ~kind:Obligation.Termination
          ~verdict_out:out site.Refine_term.ms_sig site.Refine_term.ms_args site.Refine_term.ms_rp;
-       (match !out with
-        | Some v ->
-          Hashtbl.replace term_verdicts sp
-            (v :: Option.value ~default:[] (Hashtbl.find_opt term_verdicts sp))
-        | None -> ())
+       !out
+     | None ->
+       (match !report_metrics with
+        | Some report when not report.needs_recheck ->
+          (match Hashtbl.find_opt report.sites sp with
+           | Some site ->
+             let cx = cx_of ~root errctx defs ctx path lets sc re cb ce in
+             check_report_metric report cx ~span:sp ~callee:fname site
+           | None -> None)
+        | _ -> None)
+    in
+    (match metric_verdict with
+     | Some v -> Hashtbl.replace term_verdicts sp
+         (v :: Option.value ~default:[] (Hashtbl.find_opt term_verdicts sp))
      | None -> ());
     let resolved = resolve_call_arity ctx defs fname (List.length args) in
     let callee =
@@ -10337,6 +10394,7 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
     ?(audit : ((Refine_audit.site * Refine_audit.disposition) list -> unit) option)
     ?(pre_desugar_decls : A.decl list option)
     ?(type_map : (A.span, March_typecheck.Typecheck.ty) Hashtbl.t option)
+    ?reflect_certs
     ?(skip_stdlib_bodies : (string -> bool) option) ?(nothing_to_check = false)
     (errctx : Err.ctx) (m : A.module_) : unit =
   (* The occurrence sugar `T(k[p], v[p])` of an arity-n abstract refinement is
@@ -10588,7 +10646,8 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   (* The termination graph, built at most once per module: for the measure
      gate below and for phase 2's metric plan (before the walk). *)
   let term =
-    lazy (Refine_term.analyze ?type_map ~file_mod:m.A.mod_name.A.txt m.A.mod_decls)
+    lazy (Refine_term.analyze ?type_map ~entry_file:m.A.mod_name.A.span.A.file
+            ~file_mod:m.A.mod_name.A.txt m.A.mod_decls)
   in
   warn_unknown_attributes errctx m.A.mod_decls;
   (* [check_module]'s whole-pass skip ([nothing_to_check]): the registration
@@ -11233,43 +11292,47 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   in
   let total_tbl = cap_unit_spans "total" m.A.mod_decls in
   let has_total = Hashtbl.fold (fun _ v acc -> v || acc) total_tbl false in
+  let plan_termination ~check_all =
+    let t = Lazy.force term in
+    let g = t.Refine_term.graph in
+    let in_total (u : Refine_term.unit_) =
+      let top = g.Refine_term.units.(u.Refine_term.u_top) in
+      Option.value ~default:false (Hashtbl.find_opt total_tbl u.Refine_term.u_span)
+      || Option.value ~default:false (Hashtbl.find_opt total_tbl top.Refine_term.u_span)
+    in
+    (* Demand (§9): user code under the report, every unit of a `cap total`
+       list, and (phase 4) every SCC either reaches, whose certificate the
+       "may diverge" inference reads. *)
+    let roots =
+      Array.to_list g.Refine_term.units
+      |> List.filter (fun (u : Refine_term.unit_) ->
+             (check_all && not (is_stdlib_source_file u.Refine_term.u_span.A.file))
+             || in_total u
+             || match !Refine_term.infer_demand with
+                | Some f -> f u.Refine_term.u_span
+                | None -> false)
+    in
+    let demand = Hashtbl.create 64 in
+    List.iter
+      (fun (u : Refine_term.unit_) ->
+        let si = g.Refine_term.scc_of.(u.Refine_term.u_id) in
+        if not (Hashtbl.mem demand si) then begin
+          Hashtbl.replace demand si ();
+          List.iter (fun r -> Hashtbl.replace demand r ()) (Refine_term.reachable_sccs g si)
+        end)
+      roots;
+    let pl =
+      Refine_term.plan_metrics ?type_map ~is_measure
+        ~demanded:(fun u -> Hashtbl.mem demand g.Refine_term.scc_of.(u.Refine_term.u_id))
+        t
+    in
+    (t, pl, in_total)
+  in
   let term_plan =
     if !Refine_term.check_all || has_decreases m.A.mod_decls || has_total
        || !Refine_term.infer_demand <> None
     then begin
-      let t = Lazy.force term in
-      let g = t.Refine_term.graph in
-      let in_total (u : Refine_term.unit_) =
-        let top = g.Refine_term.units.(u.Refine_term.u_top) in
-        Option.value ~default:false (Hashtbl.find_opt total_tbl u.Refine_term.u_span)
-        || Option.value ~default:false (Hashtbl.find_opt total_tbl top.Refine_term.u_span)
-      in
-      (* Demand (§9): user code under the report, every unit of a `cap total`
-         list, and (phase 4) every SCC either reaches, whose certificate the
-         "may diverge" inference reads. *)
-      let roots =
-        Array.to_list g.Refine_term.units
-        |> List.filter (fun (u : Refine_term.unit_) ->
-               (!Refine_term.check_all && not (is_stdlib_source_file u.Refine_term.u_span.A.file))
-               || in_total u
-               || match !Refine_term.infer_demand with
-                  | Some f -> f u.Refine_term.u_span
-                  | None -> false)
-      in
-      let demand = Hashtbl.create 64 in
-      List.iter
-        (fun (u : Refine_term.unit_) ->
-          let si = g.Refine_term.scc_of.(u.Refine_term.u_id) in
-          if not (Hashtbl.mem demand si) then begin
-            Hashtbl.replace demand si ();
-            List.iter (fun r -> Hashtbl.replace demand r ()) (Refine_term.reachable_sccs g si)
-          end)
-        roots;
-      let pl =
-        Refine_term.plan_metrics ?type_map ~is_measure
-          ~demanded:(fun u -> Hashtbl.mem demand g.Refine_term.scc_of.(u.Refine_term.u_id))
-          t
-      in
+      let t, pl, in_total = plan_termination ~check_all:!Refine_term.check_all in
       List.iter
         (fun (span, msg) ->
           Err.error ~code:Err.Code.invalid_decreases errctx ~span ("`@[decreases]`: " ^ msg))
@@ -11291,22 +11354,65 @@ let check_module_pass ?(root = Sys.getcwd ()) ?(measure_axioms = true)
   (* Always walk: a function may have a refined *return* (postcondition) even
      with no refined parameters, so it won't appear in [defs]. *)
   let hidden = final_hidden ~audit skip_stdlib_bodies in
-  Fun.protect ~finally:(fun () -> term_sites := Hashtbl.create 1) (fun () ->
+  (* Reuse the normal metric verdicts and check any report-only sites with
+     the same path facts during the walk. If two different metrics share a
+     span, the scratch recheck must use the report's metric there. *)
+  let report_plan =
+    Option.bind reflect_certs (fun out ->
+      out := None;
+      if Option.is_some hidden then None else
+      let t, pl, _ = plan_termination ~check_all:true in
+      let extra = Hashtbl.create 16 in
+      let compatible =
+        Hashtbl.fold
+          (fun sp site acc ->
+            match Hashtbl.find_opt !term_sites sp with
+            | Some checked -> acc && checked = site
+            | None -> Hashtbl.replace extra sp site; acc)
+          pl.Refine_term.pl_sites true
+      in
+      if compatible then Some (out, t, pl, { sites = extra; needs_recheck = false }) else None)
+  in
+  report_metrics := Option.map (fun (_, _, _, report) -> report) report_plan;
+  Fun.protect ~finally:(fun () ->
+      term_sites := Hashtbl.create 1;
+      report_metrics := None) (fun () ->
       walk_final ~root errctx defs ~hidden m.A.mod_decls);
+  let finish t pl =
+    Refine_term.finish t pl ~verdicts:(fun sp ->
+        Option.value ~default:[] (Hashtbl.find_opt term_verdicts sp))
+  in
+  let save_certs t certs table =
+    let g = t.Refine_term.graph in
+    Array.iter
+      (fun (u : Refine_term.unit_) ->
+        let c = certs.(g.Refine_term.scc_of.(u.Refine_term.u_id)) in
+        if c <> "" then Hashtbl.replace table u.Refine_term.u_span c)
+      g.Refine_term.units
+  in
+  Option.iter (fun (out, t, pl, report) ->
+    if not report.needs_recheck then begin
+      let certs, _ = finish t pl in
+      let g = t.Refine_term.graph in
+      (* A newly proved metric can admit a definition to the SMT encoder.
+         Let the report recheck with that definition available. *)
+      let added_certificate = Hashtbl.fold (fun _ site acc ->
+        acc || certs.(g.Refine_term.scc_of.(site.Refine_term.ms_edge.Refine_term.e_src)) = "metric")
+        report.sites false
+      in
+      if not added_certificate then begin
+        let table = Hashtbl.create 16 in
+        save_certs t certs table;
+        out := Some table
+      end
+    end) report_plan;
   Hashtbl.reset Refine_term.last_divergence;
   (match term_plan with
    | None -> ()
    | Some (t, pl, in_total) ->
-     let certs, fails =
-       Refine_term.finish t pl ~verdicts:(fun sp ->
-           Option.value ~default:[] (Hashtbl.find_opt term_verdicts sp))
-     in
+     let certs, fails = finish t pl in
      let g = t.Refine_term.graph in
-     Array.iter
-       (fun (u : Refine_term.unit_) ->
-         let c = certs.(g.Refine_term.scc_of.(u.Refine_term.u_id)) in
-         if c <> "" then Hashtbl.replace Refine_term.last_certs u.Refine_term.u_span c)
-       g.Refine_term.units;
+     save_certs t certs Refine_term.last_certs;
      (* Phase 5 (§3.5): only under `--refine-infer` or `--termination-report`
         ([Refine_term.infer]); a plain `--check` never infers.  Targets: an
         SCC left uncertified for a reason a metric could fix, with a member in
@@ -11663,8 +11769,9 @@ let nothing_to_check ~(is_user : string -> bool) (decls : A.decl list) : string 
   scan_user decls;
   !reason
 
-let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies
+let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?reflect_certs ?skip_stdlib_bodies
     (errctx : Err.ctx) (m : A.module_) : unit =
+  Option.iter (fun out -> out := None) reflect_certs;
   Hashtbl.reset Refine_reflect.seed_certs;
   (* The whole-pass skip needs every condition the stdlib-body skip does
      ([final_hidden]; the driver decides the rest: no report, audit or debug
@@ -11690,7 +11797,7 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
   Refine.shared_files := final_hidden ~audit skip_stdlib_bodies;
   Fun.protect ~finally:(fun () -> Refine.shared_files := saved_shared) @@ fun () ->
   let before = errctx.Err.diagnostics in
-  (try check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies ~nothing_to_check errctx m
+  (try check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?reflect_certs ?skip_stdlib_bodies ~nothing_to_check errctx m
    with Nothing_to_check -> ());
   let opaque = lazy (opaque_spans [] m.A.mod_decls) in
   let late =
@@ -11716,5 +11823,5 @@ let check_module ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?
     errctx.Err.diagnostics <- before;
     Fun.protect
       ~finally:(fun () -> Hashtbl.reset Refine_reflect.seed_certs)
-      (fun () -> check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?skip_stdlib_bodies ~nothing_to_check errctx m)
+      (fun () -> check_module_pass ?root ?measure_axioms ?stdlib_files ?audit ?pre_desugar_decls ?type_map ?reflect_certs ?skip_stdlib_bodies ~nothing_to_check errctx m)
   end

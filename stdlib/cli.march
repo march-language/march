@@ -13,6 +13,29 @@
 --   Cli.error_message(err)                    : String
 --   Cli.help_text(program_name, specs)        : String
 --
+-- Read a numeric flag and a positional argument from a sample argument list.
+--
+-- ```march try
+-- mod ExampleCli do
+--   needs IO.Console
+--
+--   fn main() do
+--     let specs = [Cli.value_flag("limit", "Maximum number of results")]
+--     match Cli.parse(specs, ["--limit", "3", "march"]) do
+--       Ok(args) ->
+--         println(int_to_string(Option.unwrap_or(Cli.get_int(args, "limit"), 10)))
+--         println(String.join(Cli.positional(args), " "))
+--       Err(error) -> panic(Cli.error_message(error))
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 3
+-- march
+-- ```
+--
 -- doc: try
 
 mod Cli do

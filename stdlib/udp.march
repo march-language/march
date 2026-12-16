@@ -45,6 +45,25 @@
 -- checked, and a use after `close` is `Err(UdpError.Closed)`. Closing a socket another
 -- task is blocked on in `recv` wakes that task with `Err(UdpError.Closed)`,
 -- unless a datagram had already arrived, which that `recv` still returns.
+--
+-- Read the port from a numeric UDP address that does not need a DNS lookup.
+--
+-- ```march native
+-- mod ExampleUdp do
+--   needs IO
+--
+--   fn main() do
+--     match Authority.must(Udp.resolve("127.0.0.1", 9123)) do
+--       Ok(address) -> println(int_to_string(Udp.addr_port(address)))
+--       Err(error) -> panic(Udp.error_message(error))
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 9123
+-- ```
 
 mod Udp do
   needs IO.NetConnect

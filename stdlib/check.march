@@ -27,6 +27,25 @@
 --   2. `MARCH_PROP_SEED` environment variable (set by `forge test --seed=N`)
 --   3. current Unix time
 --
+-- Check that reversing a generated list twice gives the original list.
+--
+-- ```march native
+-- mod ExampleCheck do
+--   needs IO.Console, IO.Clock, IO.Process
+--
+--   fn main() do
+--     let settings = { Check.default_config() with seed: Some(42), num_runs: 20, max_size: 10 }
+--     let lists = Gen.list(Gen.int(-10, 10))
+--     Check.all_with(lists, fn xs -> List.reverse(List.reverse(xs)) == xs, settings)
+--     println("20 cases passed")
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 20 cases passed
+-- ```
+--
 -- doc: try
 
 mod Check do

@@ -1,4 +1,27 @@
 -- Experimental CPU reference operations over packed binary32 arrays.
+--
+-- Double three values with the CPU reference implementation.
+--
+-- ```march native
+-- mod ExampleGpu do
+--   needs IO.Console
+--   needs IO.Gpu.Dispatch
+--   needs IO.Gpu.Readback
+--
+--   fn main() do
+--     let input = NativeArray.from_list_f32([1.0, 2.0, 3.0])
+--     let doubled = Gpu.map(input, fn x -> x *. 2.0)
+--     println(int_to_string(Gpu.element_count(doubled)))
+--     println(to_string(NativeArray.to_list_f32(doubled) == [2.0, 4.0, 6.0]))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 3
+-- true
+-- ```
+
 mod Gpu do
 
   needs IO.Gpu.Dispatch
@@ -40,7 +63,9 @@ mod Gpu do
   binary32 when stored. Unequal lengths return `Err("length mismatch")`.
   """
   fn map2(left : NativeF32Arr, right : NativeF32Arr, f : Float -> Float -> Float) : Result(NativeF32Arr, { String | _ == "length mismatch" }) do
-    if same_extent(element_count(left), element_count(right)) do
+    let left_count = NativeArray.length_f32(left)
+    let right_count = NativeArray.length_f32(right)
+    if left_count == right_count do
       Ok(NativeArray.map2_f32(left, right, f))
     else
       Err("length mismatch")

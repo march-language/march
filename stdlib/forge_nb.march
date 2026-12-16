@@ -2,6 +2,22 @@
 --
 -- Provides Forge.add() for use inside notebook cells.
 -- Emits a sentinel line that the notebook server intercepts to run `forge add`.
+--
+-- See the dependency request that a notebook would handle.
+--
+-- ```march native
+-- mod ExampleForge do
+--   needs IO.Console
+--
+--   fn main() do
+--     Forge.add("utils --path ../my-utils")
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- __FORGE_ADD__:utils --path ../my-utils
+-- ```
 
 mod Forge do
 

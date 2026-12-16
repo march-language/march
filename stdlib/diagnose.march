@@ -11,7 +11,27 @@
 -- findings), so a threshold changed in one place and not the other fails a
 -- test. Change them together.
 --
+-- Report repeated crashes from two synthetic runtime snapshots.
+--
+-- ```march native
+-- mod ExampleDiagnose do
+--   needs IO.Console
+--
+--   fn main() do
+--     let before = Result.unwrap_or(Json.parse("{\"at_ms\":0,\"data\":{}}"), Json.Null)
+--     let after = Result.unwrap_or(Json.parse("{\"at_ms\":1000,\"data\":{\"crashes\":{\"total\":3,\"crashes\":[{\"supervisor\":7,\"at_ms\":900},{\"supervisor\":7,\"at_ms\":950},{\"supervisor\":7,\"at_ms\":990}]}}}"), Json.Null)
+--     let findings = Diagnose.ids_of(Diagnose.findings(before, after))
+--     println(String.join(findings, ", "))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- crash.loop/critical
+-- ```
+--
 -- doc: try
+
 mod Diagnose do
   needs Actor.Introspect
 

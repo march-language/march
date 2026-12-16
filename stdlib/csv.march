@@ -19,6 +19,30 @@
 -- Convenience:
 --   read_csv(path)      -- comma-delimited, :rfc4180, eager
 --   each_csv_row(path, callback) -- comma-delimited, :rfc4180, streaming
+--
+-- Read a file containing a quoted comma. Run in a scratch directory.
+--
+-- ```march native
+-- mod ExampleCsv do
+--   needs IO
+--
+--   fn main() do
+--     let path = "csv-doc-example.csv"
+--     let? _ = Authority.must(File.write(path, "name,city\nAda,\"Paris, France\"\n"))
+--     let rows = Authority.must(Csv.read_csv(path))
+--     let? _ = Authority.must(File.delete(path))
+--     match rows do
+--       Ok([_, [name, city]]) -> println(name ++ " lives in " ++ city)
+--       _ -> panic("expected a header and one data row")
+--     end
+--     Ok(())
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- Ada lives in Paris, France
+-- ```
 
 mod Csv do
   needs IO.FileRead

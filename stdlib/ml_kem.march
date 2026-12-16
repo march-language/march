@@ -11,6 +11,36 @@
 -- builtins are deterministic: this module draws the randomness from
 -- Crypto.random_bytes, and the *_from_seed / encapsulate_with_coins variants
 -- take it explicitly (for test vectors).
+--
+-- Check that encapsulation and decapsulation produce the same secret using fixed test inputs.
+--
+-- ```march native
+-- mod ExampleMlKem do
+--   needs IO.Console
+--
+--   fn main() do
+--     let seed = Bytes.from_string(String.repeat("s", 64))
+--     let coins = Bytes.from_string(String.repeat("c", 32))
+--     match MlKem.keypair_from_seed(seed) do
+--       Ok(keys) ->
+--         match MlKem.encapsulate_with_coins(keys.public_key, coins) do
+--           Ok((ciphertext, expected)) ->
+--             match MlKem.decapsulate(keys.secret_key, ciphertext) do
+--               Ok(actual) -> println(to_string(Bytes.to_hex(actual) == Bytes.to_hex(expected)))
+--               Err(error) -> panic(error)
+--             end
+--           Err(error) -> panic(error)
+--         end
+--       Err(error) -> panic(error)
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- true
+-- ```
+
 mod MlKem do
   needs IO.Random
 

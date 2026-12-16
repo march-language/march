@@ -40,6 +40,25 @@
 -- `client_ctx` and `server_ctx` return `Result(Result(TlsCtx, TlsError),
 -- CapError)`, the outer `Err` a refusal. Handshakes and I/O on a context or
 -- connection you hold need no further authority.
+--
+-- Inspect the ALPN preference and minimum version of an HTTP/2 client configuration.
+--
+-- ```march native
+-- mod ExampleTls do
+--   needs IO.Console
+--
+--   fn main() do
+--     let config = Tls.h2_client_config()
+--     println(String.join(Tls.alpn(config), ", "))
+--     println(Tls.version_to_string(Tls.min_version(config)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- h2, http/1.1
+-- TLS 1.2
+-- ```
 
 mod Tls do
   needs IO.NetConnect.TLS

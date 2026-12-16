@@ -38,6 +38,26 @@
 -- it at large counts (for example 65536 at 1M sockets). A `ws://` backlog
 -- shares the frame strings of a broadcast; a `wss://` backlog is a private
 -- copy of the ciphertext for each socket.
+--
+-- Check that a plug marks an in-memory request for WebSocket upgrade.
+--
+-- ```march native
+-- mod ExampleWebSocket do
+--   needs IO
+--
+--   fn main() do
+--     let request = HttpServer.test_conn(:get, "/ws", [], "")
+--     let response = WebSocket.upgrade(request, fn _ -> ())
+--     println(int_to_string(HttpServer.status(response)))
+--     println(to_string(HttpServer.halted(response)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 101
+-- true
+-- ```
 
 mod WebSocket do
 

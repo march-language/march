@@ -304,7 +304,7 @@ let unlowered_body : Tir.expr =
 let is_stub (fd : Tir.fn_def) = fd.Tir.fn_body == unlowered_body
 
 (** Lower a module. *)
-let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=false) ?(hot_reload=false) ?(shadow_builtins=true) ?(resumable=false) ?(launch=false) ?lazy_bodies (m : Ast.module_) : Tir.tir_module =
+let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=false) ?(hot_reload=false) ?(shadow_builtins=true) ?(resumable=false) ?(launch=false) ?lazy_bodies ?(library_root = fun _ -> false) (m : Ast.module_) : Tir.tir_module =
   _resume := None;
   reset_counter ();
   (* Lazy lowering only for a whole program lowered in one go: never for a
@@ -1617,9 +1617,11 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
       let module_of fns =
         { Tir.tm_name = m.mod_name.txt; tm_fns = fns; tm_types = []; tm_externs = [];
           tm_exports = []; tm_tests = List.rev !test_pairs; tm_io_fns = [] } in
-      if Dce.root_names ~fail_open:false (module_of !fns) = [] then
-        (* No entry point: the prune fails open and keeps every function, so
-           every body is needed.  In declaration order. *)
+      let roots = Dce.root_names ~extra_root:library_root ~fail_open:false
+          (module_of !fns) in
+      if roots = [] then
+        (* With no roots the prune can fail open. Lower every body in
+           declaration order. *)
         List.iter (fun (fd : Tir.fn_def) ->
             if is_stub fd then
               List.iter (fun p -> if p.p_stub == fd then ignore (force p))
@@ -1627,7 +1629,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
           (List.rev !fns)
       else begin
         let roots =
-          Dce.root_names ~fail_open:false (module_of !fns)
+          roots
           @ Hashtbl.fold (fun n () acc -> n :: acc) lazy_seeds []
           @ (top_lets_root :: Tir_names.launch_init_fn :: cfg.lz_extra_roots ())
           (* The prune pins the remote-ref targets of every body it is given,

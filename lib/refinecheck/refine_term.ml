@@ -438,7 +438,7 @@ let ty_keys ~(reaches_any : string -> string list) (t : March_typecheck.Typechec
     type can reach ([type_map]; all of them without one); a builtin of the
     typechecker's table or an [extern], trusted; and otherwise UNRESOLVED,
     which certifies nothing and withholds the hypothesis ([unresolved]). *)
-let build_graph ?type_map ~(file_mod : string) (decls : A.decl list) : graph =
+let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list) : graph =
   let units = ref [] in
   let n_units = ref 0 in
   let edges = ref [] in
@@ -680,13 +680,12 @@ let build_graph ?type_map ~(file_mod : string) (decls : A.decl list) : graph =
   let cur = ref { sc_path = ""; sc_aliases = []; sc_uses = [] } in
   (* The file of the declaration being walked ("" when unknown). *)
   let cur_file = ref "" in
-  (* A key two declarations share, where exactly one is in the walked
-     declaration's own (non-stdlib) file and every other is the stdlib's (a
-     user `fn unwrap` beside the prelude's): the typechecker resolves the
-     file's own, so this is no ambiguity.  Stdlib code still sees both. *)
+  (* The typechecker prefers a file's own declaration to the prelude's.
+     This also applies when checking a stdlib module as the entry file,
+     where its members are flattened alongside the prelude's. *)
   let own_file_decl key =
     let f = !cur_file in
-    if f = "" || March_typecheck.Typecheck_builtins.file_is_stdlib f then None
+    if f = "" || (entry_file <> Some f && March_typecheck.Typecheck_builtins.file_is_stdlib f) then None
     else
       match Hashtbl.find_opt reg_ids key with
       | Some ids -> (
@@ -1774,9 +1773,9 @@ type t = {
   certs : cert array;  (** by SCC index *)
 }
 
-let analyze ?(type_map : (A.span, March_typecheck.Typecheck.ty) Hashtbl.t option)
+let analyze ?(type_map : (A.span, March_typecheck.Typecheck.ty) Hashtbl.t option) ?entry_file
     ~(file_mod : string) (decls : A.decl list) : t =
-  let graph = build_graph ?type_map ~file_mod decls in
+  let graph = build_graph ?type_map ?entry_file ~file_mod decls in
   let nonpos = nonpositive_types decls in
   (* Type names whose mention means "may hold a non-positive type": the
      non-positive ones and every type that reaches one. *)

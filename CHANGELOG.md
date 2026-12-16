@@ -26,6 +26,17 @@ git log is authoritative for exact commits.
   `IO.read_line()` still returns `""` for both.
 - **`HttpServer.send_early_hints(conn, headers)`** lets a handler opt in to sending
   a header-only `103 Early Hints` response before it prepares the final HTTP/1.1 response.
+
+- **Runnable standard-library examples.** The module docs include complete
+  programs for collections, protocols, IO and browser APIs. The doctest sweep
+  runs the native programs and compiles the browser examples.
+
+- **More standard-library guarantees.** Range constructors expose their exact bounds
+  and step to the refinement checker. List, Option and Tuple constructors expose
+  result lengths or length bounds. New verified lemmas cover Option and Result
+  fallbacks, conversion of successful results to options, HTTP status classes and global
+  process identity.
+
 - **`Math.infinity()`, `Math.neg_infinity()` and `Math.nan()`.** Float division by zero
   stops the program in March, so `1.0 / 0.0` was never a way to get an infinity; these name
   the IEEE 754 special values instead of `Math.sqrt(-1.0)` or `Math.log(0.0)`. Test for
@@ -154,6 +165,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Faster reflection reports and native checks of library files.** Reflection reports
+  reuse termination certificates from refinement checking when possible. Capability-only
+  file checks start from the library's own functions and lower the standard-library
+  bodies those functions reach.
 - **`String.split(s, "")` splits into characters (code points), not bytes.** A multi-byte
   character such as `é` or an emoji stays whole instead of being cut into invalid one-byte
   strings. A byte that is not valid UTF-8 is a piece of its own. `String.fold_split` and
@@ -360,6 +375,10 @@ git log is authoritative for exact commits.
 
 ### Documentation
 
+- Added runnable standard-library examples with checked output, including collection
+  pipelines, file and CSV processing, HTTP handler tests, deterministic random draws,
+  streaming JSON, property testing, and linear collections.
+
 - **Hot code reload: new functions, and what still needs a restart.** `docs/hot-code-reload.md`
   gains "Functions new since the last restart" and "What still needs a restart", and its limitations
   list now covers private copies in earlier images, one-host pools, and `--no-new-slots` on the
@@ -373,6 +392,9 @@ git log is authoritative for exact commits.
 - **JS target:** `to_string` of an atom now compiles and prints like the interpreter (`:ok`, `a(1, "x")`), and `==` on payload atoms compares them by value (`:a(1) == :a(1)` was `false`).
 - **`--jit` and the REPL:** the cached stdlib prelude is now keyed on the runtime library it links against. After a runtime-only change, a warm cache used to load the old prelude next to the new runtime, so two copies of the runtime state ran in one process.
 - **REPL:** `march repl FILE` now loads functions that call each other. Before, each was checked alone and reported unbound, so neither could be called. They load together as one module, imported, in both the JIT and the interpreter.
+`Gen.frequency` now shrinks a failing case toward its first alternative with a positive weight, like `Gen.one_of`. Values drawn for a given seed change.
+`march --check` and `march test` accept the stdlib's own test files under `test/stdlib/` that call internal stdlib functions; a `test/stdlib/` directory anywhere else is still user code.
+Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no longer declares a slot; the runtime now agrees with forge, which already refused it.
 - **`String.codepoint_count` gives the same answer on the JS target.** The JS runtime counted
   grapheme clusters (`"e"` plus a combining accent was 1) while the interpreter and native code
   counted codepoints (2), which is what `codepoint_count` and its legacy alias `grapheme_count`

@@ -28,6 +28,24 @@
 -- Prelude functions are called unqualified (`length(xs)`, not
 -- `Prelude.length(xs)`).
 --
+-- Use the functions that March brings into scope automatically to total positive readings.
+--
+-- ```march try
+-- mod ExamplePrelude do
+--   needs IO.Console
+--
+--   fn main() do
+--     let readings = filter([-2, 5, 0, 8], fn n -> n > 0)
+--     let total = fold_left(readings, 0, fn (sum, n) -> sum + n)
+--     println(int_to_string(total))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 13
+-- ```
+--
 -- doc: try
 
 mod Prelude do

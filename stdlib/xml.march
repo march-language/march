@@ -21,6 +21,26 @@
 --   Xml.elem(tag, attrs, kids) : XmlNode
 --   Xml.text_node(s)           : XmlNode
 --
+-- Read an attribute and the text of a nested element.
+--
+-- ```march try
+-- mod ExampleXml do
+--   needs IO.Console
+--
+--   fn main() do
+--     let root = Xml.root(Xml.parse_exn("<book id=\"42\"><title>March &amp; Friends</title></book>"))
+--     let title = Option.flat_map(Xml.find(root, "title"), Xml.text)
+--     println(Option.unwrap_or(Xml.attr(root, "id"), "missing id"))
+--     println(Option.unwrap_or(title, "untitled"))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 42
+-- March & Friends
+-- ```
+--
 -- doc: try
 
 mod Xml do

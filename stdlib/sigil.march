@@ -12,6 +12,23 @@
 -- IOList.from_strings([...]) with separate segments for static and
 -- dynamic parts, avoiding intermediate string concatenation.
 --
+-- Embed a small TOML configuration and read a typed setting.
+--
+-- ```march try
+-- mod ExampleSigil do
+--   needs IO.Console
+--
+--   fn main() do
+--     let config = ~toml"workers = 4"
+--     println(int_to_string(Option.unwrap_or(Toml.get_int(config, "workers"), 1)))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 4
+-- ```
+--
 -- doc: try
 
 mod Sigil do
@@ -41,8 +58,8 @@ mod Sigil do
 
   ## Examples
 
-      march> Sigil.toml("a = 1") == TTable([("a", TInt(1))])
-      true
+      march> Option.unwrap_or(Toml.get_int(Sigil.toml("a = 1"), "a"), 0)
+      1
       march> Toml.get(Sigil.toml("[server]\nport = 8080"), "server")
       Some(TTable([("port", TInt(8080))]))
   """

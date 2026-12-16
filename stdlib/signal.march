@@ -31,6 +31,23 @@
 --
 -- (Post-7.1 the short `fn -> body` zero-arg spelling works; `fn () -> body`
 -- and `fn _ -> body` are also accepted.)
+--
+-- Handle a signal sent by the example process itself.
+--
+-- ```march native
+-- mod ExampleSignal do
+--   needs IO.Console, IO.Signal
+--
+--   fn main() do
+--     Authority.must(Signal.watch(Signal.Usr2, fn -> Authority.ignore(println("handled USR2"))))
+--     Authority.must(Signal.raise(Signal.Usr2))
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- handled USR2
+-- ```
 
 mod Signal do
   needs IO.Signal

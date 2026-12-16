@@ -9,13 +9,24 @@
 -- Requires --target js; the native compiler and REPL have no implementation
 -- of these externs.
 --
--- Usage:
---   match Js.Dom.find("counter") do
---     None    -> ()
---     Some(el) ->
---       Js.Dom.set_text(el, "0")
---       Js.Dom.listen(el, "click", fn _ -> Js.Dom.set_text(el, "clicked!"))
+-- Add a button that changes its label when clicked. Save this program as
+-- `example.march` and run `march --target js -o example.mjs example.march`.
+-- In the same directory, serve an HTML page containing
+-- `<script type="module" src="./example.mjs"></script>`.
+--
+-- ```march js
+-- mod ExampleDom do
+--   needs Ffi
+--   needs IO.Foreign
+--
+--   fn main() do
+--     let button = Js.Dom.create("button")
+--     Js.Dom.set_text(button, "Click me")
+--     Js.Dom.listen(button, "click", fn _ -> Js.Dom.set_text(button, "Clicked!"))
+--     Js.Dom.append(Js.Dom.body(), button)
 --   end
+-- end
+-- ```
 --
 -- Note: set_timeout/set_interval/on_frame take a zero-arg callback typed
 -- `Unit -> Unit` — pass a 0-arg lambda `fn -> ...` (the typechecker accepts

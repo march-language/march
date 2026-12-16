@@ -10,6 +10,27 @@
 -- The caller supplies a `to_bytes : a -> String` function for leaf hashing.
 -- Hashes are lowercase hex SHA-256 strings (Crypto.sha256).
 --
+-- Compare two snapshots and count the leaves that changed.
+--
+-- ```march try
+-- mod ExampleMerkle do
+--   needs IO.Console
+--
+--   fn main() do
+--     let before = Merkle.build(["draft", "approved", "published"], identity)
+--     let after = Merkle.build(["draft", "reviewed", "published"], identity)
+--     match (before, after) do
+--       (Some(old), Some(new)) -> println(int_to_string(List.length(Merkle.diff(old, new))))
+--       _ -> panic("expected two non-empty snapshots")
+--     end
+--   end
+-- end
+-- ```
+--
+-- ```output
+-- 1
+-- ```
+--
 -- doc: try
 
 mod Merkle do

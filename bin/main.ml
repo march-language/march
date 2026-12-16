@@ -871,6 +871,7 @@ let print_termination_report ~filename ~user_files ~type_map (m : March_ast.Ast.
   in
   let t =
     March_refinecheck.Refine_term.analyze ~type_map
+      ~entry_file:m.March_ast.Ast.mod_name.March_ast.Ast.span.March_ast.Ast.file
       ~file_mod:m.March_ast.Ast.mod_name.March_ast.Ast.txt m.March_ast.Ast.mod_decls
   in
   List.iter prerr_endline (March_refinecheck.Refine_term.report_lines ~is_user:is_user_span t)
@@ -1010,20 +1011,19 @@ let print_refine_report_sites_all ~filename ~user_files () =
    (lib/refinecheck/refine_reflect.ml).  Run AFTER [Division_safety], whose
    [Division] verdicts R4 reads from the ledger.  Inert: nothing else reads
    the analysis. *)
-let reflect_rows ~type_map ~(recheck : unit -> unit)
+let reflect_rows ~type_map ~certs ~(recheck : unit -> unit)
     (m : March_ast.Ast.module_) : March_refinecheck.Refine_reflect.row list =
   let module RR = March_refinecheck.Refine_reflect in
   let module RT = March_refinecheck.Refine_term in
-  (* R2 needs a certificate for every recursive SCC of user code, which the
-     refinement walk decides only for DEMANDED SCCs.  Demanding them in the
-     real check (as --termination-report does) would file termination
-     obligations into the ledger this run also reports, so the demand runs
-     here instead: the same check again, with every user SCC demanded,
-     against a scratch ledger and a throwaway diagnostic context.  The real
-     ledger is restored by [with_scratch]; only the certificates are kept. *)
+  (* R2 needs a certificate for every recursive SCC of user code. The
+     refinement pass can supply them if its walk covered all metric sites
+     the report needs. Any extra metric obligations are checked against a
+     scratch ledger so they stay out of the program's refinement report. *)
   let certs =
     if !RT.check_all then Hashtbl.copy RT.last_certs
-    else begin
+    else match certs with
+    | Some cs -> cs
+    | None ->
       let saved = Hashtbl.copy RT.last_certs in
       RT.check_all := true;
       Fun.protect
@@ -1035,12 +1035,12 @@ let reflect_rows ~type_map ~(recheck : unit -> unit)
           March_refinecheck.Obligation.with_scratch (fun () ->
               recheck ();
               Hashtbl.copy RT.last_certs))
-    end
   in
   let module O = March_refinecheck.Obligation in
   let module RE = March_refinecheck.Refine_encode in
   let t =
     March_refinecheck.Refine_term.analyze ~type_map
+      ~entry_file:m.March_ast.Ast.mod_name.March_ast.Ast.span.March_ast.Ast.file
       ~file_mod:m.March_ast.Ast.mod_name.March_ast.Ast.txt m.March_ast.Ast.mod_decls
   in
   let ne = Hashtbl.create 64 in
@@ -1074,17 +1074,17 @@ let user_span ~filename ~user_files (span : March_ast.Ast.span) =
   let f = span.March_ast.Ast.file in
   f = filename || f = "" || f = "<unknown>" || List.mem f user_files
 
-let print_reflect_report ~filename ~user_files ~type_map ~recheck m =
+let print_reflect_report ~filename ~user_files ~type_map ~certs ~recheck m =
   List.iter prerr_endline
     (March_refinecheck.Refine_reflect.report_lines ~is_user:(user_span ~filename ~user_files)
-       (reflect_rows ~type_map ~recheck m))
+       (reflect_rows ~type_map ~certs ~recheck m))
 
 (* --law-coverage (specs/2026-11-04-law-coverage-design.md §4): the lemma table
-   is read BEFORE [reflect_rows], whose re-check would rebuild it. *)
-let print_law_coverage ~filename ~user_files ~type_map ~recheck ~file_mod m =
+   is read BEFORE [reflect_rows], whose fallback can rebuild it. *)
+let print_law_coverage ~filename ~user_files ~type_map ~certs ~recheck ~file_mod m =
   let module LC = March_refinecheck.Law_coverage in
   let lemmas = !March_refinecheck.Refine_check.lemma_defs in
-  let rows = reflect_rows ~type_map ~recheck m in
+  let rows = reflect_rows ~type_map ~certs ~recheck m in
   let entries =
     LC.entries ~file_mod ~entry_file:filename ~rows ~lemmas ~decls:m.March_ast.Ast.mod_decls
       ~is_user:
@@ -3388,9 +3388,11 @@ let run_test_cmd args =
     March_refinecheck.Refine_term.infer :=
       !termination_report || !refine_infer || !refine_infer_json || !refine_infer_apply || !refine_infer_diff;
     Schema_migration.load_baseline ~filename;
+    let reflect_certs = ref None in
     March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
       ~stdlib_files:(stdlib_span_files stdlib_decls)
       ?audit:(if !refine_audit then Some (fun r -> audit_result := r) else None)
+      ?reflect_certs:(if (!reflect_report || !law_coverage) && not !termination_report then Some reflect_certs else None)
       ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls
       ~type_map
       errors desugared;
@@ -3414,7 +3416,7 @@ let run_test_cmd args =
     if !reflect_parity then run_reflect_parity ~filename ~user_files ();
     if !lemma_test then run_lemma_test ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ();
     if !reflect_report then
-      print_reflect_report ~filename ~user_files ~type_map
+      print_reflect_report ~filename ~user_files ~type_map ~certs:!reflect_certs
         ~recheck:(fun () ->
           March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
             ~stdlib_files:(stdlib_span_files stdlib_decls)
@@ -3422,7 +3424,7 @@ let run_test_cmd args =
             (March_errors.Errors.create ()) desugared)
         desugared;
     if !law_coverage then
-      print_law_coverage ~filename ~user_files ~type_map
+      print_law_coverage ~filename ~user_files ~type_map ~certs:!reflect_certs
         ~file_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt
         ~recheck:(fun () ->
           March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
@@ -4039,6 +4041,17 @@ let depend_store : (user_files:string list -> artifact:string -> diag:string -> 
 
 let compile filename =
   Schema_migration.cas_entry := filename;
+  let verifying_fix = !fix_verify_source <> None in
+  let omitted_fix_reports =
+    if verifying_fix && !check_json then begin
+      (* The fix verifier compares diagnostic codes. Its caller produces the
+         reports, and requesting them here also forces the stdlib walk. *)
+      let reports = [ refine_report; refine_report_sites; refine_report_sites_all; reflect_report; law_coverage ] in
+      let omitted = List.exists ( ! ) reports in
+      List.iter (fun flag -> flag := false) reports;
+      omitted
+    end else false
+  in
   (* Enable backtraces so an internal-error report (below) is actionable
      even without OCAMLRUNPARAM=b. *)
   Printexc.record_backtrace true;
@@ -4071,7 +4084,10 @@ let compile filename =
        --refine-report came to look broken.  Correctness of a diagnostic flag
        beats a cache hit on the run that asked for the diagnostic. *)
     if
-      refine_suggest_active () || !refine_report || !guarantees || !validate_projections || !refine_report_sites || !refine_audit
+      omitted_fix_reports
+      (* Patched dependency overlays are not in a source cache key. *)
+      || (verifying_fix && Hashtbl.length March_resolver.Resolver.overlays > 0)
+      || refine_suggest_active () || !refine_report || !guarantees || !validate_projections || !refine_report_sites || !refine_audit
       || !termination_report || !reflect_report || !refine_report_sites_all
       || !reflect_deps || !reflect_parity || !emit_lemma_manifest || !lemma_test || !law_coverage
       || !report_contracts || !why_copies || !why_copies_json
@@ -4716,9 +4732,11 @@ let compile filename =
   March_refinecheck.Refine_term.infer :=
     !termination_report || !refine_infer || !refine_infer_json || !refine_infer_apply || !refine_infer_diff;
   Schema_migration.load_baseline ~filename;
+  let reflect_certs = ref None in
   March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
     ~stdlib_files:(stdlib_span_files stdlib_decls)
     ?audit:(if !refine_audit then Some (fun r -> audit_result := r) else None)
+    ?reflect_certs:(if (!reflect_report || !law_coverage) && not !termination_report then Some reflect_certs else None)
     ~pre_desugar_decls:module_ast.March_ast.Ast.mod_decls
     ~type_map
     ?skip_stdlib_bodies:(refine_skip_stdlib_bodies ~filename)
@@ -4752,7 +4770,7 @@ let compile filename =
   if !reflect_parity then run_reflect_parity ~filename ~user_files ();
   if !lemma_test then run_lemma_test ~filename ~entry_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt ();
   if !reflect_report then
-    print_reflect_report ~filename ~user_files ~type_map
+    print_reflect_report ~filename ~user_files ~type_map ~certs:!reflect_certs
       ~recheck:(fun () ->
         March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
           ~stdlib_files:(stdlib_span_files stdlib_decls)
@@ -4760,7 +4778,7 @@ let compile filename =
           (March_errors.Errors.create ()) desugared)
       desugared;
   if !law_coverage then
-    print_law_coverage ~filename ~user_files ~type_map
+    print_law_coverage ~filename ~user_files ~type_map ~certs:!reflect_certs
       ~file_mod:module_ast.March_ast.Ast.mod_name.March_ast.Ast.txt
       ~recheck:(fun () ->
         March_refinecheck.Refine_check.check_module ~measure_axioms:!measure_axioms
@@ -4945,20 +4963,17 @@ let compile filename =
      the check passes read, the pre-opt snapshot, is taken after the prune
      has removed every unreached stub.  The one reader before the prune,
      [Cap_static.host_scope_findings], runs only with host-scoped network
-     capabilities, which keep lowering eager here.  A module with no entry
-     point (a library file under --check) has no prune roots: the demand loop
-     then lowers every body, as eager lowering would.  --check output is the
-     same either way (scripts/lazy-lower-gate.sh --check). *)
-  let lazy_bodies = lazy (
+     capabilities, which keep lowering eager here. *)
+  let can_prune_before_mono = lazy (
       let t = parse_target !target_str in
       let net_scoped () =
         not (List.for_all (fun (_, ds) -> ds = [])
                (March_typecheck.Typecheck.declared_net_scopes typecheck_env
                   ~entry_module:desugared.March_ast.Ast.mod_name.March_ast.Ast.txt)) in
-      if !opt_enabled && !hot_reload_prefix = None && not is_js_target
+      !opt_enabled && !hot_reload_prefix = None && not is_js_target
          && not (March_tir.Llvm_emit.is_wasm_target t) && t <> March_tir.Llvm_emit.Js
          && not !compile_so && not !do_test && not !report_contracts
-         && March_tir.Pass_switch.on "dce-pre-mono" && March_tir.Pass_switch.on "lazy-lower"
+         && March_tir.Pass_switch.on "dce-pre-mono"
          && not !dump_phases && Sys.getenv_opt "MARCH_DUMP_TXT" = None
          && !query_collector = None && !query_req = None
          && not (March_tir.Tir_verify.enabled ())
@@ -4967,12 +4982,13 @@ let compile filename =
          && not (cap_mocking ())
          && March_caps.Dep_grants.active () = []
          && March_caps.Dep_grants.edges () = []
-         && not (net_scoped ())
-      then
-        Some { March_tir.Lower.lz_extra_roots = (fun () ->
-            March_tir.Auth_rt.minted_callees ~needs:March_tir.Lower.fn_needs_tbl
-              ~sites:March_tir.Lower.restrict_sites ~grants:March_tir.Lower.fn_grant_tbl) }
-      else None) in
+         && not (net_scoped ())) in
+  let lazy_bodies = lazy (
+    if March_tir.Pass_switch.on "lazy-lower" && Lazy.force can_prune_before_mono then
+      Some { March_tir.Lower.lz_extra_roots = (fun () ->
+          March_tir.Auth_rt.minted_callees ~needs:March_tir.Lower.fn_needs_tbl
+            ~sites:March_tir.Lower.restrict_sites ~grants:March_tir.Lower.fn_grant_tbl) }
+    else None) in
   (* The TIR-side capability checks for the modes that do not lower the
      program themselves (--check, --check-json, --emit-core-ast, the
      interpreter, --jit): lowered on demand by [Cap_static.check_program].
@@ -4986,8 +5002,24 @@ let compile filename =
   let shared_check = lazy (
     if is_js_target || !do_test then None
     else
+      let contracts_needed = March_tir.Contract_pipeline.check_contracts_needed
+          ~user_decls:user_contract_decls
+          ~user_ast:user_only_desugared.March_ast.Ast.mod_decls desugared in
+      (* For capability-only file checks, use the ceiling's fallback roots
+         before it gets the snapshot. Compute them only if DCE finds no
+         ordinary entry point. The eager lowering oracle uses the same roots. *)
+      let library_root =
+        if (!do_check || !check_json) && not contracts_needed
+           && Lazy.force can_prune_before_mono then
+          let predicate = lazy (
+            let user_fns = user_fn_names_of ~stdlib_files:(stdlib_span_files stdlib_decls)
+                desugared in
+            let stdlib_mods = stdlib_module_names stdlib_decls in
+            is_user_tir_fn ~user_fns ~stdlib_mods) in
+          Some (fun n -> Lazy.force predicate n)
+        else None in
       March_tir.Contract_pipeline.shared_check ~type_map ~opt:!opt_enabled
-        ?lazy_bodies:(Lazy.force lazy_bodies)
+        ?lazy_bodies:(Lazy.force lazy_bodies) ?library_root
         (* --timings: the check paths' lowering and pipeline used to be
            invisible after the `typecheck` stamp, though they are a third of
            a plain --check.  The counts also show whether lazy lowering
@@ -5007,10 +5039,7 @@ let compile filename =
                             (String.concat "\n"
                                (List.map March_tir.Pp.string_of_fn_def tir.March_tir.Tir.tm_fns
                                 @ List.map March_tir.Pp.string_of_type_def tir.March_tir.Tir.tm_types)))) 0 12)))
-        ~full:((not !check_json)
-               && March_tir.Contract_pipeline.check_contracts_needed
-                 ~user_decls:user_contract_decls
-                 ~user_ast:user_only_desugared.March_ast.Ast.mod_decls desugared)
+        ~full:(not !check_json && contracts_needed)
         desugared) in
   let cap_findings = lazy (
     cap_findings_of cap_static_input

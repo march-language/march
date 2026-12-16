@@ -448,7 +448,11 @@ let run ~changed (m : Tir.tir_module) : Tir.tir_module =
     (* Hot Code Reload: a reloadable (boundary) function must never be inlined,
        or its call sites would be fixed into callers and could not be swapped. *)
     let is_reloadable = never_inline fd.Tir.fn_name in
-    if is_pure && is_small && not is_reloadable then
+    (* Expose the checked FP32 map to Native_map_inline even when the wrapper
+       has several callers. Its mismatch arm releases the callback after
+       Perceus, so the ordinary purity check excludes it. *)
+    let exposes_native_map = fd.Tir.fn_name = "Gpu.map2" in
+    if (is_pure || exposes_native_map) && is_small && not is_reloadable then
       Hashtbl.add fn_env fd.Tir.fn_name fd
   ) m.Tir.tm_fns;
   let recursive = recursive_candidate_names fn_env in
