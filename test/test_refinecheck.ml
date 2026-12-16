@@ -17386,22 +17386,34 @@ let callback_elements_suite =
     gated "a component name rebound by a later match is not the component" (fun () ->
         (* `t` from `Cons(h, t)` on `xs` is structural; the `t` bound by the
            inner `match zs` is zs's tail and must not inherit that trust, nor
-           may a parameter spelled like a component.  Found in review. *)
-        let (_, v, s) =
-          ledger3
-            (m "  fn h(xs : List(Int), zs : List(Int)) : List({Int | _ > 0}) do\n\
-                \    match xs do\n\
-                \      Cons(_, t) ->\n\
-                \        match zs do\n\
-                \          Cons(_, t) -> h(t, t)\n\
-                \          Nil -> Nil\n\
-                \        end\n\
-                \      Nil -> Nil\n\
-                \    end\n\
-                \  end\n")
+           may a parameter spelled like a component.  Found in review.
+
+           The call is `h(t, zs)`: `t` at `xs`'s position is not a component
+           of `xs`, and `zs` is passed whole, so nothing falls (the function
+           loops on a non-empty `zs`).  Until 2026-12-16 this case called
+           `h(t, t)`, which DOES descend, on `zs`: the scope-aware
+           certificate ([Refine_encode.structural_arg_occurrences]) sees that
+           the inner `t` is `zs`'s own component, so that call is certified
+           and its element return proved; the case below pins it. *)
+        let h rec_args =
+          m ("  fn h(xs : List(Int), zs : List(Int)) : List({Int | _ > 0}) do\n\
+              \    match xs do\n\
+              \      Cons(_, t) ->\n\
+              \        match zs do\n\
+              \          Cons(_, t) -> h(" ^ rec_args ^ ")\n\
+              \          Nil -> Nil\n\
+              \        end\n\
+              \      Nil -> Nil\n\
+              \    end\n\
+              \  end\n")
         in
+        let (_, v, s) = ledger3 (h "t, zs") in
         Alcotest.(check int) "nothing violated" 0 v;
-        Alcotest.(check bool) "the self-call through a rebound name is skipped" true (s >= 1));
+        Alcotest.(check bool) "the self-call through a rebound name is skipped" true (s >= 1);
+        let (p, v, s) = ledger3 (h "t, t") in
+        Alcotest.(check int) "h(t, t): nothing violated" 0 v;
+        Alcotest.(check int) "h(t, t): descends on zs, nothing skipped" 0 s;
+        Alcotest.(check bool) "h(t, t): the element return is proved" true (p >= 1));
 
     gated "a lambda violating a declared codomain is reported with a witness (row k)" (fun () ->
         let apply =
