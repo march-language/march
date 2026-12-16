@@ -1742,10 +1742,44 @@ let inject_defaults (interfaces : (string * interface_def) list) (d : decl) : de
                   so was correct).  A non-lambda default (a bare value method)
                   keeps the zero-param clause. *)
                let desugared = desugar_expr default_expr in
+               (* A default of function type whose body is NOT a lambda (a
+                  `match` or `if` that picks one, say) used to keep the
+                  zero-param clause too, so compiled code called a 0-param
+                  function with the method's arguments and used the closure it
+                  returned as the result: a crash.  Give the synthesised fn the
+                  method's parameters and apply the body's value to them.  The
+                  body then runs on each call, in both backends.  The arity is
+                  that of the lambda the body ends in, else the number of
+                  arrows in the method's type. *)
+               let rec tail_lambda_arity (e : expr) =
+                 match e with
+                 | ELam (ps, _, _) -> Some (List.length ps)
+                 | EMatch (_, b :: _, _) -> tail_lambda_arity b.branch_body
+                 | EIf (_, t, _, _) -> tail_lambda_arity t
+                 | EBlock (es, _) when es <> [] ->
+                   tail_lambda_arity (List.nth es (List.length es - 1))
+                 | EAnnot (e, _, _) -> tail_lambda_arity e
+                 | _ -> None
+               in
+               let rec arrow_count (t : ty) =
+                 match t with TyArrow (_, r) -> 1 + arrow_count r | _ -> 0 in
                let clause_params, clause_body =
                  match desugared with
                  | ELam (ps, body, _) -> List.map (fun p -> FPNamed p) ps, body
-                 | other -> [], other
+                 | other ->
+                   let arity = match arrow_count m.md_ty with
+                     | 0 -> 0
+                     | n -> Option.value (tail_lambda_arity other) ~default:n in
+                   if arity = 0 then [], other
+                   else begin
+                     let sp = m.md_name.span in
+                     let names = List.init arity (fun i ->
+                         { txt = Printf.sprintf "$dflt%d" i; span = sp }) in
+                     ( List.map (fun n ->
+                           FPNamed { param_name = n; param_ty = None;
+                                     param_lin = Unrestricted }) names,
+                       EApp (other, List.map (fun n -> EVar n) names, sp) )
+                   end
                in
                let fn_def : fn_def = {
                  fn_name = m.md_name;

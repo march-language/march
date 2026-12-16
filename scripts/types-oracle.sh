@@ -119,6 +119,17 @@ fresh_cwd _warmup
 # are SORTED below, so interleaving across workers cannot move a byte — the
 # same property check_types.sh relies on.  Never parallelise without the sort.
 export EXE ROOT DIR
+# A fixture that is stdlib plumbing says so in a header line within its first
+# five lines (`-- compile-flags: --stdlib-source`); without the flag it is
+# refused as `stdlib_internal` and the oracle would record only that refusal.
+# Same rule as header_compile_flags in test/test_ir_verify.ml.
+header_flags() {
+  if head -5 "$1" | grep -qE '^-- compile-flags: --stdlib-source( |$)'; then
+    echo --stdlib-source
+  fi
+}
+export -f header_flags
+
 sweep_one() {
   f="$1"
   # Namespace by parent dir: basenames collide across the four corpora.
@@ -136,7 +147,7 @@ sweep_one() {
   # export vs this worktree) even after the prefix is stripped.  Symlinking the
   # corpus roots into the cwd gives the relative path without the shared cache.
   fresh_cwd "$tag"
-  (cd "$DIR/cwd/$tag" && MARCH_STDLIB=stdlib "$EXE" --emit-core-ast "${f#$ROOT/}") 2>&1 \
+  (cd "$DIR/cwd/$tag" && MARCH_STDLIB=stdlib "$EXE" $(header_flags "$f") --emit-core-ast "${f#$ROOT/}") 2>&1 \
     | sed "s|$ROOT/||g" | sed -E 's#[A-Za-z0-9_./-]*stdlib/#stdlib/#g' \
     > "$DIR/json/$tag.json"
   printf '%s  %s\n' "$(shasum -a 256 < "$DIR/json/$tag.json" | cut -d' ' -f1)" "$tag" \
@@ -144,7 +155,7 @@ sweep_one() {
   # Tier 2: the rendered diagnostic text, tagged so a fixture that stops
   # emitting shows up as its lines disappearing rather than as a silent shift.
   fresh_cwd "$tag"
-  (cd "$DIR/cwd/$tag" && MARCH_STDLIB=stdlib "$EXE" --check "${f#$ROOT/}") 2>&1 \
+  (cd "$DIR/cwd/$tag" && MARCH_STDLIB=stdlib "$EXE" --check $(header_flags "$f") "${f#$ROOT/}") 2>&1 \
     | sed "s|$ROOT/||g" | sed -E 's#[A-Za-z0-9_./-]*stdlib/#stdlib/#g' \
     | sed "s|^|$tag: |" >> "$DIR/diag.parts/$tag"
 }

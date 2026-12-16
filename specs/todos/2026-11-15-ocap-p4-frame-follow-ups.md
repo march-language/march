@@ -6,9 +6,9 @@ Open items left by Task 4 (run-time frames, lib/tir/auth_rt.ml):
   (decision 7): its own file, now `specs/progress/2026-11-26-ocap-framed-mutual-tail-recursion.md` (fixed for function frames 2026-11-26; grants in `specs/todos/2026-11-26-grant-frame-tail-calls.md`).
 - Interface impl methods and REPL-shell (`Lower` resumable path) fns with a
   `needs` clause get no frame, in either backend (no `note_fn_needs` there).
-- The interpreter skips the frame of any fn named `main`; compiled code
-  skips only the entry `main` (`Tir_names.entry_main_of_names`). A scoped
-  clause on a non-entry `Mod.main` therefore differs.
+- (Fixed 2026-12-16, `specs/progress/2026-12-16-ocap-interp-non-entry-main-framed.md`: the
+  interpreter framed no fn named `main`; it now skips only the entry `main`, as compiled code
+  does.)
 - A path check still normalizes the target once per layer that has a path
   scope; hoisting it to once per check would shave ~100 ns per extra layer.
 

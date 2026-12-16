@@ -271,6 +271,7 @@ type env = {
   own_cap_closures : (string, string list) Hashtbl.t;
   body_cap_closures : (string, string list) Hashtbl.t;
   stdlib_fns : (string, unit) Hashtbl.t;
+  net_dest_params : (string, int) Hashtbl.t;
   deprecated_fns : (Typecheck_types.scheme * Typecheck_types.Ast.span * string) list ref;
   (** [@[deprecated("message")]] functions: exported scheme, declaring
       module's span, message.  See the implementation's comment. *)

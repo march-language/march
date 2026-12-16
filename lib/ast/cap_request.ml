@@ -177,3 +177,9 @@ let launch_request (m : module_) : string * bool =
 (** A test file's request: its module's `needs` line (design §21), whatever
     `main` it may also declare. *)
 let test_request (m : module_) : string * bool = request_of_entries (needs_of m.mod_decls)
+
+(** An interactive session's request: every capability kind (ocap phase 7
+    added the two outside IO, Actor.Introspect and Actor.Debug), unscoped.
+    The terminal REPL ([March_repl.Repl.launch_repl_authority]) and the
+    in-browser March (js/march_browser.ml) both launch with it. *)
+let repl_request = "IO, Actor.Introspect, Actor.Debug"

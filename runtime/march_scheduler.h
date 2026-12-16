@@ -633,6 +633,8 @@ typedef struct march_proc {
      * to a deque, the global runq or the pin queue, so it never migrates.
      * While queued there it is linked through `next`, like the global runq. */
     struct march_sched_host   *host;
+    /* The pid registry chunk holding this proc's slot (registry_add). */
+    void                      *reg_chunk;
     /* Nonzero while this green thread is inside march_logger_dispatch's
      * appender calls: its println / print_stderr lines go to the log buffer
      * (march_runtime.c, "Log output buffer") instead of one write(2) each.
@@ -889,10 +891,16 @@ int          march_sched_host_run(march_sched_host *h);
  * host's caller learns of a released proc's end its own way (the proc's
  * code tells it); march_sched_host_live stops counting it at release. */
 void         march_sched_host_set_release(march_sched_host *h, int on);
+/* march_epoch_advance calls this once a new code epoch is current: hosts give
+ * back the pins on older epochs they were keeping for their next spawns. */
+void         march_sched_hosts_drop_pins(void);
 /* Procs of [h] that have not finished yet (host thread only). */
 int64_t      march_sched_host_live(const march_sched_host *h);
 /* No notify after this returns (the loop is about to close what notify
- * writes to).  Procs may still be woken and run by march_sched_host_run. */
+ * writes to).  Procs may still be woken and run by march_sched_host_run.
+ * Required before the scheduler can shut down: a host holds on to a few of
+ * its dead procs' counts for its next spawns (march_scheduler.c, "Host
+ * credit"), and this gives them back. */
 void         march_sched_host_close(march_sched_host *h);
 
 /* Cooperatively yield the CPU back to the scheduler. */
@@ -1036,9 +1044,11 @@ int64_t      march_sched_held_count(march_proc *p);
 
 /* ── Cross-file stat counters (indices 3-5 and 7 of march_sched_stat) ───
  * Reserved slots bumped from outside march_scheduler.c (march_runtime.c and
- * later scheduler features) — exposed as a raw array so new counters don't
- * need new symbols, just a new reserved index. */
-extern _Atomic int64_t march_stat_counters[16];
+ * later scheduler features) through one entry point, so new counters don't
+ * need new symbols, just a new reserved index.  Split per thread: several are
+ * bumped for every green thread that dies, and one shared word for each would
+ * be written by every core on every HTTP request. */
+void         march_stat_bump(int which);
 #define MARCH_STAT_STACK_FAIL       3
 #define MARCH_STAT_MSGS_DROPPED     4
 #define MARCH_STAT_STACKS_RECYCLED  5
@@ -1053,9 +1063,10 @@ extern _Atomic int64_t march_stat_counters[16];
 /* Index 11 of march_sched_stat is actor metas retired and still waiting for
  * their grace period: retired minus freed (both bumped by march_runtime.c). */
 #define MARCH_STAT_METAS_RETIRED   11
+#define MARCH_STAT_PROCS_SPAWNED   12   /* read as index 1 */
 
 /* Observability: a single raw stat read by index. See the index contract in
- * march_stat_counters' comment above and stdlib/scheduler.march's `stat`
+ * march_stat_bump's comment above and stdlib/scheduler.march's `stat`
  * doc. Unknown indices return 0 (forward-compatible with new counters). */
 int64_t      march_sched_stat(int64_t which);
 

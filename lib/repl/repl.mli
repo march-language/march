@@ -75,6 +75,12 @@ val maybe_precompile_stdlib :
   type_map:(March_ast.Ast.span, March_typecheck.Typecheck.ty) Hashtbl.t ->
   unit
 
+(** Asked before `:load FILE` / `:reload` loads a file: [Error text] refuses
+    the load and [text] is shown.  The driver installs the dependency-grant
+    check that `march repl FILE` runs on its entry; the default accepts
+    everything. *)
+val load_check : (string -> (unit, string) result) ref
+
 val run :
   ?stdlib_decls:March_ast.Ast.decl list ->
   ?debug_hooks:debug_hooks option ->

@@ -1244,6 +1244,11 @@ let is_local_binding (name : string) : bool =
   Hashtbl.mem _fn_param_types name || Hashtbl.mem _scope_locals name
 
 let resolve_use_alias (env : env) (name : string) : string =
+  (* Generated code's spelling of a builtin ([Ast.unshadowable_builtins]):
+     the builtin itself, whatever the program declares under the bare name. *)
+  match List.assoc_opt name March_ast.Ast.unshadowable_builtins with
+  | Some builtin -> builtin
+  | None ->
   if Hashtbl.mem _fn_param_types name then name
   else if Hashtbl.mem _scope_locals name then name
   (* An entry-file fn named like a C-symbol builtin: the reference means the

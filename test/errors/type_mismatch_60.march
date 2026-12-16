@@ -1,0 +1,11 @@
+mod Main do
+  needs IO.FileRead
+
+  -- The `let?` hint shows the entry as March source: the non-ASCII text is
+  -- printed as written, not as byte escapes.
+  fn count(dir : String) : Int do
+    restrict IO.FileRead(dir, "données/") do
+      0
+    end
+  end
+end

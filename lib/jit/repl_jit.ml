@@ -1349,6 +1349,13 @@ let checked_type_map ((errors, type_map) : March_errors.Errors.ctx * _) =
     Silently ignores non-DMod decls. *)
 let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
   match d with
+  (* A preloaded file's declarations arrive flat, so its interfaces and
+     impls come here on their own.  They only join the context: a later
+     fragment that calls the method lowers the impl's body from there and
+     compiles the specialisation its call site needs
+     ([Lower.collect_iface_impls], the non-stdlib top-level case). *)
+  | March_ast.Ast.DInterface _ | March_ast.Ast.DImpl _ ->
+    ctx.stdlib_decls <- ctx.stdlib_decls @ [d]
   | March_ast.Ast.DMod _ ->
     (* Append to stdlib_context so subsequent REPL expression lowerings can
        find this module's type definitions and assign correct variant tags. *)

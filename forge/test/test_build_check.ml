@@ -1651,7 +1651,15 @@ let test_run_interpreted_passes_ffi_sources () =
 
 let () =
   setup_hermetic_march ();
-  Alcotest.run "build_check" [
+  (* CI's macOS job keeps the native builds and runs and the symlink cases; the
+     rest drives `march --check` and runs on Linux only. *)
+  Alcotest.run "build_check"
+  @@ Test_helpers.keep_os_sensitive ~groups:[ "forge build"; "forge run" ]
+       ~cases:
+         [ ("forge check", [ "directory walks stop at symlink cycles" ]);
+           ("forge fix PATH",
+            [ "a symlink stays a symlink"; "a file and a symlink to it are fixed once" ]) ]
+  [
     "forge check", [
       Alcotest.test_case "clean lib project passes"          `Quick test_check_clean_lib;
       Alcotest.test_case "directory walks stop at symlink cycles" `Quick test_walks_stop_at_symlink_cycles;
