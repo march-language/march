@@ -43,3 +43,22 @@ is not specialised, so the runtime renderer sees a header and a type id. That is
 at those boundaries; equality and hashing of erased values must not change. Write a short design
 note first. This unblocks 2026-10-07-module-type-layouts.md, which must not widen layouts before
 it lands.
+
+## Re-checked 2026-12-16
+
+The repro still prints `1` and `2` compiled (run on e591fe34f); `to_string(true)` in the same erased
+lambda prints `1` compiled too. Plan: specs/plans/2026-12-16-large-unblocked-bugs-plan.md, section 2.
+Two constraints on the boxing decision, by reading:
+
+- An ordinary boxed cell would change `==`: `march_poly_eq` is identity on two distinct heap cells,
+  so the box needs a reserved tag that equality and compare unwrap. There is no erased hash to
+  preserve.
+- `Box(Meters(2))` is a newtype of a newtype, so a header on the outer value cannot name the inner
+  one. The box must carry the static type's descriptor id.
+
+Why the lambda is erased (by reading, confirm with `--dump-tir`): mono's in-place case
+(`lib/tir/mono.ml:1395-1466`) looks up calls by the lambda's lifted name, and calls go through the
+`let` binder. Open risk: if the call site cannot tell an erased callee from a specialised one,
+boxing has to happen on every closure call of such a type, which is more than "one allocation at
+those boundaries". Related miscompile in the same code:
+2026-12-16-local-generic-fn-specialised-to-first-call.md.
