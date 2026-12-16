@@ -1065,10 +1065,14 @@ int march_epoch_reserve(uint32_t epoch) {
     return -1;
 }
 
+/* STRONG in march_scheduler.c; weak for the standalone dispatch tests. */
+__attribute__((weak)) void march_sched_hosts_drop_pins(void) { }
+
 void march_epoch_advance(uint32_t epoch) {
     uint32_t old = atomic_exchange_explicit(&g_current_epoch, epoch,
                                             memory_order_seq_cst);
     if (old != epoch) march_epoch_unpin(old);
+    if (old != epoch) march_sched_hosts_drop_pins();
 }
 
 int march_epoch_pin_table(uint32_t *epochs, int64_t *counts, int max) {

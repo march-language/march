@@ -3,8 +3,8 @@
  *
  * Correctness argument, in one place (every ordering below is load-bearing):
  *
- *   g_epoch only increases.  march_reclaim_retire stamps an object with the
- *   value e that its fetch_add REPLACED, so the caller's unlink is sequenced
+ *   g_epoch only increases.  An object is stamped (when its list is sealed)
+ *   with the value e that a fetch_add REPLACED, so the caller's unlink happens
  *   before the increment e -> e+1 (a seq_cst RMW, hence a release).  A slot
  *   that announces a value a >= e+1 read g_epoch (acquire) at or after that
  *   increment, so it synchronizes with it and can no longer load the unlinked
@@ -35,10 +35,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct {
+    void     *p;
+    void    (*free_fn)(void *);
+    uint64_t  epoch;    /* set when the entry is sealed */
+} march_retired;
+
 typedef struct march_reclaim_slot {
     _Atomic uint64_t                    epoch;  /* 0 = offline, else announced */
     _Atomic int                         owned;  /* claimed by a live thread    */
     struct march_reclaim_slot *_Atomic  next;   /* push-only list, never freed */
+    /* What this slot's threads have retired (see "retire lists" below).  On a
+     * line of its own: the owner writes it per retire, while [epoch] is read
+     * by every poll.  It outlives a thread: the next owner, or any
+     * march_reclaim_poll, drains what an exited one left. */
+    pthread_mutex_t  mu __attribute__((aligned(64)));
+    march_retired   *ret;
+    size_t           head, sealed, len, cap;   /* head <= sealed <= len <= cap */
+    unsigned         since_poll;
+    _Atomic int64_t  retired_total, freed_total;
 } __attribute__((aligned(64))) march_reclaim_slot;
 
 static march_reclaim_slot *_Atomic g_slots = NULL;
@@ -100,6 +115,7 @@ static march_reclaim_slot *slot_claim(void) {
         }
         s = (march_reclaim_slot *)mem;
         memset(s, 0, sizeof *s);
+        pthread_mutex_init(&s->mu, NULL);
         atomic_store_explicit(&s->owned, 1, memory_order_relaxed);
         march_reclaim_slot *head = atomic_load_explicit(&g_slots, memory_order_relaxed);
         do {
@@ -228,26 +244,24 @@ void march_reclaim_block_end(int switched) {
     if (switched) march_reclaim_sched_attach();
 }
 
-/* ── retire list ──────────────────────────────────────────────────────── */
+/* ── retire lists ─────────────────────────────────────────────────────── */
 
-typedef struct {
-    void     *p;
-    void    (*free_fn)(void *);
-    uint64_t  epoch;
-} march_retired;
+/* One list per slot, so a thread that retires something per unit of work (an
+ * HTTP event loop, a proc per batch) touches no line another thread writes.
+ * Until 2026-12-16 there was one list under one mutex, and every retire also
+ * advanced g_epoch: with a loop per core, both moved between cores on every
+ * request.
+ *
+ * A list is three runs: [head, sealed) is stamped and waits for its grace
+ * period, [sealed, len) is not stamped yet.  Sealing stamps the second run
+ * with one fetch_add of g_epoch.  It happens under the slot's mutex, after
+ * every append it covers, so each of those unlinks happens-before the
+ * increment, which is all the correctness argument at the top asks of a
+ * stamp; one increment serves them all.  Stamps in a list only grow, so the
+ * freeable entries are a prefix. */
 
-/* Entries are appended under g_retire_mu in increasing epoch order, so the
- * freeable ones are always a prefix: [g_ret_head, g_ret_len). */
-static pthread_mutex_t  g_retire_mu = PTHREAD_MUTEX_INITIALIZER;
-static march_retired   *g_ret       = NULL;
-static size_t           g_ret_head  = 0, g_ret_len = 0, g_ret_cap = 0;
-static unsigned         g_ret_since_poll = 0;
-
-static _Atomic int64_t  g_retired_total = 0;
-static _Atomic int64_t  g_freed_total   = 0;
-
-/* Poll the retire path every this many retires; the preempt daemon's tick
- * covers the rest (and drains a quiesced node). */
+/* A retiring thread seals and polls its own list every this many retires; the
+ * preempt daemon's tick covers the rest (and drains a quiesced node). */
 #define MARCH_RECLAIM_POLL_EVERY 32
 
 static uint64_t min_online_epoch(void) {
@@ -261,60 +275,78 @@ static uint64_t min_online_epoch(void) {
     return m;
 }
 
-void march_reclaim_poll(void) {
+static void slot_poll(march_reclaim_slot *s) {
     march_retired  local[64];
     for (;;) {
         size_t n = 0;
-        pthread_mutex_lock(&g_retire_mu);
-        g_ret_since_poll = 0;
-        if (g_ret_head < g_ret_len) {
-            uint64_t m = min_online_epoch();
-            while (n < 64 && g_ret_head < g_ret_len && g_ret[g_ret_head].epoch < m)
-                local[n++] = g_ret[g_ret_head++];
-            if (g_ret_head == g_ret_len) g_ret_head = g_ret_len = 0;
+        pthread_mutex_lock(&s->mu);
+        s->since_poll = 0;
+        if (s->sealed < s->len) {
+            uint64_t e = atomic_fetch_add_explicit(&g_epoch, 1, memory_order_seq_cst);
+            while (s->sealed < s->len) s->ret[s->sealed++].epoch = e;
         }
-        pthread_mutex_unlock(&g_retire_mu);
+        if (s->head < s->sealed) {
+            uint64_t m = min_online_epoch();
+            while (n < 64 && s->head < s->sealed && s->ret[s->head].epoch < m)
+                local[n++] = s->ret[s->head++];
+            if (s->head == s->len) s->head = s->sealed = s->len = 0;
+        }
+        pthread_mutex_unlock(&s->mu);
         /* Free outside the lock: a free_fn may take other locks. */
         for (size_t i = 0; i < n; i++) local[i].free_fn(local[i].p);
-        if (n) atomic_fetch_add_explicit(&g_freed_total, (int64_t)n, memory_order_relaxed);
+        if (n) atomic_fetch_add_explicit(&s->freed_total, (int64_t)n, memory_order_relaxed);
         if (n < 64) return;
     }
 }
 
+void march_reclaim_poll(void) {
+    for (march_reclaim_slot *s = atomic_load_explicit(&g_slots, memory_order_acquire);
+         s; s = atomic_load_explicit(&s->next, memory_order_acquire))
+        slot_poll(s);
+}
+
+__attribute__((noinline))
 void march_reclaim_retire(void *p, void (*free_fn)(void *)) {
     if (!p) return;
-    int poll;
-    pthread_mutex_lock(&g_retire_mu);
-    if (g_ret_len == g_ret_cap) {
+    march_reclaim_slot *s = my_slot(&tl_reclaim);
+    pthread_mutex_lock(&s->mu);
+    if (s->len == s->cap) {
         /* Compact the consumed prefix before growing. */
-        if (g_ret_head > 0) {
-            memmove(g_ret, g_ret + g_ret_head,
-                    (g_ret_len - g_ret_head) * sizeof *g_ret);
-            g_ret_len -= g_ret_head;
-            g_ret_head = 0;
+        if (s->head > 0) {
+            memmove(s->ret, s->ret + s->head, (s->len - s->head) * sizeof *s->ret);
+            s->len    -= s->head;
+            s->sealed -= s->head;
+            s->head    = 0;
         }
-        if (g_ret_len == g_ret_cap) {
-            size_t cap = g_ret_cap ? g_ret_cap * 2 : 256;
-            march_retired *g = (march_retired *)realloc(g_ret, cap * sizeof *g);
+        if (s->len == s->cap) {
+            size_t cap = s->cap ? s->cap * 2 : 256;
+            march_retired *g = (march_retired *)realloc(s->ret, cap * sizeof *g);
             if (!g) { fputs("march_reclaim: out of memory (retire)\n", stderr); march_abort(__func__); }
-            g_ret = g;
-            g_ret_cap = cap;
+            s->ret = g;
+            s->cap = cap;
         }
     }
-    uint64_t e = atomic_fetch_add_explicit(&g_epoch, 1, memory_order_seq_cst);
-    g_ret[g_ret_len++] = (march_retired){ p, free_fn, e };
-    poll = ++g_ret_since_poll >= MARCH_RECLAIM_POLL_EVERY;
-    pthread_mutex_unlock(&g_retire_mu);
-    atomic_fetch_add_explicit(&g_retired_total, 1, memory_order_relaxed);
-    if (poll) march_reclaim_poll();
+    s->ret[s->len++] = (march_retired){ p, free_fn, 0 };
+    int poll = ++s->since_poll >= MARCH_RECLAIM_POLL_EVERY;
+    pthread_mutex_unlock(&s->mu);
+    atomic_fetch_add_explicit(&s->retired_total, 1, memory_order_relaxed);
+    if (poll) slot_poll(s);
 }
 
 int64_t march_reclaim_retired_count(void) {
-    return atomic_load_explicit(&g_retired_total, memory_order_relaxed);
+    int64_t n = 0;
+    for (march_reclaim_slot *s = atomic_load_explicit(&g_slots, memory_order_acquire);
+         s; s = atomic_load_explicit(&s->next, memory_order_acquire))
+        n += atomic_load_explicit(&s->retired_total, memory_order_relaxed);
+    return n;
 }
 
 int64_t march_reclaim_freed_count(void) {
-    return atomic_load_explicit(&g_freed_total, memory_order_relaxed);
+    int64_t n = 0;
+    for (march_reclaim_slot *s = atomic_load_explicit(&g_slots, memory_order_acquire);
+         s; s = atomic_load_explicit(&s->next, memory_order_acquire))
+        n += atomic_load_explicit(&s->freed_total, memory_order_relaxed);
+    return n;
 }
 
 /* ── fatal exits ──────────────────────────────────────────────────────── */

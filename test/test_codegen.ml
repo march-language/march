@@ -23206,6 +23206,29 @@ let test_apply_fn_holds_env_until_last_capture_read () =
         (bad false f.fn_body))
     applies
 
+(* The inline retain (lib/tir/llvm_rc_inline.ml) tests for an immortal cell
+   before its atomic add, as every inline release does: a string literal or an
+   HTTP server's route table, retained by every thread, must only be read. *)
+let test_inline_retain_skips_immortal () =
+  let ir =
+    March_tir.Llvm_rc_inline.rewrite
+      "declare void @march_incrc(ptr)\n\
+       define void @f(ptr %x) {\n\
+       entry:\n\
+      \  call void @march_incrc(ptr %x)\n\
+      \  ret void\n\
+       }\n" in
+  let find sub from =
+    let n = String.length sub in
+    let rec go i =
+      if i + n > String.length ir then Alcotest.failf "no %S in:\n%s" sub ir
+      else if String.equal (String.sub ir i n) sub then i else go (i + 1) in
+    go from in
+  let def = find "define internal void @__march_rc_incrc(" 0 in
+  let test = find "ashr i64 %rc, 40" def in
+  let add = find "atomicrmw add" def in
+  Alcotest.(check bool) "immortal test comes before the add" true (test < add)
+
 let codegen_suites =
   [
       ( "handle primitives", [
@@ -24539,6 +24562,9 @@ let codegen_suites =
           Alcotest.test_case "user fn named after a C symbol is mangled" `Quick test_user_fn_named_after_c_symbol_is_mangled;
         ] );
   ]
+  @ [ ("rc_inline", [
+        Alcotest.test_case "inline retain never writes an immortal cell" `Quick
+          test_inline_retain_skips_immortal ]) ]
   @ Test_ir_verify.suites (* W2.1: LLVM IR validity gate over test/native/*.march *)
   @ Test_collision_set.suites (* Task 0: same-short-name type collision-set computation *)
   @ Test_ctor_tags.suites (* Task 1: globally-unique ctor tags for colliding types *)

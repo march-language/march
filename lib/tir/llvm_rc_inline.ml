@@ -28,8 +28,8 @@
       [march_decrc_freed], 0 for [march_decrc_local_freed]);
     - while GC tracing is on or not yet resolved ([march_gc_trace_state] is not
       -1) the original is called, so trace events are unchanged;
-    - a decrement of an immortal object ([rc >= MARCH_RC_IMMORTAL]) is skipped,
-      as the originals skip it;
+    - an increment or decrement of an immortal object
+      ([rc >= MARCH_RC_IMMORTAL]) is skipped, as the originals skip it;
     - a decrement that reaches the last reference (or underflows) calls
       [march_rc_last_atomic] / [march_rc_last_local], which run exactly the
       original's tail at that point (destructor, string stats, free counters,
@@ -104,6 +104,11 @@ let definition (orig, twin, kind) =
     Printf.sprintf {|define internal void @%s(ptr %%p) alwaysinline nounwind {
 entry:
 %sfast:
+  %%rc = load atomic i64, ptr %%p monotonic, align 8
+  %%hi = ashr i64 %%rc, %s
+  %%imm = icmp sgt i64 %%hi, 0
+  br i1 %%imm, label %%nonheap, label %%inc
+inc:
   %%old = atomicrmw add ptr %%p, i64 1 monotonic, align 8
   ret void
 slow:
@@ -112,7 +117,7 @@ slow:
 nonheap:
   ret void
 }
-|} twin heap_check orig
+|} twin heap_check immortal orig
   | Dec helper ->
     Printf.sprintf {|define internal void @%s(ptr %%p) alwaysinline nounwind {
 entry:
