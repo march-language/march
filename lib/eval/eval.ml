@@ -560,8 +560,14 @@ let ffi_resource_tbl : (string, unit) Hashtbl.t = Hashtbl.create 16
     Reset at the start of each [eval_module_env] run. *)
 let module_registry : (string, value) Hashtbl.t = Hashtbl.create 64
 
-(** Layers of literal [restrict] sites, built once per site (ocap phase 5). *)
+(** Layers of literal [restrict] sites, built once per site (ocap phase 5).
+    A memo only: a layer is a pure function of its key, so dropping an entry
+    costs one rebuild.  It is emptied at each [eval_module_env] run and when
+    it reaches [restrict_layers_cap] entries, so a long REPL session that
+    keeps defining functions with restricts cannot grow it without bound. *)
 let restrict_layers : (string * int * int * string, value) Hashtbl.t = Hashtbl.create 16
+let restrict_layers_cap : int ref = ref 1024
+let restrict_layers_count () : int = Hashtbl.length restrict_layers
 
 (** Callback set by the driver (main.ml / REPL) to load a stdlib module
     on demand.  When set, [ensure_module_loaded] calls this to parse,
@@ -2800,7 +2806,11 @@ and eval_expr_inner (env : env) (e : expr) : value =
         let key = (sp.file, sp.start_line, sp.start_col, text) in
         (match Hashtbl.find_opt restrict_layers key with
          | Some l -> l
-         | None -> let l = mk text in Hashtbl.replace restrict_layers key l; l)
+         | None ->
+           let l = mk text in
+           if Hashtbl.length restrict_layers >= !restrict_layers_cap then
+             Hashtbl.reset restrict_layers;
+           Hashtbl.replace restrict_layers key l; l)
       | None ->
         let entries = List.filter (function ETuple ([], _) -> false | _ -> true) es in
         let scopes = List.map (eval_expr env) entries in
@@ -5067,6 +5077,7 @@ let eval_module_env ?launch (m : module_) : env =
   closure_prefix_override := None;
   module_stack := [];
   Hashtbl.clear module_registry;
+  Hashtbl.reset restrict_layers;
   Hashtbl.clear actor_defs_tbl;
   actor_grants := [];
   Hashtbl.clear grant_frames;

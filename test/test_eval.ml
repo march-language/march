@@ -5928,6 +5928,35 @@ let test_restrict_union_eval () =
 end|} in
   Alcotest.(check string) "union" "IO.Console, IO.Clock" (vstr (call_fn env "run" []))
 
+(* The layer memo is bounded: more distinct literal sites than the cap, each
+   entered, and the table never holds more than the cap; a site entered again
+   after its entry was dropped still refuses. *)
+let test_restrict_layer_memo_bounded () =
+  let cap = !March_eval.Eval.restrict_layers_cap in
+  March_eval.Eval.restrict_layers_cap := 4;
+  Fun.protect ~finally:(fun () -> March_eval.Eval.restrict_layers_cap := cap) (fun () ->
+      let sites =
+        String.concat "\n"
+          (List.init 10 (fun i ->
+               Printf.sprintf
+                 "    let r%d = restrict IO.FileRead(\"/srv/%d/\") do probe(\"IO.FileRead\", \"/etc/x\") end"
+                 i i))
+      in
+      let env =
+        restrict_env
+          (restrict_probe_src
+             ("  fn run() do\n" ^ sites ^ "\n    r0 ++ r9\n  end"))
+      in
+      let first = vstr (call_fn env "run" []) in
+      Alcotest.(check bool) "at most the cap after ten sites" true
+        (March_eval.Eval.restrict_layers_count () <= 4);
+      let again = vstr (call_fn env "run" []) in
+      Alcotest.(check string) "the same refusals on re-entry" first again;
+      Alcotest.(check bool) "still at most the cap" true
+        (March_eval.Eval.restrict_layers_count () <= 4);
+      Alcotest.(check bool) ("refused: " ^ first) true
+        (String.length first > 0 && not (String.equal first "okok")))
+
 let test_restrict_restores_after_eval () =
   let env = restrict_env (restrict_probe_src {|  fn run() do
     let a = restrict IO.FileRead("/srv/") do probe("IO.FileRead", "/etc/x") end
@@ -6242,6 +6271,7 @@ let eval_suites =
         [
           Alcotest.test_case "restrict refuses computed target" `Quick (with_reset test_restrict_refuses_computed_target_eval);
           Alcotest.test_case "restrict union"      `Quick (with_reset test_restrict_union_eval);
+          Alcotest.test_case "restrict layer memo is bounded" `Quick (with_reset test_restrict_layer_memo_bounded);
           Alcotest.test_case "restrict restores after" `Quick (with_reset test_restrict_restores_after_eval);
           Alcotest.test_case "grant_refuses_computed_eval" `Quick (with_reset test_grant_refuses_computed_eval);
           Alcotest.test_case "grant_callback_eval" `Quick (with_reset test_grant_callback_eval);

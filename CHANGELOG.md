@@ -1138,6 +1138,13 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   `@[net_dest]` entry point.** The check knew its entry points from a hand-kept list that
   missed `HttpTransport.simple_get_scoped`, so such a call was refused only at run time. The
   list is now read from the `@[net_dest(url)]` attribute (`dep_grant_scope`).
+- **`cap_restrict` errors point at the reference that is the problem.** When a `restrict`
+  block called a local `fn go` and later the top-level `go`, the caret was on the local call; a
+  function used as a value was reported at the `restrict` keyword. Both now point at the
+  reference itself. The `let?` hint for a computed scope prints a non-ASCII string as written,
+  not as byte escapes.
+- **The interpreter's memo of `restrict` layers is bounded**, so a long REPL session that keeps
+  defining functions with `restrict` blocks no longer grows it for the life of the process.
 
 ## [0.9.0] - 2026-12-06
 

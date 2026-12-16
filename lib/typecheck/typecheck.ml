@@ -5125,7 +5125,20 @@ let rec infer_expr env (e : Ast.expr) : ty =
                   in
                   match e with
                   | Ast.EVar n -> Some n.Ast.txt
-                  | Ast.ELit (Ast.LitString str, _) -> Some (Printf.sprintf "%S" str)
+                  | Ast.ELit (Ast.LitString str, _) ->
+                    (* As March source, not OCaml's `%S`: that prints every
+                       non-ASCII byte as a decimal escape. *)
+                    let b = Buffer.create (String.length str + 2) in
+                    Buffer.add_char b '"';
+                    String.iter (function
+                        | '"' -> Buffer.add_string b "\\\""
+                        | '\\' -> Buffer.add_string b "\\\\"
+                        | '\n' -> Buffer.add_string b "\\n"
+                        | '\t' -> Buffer.add_string b "\\t"
+                        | '\r' -> Buffer.add_string b "\\r"
+                        | c -> Buffer.add_char b c) str;
+                    Buffer.add_char b '"';
+                    Some (Buffer.contents b)
                   | Ast.ECon (c, [], _) -> Some c.Ast.txt
                   | Ast.ECon (c, xs, _) -> Option.map (Printf.sprintf "%s(%s)" c.Ast.txt) (args xs)
                   | Ast.EApp (Ast.EVar f, xs, _)
