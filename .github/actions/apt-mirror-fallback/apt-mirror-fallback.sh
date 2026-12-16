@@ -14,12 +14,39 @@
 # direct ubuntu.com URI in ubuntu.sources (arm64 image) to university and
 # kernel.org mirrors, then refreshes the package lists.
 #
-# APT_MIRROR_FALLBACK_FORCE=1 takes the fallback path even when DNS is fine
-# (for testing the fallback itself).
+# Three more things, each for a way `Set up toolchain` failed in December 2026
+# (7 of 36 failed CI jobs in two days, every one a red run for no fault of the
+# change under test):
+#
+#   - Vendor repositories are switched off. The runner image ships apt sources
+#     for packages.microsoft.com and others that no job here installs from;
+#     when one answered 403, `apt-get update` exited 100 and the job with it.
+#     Each file is renamed to <name>.disabled, which apt ignores silently.
+#   - apt retries a failed download three times and gives up on a connection
+#     that sends nothing for 30 s.
+#   - A mirror that resolves but trickles counts as down. One run got ~60 kB/s
+#     from azure.archive.ubuntu.com and spent its whole 40-minute setup budget
+#     downloading compilers. The probe fetches one package index (~1.5 MB) and
+#     takes the fallback path only if that TIMES OUT (curl exit 28): any other
+#     failure of the probe itself changes nothing.
+#
+# APT_MIRROR_FALLBACK_FORCE=1 takes the fallback path even when the default
+# mirror is fine (for testing the fallback itself). APT_MIRROR_PROBE_SECONDS
+# (default 15) is the probe's time limit.
 set -u
 
 [ "$(uname -s)" = Linux ] || exit 0
 command -v apt-get > /dev/null || exit 0
+
+for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+  [ -f "$f" ] || continue
+  [ "$(basename "$f")" = ubuntu.sources ] && continue
+  echo "switching off the vendor apt source $f for this job"
+  sudo mv "$f" "$f.disabled"
+done
+
+printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' \
+  | sudo tee /etc/apt/apt.conf.d/80march-ci-acquire > /dev/null
 
 mirror_file=/etc/apt/apt-mirrors.txt
 sources_file=/etc/apt/sources.list.d/ubuntu.sources
@@ -58,9 +85,31 @@ resolves() {
   return 1
 }
 
+# The archive root apt downloads from: the image's mirror list (amd64), else
+# the first URI in ubuntu.sources (arm64), else the stock host.
+base=""
+[ -s "$mirror_file" ] && base=$(sed -nE 's#^(https?://[^[:space:]]+).*#\1#p' "$mirror_file" | head -n 1)
+[ -z "$base" ] && [ -f "$sources_file" ] \
+  && base=$(sed -nE 's#^URIs:[[:space:]]*(https?://[^[:space:]]+).*#\1#p' "$sources_file" | head -n 1)
+[ -z "$base" ] && base="http://$probe/ubuntu/"
+base="${base%/}/"
+codename=$(. /etc/os-release 2> /dev/null && echo "${VERSION_CODENAME:-noble}")
+
+# True only when the index download hits its time limit.
+trickles() {
+  curl -fsS -m "${APT_MIRROR_PROBE_SECONDS:-15}" -o /dev/null \
+    "${base}dists/${codename}/main/binary-$(dpkg --print-architecture)/Packages.xz"
+  [ $? -eq 28 ]
+}
+
+why="does not resolve"
 if [ "${APT_MIRROR_FALLBACK_FORCE:-0}" != 1 ] && resolves "$probe"; then
-  echo "apt mirror $probe resolves; leaving apt as it is."
-  exit 0
+  if ! trickles; then
+    echo "apt mirror $probe resolves and answers; leaving apt as it is."
+    exit 0
+  fi
+  why="is too slow (a ~1.5 MB index took over ${APT_MIRROR_PROBE_SECONDS:-15} s)"
+  echo "apt mirror $probe $why; trying the fallback mirrors."
 fi
 
 # Try the fallbacks in order. One counts only when it answers AND a full
@@ -102,7 +151,7 @@ for m in "${mirrors[@]}"; do
   curl -fsS -m 20 -o /dev/null "${m}dists/noble/InRelease" || continue
   point_apt_at "$m"
   if sudo timeout -k 10 240 "${refresh[@]}"; then
-    echo "::warning::apt is using the fallback mirror $m for this job (default mirror: $probe)."
+    echo "::warning::apt is using the fallback mirror $m for this job (default mirror $probe $why)."
     exit 0
   fi
   echo "fallback mirror $m did not finish a package-list refresh; trying the next."
@@ -110,5 +159,5 @@ done
 
 [ -f "$backup/mirrors" ] && sudo cp "$backup/mirrors" "$mirror_file"
 [ -f "$backup/sources" ] && sudo cp "$backup/sources" "$sources_file"
-echo "::warning::apt mirror $probe does not resolve and no fallback mirror worked; leaving apt as it is."
+echo "::warning::apt mirror $probe $why and no fallback mirror worked; leaving apt as it is."
 exit 0
