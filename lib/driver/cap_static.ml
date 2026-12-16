@@ -415,6 +415,7 @@ let cap_attribution (i : input) ~(pre_opt : March_tir.Tir.tir_module)
     : (string * string) list =
   let desugared = i.desugared and stdlib_decls = i.stdlib_decls in
   let pre_opt_tir = pre_opt in
+  let stdlib_files = stdlib_span_files stdlib_decls in
   let stdlib_mods = stdlib_module_names stdlib_decls in
   let user_mods = user_module_names desugared.March_ast.Ast.mod_decls in
   (* A module with no `main` has no DCE roots, so pruning would keep the
@@ -428,10 +429,7 @@ let cap_attribution (i : input) ~(pre_opt : March_tir.Tir.tir_module)
      compare the bare stem.  Prelude functions are excluded by the
      span filter inside [user_fn_names_of] — not by shape, since `println`
      is unprefixed exactly like the entry module's own functions. *)
-  let user_fns =
-    user_fn_names_of ~stdlib_files:(stdlib_span_files stdlib_decls)
-      desugared
-  in
+  let user_fns = user_fn_names_of ~stdlib_files desugared in
   let stem = tir_fn_stem in
   (* The PRELUDE's functions are the complement of [user_fns] at the top
      level: stdlib-span [DFn]s, unwrapped into the entry module, so their
@@ -451,8 +449,7 @@ let cap_attribution (i : input) ~(pre_opt : March_tir.Tir.tir_module)
         match d with
         | March_ast.Ast.DFn (fd, sp) ->
           let name = fd.March_ast.Ast.fn_name.March_ast.Ast.txt in
-          if List.mem sp.March_ast.Ast.file
-               (stdlib_span_files stdlib_decls) then
+          if List.mem sp.March_ast.Ast.file stdlib_files then
             Hashtbl.replace prelude_fns name ()
           else Hashtbl.replace user_entry_fns name ()
         | March_ast.Ast.DMod _ -> ()  (* prefixed; module transparency covers them *)
