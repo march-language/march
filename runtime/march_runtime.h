@@ -1326,19 +1326,22 @@ int64_t march_is_cap_valid(void *cap);
 /* returns an Atom (odd hash) as a ptr-typed value */
 void *march_send_checked(void *cap, void *msg);
 
-/* Value pretty-printing.  Two conventions, differing ONLY in how a string
- * NESTED inside a rendered constructor is printed (a top-level String is
- * returned verbatim by both):
- *   show (repr == 0)  the interpreter's `to_string`/Show: a nested string is
- *                     bare inside List/Option/Result (their Show impls call
- *                     show on the element), quoted inside any other
- *                     constructor or record (no Show impl -> repr fallback).
+/* Value pretty-printing.  A String NESTED inside a rendered value (a List,
+ * an Option, a Result, a tuple, a record, any constructor) is always quoted
+ * and escaped; a top-level String is returned verbatim.  [repr] is kept for
+ * the callers that name a convention:
+ *   show (repr == 0)  the interpreter's `to_string`/Show.
  *   repr (repr == 1)  the interpreter's value_to_string, which `~H` holes
- *                     use: every nested string is quoted.
+ *                     use.
+ * Until 2026-12-16 the show form left a String bare inside
+ * List/Option/Result; the two now differ only in name.
  * [march_value_to_string] is the show form -- it is the erased `to_string`
  * and Show$String.show. */
 void *march_value_to_string(void *v);
 void *march_value_to_string_repr(void *v);
+/* The `__show_elem` builtin: [shown] quoted and escaped when [x] is a String,
+ * [shown] itself otherwise.  Borrows both, returns an owned String. */
+void *march_show_elem(void *x, void *shown);
 void *march_value_to_string_mode(void *v, int repr);
 
 /* Constructor-name metadata for compiled `to_string` on a user ADT.

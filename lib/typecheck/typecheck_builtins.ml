@@ -785,6 +785,12 @@ let builtin_bindings : (string * scheme) list =
        See __try_call_val in runtime/march_runtime.c. *)
     ("__try_call_val", poly1 (fun a ->
         TArrow (TArrow (t_bool, a), t_result a t_string)));
+    (* An element of a List / Option / Result / tuple as its container's
+       `Show` impl prints it (stdlib/prelude.march): [shown] is `show(x)`,
+       returned quoted and escaped when [x] is a String and unchanged for
+       every other type.  A builtin because only the backends can ask whether
+       a value of a type variable is a String.  Stdlib-only. *)
+    ("__show_elem", poly1 (fun a -> TArrow (a, TArrow (t_string, t_string))));
     ("int_to_string",  Mono (TArrow (t_int,    t_string)));
     ("float_to_string",Mono (TArrow (t_float,  t_string)));
     ("bool_to_string", Mono (TArrow (t_bool,   t_string)));

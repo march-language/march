@@ -165,6 +165,18 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`to_string` quotes a String inside a list, option, result or tuple.**
+  `to_string(["a", "b"])` is now `["a", "b"]` (was `[a, b]`), `Some("a")` prints `Some("a")`
+  (was `Some(a)`) and `("a", 1)` prints `("a", 1)` (was `(a, 1)`), with `"`, `\` and
+  newlines escaped, the way a String inside a record or a constructor already printed. So
+  `["a, b"]` and `["a", "b"]` no longer print the same. A top-level String is unchanged:
+  `to_string("a")`, `println("a")` and `"${s}"` still give `a`. This applies to `println`,
+  `show`, `str`, `inspect`, `debug` and string interpolation, on the interpreter, compiled
+  code and `--target js` alike. Code that compares or parses the printed form of a
+  container of Strings needs updating.
+- **A failed property prints String inputs quoted.** A `Check.all` report shows
+  `s = "hello"` and `xs = ["a"]` where it showed `s = hello` and `xs = [a]`.
+
 - **Faster reflection reports and native checks of library files.** Reflection reports
   reuse termination certificates from refinement checking when possible. Capability-only
   file checks start from the library's own functions and lower the standard-library
