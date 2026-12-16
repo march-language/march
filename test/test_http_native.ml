@@ -151,7 +151,9 @@ type server_ctx = {
   read_log        : unit -> string;   (* the server's stdout+stderr so far *)
 }
 
-let with_compiled_server ?(extra_env = [||]) ?ready_port ?(interpreted = false)
+(* [on_cpu]: start the server pinned to that one CPU, through taskset(1)
+   (Linux only). *)
+let with_compiled_server ?(extra_env = [||]) ?ready_port ?(interpreted = false) ?on_cpu
     ~variant ~slug ~evloop ~server_src (k : server_ctx -> unit) =
   (* Without this, writing to a socket whose peer has just crashed kills THIS
      process with SIGPIPE — the test would die instead of reporting the dead
@@ -194,6 +196,10 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ?(interpreted = false)
   | None -> ()  (* legitimate, counted skip: no clang on PATH.  The ONLY skip. *)
   | Some bin ->
   let argv = if interpreted then [| bin; src |] else [| bin |] in
+  let prog, argv = match on_cpu with
+    | None -> bin, argv
+    | Some cpu ->
+      "taskset", Array.append [| "taskset"; "-c"; string_of_int cpu |] argv in
 
   (* ── Server process lifecycle ───────────────────────────────────────── *)
   let child = ref None in                 (* Some pid while unreaped *)
@@ -282,7 +288,7 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ?(interpreted = false)
          ; (if evloop then "MARCH_HTTP_EVLOOP=1" else "MARCH_HTTP_EVLOOP=0") |]
       |> fun base -> Array.append base extra_env in
     let pid =
-      Unix.create_process_env bin argv env Unix.stdin log_fd log_fd in
+      Unix.create_process_env prog argv env Unix.stdin log_fd log_fd in
     Unix.close log_fd;
     child := Some pid;
     final_status := None
@@ -1626,9 +1632,42 @@ let run_ws_kept_e2e ?(interpreted = false) ~variant ~slug ~evloop () =
     get "GET /late (a send and a recv on the kept socket)" "/late"
       ~exp_body:"recv:close:1001")
 
+(* The first CPU this process may run on, from /proc/self/status
+   ("Cpus_allowed_list:\t0-3,8"); None where there is no such file. *)
+let first_allowed_cpu () =
+  match open_in "/proc/self/status" with
+  | exception Sys_error _ -> None
+  | ic ->
+    Fun.protect ~finally:(fun () -> close_in ic) (fun () ->
+      let rec go () =
+        match input_line ic with
+        | exception End_of_file -> None
+        | l ->
+          (try Scanf.sscanf l "Cpus_allowed_list: %d" (fun n -> Some n)
+           with Scanf.Scan_failure _ | Failure _ | End_of_file -> go ()) in
+      go ())
+
+(** The event-loop server starts one loop per CPU the process may use, not
+    per CPU of the machine.  It used the machine's count, so a container held
+    to 4 of 14 CPUs ran 14 loops on them and its tail latency was many times
+    worse.  Pinning is the half of this a test can set up without a cgroup. *)
+let run_usable_cpus_e2e () =
+  match first_allowed_cpu () with
+  | None -> print_endline "  (no /proc/self/status: CPU pinning is Linux-only)"
+  | Some cpu ->
+    with_compiled_server ~on_cpu:cpu ~variant:"one usable CPU, event loop"
+      ~slug:"onecpu" ~evloop:true ~server_src (fun ctx ->
+        (* Started under a machine-wide count, this says "(14 threads". *)
+        let log = ctx.read_log () in
+        if find_from log "(1 threads, SO_REUSEPORT)" 0 = None then
+          ctx.bail "a server pinned to one CPU did not start exactly one event loop")
+
 let suites =
   [ ("http server (compiled, end-to-end)",
      [ Alcotest.test_case
+         "event-loop server: one loop per usable CPU (compiled --opt 2)" `Quick
+         run_usable_cpus_e2e;
+       Alcotest.test_case
          "thread-pool server: a panicking handler gets a 500, the server \
           goes on (compiled --opt 2)" `Quick
          (run_panic_e2e ~variant:"panic, thread pool" ~slug:"panicpool" ~evloop:false);

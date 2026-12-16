@@ -171,6 +171,10 @@ git log is authoritative for exact commits.
   longer do. For a small routed `GET` on 8 cores, CPU time per request fell from about
   15 to 7.5 microseconds; on one core it is unchanged. The pipeline passed to
   `HttpServer.listen` is now kept until the process exits.
+- **The HTTP server starts one event loop per CPU it may use**, not per CPU of the
+  machine. In a container limited to 4 of 14 CPUs it used to start 14, which made its
+  slowest responses several times slower. `MARCH_HTTP_EVLOOP_THREADS` still sets the
+  number by hand.
 - **Faster reflection reports and native checks of library files.** Reflection reports
   reuse termination certificates from refinement checking when possible. Capability-only
   file checks start from the library's own functions and lower the standard-library

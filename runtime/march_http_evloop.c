@@ -1780,9 +1780,10 @@ static void evloop_spawn_all(void *argp) {
 }
 
 void march_evloop_server_listen(int port, void *pipeline) {
-    long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
-    if (ncpus <= 0) ncpus = 4;
-    int nthreads = (int)ncpus;
+    /* One loop per CPU this process may use, not per CPU of the machine: in a
+     * container held to 4 of 14, 14 loops took turns on the 4 and p99 was
+     * several times that of 4 loops. */
+    int nthreads = march_sched_usable_cpus();
     /* MARCH_HTTP_EVLOOP_THREADS: a fixed loop-thread count (tests use 1 to
      * show that one slow client never stalls the others on its thread). */
     const char *nt = getenv("MARCH_HTTP_EVLOOP_THREADS");
