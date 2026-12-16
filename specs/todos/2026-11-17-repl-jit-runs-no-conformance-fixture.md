@@ -49,3 +49,19 @@ printf 'fn one() : Int do 1 end\nlet y = one()\ny\n' | march
 What to do: fix the 28 fixtures above, then drop `MARCH_REPL_INTERP=1` from the conformance runner's `repl` mode, so the REPL's C
 launch (`launch_repl_authority`'s JIT half) and the JIT capture items of
 specs/todos/2026-11-16-ocap-p4-capture-gaps.md are pinned too.
+
+## Re-measured 2026-12-16: 29 fail, and most are not capture bugs
+
+On e591fe34f the JIT engine passes 52, skips 18 and fails 29: the 28 above plus
+`grant_default_method`. So "cannot run a single fixture" is stale. "All in the capture/frame area"
+is wrong: about seven are blocked purely by the capture gap. The rest are general REPL JIT defects:
+
+- A cross-fragment call of a fn that returns a fn is emitted as a void call
+  (`fn mk() do fn p -> p ++ "!" end`, `let f = mk()`, `f("a")` faults at `addr=0x11`).
+- A zero-arg fn crashes on its second call (`fn z() do 1 end`, `z()`, `z()`).
+- A preloaded file's top-level `let`, `type`, `impl` and `actor` are not registered with the JIT.
+- A destructuring `let (a, f) = …` at the prompt binds in the interpreter only.
+- A prior module's fn used as a value gets a wrapper with no `declare`.
+
+Fixture-by-fixture groups and the PR order: specs/plans/2026-12-16-large-unblocked-bugs-plan.md,
+section 5.
