@@ -19,15 +19,25 @@ phases). None of these blocks choreography access points.
 
 ## Things found while building it
 
-- **Stdlib type errors hidden by the diagnostic filter.** `march --check` on
-  the module itself shows errors a program that loads it never sees:
-  `session_node.march` (match arms mixing `send(...)`, which returns
-  `Option(())`, with `()` in HostWatch, the hosted `Drain` path and
-  `run_party`; `Cap(IO)` without `needs IO`), and missing `needs` in
-  `net_kernel`, `socket`, `swim_driver`. One such hidden error in
-  `cluster_node` became a call of the wrong function (see its phase-3 record).
-  `test/dune` now pins `cluster_node` clean; a sweep that `--check`s every
-  stdlib module and ratchets the count down would catch the rest.
+- **`swim_driver.march` (and `json_stream.march`) do not check clean as the entry.**
+  `march --check stdlib/swim_driver.march` reports `overlapping_impl`: `impl Eq(Event)`
+  "conflicts with a generated implementation". It is a false positive of the typechecker,
+  not a stdlib error (found 2026-12-16; the other modules of this item are fixed and pinned,
+  see `specs/progress/2026-12-16-stdlib-modules-check-clean.md`). Both modules declare
+  `type Event` with `derive Eq`. Types with one short name in two modules may each have an
+  impl, and `register_impl_shape` (`lib/typecheck/typecheck.ml`) allows it when it knows both
+  declaring modules. For a top-level impl of the ENTRY module it does not: pass 1 registers
+  the entry's types under their bare names, the qualified `SwimDriver.Event` binding is made
+  later (pass 1b), so `head_type_module` is `None` and the pair is treated as overlapping
+  (a debug print showed `old=JsonStream new=NONE`). A user program with its own
+  `type Event` + `derive Eq` that also uses `JsonStream` is accepted and runs correctly in
+  both backends, so only stdlib modules checked as the entry see it. Fix: give
+  `head_type_module` the entry module's own top-level type names at that one call site, then
+  pin both modules clean in `test/dune`. Run `scripts/oracle-base.sh types` on it.
+  Also seen only when the file is checked from outside the staged stdlib (so it is not
+  treated as a stdlib module): `NetKernel` uses `IO.Mut` and `IO.Random`, and `SwimDriver`
+  uses `IO.Mut`, without declaring them (`cap_ceiling`). The stdlib-mode check does not
+  report these.
 - **Three ClusterNodes in ONE process formed their mesh slowly** (more than 10 s
   in an in-process probe; three processes converge in about a second in
   `cluster_join`). Unexplained; nothing ships that way.

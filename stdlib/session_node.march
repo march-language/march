@@ -1418,7 +1418,7 @@ mod SessionNode do
                   match decode_deliver(d.payload) do
                     Err(e) -> Err(e)
                     Ok((_to, from, msg)) ->
-                      send(p.ep, Returned(p, from, msg))
+                      send(p.ep, Endpoint.Returned(p, from, msg))
                       Ok(true)
                   end
                 else if d.type_tag == "SessionNode.Drained" do
@@ -2270,7 +2270,7 @@ mod SessionNode do
       match decode_deliver(payload) do
         Err(e) -> Err(e)
         Ok((_to, from, msg)) ->
-          let _ = send(p.ep, Returned(p, from, msg))
+          let _ = send(p.ep, Endpoint.Returned(p, from, msg))
           Ok(())
       end
     else if kind == "SessionNode.Drained" do
@@ -3384,7 +3384,7 @@ mod SessionNode do
       None -> ()
     end
     if live do
-      let _ = send(o.worker, Close(o))
+      let _ = send(o.worker, OfferActor.Close(o))
       ()
     else () end
   end

@@ -5620,22 +5620,48 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff empty.expected cluster_node_check.out)))
 
-;; stdlib/session_node.march, likewise: no error and no warning when checked
-;; as the entry. It had 17 hidden errors (arms mixing `send`'s `Option(())`
-;; with `()`, missing `needs`) that no program ever saw, and an ambiguous
-;; `Stop` sent to an untyped pid. Hints are allowed: the runners take
-;; `Cap(IO)` because `Session.attach` does, and the checker hints at every
-;; such function.
+;; The same contract for session_node, net_kernel and socket: `march --check`
+;; on the module itself prints nothing. session_node had 17 hidden errors
+;; (arms mixing `send`'s `Option(())` with `()`, missing `needs`, an ambiguous
+;; `Stop` sent to an untyped pid) that no program ever saw; its rule then
+;; allowed hints, and since 2026-12-16 it allows none (the last three were
+;; ambiguous_constructor hints: a bare `Returned` / `Close` that is both an
+;; actor message and another type's constructor). net_kernel read the clock
+;; without `needs IO.Clock`; socket was already clean. swim_driver is NOT
+;; pinned: checked as the entry it reports a false overlapping_impl
+;; (specs/todos/2026-09-18-cluster-node-service-follow-ups.md).
 (rule
  (targets session_node_check.out)
  (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib))
  (action
   (with-outputs-to session_node_check.out
-   (system "%{exe:../bin/main.exe} --check ../stdlib/session_node.march 2>&1 | grep -A6 -E '^-- (ERROR|WARNING)' || true"))))
+   (run %{exe:../bin/main.exe} --check ../stdlib/session_node.march))))
 
 (rule
  (alias runtest)
  (action (diff empty.expected session_node_check.out)))
+
+(rule
+ (targets net_kernel_check.out)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib))
+ (action
+  (with-outputs-to net_kernel_check.out
+   (run %{exe:../bin/main.exe} --check ../stdlib/net_kernel.march))))
+
+(rule
+ (alias runtest)
+ (action (diff empty.expected net_kernel_check.out)))
+
+(rule
+ (targets socket_check.out)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib))
+ (action
+  (with-outputs-to socket_check.out
+   (run %{exe:../bin/main.exe} --check ../stdlib/socket.march))))
+
+(rule
+ (alias runtest)
+ (action (diff empty.expected socket_check.out)))
 
 ;; TRMC gaps: a computed call argument (`r(a + 1, b)`) hid the modulo-cons site,
 ;; and a nested `fn go` was analysed but never transformed. Both were plain

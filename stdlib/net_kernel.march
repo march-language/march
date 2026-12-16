@@ -46,6 +46,7 @@
 -- ```
 
 mod NetKernel do
+  needs IO.Clock
 
   -- ── byte bridge: List(Int) bytes <-> Socket String ─────────────────────────
 
