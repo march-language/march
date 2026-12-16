@@ -338,6 +338,9 @@
       letter-spacing: -0.02em; margin-bottom: 14px; color: var(--text); line-height: 1.15;
     }
     .m-install-p { font-size: 16px; color: var(--text-muted); margin-bottom: 40px; line-height: 1.75; }
+    .m-install-pkgs { margin: 28px 0 0; }
+    .m-install-pkgs a { color: var(--text); text-decoration: none; border-bottom: 1px solid var(--accent-border); }
+    .m-install-pkgs a:hover { color: var(--accent); border-bottom-color: var(--accent); }
     .m-install-block { text-align: left; margin-bottom: 16px; }
     .m-install-block-head {
       display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;
@@ -688,6 +691,8 @@
       <span class="m-install-step" style="display:block; margin-bottom:8px;">2 — Open the interpreter</span>
       <pre class="m-install-pre"><code id="forge-code"></code></pre>
     </div>
+
+    <p class="m-install-p m-install-pkgs">Looking for a library? Browse packages on <a href="https://forgepm.org" target="_blank" rel="noopener">forgepm.org</a>.</p>
 
     <div class="m-install-ctas">
       <a href="{{ site.baseurl }}/docs/getting-started/" class="m-btn-primary">Full Documentation</a>
