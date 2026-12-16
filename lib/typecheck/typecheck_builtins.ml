@@ -2393,10 +2393,17 @@ let base_type_short_names : (string, unit) Hashtbl.t =
 
 let is_base_type_short_name (s : string) : bool = Hashtbl.mem base_type_short_names s
 
+(** [Ast.unshadowable_builtins] with each alias's scheme: the builtin's own. *)
+let unshadowable_builtin_bindings : (string * scheme) list =
+  List.filter_map (fun (alias, bare) ->
+      Option.map (fun sc -> (alias, sc)) (List.assoc_opt bare builtin_bindings))
+    March_ast.Ast.unshadowable_builtins
+
 let base_env errors type_map =
   let env = make_env errors type_map in
   let env = bind_vars builtin_bindings env in
   let env = bind_vars builtin_interface_bindings env in
+  let env = bind_vars unshadowable_builtin_bindings env in
   { env with
     (* The builtins just bound ARE the gated bindings: only a later rebinding
        shadows one. *)

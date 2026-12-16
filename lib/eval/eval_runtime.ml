@@ -1781,7 +1781,7 @@ and finish_self_stop (pid : int) : unit =
 
 (** Task 9: interpreter-side counter for messages dropped by bounded-mailbox
     overflow policies. Mirrors the compiled runtime's
-    MARCH_STAT_MSGS_DROPPED / march_stat_counters[4], surfaced to March via
+    MARCH_STAT_MSGS_DROPPED (march_sched_stat(4)), surfaced to March via
     sched_stat(4) / Scheduler.dropped_messages(). *)
 let dropped_messages_count = ref 0
 

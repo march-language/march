@@ -264,10 +264,12 @@ jobs:
                 echo "::error::tests declared outside test/, lsp/ and forge/, which no ubuntu shard runs: $stray"
                 exit 1
               fi
-              # MARCH_TEST_PROCS is for run_authority, the one suite here that
-              # reads it (Test_helpers.run_groups): one process took 32 min on
+              # MARCH_TEST_PROCS was added for run_authority, which reads
+              # it (Test_helpers.run_groups): one process took 32 min on
               # main and 43 on a slow runner, 23 of them alone after every other
-              # suite had finished, and the step hit 75 (PR #1322). Two, not
+              # suite had finished, and the step hit 75 (PR #1322). run_stdlib
+              # reads it too since 2026-12-16; its timed server groups still
+              # run alone (~alone in test/run_stdlib.ml). Two, not
               # $(nproc): the timing-sensitive stdlib end-to-end cases run
               # beside it for the first 20 minutes.
               MARCH_TEST_PROCS=2 MARCH_CI_RUNTEST_SPLIT=1 dune build @test/runtest @lsp/runtest ;;
@@ -288,11 +290,14 @@ jobs:
             captures)    MARCH_TEST_PROCS=$(nproc) dune build @test/runtest-run_captures ;;
             # macOS skips the suites whose answer does not depend on the OS
             # (refinecheck, golden diagnostics, LSP; see "CI sharding" in
-            # test/dune), and runs only the OS-sensitive groups listed in
-            # test/run_codegen.ml and test/run_compiler.ml: the rest run on the
+            # test/dune), and runs only the OS-sensitive groups of the mixed
+            # suites (Test_helpers.keep_os_sensitive): the rest run on the
             # ubuntu shards, and this runner's 3 cores are the bottleneck of
             # the slowest job in the workflow.
-            all)         MARCH_CI_SKIP_OS_INDEPENDENT=1 dune runtest ;;
+            # MARCH_TEST_PROCS=2: run_compiler and run_stdlib start last, and
+            # for the final 19 of 66 minutes they were one busy core each
+            # (main run 49752356728). Two, not 3: they overlap each other.
+            all)         MARCH_TEST_PROCS=2 MARCH_CI_SKIP_OS_INDEPENDENT=1 dune runtest ;;
             *) echo "::error::unknown test shard '${{ matrix.shard }}'"; exit 1 ;;
           esac
           } 2>&1 | tee "$MARCH_EVIDENCE_DIR/test.log"

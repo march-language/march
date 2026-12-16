@@ -124,7 +124,7 @@
 (executable
  (name test_build_check)
  (modules test_build_check)
- (libraries march_forge alcotest unix qcheck-core qcheck-alcotest march_cas))
+ (libraries march_test_helpers march_forge alcotest unix qcheck-core qcheck-alcotest march_cas))
 
 ; MARCH_TEST_RUNTIME_DIR: the forge build app cases run a real native compile.
 ; MARCH_TEST_STDLIB_DIR: the `forge fix PATH` cases check programs that reach

@@ -561,6 +561,35 @@ let is_escalation = function
   | Widened _ | Grant_widened _ | Grant_removed _ -> true
   | Narrowed _ | Removed _ | Grant_narrowed _ | Grant_added _ -> false
 
+(** Whether grant entry [e] adds nothing to the entries [olds]: it is written
+    there, or every scope it names is covered by a scope of some entry there.
+    Compared as scopes, with the containment test the compiler uses for
+    `needs` ([Capture_set.scope_covers]: the capability lattice, then
+    [Cap_scope], [Host_scope] or [Name_scope] on the scope argument), so
+    [IO.NetConnect("a.test")] is inside [IO.Network], and a reordered option
+    list or a path with a trailing [/] is the same grant.  An entry that does
+    not parse as `needs` syntax is compared as text: unknown is "new". *)
+let grant_entry_covered ~(olds : string list) (e : string) : bool =
+  let module C = March_caps.Capture_set in
+  let scopes_of text =
+    match March_caps.Dep_grants.parse_scope_text text with
+    | Error _ -> None
+    | Ok entries ->
+      Some
+        (List.map
+           (fun ((path : A.name list), arg) ->
+              { C.kind = String.concat "." (List.map (fun (n : A.name) -> n.A.txt) path);
+                arg })
+           entries)
+  in
+  List.mem e olds
+  ||
+  match scopes_of e with
+  | None -> false
+  | Some need ->
+    let have = List.concat (List.filter_map scopes_of olds) in
+    List.for_all (fun n -> List.exists (fun h -> C.scope_covers h n) have) need
+
 let diff_grants ~(baseline_grants : (string * string list) list)
     ~(baseline : (string * string list) list) ~(current : dep_caps list) : change list =
   let changes = ref [] in
@@ -578,8 +607,8 @@ let diff_grants ~(baseline_grants : (string * string list) list)
          | Some _, None -> changes := Grant_removed d.dc_name :: !changes
          | None, Some g -> changes := Grant_added (d.dc_name, g) :: !changes
          | Some og, Some g ->
-           let gained = List.filter (fun e -> not (List.mem e og)) g in
-           let lost = List.filter (fun e -> not (List.mem e g)) og in
+           let gained = List.filter (fun e -> not (grant_entry_covered ~olds:og e)) g in
+           let lost = List.filter (fun e -> not (grant_entry_covered ~olds:g e)) og in
            if gained <> [] then changes := Grant_widened (d.dc_name, gained) :: !changes;
            if lost <> [] then changes := Grant_narrowed (d.dc_name, lost) :: !changes))
     current;
