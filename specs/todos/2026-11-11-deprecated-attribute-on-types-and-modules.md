@@ -20,7 +20,8 @@ What it needs:
   `Mod.x`, and `use`/`alias`/`import` of it. The function check
   (`warn_if_deprecated` in `lib/typecheck/typecheck.ml`) hangs off `EVar` resolution only.
 - The same exemption: no warning inside the declaring module.
-- `@[deprecated]` on an `actor` is still silently dropped by the actor attribute rules
-  (they keep only `compat` and `remote`); reject it or support it.
+- An `actor` rejects the attribute with the same hint as a type or a module
+  (`specs/progress/2026-12-16-deprecated-attribute-on-actor-rejected.md`); support it there
+  when types and modules get it.
 - Update `specs/lang/compatibility.md` ("Not built yet"), `specs/lang/errors/deprecated.md`
   and the parse-error hint when this lands.

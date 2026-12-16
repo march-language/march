@@ -4,8 +4,8 @@
  * Churns a large number of procs through spawn -> run -> death.  Without
  * stack recycling that is N leaked ~1MiB+guard mmap reservations (~3GB of
  * VA for N=3000, thousands of VMAs); with it, the free-list caps live
- * reservations near the concurrency level and march_stat_counters[
- * MARCH_STAT_STACKS_RECYCLED] (index 5, via march_sched_stat(5)) climbs
+ * reservations near the concurrency level and march_sched_stat(
+ * MARCH_STAT_STACKS_RECYCLED) (index 5, via march_sched_stat(5)) climbs
  * roughly 1:1 with deaths. Asserted via the counter, not VA directly — VA
  * accounting is OS-specific and not portable to assert on here.
  *

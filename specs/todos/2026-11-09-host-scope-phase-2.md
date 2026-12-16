@@ -16,9 +16,9 @@ Phase 1 shipped (`specs/progress/2026-11-09-host-scoped-network-capabilities.md`
 - **Opaque connection handles.** Integer fds were forgeable, so handle-taking calls and the
   stdlib server APIs are refused in scoped modules. Unblocked since ocap phase 2b Task 10
   (2026-11-12): the raw descriptor builtins are stdlib-only, so a `Socket` / `Tls.TlsConn` a
-  module holds came from a checked open. Until this is done, `Socket.write` (or `Tls.connect`)
-  on a socket a scoped module was handed is a `cap_host_unproven` false positive
-  (`lib/caps/net_dest.ml` still maps handle operations to `Handle`).
+  module holds came from a checked open. The client half is done (2026-12-16,
+  `specs/progress/2026-12-16-host-scope-handed-socket.md`): `Socket.write` / `Tls.connect` on a
+  socket a scoped module was handed is accepted. Still refused: the stdlib server APIs.
 - **Per-role grants** for protocol roles.
 - **Call-site spans.** Violations point at the module (post-lowering TIR has no spans).
 - **Actor messages to a handed-in pid.** A scoped module sending a message to an actor

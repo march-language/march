@@ -1555,8 +1555,8 @@ end
 |}
 
 (** The stdlib-mediated ceiling, as `march --check` reports it: from the
-    background TIR pass (the edit-time incremental check runs no module-end
-    capability checks: specs/todos/2026-11-10-lsp-module-end-capability-checks.md). *)
+    background TIR pass (it is judged on lowered TIR, not by the edit-time
+    typecheck). *)
 let test_tir_pass_reports_stdlib_mediated_ceiling () =
   let a = analyse ceiling_stdlib_src in
   Alcotest.(check (list string)) "nothing before the TIR pass" [] (cap_codes a);
@@ -1569,6 +1569,50 @@ let test_tir_pass_reports_host_scope () =
   Alcotest.(check (list string)) "nothing before the TIR pass" [] (cap_codes a);
   Alcotest.(check (list string)) "cap_host_scope after it" [ "cap_host_scope" ]
     (cap_codes (An.run_tir_pass a))
+
+(** The module-end capability checks `march --check` runs reach the editor at
+    edit time, with no TIR pass: a function's `needs` bound ([cap_bound]) and
+    `main`'s grant ([cap_grant_exceeded]).  Their accept twins, and a program
+    with no IO at all, stay clean. *)
+let fn_bound_src bound =
+  Printf.sprintf
+    {|mod Main do
+  needs IO.Console
+  fn f(s : String) : Unit needs %s do Authority.ignore(println(s)) end
+  fn main() needs IO.Console do f("hi") end
+end
+|}
+    bound
+
+let main_grant_src grant =
+  Printf.sprintf
+    {|mod Main do
+  needs IO.Console
+  needs IO.FileWrite
+  fn greet(name : String) : () do
+    match Authority.must(File.write("/nonexistent/cap_parity", name)) do
+      Ok(_)  -> Authority.ignore(println("hello " ++ name))
+      Err(_) -> Authority.ignore(println("hello anyway"))
+    end
+  end
+  fn main() : () needs %s do
+    greet("march")
+  end
+end
+|}
+    grant
+
+let test_edit_time_module_end_cap_checks () =
+  Alcotest.(check (list string)) "cap_bound" [ "cap_bound" ] (cap_codes (analyse (fn_bound_src "()")));
+  Alcotest.(check (list string)) "cap_bound accept twin" []
+    (cap_codes (analyse (fn_bound_src "IO.Console")));
+  Alcotest.(check (list string)) "cap_grant_exceeded" [ "cap_grant_exceeded" ]
+    (cap_codes (analyse (main_grant_src "IO.Console")));
+  Alcotest.(check (list string)) "grant accept twin" []
+    (cap_codes (analyse (main_grant_src "IO.Console, IO.FileWrite")));
+  let pure = analyse "mod Main do\n  fn add(a : Int, b : Int) : Int do a + b end\n  fn main() do add(1, 2) end\nend\n" in
+  Alcotest.(check (list string)) "an IO-free program has no cap diagnostic" [] (cap_codes pure);
+  Alcotest.(check int) "and no error" 0 (count_errors pure)
 
 (** Running the pass twice publishes the finding once. *)
 let test_tir_pass_does_not_duplicate_ceiling () =

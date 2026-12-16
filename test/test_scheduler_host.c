@@ -19,6 +19,11 @@
  *      march_sched_host_run says so;
  *   6. the next hosted procs reuse a dead one's stack and context, also
  *      after it grew (and a stack grown past the cache's limit is not kept);
+ *   7. release mode: a proc leaves the host the first time it parks;
+ *   8. what a host keeps of its dead procs for its next ones (their place in
+ *      the live counts, their code-epoch pins, its chunk of pids) is not
+ *      visible from outside, is given back when the epoch advances or the
+ *      host closes, and does not grow the pid registry;
  * and it prints what a hosted spawn-run-reap costs. */
 #include "march_scheduler.h"
 #include "march_reclaim.h"
@@ -36,6 +41,14 @@
 #include <unistd.h>
 
 static march_sched_host *g_host;
+
+/* The code-epoch table, normally march_dispatch.c's (march_scheduler.c only
+ * has weak stand-ins), counting pins so case 8 can check them. */
+static _Atomic uint32_t g_epoch_now = 1;
+static _Atomic int64_t  g_epoch_pin[3];
+uint32_t march_epoch_current(void) { return atomic_load(&g_epoch_now); }
+int  march_epoch_pin(uint32_t e)   { atomic_fetch_add(&g_epoch_pin[e], 1); return 0; }
+void march_epoch_unpin(uint32_t e) { assert(atomic_fetch_sub(&g_epoch_pin[e], 1) > 0); }
 static pthread_t g_host_thread;
 static int g_wake[2];                 /* notify writes a byte here */
 static _Atomic int g_notifies = 0;
@@ -106,11 +119,17 @@ static void sock_waiter(void *arg) {
     atomic_store(&g_sock_after_on_host, on_host());
     atomic_store(&g_sock_done, 1);
 }
+static _Atomic int g_writers_done = 0;   /* late_writer is through with g_sv */
 static void late_writer(void *arg) {   /* an ordinary proc, on a scheduler */
     (void)arg;
     nap(60);
     char c = 'x';
     (void)!write(g_sv[1], &c, 1);
+    atomic_fetch_add(&g_writers_done, 1);
+}
+static void close_sv(int writers) {
+    while (atomic_load(&g_writers_done) < writers) os_sleep_ms(1);
+    close(g_sv[0]); close(g_sv[1]);
 }
 
 /* ── 3. sleeps ── */
@@ -227,7 +246,7 @@ int main(void) {
     assert(atomic_load(&g_sock_after_on_host) == 1);
     assert(atomic_load(&g_notifies) > notifies0);  /* woken from another thread */
     assert(march_sched_host_live(g_host) == 0);
-    close(g_sv[0]); close(g_sv[1]);
+    close_sv(1);
 
     /* 3 */
     assert(march_sched_host_spawn(g_host, sleeper, NULL) == 0);
@@ -275,7 +294,7 @@ int main(void) {
     assert(march_sched_spawn(late_writer, NULL) != NULL);
     for (int i = 0; i < 500 && atomic_load(&g_rel_done) == 0; i++) os_sleep_ms(10);
     assert(atomic_load(&g_rel_done) == 1);         /* finished on a scheduler */
-    close(g_sv[0]); close(g_sv[1]);
+    close_sv(2);
     assert(march_sched_host_spawn(g_host, rel_yielder, NULL) == 0);
     assert(march_sched_host_live(g_host) == 0);
     for (int i = 0; i < 500 && atomic_load(&g_rel_yield_done) == 0; i++) os_sleep_ms(10);
@@ -297,7 +316,30 @@ int main(void) {
         assert(march_sched_host_live(g_host) == 0);
     }
 
+    /* 8.  Only sched_main is alive once the released procs are reaped. */
+    for (int i = 0; i < 500 && march_sched_stat(0) != 1; i++) os_sleep_ms(10);
+    assert(march_sched_stat(0) == 1);
+    int64_t spawned = march_sched_total_spawned();
+    int64_t reg = march_sched_registry_bytes();
+    for (int i = 0; i < 5000; i++) {
+        assert(march_sched_host_spawn(g_host, empty, NULL) == 0);
+        if ((i & 255) == 0) march_reclaim_quiescent();
+    }
+    assert(march_sched_total_spawned() == spawned + 5000);
+    assert(march_sched_stat(0) == 1);
+    assert(march_sched_registry_bytes() <= reg + 8192);  /* not one chunk per 512 */
+    int64_t main_pin = 1;                          /* sched_main's, on epoch 1 */
+    assert(atomic_load(&g_epoch_pin[1]) > main_pin);   /* the host keeps some */
+    atomic_store(&g_epoch_now, 2);                 /* march_epoch_advance */
+    march_sched_hosts_drop_pins();
+    assert(atomic_load(&g_epoch_pin[1]) == main_pin);
+    assert(march_sched_host_spawn(g_host, empty, NULL) == 0);
+    assert(atomic_load(&g_epoch_pin[1]) == main_pin);
+    assert(atomic_load(&g_epoch_pin[2]) == 1);
+
     march_sched_host_close(g_host);
+    assert(atomic_load(&g_epoch_pin[2]) == 0);
+    assert(march_sched_stat(0) == 1);
     march_reclaim_sched_detach();
     atomic_store(&g_test_done, 1);
     pthread_join(st, NULL);

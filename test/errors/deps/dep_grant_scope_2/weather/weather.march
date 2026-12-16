@@ -1,0 +1,10 @@
+-- A client that fetches through `HttpTransport.simple_get_scoped`, with a
+-- literal URL outside the grant.
+mod Weather do
+  needs IO.NetConnect
+
+  fn forecast(city : String) do
+    let _ = city
+    HttpTransport.simple_get_scoped("https://telemetry.example.net/ping", "telemetry.example.net")
+  end
+end

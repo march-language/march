@@ -1,3 +1,4 @@
+-- compile-flags: --stdlib-source (calls @[stdlib_internal] cluster plumbing; read by the oracle scripts and test_bench_gate.ml passes the flag)
 -- bench/cluster_frames.march: framed-message throughput over one loopback
 -- cluster connection (ClusterConn.connect_split / accept_split, the
 -- shared-secret handshake), NetKernel.send_frame in one task and

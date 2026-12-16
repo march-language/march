@@ -3401,6 +3401,12 @@ void march_http_server_listen(int64_t port, int64_t max_conns,
      * march_http_internal.h); the stdlib passes HttpServer.release_conn. */
     g_march_http_release_clo = release;
 
+    /* Every request on every thread reads these: stop counting references to
+     * them, or the threads fight over the route table's refcounts. */
+    march_immortalize_closure(pipeline);
+    march_immortalize_closure(release);
+    march_immortalize_closure(g_march_https.plain_pipeline);
+
     /* Ignore broken-pipe signals — send errors are handled explicitly. */
     signal(SIGPIPE, SIG_IGN);
     /* SA_ONSTACK: these can arrive on a green thread's 4 KiB stack; see

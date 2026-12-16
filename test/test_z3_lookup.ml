@@ -338,6 +338,12 @@ let rlimit_suite =
         Alcotest.(check int) "usage error" 2 rc;
         Alcotest.(check bool) "says why" true (contains out "--refine-rlimit")) ]
 
+(* CI's macOS job keeps finding and probing z3 (paths, exec, pipes) and the
+   mid-run crash (a child's exit seen through its pipes); the other cases are
+   the compiler's wording and verdicts, which run on Linux only. *)
 let () =
   Alcotest.run "z3_lookup"
-    [ ("lookup", lookup_suite); ("probe", probe_suite); ("driver", driver_suite); ("rlimit", rlimit_suite) ]
+    (Test_helpers.keep_os_sensitive ~groups:[ "lookup"; "probe" ]
+       ~cases:[ ("driver", [ "z3_crash_mid_run_warns_once" ]) ]
+       [ ("lookup", lookup_suite); ("probe", probe_suite); ("driver", driver_suite);
+         ("rlimit", rlimit_suite) ])
