@@ -334,6 +334,7 @@ type env = {
   own_cap_closures : (string, string list) Hashtbl.t;
   body_cap_closures : (string, string list) Hashtbl.t;
   stdlib_fns : (string, unit) Hashtbl.t;
+  net_dest_params : (string, int) Hashtbl.t;
   deprecated_fns : (scheme * Ast.span * string) list ref;
   stdlib_internal_actors : (string, string) Hashtbl.t;
   stdlib_internal_fns : (string, string * scheme * string option) Hashtbl.t;

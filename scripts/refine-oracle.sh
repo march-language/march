@@ -107,6 +107,17 @@ export HOME="$DIR/home"
 JOBS="${MARCH_ORACLE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)}"
 export EXE ROOT DIR SITES_FLAG
 
+# A fixture that is stdlib plumbing says so in a header line within its first
+# five lines (`-- compile-flags: --stdlib-source`); without the flag it is
+# refused as `stdlib_internal` and the oracle would record only that refusal.
+# Same rule as header_compile_flags in test/test_ir_verify.ml.
+header_flags() {
+  if head -5 "$1" | grep -qE '^-- compile-flags: --stdlib-source( |$)'; then
+    echo --stdlib-source
+  fi
+}
+export -f header_flags
+
 check_one() {
   f="$1"
   # Namespace by parent dir: basenames can collide across the two corpora.
@@ -127,7 +138,7 @@ check_one() {
   # compiler reaches prelude.march as either the staged `_build/default/bin/
   # ../stdlib/…` copy or the source tree, and which spelling appears is not a
   # property of the checker.
-  (cd "$DIR/cwd/$tag" && MARCH_STDLIB=stdlib "$EXE" --check --refine-report $SITES_FLAG "${f#$ROOT/}") 2>&1 \
+  (cd "$DIR/cwd/$tag" && MARCH_STDLIB=stdlib "$EXE" --check --refine-report $SITES_FLAG $(header_flags "$f") "${f#$ROOT/}") 2>&1 \
     | sed "s|$DIR/cwd/$tag/||g" \
     | sed "s|$ROOT/||g" \
     | sed -E 's#[A-Za-z0-9_./-]*stdlib/#stdlib/#g' \

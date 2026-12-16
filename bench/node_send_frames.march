@@ -1,3 +1,4 @@
+-- compile-flags: --stdlib-source (calls @[stdlib_internal] cluster plumbing; read by the oracle scripts and test_bench_gate.ml passes the flag)
 -- bench/node_send_frames.march: the remote actor-message path, end to end
 -- over one loopback cluster connection (ClusterConn.connect_split /
 -- accept_split, sealed frames), run two ways in one binary:

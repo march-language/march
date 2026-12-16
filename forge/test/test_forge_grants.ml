@@ -392,6 +392,38 @@ let test_diff_grants () =
   let narrowed = diff (dc ~grant:[] "alpha" [ "IO.FileRead" ]) in
   Alcotest.(check bool) "a narrowed grant is reported" true (narrowed <> []);
   Alcotest.(check bool) "but does not escalate" false (escalates narrowed);
+  (* Grants are compared as scopes, not as text.  Replacing an entry with a
+     narrower one shrinks the grant: nothing is gained, no escalation. *)
+  let diff_from base current =
+    Cmd_audit.diff_grants ~baseline_grants:[ ("alpha", base) ] ~baseline:[ ("alpha", []) ]
+      ~current:[ dc ~grant:current "alpha" [] ]
+  in
+  let gained cs =
+    List.concat_map (function Cmd_audit.Grant_widened (_, es) -> es | _ -> []) cs in
+  let to_narrower = diff_from [ "IO.Network" ] [ "IO.NetConnect(\"a.test\")" ] in
+  Alcotest.(check (list string)) "IO.Network -> IO.NetConnect(host): nothing gained" []
+    (gained to_narrower);
+  Alcotest.(check bool) "and it does not escalate" false (escalates to_narrower);
+  Alcotest.(check bool) "the narrowing is still reported" true
+    (List.exists (function Cmd_audit.Grant_narrowed ("alpha", [ "IO.Network" ]) -> true | _ -> false)
+       to_narrower);
+  let subdir = diff_from [ "IO.FileRead(\"/srv\")" ] [ "IO.FileRead(\"/srv/data\")" ] in
+  Alcotest.(check bool) "a sub-directory scope does not escalate" false (escalates subdir);
+  Alcotest.(check int) "a trailing / is the same grant" 0
+    (List.length (diff_from [ "IO.FileRead(\"/srv/data\")" ] [ "IO.FileRead(\"/srv/data/\")" ]));
+  Alcotest.(check int) "reordered scope options are the same grant" 0
+    (List.length
+       (diff_from [ "IO.NetConnect(\"a.test\", methods(get, post), no_redirects)" ]
+          [ "IO.NetConnect(\"a.test\", no_redirects, methods(post, get))" ]));
+  (* The other direction is still an escalation. *)
+  let to_wider = diff_from [ "IO.NetConnect(\"a.test\")" ] [ "IO.Network" ] in
+  Alcotest.(check (list string)) "IO.NetConnect(host) -> IO.Network: gained" [ "IO.Network" ]
+    (gained to_wider);
+  Alcotest.(check bool) "and escalates" true (escalates to_wider);
+  let parent = diff_from [ "IO.FileRead(\"/srv/data\")" ] [ "IO.FileRead(\"/srv\")" ] in
+  Alcotest.(check bool) "a parent-directory scope escalates" true (escalates parent);
+  let other_host = diff_from [ "IO.NetConnect(\"a.test\")" ] [ "IO.NetConnect(\"b.test\")" ] in
+  Alcotest.(check bool) "another host escalates" true (escalates other_host);
   (* A grant on a dep the baseline recorded without one limits it: no
      escalation.  A brand-new dep's grant is part of an Added. *)
   let newly =

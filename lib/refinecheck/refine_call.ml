@@ -2068,7 +2068,7 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
         let facts = match smt_of ~resolve_var:rv ~resolve_measure:rm q with Some t -> [t] | None -> [] in
         Some (value, (nm, sort) :: !extra, facts)
       | _ -> reflect_scalar ~postcond ~foreign_var ~foreign_measure ~foreign_measure_call:rmc_scalar
-          ~foreign_field:arg_resolve_field ~foreign_len ~sort sc actual in
+          ~foreign_field:arg_resolve_field ~foreign_len ~foreign_str_lit:str_lit_const ~sort sc actual in
     let resolve_var name =
       if quantified then
         (match (if is_self name then Some self_actual else actual_of_name name) with
@@ -2551,6 +2551,16 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
         | _ -> None)
       | _ -> None
     and reflect_field a = function
+      (* A String field (`Ent("a", rest)`, `Ent(s, rest)`): the literal's or
+         the variable's `$Str` constant, so a `Set(String)` measure over the
+         field sees the value.  `$Str` is a declared sort, not a datatype;
+         sending it to [reflect_dt] failed the whole constructor.  Any other
+         String expression stays unreflected, as before. *)
+      | s when str_sorted s -> (
+        match a with
+        | A.ELit (A.LitString lit, _) -> reflect_str ("$fld$lit$" ^ lit) a
+        | A.EVar { A.txt = x; _ } -> reflect_str ("$fld$var$" ^ x) a
+        | _ -> None)
       | Smt.SData (sub, sargs) when sub <> "Elem" ->
         reflect_dt ?args:(if sargs = [] then None else Some sargs) sub a
       | (Smt.SInt | Smt.SBool | Smt.SFloat) as sort
@@ -3205,6 +3215,12 @@ let check_call_stage (cx : call_ctx) ~span ~(callee : string) ?(subject = Argume
                   Some
                     ( A.EApp (A.EVar { A.txt = "=="; A.span = fsp }, [ A.EVar { A.txt = k; A.span = fsp }; rhs ], fsp),
                       false )
+              (* A constructor value, `let a = AMsg(f, t)`: `a == AMsg(f, t)`
+                 ([Refine_scope.let_ctor_value]; recorded by [visit]). *)
+              | A.ECon (_, _, csp) when !Reflect_state.arm_on && let_ctor_value rhs ->
+                Some
+                  ( A.EApp (A.EVar { A.txt = "=="; A.span = csp }, [ A.EVar { A.txt = k; A.span = csp }; rhs ], csp),
+                    false )
               | _ -> None)
             lets
         in

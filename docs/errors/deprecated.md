@@ -89,7 +89,7 @@ end
 
 The message is required. Write what the caller should do instead, since it is
 the whole text of the warning they see. `@[deprecated]` marks functions only;
-on a `type` or a `mod` it is a parse error.
+on a `type`, a `mod` or an `actor` it is a parse error.
 
 ## Why the rule exists
 

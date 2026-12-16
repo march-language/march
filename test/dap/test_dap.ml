@@ -98,7 +98,7 @@ let with_dap ?path ?(env = [||]) content k =
   | exception e -> finish (); raise e
 
 (* initialize + breakpoints + configurationDone + launch, in the canonical order. *)
-let boot ~ic ~oc ~path ?(bps = []) ?(stop_on_entry = false) () =
+let boot ~ic ~oc ~path ?(bps = []) ?(stop_on_entry = false) ?(launch_env = []) () =
   req oc "initialize" (`Assoc ["adapterID", `String "march"]);
   ignore (read_until ic ~max:10 (is_event "initialized"));
   let bp_objs = List.map (fun l -> `Assoc ["line", `Int l]) bps in
@@ -107,7 +107,9 @@ let boot ~ic ~oc ~path ?(bps = []) ?(stop_on_entry = false) () =
     "breakpoints", `List bp_objs ]);
   let bp_resp = read_until ic ~max:10 (is_cmd "setBreakpoints") in
   req oc "configurationDone" (`Assoc []);
-  req oc "launch" (`Assoc ["program", `String path; "stopOnEntry", `Bool stop_on_entry]);
+  req oc "launch" (`Assoc ([ "program", `String path; "stopOnEntry", `Bool stop_on_entry ]
+                           @ (if launch_env = [] then []
+                              else [ "env", `Assoc (List.map (fun (k, v) -> (k, `String v)) launch_env) ])));
   bp_resp
 
 (* ── Programs ─────────────────────────────────────────────────────────────── *)
@@ -267,48 +269,81 @@ let test_multiple_breakpoints () =
       Alcotest.(check bool) "terminates after both" true term)
 
 (* ocap phase 6: `march dap` runs the interpreter, so it loads the
-   dependency grants as a run does (MARCH_DEP_GRANTS here).  The program sits
-   in a granted library root, so its own functions are the package's and
-   run under the grant. *)
+   dependency grants as a run does, and the modules on MARCH_LIB_PATH.  A
+   dependency `Dep` sits in a granted library root; the program calls it, and
+   the call runs under the grant.  (The program itself cannot sit in a
+   granted root: as in a run, that is a [dep_module_conflict].) *)
+let grant_fixture name =
+  let dir = Unix.realpath (Filename.temp_dir name "") in
+  let dep = Filename.concat dir "dep" and app = Filename.concat dir "app" in
+  Unix.mkdir dep 0o755; Unix.mkdir app 0o755;
+  let oc = open_out (Filename.concat dep "dep.march") in
+  output_string oc (String.concat "\n" [
+    "mod Dep do";
+    "  fn probe() do";
+    "    match Authority.check(\"IO.FileRead\", \"/etc/hosts\") do";
+    "    Ok(_) -> \"allowed\"";
+    "    Err(e) -> Authority.describe(e)";
+    "    end";
+    "  end";
+    "end"; "" ]);
+  close_out oc;
+  let grants = Filename.concat dir "dep-grants" in
+  let oc = open_out grants in
+  Printf.fprintf oc "dbg\t%s\tforge.toml:2\tIO.Console\n" dep;
+  close_out oc;
+  (dep, Filename.concat app "main.march", grants)
+
 let prog_grant = String.concat "\n" [
   "mod Main do";
-  "  fn probe() do";
-  "    match Authority.check(\"IO.FileRead\", \"/etc/hosts\") do";
-  "    Ok(_) -> \"allowed\"";
-  "    Err(e) -> Authority.describe(e)";
-  "    end";
-  "  end";
   "  fn main() do";
-  "    println(probe())";
+  "    println(Dep.probe())";
   "  end";
   "end"; "" ]
 
-let test_dep_grants_honoured () =
-  let dir = Unix.realpath (Filename.temp_dir "march_dap_grant" "") in
-  let grants = Filename.concat dir "dep-grants" in
-  let oc = open_out grants in
-  Printf.fprintf oc "dbg\t%s\tforge.toml:2\tIO.Console\n" dir;
-  close_out oc;
+let expect_grant_refusal ~ic =
   let want = "refused by the grant to package dbg (IO.Console)" in
-  with_dap ~path:(Filename.concat dir "main.march") ~env:[| "MARCH_DEP_GRANTS=" ^ grants |]
+  let saw = ref false and term = ref false and all = Buffer.create 256 in
+  let rec loop n =
+    (* The program's output is forwarded by its own thread and can arrive
+       after `terminated`, so read on until both are seen. *)
+    if (!saw && !term) || n <= 0 then ()
+    else match read_frame ic with
+      | None -> ()
+      | Some j ->
+        if is_event "terminated" j then term := true;
+        if is_event "output" j then
+          (match member "output" (member "body" j) with
+           | `String s ->
+             Buffer.add_string all s;
+             if str_contains (Buffer.contents all) want then saw := true
+           | _ -> ());
+        loop (n - 1)
+  in
+  loop 60;
+  if not !saw then
+    Alcotest.failf "the dependency must run under its grant; program output:\n%s"
+      (Buffer.contents all);
+  Alcotest.(check bool) "terminates" true !term
+
+(* Grants and library path from the server's own environment. *)
+let test_dep_grants_honoured () =
+  let dep, main, grants = grant_fixture "march_dap_grant" in
+  with_dap ~path:main
+    ~env:[| "MARCH_LIB_PATH=" ^ dep; "MARCH_DEP_GRANTS=" ^ grants |]
     prog_grant (fun ~ic ~oc ~path ->
       ignore (boot ~ic ~oc ~path ());
-      let saw = ref false and term = ref false in
-      let rec loop n =
-        if (!saw && !term) || n <= 0 then ()
-        else match read_frame ic with
-          | None -> ()
-          | Some j ->
-            if is_event "terminated" j then term := true;
-            if is_event "output" j &&
-               (match member "output" (member "body" j) with
-                | `String s -> str_contains s want | _ -> false)
-            then saw := true;
-            loop (n - 1)
-      in
-      loop 60;
-      Alcotest.(check bool) "the grant's refusal is printed" true !saw;
-      Alcotest.(check bool) "terminates" true !term)
+      expect_grant_refusal ~ic)
+
+(* The same from the launch configuration's `env`: the server started with
+   neither variable.  Before the fix the server read only `program` from the
+   launch arguments, so `Dep` was not loaded and no grant applied. *)
+let test_launch_env_grants () =
+  let dep, main, grants = grant_fixture "march_dap_launch_env" in
+  with_dap ~path:main prog_grant (fun ~ic ~oc ~path ->
+      ignore (boot ~ic ~oc ~path
+                ~launch_env:[ ("MARCH_LIB_PATH", dep); ("MARCH_DEP_GRANTS", grants) ] ());
+      expect_grant_refusal ~ic)
 
 let () =
   Alcotest.run "dap"
@@ -319,4 +354,5 @@ let () =
           Alcotest.test_case "panic still terminates"          `Quick test_panic_terminates;
           Alcotest.test_case "multiple breakpoints"            `Quick test_multiple_breakpoints;
           Alcotest.test_case "dependency grants honoured"      `Quick test_dep_grants_honoured;
+          Alcotest.test_case "launch env: lib path and grants" `Quick test_launch_env_grants;
         ] ]

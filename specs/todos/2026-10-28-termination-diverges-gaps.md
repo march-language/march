@@ -47,15 +47,6 @@ annotation, or a `cap total` error that could be avoided.
 - **Witness runs are not skipped for "may diverge" units** (§6's optional saving).
 - **The "add `@[decreases(e)]`" action is a frame.** `Refine_term.suggest_metric` infers
   nothing until phase 5; the LSP reads the compiler's `note: try `@[decreases(e)]`.`.
-- **A stdlib module's bare name can resolve to an entry file's top-level function.**
-  The graph resolves a bare name lexically, out to the top level, and an entry file's
-  top-level declarations sit at that top level. So `List`'s `impl Show.show`, calling
-  `show(h)` on an element, gets an edge to a user's top-level `fn show` (measured in the
-  final review: `test/native/set_ops_shared_comparator.march`'s `fn show(s : Set(Int))`
-  calls `to_string(Set.to_list(s))`, which reaches `List`'s `impl Show`, so `show` is
-  now a recursive unit, `cert=unproved:no-int-parameter`; at run time there is no such
-  cycle). Fail-closed (a certificate lost, never one gained); resolving the prepended
-  stdlib's names without the entry file's top level would close it.
 - **Dispatching builtins the interpreter probe cannot reach.** `test_refine_term.ml`'s
   "dispatching builtins" case calls every interpreter builtin with a probe value, so a
   builtin that dispatches only on a value of another shape (`own` takes a `Pid` first,

@@ -626,3 +626,58 @@ and free_vars_pattern (p : Ast.pattern) : string list =
   | Ast.PatAs (p, n, _) -> n.txt :: free_vars_pattern p
   | Ast.PatAtom (_, ps, _) -> List.concat_map free_vars_pattern ps
   | Ast.PatOr (ps, _) -> List.concat_map free_vars_pattern ps
+
+(** Where each free variable of [e] is referenced: (name, the reference's
+    span, whether it is the head of a call), in source order.  The same
+    scoping as [free_vars_expr], so a reference to a name an inner `let`,
+    lambda, match arm or local `fn` binds is not listed.  For a diagnostic
+    that must point at the reference itself; [free_vars_expr] stays the
+    cheap names-only walk the hot paths use. *)
+let free_var_sites (bound : string list) (e : Ast.expr) : (string * Ast.span * bool) list =
+  let acc = ref [] in
+  let rec go bound (e : Ast.expr) =
+    let g = go bound in
+    match e with
+    | Ast.EVar n -> if not (List.mem n.txt bound) then acc := (n.txt, n.span, false) :: !acc
+    | Ast.EApp (Ast.EVar n, args, _) ->
+      if not (List.mem n.txt bound) then acc := (n.txt, n.span, true) :: !acc;
+      List.iter g args
+    | Ast.ELit _ | Ast.EHole _ | Ast.EResultRef _ | Ast.EDbg (None, _) -> ()
+    | Ast.EDbg (Some x, _) | Ast.EField (x, _, _) | Ast.EAnnot (x, _, _) | Ast.ESpawn (x, _)
+    | Ast.EAssert (x, _) | Ast.ESigil (_, x, _) | Ast.ERefineMsg (x, _, _) -> g x
+    | Ast.EApp (f, args, _) -> g f; List.iter g args
+    | Ast.ECon (_, xs, _) | Ast.ETuple (xs, _) | Ast.EAtom (_, xs, _) -> List.iter g xs
+    | Ast.ELam (ps, body, _) ->
+      go (List.map (fun (p : Ast.param) -> p.param_name.txt) ps @ bound) body
+    | Ast.EBlock (es, _) -> block bound es
+    | Ast.ELet (b, _) -> g b.Ast.bind_expr
+    | Ast.EMatch (scrut, branches, _) ->
+      g scrut;
+      List.iter (fun (br : Ast.branch) ->
+          let inner = free_vars_pattern br.Ast.branch_pat @ bound in
+          Option.iter (go inner) br.Ast.branch_guard;
+          go inner br.Ast.branch_body) branches
+    | Ast.ERecord (fields, _) -> List.iter (fun (_, x) -> g x) fields
+    | Ast.ERecordUpdate (base, fields, _) -> g base; List.iter (fun (_, x) -> g x) fields
+    | Ast.ERestrict (es, b, _) -> List.iter g (es @ [ b ])
+    | Ast.EMock (es, h, b, _) -> List.iter g (es @ [ h; b ])
+    | Ast.EIf (c, t, f, _) -> g c; g t; g f
+    | Ast.ECond (arms, _) -> List.iter (fun (c, b) -> g c; g b) arms
+    | Ast.ESend (a, b, _) | Ast.EPipe (a, b, _) -> g a; g b
+    | Ast.ELetFn (name, params, _, body, _) ->
+      go (name.txt :: List.map (fun (p : Ast.param) -> p.Ast.param_name.txt) params @ bound) body
+    | Ast.ELetQ (p, result, cont, _) | Ast.ELetStar (p, result, cont, _) ->
+      g result;
+      go (free_vars_pattern p @ bound) cont
+    | Ast.EProof (p, _) -> List.iter g (Ast.proof_children p)
+  and block bound (es : Ast.expr list) =
+    match es with
+    | [] -> ()
+    | Ast.ELet (b, _) :: rest ->
+      go bound b.Ast.bind_expr;
+      block (free_vars_pattern b.Ast.bind_pat @ bound) rest
+    | (Ast.ELetFn (name, _, _, _, _) as e) :: rest -> go bound e; block (name.txt :: bound) rest
+    | e :: rest -> go bound e; block bound rest
+  in
+  go bound e;
+  List.rev !acc
