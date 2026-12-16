@@ -11924,7 +11924,8 @@ let check_dep_grants ~(rows : (string, March_caps.Cap_rows.row) Hashtbl.t)
        start excluded), and whether the reach is unknown. *)
     let builtin_names = Hashtbl.create 512 in
     List.iter (fun (n, _) -> Hashtbl.replace builtin_names n ())
-      (Typecheck_builtins.builtin_bindings @ Typecheck_builtins.builtin_interface_bindings);
+      (Typecheck_builtins.builtin_bindings @ Typecheck_builtins.builtin_interface_bindings
+       @ Typecheck_builtins.unshadowable_builtin_bindings);
     let stdlib_unknown =
       let memo = Hashtbl.create 64 in
       fun q ->

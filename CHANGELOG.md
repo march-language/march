@@ -386,6 +386,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`derive Json` and `derive Hash`:** a function of yours named `float_to_int`, `int_wrapping_add` or `int_wrapping_mul` is no longer called by the derived code (a decoded `Int` field came back as that function's result, and record hashes used it to mix).
 - **JS target:** `to_string` of a value whose type has two or more parameters prints a whole-number Float field as a Float (`Pair(1, 2.)`), as native does; it printed `Pair(1, 2)`.
 - **Interfaces (compiled):** a default method whose body is not a plain lambda (a `match` or `if` that picks one) no longer crashes when called. Such a body now runs on each call, compiled and interpreted; the interpreter used to run it once.
 - **REPL:** in `march repl FILE` (the JIT), calling an interface method whose `impl` is in FILE now works. It failed with `Llvm_calls.Unknown_callee`; the interpreter REPL was already right.

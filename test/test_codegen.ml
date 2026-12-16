@@ -19000,6 +19000,39 @@ end
     ~expected:"P(1, a)\ntrue\nR { a = 1, b = x }\ntrue\ntrue\nfalse\nU"
     ()
 
+(** The plain builtins a derived body calls: `derive Json` decodes an `Int`
+    field with `float_to_int`, and `derive Hash` mixes field hashes with
+    `int_wrapping_add` / `int_wrapping_mul`.  The bodies call them under
+    `$`-prefixed spellings ([Ast.unshadowable_builtins]) that a user fn of
+    the bare name cannot capture; the user's own calls still reach the
+    user's fns.
+    specs/progress/2026-12-16-derived-impl-bare-builtin-calls-capturable.md *)
+let test_derived_impl_not_captured_by_user_builtin_fn_compiled () =
+  assert_compiled_interp_parity
+    ~name:"march_derive_vs_user_builtin_fn"
+    ~src:{|mod Main do
+  needs IO.Console
+  type J = { n : Int }
+  type H = { a : Int, b : Int }
+  derive Json for J
+  derive Hash for H
+  fn float_to_int(_f : Float) : Int do 99 end
+  fn int_wrapping_add(_a : Int, _b : Int) : Int do 0 end
+  fn int_wrapping_mul(_a : Int, _b : Int) : Int do 0 end
+  fn main() needs IO.Console do
+    let k : Result(J, DecodeError) = from_json(to_json({ n: 5 }))
+    match k do
+      Ok(v) -> println(to_string(v.n))
+      Err(_) -> println("err")
+    end
+    println(to_string(Hash.hash({ a: 1, b: 2 }) == Hash.hash({ a: 3, b: 4 })))
+    println(to_string(float_to_int(1.5) + int_wrapping_add(1, 2) + int_wrapping_mul(3, 4)))
+  end
+end
+|}
+    ~expected:"5\nfalse\n99"
+    ()
+
 (** Inside a nested module that defines the same-named fns, with a generic
     type (the field's method is only known after monomorphisation). *)
 let test_derived_impl_not_captured_in_nested_module_compiled () =
@@ -24412,6 +24445,8 @@ let codegen_suites =
             test_user_module_named_like_stdlib_module_compiled;
           Alcotest.test_case "derived impl body vs a user fn named like the method" `Quick
             test_derived_impl_not_captured_by_user_method_fn_compiled;
+          Alcotest.test_case "derived impl body vs a user fn named like a builtin it calls" `Quick
+            test_derived_impl_not_captured_by_user_builtin_fn_compiled;
           Alcotest.test_case "derived impl body vs same-named fns in a nested module" `Quick
             test_derived_impl_not_captured_in_nested_module_compiled;
           Alcotest.test_case "qualified Show.show / Eq.eq / Ord.compare / Hash.hash" `Quick

@@ -40,3 +40,27 @@ Generated `Hash` and `Json` bodies call builtins through spellings that the type
 and user code cannot declare (for example `$int_wrapping_add`, `$int_wrapping_mul`,
 `$float_to_int`), with one alias row per engine's builtin table. Not stdlib helpers, and not
 Prelude helpers (already rejected, `prelude_collision`).
+
+## Fixed 2026-12-16
+
+As decided. `Ast.unshadowable_builtins` lists the three spellings (`$int_wrapping_add`,
+`$int_wrapping_mul`, `$float_to_int`) with the builtin each one names, and `Desugar_derive`
+emits them in the `Hash` and `Json` bodies. No program can declare or shadow a name that
+starts with `$`. Each engine binds the alias to the builtin itself:
+
+- **Typechecker.** `Typecheck_builtins.unshadowable_builtin_bindings` gives each alias the
+  builtin's scheme; `base_env` binds them, and the grant-proof reachability walk counts them as
+  builtins.
+- **Interpreter.** One row per alias in the builtin tail of `Eval_builtins.base_env`, next to
+  the qualified interface methods (`Show.show`).
+- **Compiled, `--jit`, JS.** These share the lowering, so one place covers them:
+  `Lower_state.resolve_use_alias` turns the alias into the bare builtin name before the
+  entry-file shadow table is consulted. The user's `fn float_to_int` is already lowered as
+  `float_to_int$u` there, so the bare TIR name is the builtin and no backend table needed a row.
+
+Test: "derived impl body vs a user fn named like a builtin it calls" in `test/test_codegen.ml`
+(interpreter and compiled; the user's own calls still reach the user's fns). It fails without
+the fix (`99`, `true`).
+
+The first-class `let f = show` link failure was not cheap and is filed on its own:
+`specs/todos/2026-12-16-first-class-interface-method-link-failure.md`.
