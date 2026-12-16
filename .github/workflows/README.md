@@ -73,11 +73,16 @@ full run. Open a PR as a draft while you are still pushing to it.
 job ends with a step that runs `gh run cancel` when the job failed, so the
 jobs still queued or running stop holding slots for a run that is already
 red. You see the first failure only; the run's other jobs show as cancelled,
-not passed. To let every job finish (to collect all failures in one go, or
+not passed. **So does the job that failed**: it is still running when its own
+cancellation lands, and GitHub has no way to cancel the others alone. What
+names it is a commit status, `ci first failure: <job>`, which the step posts
+before cancelling (`.github/actions/first-failure`); a re-run that passes turns
+it green. To let every job finish (to collect all failures in one go, or
 when a known flaky job would otherwise take the run down), label the PR
 `ci-run-all` before pushing. "Re-run failed jobs" on such a run re-runs the
 cancelled jobs as well as the failed one. Pushes to `main` and manual runs are
-never cut short. A new job must end with the same step (copy it from any job).
+never cut short. A new job must end with the same step (copy it from any job that checks the
+repo out; the two `refine-agreement` helper jobs do not, and have none).
 
 A newer push to a PR cancels that PR's older run (`concurrency`,
 `cancel-in-progress`). Pushes to `main` share one concurrency group without

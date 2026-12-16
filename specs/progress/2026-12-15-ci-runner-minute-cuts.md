@@ -14,6 +14,15 @@ What changed (`.github/workflows/ci.yml` unless named):
 - **First failure cancels the rest of a pull request's run.** Every job ends with a
   step that runs `gh run cancel` when the job failed (`permissions: actions: write`).
   Not on pushes to `main` or manual runs. A PR labelled `ci-run-all` is exempt.
+  The step is `.github/actions/first-failure`, which first posts a red commit status
+  (`ci first failure: <job>`, `permissions: statuses: write`). The first version only
+  cancelled, and its first run (49705150115) ended with ten cancelled jobs and no red
+  check: the job that cancels its own run is reported as cancelled too.
+- **The stdlib doctest REPL sessions run one per core** (`scripts/check-stdlib-doctests.py`),
+  the first alone because it compiles the prelude the others load. That same first run
+  failed here: sessions (654 s, one at a time) plus the 151 example programs of PR #1529
+  passed the step's 15 minutes. Locally from a cold cache at 4: 87 sessions, 601 s summed,
+  174 s wall, same 2243 checks and 0 failures.
 - **`run_compiler` and `run_codegen` run their alcotest groups in one process per core**
   (`Test_helpers.run_groups`, `MARCH_TEST_PROCS=$(nproc)` in the `compiler` and
   `codegen` shards). Each was one busy core of four for 32 and 22 minutes. Locally, 4
@@ -43,5 +52,6 @@ group that starts first), so the job is bound by total CPU, not by one group's t
 split would move nothing. PR #1536 cut the reflection groups' CPU itself. `run_errors`
 already fans its compiler runs out 8 at a time (`MARCH_JOBS`), so it was left alone.
 
-Not yet measured on CI runners: the `compiler` and `codegen` shard times after this
-change, and how often a flaky job now takes a whole PR run down with it.
+On CI (run 49705150115) the `compiler` test step took 13.2 min (31.9 and 33.2 in the two
+runs measured before) and `codegen` 12.2 (22.4 and 22.6). Not yet known: how often a
+flaky job now takes a whole PR run down with it, and the new status seen on a real failure.

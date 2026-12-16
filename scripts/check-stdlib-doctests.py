@@ -253,7 +253,7 @@ def run_module(bin_path, path, exprs):
     start = time.monotonic()
     proc = subprocess.run(
         [bin_path, "repl"],
-        input=stdin, capture_output=True, text=True, timeout=120,
+        input=stdin, capture_output=True, text=True, timeout=300,
     )
     # One line per session: wall time plus the REPL's own `[timing]` and
     # `march JIT:` stderr lines, so a slow CI run shows where the time went
@@ -290,6 +290,7 @@ def main():
     skips = []
 
     programs = []
+    sessions = []     # (path, inputs, checks), in file order
     for path in files:
         stem = module_stem(path)
         with open(path, encoding="utf-8") as f:
@@ -320,27 +321,48 @@ def main():
                 total_skip += 1
                 skips.append(f"  SKIP {path}:{lineno}  {expr!r} — {reason}")
         if checks:
-            values, jit_errors = run_module(bin_path, path, inputs)
-            for err in jit_errors:
-                failures.append(f"  FAIL {path}: stdlib prelude did not load: {err}")
-            for (idx, kind, lineno, expr, expected, expr_index) in checks:
-                actual = values.get(idx)
-                if actual is None and kind == "eq":
-                    total_skip += 1
-                    skips.append(f"  SKIP {path}:{lineno}  {expr!r} — `==` produced no value "
-                                 "(the expected value is not a March expression with equality)")
-                    continue
-                total_run += 1
-                ok = actual == expected if kind == "text" else actual == "true"
-                if not ok:
-                    shown_index = idx if kind == "text" else expr_index
-                    shown = values.get(shown_index, "(no value)")
-                    failures.append(
-                        f"  FAIL {path}:{lineno}  {expr}\n"
-                        f"        expected: {expected!r}\n"
-                        f"        actual:   {shown!r}")
+            sessions.append((path, inputs, checks))
         programs.extend((path, lineno, code, want, target)
                         for lineno, code, want, target in extract_programs(src))
+
+    # One `march repl` per module, a few at a time. The first runs alone: it
+    # compiles the stdlib prelude (~60 s cold) into ~/.cache/march, which every
+    # later session then loads, instead of each one compiling its own copy.
+    jobs = int(os.environ.get("MARCH_JOBS") or os.cpu_count() or 4)
+
+    def run_session(session):
+        path, inputs, _ = session
+        try:
+            return run_module(bin_path, path, inputs)
+        except subprocess.TimeoutExpired as exc:
+            return {}, [f"march repl timed out after {exc.timeout}s"]
+
+    start = time.monotonic()
+    results = [run_session(session) for session in sessions[:1]]
+    with ThreadPoolExecutor(max_workers=jobs) as workers:
+        results.extend(workers.map(run_session, sessions[1:]))
+    if sessions:
+        print(f"  Ran {len(sessions)} REPL sessions in {time.monotonic() - start:.1f}s ({jobs} at a time)")
+
+    for (path, _, checks), (values, jit_errors) in zip(sessions, results):
+        for err in jit_errors:
+            failures.append(f"  FAIL {path}: REPL session: {err}")
+        for (idx, kind, lineno, expr, expected, expr_index) in checks:
+            actual = values.get(idx)
+            if actual is None and kind == "eq":
+                total_skip += 1
+                skips.append(f"  SKIP {path}:{lineno}  {expr!r} — `==` produced no value "
+                             "(the expected value is not a March expression with equality)")
+                continue
+            total_run += 1
+            ok = actual == expected if kind == "text" else actual == "true"
+            if not ok:
+                shown_index = idx if kind == "text" else expr_index
+                shown = values.get(shown_index, "(no value)")
+                failures.append(
+                    f"  FAIL {path}:{lineno}  {expr}\n"
+                    f"        expected: {expected!r}\n"
+                    f"        actual:   {shown!r}")
 
     def check_program(program):
         path, lineno, code, want, target = program

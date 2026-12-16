@@ -108,7 +108,10 @@ on:
 # A manual run gets a group of its own per commit, so a merge to main can never
 # cancel the run a release is waiting on.
 # `actions: write` is for the last step of every job: on a pull request the
-# first job to fail cancels the rest of its run (`gh run cancel`). Runs that
+# first job to fail cancels the rest of its run (.github/actions/first-failure).
+# `statuses: write` is for the red commit status it posts first: GitHub shows
+# the job that cancels its own run as cancelled, not failed, so without the
+# status nothing on the PR says what broke. Runs that
 # ended red spent 29% of the org's Linux runner minutes in mid-December 2026,
 # nearly all of it in jobs that went on to pass after the verdict was already
 # settled, while other PRs waited 1-3 hours for a slot. Pushes to main and
@@ -121,6 +124,7 @@ permissions:
   contents: read
   pull-requests: read
   actions: write
+  statuses: write
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.sha)) || github.ref }}
@@ -307,10 +311,11 @@ jobs:
           retention-days: 7
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "test (${{ matrix.os }}, ${{ matrix.shard }})"
 
   # Distributed-plane guards that used to run after `dune runtest` in the ubuntu
   # `test` leg, adding ~15 min to it serially. They need no test exe, only the
@@ -450,10 +455,11 @@ jobs:
           retention-days: 7
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "two-node (${{ matrix.shard }})"
 
   # Static-semantics + grammar corpora, doc notebooks and formatting: all
   # independent of `dune runtest` and of each other, and all short — grouped
@@ -493,10 +499,11 @@ jobs:
           dune build @bench_gate
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: bench-gate
 
   # The in-browser March (the REPL bundle behind the cookbook, landing page and
   # playground; the Tetris live compiler; the stdlib sources they read), built
@@ -551,10 +558,11 @@ jobs:
         run: node scripts/check-doc-try-it.js docs/docs/stdlib "$RUNNER_TEMP/browser"
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: browser-repl
 
   # tree-sitter-march/ (the grammar Zed highlights from) against the March the
   # compiler accepts: freshness of the generated parser, the corpus tests, the
@@ -584,10 +592,11 @@ jobs:
         run: scripts/check-tree-sitter.sh
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: tree-sitter
 
   # Ubuntu only since 2026-10-07. Every step here is either frontend-only
   # (`--check`, the same answer on both OSes) or already skipped on macOS;
@@ -945,6 +954,12 @@ jobs:
       # budget is 15 min. The growth since 2026-11-10 is in every session,
       # so the next step is the per-session start-up cost, not this number;
       # read the per-session lines before raising it again.
+      #
+      # 2026-12-16: PR #1529 added 151 runnable example programs (~240 s, four
+      # at a time) after the sessions, and the next run on a slow runner (654 s
+      # of sessions) was killed at 15 min. The sessions now run one per core
+      # too, after the first has compiled the prelude: 601 s of sessions took
+      # 174 s locally at 4.
       - name: Check stdlib `march>` doctests
         timeout-minutes: 15
         run: |
@@ -1087,10 +1102,11 @@ jobs:
           WS_INTERP=1 bash test/test_ws_frame_limits.sh
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: conformance
 
   # AddressSanitizer sweep over three corpora on this runner.
   # sanitize.sh covers every specs/lang/golden/*.march; a curated by-name list of
@@ -1179,10 +1195,11 @@ jobs:
           retention-days: 7
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "sanitize-gate (${{ matrix.shard }})"
 
   # Build once, fan out via same-run artifacts (not a persistent actions/cache):
   # cross-linux-oracle and the property-oracle shards below each used to
@@ -1240,10 +1257,11 @@ jobs:
             _build/default/test/test_properties.exe
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "ocaml-build (${{ matrix.os }})"
 
   # Cross-compilation gate (P1): cross-compile the deterministic examples+golden
   # corpus to Linux via `zig cc` and assert byte-identical output to the native
@@ -1324,10 +1342,11 @@ jobs:
           ./_build/default/test/test_oracle.exe
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: cross-linux-oracle
 
   # Determinism oracle (incremental-codegen plan A5): the same source compiled
   # under a cold and a warm private $HOME and from two cwds must emit
@@ -1408,10 +1427,11 @@ jobs:
           fi
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "determinism (${{ matrix.shard }})"
 
   # Lazy lowering of stdlib bodies (specs/progress/2026-11-26-lazy-stdlib-
   # lowering.md) must not change the emitted program: every IR-oracle corpus
@@ -1470,10 +1490,11 @@ jobs:
         run: LAZY_GATE_FLAGS=--stdlib-source scripts/lazy-lower-gate.sh -w "$RUNNER_TEMP/lazy-lower-gate-demo" demo/*.march
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: lazy-lower-gate
 
   # The whole-pass refinement skip (specs/progress/2026-12-05-refine-skip-
   # when-nothing-to-check.md) must not change what `march --check` prints:
@@ -1553,10 +1574,11 @@ jobs:
         run: scripts/refine-skip-gate.sh --shard ${{ matrix.shard }}/3 -w "$RUNNER_TEMP/refine-skip-gate"
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "refine-skip-gate (${{ matrix.shard }})"
 
   # Differential-oracle CI (test/test_properties.ml's "oracle: interp = compiled"
   # group, ~1090 QCheck-generated compile-vs-interpret comparisons). This is NOT
@@ -1717,10 +1739,11 @@ jobs:
           fi
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "property-tests (${{ matrix.os }}, ${{ matrix.shard }})"
 
   property-oracle:
     name: property-oracle (${{ matrix.shard }}/2)
@@ -1850,10 +1873,11 @@ jobs:
           exit $rc
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "property-oracle (${{ matrix.shard }})"
 
   # Asserts that every property group in test_properties.exe is actually run by
   # SOME property-tests shard (or is the oracle group, which property-oracle
@@ -1913,10 +1937,11 @@ jobs:
           echo "OK: all $(wc -l < all.txt) property groups are covered by a shard or the oracle."
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: property-coverage
 
   # Everything macOS needs beyond `test (macos-26, all)`, in one job: the two
   # QCheck property groups that shell out to the compiler (the rest are pure
@@ -2001,10 +2026,11 @@ jobs:
           dune build @vault-scale
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: macos-checks
 
   # Cross-platform refinement agreement (specs/2026-11-02-bundled-z3-design.md,
   # "cross-platform agreement is enforced"): with the pinned z3 and its
@@ -2042,11 +2068,6 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
 
   refine-agreement:
     needs: [refine-agreement-gate]
@@ -2087,10 +2108,11 @@ jobs:
           path: verdicts-${{ matrix.platform }}.txt
 
       - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "refine-agreement (${{ matrix.platform }})"
 
   refine-agreement-compare:
     needs: [refine-agreement]
@@ -2123,8 +2145,3 @@ jobs:
           done
           exit $fail
 
-      - name: Cancel the rest of this run (pull request, first failure)
-        if: failure() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"

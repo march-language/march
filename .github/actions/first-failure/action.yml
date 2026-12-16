@@ -1,0 +1,25 @@
+name: first-failure
+description: >
+  Last step of a ci.yml job on a pull request. When the job failed: post a red
+  commit status naming it, then cancel the rest of the run. When the job passed
+  on a re-run: turn the red status an earlier attempt left green. See
+  first-failure.sh for why the status is needed.
+
+inputs:
+  job-status:
+    required: true
+    description: The caller's `job.status`.
+  name:
+    required: true
+    description: The job's name, matrix values included; names the status.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        JOB_STATUS: ${{ inputs.job-status }}
+        JOB_NAME: ${{ inputs.name }}
+        SHA: ${{ github.event.pull_request.head.sha }}
+      run: bash "${{ github.action_path }}/first-failure.sh"
