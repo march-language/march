@@ -25,3 +25,22 @@ the binder without renaming it, as the obligation encoder does), rename `_` to
 a fresh symbol, and add a test whose predicate is a tautology so the probe's
 verdict is visible. Capture the traffic with a `z3` wrapper on `PATH` that tees
 stdin when it is called with `-in`.
+
+## Closed 2026-12-16: no longer reproduces
+
+Checked on main at `e591fe34` with a `z3` wrapper on `PATH` that tees the `-in` traffic,
+and with `MARCH_REFINE_Z3_LOG`:
+
+- A trivial program starts no `z3` process at all now.
+- Programs with return and parameter refinements over `elts(_)` (lists, `Set.to_list`,
+  a user `Set(String)` measure) send the same pair of queries (`(assert (not P))`, then
+  `(assert (not (not P)))`: they are the call-site check's "is it proved" and "is it
+  violated" questions, not a separate probe), and the binder is `$self` in every one.
+  No query declares `_`, and z3 rejects none.
+- The suite's `z3-well-formed` group ("no query in this run was rejected by z3") already
+  fails on any rejected query in the in-process tests.
+
+Which commit fixed it was not searched for. Pinned by `underscore_binder` in
+`test/test_refine_lemma.ml`: a tautology proves, a falsehood is violated, and the z3 log
+has no `(declare-const _ ` and no rejected query. This test was NOT seen failing, since
+the bug could not be brought back.

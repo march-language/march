@@ -2383,3 +2383,25 @@ let infer_suite =
         Alcotest.(check bool) "no note without the flag" false
           (List.exists (fun (d : E.diagnostic) -> contains d.E.message "note: try") r.diags));
   ]
+
+(* A prepended stdlib module never sees the entry file's declarations (todo
+   2026-10-28-termination-diverges-gaps).  The graph resolved a stdlib body's
+   bare name out to the top level, where an entry file's functions sit, so
+   `List`'s `impl Show`, calling `show(h)` on an element, got an edge to the
+   user's top-level `fn show`, and `show` came out a recursive unit
+   (`cert=unproved:no-int-parameter`).  Run through the driver: the unit
+   tests prepend no stdlib. *)
+let stdlib_scope_suite =
+  [ case "a stdlib body's bare name does not reach the entry file's top level" (fun () ->
+        let out =
+          Test_refine_unfold.run ~args:"--check --termination-report"
+            "mod Main do\n  fn show(s : Set(Int)) : String do to_string(Set.to_list(s)) end\n\n  fn main() : Int do\n    let s = Set.insert(Set.empty(), 1)\n    string_byte_length(show(s))\n  end\nend\n"
+        in
+        let user_rows =
+          List.filter
+            (fun l -> String.starts_with ~prefix:"term\t" l && contains l "m.march:")
+            (String.split_on_char '\n' out)
+        in
+        if not (contains out "termination report:") then Alcotest.failf "no termination report:\n%s" out;
+        if user_rows <> [] then
+          Alcotest.failf "`show` is not recursive, but the report has:\n%s" (String.concat "\n" user_rows)) ]

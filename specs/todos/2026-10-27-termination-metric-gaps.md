@@ -11,6 +11,20 @@ wrongly.
   against every clause's own binder at that position, or document `__arg0`-free
   spelling. Probe: `fn p3(n : Int) : Int when n > 0 do p3(n - 1) end` plus a fallback
   clause.
+  Tried 2026-12-16 and stopped; the name is only half of it. Rewriting the metric's
+  `n` to the merged `__arg0` in `Desugar.desugar_fn_def` (a name bound as a plain
+  parameter at exactly one position across the clauses) makes the annotation
+  accepted, but the obligation is then `$c_n - 1 < $c___arg0` and stays
+  `not-decreasing`: the checker does not know that the arm's `n` IS `__arg0`. The same
+  gap without any multi-head function: `@[decreases(a)] fn g(a : Int) do match a do
+  k when k > 0 -> g(k - 1) … end end` is unproved, while `let k = a` in place of the
+  match proves. So the real fix is in `Refine_check.visit`'s `EMatch` arm: a `PatVar`
+  arm on a variable scrutinee (and a `PatTuple` of `PatVar`s on a tuple of variables,
+  which is what the merge builds for arity > 1) must bind like `let k = a`. With that,
+  the desugar rewrite is enough, but its warnings then print `__arg0`
+  (`termination_unproved` names the metric), which needs a display name too. Renaming
+  the merged parameter to `n` instead is unsafe: a clause that does not bind `n` may
+  read a top-level `n`.
 - **A recursive call in a match-arm guard is never reached.** `Refine_check.visit`
   does not walk an arm's `when` guard, so its termination obligation is never
   discharged and the SCC is `unproved:not-decreasing` ("the checker did not reach this
@@ -21,9 +35,6 @@ wrongly.
   inlines plain Int arithmetic into the predicate (where `smt_of` reads `/` by a literal);
   an argument mixing arithmetic with a field or call still goes through
   `reflect_scalar` and skips.
-- **`pred_str` drops the parentheses of a right-nested subtraction.** The ledger shows
-  `grow(n - (0 - 1))`'s obligation as `$c_n - 0 - 1`; the predicate itself is right.
-  Cosmetic, in the shared printer (`Refine_scope.pred_str`).
 - **A metric whose parameter is rebound before the call** is `unproved:shadowed`, even
   where the rebinding is harmless (`let n = n` ). Renaming the entry value apart, as
   `Refine_post.rename_free` does for returns, would prove those.
