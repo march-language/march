@@ -1145,6 +1145,10 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   not as byte escapes.
 - **The interpreter's memo of `restrict` layers is bounded**, so a long REPL session that keeps
   defining functions with `restrict` blocks no longer grows it for the life of the process.
+- **The in-browser March launches with an authority.** The "Try it" REPL never set a launch
+  authority, so a `main` with a scoped request (`needs IO.Mut("allowed")`) was not held to it.
+  The session now launches as the terminal REPL does, and a `main` that declares `needs` runs
+  under its own request.
 
 ## [0.9.0] - 2026-12-06
 

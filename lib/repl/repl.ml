@@ -405,7 +405,7 @@ let wrap_let_as_module (b : March_ast.Ast.binding) =
 
 (* The REPL's request: every capability kind (ocap phase 7 added the two
    outside IO, Actor.Introspect and Actor.Debug). *)
-let repl_request = "IO, Actor.Introspect, Actor.Debug"
+let repl_request = March_ast.Cap_request.repl_request
 
 (** The REPL's launch (ocap phase 4, design §21): the full authority of the
     person at the terminal, the request ["IO, Actor.Introspect, Actor.Debug"]
