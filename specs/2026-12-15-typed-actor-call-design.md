@@ -104,7 +104,7 @@ The builtins become:
 ```
 actor_call    : (Pid(s), Request(m, a), Int) -> Result(a, String)
 actor_reply   : (Reply(a), a) -> Unit          -- consumes the channel
-actor_abandon : Reply(a) -> Unit               -- consumes it; the caller gets Err
+actor_abandon : (Reply(a), String) -> Unit     -- consumes it; the caller gets Err(reason)
 ```
 
 with `Actor.reply`, `Actor.abandon` and `Actor.ack(r : Reply(Unit))` (= `reply(r, ())`) in
@@ -152,7 +152,7 @@ A call handler must consume `reply_to` exactly once on every path, by one of:
 | `Actor.reply(reply_to, v)` / `Actor.ack(reply_to)` | answer now |
 | `{ state with waiter: Some(reply_to) }` | keep it in a state field; answer on a later turn |
 | `send(other, Forwarded(reply_to, ...))` | hand the obligation to another actor (a send moves a linear value) |
-| `Actor.abandon(reply_to)` | decline; the caller's `Actor.call` returns `Err("abandoned")` at once |
+| `Actor.abandon(reply_to, "busy")` | decline with a reason; the caller's `Actor.call` returns `Err("abandoned: busy")` at once |
 
 So these are compile errors, with the linearity checker's existing messages:
 
@@ -183,19 +183,40 @@ This changes the two stdlib actors that hold channels today. Both keep them as c
 (`stdlib/node_queue.march` `Wait`, `stdlib/session_node.march` around line 772). A closure
 cannot capture a linear value, so both move to a `LinearMap`. `session_node` also
 deliberately drops an older waiter when a newer one arrives; that becomes an explicit
-`Actor.abandon` of the old one, and its caller learns immediately instead of timing out.
-These two are the first migration tests.
+`Actor.abandon(old, "superseded")`, and its caller learns immediately instead of timing
+out. These two are the first migration tests. No dedicated linear queue is added:
+`LinearMap` with an arrival counter covers the pattern.
 
 **A channel that is dropped anyway.** The checker cannot cover a handler that panics while
 holding a channel, an actor that dies with channels in its state or mailbox, or untyped
 code. For those the runtime closes the gap: a reply-ref that is freed without having been
-replied to sends its caller an "abandoned" envelope, so the caller gets
-`Err("abandoned")` promptly instead of waiting out its timeout. Reply-refs are already
-reference-counted heap objects with their own tag (`MARCH_CALL_REPLY_TAG`), so this is a
-check on the free path of that one tag plus a "replied" bit. `Actor.abandon` is then just
-"drop it now". To confirm when building: that an actor's death releases its state and
-queued messages (so the hook fires), and that the tag check costs nothing measurable on
-the general free path. The interpreter does the same from its actor-death path.
+replied to sends its caller an error envelope, so the caller gets an `Err` promptly
+instead of waiting out its timeout. Reply-refs are already reference-counted heap objects
+with their own tag (`MARCH_CALL_REPLY_TAG`), so this is a check on the free path of that
+one tag plus a "replied" bit. `Actor.abandon` is the same envelope sent on purpose, with
+the handler's reason.
+
+**What the caller sees.** The causes are told apart, since they call for different
+handling (retry, give up, restart the target):
+
+| `Actor.call` returns | When |
+|---|---|
+| `Err("abandoned: <reason>")` | the holder called `Actor.abandon(reply_to, reason)` |
+| `Err("actor died")` | the actor holding the channel (in a running handler, its state or its mailbox) died before replying |
+| `Err("abandoned")` | the channel was dropped by a live actor without a reply (untyped code only; typed code cannot do this) |
+| `Err("actor not alive")` | the target was already dead when the call was made (today's behaviour, unchanged) |
+| the timeout error | no reply and no drop within the timeout (unchanged) |
+
+"Died" is about the actor **holding** the channel, which after a forward is not the
+original target. To know why a channel was freed, the actor teardown path marks itself
+(a per-thread "tearing down an actor" flag set around the release of its state and
+mailbox); a reply-ref freed under that flag reports "actor died", any other unanswered
+free reports "abandoned". The interpreter does the same from its actor-death path.
+
+To confirm when building: that an actor's death (crash, kill, normal exit) releases its
+state and queued messages, so the hook fires at all; that a panicking handler releases
+the message it was running; and that the tag check costs nothing measurable on the
+general free path.
 
 ### Representation and routing
 
@@ -281,10 +302,13 @@ Each step lands green on its own.
    tests and `test/errors/` cases, including the linearity rejections above. A typed call
    checks but would misroute, so the typed form is rejected outside tests until step 2.
 2. **Runtime and interpreter.** Field-0 reply slot in lowering, `march_actor_call`, the
-   interpreter's `actor_call`, the abandoned-on-drop hook and `Actor.abandon`.
+   interpreter's `actor_call`, the dropped-channel hook (with the teardown flag that
+   tells "actor died" from "abandoned") and `Actor.abandon`.
    `test/native` fixtures, interpreted and compiled: payload delivered, call handler not
    first, zero-payload call in both spellings, shared message, channel held across turns,
-   forwarded to another actor, abandoned, handler panics while holding, timeout.
+   forwarded to another actor, abandoned with a reason, handler panics while holding,
+   actor killed with a channel in its state and with one in its mailbox, forwarded-to
+   actor dies, timeout. Each asserts the exact `Err` string, on both backends.
 3. **Migrate** `node_queue` and `session_node` to `LinearMap` first (they are the hard
    cases), then the rest of the stdlib, the examples and the docs; add the machine fix.
 4. Sanitizer pass over the new fixtures (the message is reused instead of rebuilt, and
@@ -301,14 +325,14 @@ Made 2026-12-15.
 3. **Zero-payload calls** accept both `Get` and `Get()`.
 4. **`Actor.ack(reply_to)`** is added for `Reply(Unit)`.
 5. **`Reply` is linear** from the start.
+6. **A dead holder is distinguishable.** `Err("actor died")` when the actor holding the
+   channel dies, `Err("abandoned: <reason>")` for `Actor.abandon`, `Err("abandoned")` for
+   an untyped drop.
+7. **Many waiters use `LinearMap`.** No dedicated linear queue.
+8. **`Actor.abandon(reply_to, reason)`** keeps its name and takes a reason the caller
+   sees.
 
 ## Open questions
 
-1. **What the caller sees when a channel is dropped.** Proposed: `Err("abandoned")` for
-   both `Actor.abandon` and a channel freed unanswered (panic, actor death). Should a dead
-   target be distinguishable (`Err("actor died")`)? That needs the hook to know why the
-   channel was freed.
-2. **Many waiters.** `LinearMap(Int, Reply(T))` keyed by an arrival counter works with
-   what exists. Is a dedicated linear FIFO (`LinearQueue`) worth adding for this pattern?
-3. **`Actor.abandon` name**, and whether it should take a reason string that the caller
-   sees.
+None. The three "to confirm when building" items under "A channel that is dropped anyway"
+are implementation checks, not design choices.
