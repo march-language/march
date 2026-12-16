@@ -11,8 +11,12 @@
    program whose behaviour is fixed by the IR; it never failed on macOS alone
    (Oct 2026), and test/native's compile-and-run fixtures still run there.
    Before this list the suite was the macOS job's long pole (40 min). *)
+(* Test_helpers.run_groups: one process unless MARCH_TEST_PROCS=N, which CI's
+   `codegen` shard sets to the runner's core count (the suite was one busy core
+   of four for its whole run). Groups run in separate processes then, so a
+   group must not depend on another's files, ports or cwd state. *)
 let () =
-  Alcotest.run "march-codegen"
+  Test_helpers.run_groups "march-codegen"
     (Test_helpers.keep_os_sensitive Test_codegen.codegen_suites
        ~groups:
          [ "repl_jit_cross_line"; "repl_jit_regression"; "provenance"; "rc_trace";

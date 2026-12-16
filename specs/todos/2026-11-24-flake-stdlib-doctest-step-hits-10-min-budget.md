@@ -40,3 +40,10 @@ Still open: the step's own cost. 473 s on a normal runner is up from about 285 s
 2026-11-10 with the same shape, so the growth is per-session start-up, which is where to
 cut next (one process for all sessions, or the sessions in parallel). The closing rule
 stands: 10 clean runs on the leg.
+
+## 2026-12-16: sessions now run in parallel
+
+Killed at 15 minutes on PR 1538 (run 49705150115): 654 s of sessions, then the 151 example
+programs PR 1529 added (~240 s). `scripts/check-stdlib-doctests.py` now runs the sessions one
+per core after the first (601 s summed, 174 s wall locally at 4). Left open for the closing
+rule: 10 clean runs on the leg.

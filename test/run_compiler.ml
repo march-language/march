@@ -10,8 +10,12 @@
    The rest is typechecking, capability rules, diagnostics and CAS/cache logic;
    where it compiles a program, it asserts on the compiler's answer, not the
    binary's. None of it failed on macOS alone in Oct 2026. *)
+(* Test_helpers.run_groups: one process unless MARCH_TEST_PROCS=N, which CI's
+   `compiler` shard sets to the runner's core count (the suite was one busy core
+   of four for its whole run). Groups run in separate processes then, so a
+   group must not depend on another's files, ports or cwd state. *)
 let () =
-  Alcotest.run "march-compiler"
+  Test_helpers.run_groups "march-compiler"
     (Test_helpers.keep_os_sensitive
        (Test_compiler.compiler_suites @ Test_ctxesc.tests @ Test_stdlib_only.tests
         @ Test_hcr_stdlib_actors.tests @ Test_check_cas_cap_strict.tests)

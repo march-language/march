@@ -14,6 +14,14 @@ only pays if the pieces add up to about the same minutes. On macOS they did not
 (one 32 min `dune runtest` became 67 min across four shards), so macOS runs the
 suite unsharded. Be most careful with macOS: 5 slots for the whole org.
 
+Measured again over 2026-12-14..15 (88 runs): a green PR run cost about 530
+Linux and 90 macOS job-minutes and its slowest job took 60-70 minutes, yet runs
+took 3-4 hours, because jobs waited 1-3 hours for a slot. Only 46% of the
+Linux minutes went to runs that ended green; 29% went to runs that ended red
+and 24% to runs a newer push cancelled. So the cheapest minutes to save are the
+ones a run spends after its verdict is settled (see "first failure" below),
+and a job that leaves cores idle (see `MARCH_TEST_PROCS` in the `test` rows).
+
 ## Workflows at a glance
 
 | Workflow | Trigger | Purpose |
@@ -39,16 +47,42 @@ linux/amd64 cross sysroot) and [`../actions/opam-deps`](../actions/opam-deps/act
 [`../actions/apt-mirror-fallback`](../actions/apt-mirror-fallback/action.yml) runs
 before any `apt-get install` on Linux (`opam-deps` calls it first, and so do the
 jobs that install system packages without the shared setup): when the runner's
-default apt mirror does not resolve, it points apt at mirrors outside ubuntu.com
-for the rest of the job. A new job that calls `apt-get` without `march-setup` or
+default apt mirror does not resolve, or resolves but trickles (a 1.5 MB index
+that takes over 15 s), it points apt at mirrors outside ubuntu.com
+for the rest of the job. It also switches off the image's vendor apt sources
+(a 403 from `packages.microsoft.com` used to fail `apt-get update`) and makes
+apt retry failed downloads. A new job that calls `apt-get` without `march-setup` or
 `opam-deps` needs that step too.
 
 ## `ci.yml`: the merge gate
 
 A change whose files are all `*.md` skips `ci.yml` entirely (`paths-ignore`);
-nothing in it reads the repo's Markdown. Mix in any other file and it all runs.
-`doc-lint.yml` still runs on those changes, since its checks are the ones that
-read Markdown.
+nothing in it reads the repo's Markdown. So does one that touches only the
+site's chrome under `docs/` (`_layouts/`, `_config.yml`, `Gemfile*`, `CNAME`,
+`pagefind/`, `.png`/`.webp` images), alone or with Markdown. The rest of `docs/`
+is read by `browser-repl` or `conformance` and is not ignored. Mix in any other
+file and it all runs. `doc-lint.yml` still runs on those changes, since its
+checks are the ones that read Markdown.
+
+**Draft pull requests run none of `ci.yml`.** Every job without a `needs` is
+guarded on `draft`, so a draft's run finishes in seconds with every job
+skipped; `doc-lint.yml` still runs. Marking the PR ready for review starts the
+full run. Open a PR as a draft while you are still pushing to it.
+
+**On a pull request the first failure cancels the rest of the run.** Every
+job ends with a step that runs `gh run cancel` when the job failed, so the
+jobs still queued or running stop holding slots for a run that is already
+red. You see the first failure only; the run's other jobs show as cancelled,
+not passed. **So does the job that failed**: it is still running when its own
+cancellation lands, and GitHub has no way to cancel the others alone. What
+names it is a commit status, `ci first failure: <job>`, which the step posts
+before cancelling (`.github/actions/first-failure`); a re-run that passes turns
+it green. To let every job finish (to collect all failures in one go, or
+when a known flaky job would otherwise take the run down), label the PR
+`ci-run-all` before pushing. "Re-run failed jobs" on such a run re-runs the
+cancelled jobs as well as the failed one. Pushes to `main` and manual runs are
+never cut short. A new job must end with the same step (copy it from any job that checks the
+repo out; the two `refine-agreement` helper jobs do not, and have none).
 
 A newer push to a PR cancels that PR's older run (`concurrency`,
 `cancel-in-progress`). Pushes to `main` share one concurrency group without
@@ -92,9 +126,9 @@ ocaml-build (ubuntu) ─┬─ property-tests × soundness | tir | rest ─┐
 |---|---|---|
 | `doc-lint` (in `doc-lint.yml`) | `scripts/check-docs.sh` (dead source pointers, stale stdlib counts, corpus INDEX counts, quarantine inventory, `docs/` language chapters match `scripts/gen-lang-docs.py` output); `scripts/test-run-tests.sh` (the test runner's own failure reporting); PRs must not touch the bot-owned `docs/pagefind/`; `runtime/sources.list` agrees with every C link list; no plain store to an actor's refcount word. | Almost always a doc/manifest edit you forgot. The error names the file. |
 | `test (macos-26, all)` | `dune runtest` with `MARCH_CI_SKIP_OS_INDEPENDENT=1`: the four ubuntu shards' work in one job on macOS, minus the suites whose answer does not depend on the OS (refinecheck, golden diagnostics `run_errors`, the `lsp/test` suites) which run on Linux only. In `run_codegen` and `run_compiler` it runs only the OS- or arm64-sensitive groups listed in `test/run_codegen.ml` / `test/run_compiler.ml` (JIT, debug info, SIMD, ABIs, linking, sandbox, binary contents); a new group there runs on Linux only until it is added. Also Linux-only since 2026-12-04, whole: the `--target js` rules in `test/dune` (march to JS, then node), `test_emit_core_ast`, and in `forge/test`, `test_entry_rule` and `test_hcr_manifest_diff` (each gated by the same env var in its dune stanza). `run_dep_grants` stays on macOS (symlink and `/tmp` alias cases). Of the 7 `upgrade-from` cases it runs 4 (`a clean upgrade`, the task-spawn case, the in-cluster control-plane case and the quick refusal): `forge/test/dune` sets `MARCH_CASES_SKIP`, which `forge/test/run_cases_parallel.sh` reads (an entry that matches no case is an error; each skipped case is printed), for the entry-module, drops-messages and `migrate_msg` cases. Everything else, including every `test/native` compile-and-run fixture, runs unfiltered. | Whatever suite failed; reproduce as for the matching ubuntu shard. |
-| `test (ubuntu, codegen)` | `dune build @test/runtest-run_codegen`: the LLVM codegen suite (`test/test_codegen.ml` and friends), including native compile-and-run cases. | A codegen or runtime regression; reproduce with `scripts/run-tests.sh codegen`. |
+| `test (ubuntu, codegen)` | `dune build @test/runtest-run_codegen`: the LLVM codegen suite (`test/test_codegen.ml` and friends), including native compile-and-run cases. Its alcotest groups run in one child process per core (`MARCH_TEST_PROCS=$(nproc)`, `Test_helpers.run_groups`), printed as for `refinecheck` below. | A codegen or runtime regression; reproduce with `scripts/run-tests.sh codegen`. A group that fails only in CI may depend on another group's files or ports: `MARCH_TEST_PROCS=4 dune build --root . @test/runtest-run_codegen --force` runs it the way CI does. |
 | `test (ubuntu, refinecheck)` | `@test/runtest-test_refinecheck`: the z3-backed refinement checker corpus, its alcotest groups spread over one child process per core (`MARCH_TEST_PROCS=$(nproc)`, `Test_helpers.run_groups`). Each group's output prints whole under a `==> [k/N] group (secs)` header; the last lines list the slowest groups and every failed one. | `scripts/run-tests.sh refinecheck` (needs z3 on PATH; also runs the groups in parallel). One group alone: `MARCH_TEST_GROUP=<group> ./_build/default/test/test_refinecheck.exe -e`. |
-| `test (ubuntu, compiler)` | `@test/runtest-run_compiler`: frontend, typecheck, capabilities, CAS, CLI behaviour. | `scripts/run-tests.sh compiler`. |
+| `test (ubuntu, compiler)` | `@test/runtest-run_compiler`: frontend, typecheck, capabilities, CAS, CLI behaviour. Groups in one child process per core, as `codegen`. | `scripts/run-tests.sh compiler`; the CI shape is `MARCH_TEST_PROCS=4 dune build --root . @test/runtest-run_compiler --force`. |
 | `test (ubuntu, rest)` | `MARCH_CI_RUNTEST_SPLIT=1 dune build @test/runtest @lsp/runtest`: everything else under `test/` and `lsp/` (eval, stdlib, JIT, LSP, the native golden rules, snapshots, C unit tests, and `run_authority`, the run-time authority suites, moved out of `run_compiler` in November 2026 when they took the `compiler` shard past 75 min; `MARCH_TEST_PROCS=2` runs its groups in two processes). The env var drops exactly the suites the other shards run (the three above, `run_cap_conformance`, `run_errors`, `test_jit`, `run_dep_grants` and `run_captures`); see the comment over the test runners in `test/dune`. Fails first if a dune file outside `test/`, `lsp/` and `forge/` declares tests, since no ubuntu shard would run them. | `dune build --root . @test/runtest @lsp/runtest` locally (without the env var, which runs the other three as well). A "tests declared outside" error: add that directory to this shard's alias list in `ci.yml` and to the check. |
 | `test (ubuntu, forge)` | `dune build @forge/runtest`: every `forge/test` suite, including the hot-reload ones (`upgrade-from`, `deploy-e2e`, `hcr-manifest-diff`, `release_build`, `build_check`). Split from `rest` in November 2026, when the two together were the workflow's long pole. Also `@test/runtest-run_errors`, the golden rendered-diagnostic corpus (~32 CPU-minutes), and `@test/runtest-test_jit` (~10), moved out of `rest` on 2026-11-15: `rest` ran 50-58 min against its 75 min step timeout and timed out on every slow runner. Also `@test/runtest-run_cap_conformance` (capability conformance in five runtimes, ~8 min): beside `run_compiler` it took the `compiler` shard past 75 min. Also `@test/runtest-run_dep_grants`, the dependency-grants file loader and package membership (ocap phase 6, seconds), kept off `rest` and `compiler`. | `dune build --root . @forge/runtest`, or one suite through its alias in `forge/test/dune`. |
 | `test (ubuntu, captures)` | `dune build @test/runtest-run_captures`: capture sets (ocap phase 8a): the set algebra, capture inference, the golden `--dump-captures` corpus and the soundness oracle over the capability conformance corpus. About 15 CPU-minutes of cold `march --check` and interpreter runs. Its own shard since PR #1323: inside `forge` it took that step past 75 min and starved `upgrade-from`. Not run on macOS (nothing in it depends on the OS). | `scripts/run-tests.sh captures` |

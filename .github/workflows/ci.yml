@@ -48,12 +48,42 @@ name: CI
 # project). The checks that do read them -- stale source pointers, stdlib and
 # corpus counts -- are doc-lint.yml, which runs on every change. A change that
 # mixes .md with anything else runs everything.
+#
+# The same goes for the site's chrome under docs/ (Jekyll layouts and config,
+# the bot-owned search index, raster images): no job reads those either. The
+# rest of docs/ is NOT ignored, and docs/_includes and the SVGs stay out of
+# the list on purpose: browser-repl reads docs/_includes/error-playground.html,
+# docs/docs/stdlib and the cookbook pages, and conformance compares docs/_data
+# and the explainer programs under docs/assets with a fresh compiler run.
+# Before adding a path, grep scripts/ and test/dune for it. Keep the two
+# lists below identical.
+#
+# Draft pull requests run nothing here (every root job is guarded on
+# `draft`; doc-lint.yml still runs): open a PR as a draft to iterate without
+# spending runner slots, and `ready_for_review` starts the full run.
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md']
+    paths-ignore:
+      - '**.md'
+      - 'docs/_layouts/**'
+      - 'docs/_config.yml'
+      - 'docs/Gemfile*'
+      - 'docs/CNAME'
+      - 'docs/pagefind/**'
+      - 'docs/**/*.png'
+      - 'docs/**/*.webp'
   pull_request:
-    paths-ignore: ['**.md']
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - '**.md'
+      - 'docs/_layouts/**'
+      - 'docs/_config.yml'
+      - 'docs/Gemfile*'
+      - 'docs/CNAME'
+      - 'docs/pagefind/**'
+      - 'docs/**/*.png'
+      - 'docs/**/*.webp'
   # Manual: a verdict for a commit that has none. Pushes to main share one
   # concurrency group (below), so a commit in the middle of a burst of merges
   # has its run cancelled, and a Markdown-only commit never starts one. The
@@ -77,6 +107,25 @@ on:
 #
 # A manual run gets a group of its own per commit, so a merge to main can never
 # cancel the run a release is waiting on.
+# `actions: write` is for the last step of every job: on a pull request the
+# first job to fail cancels the rest of its run (.github/actions/first-failure).
+# `statuses: write` is for the red commit status it posts first: GitHub shows
+# the job that cancels its own run as cancelled, not failed, so without the
+# status nothing on the PR says what broke. Runs that
+# ended red spent 29% of the org's Linux runner minutes in mid-December 2026,
+# nearly all of it in jobs that went on to pass after the verdict was already
+# settled, while other PRs waited 1-3 hours for a slot. Pushes to main and
+# manual runs are never cut short: a release needs every job's verdict. The
+# cost is that a PR sees its first failure only; label the PR `ci-run-all` to
+# let every job finish (a flaky job you mean to re-run alone, or a change
+# where you want the whole list of failures at once). A fork's token is
+# read-only, so there the step only warns.
+permissions:
+  contents: read
+  pull-requests: read
+  actions: write
+  statuses: write
+
 concurrency:
   group: ci-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.sha)) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -108,6 +157,7 @@ jobs:
   # parallelism) against a 5-job org-wide macOS cap. Splitting macOS bought no
   # wall time and doubled what it costs every other PR's queue.
   test:
+    if: github.event.pull_request.draft != true
     name: test (${{ matrix.os }}, ${{ matrix.shard }})
     strategy:
       fail-fast: false
@@ -187,7 +237,11 @@ jobs:
           eval $(opam env)
           if [ "$RUNNER_OS" = Linux ]; then ulimit -c unlimited; fi
           case "${{ matrix.shard }}" in
-            codegen)     dune build @test/runtest-run_codegen ;;
+            # run_codegen and run_compiler were each one alcotest process: one
+            # busy core of the runner's four for 22 and 32 minutes (December
+            # 2026). MARCH_TEST_PROCS runs their groups in that many child
+            # processes (Test_helpers.run_groups), as refinecheck does below.
+            codegen)     MARCH_TEST_PROCS=$(nproc) dune build @test/runtest-run_codegen ;;
             # One alcotest process kept one of the runner's 4 cores busy and
             # took 50-77 min (November 2026). MARCH_TEST_PROCS runs its groups
             # in that many child processes (Test_helpers.run_groups); the
@@ -199,7 +253,7 @@ jobs:
             # The run-time authority suites are their own runner
             # (run_authority), an ordinary stanza the `rest` shard runs:
             # in run_compiler they took this step past 75 min too.
-            compiler)    dune build @test/runtest-run_compiler ;;
+            compiler)    MARCH_TEST_PROCS=$(nproc) dune build @test/runtest-run_compiler ;;
             rest)
               # `dune runtest` minus forge/ (the `forge` shard). A dune file
               # declaring tests outside test/, lsp/ and forge/ would run in
@@ -256,6 +310,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "test (${{ matrix.os }}, ${{ matrix.shard }})"
+
   # Distributed-plane guards that used to run after `dune runtest` in the ubuntu
   # `test` leg, adding ~15 min to it serially. They need no test exe, only the
   # compiler and the staged runtime/stdlib, so they get their own runner.
@@ -275,6 +336,7 @@ jobs:
   # each shard stopped early, hiding that 2/2 had grown past its 50 min
   # (main run 37317973656 timed out at 51 min once the whole list ran).
   two-node:
+    if: github.event.pull_request.draft != true
     name: two-node (${{ matrix.shard }}/3)
     strategy:
       fail-fast: false
@@ -392,6 +454,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "two-node (${{ matrix.shard }})"
+
   # Static-semantics + grammar corpora, doc notebooks and formatting: all
   # independent of `dune runtest` and of each other, and all short — grouped
   # into one job rather than four so they don't each pay job-setup overhead.
@@ -412,6 +481,7 @@ jobs:
   # cheapest way to keep a benchmark runner from being able to do that, and it
   # runs in parallel besides. ~72s locally for 43 benches, compile-dominated.
   bench-gate:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 40  # +20 for a cold pinned-z3 build (march-setup)
     steps:
@@ -428,6 +498,13 @@ jobs:
           eval $(opam env)
           dune build @bench_gate
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: bench-gate
+
   # The in-browser March (the REPL bundle behind the cookbook, landing page and
   # playground; the Tetris live compiler; the stdlib sources they read), built
   # fresh from this commit with scripts/build-browser-repl.sh --out, then a Node
@@ -437,6 +514,7 @@ jobs:
   # bot-owned (gen-browser-repl.yml regenerates them after a merge), so this job
   # never compares against them. Design: specs/2026-10-14-browser-repl-bundle-design.md.
   browser-repl:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 45  # +20 for a cold pinned-z3 build (march-setup)
     steps:
@@ -479,6 +557,13 @@ jobs:
         timeout-minutes: 3
         run: node scripts/check-doc-try-it.js docs/docs/stdlib "$RUNNER_TEMP/browser"
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: browser-repl
+
   # tree-sitter-march/ (the grammar Zed highlights from) against the March the
   # compiler accepts: freshness of the generated parser, the corpus tests, the
   # query files, and a list ratchet over every .march file in the repo
@@ -488,6 +573,7 @@ jobs:
   # does not depend on the OS, so one Linux leg is enough. The CLI is pinned
   # because another version regenerates parser.c differently.
   tree-sitter:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -505,11 +591,19 @@ jobs:
         timeout-minutes: 3
         run: scripts/check-tree-sitter.sh
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: tree-sitter
+
   # Ubuntu only since 2026-10-07. Every step here is either frontend-only
   # (`--check`, the same answer on both OSes) or already skipped on macOS;
   # the one OS-sensitive check, @vault-scale, runs in `macos-checks` too.
   # The macOS leg cost a macOS slot (5 for the whole org) per run.
   conformance:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 45  # +20 for a cold pinned-z3 build (march-setup)
     steps:
@@ -860,6 +954,12 @@ jobs:
       # budget is 15 min. The growth since 2026-11-10 is in every session,
       # so the next step is the per-session start-up cost, not this number;
       # read the per-session lines before raising it again.
+      #
+      # 2026-12-16: PR #1529 added 151 runnable example programs (~240 s, four
+      # at a time) after the sessions, and the next run on a slow runner (654 s
+      # of sessions) was killed at 15 min. The sessions now run one per core
+      # too, after the first has compiled the prelude: 601 s of sessions took
+      # 174 s locally at 4.
       - name: Check stdlib `march>` doctests
         timeout-minutes: 15
         run: |
@@ -1001,6 +1101,13 @@ jobs:
           bash test/test_ws_frame_limits.sh
           WS_INTERP=1 bash test/test_ws_frame_limits.sh
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: conformance
+
   # AddressSanitizer sweep over three corpora on this runner.
   # sanitize.sh covers every specs/lang/golden/*.march; a curated by-name list of
   # test/native/*.march SIMD / NativeArray-narrow-width / array-backed-Bytes and
@@ -1027,6 +1134,7 @@ jobs:
   # across the shards); shard 1 also runs the golden and native corpora
   # (~4 min), and the others skip them with SANITIZE_TWO_NODE_ONLY=1.
   sanitize-gate:
+    if: github.event.pull_request.draft != true
     name: sanitize-gate (${{ matrix.shard }}/3)
     strategy:
       fail-fast: false
@@ -1086,6 +1194,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "sanitize-gate (${{ matrix.shard }})"
+
   # Build once, fan out via same-run artifacts (not a persistent actions/cache):
   # cross-linux-oracle and the property-oracle shards below each used to
   # independently pay ~2.3min opam-install + a fresh `dune build` — 9 job
@@ -1106,6 +1221,7 @@ jobs:
   # shards. The `os` matrix and artifact names keep the OS in them, so a
   # second leg is a one-line change.
   ocaml-build:
+    if: github.event.pull_request.draft != true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40  # +20 for a cold pinned-z3 build (march-setup)
     strategy:
@@ -1139,6 +1255,13 @@ jobs:
             _build/default/forge/bin/main.exe
             _build/default/test/test_oracle.exe
             _build/default/test/test_properties.exe
+
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "ocaml-build (${{ matrix.os }})"
 
   # Cross-compilation gate (P1): cross-compile the deterministic examples+golden
   # corpus to Linux via `zig cc` and assert byte-identical output to the native
@@ -1218,6 +1341,13 @@ jobs:
           MARCH_ROOT="$PWD" \
           ./_build/default/test/test_oracle.exe
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: cross-linux-oracle
+
   # Determinism oracle (incremental-codegen plan A5): the same source compiled
   # under a cold and a warm private $HOME and from two cwds must emit
   # byte-identical LLVM IR and per-definition CAS hashes.  Cache warmth once
@@ -1296,6 +1426,13 @@ jobs:
             scripts/determinism-oracle.sh --corpus small
           fi
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "determinism (${{ matrix.shard }})"
+
   # Lazy lowering of stdlib bodies (specs/progress/2026-11-26-lazy-stdlib-
   # lowering.md) must not change the emitted program: every IR-oracle corpus
   # program is compiled with --emit-llvm with and without `--disable-pass
@@ -1351,6 +1488,13 @@ jobs:
       - name: Lazy-lowering identity gate (demo/, --stdlib-source)
         timeout-minutes: 10
         run: LAZY_GATE_FLAGS=--stdlib-source scripts/lazy-lower-gate.sh -w "$RUNNER_TEMP/lazy-lower-gate-demo" demo/*.march
+
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: lazy-lower-gate
 
   # The whole-pass refinement skip (specs/progress/2026-12-05-refine-skip-
   # when-nothing-to-check.md) must not change what `march --check` prints:
@@ -1428,6 +1572,13 @@ jobs:
       - name: Refinement-skip identity gate (shard ${{ matrix.shard }}/3)
         timeout-minutes: 40
         run: scripts/refine-skip-gate.sh --shard ${{ matrix.shard }}/3 -w "$RUNNER_TEMP/refine-skip-gate"
+
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "refine-skip-gate (${{ matrix.shard }})"
 
   # Differential-oracle CI (test/test_properties.ml's "oracle: interp = compiled"
   # group, ~1090 QCheck-generated compile-vs-interpret comparisons). This is NOT
@@ -1587,6 +1738,13 @@ jobs:
             exit 1
           fi
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "property-tests (${{ matrix.os }}, ${{ matrix.shard }})"
+
   property-oracle:
     name: property-oracle (${{ matrix.shard }}/2)
     needs: ocaml-build
@@ -1714,6 +1872,13 @@ jobs:
           done
           exit $rc
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "property-oracle (${{ matrix.shard }})"
+
   # Asserts that every property group in test_properties.exe is actually run by
   # SOME property-tests shard (or is the oracle group, which property-oracle
   # owns). The truth comes from the shards' own recorded coverage (the
@@ -1771,6 +1936,13 @@ jobs:
           fi
           echo "OK: all $(wc -l < all.txt) property groups are covered by a shard or the oracle."
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: property-coverage
+
   # Everything macOS needs beyond `test (macos-26, all)`, in one job: the two
   # QCheck property groups that shell out to the compiler (the rest are pure
   # OCaml, run by the Linux property-tests shards; the interp-vs-compiled
@@ -1782,6 +1954,7 @@ jobs:
   # The groups are named explicitly and the step fails if one is missing from
   # `test_properties.exe list`, so a rename cannot silently drop it.
   macos-checks:
+    if: github.event.pull_request.draft != true
     runs-on: macos-26
     timeout-minutes: 68  # +20 for a cold pinned-z3 build (march-setup)
     steps:
@@ -1852,6 +2025,13 @@ jobs:
           eval $(opam env)
           dune build @vault-scale
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: macos-checks
+
   # Cross-platform refinement agreement (specs/2026-11-02-bundled-z3-design.md,
   # "cross-platform agreement is enforced"): with the pinned z3 and its
   # deterministic rlimit, every refinement verdict in the corpus (test/native,
@@ -1862,6 +2042,7 @@ jobs:
   # refinement checker or the z3 pin (the gate job decides, so a PR that does
   # not costs one short Ubuntu job, not a macOS slot).
   refine-agreement-gate:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -1886,6 +2067,7 @@ jobs:
             echo "no refine/z3 change; skipping the agreement legs"
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
+
 
   refine-agreement:
     needs: [refine-agreement-gate]
@@ -1925,6 +2107,13 @@ jobs:
           name: refine-verdicts-${{ matrix.platform }}
           path: verdicts-${{ matrix.platform }}.txt
 
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: "refine-agreement (${{ matrix.platform }})"
+
   refine-agreement-compare:
     needs: [refine-agreement]
     runs-on: ubuntu-24.04
@@ -1955,3 +2144,4 @@ jobs:
             fi
           done
           exit $fail
+
