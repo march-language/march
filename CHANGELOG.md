@@ -178,6 +178,16 @@ git log is authoritative for exact commits.
   a known point (a connection opened by a retry is otherwise closed when its `conn` is
   dropped, which the interpreter does at a later garbage collection).
 
+- **Stricter: an `affine` value, or one marked `linear` where it is bound, keeps its mark
+  when it is moved.** A tuple, list or variant that holds one is affine (or linear) itself,
+  so `let p = (c, 1)` can no longer be destructured twice to get two copies of `c`
+  (`linear_used_twice`). Such a value can no longer be passed to, or returned through, a
+  function that is generic in it, such as `fn dup(x : a) : (a, a)` or a callback result
+  `with_conn(fn conn -> conn)` (`linear_generic_param`); before, it came back as an ordinary
+  value. This was already the rule for `always_linear` types. To fix a newly rejected
+  program, use each holder once, or mark the generic parameter `linear x : a`. A function
+  whose parameter is written with the plain type still receives an ordinary value.
+
 - **Faster reflection reports and native checks of library files.** Reflection reports
   reuse termination certificates from refinement checking when possible. Capability-only
   file checks start from the library's own functions and lower the standard-library

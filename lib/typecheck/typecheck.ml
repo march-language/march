@@ -313,10 +313,10 @@ let rec mentions_tvar t =
     inherits, as before: the qualifier is about the value, not its type. *)
 let inherits_linearity env ~scrut_ty t =
   match scrut_ty with
-  | Some st when holds_linear env st ->
+  | Some st when held_lin env st <> Ast.Unrestricted ->
     (match repr t with
      | TLin (lin, _) when lin <> Ast.Unrestricted -> true
-     | t -> contains_linear env t || mentions_tvar t)
+     | t -> contains_linear env t || contains_affine env t || mentions_tvar t)
   | _ -> true
 
 (** [bind_pattern_bindings scrut_expr bindings env] adds [bindings] to [env].
@@ -363,8 +363,10 @@ let bind_pattern_bindings scrut_expr (bindings : (string * scheme) list) env =
        names, so a nested or imported `always_linear` type would otherwise
        infect an unrelated type of the same name declared here — a false
        positive on ordinary code, which the ordering hole above used to mask. *)
-    | t when holds_linear env t -> Some Ast.Linear
-    | _ -> None
+    | t ->
+      (match held_lin env t with
+       | Ast.Unrestricted -> None
+       | lin -> Some lin)
   in
   List.fold_left (fun acc_env (name, sch) ->
       (* D5: the span [infer_pattern] recorded for this binder, consumed so
@@ -491,7 +493,7 @@ let effective_lin env le =
   | None -> le.le_lin
   | Some t ->
     (match repr t with
-     | t when holds_linear env t -> Ast.Linear
+     | t when held_lin env t <> Ast.Unrestricted -> held_lin env t
      | TLin (lin, _) when lin <> Ast.Unrestricted -> Ast.Affine
      | _ -> Ast.Unrestricted)
 
@@ -566,6 +568,36 @@ let rebound_binding_lin env (e : Ast.expr) =
     | _ -> Ast.Unrestricted
   in
   go e
+
+(** The type [e]'s value has where it is MOVED: into a tuple component, a
+    constructor or function argument, or the result of a block, lambda or
+    function.  A binding made linear or affine by a qualifier at its binding
+    site (`c : affine Conn`, `linear h : Res`, or a component inherited from
+    such a value) is stored at its plain type, so once it was moved into a
+    tuple or returned through a type variable nothing recorded that the value
+    must not be copied: `let p = (c, 1)` could be destructured twice, and
+    `with_conn(fn c -> c)` handed [c] back untracked.  Here the qualifier
+    goes back onto the type, and the rules for a type that IS or HOLDS a
+    linear value take over ([held_lin], [check_linear_instantiations]).
+
+    Left alone: a type that is already linear by itself (a [TLin] wrapper, an
+    [always_linear] type or a holder of one); a session channel, which has
+    its own accounting; a type that is still a variable (a `linear x : a`
+    parameter of a generic function: its callers decide); and the scalar
+    builtins, where the result of `n + 1` would otherwise count as the same
+    resource as [n]. *)
+let moved_ty env (e : Ast.expr) t =
+  if env.trusted_linear_body then t
+  else match repr t with
+    | TLin _ | TChan _ | TVar _ | TError | TArrow _ -> t
+    | TTuple [] -> t
+    | TCon (("Int" | "Float" | "Bool" | "String" | "Atom" | "Char" | "Byte"), []) -> t
+    | rt when holds_linear env rt -> t
+    | _ ->
+      (match rebound_binding_lin env e with
+       | Ast.Linear -> TLin (Ast.Linear, t)
+       | Ast.Affine -> TLin (Ast.Affine, t)
+       | Ast.Unrestricted | Ast.Ghost -> t)
 
 let report_linear_wildcard_discard env ~span ~name t =
   Err.error ~code:Err.Code.linear_discarded env.errors ~span
@@ -1575,16 +1607,23 @@ let check_linear_instantiations env =
       List.iter2 (fun id t ->
           if not !reported && List.mem id consumed
              && not (Hashtbl.mem env.linear_ok_ids id) then begin
-            if contains_linear env t then begin
+            if contains_linear env t || contains_affine env t then begin
               reported := true;
               Err.error ~code:Err.Code.linear_generic_param env.errors ~span:sp
                 (Printf.sprintf
-                   "`%s` is linear, but `%s` is generic in a parameter of that type, \
+                   "`%s` is %s, but `%s` is generic in a parameter of that type, \
                     so it may drop or duplicate the value.\n\
                     Consume the value here instead, or, if `%s` uses that parameter \
                     exactly once, mark it `linear` where `%s` is defined \
                     (`linear x : a`)."
-                   (pp_ty (repr t)) name name name)
+                   (* An affine value's own wrapper would print as
+                      "`affine T` is affine". *)
+                   (if contains_linear env t then pp_ty (repr t)
+                    else match repr t with
+                      | TLin (Ast.Affine, inner) -> pp_ty (repr inner)
+                      | t -> pp_ty t)
+                   (if contains_linear env t then "linear" else "affine")
+                   name name name)
             end else if not trusted && mentions_linear_ok t then begin
               reported := true;
               Err.error ~code:Err.Code.linear_generic_param env.errors ~span:sp
@@ -4798,7 +4837,7 @@ let rec infer_expr env (e : Ast.expr) : ty =
          could be called multiple times, violating the exactly-once guarantee. *)
       let captures = capture_snapshot env in
       let param_tys, env' = bind_lam_params env params in
-      let body_ty = infer_expr env' body in
+      let body_ty = moved_ty env' body (infer_expr env' body) in
       (* A linear parameter must be consumed by the time the lambda body
          ends, as it must for a named function's parameters. *)
       check_scope_consumed ~before:env ~after:env' ~scope_span:lsp;
@@ -4847,7 +4886,8 @@ let rec infer_expr env (e : Ast.expr) : ty =
 
     (* ── Tuples ───────────────────────────────────────────────────── *)
     | Ast.ETuple ([], _)  -> t_unit
-    | Ast.ETuple (es, _)  -> TTuple (List.map (infer_expr env) es)
+    | Ast.ETuple (es, _)  ->
+      TTuple (List.map (fun e -> moved_ty env e (infer_expr env e)) es)
 
     (* ── Record literals ──────────────────────────────────────────── *)
     | Ast.ERecord (flds, _) ->
@@ -5896,7 +5936,8 @@ and check_expr env (e : Ast.expr) (expected : ty) ~reason =
        continuation: an error inferring the binding itself (`let? x = 42`)
        is about the binding. *)
     let mark_check = env.errors.Err.diagnostics in
-    unify env ~span:sp ~reason ~provided:(provided_of_expr provided_e inferred) inferred expected;
+    unify env ~span:sp ~reason ~provided:(provided_of_expr provided_e inferred)
+      (moved_ty env e inferred) expected;
     relocate_literal_mismatch env ~mark ~reason e sp expected;
     relocate_letq_mismatch env ~mark:mark_check e sp;
     relocate_callback_mismatch env ~mark e sp inferred expected;
@@ -6249,7 +6290,7 @@ and infer_block env exprs =
     let t = infer_expr env e in
     if is_cap_result_ty t then
       Hashtbl.replace cap_block_tail_leaves (span_of_expr e) (cap_leaves env e);
-    t
+    moved_ty env e t
   | Ast.ELet (b, sp) :: rest ->
     (* Use enter_level so the RHS is checked at a fresh level.  This ensures
        that `occurs` lowers any TVars that escape into outer-scope types (e.g.
@@ -6355,7 +6396,7 @@ and infer_block env exprs =
             before — promoting it to strict-linear would regress that. *)
          | TLin (lin, inner) when lin <> Ast.Unrestricted
              && (match repr inner with TChan _ -> false | _ -> true) -> lin
-         | t when holds_linear env t -> Ast.Linear
+         | t when held_lin env t <> Ast.Unrestricted -> held_lin env t
          (* A plain-typed RHS that IS a linear binding (`let h2 = h`, `h` a
             `linear h : Res` parameter) hands its obligation to the new
             binder — see [rebound_binding_lin].  Channels keep their own
@@ -6724,7 +6765,7 @@ and bind_lam_param env _sp (p : Ast.param) ann_ty =
     | Ast.Ghost -> Ast.Unrestricted
     | Ast.Unrestricted ->
       (match repr t with
-       | t when holds_linear env t -> Ast.Linear
+       | t when held_lin env t <> Ast.Unrestricted -> held_lin env t
        (* A parameter whose resolved type is a linear/affine wrapper — e.g. a
           session channel `ch : Chan(Client, Echo)` resolving to
           `TLin(Linear, TChan …)` — is tracked as AFFINE so a re-read of the
@@ -7109,7 +7150,7 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
                 | Ast.Ghost -> Ast.Unrestricted
                 | Ast.Unrestricted ->
                   (match repr t with
-                   | t when holds_linear env' t -> Ast.Linear
+                   | t when held_lin env' t <> Ast.Unrestricted -> held_lin env' t
                    (* A session-channel parameter (`ch : Chan(Role, Proto)`)
                       resolves to a [TLin] wrapper.  Track it as AFFINE so a
                       RE-READ of the endpoint inside the body is caught (F7 hole

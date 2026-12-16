@@ -19,7 +19,7 @@ opaque type Connection                                   -- socket + client + ho
 
 fn with_connection(client, url, callback : affine Connection -> r)
   -- Result(r, HttpError), as before
-fn request_on(conn : affine Connection, req) : (affine Connection, Result(a, HttpError))
+fn request_on(conn : affine Connection, req) : (affine Connection, Result(Response(String), HttpError))
 fn close(conn : affine Connection) : ()
 ```
 
@@ -55,17 +55,23 @@ Rejected with `linear_used_twice` (checked by hand; the first is the golden
 
 Accepted: dropping `conn`, on a `let?` early return or on one branch of an `if`.
 
-Not rejected (two gaps in affinity tracking, each filed):
+Two gaps in affinity tracking were found here, filed, and fixed on the same branch:
 
-- `conn` put into a tuple and the tuple destructured twice gives two usable copies
-  (`specs/todos/2026-12-16-affine-value-in-tuple-untracked.md`);
-- `let c = HttpClient.with_connection(client, url, fn conn -> conn)` returns the
-  connection through the type variable `r`, and the `c` inside the `Ok` is untracked
-  (`specs/todos/2026-12-16-affine-value-through-type-variable-untracked.md`).
+- `conn` put into a tuple and the tuple destructured twice gave two usable copies
+  (`specs/progress/2026-12-16-affine-value-in-tuple-untracked.md`);
+- `HttpClient.with_connection(client, url, fn conn -> conn)` returned the connection
+  through the type variable `r`, untracked
+  (`specs/progress/2026-12-16-affine-value-through-type-variable-untracked.md`). This is
+  now `linear_generic_param`, so the connection cannot leave the callback through its
+  result. That is most of what `scoped` would have added.
 
-A stale or escaped `conn` is safe at run time. If its socket is still open the request goes
-out on it; if it was closed, `request_on` opens a new connection for that request. The
-worst case is the old cost (one connect per request), never a use of a wrong descriptor.
+What is left is by design and filed for a decision
+(`specs/todos/2026-12-16-affine-is-per-binding-not-per-type.md`): a function that takes a
+plain `HttpClient.Connection` parameter receives an ordinary value and may copy it.
+
+A copied `conn` is safe at run time. If its socket is still open the request goes out on
+it; if it was closed, `request_on` opens a new connection for that request. The worst case
+is the old cost (one connect per request), never a use of a wrong descriptor.
 
 ## `scoped` did not make it in
 

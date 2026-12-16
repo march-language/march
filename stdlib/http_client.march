@@ -876,7 +876,7 @@ mod HttpClient do
         HttpClient.close(conn)
         r)
   """
-  fn request_on(conn : affine Connection, req) : (affine Connection, Result(a, HttpError)) do
+  fn request_on(conn : affine Connection, req) : (affine Connection, Result(Response(String), HttpError)) do
     conn_request(conn, req)
   end
 

@@ -31,6 +31,12 @@ from the expected arrow type (`bind_lam_param`) and where `mark_scoped` in
 `lib/typecheck/capture.ml` seeds the scoped name. A grammar change also needs the
 tree-sitter grammar and its fixtures (`scripts/check-tree-sitter.sh`).
 
+Less urgent since the same day: a `conn` returned from the callback (alone, or inside a
+tuple, list or variant) is now refused by the affine rules (`linear_generic_param`,
+`specs/progress/2026-12-16-affine-value-through-type-variable-untracked.md`). What `scoped`
+would still add is the other ways out: a `Vault` table, an actor message, a function the
+compiler does not follow.
+
 Then: mark `HttpClient.with_connection`'s callback `scoped affine Connection -> r`, and
 write `request_on`'s signature with a capture variable so the returned connection keeps
 the scoped name.

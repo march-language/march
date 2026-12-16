@@ -4616,6 +4616,33 @@ tutorial's former claim that linear values cannot be sent, finding **L6**.)
   the tracker ran at all. Var-position `TLin` never leaked: binding sites
   strip the wrapper and store the inner type.
 
+#### 2.9.4a Moved values keep their qualifier: (T-LinCarry), (T-AffHold) (2026-12-16)
+
+A binding made linear or affine by a qualifier at its binding site
+(`c : affine T`, `linear h : T`, a component inherited from one) is stored at
+the plain type `T` (§2.9.4). Two rules keep the obligation when the value
+moves (`specs/progress/2026-12-16-affine-value-in-tuple-untracked.md`,
+`…-affine-value-through-type-variable-untracked.md`):
+
+- **(T-LinCarry)**: where a tracked binding is MOVED, its type is
+  `TLin (lin, T)` again (`moved_ty`, `typecheck.ml`): a tuple component, a
+  constructor or function argument (the fallback arm of `check_expr`), the last
+  expression of a block, a lambda body. Not for a type already linear by
+  itself, a `TChan`, an unsolved type variable, or a scalar builtin (`Int`,
+  `Float`, `Bool`, `String`, `Atom`, `Char`, `Byte`).
+- **(T-AffHold)**: a binding whose type holds an affine value in a tuple
+  component, a list element or a variant payload is `Affine` (`contains_affine`,
+  `held_lin`, `typecheck_unify.ml`), as one that holds a linear value is
+  `Linear` (`holds_linear`). `check_linear_instantiations` refuses a consumed
+  type variable instantiated with such a type (`linear_generic_param`), as it
+  does for a linear one.
+
+Together: `let p = (c, 1)` binds an affine `p`; `with_conn(fn c -> c)` and
+`dup(c)` are `linear_generic_param`. Witnesses: `accept/t465`; goldens
+`test/errors/linear_used_twice_34`/`_35`, `linear_generic_param_10`/`_11`.
+(T-LinCoerce) is unchanged, so a parameter written with the plain type still
+takes the value over (`specs/todos/2026-12-16-affine-is-per-binding-not-per-type.md`).
+
 #### 2.9.5 Known gaps (all logged in `specs/todos/`)
 
 - **L1**: `affine` param-keyword is a parse error (§2.9.1).

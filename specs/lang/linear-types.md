@@ -212,10 +212,47 @@ Sending a second request on the first `conn` is rejected (`linear_used_twice`;
 golden `test/errors/linear_used_twice_33`), and a `let?` that returns early
 just drops it.
 
-Two gaps to know about, both tracked in `specs/todos/`: an affine value put
-into a tuple (or another data value) is no longer tracked, so destructuring
-that tuple twice gives two usable copies; and an affine value returned through
-a type variable (`with_conn(fn c -> c)`) comes back untracked.
+### Moving an affine value
+
+An affine value keeps its mark when it is moved. A tuple, list or variant that
+holds one is affine too, so it cannot be taken apart twice:
+
+```march
+fn f(c : affine Conn) : Int do
+  let p = (c, 1)          -- p : (affine Conn, Int), so p is affine
+  let (c1, n) = p         -- c1 is affine; n is an ordinary Int
+  let (c2, _) = p         -- error: The affine value `p` is used more than once here.
+  n
+end
+```
+
+The same goes for a value marked `linear` where it is bound (`linear h : Res`):
+the tuple that holds it is linear. The plain parts of such a tuple stay
+ordinary values.
+
+An affine value cannot go through a type variable, for the same reason a linear
+one cannot (see [Linear Values in Closures, Containers, and Generic Code](#linear-values-in-closures-containers-and-generic-code)):
+a function that is generic in a value may copy it. So these are rejected with
+`linear_generic_param`:
+
+```march
+fn dup(x : a) : (a, a) do (x, x) end
+fn with_conn(f : affine Conn -> r) : r do ... end
+
+dup(c)                       -- `Conn` is affine, but `dup` is generic in a parameter of that type
+with_conn(fn conn -> conn)   -- same: `with_conn` is generic in what the callback returns
+```
+
+Corpus witnesses: `accept/t465`; goldens `test/errors/linear_used_twice_34`,
+`linear_used_twice_35`, `linear_generic_param_10`, `linear_generic_param_11`.
+
+One limit: the mark belongs to the binding, not to the type. A function whose
+parameter is written with the plain type (`fn two(c : Conn)`) receives an
+ordinary value, so `affine` guards against reusing a value by accident, not
+against code written to copy it. A type whose every value must be guarded
+should be `always_linear` (below). A value of a scalar type (`Int`, `String`,
+...) and a value whose type is still a type variable do not keep the mark when
+moved.
 
 ---
 

@@ -1676,6 +1676,32 @@ let holds_linear env t =
   | TLin _ | TRecord _ -> false
   | _ -> contains_linear ~records:false env t
 
+(** A type that is affine or holds an affine value by ownership, in the same
+    positions [contains_linear] looks at: a tuple component, a list element, a
+    variant payload.  Session channels are excluded: they keep their own
+    accounting.  Records are not looked into; their fields are tracked by
+    sentinels. *)
+let rec contains_affine env t =
+  match repr t with
+  | TLin (Ast.Affine, inner) ->
+    (match repr inner with TChan _ -> false | _ -> true)
+  | TLin (_, inner) -> contains_affine env inner
+  | TTuple ts -> List.exists (contains_affine env) ts
+  | TCon (n, args) when n = "List" || name_is_variant env n ->
+    List.exists (contains_affine env) args
+  | _ -> false
+
+(** The linearity a BINDING of type [t] gets by what it holds: [Linear] when
+    [holds_linear]; else [Affine] when a tuple, list or variant value holds an
+    affine value (`(affine Conn, Int)`, `Option(affine Conn)`); else
+    [Unrestricted].  A type that is itself a [TLin] wrapper is the caller's
+    case, as for [holds_linear]. *)
+let held_lin env t =
+  if holds_linear env t then Ast.Linear
+  else match repr t with
+    | TLin _ | TRecord _ -> Ast.Unrestricted
+    | _ -> if contains_affine env t then Ast.Affine else Ast.Unrestricted
+
 (** Register per-field linear sentinels for a named record variable [varname].
     When [ty] is or expands to a TRecord with linear fields, adds phantom
     ["varname#fieldname"] entries to env.lin so that EField accesses on
