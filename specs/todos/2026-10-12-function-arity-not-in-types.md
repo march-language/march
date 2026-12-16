@@ -38,3 +38,14 @@ builtin signatures, TIR `convert_ty`, refinements and the LSP.
 Until it lands, one interim fix is worth its own PR: a compiled call through a function value
 whose arity does not match traps with the interpreter's message instead of jumping through a
 mismatched pointer.
+
+## Re-checked 2026-12-16
+
+Both shapes still `--check` clean, give `arity mismatch: expected 2 args, got 1` interpreted and
+`fatal SIGSEGV` compiled (run on e591fe34f). Plan:
+specs/plans/2026-12-16-large-unblocked-bugs-plan.md, section 1. Points for the design note: the TIR
+is already n-ary (`Tir.TFn`), and `Lower_types.convert_ty` invents the arity by uncurrying, so the
+TIR step removes heuristics. The interim trap can carry the arity in LLVM prefix data on the apply
+fn, leaving the closure layout and the hot-reload ABI alone; it will not cover closures the C
+runtime calls with a fixed count. The progress note's "663 builtin signatures" is now 742 `TArrow`
+occurrences.

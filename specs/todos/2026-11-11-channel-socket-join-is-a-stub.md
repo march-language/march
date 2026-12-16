@@ -24,3 +24,22 @@ Actual (interpreted / compiled): `Some(999)`, the transport pid passed in (inter
 Source: `route_msg`, `ws_loop`, `make_config` in `stdlib/channel_socket.march`.
 
 Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
+
+## Re-checked 2026-12-16: worse than filed
+
+Run against a real compiled server. The casts to pid 0 do not "never reach the client": they kill
+the server process. That is filed on its own as
+2026-12-16-channel-socket-client-frame-kills-compiled-server.md and should be fixed first. Also
+found: the heartbeat arm matches `"phx_heartbeat"`, but Phoenix sends `"heartbeat"` on topic
+`"phoenix"`; the V2 array serializer (phoenix.js's default) is missing; a join failure sends
+`phx_error` where the protocol wants `phx_reply` with status `error`. `connect_fn` never called and
+`ws_loop` passing 0 are now confirmed by running.
+
+The repro above no longer compiles: `main` must be `fn main() needs IO.Console do`. With that it
+prints `Some(999)` interpreted and compiled.
+
+A route cannot resolve its handler by string (`spawn` needs a literal actor name), so the fix
+changes `channel_route` to carry a handler value. Not blocked on
+2026-11-11-websocket-select-actormsg-and-continuation-frames.md: a channel actor writes with
+`WebSocket.send_queued`; a prototype ran compiled end to end. Plan:
+specs/plans/2026-12-16-large-unblocked-bugs-plan.md, section 4.

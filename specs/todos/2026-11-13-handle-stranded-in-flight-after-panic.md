@@ -59,3 +59,20 @@ the fd stays open, and their udata would point at a freed `conn_state_t`), park 
 box on a list, and close once the box's in-flight count reaches zero or a deadline passes.
 Not done: it touches the event loop's ownership of descriptors for a case no test can
 produce today.
+
+## 2026-12-16: a simpler fix for (b)
+
+By reading only. The drain is reached from `close_conn` (runtime/march_http_evloop.c) through
+`march_http_conn_sock_done` (runtime/march_http.c), and off a green thread it waits with a 1 ms
+`nanosleep` per poll. So the cost is wider than the 2 s timeout: any close with a use in flight
+sleeps the loop at least 1 ms, and a use held by a proc hosted on the same loop always costs the
+full 2 s.
+
+The pending-close list and deadline are not needed. When uses are in flight at close, the borrowed
+box can adopt the descriptor and close it at the last leave through the existing exactly-once
+release, as an owned box does. Trade-off: a use that never leaves leaks one shut-down descriptor
+until the box is dropped. "No test can produce it" is only partly true: `Conn` has a public
+constructor, so a task parked in `Socket.recv` on a connection's socket is reachable from March;
+holding it needs one test-only env hook. Also not mentioned above: `march_handle_fd_closing` now
+forgets the sticky cancel before the owner's `close`. Plan:
+specs/plans/2026-12-16-large-unblocked-bugs-plan.md, section 8.
