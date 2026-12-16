@@ -1153,6 +1153,9 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   `Tls.connect(s, ...)` in a module with `needs IO.NetConnect("host")` were refused with
   `cap_host_unproven`, though a `Socket` can only come from a checked open. Opening a
   connection is judged as before.
+- **Interpreted and compiled runs agree on the frame of a function named `main`.** The
+  interpreter ignored the `needs` clause of every `main`; only the entry `main`'s clause is the
+  launch request. A scoped clause on another module's `main` is now enforced in both.
 
 ## [0.9.0] - 2026-12-06
 
