@@ -89,7 +89,11 @@ let server_src = {|mod HttpNativeE2e do
   fn router(conn) do
     match (HttpServer.method(conn), HttpServer.path_info(conn)) do
     (:get, Nil) -> conn |> HttpServer.text(200, "Hello from compiled March!")
+    (:head, Nil) -> conn |> HttpServer.text(200, "")
     (:get, Cons("ping", Nil)) -> conn |> HttpServer.text(200, "pong")
+    (:head, Cons("ping", Nil)) ->
+      conn |> HttpServer.put_resp_header("Content-Length", "4")
+           |> HttpServer.text(200, "pong")
     (:get, Cons("live", Nil)) -> conn |> HttpServer.text(200, int_to_string(live_allocs()))
     (:post, Cons("echo", Nil)) -> conn |> HttpServer.text(200, HttpServer.req_body(conn))
     _ -> conn |> HttpServer.text(404, "Not Found")
@@ -146,7 +150,8 @@ type server_ctx = {
   connect_or_bail : string -> Unix.file_descr;
   send            : Unix.file_descr -> string -> unit;
   request_bytes   : meth:string -> path:string -> body:string -> keep_alive:bool -> string;
-  read_response   : Unix.file_descr -> string ref -> deadline:float -> int * string * string;
+  read_response   : ?head_only:bool -> Unix.file_descr -> string ref -> deadline:float ->
+                    int * string * string;
   check_response  : string -> exp_status:int -> exp_body:string -> int * string * string -> unit;
   read_log        : unit -> string;   (* the server's stdout+stderr so far *)
 }
@@ -421,7 +426,7 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ?(interpreted = false) 
   in
   (* Parses exactly ONE response out of [pending], leaving any surplus bytes
      behind so pipelined responses can be read one after another. *)
-  let read_response fd pending ~deadline =
+  let read_response ?(head_only = false) fd pending ~deadline =
     let rec header_end () =
       match find_from !pending "\r\n\r\n" 0 with
       | Some i -> i
@@ -430,14 +435,16 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ?(interpreted = false) 
     let hend = header_end () in
     let head = String.sub !pending 0 hend in
     let status =
-      if String.length head < 12 then bail (Printf.sprintf "malformed status line: %S" head)
+      if String.length head < 12 || not (String.starts_with ~prefix:"HTTP/1." head) then
+        bail (Printf.sprintf "malformed status line: %S" head)
       else match int_of_string_opt (String.trim (String.sub head 9 3)) with
         | Some s -> s
         | None -> bail (Printf.sprintf "malformed status line: %S" head)
     in
     let lower = String.lowercase_ascii head in
     let clen =
-      match find_from lower "\r\ncontent-length:" 0 with
+      if head_only then 0
+      else match find_from lower "\r\ncontent-length:" 0 with
       | None when status >= 100 && status < 200 -> 0
       | None ->
         bail (Printf.sprintf
@@ -526,6 +533,54 @@ let with_compiled_server ?(extra_env = [||]) ?ready_port ?(interpreted = false) 
       read_response;
       check_response;
       read_log })
+
+let check_head_response ctx label ~status ~length ((_, _, headers) as response) =
+  ctx.check_response label ~exp_status:status ~exp_body:"" response;
+  let prefix = "content-length:" in
+  let lengths =
+    String.split_on_char '\n' headers
+    |> List.filter_map (fun line ->
+      if String.starts_with ~prefix line then
+        Some (String.trim (String.sub line (String.length prefix)
+                (String.length line - String.length prefix)))
+      else None)
+  in
+  Alcotest.(check (list string)) (label ^ " Content-Length")
+    (Option.to_list length) lengths
+
+let read_head_to_close ctx label path ~status ~length =
+  let fd = ctx.connect_or_bail label in
+  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+    ctx.send fd (ctx.request_bytes ~meth:"HEAD" ~path ~body:"" ~keep_alive:false);
+    let pending = ref "" in
+    let deadline = Unix.gettimeofday () +. 10. in
+    let ((_, _, headers) as response) = ctx.read_response ~head_only:true fd pending ~deadline in
+    check_head_response ctx label ~status ~length response;
+    Alcotest.(check string) (label ^ " buffered bytes after headers") "" !pending;
+    let ready, _, _ = Unix.select [fd] [] [] (max 0. (deadline -. Unix.gettimeofday ())) in
+    if ready = [] then ctx.bail (label ^ " connection did not close");
+    Alcotest.(check int) (label ^ " bytes before EOF") 0 (Unix.read fd (Bytes.create 1) 0 1);
+    headers)
+
+let run_head_e2e ?(interpreted = false) ~variant ~slug ~evloop () =
+  with_compiled_server ~interpreted ~variant ~slug ~evloop ~server_src (fun ctx ->
+    let headers = read_head_to_close ctx "HEAD /" "/" ~status:200 ~length:None in
+    Alcotest.(check bool) "HEAD preserves Content-Type" true
+      (find_from headers "\r\ncontent-type: text/plain" 0 <> None);
+    ignore (read_head_to_close ctx "HEAD /ping" "/ping" ~status:200 ~length:(Some "4"));
+    ignore (read_head_to_close ctx "HEAD /missing" "/missing" ~status:404 ~length:None);
+    if not interpreted then begin
+      let fd = ctx.connect_or_bail "pipelined HEAD and GET" in
+      Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+        let req meth path keep_alive = ctx.request_bytes ~meth ~path ~body:"" ~keep_alive in
+        ctx.send fd (req "HEAD" "/ping" true ^ req "GET" "/ping" false);
+        let pending = ref "" in
+        let deadline = Unix.gettimeofday () +. 10. in
+        check_head_response ctx "first pipelined response" ~status:200 ~length:(Some "4")
+          (ctx.read_response ~head_only:true fd pending ~deadline);
+        ctx.check_response "second pipelined response" ~exp_status:200 ~exp_body:"pong"
+          (ctx.read_response fd pending ~deadline))
+    end)
 
 (* ── The original exercise: 65 requests, bodies, keep-alive, pipelining ── *)
 (* Resident set size of [pid] in KiB via ps(1); identical flag on macOS and
@@ -1270,6 +1325,7 @@ let run_panic_e2e ?(interpreted = false) ~variant ~slug ~evloop () =
           (read_response fd pending ~deadline:(timeout ())))
     in
     request "GET /ping before" "/ping" ~exp_status:200 ~exp_body:"pong";
+    ignore (read_head_to_close ctx "panicking HEAD /boom" "/boom" ~status:500 ~length:None);
     for i = 1 to 20 do
       let path = if i mod 2 = 0 then "/boom" else "/div" in
       request (Printf.sprintf "panicking GET %s #%d" path i) path
@@ -1667,6 +1723,13 @@ let suites =
      [ Alcotest.test_case
          "event-loop server: one loop per usable CPU (compiled --opt 2)" `Quick
          run_usable_cpus_e2e;
+       Alcotest.test_case "thread-pool server: HEAD response framing" `Quick
+         (run_head_e2e ~variant:"HEAD, thread pool" ~slug:"headpool" ~evloop:false);
+       Alcotest.test_case "event-loop server: HEAD response framing" `Quick
+         (run_head_e2e ~variant:"HEAD, event loop" ~slug:"headevloop" ~evloop:true);
+       Alcotest.test_case "interpreter server: HEAD response framing" `Quick
+         (run_head_e2e ~interpreted:true ~variant:"HEAD, interpreter"
+            ~slug:"headinterp" ~evloop:false);
        Alcotest.test_case
          "thread-pool server: a panicking handler gets a 500, the server \
           goes on (compiled --opt 2)" `Quick
