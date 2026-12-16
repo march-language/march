@@ -27,7 +27,8 @@ mod ShowContainerStrings do
     println("a")
     println(show("a"))
     println(gen("a"))
-    println("${"a"}")
+    let top = "a"
+    println("${top}")
 
     -- List / Option / Result / tuple quote a String element.
     println(to_string(["a", "b"]))
@@ -43,7 +44,11 @@ mod ShowContainerStrings do
     println(["a"])
     println(Some("a"))
     println(show(["a"]))
-    println("x: ${["a"]} ${Some("b")} ${("t", 1)} ${"c"}")
+    let ixs = ["a"]
+    let iopt = Some("b")
+    let itup = ("t", 1)
+    let istr = "c"
+    println("x: ${ixs} ${iopt} ${itup} ${istr}")
 
     -- Nested containers.
     println([Some("a")])
