@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* Closure function pointer: fn(closure, arg) → result. */
 typedef void *(*closure_fn_t)(void *clo, void *arg);
@@ -163,11 +164,17 @@ void march_ws_wake_all(void);
  * Returns 1 for keep-alive, 0 for close. */
 int march_detect_keep_alive_simd(const march_http_request_t *req);
 
+static inline int march_http_request_is_head(const march_http_request_t *req) {
+    return req->method_len == 4 && memcmp(req->method, "HEAD", 4) == 0;
+}
+
 /* Send an HTTP response with a Connection: keep-alive or close header.
  * Uses the zero-copy march_response_t builder + writev.
  * Returns 0 on success, -1 on error. */
 int march_send_response_with_ka(int fd, int64_t status, void *headers,
-                                 void *body, int keep_alive);
+                                 void *body, int keep_alive, int head_only);
+
+void march_http_send_handler_error(int fd, int head_only);
 
 /* Process one parsed request through the March pipeline and send the response.
  * Returns: 1 = keep going, 0 = close connection, -1 = error. */
@@ -183,4 +190,4 @@ int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t f
  * accumulate iovecs into batch_iov[], then writev the entire batch at once. */
 void march_populate_response_ka(march_response_t *resp,
                                  int64_t status, void *headers,
-                                 void *body, int keep_alive);
+                                 void *body, int keep_alive, int head_only);

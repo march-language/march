@@ -103,6 +103,9 @@ void march_response_add_header(march_response_t *resp,
  * is never overwritten mid-request — it is only replaced atomically). */
 void march_response_add_date_header(march_response_t *resp);
 
+/* Terminate a header-only response without adding body framing. */
+void march_response_end_headers(march_response_t *resp);
+
 /* Append:
  *   Content-Length: <len>\r\n
  *   \r\n

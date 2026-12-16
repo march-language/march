@@ -2099,10 +2099,11 @@ static int detect_keep_alive(void *raw_s, void *req_headers) {
  * without the TLS scratch regions overlapping.
  *
  * keep_alive=1 → "Connection: keep-alive"
- * keep_alive=0 → "Connection: close" */
+ * keep_alive=0 → "Connection: close"
+ * head_only=1 → omit the body and the generated Content-Length. */
 void march_populate_response_ka(march_response_t *resp,
                                  int64_t status, void *headers,
-                                 void *body, int keep_alive) {
+                                 void *body, int keep_alive, int head_only) {
     resp->iov_count = 0;   /* reset iovecs only; scratch_used carries forward */
 
     /* Status line (static string for common codes, scratch for others). */
@@ -2131,6 +2132,14 @@ void march_populate_response_ka(march_response_t *resp,
     else
         march_response_add_header(resp, "Connection", 10, "close", 5);
 
+    /* For HEAD, any explicit Content-Length describes the corresponding GET.
+     * The size of the response body supplied to this handler cannot tell us
+     * that size (some handlers generate no body for HEAD). */
+    if (head_only) {
+        march_response_end_headers(resp);
+        return;
+    }
+
     /* Body — also appends Content-Length and the header-terminating CRLF. */
     march_string *body_s = (march_string *)body;
     march_response_set_body(resp,
@@ -2149,12 +2158,18 @@ void march_populate_response_ka(march_response_t *resp,
  *
  * The public march_http_send_response() signature is unchanged. */
 int march_send_response_with_ka(int fd, int64_t status, void *headers,
-                                 void *body, int keep_alive) {
+                                 void *body, int keep_alive, int head_only) {
     march_response_t resp;
     resp.iov_count    = 0;
     resp.scratch_used = 0;
-    march_populate_response_ka(&resp, status, headers, body, keep_alive);
+    march_populate_response_ka(&resp, status, headers, body, keep_alive, head_only);
     return march_response_send(&resp, fd);
+}
+
+void march_http_send_handler_error(int fd, int head_only) {
+    void *body = head_only ? NULL : march_string_lit("Internal Server Error", 21);
+    march_send_response_with_ka(fd, 500, NULL, body, 0, head_only);
+    if (body) march_decrc(body);
 }
 
 /* ── Pipelining helpers ─────────────────────────────────────────────── */
@@ -2287,6 +2302,7 @@ void march_http_send_early_hints(void *sock, void *headers) {
 int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t fn,
                                const march_http_request_t *req,
                                const char *buf, size_t buf_len) {
+    int head_only = march_http_request_is_head(req);
     int keep_alive = march_detect_keep_alive_simd(req)
                      && !atomic_load_explicit(&g_http_shutdown, memory_order_relaxed);
     void *conn = march_conn_from_parsed(req, buf, buf_len, sock);
@@ -2308,8 +2324,7 @@ int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t f
     }
 
     if (!result_conn) {
-        march_http_send_response(fd, 500, make_nil(),
-                                 march_string_lit("Internal Server Error", 21));
+        march_http_send_handler_error(fd, head_only);
         return -1;
     }
 
@@ -2341,7 +2356,7 @@ int march_process_one_request(int fd, void *sock, void *pipeline, closure_fn_t f
     if (resp_status == 0) resp_status = 200;
 
     int sent = march_send_response_with_ka(fd, resp_status, resp_headers,
-                                           resp_body, keep_alive);
+                                           resp_body, keep_alive, head_only);
     /* The response is fully written (or failed): nothing references the
      * result's strings any more. */
     march_http_release_conn(result_conn);
@@ -2730,6 +2745,7 @@ static void *connection_thread(void *arg) {
                     int   keep_alive  = march_detect_keep_alive_simd(&reqs[i])
                         && !atomic_load_explicit(&g_http_shutdown,
                                                  memory_order_relaxed);
+                    int   head_only   = march_http_request_is_head(&reqs[i]);
                     void *conn        = march_conn_from_parsed(&reqs[i],
                                                                 buf, buf_len, sock);
                     /* One fresh closure reference per call — the apply-fn
@@ -2755,8 +2771,7 @@ static void *connection_thread(void *arg) {
                         }
                         march_http_release_conns(done_conns, &done_n);
                         if (!pc.tls)
-                            march_http_send_response(fd, 500, make_nil(),
-                                march_string_lit("Internal Server Error", 21));
+                            march_http_send_handler_error(fd, head_only);
                         running = 0;
                         break;
                     }
@@ -2843,7 +2858,7 @@ static void *connection_thread(void *arg) {
 
                     march_populate_response_ka(&bresp, resp_status,
                                                 resp_headers, resp_body,
-                                                keep_alive);
+                                                keep_alive, head_only);
 
                     /* If this response would overflow the batch, flush and
                      * restart.  In normal operation (≤16 headers/response)
@@ -2856,7 +2871,7 @@ static void *connection_thread(void *arg) {
                         bresp.scratch_used = 0;
                         march_populate_response_ka(&bresp, resp_status,
                                                     resp_headers, resp_body,
-                                                    keep_alive);
+                                                    keep_alive, head_only);
                     }
 
                     memcpy(batch_iov + batch_n, bresp.iov,
