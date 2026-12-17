@@ -21,6 +21,13 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **`always_affine type`.** The affine twin of `always_linear type`: every binding of the
+  type, in every module, may be used at most once and may be dropped, with no `affine`
+  qualifier at any use site. `always_affine opaque type` keeps the constructors private.
+  `HttpClient.Connection` is now declared this way, so a function that takes a plain
+  `HttpClient.Connection` parameter can no longer copy it (`linear_used_twice`).
+  `always_affine` is a new keyword and can no longer be used as a name.
+
 - **`IO.read_line_opt()`.** Reads a line from stdin like `IO.read_line()`, but returns
   `None` at end of input, so a blank line (`Some("")`) and end of input can be told apart.
   `IO.read_line()` still returns `""` for both.
@@ -177,6 +184,28 @@ git log is authoritative for exact commits.
   container of Strings needs updating.
 - **A failed property prints String inputs quoted.** A `Check.all` report shows
   `s = "hello"` and `xs = ["a"]` where it showed `s = hello` and `xs = [a]`.
+- **Breaking: `HttpClient.with_connection` hands its callback a connection, not a
+  `do_request` function.** Send a request with `HttpClient.request_on(conn, req)`, which
+  returns `(conn, result)`: the connection to use for the next request, and the result.
+  The connection is affine, so using an old `conn` again is a compile error
+  (`linear_used_twice`); dropping it, for example on a `let?` early return, is fine. This
+  fixes keep-alive after a failed request: the connection a retry opened is now reused by
+  the requests after it (three requests after one dropped connection cost two connections,
+  not four). To migrate, replace `fn do_request -> ... do_request(req) ...` with
+  `fn conn -> let (conn, r) = HttpClient.request_on(conn, req) ...`, rebinding `conn` at
+  each request. `HttpClient.close(conn)` is new and optional: it closes the connection at
+  a known point (a connection opened by a retry is otherwise closed when its `conn` is
+  dropped, which the interpreter does at a later garbage collection).
+
+- **Stricter: an `affine` value, or one marked `linear` where it is bound, keeps its mark
+  when it is moved.** A tuple, list or variant that holds one is affine (or linear) itself,
+  so `let p = (c, 1)` can no longer be destructured twice to get two copies of `c`
+  (`linear_used_twice`). Such a value can no longer be passed to, or returned through, a
+  function that is generic in it, such as `fn dup(x : a) : (a, a)` or a callback result
+  `with_conn(fn conn -> conn)` (`linear_generic_param`); before, it came back as an ordinary
+  value. This was already the rule for `always_linear` types. To fix a newly rejected
+  program, use each holder once, or mark the generic parameter `linear x : a`. A function
+  whose parameter is written with the plain type still receives an ordinary value.
 
 - **The HTTP server scales better across cores.** Requests on different cores used to
   write the same counters: reference counts of the handler pipeline and its route table,

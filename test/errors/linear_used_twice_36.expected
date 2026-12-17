@@ -1,0 +1,17 @@
+exit: 1
+-- LINEARITY ---------- errors/linear_used_twice_36.march
+
+The affine value `c` is used more than once here. [linear_used_twice]
+Affine values may be used at most once.
+
+8 |     (c, c)
+            ^
+
+
+    `c` was already consumed here:
+
+8 |     (c, c)
+         ^
+    run `march --explain linear_used_twice`
+
+

@@ -1,0 +1,24 @@
+-- An affine value moved into a tuple makes the tuple affine. The tuple used
+-- to be an ordinary value, so destructuring it twice gave two usable copies
+-- of the one affine value inside.
+-- (specs/progress/2026-12-16-affine-value-in-tuple-untracked.md)
+-- EXPECT-ERROR: The affine value `p` is used more than once here.
+mod T do
+  mod A do
+    opaque type Conn = MkConn(Int)
+    fn with_conn(f : affine Conn -> r) : r do f(MkConn(1)) end
+    fn req(conn : affine Conn, x : Int) : (affine Conn, Int) do
+      match conn do MkConn(n) -> (MkConn(n), x) end
+    end
+  end
+
+  fn main() do
+    A.with_conn(fn conn ->
+      let p = (conn, 1)
+      let (c1, _) = p
+      let (c2, _) = p
+      let (_, a) = A.req(c1, 1)
+      let (_, b) = A.req(c2, 1)
+      a + b)
+  end
+end

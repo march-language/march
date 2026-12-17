@@ -233,7 +233,7 @@ let collect_types (decls : A.decl list) : (string, tdecl) Hashtbl.t =
   let rec go decls =
     List.iter
       (function
-        | A.DType (_, n, ps, td, _) | A.DAlwaysLinearType (_, n, ps, td, _) -> add n.A.txt ps td
+        | A.DType (_, n, ps, td, _) | A.DAlwaysLinearType (_, _, n, ps, td, _) -> add n.A.txt ps td
         | A.DMod (_, _, inner, _) -> go inner
         | _ -> ())
       decls
@@ -636,14 +636,14 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
            ([pred_sites]), so `{ v : {(Int, Int) | Tuple.first(_) > 0} }`
            reflects `Tuple.first` at every construction, as a parameter's
            refinement does (todo 2026-10-31-reflection-encoder-gaps). *)
-        | A.DType (_, name, _, A.TDRecord fields, _) | A.DAlwaysLinearType (_, name, _, A.TDRecord fields, _) ->
+        | A.DType (_, name, _, A.TDRecord fields, _) | A.DAlwaysLinearType (_, _, name, _, A.TDRecord fields, _) ->
           pending :=
             `Tys
               ( List.map (fun (f : A.field) -> f.A.fld_ty) fields,
                 List.map (fun (f : A.field) -> f.A.fld_name.A.txt) fields,
                 name.A.span.A.file, scope )
             :: !pending
-        | A.DType (_, name, _, A.TDVariant vs, _) | A.DAlwaysLinearType (_, name, _, A.TDVariant vs, _) ->
+        | A.DType (_, name, _, A.TDVariant vs, _) | A.DAlwaysLinearType (_, _, name, _, A.TDVariant vs, _) ->
           pending := `Tys (List.concat_map (fun (v : A.variant) -> v.A.var_args) vs, [], name.A.span.A.file, scope) :: !pending
         | _ -> ())
       decls

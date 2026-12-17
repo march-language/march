@@ -47,6 +47,8 @@ let redirect_capable (name : string) : bool =
     true
   | _ -> false
 
+let scope_carried (name : string) : bool = name = "HttpClient.request_on"
+
 let net_dest_attr (attrs : string list) : string option =
   let pre = "net_dest:" in
   let n = String.length pre in

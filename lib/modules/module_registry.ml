@@ -196,7 +196,7 @@ let find_stdlib_file mod_name =
     modules). *)
 let declared_type_names (decls : decl list) : string list =
   List.filter_map (function
-    | DType (_, tname, _, _, _) | DAlwaysLinearType (_, tname, _, _, _) ->
+    | DType (_, tname, _, _, _) | DAlwaysLinearType (_, _, tname, _, _, _) ->
       Some tname.txt
     | _ -> None) decls
 
@@ -249,7 +249,7 @@ let extract_exports (mod_name : string) (decls : decl list) : module_exports =
       [{ ex_name = name; ex_kind = ExValue; ex_public = vis = Public; ex_fn = None }]
     | DTransitions _ -> []
     | DType (vis, tname, tparams, tdef, _)
-    | DAlwaysLinearType (vis, tname, tparams, tdef, _) ->
+    | DAlwaysLinearType (_, vis, tname, tparams, tdef, _) ->
       let arity = List.length tparams in
       let type_entry = match tdef with
         | TDRecord fields ->

@@ -1,0 +1,10 @@
+-- `HttpClient.Connection` is an `always_affine` type: every binding of it is
+-- affine, with or without an `affine` qualifier. A function that takes one
+-- as a plain parameter used to receive an ordinary value and could copy it.
+-- (specs/progress/2026-12-16-affine-is-per-binding-not-per-type.md)
+-- EXPECT-ERROR: The affine value `c` is used more than once here.
+mod A do
+  fn two(c : HttpClient.Connection) : (HttpClient.Connection, HttpClient.Connection) do
+    (c, c)
+  end
+end

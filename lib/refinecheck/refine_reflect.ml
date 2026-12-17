@@ -2549,7 +2549,7 @@ let install ~(user_files : string list) ~(type_map : (A.span, T.ty) Hashtbl.t op
   let rec count ds =
     List.iter
       (function
-        | A.DType (_, n, _, _, _) | A.DAlwaysLinearType (_, n, _, _, _) ->
+        | A.DType (_, n, _, _, _) | A.DAlwaysLinearType (_, _, n, _, _, _) ->
           Hashtbl.replace decl_count n.A.txt (1 + Option.value ~default:0 (Hashtbl.find_opt decl_count n.A.txt))
         | A.DMod (_, _, inner, _) -> count inner
         | _ -> ())

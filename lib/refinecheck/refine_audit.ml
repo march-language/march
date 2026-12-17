@@ -384,7 +384,7 @@ let rec walk_decls (sites : site list ref) (decls : A.decl list) : unit =
       (* [DType]/[DAlwaysLinearType]'s record fields and variant arguments
          were entirely absent from [warn_predicate_decls]'s walk. *)
       | A.DType (_, n, _, td, _) -> walk_type_def sites n.A.txt td
-      | A.DAlwaysLinearType (_, n, _, td, _) -> walk_type_def sites n.A.txt td
+      | A.DAlwaysLinearType (_, _, n, _, td, _) -> walk_type_def sites n.A.txt td
       | A.DActor (_, actor_name, ad, _) ->
         walk_expr sites ad.A.actor_init;
         (* Actor state fields (`state { ... }`) are a [field list], the same

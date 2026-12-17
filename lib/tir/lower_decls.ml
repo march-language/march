@@ -144,7 +144,7 @@ let scoped_names (scopes : (string * string list) list) : string list =
 let decl_span (d : Ast.decl) : Ast.span =
   match d with
   | Ast.DFn (_, sp) | Ast.DLet (_, _, sp) | Ast.DType (_, _, _, _, sp)
-  | Ast.DAlwaysLinearType (_, _, _, _, sp)
+  | Ast.DAlwaysLinearType (_, _, _, _, _, sp)
   | Ast.DActor (_, _, _, sp) | Ast.DProtocol (_, _, sp) | Ast.DMod (_, _, _, sp)
   | Ast.DSig (_, _, sp) | Ast.DInterface (_, sp) | Ast.DImpl (_, sp)
   | Ast.DExtern (_, sp) | Ast.DUse (_, sp) | Ast.DAlias (_, sp)
@@ -552,7 +552,7 @@ let rec lower_stdlib_mod_decls ?(enclosing = []) (env : Lower_state.env) prefix 
           Hot_reload.note_work_entry (prefix ^ fn.fn_name);
         !Lower_state._fns_ref := { fn with fn_name = prefix ^ fn.fn_name } :: !(!Lower_state._fns_ref)
       | Ast.DType (_, tname, params, td, _)
-      | Ast.DAlwaysLinearType (_, tname, params, td, _) ->
+      | Ast.DAlwaysLinearType (_, _, tname, params, td, _) ->
         let qtname = { tname with txt = prefix ^ tname.txt } in
         (match lower_type_def qtname params td with
          | Some td' -> !Lower_state._types_ref := td' :: !(!Lower_state._types_ref)

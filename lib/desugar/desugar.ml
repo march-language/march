@@ -2749,7 +2749,7 @@ let desugar_module ?errors ?(is_entry = true) (m : module_) : module_ =
       let rec go acc ds =
         List.fold_left (fun acc d ->
             match d with
-            | DType (_, n, _, _, _) | DAlwaysLinearType (_, n, _, _, _) -> n.txt :: acc
+            | DType (_, n, _, _, _) | DAlwaysLinearType (_, _, n, _, _, _) -> n.txt :: acc
             | DMod (_, _, inner, _) | DDescribe (_, inner, _) -> go acc inner
             | _ -> acc) acc ds in
       go [] m.mod_decls in
