@@ -1,0 +1,152 @@
+-- A function value applied to FEWER arguments than its flattened type has
+-- parameters returns a closure, whatever the enclosing function returns.
+-- Compiled, the result was read at the ENCLOSING function's return type, so
+-- inside a Float-returning function the closure was unboxed as a Float. Only
+-- a flattened callee type shows it: a callback captured by a local `fn go`
+-- (the `_local` rows, Enum.fold, Hamt.fold). The other rows pin the shapes
+-- that were already right.
+mod CurriedFloatCallback do
+  needs IO.Console
+
+  fn myfold(xs : List(a), zero : b, f : b -> a -> b) : b do
+    match xs do
+      Nil -> zero
+      Cons(x, rest) ->
+        let g = f(zero)
+        myfold(rest, g(x), f)
+    end
+  end
+
+  -- The same fold with `f` captured by a local function, as Enum.fold has it:
+  -- inside `go`, `f` carries the flattened typechecker type.
+  fn myfold_local(xs : List(a), zero : b, f : b -> a -> b) : b do
+    fn go(lst : List(a), acc : b) : b do
+      match lst do
+        Nil -> acc
+        Cons(x, rest) ->
+          let g = f(acc)
+          go(rest, g(x))
+      end
+    end
+    go(xs, zero)
+  end
+
+  -- No annotations at all.
+  fn myfold_bare(xs, zero, f) do
+    match xs do
+      Nil -> zero
+      Cons(x, rest) ->
+        let g = f(zero)
+        myfold_bare(rest, g(x), f)
+    end
+  end
+
+  -- Three parameters, applied one argument at a time.
+  fn apply3(f : a -> b -> c -> d, x : a, y : b, z : c) : d do
+    let g = f(x)
+    let h = g(y)
+    h(z)
+  end
+
+  -- The same, through a local function capturing `f`.
+  fn apply3_local(f : a -> b -> c -> d, x : a, y : b, z : c) : d do
+    fn go(u : a) : d do
+      let g = f(u)
+      let h = g(y)
+      h(z)
+    end
+    go(x)
+  end
+
+  -- The callback returns Int, the enclosing function Float.
+  fn int_callback_in_float_fn(f : Int -> Int -> Int, x : Int, y : Int) : Float do
+    let g = f(x)
+    int_to_float(g(y)) +. 0.5
+  end
+
+  -- The callback returns Float, the enclosing function Int.
+  fn float_callback_in_int_fn(f : Float -> Float -> Float, x : Float, y : Float) : Int do
+    let g = f(x)
+    float_to_int(g(y))
+  end
+
+  -- Both, through a local function.
+  fn int_callback_in_float_local(f : Int -> Int -> Int, x : Int, y : Int) : Float do
+    fn go(u : Int) : Float do
+      let g = f(u)
+      int_to_float(g(y)) +. 0.5
+    end
+    go(x)
+  end
+
+  fn float_callback_in_int_local(f : Float -> Float -> Float, x : Float, y : Float) : Int do
+    fn go(u : Float) : Int do
+      let g = f(u)
+      float_to_int(g(y))
+    end
+    go(x)
+  end
+
+  -- The enclosing function returns Unit.
+  fn each_with(xs : List(a), label : b, f : b -> a -> () needs c) : () needs c do
+    match xs do
+      Nil -> ()
+      Cons(x, rest) ->
+        let g = f(label)
+        g(x)
+        each_with(rest, label, f)
+    end
+  end
+
+  fn each_with_local(xs : List(a), label : b, f : b -> a -> () needs c) : () needs c do
+    fn go(lst : List(a)) : () do
+      match lst do
+        Nil -> ()
+        Cons(x, rest) ->
+          let g = f(label)
+          g(x)
+          go(rest)
+      end
+    end
+    go(xs)
+  end
+
+  -- One partial application used twice.
+  fn twice(f : Float -> Float -> Float, x : Float) : Float do
+    let g = f(x)
+    g(1.0) +. g(2.0)
+  end
+
+  fn main() needs IO.Console do
+    println("enum_fold " ++ to_string(Enum.fold([1.5, 2.5, 10.0], 0.0, fn acc -> fn x -> acc +. x)))
+    println("enum_reduce " ++ to_string(Enum.reduce([1.5, 2.5, 10.0], fn a -> fn b -> a +. b)))
+    println("enum_fold_int_elem " ++ to_string(Enum.fold([1, 2, 3], 0.5, fn acc -> fn x -> acc *. 2.0)))
+
+    let ieq = fn (a, b) -> a == b
+    let h = Hamt.insert(Hamt.insert(Hamt.insert(Hamt.empty(), 1, 1.5, fn k -> k, ieq), 2, 2.5, fn k -> k, ieq), 3, 10.0, fn k -> k, ieq)
+    println("hamt_fold " ++ to_string(Hamt.fold(h, 0.0, fn acc -> fn _k -> fn v -> acc +. v)))
+
+    println("myfold_float " ++ to_string(myfold([1.5, 2.5, 10.0], 0.0, fn acc -> fn x -> acc +. x)))
+    println("myfold_int " ++ to_string(myfold([1, 2, 10], 0, fn acc -> fn x -> acc + x)))
+    println("myfold_string " ++ myfold(["a", "b", "c"], "", fn acc -> fn x -> acc ++ x))
+
+    println("myfold_local_float " ++ to_string(myfold_local([1.5, 2.5, 10.0], 0.0, fn acc -> fn x -> acc +. x)))
+    println("myfold_local_int " ++ to_string(myfold_local([1, 2, 10], 0, fn acc -> fn x -> acc + x)))
+    println("myfold_local_string " ++ myfold_local(["a", "b", "c"], "", fn acc -> fn x -> acc ++ x))
+    println("myfold_bare_float " ++ to_string(myfold_bare([1.5, 2.5, 10.0], 0.0, fn acc -> fn x -> acc +. x)))
+    println("apply3_local_float " ++ to_string(apply3_local(fn a -> fn b -> fn c -> a +. b *. c, 1.5, 2.0, 3.0)))
+    println("apply3_local_int " ++ to_string(apply3_local(fn a -> fn b -> fn c -> a + b * c, 1, 2, 3)))
+    println("apply3_local_string " ++ apply3_local(fn a -> fn b -> fn c -> a ++ b ++ c, "x", "y", "z"))
+    println("apply3_float " ++ to_string(apply3(fn a -> fn b -> fn c -> a +. b *. c, 1.5, 2.0, 3.0)))
+    println("apply3_int " ++ to_string(apply3(fn a -> fn b -> fn c -> a + b * c, 1, 2, 3)))
+    println("apply3_string " ++ apply3(fn a -> fn b -> fn c -> a ++ b ++ c, "x", "y", "z"))
+
+    println("int_in_float " ++ to_string(int_callback_in_float_fn(fn a -> fn b -> a * b, 6, 7)))
+    println("float_in_int " ++ to_string(float_callback_in_int_fn(fn a -> fn b -> a *. b, 2.5, 4.0)))
+    println("int_in_float_local " ++ to_string(int_callback_in_float_local(fn a -> fn b -> a * b, 6, 7)))
+    println("float_in_int_local " ++ to_string(float_callback_in_int_local(fn a -> fn b -> a *. b, 2.5, 4.0)))
+    each_with_local([3, 4], "unit_local", fn l -> fn x -> Authority.ignore(println(l ++ " " ++ to_string(x))))
+    each_with([1, 2], "unit", fn l -> fn x -> Authority.ignore(println(l ++ " " ++ to_string(x))))
+    println("twice " ++ to_string(twice(fn a -> fn b -> a *. b, 2.5)))
+  end
+end

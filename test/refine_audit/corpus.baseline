@@ -174,6 +174,8 @@ native_ctor_pattern_multi_param: coverage audit (user + stdlib): 415 enforced, 0
 native_ctor_pattern_multi_param: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ctor_shape_collision: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_ctor_shape_collision: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_curried_float_callback: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_curried_float_callback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_dataframe_groupby_count: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_dataframe_groupby_count: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_deep_drop_shared_child: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

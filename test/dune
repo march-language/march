@@ -13843,6 +13843,58 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/string_to_float_grammar.expected js_string_to_float_grammar.out)))
 
+; ── 2026-12-17: a function value applied to fewer arguments than its
+; flattened type has parameters (`let g = f(acc)` on a curried callback) is
+; a closure, whatever the enclosing fn returns. Compiled, a Float- or
+; Int-returning callback partially applied inside a Float fn was unboxed as
+; a Float. Run compiled, interpreted and as --target js against ONE .expected.
+(rule
+ (targets native_curried_float_callback native_curried_float_callback.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/curried_float_callback.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_curried_float_callback
+        native/curried_float_callback.march)
+   (with-stdout-to native_curried_float_callback.out
+        (system "./native_curried_float_callback")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/curried_float_callback.expected native_curried_float_callback.out)))
+
+(rule
+ (targets interp_curried_float_callback.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/curried_float_callback.march))
+ (action
+  (with-stdout-to interp_curried_float_callback.out
+    (run %{exe:../bin/main.exe} native/curried_float_callback.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/curried_float_callback.expected interp_curried_float_callback.out)))
+
+(rule
+ (targets js_curried_float_callback.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/curried_float_callback.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_curried_float_callback.mjs native/curried_float_callback.march)))
+
+(rule
+ (targets js_curried_float_callback.out)
+ (deps js_curried_float_callback.mjs march_runtime.mjs)
+ (action (with-stdout-to js_curried_float_callback.out (run node js_curried_float_callback.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/curried_float_callback.expected js_curried_float_callback.out)))
+
 (rule
  (targets native_html_safe_raw native_html_safe_raw.out)
  (deps (file %{exe:../bin/main.exe})

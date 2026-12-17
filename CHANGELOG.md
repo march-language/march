@@ -24,6 +24,10 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Curried callbacks return the right value when compiled.** `Enum.fold([1.5, 2.5, 10.0], 0.0, fn acc -> fn x -> acc +. x)` gave `10.` compiled instead of `14.`, and `Enum.reduce` and `Hamt.fold` with a Float accumulator were wrong in the same way. The bug hit a function value applied to fewer arguments than it takes (`let g = f(acc)`) inside a Float-returning function, including a user's own fold written that way, and an Int callback used there too. The interpreter and `--target js` were already right.
+
 ## [0.10.0] - 2026-12-17
 
 ### Added
