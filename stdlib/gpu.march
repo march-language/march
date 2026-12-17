@@ -28,14 +28,14 @@ mod Gpu do
   needs IO.Gpu.Readback
   cap verified
 
-  doc """Return the nonnegative element count of a packed binary32 array."""
+  doc "Return the nonnegative element count of a packed binary32 array."
   fn element_count(input : NativeF32Arr) : { Int | _ >= 0 } do
     let n = NativeArray.length_f32(input)
     assert n >= 0
     n
   end
 
-  doc """Compare the element counts used by pointwise binary operations."""
+  doc "Compare the element counts used by pointwise binary operations."
   fn same_extent(left : Int, right : Int) : { Bool | _ == (left == right) } do
     left == right
   end
@@ -108,7 +108,7 @@ mod Gpu do
     scan_loop(input, NativeArray.make_f32(n, 0.0), n, 0, initial, combine)
   end
 
-  doc """Check GPU dispatch authority before opening a device, uploading or submitting work."""
+  doc "Check GPU dispatch authority before opening a device, uploading or submitting work."
   fn check_dispatch() : Result(Unit, CapError) do
     if gpu_dispatch_check_raw() == 0 do
       Ok(())
@@ -117,7 +117,7 @@ mod Gpu do
     end
   end
 
-  doc """Check GPU readback authority before transferring a device buffer to the host."""
+  doc "Check GPU readback authority before transferring a device buffer to the host."
   fn check_readback() : Result(Unit, CapError) do
     if gpu_readback_check_raw() == 0 do
       Ok(())
