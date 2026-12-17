@@ -1219,7 +1219,7 @@ request, once per target. It signs with `~/.march/ed25519_secret.key` and makes
 each request valid for 30 s, so a node whose clock differs by more than 30 s
 refuses it. forge then says which way the clock is off.
 
-A `STATE` reply's `data` is `{"pid":42,"state":"{ n: 5, tags: [x] }","error":null}`.
+A `STATE` reply's `data` is `{"pid":42,"state":"{ n: 5, tags: [\"x\"] }","error":null}`.
 `state` is exactly what `Actor.inspect_state` returns inside the program: the
 state fields in declaration order, each printed by its `Show`, `<opaque>` for a
 field that holds functions. When the actor cannot answer, `state` is `null` and
