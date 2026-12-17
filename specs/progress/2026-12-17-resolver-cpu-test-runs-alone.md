@@ -19,7 +19,10 @@ check grows under that contention until it crosses the 30 s bound.
 ## Fix
 
 `test/run_compiler.ml` passes `~alone:["resolver"]` to `Test_helpers.run_groups`, so the
-group runs after every other group has finished, by itself. `MARCH_TEST_PROCS=4` run of the
+group runs after every other group has finished, by itself. It asks for that only when
+the group is present: on macOS (`MARCH_CI_SKIP_OS_INDEPENDENT=1`) `keep_os_sensitive` drops
+`resolver`, and `run_groups` fails at startup on an `~alone` name it lacks (first push of
+this fix: `Failure("run_groups ~alone: no such group: resolver")` in `test (macos-26, all)`). `MARCH_TEST_PROCS=4` run of the
 whole suite: 117 groups pass, `resolver` last in 21.6 s.
 
 ## Not changed
