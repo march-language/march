@@ -13,9 +13,15 @@
 (* Test_helpers.run_groups: one process unless MARCH_TEST_PROCS=N, which CI's
    `compiler` shard sets to the runner's core count (the suite was one busy core
    of four for its whole run). Groups run in separate processes then, so a
-   group must not depend on another's files, ports or cwd state. *)
+   group must not depend on another's files, ports or cwd state.
+
+   [~alone:["resolver"]]: its "large multi-file MARCH_LIB_PATH check" asserts
+   a CPU-time bound (30 s; ~20 s on an idle 4-core box). Beside $(nproc) other
+   groups on a 4-vCPU runner the same work measured 30.2 s and 31.0 s
+   (2026-12-16), so it fails on contention, not on a regression. Alone it
+   measures the code again. *)
 let () =
-  Test_helpers.run_groups "march-compiler"
+  Test_helpers.run_groups "march-compiler" ~alone:[ "resolver" ]
     (Test_helpers.keep_os_sensitive
        (Test_compiler.compiler_suites @ Test_ctxesc.tests @ Test_stdlib_only.tests
         @ Test_hcr_stdlib_actors.tests @ Test_check_cas_cap_strict.tests)
