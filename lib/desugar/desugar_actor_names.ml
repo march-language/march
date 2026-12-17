@@ -27,8 +27,9 @@
     segment is replaced, so [spawn(Box)] inside [A] becomes [spawn(A__Box)]
     and [spawn(A.Box)] from the parent becomes [spawn(A.A__Box)]; the
     qualified-reference paths of the backends are unchanged.  Rewritten
-    positions: the [spawn] target, a supervise child's type, and a
-    [<Actor>.Msg] type anywhere a type is written.  A reference this pass
+    positions: the [spawn] target, a supervise child's type, a
+    [<Actor>.Msg] type anywhere a type is written, and the actor part of an
+    actor-qualified message constructor ([Box.Ping(1)]).  A reference this pass
     does not rewrite names an actor that no longer exists under that name, so
     it fails to typecheck rather than binding to the wrong actor.
 
@@ -225,11 +226,49 @@ let rename_expr tbl ~root cur =
           { br with branch_body = ex br.branch_body;
                     branch_guard = Option.map ex br.branch_guard }) brs, sp)
     | EApp (f, args, sp) -> EApp (ex f, List.map ex args, sp)
-    | ECon (n, args, sp) -> ECon (n, List.map ex args, sp)
+    | ECon (n, args, sp) ->
+      (* A message constructor qualified by its actor, `Box.Ping(1)`: the
+         actor part follows the actor's new name, as a `Box.Msg` type does.
+         Without this the reference named an actor that no longer exists
+         under that spelling, so it could not typecheck (a stdlib file's
+         actors are always renamed). *)
+      let n' = match String.rindex_opt n.txt '.' with
+        | Some i ->
+          let msg = String.sub n.txt (i + 1) (String.length n.txt - i - 1) in
+          (match resolve tbl ~root cur (String.sub n.txt 0 i) with
+           | Some a -> { n with txt = a ^ "." ^ msg }
+           | None -> n)
+        | None -> n in
+      ECon (n', List.map ex args, sp)
     | ETuple (es, sp) -> ETuple (List.map ex es, sp)
     | ERecord (fs, sp) -> ERecord (List.map (fun (n, x) -> (n, ex x)) fs, sp)
     | ERecordUpdate (b, fs, sp) ->
       ERecordUpdate (ex b, List.map (fun (n, x) -> (n, ex x)) fs, sp)
+    | EField (head, n, sp) when n.txt <> "" && Char.uppercase_ascii n.txt.[0] = n.txt.[0] ->
+      (* `Box.Ping(1)` before desugar: [Ping] is a field of the actor path
+         [Box]; that path follows the actor's new name. *)
+      let rec path = function
+        | ECon (m, [], _) | EVar m -> Some m.txt
+        | EField (h, m, _) -> Option.map (fun p -> p ^ "." ^ m.txt) (path h)
+        | _ -> None in
+      let last s = match String.rindex_opt s '.' with
+        | Some i -> String.sub s (i + 1) (String.length s - i - 1)
+        | None -> s in
+      let renamed = match path head with
+        | Some p ->
+          (match resolve tbl ~root cur p with
+           | Some a ->
+             let a = last a in
+             (match head with
+              | ECon (m, [], hsp) -> Some (ECon ({ m with txt = a }, [], hsp))
+              | EVar m -> Some (EVar { m with txt = a })
+              | EField (h, m, hsp) -> Some (EField (h, { m with txt = a }, hsp))
+              | _ -> None)
+           | None -> None)
+        | None -> None in
+      (match renamed with
+       | Some h -> EField (h, n, sp)
+       | None -> EField (ex head, n, sp))
     | EField (x, n, sp) -> EField (ex x, n, sp)
     | EIf (c, t, f, sp) -> EIf (ex c, ex t, ex f, sp)
     | ERestrict (es, b, sp) -> ERestrict (List.map ex es, ex b, sp)

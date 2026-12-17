@@ -441,7 +441,8 @@ val check_decl : env -> Ast.decl -> env
     checks one declaration at a time, uses it for a loaded module). *)
 val prebind_interface_decl : prefix:string -> Ast.interface_def -> env -> env
 
-val register_impl_shape : ?decl_module:string -> env -> Ast.impl_def -> env
+val register_impl_shape :
+  ?decl_module:string -> ?own_types:string list -> env -> Ast.impl_def -> env
 val render_cap_chain : string list -> string
 val last_nonexhaustive_match_spans : Ast.span list ref
 val check_module_core :

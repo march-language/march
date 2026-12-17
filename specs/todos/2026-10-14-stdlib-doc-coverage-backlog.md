@@ -16,10 +16,6 @@ PeerReader, Forge, LazyNicheProbe.
 Other findings:
 - No module description: `Handle`, `Session` (their comment sits inside `mod X do`, after
   `needs`; the generator reads only the comment above `mod`).
-- Doc text naming functions that do not exist: `Html.to_string` (html.march:147),
-  `Http.get_request` (http_client.march:365), `NodeRpc.connect` (cluster.march:4,7),
-  `DistLink.monitor` (dist_supervisor.march:5), `ChannelServer.init_state` /
-  `handle_in_msg` / `handle_leave` (channel_server.march), `ChannelSocket.handler`.
 - Doctests: only 10 modules are on `scripts/check-stdlib-doctests.py`'s pure allowlist;
   110 of 210 `march>` examples are skipped (most for non-primitive output).
 - `Http.encode_query` does not percent-encode (now documented); worth deciding whether it

@@ -13,6 +13,3 @@
   all-`None` constructors; 7a types a named handler structurally (the kind's record) and
   has no `Mock` module: a partial record literal in the `with` position covers the common
   case.
-- **The interpreter does not run nested supervisors' children** in
-  `test/cap_mock/cap_mock_supervised_nested.march` (with or without the mock; pre-existing),
-  so that fixture is compiled-only.

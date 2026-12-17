@@ -445,7 +445,7 @@ mod JsonStream do
   -- max_token_bytes here, the same way push_piece checks it for strings, so
   -- a 1-digit number and a 1-char string behave identically at
   -- max_token_bytes = 0 (a single-byte token always exceeds a zero limit).
-  pfn num_start(s, i, c, cfg, mode, stack, depth, base, evs) do
+  pfn num_start(s, i, _c, cfg, mode, stack, depth, base, evs) do
     let stop = num_end(s, i)
     match cfg do
     JsCfg(_, maxt, _, _) ->

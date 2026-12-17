@@ -4621,6 +4621,24 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff cap_mock/cap_mock_supervised_nested.expected cap_mock_supervised_nested.out)))
 
+; The same fixture under the interpreter, same four lines. Until 2026-12-16
+; the interpreter printed NOTHING here: a supervisor that is itself a child
+; (Mid) got its `init` state but its `supervise` block never ran, so it had no
+; Leaf and `l` stayed 0, on the first spawn and on every restart
+; (Eval_runtime.start_supervised_children).
+(rule
+ (targets cap_mock_supervised_nested_interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file cap_mock/cap_mock_supervised_nested.march))
+ (action
+  (with-stdout-to cap_mock_supervised_nested_interp.out
+   (run %{exe:../bin/main.exe} --test cap_mock/cap_mock_supervised_nested.march))))
+
+(rule
+ (alias runtest)
+ (action (diff cap_mock/cap_mock_supervised_nested.expected cap_mock_supervised_nested_interp.out)))
+
 ; ── Capability mocking as a user writes it: inside a `test` block ─────────
 ; Companion to cap_mock_io above, which drives `main` and diffs stdout. This
 ; one uses the real API surface -- a `test` block, `root_cap` attenuated to the
@@ -5601,22 +5619,75 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff empty.expected cluster_node_check.out)))
 
-;; stdlib/session_node.march, likewise: no error and no warning when checked
-;; as the entry. It had 17 hidden errors (arms mixing `send`'s `Option(())`
-;; with `()`, missing `needs`) that no program ever saw, and an ambiguous
-;; `Stop` sent to an untyped pid. Hints are allowed: the runners take
-;; `Cap(IO)` because `Session.attach` does, and the checker hints at every
-;; such function.
+;; The same contract for session_node, net_kernel and socket: `march --check`
+;; on the module itself prints nothing. session_node had 17 hidden errors
+;; (arms mixing `send`'s `Option(())` with `()`, missing `needs`, an ambiguous
+;; `Stop` sent to an untyped pid) that no program ever saw; its rule then
+;; allowed hints, and since 2026-12-16 it allows none (the last three were
+;; ambiguous_constructor hints: a bare `Returned` / `Close` that is both an
+;; actor message and another type's constructor). net_kernel read the clock
+;; without `needs IO.Clock`; socket was already clean.
 (rule
  (targets session_node_check.out)
  (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib))
  (action
   (with-outputs-to session_node_check.out
-   (system "%{exe:../bin/main.exe} --check ../stdlib/session_node.march 2>&1 | grep -A6 -E '^-- (ERROR|WARNING)' || true"))))
+   (run %{exe:../bin/main.exe} --check ../stdlib/session_node.march))))
 
 (rule
  (alias runtest)
  (action (diff empty.expected session_node_check.out)))
+
+(rule
+ (targets net_kernel_check.out)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib))
+ (action
+  (with-outputs-to net_kernel_check.out
+   (run %{exe:../bin/main.exe} --check ../stdlib/net_kernel.march))))
+
+(rule
+ (alias runtest)
+ (action (diff empty.expected net_kernel_check.out)))
+
+(rule
+ (targets socket_check.out)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib))
+ (action
+  (with-outputs-to socket_check.out
+   (run %{exe:../bin/main.exe} --check ../stdlib/socket.march))))
+
+(rule
+ (alias runtest)
+ (action (diff empty.expected socket_check.out)))
+
+;; swim_driver and json_stream, likewise. Both declare `type Event` with
+;; `derive Eq`, and each, checked as the entry, was reported as
+;; overlapping_impl against the other's: the entry module's own impl had no
+;; declaring module when it was registered (Typecheck.register_impl_shape,
+;; ~own_types), so the "same short name, different modules" rule did not
+;; apply. A typechecker false positive; these two rules are its regression
+;; test. json_stream also had one unused parameter.
+(rule
+ (targets swim_driver_check.out)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib))
+ (action
+  (with-outputs-to swim_driver_check.out
+   (run %{exe:../bin/main.exe} --check ../stdlib/swim_driver.march))))
+
+(rule
+ (alias runtest)
+ (action (diff empty.expected swim_driver_check.out)))
+
+(rule
+ (targets json_stream_check.out)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib))
+ (action
+  (with-outputs-to json_stream_check.out
+   (run %{exe:../bin/main.exe} --check ../stdlib/json_stream.march))))
+
+(rule
+ (alias runtest)
+ (action (diff empty.expected json_stream_check.out)))
 
 ;; TRMC gaps: a computed call argument (`r(a + 1, b)`) hid the modulo-cons site,
 ;; and a nested `fn go` was analysed but never transformed. Both were plain
@@ -15752,6 +15823,21 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/session_party_released.expected native_session_party_released.out)))
+
+; The same binary with registry tombstones expiring at once: then nothing is
+; kept per session by design, and the sessions must leave nothing. Pins the
+; `GlobalPid.Pid` that used to stay, one per session (2026-10-07 todo, gone by
+; 2026-12-16). A third output line appears only under this setting.
+(rule
+ (targets native_session_party_released_expired.out)
+ (deps native_session_party_released)
+ (action
+  (with-stdout-to native_session_party_released_expired.out
+       (system "MARCH_REGISTRY_TOMBSTONE_GRACE_MS=1 ./native_session_party_released"))))
+
+(rule
+ (alias runtest)
+ (action (diff native/session_party_released_expired.expected native_session_party_released_expired.out)))
 
 ; ── An aggregate returned on one path is released on the paths that only read
 ; it (2026-10-07). RED before: 201 objects left over 100 calls of each shape.

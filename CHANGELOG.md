@@ -442,6 +442,8 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Actor-qualified message constructors in renamed actors.** `Box.Poke(1)` (and `A.Box.Poke(1)`) now resolves when the actor `Box` was renamed to keep same-named nested actors apart, or because it is a standard-library actor. Before, it failed with "I don't know a constructor called `Box.Poke`"; in the standard library that error was hidden, so the REPL's whole-program capability check stopped early and accepted a module whose scoped file handle escaped its callback.
+- **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A Phoenix heartbeat, a `phx_join`, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`. No channel process is started yet, so every `phx_join` is answered with an error reply.
 - **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A heartbeat, a join, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`.
 - **HTTP HEAD responses.** The native and interpreted servers omit the body
   and automatic Content-Length for HEAD. An explicit Content-Length from the
@@ -1255,6 +1257,30 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   you type.** The language server's edit-time check skipped the checks `march --check` runs at
   the end of a module, so `cap_grant`, `cap_grant_exceeded` and `cap_bound` appeared only on the
   command line.
+
+- **Control-plane `STATUS` no longer shows a failure a node has recovered from.** The
+  leader kept a node's failed step from an earlier, halted release even after a later
+  release succeeded on that node. It now drops it once the node reports no failure while
+  holding a newer release.
+
+- **`forge notebook FILE` renders a notebook again.** The command read the file name as an
+  unknown subcommand, the renderer no longer typechecked, and a cell that printed was a
+  capability error. All fixed; `examples/intro_notebook.mnb` renders with every cell
+  evaluated, and a test runs it.
+
+- **A nested supervisor starts its children under the interpreter.** With `Top` supervising
+  `Mid` supervising `Leaf`, `march run` and `march test` created `Mid` without its `Leaf`
+  (the child field kept its `init` value), on the first spawn and on every restart of `Mid`.
+  Compiled programs were not affected.
+
+- **Browser (wasm32) programs can split, trim and parse strings.** The wasm32 runtime's
+  `String.split`, `split_first`, `replace`, `replace_all`, `trim`, case conversion,
+  `repeat`, `reverse`, padding, `last_index_of` and `to_float` were stubs that returned an
+  empty list, the input or `None`, so a program that parsed text computed wrong results
+  without an error. They now match the native runtime. `String.index_of` and `to_int`
+  were wrong there too (a miss came back as `Some`, `"12abc"` parsed as 12) and are
+  fixed. One limit remains on wasm32: an `Int` inside `Some` keeps 31 bits, so
+  `String.to_int` fails for a value outside `[-2^30, 2^30)`.
 
 ## [0.9.0] - 2026-12-06
 

@@ -35,8 +35,5 @@ Left from it, none blocking:
 - The Agent's replay floor for certificate releases (`Control.cert_floor`) lives in memory;
   after a restart only the reload server's release head bounds it. Persisting it needs the
   `Ctl.Agent` role to write a file (or a reload-server verb that records it).
-- `STATUS` keeps showing a node's failure from an earlier, halted release after a later
-  release succeeds on that node (`Control.leader_report` keeps a known failure when a report
-  omits it). It does not halt anything; it reads as if it did.
 - The deferred issuer design of section 10 (a control-plane issuer certificate, short-lived
   node certificates, join tokens) stays deferred (D39).

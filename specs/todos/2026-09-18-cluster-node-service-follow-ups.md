@@ -19,15 +19,11 @@ phases). None of these blocks choreography access points.
 
 ## Things found while building it
 
-- **Stdlib type errors hidden by the diagnostic filter.** `march --check` on
-  the module itself shows errors a program that loads it never sees:
-  `session_node.march` (match arms mixing `send(...)`, which returns
-  `Option(())`, with `()` in HostWatch, the hosted `Drain` path and
-  `run_party`; `Cap(IO)` without `needs IO`), and missing `needs` in
-  `net_kernel`, `socket`, `swim_driver`. One such hidden error in
-  `cluster_node` became a call of the wrong function (see its phase-3 record).
-  `test/dune` now pins `cluster_node` clean; a sweep that `--check`s every
-  stdlib module and ratchets the count down would catch the rest.
+- **Undeclared capabilities seen only outside stdlib mode.** When `net_kernel.march` or
+  `swim_driver.march` is checked from outside the staged stdlib (so it is not treated as a
+  stdlib module), `NetKernel` uses `IO.Mut` and `IO.Random`, and `SwimDriver` uses `IO.Mut`,
+  without declaring them (`cap_ceiling`). The stdlib-mode check, which `test/dune` pins
+  clean for both, does not report these.
 - **Three ClusterNodes in ONE process formed their mesh slowly** (more than 10 s
   in an in-process probe; three processes converge in about a second in
   `cluster_join`). Unexplained; nothing ships that way.

@@ -2,7 +2,9 @@
 --
 -- Mirrors the local supervisor model but each child runs on a named remote node
 -- via NodeCall.call to its init function.  The supervisor monitors each child
--- with DistLink.monitor and applies the restart strategy when a Down arrives.
+-- with a DistLink monitor (a `DistLink.encode_req` frame sent to the child's
+-- node, tracked in a `DistLink.MonitorTable`) and applies the restart strategy
+-- when a Down arrives.
 --
 -- Restart strategies (matching local supervisor semantics):
 --   Permanent  — always restart, regardless of exit reason.

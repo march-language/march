@@ -1143,33 +1143,15 @@ let doc_cmd =
 
 (* --------------------------------------------------------------- forge notebook *)
 
-let notebook_serve_cmd =
-  let input =
-    Arg.(value & pos 0 (some string) None &
-         info [] ~docv:"FILE.scrollmd"
-           ~doc:"Notebook file to open or create. \
-                 Omit to start a fresh temporary notebook.")
-  in
-  let port =
-    Arg.(value & opt int 4040 &
-         info ["port"; "p"] ~docv:"PORT"
-           ~doc:"Port to serve on (default: 4040)")
-  in
-  let no_open =
-    Arg.(value & flag &
-         info ["no-open"]
-           ~doc:"Do not automatically open the browser")
-  in
-  let run i p n = handle (Cmd_notebook.run_serve ~input:i ~port:p ~no_open:n ()) in
-  Cmd.v (Cmd.info "serve"
-           ~doc:"Start a live notebook server (FILE.scrollmd optional — \
-                 creates a fresh notebook if omitted)")
-    Term.(const run $ input $ port $ no_open)
-
+(* One plain command, not a Cmdliner group: a group reads the first positional
+   argument as a subcommand name, so `forge notebook FILE.scrollmd` was the
+   usage error "unknown command FILE.scrollmd. Must be serve". `serve` is
+   recognised here as the first positional word instead. *)
 let notebook_cmd =
-  let input =
-    Arg.(value & pos 0 (some string) None &
-         info [] ~docv:"FILE.scrollmd" ~doc:"Path to the .scrollmd notebook file")
+  let args =
+    Arg.(value & pos_all string [] &
+         info [] ~docv:"[serve] [FILE.scrollmd]"
+           ~doc:"Path to the notebook file. With no file, a live server starts on a fresh                  temporary notebook. A leading $(b,serve) starts the live server                  (the same as $(b,--serve)); the file is then opened, or created if missing.")
   in
   let output =
     Arg.(value & opt (some string) None &
@@ -1181,26 +1163,30 @@ let notebook_cmd =
   in
   let port =
     Arg.(value & opt int 4040 &
-         info ["port"; "p"] ~docv:"PORT" ~doc:"Port for --serve (default: 4040)")
+         info ["port"; "p"] ~docv:"PORT" ~doc:"Port for the live server (default: 4040)")
   in
   let no_open =
-    Arg.(value & flag & info ["no-open"] ~doc:"Do not automatically open the browser (with --serve)")
+    Arg.(value & flag & info ["no-open"] ~doc:"Do not automatically open the browser (live server)")
   in
-  let run i o s p n =
-    if s then handle (Cmd_notebook.run_serve ~input:i ~port:p ~no_open:n ())
-    else match i with
-      | None ->
-        (* No file and no --serve: default to serve mode *)
-        handle (Cmd_notebook.run_serve ~input:None ~port:p ~no_open:n ())
-      | Some f -> handle (Cmd_notebook.run_render ~input:f ~output:o ())
+  let run args o s p n =
+    let serve i = handle (Cmd_notebook.run_serve ~input:i ~port:p ~no_open:n ()) in
+    let too_many () = handle (Error "forge notebook takes one notebook file") in
+    match args with
+    | "serve" :: rest ->
+      (match rest with
+       | [] -> serve None
+       | [f] -> serve (Some f)
+       | _ -> too_many ())
+    | [] -> serve None   (* no file: the live server on a fresh notebook *)
+    | [f] -> if s then serve (Some f) else handle (Cmd_notebook.run_render ~input:f ~output:o ())
+    | _ -> too_many ()
   in
-  let render_term = Term.(const run $ input $ output $ serve_flag $ port $ no_open) in
-  Cmd.group ~default:render_term
+  Cmd.v
     (Cmd.info "notebook"
        ~doc:"Open or create a March notebook. \
              With no arguments, starts a live notebook server (like Livebook). \
              With FILE.scrollmd, renders to HTML or starts the live server with --serve.")
-    [notebook_serve_cmd]
+    Term.(const run $ args $ output $ serve_flag $ port $ no_open)
 
 (* ------------------------------------------------------------------ forge phases *)
 

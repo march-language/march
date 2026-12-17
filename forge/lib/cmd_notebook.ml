@@ -55,10 +55,13 @@ let write_temp content suffix =
 (* Build the environment prefix for the march invocation               *)
 (* ------------------------------------------------------------------ *)
 
+(* MARCH_STDLIB, not MARCH_LIB_PATH: the compiler loads every file under a
+   MARCH_LIB_PATH directory as user code, so naming the stdlib there loads it a
+   second time and each of its `derive`s is an overlapping_impl error. *)
 let lib_path_prefix () =
   match find_stdlib_dir () with
   | None   -> ""
-  | Some d -> Printf.sprintf "MARCH_LIB_PATH=%s " (Filename.quote d)
+  | Some d -> Printf.sprintf "MARCH_STDLIB=%s " (Filename.quote d)
 
 (* ------------------------------------------------------------------ *)
 (* Batch render: forge notebook FILE.scrollmd [-o FILE.html]                *)

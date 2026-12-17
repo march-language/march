@@ -7591,7 +7591,7 @@ let types_overlap (a0 : ty) (b0 : ty) : bool =
     | _ -> t1 = t2
   in go a0 b0
 
-let register_impl_shape ?(decl_module="") env (idef : Ast.impl_def) =
+let register_impl_shape ?(decl_module="") ?(own_types=[]) env (idef : Ast.impl_def) =
   let module M = Map.Make (String) in
   let tvars = ref M.empty in
   let rec lenient_ty (t : Ast.ty) : ty =
@@ -7647,6 +7647,11 @@ let register_impl_shape ?(decl_module="") env (idef : Ast.impl_def) =
        regardless of where the impl is written — keeps orphan impls colliding);
      - bare head "T" declared locally by the impl's own module → decl_module
        ([decl_module ^ ".T"] is registered in env.types by the pass-1 prebind);
+       the ENTRY module's own types are bound under their bare names only
+       until pass 1b, so its call site names them in [own_types] instead.
+       Without that the entry's `impl Eq(Event)` had no module, and was
+       reported as overlapping another module's `Event` (a stdlib module
+       checked as the entry: swim_driver against JsonStream.Event);
      - otherwise None → conservative (treated as overlapping, no false negative,
        e.g. two modules both implementing the SAME imported type). *)
   let head_type_module =
@@ -7657,7 +7662,8 @@ let register_impl_shape ?(decl_module="") env (idef : Ast.impl_def) =
        | Some i -> Some (String.sub name 0 i)
        | None ->
          if decl_module <> ""
-            && StrMap.mem (decl_module ^ "." ^ name) env.types
+            && (StrMap.mem (decl_module ^ "." ^ name) env.types
+                || List.mem name own_types)
          then Some decl_module
          else None)
     | _ -> None
@@ -14172,6 +14178,13 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
         | _ -> e
       ) env decls
   in
+  (* The types the entry module itself declares (its declarations sit at the
+     top level of [m], unwrapped): its impls of them belong to its module. *)
+  let entry_own_types =
+    List.filter_map (function
+        | Ast.DType (_, name, _, _, _)
+        | Ast.DAlwaysLinearType (_, _, name, _, _, _) -> Some name.Ast.txt
+        | _ -> None) m.Ast.mod_decls in
   (* Pass 1: forward-reference placeholders for functions and type/ctor names *)
   (* Opaque type names per top-level module, from sibling `sig <Mod>` decls: the
      entry module is unwrapped so its `sig`/`mod` pairs are siblings here, not
@@ -14267,6 +14280,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
         { env with interfaces = StrMap.add idef.iface_name.txt idef env.interfaces }
       | Ast.DImpl (idef, _) ->
         register_impl_shape env idef ~decl_module:m.Ast.mod_name.txt
+          ~own_types:entry_own_types
       | Ast.DMod (mname, _, inner_decls, _) ->
         (* Interface implementations declared in sibling modules must be
            visible unit-wide regardless of the order modules are checked in:

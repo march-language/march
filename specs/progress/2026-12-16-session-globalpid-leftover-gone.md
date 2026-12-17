@@ -41,3 +41,28 @@ Follow the offer actor's pid off-heap: log every `Vault.set` / mailbox enqueue /
 timer registration whose payload contains a `GlobalPid` with `local_pid=2`, and pair it
 with its release. Candidates are the offer's `Named(Bound(..))` watcher registration and
 `SessionNode.invite_role` / `fill_roles`.
+
+## Closed 2026-12-16: no longer reproduces
+
+On main at e591fe34 the leftover is gone. Measured with the probe of this item
+(`test/native/session_party_released.march` changed to run 40 sessions and print the raw
+count, `--compile --opt 2`, `MARCH_REGISTRY_TOMBSTONE_GRACE_MS=1`):
+
+- `live_allocs()` after 40 sessions minus before: -2, -2, -1, -2, -2 on five runs of a normal
+  build; 0, -2, -2 on a `--rc-trace` build. Not ~40.
+- `MARCH_TRACE_GC=1` + `scripts/gc-trace-report.py` on the `--rc-trace` build: 164 objects
+  live at exit, all of them the node's own state (its Vault tables, config, the offer). No
+  live object was allocated in `ClusterNode.refresh_names`, and no alloc site outside the
+  Vault table handles has three or more live objects after 23 sessions.
+- With the default three-hour grace the same 40 sessions leave 619 objects (about 15 a
+  session): the registry's tombstones, kept by design.
+
+Which change removed it was not bisected. The RC fixes that landed after this item was filed
+(the series in `specs/progress/` from 2026-10-07 on) are the likely cause.
+
+Pinned: `test/dune` runs the built `native_session_party_released` a second time with
+`MARCH_REGISTRY_TOMBSTONE_GRACE_MS=1` and diffs
+`test/native/session_party_released_expired.expected`; the fixture prints a third line
+under that setting, "objects left in all, tombstones expired, under 8: true" (20 sessions;
+one leaked record per session would be 20 or more). Seven runs here all printed `true`.
+This test could not be seen failing, because the bug is already gone.

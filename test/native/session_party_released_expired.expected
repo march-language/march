@@ -1,0 +1,3 @@
+sessions failed: 0
+objects left per session under 120: true
+objects left in all, tombstones expired, under 8: true

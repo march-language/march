@@ -1104,6 +1104,37 @@ let test_desugar_actor_names_same_module_rejected () =
   Alcotest.(check bool) "duplicate actor in one module: error" true
     (has_errors errors)
 
+let test_desugar_actor_names_qualified_msg_ctor () =
+  (* An actor-qualified message constructor (`Box.Poke(1)`, `A.Box.Poke(2)`)
+     follows its actor's new name.  Before, only `spawn` targets and
+     `Box.Msg` types were rewritten, so these named an actor that no longer
+     existed: "I don't know a constructor called `Box.Poke`".  A stdlib
+     file renames every actor, so stdlib code could not use the qualified
+     spelling at all (SessionNode's `Endpoint.Returned`, hidden there but
+     breaking the REPL's whole-program capability check). *)
+  let src = Printf.sprintf {|mod T do
+    mod A do
+      %s
+      fn poke(p) do send(p, Box.Poke(1)) end
+    end
+    mod B do
+      %s
+    end
+    fn poke_a(p) do send(p, A.Box.Poke(2)) end
+  end|} actor_src actor_src in
+  Alcotest.(check bool) "user file: qualified message ctors resolve" false
+    (has_errors (typecheck src));
+  let module AN = March_desugar.Desugar_actor_names in
+  let saved = !AN.is_stdlib_file in
+  AN.is_stdlib_file := (fun _ -> true);
+  let ctx = Fun.protect ~finally:(fun () -> AN.is_stdlib_file := saved)
+      (fun () -> typecheck (Printf.sprintf {|mod Topo do
+    fn poke(p) do send(p, Box.Poke(1)) end
+    %s
+  end|} actor_src)) in
+  Alcotest.(check bool) "stdlib file: qualified message ctor resolves" false
+    (has_errors ctx)
+
 (* ── Type checker tests ─────────────────────────────────────────────────── *)
 
 let test_tc_literal () =
@@ -21208,6 +21239,7 @@ let compiler_suites =
           Alcotest.test_case "same-named nested actors renamed" `Quick test_desugar_actor_names_collision_renamed;
           Alcotest.test_case "same-named actors in one module rejected" `Quick test_desugar_actor_names_same_module_rejected;
           Alcotest.test_case "stdlib actors qualified" `Quick test_desugar_actor_names_stdlib_qualified;
+          Alcotest.test_case "actor-qualified message ctor follows rename" `Quick test_desugar_actor_names_qualified_msg_ctor;
         ] );
       ( "typecheck",
         [

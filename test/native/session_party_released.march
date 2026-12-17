@@ -54,9 +54,23 @@ mod Main do
     let a0 = live_allocs()
     let bad = rounds(node, 20)
     sleep_ms(300)
-    let per = (live_allocs() - a0) / 20
+    let left = live_allocs() - a0
+    let per = left / 20
     println("sessions failed: " ++ int_to_string(bad))
     println("objects left per session under 120: " ++ bool_to_string(per < 120))
+    -- With tombstones expiring at once (the second run in test/dune) nothing
+    -- is kept by design, so the 20 sessions leave nothing at all. One
+    -- `GlobalPid.Pid` per session used to stay (20 objects or more here):
+    -- specs/progress/2026-12-16-session-globalpid-leftover-gone.md.
+    -- Measured 0, -1 and -2 (the node's own state moves a little).
+    let expired = match Authority.must(System.env("MARCH_REGISTRY_TOMBSTONE_GRACE_MS")) do
+      Some("1") -> true
+      _ -> false
+    end
+    let extra = if expired do
+      "objects left in all, tombstones expired, under 8: " ++ bool_to_string(left < 8) ++ "\n"
+    else "" end
+    Authority.ignore(IO.write(extra))
     Authority.must(Process.exit(0))
     ()
   end

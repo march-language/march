@@ -1117,7 +1117,7 @@ let eval_actor_init_state (env_ref : env ref) (def : actor_def) (actor_name : st
     [crashed_pid] is the pid of the actor being replaced; its epoch is
     inherited and incremented so that old VCap values become stale.
     Returns the new pid. *)
-let spawn_child_actor ?(crashed_pid : int option = None) ?(init_args : value list option = None)
+let rec spawn_child_actor ?(crashed_pid : int option = None) ?(init_args : value list option = None)
     (child_actor_name : string) (supervisor_pid : int) : int =
   match Hashtbl.find_opt actor_defs_tbl child_actor_name with
   | None -> eval_error "restart: unknown child actor '%s'" child_actor_name
@@ -1204,7 +1204,59 @@ let spawn_child_actor ?(crashed_pid : int option = None) ?(init_args : value lis
             in
             if not held_by_live_other then
               Hashtbl.replace named_registry name child_pid) names));
+    (* A child that is itself a supervisor starts its own children, on its
+       first spawn and on every restart. *)
+    start_supervised_children child_pid;
     child_pid
+
+(** Start the children of the `supervise` block of the actor just registered
+    as [sup_pid], and put their pids in its state. Does nothing for an actor
+    without a `supervise` block.
+
+    [spawn(A)] in eval.ml does this itself for the actor being spawned. This
+    is for a supervisor that is a CHILD (of a `supervise` block or a
+    `Supervisor.spec`): its spawn goes through code that only evaluates its
+    `init`, so without this call a nested supervisor had no children at all
+    and its child fields kept their `init` placeholders
+    (test/cap_mock/cap_mock_supervised_nested.march printed nothing).
+
+    The children are spawned under the supervisor's own authority, the one
+    its slot's first spawn fixed, as the compiled spawn glue does. Recursive
+    through [spawn_child_actor], so any depth of nesting works. *)
+and start_supervised_children (sup_pid : int) : unit =
+  match Hashtbl.find_opt actor_registry sup_pid with
+  | None -> ()
+  | Some sup_inst ->
+    (match sup_inst.ai_def.actor_supervise with
+     | None -> ()
+     | Some sup_cfg ->
+       let init_names =
+         List.map (fun (p : param) -> p.param_name.txt) sup_inst.ai_def.actor_init_params in
+       let init_env =
+         (try List.combine init_names sup_inst.ai_init_args with Invalid_argument _ -> [])
+         @ !(sup_inst.ai_env_ref) in
+       let child_pids =
+         with_actor_authority sup_inst.ai_authority (fun () ->
+             List.map (fun sf ->
+                 let child_actor_name = match sf.sf_ty with
+                   | TyCon (n, []) -> n.txt
+                   | _ -> eval_error "supervise: child type must be a simple actor name"
+                 in
+                 let child_args = List.map (!eval_expr_hook init_env) sf.sf_init_args in
+                 (sf.sf_name.txt,
+                  spawn_child_actor ~init_args:(Some child_args) child_actor_name sup_pid))
+               sup_cfg.sc_fields) in
+       (match sup_inst.ai_state with
+        | VRecord fields ->
+          let updated = List.map (fun (fname, fval) ->
+              match List.assoc_opt fname child_pids with
+              | Some cpid -> (fname, VInt cpid)
+              | None -> (fname, fval)) fields in
+          let extras = List.filter_map (fun (fname, cpid) ->
+              if List.assoc_opt fname fields = None then Some (fname, VInt cpid) else None)
+              child_pids in
+          sup_inst.ai_state <- VRecord (updated @ extras)
+        | _ -> ()))
 
 (** Should a child with restart policy [rt] be brought back after dying for
     [reason]?  Mirrors [march_child_should_restart] in runtime/march_runtime.c
