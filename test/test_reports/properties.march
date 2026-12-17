@@ -20,6 +20,20 @@ mod Properties do
       , { Check.default_config() with seed: Some(42) })
     end
 
+    test "a String input is quoted" do
+      Check.all_with(Gen.lowercase_string(), fn s ->
+        string_byte_length(s) < 3
+      , { Check.default_config() with seed: Some(42) })
+    end
+
+    test "Strings inside a list and a tuple are quoted" do
+      Check.all_with(Gen.tuple2(Gen.list(Gen.lowercase_string()), Gen.lowercase_string()), fn pair ->
+        match pair do
+        (xs, sep) -> string_byte_length(string_join(xs, sep)) < 4
+        end
+      , { Check.default_config() with seed: Some(42) })
+    end
+
     test "a property that panics, seed from the environment" do
       Check.all(Gen.int(-10, 10), fn n ->
         int_div(100, n) > -1000

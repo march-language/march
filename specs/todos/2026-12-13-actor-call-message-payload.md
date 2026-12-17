@@ -12,3 +12,6 @@ Wanted: a call handler that takes arguments, e.g. `on Add(reply_to, n : Int)`
 called as `Actor.call(pid, Add(5), t)`, with the reply channel injected ahead
 of the payload, in the interpreter and compiled runtime. Related typing work:
 specs/todos/2026-11-04-actor-call-reply-untyped.md.
+
+Design: `specs/2026-12-15-typed-actor-call-design.md` (typed reply channel; the payload is
+part of it).

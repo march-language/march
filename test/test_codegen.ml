@@ -11236,8 +11236,8 @@ let test_precancelled_spawn_await_compiled () =
   let (project_root, main_exe, src, tmp) =
     write_march_source ~name:"precancel" precancelled_spawn_src in
   let expected =
-    "Err(cancelled)\nErr(cancelled)\nSome(Err(cancelled))\n\
-     Err(cancelled)\nlate ok\ncaptured" in
+    "Err(\"cancelled\")\nErr(\"cancelled\")\nSome(Err(\"cancelled\"))\n\
+     Err(\"cancelled\")\nlate ok\ncaptured" in
   let interp_out = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1"
     (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src)) in
   Alcotest.(check string) "interpreted" expected interp_out;
@@ -15109,7 +15109,7 @@ end
 |}
 
 let iface_method_as_value_expected =
-  "[(1, a), (2, b), (3, c)]\n[(x, 2), (y, 1)]\n1\nSome(seven)\ntrue"
+  "[(1, \"a\"), (2, \"b\"), (3, \"c\")]\n[(\"x\", 2), (\"y\", 1)]\n1\nSome(\"seven\")\ntrue"
 
 let test_iface_method_as_value_compiled () =
   let (project_root, main_exe, src, tmp) =
@@ -15259,7 +15259,7 @@ let builtin_shadow_nested_result_src = {|mod Main do
 end
 |}
 
-let builtin_shadow_nested_result_expected = "Won(3)\nOk(1)\nErr(no)"
+let builtin_shadow_nested_result_expected = "Won(3)\nOk(1)\nErr(\"no\")"
 
 let builtin_shadow_option_src = {|mod Main do
   needs IO.Console
@@ -16033,7 +16033,7 @@ let test_compiled_string_codepoint_builtin_parity () =
          \    println(string_from_codepoint(55296))\n\
          \  end\n\
           end\n"
-    ~expected:"[97, 233, 8364, 119070]\n[]\nSome(A)\nSome(𝄞)\nNone\nNone"
+    ~expected:"[97, 233, 8364, 119070]\n[]\nSome(\"A\")\nSome(\"𝄞\")\nNone\nNone"
     ()
 
 (** unix_time_ms: same defect, but a wall clock has no reproducible output, so
@@ -16811,7 +16811,9 @@ end
   end
 
 (** The JS gaps that kept test bodies native-only
-    (specs/progress/2026-11-07-js-test-runner-gaps.md): `to_string` on a value
+    (specs/progress/2026-11-07-js-test-runner-gaps.md; the multi-parameter
+    types, whose whole-number Float fields printed as Ints on JS,
+    specs/progress/2026-12-16-js-to-string-multi-param-float.md): `to_string` on a value
     with no `Show` impl (a record, a variant) had no JS mapping and failed the
     build; `__try_call` (Check.try_prop) and `process_env` were unmapped, so no
     `Check.all` property built; `process_cwd` / `process_pid` were unmapped,
@@ -16829,6 +16831,8 @@ let test_js_test_runner_gaps () =
 
   type Shape = Dot | Box(Float, String)
   type Pt = { x : Int, label : String }
+  type Pair(a, b) = Pair(a, b)
+  type Duo(a, b) = { left : a, right : b }
 
   pfn show_r(r : Result(Bool, String)) : String do
     match r do
@@ -16846,6 +16850,10 @@ let test_js_test_runner_gaps () =
     println(to_string(p))
     println(to_string(Box(2.0, "s")))
     println(to_string({ b: [Dot, Box(0.5, "")], a: (1, true, ()) }))
+    println(to_string(Pair(1, 2.0)))
+    println(to_string(Pair(3.0, Pair("s", 4.0))))
+    let d : Duo(Float, Int) = { left: 5.0, right: 6 }
+    println(to_string(d))
     ()
   end
 
@@ -16889,6 +16897,7 @@ end
     Alcotest.(check bool) (name ^ ": native passes (got: " ^ native_out ^ ")") true
       (ir_contains native_out "Finished: 3 tests, 0 failures"
        && ir_contains native_out "{ label: \"q\\\"t\\n\", x: -3 }"
+       && ir_contains native_out "Pair(1, 2.)"
        && ir_contains native_out "Err(modulo by zero)"
        && ir_contains native_out "Err(panic: boom)");
     Alcotest.(check string) (name ^ ": the JS run prints what the native test binary prints")
@@ -18143,7 +18152,7 @@ let test_compiled_println_string_list_parity () =
          \    println([\"a\", \"b\"])\n\
          \  end\n\
           end\n"
-    ~expected:"[a, b]"
+    ~expected:"[\"a\", \"b\"]"
     ()
 
 (** Variant 3: List(Option(Int)) — pre-fix symptom was SIGSEGV/SIGBUS
@@ -18869,7 +18878,7 @@ let test_user_generic_show_vs_show_iface_compiled () =
   end
 end
 |}
-    ~expected:"pos\nOk(pos)"
+    ~expected:"pos\nOk(\"pos\")"
     ()
 
 (** The converse: an annotated user `show` of the very type `println`'s
@@ -18893,7 +18902,7 @@ let test_user_typed_show_does_not_capture_println_compiled () =
   end
 end
 |}
-    ~expected:"pos\nOk(pos)\nOk(pos)"
+    ~expected:"pos\nOk(\"pos\")\nOk(\"pos\")"
     ()
 
 (** A user `show` of a type with its own `Show` impl: `println` uses the impl. *)
@@ -18989,6 +18998,39 @@ let test_derived_impl_not_captured_by_user_method_fn_compiled () =
 end
 |}
     ~expected:"P(1, a)\ntrue\nR { a = 1, b = x }\ntrue\ntrue\nfalse\nU"
+    ()
+
+(** The plain builtins a derived body calls: `derive Json` decodes an `Int`
+    field with `float_to_int`, and `derive Hash` mixes field hashes with
+    `int_wrapping_add` / `int_wrapping_mul`.  The bodies call them under
+    `$`-prefixed spellings ([Ast.unshadowable_builtins]) that a user fn of
+    the bare name cannot capture; the user's own calls still reach the
+    user's fns.
+    specs/progress/2026-12-16-derived-impl-bare-builtin-calls-capturable.md *)
+let test_derived_impl_not_captured_by_user_builtin_fn_compiled () =
+  assert_compiled_interp_parity
+    ~name:"march_derive_vs_user_builtin_fn"
+    ~src:{|mod Main do
+  needs IO.Console
+  type J = { n : Int }
+  type H = { a : Int, b : Int }
+  derive Json for J
+  derive Hash for H
+  fn float_to_int(_f : Float) : Int do 99 end
+  fn int_wrapping_add(_a : Int, _b : Int) : Int do 0 end
+  fn int_wrapping_mul(_a : Int, _b : Int) : Int do 0 end
+  fn main() needs IO.Console do
+    let k : Result(J, DecodeError) = from_json(to_json({ n: 5 }))
+    match k do
+      Ok(v) -> println(to_string(v.n))
+      Err(_) -> println("err")
+    end
+    println(to_string(Hash.hash({ a: 1, b: 2 }) == Hash.hash({ a: 3, b: 4 })))
+    println(to_string(float_to_int(1.5) + int_wrapping_add(1, 2) + int_wrapping_mul(3, 4)))
+  end
+end
+|}
+    ~expected:"5\nfalse\n99"
     ()
 
 (** Inside a nested module that defines the same-named fns, with a generic
@@ -20108,6 +20150,7 @@ declare ptr  @march_hb_finish(i64 %hb)
 declare ptr  @march_iolist_to_string(ptr %iol)
 declare ptr  @march_iolist_leaf(ptr %s)
 declare ptr  @march_value_to_string_repr(ptr %v)
+declare ptr  @march_show_elem(ptr %x, ptr %shown)
 declare i32  @march_record_shape_intern(ptr %desc)
 declare void @march_record_set_shape(ptr %rec, ptr %desc, ptr %cache)
 declare ptr  @march_record_keys(ptr %rec)
@@ -23206,6 +23249,29 @@ let test_apply_fn_holds_env_until_last_capture_read () =
         (bad false f.fn_body))
     applies
 
+(* The inline retain (lib/tir/llvm_rc_inline.ml) tests for an immortal cell
+   before its atomic add, as every inline release does: a string literal or an
+   HTTP server's route table, retained by every thread, must only be read. *)
+let test_inline_retain_skips_immortal () =
+  let ir =
+    March_tir.Llvm_rc_inline.rewrite
+      "declare void @march_incrc(ptr)\n\
+       define void @f(ptr %x) {\n\
+       entry:\n\
+      \  call void @march_incrc(ptr %x)\n\
+      \  ret void\n\
+       }\n" in
+  let find sub from =
+    let n = String.length sub in
+    let rec go i =
+      if i + n > String.length ir then Alcotest.failf "no %S in:\n%s" sub ir
+      else if String.equal (String.sub ir i n) sub then i else go (i + 1) in
+    go from in
+  let def = find "define internal void @__march_rc_incrc(" 0 in
+  let test = find "ashr i64 %rc, 40" def in
+  let add = find "atomicrmw add" def in
+  Alcotest.(check bool) "immortal test comes before the add" true (test < add)
+
 let codegen_suites =
   [
       ( "handle primitives", [
@@ -24403,6 +24469,8 @@ let codegen_suites =
             test_user_module_named_like_stdlib_module_compiled;
           Alcotest.test_case "derived impl body vs a user fn named like the method" `Quick
             test_derived_impl_not_captured_by_user_method_fn_compiled;
+          Alcotest.test_case "derived impl body vs a user fn named like a builtin it calls" `Quick
+            test_derived_impl_not_captured_by_user_builtin_fn_compiled;
           Alcotest.test_case "derived impl body vs same-named fns in a nested module" `Quick
             test_derived_impl_not_captured_in_nested_module_compiled;
           Alcotest.test_case "qualified Show.show / Eq.eq / Ord.compare / Hash.hash" `Quick
@@ -24539,6 +24607,9 @@ let codegen_suites =
           Alcotest.test_case "user fn named after a C symbol is mangled" `Quick test_user_fn_named_after_c_symbol_is_mangled;
         ] );
   ]
+  @ [ ("rc_inline", [
+        Alcotest.test_case "inline retain never writes an immortal cell" `Quick
+          test_inline_retain_skips_immortal ]) ]
   @ Test_ir_verify.suites (* W2.1: LLVM IR validity gate over test/native/*.march *)
   @ Test_collision_set.suites (* Task 0: same-short-name type collision-set computation *)
   @ Test_ctor_tags.suites (* Task 1: globally-unique ctor tags for colliding types *)

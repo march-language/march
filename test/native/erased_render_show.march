@@ -1,13 +1,14 @@
--- Regression: an ERASED (TVar) `to_string` quoted strings nested in a
--- List/Result, where the interpreter -- which reaches `to_string` through
--- Show -- prints them bare.  specs/progress/2026-09-24-erased-render-nested-strings.md.
+-- An ERASED (TVar) `to_string` must print what the typed `to_string` and the
+-- interpreter print.  Since 2026-12-16 that is: a String nested in a
+-- List / Option / Result is quoted, like one inside any other constructor or
+-- record; only a top-level String is bare
+-- (specs/progress/2026-12-16-to-string-container-strings.md).  Before that
+-- date the show convention left it bare
+-- (specs/progress/2026-09-24-erased-render-nested-strings.md).
 --
 -- The runtime's constructor-table renderer (ctor_render, runtime/
--- march_extras.c) serves two conventions:
---   show  `to_string`: a nested string is bare inside List/Option/Result
---         (their prelude Show impls show each element), quoted inside any
---         other constructor or record (no Show impl -> the interpreter's
---         repr-form value_to_string, which quotes everything beneath it).
+-- march_extras.c) is reached under two names:
+--   show  `to_string`.
 --   repr  a `~H` hole: every nested string quoted, as the interpreter's
 --         value_to_string does (test/native/h_sigil_adt_interp pins it).
 -- Before the fix ctor_render ALWAYS quoted, so every erased_* line with a
@@ -35,7 +36,7 @@ mod ErasedRenderShow do
   end
 
   fn main() : Unit needs IO.Console do
-    -- show convention: strings bare inside List/Result
+    -- show convention: strings quoted inside List/Result
     let e1 = Bx(Cons(fn x -> to_string(x), Nil))
     println("erased_list=" ++ apply_first(e1, Cons("a", Cons("b", Nil))))
     let e2 = Bx(Cons(fn x -> to_string(x), Nil))

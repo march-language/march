@@ -1312,15 +1312,23 @@ let check_module_needs (env : env) (mod_name : Ast.name)
                Option.map (fun c -> (c, n, csp)) (List.assoc_opt n entry_cap_table))
           (List.rev (March_ast.Calls.builtin_candidate_calls ~bound:scope body))
       in
-      let calls = List.rev (March_ast.Calls.calls_in_expr [] body) in
+      (* Each reference is reported where it is written.  The sites come
+         from a walk with [free_vars_expr]'s scoping: looking a name up in
+         the unscoped call list put the caret on a call of a LOCAL `fn go`
+         when the block later called the top-level `go`, and a function used
+         as a value had no site at all (it was reported at the keyword). *)
+      let sites = free_var_sites scope body in
       let spawned = March_ast.Calls.spawned_actor_names [] body in
       let refs = List.sort_uniq String.compare (free_vars_expr scope body @ spawned) in
       let ro_refs =
         List.map
           (fun r ->
-             match List.find_opt (fun (n, _, _) -> n = r) calls with
-             | Some (_, nsp, _) -> (r, nsp, Ref_call)
-             | None -> (r, kw, if List.mem r spawned then Ref_spawn else Ref_value))
+             let mine = List.filter (fun (n, _, _) -> n = r) sites in
+             match List.find_opt (fun (_, _, call) -> call) mine, mine with
+             | Some (_, nsp, _), _ -> (r, nsp, Ref_call)
+             | None, _ when List.mem r spawned -> (r, kw, Ref_spawn)
+             | None, (_, nsp, _) :: _ -> (r, nsp, Ref_value)
+             | None, [] -> (r, kw, Ref_value))
           refs
       in
       Hashtbl.replace env.restrict_owners key { ro_owner = owner; ro_ops = ops; ro_refs };
@@ -2039,6 +2047,16 @@ let check_module_needs (env : env) (mod_name : Ast.name)
           record_body_caps qname dfn_sp own_caps;
           record_fn_refs qname own_refs
         end;
+        (* `@[net_dest(p)]`: remember which argument is the URL, for the
+           literal-target checks ([Scoped_literal_check.url_arg]). *)
+        (match March_caps.Net_dest.net_dest_attr def.fn_attrs, def.fn_clauses with
+         | Some p, c :: _ ->
+           List.iteri (fun i n -> if n = p then Hashtbl.replace env.net_dest_params qname i)
+             (List.map (function
+                  | Ast.FPNamed prm | Ast.FPDefault (prm, _) -> prm.Ast.param_name.txt
+                  | Ast.FPPat (Ast.PatVar n) -> n.txt
+                  | Ast.FPPat _ -> "") c.Ast.fc_params)
+         | _ -> ());
         record_restricts ~owner:qname own_refs;
         (match arity_mangled_base def.fn_name.txt with
          | None -> ()

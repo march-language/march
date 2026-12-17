@@ -145,6 +145,10 @@ void    march_drop_depth_reset(void);
 /* Release a closure value; when this frees it, first release its captures
    through the drop registered for its apply function (march_runtime.c). */
 void march_clo_release(void *p);
+/* Make a closure and everything it owns immortal, for a value every thread
+ * uses until the process ends (an HTTP server's pipeline): from then on no
+ * holder counts references to it.  The caller keeps its reference. */
+void march_immortalize_closure(void *clo);
 void march_clo_register_drops(void **pairs, int64_t n);
 /* Decrement RC with march_decrc_local's atomicity policy and return 1 if the
    object was freed, 0 otherwise (0 also for a non-heap pointer). */
@@ -796,8 +800,10 @@ void *native_f32_arr_alloc_raw(int64_t len);
  * belong to the program image rather than to any March binding: compiled-in
  * string literals (march_string_lit_static) and the shared Some(()) that
  * march_send returns.  Every decrement entry point (march_decrc,
- * march_decrc_local and their *_freed siblings) returns early on such a cell,
- * so it is never decremented at all.  Chosen so
+ * march_decrc_local and their *_freed siblings) and every retain
+ * (march_incrc, march_incrc_local) returns early on such a cell, so its count
+ * is never written at all and threads sharing it do not contend.
+ * march_immortalize_closure makes an existing value immortal.  Chosen so
  * that (a) the free-on-zero paths in march_decrc/march_decrc_local can never
  * be reached, (b) the `rc == 1` uniqueness test the FBIP reuse path emits
  * (llvm_emit.ml) is always false, so an immortal cell is never reused in
@@ -1326,19 +1332,22 @@ int64_t march_is_cap_valid(void *cap);
 /* returns an Atom (odd hash) as a ptr-typed value */
 void *march_send_checked(void *cap, void *msg);
 
-/* Value pretty-printing.  Two conventions, differing ONLY in how a string
- * NESTED inside a rendered constructor is printed (a top-level String is
- * returned verbatim by both):
- *   show (repr == 0)  the interpreter's `to_string`/Show: a nested string is
- *                     bare inside List/Option/Result (their Show impls call
- *                     show on the element), quoted inside any other
- *                     constructor or record (no Show impl -> repr fallback).
+/* Value pretty-printing.  A String NESTED inside a rendered value (a List,
+ * an Option, a Result, a tuple, a record, any constructor) is always quoted
+ * and escaped; a top-level String is returned verbatim.  [repr] is kept for
+ * the callers that name a convention:
+ *   show (repr == 0)  the interpreter's `to_string`/Show.
  *   repr (repr == 1)  the interpreter's value_to_string, which `~H` holes
- *                     use: every nested string is quoted.
+ *                     use.
+ * Until 2026-12-16 the show form left a String bare inside
+ * List/Option/Result; the two now differ only in name.
  * [march_value_to_string] is the show form -- it is the erased `to_string`
  * and Show$String.show. */
 void *march_value_to_string(void *v);
 void *march_value_to_string_repr(void *v);
+/* The `__show_elem` builtin: [shown] quoted and escaped when [x] is a String,
+ * [shown] itself otherwise.  Borrows both, returns an owned String. */
+void *march_show_elem(void *x, void *shown);
 void *march_value_to_string_mode(void *v, int repr);
 
 /* Constructor-name metadata for compiled `to_string` on a user ADT.

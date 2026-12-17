@@ -6248,12 +6248,12 @@ let test_show_result_ok_eval () =
   Alcotest.(check string) "show Ok(1)" "Ok(1)" (get_show_result env)
 
 let test_show_result_err_eval () =
-  (* Requires prelude Show(Result) impl so Err("x") shows Err(x) without quotes *)
+  (* Requires the prelude Show(Result) impl; a String payload is quoted. *)
   let prelude_decl = load_stdlib_file_for_test "prelude.march" in
   let env = eval_with_stdlib [prelude_decl] {|mod T do
     fn main() do show(Err("oops")) end
   end|} in
-  Alcotest.(check string) "show Err no quotes" "Err(oops)" (get_show_result env)
+  Alcotest.(check string) "show Err quotes a String" "Err(\"oops\")" (get_show_result env)
 
 let test_show_nested_list_eval () =
   let prelude_decl = load_stdlib_file_for_test "prelude.march" in

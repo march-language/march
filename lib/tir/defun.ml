@@ -303,7 +303,7 @@ let builtin_names : StringSet.t =
       "typed_array_length"; "typed_array_from_list"; "typed_array_to_list";
       "typed_array_map"; "typed_array_filter"; "typed_array_fold"; "typed_array_slice";
       (* Misc builtins *)
-      "tap"; "panic_"; "todo_"; "unreachable_";
+      "tap"; "panic_"; "todo_"; "unreachable_"; "__show_elem";
       (* Crypto / hash builtins — C-level functions callable without a module qualifier.
          These appear unqualified in stdlib code (session.march, csrf.march, etc.)
          and must be treated as top-level to avoid ECallPtr generation. *)

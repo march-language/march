@@ -1,7 +1,7 @@
 -- The observe socket's signed debug verbs, STATE and CRASHES_FULL (R4 of
 -- specs/plans/2026-09-28-observe-recon-shell-plan.md), against a live
 -- --hot-reload --signing-pubkey build.  One supervised child has crashed with
--- a message only CRASHES_FULL may show; Counter holds { n: 5, tags: [x] }.
+-- a message only CRASHES_FULL may show; Counter holds { n: 5, tags: ["x"] }.
 --
 -- The program prints its Counter's pid and "ready", then sleeps;
 -- test/observe_debug_check.ml queries the socket, asserts, and kills it.

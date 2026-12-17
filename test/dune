@@ -79,11 +79,10 @@
 ; test_hcr_manifest_diff (entry-file choice and manifest diffing; the native
 ; compile, the .so link and loading a patch into a running process stay
 ; covered on macOS by test/native, run_compiler's hcr groups and the three
-; `upgrade-from` cases kept there). NOT dropped, on purpose: run_dep_grants
-; (its membership and `forge build` cases create symlinks out of a granted root
-; and compare real paths through macOS's /tmp -> /private/tmp alias, and some
-; cases compile and run natively). The keep-list part (run_eval, stdlib_march,
-; z3_lookup, build_check) is not done yet. Add a rule here when you add a
+; `upgrade-from` cases kept there). Since 2026-12-16 the suites that mix both
+; kinds keep only the groups or cases they name, like run_codegen: run_stdlib,
+; run_eval, run_dep_grants, test_stdlib_march, test_z3_lookup and, in
+; forge/test, test_build_check (the list is in each runner). Add a rule here when you add a
 ; JS-only diff rule: one that is not gated runs on macOS for no reason.
 ; cap_strip / cap_markers shell out to the real compiler and inspect the
 ; linked binary, so main.exe AND the staged runtime tree must exist before
@@ -121,7 +120,7 @@
  (name run_dep_grants)
  (enabled_if (<> %{env:MARCH_CI_RUNTEST_SPLIT=} 1))   ; see "CI sharding" above
  (modules run_dep_grants test_dep_grants)
- (libraries march_caps march_ast march_parser march_desugar march_resolver march_errors march_tir
+ (libraries march_test_helpers march_caps march_ast march_parser march_desugar march_resolver march_errors march_tir
             alcotest unix str)
  ; the stdlib, for the conflict cases that name a stdlib module; the
  ; compiler and the fixtures, for the end-to-end `march --check` cases
@@ -152,7 +151,7 @@
 (test
  (name run_eval)
  (modules run_eval)
- (libraries march_test_eval alcotest)
+ (libraries march_test_helpers march_test_eval alcotest)
  (action (run %{test} -e)))
 
 (test
@@ -173,7 +172,7 @@
 (test
  (name run_stdlib)
  (modules run_stdlib)
- (libraries march_test_stdlib_suite alcotest)
+ (libraries march_test_helpers march_test_stdlib_suite alcotest)
  ; test_http_native and test_socket_timeout shell out to the real compiler,
  ; which compiles the STAGED runtime/ and stdlib/ trees.  Without these deps
  ; those trees can be stale relative to the working copy, so an edit to
@@ -461,7 +460,7 @@
 ; ── C scheduler stack-recycling / churn test (Task 12) ───────────────────
 ; Multi-scheduler (pinned at 4, see below), matching the timer/mbox
 ; rules above: churns 3000+100 procs through spawn->run->death and asserts
-; via march_stat_counters[MARCH_STAT_STACKS_RECYCLED] that dead stacks are
+; via march_sched_stat(MARCH_STAT_STACKS_RECYCLED) that dead stacks are
 ; recycled instead of leaked.
 ; NOW PINNED AT 4 EXPLICITLY.  This rule used to say "no -DMARCH_NUM_SCHEDULERS"
 ; and inherit a flat compile-time default of 4.  That default now tracks the
@@ -1745,7 +1744,7 @@
 (test
  (name test_stdlib_march)
  (modules test_stdlib_march)
- (libraries march_lexer march_parser march_ast march_desugar march_typecheck march_errors march_eval alcotest unix))
+ (libraries march_test_helpers march_lexer march_parser march_ast march_desugar march_typecheck march_errors march_eval alcotest unix))
 
 (test
  (name test_search)
@@ -17190,6 +17189,38 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (action (run python3 %{dep:check_hcr_metadata.py} %{exe:../bin/main.exe}
               %{dep:native/actor_init_params_schema.march})))
 
+; ── An HTTP server's pipeline is immortal: every thread uses it, none counts
+; references to it.  specs/progress/2026-12-16-http-shared-counter-contention.md
+(rule
+ (targets test_immortal_closure_runner)
+ (deps    test_immortal_closure.c
+          ../runtime/march_runtime.c ../runtime/march_handle.c ../runtime/march_runtime.h
+          ../runtime/march_scheduler.c ../runtime/march_reclaim.c ../runtime/march_reclaim.h ../runtime/march_scheduler.h
+          ../runtime/march_heap.c ../runtime/march_heap.h
+          ../runtime/march_gc.c ../runtime/march_gc.h
+          ../runtime/march_message.c ../runtime/march_message.h
+          ../runtime/march_deque.h
+          ../runtime/march_extras.c ../runtime/march_ctx_escape.c ../runtime/march_compress.c
+          ../runtime/base64.c ../runtime/sha1.c ../runtime/march_ffi.c
+          ../runtime/march_dispatch.c ../runtime/march_monitor_registry.c ../runtime/march_observe.c ../runtime/march_observe_snapshot.c
+          ../runtime/march_remote_registry.c
+          (glob_files ../runtime/*.h))
+ (action  (run %{cc}
+               -std=gnu11 -Wall -Wextra -Wno-unused-function -I../runtime
+               -o %{targets}
+               test_immortal_closure.c ../runtime/march_runtime.c ../runtime/march_handle.c
+               ../runtime/march_scheduler.c ../runtime/march_reclaim.c ../runtime/march_heap.c
+               ../runtime/march_gc.c ../runtime/march_message.c
+               ../runtime/march_extras.c ../runtime/march_ctx_escape.c ../runtime/march_compress.c
+               ../runtime/base64.c ../runtime/sha1.c ../runtime/march_ffi.c
+               ../runtime/march_dispatch.c ../runtime/march_monitor_registry.c ../runtime/march_observe.c ../runtime/march_observe_snapshot.c
+               ../runtime/march_remote_registry.c
+               -lpthread -lz -lm)))
+(rule
+ (alias   runtest)
+ (deps    (file test_immortal_closure_runner))
+ (action  (run ./test_immortal_closure_runner)))
+
 (rule
  (targets test_hcr_closure_epoch_runner)
  (deps    test_hcr_closure_epoch.c
@@ -17389,3 +17420,47 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/float_to_string_g12.expected float_to_string_g12.out)))
+
+; Strings inside List / Option / Result / tuple print quoted, a top-level
+; String bare (2026-12-16). One program, one .expected, three backends:
+; interpreted, compiled, and `--target js` under node.
+(rule
+ (targets interp_show_container_strings.out)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/show_container_strings.march))
+ (action (with-stdout-to interp_show_container_strings.out
+          (run %{exe:../bin/main.exe} native/show_container_strings.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/show_container_strings.expected interp_show_container_strings.out)))
+
+(rule
+ (targets native_show_container_strings native_show_container_strings.out)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/show_container_strings.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_show_container_strings native/show_container_strings.march)
+   (with-stdout-to native_show_container_strings.out (system "./native_show_container_strings")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/show_container_strings.expected native_show_container_strings.out)))
+
+(rule
+ (targets js_show_container_strings.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/show_container_strings.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_show_container_strings.mjs native/show_container_strings.march)))
+
+(rule
+ (targets js_show_container_strings.out)
+ (deps js_show_container_strings.mjs march_runtime.mjs)
+ (action (with-stdout-to js_show_container_strings.out (run node js_show_container_strings.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/show_container_strings.expected js_show_container_strings.out)))

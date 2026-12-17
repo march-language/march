@@ -785,6 +785,12 @@ let builtin_bindings : (string * scheme) list =
        See __try_call_val in runtime/march_runtime.c. *)
     ("__try_call_val", poly1 (fun a ->
         TArrow (TArrow (t_bool, a), t_result a t_string)));
+    (* An element of a List / Option / Result / tuple as its container's
+       `Show` impl prints it (stdlib/prelude.march): [shown] is `show(x)`,
+       returned quoted and escaped when [x] is a String and unchanged for
+       every other type.  A builtin because only the backends can ask whether
+       a value of a type variable is a String.  Stdlib-only. *)
+    ("__show_elem", poly1 (fun a -> TArrow (a, TArrow (t_string, t_string))));
     ("int_to_string",  Mono (TArrow (t_int,    t_string)));
     ("float_to_string",Mono (TArrow (t_float,  t_string)));
     ("bool_to_string", Mono (TArrow (t_bool,   t_string)));
@@ -2393,10 +2399,17 @@ let base_type_short_names : (string, unit) Hashtbl.t =
 
 let is_base_type_short_name (s : string) : bool = Hashtbl.mem base_type_short_names s
 
+(** [Ast.unshadowable_builtins] with each alias's scheme: the builtin's own. *)
+let unshadowable_builtin_bindings : (string * scheme) list =
+  List.filter_map (fun (alias, bare) ->
+      Option.map (fun sc -> (alias, sc)) (List.assoc_opt bare builtin_bindings))
+    March_ast.Ast.unshadowable_builtins
+
 let base_env errors type_map =
   let env = make_env errors type_map in
   let env = bind_vars builtin_bindings env in
   let env = bind_vars builtin_interface_bindings env in
+  let env = bind_vars unshadowable_builtin_bindings env in
   { env with
     (* The builtins just bound ARE the gated bindings: only a later rebinding
        shadows one. *)

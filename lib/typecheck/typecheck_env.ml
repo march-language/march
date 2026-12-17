@@ -736,6 +736,13 @@ type env = {
       ceiling: a stdlib wrapper's body caps roll up to the user module that
       calls it, exactly as [March_tir.Cap_attrib]'s [~transparent] does on the
       `--compile` side. Keyed like [cap_closures]. *)
+  net_dest_params : (string, int) Hashtbl.t;
+  (** Every function marked `@[net_dest(p)]`, keyed like [cap_closures]
+      (`HttpClient.get`), mapped to the index of parameter [p]: the argument
+      that carries the destination URL.  Filled where a [DFn]'s capabilities
+      are recorded; read by [Scoped_literal_check] and [Capture], so a newly
+      annotated entry point is covered without a hand-kept list.  Shared by
+      every copy of the env, like [stdlib_fns]. *)
   deprecated_fns : (Typecheck_types.scheme * Ast.span * string) list ref;
   (** Every function carrying [@[deprecated("message")]] that a module exports:
       the scheme the export step bound, the span of the declaring module, and
@@ -959,6 +966,7 @@ let make_env errors type_map = {
   own_cap_closures = Hashtbl.create 64;
   body_cap_closures = Hashtbl.create 64;
   stdlib_fns = Hashtbl.create 64;
+  net_dest_params = Hashtbl.create 16;
   deprecated_fns = ref [];
   stdlib_internal_actors = Hashtbl.create 8;
   stdlib_internal_fns = Hashtbl.create 8;
@@ -2379,6 +2387,8 @@ let stdlib_only_hand_written : (string * string) list =
        "use `Actor.pid_from_int(n)` (a checked operation under `Actor.Introspect`)");
       ("actor_pid_indices", "use `Actor.list(cap)` (see `Actor.introspect`)");
       ("observe_query", "use the `Recon` module (see `Actor.introspect`)");
+      ("__show_elem",
+       "it is how the Prelude's List / Option / Result / tuple `Show` impls quote a String element; use `to_string`");
       ("observe_count_send", "remote sends are counted by `Node.send` itself");
       ("actor_inspect", "use `Actor.inspect_state(d, pid, timeout_ms)` (see `Actor.debug`)");
       ("actor_whereis", "use `Actor.whereis(cap, name)` (see `Actor.introspect`)");

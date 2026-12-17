@@ -1,0 +1,96 @@
+-- `to_string` / `println` / interpolation quote a String inside a List, an
+-- Option, a Result or a tuple, and leave a top-level String bare
+-- (specs/progress/2026-12-16-to-string-container-strings.md).
+--
+-- One program, three backends: test/dune runs it interpreted, compiled and
+-- under `--target js`, and diffs all three against the same .expected.
+mod ShowContainerStrings do
+  needs IO.Console
+
+  type W = W(String)
+  type Box(a) = Box(a)
+  type R = { s : String, n : Int }
+  type Tree(a) = Leaf | Node(Tree(a), a, Tree(a))
+
+  type C = C(Int)
+  impl Show(C) do
+    fn show(_c) do "<c>" end
+  end
+
+  fn gen(x : a) : String do to_string(x) end
+  fn wrap(x : a) : List(a) do [x] end
+  fn pair(x : a, y : b) : (a, b) do (x, y) end
+
+  fn main() needs IO.Console do
+    -- A top-level String stays bare.
+    println(to_string("a"))
+    println("a")
+    println(show("a"))
+    println(gen("a"))
+    let top = "a"
+    println("${top}")
+
+    -- List / Option / Result / tuple quote a String element.
+    println(to_string(["a", "b"]))
+    println(to_string(Some("a")))
+    let ok : Result(String, Int) = Ok("a")
+    println(to_string(ok))
+    let err : Result(Int, String) = Err("bad")
+    println(to_string(err))
+    println(to_string(("a", 1)))
+    println(to_string(("a", "b", 3)))
+    println(to_string(("a", "b", "c", "d")))
+    println(to_string(("a", 2, "c", 4, "e")))
+    println(["a"])
+    println(Some("a"))
+    println(show(["a"]))
+    let ixs = ["a"]
+    let iopt = Some("b")
+    let itup = ("t", 1)
+    let istr = "c"
+    println("x: ${ixs} ${iopt} ${itup} ${istr}")
+
+    -- Nested containers.
+    println([Some("a")])
+    println(Some(["a"]))
+    println([("a", ["b"])])
+    println(Ok(("a", Some("b"))))
+    println([[["deep"]]])
+    println((1, ("a", ("b", 2))))
+
+    -- Through a type variable.
+    println(gen(["a"]))
+    println(gen(Some("a")))
+    println(gen(("a", 1)))
+    println(wrap("a"))
+    println(pair("a", ["b"]))
+
+    -- Escaping is the one records and constructors already use.
+    println(["", "q\"q", "b\\s", "n\nl", "t\tb", "r\rr", "é ünï"])
+    println(W("q\"q\n"))
+    println({ s: "q\"q\n", n: 1 })
+
+    -- Not Strings: unchanged.
+    println([1, 2])
+    println([:ok])
+    println(("a", :ok, 1.5, true, ()))
+    println([C(1)])
+    println(Some(C(1)))
+    let none : Option(String) = None
+    println(none)
+    let empty : List(String) = []
+    println(empty)
+
+    -- Records and constructors quoted before, and still do.
+    println(W("a"))
+    println(Box("a"))
+    println([W("a")])
+    println({ s: "a", n: 1 })
+    println(Node(Leaf, "a", Leaf))
+    println([Node(Leaf, "a", Leaf)])
+
+    -- Values built at run time.
+    println(List.map(["a", "b"], fn s -> s ++ "!"))
+    println(String.split("a,b", ","))
+  end
+end

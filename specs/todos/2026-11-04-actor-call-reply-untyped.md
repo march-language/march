@@ -49,3 +49,9 @@ actor contracts compose: a caller can prove things from what the callee promises
 `2026-11-06-actor-inductive-invariants` can oblige reply refinements alongside state
 invariants. Raised from a diagnostics item to a verification enabler; still `[P3]` until the
 typed-reply design exists.
+
+## Design
+
+`specs/2026-12-15-typed-actor-call-design.md` proposes the typed reply channel
+(`Reply(a)`, `Request(m, a)`). The reply-covariance law and reply refinements above stay
+open after it.

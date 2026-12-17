@@ -782,8 +782,58 @@ void march_clo_frame_enter(void *clo) {
  */
 
 
+/* ── Marking a long-lived value immortal ─────────────────────────────────
+ * A value every thread reads for the life of the program (an HTTP server's
+ * plug pipeline, with the route table it captures) is retained and released on
+ * every request.  Each of those is an atomic write to one shared cache line,
+ * so the threads take turns and the server stops scaling.  An immortal cell
+ * (rc >= MARCH_RC_IMMORTAL) is neither retained nor released: its line is only
+ * ever read, and every core keeps its own copy.
+ *
+ * Marking one cell is easy; finding the cells it owns is not, because a slot
+ * may hold a raw integer that looks like a pointer (docs/value-representation.md).
+ * The value's own release function already knows: it visits exactly the
+ * children the value owns, with the types the compiler gave them.  So
+ * march_immortalize RUNS that release, with this thread's releases switched to
+ * marking: each one makes its cell immortal and answers "that was the last
+ * reference", so the release goes on to the children.  Nothing is freed.  A
+ * cell already immortal answers "not freed", so a shared subtree is walked
+ * once.  Where a release is shallow (a closure with no registered drop), the
+ * children just stay counted: the immortal parent keeps its reference to them
+ * for ever.
+ *
+ * The compiled releases are inline and bypass these functions
+ * (lib/tir/llvm_rc_inline.ml) unless march_gc_trace_state says otherwise, so
+ * the pass holds it at GC_TRACE_MARKING; any other thread that looks meanwhile
+ * takes the out-of-line path and behaves as usual. */
+#define GC_TRACE_MARKING (-2)
+static _Thread_local int tl_rc_marking;
+
+static inline int rc_marking(void) {
+    return __builtin_expect(gc_trace_state != -1, 0) && tl_rc_marking;
+}
+
+/* One release under the pass: 1 = marked, go on to the children. */
+__attribute__((noinline, cold))
+static int rc_mark(void *p) {
+    if (march_rc_peek(p) >= MARCH_RC_IMMORTAL) return 0;
+    switch (((march_hdr *)p)->tag) {
+    case MARCH_RESOURCE_TAG: case MARCH_HANDLE_TAG: case MARCH_TASK_TAG:
+    case MARCH_TIMER_TOKEN_TAG: case MARCH_CANCEL_TOKEN_TAG:
+        return 0;   /* something must still happen at its last release */
+    default: break;
+    }
+    /* Added, not stored, and twice the threshold: another holder's release
+     * that has already passed its immortal check may still subtract one. */
+    atomic_fetch_add_explicit((_Atomic int64_t *)&((march_hdr *)p)->rc,
+                              2 * MARCH_RC_IMMORTAL, memory_order_relaxed);
+    return 1;
+}
+
 void march_incrc(void *p) {
     if (!IS_HEAP_PTR(p)) return;
+    /* Immortal: not counted, so its holders never contend (see march_decrc). */
+    if (march_rc_peek(p) >= MARCH_RC_IMMORTAL) return;
     /* Relaxed: caller already holds a reference so the object is alive. */
     int64_t prev = atomic_fetch_add_explicit(
         (_Atomic int64_t *)&((march_hdr *)p)->rc, 1, memory_order_relaxed);
@@ -799,6 +849,7 @@ void march_decrc(void *p) {
      * one cache line and walk the count toward zero.  One relaxed load of a line
      * the decrement touches anyway. */
     if (march_rc_peek(p) >= MARCH_RC_IMMORTAL) return;
+    if (rc_marking()) { rc_mark(p); return; }
     /* acq_rel: release our writes before decrement; acquire before free so
      * we see all other threads' writes to the object. */
     int32_t tag  = ((march_hdr *)p)->tag;
@@ -927,6 +978,7 @@ void march_clo_release(void *p) {
     if (march_rc_peek(p) >= MARCH_RC_IMMORTAL) return;
     march_clo_drop_fn drop = clo_drop_lookup(*(void **)((char *)p + 16));
     if (!drop) { march_decrc(p); return; }
+    if (rc_marking()) { if (rc_mark(p)) drop(p); return; }
     int32_t tag  = ((march_hdr *)p)->tag;
     int64_t prev = atomic_fetch_sub_explicit(
         (_Atomic int64_t *)&((march_hdr *)p)->rc, 1, memory_order_acq_rel);
@@ -944,10 +996,37 @@ void march_clo_release(void *p) {
     }
 }
 
+static pthread_mutex_t rc_mark_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void *rc_mark_main(void *clo) {
+    tl_rc_marking = 1;
+    march_clo_release(clo);
+    return NULL;
+}
+
+/* Make closure [clo] and everything it owns immortal (see rc_mark).  The
+ * caller holds a reference and keeps it.  Runs on a thread of its own: a
+ * release function has preemption points, and a green thread that switched
+ * there would leave the marking flag set for whatever ran next. */
+void march_immortalize_closure(void *clo) {
+    if (!IS_HEAP_PTR(clo)) return;
+    (void)gc_trace_on();   /* resolve the state before replacing it */
+    pthread_mutex_lock(&rc_mark_mu);
+    int saved = __atomic_load_n(&gc_trace_state, __ATOMIC_RELAXED);
+    if (saved == -1)
+        __atomic_store_n(&gc_trace_state, GC_TRACE_MARKING, __ATOMIC_RELAXED);
+    pthread_t t;
+    if (pthread_create(&t, NULL, rc_mark_main, clo) == 0) pthread_join(t, NULL);
+    /* else: the value stays counted, which is only slower */
+    __atomic_store_n(&gc_trace_state, saved, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&rc_mark_mu);
+}
+
 int64_t march_decrc_freed(void *p) {
     if (!IS_HEAP_PTR(p)) return 1;
     /* Immortal: not freed, so the caller must not release its children. */
     if (march_rc_peek(p) >= MARCH_RC_IMMORTAL) return 0;
+    if (rc_marking()) return rc_mark(p);
     int32_t tag  = ((march_hdr *)p)->tag;
     int64_t prev = atomic_fetch_sub_explicit(
         (_Atomic int64_t *)&((march_hdr *)p)->rc, 1, memory_order_acq_rel);
@@ -980,6 +1059,7 @@ void march_free(void *p) {
      * free() of static-lifetime memory that every later evaluation of that
      * literal site still hands out. */
     if (IS_HEAP_PTR(p) && march_rc_peek(p) >= MARCH_RC_IMMORTAL) return;
+    if (rc_marking()) { if (IS_HEAP_PTR(p)) rc_mark(p); return; }
 #ifdef MARCH_RC_CHECKS
     /* Sanitizer builds only (bin/main.ml passes -DMARCH_RC_CHECKS with
      * -fsanitize): an EFree reaches here for a binding Perceus proved unique,
@@ -1134,6 +1214,7 @@ void march_alloc_thread_warm(void) {
 
 void march_incrc_local(void *p) {
     if (!IS_HEAP_PTR(p)) return;
+    if (march_rc_peek(p) >= MARCH_RC_IMMORTAL) return;  /* see march_incrc */
     /* When called from a scheduler worker thread, multiple tasks may share the
      * same heap object (e.g. an Array backing parallel chunks).  Use atomic
      * increment to avoid a data race on the RC field.  Same for non-scheduler
@@ -1150,6 +1231,7 @@ void march_incrc_local(void *p) {
 void march_decrc_local(void *p) {
     if (!IS_HEAP_PTR(p)) return;
     if (march_rc_peek(p) >= MARCH_RC_IMMORTAL) return;  /* see march_decrc */
+    if (rc_marking()) { rc_mark(p); return; }
     /* Matching atomic path for the scheduler context (see march_incrc_local). */
     if (march_sched_in_scheduler() || march_tls_concurrent_rc) {
         march_decrc(p);
@@ -1196,6 +1278,7 @@ void march_decrc_local(void *p) {
 int64_t march_decrc_local_freed(void *p) {
     if (!IS_HEAP_PTR(p)) return 0;
     if (march_rc_peek(p) >= MARCH_RC_IMMORTAL) return 0;  /* see march_decrc */
+    if (rc_marking()) return rc_mark(p);
     if (march_sched_in_scheduler() || march_tls_concurrent_rc)
         return march_decrc_freed(p);
     march_hdr *h = (march_hdr *)p;
@@ -1287,6 +1370,7 @@ void march_rc_last_local(void *p, int64_t prev) {
 int64_t march_decrc_last(void *p) {
     if (!IS_HEAP_PTR(p)) return 0;
     if (march_rc_peek(p) >= MARCH_RC_IMMORTAL) return 0;
+    if (rc_marking()) return rc_mark(p);
     int32_t tag  = ((march_hdr *)p)->tag;
     int64_t prev = atomic_fetch_sub_explicit(
         (_Atomic int64_t *)&((march_hdr *)p)->rc, 1, memory_order_acq_rel);
@@ -1306,6 +1390,7 @@ int64_t march_decrc_last(void *p) {
  * last-reference release (destructor / string stats for a reserved cell kind,
  * the live gauge, the free), with no decrement and no trace event. */
 void march_free_last(void *p) {
+    if (rc_marking()) return;   /* march_decrc_last marked it: keep the cell */
 #ifdef MARCH_RC_CHECKS
     /* Sanitizer builds: the count must be exactly zero here.  Anything else
      * means the cell was resurrected or this is not the march_decrc_last
@@ -6013,8 +6098,7 @@ static march_actor_meta *find_meta(void *actor) {
 
 static void meta_free(void *p) {
     march_actor_meta *m = (march_actor_meta *)p;
-    atomic_fetch_add_explicit(&march_stat_counters[MARCH_STAT_METAS_FREED], 1,
-                              memory_order_relaxed);
+    march_stat_bump(MARCH_STAT_METAS_FREED);
     for (int i = 0; i < m->reg_name_count; i++) free(m->reg_names[i]);
     free(m->reg_names);
     for (int i = 0; i < m->sup_num_children; i++) {
@@ -6042,8 +6126,7 @@ static void meta_put(march_actor_meta *m) {
     if (!m) return;
     int64_t prev = atomic_fetch_sub_explicit(&m->refs, 1, memory_order_acq_rel);
     if (prev == 1) {
-        atomic_fetch_add_explicit(&march_stat_counters[MARCH_STAT_METAS_RETIRED],
-                                  1, memory_order_relaxed);
+        march_stat_bump(MARCH_STAT_METAS_RETIRED);
         march_reclaim_retire(m, meta_free);
     }
     else if (prev <= 0) {
@@ -6794,16 +6877,22 @@ typedef struct hcr_log_rec {
 
 static hcr_log_rec    *g_hcr_log_head = NULL, *g_hcr_log_tail = NULL;
 static pthread_mutex_t g_hcr_log_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int     g_hcr_routing_pins = 0;   /* records with routing_pin set */
 
 /* A migration is executable code too: until all older work is gone it
  * can still be invoked, including by an old spawn site. Retain its nested
  * dependencies, not just the migration's own mapped image/ring version.
  * Walk oldest first so retired migration-role pins do not keep later ones. */
 void march_hcr_prune_migration_pins(void) {
+    /* Every proc's reap comes here, and usually there is nothing to prune.
+     * seq_cst: the caller's unpin, then this load; hcr_log_append counts the
+     * pin, then a later check reads the pins.  One of the two sees the other. */
+    if (atomic_load_explicit(&g_hcr_routing_pins, memory_order_seq_cst) == 0) return;
     pthread_mutex_lock(&g_hcr_log_mu);
     for (hcr_log_rec *r = g_hcr_log_head; r; r = r->next) {
         if (r->routing_pin && !march_epoch_pinned_in(1, r->epoch)) {
             r->routing_pin = 0;
+            atomic_fetch_sub_explicit(&g_hcr_routing_pins, 1, memory_order_seq_cst);
             march_epoch_unpin(r->epoch);
         }
     }
@@ -6827,6 +6916,8 @@ static void hcr_log_append(uint32_t epoch, const march_hcr_unit *u, int n) {
     }
     r->epoch = epoch; r->n = n; r->e = e;
     if (r->routing_pin && march_epoch_pin(epoch) != 0) abort();
+    if (r->routing_pin)
+        atomic_fetch_add_explicit(&g_hcr_routing_pins, 1, memory_order_seq_cst);
     pthread_mutex_lock(&g_hcr_log_mu);
     if (g_hcr_log_tail) g_hcr_log_tail->next = r; else g_hcr_log_head = r;
     g_hcr_log_tail = r;

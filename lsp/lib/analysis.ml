@@ -2656,7 +2656,13 @@ let analyse ~filename ~src : t =
       let saved = !lint in
       lint := if library_file then Some (fun f -> f = filename) else None;
       Fun.protect ~finally:(fun () -> lint := saved)
-        (fun () -> Tc.check_module_with_env_full scratch desugared)
+        (* The whole-module check on the seeded env, as `march --check` runs
+           it ([check_module_core]), so the module-end capability checks
+           (the entry's `needs`, `main`'s grant, a function's `needs` bound)
+           reach the editor at edit time.  [scratch] has its own copy of
+           every mutable table ([Typecheck_cache.derive]): these checks read
+           tables keyed by function name. *)
+        (fun () -> Tc.check_module_full ~seed_env:scratch desugared)
     in
     (* Merge desugar diagnostics into the typecheck context so they surface
        through the same diag_to_lsp path (user-file filter, span ordering). *)
