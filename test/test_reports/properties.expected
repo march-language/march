@@ -45,12 +45,49 @@ This property does not hold. [property_failed]
 
     Seed 42, set by the property's config.
 
+FAIL: "properties a String input is quoted"
+-- TEST FAILURE ----------- test_reports/properties.march
+
+This property does not hold. [property_failed]
+
+24 |       Check.all_with(Gen.lowercase_string(), fn s ->
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    It failed on run 6 of 100.
+
+    Smallest failing input (shrunk in 4 steps from `"htpp"`):
+
+        s = "aaa"
+
+    The property returned `false`.
+
+    Seed 42, set by the property's config.
+
+FAIL: "properties Strings inside a list and a tuple are quoted"
+-- TEST FAILURE ----------- test_reports/properties.march
+
+This property does not hold. [property_failed]
+
+30 |       Check.all_with(Gen.tuple2(Gen.list(Gen.lowercase_string()), Gen.lowercase_string()), fn pair ->
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    It failed on run 5 of 100.
+
+    Smallest failing input (shrunk in 6 steps from `(["", "chwr"], "rs")`):
+
+        xs = ["aaaa"]
+        sep = ""
+
+    The property returned `false`.
+
+    Seed 42, set by the property's config.
+
 FAIL: "properties a property that panics, seed from the environment"
 -- TEST FAILURE ----------- test_reports/properties.march
 
 This property does not hold. [property_failed]
 
-24 |       Check.all(Gen.int(-10, 10), fn n ->
+38 |       Check.all(Gen.int(-10, 10), fn n ->
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     It failed on run 8 of 100.

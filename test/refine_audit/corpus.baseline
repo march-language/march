@@ -124,6 +124,8 @@ native_caught_panic_message_leak_probe: coverage audit (user + stdlib): 415 enfo
 native_caught_panic_message_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_cert_downgrade_after_restart: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_cert_downgrade_after_restart: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_channel_socket_frames: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_channel_socket_frames: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_close_returns_ok_atom: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_close_returns_ok_atom: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_closure_bool_field: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -750,6 +752,8 @@ native_shell_node: coverage audit (user + stdlib): 415 enforced, 0 inert (warned
 native_shell_node: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_shell_node_skew: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_shell_node_skew: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_show_container_strings: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_show_container_strings: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_show_list_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_show_list_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_signal_term_suppress: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

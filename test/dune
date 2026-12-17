@@ -17439,3 +17439,47 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/float_to_string_g12.expected float_to_string_g12.out)))
+
+; Strings inside List / Option / Result / tuple print quoted, a top-level
+; String bare (2026-12-16). One program, one .expected, three backends:
+; interpreted, compiled, and `--target js` under node.
+(rule
+ (targets interp_show_container_strings.out)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/show_container_strings.march))
+ (action (with-stdout-to interp_show_container_strings.out
+          (run %{exe:../bin/main.exe} native/show_container_strings.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/show_container_strings.expected interp_show_container_strings.out)))
+
+(rule
+ (targets native_show_container_strings native_show_container_strings.out)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/show_container_strings.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_show_container_strings native/show_container_strings.march)
+   (with-stdout-to native_show_container_strings.out (system "./native_show_container_strings")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/show_container_strings.expected native_show_container_strings.out)))
+
+(rule
+ (targets js_show_container_strings.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file native/show_container_strings.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_show_container_strings.mjs native/show_container_strings.march)))
+
+(rule
+ (targets js_show_container_strings.out)
+ (deps js_show_container_strings.mjs march_runtime.mjs)
+ (action (with-stdout-to js_show_container_strings.out (run node js_show_container_strings.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff native/show_container_strings.expected js_show_container_strings.out)))

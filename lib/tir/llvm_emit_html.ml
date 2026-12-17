@@ -33,7 +33,8 @@ let atom_tir_ty = Llvm_data.atom_tir_ty
     is what the interpreter's `~H` produces: [march_value_to_string_typed] is
     repr, and the untyped route calls [march_value_to_string_repr] rather
     than [march_value_to_string], which is `to_string`'s SHOW convention
-    (a nested string bare inside a List/Option/Result).  WASM has no ctor
+    (the same text for every value except a top-level String, which Show
+    leaves bare).  WASM has no ctor
     table and no repr entry ([shape_meta] is off, as in [id_for]), so it keeps
     the plain renderer. *)
 let stringify_for_escape ctx (a : Tir.atom) (v : string) : string =

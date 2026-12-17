@@ -2403,6 +2403,8 @@ let stdlib_only_hand_written : (string * string) list =
        "use `Actor.pid_from_int(n)` (a checked operation under `Actor.Introspect`)");
       ("actor_pid_indices", "use `Actor.list(cap)` (see `Actor.introspect`)");
       ("observe_query", "use the `Recon` module (see `Actor.introspect`)");
+      ("__show_elem",
+       "it is how the Prelude's List / Option / Result / tuple `Show` impls quote a String element; use `to_string`");
       ("observe_count_send", "remote sends are counted by `Node.send` itself");
       ("actor_inspect", "use `Actor.inspect_state(d, pid, timeout_ms)` (see `Actor.debug`)");
       ("actor_whereis", "use `Actor.whereis(cap, name)` (see `Actor.introspect`)");

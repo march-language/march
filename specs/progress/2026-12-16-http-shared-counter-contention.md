@@ -56,25 +56,46 @@ A retire list is stamped in batches ("sealed") under its slot's mutex. Each
 unlink still happens-before the `g_epoch` increment whose old value stamps it,
 which is what the argument at the top of `march_reclaim.c` needs.
 
+## One loop per usable CPU
+
+The event-loop server started one loop per CPU of the machine
+(`_SC_NPROCESSORS_ONLN`), so a container held to 4 of 14 CPUs ran 14 loops on
+4. That was already slow at the tail, and removing the contention made it
+worse. It now uses `march_sched_usable_cpus()`, as the scheduler does, which
+respects CPU pinning and cgroup quotas. `MARCH_HTTP_EVLOOP_THREADS` still
+overrides it.
+
 ## Measured
 
-A routed `GET` with a tiny response, 256 keep-alive connections, server CPU
-per request, Linux/arm64 containers on an Apple laptop:
+A routed `GET` with a tiny response, 256 keep-alive connections, Linux/arm64
+containers on a 14-CPU Apple laptop that was busy with other work. Builds
+alternate within a run; treat absolute numbers as approximate.
 
-| Event loops | Before | After |
+Server CPU per request, one loop per core, median of 5 rounds (range):
+
+| Cores | Before | After |
 |---|---|---|
-| 8 on 8 cores | 14.98, 15.01 us | 7.32, 7.53 us |
-| default count on 8 cores | 13.32, 13.50 us | 7.44, 7.87 us |
-| 1 on 1 core | 5.63, 5.82 us | 5.34, 6.34 us |
-| default count on 1 core | 6.36, 6.59 us | 6.45, 7.14 us |
+| 4 | 12.00 us (11.64-12.26) | 7.62 us (7.35-7.78) |
+| 8 | 14.96 us (14.56-15.77) | 7.33 us (7.26-7.67) |
 
-These are two runs of each, alternating, with other work on the machine. The
-8-core gain is far outside the spread; the 1-core rows show no measurable
-change. Throughput at 8 cores went from 456k to 983k requests/s with one loop
-per core, but the client was then using about 5.6 of its 6 cores, so that is
-not a clean ceiling. p99 at 8 cores rose (1.09-1.63 ms to 1.60-1.85 ms with one
-loop per core, 1.42-1.68 ms to about 3.2 ms by default). A saturated client
-would do that, but it has not been checked at a lower load.
+One core showed no measurable change (5.63 and 5.82 us before, 5.34 and 6.34
+after).
+
+p99 at full load, default thread count, median of 6 rounds:
+
+| Cores | Before | Contention fix only | With one loop per usable CPU |
+|---|---|---|---|
+| 4 | 4.69 ms | 13.10 ms | 1.85 ms |
+| 8 | 4.91 ms | 5.92 ms | 6.19 ms |
+
+At 8 cores the rounds overlap too much to separate the builds. With the thread
+count set to the core count by hand, p99 at 4 cores went from 1.15 to 0.71 ms.
+
+`wrk` times requests with `gettimeofday`. When the container VM's clock stepped
+back a few milliseconds it counted almost every request in flight as a timeout
+(a 5 ms step injected into it does the same against Axum). Run it with a
+monotonic `gettimeofday` preloaded before believing a timeout: 250 s of load
+that way had none.
 
 The retain's extra test on ordinary single-threaded code: `tree_transform`
 +0.4% (best of 15). `binary_trees` and `list_ops` run for 20-40 ms, too short
@@ -90,6 +111,8 @@ to separate from noise (+3.7% and -16.5%).
   credit, across an epoch advance and a close. It also closed a socket that a
   writer on another thread could still be using; ThreadSanitizer reported that
   once the global locks stopped hiding it.
+- `test/test_http_native.ml`: a server pinned to one CPU starts one loop
+  (Linux; it started one per machine CPU before).
 - `test/test_codegen.ml`, `rc_inline`: the inline retain tests for an immortal
   cell before it writes.
 

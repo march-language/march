@@ -1065,6 +1065,21 @@ and emit_val_impl ctx expr =
          backend byte-for-byte unchanged instead of calling an undefined symbol. *)
       | "march_value_to_string", [a] ->
         emit_atom ctx a
+      (* `__show_elem(x, shown)` (the prelude's container Show impls): a
+         String element is quoted and escaped, anything else is [shown]
+         (`show(x)`) unchanged.  Decided by [x]'s static type; a type
+         variable is classified at run time, where a JS string is a String
+         (a nullary atom is one too, and cannot be told apart there). *)
+      | "__show_elem", [x; shown] ->
+        (match atom_ty x with
+         | Tir.TString | Tir.TCon ("String", []) ->
+           use_runtime ctx "march_show_str";
+           emit ctx "march_show_str("; emit_atom ctx shown; emit ctx ")"
+         | Tir.TVar _ | Tir.TPtr _ ->
+           use_runtime ctx "march_show_str";
+           emit ctx "(typeof ("; emit_atom ctx x; emit ctx ") === \"string\" ? march_show_str(";
+           emit_atom ctx shown; emit ctx ") : "; emit_atom ctx shown; emit ctx ")"
+         | _ -> emit_atom ctx shown)
       (* `to_string` on a value with no `Show` impl (see [show_expr]).  A
          top-level String is the identity, as natively. *)
       | "to_string", [a] ->

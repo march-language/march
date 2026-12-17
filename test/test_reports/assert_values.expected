@@ -105,11 +105,11 @@ The two sides of this `==` are not equal. [assert_failed]
                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
     left
-        (1, a, true)
-               ^^^^
+        (1, "a", true)
+                 ^^^^
     right
-        (1, a, false)
-               ^^^^^
+        (1, "a", false)
+                 ^^^^^
 
 FAIL: "assert == options in a list"
 -- TEST FAILURE -------- test_reports/assert_values.march
