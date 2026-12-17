@@ -28,12 +28,11 @@ Found by the 2026-10-18 doc sweep; re-verified 2026-11-11 on a7110f95f.
 ## Re-checked 2026-12-16: worse than filed
 
 Run against a real compiled server. The casts to pid 0 do not "never reach the client": they kill
-the server process. That is filed on its own as
-2026-12-16-channel-socket-client-frame-kills-compiled-server.md and should be fixed first. Also
-found: the heartbeat arm matches `"phx_heartbeat"`, but Phoenix sends `"heartbeat"` on topic
-`"phoenix"`; the V2 array serializer (phoenix.js's default) is missing; a join failure sends
-`phx_error` where the protocol wants `phx_reply` with status `error`. `connect_fn` never called and
-`ws_loop` passing 0 are now confirmed by running.
+the server process. That was filed on its own and is fixed:
+specs/progress/2026-12-16-channel-socket-client-frame-kills-compiled-server.md. `route_msg` is
+now pure, the heartbeat event name is right, and every `phx_join` gets an error reply until this
+todo lands. Still missing: the V2 array serializer (phoenix.js's default). `connect_fn` never
+being called is confirmed by running.
 
 The repro above no longer compiles: `main` must be `fn main() needs IO.Console do`. With that it
 prints `Some(999)` interpreted and compiled.

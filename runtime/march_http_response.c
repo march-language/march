@@ -231,6 +231,10 @@ void march_response_add_date_header(march_response_t *resp) {
     if (hdr && len > 0) push_iov(resp, hdr, len);
 }
 
+void march_response_end_headers(march_response_t *resp) {
+    push_iov(resp, CRLF, 2);
+}
+
 void march_response_set_body(march_response_t *resp,
                               const char *data, size_t len) {
     /* Format Content-Length into scratch. */
@@ -240,8 +244,7 @@ void march_response_set_body(march_response_t *resp,
         if (n > 0) push_iov(resp, cl_buf, (size_t)n);
     }
 
-    /* Blank line terminating headers. */
-    push_iov(resp, CRLF, 2);
+    march_response_end_headers(resp);
 
     /* Body (skip if empty). */
     if (len > 0 && data) push_iov(resp, data, len);

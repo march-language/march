@@ -415,7 +415,7 @@ let task8_raw_builtins = [
 let test_shipped_table () =
   let gated = List.map fst !TB.stdlib_only in
   Alcotest.(check (list string)) "the four forging builtins, the epoch holds and the drain flag are gated"
-    ([ "pid_of_int"; "actor_pid_indices"; "observe_query"; "observe_count_send"; "actor_inspect"; "actor_whereis"; "actor_registered";
+    ([ "pid_of_int"; "actor_pid_indices"; "observe_query"; "__show_elem"; "observe_count_send"; "actor_inspect"; "actor_whereis"; "actor_registered";
       "epoch_hold"; "epoch_release"; "epoch_draining"; "epoch_drain"; "epoch_hold_next_spawn"; "epoch_holds";
       "delivery_origin_set"; "delivery_origin_clear"; "delivery_failed_watch";
       (* ocap phase 1: the capability check point (stdlib/authority.march) *)
@@ -447,7 +447,10 @@ let test_shipped_table () =
                                                      (* ocap phase 7: pid_of_int's wrapper is the checked
                                                         Actor.pid_from_int (asserted below); the mock
                                                         registry points at `mock` blocks *)
-                                                     "pid_of_int"; "mock_register"; "mock_lookup" ])
+                                                     "pid_of_int"; "mock_register"; "mock_lookup";
+                                                     (* the prelude container Show impls' element
+                                                        printer: its hint is `to_string` *)
+                                                     "__show_elem" ])
                              && not (List.mem name task10_raw_builtins)
                              && not (List.mem name task9_raw_builtins)
                              && not (List.mem name task8_raw_builtins))

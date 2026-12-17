@@ -4480,15 +4480,25 @@ static int ctor_type_is_list(march_ctor_type *t) {
     return t->kind == 'V' && strcmp(t->name, "List") == 0;
 }
 
-/* The interpreter's `to_string` goes through Show, and of the types this
- * table can describe only these carry a Show impl that SHOWS its elements
- * (stdlib/prelude.march): everything else -- a user variant, a record --
- * falls back to the repr-form value_to_string, which quotes every string
- * beneath it.  Keyed on the declared name, like [ctor_type_is_list]. */
-static int ctor_type_shows_elements(march_ctor_type *t) {
-    return t->kind == 'V'
-        && (strcmp(t->name, "List") == 0 || strcmp(t->name, "Option") == 0
-            || strcmp(t->name, "Result") == 0);
+/* The `__show_elem` builtin (the prelude's List / Option / Result / tuple
+ * Show impls): [shown] is `show(x)`.  A String element prints quoted and
+ * escaped, like a String inside a record or a constructor; anything else
+ * keeps its own `show`.  The emitter calls this only where [x]'s static type
+ * is String, but that type is also what Mono gives a dangling type variable,
+ * so [x] is classified here: a tagged immediate or a non-String cell returns
+ * [shown] unchanged.  Borrows both arguments; the result is owned. */
+void *march_show_elem(void *x, void *shown) {
+    int is_str = x && ((uintptr_t)x & 1u) == 0
+        && (march_str_is_inline(x)
+            || (IS_HEAP_PTR(x) && ((march_hdr *)x)->tag == MARCH_STRING_TAG));
+    if (!is_str) { march_incrc(shown); return shown; }
+    char scratch[24];
+    const char *d = shown ? march_str_data(shown, scratch) : NULL;
+    ctor_buf b = { NULL, 0, 0 };
+    cb_put_escaped(&b, d ? d : "", d ? march_str_len(shown) : 0);
+    void *s = march_string_lit(b.p ? b.p : "", (int64_t)b.len);
+    free(b.p);
+    return s;
 }
 
 /* Generic-renderer fallback for a cell the table could not walk.  [nohook]
@@ -4502,11 +4512,10 @@ static void ctor_put_generic(ctor_buf *b, void *v, int nohook, int repr) {
     if (nohook) ctor_dyn_suppress--;
 }
 
-/* [repr] selects the nested-string convention (march_runtime.h,
- * march_value_to_string_mode): 1 quotes every nested string (the
- * interpreter's value_to_string, which `~H` uses); 0 is `to_string`/Show,
- * which renders a string bare where its container has a Show impl and
- * switches to repr beneath any container that does not. */
+/* [repr] is the nested-string convention (march_runtime.h,
+ * march_value_to_string_mode).  Both conventions quote every nested string:
+ * [ctor_render] switches to 1 beneath any container, so 0 only survives for
+ * the top-level value. */
 /* An N (newtype) or X (niche) value: no cell, so the constructor is decided
  * by the type (N) or by whether the word is raw 0 (X), never by a header.
  * Always repr form: neither has an element-showing Show impl, so the
@@ -4563,9 +4572,10 @@ static void ctor_render(ctor_buf *b, void *v, int32_t type_id, int depth, int re
      * the static type (an erased flow, a string in a TVar slot).  The generic
      * renderer classifies those correctly; the table would misread them. */
     if (tag < 0) { ctor_put_generic(b, v, 0, repr); return; }
-    /* Show form switches to repr beneath a type with no element-showing
-       Show impl, exactly where the interpreter falls back to value_to_string. */
-    if (!ctor_type_shows_elements(t)) repr = 1;
+    /* Everything beneath a container is in repr form: a String is quoted
+       inside a List / Option / Result as it is inside a record or a user
+       constructor.  Only a top-level String (never reaching here) is bare. */
+    repr = 1;
     if (t->kind == 'R') {
         cb_putz(b, "{ ");
         for (int32_t i = 0; i < t->nrows; i++) {

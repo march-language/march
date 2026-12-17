@@ -542,6 +542,15 @@ let rec march_headers_to_string ?(early_hints = false) = function
     else march_headers_to_string ~early_hints rest
   | _ -> ""
 
+let http_response ~meth (status, headers, body) =
+  let status = if status = 0 then 200 else status in
+  let length_header, body =
+    if meth = "HEAD" then ("", "")
+    else (Printf.sprintf "Content-Length: %d\r\n" (String.length body), body)
+  in
+  Printf.sprintf "HTTP/1.1 %d %s\r\n%s%sConnection: close\r\n\r\n%s"
+    status (http_reason_phrase status) (march_headers_to_string headers) length_header body
+
 let http_hint_socket = Domain.DLS.new_key (fun () -> None)
 
 let http_apply_pipeline sock conn_sock minor pipeline conn =
@@ -1152,19 +1161,7 @@ let handle_http_connection (sock : Unix.file_descr) (pipeline_fn : value) : unit
                (whose number the next accept may reuse). *)
             Eval_handle.close box)
        | _ ->
-         (* Normal HTTP response *)
-         let (status, resp_headers, resp_body) = extract_conn_response result_conn in
-         let effective_status = if status = 0 then 200 else status in
-         let reason     = http_reason_phrase effective_status in
-         let header_str = march_headers_to_string resp_headers in
-         let response   =
-           Printf.sprintf "HTTP/1.1 %d %s\r\n%sContent-Length: %d\r\nConnection: close\r\n\r\n%s"
-             effective_status reason
-             header_str
-             (String.length resp_body)
-             resp_body
-         in
-         tcp_send_all sock response)
+         tcp_send_all sock (http_response ~meth (extract_conn_response result_conn)))
   with
   | Eval_error msg ->
     (* Application-level runtime error — log it so it's visible in the server output. *)
@@ -1337,18 +1334,7 @@ let http_run_pipeline_and_respond
        tcp_send_all sock handshake;
        HttpWsUpgrade handler_fn)
   | _ ->
-    let (status, resp_headers, resp_body) = extract_conn_response result_conn in
-    let effective_status = if status = 0 then 200 else status in
-    let reason     = http_reason_phrase effective_status in
-    let header_str = march_headers_to_string resp_headers in
-    let response   =
-      Printf.sprintf "HTTP/1.1 %d %s\r\n%sContent-Length: %d\r\nConnection: close\r\n\r\n%s"
-        effective_status reason
-        header_str
-        (String.length resp_body)
-        resp_body
-    in
-    HttpRespond response
+    HttpRespond (http_response ~meth (extract_conn_response result_conn))
 
 (** Non-blocking multiplexed HTTP accept/serve loop.
     Tracks every open connection (not just the listening socket) and
@@ -1462,8 +1448,7 @@ let run_http_event_loop (server_sock : Unix.file_descr) (pipeline_fn : value) : 
                (* The compiled servers' answer (march_http_call_pipeline):
                   the same body, and the connection closed after it. *)
                HttpRespond
-                 "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\n\
-                  Connection: close\r\n\r\nInternal Server Error"
+                 (http_response ~meth (500, VCon ("Nil", []), "Internal Server Error"))
              | Unix.Unix_error _ -> HttpDrop
              | _ -> HttpDrop)
           with

@@ -369,7 +369,7 @@ let signed sock prog sk_file policy log =
   let line = state_req () in
   let r = query sock line in
   check "a valid STATE: the actor's rendered state"
-    (error r = None && data r |> member "state" = `String "{ n: 5, tags: [x] }")
+    (error r = None && data r |> member "state" = `String "{ n: 5, tags: [\"x\"] }")
     (Yojson.Safe.to_string r);
   expect_error "the same request again: replay" line "replay";
   expect_error "an expired request: expired" (state_req ~not_after:(now_ms () - 1000) ()) "expired";

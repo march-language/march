@@ -351,11 +351,18 @@ mod Check do
     else "    Seed " ++ s ++ ": replay it with `forge test --seed=" ++ s ++ "`." end
   end
 
+  -- An input as the report prints it: `to_string`, except that a String
+  -- input is quoted and escaped (`s = "hello"`), as a String inside a list
+  -- or a tuple already is.
+  pfn printed(x : a) : String do
+    __show_elem(x, to_string(x))
+  end
+
   pfn property_report(header : String, names : List(String), failing_tree,
                       run_idx : Int, num_runs : Int, shrunk_tree, steps : Int,
                       seed : Int, fixed_seed : Bool, prop) : String do
-    let original = to_string(Gen.tree_root(failing_tree))
-    let minimal  = to_string(Gen.tree_root(shrunk_tree))
+    let original = printed(Gen.tree_root(failing_tree))
+    let minimal  = printed(Gen.tree_root(shrunk_tree))
     let r        = try_prop(prop, Gen.tree_root(shrunk_tree))
     let shrunk =
       if steps == 0 do ""

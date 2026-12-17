@@ -11236,8 +11236,8 @@ let test_precancelled_spawn_await_compiled () =
   let (project_root, main_exe, src, tmp) =
     write_march_source ~name:"precancel" precancelled_spawn_src in
   let expected =
-    "Err(cancelled)\nErr(cancelled)\nSome(Err(cancelled))\n\
-     Err(cancelled)\nlate ok\ncaptured" in
+    "Err(\"cancelled\")\nErr(\"cancelled\")\nSome(Err(\"cancelled\"))\n\
+     Err(\"cancelled\")\nlate ok\ncaptured" in
   let interp_out = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1"
     (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src)) in
   Alcotest.(check string) "interpreted" expected interp_out;
@@ -15109,7 +15109,7 @@ end
 |}
 
 let iface_method_as_value_expected =
-  "[(1, a), (2, b), (3, c)]\n[(x, 2), (y, 1)]\n1\nSome(seven)\ntrue"
+  "[(1, \"a\"), (2, \"b\"), (3, \"c\")]\n[(\"x\", 2), (\"y\", 1)]\n1\nSome(\"seven\")\ntrue"
 
 let test_iface_method_as_value_compiled () =
   let (project_root, main_exe, src, tmp) =
@@ -15259,7 +15259,7 @@ let builtin_shadow_nested_result_src = {|mod Main do
 end
 |}
 
-let builtin_shadow_nested_result_expected = "Won(3)\nOk(1)\nErr(no)"
+let builtin_shadow_nested_result_expected = "Won(3)\nOk(1)\nErr(\"no\")"
 
 let builtin_shadow_option_src = {|mod Main do
   needs IO.Console
@@ -16033,7 +16033,7 @@ let test_compiled_string_codepoint_builtin_parity () =
          \    println(string_from_codepoint(55296))\n\
          \  end\n\
           end\n"
-    ~expected:"[97, 233, 8364, 119070]\n[]\nSome(A)\nSome(𝄞)\nNone\nNone"
+    ~expected:"[97, 233, 8364, 119070]\n[]\nSome(\"A\")\nSome(\"𝄞\")\nNone\nNone"
     ()
 
 (** unix_time_ms: same defect, but a wall clock has no reproducible output, so
@@ -18152,7 +18152,7 @@ let test_compiled_println_string_list_parity () =
          \    println([\"a\", \"b\"])\n\
          \  end\n\
           end\n"
-    ~expected:"[a, b]"
+    ~expected:"[\"a\", \"b\"]"
     ()
 
 (** Variant 3: List(Option(Int)) — pre-fix symptom was SIGSEGV/SIGBUS
@@ -18878,7 +18878,7 @@ let test_user_generic_show_vs_show_iface_compiled () =
   end
 end
 |}
-    ~expected:"pos\nOk(pos)"
+    ~expected:"pos\nOk(\"pos\")"
     ()
 
 (** The converse: an annotated user `show` of the very type `println`'s
@@ -18902,7 +18902,7 @@ let test_user_typed_show_does_not_capture_println_compiled () =
   end
 end
 |}
-    ~expected:"pos\nOk(pos)\nOk(pos)"
+    ~expected:"pos\nOk(\"pos\")\nOk(\"pos\")"
     ()
 
 (** A user `show` of a type with its own `Show` impl: `println` uses the impl. *)
@@ -20150,6 +20150,7 @@ declare ptr  @march_hb_finish(i64 %hb)
 declare ptr  @march_iolist_to_string(ptr %iol)
 declare ptr  @march_iolist_leaf(ptr %s)
 declare ptr  @march_value_to_string_repr(ptr %v)
+declare ptr  @march_show_elem(ptr %x, ptr %shown)
 declare i32  @march_record_shape_intern(ptr %desc)
 declare void @march_record_set_shape(ptr %rec, ptr %desc, ptr %cache)
 declare ptr  @march_record_keys(ptr %rec)
