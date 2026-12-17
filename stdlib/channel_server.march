@@ -1,4 +1,4 @@
--- ChannelServer module: runtime helpers for Phoenix-style channel processes.
+-- ChannelServer module: runtime helpers for channel processes.
 --
 -- This module provides the building blocks for implementing channel processes
 -- using March's actor system.  The actual actor declarations must be provided
@@ -201,8 +201,8 @@ mod ChannelServer do
   new state.  For Stop, call do_leave.
   Returns the new channel state.
   A `Reply(status, payload, st)` is pushed to the transport as
-  `ChannelPush("phx_reply", serialize(reply_msg(join_ref, ref, topic, status, payload)))`.
-  `Stop` runs `do_leave` but sends the client no phx_close or phx_error.
+  `ChannelPush("reply", serialize(reply_msg(join_ref, ref, topic, status, payload)))`.
+  `Stop` runs `do_leave` but sends the client no close or error.
   Must be called from within an actor handler (requires actor runtime).
 
       let state2 = ChannelServer.apply_result(cfg, Channel.reply("ok", "{}", state), ref)
@@ -218,7 +218,7 @@ mod ChannelServer do
         Reply(status, payload_json, new_st) ->
           do
             let reply_m = Channel.reply_msg(join_ref, ref, topic, status, payload_json)
-            actor_cast(transport_pid, ChannelPush("phx_reply", Channel.serialize(reply_m)))
+            actor_cast(transport_pid, ChannelPush("reply", Channel.serialize(reply_m)))
             new_st
           end
         NoReply(new_st) ->

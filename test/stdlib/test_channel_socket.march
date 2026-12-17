@@ -1,15 +1,31 @@
 -- Tests for the ChannelSocket stdlib module.
 -- Tests cover the pure functions: route matching, the active channel
--- registry, SocketConfig construction, and route_msg's replies.
+-- registry, SocketConfig construction, and what route_msg decides.
 -- plug_for and the socket loop need a live WebSocket: test/test_channel_socket.sh.
 
 mod TestChannelSocket do
+
+-- A channel handler that accepts every join and answers nothing.
+fn room() do
+  Channel.handler(
+    fn (_topic, _params, _sock) -> Ok(0),
+    fn (_event, _payload, n, _sock) -> Channel.noreply(n),
+    fn (_event, _payload, n, _sock) -> Channel.noreply(n),
+    fn (_reason, _n, _sock) -> ())
+end
+
+fn one_reply(action) do
+  match action do
+  ChannelSocket.SendMsgs(Cons(m, Nil)) -> m
+  _ -> panic("expected SendMsgs with one message")
+  end
+end
 
 -- ── SocketConfig ───────────────────────────────────────────────────────────
 
 describe "SocketConfig" do
   test "make_config stores path and routes" do
-    let routes = Cons(Channel.channel_route("room:*", "RoomChannel"), Nil)
+    let routes = Cons(Channel.channel_route("room:*", "RoomChannel", room()), Nil)
     let connect_fn = fn (params, sock) -> Ok(sock)
     let cfg = ChannelSocket.make_config("/socket", routes, connect_fn)
     assert (ChannelSocket.config_path(cfg) == "/socket")
@@ -27,8 +43,8 @@ end
 
 describe "find_route" do
   test "finds matching wildcard route" do
-    let routes = Cons(Channel.channel_route("room:*",    "RoomChannel"),
-                 Cons(Channel.channel_route("game:*",    "GameChannel"),
+    let routes = Cons(Channel.channel_route("room:*", "RoomChannel", room()),
+                 Cons(Channel.channel_route("game:*", "GameChannel", room()),
                  Nil))
     match ChannelSocket.find_route(routes, "room:lobby") do
     Some(r) -> assert (Channel.route_handler(r) == "RoomChannel")
@@ -37,7 +53,7 @@ describe "find_route" do
   end
 
   test "finds exact-match route" do
-    let routes = Cons(Channel.channel_route("notify:admin", "AdminChannel"), Nil)
+    let routes = Cons(Channel.channel_route("notify:admin", "AdminChannel", room()), Nil)
     match ChannelSocket.find_route(routes, "notify:admin") do
     Some(r) -> assert (Channel.route_handler(r) == "AdminChannel")
     None    -> assert false
@@ -45,7 +61,7 @@ describe "find_route" do
   end
 
   test "returns None when no route matches" do
-    let routes = Cons(Channel.channel_route("room:*", "RoomChannel"), Nil)
+    let routes = Cons(Channel.channel_route("room:*", "RoomChannel", room()), Nil)
     match ChannelSocket.find_route(routes, "game:42") do
     None -> ()
     _    -> assert false
@@ -53,8 +69,8 @@ describe "find_route" do
   end
 
   test "returns first matching route" do
-    let routes = Cons(Channel.channel_route("room:*", "FirstHandler"),
-                 Cons(Channel.channel_route("room:*", "SecondHandler"),
+    let routes = Cons(Channel.channel_route("room:*", "FirstHandler", room()),
+                 Cons(Channel.channel_route("room:*", "SecondHandler", room()),
                  Nil))
     match ChannelSocket.find_route(routes, "room:lobby") do
     Some(r) -> assert (Channel.route_handler(r) == "FirstHandler")
@@ -65,12 +81,12 @@ end
 
 describe "has_route" do
   test "true when a matching route exists" do
-    let routes = Cons(Channel.channel_route("room:*", "R"), Nil)
+    let routes = Cons(Channel.channel_route("room:*", "R", room()), Nil)
     assert ChannelSocket.has_route(routes, "room:lobby")
   end
 
   test "false when no matching route" do
-    let routes = Cons(Channel.channel_route("room:*", "R"), Nil)
+    let routes = Cons(Channel.channel_route("room:*", "R", room()), Nil)
     assert (!ChannelSocket.has_route(routes, "game:42"))
   end
 
@@ -135,103 +151,97 @@ end
 -- ── route_msg ──────────────────────────────────────────────────────────────
 
 describe "route_msg" do
-  test "heartbeat on topic phoenix gets phx_reply ok with the same ref" do
-    let routes = [Channel.channel_route("room:*", "RoomChannel")]
-    let beat = Channel.make_msg("", "7", "phoenix", "heartbeat", "{}")
-    let (_, out) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), beat, routes)
-    match out do
-    Cons(m, Nil) ->
-      do
-        assert (Channel.msg_event(m) == "phx_reply")
-        assert (Channel.msg_ref(m) == "7")
-        assert (Channel.msg_topic(m) == "phoenix")
-        assert (Channel.msg_payload(m) == "{\"status\":\"ok\",\"response\":{}}")
-      end
+  test "heartbeat on topic march gets reply ok with the same ref" do
+    let routes = [Channel.channel_route("room:*", "RoomChannel", room())]
+    let beat = Channel.make_msg("", "7", "march", "heartbeat", "{}")
+    let (_, action) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), beat, routes)
+    let m = one_reply(action)
+    assert (Channel.msg_event(m) == "reply")
+    assert (Channel.msg_ref(m) == "7")
+    assert (Channel.msg_topic(m) == "march")
+    assert (Channel.msg_payload(m) == "{\"status\":\"ok\",\"response\":{}}")
+  end
+
+  test "join on an unrouted topic gets an error reply and registers nothing" do
+    let routes = [Channel.channel_route("room:*", "RoomChannel", room())]
+    let join = Channel.make_msg("1", "1", "game:9", "join", "{}")
+    let (ac, action) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), join, routes)
+    assert (List.length(ChannelSocket.all_channels(ac)) == 0)
+    let m = one_reply(action)
+    assert (Channel.msg_event(m) == "reply")
+    assert (Channel.msg_join_ref(m) == "1")
+    assert (Channel.msg_payload(m) == "{\"status\":\"error\",\"response\":{\"reason\":\"unmatched topic\"}}")
+  end
+
+  test "join on a routed topic asks for a channel to be started" do
+    let routes = [Channel.channel_route("room:*", "RoomChannel", room())]
+    let join = Channel.make_msg("1", "1", "room:lobby", "join", "{}")
+    let (_, action) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), join, routes)
+    match action do
+    ChannelSocket.StartChannel(_, None) -> ()
     _ -> assert false
     end
   end
 
-  test "phx_join on an unrouted topic gets an error reply and registers nothing" do
-    let routes = [Channel.channel_route("room:*", "RoomChannel")]
-    let join = Channel.make_msg("1", "1", "game:9", "phx_join", "{}")
-    let (ac, out) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), join, routes)
-    assert (List.length(ChannelSocket.all_channels(ac)) == 0)
-    match out do
-    Cons(m, Nil) ->
-      do
-        assert (Channel.msg_event(m) == "phx_reply")
-        assert (Channel.msg_join_ref(m) == "1")
-        assert (Channel.msg_payload(m) == "{\"status\":\"error\",\"response\":{\"reason\":\"unmatched topic\"}}")
-      end
+  test "a second join on a joined topic names the channel to close" do
+    let routes = [Channel.channel_route("room:*", "RoomChannel", room())]
+    let ac = ChannelSocket.register_channel(ChannelSocket.empty_channels(), "room:lobby", 42)
+    let join = Channel.make_msg("5", "5", "room:lobby", "join", "{}")
+    let (_, action) = ChannelSocket.route_msg(ac, join, routes)
+    match action do
+    ChannelSocket.StartChannel(_, Some(old)) -> assert (old == 42)
     _ -> assert false
     end
   end
 
-  test "phx_join on a routed topic gets an error reply and registers nothing" do
-    let routes = [Channel.channel_route("room:*", "RoomChannel")]
-    let join = Channel.make_msg("1", "1", "room:lobby", "phx_join", "{}")
-    let (ac, out) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), join, routes)
-    assert (List.length(ChannelSocket.all_channels(ac)) == 0)
-    match out do
-    Cons(m, Nil) ->
-      do
-        assert (Channel.msg_event(m) == "phx_reply")
-        assert (Channel.msg_ref(m) == "1")
-        assert (Channel.msg_topic(m) == "room:lobby")
-        assert (Channel.msg_payload(m) == "{\"status\":\"error\",\"response\":{\"reason\":\"channel processes are not available\"}}")
-      end
+  test "an event on a joined topic is forwarded to its channel" do
+    let ac = ChannelSocket.register_channel(ChannelSocket.empty_channels(), "room:lobby", 42)
+    let ev = Channel.make_msg("1", "2", "room:lobby", "new_msg", "{}")
+    let (ac2, action) = ChannelSocket.route_msg(ac, ev, Nil)
+    assert (List.length(ChannelSocket.all_channels(ac2)) == 1)
+    match action do
+    ChannelSocket.Forward(pid) -> assert (pid == 42)
     _ -> assert false
     end
   end
 
   test "an event on a topic that is not joined gets an error reply" do
     let ev = Channel.make_msg("1", "2", "room:lobby", "new_msg", "{}")
-    let (_, out) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), ev, Nil)
-    match out do
-    Cons(m, Nil) ->
-      do
-        assert (Channel.msg_event(m) == "phx_reply")
-        assert (Channel.msg_ref(m) == "2")
-        assert (Channel.msg_payload(m) == "{\"status\":\"error\",\"response\":{\"reason\":\"unmatched topic\"}}")
-      end
-    _ -> assert false
-    end
+    let (_, action) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), ev, Nil)
+    let m = one_reply(action)
+    assert (Channel.msg_event(m) == "reply")
+    assert (Channel.msg_ref(m) == "2")
+    assert (Channel.msg_payload(m) == "{\"status\":\"error\",\"response\":{\"reason\":\"unmatched topic\"}}")
   end
 
-  test "phx_leave on a registered topic deregisters it, replies ok, then phx_close" do
+  test "leave on a joined topic deregisters it and is forwarded" do
     let ac = ChannelSocket.register_channel(ChannelSocket.empty_channels(), "room:lobby", 42)
-    let leave = Channel.make_msg("1", "3", "room:lobby", "phx_leave", "{}")
-    let (ac2, out) = ChannelSocket.route_msg(ac, leave, Nil)
+    let leave = Channel.make_msg("1", "3", "room:lobby", "leave", "{}")
+    let (ac2, action) = ChannelSocket.route_msg(ac, leave, Nil)
     assert (List.length(ChannelSocket.all_channels(ac2)) == 0)
-    match out do
-    Cons(r, Cons(c, Nil)) ->
-      do
-        assert (Channel.msg_event(r) == "phx_reply")
-        assert (Channel.msg_ref(r) == "3")
-        assert (Channel.msg_event(c) == "phx_close")
-        assert (Channel.msg_topic(c) == "room:lobby")
-      end
+    match action do
+    ChannelSocket.Forward(pid) -> assert (pid == 42)
     _ -> assert false
     end
   end
 
-  test "phx_leave on a topic that is not joined gets an error reply" do
-    let leave = Channel.make_msg("1", "3", "room:lobby", "phx_leave", "{}")
-    let (_, out) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), leave, Nil)
-    assert (List.length(out) == 1)
+  test "leave on a topic that is not joined gets an error reply" do
+    let leave = Channel.make_msg("1", "3", "room:lobby", "leave", "{}")
+    let (_, action) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), leave, Nil)
+    let m = one_reply(action)
+    assert (Channel.msg_ref(m) == "3")
+    assert (Channel.msg_payload(m) == "{\"status\":\"error\",\"response\":{\"reason\":\"unmatched topic\"}}")
   end
 
-  test "phx_heartbeat is not the heartbeat event" do
-    let m = Channel.make_msg("", "9", "phoenix", "phx_heartbeat", "{}")
-    let (_, out) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), m, Nil)
-    match out do
-    Cons(r, Nil) -> assert (Channel.msg_payload(r) == "{\"status\":\"error\",\"response\":{\"reason\":\"unmatched topic\"}}")
-    _ -> assert false
-    end
+  test "beat is not the heartbeat event" do
+    let beat = Channel.make_msg("", "7", "march", "beat", "{}")
+    let (_, action) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), beat, Nil)
+    let m = one_reply(action)
+    assert (Channel.msg_payload(m) == "{\"status\":\"error\",\"response\":{\"reason\":\"unmatched topic\"}}")
   end
 end
 
--- ── Wire format helpers ────────────────────────────────────────────────────
+-- ── Frame helpers ──────────────────────────────────────────────────────────
 
 describe "parse_frame / serialize_msg" do
   test "parse_frame round-trips a channel message" do
