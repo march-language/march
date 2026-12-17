@@ -44,6 +44,45 @@ void *march_zstd_encode(void *bytes_val, int64_t level) {
     return compress_make_ok(result);
 }
 
+/* Decode [in], whose first frame does not record its content size, into a
+ * malloc'd buffer, growing it as needed.  Returns NULL and sets [*out] (the
+ * caller frees it) and [*out_len], or an error message.
+ * lib/eval/compress_stubs.c has the interpreter's copy. */
+static const char *zstd_decode_grow(const uint8_t *in, size_t in_len,
+                                    uint8_t **out, size_t *out_len) {
+    size_t cap = in_len * 4 < 4096 ? 4096 : in_len * 4;
+    if (cap > MAX_DECOMPRESS_SIZE) cap = MAX_DECOMPRESS_SIZE;
+    uint8_t *buf = malloc(cap);
+    ZSTD_DStream *ds = ZSTD_createDStream();
+    const char *err = NULL;
+    ZSTD_inBuffer ib = { in, in_len, 0 };
+    ZSTD_outBuffer ob = { buf, cap, 0 };
+    if (!buf || !ds) err = "zstd_decode: out of memory";
+    while (!err) {
+        size_t rc = ZSTD_decompressStream(ds, &ob, &ib);
+        if (ZSTD_isError(rc)) {
+            err = ZSTD_getErrorName(rc);
+        } else if (rc == 0 && ib.pos == ib.size) {
+            break;  /* the last frame is complete */
+        } else if (ob.pos < ob.size) {
+            /* Room left, so it stopped for input; a next frame may follow. */
+            if (ib.pos == ib.size) err = "zstd_decode: truncated frame";
+        } else if (cap >= MAX_DECOMPRESS_SIZE) {
+            err = "zstd_decode: output size limit exceeded";
+        } else {
+            cap = cap * 2 > MAX_DECOMPRESS_SIZE ? MAX_DECOMPRESS_SIZE : cap * 2;
+            uint8_t *tmp = realloc(buf, cap);
+            if (tmp) { buf = tmp; ob.dst = buf; ob.size = cap; }
+            else err = "zstd_decode: out of memory";
+        }
+    }
+    ZSTD_freeDStream(ds);
+    if (err) { free(buf); return err; }
+    *out = buf;
+    *out_len = ob.pos;
+    return NULL;
+}
+
 void *march_zstd_decode(void *bytes_val) {
     size_t in_len;
     uint8_t *in_buf = compress_bytes_to_raw(bytes_val, &in_len);
@@ -55,11 +94,19 @@ void *march_zstd_decode(void *bytes_val) {
 
     /* Try to get decompressed size hint from the frame */
     unsigned long long frame_size = ZSTD_getFrameContentSize(in_buf, in_len);
-    size_t out_size;
-    if (frame_size == ZSTD_CONTENTSIZE_UNKNOWN || frame_size == ZSTD_CONTENTSIZE_ERROR) {
-        out_size = in_len * 4 < 4096 ? 4096 : in_len * 4;
-        if (out_size > MAX_DECOMPRESS_SIZE) out_size = MAX_DECOMPRESS_SIZE;
-    } else {
+    if (frame_size == ZSTD_CONTENTSIZE_UNKNOWN) {
+        uint8_t *grown = NULL;
+        size_t grown_len = 0;
+        const char *err = zstd_decode_grow(in_buf, in_len, &grown, &grown_len);
+        free(in_buf);
+        if (err) return compress_make_err(err);
+        void *bytes = compress_bytes_from_raw(grown, grown_len);
+        free(grown);
+        return compress_make_ok(bytes);
+    }
+
+    size_t out_size = 0;  /* not a zstd frame: ZSTD_decompress says what is wrong */
+    if (frame_size != ZSTD_CONTENTSIZE_ERROR) {
         /* Reject frames that claim to expand beyond our limit */
         if (frame_size > (unsigned long long)MAX_DECOMPRESS_SIZE) {
             free(in_buf);

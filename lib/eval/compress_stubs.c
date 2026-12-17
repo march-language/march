@@ -314,6 +314,45 @@ CAMLprim value caml_march_zstd_encode(value input, value level_val) {
     CAMLreturn(result);
 }
 
+/* Decode [in], whose first frame does not record its content size, into a
+ * malloc'd buffer, growing it as needed.  Returns NULL and sets [*out] (the
+ * caller frees it) and [*out_len], or an error message.
+ * runtime/march_compress_zstd.c has the compiled programs' copy. */
+static const char *zstd_decode_grow(const uint8_t *in, size_t in_len,
+                                    uint8_t **out, size_t *out_len) {
+    size_t cap = in_len * 4 < 4096 ? 4096 : in_len * 4;
+    if (cap > MAX_DECOMPRESS_SIZE) cap = MAX_DECOMPRESS_SIZE;
+    uint8_t *buf = malloc(cap);
+    ZSTD_DStream *ds = ZSTD_createDStream();
+    const char *err = NULL;
+    ZSTD_inBuffer ib = { in, in_len, 0 };
+    ZSTD_outBuffer ob = { buf, cap, 0 };
+    if (!buf || !ds) err = "zstd_decode: out of memory";
+    while (!err) {
+        size_t rc = ZSTD_decompressStream(ds, &ob, &ib);
+        if (ZSTD_isError(rc)) {
+            err = ZSTD_getErrorName(rc);
+        } else if (rc == 0 && ib.pos == ib.size) {
+            break;  /* the last frame is complete */
+        } else if (ob.pos < ob.size) {
+            /* Room left, so it stopped for input; a next frame may follow. */
+            if (ib.pos == ib.size) err = "zstd_decode: truncated frame";
+        } else if (cap >= MAX_DECOMPRESS_SIZE) {
+            err = "zstd_decode: output size limit exceeded";
+        } else {
+            cap = cap * 2 > MAX_DECOMPRESS_SIZE ? MAX_DECOMPRESS_SIZE : cap * 2;
+            uint8_t *tmp = realloc(buf, cap);
+            if (tmp) { buf = tmp; ob.dst = buf; ob.size = cap; }
+            else err = "zstd_decode: out of memory";
+        }
+    }
+    ZSTD_freeDStream(ds);
+    if (err) { free(buf); return err; }
+    *out = buf;
+    *out_len = ob.pos;
+    return NULL;
+}
+
 CAMLprim value caml_march_zstd_decode(value input) {
     CAMLparam1(input);
     CAMLlocal1(result);
@@ -328,11 +367,20 @@ CAMLprim value caml_march_zstd_decode(value input) {
     memcpy(in_buf, String_val(input), in_len);
 
     unsigned long long frame_size = ZSTD_getFrameContentSize(in_buf, in_len);
-    size_t out_size;
-    if (frame_size == ZSTD_CONTENTSIZE_UNKNOWN || frame_size == ZSTD_CONTENTSIZE_ERROR) {
-        out_size = in_len * 4 < 4096 ? 4096 : in_len * 4;
-        if (out_size > MAX_DECOMPRESS_SIZE) out_size = MAX_DECOMPRESS_SIZE;
-    } else {
+    if (frame_size == ZSTD_CONTENTSIZE_UNKNOWN) {
+        uint8_t *grown = NULL;
+        size_t grown_len = 0;
+        const char *err = zstd_decode_grow(in_buf, in_len, &grown, &grown_len);
+        free(in_buf);
+        if (err) caml_failwith(err);
+        result = caml_alloc_string(grown_len);
+        memcpy(Bytes_val(result), grown, grown_len);
+        free(grown);
+        CAMLreturn(result);
+    }
+
+    size_t out_size = 0;  /* not a zstd frame: ZSTD_decompress says what is wrong */
+    if (frame_size != ZSTD_CONTENTSIZE_ERROR) {
         if (frame_size > (unsigned long long)MAX_DECOMPRESS_SIZE) {
             free(in_buf);
             caml_failwith("zstd_decode: frame content size exceeds limit");
@@ -422,6 +470,46 @@ CAMLprim value caml_march_brotli_encode(value input, value mode_val, value quali
     CAMLreturn(result);
 }
 
+/* Decode all of [in] into a malloc'd buffer, growing it as needed.  Returns
+ * NULL and sets [*out] (the caller frees it) and [*out_len], or an error
+ * message.  Streaming because the one-shot BrotliDecoderDecompress reports a
+ * buffer that is too small as plain ERROR, the same as corrupt data.
+ * runtime/march_compress_brotli.c has the compiled programs' copy. */
+static const char *brotli_decode_grow(const uint8_t *in, size_t in_len,
+                                      uint8_t **out, size_t *out_len) {
+    size_t cap = in_len < 64 ? 1024 : in_len * 8;
+    if (cap > MAX_DECOMPRESS_SIZE) cap = MAX_DECOMPRESS_SIZE;
+    uint8_t *buf = malloc(cap);
+    BrotliDecoderState *st = BrotliDecoderCreateInstance(NULL, NULL, NULL);
+    const char *err = NULL;
+    size_t avail_in = in_len, len = 0;
+    if (!buf || !st) err = "brotli_decode: out of memory";
+    while (!err) {
+        uint8_t *next_out = buf + len;
+        size_t avail_out = cap - len;
+        BrotliDecoderResult res = BrotliDecoderDecompressStream(
+            st, &avail_in, &in, &avail_out, &next_out, NULL);
+        len = cap - avail_out;
+        if (res == BROTLI_DECODER_RESULT_SUCCESS) break;
+        if (res != BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT) {
+            /* Corrupt, or NEEDS_MORE_INPUT: all of it was given, so truncated. */
+            err = "brotli_decode: decompression failed";
+        } else if (cap >= MAX_DECOMPRESS_SIZE) {
+            err = "brotli_decode: output size limit exceeded";
+        } else {
+            cap = cap * 2 > MAX_DECOMPRESS_SIZE ? MAX_DECOMPRESS_SIZE : cap * 2;
+            uint8_t *tmp = realloc(buf, cap);
+            if (tmp) buf = tmp;
+            else err = "brotli_decode: out of memory";
+        }
+    }
+    if (st) BrotliDecoderDestroyInstance(st);
+    if (err) { free(buf); return err; }
+    *out = buf;
+    *out_len = len;
+    return NULL;
+}
+
 CAMLprim value caml_march_brotli_decode(value input) {
     CAMLparam1(input);
     CAMLlocal1(result);
@@ -435,38 +523,16 @@ CAMLprim value caml_march_brotli_decode(value input) {
     if (!in_buf) caml_failwith("brotli_decode: out of memory");
     memcpy(in_buf, String_val(input), in_len);
 
-    size_t out_size = in_len < 64 ? 1024 : in_len * 8;
-    if (out_size > MAX_DECOMPRESS_SIZE) out_size = MAX_DECOMPRESS_SIZE;
-    uint8_t *out_buf = malloc(out_size);
-    if (!out_buf) { free(in_buf); caml_failwith("brotli_decode: out of memory"); }
+    uint8_t *out_buf = NULL;
+    size_t out_len = 0;
+    const char *err = brotli_decode_grow(in_buf, in_len, &out_buf, &out_len);
+    free(in_buf);
+    if (err) caml_failwith(err);
 
-    BrotliDecoderResult res;
-    while (1) {
-        size_t decoded = out_size;
-        res = BrotliDecoderDecompress(in_len, in_buf, &decoded, out_buf);
-        if (res == BROTLI_DECODER_RESULT_SUCCESS) {
-            free(in_buf);
-            result = caml_alloc_string(decoded);
-            memcpy(Bytes_val(result), out_buf, decoded);
-            free(out_buf);
-            CAMLreturn(result);
-        }
-        if (res != BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT) break;
-        if (out_size >= MAX_DECOMPRESS_SIZE) {
-            free(in_buf); free(out_buf);
-            caml_failwith("brotli_decode: output size limit exceeded");
-        }
-        out_size = out_size * 2 > MAX_DECOMPRESS_SIZE ? MAX_DECOMPRESS_SIZE : out_size * 2;
-        uint8_t *tmp = realloc(out_buf, out_size);
-        if (!tmp) {
-            free(in_buf); free(out_buf);
-            caml_failwith("brotli_decode: out of memory");
-        }
-        out_buf = tmp;
-    }
-
-    free(in_buf); free(out_buf);
-    caml_failwith("brotli_decode: decompression failed");
+    result = caml_alloc_string(out_len);
+    memcpy(Bytes_val(result), out_buf, out_len);
+    free(out_buf);
+    CAMLreturn(result);
 }
 
 #else /* !MARCH_HAVE_BROTLI */
