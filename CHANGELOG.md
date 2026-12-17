@@ -708,6 +708,12 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   now nest 512 levels deep, the same default as `JsonStream`; deeper input returns
   `Err("nesting deeper than 512 levels")`. The new `Json.parse_with_max_depth(s, n)` takes
   another limit.
+- **`File.read_line` returns a long line whole, and strips `\r\n` in both modes.** A
+  compiled program read through a fixed 4 KB buffer, so a longer line came back in
+  pieces and a line of exactly 4095 bytes was followed by an empty one that is not in
+  the file. `File.with_lines` and `File.each_line` read the same way and are fixed too.
+  The interpreter kept the `\r` of a `\r\n` terminator that a compiled program removed;
+  it now removes it as well.
 - **Compiled `Process.read_line` returns a long line whole.** It read into a fixed 4 KB
   buffer, so a line over 4095 bytes came back as several lines, none marked as cut. Lines
   of any length now come back intact, as they already did in the interpreter.

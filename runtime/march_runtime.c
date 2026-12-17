@@ -14939,13 +14939,20 @@ void *march_file_close(void *handle_ptr) {
 void *march_file_read_line(void *handle_ptr) {
     FILE *f = fh_lookup(handle_ptr, NULL, NULL);
     if (!f) return NULL;                                   /* None */
-    char buf[4096];
-    if (!fgets(buf, sizeof(buf), f)) return NULL;          /* None: EOF/error */
-    size_t len = strlen(buf);
-    /* Strip trailing newline */
+    /* getline, not fgets into a fixed buffer: a 4096-byte fgets returned a
+     * longer line in pieces (and a line of exactly 4095 bytes followed by a
+     * spurious empty one), and strlen cut a line at an embedded NUL. */
+    char *buf = NULL;
+    size_t cap = 0;
+    ssize_t n = getline(&buf, &cap, f);
+    if (n < 0) { free(buf); return NULL; }                 /* None: EOF/error */
+    size_t len = (size_t)n;
+    /* Strip the line terminator: "\n" or "\r\n". */
     if (len > 0 && buf[len-1] == '\n') { buf[--len] = '\0'; }
     if (len > 0 && buf[len-1] == '\r') { buf[--len] = '\0'; }
-    return march_string_lit(buf, (int64_t)len);            /* Some(line) */
+    void *r = march_string_lit(buf, (int64_t)len);         /* Some(line) */
+    free(buf);
+    return r;
 }
 
 void *march_file_read_chunk(void *handle_ptr, int64_t size) {
