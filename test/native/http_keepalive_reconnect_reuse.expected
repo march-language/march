@@ -1,0 +1,5 @@
+200 /one
+200 /two
+200 /three
+3 requests, 2 connection(s)
+module scoped to GET: POST refused

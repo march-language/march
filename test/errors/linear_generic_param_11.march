@@ -1,0 +1,20 @@
+-- A value marked `linear` or `affine` where it is bound keeps that mark when
+-- it is passed on: `dup` is generic in its parameter, so it may copy the
+-- value, and passing it an affine value is refused. Before, the mark was
+-- only on the binding, and `dup(s)` returned two usable copies.
+-- (specs/progress/2026-12-16-affine-value-through-type-variable-untracked.md)
+-- EXPECT-ERROR: is affine, but `dup` is generic in a parameter of that type
+mod T do
+  type Res = Res(Int)
+
+  fn sink(s : Res) : Int do
+    match s do Res(n) -> n end
+  end
+
+  fn dup(x : a) : (a, a) do (x, x) end
+
+  fn f(s : affine Res) : Int do
+    let (a, b) = dup(s)
+    sink(a) + sink(b)
+  end
+end

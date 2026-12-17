@@ -432,7 +432,7 @@ module.exports = grammar({
       $._type_def,
     ),
     _type_def: $ => seq(
-      optional('always_linear'),
+      optional(choice('always_linear', 'always_affine')),
       choice(seq(optional('opaque'), 'type'), 'ptype'),
       field('name', $.type_identifier),
       optional($.type_params),

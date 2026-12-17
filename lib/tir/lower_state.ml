@@ -757,7 +757,7 @@ let compute_shared_ctor_collisions (decls : Ast.decl list) : unit =
   let rec walk prefix ds =
     List.iter (function
         | Ast.DType (vis, name, _, type_def, _)
-        | Ast.DAlwaysLinearType (vis, name, _, type_def, _) ->
+        | Ast.DAlwaysLinearType (_, vis, name, _, type_def, _) ->
           let ctor_names = match type_def with
             | Ast.TDVariant variants ->
               List.map (fun (v : Ast.variant) -> v.Ast.var_name.txt) variants

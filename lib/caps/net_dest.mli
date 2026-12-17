@@ -29,6 +29,14 @@ val redirect_capable : string -> bool
     steps, and so have a private [<name>_scoped] twin taking the caller's
     scope (the run-time guard). Qualified TIR names: ["HttpClient.get"]. *)
 
+val scope_carried : string -> bool
+(** The [HttpClient] operations on a [Connection] from
+    [HttpClient.with_connection]. They take no URL, so there is no
+    destination to check at compile time; the connection value holds the
+    scope of the module that opened it ([with_connection_scoped] puts it
+    there) and every request on it is checked against that scope at run
+    time. A host-scoped module may call them. *)
+
 val net_dest_attr : string list -> string option
 (** The parameter named by a [@[net_dest(p)]] attribute in a function's
     [fn_attrs] (stored as ["net_dest:p"]). *)

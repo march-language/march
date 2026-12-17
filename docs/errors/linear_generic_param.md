@@ -13,6 +13,12 @@ A linear value is passed to a function that is generic in that parameter
 function body could copy or drop the value, and the compiler does not look
 inside the body to find out.
 
+The same holds for an `affine` value, and for a value marked `linear` or
+`affine` only where it is bound (`c : affine Conn`, `linear h : Res`): the
+function could copy it. A callback that returns such a value to a function
+that is generic in the callback's result (`with_conn(fn conn -> conn)`) is
+the same case.
+
 ## A program that triggers it
 
 ```march

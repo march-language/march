@@ -1,0 +1,21 @@
+-- A tuple a function declares to hold an affine value is affine too:
+-- `let p = mk()` binds an affine `p`, so it cannot be destructured twice.
+-- Only a tuple holding a `linear` value was tracked before.
+-- (specs/progress/2026-12-16-affine-value-in-tuple-untracked.md)
+-- EXPECT-ERROR: The affine value `p` is used more than once here.
+mod T do
+  type Res = Res(Int)
+
+  fn sink(s : Res) : Int do
+    match s do Res(n) -> n end
+  end
+
+  fn mk() : (affine Res, Int) do (Res(1), 2) end
+
+  fn main() do
+    let p = mk()
+    let (a, _) = p
+    let (b, _) = p
+    sink(a) + sink(b)
+  end
+end

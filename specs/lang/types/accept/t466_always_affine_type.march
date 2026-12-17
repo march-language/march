@@ -1,0 +1,58 @@
+-- `always_affine type`: every binding of the type is affine. It may be
+-- dropped, moved once, held in a tuple or a variant, matched on (its parts
+-- are ordinary values), and passed to a parameter with or without an
+-- `affine` qualifier. The second half is the shapes `HttpClient.Connection`
+-- (an `always_affine opaque type`) must keep allowing.
+-- (specs/progress/2026-12-16-affine-is-per-binding-not-per-type.md)
+mod T do
+  needs IO.NetConnect
+
+  always_affine type Ticket = Ticket(Int)
+  always_affine opaque type Seal = Seal(String)
+  always_affine type Slip = { n : Int }
+
+  fn spend(t : Ticket) : Int do
+    match t do Ticket(n) -> n + n end
+  end
+
+  fn pass(t : affine Ticket) : Ticket do t end
+
+  fn unused(_t : Ticket) : Int do 0 end
+
+  fn held(t : Ticket, flag : Bool) : Int do
+    let p = (t, 1)
+    let (t2, n) = p
+    let o = Some(pass(t2))
+    match o do
+      Some(t3) -> if flag do spend(t3) + n + n else n end
+      None -> 0
+    end
+  end
+
+  fn seal(s : String) : Seal do Seal(s) end
+
+  fn slip(k : Int) : Int do
+    let s = { n: k }
+    s.n
+  end
+
+  fn two_requests(client, url : String, a, b) do
+    HttpClient.with_connection(client, url, fn conn ->
+      let (conn, r1) = HttpClient.request_on(conn, a)
+      let? _ = r1
+      let (conn, r2) = HttpClient.request_on(conn, b)
+      HttpClient.close(conn)
+      r2)
+  end
+
+  fn helper(conn : HttpClient.Connection, req) do
+    let (conn, r) = HttpClient.request_on(conn, req)
+    HttpClient.close(conn)
+    r
+  end
+
+  fn main() : Int do
+    let _s = seal("x")
+    held(Ticket(1), true) + spend(Ticket(2)) + unused(Ticket(3)) + slip(4)
+  end
+end

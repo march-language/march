@@ -14551,6 +14551,10 @@
     "named": false
   },
   {
+    "type": "always_affine",
+    "named": false
+  },
+  {
     "type": "always_linear",
     "named": false
   },

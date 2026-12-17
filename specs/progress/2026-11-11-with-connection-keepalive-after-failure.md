@@ -1,5 +1,8 @@
 `[P3]` # `HttpClient.with_connection` stops keep-alive after one failure (2026-11-11)
 
+**Fixed 2026-12-16** with option 2 below (the connection is threaded through the callback as
+an affine value): see `specs/progress/2026-12-16-with-connection-affine-connection.md`.
+
 Found in review of ocap phase 2b, Task 6 (ruling R13: file, don't fix).
 
 `with_connection(client, url, callback)` opens one `Socket` and hands `callback` a
@@ -43,16 +46,3 @@ A test for the fix: a server that drops the first connection and then serves kee
 requests while counting accepted connections; three `do_request` calls should cost two
 connections, and cost four today (`test/native/http_keepalive_retry_count.march` has the
 server shape).
-
-## Decision 2026-12-16: option 2, with an affine connection value
-
-The owner chose option 2 after comparing it with option 3: `with_connection` hands the callback
-an opaque, **affine** connection value instead of a `do_request` closure, and each request takes
-the connection and returns the (possibly replaced) connection with its result. Affine, not
-linear: reusing a stale connection is a compile error, but dropping it on an early exit (a
-`let?` returning `Err`) is allowed. A dropped socket handle releases its descriptor by itself
-(at the drop in compiled code, `runtime/march_handle.c`; from a GC finaliser in the interpreter,
-`lib/eval/eval_handle.ml`; the JS target has no sockets). Make the value `scoped` too if the
-current rules allow it. Option 3 was set aside because it changes the handle state machine
-(closed handles re-opening while other uses are in flight). It is a breaking change, landing
-after the 2026-12-16 release, on branch `claude/with-connection-affine-conn`.

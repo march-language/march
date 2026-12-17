@@ -196,6 +196,65 @@ Affine values may be used at most once.
 (Verified live; corpus witnesses `accept/t66` (affine drop accepted) and
 `reject/t64` (affine double-use rejected).)
 
+The standard library uses this for a keep-alive HTTP connection.
+`HttpClient.with_connection` hands its callback an affine `conn`, and
+`HttpClient.request_on(conn, req)` uses it up and returns the connection to use
+next, which holds a different socket after a reconnect:
+
+```march
+HttpClient.with_connection(client, "http://api.example.com", fn conn ->
+  let (conn, r1) = HttpClient.request_on(conn, users_req)
+  let (conn, r2) = HttpClient.request_on(conn, posts_req)
+  (r1, r2))
+```
+
+Sending a second request on the first `conn` is rejected (`linear_used_twice`;
+golden `test/errors/linear_used_twice_33`), and a `let?` that returns early
+just drops it.
+
+### Moving an affine value
+
+An affine value keeps its mark when it is moved. A tuple, list or variant that
+holds one is affine too, so it cannot be taken apart twice:
+
+```march
+fn f(c : affine Conn) : Int do
+  let p = (c, 1)          -- p : (affine Conn, Int), so p is affine
+  let (c1, n) = p         -- c1 is affine; n is an ordinary Int
+  let (c2, _) = p         -- error: The affine value `p` is used more than once here.
+  n
+end
+```
+
+The same goes for a value marked `linear` where it is bound (`linear h : Res`):
+the tuple that holds it is linear. The plain parts of such a tuple stay
+ordinary values.
+
+An affine value cannot go through a type variable, for the same reason a linear
+one cannot (see [Linear Values in Closures, Containers, and Generic Code](#linear-values-in-closures-containers-and-generic-code)):
+a function that is generic in a value may copy it. So these are rejected with
+`linear_generic_param`:
+
+```march
+fn dup(x : a) : (a, a) do (x, x) end
+fn with_conn(f : affine Conn -> r) : r do ... end
+
+dup(c)                       -- `Conn` is affine, but `dup` is generic in a parameter of that type
+with_conn(fn conn -> conn)   -- same: `with_conn` is generic in what the callback returns
+```
+
+Corpus witnesses: `accept/t465`; goldens `test/errors/linear_used_twice_34`,
+`linear_used_twice_35`, `linear_generic_param_10`, `linear_generic_param_11`.
+
+One limit: the mark belongs to the binding, not to the type. A function whose
+parameter is written with the plain type (`fn two(c : Conn)`) receives an
+ordinary value, so `affine` guards against reusing a value by accident, not
+against code written to copy it. A type whose every value must be guarded
+should be declared `always_affine` or `always_linear` (below); the standard
+library's `HttpClient.Connection` is `always_affine`. A value of a scalar type
+(`Int`, `String`, ...) and a value whose type is still a type variable do not
+keep the mark when moved.
+
 ---
 
 ## Linear Record Fields
@@ -257,6 +316,41 @@ fn main() : () do
   ()    -- error: The linear value `t` was never used.
 end
 ```
+
+### always_affine Types
+
+`always_affine type` is the affine twin: every binding of the type is tracked
+as affine, in every module, with no `affine` qualifier at any use site. A
+value may be dropped, but not used twice, and a function that takes one as a
+plain parameter gets an affine parameter:
+
+```march
+always_affine type Ticket = Ticket(Int)
+
+fn spend(t : Ticket) : Int do
+  match t do Ticket(n) -> n end     -- matching is the one use of t
+end
+
+fn two(t : Ticket) : (Ticket, Ticket) do
+  (t, t)    -- error: The affine value `t` is used more than once here.
+end
+
+fn main() : Int do
+  let t = Ticket(1)
+  let _unused = Ticket(2)           -- fine: an affine value may be dropped
+  spend(t)
+end
+```
+
+Use it for a value that goes stale when it is used, where dropping it is
+harmless: `HttpClient.Connection` is an `always_affine opaque type`, because
+each request returns the connection to use next. Everything else on this page
+that holds for an affine value holds for one of these types: a tuple, list or
+variant holding it is affine, and it cannot be passed to a function that is
+generic in it (`linear_generic_param`). `always_affine opaque type` keeps the
+constructors private, as `always_linear opaque type` does. Corpus witnesses:
+`accept/t466`; goldens `test/errors/linear_used_twice_36`, `_37`,
+`linear_generic_param_12`.
 
 See `surface-syntax.md`'s always_linear/`tag` section for the full typestate
 pattern, and `core-march-types.md` §2.9.1 for the promotion rule. Three

@@ -438,7 +438,7 @@ let compute_type_collision_set (decls : decl list) : unit =
   Hashtbl.reset colliding_ctor_type_by_module;
   Hashtbl.reset entry_builtin_shadow;
   List.iter (function
-      | DType (_, name, _, TDVariant _, sp) | DAlwaysLinearType (_, name, _, TDVariant _, sp)
+      | DType (_, name, _, TDVariant _, sp) | DAlwaysLinearType (_, _, name, _, TDVariant _, sp)
         when List.mem name.txt builtin_adt_names ->
         Hashtbl.replace entry_builtin_shadow name.txt sp.file
       | _ -> ()) decls;
@@ -478,7 +478,7 @@ let compute_type_collision_set (decls : decl list) : unit =
   in
   let rec walk prefix ds =
     List.iter (function
-        | DType (vis, name, _, type_def, _) | DAlwaysLinearType (vis, name, _, type_def, _) ->
+        | DType (vis, name, _, type_def, _) | DAlwaysLinearType (_, vis, name, _, type_def, _) ->
           let ctor_names = match type_def with
             | TDVariant variants -> List.map (fun (v : variant) -> v.var_name.txt) variants
             | _ -> []
@@ -4909,7 +4909,7 @@ let rec eval_decl (env : env) (d : decl) : env =
 
   | DSig _ | DInterface _ | DNeeds _ | DProofCap _ | DTransitions _ | DOpts _ -> env
 
-  | DAlwaysLinearType (_, name, _, td, dsp) ->
+  | DAlwaysLinearType (_, _, name, _, td, dsp) ->
     (* Treat like DType at runtime — register constructors/records for dispatch. *)
     (match td with
      | TDVariant variants -> register_type_ctors ~decl_file:dsp.file name.txt variants
@@ -5028,7 +5028,7 @@ let top_level_file_runs (decls : decl list) : decl list list =
     | DProtocol (_, _, sp) | DMod (_, _, _, sp) | DSig (_, _, sp)
     | DInterface (_, sp) | DImpl (_, sp) | DExtern (_, sp) | DUse (_, sp)
     | DAlias (_, sp) | DNeeds (_, sp) | DProofCap (_, _, sp) | DOpts (_, sp)
-    | DAlwaysLinearType (_, _, _, _, sp) | DTransitions (_, _, sp) | DApp (_, sp)
+    | DAlwaysLinearType (_, _, _, _, _, sp) | DTransitions (_, _, sp) | DApp (_, sp)
     | DDeriving (_, _, sp) | DSatisfy (_, _, sp) | DTest (_, sp)
     | DDescribe (_, _, sp) | DSetup (_, sp) | DSetupAll (_, sp) -> sp
   in

@@ -20502,7 +20502,7 @@ let test_stdlib_declares_no_reserved_type () =
   let found = ref [] in
   let rec walk path ds =
     List.iter (function
-        | March_ast.Ast.DType (_, n, _, _, _) | March_ast.Ast.DAlwaysLinearType (_, n, _, _, _)
+        | March_ast.Ast.DType (_, n, _, _, _) | March_ast.Ast.DAlwaysLinearType (_, _, n, _, _, _)
           when March_typecheck.Typecheck_nominal.is_reserved n.March_ast.Ast.txt ->
           found := (path ^ "." ^ n.March_ast.Ast.txt) :: !found
         | March_ast.Ast.DMod (m, _, inner, _) -> walk (path ^ "." ^ m.March_ast.Ast.txt) inner

@@ -690,7 +690,41 @@ let test_with_connection_host_base_ok () =
   accepts "with_connection's base URL path is never sent"
     (program ~a_needs:path_needs
        (fn_go
-          {|match HttpClient.with_connection(HttpClient.new_client(), "https://example.com", fn d -> p) do
+          {|match HttpClient.with_connection(HttpClient.new_client(), "https://example.com", fn _ -> p) do
+        Ok(r) -> r
+        Err(_) -> "err"
+      end|}))
+
+(* A request on the connection takes no URL the compiler can read; the
+   connection holds the scope it was opened under, and `request_on` checks
+   each request against it at run time (lib/caps/net_dest.ml,
+   `scope_carried`; test/native/http_keepalive_reconnect_reuse.march runs
+   the guard). *)
+let with_connection_request =
+  {|match HttpClient.with_connection(HttpClient.new_client(), "https://example.com", fn conn ->
+          match Http.get("https://example.com/v1/weather/" ++ p) do
+            Ok(req) ->
+              let (_, r) = HttpClient.request_on(conn, Http.set_body(req, ""))
+              match r do
+                Ok(_) -> "ok"
+                Err(_) -> "err"
+              end
+            Err(_) -> "bad url"
+          end) do
+        Ok(r) -> r
+        Err(_) -> "err"
+      end|}
+
+let test_request_on_in_scoped_module_ok () =
+  accepts "request_on in a host-scoped module" (program (fn_go with_connection_request));
+  accepts "request_on in a path-scoped module"
+    (program ~a_needs:path_needs (fn_go with_connection_request))
+
+let test_with_connection_other_host_rejected () =
+  rejects "with_connection to a host outside the scope" ~code:"cap_host_scope"
+    (program
+       (fn_go
+          {|match HttpClient.with_connection(HttpClient.new_client(), "https://other.org", fn _ -> p) do
         Ok(r) -> r
         Err(_) -> "err"
       end|}))
@@ -700,6 +734,8 @@ let tests =
     Alcotest.test_case "CRLF literal rejected" `Slow test_crlf_literal_rejected;
     Alcotest.test_case "fragment via helper rejected" `Slow test_fragment_via_helper_rejected;
     Alcotest.test_case "with_connection host base ok" `Slow test_with_connection_host_base_ok;
+    Alcotest.test_case "request_on in a scoped module ok" `Slow test_request_on_in_scoped_module_ok;
+    Alcotest.test_case "with_connection other host rejected" `Slow test_with_connection_other_host_rejected;
     Alcotest.test_case "literal path in scope ok" `Slow test_literal_path_in_scope_ok;
     Alcotest.test_case "literal path outside rejected" `Slow test_literal_path_outside_rejected;
     Alcotest.test_case "prefix inside ok" `Slow test_prefix_inside_ok;

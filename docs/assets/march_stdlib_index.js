@@ -177,6 +177,8 @@ window.marchModuleIndex = {
     "Authority",
     "Channel",
     "HttpServer",
+    "Json",
+    "List",
     "Map",
     "Option",
     "PubSub",

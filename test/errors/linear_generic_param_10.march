@@ -1,0 +1,21 @@
+-- An affine value cannot leave through a type variable. `with_conn` is
+-- generic in its callback's result `r`, so it may copy what the callback
+-- returns; a callback that returns its affine `conn` used to be accepted,
+-- and the `conn` came back as an ordinary value that could be used twice.
+-- (specs/progress/2026-12-16-affine-value-through-type-variable-untracked.md)
+-- EXPECT-ERROR: is affine, but `A.with_conn` is generic in a parameter of that type
+mod T do
+  mod A do
+    opaque type Conn = MkConn(Int)
+    fn with_conn(f : affine Conn -> r) : r do f(MkConn(1)) end
+    fn req(conn : affine Conn, x : Int) : (affine Conn, Int) do
+      match conn do MkConn(n) -> (MkConn(n), x) end
+    end
+  end
+
+  fn main() do
+    let c = A.with_conn(fn conn -> conn)
+    let (_, a) = A.req(c, 1)
+    a
+  end
+end

@@ -1,0 +1,18 @@
+-- A value of an `always_affine type` cannot be passed to a function that is
+-- generic in it: the function may copy the value.
+-- (specs/progress/2026-12-16-affine-is-per-binding-not-per-type.md)
+-- EXPECT-ERROR: `Ticket` is affine, but `dup` is generic in a parameter of that type
+mod T do
+  always_affine type Ticket = Ticket(Int)
+
+  fn spend(t : Ticket) : Int do
+    match t do Ticket(n) -> n end
+  end
+
+  fn dup(x : a) : (a, a) do (x, x) end
+
+  fn main() : Int do
+    let (a, b) = dup(Ticket(1))
+    spend(a) + spend(b)
+  end
+end

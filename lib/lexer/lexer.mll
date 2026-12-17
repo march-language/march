@@ -131,6 +131,7 @@ let () =
       ("setup",     SETUP);
       ("setup_all", SETUP_ALL);
       ("always_linear", ALWAYSLINEAR);
+      ("always_affine", ALWAYSAFFINE);
       ("tag",           TAG);
       ("transitions",   TRANSITIONS);
       ("via",           VIA);

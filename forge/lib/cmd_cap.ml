@@ -45,7 +45,7 @@ and extract_one acc = function
   | Ast.DNeeds (paths, _) ->
     let strs = List.map (fun (p, _) -> List.map (fun n -> n.Ast.txt) p) paths in
     { acc with needs = acc.needs @ strs }
-  | Ast.DAlwaysLinearType (_, name, _, _, _) ->
+  | Ast.DAlwaysLinearType (_, _, name, _, _, _) ->
     { acc with always_linear = acc.always_linear @ [name.Ast.txt] }
   | Ast.DTransitions (name, arms, _) ->
     { acc with transitions = acc.transitions @ [(name.Ast.txt, arms)] }

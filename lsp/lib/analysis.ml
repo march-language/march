@@ -267,7 +267,7 @@ let rec collect_decl ~def_map ~use_map ~doc_map ~calls ~actors_tbl ?(prefix = ""
     collect_expr ~def_map ~use_map ~calls b.bind_expr
 
   | Ast.DType (_, name, _, typedef, _)
-  | Ast.DAlwaysLinearType (_, name, _, typedef, _) ->
+  | Ast.DAlwaysLinearType (_, _, name, _, typedef, _) ->
     add_def name.txt name.span;
     (match typedef with
      | Ast.TDVariant vs ->
@@ -2732,7 +2732,7 @@ let analyse ~filename ~src : t =
             | Ast.DProofCap (_, _, sp) -> sp
             | Ast.DOpts (_, sp)     -> sp
             | Ast.DTransitions (_, _, sp) -> sp
-            | Ast.DAlwaysLinearType (_, _, _, _, sp) -> sp
+            | Ast.DAlwaysLinearType (_, _, _, _, _, sp) -> sp
             | Ast.DSetup (_, sp)    -> sp
             | Ast.DSetupAll (_, sp) -> sp
             | _                     -> Ast.dummy_span
@@ -3522,7 +3522,7 @@ let analyse ~filename ~src : t =
             | _ -> None) user_decls;
       always_linear_names =
         List.filter_map (function
-            | Ast.DAlwaysLinearType (_, n, _, _, _) -> Some n.Ast.txt
+            | Ast.DAlwaysLinearType (_, _, n, _, _, _) -> Some n.Ast.txt
             | _ -> None) user_decls;
       param_name_map   = build_param_name_map user_decls;
       proof_cap_defs }

@@ -223,7 +223,7 @@ let ast_phase (m : module_) phase_name =
 
     | DTransitions _ -> ()
     | DType (vis, name, _tvars, tdef, _)
-    | DAlwaysLinearType (vis, name, _tvars, tdef, _) ->
+    | DAlwaysLinearType (_, vis, name, _tvars, tdef, _) ->
       let id = "type_" ^ name.txt in
       let detail = match tdef with
         | TDAlias (t, _)  -> "alias " ^ ty_to_str t

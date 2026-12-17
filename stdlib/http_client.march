@@ -80,6 +80,14 @@ mod HttpClient do
   -- Fields: request_steps, response_steps, error_steps,
   --         max_redirects (0=disabled), max_retries (0=disabled), retry_backoff_ms
 
+  -- Connection: what the `with_connection` callback holds. The socket that
+  -- is current, the client whose pipeline each request runs through, and the
+  -- host scope of the module that opened it ("" = none). It is opaque and
+  -- `always_affine`: every binding of a Connection, in any module, may be
+  -- used at most once. `request_on` uses the value up and returns the one to
+  -- use next, which holds a different socket after a reconnect.
+  always_affine opaque type Connection = Connection(Socket, Client, String)
+
   -- -----------------------------------------------------------------------
   -- Client construction
   -- -----------------------------------------------------------------------
@@ -668,47 +676,59 @@ mod HttpClient do
 
   doc """
   Run `req` through the pipeline on an already-open connection `s`.
-  This is the engine behind the `do_request` callback of `with_connection`.
 
   Same phases as `run`, except that the request is sent with
   `transport_keepalive(s, req, max_retries)`: on a send/receive failure
   the connection is closed and a fresh one opened, up to `max_retries`
   times. A fresh connection opened that way serves this one request and is
   then closed; once `s` is closed, each later request on it opens its own
-  connection without spending a retry. Redirects still go over new
-  connections (`handle_redirects`). Returns `Ok(response)` or the result
-  of the error steps.
+  connection without spending a retry. To keep the fresh connection for the
+  requests that follow, use `with_connection` and `request_on`, which hand
+  it back. Redirects still go over new connections (`handle_redirects`).
+  Returns `Ok(response)` or the result of the error steps.
   """
   fn run_on(s : Socket needs c, req_steps, resp_steps, err_steps, max_redir, max_retries, req) do
     run_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, 0, req, "")
   end
 
   pfn run_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, backoff_ms, req, scope) do
+    let (used, result) = send_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, backoff_ms, req, scope)
+    -- `used` is a replacement connection whenever `s` is now closed;
+    -- nothing else holds it, so close it here.
+    let _ = if handle_is_closed(s) do Socket.close(used) else Ok(()) end
+    result
+  end
+
+  -- The engine behind `run_on` and `request_on`: run `req` through the
+  -- pipeline on `s` and return `(socket, result)`, where `socket` is the
+  -- connection to use for the next request. That is `s` itself unless the
+  -- transport had to reconnect; then it is the new connection (`s` is
+  -- closed) and the caller owns it. When every attempt failed, it is `s`,
+  -- closed.
+  pfn send_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, backoff_ms, req, scope) do
     match run_request_steps(req_steps, req) do
-    Err(e) -> run_error_steps(err_steps, req, e)
+    Err(e) -> (s, run_error_steps(err_steps, req, e))
     Ok(transformed_req) ->
       match hc_check_request(scope, transformed_req) do
-      Err(e) -> Err(e)
+      Err(e) -> (s, Err(e))
       Ok(_) -> do
-      -- A connection an earlier request had to replace is closed: open a
+      -- A connection an earlier request had to give up on is closed: open a
       -- fresh one for this request instead of spending a retry on it.
       let sent = if handle_is_closed(s) do reconnect_backoff(transformed_req, max_retries, backoff_ms)
                  else keepalive_backoff(s, transformed_req, max_retries, backoff_ms) end
       match sent do
       Err(transport_err) ->
-        run_error_steps(err_steps, transformed_req, HttpTransportError(transport_err))
+        (s, run_error_steps(err_steps, transformed_req, HttpTransportError(transport_err)))
       Ok((used, resp)) ->
-        -- `used` is a replacement connection whenever `s` is now closed;
-        -- nothing else holds it, so close it here.
-        let _ = if handle_is_closed(s) do Socket.close(used) else Ok(()) end
-        match handle_redirects_scoped(transformed_req, resp, max_redir, 0, scope) do
-        Err(e) -> run_error_steps(err_steps, transformed_req, e)
-        Ok(final_resp) ->
-          match run_response_steps(resp_steps, transformed_req, final_resp) do
+        let result = match handle_redirects_scoped(transformed_req, resp, max_redir, 0, scope) do
           Err(e) -> run_error_steps(err_steps, transformed_req, e)
-          Ok((_, response)) -> Ok(response)
+          Ok(final_resp) ->
+            match run_response_steps(resp_steps, transformed_req, final_resp) do
+            Err(e) -> run_error_steps(err_steps, transformed_req, e)
+            Ok((_, response)) -> Ok(response)
+            end
           end
-        end
+        (used, result)
       end
       end
       end
@@ -767,31 +787,50 @@ mod HttpClient do
   end
 
   doc """
-  Open a keep-alive connection and run a function with it.
-  The function receives a `do_request` callback that sends requests
-  on the shared connection. Connection is closed when done.
+  Open a keep-alive connection to `url` and run `callback` with it.
 
-  Returns `Ok(result)` where `result` is whatever the callback returned
-  (each `do_request(req)` itself returns `Result(Response, HttpError)`),
+  The callback receives a connection `conn`. Send a request with
+  `request_on(conn, req)`, which returns a pair: the connection to use for
+  the next request, and the result of this one. Rebinding the same name
+  reads well:
+
+      let (conn, r1) = HttpClient.request_on(conn, req1)
+      let (conn, r2) = HttpClient.request_on(conn, req2)
+
+  A connection is `affine`: each value may be used at most once, so using
+  a `conn` again after it went into `request_on` is a compile error
+  (`linear_used_twice`). Dropping it is allowed, so a `let?` in the callback
+  may return early.
+
+  Returns `Ok(result)` where `result` is whatever the callback returned,
   `Err(StepError("url", ...))` if `url` does not parse, or
   `Err(HttpTransportError(e))` if the connection cannot be opened. Only the
   scheme, host and port of `url` are used to connect; each request carries
-  its own path. If the callback panics the connection is not closed.
+  its own path.
+
+  Closing: when the callback returns, `with_connection` closes the
+  connection it opened. It cannot see a connection that `request_on`
+  opened to replace a failed one, because the callback need not hand its
+  `conn` back. That one is released when its `conn` is dropped: at once in
+  a compiled program, at a later garbage collection in the interpreter.
+  Call `HttpClient.close(conn)` at the end of the callback to close it at a
+  known point. If the callback panics the connection is not closed.
 
   ## Examples
 
-      HttpClient.with_connection(client, "http://api.example.com", fn do_request ->
+      HttpClient.with_connection(client, "http://api.example.com", fn conn ->
         let users = Result.unwrap(Http.get("http://api.example.com/users"))
         let posts = Result.unwrap(Http.get("http://api.example.com/posts"))
-        let r1 = do_request(Http.set_body(users, ""))
-        let r2 = do_request(Http.set_body(posts, ""))
+        let (conn, r1) = HttpClient.request_on(conn, Http.set_body(users, ""))
+        let (conn, r2) = HttpClient.request_on(conn, Http.set_body(posts, ""))
+        HttpClient.close(conn)
         (r1, r2))
 
-      march> HttpClient.with_connection(HttpClient.new_client(), "bad", fn d -> 1)
+      march> HttpClient.with_connection(HttpClient.new_client(), "bad", fn conn -> 1)
       Err(StepError("url", "invalid url: bad"))
   """
   @[net_dest(url)]
-  fn with_connection(client, url, callback) do
+  fn with_connection(client, url, callback : affine Connection -> r) do
     with_connection_scoped(client, url, callback, "")
   end
 
@@ -802,19 +841,72 @@ mod HttpClient do
       match HttpTransport.connect(base_req) do
       Err(e) -> Err(HttpTransportError(e))
       Ok(s) -> do
-        match client do
-        Client(req_steps, resp_steps, err_steps, max_redir, max_retries, backoff_ms) -> do
-          fn do_request(req) do
-            run_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, backoff_ms, req, scope)
-          end
-          let result = callback(do_request)
-          let _ = Socket.close(s)
-          Ok(result)
-        end
-        end
+        let result = callback(Connection(s, client, scope))
+        -- `s` is closed already if a request replaced it; then this is a
+        -- no-op, and the replacement goes with the callback's last `conn`.
+        let _ = Socket.close(s)
+        Ok(result)
+      end
       end
     end
     end
+  end
+
+  doc """
+  Send `req` on a connection from `with_connection`, through the client's
+  pipeline. Returns `(conn, result)`: `conn` is the connection to use for
+  the next request, `result` is `Ok(response)` or the result of the error
+  steps, as `run` gives.
+
+  The request is sent on the open socket. On a send/receive failure the
+  socket is closed and a new one opened, up to the client's `max_retries`
+  times (waiting its `backoff_ms` before each); the returned `conn` then
+  holds the new socket, so later requests reuse it. When every attempt
+  fails, the returned `conn` holds a closed socket and the next
+  `request_on` opens a fresh one without spending a retry. Redirects go
+  over new connections (`handle_redirects`).
+
+  `conn` is used up by the call: reusing it afterwards is a compile error.
+
+  ## Examples
+
+      HttpClient.with_connection(client, "http://api.example.com", fn conn ->
+        let req = Result.unwrap(Http.get("http://api.example.com/users"))
+        let (conn, r) = HttpClient.request_on(conn, Http.set_body(req, ""))
+        HttpClient.close(conn)
+        r)
+  """
+  fn request_on(conn : affine Connection, req) : (affine Connection, Result(Response(String), HttpError)) do
+    conn_request(conn, req)
+  end
+
+  -- Matching on `conn` is its one use; the parts it yields are ordinary
+  -- values.
+  pfn conn_request(conn : Connection, req) do
+    match conn do
+    Connection(s, client, scope) ->
+      match client do
+      Client(req_steps, resp_steps, err_steps, max_redir, max_retries, backoff_ms) ->
+        let (used, result) = send_on_scoped(s, req_steps, resp_steps, err_steps, max_redir, max_retries, backoff_ms, req, scope)
+        (Connection(used, client, scope), result)
+      end
+    end
+  end
+
+  doc """
+  Close a connection from `with_connection` now. Optional: a connection
+  that is dropped is closed too, but in the interpreter only at a later
+  garbage collection. `conn` is used up by the call.
+  """
+  fn close(conn : affine Connection) : () do
+    conn_close(conn)
+  end
+
+  pfn conn_close(conn : Connection) : () do
+    match conn do
+    Connection(s, _, _) ->
+      let _ = Socket.close(s)
+      ()
     end
   end
 

@@ -197,7 +197,7 @@ let module_refs_in_decls ?within (decls : Ast.decl list) : StringSet.t =
           ex c.Ast.fc_body) def.Ast.fn_clauses
     | Ast.DLet (_, b, _) -> ex b.Ast.bind_expr
     | Ast.DType (_, _, _, td, _)
-    | Ast.DAlwaysLinearType (_, _, _, td, _) ->
+    | Ast.DAlwaysLinearType (_, _, _, _, td, _) ->
       (match td with
        | Ast.TDAlias (t, _) -> ty t
        | Ast.TDRecord flds -> List.iter (fun (f : Ast.field) -> ty f.Ast.fld_ty) flds
@@ -306,7 +306,7 @@ let unqualified_module_deps
           ex c.Ast.fc_body) def.Ast.fn_clauses
     | Ast.DLet (_, b, _) -> pat b.Ast.bind_pat; ex b.Ast.bind_expr
     | Ast.DType (_, _, _, td, _)
-    | Ast.DAlwaysLinearType (_, _, _, td, _) ->
+    | Ast.DAlwaysLinearType (_, _, _, _, td, _) ->
       (match td with
        | Ast.TDAlias (t, _) -> ty t
        | Ast.TDRecord flds -> List.iter (fun (f : Ast.field) -> ty f.Ast.fld_ty) flds
@@ -357,7 +357,7 @@ let dependency_order_dmod_run (run : Ast.decl list) : Ast.decl list =
     List.iter (fun (modname, (decls, _)) ->
         List.iter (function
           | Ast.DType (Ast.Public, tname, _, td, _)
-          | Ast.DAlwaysLinearType (Ast.Public, tname, _, td, _) ->
+          | Ast.DAlwaysLinearType (_, Ast.Public, tname, _, td, _) ->
             if not (Hashtbl.mem type_owner tname.Ast.txt) then
               Hashtbl.replace type_owner tname.Ast.txt modname;
             (match td with
