@@ -14183,7 +14183,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
   let entry_own_types =
     List.filter_map (function
         | Ast.DType (_, name, _, _, _)
-        | Ast.DAlwaysLinearType (_, name, _, _, _) -> Some name.Ast.txt
+        | Ast.DAlwaysLinearType (_, _, name, _, _, _) -> Some name.Ast.txt
         | _ -> None) m.Ast.mod_decls in
   (* Pass 1: forward-reference placeholders for functions and type/ctor names *)
   (* Opaque type names per top-level module, from sibling `sig <Mod>` decls: the
