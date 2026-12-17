@@ -1,0 +1,44 @@
+-- test/native/channel_socket_frames.march
+--
+-- Server for test/test_channel_socket.sh: an HTTP server that mounts
+-- ChannelSocket.plug_for at /socket with one route, "room:*".
+--
+--   /socket/websocket   the channel WebSocket endpoint
+--   /                   HTTP: "ok" (liveness probe)
+--
+-- Not a self-checking fixture: it is a server, run by the shell test.
+
+mod ChannelSocketFrames do
+  needs IO.Console
+  needs IO.NetListen
+  needs IO.WebSocket
+  needs IO.Process
+
+  fn router(conn) do
+    match (HttpServer.method(conn), HttpServer.path_info(conn)) do
+    (:get, Nil) -> conn |> HttpServer.text(200, "ok")
+    _ -> conn |> HttpServer.text(404, "Not Found")
+    end
+  end
+
+  fn port() : Int do
+    match Authority.must(Process.env("CSF_PORT")) do
+    Some(p) ->
+      match string_to_int(p) do
+      Some(n) -> n
+      None -> 9898
+      end
+    None -> 9898
+    end
+  end
+
+  fn main() do
+    let routes = [Channel.channel_route("room:*", "RoomChannel")]
+    let cfg = ChannelSocket.make_config("/socket", routes, fn (_params, sock) -> Ok(sock))
+    Authority.must(HttpServer.new(port())
+    |> HttpServer.plug(ChannelSocket.plug_for(cfg))
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+
+end

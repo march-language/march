@@ -348,6 +348,11 @@ mod Prelude do
   end
 
   -- ---- Show impls for generic containers ----
+  --
+  -- A String element prints quoted and escaped (`["a"]`, `Some("a")`,
+  -- `("a", 1)`), as it does inside a record or a user constructor; only a
+  -- top-level String is bare.  `__show_elem(x, show(x))` is that rule: it
+  -- quotes when `x` is a String and returns `show(x)` otherwise.
 
   impl Show(List(a)) when Show(a) do
     -- No bare `map` here: a user's own top-level `map` may shadow the
@@ -357,7 +362,7 @@ mod Prelude do
       fn go(acc : List(String), rest) : List(String) do
         match rest do
         Nil        -> reverse(acc)
-        Cons(h, t) -> go(Cons(show(h), acc), t)
+        Cons(h, t) -> go(Cons(__show_elem(h, show(h)), acc), t)
         end
       end
       "[" ++ string_join(go(Nil, xs), ", ") ++ "]"
@@ -368,7 +373,7 @@ mod Prelude do
     fn show(opt) do
       match opt do
       None    -> "None"
-      Some(x) -> "Some(" ++ show(x) ++ ")"
+      Some(x) -> "Some(" ++ __show_elem(x, show(x)) ++ ")"
       end
     end
   end
@@ -376,8 +381,8 @@ mod Prelude do
   impl Show(Result(a, e)) when Show(a), Show(e) do
     fn show(r) do
       match r do
-      Ok(x)  -> "Ok(" ++ show(x) ++ ")"
-      Err(e) -> "Err(" ++ show(e) ++ ")"
+      Ok(x)  -> "Ok(" ++ __show_elem(x, show(x)) ++ ")"
+      Err(e) -> "Err(" ++ __show_elem(e, show(e)) ++ ")"
       end
     end
   end
@@ -390,28 +395,28 @@ mod Prelude do
   impl Show((a, b)) when Show(a), Show(b) do
     fn show(t) do
       let (x, y) = t
-      "(" ++ show(x) ++ ", " ++ show(y) ++ ")"
+      "(" ++ __show_elem(x, show(x)) ++ ", " ++ __show_elem(y, show(y)) ++ ")"
     end
   end
 
   impl Show((a, b, c)) when Show(a), Show(b), Show(c) do
     fn show(t) do
       let (x, y, z) = t
-      "(" ++ show(x) ++ ", " ++ show(y) ++ ", " ++ show(z) ++ ")"
+      "(" ++ __show_elem(x, show(x)) ++ ", " ++ __show_elem(y, show(y)) ++ ", " ++ __show_elem(z, show(z)) ++ ")"
     end
   end
 
   impl Show((a, b, c, d)) when Show(a), Show(b), Show(c), Show(d) do
     fn show(t) do
       let (w, x, y, z) = t
-      "(" ++ show(w) ++ ", " ++ show(x) ++ ", " ++ show(y) ++ ", " ++ show(z) ++ ")"
+      "(" ++ __show_elem(w, show(w)) ++ ", " ++ __show_elem(x, show(x)) ++ ", " ++ __show_elem(y, show(y)) ++ ", " ++ __show_elem(z, show(z)) ++ ")"
     end
   end
 
   impl Show((a, b, c, d, e)) when Show(a), Show(b), Show(c), Show(d), Show(e) do
     fn show(t) do
       let (v, w, x, y, z) = t
-      "(" ++ show(v) ++ ", " ++ show(w) ++ ", " ++ show(x) ++ ", " ++ show(y) ++ ", " ++ show(z) ++ ")"
+      "(" ++ __show_elem(v, show(v)) ++ ", " ++ __show_elem(w, show(w)) ++ ", " ++ __show_elem(x, show(x)) ++ ", " ++ __show_elem(y, show(y)) ++ ", " ++ __show_elem(z, show(z)) ++ ")"
     end
   end
 
@@ -489,10 +494,12 @@ mod Prelude do
   current authority refuses it. Used as a statement, the result is simply
   discarded.
   Works for Int, Float, String, Bool, List, Option, Result, tuples,
-  and any type with an explicit impl Show. A String prints without quotes.
+  and any type with an explicit impl Show. A String prints without quotes;
+  a String inside a list, option, result or tuple prints quoted.
 
       println([1, 2])     -- prints [1, 2]
       println("hi")       -- prints hi
+      println(["hi"])     -- prints ["hi"]
   """
   fn println(x) : Result((), CapError) do
     match Authority.check("IO.Console", "stdout") do
@@ -504,8 +511,9 @@ mod Prelude do
   end
 
   doc """
-  Short alias for `to_string`: the value's Show representation. Strings
-  nested inside a list, option or tuple are shown without quotes.
+  Short alias for `to_string`: the value's Show representation. A String
+  is returned as it is; a String nested inside a list, option, result or
+  tuple is quoted and escaped.
 
   ## Examples
 

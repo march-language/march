@@ -165,12 +165,29 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`ChannelSocket.route_msg` is pure and takes three arguments.** `route_msg(active, msg, routes)` returns `(active, replies)`, the messages to send back to the client, and sends nothing itself; it was `route_msg(active, msg, routes, cfg, transport_pid)`, returned only the registry and cast its replies to `transport_pid`. A `phx_join` no longer registers the transport pid as the topic's channel.
+- **`to_string` quotes a String inside a list, option, result or tuple.**
+  `to_string(["a", "b"])` is now `["a", "b"]` (was `[a, b]`), `Some("a")` prints `Some("a")`
+  (was `Some(a)`) and `("a", 1)` prints `("a", 1)` (was `(a, 1)`), with `"`, `\` and
+  newlines escaped, the way a String inside a record or a constructor already printed. So
+  `["a, b"]` and `["a", "b"]` no longer print the same. A top-level String is unchanged:
+  `to_string("a")`, `println("a")` and `"${s}"` still give `a`. This applies to `println`,
+  `show`, `str`, `inspect`, `debug` and string interpolation, on the interpreter, compiled
+  code and `--target js` alike. Code that compares or parses the printed form of a
+  container of Strings needs updating.
+- **A failed property prints String inputs quoted.** A `Check.all` report shows
+  `s = "hello"` and `xs = ["a"]` where it showed `s = hello` and `xs = [a]`.
+
 - **The HTTP server scales better across cores.** Requests on different cores used to
   write the same counters: reference counts of the handler pipeline and its route table,
   the process registry's lock, memory-reclamation and code-version bookkeeping. They no
   longer do. For a small routed `GET` on 8 cores, CPU time per request fell from about
   15 to 7.5 microseconds; on one core it is unchanged. The pipeline passed to
   `HttpServer.listen` is now kept until the process exits.
+- **The HTTP server starts one event loop per CPU it may use**, not per CPU of the
+  machine. In a container limited to 4 of 14 CPUs it used to start 14, which made its
+  slowest responses several times slower. `MARCH_HTTP_EVLOOP_THREADS` still sets the
+  number by hand.
 - **Faster reflection reports and native checks of library files.** Reflection reports
   reuse termination certificates from refinement checking when possible. Capability-only
   file checks start from the library's own functions and lower the standard-library
@@ -392,6 +409,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A Phoenix heartbeat, a `phx_join`, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`. No channel process is started yet, so every `phx_join` is answered with an error reply.
+- **HTTP HEAD responses.** The native and interpreted servers omit the body
+  and automatic Content-Length for HEAD. An explicit Content-Length from the
+  handler can describe the corresponding GET representation.
 - **`--refine-audit`:** a lemma whose theorem calls a function of another module (`{Unit | Option.is_some(checked_div(a, b)) == (b != 0)}`) is no longer listed as an unenforced refinement. The audit compared the predicate text before and after desugaring, and a qualified call printed as `<predicate>` before.
 - **Lemmas:** two `let` quirks in lemma bodies. A `let` in one `match` arm that reuses the name of another arm's pattern variable no longer makes a recursive lemma `invalid_lemma` (L4). An `assert` that names a `let` bound to a constructor value (`let a = AMsg(f, t)`) now proves like the same assert with the constructor written inline.
 - **Termination checking:** a top-level function that shares its name with an interface method the stdlib calls (a user `fn show(s : Set(Int))` that calls `to_string`) is no longer reported as a recursive unit. The call graph resolved the stdlib's own bare `show(h)` to the user's function.

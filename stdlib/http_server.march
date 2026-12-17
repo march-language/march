@@ -386,6 +386,10 @@ mod HttpServer do
   primary way to respond; later plugs in the pipeline are skipped. The
   response is written by the runtime after the pipeline returns.
 
+  For HEAD, the runtime sends the headers without the body and omits the
+  automatic Content-Length. Set Content-Length explicitly only if the size
+  of the corresponding GET representation is known.
+
   Panics if the conn is already halted (by `send_resp`, a helper such as
   `text`/`json`, or `halt`): a double response is always a handler bug, and
   silently overwriting the first reply would mask it.

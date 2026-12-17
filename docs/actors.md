@@ -1081,7 +1081,7 @@ actor's data, not just its counters.
 ```march
 let d = Authority.must(Actor.debug())
 match Actor.inspect_state(d, counter, 100) do
-  Ok(s) -> println(s)            -- { count: 3, tags: [a, b], best: Some(3) }
+  Ok(s) -> println(s)            -- { count: 3, tags: ["a", "b"], best: Some(3) }
   Err(InspectTimeout) -> println("busy")
   Err(InspectDead) -> println("gone")
   Err(InspectSelf) -> println("asked itself")

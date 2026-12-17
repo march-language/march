@@ -1,2 +1,2 @@
-simple: Ok(Ok([[a, "b, c", d], [x, "y ""z""", w]]))
-rfc4180: Ok(Ok([[a, b,c, d], [x, y "z", w]]))
+simple: Ok(Ok([["a", "\"b", "c\"", "d"], ["x", "\"y \"\"z\"\"\"", "w"]]))
+rfc4180: Ok(Ok([["a", "b,c", "d"], ["x", "y \"z\"", "w"]]))

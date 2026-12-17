@@ -1936,15 +1936,10 @@ let rec show_dispatch (v : value) : string =
   | VString s -> s
   | VAtom a   -> ":" ^ a
   | VTuple vs ->
-    (* Tuples format through [show] recursively — a nested string is DISPLAYED
-       (unquoted), matching each element's own `show` and the compiled tuple
-       Show impls (`Show$Tuple<N>`, prelude).  Without this, tuples fell to the
-       repr-form [value_to_string], which QUOTES nested strings, diverging from
-       compiled output — the interpreter was internally inconsistent too
-       (Option/List go through their unquoted Show impls, only tuples quoted).
-       [value_to_string] itself is unchanged (it is the repr form, pinned by
-       test_value_to_string). *)
-    "(" ^ String.concat ", " (List.map show_dispatch vs) ^ ")"
+    (* Each element by its own `show` (so a user `impl Show` is honoured),
+       except that a String element is quoted: see [show_elem].  The same
+       text as the compiled tuple Show impls (`Show$Tuple<N>`, prelude). *)
+    "(" ^ String.concat ", " (List.map show_elem vs) ^ ")"
   | _ ->
     (match type_name_of_value v with
      | Some tname ->
@@ -1955,6 +1950,15 @@ let rec show_dispatch (v : value) : string =
            | other     -> value_to_string other)
         | None -> value_to_string v)
      | None -> value_to_string v)
+
+(** An element of a List / Option / Result / tuple: a String is quoted and
+    escaped, as [value_to_string] prints it inside a record or constructor;
+    anything else is its own [show_dispatch].  The prelude's container Show
+    impls reach the same rule through the `__show_elem` builtin. *)
+and show_elem (v : value) : string =
+  match v with
+  | VString _ -> value_to_string v
+  | _ -> show_dispatch v
 
 (* ------------------------------------------------------------------ *)
 (* Base environment                                                    *)

@@ -3,9 +3,12 @@
 -- ChannelSocket integrates the Channel wire protocol with March's WebSocket
 -- server.  A socket endpoint is mounted in the HTTP router and handles:
 --   1. WebSocket upgrade for incoming connections.
---   2. Authentication via the user-supplied connect/2 callback.
---   3. Routing incoming phx_join messages to the correct channel handler.
---   4. Forwarding ChannelPush messages from channel processes to the wire.
+--   2. Heartbeats, and a reply to every other client message.
+--
+-- NOT YET: no channel process is started on phx_join, so every join is
+-- answered with a phx_reply "error" and no event reaches a handler; and
+-- connect_fn is never called, so connections are not authenticated. See
+-- specs/todos/2026-11-11-channel-socket-join-is-a-stub.md.
 --
 -- Usage:
 --
@@ -25,15 +28,13 @@
 --   end
 --
 -- Socket route list:
---   Each ChannelRoute maps a topic pattern to a handler name string.
---   On join, the handler name is used to look up the handler functions in
---   the environment (see ChannelServer for the handler function protocol).
+--   Each ChannelRoute maps a topic pattern to a handler name string. The
+--   name is not resolved to code yet.
 --
 -- Transport loop (per client connection):
 --   The WebSocket handler runs a loop reading frames from the wire,
---   deserialising them as ChannelMsg, and dispatching to channel processes.
---   Outbound ChannelPush messages from channel processes are serialised
---   and sent back over the WebSocket.
+--   deserialising them as ChannelMsg, and writing route_msg's replies back
+--   over the same WebSocket.
 --
 -- See also: channel.march, channel_server.march, websocket.march.
 --
@@ -210,85 +211,62 @@ mod ChannelSocket do
 
   -- ── Message routing helpers ────────────────────────────────────────────────
 
-  doc """
-  Route a parsed ChannelMsg to the appropriate channel process or handle it
-  as a socket-level message (phx_join, phx_leave, phx_heartbeat).
-  Returns an updated ActiveChannels or triggers side effects.
-  By event:
-  - `phx_join`: with no matching route, pushes a phx_error ("unmatched
-    topic") to `transport_pid`; with one, registers `transport_pid` itself as
-    the topic's channel pid. No channel process is spawned and no join reply
-    is sent yet.
-  - `phx_leave`: casts `ChannelLeave("user_left")` to the topic's channel and
-    deregisters it (no-op when not joined).
-  - `phx_heartbeat`: pushes a phx_reply with status "ok" on topic "phoenix".
-  - anything else: casts `ChannelIn(ref, event, payload)` to the topic's
-    channel, or pushes a phx_error ("not joined") when there is none.
-  `routes` is used; `cfg` is not.
-  Requires actor runtime.
+  pfn error_reply(join_ref, ref, topic, reason) do
+    Channel.reply_msg(join_ref, ref, topic, "error",
+      "{\"reason\":\"" ++ Json.escape_string(reason) ++ "\"}")
+  end
 
-      let active2 = ChannelSocket.route_msg(active, msg, routes, cfg, transport_pid)
+  doc """
+  Decide what one parsed client ChannelMsg does on this connection. Returns
+  the updated ActiveChannels and the messages to send back to the client, in
+  order. Pure: it sends nothing itself.
+  By event:
+  - `heartbeat` on topic `phoenix`: a phx_reply with status "ok".
+  - `phx_join`: a phx_reply with status "error". The reason is "unmatched
+    topic" when no route matches. When one does it is "channel processes are
+    not available": this module does not start a channel process yet, so no
+    join succeeds and nothing is registered.
+  - `phx_leave`: for a registered topic, deregisters it and returns a
+    phx_reply "ok" followed by phx_close; otherwise a phx_reply "error"
+    ("unmatched topic").
+  - anything else: a phx_reply "error", "unmatched topic" when the topic is
+    not registered, "channel processes are not available" when it is.
+  Every reply carries the request's `ref` and `join_ref`.
+
+      let routes = [Channel.channel_route("room:*", "RoomChannel")]
+      let beat = Channel.make_msg("", "7", "phoenix", "heartbeat", "{}")
+      let (_, out) = ChannelSocket.route_msg(ChannelSocket.empty_channels(), beat, routes)
+      List.map(out, Channel.serialize)
+      -- ["{\"join_ref\":\"\",\"ref\":\"7\",\"topic\":\"phoenix\",\"event\":\"phx_reply\",\"payload\":{\"status\":\"ok\",\"response\":{}}}"]
   """
-  fn route_msg(ac, msg, routes, cfg, transport_pid) do
+  fn route_msg(ac, msg, routes) do
     let topic     = Channel.msg_topic(msg)
     let event     = Channel.msg_event(msg)
     let ref       = Channel.msg_ref(msg)
     let join_ref  = Channel.msg_join_ref(msg)
-    let payload   = Channel.msg_payload(msg)
 
-    match event do
-    "phx_join" ->
-      -- Find handler, spawn channel process
-      match find_route(routes, topic) do
-      None ->
-        -- No route found — send error
-        do
-          let err = Channel.error_msg(join_ref, ref, topic, "unmatched topic")
-          actor_cast(transport_pid, ChannelPush("phx_error", Channel.serialize(err)))
-          ac
+    if topic == "phoenix" && event == "heartbeat" do
+      (ac, [Channel.reply_msg(join_ref, ref, "phoenix", "ok", "{}")])
+    else
+      match event do
+      "phx_join" ->
+        match find_route(routes, topic) do
+        None -> (ac, [error_reply(join_ref, ref, topic, "unmatched topic")])
+        Some(_) -> (ac, [error_reply(join_ref, ref, topic, "channel processes are not available")])
         end
-      Some(route) ->
-        -- Build a Channel.ChannelSocket for the new process
-        do
-          let sock = Channel.new_socket(topic, transport_pid, transport_pid, join_ref)
-          -- Record the topic → transport_pid association
-          register_channel(ac, topic, transport_pid)
-        end
-      end
 
-    "phx_leave" ->
-      -- Notify the channel process to leave
-      match lookup_channel(ac, topic) do
-      Some(ch_pid) ->
-        do
-          actor_cast(ch_pid, ChannelLeave("user_left"))
-          deregister_channel(ac, topic)
+      "phx_leave" ->
+        match lookup_channel(ac, topic) do
+        Some(_) ->
+          (deregister_channel(ac, topic),
+           [Channel.reply_msg(join_ref, ref, topic, "ok", "{}"), Channel.close_msg(join_ref, topic)])
+        None -> (ac, [error_reply(join_ref, ref, topic, "unmatched topic")])
         end
-      None -> ac
-      end
 
-    "phx_heartbeat" ->
-      -- Respond to heartbeat with phx_reply ok
-      do
-        let ok_msg = Channel.reply_msg("", ref, "phoenix", "ok", "{}")
-        actor_cast(transport_pid, ChannelPush("phx_reply", Channel.serialize(ok_msg)))
-        ac
-      end
-
-    _ ->
-      -- Regular event: forward to the channel process
-      match lookup_channel(ac, topic) do
-      Some(ch_pid) ->
-        do
-          actor_cast(ch_pid, ChannelIn(ref, event, payload))
-          ac
-        end
-      None ->
-        -- No channel joined for this topic yet
-        do
-          let err = Channel.error_msg(join_ref, ref, topic, "not joined")
-          actor_cast(transport_pid, ChannelPush("phx_error", Channel.serialize(err)))
-          ac
+      _ ->
+        match lookup_channel(ac, topic) do
+        Some(_) -> (ac, [error_reply(join_ref, ref, topic, "channel processes are not available")])
+        None -> (ac, [error_reply(join_ref, ref, topic, "unmatched topic")])
         end
       end
     end
@@ -331,8 +309,8 @@ mod ChannelSocket do
        request passes through unchanged.
     2. Upgrades to WebSocket.
     3. In the WS handler loop: reads frames, parses them as ChannelMsgs,
-       and routes them; unparseable frames are ignored, and on Close every
-       active channel is sent `ChannelLeave("disconnect")`.
+       routes them with `route_msg` and writes its replies back on the same
+       socket; unparseable frames are ignored, and the loop ends on Close.
 
   Usage:
     Authority.must(HttpServer.new(4000)
@@ -345,42 +323,42 @@ mod ChannelSocket do
     fn conn -> do
       let req_path = HttpServer.path(conn)
       if string_starts_with(req_path, socket_path) do
-        WebSocket.upgrade(conn, fn ws_sock -> ws_loop(ws_sock, empty_channels(), routes, cfg))
+        WebSocket.upgrade(conn, fn ws_sock -> ws_loop(ws_sock, empty_channels(), routes))
       else
         conn
       end
     end
   end
 
-  -- WebSocket read loop (requires actor runtime / WS runtime).
-  @[diverges] pfn ws_loop(ws_sock, active, routes, cfg) do
+  -- WebSocket read loop: route each text frame and write the replies back on
+  -- this socket. Runs until the peer closes.
+  @[diverges] pfn ws_loop(ws_sock, active, routes) do
     match WebSocket.recv(ws_sock) do
     TextFrame(text) ->
       match parse_frame(text) do
       Some(msg) ->
         do
-          let active2 = route_msg(active, msg, routes, cfg, 0)
-          ws_loop(ws_sock, active2, routes, cfg)
+          let (active2, out) = route_msg(active, msg, routes)
+          send_all(ws_sock, out)
+          ws_loop(ws_sock, active2, routes)
         end
       None ->
         -- Ignore unparseable frames
-        ws_loop(ws_sock, active, routes, cfg)
+        ws_loop(ws_sock, active, routes)
       end
-    Close(_, _) ->
-      -- Notify all active channels about disconnect
-      send_leave_all(all_channels(active), "disconnect")
+    Close(_, _) -> ()
     _ ->
-      ws_loop(ws_sock, active, routes, cfg)
+      ws_loop(ws_sock, active, routes)
     end
   end
 
-  pfn send_leave_all(pairs, reason) do
-    match pairs do
+  pfn send_all(ws_sock, msgs) do
+    match msgs do
     Nil -> ()
-    Cons((_, ch_pid), rest) ->
+    Cons(m, rest) ->
       do
-        actor_cast(ch_pid, ChannelLeave(reason))
-        send_leave_all(rest, reason)
+        WebSocket.send_frame(ws_sock, TextFrame(Channel.serialize(m)))
+        send_all(ws_sock, rest)
       end
     end
   end

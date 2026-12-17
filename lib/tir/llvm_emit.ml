@@ -1861,6 +1861,30 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
        emit ctx (Printf.sprintf "%s = call ptr @march_value_to_string(ptr %s)" r v);
        ("ptr", r))
 
+  (* ── __show_elem(x, shown): a container element's printed form ─────── *)
+  (* [shown] is `show(x)`.  Only a String element is quoted, so the static
+     type decides: a non-String returns [shown] itself (+1, both arguments
+     are borrowed).  A static String may still hold another value (Mono
+     defaults a dangling type variable to String, see Show$String.show in
+     lower.ml), so march_show_elem classifies [x] at run time. *)
+  | Tir.EApp (f, [x; shown]) when String.equal f.Tir.v_name "__show_elem" ->
+    let (x_ty, x_val) = emit_atom ctx x in
+    let (s_ty, s_val) = emit_atom ctx shown in
+    let s = coerce ctx s_ty s_val "ptr" in
+    let x_tir = (match x with
+      | Tir.AVar v -> v.Tir.v_ty
+      | Tir.ALit (March_ast.Ast.LitString _) -> Tir.TString
+      | _ -> Tir.TUnit) in
+    (match x_tir with
+     | Tir.TString | Tir.TCon ("String", []) ->
+       let xv = coerce ctx x_ty x_val "ptr" in
+       let r = fresh ctx "cr" in
+       emit ctx (Printf.sprintf "%s = call ptr @march_show_elem(ptr %s, ptr %s)" r xv s);
+       ("ptr", r)
+     | _ ->
+       emit ctx (Printf.sprintf "call void @march_incrc(ptr %s)" s);
+       ("ptr", s))
+
   (* A send whose message var is linear is emitted like any other send
      (march_send).  It used to call march_send_linear, the zero-copy move of
      the per-process arena runtime (march_message.c / march_heap.c), which

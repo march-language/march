@@ -858,6 +858,7 @@ typedef struct evloop_job {
     _Atomic int        state;    /* JOB_RUNNING -> JOB_DONE, or -> JOB_ASYNC -> JOB_DONE */
     void              *conns[EVLOOP_PIPELINE_BATCH];
     int                keep_alives[EVLOOP_PIPELINE_BATCH];
+    int                head_only[EVLOOP_PIPELINE_BATCH];
     int                http11[EVLOOP_PIPELINE_BATCH];
     void              *results[EVLOOP_PIPELINE_BATCH];
     size_t             req_end[EVLOOP_PIPELINE_BATCH];  /* where request i ends in rbuf */
@@ -1012,7 +1013,8 @@ static int evloop_flush_for_hints(void *arg) {
         march_response_t resp;
         march_response_init(&resp);
         march_populate_response_ka(&resp, status ? status : 200,
-            *(void **)(conn + 80), *(void **)(conn + 88), j->keep_alives[j->sent]);
+            *(void **)(conn + 80), *(void **)(conn + 88), j->keep_alives[j->sent],
+            j->head_only[j->sent]);
         char scratch[MARCH_RESPONSE_SCRATCH_SIZE];
         march_http_snapshot_scratch(resp.iov, resp.iov_count, scratch, resp.scratch_used);
         if (march_http_write_iov(j->c->fd, j->c->tls, resp.iov, resp.iov_count) < 0)
@@ -1098,7 +1100,7 @@ enum { RB_CONTINUE = 0,   /* sent; the connection is open and reading */
 /* Write the responses for results[0..ran) — in order; a NULL result is a
  * handler that failed (500, then close). */
 static int respond_batch(int evfd, conn_state_t *c, void **results,
-                         const int *keep_alives, int ran) {
+                         const int *keep_alives, const int *head_only, int ran) {
     /* Build all N responses into a single iovec batch. */
     struct iovec     batch_iov[CONN_BATCH_IOV_MAX];
     int              batch_n = 0;
@@ -1121,8 +1123,7 @@ static int respond_batch(int evfd, conn_state_t *c, void **results,
         if (!result_conn) {
             if (batch_n > 0) { conn_out(c, batch_iov, batch_n); }
             if (c->tls) (void)march_tls_flush(c, NULL);
-            else march_http_send_response(c->fd, 500, make_nil(),
-                march_string_lit("Internal Server Error", 21));
+            else march_http_send_handler_error(c->fd, head_only[i]);
             march_http_release_conns(done_conns, &done_n);
             close_conn(evfd, c);
             return RB_STOP;
@@ -1185,7 +1186,7 @@ static int respond_batch(int evfd, conn_state_t *c, void **results,
 
         march_response_clear_no_free(&bresp);
         march_populate_response_ka(&bresp, resp_status,
-                                    resp_headers, resp_body, keep_alive);
+                                    resp_headers, resp_body, keep_alive, head_only[i]);
         /* Cannot happen: evloop_run_handlers ran no handler whose response
          * might not fit (result_iov_bound).  Should it ever, close rather
          * than overrun batch_iov or drop a response quietly.  (Until 2026-12
@@ -1282,7 +1283,8 @@ static int respond_job(int evfd, evloop_job_t *j) {
         return RB_STOP;
     }
     return respond_batch(evfd, j->c, j->results + j->sent,
-                         j->keep_alives + j->sent, j->ran - j->sent);
+                         j->keep_alives + j->sent, j->head_only + j->sent,
+                         j->ran - j->sent);
 }
 
 /* Serve the complete requests in c->rbuf, batch by batch: each batch's
@@ -1328,6 +1330,7 @@ static void serve_buffered(int evfd, conn_state_t *c, int got_bytes) {
         for (int i = 0; i < n; i++) {
             j->req_end[i]     = i + 1 < n ? (size_t)(reqs[i + 1].method - c->rbuf) : consumed;
             j->keep_alives[i] = march_detect_keep_alive_simd(&reqs[i]);
+            j->head_only[i]   = march_http_request_is_head(&reqs[i]);
             j->http11[i]      = reqs[i].minor_version;
             j->conns[i]       = march_conn_from_parsed(&reqs[i],
                                                         c->rbuf, c->rbuf_len,
@@ -1780,9 +1783,10 @@ static void evloop_spawn_all(void *argp) {
 }
 
 void march_evloop_server_listen(int port, void *pipeline) {
-    long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
-    if (ncpus <= 0) ncpus = 4;
-    int nthreads = (int)ncpus;
+    /* One loop per CPU this process may use, not per CPU of the machine: in a
+     * container held to 4 of 14, 14 loops took turns on the 4 and p99 was
+     * several times that of 4 loops. */
+    int nthreads = march_sched_usable_cpus();
     /* MARCH_HTTP_EVLOOP_THREADS: a fixed loop-thread count (tests use 1 to
      * show that one slow client never stalls the others on its thread). */
     const char *nt = getenv("MARCH_HTTP_EVLOOP_THREADS");

@@ -1256,7 +1256,7 @@ let test_jit_file_extern_shapes ~backend () =
     else begin
       let label = "--jit extern shapes (" ^ backend ^ " backend)" in
       check_jit_file ~label (out, code)
-        ["value=42"; "blocking=42"; "raises=Ok(42) Err(negative)";
+        ["value=42"; "blocking=42"; "raises=Ok(42) Err(\"negative\")";
          "labs=5"; "sqrt=2."];
       let (out, code) = run_jit_file ~env_prefix jit_file_extern_range_src in
       let msg = "extern `ffi_test_dbl` returned 6000000000000000000, outside Int's range" in
@@ -1340,7 +1340,7 @@ end
 
 let check_jit_file_iface_name ~label result =
   check_jit_file ~label result
-    ["own=allowed"; "err=no"; "list=[Ok(1), Err(e)]"; "not=true"; "none=false"]
+    ["own=allowed"; "err=no"; "list=[Ok(1), Err(\"e\")]"; "not=true"; "none=false"]
 
 let test_jit_file_iface_name_orc () =
   if not (clang_available ()) then ()
@@ -2306,7 +2306,7 @@ let test_jit_file_to_string_generic () =
     if contains ~needle:"libLLVM not found" out then ()
     else
       check_jit_file ~label:"--jit to_string of generic containers" (out, code)
-        [ "[3.5, 1.25, 2.]"; "[1, 2, 3]"; "[a, b]"; "Some(7)"; "Err(no)";
+        [ "[3.5, 1.25, 2.]"; "[1, 2, 3]"; "[\"a\", \"b\"]"; "Some(7)"; "Err(\"no\")";
           "(1, 2.5)"; "[[1, 2], [3]]"; "[Some(1), None]" ]
   end
 
