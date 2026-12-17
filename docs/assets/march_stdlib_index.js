@@ -941,6 +941,7 @@ window.marchModuleIndex = {
     "Crypto",
     "GlobalRegistry",
     "Handshake",
+    "IO",
     "List",
     "Msgpack",
     "NetFrame",
