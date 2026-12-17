@@ -1103,7 +1103,7 @@ jobs:
 
       # ChannelSocket.plug_for on a compiled server: no client frame (a
       # heartbeat, a join, an event or a disconnect after a join) takes the
-      # server down, and each gets its phx_reply. Fixed port 9898.
+      # server down, and each gets its reply. Fixed port 9898.
       - name: ChannelSocket client frames (test/test_channel_socket.sh)
         timeout-minutes: 5
         run: |

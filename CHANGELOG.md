@@ -21,6 +21,7 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Channels: a `join` now starts a channel.** `Channel.handler(join, handle_in, handle_info, leave)` builds a channel from four callbacks over a state of any type, and `ChannelSocket.plug_for` starts one channel process per joined topic on a connection: the join is answered with the callback's `Ok` or its `Err` reason, client events get the handler's `reply` with its state carried from one event to the next, `phx_leave` is answered and followed by `phx_close`, a second join on a topic closes the first, and a closed socket runs every joined channel's `leave` with `"disconnect"`. `ChannelSocket.push(pid, event, payload)`, `info` and `close` reach a channel from elsewhere (`Channel.socket_channel_pid(socket)` is its pid). Compiled programs only: interpreted, a channel process gets no turn while the socket loop waits for a frame. Not yet: `connect_fn` is still never called, only the V1 object envelope is spoken (phoenix.js defaults to V2), PubSub broadcast does not reach these channels, and a callback that panics ends the whole program.
 - **`IO.read_line_opt()`.** Reads a line from stdin like `IO.read_line()`, but returns
   `None` at end of input, so a blank line (`Some("")`) and end of input can be told apart.
   `IO.read_line()` still returns `""` for both.
@@ -165,7 +166,9 @@ git log is authoritative for exact commits.
 
 ### Changed
 
-- **`ChannelSocket.route_msg` is pure and takes three arguments.** `route_msg(active, msg, routes)` returns `(active, replies)`, the messages to send back to the client, and sends nothing itself; it was `route_msg(active, msg, routes, cfg, transport_pid)`, returned only the registry and cast its replies to `transport_pid`. A `phx_join` no longer registers the transport pid as the topic's channel.
+- **Channel wire names are plain.** The protocol events are `join`, `leave`, `reply`, `error` and `close` (they were `phx_join`, `phx_leave`, `phx_reply`, `phx_error` and `phx_close`), and the heartbeat is the event `heartbeat` on the topic `march` (it was the topic `phoenix`). A client written for the old names must be updated. These five event names and the topic `march` are reserved: a client `join` or `leave` never reaches `handle_in`.
+- **`ChannelSocket.route_msg` is pure and takes three arguments.** `route_msg(active, msg, routes)` returns `(active, action)`, where the `SocketAction` is `SendMsgs(msgs)`, `StartChannel(handler, old_pid)` or `Forward(pid)`, and sends nothing itself; it was `route_msg(active, msg, routes, cfg, transport_pid)`, returned only the registry and cast its replies to `transport_pid`. A `phx_join` no longer registers the transport pid as the topic's channel.
+- **`Channel.channel_route` takes the handler: `channel_route(pattern, name, handler)`.** The handler is a value from the new `Channel.handler`; the two-argument form, whose handler name was never resolved to code, is gone. `Channel.route_handler` still returns the name, and `Channel.route_channel` the handler.
 - **Faster reflection reports and native checks of library files.** Reflection reports
   reuse termination certificates from refinement checking when possible. Capability-only
   file checks start from the library's own functions and lower the standard-library
@@ -387,7 +390,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
-- **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A Phoenix heartbeat, a `phx_join`, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`. No channel process is started yet, so every `phx_join` is answered with an error reply.
+- **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A heartbeat, a join, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`.
 - **`--refine-audit`:** a lemma whose theorem calls a function of another module (`{Unit | Option.is_some(checked_div(a, b)) == (b != 0)}`) is no longer listed as an unenforced refinement. The audit compared the predicate text before and after desugaring, and a qualified call printed as `<predicate>` before.
 - **Lemmas:** two `let` quirks in lemma bodies. A `let` in one `match` arm that reuses the name of another arm's pattern variable no longer makes a recursive lemma `invalid_lemma` (L4). An `assert` that names a `let` bound to a constructor value (`let a = AMsg(f, t)`) now proves like the same assert with the constructor written inline.
 - **Termination checking:** a top-level function that shares its name with an interface method the stdlib calls (a user `fn show(s : Set(Int))` that calls `to_string`) is no longer reported as a recursive unit. The call graph resolved the stdlib's own bare `show(h)` to the user's function.
@@ -759,7 +762,7 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   is not redeployed reports the line its `panic` had when it was last deployed
   (`docs/hot-code-reload.md`, "Current limitations"). The first deploy built with this
   compiler sees many hashes change once.
-- **`Channel.parse` reads any valid Phoenix frame.** It now uses the JSON parser, so a
+- **`Channel.parse` reads any valid frame.** It now uses the JSON parser, so a
   field with an escaped quote survives `parse(serialize(m))`, `"join_ref":null` (sent on
   heartbeats) is read as `""`, and whitespace or a different field order no longer gives
   `None`. The payload is still returned as the text it was written with.

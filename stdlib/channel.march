@@ -1,18 +1,25 @@
--- Channel module: Phoenix-style real-time channels for March.
+-- Channel module: real-time channels for March.
 --
 -- Channels provide multiplexed bidirectional messaging over a single transport
--- (WebSocket, long-poll, …).  Each channel join creates a green thread that
--- calls user-defined callbacks:
+-- (WebSocket, long-poll, …).  Each channel join starts a process (an actor,
+-- see channel_socket.march) that calls the callbacks given to
+-- Channel.handler:
 --
 --   join/3        — called on join attempt; returns Ok(state) or Err(reason)
 --   handle_in/4   — called when the client sends an event
---   handle_info/3 — called when the channel process receives an actor message
+--   handle_info/4 — called when another process messages the channel
 --   leave/3       — called on leave / disconnect
+--
+-- Reserved names on the wire: the events `join`, `leave`, `reply`, `error`
+-- and `close` belong to the protocol (a client `join` or `leave` never
+-- reaches handle_in; do not push an event with one of these names), and the
+-- topic `march` carries the `heartbeat` event.
 --
 -- Types defined here:
 --   ChannelSocket  — per-connection state (topic, assigns, pids)
 --   HandleResult   — return type for channel callbacks
 --   ChannelMsg     — JSON wire message (topic/event/payload/ref/join_ref)
+--   ChannelHandler — the four callbacks of a channel (Channel.handler)
 --   ChannelRoute   — pattern → handler association used by the router
 --   LeaveReason    — reason a channel is leaving
 --
@@ -332,59 +339,164 @@ mod Channel do
   --   Kicked(msg)  — server-initiated close with a message
   type LeaveReason = NormalLeave | Disconnect | Kicked(String)
 
-  -- ── ChannelRoute ───────────────────────────────────────────────────────────
+  -- ── Channel handler ────────────────────────────────────────────────────────
 
-  -- A ChannelRoute maps a topic pattern to a handler module name.
-  --   pattern  — e.g. "room:*" or "notify:user"
-  --   handler  — the name of the channel handler module (as a string)
-  type ChannelRoute = ChannelRoute(String, String)
+  -- What a running channel is asked to do next.
+  --   ChanIn(event, payload)   — the client sent `event` on the topic
+  --   ChanInfo(event, payload) — another process sent the channel a message
+  --   ChanLeave(reason)        — the channel is ending: "leave" (the client
+  --                              left), "disconnect" (the socket closed), or
+  --                              the reason a server-side close gave
+  type ChanEvent = ChanIn(String, String) | ChanInfo(String, String) | ChanLeave(String)
+
+  -- A running channel with its state hidden: a function from the next event
+  -- to the handler's result, whose state is the channel after that event.
+  -- This is what lets one route list hold channels with different state
+  -- types.
+  type ChanStep = ChanStep(ChanEvent -> HandleResult(ChanStep))
+
+  -- A channel that has not been joined yet: the join callback, returning the
+  -- running channel or the reason the join is refused.
+  type ChannelHandler = ChannelHandler(String -> String -> ChannelSocket -> Result(ChanStep, String))
 
   doc """
-  A route sending topics that match `pattern` to the handler named
-  `handler_name`. A pattern ending in `*` matches by prefix at a segment
-  boundary (see `PubSub.topic_matches`); any other pattern matches exactly.
+  A channel handler from its four callbacks. `st` is the channel's state, of
+  any one type; `socket` is the `ChannelSocket` of the join (its topic,
+  `join_ref`, and the channel's own pid).
 
-  ## Examples
+  - `join(topic, params, socket)`: `Ok(st)` to accept the join with initial
+    state `st`, `Err(reason)` to refuse it. `params` is the join payload, as
+    JSON text.
+  - `handle_in(event, payload, st, socket)`: a client event. Returns
+    `Channel.reply(status, payload, st)`, `Channel.noreply(st)` or
+    `Channel.stop(reason, st)`.
+  - `handle_info(event, payload, st, socket)`: a message from another
+    process (`ChannelSocket.info`). Same results; here there is no client
+    ref to answer, so `reply(event, payload, st)` pushes `event` with
+    `payload` to the client.
+  - `leave(reason, st, socket)`: called once when the channel ends, with
+    "leave", "disconnect", or the reason given to `stop`. Its result is
+    ignored.
 
-      march> Channel.route_pattern(Channel.channel_route("room:*", "RoomChannel"))
-      "room:*"
+      let room = Channel.handler(
+        fn (_topic, _params, _socket) -> Ok(0),
+        fn (_event, _payload, n, _socket) -> Channel.reply("ok", "{}", n + 1),
+        fn (_event, _payload, n, _socket) -> Channel.noreply(n),
+        fn (_reason, _n, _socket) -> ())
+      let routes = [Channel.channel_route("room:*", "RoomChannel", room)]
   """
-  fn channel_route(pattern, handler_name) do
-    ChannelRoute(pattern, handler_name)
+  fn handler(join, handle_in, handle_info, leave) do
+    ChannelHandler(fn (topic, params, sock) ->
+      match join(topic, params, sock) do
+      Ok(st) -> Ok(make_step(handle_in, handle_info, leave, sock, st))
+      Err(reason) -> Err(reason)
+      end)
+  end
+
+  pfn make_step(handle_in, handle_info, leave, sock, st) do
+    ChanStep(fn ev ->
+      match ev do
+      ChanIn(event, payload) ->
+        advance(handle_in, handle_info, leave, sock, handle_in(event, payload, st, sock))
+      ChanInfo(event, payload) ->
+        advance(handle_in, handle_info, leave, sock, handle_info(event, payload, st, sock))
+      ChanLeave(reason) ->
+        let _ = leave(reason, st, sock)
+        Stop(reason, make_step(handle_in, handle_info, leave, sock, st))
+      end)
+  end
+
+  -- Re-wrap a callback's result around the next step. A Stop runs `leave`.
+  pfn advance(handle_in, handle_info, leave, sock, result) do
+    match result do
+    Reply(status, payload, st) ->
+      Reply(status, payload, make_step(handle_in, handle_info, leave, sock, st))
+    NoReply(st) ->
+      NoReply(make_step(handle_in, handle_info, leave, sock, st))
+    Stop(reason, st) ->
+      let _ = leave(reason, st, sock)
+      Stop(reason, make_step(handle_in, handle_info, leave, sock, st))
+    end
+  end
+
+  doc """
+  Run a handler's join callback for `topic` with the join payload `params`.
+  `Ok(step)` is the running channel; `Err(reason)` is a refused join.
+
+      match Channel.start(room, "room:lobby", "{}", Channel.new_socket("room:lobby", 1, 0, "1")) do
+        Ok(step) -> Channel.step(step, ChanIn("new_msg", "{}"))
+        Err(reason) -> ...
+      end
+  """
+  fn start(h, topic, params, sock) do
+    match h do
+    ChannelHandler(join) -> join(topic, params, sock)
+    end
+  end
+
+  doc """
+  Give a running channel its next event. The result is the handler's
+  `Reply`, `NoReply` or `Stop`, carrying the channel to use for the event
+  after this one. After a `Stop` (which `ChanLeave` always returns) the
+  leave callback has run and the channel must not be stepped again.
+  """
+  fn step(s, ev) do
+    match s do
+    ChanStep(f) -> f(ev)
+    end
+  end
+
+  -- ── ChannelRoute ───────────────────────────────────────────────────────────
+
+  -- A ChannelRoute maps a topic pattern to a channel handler.
+  --   pattern  — e.g. "room:*" or "notify:user"
+  --   name     — a label for the handler, for logs and tests
+  --   handler  — the ChannelHandler a join on a matching topic starts
+  type ChannelRoute = ChannelRoute(String, String, ChannelHandler)
+
+  doc """
+  A route sending topics that match `pattern` to `handler` (from
+  `Channel.handler`), labelled `name`. A pattern ending in `*` matches by
+  prefix at a segment boundary (see `PubSub.topic_matches`); any other
+  pattern matches exactly.
+
+      Channel.route_pattern(Channel.channel_route("room:*", "RoomChannel", room))   -- "room:*"
+  """
+  fn channel_route(pattern, name, handler) do
+    ChannelRoute(pattern, name, handler)
   end
 
   doc """
   The topic pattern of a route.
 
-  ## Examples
-
-      march> Channel.route_pattern(Channel.channel_route("notify:user", "NotifyChannel"))
-      "notify:user"
+      Channel.route_pattern(Channel.channel_route("notify:user", "NotifyChannel", room))   -- "notify:user"
   """
   fn route_pattern(r) do
-    match r do | ChannelRoute(p, _) -> p end
+    match r do | ChannelRoute(p, _, _) -> p end
   end
 
   doc """
-  The handler module name of a route.
+  The name a route was given.
 
-  ## Examples
-
-      march> Channel.route_handler(Channel.channel_route("room:*", "RoomChannel"))
-      "RoomChannel"
+      Channel.route_handler(Channel.channel_route("room:*", "RoomChannel", room))   -- "RoomChannel"
   """
   fn route_handler(r) do
-    match r do | ChannelRoute(_, h) -> h end
+    match r do | ChannelRoute(_, n, _) -> n end
+  end
+
+  doc "The ChannelHandler of a route."
+  fn route_channel(r) do
+    match r do | ChannelRoute(_, _, h) -> h end
   end
 
   -- ── ChannelMsg (wire format) ───────────────────────────────────────────────
 
   -- A channel message as it travels over the wire (JSON over WebSocket).
-  -- Fields mirror the Phoenix channel protocol:
+  -- Fields:
   --   join_ref — ref of the join message (correlates replies)
   --   ref      — per-message ref (for request-reply correlation)
   --   topic    — the topic string, e.g. "room:lobby"
-  --   event    — event name, e.g. "new_msg" or "phx_join"
+  --   event    — event name, e.g. "new_msg" or "join"
   --   payload  — JSON-encoded payload string
   type ChannelMsg = ChannelMsg(String, String, String, String, String)
 
@@ -442,12 +554,12 @@ mod Channel do
   end
 
   doc """
-  The `event` field of a message, e.g. `"phx_join"` or an application event.
+  The `event` field of a message, e.g. `"join"` or an application event.
 
   ## Examples
 
       march> Channel.msg_event(Channel.close_msg("0", "room:lobby"))
-      "phx_close"
+      "close"
   """
   fn msg_event(m) do
     match m do | ChannelMsg(_, _, _, e, _) -> e end
@@ -474,7 +586,7 @@ mod Channel do
   pfn json_escape(s) do Json.escape_string(s) end
 
   doc """
-  Serialize a ChannelMsg to a JSON string conforming to the Phoenix channel wire
+  Serialize a ChannelMsg to a JSON string in the channel wire
   format:
     {"join_ref":"0","ref":"1","topic":"room:lobby","event":"new_msg","payload":{}}
   The four string fields are escaped as JSON strings (`"`, backslash and
@@ -522,7 +634,7 @@ mod Channel do
   order, with any JSON whitespace, and string escapes are decoded:
   `parse(serialize(m))` is `Some(m)` for every `m` whose payload is valid JSON.
   - `topic` and `event` must be strings.
-  - `join_ref` and `ref` must be strings or `null`. Phoenix clients send
+  - `join_ref` and `ref` must be strings or `null`. A client may send
     `"join_ref":null` outside a join and on heartbeats; `null` is read as `""`.
   - `payload` is kept as the text it was written with, not re-encoded.
   - An unknown extra field is ignored; a field given twice takes its first value.
@@ -534,8 +646,8 @@ mod Channel do
       march> let cm = Channel.make_msg("0", "1", "room:\"x\"", "new_msg", "{}")
       march> match Channel.parse(Channel.serialize(cm)) do Some(parsed) -> Channel.serialize(parsed) == Channel.serialize(cm) | None -> false end
       true
-      march> Channel.parse("{\"join_ref\": null, \"ref\": \"1\", \"topic\": \"phoenix\", \"event\": \"heartbeat\", \"payload\": {}}")
-      Some(ChannelMsg("", "1", "phoenix", "heartbeat", "{}"))
+      march> Channel.parse("{\"join_ref\": null, \"ref\": \"1\", \"topic\": \"march\", \"event\": \"heartbeat\", \"payload\": {}}")
+      Some(ChannelMsg("", "1", "march", "heartbeat", "{}"))
       march> Channel.parse("{\"join_ref\": \"0\"}")
       None
   """
@@ -590,7 +702,7 @@ mod Channel do
   -- ── System event helpers ───────────────────────────────────────────────────
 
   doc """
-  A `phx_reply` message answering the client's `ref` on `topic`, with payload
+  A `reply` message answering the client's `ref` on `topic`, with payload
   `{"status":<status>,"response":<response_payload>}` (`response_payload`
   embedded verbatim as JSON).
 
@@ -605,11 +717,11 @@ mod Channel do
         string_concat("{\"status\":\"", json_escape(status)),
         string_concat("\",\"response\":", response_payload)),
       "}")
-    ChannelMsg(join_ref, ref, topic, "phx_reply", payload)
+    ChannelMsg(join_ref, ref, topic, "reply", payload)
   end
 
   doc """
-  A `phx_error` message for the client's `ref` on `topic`, with payload
+  A `error` message for the client's `ref` on `topic`, with payload
   `{"reason":<reason>}` (sent on join rejection or handler Stop).
 
   ## Examples
@@ -621,20 +733,20 @@ mod Channel do
     let payload = string_concat(
       string_concat("{\"reason\":\"", json_escape(reason)),
       "\"}")
-    ChannelMsg(join_ref, ref, topic, "phx_error", payload)
+    ChannelMsg(join_ref, ref, topic, "error", payload)
   end
 
   doc """
-  A `phx_close` message for `topic`, with an empty `ref` and payload `{}`
+  A `close` message for `topic`, with an empty `ref` and payload `{}`
   (sent when the channel is closed).
 
   ## Examples
 
       march> Channel.serialize(Channel.close_msg("0", "room:lobby"))
-      "{\"join_ref\":\"0\",\"ref\":\"\",\"topic\":\"room:lobby\",\"event\":\"phx_close\",\"payload\":{}}"
+      "{\"join_ref\":\"0\",\"ref\":\"\",\"topic\":\"room:lobby\",\"event\":\"close\",\"payload\":{}}"
   """
   fn close_msg(join_ref, topic) do
-    ChannelMsg(join_ref, "", topic, "phx_close", "{}")
+    ChannelMsg(join_ref, "", topic, "close", "{}")
   end
 
 end

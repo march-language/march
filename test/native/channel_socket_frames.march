@@ -1,7 +1,17 @@
 -- test/native/channel_socket_frames.march
 --
 -- Server for test/test_channel_socket.sh: an HTTP server that mounts
--- ChannelSocket.plug_for at /socket with one route, "room:*".
+-- ChannelSocket.plug_for at /socket with one route, "room:*", served by a
+-- channel that counts its "count" and "quiet" events.
+--
+--   join            refused with "locked" on room:locked, else state 0
+--   count           reply ok {"count":n}, n the count so far
+--   quiet           no reply (still counted)
+--   quit            Channel.stop
+--   push_me         pushes "pushed" to its own client, then replies ok
+--   info_me         sends itself a "tick" info, which handle_info pushes on
+--   anything else   reply error {"reason":"unknown event"}
+--   leave           prints "leave <reason> <topic> <count>"
 --
 --   /socket/websocket   the channel WebSocket endpoint
 --   /                   HTTP: "ok" (liveness probe)
@@ -32,8 +42,29 @@ mod ChannelSocketFrames do
     end
   end
 
+  fn room() do
+    Channel.handler(
+      fn (topic, _params, _sock) -> if topic == "room:locked" do Err("locked") else Ok(0) end,
+      fn (event, _payload, n, sock) ->
+        match event do
+        "count" -> Channel.reply("ok", "{\"count\":" ++ int_to_string(n + 1) ++ "}", n + 1)
+        "quiet" -> Channel.noreply(n + 1)
+        "quit" -> Channel.stop("quit", n)
+        "push_me" ->
+          let _ = ChannelSocket.push(Channel.socket_channel_pid(sock), "pushed", "{\"n\":" ++ int_to_string(n) ++ "}")
+          Channel.reply("ok", "{}", n)
+        "info_me" ->
+          let _ = ChannelSocket.info(Channel.socket_channel_pid(sock), "tick", "{}")
+          Channel.noreply(n)
+        _ -> Channel.reply("error", "{\"reason\":\"unknown event\"}", n)
+        end,
+      fn (event, payload, n, _sock) -> Channel.reply(event, payload, n),
+      fn (reason, n, sock) ->
+        println("leave " ++ reason ++ " " ++ Channel.socket_topic(sock) ++ " " ++ int_to_string(n)))
+  end
+
   fn main() do
-    let routes = [Channel.channel_route("room:*", "RoomChannel")]
+    let routes = [Channel.channel_route("room:*", "RoomChannel", room())]
     let cfg = ChannelSocket.make_config("/socket", routes, fn (_params, sock) -> Ok(sock))
     Authority.must(HttpServer.new(port())
     |> HttpServer.plug(ChannelSocket.plug_for(cfg))
