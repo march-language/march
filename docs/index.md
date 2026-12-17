@@ -387,6 +387,7 @@ end
 
 | Guide | What it covers |
 |-------|---------------|
+| [Upgrading to 0.10.0](upgrading-to-0-10-0.md) | The affine `HttpClient` connection, affine values in tuples and generics, Channel wire names and routes, quoted Strings in printed containers, and stricter grants |
 | [Upgrading to 0.9.0](upgrading-to-0-9-0.md) | Capture sets on public callbacks, `main`'s `needs` clause, the checked actor registry, and `let` typing |
 | [Upgrading to 0.8.0](upgrading-to-0-8-0.md) | Checked capability operations, `needs` grants, typed Vaults, and serialization changes |
 | [Upgrading to 0.7.0](upgrading-to-0-7-0.md) | The changes from 0.6.x to 0.7.0: Int overflow panics, `cap no_panic`, pure `Show`/`Eq`/`Ord`/`Hash` impls |
