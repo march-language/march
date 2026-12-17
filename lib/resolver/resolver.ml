@@ -485,6 +485,14 @@ let error_code ((tag, _, _) : string * March_ast.Ast.span * string) : string =
     March_errors.Code.dep_module_conflict
   else March_errors.Code.import_unresolved
 
+(** The module a [resolve_imports] error says it could not find, if that is
+    the error ("Module `M` not found ..."); None for every other error
+    (a circular import, an unreadable file, a [dep_module_conflict]). *)
+let unresolved_module ((tag, _, msg) : string * March_ast.Ast.span * string)
+  : string option =
+  let prefix = Printf.sprintf "Module `%s` not found" tag in
+  if String.starts_with ~prefix msg then Some tag else None
+
 (** A [resolve_imports] error as a diagnostic, with its code (and, for a
     [dep_module_conflict], the notes and hint that go with it). *)
 let diagnostic_of_error ((tag, span, msg) as e) : March_errors.Errors.diagnostic =
