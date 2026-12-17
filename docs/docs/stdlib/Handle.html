@@ -204,6 +204,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Gen.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gen.html">Gen</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalPid.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalPid.html">GlobalPid</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalRegistry.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalRegistry.html">GlobalRegistry</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Gpu.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gpu.html">Gpu</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Hamt.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Hamt.html">Hamt</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handle.html"><span class="sb-chevron">&#9656;</span><a class="sl" href="Handle.html">Handle</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handshake.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handshake.html">Handshake</a></div></div>
@@ -299,7 +300,23 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="WebSocket.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="WebSocket.html">WebSocket</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="WorkDispatch.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="WorkDispatch.html">WorkDispatch</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Xml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Xml.html">Xml</a></div></div>
-<div class="sb-group"><div class="sb-group-hdr" data-href="Yaml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Yaml.html">Yaml</a></div></div></div></nav><main id="main"><nav class="breadcrumb"><a href="index.html">March Docs</a><span class="sep">&rsaquo;</span><span>Handle</span></nav><h1>Handle</h1></main></div><script>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Yaml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Yaml.html">Yaml</a></div></div></div></nav><main id="main"><nav class="breadcrumb"><a href="index.html">March Docs</a><span class="sep">&rsaquo;</span><span>Handle</span></nav><h1>Handle</h1><div class="mdoc"><p>Handle represents a runtime resource whose type tracks its current state. The resource and state parameters are compile-time tags. The stored integer is the runtime token. Bindings are always linear, so an API can consume a handle in one state and return a handle tagged with the next state.</p><p>Model a resource transition with phantom state types and consume the final handle.</p><pre><code class="language-march"><span class="tok-kw">mod</span> <span class="tok-ty">ExampleHandle</span> <span class="tok-kw">do</span>
+  <span class="tok-kw">needs</span> <span class="tok-ty">IO</span>.<span class="tok-ty">Console</span>
+
+  <span class="tok-kw">type</span> <span class="tok-ty">ExampleResource</span> = <span class="tok-ty">ExampleResource</span>
+  <span class="tok-kw">type</span> <span class="tok-ty">Open</span> = <span class="tok-ty">Open</span>
+  <span class="tok-kw">type</span> <span class="tok-ty">Closed</span> = <span class="tok-ty">Closed</span>
+
+  <span class="tok-kw">fn</span> main() <span class="tok-kw">do</span>
+    <span class="tok-kw">let</span> open_handle : <span class="tok-ty">Handle</span>(<span class="tok-ty">ExampleResource</span>, <span class="tok-ty">Open</span>) = <span class="tok-ty">Handle</span>.<span class="tok-ty">Handle</span>(<span class="tok-num">42</span>)
+    <span class="tok-kw">let</span> closed_handle : <span class="tok-ty">Handle</span>(<span class="tok-ty">ExampleResource</span>, <span class="tok-ty">Closed</span>) = <span class="tok-kw">match</span> open_handle <span class="tok-kw">do</span>
+      <span class="tok-ty">Handle</span>.<span class="tok-ty">Handle</span>(token) -&gt; <span class="tok-ty">Handle</span>.<span class="tok-ty">Handle</span>(token)
+    <span class="tok-kw">end</span>
+    <span class="tok-kw">match</span> closed_handle <span class="tok-kw">do</span>
+      <span class="tok-ty">Handle</span>.<span class="tok-ty">Handle</span>(token) -&gt; println(int_to_string(token))
+    <span class="tok-kw">end</span>
+  <span class="tok-kw">end</span>
+<span class="tok-kw">end</span></code></pre><pre><code class="language-output"><span class="tok-num">42</span></code></pre></div></main></div><script>
 /* Theme toggle */
 /* localStorage throws in sandboxed (opaque-origin) pages, e.g. registry-hosted docs */
 function lsGet(k){try{return localStorage.getItem(k);}catch(e){return null;}}

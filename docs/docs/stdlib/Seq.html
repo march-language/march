@@ -204,6 +204,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Gen.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gen.html">Gen</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalPid.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalPid.html">GlobalPid</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalRegistry.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalRegistry.html">GlobalRegistry</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Gpu.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gpu.html">Gpu</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Hamt.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Hamt.html">Hamt</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handle.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handle.html">Handle</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handshake.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handshake.html">Handshake</a></div></div>
@@ -330,7 +331,27 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Yaml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Yaml.html">Yaml</a></div></div></div></nav><main id="main"><nav class="breadcrumb"><a href="index.html">March Docs</a><span class="sep">&rsaquo;</span><span>Seq</span></nav><h1>Seq</h1><div class="mdoc"><p>Seq module: lazy fold-based sequences (church-encoded). Seq(a) wraps fn(b, fn(b, a) -&gt; b) -&gt; b. Enum operates eagerly on Lists; Seq operates lazily over I/O or generated sequences.</p><p>Transformations (map, filter, take, ...) only build a new fold; nothing runs until a consumer (to_list, fold, count, find, ...) folds the sequence. Every fold visits the whole source: take, find, any, all and fold_while stop using elements early but never stop the iteration itself, so they do not terminate on an unbounded source (an <code>unfold</code> whose <code>next</code> never returns <code>None</code>). Bound such sources with <code>unfold_until</code>, <code>repeat</code> or <code>iterate</code>.</p><pre data-try="let evens = Seq.filter(Seq.from_list([1, 2, 3, 4, 5, 6]), fn x -&gt; x % 2 == 0)
 Seq.to_list(Seq.map(evens, fn x -&gt; x * 10))" data-try-kind="transcript"><code>march&gt; <span class="tok-kw">let</span> evens = <span class="tok-ty">Seq</span>.filter(<span class="tok-ty">Seq</span>.from_list([<span class="tok-num">1</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>, <span class="tok-num">4</span>, <span class="tok-num">5</span>, <span class="tok-num">6</span>]), <span class="tok-kw">fn</span> x -&gt; x % <span class="tok-num">2</span> == <span class="tok-num">0</span>)
 march&gt; <span class="tok-ty">Seq</span>.to_list(<span class="tok-ty">Seq</span>.map(evens, <span class="tok-kw">fn</span> x -&gt; x * <span class="tok-num">10</span>))
-[<span class="tok-num">20</span>, <span class="tok-num">40</span>, <span class="tok-num">60</span>]</code></pre></div><h2>Types</h2><div class="item" id="type-Step"><div class="ih"><span class="badge bpt">ptype</span><span class="name">Step</span><span class="sig"><a href="#type-Step">Step</a>(a) = Continue(a) | Halt(a)</span><a class="anchor-link" href="#type-Step" title="Link">#</a></div><div class="ib"><p>Step type for fold_while: Continue to keep folding, Halt to stop early.</p></div></div>
+[<span class="tok-num">20</span>, <span class="tok-num">40</span>, <span class="tok-num">60</span>]</code></pre><p>Consume just the first three items of a transformed sequence.</p><pre data-try="mod ExampleSeq do
+  needs IO.Console
+
+  fn main() do
+    let items = Seq.from_list([2, 4, 6, 8])
+      |&gt; Seq.map(fn n -&gt; n * n)
+      |&gt; Seq.take(3)
+      |&gt; Seq.to_list()
+    println(String.join(List.map(items, int_to_string), &quot;, &quot;))
+  end
+end" data-try-kind="program"><code class="language-march"><span class="tok-kw">mod</span> <span class="tok-ty">ExampleSeq</span> <span class="tok-kw">do</span>
+  <span class="tok-kw">needs</span> <span class="tok-ty">IO</span>.<span class="tok-ty">Console</span>
+
+  <span class="tok-kw">fn</span> main() <span class="tok-kw">do</span>
+    <span class="tok-kw">let</span> items = <span class="tok-ty">Seq</span>.from_list([<span class="tok-num">2</span>, <span class="tok-num">4</span>, <span class="tok-num">6</span>, <span class="tok-num">8</span>])
+      |&gt; <span class="tok-ty">Seq</span>.map(<span class="tok-kw">fn</span> n -&gt; n * n)
+      |&gt; <span class="tok-ty">Seq</span>.take(<span class="tok-num">3</span>)
+      |&gt; <span class="tok-ty">Seq</span>.to_list()
+    println(<span class="tok-ty">String</span>.join(<span class="tok-ty">List</span>.map(items, int_to_string), <span class="tok-str">&quot;, &quot;</span>))
+  <span class="tok-kw">end</span>
+<span class="tok-kw">end</span></code></pre><pre><code class="language-output"><span class="tok-num">4</span>, <span class="tok-num">16</span>, <span class="tok-num">36</span></code></pre></div><h2>Types</h2><div class="item" id="type-Step"><div class="ih"><span class="badge bpt">ptype</span><span class="name">Step</span><span class="sig"><a href="#type-Step">Step</a>(a) = Continue(a) | Halt(a)</span><a class="anchor-link" href="#type-Step" title="Link">#</a></div><div class="ib"><p>Step type for fold_while: Continue to keep folding, Halt to stop early.</p></div></div>
 <div class="item" id="type-Seq"><div class="ih"><span class="badge bpt">ptype</span><span class="name">Seq</span><span class="sig"><a href="File.html#type-Seq">Seq</a>(a) = <a href="File.html#type-Seq">Seq</a>(a)</span><a class="anchor-link" href="#type-Seq" title="Link">#</a></div><div class="ib"><p>Seq wraps a closure. March's type syntax cannot express the rank-2 type, so we omit the type annotation — the constructor takes any value (the fold fn).</p></div></div><h2>Functions</h2><div class="item" id="fn-all"><div class="ih"><span class="badge bfn">fn</span><span class="name">all</span><span class="sig">all(seq, pred)</span><a class="anchor-link" href="#fn-all" title="Link">#</a></div><div class="ib"><p>True if every element satisfies <code>pred</code>; true for an empty seq. <code>pred</code> is not called again after the first failure, but the whole seq is still visited.</p><h3>Examples</h3><pre data-try="Seq.all(Seq.from_list([1, 2, 3]), fn x -&gt; x &gt; 0)
 Seq.all(Seq.empty(), fn x -&gt; x &gt; 0)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Seq</span>.all(<span class="tok-ty">Seq</span>.from_list([<span class="tok-num">1</span>, <span class="tok-num">2</span>, <span class="tok-num">3</span>]), <span class="tok-kw">fn</span> x -&gt; x &gt; <span class="tok-num">0</span>)
 <span class="tok-kw">true</span>

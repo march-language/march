@@ -204,6 +204,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Gen.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gen.html">Gen</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalPid.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalPid.html">GlobalPid</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalRegistry.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalRegistry.html">GlobalRegistry</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Gpu.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gpu.html">Gpu</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Hamt.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Hamt.html">Hamt</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handle.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handle.html">Handle</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handshake.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handshake.html">Handshake</a></div></div>
@@ -329,7 +330,25 @@ march&gt; <span class="tok-ty">RRB</span>.length(vec)
 <span class="tok-num">5</span>
 march&gt; <span class="tok-kw">let</span> s = <span class="tok-ty">RRB</span>.slice(vec, <span class="tok-num">1</span>, <span class="tok-num">4</span>)
 march&gt; <span class="tok-ty">RRB</span>.fold(s, <span class="tok-num">0</span>, <span class="tok-kw">fn</span> (acc, x) -&gt; acc + x)
-<span class="tok-num">9</span></code></pre></div><h2>Types</h2><div class="item" id="type-Vec"><div class="ih"><span class="badge bpt">ptype</span><span class="name">Vec</span><span class="sig"><a href="#type-Vec">Vec</a>(a) = <a href="#type-Vec">Vec</a>(Array.PVec(a))</span><a class="anchor-link" href="#type-Vec" title="Link">#</a></div><div class="ib"><p>Persistent sequence. Wraps the Array module's 32-way trie PVec. Constructors are private; use the public API below.</p></div></div>
+<span class="tok-num">9</span></code></pre><p>Sum a slice of readings without copying the selected values.</p><pre data-try="mod ExampleRRB do
+  needs IO.Console
+
+  fn main() do
+    let readings = RRB.from_list([100, 2, 4, 8, 200])
+    let window = RRB.slice(readings, 1, 4)
+    let total = RRB.fold(window, 0, fn (sum, n) -&gt; sum + n)
+    println(int_to_string(total))
+  end
+end" data-try-kind="program"><code class="language-march"><span class="tok-kw">mod</span> <span class="tok-ty">ExampleRRB</span> <span class="tok-kw">do</span>
+  <span class="tok-kw">needs</span> <span class="tok-ty">IO</span>.<span class="tok-ty">Console</span>
+
+  <span class="tok-kw">fn</span> main() <span class="tok-kw">do</span>
+    <span class="tok-kw">let</span> readings = <span class="tok-ty">RRB</span>.from_list([<span class="tok-num">100</span>, <span class="tok-num">2</span>, <span class="tok-num">4</span>, <span class="tok-num">8</span>, <span class="tok-num">200</span>])
+    <span class="tok-kw">let</span> window = <span class="tok-ty">RRB</span>.slice(readings, <span class="tok-num">1</span>, <span class="tok-num">4</span>)
+    <span class="tok-kw">let</span> total = <span class="tok-ty">RRB</span>.fold(window, <span class="tok-num">0</span>, <span class="tok-kw">fn</span> (sum, n) -&gt; sum + n)
+    println(int_to_string(total))
+  <span class="tok-kw">end</span>
+<span class="tok-kw">end</span></code></pre><pre><code class="language-output"><span class="tok-num">14</span></code></pre></div><h2>Types</h2><div class="item" id="type-Vec"><div class="ih"><span class="badge bpt">ptype</span><span class="name">Vec</span><span class="sig"><a href="#type-Vec">Vec</a>(a) = <a href="#type-Vec">Vec</a>(Array.PVec(a))</span><a class="anchor-link" href="#type-Vec" title="Link">#</a></div><div class="ib"><p>Persistent sequence. Wraps the Array module's 32-way trie PVec. Constructors are private; use the public API below.</p></div></div>
 <div class="item" id="type-Slice"><div class="ih"><span class="badge bpt">ptype</span><span class="name">Slice</span><span class="sig"><a href="#type-Slice">Slice</a>(a) = <a href="#type-Slice">Slice</a>(Array.PVec(a), Int, Int)</span><a class="anchor-link" href="#type-Slice" title="Link">#</a></div><div class="ib"><p>Zero-copy contiguous window into a Vec: [lo, hi). Created by slice/chunk; iterated by fold.</p></div></div><h2>Functions</h2><div class="item" id="fn-chunk"><div class="ih"><span class="badge bfn">fn</span><span class="name">chunk</span><span class="sig">chunk(v: <a href="#type-Vec">Vec</a>(a), n: Int)</span><a class="anchor-link" href="#fn-chunk" title="Link">#</a></div><div class="ib"><p>Split <code>v</code> into <code>n</code> roughly equal contiguous <code>Slice</code>s in index order. Returns an Array of Slices. Each Slice is a zero-copy view (O(1) to create). O(n) total.</p><p>Edge cases:</p><ul><li><code>n &lt;= 0</code> is treated as 1.</li><li><code>n &gt; length(v)</code> is clamped to <code>length(v)</code> (no empty slices).</li><li>Empty <code>v</code> returns an empty Array.</li></ul><h3>Examples</h3><pre data-try="let v = RRB.range(0, 6)
 Array.length(RRB.chunk(v, 3))" data-try-kind="transcript"><code>march&gt; <span class="tok-kw">let</span> v = <span class="tok-ty">RRB</span>.range(<span class="tok-num">0</span>, <span class="tok-num">6</span>)
 march&gt; <span class="tok-ty">Array</span>.length(<span class="tok-ty">RRB</span>.chunk(v, <span class="tok-num">3</span>))

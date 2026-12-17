@@ -204,6 +204,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Gen.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gen.html">Gen</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalPid.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalPid.html">GlobalPid</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalRegistry.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalRegistry.html">GlobalRegistry</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Gpu.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gpu.html">Gpu</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Hamt.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Hamt.html">Hamt</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handle.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handle.html">Handle</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handshake.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handshake.html">Handshake</a></div></div>
@@ -310,7 +311,30 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="WebSocket.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="WebSocket.html">WebSocket</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="WorkDispatch.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="WorkDispatch.html">WorkDispatch</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Xml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Xml.html">Xml</a></div></div>
-<div class="sb-group"><div class="sb-group-hdr" data-href="Yaml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Yaml.html">Yaml</a></div></div></div></nav><main id="main"><nav class="breadcrumb"><a href="index.html">March Docs</a><span class="sep">&rsaquo;</span><span>VectorClock</span></nav><h1>VectorClock</h1><div class="mdoc"><p>VectorClock: causal ordering for distributed actors.</p><p>A vector clock is a map from actor-id (String) to logical timestamp (Int). Each actor increments only its own slot. Comparing two clocks determines causal order: one event &quot;happened before&quot; another when every slot in the first clock is &lt;= the corresponding slot in the second and at least one is &lt;.</p><p>Clocks are immutable values; every update returns a new clock.</p></div><h2>Types</h2><div class="item" id="type-VectorClock"><div class="ih"><span class="badge bty">type</span><span class="name">VectorClock</span><span class="sig"><a href="#type-VectorClock">VectorClock</a> = <a href="#type-VectorClock">VectorClock</a>(<a href="Map.html#type-Map">Map</a>(String, Int))</span><a class="anchor-link" href="#type-VectorClock" title="Link">#</a></div><div class="ib"><p>Map from actor IDs to logical timestamps.</p></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Yaml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Yaml.html">Yaml</a></div></div></div></nav><main id="main"><nav class="breadcrumb"><a href="index.html">March Docs</a><span class="sep">&rsaquo;</span><span>VectorClock</span></nav><h1>VectorClock</h1><div class="mdoc"><p>VectorClock: causal ordering for distributed actors.</p><p>A vector clock is a map from actor-id (String) to logical timestamp (Int). Each actor increments only its own slot. Comparing two clocks determines causal order: one event &quot;happened before&quot; another when every slot in the first clock is &lt;= the corresponding slot in the second and at least one is &lt;.</p><p>Clocks are immutable values; every update returns a new clock.</p><p>Compare independent updates and then merge their histories.</p><pre data-try="mod ExampleVectorClock do
+  needs IO.Console
+
+  fn main() do
+    let start = VectorClock.new()
+    let left = VectorClock.increment(start, &quot;left&quot;)
+    let right = VectorClock.increment(start, &quot;right&quot;)
+    let merged = VectorClock.merge(left, right)
+    println(to_string(VectorClock.concurrent(left, right)))
+    println(to_string(VectorClock.happens_before(left, merged)))
+  end
+end" data-try-kind="program"><code class="language-march"><span class="tok-kw">mod</span> <span class="tok-ty">ExampleVectorClock</span> <span class="tok-kw">do</span>
+  <span class="tok-kw">needs</span> <span class="tok-ty">IO</span>.<span class="tok-ty">Console</span>
+
+  <span class="tok-kw">fn</span> main() <span class="tok-kw">do</span>
+    <span class="tok-kw">let</span> start = <span class="tok-ty">VectorClock</span>.new()
+    <span class="tok-kw">let</span> left = <span class="tok-ty">VectorClock</span>.increment(start, <span class="tok-str">&quot;left&quot;</span>)
+    <span class="tok-kw">let</span> right = <span class="tok-ty">VectorClock</span>.increment(start, <span class="tok-str">&quot;right&quot;</span>)
+    <span class="tok-kw">let</span> merged = <span class="tok-ty">VectorClock</span>.merge(left, right)
+    println(to_string(<span class="tok-ty">VectorClock</span>.concurrent(left, right)))
+    println(to_string(<span class="tok-ty">VectorClock</span>.happens_before(left, merged)))
+  <span class="tok-kw">end</span>
+<span class="tok-kw">end</span></code></pre><pre><code class="language-output">true
+true</code></pre></div><h2>Types</h2><div class="item" id="type-VectorClock"><div class="ih"><span class="badge bty">type</span><span class="name">VectorClock</span><span class="sig"><a href="#type-VectorClock">VectorClock</a> = <a href="#type-VectorClock">VectorClock</a>(<a href="Map.html#type-Map">Map</a>(String, Int))</span><a class="anchor-link" href="#type-VectorClock" title="Link">#</a></div><div class="ib"><p>Map from actor IDs to logical timestamps.</p></div></div>
 <div class="item" id="type-ClockOrder"><div class="ih"><span class="badge bty">type</span><span class="name">ClockOrder</span><span class="sig"><a href="#type-ClockOrder">ClockOrder</a> = Before | After | Concurrent | Equal</span><a class="anchor-link" href="#type-ClockOrder" title="Link">#</a></div><div class="ib"><p>Causal ordering relationship between two vector clocks.</p></div></div><h2>Functions</h2><div class="item" id="fn-advance"><div class="ih"><span class="badge bfn">fn</span><span class="name">advance</span><span class="sig">advance(vc : <a href="#type-VectorClock">VectorClock</a>, actor_id : String, ts : Int) : <a href="#type-VectorClock">VectorClock</a></span><a class="anchor-link" href="#fn-advance" title="Link">#</a></div><div class="ib"><p>Raise <code>actor_id</code>'s slot to <code>ts</code> when <code>ts</code> is greater than its current value; otherwise return the clock unchanged (it never lowers a slot). Advancing an absent slot to 0 or less leaves it absent.</p><h3>Examples</h3><pre data-try="VectorClock.entries(VectorClock.advance(VectorClock.new(), &quot;a&quot;, 5))
 VectorClock.entries(VectorClock.advance(VectorClock.new(), &quot;a&quot;, 0))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">VectorClock</span>.entries(<span class="tok-ty">VectorClock</span>.advance(<span class="tok-ty">VectorClock</span>.new(), <span class="tok-str">&quot;a&quot;</span>, <span class="tok-num">5</span>))
 [(<span class="tok-str">&quot;a&quot;</span>, <span class="tok-num">5</span>)]

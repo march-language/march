@@ -204,6 +204,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Gen.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gen.html">Gen</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalPid.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalPid.html">GlobalPid</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalRegistry.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalRegistry.html">GlobalRegistry</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Gpu.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gpu.html">Gpu</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Hamt.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Hamt.html">Hamt</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handle.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handle.html">Handle</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handshake.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handshake.html">Handshake</a></div></div>
@@ -272,9 +273,12 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <a class="sl" href="Result.html#fn-map_err"><span class="sb-kind" style="color:var(--fn)">F</span>map_err</a>
 <a class="sl" href="Result.html#fn-or_else"><span class="sb-kind" style="color:var(--fn)">F</span>or_else</a>
 <a class="sl" href="Result.html#fn-to_option"><span class="sb-kind" style="color:var(--fn)">F</span>to_option</a>
+<a class="sl" href="Result.html#fn-to_option_ok"><span class="sb-kind" style="color:var(--fn)">F</span>to_option_ok</a>
 <a class="sl" href="Result.html#fn-unwrap"><span class="sb-kind" style="color:var(--fn)">F</span>unwrap</a>
 <a class="sl" href="Result.html#fn-unwrap_err"><span class="sb-kind" style="color:var(--fn)">F</span>unwrap_err</a>
-<a class="sl" href="Result.html#fn-unwrap_or"><span class="sb-kind" style="color:var(--fn)">F</span>unwrap_or</a></div></div>
+<a class="sl" href="Result.html#fn-unwrap_or"><span class="sb-kind" style="color:var(--fn)">F</span>unwrap_or</a>
+<a class="sl" href="Result.html#fn-unwrap_or_err"><span class="sb-kind" style="color:var(--fn)">F</span>unwrap_or_err</a>
+<a class="sl" href="Result.html#fn-unwrap_or_ok"><span class="sb-kind" style="color:var(--fn)">F</span>unwrap_or_ok</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="RingBuf.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="RingBuf.html">RingBuf</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Scheduler.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Scheduler.html">Scheduler</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Scope.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Scope.html">Scope</a></div></div>
@@ -311,7 +315,29 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="WebSocket.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="WebSocket.html">WebSocket</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="WorkDispatch.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="WorkDispatch.html">WorkDispatch</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Xml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Xml.html">Xml</a></div></div>
-<div class="sb-group"><div class="sb-group-hdr" data-href="Yaml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Yaml.html">Yaml</a></div></div></div></nav><main id="main"><nav class="breadcrumb"><a href="index.html">March Docs</a><span class="sep">&rsaquo;</span><span>Result</span></nav><h1>Result</h1><div class="mdoc"><p>Result module: operations on Result(a, e) = Ok(a) Err(e)</p><p>Result is the primary error-handling mechanism. Use it for any operation that can reasonably fail. Panics are reserved for programmer errors (invariant violations).</p></div><h2>Functions</h2><div class="item" id="fn-collect"><div class="ih"><span class="badge bfn">fn</span><span class="name">collect</span><span class="sig">collect(results : List(Result(a, e))) : Result(List(a), e)</span><a class="anchor-link" href="#fn-collect" title="Link">#</a></div><div class="ib"><p>Collects a list of Results into a Result of a list. Returns the first Err encountered (stopping there), or Ok with all values, in order, if all are Ok. An empty list gives Ok([]).</p><h3>Examples</h3><pre data-try="Result.collect([Ok(1), Ok(2)])
+<div class="sb-group"><div class="sb-group-hdr" data-href="Yaml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Yaml.html">Yaml</a></div></div></div></nav><main id="main"><nav class="breadcrumb"><a href="index.html">March Docs</a><span class="sep">&rsaquo;</span><span>Result</span></nav><h1>Result</h1><div class="mdoc"><p>Result module: operations on Result(a, e) = Ok(a) Err(e)</p><p>Result is the primary error-handling mechanism. Use it for any operation that can reasonably fail. Panics are reserved for programmer errors (invariant violations).</p><p>Parse a list of values, then report the first bad input.</p><pre data-try="mod ExampleResult do
+  needs IO.Console
+
+  fn main() do
+    let values = List.map([&quot;7&quot;, &quot;nine&quot;, &quot;42&quot;], fn text -&gt;
+      Result.map_err(String.to_int(text), fn _ -&gt; &quot;expected an integer: &quot; ++ text))
+    match Result.collect(values) do
+      Ok(ns) -&gt; println(int_to_string(List.sum_int(ns)))
+      Err(message) -&gt; println(message)
+    end
+  end
+end" data-try-kind="program"><code class="language-march"><span class="tok-kw">mod</span> <span class="tok-ty">ExampleResult</span> <span class="tok-kw">do</span>
+  <span class="tok-kw">needs</span> <span class="tok-ty">IO</span>.<span class="tok-ty">Console</span>
+
+  <span class="tok-kw">fn</span> main() <span class="tok-kw">do</span>
+    <span class="tok-kw">let</span> values = <span class="tok-ty">List</span>.map([<span class="tok-str">&quot;7&quot;</span>, <span class="tok-str">&quot;nine&quot;</span>, <span class="tok-str">&quot;42&quot;</span>], <span class="tok-kw">fn</span> text -&gt;
+      <span class="tok-ty">Result</span>.map_err(<span class="tok-ty">String</span>.to_int(text), <span class="tok-kw">fn</span> _ -&gt; <span class="tok-str">&quot;expected an integer: &quot;</span> ++ text))
+    <span class="tok-kw">match</span> <span class="tok-ty">Result</span>.collect(values) <span class="tok-kw">do</span>
+      <span class="tok-ty">Ok</span>(ns) -&gt; println(int_to_string(<span class="tok-ty">List</span>.sum_int(ns)))
+      <span class="tok-ty">Err</span>(message) -&gt; println(message)
+    <span class="tok-kw">end</span>
+  <span class="tok-kw">end</span>
+<span class="tok-kw">end</span></code></pre><pre><code class="language-output">expected an integer: nine</code></pre></div><h2>Functions</h2><div class="item" id="fn-collect"><div class="ih"><span class="badge bfn">fn</span><span class="name">collect</span><span class="sig">collect(results : List(Result(a, e))) : Result(List(a), e)</span><a class="anchor-link" href="#fn-collect" title="Link">#</a></div><div class="ib"><p>Collects a list of Results into a Result of a list. Returns the first Err encountered (stopping there), or Ok with all values, in order, if all are Ok. An empty list gives Ok([]).</p><h3>Examples</h3><pre data-try="Result.collect([Ok(1), Ok(2)])
 Result.collect([Ok(1), Err(&quot;a&quot;), Err(&quot;b&quot;)])
 Result.collect([])" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Result</span>.collect([<span class="tok-ty">Ok</span>(<span class="tok-num">1</span>), <span class="tok-ty">Ok</span>(<span class="tok-num">2</span>)])
 <span class="tok-ty">Ok</span>([<span class="tok-num">1</span>, <span class="tok-num">2</span>])
@@ -359,7 +385,8 @@ march&gt; <span class="tok-ty">Result</span>.or_else(<span class="tok-ty">Ok</sp
 Result.to_option(Err(&quot;x&quot;))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Result</span>.to_option(<span class="tok-ty">Ok</span>(<span class="tok-num">1</span>))
 <span class="tok-ty">Some</span>(<span class="tok-num">1</span>)
 march&gt; <span class="tok-ty">Result</span>.to_option(<span class="tok-ty">Err</span>(<span class="tok-str">&quot;x&quot;</span>))
-<span class="tok-ty">None</span></code></pre></div></div>
+<span class="tok-ty">None</span></code></pre><div class="laws"><h4>Laws</h4><ul><li><code>to_option(Ok(value)) == Some(value)</code> <span class="law-by">(lemma <code>to_option_ok</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
+<div class="item" id="fn-to_option_ok"><div class="ih"><span class="badge bfn">fn</span><span class="name">to_option_ok</span><span class="sig">to_option_ok(value : a) : {Unit | to_option(Ok(value)) == Some(value)}</span><a class="anchor-link" href="#fn-to_option_ok" title="Link">#</a></div><div class="ib"><p>Converting a successful result to an option preserves its value.</p></div></div>
 <div class="item" id="fn-unwrap"><div class="ih"><span class="badge bfn">fn</span><span class="name">unwrap</span><span class="sig">unwrap(res : {Result(a, e) | is_Ok(_)}) : a</span><a class="anchor-link" href="#fn-unwrap" title="Link">#</a></div><div class="ib"><p>Extracts the Ok value, panicking if Err (the panic message includes the Err value). Prefer <code>unwrap_or</code> or a <code>match</code> when Err is possible.</p><h3>Examples</h3><pre data-try="Result.unwrap(Ok(3))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Result</span>.unwrap(<span class="tok-ty">Ok</span>(<span class="tok-num">3</span>))
 <span class="tok-num">3</span></code></pre></div></div>
 <div class="item" id="fn-unwrap_err"><div class="ih"><span class="badge bfn">fn</span><span class="name">unwrap_err</span><span class="sig">unwrap_err(res : {Result(a, e) | is_Err(_)}) : e</span><a class="anchor-link" href="#fn-unwrap_err" title="Link">#</a></div><div class="ib"><p>Extracts the Err value, panicking if Ok.</p><h3>Examples</h3><pre data-try="Result.unwrap_err(Err(&quot;bad&quot;))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Result</span>.unwrap_err(<span class="tok-ty">Err</span>(<span class="tok-str">&quot;bad&quot;</span>))
@@ -368,7 +395,10 @@ march&gt; <span class="tok-ty">Result</span>.to_option(<span class="tok-ty">Err<
 Result.unwrap_or(Err(&quot;bad&quot;), 0)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Result</span>.unwrap_or(<span class="tok-ty">Ok</span>(<span class="tok-num">5</span>), <span class="tok-num">0</span>)
 <span class="tok-num">5</span>
 march&gt; <span class="tok-ty">Result</span>.unwrap_or(<span class="tok-ty">Err</span>(<span class="tok-str">&quot;bad&quot;</span>), <span class="tok-num">0</span>)
-<span class="tok-num">0</span></code></pre></div></div><style>
+<span class="tok-num">0</span></code></pre><div class="laws"><h4>Laws</h4><ul><li><code>unwrap_or(Ok(value), fallback) == value</code> <span class="law-by">(lemma <code>unwrap_or_ok</code>)</span> <span class="law-st law-ok">proved</span></li>
+<li><code>unwrap_or(Err(err), fallback) == fallback</code> <span class="law-by">(lemma <code>unwrap_or_err</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
+<div class="item" id="fn-unwrap_or_err"><div class="ih"><span class="badge bfn">fn</span><span class="name">unwrap_or_err</span><span class="sig">unwrap_or_err(err : e, fallback : a) : {Unit | unwrap_or(Err(err), fallback) == fallback}</span><a class="anchor-link" href="#fn-unwrap_or_err" title="Link">#</a></div><div class="ib"><p>A failed result always selects the fallback value.</p></div></div>
+<div class="item" id="fn-unwrap_or_ok"><div class="ih"><span class="badge bfn">fn</span><span class="name">unwrap_or_ok</span><span class="sig">unwrap_or_ok(value : a, fallback : a) : {Unit | unwrap_or(Ok(value), fallback) == value}</span><a class="anchor-link" href="#fn-unwrap_or_ok" title="Link">#</a></div><div class="ib"><p>A successful result supplies its value even when a fallback is given.</p></div></div><style>
 /* Try it */
 .try-btn{position:absolute;top:8px;right:70px;background:var(--card);color:var(--acc);border:1px solid var(--bdr);border-radius:5px;padding:3px 10px;font-size:11px;font-family:-apple-system,sans-serif;cursor:pointer;transition:all .15s;z-index:1}
 .try-btn:hover{color:var(--bright);border-color:var(--acc)}

@@ -204,6 +204,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Gen.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gen.html">Gen</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalPid.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalPid.html">GlobalPid</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalRegistry.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalRegistry.html">GlobalRegistry</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Gpu.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gpu.html">Gpu</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Hamt.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Hamt.html">Hamt</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handle.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handle.html">Handle</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handshake.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handshake.html">Handshake</a></div></div>
@@ -337,7 +338,23 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 codepoints).  `grapheme_count` is a legacy <span class="tok-ty">ALIAS</span> <span class="tok-kw">for</span> it and counts
 codepoints too, despite the name: `<span class="tok-str">&quot;e&quot;</span> ++ combining-acute` is one grapheme
 but both functions return <span class="tok-num">2</span>, and a <span class="tok-ty">ZWJ</span> emoji sequence is one grapheme but
-both return <span class="tok-num">3.</span>  <span class="tok-ty">Prefer</span> `codepoint_count`, whose name matches what it does.</code></pre><ul><li>Use <code>byte_size</code> for performance-critical paths.</li></ul></div><h2>Functions</h2><div class="item" id="fn-byte_size"><div class="ih"><span class="badge bfn">fn</span><span class="name">byte_size</span><span class="sig">byte_size(s) do string_byte_length(s) end</span><a class="anchor-link" href="#fn-byte_size" title="Link">#</a></div><div class="ib"><p>Return the number of bytes in the UTF-8 encoding of <code>s</code>.</p><pre data-try="String.byte_size(&quot;hello&quot;)
+both return <span class="tok-num">3.</span>  <span class="tok-ty">Prefer</span> `codepoint_count`, whose name matches what it does.</code></pre><ul><li>Use <code>byte_size</code> for performance-critical paths.</li></ul><p>Normalize user-entered tags and join them for display.</p><pre data-try="mod ExampleString do
+  needs IO.Console
+
+  fn main() do
+    let tags = List.map(String.split(&quot; March, Tools &quot;, &quot;,&quot;), fn tag -&gt;
+      tag |&gt; String.trim() |&gt; String.to_lowercase())
+    println(String.join(tags, &quot;, &quot;))
+  end
+end" data-try-kind="program"><code class="language-march"><span class="tok-kw">mod</span> <span class="tok-ty">ExampleString</span> <span class="tok-kw">do</span>
+  <span class="tok-kw">needs</span> <span class="tok-ty">IO</span>.<span class="tok-ty">Console</span>
+
+  <span class="tok-kw">fn</span> main() <span class="tok-kw">do</span>
+    <span class="tok-kw">let</span> tags = <span class="tok-ty">List</span>.map(<span class="tok-ty">String</span>.split(<span class="tok-str">&quot; March, Tools &quot;</span>, <span class="tok-str">&quot;,&quot;</span>), <span class="tok-kw">fn</span> tag -&gt;
+      tag |&gt; <span class="tok-ty">String</span>.trim() |&gt; <span class="tok-ty">String</span>.to_lowercase())
+    println(<span class="tok-ty">String</span>.join(tags, <span class="tok-str">&quot;, &quot;</span>))
+  <span class="tok-kw">end</span>
+<span class="tok-kw">end</span></code></pre><pre><code class="language-output">march, tools</code></pre></div><h2>Functions</h2><div class="item" id="fn-byte_size"><div class="ih"><span class="badge bfn">fn</span><span class="name">byte_size</span><span class="sig">byte_size(s) do string_byte_length(s) end</span><a class="anchor-link" href="#fn-byte_size" title="Link">#</a></div><div class="ib"><p>Return the number of bytes in the UTF-8 encoding of <code>s</code>.</p><pre data-try="String.byte_size(&quot;hello&quot;)
 String.byte_size(&quot;é&quot;)  -- 2-byte UTF-8 sequence
 String.byte_size(&quot;&quot;)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">String</span>.byte_size(<span class="tok-str">&quot;hello&quot;</span>)
 <span class="tok-num">5</span>

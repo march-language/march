@@ -204,6 +204,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="Gen.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gen.html">Gen</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalPid.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalPid.html">GlobalPid</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="GlobalRegistry.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="GlobalRegistry.html">GlobalRegistry</a></div></div>
+<div class="sb-group"><div class="sb-group-hdr" data-href="Gpu.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Gpu.html">Gpu</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Hamt.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Hamt.html">Hamt</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handle.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handle.html">Handle</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Handshake.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Handshake.html">Handshake</a></div></div>
@@ -258,6 +259,8 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <a class="sl" href="Option.html#fn-unwrap"><span class="sb-kind" style="color:var(--fn)">F</span>unwrap</a>
 <a class="sl" href="Option.html#fn-unwrap_or"><span class="sb-kind" style="color:var(--fn)">F</span>unwrap_or</a>
 <a class="sl" href="Option.html#fn-unwrap_or_else"><span class="sb-kind" style="color:var(--fn)">F</span>unwrap_or_else</a>
+<a class="sl" href="Option.html#fn-unwrap_or_none"><span class="sb-kind" style="color:var(--fn)">F</span>unwrap_or_none</a>
+<a class="sl" href="Option.html#fn-unwrap_or_some"><span class="sb-kind" style="color:var(--fn)">F</span>unwrap_or_some</a>
 <a class="sl" href="Option.html#fn-zip"><span class="sb-kind" style="color:var(--fn)">F</span>zip</a>
 <a class="sl" href="Option.html#fn-zip_is_some"><span class="sb-kind" style="color:var(--fn)">F</span>zip_is_some</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="OrderedMap.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="OrderedMap.html">OrderedMap</a></div></div>
@@ -315,7 +318,24 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <div class="sb-group"><div class="sb-group-hdr" data-href="WebSocket.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="WebSocket.html">WebSocket</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="WorkDispatch.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="WorkDispatch.html">WorkDispatch</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Xml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Xml.html">Xml</a></div></div>
-<div class="sb-group"><div class="sb-group-hdr" data-href="Yaml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Yaml.html">Yaml</a></div></div></div></nav><main id="main"><nav class="breadcrumb"><a href="index.html">March Docs</a><span class="sep">&rsaquo;</span><span>Option</span></nav><h1>Option</h1><div class="mdoc"><p>Option module: operations on Option(a) = Some(a) None</p><p>All functions are pure. The type Option(a) is a builtin with constructors Some and None.</p></div><h2>Functions</h2><div class="item" id="fn-expect"><div class="ih"><span class="badge bfn">fn</span><span class="name">expect</span><span class="sig">expect(opt : {Option(a) | is_Some(_)}, msg : String) : a</span><a class="anchor-link" href="#fn-expect" title="Link">#</a></div><div class="ib"><p>Extracts the value from Some(x), panicking with the given message if None. Use when you are certain the option is Some.</p><p>The panic message is prefixed with the module name and <code>on None</code> so it is clearly attributable when it shows up in a stack trace (<code>Option.expect on None: &lt;msg&gt;</code>).</p><h3>Examples</h3><pre data-try="Option.expect(Some(3), &quot;config must have a port&quot;)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Option</span>.expect(<span class="tok-ty">Some</span>(<span class="tok-num">3</span>), <span class="tok-str">&quot;config must have a port&quot;</span>)
+<div class="sb-group"><div class="sb-group-hdr" data-href="Yaml.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Yaml.html">Yaml</a></div></div></div></nav><main id="main"><nav class="breadcrumb"><a href="index.html">March Docs</a><span class="sep">&rsaquo;</span><span>Option</span></nav><h1>Option</h1><div class="mdoc"><p>Option module: operations on Option(a) = Some(a) None</p><p>All functions are pure. The type Option(a) is a builtin with constructors Some and None.</p><p>Pick a display name for an optional setting.</p><pre data-try="mod ExampleOption do
+  needs IO.Console
+
+  fn main() do
+    let name = Option.map(Some(&quot;ada&quot;), String.to_uppercase)
+    println(Option.unwrap_or(name, &quot;GUEST&quot;))
+    println(Option.unwrap_or(None, &quot;GUEST&quot;))
+  end
+end" data-try-kind="program"><code class="language-march"><span class="tok-kw">mod</span> <span class="tok-ty">ExampleOption</span> <span class="tok-kw">do</span>
+  <span class="tok-kw">needs</span> <span class="tok-ty">IO</span>.<span class="tok-ty">Console</span>
+
+  <span class="tok-kw">fn</span> main() <span class="tok-kw">do</span>
+    <span class="tok-kw">let</span> name = <span class="tok-ty">Option</span>.map(<span class="tok-ty">Some</span>(<span class="tok-str">&quot;ada&quot;</span>), <span class="tok-ty">String</span>.to_uppercase)
+    println(<span class="tok-ty">Option</span>.unwrap_or(name, <span class="tok-str">&quot;GUEST&quot;</span>))
+    println(<span class="tok-ty">Option</span>.unwrap_or(<span class="tok-ty">None</span>, <span class="tok-str">&quot;GUEST&quot;</span>))
+  <span class="tok-kw">end</span>
+<span class="tok-kw">end</span></code></pre><pre><code class="language-output">ADA
+GUEST</code></pre></div><h2>Functions</h2><div class="item" id="fn-expect"><div class="ih"><span class="badge bfn">fn</span><span class="name">expect</span><span class="sig">expect(opt : {Option(a) | is_Some(_)}, msg : String) : a</span><a class="anchor-link" href="#fn-expect" title="Link">#</a></div><div class="ib"><p>Extracts the value from Some(x), panicking with the given message if None. Use when you are certain the option is Some.</p><p>The panic message is prefixed with the module name and <code>on None</code> so it is clearly attributable when it shows up in a stack trace (<code>Option.expect on None: &lt;msg&gt;</code>).</p><h3>Examples</h3><pre data-try="Option.expect(Some(3), &quot;config must have a port&quot;)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Option</span>.expect(<span class="tok-ty">Some</span>(<span class="tok-num">3</span>), <span class="tok-str">&quot;config must have a port&quot;</span>)
 <span class="tok-num">3</span></code></pre></div></div>
 <div class="item" id="fn-filter"><div class="ih"><span class="badge bfn">fn</span><span class="name">filter</span><span class="sig">filter(opt : Option(a), pred : a -&gt; Bool[p] needs c) : Option(a[p]) needs c</span><a class="anchor-link" href="#fn-filter" title="Link">#</a></div><div class="ib"><p>Returns None if the value does not satisfy <code>pred</code>, otherwise the option unchanged. A <code>Some</code> result is known to satisfy <code>pred</code> (an abstract refinement <code>p</code>, as for <code>List.filter</code>).</p><h3>Examples</h3><pre data-try="Option.filter(Some(4), fn x -&gt; x % 2 == 0)
 Option.filter(Some(3), fn x -&gt; x % 2 == 0)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Option</span>.filter(<span class="tok-ty">Some</span>(<span class="tok-num">4</span>), <span class="tok-kw">fn</span> x -&gt; x % <span class="tok-num">2</span> == <span class="tok-num">0</span>)
@@ -356,7 +376,7 @@ Option.or_else(None, fn -&gt; Some(2))" data-try-kind="transcript"><code>march&g
 <span class="tok-ty">Some</span>(<span class="tok-num">1</span>)
 march&gt; <span class="tok-ty">Option</span>.or_else(<span class="tok-ty">None</span>, <span class="tok-kw">fn</span> -&gt; <span class="tok-ty">Some</span>(<span class="tok-num">2</span>))
 <span class="tok-ty">Some</span>(<span class="tok-num">2</span>)</code></pre></div></div>
-<div class="item" id="fn-to_list"><div class="ih"><span class="badge bfn">fn</span><span class="name">to_list</span><span class="sig">to_list(opt : Option(a)) : List(a)</span><a class="anchor-link" href="#fn-to_list" title="Link">#</a></div><div class="ib"><p>Converts Option(a) to a List: Some(x) becomes [x], None becomes [].</p><h3>Examples</h3><pre data-try="Option.to_list(Some(7))
+<div class="item" id="fn-to_list"><div class="ih"><span class="badge bfn">fn</span><span class="name">to_list</span><span class="sig">to_list(opt : Option(a)) : {List(a) | len(_) &lt;= 1}</span><a class="anchor-link" href="#fn-to_list" title="Link">#</a></div><div class="ib"><p>Converts an option to a singleton list for <code>Some(x)</code> or an empty list for <code>None</code>. The result has at most one element.</p><h3>Examples</h3><pre data-try="Option.to_list(Some(7))
 Option.to_list(None)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Option</span>.to_list(<span class="tok-ty">Some</span>(<span class="tok-num">7</span>))
 [<span class="tok-num">7</span>]
 march&gt; <span class="tok-ty">Option</span>.to_list(<span class="tok-ty">None</span>)
@@ -379,12 +399,15 @@ Option.unwrap_or(None, 99)" data-try-kind="transcript"><code>march&gt; <span cla
 <span class="tok-num">7</span>
 
 march&gt; <span class="tok-ty">Option</span>.unwrap_or(<span class="tok-ty">None</span>, <span class="tok-num">99</span>)
-<span class="tok-num">99</span></code></pre></div></div>
+<span class="tok-num">99</span></code></pre><div class="laws"><h4>Laws</h4><ul><li><code>unwrap_or(None, fallback) == fallback</code> <span class="law-by">(lemma <code>unwrap_or_none</code>)</span> <span class="law-st law-ok">proved</span></li>
+<li><code>unwrap_or(Some(value), fallback) == value</code> <span class="law-by">(lemma <code>unwrap_or_some</code>)</span> <span class="law-st law-ok">proved</span></li></ul></div></div></div>
 <div class="item" id="fn-unwrap_or_else"><div class="ih"><span class="badge bfn">fn</span><span class="name">unwrap_or_else</span><span class="sig">unwrap_or_else(opt : Option(a), f : () -&gt; a needs c) : a needs c</span><a class="anchor-link" href="#fn-unwrap_or_else" title="Link">#</a></div><div class="ib"><p>Returns the contained value, or calls <code>f</code> to produce a default. <code>f</code> is only called when the option is None, so it can do work you want to skip on Some.</p><h3>Examples</h3><pre data-try="Option.unwrap_or_else(Some(5), fn -&gt; 0)
 Option.unwrap_or_else(None, fn -&gt; 2 * 21)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Option</span>.unwrap_or_else(<span class="tok-ty">Some</span>(<span class="tok-num">5</span>), <span class="tok-kw">fn</span> -&gt; <span class="tok-num">0</span>)
 <span class="tok-num">5</span>
 march&gt; <span class="tok-ty">Option</span>.unwrap_or_else(<span class="tok-ty">None</span>, <span class="tok-kw">fn</span> -&gt; <span class="tok-num">2</span> * <span class="tok-num">21</span>)
 <span class="tok-num">42</span></code></pre></div></div>
+<div class="item" id="fn-unwrap_or_none"><div class="ih"><span class="badge bfn">fn</span><span class="name">unwrap_or_none</span><span class="sig">unwrap_or_none(fallback : a) : {Unit | unwrap_or(None, fallback) == fallback}</span><a class="anchor-link" href="#fn-unwrap_or_none" title="Link">#</a></div><div class="ib"><p>The fallback is selected when the option is empty.</p></div></div>
+<div class="item" id="fn-unwrap_or_some"><div class="ih"><span class="badge bfn">fn</span><span class="name">unwrap_or_some</span><span class="sig">unwrap_or_some(value : a, fallback : a) : {Unit | unwrap_or(Some(value), fallback) == value}</span><a class="anchor-link" href="#fn-unwrap_or_some" title="Link">#</a></div><div class="ib"><p>The present value takes precedence over the fallback.</p></div></div>
 <div class="item" id="fn-zip"><div class="ih"><span class="badge bfn">fn</span><span class="name">zip</span><span class="sig">zip(oa : Option(a), ob : Option(b)) : Option((a, b))</span><a class="anchor-link" href="#fn-zip" title="Link">#</a></div><div class="ib"><p>Combines two Options into a tuple Option, returning None if either is None.</p><h3>Examples</h3><pre data-try="Option.zip(Some(1), Some(&quot;a&quot;))
 Option.zip(Some(1), None)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Option</span>.zip(<span class="tok-ty">Some</span>(<span class="tok-num">1</span>), <span class="tok-ty">Some</span>(<span class="tok-str">&quot;a&quot;</span>))
 <span class="tok-ty">Some</span>((<span class="tok-num">1</span>, <span class="tok-str">&quot;a&quot;</span>))
