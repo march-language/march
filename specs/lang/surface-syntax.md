@@ -327,6 +327,14 @@ its constructors private (the stdlib's `LinearMap` is declared this way):
 always_linear opaque type Pool(a) = Pool(Int, List(a))
 ```
 
+`always_affine type` (and `always_affine opaque type`) is the affine twin: every
+binding of the type may be used at most once, and may be dropped (the stdlib's
+`HttpClient.Connection`):
+
+```march
+always_affine opaque type Connection = Connection(Socket, Client, String)
+```
+
 ---
 
 ## Type Syntax

@@ -1974,6 +1974,9 @@ type_decl ::= "opaque"? "type" upper_name type_params? "=" variant ("|" variant)
             | "alwayslinear" "type" upper_name type_params? "=" variant ("|" variant)*
             | "alwayslinear" "type" upper_name type_params? "=" "{" ty_record_field,* "}"
             | "alwayslinear" "opaque" "type" upper_name type_params? "=" variant ("|" variant)*
+            | "alwaysaffine" "type" upper_name type_params? "=" variant ("|" variant)*
+            | "alwaysaffine" "type" upper_name type_params? "=" "{" ty_record_field,* "}"
+            | "alwaysaffine" "opaque" "type" upper_name type_params? "=" variant ("|" variant)*
             | "tag" upper_name                                (* sugar: type Foo = Foo *)
 
 type_params ::= "(" lower_name,+ ")"
@@ -2014,6 +2017,11 @@ visibility/linearity prefixes × {variant body, record body}), plus the
   stdlib's `LinearMap`) is `DAlwaysLinearType` with the same variant-visibility
   remapping `opaque type` performs: linear at every binding, constructors
   private to the module.
+- **`alwaysaffine type`** / **`alwaysaffine opaque type`** (the keyword is
+  `always_affine`; added 2026-12-16) are the same three productions with the
+  `ALWAYSAFFINE` token. They build the same node, `DAlwaysLinearType`, whose
+  first field is the linearity: `Linear` for `always_linear`, `Affine` for
+  `always_affine`.
 - **`tag Foo`** (`parser.mly:469–473`) is pure sugar: it builds
   `DType (Public, Foo, [], TDVariant [{ var_name = Foo; var_args = []; … }],
   …)` directly in the parser action, exactly equivalent to writing `type

@@ -265,7 +265,7 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
   let saw_stdlib = ref false in
   let rec collect_stdlib (ds : A.decl list) =
     List.iter (function
-        | A.DType (_, n, _, td, _) | A.DAlwaysLinearType (_, n, _, td, _)
+        | A.DType (_, n, _, td, _) | A.DAlwaysLinearType (_, _, n, _, td, _)
           when n.A.span <> A.dummy_span && is_stdlib n.A.span ->
           saw_stdlib := true;
           (match td with
@@ -296,13 +296,13 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
   let rec collect path (ds : A.decl list) =
     List.iter (function
         | A.DType (_, n, ps, A.TDVariant _, _)
-        | A.DAlwaysLinearType (_, n, ps, A.TDVariant _, _) when user_decl n ->
+        | A.DAlwaysLinearType (_, _, n, ps, A.TDVariant _, _) when user_decl n ->
           if not (Hashtbl.mem decls_at (path, n.A.txt)) then begin
             Hashtbl.replace decls_at (path, n.A.txt) (`Variant (n, List.length ps));
             let prev = Option.value ~default:[] (Hashtbl.find_opt variant_paths n.A.txt) in
             Hashtbl.replace variant_paths n.A.txt (path :: prev)
           end
-        | A.DType (_, n, _, td, _) | A.DAlwaysLinearType (_, n, _, td, _) ->
+        | A.DType (_, n, _, td, _) | A.DAlwaysLinearType (_, _, n, _, td, _) ->
           if not (Hashtbl.mem decls_at (path, n.A.txt)) then begin
             Hashtbl.replace decls_at (path, n.A.txt) `Other;
             (match td with
@@ -566,7 +566,7 @@ let compute ~(is_stdlib : A.span -> bool) ?(base = fun (_ : string) -> false)
       match d with
       | A.DFn (f, _) -> fn_def sc f
       | A.DLet (_, b, _) -> tyo sc b.A.bind_ty; expr sc b.A.bind_expr
-      | A.DType (_, _, _, td, _) | A.DAlwaysLinearType (_, _, _, td, _) ->
+      | A.DType (_, _, _, td, _) | A.DAlwaysLinearType (_, _, _, _, td, _) ->
         (match td with
          | A.TDAlias (t, ps) -> ty sc t; List.iter (fun (_, t) -> ty sc t) ps
          | A.TDVariant vs -> List.iter (fun (v : A.variant) -> List.iter (ty sc) v.A.var_args) vs

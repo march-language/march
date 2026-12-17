@@ -284,8 +284,8 @@ let rec rename_decls tbl ~root cur (decls : decl list) : decl list =
       | DFn (def, sp) -> DFn (fn_def def, sp)
       | DLet (v, b, sp) -> DLet (v, bind b, sp)
       | DType (v, n, ps, td, sp) -> DType (v, n, ps, type_def td, sp)
-      | DAlwaysLinearType (v, n, ps, td, sp) ->
-        DAlwaysLinearType (v, n, ps, type_def td, sp)
+      | DAlwaysLinearType (lin, v, n, ps, td, sp) ->
+        DAlwaysLinearType (lin, v, n, ps, type_def td, sp)
       | DActor (v, n, a, sp) ->
         let n' = match KMap.find_opt (cur, n.txt) tbl.renames with
           | Some s -> { n with txt = s } | None -> n in

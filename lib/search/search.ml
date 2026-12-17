@@ -328,7 +328,7 @@ let rec collect_entries ~module_name ~file ~type_map acc (decl : Ast.decl) =
 
   | Ast.DTransitions _ -> []
   | Ast.DType (_, name, _, typedef, span)
-  | Ast.DAlwaysLinearType (_, name, _, typedef, span) ->
+  | Ast.DAlwaysLinearType (_, _, name, _, typedef, span) ->
     let prefix = if module_name = "" then "" else module_name ^ "." in
     let type_entry = {
       name        = name.txt;

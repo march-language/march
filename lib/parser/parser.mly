@@ -503,7 +503,7 @@ let needs_var_attrs nc =
 %token TYPE MOD ACTOR ON SEND SPAWN
 %token STATE INIT INIT_PAREN PROTOCOL LOOP
 %token LINEAR AFFINE SCOPED
-%token INTERFACE IMPL SIG EXTERN AS USE NEEDS ROLE REQUIRES PROOFCAP ALWAYSLINEAR TAG TRANSITIONS VIA CAP_NO_PANIC CAP_PURE CAP_NO_EXTERN CAP_DETERMINISTIC CAP_NO_ALLOC CAP_VERIFIED CAP_TOTAL
+%token INTERFACE IMPL SIG EXTERN AS USE NEEDS ROLE REQUIRES PROOFCAP ALWAYSLINEAR ALWAYSAFFINE TAG TRANSITIONS VIA CAP_NO_PANIC CAP_PURE CAP_NO_EXTERN CAP_DETERMINISTIC CAP_NO_ALLOC CAP_VERIFIED CAP_TOTAL
 %token IMPORT ALIAS ONLY EXCEPT PFN PTYPE DERIVE SATISFY FOR IN OPAQUE GETS DSLASH
 %token RESOURCE
 %token APP ON_START ON_STOP
@@ -1023,7 +1023,7 @@ type_decl:
   | ALWAYSLINEAR; TYPE; name = upper_name; tparams = option(type_params); EQUALS;
     variants = separated_nonempty_list(PIPE, variant)
     { let tps = plain_tparams tparams in
-      DAlwaysLinearType (Public, name, tps, TDVariant variants, mk_span ($loc)) }
+      DAlwaysLinearType (Linear, Public, name, tps, TDVariant variants, mk_span ($loc)) }
   (* always_linear opaque type: every binding must be consumed, and the
      constructors are private to the module, as for `opaque type`.  The
      representation of a linear container (stdlib LinearMap) stays hidden. *)
@@ -1031,11 +1031,28 @@ type_decl:
     variants = separated_nonempty_list(PIPE, variant)
     { let tps = plain_tparams tparams in
       let private_variants = List.map (fun v -> { v with var_vis = Private }) variants in
-      DAlwaysLinearType (Public, name, tps, TDVariant private_variants, mk_span ($loc)) }
+      DAlwaysLinearType (Linear, Public, name, tps, TDVariant private_variants, mk_span ($loc)) }
   | ALWAYSLINEAR; TYPE; name = upper_name; tparams = option(type_params); EQUALS;
     LBRACE; fields = separated_list(COMMA, field); RBRACE
     { let tps = plain_tparams tparams in
-      DAlwaysLinearType (Public, name, tps, TDRecord fields, mk_span ($loc)) }
+      DAlwaysLinearType (Linear, Public, name, tps, TDRecord fields, mk_span ($loc)) }
+  (* always_affine type: the affine twin of always_linear.  Every binding of
+     the type is tracked as affine (droppable, not usable twice), with no
+     per-site `affine` qualifier. *)
+  | ALWAYSAFFINE; TYPE; name = upper_name; tparams = option(type_params); EQUALS;
+    variants = separated_nonempty_list(PIPE, variant)
+    { let tps = plain_tparams tparams in
+      DAlwaysLinearType (Affine, Public, name, tps, TDVariant variants, mk_span ($loc)) }
+  (* always_affine opaque type: as above, with private constructors. *)
+  | ALWAYSAFFINE; OPAQUE; TYPE; name = upper_name; tparams = option(type_params); EQUALS;
+    variants = separated_nonempty_list(PIPE, variant)
+    { let tps = plain_tparams tparams in
+      let private_variants = List.map (fun v -> { v with var_vis = Private }) variants in
+      DAlwaysLinearType (Affine, Public, name, tps, TDVariant private_variants, mk_span ($loc)) }
+  | ALWAYSAFFINE; TYPE; name = upper_name; tparams = option(type_params); EQUALS;
+    LBRACE; fields = separated_list(COMMA, field); RBRACE
+    { let tps = plain_tparams tparams in
+      DAlwaysLinearType (Affine, Public, name, tps, TDRecord fields, mk_span ($loc)) }
   (* Refinement alias: `type Pos = {Int | _ > 0}`, `type Vec(a, n : Int) =
      {List(a) | len(_) == n}`.  The right-hand side is a refinement type (a
      bare `type T = U` is a variant declaration); a binder form shares

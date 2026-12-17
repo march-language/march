@@ -1,0 +1,17 @@
+exit: 1
+-- LINEARITY ---------- errors/linear_used_twice_33.march
+
+The affine value `conn` is used more than once here. [linear_used_twice]
+Affine values may be used at most once.
+
+13 |       let (_, r2) = HttpClient.request_on(conn, posts)
+                                               ^^^^
+
+
+    `conn` was already consumed here:
+
+12 |       let (_, r1) = HttpClient.request_on(conn, users)
+                                               ^^^^
+    run `march --explain linear_used_twice`
+
+

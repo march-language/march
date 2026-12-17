@@ -449,6 +449,9 @@ let check ~(scopes : (string * H.decl list) list) ~(transparent : string -> bool
     in
     if is_defined c then
       if not (Hashtbl.mem reaches c) then None
+      (* A request on a `Connection` is checked at run time against the scope
+         the connection was opened under; see [D.scope_carried]. *)
+      else if D.scope_carried c then None
       else if see_through c then
         match annotation c with
         | Some k ->

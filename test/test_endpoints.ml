@@ -1250,7 +1250,7 @@ let crash_shape =
          List.exists
            (function
              | DMod (name, _, decls, _) when name.txt = mname ->
-               List.exists (function DType (_, t, _, _, _) | DAlwaysLinearType (_, t, _, _, _) -> t.txt = tname | _ -> false) decls
+               List.exists (function DType (_, t, _, _, _) | DAlwaysLinearType (_, _, t, _, _, _) -> t.txt = tname | _ -> false) decls
              | _ -> false)
            m.mod_decls
        in
@@ -1437,7 +1437,7 @@ let variant_ctors src mname tname =
       | DMod (name, _, decls, _) when name.txt = mname ->
         List.find_map
           (function
-            | DType (_, t, _, TDVariant vs, _) | DAlwaysLinearType (_, t, _, TDVariant vs, _) when t.txt = tname ->
+            | DType (_, t, _, TDVariant vs, _) | DAlwaysLinearType (_, _, t, _, TDVariant vs, _) when t.txt = tname ->
               Some (List.map (fun v -> v.var_name.txt) vs)
             | _ -> None)
           decls
@@ -1540,7 +1540,7 @@ let generated_types src : (string * string list) list =
         let tys =
           List.filter_map
             (function
-              | DType (_, nm, _, _, _) | DAlwaysLinearType (_, nm, _, _, _) -> Some nm.txt
+              | DType (_, nm, _, _, _) | DAlwaysLinearType (_, _, nm, _, _, _) -> Some nm.txt
               | _ -> None)
             decls
         in

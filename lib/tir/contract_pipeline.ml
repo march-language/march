@@ -415,7 +415,7 @@ let run ?(snap = fun _ _ -> ()) ?opt_snap ?(stamp = fun _ -> ())
     so a program with a policy-tagged function declares one itself. *)
 let rec declares_policy_type (decls : March_ast.Ast.decl list) : bool =
   List.exists (function
-      | March_ast.Ast.DType (_, n, _, _, _) | March_ast.Ast.DAlwaysLinearType (_, n, _, _, _) ->
+      | March_ast.Ast.DType (_, n, _, _, _) | March_ast.Ast.DAlwaysLinearType (_, _, n, _, _, _) ->
         List.mem n.March_ast.Ast.txt [ "NoAlloc"; "Realtime" ]
       | March_ast.Ast.DMod (_, _, inner, _) -> declares_policy_type inner
       | _ -> false)

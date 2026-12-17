@@ -1,13 +1,17 @@
 -- HTTP GET benchmark: keep-alive mode (connection reuse)
 mod HttpGetKeepalive do
 
-pfn run_keepalive(n, do_request, req) do
-  if n == 0 do Ok(0) end
+pfn run_keepalive(n, conn, req) do
+  if n == 0 do
+    HttpClient.close(conn)
+    Ok(0)
   else
-    match do_request(req) do
-    Ok(_) -> run_keepalive(n - 1, do_request, req)
+    let (conn, r) = HttpClient.request_on(conn, req)
+    match r do
+    Ok(_) -> run_keepalive(n - 1, conn, req)
     Err(e) -> Err(e)
     end
+  end
 end
 
 pfn main() do
@@ -21,8 +25,8 @@ pfn main() do
   Err(_) -> print("error parsing url")
   Ok(req) ->
     let req = Http.set_body(req, "")
-    fn callback(do_request) do
-      run_keepalive(n, do_request, req)
+    fn callback(conn) do
+      run_keepalive(n, conn, req)
     end
     match HttpClient.with_connection(client, url, callback) do
     Ok(Ok(_)) -> print("done")

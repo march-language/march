@@ -355,6 +355,8 @@ val canon_builtin_sig : env -> Typecheck_types.ty -> Typecheck_types.ty
 val cap_bare_name : string -> string
 val resolve_cap_dict_type : env -> string -> string option
 val resolves_always_linear : string -> env -> bool
+val always_affine_key : string -> string
+val resolves_always_affine : string -> env -> bool
 val lookup_ctor : StrMap.key -> env -> ctor_info option
 val lookup_ctor_same_module : string -> env -> ctor_info option
 val lookup_ctor_in_type : StrMap.key -> string -> env -> ctor_info option

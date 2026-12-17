@@ -2609,13 +2609,13 @@ let rec register_adt_names ?(path : string = "") (decls : A.decl list) : unit =
   List.iter
     (function
       | A.DType (_, name, tparams, A.TDVariant variants, _)
-      | A.DAlwaysLinearType (_, name, tparams, A.TDVariant variants, _) ->
+      | A.DAlwaysLinearType (_, _, name, tparams, A.TDVariant variants, _) ->
         let key = record_key name in
         Hashtbl.replace adt_ctors key
           (List.map (fun (v : A.variant) -> ctor_smt_name key v.A.var_name.A.txt) variants);
         Hashtbl.replace adt_arity key (List.length tparams)
       | A.DType (_, name, tparams, A.TDRecord _, _)
-      | A.DAlwaysLinearType (_, name, tparams, A.TDRecord _, _) ->
+      | A.DAlwaysLinearType (_, _, name, tparams, A.TDRecord _, _) ->
         let key = record_key name in
         Hashtbl.replace adt_ctors key [ ctor_smt_name key name.A.txt ];
         Hashtbl.replace adt_arity key (List.length tparams)
@@ -2647,7 +2647,7 @@ let rec register_field_sorts_once ?(path : string = "") (decls : A.decl list) : 
   List.iter
     (function
       | A.DType (vis, tname, tparams, A.TDVariant variants, _)
-      | A.DAlwaysLinearType (vis, tname, tparams, A.TDVariant variants, _) ->
+      | A.DAlwaysLinearType (_, vis, tname, tparams, A.TDVariant variants, _) ->
         if vis = A.Private || List.for_all (fun (v : A.variant) -> v.A.var_vis = A.Private) variants then
           Hashtbl.replace opaque_containers (adt_sort_name_at path tname.A.txt) ();
         let pnames = List.map (fun (p : A.name) -> p.A.txt) tparams in
@@ -2765,7 +2765,7 @@ let rec register_field_sorts_once ?(path : string = "") (decls : A.decl list) : 
                  v.A.var_args))
           variants
       | A.DType (_, name, tparams, A.TDRecord fields, _)
-      | A.DAlwaysLinearType (_, name, tparams, A.TDRecord fields, _) ->
+      | A.DAlwaysLinearType (_, _, name, tparams, A.TDRecord fields, _) ->
         let own = decl_key path name.A.txt in
         let ctor = ctor_smt_name own name.A.txt in
         let pnames = List.map (fun (p : A.name) -> p.A.txt) tparams in
