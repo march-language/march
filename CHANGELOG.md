@@ -24,6 +24,15 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`march check APP LIB` accepts an import of a module that another listed file declares.**
+  Since 0.10.0 `march check` reports unresolved imports, and it reported one when `APP`
+  imported a module from `LIB` that `APP`'s own search path could not find, though `LIB` was
+  in the same check (`Module `X` not found`). A module declared by any listed file now
+  counts as found; an import of a module that no listed file and no search-path file
+  declares is still an error.
+
 ## [0.10.0] - 2026-12-17
 
 ### Added
