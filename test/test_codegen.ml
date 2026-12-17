@@ -17514,6 +17514,52 @@ let test_io_read_line_opt_blank_vs_eof () =
     Alcotest.(check string) "compiled" expected
       (read_cmd_output (Printf.sprintf "%s%s 2>&1" feed (Filename.quote bin)))
 
+(** File.read_line returns a whole line whatever its length.  The compiled
+    runtime read through a 4096-byte fgets buffer, so a longer line came back
+    in pieces and a line of exactly 4095 bytes was followed by a spurious
+    empty one; the interpreter kept the "\r" of a CRLF terminator that the
+    compiled runtime stripped.  Both modes must print the same lengths. *)
+let test_file_read_line_long_lines () =
+  let data = Filename.temp_file "march_long_lines" ".txt" in
+  let oc = open_out_bin data in
+  output_string oc (String.make 10000 'a' ^ "\n" ^ "bb\r\n" ^ "\n"
+                    ^ String.make 4095 'c' ^ "\n" ^ String.make 5000 'd');
+  close_out oc;
+  let src = Printf.sprintf
+    "mod FileReadLineLong do\n\
+    \  needs IO.FileRead, IO.Console\n\
+    \  pfn loop(h, n : Int) : Int do\n\
+    \    match File.read_line(h) do\n\
+    \      Ok(Some(line)) ->\n\
+    \        println(int_to_string(String.byte_size(line)))\n\
+    \        loop(h, n + 1)\n\
+    \      _ -> n\n\
+    \    end\n\
+    \  end\n\
+    \  fn main() do\n\
+    \    match Authority.must(File.open(%S)) do\n\
+    \      Ok(h) ->\n\
+    \        let n = loop(h, 0)\n\
+    \        let _ = File.close(h)\n\
+    \        println(\"eof after \" ++ int_to_string(n))\n\
+    \      Err(_) -> println(\"open failed\")\n\
+    \    end\n\
+    \  end\n\
+     end\n" data in
+  let (project_root, main_exe, src_path, tmp) =
+    write_march_source ~name:"file_read_line_long" src in
+  let expected = "10000\n2\n0\n4095\n5000\neof after 5" in
+  let interp = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1"
+      (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src_path)) in
+  Alcotest.(check string) "interpreter" expected interp;
+  let bin = Filename.concat tmp "file_read_line_long_bin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src:src_path () with
+  | None -> ()
+  | Some bin ->
+    Alcotest.(check string) "compiled" expected
+      (read_cmd_output (Printf.sprintf "%s 2>&1" (Filename.quote bin)))
+
 (** A C int64_t returned as Int has 64 bits, an Int 63: a value outside
     [-2^62, 2^62) used to wrap silently (compiled: the lazy int63
     normalisation; interpreter: Int64.to_int).  Every extern shape now
@@ -24334,6 +24380,8 @@ let codegen_suites =
             test_process_os_pid_and_long_line;
           Alcotest.test_case "IO.read_line_opt: Some(\"\") for a blank line, None at end of input" `Quick
             test_io_read_line_opt_blank_vs_eof;
+          Alcotest.test_case "File.read_line returns a whole long line; CRLF stripped in both modes" `Quick
+            test_file_read_line_long_lines;
           Alcotest.test_case "--target js Int is the documented 53-bit subset (interp parity in range)" `Quick
             test_js_int_subset_parity;
           Alcotest.test_case "Bytes.from_list out of 0..255 panics alike (interp, compiled, JS)" `Quick

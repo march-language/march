@@ -2314,7 +2314,13 @@ let base_env : env =
       | [VInt ic_int] when Hashtbl.mem write_chans ic_int -> VCon ("None", [])
       | [VInt ic_int] ->
         let ic : in_channel = Obj.magic ic_int in
-        (try VCon ("Some", [VString (input_line ic)])
+        (* Strip the "\r" of a CRLF terminator, as the compiled runtime
+           (march_file_read_line) does: input_line removes only the "\n". *)
+        (try
+           let l = input_line ic in
+           let n = String.length l in
+           let l = if n > 0 && l.[n - 1] = '\r' then String.sub l 0 (n - 1) else l in
+           VCon ("Some", [VString l])
          with End_of_file -> VCon ("None", []))
       | _ -> eval_error "file_read_line(fd)"))
 
