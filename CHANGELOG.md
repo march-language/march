@@ -409,6 +409,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Actor-qualified message constructors in renamed actors.** `Box.Poke(1)` (and `A.Box.Poke(1)`) now resolves when the actor `Box` was renamed to keep same-named nested actors apart, or because it is a standard-library actor. Before, it failed with "I don't know a constructor called `Box.Poke`"; in the standard library that error was hidden, so the REPL's whole-program capability check stopped early and accepted a module whose scoped file handle escaped its callback.
 - **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A Phoenix heartbeat, a `phx_join`, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`. No channel process is started yet, so every `phx_join` is answered with an error reply.
 - **HTTP HEAD responses.** The native and interpreted servers omit the body
   and automatic Content-Length for HEAD. An explicit Content-Length from the
