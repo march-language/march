@@ -218,7 +218,7 @@ let check_naming ~config ~file ~acc decls =
 
     | Ast.DTransitions _ -> ()
     | Ast.DType (_, tname, _, td, _)
-    | Ast.DAlwaysLinearType (_, tname, _, td, _) ->
+    | Ast.DAlwaysLinearType (_, _, tname, _, td, _) ->
       (match effective_severity config r_ty with
        | Some sev when not (is_pascal_case tname.Ast.txt) ->
          emit acc file tname.Ast.span r_ty sev

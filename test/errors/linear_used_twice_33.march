@@ -1,0 +1,16 @@
+-- The connection `HttpClient.with_connection` hands its callback is affine.
+-- `request_on(conn, req)` uses `conn` up and returns the connection to use
+-- next (a different socket after a reconnect), so sending a second request
+-- on the first `conn` must be rejected.
+-- (specs/progress/2026-12-16-with-connection-affine-connection.md)
+-- EXPECT-ERROR: The affine value `conn` is used more than once here.
+mod A do
+  needs IO.NetConnect
+
+  fn fetch_two(client, url : String, users, posts) do
+    HttpClient.with_connection(client, url, fn conn ->
+      let (_, r1) = HttpClient.request_on(conn, users)
+      let (_, r2) = HttpClient.request_on(conn, posts)
+      (r1, r2))
+  end
+end

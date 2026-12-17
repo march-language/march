@@ -1,0 +1,17 @@
+exit: 1
+-- LINEARITY ---------- errors/linear_used_twice_34.march
+
+The affine value `p` is used more than once here. [linear_used_twice]
+Affine values may be used at most once.
+
+19 |       let (c2, _) = p
+                         ^
+
+
+    `p` was already consumed here:
+
+18 |       let (c1, _) = p
+                         ^
+    run `march --explain linear_used_twice`
+
+

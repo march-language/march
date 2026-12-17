@@ -1384,7 +1384,7 @@ let fmt_fn_param = function
 
 (** Extract the span from any declaration (for comment flushing). *)
 let get_span = function
-  | DFn (_, s) | DLet (_, _, s) | DType (_, _, _, _, s) | DAlwaysLinearType (_, _, _, _, s)
+  | DFn (_, s) | DLet (_, _, s) | DType (_, _, _, _, s) | DAlwaysLinearType (_, _, _, _, _, s)
   | DMod (_, _, _, s) | DProtocol (_, _, s) | DActor (_, _, _, s)
   | DSig (_, _, s) | DInterface (_, s) | DImpl (_, s) | DExtern (_, s)
   | DUse (_, s) | DAlias (_, s) | DNeeds (_, s) | DProofCap (_, _, s) | DApp (_, s)
@@ -1534,13 +1534,15 @@ and emit_decl ctx = function
     end else
       line ctx (Printf.sprintf "%s = %s" lhs (render ctx.indent lv_expr b.bind_expr))
 
-  | DAlwaysLinearType (_, name, params, tdef, _) ->
+  | DAlwaysLinearType (lin, _, name, params, tdef, _) ->
     (* Format as `always_linear type Name(params) = ...` — always public;
-       private variants are the `always_linear opaque type` spelling. *)
+       private variants are the `always_linear opaque type` spelling.  The
+       affine twin is spelled `always_affine`. *)
+    let kw = match lin with Affine -> "always_affine" | _ -> "always_linear" in
     let tkw = match tdef with
       | TDVariant (_ :: _ as vs) when List.for_all (fun v -> v.var_vis = Private) vs ->
-        "always_linear opaque type"
-      | _ -> "always_linear type" in
+        kw ^ " opaque type"
+      | _ -> kw ^ " type" in
     let ps = match params with
       | []  -> ""
       | ps' -> Printf.sprintf "(%s)" (String.concat ", " (List.map (fun n -> n.txt) ps'))

@@ -162,7 +162,7 @@ let cap_ceiling_module_spans ~entry_owner ~entry_span
         match (d : March_ast.Ast.decl) with
         | March_ast.Ast.DFn (_, sp) | March_ast.Ast.DLet (_, _, sp)
         | March_ast.Ast.DType (_, _, _, _, sp)
-        | March_ast.Ast.DAlwaysLinearType (_, _, _, _, sp)
+        | March_ast.Ast.DAlwaysLinearType (_, _, _, _, _, sp)
         | March_ast.Ast.DActor (_, _, _, sp) | March_ast.Ast.DProtocol (_, _, sp)
         | March_ast.Ast.DMod (_, _, _, sp)
         | March_ast.Ast.DSig (_, _, sp) | March_ast.Ast.DInterface (_, sp)

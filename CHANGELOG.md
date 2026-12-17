@@ -22,6 +22,13 @@ git log is authoritative for exact commits.
 ### Added
 
 - **Channels: a `join` now starts a channel.** `Channel.handler(join, handle_in, handle_info, leave)` builds a channel from four callbacks over a state of any type, and `ChannelSocket.plug_for` starts one channel process per joined topic on a connection: the join is answered with the callback's `Ok` or its `Err` reason, client events get the handler's `reply` with its state carried from one event to the next, `phx_leave` is answered and followed by `phx_close`, a second join on a topic closes the first, and a closed socket runs every joined channel's `leave` with `"disconnect"`. `ChannelSocket.push(pid, event, payload)`, `info` and `close` reach a channel from elsewhere (`Channel.socket_channel_pid(socket)` is its pid). Compiled programs only: interpreted, a channel process gets no turn while the socket loop waits for a frame. Not yet: `connect_fn` is still never called, only the V1 object envelope is spoken (phoenix.js defaults to V2), PubSub broadcast does not reach these channels, and a callback that panics ends the whole program.
+- **`always_affine type`.** The affine twin of `always_linear type`: every binding of the
+  type, in every module, may be used at most once and may be dropped, with no `affine`
+  qualifier at any use site. `always_affine opaque type` keeps the constructors private.
+  `HttpClient.Connection` is now declared this way, so a function that takes a plain
+  `HttpClient.Connection` parameter can no longer copy it (`linear_used_twice`).
+  `always_affine` is a new keyword and can no longer be used as a name.
+
 - **`IO.read_line_opt()`.** Reads a line from stdin like `IO.read_line()`, but returns
   `None` at end of input, so a blank line (`Some("")`) and end of input can be told apart.
   `IO.read_line()` still returns `""` for both.
@@ -169,6 +176,29 @@ git log is authoritative for exact commits.
 - **Channel wire names are plain.** The protocol events are `join`, `leave`, `reply`, `error` and `close` (they were `phx_join`, `phx_leave`, `phx_reply`, `phx_error` and `phx_close`), and the heartbeat is the event `heartbeat` on the topic `march` (it was the topic `phoenix`). A client written for the old names must be updated. These five event names and the topic `march` are reserved: a client `join` or `leave` never reaches `handle_in`.
 - **`ChannelSocket.route_msg` is pure and takes three arguments.** `route_msg(active, msg, routes)` returns `(active, action)`, where the `SocketAction` is `SendMsgs(msgs)`, `StartChannel(handler, old_pid)` or `Forward(pid)`, and sends nothing itself; it was `route_msg(active, msg, routes, cfg, transport_pid)`, returned only the registry and cast its replies to `transport_pid`. A `phx_join` no longer registers the transport pid as the topic's channel.
 - **`Channel.channel_route` takes the handler: `channel_route(pattern, name, handler)`.** The handler is a value from the new `Channel.handler`; the two-argument form, whose handler name was never resolved to code, is gone. `Channel.route_handler` still returns the name, and `Channel.route_channel` the handler.
+- **Breaking: `HttpClient.with_connection` hands its callback a connection, not a
+  `do_request` function.** Send a request with `HttpClient.request_on(conn, req)`, which
+  returns `(conn, result)`: the connection to use for the next request, and the result.
+  The connection is affine, so using an old `conn` again is a compile error
+  (`linear_used_twice`); dropping it, for example on a `let?` early return, is fine. This
+  fixes keep-alive after a failed request: the connection a retry opened is now reused by
+  the requests after it (three requests after one dropped connection cost two connections,
+  not four). To migrate, replace `fn do_request -> ... do_request(req) ...` with
+  `fn conn -> let (conn, r) = HttpClient.request_on(conn, req) ...`, rebinding `conn` at
+  each request. `HttpClient.close(conn)` is new and optional: it closes the connection at
+  a known point (a connection opened by a retry is otherwise closed when its `conn` is
+  dropped, which the interpreter does at a later garbage collection).
+
+- **Stricter: an `affine` value, or one marked `linear` where it is bound, keeps its mark
+  when it is moved.** A tuple, list or variant that holds one is affine (or linear) itself,
+  so `let p = (c, 1)` can no longer be destructured twice to get two copies of `c`
+  (`linear_used_twice`). Such a value can no longer be passed to, or returned through, a
+  function that is generic in it, such as `fn dup(x : a) : (a, a)` or a callback result
+  `with_conn(fn conn -> conn)` (`linear_generic_param`); before, it came back as an ordinary
+  value. This was already the rule for `always_linear` types. To fix a newly rejected
+  program, use each holder once, or mark the generic parameter `linear x : a`. A function
+  whose parameter is written with the plain type still receives an ordinary value.
+- **`ChannelSocket.route_msg` is pure and takes three arguments.** `route_msg(active, msg, routes)` returns `(active, replies)`, the messages to send back to the client, and sends nothing itself; it was `route_msg(active, msg, routes, cfg, transport_pid)`, returned only the registry and cast its replies to `transport_pid`. A `phx_join` no longer registers the transport pid as the topic's channel.
 - **`to_string` quotes a String inside a list, option, result or tuple.**
   `to_string(["a", "b"])` is now `["a", "b"]` (was `[a, b]`), `Some("a")` prints `Some("a")`
   (was `Some(a)`) and `("a", 1)` prints `("a", 1)` (was `(a, 1)`), with `"`, `\` and
@@ -682,6 +712,12 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   now nest 512 levels deep, the same default as `JsonStream`; deeper input returns
   `Err("nesting deeper than 512 levels")`. The new `Json.parse_with_max_depth(s, n)` takes
   another limit.
+- **`File.read_line` returns a long line whole, and strips `\r\n` in both modes.** A
+  compiled program read through a fixed 4 KB buffer, so a longer line came back in
+  pieces and a line of exactly 4095 bytes was followed by an empty one that is not in
+  the file. `File.with_lines` and `File.each_line` read the same way and are fixed too.
+  The interpreter kept the `\r` of a `\r\n` terminator that a compiled program removed;
+  it now removes it as well.
 - **Compiled `Process.read_line` returns a long line whole.** It read into a fixed 4 KB
   buffer, so a line over 4095 bytes came back as several lines, none marked as cut. Lines
   of any length now come back intact, as they already did in the interpreter.

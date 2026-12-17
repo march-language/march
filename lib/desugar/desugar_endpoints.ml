@@ -677,7 +677,7 @@ type ty_defs = (string * (string list * type_def)) list
 let ty_defs_of (decls : decl list) : ty_defs =
   List.filter_map
     (function
-      | DType (_, nm, ps, td, _) | DAlwaysLinearType (_, nm, ps, td, _) ->
+      | DType (_, nm, ps, td, _) | DAlwaysLinearType (_, _, nm, ps, td, _) ->
         Some (nm.txt, (List.map (fun (p : name) -> p.txt) ps, td))
       | _ -> None)
     decls
@@ -983,7 +983,7 @@ let role_module (errors : Err.ctx) ~proto ~span ~(roles : string list) ~(nctors 
   let yield = con "Yield" [ con "Secret" [] ] in
   let role_idx r = app (msg ^ ".role_" ^ r) [] in
   let state_types =
-    List.map (fun (_, nm) -> DAlwaysLinearType (Public, n nm, [], TDVariant [ variant nm [ t_int ] ], sp)) names
+    List.map (fun (_, nm) -> DAlwaysLinearType (Linear, Public, n nm, [], TDVariant [ variant nm [ t_int ] ], sp)) names
   in
   let secret = DType (Private, n "Secret", [], TDVariant [ variant "Secret" [] ], sp) in
   let yield_ty = DType (Public, n "Yield", [], TDVariant [ variant "Yield" [ tycon "Secret" [] ] ], sp) in
@@ -1343,8 +1343,7 @@ let role_module (errors : Err.ctx) ~proto ~span ~(roles : string list) ~(nctors 
       [] receiving
   in
   let parked_ty =
-    DAlwaysLinearType
-      ( Public, n parked_name, [],
+    DAlwaysLinearType (Linear, Public, n parked_name, [],
         TDVariant
           ((variant idle_c [ tycon "Secret" [] ]
             :: List.map (fun (this, _, _) -> variant ("Awaiting_" ^ this) [ t_int; tycon "Secret" [] ]) receiving)
@@ -2577,7 +2576,7 @@ let emit_runner = ref true
 let check_payload_codecs (errors : Err.ctx) ~proto ~span (decls : decl list) (steps : astep list) : bool =
   let declared =
     List.filter_map (function
-      | DType (_, nm, _, _, _) | DAlwaysLinearType (_, nm, _, _, _) -> Some nm.txt
+      | DType (_, nm, _, _, _) | DAlwaysLinearType (_, _, nm, _, _, _) -> Some nm.txt
       | _ -> None) decls
   in
   let derives_json =

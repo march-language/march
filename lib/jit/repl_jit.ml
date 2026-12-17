@@ -1293,7 +1293,7 @@ let type_def_name (td : March_tir.Tir.type_def) =
 let register_user_type_decl ctx (d : March_ast.Ast.decl) =
   match d with
   | March_ast.Ast.DType (_, name, params, td, _)
-  | March_ast.Ast.DAlwaysLinearType (_, name, params, td, _) ->
+  | March_ast.Ast.DAlwaysLinearType (_, _, name, params, td, _) ->
     (match March_tir.Lower.lower_type_def name params td with
      | Some td' ->
        register_type_defs ctx [td'];
@@ -1305,7 +1305,7 @@ let register_user_type_decl ctx (d : March_ast.Ast.decl) =
          List.filter (fun (d0 : March_ast.Ast.decl) ->
            match d0 with
            | March_ast.Ast.DType (_, n, _, _, _)
-           | March_ast.Ast.DAlwaysLinearType (_, n, _, _, _) ->
+           | March_ast.Ast.DAlwaysLinearType (_, _, n, _, _, _) ->
              n.March_ast.Ast.txt <> name.March_ast.Ast.txt
            | _ -> true) ctx.stdlib_decls
          @ [d]

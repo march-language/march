@@ -794,14 +794,22 @@ fails the build. The check is fail-closed:
   connection; its caller's argument is checked against the caller's scope. A helper with
   a fixed URL is checked as if its call were written in the scoped module. A helper in
   another module that makes `HttpClient` calls is refused for now (see below).
+- A request on a keep-alive connection, `HttpClient.request_on(conn, req)`, takes no URL
+  the compiler can read. It is allowed, and checked at run time: the connection holds the
+  scope of the module that opened it with `HttpClient.with_connection` (whose URL is
+  checked like any other), and every request on it is checked against that scope.
 - A function you hand in as a parameter is charged to whoever wrote it, as elsewhere on
-  this page: a closure built in an unscoped `main` may be called by a scoped module.
+  this page: a closure built in an unscoped `main` may be called by a scoped module. A
+  connection is the same: one opened in an unscoped module and handed to a scoped module
+  carries no scope.
 
 **What is checked, at run time.** A redirect's target and a request rewritten by client
 request steps are only known when the program runs. In a scoped module the compiler
 routes `HttpClient` calls through a variant that receives the module's scope, and the
 client refuses, before connecting, a request outside it: `HttpClient.OutOfScope(host)`,
-`MethodRefused("POST host")`, or under `no_redirects` `RedirectRefused(host)`.
+`MethodRefused("POST host")`, or under `no_redirects` `RedirectRefused(host)`. A request
+sent with `HttpClient.request_on` gets the same check, against the scope its connection
+was opened under.
 
 **Limits.** The compile-time check runs in every mode, like the
 [upper limit](#cap-strict): `--compile`, `--check`, `march check`, the interpreter, the

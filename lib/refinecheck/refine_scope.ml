@@ -2914,7 +2914,7 @@ let collect_handler_sigs (decls : A.decl list) : (string, fn_sig) Hashtbl.t =
               Hashtbl.replace handlers h.A.ah_msg.A.txt sg;
               Hashtbl.replace qualified (handler_key aname.A.txt h.A.ah_msg.A.txt) sg)
             ad.A.actor_handlers
-        | A.DType (_, _, _, A.TDVariant vs, _) | A.DAlwaysLinearType (_, _, _, A.TDVariant vs, _) ->
+        | A.DType (_, _, _, A.TDVariant vs, _) | A.DAlwaysLinearType (_, _, _, _, A.TDVariant vs, _) ->
           List.iter (fun (v : A.variant) -> Hashtbl.replace ctors v.A.var_name.A.txt ()) vs
         | A.DMod (_, _, ds, _) -> go ds
         | _ -> ())
@@ -3010,11 +3010,11 @@ let collect_ctor_sigs (decls : A.decl list) : ctor_sigs =
     List.iter
       (function
         | A.DType (_, name, _, A.TDRecord fields, _)
-        | A.DAlwaysLinearType (_, name, _, A.TDRecord fields, _) -> add_record name fields
+        | A.DAlwaysLinearType (_, _, name, _, A.TDRecord fields, _) -> add_record name fields
         | A.DActor (_, name, ad, _) ->
           add_record name ad.A.actor_state;
           List.iter (fun (h : A.actor_handler) -> bump h.A.ah_msg.A.txt) ad.A.actor_handlers
-        | A.DType (_, _, _, A.TDVariant vs, _) | A.DAlwaysLinearType (_, _, _, A.TDVariant vs, _) ->
+        | A.DType (_, _, _, A.TDVariant vs, _) | A.DAlwaysLinearType (_, _, _, _, A.TDVariant vs, _) ->
           List.iter
             (fun (v : A.variant) ->
               bump v.A.var_name.A.txt;

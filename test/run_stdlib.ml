@@ -31,4 +31,4 @@ let () =
     (Test_helpers.keep_os_sensitive ~groups:os_sensitive
        (Test_stdlib_suite.stdlib_suites @ Test_http_native.suites @ Test_http1_rfc9112.suites
         @ Test_https_native.suites
-        @ Test_socket_timeout.suites @ Test_tls_groups.suites @ Test_tls_sigpipe.suites))
+        @ Test_socket_timeout.suites @ Test_http_keepalive_reuse.suites @ Test_tls_groups.suites @ Test_tls_sigpipe.suites))
