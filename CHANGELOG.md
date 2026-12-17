@@ -21,6 +21,7 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **Channels: a `join` now starts a channel.** `Channel.handler(join, handle_in, handle_info, leave)` builds a channel from four callbacks over a state of any type, and `ChannelSocket.plug_for` starts one channel process per joined topic on a connection: the join is answered with the callback's `Ok` or its `Err` reason, client events get the handler's `reply` with its state carried from one event to the next, `phx_leave` is answered and followed by `phx_close`, a second join on a topic closes the first, and a closed socket runs every joined channel's `leave` with `"disconnect"`. `ChannelSocket.push(pid, event, payload)`, `info` and `close` reach a channel from elsewhere (`Channel.socket_channel_pid(socket)` is its pid). Compiled programs only: interpreted, a channel process gets no turn while the socket loop waits for a frame. Not yet: `connect_fn` is still never called, only the V1 object envelope is spoken (phoenix.js defaults to V2), PubSub broadcast does not reach these channels, and a callback that panics ends the whole program.
 - **`always_affine type`.** The affine twin of `always_linear type`: every binding of the
   type, in every module, may be used at most once and may be dropped, with no `affine`
   qualifier at any use site. `always_affine opaque type` keeps the constructors private.
@@ -172,6 +173,9 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **Channel wire names are plain.** The protocol events are `join`, `leave`, `reply`, `error` and `close` (they were `phx_join`, `phx_leave`, `phx_reply`, `phx_error` and `phx_close`), and the heartbeat is the event `heartbeat` on the topic `march` (it was the topic `phoenix`). A client written for the old names must be updated. These five event names and the topic `march` are reserved: a client `join` or `leave` never reaches `handle_in`.
+- **`ChannelSocket.route_msg` is pure and takes three arguments.** `route_msg(active, msg, routes)` returns `(active, action)`, where the `SocketAction` is `SendMsgs(msgs)`, `StartChannel(handler, old_pid)` or `Forward(pid)`, and sends nothing itself; it was `route_msg(active, msg, routes, cfg, transport_pid)`, returned only the registry and cast its replies to `transport_pid`. A `phx_join` no longer registers the transport pid as the topic's channel.
+- **`Channel.channel_route` takes the handler: `channel_route(pattern, name, handler)`.** The handler is a value from the new `Channel.handler`; the two-argument form, whose handler name was never resolved to code, is gone. `Channel.route_handler` still returns the name, and `Channel.route_channel` the handler.
 - **Breaking: `HttpClient.with_connection` hands its callback a connection, not a
   `do_request` function.** Send a request with `HttpClient.request_on(conn, req)`, which
   returns `(conn, result)`: the connection to use for the next request, and the result.
@@ -440,6 +444,7 @@ git log is authoritative for exact commits.
 
 - **Actor-qualified message constructors in renamed actors.** `Box.Poke(1)` (and `A.Box.Poke(1)`) now resolves when the actor `Box` was renamed to keep same-named nested actors apart, or because it is a standard-library actor. Before, it failed with "I don't know a constructor called `Box.Poke`"; in the standard library that error was hidden, so the REPL's whole-program capability check stopped early and accepted a module whose scoped file handle escaped its callback.
 - **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A Phoenix heartbeat, a `phx_join`, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`. No channel process is started yet, so every `phx_join` is answered with an error reply.
+- **`ChannelSocket` (compiled):** a single client frame no longer kills a server that mounts `ChannelSocket.plug_for`. A heartbeat, a join, any event after a join, or a disconnect after a join ended the whole process with SIGSEGV, because replies were cast to pid 0; interpreted, the connection dropped with a runtime error. The socket loop now writes its replies on the WebSocket itself. The heartbeat it answers is the one Phoenix sends (`heartbeat` on topic `phoenix`, not `phx_heartbeat`), and an event on a topic that is not joined gets a `phx_reply` with status `error` where it got `phx_error`.
 - **HTTP HEAD responses.** The native and interpreted servers omit the body
   and automatic Content-Length for HEAD. An explicit Content-Length from the
   handler can describe the corresponding GET representation.
@@ -824,7 +829,7 @@ Hot reload: a patch's `__march_hcr_sigs` line whose hash is not 64 hex digits no
   is not redeployed reports the line its `panic` had when it was last deployed
   (`docs/hot-code-reload.md`, "Current limitations"). The first deploy built with this
   compiler sees many hashes change once.
-- **`Channel.parse` reads any valid Phoenix frame.** It now uses the JSON parser, so a
+- **`Channel.parse` reads any valid frame.** It now uses the JSON parser, so a
   field with an escaped quote survives `parse(serialize(m))`, `"join_ref":null` (sent on
   heartbeats) is read as `""`, and whitespace or a different field order no longer gives
   `None`. The payload is still returned as the text it was written with.

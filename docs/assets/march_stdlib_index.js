@@ -157,6 +157,7 @@ window.marchModuleIndex = {
    "file": "channel.march",
    "unavailable": null,
    "uses": [
+    "ChannelSocket",
     "Json",
     "PubSub"
    ]
@@ -174,11 +175,11 @@ window.marchModuleIndex = {
    "file": "channel_socket.march",
    "unavailable": "it needs network sockets",
    "uses": [
+    "Actor",
     "Authority",
     "Channel",
     "HttpServer",
     "Json",
-    "List",
     "Map",
     "Option",
     "PubSub",

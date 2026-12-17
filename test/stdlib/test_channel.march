@@ -4,6 +4,21 @@
 
 mod TestChannel do
 
+-- A channel whose state is a count of the "count" and "quiet" events seen.
+fn counter() do
+  Channel.handler(
+    fn (topic, _params, _sock) -> if topic == "room:locked" do Err("locked") else Ok(0) end,
+    fn (event, _payload, n, _sock) ->
+      match event do
+      "count" -> Channel.reply("ok", "{\"count\":" ++ int_to_string(n + 1) ++ "}", n + 1)
+      "quit" -> Channel.stop("quit", n)
+      _ -> Channel.noreply(n + 1)
+      end,
+    fn (event, _payload, n, sock) ->
+      Channel.reply(event, "{\"topic\":\"" ++ Channel.socket_topic(sock) ++ "\"}", n),
+    fn (_reason, _n, _sock) -> ())
+end
+
 -- ── Socket ─────────────────────────────────────────────────────────────────
 
 describe "Socket construction and accessors" do
@@ -139,15 +154,107 @@ end
 -- ── ChannelRoute ───────────────────────────────────────────────────────────
 
 describe "ChannelRoute" do
-  test "channel_route stores pattern and handler" do
-    let r = Channel.channel_route("room:*", "RoomChannel")
+  test "channel_route stores pattern, name and handler" do
+    let r = Channel.channel_route("room:*", "RoomChannel", counter())
     assert (Channel.route_pattern(r) == "room:*")
     assert (Channel.route_handler(r) == "RoomChannel")
+    match Channel.start(Channel.route_channel(r), "room:1", "{}", Channel.new_socket("room:1", 1, 0, "1")) do
+    Ok(_) -> ()
+    Err(_) -> assert false
+    end
   end
 
   test "exact pattern stored verbatim" do
-    let r = Channel.channel_route("notify:admin", "AdminChannel")
+    let r = Channel.channel_route("notify:admin", "AdminChannel", counter())
     assert (Channel.route_pattern(r) == "notify:admin")
+  end
+end
+
+-- ── Channel.handler ────────────────────────────────────────────────────────
+
+describe "handler" do
+  test "start runs join and rejects with its reason" do
+    let sock = Channel.new_socket("room:locked", 1, 0, "1")
+    match Channel.start(counter(), "room:locked", "{}", sock) do
+    Err(why) -> assert (why == "locked")
+    Ok(_) -> assert false
+    end
+  end
+
+  test "handle_in replies and carries state from one event to the next" do
+    let sock = Channel.new_socket("room:1", 1, 0, "1")
+    match Channel.start(counter(), "room:1", "{}", sock) do
+    Err(_) -> assert false
+    Ok(s0) ->
+      match Channel.step(s0, ChanIn("count", "{}")) do
+      Reply(status, payload, s1) ->
+        do
+          assert (status == "ok")
+          assert (payload == "{\"count\":1}")
+          match Channel.step(s1, ChanIn("count", "{}")) do
+          Reply(_, p2, _) -> assert (p2 == "{\"count\":2}")
+          _ -> assert false
+          end
+        end
+      _ -> assert false
+      end
+    end
+  end
+
+  test "NoReply keeps the channel going" do
+    let sock = Channel.new_socket("room:1", 1, 0, "1")
+    match Channel.start(counter(), "room:1", "{}", sock) do
+    Err(_) -> assert false
+    Ok(s0) ->
+      match Channel.step(s0, ChanIn("quiet", "{}")) do
+      NoReply(s1) ->
+        match Channel.step(s1, ChanIn("count", "{}")) do
+        Reply(_, p, _) -> assert (p == "{\"count\":2}")
+        _ -> assert false
+        end
+      _ -> assert false
+      end
+    end
+  end
+
+  test "Stop from handle_in is returned with its reason" do
+    let sock = Channel.new_socket("room:1", 1, 0, "1")
+    match Channel.start(counter(), "room:1", "{}", sock) do
+    Err(_) -> assert false
+    Ok(s0) ->
+      match Channel.step(s0, ChanIn("quit", "{}")) do
+      Stop(why, _) -> assert (why == "quit")
+      _ -> assert false
+      end
+    end
+  end
+
+  test "handle_info gets the event, and the socket handed to join" do
+    let sock = Channel.new_socket("room:9", 1, 0, "1")
+    match Channel.start(counter(), "room:9", "{}", sock) do
+    Err(_) -> assert false
+    Ok(s0) ->
+      match Channel.step(s0, ChanInfo("tick", "{}")) do
+      Reply(event, payload, _) ->
+        do
+          assert (event == "tick")
+          assert (payload == "{\"topic\":\"room:9\"}")
+        end
+      _ -> assert false
+      end
+    end
+  end
+
+  test "ChanLeave stops with the leave reason" do
+    let sock = Channel.new_socket("room:1", 1, 0, "1")
+    match Channel.start(counter(), "room:1", "{}", sock) do
+    Err(_) -> assert false
+    Ok(s0) ->
+      match Channel.step(s0, ChanLeave("disconnect")) do
+      Stop(why, _) -> assert (why == "disconnect")
+      _ -> assert false
+      end
+    end
   end
 end
 
@@ -163,9 +270,9 @@ describe "ChannelMsg construction and accessors" do
     assert (Channel.msg_payload(m) == "{\"text\":\"hi\"}")
   end
 
-  test "system phx_join event stored correctly" do
-    let m = Channel.make_msg("0", "0", "room:lobby", "phx_join", "{}")
-    assert (Channel.msg_event(m) == "phx_join")
+  test "system join event stored correctly" do
+    let m = Channel.make_msg("0", "0", "room:lobby", "join", "{}")
+    assert (Channel.msg_event(m) == "join")
     assert (Channel.msg_topic(m) == "room:lobby")
   end
 end
@@ -199,7 +306,7 @@ end
 
 describe "Channel.parse" do
   test "round-trips a serialized message" do
-    let m    = Channel.make_msg("0", "7", "room:42", "phx_join", "{}")
+    let m    = Channel.make_msg("0", "7", "room:42", "join", "{}")
     let json = Channel.serialize(m)
     match Channel.parse(json) do
     Some(m2) ->
@@ -207,7 +314,7 @@ describe "Channel.parse" do
         assert (Channel.msg_join_ref(m2) == "0")
         assert (Channel.msg_ref(m2) == "7")
         assert (Channel.msg_topic(m2) == "room:42")
-        assert (Channel.msg_event(m2) == "phx_join")
+        assert (Channel.msg_event(m2) == "join")
       end
     None -> assert false
     end
@@ -242,9 +349,9 @@ describe "Channel.parse" do
     end
   end
 
-  -- Phoenix clients send join_ref:null on heartbeats.
+  -- A client may send join_ref:null on heartbeats.
   test "reads a null join_ref as the empty string" do
-    match Channel.parse("{\"join_ref\":null,\"ref\":\"1\",\"topic\":\"phoenix\",\"event\":\"heartbeat\",\"payload\":{}}") do
+    match Channel.parse("{\"join_ref\":null,\"ref\":\"1\",\"topic\":\"march\",\"event\":\"heartbeat\",\"payload\":{}}") do
     Some(m) ->
       do
         assert (Channel.msg_join_ref(m) == "")
@@ -284,25 +391,25 @@ end
 -- ── Reply / error / close message helpers ──────────────────────────────────
 
 describe "reply_msg / error_msg / close_msg" do
-  test "reply_msg event is phx_reply" do
+  test "reply_msg event is reply" do
     let m = Channel.reply_msg("0", "1", "room:lobby", "ok", "{\"id\":1}")
-    assert (Channel.msg_event(m) == "phx_reply")
+    assert (Channel.msg_event(m) == "reply")
     assert (Channel.msg_topic(m) == "room:lobby")
     assert (Channel.msg_ref(m) == "1")
     let payload = Channel.msg_payload(m)
     assert (string_contains(payload, "\"status\":\"ok\""))
   end
 
-  test "error_msg event is phx_error" do
+  test "error_msg event is error" do
     let m = Channel.error_msg("0", "2", "room:lobby", "unauthorized")
-    assert (Channel.msg_event(m) == "phx_error")
+    assert (Channel.msg_event(m) == "error")
     let payload = Channel.msg_payload(m)
     assert (string_contains(payload, "\"reason\":\"unauthorized\""))
   end
 
-  test "close_msg event is phx_close and ref is empty" do
+  test "close_msg event is close and ref is empty" do
     let m = Channel.close_msg("0", "room:lobby")
-    assert (Channel.msg_event(m) == "phx_close")
+    assert (Channel.msg_event(m) == "close")
     assert (Channel.msg_ref(m) == "")
     assert (Channel.msg_join_ref(m) == "0")
   end

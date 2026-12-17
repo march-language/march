@@ -42,3 +42,29 @@ changes `channel_route` to carry a handler value. Not blocked on
 2026-11-11-websocket-select-actormsg-and-continuation-frames.md: a channel actor writes with
 `WebSocket.send_queued`; a prototype ran compiled end to end. Plan:
 specs/plans/2026-12-16-large-unblocked-bugs-plan.md, section 4.
+
+## Partly done 2026-12-16: a join starts a channel
+
+`Channel.handler`, the three-argument `channel_route`, and the `ChannelProc` actor landed:
+specs/progress/2026-12-16-channel-socket-join-starts-a-channel.md. A `phx_join` now starts a
+channel process, answers the join, and routes events, leave, rejoin and disconnect to it
+(compiled only).
+
+Left for this todo, in plan order:
+
+- `connect_fn` is still never called (PR 3): call it in `plug_for` before the upgrade with the
+  parsed query string; `Err` returns 403. Its assigns should reach the socket handed to `join`.
+- The V2 array serializer, chosen per connection from `vsn` (PR 4). Decided 2026-12-16: the wire
+  names are March's own (`join`, `leave`, `reply`, `error`, `close`; heartbeat on topic `march`),
+  not Phoenix's `phx_*`, so Phoenix-client compatibility is no longer a goal and this item needs
+  a reason of its own before it is built.
+- PubSub and Presence on real sends, a stdlib-owned shard actor, and removing
+  `Channel.ChannelMailbox` and the `self()`/`actor_cast` helpers in `Channel` and
+  `ChannelServer` (PR 5).
+- The interpreter does not run the live path: a channel process gets no turn while the socket
+  loop is parked in `WebSocket.recv`.
+- Resident memory grows by about 130 bytes per join (measured over 4,300 joins); connections
+  that never join do not grow. Not investigated.
+
+A panicking callback ending the server is filed on its own:
+specs/todos/2026-12-16-channel-handler-panic-is-process-fatal.md.
