@@ -5626,9 +5626,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 ;; allowed hints, and since 2026-12-16 it allows none (the last three were
 ;; ambiguous_constructor hints: a bare `Returned` / `Close` that is both an
 ;; actor message and another type's constructor). net_kernel read the clock
-;; without `needs IO.Clock`; socket was already clean. swim_driver is NOT
-;; pinned: checked as the entry it reports a false overlapping_impl
-;; (specs/todos/2026-09-18-cluster-node-service-follow-ups.md).
+;; without `needs IO.Clock`; socket was already clean.
 (rule
  (targets session_node_check.out)
  (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib))
@@ -5661,6 +5659,35 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff empty.expected socket_check.out)))
+
+;; swim_driver and json_stream, likewise. Both declare `type Event` with
+;; `derive Eq`, and each, checked as the entry, was reported as
+;; overlapping_impl against the other's: the entry module's own impl had no
+;; declaring module when it was registered (Typecheck.register_impl_shape,
+;; ~own_types), so the "same short name, different modules" rule did not
+;; apply. A typechecker false positive; these two rules are its regression
+;; test. json_stream also had one unused parameter.
+(rule
+ (targets swim_driver_check.out)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib))
+ (action
+  (with-outputs-to swim_driver_check.out
+   (run %{exe:../bin/main.exe} --check ../stdlib/swim_driver.march))))
+
+(rule
+ (alias runtest)
+ (action (diff empty.expected swim_driver_check.out)))
+
+(rule
+ (targets json_stream_check.out)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib))
+ (action
+  (with-outputs-to json_stream_check.out
+   (run %{exe:../bin/main.exe} --check ../stdlib/json_stream.march))))
+
+(rule
+ (alias runtest)
+ (action (diff empty.expected json_stream_check.out)))
 
 ;; TRMC gaps: a computed call argument (`r(a + 1, b)`) hid the modulo-cons site,
 ;; and a nested `fn go` was analysed but never transformed. Both were plain
