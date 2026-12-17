@@ -99,6 +99,21 @@ compare or parse the printed form of a container of Strings. A failed
   `0.30000000000000004` (was `0.3`), `1e-7` (was `1e-07`). Integers below
   2^53 are unchanged. Update tests that compare JSON text containing floats.
 
+## Declare `IO.Random` for `Random.int`
+
+`Random.int` now draws from the system's random source instead of the clock, so
+it uses `IO.Random`, not `IO.Clock`. A module that calls it with only
+`needs IO.Clock` no longer compiles (`cap_ceiling`). Replace the line, or keep
+both if the module also reads the clock:
+
+```march
+needs IO.Random
+```
+
+`forge fix` makes this change, and removes an `IO.Clock` that nothing uses any
+more. If you set a `grant` for a dependency that calls `Random.int`, the grant
+needs `IO.Random` too. [Capabilities](capabilities.md)
+
 ## Recheck dependency and role grants
 
 - **A dependency grant judges every impl a call can reach.** A call of a
