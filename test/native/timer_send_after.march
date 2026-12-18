@@ -6,21 +6,22 @@
 --
 -- wait_ms uses the SAME timer-heap mechanism send_after itself is built on
 -- (Actor.call's timeout, march_sched_park_self_until) as a real blocking
--- sleep: Silent's handler never replies, so the call always times out after
--- exactly `ms` milliseconds -- see native/actor_call_timeout.march for the
+-- sleep: Silent's handler holds the call unanswered, so it always times out
+-- after exactly `ms` milliseconds -- see native/actor_call_timeout.march for the
 -- same trick used to test the timeout enforcement itself.
 mod TimerSendAfter do
   needs IO.Console
-  type CallGet = CallGet
 
   actor Silent do
     state { value : Int }
     init { value: 0 }
-    -- Holds the call without replying: a handler that dropped it
-    -- unanswered would answer Err("abandoned") at once (the open-call
-    -- table, runtime/march_runtime.c), and wait_ms would not wait.
-    on GetValue(_ref) do
+    -- Holds the call without replying, and abandons it only once every
+    -- caller has timed out: abandoning (or dropping) it at once would answer
+    -- Err at once (the open-call table, runtime/march_runtime.c), and wait_ms
+    -- would not wait.
+    on GetValue(ref : Reply(Int)) do
       sleep_ms(1000)
+      Actor.abandon(ref, "never answered")
       state
     end
   end
@@ -34,7 +35,7 @@ mod TimerSendAfter do
   end
 
   fn wait_ms(silent, ms) do
-    match Actor.call_untyped(silent, CallGet, ms) do
+    match Actor.call(silent, GetValue, ms) do
     Ok(_)  -> ()
     Err(_) -> ()
     end

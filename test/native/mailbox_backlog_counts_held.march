@@ -10,16 +10,15 @@ mod Main do
   needs IO.Clock
   needs Actor.Introspect
 
-  type AskReq = AskReq
-
   actor Sink do
     state { n : Int }
     init  { n: 0 }
-    -- Never replies, and holds the call past the caller's timeout: a handler
-    -- that dropped it unanswered would answer Err("abandoned") at once (the
+    -- Holds the call past the caller's timeout and only then abandons it:
+    -- abandoning (or dropping) it at once would answer Err at once (the
     -- open-call table, runtime/march_runtime.c).
-    on Ask(_reply_to) do
+    on Ask(reply_to : Reply(Int)) do
       sleep_ms(3000)
+      Actor.abandon(reply_to, "never answered")
       state
     end
   end
@@ -28,7 +27,7 @@ mod Main do
     state { n : Int }
     init  { n: 0 }
     on Stall(sink) do
-      match Actor.call_untyped(sink, AskReq, 1500) do
+      match Actor.call(sink, Ask, 1500) do
         Ok(_) -> state
         Err(_) -> state
       end

@@ -17,14 +17,12 @@ mod Main do
   needs IO
   needs IO.Console
 
-  type PingReq = PingReq
-
   actor Fragile do
     state { handled : Int }
     init  { handled: 0 }
 
-    on Ping(reply_to) do
-      Actor.reply_untyped(reply_to, state.handled)
+    on Ping(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.handled)
       { handled: state.handled + 1 }
     end
 
@@ -56,7 +54,7 @@ mod Main do
     match Authority.must(Actor.whereis(intro, name)) do
       None -> println(name ++ ": lost after restart")
       Some(p) ->
-        match Actor.call_untyped(p, PingReq, 5000) do
+        match Actor.call(p, Fragile.Ping, 5000) do
           Ok(_)  -> println(name ++ ": reached by name after restart")
           Err(e) -> println(name ++ ": call failed: " ++ e)
         end

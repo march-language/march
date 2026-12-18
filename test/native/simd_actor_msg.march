@@ -8,22 +8,18 @@
 -- arm already does.
 --
 -- Mirrors test/native/actor_counter.march's Actor.call shape exactly: the
--- actor_call target (GetLast) is declared FIRST (tag 0, matching the
--- runtime's call_tags convention — see march_actor_call's doc comment
--- in runtime/march_runtime.c); Extract(v) is a plain fire-and-forget `send`
--- carrying the I32x4 payload (tag 1). The printed result is the lane the
+-- typed Actor.call target is GetLast; Extract(v) is a plain fire-and-forget
+-- `send` carrying the I32x4 payload. The printed result is the lane the
 -- actor extracted AFTER receiving its own cross-heap COPY of the vector, so
 -- it only round-trips correctly if that copy preserved the vector bits.
 mod SimdActorMsg do
   needs IO.Console
 
-  type CallGetLast = CallGetLast
-
   actor Worker do
     state { last : Int }
     init { last: 0 }
-    on GetLast(ref) do
-      Actor.reply_untyped(ref, state.last)
+    on GetLast(ref : Reply(Int)) do
+      Actor.reply(ref, state.last)
       state
     end
     on Extract(v : I32x4) do
@@ -35,7 +31,7 @@ mod SimdActorMsg do
     let pid = spawn(Worker)
     let v = Simd.make_i32x4(10, 20, 30, 40)
     let _ = send(pid, Extract(v))
-    match Actor.call_untyped(pid, CallGetLast, 5000) do
+    match Actor.call(pid, GetLast, 5000) do
       -- to_string(n), not a bare println(n): a raw Int unwrapped straight out
       -- of Actor.call's Ok(...) payload hits an unrelated, pre-existing
       -- compiled println/Result-unwrap crash (flagged separately, out of
