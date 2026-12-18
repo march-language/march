@@ -150,8 +150,8 @@ A call handler must consume `reply_to` exactly once on every path, by one of:
 | Use | Meaning |
 |---|---|
 | `Actor.reply(reply_to, v)` / `Actor.ack(reply_to)` | answer now |
-| `{ state with waiter: Some(reply_to) }` | keep it in a state field; answer on a later turn |
-| `send(other, Forwarded(reply_to, ...))` | hand the obligation to another actor (a send moves a linear value) |
+| `{ state with waiter: Some(reply_to) }` | keep it in a state field; answer on a later turn (the old `state.waiter` must be consumed first, `specs/lang/linear-types.md`) |
+| `send(other, Work(n, reply_to))` | hand the obligation to another actor (a send moves a linear value); the receiving handler takes it as a non-first parameter, `on Work(n : Int, r : Reply(Int))`, because a first `Reply(T)` parameter makes a handler a call handler |
 | `Actor.abandon(reply_to, "busy")` | decline with a reason; the caller's `Actor.call` returns `Err("abandoned: busy")` at once |
 
 So these are compile errors, with the linearity checker's existing messages:
@@ -176,7 +176,21 @@ end
 **Holding channels across turns.** One pending caller is a state field of type
 `Option(Reply(T))`. Many pending callers go in a `LinearMap(Int, Reply(T))` keyed by an
 arrival counter (`stdlib/linear_map.march`), since an ordinary `Map`, `List` or `Deque`
-may drop or copy what it holds and so cannot hold a linear value.
+may drop or copy what it holds and so cannot hold a linear value. `LinearMap` has no
+pop-oldest and iterates in hash order, so a FIFO of waiters keeps `head` and `tail`
+counters next to the map: push at `tail`, `LinearMap.take` at `head`.
+
+**Where a channel may go.** A `Reply` may only travel as a direct field of a message sent
+with `send` or `Actor.cast`, because the runtime updates a channel's holder only on those
+paths. It may be a handler parameter, a `let` or match binding, a state field (or an
+`Option` in one), a `LinearMap` value, or a direct argument of an actor message
+constructor that is not a call constructor. The checker rejects it anywhere else (slug
+`reply_misplaced`): inside a tuple, record, variant or nominal type, in a `send_after`
+message, as a spawn argument, in a call payload, or as a reply value.
+
+**The request is linear too.** `Request(m, a)` is always-linear: the runtime stores the
+channel into the message itself and cannot copy a shared message (it does not know which
+fields are pointers), so a request value is used exactly once.
 
 This changes the two stdlib actors that hold channels today. Both keep them as closures
 (`fn ok -> Actor.reply(r, ok)`) in a `Deque` / `List`
@@ -189,12 +203,24 @@ out. These two are the first migration tests. No dedicated linear queue is added
 
 **A channel that is dropped anyway.** The checker cannot cover a handler that panics while
 holding a channel, an actor that dies with channels in its state or mailbox, or untyped
-code. For those the runtime closes the gap: a reply-ref that is freed without having been
-replied to sends its caller an error envelope, so the caller gets an `Err` promptly
-instead of waiting out its timeout. Reply-refs are already reference-counted heap objects
-with their own tag (`MARCH_CALL_REPLY_TAG`), so this is a check on the free path of that
-one tag plus a "replied" bit. `Actor.abandon` is the same envelope sent on purpose, with
-the handler's reason.
+code. For those the runtime closes the gap with a **table of open calls**: for every call
+in flight it records `corr → (caller pid, holder pid, tracked)`. A reply, an abandon or
+the caller's timeout closes the entry; anything that loses the channel fails it, which
+sends the caller an error envelope so its `Actor.call` returns an `Err` promptly instead
+of waiting out its timeout. A free hook on the reply-ref alone is not enough: a message
+freed from a dead actor's mailbox is freed without its fields, and a supervised actor
+that panics does not release its state or the message it was running. So three paths
+fail an entry:
+
+- the **death sweep**: when an actor is reaped, every tracked entry it holds fails;
+- the **message-dispose path**: a call message dropped by a mailbox limit, evicted, or
+  drained from a dead actor's mailbox fails the call it carries;
+- the **free hook**: a reply-ref (its own negative tag, so the resource-free path sees
+  it) freed while its entry is still open fails it.
+
+A forwarded channel updates the entry's holder when it is sent. A ref kept with the
+untyped `actor_reply_retain` is untracked: the sweep skips it, since it may now live
+anywhere. `Actor.abandon` fails the entry on purpose, with the handler's reason.
 
 **What the caller sees.** The causes are told apart, since they call for different
 handling (retry, give up, restart the target):
@@ -203,15 +229,16 @@ handling (retry, give up, restart the target):
 |---|---|
 | `Err("abandoned: <reason>")` | the holder called `Actor.abandon(reply_to, reason)` |
 | `Err("actor died")` | the actor holding the channel (in a running handler, its state or its mailbox) died before replying |
-| `Err("abandoned")` | the channel was dropped by a live actor without a reply (untyped code only; typed code cannot do this) |
+| `Err("abandoned")` | the channel was dropped by a live actor without a reply (untyped code only; typed code cannot do this). Compiled code only: the interpreter has no free event, so there an untyped drop is a timeout, as today |
 | `Err("actor not alive")` | the target was already dead when the call was made (today's behaviour, unchanged) |
 | the timeout error | no reply and no drop within the timeout (unchanged) |
 
 "Died" is about the actor **holding** the channel, which after a forward is not the
-original target. To know why a channel was freed, the actor teardown path marks itself
-(a per-thread "tearing down an actor" flag set around the release of its state and
-mailbox); a reply-ref freed under that flag reports "actor died", any other unanswered
-free reports "abandoned". The interpreter does the same from its actor-death path.
+original target. The death sweep reports "actor died". Because an actor's `drop` runs
+before it is reaped, the teardown path also marks itself (a per-thread "tearing down
+actor P" value set around the release of its state); a reply-ref freed under that mark
+by its holder reports "actor died", any other unanswered free reports "abandoned". The
+interpreter keeps the same table and fails entries from its actor-death path.
 
 To confirm when building: that an actor's death (crash, kill, normal exit) releases its
 state and queued messages, so the hook fires at all; that a panicking handler releases
@@ -228,8 +255,8 @@ channel**, payload in fields 1..n.
   zero-payload one like `Get` (it needs the slot).
 - **Compiled `march_actor_call`.** Instead of reading the tag and building a new one-field
   message, it mints the reply-ref as today and stores it into field 0 of the message it
-  was given (which it owns; if the message is shared, it copies first), then sends that
-  message. The handler's tag is already the global constructor tag, so the
+  was given, then sends that message. The message is uniquely owned: `Request` is
+  always-linear (see "The request is linear too"). The handler's tag is already the global constructor tag, so the
   index-to-tag translation (`call_tags`) is skipped, exactly as the runtime already does
   when handed the actor's own constructor.
 - **Interpreter `actor_call`.** `VCon("Add", args)` becomes `VCon("Add", ref :: args)` and
@@ -254,15 +281,26 @@ actor_call(pool, Checkout(0), 5000)       -- own constructor with a placeholder 
 Migration, in three steps:
 
 1. **This change.** `Actor.call` becomes the typed form. Today's behaviour moves to
-   `Actor.call_untyped(pid, sentinel, timeout)`, same runtime path. A call site that passes
-   a non-`Request` message to `Actor.call` gets an error that names `Actor.call_untyped`
-   and carries a machine fix, so `forge fix` migrates a project mechanically. The stdlib
-   and examples move to the typed form in the same PR; `test/native` keeps a few untyped
+   `Actor.call_untyped(pid, sentinel, timeout)` and `Actor.reply_untyped(reply_to, v)`,
+   same runtime path. Two renames are needed, not one: once `actor_reply` has the type
+   `(Reply(a), a) -> Unit`, an un-annotated `reply_to` passed to it infers `Reply(_)` and
+   becomes linear, so an untyped handler that replies on only some paths, or captures the
+   channel in a closure, would stop compiling. One `forge fix` run does both, across
+   files, with no hand edits:
+   - a call site that passes a non-`Request` message to `Actor.call` gets the
+     `call_not_a_request` error, whose machine fix renames it to `Actor.call_untyped`;
+   - an un-annotated handler parameter passed to `Actor.reply` gets a
+     `reply_untyped_rename` diagnostic whose machine fix renames that handler's replies to
+     `Actor.reply_untyped`. It is an error where the handler no longer compiles (it
+     replaces the linearity error) and a hint where it still does.
+
+   The stdlib and examples move to the typed form; `test/native` keeps a few untyped
    fixtures to pin `call_untyped`.
-2. **Next release.** An un-annotated reply parameter warns: "`reply_to` is used as a reply
-   channel; annotate it `Reply(T)`". The checker recognises one by use: a handler parameter
-   passed to `Actor.reply`, and it can print the `T` it inferred from the reply value, so
-   the warning carries a machine fix too. `Actor.call_untyped` warns as deprecated.
+2. **Next release.** An un-annotated parameter passed to `Actor.reply_untyped` warns:
+   "`reply_to` is used as a reply channel; annotate it `Reply(T)`". The checker can print
+   the `T` it inferred from the reply value, so the warning carries a machine fix too, and
+   `forge fix` again migrates with no hand edits. `Actor.call_untyped` and
+   `Actor.reply_untyped` warn as deprecated.
 3. **The release after.** The warning becomes an error; `Actor.call_untyped`, the
    positional routing and `call_tags` are removed.
 
@@ -295,7 +333,9 @@ Both are in `2026-11-04-actor-call-reply-untyped.md` and are **not** part of thi
 
 ## Build order
 
-Each step lands green on its own.
+Each step lands green on its own. The plan reorders this (runtime backstop first, since it
+helps today's untyped calls, then the renames, then the typed surface); its four PRs are
+the order actually followed.
 
 1. **Types and constructor registration.** `Reply` (always-linear), `Request`, `ci_reply`,
    the typed builtins, the two `check_send_target` errors, `call_untyped`. Typechecker
@@ -331,6 +371,10 @@ Made 2026-12-15.
 7. **Many waiters use `LinearMap`.** No dedicated linear queue.
 8. **`Actor.abandon(reply_to, reason)`** keeps its name and takes a reason the caller
    sees.
+9. **Planning and review (2026-12-17)** changed the backstop (an open-call table, not a
+   free hook alone), the migration (`reply_untyped` as well as `call_untyped`, both
+   applied by `forge fix`), made `Request` linear, and limited where a channel may go.
+   See `specs/plans/2026-12-17-typed-actor-call-plan.md`, "Deviations from the spec".
 
 ## Open questions
 
