@@ -101,6 +101,16 @@ could name the pid of an actor that keeps a channel in its state.
   This is how `kill` already treats a parked handler:
   `specs/todos/2026-12-18-killed-parked-handler-leaks-turn.md`.
 
+`bench/actor_call_abandon_storm.march` (gated) makes 10,000 typed calls from 50 callers,
+each declined with `Actor.abandon`, and ends by printing `Scheduler.stat(12)`, the new
+open-call count: 0 on both backends. A program holding one call reads 1 while it is held
+and 0 after the reply, so the count is live, not the unknown-index 0.
+
+ASAN+UBSan (`scripts/triage.sh --deep`, Linux container): clean on `typed_call_payload`,
+`typed_call_held`, `typed_call_forward`, `typed_call_abandon`, `typed_call_panic`,
+`typed_call_shared_name`, `typed_call_forward_holder_dies` and
+`typed_call_forward_target_dies`.
+
 ## Not done here
 
 `share/march/` is an older committed copy of the whole stdlib, read only by an

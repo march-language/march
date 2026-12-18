@@ -744,6 +744,7 @@ int64_t march_sched_stat(int64_t which) {
         return stat_sum(MARCH_STAT_PROCS_RETIRED) - stat_sum(MARCH_STAT_PROCS_FREED);
     case 11:
         return stat_sum(MARCH_STAT_METAS_RETIRED) - stat_sum(MARCH_STAT_METAS_FREED);
+    case 12: return march_open_calls_count();
     case 6: {
         pthread_mutex_lock(&g_timer_mu);
         int64_t n = g_timer_len;

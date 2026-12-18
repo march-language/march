@@ -26,6 +26,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- `Scheduler.stat(12)` reads how many `Actor.call`s are waiting for an answer, in both
+  backends. A program that should have settled every call can check it ends at 0.
+
 - **`Actor.abandon(reply_to, reason)` declines a call.** The caller's `Actor.call` returns
   `Err("abandoned: " ++ reason)` at once instead of waiting out its timeout. Compiled and
   interpreted.
