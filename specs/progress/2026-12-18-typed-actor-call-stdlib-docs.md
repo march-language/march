@@ -111,6 +111,12 @@ ASAN+UBSan (`scripts/triage.sh --deep`, Linux container): clean on `typed_call_p
 `typed_call_shared_name`, `typed_call_forward_holder_dies` and
 `typed_call_forward_target_dies`.
 
+Death sweep cost (the open-call table's scan when an actor dies), five alternating runs
+each, compiled `--opt 2`, main before #1567 against this branch, load 4-7:
+`bench/actors/crash_loop` 45.95-46.15 s on both (sleep-bound); `spawn_churn`
+0.15-0.53 s on both, with no order between them. Within noise, so the table stays
+indexed by correlation id only.
+
 ## Not done here
 
 `share/march/` is an older committed copy of the whole stdlib, read only by an
