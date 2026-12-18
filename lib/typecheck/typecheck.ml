@@ -3338,10 +3338,14 @@ let reply_annotation env (ty : Ast.ty option) : Ast.ty option =
 let is_reply_ty_name env (n : Ast.name) =
   n.txt = "Actor.Reply" || (n.txt = "Reply" && lookup_type "Reply" env = None)
 
-(** The first reply channel inside a surface type. *)
+(** The first reply channel inside a surface type. A [Pid]'s argument is
+    skipped: it names the actor's state, and a pid carries none of it, so a
+    pid of an actor that keeps a reply channel in its state holds no
+    channel. *)
 let rec find_reply_ty env (t : Ast.ty) : Ast.span option =
   match t with
   | Ast.TyCon (n, [_]) when is_reply_ty_name env n -> Some n.span
+  | Ast.TyCon ({ txt = ("Pid" | "Actor.Pid"); _ }, _) -> None
   | Ast.TyCon (_, ts) | Ast.TyTuple ts -> List.find_map (find_reply_ty env) ts
   | Ast.TyArrow (a, b) ->
     (match find_reply_ty env a with Some s -> Some s | None -> find_reply_ty env b)

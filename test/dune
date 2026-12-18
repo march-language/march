@@ -18158,3 +18158,43 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/typed_call_forward_target_dies.expected native_typed_call_forward_target_dies.out)))
+
+; ── NodeQueue.BlockSender: several blocked callers, admitted in order, closed at once (compiled only) ──
+; Compiled only: the interpreter cannot park a caller while a task acts on
+; the target (specs/plans/2026-12-17-typed-actor-call-plan.md).
+(rule
+ (targets native_node_queue_waiters native_node_queue_waiters.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/node_queue_waiters.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --stdlib-source -o native_node_queue_waiters
+        native/node_queue_waiters.march)
+   (with-stdout-to native_node_queue_waiters.out
+        (system "./native_node_queue_waiters")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/node_queue_waiters.expected native_node_queue_waiters.out)))
+
+; ── SessionNode: a newer outcome ask supersedes the older at once (compiled only) ──
+; Compiled only: the interpreter cannot park a caller while a task acts on
+; the target (specs/plans/2026-12-17-typed-actor-call-plan.md).
+(rule
+ (targets native_session_outcome_superseded native_session_outcome_superseded.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/session_outcome_superseded.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile --stdlib-source -o native_session_outcome_superseded
+        native/session_outcome_superseded.march)
+   (with-stdout-to native_session_outcome_superseded.out
+        (system "./native_session_outcome_superseded")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/session_outcome_superseded.expected native_session_outcome_superseded.out)))

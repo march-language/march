@@ -1,0 +1,57 @@
+-- compile-flags: --stdlib-source (drives SessionNode's endpoint actor directly; test/dune passes it)
+-- SessionNode's endpoint actor keeps ONE caller waiting for the readers'
+-- outcome. A newer ask supersedes the older one, which is answered at once
+-- with `Err("abandoned: superseded")` (its asker, `await_outcome`, asks
+-- again), not left to its timeout. The outcome then answers the newer
+-- asker, and a settled endpoint answers any later ask at once. Compiled
+-- only: the interpreter cannot park a caller while another task acts.
+mod SessionOutcomeSuperseded do
+  needs IO.Console
+  needs IO.Spawn
+  needs IO.Process
+  needs IO.Clock
+  needs IO.Mut
+
+  pfn pause() : Unit do
+    let _ = Process.run("sleep", Cons("0.1", Nil))
+    ()
+  end
+
+  pfn describe(r : Result(List((Int, String)), String)) : String do
+    match r do
+      Ok(Nil) -> "clean end"
+      Ok(failed) -> int_to_string(List.length(failed)) ++ " failed"
+      Err(e) -> "error: " ++ e
+    end
+  end
+
+  -- Ask with a 5 s timeout; the answer, and whether it came well before it.
+  pfn ask(ep) : (String, Bool) do
+    let t0 = unix_time_ms()
+    let r = Actor.call(ep, SessionNode.AwaitOutcome, 5000)
+    (describe(r), unix_time_ms() - t0 < 3000)
+  end
+
+  pfn report(who : String, t) needs IO.Console do
+    let line = match task_await(t) do
+      Ok((what, early)) -> who ++ ": " ++ what ++ ", before its timeout: " ++ bool_to_string(early)
+      Err(e) -> who ++ ": task failed: " ++ e
+    end
+    println(line)
+  end
+
+  fn main() needs IO.Console, IO.Spawn, IO.Process, IO.Clock, IO.Mut do
+    let ep = spawn(SessionNode__Endpoint)
+    let _ = send(ep, SessionNode.Expect(1))
+    let first = task_spawn(fn _ -> ask(ep))
+    pause()
+    let second = task_spawn(fn _ -> ask(ep))
+    pause()
+    report("first asker", first)
+    let _ = send(ep, SessionNode.LinkEnded(0, ""))
+    report("second asker", second)
+    match ask(ep) do
+      (what, early) -> println("after the outcome: " ++ what ++ ", at once: " ++ bool_to_string(early))
+    end
+  end
+end
