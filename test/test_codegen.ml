@@ -11190,6 +11190,85 @@ let test_cancel_token_rc_compiled () =
       "perl -e 'alarm 30; exec @ARGV' %s 2>&1" (Filename.quote bin)) in
     Alcotest.(check string) "compiled matches the interpreter" expected run_out
 
+(* ── Compress decoders grow their output buffer ─────────────────────────
+   Brotli's and Zstd's decoders start from a guessed output size.  Brotli's
+   grew it only on NEEDS_MORE_OUTPUT, which the one-shot
+   BrotliDecoderDecompress never returns (a buffer that is too small is its
+   plain ERROR), so data that had shrunk more than 8x failed to decode.
+   Zstd's never grew it, so a frame that does not record its size (what a
+   streaming encoder writes) failed past 4x.  The interpreter has its own
+   copy of both (lib/eval/compress_stubs.c): run both, same output. *)
+let compress_grow_src = {|mod CompressGrow do
+  needs IO.Console
+
+  pfn outcome(r, want : String) : String do
+    match r do
+    Ok(b) -> if Bytes.to_string(b) == want do "ok" else "wrong bytes" end
+    Err(Compress.InvalidInput(_)) -> "invalid"
+    Err(Compress.InsufficientOutput) -> "too big"
+    Err(Compress.Io(m)) -> "io " ++ m
+    end
+  end
+
+  pfn hex(s : String) do
+    match Bytes.from_hex(s) do
+    Ok(b) -> b
+    Err(_) -> panic("bad hex in the test")
+    end
+  end
+
+  pfn text(n : Int) : String do String.repeat("compress me, please. ", n) end
+
+  pfn brotli(s : String) do
+    match Compress.Brotli.encode(Bytes.from_string(s)) do
+    Ok(b) -> b
+    Err(_) -> panic("brotli encode failed")
+    end
+  end
+
+  pfn report(name : String, result : String) do
+    println(name ++ ": " ++ result)
+  end
+
+  fn main() needs IO.Console do
+    let small = brotli(text(200))
+    let n = Bytes.length(small)
+    report("brotli 4 KB", outcome(Compress.Brotli.decode(small), text(200)))
+    report("brotli 1 MB", outcome(Compress.Brotli.decode(brotli(text(50000))), text(50000)))
+    report("brotli empty", outcome(Compress.Brotli.decode(brotli("")), ""))
+    report("brotli truncated", outcome(Compress.Brotli.decode(Bytes.slice(small, 0, n - 4)), ""))
+    report("brotli no input", outcome(Compress.Brotli.decode(Bytes.from_string("")), ""))
+    report("brotli corrupt", outcome(Compress.Brotli.decode(hex("ffffffffffffffff")), ""))
+    report("brotli over 256 MB", outcome(Compress.Brotli.decode(hex("cfffff7ff82700e2b14020f7fe9ffffffff04f00c4610180eefd3fffffffe19f0088c32200ddfb7ffeffffc33f0110870500baf7fffcffff877f02200e0b0074effff9ffff0fff04401c1600e8defff3ffff1ffe0980382c00d0bdffe7ffff3ffc1300715800a07bffcfffff7ff82700e2b00040f7fe9ffffffff04f00c4610180eefd3fffffffe19f0088c30200ddfb7ffeffffc33f0110870500baf7fffcffff877f02200e0b0074effff9ffff0fff04401c1600e8defff3ffff1ffe0980382c00d0bdffe7ffff3ffc1300715800a07bff0f00800003")), ""))
+    let frame = hex("28b52ffd0058ed0000a8636f6d7072657373206d652c20706c656173652e200100a100fbc904")
+    report("zstd unsized", outcome(Compress.Zstd.decode(frame), text(200)))
+    report("zstd truncated", outcome(Compress.Zstd.decode(Bytes.slice(frame, 0, Bytes.length(frame) - 4)), ""))
+    -- 2048 run-length blocks of 128 KB, then one byte more.
+    let bomb = "28b52ffd0058" ++ String.repeat("02001000", 2048) ++ "0b000000"
+    report("zstd over 256 MB", outcome(Compress.Zstd.decode(hex(bomb)), ""))
+  end
+end
+|}
+
+let test_compress_decoders_grow () =
+  let (project_root, main_exe, src, tmp) =
+    write_march_source ~name:"compress_grow" compress_grow_src in
+  let expected = String.concat "\n" [
+    "brotli 4 KB: ok"; "brotli 1 MB: ok"; "brotli empty: ok";
+    "brotli truncated: invalid"; "brotli no input: invalid";
+    "brotli corrupt: invalid"; "brotli over 256 MB: too big";
+    "zstd unsized: ok"; "zstd truncated: invalid"; "zstd over 256 MB: too big" ] in
+  let interp_out = read_cmd_output (Printf.sprintf "cd %s && %s %s 2>&1"
+    (Filename.quote project_root) (Filename.quote main_exe) (Filename.quote src)) in
+  Alcotest.(check string) "interpreted" expected interp_out;
+  let bin = Filename.concat tmp "compress_grow_bin" in
+  match compile_march_or_skip ~cmd_prefix:(Printf.sprintf "cd %s && " (Filename.quote project_root))
+          ~main_exe ~bin ~src () with
+  | None -> ()  (* legitimate, counted skip: no clang on PATH *)
+  | Some bin ->
+    let run_out = read_cmd_output (Filename.quote bin ^ " 2>&1") in
+    Alcotest.(check string) "compiled matches the interpreter" expected run_out
+
 (* ── A task spawned with an already-cancelled token completes (2026-11-19
    todo, P2) ──────────────────────────────────────────────────────────────
    Compiled, the scheduler's cancel_trampoline returned without running
@@ -24143,6 +24222,10 @@ let codegen_suites =
             test_guard_exhaustion_panics_compiled;
           Alcotest.test_case "compiled guarded 3-arm match parity (shared-JP bloat fix)" `Quick
             test_compiled_guarded_match_parity;
+        ] );
+      ( "compress_decoders", [
+          Alcotest.test_case "brotli and zstd grow their output buffer" `Quick
+            test_compress_decoders_grow;
         ] );
       ( "cancel_token_codegen", [
           Alcotest.test_case "compiled CancelToken is a real RC'd cell" `Quick
