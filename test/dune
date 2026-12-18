@@ -17569,3 +17569,45 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest) (action (diff native/show_container_strings.expected js_show_container_strings.out)))
+
+; ── An unanswered call returns Err("abandoned") at once
+; Compiled only: the interpreter has no free event or dropping mailbox, so
+; there the call still times out (specs/plans/2026-12-17-typed-actor-call-plan.md,
+; Deviation 5).
+(rule
+ (targets native_call_abandoned_untyped native_call_abandoned_untyped.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/call_abandoned_untyped.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_call_abandoned_untyped
+        native/call_abandoned_untyped.march)
+   (with-stdout-to native_call_abandoned_untyped.out
+        (system "./native_call_abandoned_untyped")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_abandoned_untyped.expected native_call_abandoned_untyped.out)))
+
+; ── A call dropped by a full mailbox returns Err("abandoned") at once
+; Compiled only: the interpreter has no free event or dropping mailbox, so
+; there the call still times out (specs/plans/2026-12-17-typed-actor-call-plan.md,
+; Deviation 5).
+(rule
+ (targets native_call_dropped_by_mailbox_limit native_call_dropped_by_mailbox_limit.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/call_dropped_by_mailbox_limit.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_call_dropped_by_mailbox_limit
+        native/call_dropped_by_mailbox_limit.march)
+   (with-stdout-to native_call_dropped_by_mailbox_limit.out
+        (system "./native_call_dropped_by_mailbox_limit")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_dropped_by_mailbox_limit.expected native_call_dropped_by_mailbox_limit.out)))

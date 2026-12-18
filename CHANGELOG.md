@@ -38,6 +38,15 @@ git log is authoritative for exact commits.
   counts as found; an import of a module that no listed file and no search-path file
   declares is still an error.
 
+### Changed
+
+- **A compiled `Actor.call` that can no longer be answered returns `Err("abandoned")` at
+  once instead of waiting out its timeout.** That is when the handler returns without
+  replying, or the request is dropped by a full mailbox. A handler that means to answer
+  later must keep the reply channel (`actor_reply_retain`). A second reply, or a reply
+  after the caller timed out, is now dropped by the replier. The interpreter is unchanged:
+  there an unanswered call still times out.
+
 ## [0.10.0] - 2026-12-17
 
 ### Added
