@@ -6817,6 +6817,20 @@ let base_env : env =
   (* UDP datagrams: lib/eval/eval_udp.ml mirrors runtime/march_udp.c. *)
   @ Eval_udp.builtins
 
+(* The untyped call form (Actor.call_untyped / Actor.reply_untyped) runs the
+   same code as actor_call / actor_reply: the typed form differs only in what
+   the typechecker accepts and in the message it builds
+   (specs/2026-12-15-typed-actor-call-design.md). *)
+let base_env : env =
+  let alias untyped typed =
+    match List.assoc_opt typed base_env with
+    | Some (VBuiltin (_, f)) -> (untyped, VBuiltin (untyped, f))
+    | _ -> failwith ("Eval_builtins: alias needs builtin " ^ typed)
+  in
+  base_env
+  @ [ alias "actor_call_untyped" "actor_call";
+      alias "actor_reply_untyped" "actor_reply" ]
+
 (* Handle boxes (lib/eval/eval_handle.ml): each kind's release runs the raw
    closer the stdlib used before boxes existed, looked up in the table above,
    so the box and the raw builtin can never disagree on how a resource is

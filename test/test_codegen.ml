@@ -14330,7 +14330,7 @@ let test_erased_option_niche_fbip_no_underflow_compiled () =
     \    state { n : Int }\n\
     \    init { n: 0 }\n\
     \    on Checkout(reply_to) do\n\
-    \      let _ = actor_reply(reply_to, Some(PgConn(42)))\n\
+    \      let _ = actor_reply_untyped(reply_to, Some(PgConn(42)))\n\
     \      state\n\
     \    end\n\
     \  end\n\
@@ -14342,7 +14342,7 @@ let test_erased_option_niche_fbip_no_underflow_compiled () =
     \  end\n\
     \  fn checkout(pool) do\n\
     \    let t = task_spawn(fn _ ->\n\
-    \      match actor_call(pool, Checkout(0), 5000) do\n\
+    \      match actor_call_untyped(pool, Checkout(0), 5000) do\n\
     \      Err(e)         -> Err(e)\n\
     \      Ok(maybe_conn) ->\n\
     \        match maybe_conn do\n\

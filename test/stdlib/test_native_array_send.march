@@ -13,7 +13,7 @@ mod TestNativeArraySend do
     state { total : Int }
     init  { total: 0 }
     on GetTotal(reply_to) do
-      Actor.reply(reply_to, state.total)
+      Actor.reply_untyped(reply_to, state.total)
       state
     end
     on AddArr(xs : NativeIntArr) do
@@ -32,7 +32,7 @@ mod TestNativeArraySend do
       run_until_idle()
       assert (NativeArray.sum_int(zs) == 12)
       assert (NativeArray.sum_int(xs) == 6)
-      match Actor.call(s, TotalReq, 1000) do
+      match Actor.call_untyped(s, TotalReq, 1000) do
         Ok(t) -> assert (t == 105)
         Err(_) -> assert false
       end

@@ -1370,7 +1370,7 @@ let jit_file_actor_src = {|mod JitFileActorTest do
     init  { n: 0 }
 
     on Total(reply_to) do
-      Actor.reply(reply_to, state.n)
+      Actor.reply_untyped(reply_to, state.n)
       state
     end
 
@@ -1386,7 +1386,7 @@ let jit_file_actor_src = {|mod JitFileActorTest do
     send(pid, Ping(1))
     send(pid, Ping(1))
     run_until_idle()
-    match Actor.call(pid, TotalReq, 30000) do
+    match Actor.call_untyped(pid, TotalReq, 30000) do
       Ok(n)  -> println("checksum=" ++ int_to_string(n))
       Err(e) -> println("call failed: " ++ e)
     end

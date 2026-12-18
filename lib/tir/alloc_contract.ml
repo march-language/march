@@ -209,6 +209,7 @@ let named_builtin_allocates : Builtin_name.t -> bool = function
   | Builtin_name.Hb_new | Builtin_name.Hb_render | Builtin_name.Hb_finish
   | Builtin_name.Iolist_to_string
   | Builtin_name.Actor_register | Builtin_name.Actor_reply
+  | Builtin_name.Actor_reply_untyped
   | Builtin_name.Chan_choose | Builtin_name.Chan_send | Builtin_name.Get_work_pool
   | Builtin_name.Mpst_send | Builtin_name.Receive | Builtin_name.Record_from_list
   | Builtin_name.Record_get | Builtin_name.Record_has_key | Builtin_name.Record_put
@@ -603,7 +604,8 @@ let rec describe_retain = function
 let named_builtin_retains : Builtin_name.t -> bool = function
   (* Hands a value to a mailbox, a task, a channel, a registry or a Vault —
      all of which outlive the call. *)
-  | Builtin_name.Send | Builtin_name.Actor_reply | Builtin_name.Actor_register
+  | Builtin_name.Send | Builtin_name.Actor_reply | Builtin_name.Actor_reply_untyped
+  | Builtin_name.Actor_register
   | Builtin_name.Chan_send | Builtin_name.Chan_choose | Builtin_name.Mpst_send
   | Builtin_name.Task_spawn | Builtin_name.Task_spawn_steal
   | Builtin_name.Task_spawn_with_cancel | Builtin_name.Task_cancel_token_new

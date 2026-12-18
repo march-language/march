@@ -52,7 +52,7 @@ mod Main do
     on Take(reply_to) do
       let result = take(state)
       let new_state = result.new_state
-      let _ = actor_reply(reply_to, result.got)
+      let _ = actor_reply_untyped(reply_to, result.got)
       new_state
     end
 
@@ -61,7 +61,7 @@ mod Main do
     end
 
     on Count(reply_to) do
-      let _ = actor_reply(reply_to, state.n)
+      let _ = actor_reply_untyped(reply_to, state.n)
       state
     end
   end
@@ -134,7 +134,7 @@ mod Main do
   end
 
   pfn actor_take_give(b) : Int do
-    match actor_call(b, Take(0), 5000) do
+    match actor_call_untyped(b, Take(0), 5000) do
       Ok(Some(s)) ->
         let _ = send(b, Give(s))
         1
@@ -143,7 +143,7 @@ mod Main do
   end
 
   pfn count(b) : Int do
-    match actor_call(b, Count(0), 5000) do
+    match actor_call_untyped(b, Count(0), 5000) do
       Ok(n)  -> n
       Err(_) -> -1
     end

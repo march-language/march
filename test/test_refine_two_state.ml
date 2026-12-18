@@ -79,7 +79,7 @@ let proved =
       ~frags:[ "ensures on Get  proved" ]
       (counter
          "    on Get(reply_to : Pid(Int)) ensures state == old(state) do\n\
-         \      Actor.reply(reply_to, state.count)\n\
+         \      Actor.reply_untyped(reply_to, state.count)\n\
          \      state\n\
          \    end\n");
     proves "bare fields, and a parameter that shadows a field"
@@ -146,7 +146,7 @@ let violated =
       ~frags:[ "`Counter`'s handler `Get` does not guarantee its `ensures`."; "state == old(state)" ]
       (counter
          "    on Get(reply_to : Pid(Int)) ensures state == old(state) do\n\
-         \      Actor.reply(reply_to, state.count)\n\
+         \      Actor.reply_untyped(reply_to, state.count)\n\
          \      { count: state.count + 1, limit: state.limit }\n\
          \    end\n");
     reports "the parameter, not the field, when they share a name"

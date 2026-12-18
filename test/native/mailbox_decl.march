@@ -10,7 +10,7 @@ mod MailboxDecl do
     init  { n: 0 }
     mailbox 8 drop_new
     on GetN(reply_to) do
-      Actor.reply(reply_to, state.n)
+      Actor.reply_untyped(reply_to, state.n)
       state
     end
     on Bump() do
@@ -34,7 +34,7 @@ mod MailboxDecl do
     run_until_idle()
     let dropped = Scheduler.dropped_messages()
     println("some dropped: " ++ bool_to_string(dropped > 0))
-    match Actor.call(pid, GetNReq, 10000) do
+    match Actor.call_untyped(pid, GetNReq, 10000) do
       Ok(n)  -> println("processed <= sent: " ++ bool_to_string(n <= 5000))
       Err(e) -> println("err: " ++ e)
     end

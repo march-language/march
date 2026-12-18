@@ -676,6 +676,12 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_actor_call(ptr %actor, ptr %msg, i64 %timeout_ms)" };
   { march_name = "actor_reply"; c_name = Some "march_actor_reply"; ret_ty = Some Tir.TUnit;
     in_is_builtin = true; declare_sig = Some "declare void @march_actor_reply(ptr %ref, ptr %result)" };
+  (* The untyped call form (Actor.call_untyped / Actor.reply_untyped): the same
+     runtime entry points as the typed builtins had before the typed form. *)
+  { march_name = "actor_call_untyped"; c_name = Some "march_actor_call"; ret_ty = Some (Tir.TCon ("Result", [Tir.TVar "a"; Tir.TVar "e"]));
+    in_is_builtin = true; declare_sig = None };
+  { march_name = "actor_reply_untyped"; c_name = Some "march_actor_reply"; ret_ty = Some Tir.TUnit;
+    in_is_builtin = true; declare_sig = None };
   { march_name = "actor_abandon"; c_name = Some "march_actor_abandon"; ret_ty = Some Tir.TUnit;
     in_is_builtin = true; declare_sig = Some "declare void @march_actor_abandon(ptr %ref, ptr %reason)" };
   { march_name = "actor_reply_retain"; c_name = Some "march_actor_reply_retain"; ret_ty = Some (Tir.TVar "a");

@@ -42,7 +42,7 @@ mod PooledActorHttp do
       -- Bind before returning: a handler whose final expression is a field
       -- projection loses the state update compiled (depot's note).
       let new_state = result.new_state
-      let _ = actor_reply(reply_to, result.conn)
+      let _ = actor_reply_untyped(reply_to, result.conn)
       new_state
     end
 
@@ -55,7 +55,7 @@ mod PooledActorHttp do
   -- caller (an HTTP pthread) only touches task_spawn/task_await.
   pfn checkout(pool) do
     let t = Authority.must(Task.async(fn () ->
-      match actor_call(pool, Checkout(0), 5000) do
+      match actor_call_untyped(pool, Checkout(0), 5000) do
       Err(e) -> Err("pool actor: " ++ e)
       Ok(maybe) ->
         match maybe do
