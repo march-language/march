@@ -6,6 +6,7 @@ A reply channel (`Reply(T)`) cannot be the value a reply carries. It can be a ha
 8 |     on Wait(reply_to : Reply(Reply(Int))) do
                                  ^^^^^
 
+    run `march --explain reply_misplaced`
 
 
 -- LINEARITY ------------- errors/reply_misplaced_4.march

@@ -6,5 +6,6 @@ A reply channel (`Reply(T)`) cannot be a field of a type. It can be a handler's 
 5 |   type Pending = Pending(Reply(Int), Int)
                              ^^^^^
 
+    run `march --explain reply_misplaced`
 
 

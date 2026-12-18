@@ -12,6 +12,8 @@ This is the untyped call form, a plain value as the message. It is now `Actor.ca
 18 -     match Actor.call(pid, CountReq, 1000) do
 18 +     match Actor.call_untyped(pid, CountReq, 1000) do
 
+    run `march --explain call_not_a_request`
+
 
 
 after fix: exit 0

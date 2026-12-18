@@ -6,6 +6,7 @@ exit: 1
 21 |     send(pid, Bump(1))
                    ^^^^^^^
 
+    run `march --explain call_sent_as_cast`
 
 
 -- LINEARITY ----------- errors/call_sent_as_cast_2.march
@@ -35,5 +36,6 @@ Consume the value here instead, or, if `Actor.cast` uses that parameter exactly 
 23 |     match Actor.call(pid, Inc(3), 1000) do
                                ^^^^^^
 
+    run `march --explain call_not_a_request`
 
 

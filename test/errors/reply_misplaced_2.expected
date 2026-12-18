@@ -6,5 +6,6 @@ A reply channel (`Reply(T)`) cannot be part of a call's payload. It can be a han
 14 |     on Relay(reply_to : Reply(Int), other : Reply(Int)) do
                                                  ^^^^^
 
+    run `march --explain reply_misplaced`
 
 

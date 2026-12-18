@@ -6,5 +6,6 @@ A reply channel (`Reply(T)`) cannot be part of a tuple. It can be a handler's pa
 10 |       let pair = (reply_to, 1)
                        ^^^^^^^^
 
+    run `march --explain reply_misplaced`
 
 

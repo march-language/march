@@ -6,5 +6,6 @@ exit: 1
 17 |     send(pid, Bump(5))
                    ^^^^^^^
 
+    run `march --explain call_sent_as_cast`
 
 

@@ -1571,6 +1571,18 @@ let consumed_var_ids ty =
   go true ty;
   !acc
 
+(** The untyped call handlers [check_untyped_reply_param] reported, each
+    as its body's span and its [reply_untyped_rename] diagnostic.  A Reply-typed
+    [linear_generic_param] inside one of them (`actor_reply_retain(reply_to)`)
+    is that diagnostic's to explain: [check_linear_instantiations], which runs
+    once the module is solved, drops it and makes the rename an error. *)
+let untyped_reply_handlers : (Ast.span * Err.diagnostic) list ref = ref []
+
+let span_within (inner : Ast.span) (outer : Ast.span) : bool =
+  inner.Ast.file = outer.Ast.file
+  && (inner.start_line, inner.start_col) >= (outer.start_line, outer.start_col)
+  && (inner.end_line, inner.end_col) <= (outer.end_line, outer.end_col)
+
 (** Option B of specs/progress/2026-09-13-linear-generic-code-and-containers.md:
     a type variable is unrestricted unless its function opted in, so a generic
     function may drop or duplicate a value of that type, and instantiating it
@@ -1607,7 +1619,22 @@ let check_linear_instantiations env =
       List.iter2 (fun id t ->
           if not !reported && List.mem id consumed
              && not (Hashtbl.mem env.linear_ok_ids id) then begin
-            if contains_linear env t || contains_affine env t then begin
+            let untyped_handler =
+              match repr t with
+              | TCon ("Actor.Reply", _) ->
+                List.find_opt (fun (hs, _) -> span_within sp hs) !untyped_reply_handlers
+              | _ -> None in
+            (match untyped_handler with
+             | Some (_, d) when d.Err.severity <> Err.Error ->
+               let d' = { d with Err.severity = Err.Error } in
+               env.errors.Err.diagnostics <-
+                 List.map (fun x -> if x == d then d' else x) env.errors.Err.diagnostics;
+               untyped_reply_handlers :=
+                 List.map (fun (hs, x) -> if x == d then (hs, d') else (hs, x))
+                   !untyped_reply_handlers
+             | _ -> ());
+            if untyped_handler <> None then reported := true
+            else if contains_linear env t || contains_affine env t then begin
               reported := true;
               Err.error ~code:Err.Code.linear_generic_param env.errors ~span:sp
                 (Printf.sprintf
@@ -3432,6 +3459,21 @@ let app_callee (f : Ast.expr) : (string * Ast.span * bool) option =
   | Ast.EField ((Ast.EVar m | Ast.ECon (m, [], _)), n, _) -> Some (m.txt ^ "." ^ n.txt, n.span, false)
   | _ -> None
 
+(** An untyped call written with the handler's own constructor and a
+    placeholder for the channel (`actor_call(pid, Add(0), t)`): the handler's
+    first parameter has no annotation, which [register_actor_ctors] records as
+    the type variable `$p0_<Handler>`. *)
+let untyped_call_shape env (msg_type : string) (msg : Ast.expr) : bool =
+  match msg, msg_ctor_name msg with
+  | Ast.ECon (_, _ :: _, _), Some c ->
+    let bare = match String.rindex_opt c '.' with
+      | Some i -> String.sub c (i + 1) (String.length c - i - 1) | None -> c in
+    (match lookup_ctor_in_type bare msg_type env with
+     | Some { ci_arg_tys = Ast.TyVar { txt; _ } :: _; ci_reply = None; _ } ->
+       String.length txt > 4 && String.sub txt 0 4 = "$p0_"
+     | _ -> false)
+  | _ -> false
+
 (** [Actor.call] / [actor_call] given something other than a call request.
     Runs after the application was inferred: [msg_ty] is the message's own
     type, and the type mismatch the application raised against [Request]
@@ -3458,7 +3500,8 @@ let check_call_site env ~errors_mark ~(callee : string * Ast.span * bool)
   | TVar _ | TError -> ()
   | TCon ("Actor.Request", [m; _]) ->
     check_send_target env ~span:msg_span ~pid_expr:pid pid_ty msg (repr m)
-  | TCon (mt, []) when actor_of_msg_type_name mt <> None ->
+  | TCon (mt, []) when actor_of_msg_type_name mt <> None
+                       && not (untyped_call_shape env mt msg) ->
     let what = match msg_ctor_name msg with
       | Some c -> Printf.sprintf "`%s`" c | None -> "This message" in
     report (Printf.sprintf
@@ -8894,11 +8937,33 @@ let check_untyped_reply_param env (h : Ast.actor_handler)
             | d :: rest -> fresh (d :: acc) rest in
           let fresh_diags = fresh [] errs.Err.diagnostics in
           let quoted = "`" ^ name ^ "`" in
-          let mentions (d : Err.diagnostic) =
-            let m = d.message and q = quoted in
+          (* The handler's replies: each `Actor.reply` / `actor_reply` whose
+             channel is a variable of type Reply -- the parameter itself, or
+             an alias of it (`let r = actor_reply_retain(reply_to)`).  In an
+             untyped handler every one of them is an untyped reply. *)
+          let is_reply_var (v : Ast.name) =
+            match Hashtbl.find_opt env.type_map v.Ast.span with
+            | Some t -> (match repr t with TCon ("Actor.Reply", _) -> true | _ -> false)
+            | None -> v.Ast.txt = name in
+          let replies =
+            List.filter (fun (callee, _, _, args) ->
+                match callee, args with
+                | ("Actor.reply" | "actor_reply"), Ast.EVar v :: _ -> is_reply_var v
+                | _ -> false)
+              (March_ast.Calls.calls_with_args [] h.ah_body) in
+          let channel_names =
+            List.sort_uniq compare
+              (name :: List.filter_map (fun (_, _, _, args) ->
+                   match args with Ast.EVar v :: _ -> Some v.Ast.txt | _ -> None) replies) in
+          let contains m q =
             let lm = String.length m and lq = String.length q in
             let rec go i = i + lq <= lm && (String.sub m i lq = q || go (i + 1)) in
             go 0 in
+          (* The linearity errors the untyped channel raised: those naming the
+             channel or one of its aliases, and those about the Reply type. *)
+          let mentions (d : Err.diagnostic) =
+            contains d.message "`Reply("
+            || List.exists (fun n -> contains d.message ("`" ^ n ^ "`")) channel_names in
           let is_lin (d : Err.diagnostic) =
             d.severity = Err.Error
             && String.length d.code >= 7 && String.sub d.code 0 7 = "linear_"
@@ -8909,7 +8974,7 @@ let check_untyped_reply_param env (h : Ast.actor_handler)
           let edits =
             List.filter_map (fun (callee, (ns : Ast.span), _, args) ->
                 match callee, args with
-                | ("Actor.reply" | "actor_reply"), Ast.EVar v :: _ when v.Ast.txt = name ->
+                | ("Actor.reply" | "actor_reply"), Ast.EVar _ :: _ ->
                   let whole = ns.Ast.start_line = ns.Ast.end_line
                               && ns.Ast.end_col - ns.Ast.start_col = String.length callee in
                   let text =
@@ -8918,8 +8983,8 @@ let check_untyped_reply_param env (h : Ast.actor_handler)
                     else "reply_untyped" in
                   Some (Err.FReplace { span = ns; text })
                 | _ -> None)
-              (March_ast.Calls.calls_with_args [] h.ah_body) in
-          Err.report errs
+              replies in
+          let diag : Err.diagnostic =
             { severity = (if replaced = [] then Err.Hint else Err.Error);
               span = p.param_name.span;
               message = Printf.sprintf
@@ -8931,7 +8996,13 @@ let check_untyped_reply_param env (h : Ast.actor_handler)
               fix = (match edits with
                   | [] -> None
                   | [e] -> Some (Err.fix e)
-                  | es -> Some (Err.fix (Err.FMulti es))) }
+                  | es -> Some (Err.fix (Err.FMulti es))) } in
+          Err.report errs diag;
+          (match errs.Err.diagnostics with
+           | d :: _ when d.Err.code = Err.Code.reply_untyped_rename ->
+             untyped_reply_handlers :=
+               (span_of_expr h.ah_body, d) :: !untyped_reply_handlers
+           | _ -> ())
         | _ -> ())
      | None -> ())
   | _ -> ()
@@ -14267,6 +14338,7 @@ let check_field_call_arities (errors : Err.ctx) =
 
 let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
     : Err.ctx * (Ast.span, ty) Hashtbl.t * env =
+  untyped_reply_handlers := [];
   (* `from_json` return-type dispatch is recorded per call-site span by
      [check_json_cap_sites] at the end of this pass.  The table is
      process-global, so clear it here: a REPL fragment, an LSP re-check and a
@@ -14615,6 +14687,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
      at the entry module covers every nested module's sites. *)
   check_mint_cap_sites final_env;
   check_linear_instantiations final_env;
+  untyped_reply_handlers := [];
   check_cap_dict_decls final_env;
   check_cap_impl_sites final_env;
   check_json_cap_sites final_env;

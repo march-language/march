@@ -6,6 +6,7 @@ A reply channel (`Reply(T)`) cannot be inside a state field's type other than `O
 5 |     state { waiters : List(Reply(Int)) }
                                ^^^^^
 
+    run `march --explain reply_misplaced`
 
 
 -- ACTOR ----------------- errors/reply_misplaced_1.march
