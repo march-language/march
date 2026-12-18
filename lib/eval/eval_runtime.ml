@@ -1026,26 +1026,36 @@ and ord_compare_value (a : value) (b : value) : int option =
         | None -> None)
      | None -> None)
 
+(** `==` on two values: the value's [Eq] impl when it has one, structural
+    equality otherwise; a tuple componentwise, by the same rule (the
+    prelude's [impl Eq((a, b))] .. 5-tuples are the compiled side).  OCaml's
+    structural equality on a tuple never consulted a component's impl. *)
+let rec eq_value (a : value) (b : value) : bool =
+  match a, b with
+  | VTuple xs, VTuple ys ->
+    List.length xs = List.length ys && List.for_all2 eq_value xs ys
+  | _ ->
+    let by_impl = match type_name_of_value a with
+      | Some tname ->
+        (match find_impl_for "Eq" a tname with
+         | Some eq_fn -> Some (!iface_dispatch_hook eq_fn [a; b])
+         | None -> None)
+      | None -> None
+    in
+    (match by_impl with
+     | Some (VBool r) -> r
+     | _ -> a = b)
+
 let cmp_op op_i op_f op_s op_b name = VBuiltin (name, function
     | [VInt a;    VInt b]    -> VBool (op_i a b)
     | [VFloat a;  VFloat b]  -> VBool (op_f a b)
     | [VString a; VString b] -> VBool (op_s a b)
     | [VBool a;   VBool b]   -> VBool (op_b a b)
     | [a; b] when (name = "==" || name = "!=") ->
-      (* For == and !=, look up the Eq impl if available. *)
-      let eq_result = match type_name_of_value a with
-        | Some tname ->
-          (match find_impl_for "Eq" a tname with
-           | Some eq_fn -> Some (!iface_dispatch_hook eq_fn [a; b])
-           | None       -> None)
-        | None -> None
-      in
-      (match eq_result with
-       | Some (VBool b_result) ->
-         VBool (if name = "!=" then not b_result else b_result)
-       | _ ->
-         (* No Eq impl found — fall back to structural OCaml equality *)
-         VBool (if name = "==" then a = b else a <> b))
+      (* For == and !=, the Eq impl if available (componentwise for a tuple),
+         else structural OCaml equality. *)
+      let r = eq_value a b in
+      VBool (if name = "!=" then not r else r)
     | [a; b] when (name = "<" || name = "<=" || name = ">" || name = ">=") ->
       (* For ordering operators, look up the Ord impl if available. *)
       let cmp_result = match a, b with

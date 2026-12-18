@@ -37,6 +37,18 @@ git log is authoritative for exact commits.
   in the same check (`Module `X` not found`). A module declared by any listed file now
   counts as found; an import of a module that no listed file and no search-path file
   declares is still an error.
+- **Compiled `==` and `!=` use the type's own `impl Eq`.** A compiled program compared
+  two values field by field even when the type had a hand-written `Eq` impl, so
+  `Frac(1, 2) == Frac(2, 4)` and `Decimal.from_string("1.0") == Decimal.from_string("1.00")`
+  were `false` compiled and `true` interpreted, directly, through a generic `when Eq(t)`
+  function, inside `Option`, `Result`, a list or a derived wrapper, and in `List.member`.
+  They now call the impl compiled and with `--target js`, as the interpreter does
+  (`--jit` still compares a stdlib type such as `Decimal`, and a list, `Option` or
+  `Result` of any type, structurally). Comparing tuples used the components' own `Eq`
+  impls on no backend; it does now (the prelude gains `impl Eq` for 2- to 5-tuples).
+  Types whose `Eq` is derived, or that have none, keep the fast structural compare. An
+  impl that calls `==` on its own type (`fn eq(a, b) do a == b end`) now recurses forever
+  compiled, as it already did interpreted: compare the fields instead.
 
 ## [0.10.0] - 2026-12-17
 

@@ -13843,6 +13843,57 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/string_to_float_grammar.expected js_string_to_float_grammar.out)))
 
+; ── `==` / `!=` on a type with a hand-written `impl Eq` run that impl on
+; every backend (directly, generically, inside containers, tuples and derived
+; wrappers). The same fixture runs compiled, interpreted and as --target js,
+; and all three are diffed against ONE .expected.
+(rule
+ (targets native_user_eq_dispatch native_user_eq_dispatch.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/user_eq_dispatch.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_user_eq_dispatch
+        native/user_eq_dispatch.march)
+   (with-stdout-to native_user_eq_dispatch.out
+        (system "./native_user_eq_dispatch")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/user_eq_dispatch.expected native_user_eq_dispatch.out)))
+
+(rule
+ (targets interp_user_eq_dispatch.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/user_eq_dispatch.march))
+ (action
+  (with-stdout-to interp_user_eq_dispatch.out
+    (run %{exe:../bin/main.exe} native/user_eq_dispatch.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/user_eq_dispatch.expected interp_user_eq_dispatch.out)))
+
+(rule
+ (targets js_user_eq_dispatch.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/user_eq_dispatch.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_user_eq_dispatch.mjs native/user_eq_dispatch.march)))
+
+(rule
+ (targets js_user_eq_dispatch.out)
+ (deps js_user_eq_dispatch.mjs march_runtime.mjs)
+ (action (with-stdout-to js_user_eq_dispatch.out (run node js_user_eq_dispatch.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/user_eq_dispatch.expected js_user_eq_dispatch.out)))
+
 (rule
  (targets native_html_safe_raw native_html_safe_raw.out)
  (deps (file %{exe:../bin/main.exe})
