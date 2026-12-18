@@ -6726,8 +6726,11 @@ let base_env : env =
              not fit in a 64-bit size_t: cap > (2^64 - 1 - 24) / 8
              (ring_buf_make, runtime/march_runtime.c).  Same caps, same
              message here.  A smaller cap that still cannot be allocated
-             is "out of memory", as compiled, not an OCaml exception. *)
-          if cap > 2305843009213693948 then
+             is "out of memory", as compiled, not an OCaml exception.
+             Compared as Int64: in the browser build (js_of_ocaml) an OCaml
+             int is 32 bits, where this constant wraps negative and the guard
+             refused every capacity. *)
+          if Int64.compare (Int64.of_int cap) 2305843009213693948L > 0 then
             eval_error "ring_buf_make: capacity too large (allocation overflow), got %d" cap;
           (match ring_create cap with
            | r -> VRingBuf r
