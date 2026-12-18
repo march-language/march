@@ -5438,8 +5438,19 @@ let base_env : env =
               | None ->
                 VCon ("Err", [VString "no reply (timeout or unhandled Call)"])
               | Some hname ->
+                Hashtbl.replace open_calls ref_id (pid, true);
                 mailbox_enqueue inst (VCon (runtime_call_prefix ^ hname, [VInt ref_id]));
                 !run_scheduler_hook ();
+                (* The call is over whatever happened: close it. *)
+                Hashtbl.remove open_calls ref_id;
+                let failure = Hashtbl.find_opt call_failures ref_id in
+                Hashtbl.remove call_failures ref_id;
+                match failure with
+                | Some reason ->
+                  Hashtbl.remove pending_replies ref_id;
+                  Hashtbl.remove pending_reply_times ref_id;
+                  VCon ("Err", [VString reason])
+                | None ->
                 (* timeout_ms is a REAL wall-clock deadline, not decoration.
                    The interpreter's scheduler runs a handler to completion
                    inside the pass above, so "a reply is present" says nothing
@@ -5472,14 +5483,29 @@ let base_env : env =
   (* actor_reply_retain: the interpreter's reply refs are plain ints in a
      table, safe to hold; the compiled runtime needs a second reference. *)
   ; ("actor_reply_retain", VBuiltin ("actor_reply_retain", function
+        | [VInt ref_id as v] ->
+          (match Hashtbl.find_opt open_calls ref_id with
+           | Some (holder, _) -> Hashtbl.replace open_calls ref_id (holder, false)
+           | None -> ());
+          v
         | [v] -> v
         | _ -> eval_error "actor_reply_retain: expected one argument"))
+  (* A reply to a call that is no longer open (answered, abandoned, failed,
+     or its caller gave up) is dropped, as in the compiled runtime. *)
   ; ("actor_reply", VBuiltin ("actor_reply", function
         | [VInt ref_id; result] ->
-          Hashtbl.replace pending_replies ref_id result;
-          Hashtbl.replace pending_reply_times ref_id (Unix.gettimeofday () *. 1000.);
+          if Hashtbl.mem open_calls ref_id then begin
+            Hashtbl.remove open_calls ref_id;
+            Hashtbl.replace pending_replies ref_id result;
+            Hashtbl.replace pending_reply_times ref_id (Unix.gettimeofday () *. 1000.)
+          end;
           VUnit
         | _ -> eval_error "actor_reply: expected (Int, value)"))
+  ; ("actor_abandon", VBuiltin ("actor_abandon", function
+        | [VInt ref_id; VString reason] ->
+          open_call_fail ref_id ("abandoned: " ^ reason);
+          VUnit
+        | _ -> eval_error "actor_abandon: expected (reply channel, String)"))
   (* actor_send_after/actor_cancel_timer (specs/progress/2026-08-12-language-
      level-timers.md). Real wall-clock scheduling: the entry sits in
      [pending_timers] until [timer_service_tick] (called once per

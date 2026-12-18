@@ -1,0 +1,36 @@
+-- An idle actor is killed while a caller's reply channel sits in its state:
+-- Err("actor died"), not Err("abandoned").  The ref is freed by the actor's
+-- teardown, and the teardown flag tells the free hook why
+-- (runtime/march_runtime.c, "Open calls").  Compiled only: the interpreter
+-- cannot park a caller while a task kills the target.
+mod Main do
+  needs IO.Console
+  needs IO.Clock
+  needs IO.Spawn
+
+  type AskReq = AskReq
+
+  actor Keeper do
+    state { waiter : Option(Pid(Int)) }
+    init  { waiter: None }
+
+    on Ask(reply_to : Pid(Int)) do
+      { waiter: Some(reply_to) }
+    end
+  end
+
+  fn main() needs IO.Console, IO.Clock, IO.Spawn do
+    let pid = spawn(Keeper)
+    let _killer = Task.async(fn -> do
+      sleep_ms(50)
+      kill(pid)
+    end)
+    let t0 = Authority.must(System.now_ms())
+    match Actor.call(pid, AskReq, 5000) do
+      Ok(_)  -> println("unexpected ok")
+      Err(e) -> println(e)
+    end
+    let took = Authority.must(System.now_ms()) - t0
+    println(if took < 1000 do "fast" else "slow" end)
+  end
+end

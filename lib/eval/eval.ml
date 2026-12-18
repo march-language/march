@@ -3339,6 +3339,8 @@ let reset_scheduler_state () : unit =
   Hashtbl.clear revocation_table;
   Hashtbl.clear pending_replies;
   Hashtbl.clear pending_reply_times;
+  Hashtbl.clear open_calls;
+  Hashtbl.clear call_failures;
   next_call_ref := 0;
   logger_level := 1;
   logger_fields := [];

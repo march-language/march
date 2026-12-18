@@ -502,6 +502,36 @@ not released early: a handler that takes ten seconds blocks an `Actor.call` made
 compiled (`lib/eval/eval_builtins.ml` `actor_call`; the result is pinned by
 `test/native/actor_call_late_reply`, elapsed time is not).
 
+**A call that will not be answered returns at once.** The runtime keeps a table of open
+calls (`runtime/march_runtime.c`, "Open calls"; `lib/eval/eval_runtime.ml` `open_calls`),
+so a caller learns why it will get no reply instead of waiting out its timeout:
+
+| `Actor.call` returns | When | Backends |
+|---|---|---|
+| `Err("abandoned: <reason>")` | the handler called `Actor.abandon(reply_to, reason)` | both |
+| `Err("actor died")` | the actor holding the reply channel died first: killed or crashed in the handler, before it reached the call, or with the channel kept in its state | both |
+| `Err("abandoned")` | the handler returned without replying, or the request was dropped by a full mailbox | compiled (the interpreter times out) |
+| `Err("actor not alive")` / `Err("actor not found")` | the target was dead or unknown when the call was made | both |
+
+A call is answered once. A second reply, or a reply after the caller timed out, is
+dropped. A handler that means to answer on a later turn keeps the channel with
+`actor_reply_retain` (a call kept that way is not failed when its holder dies, because
+the channel may have moved), or declines with `Actor.abandon`:
+
+```march
+on GetCount(reply_to) do
+  if state.ready do
+    Actor.reply(reply_to, state.count)
+  else
+    Actor.abandon(reply_to, "not ready")
+  end
+  state
+end
+```
+
+Pinned by `test/native/call_abandon_reason`, `call_abandoned_untyped`,
+`call_dropped_by_mailbox_limit` and `call_died_*`.
+
 **Calling from inside a handler.** A handler may itself `Actor.call` another actor. While
 it waits, the calling actor handles nothing else: messages sent to it in the meantime
 stay in its mailbox, in arrival order, and are handled after the current handler returns.
@@ -1276,6 +1306,7 @@ diverge or crash compiled (see [Interpreted vs compiled](#interpreted-vs-compile
 | `task_poll(t)` | `→ Option(Result(a, String))` | both (the interpreter's tasks finish at spawn, so it never answers `None`) | Non-blocking await: `None` while the task runs, else `Some` of what `task_await` answers (use `Task.poll` instead); see [Checking a task without waiting](#checking-a-task-without-waiting) |
 | `Actor.set_queue_limit(pid, limit, policy)` | `→ ()` | both (policy `3` is compiled-only; interpreted treats it as unbounded) | Bound an actor's mailbox; see [Mailbox Limits and Backpressure](#mailbox-limits-and-backpressure) |
 | `Actor.send_after(pid, msg, delay_ms)` | `→ TimerRef` | both | Schedule `msg` for delivery to `pid` after `delay_ms`. Built on the same timer heap that backs `Actor.call`'s timeout and supervisor restart backoff. A pending timer does not keep `run_until_idle()` waiting. |
+| `Actor.abandon(reply_to, reason)` | `→ ()` | both | Decline a call: the caller's `Actor.call` returns `Err("abandoned: " ++ reason)` at once; see [Synchronous Request-Reply](#synchronous-request-reply-via-actorcall) |
 | `Actor.cancel_timer(ref)` | `→ ()` | both | Cancel a pending `send_after` timer. Safe to call at any time, including after the timer already fired or was already cancelled (both are no-ops). |
 
 ---

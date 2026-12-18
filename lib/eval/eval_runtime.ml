@@ -687,6 +687,33 @@ let pending_reply_times : (int, float) Hashtbl.t = Hashtbl.create 4
 
 let next_call_ref : int ref = ref 0
 
+(** The interpreter's open-call table (the compiled runtime's is "Open calls"
+    in runtime/march_runtime.c): call ref -> (pid of the actor holding the
+    reply channel, tracked).  [actor_call] opens an entry; a reply closes it;
+    [actor_abandon] and the death of the holder fail it, recording the [Err]
+    text the call returns in [call_failures].  Tracked is false once the ref
+    was kept with [actor_reply_retain]: it may be anywhere, so the holder's
+    death does not fail it. *)
+let open_calls : (int, int * bool) Hashtbl.t = Hashtbl.create 4
+
+(** Failed calls: call ref -> the text [actor_call] returns as [Err]. *)
+let call_failures : (int, string) Hashtbl.t = Hashtbl.create 4
+
+(** Fail [ref_id]'s call with [reason], if it is still open. *)
+let open_call_fail (ref_id : int) (reason : string) : unit =
+  if Hashtbl.mem open_calls ref_id then begin
+    Hashtbl.remove open_calls ref_id;
+    Hashtbl.replace call_failures ref_id reason
+  end
+
+(** The actor [pid] died: fail every tracked call it holds. *)
+let open_calls_actor_died (pid : int) : unit =
+  if Hashtbl.length open_calls > 0 then begin
+    let held = Hashtbl.fold (fun ref_id (holder, tracked) acc ->
+        if holder = pid && tracked then ref_id :: acc else acc) open_calls [] in
+    List.iter (fun ref_id -> open_call_fail ref_id "actor died") held
+  end
+
 (** Pid of the actor whose handler is currently executing.
     Set by [run_scheduler] when entering a handler; used by [self] and [receive]. *)
 let current_pid : int option ref = ref None
@@ -1569,6 +1596,8 @@ and crash_actor_with_reason (pid : int) (_reason : string)
     let supervisor = inst.ai_supervisor in
     inst.ai_terminal_reason <- down_reason;
     inst.ai_alive <- false;
+    (* Its callers learn now: every call it held fails with "actor died". *)
+    open_calls_actor_died pid;
     (* Phase 6a: run resource cleanup in reverse acquisition order. *)
     List.iter (fun (_, cleanup) ->
       try cleanup ()

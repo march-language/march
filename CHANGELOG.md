@@ -24,8 +24,19 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Added
+
+- **`Actor.abandon(reply_to, reason)` declines a call.** The caller's `Actor.call` returns
+  `Err("abandoned: " ++ reason)` at once instead of waiting out its timeout. Compiled and
+  interpreted.
+
 ### Fixed
 
+- **`forge deps` installs a git dependency's own dependencies when another version of it
+  is cached.** With two commits of a git dep in `~/.march/cas/deps`, forge could not tell
+  which one to read, and skipped that dep's dependencies without a warning, so `forge.lock`
+  left them out and `forge build --frozen` then failed with `Module ... not found`. It
+  now reads the commit it just installed.
 - **`Compress.Brotli.decode` decodes data that compressed well.** Data that had shrunk
   more than about 8x failed with `InvalidInput`. `Compress.Zstd.decode` had the same fault
   past about 4x, for frames that do not record their size (what streaming encoders write).
@@ -44,6 +55,20 @@ git log is authoritative for exact commits.
 - **Tuples, lists, options, results, atoms and `()` work as `Map` and `HashMap` keys when compiled.** `HashMap.from_list([([1, 2], "a")])`, `Enum.uniq([(1, 2), (2, 1)])`, `Enum.uniq([:a, :b, :a])` and a `Map` with `(Int, Int)` keys ran interpreted but failed to compile (no `Hash` implementation for `List`, or an ambiguous call to `hash`); so did `Enum.uniq_by` and `Enum.frequencies`. `hash` now works on 2- to 5-tuples, `List`, `Option` and `Result` whose parts have `Hash`, and on `Atom` and `()`, with the same value interpreted and compiled, and a long list hashes without growing the stack. The `Map` and `HashMap` functions that hash a key, and `Enum.uniq`, `uniq_by`, `frequencies` and `frequencies_ord`, now require `Hash` of the key (`when Hash(k)`): a key type with no `Hash` is reported at `--check` (`` `Point` does not implement interface `Hash`. ``, with a `derive Hash` fix) instead of failing at `--compile`. **This rejects programs that only ran interpreted before**: add `derive Hash for T` to the key type.
 - **`0.0` and `-0.0` hash the same.** They are `==`, but their hashes differed, so `HashMap.get(m, -0.0)` missed an entry stored under `0.0` and `Enum.uniq([0.0, -0.0])` kept both. Interpreted, compiled and `--target js`. Other `Float` hashes are unchanged.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
+
+### Changed
+
+- **A compiled `Actor.call` that can no longer be answered returns `Err("abandoned")` at
+  once instead of waiting out its timeout.** That is when the handler returns without
+  replying, or the request is dropped by a full mailbox. A handler that means to answer
+  later must keep the reply channel (`actor_reply_retain`). A second reply, or a reply
+  after the caller timed out, is now dropped by the replier. The interpreter is unchanged:
+  there an unanswered call still times out.
+- **An `Actor.call` whose actor dies before answering returns `Err("actor died")` at once**,
+  instead of waiting out its timeout. That covers an actor killed or crashing in the call's
+  handler, before it reached the call, or while it kept the reply channel in its state.
+  Compiled and interpreted. A reply channel kept with `actor_reply_retain` may have been
+  handed to another actor, so a call kept that way still times out.
 
 ## [0.10.0] - 2026-12-17
 

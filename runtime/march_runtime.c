@@ -616,9 +616,13 @@ void march_decrc(void *p);
  * tuple, record and non-HCR closure cells have a tag >= 0.  The tag test is therefore inlined into the free paths
  * and the rest kept out of line, so a constructor cell's free carries no call
  * frame for a destructor it never runs. */
+static void reply_ref_freed(void *ref);   /* "Open calls", below */
+
 __attribute__((noinline, cold))
 static void march_run_resource_dtor_slow(void *p, int32_t tag) {
-    if (tag == MARCH_CLOSURE_TAG) {
+    if (tag == MARCH_REPLY_REF_TAG) {
+        reply_ref_freed(p);
+    } else if (tag == MARCH_CLOSURE_TAG) {
         march_epoch_unpin((uint32_t)((march_hdr *)p)->pad);
     } else if (tag == MARCH_RESOURCE_TAG) {
         void (*dtor)(void *) = *(void (**)(void *))((char *)p + 24);
@@ -820,6 +824,7 @@ static int rc_mark(void *p) {
     switch (((march_hdr *)p)->tag) {
     case MARCH_RESOURCE_TAG: case MARCH_HANDLE_TAG: case MARCH_TASK_TAG:
     case MARCH_TIMER_TOKEN_TAG: case MARCH_CANCEL_TOKEN_TAG:
+    case MARCH_REPLY_REF_TAG:
         return 0;   /* something must still happen at its last release */
     default: break;
     }
@@ -6765,6 +6770,16 @@ static void stash_child_for_restart(march_actor_meta *m,
  *   - otherwise dispatch at the actor's own epoch. */
 
 static void march_actor_msg_dispose(void *msg);
+/* "Open calls", near march_actor_call: a queued call message is dropped
+ * unread (fails its call), or reaches a handler (its reply-ref now answers
+ * for it). */
+static void call_msg_lost(void *msg, const char *reason);
+static void call_msg_received(void *msg);
+/* The proc pid of the actor whose state is being released (its loop's
+ * `stopped:` teardown) on this thread, else -1.  A reply-ref that actor
+ * held, freed now, is freed because the actor died: "actor died", not
+ * "abandoned". */
+static _Thread_local int64_t tl_dying_actor_pid = -1;
 
 typedef struct hcr_deferred {
     void                *msg;
@@ -7719,6 +7734,10 @@ static void actor_green_thread(void *arg) {
          * crash-notify parity with the interpreter's kill = crash_actor. */
         self->crash_jmp = saved_jmp;
         self->stop_jmp = saved_stop;
+        /* A reply channel this actor held, released by the unwind, its death
+         * or the restart it triggers, reports "actor died" (Open calls). */
+        int64_t saved_dying = tl_dying_actor_pid;
+        tl_dying_actor_pid = self->pid;
 
         /* Release the code-version pin the longjmp jumped over, BEFORE
          * do_actor_death and the restart it triggers run.  A hot-reload
@@ -7763,6 +7782,7 @@ static void actor_green_thread(void *arg) {
         do_actor_death(actor, MARCH_DEATH_CRASH,
                        crash_message ? crash_message : "panic",
                        crash_message ? crash_message_len : sizeof("panic") - 1);
+        tl_dying_actor_pid = saved_dying;
         free(crash_message);
         /* Unpublish this proc (release, paired with the acquire loads in
          * march_send / march_actor_call / do_actor_death / mailbox_size /
@@ -7874,6 +7894,7 @@ static void actor_green_thread(void *arg) {
         }
 
         if (!actor_alive_load(actor)) {
+            call_msg_lost(msg, "actor died");
             march_decrc(msg);
             break;
         }
@@ -7900,6 +7921,10 @@ static void actor_green_thread(void *arg) {
         if (__builtin_expect(self && atomic_load_explicit(&self->trace_mask,
                                                           memory_order_relaxed) != 0, 0))
             march_trace_ev_received(self, msg);
+
+        /* A call message reaches its handler: from here the reply-ref it
+         * carries answers for the call (reply, abandon, or its free). */
+        call_msg_received(msg);
 
         uint32_t tbl_version = 0;
 
@@ -8082,7 +8107,14 @@ stopped:
         void *dispatch = (void *)(uintptr_t)a[2];
         march_clo_drop_fn drop = IS_HEAP_PTR(dispatch)
             ? clo_drop_lookup(*(void **)((char *)dispatch + 16)) : NULL;
-        if (drop) drop(actor);
+        if (drop) {
+            /* A reply channel kept in the state is released here because
+             * the actor died (Open calls, reply_ref_freed). */
+            int64_t saved_dying = tl_dying_actor_pid;
+            tl_dying_actor_pid = self ? self->pid : -1;
+            drop(actor);
+            tl_dying_actor_pid = saved_dying;
+        }
     }
     /* The live actor's own reference (taken in march_spawn_common). */
     march_decrc(actor);
@@ -8118,7 +8150,10 @@ void *march_actor_recv(void) {
         migrate_msg_free(msg);
         msg = march_sched_recv();
     }
-    if (msg != MARCH_RECV_NO_MSG) return msg;
+    if (msg != MARCH_RECV_NO_MSG) {
+        call_msg_received(msg);   /* user code holds the call message now */
+        return msg;
+    }
     march_proc *p = march_sched_current();
     if (p && p->stop_jmp) _longjmp(*p->stop_jmp, 1);
     /* A task stopped by a hard drain deadline completes its Task handle as
@@ -9552,6 +9587,11 @@ static void march_actor_msg_dispose(void *msg) {
         dispose_monitor_down(msg);
         return;
     }
+    /* A call message dropped unread (a full DROP_NEW mailbox, a DROP_OLD
+     * eviction, a dead actor's drain): its caller learns now.  The message
+     * itself is freed shallowly below, so its reply-ref is never released
+     * and the free hook would never see it. */
+    call_msg_lost(msg, "abandoned");
     march_decrc(msg);
 }
 
@@ -10181,6 +10221,7 @@ void *march_test_actor_addr_of_pid(int64_t n) {
 
 /* Forward declarations for Result helpers defined later in this file. */
 static void *mk_ok(void *value);
+static void *mk_err(void *msg_str);
 static void *mk_err_cstr(const char *msg);
 
 /* Wrapper struct passed to the trampoline so it can access both the closure
@@ -11013,7 +11054,282 @@ void march_timer_cancel(void *tok) {
  * or MARCH_MIGRATE_TAG (0x4D494752, a different int64-typed protocol tag on
  * migration messages, not on this struct's int32 header tag field). */
 #define MARCH_CALL_REPLY_TAG 0x00CA11ED
+/* The error envelope: field 0 = corr, field 1 = a March String the caller's
+ * Actor.call returns as Err(...).  Sent by open_call_fail. */
+#define MARCH_CALL_ERR_TAG 0x00CA11EE
 static _Atomic int64_t g_next_call_corr = 1;
+
+/* ── Open calls ──────────────────────────────────────────────────────────
+ *
+ * A caller blocked in Actor.call waits for an envelope that only its reply
+ * channel (the reply-ref, MARCH_REPLY_REF_TAG) can produce.  When the channel
+ * is lost, nothing used to tell the caller, which waited out its whole
+ * timeout.  Three ways to lose one, and why a free hook alone does not see
+ * them all:
+ *
+ *   - the handler returns without replying: the ref's last release reaches
+ *     march_run_resource_dtor_slow (reply_ref_freed below);
+ *   - the call message is dropped unread (a full DROP_NEW mailbox, a DROP_OLD
+ *     eviction, a dead actor's drain): march_actor_msg_dispose frees the
+ *     message shallowly, so its ref is never released.  Each call message is
+ *     recorded by address while it is queued (call_msgs) so the dispose path
+ *     can find it (call_msg_lost);
+ *   - the actor holding the channel dies with it in its state or mid-handler
+ *     (a supervised panic releases neither): the scheduler fails every call a
+ *     dead actor held when it reaps its proc (march_open_calls_actor_died).
+ *
+ * So the runtime keeps corr -> (caller pid, holder pid, tracked) for every
+ * call in flight.  A reply, an abandon, or the caller's timeout closes the
+ * entry; any of the losses above fails it, which closes it and sends the
+ * caller a MARCH_CALL_ERR_TAG envelope.  Whoever closes the entry first wins:
+ * a late reply after a timeout, or a free after a reply, finds it gone.  A ref
+ * kept with march_actor_reply_retain is untracked: it may be anywhere now, so
+ * the death sweep leaves it alone (its free still fails it).
+ *
+ * Both tables are open-addressed hashes under one mutex, never held across a
+ * send, a free or a switch.  The counts are read unlocked so the common case
+ * (no call in flight) costs one load on each path above. */
+typedef struct {
+    int64_t key;      /* corr, or a call message's address */
+    int64_t caller;   /* calls: caller pid.  call_msgs: the corr */
+    int64_t holder;   /* calls: proc pid of the actor holding the channel */
+    int32_t tracked;  /* calls: 0 once retained (the death sweep skips it) */
+    int32_t state;    /* 0 empty, 1 full, 2 deleted */
+} oc_slot;
+
+typedef struct {
+    oc_slot *s;
+    int64_t cap, n, used;   /* used = full + deleted */
+} oc_table;
+
+static pthread_mutex_t g_oc_mu = PTHREAD_MUTEX_INITIALIZER;
+static oc_table g_calls, g_call_msgs;
+static _Atomic int64_t g_calls_n, g_call_msgs_n;
+
+static uint64_t oc_hash(int64_t k) {
+    uint64_t x = (uint64_t)k;
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ULL;
+    return x ^ (x >> 33);
+}
+
+static oc_slot *oc_find(oc_table *t, int64_t key) {
+    if (!t->cap) return NULL;
+    uint64_t m = (uint64_t)t->cap - 1;
+    for (uint64_t i = oc_hash(key) & m;; i = (i + 1) & m) {
+        oc_slot *s = &t->s[i];
+        if (s->state == 0) return NULL;
+        if (s->state == 1 && s->key == key) return s;
+    }
+}
+
+/* Rehash into a table twice the size, or the same size when it is mostly
+ * deleted slots. */
+static void oc_rehash(oc_table *t) {
+    int64_t cap = !t->cap ? 64 : (t->n * 4 < t->cap ? t->cap : t->cap * 2);
+    oc_slot *ns = calloc((size_t)cap, sizeof *ns);
+    if (!ns) { fputs("march: OOM (open-call table)\n", stderr); march_abort(__func__); }
+    uint64_t m = (uint64_t)cap - 1;
+    for (int64_t i = 0; i < t->cap; i++) {
+        if (t->s[i].state != 1) continue;
+        uint64_t j = oc_hash(t->s[i].key) & m;
+        while (ns[j].state) j = (j + 1) & m;
+        ns[j] = t->s[i];
+    }
+    free(t->s);
+    t->s = ns;
+    t->cap = cap;
+    t->used = t->n;
+}
+
+/* The slot for [key], created empty if absent. */
+static oc_slot *oc_insert(oc_table *t, int64_t key) {
+    oc_slot *s = oc_find(t, key);
+    if (s) return s;
+    if ((t->used + 1) * 2 > t->cap) oc_rehash(t);
+    uint64_t m = (uint64_t)t->cap - 1;
+    uint64_t i = oc_hash(key) & m;
+    while (t->s[i].state == 1) i = (i + 1) & m;
+    if (t->s[i].state == 0) t->used++;
+    s = &t->s[i];
+    memset(s, 0, sizeof *s);
+    s->state = 1;
+    s->key = key;
+    t->n++;
+    return s;
+}
+
+static void oc_remove(oc_table *t, oc_slot *s) {
+    s->state = 2;
+    t->n--;
+}
+
+static void oc_publish_counts(void) {
+    atomic_store_explicit(&g_calls_n, g_calls.n, memory_order_release);
+    atomic_store_explicit(&g_call_msgs_n, g_call_msgs.n, memory_order_release);
+}
+
+static void open_call_add(int64_t corr, int64_t caller_pid, int64_t holder_pid) {
+    pthread_mutex_lock(&g_oc_mu);
+    oc_slot *s = oc_insert(&g_calls, corr);
+    s->caller = caller_pid;
+    s->holder = holder_pid;
+    s->tracked = 1;
+    oc_publish_counts();
+    pthread_mutex_unlock(&g_oc_mu);
+}
+
+/* Close [corr]'s entry: 1 (and the caller's pid) if it was open, else 0. */
+static int open_call_close(int64_t corr, int64_t *caller_pid_out) {
+    if (atomic_load_explicit(&g_calls_n, memory_order_acquire) == 0) return 0;
+    pthread_mutex_lock(&g_oc_mu);
+    oc_slot *s = oc_find(&g_calls, corr);
+    if (s) {
+        if (caller_pid_out) *caller_pid_out = s->caller;
+        oc_remove(&g_calls, s);
+        oc_publish_counts();
+    }
+    pthread_mutex_unlock(&g_oc_mu);
+    return s != NULL;
+}
+
+static void open_call_untrack(int64_t corr) {
+    if (atomic_load_explicit(&g_calls_n, memory_order_acquire) == 0) return;
+    pthread_mutex_lock(&g_oc_mu);
+    oc_slot *s = oc_find(&g_calls, corr);
+    if (s) s->tracked = 0;
+    pthread_mutex_unlock(&g_oc_mu);
+}
+
+/* Send the caller [caller_pid] an error envelope for [corr].  Unlimited: a
+ * full DROP_NEW mailbox must not drop it, and a BLOCK one must not park a
+ * thread that may be inside a free. */
+static void send_call_err(int64_t caller_pid, int64_t corr,
+                          const char *reason, size_t len) {
+    void *str = march_string_lit(reason, (int64_t)len);
+    void *env = march_alloc(16 + 16);
+    MARCH_SET_TAG(env, MARCH_CALL_ERR_TAG);
+    MARCH_FIELD(env, 0) = corr;
+    MARCH_FIELD(env, 1) = (int64_t)(uintptr_t)str;
+    march_reclaim_enter();
+    march_proc *caller = march_sched_find(caller_pid);
+    int rc = caller ? march_sched_send_unlimited(caller, env) : MARCH_SEND_DEAD;
+    march_reclaim_exit();
+    if (rc != MARCH_SEND_OK) {   /* the caller is gone: nobody to tell */
+        march_decrc(str);
+        march_decrc(env);
+    }
+}
+
+/* Fail [corr]'s call with the [len] bytes at [reason], if it is still open. */
+static void open_call_fail_n(int64_t corr, const char *reason, size_t len) {
+    int64_t caller;
+    if (open_call_close(corr, &caller)) send_call_err(caller, corr, reason, len);
+}
+
+static void open_call_fail(int64_t corr, const char *reason) {
+    open_call_fail_n(corr, reason, strlen(reason));
+}
+
+/* The actor [pid] died (or any proc [pid] was reaped): fail every tracked
+ * call it held with "actor died", and close, silently, every call it was
+ * waiting on (nobody is left to answer; the pid is about to be reused). */
+void march_open_calls_actor_died(int64_t pid) {
+    if (atomic_load_explicit(&g_calls_n, memory_order_acquire) == 0) return;
+    int64_t stack_corr[16], stack_caller[16];
+    int64_t *corr = stack_corr, *caller = stack_caller;
+    int64_t n = 0, cap = 16;
+    pthread_mutex_lock(&g_oc_mu);
+    for (int64_t i = 0; i < g_calls.cap; i++) {
+        oc_slot *s = &g_calls.s[i];
+        if (s->state != 1) continue;
+        if (s->caller == pid) {
+            oc_remove(&g_calls, s);
+        } else if (s->holder == pid && s->tracked) {
+            if (n == cap) {
+                int64_t ncap = cap * 2;
+                int64_t *nc = malloc((size_t)ncap * sizeof *nc);
+                int64_t *nk = malloc((size_t)ncap * sizeof *nk);
+                if (!nc || !nk) { fputs("march: OOM (open-call sweep)\n", stderr); march_abort(__func__); }
+                memcpy(nc, corr, (size_t)n * sizeof *nc);
+                memcpy(nk, caller, (size_t)n * sizeof *nk);
+                if (corr != stack_corr) { free(corr); free(caller); }
+                corr = nc; caller = nk; cap = ncap;
+            }
+            corr[n] = s->key;
+            caller[n] = s->caller;
+            n++;
+            oc_remove(&g_calls, s);
+        }
+    }
+    oc_publish_counts();
+    pthread_mutex_unlock(&g_oc_mu);
+    /* Sent outside the lock (send_call_err takes the caller's mailbox lock). */
+    for (int64_t i = 0; i < n; i++)
+        send_call_err(caller[i], corr[i], "actor died", sizeof "actor died" - 1);
+    if (corr != stack_corr) { free(corr); free(caller); }
+}
+
+static int64_t reply_ref_corr(void *ref) { return MARCH_FIELD(ref, 1) >> 1; }
+
+static int is_reply_ref(void *p) {
+    return IS_HEAP_PTR(p) && ((march_hdr *)p)->tag == MARCH_REPLY_REF_TAG;
+}
+
+/* The last release of a reply-ref.  After a reply or an abandon the entry is
+ * already closed and this does nothing; otherwise the channel was dropped
+ * unanswered. */
+static void reply_ref_freed(void *ref) {
+    if (atomic_load_explicit(&g_calls_n, memory_order_acquire) == 0) return;
+    int64_t corr = reply_ref_corr(ref);
+    const char *why = "abandoned";
+    if (tl_dying_actor_pid >= 0) {
+        pthread_mutex_lock(&g_oc_mu);
+        oc_slot *s = oc_find(&g_calls, corr);
+        if (s && s->holder == tl_dying_actor_pid) why = "actor died";
+        pthread_mutex_unlock(&g_oc_mu);
+    }
+    open_call_fail(corr, why);
+}
+
+/* A call message's address while it is queued: what call_msg_lost looks up. */
+static void call_msg_mark(void *msg, int64_t corr) {
+    pthread_mutex_lock(&g_oc_mu);
+    oc_insert(&g_call_msgs, (int64_t)(uintptr_t)msg)->caller = corr;
+    oc_publish_counts();
+    pthread_mutex_unlock(&g_oc_mu);
+}
+
+/* Forget [msg]'s mark; its corr, or 0 if it was not a queued call message. */
+static int64_t call_msg_unmark(void *msg) {
+    if (atomic_load_explicit(&g_call_msgs_n, memory_order_acquire) == 0) return 0;
+    if (!IS_HEAP_PTR(msg)) return 0;
+    int64_t corr = 0;
+    pthread_mutex_lock(&g_oc_mu);
+    oc_slot *s = oc_find(&g_call_msgs, (int64_t)(uintptr_t)msg);
+    if (s) {
+        corr = s->caller;
+        oc_remove(&g_call_msgs, s);
+        oc_publish_counts();
+    }
+    pthread_mutex_unlock(&g_oc_mu);
+    return corr;
+}
+
+static void call_msg_received(void *msg) { (void)call_msg_unmark(msg); }
+
+/* [msg] is about to be freed unread (shallowly).  If it carries a call, fail
+ * the call and release the reply-ref the shallow free would leak. */
+static void call_msg_lost(void *msg, const char *reason) {
+    int64_t corr = call_msg_unmark(msg);
+    if (!corr) return;
+    open_call_fail(corr, reason);
+    void *ref = MARCH_FIELD_PTR(msg, 0);
+    MARCH_FIELD(msg, 0) = 1;   /* a tagged 0: nothing for a later reader */
+    if (is_reply_ref(ref)) march_decrc(ref);
+}
+
+
 
 /* Shared unwrap for march_actor_call's receive loops (both the wait-forever
  * and the deadline-bounded path funnel through here). Returns:
@@ -11021,8 +11337,21 @@ static _Atomic int64_t g_next_call_corr = 1;
  *   0  -> stale/mismatched envelope, already discarded — caller should retry
  *  -1  -> msg is not a reply envelope: an ordinary message to the caller.
  *         It is not this call's answer; the caller keeps it (see
- *         call_held below) and puts it back when the call returns. */
+ *         call_held below) and puts it back when the call returns.
+ *   2  -> matched error envelope (open_call_fail); *out_payload holds the
+ *         String the call returns as Err. */
 static int march_actor_call_unwrap(void *msg, int64_t corr, void **out_payload) {
+    if (IS_HEAP_PTR(msg) && ((march_hdr *)msg)->tag == MARCH_CALL_ERR_TAG) {
+        int64_t got_corr = MARCH_FIELD(msg, 0);
+        void *reason = (void *)(uintptr_t)MARCH_FIELD(msg, 1);
+        march_decrc(msg);
+        if (got_corr != corr) {
+            march_decrc(reason);
+            return 0;
+        }
+        *out_payload = reason;
+        return 2;
+    }
     if (IS_HEAP_PTR(msg) && ((march_hdr *)msg)->tag == MARCH_CALL_REPLY_TAG) {
         int64_t got_corr = MARCH_FIELD(msg, 0);
         void *payload = (void *)(uintptr_t)MARCH_FIELD(msg, 1);
@@ -11094,13 +11423,17 @@ static void *actor_call_wait(int64_t corr, int64_t timeout_ms) {
          * on the same green thread. */
         for (;;) {
             void *result = march_sched_recv_user_seq(&seq);
-            if (result == MARCH_RECV_NO_MSG)
+            if (result == MARCH_RECV_NO_MSG) {
+                open_call_close(corr, NULL);
                 return call_held_restore(&held,
                     mk_err_cstr("no reply (timeout or unhandled Call)"));
+            }
             void *payload;
             int rc = march_actor_call_unwrap(result, corr, &payload);
             if (rc == 1)
                 return call_held_restore(&held, mk_ok(payload));
+            if (rc == 2)
+                return call_held_restore(&held, mk_err(payload));
             if (rc < 0)
                 call_held_push(&held, result, seq);
             /* stale envelope (discarded) or held message: keep waiting */
@@ -11143,21 +11476,27 @@ static void *actor_call_wait(int64_t corr, int64_t timeout_ms) {
             int rc = march_actor_call_unwrap(msg, corr, &payload);
             if (rc == 1)
                 return call_held_restore(&held, mk_ok(payload));
+            if (rc == 2)
+                return call_held_restore(&held, mk_err(payload));
             if (rc < 0)
                 call_held_push(&held, msg, seq);
             /* stale envelope discarded or message held; the deadline may
              * have passed while we were draining, so re-check before looping. */
             if (march_now_ms() >= deadline_ms)
-                return call_held_restore(&held,
-                    mk_err_cstr("no reply (timeout or unhandled Call)"));
+                break;
             continue;
         }
         if (march_now_ms() >= deadline_ms)
-            return call_held_restore(&held,
-                mk_err_cstr("no reply (timeout or unhandled Call)"));
+            break;
         /* Woken with an empty mailbox but time remains (spurious, or the
          * no-preempt-daemon degrade-to-yield path) — loop and try again. */
     }
+    /* Timed out: close the call, so a reply that arrives now is dropped by
+     * the replier instead of travelling here to be discarded, and the death
+     * sweep and free hook have nothing to fail. */
+    open_call_close(corr, NULL);
+    return call_held_restore(&held,
+        mk_err_cstr("no reply (timeout or unhandled Call)"));
 }
 
 /*
@@ -11187,8 +11526,9 @@ static void *actor_call_wait(int64_t corr, int64_t timeout_ms) {
  * reading the tag) and transfer ownership of the new call_msg (and the
  * reply-ref it carries) to the actor. The reply-ref is march-heap-allocated
  * with rc=1; march_actor_reply reads it and march_decrc's it (on the
- * envelope path). If the handler never calls Actor.reply, the reply-ref
- * leaks with the message — same as today's leaked raw result, no new hazard.
+ * envelope path). If the handler never calls Actor.reply, the ref's last
+ * release fails the call (Open calls, above), and the caller gets
+ * Err("abandoned") at once instead of its timeout.
  */
 void *march_actor_call(void *actor, void *inner_msg, int64_t timeout_ms) {
     if (!actor_alive_load(actor)) {
@@ -11225,9 +11565,9 @@ void *march_actor_call(void *actor, void *inner_msg, int64_t timeout_ms) {
     void *reply_ref = NULL, *call_msg = NULL;
     if (caller) {
         reply_ref = march_alloc(16 + 16);
-        MARCH_SET_TAG(reply_ref, MARCH_CALL_REPLY_TAG);
+        MARCH_SET_TAG(reply_ref, MARCH_REPLY_REF_TAG);
         MARCH_FIELD(reply_ref, 0) = (caller->pid << 1) | 1;
-        MARCH_FIELD(reply_ref, 1) = corr;
+        MARCH_FIELD(reply_ref, 1) = (corr << 1) | 1;
         /* The augmented call message: field 0 = reply-ref (16-byte header +
          * one 8-byte field).  Its tag is set once the target's call base is
          * known, below. */
@@ -11261,7 +11601,21 @@ void *march_actor_call(void *actor, void *inner_msg, int64_t timeout_ms) {
         if (ct && msg_tag >= 0 && (int64_t)msg_tag < ct->n)
             msg_tag = ct->tags[msg_tag];
         MARCH_SET_TAG(call_msg, msg_tag);
-        march_sched_send(gt, call_msg);
+        /* Open the call and mark the message before the send: a full
+         * DROP_NEW mailbox disposes it inside march_sched_send. */
+        open_call_add(corr, caller->pid, gt->pid);
+        call_msg_mark(call_msg, corr);
+        if (march_sched_send(gt, call_msg) == MARCH_SEND_DEAD) {
+            /* Not enqueued, and still ours: the target died after the
+             * liveness test above. */
+            call_msg_unmark(call_msg);
+            open_call_close(corr, NULL);
+            gt = NULL;
+            march_reclaim_exit();
+            march_decrc(call_msg);
+            march_decrc(reply_ref);
+            return mk_err_cstr("actor not alive");
+        }
     }
     march_reclaim_exit();
     if (!gt || !caller) {
@@ -11279,7 +11633,10 @@ void *march_actor_call(void *actor, void *inner_msg, int64_t timeout_ms) {
  * march_actor_reply: send a reply back to the caller blocked in actor_call.
  *
  * ref_ptr is the reply-ref built by march_actor_call: a heap struct with
- * field0 = caller proc, field1 = correlation id (tag MARCH_CALL_REPLY_TAG).
+ * field0 = caller pid, field1 = correlation id, both tagged (tag
+ * MARCH_REPLY_REF_TAG).  The reply is sent only if the call is still open
+ * (Open calls): a second reply, or one after the caller timed out, is dropped
+ * here.
  * We wrap result in an envelope carrying that corr and send it to the
  * caller's mailbox, waking it from march_sched_recv_user() /
  * march_sched_recv_user_until().
@@ -11296,9 +11653,7 @@ void *march_actor_call(void *actor, void *inner_msg, int64_t timeout_ms) {
  * caller's reference (the handler's Perceus instrumentation already owns
  * it) into the envelope's field 1. On the envelope path we also consume the
  * reply-ref's own reference via march_decrc(ref_ptr) — march_actor_call
- * handed it off to the actor with rc=1 and this is the only place that
- * reference is ever retired; a handler that never replies simply leaks it
- * along with the unhandled message, same as an unreplied raw result today.
+ * handed it off to the actor with rc=1.
  */
 /* march_actor_reply_retain: take a SECOND reference to a reply-ref so a
  * handler may hold it in its state and answer on a LATER turn.  Without
@@ -11310,15 +11665,17 @@ void *march_actor_call(void *actor, void *inner_msg, int64_t timeout_ms) {
  * its caller timed out (the mismatched-correlation reply is discarded).
  * A non-ref value (the interpreter-parity raw proc path) is returned as is. */
 void *march_actor_reply_retain(void *ref_ptr) {
-    if (IS_HEAP_PTR(ref_ptr)
-            && ((march_hdr *)ref_ptr)->tag == MARCH_CALL_REPLY_TAG)
+    if (is_reply_ref(ref_ptr)) {
         march_incrc(ref_ptr);
+        /* The ref may now be kept anywhere: the death sweep cannot know
+         * who holds it, so it leaves this call alone (Open calls). */
+        open_call_untrack(reply_ref_corr(ref_ptr));
+    }
     return ref_ptr;
 }
 
 void march_actor_reply(void *ref_ptr, void *result) {
-    if (!IS_HEAP_PTR(ref_ptr)
-            || ((march_hdr *)ref_ptr)->tag != MARCH_CALL_REPLY_TAG) {
+    if (!is_reply_ref(ref_ptr)) {
         /* Not a reply-ref.  This used to be a "legacy path" that treated the
          * value as a raw march_proc * and sent to it; nothing produces one
          * (march_actor_call builds every reply-ref, and `self` returns the
@@ -11327,8 +11684,15 @@ void march_actor_reply(void *ref_ptr, void *result) {
         march_decrc(result);
         return;
     }
-    int64_t caller_pid = MARCH_FIELD(ref_ptr, 0) >> 1;
-    int64_t corr = MARCH_FIELD(ref_ptr, 1);
+    int64_t corr = reply_ref_corr(ref_ptr);
+    int64_t caller_pid;
+    /* Closed already (a second reply, a reply after the caller timed out,
+     * or after the call was failed): nobody is waiting for this one. */
+    if (!open_call_close(corr, &caller_pid)) {
+        march_decrc(result);
+        march_decrc(ref_ptr);
+        return;
+    }
     void *env = march_alloc(16 + 16);
     MARCH_SET_TAG(env, MARCH_CALL_REPLY_TAG);
     MARCH_FIELD(env, 0) = corr;
@@ -11340,6 +11704,27 @@ void march_actor_reply(void *ref_ptr, void *result) {
     march_proc *caller = march_sched_find(caller_pid);
     if (caller) march_sched_send(caller, env);
     march_reclaim_exit();
+}
+
+/* march_actor_abandon(ref, reason): Actor.abandon.  The handler declines the
+ * call on purpose; its caller's Actor.call returns Err("abandoned: <reason>")
+ * at once.  Consumes both arguments.  A ref whose call is already closed (a
+ * reply, a timeout, a second abandon) does nothing but release them. */
+void march_actor_abandon(void *ref_ptr, void *reason) {
+    if (is_reply_ref(ref_ptr)) {
+        march_string *r = (march_string *)reason;
+        static const char prefix[] = "abandoned: ";
+        size_t plen = sizeof prefix - 1;
+        size_t rlen = IS_HEAP_PTR(reason) ? (size_t)r->len : 0;
+        char *buf = malloc(plen + rlen + 1);
+        if (!buf) { fputs("march: OOM (actor_abandon)\n", stderr); march_abort(__func__); }
+        memcpy(buf, prefix, plen);
+        if (rlen) memcpy(buf + plen, r->data, rlen);
+        open_call_fail_n(reply_ref_corr(ref_ptr), buf, plen + rlen);
+        free(buf);
+    }
+    march_decrc(reason);
+    march_decrc(ref_ptr);
 }
 
 /* ── Actor.inspect_state (R4 of the observe plan; stage B1 of
@@ -11560,9 +11945,9 @@ void *march_actor_inspect(void *actor, int64_t timeout_ms) {
     if (!actor_alive_load(actor)) return mk_err_cstr("dead");
     int64_t corr = atomic_fetch_add_explicit(&g_next_call_corr, 1, memory_order_relaxed);
     void *reply_ref = march_alloc(16 + 16);
-    MARCH_SET_TAG(reply_ref, MARCH_CALL_REPLY_TAG);
+    MARCH_SET_TAG(reply_ref, MARCH_REPLY_REF_TAG);
     MARCH_FIELD(reply_ref, 0) = (caller->pid << 1) | 1;
-    MARCH_FIELD(reply_ref, 1) = corr;
+    MARCH_FIELD(reply_ref, 1) = (corr << 1) | 1;
     void *request = march_alloc(40);
     MARCH_SET_TAG(request, MARCH_SYS_INSPECT_TAG);
     MARCH_FIELD(request, 0) = (int64_t)(uintptr_t)reply_ref;
@@ -11571,9 +11956,13 @@ void *march_actor_inspect(void *actor, int64_t timeout_ms) {
     march_reclaim_enter();
     march_actor_meta *meta = find_meta(actor);
     march_proc *gt = meta ? meta_gt(meta) : NULL;
+    /* Registered like a call, so march_actor_reply (which answers it through
+     * inspect_reply) finds it open. */
+    if (gt) open_call_add(corr, caller->pid, gt->pid);
     int rc = gt ? march_sched_send_unlimited(gt, request) : MARCH_SEND_DEAD;
     march_reclaim_exit();
     if (rc == MARCH_SEND_DEAD) {
+        open_call_close(corr, NULL);
         march_decrc(request);          /* not enqueued: ours (a shallow free) */
         march_decrc(reply_ref);
         return mk_err_cstr("dead");

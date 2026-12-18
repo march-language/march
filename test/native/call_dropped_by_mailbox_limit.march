@@ -1,0 +1,43 @@
+-- A call whose request is dropped at enqueue by a full DROP_NEW mailbox: the
+-- dispose path finds the call the message carries in the open-call table and
+-- answers the caller at once with Err("abandoned"), instead of letting it wait
+-- out its 5 s timeout. Compiled only (the interpreter has no mailbox limits
+-- that drop; specs/plans/2026-12-17-typed-actor-call-plan.md, Deviation 5).
+mod Main do
+  needs IO.Console
+  needs IO.Clock
+
+  type GetReq = GetReq
+
+  actor Busy do
+    state { n : Int }
+    init  { n: 0 }
+    mailbox 1 drop_new
+
+    on Get(reply_to) do
+      Actor.reply(reply_to, state.n)
+      state
+    end
+    on Stall() do
+      sleep_ms(300)
+      state
+    end
+    on Tick() do
+      { n: state.n + 1 }
+    end
+  end
+
+  fn main() needs IO.Console, IO.Clock do
+    let pid = spawn(Busy)
+    let _ = send(pid, Stall())
+    sleep_ms(50)
+    let _ = send(pid, Tick())        -- fills the one-message mailbox
+    let t0 = Authority.must(System.now_ms())
+    match Actor.call(pid, GetReq, 5000) do
+      Ok(_)  -> println("unexpected ok")
+      Err(e) -> println(e)
+    end
+    let took = Authority.must(System.now_ms()) - t0
+    println(if took < 1000 do "fast" else "slow" end)
+  end
+end

@@ -446,6 +446,18 @@ void march_clo_frame_enter(void *clo);
  * after a close, or the destructor finds it closed (or dying) with nothing in
  * flight.  A message copy shares the box (rc+1), never byte-copies it. */
 #define MARCH_HANDLE_TAG ((int32_t)-10)
+
+/* An Actor.call reply-ref (march_actor_call, march_actor_inspect): field 0 the
+ * caller's pid, tagged (pid << 1 | 1); field 1 the call's correlation id,
+ * tagged the same way.  Negative so its last release reaches
+ * march_run_resource_dtor_slow, which tells the open-call table that the
+ * channel was dropped unanswered (see "Open calls" in march_runtime.c). */
+#define MARCH_REPLY_REF_TAG ((int32_t)-13)
+
+/* The open-call table (march_runtime.c, "Open calls").  The scheduler calls
+ * this when it reaps a proc, before its pid can be reused: every call the
+ * proc held fails with "actor died", every call it waited on is closed. */
+void march_open_calls_actor_died(int64_t pid);
 #define MARCH_HANDLE_SIZE 48
 #define MARCH_HANDLE_SPARE_OFFSET 40
 #define MARCH_HANDLE_SPARE(h) (*(void **)((char *)(h) + MARCH_HANDLE_SPARE_OFFSET))
