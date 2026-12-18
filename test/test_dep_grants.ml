@@ -895,6 +895,40 @@ let test_check_subcommand_reports_conflict () =
                            |> List.filter (fun l -> has_sub l "Module `Rb` is defined twice")) in
       Alcotest.(check int) "reported once" 1 n)
 
+(* `march check APP LIB` where APP imports a module LIB declares (2026-12-17):
+   APP's own resolver walk cannot find the module on the search path, but it
+   is in the check, so that is no unresolved import. Since 1d33ddf1 reported
+   resolver errors, bastion's CI check of an app beside its logger failed
+   with "Module `Bastion.Logger` not found". Checked alone, APP still fails. *)
+let test_check_subcommand_listed_file_module () =
+  (* The library file lives outside the app's directory: the resolver scans
+     the source directory for a file declaring the module, so beside the app
+     it would be found without being listed. *)
+  let d = tmpdir () in
+  let app = Filename.concat d "app.march" in
+  let util = Filename.concat (tmpdir ()) "util.march" in
+  write app
+    "mod App do\n  import Shared.Util\n\n  fn run() do\n    Shared.Util.twice(2)\n  end\nend\n";
+  write util "mod Shared.Util do\n  fn twice(x : Int) : Int do\n    x * 2\n  end\nend\n";
+  let run files =
+    let out = Filename.concat d "check.out" in
+    let cmd =
+      Printf.sprintf "cd %s && env -u MARCH_LIB_PATH HOME=%s %s check %s > %s 2>&1"
+        (Filename.quote d) (Filename.quote (Lazy.force private_home))
+        (Filename.quote (main_exe ()))
+        (String.concat " " (List.map Filename.quote files)) (Filename.quote out) in
+    let code = Sys.command cmd in
+    let ic = open_in_bin out in
+    let text = really_input_string ic (in_channel_length ic) in
+    close_in ic;
+    (code, text) in
+  let (code, out) = run [ app; util ] in
+  Alcotest.(check int) ("app + the file declaring its import passes:\n" ^ out) 0 code;
+  let (code, out) = run [ app ] in
+  Alcotest.(check bool) "app alone fails" true (code <> 0);
+  Alcotest.(check bool) ("app alone reports the import:\n" ^ out) true
+    (has_sub out "Module `Shared.Util` not found")
+
 (* A scoped nested grant cannot be held on B code A reaches only by interface
    dispatch (no edge wrapper there at run time): a build error, though the
    kind fits. *)
@@ -1916,6 +1950,8 @@ let tests =
           test_edge_second_install_conflicts;
         Alcotest.test_case "march check reports dep_module_conflict" `Quick
           test_check_subcommand_reports_conflict;
+        Alcotest.test_case "march check: a module from another listed file" `Quick
+          test_check_subcommand_listed_file_module;
         Alcotest.test_case "nested: dispatch under a scoped grant" `Quick
           test_edge_dispatch_scoped;
         Alcotest.test_case "nested: a module-level let in A" `Quick test_edge_module_let;

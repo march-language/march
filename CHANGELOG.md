@@ -31,6 +31,12 @@ git log is authoritative for exact commits.
   past about 4x, for frames that do not record their size (what streaming encoders write).
   Output over the 256 MB cap is now `InsufficientOutput` in both cases, as documented.
   Compiled and interpreted programs were both affected.
+- **`march check APP LIB` accepts an import of a module that another listed file declares.**
+  Since 0.10.0 `march check` reports unresolved imports, and it reported one when `APP`
+  imported a module from `LIB` that `APP`'s own search path could not find, though `LIB` was
+  in the same check (`Module `X` not found`). A module declared by any listed file now
+  counts as found; an import of a module that no listed file and no search-path file
+  declares is still an error.
 
 ## [0.10.0] - 2026-12-17
 
