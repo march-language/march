@@ -154,12 +154,17 @@ Non-vacuity, by file-copy swap of the five changed sources back to
 Same verdict against pre-#315 (`c2f747f7`). With the fix restored: exit 0, zero
 diff.
 
-### Not fixed, and inherent
+### Not fixed here (but fixable)
 
 Storing a `None` INTO a `Vault(Option(_))` still writes a raw null, which
-`Vault.get` cannot tell from an absent key. That is the niche encoding's own
-ambiguity at the vault boundary, not this bug; a uniform Option encoding
-remains the only complete answer, as the mechanism section says.
+`Vault.get` cannot tell from an absent key, so compiled `Vault.get` answers
+`None` where the interpreter answers `Some(None)`. This was first written up as
+"inherent" to the niche encoding; it is not. RingBuf had the same ambiguity (a
+stored `None` vs an empty buffer) and the 2026-12-17 fix resolved it by asking
+the runtime for presence first (`ring_buf_has`) and boxing the answer from that
+(`emit_boxed_option`, `lib/tir/llvm_emit.ml`). The same works for Vault with a
+key-presence query at the boxed call sites. Open as
+`specs/todos/2026-12-18-vault-stored-none-reads-back-none-compiled.md`.
 
 ### Same family
 

@@ -452,7 +452,12 @@ let rec niche_payload_ok (t : table) (ty : Tir.ty) : bool =
      niche-safe payload built `Some(None)` as raw 0 too, while a callee typed
      Option(Option(String)) matched it as a boxed cell and loaded its tag from
      address 8.  Answering false boxes the outer Option, as every encode and
-     decode site of Option(Option(_)) already agrees. *)
+     decode site of Option(Option(_)) already agrees.  This relies on mono
+     defaulting a residual TVar to String ([Mono.default_residual_tvars],
+     lib/tir/mono.ml), so the callee sees Option(String), a niche, and also
+     answers false here; if that default changed to a niche-UNSAFE type
+     (Unit, Float) the callee would answer true and the caller and callee
+     would disagree on the outer Option's encoding again. *)
   | Tir.TCon (name, args)
     when List.exists (function Tir.TVar _ -> true | _ -> false) args
          && is_niche_shaped t name -> false

@@ -9,8 +9,9 @@ Enum.fold([1, 2, 3], 0.5, fn acc -> fn x -> acc *. 2.0)        -- 4.     compile
 ```
 
 `Hamt.fold` with a Float accumulator is wrong too. A user function of the same shape
-(`f : b -> a -> b`, called as `let g = f(acc)` then `g(x)`) also fails, so this is not limited to
-the stdlib. Int accumulators are fine.
+(`f : b -> a -> b`, called as `let g = f(acc)` then `g(x)`) also fails when the callback is called
+from a local fn inside it (as `Enum.fold`'s `go` does), so this is not limited to the stdlib; the
+same calls made directly in a top-level fn are right (see Fixed below). Int accumulators in an Int-returning fold are fine.
 
 Cause: `convert_ty` (`lib/tir/lower_types.ml`) flattens `b -> a -> b` to a two-argument `TFn`.
 `emit_callptr_closure` (`lib/tir/llvm_emit_call.ml`) has no case for FEWER arguments than

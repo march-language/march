@@ -8,10 +8,16 @@
 -- reads both ends, gets an index in and out of range, and pops three times.
 -- Run compiled and interpreted against ONE .expected (RingBuf has no
 -- --target js implementation).
+-- 2026-12-18 (review follow-up): also get(-1), Bool (false), an all-nullary
+-- enum, a None / Some(None) whose inner type is never pinned down (through
+-- `exercise` and pushed and popped directly), and an Option(Option(Int))
+-- element read by a reader called directly, outside the generic `exercise`.
 mod Main do
   needs IO.Console
 
   type Shape = Dot | Circle(Int)
+
+  type Color = Red | Green | Blue
 
   fn show_opt(label : String, o : Option(a), show : a -> String) do
     match o do
@@ -35,19 +41,23 @@ mod Main do
                 match RingBuf.get(rb, 9) do
                   (g9, rb) ->
                     show_opt("get(9)", g9, show)
-                    match RingBuf.pop(rb) do
-                      (p1, rb) ->
-                        show_opt("pop 1", p1, show)
+                    match RingBuf.get(rb, -1) do
+                      (gm, rb) ->
+                        show_opt("get(-1)", gm, show)
                         match RingBuf.pop(rb) do
-                          (p2, rb) ->
-                            show_opt("pop 2", p2, show)
+                          (p1, rb) ->
+                            show_opt("pop 1", p1, show)
                             match RingBuf.pop(rb) do
-                              (p3, rb) ->
-                                show_opt("pop 3", p3, show)
-                                match RingBuf.peek_newest(rb) do
-                                  (e, rb) ->
-                                    show_opt("peek_newest (empty)", e, show)
-                                    RingBuf.drop(rb)
+                              (p2, rb) ->
+                                show_opt("pop 2", p2, show)
+                                match RingBuf.pop(rb) do
+                                  (p3, rb) ->
+                                    show_opt("pop 3", p3, show)
+                                    match RingBuf.peek_newest(rb) do
+                                      (e, rb) ->
+                                        show_opt("peek_newest (empty)", e, show)
+                                        RingBuf.drop(rb)
+                                    end
                                 end
                             end
                         end
@@ -79,6 +89,102 @@ mod Main do
     end
   end
 
+  fn show_color(c : Color) : String do
+    match c do
+      Red -> "Red"
+      Green -> "Green"
+      Blue -> "Blue"
+    end
+  end
+
+  fn show_oo(o : Option(Option(Int))) : String do
+    match o do
+      Some(Some(n)) -> "Some(Some(" ++ int_to_string(n) ++ "))"
+      Some(None) -> "Some(None)"
+      None -> "None"
+    end
+  end
+
+  fn show_ooo(o : Option(Option(Option(Int)))) : String do
+    match o do
+      Some(Some(Some(n))) -> "Some(Some(Some(" ++ int_to_string(n) ++ ")))"
+      Some(Some(None)) -> "Some(Some(None))"
+      Some(None) -> "Some(None)"
+      None -> "None"
+    end
+  end
+
+  -- An Option whose payload type is never pinned down: only its shape.
+  fn shape_of(o : Option(a)) : String do
+    match o do
+      Some(_) -> "Some(_)"
+      None -> "None"
+    end
+  end
+
+  -- Direct pushes and pops, no generic helper: the element types are
+  -- decided right here at each RingBuf call.
+  fn direct() do
+    println("-- unpinned None, direct")
+    let rb = RingBuf.push(RingBuf.make(3), None)
+    match RingBuf.pop(rb) do
+      (Some(o), rb) ->
+        println("  pop 1 = Some(" ++ shape_of(o) ++ ")")
+        match RingBuf.pop(rb) do
+          (Some(_), rb) ->
+            println("  pop 2 = Some(_)")
+            RingBuf.drop(rb)
+          (None, rb) ->
+            println("  pop 2 = None")
+            RingBuf.drop(rb)
+        end
+      (None, rb) ->
+        println("  pop 1 = None")
+        RingBuf.drop(rb)
+    end
+    println("-- unpinned Some(None), direct")
+    let rb = RingBuf.push(RingBuf.make(3), Some(None))
+    match RingBuf.pop(rb) do
+      (Some(o), rb) ->
+        println("  pop 1 = Some(" ++ shape_of(o) ++ ")")
+        RingBuf.drop(rb)
+      (None, rb) ->
+        println("  pop 1 = None")
+        RingBuf.drop(rb)
+    end
+    println("-- Option(Option(Int)), direct")
+    let rb = RingBuf.push(RingBuf.push(RingBuf.push(RingBuf.make(4), Some(None)), None), Some(Some(3)))
+    match RingBuf.get(rb, 1) do
+      (g1, rb) ->
+        println("  get(1) = " ++ show_ooo(g1))
+        match RingBuf.get(rb, -1) do
+          (gm, rb) ->
+            println("  get(-1) = " ++ show_ooo(gm))
+            match RingBuf.peek_newest(rb) do
+              (n, rb) ->
+                println("  peek_newest = " ++ show_ooo(n))
+                match RingBuf.pop(rb) do
+                  (p1, rb) ->
+                    println("  pop 1 = " ++ show_ooo(p1))
+                    match RingBuf.pop(rb) do
+                      (p2, rb) ->
+                        println("  pop 2 = " ++ show_ooo(p2))
+                        match RingBuf.pop(rb) do
+                          (p3, rb) ->
+                            println("  pop 3 = " ++ show_ooo(p3))
+                            match RingBuf.pop(rb) do
+                              (p4, rb) ->
+                                println("  pop 4 = " ++ show_ooo(p4))
+                                RingBuf.drop(rb)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+  end
+
   fn show_ints(xs : List(Int)) : String do
     match xs do
       [] -> "[]"
@@ -96,5 +202,10 @@ mod Main do
     exercise("Shape", Dot, Circle(3), fn s -> show_shape(s))
     exercise("String", "a", "", fn s -> "\"" ++ s ++ "\"")
     exercise("List(Int)", [], [4, 5], fn xs -> show_ints(xs))
+    exercise("Bool", false, true, fn b -> if b do "true" else "false" end)
+    exercise("Color", Red, Blue, fn c -> show_color(c))
+    exercise("unpinned None / Some(None)", None, Some(None), fn o -> shape_of(o))
+    exercise("Option(Option(Int))", Some(None), Some(Some(3)), fn o -> show_oo(o))
+    direct()
   end
 end

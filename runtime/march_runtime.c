@@ -19441,6 +19441,9 @@ void *native_float_arr_filter_mask(void *arr, void *mask) {
  * write position; the logical index convention (0 = oldest) matches the March
  * API.  Occupancy is driven entirely by head/size, never by slot nullness. */
 typedef struct { int64_t cap; int64_t head; int64_t size; int64_t slots[]; } march_ring;
+_Static_assert(sizeof(march_ring) == 24,
+               "march_ring header must be 24 bytes: ring_buf_make's capacity guard in "
+               "lib/eval/eval_builtins.ml hard-codes cap > 2305843009213693948 = (2^64 - 1 - 24) / 8");
 
 static void march_ring_dtor(void *p) {
     march_ring *r = (march_ring *)p;
