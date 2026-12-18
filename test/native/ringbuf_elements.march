@@ -1,0 +1,100 @@
+-- 2026-12-17: RingBuf.pop / get / peek_oldest / peek_newest return their
+-- Option(a) from the runtime in the niche encoding (None = null, Some(x) = x),
+-- but compiled code decodes Option(a) as a boxed cell whenever a's own values
+-- can be null or need boxing. Compiled, Float elements matched no arm,
+-- Option(Int) and `Shape = Dot | Circle(Int)` elements crashed (SIGSEGV), and
+-- a stored None, () or Dot could not be told apart from an empty buffer.
+-- Each element type below pushes two values (including None, () and Dot),
+-- reads both ends, gets an index in and out of range, and pops three times.
+-- Run compiled and interpreted against ONE .expected (RingBuf has no
+-- --target js implementation).
+mod Main do
+  needs IO.Console
+
+  type Shape = Dot | Circle(Int)
+
+  fn show_opt(label : String, o : Option(a), show : a -> String) do
+    match o do
+      Some(x) -> println("  " ++ label ++ " = Some(" ++ show(x) ++ ")")
+      None -> println("  " ++ label ++ " = None")
+    end
+  end
+
+  fn exercise(name : String, x : a, y : a, show : a -> String) do
+    println("-- " ++ name)
+    let rb = RingBuf.push(RingBuf.push(RingBuf.make(4), x), y)
+    match RingBuf.peek_oldest(rb) do
+      (o, rb) ->
+        show_opt("peek_oldest", o, show)
+        match RingBuf.peek_newest(rb) do
+          (n, rb) ->
+            show_opt("peek_newest", n, show)
+            match RingBuf.get(rb, 0) do
+              (g0, rb) ->
+                show_opt("get(0)", g0, show)
+                match RingBuf.get(rb, 9) do
+                  (g9, rb) ->
+                    show_opt("get(9)", g9, show)
+                    match RingBuf.pop(rb) do
+                      (p1, rb) ->
+                        show_opt("pop 1", p1, show)
+                        match RingBuf.pop(rb) do
+                          (p2, rb) ->
+                            show_opt("pop 2", p2, show)
+                            match RingBuf.pop(rb) do
+                              (p3, rb) ->
+                                show_opt("pop 3", p3, show)
+                                match RingBuf.peek_newest(rb) do
+                                  (e, rb) ->
+                                    show_opt("peek_newest (empty)", e, show)
+                                    RingBuf.drop(rb)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+  end
+
+  fn show_int_opt(o : Option(Int)) : String do
+    match o do
+      Some(n) -> "Some(" ++ int_to_string(n) ++ ")"
+      None -> "None"
+    end
+  end
+
+  fn show_float_opt(o : Option(Float)) : String do
+    match o do
+      Some(f) -> "Some(" ++ float_to_string(f) ++ ")"
+      None -> "None"
+    end
+  end
+
+  fn show_shape(s : Shape) : String do
+    match s do
+      Dot -> "Dot"
+      Circle(r) -> "Circle(" ++ int_to_string(r) ++ ")"
+    end
+  end
+
+  fn show_ints(xs : List(Int)) : String do
+    match xs do
+      [] -> "[]"
+      [a, b] -> "[" ++ int_to_string(a) ++ ", " ++ int_to_string(b) ++ "]"
+      _ -> "length " ++ int_to_string(List.length(xs))
+    end
+  end
+
+  fn main() do
+    exercise("Int", 1, 2, fn n -> int_to_string(n))
+    exercise("Float", 0.0, 2.5, fn f -> float_to_string(f))
+    exercise("Option(Int)", None, Some(7), fn o -> show_int_opt(o))
+    exercise("Option(Float)", Some(1.5), None, fn o -> show_float_opt(o))
+    exercise("Unit", (), (), fn _ -> "()")
+    exercise("Shape", Dot, Circle(3), fn s -> show_shape(s))
+    exercise("String", "a", "", fn s -> "\"" ++ s ++ "\"")
+    exercise("List(Int)", [], [4, 5], fn xs -> show_ints(xs))
+  end
+end

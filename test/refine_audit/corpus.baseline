@@ -714,6 +714,12 @@ native_ring_buf_ops: coverage audit (user + stdlib): 415 enforced, 0 inert (warn
 native_ring_buf_ops: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ring_buf_record_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_ring_buf_record_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_ringbuf_elements: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_ringbuf_elements: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_ringbuf_make_huge: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_ringbuf_make_huge: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_ringbuf_make_max: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_ringbuf_make_max: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_rpc_auto_enroll: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_rpc_auto_enroll: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_rpc_hash_elim: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

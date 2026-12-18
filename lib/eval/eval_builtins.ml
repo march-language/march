@@ -6722,7 +6722,17 @@ let base_env : env =
   ; ("ring_buf_make", VBuiltin ("ring_buf_make", function
         | [VInt cap] ->
           if cap <= 0 then eval_error "ring_buf_make: capacity must be > 0, got %d" cap;
-          VRingBuf (ring_create cap)
+          (* The compiled store is 24 + cap * 8 bytes, refused when that does
+             not fit in a 64-bit size_t: cap > (2^64 - 1 - 24) / 8
+             (ring_buf_make, runtime/march_runtime.c).  Same caps, same
+             message here.  A smaller cap that still cannot be allocated
+             is "out of memory", as compiled, not an OCaml exception. *)
+          if cap > 2305843009213693948 then
+            eval_error "ring_buf_make: capacity too large (allocation overflow), got %d" cap;
+          (match ring_create cap with
+           | r -> VRingBuf r
+           | exception (Invalid_argument _ | Out_of_memory) ->
+             eval_error "ring_buf_make: out of memory, capacity %d" cap)
         | _ -> eval_error "ring_buf_make: expected Int capacity"))
   ; ("ring_buf_push", VBuiltin ("ring_buf_push", function
         | [VRingBuf r; v] -> ring_push r v; VRingBuf r
