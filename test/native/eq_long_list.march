@@ -2,7 +2,7 @@
 -- compiled per-type equality function used to call itself on the tail field
 -- and the JS `march_deep_eq` recursed the same way, so two equal
 -- 200,000-element lists overflowed the stack (SIGBUS / RangeError) while the
--- interpreter answered. Each pair below is 1,000,000 elements: equal, differing
+-- interpreter answered. Each pair below is 200,000 elements: equal, differing
 -- only in the last element, and differing in length by one, for List(Int),
 -- List(String) and a user list type. This file is run interpreted, compiled
 -- and as --target js, all three diffed against ONE .expected.
@@ -29,7 +29,7 @@ mod Main do
   end
 
   fn main() do
-    let n = 1000000
+    let n = 200000
 
     let a = ints(n, [0])
     let b = ints(n, [0])

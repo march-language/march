@@ -25,11 +25,12 @@ on the tail field, and `march_deep_eq` (`runtime/march_runtime.mjs`) recurses th
   on the right.
 - **JS.** `march_deep_eq` (`runtime/march_runtime.mjs`) recurses on every key but the last
   and loops on the last one, which is `_1`, a `Cons` tail.
-- **Interpreter.** Already answered; unchanged. It is slow at this size (the fixture takes
-  about 4 minutes interpreted on a loaded machine), because `==` on a list runs the
-  interpreted `impl Eq(List)`.
+- **Interpreter.** Already answered; unchanged. It is slow on long lists (`==` on a list
+  runs the interpreted `impl Eq(List)`): at 1,000,000 elements the fixture took about
+  4 minutes interpreted, so it uses 200,000 (about 18 s), still 4x the ~50,000 at which
+  compiled and JS crashed.
 - **Test.** Parity fixture `test/native/eq_long_list` (compiled, interpreted, `--target js`):
-  1,000,000-element `List(Int)`, `List(String)` and user `type L = E | C(Int, L)` pairs that
+  200,000-element `List(Int)`, `List(String)` and user `type L = E | C(Int, L)` pairs that
   are equal, differ only in the last element, and differ in length by one. Before the fix,
   compiled died with SIGBUS in the stack guard page and JS with `RangeError` in
   `march_deep_eq`.

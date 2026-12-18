@@ -13894,7 +13894,7 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/user_eq_dispatch.expected js_user_eq_dispatch.out)))
 
-; ── `==` on 1,000,000-element lists (List(Int), List(String), a user list
+; ── `==` on 200,000-element lists (List(Int), List(String), a user list
 ; type) runs in constant stack: the compiled per-type eq function loops on a
 ; constructor's self-typed last field and the JS march_deep_eq loops on the
 ; last field, instead of recursing (both overflowed the stack). The same
