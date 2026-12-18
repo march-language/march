@@ -6773,6 +6773,11 @@ static void march_actor_msg_dispose(void *msg);
  * for it). */
 static void call_msg_lost(void *msg, const char *reason);
 static void call_msg_received(void *msg);
+/* The proc pid of the actor whose state is being released (its loop's
+ * `stopped:` teardown) on this thread, else -1.  A reply-ref that actor
+ * held, freed now, is freed because the actor died: "actor died", not
+ * "abandoned". */
+static _Thread_local int64_t tl_dying_actor_pid = -1;
 
 typedef struct hcr_deferred {
     void                *msg;
@@ -7727,6 +7732,10 @@ static void actor_green_thread(void *arg) {
          * crash-notify parity with the interpreter's kill = crash_actor. */
         self->crash_jmp = saved_jmp;
         self->stop_jmp = saved_stop;
+        /* A reply channel this actor held, released by the unwind, its death
+         * or the restart it triggers, reports "actor died" (Open calls). */
+        int64_t saved_dying = tl_dying_actor_pid;
+        tl_dying_actor_pid = self->pid;
 
         /* Release the code-version pin the longjmp jumped over, BEFORE
          * do_actor_death and the restart it triggers run.  A hot-reload
@@ -7771,6 +7780,7 @@ static void actor_green_thread(void *arg) {
         do_actor_death(actor, MARCH_DEATH_CRASH,
                        crash_message ? crash_message : "panic",
                        crash_message ? crash_message_len : sizeof("panic") - 1);
+        tl_dying_actor_pid = saved_dying;
         free(crash_message);
         /* Unpublish this proc (release, paired with the acquire loads in
          * march_send / march_actor_call / do_actor_death / mailbox_size /
@@ -8095,7 +8105,14 @@ stopped:
         void *dispatch = (void *)(uintptr_t)a[2];
         march_clo_drop_fn drop = IS_HEAP_PTR(dispatch)
             ? clo_drop_lookup(*(void **)((char *)dispatch + 16)) : NULL;
-        if (drop) drop(actor);
+        if (drop) {
+            /* A reply channel kept in the state is released here because
+             * the actor died (Open calls, reply_ref_freed). */
+            int64_t saved_dying = tl_dying_actor_pid;
+            tl_dying_actor_pid = self ? self->pid : -1;
+            drop(actor);
+            tl_dying_actor_pid = saved_dying;
+        }
     }
     /* The live actor's own reference (taken in march_spawn_common). */
     march_decrc(actor);
@@ -11185,8 +11202,9 @@ static void open_call_untrack(int64_t corr) {
 /* Send the caller [caller_pid] an error envelope for [corr].  Unlimited: a
  * full DROP_NEW mailbox must not drop it, and a BLOCK one must not park a
  * thread that may be inside a free. */
-static void send_call_err(int64_t caller_pid, int64_t corr, const char *reason) {
-    void *str = march_string_lit(reason, (int64_t)strlen(reason));
+static void send_call_err(int64_t caller_pid, int64_t corr,
+                          const char *reason, size_t len) {
+    void *str = march_string_lit(reason, (int64_t)len);
     void *env = march_alloc(16 + 16);
     MARCH_SET_TAG(env, MARCH_CALL_ERR_TAG);
     MARCH_FIELD(env, 0) = corr;
@@ -11201,10 +11219,53 @@ static void send_call_err(int64_t caller_pid, int64_t corr, const char *reason) 
     }
 }
 
-/* Fail [corr]'s call with [reason], if it is still open. */
-static void open_call_fail(int64_t corr, const char *reason) {
+/* Fail [corr]'s call with the [len] bytes at [reason], if it is still open. */
+static void open_call_fail_n(int64_t corr, const char *reason, size_t len) {
     int64_t caller;
-    if (open_call_close(corr, &caller)) send_call_err(caller, corr, reason);
+    if (open_call_close(corr, &caller)) send_call_err(caller, corr, reason, len);
+}
+
+static void open_call_fail(int64_t corr, const char *reason) {
+    open_call_fail_n(corr, reason, strlen(reason));
+}
+
+/* The actor [pid] died (or any proc [pid] was reaped): fail every tracked
+ * call it held with "actor died", and close, silently, every call it was
+ * waiting on (nobody is left to answer; the pid is about to be reused). */
+void march_open_calls_actor_died(int64_t pid) {
+    if (atomic_load_explicit(&g_calls_n, memory_order_acquire) == 0) return;
+    int64_t stack_corr[16], stack_caller[16];
+    int64_t *corr = stack_corr, *caller = stack_caller;
+    int64_t n = 0, cap = 16;
+    pthread_mutex_lock(&g_oc_mu);
+    for (int64_t i = 0; i < g_calls.cap; i++) {
+        oc_slot *s = &g_calls.s[i];
+        if (s->state != 1) continue;
+        if (s->caller == pid) {
+            oc_remove(&g_calls, s);
+        } else if (s->holder == pid && s->tracked) {
+            if (n == cap) {
+                int64_t ncap = cap * 2;
+                int64_t *nc = malloc((size_t)ncap * sizeof *nc);
+                int64_t *nk = malloc((size_t)ncap * sizeof *nk);
+                if (!nc || !nk) { fputs("march: OOM (open-call sweep)\n", stderr); march_abort(__func__); }
+                memcpy(nc, corr, (size_t)n * sizeof *nc);
+                memcpy(nk, caller, (size_t)n * sizeof *nk);
+                if (corr != stack_corr) { free(corr); free(caller); }
+                corr = nc; caller = nk; cap = ncap;
+            }
+            corr[n] = s->key;
+            caller[n] = s->caller;
+            n++;
+            oc_remove(&g_calls, s);
+        }
+    }
+    oc_publish_counts();
+    pthread_mutex_unlock(&g_oc_mu);
+    /* Sent outside the lock (send_call_err takes the caller's mailbox lock). */
+    for (int64_t i = 0; i < n; i++)
+        send_call_err(caller[i], corr[i], "actor died", sizeof "actor died" - 1);
+    if (corr != stack_corr) { free(corr); free(caller); }
 }
 
 static int64_t reply_ref_corr(void *ref) { return MARCH_FIELD(ref, 1) >> 1; }
@@ -11218,7 +11279,15 @@ static int is_reply_ref(void *p) {
  * unanswered. */
 static void reply_ref_freed(void *ref) {
     if (atomic_load_explicit(&g_calls_n, memory_order_acquire) == 0) return;
-    open_call_fail(reply_ref_corr(ref), "abandoned");
+    int64_t corr = reply_ref_corr(ref);
+    const char *why = "abandoned";
+    if (tl_dying_actor_pid >= 0) {
+        pthread_mutex_lock(&g_oc_mu);
+        oc_slot *s = oc_find(&g_calls, corr);
+        if (s && s->holder == tl_dying_actor_pid) why = "actor died";
+        pthread_mutex_unlock(&g_oc_mu);
+    }
+    open_call_fail(corr, why);
 }
 
 /* A call message's address while it is queued: what call_msg_lost looks up. */
@@ -11258,15 +11327,7 @@ static void call_msg_lost(void *msg, const char *reason) {
     if (is_reply_ref(ref)) march_decrc(ref);
 }
 
-void march_open_calls_reset(void) {
-    pthread_mutex_lock(&g_oc_mu);
-    free(g_calls.s);
-    free(g_call_msgs.s);
-    memset(&g_calls, 0, sizeof g_calls);
-    memset(&g_call_msgs, 0, sizeof g_call_msgs);
-    oc_publish_counts();
-    pthread_mutex_unlock(&g_oc_mu);
-}
+
 
 /* Shared unwrap for march_actor_call's receive loops (both the wait-forever
  * and the deadline-bounded path funnel through here). Returns:
@@ -11641,6 +11702,27 @@ void march_actor_reply(void *ref_ptr, void *result) {
     march_proc *caller = march_sched_find(caller_pid);
     if (caller) march_sched_send(caller, env);
     march_reclaim_exit();
+}
+
+/* march_actor_abandon(ref, reason): Actor.abandon.  The handler declines the
+ * call on purpose; its caller's Actor.call returns Err("abandoned: <reason>")
+ * at once.  Consumes both arguments.  A ref whose call is already closed (a
+ * reply, a timeout, a second abandon) does nothing but release them. */
+void march_actor_abandon(void *ref_ptr, void *reason) {
+    if (is_reply_ref(ref_ptr)) {
+        march_string *r = (march_string *)reason;
+        static const char prefix[] = "abandoned: ";
+        size_t plen = sizeof prefix - 1;
+        size_t rlen = IS_HEAP_PTR(reason) ? (size_t)r->len : 0;
+        char *buf = malloc(plen + rlen + 1);
+        if (!buf) { fputs("march: OOM (actor_abandon)\n", stderr); march_abort(__func__); }
+        memcpy(buf, prefix, plen);
+        if (rlen) memcpy(buf + plen, r->data, rlen);
+        open_call_fail_n(reply_ref_corr(ref_ptr), buf, plen + rlen);
+        free(buf);
+    }
+    march_decrc(reason);
+    march_decrc(ref_ptr);
 }
 
 /* ── Actor.inspect_state (R4 of the observe plan; stage B1 of

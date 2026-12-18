@@ -452,11 +452,10 @@ void march_clo_frame_enter(void *clo);
  * channel was dropped unanswered (see "Open calls" in march_runtime.c). */
 #define MARCH_REPLY_REF_TAG ((int32_t)-13)
 
-/* The open-call table (march_runtime.c, "Open calls").  The scheduler fails
- * every call a dead actor held when it reaps the actor's proc, and clears the
- * table when it is re-initialised (the REPL/JIT restarts pids). */
+/* The open-call table (march_runtime.c, "Open calls").  The scheduler calls
+ * this when it reaps a proc, before its pid can be reused: every call the
+ * proc held fails with "actor died", every call it waited on is closed. */
 void march_open_calls_actor_died(int64_t pid);
-void march_open_calls_reset(void);
 #define MARCH_HANDLE_SIZE 48
 #define MARCH_HANDLE_SPARE_OFFSET 40
 #define MARCH_HANDLE_SPARE(h) (*(void **)((char *)(h) + MARCH_HANDLE_SPARE_OFFSET))

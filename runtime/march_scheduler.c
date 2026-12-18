@@ -2625,6 +2625,8 @@ __attribute__((weak)) uint32_t march_frame_epoch(void) { return 0; }
 __attribute__((weak)) void march_frame_clear(void **head) { (void)head; }
 __attribute__((weak)) void march_hcr_prune_migration_pins(void) {}
 __attribute__((weak)) void march_dispatch_release_main_reservation(void) {}
+/* march_runtime.c's open-call table; nothing to sweep without it. */
+__attribute__((weak)) void march_open_calls_actor_died(int64_t pid) { (void)pid; }
 static _Thread_local void *foreign_code_frames;
 __attribute__((noinline)) void **march_sched_frame_slot(void) {
     march_proc *p = tl_sched ? tl_sched->current : NULL;
@@ -3157,6 +3159,12 @@ static int host_cache_put(march_proc *p) {
  * stack, right after the switch.  `p` is not touched after it returns. */
 static void sched_reap_dead(march_proc *p) {
     atomic_store_explicit(&p->hold_next_spawn, 0, memory_order_relaxed);
+    /* The open-call table (march_runtime.c, "Open calls"): fail every call
+     * this proc held, so its callers get Err("actor died") now, and drop
+     * the calls it was waiting on.  BEFORE registry_remove, which frees the
+     * pid for reuse, and before the mailbox drain below, so a call queued
+     * here reports the death rather than a dropped message. */
+    march_open_calls_actor_died(p->pid);
     registry_remove(p);
     march_frame_clear(&p->code_frames);
     /* ocap phase 4: the proc's reference to its authority. */

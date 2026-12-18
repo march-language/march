@@ -17611,3 +17611,156 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/call_dropped_by_mailbox_limit.expected native_call_dropped_by_mailbox_limit.out)))
+
+; ── Actor.abandon: the caller gets Err("abandoned: <reason>") at once, both backends
+(rule
+ (targets native_call_abandon_reason native_call_abandon_reason.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/call_abandon_reason.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_call_abandon_reason
+        native/call_abandon_reason.march)
+   (with-stdout-to native_call_abandon_reason.out
+        (system "./native_call_abandon_reason")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_abandon_reason.expected native_call_abandon_reason.out)))
+
+(rule
+ (targets interp_call_abandon_reason.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/call_abandon_reason.march))
+ (action
+  (with-stdout-to interp_call_abandon_reason.out
+    (run %{exe:../bin/main.exe} native/call_abandon_reason.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_abandon_reason.expected interp_call_abandon_reason.out)))
+
+; ── A call whose holder dies returns Err("actor died") at once (call_died_killed)
+; Compiled only: the interpreter cannot park a caller while a task acts on
+; the target (specs/plans/2026-12-17-typed-actor-call-plan.md).
+(rule
+ (targets native_call_died_killed native_call_died_killed.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/call_died_killed.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_call_died_killed
+        native/call_died_killed.march)
+   (with-stdout-to native_call_died_killed.out
+        (system "./native_call_died_killed")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_died_killed.expected native_call_died_killed.out)))
+
+; ── A call whose holder dies returns Err("actor died") at once (call_died_queued)
+; Compiled only: the interpreter cannot park a caller while a task acts on
+; the target (specs/plans/2026-12-17-typed-actor-call-plan.md).
+(rule
+ (targets native_call_died_queued native_call_died_queued.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/call_died_queued.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_call_died_queued
+        native/call_died_queued.march)
+   (with-stdout-to native_call_died_queued.out
+        (system "./native_call_died_queued")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_died_queued.expected native_call_died_queued.out)))
+
+; ── A call whose holder dies returns Err("actor died") at once (call_died_held_in_state)
+; Compiled only: the interpreter cannot park a caller while a task acts on
+; the target (specs/plans/2026-12-17-typed-actor-call-plan.md).
+(rule
+ (targets native_call_died_held_in_state native_call_died_held_in_state.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/call_died_held_in_state.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_call_died_held_in_state
+        native/call_died_held_in_state.march)
+   (with-stdout-to native_call_died_held_in_state.out
+        (system "./native_call_died_held_in_state")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_died_held_in_state.expected native_call_died_held_in_state.out)))
+
+; ── A call whose holder dies returns Err("actor died"), both backends (call_died_in_pass)
+(rule
+ (targets native_call_died_in_pass native_call_died_in_pass.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/call_died_in_pass.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_call_died_in_pass
+        native/call_died_in_pass.march)
+   (with-stdout-to native_call_died_in_pass.out
+        (system "./native_call_died_in_pass")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_died_in_pass.expected native_call_died_in_pass.out)))
+
+(rule
+ (targets interp_call_died_in_pass.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/call_died_in_pass.march))
+ (action
+  (with-stdout-to interp_call_died_in_pass.out
+    (run %{exe:../bin/main.exe} native/call_died_in_pass.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_died_in_pass.expected interp_call_died_in_pass.out)))
+
+; ── A call whose holder dies returns Err("actor died"), both backends (call_died_supervised_panic)
+(rule
+ (targets native_call_died_supervised_panic native_call_died_supervised_panic.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/call_died_supervised_panic.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_call_died_supervised_panic
+        native/call_died_supervised_panic.march)
+   (with-stdout-to native_call_died_supervised_panic.out
+        (system "./native_call_died_supervised_panic")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_died_supervised_panic.expected native_call_died_supervised_panic.out)))
+
+(rule
+ (targets interp_call_died_supervised_panic.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/call_died_supervised_panic.march))
+ (action
+  (with-stdout-to interp_call_died_supervised_panic.out
+    (run %{exe:../bin/main.exe} native/call_died_supervised_panic.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/call_died_supervised_panic.expected interp_call_died_supervised_panic.out)))

@@ -24,6 +24,12 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Added
+
+- **`Actor.abandon(reply_to, reason)` declines a call.** The caller's `Actor.call` returns
+  `Err("abandoned: " ++ reason)` at once instead of waiting out its timeout. Compiled and
+  interpreted.
+
 ### Fixed
 
 - **`Compress.Brotli.decode` decodes data that compressed well.** Data that had shrunk
@@ -46,6 +52,11 @@ git log is authoritative for exact commits.
   later must keep the reply channel (`actor_reply_retain`). A second reply, or a reply
   after the caller timed out, is now dropped by the replier. The interpreter is unchanged:
   there an unanswered call still times out.
+- **An `Actor.call` whose actor dies before answering returns `Err("actor died")` at once**,
+  instead of waiting out its timeout. That covers an actor killed or crashing in the call's
+  handler, before it reached the call, or while it kept the reply channel in its state.
+  Compiled and interpreted. A reply channel kept with `actor_reply_retain` may have been
+  handed to another actor, so a call kept that way still times out.
 
 ## [0.10.0] - 2026-12-17
 

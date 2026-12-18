@@ -116,8 +116,20 @@ native_bytes_u8_bridge: coverage audit (user + stdlib): 415 enforced, 0 inert (w
 native_bytes_u8_bridge: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_c_symbol_collision: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_c_symbol_collision: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_call_abandon_reason: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_call_abandon_reason: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_call_abandoned_untyped: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_call_abandoned_untyped: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_call_died_held_in_state: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_call_died_held_in_state: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_call_died_in_pass: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_call_died_in_pass: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_call_died_killed: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_call_died_killed: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_call_died_queued: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_call_died_queued: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_call_died_supervised_panic: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_call_died_supervised_panic: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_call_dropped_by_mailbox_limit: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_call_dropped_by_mailbox_limit: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_cap_dictionary: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

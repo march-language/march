@@ -219,6 +219,10 @@ val revocation_table : (int * int, unit) Hashtbl.t
 val pending_replies : (int, value) Hashtbl.t
 val pending_reply_times : (int, float) Hashtbl.t
 val next_call_ref : int ref
+val open_calls : (int, int * bool) Hashtbl.t
+val call_failures : (int, string) Hashtbl.t
+val open_call_fail : int -> string -> unit
+val open_calls_actor_died : int -> unit
 val process_start_time : float
 val uname_info : (string * string) option Lazy.t
 val live_proc_tbl : (int, in_channel * out_channel * int) Hashtbl.t
