@@ -42,13 +42,16 @@ git log is authoritative for exact commits.
   `Frac(1, 2) == Frac(2, 4)` and `Decimal.from_string("1.0") == Decimal.from_string("1.00")`
   were `false` compiled and `true` interpreted, directly, through a generic `when Eq(t)`
   function, inside `Option`, `Result`, a list or a derived wrapper, and in `List.member`.
-  They now call the impl compiled and with `--target js`, as the interpreter does
-  (`--jit` still compares a stdlib type such as `Decimal`, and a list, `Option` or
-  `Result` of any type, structurally). Comparing tuples used the components' own `Eq`
-  impls on no backend; it does now (the prelude gains `impl Eq` for 2- to 5-tuples).
-  Types whose `Eq` is derived, or that have none, keep the fast structural compare. An
-  impl that calls `==` on its own type (`fn eq(a, b) do a == b end`) now recurses forever
-  compiled, as it already did interpreted: compare the fields instead.
+  They now call the impl compiled and with `--target js`, as the interpreter does.
+  `--jit` still compares some containers structurally: a stdlib type such as `Decimal`,
+  and a list, `Option` or `Result` of any type. Comparing a tuple of 2 to 5 components
+  used the components' own `Eq` impls on no backend; it does now (the prelude gains
+  `impl Eq` for 2- to 5-tuples). A tuple of 6 or more components still compares
+  structurally on every backend. Types whose `Eq` is derived, or that have none, keep
+  the fast structural compare. An impl that compares its own type with `==`
+  (`fn eq(a, b) do a == b end`) or calls `eq` on its own two parameters
+  (`fn eq(x, y) do eq(x, y) end`) now loops forever at 100% CPU compiled and with
+  `--target js`, as it already did interpreted: compare the fields, or use `derive Eq`.
 - **`==` on long lists no longer overflows the stack.** Comparing two lists of more than
   about 50,000 elements crashed a compiled program (SIGBUS in the stack guard page) and
   threw `RangeError` with `--target js`. Both now walk a list's tail in a loop, as does

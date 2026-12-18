@@ -1148,7 +1148,9 @@ export function march_list_sort_by_int_key(list, key) {
  * native's per-type __eq / march_poly_eq.
  *
  * The LAST field is compared by looping, not recursing, so a list's tail
- * (`_1` of a Cons) runs in constant stack; native's __eq does the same.
+ * (`_1` of a Cons) runs in constant stack. Native __eq loops only for a variant
+ * whose last field is the type itself; here every last key loops (records and
+ * tuples too), which matches native only for variants.
  * Recursion through any other field (a tree's left child) stays a call. */
 export function march_deep_eq(a, b) {
   for (;;) {

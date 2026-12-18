@@ -59,9 +59,10 @@ impl gives the structural answer but allocates two strings per `==`.
 - `stdlib/list.march`: `Eq(List)` recurses as `if x == y do eq(xr, yr) else false end`,
   a tail call (`tco_loop` in the emitted IR), so a 200,000-element list compares in
   constant stack.
-- Interpreter: `Eval_runtime.eq_value` compares tuples componentwise through each
-  component's Eq impl; `==`, `!=` and the `eq` builtin use it (tuples used OCaml
-  structural equality before).
+- Interpreter: `Eval_runtime.eq_value` compares 2- to 5-tuples componentwise through
+  each component's Eq impl; `==`, `!=` and the `eq` builtin use it (tuples used OCaml
+  structural equality before). A wider tuple stays structural, matching compiled and JS,
+  which have no prelude impl past 5 (`specs/todos/2026-12-18-eq-tuples-wider-than-five-compare-structurally.md`).
 - An impl counts only when its body is in Mono's `fn_table`. A REPL / `--jit` fragment
   has no body for a generic impl declared inside a stdlib module (`Eq$List.eq`), and
   routing through it crashed the JIT ("no `Eq` implementation for type `List`"); such

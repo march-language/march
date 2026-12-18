@@ -1027,12 +1027,15 @@ and ord_compare_value (a : value) (b : value) : int option =
      | None -> None)
 
 (** `==` on two values: the value's [Eq] impl when it has one, structural
-    equality otherwise; a tuple componentwise, by the same rule (the
-    prelude's [impl Eq((a, b))] .. 5-tuples are the compiled side).  OCaml's
-    structural equality on a tuple never consulted a component's impl. *)
+    equality otherwise; a 2- to 5-tuple componentwise, by the same rule (the
+    prelude's [impl Eq((a, b))] .. 5-tuples are the compiled side).  A wider
+    tuple has no prelude impl, so compiled and JS compare it structurally;
+    it does here too, for parity (specs/todos/
+    2026-12-18-eq-tuples-wider-than-five-compare-structurally.md). *)
 let rec eq_value (a : value) (b : value) : bool =
   match a, b with
-  | VTuple xs, VTuple ys ->
+  | VTuple xs, VTuple ys
+    when List.length xs >= 2 && List.length xs <= 5 ->
     List.length xs = List.length ys && List.for_all2 eq_value xs ys
   | _ ->
     let by_impl = match type_name_of_value a with
