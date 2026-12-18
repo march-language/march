@@ -919,6 +919,70 @@ let emit_native_summap_inline_loop ctx ~width ~unboxed ~arr_atoms ~apply_name ~c
   Llvm_emit_nmap.emit_native_summap_inline_loop ~emit_atom ctx ~width ~unboxed
     ~arr_atoms ~apply_name ~clo_reg
 
+(** True when the call site decodes [ret_ty], an [Option(p)], as a BOXED cell
+    while a runtime reader hands back the niche word (see
+    [emit_vault_opt_reencode] for why the two disagree). *)
+let opt_boxed_at_call_site ctx (ret_ty : Tir.ty) : bool =
+  (* A literal mirror of [Llvm_case]'s [effective_repr] for this scrutinee type:
+     [repr_of_ty], plus its abstract-arg override (a niche-shaped type applied to
+     a TVar argument decodes Niche even though [niche_payload_ok] says false for
+     a TVar).  Mirrored rather than re-derived from [niche_payload_ok] alone so
+     the two cannot drift: [repr_of_ty] also forces Boxed for a collision-set
+     type name, and [is_niche_shaped] returns false for one, so a program that
+     declares its own `Option` stays consistent on both sides. *)
+  match ret_ty with
+  | Tir.TCon ("Option", ([_] as args)) ->
+    (match Kind.repr_of ctx.k_table ret_ty with
+     | Kind.Niche _ | Kind.Newtype _ -> false
+     (* Unboxed is unreachable here: the arm is guarded on
+        [TCon ("Option", [_])], and Option is niche-shaped, never a
+        single-ctor scalar aggregate.  Answering as for Boxed keeps the
+        re-encode conservative if that ever changes. *)
+     | Kind.Unboxed _
+     | Kind.Boxed ->
+       not (List.exists (function Tir.TVar _ -> true | _ -> false) args
+            && Kind.is_niche_shaped ctx.k_table "Option"))
+  | _ -> false
+
+(** Build a boxed [Option] from the payload word [v]: [None] where the i1
+    [is_none ()] emits holds, else [Some v].  [is_none] is called after the
+    blocks are named and the result slot allocated, so the emitted IR is the
+    same for every caller. *)
+let emit_boxed_option ctx (v : string) ~(is_none : unit -> string) : string =
+  let slot   = fresh ctx "vopt_slot" in
+  let l_none = fresh_block ctx "vopt_none" in
+  let l_some = fresh_block ctx "vopt_some" in
+  let l_join = fresh_block ctx "vopt_join" in
+  emit ctx (Printf.sprintf "%s = alloca ptr" slot);
+  let isnull = is_none () in
+  emit_term ctx (Printf.sprintf "br i1 %s, label %%%s, label %%%s"
+                   isnull l_none l_some);
+  (* Boxed None: a tag-0 heap cell with no fields — the same shape EAlloc's
+     alloc-none-boxed fallthrough emits for a niche-unsafe Option. *)
+  emit_label ctx l_none;
+  let none_entry = ctor_entry ctx "Option.None" 0 in
+  let none_ptr = emit_heap_alloc ctx none_entry.Llvm_ctx.ce_tag 0 none_entry.Llvm_ctx.ce_type_id in
+  emit ctx (Printf.sprintf "store ptr %s, ptr %s" none_ptr slot);
+  emit_term ctx (Printf.sprintf "br label %%%s" l_join);
+  (* Boxed Some: tag-1 cell, payload in field 0 at the ctor's DECLARED field
+     type (Some(a) → TVar → "ptr"), which is exactly what llvm_case's branch
+     extraction loads.  The payload word from the runtime is already uniform
+     (the store builtin -- vault_set, ring_buf_push -- coerced it to ptr on the
+     way in: Int tagged, Float boxed via march_alloc_float), so it is stored
+     through unchanged. *)
+  emit_label ctx l_some;
+  let some_entry = ctor_entry ctx "Option.Some" 1 in
+  let some_ptr = emit_heap_alloc ctx some_entry.Llvm_ctx.ce_tag 1 some_entry.Llvm_ctx.ce_type_id in
+  let field_ty = match List.nth_opt some_entry.Llvm_ctx.ce_fields 0 with
+    | Some t -> llvm_field_ty ctx t | None -> "ptr" in
+  emit_store_field ctx some_ptr 0 field_ty (coerce ctx "ptr" v field_ty);
+  emit ctx (Printf.sprintf "store ptr %s, ptr %s" some_ptr slot);
+  emit_term ctx (Printf.sprintf "br label %%%s" l_join);
+  emit_label ctx l_join;
+  let r = fresh ctx "vopt" in
+  emit ctx (Printf.sprintf "%s = load ptr, ptr %s" r slot);
+  r
+
 (** [march_vault_get] / [march_vault_ns_get] return the NICHE encoding of
     [Option] UNCONDITIONALLY — [None] is a raw null, [Some v] is [v] itself (see
     [make_some]/[make_none] in runtime/march_extras.c).  The C side has no way to
@@ -951,63 +1015,64 @@ let emit_native_summap_inline_loop ctx ~width ~unboxed ~arr_atoms ~apply_name ~c
     other direction.  See specs/progress/2026-08-20-nested-option-vault-boxed-
     niche-mismatch.md. *)
 let emit_vault_opt_reencode ctx (v : string) (ret_ty : Tir.ty) : string =
-  (* A literal mirror of [Llvm_case]'s [effective_repr] for this scrutinee type:
-     [repr_of_ty], plus its abstract-arg override (a niche-shaped type applied to
-     a TVar argument decodes Niche even though [niche_payload_ok] says false for
-     a TVar).  Mirrored rather than re-derived from [niche_payload_ok] alone so
-     the two cannot drift: [repr_of_ty] also forces Boxed for a collision-set
-     type name, and [is_niche_shaped] returns false for one, so a program that
-     declares its own `Option` stays consistent on both sides. *)
-  let boxed_at_call_site = match ret_ty with
-    | Tir.TCon ("Option", ([_] as args)) ->
-      (match Kind.repr_of ctx.k_table ret_ty with
-       | Kind.Niche _ | Kind.Newtype _ -> false
-       (* Unboxed is unreachable here: the arm is guarded on
-          [TCon ("Option", [_])], and Option is niche-shaped, never a
-          single-ctor scalar aggregate.  Answering as for Boxed keeps the
-          re-encode conservative if that ever changes. *)
-       | Kind.Unboxed _
-       | Kind.Boxed ->
-         not (List.exists (function Tir.TVar _ -> true | _ -> false) args
-              && Kind.is_niche_shaped ctx.k_table "Option"))
-    | _ -> false
+  if not (opt_boxed_at_call_site ctx ret_ty) then v
+  else
+    emit_boxed_option ctx v ~is_none:(fun () ->
+      let isnull = fresh ctx "vopt_isnull" in
+      emit ctx (Printf.sprintf "%s = icmp eq ptr %s, null" isnull v);
+      isnull)
+
+(** RingBuf's readers ([ring_buf_pop], [ring_buf_get], [ring_buf_peek_oldest],
+    [ring_buf_peek_newest]) return a fresh [(Option(a), RingBuf(a))] pair whose
+    answer is the niche word, as Vault's readers do.  Where the call site
+    decodes [Option(a)] as a boxed cell (Float, Unit, Option(Int), a niche-
+    shaped ADT like [Dot | Circle(Int)], ...), re-encoding that word as
+    [emit_vault_opt_reencode] does is not enough: an element can itself be
+    null (a pushed [None] or [Dot]), so the empty buffer's answer and a stored
+    null element are the same word.  Presence is asked of the runtime first,
+    [ring_buf_has(rb, i)] (pop and both peeks hold an answer exactly when
+    index 0 is occupied), and the answer is then boxed from it and written
+    back into the pair, which nothing else references yet.  Ownership is
+    unchanged: the payload the reader handed out (moved out by pop, incref'd
+    by get/peek) moves into the Some cell; a None answer had no payload.
+    [None] when the call site decodes the answer niche: the generic builtin
+    call path emits it, byte for byte as before. *)
+let ring_buf_reader_answer_ty (f : Tir.var) : Tir.ty option =
+  match f.Tir.v_name with
+  | "ring_buf_pop" | "ring_buf_get" | "ring_buf_peek_oldest"
+  | "ring_buf_peek_newest" ->
+    (match fn_ret_tir f.Tir.v_ty with
+     | Tir.TTuple [answer; _] -> Some answer
+     | _ -> None)
+  | _ -> None
+
+let emit_ring_buf_read ctx (f : Tir.var) (args : Tir.atom list) : string * string =
+  let (cell, idx, rest) = match args with
+    | [rb] -> (emit_atom_as ctx "ptr" rb, "0", "")
+    | [rb; i] ->
+      let cell = emit_atom_as ctx "ptr" rb in
+      let i = emit_atom_as ctx "i64" i in
+      (cell, i, ", i64 " ^ i)
+    | _ -> failwith ("emit_ring_buf_read: wrong arity for " ^ f.Tir.v_name)
   in
-  if not boxed_at_call_site then v
-  else begin
-    let slot   = fresh ctx "vopt_slot" in
-    let l_none = fresh_block ctx "vopt_none" in
-    let l_some = fresh_block ctx "vopt_some" in
-    let l_join = fresh_block ctx "vopt_join" in
-    let isnull = fresh ctx "vopt_isnull" in
-    emit ctx (Printf.sprintf "%s = alloca ptr" slot);
-    emit ctx (Printf.sprintf "%s = icmp eq ptr %s, null" isnull v);
-    emit_term ctx (Printf.sprintf "br i1 %s, label %%%s, label %%%s"
-                     isnull l_none l_some);
-    (* Boxed None: a tag-0 heap cell with no fields — the same shape EAlloc's
-       alloc-none-boxed fallthrough emits for a niche-unsafe Option. *)
-    emit_label ctx l_none;
-    let none_entry = ctor_entry ctx "Option.None" 0 in
-    let none_ptr = emit_heap_alloc ctx none_entry.Llvm_ctx.ce_tag 0 none_entry.Llvm_ctx.ce_type_id in
-    emit ctx (Printf.sprintf "store ptr %s, ptr %s" none_ptr slot);
-    emit_term ctx (Printf.sprintf "br label %%%s" l_join);
-    (* Boxed Some: tag-1 cell, payload in field 0 at the ctor's DECLARED field
-       type (Some(a) → TVar → "ptr"), which is exactly what llvm_case's branch
-       extraction loads.  The payload word from the runtime is already uniform
-       (vault_set coerced it to ptr on the way in: Int tagged, Float boxed via
-       march_alloc_float), so it is stored through unchanged. *)
-    emit_label ctx l_some;
-    let some_entry = ctor_entry ctx "Option.Some" 1 in
-    let some_ptr = emit_heap_alloc ctx some_entry.Llvm_ctx.ce_tag 1 some_entry.Llvm_ctx.ce_type_id in
-    let field_ty = match List.nth_opt some_entry.Llvm_ctx.ce_fields 0 with
-      | Some t -> llvm_field_ty ctx t | None -> "ptr" in
-    emit_store_field ctx some_ptr 0 field_ty (coerce ctx "ptr" v field_ty);
-    emit ctx (Printf.sprintf "store ptr %s, ptr %s" some_ptr slot);
-    emit_term ctx (Printf.sprintf "br label %%%s" l_join);
-    emit_label ctx l_join;
-    let r = fresh ctx "vopt" in
-    emit ctx (Printf.sprintf "%s = load ptr, ptr %s" r slot);
-    r
-  end
+  if not (Hashtbl.mem ctx.unknown_decls "ring_buf_has") then begin
+    Hashtbl.replace ctx.unknown_decls "ring_buf_has" ();
+    Buffer.add_string ctx.preamble "declare i64 @ring_buf_has(ptr %rb, i64 %i)\n"
+  end;
+  let has = fresh ctx "rb_has" in
+  emit ctx (Printf.sprintf "%s = call i64 @ring_buf_has(ptr %s, i64 %s)" has cell idx);
+  (* The reader consumes the buffer (lib/tir/borrow.ml), as on the generic
+     builtin call path. *)
+  Llvm_ctx.disown_closure_value ctx cell;
+  let pair = fresh ctx "rb_pair" in
+  emit ctx (Printf.sprintf "%s = call ptr @%s(ptr %s%s)" pair f.Tir.v_name cell rest);
+  let v = Llvm_data.emit_load_field ctx pair 0 "ptr" in
+  let answer = emit_boxed_option ctx v ~is_none:(fun () ->
+    let absent = fresh ctx "rb_absent" in
+    emit ctx (Printf.sprintf "%s = icmp eq i64 %s, 0" absent has);
+    absent) in
+  emit_store_field ctx pair 0 "ptr" answer;
+  ("ptr", pair)
 
 (* ── Core expression emitter ─────────────────────────────────────────── *)
 
@@ -2083,6 +2148,14 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
       "call ptr @march_vault_push_capped(ptr %s, ptr %s, ptr %s, i64 %s)" vt vk vv vmax);
     release_vault_boxes ctx bx;
     ("i64", "0")
+
+  (* ── RingBuf readers whose Option(a) answer is a boxed cell here: see
+     [emit_ring_buf_read].  Every other reader call keeps the generic path. *)
+  | Tir.EApp (f, args)
+    when (match ring_buf_reader_answer_ty f with
+          | Some answer -> opt_boxed_at_call_site ctx answer
+          | None -> false) ->
+    emit_ring_buf_read ctx f args
 
   (* ── Vault READS/deletes: the KEY needs the same ptr coercion the write
      arms above already apply.  Only the writers were special-cased, so a

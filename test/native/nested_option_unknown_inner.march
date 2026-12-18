@@ -1,0 +1,117 @@
+-- 2026-12-17: `Some(None)` whose inner type is never pinned down
+-- (Option(Option('_))) was built compiled as a raw null pointer -- the niche
+-- encoding -- while the stdlib function it was passed to matched it as
+-- Option(Option(String)), a boxed cell, and read its tag at address 8
+-- (SIGSEGV). Each operation below runs on the unknown inner type, then again
+-- with the inner type pinned to Option(Int) and to Option(Float). This file is
+-- run compiled, interpreted and as --target js, all three diffed against ONE
+-- .expected.
+mod Main do
+  needs IO.Console
+
+  fn b(label : String, v : Bool) do
+    println(label ++ " = " ++ bool_to_string(v))
+  end
+
+  fn unknown_inner() do
+    println("-- unknown inner type")
+    b("is_some(Some(None))", Option.is_some(Some(None)))
+    b("is_none(Some(None))", Option.is_none(Some(None)))
+    let xs = Option.to_list(Some(None))
+    println("to_list(Some(None)) len = " ++ int_to_string(List.length(xs)))
+    match xs do
+      [x] -> b("to_list(Some(None)) head is_none", Option.is_none(x))
+      _ -> println("to_list(Some(None)) wrong shape")
+    end
+    b("unwrap_or(Some(None), Some(None)) is_none",
+      Option.is_none(Option.unwrap_or(Some(None), Some(None))))
+    b("unwrap_or(None, None) is_none",
+      Option.is_none(Option.unwrap_or(None, None)))
+    match Option.zip(Some(None), Some(7)) do
+      Some((x, n)) ->
+        b("zip(Some(None), Some(7)) fst is_none", Option.is_none(x))
+        println("zip(Some(None), Some(7)) snd = " ++ int_to_string(n))
+      None -> println("zip(Some(None), Some(7)) = None")
+    end
+    b("is_some(Some(Some(None)))", Option.is_some(Some(Some(None))))
+    match Some(Some(None)) do
+      Some(Some(None)) -> println("Some(Some(None)) matched Some(Some(None))")
+      Some(Some(_)) -> println("Some(Some(None)) matched Some(Some(_))")
+      Some(None) -> println("Some(Some(None)) matched Some(None)")
+      None -> println("Some(Some(None)) matched None")
+    end
+    let arr = Array.from_list([Some(None)])
+    b("Array.get([Some(None)], 0) is_some", Option.is_some(Array.get(arr, 0)))
+    match Array.get(arr, 0) do
+      Some(None) -> println("Array.get([Some(None)], 0) matched Some(None)")
+      Some(Some(_)) -> println("Array.get([Some(None)], 0) matched Some(Some(_))")
+      None -> println("Array.get([Some(None)], 0) matched None")
+    end
+  end
+
+  fn int_inner() do
+    println("-- inner type Option(Int)")
+    let n : Option(Int) = None
+    b("is_some(Some(None))", Option.is_some(Some(n)))
+    b("is_none(Some(None))", Option.is_none(Some(n)))
+    let xs = Option.to_list(Some(n))
+    println("to_list(Some(None)) len = " ++ int_to_string(List.length(xs)))
+    match xs do
+      [x] -> b("to_list(Some(None)) head is_none", Option.is_none(x))
+      _ -> println("to_list(Some(None)) wrong shape")
+    end
+    b("unwrap_or(Some(None), Some(3)) is_none",
+      Option.is_none(Option.unwrap_or(Some(n), Some(3))))
+    println("unwrap_or(None, Some(3)) = "
+      ++ int_to_string(Option.unwrap_or(Option.unwrap_or(None, Some(3)), 0)))
+    match Option.zip(Some(n), Some(7)) do
+      Some((x, k)) ->
+        b("zip(Some(None), Some(7)) fst is_none", Option.is_none(x))
+        println("zip(Some(None), Some(7)) snd = " ++ int_to_string(k))
+      None -> println("zip(Some(None), Some(7)) = None")
+    end
+    b("is_some(Some(Some(None)))", Option.is_some(Some(Some(n))))
+    let arr = Array.from_list([Some(n), Some(Some(5))])
+    b("Array.get([Some(None)], 0) is_some", Option.is_some(Array.get(arr, 0)))
+    match Array.get(arr, 1) do
+      Some(Some(v)) -> println("Array.get(_, 1) = Some(Some(" ++ int_to_string(v) ++ "))")
+      Some(None) -> println("Array.get(_, 1) = Some(None)")
+      None -> println("Array.get(_, 1) = None")
+    end
+  end
+
+  fn float_inner() do
+    println("-- inner type Option(Float)")
+    let n : Option(Float) = None
+    b("is_some(Some(None))", Option.is_some(Some(n)))
+    b("is_none(Some(None))", Option.is_none(Some(n)))
+    let xs = Option.to_list(Some(n))
+    println("to_list(Some(None)) len = " ++ int_to_string(List.length(xs)))
+    match xs do
+      [x] -> b("to_list(Some(None)) head is_none", Option.is_none(x))
+      _ -> println("to_list(Some(None)) wrong shape")
+    end
+    b("unwrap_or(Some(None), Some(0.0)) is_none",
+      Option.is_none(Option.unwrap_or(Some(n), Some(0.0))))
+    match Option.zip(Some(n), Some(7)) do
+      Some((x, k)) ->
+        b("zip(Some(None), Some(7)) fst is_none", Option.is_none(x))
+        println("zip(Some(None), Some(7)) snd = " ++ int_to_string(k))
+      None -> println("zip(Some(None), Some(7)) = None")
+    end
+    b("is_some(Some(Some(None)))", Option.is_some(Some(Some(n))))
+    let arr = Array.from_list([Some(n), Some(Some(2.5))])
+    b("Array.get([Some(None)], 0) is_some", Option.is_some(Array.get(arr, 0)))
+    match Array.get(arr, 1) do
+      Some(Some(v)) -> println("Array.get(_, 1) = Some(Some(" ++ float_to_string(v) ++ "))")
+      Some(None) -> println("Array.get(_, 1) = Some(None)")
+      None -> println("Array.get(_, 1) = None")
+    end
+  end
+
+  fn main() do
+    unknown_inner()
+    int_inner()
+    float_inner()
+  end
+end

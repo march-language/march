@@ -1,0 +1,14 @@
+-- 2026-12-17: RingBuf.make(2^61) computed its store size, 24 + cap * 8, in a
+-- size_t that wrapped, so calloc returned a tiny block then used as 2^61
+-- slots: compiled, the push below corrupted the heap ("RC underflow" or
+-- SIGSEGV); interpreted, an uncaught OCaml Invalid_argument. Both modes must
+-- now refuse the capacity with one message and exit 1 (test/dune checks it).
+mod Main do
+  needs IO.Console
+
+  fn main() do
+    let rb = RingBuf.push(RingBuf.make(2305843009213693952), 1)
+    println("unreachable: make(2^61) succeeded")
+    RingBuf.drop(rb)
+  end
+end

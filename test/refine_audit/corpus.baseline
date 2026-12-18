@@ -174,6 +174,8 @@ native_ctor_pattern_multi_param: coverage audit (user + stdlib): 415 enforced, 0
 native_ctor_pattern_multi_param: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ctor_shape_collision: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_ctor_shape_collision: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_curried_float_callback: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_curried_float_callback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_dataframe_groupby_count: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_dataframe_groupby_count: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_deep_drop_shared_child: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -562,6 +564,8 @@ native_nested_mod_qualcall: coverage audit (user + stdlib): 415 enforced, 0 iner
 native_nested_mod_qualcall: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_nested_option_float_match: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_nested_option_float_match: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_nested_option_unknown_inner: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_nested_option_unknown_inner: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_nested_pattern_ctor_name_collision: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_nested_pattern_ctor_name_collision: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_nested_record_field_capture: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -712,6 +716,12 @@ native_ring_buf_ops: coverage audit (user + stdlib): 415 enforced, 0 inert (warn
 native_ring_buf_ops: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_ring_buf_record_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_ring_buf_record_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_ringbuf_elements: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_ringbuf_elements: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_ringbuf_make_huge: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_ringbuf_make_huge: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_ringbuf_make_max: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_ringbuf_make_max: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_rpc_auto_enroll: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_rpc_auto_enroll: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_rpc_hash_elim: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

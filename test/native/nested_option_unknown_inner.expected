@@ -1,0 +1,36 @@
+-- unknown inner type
+is_some(Some(None)) = true
+is_none(Some(None)) = false
+to_list(Some(None)) len = 1
+to_list(Some(None)) head is_none = true
+unwrap_or(Some(None), Some(None)) is_none = true
+unwrap_or(None, None) is_none = true
+zip(Some(None), Some(7)) fst is_none = true
+zip(Some(None), Some(7)) snd = 7
+is_some(Some(Some(None))) = true
+Some(Some(None)) matched Some(Some(None))
+Array.get([Some(None)], 0) is_some = true
+Array.get([Some(None)], 0) matched Some(None)
+-- inner type Option(Int)
+is_some(Some(None)) = true
+is_none(Some(None)) = false
+to_list(Some(None)) len = 1
+to_list(Some(None)) head is_none = true
+unwrap_or(Some(None), Some(3)) is_none = true
+unwrap_or(None, Some(3)) = 3
+zip(Some(None), Some(7)) fst is_none = true
+zip(Some(None), Some(7)) snd = 7
+is_some(Some(Some(None))) = true
+Array.get([Some(None)], 0) is_some = true
+Array.get(_, 1) = Some(Some(5))
+-- inner type Option(Float)
+is_some(Some(None)) = true
+is_none(Some(None)) = false
+to_list(Some(None)) len = 1
+to_list(Some(None)) head is_none = true
+unwrap_or(Some(None), Some(0.0)) is_none = true
+zip(Some(None), Some(7)) fst is_none = true
+zip(Some(None), Some(7)) snd = 7
+is_some(Some(Some(None))) = true
+Array.get([Some(None)], 0) is_some = true
+Array.get(_, 1) = Some(Some(2.5))

@@ -19441,6 +19441,9 @@ void *native_float_arr_filter_mask(void *arr, void *mask) {
  * write position; the logical index convention (0 = oldest) matches the March
  * API.  Occupancy is driven entirely by head/size, never by slot nullness. */
 typedef struct { int64_t cap; int64_t head; int64_t size; int64_t slots[]; } march_ring;
+_Static_assert(sizeof(march_ring) == 24,
+               "march_ring header must be 24 bytes: ring_buf_make's capacity guard in "
+               "lib/eval/eval_builtins.ml hard-codes cap > 2305843009213693948 = (2^64 - 1 - 24) / 8");
 
 static void march_ring_dtor(void *p) {
     march_ring *r = (march_ring *)p;
@@ -19467,8 +19470,20 @@ void *ring_buf_make(int64_t cap) {
                 (long long)cap);
         exit(1);
     }
+    /* The store is sizeof(march_ring) + cap * 8 bytes; refuse a cap whose size
+     * does not fit in size_t, or the product wraps and calloc hands back a tiny
+     * block that is then used as cap slots.  The interpreter's ring_buf_make
+     * (lib/eval/eval_builtins.ml) prints the same message for the same caps. */
+    if ((uint64_t)cap > (SIZE_MAX - sizeof(march_ring)) / 8) {
+        fprintf(stderr, "march: ring_buf_make: capacity too large (allocation overflow), got %lld\n",
+                (long long)cap);
+        exit(1);
+    }
     march_ring *r = (march_ring *)calloc(1, sizeof(march_ring) + (size_t)cap * 8);
-    if (!r) { fputs("march: out of memory\n", stderr); exit(1); }
+    if (!r) {
+        fprintf(stderr, "march: ring_buf_make: out of memory, capacity %lld\n", (long long)cap);
+        exit(1);
+    }
     r->cap = cap; r->head = 0; r->size = 0;
     void *cell = march_alloc(40);
     ((march_hdr *)cell)->tag = MARCH_RESOURCE_TAG;
@@ -19536,6 +19551,19 @@ void *ring_buf_peek_oldest(void *cell) {
 void *ring_buf_peek_newest(void *cell) {
     march_ring *r = ring_of(cell);
     return ring_buf_get(cell, r->size - 1);
+}
+
+/* has(rb, i): 1 when logical index i (0 = oldest) holds an element, else 0.
+ * Not a March builtin: the compiled reader call sites ask it BEFORE pop/get/
+ * peek_* whenever Option(a) is a boxed cell there (lib/tir/llvm_emit.ml,
+ * emit_ring_buf_read).  The readers' niche answer cannot say it: a stored
+ * element can itself be null (None, Dot, a nullary ctor of any niche-shaped
+ * type), and then (None, rb) and (Some(None), rb) are the same words.  Pop
+ * and both peeks hold an answer exactly when has(rb, 0); get(rb, i) exactly
+ * when has(rb, i).  Borrows the cell. */
+int64_t ring_buf_has(void *cell, int64_t i) {
+    march_ring *r = ring_of(cell);
+    return i >= 0 && i < r->size;
 }
 
 /* size(rb), cap(rb): (Int, RingBuf(a)); the Int is low-bit tagged, the

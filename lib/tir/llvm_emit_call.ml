@@ -728,6 +728,16 @@ let emit_callptr_closure ~emit_atom ctx (fn_atom : Tir.atom)
       | Tir.AVar v ->
         (match v.Tir.v_ty with
          | Tir.TFn (ps, ret) when List.length ps = nargs -> ret
+         (* Partial application: FEWER arguments than parameters.  The
+            typechecker's curried `b -> a -> b` reaches here flattened to
+            TFn([b; a], b) ([Lower_types.convert_ty]) when the callee's type
+            comes from inference (e.g. a callback captured by a local fn, as in
+            Enum.fold), so `f(acc)` is a closure of the remaining parameters.
+            Without this arm the result fell through to [ctx.ret_ty] below:
+            inside a Float-returning fn the closure was unboxed as a Float and
+            released (specs/progress/2026-12-17-partial-application-float-result-corrupts-closure.md). *)
+         | Tir.TFn (ps, ret) when nargs >= 1 && nargs < List.length ps ->
+           Tir.TFn (List.filteri (fun i _ -> i >= nargs) ps, ret)
          (* A zero-argument call of a `() -> R` value: the typechecker's
             arrow for `fn -> e` converts to TFn([TTuple []], R) (or a TUnit
             parameter), but the lambda's
