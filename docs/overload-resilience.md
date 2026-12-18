@@ -131,15 +131,16 @@ signal to scale out, long before anything crashes.
 
 ## Step 3: Give callers deadlines they can trust
 
-`Actor.call(pid, Req, timeout_ms)` is deadline-honest under load: the caller **parks**
+`Actor.call(pid, Fetch, timeout_ms)` is deadline-honest under load: the caller **parks**
 until the reply or the deadline (it does not spin, so a thousand waiting callers cost
 the scheduler no effort), and replies are correlation-checked: a reply that arrives after
 its call already timed out is discarded, never delivered as the answer to a later call.
 That means the timeout you write is a real end-to-end bound you can build retry and
-fallback logic on:
+fallback logic on. A call that will not be answered returns sooner: `Err("actor died")`
+when the actor holding the call dies, `Err("abandoned: …")` when it declines.
 
 ```march
-match Actor.call(pid, FetchReq, 200) do
+match Actor.call(pid, Fetch, 200) do     -- `on Fetch(reply_to : Reply(Value))`
   Ok(v)  -> v
   Err(_) -> cached_fallback()     -- shed to the degraded path, don't wait
 end

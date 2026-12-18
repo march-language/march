@@ -66,6 +66,12 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **A queue's writer pid has a new type.** `NodeQueue` keeps its blocked `BlockSender`
+  callers as typed reply channels. Code that names the pid from
+  `ClusterNode.queue_for` as `Pid(NodeQueue.WriterState)` now writes
+  `Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int })`.
+  A named type cannot hold a reply channel, but a pid's type holds none, so `reply_misplaced`
+  no longer looks inside `Pid(...)`.
 - **The untyped call is now `Actor.call_untyped` / `Actor.reply_untyped`.** Run `forge fix`
   to migrate: it renames both, in every file.
   - Until then, `Actor.call` with a sentinel value, and a handler with an unannotated
@@ -86,6 +92,12 @@ git log is authoritative for exact commits.
   handler, before it reached the call, or while it kept the reply channel in its state.
   Compiled and interpreted. A reply channel kept with `actor_reply_retain` may have been
   handed to another actor, so a call kept that way still times out.
+
+### Documentation
+
+- **Typed `Actor.call` in the language reference.** "Synchronous Request-Reply" is
+  rewritten around call handlers and `Reply(T)`, with an "Older code" section on
+  `call_untyped`. The linear-types chapter has a new "Reply Channels" section.
 
 ## [0.10.0] - 2026-12-17
 
