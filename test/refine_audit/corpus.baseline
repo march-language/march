@@ -602,6 +602,8 @@ native_node_call_loopback: coverage audit (user + stdlib): 415 enforced, 0 inert
 native_node_call_loopback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_node_discovery: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_node_discovery: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_node_queue_waiters: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_node_queue_waiters: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_node_send_failed_msg: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_node_send_failed_msg: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_node_send_loopback: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -760,6 +762,8 @@ native_session_close_hold_released: coverage audit (user + stdlib): 415 enforced
 native_session_close_hold_released: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_session_node_fan_loopback: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_session_node_fan_loopback: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_session_outcome_superseded: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_session_outcome_superseded: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_session_party_released: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_session_party_released: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_set_ops_shared_comparator: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
