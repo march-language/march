@@ -1,0 +1,25 @@
+-- The untyped call form (a sentinel value) is now Actor.call_untyped.
+-- An untyped handler that still compiles: the rename is a hint.
+mod Main do
+  needs IO.Console
+
+  type OldReq = OldReq
+
+  actor Old do
+    state { ready : Bool }
+    init  { ready: true }
+
+    on Ask(reply_to) do
+      Actor.reply_untyped(reply_to, 1)
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Old)
+    match Actor.call(pid, OldReq, 1000) do
+      Ok(n) -> println(int_to_string(n))
+      Err(e) -> println(e)
+    end
+  end
+end

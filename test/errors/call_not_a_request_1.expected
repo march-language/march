@@ -1,0 +1,17 @@
+exit: 1
+-- ACTOR -------------- errors/call_not_a_request_1.march
+
+This is the untyped call form, a plain value as the message. It is now `Actor.call_untyped`; `Actor.call` takes a call handler's constructor. [call_not_a_request]
+
+18 |     match Actor.call(pid, CountReq, 1000) do
+                               ^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+18 -     match Actor.call(pid, CountReq, 1000) do
+18 +     match Actor.call_untyped(pid, CountReq, 1000) do
+
+
+
+after fix: exit 0

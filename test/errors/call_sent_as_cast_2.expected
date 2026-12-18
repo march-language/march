@@ -1,0 +1,39 @@
+exit: 1
+-- ACTOR --------------- errors/call_sent_as_cast_2.march
+
+`Bump` is a call handler of `Counter`: its handler answers through a reply channel, so it is sent with `Actor.call`, not `send`. [call_sent_as_cast]
+
+21 |     send(pid, Bump(1))
+                   ^^^^^^^
+
+
+
+-- LINEARITY ----------- errors/call_sent_as_cast_2.march
+
+`Request(Counter, Int)` is linear, but `Actor.cast` is generic in a parameter of that type, so it may drop or duplicate the value. [linear_generic_param]
+Consume the value here instead, or, if `Actor.cast` uses that parameter exactly once, mark it `linear` where `Actor.cast` is defined (`linear x : a`).
+
+22 |     Actor.cast(pid, Bump(2))
+         ^^^^^^^^^^
+
+    run `march --explain linear_generic_param`
+
+
+-- ACTOR --------------- errors/call_sent_as_cast_2.march
+
+`Bump` is a call handler of `Counter`: its handler answers through a reply channel, so it is sent with `Actor.call`, not `Actor.cast`. [call_sent_as_cast]
+
+22 |     Actor.cast(pid, Bump(2))
+                         ^^^^^^^
+
+
+
+-- ACTOR --------------- errors/call_sent_as_cast_2.march
+
+`Inc` does not take a reply channel, so it is not a call. Send it with `Actor.cast`, or give its handler a `Reply(T)` first parameter. [call_not_a_request]
+
+23 |     match Actor.call(pid, Inc(3), 1000) do
+                               ^^^^^^
+
+
+

@@ -1550,13 +1550,19 @@ let builtin_bindings : (string * scheme) list =
     ("byte_to_char", Mono (TArrow (t_int, t_string)));
     (* Actor message-passing builtins *)
     ("actor_cast",  poly2 (fun a b -> TArrow (a, TArrow (b, t_unit))));
+    (* actor_call takes a call constructor's Request(m, a) and answers a; the
+       request's actor is checked against the pid at the call site
+       (check_call_site). *)
     ("actor_call",
       let pid_a = fresh_var 0 in
-      let msg_b = fresh_var 0 in
+      let msg_m = fresh_var 0 in
       let ret_c = fresh_var 0 in
-      Poly ([get_id pid_a; get_id msg_b; get_id ret_c], [],
-        TArrow (pid_a, TArrow (msg_b, TArrow (t_int, t_result ret_c t_string)))));
-    ("actor_reply", poly2 (fun a b -> TArrow (a, TArrow (b, t_unit))));
+      Poly ([get_id pid_a; get_id msg_m; get_id ret_c], [],
+        TArrow (pid_a, TArrow (TCon ("Actor.Request", [msg_m; ret_c]),
+                               TArrow (t_int, t_result ret_c t_string)))));
+    (* The typed call (specs/2026-12-15-typed-actor-call-design.md): a call
+       constructor's request, answered through the handler's Reply(a). *)
+    ("actor_reply", poly1 (fun a -> TArrow (TCon ("Actor.Reply", [a]), TArrow (a, t_unit))));
     (* The untyped call form: what actor_call / actor_reply were before the
        typed form (specs/2026-12-15-typed-actor-call-design.md, Compatibility). *)
     ("actor_call_untyped",
@@ -1567,7 +1573,7 @@ let builtin_bindings : (string * scheme) list =
         TArrow (pid_a, TArrow (msg_b, TArrow (t_int, t_result ret_c t_string)))));
     ("actor_reply_untyped", poly2 (fun a b -> TArrow (a, TArrow (b, t_unit))));
     (* Decline a call with a reason: the caller gets Err("abandoned: " ++ reason). *)
-    ("actor_abandon", poly1 (fun a -> TArrow (a, TArrow (t_string, t_unit))));
+    ("actor_abandon", poly1 (fun a -> TArrow (TCon ("Actor.Reply", [a]), TArrow (t_string, t_unit))));
     (* Hold a call's reply ref across handler turns (see march_actor_reply_retain). *)
     ("actor_reply_retain", poly1 (fun a -> TArrow (a, a)));
     (* actor_send_after/actor_cancel_timer (specs/progress/2026-08-12-language-
@@ -2323,7 +2329,11 @@ let builtin_types : (string * int) list =
        a bare `Handle`: that name is the typestate Handle(r, s) of
        stdlib/handle.march, which is always_linear. *)
     ("File.Handle", 0); ("File.Dir", 0); ("Socket", 0); ("Listener", 0);
-    ("Process", 0); ]
+    ("Process", 0);
+    (* Typed Actor.call (specs/2026-12-15-typed-actor-call-design.md): the
+       reply channel a call handler's first parameter receives, and the value
+       a call constructor builds. Printed `Reply(a)` / `Request(m, a)`. *)
+    ("Actor.Reply", 1); ("Actor.Request", 2); ]
 
 let () =
   List.iter (fun (n, _) -> Hashtbl.replace Typecheck_env.builtin_type_keys n ())
@@ -2337,22 +2347,22 @@ let builtin_ctors : (string * ctor_info) list =
   let mk_var s = Ast.TyVar { txt = s; span = Ast.dummy_span } in
   let mk_ty name args = Ast.TyCon ({ txt = name; span = Ast.dummy_span }, args) in
   let mk_list_ty s = Ast.TyCon ({ txt = "List"; span = Ast.dummy_span }, [mk_var s]) in
-  let some_ci  = { ci_type = "Option"; ci_params = ["a"];      ci_arg_tys = [mk_var "a"]; ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false } in
-  let none_ci  = { ci_type = "Option"; ci_params = ["a"];      ci_arg_tys = []; ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false } in
-  let ok_ci    = { ci_type = "Result"; ci_params = ["a"; "e"]; ci_arg_tys = [mk_var "a"]; ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false } in
-  let err_ci   = { ci_type = "Result"; ci_params = ["a"; "e"]; ci_arg_tys = [mk_var "e"]; ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false } in
-  let nil_ci   = { ci_type = "List";   ci_params = ["a"];      ci_arg_tys = []; ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false } in
+  let some_ci  = { ci_type = "Option"; ci_params = ["a"];      ci_arg_tys = [mk_var "a"]; ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false; ci_reply = None } in
+  let none_ci  = { ci_type = "Option"; ci_params = ["a"];      ci_arg_tys = []; ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false; ci_reply = None } in
+  let ok_ci    = { ci_type = "Result"; ci_params = ["a"; "e"]; ci_arg_tys = [mk_var "a"]; ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false; ci_reply = None } in
+  let err_ci   = { ci_type = "Result"; ci_params = ["a"; "e"]; ci_arg_tys = [mk_var "e"]; ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false; ci_reply = None } in
+  let nil_ci   = { ci_type = "List";   ci_params = ["a"];      ci_arg_tys = []; ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false; ci_reply = None } in
   let cons_ci  = { ci_type = "List";   ci_params = ["a"];
-                   ci_arg_tys = [mk_var "a"; mk_list_ty "a"]; ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false } in
+                   ci_arg_tys = [mk_var "a"; mk_list_ty "a"]; ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false; ci_reply = None } in
   let normal_ci = { ci_type = "DownReason"; ci_params = []; ci_arg_tys = [];
-                    ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false } in
+                    ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false; ci_reply = None } in
   let killed_ci = { normal_ci with ci_type = "DownReason" } in
   let crash_ci = { normal_ci with ci_arg_tys = [mk_ty "String" []] } in
   let down_ci = { ci_type = "Down"; ci_params = ["a"];
                   ci_arg_tys = [mk_ty "Int" [];
                                 mk_ty "Pid" [mk_var "a"];
                                 mk_ty "DownReason" []];
-                  ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false } in
+                  ci_module = ""; ci_vis = Ast.Public; ci_is_actor_msg = false; ci_reply = None } in
   [ ("Some",        some_ci);  ("Option.Some", some_ci);
     ("None",        none_ci);  ("Option.None", none_ci);
     ("Ok",          ok_ci);    ("Result.Ok",   ok_ci);

@@ -189,7 +189,7 @@ mod Actor do
 
   See the module header for a complete program.
   """
-  fn call(pid, msg, timeout_ms) do
+  fn call(pid, msg : Actor.Request(m, a), timeout_ms : Int) : Result(a, String) do
     actor_call(pid, msg, timeout_ms)
   end
 
@@ -203,8 +203,8 @@ mod Actor do
         state
       end
   """
-  fn reply(ref_id, result) do
-    actor_reply(ref_id, result)
+  fn reply(reply_to : Actor.Reply(a), result : a) : Unit do
+    actor_reply(reply_to, result)
   end
 
   doc """
@@ -252,8 +252,21 @@ mod Actor do
         state
       end
   """
-  fn abandon(reply_to, reason : String) do
+  fn abandon(reply_to : Actor.Reply(a), reason : String) : Unit do
     actor_abandon(reply_to, reason)
+  end
+
+  doc """
+  Answer a call whose handler returns nothing: `on Stop(reply_to : Reply(Unit))`.
+  Same as `Actor.reply(reply_to, ())`.
+
+      on Flush(reply_to : Reply(Unit)) do
+        Actor.ack(reply_to)
+        { state with buffer: Nil }
+      end
+  """
+  fn ack(reply_to : Actor.Reply(Unit)) : Unit do
+    actor_reply(reply_to, ())
   end
 
   doc """

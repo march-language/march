@@ -3293,6 +3293,187 @@ let note_field_fn_values env (key : string) (flds : (string * Ast.expr) list) =
         field_fn_values := (key, fname, what, n, span) :: !field_fn_values
       | _ -> ()) flds
 
+(** [Some t] when a parameter annotation is `Reply(t)` meaning the builtin
+    reply channel: `Actor.Reply(t)` always, a bare `Reply(t)` unless a type
+    named `Reply` is in scope (then it is that type). *)
+let reply_annotation env (ty : Ast.ty option) : Ast.ty option =
+  match ty with
+  | Some (Ast.TyCon ({ txt = "Actor.Reply"; _ }, [t])) -> Some t
+  | Some (Ast.TyCon ({ txt = "Reply"; _ }, [t])) when lookup_type "Reply" env = None -> Some t
+  | _ -> None
+
+(* ── Where a reply channel may be (reply_misplaced) ───────────────────────
+   A Reply(T) is a handler's parameter, a variable, a state field (alone, in
+   an Option, or as a LinearMap value) or a message's argument: the places
+   the runtime's open-call table can follow it to a holder (design,
+   Deviation 7). *)
+
+let is_reply_ty_name env (n : Ast.name) =
+  n.txt = "Actor.Reply" || (n.txt = "Reply" && lookup_type "Reply" env = None)
+
+(** The first reply channel inside a surface type. *)
+let rec find_reply_ty env (t : Ast.ty) : Ast.span option =
+  match t with
+  | Ast.TyCon (n, [_]) when is_reply_ty_name env n -> Some n.span
+  | Ast.TyCon (_, ts) | Ast.TyTuple ts -> List.find_map (find_reply_ty env) ts
+  | Ast.TyArrow (a, b) ->
+    (match find_reply_ty env a with Some s -> Some s | None -> find_reply_ty env b)
+  | Ast.TyRecord fs -> List.find_map (fun (_, t) -> find_reply_ty env t) fs
+  | Ast.TyLinear (_, t) | Ast.TyScoped t | Ast.TyNeeds (t, _) | Ast.TyRefine (t, _, _) ->
+    find_reply_ty env t
+  | _ -> None
+
+let report_reply_misplaced env ~(span : Ast.span) (where : string) =
+  Err.report env.errors
+    { severity = Err.Error; span;
+      message = Printf.sprintf
+          "A reply channel (`Reply(T)`) cannot be %s. It can be a handler's \
+           parameter, a variable, a state field (alone, in an `Option`, or as a \
+           `LinearMap` value), or an argument of a message that is not a call."
+          where;
+      labels = []; notes = []; code = Err.Code.reply_misplaced; fix = None }
+
+(** A reply type's own value type may not be a reply. *)
+let check_reply_payload env (t : Ast.ty) =
+  match t with
+  | Ast.TyCon (n, [v]) when is_reply_ty_name env n ->
+    Option.iter (fun span -> report_reply_misplaced env ~span "the value a reply carries")
+      (find_reply_ty env v)
+  | _ -> ()
+
+(** Declarations: a type's fields, an actor's state fields and handler
+    parameters. *)
+let check_reply_placement_decl env (d : Ast.decl) =
+  match d with
+  | Ast.DType (_, _, _, td, _) ->
+    let tys = match td with
+      | Ast.TDVariant vs -> List.concat_map (fun (v : Ast.variant) -> v.var_args) vs
+      | Ast.TDRecord fs -> List.map (fun (f : Ast.field) -> f.fld_ty) fs
+      | _ -> [] in
+    List.iter (fun t ->
+        Option.iter (fun span -> report_reply_misplaced env ~span "a field of a type")
+          (find_reply_ty env t)) tys
+  | Ast.DActor (_, _, actor, _) ->
+    List.iter (fun (f : Ast.field) ->
+        match f.fld_ty with
+        | Ast.TyCon (n, [_]) when is_reply_ty_name env n -> check_reply_payload env f.fld_ty
+        | Ast.TyCon ({ txt = "Option"; _ }, [inner])
+        | Ast.TyCon ({ txt = "LinearMap"; _ }, [_; inner])
+          when (match inner with Ast.TyCon (n, [_]) -> is_reply_ty_name env n | _ -> false) ->
+          check_reply_payload env inner
+        | t ->
+          Option.iter (fun span ->
+              report_reply_misplaced env ~span
+                "inside a state field's type other than `Option` or a `LinearMap` value")
+            (find_reply_ty env t)) actor.actor_state;
+    List.iter (fun (h : Ast.actor_handler) ->
+        let is_call = match h.ah_params with
+          | p :: _ -> reply_annotation env p.Ast.param_ty <> None | [] -> false in
+        List.iteri (fun i (p : Ast.param) ->
+            match p.param_ty with
+            | None -> ()
+            | Some (Ast.TyCon (n, [_]) as t) when is_reply_ty_name env n ->
+              if is_call && i > 0 then
+                report_reply_misplaced env ~span:n.span "part of a call's payload"
+              else check_reply_payload env t
+            | Some t ->
+              Option.iter (fun span ->
+                  report_reply_misplaced env ~span "inside a message parameter's type")
+                (find_reply_ty env t)) h.ah_params) actor.actor_handlers
+  | _ -> ()
+
+(* ── Typed Actor.call: call-site checks ──────────────────────────────────
+   specs/2026-12-15-typed-actor-call-design.md. A call constructor builds an
+   [Actor.Request(<Actor>_Msg, a)], which only [Actor.call] takes; the
+   untyped call form is [Actor.call_untyped]. *)
+
+(** The actor a message type belongs to: `Counter` for `Counter_Msg`. *)
+let actor_of_msg_type_name (t : string) : string option =
+  let t = Typecheck_nominal.display t in
+  let sfx = "_Msg" in
+  let n = String.length t and k = String.length sfx in
+  if n > k && String.sub t (n - k) k = sfx then Some (String.sub t 0 (n - k)) else None
+
+(** The constructor a message expression names, for a message. *)
+let msg_ctor_name (msg : Ast.expr) : string option =
+  match msg with
+  | Ast.ECon (n, _, _) | Ast.EVar n -> Some n.txt
+  | _ -> None
+
+(** A call request used as a plain message (`send`, a cast, a timer). *)
+let check_not_request env ~(span : Ast.span) ?(how = "`send`") (msg : Ast.expr) (msg_ty : ty) : unit =
+  match repr msg_ty with
+  | TCon ("Actor.Request", [m; _]) ->
+    let actor = match repr m with
+      | TCon (mt, _) -> actor_of_msg_type_name mt | _ -> None in
+    let what = match msg_ctor_name msg with
+      | Some c -> Printf.sprintf "`%s`" c | None -> "This message" in
+    Err.report env.errors
+      { severity = Err.Error; span;
+        message = Printf.sprintf
+            "%s is a call handler%s: its handler answers through a reply channel, \
+             so it is sent with `Actor.call`, not %s."
+            what
+            (match actor with Some a -> Printf.sprintf " of `%s`" a | None -> "")
+            how;
+        labels = []; notes = [];
+        code = Err.Code.call_sent_as_cast; fix = None }
+  | _ -> ()
+
+(** The callee of an application, with the span of the part a rename edits:
+    [(name, span, span_is_whole_name)]. *)
+let app_callee (f : Ast.expr) : (string * Ast.span * bool) option =
+  match f with
+  | Ast.EVar n ->
+    let sp = n.Ast.span in
+    let whole = sp.Ast.start_line = sp.Ast.end_line
+                && sp.Ast.end_col - sp.Ast.start_col = String.length n.txt in
+    Some (n.txt, sp, whole)
+  | Ast.EField ((Ast.EVar m | Ast.ECon (m, [], _)), n, _) -> Some (m.txt ^ "." ^ n.txt, n.span, false)
+  | _ -> None
+
+(** [Actor.call] / [actor_call] given something other than a call request.
+    Runs after the application was inferred: [msg_ty] is the message's own
+    type, and the type mismatch the application raised against [Request]
+    (since [errors_mark]) is replaced by this one diagnostic. *)
+let check_call_site env ~errors_mark ~(callee : string * Ast.span * bool)
+    ~(pid : Ast.expr) ~(pid_ty : ty) ~(msg : Ast.expr) ~(msg_ty : ty) : unit =
+  let msg_span = span_of_expr msg in
+  let drop_mismatch () =
+    let rec fresh acc = function
+      | l when l == errors_mark -> acc
+      | [] -> acc
+      | d :: rest -> fresh (d :: acc) rest in
+    let mine = List.filter (fun (d : Err.diagnostic) ->
+        d.code = Err.Code.type_mismatch && d.span = msg_span)
+        (fresh [] env.errors.Err.diagnostics) in
+    env.errors.Err.diagnostics <-
+      List.filter (fun d -> not (List.memq d mine)) env.errors.Err.diagnostics in
+  let report message fix =
+    drop_mismatch ();
+    Err.report env.errors
+      { severity = Err.Error; span = msg_span; message; labels = []; notes = [];
+        code = Err.Code.call_not_a_request; fix } in
+  match repr msg_ty with
+  | TVar _ | TError -> ()
+  | TCon ("Actor.Request", [m; _]) ->
+    check_send_target env ~span:msg_span ~pid_expr:pid pid_ty msg (repr m)
+  | TCon (mt, []) when actor_of_msg_type_name mt <> None ->
+    let what = match msg_ctor_name msg with
+      | Some c -> Printf.sprintf "`%s`" c | None -> "This message" in
+    report (Printf.sprintf
+              "%s does not take a reply channel, so it is not a call. Send it with \
+               `Actor.cast`, or give its handler a `Reply(T)` first parameter." what)
+      None
+  | _ ->
+    let (name, sp, whole) = callee in
+    let text =
+      if name = "actor_call" then "actor_call_untyped"
+      else if whole then "Actor.call_untyped" else "call_untyped" in
+    report "This is the untyped call form, a plain value as the message. It is now \
+            `Actor.call_untyped`; `Actor.call` takes a call handler's constructor."
+      (Some (Err.fix (Err.FReplace { span = sp; text })))
+
 let rec infer_expr env (e : Ast.expr) : ty =
   set_vault_type_map env;
   let errors_mark = env.errors.Err.diagnostics in
@@ -5423,6 +5604,7 @@ let rec infer_expr env (e : Ast.expr) : ty =
       let msg_ty =
         with_suggest_need msg (NeedSendTo pid_ty) (fun () -> infer_expr env msg) in
       check_send_target env ~span:(span_of_expr msg) ~pid_expr:cap pid_ty msg msg_ty;
+      check_not_request env ~span:(span_of_expr msg) msg msg_ty;
       (* send() returns Option(Unit): Some(()) when the message was enqueued,
          None when the target actor is dead/unknown (fire-and-forget drop).
          This is the ACTUAL contract of both backends — the interpreter's ESend
@@ -5737,6 +5919,46 @@ let rec infer_expr env (e : Ast.expr) : ty =
      && Err.error_since env.errors errors_mark then
     poison_linear_operands env e;
   Hashtbl.replace env.type_map (span_of_expr e) (repr result);
+  (* Typed Actor.call: where a reply channel went, and what a call, a cast
+     or a timer was handed. *)
+  let ty_of ex = match Hashtbl.find_opt env.type_map (span_of_expr ex) with
+    | Some t -> Some (repr t) | None -> None in
+  let rec is_reply = function
+    | Some (TCon ("Actor.Reply", _)) -> true
+    | Some (TLin (_, t)) -> is_reply (Some (repr t))
+    | _ -> false in
+  let misplaced_args where args =
+    List.iter (fun a -> if is_reply (ty_of a) then
+                  report_reply_misplaced env ~span:(span_of_expr a) where) args in
+  (match e with
+   | Ast.ETuple (es, _) -> misplaced_args "part of a tuple" es
+   | Ast.ECon (_, (_ :: _ as args), _) ->
+     (match repr result with
+      | TCon ("Option", _) -> ()
+      | TCon ("Actor.Request", _) -> misplaced_args "part of a call's payload" args
+      | TCon (t, []) when actor_of_msg_type_name t <> None -> ()
+      | _ -> misplaced_args "a constructor's argument" args)
+   | Ast.EApp (f, [_; v], _) ->
+     (match app_callee f with
+      | Some (("Actor.reply" | "actor_reply"), _, _) ->
+        misplaced_args "the value a reply carries" [v]
+      | _ -> ())
+   | _ -> ());
+  (match e with
+   | Ast.EApp (f, args, _) ->
+     let ty_of ex = match Hashtbl.find_opt env.type_map (span_of_expr ex) with
+       | Some t -> t | None -> fresh_var env.level in
+     (match app_callee f, args with
+      | Some ((("Actor.call" | "actor_call"), _, _) as callee), [pid; msg; _] ->
+        check_call_site env ~errors_mark ~callee ~pid ~pid_ty:(ty_of pid) ~msg ~msg_ty:(ty_of msg)
+      | Some (("Actor.cast" | "actor_cast"), _, _), [_; msg] ->
+        check_not_request env ~span:(span_of_expr msg) ~how:"`Actor.cast`" msg (ty_of msg)
+      | Some (("send_checked"), _, _), [_; msg] ->
+        check_not_request env ~span:(span_of_expr msg) ~how:"`send_checked`" msg (ty_of msg)
+      | Some (("Actor.send_after" | "actor_send_after"), _, _), _ :: msg :: _ ->
+        check_not_request env ~span:(span_of_expr msg) ~how:"a timer" msg (ty_of msg)
+      | _ -> ())
+   | _ -> ());
   (match e with
    | Ast.EApp (Ast.EVar callee, _, sp) ->
      let member = Typecheck_nominal.short_of callee.txt in
@@ -8647,6 +8869,73 @@ let check_crash_branches env ~proto (pdef : Ast.protocol_def) : unit =
   in
   walk ~tail:[] ~dead:[] pdef.Ast.proto_steps
 
+
+(** A call handler written before calls were typed: its first parameter has
+    no annotation, and replying with the now-typed [Actor.reply] made it a
+    [Reply]. Report it once, at the parameter, as [reply_untyped_rename],
+    with a machine fix renaming each reply on it to [Actor.reply_untyped]
+    (so one [forge fix] run migrates the handler). It replaces any linearity
+    diagnostic on the parameter raised while the handler was checked
+    ([diags_before] is the diagnostic list before that), and is then an
+    error; where the handler still checks it is a hint. *)
+let check_untyped_reply_param env (h : Ast.actor_handler)
+    ~(diags_before : Err.diagnostic list) =
+  match h.ah_params with
+  | (p : Ast.param) :: _ when p.param_ty = None ->
+    let name = p.param_name.txt in
+    (match lookup_var name env with
+     | Some sch ->
+       (match repr (scheme_body sch) with
+        | TCon ("Actor.Reply", _) ->
+          let errs = env.errors in
+          let rec fresh acc = function
+            | l when l == diags_before -> acc
+            | [] -> acc
+            | d :: rest -> fresh (d :: acc) rest in
+          let fresh_diags = fresh [] errs.Err.diagnostics in
+          let quoted = "`" ^ name ^ "`" in
+          let mentions (d : Err.diagnostic) =
+            let m = d.message and q = quoted in
+            let lm = String.length m and lq = String.length q in
+            let rec go i = i + lq <= lm && (String.sub m i lq = q || go (i + 1)) in
+            go 0 in
+          let is_lin (d : Err.diagnostic) =
+            d.severity = Err.Error
+            && String.length d.code >= 7 && String.sub d.code 0 7 = "linear_"
+            && mentions d in
+          let replaced = List.filter is_lin fresh_diags in
+          errs.Err.diagnostics <-
+            List.filter (fun d -> not (List.memq d replaced)) errs.Err.diagnostics;
+          let edits =
+            List.filter_map (fun (callee, (ns : Ast.span), _, args) ->
+                match callee, args with
+                | ("Actor.reply" | "actor_reply"), Ast.EVar v :: _ when v.Ast.txt = name ->
+                  let whole = ns.Ast.start_line = ns.Ast.end_line
+                              && ns.Ast.end_col - ns.Ast.start_col = String.length callee in
+                  let text =
+                    if callee = "actor_reply" then "actor_reply_untyped"
+                    else if whole then "Actor.reply_untyped"
+                    else "reply_untyped" in
+                  Some (Err.FReplace { span = ns; text })
+                | _ -> None)
+              (March_ast.Calls.calls_with_args [] h.ah_body) in
+          Err.report errs
+            { severity = (if replaced = [] then Err.Hint else Err.Error);
+              span = p.param_name.span;
+              message = Printf.sprintf
+                  "%s has no type, so `%s` is an untyped call handler: reply with \
+                   `Actor.reply_untyped`, or annotate it `Reply(T)`."
+                  quoted h.ah_msg.txt;
+              labels = []; notes = [];
+              code = Err.Code.reply_untyped_rename;
+              fix = (match edits with
+                  | [] -> None
+                  | [e] -> Some (Err.fix e)
+                  | es -> Some (Err.fix (Err.FMulti es))) }
+        | _ -> ())
+     | None -> ())
+  | _ -> ()
+
 (** Register actor [name] as a zero-arg constructor (so `spawn(Name)`
     typechecks) and each `on Msg(...)` handler as a constructor of
     "<Name>_Msg", owned by module [ci_module], under every key
@@ -8663,7 +8952,7 @@ let register_actor_ctors ~ci_module env (name : Ast.name) (actor : Ast.actor_def
   if ci_module <> "" then Hashtbl.replace env.actor_names (ci_module ^ "." ^ name.txt) ();
   let env = { env with ctors =
     add_ctor name.txt { ci_type = name.txt; ci_params = []; ci_arg_tys = []; ci_module; ci_vis = Ast.Public;
-                        ci_is_actor_msg = false }
+                        ci_is_actor_msg = false; ci_reply = None }
       env.ctors } in
   List.fold_left (fun acc_env (h : Ast.actor_handler) ->
       let arg_tys = List.mapi (fun i (p : Ast.param) ->
@@ -8675,15 +8964,25 @@ let register_actor_ctors ~ci_module env (name : Ast.name) (actor : Ast.actor_def
             Ast.TyVar { txt = Printf.sprintf "$p%d_%s" i h.ah_msg.txt;
                         span = p.param_name.span }
         ) h.ah_params in
+      (* A first parameter annotated `Reply(T)` makes this a call handler:
+         the channel is the runtime's to supply, so the constructor takes the
+         rest (placeholders keep their original indices). *)
+      let reply, arg_tys = match h.ah_params, arg_tys with
+        | p0 :: _, _ :: rest ->
+          (match reply_annotation env p0.Ast.param_ty with
+           | Some t -> Some t, rest
+           | None -> None, arg_tys)
+        | _ -> None, arg_tys in
       let ci = { ci_type = actor_msg_type_name name.txt; ci_params = [];
                  ci_arg_tys = arg_tys; ci_module; ci_vis = Ast.Public;
-                 ci_is_actor_msg = true } in
+                 ci_is_actor_msg = true; ci_reply = reply } in
       { acc_env with ctors =
           List.fold_left (fun ctors k -> add_ctor k ci ctors) acc_env.ctors
             (actor_msg_ctor_keys ~ci_module name.txt h.ah_msg.txt) }
     ) env actor.actor_handlers
 
 let rec check_decl env (d : Ast.decl) : env =
+  check_reply_placement_decl env d;
   match d with
   | Ast.DFn (def, sp) ->
     let sch = check_fn env def sp in
@@ -8891,7 +9190,7 @@ let rec check_decl env (d : Ast.decl) : env =
                     ; ci_arg_tys = v.var_args
                     ; ci_module  = env.current_module
                     ; ci_vis     = v.var_vis
-                    ; ci_is_actor_msg = false } in
+                    ; ci_is_actor_msg = false; ci_reply = None } in
            (* Register both bare "CtorName" and qualified "TypeName.CtorName"
               so users can write either form for disambiguation. *)
            let qual_key = name.txt ^ "." ^ v.var_name.txt in
@@ -9116,6 +9415,7 @@ let rec check_decl env (d : Ast.decl) : env =
            enforced the sender's half and dropped the receiver's.  See
            specs/todos/2026-09-11-linear-actor-handler-parameter-untracked.md. *)
         report_duplicate_params env h.ah_params;
+        let diags_before = env.errors.Err.diagnostics in
         let handler_env =
           List.fold_left
             (fun e (p : Ast.param) -> bind_lam_param e p.Ast.param_name.Ast.span p None)
@@ -9158,7 +9458,8 @@ let rec check_decl env (d : Ast.decl) : env =
               labels = [ { Err.lbl_span = span_of_expr h.ah_body;
                            lbl_message = "this is " ^ article_ty (repr inferred) } ];
               notes = actor_handler_hints (repr state_ty) (repr inferred);
-              code = Err.Code.actor_handler_state_type; fix = None }
+              code = Err.Code.actor_handler_state_type; fix = None };
+        check_untyped_reply_param handler_env h ~diags_before
       ) actor.actor_handlers;
     (* The `on_stop` terminate callback: `state` (the final state) and `self`
        in scope, exactly as in a handler, but no message params and no
@@ -14099,7 +14400,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
                     constructor side must agree by carrying the bare type. *)
                  let ci = { ci_type = Typecheck_nominal.decl_identity name; ci_params = param_names;
                             ci_arg_tys = v.var_args; ci_module = prefix; ci_vis = v.var_vis;
-                            ci_is_actor_msg = false } in
+                            ci_is_actor_msg = false; ci_reply = None } in
                  (* Only seed the bare module-qualified ctor key (`Mod.Ctor`)
                     for PUBLIC constructors.  A private constructor — notably an
                     `opaque type`'s, whose variants the parser marks Private
@@ -14127,7 +14428,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
                    let type_qctor = qname ^ "." ^ v.var_name.txt in
                    let type_ci = { ci_type = Typecheck_nominal.decl_identity name; ci_params = param_names;
                                    ci_arg_tys = v.var_args; ci_module = prefix; ci_vis = v.var_vis;
-                                   ci_is_actor_msg = false } in
+                                   ci_is_actor_msg = false; ci_reply = None } in
                    let acc = { acc with ctors = add_ctor type_qctor type_ci acc.ctors } in
                    (* A type exported opaquely by a sibling `sig` keeps its
                       constructors hidden: don't seed the short (bare / bare-type)
@@ -14233,7 +14534,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
                         ; ci_arg_tys = v.var_args
                         ; ci_module  = m.Ast.mod_name.txt
                         ; ci_vis     = v.var_vis
-                        ; ci_is_actor_msg = false } in
+                        ; ci_is_actor_msg = false; ci_reply = None } in
                (* Register the type-qualified key ("TypeName.CtorName") in this
                   forward-reference pass, not just in check_decl: sibling DMods
                   are typechecked before the entry module's own DTypes are
@@ -14250,30 +14551,7 @@ let check_module_core ?(errors = Err.create ()) ?seed_env (m : Ast.module_)
            { env1 with records = StrMap.add name.txt (param_names, field_pairs) env1.records }
          | _ -> env1)
       | Ast.DActor (_, name, actor, _) ->
-        (* Register actor name as a zero-arg constructor and message ctors.
-           Same arity fix as in check_decl: include unannotated params as
-           unique TyVar placeholders so constructor arity is always correct. *)
-        Hashtbl.replace env.actor_names name.txt ();
-        Hashtbl.replace env.actor_names (m.Ast.mod_name.txt ^ "." ^ name.txt) ();
-        let env1 = { env with ctors =
-          add_ctor name.txt { ci_type = name.txt; ci_params = []; ci_arg_tys = []; ci_module = m.Ast.mod_name.txt; ci_vis = Ast.Public;
-                              ci_is_actor_msg = false }
-            env.ctors } in
-        List.fold_left (fun acc_env (h : Ast.actor_handler) ->
-            let arg_tys = List.mapi (fun i (p : Ast.param) ->
-                match p.param_ty with
-                | Some ty -> ty
-                | None ->
-                  Ast.TyVar { txt = Printf.sprintf "$p%d_%s" i h.ah_msg.txt;
-                              span = p.param_name.span }
-              ) h.ah_params in
-            let ci = { ci_type = actor_msg_type_name name.txt; ci_params = [];
-                       ci_arg_tys = arg_tys; ci_module = m.Ast.mod_name.txt; ci_vis = Ast.Public;
-                       ci_is_actor_msg = true } in
-            { acc_env with ctors =
-                List.fold_left (fun ctors k -> add_ctor k ci ctors) acc_env.ctors
-                  (actor_msg_ctor_keys ~ci_module:m.Ast.mod_name.txt name.txt h.ah_msg.txt) }
-          ) env1 actor.actor_handlers
+        register_actor_ctors ~ci_module:m.Ast.mod_name.txt env name actor
       | Ast.DSig (name, sdef, _) ->
         { env with sigs = (name.txt, sdef) :: env.sigs }
       | Ast.DInterface (idef, _) ->
@@ -14949,7 +15227,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
                     constructor side must agree by carrying the bare type. *)
                  let ci = { ci_type = Typecheck_nominal.decl_identity name; ci_params = param_names;
                             ci_arg_tys = v.var_args; ci_module = prefix; ci_vis = v.var_vis;
-                            ci_is_actor_msg = false } in
+                            ci_is_actor_msg = false; ci_reply = None } in
                  (* Only seed the bare module-qualified ctor key (`Mod.Ctor`)
                     for PUBLIC constructors.  A private constructor — notably an
                     `opaque type`'s, whose variants the parser marks Private
@@ -14977,7 +15255,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
                    let type_qctor = qname ^ "." ^ v.var_name.txt in
                    let type_ci = { ci_type = Typecheck_nominal.decl_identity name; ci_params = param_names;
                                    ci_arg_tys = v.var_args; ci_module = prefix; ci_vis = v.var_vis;
-                                   ci_is_actor_msg = false } in
+                                   ci_is_actor_msg = false; ci_reply = None } in
                    let acc = { acc with ctors = add_ctor type_qctor type_ci acc.ctors } in
                    (* A type exported opaquely by a sibling `sig` keeps its
                       constructors hidden: don't seed the short (bare / bare-type)
@@ -15061,7 +15339,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
                         ; ci_arg_tys = v.var_args
                         ; ci_module  = m.Ast.mod_name.txt
                         ; ci_vis     = v.var_vis
-                        ; ci_is_actor_msg = false } in
+                        ; ci_is_actor_msg = false; ci_reply = None } in
                (* Register the type-qualified key ("TypeName.CtorName") in this
                   forward-reference pass, not just in check_decl: sibling DMods
                   are typechecked before the entry module's own DTypes are
@@ -15078,27 +15356,7 @@ let check_module_with_env (env : env) (m : Ast.module_) : Err.ctx * (Ast.span, t
            { env1 with records = StrMap.add name.txt (param_names, field_pairs) env1.records }
          | _ -> env1)
       | Ast.DActor (_, name, actor, _) ->
-        Hashtbl.replace env.actor_names name.txt ();
-        Hashtbl.replace env.actor_names (m.Ast.mod_name.txt ^ "." ^ name.txt) ();
-        let env1 = { env with ctors =
-          add_ctor name.txt { ci_type = name.txt; ci_params = []; ci_arg_tys = []; ci_module = m.Ast.mod_name.txt; ci_vis = Ast.Public;
-                              ci_is_actor_msg = false }
-            env.ctors } in
-        List.fold_left (fun acc_env (h : Ast.actor_handler) ->
-            let arg_tys = List.mapi (fun i (p : Ast.param) ->
-                match p.param_ty with
-                | Some ty -> ty
-                | None ->
-                  Ast.TyVar { txt = Printf.sprintf "$p%d_%s" i h.ah_msg.txt;
-                              span = p.param_name.span }
-              ) h.ah_params in
-            let ci = { ci_type = actor_msg_type_name name.txt; ci_params = [];
-                       ci_arg_tys = arg_tys; ci_module = m.Ast.mod_name.txt; ci_vis = Ast.Public;
-                       ci_is_actor_msg = true } in
-            { acc_env with ctors =
-                List.fold_left (fun ctors k -> add_ctor k ci ctors) acc_env.ctors
-                  (actor_msg_ctor_keys ~ci_module:m.Ast.mod_name.txt name.txt h.ah_msg.txt) }
-          ) env1 actor.actor_handlers
+        register_actor_ctors ~ci_module:m.Ast.mod_name.txt env name actor
       | Ast.DSig (name, sdef, _) ->
         { env with sigs = (name.txt, sdef) :: env.sigs }
       | Ast.DInterface (idef, _) ->

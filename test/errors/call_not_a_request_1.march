@@ -1,0 +1,23 @@
+mod Main do
+  needs IO.Console
+
+  type CountReq = CountReq
+
+  actor Counter do
+    state { count : Int }
+    init  { count: 0 }
+
+    on Tally(reply_to) do
+      Actor.reply_untyped(reply_to, state.count)
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Counter)
+    match Actor.call(pid, CountReq, 1000) do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println(e)
+    end
+  end
+end

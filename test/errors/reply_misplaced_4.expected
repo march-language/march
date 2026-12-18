@@ -1,0 +1,21 @@
+exit: 1
+-- ACTOR ----------------- errors/reply_misplaced_4.march
+
+A reply channel (`Reply(T)`) cannot be the value a reply carries. It can be a handler's parameter, a variable, a state field (alone, in an `Option`, or as a `LinearMap` value), or an argument of a message that is not a call. [reply_misplaced]
+
+8 |     on Wait(reply_to : Reply(Reply(Int))) do
+                                 ^^^^^
+
+
+
+-- LINEARITY ------------- errors/reply_misplaced_4.march
+
+`Reply(Int)` is linear, but `Actor.abandon` is generic in a parameter of that type, so it may drop or duplicate the value. [linear_generic_param]
+Consume the value here instead, or, if `Actor.abandon` uses that parameter exactly once, mark it `linear` where `Actor.abandon` is defined (`linear x : a`).
+
+9 |       Actor.abandon(reply_to, "no")
+          ^^^^^^^^^^^^^
+
+    run `march --explain linear_generic_param`
+
+
