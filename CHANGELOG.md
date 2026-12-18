@@ -26,6 +26,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`forge deps` installs a git dependency's own dependencies when another version of it
+  is cached.** With two commits of a git dep in `~/.march/cas/deps`, forge could not tell
+  which one to read, and skipped that dep's dependencies without a warning, so `forge.lock`
+  left them out and `forge build --frozen` then failed with `Module ... not found`. It
+  now reads the commit it just installed.
 - **`Compress.Brotli.decode` decodes data that compressed well.** Data that had shrunk
   more than about 8x failed with `InvalidInput`. `Compress.Zstd.decode` had the same fault
   past about 4x, for frames that do not record their size (what streaming encoders write).

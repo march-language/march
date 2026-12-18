@@ -562,12 +562,20 @@ let rec bfs_install visited ~reg_acc ~project_root wave =
     let next_wave = List.concat_map (fun (name, dep, result) ->
         match result with
         | Error _ -> []
-        | Ok _ ->
-          (match Project.dep_root_dir ~project_root (name, dep) with
+        | Ok entry ->
+          (* Look the dep up at the commit just installed. By name alone the
+             lookup is ambiguous once two commits of it are cached, answers
+             [None], and the dep's own deps were dropped without a word. *)
+          let coords = Hashtbl.create 1 in
+          Option.iter (Hashtbl.replace coords name) entry.Resolver_lockfile.commit;
+          (match Project.dep_root_dir ~coords ~project_root (name, dep) with
            | Some dep_dir when Sys.file_exists (Filename.concat dep_dir "forge.toml") ->
              (match Project.load_from_dir dep_dir with
               | Ok dep_proj -> List.map (fun (n, d) -> (n, d, dep_dir)) dep_proj.Project.deps
-              | Error _ -> [])
+              | Error e ->
+                Printf.eprintf "warning: %s: could not read its forge.toml, so its \
+                                own dependencies were not installed: %s\n%!" name e;
+                [])
            | _ -> [])
       ) results in
     let this_level = List.map (fun (name, _, result) -> (name, result)) results in

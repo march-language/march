@@ -187,6 +187,59 @@ let test_path_dep_contributes_no_coordinate () =
       Alcotest.(check bool) "path dep absent from the coordinate table"
         false (Hashtbl.mem coords "local"))
 
+
+(** A git dep's own deps are found when another version of it is cached.
+
+    [bfs_install] reads each installed dep's forge.toml to find the next wave.
+    It used to look the dep up by NAME ([Project.dep_root_dir] with no
+    coordinates), and with two coordinates of that dep cached the lookup is
+    ambiguous and answers [None]: the dep's own deps were skipped, with no
+    warning, and forge.lock was written without them. Hit for real when an app
+    moved from bastion v0.9.0 to v0.10.0 on a machine that had cached both, and
+    bastion's depot dependency vanished from the lock. *)
+let test_git_dep_children_with_two_versions_cached () =
+  with_fake_home (fun home ->
+      let work = tmp_dir "git-dep-children" in
+      Fun.protect ~finally:(fun () -> rm_rf work) (fun () ->
+          (* The git dep's own dependency: a path dep, so nothing is fetched. *)
+          let leaf = Filename.concat work "leafc" in
+          write_file (Filename.concat leaf "forge.toml")
+            "[package]\nname = \"leafc\"\nversion = \"0.1.0\"\ntype = \"lib\"\n";
+          write_file (Filename.concat (Filename.concat leaf "lib") "leaf.march")
+            "mod Leaf do\nend\n";
+          (* The git dep, as a local repository with a tag. *)
+          let repo = Filename.concat work "libb" in
+          write_file (Filename.concat repo "forge.toml")
+            (Printf.sprintf
+               "[package]\nname = \"libb\"\nversion = \"1.0.0\"\ntype = \"lib\"\n\n\
+                [deps]\nleafc = { path = %S }\n" leaf);
+          write_file (Filename.concat (Filename.concat repo "lib") "b.march")
+            "mod B do\nend\n";
+          let git args =
+            let cmd = Printf.sprintf
+                "git -C %s -c user.name=t -c user.email=t@example.com %s >/dev/null 2>&1"
+                (Filename.quote repo) args in
+            Alcotest.(check int) ("git " ^ args) 0 (Sys.command cmd)
+          in
+          git "init -q"; git "add -A"; git "commit -q -m init"; git "tag v1.0.0";
+          (* Another version of libb already in the cache. *)
+          ignore (install_fake ~home ~name:"libb"
+                    ~coord:"0000000000000000000000000000000000000000"
+                    ~marker:"mod B do\nend\n");
+          let visited = Hashtbl.create 8 in
+          let reg_acc = ref [] in
+          let results =
+            Cmd_deps.bfs_install visited ~reg_acc ~project_root:work
+              [ ("libb", Project.GitTagDep { url = "file://" ^ repo; tag = "v1.0.0" }) ]
+          in
+          List.iter (fun (n, r) ->
+              match r with
+              | Error e -> Alcotest.failf "%s failed to install: %s" n e
+              | Ok _ -> ()) results;
+          Alcotest.(check (list string)) "libb and its dep leafc are both installed"
+            [ "leafc"; "libb" ]
+            (List.sort compare (List.map fst results))))
+
 let () =
   Alcotest.run "forge-dep-cache-versions"
     [ ( "version-aware cache",
@@ -201,4 +254,6 @@ let () =
           Alcotest.test_case "ambiguous without a lockfile refuses" `Quick
             test_ambiguous_without_lockfile_refuses;
           Alcotest.test_case "path dep contributes no coordinate" `Quick
-            test_path_dep_contributes_no_coordinate ] ) ]
+            test_path_dep_contributes_no_coordinate;
+          Alcotest.test_case "git dep's own deps found with two versions cached" `Quick
+            test_git_dep_children_with_two_versions_cached ] ) ]
