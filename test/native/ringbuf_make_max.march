@@ -1,0 +1,11 @@
+-- 2026-12-17: RingBuf.make of the largest Int must be refused like 2^61 (see
+-- ringbuf_make_huge.march): one message, exit 1, in both modes.
+mod Main do
+  needs IO.Console
+
+  fn main() do
+    let rb = RingBuf.push(RingBuf.make(int_max_value()), 1)
+    println("unreachable: make(max Int) succeeded")
+    RingBuf.drop(rb)
+  end
+end
