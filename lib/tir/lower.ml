@@ -788,6 +788,32 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
       fns := fn :: !fns;
       reg_method "hash" ty_name mangled
     ) hash_specs;
+  (* Hash$Unit.hash: always 0 (the interpreter's `hash` agrees). *)
+  let hash_unit_fn : Tir.fn_def = {
+    fn_name = "Hash$Unit.hash"; fn_params = [mk_var "x" Tir.TUnit];
+    fn_ret_ty = Tir.TInt;
+    fn_body = Tir.EAtom (Tir.ALit (March_ast.Ast.LitInt 0));
+    fn_kind = Tir.FnNormal;
+  } in
+  fns := hash_unit_fn :: !fns;
+  reg_method "hash" "Unit" "Hash$Unit.hash";
+  (* Hash$Atom.hash: march_hash_atom (runtime/march_extras.c), which mixes a
+     nullary atom's interned value (Llvm_ctx.atom_hash: the FNV-1a 64 of its
+     name, bit 0 forced on, bit 63 := bit 62) like an Int, allocating nothing,
+     so the body has no RC op.  The interpreter (hash_value,
+     lib/eval/eval_builtins.ml) and march_runtime.mjs compute the same value
+     from the name. *)
+  let atom_x = mk_var "x" (Tir.TCon ("Atom", [])) in
+  let hash_atom_fn : Tir.fn_def = {
+    fn_name = "Hash$Atom.hash"; fn_params = [atom_x];
+    fn_ret_ty = Tir.TInt;
+    fn_body = Tir.EApp (mk_var "march_hash_atom"
+                          (Tir.TFn ([Tir.TCon ("Atom", [])], Tir.TInt)),
+                        [Tir.AVar atom_x]);
+    fn_kind = Tir.FnNormal;
+  } in
+  fns := hash_atom_fn :: !fns;
+  reg_method "hash" "Atom" "Hash$Atom.hash";
   end; (* end of builtin iface injection *)
   (* Collision-conditional impl-symbol qualification (Task 3 of
      specs/plans/2026-07-20-fqn-impl-dispatch-identity.md) needs the collision

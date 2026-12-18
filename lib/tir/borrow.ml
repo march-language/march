@@ -673,6 +673,7 @@ let extern_borrow_table : (string * bool list) list = [
   (* ── Synthetic C names used directly in lower.ml wrappers ──────────────── *)
   ("march_compare_string", [true; true]);
   ("march_hash_string",    [true]);
+  ("march_hash_atom",      [true]);
   (* Show$String.show's body.  march_value_to_string BORROWS: on a genuine
      String it takes its own +1 (march_incrc) before aliasing the input into the
      result, and every other representation it builds a fresh string.  It never

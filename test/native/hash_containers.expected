@@ -1,0 +1,39 @@
+hashmap pair (1,2): Some(c)
+hashmap pair (2,1): Some(b)
+hashmap pair (3,3): None
+hashmap pair size: 2
+hashmap list [1,2]: Some(a)
+hashmap list []: Some(b)
+hashmap list [2,1]: Some(c)
+hashmap list [1]: None
+hashmap option Some(1): Some(one)
+hashmap option None: Some(none)
+hashmap option Some(2): None
+hashmap atom :red: Some(r)
+hashmap atom :blue: None
+hashmap unit: Some(unit)
+map pair (1,2): Some(c)
+map pair (2,1): Some(b)
+map pair size: 2
+uniq pairs: [(1, 2), (2, 1)]
+uniq lists: [[1, 2], [], [2]]
+uniq options: [Some(1), None]
+uniq atoms: [:a, :b]
+uniq units: [()]
+uniq_by pair: [1, 2]
+frequencies atoms: [(:x, 2), (:y, 1)]
+frequencies triples: [((1, "a", true), 2), ((2, "b", false), 1)]
+-0.0 prints as: -0. / -0.
+0.0 == -0.0: true
+hash(-0.0) == hash(0.0): true
+hash (0.0, 1) == hash (-0.0, 1): true
+hashmap float -0.0: Some(zero)
+uniq floats: 1
+hash (1,2) == hash (1,2): true
+hash [1,2,3] == hash [1,2,3]: true
+hash :ok == hash :ok: true
+hash ((1,2),[3]) == itself: true
+hash (1,2) != hash (2,1): true
+hash () = 0
+hash None = 0
+hash big list == itself: true

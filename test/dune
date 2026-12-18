@@ -13843,6 +13843,88 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/string_to_float_grammar.expected js_string_to_float_grammar.out)))
 
+; ── 2026-12-17: tuples, lists, options, results, atoms and Unit hash (so they
+; are Map/HashMap keys and Enum.uniq elements) and -0.0 hashes as 0.0, on
+; every backend. Compiled, interpreted and --target js, all diffed against ONE
+; .expected. The raw hash values are pinned in hash_containers_values,
+; compiled and interpreted only: a JS hash above 2^53 is folded by design.
+(rule
+ (targets native_hash_containers native_hash_containers.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/hash_containers.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_hash_containers
+        native/hash_containers.march)
+   (with-stdout-to native_hash_containers.out
+        (system "./native_hash_containers")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/hash_containers.expected native_hash_containers.out)))
+
+(rule
+ (targets interp_hash_containers.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/hash_containers.march))
+ (action
+  (with-stdout-to interp_hash_containers.out
+    (run %{exe:../bin/main.exe} native/hash_containers.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/hash_containers.expected interp_hash_containers.out)))
+
+(rule
+ (targets js_hash_containers.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/hash_containers.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_hash_containers.mjs native/hash_containers.march)))
+
+(rule
+ (targets js_hash_containers.out)
+ (deps js_hash_containers.mjs march_runtime.mjs)
+ (action (with-stdout-to js_hash_containers.out (run node js_hash_containers.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/hash_containers.expected js_hash_containers.out)))
+
+(rule
+ (targets native_hash_containers_values native_hash_containers_values.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/hash_containers_values.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_hash_containers_values
+        native/hash_containers_values.march)
+   (with-stdout-to native_hash_containers_values.out
+        (system "./native_hash_containers_values")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/hash_containers_values.expected native_hash_containers_values.out)))
+
+(rule
+ (targets interp_hash_containers_values.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/hash_containers_values.march))
+ (action
+  (with-stdout-to interp_hash_containers_values.out
+    (run %{exe:../bin/main.exe} native/hash_containers_values.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/hash_containers_values.expected interp_hash_containers_values.out)))
+
 ; ── 2026-12-17: a function value applied to fewer arguments than its
 ; flattened type has parameters (`let g = f(acc)` on a curried callback) is
 ; a closure, whatever the enclosing fn returns. Compiled, a Float- or

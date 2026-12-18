@@ -465,7 +465,17 @@ interface Hash(a) do
 end
 ```
 
-Required for keys in `Map` and elements in `Set`.
+Required for keys in `Map` and elements in `Set`. The `Map` and `HashMap` functions that
+hash a key, and `Enum.uniq`, `uniq_by`, `frequencies` and `frequencies_ord`, say so with
+`when Hash(k)`, so a key type with no `Hash` is rejected at `--check`.
+
+Built in: `Int`, `Float`, `String`, `Bool`, `Unit` and `Atom`, and tuples (2 to 5
+elements), `List(a)`, `Option(a)` and `Result(a, e)` whenever their parts have `Hash`.
+Equal values hash equal: `0.0` and `-0.0` hash the same. A container combines its parts'
+hashes as `acc * 31 + h` with both sides first masked to 48 bits, so the result stays below
+2^53 and `--target js` computes it too. The interpreter and a compiled program give the same
+`hash` value for the same value; on `--target js` a hash above 2^53 is folded, so a value
+stored or sent between engines can differ.
 
 ---
 

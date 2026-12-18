@@ -789,7 +789,7 @@ this table pre-loaded):
 | `Eq` | Int, Float, String, Bool, Unit, Atom | `typecheck.ml:1152–1153` |
 | `Ord` | Int, Float, String | `typecheck.ml:1155` |
 | `Show` | Int, Float, String, Bool, Unit, Atom | `typecheck.ml:1162–1163` |
-| `Hash` | Int, Float, String, Bool | `typecheck.ml:1165–1166` |
+| `Hash` | Int, Float, String, Bool, Unit, Atom (since 2026-12-17; tuples, List, Option and Result come from prelude impls) | `typecheck.ml:1165–1166` |
 
 Notably: `Eq` covers **strictly more** types than `Ord` (Bool/Unit/Atom are
 equality-comparable but not ordered: there is no built-in `Bool < Bool`, no

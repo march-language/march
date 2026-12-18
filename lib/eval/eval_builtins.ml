@@ -433,6 +433,65 @@ let html_escape_ctx_impl =
      | v -> VString (March_ctxesc.Escape.apply_id id (value_display v)))
   | _ -> eval_error "html_escape_ctx: expected (Int, value)"
 
+(* The polymorphic `hash`, bit-for-bit the compiled one (lib/tir/lower.ml
+   `hash_specs` and Hash$Unit/Hash$Atom; the prelude's container impls).
+   [hash_mix] is the prelude's combine, `(acc & m) * 31 + (h & m)` with
+   m = 2^48 - 1, kept in Int64 so it is the same where an OCaml int is
+   narrower.  -0.0 hashes as 0.0 since the two are `==`.  A list's spine is
+   walked in a loop, so a long list does not grow the OCaml stack. *)
+let hash_mask48 = 0xFFFFFFFFFFFFL
+
+let hash_mix (acc : int64) (h : int64) : int64 =
+  Int64.(add (mul (logand acc hash_mask48) 31L) (logand h hash_mask48))
+
+let rec hash_value (v : value) : int64 =
+  match v with
+  | VInt n    -> march_hash_int64 (Int64.of_int n)
+  | VFloat f  ->
+    let f = if f = 0.0 then 0.0 else f in
+    march_hash_int64 (Int64.bits_of_float f)
+  | VString s -> march_hash_string64 s
+  | VBool b   -> if b then 1L else 0L
+  | VUnit     -> 0L
+  | VAtom a   ->
+    (* The compiled atom value (Llvm_ctx.atom_hash): FNV-1a 64 of the name,
+       bit 0 forced on, bit 63 := bit 62; then mixed like an Int, as
+       march_hash_atom (runtime/march_extras.c) does. *)
+    let open Int64 in
+    let h = ref 0xcbf29ce484222325L in
+    String.iter (fun c -> h := mul (logxor !h (of_int (Char.code c))) 0x100000001b3L) a;
+    let h = !h in
+    let bit62 = logand (shift_right_logical h 62) 1L in
+    let v = logor (logor (logand h 0x7FFFFFFFFFFFFFFFL) (shift_left bit62 63)) 1L in
+    march_hash_int64 v
+  | VTuple (x :: (_ :: _ as rest)) ->
+    List.fold_left (fun acc y -> hash_mix acc (hash_value y)) (hash_value x) rest
+  | _ ->
+    (match type_name_of_value v with
+     | Some "List" ->
+       let rec go acc = function
+         | VCon ("Cons", [h; t]) -> go (hash_mix acc (hash_value h)) t
+         | _ -> acc
+       in
+       go 1L v
+     | Some "Option" ->
+       (match v with
+        | VCon ("Some", [x]) -> hash_mix 1L (hash_value x)
+        | _ -> 0L)
+     | Some "Result" ->
+       (match v with
+        | VCon ("Ok", [x])  -> hash_mix 0L (hash_value x)
+        | VCon ("Err", [e]) -> hash_mix 1L (hash_value e)
+        | _ -> 0L)
+     | Some tname ->
+       (match find_impl_for "Hash" v tname with
+        | Some hash_fn ->
+          (match !apply_hook hash_fn [v] with
+           | VInt n -> Int64.of_int n
+           | _ -> eval_error "hash: a Hash impl returned a non-Int")
+        | None -> Int64.of_int (Hashtbl.hash v))
+     | None -> Int64.of_int (Hashtbl.hash v))
+
 (* random_int's generator, self-seeded from the OS on first use. *)
 let random_int_state : Random.State.t Lazy.t =
   lazy (Random.State.make_self_init ())
@@ -1244,18 +1303,8 @@ let base_env : env =
            bit-for-bit in Int64, with the same 62-bit mask so the result is
            representable in the interpreter's 63-bit native-int Value. Was
            OCaml's Hashtbl.hash, which shared zero bits with the compiled
-           hash by design. *)
-        | [VInt n]    -> VInt (Int64.to_int (march_hash_int64 (Int64.of_int n)))
-        | [VFloat f]  -> VInt (Int64.to_int (march_hash_int64 (Int64.bits_of_float f)))
-        | [VString s] -> VInt (Int64.to_int (march_hash_string64 s))
-        | [VBool b]   -> VInt (if b then 1 else 0)
-        | [v] ->
-          (match type_name_of_value v with
-           | Some tname ->
-             (match find_impl_for "Hash" v tname with
-              | Some hash_fn -> !apply_hook hash_fn [v]
-              | None         -> VInt (Hashtbl.hash v))
-           | None -> VInt (Hashtbl.hash v))
+           hash by design.  Containers, Unit and Atom: [hash_value]. *)
+        | [v] -> VInt (Int64.to_int (hash_value v))
         | _ -> eval_error "hash: expected one argument"))
 
     (* ---- Json derive dispatch builtins ---- *)

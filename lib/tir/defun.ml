@@ -121,7 +121,7 @@ let builtin_names : StringSet.t =
       (* Comparison builtins used by derived Ord instances *)
       "march_compare_int"; "march_compare_float"; "march_compare_string";
       (* Hash builtins used by derived Hash instances *)
-      "march_hash_int"; "march_hash_float"; "march_hash_string"; "march_hash_bool";
+      "march_hash_int"; "march_hash_float"; "march_hash_string"; "march_hash_bool"; "march_hash_atom";
       (* Type-erased formatter — Show$String.show's body (lib/tir/lower.ml).
          Without this entry Defun treats the call as a closure application and
          emits `march_value_to_string._0(march_value_to_string, x)`, which on the

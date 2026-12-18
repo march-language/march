@@ -247,6 +247,8 @@ let builtins : builtin list = [
     in_is_builtin = false; declare_sig = Some "declare i64    @march_hash_float(double %x)" };
   { march_name = "march_hash_string"; c_name = None; ret_ty = Some Tir.TInt;
     in_is_builtin = false; declare_sig = Some "declare i64    @march_hash_string(ptr %x)" };
+  { march_name = "march_hash_atom"; c_name = None; ret_ty = Some Tir.TInt;
+    in_is_builtin = false; declare_sig = Some "declare i64    @march_hash_atom(ptr %x)" };
   { march_name = "march_hash_bool"; c_name = None; ret_ty = Some Tir.TInt;
     in_is_builtin = false; declare_sig = Some "declare i64    @march_hash_bool(i64 %x)" };
   (* The user-facing three-way comparisons.  The typechecker has offered them
@@ -1754,6 +1756,7 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PDeclare "march_hash_int";
   PDeclare "march_hash_float";
   PDeclare "march_hash_string";
+  PDeclare "march_hash_atom";
   PDeclare "march_hash_bool";
   PDeclare "march_string_byte_length";
   PDeclare "march_string_byte_at";

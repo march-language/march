@@ -647,9 +647,11 @@ let builtin_impls : (string * ty) list =
        worked via the generic prelude path. *)
     ("Show", t_int);   ("Show", t_float); ("Show", t_string);
     ("Show", t_bool);  ("Show", t_unit);  ("Show", t_atom);
-    (* Hash *)
+    (* Hash — Unit and Atom too (Hash$Unit/Hash$Atom in lower.ml), so they
+       are Map/HashMap keys; tuples, List, Option and Result get theirs from
+       the prelude's `impl Hash(...) when Hash(a)`. *)
     ("Hash", t_int);   ("Hash", t_float); ("Hash", t_string);
-    ("Hash", t_bool);
+    ("Hash", t_bool);  ("Hash", t_unit);  ("Hash", t_atom);
   ]
 
 (** Build a scheme [∀a. CInterface(iface, a) => mk_ty(a)] for a builtin
