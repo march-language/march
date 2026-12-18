@@ -91,6 +91,16 @@ could name the pid of an actor that keeps a channel in its state.
   - `bench/actor_ping`: 0.195–0.198 s vs 0.204–0.206 s.
   - Within noise.
 
+## Hardening (Task 15, in part)
+
+`--rc-trace` runs (`MARCH_TRACE_GC=1`, `scripts/gc-trace-report.py`):
+
+- **`typed_call_held`, `typed_call_forward`, `typed_call_abandon`:** each ends with one
+  live object, `println`'s buffer, which every program has.
+- **`call_died_killed`:** ends with three, the turn its killed handler was parked in.
+  This is how `kill` already treats a parked handler:
+  `specs/todos/2026-12-18-killed-parked-handler-leaks-turn.md`.
+
 ## Not done here
 
 `share/march/` is an older committed copy of the whole stdlib, read only by an
