@@ -64,3 +64,15 @@ calling `hash(k)` (`key_hash` in `stdlib/map.march` and `stdlib/hash_map.march`)
   test/native/hash_containers_values (raw hash values, compiled and interpreted),
   test/errors/missing_impl_8 (HashMap keyed by a type with no Hash), and
   test/stdlib/test_enum.march "uniq and frequencies over hashable containers".
+- Follow-up (2026-12-18), refinement proofs: the tuple and List impls call `hash` on a
+  part whose type is a type variable, so the termination graph gives each such call an
+  edge to every Hash impl. The impls became one recursive SCC that termination could not
+  certify. The induction hypothesis then went to no recursive function that hashes, so
+  Set's `insert_node` / `insert_children` / `union` contracts fell to skips
+  (test_refinecheck nested-measure "Set.union is proved against the trie"). Fix: the impls
+  take their parts apart with a `match` (`match t do (x, y) -> …`, and the List impl
+  matches `xs` before entering its loop instead of calling `go(1, xs)`), and
+  `Refine_encode.structural_subvars` / `structural_arg_occurrences` count a tuple
+  pattern's variables as strict components, as a constructor pattern's are (a tuple is
+  one constructor under the constructor-count size). The cycle now certifies as
+  structural. Hash values are unchanged.

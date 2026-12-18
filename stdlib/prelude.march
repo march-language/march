@@ -504,42 +504,56 @@ mod Prelude do
   -- The mixing is spelled out in each body, not in a Prelude helper fn: a
   -- builtin called from a Prelude fn body may not be redefined by a program
   -- (lib/modules/prelude_collision.ml); one called from an impl body may.
+  --
+  -- Every call here that reaches another Hash impl passes a part taken out
+  -- by a `match` (a tuple's components, a Cons's head and tail), so the
+  -- termination checker certifies these impls' cycle as structural. Written
+  -- with `let (x, y) = t` or `go(1, xs)` it could not, and every recursive
+  -- function that hashes (Set's `insert_node`) lost its induction hypothesis.
 
   impl Hash((a, b)) when Hash(a), Hash(b) do
     fn hash(t) do
       let m = int_shl(1, 48) - 1
-      let (x, y) = t
-      int_wrapping_add(int_wrapping_mul(int_and(hash(x), m), 31), int_and(hash(y), m))
+      match t do
+      (x, y) ->
+        int_wrapping_add(int_wrapping_mul(int_and(hash(x), m), 31), int_and(hash(y), m))
+      end
     end
   end
 
   impl Hash((a, b, c)) when Hash(a), Hash(b), Hash(c) do
     fn hash(t) do
       let m = int_shl(1, 48) - 1
-      let (x, y, z) = t
-      let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(x), m), 31), int_and(hash(y), m))
-      int_wrapping_add(int_wrapping_mul(int_and(h2, m), 31), int_and(hash(z), m))
+      match t do
+      (x, y, z) ->
+        let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(x), m), 31), int_and(hash(y), m))
+        int_wrapping_add(int_wrapping_mul(int_and(h2, m), 31), int_and(hash(z), m))
+      end
     end
   end
 
   impl Hash((a, b, c, d)) when Hash(a), Hash(b), Hash(c), Hash(d) do
     fn hash(t) do
       let m = int_shl(1, 48) - 1
-      let (w, x, y, z) = t
-      let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(w), m), 31), int_and(hash(x), m))
-      let h3 = int_wrapping_add(int_wrapping_mul(int_and(h2, m), 31), int_and(hash(y), m))
-      int_wrapping_add(int_wrapping_mul(int_and(h3, m), 31), int_and(hash(z), m))
+      match t do
+      (w, x, y, z) ->
+        let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(w), m), 31), int_and(hash(x), m))
+        let h3 = int_wrapping_add(int_wrapping_mul(int_and(h2, m), 31), int_and(hash(y), m))
+        int_wrapping_add(int_wrapping_mul(int_and(h3, m), 31), int_and(hash(z), m))
+      end
     end
   end
 
   impl Hash((a, b, c, d, e)) when Hash(a), Hash(b), Hash(c), Hash(d), Hash(e) do
     fn hash(t) do
       let m = int_shl(1, 48) - 1
-      let (v, w, x, y, z) = t
-      let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(v), m), 31), int_and(hash(w), m))
-      let h3 = int_wrapping_add(int_wrapping_mul(int_and(h2, m), 31), int_and(hash(x), m))
-      let h4 = int_wrapping_add(int_wrapping_mul(int_and(h3, m), 31), int_and(hash(y), m))
-      int_wrapping_add(int_wrapping_mul(int_and(h4, m), 31), int_and(hash(z), m))
+      match t do
+      (v, w, x, y, z) ->
+        let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(v), m), 31), int_and(hash(w), m))
+        let h3 = int_wrapping_add(int_wrapping_mul(int_and(h2, m), 31), int_and(hash(x), m))
+        let h4 = int_wrapping_add(int_wrapping_mul(int_and(h3, m), 31), int_and(hash(y), m))
+        int_wrapping_add(int_wrapping_mul(int_and(h4, m), 31), int_and(hash(z), m))
+      end
     end
   end
 
@@ -554,7 +568,11 @@ mod Prelude do
         Cons(h, t) -> go(int_wrapping_add(int_wrapping_mul(int_and(acc, m), 31), int_and(hash(h), m)), t)
         end
       end
-      go(1, xs)
+      let m = int_shl(1, 48) - 1
+      match xs do
+      Nil         -> 1
+      Cons(y, ys) -> go(int_wrapping_add(int_wrapping_mul(int_and(1, m), 31), int_and(hash(y), m)), ys)
+      end
     end
   end
 
