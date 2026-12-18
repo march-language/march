@@ -13895,6 +13895,57 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/curried_float_callback.expected js_curried_float_callback.out)))
 
+; ── 2026-12-17: `Some(None)` whose inner type is never pinned down
+; (Option(Option('_))) was built compiled as a raw null while a callee typed
+; Option(Option(String)) matched it as a boxed cell: SIGSEGV at 0x8.
+; Run compiled, interpreted and as --target js against ONE .expected.
+(rule
+ (targets native_nested_option_unknown_inner native_nested_option_unknown_inner.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/nested_option_unknown_inner.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_nested_option_unknown_inner
+        native/nested_option_unknown_inner.march)
+   (with-stdout-to native_nested_option_unknown_inner.out
+        (system "./native_nested_option_unknown_inner")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/nested_option_unknown_inner.expected native_nested_option_unknown_inner.out)))
+
+(rule
+ (targets interp_nested_option_unknown_inner.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/nested_option_unknown_inner.march))
+ (action
+  (with-stdout-to interp_nested_option_unknown_inner.out
+    (run %{exe:../bin/main.exe} native/nested_option_unknown_inner.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/nested_option_unknown_inner.expected interp_nested_option_unknown_inner.out)))
+
+(rule
+ (targets js_nested_option_unknown_inner.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/nested_option_unknown_inner.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_nested_option_unknown_inner.mjs native/nested_option_unknown_inner.march)))
+
+(rule
+ (targets js_nested_option_unknown_inner.out)
+ (deps js_nested_option_unknown_inner.mjs march_runtime.mjs)
+ (action (with-stdout-to js_nested_option_unknown_inner.out (run node js_nested_option_unknown_inner.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/nested_option_unknown_inner.expected js_nested_option_unknown_inner.out)))
+
 (rule
  (targets native_html_safe_raw native_html_safe_raw.out)
  (deps (file %{exe:../bin/main.exe})

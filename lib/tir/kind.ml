@@ -442,6 +442,20 @@ let rec niche_payload_ok (t : table) (ty : Tir.ty) : bool =
      "no" is a boxed outer Option, which every encode and decode site agrees
      on because they all ask this function. *)
   | Tir.TCon (name, []) when is_niche_shaped t name -> false
+  (* A niche-shaped type applied to an erased (TVar) argument, e.g. the
+     [Option('_)] of `Some(None)` whose inner type is never pinned down.
+     [repr_of] answers Boxed for it (its payload, a TVar, is not niche-safe),
+     but by the erased convention its values are niche-encoded all the same:
+     EAlloc's nullary-None and TVar-Some paths, llvm_case's abstract-arg niche
+     path, ensure_adt_eq_fn and emit_vault_opt_reencode all treat it as Niche
+     (the predicate below is theirs).  So its None is raw 0, and taking it as a
+     niche-safe payload built `Some(None)` as raw 0 too, while a callee typed
+     Option(Option(String)) matched it as a boxed cell and loaded its tag from
+     address 8.  Answering false boxes the outer Option, as every encode and
+     decode site of Option(Option(_)) already agrees. *)
+  | Tir.TCon (name, args)
+    when List.exists (function Tir.TVar _ -> true | _ -> false) args
+         && is_niche_shaped t name -> false
   | Tir.TCon _ ->
     (match repr_of t ty with
      | Niche _  -> false  (* nested niche: Some(None)=0=None *)

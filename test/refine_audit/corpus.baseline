@@ -562,6 +562,8 @@ native_nested_mod_qualcall: coverage audit (user + stdlib): 415 enforced, 0 iner
 native_nested_mod_qualcall: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_nested_option_float_match: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_nested_option_float_match: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_nested_option_unknown_inner: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_nested_option_unknown_inner: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_nested_pattern_ctor_name_collision: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_nested_pattern_ctor_name_collision: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_nested_record_field_capture: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

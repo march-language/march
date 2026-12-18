@@ -26,6 +26,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Some(None)` no longer crashes when compiled if the inner type is never pinned down.** `Option.is_some(Some(None))` segfaulted compiled, and so did `Option.is_none`, `to_list`, `unwrap_or` and `zip` on it, `Option.is_some(Some(Some(None)))`, and `Array.get(Array.from_list([Some(None)]), 0)`. Giving the inner `None` a type (`let n : Option(Int) = None`) avoided it. The interpreter and `--target js` were already right.
 - **Curried callbacks return the right value when compiled.** `Enum.fold([1.5, 2.5, 10.0], 0.0, fn acc -> fn x -> acc +. x)` gave `10.` compiled instead of `14.`, and `Enum.reduce` and `Hamt.fold` with a Float accumulator were wrong in the same way. The bug hit a function value applied to fewer arguments than it takes (`let g = f(acc)`) inside a Float-returning function, including a user's own fold written that way, and an Int callback used there too. The interpreter and `--target js` were already right.
 
 ## [0.10.0] - 2026-12-17
