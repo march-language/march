@@ -20980,7 +20980,7 @@ let test_builtin_group_total () =
          March_tir.Builtin_name.all)
   in
   Alcotest.(check int) "arith" 27 (count March_tir.Llvm_emit.Bg_arith);
-  Alcotest.(check int) "task" 25 (count March_tir.Llvm_emit.Bg_task);
+  Alcotest.(check int) "task" 26 (count March_tir.Llvm_emit.Bg_task);
   Alcotest.(check int) "record" 24 (count March_tir.Llvm_emit.Bg_record)
 
 let test_builtin_name_roundtrip () =
@@ -20994,7 +20994,7 @@ let test_builtin_name_roundtrip () =
         Alcotest.failf "builtin %S round-tripped to a different constructor" s
       | None -> Alcotest.failf "builtin %S has no of_string entry" s)
     March_tir.Builtin_name.all;
-  Alcotest.(check int) "constructor count" 77
+  Alcotest.(check int) "constructor count" 78
     (List.length March_tir.Builtin_name.all);
   (* Distinct names: two constructors mapping to one string would make the
      Hashtbl silently drop one direction of the round trip. *)
