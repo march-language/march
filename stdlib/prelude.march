@@ -495,7 +495,9 @@ mod Prelude do
   -- `acc` and `h` are first masked to 48 bits (`int_and(_, 2^48 - 1)`): the
   -- result then stays below 2^53, so `--target js`, whose Int is exact only
   -- within +-(2^53 - 1) and whose `int_wrapping_mul` throws beyond it,
-  -- computes it too. Only these impls mask: `derive Hash` still combines
+  -- computes it too. The mask is `int_shl(1, 48) - 1`, not a literal: the
+  -- browser REPL's Int is 32-bit and drops a file with a larger literal.
+  -- Only these impls mask: `derive Hash` still combines
   -- unmasked and throws on JS (specs/todos/2026-12-18-js-derive-hash-rangeerror.md).
   -- The interpreter's `hash` (lib/eval/eval_builtins.ml)
   -- applies the same rule to the same shapes; change both together.
@@ -505,35 +507,39 @@ mod Prelude do
 
   impl Hash((a, b)) when Hash(a), Hash(b) do
     fn hash(t) do
+      let m = int_shl(1, 48) - 1
       let (x, y) = t
-      int_wrapping_add(int_wrapping_mul(int_and(hash(x), 281474976710655), 31), int_and(hash(y), 281474976710655))
+      int_wrapping_add(int_wrapping_mul(int_and(hash(x), m), 31), int_and(hash(y), m))
     end
   end
 
   impl Hash((a, b, c)) when Hash(a), Hash(b), Hash(c) do
     fn hash(t) do
+      let m = int_shl(1, 48) - 1
       let (x, y, z) = t
-      let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(x), 281474976710655), 31), int_and(hash(y), 281474976710655))
-      int_wrapping_add(int_wrapping_mul(int_and(h2, 281474976710655), 31), int_and(hash(z), 281474976710655))
+      let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(x), m), 31), int_and(hash(y), m))
+      int_wrapping_add(int_wrapping_mul(int_and(h2, m), 31), int_and(hash(z), m))
     end
   end
 
   impl Hash((a, b, c, d)) when Hash(a), Hash(b), Hash(c), Hash(d) do
     fn hash(t) do
+      let m = int_shl(1, 48) - 1
       let (w, x, y, z) = t
-      let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(w), 281474976710655), 31), int_and(hash(x), 281474976710655))
-      let h3 = int_wrapping_add(int_wrapping_mul(int_and(h2, 281474976710655), 31), int_and(hash(y), 281474976710655))
-      int_wrapping_add(int_wrapping_mul(int_and(h3, 281474976710655), 31), int_and(hash(z), 281474976710655))
+      let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(w), m), 31), int_and(hash(x), m))
+      let h3 = int_wrapping_add(int_wrapping_mul(int_and(h2, m), 31), int_and(hash(y), m))
+      int_wrapping_add(int_wrapping_mul(int_and(h3, m), 31), int_and(hash(z), m))
     end
   end
 
   impl Hash((a, b, c, d, e)) when Hash(a), Hash(b), Hash(c), Hash(d), Hash(e) do
     fn hash(t) do
+      let m = int_shl(1, 48) - 1
       let (v, w, x, y, z) = t
-      let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(v), 281474976710655), 31), int_and(hash(w), 281474976710655))
-      let h3 = int_wrapping_add(int_wrapping_mul(int_and(h2, 281474976710655), 31), int_and(hash(x), 281474976710655))
-      let h4 = int_wrapping_add(int_wrapping_mul(int_and(h3, 281474976710655), 31), int_and(hash(y), 281474976710655))
-      int_wrapping_add(int_wrapping_mul(int_and(h4, 281474976710655), 31), int_and(hash(z), 281474976710655))
+      let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(v), m), 31), int_and(hash(w), m))
+      let h3 = int_wrapping_add(int_wrapping_mul(int_and(h2, m), 31), int_and(hash(x), m))
+      let h4 = int_wrapping_add(int_wrapping_mul(int_and(h3, m), 31), int_and(hash(y), m))
+      int_wrapping_add(int_wrapping_mul(int_and(h4, m), 31), int_and(hash(z), m))
     end
   end
 
@@ -542,9 +548,10 @@ mod Prelude do
   impl Hash(List(a)) when Hash(a) do
     fn hash(xs) do
       fn go(acc : Int, rest) : Int do
+        let m = int_shl(1, 48) - 1
         match rest do
         Nil        -> acc
-        Cons(h, t) -> go(int_wrapping_add(int_wrapping_mul(int_and(acc, 281474976710655), 31), int_and(hash(h), 281474976710655)), t)
+        Cons(h, t) -> go(int_wrapping_add(int_wrapping_mul(int_and(acc, m), 31), int_and(hash(h), m)), t)
         end
       end
       go(1, xs)
@@ -555,18 +562,20 @@ mod Prelude do
   -- payload's hash: None 0, Some(x) mix(1, x); Ok(x) mix(0, x), Err(e) mix(1, e).
   impl Hash(Option(a)) when Hash(a) do
     fn hash(opt) do
+      let m = int_shl(1, 48) - 1
       match opt do
       None    -> 0
-      Some(x) -> int_wrapping_add(31, int_and(hash(x), 281474976710655))
+      Some(x) -> int_wrapping_add(31, int_and(hash(x), m))
       end
     end
   end
 
   impl Hash(Result(a, e)) when Hash(a), Hash(e) do
     fn hash(r) do
+      let m = int_shl(1, 48) - 1
       match r do
-      Ok(x)  -> int_and(hash(x), 281474976710655)
-      Err(e) -> int_wrapping_add(31, int_and(hash(e), 281474976710655))
+      Ok(x)  -> int_and(hash(x), m)
+      Err(e) -> int_wrapping_add(31, int_and(hash(e), m))
       end
     end
   end
