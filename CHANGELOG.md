@@ -26,6 +26,17 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Compress.Brotli.decode` decodes data that compressed well.** Data that had shrunk
+  more than about 8x failed with `InvalidInput`. `Compress.Zstd.decode` had the same fault
+  past about 4x, for frames that do not record their size (what streaming encoders write).
+  Output over the 256 MB cap is now `InsufficientOutput` in both cases, as documented.
+  Compiled and interpreted programs were both affected.
+- **`march check APP LIB` accepts an import of a module that another listed file declares.**
+  Since 0.10.0 `march check` reports unresolved imports, and it reported one when `APP`
+  imported a module from `LIB` that `APP`'s own search path could not find, though `LIB` was
+  in the same check (`Module `X` not found`). A module declared by any listed file now
+  counts as found; an import of a module that no listed file and no search-path file
+  declares is still an error.
 - **`RingBuf.pop`, `get`, `peek_oldest` and `peek_newest` work for every element type when compiled.** With `Float` elements no `match` arm matched the result; with `Option(Int)` elements, or a type like `Dot | Circle(Int)`, the program crashed. A stored `None`, `()` or `Dot` now comes back as `Some(None)`, `Some(())` or `Some(Dot)`, not as an empty buffer. The interpreter was already right.
 - **`RingBuf.make` refuses a capacity too large to allocate instead of corrupting memory.** `RingBuf.make(2305843009213693952)` (2^61) or larger now stops with `ring_buf_make: capacity too large (allocation overflow)`, compiled and interpreted. Before, the compiled program crashed or reported an RC underflow at the first push, and the interpreter died with an OCaml `Invalid_argument`.
 - **`Some(None)` no longer crashes when compiled if the inner type is never pinned down.** `Option.is_some(Some(None))` segfaulted compiled, and so did `Option.is_none`, `to_list`, `unwrap_or` and `zip` on it, `Option.is_some(Some(Some(None)))`, and `Array.get(Array.from_list([Some(None)]), 0)`. Giving the inner `None` a type (`let n : Option(Int) = None`) avoided it. The interpreter and `--target js` were already right.

@@ -54,6 +54,46 @@ void *march_brotli_encode(void *bytes_val, int64_t mode, int64_t quality) {
     return compress_make_ok(result);
 }
 
+/* Decode all of [in] into a malloc'd buffer, growing it as needed.  Returns
+ * NULL and sets [*out] (the caller frees it) and [*out_len], or an error
+ * message.  Streaming because the one-shot BrotliDecoderDecompress reports a
+ * buffer that is too small as plain ERROR, the same as corrupt data.
+ * lib/eval/compress_stubs.c has the interpreter's copy. */
+static const char *brotli_decode_grow(const uint8_t *in, size_t in_len,
+                                      uint8_t **out, size_t *out_len) {
+    size_t cap = in_len < 64 ? 1024 : in_len * 8;
+    if (cap > MAX_DECOMPRESS_SIZE) cap = MAX_DECOMPRESS_SIZE;
+    uint8_t *buf = malloc(cap);
+    BrotliDecoderState *st = BrotliDecoderCreateInstance(NULL, NULL, NULL);
+    const char *err = NULL;
+    size_t avail_in = in_len, len = 0;
+    if (!buf || !st) err = "brotli_decode: out of memory";
+    while (!err) {
+        uint8_t *next_out = buf + len;
+        size_t avail_out = cap - len;
+        BrotliDecoderResult res = BrotliDecoderDecompressStream(
+            st, &avail_in, &in, &avail_out, &next_out, NULL);
+        len = cap - avail_out;
+        if (res == BROTLI_DECODER_RESULT_SUCCESS) break;
+        if (res != BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT) {
+            /* Corrupt, or NEEDS_MORE_INPUT: all of it was given, so truncated. */
+            err = "brotli_decode: decompression failed";
+        } else if (cap >= MAX_DECOMPRESS_SIZE) {
+            err = "brotli_decode: output size limit exceeded";
+        } else {
+            cap = cap * 2 > MAX_DECOMPRESS_SIZE ? MAX_DECOMPRESS_SIZE : cap * 2;
+            uint8_t *tmp = realloc(buf, cap);
+            if (tmp) buf = tmp;
+            else err = "brotli_decode: out of memory";
+        }
+    }
+    if (st) BrotliDecoderDestroyInstance(st);
+    if (err) { free(buf); return err; }
+    *out = buf;
+    *out_len = len;
+    return NULL;
+}
+
 void *march_brotli_decode(void *bytes_val) {
     size_t in_len;
     uint8_t *in_buf = compress_bytes_to_raw(bytes_val, &in_len);
@@ -63,37 +103,15 @@ void *march_brotli_decode(void *bytes_val) {
         return compress_make_err("brotli_decode: input too large");
     }
 
-    size_t out_size = in_len < 64 ? 1024 : in_len * 8;
-    if (out_size > MAX_DECOMPRESS_SIZE) out_size = MAX_DECOMPRESS_SIZE;
-    uint8_t *out_buf = malloc(out_size);
-    if (!out_buf) { free(in_buf); return compress_make_err("brotli_decode: out of memory"); }
+    uint8_t *out_buf = NULL;
+    size_t out_len = 0;
+    const char *err = brotli_decode_grow(in_buf, in_len, &out_buf, &out_len);
+    free(in_buf);
+    if (err) return compress_make_err(err);
 
-    BrotliDecoderResult res;
-    while (1) {
-        size_t decoded = out_size;
-        res = BrotliDecoderDecompress(in_len, in_buf, &decoded, out_buf);
-        if (res == BROTLI_DECODER_RESULT_SUCCESS) {
-            free(in_buf);
-            void *result = compress_bytes_from_raw(out_buf, decoded);
-            free(out_buf);
-            return compress_make_ok(result);
-        }
-        if (res != BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT) break;
-        if (out_size >= MAX_DECOMPRESS_SIZE) {
-            free(in_buf); free(out_buf);
-            return compress_make_err("brotli_decode: output size limit exceeded");
-        }
-        out_size = out_size * 2 > MAX_DECOMPRESS_SIZE ? MAX_DECOMPRESS_SIZE : out_size * 2;
-        uint8_t *tmp = realloc(out_buf, out_size);
-        if (!tmp) {
-            free(in_buf); free(out_buf);
-            return compress_make_err("brotli_decode: out of memory");
-        }
-        out_buf = tmp;
-    }
-
-    free(in_buf); free(out_buf);
-    return compress_make_err("brotli_decode: decompression failed");
+    void *result = compress_bytes_from_raw(out_buf, out_len);
+    free(out_buf);
+    return compress_make_ok(result);
 }
 
 #else /* MARCH_BROTLI_STUB */

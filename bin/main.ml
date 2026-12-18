@@ -8234,10 +8234,25 @@ let run_check_cmd ?(emit_caps = false) files =
   in
   (* Each file's [resolve_imports] walks the whole search path, so one
      conflict is found once per checked file: report it once.  A resolver
-     error is the build's, whichever file its span names. *)
+     error is the build's, whichever file its span names.
+
+     A module that one of the listed files declares is in this check, so an
+     import of it from another listed file is not unresolved, even though
+     that file's own [resolve_imports] could not find it on the search path
+     (`march check app.march lib/logger.march`, where app.march imports the
+     logger's module). Every other resolver error stands. *)
+  let listed_modules =
+    List.concat_map (fun f ->
+        Option.value ~default:[] (Hashtbl.find_opt file_modules f)) files in
+  let resolve_errors =
+    List.filter (fun e ->
+        match March_resolver.Resolver.unresolved_module e with
+        | Some m -> not (List.mem m listed_modules)
+        | None -> true)
+      !resolve_errors in
   let resolve_diags =
     List.map March_resolver.Resolver.diagnostic_of_error
-      (List.sort_uniq compare !resolve_errors) in
+      (List.sort_uniq compare resolve_errors) in
   let user_errors = resolve_diags @ user_errors in
   List.iter (print_diag "warning") user_warnings;
   List.iter (print_diag "error") user_errors;
