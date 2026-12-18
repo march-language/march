@@ -1,0 +1,43 @@
+-- A typed call carries a payload and answers with the handler's Reply type
+-- (specs/2026-12-15-typed-actor-call-design.md). Raise is declared last: a
+-- typed call routes by its constructor, not by the handler's position, so
+-- the call handler need not come first. Peek is called both as `Peek` and
+-- `Peek()`. Both backends.
+mod Main do
+  needs IO.Console
+
+  actor Counter do
+    state { count : Int }
+    init  { count: 0 }
+
+    on Inc(n : Int) do
+      { count: state.count + n }
+    end
+
+    on Peek(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.count)
+      state
+    end
+
+    on Raise(reply_to : Reply(Int), n : Int) do
+      let c = state.count + n
+      Actor.reply(reply_to, c)
+      { count: c }
+    end
+  end
+
+  fn show(r : Result(Int, String)) needs IO.Console do
+    match r do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println("error: " ++ e)
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Counter)
+    show(Actor.call(pid, Raise(5), 5000))
+    show(Actor.call(pid, Raise(2), 5000))
+    show(Actor.call(pid, Peek, 5000))
+    show(Actor.call(pid, Peek(), 5000))
+  end
+end

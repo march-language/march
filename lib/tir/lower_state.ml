@@ -859,6 +859,19 @@ let ty_of_span (env : env) (sp : Ast.span) : Tir.ty =
        Lower_types.convert_ty t
      | None   -> Lower_types.unknown_ty)
 
+(** True when the expression at [sp] has type [Actor.Request(m, a)]: a call
+    constructor, whose cell has a leading field for the reply channel. *)
+let is_call_request (env : env) (sp : Ast.span) : bool =
+  match env.type_map with
+  | None -> false
+  | Some tbl ->
+    (match Hashtbl.find_opt tbl sp with
+     | Some t ->
+       (match Typecheck.repr t with
+        | Typecheck.TCon ("Actor.Request", _) -> true
+        | _ -> false)
+     | None -> false)
+
 let ty_of_expr (env : env) (e : Ast.expr) : Tir.ty =
   let ty = ty_of_span env (Typecheck.span_of_expr e) in
   (* A builtin whose signature names a type QUALIFIED (csv_next_row :

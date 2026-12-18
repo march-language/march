@@ -565,7 +565,7 @@ let mutating_words = [
 ]
 
 let mutating_syms = [
-  "march_actor_call"; "march_try_call"; "march_try_call_val";
+  "march_actor_call"; "march_actor_call_req"; "march_try_call"; "march_try_call_val";
   "march_remote_invoke_march"; "march_actor_inspect"; "march_actor_inspect_store";
   "march_run_until_idle"; "march_io_read_line"; "march_io_read_line_opt"; "march_io_read_byte";
   "march_delivery_failed_watch"; "march_http_fetch"; "march_epoch_hold";

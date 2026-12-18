@@ -1,0 +1,39 @@
+-- Two actors declare a call handler with the same name. A typed call reaches
+-- the handler of the actor it is made to. Both backends.
+mod Main do
+  needs IO.Console
+
+  actor One do
+    state { n : Int }
+    init  { n: 1 }
+
+    on Get(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.n)
+      state
+    end
+  end
+
+  actor Two do
+    state { n : Int }
+    init  { n: 2 }
+
+    on Get(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.n)
+      state
+    end
+  end
+
+  fn show(r : Result(Int, String)) needs IO.Console do
+    match r do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println("error: " ++ e)
+    end
+  end
+
+  fn main() needs IO.Console do
+    let one = spawn(One)
+    let two = spawn(Two)
+    show(Actor.call(one, One.Get, 5000))
+    show(Actor.call(two, Two.Get, 5000))
+  end
+end
