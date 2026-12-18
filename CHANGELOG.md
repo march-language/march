@@ -49,6 +49,10 @@ git log is authoritative for exact commits.
   Types whose `Eq` is derived, or that have none, keep the fast structural compare. An
   impl that calls `==` on its own type (`fn eq(a, b) do a == b end`) now recurses forever
   compiled, as it already did interpreted: compare the fields instead.
+- **`==` on long lists no longer overflows the stack.** Comparing two lists of more than
+  about 50,000 elements crashed a compiled program (SIGBUS in the stack guard page) and
+  threw `RangeError` with `--target js`. Both now walk a list's tail in a loop, as does
+  any type whose last constructor field is the type itself.
 
 ## [0.10.0] - 2026-12-17
 

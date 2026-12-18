@@ -1145,23 +1145,35 @@ export function march_list_sort_by_int_key(list, key) {
  * one at runtime); primitive-vs-primitive stays on JS `===`. Values are the
  * usual shapes: variants `{ $: tag, _0, _1, … }`, records `{ field: … }`,
  * tuples `{ _0, _1, … }`, scalars as JS number/string/boolean. Mirrors
- * native's per-type __eq / march_poly_eq. */
+ * native's per-type __eq / march_poly_eq.
+ *
+ * The LAST field is compared by looping, not recursing, so a list's tail
+ * (`_1` of a Cons) runs in constant stack; native's __eq does the same.
+ * Recursion through any other field (a tree's left child) stays a call. */
 export function march_deep_eq(a, b) {
-  if (a === b) return true;
-  if (a === null || b === null ||
-      typeof a !== "object" || typeof b !== "object") {
-    return a === b;
-  }
-  /* Constructor tag ($) must match; undefined on both for records/tuples. */
-  if (a.$ !== b.$) return false;
-  const ka = Object.keys(a);
-  const kb = Object.keys(b);
-  if (ka.length !== kb.length) return false;
-  for (const k of ka) {
+  for (;;) {
+    if (a === b) return true;
+    if (a === null || b === null ||
+        typeof a !== "object" || typeof b !== "object") {
+      return false;
+    }
+    /* Constructor tag ($) must match; undefined on both for records/tuples. */
+    if (a.$ !== b.$) return false;
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    if (ka.length !== kb.length) return false;
+    const last = ka.length - 1;
+    for (let i = 0; i < last; i++) {
+      const k = ka[i];
+      if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+      if (!march_deep_eq(a[k], b[k])) return false;
+    }
+    if (last < 0) return true;
+    const k = ka[last];
     if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
-    if (!march_deep_eq(a[k], b[k])) return false;
+    a = a[k];
+    b = b[k];
   }
-  return true;
 }
 
 /* ── Native arrays ─────────────────────────────────────────────────

@@ -200,6 +200,8 @@ native_entry_module_named_list: coverage audit (user + stdlib): 415 enforced, 0 
 native_entry_module_named_list: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_entry_module_named_string: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_entry_module_named_string: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_eq_long_list: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_eq_long_list: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_erased_float_reuse_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_erased_float_reuse_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_erased_float_slot_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

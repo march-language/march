@@ -1,0 +1,58 @@
+-- `==` on long lists runs in constant stack on every backend. The
+-- compiled per-type equality function used to call itself on the tail field
+-- and the JS `march_deep_eq` recursed the same way, so two equal
+-- 200,000-element lists overflowed the stack (SIGBUS / RangeError) while the
+-- interpreter answered. Each pair below is 1,000,000 elements: equal, differing
+-- only in the last element, and differing in length by one, for List(Int),
+-- List(String) and a user list type. This file is run interpreted, compiled
+-- and as --target js, all three diffed against ONE .expected.
+mod Main do
+  needs IO.Console
+
+  type L = E | C(Int, L)
+  derive Eq for L
+
+  fn ints(n : Int, acc : List(Int)) : List(Int) do
+    if n == 0 do acc else ints(n - 1, Cons(n, acc)) end
+  end
+
+  fn strs(n : Int, acc : List(String)) : List(String) do
+    if n == 0 do acc else strs(n - 1, Cons(int_to_string(n), acc)) end
+  end
+
+  fn ls(n : Int, acc : L) : L do
+    if n == 0 do acc else ls(n - 1, C(n, acc)) end
+  end
+
+  fn report(label : String, eq : Bool) do
+    println(label ++ ": " ++ (if eq do "equal" else "not equal" end))
+  end
+
+  fn main() do
+    let n = 1000000
+
+    let a = ints(n, [0])
+    let b = ints(n, [0])
+    let c = ints(n, [1])
+    let d = ints(n, [])
+    report("List(Int) equal", a == b)
+    report("List(Int) last differs", a == c)
+    report("List(Int) length differs", a == d)
+
+    let sa = strs(n, ["0"])
+    let sb = strs(n, ["0"])
+    let sc = strs(n, ["1"])
+    let sd = strs(n, [])
+    report("List(String) equal", sa == sb)
+    report("List(String) last differs", sa == sc)
+    report("List(String) length differs", sa == sd)
+
+    let la = ls(n, C(0, E))
+    let lb = ls(n, C(0, E))
+    let lc = ls(n, C(1, E))
+    let ld = ls(n, E)
+    report("L equal", la == lb)
+    report("L last differs", la == lc)
+    report("L length differs", la == ld)
+  end
+end
