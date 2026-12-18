@@ -16,7 +16,11 @@ mod TimerSendAfter do
   actor Silent do
     state { value : Int }
     init { value: 0 }
+    -- Holds the call without replying: a handler that dropped it
+    -- unanswered would answer Err("abandoned") at once (the open-call
+    -- table, runtime/march_runtime.c), and wait_ms would not wait.
     on GetValue(_ref) do
+      sleep_ms(1000)
       state
     end
   end

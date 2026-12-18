@@ -24,6 +24,12 @@ git log is authoritative for exact commits.
 
 ## [Unreleased]
 
+### Added
+
+- **`Actor.abandon(reply_to, reason)` declines a call.** The caller's `Actor.call` returns
+  `Err("abandoned: " ++ reason)` at once instead of waiting out its timeout. Compiled and
+  interpreted.
+
 ### Fixed
 
 - **`forge deps` installs a git dependency's own dependencies when another version of it
@@ -46,6 +52,20 @@ git log is authoritative for exact commits.
 - **`RingBuf.make` refuses a capacity too large to allocate instead of corrupting memory.** `RingBuf.make(2305843009213693952)` (2^61) or larger now stops with `ring_buf_make: capacity too large (allocation overflow)`, compiled and interpreted. Before, the compiled program crashed or reported an RC underflow at the first push, and the interpreter died with an OCaml `Invalid_argument`.
 - **`Some(None)` no longer crashes when compiled if the inner type is never pinned down.** `Option.is_some(Some(None))` segfaulted compiled, and so did `Option.is_none`, `to_list`, `unwrap_or` and `zip` on it, `Option.is_some(Some(Some(None)))`, and `Array.get(Array.from_list([Some(None)]), 0)`. Giving the inner `None` a type (`let n : Option(Int) = None`) avoided it. The interpreter and `--target js` were already right.
 - **Curried callbacks return the right value when compiled.** `Enum.fold([1.5, 2.5, 10.0], 0.0, fn acc -> fn x -> acc +. x)` gave `10.` compiled instead of `14.`, and `Enum.reduce` and `Hamt.fold` with a Float accumulator were wrong in the same way. Only a callback called from a local function inside another function, as `Enum.fold` does, was affected: when that local function applied the callback to fewer arguments than it takes (`let g = f(acc)`) and returned a Float, the result was wrong, and an Int callback called that way was wrong too. Your own fold is affected only if it is written the same way, with a local helper function; a top-level function that calls its callback directly was always right. The interpreter and `--target js` were already right.
+
+### Changed
+
+- **A compiled `Actor.call` that can no longer be answered returns `Err("abandoned")` at
+  once instead of waiting out its timeout.** That is when the handler returns without
+  replying, or the request is dropped by a full mailbox. A handler that means to answer
+  later must keep the reply channel (`actor_reply_retain`). A second reply, or a reply
+  after the caller timed out, is now dropped by the replier. The interpreter is unchanged:
+  there an unanswered call still times out.
+- **An `Actor.call` whose actor dies before answering returns `Err("actor died")` at once**,
+  instead of waiting out its timeout. That covers an actor killed or crashing in the call's
+  handler, before it reached the call, or while it kept the reply channel in its state.
+  Compiled and interpreted. A reply channel kept with `actor_reply_retain` may have been
+  handed to another actor, so a call kept that way still times out.
 
 ## [0.10.0] - 2026-12-17
 

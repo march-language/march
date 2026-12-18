@@ -1,0 +1,42 @@
+-- A call queued behind a handler that is still running, and the actor is killed before it gets
+-- to it: the caller gets Err("actor died") at once, not Err("abandoned")
+-- (the message was dropped by the actor's death) and not its timeout.
+-- Compiled only: the interpreter cannot park a caller while a task kills the
+-- target.
+mod Main do
+  needs IO.Console
+  needs IO.Clock
+  needs IO.Spawn
+
+  type GetReq = GetReq
+
+  actor Slow do
+    state { n : Int }
+    init  { n: 0 }
+
+    on Get(reply_to) do
+      Actor.reply(reply_to, state.n)
+      state
+    end
+    on Stall() do
+      let _ = receive()          -- parks until the kill (sleep_ms would hold
+      state                      -- the scheduler thread the killer needs)
+    end
+  end
+
+  fn main() needs IO.Console, IO.Clock, IO.Spawn do
+    let pid = spawn(Slow)
+    let _ = send(pid, Stall())
+    let _killer = Task.async(fn -> do
+      sleep_ms(50)
+      kill(pid)
+    end)
+    let t0 = Authority.must(System.now_ms())
+    match Actor.call(pid, GetReq, 5000) do
+      Ok(_)  -> println("unexpected ok")
+      Err(e) -> println(e)
+    end
+    let took = Authority.must(System.now_ms()) - t0
+    println(if took < 1000 do "fast" else "slow" end)
+  end
+end

@@ -1,0 +1,51 @@
+-- The actor holding a call's reply channel in its state is killed by another
+-- actor's handler: Err("actor died") on both backends. An in-pass variant of
+-- call_died_held_in_state (the interpreter runs every handler inside the
+-- call's one scheduler pass, so the kill comes from an actor, not a task).
+-- `Ask` is declared first: an untyped call routes its sentinel to tag 0.
+mod Main do
+  needs IO.Console
+  needs Actor.Introspect
+
+  type AskReq = AskReq
+
+  actor Target do
+    state { killer : Int, waiter : Option(Pid(Int)) }
+    init  { killer: 0, waiter: None }
+
+    on Ask(reply_to : Pid(Int)) do
+      let k = Authority.must(Actor.pid_from_int(state.killer))
+      send(k, Die())
+      { killer: state.killer, waiter: Some(reply_to) }
+    end
+
+    on Setup(killer : Int) do
+      { killer: killer, waiter: state.waiter }
+    end
+  end
+
+  actor Killer do
+    state { target : Int }
+    init  { target: 0 }
+
+    on Die() do
+      kill(Authority.must(Actor.pid_from_int(state.target)))
+      state
+    end
+
+    on Arm(target : Int) do
+      { target: target }
+    end
+  end
+
+  fn main() needs IO.Console, Actor.Introspect do
+    let target = spawn(Target)
+    let killer = spawn(Killer)
+    send(killer, Arm(pid_to_int(target)))
+    send(target, Setup(pid_to_int(killer)))
+    match Actor.call(target, AskReq, 5000) do
+      Ok(_)  -> println("unexpected ok")
+      Err(e) -> println(e)
+    end
+  end
+end

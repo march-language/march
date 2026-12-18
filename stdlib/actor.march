@@ -208,6 +208,26 @@ mod Actor do
   end
 
   doc """
+  Decline a synchronous call instead of answering it. The caller's
+  `Actor.call` returns `Err("abandoned: " ++ reason)` at once, rather than
+  waiting out its timeout. Use it where a handler cannot or will not answer:
+  the actor is overloaded, the request is no longer valid, a newer caller
+  replaced this one. A call is answered once: `reply` or `abandon`, not both.
+
+      on Get(reply_to) do
+        if state.ready do
+          Actor.reply(reply_to, state.count)
+        else
+          Actor.abandon(reply_to, "not ready")
+        end
+        state
+      end
+  """
+  fn abandon(reply_to, reason : String) do
+    actor_abandon(reply_to, reason)
+  end
+
+  doc """
   Bound this actor's mailbox. policy: 0 unbounded (default), 1 drop_new,
   2 drop_old, 3 block_sender (compiled backend only: the interpreter's
   single-threaded eager scheduler cannot park a sender, so under `march run`

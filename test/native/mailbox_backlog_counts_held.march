@@ -15,8 +15,11 @@ mod Main do
   actor Sink do
     state { n : Int }
     init  { n: 0 }
-    -- Never replies.
+    -- Never replies, and holds the call past the caller's timeout: a handler
+    -- that dropped it unanswered would answer Err("abandoned") at once (the
+    -- open-call table, runtime/march_runtime.c).
     on Ask(_reply_to) do
+      sleep_ms(3000)
       state
     end
   end

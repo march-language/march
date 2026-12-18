@@ -1,0 +1,37 @@
+-- The actor running a call's handler is killed before it replies: the death
+-- sweep (runtime/march_runtime.c, "Open calls") answers the caller at once with
+-- Err("actor died") instead of letting it wait out its 5 s timeout. Compiled
+-- only: the interpreter cannot park a caller while a task kills the target.
+mod Main do
+  needs IO.Console
+  needs IO.Clock
+  needs IO.Spawn
+
+  type AskReq = AskReq
+
+  actor Stuck do
+    state { n : Int }
+    init  { n: 0 }
+
+    on Ask(reply_to) do
+      let _ = receive()          -- waits for a message that never comes
+      Actor.reply(reply_to, 1)
+      state
+    end
+  end
+
+  fn main() needs IO.Console, IO.Clock, IO.Spawn do
+    let pid = spawn(Stuck)
+    let _killer = Task.async(fn -> do
+      sleep_ms(50)
+      kill(pid)
+    end)
+    let t0 = Authority.must(System.now_ms())
+    match Actor.call(pid, AskReq, 5000) do
+      Ok(_)  -> println("unexpected ok")
+      Err(e) -> println(e)
+    end
+    let took = Authority.must(System.now_ms()) - t0
+    println(if took < 1000 do "fast" else "slow" end)
+  end
+end
