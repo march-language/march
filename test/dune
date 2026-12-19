@@ -1943,6 +1943,39 @@
  (alias runtest)
  (action (diff imports/use_yaml_toml.expected use_yaml_toml.compiled.out)))
 
+; A user `mod Parser` in my_parser.march beside the entry wins over the stdlib
+; Parser under `use Parser`, interpreted and compiled (it printed the stdlib's
+; `1,2` silently when only the conventional path counted as a user file).
+(rule
+ (targets user_parser_shadow.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (glob_files imports/user_parser_shadow/*.march))
+ (action
+  (with-stdout-to user_parser_shadow.interp.out
+   (run %{exe:../bin/main.exe} imports/user_parser_shadow/main.march))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/user_parser_shadow.expected user_parser_shadow.interp.out)))
+
+(rule
+ (targets user_parser_shadow_bin user_parser_shadow.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (glob_files imports/user_parser_shadow/*.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o user_parser_shadow_bin
+        imports/user_parser_shadow/main.march)
+   (with-stdout-to user_parser_shadow.compiled.out
+    (system "./user_parser_shadow_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/user_parser_shadow.expected user_parser_shadow.compiled.out)))
+
 ; ── Regression: an UNREFERENCED ill-typed lib module must NOT fail the build ──
 ; MARCH_LIB_PATH auto-discovery used to parse+typecheck EVERY .march file on
 ; the path regardless of reachability, so a single broken UNRELATED module

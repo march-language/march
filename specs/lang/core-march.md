@@ -1872,10 +1872,11 @@ typechecked through the exact same `DMod`/`pub_set` export gate §4.7
 describes, and `use A.*`'s `UseAll` rebinding (above) has real `"A.x"` keys
 to draw from. Stdlib modules (`List`, `Array`, …) are ALSO pre-spliced this
 same way, just via a separate `load_stdlib` call (`bin/main.ml:284–323`, the
-`stdlib_module_names` allowlist in `resolver.ml:38–51` additionally
-SUPPRESSES the "not found" error for these specific names since they are
-known to be provided by the bundled stdlib rather than the project's own
-source tree), which is why `use List.*`/`use Array.{…}` above work with no
+resolver's `is_stdlib_module` additionally SUPPRESSES the "not found" error
+for any name some `stdlib/*.march` declares as its top-level `mod`, since it
+is provided by the bundled stdlib rather than the project's own source tree;
+a user module of the same name that the resolver finds on the search path
+still wins, see `user_provides` in `lib/resolver/resolver.ml`), which is why `use List.*`/`use Array.{…}` above work with no
 extra setup: `List`/`Array` are real files (`stdlib/list.march`,
 `stdlib/array.march`) the compiler always loads.
 

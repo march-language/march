@@ -47,11 +47,24 @@ let module_name_to_filename name =
     the third-party `depot` package, "URI", "Uuid"), which only suppressed
     genuine diagnostics.
 
-    [fallback_stdlib_module_names] is consulted only when no stdlib
-    directory can be found at all, so a toolchain that cannot locate its
-    stdlib behaves as it did before rather than rejecting every stdlib
-    import.  It is not the source of truth; do not extend it. *)
-let fallback_stdlib_module_names =
+    [legacy_stdlib_module_names] is that old list, verbatim, and has two
+    remaining jobs; it is not the source of truth, so do not extend it.
+    - Fallback: consulted only when no stdlib directory can be found at
+      all, so a toolchain that cannot locate its stdlib behaves as before
+      rather than rejecting every stdlib import.  The stdlib directory comes
+      from [Module_registry.find_stdlib_dir], whose candidate list differs
+      from [Toolchain.find_stdlib_dir] (bin/) and the LSP's own finder;
+      where only those find it, this silently falls back to the list and
+      `use Yaml.*` is "not found" again.
+    - Where a user module of a stdlib name is looked for ([user_provides] in
+      [resolve_imports]): an import of one of these names never consulted
+      the user's files at all, so only the conventional path is checked for
+      them; for every other name the old code ran [find_file]'s full
+      search, and [user_provides] keeps doing so.  Scanning for these names
+      too would let any file under the source directory that declares
+      `mod List` (test/native/entry_module_named_list.march, for one)
+      silently replace the stdlib for every program beside it. *)
+let legacy_stdlib_module_names =
   [ "List"; "Map"; "Set"; "Array"; "Queue"; "String"; "Option"; "Result"
   ; "Math"; "Enum"; "BigInt"; "Decimal"; "DateTime"; "Duration"; "Bytes"; "Json"
   ; "Regex"; "Csv"; "File"; "Dir"; "Path"; "Http"; "HttpClient"
@@ -60,7 +73,7 @@ let fallback_stdlib_module_names =
   ; "Random"; "Stats"; "Plot"; "Prelude"; "DataFrame"; "Test"
   ; "Vault"; "Uri"
   ; "Config"; "Crypto"; "Env"; "Channel"; "PubSub"
-  ; "ChannelServer"; "ChannelSocket"; "Presence"; "Tls"; "UUID"
+  ; "ChannelServer"; "ChannelSocket"; "Presence"; "Tls"; "Uuid"
   ; "Tuple"; "Char"; "OrderedMap"; "SortedSet"; "Range" ]
 
 (* Memo of [is_stdlib_module], keyed by (stdlib dir, name): the answer reads
@@ -69,7 +82,7 @@ let stdlib_module_memo : (string * string, bool) Hashtbl.t = Hashtbl.create 64
 
 let is_stdlib_module mod_name =
   match March_modules.Module_registry.find_stdlib_dir () with
-  | None -> List.mem mod_name fallback_stdlib_module_names
+  | None -> List.mem mod_name legacy_stdlib_module_names
   | Some dir ->
     let key = (dir, mod_name) in
     match Hashtbl.find_opt stdlib_module_memo key with
@@ -784,23 +797,40 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
         ) search_path
   in
   (* Does the user's own code provide [mod_name], although the stdlib also
-     declares it?  Only the conventional path is checked (no directory scan),
-     the file must really declare the module, and a file inside the stdlib
-     directory never counts (an entry compiled from within stdlib/ must not
-     load a stdlib file a second time as user code).  This keeps a user
-     module that happens to share a stdlib module's name (`Parser`, `Node`,
-     `Task`, …) loading from its own file, as it did before those names were
-     recognised as stdlib modules. *)
+     declares it?  Searched where an import of a non-stdlib name is searched
+     ([find_file]): the conventional path in each search directory, then the
+     file in each search directory's tree that declares the module.  The
+     tree scan is skipped for [legacy_stdlib_module_names] (see there: the
+     old code never looked for those, and a scan would let any `mod List`
+     under the source directory replace the stdlib).  The file must really
+     declare the module, and a file inside the stdlib directory never
+     counts (an entry compiled from within stdlib/ must not load a stdlib
+     file a second time as user code).  So a user module that shares a
+     newly recognised stdlib module's name (`Parser`, `Node`, `Task`, …)
+     loads from the user's file wherever it was found before; it never
+     silently binds to the stdlib module instead. *)
+  let user_provides_memo : (string, bool) Hashtbl.t = Hashtbl.create 8 in
   let user_provides mod_name =
+    match Hashtbl.find_opt user_provides_memo mod_name with
+    | Some b -> b
+    | None ->
+    let user_declares p =
+      (match Lazy.force stdlib_root with
+       | Some r -> not (path_within ~root:r (realpath_or p))
+       | None -> true)
+      && file_declares p mod_name
+    in
     let fname = module_name_to_filename mod_name in
-    List.exists (fun dir ->
-        let p = Filename.concat dir fname in
-        Sys.file_exists p
-        && (match Lazy.force stdlib_root with
-            | Some r -> not (path_within ~root:r (realpath_or p))
-            | None -> true)
-        && file_declares p mod_name
-      ) search_path
+    let b =
+      List.exists (fun dir ->
+          let p = Filename.concat dir fname in
+          Sys.file_exists p && user_declares p) search_path
+      || (not (List.mem mod_name legacy_stdlib_module_names)
+          && List.exists (fun dir -> List.exists user_declares (lib_files dir))
+               search_path)
+    in
+    Hashtbl.replace user_provides_memo mod_name b;
+    b
   in
 
   let rec load mod_name ~from_span =
@@ -884,29 +914,30 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
         (* A candidate that names a stdlib module is served by the stdlib
            (deferred to stdlib loading, never routed through this file
            resolver) unless the user's own code provides a module of that
-           name ([user_provides]).  When the WHOLE written path is such a
-           module (`use Js.Dom`, `use Actor.Theory`), the import is done:
-           its shorter prefixes (`Js`, `Actor`) are not separate imports and
-           `Js` is no module at all.  Otherwise drop the stdlib candidates
-           and look the rest up as files. *)
+           name ([user_provides]).  The rest are looked up as files, longest
+           (most specific) first — see [import_refs]'s doc comment for why a
+           dotted path is ambiguous between a same-named top-level file and
+           a nested submodule — and the first with a REAL file wins, even
+           when the whole path is a stdlib module: a user `js.march` with
+           `mod Js do mod Dom` serves `use Js.Dom`.  With no user file, a
+           whole path that is a stdlib module (`use Js.Dom`, `use
+           Actor.Theory`) is done (`Js` is no module at all); otherwise fall
+           through to the longest remaining candidate so the "not found"
+           diagnostic names the path that was written. *)
         let served_by_stdlib c = is_stdlib_module c && not (user_provides c) in
-        match candidates with
-        | full :: _ when served_by_stdlib full -> []
-        | _ ->
-        match List.filter (fun c -> not (served_by_stdlib c)) candidates with
-        | [] -> []
-        | filtered ->
-          (* Try candidates longest (most specific) first — see
-             [import_refs]'s doc comment for why a dotted path is ambiguous
-             between a same-named top-level file and a nested submodule.
-             The first candidate that maps to a REAL file on the search path
-             wins; if none do, fall through to the longest candidate so the
-             "not found" diagnostic names the actual path that was written. *)
-          let target =
-            match List.find_opt (fun c -> find_file c <> None) filtered with
-            | Some c -> c
-            | None -> List.hd filtered
-          in
+        let filtered = List.filter (fun c -> not (served_by_stdlib c)) candidates in
+        let target =
+          match List.find_opt (fun c -> find_file c <> None) filtered with
+          | Some c -> Some c
+          | None ->
+            (match candidates, filtered with
+             | full :: _, _ when served_by_stdlib full -> None
+             | _, [] -> None
+             | _, c :: _ -> Some c)
+        in
+        match target with
+        | None -> []
+        | Some target ->
           if Hashtbl.mem seen target then []
           else begin
             Hashtbl.add seen target ();
