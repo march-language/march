@@ -43,6 +43,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Yaml.parse` no longer drops what it cannot read.** A sequence at its key's own indent
+  (`a:` then `- 1`), a nested `- - 1`, and a block after `key: # comment` are now parsed.
+  Leftover content, a second `---` document and block scalars (`|`, `>`) are errors, where
+  they used to be silently dropped. A `...` line ends the document.
 - **`forge deps` installs a git dependency's own dependencies when another version of it
   is cached.** With two commits of a git dep in `~/.march/cas/deps`, forge could not tell
   which one to read, and skipped that dep's dependencies without a warning, so `forge.lock`

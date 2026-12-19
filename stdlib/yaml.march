@@ -2,7 +2,8 @@
 --
 -- Supports: block mappings, block sequences, flow mappings {}, flow sequences [],
 -- plain scalars (string/int/bool/null), single-quoted and double-quoted strings,
--- comments (#), document separator (---), inline comments.
+-- comments (#), a leading document separator (---), a `...` end marker,
+-- inline comments.
 --
 -- Does NOT support: anchors (&), aliases (*), explicit tags (!!), multi-document
 -- streams, merge keys (<<), block scalars (| and >).
@@ -222,7 +223,50 @@ mod Yaml do
       match b do
       10 -> skip_blank_lines(advance(st1))
       35 -> skip_blank_lines(skip_to_eol(st1))
+      13 -> if next_is_lf(st1) do skip_blank_lines(advance(st1)) else st1 end
       _  -> st1
+      end
+    end
+  end
+
+  -- True when the byte after the cursor is a newline (for a `\r\n` pair).
+  pfn next_is_lf(st) do
+    match st do (s, i, _, _) -> string_byte_at(s, i + 1) == 10 end
+  end
+
+  -- When the rest of the line at `st` (already past inline whitespace) is
+  -- empty or a comment, the state at the start of the next line; else None.
+  pfn rest_of_line_blank(st) do
+    match cur_byte(st) do
+    10 -> Some(advance(st))
+    35 -> Some(skip_to_eol(st))
+    13 -> if next_is_lf(st) do Some(advance(advance(st))) else None end
+    _  -> None
+    end
+  end
+
+  -- True at a `-` that opens a block-sequence entry: one followed by
+  -- whitespace or a line end (`-1` is a number, `-x` a plain scalar).
+  pfn seq_dash_at(st) do
+    match st do
+    (s, i, _, _) ->
+      if string_byte_at(s, i) != 45 do false
+      else
+        let n = string_byte_at(s, i + 1)
+        n == 32 || n == 9 || n == 10 || n == 13
+      end
+    end
+  end
+
+  -- True at a `---` or `...` document marker: column 0, followed by
+  -- whitespace, a line end or the end of input.
+  pfn doc_marker_at(st, lit) do
+    match st do
+    (s, i, _, col) ->
+      if col != 0 || match_lit_go(s, i, lit, 0) < 0 do false
+      else
+        let n = string_byte_at(s, i + 3)
+        n < 0 || n == 32 || n == 9 || n == 10 || n == 13
       end
     end
   end
@@ -232,6 +276,7 @@ mod Yaml do
     match cur_byte(st1) do
     35 -> skip_to_eol(st1)
     10 -> advance(st1)
+    13 -> if next_is_lf(st1) do advance(advance(st1)) else st1 end
     _  -> st1
     end
   end
@@ -616,10 +661,30 @@ mod Yaml do
         end
       _ ->
         match collect_to_eol(st1) do
-        (s, st2) -> Ok((coerce_scalar(s), st2))
+        (s, st2) -> plain_scalar(s, st1, st2)
         end
       end
     end end
+  end
+
+  -- A `|` or `>` header (with optional chomping and indent indicators).
+  pfn block_scalar_header_go(s, i) do
+    let c = string_byte_at(s, i)
+    if c < 0 do true
+    else if c == 43 || c == 45 || (c >= 48 && c <= 57) do block_scalar_header_go(s, i + 1)
+    else false end end
+  end
+
+  pfn is_block_scalar_header(s) do
+    let c = string_byte_at(s, 0)
+    (c == 124 || c == 62) && block_scalar_header_go(s, 1)
+  end
+
+  -- The plain scalar `s` read from `st` (ending at `st2`). Block scalars are
+  -- not supported, and their text must not be read as leftover content.
+  pfn plain_scalar(s, st, st2) do
+    if is_block_scalar_header(s) do err(st, "block scalars (| and >) are not supported")
+    else Ok((coerce_scalar(s), st2)) end
   end
 
   -- ── Block key collection ──────────────────────────────────────────────────
@@ -753,7 +818,7 @@ mod Yaml do
   pfn block_map(st, map_col, acc, stack, d) do
     let st1 = skip_blank_lines(st)
     let col1 = st_col(st1)
-    if at_end(st1) || col1 != map_col do
+    if at_end(st1) || col1 != map_col || doc_marker_at(st1, "...") do
       block_close(YMap(List.reverse(acc)), st1, stack, d - 1)
     else
       let b = cur_byte(st1)
@@ -779,17 +844,18 @@ mod Yaml do
               if b4 < 0 do
                 block_map(st4, map_col, Cons((key, YNull), acc), stack, d)
               else
-                match b4 do
-                10 ->
-                  -- Value on next line(s)
-                  let st5 = skip_blank_lines(advance(st4))
+                match rest_of_line_blank(st4) do
+                Some(st_nl) ->
+                  -- Value on next line(s): indented deeper, or a sequence
+                  -- whose `- ` sits at the key's own column.
+                  let st5 = skip_blank_lines(st_nl)
                   let col5 = st_col(st5)
-                  if col5 > map_col && not(at_end(st5)) do
+                  if not(at_end(st5)) && (col5 > map_col || (col5 == map_col && seq_dash_at(st5))) do
                     block_go(st5, Cons(YamlBlockMap(map_col, acc, key), stack), d)
                   else
                     block_map(st5, map_col, Cons((key, YNull), acc), stack, d)
                   end
-                _ ->
+                None ->
                   match parse_inline_value(st4, d) do
                   Err(e) -> Err(e)
                   Ok((v, st5)) -> block_map(st5, map_col, Cons((key, v), acc), stack, d)
@@ -818,27 +884,29 @@ mod Yaml do
         35 -> block_seq(skip_to_eol(st1), seq_col, acc, stack, d)
         45 ->
           match st1 do
-          (s1, i1, _, _) ->
-            let next = string_byte_at(s1, i1 + 1)
-            if next == 32 || next == 9 || next == 10 do
+          (_, _, _, _) ->
+            if seq_dash_at(st1) do
               let st2 = skip_inline_ws(advance(st1))
               let b2 = cur_byte(st2)
               if b2 < 0 do
                 block_seq(st2, seq_col, Cons(YNull, acc), stack, d)
               else
-                match b2 do
-                10 ->
-                  let st3 = skip_blank_lines(advance(st2))
+                match rest_of_line_blank(st2) do
+                Some(st_nl) ->
+                  let st3 = skip_blank_lines(st_nl)
                   let col3 = st_col(st3)
                   if col3 > seq_col && not(at_end(st3)) do
                     block_go(st3, Cons(YamlBlockSeq(seq_col, acc), stack), d)
                   else
                     block_seq(st3, seq_col, Cons(YNull, acc), stack, d)
                   end
-                _ ->
-                  -- Inline item: might be a mapping
+                None ->
+                  -- Inline item: might be a mapping, or a nested sequence
+                  -- (`- - 1`)
                   let item_col = st_col(st2)
-                  if peek_key_colon(st2) && d >= max_depth() do too_deep(st2)
+                  if seq_dash_at(st2) do
+                    block_go(st2, Cons(YamlBlockSeq(seq_col, acc), stack), d)
+                  else if peek_key_colon(st2) && d >= max_depth() do too_deep(st2)
                   else if peek_key_colon(st2) do
                     block_map(st2, item_col, Nil, Cons(YamlBlockSeq(seq_col, acc), stack), d + 1)
                   else
@@ -846,7 +914,7 @@ mod Yaml do
                     Err(e) -> Err(e)
                     Ok((v, st3)) -> block_seq(st3, seq_col, Cons(v, acc), stack, d)
                     end
-                  end end
+                  end end end
                 end
               end
             else
@@ -918,10 +986,9 @@ mod Yaml do
       45 ->
         -- Could be block sequence "- " or negative number
         match st1 do
-        (s1, i1, _, _) ->
-          let next = string_byte_at(s1, i1 + 1)
-          if (next == 32 || next == 9 || next == 10) && d >= max_depth() do too_deep(st1)
-          else if next == 32 || next == 9 || next == 10 do
+        (_, _, _, _) ->
+          if seq_dash_at(st1) && d >= max_depth() do too_deep(st1)
+          else if seq_dash_at(st1) do
             block_seq(st1, st_col(st1), Nil, stack, d + 1)
           else
             match collect_to_eol(st1) do
@@ -936,7 +1003,11 @@ mod Yaml do
           block_map(st1, st_col(st1), Nil, stack, d + 1)
         else
           match collect_to_eol(st1) do
-          (s, st2) -> block_close(coerce_scalar(s), st2, stack, d)
+          (s, st2) ->
+            match plain_scalar(s, st1, st2) do
+            Err(e) -> Err(e)
+            Ok((v, st3)) -> block_close(v, st3, stack, d)
+            end
           end
         end end
       end
@@ -964,7 +1035,10 @@ mod Yaml do
   and `false`/`False`/`FALSE`/`no`/`No`/`off` become `YBool`;
   `null`/`Null`/`NULL`/`~`/empty become `YNull`; anything else `YStr`. Duplicate
   keys are kept; lookups return the first. An empty (or comment-only)
-  document is an error.
+  document is an error. A sequence may sit at its key's own indent
+  (`a:` then `- 1`). After the value only blank lines, comments and a `...`
+  end marker may follow: other content, a second `---` document, and block
+  scalars (`|`, `>`) are errors rather than being dropped.
 
   ## Examples
 
@@ -974,6 +1048,8 @@ mod Yaml do
       Ok(YSeq([YInt(1), YStr("two"), YNull]))
       march> Yaml.parse("")
       Err(YamlError("empty document", 1, 0))
+      march> Yaml.parse("a: 1\n  b: 2")
+      Err(YamlError("unexpected content after the document", 2, 2))
   """
   fn parse(src : String) : Result(YamlValue, YamlError) do
     let st = make_state(src)
@@ -989,9 +1065,29 @@ mod Yaml do
     else
       match parse_block(st3, 0) do
       Err(e) -> Err(e)
-      Ok((v, _)) -> Ok(v)
+      Ok((v, st4)) -> finish_document(v, st4)
       end
     end
+  end
+
+  -- Whitespace, blank lines and comments, across lines.
+  pfn skip_trailing(st) do
+    let st1 = skip_ws(st)
+    if cur_byte(st1) == 35 do skip_trailing(skip_to_eol(st1)) else st1 end
+  end
+
+  -- After the top-level value only blank lines, comments and a `...` end
+  -- marker may follow; anything else would be silently dropped.
+  pfn finish_document(v, st) do
+    let st1 = skip_trailing(st)
+    if at_end(st1) do Ok(v)
+    else if doc_marker_at(st1, "...") do
+      let st2 = skip_trailing(skip_comment_if_any(advance_n(st1, 3)))
+      if at_end(st2) do Ok(v)
+      else if doc_marker_at(st2, "---") do err(st2, "multiple documents are not supported")
+      else err(st2, "unexpected content after the document") end end
+    else if doc_marker_at(st1, "---") do err(st1, "multiple documents are not supported")
+    else err(st1, "unexpected content after the document") end end end
   end
 
   doc """

@@ -336,6 +336,70 @@ mod TestYaml do
 
   end
 
+  -- ── Whole document ───────────────────────────────────────────────────────
+
+  pfn err_msg(src) do
+    match Yaml.parse(src) do
+    Err(Yaml.YamlError(msg, _, _)) -> msg
+    Ok(_) -> "ok"
+    end
+  end
+
+  describe "Whole document" do
+
+    test "a sequence at the key's own indent belongs to the key" do
+      Test.assert_eq(parse_ok("a:\n- 1\n- 2"), YMap([("a", YSeq([YInt(1), YInt(2)]))]), "key-indent seq")
+      Test.assert_eq(parse_ok("a:\n- 1\n- 2\nb: 3"), YMap([("a", YSeq([YInt(1), YInt(2)])), ("b", YInt(3))]), "then b")
+      Test.assert_eq(parse_ok("x:\n  a:\n  - 1\n  b: 2\n"), YMap([("x", YMap([("a", YSeq([YInt(1)])), ("b", YInt(2))]))]), "nested map")
+    end
+
+    test "a sequence item can open a sequence" do
+      Test.assert_eq(parse_ok("- - 1\n  - 2\n- 3"), YSeq([YSeq([YInt(1), YInt(2)]), YInt(3)]), "nested seq")
+      Test.assert_eq(parse_ok("- - - x\n- y"), YSeq([YSeq([YSeq([YStr("x")])]), YStr("y")]), "three deep")
+      Test.assert_eq(parse_ok("- -1\n- -2"), YSeq([YInt(-1), YInt(-2)]), "negative numbers stay scalars")
+    end
+
+    test "leftover content is an error" do
+      Test.assert_eq(err_msg("a: 1\n  b: 2"), "unexpected content after the document", "deeper key")
+      Test.assert_eq(err_msg("  a: 1\nb: 2"), "unexpected content after the document", "shallower key")
+      Test.assert_eq(err_msg("a: [1, 2]]"), "unexpected content after the document", "stray bracket")
+      Test.assert_eq(err_msg("a: 'x' y"), "unexpected content after the document", "text after a quoted value")
+      match Yaml.parse("a: 1\n  b: 2") do
+      Err(Yaml.YamlError(_, line, col)) -> Test.assert_eq((line, col), (2, 2), "position")
+      Ok(_) -> panic("expected an error")
+      end
+    end
+
+    test "trailing blank lines and comments are fine" do
+      Test.assert_eq(parse_ok("a: 1\n\n# c\n"), YMap([("a", YInt(1))]), "comment after")
+      Test.assert_eq(parse_ok("a: 1\n  # indented comment\n\n   \n"), YMap([("a", YInt(1))]), "indented comment")
+      Test.assert_eq(parse_ok("a: \"x\"\r\nb: 2\r\n\r\n"), YMap([("a", YStr("x")), ("b", YInt(2))]), "CRLF")
+    end
+
+    test "a ... line ends the document" do
+      Test.assert_eq(parse_ok("a: 1\n...\n"), YMap([("a", YInt(1))]), "end marker")
+      Test.assert_eq(parse_ok("---\n- 1\n... # done\n# bye\n"), YSeq([YInt(1)]), "end marker with comments")
+      Test.assert_eq(err_msg("a: 1\n...\nb: 2\n"), "unexpected content after the document", "content after ...")
+    end
+
+    test "a comment after key: still opens a nested block" do
+      Test.assert_eq(parse_ok("a: # note\n  b: 1\n"), YMap([("a", YMap([("b", YInt(1))]))]), "map")
+      Test.assert_eq(parse_ok("- # note\n  - 1\n"), YSeq([YSeq([YInt(1)])]), "seq")
+    end
+
+    test "a block scalar is an error, not leftover content" do
+      Test.assert_eq(err_msg("run: |\n  echo hi\n"), "block scalars (| and >) are not supported", "literal")
+      Test.assert_eq(err_msg("- >-\n  folded\n"), "block scalars (| and >) are not supported", "folded")
+      Test.assert_eq(parse_ok("a: '|'"), YMap([("a", YStr("|"))]), "quoted bar is a string")
+    end
+
+    test "a second document is an error" do
+      Test.assert_eq(err_msg("a: 1\n---\nb: 2\n"), "multiple documents are not supported", "second ---")
+      Test.assert_eq(err_msg("---\n- 1\n...\n---\n- 2\n"), "multiple documents are not supported", "after ...")
+    end
+
+  end
+
   -- ── Sigil ────────────────────────────────────────────────────────────────
 
   describe "Sigil" do
