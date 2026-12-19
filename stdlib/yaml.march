@@ -422,6 +422,19 @@ mod Yaml do
     "NULL"  -> YNull
     "~"     -> YNull
     ""      -> YNull
+    -- The YAML 1.2 core schema's infinity and NaN spellings.
+    ".inf"  -> YFloat(float_infinity())
+    ".Inf"  -> YFloat(float_infinity())
+    ".INF"  -> YFloat(float_infinity())
+    "+.inf" -> YFloat(float_infinity())
+    "+.Inf" -> YFloat(float_infinity())
+    "+.INF" -> YFloat(float_infinity())
+    "-.inf" -> YFloat(float_neg_infinity())
+    "-.Inf" -> YFloat(float_neg_infinity())
+    "-.INF" -> YFloat(float_neg_infinity())
+    ".nan"  -> YFloat(float_nan())
+    ".NaN"  -> YFloat(float_nan())
+    ".NAN"  -> YFloat(float_nan())
     _ ->
       match string_to_int(s) do
       Some(n) -> YInt(n)
@@ -1495,6 +1508,27 @@ mod Yaml do
     String.join(List.map(List.range(0, indent), fn _ -> "  "), "")
   end
 
+  -- A float's YAML text, which `parse` reads back as the same Float: `.nan`,
+  -- `.inf` and `-.inf` for the specials, `-0.0` for negative zero, else the
+  -- shortest decimal that reads back exactly (json_number_string), with `.0`
+  -- added when that has no `.` or exponent, so it does not read back as an
+  -- Int.
+  pfn float_text(f) do
+    if float_is_nan(f) do ".nan"
+    else if f == float_infinity() do ".inf"
+    else if f == float_neg_infinity() do "-.inf"
+    else if f == 0.0 do
+      -- == does not see the sign of zero, float_to_string drops it on JS, and
+      -- dividing by zero panics; atan2(-0.0, -1.0) is -pi, atan2(0.0, -1.0) pi.
+      if math_atan2(f, -1.0) < 0.0 do "-0.0" else "0.0" end
+    else
+      let s = json_number_string(f)
+      if String.contains(s, ".") || String.contains(s, "e") do s
+      else s ++ ".0"
+      end
+    end end end end
+  end
+
   -- A value written on its key's or dash's own line; None for a non-empty
   -- sequence or map, which takes lines of its own.
   pfn yaml_inline(v) do
@@ -1503,7 +1537,7 @@ mod Yaml do
     YBool(true) -> Some("true")
     YBool(false) -> Some("false")
     YInt(n) -> Some(int_to_string(n))
-    YFloat(f) -> Some(float_to_string(f))
+    YFloat(f) -> Some(float_text(f))
     YStr(s) -> Some(quote_str(s))
     YSeq(Nil) -> Some("[]")
     YMap(Nil) -> Some("{}")

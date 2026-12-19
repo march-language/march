@@ -1011,6 +1011,7 @@ window.marchModuleIndex = {
     "ClusterNode",
     "Deque",
     "IO",
+    "LinearMap",
     "List",
     "Msgpack",
     "NetFrame",
