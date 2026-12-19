@@ -1,0 +1,121 @@
+-- Property tests kept from the 2026-12-17 stdlib fuzzing pass: numbers.
+-- BigInt ring laws (including the Int limits) and Decimal against an integer
+-- oracle (scales up to 18, parse overflow). Stats and DateTime are in
+-- test_fuzz_stats.march and test_fuzz_datetime.march.
+-- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
+--
+-- 100 runs per property, no fixed seed: a failure prints the seed to replay.
+-- Sizes are small (BigInt values have at most two limbs' worth of chunks) to
+-- keep the interpreted suite fast: these are regression guards, not deep fuzzers.
+-- Run with: march test test/stdlib/test_fuzz_numeric.march
+
+mod TestFuzzNumeric do
+  -- Check.all seeds from the clock and reads MARCH_PROP_SEED.
+  needs IO.Clock
+  needs IO.Process
+
+  pfn cfg(size : Int) do
+    { num_runs: 100, seed: None, max_shrink_steps: 200, max_size: size }
+  end
+
+  -- ---- BigInt ----
+
+  -- Builds multi-limb values from a list of chunks.
+  pfn big_of(xs : List(Int)) do
+    List.fold_left(xs, BigInt.zero(), fn (acc, x) ->
+      BigInt.add(BigInt.mul(acc, BigInt.from_int(1000000)), BigInt.from_int(x)))
+  end
+
+  pfn big_gen() do
+    Gen.frequency([
+      (1, Gen.map(Gen.int(-20000, 20000), fn n -> BigInt.from_int(n))),
+      -- The Int limits: from_int(int_min_value()) once lost its sign.
+      (1, Gen.map(Gen.element([0, 1, -1, 9999, 10000, -10000, int_max_value(), int_min_value(),
+                               int_min_value() + 1]),
+                  fn n -> BigInt.from_int(n))),
+      (3, Gen.map(Gen.list(Gen.int(-999999, 999999)), big_of))
+    ])
+  end
+
+  pfn same(a, b) do BigInt.to_string(a) == BigInt.to_string(b) && BigInt.eq(a, b) end
+
+  -- ---- Decimal ----
+
+  pfn p10(n : Int) : Int do if n <= 0 do 1 else 10 * p10(n - 1) end end
+
+  -- The expected to_string of coefficient c at scale s.
+  pfn dec_str(c : Int, s : Int) : String do
+    let neg = c < 0
+    let a = if neg do 0 - c else c end
+    let ip = a / p10(s)
+    let fp = a % p10(s)
+    let body = if s == 0 do int_to_string(ip)
+               else int_to_string(ip) ++ "." ++ string_pad_left(int_to_string(fp), s, "0") end
+    if neg do "-" ++ body else body end
+  end
+
+  pfn dec_gen() do
+    -- The coefficient is often small, so carries and zeros come up.
+    Gen.map(Gen.tuple2(Gen.int(-1000000, 1000000), Gen.int(0, 11)), fn p ->
+      match p do (c, s) -> if s > 5 do (c / 100000, s - 6) else (c, s) end end)
+  end
+
+  pfn sgn(x : Int) : Int do if x < 0 do -1 else if x > 0 do 1 else 0 end end end
+
+  describe "BigInt" do
+    test "ring laws and division hold, including at the Int limits" do
+      Check.all_with(Gen.tuple2(big_gen(), big_gen()), fn p ->
+        match p do
+        (a, b) ->
+          let c = BigInt.sub(b, a)
+          let ring = same(BigInt.sub(BigInt.add(a, b), b), a)
+            && same(BigInt.mul(a, BigInt.add(b, c)), BigInt.add(BigInt.mul(a, b), BigInt.mul(a, c)))
+            && BigInt.compare(a, b) == 0 - BigInt.compare(b, a)
+          if BigInt.is_zero(b) do ring
+          else
+            let q = BigInt.div(a, b)
+            let r = BigInt.mod_(a, b)
+            ring && same(BigInt.add(BigInt.mul(q, b), r), a) && BigInt.lt(BigInt.abs(r), BigInt.abs(b))
+              && (BigInt.is_zero(r) || BigInt.is_negative(r) == BigInt.is_negative(a))
+          end
+        end, cfg(2))
+    end
+  end
+
+  describe "Decimal" do
+    test "to_string, add, mul and compare match integer arithmetic" do
+      Check.all_with(Gen.tuple2(dec_gen(), dec_gen()), fn p ->
+        match p do
+        ((ca, sa), (cb, sb)) ->
+          let a = Decimal.from_int_scaled(ca, sa)
+          let b = Decimal.from_int_scaled(cb, sb)
+          let s = if sa > sb do sa else sb end
+          let xa = ca * p10(s - sa)
+          let xb = cb * p10(s - sb)
+          Decimal.to_string(a) == dec_str(ca, sa)
+            && Decimal.to_string(Decimal.add(a, b)) == dec_str(xa + xb, s)
+            && Decimal.to_string(Decimal.mul(a, b)) == dec_str(ca * cb, sa + sb)
+            && Decimal.compare(a, b) == sgn(xa - xb)
+        end, cfg(10))
+    end
+
+    test "scales up to 18 add exactly, and parse rejects coefficients past the Int range" do
+      -- Scales past 15 once overflowed an intermediate power of ten, and
+      -- digits past the 19th used to wrap around silently.
+      Check.all_with(Gen.tuple3(Gen.tuple2(Gen.int(-999999, 999999), Gen.int(-999999, 999999)),
+                                Gen.int(12, 18), Gen.list(Gen.element(["0", "1", "5", "9"]))),
+        fn p ->
+          match p do
+          ((a, b), s, ds) ->
+            let sum = Decimal.add(Decimal.from_int_scaled(a, s), Decimal.from_int_scaled(b, s))
+            -- At least 19 nines: past the largest Int (about 4.6e18).
+            let digits = "-9999999999" ++ "999999999" ++ String.join(ds, "")
+            let n = String.byte_size(digits)
+            let k = 1 + int_mod(n, 3)   -- a digit always follows the point
+            let pointed = string_slice(digits, 0, n - k) ++ "." ++ string_slice(digits, n - k, k)
+            Decimal.to_string(sum) == dec_str(a + b, s) && Decimal.parse(pointed) == None
+          end, cfg(4))
+    end
+  end
+
+end
