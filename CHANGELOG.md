@@ -32,6 +32,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`List` and `Range` work up to the Int limits.** `List.nth_opt` with a very negative
+  index, `List.range` starting at `int_min_value()`, `List.range_step`, `Range.to_list`
+  and `Range.each` ending near `int_max_value()` or `int_min_value()`, and
+  `Range.contains`, `first`, `last` and `size` on a range that reaches an Int limit
+  stopped with "attempt to add/subtract with overflow". They now return the right
+  answer; `Range.size` still panics when the size itself does not fit in an Int.
+
 - **`Hamt.remove` no longer makes a different key unreachable.** When removing a key left
   one survivor among keys whose hashes agree on the low 35 bits (for instance `0` and
   `2^61` with an identity hash), `Hamt.get` could no longer find the survivor and `size`
