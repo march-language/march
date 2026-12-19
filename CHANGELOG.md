@@ -32,6 +32,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Decimal` works at scales 16 to 18.** `add`, `sub`, `compare`, `div`, `div_round` and
+  `round` panicked with "attempt to multiply with overflow" when a scale reached 16, though
+  the result fit; `Decimal.add(1, 0.0000000000000001)` now gives `1.0000000000000001`.
+- **`Decimal.parse` returns `None` for a coefficient too large for an Int.** It returned
+  `Some(0)` for input such as `"4611686018427387904"` or `"0.12345678901234567890"`.
+  `Decimal.from_string` still gives zero for such input, as its doc now says.
 - **`forge deps` installs a git dependency's own dependencies when another version of it
   is cached.** With two commits of a git dep in `~/.march/cas/deps`, forge could not tell
   which one to read, and skipped that dep's dependencies without a warning, so `forge.lock`
