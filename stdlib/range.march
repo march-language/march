@@ -75,6 +75,17 @@ mod Range do
     {start: start, stop: stop, step: step}
   end
 
+  -- True when `i` is at or past the range's stop in the direction of its step.
+  pfn past_stop(r : {start: Int, stop: Int, step: Int}, i : Int) : Bool do
+    if r.step > 0 do i >= r.stop else i <= r.stop end
+  end
+
+  -- True when `i + step` would not fit in an Int, so `i` is the last element a
+  -- walk can reach. The walks stop after it instead of overflowing.
+  pfn is_last_fit(step : Int, i : Int) : Bool do
+    if step > 0 do i > int_max_value() - step else i < int_min_value() - step end
+  end
+
   -- ---- Conversion ----
 
   doc """
@@ -90,11 +101,9 @@ mod Range do
   """
   fn to_list(r : {v : IntRange | v.step != 0}) : List(Int) do
     fn go(i : Int, acc : List(Int)) : List(Int) do
-      if r.step > 0 do
-        if i >= r.stop do List.reverse(acc) else go(i + r.step, Cons(i, acc)) end
-      else
-        if i <= r.stop do List.reverse(acc) else go(i + r.step, Cons(i, acc)) end
-      end
+      if past_stop(r, i) do List.reverse(acc)
+      else if is_last_fit(r.step, i) do List.reverse(Cons(i, acc))
+      else go(i + r.step, Cons(i, acc)) end end
     end
     -- A zero step never advances `i`: the walk used to cons forever when
     -- start > stop.  The guard is for a record the checker cannot see.
@@ -123,19 +132,14 @@ mod Range do
     -- A zero step used to fall into the `step <= 0` branch and stop with a
     -- bare `modulo by zero`; name the problem instead, as to_list does.
     if r.step == 0 do panic("Range.contains: step must be non-zero")
-    else if r.step > 0 do
-      if n >= r.start && n < r.stop do
-        (n - r.start) % r.step == 0
-      else
-        false
-      end
     else
-      if n <= r.start && n > r.stop do
-        (r.start - n) % (0 - r.step) == 0
-      else
-        false
-      end
-    end end
+      -- `n` is on a step boundary when it and `start` leave the same remainder;
+      -- comparing remainders subtracts nothing, so nothing can overflow.
+      let in_bounds =
+        if r.step > 0 do n >= r.start && n < r.stop
+        else n <= r.start && n > r.stop end
+      in_bounds && int_mod_euclid(n, r.step) == int_mod_euclid(r.start, r.step)
+    end
   end
 
   doc """
@@ -152,18 +156,19 @@ mod Range do
   """
   fn size(r : {start: Int, stop: Int, step: Int}) : Int do
     if r.step == 0 do panic("Range.size: step must be non-zero")
-    else if r.step > 0 do
-      if r.stop <= r.start do
-        0
-      else
-        (r.stop - r.start + r.step - 1) / r.step
-      end
+    else if is_empty(r) do 0
     else
-      if r.stop >= r.start do
-        0
-      else
-        (r.start - r.stop + (0 - r.step) - 1) / (0 - r.step)
-      end
+      -- The size is `(e - start) / step + 1` (rounded down) for the bound
+      -- `e` nearest the stop. `e - start` can overflow when the size fits
+      -- (from int_min_value() to int_max_value() by 4), so divide each bound
+      -- by the step first: their quotients differ by the whole steps between
+      -- them, and their remainders say whether one more is left over. This
+      -- panics only when the size itself does not fit in an Int.
+      let e = if r.step > 0 do r.stop - 1 else r.stop + 1 end
+      let whole = int_div_floor(e, r.step) - int_div_floor(r.start, r.step)
+      let re = int_mod_floor(e, r.step)
+      let rs = int_mod_floor(r.start, r.step)
+      if (if r.step > 0 do re >= rs else rs >= re end) do whole + 1 else whole end
     end end
   end
 
@@ -179,7 +184,8 @@ mod Range do
   """
   fn is_empty(r : {start: Int, stop: Int, step: Int}) : Bool do
     if r.step == 0 do panic("Range.is_empty: step must be non-zero")
-    else size(r) == 0 end
+    else if r.step > 0 do r.stop <= r.start
+    else r.stop >= r.start end end
   end
 
   -- ---- Higher-order operations ----
@@ -236,20 +242,11 @@ mod Range do
   """
   fn each(r : {v : IntRange | v.step != 0}, f : Int -> Unit needs c) : Unit needs c do
     fn go(i : Int) : Unit do
-      if r.step > 0 do
-        if i >= r.stop do
-          ()
-        else
-          let _ = f(i)
-          go(i + r.step)
-        end
-      else
-        if i <= r.stop do
-          ()
-        else
-          let _ = f(i)
-          go(i + r.step)
-        end
+      if past_stop(r, i) do ()
+      else do
+        let _ = f(i)
+        if is_last_fit(r.step, i) do () else go(i + r.step) end
+      end
       end
     end
     if r.step == 0 do panic("Range.each: step must be non-zero")
@@ -323,12 +320,18 @@ mod Range do
       None
   """
   fn last(r : {start: Int, stop: Int, step: Int}) : Option(Int) do
-    let n = size(r)
-    if n == 0 do
-      None
+    -- The step boundary nearest the stop, found from remainders so that
+    -- nothing past the range is computed: the largest element `<= stop - 1`
+    -- congruent to `start` for a positive step, the smallest `>= stop + 1`
+    -- for a negative one.
+    if is_empty(r) do None
+    else if r.step > 0 do
+      let e = r.stop - 1
+      Some(e - int_mod_euclid(int_mod_euclid(e, r.step) - int_mod_euclid(r.start, r.step), r.step))
     else
-      Some(r.start + (n - 1) * r.step)
-    end
+      let e = r.stop + 1
+      Some(e + int_mod_euclid(int_mod_euclid(r.start, r.step) - int_mod_euclid(e, r.step), r.step))
+    end end
   end
 
   doc """

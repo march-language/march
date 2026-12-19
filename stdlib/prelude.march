@@ -486,6 +486,117 @@ mod Prelude do
   pfn __ord_gt(a, b) do compare(a, b) > 0 end
   pfn __ord_ge(a, b) do compare(a, b) >= 0 end
 
+  -- ---- Hash impls for generic containers ----
+  --
+  -- So a tuple, List, Option or Result is a Map / HashMap key and an
+  -- Enum.uniq element when its parts are (Unit and Atom are builtin impls,
+  -- lib/tir/lower.ml `hash_specs`). The parts' hashes are combined as
+  -- `derive Hash` combines a record's fields, `acc * 31 + h`, except that
+  -- `acc` and `h` are first masked to 48 bits (`int_and(_, 2^48 - 1)`): the
+  -- result then stays below 2^53, so `--target js`, whose Int is exact only
+  -- within +-(2^53 - 1) and whose `int_wrapping_mul` throws beyond it,
+  -- computes it too. The mask is `int_shl(1, 48) - 1`, not a literal: the
+  -- browser REPL's Int is 32-bit and drops a file with a larger literal.
+  -- Only these impls mask: `derive Hash` still combines
+  -- unmasked and throws on JS (specs/todos/2026-12-18-js-derive-hash-rangeerror.md).
+  -- The interpreter's `hash` (lib/eval/eval_builtins.ml)
+  -- applies the same rule to the same shapes; change both together.
+  -- The mixing is spelled out in each body, not in a Prelude helper fn: a
+  -- builtin called from a Prelude fn body may not be redefined by a program
+  -- (lib/modules/prelude_collision.ml); one called from an impl body may.
+  --
+  -- Every call here that reaches another Hash impl passes a part taken out
+  -- by a `match` (a tuple's components, a Cons's head and tail), so the
+  -- termination checker certifies these impls' cycle as structural. Written
+  -- with `let (x, y) = t` or `go(1, xs)` it could not, and every recursive
+  -- function that hashes (Set's `insert_node`) lost its induction hypothesis.
+
+  impl Hash((a, b)) when Hash(a), Hash(b) do
+    fn hash(t) do
+      let m = int_shl(1, 48) - 1
+      match t do
+      (x, y) ->
+        int_wrapping_add(int_wrapping_mul(int_and(hash(x), m), 31), int_and(hash(y), m))
+      end
+    end
+  end
+
+  impl Hash((a, b, c)) when Hash(a), Hash(b), Hash(c) do
+    fn hash(t) do
+      let m = int_shl(1, 48) - 1
+      match t do
+      (x, y, z) ->
+        let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(x), m), 31), int_and(hash(y), m))
+        int_wrapping_add(int_wrapping_mul(int_and(h2, m), 31), int_and(hash(z), m))
+      end
+    end
+  end
+
+  impl Hash((a, b, c, d)) when Hash(a), Hash(b), Hash(c), Hash(d) do
+    fn hash(t) do
+      let m = int_shl(1, 48) - 1
+      match t do
+      (w, x, y, z) ->
+        let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(w), m), 31), int_and(hash(x), m))
+        let h3 = int_wrapping_add(int_wrapping_mul(int_and(h2, m), 31), int_and(hash(y), m))
+        int_wrapping_add(int_wrapping_mul(int_and(h3, m), 31), int_and(hash(z), m))
+      end
+    end
+  end
+
+  impl Hash((a, b, c, d, e)) when Hash(a), Hash(b), Hash(c), Hash(d), Hash(e) do
+    fn hash(t) do
+      let m = int_shl(1, 48) - 1
+      match t do
+      (v, w, x, y, z) ->
+        let h2 = int_wrapping_add(int_wrapping_mul(int_and(hash(v), m), 31), int_and(hash(w), m))
+        let h3 = int_wrapping_add(int_wrapping_mul(int_and(h2, m), 31), int_and(hash(x), m))
+        let h4 = int_wrapping_add(int_wrapping_mul(int_and(h3, m), 31), int_and(hash(y), m))
+        int_wrapping_add(int_wrapping_mul(int_and(h4, m), 31), int_and(hash(z), m))
+      end
+    end
+  end
+
+  -- A List folds its elements into an accumulator that starts at 1, in a
+  -- tail-recursive loop, so a long list hashes in constant stack.
+  impl Hash(List(a)) when Hash(a) do
+    fn hash(xs) do
+      fn go(acc : Int, rest) : Int do
+        let m = int_shl(1, 48) - 1
+        match rest do
+        Nil        -> acc
+        Cons(h, t) -> go(int_wrapping_add(int_wrapping_mul(int_and(acc, m), 31), int_and(hash(h), m)), t)
+        end
+      end
+      let m = int_shl(1, 48) - 1
+      match xs do
+      Nil         -> 1
+      Cons(y, ys) -> go(int_wrapping_add(int_wrapping_mul(int_and(1, m), 31), int_and(hash(y), m)), ys)
+      end
+    end
+  end
+
+  -- A constructor's index (as `derive Hash` numbers them) combined with its
+  -- payload's hash: None 0, Some(x) mix(1, x); Ok(x) mix(0, x), Err(e) mix(1, e).
+  impl Hash(Option(a)) when Hash(a) do
+    fn hash(opt) do
+      let m = int_shl(1, 48) - 1
+      match opt do
+      None    -> 0
+      Some(x) -> int_wrapping_add(31, int_and(hash(x), m))
+      end
+    end
+  end
+
+  impl Hash(Result(a, e)) when Hash(a), Hash(e) do
+    fn hash(r) do
+      let m = int_shl(1, 48) - 1
+      match r do
+      Ok(x)  -> int_and(hash(x), m)
+      Err(e) -> int_wrapping_add(31, int_and(hash(e), m))
+      end
+    end
+  end
   -- Tuple Eq, per arity (2..5): componentwise, each by its own `==` (so a
   -- component type's Eq impl decides). The compiled route for `==` on a tuple
   -- holding such a component; the interpreter applies the same rule directly.

@@ -1,0 +1,100 @@
+-- Tuples, lists, options, results, atoms and Unit as Map / HashMap keys and
+-- as Enum.uniq / uniq_by / frequencies elements, on every backend
+-- (specs/progress/2026-12-17-hash-missing-for-containers.md), and 0.0 / -0.0
+-- hashing equal (specs/progress/2026-12-17-hash-negative-zero-differs-from-zero.md).
+--
+-- Everything printed here is the same on the interpreter, compiled and
+-- `--target js`: lookups, first-appearance orders and hash EQUALITIES, never a
+-- raw hash value or a hash-traversal order (a JS hash above 2^53 is folded,
+-- so its value and the order it gives differ by design). The raw values are
+-- pinned for the interpreter and compiled in hash_containers_values.march.
+mod Main do
+  needs IO.Console
+
+  pfn pair_lt(a : (Int, Int)) : (Int, Int) -> Bool do
+    fn b -> a < b
+  end
+
+  pfn show_opt(o : Option(String)) : String do
+    match o do
+      Some(s) -> "Some(" ++ s ++ ")"
+      None -> "None"
+    end
+  end
+
+  pfn bool_s(b : Bool) : String do
+    if b do "true" else "false" end
+  end
+
+  pfn build(n : Int, acc : List(Int)) : List(Int) do
+    if n == 0 do acc else build(n - 1, Cons(n, acc)) end
+  end
+
+  fn main() needs IO.Console do
+    -- HashMap keyed by each container shape
+    let hp = HashMap.from_list([((1, 2), "a"), ((2, 1), "b"), ((1, 2), "c")])
+    println("hashmap pair (1,2): " ++ show_opt(HashMap.get(hp, (1, 2))))
+    println("hashmap pair (2,1): " ++ show_opt(HashMap.get(hp, (2, 1))))
+    println("hashmap pair (3,3): " ++ show_opt(HashMap.get(hp, (3, 3))))
+    println("hashmap pair size: " ++ int_to_string(HashMap.size(hp)))
+
+    let hl = HashMap.from_list([([1, 2], "a"), (Nil, "b"), ([2, 1], "c")])
+    println("hashmap list [1,2]: " ++ show_opt(HashMap.get(hl, [1, 2])))
+    println("hashmap list []: " ++ show_opt(HashMap.get(hl, Nil)))
+    println("hashmap list [2,1]: " ++ show_opt(HashMap.get(hl, [2, 1])))
+    println("hashmap list [1]: " ++ show_opt(HashMap.get(hl, [1])))
+
+    let ho = HashMap.from_list([(Some(1), "one"), (None, "none")])
+    println("hashmap option Some(1): " ++ show_opt(HashMap.get(ho, Some(1))))
+    println("hashmap option None: " ++ show_opt(HashMap.get(ho, None)))
+    println("hashmap option Some(2): " ++ show_opt(HashMap.get(ho, Some(2))))
+
+    let ha = HashMap.from_list([(:red, "r"), (:green, "g")])
+    println("hashmap atom :red: " ++ show_opt(HashMap.get(ha, :red)))
+    println("hashmap atom :blue: " ++ show_opt(HashMap.get(ha, :blue)))
+
+    let hu = HashMap.put(HashMap.new(), (), "unit")
+    println("hashmap unit: " ++ show_opt(HashMap.get(hu, ())))
+
+    -- Map with (Int, Int) keys and a `<` comparator
+    let m = Map.insert(Map.insert(Map.insert(Map.empty(), (1, 2), "a", pair_lt), (2, 1), "b", pair_lt), (1, 2), "c", pair_lt)
+    println("map pair (1,2): " ++ show_opt(Map.get(m, (1, 2), pair_lt)))
+    println("map pair (2,1): " ++ show_opt(Map.get(m, (2, 1), pair_lt)))
+    println("map pair size: " ++ int_to_string(Map.size(m)))
+
+    -- Enum.uniq / uniq_by / frequencies
+    println("uniq pairs: " ++ show(Enum.uniq([(1, 2), (2, 1), (1, 2)])))
+    println("uniq lists: " ++ show(Enum.uniq([[1, 2], [], [1, 2], [2]])))
+    println("uniq options: " ++ show(Enum.uniq([Some(1), None, Some(1), None])))
+    println("uniq atoms: " ++ show(Enum.uniq([:a, :b, :a])))
+    println("uniq units: " ++ show(Enum.uniq([(), ()])))
+    println("uniq_by pair: " ++ show(Enum.uniq_by([1, 2, 3, 4], fn x -> (int_mod(x, 2), 0))))
+    println("frequencies atoms: " ++ show(Enum.frequencies([:x, :y, :x])))
+    println("frequencies triples: " ++ show(Enum.frequencies([(1, "a", true), (1, "a", true), (2, "b", false)])))
+
+    -- Equal keys hash equal; -0.0 == 0.0
+    let nz = -0.0
+    println("-0.0 prints as: " ++ float_to_string(nz) ++ " / " ++ show(nz))
+    println("0.0 == -0.0: " ++ bool_s(0.0 == nz))
+    println("hash(-0.0) == hash(0.0): " ++ bool_s(hash(nz) == hash(0.0)))
+    println("hash (0.0, 1) == hash (-0.0, 1): " ++ bool_s(hash((0.0, 1)) == hash((nz, 1))))
+    let hf = HashMap.put(HashMap.new(), 0.0, "zero")
+    println("hashmap float -0.0: " ++ show_opt(HashMap.get(hf, nz)))
+    println("uniq floats: " ++ int_to_string(length(Enum.uniq([0.0, -0.0]))))
+    println("hash (1,2) == hash (1,2): " ++ bool_s(hash((1, 2)) == hash((1, 2))))
+    println("hash [1,2,3] == hash [1,2,3]: " ++ bool_s(hash([1, 2, 3]) == hash([1, 2, 3])))
+    println("hash :ok == hash :ok: " ++ bool_s(hash(:ok) == hash(:ok)))
+    -- A payload atom hashes as the string of its rendering, on every backend.
+    println("hash :foo(1) == hash \"foo(1)\": " ++ bool_s(hash(:foo(1)) == hash("foo(1)")))
+    println("hash :s(\"hi\") == hash \"s(\\\"hi\\\")\": " ++ bool_s(hash(:s("hi")) == hash("s(\"hi\")")))
+    println("hash :foo(1) != hash :foo(2): " ++ bool_s(hash(:foo(1)) != hash(:foo(2))))
+    println("hash ((1,2),[3]) == itself: " ++ bool_s(hash(((1, 2), [3])) == hash(((1, 2), [3]))))
+    println("hash (1,2) != hash (2,1): " ++ bool_s(hash((1, 2)) != hash((2, 1))))
+    println("hash () = " ++ int_to_string(hash(())))
+    println("hash None = " ++ int_to_string(hash(None)))
+
+    -- A long list hashes without overflowing the stack.
+    let big = build(1000000, Nil)
+    println("hash big list == itself: " ++ bool_s(hash(big) == hash(big)))
+  end
+end
