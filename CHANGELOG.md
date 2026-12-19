@@ -52,6 +52,25 @@ git log is authoritative for exact commits.
 - **`RingBuf.make` refuses a capacity too large to allocate instead of corrupting memory.** `RingBuf.make(2305843009213693952)` (2^61) or larger now stops with `ring_buf_make: capacity too large (allocation overflow)`, compiled and interpreted. Before, the compiled program crashed or reported an RC underflow at the first push, and the interpreter died with an OCaml `Invalid_argument`.
 - **`Some(None)` no longer crashes when compiled if the inner type is never pinned down.** `Option.is_some(Some(None))` segfaulted compiled, and so did `Option.is_none`, `to_list`, `unwrap_or` and `zip` on it, `Option.is_some(Some(Some(None)))`, and `Array.get(Array.from_list([Some(None)]), 0)`. Giving the inner `None` a type (`let n : Option(Int) = None`) avoided it. The interpreter and `--target js` were already right.
 - **Curried callbacks return the right value when compiled.** `Enum.fold([1.5, 2.5, 10.0], 0.0, fn acc -> fn x -> acc +. x)` gave `10.` compiled instead of `14.`, and `Enum.reduce` and `Hamt.fold` with a Float accumulator were wrong in the same way. Only a callback called from a local function inside another function, as `Enum.fold` does, was affected: when that local function applied the callback to fewer arguments than it takes (`let g = f(acc)`) and returned a Float, the result was wrong, and an Int callback called that way was wrong too. Your own fold is affected only if it is written the same way, with a local helper function; a top-level function that calls its callback directly was always right. The interpreter and `--target js` were already right.
+- **Compiled `==` and `!=` use the type's own `impl Eq`.** A compiled program compared
+  two values field by field even when the type had a hand-written `Eq` impl, so
+  `Frac(1, 2) == Frac(2, 4)` and `Decimal.from_string("1.0") == Decimal.from_string("1.00")`
+  were `false` compiled and `true` interpreted, directly, through a generic `when Eq(t)`
+  function, inside `Option`, `Result`, a list or a derived wrapper, and in `List.member`.
+  They now call the impl compiled and with `--target js`, as the interpreter does.
+  `--jit` still compares some containers structurally: a stdlib type such as `Decimal`,
+  and a list, `Option` or `Result` of any type. Comparing a tuple of 2 to 5 components
+  used the components' own `Eq` impls on no backend; it does now (the prelude gains
+  `impl Eq` for 2- to 5-tuples). A tuple of 6 or more components still compares
+  structurally on every backend. Types whose `Eq` is derived, or that have none, keep
+  the fast structural compare. An impl that compares its own type with `==`
+  (`fn eq(a, b) do a == b end`) or calls `eq` on its own two parameters
+  (`fn eq(x, y) do eq(x, y) end`) now loops forever at 100% CPU compiled and with
+  `--target js`, as it already did interpreted: compare the fields, or use `derive Eq`.
+- **`==` on long lists no longer overflows the stack.** Comparing two lists of more than
+  about 50,000 elements crashed a compiled program (SIGBUS in the stack guard page) and
+  threw `RangeError` with `--target js`. Both now walk a list's tail in a loop, as does
+  any type whose last constructor field is the type itself.
 
 ### Changed
 

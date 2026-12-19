@@ -119,7 +119,8 @@ let nominal_record_ty (ctx : Llvm_ctx.ctx) (type_name : string) (ty_args : Tir.t
 (** Ensure a structural equality function for [ty] exists in [ctx.extra_fns].
     Returns Some llvm_fn_name (without @) or None if generation is not possible.
     Registers the name before generating the body so recursive types (e.g. List)
-    terminate: the recursive field simply emits a call to the function being built. *)
+    terminate: the recursive field simply emits a call to the function being built
+    (or, for a constructor's last field, a branch back to its top; see [back_edges]). *)
 let rec ensure_adt_eq_fn (ctx : Llvm_ctx.ctx) (ty : Tir.ty) : string option =
   match ty with
   | Tir.TCon ("Atom", []) -> None  (* Atoms stored as i64, not heap ptrs *)
@@ -421,8 +422,15 @@ let rec ensure_adt_eq_fn (ctx : Llvm_ctx.ctx) (ty : Tir.ty) : string option =
         let lbl_eq     = flbl "is_eq" in
         let lbl_not_eq = flbl "not_eq" in
         let lbl_same   = flbl "same_tag" in
-        Buffer.add_string buf (Printf.sprintf "\ndefine %si64 @%s(ptr %%a, ptr %%b) {\n" (Llvm_ctx.session_helper_linkage ctx) fn_name);
-        Buffer.add_string buf "entry:\n";
+        (* A constructor whose LAST field has this same type (a list's tail)
+           is not compared by a recursive call, which overflowed the stack on
+           long lists: its block jumps back to [eq_top] with the two tails as
+           the new [%a]/[%b].  [back_edges] collects those (block, tail a,
+           tail b) triples while the body is written to [buf]; the header,
+           with the phis when there are any, is written last.  A loop, not
+           [musttail], which the wasm target may not support.  Recursion
+           through any other field (a tree's left child) stays a call. *)
+        let back_edges = ref [] in
         (* Degenerate-value guard.  A value of this type may arrive in the
            ERASED niche encoding (None = null, Some(x) = x raw / low-bit
            tagged) when it crossed an erased boundary — record_get,
@@ -549,54 +557,86 @@ let rec ensure_adt_eq_fn (ctx : Llvm_ctx.ctx) (ty : Tir.ty) : string option =
               e (Printf.sprintf "%s = load %s, ptr %s, align 8" fva llt fgpa);
               e (Printf.sprintf "%s = getelementptr i8, ptr %%b, i64 %d" fgpb off);
               e (Printf.sprintf "%s = load %s, ptr %s, align 8" fvb llt fgpb);
-              let ok = frsh "ok" in
-              (match fty with
-               | Tir.TInt | Tir.TBool | Tir.TUnit ->
-                 let c = frsh "c" in
-                 e (Printf.sprintf "%s = icmp eq i64 %s, %s" c fva fvb);
-                 e (Printf.sprintf "%s = zext i1 %s to i64" ok c)
-               | Tir.TFloat when boxed_float ->
-                 let da = frsh "da" in let db = frsh "db" in
-                 e (Printf.sprintf "%s = call double @march_unbox_float(ptr %s)" da fva);
-                 e (Printf.sprintf "%s = call double @march_unbox_float(ptr %s)" db fvb);
-                 let c = frsh "c" in
-                 e (Printf.sprintf "%s = fcmp oeq double %s, %s" c da db);
-                 e (Printf.sprintf "%s = zext i1 %s to i64" ok c)
-               | Tir.TFloat ->
-                 let c = frsh "c" in
-                 e (Printf.sprintf "%s = fcmp oeq double %s, %s" c fva fvb);
-                 e (Printf.sprintf "%s = zext i1 %s to i64" ok c)
-               | Tir.TString ->
-                 e (Printf.sprintf "%s = call i64 @march_string_eq(ptr %s, ptr %s)" ok fva fvb)
-               | Tir.TCon _ | Tir.TTuple _ | Tir.TRecord _ ->
-                 (match ensure_adt_eq_fn ctx fty with
-                  | Some fen ->
-                    e (Printf.sprintf "%s = call i64 @%s(ptr %s, ptr %s)" ok fen fva fvb)
-                  | None ->
-                    (* No eq fn derivable (e.g. an opaque builtin type
-                       constructor with no March-level [type] declaration,
-                       like Task/Pid/WorkPool) — fall back to
-                       [march_poly_eq], same as the [TVar] arm just below,
-                       instead of raw pointer identity. *)
-                    e (Printf.sprintf "%s = call i64 @march_poly_eq(ptr %s, ptr %s)" ok fva fvb))
-               | _ ->
-                 (* Generic (TVar) field: the static type gives no comparison
-                    strategy, so dispatch on the runtime shape via march_poly_eq
-                    (immediates by value, heap strings by content).  A plain
-                    pointer compare here broke structural equality for generic
-                    containers of strings, e.g. List(a) where a is a String at
-                    runtime — `["10"] == ["10"]` from distinct allocations. *)
-                 e (Printf.sprintf "%s = call i64 @march_poly_eq(ptr %s, ptr %s)" ok fva fvb));
-              let oki = frsh "oki" in
-              e (Printf.sprintf "%s = icmp ne i64 %s, 0" oki ok);
-              let nxt = if fi = nf - 1 then lbl_eq else cont_lbls.(fi + 1) in
-              e (Printf.sprintf "br i1 %s, label %%%s, label %%%s" oki nxt lbl_not_eq)
+              let self_tail =
+                fi = nf - 1
+                && (match fty with
+                    | Tir.TCon _ -> ensure_adt_eq_fn ctx fty = Some fn_name
+                    | _ -> false)
+              in
+              if self_tail then begin
+                back_edges := (cont_lbls.(fi), fva, fvb) :: !back_edges;
+                e "br label %eq_top"
+              end else begin
+                let ok = frsh "ok" in
+                (match fty with
+                 | Tir.TInt | Tir.TBool | Tir.TUnit ->
+                   let c = frsh "c" in
+                   e (Printf.sprintf "%s = icmp eq i64 %s, %s" c fva fvb);
+                   e (Printf.sprintf "%s = zext i1 %s to i64" ok c)
+                 | Tir.TFloat when boxed_float ->
+                   let da = frsh "da" in let db = frsh "db" in
+                   e (Printf.sprintf "%s = call double @march_unbox_float(ptr %s)" da fva);
+                   e (Printf.sprintf "%s = call double @march_unbox_float(ptr %s)" db fvb);
+                   let c = frsh "c" in
+                   e (Printf.sprintf "%s = fcmp oeq double %s, %s" c da db);
+                   e (Printf.sprintf "%s = zext i1 %s to i64" ok c)
+                 | Tir.TFloat ->
+                   let c = frsh "c" in
+                   e (Printf.sprintf "%s = fcmp oeq double %s, %s" c fva fvb);
+                   e (Printf.sprintf "%s = zext i1 %s to i64" ok c)
+                 | Tir.TString ->
+                   e (Printf.sprintf "%s = call i64 @march_string_eq(ptr %s, ptr %s)" ok fva fvb)
+                 | Tir.TCon _ | Tir.TTuple _ | Tir.TRecord _ ->
+                   (match ensure_adt_eq_fn ctx fty with
+                    | Some fen ->
+                      e (Printf.sprintf "%s = call i64 @%s(ptr %s, ptr %s)" ok fen fva fvb)
+                    | None ->
+                      (* No eq fn derivable (e.g. an opaque builtin type
+                         constructor with no March-level [type] declaration,
+                         like Task/Pid/WorkPool) — fall back to
+                         [march_poly_eq], same as the [TVar] arm just below,
+                         instead of raw pointer identity. *)
+                      e (Printf.sprintf "%s = call i64 @march_poly_eq(ptr %s, ptr %s)" ok fva fvb))
+                 | _ ->
+                   (* Generic (TVar) field: the static type gives no comparison
+                      strategy, so dispatch on the runtime shape via march_poly_eq
+                      (immediates by value, heap strings by content).  A plain
+                      pointer compare here broke structural equality for generic
+                      containers of strings, e.g. List(a) where a is a String at
+                      runtime — `["10"] == ["10"]` from distinct allocations. *)
+                   e (Printf.sprintf "%s = call i64 @march_poly_eq(ptr %s, ptr %s)" ok fva fvb));
+                let oki = frsh "oki" in
+                e (Printf.sprintf "%s = icmp ne i64 %s, 0" oki ok);
+                let nxt = if fi = nf - 1 then lbl_eq else cont_lbls.(fi + 1) in
+                e (Printf.sprintf "br i1 %s, label %%%s, label %%%s" oki nxt lbl_not_eq)
+              end
             ) flds
           end
         ) tag_lbls ctors;
         lbl lbl_eq;     e "ret i64 1";
         lbl lbl_not_eq; e "ret i64 0";
         Buffer.add_string buf "}\n";
+        let linkage = Llvm_ctx.session_helper_linkage ctx in
+        let hdr = Buffer.create 256 in
+        (match List.rev !back_edges with
+         | [] ->
+           Buffer.add_string hdr
+             (Printf.sprintf "\ndefine %si64 @%s(ptr %%a, ptr %%b) {\nentry:\n" linkage fn_name)
+         | edges ->
+           let phi arg pick =
+             String.concat ", "
+               (Printf.sprintf "[ %s, %%entry ]" arg
+                :: List.map (fun ((l, _, _) as ed) ->
+                     Printf.sprintf "[ %s, %%%s ]" (pick ed) l) edges)
+           in
+           Buffer.add_string hdr
+             (Printf.sprintf "\ndefine %si64 @%s(ptr %%a.arg, ptr %%b.arg) {\n" linkage fn_name);
+           Buffer.add_string hdr "entry:\n  br label %eq_top\neq_top:\n";
+           Buffer.add_string hdr
+             (Printf.sprintf "  %%a = phi ptr %s\n" (phi "%a.arg" (fun (_, a, _) -> a)));
+           Buffer.add_string hdr
+             (Printf.sprintf "  %%b = phi ptr %s\n" (phi "%b.arg" (fun (_, _, b) -> b))));
+        Buffer.add_buffer ctx.Llvm_ctx.extra_fns hdr;
         Buffer.add_buffer ctx.Llvm_ctx.extra_fns buf;
         Some fn_name
       end
