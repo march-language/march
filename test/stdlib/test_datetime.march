@@ -22,6 +22,11 @@ pfn opaque_int(s : String) : Int do
   end
 end
 
+-- DateTime has no `Eq`, so tests compare its formatted text.
+pfn dt_text(dt) : String do
+  DateTime.format(dt, "%Y-%m-%d %H:%M:%S")
+end
+
 -- Helper: assert the offset parses and carries `want` seconds.
 pfn assert_offset_secs(s : String, want : Int) do
   match DateTime.parse_offset(s) do
@@ -401,6 +406,107 @@ describe "DateTime" do
 
     test "colon-less hour 24 returns Err" do
       assert_offset_err("2026-01-02T03:04:05-2400")
+    end
+
+  end
+
+  -- Years below 1 follow the proleptic Gregorian calendar (year 0 is a
+  -- leap year, as `is_leap` says). Leap days used to be counted only for
+  -- years above 1, so the day before 0001-01-01 had the same timestamp.
+  describe "years below 1" do
+
+    test "0000-12-31 is one day before 0001-01-01" do
+      let a = DateTime(Date(1, 1, 1), Time(0, 0, 0))
+      let b = DateTime(Date(0, 12, 31), Time(0, 0, 0))
+      assert (DateTime.diff_seconds(a, b) == 86400)
+      assert (DateTime.compare(a, b) == 1)
+      assert (DateTime.compare(b, a) == -1)
+    end
+
+    test "add_days crosses into year 0 and back" do
+      let a = DateTime(Date(1, 1, 1), Time(0, 0, 0))
+      assert (dt_text(DateTime.add_days(a, -1)) == "0000-12-31 00:00:00")
+      assert (dt_text(DateTime.add_days(DateTime.add_days(a, -1), 1)) == "0001-01-01 00:00:00")
+      assert (dt_text(DateTime.add_days(a, -366)) == "0000-01-01 00:00:00")
+    end
+
+    test "timestamps round-trip around year 0" do
+      assert (DateTime.to_timestamp(DateTime.from_timestamp(-62135596801)) == -62135596801)
+      assert (DateTime.to_timestamp(DateTime.from_timestamp(-62167219201)) == -62167219201)
+      assert (DateTime.to_timestamp(DateTime.from_timestamp(0)) == 0)
+      assert (dt_text(DateTime.from_timestamp(-62135596800)) == "0001-01-01 00:00:00")
+      assert (dt_text(DateTime.from_timestamp(-62167219200)) == "0000-01-01 00:00:00")
+    end
+
+    test "year 0 is a leap year" do
+      match DateTime.parse("0000-02-29") do
+      Err(e) -> panic("0000-02-29 should parse: " ++ e)
+      Ok(dt) -> do
+        let next = DateTime.add_days(dt, 1)
+        assert (dt_text(next) == "0000-03-01 00:00:00")
+        assert (DateTime.to_timestamp(DateTime.from_timestamp(DateTime.to_timestamp(dt))) == DateTime.to_timestamp(dt))
+      end
+      end
+    end
+
+    test "day_of_week is continuous across year 0" do
+      -- 0001-01-01 is a Monday in the proleptic Gregorian calendar.
+      assert (DateTime.day_of_week(DateTime(Date(1, 1, 1), Time(0, 0, 0))) == 1)
+      assert (DateTime.day_of_week(DateTime(Date(0, 12, 31), Time(0, 0, 0))) == 0)
+    end
+
+    test "format writes the sign before the padded year" do
+      assert (DateTime.format(DateTime(Date(-1, 12, 31), Time(0, 0, 0)), "%Y-%m-%d") == "-0001-12-31")
+      assert (DateTime.format(DateTime.from_timestamp(-62167219201), "%Y-%m-%d %H:%M:%S") == "-0001-12-31 23:59:59")
+      assert (DateTime.format(DateTime(Date(0, 1, 1), Time(0, 0, 0)), "%Y") == "0000")
+    end
+
+  end
+
+  -- `parse` promised fixed digit fields but handed each slice to
+  -- `string_to_int`, which accepts signs, `_` and `0x`.
+  describe "digit fields" do
+
+    test "signs, spaces and non-decimal digits are rejected" do
+      assert (panic_msg(DateTime.parse("+024-01-15")) == "expected 4-digit year in: +024-01-15")
+      assert (panic_msg(DateTime.parse("-024-01-15")) == "expected 4-digit year in: -024-01-15")
+      assert (panic_msg(DateTime.parse("2024-+1-+5")) == "expected 2-digit month")
+      assert (panic_msg(DateTime.parse("2024-01-+5")) == "expected 2-digit day")
+      assert (panic_msg(DateTime.parse("2024-01-15 +1:-0:+5")) == "expected 2-digit hour")
+      assert (panic_msg(DateTime.parse("2024-01-15 01:-0:00")) == "expected 2-digit minute")
+      assert (panic_msg(DateTime.parse("2024-01-15 01:00:+5")) == "expected 2-digit second")
+      assert (panic_msg(DateTime.parse(" 024- 1- 5")) == "expected 4-digit year in:  024- 1- 5")
+      assert (panic_msg(DateTime.parse("2_24-01-15")) == "expected 4-digit year in: 2_24-01-15")
+      assert (panic_msg(DateTime.parse("0x10-01-15")) == "expected 4-digit year in: 0x10-01-15")
+    end
+
+    test "parse_offset rejects signs in its digit fields" do
+      assert_offset_err("2024-01-15T+1:-0:+5++1:+5")
+      assert_offset_err("2024-01-15T01:00:00++1:+5")
+      assert_offset_err("2024-01-15T01:00:00+01:+5")
+    end
+
+    test "plain digits still parse" do
+      match DateTime.parse("0999-01-15 09:08:07") do
+      Err(e) -> panic("plain digits should parse: " ++ e)
+      Ok(dt) -> assert (dt_text(dt) == "0999-01-15 09:08:07")
+      end
+    end
+
+  end
+
+  describe "local_format escapes" do
+
+    test "%% before a zone directive writes it literally" do
+      let l = DateTime.local_from_timestamp(0, DateTime.fixed_zone("PST", -28800))
+      assert (DateTime.local_format(l, "%%Y %%z %%Z %%:z") == "%Y %z %Z %:z")
+      assert (DateTime.local_format(l, "%z %Z %:z") == "-0800 PST -08:00")
+      assert (DateTime.local_format(l, "%%%z 100%%") == "%-0800 100%")
+    end
+
+    test "format leaves zone directives as written" do
+      let dt = DateTime.from_timestamp(0)
+      assert (DateTime.format(dt, "%z %Z %:z %%z") == "%z %Z %:z %z")
     end
 
   end

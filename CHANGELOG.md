@@ -49,6 +49,13 @@ git log is authoritative for exact commits.
   in [-1, 1], and a constant list still panics "zero standard deviation".
 - **`Stats.quantile(_, _, ClosestObservation)` is Hyndman-Fan type 3.** It picked the
   next observation up; the median of `[1.0, 2.0, 3.0, 4.0, 5.0]` is now 2.0, as in R.
+- **`DateTime` handles years below 1.** Year 0 is a leap year and earlier years follow the
+  proleptic Gregorian calendar, so 0000-12-31 is one day before 0001-01-01 (it had the
+  same timestamp) and timestamps round-trip. Year -1 formats as `-0001`.
+- **`DateTime.parse` and `parse_offset` require digits in digit fields.** Input such as
+  `"+024-01-15"` or `"2024-+1-+5"` was accepted; it is now an `Err`.
+- **`DateTime.local_format` honours `%%` before `%z`, `%:z` and `%Z`.** `"%%z"` gave the
+  offset instead of the text `%z`.
 - **`BigInt.from_int` accepts the minimum Int.** `BigInt.from_int(int_min_value())`
   panicked with "attempt to subtract with overflow"; it now gives `-4611686018427387904`.
 - **`Decimal` works at scales 16 to 18.** `add`, `sub`, `compare`, `div`, `div_round` and
