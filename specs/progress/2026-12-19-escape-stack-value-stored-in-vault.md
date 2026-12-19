@@ -30,9 +30,16 @@ reference, which is retention. `Vault.set`'s value parameter was therefore
 
 Fix: only the retention answer clears an argument now (`may_retain_table`
 already treats every builtin and extern as retaining). `borrow_map` is still
-accepted by the pass and no longer consulted. The module doc recorded that the
-borrow verdict alone promoted nothing over `bench/`, so no promotion the
-retention answer allows is lost.
+accepted by the pass and no longer consulted.
+
+Cost, from `scripts/oracle-base.sh ir`: no `bench/` program's IR moved. Three
+`test/native` fixtures lose stack promotions (`hash_containers` 9 stack cells
+to 5, `hash_containers_values` 2 to 0, `to_string_ctor_names` 2 to 0). Each was a
+constructor handed through a March wrapper to a builtin that only reads it
+(`println(Circle(7))`); those builtins are now treated as retaining, like
+every other builtin. Getting them back needs a per-builtin "never keeps the
+pointer" list that `may_retain_table` can trust, which `extern_borrow_table`
+is not.
 
 Pinned by the `Color` block of `test/native/vault_null_values.march`
 (`Vault.update`, then `Vault.drop`, on a table holding values built in `main`).
