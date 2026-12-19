@@ -32,6 +32,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Hamt.remove` no longer makes a different key unreachable.** When removing a key left
+  one survivor among keys whose hashes agree on the low 35 bits (for instance `0` and
+  `2^61` with an identity hash), `Hamt.get` could no longer find the survivor and `size`
+  disagreed with what a lookup showed; inserting it again made a duplicate entry. `Map`
+  and `HashMap` were not affected.
 - **`forge deps` installs a git dependency's own dependencies when another version of it
   is cached.** With two commits of a git dep in `~/.march/cas/deps`, forge could not tell
   which one to read, and skipped that dep's dependencies without a warning, so `forge.lock`
