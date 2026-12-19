@@ -405,17 +405,20 @@ march&gt; <span class="tok-ty">Path</span>.normalize(<span class="tok-str">&quot
 <span class="tok-str">&quot;.&quot;</span>
 march&gt; <span class="tok-ty">Path</span>.normalize(<span class="tok-str">&quot;/..&quot;</span>)
 <span class="tok-str">&quot;/&quot;</span></code></pre></div></div>
-<div class="item" id="fn-strip_extension"><div class="ih"><span class="badge bfn">fn</span><span class="name">strip_extension</span><span class="sig">strip_extension(path)</span><a class="anchor-link" href="#fn-strip_extension" title="Link">#</a></div><div class="ib"><p>Remove the final extension from a path, preserving the directory. Files with no extension (or only a leading dot) are returned unchanged.</p><h3>Examples</h3><pre data-try="Path.strip_extension(&quot;file.txt&quot;)
+<div class="item" id="fn-strip_extension"><div class="ih"><span class="badge bfn">fn</span><span class="name">strip_extension</span><span class="sig">strip_extension(path)</span><a class="anchor-link" href="#fn-strip_extension" title="Link">#</a></div><div class="ib"><p>Remove the final extension (as <code>extension</code> reports it) from a path. Only the extension's bytes are cut, so the directory part is kept exactly as written, and a trailing <code>/</code> stays. A path with no extension, such as <code>README</code>, <code>.bashrc</code>, <code>a.</code> or <code>..</code>, is returned unchanged.</p><h3>Examples</h3><pre data-try="Path.strip_extension(&quot;file.txt&quot;)
 Path.strip_extension(&quot;/tmp/archive.tar.gz&quot;)
 Path.strip_extension(&quot;README&quot;)
-Path.strip_extension(&quot;.bashrc&quot;)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Path</span>.strip_extension(<span class="tok-str">&quot;file.txt&quot;</span>)
+Path.strip_extension(&quot;.bashrc&quot;)
+Path.strip_extension(&quot;/a.txt&quot;)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Path</span>.strip_extension(<span class="tok-str">&quot;file.txt&quot;</span>)
 <span class="tok-str">&quot;file&quot;</span>
 march&gt; <span class="tok-ty">Path</span>.strip_extension(<span class="tok-str">&quot;/tmp/archive.tar.gz&quot;</span>)
 <span class="tok-str">&quot;/tmp/archive.tar&quot;</span>
 march&gt; <span class="tok-ty">Path</span>.strip_extension(<span class="tok-str">&quot;README&quot;</span>)
 <span class="tok-str">&quot;README&quot;</span>
 march&gt; <span class="tok-ty">Path</span>.strip_extension(<span class="tok-str">&quot;.bashrc&quot;</span>)
-<span class="tok-str">&quot;.bashrc&quot;</span></code></pre></div></div>
+<span class="tok-str">&quot;.bashrc&quot;</span>
+march&gt; <span class="tok-ty">Path</span>.strip_extension(<span class="tok-str">&quot;/a.txt&quot;</span>)
+<span class="tok-str">&quot;/a&quot;</span></code></pre></div></div>
 <div class="item" id="fn-strip_leading_slash"><div class="ih"><span class="badge bfn">fn</span><span class="name">strip_leading_slash</span><span class="sig">strip_leading_slash(path)</span><a class="anchor-link" href="#fn-strip_leading_slash" title="Link">#</a></div><div class="ib"><p>Remove a single leading <code>/</code> from a path, if present. A path that does not start with <code>/</code> is returned unchanged. An empty path is returned unchanged.</p><h3>Examples</h3><pre data-try="Path.strip_leading_slash(&quot;/foo/bar&quot;)
 Path.strip_leading_slash(&quot;foo/bar&quot;)
 Path.strip_leading_slash(&quot;/&quot;)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">Path</span>.strip_leading_slash(<span class="tok-str">&quot;/foo/bar&quot;</span>)
