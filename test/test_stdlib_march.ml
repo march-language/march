@@ -576,6 +576,12 @@ let () =
       Alcotest.test_case "Stats module"
         `Quick (run_stdlib_test "test_stats.march" "TestStats");
     ]);
+    (* Property tests kept from the 2026-12-17 stdlib fuzzing pass
+       (specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25). *)
+    ("fuzz_formats", [
+      Alcotest.test_case "fuzz properties: data formats"
+        `Quick (run_stdlib_test "test_fuzz_formats.march" "TestFuzzFormats");
+    ]);
     ("random", [
       Alcotest.test_case "Random module"
         `Quick (run_stdlib_test "test_random.march" "TestRandom");
