@@ -373,7 +373,7 @@ BigInt.eq(BigInt.from_int(7), BigInt.from_int(-7))" data-try-kind="transcript"><
 <span class="tok-kw">true</span>
 march&gt; <span class="tok-ty">BigInt</span>.eq(<span class="tok-ty">BigInt</span>.from_int(<span class="tok-num">7</span>), <span class="tok-ty">BigInt</span>.from_int(-<span class="tok-num">7</span>))
 <span class="tok-kw">false</span></code></pre></div></div>
-<div class="item" id="fn-from_int"><div class="ih"><span class="badge bfn">fn</span><span class="name">from_int</span><span class="sig">from_int(n : Int) : <a href="#type-BigInt">BigInt</a></span><a class="anchor-link" href="#fn-from_int" title="Link">#</a></div><div class="ib"><p>Converts a native Int to a BigInt. Negative values keep their sign.</p><h3>Examples</h3><pre data-try="BigInt.to_string(BigInt.from_int(1234567))
+<div class="item" id="fn-from_int"><div class="ih"><span class="badge bfn">fn</span><span class="name">from_int</span><span class="sig">from_int(n : Int) : <a href="#type-BigInt">BigInt</a></span><a class="anchor-link" href="#fn-from_int" title="Link">#</a></div><div class="ib"><p>Converts a native Int to a BigInt. Negative values keep their sign; every Int converts, including <code>int_min_value()</code>.</p><h3>Examples</h3><pre data-try="BigInt.to_string(BigInt.from_int(1234567))
 BigInt.to_string(BigInt.from_int(-42))" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">BigInt</span>.to_string(<span class="tok-ty">BigInt</span>.from_int(<span class="tok-num">1234567</span>))
 <span class="tok-str">&quot;1234567&quot;</span>
 march&gt; <span class="tok-ty">BigInt</span>.to_string(<span class="tok-ty">BigInt</span>.from_int(-<span class="tok-num">42</span>))
