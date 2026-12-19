@@ -54,16 +54,18 @@ mod DateTime do
     else 28 end end end
   end
 
-  -- Count of leap years in the range 1..n (for n >= 1).
+  -- Count of leap years in the range 1..n for n >= 1, 0 for n = 0, and minus
+  -- the count in n+1..0 for n < 0.  Floor division keeps the step
+  -- leap_count(n) - leap_count(n - 1) equal to 1 exactly when `is_leap(n)`,
+  -- for every n, so year 0 and earlier years follow the proleptic calendar.
   pfn leap_count(n) do
-    int_div(n, 4) - int_div(n, 100) + int_div(n, 400)
+    int_div_floor(n, 4) - int_div_floor(n, 100) + int_div_floor(n, 400)
   end
 
   -- Days from 1970-01-01 to Jan 1 of year y (may be negative for y < 1970).
   pfn year_to_days(y) do
     let y1 = y - 1
-    let leaps = if y1 > 0 do leap_count(y1) else 0 end
-    y1 * 365 + leaps - (1969 * 365 + 477)
+    y1 * 365 + leap_count(y1) - (1969 * 365 + 477)
   end
 
   -- Days from 1970-01-01 to the date (y, m, d).
@@ -101,26 +103,38 @@ mod DateTime do
     Date(yr, mo, da)
   end
 
-  -- Pad an integer to at least `width` digits with leading zeros.
+  -- Pad an integer to at least `width` digits with leading zeros.  A
+  -- negative number keeps its sign in front: -1 at width 4 is `-0001`.
   pfn pad_int(n, width) do
     let s = int_to_string(n)
-    let len = string_byte_length(s)
-    if len >= width do s
+    if n < 0 do
+      let digits = string_slice(s, 1, string_byte_length(s) - 1)
+      "-" ++ string_pad_left(digits, width, "0")
     else string_pad_left(s, width, "0") end
   end
 
   -- Parse a decimal integer from a string prefix of exactly `n` digits.
-  -- Returns Some((value, rest_string)) or None on failure.
+  -- Returns Some((value, rest_string)) or None on failure.  Every byte of
+  -- the field must be an ASCII digit: `string_to_int` alone would also
+  -- take a sign or a space, so `+024` or `-1` would pass as a field.
   pfn parse_digits(s, n) do
     let len = string_byte_length(s)
+    fn all_digits(i) do
+      if i >= n do true
+      else do
+        let c = string_byte_at(s, i)
+        if c >= 48 && c <= 57 do all_digits(i + 1) else false end
+      end end
+    end
     if len < n do None
+    else if not(all_digits(0)) do None
     else do
       let digits = string_slice(s, 0, n)
       let rest = string_slice(s, n, len - n)
       match string_to_int(digits) do
       None -> None
       Some(v) -> Some((v, rest))
-      end end
+      end end end
     end
   end
 
@@ -331,6 +345,7 @@ mod DateTime do
   doc """
   Format a DateTime as a string by replacing the specifiers
   `%Y` (4-digit year) and `%m %d %H %M %S` (2-digit, zero-padded).
+  A year below 0 keeps its sign in front of the padded digits (`-0001`).
   `%%` writes a literal `%`, so `%%Y` is the text `%Y`. Any other text,
   including a `%` before another character, is copied through unchanged.
 
@@ -342,11 +357,29 @@ mod DateTime do
       "100% in 2024, not %Y"
   """
   fn format(dt, fmt) do
+    format_with(dt, fmt, None)
+  end
+
+  -- The formatter behind `format` and `local_format`.  `zone` is `None` for
+  -- `format`, which copies `%z`, `%:z` and `%Z` through unchanged, and
+  -- `Some(tz)` for `local_format`, which expands them in the same pass as
+  -- the other specifiers, so `%%z` is the text `%z` in both.
+  pfn format_with(dt, fmt, zone) do
     match dt do
     DateTime(Date(yr, mo, dy), Time(hr, mn, sc)) -> do
       -- One left-to-right scan. Replacing each specifier in its own pass
       -- (as this did before) could not give `%%` a meaning: `%%Y` became
       -- `%2024`, so the text `%Y` could not be written at all.
+      fn zone_spec(after : String) : Option((String, Int)) do
+        match zone do
+        None -> None
+        Some(tz) ->
+          if string_starts_with(after, ":z") do Some((format_offset(tz), 2))
+          else if string_starts_with(after, "z") do Some((compact_offset(tz), 1))
+          else if string_starts_with(after, "Z") do Some((zone_name(tz), 1))
+          else None end end end
+        end
+      end
       fn spec(after : String) : Option((String, Int)) do
         if string_starts_with(after, "%") do Some(("%", 1))
         else if string_starts_with(after, "Y") do Some((pad_int(yr, 4), 1))
@@ -355,7 +388,7 @@ mod DateTime do
         else if string_starts_with(after, "H") do Some((pad_int(hr, 2), 1))
         else if string_starts_with(after, "M") do Some((pad_int(mn, 2), 1))
         else if string_starts_with(after, "S") do Some((pad_int(sc, 2), 1))
-        else None end end end end end end end
+        else zone_spec(after) end end end end end end end
       end
       fn go(rest : String, acc : String) : String do
         match string_index_of(rest, "%") do
@@ -755,6 +788,7 @@ mod DateTime do
     `%z`  — offset without colon, e.g. `+0530`, `-0800`, `+0000`
     `%:z` — ISO 8601 offset, e.g. `+05:30`, `-08:00`, `Z` for UTC
     `%Z`  — zone name (whatever was passed to the Tz constructor)
+  As in `format`, `%%` writes a literal `%`, so `%%z` is the text `%z`.
 
   ## Examples
 
@@ -762,27 +796,25 @@ mod DateTime do
       "1970-01-01T05:30:00+05:30"
       march> DateTime.local_format(DateTime.local_from_timestamp(0, DateTime.fixed_zone("PST", -28800)), "%H:%M %z %Z")
       "16:00 -0800 PST"
+      march> DateTime.local_format(DateTime.local_from_timestamp(0, DateTime.fixed_zone("PST", -28800)), "%%z is %z")
+      "%z is -0800"
   """
   fn local_format(ldt : LocalDateTime, fmt : String) : String do
     match ldt do
-    LocalDateTime(dt, tz) -> do
-      let base = format(dt, fmt)
-      let iso_off = format_offset(tz)
-      let compact_off =
-        match tz do
-        Tz(_, 0) -> "+0000"
-        Tz(_, o) -> do
-          let sign = if o < 0 do "-" else "+" end
-          let abs_o = int_abs(o)
-          let h = int_div(abs_o, 3600)
-          let m = int_div(int_mod(abs_o, 3600), 60)
-          sign ++ pad_int(h, 2) ++ pad_int(m, 2)
-        end
-        end
-      -- Replace `%:z` before `%z` so the colon form wins the prefix match.
-      let s1 = string_replace_all(base, "%:z", iso_off)
-      let s2 = string_replace_all(s1, "%z",  compact_off)
-      string_replace_all(s2, "%Z", zone_name(tz))
+    LocalDateTime(dt, tz) -> format_with(dt, fmt, Some(tz))
+    end
+  end
+
+  -- A zone's offset without a colon, `+0000` for UTC (the `%z` directive).
+  pfn compact_offset(tz : Tz) : String do
+    match tz do
+    Tz(_, 0) -> "+0000"
+    Tz(_, o) -> do
+      let sign = if o < 0 do "-" else "+" end
+      let abs_o = int_abs(o)
+      let h = int_div(abs_o, 3600)
+      let m = int_div(int_mod(abs_o, 3600), 60)
+      sign ++ pad_int(h, 2) ++ pad_int(m, 2)
     end
     end
   end

@@ -43,6 +43,27 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Stats.covariance`, `correlation` and `linear_regression` keep precision.** On data
+  far from zero (`[1000000001.0, 1000000002.0, 1000000003.0]`) covariance was 0 and the
+  other two panicked; they now centre on the means as `variance` does. `correlation` stays
+  in [-1, 1], and a constant list still panics "zero standard deviation".
+- **`Stats.quantile(_, _, ClosestObservation)` is Hyndman-Fan type 3.** It picked the
+  next observation up; the median of `[1.0, 2.0, 3.0, 4.0, 5.0]` is now 2.0, as in R.
+- **`DateTime` handles years below 1.** Year 0 is a leap year and earlier years follow the
+  proleptic Gregorian calendar, so 0000-12-31 is one day before 0001-01-01 (it had the
+  same timestamp) and timestamps round-trip. Year -1 formats as `-0001`.
+- **`DateTime.parse` and `parse_offset` require digits in digit fields.** Input such as
+  `"+024-01-15"` or `"2024-+1-+5"` was accepted; it is now an `Err`.
+- **`DateTime.local_format` honours `%%` before `%z`, `%:z` and `%Z`.** `"%%z"` gave the
+  offset instead of the text `%z`.
+- **`BigInt.from_int` accepts the minimum Int.** `BigInt.from_int(int_min_value())`
+  panicked with "attempt to subtract with overflow"; it now gives `-4611686018427387904`.
+- **`Decimal` works at scales 16 to 18.** `add`, `sub`, `compare`, `div`, `div_round` and
+  `round` panicked with "attempt to multiply with overflow" when a scale reached 16, though
+  the result fit; `Decimal.add(1, 0.0000000000000001)` now gives `1.0000000000000001`.
+- **`Decimal.parse` returns `None` for a coefficient too large for an Int.** It returned
+  `Some(0)` for input such as `"4611686018427387904"` or `"0.12345678901234567890"`.
+  `Decimal.from_string` still gives zero for such input, as its doc now says.
 - **`List` and `Range` work up to the Int limits.** `List.nth_opt` with a very negative
   index, `List.range` starting at `int_min_value()`, `List.range_step`, `Range.to_list`
   and `Range.each` ending near `int_max_value()` or `int_min_value()`, and
