@@ -3,31 +3,25 @@
 -- cast/2 is fire-and-forget (async): the message is enqueued and the
 -- caller continues immediately without waiting for a response.
 --
--- call/3 is synchronous: it sends the given message to the target actor
--- and blocks until the actor calls Actor.reply(reply_to, result).
--- Returns Ok(result), or Err(reason) if no reply arrives.
+-- call/3 is synchronous: it sends a request to the target actor and
+-- blocks until the handler answers with Actor.reply(reply_to, result).
+-- Returns Ok(result), or Err(reason) if no answer comes.
 --
--- call protocol: pass a zero-arg sentinel constructor as the call message.
--- Its tag selects which handler receives the call, and the runtime injects
--- the caller (the "reply channel") as that handler's first argument. The
--- handler must call Actor.reply(reply_to, result) to unblock the caller;
--- if it never replies, call returns Err("no reply ...").
---
--- So the call handler must be declared FIRST in the actor (tag 0), and
--- the sentinel must have a name distinct from that handler to avoid a
--- constructor-name clash.
+-- call protocol: a handler whose first parameter is `reply_to : Reply(T)`
+-- is a call handler. Call it with its own constructor, the channel left
+-- out (`Actor.call(pid, Bump(5), t)` for `on Bump(reply_to, n : Int)`);
+-- the runtime supplies the channel and the call routes by constructor.
+-- The channel is linear: the handler answers it exactly once (reply,
+-- ack, abandon), or keeps it in its state to answer later.
 --
 -- Example (runs as written: "Try it" on the docs page, or natively):
 --
 -- ```march try
--- type GetReq = GetReq          -- zero-arg sentinel for the sync call
---
 -- actor Counter do
 --   state { count : Int }
 --   init  { count: 0 }
 --
---   -- First handler (tag 0) = the call handler; reply_to is the caller.
---   on GetCount(reply_to) do
+--   on Total(reply_to : Reply(Int)) do
 --     Actor.reply(reply_to, state.count)
 --     state
 --   end
@@ -41,7 +35,7 @@
 --   let pid = spawn(Counter)
 --   Actor.cast(pid, Inc(1))
 --   run_until_idle()
---   match Actor.call(pid, GetReq, 5000) do
+--   match Actor.call(pid, Total, 5000) do
 --     Ok(n)  -> println("count = " ++ int_to_string(n))
 --     Err(e) -> println("error: " ++ e)
 --   end
@@ -174,15 +168,17 @@ mod Actor do
   end
 
   doc """
-  Synchronous call: send msg (a zero-arg sentinel) to the actor and wait
-  for a reply. The runtime injects the caller as the target handler's first
-  argument; that handler must call Actor.reply(reply_to, result) to unblock
-  the caller. Returns Ok(result) or Err(reason).
+  Synchronous call: send a request to the actor and wait for the answer.
+  msg is a call handler's constructor with its reply channel left out:
+  `Total` for `on Total(reply_to : Reply(Int))`, `Bump(5)` for
+  `on Bump(reply_to : Reply(Int), n : Int)`. Returns Ok(result), or
+  Err(reason) when no answer will come: `"abandoned: <reason>"`,
+  `"actor died"`, `"actor not alive"`, or a timeout.
   timeout_ms is a real wall-clock deadline on both backends: a reply produced
   after it has passed is discarded and the call returns Err, so the timeout you
   write is a bound you can build retry and fallback logic on.
 
-      match Actor.call(pid, GetReq, 5000) do
+      match Actor.call(pid, Total, 5000) do
         Ok(n)  -> println("count = " ++ int_to_string(n))
         Err(e) -> println("no answer: " ++ e)
       end
@@ -194,11 +190,11 @@ mod Actor do
   end
 
   doc """
-  Reply to a synchronous call from within an actor handler.
-  ref_id is the reply channel — the handler's first argument, injected by
-  Actor.call. result is the value to return to the caller.
+  Answer a call. reply_to is the call handler's channel, its first
+  parameter (`Reply(a)`); result is what the caller's `Actor.call` returns
+  in `Ok`. A channel is answered once.
 
-      on GetCount(reply_to) do
+      on Total(reply_to : Reply(Int)) do
         Actor.reply(reply_to, state.count)
         state
       end
