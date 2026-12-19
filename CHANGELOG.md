@@ -32,6 +32,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Toml.parse` accepts a comment after a value.** `a = 1 # c` followed directly by another
+  key or a `[table]` header failed with `unexpected 'b' after value`; it parsed only when a
+  blank line came next. The comment now ends at the line break.
 - **`forge deps` installs a git dependency's own dependencies when another version of it
   is cached.** With two commits of a git dep in `~/.march/cas/deps`, forge could not tell
   which one to read, and skipped that dep's dependencies without a warning, so `forge.lock`

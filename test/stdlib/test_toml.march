@@ -274,6 +274,45 @@ mod TestToml do
       Test.assert_eq(get_int(v, "b"), 2, "b")
     end
 
+    test "trailing comment after a value, next line a key" do
+      let v = parse_ok("a = 1 # c\nb = 2")
+      Test.assert_eq(get_int(v, "a"), 1, "a")
+      Test.assert_eq(get_int(v, "b"), 2, "b")
+    end
+
+    test "trailing comment after a value, next line a table header" do
+      let v = parse_ok("a = 1 # c\n[t]\nx = 1")
+      Test.assert_eq(get_int(v, "a"), 1, "a")
+      Test.assert_eq(get_int(get_table(v, "t"), "x"), 1, "t.x")
+    end
+
+    test "trailing comment after a value, blank line follows" do
+      let v = parse_ok("a = 1 # c\n\nb = 2")
+      Test.assert_eq(get_int(v, "a"), 1, "a")
+      Test.assert_eq(get_int(v, "b"), 2, "b")
+    end
+
+    test "trailing comment with CRLF line ending" do
+      let v = parse_ok("a = 1 # c\r\nb = 2")
+      Test.assert_eq(get_int(v, "a"), 1, "a")
+      Test.assert_eq(get_int(v, "b"), 2, "b")
+    end
+
+    test "trailing comment ends the file" do
+      let v = parse_ok("a = 1\nb = 2 # last")
+      Test.assert_eq(get_int(v, "a"), 1, "a")
+      Test.assert_eq(get_int(v, "b"), 2, "b")
+      let w = parse_ok("a = 1 #")
+      Test.assert_eq(get_int(w, "a"), 1, "a alone")
+    end
+
+    test "comments inside a multi-line array" do
+      let v = parse_ok("a = [ # open\n  1, # one\n  # whole line\n  2 # two\n] # close\nb = 3")
+      let arr = get_array(v, "a")
+      Test.assert_eq(List.length(arr), 2, "two elements")
+      Test.assert_eq(get_int(v, "b"), 3, "b")
+    end
+
     test "dotted key" do
       let v = parse_ok("server.host = \"localhost\"")
       let server = get_table(v, "server")

@@ -180,10 +180,20 @@ mod Toml do
     end end end
   end
 
+  -- Skip a comment's bytes up to, but not past, the line ending (LF, or the
+  -- CR of a CRLF) or the end of input.
+  pfn skip_comment(st) do
+    let b = cur_byte(st)
+    if b < 0 || b == 10 || b == 13 do st
+    else skip_comment(advance(st))
+    end
+  end
+
   pfn skip_ws_inline(st) do
-    -- Skip whitespace but not newlines
+    -- Skip whitespace and a trailing comment, but not the newline: the
+    -- caller (parse_document) expects to find the line ending next.
     let st1 = skip_ws(st)
-    if cur_byte(st1) == 35 do skip_line(st1)  -- comment ends line
+    if cur_byte(st1) == 35 do skip_comment(st1)
     else st1
     end
   end
