@@ -5135,7 +5135,10 @@ let structural_subvars ?(params : string list = []) (param : string) (body : A.e
          List.iter
            (fun (br : A.branch) ->
              match br.A.branch_pat with
-             | A.PatCon (_, pats) ->
+             (* A tuple is a constructor too: its components are strictly
+                smaller under the constructor-count size (the prelude's
+                `impl Hash((a, b))` recurses into its parts this way). *)
+             | A.PatCon (_, pats) | A.PatTuple (pats, _) ->
                let vs = List.concat_map pat_vars pats in
                occ := vs @ !occ;
                List.iter (fun v -> Hashtbl.replace set v ()) vs
@@ -5285,11 +5288,13 @@ let structural_arg_occurrences (param : string) (body : A.expr) : A.name list =
       List.iter
         (fun (br : A.branch) ->
           (* The components this arm's pattern takes out of a structural
-             scrutinee: the variables under a constructor pattern, for a
-             variable scrutinee or position by position for a tuple of them. *)
+             scrutinee: the variables under a constructor (or tuple) pattern,
+             for a variable scrutinee, or position by position for a tuple of
+             them. *)
           let comps =
             match sc, br.A.branch_pat with
-            | A.EVar s, A.PatCon (_, pats) when is_struct env s.A.txt -> List.concat_map pat_vars pats
+            | A.EVar s, (A.PatCon (_, pats) | A.PatTuple (pats, _)) when is_struct env s.A.txt ->
+              List.concat_map pat_vars pats
             | A.ETuple (cs, _), A.PatTuple (pats, _) when List.length pats = List.length cs ->
               List.concat
                 (List.map2

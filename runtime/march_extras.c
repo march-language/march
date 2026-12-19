@@ -4454,6 +4454,27 @@ static void atom_render(ctor_buf *b, int64_t a, int depth) {
     cb_putc(b, ')');
 }
 
+/* `hash` of an Atom (Hash$Atom.hash, lib/tir/lower.ml), with no allocation
+ * the caller can see.  A nullary atom is its interned value, the FNV-1a 64 of
+ * its bare name with bit 0 forced on and bit 63 := bit 62
+ * (Llvm_ctx.atom_hash), run through march_hash_int; the interpreter
+ * (hash_value, lib/eval/eval_builtins.ml) and march_runtime.mjs compute the
+ * same from the name.  A payload atom (an even cell) hashes its rendering
+ * with the string hash, the rendering freed here. */
+int64_t march_hash_atom(void *a) {
+    int64_t v = (int64_t)(intptr_t)a;
+    if (!march_atom_is_cell(v)) return march_hash_int(v);
+    ctor_buf b = { NULL, 0, 0 };
+    atom_render(&b, v, 0);
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < b.len; i++) {
+        h ^= (uint8_t)b.p[i];
+        h *= UINT64_C(1099511628211);
+    }
+    free(b.p);
+    return (int64_t)(h & UINT64_C(0x3FFFFFFFFFFFFFFF));
+}
+
 void *march_atom_value_to_string(void *a) {
     ctor_buf b = { NULL, 0, 0 };
     atom_render(&b, (int64_t)(intptr_t)a, 0);

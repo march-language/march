@@ -2,6 +2,8 @@
 -- Run with: dune exec march -- test test/stdlib/test_hamt.march
 
 mod TestHamt do
+  needs IO.Clock
+  needs IO.Process
 
 -- ── Hash / equality helpers ──────────────────────────────────────────────────
 
@@ -40,6 +42,60 @@ end
 -- Collect all (key, value) pairs into a list.
 pfn collect_kv_fn(acc) do
   fn k -> fn v -> Cons((k, v), acc)
+end
+
+-- ── Colliding-key model check ────────────────────────────────────────────────
+
+-- The keys 0, 1, 2^61, 2^61 + 1 and -1. With the identity hash, 0 and 2^61
+-- agree on the low 35 bits (the trie path), as do 1 and 2^61 + 1.
+pfn coll_key(i : Int) : Int do
+  if i == 0 do 0
+  else if i == 1 do 1
+  else if i == 2 do 2305843009213693952
+  else if i == 3 do 2305843009213693953
+  else -1 end end end end
+end
+
+pfn model_get(m : List((Int, Int)), k : Int) : Option(Int) do
+  match m do
+  Nil -> None
+  Cons((mk, mv), rest) -> if mk == k do Some(mv) else model_get(rest, k) end
+  end
+end
+
+pfn model_del(m : List((Int, Int)), k : Int) : List((Int, Int)) do
+  match m do
+  Nil -> Nil
+  Cons((mk, mv), rest) -> if mk == k do rest else Cons((mk, mv), model_del(rest, k)) end
+  end
+end
+
+pfn all_keys_agree(node, m : List((Int, Int)), i : Int) : Bool do
+  if i > 4 do true
+  else
+    let k = coll_key(i)
+    if Hamt.get(node, k, int_hash, int_eq) == model_get(m, k) do all_keys_agree(node, m, i + 1)
+    else false end
+  end
+end
+
+-- ops: (op, key index); op 0 inserts, 1 removes, 2 reads. Value = step number.
+pfn run_ops(ops : List((Int, Int)), node, m : List((Int, Int)), step : Int) : Bool do
+  match ops do
+  Nil -> true
+  Cons((op, ki), rest) -> do
+    let k = coll_key(ki)
+    let node2 = if op == 0 do Hamt.insert(node, k, step, int_hash, int_eq)
+                else if op == 1 do Hamt.remove(node, k, int_hash, int_eq)
+                else node end end
+    let m2 = if op == 0 do Cons((k, step), model_del(m, k))
+             else if op == 1 do model_del(m, k)
+             else m end end
+    if Hamt.size(node2) == List.length(m2) && all_keys_agree(node2, m2, 0) do
+      run_ops(rest, node2, m2, step + 1)
+    else false end
+  end
+  end
 end
 
 -- ── empty ────────────────────────────────────────────────────────────────────
@@ -459,6 +515,48 @@ describe "hashes that agree on the low 35 bits" do
     assert (Hamt.get(h, -1, int_hash, int_eq) == Some("a"))
     assert (Hamt.get(h, -2, int_hash, int_eq) == Some("b"))
     assert (Hamt.size(Hamt.remove(h, -1, int_hash, int_eq)) == 1)
+  end
+end
+
+describe "remove with keys that share a trie path" do
+  test "removing one key leaves the other reachable" do
+    let k2 = 2305843009213693952
+    let h = Hamt.insert(Hamt.insert(Hamt.empty(), 0, "small", int_hash, int_eq), k2, "big", int_hash, int_eq)
+    let r = Hamt.remove(h, 0, int_hash, int_eq)
+    assert (Hamt.size(r) == 1)
+    assert (Hamt.get(r, 0, int_hash, int_eq) == None)
+    assert (Hamt.get(r, k2, int_hash, int_eq) == Some("big"))
+    let r2 = Hamt.insert(r, k2, "again", int_hash, int_eq)
+    assert (Hamt.size(r2) == 1)
+    assert (Hamt.get(r2, k2, int_hash, int_eq) == Some("again"))
+  end
+
+  test "removing the other key leaves the first reachable" do
+    let k2 = 2305843009213693952
+    let h = Hamt.insert(Hamt.insert(Hamt.empty(), 0, "small", int_hash, int_eq), k2, "big", int_hash, int_eq)
+    let r = Hamt.remove(h, k2, int_hash, int_eq)
+    assert (Hamt.size(r) == 1)
+    assert (Hamt.get(r, k2, int_hash, int_eq) == None)
+    assert (Hamt.get(r, 0, int_hash, int_eq) == Some("small"))
+    let r2 = Hamt.insert(r, 0, "again", int_hash, int_eq)
+    assert (Hamt.size(r2) == 1)
+  end
+
+  test "three colliding keys survive removing two of them in turn" do
+    let k2 = 2305843009213693952
+    let k3 = 34359738368
+    let h = Hamt.insert(Hamt.insert(Hamt.insert(Hamt.empty(), 0, "a", int_hash, int_eq), k2, "b", int_hash, int_eq), k3, "c", int_hash, int_eq)
+    let r = Hamt.remove(Hamt.remove(h, 0, int_hash, int_eq), k3, int_hash, int_eq)
+    assert (Hamt.size(r) == 1)
+    assert (Hamt.get(r, k2, int_hash, int_eq) == Some("b"))
+    let r2 = Hamt.remove(Hamt.remove(h, k2, int_hash, int_eq), 0, int_hash, int_eq)
+    assert (Hamt.size(r2) == 1)
+    assert (Hamt.get(r2, k3, int_hash, int_eq) == Some("c"))
+  end
+
+  test "random insert, remove and get agree with an association list" do
+    Check.all(Gen.list(Gen.tuple2(Gen.int(0, 2), Gen.int(0, 4))), fn ops ->
+      run_ops(ops, Hamt.empty(), Nil, 0))
   end
 end
 
