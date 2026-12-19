@@ -41,6 +41,7 @@ collections (`LinearMap`, `RingBuf`), and the FFI `resource` form.
 - [Linear Record Fields](#linear-record-fields)
 - [always_linear Types](#always_linear-types)
 - [Linear Types and Actors](#linear-types-and-actors)
+- [Reply Channels](#reply-channels)
 - [Session Types](#session-types)
 - [Capabilities as Linear Types](#capabilities-as-linear-types)
 - [FFI and Native Resources](#ffi-and-native-resources)
@@ -432,6 +433,73 @@ witnesses: `reject/t195`–`t196`, `reject/t216`, `reject/t217`, `reject/t222`,
 
 For richer typed interaction patterns, the channel system below layers
 session types on top of the same linearity infrastructure.
+
+---
+
+## Reply Channels
+
+A call handler's `reply_to : Reply(T)` ([Actors]({{ site.baseurl }}/docs/actors/#synchronous-request-reply-via-actorcall))
+is always linear: the caller of `Actor.call` is waiting for it, so every path through
+the handler consumes it exactly once. There are four ways to consume one:
+
+| Use | What the caller's `Actor.call` returns |
+|---|---|
+| `Actor.reply(r, value)` | `Ok(value)` |
+| `Actor.ack(r)`, for a `Reply(Unit)` | `Ok(())` |
+| `Actor.abandon(r, reason)` | `Err("abandoned: " ++ reason)` |
+| keep it, and use it on a later turn (below) | whatever that later use gives |
+
+A channel used twice, dropped on one branch, or captured by a closure is rejected like
+any linear value (`linear_used_twice`, `linear_mixed_consumption`, `linear_never_used`,
+`linear_captured`).
+
+**Where a channel can be kept.** In a variable, as a handler's parameter, in an actor's
+state field (alone, in an `Option`, or as the value of a `LinearMap`), or as an
+argument of a plain message to another actor (whose handler then holds it). Anywhere
+else is `reply_misplaced`: in a list, a tuple, a field of a named type, or a call's
+payload. These are the places the runtime can follow the channel to its current holder,
+so that a caller whose channel is held by an actor that dies gets `Err("actor died")`
+at once instead of waiting out its timeout.
+
+**Many waiting callers: a `LinearMap` keyed by arrival.** A queue of callers answered
+oldest first keeps their channels in a `LinearMap(Int, Reply(T))` with two counters:
+a caller joins at `tail`, and the next answer goes to the one at `head`.
+
+```march
+actor Turnstile do
+  state { waiters : LinearMap(Int, Reply(Int)), head : Int, tail : Int, served : Int }
+  init  { waiters: LinearMap.empty_int(), head: 0, tail: 0, served: 0 }
+
+  on Queue(reply_to : Reply(Int)) do
+    match LinearMap.put(state.waiters, state.tail, reply_to) do
+      (displaced, waiters) ->
+        release(displaced)
+        { waiters: waiters, head: state.head, tail: state.tail + 1, served: state.served }
+    end
+  end
+
+  on Admit() do
+    match LinearMap.take(state.waiters, state.head) do
+      (Some(r), waiters) ->
+        Actor.reply(r, state.served + 1)
+        { waiters: waiters, head: state.head + 1, tail: state.tail, served: state.served + 1 }
+      (None, waiters) ->
+        { waiters: waiters, head: state.head, tail: state.tail, served: state.served }
+    end
+  end
+end
+
+-- `put` at a fresh key displaces nothing; a displaced channel is still answered.
+fn release(r : Option(Reply(Int))) : Unit do
+  match r do
+    Some(old) -> Actor.abandon(old, "replaced")
+    None -> ()
+  end
+end
+```
+
+`LinearMap.drain(m, acc, f)` answers every remaining caller, for example `false` when
+the queue shuts down. `stdlib/node_queue.march` (`Writer`) is this pattern in full.
 
 ---
 

@@ -1992,6 +1992,8 @@ int64_t march_hash_int(int64_t x) {
 
 int64_t march_hash_float(double x) {
     uint64_t bits;
+    /* -0.0 == 0.0, so it must hash as 0.0 (equal keys hash equal). */
+    if (x == 0.0) x = 0.0;
     memcpy(&bits, &x, sizeof(bits));
     /* march_hash_int already masks. */
     return march_hash_int((int64_t)bits);
@@ -11186,6 +11188,11 @@ static void oc_remove(oc_table *t, oc_slot *s) {
 static void oc_publish_counts(void) {
     atomic_store_explicit(&g_calls_n, g_calls.n, memory_order_release);
     atomic_store_explicit(&g_call_msgs_n, g_call_msgs.n, memory_order_release);
+}
+
+/* Scheduler.stat(12): calls waiting for an answer. */
+int64_t march_open_calls_count(void) {
+    return atomic_load_explicit(&g_calls_n, memory_order_acquire);
 }
 
 static void open_call_add(int64_t corr, int64_t caller_pid, int64_t holder_pid) {

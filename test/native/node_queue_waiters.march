@@ -1,0 +1,111 @@
+-- compile-flags: --stdlib-source (drives @[stdlib_internal] cluster plumbing; test/dune passes it, test_ir_verify.ml reads it)
+-- `NodeQueue.BlockSender` with several callers blocked at once: they are
+-- admitted in arrival order as credit frees room, one per credited frame,
+-- and closing the queue answers every caller still waiting with
+-- `Err(NoConnection)` at once rather than at its timeout. Budget 100 and
+-- 44-byte frames over a plain TCP pair whose far end never reads (the
+-- socket buffer holds the few bytes written): frames 1-2 are written under
+-- the initial credit, 3-4 fill the queue, and callers 5, 6 and 7 block.
+-- Crediting one frame's bytes writes frame 3, which makes room to admit the
+-- oldest waiter, and so on. Compiled only: the interpreter cannot park a
+-- caller across later credit (stdlib/node_queue.march, `BlockSender`).
+mod NodeQueueWaiters do
+  needs IO.Console
+  needs IO.Mut
+  needs IO.NetListen
+  needs IO.NetConnect
+  needs IO.Spawn
+  needs IO.Process
+  needs IO.Clock
+
+  pfn budget() : Int do 100 end
+
+  pfn frame() : Bytes do
+    Bytes.from_list(NetFrame.encode(List.map(Range.to_list(Range.new(0, 40)), fn _ -> 120)))
+  end
+
+  pfn pause() : Unit do
+    let _ = Process.run("sleep", Cons("0.1", Nil))
+    ()
+  end
+
+  -- Poll (10 ms steps, [attempts] tries) until the queue's admitted-but-
+  -- unwritten depth reads [want].
+  pfn wait_depth(q, want : Int, attempts : Int) : Bool do
+    if NodeQueue.depth(q) == want do true
+    else if attempts <= 0 do false
+    else
+      let _ = Process.run("sleep", Cons("0.01", Nil))
+      wait_depth(q, want, attempts - 1)
+    end end
+  end
+
+  -- Caller [seq] blocks; on admission it takes the next place in the
+  -- admission order (a counter in a Vault table).
+  pfn blocked_caller(q, seq : Int, order) : String do
+    match NodeQueue.enqueue(q, seq, frame(), NodeQueue.BlockSender(10000)) do
+      Ok(_) -> "admitted " ++ int_to_string(Vault.incr(order, "n", 1))
+      Err(NodeQueue.NoConnection) -> "connection gone"
+      Err(_) -> "backpressure"
+    end
+  end
+
+  pfn outcome(t) : String do
+    match task_await(t) do
+      Ok(s) -> s
+      Err(e) -> "task failed: " ++ e
+    end
+  end
+
+  fn main() needs IO.Console, IO.NetConnect, IO.NetListen, IO.Spawn, IO.Mut, IO.Process, IO.Clock do
+    let listen_fd = match tcp_listen(0) do
+      Ok(fd) -> fd
+      Err(e) -> panic("listen: " ++ e)
+    end
+    let port = match tcp_local_port(listen_fd) do
+      Ok(p) -> p
+      Err(e) -> panic("local_port: " ++ e)
+    end
+    let fd = match tcp_connect("127.0.0.1", port) do
+      Ok(fd) -> fd
+      Err(e) -> panic("connect: " ++ e)
+    end
+    let far = match tcp_accept(listen_fd) do
+      Ok(fd) -> fd
+      Err(e) -> panic("accept: " ++ e)
+    end
+    let order = Authority.must(Vault.new("node_queue_waiters_order"))
+    let q = NodeQueue.start(fd, budget())
+    let r1 = NodeQueue.enqueue(q, 1, frame(), NodeQueue.DropNew)
+    let r2 = NodeQueue.enqueue(q, 2, frame(), NodeQueue.DropNew)
+    if wait_depth(q, 0, 500) do ()
+    else panic("frames 1-2 never written (depth " ++ int_to_string(NodeQueue.depth(q)) ++ ")")
+    end
+    let r3 = NodeQueue.enqueue(q, 3, frame(), NodeQueue.DropNew)
+    let r4 = NodeQueue.enqueue(q, 4, frame(), NodeQueue.DropNew)
+    println("four frames admitted: " ++ bool_to_string(Result.is_ok(r1) && Result.is_ok(r2) && Result.is_ok(r3) && Result.is_ok(r4)))
+    -- Three callers block, in this order (each given time to reach the writer).
+    let c5 = task_spawn(fn _ -> blocked_caller(q, 5, order))
+    pause()
+    let c6 = task_spawn(fn _ -> blocked_caller(q, 6, order))
+    pause()
+    let c7 = task_spawn(fn _ -> blocked_caller(q, 7, order))
+    pause()
+    -- Credit frame 3: written, which admits the oldest caller (5).
+    NodeQueue.credit(q, 44)
+    pause()
+    -- Credit frame 4: written, which admits the next caller (6).
+    NodeQueue.credit(q, 88)
+    pause()
+    -- Close: the caller still waiting (7) is answered at once.
+    let t0 = unix_time_ms()
+    NodeQueue.close(q)
+    println("caller 5: " ++ outcome(c5))
+    println("caller 6: " ++ outcome(c6))
+    println("caller 7: " ++ outcome(c7))
+    println("caller 7 answered before its timeout: " ++ bool_to_string(unix_time_ms() - t0 < 5000))
+    tcp_close(far)
+    tcp_close(fd)
+    tcp_close(listen_fd)
+  end
+end

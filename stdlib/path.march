@@ -158,8 +158,10 @@ mod Path do
   end
 
   doc """
-  Remove the final extension from a path, preserving the directory.
-  Files with no extension (or only a leading dot) are returned unchanged.
+  Remove the final extension (as `extension` reports it) from a path. Only
+  the extension's bytes are cut, so the directory part is kept exactly as
+  written, and a trailing `/` stays. A path with no extension, such as
+  `README`, `.bashrc`, `a.` or `..`, is returned unchanged.
 
   ## Examples
 
@@ -171,19 +173,25 @@ mod Path do
       "README"
       march> Path.strip_extension(".bashrc")
       ".bashrc"
+      march> Path.strip_extension("/a.txt")
+      "/a"
   """
   fn strip_extension(path) do
-    let base = basename(path)
-    let dir = dirname(path)
-    match String.last_index_of(base, ".") do
-    None -> path
-    Some(i) ->
-      if i == 0 do path
-      else
-        let stem = String.slice_bytes(base, 0, i)
-        if dir == "." do stem else dir ++ "/" ++ stem end
-      end
+    let ext = extension(path)
+    if String.is_empty(ext) do path
+    else
+      -- Cut `.ext` off the end of the path, before any trailing slashes.
+      let n = String.byte_size(path)
+      let body = trailing_slash_start(path, n)
+      let cut = String.byte_size(ext) + 1
+      String.slice_bytes(path, 0, body - cut) ++ String.slice_bytes(path, body, n - body)
     end
+  end
+
+  -- The index where the run of `/` that ends `path` starts (`n` if none).
+  pfn trailing_slash_start(path, i) do
+    if i > 0 && string_byte_at(path, i - 1) == 47 do trailing_slash_start(path, i - 1)
+    else i end
   end
 
   doc """

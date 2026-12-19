@@ -1117,7 +1117,7 @@ and emit_val_impl ctx expr =
          BigInt, then folded into the exact JS Int range
          (march_hash_int in march_runtime.mjs). *)
       | ("march_hash_int" | "march_hash_float" | "march_hash_string"
-        | "march_hash_bool" as h), [a] ->
+        | "march_hash_bool" | "march_hash_atom" as h), [a] ->
         use_runtime ctx h;
         emit ctx (h ^ "("); emit_atom ctx a; emit ctx ")"
       | "int_to_string",   [a] ->

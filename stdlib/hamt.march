@@ -228,7 +228,7 @@ mod Hamt do
     match node do
     HEmpty -> None
     HLeaf(lh, lk, lv) -> do
-      if lh == h do
+      if same_path(lh, h) do
         if eq(lk, key) do Some(lv) else None end
       else None end
     end
@@ -291,7 +291,7 @@ mod Hamt do
     HEmpty ->
       HLeaf(h, key, val)
     HLeaf(lh, lk, lv) -> do
-      if lh == h do
+      if same_path(lh, h) do
         -- Same hash: replace if same key, else collision
         if eq(lk, key) do HLeaf(h, key, val)
         else HCollision(h, Cons((lk, lv), Cons((key, val), Nil))) end
@@ -343,7 +343,7 @@ mod Hamt do
     match node do
     HEmpty -> HEmpty
     HLeaf(lh, lk, lv) -> do
-      if lh == h do
+      if same_path(lh, h) do
         if eq(lk, key) do HEmpty else node end
       else node end
     end

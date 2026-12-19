@@ -15,12 +15,9 @@
 --     `pid_of_int(get_actor_field(boss, 0))` doesn't typecheck (also the
 --     field selector is the declared field NAME as a String, e.g. "child",
 --     not a positional index).
---   - The `Ping` handler (the `Actor.call` target) must be declared FIRST in
---     Fragile so it lands at ctor tag 0 -- Actor.call routes the zero-arg
---     sentinel to whichever handler occupies tag 0. Declaring `Poison`
---     first (as in the brief) makes `Actor.call` misroute the `PingReq`
---     sentinel to the `Poison` handler, which panics on an arity mismatch.
---     Confirmed by a standalone repro before writing this file.
+--   - The `Ping` handler is the typed `Actor.call` target, called as
+--     `Fragile.Ping` (`Ping` alone is ambiguous with a WsFrame constructor);
+--     the call routes by name, so handler order does not matter.
 --   - The scenario re-fetches the child's current pid from the supervisor
 --     before every poison send, so the burst genuinely crash-loops the
 --     *current* incarnation each time (the brief's version re-sent all 20
@@ -35,8 +32,8 @@ mod CrashLoop do
     state { handled : Int }
     init  { handled: 0 }
 
-    on Ping(reply_to) do
-      Actor.reply_untyped(reply_to, state.handled)
+    on Ping(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.handled)
       { handled: state.handled + 1 }
     end
 
@@ -44,8 +41,6 @@ mod CrashLoop do
       panic("poisoned")
     end
   end
-
-  type PingReq = PingReq
 
   actor Boss do
     state { child : Int }
@@ -83,7 +78,7 @@ mod CrashLoop do
     -- after 20 crash/restart cycles, the CURRENT child incarnation must
     -- still answer -- the process as a whole must have survived.
     let healed = Authority.must(Actor.pid_from_int(current_child(boss)))
-    match Actor.call_untyped(healed, PingReq, 5000) do
+    match Actor.call(healed, Fragile.Ping, 5000) do
       Ok(_)  -> println("self-healed")
       Err(e) -> println("still dead: " ++ e)
     end

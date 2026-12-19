@@ -5,10 +5,8 @@
 --   - Added `needs IO.Console` (required for println/Actor.call diagnostics
 --     -- any module using them without declaring the capability is a
 --     compile error).
---   - The `GetSeen` handler must be declared FIRST in Sink so it lands at
---     ctor tag 0, which is what `Actor.call`'s zero-arg sentinel routes to
---     (see specs/lang/actors.md's Actor.call section). The brief declared
---     `Tick` first; reordered here.
+--   - `GetSeen` is the typed `Actor.call` target; the call routes to it by
+--     name (see specs/lang/actors.md's Actor.call section).
 --   - Task.async takes a zero-arg function (`fn -> ...`), so the producer
 --     closures use the short zero-arg lambda form, matching stdlib/task.march.
 mod FaninFlood do
@@ -19,8 +17,8 @@ mod FaninFlood do
     state { seen : Int }
     init  { seen: 0 }
 
-    on GetSeen(reply_to) do
-      Actor.reply_untyped(reply_to, state.seen)
+    on GetSeen(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.seen)
       state
     end
 
@@ -28,8 +26,6 @@ mod FaninFlood do
       { seen: state.seen + n }
     end
   end
-
-  type GetSeenReq = GetSeenReq
 
   fn producer(pid, count) do
     if count == 0 do
@@ -53,7 +49,7 @@ mod FaninFlood do
         1))
     let _ = List.map(producers, fn t -> Task.await(Authority.must(t)))
     run_until_idle()
-    match Actor.call_untyped(pid, GetSeenReq, 30000) do
+    match Actor.call(pid, GetSeen, 30000) do
       Ok(n)  -> println("delivered " ++ int_to_string(n))
       Err(e) -> println("call failed: " ++ e)
     end

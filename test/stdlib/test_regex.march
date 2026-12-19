@@ -267,6 +267,110 @@ describe "Regex" do
 
   end
 
+  describe "UTF-8" do
+
+    test "a literal multibyte character repeats as a whole" do
+      assert (Regex.find("é+", "ééé") == Some("ééé"))
+      assert (Regex.find_backtracking("é+", "ééé") == Some("ééé"))
+      assert (Regex.matches("^é?x$", "éx"))
+    end
+
+    test "dot and negated classes take whole characters" do
+      assert (Regex.find_all(".", "é") == ["é"])
+      assert (Regex.find_all(".", "aé€😀") == ["a", "é", "€", "😀"])
+      assert (Regex.replace_all("[^a]", "_", "aéa") == "a_a")
+      assert (Regex.split("[^a]", "aéa") == ["a", "a"])
+      assert (Regex.find("^.$", "😀") == Some("😀"))
+      assert (Regex.find_backtracking("^.$", "😀") == Some("😀"))
+    end
+
+    test "classes hold codepoints and ranges" do
+      assert (Regex.matches("^[à-é]$", "ç"))
+      assert not(Regex.matches("^[à-é]$", "ê"))
+      assert (Regex.find("[éà]+", "xàéy") == Some("àé"))
+      assert (Regex.find("[\\é]", "aé") == Some("é"))
+      assert (Regex.find("\\€", "x€") == Some("€"))
+    end
+
+    test "empty matches step over whole characters" do
+      assert (Regex.find_all("x*", "é") == ["", ""])
+      assert (Regex.replace_all("x*", "-", "aé") == "-a-é-")
+    end
+
+    test "class escapes stay ASCII" do
+      assert (Regex.find("\\w+", "caféx") == Some("caf"))
+      assert (Regex.find("\\W", "caféx") == Some("é"))
+    end
+
+    test "malformed UTF-8 is read byte by byte" do
+      -- overlong, surrogate and above-U+10FFFF sequences are not characters
+      assert (Regex.find("A", "\xE0\x81\x81") == None)
+      assert (Regex.find("/", "\xE0\x80\xAF") == None)
+      assert (Regex.find("\\d", "\xF0\x80\x80\xB1") == None)
+      assert (Regex.find("^.$", "\xED\xA0\x80") == None)
+      assert (Regex.find("^.$", "\xF4\x90\x80\x80") == None)
+      assert (Regex.find("^.$", "\xC0\xAF") == None)
+      assert (List.length(Regex.find_all(".", "\xED\xA0\x80")) == 3)
+      assert (Regex.find_backtracking("^.$", "\xF0\x80\x80\xB1") == None)
+      -- the edges of the valid ranges still decode
+      assert (Regex.find("^.$", "\xE0\xA0\x80") == Some("\xE0\xA0\x80"))
+      assert (Regex.find("^.$", "\xED\x9F\xBF") == Some("\xED\x9F\xBF"))
+      assert (Regex.find("^.$", "\xF0\x90\x80\x80") == Some("\xF0\x90\x80\x80"))
+      assert (Regex.find("^.$", "\xF4\x8F\xBF\xBF") == Some("\xF4\x8F\xBF\xBF"))
+    end
+
+    test "a raw byte matches only the same raw byte" do
+      assert (Regex.find("é", "\xE9") == None)
+      assert (Regex.find("\xE9", "é") == None)
+      assert (Regex.find("\xE9+", "a\xE9\xE9b") == Some("\xE9\xE9"))
+      assert (Regex.find_all("[\x80-\xff]+", "a\x80b\xFFc") == ["\x80", "\xFF"])
+      assert (Regex.find_all("[\x80-\xff]+", "a€b éc") == [])
+      assert (Regex.find_all("[^\x00-\x7f]+", "a€b éc") == ["€", "é"])
+      assert agree_find("\xE9+", "a\xE9\xE9b")
+      assert agree_find("[\x80-\xff]", "€\xE9")
+    end
+
+    test "both engines agree on multibyte input" do
+      assert agree_find("é+", "aéééb")
+      assert agree_find("[^a]+", "aé€b")
+      assert agree_find(".?é", "€é")
+      assert agree("^.é*$", "😀éé")
+    end
+
+  end
+
+  describe "class escapes" do
+
+    test "\\d, \\s and \\w inside brackets are classes" do
+      assert (Regex.find("[\\d.]+", "v1.25b") == Some("1.25"))
+      assert (Regex.find("[\\d]+", "abd12") == Some("12"))
+      assert (Regex.find("[^\\s]+", "sass y") == Some("sass"))
+      assert (Regex.find("[\\s,]+", "a ,\tb") == Some(" ,\t"))
+      assert (Regex.find("[\\w-]+", "  foo-bar_1!") == Some("foo-bar_1"))
+    end
+
+    test "negated escapes inside brackets" do
+      assert (Regex.find("[\\D]+", "12ab") == Some("ab"))
+      assert (Regex.find("[\\W]+", "ab, c") == Some(", "))
+      assert (Regex.find("[\\S]+", "  xy ") == Some("xy"))
+      assert (Regex.find("[^\\D]+", "ab34") == Some("34"))
+    end
+
+    test "escaped bracket and literal escapes" do
+      assert (Regex.find("[\\]]+", "a]]b") == Some("]]"))
+      assert (Regex.find("[\\-a]+", "x-a-y") == Some("-a-"))
+      assert (Regex.find("[\\n]", "a\nb") == Some("\n"))
+    end
+
+    test "both engines agree on class escapes" do
+      assert agree_find("[\\d.]+", "v1.25b")
+      assert agree_find("[^\\s]+", "sass y")
+      assert agree_find("[\\D]+", "12ab")
+      assert agree("[\\w-]+$", "foo-bar")
+    end
+
+  end
+
 end
 
 end

@@ -426,7 +426,7 @@ mod HashMap do
       march> HashMap.get(HashMap.put(HashMap.new(), "a", 1), "a")
       Some(1)
   """
-  fn put(m, key, val) do
+  fn put(m, key, val) when Hash(key) do
     match m do
     HamtHashMap(node) -> do
       let h = key_hash(key)
@@ -441,7 +441,7 @@ mod HashMap do
       march> HashMap.get(HashMap.new(), "missing")
       None
   """
-  fn get(m, key) do
+  fn get(m, key) when Hash(key) do
     match m do
     HamtHashMap(node) -> do
       let h = key_hash(key)
@@ -460,7 +460,7 @@ mod HashMap do
       march> HashMap.get_or(HashMap.from_list([("a", 1)]), "b", 0)
       0
   """
-  fn get_or(m, key, default) do
+  fn get_or(m, key, default) when Hash(key) do
     match get(m, key) do
     Some(v) -> v
     None    -> default
@@ -477,7 +477,7 @@ mod HashMap do
       march> HashMap.has(HashMap.from_list([(1, "a")]), 2)
       false
   """
-  fn has(m, key) do
+  fn has(m, key) when Hash(key) do
     match get(m, key) do
     Some(_) -> true
     None    -> false
@@ -490,7 +490,7 @@ mod HashMap do
       march> HashMap.has(HashMap.delete(HashMap.put(HashMap.new(), "a", 1), "a"), "a")
       false
   """
-  fn delete(m, key) do
+  fn delete(m, key) when Hash(key) do
     match m do
     HamtHashMap(node) -> do
       let h = key_hash(key)
@@ -583,7 +583,7 @@ mod HashMap do
       march> HashMap.size(HashMap.from_list([("a",1),("b",2),("a",99)]))
       2
   """
-  fn from_list(pairs) do
+  fn from_list(pairs : List((k, v))) when Hash(k) do
     fn go(lst, acc) do
       match lst do
       Nil -> acc
@@ -619,7 +619,7 @@ mod HashMap do
       march> HashMap.get(HashMap.update(HashMap.new(), "k", fn _ -> 42), "k")
       Some(42)
   """
-  fn update(m, key, f) do
+  fn update(m, key, f) when Hash(key) do
     let new_val = f(get(m, key))
     put(m, key, new_val)
   end
@@ -692,7 +692,7 @@ mod HashMap do
   test in test/stdlib/test_hash_map.march. See docs/refinement-types.md.
   """
   @[assume]
-  fn filter(m : HashMap(k, v), pred : k -> v -> Bool[p] needs c) : HashMap(k[p], v[p]) needs c do
+  fn filter(m : HashMap(k, v), pred : k -> v -> Bool[p] needs c) : HashMap(k[p], v[p]) needs c when Hash(k) do
     fn go(lst, acc) do
       match lst do
       Nil -> acc
@@ -718,7 +718,7 @@ mod HashMap do
       march> List.sort_by(HashMap.to_list(HashMap.merge(ha, hb)), fn (x, y) -> x < y)
       [(1, "a"), (2, "B"), (3, "C")]
   """
-  fn merge(a, b) do
+  fn merge(a : HashMap(k, v), b) when Hash(k) do
     fn go(lst, acc) do
       match lst do
       Nil -> acc
@@ -744,7 +744,7 @@ mod HashMap do
       march> List.sort_by(HashMap.to_list(HashMap.merge_with(wa, wb, fn a -> fn b -> a + b)), fn (x, y) -> x < y)
       [("x", 1), ("y", 12), ("z", 5)]
   """
-  fn merge_with(a, b, f) do
+  fn merge_with(a : HashMap(k, v), b, f) when Hash(k) do
     fn go(lst, acc) do
       match lst do
       Nil -> acc

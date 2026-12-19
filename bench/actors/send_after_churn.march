@@ -13,8 +13,8 @@ mod SendAfterChurn do
   actor Sink do
     state { seen : Int }
     init  { seen: 0 }
-    on GetSeen(reply_to) do
-      Actor.reply_untyped(reply_to, state.seen)
+    on GetSeen(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.seen)
       state
     end
     on Tick(n : Int) do
@@ -27,8 +27,6 @@ mod SendAfterChurn do
     init  { v: 0 }
     on Set(n : Int) do { v: n } end
   end
-
-  type GetSeenReq = GetSeenReq
 
   fn churn(i, limit) do
     if i == limit do
@@ -53,7 +51,7 @@ mod SendAfterChurn do
   fn timed_sends(pid, label) do
     let t0 = System.monotonic_time()
     sends(pid, 200000)
-    let _ = Actor.call_untyped(pid, GetSeenReq, 60000)
+    let _ = Actor.call(pid, GetSeen, 60000)
     let t1 = System.monotonic_time()
     println(label ++ " 200k sends ms=" ++ int_to_string(t1 - t0))
   end

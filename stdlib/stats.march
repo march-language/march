@@ -301,10 +301,11 @@ mod Stats do
     end end
   end
 
+  -- Type 3 picks x[round_half_to_even(n*q)] (1-based), so the 0-based index
+  -- is one less; q = 0 gives -1, which clamps to the minimum.
   pfn quantile_closest_obs(sorted : List(Float), n : Int, q : Float) : Float do
     let nf = int_to_float(n)
-    let h = nf *. q -. 0.5
-    let j = round_half_to_even(h)
+    let j = round_half_to_even(nf *. q) - 1
     List.nth(sorted, clamp_idx(j, n))
   end
 
@@ -491,6 +492,38 @@ mod Stats do
     go(xs, 0, 0.0, 0.0)
   end
 
+  -- Welford's update extended to two lists: one pass over equal-length `xs`
+  -- and `ys` returns (mean x, mean y, Sxx, Syy, Sxy), the sums of squared and
+  -- cross deviations from the means.  Each step centres on the running means,
+  -- so data far from the origin keeps its precision, and on a constant list
+  -- every delta is exactly 0.0, so Sxx (or Syy) is exactly 0.0 and the
+  -- zero-variance checks still fire.  Stops at the shorter list; callers check
+  -- the lengths first.
+  pfn co_moments(xs : List(Float), ys : List(Float)) : (Float, Float, Float, Float, Float) do
+    fn go(lx : List(Float), ly : List(Float), n : Int, mx : Float, my : Float,
+          sxx : Float, syy : Float, sxy : Float) : (Float, Float, Float, Float, Float) do
+      match lx do
+      Nil -> (mx, my, sxx, syy, sxy)
+      Cons(x, lx_rest) ->
+        match ly do
+        Nil -> (mx, my, sxx, syy, sxy)
+        Cons(y, ly_rest) -> do
+          let n1 = int_to_float(n + 1)
+          let dx = x -. mx
+          let dy = y -. my
+          let mx1 = mx +. dx /. n1
+          let my1 = my +. dy /. n1
+          go(lx_rest, ly_rest, n + 1, mx1, my1,
+             sxx +. dx *. (x -. mx1),
+             syy +. dy *. (y -. my1),
+             sxy +. dx *. (y -. my1))
+        end
+        end
+      end
+    end
+    go(xs, ys, 0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  end
+
   doc """
   Sample variance (denominator n-1).
   Returns 0.0 for a single element.
@@ -638,19 +671,9 @@ mod Stats do
     if nx != ny do panic("Stats.covariance: lists must have equal length")
     else if nx < 2 do panic("Stats.covariance: need at least 2 elements")
     else do
-      let n = int_to_float(nx)
-      -- single pass: sum_x, sum_y, sum_xy (was 4 traversals: 2 means + zip + fold)
-      let sums = List.fold_left(List.zip(xs, ys), (0.0, 0.0, 0.0), fn (acc, p) ->
-        match acc do
-        (sx, sy, sxy) ->
-          match p do
-          (x, y) -> (sx +. x, sy +. y, sxy +. x *. y)
-          end
-        end)
-      match sums do
-      (sum_x, sum_y, sum_xy) -> (sum_xy -. sum_x *. sum_y /. n) /. (n -. 1.0)
-      end end end
-    end
+      let (_, _, _, _, sxy) = co_moments(xs, ys)
+      sxy /. int_to_float(nx - 1)
+    end end end
   end
 
   doc """
@@ -677,21 +700,14 @@ mod Stats do
     if nx != ny do panic("Stats.correlation: lists must have equal length")
     else if nx < 2 do panic("Stats.correlation: need at least 2 elements")
     else do
-      let n = int_to_float(nx)
-      -- single pass: sum_x, sum_y, sum_xx, sum_yy, sum_xy (was 5+ traversals:
-      -- std_dev(xs) + std_dev(ys) + covariance's means + zip + fold).
-      let s = List.fold_left(List.zip(xs, ys), (0.0, 0.0, 0.0, 0.0, 0.0), fn (acc, p) ->
-        match acc do
-        (sx, sy, sxx, syy, sxy) ->
-          match p do
-          (x, y) -> (sx +. x, sy +. y, sxx +. x *. x, syy +. y *. y, sxy +. x *. y)
-          end
-        end)
-      let (sum_x, sum_y, sum_xx, sum_yy, sum_xy) = s
-      let var_x = n *. sum_xx -. sum_x *. sum_x
-      let var_y = n *. sum_yy -. sum_y *. sum_y
-      if var_x == 0.0 || var_y == 0.0 do panic("Stats.correlation: zero standard deviation")
-      else (n *. sum_xy -. sum_x *. sum_y) /. math_sqrt(var_x *. var_y) end end end
+      let (_, _, sxx, syy, sxy) = co_moments(xs, ys)
+      if sxx == 0.0 || syy == 0.0 do panic("Stats.correlation: zero standard deviation")
+      else do
+        -- Rounding can leave |r| a hair above 1; the result is a cosine,
+        -- so keep it in [-1, 1] for callers such as `Math.acos`.
+        let r = sxy /. math_sqrt(sxx *. syy)
+        if r > 1.0 do 1.0 else if r < -1.0 do -1.0 else r end end
+      end end end end
     end
   end
 
@@ -721,21 +737,11 @@ mod Stats do
     if nx != ny do panic("Stats.linear_regression: lists must have equal length")
     else if nx < 2 do panic("Stats.linear_regression: need at least 2 points")
     else do
-      let n = int_to_float(nx)
-      -- single pass: sum_x, sum_y, sum_xy, sum_xx (was 4 traversals)
-      let s = List.fold_left(List.zip(xs, ys), (0.0, 0.0, 0.0, 0.0), fn (acc, p) ->
-        match acc do
-        (sx, sy, sxy, sxx) ->
-          match p do
-          (x, y) -> (sx +. x, sy +. y, sxy +. x *. y, sxx +. x *. x)
-          end
-        end)
-      let (sum_x, sum_y, sum_xy, sum_xx) = s
-      let denom = n *. sum_xx -. sum_x *. sum_x
-      if denom == 0.0 do panic("Stats.linear_regression: xs have zero variance")
+      let (mean_x, mean_y, sxx, _, sxy) = co_moments(xs, ys)
+      if sxx == 0.0 do panic("Stats.linear_regression: xs have zero variance")
       else do
-        let slope = (n *. sum_xy -. sum_x *. sum_y) /. denom
-        let intercept = (sum_y -. slope *. sum_x) /. n
+        let slope = sxy /. sxx
+        let intercept = mean_y -. slope *. mean_x
         let r = (slope, intercept)
         r end
       end end end

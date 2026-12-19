@@ -1,21 +1,15 @@
 mod ActorCounter do
   needs IO.Console
-  -- A 0-arg sentinel used as the Actor.call "inner_msg".
-  -- march_actor_call reads its tag (0) to build the call message,
-  -- which dispatches to the GetValue handler at tag position 0.
-  type CallGet = CallGet
-
   actor Counter do
     state { value : Int }
     init { value: 0 }
-    -- FIRST handler (tag 0): receives the actor_call message.
-    -- The runtime builds { tag:0, field[0]=caller_proc } and the
-    -- handler binds field[0] as `ref`.
-    on GetValue(ref) do
-      Actor.reply_untyped(ref, state.value)
+    -- Call handler: Actor.call(c, GetValue, _) routes here by name and
+    -- the handler binds the reply channel as `ref`.
+    on GetValue(ref : Reply(Int)) do
+      Actor.reply(ref, state.value)
       state
     end
-    -- SECOND handler (tag 1): normal fire-and-forget increment.
+    -- Normal fire-and-forget increment.
     on Increment(n : Int) do
       { state with value: state.value + n }
     end
@@ -24,7 +18,7 @@ mod ActorCounter do
   fn main() : Unit needs IO.Console do
     let c = spawn(Counter)
     let _ = send(c, Increment(5))
-    let result = Actor.call_untyped(c, CallGet, 5000)
+    let result = Actor.call(c, GetValue, 5000)
     match result do
       Ok(v) -> println("value=" ++ int_to_string(v))
       Err(_) -> println("timeout")
