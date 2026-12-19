@@ -66,6 +66,23 @@ describe "BigInt" do
       assert (BigInt.to_string(sum) == "0")
     end
 
+    -- to_string alone would hide a badly built value (a stray zero limb or
+    -- the wrong sign), so compare with values built by other routes too.
+    test "from_int of the minimum Int agrees with arithmetic" do
+      let lo = BigInt.from_int(int_min_value())
+      let max_plus_1 = BigInt.add(BigInt.from_int(int_max_value()), BigInt.one())
+      assert BigInt.is_negative(lo)
+      assert BigInt.is_zero(BigInt.add(lo, max_plus_1))
+      assert BigInt.is_zero(BigInt.add(max_plus_1, lo))
+      assert BigInt.eq(BigInt.negate(lo), max_plus_1)
+      assert BigInt.eq(BigInt.abs(lo), max_plus_1)
+      assert BigInt.eq(lo, BigInt.sub(BigInt.from_int(int_min_value() + 1), BigInt.one()))
+      assert (BigInt.compare(lo, BigInt.from_int(int_min_value() + 1)) == -1)
+      assert (BigInt.to_string(BigInt.negate(lo)) == "4611686018427387904")
+      assert (BigInt.to_string(BigInt.sub(lo, BigInt.one())) == "-4611686018427387905")
+      assert (BigInt.to_string(BigInt.mul(lo, BigInt.from_int(-1))) == "4611686018427387904")
+    end
+
     test "from_int negative limbs" do
       assert (BigInt.to_string(BigInt.from_int(-10000)) == "-10000")
       assert (BigInt.to_string(BigInt.from_int(-123456789)) == "-123456789")
