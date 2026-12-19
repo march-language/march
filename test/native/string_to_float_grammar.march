@@ -164,6 +164,10 @@ mod Main do
     Ok(v) -> println("toml: " ++ Toml.to_string(v))
     Err(_) -> println("toml: parse error")
     end
+    -- -0.0 keeps its sign when written (JS float_to_string drops it)
+    let nz = match string_to_float("-0.0") do Some(f) -> f | None -> 1.0 end
+    println("toml -0.0: " ++ Toml.to_string(Toml.TFloat(nz)))
+    println("yaml -0.0: " ++ Yaml.to_string(Yaml.YFloat(nz)))
     ()
   end
 end
