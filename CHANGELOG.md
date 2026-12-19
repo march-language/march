@@ -51,6 +51,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- The capture checker no longer rejects a `needs c` closure that calls the typed `Actor.call` ("reaches `IO`"). A generic call whose argument holds no capability now binds the type variables nested in the parameter type, not only a whole-type variable.
 - **`Yaml.parse` reads CRLF input where a key opens a nested collection.** `k:` followed by
   `\r\n` and an indented map or a `- ` list failed with "unexpected content after the
   document"; only `\n` worked.
