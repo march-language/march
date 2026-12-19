@@ -1112,6 +1112,7 @@ let builtin_group : Builtin_name.t -> builtin_group = function
   | Builtin_name.To_string ->
     Bg_arith
   | Builtin_name.Actor_register | Builtin_name.Actor_reply
+  | Builtin_name.Actor_reply_untyped
   | Builtin_name.Chan_choose | Builtin_name.Chan_send
   | Builtin_name.Get_work_pool | Builtin_name.Mpst_send
   | Builtin_name.Pmap_threshold | Builtin_name.Receive
@@ -2266,7 +2267,8 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
      tagged before being enqueued, matching the ptr→i64 conditional-untag on the
      receive side. *)
   | Tir.EApp (f, [ref_atom; result_atom])
-    when Builtin_name.is Builtin_name.Actor_reply f.Tir.v_name ->
+    when Builtin_name.is Builtin_name.Actor_reply f.Tir.v_name
+         || Builtin_name.is Builtin_name.Actor_reply_untyped f.Tir.v_name ->
     let vref = emit_atom_as ctx "ptr" ref_atom in
     let vres = emit_atom_as ctx "ptr" result_atom in
     emit ctx (Printf.sprintf "call void @march_actor_reply(ptr %s, ptr %s)" vref vres);

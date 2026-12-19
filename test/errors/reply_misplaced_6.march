@@ -1,0 +1,21 @@
+-- A type's field cannot be a reply channel.
+mod Main do
+  needs IO.Console
+
+  type Pending = Pending(Reply(Int), Int)
+
+  actor Holder do
+    state { waiter : Option(Reply(Int)) }
+    init  { waiter: None }
+
+    on Wait(reply_to : Reply(Int)) do
+      Actor.abandon(reply_to, "no")
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Holder)
+    println("ok")
+  end
+end

@@ -128,12 +128,12 @@ mod NodeQueue do
     init  { fd: -1, granted: 0, sent: 0, pending: Deque.empty(), evicted: Nil, budget: 0, dead: false,
             waiting: Deque.empty(), waiters: Deque.empty() }
     on TakeEvicted(reply_to) do
-      Actor.reply(reply_to, state.evicted)
+      Actor.reply_untyped(reply_to, state.evicted)
       forget_evicted(state)
     end
     on Wait(reply_to) do
       if state.dead do
-        Actor.reply(reply_to, false)
+        Actor.reply_untyped(reply_to, false)
         state
       else
         -- The caller's `Waiting` frame came first and may already have been
@@ -142,7 +142,7 @@ mod NodeQueue do
         -- one, so if the caller line is already as long as the frame line,
         -- this caller's frame is in the queue: answer now, queue nothing.
         if Deque.size(state.waiters) >= Deque.size(state.waiting) do
-          Actor.reply(reply_to, true)
+          Actor.reply_untyped(reply_to, true)
           state
         else
           -- Held across turns: the runtime retires a reply ref with the
@@ -152,7 +152,7 @@ mod NodeQueue do
           -- saw a non-ref and sent to a garbage proc (SIGBUS in
           -- march_sched_send).
           let r = actor_reply_retain(reply_to)
-          admit_waiting(rebuild(state, state.pending, state.evicted, state.waiting, Deque.push_back(state.waiters, fn ok -> Actor.reply(r, ok))))
+          admit_waiting(rebuild(state, state.pending, state.evicted, state.waiting, Deque.push_back(state.waiters, fn ok -> Actor.reply_untyped(r, ok))))
         end
       end
     end
@@ -553,7 +553,7 @@ mod NodeQueue do
               let _ = Vault.incr(t, "q" ++ int_to_string(fd), 0 - len)
               let key = Vault.incr(t, "k", 1)
               let _ = send(w, Waiting(key, seq, frame))
-              match Actor.call(w, WaitReq, timeout_ms) do
+              match Actor.call_untyped(w, WaitReq, timeout_ms) do
                 Ok(true) -> Ok(())
                 Ok(_) -> Err(EnqueueError.NoConnection)
                 Err(_) ->
@@ -653,7 +653,7 @@ mod NodeQueue do
   fn take_evicted(q) : List(Int) do
     match q do
       (w, _) ->
-        match Actor.call(w, EvictedReq, 5000) do
+        match Actor.call_untyped(w, EvictedReq, 5000) do
           Ok(seqs) -> seqs
           Err(_) -> Nil
         end

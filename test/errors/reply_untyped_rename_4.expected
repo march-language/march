@@ -1,0 +1,19 @@
+exit: 1
+-- ACTOR ------------ errors/reply_untyped_rename_4.march
+
+`reply_to` has no type, so `Tally` is an untyped call handler: reply with `Actor.reply_untyped`, or annotate it `Reply(T)`. [reply_untyped_rename]
+
+10 |     on Tally(reply_to) do
+                  ^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+12 -         Actor.reply(reply_to, state.count)
+12 +         Actor.reply_untyped(reply_to, state.count)
+
+    run `march --explain reply_untyped_rename`
+
+
+
+after fix: exit 0

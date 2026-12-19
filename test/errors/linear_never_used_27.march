@@ -1,0 +1,26 @@
+-- A call request is used once: by Actor.call.
+mod Main do
+  needs IO.Console
+
+  actor Counter do
+    state { count : Int }
+    init  { count: 0 }
+
+    on Bump(reply_to : Reply(Int), n : Int) do
+      let c = state.count + n
+      Actor.reply(reply_to, c)
+      { count: c }
+    end
+
+    on Peek(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.count)
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Counter)
+    let r = Bump(5)
+    println("built")
+  end
+end

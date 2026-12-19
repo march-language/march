@@ -49,7 +49,7 @@ mod Main do
       { state with cfg: Some(c) }
     end
 
-    on Take(reply_to) do
+    on Take(reply_to : Reply(Option(String))) do
       let result = take(state)
       let new_state = result.new_state
       let _ = actor_reply(reply_to, result.got)
@@ -60,7 +60,7 @@ mod Main do
       { state with items: Cons(s, state.items), n: state.n + 1 }
     end
 
-    on Count(reply_to) do
+    on Count(reply_to : Reply(Int)) do
       let _ = actor_reply(reply_to, state.n)
       state
     end
@@ -134,7 +134,7 @@ mod Main do
   end
 
   pfn actor_take_give(b) : Int do
-    match actor_call(b, Take(0), 5000) do
+    match actor_call(b, Take, 5000) do
       Ok(Some(s)) ->
         let _ = send(b, Give(s))
         1
@@ -143,7 +143,7 @@ mod Main do
   end
 
   pfn count(b) : Int do
-    match actor_call(b, Count(0), 5000) do
+    match actor_call(b, Box.Count, 5000) do
       Ok(n)  -> n
       Err(_) -> -1
     end

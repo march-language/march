@@ -17,7 +17,7 @@ mod Lifecycle do
     state { s : String }
     init  { s: probe("/etc/hosts") }
     on Get(reply_to) do
-      Actor.reply(reply_to, "init=" ++ state.s ++ " handler=" ++ probe("/etc/hosts"))
+      Actor.reply_untyped(reply_to, "init=" ++ state.s ++ " handler=" ++ probe("/etc/hosts"))
       state
     end
     on_stop do

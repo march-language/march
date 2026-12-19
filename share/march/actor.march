@@ -74,4 +74,19 @@ fn reply(ref_id, result) do
   actor_reply(ref_id, result)
 end
 
+doc """
+The untyped call: send msg (a zero-arg sentinel) and wait for the handler to
+answer with Actor.reply_untyped. Returns Ok(result) or Err(reason).
+"""
+fn call_untyped(pid, msg, timeout_ms) do
+  actor_call_untyped(pid, msg, timeout_ms)
+end
+
+doc """
+Answer a call made with Actor.call_untyped.
+"""
+fn reply_untyped(reply_to, result) do
+  actor_reply_untyped(reply_to, result)
+end
+
 end

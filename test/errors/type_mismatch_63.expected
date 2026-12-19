@@ -1,0 +1,17 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/type_mismatch_63.march
+
+expected `Int` but got `String`. [type_mismatch]
+
+10 |       Actor.reply(reply_to, "five")
+                                 ^^^^^^
+
+    This is argument #2 of `Actor.reply`, its parameter `result`.
+
+    the expected type comes from here:
+
+10 |       Actor.reply(reply_to, "five")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    run `march --explain type_mismatch`
+
+

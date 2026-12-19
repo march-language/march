@@ -49,14 +49,14 @@ mod ProcReclaimKillRespawn do
     init  { n: 0 }
 
     on Get(reply_to) do
-      Actor.reply(reply_to, state.n)
+      Actor.reply_untyped(reply_to, state.n)
       state
     end
 
     -- Replies well after the caller's 1 ms timeout: the caller has given up
     -- and usually exited, so the reply-ref names a dead (reaped) proc.
     on Slow(reply_to) do
-      Actor.reply(reply_to, busy(2000000, state.n))
+      Actor.reply_untyped(reply_to, busy(2000000, state.n))
       state
     end
 
@@ -108,7 +108,7 @@ mod ProcReclaimKillRespawn do
     if count == 0 do
       ok
     else
-      match Actor.call(pid, req, 1) do
+      match Actor.call_untyped(pid, req, 1) do
       Ok(_)  -> caller(pid, req, count - 1, ok + 1)
       Err(_) -> caller(pid, req, count - 1, ok)
       end

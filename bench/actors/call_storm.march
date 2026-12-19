@@ -22,7 +22,7 @@ mod CallStorm do
     on Work(reply_to) do
       -- burn some reductions so callers genuinely queue
       let _ = List.fold_left(Range.to_list(Range.new(0, 2000)), 0, fn (a, b) -> a + b)
-      Actor.reply(reply_to, state.n)
+      Actor.reply_untyped(reply_to, state.n)
       { n: state.n + 1 }
     end
   end
@@ -33,7 +33,7 @@ mod CallStorm do
     if remaining == 0 do
       (ok_acc, err_acc)
     else
-      match Actor.call(pid, WorkReq, 200) do
+      match Actor.call_untyped(pid, WorkReq, 200) do
         Ok(_)  -> caller(pid, remaining - 1, ok_acc + 1, err_acc)
         Err(_) -> caller(pid, remaining - 1, ok_acc, err_acc + 1)
       end

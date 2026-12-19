@@ -1,0 +1,20 @@
+mod Main do
+  needs IO.Console
+
+  actor Counter do
+    state { count : Int }
+    init  { count: 0 }
+
+    on Bump(reply_to : Reply(Int), n : Int) do
+      let c = state.count + n
+      Actor.reply(reply_to, c)
+      { count: c }
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Counter)
+    send(pid, Bump(5))
+    println("sent")
+  end
+end

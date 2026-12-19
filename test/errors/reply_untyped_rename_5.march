@@ -1,0 +1,26 @@
+-- An untyped handler that keeps its channel through actor_reply_retain: every reply on it is renamed.
+mod Main do
+  needs IO.Console
+
+  type Req = LaterReq
+
+  actor A do
+    state { n : Int }
+    init  { n: 2 }
+
+    on Later(reply_to) do
+      let r = actor_reply_retain(reply_to)
+      let answer = fn v -> Actor.reply(r, v)
+      answer(state.n * 10)
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(A)
+    match Actor.call_untyped(pid, LaterReq, 1000) do
+      Ok(n) -> println(int_to_string(n))
+      Err(e) -> println(e)
+    end
+  end
+end

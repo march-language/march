@@ -26,7 +26,7 @@ mod Main do
       kill(pid)
     end)
     let t0 = Authority.must(System.now_ms())
-    match Actor.call(pid, AskReq, 5000) do
+    match Actor.call_untyped(pid, AskReq, 5000) do
       Ok(_)  -> println("unexpected ok")
       Err(e) -> println(e)
     end

@@ -28,7 +28,7 @@ mod ObserverPanicInFrameRestores do
     state { n : Int }
     init  { n: 0 }
     on Probe(reply_to) do
-      Actor.reply(reply_to, probe("/srv/x") ++ " / " ++ probe("/etc/hosts"))
+      Actor.reply_untyped(reply_to, probe("/srv/x") ++ " / " ++ probe("/etc/hosts"))
       state
     end
     on Poison() do
@@ -65,7 +65,7 @@ mod ObserverPanicInFrameRestores do
     run_until_idle()
     let after = child_of(boss)
     println("restarted: " ++ bool_to_string(after != before))
-    match Actor.call(Authority.must(Actor.pid_from_int(after)), ProbeReq, 5000) do
+    match Actor.call_untyped(Authority.must(Actor.pid_from_int(after)), ProbeReq, 5000) do
     Ok(s) -> Authority.ignore(println("replacement: " ++ s))
     Err(e) -> Authority.ignore(println("call failed: " ++ e))
     end

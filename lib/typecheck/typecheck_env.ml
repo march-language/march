@@ -107,6 +107,12 @@ type ctor_info = {
       justified there and ONLY there, because the export bridge is the one
       place this record is rebuilt from strictly less information than it
       started with. *)
+  ci_reply : Ast.ty option;
+  (** [Some t] iff this is a call constructor: an actor message whose
+      handler's first parameter is annotated [Reply(t)]. The reply channel
+      is not a constructor argument ([ci_arg_tys] omits it), and the
+      constructor builds an [Actor.Request(<msg type>, t)], which only
+      [Actor.call] takes (specs/2026-12-15-typed-actor-call-design.md). *)
 }
 
 (** One entry in the import tracker — records an imported name or alias and
@@ -936,7 +942,10 @@ let make_env errors type_map = {
      field or actor-state field is Linear with no `linear` keyword at any use
      site, and the shadow rule only fires when the current module declares
      its own RingBuf. *)
-  always_linear_types = ["RingBuf"];
+  (* The reply channel and a call request are linear wherever they appear
+     (specs/2026-12-15-typed-actor-call-design.md). Only the qualified names:
+     a bare `Request` (Http.Request) stays unrestricted. *)
+  always_linear_types = ["RingBuf"; "Actor.Reply"; "Actor.Request"];
   current_module = "";
   gated_shadowed = StringSet.empty;
   cur_fn_public = false;
@@ -1903,6 +1912,9 @@ let load_module_into_env (mod_name : string) (exports : March_modules.Module_reg
             (let sfx = "_Msg" in
              let nl = String.length parent_type and sl = String.length sfx in
              nl > sl && String.sub parent_type (nl - sl) sl = sfx);
+          (* A call constructor does not cross the export bridge as one: only a
+             name and an arity do. *)
+          ci_reply = None;
         } in
         { env with ctors = add_ctor qname ci env.ctors }
       end

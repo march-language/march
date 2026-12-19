@@ -466,7 +466,23 @@ let emit_alloc_ctor ~emit_atom ctx (ctor : string)
              end;
              emit ctx (Printf.sprintf
                "call void @march_actor_set_call_tags(ptr %s, ptr %s, i64 %d)"
-               ptr g (List.length tags))
+               ptr g (List.length tags));
+             (* Reply slots: the fields a handler declares Reply(T) past
+                its first, so a reply channel forwarded in such a message
+                moves to the actor it is sent to (Open calls,
+                runtime/march_runtime.c).  Field 0 of a call request is
+                the call's own channel, set when the call is sent. *)
+             List.iter2 (fun (_, fields) tag ->
+                 let mask = List.fold_left (fun (i, m) fty ->
+                     match fty with
+                     | Tir.TCon (n, _) when n = Lower_types.reply_tir_name
+                                         && i >= 1 && i < 63 ->
+                       (i + 1, Int64.logor m (Int64.shift_left 1L i))
+                     | _ -> (i + 1, m)) (0, 0L) fields |> snd in
+                 if mask <> 0L then
+                   emit ctx (Printf.sprintf
+                     "call void @march_register_reply_slots(i32 %d, i64 %Ld)"
+                     tag mask)) cs tags
            end
          | None -> ()
        end;

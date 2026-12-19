@@ -24,7 +24,7 @@ mod Main do
   actor Keeper do
     state { n : Int }
     init { n: 0 }
-    on Ask(reply_to) do
+    on Ask(reply_to : Reply(Int)) do
       let _ = actor_reply(reply_to, state.n + 1)
       state
     end
@@ -44,7 +44,7 @@ mod Main do
 
   pfn ask(k) : Int do
     task_await_unwrap(Authority.must(Task.async(fn () ->
-      match actor_call(k, Ask(0), 5000) do
+      match actor_call(k, Ask, 5000) do
       Ok(n) -> n
       Err(_) -> 0
       end)))

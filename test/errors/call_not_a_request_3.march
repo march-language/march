@@ -1,0 +1,26 @@
+-- The untyped call form with the handler's own constructor and a placeholder for the channel is Actor.call_untyped too.
+
+-- An untyped handler that still compiles: the rename is a hint.
+mod Main do
+  needs IO.Console
+
+  type OldReq = OldReq
+
+  actor Old do
+    state { ready : Bool }
+    init  { ready: true }
+
+    on Add(reply_to, n : Int) do
+      Actor.reply_untyped(reply_to, n)
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Old)
+    match actor_call(pid, Add(0, 4), 1000) do
+      Ok(n) -> println(int_to_string(n))
+      Err(e) -> println(e)
+    end
+  end
+end

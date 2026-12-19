@@ -1221,7 +1221,7 @@ and record_bounds (s : st) (ty : ty option) (fields : (Ast.name * Ast.expr) list
 (* Builtins that keep an argument after they return (design §7.1). *)
 let retaining_builtin (name : string) : (route * bool) option =
   (* the route, and whether the message names the builtin *)
-  if List.mem name [ "send"; "send_checked"; "actor_send_after"; "actor_cast"; "actor_call" ] then Some (Message, false)
+  if List.mem name [ "send"; "send_checked"; "actor_send_after"; "actor_cast"; "actor_call"; "actor_call_untyped" ] then Some (Message, false)
   else if String.length name > 6 && String.sub name 0 6 = "vault_" then Some (Table, false)
   else if
     List.mem name

@@ -17,6 +17,7 @@
 type t =
   | Actor_register
   | Actor_reply
+  | Actor_reply_untyped
   | Bool_to_string
   | Chan_choose
   | Chan_send
@@ -99,6 +100,7 @@ type t =
 let to_string = function
   | Actor_register -> "actor_register"
   | Actor_reply -> "actor_reply"
+  | Actor_reply_untyped -> "actor_reply_untyped"
   | Bool_to_string -> "bool_to_string"
   | Chan_choose -> "chan_choose"
   | Chan_send -> "chan_send"
@@ -176,7 +178,7 @@ let to_string = function
   | Vault_update -> "vault_update"
 
 let all =
-  [ Actor_register; Actor_reply; Bool_to_string; Chan_choose; Chan_send;
+  [ Actor_register; Actor_reply; Actor_reply_untyped; Bool_to_string; Chan_choose; Chan_send;
     Float_epsilon; Float_infinity; Float_is_infinite; Float_is_nan;
     Float_nan; Float_neg_infinity;
     Float_to_string; Get_work_pool; Html_auto_escape; Html_escape_ctx;

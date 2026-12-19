@@ -17,7 +17,7 @@ mod Prober do
         Ok(_) -> "allowed " ++ p
         Err(e) -> Authority.describe(e)
       end
-      Actor.reply(reply_to, v)
+      Actor.reply_untyped(reply_to, v)
       state
     end
   end

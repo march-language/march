@@ -20,7 +20,7 @@ mod Main do
     init  { lines: [] }
 
     on Read(reply_to) do
-      Actor.reply(reply_to, List.reverse(state.lines))
+      Actor.reply_untyped(reply_to, List.reverse(state.lines))
       state
     end
 
@@ -120,7 +120,7 @@ mod Main do
   end
 
   fn dump(log) do
-    match Actor.call(log, GetLog, 5000) do
+    match Actor.call_untyped(log, GetLog, 5000) do
       Ok(ls) -> List.each(ls, fn l -> println("  log: " ++ l))
       Err(e) -> Authority.ignore(println("  log error: " ++ e))
     end

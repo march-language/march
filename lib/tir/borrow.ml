@@ -117,6 +117,7 @@ let extern_borrow_table : (string * bool list) list = [
        as owned until 2026-10-06, so every call leaked a reference to the
        callee's actor record, and with it the whole record once it died. *)
   ("actor_call",        [true; false]);
+  ("actor_call_untyped", [true; false]);
     (* march_monitor keeps the WATCHER: its monitor node holds the reference
        the call hands over, released when the node is (on the target's
        death, on demonitor, or at once for a dead target). The target is only
@@ -788,7 +789,7 @@ let extern_owned_builtins : string list = [
     "bytes_to_u8_arr"; "u8_arr_to_bytes";
     "remote_register_stub"; "remote_check"; "remote_invoke";
     "logger_add_context"; "logger_add_field"; "spawn";
-    "spawn_supervised"; "actor_reply"; "actor_abandon";
+    "spawn_supervised"; "actor_reply"; "actor_reply_untyped"; "actor_abandon";
     "actor_send_after"; "actor_cancel_timer"; "http_server_spawn_n";
     (* stores its pipeline closure for the whole server run (march_https.c) *)
     "http_server_plain_listener";

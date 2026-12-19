@@ -4077,13 +4077,13 @@ let test_actor_compile_call_reply_emitted () =
         { count: state.count + 1 }
       end
       on GetCount(reply_to) do
-        Actor.reply(reply_to, state.count)
+        Actor.reply_untyped(reply_to, state.count)
         state
       end
     end
     fn main() : Unit do
       let pid = spawn(Counter)
-      let _ = Actor.call(pid, GetCount, 5000)
+      let _ = Actor.call_untyped(pid, GetCount, 5000)
       ()
     end
   end|} in
