@@ -31,3 +31,9 @@ are not kept, like the prolog's). Any other content is still `trailing content a
 element`.
 
 Tests: `test/stdlib/test_xml.march`, describes "Character references" and "After the root".
+
+### Review follow-up (2026-12-19)
+
+A character reference must name an XML 1.0 `Char` (`is_xml_char`): tab, LF, CR,
+U+0020..U+D7FF, U+E000..U+FFFD, U+10000..U+10FFFF. So `&#1;`, `&#x1F;`, `&#xFFFE;` and
+`&#xFFFF;` are `invalid character reference` like `&#0;`.

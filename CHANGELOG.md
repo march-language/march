@@ -61,7 +61,8 @@ git log is authoritative for exact commits.
     the bytes of valid characters such as `€`. Use `[^\x00-\x7f]` for any non-ASCII
     character.
 - **`Xml.parse` decodes character references.** `&#65;` and `&#x42;` were read as `?`.
-  Other unknown entities such as `&nbsp;` are now errors rather than `?`. Comments and
+  Other unknown entities such as `&nbsp;`, and references to characters XML forbids (`&#1;`,
+  `&#xFFFE;`), are now errors rather than `?`. Comments and
   processing instructions after the root element are allowed. Elements may nest at most 512
   levels, as in `Json`, so a deep document can no longer crash a compiled `Xml.to_string`.
 - **`Yaml.parse` no longer drops what it cannot read.** A sequence at its key's own indent

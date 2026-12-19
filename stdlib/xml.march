@@ -278,14 +278,22 @@ mod Xml do
     end
   end
 
-  -- `i` is the byte index right after `&#`. A reference to 0, a surrogate
-  -- or a value above U+10FFFF is an error.
+  -- XML 1.0's Char production: tab, LF, CR, U+0020..U+D7FF,
+  -- U+E000..U+FFFD and U+10000..U+10FFFF. No other value may be referenced.
+  pfn is_xml_char(cp) do
+    cp == 9 || cp == 10 || cp == 13 || (cp >= 32 && cp <= 55295)
+      || (cp >= 57344 && cp <= 65533) || (cp >= 65536 && cp <= 1114111)
+  end
+
+  -- `i` is the byte index right after `&#`. A reference to a value that is
+  -- not an XML Char (0, other C0 controls, a surrogate, U+FFFE, U+FFFF, or
+  -- above U+10FFFF) is an error.
   pfn parse_char_ref(s, i) do
     let r = if string_byte_at(s, i) == 120 do char_ref_go(s, i + 1, 16, 0, 0)
             else char_ref_go(s, i, 10, 0, 0) end
     match r do
     (cp, j) ->
-      if cp <= 0 do Err(("invalid character reference", i - 2))
+      if !is_xml_char(cp) do Err(("invalid character reference", i - 2))
       else
         match String.from_codepoint(cp) do
         Some(c) -> Ok((c, j))
