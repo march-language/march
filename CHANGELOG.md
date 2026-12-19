@@ -38,7 +38,6 @@ git log is authoritative for exact commits.
   `Range.contains`, `first`, `last` and `size` on a range that reaches an Int limit
   stopped with "attempt to add/subtract with overflow". They now return the right
   answer; `Range.size` still panics when the size itself does not fit in an Int.
-
 - **`Hamt.remove` no longer makes a different key unreachable.** When removing a key left
   one survivor among keys whose hashes agree on the low 35 bits (for instance `0` and
   `2^61` with an identity hash), `Hamt.get` could no longer find the survivor and `size`
@@ -70,6 +69,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`Map`, `HashMap` and `Enum`'s key-taking functions now require a `Hash` impl for the key
+  type.** A key type without one is rejected at `--check`; it used to run interpreted and fail
+  only when compiled. A program that defines its own `impl Hash` for a tuple, `List`, `Option` or
+  `Result` now clashes with the prelude's ("Overlapping implementation ... their heads overlap").
 - **A compiled `Actor.call` that can no longer be answered returns `Err("abandoned")` at
   once instead of waiting out its timeout.** That is when the handler returns without
   replying, or the request is dropped by a full mailbox. A handler that means to answer

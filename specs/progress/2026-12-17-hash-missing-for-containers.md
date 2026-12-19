@@ -35,7 +35,9 @@ calling `hash(k)` (`key_hash` in `stdlib/map.march` and `stdlib/hash_map.march`)
   the JIT's cross-fragment registry, so the hash is of the interned value instead: still a
   hash of the name, the same on every backend (JS folded as for every hash), and
   allocation-free. A payload atom (a cell) hashes its rendering in C, the buffer freed there;
-  the interpreter has no matching rule for payload atoms (its `Hashtbl.hash` fallback).
+  the interpreter hashes the atom's printed form too (lib/eval/eval_builtins.ml), so the two
+  agree, except that list, tuple and constructor payloads render differently compiled (the one
+  documented exception, specs/todos/2026-12-18-compiled-payload-atom-adt-field-render.md).
 - `impl Hash` for 2- to 5-tuples, `List(a)`, `Option(a)` and `Result(a, e)` in
   stdlib/prelude.march, each `when Hash` of its parts. Combine: `acc * 31 + h` as `derive
   Hash` does, but with `acc` and `h` masked to 48 bits first (`int_and(_, 2^48 - 1)`):
