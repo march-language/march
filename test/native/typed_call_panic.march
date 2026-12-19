@@ -1,0 +1,92 @@
+-- A supervised actor panics while a caller's reply channel sits in its state:
+-- the caller gets Err("actor died") at once (the death sweep,
+-- runtime/march_runtime.c "Open calls"; crash_actor_with_reason in the
+-- interpreter), and the restarted child answers the next call. Both backends.
+-- Shaped like actor_registry_restart.march.
+--
+-- The channel is kept in the state and the panic comes from the next message,
+-- whose handler still holds it when it panics. A handler that never uses the
+-- channel has already dropped it before the panic (Perceus releases an unused
+-- value at once), and that is Err("abandoned").
+-- The typed form of call_died_supervised_panic.march: the channel is a
+-- Reply(Int) and the calls are typed, so no sentinel type and no handler
+-- order matter.
+mod Main do
+  needs IO
+  needs IO.Console
+  needs Actor.Introspect
+
+  actor Fragile do
+    state { me : Int, armed : Bool, waiter : Option(Reply(Int)) }
+    init  { me: 0, armed: false, waiter: None }
+
+    on Ask(reply_to : Reply(Int)) do
+      if state.armed do
+        send(Authority.must(Actor.pid_from_int(state.me)), Poison())
+        release(state.waiter)
+        { me: state.me, armed: true, waiter: Some(reply_to) }
+      else
+        Actor.reply(reply_to, 7)
+        state
+      end
+    end
+
+    on Arm(me : Int) do
+      release(state.waiter)
+      { me: me, armed: true, waiter: None }
+    end
+
+    -- Panics while it still holds the channel: `r` is live until the
+    -- reply that the panic never lets happen.
+    on Poison() do
+      match state.waiter do
+        Some(r) -> Actor.reply(r, panic("armed"))
+        None -> ()
+      end
+      { me: state.me, armed: state.armed, waiter: None }
+    end
+  end
+
+  fn release(w : Option(Reply(Int))) : Unit do
+    match w do
+      Some(r) -> Actor.abandon(r, "replaced")
+      None -> ()
+    end
+  end
+
+  actor Boss do
+    state { child : Int }
+    init  { child: 0 }
+
+    supervise do
+      strategy one_for_one
+      max_restarts 10 within 60
+      Fragile child
+    end
+  end
+
+  fn current_child(boss) do
+    match get_actor_field(boss, "child") do
+      None    -> -1
+      Some(n) -> n
+    end
+  end
+
+  fn main() needs IO, Actor.Introspect do
+    let _intro = Authority.must(Actor.introspect())
+    let boss = spawn(Boss)
+    let n = current_child(boss)
+    let first = Authority.must(Actor.pid_from_int(n))
+    send(first, Arm(n))
+    match Actor.call(first, Ask, 5000) do
+      Ok(_)  -> println("unexpected ok")
+      Err(e) -> println(e)
+    end
+    run_until_idle()
+    let second = Authority.must(Actor.pid_from_int(current_child(boss)))
+    match Actor.call(second, Ask, 5000) do
+      Ok(v)  -> println(int_to_string(v))
+      Err(e) -> println("second: " ++ e)
+    end
+  end
+end

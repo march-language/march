@@ -41,19 +41,19 @@ mod Main do
 
     on Get(reply_to) do
       let _ = spin_until(Authority.must(System.now_ms()) + 50)
-      Actor.reply(reply_to, state.n)
+      Actor.reply_untyped(reply_to, state.n)
       { n: state.n + 1 }
     end
   end
 
   fn main() needs IO.Console, IO.Clock do
     let pid = spawn(Echo)
-    let first = Actor.call(pid, GetReq, 1)      -- times out; reply n=0 arrives late
+    let first = Actor.call_untyped(pid, GetReq, 1)      -- times out; reply n=0 arrives late
     match first do
       Ok(_)  -> println("first: unexpected ok")
       Err(_) -> println("first: timeout")
     end
-    match Actor.call(pid, GetReq, 10000) do      -- must get n=1, not stale n=0
+    match Actor.call_untyped(pid, GetReq, 10000) do      -- must get n=1, not stale n=0
       Ok(n)  -> println("second: " ++ int_to_string(n))
       Err(e) -> println("second err: " ++ e)
     end

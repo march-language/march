@@ -1053,26 +1053,39 @@ and ord_compare_value (a : value) (b : value) : int option =
         | None -> None)
      | None -> None)
 
+(** `==` on two values: the value's [Eq] impl when it has one, structural
+    equality otherwise; a 2- to 5-tuple componentwise, by the same rule (the
+    prelude's [impl Eq((a, b))] .. 5-tuples are the compiled side).  A wider
+    tuple has no prelude impl, so compiled and JS compare it structurally;
+    it does here too, for parity (specs/todos/
+    2026-12-18-eq-tuples-wider-than-five-compare-structurally.md). *)
+let rec eq_value (a : value) (b : value) : bool =
+  match a, b with
+  | VTuple xs, VTuple ys
+    when List.length xs >= 2 && List.length xs <= 5 ->
+    List.length xs = List.length ys && List.for_all2 eq_value xs ys
+  | _ ->
+    let by_impl = match type_name_of_value a with
+      | Some tname ->
+        (match find_impl_for "Eq" a tname with
+         | Some eq_fn -> Some (!iface_dispatch_hook eq_fn [a; b])
+         | None -> None)
+      | None -> None
+    in
+    (match by_impl with
+     | Some (VBool r) -> r
+     | _ -> a = b)
+
 let cmp_op op_i op_f op_s op_b name = VBuiltin (name, function
     | [VInt a;    VInt b]    -> VBool (op_i a b)
     | [VFloat a;  VFloat b]  -> VBool (op_f a b)
     | [VString a; VString b] -> VBool (op_s a b)
     | [VBool a;   VBool b]   -> VBool (op_b a b)
     | [a; b] when (name = "==" || name = "!=") ->
-      (* For == and !=, look up the Eq impl if available. *)
-      let eq_result = match type_name_of_value a with
-        | Some tname ->
-          (match find_impl_for "Eq" a tname with
-           | Some eq_fn -> Some (!iface_dispatch_hook eq_fn [a; b])
-           | None       -> None)
-        | None -> None
-      in
-      (match eq_result with
-       | Some (VBool b_result) ->
-         VBool (if name = "!=" then not b_result else b_result)
-       | _ ->
-         (* No Eq impl found — fall back to structural OCaml equality *)
-         VBool (if name = "==" then a = b else a <> b))
+      (* For == and !=, the Eq impl if available (componentwise for a tuple),
+         else structural OCaml equality. *)
+      let r = eq_value a b in
+      VBool (if name = "!=" then not r else r)
     | [a; b] when (name = "<" || name = "<=" || name = ">" || name = ">=") ->
       (* For ordering operators, look up the Ord impl if available. *)
       let cmp_result = match a, b with
@@ -1860,8 +1873,42 @@ let count_send () =
                | None -> ())
   | None -> ()
 
+(** A reply channel sent on in a message moves to the actor it is sent to: the
+    holder of each open call whose channel is an argument the receiving
+    handler declares [Reply(T)] becomes [inst], so [inst]'s death fails the
+    call and the sender's no longer does.  A call's own channel (its first
+    argument) already names [inst]. *)
+let move_reply_holders (inst : actor_inst) (msg : value) : unit =
+  if Hashtbl.length open_calls > 0 then
+    match msg with
+    | VCon (tag, args) ->
+      let bare = match String.rindex_opt tag '.' with
+        | Some i -> String.sub tag (i + 1) (String.length tag - i - 1)
+        | None -> tag in
+      (match List.find_opt (fun (h : actor_handler) -> h.ah_msg.txt = bare)
+               inst.ai_def.actor_handlers with
+       | None -> ()
+       | Some h ->
+         let is_reply (p : param) = match p.param_ty with
+           | Some (TyCon ({ txt = ("Reply" | "Actor.Reply"); _ }, [_])) -> true
+           | _ -> false in
+         let pid = Hashtbl.fold (fun pid i acc -> if i == inst then Some pid else acc)
+             actor_registry None in
+         (match pid with
+          | None -> ()
+          | Some pid ->
+            List.iteri (fun i (p : param) ->
+                match List.nth_opt args i with
+                | Some (VInt id) when is_reply p ->
+                  (match Hashtbl.find_opt open_calls id with
+                   | Some (_, tracked) -> Hashtbl.replace open_calls id (pid, tracked)
+                   | None -> ())
+                | _ -> ()) h.ah_params))
+    | _ -> ()
+
 let mailbox_enqueue (inst : actor_inst) (msg : value) : unit =
   if inst.ai_draining then () else
+  move_reply_holders inst msg;
   let before = Queue.length inst.ai_mailbox in
   mailbox_enqueue_raw inst msg;
   (* Enqueued (not dropped): count it on the sender (observe msgs_out).

@@ -60,7 +60,7 @@ mod Main do
     state { n : Int }
     init  { n: 0 }
     on Stall(sink) do
-      match Actor.call(sink, AskReq, 60000) do
+      match Actor.call_untyped(sink, AskReq, 60000) do
         Ok(_) -> state
         Err(_) -> state
       end

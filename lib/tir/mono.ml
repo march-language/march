@@ -120,6 +120,12 @@ let check_repr_disagreement ~(orig_name : string) ~(orig_fn : Tir.fn_def)
     (specs/progress/2026-10-03-endpoints-protocol-in-nested-module.md). *)
 let stdlib_impl_syms : (string, unit) Hashtbl.t = Hashtbl.create 16
 
+(** The interface-impl symbols a `derive` generated (its interface name's
+    span file is "<none>", see [Desugar_derive]).  Filled by [Lower.lower_module]'s impl
+    collection, read by [needs_eq_dispatch]: a derived `Eq` compares its
+    fields, so it needs routing only when a field type does. *)
+let derived_impl_syms : (string, unit) Hashtbl.t = Hashtbl.create 16
+
 let resolve_impl_by_type (impls : (string * string) list) (type_name : string) : string option =
   if type_name = "$single_impl$" then
     (match impls with [(_, m)] -> Some m | _ -> None)
@@ -668,8 +674,92 @@ let ord_helper_of_op (op : string) : string option =
   | ">" -> Some "__ord_gt" | ">=" -> Some "__ord_ge"
   | _ -> None
 
+(** The prelude helper `==` / `!=` is routed through when a hand-written
+    [Eq] impl is reachable from the operand type (see [needs_eq_dispatch]). *)
+let eq_helper_of_op (op : string) : string option =
+  match op with
+  | "==" -> Some "__eq_op" | "!=" -> Some "__ne_op"
+  | _ -> None
+
+(** Whether `==` on two values of [ty] must call the type's [Eq] impl rather
+    than the emitters' structural compare: true when the type's resolved
+    `eq` impl is hand-written, or when it is derived or one of the stdlib
+    containers (List, Option, Result, a tuple) and this holds for a type
+    argument or a constructor/record field type.  A type with no `eq` impl
+    keeps the structural compare.  Excluded although hand-written: the SIMD
+    vector types (the emitter compares their lanes natively) and the
+    stdlib's [Bytes], whose impl compares the two byte strings, the same
+    answer the structural compare gives, at the cost of two string
+    allocations per `==`.
+
+    An impl counts only if [has_body] its symbol: a REPL/JIT fragment has no
+    body for a generic impl declared inside a stdlib module (`Eq$List.eq`;
+    see [Lower]'s [lower_bodies]), so a route through it would leave an
+    unresolvable call; such a type keeps the structural compare there. *)
+let needs_eq_dispatch
+    ~(iface_methods : (string, (string * string) list) Hashtbl.t)
+    ~(record_to_typename : (string, string) Hashtbl.t)
+    ~(has_body : string -> bool)
+    (ty : Tir.ty) : bool =
+  let impls =
+    match Tir_names.find_iface_impls ~to_string_alias:false iface_methods "eq" with
+    | Some l -> l | None -> [] in
+  let impl_of type_name =
+    match resolve_impl_by_type impls type_name with
+    | Some sym when has_body sym -> Some sym
+    | _ -> None
+  in
+  let visited = Hashtbl.create 8 in
+  let short n = match String.rindex_opt n '.' with
+    | Some i -> String.sub n (i + 1) (String.length n - i - 1)
+    | None -> n in
+  (* Constructor-argument / record-field types of the declared type [n]
+     (a field's type variable is covered by checking the type arguments). *)
+  let field_tys n =
+    match !repr_table with
+    | None -> []
+    | Some k ->
+      (match Kind.find_variant k n, Kind.record_fields k n with
+       | Some ctors, _ -> List.concat_map snd ctors
+       | None, Some fs -> List.map snd fs
+       | None, None -> [])
+  in
+  let rec go (t : Tir.ty) =
+    match t with
+    | Tir.TTuple ts ->
+      (* The prelude's impls cover 2- to 5-tuples; a wider one keeps the
+         structural compare. *)
+      impl_of (Printf.sprintf "$Tuple%d" (List.length ts)) <> None
+      && List.exists go ts
+    | Tir.TRecord fs ->
+      let sorted = List.sort (fun (a, _) (b, _) -> String.compare a b) fs in
+      (match Hashtbl.find_opt record_to_typename (mangle_ty (Tir.TRecord sorted)) with
+       | Some n -> go_con n []
+       | None -> false)
+    | Tir.TCon (("Int" | "Float" | "String" | "Bool" | "Unit" | "Atom"), []) -> false
+    | Tir.TCon (n, args) -> go_con n args
+    | _ -> false
+  and go_con n args =
+    let key = mangle_ty (Tir.TCon (n, args)) in
+    if Hashtbl.mem visited key then false
+    else begin
+      Hashtbl.replace visited key ();
+      match impl_of n with
+      | None -> false
+      | Some sym ->
+        let in_stdlib = Hashtbl.mem stdlib_impl_syms sym in
+        if in_stdlib && (Kind.simd_tag_of_name n <> None || short n = "Bytes") then false
+        else if Hashtbl.mem derived_impl_syms sym
+             || (in_stdlib && List.mem (short n) [ "List"; "Option"; "Result" ]) then
+          List.exists go args || List.exists go (field_tys n)
+        else true
+    end
+  in
+  go ty
+
 (** Functions a reference to [name] can make [rewrite_calls] call although the
-    TIR does not name them: the ord helper of an ordering operator, and every
+    TIR does not name them: the ord helper of an ordering operator, the eq
+    helper of `==` / `!=` (whose body reaches every `eq` impl), and every
     impl of an interface method (under any type; the [to_string] alias and
     module-prefix stripping included).  Deliberately a superset over types.
     [Dce_pre_mono] follows these edges, so a rule added to [rewrite_calls]
@@ -685,9 +775,9 @@ let implicit_callees
       List.rev (List.fold_left (fun acc (_, m) ->
           if List.mem m acc then acc else m :: acc) [] impls)
   in
-  match ord_helper_of_op name with
-  | Some h -> h :: impls
-  | None -> impls
+  match ord_helper_of_op name, eq_helper_of_op name with
+  | Some h, _ | _, Some h -> h :: impls
+  | None, None -> impls
 
 (** [shadowed] extended with a function's own parameters, for rewriting that
     function's body.  A parameter is a lexical binding exactly like a [let] or
@@ -1023,7 +1113,23 @@ let rec rewrite_calls
         | _ -> None
       else None
     in
-    (match ord_helper with
+    (* `==` / `!=` likewise, through `__eq_op` / `__ne_op` (`Eq.eq(a, b)`), but
+       only when a hand-written `Eq` impl is reachable from the operand type
+       ([needs_eq_dispatch]): the emitters' structural compare gives the same
+       answer for primitives and derived/container impls over them, faster.
+       Left to the emitter, a type whose own impl defines equality
+       (`Frac(1, 2) == Frac(2, 4)`, `Decimal`) was compared field by field. *)
+    let cmp_helper =
+      match ord_helper, eq_helper_of_op orig_name, args with
+      | Some _, _, _ -> ord_helper
+      | None, Some h, [ _; _ ]
+        when fn_mem fn_table h
+          && needs_eq_dispatch ~iface_methods ~record_to_typename
+               ~has_body:(fn_mem fn_table) (first_arg_ty args) ->
+        Some h
+      | _ -> None
+    in
+    (match cmp_helper with
     | Some h ->
       rewrite_calls fn_table done_set worklist iface_methods record_to_typename
         shadowed (Tir.EApp ({ f_var with Tir.v_name = h }, args))

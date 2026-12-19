@@ -36,7 +36,7 @@ mod CrashLoop do
     init  { handled: 0 }
 
     on Ping(reply_to) do
-      Actor.reply(reply_to, state.handled)
+      Actor.reply_untyped(reply_to, state.handled)
       { handled: state.handled + 1 }
     end
 
@@ -83,7 +83,7 @@ mod CrashLoop do
     -- after 20 crash/restart cycles, the CURRENT child incarnation must
     -- still answer -- the process as a whole must have survived.
     let healed = Authority.must(Actor.pid_from_int(current_child(boss)))
-    match Actor.call(healed, PingReq, 5000) do
+    match Actor.call_untyped(healed, PingReq, 5000) do
       Ok(_)  -> println("self-healed")
       Err(e) -> println("still dead: " ++ e)
     end

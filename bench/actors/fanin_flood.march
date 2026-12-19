@@ -20,7 +20,7 @@ mod FaninFlood do
     init  { seen: 0 }
 
     on GetSeen(reply_to) do
-      Actor.reply(reply_to, state.seen)
+      Actor.reply_untyped(reply_to, state.seen)
       state
     end
 
@@ -53,7 +53,7 @@ mod FaninFlood do
         1))
     let _ = List.map(producers, fn t -> Task.await(Authority.must(t)))
     run_until_idle()
-    match Actor.call(pid, GetSeenReq, 30000) do
+    match Actor.call_untyped(pid, GetSeenReq, 30000) do
       Ok(n)  -> println("delivered " ++ int_to_string(n))
       Err(e) -> println("call failed: " ++ e)
     end

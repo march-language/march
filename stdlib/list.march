@@ -1291,7 +1291,9 @@ mod List do
     fn eq(xs, ys) do
       match (xs, ys) do
       (Nil, Nil)                  -> true
-      (Cons(x, xr), Cons(y, yr)) -> x == y && eq(xr, yr)
+      -- `if`, not `&&`: the recursive call must be a tail call, or a long
+      -- list overflows the stack.
+      (Cons(x, xr), Cons(y, yr)) -> if x == y do eq(xr, yr) else false end
       _                           -> false
       end
     end

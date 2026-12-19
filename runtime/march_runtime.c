@@ -10859,10 +10859,14 @@ static inline void trace_drop_actor(void *actor, void *msg, int reason) {
  * Returns Option(Unit): None (tag=0) if actor is dead, Some(()) (tag=1) if
  * the message was enqueued.
  */
+/* Defined with the open-call table (Open calls, below). */
+static void reply_slots_moved(void *msg, int64_t target_pid, int target_alive);
+
 void *march_send(void *actor, void *msg) {
     if (!actor_alive_load(actor)) {
         /* Actor dead: release the reference we were given. */
         trace_drop_actor(actor, msg, 0 /* dead */);
+        reply_slots_moved(msg, 0, 0);
         march_decrc(msg);
         void *none = march_alloc(16);
         return none;
@@ -10891,11 +10895,14 @@ void *march_send(void *actor, void *msg) {
     if (meta && atomic_load_explicit(&meta->draining, memory_order_acquire)) {
         trace_drop_actor(actor, msg, 1 /* draining */);
         march_reclaim_exit();
+        reply_slots_moved(msg, 0, 0);
         march_decrc(msg);
         void *none = march_alloc(16);
         return none;
     }
     march_proc *gt = meta ? meta_gt(meta) : NULL;
+    /* Before the send: once enqueued the target may consume and free it. */
+    if (gt) reply_slots_moved(msg, gt->pid, 1);
     int send_rc = gt ? march_sched_send(gt, msg) : MARCH_SEND_DEAD;
     if (send_rc == MARCH_SEND_DEAD) trace_drop_actor(actor, msg, 0 /* dead */);
     march_reclaim_exit();
@@ -10904,6 +10911,7 @@ void *march_send(void *actor, void *msg) {
          * march_sched_send did not enqueue or dispose the message (dead
          * targets are rejected before either happens), so we still own the
          * one reference we were given. */
+        reply_slots_moved(msg, 0, 0);
         march_decrc(msg);
         void *none = march_alloc(16);
         return none;
@@ -11331,13 +11339,83 @@ static void call_msg_received(void *msg) { (void)call_msg_unmark(msg); }
 
 /* [msg] is about to be freed unread (shallowly).  If it carries a call, fail
  * the call and release the reply-ref the shallow free would leak. */
+/* Reply slots: message tag -> bit mask of the fields its handler declares
+ * Reply(T), at index 1 or later (field 0 of a call request is the call's own
+ * channel, whose holder is set when the call is sent).  Registered by the
+ * codegen at each actor alloc beside its call tags, so a channel forwarded in
+ * a message (send(back, Work(n, reply_to))) moves to the actor it is sent to:
+ * that actor's death fails the call, and the sender's no longer does.  Kept
+ * in its own open-addressed table under g_oc_mu; key = tag, caller = mask. */
+static oc_table g_reply_slots;
+static _Atomic int64_t g_reply_slots_n;
+
+void march_register_reply_slots(int32_t tag, int64_t field_mask) {
+    pthread_mutex_lock(&g_oc_mu);
+    /* Replaces any previous mask: a hot patch may change a handler. */
+    oc_insert(&g_reply_slots, (int64_t)tag)->caller = field_mask;
+    atomic_store_explicit(&g_reply_slots_n, g_reply_slots.n, memory_order_release);
+    pthread_mutex_unlock(&g_oc_mu);
+}
+
+/* [msg] is about to be enqueued for the actor [target_pid] (or dropped,
+ * when ![target_alive]).  Each reply channel among its fields that is still
+ * an open call moves to the target, or, with no live target to answer it,
+ * fails with "actor died".  Costs one load when no call is open. */
+static void reply_slots_moved(void *msg, int64_t target_pid, int target_alive) {
+    if (atomic_load_explicit(&g_calls_n, memory_order_acquire) == 0) return;
+    if (atomic_load_explicit(&g_reply_slots_n, memory_order_acquire) == 0) return;
+    if (!IS_HEAP_PTR(msg)) return;
+    int64_t mask = 0;
+    int64_t fail_corr[64];
+    int nfail = 0;
+    pthread_mutex_lock(&g_oc_mu);
+    oc_slot *rs = oc_find(&g_reply_slots, (int64_t)((march_hdr *)msg)->tag);
+    if (rs) mask = rs->caller;
+    for (int i = 1; mask && i < 64; i++) {
+        if (!(mask & ((int64_t)1 << i))) continue;
+        void *ref = (void *)(uintptr_t)MARCH_FIELD(msg, i);
+        if (!is_reply_ref(ref)) continue;
+        int64_t corr = reply_ref_corr(ref);
+        oc_slot *c = oc_find(&g_calls, corr);
+        if (!c) continue;
+        if (target_alive) { c->holder = target_pid; c->tracked = 1; }
+        else fail_corr[nfail++] = corr;
+    }
+    pthread_mutex_unlock(&g_oc_mu);
+    for (int i = 0; i < nfail; i++) open_call_fail(fail_corr[i], "actor died");
+}
+
+/* [msg], about to be freed shallowly unread, may carry forwarded reply
+ * channels (Reply slots): fail each call still open with [reason] and release
+ * the channel, which the shallow free would leak. */
+static void reply_slots_lost(void *msg, const char *reason) {
+    if (atomic_load_explicit(&g_reply_slots_n, memory_order_acquire) == 0) return;
+    if (!IS_HEAP_PTR(msg)) return;
+    int64_t mask = 0;
+    pthread_mutex_lock(&g_oc_mu);
+    oc_slot *rs = oc_find(&g_reply_slots, (int64_t)((march_hdr *)msg)->tag);
+    if (rs) mask = rs->caller;
+    pthread_mutex_unlock(&g_oc_mu);
+    for (int i = 1; mask && i < 64; i++) {
+        if (!(mask & ((int64_t)1 << i))) continue;
+        void *ref = (void *)(uintptr_t)MARCH_FIELD(msg, i);
+        if (!is_reply_ref(ref)) continue;
+        MARCH_FIELD(msg, i) = 1;
+        open_call_fail(reply_ref_corr(ref), reason);
+        march_decrc(ref);
+    }
+}
+
+
 static void call_msg_lost(void *msg, const char *reason) {
     int64_t corr = call_msg_unmark(msg);
-    if (!corr) return;
-    open_call_fail(corr, reason);
-    void *ref = MARCH_FIELD_PTR(msg, 0);
-    MARCH_FIELD(msg, 0) = 1;   /* a tagged 0: nothing for a later reader */
-    if (is_reply_ref(ref)) march_decrc(ref);
+    if (corr) {
+        open_call_fail(corr, reason);
+        void *ref = MARCH_FIELD_PTR(msg, 0);
+        MARCH_FIELD(msg, 0) = 1;   /* a tagged 0: nothing for a later reader */
+        if (is_reply_ref(ref)) march_decrc(ref);
+    }
+    reply_slots_lost(msg, reason);
 }
 
 
@@ -11510,6 +11588,77 @@ static void *actor_call_wait(int64_t corr, int64_t timeout_ms) {
         mk_err_cstr("no reply (timeout or unhandled Call)"));
 }
 
+/* The send half of a call: resolve [actor], open call [corr], mark
+ * [call_msg] and enqueue it, in one critical section (the meta and gt are
+ * valid only inside it, and the wait that follows parks).  find_meta, not
+ * find_or_create_meta, as in march_send: a NULL meta means the pid was never
+ * spawned or has died.  An [untyped] call's [msg_tag] is its sentinel's
+ * tag, a handler index translated to the handler's global tag here; a typed
+ * call's [call_msg] already carries its global tag.  On failure the message
+ * and the reply-ref are released and the error text returned; NULL means
+ * the message is on its way. */
+static const char *actor_call_send(void *actor, march_proc *caller,
+                                   int64_t corr, void *reply_ref,
+                                   void *call_msg, int untyped,
+                                   int32_t msg_tag) {
+    march_reclaim_enter();
+    march_actor_meta *meta = find_meta(actor);
+    march_proc *gt = meta ? meta_gt(meta) : NULL;
+    if (gt && caller) {
+        if (untyped) {
+            /* Positional dispatch: the sentinel's per-type tag IS the
+             * handler index. The actor's dispatch switch matches GLOBAL msg
+             * tags (F19: a stable hash of the qualified constructor name,
+             * unique across actors and NOT contiguous), so translate index
+             * -> global tag via the table stamped at alloc time.
+             *
+             * Only translate a tag that is a handler index: a caller may
+             * also pass the actor's OWN _Msg constructor (e.g.
+             * actor_call_untyped(pool, Checkout(0))) whose tag is ALREADY
+             * global (at or above 0x01000000, far past any index):
+             * translating it would misroute (the
+             * erased_option_niche_fbip_codegen regression). */
+            const struct march_call_tags *ct = meta->call_tags;
+            if (ct && msg_tag >= 0 && (int64_t)msg_tag < ct->n)
+                msg_tag = ct->tags[msg_tag];
+            MARCH_SET_TAG(call_msg, msg_tag);
+        }
+        /* Open the call and mark the message before the send: a full
+         * DROP_NEW mailbox disposes it inside march_sched_send. */
+        open_call_add(corr, caller->pid, gt->pid);
+        call_msg_mark(call_msg, corr);
+        if (march_sched_send(gt, call_msg) == MARCH_SEND_DEAD) {
+            /* Not enqueued, and still ours: the target died after the
+             * liveness test. */
+            call_msg_unmark(call_msg);
+            open_call_close(corr, NULL);
+            march_reclaim_exit();
+            march_decrc(call_msg);
+            march_decrc(reply_ref);
+            return "actor not alive";
+        }
+        march_reclaim_exit();
+        return NULL;
+    }
+    march_reclaim_exit();
+    march_decrc(call_msg);   /* march_decrc does not recurse */
+    march_decrc(reply_ref);
+    return !gt ? "actor not found" : "actor_call: not in scheduler context";
+}
+
+/* A fresh reply-ref for call [corr] made by [caller]: field 0 the caller's
+ * PID, field 1 the corr, both tagged.  The PID, not the proc: a handler may
+ * keep the ref across turns and the caller may time out and exit, so this
+ * holder is unbounded; march_actor_reply resolves it inside a critical
+ * section. */
+static void *reply_ref_new(march_proc *caller, int64_t corr) {
+    void *reply_ref = march_alloc(16 + 16);
+    MARCH_SET_TAG(reply_ref, MARCH_REPLY_REF_TAG);
+    MARCH_FIELD(reply_ref, 0) = (caller->pid << 1) | 1;
+    MARCH_FIELD(reply_ref, 1) = (corr << 1) | 1;
+    return reply_ref;
+}
+
 /*
  * march_actor_call: synchronous call — builds a wrapped message containing a
  * heap-allocated reply-ref (caller proc + correlation id) as the reply
@@ -11575,10 +11724,7 @@ void *march_actor_call(void *actor, void *inner_msg, int64_t timeout_ms) {
      * resolve-and-send is one critical section: march_alloc never switches. */
     void *reply_ref = NULL, *call_msg = NULL;
     if (caller) {
-        reply_ref = march_alloc(16 + 16);
-        MARCH_SET_TAG(reply_ref, MARCH_REPLY_REF_TAG);
-        MARCH_FIELD(reply_ref, 0) = (caller->pid << 1) | 1;
-        MARCH_FIELD(reply_ref, 1) = (corr << 1) | 1;
+        reply_ref = reply_ref_new(caller, corr);
         /* The augmented call message: field 0 = reply-ref (16-byte header +
          * one 8-byte field).  Its tag is set once the target's call base is
          * known, below. */
@@ -11586,56 +11732,53 @@ void *march_actor_call(void *actor, void *inner_msg, int64_t timeout_ms) {
         MARCH_FIELD(call_msg, 0) = (int64_t)(uintptr_t)reply_ref;
     }
 
-    /* Resolve, send, leave, in one critical section: the meta and gt are
-     * valid only inside it, and the waits below park.  find_meta, not
-     * find_or_create_meta — same reasoning as march_send: a NULL meta here
-     * means the pid was never spawned or has died.  A target that dies
-     * between the test and the send is a dead send, as it always was. */
-    march_reclaim_enter();
-    march_actor_meta *meta = find_meta(actor);
-    march_proc *gt = meta ? meta_gt(meta) : NULL;
-    if (gt && caller) {
-        /* Positional dispatch: the sentinel's per-type tag IS the handler
-         * index. The actor's dispatch switch matches GLOBAL msg tags (F19:
-         * a stable hash of the qualified constructor name, unique across
-         * actors and NOT contiguous), so translate index → global tag via
-         * the table stamped at alloc time.  Without this every call message
-         * falls to the dispatch default arm and is silently dropped — the
-         * caller blocks forever (or times out).
-         *
-         * Only translate a tag that is a handler index: a caller may also
-         * pass the actor's OWN _Msg constructor (e.g.
-         * actor_call(pool, Checkout(0))) whose tag is ALREADY global (at or
-         * above 0x01000000, far past any index) — translating it would
-         * misroute (the erased_option_niche_fbip_codegen regression). */
-        const struct march_call_tags *ct = meta->call_tags;
-        if (ct && msg_tag >= 0 && (int64_t)msg_tag < ct->n)
-            msg_tag = ct->tags[msg_tag];
-        MARCH_SET_TAG(call_msg, msg_tag);
-        /* Open the call and mark the message before the send: a full
-         * DROP_NEW mailbox disposes it inside march_sched_send. */
-        open_call_add(corr, caller->pid, gt->pid);
-        call_msg_mark(call_msg, corr);
-        if (march_sched_send(gt, call_msg) == MARCH_SEND_DEAD) {
-            /* Not enqueued, and still ours: the target died after the
-             * liveness test above. */
-            call_msg_unmark(call_msg);
-            open_call_close(corr, NULL);
-            gt = NULL;
-            march_reclaim_exit();
-            march_decrc(call_msg);
-            march_decrc(reply_ref);
-            return mk_err_cstr("actor not alive");
-        }
-    }
-    march_reclaim_exit();
-    if (!gt || !caller) {
-        march_decrc(call_msg);   /* march_decrc does not recurse */
-        march_decrc(reply_ref);
-        return mk_err_cstr(!gt ? "actor not found"
-                               : "actor_call: not in scheduler context");
-    }
+    const char *err = actor_call_send(actor, caller, corr, reply_ref,
+                                      call_msg, 1, msg_tag);
+    if (err) return mk_err_cstr(err);
+    return actor_call_wait(corr, timeout_ms);
+}
 
+/*
+ * march_actor_call_req: a typed call (Actor.call with a call constructor).
+ *
+ * [msg] is the call request the program built: the handler's own message
+ * cell, already tagged with its global tag, with field 0 left empty for the
+ * reply channel (a constructor whose handler's first parameter is a
+ * Reply(T); lib/tir/lower_expr.ml allocates the extra field).  We store a
+ * fresh reply-ref there and send the cell itself, so the payload the caller
+ * wrote reaches the handler unchanged.
+ *
+ * RC contract: we consume [msg] (the request is linear, so this is its only
+ * reference) and hand it, with the reply-ref it now owns, to the actor.
+ * Dropping the message unread releases the ref through the message's own
+ * drop, which fails the call (Open calls).
+ */
+void *march_actor_call_req(void *actor, void *msg, int64_t timeout_ms) {
+    if (!actor_alive_load(actor)) {
+        march_decrc(msg);
+        return mk_err_cstr("actor not alive");
+    }
+#ifdef MARCH_RC_CHECKS
+    /* A request is linear: the program holds no other reference to it. */
+    if (IS_HEAP_PTR(msg) && ((march_hdr *)msg)->rc != 1) {
+        fprintf(stderr, "march: a call request was shared (rc %lld)\n",
+                (long long)((march_hdr *)msg)->rc);
+        abort();
+    }
+#endif
+    march_proc *caller = march_sched_current();
+    if (!caller) {
+        march_decrc(msg);
+        return mk_err_cstr("actor_call: not in scheduler context");
+    }
+    int64_t corr = atomic_fetch_add_explicit(&g_next_call_corr, 1,
+                                             memory_order_relaxed);
+    void *reply_ref = reply_ref_new(caller, corr);
+    MARCH_FIELD(msg, 0) = (int64_t)(uintptr_t)reply_ref;
+    /* The message now owns the ref: on failure actor_call_send releases the
+     * message, whose release does not recurse, and then the ref. */
+    const char *err = actor_call_send(actor, caller, corr, reply_ref, msg, 0, 0);
+    if (err) return mk_err_cstr(err);
     return actor_call_wait(corr, timeout_ms);
 }
 

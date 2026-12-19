@@ -785,7 +785,7 @@ mod SessionNode do
     end
     on AwaitOutcome(reply_to) do
       if settled(state) do
-        Actor.reply(reply_to, state.failed)
+        Actor.reply_untyped(reply_to, state.failed)
         state
       else
         -- Held across turns: retained, and as the closure that answers it
@@ -794,7 +794,7 @@ mod SessionNode do
         -- second, and an older ask has already timed out.
         let r = actor_reply_retain(reply_to)
         ep_state(state.n, state.links, state.ended, state.failed,
-                 Cons(fn out -> Actor.reply(r, out), Nil))
+                 Cons(fn out -> Actor.reply_untyped(r, out), Nil))
       end
     end
     on Expect(links : Int) do
@@ -1504,7 +1504,7 @@ mod SessionNode do
   -- dead endpoint actor is noticed: `Actor.call` does not return early when
   -- its target dies.
   @[diverges] pfn await_outcome(p : Party) : List((Int, String)) do
-    match Actor.call(p.ep, OutcomeReq, 1000) do
+    match Actor.call_untyped(p.ep, OutcomeReq, 1000) do
       Ok(failed) -> failed
       Err(_) ->
         if is_alive(p.ep) do await_outcome(p)

@@ -22,7 +22,7 @@ mod Main do
     state { n : Int, xs : List(Int) }
     init  { n: 0, xs: Nil }
     on Get(reply_to) do
-      Actor.reply(reply_to, state.n)
+      Actor.reply_untyped(reply_to, state.n)
       state
     end
     on Push(x) do
@@ -64,7 +64,7 @@ mod Main do
     let _ = send(b, Push(i))
     let _ = send(b, Push(i))
     let _ = send(b, Push(i))
-    let n = match Actor.call(b, GetReq, 5000) do
+    let n = match Actor.call_untyped(b, GetReq, 5000) do
       Ok(v) -> v
       Err(_) -> 0
     end
@@ -74,8 +74,8 @@ mod Main do
 
   pfn called(i : Int) : Int do
     let b = spawn(Box)
-    let _ = Actor.call(b, GetReq, 5000)
-    let _ = Actor.call(b, GetReq, 5000)
+    let _ = Actor.call_untyped(b, GetReq, 5000)
+    let _ = Actor.call_untyped(b, GetReq, 5000)
     kill(b)
     i * 0
   end

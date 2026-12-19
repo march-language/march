@@ -34,7 +34,7 @@ mod TimerSendAfter do
   end
 
   fn wait_ms(silent, ms) do
-    match Actor.call(silent, CallGet, ms) do
+    match Actor.call_untyped(silent, CallGet, ms) do
     Ok(_)  -> ()
     Err(_) -> ()
     end

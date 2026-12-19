@@ -1,0 +1,11 @@
+exit: 1
+-- ACTOR ----------------- errors/reply_misplaced_2.march
+
+A reply channel (`Reply(T)`) cannot be part of a call's payload. It can be a handler's parameter, a variable, a state field (alone, in an `Option`, or as a `LinearMap` value), or an argument of a message that is not a call. [reply_misplaced]
+
+14 |     on Relay(reply_to : Reply(Int), other : Reply(Int)) do
+                                                 ^^^^^
+
+    run `march --explain reply_misplaced`
+
+

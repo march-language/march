@@ -21,60 +21,68 @@
     must also see a function referenced as a VALUE (e.g. [map(xs, helper)])
     needs a free-variable walk instead — see [free_vars_expr] in
     [typecheck.ml]. Using this walker for that purpose is fail-open. *)
-let rec calls_in_expr (acc : (string * Ast.span * Ast.span) list) (e : Ast.expr)
-    : (string * Ast.span * Ast.span) list =
+(* [calls_with_args]: every direct call with its argument list, in the
+   order [calls_in_expr] gives (most recent first). *)
+let rec calls_with_args (acc : (string * Ast.span * Ast.span * Ast.expr list) list) (e : Ast.expr)
+    : (string * Ast.span * Ast.span * Ast.expr list) list =
   match e with
   | Ast.EApp (Ast.EVar fn_name, args, sp) ->
-    let acc = (fn_name.Ast.txt, fn_name.Ast.span, sp) :: acc in
-    List.fold_left calls_in_expr acc args
+    let acc = (fn_name.Ast.txt, fn_name.Ast.span, sp, args) :: acc in
+    List.fold_left calls_with_args acc args
   | Ast.EApp (Ast.EField (Ast.EVar mod_name, fn_name, _), args, sp) ->
     let qname = mod_name.Ast.txt ^ "." ^ fn_name.Ast.txt in
-    let acc = (qname, fn_name.Ast.span, sp) :: acc in
-    List.fold_left calls_in_expr acc args
+    let acc = (qname, fn_name.Ast.span, sp, args) :: acc in
+    List.fold_left calls_with_args acc args
   | Ast.EApp (f, args, _) ->
-    List.fold_left calls_in_expr (calls_in_expr acc f) args
-  | Ast.ECon (_, args, _) -> List.fold_left calls_in_expr acc args
-  | Ast.ELam (_, body, _) -> calls_in_expr acc body
-  | Ast.EBlock (es, _) -> List.fold_left calls_in_expr acc es
-  | Ast.ELet (b, _) -> calls_in_expr acc b.Ast.bind_expr
+    List.fold_left calls_with_args (calls_with_args acc f) args
+  | Ast.ECon (_, args, _) -> List.fold_left calls_with_args acc args
+  | Ast.ELam (_, body, _) -> calls_with_args acc body
+  | Ast.EBlock (es, _) -> List.fold_left calls_with_args acc es
+  | Ast.ELet (b, _) -> calls_with_args acc b.Ast.bind_expr
   | Ast.EMatch (scrut, arms, _) ->
-    let acc = calls_in_expr acc scrut in
+    let acc = calls_with_args acc scrut in
     List.fold_left (fun a arm ->
-      let a = Option.fold ~none:a ~some:(calls_in_expr a) arm.Ast.branch_guard in
-      calls_in_expr a arm.Ast.branch_body) acc arms
-  | Ast.ETuple (es, _) -> List.fold_left calls_in_expr acc es
+      let a = Option.fold ~none:a ~some:(calls_with_args a) arm.Ast.branch_guard in
+      calls_with_args a arm.Ast.branch_body) acc arms
+  | Ast.ETuple (es, _) -> List.fold_left calls_with_args acc es
   | Ast.ERecord (fields, _) ->
-    List.fold_left (fun a (_, ex) -> calls_in_expr a ex) acc fields
+    List.fold_left (fun a (_, ex) -> calls_with_args a ex) acc fields
   | Ast.ERecordUpdate (base, fields, _) ->
-    let acc = calls_in_expr acc base in
-    List.fold_left (fun a (_, ex) -> calls_in_expr a ex) acc fields
-  | Ast.EField (inner, _, _) -> calls_in_expr acc inner
+    let acc = calls_with_args acc base in
+    List.fold_left (fun a (_, ex) -> calls_with_args a ex) acc fields
+  | Ast.EField (inner, _, _) -> calls_with_args acc inner
   | Ast.EIf (cond, then_, else_, _) ->
-    calls_in_expr (calls_in_expr (calls_in_expr acc cond) then_) else_
+    calls_with_args (calls_with_args (calls_with_args acc cond) then_) else_
   | Ast.ERestrict (es, body, _) ->
-    calls_in_expr (List.fold_left calls_in_expr acc es) body
+    calls_with_args (List.fold_left calls_with_args acc es) body
   | Ast.EMock (es, h, body, _) ->
-    calls_in_expr (List.fold_left calls_in_expr acc (es @ [ h ])) body
+    calls_with_args (List.fold_left calls_with_args acc (es @ [ h ])) body
   | Ast.ECond (arms, _) ->
     List.fold_left (fun a (ce, be) ->
-      calls_in_expr (calls_in_expr a ce) be) acc arms
-  | Ast.EPipe (a, b, _) -> calls_in_expr (calls_in_expr acc a) b
-  | Ast.EAnnot (ex, _, _) -> calls_in_expr acc ex
+      calls_with_args (calls_with_args a ce) be) acc arms
+  | Ast.EPipe (a, b, _) -> calls_with_args (calls_with_args acc a) b
+  | Ast.EAnnot (ex, _, _) -> calls_with_args acc ex
   | Ast.EHole _ -> acc
-  | Ast.EAtom (_, args, _) -> List.fold_left calls_in_expr acc args
-  | Ast.ESend (a, b, _) -> calls_in_expr (calls_in_expr acc a) b
-  | Ast.ESpawn (e, _) -> calls_in_expr acc e
+  | Ast.EAtom (_, args, _) -> List.fold_left calls_with_args acc args
+  | Ast.ESend (a, b, _) -> calls_with_args (calls_with_args acc a) b
+  | Ast.ESpawn (e, _) -> calls_with_args acc e
   | Ast.EResultRef _ -> acc
   | Ast.EDbg (None, _) -> acc
-  | Ast.EDbg (Some inner, _) -> calls_in_expr acc inner
-  | Ast.ELetFn (_, _, _, body, _) -> calls_in_expr acc body
-  | Ast.ELetQ (_, rhs, body, _) -> calls_in_expr (calls_in_expr acc rhs) body
-  | Ast.ELetStar (_, rhs, body, _) -> calls_in_expr (calls_in_expr acc rhs) body
-  | Ast.EAssert (e, _) -> calls_in_expr acc e
-  | Ast.EProof (p, _) -> List.fold_left calls_in_expr acc (Ast.proof_children p)
-  | Ast.ESigil (_, content, _) -> calls_in_expr acc content
-  | Ast.ERefineMsg (content, _, _) -> calls_in_expr acc content
+  | Ast.EDbg (Some inner, _) -> calls_with_args acc inner
+  | Ast.ELetFn (_, _, _, body, _) -> calls_with_args acc body
+  | Ast.ELetQ (_, rhs, body, _) -> calls_with_args (calls_with_args acc rhs) body
+  | Ast.ELetStar (_, rhs, body, _) -> calls_with_args (calls_with_args acc rhs) body
+  | Ast.EAssert (e, _) -> calls_with_args acc e
+  | Ast.EProof (p, _) -> List.fold_left calls_with_args acc (Ast.proof_children p)
+  | Ast.ESigil (_, content, _) -> calls_with_args acc content
+  | Ast.ERefineMsg (content, _, _) -> calls_with_args acc content
   | Ast.ELit _ | Ast.EVar _ -> acc
+
+(** [calls_with_args] projected to [(name, name_span, app_span)]. *)
+let calls_in_expr (acc : (string * Ast.span * Ast.span) list) (e : Ast.expr)
+    : (string * Ast.span * Ast.span) list =
+  List.rev_append
+    (List.rev_map (fun (n, ns, sp, _) -> (n, ns, sp)) (calls_with_args [] e)) acc
 
 (** [names_and_name_spans e] is [calls_in_expr] projected to the
     [(name, name_span)] pairs the typechecker's two former copies returned.

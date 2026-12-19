@@ -1649,6 +1649,218 @@ let test_run_interpreted_passes_ffi_sources () =
 
 (* -------------------------------------------------------------------- suite *)
 
+(* ------------------------------------- forge fix: typed Actor.call migration *)
+
+(* A project written against the untyped Actor.call API (before the typed
+   form, specs/2026-12-15-typed-actor-call-design.md): the actor in one file,
+   its callers in the entry, and every shape the rename has to reach -- a
+   sentinel call (Actor.call and the actor_call builtin), the actor's own
+   constructor with a placeholder for the channel, a handler that replies on
+   one branch only, and one that keeps the channel in a closure through
+   actor_reply_retain.  One `forge fix` must migrate it with no hand edit:
+   only call_untyped / reply_untyped renames, a project that checks with no
+   diagnostic at all, a program that prints what it printed before (the
+   expected output is what the pre-typed compiler's build printed), and a
+   second run that changes nothing.  @MOD@ stands for the scaffold's module
+   name. *)
+let untyped_counter_before = {|mod Counter do
+
+  type Req = GetReq | BumpReq | ParityReq | LaterReq
+
+  actor Tally do
+    state { n : Int }
+    init  { n: 1 }
+
+    on Get(reply_to) do
+      Actor.reply(reply_to, state.n)
+      state
+    end
+
+    on Bump(reply_to) do
+      let m = state.n + 5
+      actor_reply(reply_to, m)
+      { n: m }
+    end
+
+    on Parity(reply_to) do
+      if state.n % 2 == 0 do
+        Actor.reply(reply_to, 0)
+      else
+        ()
+      end
+      state
+    end
+
+    on Later(reply_to) do
+      let r = actor_reply_retain(reply_to)
+      let answer = fn v -> Actor.reply(r, v)
+      answer(state.n * 10)
+      state
+    end
+  end
+
+  fn start() do
+    spawn(Tally)
+  end
+
+  fn bump(pid) do
+    actor_call(pid, Bump(0), 1000)
+  end
+
+end
+|}
+
+let untyped_counter_after = {|mod Counter do
+
+  type Req = GetReq | BumpReq | ParityReq | LaterReq
+
+  actor Tally do
+    state { n : Int }
+    init  { n: 1 }
+
+    on Get(reply_to) do
+      Actor.reply_untyped(reply_to, state.n)
+      state
+    end
+
+    on Bump(reply_to) do
+      let m = state.n + 5
+      actor_reply_untyped(reply_to, m)
+      { n: m }
+    end
+
+    on Parity(reply_to) do
+      if state.n % 2 == 0 do
+        Actor.reply_untyped(reply_to, 0)
+      else
+        ()
+      end
+      state
+    end
+
+    on Later(reply_to) do
+      let r = actor_reply_retain(reply_to)
+      let answer = fn v -> Actor.reply_untyped(r, v)
+      answer(state.n * 10)
+      state
+    end
+  end
+
+  fn start() do
+    spawn(Tally)
+  end
+
+  fn bump(pid) do
+    actor_call_untyped(pid, Bump(0), 1000)
+  end
+
+end
+|}
+
+let untyped_entry_before = {|mod @MOD@ do
+
+  needs IO.Console
+
+  fn show(r) needs IO.Console do
+    match r do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println("error: " ++ e)
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = Counter.start()
+    show(Actor.call(pid, Counter.GetReq, 1000))
+    show(Counter.bump(pid))
+    show(actor_call(pid, Counter.ParityReq, 1000))
+    show(Actor.call(pid, Counter.LaterReq, 1000))
+  end
+
+end
+|}
+
+let untyped_entry_after = {|mod @MOD@ do
+
+  needs IO.Console
+
+  fn show(r) needs IO.Console do
+    match r do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println("error: " ++ e)
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = Counter.start()
+    show(Actor.call_untyped(pid, Counter.GetReq, 1000))
+    show(Counter.bump(pid))
+    show(actor_call_untyped(pid, Counter.ParityReq, 1000))
+    show(Actor.call_untyped(pid, Counter.LaterReq, 1000))
+  end
+
+end
+|}
+
+let with_mod_name m src =
+  match String.split_on_char '@' src with
+  | before :: "MOD" :: after -> before ^ m ^ String.concat "@" after
+  | _ -> src
+
+let run_to_string cmd =
+  let tmp = Filename.temp_file "fix_actor" ".out" in
+  let rc = Sys.command (Printf.sprintf "%s > %s 2>&1" cmd (Filename.quote tmp)) in
+  let out = read_file_text tmp in
+  (try Sys.remove tmp with Sys_error _ -> ());
+  (rc, out)
+
+let test_fix_migrates_untyped_actor_call () =
+  setup_hermetic_march ();
+  with_project ~project_type:Project.App (fun name root ->
+      let lib = Filename.concat root "lib" in
+      let entry = Filename.concat lib (name ^ ".march") in
+      let counter = Filename.concat lib "counter.march" in
+      (* The scaffold's entry names the module; keep its name. *)
+      let mod_name =
+        let first = List.hd (String.split_on_char '\n' (read_file_text entry)) in
+        match String.split_on_char ' ' first with
+        | "mod" :: m :: _ -> m
+        | _ -> Alcotest.failf "unexpected scaffolded entry: %s" first in
+      write_file counter untyped_counter_before;
+      write_file entry (with_mod_name mod_name untyped_entry_before);
+      (* Non-vacuity: the untyped project no longer compiles as written. *)
+      (match capture_fd2 (fun () -> Cmd_build.build ~release:false ()) with
+       | (Ok o, _) -> Alcotest.failf "the untyped project built before the fix: %s" o
+       | (Error _, _) -> ());
+      (match capture_fd2 (fun () -> Cmd_fix.run ()) with
+       | (Ok _, _) -> ()
+       | (Error e, err) -> Alcotest.failf "forge fix failed: %s\n%s" e err);
+      Alcotest.(check string) "the actor's file: reply renames only"
+        untyped_counter_after (read_file_text counter);
+      Alcotest.(check string) "the callers' file: call renames only"
+        (with_mod_name mod_name untyped_entry_after) (read_file_text entry);
+      (* No error, warning or hint is left, the rename hint included. *)
+      let (rc, out) = run_to_string
+          (Printf.sprintf "MARCH_LIB_PATH=%s march --check %s"
+             (Filename.quote lib) (Filename.quote entry)) in
+      if rc <> 0 || String.trim out <> "" then
+        Alcotest.failf "march --check after the fix (rc=%d):\n%s" rc out;
+      let bin =
+        match capture_fd2 (fun () -> Cmd_build.build ~release:false ()) with
+        | (Ok o, _) -> o
+        | (Error m, err) -> Alcotest.failf "build after the fix failed: %s\n%s" m err in
+      let (rc, out) = run_to_string (Filename.quote bin) in
+      Alcotest.(check int) "the program exits 0" 0 rc;
+      Alcotest.(check string) "the output it had before the fix" "1\n6\n0\n60\n" out;
+      (* A second run applies nothing. *)
+      (match capture_fd2 (fun () -> Cmd_fix.run ()) with
+       | (Ok _, _) -> ()
+       | (Error e, _) -> Alcotest.failf "second forge fix failed: %s" e);
+      Alcotest.(check string) "second run: the actor's file is unchanged"
+        untyped_counter_after (read_file_text counter);
+      Alcotest.(check string) "second run: the entry is unchanged"
+        (with_mod_name mod_name untyped_entry_after) (read_file_text entry))
+
+
 let () =
   setup_hermetic_march ();
   (* CI's macOS job keeps the native builds and runs and the symlink cases; the
@@ -1746,6 +1958,10 @@ let () =
         test_fix_paths_keeps_symlinks;
       Alcotest.test_case "a file and a symlink to it are fixed once" `Quick
         test_fix_paths_symlinked_twin_once;
+    ];
+    "forge fix: typed Actor.call", [
+      Alcotest.test_case "migrates an untyped project in one run" `Quick
+        test_fix_migrates_untyped_actor_call;
     ];
     "forge fix --contracts", [
       Alcotest.test_case "inserts @[no_alloc] and is idempotent" `Quick

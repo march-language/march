@@ -1,0 +1,10 @@
+exit: 1
+-- TYPE MISMATCH ------- errors/constructor_arity_1.march
+
+Constructor `Bump` expects 1 argument(s) but I got 0. [constructor_arity]
+
+23 |     match Actor.call(pid, Bump, 1000) do
+                               ^^^^
+
+
+

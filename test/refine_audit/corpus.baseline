@@ -218,6 +218,8 @@ native_entry_module_named_list: coverage audit (user + stdlib): 415 enforced, 0 
 native_entry_module_named_list: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_entry_module_named_string: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_entry_module_named_string: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_eq_long_list: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_eq_long_list: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_erased_float_reuse_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_erased_float_reuse_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_erased_float_slot_leak_probe: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -970,6 +972,22 @@ native_typed_array_map_closure_abi: coverage audit (user + stdlib): 415 enforced
 native_typed_array_map_closure_abi: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_typed_array_scalar_repr: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_typed_array_scalar_repr: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_abandon: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_abandon: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_forward: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_forward: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_forward_holder_dies: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_forward_holder_dies: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_forward_target_dies: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_forward_target_dies: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_held: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_held: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_panic: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_panic: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_payload: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_payload: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_shared_name: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_typed_call_shared_name: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_udp_close_after_datagram: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_udp_close_after_datagram: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_udp_close_while_recv: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
@@ -992,6 +1010,8 @@ native_unused_owned_param_direct_call_leak_probe: coverage audit (user + stdlib)
 native_unused_owned_param_direct_call_leak_probe: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_user_actor_named_like_stdlib: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_user_actor_named_like_stdlib: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_user_eq_dispatch: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_user_eq_dispatch: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_user_fn_named_like_builtin: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_user_fn_named_like_builtin: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_user_fn_named_own: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

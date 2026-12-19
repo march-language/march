@@ -26463,7 +26463,7 @@ let actor_invariant_suite =
             \    state { count : Int }\n\
             \    init { count: 0 }\n\
             \    on GetCount(reply_to) do\n\
-            \      Actor.reply(reply_to, state.count)\n\
+            \      Actor.reply_untyped(reply_to, state.count)\n\
             \      state\n\
             \    end\n\
             \    on Inc(n : {Int | _ > 0}) do\n\

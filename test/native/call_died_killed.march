@@ -15,7 +15,7 @@ mod Main do
 
     on Ask(reply_to) do
       let _ = receive()          -- waits for a message that never comes
-      Actor.reply(reply_to, 1)
+      Actor.reply_untyped(reply_to, 1)
       state
     end
   end
@@ -27,7 +27,7 @@ mod Main do
       kill(pid)
     end)
     let t0 = Authority.must(System.now_ms())
-    match Actor.call(pid, AskReq, 5000) do
+    match Actor.call_untyped(pid, AskReq, 5000) do
       Ok(_)  -> println("unexpected ok")
       Err(e) -> println(e)
     end

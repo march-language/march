@@ -15,7 +15,7 @@ mod Main do
     state { log : List(Int) }
     init  { log: [] }
     on GetLog(reply_to) do
-      Actor.reply(reply_to, state.log)
+      Actor.reply_untyped(reply_to, state.log)
       state
     end
     on Note(s : Int, k : Int) do
@@ -70,7 +70,7 @@ mod Main do
     send(b, Go(log, 2, k))
     send(c, Go(log, 3, k))
     run_until_idle()
-    match Actor.call(log, GetLogReq, 10000) do
+    match Actor.call_untyped(log, GetLogReq, 10000) do
       Ok(rev) ->
         let q = to_queue(List.reverse(rev))
         println("messages: " ++ int_to_string(Actor.Theory.qlen(q)))

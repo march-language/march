@@ -29,6 +29,17 @@ git log is authoritative for exact commits.
 - **`Actor.abandon(reply_to, reason)` declines a call.** The caller's `Actor.call` returns
   `Err("abandoned: " ++ reason)` at once instead of waiting out its timeout. Compiled and
   interpreted.
+- **Typed `Actor.call`.** A handler whose first parameter is `reply_to : Reply(T)` is a
+  call handler: `Actor.call(pid, Add(5), timeout)` sends its payload, routes by the
+  constructor (handler order no longer matters), and returns `Result(T, String)`.
+  - The typechecker rejects a reply of the wrong type, a result used at the wrong type,
+    a channel that is dropped or used twice, a call sent with `send`, and a reply channel
+    kept anywhere but a variable, a state field (alone, in an `Option` or as a
+    `LinearMap` value) or a plain message.
+  - A stored or forwarded channel follows its holder: if the actor holding it dies, the
+    call returns `Err("actor died")`.
+  - `Actor.ack(reply_to)` answers a `Reply(Unit)`.
+  - Compiled and interpreted.
 
 ### Fixed
 
@@ -59,8 +70,36 @@ git log is authoritative for exact commits.
 - **`RingBuf.make` refuses a capacity too large to allocate instead of corrupting memory.** `RingBuf.make(2305843009213693952)` (2^61) or larger now stops with `ring_buf_make: capacity too large (allocation overflow)`, compiled and interpreted. Before, the compiled program crashed or reported an RC underflow at the first push, and the interpreter died with an OCaml `Invalid_argument`.
 - **`Some(None)` no longer crashes when compiled if the inner type is never pinned down.** `Option.is_some(Some(None))` segfaulted compiled, and so did `Option.is_none`, `to_list`, `unwrap_or` and `zip` on it, `Option.is_some(Some(Some(None)))`, and `Array.get(Array.from_list([Some(None)]), 0)`. Giving the inner `None` a type (`let n : Option(Int) = None`) avoided it. The interpreter and `--target js` were already right.
 - **Curried callbacks return the right value when compiled.** `Enum.fold([1.5, 2.5, 10.0], 0.0, fn acc -> fn x -> acc +. x)` gave `10.` compiled instead of `14.`, and `Enum.reduce` and `Hamt.fold` with a Float accumulator were wrong in the same way. Only a callback called from a local function inside another function, as `Enum.fold` does, was affected: when that local function applied the callback to fewer arguments than it takes (`let g = f(acc)`) and returned a Float, the result was wrong, and an Int callback called that way was wrong too. Your own fold is affected only if it is written the same way, with a local helper function; a top-level function that calls its callback directly was always right. The interpreter and `--target js` were already right.
+- **Compiled `==` and `!=` use the type's own `impl Eq`.** A compiled program compared
+  two values field by field even when the type had a hand-written `Eq` impl, so
+  `Frac(1, 2) == Frac(2, 4)` and `Decimal.from_string("1.0") == Decimal.from_string("1.00")`
+  were `false` compiled and `true` interpreted, directly, through a generic `when Eq(t)`
+  function, inside `Option`, `Result`, a list or a derived wrapper, and in `List.member`.
+  They now call the impl compiled and with `--target js`, as the interpreter does.
+  `--jit` still compares some containers structurally: a stdlib type such as `Decimal`,
+  and a list, `Option` or `Result` of any type. Comparing a tuple of 2 to 5 components
+  used the components' own `Eq` impls on no backend; it does now (the prelude gains
+  `impl Eq` for 2- to 5-tuples). A tuple of 6 or more components still compares
+  structurally on every backend. Types whose `Eq` is derived, or that have none, keep
+  the fast structural compare. An impl that compares its own type with `==`
+  (`fn eq(a, b) do a == b end`) or calls `eq` on its own two parameters
+  (`fn eq(x, y) do eq(x, y) end`) now loops forever at 100% CPU compiled and with
+  `--target js`, as it already did interpreted: compare the fields, or use `derive Eq`.
+- **`==` on long lists no longer overflows the stack.** Comparing two lists of more than
+  about 50,000 elements crashed a compiled program (SIGBUS in the stack guard page) and
+  threw `RangeError` with `--target js`. Both now walk a list's tail in a loop, as does
+  any type whose last constructor field is the type itself.
 
 ### Changed
+
+- **The untyped call is now `Actor.call_untyped` / `Actor.reply_untyped`.** Run `forge fix`
+  to migrate: it renames both, in every file.
+  - Until then, `Actor.call` with a sentinel value, and a handler with an unannotated
+    `reply_to` that replies on only some paths or keeps the channel in a closure, fail to
+    compile, each with that fix.
+  - An unannotated handler that still compiles gets a hint.
+- **Hot code reload ABI 7.** A patch built by this release needs a server built by it: an
+  older server refuses it and needs one restart.
 
 - **A compiled `Actor.call` that can no longer be answered returns `Err("abandoned")` at
   once instead of waiting out its timeout.** That is when the handler returns without

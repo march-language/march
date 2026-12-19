@@ -1,0 +1,19 @@
+exit: 1
+-- ACTOR ------------ errors/reply_untyped_rename_5.march
+
+`reply_to` has no type, so `Later` is an untyped call handler: reply with `Actor.reply_untyped`, or annotate it `Reply(T)`. [reply_untyped_rename]
+
+11 |     on Later(reply_to) do
+                  ^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+13 -       let answer = fn v -> Actor.reply(r, v)
+13 +       let answer = fn v -> Actor.reply_untyped(r, v)
+
+    run `march --explain reply_untyped_rename`
+
+
+
+after fix: exit 0
