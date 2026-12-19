@@ -43,9 +43,17 @@ git log is authoritative for exact commits.
     call returns `Err("actor died")`.
   - `Actor.ack(reply_to)` answers a `Reply(Unit)`.
   - Compiled and interpreted.
+- **`Yaml.parse` reads block scalars.** Literal (`|`) and folded (`>`) scalars work after
+  `key:`, after `- ` and at the top level, with the strip (`-`) and keep (`+`) chomping
+  indicators and an explicit indentation digit. The body is raw text and the value is always
+  a `YStr`. Every GitHub workflow with a `run: |` step now parses; before, block scalars
+  were an error.
 
 ### Fixed
 
+- **`Yaml.parse` reads CRLF input where a key opens a nested collection.** `k:` followed by
+  `\r\n` and an indented map or a `- ` list failed with "unexpected content after the
+  document"; only `\n` worked.
 - **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
   about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
   text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.
