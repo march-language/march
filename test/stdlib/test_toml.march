@@ -360,6 +360,29 @@ mod TestToml do
       ()
     end
 
+    test "leading zeros are an error" do
+      let _ = parse_err("a = 007")
+      let _ = parse_err("a = 00")
+      let _ = parse_err("a = +01")
+      let _ = parse_err("a = -01")
+      let _ = parse_err("a = 0_1")
+      let _ = parse_err("a = 00.5")
+      let _ = parse_err("a = 01e2")
+      ()
+    end
+
+    test "zero alone, signed zero and exponent leading zeros are fine" do
+      Test.assert_eq(get_int(parse_ok("a = 0"), "a"), 0, "0")
+      Test.assert_eq(get_int(parse_ok("a = +0"), "a"), 0, "+0")
+      Test.assert_eq(get_int(parse_ok("a = -0"), "a"), 0, "-0")
+      Test.assert_eq(get_int(parse_ok("a = 10"), "a"), 10, "10")
+      Test.assert_eq(get_float(parse_ok("a = 0.5"), "a"), 0.5, "0.5")
+      Test.assert_eq(get_float(parse_ok("a = -0.5"), "a"), -0.5, "-0.5")
+      Test.assert_eq(get_float(parse_ok("a = 1e07"), "a"), 10000000.0, "1e07")
+      Test.assert_eq(get_float(parse_ok("a = 1.5E-02"), "a"), 0.015, "1.5E-02")
+      Test.assert_eq(get_float(parse_ok("a = 0e0"), "a"), 0.0, "0e0")
+    end
+
   end
 
   -- ── Boolean values ─────────────────────────────────────────────────────────

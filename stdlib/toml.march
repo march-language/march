@@ -455,11 +455,13 @@ mod Toml do
 
   -- The float is built from the digit text, never from a converted Int, so
   -- an integer part past the Int range still parses, and `-0.0` keeps its
-  -- sign.
-  pfn float_value(st, src, st_end) do
+  -- sign. parse_number only builds text in string_to_float's grammar
+  -- (digits, `.`, digits, optional exponent; an overflow is `inf`), so it is
+  -- never None.
+  pfn float_value(src) do
     match string_to_float(src) do
-    Some(f) -> Ok((TFloat(f), st_end))
-    None -> err(st, "invalid float")
+    Some(f) -> TFloat(f)
+    None -> panic("Toml: unreachable, float text did not parse: " ++ src)
     end
   end
 
@@ -472,7 +474,11 @@ mod Toml do
       let sign_str = if sign < 0 do "-" else "" end
       let (int_str, st2) = parse_digits(st)
       let b2 = cur_byte(st2)
-      if b2 == 46 do
+      -- TOML forbids leading zeros in an integer or a float's integer part
+      -- (`0`, `+0` and `-0` are fine); an exponent may have them.
+      if string_byte_length(int_str) > 1 && string_byte_at(int_str, 0) == 48 do
+        err(st, "leading zeros are not allowed")
+      else if b2 == 46 do
         let st3 = advance(st2)
         let (frac_str, st4) = parse_digits(st3)
         if frac_str == "" do err(st3, "expected digit after '.'")
@@ -480,14 +486,14 @@ mod Toml do
           match parse_exp_part(st4) do
           Err(e) -> Err(e)
           Ok((exp_str, st5)) ->
-            float_value(st, sign_str ++ int_str ++ "." ++ frac_str ++ exp_str, st5)
+            Ok((float_value(sign_str ++ int_str ++ "." ++ frac_str ++ exp_str), st5))
           end
         end
       else if b2 == 101 || b2 == 69 do
         match parse_exp_part(st2) do
         Err(e) -> Err(e)
         Ok((exp_str, st5)) ->
-          float_value(st, sign_str ++ int_str ++ ".0" ++ exp_str, st5)
+          Ok((float_value(sign_str ++ int_str ++ ".0" ++ exp_str), st5))
         end
       else
         -- string_to_int gives None past the Int range, and parsing the sign
@@ -496,7 +502,7 @@ mod Toml do
         Some(n) -> Ok((TInt(n), st2))
         None -> err(st, "integer out of range")
         end
-      end end
+      end end end
     end end
   end
 

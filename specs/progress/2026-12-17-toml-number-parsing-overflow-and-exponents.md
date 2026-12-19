@@ -24,3 +24,16 @@ and `-0.0` keeps its sign (it used to be `0.0 -. 0.0`, which is `+0.0`). `parse_
 `1e`, `1e+`, `1.5e` and `1E-` are errors; an empty fraction (`1.`, `1.e5`) is an error too. A
 `string_to_float` failure is an error instead of `0.0`. `+nan` is accepted like `nan` and `-nan`.
 Tests: "Number edge cases" group in `test/stdlib/test_toml.march`, passing interpreted and compiled.
+
+## Follow-ups (2026-12-19)
+
+- Leading zeros: `parse_number` returns `Err("leading zeros are not allowed")` when the integer
+  part has more than one digit and starts with `0` (`007`, `00`, `+01`, `0_1`, `00.5`, `01e2`), as
+  TOML 1.0 requires. `0`, `+0`, `-0`, `0.5` and exponent digits (`1e07`) are unaffected.
+- `float_value`'s `None -> err(st, "invalid float")` arm could not be reached: `parse_number` only
+  builds text in `string_to_float`'s grammar (the C, OCaml and JS versions share it, and an
+  overflowing exponent gives `inf`, not `None`). `float_value` now returns the value itself, and the
+  `None` arm panics as unreachable instead of posing as a parse error.
+
+Tests: "leading zeros are an error" and "zero alone, signed zero and exponent leading zeros are
+fine" in the "Number edge cases" group of `test/stdlib/test_toml.march`.
