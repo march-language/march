@@ -278,6 +278,7 @@ ul,ol{margin:8px 0;padding-left:24px}li{margin:4px 0;line-height:1.6}
 <a class="sl" href="Regex.html#fn-matches_opts"><span class="sb-kind" style="color:var(--fn)">F</span>matches_opts</a>
 <a class="sl" href="Regex.html#fn-replace"><span class="sb-kind" style="color:var(--fn)">F</span>replace</a>
 <a class="sl" href="Regex.html#fn-replace_all"><span class="sb-kind" style="color:var(--fn)">F</span>replace_all</a>
+<a class="sl" href="Regex.html#fn-search_steps"><span class="sb-kind" style="color:var(--fn)">F</span>search_steps</a>
 <a class="sl" href="Regex.html#fn-split"><span class="sb-kind" style="color:var(--fn)">F</span>split</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="RemoteCall.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="RemoteCall.html">RemoteCall</a></div></div>
 <div class="sb-group"><div class="sb-group-hdr" data-href="Result.html"><span class="sb-chevron" style="visibility:hidden">&#9656;</span><a class="sl" href="Result.html">Result</a></div></div>
@@ -415,6 +416,7 @@ march&gt; <span class="tok-ty">Regex</span>.replace_all(<span class="tok-str">&q
 <span class="tok-str">&quot;abc&quot;</span>
 march&gt; <span class="tok-ty">Regex</span>.replace_all(<span class="tok-str">&quot;x*&quot;</span>, <span class="tok-str">&quot;-&quot;</span>, <span class="tok-str">&quot;abc&quot;</span>)
 <span class="tok-str">&quot;-a-b-c-&quot;</span></code></pre></div></div>
+<div class="item" id="fn-search_steps"><div class="ih"><span class="badge bfn">fn</span><span class="name">search_steps</span><span class="sig">search_steps(pattern : String, string : String) : Int</span><a class="anchor-link" href="#fn-search_steps" title="Link">#</a></div><div class="ib"><p>Test probe, not API: the number of input bytes the NFA steps over while <code>find_all</code>, <code>replace_all</code> and <code>split</code> (which share one search sequence) walk <code>string</code> for <code>pattern</code>, plus one per search. Linear in the input and the match count; the regression test for the quadratic rescan asserts a bound on it instead of timing anything. <code>0</code> for an invalid pattern.</p></div></div>
 <div class="item" id="fn-split"><div class="ih"><span class="badge bfn">fn</span><span class="name">split</span><span class="sig">split(pattern, string)</span><a class="anchor-link" href="#fn-split" title="Link">#</a></div><div class="ib"><p>Split <code>string</code> on matches of <code>pattern</code>. Returns the list of substrings between matches, including empty strings for adjacent or leading/trailing matches; <code>[string]</code> when nothing matches or the pattern is invalid. A pattern that matches the empty string splits between every character, with an empty string at each end.</p><pre data-try="Regex.split(&quot;\\s+&quot;, &quot;hello   world  foo&quot;)
 Regex.split(&quot;,&quot;, &quot;a,b,c&quot;)
 Regex.split(&quot;,&quot;, &quot;,a,,b&quot;)
