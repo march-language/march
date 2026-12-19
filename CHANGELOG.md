@@ -43,6 +43,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Regex` class escapes work inside brackets.** `[\d.]+`, `[^\s]+` and `[\w-]+` treated
+  `\d`, `\s` and `\w` as the letters `d`, `s` and `w`. They now mean digit, space and word
+  character, as outside a class, and `\D`, `\W` and `\S` work inside a class too.
 - **`Xml.parse` decodes character references.** `&#65;` and `&#x42;` were read as `?`.
   Other unknown entities such as `&nbsp;` are now errors rather than `?`. Comments and
   processing instructions after the root element are allowed. Elements may nest at most 512

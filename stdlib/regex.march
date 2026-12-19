@@ -11,6 +11,7 @@
 --   [abc]               character class (any of a, b, c)
 --   [a-z]               character range in a class
 --   [^abc]              negated character class
+--   [\d.]  [\w-]        class escapes (\d \D \w \W \s \S) inside a class
 --   \d  \D              digit / non-digit
 --   \w  \W              word char (alphanumeric + _) / non-word
 --   \s  \S              whitespace / non-whitespace
@@ -69,13 +70,18 @@ mod Regex do
   ptype RegexAtom =
       RALit(Int)                  -- byte code of the literal
     | RAAny
-    | RAClass(Bool, List(Int))    -- Bool = negated; Int = byte code
+    | RAClass(Bool, List(ClassPart))    -- Bool = negated
     | RADigit
     | RAWord
     | RASpace
     | RANotDigit
     | RANotWord
     | RANotSpace
+
+  -- One piece of a `[...]` class: an inclusive range (a single character is
+  -- a range of one; `\d`, `\w`, `\s` expand to ranges), or a negated
+  -- escape, which no finite list of ranges can express as compactly.
+  ptype ClassPart = CPRange(Int, Int) | CPNotDigit | CPNotWord | CPNotSpace
 
   ptype RegexQuant = QOne | QZeroOrMore | QOneOrMore | QOptional
 
@@ -97,6 +103,20 @@ mod Regex do
     match xs do
     Nil -> false
     Cons(h, t) -> if h == x do true else list_contains_int(t, x) end
+    end
+  end
+
+  pfn class_has(parts, c) do
+    match parts do
+    Nil -> false
+    Cons(part, rest) ->
+      let hit = match part do
+                CPRange(lo, hi) -> c >= lo && c <= hi
+                CPNotDigit -> !is_digit_byte(c)
+                CPNotWord -> !is_word_byte(c)
+                CPNotSpace -> !is_space_byte(c)
+                end
+      if hit do true else class_has(rest, c) end
     end
   end
 
@@ -133,8 +153,8 @@ mod Regex do
     RANotDigit -> !is_digit_byte(c)
     RANotWord -> !is_word_byte(c)
     RANotSpace -> !is_space_byte(c)
-    RAClass(negated, class_bytes) -> do
-      let found = list_contains_int(class_bytes, c)
+    RAClass(negated, parts) -> do
+      let found = class_has(parts, c)
       if negated do !found else found end
     end
     end
@@ -301,8 +321,8 @@ mod Regex do
     RANotDigit -> !is_digit_byte(c)
     RANotWord -> !is_word_byte(c)
     RANotSpace -> !is_space_byte(c)
-    RAClass(negated, class_bytes) -> do
-      let found = list_contains_int(class_bytes, c)
+    RAClass(negated, parts) -> do
+      let found = class_has(parts, c)
       if negated do !found else found end
     end
     end
@@ -601,9 +621,25 @@ mod Regex do
   -- ']'=93 '^'=94 '$'=36 'd'=100 'D'=68 'w'=119 'W'=87 's'=115 'S'=83
   -- 'n'=110 'r'=114 't'=116.
 
+  -- The class parts an escape `\e` stands for inside `[...]`: the class
+  -- escapes as outside a class, `\n` `\r` `\t` as control bytes, and any
+  -- other escaped byte as itself (`\]`, `\-`, `\\`).
+  pfn class_escape_parts(e, acc) do
+    if e == 100 do Cons(CPRange(48, 57), acc)
+    else if e == 119 do Cons(CPRange(95, 95), Cons(CPRange(97, 122), Cons(CPRange(65, 90), Cons(CPRange(48, 57), acc))))
+    else if e == 115 do Cons(CPRange(32, 32), Cons(CPRange(9, 13), acc))
+    else if e == 68 do Cons(CPNotDigit, acc)
+    else if e == 87 do Cons(CPNotWord, acc)
+    else if e == 83 do Cons(CPNotSpace, acc)
+    else if e == 110 do Cons(CPRange(10, 10), acc)
+    else if e == 114 do Cons(CPRange(13, 13), acc)
+    else if e == 116 do Cons(CPRange(9, 9), acc)
+    else Cons(CPRange(e, e), acc) end end end end end end end end end
+  end
+
   -- Parse a character class body (between [ and ]), starting at byte `i`
   -- (the byte just after '[' or "[^").
-  -- Returns Ok((class_bytes, next_i)) or Err(message).
+  -- Returns Ok((parts, next_i)) or Err(message).
   pfn parse_class_body(pattern, i, acc) do
     let b = string_byte_at(pattern, i)
     if b < 0 do Err("unterminated character class '[...]'")
@@ -611,15 +647,7 @@ mod Regex do
     else if b == 92 do do
       let e = string_byte_at(pattern, i + 1)
       if e < 0 do Err("unterminated character class '[...]'")
-      else do
-        let ch =
-          if e == 110 do 10
-          else if e == 114 do 13
-          else if e == 116 do 9
-          else e end end end
-        parse_class_body(pattern, i + 2, Cons(ch, acc))
-      end
-    end
+      else parse_class_body(pattern, i + 2, class_escape_parts(e, acc)) end
     end
     else do
       -- Possible range notation: b '-' c2 expands b..c2 inclusive.
@@ -628,19 +656,12 @@ mod Regex do
         let c2 = string_byte_at(pattern, i + 2)
         if c2 == 93 || c2 < 0 do
           -- '-' at end (or class truncated): treat '-' as literal.
-          parse_class_body(pattern, i + 1, Cons(b, acc))
-        else do
-          let lo = b
-          let hi = c2
-          fn add_range(code, a) do
-            if code > hi do a
-            else add_range(code + 1, Cons(code, a)) end
-          end
-          parse_class_body(pattern, i + 3, add_range(lo, acc))
-        end
+          parse_class_body(pattern, i + 1, Cons(CPRange(b, b), acc))
+        else
+          parse_class_body(pattern, i + 3, Cons(CPRange(b, c2), acc))
         end
       else
-        parse_class_body(pattern, i + 1, Cons(b, acc))
+        parse_class_body(pattern, i + 1, Cons(CPRange(b, b), acc))
       end
     end
     end end end
@@ -680,7 +701,7 @@ mod Regex do
         else (false, i + 1) end
       match parse_class_body(pattern, i2, Nil) do
       Err(e) -> Err(e)
-      Ok((class_bytes, next_i)) -> Ok((RAClass(negated, class_bytes), next_i))
+      Ok((parts, next_i)) -> Ok((RAClass(negated, parts), next_i))
       end
     end
     else do
@@ -929,6 +950,8 @@ mod Regex do
       Some("42")
       march> Regex.find("xyz", "hello")
       None
+      march> Regex.find("[\\d.]+", "v1.25b")
+      Some("1.25")
   """
   fn find(pattern, string) do
     match compile(pattern) do

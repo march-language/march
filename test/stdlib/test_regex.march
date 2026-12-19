@@ -267,6 +267,38 @@ describe "Regex" do
 
   end
 
+  describe "class escapes" do
+
+    test "\\d, \\s and \\w inside brackets are classes" do
+      assert (Regex.find("[\\d.]+", "v1.25b") == Some("1.25"))
+      assert (Regex.find("[\\d]+", "abd12") == Some("12"))
+      assert (Regex.find("[^\\s]+", "sass y") == Some("sass"))
+      assert (Regex.find("[\\s,]+", "a ,\tb") == Some(" ,\t"))
+      assert (Regex.find("[\\w-]+", "  foo-bar_1!") == Some("foo-bar_1"))
+    end
+
+    test "negated escapes inside brackets" do
+      assert (Regex.find("[\\D]+", "12ab") == Some("ab"))
+      assert (Regex.find("[\\W]+", "ab, c") == Some(", "))
+      assert (Regex.find("[\\S]+", "  xy ") == Some("xy"))
+      assert (Regex.find("[^\\D]+", "ab34") == Some("34"))
+    end
+
+    test "escaped bracket and literal escapes" do
+      assert (Regex.find("[\\]]+", "a]]b") == Some("]]"))
+      assert (Regex.find("[\\-a]+", "x-a-y") == Some("-a-"))
+      assert (Regex.find("[\\n]", "a\nb") == Some("\n"))
+    end
+
+    test "both engines agree on class escapes" do
+      assert agree_find("[\\d.]+", "v1.25b")
+      assert agree_find("[^\\s]+", "sass y")
+      assert agree_find("[\\D]+", "12ab")
+      assert agree("[\\w-]+$", "foo-bar")
+    end
+
+  end
+
 end
 
 end
