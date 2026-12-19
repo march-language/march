@@ -46,6 +46,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- Compiled `record_get(r, k) == Some(None)` no longer segfaults. Since the `Some(None)` niche fix (b63216221), a call site typed `Option(Option(_))` read `record_get`'s niche-encoded answer as a boxed cell; it is now re-wrapped as `None` / `Some(v)` there.
 - **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
   about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
   text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.

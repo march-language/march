@@ -1,0 +1,41 @@
+-- record_get answers in the niche encoding (None = null). Where the call site
+-- decodes a boxed Option -- Option(Option(_)), since b632162 also
+-- Option(Option(unknown)) -- the answer is re-encoded, with presence taken
+-- from record_has_key: `record_get(r, k) == Some(None)` used to SIGSEGV at
+-- 0x8, and a stored None read back as an absent key.
+mod RecordGetNestedOption do
+  needs IO.Console
+
+  pfn show_nested(o : Option(Option(Int))) : String do
+    match o do
+      None -> "absent"
+      Some(None) -> "some(none)"
+      Some(Some(n)) -> "some(some(" ++ int_to_string(n) ++ "))"
+    end
+  end
+
+  fn main() do
+    let r = record_put(record_from_list([]), "bio", None)
+    let r2 = record_put(r, "age", Some(41))
+    let r3 = record_put(r2, "pi", 3.5)
+    let r4 = record_put(r3, "zero", 0.0)
+    let r5 = record_put(r4, "name", "ada")
+    println(bool_to_string(record_get(r5, "bio") == Some(None)))
+    println(bool_to_string(record_get(r5, "missing") == Some(None)))
+    println(bool_to_string(record_get(r5, "age") == Some(Some(41))))
+    println(bool_to_string(record_get(r5, "age") == Some(None)))
+    println(show_nested(record_get(r5, "bio")))
+    println(show_nested(record_get(r5, "age")))
+    println(show_nested(record_get(r5, "missing")))
+    let s = match record_get(r5, "bio") do
+      Some(None) -> "some(none)"
+      Some(Some(_)) -> "some(some)"
+      None -> "none"
+    end
+    println(s)
+    println(bool_to_string(record_get(r5, "pi") == Some(3.5)))
+    println(bool_to_string(record_get(r5, "zero") == Some(0.0)))
+    println(bool_to_string(record_get(r5, "name") == Some("ada")))
+    println(bool_to_string(record_get(r5, "missing") == Some("ada")))
+  end
+end
