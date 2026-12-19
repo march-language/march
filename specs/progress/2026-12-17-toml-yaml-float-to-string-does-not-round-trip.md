@@ -20,8 +20,18 @@ float such as `2.0` does not read back as an Int. `0.1 +. 0.2` is now `0.3000000
 Tests: in `test/stdlib/test_toml.march`, exact text for `0.1 + 0.2`, `2.0`, `-0.0` and the
 specials, and a `Check.all` property over the specials, `-0.0`, a few extremes and
 `Gen.float(-1.0e9, 1.0e9)`: parsing `a = <text>` gives a `TFloat` with the same value (NaN
-compared with `float_is_nan`) and the same text. The same pair in `test/stdlib/test_yaml.march`,
-except the property covers finite values and `-0.0` only: on this branch `Yaml.parse` reads
-`.inf`, `-.inf` and `.nan` as strings, until `coerce_scalar` learns them in the stdlib fuzz plan's
-Task 2 (`specs/todos/2026-12-19-yaml-float-specials-roundtrip-test.md`). Passing interpreted
+compared with `float_is_nan`) and the same text. The same pair in `test/stdlib/test_yaml.march`, specials included. Passing interpreted
 (`test_stdlib_march.exe test toml|yaml`) and compiled (`--compile --test`).
+
+### Review fixes (2026-12-19)
+
+- `Yaml.parse` read `.inf`, `-.inf` and `.nan` as strings, so the new writer turned a YAML
+  infinity into `YStr(".inf")` on the way back. `coerce_scalar` now reads exactly the YAML 1.2
+  core-schema spellings (`.inf`, `.Inf`, `.INF`, the same with `+` or `-`, and `.nan`, `.NaN`,
+  `.NAN`) as `YFloat`, before the general float path. A `YStr` spelled that way is quoted on
+  output, since `needs_quoting` goes through `coerce_scalar`. This closes
+  `specs/progress/2026-12-19-yaml-float-specials-roundtrip-test.md`.
+- `float_text` read the sign of zero from `float_to_string`, which drops it on the JS backend,
+  so `-0.0` was written as `0.0` there. It now uses `math_atan2(f, -1.0) < 0.0` (float division by
+  zero panics in March). `test/native/string_to_float_grammar` prints `Toml.to_string` and
+  `Yaml.to_string` of `-0.0`, compiled, interpreted and under `--target js`.

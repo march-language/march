@@ -1072,8 +1072,9 @@ mod Toml do
     else if f == float_infinity() do "inf"
     else if f == float_neg_infinity() do "-inf"
     else if f == 0.0 do
-      -- float_to_string keeps the sign of zero; == does not see it.
-      if string_byte_at(float_to_string(f), 0) == 45 do "-0.0" else "0.0" end
+      -- == does not see the sign of zero, float_to_string drops it on JS, and
+      -- dividing by zero panics; atan2(-0.0, -1.0) is -pi, atan2(0.0, -1.0) pi.
+      if math_atan2(f, -1.0) < 0.0 do "-0.0" else "0.0" end
     else
       let s = json_number_string(f)
       if String.contains(s, ".") || String.contains(s, "e") do s

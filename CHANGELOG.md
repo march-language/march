@@ -46,9 +46,11 @@ git log is authoritative for exact commits.
 - **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
   about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
   text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.
+  `Yaml.parse` reads the core schema's `.inf`, `-.inf` and `.nan` (any of their three
+  spellings) as floats.
 - **`Toml.parse` keeps every element of nested arrays of tables.** `[[a]]` then `[[a.b]]`
-  lost all but the last `a`, `[a.b]` inside an array of tables was a type conflict, and
-  `[a]` then `[[a]]` silently replaced the table. All three now follow TOML 1.0.
+  lost all but the last `a`, and `[a.b]` inside an array of tables was a type conflict;
+  both now parse. `[a]` then `[[a]]` silently replaced the table; it is now an error.
 - **`Toml.parse` returns an error for numbers out of range and bad exponents.** An integer
   past the Int range aborted with an overflow panic; it is an error now. `1e` and `1.` parsed
   as `0.0` and `007` as `7`; all three are errors. `1E-2`, `+nan` and

@@ -10,3 +10,10 @@ to_string and parse") covers finite values and `-0.0` only.
 Once PR #1573 has merged: add `float_nan()`, `float_infinity()` and `float_neg_infinity()` to
 that test's `specials`, make `float_round_trips` compare NaN with `float_is_nan` (as the TOML
 test does), drop the comment above the test, and move this file to `specs/progress/`.
+
+## Done (2026-12-19)
+
+Done in PR #1572 itself rather than after #1573: `coerce_scalar` there reads the core-schema
+spellings of infinity and NaN, and the YAML round-trip property and exact-text tests include
+NaN and both infinities. See
+`specs/progress/2026-12-17-toml-yaml-float-to-string-does-not-round-trip.md`.

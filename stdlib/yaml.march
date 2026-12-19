@@ -376,6 +376,19 @@ mod Yaml do
     "NULL"  -> YNull
     "~"     -> YNull
     ""      -> YNull
+    -- The YAML 1.2 core schema's infinity and NaN spellings.
+    ".inf"  -> YFloat(float_infinity())
+    ".Inf"  -> YFloat(float_infinity())
+    ".INF"  -> YFloat(float_infinity())
+    "+.inf" -> YFloat(float_infinity())
+    "+.Inf" -> YFloat(float_infinity())
+    "+.INF" -> YFloat(float_infinity())
+    "-.inf" -> YFloat(float_neg_infinity())
+    "-.Inf" -> YFloat(float_neg_infinity())
+    "-.INF" -> YFloat(float_neg_infinity())
+    ".nan"  -> YFloat(float_nan())
+    ".NaN"  -> YFloat(float_nan())
+    ".NAN"  -> YFloat(float_nan())
     _ ->
       match string_to_int(s) do
       Some(n) -> YInt(n)
@@ -1207,8 +1220,9 @@ mod Yaml do
     else if f == float_infinity() do ".inf"
     else if f == float_neg_infinity() do "-.inf"
     else if f == 0.0 do
-      -- float_to_string keeps the sign of zero; == does not see it.
-      if string_byte_at(float_to_string(f), 0) == 45 do "-0.0" else "0.0" end
+      -- == does not see the sign of zero, float_to_string drops it on JS, and
+      -- dividing by zero panics; atan2(-0.0, -1.0) is -pi, atan2(0.0, -1.0) pi.
+      if math_atan2(f, -1.0) < 0.0 do "-0.0" else "0.0" end
     else
       let s = json_number_string(f)
       if String.contains(s, ".") || String.contains(s, "e") do s
