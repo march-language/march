@@ -4,6 +4,8 @@
 mod TestYaml do
 
   use Yaml.*
+  needs IO.Clock
+  needs IO.Process
 
   pfn parse_ok(src) do
     match Yaml.parse(src) do
@@ -13,6 +15,31 @@ mod TestYaml do
       Yaml.YamlError(msg, line, col) ->
         panic("parse failed at " ++ int_to_string(line) ++ ":" ++ int_to_string(col) ++ ": " ++ msg)
       end
+    end
+  end
+
+  -- -0.0, built from text: `0.0 -. 0.0` is +0.0.
+  pfn neg_zero() do
+    match string_to_float("-0.0") do
+    Some(f) -> f
+    None -> panic("-0.0 does not parse")
+    end
+  end
+
+  -- `a: <to_string(f)>` parses back to a YFloat equal to f (NaN for NaN),
+  -- with the same text, so the same sign for zero.
+  pfn float_round_trips(f) do
+    let text = Yaml.to_string(Yaml.YFloat(f))
+    match Yaml.parse("a: " ++ text) do
+    Ok(v) ->
+      match Yaml.get(v, "a") do
+      Some(Yaml.YFloat(g)) ->
+        if float_is_nan(f) do float_is_nan(g)
+        else g == f && Yaml.to_string(Yaml.YFloat(g)) == text
+        end
+      _ -> false
+      end
+    Err(_) -> false
     end
   end
 
@@ -377,6 +404,44 @@ mod TestYaml do
 
     test "null to_string" do
       Test.assert_eq(Yaml.to_string(Yaml.YNull), "null", "null")
+    end
+
+    test "float to_string is the shortest text that reads back" do
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(0.1 +. 0.2)), "0.30000000000000004", "0.1 + 0.2")
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(2.0)), "2.0", "whole float")
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(neg_zero())), "-0.0", "negative zero")
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(float_nan())), ".nan", "nan")
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(float_infinity())), ".inf", "inf")
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(float_neg_infinity())), "-.inf", "-inf")
+    end
+
+    test "the core-schema spellings of infinity and NaN parse as floats" do
+      let pos = [".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF"]
+      let neg = ["-.inf", "-.Inf", "-.INF"]
+      let nan = [".nan", ".NaN", ".NAN"]
+      List.each(pos, fn t ->
+        Test.assert_eq(Yaml.get(parse_ok("a: " ++ t), "a"), Some(Yaml.YFloat(float_infinity())), t))
+      List.each(neg, fn t ->
+        Test.assert_eq(Yaml.get(parse_ok("a: " ++ t), "a"), Some(Yaml.YFloat(float_neg_infinity())), t))
+      List.each(nan, fn t ->
+        match Yaml.get(parse_ok("a: " ++ t), "a") do
+        Some(Yaml.YFloat(g)) -> Test.assert_eq(float_is_nan(g), true, t)
+        _ -> panic(t ++ " is not a float")
+        end)
+    end
+
+    test "a string spelled like a special float stays a string" do
+      let v = Yaml.YMap([("a", Yaml.YStr(".inf")), ("b", Yaml.YStr(".NaN"))])
+      let v2 = parse_ok(Yaml.to_string(v))
+      Test.assert_eq(Yaml.get(v2, "a"), Some(Yaml.YStr(".inf")), "a")
+      Test.assert_eq(Yaml.get(v2, "b"), Some(Yaml.YStr(".NaN")), "b")
+    end
+
+    test "floats round-trip through to_string and parse" do
+      let specials = [float_nan(), float_infinity(), float_neg_infinity(), 0.0, neg_zero(),
+                      0.1 +. 0.2, 2.0, 1.0e-7, 1.0e20, 1.0e300, 5.0e-324]
+      let g = Gen.one_of([Gen.float(-1.0e9, 1.0e9), Gen.one_of(List.map(specials, fn f -> Gen.constant(f)))])
+      Check.all(g, fn f -> float_round_trips(f))
     end
 
     test "round-trip simple map" do

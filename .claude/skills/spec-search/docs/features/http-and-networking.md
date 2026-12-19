@@ -71,7 +71,9 @@ High-level composable client with Req-style pipeline (request steps → transpor
 - `with_redirects(client, max)` (line 83): Enable redirect following
 - `with_retry(client, max_attempts, backoff_ms)` (line 90): Enable retry with backoff
 - `run(client, req)` (line 253): Execute full pipeline (request steps → transport → redirects → response steps)
-- `with_connection(client, url, callback)` (line 288): Keep-alive connection reuse
+- `with_connection(client, url, callback)`: Keep-alive connection reuse. The callback gets an
+  affine `Connection`; `request_on(conn, req)` returns `(conn, result)`, the connection to use
+  next and the result. `close(conn)` closes it at a known point.
 - `stream_get(client, url, on_chunk)` (line 318): Stream body with callback
 
 **Built-in Steps**:
@@ -104,6 +106,8 @@ Request-response handler with Plug-style middleware pipeline.
 **Conn Transforms** (lines 120-175):
 - `put_resp_header(conn, name, value)` (line 120): Add response header
 - `assign(conn, key, value)` (line 127): Store user data in assigns
+- `send_early_hints(conn, headers)`: Opt in to an immediate HTTP/1.1 103 with
+  its own headers, then continue the pipeline to produce the final response
 - `send_resp(conn, status, body)` (line 136): Set response + mark halted
 - `halt(conn)` (line 144): Mark as halted (stops pipeline)
 - `text`, `json`, `html`, `redirect` (lines 153-175): Convenience response helpers
@@ -514,10 +518,19 @@ Performance benchmarks under `bench/`:
 - Opens connection → sends request → receives response → closes
 - Each request is independent
 
-**Keep-Alive Requests** (Layer 2: `HttpTransport.request_on`, Layer 3: `HttpClient.with_connection`):
+**Keep-Alive Requests, Layer 2** (`HttpTransport.connect` + `HttpTransport.request_on(s, req)`):
 - Caller manages the `Socket`'s lifecycle
 - Multiple requests on same connection
 - Caller responsible for closing with `Socket.close(s)`
+
+**Keep-Alive Requests, Layer 3** (`HttpClient.with_connection` + `HttpClient.request_on(conn, req)`):
+- The callback holds an affine `Connection`; each `request_on` uses it up and returns
+  `(conn, result)`. Reusing an old `conn` is a compile error (`linear_used_twice`)
+- When a request fails and the transport reconnects (up to the client's `max_retries`), the
+  returned `conn` holds the new socket, so the requests after it reuse it
+- `with_connection` closes the socket it opened when the callback returns. A socket opened
+  by a reconnect is closed when its `conn` is dropped (at once when compiled, at a later
+  garbage collection in the interpreter) or by `HttpClient.close(conn)`
 
 ### Server Connection Management
 

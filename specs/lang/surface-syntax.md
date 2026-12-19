@@ -990,18 +990,22 @@ actor Counter do
     { state with count: state.count + 1 }
   end
 
-  on GetCount(reply_to) do
-    send(reply_to, state.count)
+  on GetCount(reply_to : Reply(Int)) do   -- a call handler
+    Actor.reply(reply_to, state.count)   -- exactly once per path (Reply is linear)
     state
   end
 end
 ```
 
-Spawn an actor and send messages:
+Spawn an actor, send messages, and call it:
 
 ```march
 let pid = spawn(Counter)
 send(pid, Increment())
+match Actor.call(pid, GetCount, 1000) do   -- the handler's own constructor, no channel
+  Ok(n)  -> n
+  Err(e) -> -1                             -- timeout, abandoned, or the actor died
+end
 ```
 
 A mailbox bound declared with the actor (after `init`, before any `supervise`

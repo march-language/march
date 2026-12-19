@@ -2,6 +2,8 @@
 -- Run with: march test test/stdlib/test_toml.march
 
 mod TestToml do
+  needs IO.Clock
+  needs IO.Process
 
   -- ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -62,6 +64,31 @@ mod TestToml do
     match Toml.get_array(v, key) do
     Some(a) -> a
     None    -> panic("key not found or not an array: " ++ key)
+    end
+  end
+
+  -- -0.0, built from text: `0.0 -. 0.0` is +0.0.
+  pfn neg_zero() do
+    match string_to_float("-0.0") do
+    Some(f) -> f
+    None -> panic("-0.0 does not parse")
+    end
+  end
+
+  -- `a = <to_string(f)>` parses back to a TFloat equal to f: NaN for NaN,
+  -- and the same text, so the same sign for zero.
+  pfn float_round_trips(f) do
+    let text = Toml.to_string(Toml.TFloat(f))
+    match Toml.parse("a = " ++ text) do
+    Ok(v) ->
+      match Toml.get(v, "a") do
+      Some(Toml.TFloat(g)) ->
+        if float_is_nan(f) do float_is_nan(g)
+        else g == f && Toml.to_string(Toml.TFloat(g)) == text
+        end
+      _ -> false
+      end
+    Err(_) -> false
     end
   end
 
@@ -233,6 +260,131 @@ mod TestToml do
 
   end
 
+  -- ── Number edge cases ──────────────────────────────────────────────────────
+  --
+  -- Out-of-range integers and malformed exponents used to panic ("attempt to
+  -- multiply with overflow") or parse as 0.0; uppercase `E` ignored its sign.
+
+  describe "Number edge cases" do
+
+    test "integer above the Int range is an error" do
+      let _ = parse_err("a = 9223372036854775807")
+      ()
+    end
+
+    test "integer one past the Int maximum is an error" do
+      let _ = parse_err("a = 4611686018427387904")
+      ()
+    end
+
+    test "maximum Int" do
+      let v = parse_ok("a = 4611686018427387903")
+      Test.assert_eq(get_int(v, "a"), 4611686018427387903, "max Int")
+    end
+
+    test "minimum Int" do
+      let v = parse_ok("a = -4611686018427387904")
+      Test.assert_eq(get_int(v, "a"), 0 - 4611686018427387903 - 1, "min Int")
+    end
+
+    test "float whose integer part is past the Int range" do
+      let v = parse_ok("a = 10000000000000000000.5")
+      -- Doubles near 1e19 are 2048 apart, so the nearest one is 1e19 itself.
+      Test.assert_eq(get_float(v, "a"), 10000000000000000000.0, "1e19")
+    end
+
+    test "uppercase E with a minus sign" do
+      let v = parse_ok("a = 1E-2")
+      let f = get_float(v, "a")
+      if f > 0.0099 && f < 0.0101 do ()
+      else panic("expected 0.01, got " ++ float_to_string(f)) end
+    end
+
+    test "uppercase E with a plus sign" do
+      let v = parse_ok("a = 1E+2")
+      Test.assert_eq(get_float(v, "a"), 100.0, "1E+2")
+    end
+
+    test "uppercase E after a fraction" do
+      let v = parse_ok("a = 2.5E-1")
+      Test.assert_eq(get_float(v, "a"), 0.25, "2.5E-1")
+    end
+
+    test "negative zero keeps its sign" do
+      let v = parse_ok("a = -0.0")
+      let f = get_float(v, "a")
+      Test.assert_eq(f, 0.0, "-0.0 is zero")
+      -- Float division by zero panics, so read the sign from the text.
+      Test.assert_eq(string_byte_at(float_to_string(f), 0), 45, "-0.0 is negative")
+    end
+
+    test "+nan" do
+      let v = parse_ok("a = +nan")
+      let f = get_float(v, "a")
+      Test.assert_eq(f == f, false, "+nan is NaN")
+    end
+
+    test "nan and -nan" do
+      let f1 = get_float(parse_ok("a = nan"), "a")
+      let f2 = get_float(parse_ok("a = -nan"), "a")
+      Test.assert_eq(f1 == f1 || f2 == f2, false, "nan, -nan are NaN")
+    end
+
+    test "empty exponent is an error" do
+      let _ = parse_err("a = 1e")
+      ()
+    end
+
+    test "exponent with a sign and no digits is an error" do
+      let _ = parse_err("a = 1e+")
+      ()
+    end
+
+    test "empty exponent after a fraction is an error" do
+      let _ = parse_err("a = 1.5e")
+      ()
+    end
+
+    test "uppercase E with no digits is an error" do
+      let _ = parse_err("a = 1E-")
+      ()
+    end
+
+    test "empty fraction is an error" do
+      let _ = parse_err("a = 1.")
+      ()
+    end
+
+    test "empty fraction before an exponent is an error" do
+      let _ = parse_err("a = 1.e5")
+      ()
+    end
+
+    test "leading zeros are an error" do
+      let _ = parse_err("a = 007")
+      let _ = parse_err("a = 00")
+      let _ = parse_err("a = +01")
+      let _ = parse_err("a = -01")
+      let _ = parse_err("a = 0_1")
+      let _ = parse_err("a = 00.5")
+      let _ = parse_err("a = 01e2")
+      ()
+    end
+
+    test "zero alone, signed zero and exponent leading zeros are fine" do
+      Test.assert_eq(get_int(parse_ok("a = 0"), "a"), 0, "0")
+      Test.assert_eq(get_int(parse_ok("a = +0"), "a"), 0, "+0")
+      Test.assert_eq(get_int(parse_ok("a = -0"), "a"), 0, "-0")
+      Test.assert_eq(get_int(parse_ok("a = 10"), "a"), 10, "10")
+      Test.assert_eq(get_float(parse_ok("a = 0.5"), "a"), 0.5, "0.5")
+      Test.assert_eq(get_float(parse_ok("a = -0.5"), "a"), -0.5, "-0.5")
+      Test.assert_eq(get_float(parse_ok("a = 1e07"), "a"), 10000000.0, "1e07")
+      Test.assert_eq(get_float(parse_ok("a = 1.5E-02"), "a"), 0.015, "1.5E-02")
+      Test.assert_eq(get_float(parse_ok("a = 0e0"), "a"), 0.0, "0e0")
+    end
+
+  end
+
   -- ── Boolean values ─────────────────────────────────────────────────────────
 
   describe "Booleans" do
@@ -272,6 +424,45 @@ mod TestToml do
       let v = parse_ok(src)
       Test.assert_eq(get_int(v, "a"), 1, "a")
       Test.assert_eq(get_int(v, "b"), 2, "b")
+    end
+
+    test "trailing comment after a value, next line a key" do
+      let v = parse_ok("a = 1 # c\nb = 2")
+      Test.assert_eq(get_int(v, "a"), 1, "a")
+      Test.assert_eq(get_int(v, "b"), 2, "b")
+    end
+
+    test "trailing comment after a value, next line a table header" do
+      let v = parse_ok("a = 1 # c\n[t]\nx = 1")
+      Test.assert_eq(get_int(v, "a"), 1, "a")
+      Test.assert_eq(get_int(get_table(v, "t"), "x"), 1, "t.x")
+    end
+
+    test "trailing comment after a value, blank line follows" do
+      let v = parse_ok("a = 1 # c\n\nb = 2")
+      Test.assert_eq(get_int(v, "a"), 1, "a")
+      Test.assert_eq(get_int(v, "b"), 2, "b")
+    end
+
+    test "trailing comment with CRLF line ending" do
+      let v = parse_ok("a = 1 # c\r\nb = 2")
+      Test.assert_eq(get_int(v, "a"), 1, "a")
+      Test.assert_eq(get_int(v, "b"), 2, "b")
+    end
+
+    test "trailing comment ends the file" do
+      let v = parse_ok("a = 1\nb = 2 # last")
+      Test.assert_eq(get_int(v, "a"), 1, "a")
+      Test.assert_eq(get_int(v, "b"), 2, "b")
+      let w = parse_ok("a = 1 #")
+      Test.assert_eq(get_int(w, "a"), 1, "a alone")
+    end
+
+    test "comments inside a multi-line array" do
+      let v = parse_ok("a = [ # open\n  1, # one\n  # whole line\n  2 # two\n] # close\nb = 3")
+      let arr = get_array(v, "a")
+      Test.assert_eq(List.length(arr), 2, "two elements")
+      Test.assert_eq(get_int(v, "b"), 3, "b")
     end
 
     test "dotted key" do
@@ -408,6 +599,73 @@ mod TestToml do
       end
     end
 
+    test "nested arrays of tables keep every element" do
+      let v = parse_ok("[[a]]\nn = 1\n[[a.b]]\nx = 1\n[[a]]\nn = 2\n[[a.b]]\nx = 2")
+      match get_array(v, "a") do
+      Cons(t1, Cons(t2, Nil)) ->
+        Test.assert_eq(get_int(t1, "n"), 1, "first n")
+        Test.assert_eq(get_int(t2, "n"), 2, "second n")
+        match (get_array(t1, "b"), get_array(t2, "b")) do
+        (Cons(b1, Nil), Cons(b2, Nil)) ->
+          Test.assert_eq(get_int(b1, "x"), 1, "first b.x")
+          Test.assert_eq(get_int(b2, "x"), 2, "second b.x")
+        _ -> panic("each a should have a one-element b")
+        end
+      _ -> panic("a should have two elements")
+      end
+    end
+
+    test "a table header inside an array of tables" do
+      let v = parse_ok("[[a]]\nx = 1\n[a.b]\ny = 2")
+      match get_array(v, "a") do
+      Cons(t, Nil) ->
+        Test.assert_eq(get_int(t, "x"), 1, "x")
+        Test.assert_eq(get_int(get_table(t, "b"), "y"), 2, "b.y")
+      _ -> panic("a should have one element")
+      end
+    end
+
+    test "an array of tables over an existing table is an error" do
+      let _ = parse_err("[a]\nx = 1\n[[a]]\ny = 2")
+      ()
+    end
+
+    test "a table header over an array of tables is an error" do
+      let _ = parse_err("[[a]]\nx = 1\n[a]\ny = 2")
+      ()
+    end
+
+    test "an array of tables over a value is an error" do
+      let _ = parse_err("a = 1\n[[a]]")
+      let _ = parse_err("a = [1]\n[[a]]")
+      let _ = parse_err("[[a]]\nb = 1\n[[a.b]]")
+      ()
+    end
+
+    test "an array of tables extends an inline array of tables" do
+      -- The value tree cannot tell the two apart, so this stays accepted.
+      let v = parse_ok("a = [{ x = 1 }]\n[[a]]\nx = 2")
+      Test.assert_eq(List.length(get_array(v, "a")), 2, "two elements")
+    end
+
+    test "TOML spec fruit example" do
+      let src = "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]  # subtable\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]  # nested array of tables\nname = \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+      let v = parse_ok(src)
+      match get_array(v, "fruits") do
+      Cons(apple, Cons(banana, Nil)) ->
+        Test.assert_eq(get_str(apple, "name"), "apple", "apple")
+        let phys = get_table(apple, "physical")
+        Test.assert_eq(get_str(phys, "color"), "red", "color")
+        Test.assert_eq(get_str(phys, "shape"), "round", "shape")
+        let names = List.map(get_array(apple, "varieties"), fn t -> get_str(t, "name"))
+        Test.assert_eq(names, ["red delicious", "granny smith"], "apple varieties")
+        Test.assert_eq(get_str(banana, "name"), "banana", "banana")
+        let names2 = List.map(get_array(banana, "varieties"), fn t -> get_str(t, "name"))
+        Test.assert_eq(names2, ["plantain"], "banana varieties")
+      _ -> panic("fruits should have two elements")
+      end
+    end
+
   end
 
   -- ── Navigation API ─────────────────────────────────────────────────────────
@@ -472,6 +730,22 @@ mod TestToml do
 
     test "null serializes" do
       Test.assert_eq(Toml.to_string(Toml.TNull), "null", "null")
+    end
+
+    test "float serializes as the shortest text that reads back" do
+      Test.assert_eq(Toml.to_string(Toml.TFloat(0.1 +. 0.2)), "0.30000000000000004", "0.1 + 0.2")
+      Test.assert_eq(Toml.to_string(Toml.TFloat(2.0)), "2.0", "whole float")
+      Test.assert_eq(Toml.to_string(Toml.TFloat(neg_zero())), "-0.0", "negative zero")
+      Test.assert_eq(Toml.to_string(Toml.TFloat(float_nan())), "nan", "nan")
+      Test.assert_eq(Toml.to_string(Toml.TFloat(float_infinity())), "inf", "inf")
+      Test.assert_eq(Toml.to_string(Toml.TFloat(float_neg_infinity())), "-inf", "-inf")
+    end
+
+    test "floats round-trip through to_string and parse" do
+      let specials = [float_nan(), float_infinity(), float_neg_infinity(), 0.0, neg_zero(),
+                      0.1 +. 0.2, 2.0, 1.0e-7, 1.0e20, 1.0e300, 5.0e-324]
+      let g = Gen.one_of([Gen.float(-1.0e9, 1.0e9), Gen.one_of(List.map(specials, fn f -> Gen.constant(f)))])
+      Check.all(g, fn f -> float_round_trips(f))
     end
 
   end

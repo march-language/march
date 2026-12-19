@@ -46,6 +46,21 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
+  about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
+  text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.
+  `Yaml.parse` reads the core schema's `.inf`, `-.inf` and `.nan` (any of their three
+  spellings) as floats.
+- **`Toml.parse` keeps every element of nested arrays of tables.** `[[a]]` then `[[a.b]]`
+  lost all but the last `a`, and `[a.b]` inside an array of tables was a type conflict;
+  both now parse. `[a]` then `[[a]]` silently replaced the table; it is now an error.
+- **`Toml.parse` returns an error for numbers out of range and bad exponents.** An integer
+  past the Int range aborted with an overflow panic; it is an error now. `1e` and `1.` parsed
+  as `0.0` and `007` as `7`; all three are errors. `1E-2`, `+nan` and
+  `10000000000000000000.5` now parse, and `-0.0` keeps its sign.
+- **`Toml.parse` accepts a comment after a value.** `a = 1 # c` followed directly by another
+  key or a `[table]` header failed with `unexpected 'b' after value`; it parsed only when a
+  blank line came next. The comment now ends at the line break.
 - **`Path.strip_extension` keeps the directory as written.** `/a.txt` gave `//a`, `..` gave
   `.`, and `a.` lost its dot. It now cuts only the extension that `Path.extension` reports.
 - **`Uri.parse` reads IPv6 hosts and rejects bad ports.** `http://[::1]:8080/x` has host
