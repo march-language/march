@@ -115,12 +115,12 @@ mod SessionNode do
   -- (ocap phase 2b final re-review C1b): `Link` sits in the public `Party`, and
   -- the public `finish`/`serve`/`serve_outcome` read, write and close them.
   type Link = { role : Int, data_fd : PeerRegistry.Fd, control_fd : PeerRegistry.Fd, peer : GlobalPid.Pid,
-                q : (Pid(NodeQueue.WriterState), Int), control : Task(Int) }
+                q : (Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int }), Int), control : Task(Int) }
 
-  -- The endpoint actor's state: the delivery count, and the readers'
-  -- outcomes `serve_outcome` waits on (see the actor below).
-  type EndpointState = { n : Int, links : Int, ended : Int, failed : List((Int, String)),
-                         waiters : List(List((Int, String)) -> Unit) }
+  -- The endpoint actor's state is the delivery count, the readers'
+  -- outcomes `serve_outcome` waits on, and the caller waiting for them
+  -- (see the actor below). `Party.ep` spells it out: a reply channel cannot
+  -- be a field of a named type.
 
   -- The whole session on this node. `handlers` holds the installed
   -- continuation per local endpoint and `waiting` the role each expects;
@@ -154,7 +154,8 @@ mod SessionNode do
                  forward_cancel : Vault(Int -> String -> Int -> Unit),
                  forward_crash : Vault(Int -> String -> Int -> Unit), heard : Vault(Int),
                  drain_hs : Vault(Int -> List(Bytes) -> Int -> Int),
-                 ep : Pid(EndpointState), links : List(Link), on_close : Int -> Unit }
+                 ep : Pid({ n : Int, links : Int, ended : Int, failed : List((Int, String)),
+                            waiter : Option(Reply(List((Int, String)))) }), links : List(Link), on_close : Int -> Unit }
 
   pfn ekey(ep : Int) : String do "e" ++ int_to_string(ep) end
   pfn crash_key(ep : Int, role : Int) : String do ekey(ep) ++ "/r" ++ int_to_string(role) end
@@ -763,51 +764,62 @@ mod SessionNode do
   -- failure or the last clean end, whichever comes first -- so a party whose
   -- peer died is not stuck awaiting readers parked on peers still alive.
   -- `failed` is empty for a clean end, else `(role, why)` per failed reader.
-  pfn settled(st : EndpointState) : Bool do
-    st.links > 0 && st.ended >= st.links
+  pfn settled(links : Int, ended : Int) : Bool do
+    links > 0 && ended >= links
   end
 
   pfn ep_state(n : Int, links : Int, ended : Int, failed : List((Int, String)),
-               waiters : List(List((Int, String)) -> Unit)) : EndpointState do
-    { n: n, links: links, ended: ended, failed: failed, waiters: waiters }
+               waiter : Option(Reply(List((Int, String))))) do
+    { n: n, links: links, ended: ended, failed: failed, waiter: waiter }
   end
 
-  -- Handler ORDER is load-bearing: `Actor.call` routes a sentinel to the
-  -- handler at the sentinel's constructor index within its own type
-  -- (`EndpointReq`: `DeliverReq` = 0, `OutcomeReq` = 1), as in NodeQueue.
+  -- A waiting caller that will not be answered with the outcome: it asks
+  -- again (`await_outcome`).
+  pfn supersede(waiter : Option(Reply(List((Int, String))))) : Unit do
+    match waiter do
+      Some(r) -> Actor.abandon(r, "superseded")
+      None -> ()
+    end
+  end
+
+  -- `AwaitOutcome` is a call handler (typed `Actor.call`). One caller
+  -- waits at a time: a newer ask supersedes the older (`await_outcome`
+  -- asks again on that answer, and on its own timeout). A settled endpoint
+  -- answers at once, so two askers end with the outcome.
   actor Endpoint do
     state { n : Int, links : Int, ended : Int, failed : List((Int, String)),
-            waiters : List(List((Int, String)) -> Unit) }
-    init  { n: 0, links: 0, ended: 0, failed: Nil, waiters: Nil }
+            waiter : Option(Reply(List((Int, String)))) }
+    init  { n: 0, links: 0, ended: 0, failed: Nil, waiter: None }
     on Deliver(p : Party, ep : Int, from : Int, msg : Bytes) do
       let _ = deliver(p, ep, from, msg)
-      ep_state(state.n + 1, state.links, state.ended, state.failed, state.waiters)
+      ep_state(state.n + 1, state.links, state.ended, state.failed, state.waiter)
     end
-    on AwaitOutcome(reply_to) do
-      if settled(state) do
-        Actor.reply_untyped(reply_to, state.failed)
+    on AwaitOutcome(reply_to : Reply(List((Int, String)))) do
+      if settled(state.links, state.ended) do
+        Actor.reply(reply_to, state.failed)
         state
       else
-        -- Held across turns: retained, and as the closure that answers it
-        -- (an Int-typed slot would tag the ref; see NodeQueue.Wait). Only
-        -- the newest: the one asker (`await_outcome`) asks again every
-        -- second, and an older ask has already timed out.
-        let r = actor_reply_retain(reply_to)
-        ep_state(state.n, state.links, state.ended, state.failed,
-                 Cons(fn out -> Actor.reply_untyped(r, out), Nil))
+        supersede(state.waiter)
+        ep_state(state.n, state.links, state.ended, state.failed, Some(reply_to))
       end
     end
     on Expect(links : Int) do
-      ep_state(state.n, links, state.ended, state.failed, state.waiters)
+      let failed = state.failed
+      if settled(links, state.ended) do
+        answer_outcome(state.waiter, failed)
+        ep_state(state.n, links, state.ended, failed, None)
+      else
+        ep_state(state.n, links, state.ended, failed, state.waiter)
+      end
     end
     on LinkEnded(role : Int, why : String) do
       let failed = if why == "" do state.failed else List.append(state.failed, Cons((role, why), Nil)) end
-      let st = ep_state(state.n, state.links, state.ended + 1, failed, state.waiters)
-      if settled(st) do
-        let _ = List.map(st.waiters, fn w -> w(st.failed))
-        ep_state(st.n, st.links, st.ended, st.failed, Nil)
+      let ended = state.ended + 1
+      if settled(state.links, ended) do
+        answer_outcome(state.waiter, failed)
+        ep_state(state.n, state.links, ended, failed, None)
       else
-        st
+        ep_state(state.n, state.links, ended, failed, state.waiter)
       end
     end
     -- A hosted party's `suspend` runs in the HOST actor's turn; the drain of
@@ -837,8 +849,6 @@ mod SessionNode do
     -- session callbacks, so it holds the session's epoch -- the code version
     -- the session formed under -- from its spawn (`party`) until `finish`
     -- sends this.  Handled in this actor's own turn, where the hold is.
-    -- Appended after every other handler: `Actor.call` addresses the first
-    -- two by position (see the note above the actor).
     on ReleaseEpoch() do
       epoch_release()
       state
@@ -878,7 +888,7 @@ mod SessionNode do
     on DeliverDraining(p : Party, ep : Int, from : Int, msg : Bytes) do
       Vault.set(p.meta, "sdrain" ++ rkey(from), 1)
       let _ = deliver(p, ep, from, msg)
-      ep_state(state.n + 1, state.links, state.ended, state.failed, state.waiters)
+      ep_state(state.n + 1, state.links, state.ended, state.failed, state.waiter)
     end
     -- D27: one of our messages came back from [role], which drained.
     on Returned(p : Party, role : Int, msg : Bytes) do
@@ -888,7 +898,12 @@ mod SessionNode do
     end
   end
 
-  type EndpointReq = DeliverReq | OutcomeReq
+  pfn answer_outcome(waiter : Option(Reply(List((Int, String)))), failed : List((Int, String))) : Unit do
+    match waiter do
+      Some(r) -> Actor.reply(r, failed)
+      None -> ()
+    end
+  end
 
   -- ── hello: role + endpoint pid ──────────────────────────────────────────
 
@@ -986,7 +1001,7 @@ mod SessionNode do
 
   -- CREDIT feeds the queue; a Bye ends it (each side awaits its own reader, so
   -- closing first and awaiting would deadlock).
-  pfn on_control(q : (Pid(NodeQueue.WriterState), Int), tag : Int, frame : List(Int)) : Result(Bool, String) do
+  pfn on_control(q : (Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int }), Int), tag : Int, frame : List(Int)) : Result(Bool, String) do
     if tag == NodeQueue.tag_credit() do
       match NodeQueue.decode_credit(frame) do
         Ok(total) ->
@@ -1013,7 +1028,7 @@ mod SessionNode do
     end
   end
 
-  pfn serve_control(control_fd : Int, q : (Pid(NodeQueue.WriterState), Int)) : Int do
+  pfn serve_control(control_fd : Int, q : (Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int }), Int)) : Int do
     match PeerReader.serve(control_fd, Nil, fn (tag, frame) -> on_control(q, tag, frame)) do
       Ok(_) -> 0
       Err(_) -> 0
@@ -1499,12 +1514,12 @@ mod SessionNode do
     end
   end
 
-  -- The readers' outcome, from the endpoint actor. Asked again every
-  -- second (the actor keeps only the newest asker, see `AwaitOutcome`), so a
-  -- dead endpoint actor is noticed: `Actor.call` does not return early when
-  -- its target dies.
+  -- The readers' outcome, from the endpoint actor. Asked again after a
+  -- timeout or when a newer ask superseded this one (the actor keeps only
+  -- the newest asker, see `AwaitOutcome`); any other error means the
+  -- endpoint actor died (`is_alive` confirms it).
   @[diverges] pfn await_outcome(p : Party) : List((Int, String)) do
-    match Actor.call_untyped(p.ep, OutcomeReq, 1000) do
+    match Actor.call(p.ep, AwaitOutcome, 1000) do
       Ok(failed) -> failed
       Err(_) ->
         if is_alive(p.ep) do await_outcome(p)

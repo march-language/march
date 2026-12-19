@@ -2776,8 +2776,8 @@ mod ClusterNode do
     stale_bindings     : () -> Int,
     creation           : () -> Int,
     next_id            : String -> Int,
-    queue_for          : String -> Option((Pid(NodeQueue.WriterState), Int)),
-    session_queue_for  : String -> Option((Pid(NodeQueue.WriterState), Int)),
+    queue_for          : String -> Option((Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int }), Int)),
+    session_queue_for  : String -> Option((Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int }), Int)),
     send_msg           : GlobalPid.Pid -> String -> List(Int) -> NodeQueue.Policy -> Result(Int, NodeQueue.EnqueueError),
     route              : Int -> (NodeSend.Delivery -> Result((), String)) -> String,
     route_type         : String -> (NodeSend.Delivery -> Result((), String)) -> String,
@@ -3113,7 +3113,7 @@ mod ClusterNode do
 
   -- The raw queue (`queue_for`, what `Node.enqueue` sends through): None,
   -- counted and reported, when raw sends to [node_id] are refused.
-  pfn h_raw_queue_for(h : CnHandle, node_id : String) : Option((Pid(NodeQueue.WriterState), Int)) do
+  pfn h_raw_queue_for(h : CnHandle, node_id : String) : Option((Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int }), Int)) do
     if h_raw_ok(h, node_id) do h_queue_for(h, node_id)
     else
       note_raw_refused(h, node_id, "outbound queue")
@@ -3121,7 +3121,7 @@ mod ClusterNode do
     end
   end
 
-  pfn h_queue_for(h : CnHandle, node_id : String) : Option((Pid(NodeQueue.WriterState), Int)) do
+  pfn h_queue_for(h : CnHandle, node_id : String) : Option((Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int }), Int)) do
     if node_id == h.node_id do loopback(h) else
     match Vault.get(h.links, node_id) do
       None -> None
@@ -3144,7 +3144,7 @@ mod ClusterNode do
   -- is bypassed: there is no peer to grant it. Two roles of one session on
   -- one node, and an initiator inviting its own node's offer, go through it
   -- (distributed-deploys plan II.3).
-  pfn loopback(h : CnHandle) : Option((Pid(NodeQueue.WriterState), Int)) do
+  pfn loopback(h : CnHandle) : Option((Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int }), Int)) do
     match Vault.get(h.qs, "loop") do
       Some(w) -> Some((pid_of_int(w), Vault.get_or(h.meta, "loop_fd", -1)))
       None -> None
@@ -3657,7 +3657,7 @@ mod ClusterNode do
   peer's certificates both carry `raw_send`. The peer refuses a raw frame
   it receives from a node without raw_send in any case.
   """
-  fn queue_for(c : Cap(ClusterNode.Live), node_id : String) : (Option((Pid(NodeQueue.WriterState), Int)) needs IO) do
+  fn queue_for(c : Cap(ClusterNode.Live), node_id : String) : (Option((Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int }), Int)) needs IO) do
     let d = ops(c)
     d.queue_for(node_id)
   end
@@ -3668,7 +3668,7 @@ mod ClusterNode do
   (session frames reach only session routes). Not for raw sends: a raw frame
   sent through it is refused by a receiver that would refuse it anyway.
   """
-  fn session_queue_for(c : Cap(ClusterNode.Live), node_id : String) : (Option((Pid(NodeQueue.WriterState), Int)) needs IO) do
+  fn session_queue_for(c : Cap(ClusterNode.Live), node_id : String) : (Option((Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int }), Int)) needs IO) do
     let d = ops(c)
     d.session_queue_for(node_id)
   end

@@ -1,0 +1,3 @@
+first asker: error: abandoned: superseded, before its timeout: true
+second asker: clean end, before its timeout: true
+after the outcome: clean end, at once: true

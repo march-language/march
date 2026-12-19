@@ -45,6 +45,7 @@ mod Scheduler do
   - 9 dead proc structs retired and still waiting for their grace period
   - 10 dead actors' metadata freed
   - 11 dead actors' metadata retired and still waiting for its grace period
+  - 12 `Actor.call`s waiting for an answer
 
   An unknown index (including a negative one) reads 0, as does a counter the
   interpreter does not track.

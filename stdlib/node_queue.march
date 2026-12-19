@@ -111,82 +111,143 @@ mod NodeQueue do
   -- written and nothing already queued is charged off the budget: a failed
   -- write is not a sent frame.
   type WriterState = { fd : Int, granted : Int, sent : Int, pending : Deque.Deque((Int, Bytes)), evicted : List(Int), budget : Int, dead : Bool,
-                       waiting : Deque.Deque((Int, Int, Bytes)), waiters : Deque.Deque(Bool -> Unit) }
+                       waiting : Deque.Deque((Int, Int, Bytes)), waiters : WaitLine }
 
-  -- Handler ORDER is load-bearing for the first two: `Actor.call` routes a
-  -- sentinel to the handler at the sentinel's constructor index within its
-  -- own type (`WriterReq`: `EvictedReq` = 0, `WaitReq` = 1). `take_evicted`
-  -- used a single-constructor sentinel against handler 0 = `Configure`, and
-  -- nothing exercised it; the interpreter test does now.
+  -- The blocked callers, as the helpers see them: [n] callers still waiting
+  -- with no answer decided, and [owed], the answers decided for the oldest
+  -- of them, oldest first. The callers' reply channels themselves are in
+  -- the actor's state (`Writer`), where `settle` hands each its answer
+  -- after the handler's helpers have run: a reply channel can only be kept
+  -- in a state field, so the helpers, which build `WriterState`s, decide
+  -- the answers and the handler delivers them.
+  type WaitLine = { n : Int, owed : Deque.Deque(Bool) }
+
+  -- Another module names a queue's writer by its state, spelled out (a
+  -- reply channel cannot be a field of a named type, but a pid's type holds
+  -- no channel): `Pid({ w : NodeQueue.WriterState, waiters :
+  -- LinearMap(Int, Reply(Bool)), head : Int, tail : Int })`.
+
+  pfn line_empty() : WaitLine do { n: 0, owed: Deque.empty() } end
+
+  -- Every caller in the line, answered or not.
+  pfn line_size(l : WaitLine) : Int do l.n + Deque.size(l.owed) end
+
+  pfn line_join(l : WaitLine) : WaitLine do { n: l.n + 1, owed: l.owed } end
+
+  -- Decide [ok] for the oldest caller not yet answered, if there is one.
+  pfn line_answer(l : WaitLine, ok : Bool) : WaitLine do
+    if l.n > 0 do { n: l.n - 1, owed: Deque.push_back(l.owed, ok) } else l end
+  end
+
+  -- Every caller not yet answered is answered `false`.
+  pfn line_fail_all(l : WaitLine) : WaitLine do
+    if l.n > 0 do line_fail_all(line_answer(l, false)) else l end
+  end
+
+  -- `TakeEvicted` and `Wait` are call handlers (typed `Actor.call`). A
+  -- blocked caller's reply channel is kept in `waiters`, keyed by its place
+  -- in the line: callers join at `tail` and are answered from `head`, so
+  -- the oldest is answered first. `w` is everything else (`WriterState`).
   -- Internal (ocap phase 2b): `Configure` carries a raw descriptor, so user
   -- code must not spawn a writer or send one a message; it goes through
   -- `enqueue`/`cast`/`credit`/`close` on a queue the stdlib started.
   @[stdlib_internal]
   actor Writer do
-    state { fd : Int, granted : Int, sent : Int, pending : Deque.Deque((Int, Bytes)), evicted : List(Int), budget : Int, dead : Bool,
-            waiting : Deque.Deque((Int, Int, Bytes)), waiters : Deque.Deque(Bool -> Unit) }
-    init  { fd: -1, granted: 0, sent: 0, pending: Deque.empty(), evicted: Nil, budget: 0, dead: false,
-            waiting: Deque.empty(), waiters: Deque.empty() }
-    on TakeEvicted(reply_to) do
-      Actor.reply_untyped(reply_to, state.evicted)
-      forget_evicted(state)
+    state { w : WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int }
+    init  { w: mk2(-1, 0, 0, Deque.empty(), Nil, 0, false, Deque.empty(), line_empty()),
+            waiters: LinearMap.empty_int(), head: 0, tail: 0 }
+    on TakeEvicted(reply_to : Reply(List(Int))) do
+      Actor.reply(reply_to, state.w.evicted)
+      settle(state.waiters, state.head, state.tail, forget_evicted(state.w))
     end
-    on Wait(reply_to) do
-      if state.dead do
-        Actor.reply_untyped(reply_to, false)
-        state
+    on Wait(reply_to : Reply(Bool)) do
+      let w = state.w
+      if w.dead do
+        Actor.reply(reply_to, false)
+        settle(state.waiters, state.head, state.tail, w)
       else
         -- The caller's `Waiting` frame came first and may already have been
         -- admitted (answering nobody: no caller was queued yet). Every
         -- `Waiting` adds one to the frame line and every admission removes
         -- one, so if the caller line is already as long as the frame line,
         -- this caller's frame is in the queue: answer now, queue nothing.
-        if Deque.size(state.waiters) >= Deque.size(state.waiting) do
-          Actor.reply_untyped(reply_to, true)
-          state
+        if line_size(w.waiters) >= Deque.size(w.waiting) do
+          Actor.reply(reply_to, true)
+          settle(state.waiters, state.head, state.tail, w)
         else
-          -- Held across turns: the runtime retires a reply ref with the
-          -- message envelope unless retained (actor_reply_retain). Held as
-          -- the closure that answers it, never as an Int: a reply ref is a
-          -- heap object, and an Int-typed slot tags it, so the later reply
-          -- saw a non-ref and sent to a garbage proc (SIGBUS in
-          -- march_sched_send).
-          let r = actor_reply_retain(reply_to)
-          admit_waiting(rebuild(state, state.pending, state.evicted, state.waiting, Deque.push_back(state.waiters, fn ok -> Actor.reply_untyped(r, ok))))
+          match LinearMap.put(state.waiters, state.tail, reply_to) do
+            (displaced, waiters) ->
+              release(displaced)
+              settle(waiters, state.head, state.tail + 1,
+                     admit_waiting(rebuild(w, w.pending, w.evicted, w.waiting, line_join(w.waiters))))
+          end
         end
       end
     end
     on Configure(fd : Int, budget : Int) do
-      configure(state, fd, budget)
+      settle(state.waiters, state.head, state.tail, configure(state.w, fd, budget))
     end
     on Enqueue(seq : Int, frame : Bytes) do
-      admit(state, seq, frame)
+      settle(state.waiters, state.head, state.tail, admit(state.w, seq, frame))
     end
     on EnqueueEvicting(seq : Int, frame : Bytes) do
-      admit_evicting(state, seq, frame)
+      settle(state.waiters, state.head, state.tail, admit_evicting(state.w, seq, frame))
     end
     on Credit(total : Int) do
-      grant(state, total)
+      settle(state.waiters, state.head, state.tail, grant(state.w, total))
     end
     on Waiting(key : Int, seq : Int, frame : Bytes) do
-      admit_waiting(rebuild(state, state.pending, state.evicted, Deque.push_back(state.waiting, (key, seq, frame)), state.waiters))
+      let w = state.w
+      settle(state.waiters, state.head, state.tail,
+             admit_waiting(rebuild(w, w.pending, w.evicted, Deque.push_back(w.waiting, (key, seq, frame)), w.waiters)))
     end
     on Withdraw(key : Int) do
-      withdraw(state, key)
+      settle(state.waiters, state.head, state.tail, withdraw(state.w, key))
     end
     -- The connection was torn down from outside (`close`): nothing more is
     -- written, what was queued is let go, and every blocked caller is
     -- answered `false` now rather than at its timeout.
     on Close() do
-      admit_waiting(mark_dead(state))
+      settle(state.waiters, state.head, state.tail, admit_waiting(mark_dead(state.w)))
     end
     -- `close`, and the writer also CLOSES the fd -- here, in mailbox order,
     -- so no queued write can land after the close (and so on a fd number the
     -- OS has reused). The cluster node service owns its sockets through the
-    -- writer this way (`close_fd`). Appended last: the first two handlers'
-    -- order is load-bearing.
+    -- writer this way (`close_fd`).
     on CloseFd() do
-      admit_waiting(close_fd_state(mark_dead(state)))
+      settle(state.waiters, state.head, state.tail, admit_waiting(close_fd_state(mark_dead(state.w))))
+    end
+  end
+
+  -- Deliver the answers [w]'s helpers decided (`WaitLine.owed`) to the
+  -- oldest waiting callers, from [head] on, and give the writer its next
+  -- state.
+  pfn settle(waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int, w : WriterState) do
+    match Deque.pop_front(w.waiters.owed) do
+      (None, _) -> { w: w, waiters: waiters, head: head, tail: tail }
+      (Some(ok), rest) ->
+        match LinearMap.take(waiters, head) do
+          (caller, waiters2) ->
+            answer(caller, ok)
+            settle(waiters2, head + 1, tail,
+                   rebuild(w, w.pending, w.evicted, w.waiting, { n: w.waiters.n, owed: rest }))
+        end
+    end
+  end
+
+  pfn answer(caller : Option(Reply(Bool)), ok : Bool) : Unit do
+    match caller do
+      Some(r) -> Actor.reply(r, ok)
+      None -> ()
+    end
+  end
+
+  -- `LinearMap.put` at a fresh `tail` displaces nothing; a caller it did
+  -- displace would otherwise never be answered.
+  pfn release(displaced : Option(Reply(Bool))) : Unit do
+    match displaced do
+      Some(r) -> Actor.abandon(r, "replaced")
+      None -> ()
     end
   end
 
@@ -198,7 +259,7 @@ mod NodeQueue do
   -- these helpers the checker typed such an update as only its updated
   -- fields (a smaller stand-alone program did not reproduce it; unisolated).
   pfn mk2(fd : Int, granted : Int, sent : Int, pending : Deque.Deque((Int, Bytes)), evicted : List(Int), budget : Int, dead : Bool,
-          waiting : Deque.Deque((Int, Int, Bytes)), waiters : Deque.Deque(Bool -> Unit)) : WriterState do
+          waiting : Deque.Deque((Int, Int, Bytes)), waiters : WaitLine) : WriterState do
     { fd: fd, granted: granted, sent: sent, pending: pending, evicted: evicted, budget: budget, dead: dead,
       waiting: waiting, waiters: waiters }
   end
@@ -209,7 +270,7 @@ mod NodeQueue do
   -- `keep_lines`. Kept this shape rather than threading two more parameters
   -- through every helper.
   pfn mk(fd : Int, granted : Int, sent : Int, pending : Deque.Deque((Int, Bytes)), evicted : List(Int), budget : Int) : WriterState do
-    mk2(fd, granted, sent, pending, evicted, budget, false, Deque.empty(), Deque.empty())
+    mk2(fd, granted, sent, pending, evicted, budget, false, Deque.empty(), line_empty())
   end
 
   pfn keep_lines(st : WriterState, from : WriterState) : WriterState do
@@ -217,7 +278,7 @@ mod NodeQueue do
   end
 
   pfn rebuild(st : WriterState, pending : Deque.Deque((Int, Bytes)), evicted : List(Int),
-              waiting : Deque.Deque((Int, Int, Bytes)), waiters : Deque.Deque(Bool -> Unit)) : WriterState do
+              waiting : Deque.Deque((Int, Int, Bytes)), waiters : WaitLine) : WriterState do
     mk2(st.fd, st.granted, st.sent, pending, evicted, st.budget, st.dead, waiting, waiters)
   end
 
@@ -294,11 +355,7 @@ mod NodeQueue do
   pfn admit_waiting(st : WriterState) : WriterState do
     if st.dead do
       -- A dead connection: answer everyone `false`, keep nothing.
-      let _ = Deque.fold_left(st.waiters, 0, fn (n, answer) -> do
-        answer(false)
-        n + 1
-      end)
-      rebuild(st, st.pending, st.evicted, Deque.empty(), Deque.empty())
+      rebuild(st, st.pending, st.evicted, Deque.empty(), line_fail_all(st.waiters))
     else
       let t = table()
       let qk = "q" ++ int_to_string(st.fd)
@@ -309,13 +366,7 @@ mod NodeQueue do
           let len = Bytes.length(frame)
           if fits(queued, len, st.budget) do
             let _ = Vault.incr(t, qk, len)
-            let waiters2 = match Deque.pop_front(st.waiters) do
-              (Some(answer), rest) ->
-                answer(true)
-                rest
-              (None, rest) -> rest
-            end
-            let st2 = rebuild(st, Deque.push_back(st.pending, (seq, frame)), st.evicted, waiting2, waiters2)
+            let st2 = rebuild(st, Deque.push_back(st.pending, (seq, frame)), st.evicted, waiting2, line_answer(st.waiters, true))
             admit_waiting(keep_lines(drain(st2), st2))
           else
             -- Does not fit yet: keep the line as it was (the popped entry
@@ -334,20 +385,11 @@ mod NodeQueue do
     if Deque.size(waiting2) == before do
       st
     else
-      -- The popped ref is ANSWERED (false): a held ref must be replied to
-      -- exactly once to be retired; the timed-out caller discards it.
-      let waiters2 = match Deque.pop_front(st.waiters) do
-        (Some(answer), rest) ->
-          answer(false)
-          rest
-        (None, rest) -> rest
-      end
-      rebuild(st, st.pending, st.evicted, waiting2, waiters2)
+      -- The oldest caller is answered `false` (a reply channel is answered
+      -- exactly once); the timed-out caller discards the answer.
+      rebuild(st, st.pending, st.evicted, waiting2, line_answer(st.waiters, false))
     end
   end
-
-  -- `Actor.call` sentinels: constructor index = handler index (see Writer).
-  type WriterReq = EvictedReq | WaitReq
 
   pfn queued_key(w) : String do "q" ++ int_to_string(pid_to_int(w)) end
   pfn budget_key(w) : String do "b" ++ int_to_string(pid_to_int(w)) end
@@ -553,7 +595,7 @@ mod NodeQueue do
               let _ = Vault.incr(t, "q" ++ int_to_string(fd), 0 - len)
               let key = Vault.incr(t, "k", 1)
               let _ = send(w, Waiting(key, seq, frame))
-              match Actor.call_untyped(w, WaitReq, timeout_ms) do
+              match Actor.call(w, Wait, timeout_ms) do
                 Ok(true) -> Ok(())
                 Ok(_) -> Err(EnqueueError.NoConnection)
                 Err(_) ->
@@ -653,7 +695,7 @@ mod NodeQueue do
   fn take_evicted(q) : List(Int) do
     match q do
       (w, _) ->
-        match Actor.call_untyped(w, EvictedReq, 5000) do
+        match Actor.call(w, TakeEvicted, 5000) do
           Ok(seqs) -> seqs
           Err(_) -> Nil
         end

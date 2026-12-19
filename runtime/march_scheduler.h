@@ -1070,6 +1070,11 @@ void         march_stat_bump(int which);
  * doc. Unknown indices return 0 (forward-compatible with new counters). */
 int64_t      march_sched_stat(int64_t which);
 
+/* Index 12 of march_sched_stat: Actor.calls waiting for an answer (the
+ * open-call table, march_runtime.c "Open calls"). Not a slot of the stat
+ * array (slot 12 is MARCH_STAT_PROCS_SPAWNED, read as index 1). */
+int64_t      march_open_calls_count(void);
+
 /* Per-scheduler-thread counters, for answering "did scheduler N ever run
  * anything" from outside the runtime (test/test_scheduler_count.c prints them
  * when a thread goes unobserved).  Returns -1 for a scheduler index outside

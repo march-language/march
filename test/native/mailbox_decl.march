@@ -9,8 +9,8 @@ mod MailboxDecl do
     state { n : Int }
     init  { n: 0 }
     mailbox 8 drop_new
-    on GetN(reply_to) do
-      Actor.reply_untyped(reply_to, state.n)
+    on GetN(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.n)
       state
     end
     on Bump() do
@@ -18,8 +18,6 @@ mod MailboxDecl do
       { n: state.n + 1 }
     end
   end
-
-  type GetNReq = GetNReq
 
   fn flood(pid, k) do
     if k == 0 do () else
@@ -34,7 +32,7 @@ mod MailboxDecl do
     run_until_idle()
     let dropped = Scheduler.dropped_messages()
     println("some dropped: " ++ bool_to_string(dropped > 0))
-    match Actor.call_untyped(pid, GetNReq, 10000) do
+    match Actor.call(pid, GetN, 10000) do
       Ok(n)  -> println("processed <= sent: " ++ bool_to_string(n <= 5000))
       Err(e) -> println("err: " ++ e)
     end

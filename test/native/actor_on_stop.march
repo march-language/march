@@ -10,16 +10,14 @@
 mod Main do
   needs IO.Console
 
-  type GetLog = GetLog
   type LogState = { lines : List(String) }
 
   actor Log do
     state { lines : List(String) }
     init  { lines: [] }
 
-    -- The call handler must be first (tag 0): see stdlib/actor.march.
-    on Read(reply_to) do
-      Actor.reply_untyped(reply_to, List.reverse(state.lines))
+    on Read(reply_to : Reply(List(String))) do
+      Actor.reply(reply_to, List.reverse(state.lines))
       state
     end
 
@@ -83,7 +81,7 @@ mod Main do
     on_stop do
       match state.log do
         Some(l) ->
-          match Actor.call_untyped(l, GetLog, 5000) do
+          match Actor.call(l, Read, 5000) do
             Ok(ls) -> note(state.log, "flusher: call from on_stop answered, log had "
                            ++ int_to_string(List.length(ls)) ++ " lines")
             Err(e) -> note(state.log, "flusher: call from on_stop failed: " ++ e)
@@ -94,7 +92,7 @@ mod Main do
   end
 
   fn dump(log) do
-    match Actor.call_untyped(log, GetLog, 5000) do
+    match Actor.call(log, Read, 5000) do
       Ok(ls) -> List.each(ls, fn l -> println("  log: " ++ l))
       Err(e) -> Authority.ignore(println("  log error: " ++ e))
     end

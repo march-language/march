@@ -22,13 +22,11 @@ mod Main do
   needs IO.Console
   needs Actor.Introspect
 
-  type GetReq = GetReq
-
   actor Tally do
     state { n : Int }
     init  { n: 0 }
-    on GetCount(reply_to) do
-      Actor.reply_untyped(reply_to, state.n)
+    on GetCount(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.n)
       state
     end
     on Report() do
@@ -146,7 +144,7 @@ mod Main do
     start_handled(32)
     rounds(boss, 100)
     run_until_idle()
-    match Actor.call_untyped(tally, GetReq, 5000) do
+    match Actor.call(tally, GetCount, 5000) do
     Ok(n)  -> println("reports: " ++ int_to_string(n))
     Err(e) -> println("reports: unreadable: " ++ e)
     end

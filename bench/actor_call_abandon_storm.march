@@ -1,0 +1,44 @@
+-- 10,000 typed `Actor.call`s, every one declined with `Actor.abandon`, from 50
+-- concurrent callers. Each call opens an entry in the runtime's open-call table
+-- (runtime/march_runtime.c, "Open calls") and the abandon closes it, so the
+-- program ends by reading the table's size, `Scheduler.stat(12)`: 0 means no
+-- entry outlived its call. Gated in test/test_bench_gate.ml; the time is the
+-- cost of the open/fail path (specs/plans/2026-12-17-typed-actor-call-plan.md,
+-- Task 15).
+mod ActorCallAbandonStorm do
+  needs IO.Console
+  needs IO.Spawn
+
+  actor Refuser do
+    state { n : Int }
+    init  { n: 0 }
+
+    on Ask(reply_to : Reply(Int), k : Int) do
+      Actor.abandon(reply_to, "busy " ++ int_to_string(k))
+      { n: state.n + 1 }
+    end
+  end
+
+  fn caller(pid, remaining : Int, abandoned : Int) : Int do
+    if remaining == 0 do
+      abandoned
+    else
+      match Actor.call(pid, Ask(remaining), 5000) do
+        Err(e) ->
+          if String.starts_with(e, "abandoned: busy ") do caller(pid, remaining - 1, abandoned + 1)
+          else caller(pid, remaining - 1, abandoned) end
+        Ok(_) -> caller(pid, remaining - 1, abandoned)
+      end
+    end
+  end
+
+  fn main() needs IO.Console, IO.Spawn do
+    let pid = spawn(Refuser)
+    let tasks = List.map(Range.to_list(Range.new(0, 50)), fn _ ->
+      Task.async(fn -> caller(pid, 200, 0)))
+    let total = List.fold_left(tasks, 0, fn (acc, t) -> acc + Task.await_unwrap(Authority.must(t)))
+    run_until_idle()
+    println("abandoned " ++ int_to_string(total) ++ " of 10000")
+    println("open calls left: " ++ int_to_string(Scheduler.stat(12)))
+  end
+end
