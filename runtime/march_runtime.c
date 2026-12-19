@@ -16437,45 +16437,67 @@ static void *csv_row_result(void *fields_list) {
 }
 
 /* Parse one CSV row from f according to delimiter/mode.
-   Returns a March List(String) or NULL on EOF. */
-static void **csv_parse_row_fields(FILE *f, char delim, int rfc4180,
+   Returns an array of *out_n March Strings, or NULL at EOF.
+
+   The same state machine as the interpreter's csv_scan_row
+   (lib/eval/eval_net.ml), so both modes read the same rows: in RFC 4180
+   mode a `"` opens a quoted field only at the START of a field, `""` inside
+   one is a literal quote, and after the closing quote any other byte is
+   literal.  A bare CR ends the row and the byte after it, unless it is LF,
+   is given back for the next row.  The field buffer grows on the heap, so a
+   field of any size is read whole. */
+static void **csv_parse_row_fields(FILE *f, unsigned char delim, int rfc4180,
                                    int *out_n) {
     int cap = 8, n = 0;
     void **fields = (void **)malloc((size_t)cap * sizeof(void *));
-    char buf[65536];
-    int buf_len = 0;
-    int in_quote = 0, at_eof = 0;
+    size_t bcap = 256, blen = 0;
+    char *buf = (char *)malloc(bcap);
+    int row_started = 0, in_quoted = 0, after_close = 0;
 
-    while (1) {
+#define CSV_PUT(ch) do { \
+        if (blen == bcap) { bcap *= 2; buf = (char *)realloc(buf, bcap); } \
+        buf[blen++] = (char)(ch); } while (0)
+#define CSV_EMIT() do { \
+        if (n >= cap) { cap *= 2; fields = (void **)realloc(fields, (size_t)cap * sizeof(void *)); } \
+        fields[n++] = march_string_lit(buf, (int64_t)blen); blen = 0; } while (0)
+
+    for (;;) {
         int c = fgetc(f);
-        if (c == EOF) { at_eof = 1; break; }
-        if (rfc4180 && c == '"') {
-            if (!in_quote) { in_quote = 1; continue; }
+        if (c == EOF) {
+            if (row_started || (rfc4180 && (blen > 0 || in_quoted))) CSV_EMIT();
+            break;
+        }
+        row_started = 1;
+        if (rfc4180) {
+            if (after_close) {
+                after_close = 0;
+                /* `""` inside a quoted field: a literal quote. */
+                if (c == '"') { CSV_PUT('"'); in_quoted = 1; continue; }
+                /* otherwise the byte is handled as in an unquoted field */
+            } else if (in_quoted) {
+                if (c == '"') { in_quoted = 0; after_close = 1; }
+                else CSV_PUT(c);
+                continue;
+            } else if (c == '"' && blen == 0) {
+                in_quoted = 1;
+                continue;
+            }
+        }
+        if (c == delim) { CSV_EMIT(); continue; }
+        if (c == '\n') { CSV_EMIT(); break; }
+        if (c == '\r') {
             int next = fgetc(f);
-            if (next == '"') { if (buf_len < 65535) buf[buf_len++] = '"'; }
-            else { in_quote = 0; ungetc(next, f); }
-            continue;
+            if (next != '\n' && next != EOF) ungetc(next, f);
+            CSV_EMIT();
+            break;
         }
-        if (!in_quote && c == delim) {
-            /* End of field */
-            if (n >= cap) { cap *= 2; fields = (void **)realloc(fields, (size_t)cap * sizeof(void *)); }
-            fields[n++] = march_string_lit(buf, buf_len);
-            buf_len = 0;
-            continue;
-        }
-        if (!in_quote && (c == '\n' || c == '\r')) {
-            if (c == '\r') { int next = fgetc(f); if (next != '\n') ungetc(next, f); }
-            break; /* End of row */
-        }
-        if (buf_len < 65535) buf[buf_len++] = (char)c;
+        CSV_PUT(c);
     }
+#undef CSV_PUT
+#undef CSV_EMIT
 
-    /* Last field */
-    if (!at_eof || buf_len > 0 || n > 0) {
-        if (n >= cap) { cap *= 2; fields = (void **)realloc(fields, (size_t)cap * sizeof(void *)); }
-        fields[n++] = march_string_lit(buf, buf_len);
-    }
-    if (at_eof && n == 0) { free(fields); *out_n = 0; return NULL; }
+    free(buf);
+    if (n == 0) { free(fields); *out_n = 0; return NULL; }
     *out_n = n;
     return fields;
 }
@@ -16534,7 +16556,7 @@ void *march_csv_next_row(void *handle_ptr) {
     FILE *f = fh_lookup(handle_ptr, &delim, &rfc4180);
     if (!f) return NULL; /* eof = null = atom */
     int n = 0;
-    void **fields = csv_parse_row_fields(f, delim, rfc4180, &n);
+    void **fields = csv_parse_row_fields(f, (unsigned char)delim, rfc4180, &n);
     if (!fields) return NULL; /* EOF → :eof (null) */
     /* Build List(String) from fields */
     void *lst = march_alloc(16); /* Nil, tag=0 */

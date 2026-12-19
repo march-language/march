@@ -11,3 +11,12 @@ Interpreter: `[[70000, 1]]`. Compiled: `[[65535, 1]]`, no error. Compiled only.
 
 Cause: `csv_parse_row_fields` in `runtime/march_runtime.c` uses a fixed `char buf[65536]`
 with `if (buf_len < 65535)` guards. Grow the buffer.
+
+## Resolution (2026-12-19)
+
+`csv_parse_row_fields` (`runtime/march_runtime.c`) keeps the field in a heap
+buffer that doubles as it fills, freed before every return, so a field of any
+size is read whole. Fixed together with
+`2026-12-17-csv-interp-and-compiled-disagree.md`, which rewrote the reader;
+pinned by the `big_plain` (70,000 bytes) and `big_quoted` (80,000 bytes with
+newlines) rows of `test/native/csv_reader_parity.march`.

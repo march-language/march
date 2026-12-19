@@ -43,6 +43,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Csv` reads the same rows interpreted and compiled.** Compiled, a `"` inside a field
+  opened a quoted field (swallowing the rest of the file), a lone `""` was dropped and a
+  field was cut at 65,535 bytes; interpreted, the byte after a bare CR joined the previous
+  row. A delimiter that is not exactly one byte is now `Err(CsvParseError(..))`.
 - **Compiled `Base64.decode` rejects bad length and padding.** It returned `Ok` for
   `"A"`, unpadded `"AB"`, `"AB=C"` and `"AA==AAAA"`, stopping at the first `=`; now, as
   interpreted, the length must be a multiple of 4 and `=` may only end the input.

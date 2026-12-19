@@ -13958,6 +13958,41 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/base64_decode_strict.expected interp_base64_decode_strict.out)))
 
+; ── 2026-12-17: Csv reads the same rows interpreted and compiled: one state
+; machine (a quote opens a quoted field only at a field's start; a bare CR
+; ends the row and gives the next byte back), fields of any size, and a
+; delimiter that is not one byte is an Err. Compiled and interpreted (the JS
+; target has no Csv), both diffed against ONE .expected.
+(rule
+ (targets native_csv_reader_parity native_csv_reader_parity.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/csv_reader_parity.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_csv_reader_parity
+        native/csv_reader_parity.march)
+   (with-stdout-to native_csv_reader_parity.out
+        (system "./native_csv_reader_parity")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/csv_reader_parity.expected native_csv_reader_parity.out)))
+
+(rule
+ (targets interp_csv_reader_parity.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/csv_reader_parity.march))
+ (action
+  (with-stdout-to interp_csv_reader_parity.out
+    (run %{exe:../bin/main.exe} native/csv_reader_parity.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/csv_reader_parity.expected interp_csv_reader_parity.out)))
+
 ; ── `==` / `!=` on a type with a hand-written `impl Eq` run that impl on
 ; every backend (directly, generically, inside containers, tuples and derived
 ; wrappers). The same fixture runs compiled, interpreted and as --target js,

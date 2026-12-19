@@ -1,0 +1,33 @@
+bare_cr: Ok([["a", "b"], ["c", "d"]])
+bare_cr_simple: Ok([["a", "b"], ["c", "d"]])
+crlf: Ok([["a", "b"], ["c", "d"]])
+cr_then_eof: Ok([["a"]])
+mid_quote: Ok([["a\"b", "c"], ["d", "e"]])
+space_then_quote: Ok([[" \"a\"", "c"]])
+lone_empty_quoted: Ok([[""]])
+doubled_quote: Ok([["x\"y", "z"]])
+after_close_quote: Ok([["xy", "z"]])
+quoted_newline: Ok([["a\nb", "c"]])
+quoted_cr: Ok([["a\rb", "c"], ["d"]])
+empty_line: Ok([["a"], [""], ["b"]])
+blank_spaces_line: Ok([["a"], ["  "], ["b"]])
+no_final_newline: Ok([["a", "b"]])
+trailing_delim: Ok([["a", ""], ["", ""]])
+unterminated: Ok([["unterminated"]])
+empty_file: Ok([])
+semicolon: Ok([["a", "b"], ["1", "2"]])
+tab_simple: Ok([["a", "\"b\""]])
+high_byte_delim: Ok([["a", "b"]])
+big_plain: Ok(sizes [[70000, 1]])
+big_quoted: Ok(sizes [[80000, 1]])
+multibyte_delim: Err(CsvParseError("delimiter must be a single byte"))
+empty_delim: Err(CsvParseError("delimiter must be a single byte"))
+each_row: ["h1", "h2"]
+each_row: ["a", "b"]
+each_row: ["c", "d"]
+each_row -> Ok(:ok)
+with_header: ["h1", "h2"] ["a", "b"]
+with_header: ["h1", "h2"] ["c", "d"]
+each_row_with_header -> Ok(:ok)
+each_row bad delim -> Err(CsvParseError("delimiter must be a single byte"))
+each_row_with_header bad delim -> Err(CsvParseError("delimiter must be a single byte"))
