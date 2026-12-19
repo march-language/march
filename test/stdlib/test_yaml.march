@@ -4,6 +4,8 @@
 mod TestYaml do
 
   use Yaml.*
+  needs IO.Clock
+  needs IO.Process
 
   pfn parse_ok(src) do
     match Yaml.parse(src) do
@@ -13,6 +15,28 @@ mod TestYaml do
       Yaml.YamlError(msg, line, col) ->
         panic("parse failed at " ++ int_to_string(line) ++ ":" ++ int_to_string(col) ++ ": " ++ msg)
       end
+    end
+  end
+
+  -- -0.0, built from text: `0.0 -. 0.0` is +0.0.
+  pfn neg_zero() do
+    match string_to_float("-0.0") do
+    Some(f) -> f
+    None -> panic("-0.0 does not parse")
+    end
+  end
+
+  -- `a: <to_string(f)>` parses back to a YFloat equal to f, with the same
+  -- text, so the same sign for zero.
+  pfn float_round_trips(f) do
+    let text = Yaml.to_string(Yaml.YFloat(f))
+    match Yaml.parse("a: " ++ text) do
+    Ok(v) ->
+      match Yaml.get(v, "a") do
+      Some(Yaml.YFloat(g)) -> g == f && Yaml.to_string(Yaml.YFloat(g)) == text
+      _ -> false
+      end
+    Err(_) -> false
     end
   end
 
@@ -310,6 +334,23 @@ mod TestYaml do
 
     test "null to_string" do
       Test.assert_eq(Yaml.to_string(Yaml.YNull), "null", "null")
+    end
+
+    test "float to_string is the shortest text that reads back" do
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(0.1 +. 0.2)), "0.30000000000000004", "0.1 + 0.2")
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(2.0)), "2.0", "whole float")
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(neg_zero())), "-0.0", "negative zero")
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(float_nan())), ".nan", "nan")
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(float_infinity())), ".inf", "inf")
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(float_neg_infinity())), "-.inf", "-inf")
+    end
+
+    -- .nan, .inf and -.inf are left out: Yaml.parse reads them as strings
+    -- until coerce_scalar learns them (specs/todos/2026-12-19-yaml-float-specials-roundtrip-test.md).
+    test "finite floats round-trip through to_string and parse" do
+      let specials = [0.0, neg_zero(), 0.1 +. 0.2, 2.0, 1.0e-7, 1.0e20, 1.0e300, 5.0e-324]
+      let g = Gen.one_of([Gen.float(-1.0e9, 1.0e9), Gen.one_of(List.map(specials, fn f -> Gen.constant(f)))])
+      Check.all(g, fn f -> float_round_trips(f))
     end
 
     test "round-trip simple map" do

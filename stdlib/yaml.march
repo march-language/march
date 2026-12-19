@@ -1197,6 +1197,26 @@ mod Yaml do
     String.join(List.map(List.range(0, indent), fn _ -> "  "), "")
   end
 
+  -- A float's YAML text, which `parse` reads back as the same Float: `.nan`,
+  -- `.inf` and `-.inf` for the specials, `-0.0` for negative zero, else the
+  -- shortest decimal that reads back exactly (json_number_string), with `.0`
+  -- added when that has no `.` or exponent, so it does not read back as an
+  -- Int.
+  pfn float_text(f) do
+    if float_is_nan(f) do ".nan"
+    else if f == float_infinity() do ".inf"
+    else if f == float_neg_infinity() do "-.inf"
+    else if f == 0.0 do
+      -- float_to_string keeps the sign of zero; == does not see it.
+      if string_byte_at(float_to_string(f), 0) == 45 do "-0.0" else "0.0" end
+    else
+      let s = json_number_string(f)
+      if String.contains(s, ".") || String.contains(s, "e") do s
+      else s ++ ".0"
+      end
+    end end end end
+  end
+
   -- A value written on its key's or dash's own line; None for a non-empty
   -- sequence or map, which takes lines of its own.
   pfn yaml_inline(v) do
@@ -1205,7 +1225,7 @@ mod Yaml do
     YBool(true) -> Some("true")
     YBool(false) -> Some("false")
     YInt(n) -> Some(int_to_string(n))
-    YFloat(f) -> Some(float_to_string(f))
+    YFloat(f) -> Some(float_text(f))
     YStr(s) -> Some(quote_str(s))
     YSeq(Nil) -> Some("[]")
     YMap(Nil) -> Some("{}")

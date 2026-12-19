@@ -43,6 +43,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
+  about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
+  text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.
 - **`Toml.parse` keeps every element of nested arrays of tables.** `[[a]]` then `[[a.b]]`
   lost all but the last `a`, `[a.b]` inside an array of tables was a type conflict, and
   `[a]` then `[[a]]` silently replaced the table. All three now follow TOML 1.0.
