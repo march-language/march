@@ -789,7 +789,7 @@ this table pre-loaded):
 | `Eq` | Int, Float, String, Bool, Unit, Atom | `typecheck.ml:1152–1153` |
 | `Ord` | Int, Float, String | `typecheck.ml:1155` |
 | `Show` | Int, Float, String, Bool, Unit, Atom | `typecheck.ml:1162–1163` |
-| `Hash` | Int, Float, String, Bool | `typecheck.ml:1165–1166` |
+| `Hash` | Int, Float, String, Bool, Unit, Atom (since 2026-12-17; tuples, List, Option and Result come from prelude impls) | `typecheck.ml:1165–1166` |
 
 Notably: `Eq` covers **strictly more** types than `Ord` (Bool/Unit/Atom are
 equality-comparable but not ordered: there is no built-in `Bool < Bool`, no
@@ -1680,6 +1680,16 @@ declares `fn greeting : a -> Int do fn self -> 42 end`, an impl that provides
 only `name` (omitting `greeting`), and `println(int_to_string(greeting(Cat("Tom"))))`
 both typechecks (`--check` exit 0) and RUNS to print `42`: the default,
 not a value from the impl (which never defined `greeting` at all).
+
+**A default body that is not a plain lambda (2026-12-16).** A lambda default
+(`fn self -> 42`) is flattened: its parameters become the synthesized
+method's own. A default of arrow type whose body is some other expression (a
+`match` or `if` that picks a lambda) used to keep the zero-parameter clause,
+which crashed compiled (callers pass the receiver to a zero-parameter
+function). `inject_defaults` now gives the synthesized method the method's
+parameters and applies the body's value to them, so the body runs on EACH
+call, in every backend. The arity is that of the lambda the body ends in,
+else the number of arrows in the method's type.
 
 **Corpus:**
 
@@ -4615,6 +4625,45 @@ tutorial's former claim that linear values cannot be sent, finding **L6**.)
   arithmetic) rejected with `` `linear Int` does not implement Num. `` before
   the tracker ran at all. Var-position `TLin` never leaked: binding sites
   strip the wrapper and store the inner type.
+
+#### 2.9.4a Moved values keep their qualifier: (T-LinCarry), (T-AffHold) (2026-12-16)
+
+A binding made linear or affine by a qualifier at its binding site
+(`c : affine T`, `linear h : T`, a component inherited from one) is stored at
+the plain type `T` (§2.9.4). Two rules keep the obligation when the value
+moves (`specs/progress/2026-12-16-affine-value-in-tuple-untracked.md`,
+`…-affine-value-through-type-variable-untracked.md`):
+
+- **(T-LinCarry)**: where a tracked binding is MOVED, its type is
+  `TLin (lin, T)` again (`moved_ty`, `typecheck.ml`): a tuple component, a
+  constructor or function argument (the fallback arm of `check_expr`), the last
+  expression of a block, a lambda body. Not for a type already linear by
+  itself, a `TChan`, an unsolved type variable, or a scalar builtin (`Int`,
+  `Float`, `Bool`, `String`, `Atom`, `Char`, `Byte`).
+- **(T-AffHold)**: a binding whose type holds an affine value in a tuple
+  component, a list element or a variant payload is `Affine` (`contains_affine`,
+  `held_lin`, `typecheck_unify.ml`), as one that holds a linear value is
+  `Linear` (`holds_linear`). `check_linear_instantiations` refuses a consumed
+  type variable instantiated with such a type (`linear_generic_param`), as it
+  does for a linear one.
+
+Together: `let p = (c, 1)` binds an affine `p`; `with_conn(fn c -> c)` and
+`dup(c)` are `linear_generic_param`. Witnesses: `accept/t465`; goldens
+`test/errors/linear_used_twice_34`/`_35`, `linear_generic_param_10`/`_11`.
+(T-LinCoerce) is unchanged, so a parameter written with the plain type still
+takes a value over when the qualifier was written at a binding site.
+
+**(T-AlwaysAff)** (2026-12-16,
+`specs/progress/2026-12-16-affine-is-per-binding-not-per-type.md`): `always_affine
+type T` is the affine twin of (T-AlwaysLin). The declaration is the same AST
+node (`DAlwaysLinearType`, first field `Affine`), and the type's names go into
+the same registry, `env.always_linear_types`, under `always_affine_key`, so the
+pre-pass, nested modules and imports cover it without a second registry.
+`resolves_always_affine` feeds `contains_affine`, so a binding of type `T`, or of
+a type holding a `T`, is `Affine` at every binding site (`held_lin`), a
+parameter written `c : T` included: (T-LinCoerce) has nothing to strip, because
+the linearity is in the type's name. Witnesses: `accept/t466`; goldens
+`test/errors/linear_used_twice_36`/`_37`, `linear_generic_param_12`.
 
 #### 2.9.5 Known gaps (all logged in `specs/todos/`)
 

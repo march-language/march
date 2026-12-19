@@ -429,6 +429,40 @@ fn counted(ys : List(Int)) : Int do
 end
 ```
 
+### Refined session payloads
+
+A protocol step may refine its payload. The sender is obliged at the send, like a
+call argument, and the receiver gets the refinement as a fact about the value it
+binds. This holds for `Chan.send` / `Chan.recv` and for `MPST.send` / `MPST.recv`.
+It is the session twin of an actor message's refined parameter, which is obliged
+where the message is built.
+
+```march
+type Client = Client
+type Server = Server
+
+protocol Ping do
+  Client -> Server : {Int | _ > 0}
+end
+
+fn need_pos(k : {Int | _ > 0}) : Int do k end
+
+fn client(c : Chan(Client, Ping)) : Unit do
+  Chan.close(Chan.send(c, 0))      -- violation: `0 > 0` is never true
+end
+
+fn server(c : Chan(Server, Ping)) : Int do
+  let (v, c2) = Chan.recv(c)
+  Chan.close(c2)
+  need_pos(v)                      -- proved: the protocol promises `v > 0`
+end
+```
+
+The state comes from the channel's type, step by step, so a refinement on a later
+step is checked at the send that reaches it. Nothing checks a payload at run time:
+a peer outside the checked program is trusted (run-time monitors are a separate
+item, `specs/todos/2026-11-06-protocol-runtime-monitors.md`).
+
 ---
 
 ## How Checking Works: Definite Failure
@@ -4605,7 +4639,8 @@ by the parametricity checks. It must not be `@[trusted]`, `@[assume]` or an
 
 - The callee's declared return is a bare type variable `b`, and the annotated
   parameter's type is exactly `b`. The lambda must be written inline. A
-  `let`-bound lambda passed by name is not read.
+  `let`-bound lambda passed by name is not read as an invariant; its
+  annotation is checked at the pass site, as a named function's is.
 - The annotation refines the value itself, not a container's elements. An
   annotation on a list accumulator's elements stays as it was: not checked,
   not assumed.
@@ -6763,6 +6798,12 @@ edges:
   exactly like a direct call to a function with a parameter that has that same
   refinement. So is a call through a **local alias** of a named function:
   `let g = takepos  g(-3)` is rejected when `takepos`'s parameter is refined.
+  A refinement on the *elements* of the parameter's domain is a demand too
+  (since 2026-12-13): with `g : (List({Int | _ < 5})) -> Int`, the call
+  `g(ys)` is checked as a call to a named function with that parameter type
+  is, so `ys : List({Int | _ < 60})` is a violation and an unrefined `ys` is a
+  recorded skip. A demand that names a parameter of the enclosing function
+  (`_ < n`) is a skip.
   Both are single-argument shapes only (a curried or tupled multi-argument
   callback type is out of scope, and fails typecheck on any call regardless).
   Checked since 2026-09-13, at the **pass site** (contravariant subtyping):
@@ -6778,8 +6819,24 @@ edges:
   (`f : ({Int | _ >= 0}) -> Int`), which both discharges the pass and obliges
   the call inside. A domain spelled as a type variable (`List.map`'s) promises
   nothing either, so passing a refined function to a generic combinator is
-  rejected the same way. Scope: the passed callable must have exactly one
-  parameter; a multi-parameter callable is neither obliged nor assumed.
+  rejected the same way. A named callable of two or more parameters (a
+  top-level or local `fn`, a `let`-bound lambda) is checked the same way
+  since 2026-12-13, one parameter per domain of the expected `a -> b -> c`
+  type: `List.fold_left(ys, 1, dec2)` with `dec2(a : {Int | _ > 100}, x : Int)`
+  is rejected at the pass of `dec2`. At a domain spelled as a type
+  variable `t`, the position may assume what every source of `t` gives: the
+  agreed element refinement of the lists `t` comes from
+  (`List.fold_left(pos, 1, g)` with `pos : List({Int | _ > 0})` meets
+  `g(acc, x : {Int | _ > 0})`), or the function's own refinement there when
+  every argument of type `t` meets it and the function's proved return keeps
+  it (an induction: `List.fold_left(ys, 1, keep)` with `keep(a : {Int | _ >
+  0}, x) : {Int | _ > 0}` is proved; with `0` as the initial value it is
+  rejected). Any other way `t` reaches the combinator (a `List(t)` argument
+  that is not an agreed element source, an `Option(t)`) assumes nothing.
+  An inline lambda of two or more
+  parameters is not checked here: an annotated accumulator parameter is an
+  invariant (see "Folds: an accumulator invariant") and an annotated element
+  parameter is inert.
   Still **not** checked:
   - inferring a higher-order function's own requirement from its body: the
     checker never looks inside `f` to derive what `f` needs, it only checks
