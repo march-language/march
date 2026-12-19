@@ -464,6 +464,11 @@ let rec hash_value (v : value) : int64 =
     let bit62 = logand (shift_right_logical h 62) 1L in
     let v = logor (logor (logand h 0x7FFFFFFFFFFFFFFFL) (shift_left bit62 63)) 1L in
     march_hash_int64 v
+  (* A payload atom (`:foo(1)`, a [VCon] with a lower-case tag): the string
+     hash of its rendering, `foo(1)`, as march_hash_atom hashes a payload cell
+     (runtime/march_extras.c) and march_hash_atom in march_runtime.mjs. *)
+  | VCon (tag, _ :: _) when tag <> "" && tag.[0] >= 'a' && tag.[0] <= 'z' ->
+    march_hash_string64 (value_to_string v)
   | VTuple (x :: (_ :: _ as rest)) ->
     List.fold_left (fun acc y -> hash_mix acc (hash_value y)) (hash_value x) rest
   | _ ->

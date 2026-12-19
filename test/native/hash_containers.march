@@ -84,6 +84,10 @@ mod Main do
     println("hash (1,2) == hash (1,2): " ++ bool_s(hash((1, 2)) == hash((1, 2))))
     println("hash [1,2,3] == hash [1,2,3]: " ++ bool_s(hash([1, 2, 3]) == hash([1, 2, 3])))
     println("hash :ok == hash :ok: " ++ bool_s(hash(:ok) == hash(:ok)))
+    -- A payload atom hashes as the string of its rendering, on every backend.
+    println("hash :foo(1) == hash \"foo(1)\": " ++ bool_s(hash(:foo(1)) == hash("foo(1)")))
+    println("hash :s(\"hi\") == hash \"s(\\\"hi\\\")\": " ++ bool_s(hash(:s("hi")) == hash("s(\"hi\")")))
+    println("hash :foo(1) != hash :foo(2): " ++ bool_s(hash(:foo(1)) != hash(:foo(2))))
     println("hash ((1,2),[3]) == itself: " ++ bool_s(hash(((1, 2), [3])) == hash(((1, 2), [3]))))
     println("hash (1,2) != hash (2,1): " ++ bool_s(hash((1, 2)) != hash((2, 1))))
     println("hash () = " ++ int_to_string(hash(())))

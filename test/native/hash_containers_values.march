@@ -1,4 +1,4 @@
--- The raw `hash` values of containers, atoms, Unit and +-0.0, pinned for the
+-- The raw `hash` values of containers, atoms (payload atoms too), Unit and +-0.0, pinned for the
 -- interpreter and compiled, which must agree bit for bit
 -- (specs/progress/2026-12-17-hash-missing-for-containers.md). Not run with
 -- `--target js`: a JS hash above 2^53 is folded into 53 bits by design
@@ -19,6 +19,8 @@ mod Main do
     println("() " ++ int_to_string(hash(())))
     println(":ok " ++ int_to_string(hash(:ok)))
     println("\"ok\" " ++ int_to_string(hash("ok")))
+    println(":foo(1) " ++ int_to_string(hash(:foo(1))))
+    println(":s(\"hi\") " ++ int_to_string(hash(:s("hi"))))
     println("0.0 " ++ int_to_string(hash(0.0)))
     println("-0.0 " ++ int_to_string(hash(-0.0)))
     println("1.5 " ++ int_to_string(hash(1.5)))

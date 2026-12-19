@@ -32,6 +32,9 @@ uniq floats: 1
 hash (1,2) == hash (1,2): true
 hash [1,2,3] == hash [1,2,3]: true
 hash :ok == hash :ok: true
+hash :foo(1) == hash "foo(1)": true
+hash :s("hi") == hash "s(\"hi\")": true
+hash :foo(1) != hash :foo(2): true
 hash ((1,2),[3]) == itself: true
 hash (1,2) != hash (2,1): true
 hash () = 0
