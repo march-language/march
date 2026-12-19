@@ -488,6 +488,14 @@ mod TestYaml do
         YMap([("a", YStr("one\ntwo\n")), ("b", YStr("x y\n"))]), "crlf")
     end
 
+    test "CRLF after a key that opens a nested collection" do
+      Test.assert_eq(parse_ok("k:\r\n  x: 1\r\n"), YMap([("k", YMap([("x", YInt(1))]))]), "nested map")
+      Test.assert_eq(parse_ok("k:\r\n- 1\r\n- 2\r\n"), YMap([("k", YSeq([YInt(1), YInt(2)]))]), "key-indent seq")
+      Test.assert_eq(parse_ok("a:\r\n  b:\r\n    c: 1\r\n  d: 2\r\ne: |\r\n  t\r\n"),
+        YMap([("a", YMap([("b", YMap([("c", YInt(1))])), ("d", YInt(2))])), ("e", YStr("t\n"))]), "depth 2")
+      Test.assert_eq(parse_ok("k:\r\n\r\n  x: 1"), YMap([("k", YMap([("x", YInt(1))]))]), "blank line first")
+    end
+
     test "a body at the end of input with no final newline" do
       Test.assert_eq(str_at("a: |\n  one\n  two", "a"), "one\ntwo", "clip")
       Test.assert_eq(str_at("a: |+\n  one", "a"), "one", "keep")
@@ -497,6 +505,12 @@ mod TestYaml do
     test "a top-level block scalar" do
       Test.assert_eq(parse_ok("--- |\n  text\n  here\n"), YStr("text\nhere\n"), "after ---")
       Test.assert_eq(parse_ok(">\n folded\n text\n"), YStr("folded text\n"), "bare")
+    end
+
+    test "a top-level indentation digit counts from column 0" do
+      Test.assert_eq(parse_ok("--- |1\n echo hi\n"), YStr("echo hi\n"), "|1")
+      Test.assert_eq(parse_ok("|2\n  x\n"), YStr("x\n"), "|2")
+      Test.assert_eq(parse_ok("--- |1\n  two\n"), YStr(" two\n"), "|1 keeps extra spaces")
     end
 
     test "errors" do

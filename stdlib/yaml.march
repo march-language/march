@@ -836,10 +836,13 @@ mod Yaml do
 
   -- A block scalar whose header `h` sat on the line before `st`; `parent`
   -- is the indent of the collection holding it (-1 at the top level).
+  -- An explicit indentation digit counts from column 0 at the top level,
+  -- as libyaml and PyYAML do: `--- |2` reads content indented by two.
   pfn block_scalar(h, st, parent) do
     match (h, st) do
     ((literal, chomp, indent), (s, i, _, _)) ->
-      let det = if indent > 0 do (parent + indent, 0) else bs_detect(s, i, parent, 0) end
+      let base = if parent < 0 do 0 else parent end
+      let det = if indent > 0 do (base + indent, 0) else bs_detect(s, i, parent, 0) end
       match det do
       (found, widest) ->
         if indent == 0 && found >= 0 && widest > found do
@@ -907,7 +910,7 @@ mod Yaml do
       10 -> false
       58 ->
         let n = string_byte_at(s, i + 1)
-        n == 32 || n == 9 || n == 10 || n < 0
+        n == 32 || n == 9 || n == 10 || n == 13 || n < 0
       _ -> peek_key_colon_go(s, i + 1)
       end
     end

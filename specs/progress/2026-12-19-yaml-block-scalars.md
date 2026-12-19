@@ -15,7 +15,9 @@ the error "block scalars (| and >) are not supported". That left 15 of the repo'
   `parse_inline_value`, which now takes the enclosing collection's indent; and in
   `block_go`'s plain-scalar path, where the indent comes from the innermost open collection
   (`stack_indent`, -1 at the top level, so `--- |` and a bare `>` document work).
-- **Content indent.** Explicit: parent indent plus the digit. Auto: the indent of the first
+- **Content indent.** Explicit: parent indent plus the digit, counting from column 0 at the
+  top level (so `--- |1` reads ` echo hi` as `echo hi`), as libyaml and PyYAML do; the
+  spec's literal reading would count from -1. Auto: the indent of the first
   line holding more than spaces, which must exceed the parent's; a leading space-only line
   wider than it is the error "a leading blank line is more indented than the block scalar's
   content". With no such line the body is empty.
@@ -54,3 +56,10 @@ the error "block scalars (| and >) are not supported". That left 15 of the repo'
   before the change; 68/68 pass interpreted and compiled (`--compile --test`).
 - Repo YAML: 2/17 tracked files parsed before, 17/17 after. Every multi-line string in all
   17 files (107) matches PyYAML 6.0.3's value byte for byte.
+- Review follow-up: a differential fuzz against PyYAML (about 2,900 documents) found no
+  mismatch inside maps and sequences. It found two things, fixed here: a top-level `|1`
+  counted from -1 (see Content indent), and CRLF after a `key:` that opens a nested
+  collection failed with "unexpected content after the document", because
+  `peek_key_colon_go` did not accept `:` followed by `\r` (the quoted-key check already
+  did). That CRLF bug predates block scalars. Tests: "a top-level indentation digit counts
+  from column 0" and "CRLF after a key that opens a nested collection".

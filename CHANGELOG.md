@@ -51,6 +51,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Yaml.parse` reads CRLF input where a key opens a nested collection.** `k:` followed by
+  `\r\n` and an indented map or a `- ` list failed with "unexpected content after the
+  document"; only `\n` worked.
 - **`Path.strip_extension` keeps the directory as written.** `/a.txt` gave `//a`, `..` gave
   `.`, and `a.` lost its dot. It now cuts only the extension that `Path.extension` reports.
 - **`Uri.parse` reads IPv6 hosts and rejects bad ports.** `http://[::1]:8080/x` has host
