@@ -1,0 +1,40 @@
+-- UTF-8 codepoint decoding per RFC 3629 on raw bytes. A byte that does not
+-- start a valid sequence (bad lead, missing continuation, overlong form,
+-- surrogate, above 0x10FFFF) gives its own value and advances one byte. Both
+-- String.to_codepoints (March) and the string_to_codepoints builtin.
+-- Compiled, interpreted and --target js (which keeps such a byte as the code
+-- unit U+F700 + byte), all diffed against ONE .expected.
+mod Main do
+  needs IO.Console
+
+  fn cps(bytes : List(Int)) do
+    let s = Bytes.to_string(Bytes.from_list(bytes))
+    println(to_string(bytes) ++ " -> " ++ to_string(String.to_codepoints(s))
+      ++ " / " ++ to_string(string_to_codepoints(s)))
+  end
+
+  fn main() : () needs IO.Console do
+    cps([195, 97])
+    cps([240, 97, 98, 99])
+    cps([240, 159, 152])
+    cps([240, 159, 152, 128])
+    cps([192, 128])
+    cps([193, 191])
+    cps([224, 128, 128])
+    cps([224, 160, 128])
+    cps([237, 159, 191])
+    cps([237, 160, 128])
+    cps([237, 191, 191])
+    cps([238, 128, 128])
+    cps([240, 143, 191, 191])
+    cps([244, 143, 191, 191])
+    cps([244, 144, 128, 128])
+    cps([245, 128, 128, 128])
+    cps([255, 254])
+    cps([128, 191])
+    cps([226, 130])
+    cps([226, 130, 172, 65])
+    cps([97, 0, 98])
+    ()
+  end
+end

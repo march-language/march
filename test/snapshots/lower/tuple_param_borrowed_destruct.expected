@@ -3,7 +3,7 @@ type Bytes.Bytes = Bytes(String)
 type Authority.Arg = Any | Paths(List(String)) | Hosts(String) | Names(List(String), List(String)) | HostAt(String, String, Bool, Int) | PathsAt(List(String))
 type Authority.CapEntry = CapEntry(String, Arg)
 type Authority.Layer = Layer(CapLimit, String, List(CapEntry))
--- fns (139) --
+-- fns (141) --
 ## Bytes.b64_alphabet
 fn Bytes.b64_alphabet() : '_ =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -1134,6 +1134,20 @@ fn String.codepoint_count(s : '_) : '_ =
 fn String.concat(a : '_, b : '_) : '_ =
   string_concat(a, b)
 
+## String.cont_bits
+fn String.cont_bits(b : Bytes, n : Int, k : Int) : Int =
+  let $t1 : '_ = >=(k, n) in
+case $t1 of
+  True() -> negate(1)
+  _ -> let c : '_ = Bytes.get(b, k) in
+let $t3 : '_ = let $t2 : '_ = >=(c, 128) in
+case $t2 of
+  True() -> <(c, 192)
+  _ -> false in
+case $t3 of
+  True() -> -(c, 128)
+  _ -> negate(1)
+
 ## String.contains
 fn String.contains(s : '_, substring : '_) : '_ =
   string_contains(s, substring)
@@ -1153,81 +1167,116 @@ case $t3 of
 String.continuations_ok(s, $t4, stop)
   _ -> false
 
+## String.decode_at
+fn String.decode_at(b : Bytes, n : Int, i : Int, byte : Int) : (Int, Int) =
+  let $t1 : '_ = <(byte, 128) in
+case $t1 of
+  True() -> (byte, 1)
+  _ -> let $t3 : '_ = let $t2 : '_ = >=(byte, 194) in
+case $t2 of
+  True() -> <=(byte, 223)
+  _ -> false in
+case $t3 of
+  True() -> let c1 : '_ = let $t4 : '_ = +(i, 1) in
+String.cont_bits(b, n, $t4) in
+let $t5 : '_ = <(c1, 0) in
+case $t5 of
+  True() -> let $t6 : '_ = negate(1) in
+($t6, 1)
+  _ -> let $t9 : '_ = let $t8 : '_ = let $t7 : '_ = -(byte, 192) in
+int_shl($t7, 6) in
+int_or($t8, c1) in
+($t9, 2)
+  _ -> let $t11 : '_ = let $t10 : '_ = >=(byte, 224) in
+case $t10 of
+  True() -> <=(byte, 239)
+  _ -> false in
+case $t11 of
+  True() -> let c1 : '_ = let $t12 : '_ = +(i, 1) in
+String.cont_bits(b, n, $t12) in
+let c2 : '_ = let $t13 : '_ = +(i, 2) in
+String.cont_bits(b, n, $t13) in
+let $t15 : '_ = let $t14 : '_ = <(c1, 0) in
+case $t14 of
+  True() -> true
+  _ -> <(c2, 0) in
+case $t15 of
+  True() -> let $t16 : '_ = negate(1) in
+($t16, 1)
+  _ -> let cp : '_ = let $t20 : '_ = let $t18 : '_ = let $t17 : '_ = -(byte, 224) in
+int_shl($t17, 12) in
+let $t19 : '_ = int_shl(c1, 6) in
+int_or($t18, $t19) in
+int_or($t20, c2) in
+let $t23 : '_ = let $t21 : '_ = <(cp, 2048) in
+case $t21 of
+  True() -> true
+  _ -> let $t22 : '_ = >=(cp, 55296) in
+case $t22 of
+  True() -> <=(cp, 57343)
+  _ -> false in
+case $t23 of
+  True() -> let $t24 : '_ = negate(1) in
+($t24, 1)
+  _ -> (cp, 3)
+  _ -> let $t26 : '_ = let $t25 : '_ = >=(byte, 240) in
+case $t25 of
+  True() -> <=(byte, 244)
+  _ -> false in
+case $t26 of
+  True() -> let c1 : '_ = let $t27 : '_ = +(i, 1) in
+String.cont_bits(b, n, $t27) in
+let c2 : '_ = let $t28 : '_ = +(i, 2) in
+String.cont_bits(b, n, $t28) in
+let c3 : '_ = let $t29 : '_ = +(i, 3) in
+String.cont_bits(b, n, $t29) in
+let $t32 : '_ = let $t31 : '_ = let $t30 : '_ = <(c1, 0) in
+case $t30 of
+  True() -> true
+  _ -> <(c2, 0) in
+case $t31 of
+  True() -> true
+  _ -> <(c3, 0) in
+case $t32 of
+  True() -> let $t33 : '_ = negate(1) in
+($t33, 1)
+  _ -> let cp : '_ = let $t39 : '_ = let $t37 : '_ = let $t35 : '_ = let $t34 : '_ = -(byte, 240) in
+int_shl($t34, 18) in
+let $t36 : '_ = int_shl(c1, 12) in
+int_or($t35, $t36) in
+let $t38 : '_ = int_shl(c2, 6) in
+int_or($t37, $t38) in
+int_or($t39, c3) in
+let $t41 : '_ = let $t40 : '_ = <(cp, 65536) in
+case $t40 of
+  True() -> true
+  _ -> >(cp, 1114111) in
+case $t41 of
+  True() -> let $t42 : '_ = negate(1) in
+($t42, 1)
+  _ -> (cp, 4)
+  _ -> let $t43 : '_ = negate(1) in
+($t43, 1)
+
 ## String.decode_go
 fn String.decode_go(b : Bytes, n : Int, i : Int, acc : List(Int)) : List(Int) =
   let $t1 : '_ = >=(i, n) in
 case $t1 of
   True() -> List.reverse(acc)
   _ -> let byte : '_ = Bytes.get(b, i) in
-let $t2 : '_ = <(byte, 128) in
+let $t2 : '_ = String.decode_at(b, n, i, byte) in
 case $t2 of
-  True() -> let $t3 : '_ = +(i, 1) in
-let $t4 : '_ = alloc Cons(byte, acc) in
-String.decode_go(b, n, $t3, $t4)
-  _ -> let $t5 : '_ = <(byte, 224) in
-case $t5 of
-  True() -> let $t7 : '_ = let $t6 : '_ = +(i, 1) in
-<($t6, n) in
-case $t7 of
-  True() -> let b2 : '_ = let $t8 : '_ = +(i, 1) in
-Bytes.get(b, $t8) in
-let $t9 : '_ = +(i, 2) in
-let $t14 : '_ = let $t13 : '_ = let $t11 : '_ = let $t10 : '_ = -(byte, 192) in
-int_shl($t10, 6) in
-let $t12 : '_ = -(b2, 128) in
-int_or($t11, $t12) in
-alloc Cons($t13, acc) in
-String.decode_go(b, n, $t9, $t14)
-  _ -> let $t15 : '_ = +(i, 1) in
-let $t16 : '_ = alloc Cons(byte, acc) in
-String.decode_go(b, n, $t15, $t16)
-  _ -> let $t17 : '_ = <(byte, 240) in
-case $t17 of
-  True() -> let $t19 : '_ = let $t18 : '_ = +(i, 2) in
-<($t18, n) in
-case $t19 of
-  True() -> let b2 : '_ = let $t20 : '_ = +(i, 1) in
-Bytes.get(b, $t20) in
-let b3 : '_ = let $t21 : '_ = +(i, 2) in
-Bytes.get(b, $t21) in
-let $t22 : '_ = +(i, 3) in
-let $t30 : '_ = let $t29 : '_ = let $t27 : '_ = let $t24 : '_ = let $t23 : '_ = -(byte, 224) in
-int_shl($t23, 12) in
-let $t26 : '_ = let $t25 : '_ = -(b2, 128) in
-int_shl($t25, 6) in
-int_or($t24, $t26) in
-let $t28 : '_ = -(b3, 128) in
-int_or($t27, $t28) in
-alloc Cons($t29, acc) in
-String.decode_go(b, n, $t22, $t30)
-  _ -> let $t31 : '_ = +(i, 1) in
-let $t32 : '_ = alloc Cons(byte, acc) in
-String.decode_go(b, n, $t31, $t32)
-  _ -> let $t34 : '_ = let $t33 : '_ = +(i, 3) in
-<($t33, n) in
-case $t34 of
-  True() -> let b2 : '_ = let $t35 : '_ = +(i, 1) in
-Bytes.get(b, $t35) in
-let b3 : '_ = let $t36 : '_ = +(i, 2) in
-Bytes.get(b, $t36) in
-let b4 : '_ = let $t37 : '_ = +(i, 3) in
-Bytes.get(b, $t37) in
-let $t38 : '_ = +(i, 4) in
-let $t49 : '_ = let $t48 : '_ = let $t46 : '_ = let $t43 : '_ = let $t40 : '_ = let $t39 : '_ = -(byte, 240) in
-int_shl($t39, 18) in
-let $t42 : '_ = let $t41 : '_ = -(b2, 128) in
-int_shl($t41, 12) in
-int_or($t40, $t42) in
-let $t45 : '_ = let $t44 : '_ = -(b3, 128) in
-int_shl($t44, 6) in
-int_or($t43, $t45) in
-let $t47 : '_ = -(b4, 128) in
-int_or($t46, $t47) in
-alloc Cons($t48, acc) in
-String.decode_go(b, n, $t38, $t49)
-  _ -> let $t50 : '_ = +(i, 1) in
-let $t51 : '_ = alloc Cons(byte, acc) in
-String.decode_go(b, n, $t50, $t51)
+  $Tuple2($f8, $f9) -> let w : '_ = $f9 in
+let cp : '_ = $f8 in
+let $t3 : '_ = <(cp, 0) in
+case $t3 of
+  True() -> let $t4 : '_ = +(i, 1) in
+let $t5 : '_ = alloc Cons(byte, acc) in
+String.decode_go(b, n, $t4, $t5)
+  _ -> let $t6 : '_ = +(i, w) in
+let $t7 : '_ = alloc Cons(cp, acc) in
+String.decode_go(b, n, $t6, $t7)
+  _ -> panic("non-exhaustive pattern match")
 
 ## String.encode_cp
 fn String.encode_cp(cp : Int) : List(Int) =

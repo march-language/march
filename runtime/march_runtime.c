@@ -2139,19 +2139,32 @@ int64_t march_string_is_empty(void *s) {
  * the (n<<1)|1 tag, otherwise the shift overflows the sign bit and silently
  * returns a corrupt Some(garbage) — e.g. "4611686018427387904" (2^62) would
  * come back as Some(-4611686018427387904).  The interpreter (int_of_string,
- * 63-bit OCaml int) rejects these as None, so we match it here. */
-#define MARCH_INT_MAX 4611686018427387903LL    /* 2^62 - 1 */
-#define MARCH_INT_MIN (-4611686018427387904LL) /* -2^62 */
+ * 63-bit OCaml int) rejects these as None, so we match it here.
+ *
+ * The grammar is the same on every backend: the whole string, by length, is
+ * `[+-]?[0-9]+`.  Hand-scanned rather than strtoll, which skips leading
+ * whitespace and stops at an embedded NUL. */
 void *march_string_to_int(void *s) {
     march_string *str = (march_string *)s;
-    char *end;
-    errno = 0;
-    long long n = strtoll(str->data, &end, 10);
-    if (end == str->data || *end != '\0')
-        return (void *)0;  /* None: not a valid integer */
-    if (errno == ERANGE || n > MARCH_INT_MAX || n < MARCH_INT_MIN)
-        return (void *)0;  /* None: out of March's 63-bit integer range */
-    return (void *)(((int64_t)n << 1) | 1);  /* Some(n) */
+    const char *p = str->data, *e = str->data + str->len;
+    int neg = 0;
+    if (p < e && (*p == '+' || *p == '-')) { neg = *p == '-'; p++; }
+    if (p == e) return (void *)0;  /* None: no digits */
+    /* The magnitude may reach 2^62 (for -2^62); anything past it is out of
+     * range. Checked BEFORE the multiply, so acc * 10 + d never exceeds
+     * 2^62 and cannot wrap uint64 (a check after it let 20-digit inputs
+     * such as "18446744073709551620" wrap to Some(4)). */
+    const uint64_t limit = UINT64_C(1) << 62;
+    uint64_t acc = 0;
+    for (; p < e; p++) {
+        if (*p < '0' || *p > '9') return (void *)0;  /* None: not decimal */
+        uint64_t d = (uint64_t)(*p - '0');
+        if (acc > (limit - d) / 10) return (void *)0;  /* None: out of range */
+        acc = acc * 10 + d;
+    }
+    if (!neg && acc == limit) return (void *)0;  /* 2^62 itself */
+    int64_t n = neg ? -(int64_t)acc : (int64_t)acc;
+    return (void *)(((uint64_t)n << 1) | 1);  /* Some(n) */
 }
 
 /* Returns a new String by joining all String elements of a March List(String)
@@ -13366,12 +13379,17 @@ void *march_string_chars(void *s) {
     return list;
 }
 
-/* Returns List(Int).  Decodes UTF-8 exactly as the interpreter's
- * `string_to_codepoints` does, INCLUDING its treatment of a truncated
- * sequence: a lead byte whose continuation bytes run past the end of the
- * string yields the lead BYTE itself rather than a replacement character.
- * That is not obviously the right choice, but the two backends have to agree
- * and the interpreter is the older one. */
+/* Returns List(Int).  UTF-8 per RFC 3629, the same decoder as the
+ * interpreter's `string_to_codepoints` and stdlib String.to_codepoints: a
+ * lead byte must be followed by enough continuation bytes (10xxxxxx), and
+ * overlong forms, surrogates and values above 0x10FFFF are invalid.  A byte
+ * that does not start a valid sequence gives its own value (0x80..0xFF) and
+ * advances one byte, so a truncated sequence such as F0 9F 98 comes back as
+ * [240, 159, 152]. */
+static int cp_cont(const unsigned char *d, int64_t len, int64_t k) {
+    return k < len && (d[k] & 0xC0) == 0x80;
+}
+
 void *march_string_to_codepoints(void *s) {
     march_string *ss = (march_string *)s;
     const unsigned char *d = (const unsigned char *)ss->data;
@@ -13381,18 +13399,21 @@ void *march_string_to_codepoints(void *s) {
     int64_t cap = len > 0 ? len : 1, n = 0;
     int64_t *cps = (int64_t *)malloc(sizeof(int64_t) * (size_t)cap);
     for (int64_t i = 0; i < len; ) {
-        unsigned b = d[i];
-        if (b < 0x80)                        { cps[n++] = b;                      i += 1; }
-        else if (b < 0xE0 && i + 1 < len)    { cps[n++] = ((int64_t)(b - 0xC0) << 6)
-                                                        | (d[i+1] - 0x80);        i += 2; }
-        else if (b < 0xF0 && i + 2 < len)    { cps[n++] = ((int64_t)(b - 0xE0) << 12)
-                                                        | ((int64_t)(d[i+1] - 0x80) << 6)
-                                                        | (d[i+2] - 0x80);        i += 3; }
-        else if (b >= 0xF0 && i + 3 < len)   { cps[n++] = ((int64_t)(b - 0xF0) << 18)
-                                                        | ((int64_t)(d[i+1] - 0x80) << 12)
-                                                        | ((int64_t)(d[i+2] - 0x80) << 6)
-                                                        | (d[i+3] - 0x80);        i += 4; }
-        else                                 { cps[n++] = b;                      i += 1; }
+        int64_t b = d[i], cp = -1, w = 1;
+        if (b < 0x80) { cp = b; }
+        else if (b >= 0xC2 && b <= 0xDF && cp_cont(d, len, i + 1)) {
+            cp = ((b & 0x1F) << 6) | (d[i+1] & 0x3F); w = 2;
+        } else if (b >= 0xE0 && b <= 0xEF && cp_cont(d, len, i + 1) && cp_cont(d, len, i + 2)) {
+            cp = ((b & 0x0F) << 12) | ((int64_t)(d[i+1] & 0x3F) << 6) | (d[i+2] & 0x3F); w = 3;
+            if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) cp = -1;
+        } else if (b >= 0xF0 && b <= 0xF4 && cp_cont(d, len, i + 1) && cp_cont(d, len, i + 2)
+                   && cp_cont(d, len, i + 3)) {
+            cp = ((b & 0x07) << 18) | ((int64_t)(d[i+1] & 0x3F) << 12)
+               | ((int64_t)(d[i+2] & 0x3F) << 6) | (d[i+3] & 0x3F); w = 4;
+            if (cp < 0x10000 || cp > 0x10FFFF) cp = -1;
+        }
+        if (cp < 0) { cps[n++] = b; i += 1; }
+        else        { cps[n++] = cp; i += w; }
     }
     void *list = make_nil();
     for (int64_t i = n - 1; i >= 0; i--)
@@ -13679,12 +13700,19 @@ void *march_string_trim_end(void *s) {
 
 void *march_string_repeat(void *s, int64_t n) {
     march_string *ss = (march_string *)s;
-    if (n <= 0) return march_string_lit("", 0);
+    /* An empty string repeats to "" at once: looping n times over nothing
+     * hung for a huge n. */
+    if (n <= 0 || ss->len == 0) return march_string_lit("", 0);
     int64_t total;
     /* Bug fix: ss->len * n silently overflows when both values are large,
      * producing a tiny allocation that the memcpy loop then overflows.
-     * Example: len=500_000_000, n=5 wraps to a negative total. */
-    if (__builtin_mul_overflow(ss->len, n, &total)) {
+     * Example: len=500_000_000, n=5 wraps to a negative total.
+     * A total over repeat_max_bytes (2^57 - 9, OCaml's
+     * Sys.max_string_length on a 64-bit host) is refused with the same
+     * message as the interpreter's string_repeat; a smaller total that
+     * cannot be allocated is "out of memory" in both (march_string_alloc). */
+    const int64_t repeat_max_bytes = ((int64_t)1 << 57) - 9;
+    if (__builtin_mul_overflow(ss->len, n, &total) || total > repeat_max_bytes) {
         fputs("march: runtime error: string too large (repeat overflow)\n", stderr); exit(1);
     }
     march_string *r = march_string_alloc(total);
@@ -16431,45 +16459,78 @@ static void *csv_row_result(void *fields_list) {
 }
 
 /* Parse one CSV row from f according to delimiter/mode.
-   Returns a March List(String) or NULL on EOF. */
-static void **csv_parse_row_fields(FILE *f, char delim, int rfc4180,
+   Returns an array of *out_n March Strings, or NULL at EOF.
+
+   The same state machine as the interpreter's csv_scan_row
+   (lib/eval/eval_net.ml), so both modes read the same rows: in RFC 4180
+   mode a `"` opens a quoted field only at the START of a field, `""` inside
+   one is a literal quote, and after the closing quote any other byte is
+   literal.  A bare CR ends the row and the byte after it, unless it is LF,
+   is given back for the next row.  The field buffer grows on the heap, so a
+   field of any size is read whole. */
+static void **csv_parse_row_fields(FILE *f, unsigned char delim, int rfc4180,
                                    int *out_n) {
     int cap = 8, n = 0;
     void **fields = (void **)malloc((size_t)cap * sizeof(void *));
-    char buf[65536];
-    int buf_len = 0;
-    int in_quote = 0, at_eof = 0;
+    size_t bcap = 256, blen = 0;
+    char *buf = (char *)malloc(bcap);
+    if (!fields || !buf) march_alloc_oom((int64_t)bcap);
+    int row_started = 0, in_quoted = 0, after_close = 0;
 
-    while (1) {
+    /* A failed malloc/realloc takes the runtime's out-of-memory exit
+     * (march_alloc_oom), as every March allocation does. */
+#define CSV_PUT(ch) do { \
+        if (blen == bcap) { \
+            bcap *= 2; \
+            char *nb = (char *)realloc(buf, bcap); \
+            if (!nb) march_alloc_oom((int64_t)bcap); \
+            buf = nb; } \
+        buf[blen++] = (char)(ch); } while (0)
+#define CSV_EMIT() do { \
+        if (n >= cap) { \
+            cap *= 2; \
+            void **nf = (void **)realloc(fields, (size_t)cap * sizeof(void *)); \
+            if (!nf) march_alloc_oom((int64_t)cap * (int64_t)sizeof(void *)); \
+            fields = nf; } \
+        fields[n++] = march_string_lit(buf, (int64_t)blen); blen = 0; } while (0)
+
+    for (;;) {
         int c = fgetc(f);
-        if (c == EOF) { at_eof = 1; break; }
-        if (rfc4180 && c == '"') {
-            if (!in_quote) { in_quote = 1; continue; }
+        if (c == EOF) {
+            if (row_started || (rfc4180 && (blen > 0 || in_quoted))) CSV_EMIT();
+            break;
+        }
+        row_started = 1;
+        if (rfc4180) {
+            if (after_close) {
+                after_close = 0;
+                /* `""` inside a quoted field: a literal quote. */
+                if (c == '"') { CSV_PUT('"'); in_quoted = 1; continue; }
+                /* otherwise the byte is handled as in an unquoted field */
+            } else if (in_quoted) {
+                if (c == '"') { in_quoted = 0; after_close = 1; }
+                else CSV_PUT(c);
+                continue;
+            } else if (c == '"' && blen == 0) {
+                in_quoted = 1;
+                continue;
+            }
+        }
+        if (c == delim) { CSV_EMIT(); continue; }
+        if (c == '\n') { CSV_EMIT(); break; }
+        if (c == '\r') {
             int next = fgetc(f);
-            if (next == '"') { if (buf_len < 65535) buf[buf_len++] = '"'; }
-            else { in_quote = 0; ungetc(next, f); }
-            continue;
+            if (next != '\n' && next != EOF) ungetc(next, f);
+            CSV_EMIT();
+            break;
         }
-        if (!in_quote && c == delim) {
-            /* End of field */
-            if (n >= cap) { cap *= 2; fields = (void **)realloc(fields, (size_t)cap * sizeof(void *)); }
-            fields[n++] = march_string_lit(buf, buf_len);
-            buf_len = 0;
-            continue;
-        }
-        if (!in_quote && (c == '\n' || c == '\r')) {
-            if (c == '\r') { int next = fgetc(f); if (next != '\n') ungetc(next, f); }
-            break; /* End of row */
-        }
-        if (buf_len < 65535) buf[buf_len++] = (char)c;
+        CSV_PUT(c);
     }
+#undef CSV_PUT
+#undef CSV_EMIT
 
-    /* Last field */
-    if (!at_eof || buf_len > 0 || n > 0) {
-        if (n >= cap) { cap *= 2; fields = (void **)realloc(fields, (size_t)cap * sizeof(void *)); }
-        fields[n++] = march_string_lit(buf, buf_len);
-    }
-    if (at_eof && n == 0) { free(fields); *out_n = 0; return NULL; }
+    free(buf);
+    if (n == 0) { free(fields); *out_n = 0; return NULL; }
     *out_n = n;
     return fields;
 }
@@ -16528,7 +16589,7 @@ void *march_csv_next_row(void *handle_ptr) {
     FILE *f = fh_lookup(handle_ptr, &delim, &rfc4180);
     if (!f) return NULL; /* eof = null = atom */
     int n = 0;
-    void **fields = csv_parse_row_fields(f, delim, rfc4180, &n);
+    void **fields = csv_parse_row_fields(f, (unsigned char)delim, rfc4180, &n);
     if (!fields) return NULL; /* EOF → :eof (null) */
     /* Build List(String) from fields */
     void *lst = march_alloc(16); /* Nil, tag=0 */

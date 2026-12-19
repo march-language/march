@@ -13843,6 +13843,314 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/string_to_float_grammar.expected js_string_to_float_grammar.out)))
 
+; ── 2026-12-17: string_to_int accepts ONE decimal grammar (`[+-]?[0-9]+`, the
+; whole string by length) on every backend. Compiled, interpreted and
+; --target js, all diffed against ONE .expected.
+(rule
+ (targets native_string_to_int_grammar native_string_to_int_grammar.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/string_to_int_grammar.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_string_to_int_grammar
+        native/string_to_int_grammar.march)
+   (with-stdout-to native_string_to_int_grammar.out
+        (system "./native_string_to_int_grammar")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_to_int_grammar.expected native_string_to_int_grammar.out)))
+
+(rule
+ (targets interp_string_to_int_grammar.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/string_to_int_grammar.march))
+ (action
+  (with-stdout-to interp_string_to_int_grammar.out
+    (run %{exe:../bin/main.exe} native/string_to_int_grammar.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_to_int_grammar.expected interp_string_to_int_grammar.out)))
+
+(rule
+ (targets js_string_to_int_grammar.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/string_to_int_grammar.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_string_to_int_grammar.mjs native/string_to_int_grammar.march)))
+
+(rule
+ (targets js_string_to_int_grammar.out)
+ (deps js_string_to_int_grammar.mjs march_runtime.mjs)
+ (action (with-stdout-to js_string_to_int_grammar.out (run node js_string_to_int_grammar.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/string_to_int_grammar.expected js_string_to_int_grammar.out)))
+
+; The 63-bit bounds: compiled and interpreted only (JS Ints stop at 2^53).
+(rule
+ (targets native_string_to_int_range native_string_to_int_range.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/string_to_int_range.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_string_to_int_range
+        native/string_to_int_range.march)
+   (with-stdout-to native_string_to_int_range.out
+        (system "./native_string_to_int_range")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_to_int_range.expected native_string_to_int_range.out)))
+
+(rule
+ (targets interp_string_to_int_range.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/string_to_int_range.march))
+ (action
+  (with-stdout-to interp_string_to_int_range.out
+    (run %{exe:../bin/main.exe} native/string_to_int_range.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_to_int_range.expected interp_string_to_int_range.out)))
+
+; ── 2026-12-17: Base64.decode is strict (RFC 4648) compiled as interpreted:
+; the length is a multiple of 4 and `=` is only the last one or two bytes.
+; Compiled and interpreted (the JS target has no base64_decode), both diffed
+; against ONE .expected.
+(rule
+ (targets native_base64_decode_strict native_base64_decode_strict.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/base64_decode_strict.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_base64_decode_strict
+        native/base64_decode_strict.march)
+   (with-stdout-to native_base64_decode_strict.out
+        (system "./native_base64_decode_strict")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/base64_decode_strict.expected native_base64_decode_strict.out)))
+
+(rule
+ (targets interp_base64_decode_strict.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/base64_decode_strict.march))
+ (action
+  (with-stdout-to interp_base64_decode_strict.out
+    (run %{exe:../bin/main.exe} native/base64_decode_strict.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/base64_decode_strict.expected interp_base64_decode_strict.out)))
+
+; ── 2026-12-17: Csv reads the same rows interpreted and compiled: one state
+; machine (a quote opens a quoted field only at a field's start; a bare CR
+; ends the row and gives the next byte back), fields of any size, and a
+; delimiter that is not one byte is an Err. Compiled and interpreted (the JS
+; target has no Csv), both diffed against ONE .expected.
+(rule
+ (targets native_csv_reader_parity native_csv_reader_parity.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/csv_reader_parity.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_csv_reader_parity
+        native/csv_reader_parity.march)
+   (with-stdout-to native_csv_reader_parity.out
+        (system "./native_csv_reader_parity")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/csv_reader_parity.expected native_csv_reader_parity.out)))
+
+(rule
+ (targets interp_csv_reader_parity.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/csv_reader_parity.march))
+ (action
+  (with-stdout-to interp_csv_reader_parity.out
+    (run %{exe:../bin/main.exe} native/csv_reader_parity.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/csv_reader_parity.expected interp_csv_reader_parity.out)))
+
+; ── 2026-12-17: trim (space, tab, LF, CR only), nested-string escapes (\xNN),
+; repeat of "" or n <= 0, and int_pow with a huge exponent agree on every
+; backend. Compiled, interpreted and --target js, all diffed against ONE
+; .expected.
+(rule
+ (targets native_string_builtin_parity native_string_builtin_parity.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/string_builtin_parity.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_string_builtin_parity
+        native/string_builtin_parity.march)
+   (with-stdout-to native_string_builtin_parity.out
+        (system "./native_string_builtin_parity")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_builtin_parity.expected native_string_builtin_parity.out)))
+
+(rule
+ (targets interp_string_builtin_parity.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/string_builtin_parity.march))
+ (action
+  (with-stdout-to interp_string_builtin_parity.out
+    (run %{exe:../bin/main.exe} native/string_builtin_parity.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_builtin_parity.expected interp_string_builtin_parity.out)))
+
+(rule
+ (targets js_string_builtin_parity.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/string_builtin_parity.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_string_builtin_parity.mjs native/string_builtin_parity.march)))
+
+(rule
+ (targets js_string_builtin_parity.out)
+ (deps js_string_builtin_parity.mjs march_runtime.mjs)
+ (action (with-stdout-to js_string_builtin_parity.out (run node js_string_builtin_parity.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/string_builtin_parity.expected js_string_builtin_parity.out)))
+
+; RFC 3629 codepoint decoding of raw bytes: compiled, interpreted and
+; --target js (which stores a byte outside valid UTF-8 as U+F700 + byte).
+(rule
+ (targets native_string_builtin_bytes native_string_builtin_bytes.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/string_builtin_bytes.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_string_builtin_bytes
+        native/string_builtin_bytes.march)
+   (with-stdout-to native_string_builtin_bytes.out
+        (system "./native_string_builtin_bytes")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_builtin_bytes.expected native_string_builtin_bytes.out)))
+
+(rule
+ (targets interp_string_builtin_bytes.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/string_builtin_bytes.march))
+ (action
+  (with-stdout-to interp_string_builtin_bytes.out
+    (run %{exe:../bin/main.exe} native/string_builtin_bytes.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_builtin_bytes.expected interp_string_builtin_bytes.out)))
+
+(rule
+ (targets js_string_builtin_bytes.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/string_builtin_bytes.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_string_builtin_bytes.mjs native/string_builtin_bytes.march)))
+
+(rule
+ (targets js_string_builtin_bytes.out)
+ (deps js_string_builtin_bytes.mjs march_runtime.mjs)
+ (action (with-stdout-to js_string_builtin_bytes.out (run node js_string_builtin_bytes.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/string_builtin_bytes.expected js_string_builtin_bytes.out)))
+
+; int_pow results that wrap past 2^53, and String.repeat counts that cannot
+; be built: compiled and interpreted only (JS Ints stop at 2^53). The
+; _repeat rules run each MARCH_REPEAT_CASE (each ends its program) and keep
+; only the message, which the two backends render differently around it.
+(rule
+ (targets native_builtin_wide_limits native_builtin_wide_limits.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/builtin_wide_limits.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_builtin_wide_limits
+        native/builtin_wide_limits.march)
+   (with-stdout-to native_builtin_wide_limits.out
+        (system "./native_builtin_wide_limits")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/builtin_wide_limits.expected native_builtin_wide_limits.out)))
+
+(rule
+ (targets interp_builtin_wide_limits.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/builtin_wide_limits.march))
+ (action
+  (with-stdout-to interp_builtin_wide_limits.out
+    (run %{exe:../bin/main.exe} native/builtin_wide_limits.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/builtin_wide_limits.expected interp_builtin_wide_limits.out)))
+
+(rule
+ (targets native_builtin_wide_limits_repeat.out)
+ (deps native_builtin_wide_limits)
+ (action
+  (with-stdout-to native_builtin_wide_limits_repeat.out
+   (system "for c in 1 2 3 4 5; do printf 'case %s: ' $c; MARCH_REPEAT_CASE=$c ./native_builtin_wide_limits 2>&1 | grep -o -E 'string too large \\(repeat overflow\\)|out of memory|unexpected.*' | head -n 1; done"))))
+
+(rule
+ (alias runtest)
+ (action (diff native/builtin_wide_limits_repeat.expected native_builtin_wide_limits_repeat.out)))
+
+(rule
+ (targets interp_builtin_wide_limits_repeat.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/builtin_wide_limits.march))
+ (action
+  (with-stdout-to interp_builtin_wide_limits_repeat.out
+   (system "for c in 1 2 3 4 5; do printf 'case %s: ' $c; MARCH_REPEAT_CASE=$c ../bin/main.exe native/builtin_wide_limits.march 2>&1 | grep -o -E 'string too large \\(repeat overflow\\)|out of memory|unexpected.*' | head -n 1; done"))))
+
+(rule
+ (alias runtest)
+ (action (diff native/builtin_wide_limits_repeat.expected interp_builtin_wide_limits_repeat.out)))
+
 ; ── 2026-12-17: tuples, lists, options, results, atoms and Unit hash (so they
 ; are Map/HashMap keys and Enum.uniq elements) and -0.0 hashes as 0.0, on
 ; every backend. Compiled, interpreted and --target js, all diffed against ONE

@@ -50,18 +50,23 @@ export function march_float_to_string(f) {
    "Int builtins (63-bit semantics)" section (exact within ±(2^53−1), throw
    beyond). int_pow stays here — it is JS-target-only. */
 
-/** Integer exponentiation by squaring, matching march_runtime.c's
- *  march_int_pow (negative exponents return 0, mirroring the native
- *  backend rather than JS's fractional Math.pow). */
+/** int_pow: exponentiation by squaring, wrapping modulo 2^63 as
+ *  march_runtime.c's march_int_pow and the interpreter do, then held to this
+ *  target's exact range like the other checked Int builtins: an argument or
+ *  result outside ±(2^53 - 1) throws a RangeError (see __int_check below).
+ *  The exponent is a safe integer, so its bits are read exactly through
+ *  BigInt (`exp & 1` would truncate it to 32 bits).  A negative exponent
+ *  panics with the native and interpreted message. */
 export function march_int_pow(base, exp) {
-  if (exp < 0) return 0;
-  let result = 1;
-  while (exp > 0) {
-    if (exp & 1) result *= base;
-    base *= base;
-    exp >>= 1;
+  __int_check(base, "int_pow"); __int_check(exp, "int_pow");
+  if (exp < 0) throw new Error("int_pow: negative exponent");
+  let r = 1n, b = BigInt(base), e = BigInt(exp);
+  while (e > 0n) {
+    if (e & 1n) r = BigInt.asIntN(63, r * b);
+    b = BigInt.asIntN(63, b * b);
+    e >>= 1n;
   }
-  return result;
+  return __int_result(r, "int_pow");
 }
 
 /* march_unix_time is defined below in the System section. */
@@ -191,9 +196,16 @@ export function march_string_grapheme_count(s) {
 
 /* ── String operations ─────────────────────────────────────────────── */
 
+/* string_to_int's grammar is the same on every backend: the whole string is
+ * `[+-]?[0-9]+` (test/native/string_to_int_grammar.march pins all three).
+ * `Number(s)` alone trims whitespace and takes 0x/0b/0o. A JS Int is a safe
+ * integer, so a value past 2^53 - 1 is None; `+ 0` turns "-0" into 0. */
+const MARCH_INT_DEC = /^[+-]?[0-9]+$/;
+
 export function march_string_to_int(s) {
-  const n = Number(s);
-  if (!Number.isInteger(n) || String(n) !== s.trim()) return { $: "None" };
+  if (!MARCH_INT_DEC.test(s)) return { $: "None" };
+  const n = Number(s) + 0;
+  if (!Number.isSafeInteger(n)) return { $: "None" };
   return { $: "Some", _0: n };
 }
 
@@ -264,9 +276,18 @@ export function march_string_to_float(s) {
 
 export function march_string_to_lowercase(s) { return s.toLowerCase(); }
 export function march_string_to_uppercase(s) { return s.toUpperCase(); }
-export function march_string_trim(s) { return s.trim(); }
-export function march_string_trim_start(s) { return s.trimStart(); }
-export function march_string_trim_end(s) { return s.trimEnd(); }
+/* Space, tab, LF and CR only, as the native and interpreted trims do. JS's
+   own trim() also strips form feed, vertical tab and Unicode spaces. */
+const march_trim_ws = (c) => c === 32 || c === 9 || c === 10 || c === 13;
+function march_trim_range(s, front, back) {
+  let i = 0, j = s.length;
+  if (front) while (i < j && march_trim_ws(s.charCodeAt(i))) i++;
+  if (back) while (j > i && march_trim_ws(s.charCodeAt(j - 1))) j--;
+  return s.slice(i, j);
+}
+export function march_string_trim(s) { return march_trim_range(s, true, true); }
+export function march_string_trim_start(s) { return march_trim_range(s, true, false); }
+export function march_string_trim_end(s) { return march_trim_range(s, false, true); }
 export function march_string_reverse(s) { return [...s].reverse().join(""); }
 /* Json.parse's native fast path; the JS backend has none, so it always
  * answers [] ("not taken") and stdlib Json's March parser does the work. */
@@ -407,10 +428,17 @@ export function march_string_byte_at(s, i) {
 
 /** List(Int) of Unicode code points (mirrors `string_to_codepoints`).
  * `[...s]` iterates by code point, not UTF-16 code unit, so an astral
- * character yields ONE element rather than a surrogate pair. */
+ * character yields ONE element rather than a surrogate pair.  A byte that
+ * is not part of valid UTF-8 is stored as the code unit MARCH_RAW_BASE + byte
+ * (U+F780..U+F7FF, see march_bytes_to_string, whose march_utf8_seq applies
+ * the same RFC 3629 rules as the native and interpreted decoders); it comes
+ * back as the byte's own value, as it does there. */
 export function march_string_to_codepoints(s) {
   let list = { $: "Nil" };
-  for (const c of [...s].reverse()) list = { $: "Cons", _0: c.codePointAt(0), _1: list };
+  for (const c of [...s].reverse()) {
+    const cp = c.codePointAt(0);
+    list = { $: "Cons", _0: (cp >= 0xF780 && cp <= 0xF7FF) ? cp - MARCH_RAW_BASE : cp, _1: list };
+  }
   return list;
 }
 
@@ -447,7 +475,7 @@ export function march_string_replace_all(s, from, to) {
   return s.replaceAll(from, to);
 }
 
-export function march_string_repeat(s, n) { return s.repeat(n); }
+export function march_string_repeat(s, n) { return (s === "" || n <= 0) ? "" : s.repeat(n); }
 
 export function march_string_pad_left(s, n, c) {
   return s.padStart(n, c);
@@ -708,8 +736,9 @@ export function march_int_mod_floor(a, b) {
 
 /* `to_string` on a value with no Show impl (js_emit's show_expr renders the
  * statically typed parts).  march_show_str is a String BENEATH the top,
- * quoted and escaped like native's cb_put_escaped (march_extras.c: OCaml's
- * String.escaped for the ASCII controls, three-digit decimal escapes).
+ * quoted and escaped like native's cb_put_escaped and the interpreter's
+ * Test_report.quote: \", \\, \n, \t, \r, and \xNN for any other ASCII
+ * control byte (tr_quote below writes the same).
  * march_show_dyn classifies a value whose static type is a type variable, as
  * native's generic slot does; a JS number cannot say whether it was a Float,
  * so a whole-number Float there prints as an Int. */
@@ -722,8 +751,7 @@ export function march_show_str(s) {
     else if (ch === "\n") b += "\\n";
     else if (ch === "\t") b += "\\t";
     else if (ch === "\r") b += "\\r";
-    else if (ch === "\b") b += "\\b";
-    else if (c < 32 || c === 127) b += "\\" + String(c).padStart(3, "0");
+    else if (c < 32 || c === 127) b += "\\x" + c.toString(16).padStart(2, "0");
     else b += ch;
   }
   return b + "\"";

@@ -128,6 +128,29 @@ git log is authoritative for exact commits.
   `2^61` with an identity hash), `Hamt.get` could no longer find the survivor and `size`
   disagreed with what a lookup showed; inserting it again made a duplicate entry. `Map`
   and `HashMap` were not affected.
+- **`trim`, nested-string escapes, codepoints, `repeat` and `int_pow` agree everywhere.**
+  `String.trim` strips only space, tab, LF and CR (the interpreter and JS also took form
+  feed; JS took Unicode spaces). A String inside a container prints control bytes as
+  `\xNN` compiled and in JS, as interpreted. `String.to_codepoints` returns invalid UTF-8
+  byte by byte instead of negative or merged values, also on `--target js`.
+  `String.repeat("", n)` returns at once; a result too large to build is "string too
+  large" or "out of memory" alike in both modes (the interpreter crashed). Interpreted
+  `int_pow` no longer loops per unit of the exponent; on `--target js` it wraps like
+  native, throws a RangeError past 2^53 and panics on a negative exponent.
+- **`Csv` reads the same rows interpreted and compiled.** Compiled, a `"` inside a field
+  opened a quoted field (swallowing the rest of the file), a lone `""` was dropped and a
+  field was cut at 65,535 bytes; interpreted, the byte after a bare CR joined the previous
+  row. A delimiter that is not exactly one byte is now `Err(CsvParseError(..))`.
+- **Compiled `Base64.decode` rejects bad length and padding.** It returned `Ok` for
+  `"A"`, unpadded `"AB"`, `"AB=C"` and `"AA==AAAA"`, stopping at the first `=`; now, as
+  interpreted, the length must be a multiple of 4 and `=` may only end the input.
+- **`string_to_int` (and `String.to_int`) reads one decimal grammar everywhere.** The
+  whole string must be an optional `+` or `-` and then digits. The interpreter also took
+  `0x`/`0o`/`0b` prefixes and `_` separators, compiled code skipped leading whitespace and
+  stopped at an embedded NUL byte, and `--target js` trimmed spaces and rejected `+5`,
+  `007` and `-0`. `Yaml.parse` now reads `0x1F` and `0o17` as `YInt` and `.inf`, `-.inf`,
+  `.nan` as `YFloat` in both modes, while `1_000`, `0b101`, `inf` and `infinity` stay
+  strings; `Yaml.to_string` writes a non-finite float as `.inf`, `-.inf` or `.nan`.
 - **`forge deps` installs a git dependency's own dependencies when another version of it
   is cached.** With two commits of a git dep in `~/.march/cas/deps`, forge could not tell
   which one to read, and skipped that dep's dependencies without a warning, so `forge.lock`
