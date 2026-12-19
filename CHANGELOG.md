@@ -32,6 +32,8 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`BigInt.from_int` accepts the minimum Int.** `BigInt.from_int(int_min_value())`
+  panicked with "attempt to subtract with overflow"; it now gives `-4611686018427387904`.
 - **`Decimal` works at scales 16 to 18.** `add`, `sub`, `compare`, `div`, `div_round` and
   `round` panicked with "attempt to multiply with overflow" when a scale reached 16, though
   the result fit; `Decimal.add(1, 0.0000000000000001)` now gives `1.0000000000000001`.

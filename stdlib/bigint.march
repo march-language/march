@@ -309,7 +309,8 @@ mod BigInt do
   end
 
   doc """
-  Converts a native Int to a BigInt. Negative values keep their sign.
+  Converts a native Int to a BigInt. Negative values keep their sign;
+  every Int converts, including `int_min_value()`.
 
   ## Examples
 
@@ -322,15 +323,22 @@ mod BigInt do
     if n == 0 do BigInt(true, Nil)
     else do
       let sign = n >= 0
-      let abs_n = if n >= 0 do n else 0 - n end
+      -- Split off limbs from n itself, never from `0 - n`: the minimum Int
+      -- has no positive counterpart. int_div and int_mod truncate toward
+      -- zero, so for a negative x the remainder is in (-base, 0] and its
+      -- negation is the limb.
       fn to_digits(x : Int) : List(Int) do
-        fn go(n, acc) do
-          if n == 0 do acc
-          else go(n / base(), Cons(n - (n / base()) * base(), acc)) end
+        fn go(x, acc) do
+          if x == 0 do acc
+          else do
+            let r = int_mod(x, base())
+            let limb = if r < 0 do 0 - r else r end
+            go(int_div(x, base()), Cons(limb, acc))
+          end end
         end
         reverse(go(x, Nil))
       end
-      BigInt(sign, to_digits(abs_n)) end
+      BigInt(sign, to_digits(n)) end
     end
   end
 
