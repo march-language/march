@@ -87,12 +87,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_201 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_205 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_201 in
-let $rc_200 : '_ = ++("methods=", $t14) in
+$rc_205 in
+let $rc_204 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_200 in
+$rc_204 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -775,7 +775,7 @@ List.max_onto(r, m)
 ## List.maximum_int
 fn List.maximum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1233, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1245, 18, 55);
 panic("List.maximum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -801,7 +801,7 @@ List.min_onto(r, m)
 ## List.minimum_int
 fn List.minimum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1210, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1222, 18, 55);
 panic("List.minimum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -827,6 +827,12 @@ List.product_onto(t, $t1)
 ## List.range
 fn List.range(start : Int, stop : Int) : List(Int) =
   let go : (Int, List(Int)) -> List(Int) = alloc $Clo_go$0_List_range(go$apply$0_List_range, start) in
+let $t3 : '_ = >=(start, stop) in
+case $t3 of
+  True() -> dec_rc $t3;
+dec_rc go;
+alloc Nil()
+  _ -> dec_rc $t3;
 let $t4 : '_ = -(stop, 1) in
 let $t5 : '_ = alloc Nil() in
 call_ptr go($t4, $t5)
@@ -836,7 +842,7 @@ fn List.range_step(start : Int, stop : Int, step : Int) : List(Int) =
   let $t1 : '_ = ==(step, 0) in
 case $t1 of
   True() -> dec_rc $t1;
-__panic_site("stdlib/list.march", 118, 20, 67);
+__panic_site("stdlib/list.march", 121, 20, 67);
 panic("List.range_step: step must be non-zero")
   _ -> dec_rc $t1;
 List.range_step_go(start, stop, step)
@@ -853,10 +859,29 @@ case $t2 of
   True() -> dec_rc $t2;
 alloc Nil()
   _ -> dec_rc $t2;
+let $t8 : '_ = let $t3 : '_ = >(step, 0) in
+case $t3 of
+  True() -> dec_rc $t3;
+let $t5 : '_ = let $t4 : '_ = int_max_value() in
+-($t4, step) in
+let $rc_27 : '_ = >(i, $t5) in
+dec_rc $t5;
+$rc_27
+  _ -> dec_rc $t3;
+let $t7 : '_ = let $t6 : '_ = int_min_value() in
+-($t6, step) in
+let $rc_28 : '_ = <(i, $t7) in
+dec_rc $t7;
+$rc_28 in
+case $t8 of
+  True() -> dec_rc $t8;
+let $t9 : '_ = alloc Nil() in
+alloc Cons(i, $t9)
+  _ -> dec_rc $t8;
 let next : '_ = +(i, step) in
-let $trmc3 : Cons = alloc_hole Cons(i, _) in
-List.range_step_go$dps(next, stop, step, $trmc3);
-$trmc3
+let $trmc4 : Cons = alloc_hole Cons(i, _) in
+List.range_step_go$dps(next, stop, step, $trmc4);
+$trmc4
 
 ## List.range_step_go$dps
 fn List.range_step_go$dps(i : Int, stop : Int, step : Int, $dst : List(Int)) : Unit =
@@ -868,9 +893,29 @@ case $t1 of
 <=(i, stop) in
 case $t2 of
   True() -> dec_rc $t2;
-let $trmc2 : List(Int) = alloc Nil() in
-$dst.1 <- $trmc2
+let $trmc3 : List(Int) = alloc Nil() in
+$dst.1 <- $trmc3
   _ -> dec_rc $t2;
+let $t8 : '_ = let $t3 : '_ = >(step, 0) in
+case $t3 of
+  True() -> dec_rc $t3;
+let $t5 : '_ = let $t4 : '_ = int_max_value() in
+-($t4, step) in
+let $rc_29 : '_ = >(i, $t5) in
+dec_rc $t5;
+$rc_29
+  _ -> dec_rc $t3;
+let $t7 : '_ = let $t6 : '_ = int_min_value() in
+-($t6, step) in
+let $rc_30 : '_ = <(i, $t7) in
+dec_rc $t7;
+$rc_30 in
+case $t8 of
+  True() -> dec_rc $t8;
+let $t9 : '_ = alloc Nil() in
+let $trmc2 : List(Int) = alloc Cons(i, $t9) in
+$dst.1 <- $trmc2
+  _ -> dec_rc $t8;
 let next : '_ = +(i, step) in
 let $trmc1 : Cons = alloc_hole Cons(i, _) in
 $dst.1 <- $trmc1;
@@ -966,9 +1011,9 @@ fn String.decode_go(b : Bytes, n : Int, i : Int, acc : List(Int)) : List(Int) =
   let $t1 : '_ = >=(i, n) in
 case $t1 of
   True() -> dec_rc $t1;
-let $rc_193 : '_ = List.reverse$List_Int(acc) in
+let $rc_197 : '_ = List.reverse$List_Int(acc) in
 dec_rc acc;
-$rc_193
+$rc_197
   _ -> dec_rc $t1;
 let byte : '_ = Bytes.get(b, i) in
 let $t2 : '_ = <(byte, 128) in
@@ -982,9 +1027,9 @@ let $t5 : '_ = <(byte, 224) in
 case $t5 of
   True() -> dec_rc $t5;
 let $t7 : '_ = let $t6 : '_ = +(i, 1) in
-let $rc_194 : '_ = <($t6, n) in
+let $rc_198 : '_ = <($t6, n) in
 dec_rc $t6;
-$rc_194 in
+$rc_198 in
 case $t7 of
   True() -> dec_rc $t7;
 let b2 : '_ = let $t8 : '_ = +(i, 1) in
@@ -1005,9 +1050,9 @@ let $t17 : '_ = <(byte, 240) in
 case $t17 of
   True() -> dec_rc $t17;
 let $t19 : '_ = let $t18 : '_ = +(i, 2) in
-let $rc_195 : '_ = <($t18, n) in
+let $rc_199 : '_ = <($t18, n) in
 dec_rc $t18;
-$rc_195 in
+$rc_199 in
 case $t19 of
   True() -> dec_rc $t19;
 let b2 : '_ = let $t20 : '_ = +(i, 1) in
@@ -1030,9 +1075,9 @@ let $t32 : '_ = alloc Cons(byte, acc) in
 String.decode_go(b, n, $t31, $t32)
   _ -> dec_rc $t17;
 let $t34 : '_ = let $t33 : '_ = +(i, 3) in
-let $rc_196 : '_ = <($t33, n) in
+let $rc_200 : '_ = <($t33, n) in
 dec_rc $t33;
-$rc_196 in
+$rc_200 in
 case $t34 of
   True() -> dec_rc $t34;
 let b2 : '_ = let $t35 : '_ = +(i, 1) in
@@ -1228,9 +1273,9 @@ fn String.to_codepoints(s : String) : List(Int) =
   let b : '_ = Bytes.from_string(s) in
 let $t1 : '_ = Bytes.length(b) in
 let $t2 : '_ = alloc Nil() in
-let $rc_197 : '_ = String.decode_go(b, $t1, 0, $t2) in
+let $rc_201 : '_ = String.decode_go(b, $t1, 0, $t2) in
 dec_rc b;
-$rc_197
+$rc_201
 
 ## String.to_float
 fn String.to_float(s : '_) : '_ =
@@ -1350,25 +1395,25 @@ fn go$apply$0_List_range($clo : Ptr(Unit), i : Int, acc : List(Int)) : List(Int)
 $clo in
 let start : Int = $clo.$fv1 in
 dec_rc $clo;
-let $t1 : '_ = <(i, start) in
+let acc2 : '_ = inc_rc i;
+alloc Cons(i, acc) in
+let $t1 : '_ = ==(i, start) in
 case $t1 of
   True() -> dec_rc $t1;
 dec_rc go;
-acc
+acc2
   _ -> dec_rc $t1;
-let $t2 : '_ = inc_rc i;
--(i, 1) in
-let $t3 : '_ = alloc Cons(i, acc) in
-call_ptr go($t2, $t3)
+let $t2 : '_ = -(i, 1) in
+call_ptr go($t2, acc2)
 
 ## main
 fn main() : () =
   let pair : (String, String) = ("hello", "world") in
 let $t2 : String = let $t1 : Int = process_pairs(pair, 3, 0) in
 int_to_string($t1) in
-let $rc_199 : () = println($t2) in
+let $rc_203 : () = println($t2) in
 dec_rc $t2;
-$rc_199
+$rc_203
 
 ## process_pairs
 fn process_pairs(pair : (String, String), n : Int, acc : Int) : Int =
@@ -1390,7 +1435,7 @@ let x : String = $f1 in
 x
   _ -> dec_rc pair;
 panic("non-exhaustive pattern match") in
-let $rc_198 : Int = String.byte_size(a) in
+let $rc_202 : Int = String.byte_size(a) in
 dec_rc a;
-$rc_198
+$rc_202
 

@@ -3,6 +3,9 @@
 
 mod TestRange do
 needs IO.Mut
+-- Check.all reads the clock and the environment for its seed.
+needs IO.Clock
+needs IO.Process
 
 -- An Int the refinement checker cannot see through, so a call passing it
 -- reaches the runtime guard instead of being rejected at compile time.
@@ -52,6 +55,118 @@ describe "to_list" do
     assert (__try_call_val(fn _ -> Range.size(r)) == Err("panic: Range.size: step must be non-zero"))
     assert (__try_call_val(fn _ -> Range.contains(r, 3)) == Err("panic: Range.contains: step must be non-zero"))
     assert (__try_call_val(fn _ -> Range.is_empty(r)) == Err("panic: Range.is_empty: step must be non-zero"))
+  end
+end
+
+-- Found by the 2026-12-17 stdlib fuzzing pass: every walk and every O(1) query
+-- computed a value past the range (the step after the last element, `n - start`,
+-- `stop - start + step`) and so overflowed near the Int limits.
+describe "the Int limits" do
+  test "to_list stops before the step that would overflow" do
+    let min = int_min_value()
+    let max = int_max_value()
+    assert (Range.to_list(Range.new_step(max - 5, max, 2)) == [max - 5, max - 3, max - 1])
+    assert (Range.to_list(Range.new_step(min + 5, min, -2)) == [min + 5, min + 3, min + 1])
+    assert (Range.to_list(Range.new(max - 2, max)) == [max - 2, max - 1])
+    assert (Range.to_list(Range.new_step(min + 2, min, -1)) == [min + 2, min + 1])
+    assert (Range.to_list(Range.new_step(0, max, max - 1)) == [0, max - 1])
+    assert (Range.to_list(Range.new_step(0, min, min + 1)) == [0, min + 1])
+  end
+
+  test "each stops before the step that would overflow" do
+    let min = int_min_value()
+    let max = int_max_value()
+    let v = Authority.must(Vault.new("test_range_each_limits"))
+    Range.each(Range.new_step(max - 5, max, 2), fn i ->
+      Vault.set(v, "up", Vault.get_or(v, "up", "") ++ int_to_string(max - i) ++ ","))
+    Range.each(Range.new_step(min + 5, min, -2), fn i ->
+      Vault.set(v, "down", Vault.get_or(v, "down", "") ++ int_to_string(i - min) ++ ","))
+    assert (Vault.get_or(v, "up", "") == "5,3,1,")
+    assert (Vault.get_or(v, "down", "") == "5,3,1,")
+  end
+
+  test "contains does not subtract the start" do
+    let min = int_min_value()
+    let max = int_max_value()
+    assert Range.contains(Range.new(-5, max), max - 1)
+    assert (not (Range.contains(Range.new(-5, max), max)))
+    assert Range.contains(Range.new_step(5, min, -1), min + 1)
+    assert (not (Range.contains(Range.new_step(5, min, -1), min)))
+    -- int_min_value() is even and int_max_value() odd, at any Int width.
+    assert Range.contains(Range.new_step(min, max, 2), max - 1)
+    assert (not (Range.contains(Range.new_step(min, max, 2), max - 2)))
+    assert Range.contains(Range.new_step(max, min, -2), min + 1)
+    assert (not (Range.contains(Range.new_step(max, min, -2), min + 2)))
+  end
+
+  test "first, last and is_empty of a range whose size does not fit" do
+    let min = int_min_value()
+    let max = int_max_value()
+    assert (Range.first(Range.new(-5, max)) == Some(-5))
+    assert (Range.first(Range.new_step(5, min, -1)) == Some(5))
+    assert (Range.last(Range.new(-5, max)) == Some(max - 1))
+    assert (Range.last(Range.new_step(5, min, -1)) == Some(min + 1))
+    assert (not (Range.is_empty(Range.new(-5, max))))
+    assert (not (Range.is_empty(Range.new_step(5, min, -1))))
+  end
+
+  test "last does not add the step before dividing" do
+    let min = int_min_value()
+    let max = int_max_value()
+    assert (Range.last(Range.new_step(0, max, max - 1)) == Some(max - 1))
+    assert (Range.last(Range.new_step(0, min, min + 1)) == Some(min + 1))
+    assert (Range.last(Range.new_step(max - 1, max, max)) == Some(max - 1))
+    assert (Range.last(Range.new_step(min + 1, min, min)) == Some(min + 1))
+  end
+
+  -- From int_min_value() to int_max_value() by 4 is 2^(w-3) elements at Int
+  -- width w (max / 2 + 1): it fits, though `stop - start` does not.
+  test "size fits whenever the answer does" do
+    let min = int_min_value()
+    let max = int_max_value()
+    assert (Range.size(Range.new_step(min, max, 4)) == max / 2 + 1)
+    assert (Range.size(Range.new_step(max, min, -4)) == max / 2 + 1)
+    assert (Range.size(Range.new_step(0, max, max - 1)) == 2)
+    assert (Range.size(Range.new_step(0, min, min + 1)) == 2)
+    assert (Range.size(Range.new(max - 2, max)) == 2)
+    assert (Range.size(Range.new_step(min + 2, min, -1)) == 2)
+  end
+
+  -- Not a bug: the answer is larger than int_max_value().
+  test "size panics only when the answer does not fit" do
+    let min = int_min_value()
+    let max = int_max_value()
+    let up = __try_call_val(fn _ -> Range.size(Range.new(-5, max)))
+    let down = __try_call_val(fn _ -> Range.size(Range.new_step(5, min, -1)))
+    assert (match up do Err(_) -> true
+            Ok(_) -> false end)
+    assert (match down do Err(_) -> true
+            Ok(_) -> false end)
+  end
+
+  -- contains, size, first, last and is_empty against the list they describe,
+  -- for starts and stops in -20..20 and steps in -5..5 but 0.
+  test "the O(1) queries agree with to_list" do
+    let grid = List.range(-27, 28)
+    Check.all_with(
+      Gen.tuple3(Gen.int(-20, 20), Gen.int(-20, 20), Gen.int(-5, 5)),
+      fn triple ->
+        match triple do
+        (start, stop, step) ->
+          if step == 0 do true
+          else do
+            let r = {start: start, stop: stop, step: step}
+            let xs = Range.to_list(r)
+            let members = List.filter(grid, fn n -> Range.contains(r, n))
+            members == (if step > 0 do xs else List.reverse(xs) end)
+              && Range.size(r) == List.length(xs)
+              && Range.is_empty(r) == List.is_empty(xs)
+              && Range.first(r) == List.head_opt(xs)
+              && Range.last(r) == List.head_opt(List.reverse(xs))
+          end
+          end
+        end,
+      { Check.default_config() with num_runs: 500 })
   end
 end
 

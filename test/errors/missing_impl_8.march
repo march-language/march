@@ -1,0 +1,9 @@
+-- EXPECT-ERROR: `Point` does not implement interface `Hash`.
+mod Main do
+  type Point = Point(Int, Int)
+
+  fn main() : Option(String) do
+    let m = HashMap.put(HashMap.new(), Point(1, 2), "a")
+    HashMap.get(m, Point(1, 2))
+  end
+end

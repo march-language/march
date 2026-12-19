@@ -13,3 +13,12 @@ value is `1.0000000000000001`. Also `Decimal.div(1, 3, 16)`, `div_round(1, 3, 15
 Cause: `pow10` (`stdlib/decimal.march:46-57`) squares the base once more on its last
 iteration (`go(b * b, e / 2, acc * b)`), so for n = 16..18 it computes 10^32 on the way to a
 result that fits. Stop squaring when the remaining exponent is 1.
+
+## Fixed (2026-12-18)
+
+`pow10`'s square-and-multiply loop now returns `acc * b` when the remaining exponent is 1
+instead of squaring the base once more, so 10^16..10^18 are computed without the unused
+10^32. 10^19 still overflows (it does not fit a 63-bit Int), so scale 18 is the ceiling.
+Tests in `test/stdlib/test_decimal.march` ("large scales and overflow"): `add` at scale 16,
+`div(1, 3, 16)`, `div_round(1, 3, 15)`, `round(0.1234567890123456, 0)`, `compare(1, 1e-16)`,
+and `add`/`compare`/`div` at scale 18; all panicked before the fix, interpreted and compiled.
