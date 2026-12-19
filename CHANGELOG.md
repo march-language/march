@@ -46,6 +46,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- The capture checker no longer rejects a `needs c` closure that calls the typed `Actor.call` ("reaches `IO`"). A generic call whose argument holds no capability now binds the type variables nested in the parameter type, not only a whole-type variable.
 - **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
   about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
   text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.
