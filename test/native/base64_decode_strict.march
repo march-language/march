@@ -1,0 +1,48 @@
+-- Base64.decode is strict (RFC 4648) in every mode: the length is a multiple
+-- of 4 and `=` appears only as the last one or two bytes. Compiled, the C
+-- decoder used to stop at the first `=` and never check the length, so
+-- "A", "AB=C" and "AA==AAAA" were Ok. Run compiled and interpreted (the JS
+-- target has no base64_decode), both diffed against ONE .expected.
+mod Main do
+  needs IO.Console
+
+  fn show(r) do
+    match r do
+      Ok(b) -> "Ok(" ++ to_string(Bytes.to_list(b)) ++ ")"
+      Err(e) -> "Err(" ++ to_string(e) ++ ")"
+    end
+  end
+
+  fn p(s : String) do
+    println("decode [" ++ s ++ "] -> " ++ show(Base64.decode(s)))
+  end
+
+  fn u(s : String) do
+    println("url_decode [" ++ s ++ "] -> " ++ show(Base64.url_decode(s)))
+  end
+
+  fn main() : () needs IO.Console do
+    p("A")
+    p("AB")
+    p("ABCDE")
+    p("AB=C")
+    p("=AAA")
+    p("====")
+    p("AAAA====")
+    p("AA==AAAA")
+    p("AB\nCD")
+    p("AB C")
+    p("A===")
+    p("")
+    p("AA==")
+    p("AAA=")
+    p("AAAA")
+    p("SGVsbG8=")
+    p("/+/+")
+    u("AB")
+    u("A")
+    u("SGVsbG8")
+    u("_-_-")
+    ()
+  end
+end

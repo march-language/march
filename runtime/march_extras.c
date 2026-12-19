@@ -780,14 +780,27 @@ void *march_base64_decode(void *str) {
     const uint8_t *src = (const uint8_t *)ms->data;
     size_t slen = (size_t)ms->len;
 
-    /* Decode: ignore whitespace, stop at padding */
-    uint8_t *out = malloc(slen);
+    /* Strict RFC 4648, as the interpreter's base64_decode
+     * (lib/eval/eval_net.ml): the length is a multiple of 4, and `=` is
+     * only the last one or two bytes.  Any other byte outside the alphabet,
+     * whitespace included, is an invalid character. */
+    if (slen % 4 != 0) {
+        char msg[96];
+        snprintf(msg, sizeof msg,
+                 "base64_decode: input length %zu is not a multiple of 4", slen);
+        return make_err_str(msg);
+    }
+    size_t pad = 0;
+    while (pad < slen && pad < 3 && src[slen - 1 - pad] == '=') pad++;
+    if (pad > 2)
+        return make_err_str("base64_decode: too much padding (more than 2 '=' characters)");
+
+    uint8_t *out = malloc(slen > 0 ? slen : 1);
     size_t out_i = 0;
     uint32_t buf = 0; int bits = 0;
-    for (size_t i = 0; i < slen; i++) {
+    for (size_t i = 0; i < slen - pad; i++) {
         int v = b64_decode_table[src[i]];
-        if (v == -1) { free(out); return make_err_str("base64_decode: invalid character"); }
-        if (v == -2) break; /* padding */
+        if (v < 0) { free(out); return make_err_str("base64_decode: invalid character"); }
         buf = (buf << 6) | (uint32_t)v;
         bits += 6;
         if (bits >= 8) {

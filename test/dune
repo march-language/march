@@ -13924,6 +13924,40 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/string_to_int_range.expected interp_string_to_int_range.out)))
 
+; ── 2026-12-17: Base64.decode is strict (RFC 4648) compiled as interpreted:
+; the length is a multiple of 4 and `=` is only the last one or two bytes.
+; Compiled and interpreted (the JS target has no base64_decode), both diffed
+; against ONE .expected.
+(rule
+ (targets native_base64_decode_strict native_base64_decode_strict.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/base64_decode_strict.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_base64_decode_strict
+        native/base64_decode_strict.march)
+   (with-stdout-to native_base64_decode_strict.out
+        (system "./native_base64_decode_strict")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/base64_decode_strict.expected native_base64_decode_strict.out)))
+
+(rule
+ (targets interp_base64_decode_strict.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/base64_decode_strict.march))
+ (action
+  (with-stdout-to interp_base64_decode_strict.out
+    (run %{exe:../bin/main.exe} native/base64_decode_strict.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/base64_decode_strict.expected interp_base64_decode_strict.out)))
+
 ; ── `==` / `!=` on a type with a hand-written `impl Eq` run that impl on
 ; every backend (directly, generically, inside containers, tuples and derived
 ; wrappers). The same fixture runs compiled, interpreted and as --target js,

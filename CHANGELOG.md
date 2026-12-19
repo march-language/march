@@ -43,6 +43,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **Compiled `Base64.decode` rejects bad length and padding.** It returned `Ok` for
+  `"A"`, unpadded `"AB"`, `"AB=C"` and `"AA==AAAA"`, stopping at the first `=`; now, as
+  interpreted, the length must be a multiple of 4 and `=` may only end the input.
 - **`string_to_int` (and `String.to_int`) reads one decimal grammar everywhere.** The
   whole string must be an optional `+` or `-` and then digits. The interpreter also took
   `0x`/`0o`/`0b` prefixes and `_` separators, compiled code skipped leading whitespace and
