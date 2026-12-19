@@ -350,7 +350,7 @@ void *march_string_pad_right(void *s, int64_t width, void *fill);
 #### `march_string_to_int(void *s)`: Lines 106-121
 - **Purpose**: Parse string as decimal integer
 - **Returns**: `Option(Int)` (None if invalid, Some(n) if valid)
-- **Implementation**: Uses `strtoll()`, checks for trailing non-digit characters
+- **Implementation**: Hand-scanned: the whole string, by length, must be `[+-]?[0-9]+` and fit the 63-bit Int (the same grammar on every backend)
 
 ```c
 void *march_string_to_int(void *s);

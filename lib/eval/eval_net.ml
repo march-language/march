@@ -23,6 +23,9 @@ type csv_reader = {
   csv_delim   : char;
   csv_mode    : csv_mode;
   mutable csv_eof : bool;
+  mutable csv_pushback : char option;
+    (** A byte read after a bare CR that belongs to the next row. The source
+        may be a pipe, so it is kept here rather than sought back to. *)
 }
 
 let csv_table : (int, csv_reader) Hashtbl.t = Hashtbl.create 4
@@ -46,7 +49,18 @@ let csv_scan_row (r : csv_reader) : string list option =
       Buffer.clear cur
     in
 
-    let next_char () = try Some (input_char ic) with End_of_file -> None in
+    let next_char () =
+      match r.csv_pushback with
+      | Some c -> r.csv_pushback <- None; Some c
+      | None -> (try Some (input_char ic) with End_of_file -> None)
+    in
+    (* A bare CR ends the row. A following LF belongs to it (CRLF); any other
+       byte starts the next row, so it is given back. *)
+    let end_cr () =
+      match next_char () with
+      | Some '\n' | None -> ()
+      | Some c2 -> r.csv_pushback <- Some c2
+    in
 
     (match r.csv_mode with
      | CsvSimple ->
@@ -62,9 +76,7 @@ let csv_scan_row (r : csv_reader) : string list option =
              if c = delim then (emit (); loop ())
              else if c = '\n' then (emit (); finished := true)
              else if c = '\r' then begin
-               (match next_char () with
-                | Some '\n' | None -> ()
-                | Some c2 -> Buffer.add_char cur c2);
+               end_cr ();
                emit (); finished := true
              end else (Buffer.add_char cur c; loop ())
        in
@@ -96,9 +108,7 @@ let csv_scan_row (r : csv_reader) : string list option =
                end else if c = '\n' then begin
                  emit (); finished := true
                end else if c = '\r' then begin
-                 (match next_char () with
-                  | Some '\n' | None -> ()
-                  | Some c2 -> Buffer.add_char cur c2);
+                 end_cr ();
                  emit (); finished := true
                end else begin
                  (* Malformed: char after close-quote; treat literally *)
@@ -122,9 +132,7 @@ let csv_scan_row (r : csv_reader) : string list option =
                end else if c = '\n' then begin
                  emit (); finished := true
                end else if c = '\r' then begin
-                 (match next_char () with
-                  | Some '\n' | None -> ()
-                  | Some c2 -> Buffer.add_char cur c2);
+                 end_cr ();
                  emit (); finished := true
                end else begin
                  Buffer.add_char cur c; loop ()
@@ -146,7 +154,8 @@ let csv_open_impl : value list -> value = function
        let id = !next_csv_id in
        incr next_csv_id;
        Hashtbl.add csv_table id
-         { csv_ic = ic; csv_delim = delim; csv_mode = mode; csv_eof = false };
+         { csv_ic = ic; csv_delim = delim; csv_mode = mode; csv_eof = false;
+           csv_pushback = None };
        VCon ("Ok", [VInt id])
      with Sys_error msg ->
        VCon ("Err", [VCon ("FileError", [VString msg])]))

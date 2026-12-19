@@ -41,7 +41,7 @@ let user_module_names (decls : March_ast.Ast.decl list) : (string, unit) Hashtbl
     wrapper rather than to the wrapper. Derived from the declarations actually
     loaded — like [stdlib_span_files] — rather than from a hand-maintained
     name list, which is exactly the thing that drifts (see the correction
-    history on [Resolver.stdlib_module_names]).
+    history on [Resolver.is_stdlib_module]).
 
     [DMod] is the only declaration form that introduces a module name, so the
     catch-all below cannot hide one; nested modules are reached through

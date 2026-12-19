@@ -31,19 +31,42 @@ let module_name_to_filename name =
   let snake_parts = List.map camel_to_snake parts in
   String.concat Filename.dir_sep snake_parts ^ ".march"
 
-(** Stdlib module names — used only to SUPPRESS "module not found" errors
-    for imports that resolve from the bundled stdlib.  A user file with the
-    same conventional filename always wins (it is found first), so listing
-    a name here never shadows user code.
+(** Whether [mod_name] is a module the bundled stdlib serves — used only to
+    SUPPRESS "module not found" for imports that resolve from the stdlib
+    (which is loaded separately, never through this file resolver).
 
-    Every entry must name a module that [stdlib/] actually declares.  Nine
-    Depot* names (Depot, Depot.Gate, DepotForm, DepotGate, DepotSchema,
-    DepotRepo, DepotQuery, DepotMigration, DepotTest) were listed but ship
-    in the third-party `depot` package, not here, so they only suppressed
-    genuine diagnostics for depot's own modules.  "URI" was likewise never
-    a module — [stdlib/uri.march] declares `mod Uri`, and the mismatched
-    casing meant a plain `import Uri` reported "not found". *)
-let stdlib_module_names =
+    Derived from the stdlib directory itself: a name counts when some
+    [stdlib/*.march] file declares it as its top-level `mod`
+    ([Module_registry.find_stdlib_file]).  It used to be a hand-kept name
+    list, and that list drifted: it named 58 modules while the stdlib
+    declares 142, so `use Yaml.*`, `use Toml.*`, `use UUID.*`, `use Xml.*`
+    and 81 more reported "Module `Yaml` not found (looked for `yaml.march`
+    in the source directory)" in any plain `march` run whose directory held
+    no same-named file (specs/progress/2026-12-19-use-yaml-toml-module-not-found.md).
+    It also carried names the stdlib never declared (nine Depot* modules of
+    the third-party `depot` package, "URI", "Uuid"), which only suppressed
+    genuine diagnostics.
+
+    [legacy_stdlib_module_names] is that old list, verbatim, and has two
+    remaining jobs; it is not the source of truth, so do not extend it.
+    - Fallback: consulted only when no stdlib directory can be found at
+      all, so a toolchain that cannot locate its stdlib behaves as before
+      rather than rejecting every stdlib import.  The stdlib directory comes
+      from [Module_registry.find_stdlib_dir], whose candidate list differs
+      from [Toolchain.find_stdlib_dir] (bin/) and the LSP's own finder;
+      where only those find it, this silently falls back to the list and
+      `use Yaml.*` is "not found" again.
+    - Names for which no user module is ever looked for ([user_provides] in
+      [resolve_imports] is false for them): an import of one of these names
+      never consulted the user's files, so a `math.march` declaring
+      `mod Math` beside the program, or a stray `mod List` anywhere under
+      its directory (test/native/entry_module_named_list.march under test/),
+      leaves `use Math` / `use List.*` on the stdlib exactly as before.  For
+      every other stdlib name the old code ran [find_file]'s full search,
+      and [user_provides] keeps doing so.  Whether a conventional
+      `math.march` should win is open:
+      specs/todos/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md. *)
+let legacy_stdlib_module_names =
   [ "List"; "Map"; "Set"; "Array"; "Queue"; "String"; "Option"; "Result"
   ; "Math"; "Enum"; "BigInt"; "Decimal"; "DateTime"; "Duration"; "Bytes"; "Json"
   ; "Regex"; "Csv"; "File"; "Dir"; "Path"; "Http"; "HttpClient"
@@ -54,6 +77,22 @@ let stdlib_module_names =
   ; "Config"; "Crypto"; "Env"; "Channel"; "PubSub"
   ; "ChannelServer"; "ChannelSocket"; "Presence"; "Tls"; "Uuid"
   ; "Tuple"; "Char"; "OrderedMap"; "SortedSet"; "Range" ]
+
+(* Memo of [is_stdlib_module], keyed by (stdlib dir, name): the answer reads
+   the stdlib file, and the stdlib does not change under a running process. *)
+let stdlib_module_memo : (string * string, bool) Hashtbl.t = Hashtbl.create 64
+
+let is_stdlib_module mod_name =
+  match March_modules.Module_registry.find_stdlib_dir () with
+  | None -> List.mem mod_name legacy_stdlib_module_names
+  | Some dir ->
+    let key = (dir, mod_name) in
+    match Hashtbl.find_opt stdlib_module_memo key with
+    | Some b -> b
+    | None ->
+      let b = March_modules.Module_registry.find_stdlib_file mod_name <> None in
+      Hashtbl.replace stdlib_module_memo key b;
+      b
 
 (** All non-empty dotted prefixes of [names], LONGEST first, down to the
     single leading segment. E.g. [["A"; "B"; "C"]] -> [["A.B.C"; "A.B"; "A"]].
@@ -740,7 +779,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
      explicit `import`.  depot declares `mod Depot.Query` in
      lib/api/depot_query.march, and until [import_refs] began yielding
      dotted candidates that import resolved only because "Depot" sat
-     (wrongly) in [stdlib_module_names] and suppressed the lookup entirely.
+     (wrongly) in the stdlib name list and suppressed the lookup entirely.
      Scanning only on a miss keeps the common path a single [Sys.file_exists]
      and preserves the precise "looked for <path>" diagnostic for a module
      that genuinely is not there. *)
@@ -759,6 +798,41 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
             (lib_files dir)
         ) search_path
   in
+  (* Does the user's own code provide [mod_name], although the stdlib also
+     declares it?  Searched where an import of a non-stdlib name is searched
+     ([find_file]): the conventional path in each search directory, then the
+     file in each search directory's tree that declares the module.  The
+     file must really declare the module, and a file inside the stdlib
+     directory never counts (an entry compiled from within stdlib/ must not
+     load a stdlib file a second time as user code).  So a user module that
+     shares a newly recognised stdlib module's name (`Parser`, `Node`,
+     `Task`, …) loads from the user's file wherever it was found before; it
+     never silently binds to the stdlib module instead.
+     Always false for [legacy_stdlib_module_names] (see there): an import of
+     one of those never consulted the user's files, and still does not. *)
+  let user_provides_memo : (string, bool) Hashtbl.t = Hashtbl.create 8 in
+  let user_provides mod_name =
+    match Hashtbl.find_opt user_provides_memo mod_name with
+    | Some b -> b
+    | None ->
+    let user_declares p =
+      (match Lazy.force stdlib_root with
+       | Some r -> not (path_within ~root:r (realpath_or p))
+       | None -> true)
+      && file_declares p mod_name
+    in
+    let fname = module_name_to_filename mod_name in
+    let b =
+      (not (List.mem mod_name legacy_stdlib_module_names))
+      && (List.exists (fun dir ->
+              let p = Filename.concat dir fname in
+              Sys.file_exists p && user_declares p) search_path
+          || List.exists (fun dir -> List.exists user_declares (lib_files dir))
+               search_path)
+    in
+    Hashtbl.replace user_provides_memo mod_name b;
+    b
+  in
 
   let rec load mod_name ~from_span =
     if Hashtbl.mem resolved mod_name then
@@ -775,7 +849,7 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
       let result =
         match find_file mod_name with
         | None ->
-          if not (List.mem mod_name stdlib_module_names) then
+          if not (is_stdlib_module mod_name) then
             errors := (mod_name, from_span,
               Printf.sprintf
                 "Module `%s` not found (looked for `%s` in the source directory)."
@@ -838,23 +912,33 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
     let refs = import_refs decls in
     let seen : (string, unit) Hashtbl.t = Hashtbl.create 4 in
     List.concat_map (fun (candidates, span) ->
-        (* Drop any candidate that names a stdlib module outright — matches
-           the pre-existing behavior of skipping a bare stdlib [use] (deferred
-           to lazy stdlib loading, never routed through this file resolver). *)
-        match List.filter (fun c -> not (List.mem c stdlib_module_names)) candidates with
-        | [] -> []
-        | filtered ->
-          (* Try candidates longest (most specific) first — see
-             [import_refs]'s doc comment for why a dotted path is ambiguous
-             between a same-named top-level file and a nested submodule.
-             The first candidate that maps to a REAL file on the search path
-             wins; if none do, fall through to the longest candidate so the
-             "not found" diagnostic names the actual path that was written. *)
-          let target =
-            match List.find_opt (fun c -> find_file c <> None) filtered with
-            | Some c -> c
-            | None -> List.hd filtered
-          in
+        (* A candidate that names a stdlib module is served by the stdlib
+           (deferred to stdlib loading, never routed through this file
+           resolver) unless the user's own code provides a module of that
+           name ([user_provides]).  The rest are looked up as files, longest
+           (most specific) first — see [import_refs]'s doc comment for why a
+           dotted path is ambiguous between a same-named top-level file and
+           a nested submodule — and the first with a REAL file wins, even
+           when the whole path is a stdlib module: a user `js.march` with
+           `mod Js do mod Dom` serves `use Js.Dom`.  With no user file, a
+           whole path that is a stdlib module (`use Js.Dom`, `use
+           Actor.Theory`) is done (`Js` is no module at all); otherwise fall
+           through to the longest remaining candidate so the "not found"
+           diagnostic names the path that was written. *)
+        let served_by_stdlib c = is_stdlib_module c && not (user_provides c) in
+        let filtered = List.filter (fun c -> not (served_by_stdlib c)) candidates in
+        let target =
+          match List.find_opt (fun c -> find_file c <> None) filtered with
+          | Some c -> Some c
+          | None ->
+            (match candidates, filtered with
+             | full :: _, _ when served_by_stdlib full -> None
+             | _, [] -> None
+             | _, c :: _ -> Some c)
+        in
+        match target with
+        | None -> []
+        | Some target ->
           if Hashtbl.mem seen target then []
           else begin
             Hashtbl.add seen target ();
