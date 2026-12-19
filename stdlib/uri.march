@@ -199,11 +199,17 @@ mod Uri do
       URI("", "", None, "../d", "", "")
       march> Uri.parse("//other.com:81/x")
       URI("", "other.com", Some(81), "/x", "", "")
+      march> Uri.parse("http://[::1]:8080/x")
+      URI("http", "[::1]", Some(8080), "/x", "", "")
       march> Uri.parse("a/b?q=1")
       URI("", "", None, "a/b", "q=1", "")
 
   A scheme is recognised only before a `://` with no `/`, `?` or `#`
   ahead of it, so `/go?to=http://x` is a path with a query.
+  A host in brackets (an IPv6 literal) keeps its colons. A port is 1 to 5
+  digits, at most 65535; when the text after the host's `:` is anything
+  else (`-80`, `70000`), the whole authority is the host and the port is
+  `None`.
   """
   fn parse(s) do
     -- Split off the scheme and say whether an authority follows. A scheme
@@ -235,16 +241,60 @@ mod Uri do
         None -> (rest3, "")
         end
       else ("", rest3) end
-    -- Parse host and optional port from authority
-    let (host, port) = match string_split_first(authority, ":") do
+    let (host, port) = split_host_port(authority)
+    URI(scheme, host, port, path, raw_query, fragment)
+  end
+
+  -- A port: 1 to 5 ASCII digits, at most 65535. Checked byte by byte, so a
+  -- sign (`-80`, `+80`) or other text is never read as a number.
+  pfn port_digits(p, i, n, acc) do
+    if i >= n do Some(acc)
+    else
+      let b = string_byte_at(p, i)
+      if b < 48 || b > 57 do None
+      else port_digits(p, i + 1, n, acc * 10 + (b - 48)) end
+    end
+  end
+
+  pfn parse_port(p) do
+    let n = string_byte_length(p)
+    if n < 1 || n > 5 do None
+    else
+      match port_digits(p, 0, n, 0) do
+      Some(v) -> if v <= 65535 do Some(v) else None end
+      None -> None
+      end
+    end
+  end
+
+  -- Split an authority into host and optional port. A host in brackets (an
+  -- IPv6 literal, `[::1]`) runs through its `]`; otherwise the host ends at
+  -- the first `:`. When what follows is not `:` and a valid port, the whole
+  -- authority is the host and the port is None.
+  pfn split_host_port(authority) do
+    if string_byte_at(authority, 0) == 91 do
+      match string_split_first(authority, "]") do
+      None -> (authority, None)
+      Some((inside, after)) ->
+        let h = inside ++ "]"
+        if string_is_empty(after) do (h, None)
+        else if string_byte_at(after, 0) == 58 do
+          match parse_port(string_slice(after, 1, string_byte_length(after) - 1)) do
+          Some(p) -> (h, Some(p))
+          None -> (authority, None)
+          end
+        else (authority, None) end end
+      end
+    else
+      match string_split_first(authority, ":") do
       Some((h, p_str)) ->
-        match string_to_int(p_str) do
+        match parse_port(p_str) do
         Some(p) -> (h, Some(p))
         None    -> (authority, None)
         end
       None -> (authority, None)
       end
-    URI(scheme, host, port, path, raw_query, fragment)
+    end
   end
 
   doc """

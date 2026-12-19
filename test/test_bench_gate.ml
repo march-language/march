@@ -167,6 +167,10 @@ let gated : (string * string * compare_mode) list = [
      handled messages, and wait_done loops until all have landed, so it does
      not depend on how the scheduler interleaves them. *)
   "actor_ping",    "1000000",   Exact;
+  (* 10,000 typed Actor.calls, each declined with Actor.abandon; the last line
+     is the open-call table's size after them (Scheduler.stat(12)), which must
+     be 0 (plan 2026-12-17 typed Actor.call, Task 15). *)
+  "actor_call_abandon_storm", "abandoned 10000 of 10000\nopen calls left: 0", Exact;
 
   (* ── pure checksums: one stable line, no timing ──
      Captured 2026-09-16 by compiling each with --opt 2 and running it twice,

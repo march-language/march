@@ -26,6 +26,9 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- `Scheduler.stat(12)` reads how many `Actor.call`s are waiting for an answer, in both
+  backends. A program that should have settled every call can check it ends at 0.
+
 - **`Actor.abandon(reply_to, reason)` declines a call.** The caller's `Actor.call` returns
   `Err("abandoned: " ++ reason)` at once instead of waiting out its timeout. Compiled and
   interpreted.
@@ -58,6 +61,33 @@ git log is authoritative for exact commits.
 - **`Toml.parse` accepts a comment after a value.** `a = 1 # c` followed directly by another
   key or a `[table]` header failed with `unexpected 'b' after value`; it parsed only when a
   blank line came next. The comment now ends at the line break.
+- **`Path.strip_extension` keeps the directory as written.** `/a.txt` gave `//a`, `..` gave
+  `.`, and `a.` lost its dot. It now cuts only the extension that `Path.extension` reports.
+- **`Uri.parse` reads IPv6 hosts and rejects bad ports.** `http://[::1]:8080/x` has host
+  `[::1]` and port 8080. A port must be 1 to 5 digits up to 65535, so `h:-80` is no longer
+  port -80.
+- **`Regex` class escapes work inside brackets.** `[\d.]+`, `[^\s]+` and `[\w-]+` treated
+  `\d`, `\s` and `\w` as the letters `d`, `s` and `w`. They now mean digit, space and word
+  character, as outside a class, and `\D`, `\W` and `\S` work inside a class too.
+- **`Regex` matches whole UTF-8 characters.** `.` and `[^a]` consumed one byte of `é`, so
+  `find_all(".", "é")` returned two invalid strings and `é+` repeated only the last byte.
+  Literals and class ranges such as `[à-é]` now work by codepoint. Offsets are still bytes,
+  and `\d`, `\w`, `\s` and case-insensitive matching are still ASCII-only. Bytes that are
+  not valid UTF-8 (including overlong forms and surrogates) still match one at a time, and
+  only as themselves: `\xE9` alone no longer matches `é`.
+  - Changed: a byte range such as `[\x80-\xff]` now matches only stray invalid bytes, not
+    the bytes of valid characters such as `€`. Use `[^\x00-\x7f]` for any non-ASCII
+    character.
+- **`Xml.parse` decodes character references.** `&#65;` and `&#x42;` were read as `?`.
+  Other unknown entities such as `&nbsp;`, and references to characters XML forbids (`&#1;`,
+  `&#xFFFE;`), are now errors rather than `?`. Comments and
+  processing instructions after the root element are allowed. Elements may nest at most 512
+  levels, as in `Json`, so a deep document can no longer crash a compiled `Xml.to_string`.
+- **`Yaml.parse` no longer drops what it cannot read.** A sequence at its key's own indent
+  (`a:` then `- 1`), a nested `- - 1`, and a block after `key: # comment` are now parsed.
+  Leftover content, a second `---` document and block scalars (`|`, `>`) are errors, where
+  they used to be silently dropped. A `...` line ends the document, and comments may come
+  before the leading `---`.
 - **`Stats.covariance`, `correlation` and `linear_regression` keep precision.** On data
   far from zero (`[1000000001.0, 1000000002.0, 1000000003.0]`) covariance was 0 and the
   other two panicked; they now centre on the means as `variance` does. `correlation` stays
@@ -135,6 +165,12 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **A queue's writer pid has a new type.** `NodeQueue` keeps its blocked `BlockSender`
+  callers as typed reply channels. Code that names the pid from
+  `ClusterNode.queue_for` as `Pid(NodeQueue.WriterState)` now writes
+  `Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int })`.
+  A named type cannot hold a reply channel, but a pid's type holds none, so `reply_misplaced`
+  no longer looks inside `Pid(...)`.
 - **The untyped call is now `Actor.call_untyped` / `Actor.reply_untyped`.** Run `forge fix`
   to migrate: it renames both, in every file.
   - Until then, `Actor.call` with a sentinel value, and a handler with an unannotated
@@ -158,6 +194,12 @@ git log is authoritative for exact commits.
   handler, before it reached the call, or while it kept the reply channel in its state.
   Compiled and interpreted. A reply channel kept with `actor_reply_retain` may have been
   handed to another actor, so a call kept that way still times out.
+
+### Documentation
+
+- **Typed `Actor.call` in the language reference.** "Synchronous Request-Reply" is
+  rewritten around call handlers and `Reply(T)`, with an "Older code" section on
+  `call_untyped`. The linear-types chapter has a new "Reply Channels" section.
 
 ## [0.10.0] - 2026-12-17
 

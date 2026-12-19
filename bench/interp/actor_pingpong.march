@@ -8,8 +8,8 @@ mod PingPong do
     state { n : Int }
     init  { n: 0 }
 
-    on Total(reply_to) do
-      Actor.reply_untyped(reply_to, state.n)
+    on Total(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.n)
       state
     end
 
@@ -17,8 +17,6 @@ mod PingPong do
       { n: state.n + k }
     end
   end
-
-  type TotalReq = TotalReq
 
   fn pump(pid, i) do
     if i == 0 do ()
@@ -32,7 +30,7 @@ mod PingPong do
     let pid = spawn(Counter)
     pump(pid, 20000)
     run_until_idle()
-    match Actor.call_untyped(pid, TotalReq, 30000) do
+    match Actor.call(pid, Total, 30000) do
       Ok(n)  -> println("checksum=" ++ int_to_string(n))
       Err(e) -> println("call failed: " ++ e)
     end

@@ -680,7 +680,7 @@ Functions always in scope without `use`:
 
 **Process** — `spawn`, `exit`, `monitor`, `demonitor`, `self_pid`, `send`
 
-**Actor** — `cast`, `call`, `reply`
+**Actor** — `cast`, `call` / `reply` / `ack` / `abandon` (typed: `on Get(reply_to : Reply(Int))`, `Actor.call(pid, Get, t)`), `call_untyped` / `reply_untyped` (the old sentinel form)
 
 **Task** — `async`, `await`, `await_ms`, `await_unwrap`, `await_many`, `await_many_ms`, `async_stream`, `async_stream_n`
 
@@ -1079,8 +1079,9 @@ leaves it (`Escapes`). A handle never leaves its node: a message type holding on
 | `monitor(pid)` / `demonitor(ref)` | Monitor |
 | `mailbox_size(pid)` | Mailbox size |
 | `actor_cast(pid, msg)` | Async send |
-| `actor_call(pid, msg, timeout)` | Sync send |
-| `actor_reply(ref, result)` | Reply to call |
+| `Actor.call(pid, Ctor(args), timeout)` | Sync call to `on Ctor(reply_to : Reply(T), args)`; `Result(T, String)`. Call by the handler's own constructor, channel omitted |
+| `Actor.reply(reply_to, v)` / `Actor.ack(reply_to)` / `Actor.abandon(reply_to, why)` | Answer a call; `Reply(T)` is linear: exactly once per path, or keep it in state (`Option`, `LinearMap` value) |
+| `Actor.call_untyped(pid, sentinel, t)` / `Actor.reply_untyped(r, v)` | Old untyped form (positional routing, no payload); `forge fix` renames old `Actor.call` sites to it |
 
 ### Tasks
 

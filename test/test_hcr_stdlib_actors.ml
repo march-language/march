@@ -318,11 +318,11 @@ let test_manifest_diff () =
   if Sys.command (Printf.sprintf "cp -R %s/. %s && chmod -R u+w %s" (Filename.quote staged_stdlib)
                     (Filename.quote std) (Filename.quote std)) <> 0 then Alcotest.fail "copying the stdlib";
   let nq = Filename.concat std "node_queue.march" in
-  let before = "    on Credit(total : Int) do\n      grant(state, total)" in
+  let before = "    on Credit(total : Int) do\n      settle(state.waiters, state.head, state.tail, grant(state.w, total))" in
   let text = read_file nq in
   if not (contains ~needle:before text) then Alcotest.failf "the Writer.Credit handler moved: update this fixture";
   write_file nq (Str.global_replace (Str.regexp_string before)
-                   "    on Credit(total : Int) do\n      grant(state, if total < 0 do 0 else total end)" text);
+                   "    on Credit(total : Int) do\n      settle(state.waiters, state.head, state.tail, grant(state.w, if total < 0 do 0 else total end))" text);
   let v3 = build ~env:[ ("MARCH_STDLIB", std) ] "v3" app_src in
   let ch = changed v1 v3 in
   Alcotest.(check bool) "the stdlib actor's code changed" true (List.mem "NodeQueue__Writer_Credit" ch);

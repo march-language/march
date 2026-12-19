@@ -10,8 +10,6 @@ mod Main do
   needs IO.Console
   needs IO.Clock
 
-  type AskReq = AskReq
-
   actor Echo do
     state { n : Int }
     init  { n: 0 }
@@ -47,11 +45,12 @@ mod Main do
   actor Sink do
     state { n : Int }
     init  { n: 0 }
-    -- Never replies, and holds the call: a handler that dropped it
-    -- unanswered would answer Err("abandoned") at once (the open-call table,
-    -- runtime/march_runtime.c).
-    on Ask(_reply_to) do
+    -- Holds the call (the program is killed long before it abandons it):
+    -- abandoning or dropping it at once would answer Err at once (the
+    -- open-call table, runtime/march_runtime.c).
+    on Ask(reply_to : Reply(Int)) do
       sleep_ms(120000)
+      Actor.abandon(reply_to, "never answered")
       state
     end
   end
@@ -60,7 +59,7 @@ mod Main do
     state { n : Int }
     init  { n: 0 }
     on Stall(sink) do
-      match Actor.call_untyped(sink, AskReq, 60000) do
+      match Actor.call(sink, Ask, 60000) do
         Ok(_) -> state
         Err(_) -> state
       end

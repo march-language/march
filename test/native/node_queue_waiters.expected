@@ -1,0 +1,5 @@
+four frames admitted: true
+caller 5: admitted 1
+caller 6: admitted 2
+caller 7: connection gone
+caller 7 answered before its timeout: true
