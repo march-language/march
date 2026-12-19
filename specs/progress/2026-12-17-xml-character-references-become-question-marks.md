@@ -15,3 +15,19 @@ is a placeholder: whether an unknown entity is an error depends on its first let
 
 Same parser: a comment or processing instruction after the root element (`<a/><!-- c -->`)
 is well-formed XML but is rejected with "trailing content after root element".
+
+## Fixed (2026-12-19)
+
+`parse_entity_at` (`stdlib/xml.march`) now reads a name up to `;` and accepts only the five
+predefined entities; any other name is `unknown entity &NAME;` (no DTD is read, so none is
+defined). `&#N;` and `&#xH;` are decoded with `String.from_codepoint`. The value is accumulated
+digit by digit and stops as soon as it passes U+10FFFF, so a 100-digit reference is an error
+and never overflows. No digits, a non-digit, uppercase `X`, 0, a surrogate and a value above
+U+10FFFF are `invalid character reference`; a reference with no `;` is `unterminated entity
+reference`. Error positions point at the `&`.
+
+After the root element, `epilog` skips whitespace, comments and processing instructions (they
+are not kept, like the prolog's). Any other content is still `trailing content after root
+element`.
+
+Tests: `test/stdlib/test_xml.march`, describes "Character references" and "After the root".

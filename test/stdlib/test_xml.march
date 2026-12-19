@@ -393,6 +393,68 @@ mod TestXml do
 
   end
 
+  -- ── Character references, trailing nodes, depth ─────────────────────────
+
+  pfn err_msg(src) do
+    match Xml.parse(src) do
+    Err(Xml.XmlError(msg, _, _)) -> msg
+    Ok(_) -> "ok"
+    end
+  end
+
+  pfn nested(n) do String.repeat("<a>", n) ++ String.repeat("</a>", n) end
+
+  describe "Character references" do
+
+    test "decimal and hex references decode to UTF-8" do
+      Test.assert_eq(Xml.text(Xml.root(parse_ok("<a>&#65;&#x42;</a>"))), Some("AB"), "AB")
+      Test.assert_eq(Xml.attr(Xml.root(parse_ok("<a t=\"it&#39;s\"/>")), "t"), Some("it's"), "attr")
+      Test.assert_eq(Xml.text(Xml.root(parse_ok("<a>&#128512;</a>"))), Some("😀"), "emoji")
+      Test.assert_eq(Xml.text(Xml.root(parse_ok("<a>&#xe9;&#xE9;&#000233;</a>"))), Some("ééé"), "hex case, leading zeros")
+    end
+
+    test "unknown and malformed references are errors" do
+      Test.assert_eq(err_msg("<a>&nbsp;</a>"), "unknown entity &nbsp;", "nbsp")
+      Test.assert_eq(err_msg("<a>&lambda;</a>"), "unknown entity &lambda;", "lambda")
+      Test.assert_eq(err_msg("<a>&#zz;</a>"), "invalid character reference", "non-digits")
+      Test.assert_eq(err_msg("<a>&#;</a>"), "invalid character reference", "no digits")
+      Test.assert_eq(err_msg("<a>&#XE9;</a>"), "invalid character reference", "upper X")
+      Test.assert_eq(err_msg("<a>&#0;</a>"), "invalid character reference", "zero")
+      Test.assert_eq(err_msg("<a>&#xD800;</a>"), "invalid character reference", "surrogate")
+      Test.assert_eq(err_msg("<a>&#x110000;</a>"), "invalid character reference", "above U+10FFFF")
+      Test.assert_eq(err_msg("<a>&#" ++ String.repeat("9", 100) ++ ";</a>"), "invalid character reference", "100 digits")
+      Test.assert_eq(err_msg("<a>&amp</a>"), "unterminated entity reference", "no semicolon")
+    end
+
+  end
+
+  describe "After the root" do
+
+    test "comments, processing instructions and whitespace may follow the root" do
+      Test.assert_eq(Xml.tag(Xml.root(parse_ok("<a/><!-- c -->"))), Some("a"), "comment")
+      Test.assert_eq(Xml.tag(Xml.root(parse_ok("<a></a>\n<?pi data?>\n<!-- c -->\n"))), Some("a"), "pi")
+    end
+
+    test "other content after the root is an error" do
+      Test.assert_eq(err_msg("<a/><b/>"), "trailing content after root element", "second root")
+      Test.assert_eq(err_msg("<a/><!-- c --> x"), "trailing content after root element", "text")
+      Test.assert_eq(err_msg("<a/><!-- c"), "unterminated comment", "unterminated comment")
+    end
+
+  end
+
+  describe "Nesting limit" do
+
+    test "512 levels round-trip and 513 is an error" do
+      let xdoc = parse_ok(nested(512))
+      Test.assert_eq(Xml.parse(Xml.to_string(xdoc)), Ok(xdoc), "512")
+      Test.assert_eq(err_msg(nested(513)), "nesting deeper than 512 levels", "513")
+      Test.assert_eq(err_msg(String.repeat("<a>", 512) ++ "<a/>" ++ String.repeat("</a>", 512)), "nesting deeper than 512 levels", "self-closing 513th")
+      Test.assert_eq(err_msg(String.repeat("<a>", 20000)), "nesting deeper than 512 levels", "unclosed")
+    end
+
+  end
+
   -- ── Sigil ────────────────────────────────────────────────────────────────
 
   describe "Sigil" do

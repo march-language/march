@@ -43,6 +43,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Xml.parse` decodes character references.** `&#65;` and `&#x42;` were read as `?`.
+  Other unknown entities such as `&nbsp;` are now errors rather than `?`. Comments and
+  processing instructions after the root element are allowed. Elements may nest at most 512
+  levels, as in `Json`, so a deep document can no longer crash a compiled `Xml.to_string`.
 - **`Yaml.parse` no longer drops what it cannot read.** A sequence at its key's own indent
   (`a:` then `- 1`), a nested `- - 1`, and a block after `key: # comment` are now parsed.
   Leftover content, a second `---` document and block scalars (`|`, `>`) are errors, where

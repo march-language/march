@@ -3,7 +3,7 @@
 -- Supports: elements, attributes (double/single-quoted), text nodes,
 -- CDATA sections, comments, processing instructions, XML declaration,
 -- DOCTYPE declarations (skipped), entity references (&lt; &gt; &amp;
--- &quot; &apos;), self-closing tags.
+-- &quot; &apos;), character references (&#N; &#xH;), self-closing tags.
 --
 -- Public API:
 --   Xml.parse(src)             : Result(XmlDoc, XmlError)
@@ -204,15 +204,6 @@ mod Xml do
     end
   end
 
-  -- Find the first ';' at or after byte index i, or -1 if none.
-  pfn find_semi(s, i) do
-    let b = string_byte_at(s, i)
-    if b < 0 do -1
-    else if b == 59 do i
-    else find_semi(s, i + 1)
-    end end
-  end
-
   -- ── Byte-class predicates ─────────────────────────────────────────────────
 
   pfn is_ws_byte(b) do b == 32 || b == 9 || b == 10 || b == 13 end
@@ -255,52 +246,77 @@ mod Xml do
 
   -- ── Entity reference ──────────────────────────────────────────────────────
 
-  -- `i` is the byte index right after '&'. Returns Ok((decoded, next_index))
-  -- or Err((message, failure_index)).
-  pfn parse_entity_at(s, i) do
+  -- Character references.  The value is accumulated with an early stop
+  -- once it passes U+10FFFF, so any number of digits is safe to read.
+  pfn max_codepoint() do 1114111 end
+
+  pfn hex_digit_value(b) do
+    if b >= 48 && b <= 57 do b - 48
+    else if b >= 97 && b <= 102 do b - 87
+    else if b >= 65 && b <= 70 do b - 55
+    else -1 end end end
+  end
+
+  pfn dec_digit_value(b) do
+    if b >= 48 && b <= 57 do b - 48 else -1 end
+  end
+
+  -- Read digits in base `base` from `i` up to `;`. Returns the value (or -1
+  -- when it is malformed or above U+10FFFF) and the index past the `;`.
+  pfn char_ref_go(s, i, base, acc, ndigits) do
     let b = string_byte_at(s, i)
-    if b < 0 do Err(("unterminated entity reference", i))
-    else if b == 108 do
-      -- &lt;
-      let j = match_lit_go(s, i, "lt;", 0)
-      if j < 0 do Err(("unknown entity", i))
-      else Ok(("<", j))
-      end
-    else if b == 103 do
-      -- &gt;
-      let j = match_lit_go(s, i, "gt;", 0)
-      if j < 0 do Err(("unknown entity", i))
-      else Ok((">", j))
-      end
-    else if b == 97 do
-      -- &amp; or &apos;
-      let j1 = match_lit_go(s, i, "amp;", 0)
-      if j1 >= 0 do Ok(("&", j1))
+    if b == 59 do
+      if ndigits == 0 do (-1, i + 1) else (acc, i + 1) end
+    else
+      let v = if base == 16 do hex_digit_value(b) else dec_digit_value(b) end
+      if v < 0 do (-1, i)
       else
-        let j2 = match_lit_go(s, i, "apos;", 0)
-        if j2 >= 0 do Ok(("'", j2))
-        else Err(("unknown entity", i))
+        let acc2 = acc * base + v
+        if acc2 > max_codepoint() do (-1, i)
+        else char_ref_go(s, i + 1, base, acc2, ndigits + 1) end
+      end
+    end
+  end
+
+  -- `i` is the byte index right after `&#`. A reference to 0, a surrogate
+  -- or a value above U+10FFFF is an error.
+  pfn parse_char_ref(s, i) do
+    let r = if string_byte_at(s, i) == 120 do char_ref_go(s, i + 1, 16, 0, 0)
+            else char_ref_go(s, i, 10, 0, 0) end
+    match r do
+    (cp, j) ->
+      if cp <= 0 do Err(("invalid character reference", i - 2))
+      else
+        match String.from_codepoint(cp) do
+        Some(c) -> Ok((c, j))
+        None -> Err(("invalid character reference", i - 2))
         end
       end
-    else if b == 113 do
-      -- &quot;
-      let j = match_lit_go(s, i, "quot;", 0)
-      if j < 0 do Err(("unknown entity", i))
-      else Ok(("\"", j))
-      end
-    else if b == 35 do
-      -- Numeric character reference: skip to ';' and return '?'
-      let j = find_semi(s, i + 1)
-      if j < 0 do Err(("unterminated entity", i))
-      else Ok(("?", j + 1))
-      end
+    end
+  end
+
+  -- `i` is the byte index right after '&'. Returns Ok((decoded, next_index))
+  -- or Err((message, failure_index)). The five predefined entities and
+  -- `&#N;` / `&#xH;` character references are decoded; any other name is an
+  -- error (no DTD is read, so no other entity is defined).
+  pfn parse_entity_at(s, i) do
+    if string_byte_at(s, i) == 35 do parse_char_ref(s, i + 1)
     else
-      -- Unknown entity: skip to ';'
-      let j = find_semi(s, i)
-      if j < 0 do Err(("unterminated entity", i))
-      else Ok(("?", j + 1))
+      let j = name_end(s, i)
+      if j == i || string_byte_at(s, j) != 59 do Err(("unterminated entity reference", i - 1))
+      else
+        let name = string_slice(s, i, j - i)
+        match name do
+        "lt"   -> Ok(("<", j + 1))
+        "gt"   -> Ok((">", j + 1))
+        "amp"  -> Ok(("&", j + 1))
+        "apos" -> Ok(("'", j + 1))
+        "quot" -> Ok(("\"", j + 1))
+        _      -> Err(("unknown entity &" ++ name ++ ";", i - 1))
+        end
       end
-    end end end end end end end
+    end
+  end
 
   -- ── Collect text with entity expansion (stops at '<') ────────────────────
 
@@ -465,7 +481,37 @@ mod Xml do
   -- stack = [] means we are at prolog/epilog level (before/after root).
   -- stack = [frame, ...] means we are inside open elements.
 
-  pfn xml_loop(st, stack) do
+  -- Nesting limit: the same as Json.parse, so a hostile document gives an
+  -- error rather than a stack overflow in the recursive `to_string`.
+  pfn max_depth() do 512 end
+
+  pfn too_deep(st) do
+    err(st, "nesting deeper than " ++ int_to_string(max_depth()) ++ " levels")
+  end
+
+  -- After the root element only whitespace, comments and processing
+  -- instructions may follow (the XML `Misc*` epilog); they are not kept.
+  pfn epilog(st, root_node) do
+    let st1 = skip_ws(st)
+    if at_end(st1) do Ok(root_node)
+    else if starts_with(st1, "<!--") do
+      match collect_comment_body(skip_n(st1, 4)) do
+      Err(e) -> Err(e)
+      Ok((_, st2)) -> epilog(st2, root_node)
+      end
+    else if starts_with(st1, "<?") do
+      match parse_name(skip_n(st1, 2)) do
+      Err(e) -> Err(e)
+      Ok((_, st2)) ->
+        match collect_pi_body(skip_ws(st2)) do
+        Err(e) -> Err(e)
+        Ok((_, st3)) -> epilog(st3, root_node)
+        end
+      end
+    else err(st1, "trailing content after root element") end end end
+  end
+
+  pfn xml_loop(st, stack, d) do
     let st1 = skip_ws(st)
     let b = cur_byte(st1)
     if b < 0 do
@@ -498,14 +544,9 @@ mod Xml do
                 else
                   let element = Element(open_name, attrs, List.reverse(rev_kids))
                   match parent_stack do
-                  Nil ->
-                    -- Root element complete; only whitespace/EOF may follow
-                    let st7 = skip_ws(st6)
-                    if at_end(st7) do Ok(element)
-                    else err(st7, "trailing content after root element")
-                    end
+                  Nil -> epilog(st6, element)
                   Cons(XmlFrame(pt, pa, pkids), gps) ->
-                    xml_loop(st6, Cons(XmlFrame(pt, pa, Cons(element, pkids)), gps))
+                    xml_loop(st6, Cons(XmlFrame(pt, pa, Cons(element, pkids)), gps), d - 1)
                   end
                 end
               end
@@ -526,9 +567,9 @@ mod Xml do
               match p do
               (body, st4) ->
                 match stack do
-                Nil -> xml_loop(st4, stack)
+                Nil -> xml_loop(st4, stack, d)
                 Cons(XmlFrame(t, a, kids), rest) ->
-                  xml_loop(st4, Cons(XmlFrame(t, a, Cons(Comment(body), kids)), rest))
+                  xml_loop(st4, Cons(XmlFrame(t, a, Cons(Comment(body), kids)), rest), d)
                 end
               end
             end
@@ -545,7 +586,7 @@ mod Xml do
                 match stack do
                 Nil -> err(st3, "CDATA before root element")
                 Cons(XmlFrame(t, a, kids), rest) ->
-                  xml_loop(st4, Cons(XmlFrame(t, a, Cons(CData(body), kids)), rest))
+                  xml_loop(st4, Cons(XmlFrame(t, a, Cons(CData(body), kids)), rest), d)
                 end
               end
             end
@@ -555,7 +596,7 @@ mod Xml do
           -- DOCTYPE or other declaration: skip to matching '>'
           match skip_doctype(st3, 0, 65536) do
           Err(e) -> Err(e)
-          Ok(st4) -> xml_loop(st4, stack)
+          Ok(st4) -> xml_loop(st4, stack, d)
           end
         end end
 
@@ -574,15 +615,16 @@ mod Xml do
               match p2 do
               (pi_data, st6) ->
                 match stack do
-                Nil -> xml_loop(st6, stack)
+                Nil -> xml_loop(st6, stack, d)
                 Cons(XmlFrame(t, a, kids), rest) ->
-                  xml_loop(st6, Cons(XmlFrame(t, a, Cons(ProcessingInstruction(pi_target, pi_data), kids)), rest))
+                  xml_loop(st6, Cons(XmlFrame(t, a, Cons(ProcessingInstruction(pi_target, pi_data), kids)), rest), d)
                 end
               end
             end
           end
         end
 
+      else if d >= max_depth() do too_deep(st1)
       else
         -- Opening element tag (or the root element)
         match parse_name(st2) do
@@ -604,19 +646,15 @@ mod Xml do
                     let st7 = advance(st6)
                     let self_elem = Element(tag_name, attrs, [])
                     match stack do
-                    Nil ->
-                      let st8 = skip_ws(st7)
-                      if at_end(st8) do Ok(self_elem)
-                      else err(st8, "trailing content after root element")
-                      end
+                    Nil -> epilog(st7, self_elem)
                     Cons(XmlFrame(t, a, kids), rest) ->
-                      xml_loop(st7, Cons(XmlFrame(t, a, Cons(self_elem, kids)), rest))
+                      xml_loop(st7, Cons(XmlFrame(t, a, Cons(self_elem, kids)), rest), d)
                     end
                   else err(st6, "expected '>' after '/'")
                   end
                 else if b5 == 62 do
                   -- Opening tag: push new frame
-                  xml_loop(advance(st5), Cons(XmlFrame(tag_name, attrs, []), stack))
+                  xml_loop(advance(st5), Cons(XmlFrame(tag_name, attrs, []), stack), d + 1)
                 else if b5 < 0 do
                   err(st5, "unexpected EOF in tag")
                 else
@@ -626,7 +664,7 @@ mod Xml do
             end
           end
         end
-      end end end
+      end end end end
 
     else
       -- Text content (including entities)
@@ -648,7 +686,7 @@ mod Xml do
               "" -> kids
               _  -> Cons(Text(txt), kids)
               end
-            xml_loop(st2, Cons(XmlFrame(t, a, new_kids), rest))
+            xml_loop(st2, Cons(XmlFrame(t, a, new_kids), rest), d)
           end
         end
       end
@@ -660,11 +698,15 @@ mod Xml do
   doc """
   Parse an XML string. Returns Ok(XmlDoc) on success or Err(XmlError) on failure.
   This is a non-validating parser: it does not check DTDs or enforce constraints
-  beyond well-formedness. Entity references are decoded; comments, CDATA
-  sections and processing instructions inside the root are kept as nodes;
-  the XML declaration and DOCTYPE are skipped (the XmlDoc's declaration
-  field is always None). Whitespace-only text between tags is dropped; any
-  other text run is kept exactly, with its leading and trailing whitespace.
+  beyond well-formedness. The five predefined entities and `&#N;` / `&#xH;`
+  character references are decoded; any other entity is an error, since no
+  DTD is read. Comments, CDATA sections and processing instructions inside
+  the root are kept as nodes; the XML declaration and DOCTYPE are skipped
+  (the XmlDoc's declaration field is always None), and so are comments and
+  processing instructions after the root. Whitespace-only text between tags
+  is dropped; any other text run is kept exactly, with its leading and
+  trailing whitespace. Elements may nest at most 512 levels deep; deeper
+  input is an error ("nesting deeper than 512 levels").
 
   ## Examples
 
@@ -674,10 +716,12 @@ mod Xml do
       Ok(XmlDoc(None, Element("a", [("x", "1")], [Text("hi & bye"), Comment(" c "), Element("b", [], [])])))
       march> Xml.parse("<a><b></a>")
       Err(XmlError("mismatched tag: </b> expected, got </a>", 1, 9))
+      march> Xml.parse("<a>&#65;&#x42;</a>")
+      Ok(XmlDoc(None, Element("a", [], [Text("AB")])))
   """
   fn parse(src : String) : Result(XmlDoc, XmlError) do
     let st = make_state(src)
-    match xml_loop(st, []) do
+    match xml_loop(st, [], 0) do
     Err(e) -> Err(e)
     Ok(root_node) -> Ok(XmlDoc(None, root_node))
     end
@@ -997,8 +1041,19 @@ mod Xml do
     end
   end
 
+  -- The children's pretty forms, in order. A loop rather than List.map,
+  -- so each level of nesting costs one stack frame of this function and
+  -- one of node_to_string_pretty: a debug build (--opt 0) ran out of a green
+  -- thread's stack well before the 512-level parse limit.
+  pfn pretty_kids(kids, indent, acc) do
+    match kids do
+    Nil -> List.reverse(acc)
+    Cons(k, rest) -> pretty_kids(rest, indent, Cons(node_to_string_pretty(k, indent), acc))
+    end
+  end
+
   pfn node_to_string_pretty(node, indent) do
-    let pad = String.join(List.map(List.range(0, indent), fn _ -> "  "), "")
+    let pad = String.repeat("  ", indent)
     match node do
     Text(s) ->
       let trimmed = string_trim(s)
@@ -1018,10 +1073,7 @@ mod Xml do
       match kids do
       Nil -> pad ++ "<" ++ t ++ attr_str ++ "/>\n"
       _   ->
-        let child_strs = List.filter(
-          List.map(kids, fn k -> node_to_string_pretty(k, indent + 1)),
-          fn s -> s != "")
-        let body = String.join(child_strs, "")
+        let body = String.join(pretty_kids(kids, indent + 1, Nil), "")
         pad ++ "<" ++ t ++ attr_str ++ ">\n" ++ body ++ pad ++ "</" ++ t ++ ">\n"
       end
     end
