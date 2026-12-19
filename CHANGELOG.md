@@ -43,6 +43,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Toml.parse` keeps every element of nested arrays of tables.** `[[a]]` then `[[a.b]]`
+  lost all but the last `a`, `[a.b]` inside an array of tables was a type conflict, and
+  `[a]` then `[[a]]` silently replaced the table. All three now follow TOML 1.0.
 - **`Toml.parse` returns an error for numbers out of range and bad exponents.** An integer
   past the Int range (`a = 9223372036854775807`), or a float whose integer part is
   (`a = 10000000000000000000.5`), aborted with "attempt to multiply with overflow"; the first

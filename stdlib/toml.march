@@ -758,8 +758,50 @@ mod Toml do
     end
   end
 
+  pfn conflict_marker() do [("__toml_conflict__", TNull)] end
+
+  -- Step into the table an intermediate key names. A table gives its own
+  -- pairs; an array whose last element is a table (an array of tables)
+  -- gives that element's pairs. `rebuild` puts changed pairs back in
+  -- place. Any other value cannot be stepped into: None.
+  pfn descend_aot(v) do
+    match v do
+    TTable(p) -> Some((p, fn q -> TTable(q)))
+    TArray(arr) ->
+      match List.reverse(arr) do
+      Cons(TTable(last), rest_rev) ->
+        Some((last, fn q -> TArray(List.reverse(Cons(TTable(q), rest_rev)))))
+      _ -> None
+      end
+    _ -> None
+    end
+  end
+
+  -- Step into intermediate key `k` of `root` and apply `f` to its pairs,
+  -- creating an empty table when `k` is absent. Returns the conflict marker
+  -- when `k` holds a value that is not a table or an array of tables, and
+  -- passes on any marker `f` returns.
+  pfn step_into(root, k, f) do
+    match table_get(root, k) do
+    None ->
+      let sub2 = f(Nil)
+      if is_err_marker(sub2) do sub2
+      else table_put(root, k, TTable(sub2))
+      end
+    Some(v) ->
+      match descend_aot(v) do
+      None -> conflict_marker()
+      Some((sub, rebuild)) ->
+        let sub2 = f(sub)
+        if is_err_marker(sub2) do sub2
+        else table_put(root, k, rebuild(sub2))
+        end
+      end
+    end
+  end
+
   -- Set a nested value via key path. Creates intermediate tables as needed.
-  -- When navigating through a TArray, updates the last element.
+  -- When navigating through an array of tables, updates the last element.
   -- Returns a sentinel [("__toml_dup__", TNull)] or [("__toml_conflict__", TNull)]
   -- on error; callers must check is_err_marker before wrapping the result.
   pfn set_nested(pairs, keys, val) do
@@ -771,32 +813,7 @@ mod Toml do
       else
         Cons((k, val), pairs)
       end
-    Cons(k, rest) ->
-      match table_get(pairs, k) do
-      Some(TTable(sub)) ->
-        let sub2 = set_nested(sub, rest, val)
-        if is_err_marker(sub2) do sub2
-        else table_put(pairs, k, TTable(sub2))
-        end
-      Some(TArray(arr)) ->
-        let rev = List.reverse(arr)
-        match rev do
-        Cons(TTable(last_pairs), rest_rev) ->
-          let last2 = set_nested(last_pairs, rest, val)
-          if is_err_marker(last2) do last2
-          else
-            let arr2 = List.reverse(Cons(TTable(last2), rest_rev))
-            table_put(pairs, k, TArray(arr2))
-          end
-        _ -> [("__toml_conflict__", TNull)]
-        end
-      None ->
-        let sub2 = set_nested(Nil, rest, val)
-        if is_err_marker(sub2) do sub2
-        else table_put(pairs, k, TTable(sub2))
-        end
-      _ -> [("__toml_conflict__", TNull)]
-      end
+    Cons(k, rest) -> step_into(pairs, k, fn sub -> set_nested(sub, rest, val))
     end
   end
 
@@ -882,83 +899,45 @@ mod Toml do
     end
   end
 
-  -- Navigate to a path in root, returning the table pairs at that location
-  pfn get_at_path(root, path) do
-    match path do
-    Nil -> Some(root)
-    Cons(k, rest) ->
-      match table_get(root, k) do
-      Some(TTable(sub)) -> get_at_path(sub, rest)
-      _ -> None
-      end
-    end
-  end
-
-  -- Insert a TTable at a path, creating intermediate tables
+  -- Insert a TTable at a path (a `[a.b]` header), creating intermediate
+  -- tables. The last key must be absent or a table.
   pfn ensure_table_at_path(root, path) do
     match path do
     Nil -> root
-    Cons(k, rest) ->
-      let sub = match table_get(root, k) do
-        Some(TTable(p)) -> p
-        None -> Nil
-        _ -> [("__toml_conflict__", TNull)]
-        end
-      if is_err_marker(sub) do sub
-      else
-        let sub2 = ensure_table_at_path(sub, rest)
-        if is_err_marker(sub2) do sub2
-        else table_put(root, k, TTable(sub2))
-        end
-      end
-    end
-  end
-
-  -- Append a new table entry to an array-of-tables at path
-  pfn append_aot(root, path) do
-    match path do
-    Nil -> root  -- shouldn't happen
     Cons(k, Nil) ->
-      let existing = match table_get(root, k) do
-        Some(TArray(a)) -> a
-        None -> Nil
-        _ -> Nil
-        end
-      table_put(root, k, TArray(List.append(existing, [TTable(Nil)])))
-    Cons(k, rest) ->
-      let sub = match table_get(root, k) do
-        Some(TTable(p)) -> p
-        None -> Nil
-        _ -> Nil
-        end
-      let sub2 = append_aot(sub, rest)
-      table_put(root, k, TTable(sub2))
+      match table_get(root, k) do
+      Some(TTable(p)) -> table_put(root, k, TTable(p))
+      None -> table_put(root, k, TTable(Nil))
+      _ -> conflict_marker()
+      end
+    Cons(k, rest) -> step_into(root, k, fn sub -> ensure_table_at_path(sub, rest))
     end
   end
 
-  -- Update the last table in an array-of-tables
-  pfn update_last_aot(root, path, new_pairs) do
+  pfn is_table(v) do
+    match v do
+    TTable(_) -> true
+    _ -> false
+    end
+  end
+
+  -- Append a new table to the array of tables at path (a `[[a.b]]` header).
+  -- The last key must be absent or an array of tables; an inline array of
+  -- tables is accepted too, as the value tree cannot tell them apart.
+  pfn append_aot(root, path) do
     match path do
     Nil -> root
     Cons(k, Nil) ->
       match table_get(root, k) do
-      Some(TArray(arr)) ->
-        let rev = List.reverse(arr)
-        let updated = match rev do
-          Cons(_, rest) -> List.reverse(Cons(TTable(new_pairs), rest))
-          Nil -> [TTable(new_pairs)]
-          end
-        table_put(root, k, TArray(updated))
-      _ -> root
-      end
-    Cons(k, rest) ->
-      let sub = match table_get(root, k) do
-        Some(TTable(p)) -> p
-        None -> Nil
-        _ -> Nil
+      Some(TArray(a)) ->
+        if List.all(a, fn e -> is_table(e)) do
+          table_put(root, k, TArray(List.append(a, [TTable(Nil)])))
+        else conflict_marker()
         end
-      let sub2 = update_last_aot(sub, rest, new_pairs)
-      table_put(root, k, TTable(sub2))
+      None -> table_put(root, k, TArray([TTable(Nil)]))
+      _ -> conflict_marker()
+      end
+    Cons(k, rest) -> step_into(root, k, fn sub -> append_aot(sub, rest))
     end
   end
 
@@ -979,7 +958,10 @@ mod Toml do
             if List.length(path) >= max_depth() do too_deep(st1)
             else
               let root2 = append_aot(root, path)
-              parse_document(st3, root2, path, path)
+              if is_err_marker(root2) do
+                err(st3, "type conflict at table header: " ++ String.join(path, "."))
+              else parse_document(st3, root2, path, path)
+              end
             end
           end
         else

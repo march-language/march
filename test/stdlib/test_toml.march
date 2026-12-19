@@ -549,6 +549,73 @@ mod TestToml do
       end
     end
 
+    test "nested arrays of tables keep every element" do
+      let v = parse_ok("[[a]]\nn = 1\n[[a.b]]\nx = 1\n[[a]]\nn = 2\n[[a.b]]\nx = 2")
+      match get_array(v, "a") do
+      Cons(t1, Cons(t2, Nil)) ->
+        Test.assert_eq(get_int(t1, "n"), 1, "first n")
+        Test.assert_eq(get_int(t2, "n"), 2, "second n")
+        match (get_array(t1, "b"), get_array(t2, "b")) do
+        (Cons(b1, Nil), Cons(b2, Nil)) ->
+          Test.assert_eq(get_int(b1, "x"), 1, "first b.x")
+          Test.assert_eq(get_int(b2, "x"), 2, "second b.x")
+        _ -> panic("each a should have a one-element b")
+        end
+      _ -> panic("a should have two elements")
+      end
+    end
+
+    test "a table header inside an array of tables" do
+      let v = parse_ok("[[a]]\nx = 1\n[a.b]\ny = 2")
+      match get_array(v, "a") do
+      Cons(t, Nil) ->
+        Test.assert_eq(get_int(t, "x"), 1, "x")
+        Test.assert_eq(get_int(get_table(t, "b"), "y"), 2, "b.y")
+      _ -> panic("a should have one element")
+      end
+    end
+
+    test "an array of tables over an existing table is an error" do
+      let _ = parse_err("[a]\nx = 1\n[[a]]\ny = 2")
+      ()
+    end
+
+    test "a table header over an array of tables is an error" do
+      let _ = parse_err("[[a]]\nx = 1\n[a]\ny = 2")
+      ()
+    end
+
+    test "an array of tables over a value is an error" do
+      let _ = parse_err("a = 1\n[[a]]")
+      let _ = parse_err("a = [1]\n[[a]]")
+      let _ = parse_err("[[a]]\nb = 1\n[[a.b]]")
+      ()
+    end
+
+    test "an array of tables extends an inline array of tables" do
+      -- The value tree cannot tell the two apart, so this stays accepted.
+      let v = parse_ok("a = [{ x = 1 }]\n[[a]]\nx = 2")
+      Test.assert_eq(List.length(get_array(v, "a")), 2, "two elements")
+    end
+
+    test "TOML spec fruit example" do
+      let src = "[[fruits]]\nname = \"apple\"\n\n[fruits.physical]  # subtable\ncolor = \"red\"\nshape = \"round\"\n\n[[fruits.varieties]]  # nested array of tables\nname = \"red delicious\"\n\n[[fruits.varieties]]\nname = \"granny smith\"\n\n\n[[fruits]]\nname = \"banana\"\n\n[[fruits.varieties]]\nname = \"plantain\"\n"
+      let v = parse_ok(src)
+      match get_array(v, "fruits") do
+      Cons(apple, Cons(banana, Nil)) ->
+        Test.assert_eq(get_str(apple, "name"), "apple", "apple")
+        let phys = get_table(apple, "physical")
+        Test.assert_eq(get_str(phys, "color"), "red", "color")
+        Test.assert_eq(get_str(phys, "shape"), "round", "shape")
+        let names = List.map(get_array(apple, "varieties"), fn t -> get_str(t, "name"))
+        Test.assert_eq(names, ["red delicious", "granny smith"], "apple varieties")
+        Test.assert_eq(get_str(banana, "name"), "banana", "banana")
+        let names2 = List.map(get_array(banana, "varieties"), fn t -> get_str(t, "name"))
+        Test.assert_eq(names2, ["plantain"], "banana varieties")
+      _ -> panic("fruits should have two elements")
+      end
+    end
+
   end
 
   -- ── Navigation API ─────────────────────────────────────────────────────────
