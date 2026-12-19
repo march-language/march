@@ -780,9 +780,11 @@ fails the build. The check is fail-closed:
 - A literal URL, or a literal prefix that ends its host with `/`
   (`"https://api.stripe.com/" ++ path`), is checked against the scope. Without the `/`
   the rest could extend the host (`".evil.test/"`), so it is refused.
-- A URL from a parameter, a computed string, an operation on a socket the module was
-  handed (`Socket.write(s, ...)`, `Tls.connect`), or a call the compiler cannot follow is
+- A URL from a parameter, a computed string, or a call the compiler cannot follow is
   refused (`cap_host_unproven`).
+- An operation on a connection the module was handed (`Socket.write(s, ...)`,
+  `Tls.connect(s, ...)`) is not a new connection and is allowed: the handle can only come
+  from a checked open, made under the authority of the code that opened it.
 - The method comes from the call: `HttpClient.get`, `HttpTransport.simple_get` are GET,
   `HttpClient.post` POST, `put_request` PUT, `delete` DELETE. A plain `Socket.connect`
   shows no method, so it is allowed only to a host declared without `methods(...)`.
@@ -792,14 +794,22 @@ fails the build. The check is fail-closed:
   connection; its caller's argument is checked against the caller's scope. A helper with
   a fixed URL is checked as if its call were written in the scoped module. A helper in
   another module that makes `HttpClient` calls is refused for now (see below).
+- A request on a keep-alive connection, `HttpClient.request_on(conn, req)`, takes no URL
+  the compiler can read. It is allowed, and checked at run time: the connection holds the
+  scope of the module that opened it with `HttpClient.with_connection` (whose URL is
+  checked like any other), and every request on it is checked against that scope.
 - A function you hand in as a parameter is charged to whoever wrote it, as elsewhere on
-  this page: a closure built in an unscoped `main` may be called by a scoped module.
+  this page: a closure built in an unscoped `main` may be called by a scoped module. A
+  connection is the same: one opened in an unscoped module and handed to a scoped module
+  carries no scope.
 
 **What is checked, at run time.** A redirect's target and a request rewritten by client
 request steps are only known when the program runs. In a scoped module the compiler
 routes `HttpClient` calls through a variant that receives the module's scope, and the
 client refuses, before connecting, a request outside it: `HttpClient.OutOfScope(host)`,
-`MethodRefused("POST host")`, or under `no_redirects` `RedirectRefused(host)`.
+`MethodRefused("POST host")`, or under `no_redirects` `RedirectRefused(host)`. A request
+sent with `HttpClient.request_on` gets the same check, against the scope its connection
+was opened under.
 
 **Limits.** The compile-time check runs in every mode, like the
 [upper limit](#cap-strict): `--compile`, `--check`, `march check`, the interpreter, the
@@ -1018,8 +1028,14 @@ that points at `/etc/passwd` is outside it, and so is a dangling link whose targ
 which is `/private/tmp`) admits what lies under its target. More than 40 links on one path
 is refused. A compiled program resolves each scope's own path once per thread and keeps
 the answer, so a scope names the directory its path reached when it was first used; the
-target is resolved on every check. The check and the operation are separate system calls, so a link swapped
-between them is not seen (`specs/todos/2026-12-02-ocap-path-scope-toctou.md`). Host scopes
+target is resolved on every check. In compiled code (native and `--jit`) a path scope also
+holds at the system call: the operation acts on the path the scope admitted, reached from the
+root without following any symbolic link, so a link swapped in after the check makes it fail
+with `PermissionDenied` instead of leading out of the scope. `File.delete`, `File.rename`,
+`Dir.rmdir` and `Dir.rm_rf` act on the directory entry itself: the directory holding it must be
+inside the scope, and a link there is removed, not what it points to. The interpreter and
+`--target js` still check and then open by name, so a link swapped between the two is not seen
+there yet (`specs/todos/2026-12-02-ocap-path-scope-toctou.md`). Host scopes
 compare the host (and port, and path prefix) a connection is opened to; name scopes the
 `Vault` or registry name.
 
@@ -1317,6 +1333,15 @@ impl is written, and the compiler charges it to that package: an app's empty
 the impl's own package's code. The methods of a `derive`d impl written in a granted package
 get no grant frame yet; they are pure today
 (`specs/todos/2026-11-22-grant-untagged-package-code.md`).
+
+**Your impl, called from a granted package's code.** When a granted package's generic code
+calls an interface method that resolves to an impl written outside the package (its
+`fn describe(x) do "<" ++ show(x) ++ ">" end` reaching your app's `impl Show(Probe)`), your
+impl runs under the package's grant, like everything else the package's code calls. It is
+not treated as a callback: a function value you hand the package runs with your authority,
+but an impl is chosen by type, not passed in, so it gets no authority of its own. An impl
+that does more than the grant admits is refused there, on every backend. To give it your
+authority, pass it to the package as a function value instead.
 
 **Transitive dependencies.** A package that a granted dependency calls directly runs under
 that dependency's grant while it is called from there, whether or not it has a grant of its
