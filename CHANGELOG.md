@@ -46,6 +46,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`use Yaml.*`, `use Toml.*` and 83 other stdlib imports resolve in a plain `march` run.**
+  They failed with ``Module `Yaml` not found (looked for `yaml.march` in the source
+  directory)`` unless a same-named file happened to sit beside the program; the compiler
+  recognised only a hand-kept list of 58 stdlib modules. It now recognises every module
+  `stdlib/` declares (`UUID`, `Xml`, `Msgpack`, `Deque`, `Js.Dom`, …). A user module that
+  shares a stdlib module's name (`Parser`, `Node`, `Config`, …) and sits in its conventional
+  file still loads from that file.
 - **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
   about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
   text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.

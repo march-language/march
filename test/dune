@@ -1909,6 +1909,40 @@
  (alias runtest)
  (action (diff imports/test_sibling_ok.expected test_sibling_ok.out)))
 
+; ── Regression: `use Yaml.*` / `use Toml.*` resolve in a plain march run ──
+; The resolver's hand-kept stdlib name list lacked both (and 83 other stdlib
+; modules), so the import was looked up as a user file and failed "Module
+; `Yaml` not found".  Interpreted and compiled must both run it.
+(rule
+ (targets use_yaml_toml.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file imports/use_yaml_toml.march))
+ (action
+  (with-stdout-to use_yaml_toml.interp.out
+   (run %{exe:../bin/main.exe} imports/use_yaml_toml.march))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/use_yaml_toml.expected use_yaml_toml.interp.out)))
+
+(rule
+ (targets use_yaml_toml_bin use_yaml_toml.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file imports/use_yaml_toml.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o use_yaml_toml_bin
+        imports/use_yaml_toml.march)
+   (with-stdout-to use_yaml_toml.compiled.out
+    (system "./use_yaml_toml_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/use_yaml_toml.expected use_yaml_toml.compiled.out)))
+
 ; ── Regression: an UNREFERENCED ill-typed lib module must NOT fail the build ──
 ; MARCH_LIB_PATH auto-discovery used to parse+typecheck EVERY .march file on
 ; the path regardless of reachability, so a single broken UNRELATED module

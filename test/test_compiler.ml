@@ -9592,7 +9592,7 @@ end
     false errored
 
 (* A user module whose dotted name's LEADING SEGMENT collides with a stdlib
-   module ("Depot" is in [stdlib_module_names], as is "Env", "Ast", …) must
+   module ("Depot" was once in the resolver's stdlib name list) must
    still resolve from the search path.  Before dotted candidates existed
    [import_refs] yielded only the first segment, so `use Depot.Query` was
    skipped as stdlib and step 2's auto-discovery picked the user file up;
@@ -9658,6 +9658,94 @@ end
         Alcotest.(check bool)
           "an unreferenced sibling test module survives reachability pruning"
           true mentions_sibling))
+
+(* `use M.*` resolves for EVERY module the bundled stdlib declares.  The
+   resolver used to decide "this import is served by the stdlib" from a
+   hand-kept name list that had drifted to 58 of the stdlib's modules, so a
+   plain `march` run of `use Yaml.*` / `use Toml.*` (and ~90 others: UUID,
+   Xml, Msgpack, Deque, …) reported "Module `Yaml` not found (looked for
+   `yaml.march` in the source directory)".  The entry sits alone in a fresh
+   directory, so no same-named user file can stand in for the stdlib one.
+   (specs/progress/2026-12-19-use-yaml-toml-module-not-found.md) *)
+let test_use_every_stdlib_module_resolves () =
+  let stdlib_dir =
+    match March_modules.Module_registry.find_stdlib_dir () with
+    | Some d -> d
+    | None -> Alcotest.fail "stdlib directory not found"
+  in
+  let mods =
+    Sys.readdir stdlib_dir |> Array.to_list
+    |> List.filter (fun f -> Filename.check_suffix f ".march")
+    |> List.sort compare
+    |> List.filter_map (fun f ->
+        March_modules.Module_registry.declared_module_of_file
+          (Filename.concat stdlib_dir f))
+  in
+  (* A vacuity guard: an empty or near-empty scan would pass trivially. *)
+  Alcotest.(check bool) "scanned the stdlib's modules" true (List.length mods > 100);
+  List.iter (fun must ->
+      Alcotest.(check bool) (must ^ " is among the scanned modules") true
+        (List.mem must mods))
+    [ "Yaml"; "Toml"; "Json" ];
+  let entry_src =
+    "mod UseEveryStdlib do\n"
+    ^ String.concat "" (List.map (fun m -> "  use " ^ m ^ ".*\n") mods)
+    ^ "  fn main() do 0 end\nend\n"
+  in
+  let dir = Filename.temp_file "march_use_stdlib_" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  Fun.protect ~finally:(fun () ->
+      try ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dir)))
+      with _ -> ())
+    (fun () ->
+      let entry_path = Filename.concat dir "entry.march" in
+      let oc = open_out entry_path in
+      output_string oc entry_src; close_out oc;
+      Unix.putenv "MARCH_LIB_PATH" "";
+      let m = parse_and_desugar entry_src in
+      let (errs, _, _) =
+        March_resolver.Resolver.resolve_imports ~source_file:entry_path m in
+      let unresolved =
+        List.map (fun (name, _, _) -> name) errs |> List.sort_uniq compare in
+      Alcotest.(check (list string))
+        "every stdlib module resolves under `use M.*`" [] unresolved)
+
+(* The other side of [test_use_every_stdlib_module_resolves]: a user module
+   that shares a stdlib module's name and sits at its conventional path
+   beside the entry still loads from the user's file.  `Parser` became a
+   recognised stdlib name with the fix above; without [user_provides] its
+   `import` was dropped as stdlib and `Parser.mine` reported "does not
+   export".  `Config` was in the old hand list and had that bug already. *)
+let test_user_module_named_like_stdlib_still_loads () =
+  let dir = Filename.temp_file "march_user_stdlib_name_" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  Fun.protect ~finally:(fun () ->
+      try ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dir)))
+      with _ -> ())
+    (fun () ->
+      let write name src =
+        let oc = open_out (Filename.concat dir name) in
+        output_string oc src; close_out oc in
+      write "parser.march" "mod Parser do\n  fn mine() do 8 end\nend\n";
+      write "config.march" "mod Config do\n  fn mine() do 7 end\nend\n";
+      let entry_src =
+        "mod Entry do\n  import Parser\n  import Config\n\
+        \  fn main() do Parser.mine() + Config.mine() end\nend\n" in
+      let entry_path = Filename.concat dir "entry.march" in
+      write "entry.march" entry_src;
+      Unix.putenv "MARCH_LIB_PATH" "";
+      let m = parse_and_desugar entry_src in
+      let (errs, extra_decls, _) =
+        March_resolver.Resolver.resolve_imports ~source_file:entry_path m in
+      Alcotest.(check int) "no resolve errors" 0 (List.length errs);
+      let loaded n =
+        List.exists (function
+            | March_ast.Ast.DMod (x, _, _, _) -> x.March_ast.Ast.txt = n
+            | _ -> false) extra_decls in
+      Alcotest.(check bool) "the user's Parser is loaded" true (loaded "Parser");
+      Alcotest.(check bool) "the user's Config is loaded" true (loaded "Config"))
 
 (* Regression: [test_sibling_test_module_is_not_pruned] (48cf9263 /
    march-language/march#106) pins that a non-entry sibling TEST module itself
@@ -21062,6 +21150,12 @@ let compiler_suites =
           Alcotest.test_case
             "unreferenced sibling test module is not pruned"
             `Quick test_sibling_test_module_is_not_pruned;
+          Alcotest.test_case
+            "`use M.*` resolves for every stdlib module"
+            `Quick test_use_every_stdlib_module_resolves;
+          Alcotest.test_case
+            "a user module named like a stdlib module still loads from its file"
+            `Quick test_user_module_named_like_stdlib_still_loads;
           Alcotest.test_case
             "lib module used only by a non-entry sibling test file is not pruned"
             `Quick test_lib_module_used_only_by_sibling_test_is_not_pruned;
