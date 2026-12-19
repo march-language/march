@@ -513,13 +513,19 @@ mod String do
   end
 
   doc """
-  Parse `s` as a decimal integer.
-  Returns `Ok(n)` on success, `Err(msg)` if the string is not a valid integer.
+  Parse `s` as a decimal integer: the whole string is an optional `+` or
+  `-`, then one or more ASCII digits. No whitespace, `_` separators or
+  `0x`/`0o`/`0b` prefixes. Returns `Ok(n)` on success, `Err(msg)` if the
+  string is not a valid integer or its value does not fit an `Int`.
 
       march> String.to_int("42")
       Ok(42)
       march> String.to_int("-7")
       Ok(-7)
+      march> String.to_int("+007")
+      Ok(7)
+      march> String.to_int(" 1")
+      Err("not a valid integer:  1")
       march> String.to_int("abc")
       Err("not a valid integer: abc")
 

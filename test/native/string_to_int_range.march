@@ -1,0 +1,24 @@
+-- string_to_int at the edges of the 63-bit Int: run compiled and interpreted
+-- only (JS Ints stop at 2^53, wasm32 at 2^30), both diffed against ONE
+-- .expected. See string_to_int_grammar.march for the grammar rows.
+mod Main do
+  needs IO.Console
+
+  fn p(s : String) do
+    let r = match string_to_int(s) do
+      Some(n) -> "Some(" ++ int_to_string(n) ++ ")"
+      None -> "None"
+    end
+    println("[" ++ s ++ "] -> " ++ r)
+  end
+
+  fn main() : () needs IO.Console do
+    p("4611686018427387903")
+    p("4611686018427387904")
+    p("-4611686018427387904")
+    p("-4611686018427387905")
+    p("+4611686018427387903")
+    p("0004611686018427387903")
+    ()
+  end
+end

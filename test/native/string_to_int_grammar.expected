@@ -1,0 +1,22 @@
+[0] -> Some(0)
+[5] -> Some(5)
+[-5] -> Some(-5)
+[+5] -> Some(5)
+[007] -> Some(7)
+[-0] -> Some(0)
+[] -> None
+[-] -> None
+[+] -> None
+[--5] -> None
+[ 1] -> None
+[1 ] -> None
+[tab]1 -> None
+[1_000] -> None
+[1_] -> None
+[0x10] -> None
+[0b11] -> None
+[0o7] -> None
+[0u7] -> None
+[12 NUL abc] -> None
+[1.0] -> None
+[99999999999999999999] -> None

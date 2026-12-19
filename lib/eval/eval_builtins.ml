@@ -562,6 +562,15 @@ let base_env : env =
         | _ -> eval_error "float_to_string: expected float"))
   ; ("string_to_int", VBuiltin ("string_to_int", function
         | [VString s] ->
+          (* One grammar on every backend: the whole string is
+             `[+-]?[0-9]+`.  Checked here because `int_of_string` also takes
+             `0x`/`0o`/`0b`/`0u` prefixes and `_` separators; once the text is
+             plain decimal it only adds the range check. *)
+          let n = String.length s in
+          let start = if n > 0 && (s.[0] = '+' || s.[0] = '-') then 1 else 0 in
+          let rec digits i = i >= n || (s.[i] >= '0' && s.[i] <= '9' && digits (i + 1)) in
+          if start >= n || not (digits start) then VCon ("None", [])
+          else
           (try VCon ("Some", [VInt (int_of_string s)])
            with Failure _ ->
              (* A narrow host (the browser REPL) rejects a decimal native

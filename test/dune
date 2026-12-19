@@ -13843,6 +13843,87 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/string_to_float_grammar.expected js_string_to_float_grammar.out)))
 
+; ── 2026-12-17: string_to_int accepts ONE decimal grammar (`[+-]?[0-9]+`, the
+; whole string by length) on every backend. Compiled, interpreted and
+; --target js, all diffed against ONE .expected.
+(rule
+ (targets native_string_to_int_grammar native_string_to_int_grammar.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/string_to_int_grammar.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_string_to_int_grammar
+        native/string_to_int_grammar.march)
+   (with-stdout-to native_string_to_int_grammar.out
+        (system "./native_string_to_int_grammar")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_to_int_grammar.expected native_string_to_int_grammar.out)))
+
+(rule
+ (targets interp_string_to_int_grammar.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/string_to_int_grammar.march))
+ (action
+  (with-stdout-to interp_string_to_int_grammar.out
+    (run %{exe:../bin/main.exe} native/string_to_int_grammar.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_to_int_grammar.expected interp_string_to_int_grammar.out)))
+
+(rule
+ (targets js_string_to_int_grammar.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/string_to_int_grammar.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_string_to_int_grammar.mjs native/string_to_int_grammar.march)))
+
+(rule
+ (targets js_string_to_int_grammar.out)
+ (deps js_string_to_int_grammar.mjs march_runtime.mjs)
+ (action (with-stdout-to js_string_to_int_grammar.out (run node js_string_to_int_grammar.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/string_to_int_grammar.expected js_string_to_int_grammar.out)))
+
+; The 63-bit bounds: compiled and interpreted only (JS Ints stop at 2^53).
+(rule
+ (targets native_string_to_int_range native_string_to_int_range.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/string_to_int_range.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_string_to_int_range
+        native/string_to_int_range.march)
+   (with-stdout-to native_string_to_int_range.out
+        (system "./native_string_to_int_range")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_to_int_range.expected native_string_to_int_range.out)))
+
+(rule
+ (targets interp_string_to_int_range.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/string_to_int_range.march))
+ (action
+  (with-stdout-to interp_string_to_int_range.out
+    (run %{exe:../bin/main.exe} native/string_to_int_range.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/string_to_int_range.expected interp_string_to_int_range.out)))
+
 ; ── 2026-12-17: a function value applied to fewer arguments than its
 ; flattened type has parameters (`let g = f(acc)` on a curried callback) is
 ; a closure, whatever the enclosing fn returns. Compiled, a Float- or

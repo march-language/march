@@ -2137,19 +2137,29 @@ int64_t march_string_is_empty(void *s) {
  * the (n<<1)|1 tag, otherwise the shift overflows the sign bit and silently
  * returns a corrupt Some(garbage) — e.g. "4611686018427387904" (2^62) would
  * come back as Some(-4611686018427387904).  The interpreter (int_of_string,
- * 63-bit OCaml int) rejects these as None, so we match it here. */
-#define MARCH_INT_MAX 4611686018427387903LL    /* 2^62 - 1 */
-#define MARCH_INT_MIN (-4611686018427387904LL) /* -2^62 */
+ * 63-bit OCaml int) rejects these as None, so we match it here.
+ *
+ * The grammar is the same on every backend: the whole string, by length, is
+ * `[+-]?[0-9]+`.  Hand-scanned rather than strtoll, which skips leading
+ * whitespace and stops at an embedded NUL. */
 void *march_string_to_int(void *s) {
     march_string *str = (march_string *)s;
-    char *end;
-    errno = 0;
-    long long n = strtoll(str->data, &end, 10);
-    if (end == str->data || *end != '\0')
-        return (void *)0;  /* None: not a valid integer */
-    if (errno == ERANGE || n > MARCH_INT_MAX || n < MARCH_INT_MIN)
-        return (void *)0;  /* None: out of March's 63-bit integer range */
-    return (void *)(((int64_t)n << 1) | 1);  /* Some(n) */
+    const char *p = str->data, *e = str->data + str->len;
+    int neg = 0;
+    if (p < e && (*p == '+' || *p == '-')) { neg = *p == '-'; p++; }
+    if (p == e) return (void *)0;  /* None: no digits */
+    /* The magnitude may reach 2^62 (for -2^62); anything past it is out of
+     * range, so the accumulator never nears uint64 overflow. */
+    const uint64_t limit = UINT64_C(1) << 62;
+    uint64_t acc = 0;
+    for (; p < e; p++) {
+        if (*p < '0' || *p > '9') return (void *)0;  /* None: not decimal */
+        acc = acc * 10 + (uint64_t)(*p - '0');
+        if (acc > limit) return (void *)0;  /* None: out of 63-bit range */
+    }
+    if (!neg && acc == limit) return (void *)0;  /* 2^62 itself */
+    int64_t n = neg ? -(int64_t)acc : (int64_t)acc;
+    return (void *)(((uint64_t)n << 1) | 1);  /* Some(n) */
 }
 
 /* Returns a new String by joining all String elements of a March List(String)

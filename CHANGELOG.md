@@ -32,6 +32,13 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`string_to_int` (and `String.to_int`) reads one decimal grammar everywhere.** The
+  whole string must be an optional `+` or `-` and then digits. The interpreter also took
+  `0x`/`0o`/`0b` prefixes and `_` separators, compiled code skipped leading whitespace and
+  stopped at an embedded NUL byte, and `--target js` trimmed spaces and rejected `+5`,
+  `007` and `-0`. `Yaml.parse` now reads `0x1F` and `0o17` as `YInt` and `.inf`, `-.inf`,
+  `.nan` as `YFloat` in both modes, while `1_000`, `0b101`, `inf` and `infinity` stay
+  strings; `Yaml.to_string` writes a non-finite float as `.inf`, `-.inf` or `.nan`.
 - **`forge deps` installs a git dependency's own dependencies when another version of it
   is cached.** With two commits of a git dep in `~/.march/cas/deps`, forge could not tell
   which one to read, and skipped that dep's dependencies without a warning, so `forge.lock`

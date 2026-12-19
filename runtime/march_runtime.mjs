@@ -190,9 +190,16 @@ export function march_string_grapheme_count(s) {
 
 /* ── String operations ─────────────────────────────────────────────── */
 
+/* string_to_int's grammar is the same on every backend: the whole string is
+ * `[+-]?[0-9]+` (test/native/string_to_int_grammar.march pins all three).
+ * `Number(s)` alone trims whitespace and takes 0x/0b/0o. A JS Int is a safe
+ * integer, so a value past 2^53 - 1 is None; `+ 0` turns "-0" into 0. */
+const MARCH_INT_DEC = /^[+-]?[0-9]+$/;
+
 export function march_string_to_int(s) {
-  const n = Number(s);
-  if (!Number.isInteger(n) || String(n) !== s.trim()) return { $: "None" };
+  if (!MARCH_INT_DEC.test(s)) return { $: "None" };
+  const n = Number(s) + 0;
+  if (!Number.isSafeInteger(n)) return { $: "None" };
   return { $: "Some", _0: n };
 }
 

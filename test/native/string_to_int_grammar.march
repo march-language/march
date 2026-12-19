@@ -1,0 +1,52 @@
+-- string_to_int accepts ONE grammar on every backend: the whole string, by
+-- length, is `[+-]?[0-9]+` and fits the target's Int. The interpreter used
+-- OCaml `int_of_string` (took `0x`/`0o`/`0b`/`0u` and `_`), the native runtime
+-- `strtoll` (skipped leading whitespace, stopped at an embedded NUL) and the
+-- JS runtime `Number` (rejected `+5`, `007`, `-0`). This file is run
+-- interpreted, compiled and as --target js, all three diffed against ONE
+-- .expected. The 63-bit bounds are in string_to_int_range.march (JS and
+-- wasm32 have narrower Ints).
+mod Main do
+  needs IO.Console
+
+  fn parsed(s : String) : String do
+    match string_to_int(s) do
+    Some(n) -> "Some(" ++ int_to_string(n) ++ ")"
+    None -> "None"
+    end
+  end
+
+  fn p(s : String) do
+    println("[" ++ s ++ "] -> " ++ parsed(s))
+  end
+
+  fn q(label : String, s : String) do
+    println(label ++ " -> " ++ parsed(s))
+  end
+
+  fn main() : () needs IO.Console do
+    p("0")
+    p("5")
+    p("-5")
+    p("+5")
+    p("007")
+    p("-0")
+    p("")
+    p("-")
+    p("+")
+    p("--5")
+    p(" 1")
+    p("1 ")
+    q("[tab]1", "\t1")
+    p("1_000")
+    p("1_")
+    p("0x10")
+    p("0b11")
+    p("0o7")
+    p("0u7")
+    q("[12 NUL abc]", "12\0abc")
+    p("1.0")
+    p("99999999999999999999")
+    ()
+  end
+end
