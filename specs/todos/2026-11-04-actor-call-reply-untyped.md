@@ -28,11 +28,14 @@ and it can't be done by the deploy gate alone.
   them to the caller's expectation. So there is no reply type, let alone a reply refinement,
   to write into `.schemas.json`.
 
-## Needed first
+## Needed first (done)
 
 A typed reply channel, for example `on GetCount(reply_to : Reply({Int | _ >= 0}))`, with
-`Actor.reply : Reply(a) -> a -> Unit` and `Actor.call` typed by the handler it targets. That
-is a language change (syntax, typechecker, both backends' call paths), with its own design.
+`Actor.reply : Reply(a) -> a -> Unit` and `Actor.call` typed by the handler it targets.
+Shipped with typed `Actor.call` (specs/progress/2026-12-18-typed-actor-call-typecheck.md,
+specs/progress/2026-12-18-typed-actor-call-backends.md): the three survey cases at the top
+are rejected for a typed handler. The untyped form, now `Actor.call_untyped` /
+`Actor.reply_untyped`, is still as untyped as described above.
 
 ## Then
 
@@ -52,6 +55,6 @@ typed-reply design exists.
 
 ## Design
 
-`specs/2026-12-15-typed-actor-call-design.md` proposes the typed reply channel
-(`Reply(a)`, `Request(m, a)`). The reply-covariance law and reply refinements above stay
-open after it.
+`specs/2026-12-15-typed-actor-call-design.md` specifies the typed reply channel
+(`Reply(a)`, `Request(m, a)`), now implemented. The reply-covariance law and reply
+refinements ("Then" and "Proof consequence" above) are what is left of this item.

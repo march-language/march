@@ -16,7 +16,7 @@ mod ActorCallTimeout do
 
   fn main() : Unit needs IO.Console do
     let c = spawn(Silent)
-    match Actor.call(c, CallGet, 300) do
+    match Actor.call_untyped(c, CallGet, 300) do
     Ok(_)  -> println("fail:expected_timeout")
     Err(_) -> println("timeout_ok")
     end

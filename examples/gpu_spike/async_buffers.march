@@ -201,7 +201,7 @@ mod AsyncBuffers do
         Some(batch) -> exercise(batch)
         None -> Err("no batch staged")
         end
-      Actor.reply(reply_to, result)
+      Actor.reply_untyped(reply_to, result)
       { batch: None }
     end
 
@@ -227,11 +227,11 @@ mod AsyncBuffers do
     let owner = spawn(Owner)
     let _ =
       send(owner, Owner.Stage(read_shader(path), exact_shader, first_inputs, inputs(65, 41)))
-    match Actor.call(owner, CollectReq, 55000) do
+    match Actor.call_untyped(owner, CollectReq, 55000) do
     Ok(Ok((first, second))) -> do
       verify(second, 65, 41, "Second submission")
       verify(first, first_length, 17, "First submission")
-      match Actor.call(owner, CollectReq, 55000) do
+      match Actor.call_untyped(owner, CollectReq, 55000) do
       Ok(Err("no batch staged")) -> kill(owner)
       _ -> panic("owner made the batch available more than once")
       end

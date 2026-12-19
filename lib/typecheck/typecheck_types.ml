@@ -322,6 +322,16 @@ let rec pp_ty ?(parens = false) t =
   let s = match t with
     | TError -> "<error>"
     | TCon (name, []) -> Typecheck_nominal.display name
+    (* A call request names its actor, not the actor's generated message
+       type: `Request(Counter, Int)`. *)
+    | TCon ("Actor.Request", [m; a]) ->
+      let m = match repr m with
+        | TCon (mt, []) ->
+          let d = Typecheck_nominal.display mt and sfx = "_Msg" in
+          let n = String.length d and k = String.length sfx in
+          if n > k && String.sub d (n - k) k = sfx then String.sub d 0 (n - k) else d
+        | _ -> pp_ty m in
+      Printf.sprintf "%s(%s, %s)" (Typecheck_nominal.display "Actor.Request") m (pp_ty a)
     | TCon (name, args) ->
       Printf.sprintf "%s(%s)" (Typecheck_nominal.display name)
         (String.concat ", " (List.map (pp_ty ~parens:false) args))

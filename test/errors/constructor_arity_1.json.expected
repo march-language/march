@@ -1,0 +1,1 @@
+{"severity":"error","file":"errors/constructor_arity_1.march","start_line":23,"start_col":26,"end_line":23,"end_col":30,"message":"Constructor `Bump` expects 1 argument(s) but I got 0.","code":"constructor_arity","fix":null,"labels":[],"notes":[],"category":"TYPE MISMATCH"}

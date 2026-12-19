@@ -32,7 +32,7 @@ mod SupervisorRespawnNamesBeforeActivation do
 
     -- PingReq routes here (first handler).
     on Ping(reply_to) do
-      Actor.reply(reply_to, state.n)
+      Actor.reply_untyped(reply_to, state.n)
       state
     end
 
@@ -101,7 +101,7 @@ mod SupervisorRespawnNamesBeforeActivation do
         None -> (i, refused, failed, short)
         Some(p) ->
           let ok = accepted(send(p, Inc())) + accepted(send(p, Inc())) + accepted(send(p, Inc()))
-          let r = Actor.call(p, PingReq, 20000)
+          let r = Actor.call_untyped(p, PingReq, 20000)
           let failed2 = match r do
             Ok(_)  -> failed
             Err(_) -> failed + 1

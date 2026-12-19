@@ -1,0 +1,23 @@
+-- A typed call handler declines with Actor.abandon: the call returns the
+-- reason at once instead of waiting out its timeout. Both backends.
+mod Main do
+  needs IO.Console
+
+  actor Busy do
+    state { n : Int }
+    init  { n: 0 }
+
+    on Ask(reply_to : Reply(Int)) do
+      Actor.abandon(reply_to, "busy")
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Busy)
+    match Actor.call(pid, Ask, 60000) do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println(e)
+    end
+  end
+end

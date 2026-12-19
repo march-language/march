@@ -132,6 +132,11 @@ let reset () =
 
 (** How the type-constructor name [s] is printed in a message. *)
 let display (s : string) : string =
+  match s with
+  (* The typed-call builtins print by their surface names. *)
+  | "Actor.Reply" when not !qualified_display -> "Reply"
+  | "Actor.Request" when not !qualified_display -> "Request"
+  | _ ->
   match Hashtbl.find_opt record_short s with
   | Some b when not !qualified_display -> b
   | _ ->

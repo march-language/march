@@ -3,7 +3,7 @@ mod Main do
 
   fn main() do
     let w = spawn(Prober.Worker)
-    match Actor.call(w, Prober.ProbeReq, 5000) do
+    match Actor.call_untyped(w, Prober.ProbeReq, 5000) do
     Ok(s) -> println(s)
     Err(e) -> println("call failed: " ++ e)
     end

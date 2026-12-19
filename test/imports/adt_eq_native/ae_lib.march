@@ -7,13 +7,9 @@ type AeShape = AeDot | AeBox(Int, String) | AeWrap(AeShape)
 
 type AeDir = AeNorth | AeSouth | AeEast | AeWest
 
-impl Eq(AeShape) do
-  fn eq(x, y) do eq(x, y) end
-end
+derive Eq for AeShape
 
-impl Eq(AeDir) do
-  fn eq(x, y) do eq(x, y) end
-end
+derive Eq for AeDir
 
 fn mk_box(n, s) do AeBox(n, s) end
 

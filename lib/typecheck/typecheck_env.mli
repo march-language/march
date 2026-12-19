@@ -48,6 +48,7 @@ type ctor_info = {
   ci_vis : Typecheck_types.Ast.visibility;
   ci_module : string;
   ci_is_actor_msg : bool;
+  ci_reply : Typecheck_types.Ast.ty option;
 }
 type import_entry = {
   ie_span : Typecheck_types.Ast.span;

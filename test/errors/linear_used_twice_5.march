@@ -20,7 +20,7 @@ mod Main do
     let w = spawn(Worker)
     let rb = RingBuf.make(4)
     let rb = RingBuf.push(rb, 1)
-    match actor_call(w, RBJob(rb), 1000) do
+    match actor_call_untyped(w, RBJob(rb), 1000) do
       Ok(_)  -> ()
       Err(_) -> ()
     end

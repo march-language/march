@@ -1,0 +1,17 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/type_mismatch_61.march
+
+expected `Int` but got `String`. [type_mismatch]
+
+23 |     match Actor.call(pid, Bump("5"), 1000) do
+                                    ^^^
+
+    `Bump` is a message of actor `Counter`, and its handler declares this argument's type.
+
+    the expected type comes from here:
+
+9 |     on Bump(reply_to : Reply(Int), n : Int) do
+                ^^^^^^^^
+    run `march --explain type_mismatch`
+
+

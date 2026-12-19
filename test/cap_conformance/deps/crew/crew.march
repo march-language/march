@@ -19,7 +19,7 @@ mod Crew do
     state { n : Int }
     init  { n: 0 }
     on Probe(reply_to) do
-      Actor.reply(reply_to, verdict("/etc/hosts") ++ " / " ++ verdict("/srv/x"))
+      Actor.reply_untyped(reply_to, verdict("/etc/hosts") ++ " / " ++ verdict("/srv/x"))
       state
     end
     on Poison() do

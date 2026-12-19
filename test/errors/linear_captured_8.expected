@@ -1,0 +1,12 @@
+exit: 1
+-- LINEARITY ------------- errors/linear_captured_8.march
+
+The linear value `reply_to` cannot be captured by a closure. [linear_captured]
+A closure may be called multiple times, which would violate the exactly-once guarantee.
+Pass `reply_to` as a parameter to the closure instead.
+
+10 |       let answer = fn v -> Actor.reply(reply_to, v)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+

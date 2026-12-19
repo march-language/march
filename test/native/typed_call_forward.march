@@ -1,0 +1,37 @@
+-- A call forwarded to another actor: Front sends its reply channel on in a
+-- Work message and Back answers it. Both backends.
+mod Main do
+  needs IO.Console
+  needs IO.Spawn
+  needs Actor.Introspect
+
+  actor Back do
+    state { k : Int }
+    init  { k: 0 }
+
+    on Work(n : Int, r : Reply(Int)) do
+      Actor.reply(r, n * 2)
+      state
+    end
+  end
+
+  actor Front do
+    state { back : Pid({ k : Int }) }
+    init(back : Pid({ k : Int })) { back: back }
+
+    on Ask(reply_to : Reply(Int), n : Int) do
+      let _ = send(state.back, Work(n, reply_to))
+      state
+    end
+  end
+
+  fn main() needs IO.Console, IO.Spawn, Actor.Introspect do
+    let back = spawn(Back)
+    let front = spawn(Front, back)
+
+    match Actor.call(front, Ask(3), 5000) do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println(e)
+    end
+  end
+end

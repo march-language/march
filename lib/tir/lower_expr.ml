@@ -1468,6 +1468,13 @@ and lower_expr (env : env) (e : Ast.expr) : Tir.expr =
         | Tir.TCon (_, params), [] -> params
         | _ -> []
       in
+      (* A call constructor ([Lower_state.is_call_request]) is allocated
+         with one extra leading field, the reply channel's slot: the
+         handler's first parameter.  It holds 0 until Actor.call
+         (march_actor_call_req) stores the reply-ref there. *)
+      let arg_atoms =
+        if Lower_state.is_call_request env span
+        then Tir.ALit (March_ast.Ast.LitInt 0) :: arg_atoms else arg_atoms in
       Tir.EAlloc (Tir.TCon (ctor_key, ctor_params), arg_atoms))
 
   (* --- Lambda → ELetRec with a single fn_def --- *)

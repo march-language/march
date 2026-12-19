@@ -1,0 +1,28 @@
+-- send, Actor.cast and send_checked cannot deliver a call request; only Actor.call waits for its answer.
+mod Main do
+  needs IO.Console
+
+  actor Counter do
+    state { count : Int }
+    init  { count: 0 }
+
+    on Bump(reply_to : Reply(Int), n : Int) do
+      Actor.reply(reply_to, n)
+      state
+    end
+
+    on Inc(n : Int) do
+      { count: state.count + n }
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Counter)
+    send(pid, Bump(1))
+    Actor.cast(pid, Bump(2))
+    match Actor.call(pid, Inc(3), 1000) do
+      Ok(n) -> println(int_to_string(n))
+      Err(e) -> println(e)
+    end
+  end
+end

@@ -1184,6 +1184,13 @@ let lexical_qualified_type env (name : string) : string option =
     annotation get the same variable). *)
 let rec surface_ty env ~(tvars : (string * ty) list ref) (s : Ast.ty) : ty =
   match s with
+  (* The reply channel: `Actor.Reply(t)`, or a bare `Reply(t)` where no type
+     named `Reply` is in scope (a declared or imported one keeps the name). *)
+  | Ast.TyCon ({ txt = "Actor.Reply"; _ }, [t]) -> TCon ("Actor.Reply", [surface_ty env ~tvars t])
+  | Ast.TyCon ({ txt = "Actor.Request"; _ }, [m; t]) ->
+    TCon ("Actor.Request", [surface_ty env ~tvars m; surface_ty env ~tvars t])
+  | Ast.TyCon ({ txt = "Reply"; _ }, [t]) when lookup_type "Reply" env = None ->
+    TCon ("Actor.Reply", [surface_ty env ~tvars t])
   | Ast.TyCon (name, args) when Typecheck_nominal.ref_identity name <> None ->
     (* A colliding variant type's own identity (`A.Note`), resolved up front
        by its lexical scope ([Typecheck_nominal]). *)
@@ -1532,6 +1539,11 @@ let instantiate_ctor env (ci : ctor_info) : ty list * ty =
   let arg_tys = List.map (surface_ty env ~tvars) ci.ci_arg_tys in
   (* Build TCon(ParentType, [fresh_a; fresh_b; …]) *)
   let result_ty = TCon (ci.ci_type, List.map snd fresh_pairs) in
+  (* A call constructor builds the request only Actor.call takes:
+     Request(<the actor's message type>, <the reply type>). *)
+  let result_ty = match ci.ci_reply with
+    | Some t -> TCon ("Actor.Request", [result_ty; surface_ty env ~tvars t])
+    | None -> result_ty in
   (arg_tys, result_ty)
 
 (** Try to expand a [TCon] of a named record type to [TRecord].

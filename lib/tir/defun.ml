@@ -173,7 +173,7 @@ let builtin_names : StringSet.t =
       "tls_negotiated_alpn"; "tls_peer_cn";
       "tls_ctx_set_groups"; "tls_negotiated_group"; "tls_pq_available";
       (* Actor builtins *)
-      "actor_call"; "actor_cast"; "actor_reply"; "actor_abandon"; "actor_reply_retain"; "self"; "receive";
+      "actor_call"; "actor_call_untyped"; "actor_cast"; "actor_reply"; "actor_reply_untyped"; "actor_abandon"; "actor_reply_retain"; "self"; "receive";
       (* actor_send_after/actor_cancel_timer (specs/progress/2026-08-12-
          language-level-timers.md) *)
       "actor_send_after"; "actor_cancel_timer";

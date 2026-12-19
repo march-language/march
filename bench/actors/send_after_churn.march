@@ -14,7 +14,7 @@ mod SendAfterChurn do
     state { seen : Int }
     init  { seen: 0 }
     on GetSeen(reply_to) do
-      Actor.reply(reply_to, state.seen)
+      Actor.reply_untyped(reply_to, state.seen)
       state
     end
     on Tick(n : Int) do
@@ -53,7 +53,7 @@ mod SendAfterChurn do
   fn timed_sends(pid, label) do
     let t0 = System.monotonic_time()
     sends(pid, 200000)
-    let _ = Actor.call(pid, GetSeenReq, 60000)
+    let _ = Actor.call_untyped(pid, GetSeenReq, 60000)
     let t1 = System.monotonic_time()
     println(label ++ " 200k sends ms=" ++ int_to_string(t1 - t0))
   end

@@ -78,7 +78,7 @@ let proved =
     proves "a call handler keeps its state"
       ~frags:[ "ensures on Get  proved" ]
       (counter
-         "    on Get(reply_to : Pid(Int)) ensures state == old(state) do\n\
+         "    on Get(reply_to : Reply(Int)) ensures state == old(state) do\n\
          \      Actor.reply(reply_to, state.count)\n\
          \      state\n\
          \    end\n");
@@ -145,7 +145,7 @@ let violated =
     reports "a call handler that changes its state"
       ~frags:[ "`Counter`'s handler `Get` does not guarantee its `ensures`."; "state == old(state)" ]
       (counter
-         "    on Get(reply_to : Pid(Int)) ensures state == old(state) do\n\
+         "    on Get(reply_to : Reply(Int)) ensures state == old(state) do\n\
          \      Actor.reply(reply_to, state.count)\n\
          \      { count: state.count + 1, limit: state.limit }\n\
          \    end\n");

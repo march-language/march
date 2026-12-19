@@ -25,7 +25,7 @@ mod Main do
         send(Authority.must(Actor.pid_from_int(state.me)), Poison())
         { me: state.me, armed: true, waiter: Some(reply_to) }
       else
-        Actor.reply(reply_to, 7)
+        Actor.reply_untyped(reply_to, 7)
         state
       end
     end
@@ -38,7 +38,7 @@ mod Main do
     -- reply that the panic never lets happen.
     on Poison() do
       match state.waiter do
-        Some(r) -> Actor.reply(r, panic("armed"))
+        Some(r) -> Actor.reply_untyped(r, panic("armed"))
         None -> ()
       end
       state
@@ -69,13 +69,13 @@ mod Main do
     let n = current_child(boss)
     let first = Authority.must(Actor.pid_from_int(n))
     send(first, Arm(n))
-    match Actor.call(first, AskReq, 5000) do
+    match Actor.call_untyped(first, AskReq, 5000) do
       Ok(_)  -> println("unexpected ok")
       Err(e) -> println(e)
     end
     run_until_idle()
     let second = Authority.must(Actor.pid_from_int(current_child(boss)))
-    match Actor.call(second, AskReq, 5000) do
+    match Actor.call_untyped(second, AskReq, 5000) do
       Ok(v)  -> println(int_to_string(v))
       Err(e) -> println("second: " ++ e)
     end

@@ -1,0 +1,11 @@
+exit: 1
+-- ACTOR --------------- errors/call_sent_as_cast_1.march
+
+`Bump` is a call handler of `Counter`: its handler answers through a reply channel, so it is sent with `Actor.call`, not `send`. [call_sent_as_cast]
+
+17 |     send(pid, Bump(5))
+                   ^^^^^^^
+
+    run `march --explain call_sent_as_cast`
+
+

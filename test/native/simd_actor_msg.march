@@ -23,7 +23,7 @@ mod SimdActorMsg do
     state { last : Int }
     init { last: 0 }
     on GetLast(ref) do
-      Actor.reply(ref, state.last)
+      Actor.reply_untyped(ref, state.last)
       state
     end
     on Extract(v : I32x4) do
@@ -35,7 +35,7 @@ mod SimdActorMsg do
     let pid = spawn(Worker)
     let v = Simd.make_i32x4(10, 20, 30, 40)
     let _ = send(pid, Extract(v))
-    match Actor.call(pid, CallGetLast, 5000) do
+    match Actor.call_untyped(pid, CallGetLast, 5000) do
       -- to_string(n), not a bare println(n): a raw Int unwrapped straight out
       -- of Actor.call's Ok(...) payload hits an unrelated, pre-existing
       -- compiled println/Result-unwrap crash (flagged separately, out of

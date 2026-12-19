@@ -697,7 +697,7 @@ let test_spawn_via_value_every_runtime () =
     state { n : Int }
     init  { n: 0 }
     on Probe(reply_to) do
-      Actor.reply(reply_to, show(Authority.check("IO.FileRead", "/etc/x")))
+      Actor.reply_untyped(reply_to, show(Authority.check("IO.FileRead", "/etc/x")))
       state
     end
   end
@@ -708,7 +708,7 @@ let test_spawn_via_value_every_runtime () =
     List.map(xs, spawner)
   end
   fn ask(p) : String do
-    match Actor.call(p, ProbeReq, 5000) do
+    match Actor.call_untyped(p, ProbeReq, 5000) do
     Ok(s) -> s
     Err(e) -> "call failed: " ++ e
     end

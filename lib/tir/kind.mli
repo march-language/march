@@ -139,4 +139,8 @@ val unboxed_of_llvm_ty : table -> string -> (string * string * Tir.ty list) opti
 val unboxed_types : table -> (string * string * Tir.ty list) list
 val unboxed_llvm_name : string -> string
 val is_scalar_field : Tir.ty -> bool
+
+(** The runtime kind tag of a SIMD vector type name ([F32x4] .. [U8x16],
+    module prefix ignored); [None] for any other name. *)
+val simd_tag_of_name : string -> int option
 val max_unboxed_arity : int

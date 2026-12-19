@@ -29,11 +29,11 @@ mod Main do
           :error -> ()
         end
     end
-    match Actor.call(w, MsgGetN(), 1000) do
+    match Actor.call_untyped(w, MsgGetN(), 1000) do
       Ok(_)  -> ()
       Err(_) -> ()
     end
-    match actor_call(w, MsgGetN(), 1000) do
+    match actor_call_untyped(w, MsgGetN(), 1000) do
       Ok(_)  -> ()
       Err(_) -> ()
     end

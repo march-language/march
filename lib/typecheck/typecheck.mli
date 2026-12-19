@@ -162,6 +162,7 @@ type ctor_info = {
   ci_vis : Ast.visibility;
   ci_module : string;
   ci_is_actor_msg : bool;
+  ci_reply : Ast.ty option;
 }
 type import_entry = {
   ie_span : Ast.span;
