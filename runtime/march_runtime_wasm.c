@@ -1484,6 +1484,7 @@ void *march_vault_acquire_typed(void *name, void *type, int64_t create) {
 void *march_vault_set(void *t, void *k, void *v) { (void)t; (void)k; (void)v; __builtin_trap(); }
 void *march_vault_set_ttl(void *t, void *k, void *v, int64_t ttl) { (void)t;(void)k;(void)v;(void)ttl; __builtin_trap(); }
 void *march_vault_get(void *t, void *k) { (void)t; (void)k; __builtin_trap(); }
+void *march_vault_get_found(void *t, void *k, int64_t *f) { (void)t; (void)k; (void)f; __builtin_trap(); }
 void *march_vault_drop(void *t, void *k) { (void)t; (void)k; __builtin_trap(); }
 void *march_vault_update(void *t, void *k, void *f) { (void)t;(void)k;(void)f; __builtin_trap(); }
 int64_t march_vault_size(void *t) { (void)t; __builtin_trap(); }

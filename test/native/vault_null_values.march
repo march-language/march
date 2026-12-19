@@ -1,0 +1,144 @@
+-- 2026-12-19: a Vault value whose word is null (None, or Dot in
+-- `Dot | Circle(Int)`) read back as an ABSENT key compiled. The runtime's
+-- readers answer in the niche Option encoding (None = null, Some(v) = v), so
+-- a stored null and a missing key were the same word, and the call site that
+-- boxes Option(v) for these element types boxed both as None. Interpreted,
+-- every read was right. Compiled, Vault.get gave None, Vault.has false,
+-- Vault.all dropped the entry, and Vault.update never ran f.
+-- (), false and an all-nullary enum (Color) are pinned too. Color found a
+-- second bug: Red and Blue, built in main, were stack-promoted through
+-- `exercise` into Vault.set, the table kept the stack address, and the reap
+-- after Vault.update freed it (abort). Int is the control.
+-- Run compiled and interpreted against ONE .expected (Vault has no
+-- --target js implementation).
+mod Main do
+  needs IO.Console
+  needs IO.Mut
+
+  type Shape = Dot | Circle(Int)
+
+  type Color = Red | Green | Blue
+
+  fn show_opt(label : String, o : Option(a), show : a -> String) do
+    match o do
+      Some(x) -> println("  " ++ label ++ " = Some(" ++ show(x) ++ ")")
+      None -> println("  " ++ label ++ " = None")
+    end
+  end
+
+  -- The table is made by the caller, where its element type is written out:
+  -- Vault.new refuses a table whose element type is still a type variable.
+  fn exercise(name : String, v : Vault(a), x : a, y : a, f : a -> a, show : a -> String) do
+    println("-- " ++ name)
+    Vault.set(v, "x", x)
+    Vault.set(v, "y", y)
+    show_opt("get x", Vault.get(v, "x"), show)
+    show_opt("get y", Vault.get(v, "y"), show)
+    show_opt("get absent", Vault.get(v, "absent"), show)
+    println("  has x = " ++ bool_to_string(Vault.has(v, "x")))
+    println("  has absent = " ++ bool_to_string(Vault.has(v, "absent")))
+    println("  all = " ++ int_to_string(List.length(Vault.all(v))))
+    Vault.update(v, "x", f)
+    show_opt("get x after update", Vault.get(v, "x"), show)
+    Vault.update(v, "absent", f)
+    println("  has absent after update = " ++ bool_to_string(Vault.has(v, "absent")))
+    show_opt("get_or x", Some(Vault.get_or(v, "x", y)), show)
+    Vault.drop(v, "x")
+    show_opt("get x after drop", Vault.get(v, "x"), show)
+  end
+
+  fn show_int_opt(o : Option(Int)) : String do
+    match o do
+      Some(n) -> "Some(" ++ int_to_string(n) ++ ")"
+      None -> "None"
+    end
+  end
+
+  fn show_unit(_u : Unit) : String do
+    "()"
+  end
+
+  fn show_shape(s : Shape) : String do
+    match s do
+      Dot -> "Dot"
+      Circle(r) -> "Circle(" ++ int_to_string(r) ++ ")"
+    end
+  end
+
+  fn show_color(c : Color) : String do
+    match c do
+      Red -> "Red"
+      Green -> "Green"
+      Blue -> "Blue"
+    end
+  end
+
+  fn bump_opt(o : Option(Int)) : Option(Int) do
+    match o do
+      Some(n) -> Some(n + 1)
+      None -> Some(100)
+    end
+  end
+
+  fn next_shape(s : Shape) : Shape do
+    match s do
+      Dot -> Circle(1)
+      Circle(r) -> Circle(r + 1)
+    end
+  end
+
+  fn next_color(c : Color) : Color do
+    match c do
+      Red -> Green
+      Green -> Blue
+      Blue -> Red
+    end
+  end
+
+  -- The todo's own repro, with the element type written out at the call site.
+  fn show_nested(o : Option(Option(Int))) : String do
+    match o do
+      Some(Some(n)) -> "Some(Some(" ++ int_to_string(n) ++ "))"
+      Some(None) -> "Some(None)"
+      None -> "None"
+    end
+  end
+
+  fn main() do
+    match Vault.new("vnv_repro") do
+      Ok(v) ->
+        let n : Option(Int) = None
+        Vault.set(v, "a", n)
+        Vault.set(v, "b", Some(4))
+        println("a " ++ show_nested(Vault.get(v, "a")))
+        println("b " ++ show_nested(Vault.get(v, "b")))
+        println("c " ++ show_nested(Vault.get(v, "c")))
+      Err(_) -> println("no vault")
+    end
+    -- Through a namespace name: Vault.ns_get reads with the same reader.
+    let none_int : Option(Int) = None
+    let _ = Vault.ns_set("vnv_ns", "a", none_int)
+    let got : Result(Option(Option(Int)), CapError) = Vault.ns_get("vnv_ns", "a")
+    match got do
+      Ok(o) -> println("ns a " ++ show_nested(o))
+      Err(_) -> println("ns a error")
+    end
+    let missing : Result(Option(Option(Int)), CapError) = Vault.ns_get("vnv_ns", "b")
+    match missing do
+      Ok(o) -> println("ns b " ++ show_nested(o))
+      Err(_) -> println("ns b error")
+    end
+    let vo : Vault(Option(Int)) = Authority.must(Vault.new("vnv_option"))
+    exercise("option", vo, None, Some(4), bump_opt, show_int_opt)
+    let vu : Vault(Unit) = Authority.must(Vault.new("vnv_unit"))
+    exercise("unit", vu, (), (), fn u -> u, show_unit)
+    let vb : Vault(Bool) = Authority.must(Vault.new("vnv_bool"))
+    exercise("bool", vb, false, true, fn b -> not b, bool_to_string)
+    let vs : Vault(Shape) = Authority.must(Vault.new("vnv_shape"))
+    exercise("shape", vs, Dot, Circle(3), next_shape, show_shape)
+    let vc : Vault(Color) = Authority.must(Vault.new("vnv_color"))
+    exercise("color", vc, Red, Blue, next_color, show_color)
+    let vi : Vault(Int) = Authority.must(Vault.new("vnv_int"))
+    exercise("int", vi, 0, 7, fn i -> i + 1, int_to_string)
+  end
+end

@@ -857,6 +857,22 @@ let rec bind_actual (s : st) (i : inst) (formal : T.t) (actual : T.t) : unit =
   | T.Tuple a, T.Tuple b when List.length a = List.length b -> List.iter2 (bind_actual s i) a b
   | T.Record a, T.Record b ->
     List.iter (fun (n, x) -> match List.assoc_opt n b with Some y -> bind_actual s i x y | None -> ()) a
+  | f, T.Plain ->
+    (* A plain argument holds no set anywhere in it, so every type variable
+       the formal mentions is plain at this call too.  Left unbound, [subst]
+       would read such a variable as opaque, and an argument the callee
+       mixes with it (a builtin may store one argument in another) would
+       turn untracked: `Actor.call(pid, NextId, t)`, whose
+       `Request(m, a)` argument is plain, made `pid` reach "any authority". *)
+    let rec bind_plain (t : T.t) =
+      match t with
+      | T.Var (id, hv) -> map_tvar s i id hv T.Plain
+      | T.Hole { h_ty = Some t'; _ } -> bind_plain t'
+      | T.Con (_, args, _) | T.Tuple args -> List.iter bind_plain args
+      | T.Record fs -> List.iter (fun (_, x) -> bind_plain x) fs
+      | T.Plain | T.Opaque | T.Arrow _ | T.Hole { h_ty = None; _ } -> ()
+    in
+    bind_plain f
   | _ -> ()
 
 (* The instance of a scheme type; [hm] is the solved type at that position

@@ -800,6 +800,30 @@ let reads_a_file =
   \    end\n\
   \  end\n"
 
+let actor_call_closure (body : string) : string =
+  "  actor IdCounter do\n\
+  \    state { n : Int }\n\
+  \    init { n: 0 }\n\
+  \    on NextId(reply_to : Reply(Int)) do\n\
+  \      Actor.reply(reply_to, state.n)\n\
+  \      { state with n: state.n + 1 }\n\
+  \    end\n\
+  \  end\n\
+  \  pfn next_id(counter) : Int do\n\
+  \    match Actor.call(counter, NextId, 1000) do\n\
+  \      Ok(n) -> n\n\
+  \      Err(_) -> 0\n\
+  \    end\n\
+  \  end\n\
+  \  fn wrap(counter) : ((Int needs c) -> (Int needs c) needs c) do\n\
+  \    fn x -> " ^ body ^ "\n\
+  \  end\n\
+  \  fn main() do\n\
+  \    let f = wrap(spawn(IdCounter))\n\
+  \    let _ = f(1)\n\
+  \    ()\n\
+  \  end"
+
 let signature_cases =
   [ ( "a result that reaches more than its written set",
       finds
@@ -991,7 +1015,17 @@ let signature_cases =
         \    fn x -> f(g(x))\n\
         \  end\n\
         \  fn main() do () end"
-        "capture_exceeds_signature" [ "`compose`" ] ) ]
+        "capture_exceeds_signature" [ "`compose`" ] );
+    (* A typed `Actor.call` takes a `Request(m, a)` whose solved type is plain.
+       Its type variables were left unbound at the call, read as opaque, and
+       the builtin's argument-to-argument flow carried that into the pid: a
+       capability-generic closure calling it "reached `IO`". *)
+    ( "a closure that makes a typed actor call fits a capture variable",
+      clean (actor_call_closure "x + next_id(counter)") );
+    ( "a closure that makes a typed actor call still names what else it reaches",
+      finds
+        (actor_call_closure "match println(\"x\") do _ -> x + next_id(counter) end")
+        "capture_exceeds_signature" [ "reaches `IO.Console`" ] ) ]
 
 
 (* Phase 8c-2: a bare position in a public signature captures nothing, and a

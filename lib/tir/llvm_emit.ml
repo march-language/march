@@ -1013,7 +1013,12 @@ let emit_boxed_option ctx (v : string) ~(is_none : unit -> string) : string =
     llvm_case's abstract-arg niche path, ensure_adt_eq_fn) all treat
     [Option(TVar)] as niche, so boxing here would break the agreement in the
     other direction.  See specs/progress/2026-08-20-nested-option-vault-boxed-
-    niche-mismatch.md. *)
+    niche-mismatch.md.
+
+    The Vault readers themselves no longer come here: a stored value whose
+    word is null reads as absent through this test, so they ask the runtime
+    for presence instead ([emit_vault_read] below).  [task_poll] still does:
+    a finished task's answer is a Result cell, never null. *)
 let emit_vault_opt_reencode ctx (v : string) (ret_ty : Tir.ty) : string =
   if not (opt_boxed_at_call_site ctx ret_ty) then v
   else
@@ -1021,6 +1026,45 @@ let emit_vault_opt_reencode ctx (v : string) (ret_ty : Tir.ty) : string =
       let isnull = fresh ctx "vopt_isnull" in
       emit ctx (Printf.sprintf "%s = icmp eq ptr %s, null" isnull v);
       isnull)
+
+(** A Vault read ([march_vault_get] / [march_vault_ns_get], named by [c_fn])
+    of [args] (already emitted as ptr words), returning the answer as
+    [Option ret_ty] decodes it at this call site.  Where that is the niche
+    word, it is the runtime's answer unchanged: the plain reader is called
+    and the IR is what it always was.  Where the call site boxes the Option,
+    re-encoding the word as [emit_vault_opt_reencode] does is not enough: a
+    stored value whose word is null ([None], [()], [false], a nullary
+    constructor such as [Dot]) and an absent key are the same word.  So the
+    [_found] twin of the reader is called instead, which also reports
+    presence, asked under the same lock as the read, and the boxed answer is
+    built from that, as RingBuf's readers do below.  Ownership is unchanged:
+    the reference the reader handed out moves into the Some cell. *)
+let emit_vault_read ctx ~(prefix : string) (c_fn : string) (args : string list)
+    (ret_ty : Tir.ty) : string =
+  let arg_list = String.concat ", " (List.map (fun a -> "ptr " ^ a) args) in
+  if not (opt_boxed_at_call_site ctx ret_ty) then begin
+    let r = fresh ctx prefix in
+    emit ctx (Printf.sprintf "%s = call ptr @%s(%s)" r c_fn arg_list);
+    r
+  end else begin
+    let found_fn = c_fn ^ "_found" in
+    if not (Hashtbl.mem ctx.unknown_decls found_fn) then begin
+      Hashtbl.replace ctx.unknown_decls found_fn ();
+      Buffer.add_string ctx.preamble
+        (Printf.sprintf "declare ptr @%s(%s, ptr)\n" found_fn
+           (String.concat ", " (List.map (fun _ -> "ptr") args)))
+    end;
+    let slot = fresh ctx "vg_found_slot" in
+    emit ctx (Printf.sprintf "%s = alloca i64" slot);
+    let r = fresh ctx prefix in
+    emit ctx (Printf.sprintf "%s = call ptr @%s(%s, ptr %s)" r found_fn arg_list slot);
+    let found = fresh ctx "vg_found" in
+    emit ctx (Printf.sprintf "%s = load i64, ptr %s" found slot);
+    emit_boxed_option ctx r ~is_none:(fun () ->
+      let absent = fresh ctx "vg_absent" in
+      emit ctx (Printf.sprintf "%s = icmp eq i64 %s, 0" absent found);
+      absent)
+  end
 
 (** RingBuf's readers ([ring_buf_pop], [ring_buf_get], [ring_buf_peek_oldest],
     [ring_buf_peek_newest]) return a fresh [(Option(a), RingBuf(a))] pair whose
@@ -2174,11 +2218,9 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
     let bx = ref [] in
     let vt = emit_vault_arg ctx bx tbl in
     let vk = emit_vault_arg ctx bx key in
-    let r  = fresh ctx "vg" in
-    emit ctx (Printf.sprintf
-      "%s = call ptr @march_vault_get(ptr %s, ptr %s)" r vt vk);
+    let r = emit_vault_read ctx ~prefix:"vg" "march_vault_get" [vt; vk] (fn_ret_tir f.Tir.v_ty) in
     release_vault_boxes ctx bx;
-    ("ptr", emit_vault_opt_reencode ctx r (fn_ret_tir f.Tir.v_ty))
+    ("ptr", r)
 
   | Tir.EApp (f, [tbl; key])
     when Builtin_name.is Builtin_name.Vault_drop f.Tir.v_name ->
@@ -2229,11 +2271,9 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
     let bx = ref [] in
     let vn = emit_vault_arg ctx bx ns in
     let vk = emit_vault_arg ctx bx key in
-    let r  = fresh ctx "vng" in
-    emit ctx (Printf.sprintf
-      "%s = call ptr @march_vault_ns_get(ptr %s, ptr %s)" r vn vk);
+    let r = emit_vault_read ctx ~prefix:"vng" "march_vault_ns_get" [vn; vk] (fn_ret_tir f.Tir.v_ty) in
     release_vault_boxes ctx bx;
-    ("ptr", emit_vault_opt_reencode ctx r (fn_ret_tir f.Tir.v_ty))
+    ("ptr", r)
 
   (* vault_reap's key must hash to the shard the write it follows buried
      into, so it gets the writers' tagged key form too: through the general

@@ -51,6 +51,7 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- The capture checker no longer rejects a `needs c` closure that calls the typed `Actor.call` ("reaches `IO`"). A generic call whose argument holds no capability now binds the type variables nested in the parameter type, not only a whole-type variable.
 - **`Yaml.parse` reads CRLF input where a key opens a nested collection.** `k:` followed by
   `\r\n` and an indented map or a `- ` list failed with "unexpected content after the
   document"; only `\n` worked.
@@ -65,6 +66,15 @@ git log is authoritative for exact commits.
   to the end of the input, so the three were quadratic: 34 KB took 1.5 to 2.8 s and 1 MB did
   not finish. The search now stops once no live state can still change the match; 1 MB
   takes about 0.2 s compiled. Results are unchanged.
+- **A Vault holding `None` reads back `Some(None)` when compiled.** Compiled code read a
+  stored value whose machine word is null (`None`, or `Dot` in `Dot | Circle(Int)`) as a
+  missing key: `Vault.get` gave `None`, `Vault.has` gave `false`, `Vault.all` left the
+  entry out and `Vault.update` skipped it. The interpreter was right; both now agree.
+- **Compiled code no longer frees a stack value it stored in a Vault.** A constructor
+  value stored with `Vault.set` (or `set_ttl`, `put_new`, `push_capped`, `ns_set`), even a
+  plain `Vault.set(v, "x", Blue)`, could be placed on the stack, so the table kept a stack
+  address; the next `Vault.update`, `drop` or `put` of that key aborted ("pointer being
+  freed was not allocated").
 - **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
   about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
   text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.
