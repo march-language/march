@@ -238,6 +238,49 @@ test "linear_regression slope direction" do
   assert slope < 0.0
 end
 
+-- ---- precision on shifted data ----
+--
+-- Raw sum-of-products formulas cancelled to 0 on data far from the origin:
+-- covariance(xs, xs) was 0 while variance(xs) was 1, and correlation and
+-- linear_regression panicked on a perfect line.
+
+test "covariance of shifted data matches its variance" do
+  let xs = [1000000001.0, 1000000002.0, 1000000003.0]
+  assert approx_eq(Stats.covariance(xs, xs), 1.0)
+  assert approx_eq(Stats.covariance(xs, [1.0, 2.0, 3.0]), 1.0)
+end
+
+test "correlation of shifted data on a line is 1.0" do
+  let xs = [1000000001.0, 1000000002.0, 1000000003.0]
+  assert approx_eq(Stats.correlation(xs, [1.0, 2.0, 3.0]), 1.0)
+end
+
+test "linear_regression of shifted data recovers the line" do
+  let xs = [1000000001.0, 1000000002.0, 1000000003.0]
+  let (slope, intercept) = Stats.linear_regression(xs, [1.0, 2.0, 3.0])
+  assert approx_eq(slope, 1.0)
+  assert approx_eq2(intercept, -1000000000.0)
+end
+
+test "correlation stays within [-1, 1]" do
+  let r = Stats.correlation([0.1, 0.7], [0.3, 0.9])
+  assert r <= 1.0
+  assert r >= -1.0
+  let s = Stats.correlation([0.1, 0.7], [0.9, 0.3])
+  assert s >= -1.0
+end
+
+test "correlation of a constant list still panics" do
+  let msg = "panic: Stats.correlation: zero standard deviation"
+  assert (__try_call_val(fn _ -> Stats.correlation([0.1, 0.1, 0.1], [1.0, 2.0, 3.0])) == Err(msg))
+  assert (__try_call_val(fn _ -> Stats.correlation([1.0, 2.0, 3.0], [0.1, 0.1, 0.1])) == Err(msg))
+end
+
+test "linear_regression on constant xs still panics" do
+  let msg = "panic: Stats.linear_regression: xs have zero variance"
+  assert (__try_call_val(fn _ -> Stats.linear_regression([0.1, 0.1, 0.1], [1.0, 2.0, 3.0])) == Err(msg))
+end
+
 -- ---- quantile (Hyndman & Fan 1996 methods) ----
 --
 -- Reference values cross-checked against R's quantile(x, probs, type:k)
@@ -277,9 +320,25 @@ test "quantile AveragedInvertedCdf (Type 2) averages at exact step" do
 end
 
 test "quantile ClosestObservation (Type 3) at median" do
-  -- n*q - 0.5 = 2.0 → round half-to-even → 2 → x[2] = 3.0
+  -- Type 3 picks x[round_half_to_even(n*q)] (1-based): n*q = 2.5 rounds to
+  -- 2, so x[2] = 2.0, as R's quantile(1:5, 0.5, type = 3) gives.
   let xs = [1.0, 2.0, 3.0, 4.0, 5.0]
-  assert approx_eq(Stats.quantile(xs, 0.5, ClosestObservation), 3.0)
+  assert approx_eq(Stats.quantile(xs, 0.5, ClosestObservation), 2.0)
+end
+
+test "quantile ClosestObservation (Type 3) at median of an even list" do
+  -- n*q = 2.0, so x[2] = 2.0 (R type 3 gives 2).
+  let xs = [1.0, 2.0, 3.0, 4.0]
+  assert approx_eq(Stats.quantile(xs, 0.5, ClosestObservation), 2.0)
+end
+
+test "quantile ClosestObservation (Type 3) boundaries are min and max" do
+  let xs = [1.0, 2.0, 3.0, 4.0, 5.0]
+  assert approx_eq(Stats.quantile(xs, 0.0, ClosestObservation), 1.0)
+  assert approx_eq(Stats.quantile(xs, 1.0, ClosestObservation), 5.0)
+  let ys = [1.0, 2.0, 3.0, 4.0]
+  assert approx_eq(Stats.quantile(ys, 0.0, ClosestObservation), 1.0)
+  assert approx_eq(Stats.quantile(ys, 1.0, ClosestObservation), 4.0)
 end
 
 test "quantile MedianUnbiased (Type 8) at median" do

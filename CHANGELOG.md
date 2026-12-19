@@ -43,6 +43,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Stats.covariance`, `correlation` and `linear_regression` keep precision.** On data
+  far from zero (`[1000000001.0, 1000000002.0, 1000000003.0]`) covariance was 0 and the
+  other two panicked; they now centre on the means as `variance` does. `correlation` stays
+  in [-1, 1], and a constant list still panics "zero standard deviation".
+- **`Stats.quantile(_, _, ClosestObservation)` is Hyndman-Fan type 3.** It picked the
+  next observation up; the median of `[1.0, 2.0, 3.0, 4.0, 5.0]` is now 2.0, as in R.
 - **`BigInt.from_int` accepts the minimum Int.** `BigInt.from_int(int_min_value())`
   panicked with "attempt to subtract with overflow"; it now gives `-4611686018427387904`.
 - **`Decimal` works at scales 16 to 18.** `add`, `sub`, `compare`, `div`, `div_round` and
