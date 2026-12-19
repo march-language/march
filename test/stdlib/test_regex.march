@@ -267,6 +267,50 @@ describe "Regex" do
 
   end
 
+  describe "UTF-8" do
+
+    test "a literal multibyte character repeats as a whole" do
+      assert (Regex.find("é+", "ééé") == Some("ééé"))
+      assert (Regex.find_backtracking("é+", "ééé") == Some("ééé"))
+      assert (Regex.matches("^é?x$", "éx"))
+    end
+
+    test "dot and negated classes take whole characters" do
+      assert (Regex.find_all(".", "é") == ["é"])
+      assert (Regex.find_all(".", "aé€😀") == ["a", "é", "€", "😀"])
+      assert (Regex.replace_all("[^a]", "_", "aéa") == "a_a")
+      assert (Regex.split("[^a]", "aéa") == ["a", "a"])
+      assert (Regex.find("^.$", "😀") == Some("😀"))
+      assert (Regex.find_backtracking("^.$", "😀") == Some("😀"))
+    end
+
+    test "classes hold codepoints and ranges" do
+      assert (Regex.matches("^[à-é]$", "ç"))
+      assert not(Regex.matches("^[à-é]$", "ê"))
+      assert (Regex.find("[éà]+", "xàéy") == Some("àé"))
+      assert (Regex.find("[\\é]", "aé") == Some("é"))
+      assert (Regex.find("\\€", "x€") == Some("€"))
+    end
+
+    test "empty matches step over whole characters" do
+      assert (Regex.find_all("x*", "é") == ["", ""])
+      assert (Regex.replace_all("x*", "-", "aé") == "-a-é-")
+    end
+
+    test "class escapes stay ASCII" do
+      assert (Regex.find("\\w+", "caféx") == Some("caf"))
+      assert (Regex.find("\\W", "caféx") == Some("é"))
+    end
+
+    test "both engines agree on multibyte input" do
+      assert agree_find("é+", "aéééb")
+      assert agree_find("[^a]+", "aé€b")
+      assert agree_find(".?é", "€é")
+      assert agree("^.é*$", "😀éé")
+    end
+
+  end
+
   describe "class escapes" do
 
     test "\\d, \\s and \\w inside brackets are classes" do

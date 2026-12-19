@@ -46,6 +46,10 @@ git log is authoritative for exact commits.
 - **`Regex` class escapes work inside brackets.** `[\d.]+`, `[^\s]+` and `[\w-]+` treated
   `\d`, `\s` and `\w` as the letters `d`, `s` and `w`. They now mean digit, space and word
   character, as outside a class, and `\D`, `\W` and `\S` work inside a class too.
+- **`Regex` matches whole UTF-8 characters.** `.` and `[^a]` consumed one byte of `é`, so
+  `find_all(".", "é")` returned two invalid strings and `é+` repeated only the last byte.
+  Literals and class ranges such as `[à-é]` now work by codepoint. Offsets are still bytes,
+  and `\d`, `\w`, `\s` and case-insensitive matching are still ASCII-only.
 - **`Xml.parse` decodes character references.** `&#65;` and `&#x42;` were read as `?`.
   Other unknown entities such as `&nbsp;` are now errors rather than `?`. Comments and
   processing instructions after the root element are allowed. Elements may nest at most 512
