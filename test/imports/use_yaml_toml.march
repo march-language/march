@@ -1,0 +1,21 @@
+-- `use Yaml.*` / `use Toml.*` in a plain `march` run.  Both modules ship in
+-- the bundled stdlib, but the resolver's hand-kept stdlib name list did not
+-- name them, so the import was looked up as a user file (`yaml.march` /
+-- `toml.march` beside this one) and reported "Module `Yaml` not found".
+-- Nothing in this directory is named yaml.march or toml.march: keep it so,
+-- or a same-named user file would hide a regression.
+-- (specs/progress/2026-12-19-use-yaml-toml-module-not-found.md)
+mod UseYamlToml do
+  use Yaml.*
+  use Toml.*
+  needs IO.Console
+
+  fn main() do
+    println(Yaml.to_string(YMap([("a", YInt(1)), ("b", YBool(true))])))
+    match Toml.parse("x = 42") do
+      Ok(TTable([("x", TInt(n))])) -> println("toml x = " ++ int_to_string(n))
+      Ok(_) -> println("toml: unexpected shape")
+      Err(_) -> println("toml: parse error")
+    end
+  end
+end

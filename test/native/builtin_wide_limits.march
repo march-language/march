@@ -1,0 +1,46 @@
+-- Builtin results past the JS target's exact range: compiled and interpreted
+-- only (JS Ints stop at 2^53).
+--
+-- With no argument it prints int_pow results that wrap modulo 2^63 (the
+-- interpreter squares and multiplies with int_wrapping_mul, as native does).
+--
+-- With MARCH_REPEAT_CASE set, it runs one String.repeat that cannot be built,
+-- which ends the program: a result over 2^57 - 9 bytes is "string too large
+-- (repeat overflow)" on both backends, and a smaller one that cannot be
+-- allocated is "out of memory" on both (the interpreter used to die with an
+-- uncaught OCaml Out_of_memory). The `_repeat` dune rules run each case and
+-- keep only that message.
+mod Main do
+  needs IO.Console
+  needs IO.Process
+
+  fn line(label : String, n : Int) do
+    println(label ++ " = " ++ int_to_string(n))
+  end
+
+  fn repeat_case(c : String) do
+    let r = if c == "1" do String.repeat("ab", 4611686018427387903)
+      else if c == "2" do String.repeat("abcd", 1125899906842624)
+      else if c == "3" do String.repeat("abcd", 4611686018427387903)
+      else if c == "4" do String.repeat("x", 144115188075855863)
+      else String.repeat("x", 144115188075855864) end end end end
+    println("unexpected: built " ++ int_to_string(string_byte_length(r)) ++ " bytes")
+  end
+
+  fn main() : () needs IO.Console, IO.Process do
+    match Authority.must(Process.env("MARCH_REPEAT_CASE")) do
+      Some(c) -> repeat_case(c)
+      None -> do
+        line("int_pow(3, 50)", int_pow(3, 50))
+        line("int_pow(2, 62)", int_pow(2, 62))
+        line("int_pow(2, 63)", int_pow(2, 63))
+        line("int_pow(7, 1000001)", int_pow(7, 1000001))
+        line("int_pow(-5, 77)", int_pow(-5, 77))
+        line("int_pow(-1, 4611686018427387903)", int_pow(-1, 4611686018427387903))
+        line("int_pow(1, 4611686018427387903)", int_pow(1, 4611686018427387903))
+        line("int_pow(2, 4611686018427387903)", int_pow(2, 4611686018427387903))
+      end
+    end
+    ()
+  end
+end

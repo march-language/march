@@ -1,0 +1,235 @@
+-- Property tests kept from the 2026-12-17 stdlib fuzzing pass: text formats
+-- and parsers (Json, Xml, Regex, Path, Uri, Msgpack). Round trips, agreement
+-- between two implementations, oracles for the fixed cases, and malformed
+-- input that must be rejected without a crash.
+-- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
+--
+-- 100 runs per property, no fixed seed: a failure prints the seed to replay.
+-- Sizes are small to keep the interpreted suite fast.
+-- Run with: march test test/stdlib/test_fuzz_text.march
+
+mod TestFuzzText do
+  -- Check.all seeds from the clock and reads MARCH_PROP_SEED.
+  needs IO.Clock
+  needs IO.Process
+
+  pfn cfg(size : Int) do
+    { num_runs: 100, seed: None, max_shrink_steps: 200, max_size: size }
+  end
+
+  pfn join(parts : List(String)) : String do String.join(parts, "") end
+
+  -- ---- JSON ----
+
+  pfn json_num() do
+    Gen.one_of([
+      Gen.map(Gen.int(-1000, 1000), fn n -> int_to_float(n)),
+      Gen.float(-1000000.0, 1000000.0),
+      Gen.float(-0.001, 0.001)
+    ])
+  end
+
+  pfn json_str() do
+    Gen.one_of([
+      Gen.string(),
+      Gen.unicode_string(),
+      Gen.string_of(Gen.element([34, 92, 47, 8, 12, 10, 13, 9, 0, 127, 117, 97]))
+    ])
+  end
+
+  @[no_warn_recursion]
+  pfn json_val(depth : Int) do
+    if depth <= 0 do
+      Gen.one_of([
+        Gen.constant(Json.Null),
+        Gen.map(Gen.bool(), fn b -> Json.Bool(b)),
+        Gen.map(json_num(), fn f -> Json.Number(f)),
+        Gen.map(json_str(), fn s -> Json.Str(s))
+      ])
+    else
+      Gen.frequency([
+        (3, json_val(0)),
+        (1, Gen.map(Gen.list(json_val(depth - 1)), fn xs -> Json.Array(xs))),
+        (1, Gen.map(Gen.list(Gen.tuple2(json_str(), json_val(depth - 1))), fn kvs -> Json.Object(kvs)))
+      ])
+    end
+  end
+
+  pfn json_junk() do
+    Gen.string_of(Gen.element([123, 125, 91, 93, 34, 44, 58, 92, 110, 116, 114, 117, 101,
+                               48, 49, 57, 46, 69, 43, 45, 32, 10, 102, 97, 108, 115, 0, 200]))
+  end
+
+  -- ---- XML ----
+
+  pfn xml_rt(n) do
+    let d = Xml.XmlDoc(None, n)
+    match Xml.parse(Xml.to_string(d)) do
+    Ok(t) -> inspect(t) == inspect(d)
+    Err(_) -> false
+    end
+  end
+
+  pfn xml_txt() do
+    Gen.one_of([
+      Gen.string(),
+      Gen.unicode_string(),
+      Gen.string_of(Gen.element([38, 60, 62, 34, 39, 97, 59, 35, 32, 10, 9, 93, 45, 63]))
+    ])
+  end
+
+  pfn xml_junk() do
+    Gen.map(Gen.list(Gen.element(["<", ">", "/", "a", " ", "=", "\"", "'", "&", ";", "lt",
+                                  "amp", "#", "x", "41", "<!--", "-->", "<![CDATA[", "]]>",
+                                  "<?", "?>", "<a>", "</a>", "<a/>", "<b x='1'>", "</b>",
+                                  "&#", "&#x", "\n", "é", "&lt;", "&#65;"])),
+            fn xs -> join(xs))
+  end
+
+  -- ---- Regex ----
+
+  -- Includes class escapes ([\d], [\w]) and a multi-byte character, both of
+  -- which the two engines once disagreed on.
+  pfn re_pattern() do
+    Gen.map(Gen.list(Gen.element(["a", "b", ".", "*", "+", "?", "^", "$", "\\d", "\\w", "\\s",
+                                  "[ab]", "[^a]", "[a-c]", "[\\d]", "[\\w-]", "a*", "b+", ".*",
+                                  "1", "\\.", "é"])),
+            fn xs -> join(xs))
+  end
+
+  pfn re_subject() do
+    Gen.map(Gen.list(Gen.element(["a", "b", "c", "1", " ", ".", "-", "_", "\n", "é"])),
+            fn xs -> join(xs))
+  end
+
+  -- ---- Path / Uri ----
+
+  pfn path_gen() do
+    Gen.map(Gen.list(Gen.element(["/", "a", "b", ".", "..", "c.txt", ".x", "a.b.c", "é"])),
+            fn xs -> join(xs))
+  end
+
+  pfn uri_hosts() do ["h", "example.com", "[::1]", "[2001:db8::7]", "a.b"] end
+
+  -- A port suffix and the port it should parse to. An invalid port is not
+  -- split off, so it gives no port.
+  pfn uri_ports() do
+    [("", None), (":80", Some(80)), (":8080", Some(8080)), (":65535", Some(65535)),
+     (":0", Some(0)), (":-80", None), (":70000", None), (":", None), (":x", None)]
+  end
+
+  -- ---- MsgPack ----
+
+  @[no_warn_recursion]
+  pfn msgpack_val(depth : Int) do
+    if depth <= 0 do
+      Gen.one_of([
+        Gen.constant(Msgpack.Null),
+        Gen.map(Gen.bool(), fn b -> Msgpack.Bool(b)),
+        Gen.map(Gen.one_of([Gen.int(-200, 300), Gen.int(-70000, 70000),
+                            Gen.element([0, 127, 128, 255, 256, 65535, 65536, -1, -32, -33,
+                                         -128, -129, -32768, -32769])]),
+                fn n -> Msgpack.Int(n)),
+        Gen.map(Gen.unicode_string(), fn s -> Msgpack.Str(s)),
+        Gen.map(Gen.list(Gen.byte()), fn bs -> Msgpack.Bin(bs))
+      ])
+    else
+      Gen.frequency([
+        (3, msgpack_val(0)),
+        (1, Gen.map(Gen.list(msgpack_val(depth - 1)), fn xs -> Msgpack.Array(xs))),
+        (1, Gen.map(Gen.list(Gen.tuple2(msgpack_val(0), msgpack_val(depth - 1))),
+                    fn kvs -> Msgpack.Map(kvs)))
+      ])
+    end
+  end
+
+  describe "Json" do
+    test "to_string then parse is the identity" do
+      Check.all_with(json_val(1), fn v -> Json.parse(Json.to_string(v)) == Ok(v), cfg(3))
+    end
+
+    test "junk is rejected or round-trips" do
+      Check.all_with(json_junk(), fn s ->
+        match Json.parse(s) do
+        Ok(v) -> Json.parse(Json.to_string(v)) == Ok(v)
+        Err(_) -> true
+        end, cfg(10))
+    end
+  end
+
+  describe "Xml" do
+    test "element text and an attribute value round-trip" do
+      Check.all_with(xml_txt(), fn s ->
+        xml_rt(Xml.Element("a", [("k", s)], [Xml.Text("x" ++ s)])), cfg(5))
+    end
+
+    test "a numeric character reference decodes to its code point" do
+      -- U+FFFE and U+FFFF are not XML characters, so they are left out.
+      Check.all_with(Gen.one_of([Gen.int(32, 126), Gen.int(160, 55295), Gen.int(57344, 65533),
+                                 Gen.int(65536, 1114111)]),
+        fn cp ->
+          match String.from_codepoint(cp) do
+          Some(ch) ->
+            let want = Ok(Xml.XmlDoc(None, Xml.Element("a", [], [Xml.Text(ch)])))
+            inspect(Xml.parse("<a>&#" ++ int_to_string(cp) ++ ";</a>")) == inspect(want)
+          None -> false
+          end, cfg(10))
+    end
+
+    test "junk is rejected with a position, or re-serialises to a fixed point" do
+      Check.all_with(xml_junk(), fn s ->
+        match Xml.parse(s) do
+        Ok(d) ->
+          match Xml.parse(Xml.to_string(d)) do
+          Ok(d2) -> Xml.to_string(d2) == Xml.to_string(d)
+          Err(_) -> false
+          end
+        Err(Xml.XmlError(_, l, c)) -> l >= 1 && c >= 0
+        end, cfg(6))
+    end
+  end
+
+  describe "Regex" do
+    test "the linear and backtracking engines agree" do
+      Check.all_with(Gen.tuple2(re_pattern(), re_subject()), fn p ->
+        match p do
+        (pt, s) ->
+          Regex.find_linear(pt, s) == Regex.find_backtracking(pt, s)
+            && Regex.matches_linear(pt, s) == Regex.matches_backtracking(pt, s)
+        end, cfg(4))
+    end
+  end
+
+  describe "Path and Uri" do
+    test "strip_extension then the extension gives the path back" do
+      -- On a normalized path (no trailing "/"; strip_extension keeps one in
+      -- place, so "a.txt/" strips to "a/").
+      Check.all_with(path_gen(), fn p ->
+        let q = Path.normalize(p)
+        let e = Path.extension(q)
+        if e == "" do Path.strip_extension(q) == q
+        else Path.strip_extension(q) ++ "." ++ e == q end,
+        cfg(12))
+    end
+
+    test "an authority's host and port are split correctly" do
+      -- An IPv6 host kept its port ("[::1]:8080" as the host, no port), and
+      -- signed or out-of-range ports were accepted.
+      Check.all_with(Gen.tuple2(Gen.element(uri_hosts()), Gen.element(uri_ports())), fn p ->
+        match p do
+        (h, (suffix, want_port)) ->
+          let u = Uri.parse("http://" ++ h ++ suffix ++ "/p")
+          let host_ok = if want_port == None && suffix != "" do true else Uri.host(u) == h end
+          host_ok && Uri.port(u) == want_port
+            && inspect(Uri.parse(Uri.to_string(u))) == inspect(u)
+        end, cfg(5))
+    end
+  end
+
+  describe "Msgpack" do
+    test "decode undoes encode" do
+      Check.all_with(msgpack_val(1), fn v -> Msgpack.decode(Msgpack.encode(v)) == Ok(v), cfg(3))
+    end
+  end
+
+end

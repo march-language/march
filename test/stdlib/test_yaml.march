@@ -109,6 +109,73 @@ mod TestYaml do
 
   end
 
+  -- ── Number spellings (YAML 1.2 core schema) ───────────────────────────────
+  -- The same in the interpreter and compiled: string_to_int reads only
+  -- `[+-]?[0-9]+`, so the radix forms are YAML's own.
+
+  describe "NumberSpellings" do
+
+    test "0x hex is an int" do
+      Test.assert_eq(Yaml.get(parse_ok("a: 0x1F"), "a"), Some(Yaml.YInt(31)), "0x1F")
+    end
+
+    test "0o octal is an int" do
+      Test.assert_eq(Yaml.get(parse_ok("a: 0o17"), "a"), Some(Yaml.YInt(15)), "0o17")
+    end
+
+    test "0b and underscores are strings" do
+      Test.assert_eq(Yaml.get(parse_ok("a: 1_000"), "a"), Some(Yaml.YStr("1_000")), "1_000")
+      Test.assert_eq(Yaml.get(parse_ok("a: 0b101"), "a"), Some(Yaml.YStr("0b101")), "0b101")
+    end
+
+    test "decimal ints keep their sign and leading zeros" do
+      Test.assert_eq(Yaml.get(parse_ok("a: +5"), "a"), Some(Yaml.YInt(5)), "+5")
+      Test.assert_eq(Yaml.get(parse_ok("a: 007"), "a"), Some(Yaml.YInt(7)), "007")
+    end
+
+    test "infinity and nan words are strings" do
+      Test.assert_eq(Yaml.get(parse_ok("a: infinity"), "a"), Some(Yaml.YStr("infinity")), "infinity")
+      Test.assert_eq(Yaml.get(parse_ok("a: nan(1)"), "a"), Some(Yaml.YStr("nan(1)")), "nan(1)")
+      Test.assert_eq(Yaml.get(parse_ok("a: inf"), "a"), Some(Yaml.YStr("inf")), "inf")
+    end
+
+    test ".inf, -.inf and .nan are floats" do
+      match Yaml.get(parse_ok("a: .inf"), "a") do
+      Some(Yaml.YFloat(f)) -> Test.assert_true(float_is_infinite(f) && f > 0.0, ".inf")
+      _ -> panic("expected YFloat for .inf")
+      end
+      match Yaml.get(parse_ok("a: -.inf"), "a") do
+      Some(Yaml.YFloat(f)) -> Test.assert_true(float_is_infinite(f) && f < 0.0, "-.inf")
+      _ -> panic("expected YFloat for -.inf")
+      end
+      match Yaml.get(parse_ok("a: .nan"), "a") do
+      Some(Yaml.YFloat(f)) -> Test.assert_true(f != f, ".nan")
+      _ -> panic("expected YFloat for .nan")
+      end
+    end
+
+    test "decimal floats" do
+      Test.assert_eq(Yaml.get(parse_ok("a: 1.5"), "a"), Some(Yaml.YFloat(1.5)), "1.5")
+      Test.assert_eq(Yaml.get(parse_ok("a: -.5"), "a"), Some(Yaml.YFloat(-0.5)), "-.5")
+    end
+
+    test "non-finite floats write the YAML spelling" do
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(float_infinity())), ".inf", ".inf")
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(float_neg_infinity())), "-.inf", "-.inf")
+      Test.assert_eq(Yaml.to_string(Yaml.YFloat(float_nan())), ".nan", ".nan")
+    end
+
+    test "a hex int past the Int range is not wrapped" do
+      match Yaml.get(parse_ok("a: 0x7fffffffffffffff"), "a") do
+      Some(Yaml.YInt(_)) -> panic("0x7fffffffffffffff does not fit an Int")
+      _ -> ()
+      end
+      Test.assert_eq(Yaml.get(parse_ok("a: 0x3fffffffffffffff"), "a"),
+        Some(Yaml.YInt(int_shl(1, 61) - 1 + int_shl(1, 61))), "max Int")
+    end
+
+  end
+
   -- ── Block sequences ───────────────────────────────────────────────────────
 
   describe "BlockSeq" do

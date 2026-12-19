@@ -156,7 +156,7 @@ Todos: `string-to-codepoints-invalid-utf8`, `builtin-divergences-trim-formfeed-a
 - The interpreter's `int_pow` squares and multiplies with `int_wrapping_mul`, keeping today's wrapping results.
 - `pad_left` / `pad_right` with a fill that is not one byte breaks a documented precondition. Leave it, and drop it from the todo.
 
-- [ ] **Step 1: Write the fixture** with the todos' inputs, plus `String.repeat("", 100000000000000)`, `int_pow(1, 100000000000)`, `int_pow(3, 50)`, and codepoints of `[195, 97]` giving `[195, 97]`, `[192, 128]` giving `[192, 128]`, `[237, 160, 128]` giving `[237, 160, 128]`, and `"é€😀"` giving `[233, 8364, 128512]`. Put raw-byte cases in a native/interpreter-only fixture: JS strings are UTF-16.
+- [ ] **Step 1: Write the fixture** with the todos' inputs, plus `String.repeat("", 100000000000000)`, `int_pow(1, 100000000000)`, `int_pow(3, 50)`, and codepoints of `[195, 97]` giving `[195, 97]`, `[192, 128]` giving `[192, 128]`, `[237, 160, 128]` giving `[237, 160, 128]`, and `"é€😀"` giving `[233, 8364, 128512]`. Raw-byte cases run on JS too (`string_builtin_bytes`): the JS runtime stores a byte outside valid UTF-8 as U+F700 + byte, which its `string_to_codepoints` maps back. Keep `int_pow` results past 2^53 native/interpreter-only (`builtin_wide_limits`).
 - [ ] **Step 2: Run, implement, rerun.** Expected: fails first (the two hangs need a time limit), then all backends match.
 - [ ] **Step 3: Commit.** `fix: trim, escapes, codepoints, repeat and int_pow agree across backends`
 

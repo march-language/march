@@ -1,0 +1,206 @@
+-- Property tests kept from the 2026-12-17 stdlib fuzzing pass: data formats
+-- (Yaml, Toml). Round trips, and malformed input that must be rejected with a
+-- position or re-serialise to the same value. Json, Xml, Regex, Path, Uri and
+-- Msgpack are in test_fuzz_text.march.
+-- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
+--
+-- 100 runs per property, no fixed seed: a failure prints the seed to replay.
+-- Sizes are small (most values are shallow) to keep the interpreted suite
+-- fast: these are regression guards, not deep fuzzers.
+-- Run with: march test test/stdlib/test_fuzz_formats.march
+
+mod TestFuzzFormats do
+  -- Check.all seeds from the clock and reads MARCH_PROP_SEED.
+  needs IO.Clock
+  needs IO.Process
+
+  pfn cfg(size : Int) do
+    { num_runs: 100, seed: None, max_shrink_steps: 200, max_size: size }
+  end
+
+  pfn join(parts : List(String)) : String do String.join(parts, "") end
+
+  -- ---- YAML ----
+
+  pfn yaml_rt(v) do
+    match Yaml.parse(Yaml.to_string(v)) do
+    Ok(t) -> inspect(t) == inspect(v)
+    Err(_) -> false
+    end
+  end
+
+  pfn yaml_tricky() do
+    Gen.map(Gen.list(Gen.element(["a", "1", "0", ".", "e", "-", "+", "_", " ", "inf", "nan",
+                                  "~", "yes", "no", "on", "true", "null", "'", "?", "|", ">",
+                                  "&", "*", "!", "%", "@", "`", "#", ":", "é", "\t", "---"])),
+            fn xs -> join(xs))
+  end
+
+  -- Form feed (U+000C) is replaced: Yaml.to_string leaves it unquoted and the
+  -- interpreter's string_trim strips it, so a string starting or ending with
+  -- one comes back changed. That trim divergence is fixed by stdlib fuzz PR 4
+  -- (specs/todos/2026-12-17-builtin-divergences-trim-formfeed-and-escapes.md).
+  pfn no_form_feed(s : String) : String do
+    match String.from_codepoint(12) do
+    Some(ff) -> String.replace_all(s, ff, " ")
+    None -> s
+    end
+  end
+
+  pfn yaml_str() do
+    Gen.map(Gen.one_of([Gen.string(), Gen.unicode_string(), yaml_tricky()]), no_form_feed)
+  end
+
+  -- Floats include the specials and -0.0, which once printed as text that
+  -- parsed back as something else.
+  pfn yaml_float() do
+    Gen.one_of([Gen.float(-1000000.0, 1000000.0),
+                Gen.element([0.1, -0.0, 1.0e300, 3.0, float_infinity(),
+                             0.0 -. float_infinity(), float_nan()])])
+  end
+
+  @[no_warn_recursion]
+  pfn yaml_val(depth : Int) do
+    if depth <= 0 do
+      Gen.one_of([
+        Gen.constant(Yaml.YNull),
+        Gen.map(Gen.bool(), fn b -> Yaml.YBool(b)),
+        Gen.map(Gen.int(-100000, 100000), fn n -> Yaml.YInt(n)),
+        Gen.map(yaml_float(), fn f -> Yaml.YFloat(f)),
+        Gen.map(yaml_str(), fn s -> Yaml.YStr(s))
+      ])
+    else
+      Gen.frequency([
+        (2, yaml_val(0)),
+        (1, Gen.map(Gen.list(yaml_val(depth - 1)), fn xs -> Yaml.YSeq(xs))),
+        (1, Gen.map(Gen.list(Gen.tuple2(Gen.map(Gen.lowercase_string(), fn s -> "k" ++ s),
+                                        yaml_val(depth - 1))),
+                    fn kvs -> Yaml.YMap(kvs)))
+      ])
+    end
+  end
+
+  pfn yaml_junk() do
+    Gen.map(Gen.list(Gen.element(["a", ":", " ", "  ", "\n", "- ", "-", "\"", "'", "[", "]",
+                                  "{", "}", ",", "#", "1", "0", ".", "true", "~", "\\", "---",
+                                  "&", "*", "!", "|", ">", "?", "\t", "k: ", "\n  ", "0x1F",
+                                  "0o7", ".inf", "é"])),
+            fn xs -> join(xs))
+  end
+
+  -- ---- TOML ----
+
+  pfn toml_str() do
+    Gen.one_of([Gen.string(), Gen.unicode_string(),
+                Gen.string_of(Gen.element([34, 92, 10, 13, 9, 8, 12, 97, 117, 110, 39, 35]))])
+  end
+
+  @[no_warn_recursion]
+  pfn toml_val(depth : Int) do
+    if depth <= 0 do
+      Gen.one_of([
+        Gen.map(toml_str(), fn s -> Toml.TStr(s)),
+        Gen.map(Gen.one_of([Gen.int(-1000, 1000),
+                            Gen.element([int_max_value(), int_min_value(), 0])]),
+                fn n -> Toml.TInt(n)),
+        Gen.map(yaml_float(), fn f -> Toml.TFloat(f)),
+        Gen.map(Gen.bool(), fn b -> Toml.TBool(b))
+      ])
+    else
+      Gen.frequency([
+        (2, toml_val(0)),
+        (1, Gen.map(Gen.list(toml_val(depth - 1)), fn xs -> Toml.TArray(xs))),
+        (1, Gen.map(Gen.list(Gen.tuple2(Gen.map(Gen.lowercase_string(), fn s -> "k" ++ s),
+                                        toml_val(depth - 1))),
+                    fn kvs -> Toml.TTable(kvs)))
+      ])
+    end
+  end
+
+  -- v as the value of key k, read back.
+  pfn toml_rt(v) do
+    match Toml.parse("k = " ++ Toml.to_string(v)) do
+    Ok(t) -> inspect(t) == inspect(Toml.TTable([("k", v)]))
+    Err(_) -> false
+    end
+  end
+
+  -- One [[a]] block per number, each value followed by a comment.
+  pfn aot_doc(ns : List(Int)) : String do
+    join(List.map(ns, fn n -> "[[a]]\nx = " ++ int_to_string(n) ++ " # n\n"))
+  end
+
+  pfn aot_model(ns : List(Int)) do
+    match ns do
+    Nil -> Toml.TTable([])
+    _ -> Toml.TTable([("a", Toml.TArray(List.map(ns, fn n -> Toml.TTable([("x", Toml.TInt(n))]))))])
+    end
+  end
+
+  pfn toml_junk() do
+    Gen.map(Gen.list(Gen.element(["a", "b", "=", " ", "\n", "\"", "'", "[", "]", "{", "}", ",",
+                                  ".", "#", "1", "0", "-", "+", "e", "_", "true", "\\",
+                                  "[[", "]]", "inf", "nan", "0x", "k = ", "x.y", "é",
+                                  "99999999999999999999"])),
+            fn xs -> join(xs))
+  end
+
+  describe "Yaml" do
+    test "nested values, floats included, round-trip" do
+      Check.all_with(yaml_val(1), fn v -> yaml_rt(v), cfg(3))
+    end
+
+    test "junk is rejected with a position, or round-trips" do
+      Check.all_with(yaml_junk(), fn s ->
+        match Yaml.parse(s) do
+        Ok(v) -> yaml_rt(v)
+        Err(Yaml.YamlError(_, l, c)) -> l >= 1 && c >= 0
+        end, cfg(6))
+    end
+
+    test "content after a document is an error" do
+      -- Trailing content after a value used to be dropped silently. to_string
+      -- indents by two, so a line indented by one fits nowhere.
+      Check.all_with(yaml_val(1), fn v ->
+        match Yaml.parse(Yaml.to_string(v) ++ "\n x: 1") do
+        Ok(_) -> false
+        Err(_) -> true
+        end, cfg(3))
+    end
+  end
+
+  describe "Toml" do
+    test "values, floats and Int limits included, round-trip" do
+      Check.all_with(toml_val(1), fn v -> toml_rt(v), cfg(3))
+    end
+
+    test "arrays of tables with trailing comments read back in order" do
+      -- [[a]] blocks once overwrote each other, and a comment after a value
+      -- was read as part of it.
+      Check.all_with(Gen.list(Gen.int(-1000, 1000)), fn ns ->
+        inspect(Toml.parse(aot_doc(ns))) == inspect(Ok(aot_model(ns))), cfg(6))
+    end
+
+    test "an integer past the Int range is an error" do
+      -- At least 20 digits: past the largest Int (about 4.6e18).
+      Check.all_with(Gen.tuple2(Gen.int(1, 9), Gen.list(Gen.int(0, 9))), fn p ->
+        match p do
+        (d, ds) ->
+          let digits = int_to_string(d) ++ "0000000000000000000" ++ join(List.map(ds, int_to_string))
+          match (Toml.parse("x = " ++ digits), Toml.parse("x = -" ++ digits)) do
+          (Err(_), Err(_)) -> true
+          _ -> false
+          end
+        end, cfg(4))
+    end
+
+    test "junk is rejected with a position, or round-trips" do
+      Check.all_with(toml_junk(), fn s ->
+        match Toml.parse(s) do
+        Ok(v) -> toml_rt(v)
+        Err(Toml.TomlError(_, l, c)) -> l >= 1 && c >= 0
+        end, cfg(8))
+    end
+  end
+
+end

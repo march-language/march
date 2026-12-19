@@ -16511,7 +16511,8 @@ let test_hash_primitives_pinned () =
     to print 3.5, and `int_shr`/`int_popcount` follow the 63-bit rules,
     `int_shr(-8, 1)` used to throw and `int_popcount(-1)` was 62). The tail
     is JS-only: past 2^53 `+` rounds instead of wrapping, and the checked
-    builtins throw a RangeError instead of returning a wrong value.
+    builtins (`int_pow`, caught by `__try_call_val`, and `int_shl`) throw a
+    RangeError instead of returning a wrong value.
     Operands come out of a list so no constant folding (which uses 63-bit
     arithmetic) can hide the JS behaviour. Skipped when node is absent. *)
 let test_js_int_subset_parity () =
@@ -16538,7 +16539,11 @@ let test_js_int_subset_parity () =
     \    println([7 / two, m7 / two, m7 % two, int_div(m7, two), int_mod_euclid(m7, three), int_div_euclid(m7, two)])\n\
     \    println([int_and(big, 255), int_or(4294967296, one), int_xor(-1, 5), int_not(5), int_not(0 - big)])\n\
     \    println([int_shl(one, s52), int_shr(big, one), int_shr(m8, one), int_shr(m7, two), int_popcount(255), int_popcount(-1), int_popcount(big)])\n\
-    \    println([big + two, int_pow(two, 53) + one])\n\
+    \    println([big + two, two + big])\n\
+    \    match __try_call_val(fn _ -> int_pow(three, s52 - two)) do\n\
+    \      Ok(n) -> println(\"int_pow ok \" ++ int_to_string(n))\n\
+    \      Err(m) -> println(\"int_pow err \" ++ m)\n\
+    \    end\n\
     \    println(int_shl(big, two))\n\
     \  end\n\
      end\n" in
@@ -16554,7 +16559,7 @@ let test_js_int_subset_parity () =
       (Filename.quote project_root) (Filename.quote main_exe)
       (Filename.quote src_path)) in
   Alcotest.(check string) (name ^ ": interpreter output")
-    (subset ^ "[9007199254740993, 9007199254740993]\n36028797018963964")
+    (subset ^ "[9007199254740993, 9007199254740993]\nint_pow ok -3174796738886245431\n36028797018963964")
     interp_out;
   if Sys.command "command -v node >/dev/null 2>&1" <> 0 then
     print_endline "  SKIP: node not on PATH (JS Int subset parity)"
@@ -16579,6 +16584,13 @@ let test_js_int_subset_parity () =
     Alcotest.(check bool)
       (name ^ ": JS rounds past 2^53 (got: " ^ tail ^ ")")
       true (String.starts_with ~prefix:"[9007199254740992, 9007199254740992]\n" tail);
+    (* int_pow wraps modulo 2^63 like native (3^50 wraps to
+       -3174796738886245431), then is held to the exact range like the other
+       checked builtins: it used to return the float 7.178979876918526e+23. *)
+    Alcotest.(check bool)
+      (name ^ ": JS int_pow past 2^53 throws a RangeError (got: " ^ tail ^ ")")
+      true (ir_contains tail
+              "int_pow err int_pow: result -3174796738886245431 overflows the exact integer range");
     Alcotest.(check bool)
       (name ^ ": JS int_shl past 2^53 throws a RangeError and exits 1 (got: "
        ^ tail ^ ")")

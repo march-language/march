@@ -780,14 +780,27 @@ void *march_base64_decode(void *str) {
     const uint8_t *src = (const uint8_t *)ms->data;
     size_t slen = (size_t)ms->len;
 
-    /* Decode: ignore whitespace, stop at padding */
-    uint8_t *out = malloc(slen);
+    /* Strict RFC 4648, as the interpreter's base64_decode
+     * (lib/eval/eval_net.ml): the length is a multiple of 4, and `=` is
+     * only the last one or two bytes.  Any other byte outside the alphabet,
+     * whitespace included, is an invalid character. */
+    if (slen % 4 != 0) {
+        char msg[96];
+        snprintf(msg, sizeof msg,
+                 "base64_decode: input length %zu is not a multiple of 4", slen);
+        return make_err_str(msg);
+    }
+    size_t pad = 0;
+    while (pad < slen && pad < 3 && src[slen - 1 - pad] == '=') pad++;
+    if (pad > 2)
+        return make_err_str("base64_decode: too much padding (more than 2 '=' characters)");
+
+    uint8_t *out = malloc(slen > 0 ? slen : 1);
     size_t out_i = 0;
     uint32_t buf = 0; int bits = 0;
-    for (size_t i = 0; i < slen; i++) {
+    for (size_t i = 0; i < slen - pad; i++) {
         int v = b64_decode_table[src[i]];
-        if (v == -1) { free(out); return make_err_str("base64_decode: invalid character"); }
-        if (v == -2) break; /* padding */
+        if (v < 0) { free(out); return make_err_str("base64_decode: invalid character"); }
         buf = (buf << 6) | (uint32_t)v;
         bits += 6;
         if (bits >= 8) {
@@ -4325,11 +4338,13 @@ static void cb_put_march_string(ctor_buf *b, void *s, int owned) {
     if (owned) march_decrc(s);
 }
 
-/* OCaml [String.escaped], which is what the interpreter's repr-form
- * value_to_string applies to a nested string -- used only when the render
- * is in repr convention (see [ctor_render]'s [repr] argument).  Non-printables become a
- * THREE-digit DECIMAL escape (\ddd), not hex — matching that exactly is the
- * whole point of quoting nested strings here at all. */
+/* A nested String in repr form, quoted and escaped exactly as the
+ * interpreter's value_to_string does it (March_errors.Test_report.quote,
+ * which tr_quote in march_runtime.c and march_show_str in march_runtime.mjs
+ * also match): \", \\, \n, \t, \r, and \xNN (two lowercase hex digits)
+ * for any other byte below 0x20 and for 0x7f.  Bytes >= 0x80 are copied.
+ * Used only when the render is in repr convention (see [ctor_render]'s
+ * [repr] argument). */
 static void cb_put_escaped(ctor_buf *b, const char *d, int64_t n) {
     cb_putc(b, '"');
     for (int64_t i = 0; i < n; i++) {
@@ -4340,11 +4355,10 @@ static void cb_put_escaped(ctor_buf *b, const char *d, int64_t n) {
             case '\n': cb_putz(b, "\\n");  break;
             case '\t': cb_putz(b, "\\t");  break;
             case '\r': cb_putz(b, "\\r");  break;
-            case '\b': cb_putz(b, "\\b");  break;
             default:
                 if (c < 32 || c == 127) {
                     char e[5];
-                    snprintf(e, sizeof(e), "\\%03u", (unsigned)c);
+                    snprintf(e, sizeof(e), "\\x%02x", (unsigned)c);
                     cb_putz(b, e);
                 } else cb_putc(b, (char)c);
         }
