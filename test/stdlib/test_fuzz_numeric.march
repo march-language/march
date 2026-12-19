@@ -1,0 +1,268 @@
+-- Property tests kept from the 2026-12-17 stdlib fuzzing pass: numbers and time.
+-- BigInt ring laws (including the Int limits), Decimal against an integer
+-- oracle (scales up to 18), Stats against naive formulas, and DateTime
+-- timestamps against Hinnant's civil-from-days (including years before 1).
+-- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
+--
+-- 100 runs per property, no fixed seed: a failure prints the seed to replay.
+-- Run with: march test test/stdlib/test_fuzz_numeric.march
+
+mod TestFuzzNumeric do
+  -- Check.all seeds from the clock and reads MARCH_PROP_SEED.
+  needs IO.Clock
+  needs IO.Process
+
+  pfn cfg(size : Int) do
+    { num_runs: 100, seed: None, max_shrink_steps: 200, max_size: size }
+  end
+
+  -- ---- BigInt ----
+
+  -- Builds multi-limb values from a list of chunks.
+  pfn big_of(xs : List(Int)) do
+    List.fold_left(xs, BigInt.zero(), fn (acc, x) ->
+      BigInt.add(BigInt.mul(acc, BigInt.from_int(1000000)), BigInt.from_int(x)))
+  end
+
+  pfn big_gen() do
+    Gen.frequency([
+      (1, Gen.map(Gen.int(-20000, 20000), fn n -> BigInt.from_int(n))),
+      -- The Int limits: from_int(int_min_value()) once lost its sign.
+      (1, Gen.map(Gen.element([0, 1, -1, 9999, 10000, -10000, int_max_value(), int_min_value(),
+                               int_min_value() + 1]),
+                  fn n -> BigInt.from_int(n))),
+      (3, Gen.map(Gen.list(Gen.int(-999999, 999999)), big_of))
+    ])
+  end
+
+  pfn same(a, b) do BigInt.to_string(a) == BigInt.to_string(b) && BigInt.eq(a, b) end
+
+  -- ---- Decimal ----
+
+  pfn p10(n : Int) : Int do if n <= 0 do 1 else 10 * p10(n - 1) end end
+
+  -- The expected to_string of coefficient c at scale s.
+  pfn dec_str(c : Int, s : Int) : String do
+    let neg = c < 0
+    let a = if neg do 0 - c else c end
+    let ip = a / p10(s)
+    let fp = a % p10(s)
+    let body = if s == 0 do int_to_string(ip)
+               else int_to_string(ip) ++ "." ++ string_pad_left(int_to_string(fp), s, "0") end
+    if neg do "-" ++ body else body end
+  end
+
+  pfn dec_gen() do
+    -- The coefficient is often small, so carries and zeros come up.
+    Gen.map(Gen.tuple2(Gen.int(-1000000, 1000000), Gen.int(0, 11)), fn p ->
+      match p do (c, s) -> if s > 5 do (c / 100000, s - 6) else (c, s) end end)
+  end
+
+  pfn sgn(x : Int) : Int do if x < 0 do -1 else if x > 0 do 1 else 0 end end end
+
+  -- ---- Stats ----
+
+  -- A sample point: a float, or a small integer half the time so ties come up.
+  pfn sample_pair() do
+    Gen.map(Gen.tuple2(Gen.float(-100.0, 100.0), Gen.float(-100.0, 100.0)), fn p ->
+      match p do
+      (x, y) -> if y < 0.0 do (int_to_float(float_to_int(x /. 20.0)), y) else (x, y) end
+      end)
+  end
+
+  pfn fsum(xs : List(Float)) : Float do List.fold_left(xs, 0.0, fn (a, x) -> a +. x) end
+
+  pfn close(a : Float, b : Float) : Bool do
+    float_abs(a -. b) <= 1.0e-6 *. (float_abs(a) +. float_abs(b) +. 1.0)
+  end
+
+  pfn methods() do
+    [Stats.InvertedCdf, Stats.AveragedInvertedCdf, Stats.ClosestObservation,
+     Stats.InterpolatedInvertedCdf, Stats.Hazen, Stats.Weibull, Stats.Linear,
+     Stats.MedianUnbiased, Stats.NormalUnbiased]
+  end
+
+  -- ---- DateTime ----
+
+  -- Hinnant's civil_from_days: days since 1970-01-01 to (year, month, day).
+  pfn civil(z0 : Int) : (Int, Int, Int) do
+    let z = z0 + 719468
+    let era = int_div_floor(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 do mp + 3 else mp - 9 end
+    (if m <= 2 do y + 1 else y end, m, d)
+  end
+
+  -- Hinnant's days_from_civil: (year, month, day) to days since 1970-01-01.
+  pfn days_from_civil(y0 : Int, m : Int, d : Int) : Int do
+    let y = if m <= 2 do y0 - 1 else y0 end
+    let era = int_div_floor(y, 400)
+    let yoe = y - era * 400
+    let mp = if m > 2 do m - 3 else m + 9 end
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+  end
+
+  pfn month_len(y : Int, m : Int) : Int do
+    let leap = int_mod_floor(y, 4) == 0 && (int_mod_floor(y, 100) != 0 || int_mod_floor(y, 400) == 0)
+    if m == 2 do (if leap do 29 else 28 end)
+    else if m == 4 || m == 6 || m == 9 || m == 11 do 30 else 31 end end
+  end
+
+  -- A year: often 0 or negative, or at 1 or 9999.
+  pfn year_gen() do
+    Gen.one_of([Gen.int(-1200, 9999), Gen.int(-3, 3), Gen.element([1, 9999, 1600, 2000, 1900])])
+  end
+
+  -- A valid date and time in a year drawn from year.
+  pfn date_gen(year) do
+    Gen.map(Gen.tuple3(year, Gen.int(0, 12 * 31 - 1), Gen.int(0, 86399)), fn p ->
+      match p do
+      (y, md, secs) ->
+        let m = md / 31 + 1
+        let d = int_mod(md, 31) % month_len(y, m) + 1
+        DateTime.DateTime(DateTime.Date(y, m, d),
+                          DateTime.Time(secs / 3600, (secs % 3600) / 60, secs % 60))
+      end)
+  end
+
+  -- A timestamp in 1940..2040 (from_timestamp walks one year at a time from
+  -- 1970, so far-away timestamps are slow in the interpreter).
+  pfn ts_gen() do
+    Gen.int(-10958 * 86400, 25567 * 86400)
+  end
+
+  pfn timestamp_ok(ts : Int) : Bool do
+    let dt = DateTime.from_timestamp(ts)
+    let days = int_div_floor(ts, 86400)
+    let secs = int_mod_floor(ts, 86400)
+    match civil(days) do
+    (y, m, d) ->
+      let want = DateTime.DateTime(DateTime.Date(y, m, d),
+                                   DateTime.Time(secs / 3600, (secs % 3600) / 60, secs % 60))
+      to_string(dt) == to_string(want) && DateTime.to_timestamp(dt) == ts
+    end
+  end
+
+  describe "BigInt" do
+    test "ring laws and division hold, including at the Int limits" do
+      Check.all_with(Gen.tuple2(big_gen(), big_gen()), fn p ->
+        match p do
+        (a, b) ->
+          let c = BigInt.sub(b, a)
+          let ring = same(BigInt.sub(BigInt.add(a, b), b), a)
+            && same(BigInt.mul(a, BigInt.add(b, c)), BigInt.add(BigInt.mul(a, b), BigInt.mul(a, c)))
+            && BigInt.compare(a, b) == 0 - BigInt.compare(b, a)
+          if BigInt.is_zero(b) do ring
+          else
+            let q = BigInt.div(a, b)
+            let r = BigInt.mod_(a, b)
+            ring && same(BigInt.add(BigInt.mul(q, b), r), a) && BigInt.lt(BigInt.abs(r), BigInt.abs(b))
+              && (BigInt.is_zero(r) || BigInt.is_negative(r) == BigInt.is_negative(a))
+          end
+        end, cfg(2))
+    end
+  end
+
+  describe "Decimal" do
+    test "to_string, add, mul and compare match integer arithmetic" do
+      Check.all_with(Gen.tuple2(dec_gen(), dec_gen()), fn p ->
+        match p do
+        ((ca, sa), (cb, sb)) ->
+          let a = Decimal.from_int_scaled(ca, sa)
+          let b = Decimal.from_int_scaled(cb, sb)
+          let s = if sa > sb do sa else sb end
+          let xa = ca * p10(s - sa)
+          let xb = cb * p10(s - sb)
+          Decimal.to_string(a) == dec_str(ca, sa)
+            && Decimal.to_string(Decimal.add(a, b)) == dec_str(xa + xb, s)
+            && Decimal.to_string(Decimal.mul(a, b)) == dec_str(ca * cb, sa + sb)
+            && Decimal.compare(a, b) == sgn(xa - xb)
+        end, cfg(10))
+    end
+
+    test "scales up to 18 add exactly, and parse rejects coefficients past the Int range" do
+      -- Scales past 15 once overflowed an intermediate power of ten, and
+      -- digits past the 19th used to wrap around silently.
+      Check.all_with(Gen.tuple3(Gen.tuple2(Gen.int(-999999, 999999), Gen.int(-999999, 999999)),
+                                Gen.int(12, 18), Gen.list(Gen.element(["0", "1", "5", "9"]))),
+        fn p ->
+          match p do
+          ((a, b), s, ds) ->
+            let sum = Decimal.add(Decimal.from_int_scaled(a, s), Decimal.from_int_scaled(b, s))
+            -- At least 19 nines: past the largest Int (about 4.6e18).
+            let digits = "-9999999999" ++ "999999999" ++ String.join(ds, "")
+            let n = String.byte_size(digits)
+            let k = int_mod(n, 4)
+            let pointed = string_slice(digits, 0, n - k) ++ "." ++ string_slice(digits, n - k, k)
+            Decimal.to_string(sum) == dec_str(a + b, s) && Decimal.parse(pointed) == None
+          end, cfg(4))
+    end
+  end
+
+  describe "Stats" do
+    test "aggregates, quantiles, covariance and correlation behave" do
+      -- Quantile Type 3 and covariance were wrong, and correlation could
+      -- leave [-1, 1].
+      Check.all_with(Gen.map(Gen.tuple2(sample_pair(), Gen.list(sample_pair())), fn p ->
+          match p do (h, t) -> Cons(h, t) end), fn ps ->
+        let xs = List.map(ps, fn p -> match p do (x, _) -> x end)
+        let ys = List.map(ps, fn p -> match p do (_, y) -> y end)
+        let n = int_to_float(List.length(ps))
+        let mx = fsum(xs) /. n
+        let my = fsum(ys) /. n
+        let sxx = fsum(List.map(xs, fn x -> (x -. mx) *. (x -. mx)))
+        let syy = fsum(List.map(ys, fn y -> (y -. my) *. (y -. my)))
+        let sxy = fsum(List.map(ps, fn p -> match p do (x, y) -> (x -. mx) *. (y -. my) end))
+        let lo = Stats.min_val(xs)
+        let hi = Stats.max_val(xs)
+        let q = (ys |> List.head) /. 200.0 +. 0.5
+        let univariate = close(Stats.mean(xs), mx) && close(Stats.variance_pop(xs), sxx /. n)
+          && List.all(methods(), fn m ->
+               let a = Stats.quantile(xs, q, m)
+               a >= lo && a <= hi)
+          && Stats.quantile(xs, q /. 2.0, Stats.ClosestObservation)
+               <= Stats.quantile(xs, q, Stats.ClosestObservation)
+        let bivariate = if n < 2.0 do true
+          else
+            let cov_ok = float_abs(Stats.covariance(xs, ys) -. sxy /. (n -. 1.0))
+                           <= 1.0e-6 *. (math_sqrt(sxx *. syy) /. (n -. 1.0) +. 1.0)
+            if sxx < 1.0e-3 || syy < 1.0e-3 do cov_ok
+            else
+              let r = Stats.correlation(xs, ys)
+              cov_ok && r >= -1.0 && r <= 1.0
+            end
+          end
+        univariate && bivariate,
+        cfg(6))
+    end
+  end
+
+  describe "DateTime" do
+    test "dates in any year: to_timestamp, day_of_week and format agree with the calendar" do
+      -- Year 0 and negative years were once off by one, and format wrote a
+      -- negative year's sign inside the padding.
+      Check.all_with(date_gen(year_gen()), fn dt ->
+        match dt do
+        DateTime.DateTime(DateTime.Date(y, m, d), DateTime.Time(h, mi, s)) ->
+          let days = days_from_civil(y, m, d)
+          let shown = if y >= 0 do
+            to_string(DateTime.parse(DateTime.format(dt, "%Y-%m-%d %H:%M:%S"))) == to_string(Ok(dt))
+          else DateTime.format(dt, "%Y") == "-" ++ string_pad_left(int_to_string(0 - y), 4, "0") end
+          DateTime.to_timestamp(dt) == days * 86400 + h * 3600 + mi * 60 + s
+            && DateTime.day_of_week(dt) == int_mod_floor(days + 4, 7) && shown
+        end, cfg(10))
+    end
+
+    test "from_timestamp inverts to_timestamp and matches the civil calendar" do
+      Check.all_with(ts_gen(), fn ts -> timestamp_ok(ts), cfg(10))
+    end
+  end
+
+end

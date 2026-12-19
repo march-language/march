@@ -582,6 +582,18 @@ let () =
       Alcotest.test_case "fuzz properties: data formats"
         `Quick (run_stdlib_test "test_fuzz_formats.march" "TestFuzzFormats");
     ]);
+    ("fuzz_collections", [
+      Alcotest.test_case "fuzz properties: collections"
+        `Quick (run_stdlib_test "test_fuzz_collections.march" "TestFuzzCollections");
+    ]);
+    ("fuzz_numeric", [
+      Alcotest.test_case "fuzz properties: numbers and time"
+        `Quick (run_stdlib_test "test_fuzz_numeric.march" "TestFuzzNumeric");
+    ]);
+    ("fuzz_distributed", [
+      Alcotest.test_case "fuzz properties: CRDTs, clocks, framing, buffers"
+        `Quick (run_stdlib_test "test_fuzz_distributed.march" "TestFuzzDistributed");
+    ]);
     ("random", [
       Alcotest.test_case "Random module"
         `Quick (run_stdlib_test "test_random.march" "TestRandom");
