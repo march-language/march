@@ -1032,6 +1032,8 @@ native_vault_niche_unsafe_element: coverage audit (user + stdlib): 415 enforced,
 native_vault_niche_unsafe_element: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_vault_non_string_key: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_vault_non_string_key: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
+native_vault_null_values: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
+native_vault_null_values: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_vault_push_capped_ring: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced
 native_vault_push_capped_ring: coverage audit (user code): 0 enforced, 0 inert (warned), 0 unenforced
 native_vault_ttl_expiry_frees: coverage audit (user + stdlib): 415 enforced, 0 inert (warned), 0 unenforced

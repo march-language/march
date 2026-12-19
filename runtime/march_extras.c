@@ -1921,7 +1921,12 @@ static void * vault_push_capped_in(vault_data *vd, void *key_val, void *value, i
 
 /* ── march_vault_get ──────────────────────────────────────────────────── */
 
-static void * vault_get_in(vault_data *vd, void *key_val) {
+/* [*found] (when [found] is non-null) is set to 1 when the key holds a live
+ * value and 0 when it does not.  The answer itself cannot say which: a stored
+ * value whose word is null (None, a nullary constructor such as `Dot`) is the
+ * same niche word as an absent key's None.  Asked under the same lock as the
+ * read, so the two always agree. */
+static void * vault_get_in(vault_data *vd, void *key_val, int64_t *found) {
     char kbuf[VAULT_KEYBUF];
     char *key = vault_key_render(key_val, kbuf);
     uint32_t h = vault_hash(key);
@@ -1947,6 +1952,7 @@ static void * vault_get_in(vault_data *vd, void *key_val) {
         result = make_none();
         expired = vault_has_expired(vd, h, key, now);
     }
+    if (found) *found = n ? 1 : 0;
     vault_rd_unlock(&vault_shard_for(vd, h)->lock, stripe);
     /* A read lock can't unlink: retake the shard for writing to free an
      * expired entry this read found (the stdlib's get reaps after a miss). */
@@ -2018,8 +2024,12 @@ void *march_vault_update(void *handle, void *key_val, void *f) {
      * heap pointer is unaffected) and re-tags its result the same way on
      * return, so the value handed back is already in the exact uniform form
      * march_vault_set expects — no conversion needed on either side here. */
-    void *cur = march_vault_get(handle, key_val);
-    if (cur != NULL) { /* Some(cur) */
+    /* Presence is asked separately: a stored value whose word is null (None,
+     * a nullary constructor such as `Dot`) is present, and f must run on it,
+     * though its answer word is the same as an absent key's. */
+    int64_t found = 0;
+    void *cur = march_vault_get_found(handle, key_val, &found);
+    if (found) { /* Some(cur) */
         /* f is a closure: heap object [rc(8)][tag(4)][pad(4)][fn_ptr@16][captures@24...].
          * The apply fn's first parameter is the closure pointer itself (not a
          * separate "env" field) — it loads its own captures from that pointer.
@@ -2256,12 +2266,24 @@ void * march_vault_push_capped(void *handle, void *key_val, void *value, int64_t
     return r;
 }
 
-void * march_vault_get(void *handle, void *key_val) {
+/* march_vault_get plus presence: [*found] is 1 when the key holds a live
+ * value, 0 when it does not (see vault_get_in).  The compiled call site of
+ * vault_get uses it where it builds a boxed Option, since a stored null word
+ * and an absent key give the same answer word (lib/tir/llvm_emit.ml). */
+void * march_vault_get_found(void *handle, void *key_val, int64_t *found) {
     unsigned st; vault_data *vd = vault_enter(handle, &st);
-    if (vd == VAULT_CLOSED) { vault_leave(handle, st); return make_none(); }
-    void * r = vault_get_in(vd, key_val);
+    if (vd == VAULT_CLOSED) {
+        vault_leave(handle, st);
+        if (found) *found = 0;
+        return make_none();
+    }
+    void * r = vault_get_in(vd, key_val, found);
     vault_leave(handle, st);
     return r;
+}
+
+void * march_vault_get(void *handle, void *key_val) {
+    return march_vault_get_found(handle, key_val, NULL);
 }
 
 void * march_vault_drop(void *handle, void *key_val) {
@@ -2361,7 +2383,8 @@ void *march_vault_ns_set(void *ns_val, void *key_val, void *value) {
     return result;
 }
 
-void *march_vault_ns_get(void *ns_val, void *key_val) {
+/* march_vault_ns_get plus presence, as march_vault_get_found. */
+void *march_vault_ns_get_found(void *ns_val, void *key_val, int64_t *found) {
     /* Use whereis to avoid creating a vault on every read — return None if
      * the namespace doesn't exist yet. */
     char *name = vault_key_cstr(ns_val);
@@ -2373,7 +2396,7 @@ void *march_vault_ns_get(void *ns_val, void *key_val) {
             march_incrc(h);
             pthread_mutex_unlock(&vault_registry_mutex);
             free(name);
-            void *result = march_vault_get(h, key_val);
+            void *result = march_vault_get_found(h, key_val, found);
             march_decrc(h);
             return result;
         }
@@ -2385,7 +2408,12 @@ void *march_vault_ns_get(void *ns_val, void *key_val) {
      * (see make_some/make_none above): None = NULL, Some(v) = v itself.
      * A boxed tag=0 allocation here is a non-NULL pointer, which the niche
      * encoding decodes as Some(<garbage>) instead of None. */
+    if (found) *found = 0;
     return make_none();
+}
+
+void *march_vault_ns_get(void *ns_val, void *key_val) {
+    return march_vault_ns_get_found(ns_val, key_val, NULL);
 }
 
 void *march_vault_ns_drop(void *ns_val, void *key_val) {

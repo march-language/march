@@ -59,10 +59,15 @@
       local callee do not.  A field extracted from a stack cell is a copy: the
       cell's address never leaves, which is the whole property being proved.
 
-    The first implies the second (an owning use in [Borrow]'s sense is always
-    one of the retaining shapes), so the disjunction is really just the second
-    — it is written as a disjunction so the design's stated criterion is
-    visibly still honoured rather than quietly replaced.
+    The verdict used to be the disjunction of the two, on the belief that the
+    first implies the second.  It does not: [Borrow]'s verdict for a March
+    function inherits its callees' [Borrow.extern_borrow_table] entries, and
+    "borrowed" there means "the C side takes its OWN reference", which is
+    retention.  `Vault.set(v, k, Blue)` cleared a stack-promoted [Blue]
+    through [Vault.set]'s borrowed value parameter ([vault_set] is borrowed
+    in that table), the table kept the stack address, and the next reap of
+    that key handed it to [free] (2026-12-19).  So only the retention answer
+    clears an argument now; [borrow_map] is accepted and no longer consulted.
 
     Three deliberate restrictions on the extension.  The first is about the
     VALUE; the other two are about who can be held to the contract:
@@ -384,9 +389,9 @@ let callee_cannot_retain (tbl : (string, bool array) Hashtbl.t)
 (** Returns the subset of [candidates] that appear in escaping atom positions
     within [e].
 
-    [borrow_map] / [retain_tbl]: see the module doc.  An [EApp] argument on a
-    callee defined in this module is NOT an escaping position when either
-    answer clears it. *)
+    [retain_tbl]: see the module doc.  An [EApp] argument on a callee defined
+    in this module is NOT an escaping position when that callee provably does
+    not retain it.  [borrow_map] is no longer consulted (see the module doc). *)
 let rec escaping_vars ?(borrow_map = Borrow.empty)
     ?(retain_tbl : (string, bool array) Hashtbl.t = Hashtbl.create 0)
     ?(clo_candidates = StringSet.empty)
@@ -427,8 +432,7 @@ let rec escaping_vars ?(borrow_map = Borrow.empty)
             | _ -> false in
           let cleared =
             callee_is_local && not is_clo
-            && (Borrow.is_borrowed borrow_map callee i
-                || callee_cannot_retain retain_tbl callee i)
+            && callee_cannot_retain retain_tbl callee i
           in
           let acc =
             if cleared then acc else StringSet.union acc (candidate_atom a) in

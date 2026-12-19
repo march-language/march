@@ -14167,6 +14167,42 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/ringbuf_elements.expected interp_ringbuf_elements.out)))
 
+; ── 2026-12-19: a Vault value whose word is null (None, a nullary
+; constructor like Dot) read back as an absent key compiled: Vault.get gave
+; None, Vault.has false, Vault.all dropped it and Vault.update skipped it. Also
+; pins Vault(Color) (an all-nullary enum) through update/drop, whose stack-
+; promoted value was stored in the table and later freed. Run compiled and
+; interpreted against ONE .expected; Vault has no --target js implementation.
+(rule
+ (targets native_vault_null_values native_vault_null_values.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/vault_null_values.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_vault_null_values
+        native/vault_null_values.march)
+   (with-stdout-to native_vault_null_values.out
+        (system "./native_vault_null_values")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/vault_null_values.expected native_vault_null_values.out)))
+
+(rule
+ (targets interp_vault_null_values.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/vault_null_values.march))
+ (action
+  (with-stdout-to interp_vault_null_values.out
+    (run %{exe:../bin/main.exe} native/vault_null_values.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/vault_null_values.expected interp_vault_null_values.out)))
+
 ; ── 2026-12-17: RingBuf.make of a capacity whose store (24 + cap * 8 bytes)
 ; does not fit in size_t wrapped the size and corrupted memory compiled, and
 ; died on an uncaught OCaml exception interpreted. Both modes must exit 1 with

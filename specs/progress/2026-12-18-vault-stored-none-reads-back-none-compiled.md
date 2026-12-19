@@ -1,5 +1,26 @@
 # `[P1]` Vault: a stored `None` reads back as `None` compiled, `Some(None)` interpreted (2026-12-18)
 
+**Fixed (2026-12-19).** The runtime gained `march_vault_get_found` and
+`march_vault_ns_get_found` (`runtime/march_extras.c`): the same read, plus a
+presence flag written under the same shard lock (`vault_get_in`). Where the
+call site boxes the `Option` (`opt_boxed_at_call_site`), the `vault_get` and
+`vault_ns_get` arms now call the `_found` twin through `emit_vault_read`
+(`lib/tir/llvm_emit.ml`) and build the boxed answer from presence with
+`emit_boxed_option`, as RingBuf's readers do. Every niche call site keeps its
+IR. `march_vault_update` asks for presence the same way, so `Vault.update`
+now applies `f` to a stored `None`/`Dot` (it skipped them before, compiled).
+`Vault.has` and `Vault.all` are built on `get` and were fixed with it.
+Checked as stored values: `None`, `()`, `false`, `Dot`, an all-nullary enum,
+`0`. `()` and `false` were already right (their uniform word is not null).
+Not affected: the JS target has no Vault; the WASM runtime traps on every
+Vault op (a trap stub for the new symbol was added).
+
+The all-nullary enum found a second, separate bug, fixed in the same PR:
+`specs/progress/2026-12-19-escape-stack-value-stored-in-vault.md`.
+
+Pinned by `test/native/vault_null_values.march`, run compiled and
+interpreted against one `.expected` (rules in `test/dune`).
+
 Found by the final review of the 2026-12-17 stdlib-fuzz fix PR. Compiled only: the interpreter is
 right.
 
