@@ -55,10 +55,11 @@ export function march_float_to_string(f) {
 export function march_int_pow(base, exp) {
   if (exp < 0) return 0;
   let result = 1;
+  /* Not `exp & 1` / `exp >>= 1`: those truncate exp to 32 bits. */
   while (exp > 0) {
-    if (exp & 1) result *= base;
+    if (exp % 2 === 1) result *= base;
     base *= base;
-    exp >>= 1;
+    exp = Math.floor(exp / 2);
   }
   return result;
 }
@@ -270,9 +271,18 @@ export function march_string_to_float(s) {
 
 export function march_string_to_lowercase(s) { return s.toLowerCase(); }
 export function march_string_to_uppercase(s) { return s.toUpperCase(); }
-export function march_string_trim(s) { return s.trim(); }
-export function march_string_trim_start(s) { return s.trimStart(); }
-export function march_string_trim_end(s) { return s.trimEnd(); }
+/* Space, tab, LF and CR only, as the native and interpreted trims do. JS's
+   own trim() also strips form feed, vertical tab and Unicode spaces. */
+const march_trim_ws = (c) => c === 32 || c === 9 || c === 10 || c === 13;
+function march_trim_range(s, front, back) {
+  let i = 0, j = s.length;
+  if (front) while (i < j && march_trim_ws(s.charCodeAt(i))) i++;
+  if (back) while (j > i && march_trim_ws(s.charCodeAt(j - 1))) j--;
+  return s.slice(i, j);
+}
+export function march_string_trim(s) { return march_trim_range(s, true, true); }
+export function march_string_trim_start(s) { return march_trim_range(s, true, false); }
+export function march_string_trim_end(s) { return march_trim_range(s, false, true); }
 export function march_string_reverse(s) { return [...s].reverse().join(""); }
 /* Json.parse's native fast path; the JS backend has none, so it always
  * answers [] ("not taken") and stdlib Json's March parser does the work. */
@@ -453,7 +463,7 @@ export function march_string_replace_all(s, from, to) {
   return s.replaceAll(from, to);
 }
 
-export function march_string_repeat(s, n) { return s.repeat(n); }
+export function march_string_repeat(s, n) { return (s === "" || n <= 0) ? "" : s.repeat(n); }
 
 export function march_string_pad_left(s, n, c) {
   return s.padStart(n, c);
@@ -714,8 +724,9 @@ export function march_int_mod_floor(a, b) {
 
 /* `to_string` on a value with no Show impl (js_emit's show_expr renders the
  * statically typed parts).  march_show_str is a String BENEATH the top,
- * quoted and escaped like native's cb_put_escaped (march_extras.c: OCaml's
- * String.escaped for the ASCII controls, three-digit decimal escapes).
+ * quoted and escaped like native's cb_put_escaped and the interpreter's
+ * Test_report.quote: \", \\, \n, \t, \r, and \xNN for any other ASCII
+ * control byte (tr_quote below writes the same).
  * march_show_dyn classifies a value whose static type is a type variable, as
  * native's generic slot does; a JS number cannot say whether it was a Float,
  * so a whole-number Float there prints as an Int. */
@@ -728,8 +739,7 @@ export function march_show_str(s) {
     else if (ch === "\n") b += "\\n";
     else if (ch === "\t") b += "\\t";
     else if (ch === "\r") b += "\\r";
-    else if (ch === "\b") b += "\\b";
-    else if (c < 32 || c === 127) b += "\\" + String(c).padStart(3, "0");
+    else if (c < 32 || c === 127) b += "\\x" + c.toString(16).padStart(2, "0");
     else b += ch;
   }
   return b + "\"";

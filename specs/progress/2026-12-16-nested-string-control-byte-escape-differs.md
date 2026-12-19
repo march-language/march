@@ -15,3 +15,13 @@ Pick one spelling and use it in all three (and in `tr_quote`, the assert report'
 `runtime/march_runtime.c` and `march_runtime.mjs`, which must stay byte-identical with
 `Test_report.quote`). Not checked by a test today: `test/native/show_container_strings.march`
 only uses the escapes that agree.
+
+## Resolution (2026-12-19)
+
+One spelling, the interpreter's (`Test_report.quote`): `\"`, `\\`, `\n`, `\t`,
+`\r`, and `\xNN` (two lowercase hex digits) for every other byte below 0x20 and
+for 0x7f; no `\b`. Native `cb_put_escaped` (`runtime/march_extras.c`) and JS
+`march_show_str` (`runtime/march_runtime.mjs`) now write it, and their stale
+comments are fixed. `tr_quote` in both runtimes already matched. Pinned by
+the nested-string rows of `test/native/string_builtin_parity.march`
+(`Some("a\x00\x08\x1b\x7fb")` on all three backends).

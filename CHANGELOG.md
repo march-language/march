@@ -43,6 +43,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`trim`, nested-string escapes, codepoints, `repeat` and `int_pow` agree everywhere.**
+  `String.trim` strips only space, tab, LF and CR (the interpreter and JS also took form
+  feed; JS took Unicode spaces). A String inside a container prints control bytes as
+  `\xNN` compiled and in JS, as interpreted. `String.to_codepoints` returns invalid UTF-8
+  byte by byte instead of negative or merged values. `String.repeat("", n)` returns at
+  once, and interpreted `int_pow` no longer loops once per unit of the exponent.
 - **`Csv` reads the same rows interpreted and compiled.** Compiled, a `"` inside a field
   opened a quoted field (swallowing the rest of the file), a lone `""` was dropped and a
   field was cut at 65,535 bytes; interpreted, the byte after a bare CR joined the previous

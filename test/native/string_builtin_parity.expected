@@ -1,0 +1,26 @@
+trim ff -> 5
+trim_start ff -> 3
+trim_end ff -> 3
+trim vt -> 5
+trim nbsp -> 5
+trim ws -> 1
+trim_start ws -> 2
+trim_end ws -> 2
+trim empty -> 0
+trim all ws -> 0
+Some("a\x00\x08\x1b\x7fb")
+["\x01", "\x1f", "\t\n\r", "q\"\\"]
+Ok("\x0c\x0b")
+("\x07", 1)
+repeat empty huge -> 0
+repeat zero -> 0
+repeat negative -> 0
+repeat 3: ababab
+int_pow(1, 100000000000) = 1
+int_pow(-1, 100000000001) = -1
+int_pow(0, 100000000000) = 0
+int_pow(2, 10) = 1024
+int_pow(-3, 3) = -27
+int_pow(7, 0) = 1
+codepoints = [233, 8364, 128512]
+builtin codepoints = [65, 233, 8364, 128512]

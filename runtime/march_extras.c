@@ -4310,11 +4310,13 @@ static void cb_put_march_string(ctor_buf *b, void *s, int owned) {
     if (owned) march_decrc(s);
 }
 
-/* OCaml [String.escaped], which is what the interpreter's repr-form
- * value_to_string applies to a nested string -- used only when the render
- * is in repr convention (see [ctor_render]'s [repr] argument).  Non-printables become a
- * THREE-digit DECIMAL escape (\ddd), not hex — matching that exactly is the
- * whole point of quoting nested strings here at all. */
+/* A nested String in repr form, quoted and escaped exactly as the
+ * interpreter's value_to_string does it (March_errors.Test_report.quote,
+ * which tr_quote in march_runtime.c and march_show_str in march_runtime.mjs
+ * also match): \", \\, \n, \t, \r, and \xNN (two lowercase hex digits)
+ * for any other byte below 0x20 and for 0x7f.  Bytes >= 0x80 are copied.
+ * Used only when the render is in repr convention (see [ctor_render]'s
+ * [repr] argument). */
 static void cb_put_escaped(ctor_buf *b, const char *d, int64_t n) {
     cb_putc(b, '"');
     for (int64_t i = 0; i < n; i++) {
@@ -4325,11 +4327,10 @@ static void cb_put_escaped(ctor_buf *b, const char *d, int64_t n) {
             case '\n': cb_putz(b, "\\n");  break;
             case '\t': cb_putz(b, "\\t");  break;
             case '\r': cb_putz(b, "\\r");  break;
-            case '\b': cb_putz(b, "\\b");  break;
             default:
                 if (c < 32 || c == 127) {
                     char e[5];
-                    snprintf(e, sizeof(e), "\\%03u", (unsigned)c);
+                    snprintf(e, sizeof(e), "\\x%02x", (unsigned)c);
                     cb_putz(b, e);
                 } else cb_putc(b, (char)c);
         }

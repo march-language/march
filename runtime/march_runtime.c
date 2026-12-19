@@ -13372,12 +13372,17 @@ void *march_string_chars(void *s) {
     return list;
 }
 
-/* Returns List(Int).  Decodes UTF-8 exactly as the interpreter's
- * `string_to_codepoints` does, INCLUDING its treatment of a truncated
- * sequence: a lead byte whose continuation bytes run past the end of the
- * string yields the lead BYTE itself rather than a replacement character.
- * That is not obviously the right choice, but the two backends have to agree
- * and the interpreter is the older one. */
+/* Returns List(Int).  UTF-8 per RFC 3629, the same decoder as the
+ * interpreter's `string_to_codepoints` and stdlib String.to_codepoints: a
+ * lead byte must be followed by enough continuation bytes (10xxxxxx), and
+ * overlong forms, surrogates and values above 0x10FFFF are invalid.  A byte
+ * that does not start a valid sequence gives its own value (0x80..0xFF) and
+ * advances one byte, so a truncated sequence such as F0 9F 98 comes back as
+ * [240, 159, 152]. */
+static int cp_cont(const unsigned char *d, int64_t len, int64_t k) {
+    return k < len && (d[k] & 0xC0) == 0x80;
+}
+
 void *march_string_to_codepoints(void *s) {
     march_string *ss = (march_string *)s;
     const unsigned char *d = (const unsigned char *)ss->data;
@@ -13387,18 +13392,21 @@ void *march_string_to_codepoints(void *s) {
     int64_t cap = len > 0 ? len : 1, n = 0;
     int64_t *cps = (int64_t *)malloc(sizeof(int64_t) * (size_t)cap);
     for (int64_t i = 0; i < len; ) {
-        unsigned b = d[i];
-        if (b < 0x80)                        { cps[n++] = b;                      i += 1; }
-        else if (b < 0xE0 && i + 1 < len)    { cps[n++] = ((int64_t)(b - 0xC0) << 6)
-                                                        | (d[i+1] - 0x80);        i += 2; }
-        else if (b < 0xF0 && i + 2 < len)    { cps[n++] = ((int64_t)(b - 0xE0) << 12)
-                                                        | ((int64_t)(d[i+1] - 0x80) << 6)
-                                                        | (d[i+2] - 0x80);        i += 3; }
-        else if (b >= 0xF0 && i + 3 < len)   { cps[n++] = ((int64_t)(b - 0xF0) << 18)
-                                                        | ((int64_t)(d[i+1] - 0x80) << 12)
-                                                        | ((int64_t)(d[i+2] - 0x80) << 6)
-                                                        | (d[i+3] - 0x80);        i += 4; }
-        else                                 { cps[n++] = b;                      i += 1; }
+        int64_t b = d[i], cp = -1, w = 1;
+        if (b < 0x80) { cp = b; }
+        else if (b >= 0xC2 && b <= 0xDF && cp_cont(d, len, i + 1)) {
+            cp = ((b & 0x1F) << 6) | (d[i+1] & 0x3F); w = 2;
+        } else if (b >= 0xE0 && b <= 0xEF && cp_cont(d, len, i + 1) && cp_cont(d, len, i + 2)) {
+            cp = ((b & 0x0F) << 12) | ((int64_t)(d[i+1] & 0x3F) << 6) | (d[i+2] & 0x3F); w = 3;
+            if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) cp = -1;
+        } else if (b >= 0xF0 && b <= 0xF4 && cp_cont(d, len, i + 1) && cp_cont(d, len, i + 2)
+                   && cp_cont(d, len, i + 3)) {
+            cp = ((b & 0x07) << 18) | ((int64_t)(d[i+1] & 0x3F) << 12)
+               | ((int64_t)(d[i+2] & 0x3F) << 6) | (d[i+3] & 0x3F); w = 4;
+            if (cp < 0x10000 || cp > 0x10FFFF) cp = -1;
+        }
+        if (cp < 0) { cps[n++] = b; i += 1; }
+        else        { cps[n++] = cp; i += w; }
     }
     void *list = make_nil();
     for (int64_t i = n - 1; i >= 0; i--)
@@ -13685,7 +13693,9 @@ void *march_string_trim_end(void *s) {
 
 void *march_string_repeat(void *s, int64_t n) {
     march_string *ss = (march_string *)s;
-    if (n <= 0) return march_string_lit("", 0);
+    /* An empty string repeats to "" at once: looping n times over nothing
+     * hung for a huge n. */
+    if (n <= 0 || ss->len == 0) return march_string_lit("", 0);
     int64_t total;
     /* Bug fix: ss->len * n silently overflows when both values are large,
      * producing a tiny allocation that the memcpy loop then overflows.
