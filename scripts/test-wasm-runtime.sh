@@ -365,12 +365,18 @@ for (const [fn, s, sub, want] of [
 }
 
 for (const [s, want] of [
-  ['0', 0], ['42', 42], ['-42', -42], ['+7', 7], ['  12', 12], ['\t\n3', 3], ['007', 7],
+  ['0', 0], ['42', 42], ['-42', -42], ['+7', 7], ['007', 7], ['-0', 0],
   ['1073741823', 1073741823], ['-1073741824', -1073741824],
+  // One grammar on every backend (test/native/string_to_int_grammar.march):
+  // the whole string is [+-]?[0-9]+, so no whitespace on either side.
+  ['  12', null], ['\t\n3', null], ['12\u0000abc', null], ['1_000', null],
   ['', null], ['-', null], ['+', null], ['12 ', null], ['1 2', null], ['12a', null],
-  ['a12', null], ['1.5', null], ['--1', null], ['0x10', null], ['1e3', null],
+  ['a12', null], ['1.5', null], ['--1', null], ['0x10', null], ['0b11', null], ['1e3', null],
   // Out of March's Int range on every target.
   ['4611686018427387904', null], ['99999999999999999999999999', null],
+  // 20 digits whose value wraps a 64-bit accumulator.
+  ['18446744073709551620', null], ['18446744073709551617', null],
+  ['-18446744073709551620', null], ['20000000000000000000', null],
   // In range natively, but past the 31 bits a wasm32 Some(Int) word holds: None, not a wrong number.
   ['1073741824', null], ['-1073741825', null], ['4611686018427387903', null],
 ]) {

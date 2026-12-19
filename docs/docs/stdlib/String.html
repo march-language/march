@@ -546,7 +546,7 @@ march&gt; <span class="tok-ty">String</span>.starts_with(<span class="tok-str">&
 <span class="tok-kw">false</span>
 march&gt; <span class="tok-ty">String</span>.starts_with(<span class="tok-str">&quot;hello&quot;</span>, <span class="tok-str">&quot;&quot;</span>)
 <span class="tok-kw">true</span></code></pre><p>Cost: O(|prefix|).</p></div></div>
-<div class="item" id="fn-to_codepoints"><div class="ih"><span class="badge bfn">fn</span><span class="name">to_codepoints</span><span class="sig">to_codepoints(s : String) : List(Int)</span><a class="anchor-link" href="#fn-to_codepoints" title="Link">#</a></div><div class="ib"><p>Extract all Unicode codepoints from a string as an Int list. Each codepoint is yielded as a separate integer in the range 0x0 to 0x10FFFF.</p><p>Returns a list ordered left-to-right. Invalid UTF-8 sequences are treated as individual byte values (0x0 to 0xFF); well-formed March strings will not encounter this case.</p><pre data-try="String.to_codepoints(&quot;A&quot;)
+<div class="item" id="fn-to_codepoints"><div class="ih"><span class="badge bfn">fn</span><span class="name">to_codepoints</span><span class="sig">to_codepoints(s : String) : List(Int)</span><a class="anchor-link" href="#fn-to_codepoints" title="Link">#</a></div><div class="ib"><p>Extract all Unicode codepoints from a string as an Int list. Each codepoint is yielded as a separate integer in the range 0x0 to 0x10FFFF.</p><p>Returns a list ordered left-to-right. Bytes that are not valid UTF-8 (RFC 3629: a stray continuation byte, a truncated sequence, an overlong form or a surrogate) come back one byte at a time as their own values (0x80 to 0xFF); well-formed March strings will not encounter this case.</p><pre data-try="String.to_codepoints(&quot;A&quot;)
 String.to_codepoints(&quot;é&quot;)
 String.to_codepoints(&quot;AB&quot;)
 String.to_codepoints(&quot;😀&quot;)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">String</span>.to_codepoints(<span class="tok-str">&quot;A&quot;</span>)
@@ -565,12 +565,18 @@ march&gt; <span class="tok-ty">String</span>.to_float(<span class="tok-str">&quo
 <span class="tok-kw">true</span>
 march&gt; <span class="tok-ty">String</span>.to_float(<span class="tok-str">&quot;abc&quot;</span>)
 <span class="tok-ty">Err</span>(<span class="tok-str">&quot;not a valid float: abc&quot;</span>)</code></pre><p>Cost: O(n).</p></div></div>
-<div class="item" id="fn-to_int"><div class="ih"><span class="badge bfn">fn</span><span class="name">to_int</span><span class="sig">to_int(s)</span><a class="anchor-link" href="#fn-to_int" title="Link">#</a></div><div class="ib"><p>Parse <code>s</code> as a decimal integer. Returns <code>Ok(n)</code> on success, <code>Err(msg)</code> if the string is not a valid integer.</p><pre data-try="String.to_int(&quot;42&quot;)
+<div class="item" id="fn-to_int"><div class="ih"><span class="badge bfn">fn</span><span class="name">to_int</span><span class="sig">to_int(s)</span><a class="anchor-link" href="#fn-to_int" title="Link">#</a></div><div class="ib"><p>Parse <code>s</code> as a decimal integer: the whole string is an optional <code>+</code> or <code>-</code>, then one or more ASCII digits. No whitespace, <code>_</code> separators or <code>0x</code>/<code>0o</code>/<code>0b</code> prefixes. Returns <code>Ok(n)</code> on success, <code>Err(msg)</code> if the string is not a valid integer or its value does not fit an <code>Int</code>.</p><pre data-try="String.to_int(&quot;42&quot;)
 String.to_int(&quot;-7&quot;)
+String.to_int(&quot;+007&quot;)
+String.to_int(&quot; 1&quot;)
 String.to_int(&quot;abc&quot;)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">String</span>.to_int(<span class="tok-str">&quot;42&quot;</span>)
 <span class="tok-ty">Ok</span>(<span class="tok-num">42</span>)
 march&gt; <span class="tok-ty">String</span>.to_int(<span class="tok-str">&quot;-7&quot;</span>)
 <span class="tok-ty">Ok</span>(-<span class="tok-num">7</span>)
+march&gt; <span class="tok-ty">String</span>.to_int(<span class="tok-str">&quot;+007&quot;</span>)
+<span class="tok-ty">Ok</span>(<span class="tok-num">7</span>)
+march&gt; <span class="tok-ty">String</span>.to_int(<span class="tok-str">&quot; 1&quot;</span>)
+<span class="tok-ty">Err</span>(<span class="tok-str">&quot;not a valid integer:  1&quot;</span>)
 march&gt; <span class="tok-ty">String</span>.to_int(<span class="tok-str">&quot;abc&quot;</span>)
 <span class="tok-ty">Err</span>(<span class="tok-str">&quot;not a valid integer: abc&quot;</span>)</code></pre><p>Cost: O(n).</p></div></div>
 <div class="item" id="fn-to_lowercase"><div class="ih"><span class="badge bfn">fn</span><span class="name">to_lowercase</span><span class="sig">to_lowercase(s) do string_to_lowercase(s) end</span><a class="anchor-link" href="#fn-to_lowercase" title="Link">#</a></div><div class="ib"><p>Convert all ASCII letters in <code>s</code> to lowercase.</p><pre data-try="String.to_lowercase(&quot;HELLO WORLD&quot;)" data-try-kind="transcript"><code>march&gt; <span class="tok-ty">String</span>.to_lowercase(<span class="tok-str">&quot;HELLO WORLD&quot;</span>)

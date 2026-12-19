@@ -1,0 +1,3 @@
+mod Parser do
+  fn line_col(_input : String, _pos : Int) : (Int, Int) do (99, 99) end
+end

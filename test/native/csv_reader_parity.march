@@ -1,0 +1,87 @@
+-- Csv reads the same rows interpreted and compiled. The interpreter's reader
+-- (lib/eval/eval_net.ml) is the reference, with its bare-CR bug fixed: it
+-- used to append the byte after a bare CR to the row's last field. The C
+-- reader (runtime/march_runtime.c) toggled quote mode on any `"`, dropped a
+-- lone empty last field, compared a signed char delimiter, and cut fields at
+-- 65535 bytes. A delimiter that is not exactly one byte is an Err in both.
+-- Run compiled and interpreted (the JS target has no Csv), both diffed
+-- against ONE .expected.
+mod Main do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Process
+
+  fn sizes(rows) do
+    List.map(rows, fn row -> List.map(row, fn f -> string_byte_length(f)))
+  end
+
+  fn show(r) do
+    match r do
+      Ok(rows) ->
+        let total = List.fold_left(sizes(rows), 0, fn (acc, row) ->
+          List.fold_left(row, acc, fn (a, n) -> a + n))
+        if total > 200 do "Ok(sizes " ++ to_string(sizes(rows)) ++ ")"
+        else "Ok(" ++ to_string(rows) ++ ")" end
+      Err(e) -> "Err(" ++ to_string(e) ++ ")"
+    end
+  end
+
+  fn path_for(name : String) : String do
+    "/tmp/march_csv_reader_parity_" ++ int_to_string(Authority.must(Process.pid())) ++ "_" ++ name ++ ".csv"
+  end
+
+  fn read(name : String, content : String, delim : String, mode) do
+    let path = path_for(name)
+    match Authority.must(File.write(path, content)) do
+      Err(_) -> panic("write failed")
+      Ok(_) -> ()
+    end
+    let r = Authority.must(Csv.read_all(path, delim, mode))
+    match Authority.must(File.delete(path)) do _ -> () end
+    println(name ++ ": " ++ show(r))
+  end
+
+  fn main() : () needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
+    read("bare_cr", "a,b\rc,d\r", ",", :rfc4180)
+    read("bare_cr_simple", "a,b\rc,d\r", ",", :simple)
+    read("crlf", "a,b\r\nc,d\r\n", ",", :rfc4180)
+    read("cr_then_eof", "a\r", ",", :rfc4180)
+    read("mid_quote", "a\"b,c\nd,e\n", ",", :rfc4180)
+    read("space_then_quote", " \"a\",c", ",", :rfc4180)
+    read("lone_empty_quoted", "\"\"", ",", :rfc4180)
+    read("doubled_quote", "\"x\"\"y\",z\n", ",", :rfc4180)
+    read("after_close_quote", "\"x\"y,z\n", ",", :rfc4180)
+    read("quoted_newline", "\"a\nb\",c\n", ",", :rfc4180)
+    read("quoted_cr", "\"a\rb\",c\rd\n", ",", :rfc4180)
+    read("empty_line", "a\n\nb", ",", :rfc4180)
+    read("blank_spaces_line", "a\n  \nb\n", ",", :rfc4180)
+    read("no_final_newline", "a,b", ",", :rfc4180)
+    read("trailing_delim", "a,\n,\n", ",", :rfc4180)
+    read("unterminated", "\"unterminated", ",", :rfc4180)
+    read("empty_file", "", ",", :rfc4180)
+    read("semicolon", "a;b\n1;2\n", ";", :rfc4180)
+    read("tab_simple", "a\t\"b\"\n", "\t", :simple)
+    read("high_byte_delim", "a\xffb\n", "\xff", :rfc4180)
+    read("big_plain", String.repeat("x", 70000) ++ ",y\n", ",", :rfc4180)
+    read("big_quoted", "\"" ++ String.repeat("ab\ncd", 16000) ++ "\",z\n", ",", :rfc4180)
+    read("multibyte_delim", "a\xc3\xa9b\n", "\xc3\xa9", :rfc4180)
+    read("empty_delim", "a,b\n", "", :rfc4180)
+    let p = path_for("each_row")
+    match Authority.must(File.write(p, "h1,h2\na,b\rc,d\n")) do
+      Err(_) -> panic("write failed")
+      Ok(_) -> ()
+    end
+    let r1 = Authority.must(Csv.each_row(p, ",", :rfc4180, fn row -> println("each_row: " ++ to_string(row))))
+    println("each_row -> " ++ to_string(r1))
+    let r2 = Authority.must(Csv.each_row_with_header(p, ",", :rfc4180, fn (h, row) ->
+      println("with_header: " ++ to_string(h) ++ " " ++ to_string(row))))
+    println("each_row_with_header -> " ++ to_string(r2))
+    let r3 = Authority.must(Csv.each_row(p, "ab", :rfc4180, fn row -> println("never: " ++ to_string(row))))
+    println("each_row bad delim -> " ++ to_string(r3))
+    let r4 = Authority.must(Csv.each_row_with_header(p, "", :rfc4180, fn (h, row) -> println("never")))
+    println("each_row_with_header bad delim -> " ++ to_string(r4))
+    match Authority.must(File.delete(p)) do _ -> () end
+    ()
+  end
+end

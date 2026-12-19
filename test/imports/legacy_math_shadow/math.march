@@ -1,0 +1,3 @@
+mod Math do
+  fn abs(_x : Float) : Float do 99.0 end
+end

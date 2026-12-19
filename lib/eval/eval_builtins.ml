@@ -215,6 +215,26 @@ let json_number_text (f : float) : string =
   else if Float.is_finite f then json_format_float_js f
   else "null"
 
+(* string_repeat / String.repeat.  The same limits and messages as native
+   march_string_repeat (runtime/march_runtime.c): "" at once for an empty
+   string or n <= 0; a result over [repeat_max_bytes] (OCaml's
+   Sys.max_string_length on a 64-bit host, which native also uses) is
+   "string too large (repeat overflow)"; a smaller one that cannot be
+   allocated is "out of memory", not an uncaught OCaml exception. *)
+let repeat_max_bytes = Sys.max_string_length
+
+let repeat_string (s : string) (n : int) : value =
+  let len = String.length s in
+  if len = 0 || n <= 0 then VString ""
+  else if n > repeat_max_bytes / len then
+    eval_error "string too large (repeat overflow)"
+  else
+    match Bytes.create (len * n) with
+    | exception Out_of_memory -> eval_error "out of memory"
+    | b ->
+      for i = 0 to n - 1 do Bytes.blit_string s 0 b (i * len) len done;
+      VString (Bytes.unsafe_to_string b)
+
 let try_call_thunk (thunk : value) : value =
   let restore_stack = !Eval_prim.march_stack_mark () in
   let err s = restore_stack (); VCon ("Err", [VString s]) in
@@ -740,6 +760,15 @@ let base_env : env =
         | _ -> eval_error "float_to_string: expected float"))
   ; ("string_to_int", VBuiltin ("string_to_int", function
         | [VString s] ->
+          (* One grammar on every backend: the whole string is
+             `[+-]?[0-9]+`.  Checked here because `int_of_string` also takes
+             `0x`/`0o`/`0b`/`0u` prefixes and `_` separators; once the text is
+             plain decimal it only adds the range check. *)
+          let n = String.length s in
+          let start = if n > 0 && (s.[0] = '+' || s.[0] = '-') then 1 else 0 in
+          let rec digits i = i >= n || (s.[i] >= '0' && s.[i] <= '9' && digits (i + 1)) in
+          if start >= n || not (digits start) then VCon ("None", [])
+          else
           (try VCon ("Some", [VInt (int_of_string s)])
            with Failure _ ->
              (* A narrow host (the browser REPL) rejects a decimal native
@@ -1536,7 +1565,14 @@ let base_env : env =
         | [VInt base; VInt exp] ->
           if exp < 0 then eval_error "int_pow: negative exponent"
           else
-            let rec go acc b e = if e = 0 then acc else go (int_wrapping_mul acc b) b (e - 1)
+            (* Square and multiply, wrapping like the native march_int_pow:
+               logarithmic in [exp], and the same results as multiplying
+               [exp] times. *)
+            let rec go acc b e =
+              if e = 0 then acc
+              else
+                let acc = if e land 1 = 1 then int_wrapping_mul acc b else acc in
+                go acc (int_wrapping_mul b b) (e lsr 1)
             in VInt (go 1 base exp)
         | _ -> eval_error "int_pow: expected two ints"))
   ; ("int_div", VBuiltin ("int_div", function
@@ -1908,7 +1944,15 @@ let base_env : env =
           VString (String.concat sep (to_strings lst))
         | _ -> eval_error "string_join: expected list and string separator"))
   ; ("string_trim", VBuiltin ("string_trim", function
-        | [VString s] -> VString (String.trim s)
+        | [VString s] ->
+          (* Space, tab, LF and CR only, as documented and as compiled code
+             does. OCaml's String.trim also strips form feed. *)
+          let is_ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' in
+          let n = String.length s in
+          let i = ref 0 and j = ref n in
+          while !i < !j && is_ws s.[!i] do incr i done;
+          while !j > !i && is_ws s.[!j - 1] do decr j done;
+          VString (String.sub s !i (!j - !i))
         | _ -> eval_error "string_trim: expected string"))
   ; ("string_trim_start", VBuiltin ("string_trim_start", function
         | [VString s] ->
@@ -1951,62 +1995,39 @@ let base_env : env =
         | _ -> eval_error "string_from_chars: expected list of chars"))
   ; ("string_to_codepoints", VBuiltin ("string_to_codepoints", function
         | [VString s] ->
-          let codepoints = ref [] in
+          (* UTF-8 per RFC 3629, the same decoder as march_string_to_codepoints
+             and String.to_codepoints: a lead byte must be followed by enough
+             continuation bytes, and overlong forms, surrogates and values
+             above 0x10FFFF are invalid. A byte that does not start a valid
+             sequence gives its own value and advances one byte. *)
           let len = String.length s in
-          let i = ref 0 in
-          while !i < len do
-            let byte = Char.code s.[!i] in
-            if byte < 0x80 then begin
-              (* 1-byte: 0xxxxxxx *)
-              codepoints := VInt byte :: !codepoints;
-              incr i
-            end else if byte < 0xE0 then begin
-              (* 2-byte: 110xxxxx 10xxxxxx *)
-              if !i + 1 < len then begin
-                let byte2 = Char.code s.[!i + 1] in
-                let cp = ((byte - 0xC0) lsl 6) lor (byte2 - 0x80) in
-                codepoints := VInt cp :: !codepoints;
-                i := !i + 2
-              end else begin
-                codepoints := VInt byte :: !codepoints;
-                incr i
-              end
-            end else if byte < 0xF0 then begin
-              (* 3-byte: 1110xxxx 10xxxxxx 10xxxxxx *)
-              if !i + 2 < len then begin
-                let byte2 = Char.code s.[!i + 1] in
-                let byte3 = Char.code s.[!i + 2] in
-                let cp = ((byte - 0xE0) lsl 12) lor ((byte2 - 0x80) lsl 6) lor (byte3 - 0x80) in
-                codepoints := VInt cp :: !codepoints;
-                i := !i + 3
-              end else begin
-                codepoints := VInt byte :: !codepoints;
-                incr i
-              end
-            end else begin
-              (* 4-byte: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx *)
-              if !i + 3 < len then begin
-                let byte2 = Char.code s.[!i + 1] in
-                let byte3 = Char.code s.[!i + 2] in
-                let byte4 = Char.code s.[!i + 3] in
-                let cp = ((byte - 0xF0) lsl 18) lor ((byte2 - 0x80) lsl 12) lor
-                         ((byte3 - 0x80) lsl 6) lor (byte4 - 0x80) in
-                codepoints := VInt cp :: !codepoints;
-                i := !i + 4
-              end else begin
-                codepoints := VInt byte :: !codepoints;
-                incr i
-              end
-            end
-          done;
-          (* Build list in order (reversed because we built with cons) *)
-          List.fold_right (fun cp acc -> VCon ("Cons", [cp; acc])) (List.rev !codepoints) (VCon ("Nil", []))
+          let cont k = k < len && Char.code s.[k] land 0xC0 = 0x80 in
+          let bits k = Char.code s.[k] land 0x3F in
+          let rec go i acc =
+            if i >= len then List.rev acc
+            else
+              let b = Char.code s.[i] in
+              let seq =
+                if b < 0x80 then Some (b, 1)
+                else if b >= 0xC2 && b <= 0xDF && cont (i + 1) then
+                  Some (((b land 0x1F) lsl 6) lor bits (i + 1), 2)
+                else if b >= 0xE0 && b <= 0xEF && cont (i + 1) && cont (i + 2) then
+                  let cp = ((b land 0x0F) lsl 12) lor (bits (i + 1) lsl 6) lor bits (i + 2) in
+                  if cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF) then None else Some (cp, 3)
+                else if b >= 0xF0 && b <= 0xF4 && cont (i + 1) && cont (i + 2) && cont (i + 3) then
+                  let cp = ((b land 0x07) lsl 18) lor (bits (i + 1) lsl 12)
+                           lor (bits (i + 2) lsl 6) lor bits (i + 3) in
+                  if cp < 0x10000 || cp > 0x10FFFF then None else Some (cp, 4)
+                else None
+              in
+              match seq with
+              | Some (cp, w) -> go (i + w) (cp :: acc)
+              | None -> go (i + 1) (b :: acc)
+          in
+          List.fold_right (fun cp acc -> VCon ("Cons", [VInt cp; acc])) (go 0 []) (VCon ("Nil", []))
         | _ -> eval_error "string_to_codepoints: expected string"))
   ; ("string_repeat", VBuiltin ("string_repeat", function
-        | [VString s; VInt n] ->
-          let buf = Buffer.create (String.length s * max 0 n) in
-          for _ = 1 to n do Buffer.add_string buf s done;
-          VString (Buffer.contents buf)
+        | [VString s; VInt n] -> repeat_string s n
         | _ -> eval_error "string_repeat: expected string and int"))
   ; ("string_reverse", VBuiltin ("string_reverse", function
         | [VString s] ->
@@ -4375,10 +4396,7 @@ let base_env : env =
           else VString (s ^ String.make (width - ls) fill.[0])
         | _ -> eval_error "String.pad_right: expected string, int, char-string"))
   ; ("String.repeat", VBuiltin ("String.repeat", function
-        | [VString s; VInt n] ->
-          let buf = Buffer.create (String.length s * max 0 n) in
-          for _ = 1 to n do Buffer.add_string buf s done;
-          VString (Buffer.contents buf)
+        | [VString s; VInt n] -> repeat_string s n
         | _ -> eval_error "String.repeat: expected string and int"))
   ; ("String.reverse", VBuiltin ("String.reverse", function
         | [VString s] ->

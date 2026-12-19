@@ -576,6 +576,36 @@ let () =
       Alcotest.test_case "Stats module"
         `Quick (run_stdlib_test "test_stats.march" "TestStats");
     ]);
+    (* Property tests kept from the 2026-12-17 stdlib fuzzing pass
+       (specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25). *)
+    ("fuzz_formats", [
+      Alcotest.test_case "fuzz properties: Yaml and Toml"
+        `Quick (run_stdlib_test "test_fuzz_formats.march" "TestFuzzFormats");
+    ]);
+    ("fuzz_text", [
+      Alcotest.test_case "fuzz properties: text formats and parsers"
+        `Quick (run_stdlib_test "test_fuzz_text.march" "TestFuzzText");
+    ]);
+    ("fuzz_collections", [
+      Alcotest.test_case "fuzz properties: collections"
+        `Quick (run_stdlib_test "test_fuzz_collections.march" "TestFuzzCollections");
+    ]);
+    ("fuzz_numeric", [
+      Alcotest.test_case "fuzz properties: BigInt and Decimal"
+        `Quick (run_stdlib_test "test_fuzz_numeric.march" "TestFuzzNumeric");
+    ]);
+    ("fuzz_stats", [
+      Alcotest.test_case "fuzz properties: Stats"
+        `Quick (run_stdlib_test "test_fuzz_stats.march" "TestFuzzStats");
+    ]);
+    ("fuzz_datetime", [
+      Alcotest.test_case "fuzz properties: DateTime"
+        `Quick (run_stdlib_test "test_fuzz_datetime.march" "TestFuzzDateTime");
+    ]);
+    ("fuzz_distributed", [
+      Alcotest.test_case "fuzz properties: CRDTs, clocks, framing, buffers"
+        `Quick (run_stdlib_test "test_fuzz_distributed.march" "TestFuzzDistributed");
+    ]);
     ("random", [
       Alcotest.test_case "Random module"
         `Quick (run_stdlib_test "test_random.march" "TestRandom");

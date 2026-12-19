@@ -52,6 +52,12 @@ mod Csv do
   -- Result of csv_next_row: either end-of-file or a parsed row.
   ptype CsvRow = CsvEof | Row(List(String))
 
+  -- The readers split on one byte. A delimiter of any other length (empty,
+  -- or a multi-byte character such as "é") is refused, in both modes.
+  pfn bad_delimiter() do
+    Err(CsvParseError("delimiter must be a single byte"))
+  end
+
   -- Internal streaming loop: call callback(fields) for each row.
   @[diverges] pfn each_row_loop(handle, callback) do
     match csv_next_row(handle) do
@@ -69,13 +75,14 @@ mod Csv do
   …); `mode` is `:simple` (split-only, no quoting) or `:rfc4180`
   (full RFC 4180 with quoted fields, `""` escapes, embedded newlines).
 
-  Only the first character of `delimiter` is used.  Each row's fields
-  are passed in order; trailing CR/LF is stripped.
+  `delimiter` must be exactly one byte.  Each row's fields are passed
+  in order; trailing CR/LF is stripped.
 
   The file handle is closed when iteration reaches EOF, and also when
   the callback panics (the panic then continues to the caller).
   Returns `Ok(:ok)` on success, `Err(FileError(message))` if the file
-  cannot be opened.
+  cannot be opened, and `Err(CsvParseError(message))` if `delimiter` is
+  not exactly one byte.
 
   ## Examples
 
@@ -84,7 +91,8 @@ mod Csv do
   """
   fn each_row(path, delimiter, mode, callback) do
     let? _ = Authority.check("IO.FileRead", path)
-    let performed = match csv_open(path, delimiter, mode) do
+    let performed = if string_byte_length(delimiter) != 1 do bad_delimiter()
+    else match csv_open(path, delimiter, mode) do
     Err(e) -> Err(e)
     Ok(handle) -> do
       try_finally(
@@ -93,7 +101,7 @@ mod Csv do
       )
       Ok(:ok)
     end
-    end
+    end end
     Ok(performed)
   end
 
@@ -108,8 +116,9 @@ mod Csv do
   doc """
   Eagerly read every row of `path` into a `List(List(String))`.
   Returns `Ok(rows)` (in file order, one list of fields per record) or
-  `Err(FileError(message))` if the file cannot be opened.  Use
-  `each_row/4` for files that don't comfortably fit in memory.
+  `Err(FileError(message))` if the file cannot be opened
+  (`Err(CsvParseError(message))` if `delimiter` is not exactly one byte).
+  Use `each_row/4` for files that don't comfortably fit in memory.
 
   ## Examples
 
@@ -119,14 +128,15 @@ mod Csv do
   """
   fn read_all(path, delimiter, mode) do
     let? _ = Authority.check("IO.FileRead", path)
-    let performed = match csv_open(path, delimiter, mode) do
+    let performed = if string_byte_length(delimiter) != 1 do bad_delimiter()
+    else match csv_open(path, delimiter, mode) do
     Err(e) -> Err(e)
     Ok(handle) -> do
       let rows = collect_loop(handle, Nil)
       csv_close(handle)
       Ok(rows)
     end
-    end
+    end end
     Ok(performed)
   end
 
@@ -147,7 +157,8 @@ mod Csv do
   is the parsed first row.  An empty file (or a header-only file)
   yields `Ok(:ok)` without invoking the callback.  Closes the file on
   EOF and when the callback panics.  `Err(FileError(message))` if
-  the file cannot be opened.
+  the file cannot be opened, `Err(CsvParseError(message))` if
+  `delimiter` is not exactly one byte.
 
   ## Examples
 
@@ -156,7 +167,8 @@ mod Csv do
   """
   fn each_row_with_header(path, delimiter, mode, callback) do
     let? _ = Authority.check("IO.FileRead", path)
-    let performed = match csv_open(path, delimiter, mode) do
+    let performed = if string_byte_length(delimiter) != 1 do bad_delimiter()
+    else match csv_open(path, delimiter, mode) do
     Err(e) -> Err(e)
     Ok(handle) -> do
       match csv_next_row(handle) do
@@ -173,7 +185,7 @@ mod Csv do
       end
       end
     end
-    end
+    end end
     Ok(performed)
   end
 

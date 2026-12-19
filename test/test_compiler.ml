@@ -9592,7 +9592,7 @@ end
     false errored
 
 (* A user module whose dotted name's LEADING SEGMENT collides with a stdlib
-   module ("Depot" is in [stdlib_module_names], as is "Env", "Ast", …) must
+   module ("Depot" was once in the resolver's stdlib name list) must
    still resolve from the search path.  Before dotted candidates existed
    [import_refs] yielded only the first segment, so `use Depot.Query` was
    skipped as stdlib and step 2's auto-discovery picked the user file up;
@@ -9658,6 +9658,161 @@ end
         Alcotest.(check bool)
           "an unreferenced sibling test module survives reachability pruning"
           true mentions_sibling))
+
+(* `use M.*` resolves for EVERY module the bundled stdlib declares.  The
+   resolver used to decide "this import is served by the stdlib" from a
+   hand-kept name list that had drifted to 58 of the stdlib's modules, so a
+   plain `march` run of `use Yaml.*` / `use Toml.*` (and ~90 others: UUID,
+   Xml, Msgpack, Deque, …) reported "Module `Yaml` not found (looked for
+   `yaml.march` in the source directory)".  The entry sits alone in a fresh
+   directory, so no same-named user file can stand in for the stdlib one.
+   (specs/progress/2026-12-19-use-yaml-toml-module-not-found.md) *)
+let test_use_every_stdlib_module_resolves () =
+  let stdlib_dir =
+    match March_modules.Module_registry.find_stdlib_dir () with
+    | Some d -> d
+    | None -> Alcotest.fail "stdlib directory not found"
+  in
+  let mods =
+    Sys.readdir stdlib_dir |> Array.to_list
+    |> List.filter (fun f -> Filename.check_suffix f ".march")
+    |> List.sort compare
+    |> List.filter_map (fun f ->
+        March_modules.Module_registry.declared_module_of_file
+          (Filename.concat stdlib_dir f))
+  in
+  (* A vacuity guard: an empty or near-empty scan would pass trivially. *)
+  Alcotest.(check bool) "scanned the stdlib's modules" true (List.length mods > 100);
+  List.iter (fun must ->
+      Alcotest.(check bool) (must ^ " is among the scanned modules") true
+        (List.mem must mods))
+    [ "Yaml"; "Toml"; "Json" ];
+  let entry_src =
+    "mod UseEveryStdlib do\n"
+    ^ String.concat "" (List.map (fun m -> "  use " ^ m ^ ".*\n") mods)
+    ^ "  fn main() do 0 end\nend\n"
+  in
+  let dir = Filename.temp_file "march_use_stdlib_" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  Fun.protect ~finally:(fun () ->
+      try ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dir)))
+      with _ -> ())
+    (fun () ->
+      let entry_path = Filename.concat dir "entry.march" in
+      let oc = open_out entry_path in
+      output_string oc entry_src; close_out oc;
+      let saved_lib_path = Sys.getenv_opt "MARCH_LIB_PATH" in
+      Unix.putenv "MARCH_LIB_PATH" "";
+      let m = parse_and_desugar entry_src in
+      let (errs, _, _) =
+        Fun.protect
+          ~finally:(fun () ->
+              Unix.putenv "MARCH_LIB_PATH" (Option.value ~default:"" saved_lib_path))
+          (fun () ->
+             March_resolver.Resolver.resolve_imports ~source_file:entry_path m) in
+      let unresolved =
+        List.map (fun (name, _, _) -> name) errs |> List.sort_uniq compare in
+      Alcotest.(check (list string))
+        "every stdlib module resolves under `use M.*`" [] unresolved)
+
+(* Resolve [entry_src] written as entry.march in a fresh directory holding
+   [files], with MARCH_LIB_PATH empty (restored afterwards).  Returns the
+   resolver's (errors, user_files). *)
+let resolve_in_fresh_dir files entry_src =
+  let dir = Filename.temp_file "march_user_stdlib_name_" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  let saved_lib_path = Sys.getenv_opt "MARCH_LIB_PATH" in
+  Fun.protect ~finally:(fun () ->
+      Unix.putenv "MARCH_LIB_PATH" (Option.value ~default:"" saved_lib_path);
+      try ignore (Sys.command (Printf.sprintf "rm -rf %s" (Filename.quote dir)))
+      with _ -> ())
+    (fun () ->
+      let write name src =
+        let oc = open_out (Filename.concat dir name) in
+        output_string oc src; close_out oc in
+      List.iter (fun (n, src) -> write n src) files;
+      let entry_path = Filename.concat dir "entry.march" in
+      write "entry.march" entry_src;
+      Unix.putenv "MARCH_LIB_PATH" "";
+      let m = parse_and_desugar entry_src in
+      let (errs, _, user_files) =
+        March_resolver.Resolver.resolve_imports ~source_file:entry_path m in
+      (errs, user_files))
+
+let check_user_file_loaded ~what files entry_src expected_file =
+  let (errs, user_files) = resolve_in_fresh_dir files entry_src in
+  Alcotest.(check (list string)) (what ^ ": no resolve errors") []
+    (List.map (fun (_, _, msg) -> msg) errs);
+  Alcotest.(check bool) (what ^ ": loads the user's " ^ expected_file) true
+    (List.exists (fun f -> Filename.basename f = expected_file) user_files)
+
+(* The other side of [test_use_every_stdlib_module_resolves]: a user module
+   that shares a stdlib module's name still loads from the user's file,
+   wherever the resolver finds user modules, not only at the conventional
+   path.  `Parser` became a recognised stdlib name with that fix, and the
+   import of a stdlib name used to be dropped before any file lookup: a user
+   `mod Parser` in my_parser.march then bound to the stdlib Parser, silently
+   when the signatures matched. *)
+let user_mod name = Printf.sprintf "mod %s do\n  fn mine() do 8 end\nend\n" name
+
+let test_user_module_named_like_stdlib_still_loads () =
+  check_user_file_loaded ~what:"conventional path"
+    [ ("parser.march", user_mod "Parser") ]
+    "mod Entry do\n  import Parser\n  fn main() do Parser.mine() end\nend\n"
+    "parser.march"
+
+let test_user_stdlib_name_in_other_file_still_loads () =
+  check_user_file_loaded ~what:"stdlib name declared in a differently named file"
+    [ ("my_parser.march", user_mod "Parser") ]
+    "mod Entry do\n  use Parser\n  fn main() do Parser.mine() end\nend\n"
+    "my_parser.march"
+
+let test_user_nested_under_stdlib_name_still_loads () =
+  check_user_file_loaded ~what:"user module nested under a stdlib-named file module"
+    [ ("my_parser.march",
+       "mod Parser do\n  mod Extra do\n    fn mine() do 8 end\n  end\nend\n") ]
+    "mod Entry do\n  use Parser.Extra\n  fn main() do Parser.Extra.mine() end\nend\n"
+    "my_parser.march"
+
+let test_user_prefix_of_stdlib_dotted_path_still_loads () =
+  check_user_file_loaded ~what:"user prefix of a stdlib dotted path"
+    [ ("js.march", "mod Js do\n  mod Dom do\n    fn mine() do 8 end\n  end\nend\n") ]
+    "mod Entry do\n  use Js.Dom\n  fn main() do Js.Dom.mine() end\nend\n"
+    "js.march"
+
+(* The 58 long-standing stdlib names (the resolver's old hand list: `List`,
+   `Math`, `Json`, …) never looked for a user module under `use`, and still
+   do not: not a `mod List` in some other file under the source directory
+   (test/native/entry_module_named_list.march under test/), and not a
+   conventional `math.march` / `list.march` beside the entry.  Loading those
+   made `use Math` print the user's 99.0 instead of the stdlib's 1.5, and
+   `use List.*` fail with missing_impl errors across the stdlib.
+   (specs/todos/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md) *)
+let check_user_file_not_loaded ~what files entry_src file =
+  let (errs, user_files) = resolve_in_fresh_dir files entry_src in
+  Alcotest.(check int) (what ^ ": no resolve errors") 0 (List.length errs);
+  Alcotest.(check bool) (what ^ ": " ^ file ^ " is not loaded") false
+    (List.exists (fun f -> Filename.basename f = file) user_files)
+
+let test_conventional_math_does_not_replace_stdlib () =
+  check_user_file_not_loaded ~what:"math.march beside the entry"
+    [ ("math.march", "mod Math do\n  fn abs(x : Float) : Float do 99.0 end\nend\n") ]
+    "mod Entry do\n  use Math\n  fn main() do Math.abs(-1.5) end\nend\n"
+    "math.march"
+
+let test_conventional_list_does_not_replace_stdlib () =
+  check_user_file_not_loaded ~what:"list.march beside the entry"
+    [ ("list.march", user_mod "List") ]
+    "mod Entry do\n  use List.*\n  fn main() do List.length([1, 2]) end\nend\n"
+    "list.march"
+
+let test_stray_mod_list_does_not_replace_stdlib () =
+  check_user_file_not_loaded ~what:"a stray mod List beside the entry"
+    [ ("entry_module_named_list.march", user_mod "List") ]
+    "mod Entry do\n  use List.*\n  fn main() do 0 end\nend\n"
+    "entry_module_named_list.march"
 
 (* Regression: [test_sibling_test_module_is_not_pruned] (48cf9263 /
    march-language/march#106) pins that a non-entry sibling TEST module itself
@@ -21062,6 +21217,30 @@ let compiler_suites =
           Alcotest.test_case
             "unreferenced sibling test module is not pruned"
             `Quick test_sibling_test_module_is_not_pruned;
+          Alcotest.test_case
+            "`use M.*` resolves for every stdlib module"
+            `Quick test_use_every_stdlib_module_resolves;
+          Alcotest.test_case
+            "a user module named like a stdlib module still loads from its file"
+            `Quick test_user_module_named_like_stdlib_still_loads;
+          Alcotest.test_case
+            "a user module named like a stdlib module, in another file, still loads"
+            `Quick test_user_stdlib_name_in_other_file_still_loads;
+          Alcotest.test_case
+            "a user submodule under a stdlib-named module still loads"
+            `Quick test_user_nested_under_stdlib_name_still_loads;
+          Alcotest.test_case
+            "a user prefix of a stdlib dotted path still loads"
+            `Quick test_user_prefix_of_stdlib_dotted_path_still_loads;
+          Alcotest.test_case
+            "a stray `mod List` beside the entry does not replace the stdlib"
+            `Quick test_stray_mod_list_does_not_replace_stdlib;
+          Alcotest.test_case
+            "a conventional math.march beside the entry does not replace the stdlib"
+            `Quick test_conventional_math_does_not_replace_stdlib;
+          Alcotest.test_case
+            "a conventional list.march beside the entry does not replace the stdlib"
+            `Quick test_conventional_list_does_not_replace_stdlib;
           Alcotest.test_case
             "lib module used only by a non-entry sibling test file is not pruned"
             `Quick test_lib_module_used_only_by_sibling_test_is_not_pruned;
