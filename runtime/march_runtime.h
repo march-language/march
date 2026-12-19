@@ -1390,6 +1390,10 @@ void   *march_vault_acquire_typed(void *name, void *element_type, int64_t create
 void   *march_vault_set(void *table, void *key, void *value);
 void   *march_vault_set_ttl(void *table, void *key, void *value, int64_t ttl_secs);
 void   *march_vault_get(void *table, void *key);
+/* As march_vault_get; also sets [*found] to 1 when [key] holds a live value
+ * and 0 otherwise, which the niche answer alone cannot tell apart from a
+ * stored None.  [found] may be NULL. */
+void   *march_vault_get_found(void *table, void *key, int64_t *found);
 void   *march_vault_drop(void *table, void *key);
 void   *march_vault_update(void *table, void *key, void *f);
 int64_t march_vault_size(void *table);
@@ -1407,6 +1411,7 @@ int64_t march_vault_live_tables(void);
 /* String-namespace helpers: accept a String name, auto-create/find vault. */
 void   *march_vault_ns_set(void *ns, void *key, void *value);
 void   *march_vault_ns_get(void *ns, void *key);
+void   *march_vault_ns_get_found(void *ns, void *key, int64_t *found);
 void   *march_vault_ns_drop(void *ns, void *key);
 
 /* Crypto builtins (march_extras.c). */

@@ -130,6 +130,7 @@ let table : (string * string) list = [
   ("march_vault_push_capped",      "IO.Mut");
   ("march_vault_ns_set",           "IO.Mut");
   ("march_vault_ns_get",           "IO.Mut");
+  ("march_vault_ns_get_found",     "IO.Mut");
   ("march_vault_ns_drop",          "IO.Mut");
   ("march_vault_whereis",          "IO.Mut");
   ("march_vault_reap",             "IO.Mut");
