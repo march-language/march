@@ -87,12 +87,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_175 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_179 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_175 in
-let $rc_174 : '_ = ++("methods=", $t14) in
+$rc_179 in
+let $rc_178 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_174 in
+$rc_178 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -136,7 +136,7 @@ List.max_onto(r, m)
 ## List.maximum_int
 fn List.maximum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1233, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1245, 18, 55);
 panic("List.maximum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -162,7 +162,7 @@ List.min_onto(r, m)
 ## List.minimum_int
 fn List.minimum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1210, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1222, 18, 55);
 panic("List.minimum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -188,6 +188,12 @@ List.product_onto(t, $t1)
 ## List.range
 fn List.range(start : Int, stop : Int) : List(Int) =
   let go : (Int, List(Int)) -> List(Int) = alloc $Clo_go$0_List_range(go$apply$0_List_range, start) in
+let $t3 : '_ = >=(start, stop) in
+case $t3 of
+  True() -> dec_rc $t3;
+dec_rc go;
+alloc Nil()
+  _ -> dec_rc $t3;
 let $t4 : '_ = -(stop, 1) in
 let $t5 : '_ = alloc Nil() in
 call_ptr go($t4, $t5)
@@ -197,7 +203,7 @@ fn List.range_step(start : Int, stop : Int, step : Int) : List(Int) =
   let $t1 : '_ = ==(step, 0) in
 case $t1 of
   True() -> dec_rc $t1;
-__panic_site("stdlib/list.march", 118, 20, 67);
+__panic_site("stdlib/list.march", 121, 20, 67);
 panic("List.range_step: step must be non-zero")
   _ -> dec_rc $t1;
 List.range_step_go(start, stop, step)
@@ -214,10 +220,29 @@ case $t2 of
   True() -> dec_rc $t2;
 alloc Nil()
   _ -> dec_rc $t2;
+let $t8 : '_ = let $t3 : '_ = >(step, 0) in
+case $t3 of
+  True() -> dec_rc $t3;
+let $t5 : '_ = let $t4 : '_ = int_max_value() in
+-($t4, step) in
+let $rc_4 : '_ = >(i, $t5) in
+dec_rc $t5;
+$rc_4
+  _ -> dec_rc $t3;
+let $t7 : '_ = let $t6 : '_ = int_min_value() in
+-($t6, step) in
+let $rc_5 : '_ = <(i, $t7) in
+dec_rc $t7;
+$rc_5 in
+case $t8 of
+  True() -> dec_rc $t8;
+let $t9 : '_ = alloc Nil() in
+alloc Cons(i, $t9)
+  _ -> dec_rc $t8;
 let next : '_ = +(i, step) in
-let $trmc3 : Cons = alloc_hole Cons(i, _) in
-List.range_step_go$dps(next, stop, step, $trmc3);
-$trmc3
+let $trmc4 : Cons = alloc_hole Cons(i, _) in
+List.range_step_go$dps(next, stop, step, $trmc4);
+$trmc4
 
 ## List.range_step_go$dps
 fn List.range_step_go$dps(i : Int, stop : Int, step : Int, $dst : List(Int)) : Unit =
@@ -229,9 +254,29 @@ case $t1 of
 <=(i, stop) in
 case $t2 of
   True() -> dec_rc $t2;
-let $trmc2 : List(Int) = alloc Nil() in
-$dst.1 <- $trmc2
+let $trmc3 : List(Int) = alloc Nil() in
+$dst.1 <- $trmc3
   _ -> dec_rc $t2;
+let $t8 : '_ = let $t3 : '_ = >(step, 0) in
+case $t3 of
+  True() -> dec_rc $t3;
+let $t5 : '_ = let $t4 : '_ = int_max_value() in
+-($t4, step) in
+let $rc_6 : '_ = >(i, $t5) in
+dec_rc $t5;
+$rc_6
+  _ -> dec_rc $t3;
+let $t7 : '_ = let $t6 : '_ = int_min_value() in
+-($t6, step) in
+let $rc_7 : '_ = <(i, $t7) in
+dec_rc $t7;
+$rc_7 in
+case $t8 of
+  True() -> dec_rc $t8;
+let $t9 : '_ = alloc Nil() in
+let $trmc2 : List(Int) = alloc Cons(i, $t9) in
+$dst.1 <- $trmc2
+  _ -> dec_rc $t8;
 let next : '_ = +(i, step) in
 let $trmc1 : Cons = alloc_hole Cons(i, _) in
 $dst.1 <- $trmc1;
@@ -304,16 +349,16 @@ fn go$apply$0_List_range($clo : Ptr(Unit), i : Int, acc : List(Int)) : List(Int)
 $clo in
 let start : Int = $clo.$fv1 in
 dec_rc $clo;
-let $t1 : '_ = <(i, start) in
+let acc2 : '_ = inc_rc i;
+alloc Cons(i, acc) in
+let $t1 : '_ = ==(i, start) in
 case $t1 of
   True() -> dec_rc $t1;
 dec_rc go;
-acc
+acc2
   _ -> dec_rc $t1;
-let $t2 : '_ = inc_rc i;
--(i, 1) in
-let $t3 : '_ = alloc Cons(i, acc) in
-call_ptr go($t2, $t3)
+let $t2 : '_ = -(i, 1) in
+call_ptr go($t2, acc2)
 
 ## keep
 fn keep(s : String) : List(String) =
@@ -323,22 +368,22 @@ alloc List.Cons(s, $t1)
 ## main
 fn main() : () =
   let ms : List({ addr : String, node_id : String }) = let $t5 : { addr : String, node_id : String } = let $t2 : String = let $t1 : String = int_to_string(0) in
-let $rc_173 : '_ = ++("n", $t1) in
+let $rc_177 : '_ = ++("n", $t1) in
 dec_rc $t1;
-$rc_173 in
+$rc_177 in
 let $t4 : String = let $t3 : String = int_to_string(0) in
-let $rc_172 : '_ = ++("a", $t3) in
+let $rc_176 : '_ = ++("a", $t3) in
 dec_rc $t3;
-$rc_172 in
+$rc_176 in
 { node_id = $t2, addr = $t4 } in
 let $t6 : List({ addr : String, node_id : String }) = alloc List.Nil({ addr : String, node_id : String })() in
 alloc List.Cons($t5, $t6) in
 let $t9 : String = let $t8 : Int = let $t7 : List(String) = closed(ms, "n0") in
-let $rc_171 : Int = List.length$List_String($t7) in
+let $rc_175 : Int = List.length$List_String($t7) in
 dec_rc $t7;
-$rc_171 in
+$rc_175 in
 int_to_string($t8) in
-let $rc_170 : () = println($t9) in
+let $rc_174 : () = println($t9) in
 dec_rc $t9;
-$rc_170
+$rc_174
 

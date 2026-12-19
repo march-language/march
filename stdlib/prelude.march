@@ -597,6 +597,48 @@ mod Prelude do
       end
     end
   end
+  -- Tuple Eq, per arity (2..5): componentwise, each by its own `==` (so a
+  -- component type's Eq impl decides). The compiled route for `==` on a tuple
+  -- holding such a component; the interpreter applies the same rule directly.
+  impl Eq((a, b)) when Eq(a), Eq(b) do
+    fn eq(s, t) do
+      let (s1, s2) = s
+      let (t1, t2) = t
+      s1 == t1 && s2 == t2
+    end
+  end
+
+  impl Eq((a, b, c)) when Eq(a), Eq(b), Eq(c) do
+    fn eq(s, t) do
+      let (s1, s2, s3) = s
+      let (t1, t2, t3) = t
+      s1 == t1 && s2 == t2 && s3 == t3
+    end
+  end
+
+  impl Eq((a, b, c, d)) when Eq(a), Eq(b), Eq(c), Eq(d) do
+    fn eq(s, t) do
+      let (s1, s2, s3, s4) = s
+      let (t1, t2, t3, t4) = t
+      s1 == t1 && s2 == t2 && s3 == t3 && s4 == t4
+    end
+  end
+
+  impl Eq((a, b, c, d, e)) when Eq(a), Eq(b), Eq(c), Eq(d), Eq(e) do
+    fn eq(s, t) do
+      let (s1, s2, s3, s4, s5) = s
+      let (t1, t2, t3, t4, t5) = t
+      s1 == t1 && s2 == t2 && s3 == t3 && s4 == t4 && s5 == t5
+    end
+  end
+
+  -- What compiled `==` and `!=` lower to (Mono.rewrite_calls) when a
+  -- hand-written `impl Eq` is reachable from the operand type: the type's
+  -- Eq impl decides. Not for direct use. `Eq.eq` and `if`, not a bare `eq`
+  -- or `not`: a bare Prelude call to either would forbid a program's own
+  -- top-level fn of that name (the prelude-collision check).
+  pfn __eq_op(a, b) do Eq.eq(a, b) end
+  pfn __ne_op(a, b) do if Eq.eq(a, b) do false else true end end
 
   -- ---- Polymorphic println and string conversion ----
 

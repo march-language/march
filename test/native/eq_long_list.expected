@@ -1,0 +1,9 @@
+List(Int) equal: equal
+List(Int) last differs: not equal
+List(Int) length differs: not equal
+List(String) equal: equal
+List(String) last differs: not equal
+List(String) length differs: not equal
+L equal: equal
+L last differs: not equal
+L length differs: not equal

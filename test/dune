@@ -13890,6 +13890,57 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (deps js_hash_containers.mjs march_runtime.mjs)
  (action (with-stdout-to js_hash_containers.out (run node js_hash_containers.mjs))))
 
+; ── `==` / `!=` on a type with a hand-written `impl Eq` run that impl on
+; every backend (directly, generically, inside containers, tuples and derived
+; wrappers). The same fixture runs compiled, interpreted and as --target js,
+; and all three are diffed against ONE .expected.
+(rule
+ (targets native_user_eq_dispatch native_user_eq_dispatch.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/user_eq_dispatch.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_user_eq_dispatch
+        native/user_eq_dispatch.march)
+   (with-stdout-to native_user_eq_dispatch.out
+        (system "./native_user_eq_dispatch")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/user_eq_dispatch.expected native_user_eq_dispatch.out)))
+
+(rule
+ (targets interp_user_eq_dispatch.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/user_eq_dispatch.march))
+ (action
+  (with-stdout-to interp_user_eq_dispatch.out
+    (run %{exe:../bin/main.exe} native/user_eq_dispatch.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/user_eq_dispatch.expected interp_user_eq_dispatch.out)))
+
+(rule
+ (targets js_user_eq_dispatch.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/user_eq_dispatch.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_user_eq_dispatch.mjs native/user_eq_dispatch.march)))
+
+(rule
+ (targets js_user_eq_dispatch.out)
+ (deps js_user_eq_dispatch.mjs march_runtime.mjs)
+ (action (with-stdout-to js_user_eq_dispatch.out (run node js_user_eq_dispatch.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/user_eq_dispatch.expected js_user_eq_dispatch.out)))
+
 (rule
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest)
@@ -13924,6 +13975,59 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/hash_containers_values.expected interp_hash_containers_values.out)))
+
+; ── `==` on 200,000-element lists (List(Int), List(String), a user list
+; type) runs in constant stack: the compiled per-type eq function loops on a
+; constructor's self-typed last field and the JS march_deep_eq loops on the
+; last field, instead of recursing (both overflowed the stack). The same
+; fixture runs compiled, interpreted and as --target js, and all three are
+; diffed against ONE .expected.
+(rule
+ (targets native_eq_long_list native_eq_long_list.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/eq_long_list.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_eq_long_list
+        native/eq_long_list.march)
+   (with-stdout-to native_eq_long_list.out
+        (system "./native_eq_long_list")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/eq_long_list.expected native_eq_long_list.out)))
+
+(rule
+ (targets interp_eq_long_list.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/eq_long_list.march))
+ (action
+  (with-stdout-to interp_eq_long_list.out
+    (run %{exe:../bin/main.exe} native/eq_long_list.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/eq_long_list.expected interp_eq_long_list.out)))
+
+(rule
+ (targets js_eq_long_list.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/eq_long_list.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_eq_long_list.mjs native/eq_long_list.march)))
+
+(rule
+ (targets js_eq_long_list.out)
+ (deps js_eq_long_list.mjs march_runtime.mjs)
+ (action (with-stdout-to js_eq_long_list.out (run node js_eq_long_list.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/eq_long_list.expected js_eq_long_list.out)))
 
 ; ── 2026-12-17: a function value applied to fewer arguments than its
 ; flattened type has parameters (`let g = f(acc)` on a curried callback) is

@@ -91,6 +91,22 @@ let test_follows_ord_helpers () =
     ["__ord_lt"; "Ord$Tuple2.compare"; "main"] (names m');
   Alcotest.(check bool) "unused removed" true (Hashtbl.mem gone "unused")
 
+(* `==` / `!=` may become a call to `__eq_op` / `__ne_op` in Mono, whose body
+   reaches the `eq` impls. *)
+let test_follows_eq_helpers () =
+  let foo = Tir.TCon ("Foo", []) in
+  let a = Tir.AVar (v "a" foo) and b = Tir.AVar (v "b" foo) in
+  let tbl = iface_tbl () in
+  Hashtbl.replace tbl "eq" [("Foo", "Eq$Foo.eq")];
+  let m = module_of
+      [ fn "__eq_op" ~params:[v "a" foo; v "b" foo] (call "eq" [a; b]);
+        fn "__ne_op" (lit 0); fn "Eq$Foo.eq" (lit 0); fn "unused" (lit 0);
+        fn "main" ~params:[v "a" foo; v "b" foo] (call "==" [a; b]) ] in
+  let m', gone = prune ~iface_methods:tbl m in
+  Alcotest.check strs "the operator's helper and the Eq impl it calls"
+    ["__eq_op"; "Eq$Foo.eq"; "main"] (names m');
+  Alcotest.(check bool) "unused removed" true (Hashtbl.mem gone "unused")
+
 let test_duplicate_names_union () =
   let m = module_of
       [ fn "a" (lit 1); fn "b" (lit 2); fn "c" (lit 3);
@@ -213,6 +229,7 @@ let suites =
        Alcotest.test_case "no iface table, no impl edges" `Quick
          test_no_iface_table_follows_no_impls;
        Alcotest.test_case "follows ord helpers" `Quick test_follows_ord_helpers;
+       Alcotest.test_case "follows eq helpers" `Quick test_follows_eq_helpers;
        Alcotest.test_case "duplicate names union" `Quick test_duplicate_names_union;
        Alcotest.test_case "tests are roots" `Quick test_no_main_keeps_tests;
        Alcotest.test_case "exports, extra roots, rpc stubs" `Quick test_roots;
