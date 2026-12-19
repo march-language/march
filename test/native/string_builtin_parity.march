@@ -2,9 +2,11 @@
 -- space, tab, LF and CR (not form feed, vertical tab or Unicode spaces); a
 -- String nested in a container escapes control bytes as \xNN; repeat of ""
 -- or a count <= 0 is "" at once (it looped n times); int_pow is logarithmic
--- in the exponent (the interpreter looped). Compiled, interpreted and
--- --target js, all diffed against ONE .expected. Raw-byte cases (invalid
--- UTF-8) are in string_builtin_bytes.march: JS strings are UTF-16.
+-- in the exponent (the interpreter looped), reads the exponent's bits exactly
+-- in JS, and panics on a negative exponent everywhere. Compiled, interpreted
+-- and --target js, all diffed against ONE .expected. Raw-byte codepoint cases
+-- are in string_builtin_bytes.march; int_pow results past 2^53 in
+-- builtin_wide_limits.march (native and interpreted only).
 mod Main do
   needs IO.Console
 
@@ -37,6 +39,15 @@ mod Main do
     println("int_pow(2, 10) = " ++ int_to_string(int_pow(2, 10)))
     println("int_pow(-3, 3) = " ++ int_to_string(int_pow(-3, 3)))
     println("int_pow(7, 0) = " ++ int_to_string(int_pow(7, 0)))
+    println("int_pow(3, 33) = " ++ int_to_string(int_pow(3, 33)))
+    println("int_pow(-2, 51) = " ++ int_to_string(int_pow(-2, 51)))
+    println("int_pow(-1, 9007199254740991) = " ++ int_to_string(int_pow(-1, 9007199254740991)))
+    println("int_pow(-1, 9007199254740990) = " ++ int_to_string(int_pow(-1, 9007199254740990)))
+    println("int_pow(2, 1) = " ++ int_to_string(int_pow(2, 1)))
+    match __try_call_val(fn _ -> int_pow(2, -1)) do
+      Ok(n) -> println("int_pow(2, -1) = " ++ int_to_string(n))
+      Err(m) -> println("int_pow(2, -1) panics: " ++ m)
+    end
     println("codepoints = " ++ to_string(String.to_codepoints("é€😀")))
     println("builtin codepoints = " ++ to_string(string_to_codepoints("Aé€😀")))
     ()

@@ -1,9 +1,9 @@
--- UTF-8 codepoint decoding per RFC 3629 on raw bytes, and int_pow results
--- past 2^53: compiled and interpreted only (JS strings are UTF-16 and JS
--- Ints stop at 2^53), both diffed against ONE .expected. A byte that does not
+-- UTF-8 codepoint decoding per RFC 3629 on raw bytes. A byte that does not
 -- start a valid sequence (bad lead, missing continuation, overlong form,
 -- surrogate, above 0x10FFFF) gives its own value and advances one byte. Both
 -- String.to_codepoints (March) and the string_to_codepoints builtin.
+-- Compiled, interpreted and --target js (which keeps such a byte as the code
+-- unit U+F700 + byte), all diffed against ONE .expected.
 mod Main do
   needs IO.Console
 
@@ -35,11 +35,6 @@ mod Main do
     cps([226, 130])
     cps([226, 130, 172, 65])
     cps([97, 0, 98])
-    println("int_pow(3, 50) = " ++ int_to_string(int_pow(3, 50)))
-    println("int_pow(2, 62) = " ++ int_to_string(int_pow(2, 62)))
-    println("int_pow(2, 63) = " ++ int_to_string(int_pow(2, 63)))
-    println("int_pow(7, 1000001) = " ++ int_to_string(int_pow(7, 1000001)))
-    println("int_pow(-5, 77) = " ++ int_to_string(int_pow(-5, 77)))
     ()
   end
 end

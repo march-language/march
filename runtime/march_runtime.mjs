@@ -49,19 +49,23 @@ export function march_float_to_string(f) {
    "Int builtins (63-bit semantics)" section (exact within ±(2^53−1), throw
    beyond). int_pow stays here — it is JS-target-only. */
 
-/** Integer exponentiation by squaring, matching march_runtime.c's
- *  march_int_pow (negative exponents return 0, mirroring the native
- *  backend rather than JS's fractional Math.pow). */
+/** int_pow: exponentiation by squaring, wrapping modulo 2^63 as
+ *  march_runtime.c's march_int_pow and the interpreter do, then held to this
+ *  target's exact range like the other checked Int builtins: an argument or
+ *  result outside ±(2^53 - 1) throws a RangeError (see __int_check below).
+ *  The exponent is a safe integer, so its bits are read exactly through
+ *  BigInt (`exp & 1` would truncate it to 32 bits).  A negative exponent
+ *  panics with the native and interpreted message. */
 export function march_int_pow(base, exp) {
-  if (exp < 0) return 0;
-  let result = 1;
-  /* Not `exp & 1` / `exp >>= 1`: those truncate exp to 32 bits. */
-  while (exp > 0) {
-    if (exp % 2 === 1) result *= base;
-    base *= base;
-    exp = Math.floor(exp / 2);
+  __int_check(base, "int_pow"); __int_check(exp, "int_pow");
+  if (exp < 0) throw new Error("int_pow: negative exponent");
+  let r = 1n, b = BigInt(base), e = BigInt(exp);
+  while (e > 0n) {
+    if (e & 1n) r = BigInt.asIntN(63, r * b);
+    b = BigInt.asIntN(63, b * b);
+    e >>= 1n;
   }
-  return result;
+  return __int_result(r, "int_pow");
 }
 
 /* march_unix_time is defined below in the System section. */
@@ -423,10 +427,17 @@ export function march_string_byte_at(s, i) {
 
 /** List(Int) of Unicode code points (mirrors `string_to_codepoints`).
  * `[...s]` iterates by code point, not UTF-16 code unit, so an astral
- * character yields ONE element rather than a surrogate pair. */
+ * character yields ONE element rather than a surrogate pair.  A byte that
+ * is not part of valid UTF-8 is stored as the code unit MARCH_RAW_BASE + byte
+ * (U+F780..U+F7FF, see march_bytes_to_string, whose march_utf8_seq applies
+ * the same RFC 3629 rules as the native and interpreted decoders); it comes
+ * back as the byte's own value, as it does there. */
 export function march_string_to_codepoints(s) {
   let list = { $: "Nil" };
-  for (const c of [...s].reverse()) list = { $: "Cons", _0: c.codePointAt(0), _1: list };
+  for (const c of [...s].reverse()) {
+    const cp = c.codePointAt(0);
+    list = { $: "Cons", _0: (cp >= 0xF780 && cp <= 0xF7FF) ? cp - MARCH_RAW_BASE : cp, _1: list };
+  }
   return list;
 }
 

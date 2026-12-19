@@ -215,6 +215,26 @@ let json_number_text (f : float) : string =
   else if Float.is_finite f then json_format_float_js f
   else "null"
 
+(* string_repeat / String.repeat.  The same limits and messages as native
+   march_string_repeat (runtime/march_runtime.c): "" at once for an empty
+   string or n <= 0; a result over [repeat_max_bytes] (OCaml's
+   Sys.max_string_length on a 64-bit host, which native also uses) is
+   "string too large (repeat overflow)"; a smaller one that cannot be
+   allocated is "out of memory", not an uncaught OCaml exception. *)
+let repeat_max_bytes = Sys.max_string_length
+
+let repeat_string (s : string) (n : int) : value =
+  let len = String.length s in
+  if len = 0 || n <= 0 then VString ""
+  else if n > repeat_max_bytes / len then
+    eval_error "string too large (repeat overflow)"
+  else
+    match Bytes.create (len * n) with
+    | exception Out_of_memory -> eval_error "out of memory"
+    | b ->
+      for i = 0 to n - 1 do Bytes.blit_string s 0 b (i * len) len done;
+      VString (Bytes.unsafe_to_string b)
+
 let try_call_thunk (thunk : value) : value =
   let restore_stack = !Eval_prim.march_stack_mark () in
   let err s = restore_stack (); VCon ("Err", [VString s]) in
@@ -1952,16 +1972,7 @@ let base_env : env =
           List.fold_right (fun cp acc -> VCon ("Cons", [VInt cp; acc])) (go 0 []) (VCon ("Nil", []))
         | _ -> eval_error "string_to_codepoints: expected string"))
   ; ("string_repeat", VBuiltin ("string_repeat", function
-        | [VString s; VInt n] ->
-          let len = String.length s in
-          if len = 0 || n <= 0 then VString ""
-          else if n > Sys.max_string_length / len then
-            eval_error "string too large (repeat overflow)"
-          else begin
-            let buf = Buffer.create (len * n) in
-            for _ = 1 to n do Buffer.add_string buf s done;
-            VString (Buffer.contents buf)
-          end
+        | [VString s; VInt n] -> repeat_string s n
         | _ -> eval_error "string_repeat: expected string and int"))
   ; ("string_reverse", VBuiltin ("string_reverse", function
         | [VString s] ->
@@ -4330,16 +4341,7 @@ let base_env : env =
           else VString (s ^ String.make (width - ls) fill.[0])
         | _ -> eval_error "String.pad_right: expected string, int, char-string"))
   ; ("String.repeat", VBuiltin ("String.repeat", function
-        | [VString s; VInt n] ->
-          let len = String.length s in
-          if len = 0 || n <= 0 then VString ""
-          else if n > Sys.max_string_length / len then
-            eval_error "string too large (repeat overflow)"
-          else begin
-            let buf = Buffer.create (len * n) in
-            for _ = 1 to n do Buffer.add_string buf s done;
-            VString (Buffer.contents buf)
-          end
+        | [VString s; VInt n] -> repeat_string s n
         | _ -> eval_error "String.repeat: expected string and int"))
   ; ("String.reverse", VBuiltin ("String.reverse", function
         | [VString s] ->

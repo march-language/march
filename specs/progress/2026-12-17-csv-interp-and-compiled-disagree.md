@@ -42,3 +42,7 @@ target has no Csv). `MARCH_SANITIZE=1` could not run on this host (no clang ASan
 runtime); the new C reader was instead built alone with gcc
 `-fsanitize=address,undefined` over the same inputs and a 300,000-byte field,
 with no reports.
+
+Follow-up (2026-12-19, review): a failed `malloc`/`realloc` of the C reader's
+field buffer or field array now takes the runtime's out-of-memory exit
+(`march_alloc_oom`) instead of writing through NULL.

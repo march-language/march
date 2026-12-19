@@ -1315,9 +1315,9 @@ and emit_val_impl ctx expr =
       | "math_pow",   [a; b] ->
         emit ctx "Math.pow("; emit_atom ctx a; emit ctx ", "; emit_atom ctx b; emit ctx ")"
       | "int_abs", [a] -> emit ctx "Math.abs("; emit_atom ctx a; emit ctx ")"
-      (* int_pow: exponentiation by squaring in the runtime (negative exponent
-         -> 0, mirroring the native backend, not JS's fractional Math.pow).
-         From origin/main. *)
+      (* int_pow: exponentiation by squaring in the runtime, wrapping like
+         native, checked against the JS exact range; a negative exponent
+         panics as it does natively (not JS's fractional Math.pow). *)
       | "int_pow", [a; b] ->
         use_runtime ctx "march_int_pow";
         emit ctx "march_int_pow("; emit_atom ctx a; emit ctx ", "; emit_atom ctx b; emit ctx ")"

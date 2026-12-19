@@ -9,6 +9,11 @@ decode [AA==AAAA] -> Err(:invalid)
 decode [AB
 CD] -> Err(:invalid)
 decode [AB C] -> Err(:invalid)
+decode [AB
+C] -> Err(:invalid)
+decode [AB=
+] -> Err(:invalid)
+decode [	AB=] -> Err(:invalid)
 decode [A===] -> Err(:invalid)
 decode [] -> Ok([])
 decode [AA==] -> Ok([0])

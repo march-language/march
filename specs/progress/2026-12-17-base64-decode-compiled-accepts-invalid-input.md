@@ -22,4 +22,5 @@ The stale comment that said whitespace was ignored is gone. `Base64.url_decode`
 still pads its input first, so unpadded URL-safe input keeps working, and a
 length of 1 mod 4 is an error there too. The JS target has no `base64_decode`.
 
-Pinned by `test/native/base64_decode_strict.march` (compiled and interpreted).
+Pinned by `test/native/base64_decode_strict.march` (compiled and interpreted),
+including length-4 inputs with whitespace (`"AB\nC"`, `"AB=\n"`, `"\tAB="`).

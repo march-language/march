@@ -13699,8 +13699,13 @@ void *march_string_repeat(void *s, int64_t n) {
     int64_t total;
     /* Bug fix: ss->len * n silently overflows when both values are large,
      * producing a tiny allocation that the memcpy loop then overflows.
-     * Example: len=500_000_000, n=5 wraps to a negative total. */
-    if (__builtin_mul_overflow(ss->len, n, &total)) {
+     * Example: len=500_000_000, n=5 wraps to a negative total.
+     * A total over repeat_max_bytes (2^57 - 9, OCaml's
+     * Sys.max_string_length on a 64-bit host) is refused with the same
+     * message as the interpreter's string_repeat; a smaller total that
+     * cannot be allocated is "out of memory" in both (march_string_alloc). */
+    const int64_t repeat_max_bytes = ((int64_t)1 << 57) - 9;
+    if (__builtin_mul_overflow(ss->len, n, &total) || total > repeat_max_bytes) {
         fputs("march: runtime error: string too large (repeat overflow)\n", stderr); exit(1);
     }
     march_string *r = march_string_alloc(total);
@@ -16462,13 +16467,24 @@ static void **csv_parse_row_fields(FILE *f, unsigned char delim, int rfc4180,
     void **fields = (void **)malloc((size_t)cap * sizeof(void *));
     size_t bcap = 256, blen = 0;
     char *buf = (char *)malloc(bcap);
+    if (!fields || !buf) march_alloc_oom((int64_t)bcap);
     int row_started = 0, in_quoted = 0, after_close = 0;
 
+    /* A failed malloc/realloc takes the runtime's out-of-memory exit
+     * (march_alloc_oom), as every March allocation does. */
 #define CSV_PUT(ch) do { \
-        if (blen == bcap) { bcap *= 2; buf = (char *)realloc(buf, bcap); } \
+        if (blen == bcap) { \
+            bcap *= 2; \
+            char *nb = (char *)realloc(buf, bcap); \
+            if (!nb) march_alloc_oom((int64_t)bcap); \
+            buf = nb; } \
         buf[blen++] = (char)(ch); } while (0)
 #define CSV_EMIT() do { \
-        if (n >= cap) { cap *= 2; fields = (void **)realloc(fields, (size_t)cap * sizeof(void *)); } \
+        if (n >= cap) { \
+            cap *= 2; \
+            void **nf = (void **)realloc(fields, (size_t)cap * sizeof(void *)); \
+            if (!nf) march_alloc_oom((int64_t)cap * (int64_t)sizeof(void *)); \
+            fields = nf; } \
         fields[n++] = march_string_lit(buf, (int64_t)blen); blen = 0; } while (0)
 
     for (;;) {

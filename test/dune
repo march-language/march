@@ -14044,8 +14044,8 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/string_builtin_parity.expected js_string_builtin_parity.out)))
 
-; RFC 3629 codepoint decoding of raw bytes and int_pow past 2^53: compiled
-; and interpreted only (JS strings are UTF-16, JS Ints stop at 2^53).
+; RFC 3629 codepoint decoding of raw bytes: compiled, interpreted and
+; --target js (which stores a byte outside valid UTF-8 as U+F700 + byte).
 (rule
  (targets native_string_builtin_bytes native_string_builtin_bytes.out)
  (deps (file %{exe:../bin/main.exe})
@@ -14075,6 +14075,81 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/string_builtin_bytes.expected interp_string_builtin_bytes.out)))
+
+(rule
+ (targets js_string_builtin_bytes.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/string_builtin_bytes.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_string_builtin_bytes.mjs native/string_builtin_bytes.march)))
+
+(rule
+ (targets js_string_builtin_bytes.out)
+ (deps js_string_builtin_bytes.mjs march_runtime.mjs)
+ (action (with-stdout-to js_string_builtin_bytes.out (run node js_string_builtin_bytes.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/string_builtin_bytes.expected js_string_builtin_bytes.out)))
+
+; int_pow results that wrap past 2^53, and String.repeat counts that cannot
+; be built: compiled and interpreted only (JS Ints stop at 2^53). The
+; _repeat rules run each MARCH_REPEAT_CASE (each ends its program) and keep
+; only the message, which the two backends render differently around it.
+(rule
+ (targets native_builtin_wide_limits native_builtin_wide_limits.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/builtin_wide_limits.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_builtin_wide_limits
+        native/builtin_wide_limits.march)
+   (with-stdout-to native_builtin_wide_limits.out
+        (system "./native_builtin_wide_limits")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/builtin_wide_limits.expected native_builtin_wide_limits.out)))
+
+(rule
+ (targets interp_builtin_wide_limits.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/builtin_wide_limits.march))
+ (action
+  (with-stdout-to interp_builtin_wide_limits.out
+    (run %{exe:../bin/main.exe} native/builtin_wide_limits.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/builtin_wide_limits.expected interp_builtin_wide_limits.out)))
+
+(rule
+ (targets native_builtin_wide_limits_repeat.out)
+ (deps native_builtin_wide_limits)
+ (action
+  (with-stdout-to native_builtin_wide_limits_repeat.out
+   (system "for c in 1 2 3 4 5; do printf 'case %s: ' $c; MARCH_REPEAT_CASE=$c ./native_builtin_wide_limits 2>&1 | grep -o -E 'string too large \\(repeat overflow\\)|out of memory|unexpected.*' | head -n 1; done"))))
+
+(rule
+ (alias runtest)
+ (action (diff native/builtin_wide_limits_repeat.expected native_builtin_wide_limits_repeat.out)))
+
+(rule
+ (targets interp_builtin_wide_limits_repeat.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/builtin_wide_limits.march))
+ (action
+  (with-stdout-to interp_builtin_wide_limits_repeat.out
+   (system "for c in 1 2 3 4 5; do printf 'case %s: ' $c; MARCH_REPEAT_CASE=$c ../bin/main.exe native/builtin_wide_limits.march 2>&1 | grep -o -E 'string too large \\(repeat overflow\\)|out of memory|unexpected.*' | head -n 1; done"))))
+
+(rule
+ (alias runtest)
+ (action (diff native/builtin_wide_limits_repeat.expected interp_builtin_wide_limits_repeat.out)))
 
 ; ── `==` / `!=` on a type with a hand-written `impl Eq` run that impl on
 ; every backend (directly, generically, inside containers, tuples and derived
