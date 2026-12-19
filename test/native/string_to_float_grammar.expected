@@ -104,4 +104,4 @@ float_is_nan(1.5) -> false
 float_is_infinite(float_neg_infinity) -> true
 float_is_infinite(float_nan) -> false
 float_epsilon -> true
-toml: { x = inf, y = -inf, z = 1500. }
+toml: { x = inf, y = -inf, z = 1500.0 }
