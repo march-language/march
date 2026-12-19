@@ -387,9 +387,7 @@ mod TestYaml do
       Test.assert_eq(parse_ok("- # note\n  - 1\n"), YSeq([YSeq([YInt(1)])]), "seq")
     end
 
-    test "a block scalar is an error, not leftover content" do
-      Test.assert_eq(err_msg("run: |\n  echo hi\n"), "block scalars (| and >) are not supported", "literal")
-      Test.assert_eq(err_msg("- >-\n  folded\n"), "block scalars (| and >) are not supported", "folded")
+    test "a quoted bar is a string, not a block scalar" do
       Test.assert_eq(parse_ok("a: '|'"), YMap([("a", YStr("|"))]), "quoted bar is a string")
     end
 
@@ -403,6 +401,114 @@ mod TestYaml do
     test "a second document is an error" do
       Test.assert_eq(err_msg("a: 1\n---\nb: 2\n"), "multiple documents are not supported", "second ---")
       Test.assert_eq(err_msg("---\n- 1\n...\n---\n- 2\n"), "multiple documents are not supported", "after ...")
+    end
+
+  end
+
+  -- ── Block scalars ────────────────────────────────────────────────────────
+
+  pfn str_at(src, key) do
+    match Yaml.get(parse_ok(src), key) do
+    Some(YStr(s)) -> s
+    Some(_) -> panic("not a string: " ++ key)
+    None -> panic("missing key: " ++ key)
+    end
+  end
+
+  describe "Block scalars" do
+
+    test "literal keeps line breaks, clip keeps one final newline" do
+      Test.assert_eq(str_at("a: |\n  one\n  two\n\n\nb: 1\n", "a"), "one\ntwo\n", "clip")
+      Test.assert_eq(str_at("a: |-\n  one\n  two\n\n\nb: 1\n", "a"), "one\ntwo", "strip")
+      Test.assert_eq(str_at("a: |+\n  one\n  two\n\n\nb: 1\n", "a"), "one\ntwo\n\n\n", "keep")
+      Test.assert_eq(str_at("a: |\n  one\n\n  two\n", "a"), "one\n\ntwo\n", "inner blank line")
+      Test.assert_eq(str_at("a: |\n  one\n    two\n  three\n", "a"), "one\n  two\nthree\n", "more indented")
+    end
+
+    test "folded joins lines with spaces" do
+      Test.assert_eq(str_at("a: >\n  one\n  two\n\n\nb: 1\n", "a"), "one two\n", "clip")
+      Test.assert_eq(str_at("a: >-\n  one\n  two\n\n\nb: 1\n", "a"), "one two", "strip")
+      Test.assert_eq(str_at("a: >+\n  one\n  two\n\n\nb: 1\n", "a"), "one two\n\n\n", "keep")
+      Test.assert_eq(str_at("a: >\n  one\n\n  two\n  three\n", "a"), "one\ntwo three\n", "blank line is a newline")
+      Test.assert_eq(str_at("a: >\n  one\n\n\n  two\n", "a"), "one\n\ntwo\n", "two blank lines")
+      Test.assert_eq(str_at("a: >\n  one\n    code\n  two\n", "a"), "one\n  code\ntwo\n", "more indented kept")
+      Test.assert_eq(str_at("a: >\n  one\n\n    code\n\n  two\n", "a"), "one\n\n  code\n\ntwo\n", "more indented with blanks")
+    end
+
+    test "an explicit indentation indicator" do
+      Test.assert_eq(str_at("a: |2\n    lead\n  next\n", "a"), "  lead\nnext\n", "first line starts with spaces")
+      Test.assert_eq(str_at("a: >-1\n  x\n", "a"), " x", "indicator after chomping")
+      Test.assert_eq(str_at("a: |1-\n  x\n", "a"), " x", "indicator before chomping")
+      Test.assert_eq(parse_ok("- |1\n  x\n- y\n"), YSeq([YStr(" x\n"), YStr("y")]), "in a sequence")
+    end
+
+    test "a header may carry a comment" do
+      Test.assert_eq(str_at("a: | # the script\n  echo hi\nb: 2\n", "a"), "echo hi\n", "comment")
+      Test.assert_eq(str_at("a: >- # folded\n  x\n  y\n", "a"), "x y", "folded comment")
+    end
+
+    test "the body is raw text" do
+      let src = "a: |\n  # not a comment\n  key: value\n  - item\n  \"quoted\" 'and' {braces} [x]\nb: 2\n"
+      Test.assert_eq(str_at(src, "a"), "# not a comment\nkey: value\n- item\n\"quoted\" 'and' {braces} [x]\n", "body")
+      Test.assert_eq(Yaml.get(parse_ok(src), "b"), Some(YInt(2)), "after")
+    end
+
+    test "the value is always a string" do
+      Test.assert_eq(parse_ok("a: |-\n  42\n"), YMap([("a", YStr("42"))]), "int text")
+      Test.assert_eq(parse_ok("a: >-\n  true\n"), YMap([("a", YStr("true"))]), "bool text")
+      Test.assert_eq(parse_ok("a: |-\n  null\n"), YMap([("a", YStr("null"))]), "null text")
+    end
+
+    test "a block scalar as a sequence item" do
+      Test.assert_eq(parse_ok("- |\n  one\n  two\n- >\n  three\n  four\n- 5\n"),
+        YSeq([YStr("one\ntwo\n"), YStr("three four\n"), YInt(5)]), "items")
+      Test.assert_eq(parse_ok("steps:\n  - run: |\n      make\n      make test\n    name: build\n  - run: ls\n"),
+        YMap([("steps", YSeq([YMap([("run", YStr("make\nmake test\n")), ("name", YStr("build"))]), YMap([("run", YStr("ls"))])]))]),
+        "workflow step")
+    end
+
+    test "parsing continues after the scalar" do
+      Test.assert_eq(parse_ok("a: |\n  x\nb: >\n  y\n  z\nc: 3\n"),
+        YMap([("a", YStr("x\n")), ("b", YStr("y z\n")), ("c", YInt(3))]), "two in a row")
+      Test.assert_eq(parse_ok("top:\n  mid:\n    s: |\n      deep\n      text\n    t: 1\n  u: 2\nv: 3\n"),
+        YMap([("top", YMap([("mid", YMap([("s", YStr("deep\ntext\n")), ("t", YInt(1))])), ("u", YInt(2))])), ("v", YInt(3))]),
+        "depth 2")
+      Test.assert_eq(parse_ok("a: |\n  x\n# comment\nb: 1\n"), YMap([("a", YStr("x\n")), ("b", YInt(1))]), "comment after")
+    end
+
+    test "an empty body" do
+      Test.assert_eq(parse_ok("a: |\nb: 1\n"), YMap([("a", YStr("")), ("b", YInt(1))]), "clip")
+      Test.assert_eq(parse_ok("a: >-\n\nb: 1\n"), YMap([("a", YStr("")), ("b", YInt(1))]), "strip")
+      Test.assert_eq(parse_ok("a: |+\n\nb: 1\n"), YMap([("a", YStr("\n")), ("b", YInt(1))]), "keep")
+      Test.assert_eq(parse_ok("a: |"), YMap([("a", YStr(""))]), "at end of input")
+    end
+
+    test "CRLF reads like LF" do
+      Test.assert_eq(parse_ok("a: |\r\n  one\r\n  two\r\nb: >\r\n  x\r\n  y\r\n"),
+        YMap([("a", YStr("one\ntwo\n")), ("b", YStr("x y\n"))]), "crlf")
+    end
+
+    test "a body at the end of input with no final newline" do
+      Test.assert_eq(str_at("a: |\n  one\n  two", "a"), "one\ntwo", "clip")
+      Test.assert_eq(str_at("a: |+\n  one", "a"), "one", "keep")
+      Test.assert_eq(str_at("a: >\n  one\n  two", "a"), "one two", "folded")
+    end
+
+    test "a top-level block scalar" do
+      Test.assert_eq(parse_ok("--- |\n  text\n  here\n"), YStr("text\nhere\n"), "after ---")
+      Test.assert_eq(parse_ok(">\n folded\n text\n"), YStr("folded text\n"), "bare")
+    end
+
+    test "errors" do
+      Test.assert_eq(err_msg("a: |\n    \n  x\n"), "a leading blank line is more indented than the block scalar's content", "leading spaces")
+      Test.assert_eq(err_msg("a: |0\n  x\n"), "invalid block scalar header", "zero indent")
+      Test.assert_eq(err_msg("a: |--\n  x\n"), "invalid block scalar header", "two chomping indicators")
+      Test.assert_eq(err_msg("a: |\n  x\n y\n"), "unexpected content after the document", "less indented text")
+    end
+
+    test "to_string output reads back" do
+      let v = YMap([("a", YStr("one\ntwo\n")), ("b", YSeq([YStr("x\n\ny")]))])
+      Test.assert_eq(parse_ok(Yaml.to_string(v)), v, "round trip")
     end
 
   end

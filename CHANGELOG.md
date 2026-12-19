@@ -43,6 +43,11 @@ git log is authoritative for exact commits.
     call returns `Err("actor died")`.
   - `Actor.ack(reply_to)` answers a `Reply(Unit)`.
   - Compiled and interpreted.
+- **`Yaml.parse` reads block scalars.** Literal (`|`) and folded (`>`) scalars work after
+  `key:`, after `- ` and at the top level, with the strip (`-`) and keep (`+`) chomping
+  indicators and an explicit indentation digit. The body is raw text and the value is always
+  a `YStr`. Every GitHub workflow with a `run: |` step now parses; before, block scalars
+  were an error.
 
 ### Fixed
 
