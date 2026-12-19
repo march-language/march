@@ -43,6 +43,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Path.strip_extension` keeps the directory as written.** `/a.txt` gave `//a`, `..` gave
+  `.`, and `a.` lost its dot. It now cuts only the extension that `Path.extension` reports.
+- **`Uri.parse` reads IPv6 hosts and rejects bad ports.** `http://[::1]:8080/x` has host
+  `[::1]` and port 8080. A port must be 1 to 5 digits up to 65535, so `h:-80` is no longer
+  port -80.
 - **`Regex` class escapes work inside brackets.** `[\d.]+`, `[^\s]+` and `[\w-]+` treated
   `\d`, `\s` and `\w` as the letters `d`, `s` and `w`. They now mean digit, space and word
   character, as outside a class, and `\D`, `\W` and `\S` work inside a class too.

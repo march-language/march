@@ -211,4 +211,26 @@ mod TestUri do
     end
   end
 
+
+  describe "authority: IPv6 hosts and ports" do
+    test "a bracketed host keeps its colons" do
+      let u = Uri.parse("http://[::1]:8080/x")
+      assert (uri_is(u, "http", "[::1]", Some(8080), "/x", "", ""))
+      assert (Uri.to_string(u) == "http://[::1]:8080/x")
+      assert (uri_is(Uri.parse("http://[::1]/"), "http", "[::1]", None, "/", "", ""))
+      assert (uri_is(Uri.parse("//[2001:db8::7]:443"), "", "[2001:db8::7]", Some(443), "", "", ""))
+    end
+
+    test "a port is 1 to 5 digits up to 65535" do
+      assert (uri_is(Uri.parse("http://h:0/"), "http", "h", Some(0), "/", "", ""))
+      assert (uri_is(Uri.parse("http://h:65535/"), "http", "h", Some(65535), "/", "", ""))
+      assert (uri_is(Uri.parse("http://h:-80/"), "http", "h:-80", None, "/", "", ""))
+      assert (uri_is(Uri.parse("http://h:+80/"), "http", "h:+80", None, "/", "", ""))
+      assert (uri_is(Uri.parse("http://h:70000/"), "http", "h:70000", None, "/", "", ""))
+      assert (uri_is(Uri.parse("http://h:008080/"), "http", "h:008080", None, "/", "", ""))
+      assert (uri_is(Uri.parse("http://[::1]:-1/"), "http", "[::1]:-1", None, "/", "", ""))
+      assert (uri_is(Uri.parse("http://[::1]x/"), "http", "[::1]x", None, "/", "", ""))
+    end
+  end
+
 end
