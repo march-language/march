@@ -32,6 +32,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **`Toml.parse` returns an error for numbers out of range and bad exponents.** An integer
+  past the Int range (`a = 9223372036854775807`), or a float whose integer part is
+  (`a = 10000000000000000000.5`), aborted with "attempt to multiply with overflow"; the first
+  is now an error and the second parses. `1e`, `1e+` and `1.5e` parsed as `0.0`; they, and an
+  empty fraction such as `1.`, are now errors. `1E-2` and `1E+2` were rejected; they parse. `-0.0` keeps its sign, the minimum
+  Int parses, and `+nan` is accepted.
 - **`Toml.parse` accepts a comment after a value.** `a = 1 # c` followed directly by another
   key or a `[table]` header failed with `unexpected 'b' after value`; it parsed only when a
   blank line came next. The comment now ends at the line break.

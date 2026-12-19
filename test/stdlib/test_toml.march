@@ -233,6 +233,108 @@ mod TestToml do
 
   end
 
+  -- ── Number edge cases ──────────────────────────────────────────────────────
+  --
+  -- Out-of-range integers and malformed exponents used to panic ("attempt to
+  -- multiply with overflow") or parse as 0.0; uppercase `E` ignored its sign.
+
+  describe "Number edge cases" do
+
+    test "integer above the Int range is an error" do
+      let _ = parse_err("a = 9223372036854775807")
+      ()
+    end
+
+    test "integer one past the Int maximum is an error" do
+      let _ = parse_err("a = 4611686018427387904")
+      ()
+    end
+
+    test "maximum Int" do
+      let v = parse_ok("a = 4611686018427387903")
+      Test.assert_eq(get_int(v, "a"), 4611686018427387903, "max Int")
+    end
+
+    test "minimum Int" do
+      let v = parse_ok("a = -4611686018427387904")
+      Test.assert_eq(get_int(v, "a"), 0 - 4611686018427387903 - 1, "min Int")
+    end
+
+    test "float whose integer part is past the Int range" do
+      let v = parse_ok("a = 10000000000000000000.5")
+      -- Doubles near 1e19 are 2048 apart, so the nearest one is 1e19 itself.
+      Test.assert_eq(get_float(v, "a"), 10000000000000000000.0, "1e19")
+    end
+
+    test "uppercase E with a minus sign" do
+      let v = parse_ok("a = 1E-2")
+      let f = get_float(v, "a")
+      if f > 0.0099 && f < 0.0101 do ()
+      else panic("expected 0.01, got " ++ float_to_string(f)) end
+    end
+
+    test "uppercase E with a plus sign" do
+      let v = parse_ok("a = 1E+2")
+      Test.assert_eq(get_float(v, "a"), 100.0, "1E+2")
+    end
+
+    test "uppercase E after a fraction" do
+      let v = parse_ok("a = 2.5E-1")
+      Test.assert_eq(get_float(v, "a"), 0.25, "2.5E-1")
+    end
+
+    test "negative zero keeps its sign" do
+      let v = parse_ok("a = -0.0")
+      let f = get_float(v, "a")
+      Test.assert_eq(f, 0.0, "-0.0 is zero")
+      -- Float division by zero panics, so read the sign from the text.
+      Test.assert_eq(string_byte_at(float_to_string(f), 0), 45, "-0.0 is negative")
+    end
+
+    test "+nan" do
+      let v = parse_ok("a = +nan")
+      let f = get_float(v, "a")
+      Test.assert_eq(f == f, false, "+nan is NaN")
+    end
+
+    test "nan and -nan" do
+      let f1 = get_float(parse_ok("a = nan"), "a")
+      let f2 = get_float(parse_ok("a = -nan"), "a")
+      Test.assert_eq(f1 == f1 || f2 == f2, false, "nan, -nan are NaN")
+    end
+
+    test "empty exponent is an error" do
+      let _ = parse_err("a = 1e")
+      ()
+    end
+
+    test "exponent with a sign and no digits is an error" do
+      let _ = parse_err("a = 1e+")
+      ()
+    end
+
+    test "empty exponent after a fraction is an error" do
+      let _ = parse_err("a = 1.5e")
+      ()
+    end
+
+    test "uppercase E with no digits is an error" do
+      let _ = parse_err("a = 1E-")
+      ()
+    end
+
+    test "empty fraction is an error" do
+      let _ = parse_err("a = 1.")
+      ()
+    end
+
+    test "empty fraction before an exponent is an error" do
+      let _ = parse_err("a = 1.e5")
+      ()
+    end
+
+  end
+
   -- ── Boolean values ─────────────────────────────────────────────────────────
 
   describe "Booleans" do

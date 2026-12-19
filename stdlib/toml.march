@@ -432,37 +432,35 @@ mod Toml do
     end
   end
 
-  pfn digits_to_int_go(s, i, len, acc) do
-    if i >= len do acc
-    else digits_to_int_go(s, i + 1, len, acc * 10 + (string_byte_at(s, i) - 48))
+  -- Parse an optional exponent (`e` or `E`, an optional sign, then digits).
+  -- Returns Ok(("e-NNN", st')), Ok(("", st)) when there is no exponent, or an
+  -- error when the `e` has no digits after it.
+  pfn parse_exp_part(st) do
+    let b = cur_byte(st)
+    if b == 101 || b == 69 do
+      let st2 = advance(st)
+      let b2 = cur_byte(st2)
+      let (sign, st3) =
+        if b2 == 43 do ("+", advance(st2))
+        else if b2 == 45 do ("-", advance(st2))
+        else ("+", st2)
+        end end
+      let (ds, st4) = parse_digits(st3)
+      if ds == "" do err(st3, "expected digit in exponent")
+      else Ok(("e" ++ sign ++ ds, st4))
+      end
+    else Ok(("", st))
     end
   end
 
-  pfn digits_to_int(s) do
-    digits_to_int_go(s, 0, string_byte_length(s), 0)
-  end
-
-  -- Parse exponent part after decimal (e/E [+/-] digits). Returns ("e+NNN", st').
-  pfn parse_exp_part(st) do
-    let b = cur_byte(st)
-    if b == 101 do
-      let st2 = advance(st)
-      let b2 = cur_byte(st2)
-      if b2 == 43 do
-        let (ds, st3) = parse_digits(advance(st2))
-        ("e+" ++ ds, st3)
-      else if b2 == 45 do
-        let (ds, st3) = parse_digits(advance(st2))
-        ("e-" ++ ds, st3)
-      else
-        let (ds, st3) = parse_digits(st2)
-        ("e+" ++ ds, st3)
-      end end
-    else if b == 69 do
-      let (ds, st3) = parse_digits(advance(st))
-      ("e+" ++ ds, st3)
-    else ("", st)
-    end end
+  -- The float is built from the digit text, never from a converted Int, so
+  -- an integer part past the Int range still parses, and `-0.0` keeps its
+  -- sign.
+  pfn float_value(st, src, st_end) do
+    match string_to_float(src) do
+    Some(f) -> Ok((TFloat(f), st_end))
+    None -> err(st, "invalid float")
+    end
   end
 
   pfn parse_number(st, sign) do
@@ -471,26 +469,33 @@ mod Toml do
     if b < 0 do err(st, "expected number")
     else if not (is_digit_byte(b)) do err(st, "expected digit, got '" ++ char1_at(st) ++ "'")
     else
+      let sign_str = if sign < 0 do "-" else "" end
       let (int_str, st2) = parse_digits(st)
-      let int_val = digits_to_int(int_str)
       let b2 = cur_byte(st2)
       if b2 == 46 do
         let st3 = advance(st2)
         let (frac_str, st4) = parse_digits(st3)
-        let (exp_str, st5) = parse_exp_part(st4)
-        let float_src = int_to_string(int_val) ++ "." ++ frac_str ++ exp_str
-        let f = match string_to_float(float_src) do Some(x) -> x | None -> 0.0 end
-        let f2 = if sign < 0 do 0.0 -. f else f end
-        Ok((TFloat(f2), st5))
+        if frac_str == "" do err(st3, "expected digit after '.'")
+        else
+          match parse_exp_part(st4) do
+          Err(e) -> Err(e)
+          Ok((exp_str, st5)) ->
+            float_value(st, sign_str ++ int_str ++ "." ++ frac_str ++ exp_str, st5)
+          end
+        end
       else if b2 == 101 || b2 == 69 do
-        let (exp_str, st5) = parse_exp_part(st2)
-        let float_src = int_to_string(int_val) ++ ".0" ++ exp_str
-        let f = match string_to_float(float_src) do Some(x) -> x | None -> 0.0 end
-        let f2 = if sign < 0 do 0.0 -. f else f end
-        Ok((TFloat(f2), st5))
+        match parse_exp_part(st2) do
+        Err(e) -> Err(e)
+        Ok((exp_str, st5)) ->
+          float_value(st, sign_str ++ int_str ++ ".0" ++ exp_str, st5)
+        end
       else
-        let n = if sign < 0 do 0 - int_val else int_val end
-        Ok((TInt(n), st2))
+        -- string_to_int gives None past the Int range, and parsing the sign
+        -- with the digits makes the minimum Int work.
+        match string_to_int(sign_str ++ int_str) do
+        Some(n) -> Ok((TInt(n), st2))
+        None -> err(st, "integer out of range")
+        end
       end end
     end end
   end
@@ -641,8 +646,12 @@ mod Toml do
           let j = match_lit_go(s, i1 + 1, "inf", 0)
           if j < 0 do err_at(st1, i1 + 2, "expected 'inf'")
           else Ok((TFloat(match string_to_float("inf") do Some(x) -> x | None -> 0.0 end), reposition(st1, j))) end
+        else if string_byte_at(s, i1 + 1) == 110 do
+          let j = match_lit_go(s, i1 + 1, "nan", 0)
+          if j < 0 do err_at(st1, i1 + 2, "expected 'nan'")
+          else Ok((TFloat(match string_to_float("nan") do Some(x) -> x | None -> 0.0 end), reposition(st1, j))) end
         else parse_number(advance(st1), 1)
-        end
+        end end
       else if b == 45 do
         if string_byte_at(s, i1 + 1) == 105 do
           let j = match_lit_go(s, i1 + 1, "inf", 0)
