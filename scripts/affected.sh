@@ -159,6 +159,14 @@ classify() {
       # hcr_stub.so is also a dependency of forge's test_deploy_plan.
       add DUNE @test/runtest-hcr-runtime @forge/test/runtest
       reason "$f" "@test/runtest-hcr-runtime, forge tests" ;;
+    runtime/march_hpack.*|runtime/march_hpack_tables.h|runtime/march_h2_frame.*)
+      # The HTTP/2 codec is unit-test-only in runtime/sources.list: no program
+      # links it yet, so only its C test and the manifest check can see it.
+      # When march_h2_conn.c links it into the server, drop this rule.
+      add DUNE @test/runtest-h2-codec; add CHECKS scripts/check-runtime-sources.sh
+      reason "$f" "@test/runtest-h2-codec; runtime manifest" ;;
+    test/test_h2_codec.c|test/hpack_rfc7541_vectors.h|scripts/gen-hpack-tables.py)
+      add DUNE @test/runtest-h2-codec; reason "$f" "@test/runtest-h2-codec" ;;
     runtime/*)
       add SUITES codegen stdlib test_jit test_reports cap_conformance authority
       add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh
