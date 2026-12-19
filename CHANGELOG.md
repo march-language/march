@@ -54,7 +54,12 @@ git log is authoritative for exact commits.
 - **`Regex` matches whole UTF-8 characters.** `.` and `[^a]` consumed one byte of `é`, so
   `find_all(".", "é")` returned two invalid strings and `é+` repeated only the last byte.
   Literals and class ranges such as `[à-é]` now work by codepoint. Offsets are still bytes,
-  and `\d`, `\w`, `\s` and case-insensitive matching are still ASCII-only.
+  and `\d`, `\w`, `\s` and case-insensitive matching are still ASCII-only. Bytes that are
+  not valid UTF-8 (including overlong forms and surrogates) still match one at a time, and
+  only as themselves: `\xE9` alone no longer matches `é`.
+  - Changed: a byte range such as `[\x80-\xff]` now matches only stray invalid bytes, not
+    the bytes of valid characters such as `€`. Use `[^\x00-\x7f]` for any non-ASCII
+    character.
 - **`Xml.parse` decodes character references.** `&#65;` and `&#x42;` were read as `?`.
   Other unknown entities such as `&nbsp;` are now errors rather than `?`. Comments and
   processing instructions after the root element are allowed. Elements may nest at most 512

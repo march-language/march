@@ -302,6 +302,34 @@ describe "Regex" do
       assert (Regex.find("\\W", "caféx") == Some("é"))
     end
 
+    test "malformed UTF-8 is read byte by byte" do
+      -- overlong, surrogate and above-U+10FFFF sequences are not characters
+      assert (Regex.find("A", "\xE0\x81\x81") == None)
+      assert (Regex.find("/", "\xE0\x80\xAF") == None)
+      assert (Regex.find("\\d", "\xF0\x80\x80\xB1") == None)
+      assert (Regex.find("^.$", "\xED\xA0\x80") == None)
+      assert (Regex.find("^.$", "\xF4\x90\x80\x80") == None)
+      assert (Regex.find("^.$", "\xC0\xAF") == None)
+      assert (List.length(Regex.find_all(".", "\xED\xA0\x80")) == 3)
+      assert (Regex.find_backtracking("^.$", "\xF0\x80\x80\xB1") == None)
+      -- the edges of the valid ranges still decode
+      assert (Regex.find("^.$", "\xE0\xA0\x80") == Some("\xE0\xA0\x80"))
+      assert (Regex.find("^.$", "\xED\x9F\xBF") == Some("\xED\x9F\xBF"))
+      assert (Regex.find("^.$", "\xF0\x90\x80\x80") == Some("\xF0\x90\x80\x80"))
+      assert (Regex.find("^.$", "\xF4\x8F\xBF\xBF") == Some("\xF4\x8F\xBF\xBF"))
+    end
+
+    test "a raw byte matches only the same raw byte" do
+      assert (Regex.find("é", "\xE9") == None)
+      assert (Regex.find("\xE9", "é") == None)
+      assert (Regex.find("\xE9+", "a\xE9\xE9b") == Some("\xE9\xE9"))
+      assert (Regex.find_all("[\x80-\xff]+", "a\x80b\xFFc") == ["\x80", "\xFF"])
+      assert (Regex.find_all("[\x80-\xff]+", "a€b éc") == [])
+      assert (Regex.find_all("[^\x00-\x7f]+", "a€b éc") == ["€", "é"])
+      assert agree_find("\xE9+", "a\xE9\xE9b")
+      assert agree_find("[\x80-\xff]", "€\xE9")
+    end
+
     test "both engines agree on multibyte input" do
       assert agree_find("é+", "aéééb")
       assert agree_find("[^a]+", "aé€b")

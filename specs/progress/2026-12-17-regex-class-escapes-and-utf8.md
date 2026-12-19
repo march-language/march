@@ -57,3 +57,23 @@ Not changed: `^` in the middle of a pattern is a literal while `$` there is an e
 
 Tests: `test/stdlib/test_regex.march`, describes "class escapes" and "UTF-8" (both engines,
 compared with `agree` / `agree_find`).
+
+### Review follow-up (2026-12-19)
+
+- `cp_width` checks the second byte's range per lead (RFC 3629): E0 needs A0..BF, ED 80..9F,
+  F0 90..BF, F4 80..8F; C0, C1 and F5..FF never lead. Overlong forms (`\xE0\x81\x81` is not
+  `A`, `\xE0\x80\xAF` is not `/`), surrogates and values above U+10FFFF are now read byte by
+  byte, as on main, instead of being decoded to a codepoint.
+- A byte that is not part of a valid sequence has the value `raw_base() + b` (`raw_base()` is
+  0x110000), in the subject and in the pattern alike, so it is never equal to the codepoint
+  with the same number: `find("é", "\xE9")` is `None`, and `\xE9+` in a pattern matches a run
+  of raw `\xE9` bytes.
+- Behaviour change, stated in the CHANGELOG: a raw-byte class such as `[\x80-\xff]` matched
+  the bytes of valid characters on main (`find_all("[\x80-\xff]+", "a€b éc")` was
+  `["€", "é"]`; `replace_all("[\x80-\xff]", "?", "a€b")` was `"a???b"`). Now it matches only
+  raw bytes (`[]` and `"a€b"`). Keeping the old result would need byte-level matching inside a
+  character-level engine (three `?` for one `€`), so it was not kept; `[^\x00-\x7f]` matches
+  any non-ASCII character.
+
+Tests: describe "UTF-8", "malformed UTF-8 is read byte by byte" and "a raw byte matches only
+the same raw byte".

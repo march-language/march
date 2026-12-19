@@ -123,39 +123,61 @@ mod Regex do
   -- Atoms match whole characters: `.` or `[^a]` consumes all the bytes of
   -- `é`, and `é+` repeats the character, not its last byte. Positions stay
   -- byte offsets. A byte that does not start a well-formed UTF-8 sequence
-  -- (a stray continuation byte, a truncated sequence) is read as one
-  -- character whose value is the byte itself, so any input still matches
-  -- byte by byte rather than failing. ASCII, the common case, never leaves
-  -- the `b < 128` fast path in the matching loops.
+  -- (RFC 3629: no stray continuation byte, truncated sequence, overlong
+  -- form, surrogate or value above U+10FFFF) is read as one character of
+  -- its own, a "raw byte" with value `raw_base() + b`, outside the codepoint
+  -- space. So `\xE9` alone never equals `é` (U+00E9), an overlong `/`
+  -- never equals `/`, and a raw byte in a pattern matches only that raw
+  -- byte. ASCII, the common case, never leaves the `b < 128` fast path in
+  -- the matching loops.
+
+  pfn raw_base() do 1114112 end
 
   pfn is_cont(s, i) do
     let b = string_byte_at(s, i)
     b >= 128 && b < 192
   end
 
+  -- Whether the byte at `i` is in [lo, hi].
+  pfn byte_in(s, i, lo, hi) do
+    let b = string_byte_at(s, i)
+    b >= lo && b <= hi
+  end
+
   -- Byte width of the character at `i` (1 at an ASCII byte or a byte that
-  -- does not start a well-formed sequence).
+  -- does not start a well-formed sequence). The second byte's range depends
+  -- on the lead (RFC 3629, Table 3-7 of Unicode): E0 needs A0..BF (no
+  -- overlongs), ED needs 80..9F (no surrogates), F0 needs 90..BF, F4 needs
+  -- 80..8F (nothing above U+10FFFF); C0, C1 and F5..FF never lead.
   pfn cp_width(s, i) do
     let b = string_byte_at(s, i)
     if b < 194 do 1
     else if b < 224 do (if is_cont(s, i + 1) do 2 else 1 end)
-    else if b < 240 do (if is_cont(s, i + 1) && is_cont(s, i + 2) do 3 else 1 end)
-    else if b < 245 do (if is_cont(s, i + 1) && is_cont(s, i + 2) && is_cont(s, i + 3) do 4 else 1 end)
+    else if b < 240 do do
+      let lo = if b == 224 do 160 else 128 end
+      let hi = if b == 237 do 159 else 191 end
+      if byte_in(s, i + 1, lo, hi) && is_cont(s, i + 2) do 3 else 1 end
+    end
+    else if b < 245 do do
+      let lo = if b == 240 do 144 else 128 end
+      let hi = if b == 244 do 143 else 191 end
+      if byte_in(s, i + 1, lo, hi) && is_cont(s, i + 2) && is_cont(s, i + 3) do 4 else 1 end
+    end
     else 1 end end end end
   end
 
   -- The codepoint of the `w`-byte character at `i` (`w` from cp_width).
   pfn cp_value(s, i, w) do
     let b = string_byte_at(s, i)
-    if w == 1 do b
+    if w == 1 do (if b < 128 do b else raw_base() + b end)
     else if w == 2 do (b - 192) * 64 + (string_byte_at(s, i + 1) - 128)
     else if w == 3 do (b - 224) * 4096 + (string_byte_at(s, i + 1) - 128) * 64 + (string_byte_at(s, i + 2) - 128)
     else (b - 240) * 262144 + (string_byte_at(s, i + 1) - 128) * 4096 + (string_byte_at(s, i + 2) - 128) * 64 + (string_byte_at(s, i + 3) - 128)
     end end end
   end
 
-  -- The codepoint at byte `i` and its width in bytes, or the raw byte and 1
-  -- where the bytes are not valid UTF-8. Used by the pattern parser; the
+  -- The codepoint at byte `i` and its width in bytes, or the raw-byte value
+  -- (`raw_base() + b`) and 1 where the bytes are not valid UTF-8. Used by the pattern parser; the
   -- matching loops call cp_width / cp_value only for non-ASCII bytes.
   pfn next_cp(s, i) do
     let b = string_byte_at(s, i)
