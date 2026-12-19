@@ -89,14 +89,14 @@ describe "the Int limits" do
     let min = int_min_value()
     let max = int_max_value()
     assert Range.contains(Range.new(-5, max), max - 1)
-    assert (not Range.contains(Range.new(-5, max), max))
+    assert (not (Range.contains(Range.new(-5, max), max)))
     assert Range.contains(Range.new_step(5, min, -1), min + 1)
-    assert (not Range.contains(Range.new_step(5, min, -1), min))
+    assert (not (Range.contains(Range.new_step(5, min, -1), min)))
     -- int_min_value() is even and int_max_value() odd, at any Int width.
     assert Range.contains(Range.new_step(min, max, 2), max - 1)
-    assert (not Range.contains(Range.new_step(min, max, 2), max - 2))
+    assert (not (Range.contains(Range.new_step(min, max, 2), max - 2)))
     assert Range.contains(Range.new_step(max, min, -2), min + 1)
-    assert (not Range.contains(Range.new_step(max, min, -2), min + 2))
+    assert (not (Range.contains(Range.new_step(max, min, -2), min + 2)))
   end
 
   test "first, last and is_empty of a range whose size does not fit" do
@@ -106,8 +106,8 @@ describe "the Int limits" do
     assert (Range.first(Range.new_step(5, min, -1)) == Some(5))
     assert (Range.last(Range.new(-5, max)) == Some(max - 1))
     assert (Range.last(Range.new_step(5, min, -1)) == Some(min + 1))
-    assert (not Range.is_empty(Range.new(-5, max)))
-    assert (not Range.is_empty(Range.new_step(5, min, -1)))
+    assert (not (Range.is_empty(Range.new(-5, max))))
+    assert (not (Range.is_empty(Range.new_step(5, min, -1))))
   end
 
   test "last does not add the step before dividing" do
