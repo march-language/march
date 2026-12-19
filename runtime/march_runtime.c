@@ -1992,6 +1992,8 @@ int64_t march_hash_int(int64_t x) {
 
 int64_t march_hash_float(double x) {
     uint64_t bits;
+    /* -0.0 == 0.0, so it must hash as 0.0 (equal keys hash equal). */
+    if (x == 0.0) x = 0.0;
     memcpy(&bits, &x, sizeof(bits));
     /* march_hash_int already masks. */
     return march_hash_int((int64_t)bits);

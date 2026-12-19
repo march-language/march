@@ -1,0 +1,19 @@
+exit: 1
+-- INTERFACE ---------------- errors/missing_impl_8.march
+
+`Point` does not implement interface `Hash`. [missing_impl]
+The call to `HashMap.get` needs it here.
+
+7 |     HashMap.get(m, Point(1, 2))
+        ^^^^^^^^^^^
+
+    Add `derive Hash for Point` after the type to get the structural one, or write `impl Hash(Point) do ... end`.
+
+    fix (`forge fix` applies it):
+
+3 |   type Point = Point(Int, Int)
+4 +   derive Hash for Point
+
+
+
+after fix: exit 0

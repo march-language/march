@@ -45,13 +45,18 @@ mod Decimal do
 
   pfn pow10(n : Int) : Int do
     -- Square-and-multiply: O(log n) instead of O(n). Same exact integer result.
+    -- The base is not squared once the remaining exponent is 1: that square
+    -- is never used, and for n = 16..18 it would be 10^32, overflowing Int
+    -- on the way to a result that fits.
     fn go(b : Int, e : Int, acc : Int) : Int do
       if e <= 0 do
         acc
+      else if e == 1 do
+        acc * b
       else
         if e % 2 == 1 do go(b * b, e / 2, acc * b)
         else go(b * b, e / 2, acc) end
-      end
+      end end
     end
     go(10, n, 1)
   end
@@ -79,6 +84,44 @@ mod Decimal do
     end
   end
 
+  -- Split a decimal string at its first "." into the digits with the dot
+  -- removed (sign kept) and the scale, the number of characters after the
+  -- dot (0 when there is none).
+  pfn digits_and_scale(s : String) : (String, Int) do
+    fn find_dot(chars : List(String), pos : Int) : Option(Int) do
+      match chars do
+      Nil -> None
+      Cons(c, rest) -> do
+        if c == "." do Some(pos)
+        else find_dot(rest, pos + 1) end
+      end
+      end
+    end
+    match find_dot(string_chars(s), 0) do
+    None -> (s, 0)
+    Some(dot_pos) -> do
+      let total_len = string_length(s)
+      let int_part = string_slice(s, 0, dot_pos)
+      let frac_part = string_slice(s, dot_pos + 1, total_len)
+      let combined =
+        if int_part == "-" do "-" ++ frac_part
+        else if int_part == "" do frac_part
+        else int_part ++ frac_part end end
+      (combined, total_len - dot_pos - 1)
+    end
+    end
+  end
+
+  -- The (coefficient, scale) of a decimal string, or None when its digits
+  -- do not form an Int: malformed text, or a coefficient that overflows.
+  pfn parse_coefficient(s : String) : Option((Int, Int)) do
+    let (digits, sc) = digits_and_scale(s)
+    match string_to_int(digits) do
+    Some(n) -> Some((n, sc))
+    None    -> None
+    end
+  end
+
   -- ---- Construction ----
 
   doc """
@@ -86,8 +129,10 @@ mod Decimal do
   scale is the number of characters after the first `.`; a leading `+`,
   or an empty integer part (`".5"`), is accepted. Input that does not
   parse yields a zero coefficient (no error is reported): `"abc"` gives
-  `0`, and `"1.2.3"` gives `0.000`. Use `parse` when the input may be
-  malformed: it returns `None` instead of a silent zero.
+  `0`, and `"1.2.3"` gives `0.000`. This includes a coefficient too
+  large for an Int: `"4611686018427387904"` gives `0`. Use `parse` when
+  the input may be malformed or out of range: it returns `None` instead
+  of a silent zero.
 
   ## Examples
 
@@ -101,41 +146,12 @@ mod Decimal do
       true
   """
   fn from_string(s : String) : Decimal do
-    -- Find the decimal point position
-    fn find_dot(chars : List(String), pos : Int) : Option(Int) do
-      match chars do
-      Nil -> None
-      Cons(c, rest) -> do
-        if c == "." do Some(pos)
-        else find_dot(rest, pos + 1) end
-      end
-      end
-    end
-    let chars = string_chars(s)
-    match find_dot(chars, 0) do
+    match parse_coefficient(s) do
+    Some((coef, sc)) -> Decimal(coef, sc)
     None -> do
-      -- No decimal point — scale 0
-      let coef = match string_to_int(s) do
-        Some(n) -> n
-        None    -> 0
-        end
-      Decimal(coef, 0)
-    end
-    Some(dot_pos) -> do
-      let total_len = string_length(s)
-      let scale = total_len - dot_pos - 1
-      -- Remove the dot and parse as integer
-      let int_part = string_slice(s, 0, dot_pos)
-      let frac_part = string_slice(s, dot_pos + 1, total_len)
-      let combined_str =
-        if int_part == "-" do "-" ++ frac_part
-        else if int_part == "" do frac_part
-        else int_part ++ frac_part end end
-      let coef = match string_to_int(combined_str) do
-        Some(n) -> n
-        None    -> 0
-        end
-      Decimal(coef, scale)
+      -- Unparsable or overflowing: a zero coefficient at the text's scale.
+      let (_, sc) = digits_and_scale(s)
+      Decimal(0, sc)
     end
     end
   end
@@ -144,7 +160,9 @@ mod Decimal do
   Parses a decimal string, or returns `None` if it is not one. Accepts an
   optional `+` or `-`, digits, and at most one `.` followed by digits; at
   least one digit is required. The scale is the number of digits after
-  the `.`, as in `from_string`.
+  the `.`, as in `from_string`. It is also `None` when the digits, with
+  the `.` removed, are too large for an Int (where `from_string` gives
+  zero).
 
   ## Examples
 
@@ -181,7 +199,12 @@ mod Decimal do
       end
     if scan(body, false, 0) do
       let text = string_join(body, "")
-      if neg do Some(from_string("-" ++ text)) else Some(from_string(text)) end
+      -- Keep the sign on the digits so -2^62, the most negative Int, fits.
+      let signed = if neg do "-" ++ text else text end
+      match parse_coefficient(signed) do
+      Some((coef, sc)) -> Some(Decimal(coef, sc))
+      None -> None
+      end
     else None end
   end
 

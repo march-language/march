@@ -1,0 +1,42 @@
+-- The raw `hash` values of containers, atoms (payload atoms too), Unit and +-0.0, pinned for the
+-- interpreter and compiled, which must agree bit for bit
+-- (specs/progress/2026-12-17-hash-missing-for-containers.md). Not run with
+-- `--target js`: a JS hash above 2^53 is folded into 53 bits by design
+-- (specs/progress/2026-11-16-js-target-hash-builtins-missing.md);
+-- hash_containers.march covers the JS behaviour.
+mod Main do
+  needs IO.Console
+
+  pfn build(n : Int, acc : List(Int)) : List(Int) do
+    if n == 0 do acc else build(n - 1, Cons(n, acc)) end
+  end
+
+  fn main() needs IO.Console do
+    let empty : List(Int) = Nil
+    let none : Option(Int) = None
+    let ok : Result(Int, String) = Ok(7)
+    let err : Result(Int, String) = Err("e")
+    println("() " ++ int_to_string(hash(())))
+    println(":ok " ++ int_to_string(hash(:ok)))
+    println("\"ok\" " ++ int_to_string(hash("ok")))
+    println(":foo(1) " ++ int_to_string(hash(:foo(1))))
+    println(":s(\"hi\") " ++ int_to_string(hash(:s("hi"))))
+    println("0.0 " ++ int_to_string(hash(0.0)))
+    println("-0.0 " ++ int_to_string(hash(-0.0)))
+    println("1.5 " ++ int_to_string(hash(1.5)))
+    println("(1, 2) " ++ int_to_string(hash((1, 2))))
+    println("(2, 1) " ++ int_to_string(hash((2, 1))))
+    println("(1, \"a\", true) " ++ int_to_string(hash((1, "a", true))))
+    println("(1, 2, 3, 4) " ++ int_to_string(hash((1, 2, 3, 4))))
+    println("(1, 2, 3, 4, 5) " ++ int_to_string(hash((1, 2, 3, 4, 5))))
+    println("[] " ++ int_to_string(hash(empty)))
+    println("[1, 2, 3] " ++ int_to_string(hash([1, 2, 3])))
+    println("[[1], []] " ++ int_to_string(hash([[1], []])))
+    println("None " ++ int_to_string(hash(none)))
+    println("Some(7) " ++ int_to_string(hash(Some(7))))
+    println("Ok(7) " ++ int_to_string(hash(ok)))
+    println("Err(\"e\") " ++ int_to_string(hash(err)))
+    println("Some((:a, [1.0])) " ++ int_to_string(hash(Some((:a, [1.0])))))
+    println("1000000-list " ++ int_to_string(hash(build(1000000, Nil))))
+  end
+end

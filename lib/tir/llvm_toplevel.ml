@@ -771,7 +771,10 @@ let buffer_contains (b : Buffer.t) (needle : string) : bool =
    that logs through Logger also calls [march_logger_get_context]); counting it
    would add the table to a program that calls only the dispatcher
    (test/native/same_named_builtin_abi_parity: ir-oracle red). *)
-let atom_table_callers = [ "march_atom_to_string"; "march_logger_get_context" ]
+(* [march_hash_atom] hashes a payload atom's rendering (march_extras.c), which
+   names the atom through the registry this table feeds: without it `hash(:foo(1))`
+   hashed "<atom>(1)" unless the program also showed an atom. *)
+let atom_table_callers = [ "march_atom_to_string"; "march_logger_get_context"; "march_hash_atom" ]
 
 let emit_atom_show_table ?(jit = false) ctx =
   let in_module s =
@@ -802,6 +805,7 @@ let emit_atom_show_table ?(jit = false) ctx =
       in_module "call ptr @march_atom_to_string"
       || in_module "call ptr @march_logger_dispatch("
       || in_module "call ptr @march_logger_get_context("
+      || in_module "call i64 @march_hash_atom("
       || (jit && ctx.Llvm_ctx.shape_meta
           && Hashtbl.length ctx.Llvm_ctx.atom_names > 0)
     else List.exists Llvm_builtins.called_c_symbol atom_table_callers

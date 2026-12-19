@@ -89,10 +89,13 @@ mod List do
       []
   """
   fn range(start : Int, stop : Int) : List(Int) do
+    -- Counts down from `stop - 1` and stops after consing `start`, so it never
+    -- computes `start - 1` (which overflows at int_min_value()).
     fn go(i : Int, acc : List(Int)) : List(Int) do
-      if i < start do acc else go(i - 1, Cons(i, acc)) end
+      let acc2 = Cons(i, acc)
+      if i == start do acc2 else go(i - 1, acc2) end
     end
-    go(stop - 1, Nil)
+    if start >= stop do Nil else go(stop - 1, Nil) end
   end
 
   doc """
@@ -126,14 +129,18 @@ mod List do
   -- that is itself computed (`range_step_go(i + step, ..)` stays non-trmc).
   -- The recursion is not structural, hence the annotation; TRMC keeps it at
   -- constant stack.
+  -- It stops after `i` when `i + step` would not fit in an Int, so a range
+  -- that ends near int_max_value() (or int_min_value()) never overflows.
   @[no_warn_recursion]
   pfn range_step_go(i : Int, stop : Int, step : Int) : List(Int) do
     if (if step > 0 do i >= stop else i <= stop end) do Nil
+    else if (if step > 0 do i > int_max_value() - step
+             else i < int_min_value() - step end) do Cons(i, Nil)
     else do
       let next = i + step
       Cons(i, range_step_go(next, stop, step))
     end
-    end
+    end end
   end
 
   -- ---- Access ----
@@ -262,9 +269,14 @@ mod List do
       None
   """
   fn nth_opt(xs : List(a), n : Int) : Option(a) do
-    match xs do
-    Nil        -> None
-    Cons(h, t) -> if n == 0 do Some(h) else nth_opt(t, n - 1) end
+    -- A negative `n` is None at once: counting it down to the end of the
+    -- list overflowed at int_min_value().
+    if n < 0 do None
+    else
+      match xs do
+      Nil        -> None
+      Cons(h, t) -> if n == 0 do Some(h) else nth_opt(t, n - 1) end
+      end
     end
   end
 

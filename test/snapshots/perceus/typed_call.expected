@@ -91,12 +91,12 @@ case $f18 of
   $Tuple2($f19, $f20) -> dec_rc $f18;
 let rest : '_ = $f20 in
 let ms : '_ = $f19 in
-let $t15 : '_ = let $t14 : '_ = let $rc_177 : '_ = string_join(ms, ",") in
+let $t15 : '_ = let $t14 : '_ = let $rc_181 : '_ = string_join(ms, ",") in
 dec_rc ms;
-$rc_177 in
-let $rc_176 : '_ = ++("methods=", $t14) in
+$rc_181 in
+let $rc_180 : '_ = ++("methods=", $t14) in
 dec_rc $t14;
-$rc_176 in
+$rc_180 in
 let $t16 : ('_, '_) = ($t15, rest) in
 alloc Ok($t16)
   _ -> dec_rc $f18;
@@ -316,12 +316,12 @@ let $sf_count : Int = $actor.count in
 let state : Counter_State = { count = $sf_count } in
 let $result : Counter_State = let $insp1 : Int = state.count in
 let $insp2 : String = to_string($insp1) in
-let $insp3 : String = let $rc_170 : String = string_concat("{ count: ", $insp2) in
+let $insp3 : String = let $rc_174 : String = string_concat("{ count: ", $insp2) in
 dec_rc $insp2;
-$rc_170 in
-let $insp4 : String = let $rc_169 : String = string_concat($insp3, " }") in
+$rc_174 in
+let $insp4 : String = let $rc_173 : String = string_concat($insp3, " }") in
 dec_rc $insp3;
-$rc_169 in
+$rc_173 in
 actor_inspect_store($insp4);
 state in
 let $nf_count : Int = $result.count in
@@ -336,9 +336,9 @@ let $init_count : Int = $init_state.count in
 let $spawned : Ptr(Unit) = inc_rc Counter_dispatch;
 alloc Counter_Actor(Counter_dispatch, true, $init_count) in
 let $reg_inspect : Unit = register_actor_inspect(Counter_dispatch, Counter_inspect) in
-let $rc_172 : Ptr(Unit) = $spawned in
+let $rc_176 : Ptr(Unit) = $spawned in
 dec_rc $init_state;
-$rc_172
+$rc_176
 
 ## List.map$List_V_0$Fn_V_0_V_0
 fn List.map$List_V_0$Fn_V_0_V_0(xs : List('_), f : ('_) -> '_) : List('_) =
@@ -394,7 +394,7 @@ List.max_onto(r, m)
 ## List.maximum_int
 fn List.maximum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1233, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1245, 18, 55);
 panic("List.maximum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -420,7 +420,7 @@ List.min_onto(r, m)
 ## List.minimum_int
 fn List.minimum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1210, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1222, 18, 55);
 panic("List.minimum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -446,6 +446,12 @@ List.product_onto(t, $t1)
 ## List.range
 fn List.range(start : Int, stop : Int) : List(Int) =
   let go : (Int, List(Int)) -> List(Int) = alloc $Clo_go$0_List_range(go$apply$0_List_range, start) in
+let $t3 : '_ = >=(start, stop) in
+case $t3 of
+  True() -> dec_rc $t3;
+dec_rc go;
+alloc Nil()
+  _ -> dec_rc $t3;
 let $t4 : '_ = -(stop, 1) in
 let $t5 : '_ = alloc Nil() in
 call_ptr go($t4, $t5)
@@ -455,7 +461,7 @@ fn List.range_step(start : Int, stop : Int, step : Int) : List(Int) =
   let $t1 : '_ = ==(step, 0) in
 case $t1 of
   True() -> dec_rc $t1;
-__panic_site("stdlib/list.march", 118, 20, 67);
+__panic_site("stdlib/list.march", 121, 20, 67);
 panic("List.range_step: step must be non-zero")
   _ -> dec_rc $t1;
 List.range_step_go(start, stop, step)
@@ -472,10 +478,29 @@ case $t2 of
   True() -> dec_rc $t2;
 alloc Nil()
   _ -> dec_rc $t2;
+let $t8 : '_ = let $t3 : '_ = >(step, 0) in
+case $t3 of
+  True() -> dec_rc $t3;
+let $t5 : '_ = let $t4 : '_ = int_max_value() in
+-($t4, step) in
+let $rc_169 : '_ = >(i, $t5) in
+dec_rc $t5;
+$rc_169
+  _ -> dec_rc $t3;
+let $t7 : '_ = let $t6 : '_ = int_min_value() in
+-($t6, step) in
+let $rc_170 : '_ = <(i, $t7) in
+dec_rc $t7;
+$rc_170 in
+case $t8 of
+  True() -> dec_rc $t8;
+let $t9 : '_ = alloc Nil() in
+alloc Cons(i, $t9)
+  _ -> dec_rc $t8;
 let next : '_ = +(i, step) in
-let $trmc3 : Cons = alloc_hole Cons(i, _) in
-List.range_step_go$dps(next, stop, step, $trmc3);
-$trmc3
+let $trmc4 : Cons = alloc_hole Cons(i, _) in
+List.range_step_go$dps(next, stop, step, $trmc4);
+$trmc4
 
 ## List.range_step_go$dps
 fn List.range_step_go$dps(i : Int, stop : Int, step : Int, $dst : List(Int)) : Unit =
@@ -487,9 +512,29 @@ case $t1 of
 <=(i, stop) in
 case $t2 of
   True() -> dec_rc $t2;
-let $trmc2 : List(Int) = alloc Nil() in
-$dst.1 <- $trmc2
+let $trmc3 : List(Int) = alloc Nil() in
+$dst.1 <- $trmc3
   _ -> dec_rc $t2;
+let $t8 : '_ = let $t3 : '_ = >(step, 0) in
+case $t3 of
+  True() -> dec_rc $t3;
+let $t5 : '_ = let $t4 : '_ = int_max_value() in
+-($t4, step) in
+let $rc_171 : '_ = >(i, $t5) in
+dec_rc $t5;
+$rc_171
+  _ -> dec_rc $t3;
+let $t7 : '_ = let $t6 : '_ = int_min_value() in
+-($t6, step) in
+let $rc_172 : '_ = <(i, $t7) in
+dec_rc $t7;
+$rc_172 in
+case $t8 of
+  True() -> dec_rc $t8;
+let $t9 : '_ = alloc Nil() in
+let $trmc2 : List(Int) = alloc Cons(i, $t9) in
+$dst.1 <- $trmc2
+  _ -> dec_rc $t8;
 let next : '_ = +(i, step) in
 let $trmc1 : Cons = alloc_hole Cons(i, _) in
 $dst.1 <- $trmc1;
@@ -529,37 +574,37 @@ fn go$apply$0_List_range($clo : Ptr(Unit), i : Int, acc : List(Int)) : List(Int)
 $clo in
 let start : Int = $clo.$fv1 in
 dec_rc $clo;
-let $t1 : '_ = <(i, start) in
+let acc2 : '_ = inc_rc i;
+alloc Cons(i, acc) in
+let $t1 : '_ = ==(i, start) in
 case $t1 of
   True() -> dec_rc $t1;
 dec_rc go;
-acc
+acc2
   _ -> dec_rc $t1;
-let $t2 : '_ = inc_rc i;
--(i, 1) in
-let $t3 : '_ = alloc Cons(i, acc) in
-call_ptr go($t2, $t3)
+let $t2 : '_ = -(i, 1) in
+call_ptr go($t2, acc2)
 
 ## main
 fn main() : () =
   let pid : Pid({ count : Int }) = let $raw_actor : Ptr(Unit) = Counter_spawn() in
 spawn($raw_actor) in
 let $t2 : Result(Int, String) = let $t1 : Counter_Msg = alloc Counter_Msg.Raise(0, 5) in
-let $rc_175 : Result(Int, String) = Actor.call$V_0$Counter_Msg$Int$Result_Int_String(pid, $t1, 5000) in
+let $rc_179 : Result(Int, String) = Actor.call$V_0$Counter_Msg$Int$Result_Int_String(pid, $t1, 5000) in
 dec_rc pid;
-$rc_175 in
+$rc_179 in
 case $t2 of
   Ok($f4) -> dec_rc $t2;
 let n : Int = $f4 in
 let $t3 : String = int_to_string(n) in
-let $rc_173 : () = println($t3) in
+let $rc_177 : () = println($t3) in
 dec_rc $t3;
-$rc_173
+$rc_177
   Err($f5) -> dec_rc $t2;
 let e : String = $f5 in
-let $rc_174 : () = println(e) in
+let $rc_178 : () = println(e) in
 dec_rc e;
-$rc_174
+$rc_178
   _ -> dec_rc $t2;
 panic("non-exhaustive pattern match")
 

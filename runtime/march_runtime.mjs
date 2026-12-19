@@ -36,6 +36,7 @@ export function march_float_to_string(f) {
   if (Number.isNaN(f)) return "nan";
   if (f === Infinity) return "inf";
   if (f === -Infinity) return "-inf";
+  if (f === 0 && 1 / f < 0) return "-0.";  // toPrecision drops the sign of -0
   let s = f.toPrecision(12);          // 12 significant digits, like %.12g
   if (s.includes('e')) {
     s = s.replace(/\.?0+e/, 'e');     // strip trailing mantissa zeros before exp
@@ -897,7 +898,8 @@ export function march_hash_int(x) {
 
 const __hash_f64 = new DataView(new ArrayBuffer(8));
 export function march_hash_float(x) {
-  __hash_f64.setFloat64(0, x);
+  // -0.0 == 0.0, so it must hash as 0.0 (equal keys hash equal).
+  __hash_f64.setFloat64(0, x === 0 ? 0 : x);
   return __hash_fold(__hash_mix64(__hash_f64.getBigUint64(0)));
 }
 
@@ -915,6 +917,21 @@ export function march_hash_string(s) {
 }
 
 export function march_hash_bool(b) { return b ? 1 : 0; }
+
+/* `hash` of an Atom, as march_hash_atom (march_extras.c): a nullary atom
+ * (the JS string ":name") is the native interned value, the FNV-1a 64 of the
+ * bare name with bit 0 forced on and bit 63 := bit 62, mixed like an Int and
+ * folded.  A payload atom hashes its rendering with the string hash. */
+const __hash_utf8 = new TextEncoder();
+export function march_hash_atom(v) {
+  if (typeof v !== "string") return march_hash_string(march_atom_to_string(v));
+  let h = 14695981039346656037n;
+  for (const b of __hash_utf8.encode(v.slice(1)))
+    h = ((h ^ BigInt(b)) * 1099511628211n) & __HASH_MASK64;
+  const bit62 = (h >> 62n) & 1n;
+  h = (h & ((1n << 63n) - 1n)) | (bit62 << 63n) | 1n;
+  return __hash_fold(__hash_mix64(h));
+}
 
 /** int_wrapping_add/sub/mul: modulo-2^63 arithmetic, for hashes and
  * checksums. Exact within ±(2^53 - 1); a wrapped result outside it throws a
