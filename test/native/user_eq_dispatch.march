@@ -1,0 +1,55 @@
+-- `==` and `!=` on a type with a hand-written `impl Eq` mean that impl on
+-- every backend, as they do in the interpreter: directly, through a generic
+-- `when Eq(t)` function, inside Option / Result / List / a tuple / a derived
+-- wrapper, through List.member, and for the stdlib's Decimal. Compiled code
+-- used to compare the two values structurally (Frac(1, 2) != Frac(2, 4)),
+-- and a tuple ignored the element impl on every backend. The first ten lines
+-- are true; the next four are false (unequal values with `==`, equal values
+-- with `!=`, unequal values inside Some and a list), so an always-true
+-- `__eq_op` or always-false `__ne_op` cannot pass. The 6-tuple line is false:
+-- tuple Eq impls stop at 5 components, so a wider tuple compares
+-- structurally on every backend (specs/todos/
+-- 2026-12-18-eq-tuples-wider-than-five-compare-structurally.md).
+-- The last line compares two 200,000-element lists through `Eq(List)`, which
+-- must recurse as a tail call.
+mod Main do
+  needs IO.Console
+
+  type Frac = Frac(Int, Int)
+  impl Eq(Frac) do
+    fn eq(a, b) do
+      match (a, b) do (Frac(n1, d1), Frac(n2, d2)) -> n1 * d2 == n2 * d1 end
+    end
+  end
+
+  type Derived = Derived(Frac)
+  derive Eq for Derived
+
+  pfn geq(a : t, b : t) : Bool when Eq(t) do a == b end
+
+  fn main() do
+    let x = Frac(1, 2)
+    let y = Frac(2, 4)
+    println(to_string(x == y))
+    println(to_string(geq(x, y)))
+    println(to_string(Some(x) == Some(y)))
+    println(to_string([x] == [y]))
+    let ox : Result(Frac, Int) = Ok(x)
+    let oy : Result(Frac, Int) = Ok(y)
+    println(to_string(ox == oy))
+    println(to_string((x, 1) == (y, 1)))
+    println(to_string(Derived(x) == Derived(y)))
+    println(to_string(List.member([x], y)))
+    println(to_string(Decimal.from_string("1.0") == Decimal.from_string("1.00")))
+    println(to_string(not(x != y)))
+    let z = Frac(1, 3)
+    println(to_string(x == z))
+    println(to_string(x != y))
+    println(to_string(Some(x) == Some(z)))
+    println(to_string([x, y] == [y, z]))
+    println(to_string((x, 1, 2, 3, 4, 5) == (y, 1, 2, 3, 4, 5)))
+    let xs = List.repeat(x, 200000)
+    let ys = List.repeat(y, 200000)
+    println(to_string(xs == ys))
+  end
+end

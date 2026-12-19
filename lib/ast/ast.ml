@@ -12,6 +12,9 @@ type span = {
   end_col : int;
 }
 
+(* Lower recognises a derived impl by [impl_iface.span.file = "<none>"]
+   (lib/tir/lower.ml, [Mono.derived_impl_syms]), so a hand-written impl built
+   with this span would be treated as derived (structural [==]). *)
 let dummy_span =
   { file = "<none>"; start_line = 0; start_col = 0; end_line = 0; end_col = 0 }
 

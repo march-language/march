@@ -45,8 +45,17 @@ val stdlib_impl_syms : (string, unit) Hashtbl.t
 (** [Some "__ord_lt"] for ["<"] (likewise [<=], [>], [>=]); [None] otherwise. *)
 val ord_helper_of_op : string -> string option
 
+(** Interface-impl symbols a `derive` generated (interface-name span file
+    "<none>");
+    filled by lowering, consulted when deciding whether `==` needs the
+    type's [Eq] impl. *)
+val derived_impl_syms : (string, unit) Hashtbl.t
+
+(** [Some "__eq_op"] for ["=="], [Some "__ne_op"] for ["!="]; [None] otherwise. *)
+val eq_helper_of_op : string -> string option
+
 (** Functions a reference to the given name can make mono call although the
-    TIR does not name them: an ordering operator's helper, then every impl of
+    TIR does not name them: a comparison operator's helper, then every impl of
     an interface method.  A superset over types; [Dce_pre_mono] follows it. *)
 val implicit_callees :
   iface_methods:(string, (string * string) list) Hashtbl.t -> string -> string list

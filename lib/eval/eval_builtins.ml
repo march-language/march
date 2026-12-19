@@ -1322,6 +1322,8 @@ let base_env : env =
         | [VFloat a;  VFloat b]  -> VBool (a = b)
         | [VString a; VString b] -> VBool (a = b)
         | [VBool a;   VBool b]   -> VBool (a = b)
+        (* Componentwise, each by its own Eq impl, as `==` does. *)
+        | [(VTuple _ as a); (VTuple _ as b)] -> VBool (eq_value a b)
         | [a; b] ->
           (match type_name_of_value a with
            | Some tname ->

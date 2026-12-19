@@ -73,6 +73,9 @@ val ctor_arity_tbl : (string, string * int) Hashtbl.t
 val dispatch_type_name_of_value : value -> string option
 val find_impl_for : string -> value -> string -> value option
 val tuple_compare : value list -> value list -> int option
+
+(** `==`: the value's Eq impl, else structural; a tuple componentwise. *)
+val eq_value : value -> value -> bool
 val type_tag_of : value -> string option
 
 (** {1 Actors, supervision and monitors} *)
