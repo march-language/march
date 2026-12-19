@@ -47,6 +47,11 @@ mod Main do
     q("[12 NUL abc]", "12\0abc")
     p("1.0")
     p("99999999999999999999")
+    -- 20 digits whose value wraps a 64-bit accumulator: None, not Some(4).
+    p("18446744073709551620")
+    p("18446744073709551617")
+    p("-18446744073709551620")
+    p("20000000000000000000")
     ()
   end
 end

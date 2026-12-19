@@ -502,10 +502,11 @@ void *march_string_to_int(void *s) {
     uint64_t acc = 0;
     for (; p < e; p++) {
         if (*p < '0' || *p > '9') return (void *)0;
-        acc = acc * 10 + (uint64_t)(*p - '0');
-        /* Past 2^62 the value is out of range on every target; checking
-         * after each digit keeps acc * 10 clear of uint64 overflow. */
-        if (acc > (UINT64_C(1) << 62)) return (void *)0;
+        uint64_t d = (uint64_t)(*p - '0');
+        /* Past 2^62 the value is out of range on every target. Checked
+         * BEFORE the multiply, so acc * 10 + d cannot wrap uint64. */
+        if (acc > ((UINT64_C(1) << 62) - d) / 10) return (void *)0;
+        acc = acc * 10 + d;
     }
     return wasm_some_int(neg ? -(int64_t)acc : (int64_t)acc);
 }

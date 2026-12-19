@@ -38,7 +38,8 @@ both backends, the JS runtime included.
 `lib/eval/eval_builtins.ml` checks the grammar before `int_of_string` (the
 narrow-host branch is kept), `runtime/march_runtime.c` and
 `runtime/march_runtime_wasm.c` scan by length (no whitespace skip, no NUL stop;
-the wasm accumulator check now runs after each digit so `acc * 10` cannot wrap),
+the range check runs before each `acc * 10 + d`, so a 20-digit input such as
+`18446744073709551620` cannot wrap the accumulator into a wrong `Some`),
 and `runtime/march_runtime.mjs` tests the regex before `Number` (`+5`, `007`, `-0`
 now accepted; `-0` reads as 0; past 2^53 - 1 is still `None`).
 

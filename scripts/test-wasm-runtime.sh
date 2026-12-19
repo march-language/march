@@ -374,6 +374,9 @@ for (const [s, want] of [
   ['a12', null], ['1.5', null], ['--1', null], ['0x10', null], ['0b11', null], ['1e3', null],
   // Out of March's Int range on every target.
   ['4611686018427387904', null], ['99999999999999999999999999', null],
+  // 20 digits whose value wraps a 64-bit accumulator.
+  ['18446744073709551620', null], ['18446744073709551617', null],
+  ['-18446744073709551620', null], ['20000000000000000000', null],
   // In range natively, but past the 31 bits a wasm32 Some(Int) word holds: None, not a wrong number.
   ['1073741824', null], ['-1073741825', null], ['4611686018427387903', null],
 ]) {

@@ -2149,13 +2149,16 @@ void *march_string_to_int(void *s) {
     if (p < e && (*p == '+' || *p == '-')) { neg = *p == '-'; p++; }
     if (p == e) return (void *)0;  /* None: no digits */
     /* The magnitude may reach 2^62 (for -2^62); anything past it is out of
-     * range, so the accumulator never nears uint64 overflow. */
+     * range. Checked BEFORE the multiply, so acc * 10 + d never exceeds
+     * 2^62 and cannot wrap uint64 (a check after it let 20-digit inputs
+     * such as "18446744073709551620" wrap to Some(4)). */
     const uint64_t limit = UINT64_C(1) << 62;
     uint64_t acc = 0;
     for (; p < e; p++) {
         if (*p < '0' || *p > '9') return (void *)0;  /* None: not decimal */
-        acc = acc * 10 + (uint64_t)(*p - '0');
-        if (acc > limit) return (void *)0;  /* None: out of 63-bit range */
+        uint64_t d = (uint64_t)(*p - '0');
+        if (acc > (limit - d) / 10) return (void *)0;  /* None: out of range */
+        acc = acc * 10 + d;
     }
     if (!neg && acc == limit) return (void *)0;  /* 2^62 itself */
     int64_t n = neg ? -(int64_t)acc : (int64_t)acc;
