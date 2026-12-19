@@ -14,19 +14,23 @@ PeerRegistry, RRB, Recon, RemoteCall, RingBuf, Scheduler, Scope, Session, Sessio
 SessionAP, SessionNode, ShellRender, Sigil, Signal, Simd, Socket, Swim, SwimDriver, System, Task,
 Toml, Topology, Trace, UUID, Udp, VectorClock, WorkDispatch, Xml, Yaml. The old list survives
 verbatim as `legacy_stdlib_module_names`: the fallback for a toolchain that finds no stdlib
-directory, and the set of names for which no user-file scan is done (below).
+directory, and the names for which no user module is ever looked for (below), so they behave
+exactly as before.
 
-Changes in `load_refs`, so no import that found a user file before binds to the stdlib now
-(review of PR #1581 found three that did in the first version, one of them silently):
-- `user_provides`: a stdlib-named candidate still loads from the user's file when the resolver
-  finds one where `find_file` looks: the conventional path in each search directory, then (for
-  names outside the legacy list, which the old code always searched) the file in each search
-  directory's tree that declares the module. A user `mod Parser` in `my_parser.march` beside the
-  entry wins (`test/imports/user_parser_shadow/`, printed the stdlib's `1,2` in the first
-  version, `99,99` now). For the legacy names only the conventional path counts: the old code
-  never looked for them, and a scan would let `test/native/entry_module_named_list.march`
-  replace the stdlib `List` for every program under `test/`. A user `config.march` declaring
-  `mod Config` beside the entry now wins (it was ignored before).
+Changes in `load_refs`, so no import that found a user file before binds to the stdlib now,
+and none that bound to the stdlib now finds a user file (reviews of PR #1581 found both in
+earlier versions, each with a silent case):
+- `user_provides`: a newly recognised stdlib name still loads from the user's file when the
+  resolver finds one where `find_file` looks: the conventional path in each search directory,
+  then the file in each search directory's tree that declares the module. A user `mod Parser`
+  in `my_parser.march` beside the entry wins (`test/imports/user_parser_shadow/`; printed the
+  stdlib's `1,2` in the first version, `99,99` now). For the 58 legacy names it is always false:
+  the old code never looked for them, so a `math.march` beside the entry leaves `use Math` on
+  the stdlib (`test/imports/legacy_math_shadow/` prints `1.5`; the second version printed the
+  user's `99.`), a `list.march` beside it leaves `use List.*` working, and
+  `test/native/entry_module_named_list.march` does not replace `List` under `test/`. Whether a
+  conventional legacy-named file should win is filed:
+  `specs/todos/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md`.
 - User-file candidates are tried for every dotted prefix first. Only when none has a file and
   the whole path is a stdlib module (`use Js.Dom`) is the import left to the stdlib, so a user
   `js.march` with `mod Js do mod Dom` and a user `Parser.Extra` nested in `my_parser.march`
@@ -36,11 +40,14 @@ Tests: `test/test_compiler.ml` (resolver group) "`use M.*` resolves for every st
 "a user module named like a stdlib module still loads from its file", "... in another file,
 still loads", "a user submodule under a stdlib-named module still loads", "a user prefix of a
 stdlib dotted path still loads", "a stray `mod List` beside the entry does not replace the
-stdlib"; `test/dune` runs `test/imports/use_yaml_toml.march` and
-`test/imports/user_parser_shadow/main.march` interpreted and compiled against their `.expected`.
+stdlib", "a conventional math.march / list.march beside the entry does not replace the
+stdlib"; `test/dune` runs `test/imports/use_yaml_toml.march`,
+`test/imports/user_parser_shadow/` and `test/imports/legacy_math_shadow/` interpreted and
+compiled against their `.expected`.
 
 Not fixed here, filed: `specs/todos/2026-12-19-use-nested-stdlib-submodule-not-found.md`
-(`use Compress.Gzip`), `specs/todos/2026-12-19-glob-import-to-string-breaks-interpolation.md`.
+(`use Compress.Gzip`), `specs/todos/2026-12-19-glob-import-to-string-breaks-interpolation.md`,
+`specs/todos/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md`.
 
 ---
 

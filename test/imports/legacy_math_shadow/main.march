@@ -1,0 +1,14 @@
+-- `Math` is one of the 58 names the resolver always treated as stdlib, and
+-- `use Math` never consulted the user's files, even a conventional
+-- math.march beside the program.  It still does not: this prints the
+-- stdlib's `1.5`, not this directory's `99.` (which a first version of the
+-- `use Yaml.*` fix printed, silently).
+-- (specs/todos/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md)
+mod Main do
+  use Math
+  needs IO.Console
+
+  fn main() do
+    println(float_to_string(Math.abs(-1.5)))
+  end
+end

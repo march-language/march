@@ -1875,8 +1875,9 @@ same way, just via a separate `load_stdlib` call (`bin/main.ml:284–323`, the
 resolver's `is_stdlib_module` additionally SUPPRESSES the "not found" error
 for any name some `stdlib/*.march` declares as its top-level `mod`, since it
 is provided by the bundled stdlib rather than the project's own source tree;
-a user module of the same name that the resolver finds on the search path
-still wins, see `user_provides` in `lib/resolver/resolver.ml`), which is why `use List.*`/`use Array.{…}` above work with no
+for most such names a user module of the same name that the resolver finds
+on the search path still wins, see `user_provides` in
+`lib/resolver/resolver.ml`), which is why `use List.*`/`use Array.{…}` above work with no
 extra setup: `List`/`Array` are real files (`stdlib/list.march`,
 `stdlib/array.march`) the compiler always loads.
 

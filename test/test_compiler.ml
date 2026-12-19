@@ -9754,19 +9754,14 @@ let check_user_file_loaded ~what files entry_src expected_file =
    path.  `Parser` became a recognised stdlib name with that fix, and the
    import of a stdlib name used to be dropped before any file lookup: a user
    `mod Parser` in my_parser.march then bound to the stdlib Parser, silently
-   when the signatures matched.  `Config` was in the old hand list and had
-   that bug already. *)
+   when the signatures matched. *)
 let user_mod name = Printf.sprintf "mod %s do\n  fn mine() do 8 end\nend\n" name
 
 let test_user_module_named_like_stdlib_still_loads () =
   check_user_file_loaded ~what:"conventional path"
     [ ("parser.march", user_mod "Parser") ]
     "mod Entry do\n  import Parser\n  fn main() do Parser.mine() end\nend\n"
-    "parser.march";
-  check_user_file_loaded ~what:"old-list name at its conventional path"
-    [ ("config.march", user_mod "Config") ]
-    "mod Entry do\n  import Config\n  fn main() do Config.mine() end\nend\n"
-    "config.march"
+    "parser.march"
 
 let test_user_stdlib_name_in_other_file_still_loads () =
   check_user_file_loaded ~what:"stdlib name declared in a differently named file"
@@ -9787,20 +9782,37 @@ let test_user_prefix_of_stdlib_dotted_path_still_loads () =
     "mod Entry do\n  use Js.Dom\n  fn main() do Js.Dom.mine() end\nend\n"
     "js.march"
 
-(* The scan for a user module of a stdlib name covers only the names the old
-   resolver scanned for.  For the long-standing stdlib names (`List`, `Json`,
-   …) a `mod List` in some other file under the source directory, such as
-   test/native/entry_module_named_list.march under test/, must not replace
-   the stdlib for every program beside it. *)
+(* The 58 long-standing stdlib names (the resolver's old hand list: `List`,
+   `Math`, `Json`, …) never looked for a user module under `use`, and still
+   do not: not a `mod List` in some other file under the source directory
+   (test/native/entry_module_named_list.march under test/), and not a
+   conventional `math.march` / `list.march` beside the entry.  Loading those
+   made `use Math` print the user's 99.0 instead of the stdlib's 1.5, and
+   `use List.*` fail with missing_impl errors across the stdlib.
+   (specs/todos/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md) *)
+let check_user_file_not_loaded ~what files entry_src file =
+  let (errs, user_files) = resolve_in_fresh_dir files entry_src in
+  Alcotest.(check int) (what ^ ": no resolve errors") 0 (List.length errs);
+  Alcotest.(check bool) (what ^ ": " ^ file ^ " is not loaded") false
+    (List.exists (fun f -> Filename.basename f = file) user_files)
+
+let test_conventional_math_does_not_replace_stdlib () =
+  check_user_file_not_loaded ~what:"math.march beside the entry"
+    [ ("math.march", "mod Math do\n  fn abs(x : Float) : Float do 99.0 end\nend\n") ]
+    "mod Entry do\n  use Math\n  fn main() do Math.abs(-1.5) end\nend\n"
+    "math.march"
+
+let test_conventional_list_does_not_replace_stdlib () =
+  check_user_file_not_loaded ~what:"list.march beside the entry"
+    [ ("list.march", user_mod "List") ]
+    "mod Entry do\n  use List.*\n  fn main() do List.length([1, 2]) end\nend\n"
+    "list.march"
+
 let test_stray_mod_list_does_not_replace_stdlib () =
-  let (errs, user_files) =
-    resolve_in_fresh_dir
-      [ ("entry_module_named_list.march", user_mod "List") ]
-      "mod Entry do\n  use List.*\n  fn main() do 0 end\nend\n" in
-  Alcotest.(check int) "no resolve errors" 0 (List.length errs);
-  Alcotest.(check bool) "the stray mod List is not loaded" false
-    (List.exists (fun f -> Filename.basename f = "entry_module_named_list.march")
-       user_files)
+  check_user_file_not_loaded ~what:"a stray mod List beside the entry"
+    [ ("entry_module_named_list.march", user_mod "List") ]
+    "mod Entry do\n  use List.*\n  fn main() do 0 end\nend\n"
+    "entry_module_named_list.march"
 
 (* Regression: [test_sibling_test_module_is_not_pruned] (48cf9263 /
    march-language/march#106) pins that a non-entry sibling TEST module itself
@@ -21223,6 +21235,12 @@ let compiler_suites =
           Alcotest.test_case
             "a stray `mod List` beside the entry does not replace the stdlib"
             `Quick test_stray_mod_list_does_not_replace_stdlib;
+          Alcotest.test_case
+            "a conventional math.march beside the entry does not replace the stdlib"
+            `Quick test_conventional_math_does_not_replace_stdlib;
+          Alcotest.test_case
+            "a conventional list.march beside the entry does not replace the stdlib"
+            `Quick test_conventional_list_does_not_replace_stdlib;
           Alcotest.test_case
             "lib module used only by a non-entry sibling test file is not pruned"
             `Quick test_lib_module_used_only_by_sibling_test_is_not_pruned;

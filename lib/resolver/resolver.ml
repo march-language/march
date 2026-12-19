@@ -56,14 +56,16 @@ let module_name_to_filename name =
       from [Toolchain.find_stdlib_dir] (bin/) and the LSP's own finder;
       where only those find it, this silently falls back to the list and
       `use Yaml.*` is "not found" again.
-    - Where a user module of a stdlib name is looked for ([user_provides] in
-      [resolve_imports]): an import of one of these names never consulted
-      the user's files at all, so only the conventional path is checked for
-      them; for every other name the old code ran [find_file]'s full
-      search, and [user_provides] keeps doing so.  Scanning for these names
-      too would let any file under the source directory that declares
-      `mod List` (test/native/entry_module_named_list.march, for one)
-      silently replace the stdlib for every program beside it. *)
+    - Names for which no user module is ever looked for ([user_provides] in
+      [resolve_imports] is false for them): an import of one of these names
+      never consulted the user's files, so a `math.march` declaring
+      `mod Math` beside the program, or a stray `mod List` anywhere under
+      its directory (test/native/entry_module_named_list.march under test/),
+      leaves `use Math` / `use List.*` on the stdlib exactly as before.  For
+      every other stdlib name the old code ran [find_file]'s full search,
+      and [user_provides] keeps doing so.  Whether a conventional
+      `math.march` should win is open:
+      specs/todos/2026-12-19-legacy-stdlib-name-user-module-never-preferred.md. *)
 let legacy_stdlib_module_names =
   [ "List"; "Map"; "Set"; "Array"; "Queue"; "String"; "Option"; "Result"
   ; "Math"; "Enum"; "BigInt"; "Decimal"; "DateTime"; "Duration"; "Bytes"; "Json"
@@ -800,15 +802,14 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
      declares it?  Searched where an import of a non-stdlib name is searched
      ([find_file]): the conventional path in each search directory, then the
      file in each search directory's tree that declares the module.  The
-     tree scan is skipped for [legacy_stdlib_module_names] (see there: the
-     old code never looked for those, and a scan would let any `mod List`
-     under the source directory replace the stdlib).  The file must really
-     declare the module, and a file inside the stdlib directory never
-     counts (an entry compiled from within stdlib/ must not load a stdlib
-     file a second time as user code).  So a user module that shares a
-     newly recognised stdlib module's name (`Parser`, `Node`, `Task`, …)
-     loads from the user's file wherever it was found before; it never
-     silently binds to the stdlib module instead. *)
+     file must really declare the module, and a file inside the stdlib
+     directory never counts (an entry compiled from within stdlib/ must not
+     load a stdlib file a second time as user code).  So a user module that
+     shares a newly recognised stdlib module's name (`Parser`, `Node`,
+     `Task`, …) loads from the user's file wherever it was found before; it
+     never silently binds to the stdlib module instead.
+     Always false for [legacy_stdlib_module_names] (see there): an import of
+     one of those never consulted the user's files, and still does not. *)
   let user_provides_memo : (string, bool) Hashtbl.t = Hashtbl.create 8 in
   let user_provides mod_name =
     match Hashtbl.find_opt user_provides_memo mod_name with
@@ -822,11 +823,11 @@ let resolve_imports ?(extra_lib_paths = []) ?(auto_discover = true)
     in
     let fname = module_name_to_filename mod_name in
     let b =
-      List.exists (fun dir ->
-          let p = Filename.concat dir fname in
-          Sys.file_exists p && user_declares p) search_path
-      || (not (List.mem mod_name legacy_stdlib_module_names)
-          && List.exists (fun dir -> List.exists user_declares (lib_files dir))
+      (not (List.mem mod_name legacy_stdlib_module_names))
+      && (List.exists (fun dir ->
+              let p = Filename.concat dir fname in
+              Sys.file_exists p && user_declares p) search_path
+          || List.exists (fun dir -> List.exists user_declares (lib_files dir))
                search_path)
     in
     Hashtbl.replace user_provides_memo mod_name b;
