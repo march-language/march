@@ -428,7 +428,7 @@ static int create_reuseport_listener(int port) {
         close(fd);
         return -1;
     }
-    if (listen(fd, 1024) < 0) {
+    if (listen(fd, MARCH_HTTP_LISTEN_BACKLOG) < 0) {
         close(fd);
         return -1;
     }

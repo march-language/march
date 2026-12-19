@@ -14,6 +14,16 @@
 #include <stdint.h>
 #include <string.h>
 
+/* listen() backlog for the HTTP servers' listening sockets.  The kernel
+ * clamps it to its own limit (net.core.somaxconn on Linux, kern.ipc.somaxconn
+ * on macOS), so asking for the most a backlog can be lets an operator raise
+ * that limit without rebuilding.  It was 1024, which under a burst of new
+ * connections (a load test opening thousands at once, or a restart with
+ * clients reconnecting) drops SYNs once 1024 are waiting to be accepted, even
+ * on a host tuned for more: those clients then wait a SYN retransmit, 1 s or
+ * more, for a server that is idle. */
+#define MARCH_HTTP_LISTEN_BACKLOG 65535
+
 /* Closure function pointer: fn(closure, arg) → result. */
 typedef void *(*closure_fn_t)(void *clo, void *arg);
 

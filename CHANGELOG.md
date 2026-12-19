@@ -150,6 +150,10 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **The HTTP server's listen backlog is 65535**, up from 1024; the kernel still caps it at
+  `somaxconn`. A burst of new connections (load tests open tens of thousands at once) no
+  longer overflows the accept queue.
+
 - **A queue's writer pid has a new type.** `NodeQueue` keeps its blocked `BlockSender`
   callers as typed reply channels. Code that names the pid from
   `ClusterNode.queue_for` as `Pid(NodeQueue.WriterState)` now writes
