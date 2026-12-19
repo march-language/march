@@ -30,3 +30,28 @@ Callers that inherit the split:
 
 Fix: one hand-written decimal grammar (optional `-`, then digits, whole string by length) in
 both backends, the JS runtime included.
+
+## Resolution (2026-12-18)
+
+`string_to_int` is `Some(n)` exactly when the whole string, by length, matches
+`[+-]?[0-9]+` and `n` fits the target's Int. Each backend hand-scans it:
+`lib/eval/eval_builtins.ml` checks the grammar before `int_of_string` (the
+narrow-host branch is kept), `runtime/march_runtime.c` and
+`runtime/march_runtime_wasm.c` scan by length (no whitespace skip, no NUL stop;
+the range check runs before each `acc * 10 + d`, so a 20-digit input such as
+`18446744073709551620` cannot wrap the accumulator into a wrong `Some`),
+and `runtime/march_runtime.mjs` tests the regex before `Number` (`+5`, `007`, `-0`
+now accepted; `-0` reads as 0; past 2^53 - 1 is still `None`).
+
+`Yaml.parse` (`coerce_scalar`) reads `0x[0-9a-fA-F]+` and `0o[0-7]+` itself
+(YAML 1.2 core schema; a hex value past the Int range falls through to the float
+reader, like a too-big decimal), accepts `.inf`/`+.inf`/`-.inf`/`.nan` (and the
+`.Inf`/`.INF`/`.NaN`/`.NAN` case forms), and calls `string_to_float` only on text
+that starts with a digit or `.` after an optional sign, so `inf`, `-inf`,
+`infinity` and `nan(1)` are strings. `Yaml.to_string` writes non-finite floats as
+`.inf`/`-.inf`/`.nan` so they read back as floats.
+
+Pinned by `test/native/string_to_int_grammar.march` (compiled, interpreted,
+`--target js`), `test/native/string_to_int_range.march` (63-bit bounds; compiled
+and interpreted), the `NumberSpellings` block of `test/stdlib/test_yaml.march`,
+and the to_int rows of `scripts/test-wasm-runtime.sh`.

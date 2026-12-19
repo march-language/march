@@ -421,13 +421,82 @@ mod Yaml do
     "NULL"  -> YNull
     "~"     -> YNull
     ""      -> YNull
+    ".inf"  -> YFloat(float_infinity())
+    ".Inf"  -> YFloat(float_infinity())
+    ".INF"  -> YFloat(float_infinity())
+    "+.inf" -> YFloat(float_infinity())
+    "+.Inf" -> YFloat(float_infinity())
+    "+.INF" -> YFloat(float_infinity())
+    "-.inf" -> YFloat(float_neg_infinity())
+    "-.Inf" -> YFloat(float_neg_infinity())
+    "-.INF" -> YFloat(float_neg_infinity())
+    ".nan"  -> YFloat(float_nan())
+    ".NaN"  -> YFloat(float_nan())
+    ".NAN"  -> YFloat(float_nan())
     _ ->
-      match string_to_int(s) do
+      match radix_int(s) do
       Some(n) -> YInt(n)
       None ->
-        match string_to_float(s) do
-        Some(f) -> YFloat(f)
-        None -> YStr(s)
+        match string_to_int(s) do
+        Some(n) -> YInt(n)
+        None ->
+          if float_start(s) do
+            match string_to_float(s) do
+            Some(f) -> YFloat(f)
+            None -> YStr(s)
+            end
+          else YStr(s) end
+        end
+      end
+    end
+  end
+
+  -- A float is read only from text that starts like a number: a digit or `.`,
+  -- after an optional sign. `infinity`, `nan(1)` and `-inf` stay strings; the
+  -- YAML spellings `.inf`, `-.inf` and `.nan` are matched above.
+  pfn float_start(s) do
+    let c = string_byte_at(s, 0)
+    let d = if c == 43 || c == 45 do string_byte_at(s, 1) else c end
+    (d >= 48 && d <= 57) || d == 46
+  end
+
+  -- YAML 1.2 core schema ints with a radix prefix: `0x[0-9a-fA-F]+` and
+  -- `0o[0-7]+`. None when `s` is neither, or its value does not fit an Int
+  -- (then a hex spelling is read as a float, like a too-big decimal).
+  pfn radix_int(s) do
+    let n = string_byte_length(s)
+    if n > 2 && string_byte_at(s, 0) == 48 do
+      match string_byte_at(s, 1) do
+      120 -> radix_go(s, 2, n, 16, 16, 0, 0, 0)
+      111 -> radix_go(s, 2, n, 8, 21, 0, 0, 0)
+      _ -> None
+      end
+    else None end
+  end
+
+  -- Byte `c` as a digit in base `b`, or -1.
+  pfn radix_digit(c, b) do
+    let v = if c >= 48 && c <= 57 do c - 48
+      else if c >= 97 && c <= 102 do c - 87
+      else if c >= 65 && c <= 70 do c - 55
+      else 99 end end end
+    if v < b do v else -1 end
+  end
+
+  -- `seen` counts significant digits (leading zeros don't), `first` is the
+  -- first of them. An Int holds 2^62 - 1: at most `limit` significant digits
+  -- (16 hex, 21 octal), and at the limit only when the first is at most 3.
+  -- Checked before the multiply, so the accumulator never overflows.
+  pfn radix_go(s, i, n, b, limit, acc, seen, first) do
+    if i >= n do Some(acc)
+    else
+      let d = radix_digit(string_byte_at(s, i), b)
+      if d < 0 do None
+      else
+        let seen2 = if seen == 0 && d == 0 do 0 else seen + 1 end
+        let first2 = if seen == 0 do d else first end
+        if seen2 > limit || (seen2 == limit && first2 > 3) do None
+        else radix_go(s, i + 1, n, b, limit, acc * b + d, seen2, first2)
         end
       end
     end
@@ -1031,7 +1100,8 @@ mod Yaml do
   Err(YamlError(message, line, col)). Supports block mappings, block
   sequences, scalars, flow `{}`/`[]`, quoted strings and comments; an
   optional leading `---` (after any comments) is skipped. Plain scalars
-  are typed: integers become `YInt`, floats `YFloat`;
+  are typed: integers (decimal, `0x` hex, `0o` octal) become `YInt`,
+  floats (and `.inf`, `-.inf`, `.nan`) `YFloat`;
   `true`/`True`/`TRUE`/`yes`/`Yes`/`on`
   and `false`/`False`/`FALSE`/`no`/`No`/`off` become `YBool`;
   `null`/`Null`/`NULL`/`~`/empty become `YNull`; anything else `YStr`. Duplicate
@@ -1294,6 +1364,13 @@ mod Yaml do
     end
   end
 
+  -- `inf` and `nan` read back as strings; YAML spells them `.inf`, `.nan`.
+  pfn yaml_float(f) do
+    if f != f do ".nan"
+    else if float_is_infinite(f) do (if f > 0.0 do ".inf" else "-.inf" end)
+    else float_to_string(f) end end
+  end
+
   pfn yaml_pad(indent) do
     String.join(List.map(List.range(0, indent), fn _ -> "  "), "")
   end
@@ -1306,7 +1383,7 @@ mod Yaml do
     YBool(true) -> Some("true")
     YBool(false) -> Some("false")
     YInt(n) -> Some(int_to_string(n))
-    YFloat(f) -> Some(float_to_string(f))
+    YFloat(f) -> Some(yaml_float(f))
     YStr(s) -> Some(quote_str(s))
     YSeq(Nil) -> Some("[]")
     YMap(Nil) -> Some("{}")

@@ -1,0 +1,55 @@
+-- Small string and Int builtins agree on every backend: trim strips only
+-- space, tab, LF and CR (not form feed, vertical tab or Unicode spaces); a
+-- String nested in a container escapes control bytes as \xNN; repeat of ""
+-- or a count <= 0 is "" at once (it looped n times); int_pow is logarithmic
+-- in the exponent (the interpreter looped), reads the exponent's bits exactly
+-- in JS, and panics on a negative exponent everywhere. Compiled, interpreted
+-- and --target js, all diffed against ONE .expected. Raw-byte codepoint cases
+-- are in string_builtin_bytes.march; int_pow results past 2^53 in
+-- builtin_wide_limits.march (native and interpreted only).
+mod Main do
+  needs IO.Console
+
+  fn size(label : String, s : String) do
+    println(label ++ " -> " ++ int_to_string(string_byte_length(s)))
+  end
+
+  fn main() : () needs IO.Console do
+    size("trim ff", String.trim("\x0c a \x0c"))
+    size("trim_start ff", String.trim_start("\x0c a"))
+    size("trim_end ff", String.trim_end("a \x0c"))
+    size("trim vt", String.trim("\x0b a \x0b"))
+    size("trim nbsp", String.trim("\xc2\xa0a\xc2\xa0"))
+    size("trim ws", String.trim(" \t\r\n a \t\r\n "))
+    size("trim_start ws", String.trim_start(" \t\r\na "))
+    size("trim_end ws", String.trim_end(" a \t\r\n"))
+    size("trim empty", String.trim(""))
+    size("trim all ws", String.trim(" \t "))
+    println(to_string(Some("a\0\x08\x1b\x7fb")))
+    println(to_string(["\x01", "\x1f", "\t\n\r", "q\"\\"]))
+    println(to_string(Ok("\x0c\x0b")))
+    println(to_string(("\x07", 1)))
+    size("repeat empty huge", String.repeat("", 100000000000000))
+    size("repeat zero", String.repeat("ab", 0))
+    size("repeat negative", String.repeat("ab", -3))
+    println("repeat 3: " ++ String.repeat("ab", 3))
+    println("int_pow(1, 100000000000) = " ++ int_to_string(int_pow(1, 100000000000)))
+    println("int_pow(-1, 100000000001) = " ++ int_to_string(int_pow(-1, 100000000001)))
+    println("int_pow(0, 100000000000) = " ++ int_to_string(int_pow(0, 100000000000)))
+    println("int_pow(2, 10) = " ++ int_to_string(int_pow(2, 10)))
+    println("int_pow(-3, 3) = " ++ int_to_string(int_pow(-3, 3)))
+    println("int_pow(7, 0) = " ++ int_to_string(int_pow(7, 0)))
+    println("int_pow(3, 33) = " ++ int_to_string(int_pow(3, 33)))
+    println("int_pow(-2, 51) = " ++ int_to_string(int_pow(-2, 51)))
+    println("int_pow(-1, 9007199254740991) = " ++ int_to_string(int_pow(-1, 9007199254740991)))
+    println("int_pow(-1, 9007199254740990) = " ++ int_to_string(int_pow(-1, 9007199254740990)))
+    println("int_pow(2, 1) = " ++ int_to_string(int_pow(2, 1)))
+    match __try_call_val(fn _ -> int_pow(2, -1)) do
+      Ok(n) -> println("int_pow(2, -1) = " ++ int_to_string(n))
+      Err(m) -> println("int_pow(2, -1) panics: " ++ m)
+    end
+    println("codepoints = " ++ to_string(String.to_codepoints("é€😀")))
+    println("builtin codepoints = " ++ to_string(string_to_codepoints("Aé€😀")))
+    ()
+  end
+end
