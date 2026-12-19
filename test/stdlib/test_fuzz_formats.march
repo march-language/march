@@ -1,9 +1,12 @@
--- Property tests kept from the 2026-12-17 stdlib fuzzing pass: data formats.
--- Round trips, agreement between two implementations, and malformed input
--- that must be rejected without a crash. Plan:
--- specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
+-- Property tests kept from the 2026-12-17 stdlib fuzzing pass: data formats
+-- (Yaml, Toml). Round trips, and malformed input that must be rejected with a
+-- position or re-serialise to the same value. Json, Xml, Regex, Path, Uri and
+-- Msgpack are in test_fuzz_text.march.
+-- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
 --
 -- 100 runs per property, no fixed seed: a failure prints the seed to replay.
+-- Sizes are small (most values are shallow) to keep the interpreted suite
+-- fast: these are regression guards, not deep fuzzers.
 -- Run with: march test test/stdlib/test_fuzz_formats.march
 
 mod TestFuzzFormats do
@@ -16,47 +19,6 @@ mod TestFuzzFormats do
   end
 
   pfn join(parts : List(String)) : String do String.join(parts, "") end
-
-  -- ---- JSON ----
-
-  pfn json_num() do
-    Gen.one_of([
-      Gen.map(Gen.int(-1000, 1000), fn n -> int_to_float(n)),
-      Gen.float(-1000000.0, 1000000.0),
-      Gen.float(-0.001, 0.001)
-    ])
-  end
-
-  pfn json_str() do
-    Gen.one_of([
-      Gen.string(),
-      Gen.unicode_string(),
-      Gen.string_of(Gen.element([34, 92, 47, 8, 12, 10, 13, 9, 0, 127, 117, 97]))
-    ])
-  end
-
-  @[no_warn_recursion]
-  pfn json_val(depth : Int) do
-    if depth <= 0 do
-      Gen.one_of([
-        Gen.constant(Json.Null),
-        Gen.map(Gen.bool(), fn b -> Json.Bool(b)),
-        Gen.map(json_num(), fn f -> Json.Number(f)),
-        Gen.map(json_str(), fn s -> Json.Str(s))
-      ])
-    else
-      Gen.frequency([
-        (3, json_val(0)),
-        (1, Gen.map(Gen.list(json_val(depth - 1)), fn xs -> Json.Array(xs))),
-        (1, Gen.map(Gen.list(Gen.tuple2(json_str(), json_val(depth - 1))), fn kvs -> Json.Object(kvs)))
-      ])
-    end
-  end
-
-  pfn json_junk() do
-    Gen.string_of(Gen.element([123, 125, 91, 93, 34, 44, 58, 92, 110, 116, 114, 117, 101,
-                               48, 49, 57, 46, 69, 43, 45, 32, 10, 102, 97, 108, 115, 0, 200]))
-  end
 
   -- ---- YAML ----
 
@@ -74,8 +36,27 @@ mod TestFuzzFormats do
             fn xs -> join(xs))
   end
 
+  -- Form feed (U+000C) is replaced: Yaml.to_string leaves it unquoted and the
+  -- interpreter's string_trim strips it, so a string starting or ending with
+  -- one comes back changed. That trim divergence is fixed by stdlib fuzz PR 4
+  -- (specs/todos/2026-12-17-builtin-divergences-trim-formfeed-and-escapes.md).
+  pfn no_form_feed(s : String) : String do
+    match String.from_codepoint(12) do
+    Some(ff) -> String.replace_all(s, ff, " ")
+    None -> s
+    end
+  end
+
   pfn yaml_str() do
-    Gen.one_of([Gen.string(), Gen.unicode_string(), yaml_tricky()])
+    Gen.map(Gen.one_of([Gen.string(), Gen.unicode_string(), yaml_tricky()]), no_form_feed)
+  end
+
+  -- Floats include the specials and -0.0, which once printed as text that
+  -- parsed back as something else.
+  pfn yaml_float() do
+    Gen.one_of([Gen.float(-1000000.0, 1000000.0),
+                Gen.element([0.1, -0.0, 1.0e300, 3.0, float_infinity(),
+                             0.0 -. float_infinity(), float_nan()])])
   end
 
   @[no_warn_recursion]
@@ -85,6 +66,7 @@ mod TestFuzzFormats do
         Gen.constant(Yaml.YNull),
         Gen.map(Gen.bool(), fn b -> Yaml.YBool(b)),
         Gen.map(Gen.int(-100000, 100000), fn n -> Yaml.YInt(n)),
+        Gen.map(yaml_float(), fn f -> Yaml.YFloat(f)),
         Gen.map(yaml_str(), fn s -> Yaml.YStr(s))
       ])
     else
@@ -106,184 +88,118 @@ mod TestFuzzFormats do
             fn xs -> join(xs))
   end
 
-  -- ---- XML ----
+  -- ---- TOML ----
 
-  pfn xml_rt(n) do
-    let d = Xml.XmlDoc(None, n)
-    match Xml.parse(Xml.to_string(d)) do
-    Ok(t) -> inspect(t) == inspect(d)
+  pfn toml_str() do
+    Gen.one_of([Gen.string(), Gen.unicode_string(),
+                Gen.string_of(Gen.element([34, 92, 10, 13, 9, 8, 12, 97, 117, 110, 39, 35]))])
+  end
+
+  @[no_warn_recursion]
+  pfn toml_val(depth : Int) do
+    if depth <= 0 do
+      Gen.one_of([
+        Gen.map(toml_str(), fn s -> Toml.TStr(s)),
+        Gen.map(Gen.one_of([Gen.int(-1000, 1000),
+                            Gen.element([int_max_value(), int_min_value(), 0])]),
+                fn n -> Toml.TInt(n)),
+        Gen.map(yaml_float(), fn f -> Toml.TFloat(f)),
+        Gen.map(Gen.bool(), fn b -> Toml.TBool(b))
+      ])
+    else
+      Gen.frequency([
+        (2, toml_val(0)),
+        (1, Gen.map(Gen.list(toml_val(depth - 1)), fn xs -> Toml.TArray(xs))),
+        (1, Gen.map(Gen.list(Gen.tuple2(Gen.map(Gen.lowercase_string(), fn s -> "k" ++ s),
+                                        toml_val(depth - 1))),
+                    fn kvs -> Toml.TTable(kvs)))
+      ])
+    end
+  end
+
+  -- v as the value of key k, read back.
+  pfn toml_rt(v) do
+    match Toml.parse("k = " ++ Toml.to_string(v)) do
+    Ok(t) -> inspect(t) == inspect(Toml.TTable([("k", v)]))
     Err(_) -> false
     end
   end
 
-  pfn xml_txt() do
-    Gen.one_of([
-      Gen.string(),
-      Gen.unicode_string(),
-      Gen.string_of(Gen.element([38, 60, 62, 34, 39, 97, 59, 35, 32, 10, 9, 93, 45, 63]))
-    ])
+  -- One [[a]] block per number, each value followed by a comment.
+  pfn aot_doc(ns : List(Int)) : String do
+    join(List.map(ns, fn n -> "[[a]]\nx = " ++ int_to_string(n) ++ " # n\n"))
   end
 
-  pfn xml_junk() do
-    Gen.map(Gen.list(Gen.element(["<", ">", "/", "a", " ", "=", "\"", "'", "&", ";", "lt",
-                                  "amp", "#", "x", "41", "<!--", "-->", "<![CDATA[", "]]>",
-                                  "<?", "?>", "<a>", "</a>", "<a/>", "<b x='1'>", "</b>",
-                                  "&#", "&#x", "\n", "é", "&lt;", "&#65;"])),
-            fn xs -> join(xs))
-  end
-
-  -- ---- Regex ----
-
-  -- Includes class escapes ([\d], [\w]) and a multi-byte character, both of
-  -- which the two engines once disagreed on.
-  pfn re_pattern() do
-    Gen.map(Gen.list(Gen.element(["a", "b", ".", "*", "+", "?", "^", "$", "\\d", "\\w", "\\s",
-                                  "[ab]", "[^a]", "[a-c]", "[\\d]", "[\\w-]", "a*", "b+", ".*",
-                                  "1", "\\.", "é"])),
-            fn xs -> join(xs))
-  end
-
-  pfn re_subject() do
-    Gen.map(Gen.list(Gen.element(["a", "b", "c", "1", " ", ".", "-", "_", "\n", "é"])),
-            fn xs -> join(xs))
-  end
-
-  -- ---- Path / Uri ----
-
-  pfn path_gen() do
-    Gen.map(Gen.list(Gen.element(["/", "a", "b", ".", "..", "c.txt", ".x", "a.b.c", "é"])),
-            fn xs -> join(xs))
-  end
-
-  -- An authority: a name or an IPv6 literal, then maybe a port (valid or not).
-  pfn uri_authority() do
-    Gen.map(Gen.tuple2(Gen.element(["h", "example.com", "[::1]", "[2001:db8::7]", "a.b"]),
-                       Gen.element(["", ":80", ":8080", ":65535", ":-80", ":70000", ":", ":x"])),
-            fn p -> match p do (h, port) -> h ++ port end)
-  end
-
-  -- ---- MsgPack ----
-
-  @[no_warn_recursion]
-  pfn msgpack_val(depth : Int) do
-    if depth <= 0 do
-      Gen.one_of([
-        Gen.constant(Msgpack.Null),
-        Gen.map(Gen.bool(), fn b -> Msgpack.Bool(b)),
-        Gen.map(Gen.one_of([Gen.int(-200, 300), Gen.int(-70000, 70000),
-                            Gen.element([0, 127, 128, 255, 256, 65535, 65536, -1, -32, -33,
-                                         -128, -129, -32768, -32769])]),
-                fn n -> Msgpack.Int(n)),
-        Gen.map(Gen.unicode_string(), fn s -> Msgpack.Str(s)),
-        Gen.map(Gen.list(Gen.byte()), fn bs -> Msgpack.Bin(bs))
-      ])
-    else
-      Gen.frequency([
-        (3, msgpack_val(0)),
-        (1, Gen.map(Gen.list(msgpack_val(depth - 1)), fn xs -> Msgpack.Array(xs))),
-        (1, Gen.map(Gen.list(Gen.tuple2(msgpack_val(0), msgpack_val(depth - 1))),
-                    fn kvs -> Msgpack.Map(kvs)))
-      ])
+  pfn aot_model(ns : List(Int)) do
+    match ns do
+    Nil -> Toml.TTable([])
+    _ -> Toml.TTable([("a", Toml.TArray(List.map(ns, fn n -> Toml.TTable([("x", Toml.TInt(n))]))))])
     end
   end
 
-  describe "Json" do
-    test "to_string then parse is the identity" do
-      Check.all_with(json_val(1), fn v -> Json.parse(Json.to_string(v)) == Ok(v), cfg(3))
-    end
-
-    test "junk is rejected or round-trips" do
-      Check.all_with(json_junk(), fn s ->
-        match Json.parse(s) do
-        Ok(v) -> Json.parse(Json.to_string(v)) == Ok(v)
-        Err(_) -> true
-        end, cfg(10))
-    end
+  pfn toml_junk() do
+    Gen.map(Gen.list(Gen.element(["a", "b", "=", " ", "\n", "\"", "'", "[", "]", "{", "}", ",",
+                                  ".", "#", "1", "0", "-", "+", "e", "_", "true", "\\",
+                                  "[[", "]]", "inf", "nan", "0x", "k = ", "x.y", "é",
+                                  "99999999999999999999"])),
+            fn xs -> join(xs))
   end
 
   describe "Yaml" do
-    test "nested values round-trip" do
+    test "nested values, floats included, round-trip" do
       Check.all_with(yaml_val(1), fn v -> yaml_rt(v), cfg(3))
     end
 
-    test "junk is rejected with a position, or re-serialises" do
-      -- Trailing content after a value used to be dropped silently.
+    test "junk is rejected with a position, or round-trips" do
       Check.all_with(yaml_junk(), fn s ->
         match Yaml.parse(s) do
-        Ok(v) -> String.byte_size(Yaml.to_string(v)) >= 0
+        Ok(v) -> yaml_rt(v)
         Err(Yaml.YamlError(_, l, c)) -> l >= 1 && c >= 0
         end, cfg(6))
     end
-  end
 
-  describe "Xml" do
-    test "element text and an attribute value round-trip" do
-      Check.all_with(xml_txt(), fn s ->
-        xml_rt(Xml.Element("a", [("k", s)], [Xml.Text("x" ++ s)])), cfg(5))
-    end
-
-    test "a numeric character reference decodes to its code point" do
-      Check.all_with(Gen.one_of([Gen.int(32, 126), Gen.int(160, 55295), Gen.int(57344, 1114111)]),
-        fn cp ->
-          match String.from_codepoint(cp) do
-          Some(ch) ->
-            let want = Ok(Xml.XmlDoc(None, Xml.Element("a", [], [Xml.Text(ch)])))
-            inspect(Xml.parse("<a>&#" ++ int_to_string(cp) ++ ";</a>")) == inspect(want)
-          None -> false
-          end, cfg(10))
-    end
-
-    test "junk is rejected with a position, or re-serialises to a fixed point" do
-      Check.all_with(xml_junk(), fn s ->
-        match Xml.parse(s) do
-        Ok(d) ->
-          match Xml.parse(Xml.to_string(d)) do
-          Ok(d2) -> Xml.to_string(d2) == Xml.to_string(d)
-          Err(_) -> false
-          end
-        Err(Xml.XmlError(_, l, c)) -> l >= 1 && c >= 0
-        end, cfg(6))
+    test "content after a document is an error" do
+      -- Trailing content after a value used to be dropped silently. to_string
+      -- indents by two, so a line indented by one fits nowhere.
+      Check.all_with(yaml_val(1), fn v ->
+        match Yaml.parse(Yaml.to_string(v) ++ "\n x: 1") do
+        Ok(_) -> false
+        Err(_) -> true
+        end, cfg(3))
     end
   end
 
-  describe "Regex" do
-    test "the linear and backtracking engines agree" do
-      Check.all_with(Gen.tuple2(re_pattern(), re_subject()), fn p ->
+  describe "Toml" do
+    test "values, floats and Int limits included, round-trip" do
+      Check.all_with(toml_val(1), fn v -> toml_rt(v), cfg(3))
+    end
+
+    test "arrays of tables with trailing comments read back in order" do
+      -- [[a]] blocks once overwrote each other, and a comment after a value
+      -- was read as part of it.
+      Check.all_with(Gen.list(Gen.int(-1000, 1000)), fn ns ->
+        inspect(Toml.parse(aot_doc(ns))) == inspect(Ok(aot_model(ns))), cfg(6))
+    end
+
+    test "an integer past the Int range is an error" do
+      -- At least 20 digits: past the largest Int (about 4.6e18).
+      Check.all_with(Gen.tuple2(Gen.int(1, 9), Gen.list(Gen.int(0, 9))), fn p ->
         match p do
-        (pt, s) ->
-          Regex.find_linear(pt, s) == Regex.find_backtracking(pt, s)
-            && Regex.matches_linear(pt, s) == Regex.matches_backtracking(pt, s)
+        (d, ds) ->
+          let digits = int_to_string(d) ++ "0000000000000000000" ++ join(List.map(ds, int_to_string))
+          match (Toml.parse("x = " ++ digits), Toml.parse("x = -" ++ digits)) do
+          (Err(_), Err(_)) -> true
+          _ -> false
+          end
         end, cfg(4))
     end
-  end
 
-  describe "Path and Uri" do
-    test "strip_extension then the extension gives the path back" do
-      -- On a normalized path (no trailing "/"; strip_extension keeps one in
-      -- place, so "a.txt/" strips to "a/").
-      Check.all_with(path_gen(), fn p ->
-        let q = Path.normalize(p)
-        let e = Path.extension(q)
-        if e == "" do Path.strip_extension(q) == q
-        else Path.strip_extension(q) ++ "." ++ e == q end,
-        cfg(12))
-    end
-
-    test "an authority's host and port survive parse and to_string" do
-      -- IPv6 hosts and out-of-range or signed ports were once split wrongly.
-      Check.all_with(uri_authority(), fn a ->
-        let u = Uri.parse("http://" ++ a ++ "/p")
-        let port_ok = match Uri.port(u) do
-          Some(n) -> n >= 0 && n <= 65535
-          None -> true
-          end
-        port_ok && inspect(Uri.parse(Uri.to_string(u))) == inspect(u), cfg(5))
-    end
-  end
-
-  describe "Msgpack" do
-    test "decode undoes encode" do
-      Check.all_with(msgpack_val(1), fn v -> Msgpack.decode(Msgpack.encode(v)) == Ok(v), cfg(3))
+    test "junk is rejected with a position, or round-trips" do
+      Check.all_with(toml_junk(), fn s ->
+        match Toml.parse(s) do
+        Ok(v) -> toml_rt(v)
+        Err(Toml.TomlError(_, l, c)) -> l >= 1 && c >= 0
+        end, cfg(8))
     end
   end
 

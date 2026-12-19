@@ -5,6 +5,8 @@
 -- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
 --
 -- 100 runs per property, no fixed seed: a failure prints the seed to replay.
+-- Sizes are small to keep the interpreted suite fast. test/dune also runs
+-- this file compiled (stdlib_test_fuzz_distributed_bin).
 -- Run with: march test test/stdlib/test_fuzz_distributed.march
 
 mod TestFuzzDistributed do
@@ -192,7 +194,8 @@ mod TestFuzzDistributed do
 
   describe "RingBuf" do
     test "a buffer holds the last cap elements pushed, oldest first" do
-      -- Option and Float elements once came back with the wrong layout.
+      -- Option and Float elements once came back with the wrong layout in
+      -- compiled code; test/dune also runs this file compiled.
       Check.all_with(Gen.tuple2(Gen.int(1, 5), Gen.list(Gen.option(Gen.int(-3, 3)))), fn p ->
         match p do
         (cap, xs) ->

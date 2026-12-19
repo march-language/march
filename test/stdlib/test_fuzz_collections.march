@@ -4,6 +4,8 @@
 -- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
 --
 -- 100 runs per property, no fixed seed: a failure prints the seed to replay.
+-- Sizes are small to keep the interpreted suite fast. test/dune also runs
+-- this file compiled (stdlib_test_fuzz_collections_bin).
 -- Run with: march test test/stdlib/test_fuzz_collections.march
 
 mod TestFuzzCollections do
@@ -69,8 +71,11 @@ mod TestFuzzCollections do
 
   pfn icmp(a : Int, b : Int) : Int do if a < b do -1 else if a > b do 1 else 0 end end end
 
-  -- A hash that sends every key to one of four buckets, so most keys collide.
-  pfn colliding_hash(k : Int) : Int do int_and(k * 7, 3) end
+  -- Keys collide on the trie path (the low 35 bits) but keep different full
+  -- hashes: Hamt.remove once rebuilt the surviving leaf of a collision bucket
+  -- with the bucket's hash, and lookups compared full hashes, so the
+  -- survivor went missing. k * 2^35 cannot overflow for keys in -8..8.
+  pfn colliding_hash(k : Int) : Int do int_and(k, 3) + k * int_shl(1, 35) end
   pfn int_eq(a : Int, b : Int) : Bool do a == b end
 
   -- ---- List models ----
@@ -169,12 +174,14 @@ mod TestFuzzCollections do
 
   describe "hashing agrees with ==" do
     test "equal lists, tuples and options hash alike" do
-      -- Rebuild each value so the two sides share no structure.
-      Check.all_with(Gen.list(Gen.int(-50, 50)), fn xs ->
-        let ys = List.reverse(List.reverse(xs))
+      -- The two sides are == but not identical: every 0.0 on one side is -0.0
+      -- on the other. Containers once had no hash at all in compiled code, so
+      -- this file also runs compiled (test/dune, stdlib_test_fuzz_collections_bin).
+      Check.all_with(Gen.list(Gen.map(Gen.int(-3, 3), fn n -> int_to_float(n))), fn xs ->
+        let ys = List.map(xs, fn x -> if x == 0.0 do -0.0 else x end)
         let t1 = (xs, List.length(xs))
         let t2 = (ys, List.length(ys))
-        hash(xs) == hash(ys) && hash(t1) == hash(t2)
+        xs == ys && hash(xs) == hash(ys) && hash(t1) == hash(t2)
           && hash(List.head_opt(xs)) == hash(List.head_opt(ys)),
         cfg(10))
     end
@@ -207,26 +214,29 @@ mod TestFuzzCollections do
 
     test "a range ending at the maximum Int has the expected elements" do
       -- List.range and Range.to_list once overflowed at the Int limits.
+      -- lo + i * step stays below hi, so the oracle itself cannot overflow.
       Check.all_with(Gen.tuple2(Gen.int(0, 6), Gen.int(1, 4)), fn p ->
         match p do
         (k, step) ->
           let hi = int_max_value()
           let lo = hi - k
-          let xs = Range.to_list(Range.new_step(lo, hi, step))
-          List.length(List.range(lo, hi)) == k
-            && List.length(xs) == (k + step - 1) / step
-            && List.all(xs, fn x -> x >= lo && x < hi)
+          let count = (k + step - 1) / step
+          List.range(lo, hi) == List.map(List.range(0, k), fn i -> lo + i)
+            && Range.to_list(Range.new_step(lo, hi, step))
+                 == List.map(List.range(0, count), fn i -> lo + i * step)
         end, cfg(10))
     end
 
-    test "a descending range ending at the minimum Int has the expected elements" do
+    test "a range starting at the minimum Int has the expected elements" do
       Check.all_with(Gen.tuple2(Gen.int(0, 6), Gen.int(1, 4)), fn p ->
         match p do
         (k, step) ->
           let lo = int_min_value()
           let hi = lo + k
-          let xs = Range.to_list(Range.new_step(hi, lo, 0 - step))
-          List.length(xs) == (k + step - 1) / step && List.all(xs, fn x -> x <= hi && x > lo)
+          let count = (k + step - 1) / step
+          List.range(lo, hi) == List.map(List.range(0, k), fn i -> lo + i)
+            && Range.to_list(Range.new_step(hi, lo, 0 - step))
+                 == List.map(List.range(0, count), fn i -> hi - i * step)
         end, cfg(10))
     end
 
