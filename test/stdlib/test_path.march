@@ -118,6 +118,22 @@ describe "Path.strip_extension" do
   test "double suffix strips last" do
     assert (Path.strip_extension("archive.tar.gz") == "archive.tar")
   end
+
+  test "the directory part is kept as written" do
+    assert (Path.strip_extension("/a.txt") == "/a")
+    assert (Path.strip_extension("./a.txt") == "./a")
+    assert (Path.strip_extension("a//b.c") == "a//b")
+    assert (Path.strip_extension("a.b/c") == "a.b/c")
+    assert (Path.strip_extension("a/b.txt/") == "a/b/")
+  end
+
+  test "dot entries and a trailing dot are unchanged" do
+    assert (Path.strip_extension("..") == "..")
+    assert (Path.strip_extension("a/..") == "a/..")
+    assert (Path.strip_extension(".") == ".")
+    assert (Path.strip_extension("a.") == "a.")
+    assert (Path.strip_extension("/") == "/")
+  end
 end
 
 describe "Path.components" do

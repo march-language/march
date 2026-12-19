@@ -11190,6 +11190,11 @@ static void oc_publish_counts(void) {
     atomic_store_explicit(&g_call_msgs_n, g_call_msgs.n, memory_order_release);
 }
 
+/* Scheduler.stat(12): calls waiting for an answer. */
+int64_t march_open_calls_count(void) {
+    return atomic_load_explicit(&g_calls_n, memory_order_acquire);
+}
+
 static void open_call_add(int64_t corr, int64_t caller_pid, int64_t holder_pid) {
     pthread_mutex_lock(&g_oc_mu);
     oc_slot *s = oc_insert(&g_calls, corr);

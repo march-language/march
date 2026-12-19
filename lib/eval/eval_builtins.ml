@@ -955,6 +955,7 @@ let base_env : env =
         | [VInt 0] -> VInt (Hashtbl.length actor_registry)
         | [VInt 1] -> VInt !next_pid
         | [VInt 4] -> VInt !dropped_messages_count
+        | [VInt 12] -> VInt (Hashtbl.length open_calls)
         | [VInt _] -> VInt 0
         | _ -> eval_error "sched_stat: expected Int"))
   ; ("actor_set_mailbox_limit", VBuiltin ("actor_set_mailbox_limit", function

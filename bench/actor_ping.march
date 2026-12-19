@@ -39,9 +39,9 @@ mod ActorPing do
       state { hits : Int }
       init  { hits: 0 }
 
-      -- Declared first so it lands at ctor tag 0 (Actor.call's route).
-      on GetHits(reply_to) do
-        Actor.reply_untyped(reply_to, state.hits)
+      -- The Actor.call target.
+      on GetHits(reply_to : Reply(Int)) do
+        Actor.reply(reply_to, state.hits)
         state
       end
 
@@ -71,10 +71,8 @@ mod ActorPing do
     end
   end
 
-  type GetHitsReq = GetHitsReq
-
   fn hits(pid) : Int do
-    match Actor.call_untyped(pid, GetHitsReq, 60000) do
+    match Actor.call(pid, Game.GetHits, 60000) do
       Ok(n)  -> n
       Err(_) -> -1
     end

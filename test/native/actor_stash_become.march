@@ -21,15 +21,14 @@ mod ActorStashBecome do
   needs IO.Console
 
   type Mode = Connecting | Ready
-  type ReportReq = ReportReq
 
   actor Session do
     state { mode : Mode, stash : List(String), served : String }
     init  { mode: Connecting, stash: Nil, served: "" }
 
-    -- First handler = the Actor.call handler; reply_to is the caller.
-    on Report(reply_to) do
-      Actor.reply_untyped(reply_to, state.served)
+    -- The Actor.call handler; reply_to is the caller's reply channel.
+    on Report(reply_to : Reply(String)) do
+      Actor.reply(reply_to, state.served)
       state
     end
 
@@ -59,7 +58,7 @@ mod ActorStashBecome do
     send(s, Connected())
     send(s, Query("c"))
     run_until_idle()
-    match Actor.call_untyped(s, ReportReq, 5000) do
+    match Actor.call(s, Report, 5000) do
       Ok(log) -> println("served: " ++ log)
       Err(e)  -> println("error: " ++ e)
     end

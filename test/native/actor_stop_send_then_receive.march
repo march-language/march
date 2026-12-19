@@ -6,14 +6,13 @@ mod Main do
   needs IO
   needs IO.Console
 
-  type GetLog = GetLog
   type LogState = { lines : List(String) }
 
   actor Log do
     state { lines : List(String) }
     init  { lines: [] }
-    on Read(reply_to) do
-      Actor.reply_untyped(reply_to, List.reverse(state.lines))
+    on Read(reply_to : Reply(List(String))) do
+      Actor.reply(reply_to, List.reverse(state.lines))
       state
     end
     on Note(s : String) do
@@ -43,7 +42,7 @@ mod Main do
     send(w, UseLog(log))
     send(w, Block())
     println("stop: " ++ bool_to_string(Actor.stop(w, 2000)))
-    match Actor.call_untyped(log, GetLog, 2000) do
+    match Actor.call(log, Read, 2000) do
     Ok(ls) -> println("log lines: " ++ int_to_string(List.length(ls)))
     Err(e) -> println("log error: " ++ e)
     end

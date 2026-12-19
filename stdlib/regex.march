@@ -2,15 +2,16 @@
 --
 -- Supports:
 --   literal chars       exact character match
---   .                   any single character
+--   .                   any single character (a whole UTF-8 character)
 --   *                   zero or more of preceding atom (greedy)
 --   +                   one or more of preceding atom (greedy)
 --   ?                   zero or one of preceding atom (greedy)
 --   ^                   anchor at start of string
 --   $                   anchor at end of string
 --   [abc]               character class (any of a, b, c)
---   [a-z]               character range in a class
+--   [a-z]  [à-é]        character range in a class (by codepoint)
 --   [^abc]              negated character class
+--   [\d.]  [\w-]        class escapes (\d \D \w \W \s \S) inside a class
 --   \d  \D              digit / non-digit
 --   \w  \W              word char (alphanumeric + _) / non-word
 --   \s  \S              whitespace / non-whitespace
@@ -48,7 +49,7 @@ mod Regex do
 
   -- ── Internal types ────────────────────────────────────────────────────────
   --
-  -- Both the pattern compiler and the matcher work over byte codes (Ints),
+  -- Both the pattern compiler and the matcher work over Ints (codepoints),
   -- not one-char Strings.  `RALit` and `RAClass` used to carry 1-char
   -- Strings; matching a pattern like "[a-zA-Z0-9_]+" against every position
   -- of the haystack called `char_at`, which does a `string_slice` (a fresh
@@ -59,23 +60,26 @@ mod Regex do
   -- the end) with no allocation at all, so representing atoms and classes as
   -- Ints instead removes essentially all of that.
   --
-  -- This is safe for the same reason it is in `Json`/`Toml`: `string_chars`
-  -- (and the old `char_at`) actually split a String into raw BYTES, not
-  -- decoded Unicode characters (see `march_string_chars` in the runtime), so
-  -- switching to `string_byte_at` changes nothing about which characters a
-  -- pattern can match — including UTF-8 multibyte input, whose continuation
-  -- bytes are >= 0x80 and can never collide with an ASCII regex metachar.
+  -- Matching still reads bytes with `string_byte_at`, but an atom consumes a
+  -- whole UTF-8 character: literals and class ranges hold codepoints, and a
+  -- non-ASCII byte is decoded (`cp_width` / `cp_value`) before it is tested.
+  -- See "UTF-8" below.
 
   ptype RegexAtom =
-      RALit(Int)                  -- byte code of the literal
+      RALit(Int)                  -- codepoint of the literal
     | RAAny
-    | RAClass(Bool, List(Int))    -- Bool = negated; Int = byte code
+    | RAClass(Bool, List(ClassPart))    -- Bool = negated
     | RADigit
     | RAWord
     | RASpace
     | RANotDigit
     | RANotWord
     | RANotSpace
+
+  -- One piece of a `[...]` class: an inclusive range (a single character is
+  -- a range of one; `\d`, `\w`, `\s` expand to ranges), or a negated
+  -- escape, which no finite list of ranges can express as compactly.
+  ptype ClassPart = CPRange(Int, Int) | CPNotDigit | CPNotWord | CPNotSpace
 
   ptype RegexQuant = QOne | QZeroOrMore | QOneOrMore | QOptional
 
@@ -100,6 +104,91 @@ mod Regex do
     end
   end
 
+  pfn class_has(parts, c) do
+    match parts do
+    Nil -> false
+    Cons(part, rest) ->
+      let hit = match part do
+                CPRange(lo, hi) -> c >= lo && c <= hi
+                CPNotDigit -> !is_digit_byte(c)
+                CPNotWord -> !is_word_byte(c)
+                CPNotSpace -> !is_space_byte(c)
+                end
+      if hit do true else class_has(rest, c) end
+    end
+  end
+
+  -- ── UTF-8 ─────────────────────────────────────────────────────────────────
+  --
+  -- Atoms match whole characters: `.` or `[^a]` consumes all the bytes of
+  -- `é`, and `é+` repeats the character, not its last byte. Positions stay
+  -- byte offsets. A byte that does not start a well-formed UTF-8 sequence
+  -- (RFC 3629: no stray continuation byte, truncated sequence, overlong
+  -- form, surrogate or value above U+10FFFF) is read as one character of
+  -- its own, a "raw byte" with value `raw_base() + b`, outside the codepoint
+  -- space. So `\xE9` alone never equals `é` (U+00E9), an overlong `/`
+  -- never equals `/`, and a raw byte in a pattern matches only that raw
+  -- byte. ASCII, the common case, never leaves the `b < 128` fast path in
+  -- the matching loops.
+
+  pfn raw_base() do 1114112 end
+
+  pfn is_cont(s, i) do
+    let b = string_byte_at(s, i)
+    b >= 128 && b < 192
+  end
+
+  -- Whether the byte at `i` is in [lo, hi].
+  pfn byte_in(s, i, lo, hi) do
+    let b = string_byte_at(s, i)
+    b >= lo && b <= hi
+  end
+
+  -- Byte width of the character at `i` (1 at an ASCII byte or a byte that
+  -- does not start a well-formed sequence). The second byte's range depends
+  -- on the lead (RFC 3629, Table 3-7 of Unicode): E0 needs A0..BF (no
+  -- overlongs), ED needs 80..9F (no surrogates), F0 needs 90..BF, F4 needs
+  -- 80..8F (nothing above U+10FFFF); C0, C1 and F5..FF never lead.
+  pfn cp_width(s, i) do
+    let b = string_byte_at(s, i)
+    if b < 194 do 1
+    else if b < 224 do (if is_cont(s, i + 1) do 2 else 1 end)
+    else if b < 240 do do
+      let lo = if b == 224 do 160 else 128 end
+      let hi = if b == 237 do 159 else 191 end
+      if byte_in(s, i + 1, lo, hi) && is_cont(s, i + 2) do 3 else 1 end
+    end
+    else if b < 245 do do
+      let lo = if b == 240 do 144 else 128 end
+      let hi = if b == 244 do 143 else 191 end
+      if byte_in(s, i + 1, lo, hi) && is_cont(s, i + 2) && is_cont(s, i + 3) do 4 else 1 end
+    end
+    else 1 end end end end
+  end
+
+  -- The codepoint of the `w`-byte character at `i` (`w` from cp_width).
+  pfn cp_value(s, i, w) do
+    let b = string_byte_at(s, i)
+    if w == 1 do (if b < 128 do b else raw_base() + b end)
+    else if w == 2 do (b - 192) * 64 + (string_byte_at(s, i + 1) - 128)
+    else if w == 3 do (b - 224) * 4096 + (string_byte_at(s, i + 1) - 128) * 64 + (string_byte_at(s, i + 2) - 128)
+    else (b - 240) * 262144 + (string_byte_at(s, i + 1) - 128) * 4096 + (string_byte_at(s, i + 2) - 128) * 64 + (string_byte_at(s, i + 3) - 128)
+    end end end
+  end
+
+  -- The codepoint at byte `i` and its width in bytes, or the raw-byte value
+  -- (`raw_base() + b`) and 1 where the bytes are not valid UTF-8. Used by the pattern parser; the
+  -- matching loops call cp_width / cp_value only for non-ASCII bytes.
+  pfn next_cp(s, i) do
+    let b = string_byte_at(s, i)
+    if b < 128 do (b, 1)
+    else do
+      let w = cp_width(s, i)
+      (cp_value(s, i, w), w)
+    end
+    end
+  end
+
   -- Byte-code classifiers (ASCII only), mirroring the runtime's
   -- `march_char_is_digit` / `march_char_is_alphanumeric` /
   -- `march_char_is_whitespace`, but over a byte code rather than a 1-char
@@ -120,34 +209,24 @@ mod Regex do
     b == 32 || b == 9 || b == 10 || b == 13 || b == 12 || b == 11
   end
 
-  -- Test whether the atom matches the byte at position pos in string s.
-  pfn atom_matches(atom, s, pos) do
-    let c = string_byte_at(s, pos)
-    if c < 0 do false
-    else match atom do
-    RALit(lit) -> c == lit
-    RAAny -> true
-    RADigit -> is_digit_byte(c)
-    RAWord -> is_word_byte(c)
-    RASpace -> is_space_byte(c)
-    RANotDigit -> !is_digit_byte(c)
-    RANotWord -> !is_word_byte(c)
-    RANotSpace -> !is_space_byte(c)
-    RAClass(negated, class_bytes) -> do
-      let found = list_contains_int(class_bytes, c)
-      if negated do !found else found end
+  -- The byte width of the character at `pos` when the atom matches it, or 0.
+  pfn atom_width(atom, s, pos) do
+    let b = string_byte_at(s, pos)
+    if b < 0 do 0
+    else if b < 128 do (if atom_matches_cp(atom, b) do 1 else 0 end)
+    else do
+      let w = cp_width(s, pos)
+      if atom_matches_cp(atom, cp_value(s, pos, w)) do w else 0 end
     end
-    end
-    end
+    end end
   end
 
-  -- Count maximum consecutive matches of atom starting at pos.
-  pfn count_atom_max(atom, s, pos) do
-    fn go(p, n) do
-      if atom_matches(atom, s, p) do go(p + 1, n + 1)
-      else n end
-    end
-    go(pos, 0)
+  -- The end offsets of 1, 2, ... consecutive matches of `atom` from `pos`,
+  -- longest first (the order a greedy quantifier tries them in).
+  pfn atom_run_ends(atom, s, pos, acc) do
+    let w = atom_width(atom, s, pos)
+    if w == 0 do acc
+    else atom_run_ends(atom, s, pos + w, Cons(pos + w, acc)) end
   end
 
   -- ── Linear-time matcher (NFA simulation) ─────────────────────────────────
@@ -277,7 +356,7 @@ mod Regex do
       match item_at(items, i) do
       None -> acc
       Some(RegexItem(atom, quant)) ->
-        if !atom_matches_byte(atom, c) do
+        if !atom_matches_cp(atom, c) do
           acc
         else
           match quant do
@@ -289,8 +368,9 @@ mod Regex do
     end
   end
 
-  -- Byte-level atom test, shared with the backtracking matcher's semantics.
-  pfn atom_matches_byte(atom, c) do
+  -- Whether the atom matches the character `c` (a codepoint), for both
+  -- matchers.
+  pfn atom_matches_cp(atom, c) do
     if c < 0 do false
     else match atom do
     RALit(lit) -> c == lit
@@ -301,8 +381,8 @@ mod Regex do
     RANotDigit -> !is_digit_byte(c)
     RANotWord -> !is_word_byte(c)
     RANotSpace -> !is_space_byte(c)
-    RAClass(negated, class_bytes) -> do
-      let found = list_contains_int(class_bytes, c)
+    RAClass(negated, parts) -> do
+      let found = class_has(parts, c)
       if negated do !found else found end
     end
     end
@@ -316,11 +396,13 @@ mod Regex do
       if pos >= slen do
         false
       else
-        let c = string_byte_at(s, pos)
+        let b = string_byte_at(s, pos)
+        let w = if b < 128 do 1 else cp_width(s, pos) end
+        let c = if b < 128 do b else cp_value(s, pos, w) end
         let stepped = step_states(items, m, active, c, Nil)
         -- `^` allows a start at 0 only, or (multiline) after each newline.
         let seeded = if astart && !(ml && c == 10) do stepped else set_add(stepped, 0) end
-        nfa_loop(items, m, s, slen, pos + 1,
+        nfa_loop(items, m, s, slen, pos + w,
                  eclose(items, m, seeded, Nil), astart, aend, ml)
       end
     end
@@ -399,7 +481,7 @@ mod Regex do
       match item_at(items, st) do
       None -> acc
       Some(RegexItem(atom, quant)) ->
-        if !atom_matches_byte(atom, c) do
+        if !atom_matches_cp(atom, c) do
           acc
         else
           match quant do
@@ -444,20 +526,23 @@ mod Regex do
     if pos >= slen do
       best2
     else
-      let c = string_byte_at(s, pos)
+      let b = string_byte_at(s, pos)
+      let w = if b < 128 do 1 else cp_width(s, pos) end
+      let c = if b < 128 do b else cp_value(s, pos, w) end
       let stepped = step2(items, m, active, c, Nil)
-      -- Seed a fresh start at pos+1 only while no match is known: once one
-      -- starts at s0, a later start can never be more leftmost.
+      -- Seed a fresh start at the next character only while no match is
+      -- known: once one starts at s0, a later start can never be more
+      -- leftmost.
       let seeded =
         if astart do
           stepped
         else
           match best2 do
           Some(_) -> stepped
-          None -> ins_state(stepped, 0, pos + 1)
+          None -> ins_state(stepped, 0, pos + w)
           end
         end
-      nfa_find_loop(items, m, s, slen, pos + 1,
+      nfa_find_loop(items, m, s, slen, pos + w,
                     eclose2(items, m, seeded, Nil), astart, aend, best2)
     end
   end
@@ -524,43 +609,39 @@ mod Regex do
     end
     Cons(RegexItem(atom, quant), rest_items) -> do
       match quant do
-      QOne ->
-        if atom_matches(atom, s, pos) do
-          match_at(rest_items, s, slen, pos + 1, anchor_end)
+      QOne -> do
+        let w = atom_width(atom, s, pos)
+        if w > 0 do
+          match_at(rest_items, s, slen, pos + w, anchor_end)
         else None end
-      QOptional ->
-        if atom_matches(atom, s, pos) do
-          match match_at(rest_items, s, slen, pos + 1, anchor_end) do
+      end
+      QOptional -> do
+        let w = atom_width(atom, s, pos)
+        if w > 0 do
+          match match_at(rest_items, s, slen, pos + w, anchor_end) do
           Some(r) -> Some(r)
           None -> match_at(rest_items, s, slen, pos, anchor_end)
           end
         else match_at(rest_items, s, slen, pos, anchor_end) end
-      QZeroOrMore -> do
-        let max_n = count_atom_max(atom, s, pos)
-        fn try_n(n) do
-          if n < 0 do None
-          else match match_at(rest_items, s, slen, pos + n, anchor_end) do
-            Some(r) -> Some(r)
-            None -> try_n(n - 1)
-            end end
-        end
-        try_n(max_n)
       end
+      QZeroOrMore ->
+        try_ends(rest_items, s, slen, anchor_end, atom_run_ends(atom, s, pos, Cons(pos, Nil)))
       QOneOrMore ->
-        if !atom_matches(atom, s, pos) do None
-        else do
-          let max_n = count_atom_max(atom, s, pos)
-          fn try_n(n) do
-            if n < 1 do None
-            else match match_at(rest_items, s, slen, pos + n, anchor_end) do
-              Some(r) -> Some(r)
-              None -> try_n(n - 1)
-              end end
-          end
-          try_n(max_n) end
-        end
+        try_ends(rest_items, s, slen, anchor_end, atom_run_ends(atom, s, pos, Nil))
       end
     end
+    end
+  end
+
+  -- Try the rest of the pattern from each end offset in turn (longest first).
+  pfn try_ends(items, s, slen, anchor_end, ends) do
+    match ends do
+    Nil -> None
+    Cons(p, rest) ->
+      match match_at(items, s, slen, p, anchor_end) do
+      Some(r) -> Some(r)
+      None -> try_ends(items, s, slen, anchor_end, rest)
+      end
     end
   end
 
@@ -580,7 +661,7 @@ mod Regex do
           if pos > slen do None
           else match match_at(items, s, slen, pos, anchor_end) do
             Some(end_pos) -> Some((pos, end_pos))
-            None -> try_pos(pos + 1)
+            None -> try_pos(if pos >= slen do pos + 1 else pos + cp_width(s, pos) end)
             end end
         end
         try_pos(start) end
@@ -601,9 +682,25 @@ mod Regex do
   -- ']'=93 '^'=94 '$'=36 'd'=100 'D'=68 'w'=119 'W'=87 's'=115 'S'=83
   -- 'n'=110 'r'=114 't'=116.
 
+  -- The class parts an escape `\e` stands for inside `[...]`: the class
+  -- escapes as outside a class, `\n` `\r` `\t` as control bytes, and any
+  -- other escaped byte as itself (`\]`, `\-`, `\\`).
+  pfn class_escape_parts(e, acc) do
+    if e == 100 do Cons(CPRange(48, 57), acc)
+    else if e == 119 do Cons(CPRange(95, 95), Cons(CPRange(97, 122), Cons(CPRange(65, 90), Cons(CPRange(48, 57), acc))))
+    else if e == 115 do Cons(CPRange(32, 32), Cons(CPRange(9, 13), acc))
+    else if e == 68 do Cons(CPNotDigit, acc)
+    else if e == 87 do Cons(CPNotWord, acc)
+    else if e == 83 do Cons(CPNotSpace, acc)
+    else if e == 110 do Cons(CPRange(10, 10), acc)
+    else if e == 114 do Cons(CPRange(13, 13), acc)
+    else if e == 116 do Cons(CPRange(9, 9), acc)
+    else Cons(CPRange(e, e), acc) end end end end end end end end end
+  end
+
   -- Parse a character class body (between [ and ]), starting at byte `i`
   -- (the byte just after '[' or "[^").
-  -- Returns Ok((class_bytes, next_i)) or Err(message).
+  -- Returns Ok((parts, next_i)) or Err(message).
   pfn parse_class_body(pattern, i, acc) do
     let b = string_byte_at(pattern, i)
     if b < 0 do Err("unterminated character class '[...]'")
@@ -612,35 +709,27 @@ mod Regex do
       let e = string_byte_at(pattern, i + 1)
       if e < 0 do Err("unterminated character class '[...]'")
       else do
-        let ch =
-          if e == 110 do 10
-          else if e == 114 do 13
-          else if e == 116 do 9
-          else e end end end
-        parse_class_body(pattern, i + 2, Cons(ch, acc))
+        let (c, w) = next_cp(pattern, i + 1)
+        parse_class_body(pattern, i + 1 + w, class_escape_parts(c, acc))
+      end
       end
     end
-    end
     else do
-      -- Possible range notation: b '-' c2 expands b..c2 inclusive.
-      let dash = string_byte_at(pattern, i + 1)
+      -- Possible range notation: c '-' c2 covers c..c2 inclusive.
+      let (c, w) = next_cp(pattern, i)
+      let dash = string_byte_at(pattern, i + w)
       if dash == 45 do
-        let c2 = string_byte_at(pattern, i + 2)
-        if c2 == 93 || c2 < 0 do
+        let b2 = string_byte_at(pattern, i + w + 1)
+        if b2 == 93 || b2 < 0 do
           -- '-' at end (or class truncated): treat '-' as literal.
-          parse_class_body(pattern, i + 1, Cons(b, acc))
+          parse_class_body(pattern, i + w, Cons(CPRange(c, c), acc))
         else do
-          let lo = b
-          let hi = c2
-          fn add_range(code, a) do
-            if code > hi do a
-            else add_range(code + 1, Cons(code, a)) end
-          end
-          parse_class_body(pattern, i + 3, add_range(lo, acc))
+          let (c2, w2) = next_cp(pattern, i + w + 1)
+          parse_class_body(pattern, i + w + 1 + w2, Cons(CPRange(c, c2), acc))
         end
         end
       else
-        parse_class_body(pattern, i + 1, Cons(b, acc))
+        parse_class_body(pattern, i + w, Cons(CPRange(c, c), acc))
       end
     end
     end end end
@@ -658,6 +747,7 @@ mod Regex do
         -- Trailing lone backslash: treat as a literal backslash.
         Ok((RALit(92), i + 1))
       else do
+        let (ec, ew) = next_cp(pattern, i + 1)
         let atom =
           if e == 100 do RADigit
           else if e == 68 do RANotDigit
@@ -669,8 +759,8 @@ mod Regex do
           else if e == 110 do RALit(10)
           else if e == 114 do RALit(13)
           else if e == 116 do RALit(9)
-          else RALit(e) end end end end end end end end end
-        Ok((atom, i + 2))
+          else RALit(ec) end end end end end end end end end
+        Ok((atom, i + 1 + ew))
       end
       end
     end
@@ -680,13 +770,17 @@ mod Regex do
         else (false, i + 1) end
       match parse_class_body(pattern, i2, Nil) do
       Err(e) -> Err(e)
-      Ok((class_bytes, next_i)) -> Ok((RAClass(negated, class_bytes), next_i))
+      Ok((parts, next_i)) -> Ok((RAClass(negated, parts), next_i))
       end
     end
     else do
       if b == 42 || b == 43 || b == 63 do
         Err("quantifier '" ++ char_from_int(b) ++ "' without preceding atom")
-      else Ok((RALit(b), i + 1)) end
+      else do
+        let (c, w) = next_cp(pattern, i)
+        Ok((RALit(c), i + w))
+      end
+      end
     end
     end end end end
   end
@@ -929,6 +1023,8 @@ mod Regex do
       Some("42")
       march> Regex.find("xyz", "hello")
       None
+      march> Regex.find("[\\d.]+", "v1.25b")
+      Some("1.25")
   """
   fn find(pattern, string) do
     match compile(pattern) do
@@ -949,6 +1045,8 @@ mod Regex do
 
       march> Regex.find_all("\\d+", "a1 b22 c333")
       ["1", "22", "333"]
+      march> Regex.find_all(".", "aé")
+      ["a", "é"]
   """
   fn find_all(pattern, string) do
     match compile(pattern) do
@@ -961,9 +1059,8 @@ mod Regex do
           None -> rev(acc, Nil)
           Some((s, e)) -> do
             let matched = string_slice(string, s, e - s)
-            -- Advance at least 1 to avoid infinite loops on zero-length matches
-            let next = if e > s do e else s + 1 end
-            go(next, Cons(matched, acc))
+            -- After an empty match, step over one whole character.
+            go(next_search(string, slen, s, e), Cons(matched, acc))
           end
           end
           end
@@ -1085,9 +1182,7 @@ mod Regex do
     if e > s do e
     else if s >= slen do slen + 1
     else do
-      let b = string_byte_at(string, s)
-      let w = if b < 128 do 1 else if b < 224 do 2 else if b < 240 do 3 else 4 end end end
-      if s + w > slen do slen else s + w end
+      s + cp_width(string, s)
     end
     end end
   end

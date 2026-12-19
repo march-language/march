@@ -14,8 +14,8 @@ mod Main do
   actor Logger do
     state { log : List(Int) }
     init  { log: [] }
-    on GetLog(reply_to) do
-      Actor.reply_untyped(reply_to, state.log)
+    on GetLog(reply_to : Reply(List(Int))) do
+      Actor.reply(reply_to, state.log)
       state
     end
     on Note(s : Int, k : Int) do
@@ -31,8 +31,6 @@ mod Main do
       { n: state.n + k }
     end
   end
-
-  type GetLogReq = GetLogReq
 
   fn send_all(target, s : Int, i : Int, k : Int) : Unit do
     if i > k do () else
@@ -70,7 +68,7 @@ mod Main do
     send(b, Go(log, 2, k))
     send(c, Go(log, 3, k))
     run_until_idle()
-    match Actor.call_untyped(log, GetLogReq, 10000) do
+    match Actor.call(log, GetLog, 10000) do
       Ok(rev) ->
         let q = to_queue(List.reverse(rev))
         println("messages: " ++ int_to_string(Actor.Theory.qlen(q)))

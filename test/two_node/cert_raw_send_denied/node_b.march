@@ -38,7 +38,7 @@ mod CertRawSendDeniedB do
   -- the effects. So `wait_cert` succeeding does not mean the queue is there
   -- yet (seen once under ASAN on Linux CI); wait for the queue itself, as
   -- peer_closed_queue_gone does.
-  pfn wait_queue(h : Cap(ClusterNode.Live), id : String, left : Int) : Option((Pid(NodeQueue.WriterState), Int)) do
+  pfn wait_queue(h : Cap(ClusterNode.Live), id : String, left : Int) : Option((Pid({ w : NodeQueue.WriterState, waiters : LinearMap(Int, Reply(Bool)), head : Int, tail : Int }), Int)) do
     match ClusterNode.session_queue_for(h, id) do
       Some(q) -> Some(q)
       None ->

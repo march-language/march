@@ -10,15 +10,14 @@
 -- variant with no reply at all. Expected output is the interpreter's.
 mod ActorHandlerTailFieldProjection do
   needs IO.Console
-  type GetReq = GetReq
 
   actor Box do
     state { n : Int }
     init { n: 0 }
 
-    on GetB(reply_to) do
+    on GetB(reply_to : Reply(Option(String))) do
       let result = handle_get(state)
-      let _ = actor_reply_untyped(reply_to, result.item)
+      Actor.reply(reply_to, result.item)
       result.new_state
     end
 
@@ -42,13 +41,13 @@ mod ActorHandlerTailFieldProjection do
 
   fn main() needs IO.Console do
     let b = spawn(Box)
-    let x1 = show(Actor.call_untyped(b, GetReq, 1000))
-    let x2 = show(Actor.call_untyped(b, GetReq, 1000))
+    let x1 = show(Actor.call(b, GetB, 1000))
+    let x2 = show(Actor.call(b, GetB, 1000))
     Actor.cast(b, Bump())
     Actor.cast(b, Bump())
     run_until_idle()
-    let x3 = show(Actor.call_untyped(b, GetReq, 1000))
-    let x4 = show(Actor.call_untyped(b, GetReq, 1000))
+    let x3 = show(Actor.call(b, GetB, 1000))
+    let x4 = show(Actor.call(b, GetB, 1000))
     println(x1 ++ " " ++ x2 ++ " " ++ x3 ++ " " ++ x4)
   end
 end

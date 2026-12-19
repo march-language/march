@@ -6,10 +6,8 @@
 --   - Added `needs IO.Console` and `needs IO.Spawn` (required by println and
 --     Task.async/task_spawn respectively -- see the capability-ceiling check
 --     hit while building fanin_flood.march).
---   - `Work` is the only handler and Actor.call's sentinel routes to
---     whichever handler sits at ctor tag 0, so declaring a single handler is
---     already correct here (no reordering needed, unlike crash_loop.march's
---     two-handler Fragile actor).
+--   - `Work` is the only handler, and the typed `Actor.call(pid, Work, t)`
+--     routes to it by name.
 --   - `List.foldl` does not exist in the stdlib (`stdlib/list.march` only
 --     has `fold_left`/`fold_right`); replaced both call sites.
 mod CallStorm do
@@ -20,21 +18,19 @@ mod CallStorm do
     state { n : Int }
     init  { n: 0 }
 
-    on Work(reply_to) do
+    on Work(reply_to : Reply(Int)) do
       -- burn some reductions so callers genuinely queue
       let _ = List.fold_left(Range.to_list(Range.new(0, 200)), 0, fn (a, b) -> a + b)
-      Actor.reply_untyped(reply_to, state.n)
+      Actor.reply(reply_to, state.n)
       { n: state.n + 1 }
     end
   end
-
-  type WorkReq = WorkReq
 
   fn caller(pid, remaining, ok_acc, err_acc) do
     if remaining == 0 do
       (ok_acc, err_acc)
     else
-      match Actor.call_untyped(pid, WorkReq, 200) do
+      match Actor.call(pid, Work, 200) do
         Ok(_)  -> caller(pid, remaining - 1, ok_acc + 1, err_acc)
         Err(_) -> caller(pid, remaining - 1, ok_acc, err_acc + 1)
       end
