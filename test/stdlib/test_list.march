@@ -85,6 +85,30 @@ describe "construction" do
     assert (__try_call_val(fn _ -> List.range_step(5, 0, zero)) == Err(msg))
     assert (__try_call_val(fn _ -> List.range_step(0, 5, zero)) == Err(msg))
   end
+
+  -- range counted down from `stop - 1` until it passed `start`, so a start
+  -- of int_min_value() subtracted one past the bound.
+  test "range works at the Int limits" do
+    let min = int_min_value()
+    let max = int_max_value()
+    assert (List.range(min, min + 2) == [min, min + 1])
+    assert (List.range(max - 2, max) == [max - 2, max - 1])
+    assert (List.range(min, min) == [])
+    assert (List.range(max, min) == [])
+  end
+
+  -- range_step added `step` before testing the bound, so the step past the
+  -- last element overflowed.
+  test "range_step works up to the Int limits" do
+    let min = int_min_value()
+    let max = int_max_value()
+    assert (List.range_step(max - 5, max, 2) == [max - 5, max - 3, max - 1])
+    assert (List.range_step(min + 5, min, -2) == [min + 5, min + 3, min + 1])
+    assert (List.range_step(0, max, max - 1) == [0, max - 1])
+    assert (List.range_step(0, min, min + 1) == [0, min + 1])
+    assert (List.range_step(max - 1, max, max) == [max - 1])
+    assert (List.range_step(min + 1, min, min) == [min + 1])
+  end
 end
 
 describe "access" do
@@ -135,6 +159,14 @@ describe "access" do
 
   test "nth_opt returns None when out of bounds" do
     assert Option.is_none(List.nth_opt(five(), 10))
+  end
+
+  -- A negative index used to be decremented until the list ran out, so
+  -- int_min_value() overflowed on the first step.
+  test "nth_opt returns None for any negative index" do
+    assert (List.nth_opt(three(), int_min_value()) == None)
+    assert (List.nth_opt(three(), -1) == None)
+    assert (List.nth_opt(three(), 0) == Some(10))
   end
 end
 

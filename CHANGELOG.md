@@ -70,6 +70,38 @@ git log is authoritative for exact commits.
   Leftover content, a second `---` document and block scalars (`|`, `>`) are errors, where
   they used to be silently dropped. A `...` line ends the document, and comments may come
   before the leading `---`.
+- **`Stats.covariance`, `correlation` and `linear_regression` keep precision.** On data
+  far from zero (`[1000000001.0, 1000000002.0, 1000000003.0]`) covariance was 0 and the
+  other two panicked; they now centre on the means as `variance` does. `correlation` stays
+  in [-1, 1], and a constant list still panics "zero standard deviation".
+- **`Stats.quantile(_, _, ClosestObservation)` is Hyndman-Fan type 3.** It picked the
+  next observation up; the median of `[1.0, 2.0, 3.0, 4.0, 5.0]` is now 2.0, as in R.
+- **`DateTime` handles years below 1.** Year 0 is a leap year and earlier years follow the
+  proleptic Gregorian calendar, so 0000-12-31 is one day before 0001-01-01 (it had the
+  same timestamp) and timestamps round-trip. Year -1 formats as `-0001`.
+- **`DateTime.parse` and `parse_offset` require digits in digit fields.** Input such as
+  `"+024-01-15"` or `"2024-+1-+5"` was accepted; it is now an `Err`.
+- **`DateTime.local_format` honours `%%` before `%z`, `%:z` and `%Z`.** `"%%z"` gave the
+  offset instead of the text `%z`.
+- **`BigInt.from_int` accepts the minimum Int.** `BigInt.from_int(int_min_value())`
+  panicked with "attempt to subtract with overflow"; it now gives `-4611686018427387904`.
+- **`Decimal` works at scales 16 to 18.** `add`, `sub`, `compare`, `div`, `div_round` and
+  `round` panicked with "attempt to multiply with overflow" when a scale reached 16, though
+  the result fit; `Decimal.add(1, 0.0000000000000001)` now gives `1.0000000000000001`.
+- **`Decimal.parse` returns `None` for a coefficient too large for an Int.** It returned
+  `Some(0)` for input such as `"4611686018427387904"` or `"0.12345678901234567890"`.
+  `Decimal.from_string` still gives zero for such input, as its doc now says.
+- **`List` and `Range` work up to the Int limits.** `List.nth_opt` with a very negative
+  index, `List.range` starting at `int_min_value()`, `List.range_step`, `Range.to_list`
+  and `Range.each` ending near `int_max_value()` or `int_min_value()`, and
+  `Range.contains`, `first`, `last` and `size` on a range that reaches an Int limit
+  stopped with "attempt to add/subtract with overflow". They now return the right
+  answer; `Range.size` still panics when the size itself does not fit in an Int.
+- **`Hamt.remove` no longer makes a different key unreachable.** When removing a key left
+  one survivor among keys whose hashes agree on the low 35 bits (for instance `0` and
+  `2^61` with an identity hash), `Hamt.get` could no longer find the survivor and `size`
+  disagreed with what a lookup showed; inserting it again made a duplicate entry. `Map`
+  and `HashMap` were not affected.
 - **`forge deps` installs a git dependency's own dependencies when another version of it
   is cached.** With two commits of a git dep in `~/.march/cas/deps`, forge could not tell
   which one to read, and skipped that dep's dependencies without a warning, so `forge.lock`
@@ -109,6 +141,9 @@ git log is authoritative for exact commits.
   about 50,000 elements crashed a compiled program (SIGBUS in the stack guard page) and
   threw `RangeError` with `--target js`. Both now walk a list's tail in a loop, as does
   any type whose last constructor field is the type itself.
+- **Tuples, lists, options, results, atoms and `()` work as `Map` and `HashMap` keys when compiled.** `HashMap.from_list([([1, 2], "a")])`, `Enum.uniq([(1, 2), (2, 1)])`, `Enum.uniq([:a, :b, :a])` and a `Map` with `(Int, Int)` keys ran interpreted but failed to compile (no `Hash` implementation for `List`, or an ambiguous call to `hash`); so did `Enum.uniq_by` and `Enum.frequencies`. `hash` now works on 2- to 5-tuples, `List`, `Option` and `Result` whose parts have `Hash`, and on `Atom` and `()`, with the same value interpreted and compiled, and a long list hashes without growing the stack. The `Map` and `HashMap` functions that hash a key, and `Enum.uniq`, `uniq_by`, `frequencies` and `frequencies_ord`, now require `Hash` of the key (`when Hash(k)`): a key type with no `Hash` is reported at `--check` (`` `Point` does not implement interface `Hash`. ``, with a `derive Hash` fix) instead of failing at `--compile`. **This rejects programs that only ran interpreted before**: add `derive Hash for T` to the key type.
+- **`0.0` and `-0.0` hash the same.** They are `==`, but their hashes differed, so `HashMap.get(m, -0.0)` missed an entry stored under `0.0` and `Enum.uniq([0.0, -0.0])` kept both. Interpreted, compiled and `--target js`. Other `Float` hashes are unchanged.
+- **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
 
@@ -120,7 +155,10 @@ git log is authoritative for exact commits.
   - An unannotated handler that still compiles gets a hint.
 - **Hot code reload ABI 7.** A patch built by this release needs a server built by it: an
   older server refuses it and needs one restart.
-
+- **`Map`, `HashMap` and `Enum`'s key-taking functions now require a `Hash` impl for the key
+  type.** A key type without one is rejected at `--check`; it used to run interpreted and fail
+  only when compiled. A program that defines its own `impl Hash` for a tuple, `List`, `Option` or
+  `Result` now clashes with the prelude's ("Overlapping implementation ... their heads overlap").
 - **A compiled `Actor.call` that can no longer be answered returns `Err("abandoned")` at
   once instead of waiting out its timeout.** That is when the handler returns without
   replying, or the request is dropped by a full mailbox. A handler that means to answer

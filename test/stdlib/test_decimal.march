@@ -149,6 +149,64 @@ describe "Decimal" do
 
   end
 
+  describe "large scales and overflow" do
+
+    test "add at scale 16" do
+      let r = Decimal.add(Decimal.from_int(1), Decimal.from_string("0.0000000000000001"))
+      assert (Decimal.to_string(r) == "1.0000000000000001")
+    end
+
+    test "div to 16 places" do
+      let r = Decimal.div(Decimal.from_int(1), Decimal.from_int(3), 16)
+      assert (Decimal.to_string(r) == "0.3333333333333333")
+    end
+
+    test "div_round to 15 places" do
+      let r = Decimal.div_round(Decimal.from_int(1), Decimal.from_int(3), 15)
+      assert (Decimal.to_string(r) == "0.333333333333333")
+    end
+
+    test "round from scale 16" do
+      let r = Decimal.round(Decimal.from_string("0.1234567890123456"), 0)
+      assert (Decimal.to_string(r) == "0")
+    end
+
+    test "compare across scale 16" do
+      assert (Decimal.compare(Decimal.from_int(1), Decimal.from_string("0.0000000000000001")) == 1)
+    end
+
+    test "scale 18" do
+      let r = Decimal.add(Decimal.from_int(1), Decimal.from_string("0.000000000000000001"))
+      assert (Decimal.to_string(r) == "1.000000000000000001")
+      assert (Decimal.compare(Decimal.from_string("0.000000000000000001"), Decimal.from_int(1)) == -1)
+      assert (Decimal.to_string(Decimal.div(Decimal.from_int(2), Decimal.from_int(3), 18)) == "0.666666666666666666")
+    end
+
+    test "parse rejects an overflowing coefficient" do
+      assert (Decimal.parse("4611686018427387904") == None)
+      assert (Decimal.parse("-4611686018427387905") == None)
+      assert (Decimal.parse("-99999999999999999999.99") == None)
+      assert (Decimal.parse("0.12345678901234567890") == None)
+    end
+
+    test "parse accepts the Int range ends" do
+      let shown = fn s -> match Decimal.parse(s) do
+        Some(d) -> Decimal.to_string(d)
+        None -> "None"
+        end
+      assert (shown("4611686018427387903") == "4611686018427387903")
+      assert (shown("-4611686018427387904") == "-4611686018427387904")
+      assert (shown("+4611686018427387903") == "4611686018427387903")
+      assert (shown("461168601842738790.3") == "461168601842738790.3")
+    end
+
+    test "from_string gives zero on overflow" do
+      assert (Decimal.is_zero(Decimal.from_string("4611686018427387904")))
+      assert (Decimal.scale(Decimal.from_string("0.12345678901234567890")) == 20)
+    end
+
+  end
+
   describe "accessors" do
 
     test "scale" do

@@ -1076,7 +1076,14 @@ int64_t march_hash_int(int64_t x) {
     v ^= v >> 33;
     return (int64_t)v;
 }
-int64_t march_hash_float(double x) { union { double d; int64_t i; } u; u.d = x; return march_hash_int(u.i); }
+int64_t march_hash_float(double x) {
+    /* -0.0 == 0.0, so it must hash as 0.0 (equal keys hash equal). */
+    union { double d; int64_t i; } u; u.d = (x == 0.0) ? 0.0 : x; return march_hash_int(u.i);
+}
+/* `hash` of an Atom (Hash$Atom.hash): a nullary atom is its interned
+ * FNV-1a value, mixed like an Int, as march_extras.c's march_hash_atom does
+ * natively.  The WASM runtime renders no payload atoms. */
+int64_t march_hash_atom(void *a) { return march_hash_int((int64_t)(intptr_t)a); }
 int64_t march_hash_string(void *s) {
     march_string *str = (march_string *)s;
     uint64_t h = 14695981039346656037ULL;

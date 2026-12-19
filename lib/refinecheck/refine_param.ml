@@ -438,7 +438,19 @@ let compute_safety () : unit =
             List.concat_map fnparam_binders c.A.fc_params |> fun ps -> expr_binders ps c.A.fc_body
           in
           let heads =
-            value_refs (match c.A.fc_guard with Some g -> value_refs [] g | None -> []) c.A.fc_body
+            value_refs
+              (match c.A.fc_guard with
+               (* An interface constraint (`when Hash(k)`, an upper-case
+                  constructor head, as Desugar.is_class_constraint_guard
+                  reads it) is part of the scheme, not code: its argument
+                  names a type variable or a parameter, and never runs.
+                  Read as a value, `k` resolved to nothing and tainted the
+                  body (Map.singleton lost its parametricity). *)
+               | Some (A.ECon (n, _, _))
+                 when n.A.txt <> "" && Char.uppercase_ascii n.A.txt.[0] = n.A.txt.[0] -> []
+               | Some g -> value_refs [] g
+               | None -> [])
+              c.A.fc_body
           in
           List.iter
             (fun h ->

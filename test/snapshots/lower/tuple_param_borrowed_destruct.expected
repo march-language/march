@@ -491,7 +491,7 @@ fn List.chunks(xs : List('a), size : Int) : List(List('a)) =
 go in
 let $t4 : '_ = <=(size, 0) in
 case $t4 of
-  True() -> __panic_site("stdlib/list.march", 1059, 20, 63);
+  True() -> __panic_site("stdlib/list.march", 1071, 20, 63);
 panic("List.chunks: size must be positive")
   _ -> let $t5 : '_ = alloc Nil() in
 go(xs, $t5)
@@ -658,7 +658,7 @@ fn List.head(xs : List('a)) : 'a =
   case xs of
   Cons($f1, $f2) -> let h : '_ = $f1 in
 h
-  Nil() -> __panic_site("stdlib/list.march", 153, 18, 48);
+  Nil() -> __panic_site("stdlib/list.march", 160, 18, 48);
 panic("List.head: empty list")
   _ -> panic("non-exhaustive pattern match")
 
@@ -686,7 +686,7 @@ fn List.is_empty(xs : List('a)) : Bool =
 ## List.last
 fn List.last(xs : List('a)) : 'a =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 222, 18, 48);
+  Nil() -> __panic_site("stdlib/list.march", 229, 18, 48);
 panic("List.last: empty list")
   Cons($f1, $f2) -> case $f2 of
   Nil() -> let x : '_ = $f1 in
@@ -735,7 +735,7 @@ case $t1 of
 ## List.maximum_int
 fn List.maximum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1233, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1245, 18, 55);
 panic("List.maximum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -763,7 +763,7 @@ case $t1 of
 ## List.minimum_int
 fn List.minimum_int(xs : List(Int)) : Int =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 1210, 18, 55);
+  Nil() -> __panic_site("stdlib/list.march", 1222, 18, 55);
 panic("List.minimum_int: empty list")
   Cons($f1, $f2) -> let t : '_ = $f2 in
 let h : '_ = $f1 in
@@ -773,7 +773,7 @@ List.min_onto(t, h)
 ## List.nth
 fn List.nth(xs : List('a), n : Int) : 'a =
   case xs of
-  Nil() -> __panic_site("stdlib/list.march", 246, 18, 56);
+  Nil() -> __panic_site("stdlib/list.march", 253, 18, 56);
 panic("List.nth: index out of bounds")
   Cons($f3, $f4) -> let t : '_ = $f4 in
 let h : '_ = $f3 in
@@ -786,15 +786,18 @@ List.nth(t, $t2)
 
 ## List.nth_opt
 fn List.nth_opt(xs : List('a), n : Int) : Option('a) =
-  case xs of
-  Nil() -> alloc None()
-  Cons($f3, $f4) -> let t : '_ = $f4 in
-let h : '_ = $f3 in
-let $t1 : '_ = ==(n, 0) in
+  let $t1 : '_ = <(n, 0) in
 case $t1 of
+  True() -> alloc None()
+  _ -> case xs of
+  Nil() -> alloc None()
+  Cons($f4, $f5) -> let t : '_ = $f5 in
+let h : '_ = $f4 in
+let $t2 : '_ = ==(n, 0) in
+case $t2 of
   True() -> alloc Some(h)
-  _ -> let $t2 : '_ = -(n, 1) in
-List.nth_opt(t, $t2)
+  _ -> let $t3 : '_ = -(n, 1) in
+List.nth_opt(t, $t3)
   _ -> panic("non-exhaustive pattern match")
 
 ## List.partition
@@ -931,7 +934,10 @@ List.product_onto(t, $t1)
 fn List.range(start : Int, stop : Int) : List(Int) =
   let go : (Int, List(Int)) -> List(Int) = letrec [go] in
 go in
-let $t4 : '_ = -(stop, 1) in
+let $t3 : '_ = >=(start, stop) in
+case $t3 of
+  True() -> alloc Nil()
+  _ -> let $t4 : '_ = -(stop, 1) in
 let $t5 : '_ = alloc Nil() in
 go($t4, $t5)
 
@@ -939,7 +945,7 @@ go($t4, $t5)
 fn List.range_step(start : Int, stop : Int, step : Int) : List(Int) =
   let $t1 : '_ = ==(step, 0) in
 case $t1 of
-  True() -> __panic_site("stdlib/list.march", 118, 20, 67);
+  True() -> __panic_site("stdlib/list.march", 121, 20, 67);
 panic("List.range_step: step must be non-zero")
   _ -> List.range_step_go(start, stop, step)
 
@@ -951,9 +957,20 @@ case $t1 of
   _ -> <=(i, stop) in
 case $t2 of
   True() -> alloc Nil()
+  _ -> let $t8 : '_ = let $t3 : '_ = >(step, 0) in
+case $t3 of
+  True() -> let $t5 : '_ = let $t4 : '_ = int_max_value() in
+-($t4, step) in
+>(i, $t5)
+  _ -> let $t7 : '_ = let $t6 : '_ = int_min_value() in
+-($t6, step) in
+<(i, $t7) in
+case $t8 of
+  True() -> let $t9 : '_ = alloc Nil() in
+alloc Cons(i, $t9)
   _ -> let next : '_ = +(i, step) in
-let $t3 : '_ = List.range_step_go(next, stop, step) in
-alloc Cons(i, $t3)
+let $t10 : '_ = List.range_step_go(next, stop, step) in
+alloc Cons(i, $t10)
 
 ## List.repeat
 fn List.repeat(x : 'a, n : Int) : List('a) =
@@ -1039,7 +1056,7 @@ fn List.tail(xs : List('a)) : List('a) =
   case xs of
   Cons($f1, $f2) -> let t : '_ = $f2 in
 t
-  Nil() -> __panic_site("stdlib/list.march", 171, 18, 48);
+  Nil() -> __panic_site("stdlib/list.march", 178, 18, 48);
 panic("List.tail: empty list")
   _ -> panic("non-exhaustive pattern match")
 

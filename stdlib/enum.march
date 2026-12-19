@@ -576,7 +576,7 @@ mod Enum do
       march> Enum.uniq([1, 2, 1, 3, 2])
       [1, 2, 3]
   """
-  fn uniq(xs : List(a)) : List(a) do
+  fn uniq(xs : List(a)) : List(a) when Hash(a) do
     fn go(lst, seen, acc) do
       match lst do
       Nil        -> rev(acc)
@@ -600,7 +600,7 @@ mod Enum do
       march> Enum.uniq_by(["alice", "bob", "anna"], fn s -> string_slice(s, 0, 1))
       ["alice", "bob"]
   """
-  fn uniq_by(xs : List(a), f : a -> k needs c) : List(a) needs c do
+  fn uniq_by(xs : List(a), f : a -> k needs c) : List(a) needs c when Hash(k) do
     fn go(lst, seen, acc) do
       match lst do
       Nil        -> rev(acc)
@@ -885,7 +885,7 @@ mod Enum do
       march> Enum.frequencies(["a", "b", "a", "c", "b", "a"])
       [("a", 3), ("b", 2), ("c", 1)]
   """
-  fn frequencies(xs : List(a)) : List((a, Int)) do
+  fn frequencies(xs : List(a)) : List((a, Int)) when Hash(a) do
     fn go(lst, counts, order) do
       match lst do
       Nil ->
@@ -922,7 +922,7 @@ mod Enum do
       march> Enum.find(Enum.frequencies_ord(["a", "b", "a", "c"], fn a -> fn b -> a < b), fn p -> Tuple.first(p) == "a")
       Some(("a", 2))
   """
-  fn frequencies_ord(xs : List(a), cmp : a -> a -> Bool needs c) : List((a, Int)) needs c do
+  fn frequencies_ord(xs : List(a), cmp : a -> a -> Bool needs c) : List((a, Int)) needs c when Hash(a) do
     fn go(lst, acc) do
       match lst do
       Nil        -> Map.entries(acc)

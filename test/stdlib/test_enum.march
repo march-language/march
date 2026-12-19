@@ -279,6 +279,36 @@ describe "Enum" do
 
   end
 
+  -- specs/progress/2026-12-17-hash-missing-for-containers.md: these failed
+  -- to compile (no Hash for tuples, lists, options, atoms, Unit).
+  describe "uniq and frequencies over hashable containers" do
+
+    test "uniq keeps the first of each tuple" do
+      assert (Enum.uniq([(1, 2), (2, 1), (1, 2)]) == [(1, 2), (2, 1)])
+    end
+
+    test "uniq over lists, options, atoms and Unit" do
+      assert (Enum.uniq([[1, 2], [], [1, 2]]) == [[1, 2], []])
+      assert (Enum.uniq([Some(1), None, Some(1)]) == [Some(1), None])
+      assert (Enum.uniq([:a, :b, :a]) == [:a, :b])
+      assert (length(Enum.uniq([(), ()])) == 1)
+    end
+
+    test "uniq treats 0.0 and -0.0 as one value" do
+      assert (length(Enum.uniq([0.0, -0.0])) == 1)
+    end
+
+    test "uniq_by with a tuple key" do
+      assert (Enum.uniq_by([1, 2, 3, 4], fn x -> (int_mod(x, 2), "k")) == [1, 2])
+    end
+
+    test "frequencies of atoms and tuples" do
+      assert (Enum.frequencies([:x, :y, :x]) == [(:x, 2), (:y, 1)])
+      assert (Enum.frequencies([(1, "a"), (1, "a"), (2, "b")]) == [((1, "a"), 2), ((2, "b"), 1)])
+    end
+
+  end
+
   describe "sort_by" do
 
     test "sort_by ascending" do

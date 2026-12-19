@@ -13,3 +13,10 @@ none for the other eight.
 
 Cause: `stdlib/stats.march:304-309` rounds `n*q - 0.5` half-to-even and uses it as a 0-based
 index; type 3 is `round_half_to_even(n*q) - 1` (clamped at 0).
+
+## Fixed (2026-12-19)
+
+`quantile_closest_obs` now uses `round_half_to_even(n * q) - 1`, clamped to the list, as
+the 0-based index. The old test "quantile ClosestObservation (Type 3) at median" expected
+3.0 for 1..5 at 0.5; R's `quantile(1:5, 0.5, type = 3)` is 2, so the test now expects 2.0.
+New tests: 2.0 for 1..4 at 0.5, and the minimum and maximum at q = 0 and q = 1.
