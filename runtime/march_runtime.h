@@ -957,6 +957,10 @@ void march_actor_set_dispatch_id(void *actor, uint32_t name_id, uint32_t build_e
  * alloc; march_actor_call adds the sentinel's ctor index to this base to
  * address the handler positionally under F19's globally-unique msg tags. */
 void march_actor_set_call_tags(void *actor, const int32_t *tags, int64_t n);
+/* The fields of message [tag] that its handler declares Reply(T), at index 1
+ * or later, as a bit mask: a reply channel sent on in such a message moves to
+ * the actor it is sent to (Open calls, march_runtime.c). */
+void march_register_reply_slots(int32_t tag, int64_t field_mask);
 
 /* ── The unified epoch model: activation, markers, holds, drains ─────────
  * specs/plans/2026-09-21-distributed-authority-and-deploys-plan.md, II.4.

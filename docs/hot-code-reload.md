@@ -300,7 +300,7 @@ error: deploy aborted, nothing was activated: deploy this build with a restart
 
 A **toolchain upgrade that changes the hot-reload ABI** is a restart deploy too. Every
 binary and patch records an ABI id (`# hcr_abi` in the manifest, `HCR_INFO` on the
-server, `march-hcr-v6;triple=...;ptr=8` today). When the running server's id is older
+server, `march-hcr-v7;triple=...;ptr=8` today). When the running server's id is older
 than the patch's, `forge deploy hot` refuses before it uploads anything:
 
 ```

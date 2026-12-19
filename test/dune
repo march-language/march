@@ -15835,13 +15835,13 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
    (run bash -c
     "%{cc} -shared -fPIC -I../runtime \
      -DMARCH_HCR_TRIPLE=x86_64-unknown-linux-gnu \
-     '-DMARCH_HCR_ABI_ID=\"march-hcr-v6;triple=x86_64-unknown-linux-gnu;ptr=8\"' \
+     '-DMARCH_HCR_ABI_ID=\"march-hcr-v7;triple=x86_64-unknown-linux-gnu;ptr=8\"' \
      -DMARCH_HCR_TARGET=\\\"linux/amd64\\\" -DMARCH_HCR_PREFIX=\\\"HcrSmoke\\\" \
      -o hcr_identity_amd64.so ../runtime/march_hcr_identity.c")
    (run bash -c
     "%{cc} -shared -fPIC -I../runtime \
      -DMARCH_HCR_TRIPLE=aarch64-unknown-linux-gnu \
-     '-DMARCH_HCR_ABI_ID=\"march-hcr-v6;triple=aarch64-unknown-linux-gnu;ptr=8\"' \
+     '-DMARCH_HCR_ABI_ID=\"march-hcr-v7;triple=aarch64-unknown-linux-gnu;ptr=8\"' \
      -DMARCH_HCR_TARGET=\\\"linux/arm64\\\" -DMARCH_HCR_PREFIX=\\\"HcrSmoke\\\" \
      -o hcr_identity_arm64.so ../runtime/march_hcr_identity.c"))))
 
@@ -18118,3 +18118,229 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/call_died_supervised_panic.expected interp_call_died_supervised_panic.out)))
+
+; ── typed Actor.call: a payload, a Reply(Int) answer, routing by constructor
+(rule
+ (targets native_typed_call_payload native_typed_call_payload.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/typed_call_payload.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_typed_call_payload
+        native/typed_call_payload.march)
+   (with-stdout-to native_typed_call_payload.out
+        (system "./native_typed_call_payload")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_payload.expected native_typed_call_payload.out)))
+
+(rule
+ (targets interp_typed_call_payload.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/typed_call_payload.march))
+ (action
+  (with-stdout-to interp_typed_call_payload.out
+    (run %{exe:../bin/main.exe} native/typed_call_payload.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_payload.expected interp_typed_call_payload.out)))
+
+; ── typed Actor.call: two actors share a call handler's name
+(rule
+ (targets native_typed_call_shared_name native_typed_call_shared_name.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/typed_call_shared_name.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_typed_call_shared_name
+        native/typed_call_shared_name.march)
+   (with-stdout-to native_typed_call_shared_name.out
+        (system "./native_typed_call_shared_name")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_shared_name.expected native_typed_call_shared_name.out)))
+
+(rule
+ (targets interp_typed_call_shared_name.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/typed_call_shared_name.march))
+ (action
+  (with-stdout-to interp_typed_call_shared_name.out
+    (run %{exe:../bin/main.exe} native/typed_call_shared_name.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_shared_name.expected interp_typed_call_shared_name.out)))
+
+; ── typed Actor.call: a reply channel kept in state, answered later
+(rule
+ (targets native_typed_call_held native_typed_call_held.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/typed_call_held.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_typed_call_held
+        native/typed_call_held.march)
+   (with-stdout-to native_typed_call_held.out
+        (system "./native_typed_call_held")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_held.expected native_typed_call_held.out)))
+
+(rule
+ (targets interp_typed_call_held.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/typed_call_held.march))
+ (action
+  (with-stdout-to interp_typed_call_held.out
+    (run %{exe:../bin/main.exe} native/typed_call_held.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_held.expected interp_typed_call_held.out)))
+
+; ── typed Actor.call: Actor.abandon returns its reason
+(rule
+ (targets native_typed_call_abandon native_typed_call_abandon.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/typed_call_abandon.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_typed_call_abandon
+        native/typed_call_abandon.march)
+   (with-stdout-to native_typed_call_abandon.out
+        (system "./native_typed_call_abandon")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_abandon.expected native_typed_call_abandon.out)))
+
+(rule
+ (targets interp_typed_call_abandon.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/typed_call_abandon.march))
+ (action
+  (with-stdout-to interp_typed_call_abandon.out
+    (run %{exe:../bin/main.exe} native/typed_call_abandon.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_abandon.expected interp_typed_call_abandon.out)))
+
+; ── typed Actor.call: a reply channel forwarded to another actor
+(rule
+ (targets native_typed_call_forward native_typed_call_forward.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/typed_call_forward.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_typed_call_forward
+        native/typed_call_forward.march)
+   (with-stdout-to native_typed_call_forward.out
+        (system "./native_typed_call_forward")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_forward.expected native_typed_call_forward.out)))
+
+(rule
+ (targets interp_typed_call_forward.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/typed_call_forward.march))
+ (action
+  (with-stdout-to interp_typed_call_forward.out
+    (run %{exe:../bin/main.exe} native/typed_call_forward.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_forward.expected interp_typed_call_forward.out)))
+
+; ── typed Actor.call: a supervised panic with the channel in state returns actor died
+(rule
+ (targets native_typed_call_panic native_typed_call_panic.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/typed_call_panic.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_typed_call_panic
+        native/typed_call_panic.march)
+   (with-stdout-to native_typed_call_panic.out
+        (system "./native_typed_call_panic")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_panic.expected native_typed_call_panic.out)))
+
+(rule
+ (targets interp_typed_call_panic.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/typed_call_panic.march))
+ (action
+  (with-stdout-to interp_typed_call_panic.out
+    (run %{exe:../bin/main.exe} native/typed_call_panic.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_panic.expected interp_typed_call_panic.out)))
+
+; ── typed Actor.call: a forwarded channel's new holder dies: actor died
+; Compiled only: the interpreter cannot park a caller while a task acts on
+; the target (specs/plans/2026-12-17-typed-actor-call-plan.md).
+(rule
+ (targets native_typed_call_forward_holder_dies native_typed_call_forward_holder_dies.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/typed_call_forward_holder_dies.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_typed_call_forward_holder_dies
+        native/typed_call_forward_holder_dies.march)
+   (with-stdout-to native_typed_call_forward_holder_dies.out
+        (system "./native_typed_call_forward_holder_dies")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_forward_holder_dies.expected native_typed_call_forward_holder_dies.out)))
+
+; ── typed Actor.call: the forwarder dies after handing the channel on: still answered
+; Compiled only: the interpreter cannot park a caller while a task acts on
+; the target (specs/plans/2026-12-17-typed-actor-call-plan.md).
+(rule
+ (targets native_typed_call_forward_target_dies native_typed_call_forward_target_dies.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/typed_call_forward_target_dies.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_typed_call_forward_target_dies
+        native/typed_call_forward_target_dies.march)
+   (with-stdout-to native_typed_call_forward_target_dies.out
+        (system "./native_typed_call_forward_target_dies")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/typed_call_forward_target_dies.expected native_typed_call_forward_target_dies.out)))

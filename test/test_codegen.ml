@@ -14330,7 +14330,7 @@ let test_erased_option_niche_fbip_no_underflow_compiled () =
     \    state { n : Int }\n\
     \    init { n: 0 }\n\
     \    on Checkout(reply_to) do\n\
-    \      let _ = actor_reply(reply_to, Some(PgConn(42)))\n\
+    \      let _ = actor_reply_untyped(reply_to, Some(PgConn(42)))\n\
     \      state\n\
     \    end\n\
     \  end\n\
@@ -14342,7 +14342,7 @@ let test_erased_option_niche_fbip_no_underflow_compiled () =
     \  end\n\
     \  fn checkout(pool) do\n\
     \    let t = task_spawn(fn _ ->\n\
-    \      match actor_call(pool, Checkout(0), 5000) do\n\
+    \      match actor_call_untyped(pool, Checkout(0), 5000) do\n\
     \      Err(e)         -> Err(e)\n\
     \      Ok(maybe_conn) ->\n\
     \        match maybe_conn do\n\
@@ -20213,6 +20213,7 @@ declare i32  @march_dispatch_name_to_id(ptr, ptr)
 declare void @march_reload_server_start(ptr)
 declare void @march_actor_set_dispatch_id(ptr %actor, i32 %name_id, i32 %build_epoch)
 declare void @march_actor_set_call_tags(ptr %actor, ptr %tags, i64 %n)
+declare void @march_register_reply_slots(i32 %tag, i64 %mask)
 declare ptr  @getenv(ptr)
 declare noalias nonnull ptr @march_alloc(i64 %sz) allocsize(0)
 declare void @march_incrc(ptr %p)
@@ -20536,6 +20537,7 @@ declare ptr  @march_spawn(ptr %actor)
 declare ptr  @march_spawn_supervised(ptr %actor)
 declare i64  @march_actor_get_int(ptr %actor, i64 %index)
 declare ptr  @march_actor_call(ptr %actor, ptr %msg, i64 %timeout_ms)
+declare ptr  @march_actor_call_req(ptr %actor, ptr %msg, i64 %timeout_ms)
 declare void @march_actor_reply(ptr %ref, ptr %result)
 declare void @march_actor_abandon(ptr %ref, ptr %reason)
 declare ptr  @march_actor_reply_retain(ptr %ref)
@@ -20981,7 +20983,7 @@ let test_builtin_group_total () =
          March_tir.Builtin_name.all)
   in
   Alcotest.(check int) "arith" 27 (count March_tir.Llvm_emit.Bg_arith);
-  Alcotest.(check int) "task" 25 (count March_tir.Llvm_emit.Bg_task);
+  Alcotest.(check int) "task" 26 (count March_tir.Llvm_emit.Bg_task);
   Alcotest.(check int) "record" 24 (count March_tir.Llvm_emit.Bg_record)
 
 let test_builtin_name_roundtrip () =
@@ -20995,7 +20997,7 @@ let test_builtin_name_roundtrip () =
         Alcotest.failf "builtin %S round-tripped to a different constructor" s
       | None -> Alcotest.failf "builtin %S has no of_string entry" s)
     March_tir.Builtin_name.all;
-  Alcotest.(check int) "constructor count" 77
+  Alcotest.(check int) "constructor count" 78
     (List.length March_tir.Builtin_name.all);
   (* Distinct names: two constructors mapping to one string would make the
      Hashtbl silently drop one direction of the round trip. *)

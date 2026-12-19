@@ -501,6 +501,120 @@ let rec hash_value (v : value) : int64 =
 let random_int_state : Random.State.t Lazy.t =
   lazy (Random.State.make_self_init ())
 
+(* Actor.call / Actor.call_untyped: enqueue the call for the target's handler
+   and run the scheduler until it is answered, failed or out of time. The
+   typed form ([typed]) takes a call constructor, whose name selects the
+   handler and whose arguments are the payload; the untyped form takes a
+   sentinel whose name, or tag index, selects it. *)
+let actor_call_impl ~typed name = function
+        | [VPid pid; msg; VInt timeout_ms] ->
+          let call_started_ms = Unix.gettimeofday () *. 1000. in
+          let deadline_ms = call_started_ms +. float_of_int timeout_ms in
+          let ref_id = !next_call_ref in
+          next_call_ref := ref_id + 1;
+          let sentinel_tag, payload = match msg with
+            | VCon (tag, args) -> tag, args
+            | VAtom tag     -> tag, []
+            | _ -> eval_error "%s: message must be a constructor, got %s"
+                     name (value_to_string msg)
+          in
+          (match Hashtbl.find_opt actor_registry pid with
+           | None -> VCon ("Err", [VString "actor not found"])
+           | Some inst when not inst.ai_alive ->
+             VCon ("Err", [VString "actor not alive"])
+           | Some inst ->
+             let handlers = inst.ai_def.actor_handlers in
+             let handler_name =
+               if typed then
+                 (* A call constructor names its handler: `Bump`, or
+                    `Counter_Msg.Bump` where the name is shared. A prefix
+                    naming another actor's messages finds nothing here. *)
+                 let bare, owner = match String.rindex_opt sentinel_tag '.' with
+                   | Some i -> String.sub sentinel_tag (i + 1) (String.length sentinel_tag - i - 1),
+                               Some (String.sub sentinel_tag 0 i)
+                   | None -> sentinel_tag, None in
+                 let own_type = inst.ai_name ^ "_Msg" in
+                 let owner_ok = match owner with
+                   | None -> true
+                   | Some o ->
+                     let lo = String.length o and ls = String.length own_type in
+                     o = own_type || (lo > ls && String.sub o (lo - ls - 1) (ls + 1) = "." ^ own_type) in
+                 if owner_ok && List.exists (fun h -> h.ah_msg.txt = bare) handlers
+                 then Some bare else None
+               else if List.exists (fun h -> h.ah_msg.txt = sentinel_tag) handlers
+               then Some sentinel_tag
+               else
+                 (* Tag-index routing: the sentinel's ctor index within its own
+                    declared type picks the handler at that index. *)
+                 (match Hashtbl.find_opt ctor_type_tbl sentinel_tag with
+                  | Some tyname ->
+                    (match Hashtbl.find_opt ffi_type_decl_tbl tyname with
+                     | Some (March_ast.Ast.TDVariant variants) ->
+                       let rec idx i = function
+                         | [] -> None
+                         | (v : March_ast.Ast.variant) :: rest ->
+                           if v.var_name.txt = sentinel_tag then Some i
+                           else idx (i + 1) rest
+                       in
+                       (match idx 0 variants with
+                        | Some i ->
+                          (match List.nth_opt handlers i with
+                           | Some h -> Some h.ah_msg.txt
+                           | None -> None)
+                        | None -> None)
+                     | _ -> None)
+                  | None -> None)
+             in
+             (match handler_name with
+              | None ->
+                VCon ("Err", [VString "no reply (timeout or unhandled Call)"])
+              | Some hname ->
+                Hashtbl.replace open_calls ref_id (pid, true);
+                (* The reply id is the handler's first argument; a typed call's
+                   payload follows it. *)
+                mailbox_enqueue inst
+                  (VCon (runtime_call_prefix ^ hname,
+                         VInt ref_id :: (if typed then payload else [])));
+                !run_scheduler_hook ();
+                (* The call is over whatever happened: close it. *)
+                Hashtbl.remove open_calls ref_id;
+                let failure = Hashtbl.find_opt call_failures ref_id in
+                Hashtbl.remove call_failures ref_id;
+                match failure with
+                | Some reason ->
+                  Hashtbl.remove pending_replies ref_id;
+                  Hashtbl.remove pending_reply_times ref_id;
+                  VCon ("Err", [VString reason])
+                | None ->
+                (* timeout_ms is a REAL wall-clock deadline, not decoration.
+                   The interpreter's scheduler runs a handler to completion
+                   inside the pass above, so "a reply is present" says nothing
+                   about when it arrived: a handler that burned ten seconds
+                   before replying used to be reported as answering in time
+                   even against a 1ms timeout, and that is precisely the case
+                   test/native/actor_call_late_reply.march is built on.
+                   actor_reply timestamps each reply; compare it here.
+
+                   A late reply is DISCARDED, not left behind: the interpreter
+                   correlates by a private ref_id so it could never be
+                   misdelivered to a later call, but leaving it in the table
+                   would leak one entry per timed-out call. *)
+                let answered_at = Hashtbl.find_opt pending_reply_times ref_id in
+                (match Hashtbl.find_opt pending_replies ref_id with
+                 | Some result ->
+                   Hashtbl.remove pending_replies ref_id;
+                   Hashtbl.remove pending_reply_times ref_id;
+                   let in_time = match answered_at with
+                     | Some t -> t <= deadline_ms
+                     | None   -> true   (* no timestamp: treat as in time *)
+                   in
+                   if in_time then VCon ("Ok", [result])
+                   else VCon ("Err", [VString "call timed out"])
+                 | None ->
+                   Hashtbl.remove pending_reply_times ref_id;
+                   VCon ("Err", [VString "no reply (timeout or unhandled Call)"]))))
+        | _ -> eval_error "%s: expected (Pid, message, Int)" name
+
 let base_env : env =
   (* δ-rules — core-march.md §4.4. These bindings ARE the primitive operators;
      surface `a + b` etc. is ordinary application (EApp) of the VBuiltin bound
@@ -5398,94 +5512,9 @@ let base_env : env =
                 | None -> VCon ("Err", [VString "timeout"]))
              | _ -> VCon ("Err", [VString "dead"]))
         | _ -> eval_error "actor_inspect: expected (Pid, Int)"))
-  ; ("actor_call", VBuiltin ("actor_call", function
-        | [VPid pid; msg; VInt timeout_ms] ->
-          let call_started_ms = Unix.gettimeofday () *. 1000. in
-          let deadline_ms = call_started_ms +. float_of_int timeout_ms in
-          let ref_id = !next_call_ref in
-          next_call_ref := ref_id + 1;
-          let sentinel_tag = match msg with
-            | VCon (tag, _) -> tag
-            | VAtom tag     -> tag
-            | _ -> eval_error "actor_call: message must be a constructor, got %s"
-                     (value_to_string msg)
-          in
-          (match Hashtbl.find_opt actor_registry pid with
-           | None -> VCon ("Err", [VString "actor not found"])
-           | Some inst when not inst.ai_alive ->
-             VCon ("Err", [VString "actor not alive"])
-           | Some inst ->
-             let handlers = inst.ai_def.actor_handlers in
-             let handler_name =
-               if List.exists (fun h -> h.ah_msg.txt = sentinel_tag) handlers
-               then Some sentinel_tag
-               else
-                 (* Tag-index routing: the sentinel's ctor index within its own
-                    declared type picks the handler at that index. *)
-                 (match Hashtbl.find_opt ctor_type_tbl sentinel_tag with
-                  | Some tyname ->
-                    (match Hashtbl.find_opt ffi_type_decl_tbl tyname with
-                     | Some (March_ast.Ast.TDVariant variants) ->
-                       let rec idx i = function
-                         | [] -> None
-                         | (v : March_ast.Ast.variant) :: rest ->
-                           if v.var_name.txt = sentinel_tag then Some i
-                           else idx (i + 1) rest
-                       in
-                       (match idx 0 variants with
-                        | Some i ->
-                          (match List.nth_opt handlers i with
-                           | Some h -> Some h.ah_msg.txt
-                           | None -> None)
-                        | None -> None)
-                     | _ -> None)
-                  | None -> None)
-             in
-             (match handler_name with
-              | None ->
-                VCon ("Err", [VString "no reply (timeout or unhandled Call)"])
-              | Some hname ->
-                Hashtbl.replace open_calls ref_id (pid, true);
-                mailbox_enqueue inst (VCon (runtime_call_prefix ^ hname, [VInt ref_id]));
-                !run_scheduler_hook ();
-                (* The call is over whatever happened: close it. *)
-                Hashtbl.remove open_calls ref_id;
-                let failure = Hashtbl.find_opt call_failures ref_id in
-                Hashtbl.remove call_failures ref_id;
-                match failure with
-                | Some reason ->
-                  Hashtbl.remove pending_replies ref_id;
-                  Hashtbl.remove pending_reply_times ref_id;
-                  VCon ("Err", [VString reason])
-                | None ->
-                (* timeout_ms is a REAL wall-clock deadline, not decoration.
-                   The interpreter's scheduler runs a handler to completion
-                   inside the pass above, so "a reply is present" says nothing
-                   about when it arrived: a handler that burned ten seconds
-                   before replying used to be reported as answering in time
-                   even against a 1ms timeout, and that is precisely the case
-                   test/native/actor_call_late_reply.march is built on.
-                   actor_reply timestamps each reply; compare it here.
-
-                   A late reply is DISCARDED, not left behind: the interpreter
-                   correlates by a private ref_id so it could never be
-                   misdelivered to a later call, but leaving it in the table
-                   would leak one entry per timed-out call. *)
-                let answered_at = Hashtbl.find_opt pending_reply_times ref_id in
-                (match Hashtbl.find_opt pending_replies ref_id with
-                 | Some result ->
-                   Hashtbl.remove pending_replies ref_id;
-                   Hashtbl.remove pending_reply_times ref_id;
-                   let in_time = match answered_at with
-                     | Some t -> t <= deadline_ms
-                     | None   -> true   (* no timestamp: treat as in time *)
-                   in
-                   if in_time then VCon ("Ok", [result])
-                   else VCon ("Err", [VString "call timed out"])
-                 | None ->
-                   Hashtbl.remove pending_reply_times ref_id;
-                   VCon ("Err", [VString "no reply (timeout or unhandled Call)"]))))
-        | _ -> eval_error "actor_call: expected (Pid, message, Int)"))
+  ; ("actor_call", VBuiltin ("actor_call", actor_call_impl ~typed:true "actor_call"))
+  ; ("actor_call_untyped", VBuiltin ("actor_call_untyped",
+                                     actor_call_impl ~typed:false "actor_call_untyped"))
   (* actor_reply: store a reply for a pending call.  Called from actor handlers. *)
   (* actor_reply_retain: the interpreter's reply refs are plain ints in a
      table, safe to hold; the compiled runtime needs a second reference. *)
@@ -6872,6 +6901,17 @@ let base_env : env =
   ]
   (* UDP datagrams: lib/eval/eval_udp.ml mirrors runtime/march_udp.c. *)
   @ Eval_udp.builtins
+
+(* Actor.reply_untyped runs the same code as actor_reply: a reply does not
+   depend on how the call was made (specs/2026-12-15-typed-actor-call-design.md). *)
+let base_env : env =
+  let alias untyped typed =
+    match List.assoc_opt typed base_env with
+    | Some (VBuiltin (_, f)) -> (untyped, VBuiltin (untyped, f))
+    | _ -> failwith ("Eval_builtins: alias needs builtin " ^ typed)
+  in
+  base_env
+  @ [ alias "actor_reply_untyped" "actor_reply" ]
 
 (* Handle boxes (lib/eval/eval_handle.ml): each kind's release runs the raw
    closer the stdlib used before boxes existed, looked up in the table above,

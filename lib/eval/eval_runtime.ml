@@ -1873,8 +1873,42 @@ let count_send () =
                | None -> ())
   | None -> ()
 
+(** A reply channel sent on in a message moves to the actor it is sent to: the
+    holder of each open call whose channel is an argument the receiving
+    handler declares [Reply(T)] becomes [inst], so [inst]'s death fails the
+    call and the sender's no longer does.  A call's own channel (its first
+    argument) already names [inst]. *)
+let move_reply_holders (inst : actor_inst) (msg : value) : unit =
+  if Hashtbl.length open_calls > 0 then
+    match msg with
+    | VCon (tag, args) ->
+      let bare = match String.rindex_opt tag '.' with
+        | Some i -> String.sub tag (i + 1) (String.length tag - i - 1)
+        | None -> tag in
+      (match List.find_opt (fun (h : actor_handler) -> h.ah_msg.txt = bare)
+               inst.ai_def.actor_handlers with
+       | None -> ()
+       | Some h ->
+         let is_reply (p : param) = match p.param_ty with
+           | Some (TyCon ({ txt = ("Reply" | "Actor.Reply"); _ }, [_])) -> true
+           | _ -> false in
+         let pid = Hashtbl.fold (fun pid i acc -> if i == inst then Some pid else acc)
+             actor_registry None in
+         (match pid with
+          | None -> ()
+          | Some pid ->
+            List.iteri (fun i (p : param) ->
+                match List.nth_opt args i with
+                | Some (VInt id) when is_reply p ->
+                  (match Hashtbl.find_opt open_calls id with
+                   | Some (_, tracked) -> Hashtbl.replace open_calls id (pid, tracked)
+                   | None -> ())
+                | _ -> ()) h.ah_params))
+    | _ -> ()
+
 let mailbox_enqueue (inst : actor_inst) (msg : value) : unit =
   if inst.ai_draining then () else
+  move_reply_holders inst msg;
   let before = Queue.length inst.ai_mailbox in
   mailbox_enqueue_raw inst msg;
   (* Enqueued (not dropped): count it on the sender (observe msgs_out).

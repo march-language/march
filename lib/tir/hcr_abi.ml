@@ -32,7 +32,11 @@ type t = {
    (specs/plans/2026-12-07-hcr-runtime-slot-registration-plan.md).  A v5 runtime
    lacks the entry point, and a v5 forge cannot drive the registration, so
    both are refused by identity and need one restart on a v6 build. *)
-let runtime_abi = 6
+(* 7: typed Actor.call adds runtime entry points (march_actor_call_req,
+   march_register_reply_slots) that a patch built by this compiler calls; a
+   v6 runtime lacks them, so the patch is refused by identity and needs one
+   restart on a v7 build (specs/2026-12-15-typed-actor-call-design.md). *)
+let runtime_abi = 7
 
 let contains haystack needle =
   let hay_len = String.length haystack in

@@ -43,7 +43,7 @@ mod Main do
     let killer = spawn(Killer)
     send(killer, Arm(pid_to_int(target)))
     send(target, Setup(pid_to_int(killer)))
-    match Actor.call(target, AskReq, 5000) do
+    match Actor.call_untyped(target, AskReq, 5000) do
       Ok(_)  -> println("unexpected ok")
       Err(e) -> println(e)
     end

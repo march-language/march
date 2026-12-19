@@ -16,7 +16,7 @@ mod HotSlot do
     state { asked : Int }
     init { asked: 0 }
     on Ask(reply_to) do
-      Actor.reply(reply_to, "hi")
+      Actor.reply_untyped(reply_to, "hi")
       { asked: state.asked + 1 }
     end
   end
@@ -40,7 +40,7 @@ mod HotSlot do
   end
 
   fn ask(p : Pid(GreeterState)) : String do
-    match Actor.call(p, AskReq, 5000) do
+    match Actor.call_untyped(p, AskReq, 5000) do
       Ok(s) -> s
       Err(_) -> "?"
     end

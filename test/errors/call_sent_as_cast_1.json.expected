@@ -1,0 +1,1 @@
+{"severity":"error","file":"errors/call_sent_as_cast_1.march","start_line":17,"start_col":14,"end_line":17,"end_col":21,"message":"`Bump` is a call handler of `Counter`: its handler answers through a reply channel, so it is sent with `Actor.call`, not `send`.","code":"call_sent_as_cast","fix":null,"labels":[],"notes":[],"category":"ACTOR"}

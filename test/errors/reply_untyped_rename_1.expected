@@ -1,0 +1,19 @@
+exit: 1
+-- ACTOR ------------ errors/reply_untyped_rename_1.march
+
+`reply_to` has no type, so `Ask` is an untyped call handler: reply with `Actor.reply_untyped`, or annotate it `Reply(T)`. [reply_untyped_rename]
+
+11 |     on Ask(reply_to) do
+                ^^^^^^^^
+
+
+    fix (`forge fix` applies it):
+
+12 -       let answer = fn v -> Actor.reply(reply_to, v)
+12 +       let answer = fn v -> Actor.reply_untyped(reply_to, v)
+
+    run `march --explain reply_untyped_rename`
+
+
+
+after fix: exit 0

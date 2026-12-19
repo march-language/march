@@ -1,0 +1,28 @@
+-- A typed call returns its handler's Reply type: Bump answers an Int.
+mod Main do
+  needs IO.Console
+
+  actor Counter do
+    state { count : Int }
+    init  { count: 0 }
+
+    on Bump(reply_to : Reply(Int), n : Int) do
+      let c = state.count + n
+      Actor.reply(reply_to, c)
+      { count: c }
+    end
+
+    on Peek(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.count)
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Counter)
+    match Actor.call(pid, Bump(5), 1000) do
+      Ok(s) -> println("total " ++ s)
+      Err(e) -> println(e)
+    end
+  end
+end
