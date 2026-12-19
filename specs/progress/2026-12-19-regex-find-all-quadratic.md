@@ -7,8 +7,9 @@ it. The rule is wider than the one proposed below (it also keeps states with an 
 start, which could still produce a more-leftmost match), so results are unchanged: 200,000
 random pattern/subject pairs gave identical `find`/`find_all`/`replace_all`/`split` results
 against the pre-fix module, and a property test checks the three against a brute-force
-leftmost-longest reference. Work is now about two passes over the input at most (worst seen
-2.99n over 3,000 random pattern/subject pairs). Compiled `--opt 2`, 1 MB: find_all 205 ms,
+leftmost-longest reference. Work is linear in practice: the worst seen is about 3n (2.99n over
+3,000 random pattern/subject pairs; 1.99n on the reviewer's adversarial shapes), and the
+test's 4n + 4 bound is empirical rather than proven for arbitrary patterns. Compiled `--opt 2`, 1 MB: find_all 205 ms,
 replace_all 193 ms, split 128 ms (34 KB was 1.5 s / 2.8 s / 1.8 s; now 4 to 6 ms). The JS
 target runs the same code: 34 KB, all three, 6.4 s → 0.08 s. Regression test:
 `Regex.search_steps` (an `@[stdlib_internal]` probe) counts the NFA's steps and

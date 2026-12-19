@@ -47,7 +47,7 @@ git log is authoritative for exact commits.
 ### Fixed
 
 - **`Regex.find_all`, `replace_all` and `split` run in linear time.** Each match scanned on
-  to the end of the input, so the three were quadratic: 32 KB took 1.5 to 2.8 s and 1 MB did
+  to the end of the input, so the three were quadratic: 34 KB took 1.5 to 2.8 s and 1 MB did
   not finish. The search now stops once no live state can still change the match; 1 MB
   takes about 0.2 s compiled. Results are unchanged.
 - **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote

@@ -493,9 +493,10 @@ describe "Regex" do
     -- walks over across the whole find_all/replace_all/split search. The
     -- quadratic version walked to the end of the input once per match
     -- (~n * matches / 2: 104,081 steps for the first pattern on this
-    -- 1.3 KB input, against a bound of 5,124); linear work is at most a
-    -- couple of passes, so 4n + 4 has room to spare and, being a count,
-    -- cannot flake under machine load.
+    -- 1.3 KB input, against a bound of 5,124). The bound is empirical, not
+    -- proven: the worst seen on these and on random and adversarial
+    -- patterns is about 3n, so 4n + 4 has room to spare and, being a
+    -- count, cannot flake under machine load.
     test "the search does work linear in the input" do
       let s = String.repeat("hello world foo_bar baz 1 é€ ", 40)
       let n = string_byte_length(s)
