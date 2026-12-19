@@ -393,6 +393,13 @@ mod TestYaml do
       Test.assert_eq(parse_ok("a: '|'"), YMap([("a", YStr("|"))]), "quoted bar is a string")
     end
 
+    test "comments and blank lines may come before ---" do
+      Test.assert_eq(parse_ok("# header\n---\na: 1\n"), YMap([("a", YInt(1))]), "comment")
+      Test.assert_eq(parse_ok("\n  # a\n\n---\n- 1\n"), YSeq([YInt(1)]), "blank and comment")
+      Test.assert_eq(err_msg("%YAML 1.2\n---\na: 1\n"), "directives (%YAML, %TAG) are not supported", "directive")
+      Test.assert_eq(err_msg("# c\n%TAG ! x\n---\na: 1\n"), "directives (%YAML, %TAG) are not supported", "directive after comment")
+    end
+
     test "a second document is an error" do
       Test.assert_eq(err_msg("a: 1\n---\nb: 2\n"), "multiple documents are not supported", "second ---")
       Test.assert_eq(err_msg("---\n- 1\n...\n---\n- 2\n"), "multiple documents are not supported", "after ...")

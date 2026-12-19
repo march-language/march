@@ -44,3 +44,10 @@ parsed values are identical except `nightly.yml`, which before lost everything a
 `workflow_dispatch:` to the comment on that line.
 
 Tests: `test/stdlib/test_yaml.march`, describe "Whole document".
+
+### Review follow-up (2026-12-19)
+
+Comments and blank lines before the leading `---` are skipped (`parse` used `skip_ws` only, so
+`# header\n---\na: 1\n` failed with "unexpected content after the document" at 3:0). A `%YAML`
+or `%TAG` directive line is now `directives (%YAML, %TAG) are not supported` rather than
+"multiple documents are not supported".

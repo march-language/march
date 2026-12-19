@@ -1030,15 +1030,17 @@ mod Yaml do
   Parse a YAML string. Returns Ok(YamlValue) or
   Err(YamlError(message, line, col)). Supports block mappings, block
   sequences, scalars, flow `{}`/`[]`, quoted strings and comments; an
-  optional leading `---` is skipped. Plain scalars are typed: integers
-  become `YInt`, floats `YFloat`; `true`/`True`/`TRUE`/`yes`/`Yes`/`on`
+  optional leading `---` (after any comments) is skipped. Plain scalars
+  are typed: integers become `YInt`, floats `YFloat`;
+  `true`/`True`/`TRUE`/`yes`/`Yes`/`on`
   and `false`/`False`/`FALSE`/`no`/`No`/`off` become `YBool`;
   `null`/`Null`/`NULL`/`~`/empty become `YNull`; anything else `YStr`. Duplicate
   keys are kept; lookups return the first. An empty (or comment-only)
   document is an error. A sequence may sit at its key's own indent
   (`a:` then `- 1`). After the value only blank lines, comments and a `...`
   end marker may follow: other content, a second `---` document, and block
-  scalars (`|`, `>`) are errors rather than being dropped.
+  scalars (`|`, `>`) are errors rather than being dropped, and so are
+  `%YAML` / `%TAG` directives.
 
   ## Examples
 
@@ -1053,7 +1055,8 @@ mod Yaml do
   """
   fn parse(src : String) : Result(YamlValue, YamlError) do
     let st = make_state(src)
-    let st1 = skip_ws(st)
+    -- Blank lines and comments may come before the optional `---`.
+    let st1 = skip_trailing(st)
     -- Skip optional document separator ---
     let st2 =
       if starts_with_lit(st1, "---") do
@@ -1062,12 +1065,14 @@ mod Yaml do
       end
     let st3 = skip_blank_lines(st2)
     if at_end(st3) do Err(YamlError("empty document", 1, 0))
+    else if cur_byte(st1) == 37 && st_col(st1) == 0 do
+      err(st1, "directives (%YAML, %TAG) are not supported")
     else
       match parse_block(st3, 0) do
       Err(e) -> Err(e)
       Ok((v, st4)) -> finish_document(v, st4)
       end
-    end
+    end end
   end
 
   -- Whitespace, blank lines and comments, across lines.
