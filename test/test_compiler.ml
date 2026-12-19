@@ -1784,8 +1784,10 @@ let test_interface_constraint_missing_impl () =
 let test_impl_coherence_distinct_modules_ok () =
   (* Two DISTINCT same-short-name types in sibling nested modules may each
      implement a TYPE-DISPATCHED BUILTIN interface (Eq) — no false overlap.
-     Sound compiled because Eq/Ord/Show/Hash dispatch via generated
-     ctor-qualified structural functions, not bare-type-name mangling. *)
+     Sound compiled because a hand-written Eq impl is reached through the
+     prelude's `__eq_op` and ctor-tag dispatch (`__march_ifdispatch$Eq$eq$T`)
+     when the short name is ambiguous, not bare-type-name mangling.  Typecheck
+     only: these `eq(x, y)` bodies call themselves and would loop if run. *)
   let ctx = typecheck {|mod Top do
     mod NA do
       type Thing = TA

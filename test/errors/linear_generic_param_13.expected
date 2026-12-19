@@ -1,0 +1,38 @@
+exit: 1
+-- LINEARITY ------- errors/linear_generic_param_13.march
+
+`Reply(Int)` is linear, but `Actor.reply` is generic in a parameter of that type, so it may drop or duplicate the value. [linear_generic_param]
+Consume the value here instead, or, if `Actor.reply` uses that parameter exactly once, mark it `linear` where `Actor.reply` is defined (`linear x : a`).
+
+10 |       Actor.reply(state.count, reply_to)
+           ^^^^^^^^^^^
+
+    run `march --explain linear_generic_param`
+
+
+-- TYPE MISMATCH --- errors/linear_generic_param_13.march
+
+expected `Reply(a)` but got `Int`. [type_mismatch]
+
+10 |       Actor.reply(state.count, reply_to)
+                       ^^^^^^^^^^^
+
+    This is argument #1 of `Actor.reply`, its parameter `reply_to`.
+
+    the expected type comes from here:
+
+10 |       Actor.reply(state.count, reply_to)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    run `march --explain type_mismatch`
+
+
+-- ACTOR ----------- errors/linear_generic_param_13.march
+
+A reply channel (`Reply(T)`) cannot be the value a reply carries. It can be a handler's parameter, a variable, a state field (alone, in an `Option`, or as a `LinearMap` value), or an argument of a message that is not a call. [reply_misplaced]
+
+10 |       Actor.reply(state.count, reply_to)
+                                    ^^^^^^^^
+
+    run `march --explain reply_misplaced`
+
+

@@ -82,6 +82,10 @@ let shadowing_tir_name (n : Ast.name) : string option =
   | Some id when shadows_builtin_adt id -> Some id
   | _ -> None
 
+(** The TIR name of a reply channel ([Actor.Reply(a)]): an opaque, counted
+    heap pointer, the runtime's reply-ref (MARCH_REPLY_REF_TAG). *)
+let reply_tir_name = "Actor.Reply"
+
 (** Convert surface types to TIR types.
     Pre-monomorphization, type variables become [TVar].
 
@@ -100,6 +104,19 @@ let rec lower_ty (t : Ast.ty) : Tir.ty =
       && not (March_typecheck.Typecheck_nominal.refers_to_user_decl n) ->
     (* the builtin handle type, not a user type of that short name *)
     Tir.TCon (handle_tir_name, [])
+  (* A reply channel; a bare `Reply` means it unless a user type of that name
+     is in scope (as in the typechecker's [surface_ty]). *)
+  | Ast.TyCon ({ txt = "Actor.Reply"; _ }, args) ->
+    Tir.TCon (reply_tir_name, List.map lower_ty args)
+  | Ast.TyCon (({ txt = "Reply"; _ } as n), args)
+    when not (March_typecheck.Typecheck_nominal.refers_to_user_decl n) ->
+    Tir.TCon (reply_tir_name, List.map lower_ty args)
+  (* A call request is its actor's message: `Request(Counter, Int)` is a
+     Counter_Msg cell. *)
+  | Ast.TyCon ({ txt = ("Actor.Request" | "Request"); _ }, [m; _]) ->
+    (match m with
+     | Ast.TyCon ({ txt; _ }, []) -> Tir.TCon (txt ^ "_Msg", [])
+     | _ -> lower_ty m)
   | Ast.TyCon (n, args) when shadowing_tir_name n <> None ->
     Tir.TCon (Option.get (shadowing_tir_name n), List.map lower_ty args)
   | Ast.TyCon ({ txt = name; _ }, args)   ->
@@ -141,6 +158,9 @@ let rec convert_ty (t : Typecheck.ty) : Tir.ty =
     (* A user type of that short name has a qualified identity, so an exact
        handle name here is always the builtin ([handle_tir_name]). *)
     Tir.TCon (handle_tir_name, [])
+  | Typecheck.TCon ("Actor.Reply", args) ->
+    Tir.TCon (reply_tir_name, List.map convert_ty args)
+  | Typecheck.TCon ("Actor.Request", [m; _]) -> convert_ty m
   | Typecheck.TCon (name, args) when shadows_builtin_adt name ->
     (* A user type named like a builtin ADT keeps its identity
        ([builtin_adt_names]). *)

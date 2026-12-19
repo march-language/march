@@ -1,0 +1,11 @@
+exit: 1
+-- ACTOR ----------------- errors/reply_misplaced_6.march
+
+A reply channel (`Reply(T)`) cannot be a field of a type. It can be a handler's parameter, a variable, a state field (alone, in an `Option`, or as a `LinearMap` value), or an argument of a message that is not a call. [reply_misplaced]
+
+5 |   type Pending = Pending(Reply(Int), Int)
+                             ^^^^^
+
+    run `march --explain reply_misplaced`
+
+

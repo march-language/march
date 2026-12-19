@@ -445,6 +445,7 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
               mod_prefix = ""; collision_set } in
   _iface_methods := Hashtbl.create 16;
   Hashtbl.reset Mono.stdlib_impl_syms;
+  Hashtbl.reset Mono.derived_impl_syms;
   _use_aliases := Hashtbl.copy !Lower_state.repl_use_seed;
   _module_aliases := Hashtbl.create 16;
   _module_alias_snapshots := Hashtbl.create 16;
@@ -982,6 +983,12 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                    file. *)
                 if in_stdlib || March_typecheck.Typecheck_builtins.span_is_stdlib impl_sp then
                   Hashtbl.replace Mono.stdlib_impl_syms mangled ();
+                (* For [Mono.needs_eq_dispatch], which looks through a derived
+                   `Eq`.  A derived impl keeps the derive site as its own span,
+                   but every name inside it is synthetic, file "<none>"
+                   (Desugar_derive.respan_derived_decl). *)
+                if idef.impl_iface.Ast.span.Ast.file = "<none>" then
+                  Hashtbl.replace Mono.derived_impl_syms mangled ();
                 let existing = match Hashtbl.find_opt !_iface_methods mname.txt with
                   | Some l -> l | None -> [] in
                 Hashtbl.replace !_iface_methods mname.txt

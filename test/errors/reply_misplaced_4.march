@@ -1,0 +1,18 @@
+mod Main do
+  needs IO.Console
+
+  actor Holder do
+    state { n : Int }
+    init  { n: 0 }
+
+    on Wait(reply_to : Reply(Reply(Int))) do
+      Actor.abandon(reply_to, "no")
+      state
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Holder)
+    println("ok")
+  end
+end

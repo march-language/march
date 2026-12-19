@@ -34,7 +34,7 @@ mod PooledActorHttp do
     end
 
     -- actor_call target. reply_to is injected by the runtime as field[0].
-    on Checkout(reply_to) do
+    on Checkout(reply_to : Reply(Option(PoolConn))) do
       let result = match state.idle do
         Cons(c, rest) -> { conn: Some(c), new_state: { state with idle: rest, out: state.out + 1 } }
         Nil           -> { conn: None, new_state: state }
@@ -55,7 +55,7 @@ mod PooledActorHttp do
   -- caller (an HTTP pthread) only touches task_spawn/task_await.
   pfn checkout(pool) do
     let t = Authority.must(Task.async(fn () ->
-      match actor_call(pool, Checkout(0), 5000) do
+      match actor_call(pool, Checkout, 5000) do
       Err(e) -> Err("pool actor: " ++ e)
       Ok(maybe) ->
         match maybe do

@@ -23,7 +23,7 @@ mod ActorCallInHandlerKeepsMessages do
 
     on Ask(reply_to) do
       sleep_ms(300)
-      Actor.reply(reply_to, 42)
+      Actor.reply_untyped(reply_to, 42)
       { n: state.n + 1 }
     end
   end
@@ -34,12 +34,12 @@ mod ActorCallInHandlerKeepsMessages do
 
     -- First handler: CountReq routes here by index.
     on Count(reply_to) do
-      Actor.reply(reply_to, state.notes)
+      Actor.reply_untyped(reply_to, state.notes)
       state
     end
 
     on Work(slow : Pid(SlowState)) do
-      match Actor.call(slow, AskReq, 2000) do
+      match Actor.call_untyped(slow, AskReq, 2000) do
         Ok(v)  -> println("call answered: " ++ int_to_string(v))
         Err(e) -> println("call failed: " ++ e)
       end
@@ -60,7 +60,7 @@ mod ActorCallInHandlerKeepsMessages do
     -- Both arrive while Work is still waiting on Slow's reply.
     send(caller, Note(1))
     send(caller, Note(2))
-    match Actor.call(caller, CountReq, 5000) do
+    match Actor.call_untyped(caller, CountReq, 5000) do
       Ok(n)  -> println("notes seen: " ++ int_to_string(n))
       Err(e) -> println("count failed: " ++ e)
     end

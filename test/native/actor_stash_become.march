@@ -29,7 +29,7 @@ mod ActorStashBecome do
 
     -- First handler = the Actor.call handler; reply_to is the caller.
     on Report(reply_to) do
-      Actor.reply(reply_to, state.served)
+      Actor.reply_untyped(reply_to, state.served)
       state
     end
 
@@ -59,7 +59,7 @@ mod ActorStashBecome do
     send(s, Connected())
     send(s, Query("c"))
     run_until_idle()
-    match Actor.call(s, ReportReq, 5000) do
+    match Actor.call_untyped(s, ReportReq, 5000) do
       Ok(log) -> println("served: " ++ log)
       Err(e)  -> println("error: " ++ e)
     end

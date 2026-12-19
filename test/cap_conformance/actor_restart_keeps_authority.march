@@ -27,7 +27,7 @@ mod ActorRestartKeepsAuthority do
     state { n : Int }
     init  { n: 0 }
     on Probe(reply_to) do
-      Actor.reply(reply_to,
+      Actor.reply_untyped(reply_to,
         verdict(File.exists("/etc/hosts")) ++ " / " ++ verdict(File.exists("/srv/x")))
       state
     end
@@ -59,7 +59,7 @@ mod ActorRestartKeepsAuthority do
   end
 
   fn ask(p) : String do
-    match Actor.call(p, ProbeReq, 5000) do
+    match Actor.call_untyped(p, ProbeReq, 5000) do
     Ok(s) -> s
     Err(e) -> "call failed: " ++ e
     end

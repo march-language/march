@@ -672,10 +672,18 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_spawn_supervised(ptr %actor)" };
   { march_name = "actor_get_int"; c_name = Some "march_actor_get_int"; ret_ty = Some Tir.TInt;
     in_is_builtin = true; declare_sig = Some "declare i64  @march_actor_get_int(ptr %actor, i64 %index)" };
-  { march_name = "actor_call"; c_name = Some "march_actor_call"; ret_ty = Some (Tir.TCon ("Result", [Tir.TVar "a"; Tir.TVar "e"]));
-    in_is_builtin = true; declare_sig = Some "declare ptr  @march_actor_call(ptr %actor, ptr %msg, i64 %timeout_ms)" };
+  (* A typed call: [msg] is the call request, its field 0 left for the reply
+     channel the runtime stores (lib/tir/lower_expr.ml). *)
+  { march_name = "actor_call"; c_name = Some "march_actor_call_req"; ret_ty = Some (Tir.TCon ("Result", [Tir.TVar "a"; Tir.TVar "e"]));
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_actor_call_req(ptr %actor, ptr %msg, i64 %timeout_ms)" };
   { march_name = "actor_reply"; c_name = Some "march_actor_reply"; ret_ty = Some Tir.TUnit;
     in_is_builtin = true; declare_sig = Some "declare void @march_actor_reply(ptr %ref, ptr %result)" };
+  (* The untyped call form (Actor.call_untyped / Actor.reply_untyped): a
+     sentinel whose tag picks the handler; the runtime builds the message. *)
+  { march_name = "actor_call_untyped"; c_name = Some "march_actor_call"; ret_ty = Some (Tir.TCon ("Result", [Tir.TVar "a"; Tir.TVar "e"]));
+    in_is_builtin = true; declare_sig = Some "declare ptr  @march_actor_call(ptr %actor, ptr %msg, i64 %timeout_ms)" };
+  { march_name = "actor_reply_untyped"; c_name = Some "march_actor_reply"; ret_ty = Some Tir.TUnit;
+    in_is_builtin = true; declare_sig = None };
   { march_name = "actor_abandon"; c_name = Some "march_actor_abandon"; ret_ty = Some Tir.TUnit;
     in_is_builtin = true; declare_sig = Some "declare void @march_actor_abandon(ptr %ref, ptr %reason)" };
   { march_name = "actor_reply_retain"; c_name = Some "march_actor_reply_retain"; ret_ty = Some (Tir.TVar "a");
@@ -1504,6 +1512,7 @@ let runtime_only_declares : (string * string) list = [
   ("march_reload_server_start", "declare void @march_reload_server_start(ptr)");
   ("march_actor_set_dispatch_id", "declare void @march_actor_set_dispatch_id(ptr %actor, i32 %name_id, i32 %build_epoch)");
   ("march_actor_set_call_tags", "declare void @march_actor_set_call_tags(ptr %actor, ptr %tags, i64 %n)");
+  ("march_register_reply_slots", "declare void @march_register_reply_slots(i32 %tag, i64 %mask)");
   ("getenv", "declare ptr  @getenv(ptr)");
   ("march_alloc", "declare noalias nonnull ptr @march_alloc(i64 %sz) allocsize(0)");
   ("march_incrc", "declare void @march_incrc(ptr %p)");
@@ -1651,6 +1660,7 @@ let core_items : preamble_item list = [    (* always emitted, all targets *)
   PDeclare "march_reload_server_start";
   PDeclare "march_actor_set_dispatch_id";
   PDeclare "march_actor_set_call_tags";
+  PDeclare "march_register_reply_slots";
   PDeclare "getenv";
   PDeclare "march_alloc";
   PDeclare "march_incrc";
@@ -1974,6 +1984,7 @@ let native_actor_items : preamble_item list = [   (* native-only: actors + sched
   PDeclare "march_spawn_supervised";
   PDeclare "march_actor_get_int";
   PDeclare "march_actor_call";
+  PDeclare "march_actor_call_req";
   PDeclare "march_actor_reply";
   PDeclare "march_actor_abandon";
   PDeclare "march_actor_reply_retain";

@@ -12,7 +12,7 @@ mod ActorCounter do
     -- The runtime builds { tag:0, field[0]=caller_proc } and the
     -- handler binds field[0] as `ref`.
     on GetValue(ref) do
-      Actor.reply(ref, state.value)
+      Actor.reply_untyped(ref, state.value)
       state
     end
     -- SECOND handler (tag 1): normal fire-and-forget increment.
@@ -24,7 +24,7 @@ mod ActorCounter do
   fn main() : Unit needs IO.Console do
     let c = spawn(Counter)
     let _ = send(c, Increment(5))
-    let result = Actor.call(c, CallGet, 5000)
+    let result = Actor.call_untyped(c, CallGet, 5000)
     match result do
       Ok(v) -> println("value=" ++ int_to_string(v))
       Err(_) -> println("timeout")

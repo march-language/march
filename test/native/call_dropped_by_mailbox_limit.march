@@ -15,7 +15,7 @@ mod Main do
     mailbox 1 drop_new
 
     on Get(reply_to) do
-      Actor.reply(reply_to, state.n)
+      Actor.reply_untyped(reply_to, state.n)
       state
     end
     on Stall() do
@@ -33,7 +33,7 @@ mod Main do
     sleep_ms(50)
     let _ = send(pid, Tick())        -- fills the one-message mailbox
     let t0 = Authority.must(System.now_ms())
-    match Actor.call(pid, GetReq, 5000) do
+    match Actor.call_untyped(pid, GetReq, 5000) do
       Ok(_)  -> println("unexpected ok")
       Err(e) -> println(e)
     end

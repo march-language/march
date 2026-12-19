@@ -6638,7 +6638,7 @@ let test_actor_call_get () =
         state { count : Int }
         init { count: 0 }
         on GetCount(reply_to) do
-          Actor.reply(reply_to, state.count)
+          Actor.reply_untyped(reply_to, state.count)
           state
         end
         on Inc() do
@@ -6650,7 +6650,7 @@ let test_actor_call_get () =
         Actor.cast(pid, Inc())
         Actor.cast(pid, Inc())
         Actor.cast(pid, Inc())
-        let result = Actor.call(pid, GetReq, 1000)
+        let result = Actor.call_untyped(pid, GetReq, 1000)
         match result do
         Ok(n) -> n
         Err(_) -> -1

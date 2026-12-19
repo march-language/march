@@ -1,0 +1,30 @@
+-- A typed call: Raise(5) is allocated with a leading reply-channel slot
+-- (field 0, 0 until Actor.call stores the reply-ref), and Raise's dispatch
+-- arm binds reply_to from that field.
+--
+-- The reply's result is bound as Unit: in statement position its type is left
+-- unresolved (specs/todos/2026-12-18-actor-reply-statement-result-unbound.md),
+-- which names a fresh type variable in the Perceus dump and so fails the
+-- determinism canary.
+mod Main do
+  needs IO.Console
+
+  actor Counter do
+    state { count : Int }
+    init  { count: 0 }
+
+    on Raise(reply_to : Reply(Int), n : Int) do
+      let c = state.count + n
+      let u : Unit = Actor.reply(reply_to, c)
+      { count: c }
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Counter)
+    match Actor.call(pid, Raise(5), 5000) do
+      Ok(n)  -> println(int_to_string(n))
+      Err(e) -> println(e)
+    end
+  end
+end

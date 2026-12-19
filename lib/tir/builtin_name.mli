@@ -4,6 +4,7 @@
 type t =
   | Actor_register
   | Actor_reply
+  | Actor_reply_untyped
   | Bool_to_string
   | Chan_choose
   | Chan_send
