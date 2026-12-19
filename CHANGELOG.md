@@ -51,9 +51,10 @@ git log is authoritative for exact commits.
   missing key: `Vault.get` gave `None`, `Vault.has` gave `false`, `Vault.all` left the
   entry out and `Vault.update` skipped it. The interpreter was right; both now agree.
 - **Compiled code no longer frees a stack value it stored in a Vault.** A constructor
-  value built in one function and passed through another into `Vault.set` could be placed
-  on the stack, so the table kept a stack address; the next `Vault.update`, `drop` or
-  `put` of that key aborted ("pointer being freed was not allocated").
+  value stored with `Vault.set` (or `set_ttl`, `put_new`, `push_capped`, `ns_set`), even a
+  plain `Vault.set(v, "x", Blue)`, could be placed on the stack, so the table kept a stack
+  address; the next `Vault.update`, `drop` or `put` of that key aborted ("pointer being
+  freed was not allocated").
 - **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
   about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
   text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.

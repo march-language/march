@@ -48,7 +48,8 @@
     retention answer below promotes 36 (in `array_numeric`, `dataframe_bench`,
     `rrb_bench`, `simd_map`, `simd_sum` and `string_parallel_scan`).
 
-    So the verdict here is the disjunction of two answers:
+    The verdict was once the disjunction of the two answers below; since
+    2026-12-19 it is the second alone (see the paragraph after the list):
 
     - [Borrow.is_borrowed] — the ownership fixpoint, as the design called for;
     - [may_retain] below — a purpose-built, narrower question: does the callee
@@ -92,14 +93,8 @@
       [march_decrc] pair inside the C function would free a stack address.
       The fixpoint's verdict about a March function is derived from its body
       and carries no such risk.
-    - **A borrow map must be supplied.**  It defaults to [Borrow.empty], under
-      which [is_borrowed] answers false for every March function and the pass
-      behaves exactly as it did before.  A caller that assembles its own pass
-      list and does not pass one (the REPL) simply keeps the old, narrower
-      verdict.  The map MUST be the one [Perceus] consumed — computed on the
-      pre-Perceus module — because Perceus placed its RC ops against that
-      answer; deriving a fresh one here, from a module that now carries those
-      ops, could disagree with it. *)
+    ([borrow_map] is still accepted by the entry points and no longer
+    consulted: unused since 2026-12-19.) *)
 
 module StringSet = Set.Make (String)
 
@@ -414,8 +409,8 @@ let rec escaping_vars ?(borrow_map = Borrow.empty)
   | Tir.EAtom a -> candidate_atom a
 
   (* Passed as a function call argument — escapes UNLESS the callee is a
-     March function this module defines and the borrow fixpoint proved that
-     parameter borrowed (see the module doc). *)
+     March function this module defines and [may_retain_table] proved it
+     cannot retain that parameter (see the module doc). *)
   | Tir.EApp (f, args) ->
     (* f is a var, not an atom; check if it's a candidate (used as closure) *)
     let fn_esc =
@@ -632,10 +627,9 @@ let escape_analysis ?(k_table : Kind.table option) ?(borrow_map = Borrow.empty) 
      the same table codegen will emit against, so this pass — which runs
      standalone, with no [ctx] in scope — cannot disagree with the emitter
      (see [alloc_emits_heap_cell]'s doc comment for why that matters). *)
-  (* Callees whose borrow verdict is derived from a body this module contains
-     — never a C extern or a runtime builtin, whose entry in
-     [Borrow.extern_borrow_table] is a declaration rather than an inference.
-     See the module doc. *)
+  (* Retention verdicts for callees whose body this module contains; a C
+     extern or runtime builtin is absent from the table and so always
+     retaining.  See the module doc.  [borrow_map]: unused since 2026-12-19. *)
   let retain_tbl = may_retain_table m in
   { m with Tir.tm_fns =
       List.map (escape_fn ~k_table ~borrow_map ~retain_tbl)

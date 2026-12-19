@@ -18,6 +18,13 @@ Vault op (a trap stub for the new symbol was added).
 The all-nullary enum found a second, separate bug, fixed in the same PR:
 `specs/progress/2026-12-19-escape-stack-value-stored-in-vault.md`.
 
+The compiled `vault_ns_get` builtin arm and `march_vault_ns_get_found` have no
+test that reaches them (the builtin is `stdlib_internal` and unused); filed as
+`specs/todos/2026-12-19-vault-ns-get-builtin-untested.md`. Edge noted by review,
+no action: a `push_capped` key always reports `found = 1`, even if its ring
+were empty; unreachable today because a push with `max >= 1` leaves at least
+one element. If `max = 0` is ever allowed, check the interpreter agrees.
+
 Pinned by `test/native/vault_null_values.march`, run compiled and
 interpreted against one `.expected` (rules in `test/dune`).
 

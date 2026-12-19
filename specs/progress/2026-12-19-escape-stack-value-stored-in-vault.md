@@ -17,7 +17,11 @@ reference to the stack cell (rc 1) and kept the address; the reap after the
 drop handed it back in a `List(Color)` whose drop glue freed it. Any boxed
 constructor value built in one function and handed through a March function
 into `vault_set` had the same shape; it also left a dangling pointer in the
-table once the frame returned.
+table once the frame returned. `Vault.set` is itself the March function in
+between, so a plain `Vault.set(v, "x", Blue)` was enough. The same held for
+every Vault writer whose value parameter `extern_borrow_table` calls borrowed:
+`Vault.set_ttl`, `put_new` / `put_new_ttl`, `push_capped` and `ns_set`; all are
+fixed by the same change.
 
 Cause: `Escape.escaping_vars` (`lib/tir/escape.ml`) cleared an argument of a
 local callee when EITHER `Borrow.is_borrowed` said the parameter was borrowed
@@ -39,7 +43,10 @@ constructor handed through a March wrapper to a builtin that only reads it
 (`println(Circle(7))`); those builtins are now treated as retaining, like
 every other builtin. Getting them back needs a per-builtin "never keeps the
 pointer" list that `may_retain_table` can trust, which `extern_borrow_table`
-is not.
+is not. Filed as `specs/todos/2026-12-19-escape-never-retains-builtin-list.md`.
+A pre-existing fail-open edge in `retains_param` (an argument index past the
+callee's arity counts as not retaining) is filed as
+`specs/todos/2026-12-19-escape-retains-param-fail-closed.md`.
 
 Pinned by the `Color` block of `test/native/vault_null_values.march`
 (`Vault.update`, then `Vault.drop`, on a table holding values built in `main`).
