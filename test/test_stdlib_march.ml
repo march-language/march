@@ -30,12 +30,19 @@ let find_stdlib_file name =
     failwith ("missing stdlib file: " ^ name)
   | Some p -> p
 
+(* The source file, never a staged copy. Under `dune build @test/runtest`
+   the cwd is _build/default/test, where a `march test stdlib/<name>` rule
+   may have staged a copy at stdlib/<name>. That copy is not beside the
+   registered stdlib root, so [Typecheck_builtins.file_is_stdlib_test]
+   would refuse its `@[stdlib_internal]` calls although the same file passes
+   from the source tree (scripts/run-tests.sh runs from the repo root): try
+   the source paths ("../../../test/stdlib" from _build/default/test) first. *)
 let find_test_file name =
   let candidates = [
     Filename.concat "test/stdlib" name;
-    Filename.concat "stdlib" name;
     Filename.concat "../../../test/stdlib" name;
     Filename.concat "../../test/stdlib" name;
+    Filename.concat "stdlib" name;
     name;
   ] in
   match find_file candidates with

@@ -62,6 +62,10 @@ git log is authoritative for exact commits.
   `stdlib/` declares (`UUID`, `Xml`, `Msgpack`, `Deque`, `Js.Dom`, …). A user module that
   shares one of those names (`Parser`, `Node`, `Task`, …) still loads from the user's file,
   as before.
+- **`Regex.find_all`, `replace_all` and `split` run in linear time.** Each match scanned on
+  to the end of the input, so the three were quadratic: 34 KB took 1.5 to 2.8 s and 1 MB did
+  not finish. The search now stops once no live state can still change the match; 1 MB
+  takes about 0.2 s compiled. Results are unchanged.
 - **A Vault holding `None` reads back `Some(None)` when compiled.** Compiled code read a
   stored value whose machine word is null (`None`, or `Dot` in `Dot | Circle(Int)`) as a
   missing key: `Vault.get` gave `None`, `Vault.has` gave `false`, `Vault.all` left the

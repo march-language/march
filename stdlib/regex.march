@@ -521,10 +521,32 @@ mod Regex do
     end
   end
 
+  -- Whether some non-accepting state started at or before `bs`. Only such a
+  -- state can still change the answer once a match starting at `bs` is
+  -- known: one with the same start can lengthen it, an earlier one can
+  -- replace it, and a later one can never win.
+  pfn can_improve(xs, m, bs) do
+    match xs do
+    Nil -> false
+    Cons((st, sp), t) -> if st < m && sp <= bs do true else can_improve(t, m, bs) end
+    end
+  end
+
+  -- Returns `(best, stop)`: the match found (if any) and the offset the scan
+  -- stopped at, so the work done is `stop - start` steps.
+  --
+  -- The scan stops as soon as a match is known and no live state can improve
+  -- it. Without that it ran to the end of the input on every call, and
+  -- find_all / replace_all / split (one call per match) were
+  -- O(input * matches).
   pfn nfa_find_loop(items, m, s, slen, pos, active, astart, aend, best) do
     let best2 = best_update(active, m, pos, slen, aend, best)
-    if pos >= slen do
-      best2
+    let settled = match best2 do
+      None -> false
+      Some((bs, _)) -> !can_improve(active, m, bs)
+      end
+    if pos >= slen || settled do
+      (best2, pos)
     else
       let b = string_byte_at(s, pos)
       let w = if b < 128 do 1 else cp_width(s, pos) end
@@ -549,12 +571,19 @@ mod Regex do
 
   -- Same contract as `find_match`: Some((match_start, match_end)) or None.
   pfn find_match_linear(rpat, s, slen, start) do
+    match find_match_scan(rpat, s, slen, start) do
+    (found, _) -> found
+    end
+  end
+
+  -- `find_match_linear`, plus the offset where the scan stopped.
+  pfn find_match_scan(rpat, s, slen, start) do
     match rpat do
     RegexPattern(astart, items0, aend) ->
       let items = expand_plus(items0, Nil)
       let m = list_len(items, 0)
       if astart && start > 0 do
-        None
+        (None, start)
       else
         let start_states = eclose2(items, m, Cons((0, start), Nil), Nil)
         nfa_find_loop(items, m, s, slen, start, start_states, astart, aend, None)
@@ -1171,6 +1200,34 @@ mod Regex do
         end
       end
       go(0, 0, Nil)
+    end
+    end
+  end
+
+  doc """
+  Test probe, not API: the number of input bytes the NFA steps over while
+  `find_all`, `replace_all` and `split` (which share one search sequence)
+  walk `string` for `pattern`, plus one per search. Linear in the input
+  and the match count; the regression test for the quadratic rescan
+  asserts a bound on it instead of timing anything. `0` for an invalid
+  pattern.
+  """
+  @[stdlib_internal]
+  fn search_steps(pattern : String, string : String) : Int do
+    match compile(pattern) do
+    Err(_) -> 0
+    Ok(rpat) -> do
+      let slen = string_byte_length(string)
+      fn go(search, acc) do
+        if search > slen do acc
+        else match find_match_scan(rpat, string, slen, search) do
+          (None, stop) -> acc + (stop - search) + 1
+          (Some((s, e)), stop) ->
+            go(next_search(string, slen, s, e), acc + (stop - search) + 1)
+          end
+        end
+      end
+      go(0, 0)
     end
     end
   end
