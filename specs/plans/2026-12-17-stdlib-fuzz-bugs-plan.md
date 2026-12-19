@@ -424,6 +424,13 @@ Todo: `list-and-range-panic-near-int-limits`.
 
 **Decisions:** Port the passing properties from the fuzzing run (round trips, algebraic laws, model checks, malformed input), now including the cases fixed above. The fuzzing harnesses were scratch files, so rewrite them from the todos and progress entries if they are gone. Use 100 runs each, no fixed seed. Each file must take under 10 s in `stdlib_march`.
 
-- [ ] **Step 1: Write the files.** Add one property that is false on purpose, see it fail, then remove it.
-- [ ] **Step 2: Run** `scripts/run-tests.sh stdlib_march` three times. Expected: no flakes.
-- [ ] **Step 3: Commit.** `test: property tests from the stdlib fuzzing pass`
+- [x] **Step 1: Write the files.** Add one property that is false on purpose, see it fail, then remove it.
+- [x] **Step 2: Run** `scripts/run-tests.sh stdlib_march` three times. Expected: no flakes.
+- [x] **Step 3: Commit.** `test: property tests from the stdlib fuzzing pass`
+
+Done (2026-12-19). PR #1578 landed seven files (`test_fuzz_formats`, `_text`, `_collections`,
+`_numeric`, `_stats`, `_datetime`, `_distributed`; split for time, collections and distributed
+also run compiled from `test/dune`). The follow-up adds `test_fuzz_yaml.march` (block scalars,
+`.inf`/`.nan` spellings), `test_fuzz_encodings.march` (Toml leading zeros, Base64, Csv), Set to
+the collections model and Int/Float text to the numeric file. `scripts/affected.sh` already maps
+`test/stdlib/*` to `stdlib_march`.
