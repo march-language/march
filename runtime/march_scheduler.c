@@ -732,6 +732,12 @@ static int64_t stat_sum(int which) {
 
 static int64_t hosts_live_credit(void);
 
+/* The open-call table lives in march_runtime.c, which defines the real
+ * march_open_calls_count. The C scheduler test runners link this file
+ * without the runtime: this weak default (no open calls) lets them link,
+ * and the runtime's strong definition replaces it in every program. */
+__attribute__((weak)) int64_t march_open_calls_count(void) { return 0; }
+
 int64_t march_sched_stat(int64_t which) {
     switch (which) {
     case 0: return atomic_load_explicit(&g_live_procs, memory_order_relaxed)
