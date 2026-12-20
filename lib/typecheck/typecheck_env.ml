@@ -1913,8 +1913,12 @@ let load_module_into_env (mod_name : string) (exports : March_modules.Module_reg
             (let sfx = "_Msg" in
              let nl = String.length parent_type and sl = String.length sfx in
              nl > sl && String.sub parent_type (nl - sl) sl = sfx);
-          (* A call constructor does not cross the export bridge as one: only a
-             name and an arity do. *)
+          (* Never a call constructor: [Module_registry.extract_exports]
+             exports a [DType]'s variants only, and an actor's message
+             constructors come from its [DActor], which it does not export.
+             Every build that calls an actor of another module (one program,
+             MARCH_LIB_PATH, a REPL `:load`) checks that actor's declaration
+             itself (progress/2026-12-18-typed-call-ctor-export-bridge.md). *)
           ci_reply = None;
         } in
         { env with ctors = add_ctor qname ci env.ctors }
