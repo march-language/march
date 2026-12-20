@@ -230,6 +230,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`march check` runs the refinement checks**, as `march --check` does: refinement
+  preconditions, division and overflow safety in `cap no_panic`, the proof-based panic
+  surface and capability hints. `forge build` and `forge check` on a library use it, so a
+  library with a refinement error now fails its own build instead of only a consumer's,
+  and a `cap no_panic` call guarded by a proof (`if List.length(xs) > 0 do List.tail(xs)
+  ...`) is accepted there instead of banned by name. It adds the solver's time to a
+  library check.
+
 - **The HTTP server's listen backlog is 65535**, up from 1024; the kernel still caps it at
   `somaxconn`. A burst of new connections (load tests open tens of thousands at once) no
   longer overflows the accept queue.
