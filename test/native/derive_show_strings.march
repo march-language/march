@@ -1,0 +1,64 @@
+-- `derive Show` quotes and escapes a String field, as the structural printer
+-- and the prelude's List / Option / Result / tuple impls do
+-- (specs/progress/2026-12-16-derive-show-string-fields-unquoted.md).
+--
+-- One program, three backends: test/dune runs it interpreted, compiled and
+-- under `--target js`, and diffs all three against the same .expected.
+mod DeriveShowStrings do
+  needs IO.Console
+
+  type D = D(String) | E(Int, String) | F
+  derive Show for D
+
+  type R = { name : String, n : Int }
+  derive Show for R
+
+  type W = W(D, Option(String))
+  derive Show for W
+
+  type Box(a) = Box(a) | Pair(a, Int)
+  derive Show for Box
+
+  type Holder = { inner : R, tags : List(String) }
+  derive Show for Holder
+
+  -- A user fn named like the builtin the derived body calls does not
+  -- capture it.
+  fn show_elem(_x : Int, _s : String) : String do "captured" end
+
+  fn main() needs IO.Console do
+    -- Constructor fields.
+    println(D("a"))
+    println(E(1, "x"))
+    println(F)
+    println(show(D("z")))
+    println(to_string(D("z")))
+    let d = D("i")
+    println("${d}")
+
+    -- Escaping.
+    println(D("q\"q\n"))
+    println(D(""))
+
+    -- Record fields.
+    println({ name: "bob", n: 3 })
+    println({ inner: { name: "b", n: 1 }, tags: ["t"] })
+
+    -- Nested in containers and other derived types.
+    println([D("a")])
+    println(Some(D("a")))
+    println((D("a"), "b"))
+    println(W(D("q"), Some("r")))
+    println([{ name: "c", n: 2 }])
+
+    -- Through a type parameter.
+    println(Box("s"))
+    println(Box(1))
+    println(Pair("t", 2))
+    println([Box(Box("n"))])
+    println(Box(D("a")))
+    println(Box(["l"]))
+
+    println(show_elem(1, "x"))
+  end
+end

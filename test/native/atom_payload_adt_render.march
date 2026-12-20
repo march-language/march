@@ -1,0 +1,55 @@
+-- A payload atom prints a List, tuple, Option, record or user constructor
+-- field by name, as the interpreter does, and so hashes the same compiled
+-- (a payload atom's hash is the string hash of its rendering).  Compiled used
+-- to print `q(#<tag:1>)`, `t(#<tag:0>)` and `o(1)`, and `:q([1, 2])` hashed
+-- the same as `:q([3, 4])`
+-- (specs/progress/2026-12-18-compiled-payload-atom-adt-field-render.md).
+--
+-- One program, three backends: test/dune runs it interpreted, compiled and
+-- under `--target js`, and diffs all three against the same .expected.
+mod AtomPayloadAdtRender do
+  needs IO.Console
+
+  type Shape = Circle(Int) | Rect(Int, Int)
+  type Box(a) = Box(a)
+
+  fn bool_s(b : Bool) : String do if b do "true" else "false" end end
+
+  fn main() needs IO.Console do
+    println(:q([1, 2]))
+    println(:t((1, 2)))
+    println(:o(Some(1)))
+    let none : Option(Int) = None
+    println(:n(none))
+    println(:s(Circle(3)))
+    println(:r(Rect(1, 2)))
+    println(:b(Box("x")))
+    println(:l(["a", "b"]))
+    println(:m(1, [true], ("x", 2.5)))
+    println(:nested(:inner([1])))
+    println(:rec({ a: 1, b: "z" }))
+    println(:res(Ok([1])))
+    println([:q([1])])
+
+    -- The hash is the rendering's string hash, so it now names the payload.
+    println("hash :q([1, 2]) == hash \"q([1, 2])\": "
+            ++ bool_s(hash(:q([1, 2])) == hash("q([1, 2])")))
+    println("hash :q([1, 2]) != hash :q([3, 4]): "
+            ++ bool_s(hash(:q([1, 2])) != hash(:q([3, 4]))))
+    println("hash :t((1, 2)) == hash \"t((1, 2))\": "
+            ++ bool_s(hash(:t((1, 2))) == hash("t((1, 2))")))
+    println("hash :o(Some(1)) == hash \"o(Some(1))\": "
+            ++ bool_s(hash(:o(Some(1))) == hash("o(Some(1))")))
+    println("hash :s(Circle(3)) == hash \"s(Circle(3))\": "
+            ++ bool_s(hash(:s(Circle(3))) == hash("s(Circle(3))")))
+
+    -- Built at run time, and matched back out.
+    let xs = List.map([1, 2, 3], fn x -> x * 10)
+    let a = :q(xs)
+    println(a)
+    match a do
+      :q(ys) -> println(int_to_string(List.length(ys)))
+      _ -> println("no")
+    end
+  end
+end

@@ -477,9 +477,7 @@ Equal values hash equal: `0.0` and `-0.0` hash the same. A container, and a reco
 combines its parts' hashes as `acc * 31 + h` with both sides first masked to 48 bits, so the
 result stays below 2^53 and `--target js` computes it too. A payload atom (`:foo(1)`) hashes as the string of
 its printed form (`"foo(1)"`). The interpreter and a compiled program give the same `hash`
-value for the same value, with one exception: a payload atom carrying a list, tuple or
-other constructor value, which a compiled program prints wrongly and so hashes differently
-(specs/todos/2026-12-18-compiled-payload-atom-adt-field-render.md). On `--target js` a
+value for the same value. On `--target js` a
 hash above 2^53 is folded, so a value stored or sent between engines can differ.
 
 ---
@@ -508,7 +506,9 @@ After `derive Eq for Point`, you can use `eq` on `Point` values.
 `derive` works for:
 - **`Eq`**: structural equality, comparing all fields/constructors
 - **`Ord`**: lexicographic ordering by fields, constructor order for variants
-- **`Show`**: pretty-printed representation
+- **`Show`**: pretty-printed representation. A String field is quoted and
+  escaped (`D("a")`, not `D(a)`), as a String inside a list, option, result,
+  tuple or underived record is
 - **`Hash`**: consistent hash based on structure. The `hash()` VALUE is
   cross-backend equal: the interpreter reimplements the compiled runtime's
   hash primitives bit-for-bit (splitmix64 for ints, FNV-1a for strings,
@@ -528,7 +528,7 @@ derive Eq, Ord, Show, Hash for User
 let u1 = { name: "Alice", age: 30, role: "admin" }
 let u2 = { name: "Bob",   age: 25, role: "user" }
 
-show(u1)          -- "User { name = Alice, age = 30, role = admin }"
+show(u1)          -- "User { name = \"Alice\", age = 30, role = \"admin\" }"
 eq(u1, u1)        -- true
 compare(u1, u2)   -- -1 (lexicographic field order; derived Ord gives `compare`,
                   --     not the `lt`/`gt`/`le`/`ge` names from a hand-written

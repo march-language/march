@@ -72,6 +72,12 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A compiled payload atom prints a List, tuple, record or constructor field.** `:q([1, 2])`
+  printed `q(#<tag:1>)` and `:o(Some(1))` printed `o(1)`; they now print `q([1, 2])` and
+  `o(Some(1))`, as interpreted and on `--target js`. A payload atom hashes its printed form, so
+  its compiled `hash` now equals the interpreter's, and `:q([1, 2])` and `:q([3, 4])` no longer
+  hash the same.
+
 - Tuples of 6 to 12 components are `Eq` and `Ord` through each component's own impl, on
   every backend. Before, `<` on a 6-tuple was a missing-impl error and `==` on one ignored a
   component's hand-written `Eq`. A 13-tuple or wider still compares structurally.
@@ -294,6 +300,12 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
+- **`derive Show` quotes a String field.** `derive Show for D` with `D(String)` now prints
+  `D("a")`, not `D(a)`, and a derived record prints `R { name = "bob", n = 3 }`. A String is
+  quoted the same way in an underived record or constructor and inside a list, option,
+  result or tuple. Interpreted, compiled and `--target js` agree. Update test expectations that
+  compare the printed form of a derived type with a String field.
 
 - **`march check` runs the refinement checks**, as `march --check` does: refinement
   preconditions, division and overflow safety in `cap no_panic`, the proof-based panic

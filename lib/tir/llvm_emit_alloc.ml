@@ -98,19 +98,54 @@ let atom_cell_tag = -11
     march_runtime.h): the payload itself is stored uniform, where an Int and a
     Bool look like the same tagged immediate, and an Atom (a ptr, stored raw)
     like an Int whenever it is a nullary atom's odd hash. *)
+let atom_payload_ty (a : Tir.atom) : Tir.ty =
+  match a with
+  | Tir.AVar v -> v.Tir.v_ty
+  | Tir.ALit (March_ast.Ast.LitInt _) -> Tir.TInt
+  | Tir.ALit (March_ast.Ast.LitBool _) -> Tir.TBool
+  | Tir.ALit (March_ast.Ast.LitAtom _) -> Tir.TCon ("Atom", [])
+  | Tir.ALit (March_ast.Ast.LitString _) -> Tir.TString
+  | Tir.ALit (March_ast.Ast.LitFloat _) -> Tir.TFloat
+  | _ -> Tir.TUnit
+
 let atom_cell_field_kind (a : Tir.atom) : int64 =
-  let ty = match a with
-    | Tir.AVar v -> v.Tir.v_ty
-    | Tir.ALit (March_ast.Ast.LitInt _) -> Tir.TInt
-    | Tir.ALit (March_ast.Ast.LitBool _) -> Tir.TBool
-    | Tir.ALit (March_ast.Ast.LitAtom _) -> Tir.TCon ("Atom", [])
-    | _ -> Tir.TUnit
-  in
-  match ty with
+  match atom_payload_ty a with
   | Tir.TInt -> 1L
   | Tir.TBool -> 2L
   | Tir.TCon ("Atom", []) -> 3L
   | _ -> 0L
+
+(** MARCH_ATOM_FIELD_DESC: the field is read by the token the cell's
+    descriptor row gives it (see [atom_cell_desc]). *)
+let atom_field_desc = 4L
+
+(** The descriptor for a payload atom whose fields include an ADT, record or
+    tuple: a tuple-instance row ([Llvm_ctor_desc.tuple_instance_id]) over the
+    payload's types, read with the uniform-slot tokens.  [None] when no field
+    needs it, or on WASM ([shape_meta] off: its runtime has no table).  The
+    erased renderer could not name a List, a tuple or a niche Option in a
+    payload slot, so `:q([1, 2])` printed `q(#<tag:1>)` and hashed (its
+    hash is its rendering's) the same as `:q([3, 4])`.
+    specs/progress/2026-12-18-compiled-payload-atom-adt-field-render.md *)
+let atom_cell_desc ctx (payload : Tir.atom list) : (int * bool list) option =
+  if not ctx.shape_meta then None
+  else begin
+    let tys = List.map atom_payload_ty payload in
+    let described ty =
+      match ty with
+      | Tir.TCon (("Int" | "Float" | "Bool" | "Unit" | "String" | "Atom"), []) -> false
+      | Tir.TCon _ | Tir.TRecord _ | Tir.TTuple (_ :: _) ->
+        let tok = Llvm_ctor_desc.erased_token ctx ty in
+        String.length tok > 0 && tok.[0] = 'A'
+      | _ -> false
+    in
+    Llvm_ctor_desc.assign_ids ctx;
+    let flags = List.mapi (fun i ty -> i < 14 && described ty) tys in
+    if not (List.exists Fun.id flags) then None
+    else match Llvm_ctor_desc.tuple_instance_id ctx tys with
+      | Some id -> Some (id, flags)
+      | None -> None
+  end
 
 (** A payload atom ([:ok(7)]): see [Tir_names.atom_cell_ctor] for the layout.
     [args] are the TIR arguments, [name :: count :: payload]; the count
@@ -125,12 +160,17 @@ let emit_atom_cell ~emit_atom ctx ~(stack : bool) (args : Tir.atom list)
     if n > 255 then
       failwith (Printf.sprintf
         "LLVM emit: a payload atom carries %d values; at most 255 are supported" n);
+    let desc = atom_cell_desc ctx payload in
+    (* A described cell has one more slot, after the payload: its descriptor
+       row's table index.  The destructor and [march_atom_eq] stop at the
+       payload count, so they never read it. *)
+    let slots = if desc = None then n + 2 else n + 3 in
     let ptr =
       if stack then begin
-        let p = emit_stack_alloc ctx (n + 2) in
+        let p = emit_stack_alloc ctx slots in
         emit_store_tag ctx p atom_cell_tag 0;
         p
-      end else emit_heap_alloc ctx atom_cell_tag (n + 2) 0
+      end else emit_heap_alloc ctx atom_cell_tag slots 0
     in
     (match name with
      | Tir.ALit (March_ast.Ast.LitAtom nm) ->
@@ -138,15 +178,29 @@ let emit_atom_cell ~emit_atom ctx ~(stack : bool) (args : Tir.atom list)
        Hashtbl.replace ctx.Llvm_ctx.atom_names h nm;
        emit_store_field ctx ptr 0 "i64" (Int64.to_string h)
      | _ -> failwith "LLVM emit: a payload-atom allocation's first argument must be its name");
+    let is_desc i = match desc with
+      | Some (_, flags) -> List.nth flags i
+      | None -> false
+    in
     let meta =
       List.fold_left (fun (i, acc) a ->
-          let k = if i < 14 then Int64.shift_left (atom_cell_field_kind a) (8 + 4 * i)
+          let kind = if is_desc i then atom_field_desc else atom_cell_field_kind a in
+          let k = if i < 14 then Int64.shift_left kind (8 + 4 * i)
                   else 0L in
           (i + 1, Int64.logor acc k))
         (0, Int64.of_int n) payload
       |> snd
     in
     emit_store_field ctx ptr 1 "i64" (Int64.to_string meta);
+    (match desc with
+     | None -> ()
+     | Some (local_id, _) ->
+       let base = Llvm_ctor_desc.emit_ensure_base ctx in
+       let tid = fresh ctx "atdesc" in
+       emit ctx (Printf.sprintf "%s = add i32 %s, %d" tid base local_id);
+       let tid64 = fresh ctx "atdesc64" in
+       emit ctx (Printf.sprintf "%s = sext i32 %s to i64" tid64 tid);
+       emit_store_field ctx ptr (Tir_names.atom_cell_payload_slot n) "i64" tid64);
     List.iteri (fun i atom ->
         let (ty, v) = emit_atom ctx atom in
         let vp = coerce ctx ty v "ptr" in
