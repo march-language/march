@@ -58,6 +58,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A panic in a channel callback ends that channel, not the server.** A `Channel.handler`
+  callback that panicked took down every connection of a `ChannelSocket` server. Now the
+  client gets `error` on the topic (a join gets reply "error", reason "crashed"), the topic
+  is no longer joined, the panic is logged with `Logger.error`, and the server keeps serving.
 - **`Actor.cast` and `actor_cast` take a `Pid`.** They accepted any value as the target, so an
   `Int` "pid" typechecked; compiled, the runtime used it as a pointer and the program crashed
   (SIGSEGV or SIGBUS), interpreted it was a run-time error. A non-pid target is now a type
