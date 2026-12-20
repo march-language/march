@@ -1858,6 +1858,8 @@ let call_arg_payload env (fname : string) (args : Ast.expr list) (sp : Ast.span)
   let pnames = match callee_call_arities env fname with
     | Some ps when List.length ps = List.length args -> Some (List.map fst ps)
     | _ -> None in
+  (* The callee as written (an interpolation's `$to_string` is `to_string`). *)
+  let fname = Ast.source_name fname in
   fun idx ->
     let param = match pnames with
       | Some ps when idx < List.length ps ->
@@ -10932,7 +10934,13 @@ let prebind_fn_scheme (def : Ast.fn_def) : scheme option =
           | Some args' -> Some (TCon (id, args'))
           | None -> None)
        | None ->
-      if String.contains name.txt '.' then None
+      if List.mem name.txt [ "Actor.Reply"; "Actor.Request" ] then
+        (* Builtin types under their qualified names (no declaration to
+           canonicalize to): the identity [surface_ty] gives them too. *)
+        (match opt_all (List.map conv args) with
+         | Some args' -> Some (TCon (name.txt, args'))
+         | None -> None)
+      else if String.contains name.txt '.' then None
       else
         (match opt_all (List.map conv args) with
          | Some args' -> Some (TCon (name.txt, args'))

@@ -1991,6 +1991,125 @@
  (alias runtest)
  (action (diff imports/use_yaml_toml.expected use_yaml_toml.compiled.out)))
 
+;; ── Regression: a glob import's `to_string` does not capture interpolation ──
+; `use Json.*` / `use Toml.*` / `use Yaml.*` bound the module's `to_string`
+; unqualified, and `"${x}"` called whatever `to_string` was in scope: every
+; interpolation of a non-JSON value failed to typecheck.  Interpreted, compiled
+; and JS must print the same.
+(rule
+ (targets glob_to_string_interp.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file imports/glob_to_string_interp.march))
+ (action
+  (with-stdout-to glob_to_string_interp.interp.out
+   (run %{exe:../bin/main.exe} imports/glob_to_string_interp.march))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/glob_to_string_interp.expected glob_to_string_interp.interp.out)))
+
+(rule
+ (targets glob_to_string_interp_bin glob_to_string_interp.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file imports/glob_to_string_interp.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o glob_to_string_interp_bin
+        imports/glob_to_string_interp.march)
+   (with-stdout-to glob_to_string_interp.compiled.out
+    (system "./glob_to_string_interp_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/glob_to_string_interp.expected glob_to_string_interp.compiled.out)))
+
+(rule
+ (targets js_glob_to_string_interp.mjs)
+ (deps (file %{exe:../bin/main.exe}) (glob_files ../stdlib/*.march)
+       (file imports/glob_to_string_interp.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_glob_to_string_interp.mjs imports/glob_to_string_interp.march)))
+
+(rule
+ (targets js_glob_to_string_interp.out)
+ (deps js_glob_to_string_interp.mjs march_runtime.mjs)
+ (action (with-stdout-to js_glob_to_string_interp.out (run node js_glob_to_string_interp.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest) (action (diff imports/glob_to_string_interp.expected js_glob_to_string_interp.out)))
+
+;; ── Regression: `use` of a submodule nested inside a stdlib file ──
+; `use Compress.Gzip` / `use CRDT.PNCounter.*` reported "Module
+; `Compress.Gzip` not found (looked for `compress/gzip.march`)": the resolver
+; only knew top-level stdlib modules.  A dotted `use A.B` then `B.f()` also
+; failed compiled ("not a function in scope").  Interpreted and compiled.
+(rule
+ (targets use_nested_stdlib_submodule.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file imports/use_nested_stdlib_submodule.march))
+ (action
+  (with-stdout-to use_nested_stdlib_submodule.interp.out
+   (run %{exe:../bin/main.exe} imports/use_nested_stdlib_submodule.march))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/use_nested_stdlib_submodule.expected use_nested_stdlib_submodule.interp.out)))
+
+(rule
+ (targets use_nested_stdlib_submodule_bin use_nested_stdlib_submodule.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file imports/use_nested_stdlib_submodule.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o use_nested_stdlib_submodule_bin
+        imports/use_nested_stdlib_submodule.march)
+   (with-stdout-to use_nested_stdlib_submodule.compiled.out
+    (system "./use_nested_stdlib_submodule_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/use_nested_stdlib_submodule.expected use_nested_stdlib_submodule.compiled.out)))
+
+; A user file at the nested stdlib path (compress/gzip.march declaring
+; `mod Compress.Gzip`) still wins over the stdlib's nested `Compress.Gzip`,
+; under `use Compress.Gzip` and `use Compress.Gzip.*`.
+(rule
+ (targets user_nested_submodule_shadow.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (source_tree imports/user_nested_submodule_shadow))
+ (action
+  (with-stdout-to user_nested_submodule_shadow.interp.out
+   (run %{exe:../bin/main.exe} imports/user_nested_submodule_shadow/main.march))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/user_nested_submodule_shadow.expected user_nested_submodule_shadow.interp.out)))
+
+(rule
+ (targets user_nested_submodule_shadow_bin user_nested_submodule_shadow.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (source_tree imports/user_nested_submodule_shadow))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o user_nested_submodule_shadow_bin
+        imports/user_nested_submodule_shadow/main.march)
+   (with-stdout-to user_nested_submodule_shadow.compiled.out
+    (system "./user_nested_submodule_shadow_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/user_nested_submodule_shadow.expected user_nested_submodule_shadow.compiled.out)))
+
 ; A user `mod Parser` in my_parser.march beside the entry wins over the stdlib
 ; Parser under `use Parser`, interpreted and compiled (it printed the stdlib's
 ; `1,2` silently when only the conventional path counted as a user file).
@@ -18945,3 +19064,68 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/record_get_nested_option.expected interp_record_get_nested_option.out)))
+
+; ── Channel/PubSub/Presence senders with a pid kept as Int: no crash, live actor unharmed
+(rule
+ (targets native_channel_senders_int_pid native_channel_senders_int_pid.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/channel_senders_int_pid.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_channel_senders_int_pid
+        native/channel_senders_int_pid.march)
+   (with-stdout-to native_channel_senders_int_pid.out
+        (system "./native_channel_senders_int_pid")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/channel_senders_int_pid.expected native_channel_senders_int_pid.out)))
+
+(rule
+ (targets interp_channel_senders_int_pid.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/channel_senders_int_pid.march))
+ (action
+  (with-stdout-to interp_channel_senders_int_pid.out
+    (run %{exe:../bin/main.exe} native/channel_senders_int_pid.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/channel_senders_int_pid.expected interp_channel_senders_int_pid.out)))
+
+; ── typed Actor.call to an actor declared in a MARCH_LIB_PATH module ──
+; specs/progress/2026-12-18-typed-call-ctor-export-bridge.md
+(rule
+ (targets typed_call_lib_bin typed_call_lib.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (glob_files_rec imports/typed_call_lib/*.march))
+ (action
+  (progn
+   (setenv MARCH_LIB_PATH imports/typed_call_lib/lib
+    (run %{exe:../bin/main.exe} --compile -o typed_call_lib_bin
+         imports/typed_call_lib/entry.march))
+   (with-stdout-to typed_call_lib.compiled.out
+    (system "./typed_call_lib_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/typed_call_lib.expected typed_call_lib.compiled.out)))
+
+(rule
+ (targets typed_call_lib.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (glob_files_rec imports/typed_call_lib/*.march))
+ (action
+  (setenv MARCH_LIB_PATH imports/typed_call_lib/lib
+   (with-stdout-to typed_call_lib.interp.out
+    (run %{exe:../bin/main.exe} imports/typed_call_lib/entry.march)))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/typed_call_lib.expected typed_call_lib.interp.out)))

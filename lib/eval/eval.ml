@@ -4959,10 +4959,19 @@ let rec eval_decl (env : env) (d : decl) : env =
        They are collected and run by [run_tests]. *)
     env
 
-  | DUse (ud, _) ->
+  | DUse (ud, sp) ->
     let prefix = String.concat "." (List.map (fun (n : name) -> n.txt) ud.use_path) ^ "." in
     (match ud.use_sel with
-     | UseSingle -> env
+     | UseSingle ->
+       (* A dotted `use A.B` makes `B.member` mean `A.B.member`, as the
+          typechecker binds it (its [UseSingle] re-export): exactly
+          `alias A.B as B`.  Without it a top-level `mod A.B` in its own file
+          was "unbound variable: B.f" here while the typechecker passed it.
+          A single-segment `use A` needs nothing. *)
+       (match List.rev ud.use_path with
+        | last :: _ :: _ ->
+          eval_decl env (DAlias ({ alias_path = ud.use_path; alias_name = last }, sp))
+        | _ -> env)
      | UseAll ->
        let plen = String.length prefix in
        let additions = List.filter_map (fun (k, v) ->

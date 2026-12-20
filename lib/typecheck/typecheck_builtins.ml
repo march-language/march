@@ -1556,7 +1556,11 @@ let builtin_bindings : (string * scheme) list =
     (* Byte builtins *)
     ("byte_to_char", Mono (TArrow (t_int, t_string)));
     (* Actor message-passing builtins *)
-    ("actor_cast",  poly2 (fun a b -> TArrow (a, TArrow (b, t_unit))));
+    (* The target is a real pid: an Int would be dereferenced as one by the
+       compiled runtime (specs/progress/2026-12-16-actor-cast-accepts-non-pid.md).
+       A pid kept as an Int goes back through `pid_of_int`, which resolves an
+       unknown index to a dead sentinel. *)
+    ("actor_cast",  poly2 (fun a b -> TArrow (TCon ("Pid", [a]), TArrow (b, t_unit))));
     (* actor_call takes a call constructor's Request(m, a) and answers a; the
        request's actor is checked against the pid at the call site
        (check_call_site). *)
@@ -1594,10 +1598,8 @@ let builtin_bindings : (string * scheme) list =
        the builtin is exactly the documented System.mem_peak_bytes/
        peak_rss_bytes pitfall (stdlib/system.march) — March has no way to
        call a shadowed global from inside a same-named local fn. `a` (the
-       pid slot) is left just as unconstrained as actor_cast's — self()
-       returns Int, a real spawn() Pid(a) is a distinct heap type, and both
-       already flow through actor_cast's identically-unconstrained first
-       parameter. TimerRef carries no type parameter (not CancelToken(a)-
+       pid slot) is left unconstrained: self() returns Int and a real
+       spawn() Pid(a) is a distinct heap type, and both reach it. TimerRef carries no type parameter (not CancelToken(a)-
        shaped): a timer is not associated with any particular actor's state
        type. *)
     ("actor_send_after", poly2 (fun a b ->

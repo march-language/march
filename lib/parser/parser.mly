@@ -294,7 +294,9 @@
 
   (* Desugar a string interpolation into a `++` chain + to_string calls:
        prefix ++ to_string(e1) ++ s1 ++ to_string(e2) ++ s2 ++ ...
-     where to_string is the polymorphic builtin.
+     where to_string is the polymorphic builtin, spelled [Ast.interp_to_string]
+     ("$to_string") so a `to_string` the program binds (a glob import of Json,
+     Toml or Yaml; a module's own fn) cannot capture the interpolation.
 
      A left-deep `++` chain re-copies the growing prefix at every link, which
      would be O(k^2) for k parts — but desugar collapses chains of 3+ into
@@ -316,7 +318,7 @@
      taught to both, and twice now a missing case there silently disabled HTML
      auto-escaping — a failure that fails OPEN. *)
   let desugar_interp prefix parts sp =
-    let to_s e = EApp (EVar { txt = "to_string"; span = sp }, [e], sp) in
+    let to_s e = EApp (EVar { txt = interp_to_string; span = sp }, [e], sp) in
     let cat a b = EApp (EVar { txt = "++"; span = sp }, [a; b], sp) in
     List.fold_left (fun acc (e, seg) ->
         let with_e = cat acc (to_s e) in

@@ -180,6 +180,7 @@ window.marchModuleIndex = {
     "Channel",
     "HttpServer",
     "Json",
+    "Logger",
     "Map",
     "Option",
     "PubSub",
