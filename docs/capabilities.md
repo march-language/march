@@ -1708,7 +1708,7 @@ Use `Math.checked_div` / `Math.checked_mod` when you cannot prove the divisor is
 
 **4. Int overflow.** `+`, `-`, `*` and unary `-` on `Int` panic when the result leaves [-2^62, 2^62) (see [Int width and overflow]({{ site.baseurl }}/docs/types/#int-width-and-overflow)). Under `cap no_panic` each one must be proven to stay in range, by the same machinery as division: refinements on parameters, enclosing guards, and `let` values in scope. The checker knows that every `Int` a program holds is already in range (a value outside it would have panicked where it was computed), so `x - 1` under `x >= 0`, `x + 1` under `x < n`, and `x * x` with `x` refined to `{v : Int | v >= 0 && v < 1000}` are all accepted, while a bare `x + 1` on an unrefined `x` is an error that names a value it cannot rule out (`x = 4611686018427387903`). Float arithmetic never traps and is not checked. When wrapping is genuinely what you want, or a counter is bounded by something the checker cannot see (a byte offset into the input, say), spell it `int_wrapping_add` / `int_wrapping_sub` / `int_wrapping_mul`: those wrap modulo 2^63 and never panic. `int_abs`, `int_pow` and `int_shl` also still wrap and are not checked.
 
-One tooling caveat: `march check` (the fast, package-level command) does not run the same proof infrastructure as `march --compile`/`--check`, so for the "allowed if you prove it" functions above it falls back to banning them by name rather than checking your guard. That means `march check` can reject a call that `march --compile` accepts. It is being more conservative, not wrong. The LSP has the same limitation inside a top-level module (nested modules get full proof-based squiggles).
+One tooling caveat: the LSP does not run the same proof infrastructure as `march --compile`/`--check` inside a top-level module, so for the "allowed if you prove it" functions above it falls back to banning them by name rather than checking your guard there (nested modules get full proof-based squiggles). It is being more conservative, not wrong. `march check` (what `forge check` and `forge build` run) runs the refinement passes as `--check` does, so it checks your guard.
 
 ### `cap no_alloc`: no heap allocation
 
@@ -1947,7 +1947,8 @@ end
 ```
 
 `scoped` is written only there (anywhere else is `scoped_misplaced`), and it is an ordinary
-name outside a type.
+name outside a type. It combines with `affine` or `linear`, in either order, for a handle the
+callback must also use at most once (or exactly once): `body : scoped affine Conn -> r`.
 
 ### Writing capture sets in a public signature
 

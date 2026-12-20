@@ -286,6 +286,45 @@ let copy_shadow = {|
   end
 |}
 
+(* The by-name set trusted `k` in the `ZEnd` arm too, where no local `k` is in
+   scope and the name is the module's `let k = ZEnd`: `f(ZEnd)` calls
+   `f(ZEnd)` for ever (todo 2026-12-16-structural-certificate-trusts-top-
+   level-name).  The control binds `k` in both arms, structurally. *)
+let toplevel_name = {|
+  type G = ZMsg(Int, G) | ZEnd
+  let k = ZEnd
+  fn f(g : G) : Int do
+    match g do
+      ZMsg(_, k) -> f(k)
+      ZEnd -> f(k)
+    end
+  end
+|}
+
+let toplevel_name_control = {|
+  type G = ZMsg(Int, G) | ZEnd | ZOne(G)
+  let k = ZEnd
+  fn f(g : G) : Int do
+    match g do
+      ZMsg(_, k) -> f(k)
+      ZOne(k) -> f(k)
+      ZEnd -> 0
+    end
+  end
+|}
+
+let toplevel_name_measure = {|
+  type G = ZMsg(Int, G) | ZEnd
+  let k = ZEnd
+  @[measure]
+  fn msz(g : G) : Int do
+    match g do
+      ZMsg(_, k) -> 1 + msz(k)
+      ZEnd -> msz(k)
+    end
+  end
+|}
+
 let mutual_nat = {|
   type Nat = Z | S(Nat)
   fn even(n : Nat) : Bool do
@@ -569,6 +608,9 @@ let structural_suite =
           (List.exists (fun w -> contains w "`f`") (tail_warnings nil_not_smaller)));
     case "copy_shadow: a component name rebound by an inner match is not trusted" (fun () ->
         check_cert "copy" copy_shadow "unproved:no-structural-arg");
+    case "toplevel_name: a module-level value spelled like a component is not trusted" (fun () ->
+        check_cert "f" toplevel_name "unproved:no-structural-arg";
+        check_cert "f" toplevel_name_control "structural");
     case "mutual_nat: even/odd on Nat certified as one SCC" (fun () ->
         check_cert "even" mutual_nat "structural";
         check_cert "odd" mutual_nat "structural");
@@ -622,6 +664,11 @@ let structural_suite =
           (List.exists (fun e -> contains e "`ma`" && contains e "is not structurally recursive") errs);
         Alcotest.(check bool) "mb named, structural wording" true
           (List.exists (fun e -> contains e "`mb`" && contains e "is not structurally recursive") errs));
+    case "toplevel_name: the @[measure] gate distrusts it too" (fun () ->
+        Alcotest.(check bool) "msz is not structurally recursive" true
+          (List.exists
+             (fun e -> contains e "`msz`" && contains e "is not structurally recursive")
+             (measure_errors toplevel_name_measure)));
     case "c4 control: a structural mutual measure pair passes the gate" (fun () ->
         Alcotest.(check (list string)) "no invalid_measure" [] (measure_errors c4_control));
     case "c5: a measure recursing on its own parameter is unchanged" (fun () ->

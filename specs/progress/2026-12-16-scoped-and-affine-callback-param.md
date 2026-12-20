@@ -40,3 +40,29 @@ compiler does not follow.
 Then: mark `HttpClient.with_connection`'s callback `scoped affine Connection -> r`, and
 write `request_on`'s signature with a capture variable so the returned connection keeps
 the scoped name.
+
+## Fixed (2026-12-20): the spelling; the HttpClient part moved to its own todo
+
+Both blockers above were the parser only. `affine T` already was a `ty_atom`; the token
+filter promoted `scoped` to the marker only before an upper-case name, so in
+`scoped affine Conn` it stayed an identifier. It is promoted before `affine` and `linear`
+too now (keywords, which no name is followed by on one line). `affine scoped Conn` parses
+as well; the parser keeps `scoped` outermost (`TyScoped (TyLinear (Affine, Conn))`), the
+form `desugar_fn_def_tys` takes off a callback's parameter type, leaving `affine Conn ->
+r` plus the `scoped_param:<i>` attribute. So no typechecker or capture change was needed:
+the lambda parameter binds affine (`linear_used_twice` on a second use) and the scoped
+name is seeded as before (`capture_escape` on a send to an actor, a way out the affine
+rules allow). `scoped (affine Conn)` stays a parse error: `scoped(` is a call.
+
+The tree-sitter grammar already accepted it (`scoped_type` takes a `_type_atom`, and
+`linear_type` is one). Docs: `specs/lang/{capabilities,grammar,surface-syntax}.md`.
+
+Test: `run_captures`, group `scoped`, "scoped with affine or linear, either order" (one
+use clean, two uses `linear_used_twice`, a send `capture_escape`, for `scoped affine`,
+`affine scoped` and `scoped linear`).
+
+Not done: marking `HttpClient.with_connection`'s callback `scoped affine`. Probed with
+the stdlib edited: `scoped` (alone or with `affine`) on it catches nothing, even a
+`send(keeper, Keep(conn))`, because the scoped name has no seed there (see
+`specs/todos/2026-12-20-httpclient-with-connection-scoped-no-seed.md`). A stdlib
+signature change also needs `stdlib/lemmas.verified` checked under the pinned z3.

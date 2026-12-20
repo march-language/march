@@ -5204,12 +5204,61 @@ let structural_subvars ?(params : string list = []) (param : string) (body : A.e
     go ~live:true body;
     (set, !occ)
   in
+  (* Names USED somewhere no binder of them in the body is in scope: there
+     the name denotes something outside the body (a top-level value, a
+     function), not the component bound elsewhere in it.  Before 2026-12-20
+     `ZMsg(_, k) -> f(k)` in one arm and `ZEnd -> f(k)` in the next, with a
+     module-level `let k = ZEnd`, trusted the second `k` too, and certified a
+     function that loops (todo 2026-12-16-structural-certificate-trusts-top-
+     level-name).  Same binder forms and scopes as [pass]; a form this misses
+     can only make a use look free, which drops the name: the safe side. *)
+  let free_uses =
+    let acc = ref [] in
+    let rec go (bound : string list) (e : A.expr) =
+      match e with
+      | A.EVar v -> if not (List.mem v.A.txt bound) then acc := v.A.txt :: !acc
+      | A.EBlock (es, _) ->
+        ignore
+          (List.fold_left
+             (fun bound ex ->
+               match ex with
+               | A.ELet (b, _) ->
+                 go bound b.A.bind_expr;
+                 pat_vars b.A.bind_pat @ bound
+               | A.ELetFn (n, ps, _, fb, _) ->
+                 let bound = n.A.txt :: bound in
+                 go (List.map (fun (p : A.param) -> p.A.param_name.A.txt) ps @ bound) fb;
+                 bound
+               | ex ->
+                 go bound ex;
+                 bound)
+             bound es)
+      | A.ELetFn (n, ps, _, fb, _) ->
+        go ((n.A.txt :: List.map (fun (p : A.param) -> p.A.param_name.A.txt) ps) @ bound) fb
+      | A.EMatch (sc, brs, _) ->
+        go bound sc;
+        List.iter
+          (fun (br : A.branch) ->
+            let bound = pat_vars br.A.branch_pat @ bound in
+            Option.iter (go bound) br.A.branch_guard;
+            go bound br.A.branch_body)
+          brs
+      | A.ELam (ps, lb, _) -> go (List.map (fun (p : A.param) -> p.A.param_name.A.txt) ps @ bound) lb
+      | A.ELetQ (p, r, c, _) | A.ELetStar (p, r, c, _) ->
+        go bound r;
+        go (pat_vars p @ bound) c
+      | e -> List.iter (go bound) (children e)
+    in
+    go [] body;
+    !acc
+  in
   let rec fix excluded =
     let set, occ = pass excluded in
     let untrusted =
       Hashtbl.fold
         (fun v () acc ->
-          if List.mem v params || count v all_binders > count v occ then v :: acc else acc)
+          if List.mem v params || count v all_binders > count v occ || List.mem v free_uses then v :: acc
+          else acc)
         set []
     in
     let excluded' = List.sort_uniq compare (excluded @ untrusted) in

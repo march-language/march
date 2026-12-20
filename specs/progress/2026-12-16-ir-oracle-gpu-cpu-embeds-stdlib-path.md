@@ -19,3 +19,23 @@ Options: print a stdlib file's path in an assert report relative to the stdlib r
 better for a user reading the report, and keeps the IR independent of where the compiler is
 installed, which `scripts/determinism-oracle.sh` cares about too); or have the ir oracle
 normalise the stdlib root before hashing.
+
+## Fixed (2026-12-20)
+
+Took the first option. `Test_report.header` names its file through a hook,
+`Test_report.display_file`, which `Typecheck_builtins` installs as
+`stdlib_display_path`: a file whose real path is under a registered stdlib root is named
+`stdlib/<path under the root>`, any other file keeps its own name. The source excerpt is
+still read from the real path. So a stdlib `assert`'s header, in the interpreter's report
+and as the constant a compiled `assert` embeds, no longer depends on where the compiler
+found the stdlib. Checked: `--emit-llvm test/native/gpu_cpu.march` now embeds
+`-- TEST FAILURE ---… stdlib/gpu.march`. User files are unchanged (the `test_reports`
+goldens name only user files).
+
+A span stamped by another worktree's AST cache (a shared `~/.cache/march`) whose file is
+not under this process's root still prints its own path; the oracles run under a private
+HOME, so they do not see that case.
+
+Test: `run_compiler`, `stdlib-only builtins`, "a test-failure header names a stdlib file by
+its root" (a file under a temp root is `stdlib/gpu.march` whatever spelling names it; a
+file elsewhere keeps its path; the excerpt is still there).
