@@ -480,7 +480,8 @@ let rec check_tail_position
       end;
       List.iteri (fun i arg ->
         chk false names params smaller
-          (Printf.sprintf "argument #%d in call to `%s`" (i + 1) fn.txt)
+          (Printf.sprintf "argument #%d in call to `%s`" (i + 1)
+             (March_ast.Ast.source_name fn.txt))
           arg
       ) args
     (* ── Regular application ── *)

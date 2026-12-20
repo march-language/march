@@ -5,6 +5,8 @@
 -- Nothing in this directory is named yaml.march or toml.march: keep it so,
 -- or a same-named user file would hide a regression.
 -- (specs/progress/2026-12-19-use-yaml-toml-module-not-found.md)
+-- The interpolation below used to be written with `++`: the glob-imported
+-- `Toml.to_string` captured `"${n}"` (see glob_to_string_interp.march).
 mod UseYamlToml do
   use Yaml.*
   use Toml.*
@@ -13,7 +15,7 @@ mod UseYamlToml do
   fn main() do
     println(Yaml.to_string(YMap([("a", YInt(1)), ("b", YBool(true))])))
     match Toml.parse("x = 42") do
-      Ok(TTable([("x", TInt(n))])) -> println("toml x = " ++ int_to_string(n))
+      Ok(TTable([("x", TInt(n))])) -> println("toml x = ${n}")
       Ok(_) -> println("toml: unexpected shape")
       Err(_) -> println("toml: parse error")
     end

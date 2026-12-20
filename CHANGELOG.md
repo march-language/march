@@ -73,6 +73,17 @@ git log is authoritative for exact commits.
   where `k` is the module's `let k = ZEnd`) was trusted as a smaller value, so `f(ZEnd)`
   calling itself for ever was certified `structural`, and an `@[measure]` of that shape
   passed its gate. Such a name is no longer trusted.
+- **String interpolation works in a module that glob-imports a `to_string`.** Under `use Json.*`,
+  `use Toml.*` or `use Yaml.*` every `"${x}"` of a non-JSON value failed to typecheck ("expected
+  `TomlValue` but got `String` ... argument #1 of `to_string`"): the hole called whatever
+  `to_string` was in scope. It now always calls the builtin (a type's `impl Show` still prints
+  it), interpreted, compiled and on the JS target. A module's own `fn to_string` no longer takes
+  over its interpolations either.
+- **`use` of a stdlib submodule nested inside a stdlib file works.** `use Compress.Gzip`,
+  `use CRDT.GCounter.*` and the like failed with ``Module `Compress.Gzip` not found``; the
+  qualified call worked. A user file at that path still wins. A dotted `use A.B` followed by
+  `B.f()` also failed when compiled (`B.f` "is not a function in scope"), and when interpreted
+  for a top-level `mod A.B` in its own file ("unbound variable"); both now run.
 - **A panic in a channel callback ends that channel, not the server.** A `Channel.handler`
   callback that panicked took down every connection of a `ChannelSocket` server. Now the
   client gets `error` on the topic (a join gets reply "error", reason "crashed"), the topic

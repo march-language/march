@@ -1,0 +1,5 @@
+-- A user module at the conventional path of `Compress.Gzip`, which the
+-- stdlib also declares (nested in compress.march).  The user's file wins.
+mod Compress.Gzip do
+  fn hi() : String do "user Compress.Gzip" end
+end
