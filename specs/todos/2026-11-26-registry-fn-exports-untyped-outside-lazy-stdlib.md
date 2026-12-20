@@ -23,3 +23,10 @@ Which real compiles use the registry route (MARCH_LIB_PATH dependencies, the
 Fix: decide what a stdlib-less check should see for the capability-wrapped builtins
 (`println` and the like), then drop the allowlist condition, regenerate the snapshots
 (the `String`/`Int` correction above), and run the forge and dependency suites.
+
+## 2026-12-20: `actor.march` is typed on this route
+
+`Stdlib_manifest.typed_registry_exports` lists eagerly loaded modules bound at their
+annotated signatures here anyway; `actor.march` is the first
+(`specs/progress/2026-12-18-actor-reply-statement-result-unbound.md`). Dropping the
+allowlist condition should fold that list away too.

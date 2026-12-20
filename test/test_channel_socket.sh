@@ -28,6 +28,13 @@
 #   (k) two topics on one connection keep separate state.
 #   (l) a push a handler sends to its own channel arrives after its reply,
 #       and a message for handle_info is pushed on by it.
+#   (m) the same push through Channel.push(sock, ...), which cast to the
+#       socket's transport pid 0 before 2026-12-20 (a crash compiled).
+#   (n) a handler that panics ends its channel only: the client gets
+#       `error` on the topic, the topic is no longer joined, the panic is
+#       logged, and the connection and server keep serving. A join callback
+#       that panics answers the join with error "crashed". Before
+#       2026-12-20 the panic ended the whole server.
 #
 # After every case the server must still answer HTTP. Before the 2026-12-16
 # fix (a) to (d) each killed a compiled server with SIGSEGV: the replies were
@@ -310,10 +317,38 @@ def l():
     want_event("l", reply(s, buf), "1", "room:l", "tick", {})
     s.close()
 
+def m():
+    s, buf = connect()
+    join("m", s, buf, "1", "room:m")
+    send(s, "1", "2", "room:m", "channel_push")
+    want("m", reply(s, buf), "2", "room:m", "ok")
+    want_event("m", reply(s, buf), "1", "room:m", "pushed", {"via": "channel"})
+    s.close()
+
+def n():
+    s, buf = connect()
+    join("n", s, buf, "1", "room:n")
+    send(s, "1", "2", "room:n", "count")
+    want("n", reply(s, buf), "2", "room:n", "ok", response={"count": 1})
+    send(s, "1", "3", "room:n", "boom")
+    want_event("n", reply(s, buf), "1", "room:n", "error", {"reason": "crashed"})
+    not_joined("n", s, buf, "1", "4", "room:n")
+    want_log("n", "[ERROR] channel room:n crashed: panic: handler panic")
+    # The connection and its other channels keep working.
+    join("n", s, buf, "5", "room:n2")
+    send(s, "5", "6", "room:n2", "count")
+    want("n", reply(s, buf), "6", "room:n2", "ok", response={"count": 1})
+    s.close()
+    s, buf = connect()
+    send(s, "1", "1", "room:boom", "join")
+    want("n", reply(s, buf), "1", "room:boom", "error", "crashed")
+    not_joined("n", s, buf, "1", "2", "room:boom")
+    s.close()
+
 start()
 try:
     for name, body in (("a", a), ("b", b), ("c", c), ("d", d), ("e", e), ("f", f),
-                       ("g", g), ("h", h), ("i", i), ("j", j), ("k", k), ("l", l)):
+                       ("g", g), ("h", h), ("i", i), ("j", j), ("k", k), ("l", l), ("m", m), ("n", n)):
         case(name, body)
 finally:
     if server.poll() is None:

@@ -4,11 +4,14 @@
 -- ChannelSocket.plug_for at /socket with one route, "room:*", served by a
 -- channel that counts its "count" and "quiet" events.
 --
---   join            refused with "locked" on room:locked, else state 0
+--   join            refused with "locked" on room:locked, panics on
+--                   room:boom, else state 0
 --   count           reply ok {"count":n}, n the count so far
 --   quiet           no reply (still counted)
 --   quit            Channel.stop
 --   push_me         pushes "pushed" to its own client, then replies ok
+--   channel_push    the same through Channel.push(sock, ...)
+--   boom            panics
 --   info_me         sends itself a "tick" info, which handle_info pushes on
 --   anything else   reply error {"reason":"unknown event"}
 --   leave           prints "leave <reason> <topic> <count>"
@@ -44,7 +47,10 @@ mod ChannelSocketFrames do
 
   fn room() do
     Channel.handler(
-      fn (topic, _params, _sock) -> if topic == "room:locked" do Err("locked") else Ok(0) end,
+      fn (topic, _params, _sock) ->
+        if topic == "room:locked" do Err("locked")
+        else if topic == "room:boom" do panic("join panic")
+        else Ok(0) end end,
       fn (event, _payload, n, sock) ->
         match event do
         "count" -> Channel.reply("ok", "{\"count\":" ++ int_to_string(n + 1) ++ "}", n + 1)
@@ -53,6 +59,10 @@ mod ChannelSocketFrames do
         "push_me" ->
           let _ = ChannelSocket.push(Channel.socket_channel_pid(sock), "pushed", "{\"n\":" ++ int_to_string(n) ++ "}")
           Channel.reply("ok", "{}", n)
+        "channel_push" ->
+          Channel.push(sock, "pushed", "{\"via\":\"channel\"}")
+          Channel.reply("ok", "{}", n)
+        "boom" -> panic("handler panic")
         "info_me" ->
           let _ = ChannelSocket.info(Channel.socket_channel_pid(sock), "tick", "{}")
           Channel.noreply(n)
