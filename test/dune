@@ -14881,8 +14881,21 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 
 ; ── 2026-12-17: RingBuf.make of a capacity whose store (24 + cap * 8 bytes)
 ; does not fit in size_t wrapped the size and corrupted memory compiled, and
-; died on an uncaught OCaml exception interpreted. Both modes must exit 1 with
-; the same message, before the program prints anything. 2^61 and the largest Int.
+; died on an uncaught OCaml exception interpreted. 2026-12-20: RingBuf has a
+; fixed maximum capacity, 2^32, checked before any allocation, so every mode
+; refuses a larger one the same way whatever the allocator would do. Both modes
+; must exit 1 with the same message, before the program prints anything: just
+; past the maximum (2^32 + 1), 2^61 and the largest Int. Nothing is allocated,
+; so the check does not depend on overcommit or on MARCH_SANITIZE.
+(rule
+ (targets native_ringbuf_make_over_max)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/ringbuf_make_over_max.march))
+ (action (run %{exe:../bin/main.exe} --compile -o native_ringbuf_make_over_max
+              native/ringbuf_make_over_max.march)))
+
 (rule
  (targets native_ringbuf_make_huge)
  (deps (file %{exe:../bin/main.exe})
@@ -14903,11 +14916,12 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 
 (rule
  (alias runtest)
- (deps native_ringbuf_make_huge native_ringbuf_make_max
+ (deps native_ringbuf_make_over_max native_ringbuf_make_huge native_ringbuf_make_max
        (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/ringbuf_make_over_max.march)
        (file native/ringbuf_make_huge.march) (file native/ringbuf_make_max.march))
  (action
-  (system "check() { out=$(\"$@\" 2>&1); s=$?; if [ $s -ne 1 ] || printf '%s' \"$out\" | grep -q unreachable || ! printf '%s' \"$out\" | grep -qF \"ring_buf_make: capacity too large (allocation overflow), got $CAP\"; then echo \"FAIL: $* exited $s: $out\"; return 1; fi; }; CAP=2305843009213693952; check ./native_ringbuf_make_huge && check %{exe:../bin/main.exe} native/ringbuf_make_huge.march && CAP=4611686018427387903 && check ./native_ringbuf_make_max && check %{exe:../bin/main.exe} native/ringbuf_make_max.march")))
+  (system "check() { out=$(\"$@\" 2>&1); s=$?; if [ $s -ne 1 ] || printf '%s' \"$out\" | grep -q unreachable || ! printf '%s' \"$out\" | grep -qF \"ring_buf_make: capacity $CAP exceeds the maximum 4294967296\"; then echo \"FAIL: $* exited $s: $out\"; return 1; fi; }; CAP=4294967297; check ./native_ringbuf_make_over_max && check %{exe:../bin/main.exe} native/ringbuf_make_over_max.march && CAP=2305843009213693952 && check ./native_ringbuf_make_huge && check %{exe:../bin/main.exe} native/ringbuf_make_huge.march && CAP=4611686018427387903 && check ./native_ringbuf_make_max && check %{exe:../bin/main.exe} native/ringbuf_make_max.march")))
 
 (rule
  (targets native_html_safe_raw native_html_safe_raw.out)

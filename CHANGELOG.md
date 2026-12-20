@@ -306,6 +306,13 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`RingBuf.make` has a fixed maximum capacity of 2^32 (4294967296) elements.** A larger
+  capacity now stops with `ring_buf_make: capacity N exceeds the maximum 4294967296` before
+  anything is allocated, in the interpreter, compiled code, the REPL/JIT and the in-browser
+  interpreter alike. It used to depend on the allocator: a capacity past what memory holds
+  could fail with "out of memory" in one mode and succeed lazily in another under
+  overcommit, and capacities past 2^61 printed `capacity too large (allocation overflow)`.
+
 - **`Range.reverse` panics with the cause at an Int limit.** A non-empty ascending range
   that starts at `int_min_value()`, a descending one that starts at `int_max_value()`, or one
   whose step is `int_min_value()` has no reverse that is a range record (the reversed stop

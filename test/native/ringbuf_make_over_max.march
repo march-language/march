@@ -1,0 +1,14 @@
+-- 2026-12-20: RingBuf.make has a fixed maximum capacity, 2^32 elements, that
+-- every mode enforces before allocating anything. Just past it, 2^32 + 1, both
+-- modes must refuse with one message and exit 1 (test/dune checks it). Before,
+-- the outcome depended on the allocator: the interpreter's Array.make and the
+-- compiled calloc could fail or succeed lazily (overcommit) differently.
+mod Main do
+  needs IO.Console
+
+  fn main() do
+    let rb = RingBuf.push(RingBuf.make(4294967297), 1)
+    println("unreachable: make(2^32 + 1) succeeded")
+    RingBuf.drop(rb)
+  end
+end

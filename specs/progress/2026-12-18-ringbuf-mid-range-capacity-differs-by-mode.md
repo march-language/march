@@ -32,3 +32,38 @@ memory, capacity N` (exit 1). The kernel's heuristic overcommit refuses a
 Still open because it needs the decision above (a fixed maximum capacity both
 modes enforce, and its value). Once chosen, the test is one line per mode
 just past the maximum, which allocates nothing.
+
+## Decision 2026-12-20: a fixed maximum, 2^32 elements, enforced by every mode
+
+## Fixed (2026-12-20)
+
+`ring_buf_make` refuses `cap > 2^32` before any allocation, with one message:
+`ring_buf_make: capacity N exceeds the maximum 4294967296`.
+
+- Interpreter (`lib/eval/eval_builtins.ml`): compared as Int64 so the
+  js_of_ocaml browser build (32-bit OCaml int) gets the same bound. This
+  replaces the `capacity too large (allocation overflow)` guard, which the new
+  bound subsumes.
+- Compiled, REPL and JIT (`runtime/march_runtime.c`, `MARCH_RING_MAX_CAP`):
+  same check and message. On a 64-bit `size_t` a static assert proves the
+  store size cannot wrap for any cap up to the maximum; on a 32-bit `size_t`
+  a cap whose store does not fit is reported as out of memory instead of
+  wrapping.
+- A cap at or below the maximum that cannot be allocated still reports
+  `ring_buf_make: out of memory, capacity N` in both modes; whether that
+  happens depends on the machine, which is now the only allocator-dependent
+  outcome left.
+
+Documented in `stdlib/ring_buf.march` (module header and `make`).
+
+Test: `test/native/ringbuf_make_over_max.march` (2^32 + 1) joins
+`ringbuf_make_huge` (2^61) and `ringbuf_make_max` (largest Int) in the one
+`test/dune` rule, which now requires exit 1, the new message with the exact
+capacity, and no line after the push, compiled and interpreted. Nothing is
+allocated, so it does not depend on overcommit or `MARCH_SANITIZE`. Checked
+before the fix (all six runs FAIL with the old messages) and after (all
+pass), plus `--jit` and the REPL by hand.
+
+`--target js`: not applicable. RingBuf has no JS mapping (`ring_buf_make`
+fails the JS build with "would throw ReferenceError"), so there is nothing to
+align there.
