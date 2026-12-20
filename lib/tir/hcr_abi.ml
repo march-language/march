@@ -36,9 +36,9 @@ type t = {
    march_register_reply_slots) that a patch built by this compiler calls; a
    v6 runtime lacks them, so the patch is refused by identity and needs one
    restart on a v7 build (specs/2026-12-15-typed-actor-call-design.md). *)
-(* 8: Actor.call's Err is an Actor.CallError cell the runtime builds
+(* 8: Actor.call's Err is an Actor.CallFailure cell the runtime builds
    (march_actor_call_req), no longer a String.  A patch built by this
-   compiler would read a v7 runtime's String as a CallError, so it is refused
+   compiler would read a v7 runtime's String as a CallFailure, so it is refused
    by identity and needs one restart on a v8 build
    (specs/progress/2026-12-18-call-error-type.md). *)
 let runtime_abi = 8

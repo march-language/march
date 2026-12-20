@@ -224,7 +224,7 @@ val pending_reply_times : (int, float) Hashtbl.t
 val next_call_ref : int ref
 val open_calls : (int, int * bool) Hashtbl.t
 
-(** Why a call got no answer: stdlib/actor.march's [CallError].
+(** Why a call got no answer: stdlib/actor.march's [CallFailure].
     [Call_abandoned None] is the runtime's own abandonment. *)
 type call_error =
   | Call_timeout
@@ -233,10 +233,10 @@ type call_error =
   | Call_not_alive
   | Call_not_found
 
-(** The [CallError] value a typed [actor_call] returns in [Err]. *)
+(** The [CallFailure] value a typed [actor_call] returns in [Err]. *)
 val call_error_value : call_error -> value
 
-(** The text the untyped form returns in [Err] ([CallError.to_string]). *)
+(** The text the untyped form returns in [Err] ([CallFailure.to_string]). *)
 val call_error_text : call_error -> string
 
 val call_failures : (int, call_error) Hashtbl.t

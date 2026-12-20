@@ -1588,7 +1588,7 @@ let builtin_bindings : (string * scheme) list =
     ("actor_cast",  poly2 (fun a b -> TArrow (TCon ("Pid", [a]), TArrow (b, t_unit))));
     (* actor_call takes a call constructor's Request(m, a) and answers a; the
        request's actor is checked against the pid at the call site
-       (check_call_site).  Its error is stdlib/actor.march's `CallError`,
+       (check_call_site).  Its error is stdlib/actor.march's `CallFailure`,
        spelled bare like `FileError` below (the bare name is the type's
        canonical identity), built by the runtime (CALLERR_* tags). *)
     ("actor_call",
@@ -1597,7 +1597,7 @@ let builtin_bindings : (string * scheme) list =
       let ret_c = fresh_var 0 in
       Poly ([get_id pid_a; get_id msg_m; get_id ret_c], [],
         TArrow (pid_a, TArrow (TCon ("Actor.Request", [msg_m; ret_c]),
-                               TArrow (t_int, t_result ret_c (TCon ("CallError", [])))))));
+                               TArrow (t_int, t_result ret_c (TCon ("CallFailure", [])))))));
     (* The typed call (specs/2026-12-15-typed-actor-call-design.md): a call
        constructor's request, answered through the handler's Reply(a). *)
     ("actor_reply", poly1 (fun a -> TArrow (TCon ("Actor.Reply", [a]), TArrow (a, t_unit))));

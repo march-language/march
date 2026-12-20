@@ -696,7 +696,7 @@ let next_call_ref : int ref = ref 0
     death does not fail it. *)
 let open_calls : (int, int * bool) Hashtbl.t = Hashtbl.create 4
 
-(** Why a call got no answer: stdlib/actor.march's [CallError].
+(** Why a call got no answer: stdlib/actor.march's [CallFailure].
     [Call_abandoned None] is the runtime's own abandonment, [Some r] an
     [Actor.abandon(reply_to, r)]. *)
 type call_error =
@@ -706,7 +706,7 @@ type call_error =
   | Call_not_alive
   | Call_not_found
 
-(** The [CallError] value a typed [actor_call] returns in [Err]. *)
+(** The [CallFailure] value a typed [actor_call] returns in [Err]. *)
 let call_error_value : call_error -> value = function
   | Call_timeout -> VCon ("Timeout", [])
   | Call_abandoned r -> VCon ("Abandoned", [VString (Option.value r ~default:"")])
@@ -714,7 +714,7 @@ let call_error_value : call_error -> value = function
   | Call_not_alive -> VCon ("NotAlive", [])
   | Call_not_found -> VCon ("NotFound", [])
 
-(** The text [actor_call_untyped] returns in [Err]: [CallError.to_string]. *)
+(** The text [actor_call_untyped] returns in [Err]: [CallFailure.to_string]. *)
 let call_error_text : call_error -> string = function
   | Call_timeout -> "no reply (timeout or unhandled Call)"
   | Call_abandoned None -> "abandoned"

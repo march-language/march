@@ -5,7 +5,7 @@
 --
 -- call/3 is synchronous: it sends a request to the target actor and
 -- blocks until the handler answers with Actor.reply(reply_to, result).
--- Returns Ok(result), or Err(why), a CallError, if no answer comes.
+-- Returns Ok(result), or Err(why), a CallFailure, if no answer comes.
 --
 -- call protocol: a handler whose first parameter is `reply_to : Reply(T)`
 -- is a call handler. Call it with its own constructor, the channel left
@@ -37,7 +37,7 @@
 --   run_until_idle()
 --   match Actor.call(pid, Total, 5000) do
 --     Ok(n)  -> println("count = " ++ int_to_string(n))
---     Err(e) -> println("error: " ++ Actor.CallError.to_string(e))
+--     Err(e) -> println("error: " ++ Actor.CallFailure.to_string(e))
 --   end
 -- end
 -- ```
@@ -177,20 +177,20 @@ mod Actor do
   --   ActorDied:     the actor holding the reply channel died;
   --   NotAlive:      the target was dead when the call was made;
   --   NotFound:      no actor behind the pid.
-  type CallError = Timeout | Abandoned(String) | ActorDied | NotAlive | NotFound
-  derive Eq for CallError
+  type CallFailure = Timeout | Abandoned(String) | ActorDied | NotAlive | NotFound
+  derive Eq for CallFailure
 
-  mod CallError do
+  mod CallFailure do
     doc """
     The error as text: `"no reply (timeout or unhandled Call)"`,
     `"abandoned: <reason>"` (`"abandoned"` for `Abandoned("")`),
     `"actor died"`, `"actor not alive"` or `"actor not found"`, the strings
-    `Actor.call` returned before its error was a `CallError`.
+    `Actor.call` returned before its error was a `CallFailure`.
 
-        march> Actor.CallError.to_string(Actor.Abandoned("busy"))
+        march> Actor.CallFailure.to_string(Actor.Abandoned("busy"))
         "abandoned: busy"
     """
-    fn to_string(e : CallError) : String do
+    fn to_string(e : CallFailure) : String do
       match e do
         Timeout -> "no reply (timeout or unhandled Call)"
         Abandoned(r) -> if r == "" do "abandoned" else "abandoned: " ++ r end
@@ -201,9 +201,17 @@ mod Actor do
     end
   end
 
-  impl Show(CallError) do
-    fn show(e : CallError) : String do
-      CallError.to_string(e)
+  impl Show(CallFailure) do
+    -- The match is repeated, not a call to CallFailure.to_string: that call
+    -- loops forever compiled (specs/todos/2026-12-20-compiled-show-nested-to-string-loops.md).
+    fn show(e : CallFailure) : String do
+      match e do
+        Timeout -> "no reply (timeout or unhandled Call)"
+        Abandoned(r) -> if r == "" do "abandoned" else "abandoned: " ++ r end
+        ActorDied -> "actor died"
+        NotAlive -> "actor not alive"
+        NotFound -> "actor not found"
+      end
     end
   end
 
@@ -212,7 +220,7 @@ mod Actor do
   msg is a call handler's constructor with its reply channel left out:
   `Total` for `on Total(reply_to : Reply(Int))`, `Bump(5)` for
   `on Bump(reply_to : Reply(Int), n : Int)`. Returns Ok(result), or
-  Err(why) when no answer will come, a `CallError`: `Timeout`,
+  Err(why) when no answer will come, a `CallFailure`: `Timeout`,
   `Abandoned(reason)`, `ActorDied`, `NotAlive` or `NotFound`.
   timeout_ms is a real wall-clock deadline on both backends: a reply produced
   after it has passed is discarded and the call returns Err(Timeout), so the
@@ -220,13 +228,13 @@ mod Actor do
 
       match Actor.call(pid, Total, 5000) do
         Ok(n)  -> println("count = " ++ int_to_string(n))
-        Err(Timeout) -> println("busy, try later")
-        Err(e) -> println("no answer: " ++ Actor.CallError.to_string(e))
+        Err(Actor.Timeout) -> println("busy, try later")
+        Err(e) -> println("no answer: " ++ Actor.CallFailure.to_string(e))
       end
 
   See the module header for a complete program.
   """
-  fn call(pid, msg : Actor.Request(m, a), timeout_ms : Int) : Result(a, CallError) do
+  fn call(pid, msg : Actor.Request(m, a), timeout_ms : Int) : Result(a, CallFailure) do
     actor_call(pid, msg, timeout_ms)
   end
 

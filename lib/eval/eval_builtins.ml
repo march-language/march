@@ -527,8 +527,8 @@ let random_int_state : Random.State.t Lazy.t =
    handler and whose arguments are the payload; the untyped form takes a
    sentinel whose name, or tag index, selects it. *)
 let actor_call_impl ~typed name =
-  (* A typed call fails with a CallError value, the untyped form with its
-     text (stdlib/actor.march, CallError.to_string). *)
+  (* A typed call fails with a CallFailure value, the untyped form with its
+     text (stdlib/actor.march, CallFailure.to_string). *)
   let fail why =
     VCon ("Err", [if typed then call_error_value why else VString (call_error_text why)]) in
   function

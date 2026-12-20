@@ -11470,17 +11470,17 @@ static int march_actor_call_unwrap(void *msg, int64_t corr, int typed,
     return -1;
 }
 
-/* Actor.CallError's header type id, so compiled `to_string` of a runtime-built
- * CallError names its constructor (see file_error_type_id). */
-static int32_t call_error_type_id(void) {
+/* Actor.CallFailure's header type id, so compiled `to_string` of a runtime-built
+ * CallFailure names its constructor (see file_error_type_id). */
+static int32_t call_failure_type_id(void) {
     static int32_t id = 0;
-    return march_type_id_memo(&id, "Actor.CallError");
+    return march_type_id_memo(&id, "Actor.CallFailure");
 }
 
 /* The Err a failed call returns.  A [typed] call (Actor.call) gets an
- * Actor.CallError cell (tag [code]; Abandoned carries [reason], "" for the
+ * Actor.CallFailure cell (tag [code]; Abandoned carries [reason], "" for the
  * runtime's own); the untyped form and inspect get the text
- * CallError.to_string gives (stdlib/actor.march).  Consumes [reason]. */
+ * CallFailure.to_string gives (stdlib/actor.march).  Consumes [reason]. */
 static void *call_err_result(int typed, int code, void *reason) {
     if (typed) {
         void *cell;
@@ -11493,7 +11493,7 @@ static void *call_err_result(int typed, int code, void *reason) {
             cell = march_alloc(16);
         }
         MARCH_SET_TAG(cell, code);
-        ((march_hdr *)cell)->pad = call_error_type_id();
+        ((march_hdr *)cell)->pad = call_failure_type_id();
         return mk_err(cell);
     }
     const char *text;
@@ -11568,7 +11568,7 @@ static void *call_held_restore(call_held *h, void *ret) {
  * its request differently but waits the same way): receive until the reply
  * whose correlation is [corr] arrives or [timeout_ms] passes (<= 0: wait
  * forever), holding every other message and putting them back in order.
- * Returns Ok(payload) or the call's Err (call_err_result: a CallError for a
+ * Returns Ok(payload) or the call's Err (call_err_result: a CallFailure for a
  * [typed] call, the legacy text for the untyped form and inspect). */
 static void *actor_call_wait(int64_t corr, int64_t timeout_ms, int typed) {
     call_held held = {0};

@@ -12,7 +12,7 @@ let test_linux_identities () =
     "linux/amd64" amd64.canonical_target;
   Alcotest.(check string) "arm64 canonical target"
     "linux/arm64" arm64.canonical_target;
-  (* v8: Actor.call's Err is a CallError cell the runtime builds (v7 added
+  (* v8: Actor.call's Err is a CallFailure cell the runtime builds (v7 added
      typed Actor.call's entry points); preflight must refuse loading a patch
      into earlier processes. *)
   let id = March_tir.Hcr_abi.abi_id arm64 in
