@@ -58,6 +58,10 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- `--target js` builds a program that calls `==` (or another interface method) on two
+  same-named types from different modules, each with its own impl. It failed with "builtin
+  `__march_ifdispatch$...` has no JavaScript-target implementation". If the two types share
+  a constructor name, JS cannot tell them apart and the build names both types instead.
 - `derive Hash` on a record no longer throws a `RangeError` under `--target js`. A derived
   record hash now masks each step to 48 bits, as the tuple and container impls do, so
   derived record hash values change on every backend.

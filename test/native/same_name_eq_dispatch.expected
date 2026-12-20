@@ -1,0 +1,7 @@
+NA 1 vs 2: true
+NA 1 vs TA2: true
+NB 1 vs 2: false
+NB 3 vs 3: true
+NA list: true
+NB list: false
+NB != : true

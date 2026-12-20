@@ -14374,6 +14374,56 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/user_eq_dispatch.expected js_user_eq_dispatch.out)))
 
+; ── `==` on two same-short-name types, each with a hand-written `impl Eq`:
+; each value's own impl, compiled, interpreted and --target js (JS tests the
+; constructor name; specs/progress/2026-12-18-js-same-name-eq-dispatch-missing.md).
+(rule
+ (targets native_same_name_eq_dispatch native_same_name_eq_dispatch.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/same_name_eq_dispatch.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_same_name_eq_dispatch
+        native/same_name_eq_dispatch.march)
+   (with-stdout-to native_same_name_eq_dispatch.out
+        (system "./native_same_name_eq_dispatch")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/same_name_eq_dispatch.expected native_same_name_eq_dispatch.out)))
+
+(rule
+ (targets interp_same_name_eq_dispatch.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/same_name_eq_dispatch.march))
+ (action
+  (with-stdout-to interp_same_name_eq_dispatch.out
+    (run %{exe:../bin/main.exe} native/same_name_eq_dispatch.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/same_name_eq_dispatch.expected interp_same_name_eq_dispatch.out)))
+
+(rule
+ (targets js_same_name_eq_dispatch.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/same_name_eq_dispatch.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_same_name_eq_dispatch.mjs native/same_name_eq_dispatch.march)))
+
+(rule
+ (targets js_same_name_eq_dispatch.out)
+ (deps js_same_name_eq_dispatch.mjs march_runtime.mjs)
+ (action (with-stdout-to js_same_name_eq_dispatch.out (run node js_same_name_eq_dispatch.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/same_name_eq_dispatch.expected js_same_name_eq_dispatch.out)))
+
 (rule
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest)

@@ -87,6 +87,10 @@ type ctx = {
   (* type key → name of its generated `__show$N` printer (see [show_expr]) *)
   show_buf : Buffer.t;
   (* the generated printers, appended after the functions (hoisted) *)
+  mutable dispatch_errors : string list;
+  (* same-short-name interface dispatches ([Dispatch_registry]) the JS value
+     layout cannot route (see [emit_iface_dispatch]); emit_module raises
+     Js_emit_error with them *)
 }
 
 let create_ctx ?(fn_lines=[]) () = {
@@ -116,6 +120,7 @@ let create_ctx ?(fn_lines=[]) () = {
   type_defs    = Hashtbl.create 16;
   show_fns     = Hashtbl.create 8;
   show_buf     = Buffer.create 256;
+  dispatch_errors = [];
 }
 
 let use_runtime ctx name = Hashtbl.replace ctx.runtime_uses name ()
@@ -928,6 +933,75 @@ let emit_direct_call ctx name args =
     if i > 0 then emit ctx ", "; emit_atom ctx a) args;
   if is_async_callee then emit ctx "))" else emit ctx ")"
 
+(* ── Same-short-name interface dispatch ──────────────────────────── *)
+
+(* Mono rewrites an interface-method call whose argument type's short name is
+   declared by two or more modules (`NA.Thing`, `NB.Thing`) to the sentinel
+   [__march_ifdispatch$<Iface>$<method>$<Short>], with the candidate impls in
+   [Dispatch_registry].  Native code switches on the value's globally unique
+   constructor tag ([Llvm_dispatch]); a JS value carries its constructor's
+   bare name in `$`, so the call becomes a chain of `a0.$ === "Ctor"` tests,
+   one impl per declaring type.  That works when the declaring types'
+   constructor names are disjoint; when two of them share a constructor name
+   (or a row's type has no constructors, a record) the value does not say
+   which type it is, and the build fails with a diagnostic rather than
+   calling the wrong impl.
+   specs/progress/2026-12-18-js-same-name-eq-dispatch-missing.md *)
+let emit_iface_dispatch ctx (sentinel : string) (args : Tir.atom list) =
+  let rows = match Dispatch_registry.lookup sentinel with Some r -> r | None -> [] in
+  let ctors_of qtype =
+    match find_type_def ctx qtype with
+    | Some (Tir.TDVariant (_, ctors)) -> List.map (fun (c, _) -> bare_ctor c) ctors
+    | _ -> []
+  in
+  let rows = List.map (fun (qtype, sym) -> (qtype, sym, ctors_of qtype)) rows in
+  let all_ctors = List.concat_map (fun (_, _, cs) -> cs) rows in
+  let shared =
+    List.sort_uniq String.compare
+      (List.filter (fun c -> List.length (List.filter (( = ) c) all_ctors) > 1) all_ctors) in
+  let empty = List.filter_map (fun (q, _, cs) -> if cs = [] then Some q else None) rows in
+  match args with
+  | a0 :: _ when rows <> [] && shared = [] && empty = [] ->
+    emit ctx "(";
+    let rec go = function
+      | [] -> ()
+      | [ (_, sym, _) ] -> emit_direct_call ctx sym args
+      | (_, sym, cs) :: rest ->
+        emit ctx "(";
+        List.iteri (fun i c ->
+            if i > 0 then emit ctx " || ";
+            emit_atom ctx a0; emit ctx (".$ === " ^ js_string_lit c)) cs;
+        emit ctx ") ? ";
+        emit_direct_call ctx sym args;
+        emit ctx " : ";
+        go rest
+    in
+    go rows;
+    emit ctx ")"
+  | _ ->
+    let types =
+      String.concat ", "
+        (List.sort_uniq String.compare (List.map (fun (q, _, _) -> "`" ^ q ^ "`") rows)) in
+    let why =
+      if shared <> [] then
+        Printf.sprintf "they share the constructor name%s %s, and a JS value records\n\
+                        only its constructor's name"
+          (if List.length shared > 1 then "s" else "")
+          (String.concat ", " (List.map (fun c -> "`" ^ c ^ "`") shared))
+      else if empty <> [] then
+        Printf.sprintf "%s has no constructors to tell it apart"
+          (String.concat ", " (List.map (fun q -> "`" ^ q ^ "`") empty))
+      else "no impl was found"
+    in
+    let msg =
+      Printf.sprintf
+        "error: same-named types %s cannot be told apart on the JavaScript\n\
+         target: %s. Rename a type or its constructors, or build a native/wasm target."
+        types why in
+    if not (List.mem msg ctx.dispatch_errors) then
+      ctx.dispatch_errors <- ctx.dispatch_errors @ [ msg ];
+    emit ctx "undefined"
+
 (* ── Forward declarations ────────────────────────────────────────── *)
 
 let rec emit_val  ctx expr = emit_val_impl  ctx expr
@@ -946,6 +1020,9 @@ and emit_val_impl ctx expr =
      below (see [shadows_js_builtin]). *)
   | Tir.EApp (f, args) when shadows_js_builtin ctx f.Tir.v_name ->
     emit_direct_call ctx f.Tir.v_name args
+
+  | Tir.EApp (f, args) when Dispatch_registry.is_sentinel f.Tir.v_name ->
+    emit_iface_dispatch ctx f.Tir.v_name args
 
   | Tir.EApp (f, args) ->
     let name = f.Tir.v_name in
@@ -2343,8 +2420,8 @@ let emit_module ?(source_file="") ?(fn_lines=[]) ?(int_check=false) (m : Tir.tir
          | Some loc when loc <> "" -> " (called from " ^ loc ^ ")"
          | _ -> "")
   ) unmapped_names in
-  if extern_msgs <> [] || unmapped_msgs <> [] then
-    raise (Js_emit_error (extern_msgs @ unmapped_msgs));
+  if extern_msgs <> [] || unmapped_msgs <> [] || ctx.dispatch_errors <> [] then
+    raise (Js_emit_error (extern_msgs @ unmapped_msgs @ ctx.dispatch_errors));
   let (extern_imports, extern_consts) = emit_extern_bridges ctx used_ed in
   (* Chunk B: __js_err_to helper — emitted only when at least one raises extern is used *)
   let raises_helper =

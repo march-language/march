@@ -15493,6 +15493,53 @@ let test_payload_atom_compiled () =
       (js_expected ^ "\nEXIT:0\n") js_out
   end
 
+(* `--target js`, `==` on two same-short-name types whose constructors share
+   a name: a JS value records only its constructor's bare name, so nothing
+   tells the two types apart at run time.  The build fails with a diagnostic
+   naming both types, rather than calling either impl.  (Distinct constructor
+   names dispatch: test/native/same_name_eq_dispatch.march.)
+   specs/progress/2026-12-18-js-same-name-eq-dispatch-missing.md *)
+let test_js_same_name_eq_shared_ctor_rejected () =
+  if Sys.command "command -v node >/dev/null 2>&1" <> 0 then
+    print_endline "  SKIP: node not on PATH (JS same-name dispatch)"
+  else begin
+    let src = {|mod Top do
+  needs IO.Console
+  mod NA do
+    type Thing = Same(Int)
+    impl Eq(Thing) do
+      fn eq(_x, _y) do true end
+    end
+    fn mk(n) do NA.Thing.Same(n) end
+  end
+  mod NB do
+    type Thing = Same(Int)
+    impl Eq(Thing) do
+      fn eq(_x, _y) do false end
+    end
+    fn mk(n) do NB.Thing.Same(n) end
+  end
+  fn main() do
+    println(to_string(NA.mk(1) == NA.mk(2)))
+    println(to_string(NB.mk(1) == NB.mk(1)))
+  end
+end
+|} in
+    let (project_root, main_exe, src, tmp) =
+      write_march_source ~name:"march_js_same_name_shared_ctor" src in
+    let mjs = Filename.concat tmp "same_name.mjs" in
+    let (crc, cout) = run_capture (Printf.sprintf "cd %s && %s --target js -o %s %s 2>&1"
+        (Filename.quote project_root) (Filename.quote main_exe)
+        (Filename.quote mjs) (Filename.quote src)) in
+    Alcotest.(check bool) ("--target js fails the build; output: " ^ cout) true (crc <> 0);
+    List.iter (fun needle ->
+        Alcotest.(check bool) (Printf.sprintf "output names %S; got: %s" needle cout)
+          true (try ignore (Str.search_forward (Str.regexp_string needle) cout 0); true
+                with Not_found -> false))
+      [ "same-named types `NA.Thing`, `NB.Thing` cannot be told apart";
+        "share the constructor name `Same`" ]
+  end
+
 (* ── Payload atoms are released ───────────────────────────────────────────
    A payload atom (`:item(s, n)`) is a heap cell; until `Atom` was reference
    counted it was never freed, nor was anything it held.  2,000 iterations
@@ -24411,6 +24458,8 @@ let codegen_suites =
             test_builtin_shadow_option_show;
         ] );
       ( "payload_atom_codegen", [
+          Alcotest.test_case "--target js rejects same-name types sharing a constructor name" `Quick
+            test_js_same_name_eq_shared_ctor_rejected;
           Alcotest.test_case "payload atoms match, show and compare compiled" `Quick
             test_payload_atom_compiled;
           Alcotest.test_case "payload-atom cells are released" `Quick
