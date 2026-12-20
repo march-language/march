@@ -58,6 +58,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- `derive Hash` on a record no longer throws a `RangeError` under `--target js`. A derived
+  record hash now masks each step to 48 bits, as the tuple and container impls do, so
+  derived record hash values change on every backend.
 - Under `--jit` and the JIT REPL, `==` on a `List`, `Option` or `Result` of a type with a
   hand-written `impl Eq`, and on `Decimal`, now calls that impl, as compiled and interpreted
   code do. It compared structurally before (`[Frac(1, 2)] == [Frac(2, 4)]` was `false`).

@@ -39,4 +39,8 @@ hash ((1,2),[3]) == itself: true
 hash (1,2) != hash (2,1): true
 hash () = 0
 hash None = 0
+hash rec == itself: true
+hash rec != swapped: true
+hashmap rec r1: Some(r1)
+hashmap rec r3: None
 hash big list == itself: true

@@ -471,9 +471,9 @@ hash a key, and `Enum.uniq`, `uniq_by`, `frequencies` and `frequencies_ord`, say
 
 Built in: `Int`, `Float`, `String`, `Bool`, `Unit` and `Atom`, and tuples (2 to 5
 elements), `List(a)`, `Option(a)` and `Result(a, e)` whenever their parts have `Hash`.
-Equal values hash equal: `0.0` and `-0.0` hash the same. A container combines its parts'
-hashes as `acc * 31 + h` with both sides first masked to 48 bits, so the result stays below
-2^53 and `--target js` computes it too. A payload atom (`:foo(1)`) hashes as the string of
+Equal values hash equal: `0.0` and `-0.0` hash the same. A container, and a record with `derive Hash`,
+combines its parts' hashes as `acc * 31 + h` with both sides first masked to 48 bits, so the
+result stays below 2^53 and `--target js` computes it too. A payload atom (`:foo(1)`) hashes as the string of
 its printed form (`"foo(1)"`). The interpreter and a compiled program give the same `hash`
 value for the same value, with one exception: a payload atom carrying a list, tuple or
 other constructor value, which a compiled program prints wrongly and so hashes differently

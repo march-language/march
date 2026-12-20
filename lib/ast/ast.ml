@@ -819,4 +819,6 @@ let deprecation_of_fn (fd : fn_def) : string option =
 let unshadowable_builtins : (string * string) list =
   [ ("$int_wrapping_add", "int_wrapping_add");
     ("$int_wrapping_mul", "int_wrapping_mul");
+    ("$int_and", "int_and");
+    ("$int_shl", "int_shl");
     ("$float_to_int", "float_to_int") ]
