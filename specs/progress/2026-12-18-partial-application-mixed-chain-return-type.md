@@ -21,3 +21,26 @@ local `go` calls `f(k, 0.5)` is rejected by the typechecker: "`mk` takes 1 argum
 handle. So no source program found produces the mixed chain; it may be unreachable. Keep the fix
 small if it is ever done (the one arm above), or close this once a lowering invariant rules the
 shape out.
+
+## Fixed (2026-12-20), pinned on hand-built TIR
+
+Tried again to reach it from source: a record field and a constructor field
+typed `Int -> r` with `r := Float -> String -> Float`, called with 2
+arguments (`b.f(2, 0.5)`, `Wrap(f) -> f(3, 0.25)`). Both reach
+`emit_callptr_closure` with the FLAT type `(Int, Float, String) -> Float`
+(the typechecker's view through `convert_ty`), which the 2026-12-17 arm
+already handles; the mixed chain shows up only on the erased default branch
+(`(Int) -> 'r`), which no call reaches. `lower_ty` makes single-parameter
+links and `convert_ty` one flat link, so no source program was found that
+produces the shape.
+
+The arm is added anyway (`lib/tir/llvm_emit_call.ml`, `uncurry_ret`): when
+the count ends inside a multi-parameter link, the result is
+`TFn(that link's remaining params, ret)`, as the flat arm does one level up.
+
+Test: "closure call ending inside a mixed TFn chain link" in
+`test/test_codegen.ml` (group `llvm_emit correctness`) emits a fn taking
+`f : TFn([Int], TFn([Float; String], Float))` that calls `f(k, 0.5)` and then
+the result with `"abc"`, inside a Float-returning fn, and counts
+`march_unbox_float` calls: 2 without the arm (the closure was unboxed as a
+Float), 1 with it.

@@ -21,3 +21,23 @@ right in both.
    `| _ ->` arm after the `DFn` / `DLet` cases) evaluates a `DImpl` in the interpreter only
    and never tells the JIT. Seen, not investigated further; calling
    `Repl_jit.register_module_decl` there, as the preload now does, is the likely fix.
+
+## Fixed (2026-12-20)
+
+1. **`:load FILE`.** `Repl_jit.register_module_decl` appended the module to
+   the session's lowering context BEFORE lowering it, so `collect_iface_impls`
+   met its impl first as context (module-nested: registered, body not
+   lowered) and then skipped it as already registered when the module itself
+   came by. `Hi$Mine.hi` was never compiled, and the module's own `main` and
+   every prompt call were ambiguous interface calls. The module is now
+   lowered with the context from before it and appended after.
+2. **An impl typed at the prompt.** `jit_register_mod` (`lib/repl/repl.ml`),
+   which the prompt path calls for a declaration, now hands a `DInterface`
+   or `DImpl` to `Repl_jit.register_module_decl`, as the preload does.
+
+Tests in `test/test_jit.ml`: "an impl typed at the prompt (JIT)" and "an
+impl in a :load-ed module (JIT)" (`Same.hi(Same.Mine(2))` and `Same.main()`).
+
+Still open, filed as
+`specs/todos/2026-12-20-jit-repl-loaded-module-impl-uncalled.md`: an impl in
+a `:load`ed module that nothing in the module calls is not compiled.
