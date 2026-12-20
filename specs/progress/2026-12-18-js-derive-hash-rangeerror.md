@@ -27,3 +27,23 @@ The container impls added in stdlib/prelude.march on 2026-12-18 avoid this by ma
 to 48 bits before combining, so the sum stays below 2^53. `derive Hash` could do the same, but
 that changes every derived hash value on every backend; or the JS target could wrap
 `int_wrapping_*` and fold instead of throwing. Done when the repro prints a value on JS.
+
+## Fixed (2026-12-20)
+
+`derive Hash` on a record now combines its fields as the prelude's tuple, List, Option and
+Result impls do: `acc * 31 + h` with `acc` and `h` first masked to 48 bits
+(`$int_and(_, $int_shl(1, 48) + -1)`), so every intermediate stays below 2^53 and the JS
+target's `int_wrapping_mul` never leaves its exact range. `$int_and` and `$int_shl` joined
+`Ast.unshadowable_builtins`, so a program's own `fn int_and` cannot capture the derived body.
+The mask is built from `int_shl`, not a literal, because the browser compiler's OCaml int is
+32-bit.
+
+This changes every derived record hash value with two or more fields, on every backend
+(`{ a: "hello", b: "world" }` was `-1061670938544083128`, now `7652497979699016`). The
+interpreter and compiled code still agree bit for bit; JS folds a hash above 2^53 as before,
+so its value differs (`7652497979691935`). A derived variant hash (the constructor index) and
+a one-field record (that field's hash) are unchanged.
+
+Tests: test/native/hash_containers (a derived record as a `HashMap` key and hash
+equalities, compiled, interpreted and `--target js`; JS threw the RangeError before) and
+test/native/hash_containers_values (the raw value, compiled and interpreted).

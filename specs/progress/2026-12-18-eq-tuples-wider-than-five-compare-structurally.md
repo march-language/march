@@ -33,3 +33,25 @@ tuple only if `$TupleN` has an impl; the prelude stops at 5.
 (e.g. 8 or 12, as other ML stdlibs do), or teach the emitter's structural tuple compare
 to call a component's impl when `needs_eq_dispatch` says the component needs one, which
 covers every arity. Then lift the arity cap in `eq_value` and update the fixture line.
+
+## Fixed (2026-12-20)
+
+Took the first suggested fix: stdlib/prelude.march now has `impl Eq` and `impl Ord` for
+tuples of 2 to 12 components (Rust's limit; generated in the same shape as the 2- to 5-ary
+impls). The interpreter's `eq_value` compares 2- to 12-tuples componentwise, and
+`Mono.needs_eq_dispatch` finds the impls by arity as before, so the three backends agree.
+
+Before, a 6-tuple was not `Ord` at all (`<` on one was a `missing_impl` error on every
+backend), and `==` on one ignored a component's hand-written `Eq`. A tuple of 13 or more
+components still compares structurally with `==` on every backend and is still not `Ord`;
+specs/lang/interfaces.md says so. The emitter-side alternative (a structural tuple compare
+that calls a component's impl) would cover every arity but needs the same change in the
+LLVM `==` helper, the JS runtime's `march_deep_eq` and the interpreter; not done.
+
+Tests: test/native/tuple_wide_ord (`==`, `<`, `<=`, `>`, `>=`, `compare` and a sort on 6-,
+8- and 12-tuples with a `Frac` component whose Eq/Ord compare by value; compiled,
+interpreted and `--target js` against one `.expected`; it did not typecheck before) and
+test/native/user_eq_dispatch (the 6-tuple line is now `true`, plus a 12-tuple `true` and a
+13-tuple `false`).
+
+Not changed: the tuple `Show` and `Hash` impls still stop at 5 components.

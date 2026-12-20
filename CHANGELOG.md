@@ -26,6 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- A warning, `self_recursive_impl`, for an `impl Eq` whose `eq` only does `a == b` (or
+  `eq(a, b)`) on its own parameters, or an `impl Ord` whose `compare` only calls `compare`:
+  such an impl calls itself forever. `march --explain self_recursive_impl` shows the fix.
+
 - **A callback parameter can be both `scoped` and `affine` (or `linear`):**
   `fn with_conn(c : Conn, f : scoped affine Conn -> r) : r`, also spelled `affine scoped
   Conn`. The callback may neither keep the value nor use it twice. Both spellings were parse
@@ -62,6 +66,19 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- Tuples of 6 to 12 components are `Eq` and `Ord` through each component's own impl, on
+  every backend. Before, `<` on a 6-tuple was a missing-impl error and `==` on one ignored a
+  component's hand-written `Eq`. A 13-tuple or wider still compares structurally.
+- `--target js` builds a program that calls `==` (or another interface method) on two
+  same-named types from different modules, each with its own impl. It failed with "builtin
+  `__march_ifdispatch$...` has no JavaScript-target implementation". If the two types share
+  a constructor name, JS cannot tell them apart and the build names both types instead.
+- `derive Hash` on a record no longer throws a `RangeError` under `--target js`. A derived
+  record hash now masks each step to 48 bits, as the tuple and container impls do, so
+  derived record hash values change on every backend.
+- Under `--jit` and the JIT REPL, `==` on a `List`, `Option` or `Result` of a type with a
+  hand-written `impl Eq`, and on `Decimal`, now calls that impl, as compiled and interpreted
+  code do. It compared structurally before (`[Frac(1, 2)] == [Frac(2, 4)]` was `false`).
 - **A failed `assert` inside the stdlib names its file `stdlib/<file>`**, not the path the
   compiler found it at, so the report (and the compiled binary's IR) no longer depends on
   where March is installed.

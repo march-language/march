@@ -28,3 +28,16 @@ program runs interpreted (OCaml `Hashtbl.hash` fallback) but fails at `--compile
 implementation for `Point`). Done when either the constraint is inferred onto an
 unannotated generic caller's scheme, or the remaining stdlib hashing functions state it and the
 gap for user wrappers is documented.
+
+## Notes (2026-12-20, not fixed)
+
+A temporary probe in `discharge_constraints` (print every `CInterface("Hash", TVar _)` it
+skips) run over a program using HashMap listed the unconstrained generic hashers it reached:
+`Set.key_hash` (and so Set's singleton, contains, insert, remove, union, intersection,
+difference, is_subset, from_list, eq), `LinearMap` put/take/take_slot/fill/member,
+`Crdt.equal` (crdt.march, `T(x)`), `Map.from_list_string`/`from_list_int` (concrete, fine),
+and local `go` helpers inside already-constrained Map/HashMap/Enum fns. Running the probe
+over every stdlib file one at a time (`march --check stdlib/X.march`, fresh HOME: `--check`
+results are cached) would give the full list. Several Set functions have unannotated
+params (`contains(s, elem, cmp)`), so stating `when Hash(a)` needs annotations, which may
+move the Set refinement proofs; check test_refinecheck's Set cases with CI's z3.

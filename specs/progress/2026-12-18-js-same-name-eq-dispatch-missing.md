@@ -52,3 +52,22 @@ implements and the JS emitter does not.
 constructor tag / type identity to the right impl, as `llvm_emit` does), which also fixes
 same-short-name general-interface dispatch under JS. Add the program above as a JS
 golden.
+
+## Fixed (2026-12-20)
+
+`Js_emit` now emits the `__march_ifdispatch$<Iface>$<method>$<Short>` sentinel
+(`emit_iface_dispatch`). Native code switches on the value's globally unique constructor
+tag (`Llvm_dispatch`); a JS value carries only its constructor's bare name in `$`, so the
+call becomes `(a0.$ === "TA" || ...) ? impl_A(args) : impl_B(args)`, one test per
+constructor of each declaring type (from `Dispatch_registry`'s rows and the module's type
+defs). This covers `==` and any same-short-name general-interface method.
+
+When the declaring types share a constructor name (both `type Thing = Same(Int)`), or a
+row's type has no constructors, a JS value cannot say which type it is. The build then fails
+with "same-named types `NA.Thing`, `NB.Thing` cannot be told apart on the JavaScript
+target: they share the constructor name `Same` ...", instead of calling the wrong impl.
+Native backends still dispatch that case correctly.
+
+Tests: test/native/same_name_eq_dispatch (the repro plus a nullary constructor and `!=`,
+compiled, interpreted and `--target js` against one `.expected`; JS failed to build before)
+and test_codegen "--target js rejects same-name types sharing a constructor name".

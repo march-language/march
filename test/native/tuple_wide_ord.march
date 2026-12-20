@@ -1,0 +1,36 @@
+-- `<` / `compare` and `==` on tuples of 6 to 12 components, through each
+-- component's own Ord / Eq impl, on every backend. The prelude's tuple impls
+-- stopped at 5 components, so a 6-tuple was not Ord at all and its `==`
+-- ignored a component's hand-written Eq
+-- (specs/progress/2026-12-18-eq-tuples-wider-than-five-compare-structurally.md).
+mod Main do
+  needs IO.Console
+
+  -- Ordered and compared by value, not by representation.
+  type Frac = Frac(Int, Int)
+  impl Eq(Frac) do
+    fn eq(a, b) do
+      match (a, b) do (Frac(n1, d1), Frac(n2, d2)) -> n1 * d2 == n2 * d1 end
+    end
+  end
+  impl Ord(Frac) do
+    fn compare(a, b) do
+      match (a, b) do (Frac(n1, d1), Frac(n2, d2)) -> compare(n1 * d2, n2 * d1) end
+    end
+  end
+
+  fn main() do
+    let h = Frac(1, 2)
+    let h2 = Frac(2, 4)
+    let t = Frac(1, 3)
+    println(to_string((h, 1, 2, 3, 4, 5) == (h2, 1, 2, 3, 4, 5)))
+    println(to_string((h, 1, 2, 3, 4, 5) < (h2, 1, 2, 3, 4, 6)))
+    println(to_string((t, 9, 9, 9, 9, 9) < (h, 0, 0, 0, 0, 0)))
+    println(to_string((h, 1, 2, 3, 4, 5) <= (h2, 1, 2, 3, 4, 5)))
+    println(to_string((1, 2, 3, 4, 5, 6, 7, h) > (1, 2, 3, 4, 5, 6, 7, t)))
+    println(to_string(compare((1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, h), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, h2))))
+    println(to_string((1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, h) >= (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, t)))
+    let sorted = List.sort_by([(2, 0, 0, 0, 0, h), (1, 0, 0, 0, 0, h), (1, 0, 0, 0, 0, t)], fn (a, b) -> a <= b)
+    println(to_string(List.map(sorted, fn s -> match s do (k, _, _, _, _, Frac(n, d)) -> (k, n, d) end)))
+  end
+end

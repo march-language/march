@@ -11,6 +11,12 @@
 mod Main do
   needs IO.Console
 
+  -- A derived record hash combines its fields as the containers do, masked to
+  -- 48 bits; unmasked, `--target js` threw a RangeError
+  -- (specs/progress/2026-12-18-js-derive-hash-rangeerror.md).
+  type Rec = { a : String, b : String }
+  derive Eq, Hash for Rec
+
   pfn pair_lt(a : (Int, Int)) : (Int, Int) -> Bool do
     fn b -> a < b
   end
@@ -92,6 +98,14 @@ mod Main do
     println("hash (1,2) != hash (2,1): " ++ bool_s(hash((1, 2)) != hash((2, 1))))
     println("hash () = " ++ int_to_string(hash(())))
     println("hash None = " ++ int_to_string(hash(None)))
+
+    -- A derived record hash, and a record as a HashMap key.
+    let r1 = { a: "hello", b: "world" }
+    println("hash rec == itself: " ++ bool_s(hash(r1) == hash({ a: "hello", b: "world" })))
+    println("hash rec != swapped: " ++ bool_s(hash(r1) != hash({ a: "world", b: "hello" })))
+    let hr = HashMap.from_list([(r1, "r1"), ({ a: "x", b: "y" }, "r2")])
+    println("hashmap rec r1: " ++ show_opt(HashMap.get(hr, { a: "hello", b: "world" })))
+    println("hashmap rec r3: " ++ show_opt(HashMap.get(hr, { a: "x", b: "z" })))
 
     -- A long list hashes without overflowing the stack.
     let big = build(1000000, Nil)

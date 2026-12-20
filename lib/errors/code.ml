@@ -199,6 +199,7 @@ let role_grant_unverified = "role_grant_unverified"
 let role_needs_invalid = "role_needs_invalid"
 let root_cap_reference = "root_cap_reference"
 let satisfy_missing_fn = "satisfy_missing_fn"
+let self_recursive_impl = "self_recursive_impl"
 let semicolon_separator = "semicolon_separator"
 let send_wrong_actor = "send_wrong_actor"
 let session_choice_label = "session_choice_label"
@@ -451,6 +452,7 @@ let all = [
   role_needs_invalid;
   root_cap_reference;
   satisfy_missing_fn;
+  self_recursive_impl;
   semicolon_separator;
   send_wrong_actor;
   session_choice_label;
@@ -616,7 +618,7 @@ let category_table : (string * string list) list = [
     solver_version_mismatch ];
   "RECURSION", [
     diverges_conflict; invalid_decreases; non_tail_recursion;
-    termination_unproved ];
+    self_recursive_impl; termination_unproved ];
   "CONTRACT", [
     deterministic_violation; no_alloc; no_alloc_candidate; no_alloc_policy;
     no_alloc_transient; no_alloc_unchecked; no_extern_violation;

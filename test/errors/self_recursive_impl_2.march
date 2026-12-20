@@ -1,0 +1,15 @@
+-- The old "coherence witness" idiom: before `==` called a hand-written impl
+-- when compiled, this compared structurally; now it never returns.
+mod Main do
+  needs IO.Console
+
+  type Color = Red | Green
+
+  impl Eq(Color) do
+    fn eq(x, y) do eq(x, y) end
+  end
+
+  fn main() do
+    println(to_string(Red == Green))
+  end
+end
