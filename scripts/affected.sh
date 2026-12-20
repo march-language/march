@@ -159,14 +159,28 @@ classify() {
       # hcr_stub.so is also a dependency of forge's test_deploy_plan.
       add DUNE @test/runtest-hcr-runtime @forge/test/runtest
       reason "$f" "@test/runtest-hcr-runtime, forge tests" ;;
-    runtime/march_hpack.*|runtime/march_hpack_tables.h|runtime/march_h2_frame.*)
-      # The HTTP/2 codec is unit-test-only in runtime/sources.list: no program
-      # links it yet, so only its C test and the manifest check can see it.
-      # When march_h2_conn.c links it into the server, drop this rule.
-      add DUNE @test/runtest-h2-codec; add CHECKS scripts/check-runtime-sources.sh
-      reason "$f" "@test/runtest-h2-codec; runtime manifest" ;;
+    runtime/march_hpack.*|runtime/march_hpack_tables.h|runtime/march_h2_*)
+      # The HTTP/2 codec and engine: their C unit tests, then everything any
+      # runtime file selects (the runtime/* rule below, repeated): the server
+      # links them, and the stdlib suite holds its HTTP/2 end-to-end test.
+      add DUNE @test/runtest-h2-codec @test/runtest-h2-conn
+      add SUITES codegen stdlib test_jit test_reports cap_conformance authority
+      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh
+      note "runtime: two-node and sanitizer sweeps not run (scripts/two-node.sh, specs/lang/golden/sanitize.sh)"
+      reason "$f" "@test/runtest-h2-codec, @test/runtest-h2-conn, h2spec, runtime suites" ;;
+    runtime/march_http*|runtime/march_tls*)
+      # The HTTP server and TLS: h2spec (CI's h2spec job runs on these too),
+      # then everything any runtime file selects (the runtime/* rule below).
+      add SUITES codegen stdlib test_jit test_reports cap_conformance authority
+      add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh scripts/h2spec.sh
+      note "runtime: two-node and sanitizer sweeps not run (scripts/two-node.sh, specs/lang/golden/sanitize.sh)"
+      reason "$f" "h2spec, runtime suites" ;;
     test/test_h2_codec.c|test/hpack_rfc7541_vectors.h|scripts/gen-hpack-tables.py)
       add DUNE @test/runtest-h2-codec; reason "$f" "@test/runtest-h2-codec" ;;
+    test/test_h2_conn.c)
+      add DUNE @test/runtest-h2-conn; reason "$f" "@test/runtest-h2-conn" ;;
+    scripts/h2spec.sh|test/h2spec/*)
+      add CHECKS scripts/h2spec.sh; reason "$f" "h2spec" ;;
     runtime/*)
       add SUITES codegen stdlib test_jit test_reports cap_conformance authority
       add CHECKS scripts/check-runtime-sources.sh scripts/check-actor-rc-stores.sh
@@ -317,6 +331,10 @@ cd "$ROOT" || exit 2
 for c in $CHECKS; do
   case "$c" in
     scripts/determinism-oracle.sh) step "$c --corpus small" bash "$c" --corpus small ;;
+    scripts/h2spec.sh)
+      # Runs the compiler (it reads runtime/ itself, so no restaging needed).
+      step "dune build bin/main.exe" dune build --root . bin/main.exe
+      step "$c" bash "$c" ;;
     specs/lang/refine/check_refine.sh)
       # Checks run before the suites build anything, and this one runs the compiler.
       step "dune build bin/main.exe" dune build --root . bin/main.exe

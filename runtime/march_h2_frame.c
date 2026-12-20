@@ -78,10 +78,12 @@ int march_h2_parse_frame(const march_h2_frame_header_t *h, const uint8_t *payloa
             out->dependency = d & 0x7fffffffu;
             out->weight = p[4];
             p += 5; len -= 5;
-            /* §5.3.1 (RFC 7540): a stream cannot depend on itself. */
-            if (out->dependency == sid) STREAM(MARCH_H2_PROTOCOL_ERROR);
         }
+        /* Set before the stream error below: the connection still decodes
+         * the block, or HPACK falls out of step with the peer. */
         out->payload = p; out->payload_len = len;
+        /* §5.3.1 (RFC 7540): a stream cannot depend on itself. */
+        if (fixed && out->dependency == sid) STREAM(MARCH_H2_PROTOCOL_ERROR);
         return MARCH_H2_FRAME_OK;
     }
     case MARCH_H2_PRIORITY:                                       /* §6.3 */

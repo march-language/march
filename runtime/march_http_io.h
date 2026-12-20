@@ -159,6 +159,18 @@ struct conn_state {
     int           read_pending;
     int           close_pending;
 
+    /* ── HTTP/2 (march_http_evloop.c, march_h2_conn.c) ───────────────── */
+    /* protos: the accepting listener's protocol list (march_tls_session.h
+     * packing).  h2_mode: 0 HTTP/1.1; 1 not decided yet (a listener that
+     * offers HTTP/2: waiting for ALPN, or sniffing the cleartext preface);
+     * 2 HTTP/2, driven by [h2]; 3 HTTP/2 finished: our side is shut and
+     * the loop discards what the peer still sends until it closes (a close
+     * with unread bytes would reset the connection, destroying our last
+     * frames before the peer reads them). */
+    uint32_t      protos;
+    int           h2_mode;
+    struct march_h2_conn *h2;   /* freed by the event loop (close_conn) */
+
     /* ── Free-list link ─────────────────────────────────────────────── */
     conn_state_t *next_free;
 };
@@ -182,6 +194,13 @@ typedef enum {
  *   IO_TOO_LARGE — the request at the front cannot fit march_http_max_request()
  *                  (its Content-Length says so, or its bytes already passed it) */
 io_result_t march_recv_nonblocking(conn_state_t *c);
+
+/* Read whatever has arrived into c->rbuf (decrypted, over TLS, after the
+ * handshake), with no HTTP/1.1 parsing: the HTTP/2 path and preface
+ * sniffing.  IO_COMPLETE: the transport is up and bytes may be in rbuf
+ * (c->read_more set if a full buffer cut the read short); IO_PARTIAL: the TLS
+ * handshake is not finished, or nothing arrived; IO_ERROR: closed or failed. */
+io_result_t march_recv_raw(conn_state_t *c);
 
 /* ── Non-blocking send ────────────────────────────────────────────────── */
 

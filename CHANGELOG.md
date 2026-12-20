@@ -37,9 +37,15 @@ git log is authoritative for exact commits.
 - **`HttpServer.listener(server, port, transport, protocols)`** serves extra ports from
   one `listen`: `Cleartext` or `Tls` (with the server's certificate), each with its own
   protocol list, which a TLS port offers in ALPN in that order. Up to 8, on the
-  event-loop server; `listen` refuses a port given twice, an empty list, a `Tls` port
-  without `tls`, and `Http2`, which is not served yet. The thread-pool server and the
-  interpreter refuse anything past one `plain_listener`.
+  event-loop server; `listen` refuses a port given twice, an empty list, and a `Tls` port
+  without `tls`. The thread-pool server and the interpreter refuse anything past one
+  `plain_listener`.
+
+- **HTTP/2 on `HttpServer.listener`.** A listener that lists `Http2` serves it over TLS
+  (ALPN `h2`) and in cleartext with prior knowledge (h2c), beside HTTP/1.1 on the same
+  port when both are listed. Handlers are unchanged. Requests are validated (malformed
+  ones are reset), and a handler that fails answers 500 on its own stream only. It passes
+  the h2spec conformance suite over TLS and h2c. Event-loop server only.
 
 - `Scheduler.stat(12)` reads how many `Actor.call`s are waiting for an answer, in both
   backends. A program that should have settled every call can check it ends at 0.

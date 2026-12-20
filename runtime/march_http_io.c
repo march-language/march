@@ -192,6 +192,59 @@ static io_result_t recv_tls(conn_state_t *c) {
     return peer_closed ? IO_ERROR : IO_PARTIAL;
 }
 
+io_result_t march_recv_raw(conn_state_t *c) {
+    /* The HTTP/2 path hands rbuf to its engine after every read, so the
+     * buffer stays one read's worth; a full one stops the read (read_more)
+     * rather than growing without bound. */
+    const size_t cap = 1u << 20;
+    int peer_closed = 0, got = 0;
+    c->read_more = 0;
+    if (c->tls) {
+        for (;;) {
+            char tmp[16384];
+            ssize_t n = recv(c->fd, tmp, sizeof tmp, 0);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                return IO_ERROR;
+            }
+            if (n == 0) { peer_closed = 1; break; }
+            if (mts_feed(c->tls, tmp, (size_t)n) != 0) return IO_ERROR;
+        }
+        if (!mts_is_established(c->tls)) {
+            mts_rc h = mts_handshake(c->tls);
+            if (h == MTS_FAIL) return IO_ERROR;
+            if (h != MTS_DONE) return peer_closed ? IO_ERROR : IO_PARTIAL;
+        }
+        for (;;) {
+            if (rbuf_reserve(c, cap) != 0) { c->read_more = 1; return IO_COMPLETE; }
+            size_t k = 0;
+            mts_rc r = mts_read(c->tls, c->rbuf + c->rbuf_len, c->rbuf_cap - c->rbuf_len, &k);
+            c->rbuf_len += k;
+            if (k) got = 1;
+            if (r == MTS_NEED_INPUT) break;
+            if (r == MTS_EOF) { peer_closed = 1; break; }
+            if (r == MTS_FAIL) return IO_ERROR;
+        }
+        if (peer_closed && !got) return IO_ERROR;
+        return IO_COMPLETE;          /* established: the caller checks ALPN */
+    }
+    for (;;) {
+        if (rbuf_reserve(c, cap) != 0) { c->read_more = 1; return IO_COMPLETE; }
+        ssize_t n = recv(c->fd, c->rbuf + c->rbuf_len, c->rbuf_cap - c->rbuf_len, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            return IO_ERROR;
+        }
+        if (n == 0) { peer_closed = 1; break; }
+        c->rbuf_len += (size_t)n;
+        got = 1;
+    }
+    if (peer_closed && !got) return IO_ERROR;
+    return got ? IO_COMPLETE : IO_PARTIAL;
+}
+
 int march_tls_write_iov(conn_state_t *c, const struct iovec *iov, int n) {
     for (int i = 0; i < n; i++)
         if (iov[i].iov_len && mts_write(c->tls, iov[i].iov_base, iov[i].iov_len) != 0)
