@@ -41,3 +41,29 @@ over every stdlib file one at a time (`march --check stdlib/X.march`, fresh HOME
 results are cached) would give the full list. Several Set functions have unannotated
 params (`contains(s, elem, cmp)`), so stating `when Hash(a)` needs annotations, which may
 move the Set refinement proofs; check test_refinecheck's Set cases with CI's z3.
+
+## Fixed (2026-12-20)
+
+Option (a): the constraint is inferred onto the caller's scheme. When a function is
+generalized, each pending `CInterface("Hash", v)` whose `v` is a variable the scheme
+quantifies is added to the scheme (`lift_pending_constraints` in
+lib/typecheck/typecheck_env.ml, interface list `inferred_scheme_ifaces`). It is called at
+all four generalization points in lib/typecheck/typecheck.ml: `check_fn` (top-level fns and
+impl methods), a local `fn` (`ELetFn` in `infer_block`), and block and module-level `let`
+bindings (a let-bound lambda). The constraint keeps the body's own variable: `instantiate`
+substitutes by id, and `generalize`'s fresh copies share the id. It also stays pending, where
+`discharge_constraints` skips it while it is a variable. Each instantiation re-raises it on
+the caller's type, so it climbs through any number of wrappers.
+
+The stdlib functions the probe above listed (Set, LinearMap, Crdt.equal, the local `go`
+helpers) get the constraint by the same inference, with no annotation: `Set.insert` and
+`Set.from_list` of a `Point` with no `Hash` are now `--check` errors. No stdlib file was
+edited, so the Set refinement proofs are untouched.
+
+Scope: `Hash` only. Inferring every interface would also reject programs that run today
+through a structural `Eq`/`Show`/`Ord` fallback, a language rule that needs its own decision.
+Documented in specs/lang/interfaces.md ("`Hash(a)`: Hashing").
+
+Tests: test/test_compiler.ml ("inferred Hash constraint ..." cases: two wrappers, a local
+fn, a let-bound lambda, and a `derive Hash` type that passes), and error-corpus cases
+test/errors/missing_impl_9 (the `Point` wrapper above) and missing_impl_10 (`Set.insert`).

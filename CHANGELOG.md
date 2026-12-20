@@ -72,6 +72,11 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- A function that hashes a generic parameter without `when Hash(k)` now gets the constraint
+  inferred, so `fn add(m, k) do HashMap.put(m, k, 1) end` called with a key type that has no
+  `Hash` is a `--check` error at the call instead of a `--compile` failure. The same holds
+  for every `Set` function that hashes an element.
+
 - **A compiled payload atom prints a List, tuple, record or constructor field.** `:q([1, 2])`
   printed `q(#<tag:1>)` and `:o(Some(1))` printed `o(1)`; they now print `q([1, 2])` and
   `o(Some(1))`, as interpreted and on `--target js`. A payload atom hashes its printed form, so

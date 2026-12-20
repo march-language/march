@@ -471,6 +471,14 @@ Required for keys in `Map` and elements in `Set`. The `Map` and `HashMap` functi
 hash a key, and `Enum.uniq`, `uniq_by`, `frequencies` and `frequencies_ord`, say so with
 `when Hash(k)`, so a key type with no `Hash` is rejected at `--check`.
 
+A function that hashes a generic parameter without saying `when Hash(k)` gets the
+constraint inferred: `fn add(m, k) do HashMap.put(m, k, 1) end` has the scheme of
+`fn add(m, k) when Hash(k)`, so `add(m, Point(1, 2))` is rejected at the call when `Point`
+has no `Hash`. This holds for a top-level or local `fn` and a lambda bound with `let`, and
+so for every `Set` function that hashes an element. It is inferred for `Hash` only: a
+missing `Eq`, `Ord`, `Show` or user interface on an unannotated generic parameter is still
+checked only where the type is concrete, so state `when C(a)` on a wrapper for those.
+
 Built in: `Int`, `Float`, `String`, `Bool`, `Unit` and `Atom`, and tuples (2 to 5
 elements), `List(a)`, `Option(a)` and `Result(a, e)` whenever their parts have `Hash`.
 Equal values hash equal: `0.0` and `-0.0` hash the same. A container, and a record with `derive Hash`,

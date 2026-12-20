@@ -6652,7 +6652,8 @@ and infer_block env exprs =
        && (match repr rhs_ty with TArrow _ | TVar _ -> false | _ -> true)
     then demote_to_level env.level rhs_ty;
     let gen_binding bnd = match bnd with
-      | (name, Mono t) -> (name, generalize env.level t)
+      | (name, Mono t) ->
+        (name, lift_pending_constraints env env.level (generalize env.level t))
       | other          -> other
     in
     let bindings' = match b.bind_pat with
@@ -6929,7 +6930,9 @@ and infer_block env exprs =
         ~span:sp ~reason:None fn_ty arrow_ty
     else
       unify env ~span:sp ~reason:None fn_ty arrow_ty;
-    let gen_ty = generalize (env.level - 1) arrow_ty in
+    let gen_ty =
+      lift_pending_constraints env (env.level - 1)
+        (generalize (env.level - 1) arrow_ty) in
     let env' = bind_var name.txt gen_ty env in
     (* Register this local fn's arity in [fn_arities] (mirrors the top-level
        `DFn` registration — see the [env_rec] comment above [check_fn]) so
@@ -7728,6 +7731,7 @@ let check_fn env (def : Ast.fn_def) fn_span : scheme =
       mark_trusted_linear_vars env def ~fn_span ~fn_tvars:!fn_tvars trusted_vars;
       settle_vault_pins param_tys;
       let base_sch = generalize env.level fn_ty in
+      lift_pending_constraints env env.level @@
       (match all_constraints with
        | [] -> base_sch
        | cs  ->
@@ -9242,7 +9246,8 @@ let rec check_decl env (d : Ast.decl) : env =
     if b.bind_ty = None then demote_block_vault_handle_vars rhs_ty;
     (* Generalise simple variable bindings at module level *)
     let gen_bnd bnd = match bnd with
-      | (name, Mono t) -> (name, generalize env.level t)
+      | (name, Mono t) ->
+        (name, lift_pending_constraints env env.level (generalize env.level t))
       | other          -> other
     in
     let bindings' = match b.bind_pat with

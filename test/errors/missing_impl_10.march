@@ -1,0 +1,9 @@
+-- EXPECT-ERROR: `Point` does not implement interface `Hash`.
+mod Main do
+  type Point = Point(Int, Int)
+
+  fn main() do
+    let s = Set.insert(Set.empty(), Point(1, 2), fn a -> fn b -> false)
+    Set.size(s)
+  end
+end

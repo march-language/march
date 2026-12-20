@@ -443,6 +443,9 @@ val generalize :
   int ->
   Typecheck_types.ty ->
   Typecheck_types.scheme
+val inferred_scheme_ifaces : string list
+val lift_pending_constraints :
+  env -> int -> Typecheck_types.scheme -> Typecheck_types.scheme
 val instantiate :
   ?use_span:Typecheck_types.Ast.span ->
   ?use_name:string ->
