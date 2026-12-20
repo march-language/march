@@ -453,7 +453,9 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
   let ambig = ref false in
   let site ~src ~name ~span ~call ~args target =
     if !ambig then Hashtbl.replace ambiguous span ();
-    sites := { s_src = src; s_name = name; s_span = span; s_call = call; s_args = args; s_target = target }
+    (* As written: an interpolation's `$to_string` is the `to_string` the
+       report names ([A.source_name]); [target] is already resolved. *)
+    sites := { s_src = src; s_name = A.source_name name; s_span = span; s_call = call; s_args = args; s_target = target }
              :: !sites
   in
   let top_of : (int, int) Hashtbl.t = Hashtbl.create 64 in

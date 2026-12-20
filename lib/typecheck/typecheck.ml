@@ -1858,6 +1858,8 @@ let call_arg_payload env (fname : string) (args : Ast.expr list) (sp : Ast.span)
   let pnames = match callee_call_arities env fname with
     | Some ps when List.length ps = List.length args -> Some (List.map fst ps)
     | _ -> None in
+  (* The callee as written (an interpolation's `$to_string` is `to_string`). *)
+  let fname = Ast.source_name fname in
   fun idx ->
     let param = match pnames with
       | Some ps when idx < List.length ps ->

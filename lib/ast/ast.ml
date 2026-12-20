@@ -831,3 +831,11 @@ let unshadowable_builtins : (string * string) list =
     scanner, the formatter) matches this name.
     specs/progress/2026-12-19-glob-import-to-string-breaks-interpolation.md *)
 let interp_to_string : string = "$to_string"
+
+(** The name a program wrote for callee [n]: an [unshadowable_builtins]
+    alias is generated code's spelling of the bare builtin, so anything shown
+    to a user (a report line, a diagnostic) names the bare one. *)
+let source_name (n : string) : string =
+  match List.assoc_opt n unshadowable_builtins with
+  | Some bare -> bare
+  | None -> n
