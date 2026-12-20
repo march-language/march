@@ -210,9 +210,13 @@ let make (base_lexer : Lexing.lexbuf -> Parser.token) : Lexing.lexbuf -> Parser.
          `f : scoped File.Handle -> r` (ocap phase 8b).  A type name follows it
          directly there, and a name is never followed by an upper-case name on
          the same line anywhere else (NL is a token here), so `scoped` stays
-         an ordinary name: stdlib/authority.march has a parameter called it. *)
+         an ordinary name: stdlib/authority.march has a parameter called it.
+         `scoped affine H` / `scoped linear H` too: those are keywords, which
+         no name is followed by on one line either. *)
       | Parser.LOWER_IDENT "scoped" ->
-        promote_to Parser.SCOPED ~when_:after_upper_ident
+        promote_to Parser.SCOPED ~when_:(function
+          | Parser.UPPER_IDENT _ | Parser.AFFINE | Parser.LINEAR -> true
+          | _ -> false)
       | Parser.LOWER_IDENT ("elif" | "elsif") ->
         promote_to Parser.ELIF ~when_:starts_condition
       (* `not` is an ordinary function name (`not(x)`, a user's own `fn not`),

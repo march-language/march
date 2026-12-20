@@ -1947,7 +1947,8 @@ end
 ```
 
 `scoped` is written only there (anywhere else is `scoped_misplaced`), and it is an ordinary
-name outside a type.
+name outside a type. It combines with `affine` or `linear`, in either order, for a handle the
+callback must also use at most once (or exactly once): `body : scoped affine Conn -> r`.
 
 ### Writing capture sets in a public signature
 

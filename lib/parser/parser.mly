@@ -480,6 +480,12 @@ let rec attach_needs (t : ty) (es : needs_elem list) : ty =
   | TyArrow (a, (TyArrow _ as r)) -> TyArrow (a, attach_needs r es)
   | t -> TyNeeds (t, es)
 
+(* `affine scoped H` means `scoped affine H`: keep `scoped` outermost. *)
+let scoped_outside lin (t : ty) : ty =
+  match t with
+  | TyScoped u -> TyScoped (TyLinear (lin, u))
+  | t -> TyLinear (lin, t)
+
 (* The two halves of a parsed function clause: its capabilities (a run-time
    limit, as before), and its capture variables (ocap phase 8c), which ride in
    the attributes as "needs_var:<name>" ([Ast.needs_vars_of_attrs]). *)
@@ -2025,8 +2031,10 @@ ty_atom:
       let joined = id.txt ^ "." ^ String.concat "." (List.map (fun (n : March_ast.Ast.name) -> n.txt) rest) in
       TyCon (mk_name joined $loc, []) }
   | id = upper_name { TyCon (id, []) }
-  | LINEAR; t = ty_atom { TyLinear (Linear, t) }
-  | AFFINE; t = ty_atom { TyLinear (Affine, t) }
+  (* `affine scoped H` is `scoped affine H`: `scoped` outermost, the one form
+     desugar takes off a callback's parameter type (desugar_fn_def_tys). *)
+  | LINEAR; t = ty_atom { scoped_outside Linear t }
+  | AFFINE; t = ty_atom { scoped_outside Affine t }
   | SCOPED; t = ty_atom { TyScoped t }
   | LPAREN; RPAREN { TyTuple [] }
   | LPAREN; t = ty; RPAREN { t }

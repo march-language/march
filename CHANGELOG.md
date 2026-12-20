@@ -26,6 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- **A callback parameter can be both `scoped` and `affine` (or `linear`):**
+  `fn with_conn(c : Conn, f : scoped affine Conn -> r) : r`, also spelled `affine scoped
+  Conn`. The callback may neither keep the value nor use it twice. Both spellings were parse
+  errors, and `scoped` alone dropped the affinity.
 - **`HttpServer.listener(server, port, transport, protocols)`** serves extra ports from
   one `listen`: `Cleartext` or `Tls` (with the server's certificate), each with its own
   protocol list, which a TLS port offers in ALPN in that order. Up to 8, on the

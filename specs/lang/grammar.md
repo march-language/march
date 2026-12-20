@@ -1605,8 +1605,9 @@ the list it sits in. A function's clause takes capture variables as well
 run-time limit.
 
 `scoped` is a soft keyword: the token filter promotes the identifier `scoped` to the
-marker only when an upper-case name follows it on the same line, so it stays an ordinary
-name everywhere else. The marker is well-formed only as the parameter of an arrow that is
+marker only when an upper-case name, `affine` or `linear` follows it on the same line, so
+it stays an ordinary name everywhere else. `scoped affine H` and `affine scoped H` are one
+type, `TyScoped (TyLinear (Affine, H))`: the parser keeps `scoped` outermost. The marker is well-formed only as the parameter of an arrow that is
 the type of a function's own parameter (`body : scoped File.Handle -> r`); desugaring
 removes it there, and one written anywhere else is the `scoped_misplaced` error.
 
