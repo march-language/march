@@ -26,6 +26,26 @@ typedef enum {
 } mts_rc;
 
 march_tls_session_t *mts_new_server(SSL_CTX *ctx);   /* NULL on failure; takes its own ref on ctx */
+
+/* Application protocols (ALPN).  A listener accepts a list of protocols,
+ * most preferred first, packed as 4-bit ids from the low nibble up
+ * (MTS_PROTOS(a, b) = a preferred, then b).  0 means [HTTP1], the behaviour
+ * before listeners carried a list. */
+#define MTS_PROTO_HTTP1 1u
+#define MTS_PROTO_H2    2u
+#define MTS_PROTOS(a, b) ((uint32_t)(a) | ((uint32_t)(b) << 4))
+/* Set the list this session's listener accepts; call before the handshake. */
+void   mts_set_protocols(march_tls_session_t *s, uint32_t protos);
+/* The server context's ALPN callback (SSL_CTX_set_alpn_select_cb): picks the
+ * first protocol of the session's list that the client offers (the server's
+ * order wins).  No match: no ALPN (served as HTTP/1.1) when the list has
+ * HTTP1, else the handshake fails with no_application_protocol.  Works on
+ * any SSL with no session attached as [HTTP1]. */
+int    mts_alpn_select_cb(SSL *ssl, const unsigned char **out, unsigned char *outlen,
+                          const unsigned char *in, unsigned int inlen, void *arg);
+/* The protocol agreed during the handshake (MTS_PROTO_*), 0 when none was
+ * (the client sent no ALPN, or none matched an [HTTP1, ...] list). */
+uint32_t mts_protocol(const march_tls_session_t *s);
 /* A session starts with one reference (its server connection's); mts_free
  * drops one, and the last one frees it. mts_retain takes another (a
  * registry lookup does, so a session never disappears under a WebSocket

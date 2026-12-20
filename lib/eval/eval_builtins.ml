@@ -4079,6 +4079,10 @@ let base_env : env =
       | [VInt _; _] ->
         eval_error "HttpServer: HTTPS and plain_listener need a compiled build (march --compile / forge build)"
       | _ -> eval_error "http_server_plain_listener(port, pipeline)"))
+  ; ("http_server_add_listener", VBuiltin ("http_server_add_listener", function
+      | [VInt _; VInt _; VInt _; _] ->
+        eval_error "HttpServer: extra listeners need a compiled build (march --compile / forge build)"
+      | _ -> eval_error "http_server_add_listener(port, tls, protos, pipeline)"))
   ; ("http_server_set_timeouts", VBuiltin ("http_server_set_timeouts", function
       | [VInt _; VInt _; VInt _] -> VUnit
       | _ -> eval_error "http_server_set_timeouts(handshake_secs, header_secs, progress_secs)"))

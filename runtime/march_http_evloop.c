@@ -393,18 +393,28 @@ extern _Atomic int g_http_shutdown;
 
 /* ── Per-thread event loop arguments ──────────────────────────────────── */
 
+/* One listening socket of this thread: the main port ([0]) or an extra
+ * listener (HttpServer.listener / plain_listener, g_march_https.listeners). */
 typedef struct {
-    int    listener_fd;   /* SO_REUSEPORT fd owned by this thread */
-    void  *pipeline;      /* March closure (Conn → Conn) */
-    int    is_tls;        /* listener_fd serves HTTPS */
-    int    plain_fd;      /* extra plain-HTTP listener, -1 if none */
-    void  *plain_pipeline;
-    int    port;          /* listener_fd's port (bound later in bootstrap mode) */
+    int      fd;          /* SO_REUSEPORT fd owned by this thread; -1 until bound
+                             (bootstrap mode: a TLS listener waits for a certificate) */
+    int      port;
+    int      tls;         /* serves HTTPS */
+    uint32_t protos;      /* its ALPN list (march_tls_session.h); 0 = [http/1.1] */
+    void    *pipeline;    /* March closure (Conn → Conn) */
+} evloop_listener_t;
+
+#define EVLOOP_MAX_LISTENERS (1 + MARCH_HTTP_MAX_LISTENERS)
+
+typedef struct {
+    int               n;
+    evloop_listener_t l[EVLOOP_MAX_LISTENERS];
 } evloop_thread_arg_t;
 
-/* epoll user data for the two listeners (a conn_state_t pointer otherwise). */
-#define EVLOOP_MAIN_LISTENER  ((void *)1)
-#define EVLOOP_PLAIN_LISTENER ((void *)2)
+/* epoll user data for listener i (a conn_state_t pointer otherwise; 3 is
+ * EVLOOP_WAKE).  No allocation lives at these addresses. */
+#define EVLOOP_LISTENER_TAG_BASE 16u
+#define EVLOOP_LISTENER_TAG(i) ((void *)(uintptr_t)(EVLOOP_LISTENER_TAG_BASE + (unsigned)(i)))
 
 /* ── Create a SO_REUSEPORT listener ───────────────────────────────────── */
 
@@ -441,7 +451,8 @@ static int create_reuseport_listener(int port) {
 
 /* ── Accept a new connection ──────────────────────────────────────────── */
 
-static void accept_connections(int listener_fd, int evfd, int is_tls, void *pipeline) {
+static void accept_connections(int listener_fd, int evfd, int is_tls, uint32_t protos,
+                               void *pipeline) {
     /* Accept in a loop — edge-triggered kqueue/epoll may batch multiple
      * ready connections into a single event. */
     for (;;) {
@@ -478,6 +489,8 @@ static void accept_connections(int listener_fd, int evfd, int is_tls, void *pipe
              * a later certificate swap leaves this connection's alone. */
             march_tls_session_t *s = mts_new_from_slot();
             if (!s) { close(cfd); conn_state_free(c); continue; }
+            /* ALPN follows the listener the client connected to. */
+            if (protos) mts_set_protocols(s, protos);
             c->tls = s;
             mts_registry_put(cfd, s);
             conn_set_phase(c, PH_HANDSHAKE);
@@ -1519,16 +1532,29 @@ static void handle_write(int evfd, conn_state_t *c) {
     if (c->rbuf_len > 0) handle_read(evfd, c);
 }
 
+/* Watch listener [k]'s socket for incoming connections (nothing for -1). */
+static void evloop_watch_listener(int evfd, int fd, int k) {
+    if (fd < 0) return;
+#if EVLOOP_USE_KQUEUE
+    (void)k;
+    struct kevent lev;
+    EV_SET(&lev, fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
+    kevent(evfd, &lev, 1, NULL, 0, NULL);
+#elif EVLOOP_USE_EPOLL
+    struct epoll_event lev;
+    lev.events   = EPOLLIN | EPOLLET;
+    lev.data.ptr = EVLOOP_LISTENER_TAG(k);
+    epoll_ctl(evfd, EPOLL_CTL_ADD, fd, &lev);
+#endif
+}
+
 /* ── Event loop (one per thread) ──────────────────────────────────────── */
 
 static void *evloop_run(void *arg) {
     evloop_thread_arg_t *targ = (evloop_thread_arg_t *)arg;
-    int    listener_fd    = targ->listener_fd;
-    void  *pipeline       = targ->pipeline;
-    int    is_tls         = targ->is_tls;
-    int    plain_fd       = targ->plain_fd;
-    void  *plain_pipeline = targ->plain_pipeline;
-    int    port           = targ->port;
+    int nl = targ->n;
+    evloop_listener_t ls[EVLOOP_MAX_LISTENERS];
+    memcpy(ls, targ->l, sizeof(evloop_listener_t) * (size_t)nl);
     free(targ);
 
     /* This OS thread runs compiled March code outside the scheduler — force
@@ -1540,39 +1566,23 @@ static void *evloop_run(void *arg) {
     int evfd = kqueue();
     if (evfd < 0) {
         fprintf(stderr, "march: kqueue() failed: %s\n", strerror(errno));
-        close(listener_fd);
+        for (int k = 0; k < nl; k++) if (ls[k].fd >= 0) close(ls[k].fd);
         return NULL;
     }
 
-    /* Register the listener for read events. */
-    struct kevent lev;
-    if (listener_fd >= 0) {
-        EV_SET(&lev, listener_fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
-        kevent(evfd, &lev, 1, NULL, 0, NULL);
-    }
-    if (plain_fd >= 0) {
-        EV_SET(&lev, plain_fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
-        kevent(evfd, &lev, 1, NULL, 0, NULL);
-    }
+    /* Register the listeners for read events. */
+    for (int k = 0; k < nl; k++) evloop_watch_listener(evfd, ls[k].fd, k);
 
     struct kevent events[EVLOOP_MAX_EVENTS];
 #elif EVLOOP_USE_EPOLL
     int evfd = epoll_create1(EPOLL_CLOEXEC);
     if (evfd < 0) {
         fprintf(stderr, "march: epoll_create1() failed: %s\n", strerror(errno));
-        close(listener_fd);
+        for (int k = 0; k < nl; k++) if (ls[k].fd >= 0) close(ls[k].fd);
         return NULL;
     }
 
-    struct epoll_event lev;
-    lev.events  = EPOLLIN | EPOLLET;
-    lev.data.ptr = EVLOOP_MAIN_LISTENER;
-    if (listener_fd >= 0) epoll_ctl(evfd, EPOLL_CTL_ADD, listener_fd, &lev);
-    if (plain_fd >= 0) {
-        lev.events  = EPOLLIN | EPOLLET;
-        lev.data.ptr = EVLOOP_PLAIN_LISTENER;
-        epoll_ctl(evfd, EPOLL_CTL_ADD, plain_fd, &lev);
-    }
+    for (int k = 0; k < nl; k++) evloop_watch_listener(evfd, ls[k].fd, k);
 
     struct epoll_event events[EVLOOP_MAX_EVENTS];
 #endif
@@ -1588,21 +1598,13 @@ static void *evloop_run(void *arg) {
     /* ── Main event loop ──────────────────────────────────────────── */
     while (!atomic_load_explicit(&g_http_shutdown, memory_order_relaxed)) {
         if (tl_evctx) march_reclaim_quiescent();
-        /* Bootstrap mode: bind the HTTPS listener once a certificate exists
+        /* Bootstrap mode: bind the TLS listeners once a certificate exists
          * (checked at least once a second, the loop's longest wait). */
-        if (listener_fd < 0 && !march_https_awaiting_cert()) {
-            listener_fd = create_reuseport_listener(port);
-            if (listener_fd >= 0) {
-#if EVLOOP_USE_KQUEUE
-                struct kevent bev;
-                EV_SET(&bev, listener_fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
-                kevent(evfd, &bev, 1, NULL, 0, NULL);
-#elif EVLOOP_USE_EPOLL
-                struct epoll_event bev;
-                bev.events   = EPOLLIN | EPOLLET;
-                bev.data.ptr = EVLOOP_MAIN_LISTENER;
-                epoll_ctl(evfd, EPOLL_CTL_ADD, listener_fd, &bev);
-#endif
+        if (!march_https_awaiting_cert()) {
+            for (int k = 0; k < nl; k++) {
+                if (ls[k].fd >= 0 || !ls[k].tls) continue;
+                ls[k].fd = create_reuseport_listener(ls[k].port);
+                evloop_watch_listener(evfd, ls[k].fd, k);
             }
         }
 
@@ -1633,12 +1635,10 @@ static void *evloop_run(void *arg) {
             int            ident = (int)events[i].ident;
             conn_state_t  *c     = (conn_state_t *)events[i].udata;
 
-            if (listener_fd >= 0 && ident == listener_fd) {
-                accept_connections(listener_fd, evfd, is_tls, pipeline);
-                continue;
-            }
-            if (plain_fd >= 0 && ident == plain_fd) {
-                accept_connections(plain_fd, evfd, 0, plain_pipeline);
+            int lk = -1;
+            for (int k = 0; k < nl; k++) if (ls[k].fd >= 0 && ident == ls[k].fd) { lk = k; break; }
+            if (lk >= 0) {
+                accept_connections(ls[lk].fd, evfd, ls[lk].tls, ls[lk].protos, ls[lk].pipeline);
                 continue;
             }
             if (events[i].filter == EVFILT_USER)
@@ -1659,12 +1659,10 @@ static void *evloop_run(void *arg) {
 #elif EVLOOP_USE_EPOLL
             conn_state_t *c = (conn_state_t *)events[i].data.ptr;
 
-            if (c == EVLOOP_MAIN_LISTENER) {
-                accept_connections(listener_fd, evfd, is_tls, pipeline);
-                continue;
-            }
-            if (c == EVLOOP_PLAIN_LISTENER) {
-                accept_connections(plain_fd, evfd, 0, plain_pipeline);
+            if ((uintptr_t)c >= EVLOOP_LISTENER_TAG_BASE
+                    && (uintptr_t)c < EVLOOP_LISTENER_TAG_BASE + (uintptr_t)nl) {
+                int lk = (int)((uintptr_t)c - EVLOOP_LISTENER_TAG_BASE);
+                accept_connections(ls[lk].fd, evfd, ls[lk].tls, ls[lk].protos, ls[lk].pipeline);
                 continue;
             }
             if (c == EVLOOP_WAKE) {       /* hosted procs: run below */
@@ -1720,8 +1718,7 @@ static void *evloop_run(void *arg) {
     tl_evctx = NULL;
     free(tl_tw);                             /* every connection is closed */
     tl_tw = NULL;
-    if (listener_fd >= 0) close(listener_fd);
-    if (plain_fd >= 0) close(plain_fd);
+    for (int k = 0; k < nl; k++) if (ls[k].fd >= 0) close(ls[k].fd);
     close(evfd);
     return NULL;
 }
@@ -1747,35 +1744,42 @@ static void evloop_spawn_all(void *argp) {
     s->started = 0;
     int bootstrap = march_https_awaiting_cert();
     for (int i = 0; i < s->nthreads; i++) {
-        int lfd = bootstrap ? -1 : create_reuseport_listener(s->port);
-        if (lfd < 0 && !bootstrap) {
-            fprintf(stderr, "march: SO_REUSEPORT listener[%d] failed: %s\n",
-                    i, strerror(errno));
+        evloop_thread_arg_t *arg = malloc(sizeof(evloop_thread_arg_t));
+        if (!arg) continue;
+        /* [0] the main port; then the extra listeners, in the order added. */
+        arg->n = 0;
+        evloop_listener_t *m = &arg->l[arg->n++];
+        m->port = s->port; m->tls = g_march_https.tls;
+        m->protos = g_march_https.main_protos; m->pipeline = s->pipeline;
+        for (int k = 0; k < g_march_https.nlisteners; k++) {
+            const march_http_listener_t *x = &g_march_https.listeners[k];
+            evloop_listener_t *e = &arg->l[arg->n++];
+            e->port = x->port; e->tls = x->tls; e->protos = x->protos; e->pipeline = x->pipeline;
+        }
+        /* Bind now, except a TLS listener while no certificate exists: the
+         * loop binds it once one is installed. */
+        int ok = 1;
+        for (int k = 0; k < arg->n; k++) {
+            evloop_listener_t *e = &arg->l[k];
+            e->fd = (e->tls && bootstrap) ? -1 : create_reuseport_listener(e->port);
+            if (e->fd < 0 && !(e->tls && bootstrap)) {
+                fprintf(stderr, "march: SO_REUSEPORT listener[%d] on port %d failed: %s\n",
+                        i, e->port, strerror(errno));
+                /* The main port is the server: without it this thread is
+                 * useless.  An extra port that fails is reported and left. */
+                if (k == 0) ok = 0;
+            }
+        }
+        if (!ok) {
+            for (int k = 0; k < arg->n; k++) if (arg->l[k].fd >= 0) close(arg->l[k].fd);
+            free(arg);
             continue;
         }
-        int pfd = -1;
-        if (g_march_https.plain_port > 0 && g_march_https.plain_pipeline) {
-            pfd = create_reuseport_listener(g_march_https.plain_port);
-            if (pfd < 0)
-                fprintf(stderr, "march: plain listener[%d] on port %d failed: %s\n",
-                        i, g_march_https.plain_port, strerror(errno));
-        }
-
-        evloop_thread_arg_t *arg = malloc(sizeof(evloop_thread_arg_t));
-        if (!arg) { if (lfd >= 0) close(lfd); if (pfd >= 0) close(pfd); continue; }
-        arg->listener_fd    = lfd;
-        arg->pipeline       = s->pipeline;
-        arg->is_tls         = g_march_https.tls;
-        arg->plain_fd       = pfd;
-        arg->plain_pipeline = g_march_https.plain_pipeline;
-        arg->port           = s->port;
-
         if (pthread_create(&s->threads[s->started], NULL, evloop_run, arg) != 0) {
             fprintf(stderr, "march: evloop thread[%d] create failed: %s\n",
                     i, strerror(errno));
+            for (int k = 0; k < arg->n; k++) if (arg->l[k].fd >= 0) close(arg->l[k].fd);
             free(arg);
-            if (lfd >= 0) close(lfd);
-            if (pfd >= 0) close(pfd);
             continue;
         }
         s->started++;
@@ -1795,8 +1799,11 @@ void march_evloop_server_listen(int port, void *pipeline) {
     fprintf(stderr, "march: event-loop server starting on port %d%s "
             "(%d threads, SO_REUSEPORT)\n", port,
             g_march_https.tls ? " (HTTPS)" : "", nthreads);
-    if (g_march_https.plain_port > 0 && g_march_https.plain_pipeline)
-        fprintf(stderr, "march: plain HTTP listener on port %d\n", g_march_https.plain_port);
+    for (int k = 0; k < g_march_https.nlisteners; k++) {
+        const march_http_listener_t *x = &g_march_https.listeners[k];
+        fprintf(stderr, "march: %s listener on port %d\n",
+                x->tls ? "HTTPS" : "plain HTTP", x->port);
+    }
 
     pthread_t *threads = malloc(sizeof(pthread_t) * (size_t)nthreads);
     if (!threads) {

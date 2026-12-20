@@ -497,6 +497,19 @@ mod HttpServer do
   -- the PEM text itself.
   type TlsSource = TlsFiles(String, String) | TlsPem(String, String)
 
+  -- How an extra `listener` carries its connections: `Cleartext` TCP, or
+  -- `Tls` with the certificate `tls` installed for the server.
+  type Transport = Cleartext | Tls
+
+  -- An application protocol a listener speaks, listed most preferred first.
+  -- Over TLS the list is offered in ALPN in that order. `Http2` is not served
+  -- yet: `listen` refuses a listener that names it.
+  type Protocol = Http1 | Http2
+
+  -- An extra listener: port, transport, protocols, and its own plugs (None:
+  -- the server's).
+  type ListenerSpec = ListenerSpec(Int, Transport, List(Protocol), Option(List(Conn -> Conn)))
+
   -- HTTPS and timeout options, set by the builders below.
   -- The tls field holds the call that configures TLS (built by `tls`, given
   -- the poll interval and the bootstrap flag), not the TlsSource itself, so
@@ -509,8 +522,7 @@ mod HttpServer do
     Bool,                -- wait for a missing certificate (bootstrap mode)
     Int,                 -- header timeout secs (default 30)
     Int,                 -- body/response progress timeout secs (default 30)
-    Int,                 -- extra plain-HTTP listener port (0 = none)
-    List(Conn -> Conn),  -- its plugs
+    List(ListenerSpec),  -- extra listeners, in the order added
     Int                  -- max request bytes, headers + body (default 32 MiB)
   )
 
@@ -535,7 +547,7 @@ mod HttpServer do
       |> HttpServer.listen())
   """
   fn new(port) do
-    Server(port, Nil, 1000, 60, ServerOpts(None, 10, 60, false, 30, 30, 0, Nil, 33554432))
+    Server(port, Nil, 1000, 60, ServerOpts(None, 10, 60, false, 30, 30, Nil, 33554432))
   end
 
   doc """
@@ -599,12 +611,12 @@ mod HttpServer do
   """
   fn tls(server, src) do
     match opts(server) do
-    ServerOpts(_, hs, poll, wait, hdr, prog, pp, pplugs, mrb) -> do
+    ServerOpts(_, hs, poll, wait, hdr, prog, ls, mrb) -> do
       let configure = match src do
         TlsFiles(c, k) -> tls_configure_call(0, c, k)
         TlsPem(c, k) -> tls_configure_call(1, c, k)
       end
-      with_opts(server, ServerOpts(Some(configure), hs, poll, wait, hdr, prog, pp, pplugs, mrb))
+      with_opts(server, ServerOpts(Some(configure), hs, poll, wait, hdr, prog, ls, mrb))
     end
     end
   end
@@ -629,8 +641,8 @@ mod HttpServer do
   doc "Close a connection whose TLS handshake has not finished within `secs` seconds (default 10)."
   fn tls_handshake_timeout(server, secs) do
     match opts(server) do
-    ServerOpts(t, _, poll, wait, hdr, prog, pp, pplugs, mrb) ->
-      with_opts(server, ServerOpts(t, secs, poll, wait, hdr, prog, pp, pplugs, mrb))
+    ServerOpts(t, _, poll, wait, hdr, prog, ls, mrb) ->
+      with_opts(server, ServerOpts(t, secs, poll, wait, hdr, prog, ls, mrb))
     end
   end
 
@@ -641,30 +653,30 @@ mod HttpServer do
   """
   fn tls_poll_interval(server, secs) do
     match opts(server) do
-    ServerOpts(t, hs, _, wait, hdr, prog, pp, pplugs, mrb) ->
-      with_opts(server, ServerOpts(t, hs, secs, wait, hdr, prog, pp, pplugs, mrb))
+    ServerOpts(t, hs, _, wait, hdr, prog, ls, mrb) ->
+      with_opts(server, ServerOpts(t, hs, secs, wait, hdr, prog, ls, mrb))
     end
   end
 
   doc """
   Bootstrap mode for a first certificate: when the `TlsFiles` do not exist
-  yet, `listen` starts anyway, serving only the `plain_listener` (where an
-  ACME challenge can be answered), and binds the HTTPS port as soon as the
+  yet, `listen` starts anyway, serving only the cleartext listeners (where
+  an ACME challenge can be answered), and binds the TLS ports as soon as the
   poller or `reload_tls` installs a valid pair. Files that exist but are
   invalid still stop `listen`.
   """
   fn tls_wait_for_cert(server) do
     match opts(server) do
-    ServerOpts(t, hs, poll, _, hdr, prog, pp, pplugs, mrb) ->
-      with_opts(server, ServerOpts(t, hs, poll, true, hdr, prog, pp, pplugs, mrb))
+    ServerOpts(t, hs, poll, _, hdr, prog, ls, mrb) ->
+      with_opts(server, ServerOpts(t, hs, poll, true, hdr, prog, ls, mrb))
     end
   end
 
   doc "Close a connection that has not sent a request's complete headers within `secs` seconds of its first byte (default 30)."
   fn header_timeout(server, secs) do
     match opts(server) do
-    ServerOpts(t, hs, poll, wait, _, prog, pp, pplugs, mrb) ->
-      with_opts(server, ServerOpts(t, hs, poll, wait, secs, prog, pp, pplugs, mrb))
+    ServerOpts(t, hs, poll, wait, _, prog, ls, mrb) ->
+      with_opts(server, ServerOpts(t, hs, poll, wait, secs, prog, ls, mrb))
     end
   end
 
@@ -675,8 +687,8 @@ mod HttpServer do
   """
   fn progress_timeout(server, secs) do
     match opts(server) do
-    ServerOpts(t, hs, poll, wait, hdr, _, pp, pplugs, mrb) ->
-      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, secs, pp, pplugs, mrb))
+    ServerOpts(t, hs, poll, wait, hdr, _, ls, mrb) ->
+      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, secs, ls, mrb))
     end
   end
 
@@ -707,8 +719,8 @@ mod HttpServer do
       panic("HttpServer.max_request_bytes: want a positive byte count, got " ++ int_to_string(bytes))
     else
       match opts(server) do
-      ServerOpts(t, hs, poll, wait, hdr, prog, pp, pplugs, _) ->
-        with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog, pp, pplugs, bytes))
+      ServerOpts(t, hs, poll, wait, hdr, prog, ls, _) ->
+        with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog, ls, bytes))
       end
     end
   end
@@ -730,8 +742,39 @@ mod HttpServer do
   """
   fn plain_listener(server, port, plugs) do
     match opts(server) do
-    ServerOpts(t, hs, poll, wait, hdr, prog, _, _, mrb) ->
-      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog, port, plugs, mrb))
+    ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb) ->
+      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog,
+        List.append(ls, Cons(ListenerSpec(port, Cleartext, Cons(Http1, Nil), Some(plugs)), Nil)), mrb))
+    end
+  end
+
+  doc """
+  Also serve on `port`, from the same `listen`, with the server's own plugs.
+  `transport` is `Cleartext` or `Tls` (which needs `tls` on the server: every
+  TLS listener serves its certificate); `protocols` lists what the port
+  speaks, most preferred first, and over TLS is what ALPN offers. Up to 8
+  extra listeners. Like `plain_listener`, this only records the port: `listen`
+  (or `spawn_n`) checks each as `IO.NetListen` before binding anything, and
+  refuses to start on an empty protocol list, a port given twice, a `Tls`
+  listener without `tls`, or `Http2`, which is not served yet. Extra
+  listeners beyond one plain HTTP/1.1 port need the event-loop server (the
+  default); the thread-pool server (`MARCH_HTTP_EVLOOP=0`) and the
+  interpreter refuse them.
+
+  ## Examples
+
+      Authority.must(HttpServer.new(8443)
+      |> HttpServer.tls(HttpServer.TlsFiles(cert, key))
+      |> HttpServer.listener(8080, HttpServer.Cleartext, [HttpServer.Http1])
+      |> HttpServer.listener(8081, HttpServer.Tls, [HttpServer.Http1])
+      |> HttpServer.plug(router)
+      |> HttpServer.listen())
+  """
+  fn listener(server, port : Int, transport : Transport, protocols : List(Protocol)) do
+    match opts(server) do
+    ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb) ->
+      with_opts(server, ServerOpts(t, hs, poll, wait, hdr, prog,
+        List.append(ls, Cons(ListenerSpec(port, transport, protocols, None), Nil)), mrb))
     end
   end
 
@@ -883,15 +926,23 @@ mod HttpServer do
       end
   end
 
-  -- Hand the HTTPS, timeout and plain-listener settings to the runtime
-  -- before the listen builtin reads them. The plain listener's port is
-  -- checked (IO.NetListen) first: a refusal is the Err and nothing is
-  -- configured. A certificate that cannot be used stops the program here,
-  -- before anything is bound.
-  pfn configure_runtime(o) : Result((), CapError) do
+  -- Hand the HTTPS, timeout and listener settings to the runtime before the
+  -- listen builtin reads them. Every extra listener's port is checked
+  -- (IO.NetListen) first: a refusal is the Err and nothing is configured.
+  -- A listener set-up that cannot work, or a certificate that cannot be
+  -- used, stops the program here, before anything is bound.
+  pfn configure_runtime(main_port : Int, plugs, o) : Result((), CapError) do
     match o do
-    ServerOpts(t, hs, poll, wait, hdr, prog, pp, pplugs, mrb) -> do
-      let? _ = if pp > 0 do Authority.check("IO.NetListen", int_to_string(pp)) else Ok(()) end
+    ServerOpts(t, hs, poll, wait, hdr, prog, ls, mrb) -> do
+      let? _ = check_listener_ports(ls)
+      let has_tls = match t do
+        None -> false
+        Some(_) -> true
+      end
+      match listeners_problem(main_port, has_tls, ls) do
+      Some(msg) -> panic("HttpServer.listen: " ++ msg)
+      None -> ()
+      end
       match t do
       None -> ()
       Some(configure) ->
@@ -903,14 +954,77 @@ mod HttpServer do
       end
       http_server_set_timeouts(hs, hdr, prog)
       http_server_set_max_request(mrb)
-      if pp > 0 do
-        let plain_fn = fn conn -> run_pipeline(conn, pplugs)
-        http_server_plain_listener(pp, plain_fn)
-      else
-        ()
-      end
-      Ok(())
+      add_listeners(ls, plugs)
     end
+    end
+  end
+
+  pfn check_listener_ports(ls) : Result((), CapError) do
+    match ls do
+    Nil -> Ok(())
+    Cons(ListenerSpec(port, _, _, _), rest) ->
+      let? _ = Authority.check("IO.NetListen", int_to_string(port))
+      check_listener_ports(rest)
+    end
+  end
+
+  -- Why this listener set-up cannot start, if it cannot.
+  pfn listeners_problem(main_port : Int, has_tls : Bool, ls) : Option(String) do
+    if List.length(ls) > 8 do Some("at most 8 extra listeners") else
+    listener_problem(Cons(main_port, Nil), has_tls, ls)
+    end
+  end
+
+  pfn listener_problem(seen, has_tls : Bool, ls) : Option(String) do
+    match ls do
+    Nil -> None
+    Cons(ListenerSpec(port, transport, protocols, _), rest) ->
+      let p = int_to_string(port)
+      if List.member(seen, port) do Some("port " ++ p ++ " is given to more than one listener") else
+      if List.is_empty(protocols) do Some("the listener on port " ++ p ++ " has no protocols") else
+      if List.member(protocols, Http2) do Some("the listener on port " ++ p ++ " asks for Http2, which is not served yet") else
+      if is_tls_transport(transport) && !has_tls do Some("the listener on port " ++ p ++ " is Tls, but the server has no certificate (call HttpServer.tls)") else
+      listener_problem(Cons(port, seen), has_tls, rest)
+      end end end end
+    end
+  end
+
+  pfn is_tls_transport(t : Transport) : Bool do
+    match t do
+    Tls -> true
+    Cleartext -> false
+    end
+  end
+
+  -- The runtime's packing of a protocol list: one 4-bit id each, most
+  -- preferred in the low bits (runtime/march_tls_session.h, MTS_PROTOS).
+  pfn pack_protocols(ps, shift : Int, acc : Int) : Int do
+    match ps do
+    Nil -> acc
+    Cons(p, rest) ->
+      let id = match p do
+        Http1 -> 1
+        Http2 -> 2
+      end
+      pack_protocols(rest, shift * 16, acc + id * shift)
+    end
+  end
+
+  -- Each port was already checked (check_listener_ports) before anything was
+  -- configured; checked again here, where the listener is handed over.
+  pfn add_listeners(ls, plugs) : Result((), CapError) do
+    match ls do
+    Nil -> Ok(())
+    Cons(ListenerSpec(port, transport, protocols, own), rest) ->
+      let? _ = Authority.check("IO.NetListen", int_to_string(port))
+      let ps = match own do
+        Some(x) -> x
+        None -> plugs
+      end
+      let pipeline = fn conn -> run_pipeline(conn, ps)
+      let tls_flag = if is_tls_transport(transport) do 1 else 0 end
+      http_server_add_listener(port, tls_flag, pack_protocols(protocols, 1, 0), pipeline)
+      add_listeners(rest, plugs)
     end
   end
 
@@ -928,7 +1042,7 @@ mod HttpServer do
   `Conn`; the pipeline's result is written back as the response, or handed
   to the WebSocket handler if `conn_upgrade` is a `WebSocketUpgrade`.
   Does not return in normal operation. A capability operation: the port,
-  then a `plain_listener` port, is checked as `IO.NetListen`, and a refusal
+  then each extra listener's port, is checked as `IO.NetListen`, and a refusal
   is `Err(CapError(...))`, returned before anything is configured or bound.
 
   ## Examples
@@ -941,7 +1055,7 @@ mod HttpServer do
     match server do
     Server(port, plugs, mc, it, o) -> do
       let? _ = Authority.check("IO.NetListen", int_to_string(port))
-      let? _ = configure_runtime(o)
+      let? _ = configure_runtime(port, plugs, o)
       -- Build a server config heap object for the C runtime:
       -- The C runtime expects (port, max_conns, idle_timeout) at fields 0,1,2.
       -- The pipeline is passed separately.
@@ -965,7 +1079,7 @@ mod HttpServer do
   port, so the caller can connect immediately. If the child cannot bind
   (the port is in use), the handle is `-1` and `wait_for(-1)` returns at
   once. A request counts once its response is written. Intended for tests. Checked
-  like `listen` (IO.NetListen on the port, then a `plain_listener` port): a
+  like `listen` (IO.NetListen on the port, then each extra listener's port): a
   refusal is `Err(CapError(...))` and forks nothing.
 
   ## Examples
@@ -980,7 +1094,7 @@ mod HttpServer do
     match server do
     Server(port, plugs, mc, it, o) -> do
       let? _ = Authority.check("IO.NetListen", int_to_string(port))
-      let? _ = configure_runtime(o)
+      let? _ = configure_runtime(port, plugs, o)
       let pipeline_fn = fn conn -> run_pipeline(conn, plugs)
       Ok(http_server_spawn_n(port, n, mc, it, pipeline_fn, release_conn))
     end

@@ -2608,6 +2608,12 @@ static void pconn_send_reject(pconn_t *pc, int parse_result) {
     if (!pc->tls) shutdown(pc->fd, SHUT_WR);
 }
 
+/* The thread-pool server's one extra listener (march_http_server_listen
+ * refuses any other set-up before it starts): its pipeline, or NULL. */
+static void *pool_plain_pipeline(void) {
+    return g_march_https.nlisteners == 1 ? g_march_https.listeners[0].pipeline : NULL;
+}
+
 /* Each connection worker: keep-alive loop with HTTP pipelining support.
  * Reads into a persistent buffer, parses up to PIPELINE_BATCH requests
  * per recv(), batches all response iovecs into a single writev() call,
@@ -3148,7 +3154,7 @@ static void *pool_worker(void *arg) {
         conn_thread_arg_t *a = malloc(sizeof(conn_thread_arg_t));
         if (a) {
             a->client_fd = fd;
-            a->pipeline  = on_plain ? g_march_https.plain_pipeline : g_pool.pipeline;
+            a->pipeline  = on_plain ? pool_plain_pipeline() : g_pool.pipeline;
             a->is_tls    = on_plain ? 0 : g_march_https.tls;
             /* Count this worker busy BEFORE growing, so the grow check sees
                it occupied; connection_thread does not return until the
@@ -3347,7 +3353,7 @@ static void accept_loop(accept_ctx *c) {
             conn_thread_arg_t *a = malloc(sizeof(conn_thread_arg_t));
             if (!a) { close((int)client_fd); continue; }
             a->client_fd = (int)client_fd;
-            a->pipeline  = on_plain ? g_march_https.plain_pipeline : c->pipeline;
+            a->pipeline  = on_plain ? pool_plain_pipeline() : c->pipeline;
             a->is_tls    = on_plain ? 0 : g_march_https.tls;
             connection_thread(a);   /* handles fd and frees a */
             continue;
@@ -3405,7 +3411,8 @@ void march_http_server_listen(int64_t port, int64_t max_conns,
      * them, or the threads fight over the route table's refcounts. */
     march_immortalize_closure(pipeline);
     march_immortalize_closure(release);
-    march_immortalize_closure(g_march_https.plain_pipeline);
+    for (int i = 0; i < g_march_https.nlisteners; i++)
+        march_immortalize_closure(g_march_https.listeners[i].pipeline);
 
     /* Ignore broken-pipe signals — send errors are handled explicitly. */
     signal(SIGPIPE, SIG_IGN);
@@ -3430,6 +3437,22 @@ void march_http_server_listen(int64_t port, int64_t max_conns,
     }
 
     /* ── Fallback: thread-per-connection with work queue ─────────── */
+    /* It serves the main port and at most one extra cleartext HTTP/1.1
+     * listener; anything else is the event loop's.  Refuse rather than
+     * quietly serve less than was asked for. */
+    {
+        const march_http_listener_t *l = g_march_https.listeners;
+        int n = g_march_https.nlisteners;
+        int h1only = g_march_https.main_protos == 0
+                     || g_march_https.main_protos == MTS_PROTO_HTTP1;
+        if (n > 1 || (n == 1 && (l[0].tls || (l[0].protos != 0 && l[0].protos != MTS_PROTO_HTTP1)))
+                || !h1only) {
+            fprintf(stderr, "march: HttpServer: the thread-pool server (MARCH_HTTP_EVLOOP=0) "
+                            "serves one extra plain HTTP/1.1 listener at most and no HTTP/2; "
+                            "this server needs the event-loop server\n");
+            exit(1);
+        }
+    }
     /* Bootstrap mode (tls_wait_for_cert, no certificate yet): the HTTPS
      * port is bound by the accept loop once the first pair is installed. */
     int64_t listen_fd = march_https_awaiting_cert() ? -1 : tcp_listen_raw(port);
@@ -3473,13 +3496,14 @@ void march_http_server_listen(int64_t port, int64_t max_conns,
 
     /* The extra plain-HTTP listener (HttpServer.plain_listener). */
     int64_t plain_fd = -1;
-    if (g_march_https.plain_port > 0 && g_march_https.plain_pipeline) {
-        plain_fd = tcp_listen_raw(g_march_https.plain_port);
+    if (pool_plain_pipeline()) {
+        int pport = g_march_https.listeners[0].port;
+        plain_fd = tcp_listen_raw(pport);
         if (plain_fd < 0)
             fprintf(stderr, "march: plain listener on port %d failed: %s\n",
-                    g_march_https.plain_port, strerror(errno));
+                    pport, strerror(errno));
         else
-            fprintf(stderr, "march: plain HTTP listener on port %d\n", g_march_https.plain_port);
+            fprintf(stderr, "march: plain HTTP listener on port %d\n", pport);
     }
     if (g_march_https.tls)
         fprintf(stderr, "march: HTTPS on port %lld\n", (long long)port);

@@ -160,7 +160,8 @@ Authority.must(HttpServer.new(443)
   body or writing a response; a slow transfer that keeps moving is never cut).
   An upgraded WebSocket is not subject to them.
 - **TLS settings**: TLS 1.2 minimum, OpenSSL's default ciphers, the hybrid
-  post-quantum group first (as `Tls` clients), ALPN `http/1.1`, renegotiation
+  post-quantum group first (as `Tls` clients), ALPN from the listener's protocol
+  list (`http/1.1` unless a `listener` says otherwise), renegotiation
   off, no early data, one certificate (no SNI selection: a client that sends no
   server name gets it too).
 - **`plain_listener(server, port, plugs)`**: a second, plain-HTTP port served by
@@ -168,6 +169,11 @@ Authority.must(HttpServer.new(443)
   GET/HEAD, 308 otherwise, 400 without `Host`), `HttpAcme.webroot(dir)` (serves
   certbot `--webroot` challenge files; tokens outside base64url are 404) and
   `acme_responder(lookup)` (challenges from memory) are the plugs for it.
+- **`listener(server, port, transport, protocols)`**: an extra port on the
+  server's own plugs, `Cleartext` or `Tls`, speaking `protocols` (`Http1`;
+  `Http2` is refused until HTTP/2 lands), offered in ALPN in that order. Up to 8
+  extra listeners (`plain_listener` included), event-loop server only past one
+  plain HTTP/1.1 port.
 - **`scheme(conn)`**: `"https"` for a connection that arrived over TLS.
 - **Capabilities**: serving HTTPS and `reload_tls` need `IO.NetListen`;
   `HttpAcme.webroot` needs `IO.FileRead`. `HttpServer` declares no `needs` beyond

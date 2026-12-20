@@ -767,6 +767,8 @@ let builtins : builtin list = [
     in_is_builtin = true; declare_sig = Some "declare ptr  @march_http_server_reload_tls(i64 %kind, ptr %a, ptr %b)" };
   { march_name = "http_server_plain_listener"; c_name = Some "march_http_server_plain_listener"; ret_ty = Some Tir.TUnit;
     in_is_builtin = true; declare_sig = Some "declare void @march_http_server_plain_listener(i64 %port, ptr %pipeline)" };
+  { march_name = "http_server_add_listener"; c_name = Some "march_http_server_add_listener"; ret_ty = Some Tir.TUnit;
+    in_is_builtin = true; declare_sig = Some "declare void @march_http_server_add_listener(i64 %port, i64 %tls, i64 %protos, ptr %pipeline)" };
   { march_name = "http_conn_is_tls"; c_name = Some "march_http_conn_is_tls"; ret_ty = Some Tir.TBool;
     in_is_builtin = true; declare_sig = Some "declare i64  @march_http_conn_is_tls(i64 %fd)" };
   { march_name = "http_send_early_hints"; c_name = Some "march_http_send_early_hints"; ret_ty = Some Tir.TUnit;
@@ -2051,6 +2053,7 @@ let native_net_io_items : preamble_item list = [   (* native-only: TCP/TLS/File/
   PDeclare "march_http_server_set_max_request";
   PDeclare "march_http_server_reload_tls";
   PDeclare "march_http_server_plain_listener";
+  PDeclare "march_http_server_add_listener";
   PDeclare "march_http_conn_is_tls";
   PDeclare "march_http_send_early_hints";
   PDeclare "march_ws_handshake";

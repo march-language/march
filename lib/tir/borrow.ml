@@ -793,7 +793,7 @@ let extern_owned_builtins : string list = [
     "spawn_supervised"; "actor_reply"; "actor_reply_untyped"; "actor_abandon";
     "actor_send_after"; "actor_cancel_timer"; "http_server_spawn_n";
     (* stores its pipeline closure for the whole server run (march_https.c) *)
-    "http_server_plain_listener";
+    "http_server_plain_listener"; "http_server_add_listener";
     "file_close"; "file_read_line"; "file_read_chunk";
     "tls_client_ctx"; "tls_server_ctx"; "tls_connect"; "tls_write";
     (* typed_array_create STORES its default value in every slot: the

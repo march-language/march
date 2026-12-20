@@ -24,8 +24,70 @@ struct march_tls_session {
     int   closed;        /* its server is closing it */
     int   fd_users;      /* WebSocket operations touching the fd right now */
     int   muted;         /* nothing more may be sent: the stream was cut */
+    uint32_t protos;     /* ALPN: the listener's list (MTS_PROTOS), 0 = [HTTP1] */
     char  err[256];
 };
+
+/* ── ALPN ────────────────────────────────────────────────────────────────
+ * The server context is shared by every listener, so its one callback finds
+ * the listener's list through the SSL: ex_data pointing back at the session. */
+static int g_mts_ex_index = -1;
+static pthread_once_t g_mts_ex_once = PTHREAD_ONCE_INIT;
+static void mts_ex_init(void) { g_mts_ex_index = SSL_get_ex_new_index(0, NULL, NULL, NULL, NULL); }
+
+static const char *proto_wire(uint32_t id, unsigned char *len) {
+    switch (id) {
+    case MTS_PROTO_HTTP1: *len = 8; return "http/1.1";
+    case MTS_PROTO_H2:    *len = 2; return "h2";
+    default:              *len = 0; return NULL;
+    }
+}
+
+void mts_set_protocols(march_tls_session_t *s, uint32_t protos) {
+    s->protos = protos;
+}
+
+int mts_alpn_select_cb(SSL *ssl, const unsigned char **out, unsigned char *outlen,
+                       const unsigned char *in, unsigned int inlen, void *arg) {
+    (void)arg;
+    pthread_once(&g_mts_ex_once, mts_ex_init);
+    const march_tls_session_t *s = g_mts_ex_index >= 0 ? SSL_get_ex_data(ssl, g_mts_ex_index) : NULL;
+    uint32_t protos = s && s->protos ? s->protos : MTS_PROTOS(MTS_PROTO_HTTP1, 0);
+    int has_http1 = 0;
+    for (uint32_t p = protos; p; p >>= 4) {
+        uint32_t id = p & 0xf;
+        if (id == MTS_PROTO_HTTP1) has_http1 = 1;
+        unsigned char wl;
+        const char *w = proto_wire(id, &wl);
+        if (!w) continue;
+        /* The client's list: length-prefixed names; a name running past
+         * the end ends the walk (OpenSSL checks the list too). */
+        for (unsigned int i = 0; i < inlen; ) {
+            unsigned int n = in[i];
+            if (n == 0 || i + 1 + n > inlen) break;
+            if (n == wl && memcmp(in + i + 1, w, wl) == 0) {
+                *out = in + i + 1;
+                *outlen = (unsigned char)n;
+                return SSL_TLSEXT_ERR_OK;
+            }
+            i += 1 + n;
+        }
+    }
+    /* Nothing in common.  A listener that speaks HTTP/1.1 serves it without
+     * ALPN (a client may not have offered http/1.1 by name); one that does
+     * not must refuse rather than speak a protocol the client did not ask
+     * for. */
+    return has_http1 ? SSL_TLSEXT_ERR_NOACK : SSL_TLSEXT_ERR_ALERT_FATAL;
+}
+
+uint32_t mts_protocol(const march_tls_session_t *s) {
+    const unsigned char *p = NULL;
+    unsigned int n = 0;
+    SSL_get0_alpn_selected(s->ssl, &p, &n);
+    if (n == 8 && memcmp(p, "http/1.1", 8) == 0) return MTS_PROTO_HTTP1;
+    if (n == 2 && memcmp(p, "h2", 2) == 0) return MTS_PROTO_H2;
+    return 0;
+}
 
 /* A memory BIO's buffer only grows: after a large response it would hold its
  * peak size for the rest of the connection. Replaced once drained and big. */
@@ -70,6 +132,8 @@ march_tls_session_t *mts_new_server(SSL_CTX *ctx) {
     BIO_set_mem_eof_return(s->rbio, -1);
     SSL_set_bio(s->ssl, s->rbio, s->wbio);
     SSL_set_accept_state(s->ssl);
+    pthread_once(&g_mts_ex_once, mts_ex_init);
+    if (g_mts_ex_index >= 0) SSL_set_ex_data(s->ssl, g_mts_ex_index, s);
     pthread_mutex_init(&s->lock, NULL);
     static _Atomic uint32_t next_gen;
     uint32_t g;

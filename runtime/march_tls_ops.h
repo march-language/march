@@ -48,6 +48,9 @@ typedef struct {
     int    (*ws_fd_busy)(march_tls_session_t *);
     void   (*ws_mute)(march_tls_session_t *);
     int    (*ws_muted)(march_tls_session_t *);
+    /* ALPN per listener (march_tls_session.h). */
+    void     (*set_protocols)(march_tls_session_t *, uint32_t);
+    uint32_t (*protocol)(const march_tls_session_t *);
 } march_tls_ops_t;
 
 /* Defined in march_https.c (always linked); set by march_https_tls.c. */
@@ -82,6 +85,8 @@ extern const march_tls_ops_t mts_real_ops;
 #define mts_ws_fd_busy(...)     (g_march_tls_ops->ws_fd_busy(__VA_ARGS__))
 #define mts_ws_mute(...)        (g_march_tls_ops->ws_mute(__VA_ARGS__))
 #define mts_ws_muted(...)       (g_march_tls_ops->ws_muted(__VA_ARGS__))
+#define mts_set_protocols(...)  (g_march_tls_ops->set_protocols(__VA_ARGS__))
+#define mts_protocol(...)       (g_march_tls_ops->protocol(__VA_ARGS__))
 #endif
 
 #endif

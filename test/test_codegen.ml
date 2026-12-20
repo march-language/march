@@ -20612,6 +20612,7 @@ declare void @march_http_server_set_timeouts(i64 %handshake_secs, i64 %header_se
 declare void @march_http_server_set_max_request(i64 %n)
 declare ptr  @march_http_server_reload_tls(i64 %kind, ptr %a, ptr %b)
 declare void @march_http_server_plain_listener(i64 %port, ptr %pipeline)
+declare void @march_http_server_add_listener(i64 %port, i64 %tls, i64 %protos, ptr %pipeline)
 declare i64  @march_http_conn_is_tls(i64 %fd)
 declare void @march_http_send_early_hints(ptr %socket, ptr %headers)
 declare void @march_ws_handshake(i64 %fd, ptr %key)
