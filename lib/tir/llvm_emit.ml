@@ -2392,6 +2392,27 @@ let rec emit_expr ctx (e : Tir.expr) : string * string =
   | Tir.EApp (f, args)
     when Hashtbl.mem ctx.var_slot (llvm_name f.Tir.v_name)
       && not (Hashtbl.mem ctx.top_fns f.Tir.v_name) ->
+    (* In the REPL every closure apply wrapper releases its closure
+       ([clo_wrap_define ~drop_clo]), so a call consumes one reference.
+       Perceus counts an [ECallPtr]'s closure as a use and increments a
+       borrowed slot closure before it, but an [EApp] callee is never a use
+       to it (a top-level symbol after defun): a prior zero-argument fn
+       (`fn k() do 5 end`, then `k()` twice) reaches here as [EApp], and
+       the first call freed the slot's closure, so the second called
+       through freed memory (SIGSEGV).  Take the reference here. *)
+    if ctx.repl then begin
+      (* The slot word itself, untagged: [f] can carry the fn's RESULT type
+         (an Int), and coercing that to ptr would tag the closure pointer. *)
+      let (llty, v) = emit_atom ctx (Tir.AVar f) in
+      let clo =
+        if llty = "ptr" then v
+        else begin
+          let r = fresh ctx "clo" in
+          emit ctx (Printf.sprintf "%s = inttoptr %s %s to ptr" r llty v);
+          r
+        end in
+      emit ctx (Printf.sprintf "call void @march_incrc(ptr %s)" clo)
+    end;
     emit_expr ctx (Tir.ECallPtr (Tir.AVar f, args))
 
   (* ── EApp of a prior REPL binding exposed via a prev-slot loader ─── *)

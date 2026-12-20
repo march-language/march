@@ -20,3 +20,15 @@ What to decide: whether the two modes should agree on a fixed upper cap (e.g. th
 `Sys.max_array_length`, or a documented maximum both enforce), and pin it with a test that does not
 need the allocation to actually happen. Write the test so it does not touch the pages (no pushes
 beyond a handful) and does not run under `MARCH_SANITIZE=1`, whose allocator behaves differently.
+
+## Checked 2026-12-20 (Linux, 15 GB RAM, `vm.overcommit_memory = 0`)
+
+`RingBuf.make(cap)` then one push, for cap 2^32, 2^34, 2^36 and 2^40: the
+interpreter and the compiled binary both stop with `ring_buf_make: out of
+memory, capacity N` (exit 1). The kernel's heuristic overcommit refuses a
+`calloc` that size, so the modes agree here. The divergence above needs
+`vm.overcommit_memory = 1` or macOS, neither available in this sweep.
+
+Still open because it needs the decision above (a fixed maximum capacity both
+modes enforce, and its value). Once chosen, the test is one line per mode
+just past the maximum, which allocates nothing.

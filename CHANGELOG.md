@@ -73,6 +73,10 @@ git log is authoritative for exact commits.
   where `k` is the module's `let k = ZEnd`) was trusted as a smaller value, so `f(ZEnd)`
   calling itself for ever was certified `structural`, and an `@[measure]` of that shape
   passed its gate. Such a name is no longer trusted.
+- A local generic `fn` called at several types is compiled once per type. The compiled program used the first call's type for every call, so `show(Meters(1))` then `show("s")` printed `Meters(<bits>)`; a body that matched on the argument read it at the wrong type.
+- A built-in interface method bound to a name (`let f = show`) and called through it compiles. It failed at link time (`use of undefined value '@show'`); `f(3)` now prints `3` compiled and with `--target js`, where JS printed `()`.
+- The JIT REPL no longer crashes when a zero-argument fn declared at the prompt is called a second time (`fn k() do 5 end`, then `k()` twice): the first call released the fn's closure.
+- The JIT REPL uses an `impl` typed at the prompt, and an `impl` inside a `:load`ed module. The first was ignored (`show(Mine(2))` printed the structural `Mine(2)`), the second was an "ambiguous interface-method call".
 - **String interpolation works in a module that glob-imports a `to_string`.** Under `use Json.*`,
   `use Toml.*` or `use Yaml.*` every `"${x}"` of a non-JSON value failed to typecheck ("expected
   `TomlValue` but got `String` ... argument #1 of `to_string`"): the hole called whatever
