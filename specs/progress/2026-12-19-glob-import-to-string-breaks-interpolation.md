@@ -16,6 +16,9 @@ program writes inside a `++` chain is therefore no longer mistaken for a hole by
 `lib/refinecheck/refine_term.ml` resolves any `unshadowable_builtins` alias as its builtin
 (with no user binding in scope), so the termination graph still sees the hole reach Show impls;
 `$float_to_int` and friends, which it used to leave unresolved, are now trusted builtins.
+User-facing text names the callee as written: `Ast.source_name` maps an alias back to its bare
+builtin for the refine graph's call sites (the reflection report's "dispatches to ... (via
+to_string)") and the typechecker's "argument #i of `f`" and tail-call messages.
 
 Behaviour change: inside a module that declares its own `fn to_string`, an interpolation used
 to call that fn (and so failed to typecheck for every other type). It now uses the builtin
