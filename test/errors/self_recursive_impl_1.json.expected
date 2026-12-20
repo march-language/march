@@ -1,0 +1,1 @@
+{"severity":"warning","file":"errors/self_recursive_impl_1.march","start_line":7,"start_col":19,"end_line":7,"end_col":25,"message":"This `eq` calls itself and never returns: `a == b` on this type runs this impl's `eq` again.\nCompare the fields instead, or use `derive Eq`.","code":"self_recursive_impl","fix":null,"labels":[],"notes":[],"category":"RECURSION"}

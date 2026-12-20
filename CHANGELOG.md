@@ -26,6 +26,10 @@ git log is authoritative for exact commits.
 
 ### Added
 
+- A warning, `self_recursive_impl`, for an `impl Eq` whose `eq` only does `a == b` (or
+  `eq(a, b)`) on its own parameters, or an `impl Ord` whose `compare` only calls `compare`:
+  such an impl calls itself forever. `march --explain self_recursive_impl` shows the fix.
+
 - **`HttpServer.listener(server, port, transport, protocols)`** serves extra ports from
   one `listen`: `Cleartext` or `Tls` (with the server's certificate), each with its own
   protocol list, which a TLS port offers in ALPN in that order. Up to 8, on the
