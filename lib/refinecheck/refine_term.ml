@@ -453,7 +453,9 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
   let ambig = ref false in
   let site ~src ~name ~span ~call ~args target =
     if !ambig then Hashtbl.replace ambiguous span ();
-    sites := { s_src = src; s_name = name; s_span = span; s_call = call; s_args = args; s_target = target }
+    (* As written: an interpolation's `$to_string` is the `to_string` the
+       report names ([A.source_name]); [target] is already resolved. *)
+    sites := { s_src = src; s_name = A.source_name name; s_span = span; s_call = call; s_args = args; s_target = target }
              :: !sites
   in
   let top_of : (int, int) Hashtbl.t = Hashtbl.create 64 in
@@ -838,7 +840,14 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
     in
     List.mem "measure" def.A.fn_attrs && (match def.A.fn_ret_ty with Some t -> is_set t | None -> false)
   in
-  let resolve ?(arity = -1) ?(args : A.expr list option) env n : target =
+  let rec resolve ?(arity = -1) ?(args : A.expr list option) env n : target =
+    match List.assoc_opt n A.unshadowable_builtins with
+    (* Generated code's spelling of a builtin (an interpolation's
+       `$to_string`, a derived body's `$float_to_int`): the builtin itself,
+       never a fn or import of the bare name, so resolve the bare name with
+       nothing in scope that could capture it. *)
+    | Some bare -> resolve_builtin ?args ~user_ifs:[] bare
+    | None ->
     match SM.find_opt n env with
     | Some (Fn id) -> T_unit id
     | Some (Var | Param) -> T_value
@@ -860,8 +869,8 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
       | Some id -> T_unit id
       | None ->
         if lookup externs_tbl n <> None then T_trusted
-        else begin
-          let user_ifs = Hashtbl.find_all iface_methods n in
+        else resolve_builtin ?args ~user_ifs:(Hashtbl.find_all iface_methods n) n)
+  and resolve_builtin ?(args : A.expr list option) ~user_ifs n : target =
           let builtin = Hashtbl.find_opt (Lazy.force builtin_table) n in
           let ifs = List.sort_uniq compare (user_ifs @ Option.value ~default:[] builtin) in
           (* The argument whose static type picks the impl: the first, or
@@ -878,7 +887,6 @@ let build_graph ?type_map ?entry_file ~(file_mod : string) (decls : A.decl list)
           if ifs <> [] then (let ds, by_value = dispatch ifs arg in T_impls (ds, by_value))
           else if builtin <> None then T_trusted
           else T_unresolved
-        end)
   in
   (* An identifier, not an operator: `+` and `==` are builtins too, but
      counting them would drown the report's trusted count. *)

@@ -1456,7 +1456,18 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
                    fall back to bare module name (e.g. "Query.f") for
                    imports of top-level non-prefixed modules. *)
                 register_aliases ctx_prefix;
-                register_aliases import_prefix
+                register_aliases import_prefix;
+                (* A dotted `use A.B` also makes `B.member` mean `A.B.member`,
+                   as the typechecker binds it (its [UseSingle] re-export):
+                   the same lexical prefix mapping `alias A.B as B` gets. *)
+                (match ud.use_sel, List.rev ud.use_path with
+                 | Ast.UseSingle, last :: _ :: _ ->
+                   let full_path =
+                     String.concat "." (List.map (fun n -> n.Ast.txt) ud.use_path) in
+                   Lower_state.set_lexical_module_alias mod_env last.Ast.txt full_path;
+                   if not (Hashtbl.mem !_module_aliases last.Ast.txt) then
+                     Lower_state.set_module_alias last.Ast.txt full_path
+                 | _ -> ())
               | Ast.DAlias (ad, _) ->
                 (* The lexical prefix maps [Short.member] to [Long.Path.member]
                    even if the target module is lowered later. *)
@@ -1565,7 +1576,20 @@ let lower_module ?type_map ?(stdlib_context : Ast.decl list = []) ?(test_mode=fa
             Lower_state.set_module_import env.current_module_aliases short fn_name
         in
         (match ud.use_sel with
-         | Ast.UseSingle -> ()
+         | Ast.UseSingle ->
+           (* A dotted `use A.B` makes `B.member` mean `A.B.member`, as the
+              typechecker binds it (its [UseSingle] re-export): the lexical
+              prefix mapping `alias A.B as B` registers below.  Without it a
+              compiled `B.f()` was "not a function in scope" while the
+              interpreter ran it.  A single-segment `use A` needs nothing. *)
+           (match List.rev ud.use_path with
+            | last :: _ :: _ ->
+              let full_path =
+                String.concat "." (List.map (fun n -> n.Ast.txt) ud.use_path) in
+              Lower_state.set_lexical_module_alias env last.Ast.txt full_path;
+              if not (Hashtbl.mem !_module_aliases last.Ast.txt) then
+                Lower_state.set_module_alias last.Ast.txt full_path
+            | _ -> ())
          | Ast.UseAll ->
            (* Find all functions with the matching prefix *)
            List.iter (fun fn_name ->

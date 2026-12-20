@@ -98,7 +98,7 @@ let scan_sigil tbl file line content =
           | Ok o -> ctx := o.A.ctx
           | Error (m, _) ->
             problems := (file, line, Literal_error m) :: !problems)
-       | EApp (EVar { txt = "to_string"; _ }, _, _) ->
+       | EApp (EVar { txt = "$to_string"; _ }, _, _) ->
          incr n_holes;
          (match A.consume_interp tbl !ctx with
           | Ok (esc, _, c') ->

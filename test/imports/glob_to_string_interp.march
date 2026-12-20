@@ -1,0 +1,66 @@
+-- A glob import of a module that exports `to_string` (`use Json.*`,
+-- `use Toml.*`, `use Yaml.*`) must not capture string interpolation.
+-- `"${x}"` used to desugar to a bare `to_string(x)`, so the import's
+-- `to_string` shadowed the builtin and every interpolation of a non-JSON value
+-- failed to typecheck ("expected JsonValue but got String").  Interpolation
+-- now calls the builtin under a name no program can bind.  A bare
+-- `to_string(...)` the program writes is untouched: in `Own` below it is
+-- still the module's own fn.
+-- (specs/progress/2026-12-19-glob-import-to-string-breaks-interpolation.md)
+mod GlobToStringInterp do
+  mod J do
+    use Json.*
+    needs IO.Console
+
+    fn run() do
+      let n = 7
+      println("json n = ${n}, list = ${[1, 2]}")
+      println("json parse ok = ${Result.is_ok(parse("[1]"))}")
+    end
+  end
+
+  mod T do
+    use Toml.*
+    needs IO.Console
+
+    fn run() do
+      let s = "hi"
+      println("toml s = ${s}, ok = ${true}")
+      println("toml parse ok = ${Result.is_ok(parse("x = 1"))}")
+    end
+  end
+
+  mod Y do
+    use Yaml.*
+    needs IO.Console
+
+    fn run() do
+      println("yaml f = ${1.5}, opt = ${Some(3)}")
+      println("yaml parse ok = ${Result.is_ok(parse("a: 1"))}")
+    end
+  end
+
+  -- A module that declares its own `to_string` for its own type: an
+  -- interpolation of an Int there used to resolve to that `to_string` too.
+  mod Own do
+    type P = P(Int)
+    impl Show(P) do
+      fn show(p) do match p do P(n) -> "P#" ++ int_to_string(n) end end
+    end
+    fn to_string(p : P) : String do
+      match p do P(n) -> "own " ++ int_to_string(n) end
+    end
+    fn describe(p : P, k : Int) : String do
+      "${p} k=${k} bare=${to_string(p)}"
+    end
+  end
+
+  needs IO.Console
+
+  fn main() do
+    J.run()
+    T.run()
+    Y.run()
+    println(Own.describe(Own.P(4), 5))
+  end
+end
