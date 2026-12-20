@@ -109,7 +109,7 @@ mod Main do
     println("supervisor dead: " ++ bool_to_string(is_alive(sup) == false))
     match Actor.call(log, Read, 5000) do
       Ok(ls) -> List.each(ls, fn l -> println("  log: " ++ l))
-      Err(e) -> Authority.ignore(println("  log error: " ++ e))
+      Err(e) -> Authority.ignore(println("  log error: " ++ Actor.CallFailure.to_string(e)))
     end
   end
 end

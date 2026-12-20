@@ -43,7 +43,7 @@ mod CapMockActorMany do
     let t = Authority.must(Task.async(fn () -> actor_call(p, Logger.Count, 5000)))
     match task_await_unwrap(t) do
       Ok(n)  -> Test.assert_true(n == 50, "all 50 bumps handled")
-      Err(e) -> Test.assert_true(false, e)
+      Err(e) -> Test.assert_true(false, Actor.CallFailure.to_string(e))
     end
   end
 end

@@ -44,7 +44,7 @@ mod ChannelSendersIntPid do
     let _ = send(live, Bump(3))
     match Actor.call(live, Total, 1000) do
       Ok(v) -> println("counter " ++ int_to_string(v))
-      Err(e) -> println("call failed: " ++ e)
+      Err(e) -> println("call failed: " ++ Actor.CallFailure.to_string(e))
     end
     println("alive")
   end

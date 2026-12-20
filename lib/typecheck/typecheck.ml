@@ -3480,6 +3480,104 @@ let untyped_call_shape env (msg_type : string) (msg : Ast.expr) : bool =
      | _ -> false)
   | _ -> false
 
+(** Diagnostics reported since [mark] (the list as it was then). *)
+let diags_since env mark =
+  let rec fresh acc = function
+    | l when l == mark -> acc
+    | [] -> acc
+    | d :: rest -> fresh (d :: acc) rest in
+  fresh [] env.errors.Err.diagnostics
+
+(** Remove those of [ds] that [p] holds of from the diagnostic list. *)
+let drop_diags env (ds : Err.diagnostic list) (p : Err.diagnostic -> bool) =
+  let gone = List.filter p ds in
+  if gone <> [] then
+    env.errors.Err.diagnostics <-
+      List.filter (fun d -> not (List.memq d gone)) env.errors.Err.diagnostics
+
+let is_mismatch_at sp (d : Err.diagnostic) =
+  d.Err.span = sp
+  && (Err.slug_of_code d.Err.code = Err.Code.type_mismatch
+      || d.Err.code = Err.Code.call_failure_string)
+
+(** [x == "actor died"] (or [!=], either side) where [x] is an
+    [Actor.CallFailure]: [call_failure_string] on the string, whose fix
+    writes the constructor.  [mark] is the diagnostic list before the
+    operands were checked. *)
+let migrate_call_failure_compare env ~mark (op : string) (args : Ast.expr list) =
+  if op = "==" || op = "!=" then
+    let pick = match args with
+      | [ (Ast.EVar v); Ast.ELit (Ast.LitString s, lsp) ]
+      | [ Ast.ELit (Ast.LitString s, lsp); (Ast.EVar v) ] -> Some (v, s, lsp)
+      | _ -> None in
+    match pick with
+    | Some (v, s, lsp) ->
+      let is_cf = match lookup_var v.Ast.txt env with
+        | Some sch -> is_call_failure_ty (scheme_body sch)
+        | None -> false in
+      if is_cf then begin
+        let fresh = diags_since env mark in
+        drop_diags env fresh (fun d -> is_mismatch_at lsp d || is_mismatch_at v.Ast.span d);
+        match call_failure_of_string s with
+        | Some c ->
+          report_call_failure env ~span:lsp
+            ~note:(Printf.sprintf "Compare it with the constructor: `%s`." c)
+            (Some (Err.FReplace { span = lsp; text = c }))
+        | None ->
+          report_call_failure env ~span:lsp
+            ~note:"No `CallFailure` is this string; compare with a constructor, or \
+                   with `Actor.CallFailure.to_string(...)`."
+            None
+      end
+    | None -> ()
+
+(** A match on an [Actor.call] result written for the String error: an arm
+    [Err("actor died")] gets [call_failure_string] at the string, its fix
+    the constructor; an arm [Err(e) when e == "actor died"], whose body does
+    not use [e], gets one whose fix is [Err(Actor.ActorDied)] with the guard
+    dropped.  Replaces the type mismatches those arms raised since [mark]. *)
+let migrate_call_failure_arms env ~mark (scrut_ty : ty) (branches : Ast.branch list) =
+  match repr scrut_ty with
+  | TCon ("Result", [ _; err ]) when is_call_failure_ty err ->
+    let is_err (n : Ast.name) = n.Ast.txt = "Err" || n.Ast.txt = "Result.Err" in
+    List.iter (fun (br : Ast.branch) ->
+        match br.Ast.branch_pat with
+        | Ast.PatCon (en, [ Ast.PatLit (Ast.LitString s, lsp) ]) when is_err en ->
+          let fresh = diags_since env mark in
+          drop_diags env fresh (fun d -> is_mismatch_at en.Ast.span d || is_mismatch_at lsp d);
+          (match call_failure_of_string s with
+           | Some c ->
+             report_call_failure env ~span:lsp
+               ~note:(Printf.sprintf "Match the constructor: `Err(%s)`." c)
+               (Some (Err.FReplace { span = lsp; text = c }))
+           | None ->
+             report_call_failure env ~span:lsp
+               ~note:"No `CallFailure` is this string; match a constructor \
+                      (`Actor.Timeout`, `Actor.Abandoned(reason)`, `Actor.ActorDied`, \
+                      `Actor.NotAlive`, `Actor.NotFound`)."
+               None)
+        | Ast.PatCon (en, [ Ast.PatVar v ]) when is_err en ->
+          (match br.Ast.branch_guard with
+           | Some (Ast.EApp (Ast.EVar op, [ Ast.EVar v'; Ast.ELit (Ast.LitString s, lsp) ], _) as g)
+             when op.Ast.txt = "==" && v'.Ast.txt = v.Ast.txt
+                  && not (March_ast.Calls.exists_subexpr
+                            (function Ast.EVar x -> x.Ast.txt = v.Ast.txt | _ -> false)
+                            br.Ast.branch_body) ->
+             (match call_failure_of_string s with
+              | Some c ->
+                let fresh = diags_since env mark in
+                drop_diags env fresh (fun d -> is_mismatch_at lsp d);
+                let gsp = span_of_expr g in
+                let span = { en.Ast.span with Ast.end_line = gsp.Ast.end_line;
+                                              end_col = gsp.Ast.end_col } in
+                report_call_failure env ~span
+                  ~note:(Printf.sprintf "Match the constructor: `Err(%s)`." c)
+                  (Some (Err.FReplace { span; text = "Err(" ^ c ^ ")" }))
+              | None -> ())
+           | _ -> ())
+        | _ -> ()) branches
+  | _ -> ()
+
 (** [Actor.call] / [actor_call] given something other than a call request.
     Runs after the application was inferred: [msg_ty] is the message's own
     type, and the type mismatch the application raised against [Request]
@@ -4902,7 +5000,9 @@ let rec infer_expr env (e : Ast.expr) : ty =
            | _ -> false in
          let res = infer_app ?payload ~cap_op env sp f_ty args 0 in
          (match f with
-          | Ast.EVar name -> suggest_argument_order env name args mark_args
+          | Ast.EVar name ->
+            suggest_argument_order env name args mark_args;
+            migrate_call_failure_compare env ~mark:mark_args name.txt args
           | _ -> ());
          res)
 
@@ -6146,6 +6246,7 @@ and check_expr env (e : Ast.expr) (expected : ty) ~reason =
   (* Match in check mode: check each arm against expected *)
   | Ast.EMatch (scrut, branches, msp), _ ->
     let scrut_ty = cap_scrutinee env scrut (infer_expr env scrut) branches in
+    let mark_arms = env.errors.Err.diagnostics in
     iter_arms_linear env ~span:msp branches (fun (br : Ast.branch) ->
         let (bindings, pat_ty), wilds =
           with_wildcards (fun () -> infer_pattern ~expected:scrut_ty env br.branch_pat) in
@@ -6163,6 +6264,7 @@ and check_expr env (e : Ast.expr) (expected : ty) ~reason =
         with_offer_refinement env scrut br (fun () ->
           check_expr env' br.branch_body expected ~reason)
       );
+    migrate_call_failure_arms env ~mark:mark_arms scrut_ty branches;
     if not (check_offer_label_exhaustiveness env msp scrut branches) then
       check_exhaustiveness env msp scrut_ty branches;
     check_redundant_arms env scrut_ty branches
@@ -6476,6 +6578,7 @@ and iter_paths_linear ?all_note env ~span
 (** Infer the result type of a match expression. *)
 and infer_match env span scrut scrut_ty branches =
   let result_ty = fresh_var env.level in
+  let mark_arms = env.errors.Err.diagnostics in
   iter_arms_linear env ~span branches (fun (br : Ast.branch) ->
       let (bindings, pat_ty), wilds =
         with_wildcards (fun () -> infer_pattern ~expected:scrut_ty env br.branch_pat) in
@@ -6493,6 +6596,7 @@ and infer_match env span scrut scrut_ty branches =
         check_expr env' br.branch_body result_ty
           ~reason:(Some (RMatchArm span)))
     );
+  migrate_call_failure_arms env ~mark:mark_arms scrut_ty branches;
   if not (check_offer_label_exhaustiveness env span scrut branches) then
     check_exhaustiveness env span scrut_ty branches;
   check_redundant_arms env scrut_ty branches;

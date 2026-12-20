@@ -446,7 +446,7 @@ the handler consumes it exactly once. There are four ways to consume one:
 |---|---|
 | `Actor.reply(r, value)` | `Ok(value)` |
 | `Actor.ack(r)`, for a `Reply(Unit)` | `Ok(())` |
-| `Actor.abandon(r, reason)` | `Err("abandoned: " ++ reason)` |
+| `Actor.abandon(r, reason)` | `Err(Actor.Abandoned(reason))` |
 | keep it, and use it on a later turn (below) | whatever that later use gives |
 
 A channel used twice, dropped on one branch, or captured by a closure is rejected like
@@ -458,7 +458,7 @@ state field (alone, in an `Option`, or as the value of a `LinearMap`), or as an
 argument of a plain message to another actor (whose handler then holds it). Anywhere
 else is `reply_misplaced`: in a list, a tuple, a field of a named type, or a call's
 payload. These are the places the runtime can follow the channel to its current holder,
-so that a caller whose channel is held by an actor that dies gets `Err("actor died")`
+so that a caller whose channel is held by an actor that dies gets `Err(Actor.ActorDied)`
 at once instead of waiting out its timeout.
 
 **Many waiting callers: a `LinearMap` keyed by arrival.** A queue of callers answered

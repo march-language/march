@@ -411,6 +411,46 @@ let qualify_if_alike a b (f : unit -> 'r) : 'r =
   else f ()
 
 (** Report a type mismatch with a conversational Elm-style message. *)
+(* ── Actor.call's error became a CallFailure (call_failure_string) ─────
+   Before, [Actor.call] failed with a String.  Code written against that
+   matches the strings or uses the error as text; each such site gets one
+   [call_failure_string] error in place of its type mismatch, with the fix
+   [forge fix] applies: a string the runtime produced becomes its
+   constructor, and a use of the error as text goes through
+   [Actor.CallFailure.to_string].  Constructors are written qualified:
+   `Timeout` and `NotFound` are also other stdlib types' constructors. *)
+
+let is_call_failure_ty (t : ty) : bool =
+  match repr t with
+  | TCon (("CallFailure" | "Actor.CallFailure"), []) -> true
+  | _ -> false
+
+(** The constructor, as source text, for a string [Actor.call] used to fail
+    with; [None] for any other string (no fix: the type error stays). *)
+let call_failure_of_string (s : string) : string option =
+  let pfx = "abandoned: " in
+  let lp = String.length pfx in
+  match s with
+  | "actor died" -> Some "Actor.ActorDied"
+  | "abandoned" -> Some "Actor.Abandoned(\"\")"
+  | "actor not alive" -> Some "Actor.NotAlive"
+  | "actor not found" -> Some "Actor.NotFound"
+  | "timeout" | "call timed out" | "no reply (timeout or unhandled Call)" -> Some "Actor.Timeout"
+  | _ when String.length s > lp && String.sub s 0 lp = pfx ->
+    let r = String.sub s lp (String.length s - lp) in
+    if String.exists (fun c -> c = '"' || c = '\\' || c = '$' || c = '\n') r then None
+    else Some (Printf.sprintf "Actor.Abandoned(\"%s\")" r)
+  | _ -> None
+
+let call_failure_message =
+  "`Actor.call`'s error is an `Actor.CallFailure` now, not a `String`."
+
+let report_call_failure env ~span ~note fix =
+  Err.report env.errors
+    { Err.severity = Error; span; message = call_failure_message;
+      labels = []; notes = [ note ];
+      code = Err.Code.call_failure_string; fix = Option.map Err.fix fix }
+
 let rec report_mismatch env ~span ?(occurs_violation = false) ~reason ?provided expected found =
   qualify_if_alike expected found @@ fun () ->
   match (if occurs_violation then None
@@ -421,6 +461,15 @@ let rec report_mismatch env ~span ?(occurs_violation = false) ~reason ?provided 
 
 and report_type_mismatch env ~span ~occurs_violation ~reason ?provided ?diff expected found =
   qualify_if_alike expected found @@ fun () ->
+  match provided with
+  | Some { p_name = Some n; p_span; _ }
+    when p_span = span && is_call_failure_ty expected
+         && (match repr found with TCon ("String", []) -> true | _ -> false) ->
+    (* The error used as text (`println(e)`, `"x: " ++ e`). *)
+    report_call_failure env ~span
+      ~note:(Printf.sprintf "`%s` is the call's error; `Actor.CallFailure.to_string(%s)` is its text." n n)
+      (Some (Err.FReplace { span; text = "Actor.CallFailure.to_string(" ^ n ^ ")" }))
+  | _ ->
   match protocol_step_pair expected found with
   | Some (here, wanted) when not occurs_violation ->
     report_protocol_step_order env ~span ~provided ~here ~wanted

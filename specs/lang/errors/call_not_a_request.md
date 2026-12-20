@@ -8,7 +8,7 @@ permalink: /docs/errors/call_not_a_request/
 
 `Actor.call(pid, Msg(args), timeout_ms)` takes the constructor of a call handler, one
 whose first parameter is `reply_to : Reply(T)`, and returns the handler's answer as a
-`Result(T, String)`. This diagnostic reports two other things passed to it:
+`Result(T, Actor.CallFailure)`. This diagnostic reports two other things passed to it:
 
 - **A plain value, the untyped call form.** Before calls were typed, `Actor.call` took a
   zero-argument sentinel value and routed it by its tag. That form is now

@@ -1,5 +1,5 @@
 -- A supervised actor panics while a caller's reply channel sits in its state:
--- the caller gets Err("actor died") at once (the death sweep,
+-- the caller gets Err(Actor.ActorDied) at once (the death sweep,
 -- runtime/march_runtime.c "Open calls"; crash_actor_with_reason in the
 -- interpreter), and the restarted child answers the next call. Both backends.
 -- Shaped like actor_registry_restart.march.
@@ -7,7 +7,7 @@
 -- The channel is kept in the state and the panic comes from the next message,
 -- whose handler still holds it when it panics. A handler that never uses the
 -- channel has already dropped it before the panic (Perceus releases an unused
--- value at once), and that is Err("abandoned").
+-- value at once), and that is Err(Actor.Abandoned("")).
 -- The typed form of call_died_supervised_panic.march: the channel is a
 -- Reply(Int) and the calls are typed, so no sentinel type and no handler
 -- order matter.
@@ -86,7 +86,7 @@ mod Main do
     let second = Authority.must(Actor.pid_from_int(current_child(boss)))
     match Actor.call(second, Ask, 5000) do
       Ok(v)  -> println(int_to_string(v))
-      Err(e) -> println("second: " ++ e)
+      Err(e) -> println("second: " ++ Actor.CallFailure.to_string(e))
     end
   end
 end

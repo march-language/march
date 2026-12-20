@@ -1,0 +1,18 @@
+exit: 1
+-- ACTOR ------------- errors/call_failure_string_4.march
+
+`Actor.call`'s error is an `Actor.CallFailure` now, not a `String`. [call_failure_string]
+
+18 |       Err("abandoned: superseded") -> println("superseded")
+               ^^^^^^^^^^^^^^^^^^^^^^^
+
+    Match the constructor: `Err(Actor.Abandoned("superseded"))`.
+
+    fix (`forge fix` applies it):
+
+18 -       Err("abandoned: superseded") -> println("superseded")
+18 +       Err(Actor.Abandoned("superseded")) -> println("superseded")
+
+
+
+after fix: exit 0

@@ -1079,7 +1079,7 @@ leaves it (`Escapes`). A handle never leaves its node: a message type holding on
 | `monitor(pid)` / `demonitor(ref)` | Monitor |
 | `mailbox_size(pid)` | Mailbox size |
 | `actor_cast(pid, msg)` | Async send |
-| `Actor.call(pid, Ctor(args), timeout)` | Sync call to `on Ctor(reply_to : Reply(T), args)`; `Result(T, String)`. Call by the handler's own constructor, channel omitted |
+| `Actor.call(pid, Ctor(args), timeout)` | Sync call to `on Ctor(reply_to : Reply(T), args)`; `Result(T, Actor.CallFailure)` (`Actor.Timeout`, `Actor.Abandoned(reason)`, `Actor.ActorDied`, `Actor.NotAlive`, `Actor.NotFound`; `Actor.CallFailure.to_string(e)` for the text). Call by the handler's own constructor, channel omitted |
 | `Actor.reply(reply_to, v)` / `Actor.ack(reply_to)` / `Actor.abandon(reply_to, why)` | Answer a call; `Reply(T)` is linear: exactly once per path, or keep it in state (`Option`, `LinearMap` value) |
 | `Actor.call_untyped(pid, sentinel, t)` / `Actor.reply_untyped(r, v)` | Old untyped form (positional routing, no payload); `forge fix` renames old `Actor.call` sites to it |
 

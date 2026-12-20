@@ -1,0 +1,11 @@
+exit: 1
+-- ACTOR ------------ errors/call_failure_string_12.march
+
+`Actor.call`'s error is an `Actor.CallFailure` now, not a `String`. [call_failure_string]
+
+18 |       Err("crashed") -> println("?")
+               ^^^^^^^^^
+
+    No `CallFailure` is this string; match a constructor (`Actor.Timeout`, `Actor.Abandoned(reason)`, `Actor.ActorDied`, `Actor.NotAlive`, `Actor.NotFound`).
+
+

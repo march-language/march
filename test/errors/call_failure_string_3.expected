@@ -1,0 +1,18 @@
+exit: 1
+-- ACTOR ------------- errors/call_failure_string_3.march
+
+`Actor.call`'s error is an `Actor.CallFailure` now, not a `String`. [call_failure_string]
+
+18 |       Err("abandoned") -> println("dropped")
+               ^^^^^^^^^^^
+
+    Match the constructor: `Err(Actor.Abandoned(""))`.
+
+    fix (`forge fix` applies it):
+
+18 -       Err("abandoned") -> println("dropped")
+18 +       Err(Actor.Abandoned("")) -> println("dropped")
+
+
+
+after fix: exit 0
