@@ -21,3 +21,43 @@ calls. A handler parked in `Actor.call`, `receive` or `sleep_ms` has the same sh
 Done when: killing a parked handler releases its turn's references (the message at
 least; its stack frames' bindings if the scheduler can unwind them), and
 `call_died_killed` under `--rc-trace` ends with only the baseline object live.
+
+## Investigated 2026-12-20: left open, needs a design
+
+Re-run on this tree (`--rc-trace`, `MARCH_TRACE_GC=1`, `scripts/gc-trace-report.py`): the
+same three live objects. The `march_main#28:march_actor_call` one is the 32-byte reply-ref
+(`reply_ref_new`), not the call message: the 24-byte call message is freed by the
+dispatch arm (`Stuck_dispatch#3:march_decrc_freed`) right after it binds `reply_to`. So what
+leaks is the handler's own bindings: the reply-ref in `reply_to` and what the body had
+allocated (`Stuck_dispatch#4`).
+
+Correction to the text above: the parked handler IS resumed. `kill` runs
+`do_actor_death`, which calls `march_sched_request_stop` on the actor's green thread; the
+parked `receive()` (`march_actor_recv`) wakes with `MARCH_RECV_NO_MSG` and `_longjmp`s to the
+loop's `stop_jmp` (`actor_green_thread`, `stopped_in_handler = 1`). The longjmp skips every
+compiled frame of the turn, and compiled March has no unwind tables or landing pads, so
+nothing runs their drops. `stopped_in_handler` already treats the state fields the same way
+(moved into the frame, so not released), which is why the `stopped` path cannot release them.
+
+Why no small fix:
+
+- The message itself is already released; there is no "current message" left to free.
+- Releasing the open calls this actor holds (the open-call table knows them) at that
+  longjmp would free the reply-ref here, but holding is not owning: a handler can hand a
+  reply-ref to a task or a closure (still held by the actor), or keep a second reference
+  (`actor_reply_retain`), and an unconditional `march_decrc` there turns this leak into a
+  use-after-free.
+- Everything else the turn allocated is reachable only from the skipped frames.
+
+Options, each more than a day:
+
+1. Unwinding: give compiled handler code cleanup landing pads (LLVM `invoke`/`landingpad`
+   with a personality, or a March-level cleanup chain the stop trap walks) so a stop runs
+   each frame's pending drops. Also fixes the same leak for a panic caught by
+   `__try_call_val` and for a supervised crash.
+2. Turn-scoped ownership: record, per green thread, the heap values a handler turn owns
+   (its parameters and state fields at entry) and release those on a stop, accepting that
+   locals allocated later still leak.
+3. Never longjmp out of a parked handler on `kill`: return a value that makes the handler
+   finish its turn (unsound for user code that does not expect it; rejected for that
+   reason).
