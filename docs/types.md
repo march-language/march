@@ -184,6 +184,13 @@ register and the reduction to 63 bits happens where the value is *observed*
 printing), so a value reads back the same whether it travelled through a
 register or a list. Use `Float` (or a bignum library) for wider arithmetic.
 
+On a 32-bit target (`--target wasm32-unknown-unknown`, `wasm32-wasi`) a
+polymorphic slot is a 32-bit pointer, so its tagged word holds 31 bits. An
+`Int` outside `[-2^30, 2^30)` is stored there as a small heap box instead,
+and read back from it; smaller ones stay tagged words. `Int` keeps the same
+63-bit range and the same results there: the box is a representation detail,
+invisible to `==`, `hash` and `show`.
+
 #### Int on the JavaScript target
 
 `--target js` implements a **subset** of the rules above. There an `Int` is a

@@ -505,13 +505,19 @@ let clo_wrap_define ?(wasm32 = false) ?(frame_epoch = false) ?(drop_clo = false)
              target expects. *)
           let i = name ^ "i" and a = name ^ "a" and c = name ^ "c"
           and s = name ^ "s" and u = name ^ "u" in
+          if wasm32 then
+            (* wasm32: the slot word may be an Int box
+               ([Llvm_builtins.wasm32_int_slot_helpers]). *)
+            Printf.bprintf prologue "  %s = call i64 @march_wasm_untag_int(ptr %s)\n" u name
+          else begin
           Buffer.add_string prologue (Printf.sprintf
             "  %s = ptrtoint ptr %s to i64\n  %s = and i64 %s, 1\n  \
              %s = icmp ne i64 %s, 0\n"
             i name a i c a);
-          Llvm_ctx.emit_untag_shift ~wasm32
+          Llvm_ctx.emit_untag_shift
             ~emit:(Printf.bprintf prologue "  %s\n") ~dst:s i;
-          Printf.bprintf prologue "  %s = select i1 %s, i64 %s, i64 %s\n" u c s i;
+          Printf.bprintf prologue "  %s = select i1 %s, i64 %s, i64 %s\n" u c s i
+          end;
           "i64 " ^ u
         end else begin
           (* A `ptr` param may carry a Float box, which the caller keeps
@@ -548,6 +554,13 @@ let clo_wrap_define ?(wasm32 = false) ?(frame_epoch = false) ?(drop_clo = false)
        %%rp = call ptr @march_alloc_float(double %%r)\n  \
        ret ptr %%rp\n}\n\n"
       wrap_name decl_str pro fn_name call_args releases
+  else if wasm32 then
+    (* scalar (i64) on wasm32: the slot word, boxed when it does not fit
+       31 bits ([Llvm_builtins.wasm32_int_slot_helpers]). *)
+    Printf.sprintf
+      "define ptr @%s(%s) alwaysinline {\nentry:\n%s  %%r = call %s @%s(%s)\n%s  \
+       %%rp = call ptr @march_wasm_tag_int(i64 %%r)\n  ret ptr %%rp\n}\n\n"
+      wrap_name decl_str pro target_ret fn_name call_args releases
   else
     (* scalar (i64): tag as (n<<1)|1 so the dispatch's conditional untag
        recovers it.  A plain shl: the callee returns its Int BARE (lazy
