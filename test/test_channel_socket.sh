@@ -28,6 +28,8 @@
 #   (k) two topics on one connection keep separate state.
 #   (l) a push a handler sends to its own channel arrives after its reply,
 #       and a message for handle_info is pushed on by it.
+#   (m) the same push through Channel.push(sock, ...), which cast to the
+#       socket's transport pid 0 before 2026-12-20 (a crash compiled).
 #
 # After every case the server must still answer HTTP. Before the 2026-12-16
 # fix (a) to (d) each killed a compiled server with SIGSEGV: the replies were
@@ -310,10 +312,18 @@ def l():
     want_event("l", reply(s, buf), "1", "room:l", "tick", {})
     s.close()
 
+def m():
+    s, buf = connect()
+    join("m", s, buf, "1", "room:m")
+    send(s, "1", "2", "room:m", "channel_push")
+    want("m", reply(s, buf), "2", "room:m", "ok")
+    want_event("m", reply(s, buf), "1", "room:m", "pushed", {"via": "channel"})
+    s.close()
+
 start()
 try:
     for name, body in (("a", a), ("b", b), ("c", c), ("d", d), ("e", e), ("f", f),
-                       ("g", g), ("h", h), ("i", i), ("j", j), ("k", k), ("l", l)):
+                       ("g", g), ("h", h), ("i", i), ("j", j), ("k", k), ("l", l), ("m", m)):
         case(name, body)
 finally:
     if server.poll() is None:

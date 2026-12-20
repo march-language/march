@@ -9,6 +9,7 @@
 --   quiet           no reply (still counted)
 --   quit            Channel.stop
 --   push_me         pushes "pushed" to its own client, then replies ok
+--   channel_push    the same through Channel.push(sock, ...)
 --   info_me         sends itself a "tick" info, which handle_info pushes on
 --   anything else   reply error {"reason":"unknown event"}
 --   leave           prints "leave <reason> <topic> <count>"
@@ -52,6 +53,9 @@ mod ChannelSocketFrames do
         "quit" -> Channel.stop("quit", n)
         "push_me" ->
           let _ = ChannelSocket.push(Channel.socket_channel_pid(sock), "pushed", "{\"n\":" ++ int_to_string(n) ++ "}")
+          Channel.reply("ok", "{}", n)
+        "channel_push" ->
+          Channel.push(sock, "pushed", "{\"via\":\"channel\"}")
           Channel.reply("ok", "{}", n)
         "info_me" ->
           let _ = ChannelSocket.info(Channel.socket_channel_pid(sock), "tick", "{}")

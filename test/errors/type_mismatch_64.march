@@ -1,0 +1,20 @@
+-- A cast's target is a pid, not an Int that happens to name one.
+mod Main do
+  needs IO.Console
+
+  actor Counter do
+    state { count : Int }
+    init  { count: 0 }
+
+    on Bump(n : Int) do
+      { state with count: state.count + n }
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Counter)
+    Actor.cast(pid, Bump(1))
+    actor_cast(7, Bump(2))
+    println("sent")
+  end
+end
