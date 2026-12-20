@@ -103,7 +103,9 @@ let attach_locals name (ls : locals) =
 
 (* The source name of a local fn as Defun meets it.
    [Lower_decls.uniquify_fn] renames one that shadows to [go$sh<n>], and TRMC
-   puts a [go$dps] helper beside a modulo-cons [go]: the same declaration. *)
+   puts a [go$dps] helper beside a modulo-cons [go]: the same declaration.
+   [Mono.split_local_instances] copies a local generic fn called at several
+   types as [go$mi<n>]: the same declaration too. *)
 let dps_suffix = "$dps"
 
 let is_dps_local (name : string) : bool =
@@ -117,7 +119,8 @@ let source_name_of_local (name : string) : string =
   let n = String.length name in
   let rec digits i = if i > 0 && name.[i - 1] >= '0' && name.[i - 1] <= '9' then digits (i - 1) else i in
   let d = digits n in
-  if d < n && d >= 3 && String.sub name (d - 3) 3 = "$sh" then String.sub name 0 (d - 3)
+  if d < n && d >= 3 && (String.sub name (d - 3) 3 = "$sh" || String.sub name (d - 3) 3 = "$mi")
+  then String.sub name 0 (d - 3)
   else name
 
 let local_span ~host name (k : int) : March_ast.Ast.span option =

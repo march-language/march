@@ -760,6 +760,13 @@ let emit_callptr_closure ~emit_atom ctx (fn_atom : Tir.atom)
                | Tir.TFn ([_], ret) -> uncurry_ret (n - 1) ret
                | Tir.TFn (ps, ret) when n >= List.length ps ->
                  uncurry_ret (n - List.length ps) ret
+               (* The count ends inside a multi-parameter link (a mixed
+                  chain such as TFn([a], TFn([b; c], R)) called with 2):
+                  the result is a closure of that link's remaining
+                  parameters, as in the flat partial-application arm above.
+                  Without this arm the fallback below took ctx.ret_ty. *)
+               | Tir.TFn (ps, ret) ->
+                 Tir.TFn (List.filteri (fun i _ -> i >= n) ps, ret)
                | _ -> Tir.TVar "_"
            in
            (match ty with

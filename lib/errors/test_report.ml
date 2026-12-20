@@ -48,6 +48,13 @@ let source_of (file : string) : string option =
     Hashtbl.replace source_cache file s;
     s
 
+(** How a header names its file.  The typechecker installs one that names a
+    stdlib file by its path under the stdlib root (`stdlib/gpu.march`), not
+    by wherever the compiler found it: a compiled `assert` embeds the header
+    in the binary, so the IR would otherwise depend on the install location
+    (todo 2026-12-16-ir-oracle-gpu-cpu-embeds-stdlib-path). *)
+let display_file : (string -> string) ref = ref Fun.id
+
 (** [render_diagnostic] without colour and without trailing blank lines,
     whatever the process's colour setting: the compiled header is a string
     constant in a binary that may print to a pipe, and the interpreter's
@@ -58,7 +65,7 @@ let header ~code ~(span : span) (message : string) : string =
   let saved = !Errors.use_color in
   Errors.use_color := false;
   let r = Fun.protect ~finally:(fun () -> Errors.use_color := saved)
-      (fun () -> Errors.render_diagnostic ~src ~filename:span.file d) in
+      (fun () -> Errors.render_diagnostic ~src ~filename:(!display_file span.file) d) in
   let n = ref (String.length r) in
   while !n > 0 && (r.[!n - 1] = '\n' || r.[!n - 1] = ' ') do decr n done;
   String.sub r 0 !n
