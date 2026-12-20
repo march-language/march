@@ -306,6 +306,14 @@ git log is authoritative for exact commits.
 
 ### Changed
 
+- **`Range.reverse` panics with the cause at an Int limit.** A non-empty ascending range
+  that starts at `int_min_value()`, a descending one that starts at `int_max_value()`, or one
+  whose step is `int_min_value()` has no reverse that is a range record (the reversed stop
+  would not fit in an Int). `Range.reverse` now says so in its panic message instead of
+  stopping with `attempt to subtract with overflow`. Ranges that start one or more steps off
+  the limit, such as `Range.new_step(int_min_value() + 1, 0, 3)`, used to overflow too and now
+  reverse. Interpreted and compiled agree.
+
 - **`derive Show` quotes a String field.** `derive Show for D` with `D(String)` now prints
   `D("a")`, not `D(a)`, and a derived record prints `R { name = "bob", n = 3 }`. A String is
   quoted the same way in an underived record or constructor and inside a list, option,

@@ -48,3 +48,39 @@ So the fix needs one of: a different representation (an inclusive end, or a
 flag), a `reverse` whose return type is not `IntRange`, or a documented panic
 with a clear message for this case. That is an API decision; left open (lane B
 of the 2026-12-20 todo sweep).
+
+## Decision 2026-12-20: documented panic; a representation change is not planned
+
+`IntRange` stays as it is. The unrepresentable cases are a documented panic.
+
+## Fixed (2026-12-20)
+
+`Range.reverse` (stdlib/range.march) still returns an empty range
+unchanged, and otherwise checks three cases up front, before
+the O(n) walk, panicking with a message that names the cause:
+
+- step `int_min_value()`: `Range.reverse: cannot reverse a range whose step is int_min_value(): the reversed step would be above the largest Int`
+- ascending, first element `int_min_value()`: `Range.reverse: cannot reverse a range that starts at int_min_value(): the reversed range would need a stop below the smallest Int`
+- descending, first element `int_max_value()`: `... starts at int_max_value(): the reversed range would need a stop above the largest Int`
+
+A second overflow surfaced while writing the property: the old reversed stop
+`first - step` overflowed for any ascending range whose first element was
+within one step of `int_min_value()` (e.g. `new_step(min + 1, min + 8, 3)`),
+not only at the limit itself. Any stop strictly between `first` and the step
+past it ends the reversed walk after `first`, so the stop is now `first - 1`
+(ascending) or `first + 1` (descending), which fits whenever `first` is not the
+limit the checks above refuse.
+
+The doc string of `Range.reverse` documents the panic. `specs/lang/` does not
+cover ranges, so there is no language-reference change.
+
+Tests (test/stdlib/test_range.march, `reverse near the Int limits`): fixed
+cases near both limits, a `Check.all` property that `to_list(reverse(r))`
+equals `List.reverse(to_list(r))` for four families of ranges whose first
+element is 1..20 off a limit and whose far end reaches 0..20 from one, the
+three panic messages pinned, and empty ranges at a limit returned unchanged.
+Checked interpreted (`march test`) and compiled (`--compile --test`).
+
+`--target js`: not applicable. `int_min_value`/`int_max_value` are refused on
+the JS target, and `Range.to_list` already used them before this change, so
+the Range walks do not build for JS at all.

@@ -170,6 +170,62 @@ describe "the Int limits" do
   end
 end
 
+-- Decision 2026-12-20: a range whose first element sits at an Int limit (in
+-- the direction it walks from) has no IntRange reverse, because the reversed
+-- exclusive stop would lie one step past that limit. reverse panics with a
+-- message naming the cause instead of overflowing. Every other range reverses.
+describe "reverse near the Int limits" do
+  test "reverses ranges that reach a limit only at their far end" do
+    let min = int_min_value()
+    let max = int_max_value()
+    assert (Range.to_list(Range.reverse(Range.new_step(max - 5, max, 2))) == [max - 1, max - 3, max - 5])
+    assert (Range.to_list(Range.reverse(Range.new_step(min + 5, min, -2))) == [min + 1, min + 3, min + 5])
+    assert (Range.to_list(Range.reverse(Range.new_step(min + 1, min + 8, 3))) == [min + 7, min + 4, min + 1])
+    assert (Range.to_list(Range.reverse(Range.new_step(max - 1, max - 8, -3))) == [max - 7, max - 4, max - 1])
+    assert (Range.to_list(Range.reverse(Range.new_step(0, max, max - 1))) == [max - 1, 0])
+    assert (Range.to_list(Range.reverse(Range.new_step(0, min, min + 1))) == [min + 1, 0])
+  end
+
+  -- a in 1..20 keeps the first element off the limit; b in 0..20 lets the far
+  -- end reach as close to it as a range can.
+  test "to_list(reverse(r)) is the reversed to_list(r)" do
+    let min = int_min_value()
+    let max = int_max_value()
+    Check.all_with(
+      Gen.tuple3(Gen.int(1, 20), Gen.int(0, 20), Gen.int(1, 5)),
+      fn triple ->
+        match triple do
+        (a, b, s) ->
+          let rs = [{start: max - a, stop: max - b, step: s},
+                    {start: min + a, stop: min + b, step: 0 - s},
+                    {start: min + a, stop: min + b + 10, step: s},
+                    {start: max - a, stop: max - b - 10, step: 0 - s}]
+          List.all(rs, fn r ->
+            Range.to_list(Range.reverse(r)) == List.reverse(Range.to_list(r)))
+        end,
+      { Check.default_config() with num_runs: 300 })
+  end
+
+  test "a range starting at the limit it walks away from panics with the cause" do
+    let min = int_min_value()
+    let max = int_max_value()
+    let up = __try_call_val(fn _ -> Range.to_list(Range.reverse(Range.new(min, min + 2))))
+    let down = __try_call_val(fn _ -> Range.to_list(Range.reverse(Range.new_step(max, max - 2, -1))))
+    let step = __try_call_val(fn _ -> Range.to_list(Range.reverse(Range.new_step(0, -5, min))))
+    assert (up == Err("panic: Range.reverse: cannot reverse a range that starts at int_min_value(): the reversed range would need a stop below the smallest Int"))
+    assert (down == Err("panic: Range.reverse: cannot reverse a range that starts at int_max_value(): the reversed range would need a stop above the largest Int"))
+    assert (step == Err("panic: Range.reverse: cannot reverse a range whose step is int_min_value(): the reversed step would be above the largest Int"))
+  end
+
+  test "an empty range at a limit is returned unchanged" do
+    let min = int_min_value()
+    let max = int_max_value()
+    assert (Range.to_list(Range.reverse(Range.new(min, min))) == [])
+    assert (Range.to_list(Range.reverse(Range.new_step(max, max, -1))) == [])
+    assert (Range.to_list(Range.reverse(Range.new_step(0, 5, min))) == [])
+  end
+end
+
 describe "each" do
   test "visits every element in order" do
     let v = Authority.must(Vault.new("test_range_each_visits"))

@@ -61,3 +61,8 @@ Options, each more than a day:
 3. Never longjmp out of a parked handler on `kill`: return a value that makes the handler
    finish its turn (unsound for user code that does not expect it; rejected for that
    reason).
+
+## Decision 2026-12-20: option 1 (unwinding: cleanup landing pads or a cleanup chain the stop trap walks), scheduled as its own project.
+
+Options 2 and 3 are not pursued. Not implemented yet; this todo stays open until the
+unwinding project lands.
