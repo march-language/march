@@ -62,6 +62,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- **A failed `assert` inside the stdlib names its file `stdlib/<file>`**, not the path the
+  compiler found it at, so the report (and the compiled binary's IR) no longer depends on
+  where March is installed.
 - **Editor highlighting: a string inside `${...}` no longer breaks the tree-sitter parse.**
   `"x: ${Some("b")}"` ended the string at the inner quote and left an error node; the
   grammar now parses interpolations, with the expression inside them highlighted as code.

@@ -145,6 +145,31 @@ let file_under_stdlib_root (f : string) : bool =
 let file_is_stdlib (f : string) : bool =
   List.mem f !stdlib_source_files || file_under_stdlib_root f
 
+(* A stdlib file named by its path under the stdlib root, `stdlib/<rel>`, so
+   what a test-failure header prints (and a compiled `assert` embeds) does
+   not depend on where the compiler is installed or which spelling found the
+   file.  Any other file keeps its own name. *)
+let stdlib_display_path (f : string) : string =
+  let under_root =
+    match !stdlib_roots with
+    | [] -> None
+    | roots ->
+      (match realpath_opt f with
+       | None -> None
+       | Some r ->
+         List.find_map (fun root ->
+             let n = String.length root in
+             if String.length r > n && String.sub r 0 n = root && r.[n] = '/' then
+               Some (String.sub r (n + 1) (String.length r - n - 1))
+             else None)
+           roots)
+  in
+  match under_root with
+  | Some rel -> "stdlib/" ^ rel
+  | None -> f
+
+let () = March_errors.Test_report.display_file := stdlib_display_path
+
 let span_is_stdlib (sp : Ast.span) : bool =
   file_is_stdlib sp.Ast.file
 
