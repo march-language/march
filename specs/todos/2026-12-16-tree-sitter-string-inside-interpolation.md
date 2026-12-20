@@ -10,7 +10,9 @@ inside the interpolation ends the string and the rest is an ERROR node.
 Found when `test/native/show_container_strings.march` (PR for quoting Strings inside
 containers) failed `scripts/check-tree-sitter.sh`. The fixture now binds those values to
 names first (`let istr = "c"` then `"${istr}"`), which prints the same and parses.
-No other `.march` file in the repo nests a string literal in an interpolation.
+`test/imports/glob_to_string_interp.march` (2026-12-20) does nest one
+(`${Result.is_ok(parse("[1]"))}`) and is listed in `tree-sitter-march/known-failures.txt`
+for it; remove that entry when the grammar is fixed (the check goes red on a stale entry).
 
 ## Fix
 
