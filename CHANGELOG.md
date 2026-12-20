@@ -142,6 +142,11 @@ git log is authoritative for exact commits.
   plain `Vault.set(v, "x", Blue)`, could be placed on the stack, so the table kept a stack
   address; the next `Vault.update`, `drop` or `put` of that key aborted ("pointer being
   freed was not allocated").
+- **`forge deps` works when a `[patch]` or git dep replaces a package that another dep
+  asks the registry for.** With `[patch.depot]` pinning depot to a git rev while conduit
+  asks the registry for `depot = "0.4.1"`, forge still solved the registry request, put the
+  pin in the solution as version 0.0.0, and stopped with "depot 0.0.0: no checksum in
+  registry metadata". A pinned package now satisfies registry requests for it.
 - **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
   about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
   text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.
