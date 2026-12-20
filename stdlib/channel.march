@@ -263,44 +263,54 @@ mod Channel do
   -- ── Push / broadcast helpers ───────────────────────────────────────────────
 
   doc """
-  Push a message directly to this client only: casts
-  `ChannelPush(event, payload)` to the socket's transport pid. Fire and
-  forget; returns whatever `actor_cast` returns.
+  Push a message directly to this client only: hands `event` and `payload`
+  to the socket's channel process (`ChannelSocket.push`), which writes it
+  after what it is already doing. Fire and forget: returns `()`, also when
+  the channel has ended.
   Requires actor runtime.
 
       Channel.push(sock, "new_msg", "{\"body\":\"hi\"}")
   """
   fn push(sock, event, payload) do
-    actor_cast(socket_transport_pid(sock), ChannelPush(event, payload))
+    let _ = ChannelSocket.push(socket_channel_pid(sock), event, payload)
+    ()
   end
 
   doc """
   Broadcast event+payload to ALL subscribers of the socket's topic (including
-  self). Casts `ChannelBroadcast(topic, event, payload)` to the socket's own
+  self). Sends `ChannelBroadcast(topic, event, payload)` to the socket's own
   channel pid, whose loop is expected to route it through the PubSub shard.
+  The channel process `ChannelSocket` starts has no handler for it yet,
+  so it drops the message: broadcasts reach nobody until PubSub is wired
+  into the live socket.
   Requires actor runtime.
 
       Channel.broadcast(sock, "new_msg", "{\"body\":\"hi\"}")
   """
   fn broadcast(sock, event, payload) do
-    actor_cast(socket_channel_pid(sock),
-               ChannelBroadcast(socket_topic(sock), event, payload))
+    let _ = send(pid_of_int(socket_channel_pid(sock)),
+                 ChannelBroadcast(socket_topic(sock), event, payload))
+    ()
   end
 
   doc """
   Broadcast event+payload to all subscribers of the socket's topic EXCEPT the
-  sender (this channel process). Casts
+  sender (this channel process). Sends
   `ChannelBroadcastFrom(topic, channel_pid, event, payload)` to the socket's
   own channel pid.
+  The channel process `ChannelSocket` starts has no handler for it yet,
+  so it drops the message: broadcasts reach nobody until PubSub is wired
+  into the live socket.
   Requires actor runtime.
 
       Channel.broadcast_from(sock, "typing", "{}")
   """
   fn broadcast_from(sock, event, payload) do
-    actor_cast(socket_channel_pid(sock),
-               ChannelBroadcastFrom(socket_topic(sock),
-                                    socket_channel_pid(sock),
-                                    event, payload))
+    let _ = send(pid_of_int(socket_channel_pid(sock)),
+                 ChannelBroadcastFrom(socket_topic(sock),
+                                      socket_channel_pid(sock),
+                                      event, payload))
+    ()
   end
 
   -- ── ChannelMailbox ────────────────────────────────────────────────────────

@@ -383,7 +383,7 @@ mod Presence do
   -- These require a running Channel socket with a channel_pid.
 
   doc """
-  Track the current user on the socket's topic: casts a
+  Track the current user on the socket's topic: sends a
   `ChannelBroadcast(topic, "presence_diff", join_diff_json(key, meta_json))`
   to the socket's channel pid. It does not touch any PresenceState; keep one
   with `track_state`.
@@ -395,12 +395,13 @@ mod Presence do
     let topic = Channel.socket_topic(sock)
     let pid   = Channel.socket_channel_pid(sock)
     -- Broadcast join diff to all topic subscribers
-    actor_cast(pid, ChannelBroadcast(topic, "presence_diff",
-                                     join_diff_json(key, meta_json)))
+    let _ = send(pid_of_int(pid), ChannelBroadcast(topic, "presence_diff",
+                                                   join_diff_json(key, meta_json)))
+    ()
   end
 
   doc """
-  Untrack the current user from the socket's topic: casts a
+  Untrack the current user from the socket's topic: sends a
   `ChannelBroadcast(topic, "presence_diff", leave_diff_json(key, meta_json))`
   to the socket's channel pid. It ALWAYS broadcasts the leave: it does not
   check whether this was the user's last connection, and it does not touch
@@ -413,8 +414,9 @@ mod Presence do
   fn untrack(sock, key, meta_json) do
     let topic = Channel.socket_topic(sock)
     let pid   = Channel.socket_channel_pid(sock)
-    actor_cast(pid, ChannelBroadcast(topic, "presence_diff",
-                                     leave_diff_json(key, meta_json)))
+    let _ = send(pid_of_int(pid), ChannelBroadcast(topic, "presence_diff",
+                                                   leave_diff_json(key, meta_json)))
+    ()
   end
 
   doc """
@@ -452,8 +454,8 @@ mod Presence do
     let pst2 = untrack_state(pst, topic, key, pid)
     match leave_diff_after(pst2, topic, key, meta_json) do
     Some(diff) ->
-      let _ = actor_cast(Channel.socket_channel_pid(sock),
-                         ChannelBroadcast(topic, "presence_diff", diff))
+      let _ = send(pid_of_int(Channel.socket_channel_pid(sock)),
+                   ChannelBroadcast(topic, "presence_diff", diff))
       pst2
     None -> pst2
     end

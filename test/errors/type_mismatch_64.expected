@@ -1,0 +1,17 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/type_mismatch_64.march
+
+expected `Pid(a)` but got `Int`. [type_mismatch]
+
+17 |     actor_cast(7, Bump(2))
+                    ^
+
+    This is argument #1 of `actor_cast`.
+
+    the expected type comes from here:
+
+17 |     actor_cast(7, Bump(2))
+         ^^^^^^^^^^^^^^^^^^^^^^
+    run `march --explain type_mismatch`
+
+
