@@ -808,7 +808,7 @@ let deprecation_of_fn (fd : fn_def) : string option =
   | Some [ ELit (LitString msg, _) ] -> Some msg
   | _ -> None
 
-(** Builtins that generated code (a `derive`d `Hash` or `Json` body) calls
+(** Builtins that generated code (a `derive`d `Hash`, `Show` or `Json` body) calls
     under a spelling no program can declare or shadow: the lexer has no
     identifier starting with `$`.  A derived body used to call the bare name,
     so a user's own `fn float_to_int` captured the call.  Each engine binds
@@ -822,7 +822,12 @@ let unshadowable_builtins : (string * string) list =
     ("$int_and", "int_and");
     ("$int_shl", "int_shl");
     ("$float_to_int", "float_to_int");
-    ("$to_string", "to_string") ]
+    ("$to_string", "to_string");
+    (* A derived `Show` quotes a String field the way the prelude's container
+       impls quote an element.  `__show_elem` is stdlib-only by name; this
+       alias is how a user module's generated impl reaches it.
+       specs/progress/2026-12-16-derive-show-string-fields-unquoted.md *)
+    ("$show_elem", "__show_elem") ]
 
 (** The callee a string interpolation `"${e}"` is desugared to (the parser's
     [desugar_interp]): the builtin [to_string], spelled so no binding can

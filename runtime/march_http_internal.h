@@ -125,6 +125,10 @@ void *march_conn_from_parsed(const march_http_request_t *req,
                               const char *buf, size_t buf_len,
                               void *sock);
 
+/* The same from an HTTP/2 request (march_h2_conn.h); [r] may be freed after. */
+struct march_h2_request;
+void *march_conn_from_h2(const struct march_h2_request *r, void *sock);
+
 /* A connection's Socket (HttpServer.Conn field 0): a TCP_BORROWED handle
  * box over [fd], made once per connection and shared, one reference per
  * Conn, by every Conn built from it (march_conn_from_parsed). When the

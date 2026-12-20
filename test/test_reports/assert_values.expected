@@ -7,11 +7,11 @@ The two sides of this `==` are not equal. [assert_failed]
                    ^^^^^^^^^^^^^^^^
 
     left `user`
-        User { name = ann, tags = [Admin, Owner(1), Guest] }
-                                                ^
+        User { name = "ann", tags = [Admin, Owner(1), Guest] }
+                                                  ^
     right `expected`
-        User { name = ann, tags = [Admin, Owner(2), Guest] }
-                                                ^
+        User { name = "ann", tags = [Admin, Owner(2), Guest] }
+                                                  ^
 
     They first differ at `.tags[1]`.
 

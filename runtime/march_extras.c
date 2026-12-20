@@ -4479,6 +4479,17 @@ static void atom_render(ctor_buf *b, int64_t a, int depth) {
     }
     cb_putc(b, '(');
     int64_t n = f[1] & 0xFF;
+    /* The descriptor row, if a field is MARCH_ATOM_FIELD_DESC: its index is
+     * the slot after the payload (march_runtime.h, MARCH_ATOM_TAG). */
+    const march_ctor_row *desc = NULL;
+    for (int64_t i = 0; i < n && i < 14; i++) {
+        if (march_atom_field_kind(f[1], i) != MARCH_ATOM_FIELD_DESC) continue;
+        int64_t idx = f[2 + n];
+        if (idx > 0 && idx <= ctor_type_count && ctor_types[idx - 1].nrows == 1
+            && ctor_types[idx - 1].rows[0].nfields == n)
+            desc = &ctor_types[idx - 1].rows[0];
+        break;
+    }
     for (int64_t i = 0; i < n; i++) {
         if (i > 0) cb_putz(b, ", ");
         int64_t raw = f[2 + i];
@@ -4489,6 +4500,9 @@ static void atom_render(ctor_buf *b, int64_t a, int depth) {
             case MARCH_ATOM_FIELD_ATOM:
                 atom_render(b, raw, depth + 1);   /* an Atom is stored raw */
                 continue;
+            case MARCH_ATOM_FIELD_DESC:
+                if (desc) fld = desc->fields[i];
+                break;
             default: break;
         }
         ctor_render_field(b, raw, fld, depth + 1, 1);

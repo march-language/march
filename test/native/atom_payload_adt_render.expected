@@ -1,0 +1,20 @@
+q([1, 2])
+t((1, 2))
+o(Some(1))
+n(None)
+s(Circle(3))
+r(Rect(1, 2))
+b(Box("x"))
+l(["a", "b"])
+m(1, [true], ("x", 2.5))
+nested(inner([1]))
+rec({ a: 1, b: "z" })
+res(Ok([1]))
+[q([1])]
+hash :q([1, 2]) == hash "q([1, 2])": true
+hash :q([1, 2]) != hash :q([3, 4]): true
+hash :t((1, 2)) == hash "t((1, 2))": true
+hash :o(Some(1)) == hash "o(Some(1))": true
+hash :s(Circle(3)) == hash "s(Circle(3))": true
+q([10, 20, 30])
+3

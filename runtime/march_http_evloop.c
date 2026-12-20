@@ -28,6 +28,7 @@
 #include "march_https.h"       /* g_march_https: phase timeouts, plain listener */
 #define MARCH_TLS_VIA_OPS       /* TLS through g_march_tls_ops: see march_tls_ops.h */
 #include "march_tls_ops.h"      /* per-connection TLS, the fd -> session registry */
+#include "march_h2_conn.h"      /* the HTTP/2 connection engine */
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -451,6 +452,14 @@ static int create_reuseport_listener(int port) {
 
 /* ── Accept a new connection ──────────────────────────────────────────── */
 
+/* Does a listener's protocol list (MTS_PROTOS packing; 0 is [HTTP1]) hold [id]? */
+static int protos_has(uint32_t protos, uint32_t id) {
+    if (protos == 0) return id == MTS_PROTO_HTTP1;
+    for (; protos; protos >>= 4)
+        if ((protos & 0xfu) == id) return 1;
+    return 0;
+}
+
 static void accept_connections(int listener_fd, int evfd, int is_tls, uint32_t protos,
                                void *pipeline) {
     /* Accept in a loop — edge-triggered kqueue/epoll may batch multiple
@@ -484,6 +493,10 @@ static void accept_connections(int listener_fd, int evfd, int is_tls, uint32_t p
         c->fd       = cfd;
         c->phase    = CONN_PHASE_READING;
         c->pipeline = pipeline;
+        c->protos   = protos;
+        /* A listener that offers HTTP/2 decides per connection: by ALPN
+         * after the handshake, or (cleartext) by the client's first bytes. */
+        c->h2_mode  = protos_has(protos, MTS_PROTO_H2) ? 1 : 0;
         if (is_tls) {
             /* The session takes its own reference to the current context;
              * a later certificate swap leaves this connection's alone. */
@@ -597,6 +610,7 @@ static void close_conn(int evfd, conn_state_t *c) {
     c->sock = NULL;
     close(c->fd);
     release_pending(c);
+    if (c->h2) { march_h2_conn_free(c->h2); c->h2 = NULL; }
     conn_state_free(c);
 }
 
@@ -695,6 +709,7 @@ static void detach_conn(int evfd, conn_state_t *c) {
     c->sock = NULL;
     march_tls_conn_free_out(c);
     release_pending(c);
+    if (c->h2) { march_h2_conn_free(c->h2); c->h2 = NULL; }
     conn_state_free(c);
 }
 
@@ -875,6 +890,8 @@ typedef struct evloop_job {
     int                http11[EVLOOP_PIPELINE_BATCH];
     void              *results[EVLOOP_PIPELINE_BATCH];
     size_t             req_end[EVLOOP_PIPELINE_BATCH];  /* where request i ends in rbuf */
+    int                h2;       /* an HTTP/2 job: requests from c->h2, by stream */
+    uint32_t           sids[EVLOOP_PIPELINE_BATCH];     /* HTTP/2: request i's stream */
 } evloop_job_t;
 
 /* A job's handoff between the loop and its green thread.  The loop moves
@@ -1087,9 +1104,12 @@ static void evloop_settle_job(evloop_job_t *j) {
  * loop unless this IS the loop's thread (a proc resumed by
  * march_sched_host_run, whose caller drains the list next).  Released, this
  * may run on any scheduler thread. */
+static void evloop_h2_run_handlers(evloop_job_t *j);
+
 static void evloop_job_main(void *arg) {
     evloop_job_t *j = (evloop_job_t *)arg;
-    evloop_run_handlers(j);
+    if (j->h2) evloop_h2_run_handlers(j);
+    else       evloop_run_handlers(j);
     if (atomic_exchange_explicit(&j->state, JOB_DONE, memory_order_acq_rel) != JOB_ASYNC)
         return;                          /* the loop writes it in place */
     evloop_ctx_t *x = j->ctx;
@@ -1328,7 +1348,7 @@ static void serve_buffered(int evfd, conn_state_t *c, int got_bytes) {
         j->next = NULL; j->ctx = tl_evctx; j->c = c;
         j->pipeline = pipeline; j->fn = fn; j->n = n; j->ran = 0;
         j->sent = 0; j->write_failed = 0;
-        j->served = 0;
+        j->served = 0; j->h2 = 0;
         atomic_init(&j->state, JOB_RUNNING);
 
         /* Build the Conns here, on the loop, from reqs[i] (pointers into
@@ -1395,9 +1415,12 @@ static void serve_buffered(int evfd, conn_state_t *c, int got_bytes) {
     if (c->read_more) rearm_read(evfd, c);
 }
 
+static void h2_handle_read(int evfd, conn_state_t *c);
+
 static void handle_read(int evfd, conn_state_t *c) {
     /* Its handlers are running: read once the results are back. */
     if (c->busy) { c->read_pending = 1; return; }
+    if (c->h2_mode) { h2_handle_read(evfd, c); return; }
 
     size_t      before = c->rbuf_len;
     io_result_t r = march_recv_nonblocking(c);
@@ -1434,7 +1457,10 @@ static void handle_read(int evfd, conn_state_t *c) {
 /* A batch that had parked has finished: write its responses, then
  * carry on with the connection (more buffered requests, bytes that arrived
  * meanwhile, or the close that was waiting). */
+static void h2_finish_job(int evfd, evloop_job_t *j);
+
 static void evloop_finish_job(int evfd, evloop_job_t *j) {
+    if (j->h2) { h2_finish_job(evfd, j); return; }
     conn_state_t *c = j->c;
     c->busy = 0;
     evloop_settle_job(j);
@@ -1480,8 +1506,11 @@ static void evloop_close_event(int evfd, conn_state_t *c) {
 
 /* ── Handle a writable connection ─────────────────────────────────────── */
 
+static void h2_handle_write(int evfd, conn_state_t *c);
+
 static void handle_write(int evfd, conn_state_t *c) {
     if (c->busy) return;  /* Its handler owns writes until the job returns. */
+    if (c->h2_mode >= 2) { h2_handle_write(evfd, c); return; }
     if (c->tls) {
         size_t sent = 0;
         io_result_t f = march_tls_flush(c, &sent);
@@ -1530,6 +1559,316 @@ static void handle_write(int evfd, conn_state_t *c) {
     conn_set_phase(c, PH_IDLE);
     arm_read(evfd, c);
     if (c->rbuf_len > 0) handle_read(evfd, c);
+}
+
+/* ── HTTP/2 ───────────────────────────────────────────────────────────── */
+/*
+ * A connection that speaks HTTP/2 (h2_mode 2) hands every byte it reads to
+ * its engine (c->h2, march_h2_conn.c), which does the framing, HPACK, flow
+ * control and validation and queues the complete requests.  The loop takes
+ * up to EVLOOP_PIPELINE_BATCH of them at a time as one job, run like an
+ * HTTP/1.1 batch (hosted green thread, or inline), and gives each result
+ * back to the engine for its stream.  One job per connection is in flight;
+ * a handler that fails, or returns a WebSocket upgrade (there is none over
+ * HTTP/2 here), costs its stream a 500 or 501 and nothing else.  Output
+ * leaves in one buffer: while a write waits for the socket the connection
+ * reads nothing more (backpressure).
+ */
+
+static void evloop_h2_run_handlers(evloop_job_t *j) {
+    for (int i = 0; i < j->n; i++) {
+        march_incrc_local(j->pipeline);      /* the apply-fn consumes one */
+        void *r = march_http_call_request(j->fn, j->pipeline, j->conns[i], NULL);
+        j->conns[i]   = NULL;
+        j->results[i] = r;
+        j->ran        = i + 1;
+    }
+}
+
+/* Give handler result [r] (NULL: the handler failed) to the engine as the
+ * answer on stream [sid], and release it. */
+static void h2_answer(conn_state_t *c, uint32_t sid, void *r, int head_only) {
+    if (!r) {
+        march_h2_conn_respond(c->h2, sid, 500, NULL, 0,
+                              (const uint8_t *)"Internal Server Error", 21, head_only);
+        return;
+    }
+    if (result_is_upgrade(r)) {
+        march_h2_conn_respond(c->h2, sid, 501, NULL, 0,
+                              (const uint8_t *)"Not Implemented", 15, head_only);
+        march_http_release_conn(r);
+        return;
+    }
+    int64_t status = *(int64_t *)((char *)r + 72);
+    void   *hdrs   = *(void **)((char *)r + 80);
+    size_t  n = 0;
+    for (void *cur = hdrs; cur && *(int32_t *)((char *)cur + 8) != 0;
+         cur = *(void **)((char *)cur + 24))
+        n++;
+    march_h2_field_t  stackf[32];
+    march_h2_field_t *fs = n <= 32 ? stackf : malloc(n * sizeof *fs);
+    if (!fs) {
+        march_h2_conn_reset(c->h2, sid, MARCH_H2_INTERNAL_ERROR);
+        march_http_release_conn(r);
+        return;
+    }
+    size_t k = 0;
+    for (void *cur = hdrs; cur && *(int32_t *)((char *)cur + 8) != 0;
+         cur = *(void **)((char *)cur + 24)) {
+        void *hdr = *(void **)((char *)cur + 16);
+        march_string *hn = *(march_string **)((char *)hdr + 16);
+        march_string *hv = *(march_string **)((char *)hdr + 24);
+        fs[k].name  = hn->data; fs[k].name_len  = (size_t)hn->len;
+        fs[k].value = hv->data; fs[k].value_len = (size_t)hv->len;
+        k++;
+    }
+    march_string *b = *(march_string **)((char *)r + 88);
+    int st = status == 0 ? 200 : (status < 0 || status > 999) ? 500 : (int)status;
+    march_h2_conn_respond(c->h2, sid, st, fs, k,
+                          b ? (const uint8_t *)b->data : NULL, b ? (size_t)b->len : 0,
+                          head_only);
+    if (fs != stackf) free(fs);
+    march_http_release_conn(r);
+}
+
+static void h2_job_respond(conn_state_t *c, evloop_job_t *j) {
+    for (int i = 0; i < j->n; i++) {
+        if (i < j->ran) {
+            h2_answer(c, j->sids[i], j->results[i], j->head_only[i]);
+        } else if (j->conns[i]) {
+            march_http_release_conn(j->conns[i]);
+            march_h2_conn_reset(c->h2, j->sids[i], MARCH_H2_INTERNAL_ERROR);
+        }
+    }
+}
+
+static void h2_job_release(evloop_job_t *j) {
+    for (int i = 0; i < j->n; i++) {
+        if (i < j->ran) { if (j->results[i]) march_http_release_conn(j->results[i]); }
+        else if (j->conns[i]) march_http_release_conn(j->conns[i]);
+    }
+}
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0    /* SIGPIPE is ignored process-wide by the server */
+#endif
+
+/* Send what the engine has queued.  1: all of it is out; 0: the rest waits
+ * for writability (the connection is armed for write); -1: closed. */
+static int h2_flush(int evfd, conn_state_t *c) {
+    size_t len;
+    const uint8_t *p = march_h2_conn_output(c->h2, &len);
+    int progress = 0;
+    if (c->tls) {
+        if (len) {
+            struct iovec v = { (void *)p, len };
+            if (march_tls_write_iov(c, &v, 1) != 0) { close_conn(evfd, c); return -1; }
+            march_h2_conn_consume_output(c->h2, len);
+        }
+        size_t sent = 0;
+        io_result_t f = march_tls_flush(c, &sent);
+        if (f == IO_COMPLETE) return 1;
+        if (f == IO_ERROR) { close_conn(evfd, c); return -1; }
+        progress = sent > 0;
+    } else {
+        size_t off = 0;
+        while (off < len) {
+            ssize_t n = send(c->fd, p + off, len - off, MSG_NOSIGNAL);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                close_conn(evfd, c);
+                return -1;
+            }
+            off += (size_t)n;
+        }
+        march_h2_conn_consume_output(c->h2, off);
+        if (off == len) return 1;
+        progress = off > 0;
+    }
+    if (c->phase != CONN_PHASE_WRITING) {
+        c->phase = CONN_PHASE_WRITING;
+        conn_set_phase(c, PH_WRITE);
+        arm_write(evfd, c);
+    } else if (progress) {
+        conn_set_phase(c, PH_WRITE);      /* a reader that keeps reading is never cut */
+    }
+    return 0;
+}
+
+/* Take the engine's next requests as one job and run it.  0: nothing to
+ * run; 1: the job parked (the connection is busy until h2_finish_job);
+ * 2: it ran, and its answers are with the engine. */
+static int h2_start_job(conn_state_t *c) {
+    march_h2_request_t *r = march_h2_conn_next_request(c->h2);
+    if (!r) return 0;
+    char *clo = (char *)c->pipeline;
+    evloop_job_t  local;
+    evloop_job_t *j = &local;
+    int green = tl_evctx && !evloop_inline_handlers();
+    if (green) {
+        j = malloc(sizeof *j);
+        if (!j) { j = &local; green = 0; }
+    }
+    j->next = NULL; j->ctx = tl_evctx; j->c = c;
+    j->pipeline = c->pipeline; j->fn = *(closure_fn_t *)(clo + 16);
+    j->ran = 0; j->sent = 0; j->write_failed = 0; j->served = 0; j->h2 = 1;
+    atomic_init(&j->state, JOB_RUNNING);
+    if (!c->sock) c->sock = march_http_conn_sock(c->fd);
+    int n = 0;
+    while (r) {
+        j->sids[n]      = r->stream_id;
+        j->head_only[n] = r->head;
+        j->conns[n]     = march_conn_from_h2(r, c->sock);
+        march_h2_request_free(r);
+        if (++n == EVLOOP_PIPELINE_BATCH) break;
+        r = march_h2_conn_next_request(c->h2);
+    }
+    j->n = n;
+    if (green) {
+        if (march_sched_host_spawn(tl_evctx->host, evloop_job_main, j) == 0) {
+            int running = JOB_RUNNING;
+            if (atomic_compare_exchange_strong_explicit(
+                    &j->state, &running, JOB_ASYNC,
+                    memory_order_acq_rel, memory_order_acquire)) {
+                tl_evctx->outstanding++;
+                c->busy = 1;
+                conn_set_phase(c, PH_NONE);
+                return 1;
+            }
+        } else {
+            evloop_h2_run_handlers(j);
+        }
+        local = *j;
+        free(j);
+        j = &local;
+    } else {
+        evloop_h2_run_handlers(j);
+    }
+    h2_job_respond(c, j);
+    return 2;
+}
+
+/* A lingering close (h2_mode 3): read and discard until the peer closes
+ * or the phase timer ends it.  Plain recv, even on TLS: nothing more is
+ * decrypted. */
+static void h2_drain(int evfd, conn_state_t *c) {
+    char tmp[16384];
+    for (;;) {
+        ssize_t n = recv(c->fd, tmp, sizeof tmp, 0);
+        if (n > 0) continue;
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+        close_conn(evfd, c);                       /* EOF or error */
+        return;
+    }
+}
+
+/* Everything queued is written and the engine is finished: shut our side
+ * and linger (see h2_mode in march_http_io.h).  The wait is bounded by
+ * header_secs, the shortest client-facing timer. */
+static void h2_linger(int evfd, conn_state_t *c) {
+    if (shutdown(c->fd, SHUT_WR) != 0) { close_conn(evfd, c); return; }
+    c->h2_mode = 3;
+    c->phase = CONN_PHASE_READING;
+    conn_set_phase(c, PH_HEADERS);
+    arm_read(evfd, c);
+    h2_drain(evfd, c);                             /* bytes already here raise no edge */
+}
+
+/* Write what is queued, run what is ready, until neither moves; close a
+ * connection the engine is finished with. */
+static void h2_pump(int evfd, conn_state_t *c) {
+    for (;;) {
+        int f = h2_flush(evfd, c);
+        if (f < 0) return;                         /* closed */
+        if (f == 0) return;                        /* h2_handle_write resumes */
+        if (march_h2_conn_done(c->h2)) { h2_linger(evfd, c); return; }
+        int s = h2_start_job(c);
+        if (s == 1) return;                        /* parked: h2_finish_job resumes */
+        if (s == 0) break;
+    }
+    /* Waiting on the client: idle with no stream open, else for the rest of
+     * a request (or a window update) to arrive. */
+    conn_set_phase(c, march_h2_conn_open_streams(c->h2) ? PH_BODY : PH_IDLE);
+    if (c->read_more) { c->read_more = 0; rearm_read(evfd, c); }
+}
+
+static void h2_handle_read(int evfd, conn_state_t *c) {
+    if (c->h2_mode == 3) { h2_drain(evfd, c); return; }
+    io_result_t r = march_recv_raw(c);
+    if (r == IO_ERROR) { close_conn(evfd, c); return; }
+    if (c->h2_mode == 1) {
+        if (c->tls) {
+            int s = tls_send_or_defer(evfd, c, 1);   /* handshake messages */
+            if (s <= 0) return;                     /* closed, or resumes from handle_write */
+            if (!mts_is_established(c->tls)) return; /* still PH_HANDSHAKE */
+            c->h2_mode = mts_protocol(c->tls) == MTS_PROTO_H2 ? 2 : 0;
+        } else {
+            /* Cleartext: the HTTP/2 preface, compared as it arrives; the
+             * first byte that differs makes this HTTP/1.1. */
+            size_t k = c->rbuf_len < MARCH_H2_PREFACE_LEN ? c->rbuf_len : MARCH_H2_PREFACE_LEN;
+            if (k == 0) return;
+            if (memcmp(c->rbuf, MARCH_H2_PREFACE, k) != 0) c->h2_mode = 0;
+            else if (k == MARCH_H2_PREFACE_LEN) c->h2_mode = 2;
+            else { if (c->timed_phase != PH_HEADERS) conn_set_phase(c, PH_HEADERS); return; }
+        }
+        if (c->h2_mode == 0) {
+            if (!protos_has(c->protos, MTS_PROTO_HTTP1)) { close_conn(evfd, c); return; }
+            handle_read(evfd, c);                   /* the HTTP/1.1 path, rbuf as read */
+            return;
+        }
+    }
+    if (!c->h2) {
+        march_h2_config_t cfg;
+        march_h2_config_default(&cfg, march_http_max_request(), c->tls != NULL);
+        c->h2 = march_h2_conn_new(&cfg);
+        if (!c->h2) { close_conn(evfd, c); return; }
+    }
+    if (c->rbuf_len) {
+        /* A failed connection has its GOAWAY queued: h2_pump sends it and
+         * closes. */
+        (void)march_h2_conn_feed(c->h2, (const uint8_t *)c->rbuf, c->rbuf_len);
+        c->rbuf_len = 0;
+    }
+    h2_pump(evfd, c);
+}
+
+static void h2_handle_write(int evfd, conn_state_t *c) {
+    if (c->h2_mode == 3) { h2_drain(evfd, c); return; }
+    int s = h2_flush(evfd, c);
+    if (s <= 0) return;
+    c->phase = CONN_PHASE_READING;
+    arm_read(evfd, c);
+    /* Ciphertext already fed raises no new readable edge. */
+    if (c->tls && mts_has_input(c->tls)) { h2_handle_read(evfd, c); return; }
+    h2_pump(evfd, c);
+}
+
+/* A job that parked is done: answer its streams, then carry on. */
+static void h2_finish_job(int evfd, evloop_job_t *j) {
+    conn_state_t *c = j->c;
+    c->busy = 0;
+    int stopping = j->ctx->stopping;
+    if (c->close_pending) {
+        h2_job_release(j);
+        free(j);
+        close_conn(evfd, c);
+        return;
+    }
+    h2_job_respond(c, j);
+    free(j);
+    if (stopping) {
+        march_h2_conn_shutdown(c->h2, MARCH_H2_NO_ERROR);
+        if (h2_flush(evfd, c) >= 0) close_conn(evfd, c);
+        return;
+    }
+    if (c->read_pending || (c->tls && mts_has_input(c->tls))) {
+        c->read_pending = 0;
+        h2_handle_read(evfd, c);
+        return;
+    }
+    h2_pump(evfd, c);
 }
 
 /* Watch listener [k]'s socket for incoming connections (nothing for -1). */

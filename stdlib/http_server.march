@@ -502,8 +502,9 @@ mod HttpServer do
   type Transport = Cleartext | Tls
 
   -- An application protocol a listener speaks, listed most preferred first.
-  -- Over TLS the list is offered in ALPN in that order. `Http2` is not served
-  -- yet: `listen` refuses a listener that names it.
+  -- Over TLS the list is offered in ALPN in that order; a `Cleartext` listener
+  -- that lists `Http2` also takes HTTP/2 with prior knowledge (h2c), told
+  -- apart from HTTP/1.1 by the client's first bytes.
   type Protocol = Http1 | Http2
 
   -- An extra listener: port, transport, protocols, and its own plugs (None:
@@ -755,18 +756,18 @@ mod HttpServer do
   speaks, most preferred first, and over TLS is what ALPN offers. Up to 8
   extra listeners. Like `plain_listener`, this only records the port: `listen`
   (or `spawn_n`) checks each as `IO.NetListen` before binding anything, and
-  refuses to start on an empty protocol list, a port given twice, a `Tls`
-  listener without `tls`, or `Http2`, which is not served yet. Extra
-  listeners beyond one plain HTTP/1.1 port need the event-loop server (the
-  default); the thread-pool server (`MARCH_HTTP_EVLOOP=0`) and the
-  interpreter refuse them.
+  refuses to start on an empty protocol list, a port given twice, or a `Tls`
+  listener without `tls`. `Http2` serves each request to the same plugs as
+  HTTP/1.1. Extra listeners beyond one plain HTTP/1.1 port, and any `Http2`
+  listener, need the event-loop server (the default); the thread-pool server
+  (`MARCH_HTTP_EVLOOP=0`) and the interpreter refuse them.
 
   ## Examples
 
       Authority.must(HttpServer.new(8443)
       |> HttpServer.tls(HttpServer.TlsFiles(cert, key))
       |> HttpServer.listener(8080, HttpServer.Cleartext, [HttpServer.Http1])
-      |> HttpServer.listener(8081, HttpServer.Tls, [HttpServer.Http1])
+      |> HttpServer.listener(8081, HttpServer.Tls, [HttpServer.Http2, HttpServer.Http1])
       |> HttpServer.plug(router)
       |> HttpServer.listen())
   """
@@ -982,10 +983,9 @@ mod HttpServer do
       let p = int_to_string(port)
       if List.member(seen, port) do Some("port " ++ p ++ " is given to more than one listener") else
       if List.is_empty(protocols) do Some("the listener on port " ++ p ++ " has no protocols") else
-      if List.member(protocols, Http2) do Some("the listener on port " ++ p ++ " asks for Http2, which is not served yet") else
       if is_tls_transport(transport) && !has_tls do Some("the listener on port " ++ p ++ " is Tls, but the server has no certificate (call HttpServer.tls)") else
       listener_problem(Cons(port, seen), has_tls, rest)
-      end end end end
+      end end end
     end
   end
 

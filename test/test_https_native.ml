@@ -1308,7 +1308,17 @@ let listeners_server_src = {|mod HttpsListeners do
   end
 
   fn router(conn) do
-    conn |> HttpServer.text(200, "router:" ++ HttpServer.scheme(conn))
+    match HttpServer.path(conn) do
+    "/boom" -> panic("boom")
+    "/echo" -> conn |> HttpServer.text(200, "echo:" ++ HttpServer.req_body(conn))
+    "/hdr" ->
+      let v = match HttpServer.get_req_header(conn, "x-probe") do
+        Some(s) -> s
+        None -> "none"
+      end
+      conn |> HttpServer.put_resp_header("x-answer", "yes") |> HttpServer.text(200, "hdr:" ++ v)
+    _ -> conn |> HttpServer.text(200, "router:" ++ HttpServer.scheme(conn))
+    end
   end
 
   fn plain(conn) do
@@ -1324,7 +1334,14 @@ let listeners_server_src = {|mod HttpsListeners do
                          |> HttpServer.listener(clear_port, HttpServer.Tls, [HttpServer.Http1])
     "dup_main" -> server |> HttpServer.listener(env_int("MARCH_TEST_HTTP_PORT"), HttpServer.Cleartext, [HttpServer.Http1])
     "no_protocols" -> server |> HttpServer.listener(clear_port, HttpServer.Cleartext, [])
-    "http2" -> server |> HttpServer.listener(tls_port, HttpServer.Tls, [HttpServer.Http2, HttpServer.Http1])
+    "h2" ->
+      -- HTTP/2 three ways: over TLS by ALPN, cleartext by prior knowledge
+      -- beside HTTP/1.1, and a cleartext port that speaks nothing else.
+      server
+      |> HttpServer.tls(HttpServer.TlsFiles(env_str("MARCH_TEST_CERT"), env_str("MARCH_TEST_KEY")))
+      |> HttpServer.listener(tls_port, HttpServer.Tls, [HttpServer.Http2, HttpServer.Http1])
+      |> HttpServer.listener(clear_port, HttpServer.Cleartext, [HttpServer.Http2, HttpServer.Http1])
+      |> HttpServer.listener(env_int("MARCH_TEST_PLAIN_PORT"), HttpServer.Cleartext, [HttpServer.Http2])
     "tls_no_cert" -> server |> HttpServer.listener(tls_port, HttpServer.Tls, [HttpServer.Http1])
     _ ->
       server
@@ -1438,26 +1455,141 @@ let test_listener_refusals () =
       [ ("dup_port", "is given to more than one listener");
         ("dup_main", "is given to more than one listener");
         ("no_protocols", "has no protocols");
-        ("http2", "asks for Http2, which is not served yet");
         ("tls_no_cert", "is Tls, but the server has no certificate") ]
 
-(* The thread-pool server serves one extra plain HTTP/1.1 listener at most:
-   it refuses the full set-up at startup instead of serving part of it. *)
+(* The thread-pool server serves one extra plain HTTP/1.1 listener at most,
+   and no HTTP/2: it refuses either set-up at startup instead of serving part
+   of it. *)
 let test_listeners_pool_refuses () =
   match compile_src ~slug:"listeners_pool" listeners_server_src with
   | None -> ()
   | Some (dir, bin) ->
     let pki = make_pki ~dir ~name:"a" () in
-    let main = Test_http_native.pick_free_port () in
-    let clear, tls2, plain = listener_ports () in
-    let env = Array.concat [ [| Printf.sprintf "MARCH_TEST_HTTP_PORT=%d" main; "MARCH_HTTP_EVLOOP=0" |];
-                             listener_env ~pki ~clear ~tls2 ~plain ~case:"" ] in
-    let st, out = run_capture ~env ~timeout:10. [| bin |] in
-    (match st with
-     | `Exited rc when rc <> 0 -> ()
-     | st -> Alcotest.failf "pool server with extra listeners %s, want a refusal:\n%s" (show_status st) out);
-    if not (contains out "this server needs the event-loop server") then
-      Alcotest.failf "the pool refusal does not explain itself:\n%s" out
+    List.iter (fun case ->
+      let main = Test_http_native.pick_free_port () in
+      let clear, tls2, plain = listener_ports () in
+      let env = Array.concat [ [| Printf.sprintf "MARCH_TEST_HTTP_PORT=%d" main; "MARCH_HTTP_EVLOOP=0" |];
+                               listener_env ~pki ~clear ~tls2 ~plain ~case ] in
+      let st, out = run_capture ~env ~timeout:10. [| bin |] in
+      (match st with
+       | `Exited rc when rc <> 0 -> ()
+       | st -> Alcotest.failf "pool server, case %S: %s, want a refusal:\n%s" case (show_status st) out);
+      if not (contains out "this server needs the event-loop server") then
+        Alcotest.failf "the pool refusal does not explain itself (case %S):\n%s" case out)
+      [ ""; "h2" ]
+
+(* ── HTTP/2 (curl as the client) ──────────────────────────────────────── *)
+
+(* Run curl with [args]; its stdout and stderr together.  A curl without
+   HTTP/2 support fails the test: it is not a reason to pass. *)
+let curl ~ctx args =
+  let st, out = run_capture ~timeout:30. (Array.of_list ("curl" :: "-sS" :: args)) in
+  (match st with
+   | `Exited 0 -> ()
+   | st -> (ctx : Test_http_native.server_ctx).bail
+             (Printf.sprintf "curl %s: %s\n%s" (String.concat " " args) (show_status st) out));
+  out
+
+let curl_has_http2 () =
+  let st, out = run_capture ~timeout:10. [| "curl"; "-V" |] in
+  st = `Exited 0 && contains out "HTTP2"
+
+(* One curl run, several transfers on one connection: each prints
+   "<code> <version> <new connections>|<body>" ("2" is HTTP/2). *)
+let fmt = "%{http_code} %{http_version} %{num_connects}|"
+
+(* Open an h2c connection to [port], send the preface, an empty SETTINGS
+   and a GOAWAY, then (once the server has had time to finish) a PING, and
+   read to the end.  Error: the connection was reset, or never ended. *)
+let h2_goaway_then_ping port =
+  let s = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Fun.protect ~finally:(fun () -> try Unix.close s with Unix.Unix_error _ -> ()) (fun () ->
+    Unix.setsockopt_float s Unix.SO_RCVTIMEO 5.;
+    Unix.connect s (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
+    let send str = ignore (Unix.write_substring s str 0 (String.length str)) in
+    let zeros n = String.make n '\000' in
+    send ("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+          ^ "\000\000\000\004\000" ^ zeros 4                  (* SETTINGS *)
+          ^ "\000\000\008\007\000" ^ zeros 4 ^ zeros 8);      (* GOAWAY, NO_ERROR *)
+    Unix.sleepf 0.2;
+    (try send ("\000\000\008\006\000" ^ zeros 4 ^ "h2-probe") (* PING *)
+     with Unix.Unix_error _ -> ());
+    Unix.sleepf 0.2;
+    let buf = Bytes.create 4096 in
+    let rec drain () =
+      match Unix.read s buf 0 (Bytes.length buf) with
+      | 0 -> Ok ()
+      | _ -> drain ()
+      | exception Unix.Unix_error (Unix.ECONNRESET, _, _) -> Error "connection reset by the server"
+      | exception Unix.Unix_error ((Unix.EAGAIN | Unix.EWOULDBLOCK), _, _) ->
+        Error "the server never closed the connection"
+      | exception Unix.Unix_error (e, _, _) -> Error (Unix.error_message e)
+    in
+    drain ())
+
+let test_http2 () =
+  if not (curl_has_http2 ()) then
+    Alcotest.fail "http2: this curl has no HTTP/2 support (curl -V lists no HTTP2)";
+  let dir = fresh_dir "h2" in
+  let pki = make_pki ~dir ~name:"a" () in
+  let clear, tls2, h2only = listener_ports () in
+  let extra_env = listener_env ~pki ~clear ~tls2 ~plain:h2only ~case:"h2" in
+  Test_http_native.with_compiled_server ~extra_env ~variant:"http2, evloop"
+    ~slug:"h2" ~evloop:true ~server_src:listeners_server_src (fun ctx ->
+      let expect label got want =
+        if got <> want then ctx.bail (Printf.sprintf "%s:\n got  %S\n want %S" label got want) in
+      let tls_url p path = Printf.sprintf "https://localhost:%d%s" p path in
+      let clear_url p path = Printf.sprintf "http://127.0.0.1:%d%s" p path in
+      let tls = [ "--cacert"; pki.ca; "--resolve"; Printf.sprintf "localhost:%d:127.0.0.1" tls2 ] in
+      (* Over TLS: ALPN picks h2, and three requests share the connection. *)
+      expect "h2 over TLS"
+        (curl ~ctx (tls @ [ "--http2"; "-w"; "\n" ^ fmt;
+                            tls_url tls2 "/"; tls_url tls2 "/"; tls_url tls2 "/" ]))
+        "router:https\n200 2 1|router:https\n200 2 0|router:https\n200 2 0|";
+      (* A request body, and a request header in and a response header out. *)
+      expect "h2 POST body"
+        (curl ~ctx (tls @ [ "--http2"; "--data-binary"; "hello over h2"; tls_url tls2 "/echo" ]))
+        "echo:hello over h2";
+      expect "h2 headers"
+        (curl ~ctx (tls @ [ "--http2"; "-i"; "-H"; "X-Probe: seen"; tls_url tls2 "/hdr" ])
+         |> String.split_on_char '\n'
+         |> List.filter (fun l -> contains l "x-answer" || contains l "hdr:" || contains l "HTTP/")
+         |> List.map String.trim |> String.concat ";")
+        "HTTP/2 200;x-answer: yes;hdr:seen";
+      (* A handler that panics fails its own stream only: the connection
+         carries on (the next transfer makes no new connection). *)
+      expect "h2 handler panic"
+        (curl ~ctx (tls @ [ "--http2"; "-w"; fmt; "-o"; "/dev/null"; tls_url tls2 "/boom";
+                            "-o"; "/dev/null"; tls_url tls2 "/" ]))
+        "500 2 1|200 2 0|";
+      (* Cleartext: prior knowledge is HTTP/2, a plain request still HTTP/1.1. *)
+      expect "h2c prior knowledge"
+        (curl ~ctx [ "--http2-prior-knowledge"; "-w"; "\n" ^ fmt; clear_url clear "/"; clear_url clear "/" ])
+        "router:http\n200 2 1|router:http\n200 2 0|";
+      expect "HTTP/1.1 beside h2c"
+        (curl ~ctx [ "--http1.1"; "-w"; "\n" ^ fmt; clear_url clear "/" ])
+        "router:http\n200 1.1 1|";
+      (* A large response crosses the client's flow-control window. *)
+      let big = String.make 300_000 'x' in
+      let body_file = Filename.concat dir "big.txt" in
+      write_text body_file big;
+      expect "h2 large body both ways"
+        (curl ~ctx (tls @ [ "--http2"; "--data-binary"; "@" ^ body_file; tls_url tls2 "/echo" ]))
+        ("echo:" ^ big);
+      (* An HTTP/2-only cleartext port: h2c works, HTTP/1.1 is cut off. *)
+      expect "h2-only port"
+        (curl ~ctx [ "--http2-prior-knowledge"; clear_url h2only "/" ]) "router:http";
+      let st, _ = run_capture ~timeout:10.
+          [| "curl"; "-sS"; "--http1.1"; "--max-time"; "5"; clear_url h2only "/" |] in
+      if st = `Exited 0 then ctx.bail "an HTTP/2-only port answered an HTTP/1.1 request";
+      (* A client that says GOAWAY and then sends one more frame: the server
+         finishes with a clean close, never a reset (closing with the late
+         frame unread would reset, and a reset can destroy the server's own
+         last frames before the client reads them). *)
+      (match h2_goaway_then_ping h2only with
+       | Ok () -> ()
+       | Error e -> ctx.bail ("h2 GOAWAY then PING: " ^ e));
+      assert_alive ctx "http2")
 
 let rotation_modes = [ ("evloop", true); ("pool", false) ]
 
@@ -1469,6 +1601,7 @@ let suites =
         Alcotest.test_case "listeners" `Quick test_listeners;
         Alcotest.test_case "listener_refusals" `Quick test_listener_refusals;
         Alcotest.test_case "listeners_pool_refuses" `Quick test_listeners_pool_refuses;
+        Alcotest.test_case "http2" `Quick test_http2;
       ]
       @ List.map (fun (mode, evloop, extra_env) ->
           Alcotest.test_case ("deadlines: " ^ mode) `Quick

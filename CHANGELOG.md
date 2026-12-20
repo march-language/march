@@ -37,9 +37,15 @@ git log is authoritative for exact commits.
 - **`HttpServer.listener(server, port, transport, protocols)`** serves extra ports from
   one `listen`: `Cleartext` or `Tls` (with the server's certificate), each with its own
   protocol list, which a TLS port offers in ALPN in that order. Up to 8, on the
-  event-loop server; `listen` refuses a port given twice, an empty list, a `Tls` port
-  without `tls`, and `Http2`, which is not served yet. The thread-pool server and the
-  interpreter refuse anything past one `plain_listener`.
+  event-loop server; `listen` refuses a port given twice, an empty list, and a `Tls` port
+  without `tls`. The thread-pool server and the interpreter refuse anything past one
+  `plain_listener`.
+
+- **HTTP/2 on `HttpServer.listener`.** A listener that lists `Http2` serves it over TLS
+  (ALPN `h2`) and in cleartext with prior knowledge (h2c), beside HTTP/1.1 on the same
+  port when both are listed. Handlers are unchanged. Requests are validated (malformed
+  ones are reset), and a handler that fails answers 500 on its own stream only. It passes
+  the h2spec conformance suite over TLS and h2c. Event-loop server only.
 
 - `Scheduler.stat(12)` reads how many `Actor.call`s are waiting for an answer, in both
   backends. A program that should have settled every call can check it ends at 0.
@@ -70,6 +76,12 @@ git log is authoritative for exact commits.
   inferred, so `fn add(m, k) do HashMap.put(m, k, 1) end` called with a key type that has no
   `Hash` is a `--check` error at the call instead of a `--compile` failure. The same holds
   for every `Set` function that hashes an element.
+
+- **A compiled payload atom prints a List, tuple, record or constructor field.** `:q([1, 2])`
+  printed `q(#<tag:1>)` and `:o(Some(1))` printed `o(1)`; they now print `q([1, 2])` and
+  `o(Some(1))`, as interpreted and on `--target js`. A payload atom hashes its printed form, so
+  its compiled `hash` now equals the interpreter's, and `:q([1, 2])` and `:q([3, 4])` no longer
+  hash the same.
 
 - Tuples of 6 to 12 components are `Eq` and `Ord` through each component's own impl, on
   every backend. Before, `<` on a 6-tuple was a missing-impl error and `==` on one ignored a
@@ -147,6 +159,11 @@ git log is authoritative for exact commits.
   plain `Vault.set(v, "x", Blue)`, could be placed on the stack, so the table kept a stack
   address; the next `Vault.update`, `drop` or `put` of that key aborted ("pointer being
   freed was not allocated").
+- **`forge deps` works when a `[patch]` or git dep replaces a package that another dep
+  asks the registry for.** With `[patch.depot]` pinning depot to a git rev while conduit
+  asks the registry for `depot = "0.4.1"`, forge still solved the registry request, put the
+  pin in the solution as version 0.0.0, and stopped with "depot 0.0.0: no checksum in
+  registry metadata". A pinned package now satisfies registry requests for it.
 - **`Toml.to_string` and `Yaml.to_string` write floats that read back exactly.** They wrote
   about 12 significant digits, so `0.1 +. 0.2` became `0.3`. Floats now use the shortest
   text that parses back to the same value, and `-0.0`, NaN and the infinities are kept.
@@ -288,6 +305,12 @@ git log is authoritative for exact commits.
 - **`--target js` prints `-0.0` as `-0.`**, as the interpreter and a compiled program do, not `0.`.
 
 ### Changed
+
+- **`derive Show` quotes a String field.** `derive Show for D` with `D(String)` now prints
+  `D("a")`, not `D(a)`, and a derived record prints `R { name = "bob", n = 3 }`. A String is
+  quoted the same way in an underived record or constructor and inside a list, option,
+  result or tuple. Interpreted, compiled and `--target js` agree. Update test expectations that
+  compare the printed form of a derived type with a String field.
 
 - **`march check` runs the refinement checks**, as `march --check` does: refinement
   preconditions, division and overflow safety in `cap no_panic`, the proof-based panic

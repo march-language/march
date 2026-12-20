@@ -170,10 +170,12 @@ Authority.must(HttpServer.new(443)
   certbot `--webroot` challenge files; tokens outside base64url are 404) and
   `acme_responder(lookup)` (challenges from memory) are the plugs for it.
 - **`listener(server, port, transport, protocols)`**: an extra port on the
-  server's own plugs, `Cleartext` or `Tls`, speaking `protocols` (`Http1`;
-  `Http2` is refused until HTTP/2 lands), offered in ALPN in that order. Up to 8
-  extra listeners (`plain_listener` included), event-loop server only past one
-  plain HTTP/1.1 port.
+  server's own plugs, `Cleartext` or `Tls`, speaking `protocols` (`Http1`,
+  `Http2`), offered in ALPN in that order. `Http2` over `Cleartext` is h2c with
+  prior knowledge, told from HTTP/1.1 by the first bytes when both are listed.
+  Up to 8 extra listeners (`plain_listener` included), event-loop server only
+  past one plain HTTP/1.1 port, and for any `Http2`. HTTP/2 requests reach the
+  same `Conn -> Conn` handlers; the engine is `runtime/march_h2_conn.c`.
 - **`scheme(conn)`**: `"https"` for a connection that arrived over TLS.
 - **Capabilities**: serving HTTPS and `reload_tls` need `IO.NetListen`;
   `HttpAcme.webroot` needs `IO.FileRead`. `HttpServer` declares no `needs` beyond
