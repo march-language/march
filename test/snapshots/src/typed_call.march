@@ -2,10 +2,8 @@
 -- (field 0, 0 until Actor.call stores the reply-ref), and Raise's dispatch
 -- arm binds reply_to from that field.
 --
--- The reply's result is bound as Unit: in statement position its type is left
--- unresolved (specs/todos/2026-12-18-actor-reply-statement-result-unbound.md),
--- which names a fresh type variable in the Perceus dump and so fails the
--- determinism canary.
+-- The reply is a statement: its result is Unit, which Perceus does not count
+-- (specs/progress/2026-12-18-actor-reply-statement-result-unbound.md).
 mod Main do
   needs IO.Console
 
@@ -15,7 +13,7 @@ mod Main do
 
     on Raise(reply_to : Reply(Int), n : Int) do
       let c = state.count + n
-      let u : Unit = Actor.reply(reply_to, c)
+      Actor.reply(reply_to, c)
       { count: c }
     end
   end

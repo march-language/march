@@ -1,0 +1,17 @@
+exit: 1
+-- TYPE MISMATCH ---------- errors/type_mismatch_65.march
+
+expected `Pid(a)` but got `Int`. [type_mismatch]
+
+16 |     Actor.cast(pid_to_int(pid), Bump(1))
+                    ^^^^^^^^^^^^^^^
+
+    This is argument #1 of `Actor.cast`, its parameter `pid`.
+
+    the expected type comes from here:
+
+16 |     Actor.cast(pid_to_int(pid), Bump(1))
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    run `march --explain type_mismatch`
+
+

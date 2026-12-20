@@ -29,7 +29,7 @@ fn Actor.cancel_timer(ref : '_) : '_ =
   actor_cancel_timer(ref)
 
 ## Actor.cast
-fn Actor.cast(pid : '_, msg : '_) : '_ =
+fn Actor.cast(pid : Pid('a), msg : '_) : '_ =
   actor_cast(pid, msg)
 
 ## Actor.debug
@@ -189,7 +189,7 @@ let state : Counter_State = { count = $sf_count } in
 let $result : Counter_State = let self : Pid(Counter_State) = $actor in
 let c : Int = let $t1 : Int = state.count in
 +($t1, n) in
-let u : Unit = Actor.reply(reply_to, c) in
+Actor.reply(reply_to, c);
 { count = c } in
 let $nf_count : Int = $result.count in
 reuse $actor as Counter_Actor($d_dispatch_v, $e_alive_v, $nf_count);

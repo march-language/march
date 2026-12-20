@@ -1832,12 +1832,13 @@ let load_module_into_env (mod_name : string) (exports : March_modules.Module_reg
            `Authority.ignore` there rejected nine programs that compile.
            Widening it to dependencies and those checks is
            todos/2026-11-26-registry-fn-exports-untyped-outside-lazy-stdlib.md. *)
-        let lazily_loaded =
-          List.mem (March_modules.Module_registry.module_name_to_filename mod_name)
-            March_modules.Stdlib_manifest.lazily_loaded_allowlist in
+        let typed_exports =
+          let file = March_modules.Module_registry.module_name_to_filename mod_name in
+          List.mem file March_modules.Stdlib_manifest.lazily_loaded_allowlist
+          || List.mem file March_modules.Stdlib_manifest.typed_registry_exports in
         let scheme =
           match entry.ex_fn with
-          | Some def when lazily_loaded ->
+          | Some def when typed_exports ->
             (match !registry_fn_scheme def with
              | Some sch -> sch
              | None -> Mono (fresh_var 0))
@@ -1912,8 +1913,12 @@ let load_module_into_env (mod_name : string) (exports : March_modules.Module_reg
             (let sfx = "_Msg" in
              let nl = String.length parent_type and sl = String.length sfx in
              nl > sl && String.sub parent_type (nl - sl) sl = sfx);
-          (* A call constructor does not cross the export bridge as one: only a
-             name and an arity do. *)
+          (* Never a call constructor: [Module_registry.extract_exports]
+             exports a [DType]'s variants only, and an actor's message
+             constructors come from its [DActor], which it does not export.
+             Every build that calls an actor of another module (one program,
+             MARCH_LIB_PATH, a REPL `:load`) checks that actor's declaration
+             itself (progress/2026-12-18-typed-call-ctor-export-bridge.md). *)
           ci_reply = None;
         } in
         { env with ctors = add_ctor qname ci env.ctors }

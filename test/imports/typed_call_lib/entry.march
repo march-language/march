@@ -1,0 +1,25 @@
+-- A typed Actor.call to an actor declared in another module, loaded from
+-- MARCH_LIB_PATH (test/imports/typed_call_lib/lib/store.march): its call
+-- constructors keep their reply type across the module boundary.
+-- specs/progress/2026-12-18-typed-call-ctor-export-bridge.md
+mod Entry do
+  needs IO.Console
+
+  fn show(r : Result(Int, String)) : String do
+    match r do
+      Ok(n) -> "ok " ++ int_to_string(n)
+      Err(e) -> "err " ++ e
+    end
+  end
+
+  fn main() needs IO.Console do
+    let pid = spawn(Store.Counter)
+    println(show(Actor.call(pid, Store.Bump(5), 1000)))
+    println(show(Actor.call(pid, Store.Bump(2), 1000)))
+    match Actor.call(pid, Store.Name, 1000) do
+      Ok(s) -> println("name " ++ s)
+      Err(e) -> println("err " ++ e)
+    end
+    println(show(Actor.call(pid, Store.Refuse, 1000)))
+  end
+end

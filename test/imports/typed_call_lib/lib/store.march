@@ -1,0 +1,22 @@
+-- The actor for test/imports/typed_call_lib/entry.march, found on MARCH_LIB_PATH.
+mod Store do
+  actor Counter do
+    state { n : Int }
+    init  { n: 0 }
+
+    on Bump(reply_to : Reply(Int), k : Int) do
+      Actor.reply(reply_to, state.n + k)
+      { n: state.n + k }
+    end
+
+    on Name(reply_to : Reply(String)) do
+      Actor.reply(reply_to, "counter")
+      state
+    end
+
+    on Refuse(reply_to : Reply(Int)) do
+      Actor.abandon(reply_to, "no")
+      state
+    end
+  end
+end

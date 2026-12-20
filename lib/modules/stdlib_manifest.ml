@@ -235,6 +235,18 @@ let lazily_loaded_allowlist =
        demonstrating the lazy path.  See its own doc comment before touching. *)
     "lazy_niche_probe.march" ]
 
+(** Eagerly loaded modules whose function exports the registry route
+    ([Typecheck_env.load_module_into_env]) still binds at their annotated
+    signatures, as it does for a lazily loaded one.  The registry route is what
+    a check without the stdlib takes (the compiler's own test harnesses), where
+    every other stdlib function is an unconstrained placeholder
+    (todos/2026-11-26-registry-fn-exports-untyped-outside-lazy-stdlib.md).
+    A module belongs here only if its annotations name builtin types alone, so
+    the stdlib-less check sees what the full one does.  [actor.march]: the typed
+    `Actor.reply` / `abandon` / `ack` in statement position left their result
+    unbound there (progress/2026-12-18-actor-reply-statement-result-unbound.md). *)
+let typed_registry_exports = [ "actor.march" ]
+
 (** Every file the compiler knows about, by any route. *)
 let all_known =
   stdlib_file_list @ js_only_stdlib_file_list @ lazily_loaded_allowlist

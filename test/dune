@@ -19040,3 +19040,68 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
 (rule
  (alias runtest)
  (action (diff native/record_get_nested_option.expected interp_record_get_nested_option.out)))
+
+; ── Channel/PubSub/Presence senders with a pid kept as Int: no crash, live actor unharmed
+(rule
+ (targets native_channel_senders_int_pid native_channel_senders_int_pid.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (file native/channel_senders_int_pid.march)
+       (source_tree ../stdlib))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_channel_senders_int_pid
+        native/channel_senders_int_pid.march)
+   (with-stdout-to native_channel_senders_int_pid.out
+        (system "./native_channel_senders_int_pid")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/channel_senders_int_pid.expected native_channel_senders_int_pid.out)))
+
+(rule
+ (targets interp_channel_senders_int_pid.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/channel_senders_int_pid.march))
+ (action
+  (with-stdout-to interp_channel_senders_int_pid.out
+    (run %{exe:../bin/main.exe} native/channel_senders_int_pid.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/channel_senders_int_pid.expected interp_channel_senders_int_pid.out)))
+
+; ── typed Actor.call to an actor declared in a MARCH_LIB_PATH module ──
+; specs/progress/2026-12-18-typed-call-ctor-export-bridge.md
+(rule
+ (targets typed_call_lib_bin typed_call_lib.compiled.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (glob_files_rec imports/typed_call_lib/*.march))
+ (action
+  (progn
+   (setenv MARCH_LIB_PATH imports/typed_call_lib/lib
+    (run %{exe:../bin/main.exe} --compile -o typed_call_lib_bin
+         imports/typed_call_lib/entry.march))
+   (with-stdout-to typed_call_lib.compiled.out
+    (system "./typed_call_lib_bin")))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/typed_call_lib.expected typed_call_lib.compiled.out)))
+
+(rule
+ (targets typed_call_lib.interp.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (glob_files_rec imports/typed_call_lib/*.march))
+ (action
+  (setenv MARCH_LIB_PATH imports/typed_call_lib/lib
+   (with-stdout-to typed_call_lib.interp.out
+    (run %{exe:../bin/main.exe} imports/typed_call_lib/entry.march)))))
+
+(rule
+ (alias runtest)
+ (action (diff imports/typed_call_lib.expected typed_call_lib.interp.out)))
