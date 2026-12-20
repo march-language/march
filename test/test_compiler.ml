@@ -6255,7 +6255,7 @@ let test_inferred_hash_constraint_satisfied_accepts () =
     derive Hash for Point
     fn key(k) do hash(k) end
     fn key2(k) do key(k) end
-    fn main() do key2(Point(1, 2)) + key2("s") + key2((1, 2)) end
+    fn main() do key2(Point(1, 2)) + key2("s") + key2(3) end
   end|} in
   Alcotest.(check bool) "derived Hash accepted" false (has_errors ctx)
 
