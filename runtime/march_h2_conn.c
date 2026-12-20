@@ -33,6 +33,8 @@ typedef struct h2_stream {
     uint64_t content_length;
     uint8_t *out;              /* response DATA not yet sent */
     size_t   out_len, out_pos;
+    size_t   held;             /* body bytes kept: connection credit owed back */
+    int64_t  progress_ms;      /* when the request last moved (ST_OPEN) */
 } h2_stream_t;
 
 struct march_h2_conn {
@@ -63,7 +65,25 @@ struct march_h2_conn {
     march_hpack_buf_t hb;
     /* Ready requests, oldest first. */
     march_h2_request_t *ready_head, *ready_tail;
+    /* Response DATA waiting on windows, over every stream. */
+    size_t   stream_pending;
+    /* Timers (milliseconds on cfg.now_ms's clock). */
+    int64_t  created_ms;       /* the preface and first SETTINGS are due from here */
+    int64_t  idle_since;       /* the last stream closed (or SETTINGS arrived) */
+    int64_t  hb_started;       /* the open header block's HEADERS frame */
+    int64_t  send_progress;    /* queued output last shrank, or started waiting */
+    int      send_waiting;     /* output is queued (send_progress runs) */
+    int      freeing;          /* march_h2_conn_free: send nothing more */
 };
+
+static int64_t clock_now(const march_h2_conn_t *c) {
+    if (c->cfg.now_ms) return c->cfg.now_ms();
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void give_back(march_h2_conn_t *c, size_t n);
 
 void march_h2_config_default(march_h2_config_t *cfg, size_t max_request_bytes, int tls) {
     memset(cfg, 0, sizeof *cfg);
@@ -79,6 +99,7 @@ void march_h2_config_default(march_h2_config_t *cfg, size_t max_request_bytes, i
     cfg->max_header_block = 2 * 65536;
     cfg->max_continuations = 128;
     cfg->tls = tls;
+    cfg->max_output = 4u << 20;
 }
 
 void march_h2_request_free(march_h2_request_t *r) {
@@ -94,15 +115,27 @@ static h2_stream_t *find_stream(march_h2_conn_t *c, uint32_t id) {
     return NULL;
 }
 
+/* Drop [s]'s unsent response DATA. */
+static void drop_out(march_h2_conn_t *c, h2_stream_t *s) {
+    c->stream_pending -= s->out_len - s->out_pos;
+    free(s->out);
+    s->out = NULL;
+    s->out_len = s->out_pos = 0;
+}
+
+/* [s] is gone: its body's share of the budget comes back. */
 static void stream_remove(march_h2_conn_t *c, h2_stream_t *s) {
     for (h2_stream_t **pp = &c->streams; *pp; pp = &(*pp)->next) {
         if (*pp == s) { *pp = s->next; break; }
     }
     c->nstreams--;
+    drop_out(c, s);
+    size_t held = s->held;
     march_h2_request_free(s->req);
     march_hpack_buf_free(&s->body);
-    free(s->out);
     free(s);
+    if (c->nstreams == 0) c->idle_since = clock_now(c);
+    give_back(c, held);
 }
 
 /* ── Output ──────────────────────────────────────────────────────────── */
@@ -113,6 +146,7 @@ const uint8_t *march_h2_conn_output(const march_h2_conn_t *c, size_t *len) {
 }
 
 void march_h2_conn_consume_output(march_h2_conn_t *c, size_t n) {
+    if (n) c->send_progress = clock_now(c);
     c->out_off += n;
     if (c->out_off >= c->out.len) {
         c->out_off = c->out.len = 0;
@@ -143,7 +177,7 @@ static void stream_error(march_h2_conn_t *c, uint32_t id, uint32_t code) {
     if (march_h2_write_rst_stream(&c->out, id, code) != 0) { oom(c); return; }
     h2_stream_t *s = find_stream(c, id);
     if (!s) return;
-    if (s->queued) { s->reset = 1; free(s->out); s->out = NULL; s->out_len = s->out_pos = 0; return; }
+    if (s->queued) { s->reset = 1; drop_out(c, s); return; }
     stream_remove(c, s);
 }
 
@@ -151,6 +185,7 @@ march_h2_conn_t *march_h2_conn_new(const march_h2_config_t *cfg) {
     march_h2_conn_t *c = calloc(1, sizeof *c);
     if (!c) return NULL;
     c->cfg = *cfg;
+    c->created_ms = c->idle_since = clock_now(c);
     march_hpack_decoder_init(&c->dec, MARCH_HPACK_DEFAULT_TABLE_SIZE);
     march_hpack_encoder_init(&c->enc);
     c->peer_max_frame = MARCH_H2_DEFAULT_MAX_FRAME_SIZE;
@@ -175,6 +210,7 @@ fail:
 
 void march_h2_conn_free(march_h2_conn_t *c) {
     if (!c) return;
+    c->freeing = 1;
     while (c->streams) stream_remove(c, c->streams);
     while (c->ready_head) {
         march_h2_request_t *r = c->ready_head;
@@ -434,6 +470,7 @@ static void flush_stream(march_h2_conn_t *c, h2_stream_t *s) {
         if (march_h2_write_data(&c->out, s->id, s->out + s->out_pos, n, end,
                                 c->peer_max_frame) != 0) { oom(c); return; }
         s->out_pos += n;
+        c->stream_pending -= n;
         c->send_window -= (int64_t)n;
         s->send_window -= (int64_t)n;
     }
@@ -522,6 +559,7 @@ static int send_response(march_h2_conn_t *c, h2_stream_t *s, int status,
     memcpy(s->out, body, body_len);
     s->out_len = body_len;
     s->out_pos = 0;
+    c->stream_pending += body_len;
     s->state = ST_SENDING;
     flush_stream(c, s);
     return rc;
@@ -625,6 +663,7 @@ static void process_header_block(march_h2_conn_t *c, uint32_t sid, int end_strea
             else   conn_error(c, MARCH_H2_STREAM_CLOSED);
             return;
         }
+        s->progress_ms = clock_now(c);
         /* Trailers: checked, then dropped.  They must end the stream. */
         int bad = x.malformed || !end_stream || frame_error;
         hb_ctx_free(&x);
@@ -646,6 +685,7 @@ static void process_header_block(march_h2_conn_t *c, uint32_t sid, int end_strea
     s->state = ST_OPEN;
     s->send_window = c->peer_initial_window;
     s->recv_window = c->cfg.initial_window;
+    s->progress_ms = clock_now(c);
     s->next = c->streams;
     c->streams = s;
     c->nstreams++;
@@ -671,40 +711,59 @@ static void process_header_block(march_h2_conn_t *c, uint32_t sid, int end_strea
     if (end_stream) complete_request(c, s);
 }
 
-/* Replenish a receive window once half of it is used. */
-static void ack_connection(march_h2_conn_t *c, uint32_t n) {
-    c->recv_unacked += n;
-    if (c->recv_unacked >= c->cfg.connection_window / 2) {
-        if (march_h2_write_window_update(&c->out, 0, c->recv_unacked) != 0) { oom(c); return; }
-        c->recv_window += c->recv_unacked;
-        c->recv_unacked = 0;
-    }
+/* The body budget: the connection receive window.  Credit comes back for
+ * bytes the connection does not keep (padding, frames for streams it has
+ * dropped) as they arrive, and for a body when its stream is gone: its
+ * handler has answered, or it was reset.  A WINDOW_UPDATE goes out once
+ * half the window is owed, or as soon as anything is owed while the
+ * window is under half (a body that needs the rest must not wait on
+ * credit nobody would send). */
+static void give_back(march_h2_conn_t *c, size_t n) {
+    if (c->freeing || c->failed) return;
+    c->recv_unacked += (uint32_t)n;
+    if (c->recv_unacked == 0) return;
+    uint32_t half = c->cfg.connection_window / 2;
+    if (c->recv_unacked < half && c->recv_window >= half) return;
+    if (march_h2_write_window_update(&c->out, 0, c->recv_unacked) != 0) { oom(c); return; }
+    c->recv_window += c->recv_unacked;
+    c->recv_unacked = 0;
 }
 
-static void on_data(march_h2_conn_t *c, const march_h2_frame_t *f, int rc, uint32_t err) {
+/* A DATA frame for its stream.  Returns the bytes kept (owed back when the
+ * stream goes); the rest of the frame's flow-controlled length is the
+ * caller's to give back now. */
+static size_t data_to_stream(march_h2_conn_t *c, const march_h2_frame_t *f, int rc, uint32_t err) {
     uint32_t sid = f->hdr.stream_id, flow = f->hdr.length;
-    if (flow > c->recv_window) { conn_error(c, MARCH_H2_FLOW_CONTROL_ERROR); return; }
-    c->recv_window -= flow;
-    if (flow) ack_connection(c, flow);
-    if (c->failed) return;
-    if (sid > c->last_stream_id) { conn_error(c, MARCH_H2_PROTOCOL_ERROR); return; }   /* idle */
-    if (rc == MARCH_H2_FRAME_STREAM_ERROR) { stream_error(c, sid, err); return; }
+    if (sid > c->last_stream_id) { conn_error(c, MARCH_H2_PROTOCOL_ERROR); return 0; }   /* idle */
+    if (rc == MARCH_H2_FRAME_STREAM_ERROR) { stream_error(c, sid, err); return 0; }
     h2_stream_t *s = find_stream(c, sid);
-    if (!s || s->state != ST_OPEN) { stream_error(c, sid, MARCH_H2_STREAM_CLOSED); return; }
-    if (flow > s->recv_window) { stream_error(c, sid, MARCH_H2_FLOW_CONTROL_ERROR); return; }
+    if (!s || s->state != ST_OPEN) { stream_error(c, sid, MARCH_H2_STREAM_CLOSED); return 0; }
+    if (flow > s->recv_window) { stream_error(c, sid, MARCH_H2_FLOW_CONTROL_ERROR); return 0; }
     s->recv_window -= flow;
     s->recv_unacked += flow;
+    s->progress_ms = clock_now(c);
     if (s->header_bytes + s->body.len + f->payload_len > c->cfg.max_request_bytes) {
         answer_early(c, s, 413);
-        return;
+        return 0;
     }
-    if (buf_append(&s->body, f->payload, f->payload_len) != 0) { oom(c); return; }
-    if (f->hdr.flags & MARCH_H2_FLAG_END_STREAM) { complete_request(c, s); return; }
+    if (buf_append(&s->body, f->payload, f->payload_len) != 0) { oom(c); return 0; }
+    s->held += f->payload_len;
+    size_t kept = f->payload_len;
+    if (f->hdr.flags & MARCH_H2_FLAG_END_STREAM) { complete_request(c, s); return kept; }
     if (s->recv_unacked >= c->cfg.initial_window / 2) {
-        if (march_h2_write_window_update(&c->out, sid, s->recv_unacked) != 0) { oom(c); return; }
+        if (march_h2_write_window_update(&c->out, sid, s->recv_unacked) != 0) { oom(c); return kept; }
         s->recv_window += s->recv_unacked;
         s->recv_unacked = 0;
     }
+    return kept;
+}
+
+static void on_data(march_h2_conn_t *c, const march_h2_frame_t *f, int rc, uint32_t err) {
+    uint32_t flow = f->hdr.length;
+    if (flow > c->recv_window) { conn_error(c, MARCH_H2_FLOW_CONTROL_ERROR); return; }
+    c->recv_window -= flow;
+    size_t kept = data_to_stream(c, f, rc, err);
+    give_back(c, flow - kept);
 }
 
 static void on_settings(march_h2_conn_t *c, const march_h2_frame_t *f) {
@@ -737,6 +796,7 @@ static void on_settings(march_h2_conn_t *c, const march_h2_frame_t *f) {
         }
     }
     if (march_h2_write_settings_ack(&c->out) != 0) { oom(c); return; }
+    if (!c->got_settings) c->idle_since = clock_now(c);
     c->got_settings = 1;
     flush_all(c);
 }
@@ -810,8 +870,10 @@ static void process_frame(march_h2_conn_t *c, const march_h2_frame_header_t *h,
         c->hb_error_code = rc == MARCH_H2_FRAME_STREAM_ERROR ? err : 0;
         if (h->flags & MARCH_H2_FLAG_END_HEADERS)
             process_header_block(c, sid, c->hb_end_stream, c->hb_error_code);
-        else
+        else {
             c->hb_stream = sid;
+            c->hb_started = clock_now(c);
+        }
         break;
     case MARCH_H2_CONTINUATION:
         if (!c->hb_stream) { conn_error(c, MARCH_H2_PROTOCOL_ERROR); return; }
@@ -831,7 +893,7 @@ static void process_frame(march_h2_conn_t *c, const march_h2_frame_header_t *h,
         if (sid > c->last_stream_id) { conn_error(c, MARCH_H2_PROTOCOL_ERROR); return; }
         h2_stream_t *s = find_stream(c, sid);
         if (!s) break;
-        if (s->queued) { s->reset = 1; free(s->out); s->out = NULL; s->out_len = s->out_pos = 0; }
+        if (s->queued) { s->reset = 1; drop_out(c, s); }
         else stream_remove(c, s);
         break;
     }
@@ -894,5 +956,78 @@ int march_h2_conn_feed(march_h2_conn_t *c, const uint8_t *buf, size_t len) {
     } else if (rest) {
         if (buf_append(&c->in, p + off, rest) != 0) { oom(c); return -1; }
     }
+    return 0;
+}
+
+/* ── Queued output and timers ────────────────────────────────────────── */
+
+size_t march_h2_conn_queued(const march_h2_conn_t *c) {
+    return (c->out.len - c->out_off) + c->stream_pending;
+}
+
+int march_h2_conn_output_full(const march_h2_conn_t *c, size_t extra) {
+    return march_h2_conn_queued(c) + extra >= c->cfg.max_output;
+}
+
+/* Note output that has just started waiting (its send-progress clock
+ * starts now) or has all gone. */
+static size_t watch_output(march_h2_conn_t *c, int64_t now) {
+    size_t q = march_h2_conn_queued(c);
+    if (q == 0) c->send_waiting = 0;
+    else if (!c->send_waiting) { c->send_waiting = 1; c->send_progress = now; }
+    return q;
+}
+
+static int idle_timed(const march_h2_conn_t *c) {
+    return c->cfg.idle_ms > 0 && c->nstreams == 0 && !c->ready_head
+        && !c->goaway_sent && !c->goaway_recv;
+}
+
+int64_t march_h2_conn_deadline(march_h2_conn_t *c) {
+    int64_t now = clock_now(c), d = 0;
+#define AT(x) do { int64_t at_ = (x); if (d == 0 || at_ < d) d = at_; } while (0)
+    const march_h2_config_t *k = &c->cfg;
+    if (watch_output(c, now) && k->progress_ms) AT(c->send_progress + k->progress_ms);
+    if (c->failed) return d;
+    if (!c->got_settings) {
+        if (k->header_ms) AT(c->created_ms + k->header_ms);
+        return d;
+    }
+    if (c->hb_stream && k->header_ms) AT(c->hb_started + k->header_ms);
+    if (k->progress_ms)
+        for (h2_stream_t *s = c->streams; s; s = s->next)
+            if (s->state == ST_OPEN) AT(s->progress_ms + k->progress_ms);
+    if (idle_timed(c)) AT(c->idle_since + k->idle_ms);
+#undef AT
+    return d;
+}
+
+int march_h2_conn_tick(march_h2_conn_t *c) {
+    int64_t now = clock_now(c);
+    const march_h2_config_t *k = &c->cfg;
+    int was_waiting = c->send_waiting;
+    if (watch_output(c, now) && was_waiting && k->progress_ms
+        && now >= c->send_progress + k->progress_ms)
+        return 1;                                   /* the peer has stopped taking bytes */
+    if (c->failed) return 0;
+    if (!c->got_settings) {
+        if (k->header_ms && now >= c->created_ms + k->header_ms) conn_error(c, MARCH_H2_NO_ERROR);
+        return 0;
+    }
+    if (c->hb_stream && k->header_ms && now >= c->hb_started + k->header_ms) {
+        conn_error(c, MARCH_H2_NO_ERROR);           /* HPACK state forbids dropping just the stream */
+        return 0;
+    }
+    if (k->progress_ms) {
+        h2_stream_t *s = c->streams;
+        while (s && !c->failed) {
+            h2_stream_t *next = s->next;
+            if (s->state == ST_OPEN && now >= s->progress_ms + k->progress_ms)
+                stream_error(c, s->id, MARCH_H2_CANCEL);
+            s = next;
+        }
+    }
+    if (idle_timed(c) && now >= c->idle_since + k->idle_ms)
+        march_h2_conn_shutdown(c, MARCH_H2_NO_ERROR);
     return 0;
 }
