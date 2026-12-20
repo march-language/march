@@ -1,0 +1,10 @@
+-- EXPECT-ERROR: `Token` does not implement interface `Show`.
+mod Main do
+  needs IO.Console
+  -- `derive` is refused on an `always_affine` (or `always_linear`) type, so
+  -- the fix offered is an `impl`, not `derive Show for Token`.
+  always_affine type Token = Token(Int)
+  fn main() needs IO.Console do
+    println(show(Token(1)))
+  end
+end

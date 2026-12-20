@@ -8182,8 +8182,9 @@ let derivable_ifaces = [ "Eq"; "Ord"; "Show"; "Hash" ]
     does not implement [iface] ("Num", "Ord", or a user interface), reported at
     the use that needed it.  When the type is declared in this file and the
     interface is derivable, the fix is `derive Iface for T` after its
-    declaration; when the need comes from a generic function's
-    `when Iface(..)` bound, that bound is labelled. *)
+    declaration (not for an `always_linear` type, which `derive` refuses);
+    when the need comes from a generic function's `when Iface(..)` bound,
+    that bound is labelled. *)
 let report_missing_impl ?(builtin_class = false) env ~span ~site iface ty =
   let tname = match repr ty with TCon (n, _) -> Some n | _ -> None in
   let headline =
@@ -8215,8 +8216,20 @@ let report_missing_impl ?(builtin_class = false) env ~span ~site iface ty =
     | None -> None
   in
   let name = Option.value tname ~default:(pp_ty ty) in
+  (* `derive` is refused on an `always_linear` / `always_affine` type
+     ([unknown_derive]): it never reaches [Desugar_derive]'s type table.
+     Suggesting it there sends the user straight into a second error; an
+     `impl` is accepted, so that is the only suggestion
+     (specs/todos/2026-12-20-derive-on-always-linear-types.md). *)
+  let derivable = List.mem iface derivable_ifaces
+                  && not (match tname with
+                          | Some n ->
+                            List.mem n env.always_linear_types || resolves_always_linear n env
+                            || List.mem (always_affine_key n) env.always_linear_types
+                            || resolves_always_affine n env
+                          | None -> false) in
   let fix, notes = match type_site with
-    | Some tsp when List.mem iface derivable_ifaces ->
+    | Some tsp when derivable ->
       let text = String.make (max 0 tsp.Ast.start_col) ' ' ^ "derive " ^ iface ^ " for " ^ name in
       Some (Err.FInsert { after_line = tsp.Ast.end_line; text }),
       [ Printf.sprintf "Add `derive %s for %s` after the type to get the structural one, \
