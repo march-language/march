@@ -19,6 +19,7 @@
 #                                       shard 1 also runs the node_discovery soak
 #   conformance   (ubuntu)              @types-check, @grammar-check, @vault-scale, docs, @demo
 #   tree-sitter   (ubuntu)              tree-sitter-march/ parses what the compiler accepts
+#   h2spec        (gate ubuntu) ── ubuntu  HTTP/2 conformance, when HTTP code changed
 #   refine-agreement (gate ubuntu) ── × darwin-arm64 | linux-x86_64 | linux-aarch64
 #                                       ── compare: refinement verdicts agree across platforms
 #   sanitize-gate (ubuntu) × 3          ASAN: golden + curated native (shard 1) + two-node 1/3..3/3
@@ -2046,6 +2047,82 @@ jobs:
         with:
           job-status: ${{ job.status }}
           name: macos-checks
+
+  # HTTP/2 conformance: scripts/h2spec.sh runs the pinned h2spec (--strict)
+  # against a compiled server over TLS and h2c.  Only when HTTP code changed:
+  # the gate reads the PR's file list (on a push to main, the pushed range)
+  # and the h2spec job runs only if it touched the HTTP server, HTTP/2, TLS,
+  # the h2spec server program or the script.  A manual run always runs it.
+  h2spec-gate:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      # The file list from the API, not a checkout (see refine-agreement-gate).
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "${{ github.event_name }}" in
+            pull_request)
+              files=$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[].filename') ;;
+            push)
+              before="${{ github.event.before }}"
+              if [ -z "$before" ] || [ "$before" = 0000000000000000000000000000000000000000 ]; then
+                echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+              fi
+              files=$(gh api "repos/${{ github.repository }}/compare/$before...${{ github.sha }}" --jq '.files[].filename') ;;
+            *)
+              echo "run=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
+          changed=$(printf '%s\n' "$files" \
+            | grep -E '^(runtime/march_(http|h2|hpack|tls)[^/]*|stdlib/(http_server|tls)\.march|test/h2spec/|scripts/h2spec\.sh)' || true)
+          if [ -n "$changed" ]; then
+            echo "HTTP files changed:"; echo "$changed"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no HTTP change; skipping h2spec"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  h2spec:
+    needs: [h2spec-gate]
+    if: needs.h2spec-gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45  # +20 for a cold pinned-z3 build (march-setup)
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up toolchain
+        timeout-minutes: 30
+        uses: ./.github/actions/march-setup
+
+      - name: Build the compiler
+        timeout-minutes: 15
+        run: |
+          eval $(opam env)
+          dune build --root . bin/main.exe
+
+      - name: h2spec over TLS and h2c
+        timeout-minutes: 10
+        env:
+          H2SPEC_OUT: ${{ runner.temp }}/h2spec
+        run: scripts/h2spec.sh
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: h2spec-junit
+          path: ${{ runner.temp }}/h2spec
+
+      - name: Cancel the rest of this run (pull request, first failure)
+        if: (failure() || (success() && github.run_attempt > 1)) && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run-all')
+        uses: ./.github/actions/first-failure
+        with:
+          job-status: ${{ job.status }}
+          name: h2spec
 
   # Cross-platform refinement agreement (specs/2026-11-02-bundled-z3-design.md,
   # "cross-platform agreement is enforced"): with the pinned z3 and its

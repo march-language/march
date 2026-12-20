@@ -1,0 +1,35 @@
+-- The server scripts/h2spec.sh runs h2spec against: an HTTPS main port, a
+-- TLS listener that offers h2 (ALPN) beside HTTP/1.1, and an HTTP/2-only
+-- cleartext listener (h2c by prior knowledge).  Ports and the certificate
+-- come from the environment.
+mod H2specServer do
+  needs IO.Process
+  needs IO.NetListen
+
+  fn env_str(name) do
+    match Authority.must(Process.env(name)) do
+    Some(s) -> s
+    None -> ""
+    end
+  end
+
+  fn env_int(name) do
+    match string_to_int(env_str(name)) do
+    Some(n) -> n
+    None -> 0
+    end
+  end
+
+  fn router(conn) do
+    conn |> HttpServer.text(200, "ok:" ++ HttpServer.scheme(conn))
+  end
+
+  fn main() needs IO.NetListen, IO.Process do
+    Authority.must(HttpServer.new(env_int("H2SPEC_MAIN_PORT"))
+    |> HttpServer.tls(HttpServer.TlsFiles(env_str("H2SPEC_CERT"), env_str("H2SPEC_KEY")))
+    |> HttpServer.listener(env_int("H2SPEC_TLS_PORT"), HttpServer.Tls, [HttpServer.Http2, HttpServer.Http1])
+    |> HttpServer.listener(env_int("H2SPEC_H2C_PORT"), HttpServer.Cleartext, [HttpServer.Http2])
+    |> HttpServer.plug(router)
+    |> HttpServer.listen())
+  end
+end

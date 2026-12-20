@@ -36,6 +36,7 @@ connection at a time, and a failed handler costs only its stream a 500.
 h2spec 2.6.0, run by hand on macOS, passes all 146 tests (147 with `--strict`)
 over TLS and h2c; it found one bug, fixed: a finished connection closed with
 the peer's last frames unread, so the kernel reset it (now a lingering close).
-Still open from step 5: h2spec as a Linux CI job, and
+CI's `h2spec` job (`scripts/h2spec.sh`) now runs it on every change to HTTP
+code. Still open from step 5:
 `HttpServer.http2(server)` so the main listener can offer `h2` (it needs a new
 builtin to set `g_march_https.main_protos`). Then step 6.

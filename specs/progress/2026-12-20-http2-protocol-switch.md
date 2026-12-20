@@ -94,9 +94,17 @@ what still arrives, close on the peer's EOF or after `header_secs`. The
 `http2` end-to-end test now sends GOAWAY then, later, a PING, and fails with
 "connection reset by the server" when the old close is put back.
 
+`scripts/h2spec.sh` makes the run repeatable: it compiles
+`test/h2spec/server.march`, downloads the pinned h2spec (version and SHA-256 in
+the script), and runs `--strict` over TLS and h2c. CI's `h2spec` job runs it on
+pull requests and pushes that touch `runtime/march_{http,h2,hpack,tls}*`,
+`stdlib/http_server.march`, `stdlib/tls.march`, `test/h2spec/` or the script
+(`h2spec-gate` decides from the changed files). Pointed at a runtime copy
+without the lingering close (`MARCH_RUNTIME_DIR`), the script fails with the
+two GOAWAY cases.
+
 ## Not done here
 
-- h2spec as a CI job (it ran by hand only).
 - `HttpServer.http2(server)` for the main listener.
 - Several jobs per connection, reading while a job runs, HTTP/2's own timers
   (a PING still refreshes the idle deadline), and the output cap: step 6 and 7.

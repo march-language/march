@@ -914,7 +914,7 @@ in parallel.
 | 2 | P9 JSONTestSuite; P13. ~~HPACK and frame codec with unit tests~~ (done: RFC vectors, error rules, seeded random round trips and mutations; clean under ASAN and UBSan); libFuzzer target still to add (no server change) | | Phase A validation green locally; Linux benchmark machine chosen |
 | 3 | **March release** with steps 1–2 | | **Submit Phase A.** Measure P10 on the benchmark machine |
 | 4 | ~~P2 listeners, including per-listener ALPN~~ (done: `HttpServer.listener`, event-loop server) | B2 options | |
-| 5 | ~~Protocol switch: ALPN, h2c sniffing, ready queue, one job at a time, request validation, per-stream failure~~ (done: `runtime/march_h2_conn.c`, on `Http2` listeners; h2spec 2.6.0 passes 146/146, and 147/147 with `--strict`, over TLS and h2c, run by hand on macOS). `HttpServer.http2()` for the main listener not added yet; h2spec not yet a CI job | | Phase A2 if P10 allows |
+| 5 | ~~Protocol switch: ALPN, h2c sniffing, ready queue, one job at a time, request validation, per-stream failure~~ (done: `runtime/march_h2_conn.c`, on `Http2` listeners; h2spec 2.6.0 passes 146/146, and 147/147 with `--strict`, over TLS and h2c, and CI's `h2spec` job runs `scripts/h2spec.sh` whenever HTTP code changes). `HttpServer.http2()` for the main listener not added yet | | Phase A2 if P10 allows |
 | 6 | Several jobs per connection; taking unrun requests back from a parked job | B3 WebSocket test | |
 | 7 | Flow control, the body budget, the output cap, the HTTP/2 timers | | h2load numbers on the Linux machine; `perf` pass |
 | 8 | P4 compression plug; P5 static plug; P8 | B4; B5 | |
