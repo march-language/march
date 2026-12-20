@@ -589,6 +589,14 @@ let () =
       Alcotest.test_case "fuzz properties: Yaml and Toml"
         `Quick (run_stdlib_test "test_fuzz_formats.march" "TestFuzzFormats");
     ]);
+    ("fuzz_yaml", [
+      Alcotest.test_case "fuzz properties: Yaml block scalars and float spellings"
+        `Quick (run_stdlib_test "test_fuzz_yaml.march" "TestFuzzYaml");
+    ]);
+    ("fuzz_encodings", [
+      Alcotest.test_case "fuzz properties: Toml numbers, Base64, Csv"
+        `Quick (run_stdlib_test "test_fuzz_encodings.march" "TestFuzzEncodings");
+    ]);
     ("fuzz_text", [
       Alcotest.test_case "fuzz properties: text formats and parsers"
         `Quick (run_stdlib_test "test_fuzz_text.march" "TestFuzzText");
@@ -598,7 +606,7 @@ let () =
         `Quick (run_stdlib_test "test_fuzz_collections.march" "TestFuzzCollections");
     ]);
     ("fuzz_numeric", [
-      Alcotest.test_case "fuzz properties: BigInt and Decimal"
+      Alcotest.test_case "fuzz properties: BigInt, Decimal, number text"
         `Quick (run_stdlib_test "test_fuzz_numeric.march" "TestFuzzNumeric");
     ]);
     ("fuzz_stats", [

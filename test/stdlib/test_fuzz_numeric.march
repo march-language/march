@@ -1,6 +1,7 @@
 -- Property tests kept from the 2026-12-17 stdlib fuzzing pass: numbers.
--- BigInt ring laws (including the Int limits) and Decimal against an integer
--- oracle (scales up to 18, parse overflow). Stats and DateTime are in
+-- BigInt ring laws (including the Int limits), Decimal against an integer
+-- oracle (scales up to 18, parse overflow), and Int and Float text read back
+-- by string_to_int and string_to_float. Stats and DateTime are in
 -- test_fuzz_stats.march and test_fuzz_datetime.march.
 -- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
 --
@@ -62,6 +63,31 @@ mod TestFuzzNumeric do
 
   pfn sgn(x : Int) : Int do if x < 0 do -1 else if x > 0 do 1 else 0 end end end
 
+  -- ---- Number text ----
+
+  -- Equal, NaN equal to NaN. Json.number_to_string writes -0.0 as "0", as
+  -- JavaScript does, so the sign of zero is not compared.
+  pfn same_float(a : Float, b : Float) : Bool do
+    if float_is_nan(a) do float_is_nan(b) else a == b end
+  end
+
+  -- Ordinary floats, every exponent, and the edges: subnormals, the largest
+  -- finite, 2^53 + 1, the specials.
+  pfn float_gen() do
+    Gen.one_of([Gen.float(-1000000.0, 1000000.0),
+                Gen.map(Gen.tuple2(Gen.float(-10.0, 10.0), Gen.int(-300, 300)), fn p ->
+                  match p do (m, e) -> m *. math_pow(10.0, int_to_float(e)) end),
+                Gen.element([0.0, -0.0, 0.1 +. 0.2, 5.0e-324, 1.7976931348623157e308,
+                             2.2250738585072014e-308, float_infinity(), 0.0 -. float_infinity(),
+                             float_nan(), 9007199254740993.0])])
+  end
+
+  pfn int_gen() do
+    Gen.one_of([Gen.int(-100000, 100000),
+                Gen.element([0, 1, -1, int_max_value(), int_min_value(), int_max_value() - 1,
+                             int_min_value() + 1])])
+  end
+
   describe "BigInt" do
     test "ring laws and division hold, including at the Int limits" do
       Check.all_with(Gen.tuple2(big_gen(), big_gen()), fn p ->
@@ -115,6 +141,38 @@ mod TestFuzzNumeric do
             let pointed = string_slice(digits, 0, n - k) ++ "." ++ string_slice(digits, n - k, k)
             Decimal.to_string(sum) == dec_str(a + b, s) && Decimal.parse(pointed) == None
           end, cfg(4))
+    end
+  end
+
+  describe "Number text" do
+    test "Ints and Floats read back from the text they print; string_to_int is strict" do
+      -- string_to_int once took spaces, `_`, `0x` and wrapped on overflow, and
+      -- differed between the interpreter and compiled code. float_to_string
+      -- keeps about 12 digits, so it round-trips only short decimals; the
+      -- shortest printer, Json.number_to_string, round-trips every finite Float.
+      Check.all_with(Gen.tuple3(int_gen(), float_gen(),
+                                Gen.tuple2(Gen.int(-999999, 999999), Gen.int(0, 6))), fn p ->
+        match p do
+        (n, x, (c, k)) ->
+          let s = int_to_string(n)
+          let small = int_to_float(c) /. math_pow(10.0, int_to_float(k))
+          let ints = string_to_int(s) == Some(n)
+            && string_to_int("+" ++ s) == (if n >= 0 do Some(n) else None end)
+            && string_to_int(if n < 0 do "-00" ++ string_slice(s, 1, string_byte_length(s) - 1)
+                             else "00" ++ s end) == Some(n)
+            && string_to_int(" " ++ s) == None && string_to_int(s ++ " ") == None
+            && string_to_int(s ++ "_0") == None && string_to_int("0x" ++ s) == None
+            && string_to_int(s ++ "0000000000000000000") == (if n == 0 do Some(0) else None end)
+          let floats = match string_to_float(Json.number_to_string(x)) do
+            Some(y) -> same_float(x, y)
+            None -> float_is_nan(x) || float_is_infinite(x)
+            end
+          let short = match string_to_float(float_to_string(small)) do
+            Some(y) -> y == small
+            None -> false
+            end
+          ints && floats && short
+        end, cfg(10))
     end
   end
 

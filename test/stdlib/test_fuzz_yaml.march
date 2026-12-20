@@ -1,0 +1,97 @@
+-- Property tests kept from the 2026-12-17 stdlib fuzzing pass: Yaml block
+-- scalars (| and >, with clip, strip and keep chomping, LF and CRLF line
+-- ends, under a key and as a sequence item) against a model of their value,
+-- and every core-schema spelling of .inf and .nan. Round trips and malformed
+-- input are in test_fuzz_formats.march.
+-- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
+--
+-- 100 runs per property, no fixed seed: a failure prints the seed to replay.
+-- Sizes are small: Yaml.parse is slow interpreted.
+-- Run with: march test test/stdlib/test_fuzz_yaml.march
+
+mod TestFuzzYaml do
+  -- Check.all seeds from the clock and reads MARCH_PROP_SEED.
+  needs IO.Clock
+  needs IO.Process
+
+  pfn cfg(size : Int) do
+    { num_runs: 100, seed: None, max_shrink_steps: 200, max_size: size }
+  end
+
+  pfn join(parts : List(String)) : String do String.join(parts, "") end
+
+  -- ---- YAML block scalars ----
+
+  -- A body line: never blank and never starting with a space, so it is an
+  -- ordinary line for folding. The text is taken as is, so `#`, `: `, `- `,
+  -- quotes and brackets must come back literally.
+  pfn bs_line() do
+    Gen.map(Gen.list(Gen.element(["a", "b", " ", "#", "x: y", "- ", "\"", "'", "{", "}",
+                                  "[", "]", "&", "*", "|", ">", "é", "1"])),
+            fn xs -> "w" ++ join(xs))
+  end
+
+  -- (folded?, chomp indicator, lines, trailing blank lines, CRLF?, in a sequence?)
+  pfn bs_case() do
+    Gen.tuple3(Gen.tuple2(Gen.bool(), Gen.element(["", "-", "+"])),
+               Gen.tuple2(Gen.map(Gen.tuple2(bs_line(), Gen.list(bs_line())), fn p ->
+                            match p do (l, ls) -> Cons(l, ls) end),
+                          Gen.int(0, 2)),
+               Gen.tuple2(Gen.bool(), Gen.bool()))
+  end
+
+  -- The document, and the value the scalar must have.
+  pfn bs_doc(folded, chomp, lines, blanks, crlf, in_seq) do
+    let nl = if crlf do "\r\n" else "\n" end
+    let header = (if folded do ">" else "|" end) ++ chomp
+    let body = join(List.map(lines, fn l -> "  " ++ l ++ nl)) ++ string_repeat(nl, blanks)
+    let src = if in_seq do "- " ++ header ++ nl ++ body ++ "- 1" ++ nl
+              else "k: " ++ header ++ nl ++ body ++ "z: 1" ++ nl end
+    let text = String.join(lines, if folded do " " else "\n" end)
+    let value = if chomp == "-" do text
+                else if chomp == "+" do text ++ "\n" ++ string_repeat("\n", blanks)
+                else text ++ "\n" end end
+    (src, value)
+  end
+
+  describe "Yaml" do
+    test "block scalars read back their lines, every chomping, LF or CRLF" do
+      Check.all_with(bs_case(), fn c ->
+        match c do
+        ((folded, chomp), (lines, blanks), (crlf, in_seq)) ->
+          match bs_doc(folded, chomp, lines, blanks, crlf, in_seq) do
+          (src, value) ->
+            let want = if in_seq do Yaml.YSeq([Yaml.YStr(value), Yaml.YInt(1)])
+                       else Yaml.YMap([("k", Yaml.YStr(value)), ("z", Yaml.YInt(1))]) end
+            match Yaml.parse(src) do
+            Ok(v) -> inspect(v) == inspect(want)
+            Err(_) -> false
+            end
+          end
+        end, cfg(3))
+    end
+
+    test "every spelling of .inf and .nan is a float, and quoted it is a string" do
+      let specs = [(".inf", 1), (".Inf", 1), (".INF", 1), ("+.inf", 1), ("-.inf", -1),
+                   ("-.Inf", -1), ("-.INF", -1), (".nan", 0), (".NaN", 0), (".NAN", 0)]
+      -- Ten spellings, each bare and quoted: every case, not a sample.
+      assert List.all(specs, fn p ->
+        match p do
+        (s, kind) ->
+          let bare = match Yaml.parse("a: " ++ s ++ "\n") do
+            Ok(Yaml.YMap([("a", Yaml.YFloat(f))])) ->
+              if kind == 0 do float_is_nan(f)
+              else if kind > 0 do f == float_infinity()
+              else f == 0.0 -. float_infinity() end end
+            _ -> false
+            end
+          let quoted = match Yaml.parse("a: \"" ++ s ++ "\"\n") do
+            Ok(Yaml.YMap([("a", Yaml.YStr(t))])) -> t == s
+            _ -> false
+            end
+          bare && quoted
+        end)
+    end
+  end
+
+end

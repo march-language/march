@@ -1,5 +1,6 @@
 -- Property tests kept from the 2026-12-17 stdlib fuzzing pass: collections.
--- Model checks (each structure against a sorted association list), list and
+-- Model checks (each structure against a sorted association list; Set also
+-- against list union, intersection and difference), list and
 -- range laws near the Int limits, hashing that agrees with ==, and sorting.
 -- Plan: specs/plans/2026-12-17-stdlib-fuzz-bugs-plan.md, Task 25.
 --
@@ -162,12 +163,40 @@ mod TestFuzzCollections do
     OrderedMap.to_list(m) == al && SortedSet.to_list(s) == List.map(al, fst)
   end
 
+  -- Set is a hash trie: to_list comes out in hash order, so compare sorted.
+  pfn lt(a : Int) : Int -> Bool do fn b -> a < b end
+  pfn sorted_keys(xs : List(Int)) : List(Int) do
+    List.map(sort_pairs(List.map(xs, fn k -> (k, 0))), fst)
+  end
+  pfn has(xs : List(Int), k : Int) : Bool do List.any(xs, fn x -> x == k) end
+
+  -- Set against the model's keys, and its algebra against list filters.
+  pfn set_agrees(ops, al) do
+    let s = List.fold_left(ops, Set.empty(), fn (s, op) ->
+      match op do
+      Ins(k, _) -> Set.insert(s, k, lt)
+      Del(k) -> Set.remove(s, k, lt)
+      end)
+    let keys = List.map(al, fst)
+    let other = [-5, -1, 0, 2, 7]
+    let o = Set.from_list(other, lt)
+    sorted_keys(Set.to_list(s)) == keys && Set.size(s) == List.length(keys)
+      && List.all(probe_keys(), fn k -> Set.contains(s, k, lt) == has(keys, k))
+      && sorted_keys(Set.to_list(Set.union(s, o, lt))) == sorted_keys(List.append(keys, other))
+      && sorted_keys(Set.to_list(Set.intersection(s, o, lt)))
+           == List.filter(keys, fn k -> has(other, k))
+      && sorted_keys(Set.to_list(Set.difference(s, o, lt)))
+           == List.filter(keys, fn k -> !has(other, k))
+      && Set.is_subset(s, o, lt) == List.all(keys, fn k -> has(other, k))
+      && Set.eq(Set.union(s, o, lt), Set.union(o, s, lt), lt)
+  end
+
   describe "maps and sets against a model" do
-    test "Map, HashMap, Hamt (colliding hashes), OrderedMap and SortedSet agree with the model" do
+    test "Map, HashMap, Hamt (colliding hashes), OrderedMap, SortedSet and Set agree with the model" do
       Check.all_with(gen_ops(), fn ops ->
         let al = model(ops)
         map_agrees(ops, al) && hash_map_agrees(ops, al) && hamt_agrees(ops, al)
-          && ordered_agrees(ops, al),
+          && ordered_agrees(ops, al) && set_agrees(ops, al),
         cfg(20))
     end
   end
