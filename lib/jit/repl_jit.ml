@@ -1358,7 +1358,13 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
     ctx.stdlib_decls <- ctx.stdlib_decls @ [d]
   | March_ast.Ast.DMod _ ->
     (* Append to stdlib_context so subsequent REPL expression lowerings can
-       find this module's type definitions and assign correct variant tags. *)
+       find this module's type definitions and assign correct variant tags.
+       Only AFTER this module is lowered: lowered with itself in the context,
+       its own impls were registered from the context first (where a
+       module-nested impl's body is not lowered), then skipped as already
+       registered when the module itself came by, so `Hi$Mine.hi` was never
+       compiled and every call to it was an ambiguous interface call. *)
+    let context = ctx.stdlib_decls in
     ctx.stdlib_decls <- ctx.stdlib_decls @ [d];
     let s = March_ast.Ast.dummy_span in
     let m : March_ast.Ast.module_ = {
@@ -1375,7 +1381,7 @@ let register_module_decl ctx ~tc_env (d : March_ast.Ast.decl) =
       refs = ref []; current_decl = ref "" } in
     (try
       let type_map = checked_type_map (March_typecheck.Typecheck.check_module_with_env env m) in
-      let tir = lower_module ~type_map ~stdlib_context:ctx.stdlib_decls ~use_aliases:ctx.use_aliases m in
+      let tir = lower_module ~type_map ~stdlib_context:context ~use_aliases:ctx.use_aliases m in
       register_type_defs ctx tir.March_tir.Tir.tm_types;
       ctx.loaded_tir_types <- ctx.loaded_tir_types @ tir.March_tir.Tir.tm_types;
       let (new_fns, extern_fns) = partition_fns ctx tir.March_tir.Tir.tm_fns in

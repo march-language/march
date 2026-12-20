@@ -976,6 +976,57 @@ let test_repl_zero_arg_fn_jit () =
       "g()"; "g()"; "k()" ]
     [ "= 5"; "= 10" ]
 
+(* An impl typed at the prompt: the prompt evaluated it in the interpreter
+   only, so the JIT's `show(Mine(2))` took the structural fallback.
+   specs/progress/2026-12-16-jit-repl-impl-in-module-or-at-prompt.md *)
+let test_repl_prompt_impl_jit () =
+  check_jit_session ~what:"impl at the prompt"
+    [ "type Mine = Mine(Int)";
+      "impl Show(Mine) do fn show(_m) do \"MINE\" end end";
+      "show(Mine(2))" ]
+    [ "= \"MINE\"" ]
+
+(* An impl inside a `:load`ed module: the module was lowered with itself
+   already in the lowering context, where its impl was registered without a
+   body, so the module's own pass skipped it and `Hi$Mine.hi` was never
+   compiled: an ambiguous interface call, at load and at the prompt. *)
+let test_repl_load_module_impl_jit () =
+  with_temp_dirs [ "march_repl_load_impl" ] @@ fun dirs ->
+  let file = Filename.concat (List.hd dirs) "same.march" in
+  let oc = open_out file in
+  output_string oc
+    "mod Same do\n\
+    \  needs IO.Console\n\
+    \  interface Hi(a) do\n\
+    \    fn hi : a -> String do\n\
+    \      fn _x -> \"default hi\"\n\
+    \    end\n\
+    \  end\n\
+    \  type Mine = Mine(Int)\n\
+    \  fn helper(n : Int) : Int do n * 3 end\n\
+    \  impl Hi(Mine) do\n\
+    \    fn hi(m) do\n\
+    \      match m do\n\
+    \        Mine(n) -> \"mine \" ++ int_to_string(helper(n))\n\
+    \      end\n\
+    \    end\n\
+    \  end\n\
+    \  fn main() do println(hi(Mine(1))) end\n\
+     end\n";
+  close_out oc;
+  let (out, code) =
+    run_repl_session ~env_prefix:"MARCH_REPL_INTERP=0"
+      [ ":load " ^ file; "Same.hi(Same.Mine(2))"; "Same.main()" ] in
+  Alcotest.(check int) ("REPL exit code; " ^ out) 0 code;
+  List.iter (fun needle ->
+      if not (contains ~needle out) then
+        Alcotest.failf "expected %S in the JIT session, got:\n%s" needle out)
+    [ "= \"mine 6\""; "mine 3" ];
+  List.iter (fun needle ->
+      if contains ~needle out then
+        Alcotest.failf "unexpected %S in the JIT session:\n%s" needle out)
+    [ "Ambiguous_iface_call"; "registration failed"; "error" ]
+
 (* The REPL checks a loaded file's declarations one at a time, where the
    batch driver checks them as one module: a library module that calls one
    checked after it was "Unknown module", and an impl inside a module was
@@ -2566,6 +2617,9 @@ let () =
           test_repl_ringbuf_interp;
         Alcotest.test_case "a zero-argument prompt fn called twice (JIT)" `Quick
           test_repl_zero_arg_fn_jit;
+        Alcotest.test_case "an impl typed at the prompt (JIT)" `Quick test_repl_prompt_impl_jit;
+        Alcotest.test_case "an impl in a :load-ed module (JIT)" `Quick
+          test_repl_load_module_impl_jit;
       Alcotest.test_case "a loaded file's modules load in dependency order, impls too (interpreter)"
         `Quick test_repl_preload_order_and_impls_interp;
       Alcotest.test_case "stdlib-only builtins rejected (interpreter)" `Quick
