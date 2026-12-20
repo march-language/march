@@ -58,6 +58,9 @@ git log is authoritative for exact commits.
 
 ### Fixed
 
+- Tuples of 6 to 12 components are `Eq` and `Ord` through each component's own impl, on
+  every backend. Before, `<` on a 6-tuple was a missing-impl error and `==` on one ignored a
+  component's hand-written `Eq`. A 13-tuple or wider still compares structurally.
 - `--target js` builds a program that calls `==` (or another interface method) on two
   same-named types from different modules, each with its own impl. It failed with "builtin
   `__march_ifdispatch$...` has no JavaScript-target implementation". If the two types share

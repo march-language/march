@@ -420,7 +420,7 @@ mod Prelude do
     end
   end
 
-  -- Tuple Ord, per arity (2..5): lexicographic, the first component pair
+  -- Tuple Ord, per arity (2..12): lexicographic, the first component pair
   -- that differs decides, each by its own Ord impl. Keyed by arity like the
   -- Show impls above. `<`/`<=`/`>`/`>=` on a tuple lower to `compare` (the
   -- interpreter applies the same rule directly).
@@ -472,6 +472,230 @@ mod Prelude do
           if c3 != 0 do c3 else
             let c4 = compare(s4, t4)
             if c4 != 0 do c4 else compare(s5, t5) end
+          end
+        end
+      end
+    end
+  end
+
+  impl Ord((a, b, c, d, e, f)) when Ord(a), Ord(b), Ord(c), Ord(d), Ord(e), Ord(f) do
+    fn compare(s, t) do
+      let (s1, s2, s3, s4, s5, s6) = s
+      let (t1, t2, t3, t4, t5, t6) = t
+      let c1 = compare(s1, t1)
+      if c1 != 0 do c1 else
+        let c2 = compare(s2, t2)
+        if c2 != 0 do c2 else
+          let c3 = compare(s3, t3)
+          if c3 != 0 do c3 else
+            let c4 = compare(s4, t4)
+            if c4 != 0 do c4 else
+              let c5 = compare(s5, t5)
+              if c5 != 0 do c5 else
+                compare(s6, t6)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  impl Ord((a, b, c, d, e, f, g)) when Ord(a), Ord(b), Ord(c), Ord(d), Ord(e), Ord(f), Ord(g) do
+    fn compare(s, t) do
+      let (s1, s2, s3, s4, s5, s6, s7) = s
+      let (t1, t2, t3, t4, t5, t6, t7) = t
+      let c1 = compare(s1, t1)
+      if c1 != 0 do c1 else
+        let c2 = compare(s2, t2)
+        if c2 != 0 do c2 else
+          let c3 = compare(s3, t3)
+          if c3 != 0 do c3 else
+            let c4 = compare(s4, t4)
+            if c4 != 0 do c4 else
+              let c5 = compare(s5, t5)
+              if c5 != 0 do c5 else
+                let c6 = compare(s6, t6)
+                if c6 != 0 do c6 else
+                  compare(s7, t7)
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  impl Ord((a, b, c, d, e, f, g, h)) when Ord(a), Ord(b), Ord(c), Ord(d), Ord(e), Ord(f), Ord(g), Ord(h) do
+    fn compare(s, t) do
+      let (s1, s2, s3, s4, s5, s6, s7, s8) = s
+      let (t1, t2, t3, t4, t5, t6, t7, t8) = t
+      let c1 = compare(s1, t1)
+      if c1 != 0 do c1 else
+        let c2 = compare(s2, t2)
+        if c2 != 0 do c2 else
+          let c3 = compare(s3, t3)
+          if c3 != 0 do c3 else
+            let c4 = compare(s4, t4)
+            if c4 != 0 do c4 else
+              let c5 = compare(s5, t5)
+              if c5 != 0 do c5 else
+                let c6 = compare(s6, t6)
+                if c6 != 0 do c6 else
+                  let c7 = compare(s7, t7)
+                  if c7 != 0 do c7 else
+                    compare(s8, t8)
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  impl Ord((a, b, c, d, e, f, g, h, i)) when Ord(a), Ord(b), Ord(c), Ord(d), Ord(e), Ord(f), Ord(g), Ord(h), Ord(i) do
+    fn compare(s, t) do
+      let (s1, s2, s3, s4, s5, s6, s7, s8, s9) = s
+      let (t1, t2, t3, t4, t5, t6, t7, t8, t9) = t
+      let c1 = compare(s1, t1)
+      if c1 != 0 do c1 else
+        let c2 = compare(s2, t2)
+        if c2 != 0 do c2 else
+          let c3 = compare(s3, t3)
+          if c3 != 0 do c3 else
+            let c4 = compare(s4, t4)
+            if c4 != 0 do c4 else
+              let c5 = compare(s5, t5)
+              if c5 != 0 do c5 else
+                let c6 = compare(s6, t6)
+                if c6 != 0 do c6 else
+                  let c7 = compare(s7, t7)
+                  if c7 != 0 do c7 else
+                    let c8 = compare(s8, t8)
+                    if c8 != 0 do c8 else
+                      compare(s9, t9)
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  impl Ord((a, b, c, d, e, f, g, h, i, j)) when Ord(a), Ord(b), Ord(c), Ord(d), Ord(e), Ord(f), Ord(g), Ord(h), Ord(i), Ord(j) do
+    fn compare(s, t) do
+      let (s1, s2, s3, s4, s5, s6, s7, s8, s9, s10) = s
+      let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10) = t
+      let c1 = compare(s1, t1)
+      if c1 != 0 do c1 else
+        let c2 = compare(s2, t2)
+        if c2 != 0 do c2 else
+          let c3 = compare(s3, t3)
+          if c3 != 0 do c3 else
+            let c4 = compare(s4, t4)
+            if c4 != 0 do c4 else
+              let c5 = compare(s5, t5)
+              if c5 != 0 do c5 else
+                let c6 = compare(s6, t6)
+                if c6 != 0 do c6 else
+                  let c7 = compare(s7, t7)
+                  if c7 != 0 do c7 else
+                    let c8 = compare(s8, t8)
+                    if c8 != 0 do c8 else
+                      let c9 = compare(s9, t9)
+                      if c9 != 0 do c9 else
+                        compare(s10, t10)
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  impl Ord((a, b, c, d, e, f, g, h, i, j, k)) when Ord(a), Ord(b), Ord(c), Ord(d), Ord(e), Ord(f), Ord(g), Ord(h), Ord(i), Ord(j), Ord(k) do
+    fn compare(s, t) do
+      let (s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11) = s
+      let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11) = t
+      let c1 = compare(s1, t1)
+      if c1 != 0 do c1 else
+        let c2 = compare(s2, t2)
+        if c2 != 0 do c2 else
+          let c3 = compare(s3, t3)
+          if c3 != 0 do c3 else
+            let c4 = compare(s4, t4)
+            if c4 != 0 do c4 else
+              let c5 = compare(s5, t5)
+              if c5 != 0 do c5 else
+                let c6 = compare(s6, t6)
+                if c6 != 0 do c6 else
+                  let c7 = compare(s7, t7)
+                  if c7 != 0 do c7 else
+                    let c8 = compare(s8, t8)
+                    if c8 != 0 do c8 else
+                      let c9 = compare(s9, t9)
+                      if c9 != 0 do c9 else
+                        let c10 = compare(s10, t10)
+                        if c10 != 0 do c10 else
+                          compare(s11, t11)
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  impl Ord((a, b, c, d, e, f, g, h, i, j, k, l)) when Ord(a), Ord(b), Ord(c), Ord(d), Ord(e), Ord(f), Ord(g), Ord(h), Ord(i), Ord(j), Ord(k), Ord(l) do
+    fn compare(s, t) do
+      let (s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12) = s
+      let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12) = t
+      let c1 = compare(s1, t1)
+      if c1 != 0 do c1 else
+        let c2 = compare(s2, t2)
+        if c2 != 0 do c2 else
+          let c3 = compare(s3, t3)
+          if c3 != 0 do c3 else
+            let c4 = compare(s4, t4)
+            if c4 != 0 do c4 else
+              let c5 = compare(s5, t5)
+              if c5 != 0 do c5 else
+                let c6 = compare(s6, t6)
+                if c6 != 0 do c6 else
+                  let c7 = compare(s7, t7)
+                  if c7 != 0 do c7 else
+                    let c8 = compare(s8, t8)
+                    if c8 != 0 do c8 else
+                      let c9 = compare(s9, t9)
+                      if c9 != 0 do c9 else
+                        let c10 = compare(s10, t10)
+                        if c10 != 0 do c10 else
+                          let c11 = compare(s11, t11)
+                          if c11 != 0 do c11 else
+                            compare(s12, t12)
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
           end
         end
       end
@@ -596,9 +820,13 @@ mod Prelude do
       end
     end
   end
-  -- Tuple Eq, per arity (2..5): componentwise, each by its own `==` (so a
+  -- Tuple Eq, per arity (2..12): componentwise, each by its own `==` (so a
   -- component type's Eq impl decides). The compiled route for `==` on a tuple
   -- holding such a component; the interpreter applies the same rule directly.
+  -- No impl can cover every arity, so these stop at 12, as the Ord impls do:
+  -- `==` on a wider tuple compares structurally on every backend (the
+  -- interpreter's `eq_value` stops at 12 too), and `<` on one is a
+  -- missing-impl error.
   impl Eq((a, b)) when Eq(a), Eq(b) do
     fn eq(s, t) do
       let (s1, s2) = s
@@ -628,6 +856,62 @@ mod Prelude do
       let (s1, s2, s3, s4, s5) = s
       let (t1, t2, t3, t4, t5) = t
       s1 == t1 && s2 == t2 && s3 == t3 && s4 == t4 && s5 == t5
+    end
+  end
+
+  impl Eq((a, b, c, d, e, f)) when Eq(a), Eq(b), Eq(c), Eq(d), Eq(e), Eq(f) do
+    fn eq(s, t) do
+      let (s1, s2, s3, s4, s5, s6) = s
+      let (t1, t2, t3, t4, t5, t6) = t
+      s1 == t1 && s2 == t2 && s3 == t3 && s4 == t4 && s5 == t5 && s6 == t6
+    end
+  end
+
+  impl Eq((a, b, c, d, e, f, g)) when Eq(a), Eq(b), Eq(c), Eq(d), Eq(e), Eq(f), Eq(g) do
+    fn eq(s, t) do
+      let (s1, s2, s3, s4, s5, s6, s7) = s
+      let (t1, t2, t3, t4, t5, t6, t7) = t
+      s1 == t1 && s2 == t2 && s3 == t3 && s4 == t4 && s5 == t5 && s6 == t6 && s7 == t7
+    end
+  end
+
+  impl Eq((a, b, c, d, e, f, g, h)) when Eq(a), Eq(b), Eq(c), Eq(d), Eq(e), Eq(f), Eq(g), Eq(h) do
+    fn eq(s, t) do
+      let (s1, s2, s3, s4, s5, s6, s7, s8) = s
+      let (t1, t2, t3, t4, t5, t6, t7, t8) = t
+      s1 == t1 && s2 == t2 && s3 == t3 && s4 == t4 && s5 == t5 && s6 == t6 && s7 == t7 && s8 == t8
+    end
+  end
+
+  impl Eq((a, b, c, d, e, f, g, h, i)) when Eq(a), Eq(b), Eq(c), Eq(d), Eq(e), Eq(f), Eq(g), Eq(h), Eq(i) do
+    fn eq(s, t) do
+      let (s1, s2, s3, s4, s5, s6, s7, s8, s9) = s
+      let (t1, t2, t3, t4, t5, t6, t7, t8, t9) = t
+      s1 == t1 && s2 == t2 && s3 == t3 && s4 == t4 && s5 == t5 && s6 == t6 && s7 == t7 && s8 == t8 && s9 == t9
+    end
+  end
+
+  impl Eq((a, b, c, d, e, f, g, h, i, j)) when Eq(a), Eq(b), Eq(c), Eq(d), Eq(e), Eq(f), Eq(g), Eq(h), Eq(i), Eq(j) do
+    fn eq(s, t) do
+      let (s1, s2, s3, s4, s5, s6, s7, s8, s9, s10) = s
+      let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10) = t
+      s1 == t1 && s2 == t2 && s3 == t3 && s4 == t4 && s5 == t5 && s6 == t6 && s7 == t7 && s8 == t8 && s9 == t9 && s10 == t10
+    end
+  end
+
+  impl Eq((a, b, c, d, e, f, g, h, i, j, k)) when Eq(a), Eq(b), Eq(c), Eq(d), Eq(e), Eq(f), Eq(g), Eq(h), Eq(i), Eq(j), Eq(k) do
+    fn eq(s, t) do
+      let (s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11) = s
+      let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11) = t
+      s1 == t1 && s2 == t2 && s3 == t3 && s4 == t4 && s5 == t5 && s6 == t6 && s7 == t7 && s8 == t8 && s9 == t9 && s10 == t10 && s11 == t11
+    end
+  end
+
+  impl Eq((a, b, c, d, e, f, g, h, i, j, k, l)) when Eq(a), Eq(b), Eq(c), Eq(d), Eq(e), Eq(f), Eq(g), Eq(h), Eq(i), Eq(j), Eq(k), Eq(l) do
+    fn eq(s, t) do
+      let (s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12) = s
+      let (t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12) = t
+      s1 == t1 && s2 == t2 && s3 == t3 && s4 == t4 && s5 == t5 && s6 == t6 && s7 == t7 && s8 == t8 && s9 == t9 && s10 == t10 && s11 == t11 && s12 == t12
     end
   end
 

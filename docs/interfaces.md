@@ -379,16 +379,18 @@ neq(1, 2)          -- true (once `impl Eq(Int)` above is in scope)
 ```
 
 **Tuples.** A tuple is `Eq` when every component is: `(1, ["x"]) == (1,
-["x"])` is `true`, with the components compared left to right. No `impl` is
-needed, and none could be written for every arity. A tuple with a component
-that is not `Eq` (a function, or an ADT without `derive Eq`) is rejected as
-before.
+["x"])` is `true`, with the components compared left to right, each by its
+own `Eq` (so a component type's hand-written impl decides). No `impl` is
+needed. A tuple with a component that is not `Eq` (a function, or an ADT
+without `derive Eq`) is rejected as before. The built-in impls cover tuples of
+2 to 12 components; a longer tuple compares structurally, field by field,
+ignoring a component's own `Eq`.
 
 Tuples are `Ord` the same way, ordered lexicographically: the first pair of
 components that differs decides, each compared by its own `Ord`. So
 `(1, 2) < (1, 3)` and `(1, "b") > (1, "ab")` are both `true`, and
 `compare((Zed, 1), (Amber, 0))` follows the declaration order of a
-`derive Ord` type, not the constructor names. This covers tuples of 2 to 5
+`derive Ord` type, not the constructor names. This covers tuples of 2 to 12
 components; a longer tuple is not `Ord`.
 
 ### `Ord(a)`: Ordering

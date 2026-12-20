@@ -729,7 +729,7 @@ let needs_eq_dispatch
   let rec go (t : Tir.ty) =
     match t with
     | Tir.TTuple ts ->
-      (* The prelude's impls cover 2- to 5-tuples; a wider one keeps the
+      (* The prelude's impls cover 2- to 12-tuples; a wider one keeps the
          structural compare. *)
       impl_of (Printf.sprintf "$Tuple%d" (List.length ts)) <> None
       && List.exists go ts

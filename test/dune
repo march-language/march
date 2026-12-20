@@ -14424,6 +14424,56 @@ printf 'mod CsHelper do\\n\\n  fn double(x : Int) : Int do\\n    x * 2\\n  end\\
  (alias runtest)
  (action (diff native/same_name_eq_dispatch.expected js_same_name_eq_dispatch.out)))
 
+; ── `<` / `compare` / `==` on 6- to 12-tuples through each component's own
+; Ord / Eq impl, compiled, interpreted and --target js (specs/progress/
+; 2026-12-18-eq-tuples-wider-than-five-compare-structurally.md).
+(rule
+ (targets native_tuple_wide_ord native_tuple_wide_ord.out)
+ (deps (file %{exe:../bin/main.exe})
+       (glob_files ../runtime/*.c) (glob_files ../runtime/*.h)
+       (source_tree ../stdlib)
+       (file native/tuple_wide_ord.march))
+ (action
+  (progn
+   (run %{exe:../bin/main.exe} --compile -o native_tuple_wide_ord
+        native/tuple_wide_ord.march)
+   (with-stdout-to native_tuple_wide_ord.out
+        (system "./native_tuple_wide_ord")))))
+
+(rule
+ (alias runtest)
+ (action (diff native/tuple_wide_ord.expected native_tuple_wide_ord.out)))
+
+(rule
+ (targets interp_tuple_wide_ord.out)
+ (deps (file %{exe:../bin/main.exe})
+       (source_tree ../stdlib)
+       (file native/tuple_wide_ord.march))
+ (action
+  (with-stdout-to interp_tuple_wide_ord.out
+    (run %{exe:../bin/main.exe} native/tuple_wide_ord.march))))
+
+(rule
+ (alias runtest)
+ (action (diff native/tuple_wide_ord.expected interp_tuple_wide_ord.out)))
+
+(rule
+ (targets js_tuple_wide_ord.mjs)
+ (deps (file %{exe:../bin/main.exe}) (source_tree ../stdlib)
+       (file native/tuple_wide_ord.march) march_runtime.mjs)
+ (action (run %{exe:../bin/main.exe} --target js --no-copy-runtime
+              -o js_tuple_wide_ord.mjs native/tuple_wide_ord.march)))
+
+(rule
+ (targets js_tuple_wide_ord.out)
+ (deps js_tuple_wide_ord.mjs march_runtime.mjs)
+ (action (with-stdout-to js_tuple_wide_ord.out (run node js_tuple_wide_ord.mjs))))
+
+(rule
+ (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
+ (alias runtest)
+ (action (diff native/tuple_wide_ord.expected js_tuple_wide_ord.out)))
+
 (rule
  (enabled_if (<> %{env:MARCH_CI_SKIP_OS_INDEPENDENT=} 1))
  (alias runtest)
